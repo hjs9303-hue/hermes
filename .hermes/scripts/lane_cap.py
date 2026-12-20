@@ -20,8 +20,12 @@
 """
 import os
 
-FULL_MAX = float(os.environ.get("LANE_CAP_FULL_MAX", "6"))
-HALF_MAX = float(os.environ.get("LANE_CAP_HALF_MAX", "10"))
+try:  # 20261221 갈래D: 임계값 정본 load_thresholds
+    import load_thresholds as _lt
+    FULL_MAX, HALF_MAX = _lt.LANE_FULL_MAX, _lt.LANE_HALF_MAX
+except Exception:
+    FULL_MAX = float(os.environ.get("LANE_CAP_FULL_MAX", "6"))
+    HALF_MAX = float(os.environ.get("LANE_CAP_HALF_MAX", "10"))
 BASE_TOTAL = int(os.environ.get("LANE_CAP_TOTAL", "6"))  # 코어 3개 기준 적정 동시성
 MIN_HALF = 1
 
@@ -32,7 +36,7 @@ def _load1(load1=None):
     try:
         return float(os.getloadavg()[0])
     except Exception:
-        return 0.0
+        return HALF_MAX + 1  # fail-open 금지: 못 읽으면 off 구간 (20261221 갈래D)
 
 
 def band(load1=None):

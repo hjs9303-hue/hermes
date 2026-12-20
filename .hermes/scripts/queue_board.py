@@ -233,9 +233,49 @@ QUAD_SIZE_PENALTY = {"작음": 0.0, "small": 0.0, "light": 0.0,
 
 
 def quad_sort_mode():
-    """대기 정렬 방식. 기본 quadrant(4분면), QUEUE_SORT=legacy 면 예전 정렬."""
+    """대기 정렬 방식.
+
+    기본 quadrant(4분면) · QUEUE_SORT=legacy 면 예전 정렬 ·
+    QUEUE_SORT=score 면 0원 정수 스코어(simple_score) 정렬(261220-V3A).
+    """
     m = str(os.environ.get("QUEUE_SORT") or "").strip().lower()
+    if m == "score":
+        return "score"
     return "legacy" if m in ("legacy", "old", "prio", "priority", "off", "0", "false") else "quadrant"
+
+
+QSCORE_SIZE_BONUS = {"작음": 15, "small": 15, "light": 15,
+                     "중간": 5, "medium": 5, "보통": 5,
+                     "큼": -999, "large": -999, "xl": -999, "우산": -999}
+
+
+def simple_score(meta):
+    """261220-V3A: 0원 정수 스코어. 클수록 먼저 집는다.
+
+    score = impact*30 + unblocks*20 + size_bonus - retry_penalty*25
+      impact       P0/상=3 · P1/중=2 · 그 밖=1
+      unblocks     후속·자식 수(chain 의 '|any|' 꼬리 수, 상한 3)
+      size_bonus   light +15 · medium +5 · 큼·우산 -999(실행팀 선점 차단)
+      retry_penalty return_count + release_count
+    """
+    meta = meta or {}
+    prio = meta_prio(meta)
+    impact = 3 if prio <= 0 else (2 if prio <= 2 else 1)
+    unblocks = 0
+    raw = str(meta.get("unblocks") or "").strip()
+    if raw.isdigit():
+        unblocks = int(raw)
+    else:
+        chain = str(meta.get("chain") or "")
+        unblocks = len([x for x in chain.split("\n") if x.strip()])
+        kids = str(meta.get("children") or "")
+        if kids:
+            unblocks = max(unblocks, len([x for x in kids.split(",") if x.strip()]))
+    unblocks = min(3, max(0, unblocks))
+    size = str(meta.get("size") or meta.get("tier") or "").strip().lower()
+    bonus = QSCORE_SIZE_BONUS.get(size, 0)
+    penalty = _q_int(meta.get("return_count")) + _q_int(meta.get("release_count"))
+    return impact * 30 + unblocks * 20 + bonus - penalty * 25
 
 
 def _q_int(v, default=0):
@@ -412,14 +452,71 @@ def quad_info(meta, body="", mtime_h=None, now=None):
     dyn = -(u * 2.0 + i * 1.0) + size_pen - aging
     return {"q": q, "label": QUAD_LABELS[q], "urgent": u, "important": i,
             "age_h": round(age, 2), "dyn": round(dyn, 3),
-            "score": round(q * 100.0 + dyn, 3), "why": "·".join(why)}
+            "score": round(q * 100.0 + dyn, 3),
+            "simple_score": simple_score(meta),  # 261220-V3A: 0원 정수 스코어
+            "why": "·".join(why)}
 
 
 def order_key(meta, body="", mtime_h=None, name="", bias=0, mode=None):
     """대기 티켓 정렬 키(작을수록 먼저). mode legacy 면 예전 그대로(우선순위 숫자·이름)."""
-    if (mode or quad_sort_mode()) == "legacy":
+    _m = mode or quad_sort_mode()
+    if _m == "legacy":
         return (meta_prio(meta), bias, name)
+    if _m == "score":
+        # 스코어는 클수록 먼저 → 음수로 뒤집는다.
+        return (-simple_score(meta), bias, name)
     return (quad_info(meta, body, mtime_h)["score"], bias, name)
+
+
+def cmd_dbself(a):
+    """261220-V3A 자기검증: 임시 DB 에 WAL 을 걸고 동시 쓰기 4레인 x 25회를 돌려
+    'database is locked' 로 실패한 횟수(BOARD_BUSY 상당)가 0 인지 확인한다."""
+    import json as _json, tempfile, threading
+    d = tempfile.mkdtemp(prefix="qdbself_")
+    db = os.path.join(d, "self.db")
+    con = _qdb_connect(db)
+    mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+    con.execute("CREATE TABLE IF NOT EXISTS t (k TEXT PRIMARY KEY, n INTEGER)")
+    for i in range(4):
+        con.execute("INSERT OR IGNORE INTO t VALUES (?, 0)", ("k%d" % i,))
+    con.close()
+    fails = []
+    done = []
+
+    def lane(idx):
+        c = _qdb_connect(db)
+        try:
+            for i in range(25):
+                key = "k%d" % ((idx + i) % 4)
+
+                def work(cc, key=key):
+                    cc.execute("UPDATE t SET n = n + 1 WHERE k = ?", (key,))
+
+                ok, err, tries = _qdb_write(c, work)
+                if ok:
+                    done.append(tries)
+                else:
+                    fails.append(str(err))
+        finally:
+            c.close()
+
+    th = [threading.Thread(target=lane, args=(i,)) for i in range(4)]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    c = _qdb_connect(db, readonly=True)
+    total = c.execute("SELECT SUM(n) FROM t").fetchone()[0]
+    c.close()
+    out = {"journal_mode": str(mode).lower(), "writes_ok": len(done),
+           "writes_total": 100, "busy_failures": len(fails),
+           "retried_writes": len([x for x in done if x > 1]),
+           "sum_counter": total,
+           "sample_fail": fails[:3], "db_dir": d}
+    print(_json.dumps(out, ensure_ascii=False))
+    ok_all = (out["journal_mode"] == "wal" and out["busy_failures"] == 0
+              and out["sum_counter"] == 100)
+    return 0 if ok_all else 1
 
 
 def cmd_quadrant(a):
@@ -504,9 +601,13 @@ def parse_resume(raw):
         except ValueError:
             continue
     try:
-        return datetime.fromisoformat(s)
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
     except ValueError:
         return None
+    # [261221-445] 시간대 붙은 값(+09:00)은 현지 naive 로 바꾼다.
+    # 여기서 aware 를 그대로 돌려주면 resume_blocked_until·cmd_release 의
+    # `datetime.now()`(naive) 와 비교할 때 TypeError 로 죽는다.
+    return d.astimezone().replace(tzinfo=None) if d.tzinfo else d
 
 
 def resume_blocked_until(meta):
@@ -554,6 +655,14 @@ def _split_file_field(raw):
         return out
     for part in s.replace(";", ",").replace("|", ",").split(","):
         x = part.strip().strip('"').strip("'")
+        # 2026-12-21 갈래B: "a.py b.py" 공백 나열도 파일별로 쪼갠다
+        toks = x.split()
+        if len(toks) > 1 and all(("/" in tok or "." in tok) for tok in toks):
+            for tok in toks:
+                tok = tok.strip('"').strip("'")
+                if tok and tok not in out:
+                    out.append(tok)
+            continue
         if x and x not in out:
             out.append(x)
     return out
@@ -570,7 +679,7 @@ def _body_target_files(body):
     if cut >= 0:
         text = text[:cut]
     out = []
-    for m in re.finditer(r"^[ \t]*target_file:[ \t]*(.+?)[ \t]*$", text, re.M):
+    for m in re.finditer(r"^[ \t]*(?:target_file|target|files):[ \t]*(.+?)[ \t]*$", text, re.M):
         for s in _split_file_field(m.group(1)):
             if s.lower() not in ("none", "null", "-") and s not in out:
                 out.append(s)
@@ -604,34 +713,46 @@ def _ticket_files(meta, body=None):
 
 
 _FILE_LOCK_STALE_SEC = 3 * 3600
-_FILE_LOCK_DEAD_STATUS = {"idle", "human", "limit", "dead", "offline", "limit_waiting", "near_limit", "quota", "blocked", "error"}
+# 2026-12-21 갈래B: idle/human/한도 상태는 잠금 면제가 아니다(진행중 5티켓 동시 점유 원인).
+_FILE_LOCK_DEAD_STATUS = {"dead", "offline"}
 
 
 def _active_lock_exempt(meta, ticket_path=None, claimed_by=""):
     """진행중 티켓이 파일 잠금을 지금 행사하지 않는 상태인가.
 
-    261218-개선3: _cmd_claim_locked 에 있던 예외(blocked_reason · wait_human ·
-    3시간 무진행 · 죽은 일꾼 상태)를 한 곳에 모아 _busy_files/_active_target_map/
-    _claim_gate_block/claim 이 같은 기준을 쓰게 한다.
+    2026-12-21 갈래B: 예전에는 blocked_reason·wait_human·일꾼 상태
+    (idle/human/한도)만으로 잠금이 풀려 같은 파일을 여러 티켓이 동시에
+    잡았다(queue_board.py 진행중 5건). 이제 면제는 ①파일 잠금을 기다리는
+    티켓 자체 ②3시간 무진행 ③죽은 일꾼+30분 무진행 ④임대 만료+1시간
+    무진행일 때만이다. 막힌 티켓의 회수는 reap/release 가 맡는다.
     """
     m = meta or {}
-    if str(m.get("blocked_reason") or "").strip():
+    _br = str(m.get("blocked_reason") or "").strip()
+    if _br.startswith("동일 파일 충돌") or _br.startswith("파일 잠금"):
         return True
-    if str(m.get("wait_human") or "").strip().lower() in ("1", "true", "yes", "y"):
-        return True
+    age = None
     if ticket_path is not None:
         try:
-            if (time.time() - Path(ticket_path).stat().st_mtime) > _FILE_LOCK_STALE_SEC:
+            age = time.time() - Path(ticket_path).stat().st_mtime
+        except Exception:
+            age = None
+    if age is not None and age > _FILE_LOCK_STALE_SEC:
+        return True
+    if age is not None and age > 3600:
+        try:
+            _lease = parse_resume(m.get("lease_until"))
+            if _lease is not None and _lease < datetime.now():
                 return True
         except Exception:
             pass
-    who_has = str(m.get("claimed_by") or "").strip() or str(claimed_by or "").strip()
-    try:
-        ws = _worker_status(_norm_who(who_has) or who_has)
-        if ws and str(ws.get("status") or "").lower() in _FILE_LOCK_DEAD_STATUS:
-            return True
-    except Exception:
-        pass
+    if age is not None and age > 1800:
+        who_has = str(m.get("claimed_by") or "").strip() or str(claimed_by or "").strip()
+        try:
+            ws = _worker_status(_norm_who(who_has) or who_has)
+            if ws and str(ws.get("status") or "").lower() in _FILE_LOCK_DEAD_STATUS:
+                return True
+        except Exception:
+            pass
     return False
 
 
@@ -874,6 +995,71 @@ LEDGER_MAX_AGE_SEC = int(os.environ.get("QUEUE_LEDGER_MAX_AGE_SEC", "900"))
 _LEDGER_MEMO = {"sig": None, "at": 0.0, "rows": None}
 
 
+# ---------- 261220-V3A: SQLite WAL 접속 + BEGIN IMMEDIATE 지터 재시도 ----------
+# 왜: 큐 장부·상태 DB 를 여러 일꾼이 동시에 만질 때 'database is locked' 로 쓰기가
+#     통째로 튕기고 갱신이 유실됐다. WAL + busy_timeout + 짧은 쓰기 3회 지터 재시도로
+#     잠금 대기를 흡수한다. 트랜잭션 안에는 파일 I/O·네트워크·긴 계산을 넣지 않는다.
+QDB_BUSY_TIMEOUT_MS = int(os.environ.get("QUEUE_DB_BUSY_TIMEOUT_MS", "5000"))
+QDB_WRITE_ATTEMPTS = int(os.environ.get("QUEUE_DB_WRITE_ATTEMPTS", "3"))
+
+
+def _qdb_connect(db_path, readonly=False):
+    """WAL·synchronous=NORMAL·busy_timeout 고정 접속. 읽기 전용이면 mode=ro."""
+    import sqlite3
+    if readonly:
+        con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5.0)
+        try:
+            con.execute("PRAGMA busy_timeout=%d" % QDB_BUSY_TIMEOUT_MS)
+        except Exception:
+            pass
+        return con
+    con = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+    for pragma in ("PRAGMA journal_mode=WAL",
+                   "PRAGMA synchronous=NORMAL",
+                   "PRAGMA busy_timeout=%d" % QDB_BUSY_TIMEOUT_MS,
+                   "PRAGMA wal_autocheckpoint=500"):
+        try:
+            con.execute(pragma)
+        except Exception:
+            pass
+    return con
+
+
+def _qdb_is_busy(exc):
+    s = str(exc).lower()
+    return ("locked" in s) or ("busy" in s)
+
+
+def _qdb_write(con, fn, attempts=None):
+    """BEGIN IMMEDIATE → fn(con) → COMMIT. 잠김이면 ROLLBACK 후 지터 재시도.
+
+    지터: 0.03*(2**시도) + random(0, 0.02) 초 — 같은 순간에 몰린 재시도를 흩는다.
+    반환: (ok, 마지막예외 또는 None, 시도횟수)
+    """
+    import random
+    n = QDB_WRITE_ATTEMPTS if attempts is None else max(1, int(attempts))
+    last = None
+    for attempt in range(n):
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                fn(con)
+                con.execute("COMMIT")
+                return True, None, attempt + 1
+            except Exception:
+                try:
+                    con.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        except Exception as e:
+            last = e
+            if not _qdb_is_busy(e) or attempt == n - 1:
+                return False, e, attempt + 1
+            time.sleep(0.03 * (2 ** attempt) + random.uniform(0, 0.02))
+    return False, last, n
+
+
 def _ledger_rows(max_age=None):
     """장부(DB11)의 tickets 행과 장부 나이(초)를 돌려준다. 못 읽거나 오래됐으면 None."""
     if str(os.environ.get("QUEUE_LEDGER", "1")).strip() == "0":
@@ -886,7 +1072,7 @@ def _ledger_rows(max_age=None):
             rows = _LEDGER_MEMO["rows"]
         else:
             import sqlite3
-            con = sqlite3.connect("file:%s?mode=ro" % LEDGER_DB, uri=True, timeout=2)
+            con = _qdb_connect(LEDGER_DB, readonly=True)  # 261220-V3A: busy_timeout 고정
             try:
                 rows = con.execute(
                     "SELECT id, status, folder, owner, ready, title, mtime, seen_at FROM tickets").fetchall()
@@ -1725,16 +1911,27 @@ def _done_ids(root):
 
 
 
+def _dep_ids(raw):
+    """depends_on/waiting_for 값에서 티켓 번호만 뽑는다.
+
+    2026-12-21 갈래B: ["261220-PAIN1", "261220-AUDIT2"] JSON 나열,
+    쉼표·공백 나열, 단일 번호를 모두 같은 규칙으로 읽는다. 예전 claim
+    게이트는 전체 문자열을 한 번호로 봐서 JSON 선행이 영영 안 풀렸다.
+    """
+    out = []
+    for x in re.findall(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?", str(raw or "")):
+        if x not in out:
+            out.append(x)
+    return out
+
+
 def waiting_unmet(meta, root):
     """waiting_for 가 있고 그 티켓이 아직 완료되지 않았으면 True(지금 잡으면 안 됨)."""
-    raw = (meta.get("waiting_for") or "").strip()
-    if not raw:
-        return False
-    need = [x.strip().upper() for x in raw.replace(",", " ").replace("|", " ").split() if x.strip()]
+    need = _dep_ids((meta or {}).get("waiting_for"))
     if not need:
         return False
-    done = _done_ids(root)
-    return any(n not in done for n in need)
+    done = {str(x).upper() for x in _done_ids(root)}
+    return any(n.upper() not in done for n in need)
 
 
 
@@ -2024,9 +2221,24 @@ def _prune_stale_reservations(dry=False):
     return dropped
 
 
+def _designated_owner(meta):
+    """지정 담당자. owner 가 any/빈값이면 fallback_owner 지정을 따른다.
+
+    2026-12-21 갈래B: 261219-270 은 muse_4_2 지정이 fallback_owner 에만
+    남아 owner=any 로 풀리며 아무나 잡았다. 지정은 반납·자동반납 뒤에도
+    살아 있어야 한다.
+    """
+    m = meta or {}
+    for k in ("owner", "fallback_owner"):
+        v = str(m.get(k) or "").strip().lower()
+        if v and v not in ("any", "미정", "none", "null"):
+            return v
+    return ""
+
+
 def _owner_allowed(meta, who, path=None):
     """261218-10148: owner가 지정된 티켓은 그 담당자만 선점 가능. owner=any만 누구나."""
-    owner = (meta.get("owner") or "").strip().lower()
+    owner = _designated_owner(meta)
     w = (who or "").strip().lower()
     if not owner or owner in ("any", "미정", "none", "null"):
         base_w = w.split("_")[0]
@@ -2048,7 +2260,7 @@ def usable(path, meta, who, help_others=False):
     # 261217-136 (제안 136): 머리말 id 가 비어 있는 손상 티켓은 [?] 로 선점하지 않는다.
     if not str((meta or {}).get("id") or "").strip():
         return False
-    owner = (meta.get("owner") or "").strip().lower()
+    owner = _designated_owner(meta)
     w = (who or "").strip().lower()
     # 헤르메스 입구 차단 (261216-237, 지우님 강제성 지시 2026-12-16):
     # 헤르메스 계열은 선작업 표시(제목 [선작업]·prework·lane)가 있는 티켓만 집는다. owner=any여도 본티켓은 거절.
@@ -3748,7 +3960,12 @@ def cmd_list(a):
         except Exception:
             _mt_h = None
         _qi = quad_info(m, body, _mt_h)
-        _k = (meta_prio(m), p.name) if _mode == "legacy" else (_qi["score"], p.name)
+        if _mode == "legacy":
+            _k = (meta_prio(m), p.name)
+        elif _mode == "score":  # 261220-V3A: 0원 정수 스코어 정렬(클수록 먼저)
+            _k = (-simple_score(m), p.name)
+        else:
+            _k = (_qi["score"], p.name)
         pend.append((_k, p, m, body, _qi))
     _n_free = _n_block = 0
     for _k, p, m, body, _qi in sorted(pend, key=lambda t: t[0]):
@@ -3770,7 +3987,9 @@ def cmd_list(a):
                 gm += " · (진행중 사본 있음)"
         except Exception:
             pass
-        say(f"- [{m.get('id','?')}] {p.name} · {_qi['q']}분면 {_qi['label']} 점수={_qi['score']:.1f}"
+        _sm = _qi.get("simple_score")
+        _ss = f" · 스코어={_sm}" if (_mode == "score" and _sm is not None) else ""
+        say(f"- [{m.get('id','?')}] {p.name} · {_qi['q']}분면 {_qi['label']} 점수={_qi['score']:.1f}{_ss}"
             f" · owner={m.get('owner','any')}"
             f"{'/fallback='+m['fallback_owner'] if m.get('fallback_owner') else ''}"
             f" · pri={m.get('priority') or m.get('prio','?')}({meta_prio(m)}) · 규모={sz} · {m.get('status','')} · {vc}{ra}{gm}")
@@ -4182,8 +4401,8 @@ def _claim_gate_block(meta, root, body=None, who=None):
             return f"선행 대기(waiting_for: {str(meta.get('waiting_for') or '').strip()})"
     except Exception:
         pass
-    _own = str(meta.get("owner") or "").strip()
-    if _own and _own.lower() not in ("any", "미정", "none", "null"):
+    _own = _designated_owner(meta)
+    if _own:
         if who is None:
             return f"담당 지정(owner: {_own})"
         if not _owner_allowed(meta, who):
@@ -4254,6 +4473,13 @@ def _claim_gate_block(meta, root, body=None, who=None):
     #   music.html 모듈 락(_clash_files) 기준으로 판정하고, 막힘·사람답 대기·stale·죽은 일꾼은
     #   잠금에서 뺀다. core_lock.py 가 열어 둔 파일도 잠긴 것으로 본다.
     _mine_files = _ticket_files(meta, body)
+    # 2026-12-21 갈래B: files 메타가 없으면 잠금이 비어 동시 수정이 난다.
+    # 검수·선작업·readonly 가 아니면 메타를 채우기 전에는 선점하지 않는다.
+    if not _mine_files and not _is_readonly(meta) \
+            and str(meta.get("stage") or "").strip() not in ("검수", "선작업") \
+            and not is_prework_meta(meta):
+        return ("FILES_META_MISSING: files:/target_file: 메타 없음 — "
+                "대상 파일을 적어야 선점할 수 있습니다(파일 잠금 강제)")
     if _mine_files:
         # 261218-RC01 P0-1: 대기 1건마다 진행중 폴더를 glob+read 하던 것(58회·실측 22.8초)을
         #   한 번 만든 지도(_active_target_map, 파일 지문이 바뀌면 다시)로 바꾼다.
@@ -4265,17 +4491,14 @@ def _claim_gate_block(meta, root, body=None, who=None):
         if _cl_hit:
             return f"동일 파일 충돌 차단({_cl_hit[0]} · 파일 잠금 열림)"
     # 261218 피클1->피클2: 미완료 선행 티켓(depends_on) 차단
-    _dep = str(meta.get("depends_on") or "").strip().strip("\"'")
-    if _dep and _dep not in ("none", "null", "-"):
-        # 261218-RC01 P0-1: 완료 1,320장 rglob(장마다 ~0.8초) 대신 장부(DB11)의 완료 id 로 먼저 묻는다.
-        #   장부를 못 쓰면(없음·오래됨) 예전처럼 완료 폴더를 rglob 한다(폴백).
-        _done_ids = _ledger_ids("완료")
-        if _done_ids is not None:
-            _done_hits = [i for i in _done_ids if _dep in i]
-        else:
-            _done_hits = list(Path(root, "완료").rglob(f"*{_dep}*.md"))
-        if not _done_hits:
-            return f"선행 티켓 미완료({_dep})"
+    # 2026-12-21 갈래B: JSON 나열 포함 복수 선행을 전부 검사한다.
+    _deps = [d for d in _dep_ids(meta.get("depends_on"))
+             if d.upper() != str(meta.get("id") or "").upper()]
+    if _deps:
+        _done_upper = {str(x).upper() for x in _done_ids(root)}
+        _unmet = [d for d in _deps if d.upper() not in _done_upper]
+        if _unmet:
+            return f"선행 티켓 미완료({', '.join(_unmet)})"
     return ""
 
 
@@ -4379,6 +4602,36 @@ def _hermes_allowed_ticket(meta, body=""):
     return False
 
 
+STALE_HUMAN_MIN = 30   # 261219-S02: 이보다 낡은 human 꼬리표는 '추정'으로 본다
+
+
+def _human_tag_is_stale(who, ws_updated):
+    """261219-S02: 상태 파일의 human 꼬리표가 낡았고 지우님 실제 지시가 없으면 True.
+
+    생존확인 핑 무응답이 남긴 human 은 지우님 지시가 아니다(제안 485·542).
+    실제 지시는 state/worker_directives.json 의 kind=human 으로 구분한다.
+    """
+    try:
+        import worker_verdict as _wv
+        # 저장된 지시만 본다. directive_for() 는 상태 파일의 human 을 그대로 지시로
+        # 되돌려 주므로(옛 기록 호환) 쓰면 지금 판정하려는 꼬리표를 스스로 증거로 삼는다.
+        _d = (_wv.load_directives() or {}).get(who) or {}
+        if str(_d.get("kind") or "") == "human":
+            _rst = _wv.parse_ts(_d.get("reset_at"))
+            if _rst is None or _rst > _wv.now():
+                return False   # 아직 살아 있는 지우님 지시 -> 막는다
+    except Exception:
+        return False           # 지시를 못 읽으면 안전하게 막는 쪽
+    try:
+        import worker_verdict as _wv
+        _at = _wv.parse_ts(ws_updated)
+        if _at is None:
+            return False
+        return (_wv.now() - _at).total_seconds() / 60.0 >= STALE_HUMAN_MIN
+    except Exception:
+        return False
+
+
 def _worker_claim_block(who):
     """261218-10148: 쿼터 소진·휴먼 담당자 선점 입구 차단 (마지막 활동 + 충전 시간 판정)."""
     w = _norm_who(who)
@@ -4388,11 +4641,13 @@ def _worker_claim_block(who):
     ws_path = hermes_home / "worker_status" / f"{w}.json"
     ws_status = ""
     ws_reset = ""
+    ws_updated = ""
     try:
         if ws_path.exists():
             _d = json.loads(ws_path.read_text(encoding="utf-8"))
             ws_status = str(_d.get("status") or "").strip().lower()
             ws_reset = str(_d.get("reset_at") or "").strip()
+            ws_updated = str(_d.get("updated_at") or "").strip()
     except Exception:
         pass
     try:
@@ -4404,7 +4659,9 @@ def _worker_claim_block(who):
             return f"HUMAN_BLOCKED:{w}: {_v_why or '휴먼·쿼터 대기 중'}"
         # 261219-919: 판정기가 '일하는 중/빈손(배정 가능)'이라 했는데 상태 파일의 human 글자만
         # 보고 막던 불일치. 판정기의 최신 활동 우선이 상태 파일보다 위다 → 판정을 따른다.
-        if _v_state in ("working", "idle"):
+        # 261219-S02: 판정기가 human 이 아니라고 했으면(resting·suspect_* 포함) 상태 파일
+        # 글자만 보고 막지 않는다. 낡은 human 꼬리표가 그 이름을 영구 차단하던 자리.
+        if _v_state:
             return ""
     except Exception:
         _v_state = ""
@@ -4419,6 +4676,10 @@ def _worker_claim_block(who):
             except Exception:
                 pass
         if not _reset_passed and _v_state != "working":
+            # 261219-S02: 판정기를 못 쓸 때(예외)만 상태 파일 글자를 믿는다. 이때도 지우님
+            # 실제 지시가 없고 꼬리표가 30분 넘게 낡았으면 '추정'으로 보고 막지 않는다.
+            if _human_tag_is_stale(w, ws_updated):
+                return ""
             return f"QUOTA_HUMAN_BLOCKED:{w}: 상태={ws_status}" + (f" (충전={ws_reset})" if ws_reset else "")
     return ""
 
@@ -4655,13 +4916,21 @@ def _cmd_claim_locked(a):
                     return
     except Exception:
         pass
-    # 261221 muse_4: 선점 입구 부하 게이트 — load1>12면 일반 선점 거부, prio 0/1 통과
+    # 20261221 갈래D: 선점 부하 게이트 임계값을 레인상한 off 구간(>10)과 통일.
+    # 옛 >12는 레인상한(>10)에 가려 발동 불가였고, 예외 시 통과(fail-open)였다.
     try:
-        _load1 = float(open("/proc/loadavg").read().split()[0])
-        if _load1 > 12 and meta_prio(meta) > 1:
+        import load_thresholds as _lt
+        _load1, _lerr = _lt.load1()
+        if _load1 is None:
+            if meta_prio(meta) > 1:
+                _lt.log_event("claim", "load_read_fail_block", None, _lerr)
+                say(f"LOAD_GATE:{a.id}: 부하를 읽지 못해 일반 선점을 막습니다(fail-open 금지). (prio 0/1 긴급은 통과)")
+                return
+        elif _load1 > _lt.CLAIM_MAX and meta_prio(meta) > 1:
+            _lt.log_event("claim", "block", round(_load1, 2), f"id={a.id}")
             say(f"LOAD_GATE:{a.id}: 부하 {_load1:.1f} 로 높아 일반 선점을 막습니다 — 진행 중 작업이 끝나 부하가 내려간 뒤 가져가세요. (prio 0/1 긴급은 통과)")
             return
-    except Exception:
+    except ImportError:
         pass
     # 261221-49: 레인 상한 게이트 — 부하 6~10 은 절반, >10 은 긴급(prio 0/1)만 (lane_cap.py)
     try:
@@ -5645,7 +5914,8 @@ def _close(a, status, verb):
                 # 검사 없음은 가짜 완료가 아니다 — 벌칙 없이 보강 대기로 돌린다.
                 append_log(p, f"{who}: 검사 없어 보강 대기로 돌림 — 검사 명령을 붙인 뒤 다시 완료하세요")
                 write_fm(p, meta, parse(p)[1],
-                         {"status": "대기", "claimed_by": "", "owner": "any",
+                         {"status": "대기", "claimed_by": "",
+                          "owner": _designated_owner(meta) or "any",
                           "verify_level": "0", "verify_result": "보강 필요(검사 없음)"})
                 _wait = wait_lane_dir(root, meta)      # 261217-9910: 선작업은 보조/ 로
                 shutil.move(str(p), str(_wait / p.name))
@@ -5680,7 +5950,8 @@ def _close(a, status, verb):
                 append_log(p, f"{who}: 1단 검사뿐이라 완료 대신 보강 대기로 돌림 — "
                               "티켓 머리의 검사 명령을 실행하거나 화면 응답을 보는 검사로 고쳐 주세요")
                 write_fm(p, meta, parse(p)[1],
-                         {"status": "대기", "claimed_by": "", "owner": "any",
+                         {"status": "대기", "claimed_by": "",
+                          "owner": _designated_owner(meta) or "any",
                           "verify_level": str(_verify_level),
                           "verify_result": "보강 필요(1단 검사뿐)"})
                 _wait = wait_lane_dir(root, meta)      # 261217-9910: 선작업은 보조/ 로
@@ -6088,6 +6359,18 @@ def cmd_done(a):
                     return 8
         except Exception:
             pass
+    # 261220-GATE1: done 출구 하드 게이트 (py_compile · 앱 수정 시 8082 5앱 · verify_cmd + 안전밸브 4종)
+    if not getattr(a, "no_gate", False):
+        try:
+            import done_exit_hard_gate as _dehg1
+            _gp_g1, _gm_g1 = find_ticket(a.root, a.id)
+            _ok_g1, _msgs_g1 = _dehg1.check_exit_hard_gate(a, _gp_g1, _gm_g1)
+            for _mg1 in _msgs_g1:
+                say(_mg1)
+            if not _ok_g1:
+                return 8
+        except Exception as _eg1:
+            say(f"[경고] done_exit_hard_gate 예외 통과: {_eg1}")
     try:
         _dp, _dm = find_ticket(a.root, a.id)
     except Exception:
@@ -6129,8 +6412,9 @@ def cmd_block(a):
             import re as _re
             txt = p.read_text(encoding="utf-8", errors="ignore")
             txt = txt.replace('status: "진행중"', 'status: "대기"').replace("status: 진행중", "status: 대기")
+            _keep_owner = _designated_owner(meta) or "any"
             for ow_line in [ln for ln in txt.splitlines()[:25] if ln.startswith("owner:")]:
-                txt = txt.replace(ow_line, 'owner: "any"', 1)
+                txt = txt.replace(ow_line, f'owner: "{_keep_owner}"', 1)
             for cb_line in [ln for ln in txt.splitlines()[:25] if ln.startswith("claimed_by:")]:
                 txt = txt.replace(cb_line, 'claimed_by: ""', 1)
             if "block_bounce_count:" in txt:
@@ -6171,22 +6455,43 @@ def _report_block_to_team_bus(ticket_id, reason, who=""):
 
 
 def cmd_normalize(a):
-    """문자열 우선순위(high/normal/low)를 숫자로 바꿔 정렬이 실제로 먹게 한다."""
-    root = a.root
+    """표기 정규화 (20261221 갈래D 확장): priority P0/P1·문자열·prio·누락, owner 누락.
+
+    규칙: priority는 숫자 하나로(P0=0,P1=1,high=1,normal=5,low=9,누락=5),
+    prio 칸은 priority로 합치고, owner 누락은 any(집는 때 정한다).
+    대상은 대기+진행중+보류(완료·취소는 역사라 건드리지 않음).
+    """
+    root = Path(a.root)
     changed = []
-    for p in pending_files(root) + active_files(root):
-        meta, body = parse(p)
-        raw = meta.get("priority")
-        if raw is None:
-            continue
+    _hold = [p for p in (root / "보류").glob("*.md") if ".bak" not in p.name] if (root / "보류").is_dir() else []
+    for p in pending_files(root) + active_files(root) + _hold:
         try:
-            int(str(raw).strip())
+            meta, body = parse(p)
+        except Exception:
             continue
-        except ValueError:
-            pass
-        new = prio_value(raw)
-        write_fm(p, meta, body, {"priority": new, "priority_raw": str(raw)})
-        changed.append((p.name, raw, new))
+        upd = {}
+        raw = meta.get("priority")
+        if raw is None or str(raw).strip() == "":
+            raw2 = meta.get("prio")
+            upd["priority"] = prio_value(raw2, 5) if raw2 else 5
+            if raw2:
+                upd["priority_raw"] = str(raw2)
+        else:
+            s = str(raw).strip()
+            m = __import__("re").match(r"^[Pp](\d)$", s)
+            if m:
+                upd["priority"] = int(m.group(1)); upd["priority_raw"] = s
+            else:
+                try:
+                    int(s)
+                except ValueError:
+                    upd["priority"] = prio_value(s); upd["priority_raw"] = s
+        if not str(meta.get("owner") or "").strip():
+            upd["owner"] = "any"
+        if not upd:
+            continue
+        write_fm(p, meta, body, upd)
+        changed.append((p.name, raw, upd.get("priority", raw)))
     for name, raw, new in changed:
         say(f"[정리] {name}: priority {raw} → {new}")
     say(f"normalize 완료: {len(changed)}건 수정 (검사 {len(pending_files(root)) + len(active_files(root))}건)")
@@ -6263,6 +6568,7 @@ def _cmd_stage_handoff(a, root, p, meta, stage_to):
         "stage": "검수",
         "status": "대기",
         "owner": "any",
+        "fallback_owner": "",
         # 검수는 읽기 전용 — 파일 잠금을 쥐지 않아 다음 실행 티켓이 그 파일로 일할 수 있다.
         "readonly": "true",
         "claimed_by": "",
@@ -6681,15 +6987,30 @@ def _board_lock(cmd_name="", timeout=None):
     f = open(BOARD_LOCK_PATH, "a+", encoding="utf-8")
     got = False
     deadline = time.time() + _wait
+    _t0 = time.time()  # 20261221 갈래D: 잠금 경합 측정 (대기시간·BOARD_BUSY 기록)
+    def _lock_metric(action, wait_s):
+        try:
+            _mp = Path.home() / ".hermes/state/board_lock_events.jsonl"
+            _mp.parent.mkdir(parents=True, exist_ok=True)
+            with _mp.open("a", encoding="utf-8") as _mf:
+                _mf.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                      "cmd": cmd_name, "action": action,
+                                      "wait_ms": int(wait_s * 1000),
+                                      "pid": os.getpid()}, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
     try:
         while True:
             try:
                 _fcntl.flock(f.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
                 got = True
+                if time.time() - _t0 >= 0.5:
+                    _lock_metric("acquired_after_wait", time.time() - _t0)
                 break
             except (BlockingIOError, PermissionError):
                 # SMB 는 PermissionError, 로컬은 BlockingIOError. 둘 다 '아직 못 잡음'.
                 if time.time() >= deadline:
+                    _lock_metric("board_busy", time.time() - _t0)
                     raise BoardBusy(cmd_name, timeout=_wait)
                 time.sleep(0.05)
         try:
@@ -6750,6 +7071,8 @@ def main():
     p.add_argument("--no-event", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
+    # 261220-V3A: WAL·지터 재시도 자기검증(임시 DB, 실데이터 무접촉)
+    sub.add_parser("dbself", help="SQLite WAL·BEGIN IMMEDIATE 지터 재시도 자기검증")
     sp = sub.add_parser("quadrant", help="대기 티켓을 일의 4분면으로 분류해 동적 점수 순서로 본다")
     sp.add_argument("--limit", type=int, default=0, help="앞에서 몇 건만 (0=전체)")
     sp.add_argument("--compare", action="store_true", help="예전 정렬(우선순위 숫자·이름)과 순위 비교")
@@ -6876,7 +7199,8 @@ def main():
            "recheck": cmd_recheck,
            "syncmap": cmd_syncmap,
            "approve": cmd_approve,
-           "maint": cmd_maint, "quadrant": cmd_quadrant, "pmerge": cmd_pmerge}[a.cmd]
+           "maint": cmd_maint, "quadrant": cmd_quadrant, "pmerge": cmd_pmerge,
+           "dbself": cmd_dbself}[a.cmd]
     # 보드 락: 상태 변경이 겹치지 않게 디스패치 전체를 감싼다(개선안 1, 2026-12-14).
     try:
         with _board_lock(a.cmd):

@@ -12,7 +12,7 @@ from pathlib import Path
 PRE_DEPLOY_GATE = Path("/home/fred9303/.hermes/scripts/pre_deploy_ui_gate.py")
 UI_CHECK_PY = Path("/home/fred9303/.hermes/venvs/ui-check/bin/python")
 POST_DEPLOY_SMOKE = Path("/home/fred9303/.hermes/scripts/post_deploy_smoke.py")
-GATE_APPS = {"index", "collab", "music", "shift", "study", "aptech", "invest"}  # 261221 muse_4: 배포 대상 전수 게이트
+GATE_APPS = {"index", "collab", "music", "shift", "study", "aptech", "invest", "deck", "life", "news", "work"}  # 20261221 갈래D: 게이트 11앱과 정합 (옛 7앱은 deck/life/news/work 우회 경로)
 
 
 def run_pre_deploy_gate(app_name: str) -> tuple[bool, str]:
@@ -52,6 +52,10 @@ APPS = {
     "study": {"entry": "study.html", "src_dir": "study_src", "route": "/study-app"},
     "aptech": {"entry": "aptech.html", "src_dir": "aptech_src", "route": "/aptech-app/"},
     "invest": {"entry": "invest.html", "src_dir": "invest_src", "route": "/invest-app/"},
+    "deck": {"entry": "deck.html", "src_dir": "deck_src", "route": "/deck.html"},
+    "life": {"entry": "life.html", "src_dir": "life_src", "route": "/life-app"},
+    "news": {"entry": "news.html", "src_dir": "news_src", "route": "/news"},
+    "work": {"entry": "work-app/index.html", "src_dir": "work_src", "route": "/work-app"},
 }
 
 

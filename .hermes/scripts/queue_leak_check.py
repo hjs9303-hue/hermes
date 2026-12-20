@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""queue_leak_check — 원장·파일잠금·ready 누수 검수 (읽기 전용, 무토큰).
+
+2026-12-21 갈래B: 고친 항목이 재발하면 hq_check_all 5분 묶음에서 바로 보이게 한다.
+판정 기준은 폴더 정본. queue.db·queue_ledger.db 는 미러라 폴더와 다르면 누수다.
+출력: JSON 한 줄. ok=false 여도 rc=0 (점검 묶음이 죽지 않게), --strict 면 rc=1.
+"""
+import datetime, json, pathlib, re, sqlite3, sys, time
+from collections import Counter, defaultdict
+
+SCRIPTS = pathlib.Path.home() / ".hermes/scripts"
+sys.path.insert(0, str(SCRIPTS))
+ROOT = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
+if not ROOT.exists():
+    ROOT = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+
+
+def main():
+    strict = "--strict" in sys.argv[1:]
+    import queue_board as qb
+    import queue_db as qdb
+
+    def files(folder):
+        return [p for _f, _s, _h, p in qdb.iter_tickets(ROOT) if _f == folder]
+
+    data = {}
+    for folder in ("대기", "진행중", "보류", "제안함"):
+        data[folder] = [(p,) + qb.parse(p) for p in files(folder)]
+    folder_by = {f: len(v) for f, v in data.items()}
+
+    # 1) 원장 3중 대조
+    db_by, ledger_by, ghost_doing, mismatch = {}, {}, -1, -1
+    try:
+        chk = qdb.check(ROOT)
+        mismatch = chk["mismatch_count"]
+        db_by = {k: chk["db_by"].get(k, 0) for k in folder_by}
+        ghost_doing = sum(1 for x in chk["extra_in_db"]
+                          if x.startswith("진행중/"))
+        # extra 목록은 상한이 있어 전체 유령은 DB에서 직접 센다
+        con = sqlite3.connect(
+            f"file:{pathlib.Path.home()}/.hermes/state/queue.db?mode=ro", uri=True)
+        db_doing = {r[0] for r in con.execute(
+            "SELECT filename FROM tickets WHERE folder='진행중'")}
+        folder_doing = {f"진행중/{p.parent.name}/{p.name}"
+                        for p, _m, _b in data["진행중"]}
+        ghost_doing = len(db_doing - folder_doing)
+        # 최근 1시간 이벤트 중복률
+        since = time.time() - 3600
+        ev = con.execute("SELECT ts,kind,ticket_id,detail FROM events "
+                         "WHERE ts>=? ORDER BY seq", (since,)).fetchall()
+        con.close()
+        last, dup = {}, 0
+        for ts, kind, tid, detail in ev:
+            k = (kind, tid, detail)
+            if k in last and ts - last[k] <= 2:
+                dup += 1
+            else:
+                last[k] = ts
+        event_dup_1h = {"events": len(ev), "dup_within_2s": dup}
+    except Exception as exc:
+        event_dup_1h = {"error": str(exc)[:120]}
+    try:
+        con = sqlite3.connect(
+            f"file:{pathlib.Path.home()}/.hermes/state/queue_ledger.db?mode=ro",
+            uri=True)
+        ledger_by = {k: 0 for k in folder_by}
+        for folder, n in con.execute(
+                "SELECT folder,COUNT(*) FROM tickets GROUP BY folder"):
+            if folder in ledger_by:
+                ledger_by[folder] = n
+        con.close()
+    except Exception:
+        ledger_by = {}
+
+    # 2) 파일 잠금: 진행중 동시 점유 + files 메타 누락
+    filemap = defaultdict(list)
+    missing_files = {}
+    for folder in ("대기", "진행중"):
+        missing_files[folder] = sum(
+            1 for _p, m, b in data[folder] if not qb._ticket_files(m, b))
+    for p, m, b in data["진행중"]:
+        if qb._active_lock_exempt(m, p, p.parent.name):
+            continue
+        for x in qb._ticket_files(m, b):
+            filemap[pathlib.Path(x).name].append(m.get("id") or p.name)
+    clashes = {k: sorted(set(v)) for k, v in filemap.items()
+               if len(set(v)) > 1}
+
+    # 3) ready 정합 + 보류 해제 잔류
+    index = defaultdict(set)
+    for folder in ("대기", "진행중", "보류", "제안함", "완료", "취소"):
+        for p in files(folder):
+            tid = qb.parse(p)[0].get("id", "")
+            if tid:
+                index[tid.upper()].add(folder)
+    tid_re = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?")
+    now = datetime.datetime.now()
+
+    def deps_done(m):
+        deps = [d for d in tid_re.findall(
+            " ".join(str(m.get(k) or "") for k in
+                     ("depends_on", "waiting_for", "blocked_reason",
+                      "hold_reason")))
+            if d.upper() != str(m.get("id") or "").upper()]
+        return bool(deps), all(index.get(d.upper(), set()) & {"완료", "취소"}
+                                for d in deps)
+
+    def resume_passed(m):
+        raw = str(m.get("resume_after") or "").strip()
+        return not raw or raw[:10] <= now.date().isoformat()
+
+    ready_true_blocked = ready_false_unlockable = 0
+    for p, m, b in data["대기"]:
+        ready = str(m.get("ready") or "").lower()
+        has, done = deps_done(m)
+        blockers = [k for k in ("blocked_reason", "hold_reason", "gate_reason",
+                                "blocked_by", "decision_owner")
+                    if str(m.get(k) or "").strip()]
+        if ready == "true" and (blockers or not resume_passed(m)
+                                or (has and not done)):
+            ready_true_blocked += 1
+        if ready == "false" and resume_passed(m) and has and done \
+                and not str(m.get("decision_owner") or "").strip():
+            ready_false_unlockable += 1
+    hold_overdue = hold_dep_done = 0
+    for p, m, b in data["보류"]:
+        has, done = deps_done(m)
+        if resume_passed(m) and str(m.get("resume_after") or "").strip():
+            hold_overdue += 1
+        if has and done and resume_passed(m):
+            hold_dep_done += 1
+
+    # 4) 270 담당 강제
+    t270 = {}
+    for p, m, b in data["진행중"] + data["대기"]:
+        if m.get("id") == "261219-270":
+            t270 = {"folder": p.parent.name, "owner": m.get("owner"),
+                    "fallback_owner": m.get("fallback_owner"),
+                    "claimed_by": m.get("claimed_by")}
+    designated_ok = (not t270 or t270.get("owner") == "muse_4_2"
+                     or t270.get("claimed_by") == "muse_4_2")
+
+    ledger_mismatch = sum(abs(folder_by[k] - ledger_by.get(k, 0))
+                          for k in folder_by) if ledger_by else -1
+    ok = (mismatch == 0 and ledger_mismatch == 0 and ghost_doing == 0
+          and not clashes and ready_true_blocked == 0
+          and ready_false_unlockable == 0 and designated_ok
+          and event_dup_1h.get("dup_within_2s", 0) == 0)
+    out = {"ok": ok, "folder": folder_by, "queue_db": db_by,
+           "ledger": ledger_by, "db_mismatch": mismatch,
+           "ledger_mismatch": ledger_mismatch, "ghost_doing": ghost_doing,
+           "event_dup_1h": event_dup_1h,
+           "file_clash_doing": clashes,
+           "files_meta_missing": missing_files,
+           "ready_true_blocked": ready_true_blocked,
+           "ready_false_unlockable": ready_false_unlockable,
+           "hold_resume_overdue": hold_overdue,
+           "hold_dep_done_residue": hold_dep_done,
+           "ticket270": t270, "ticket270_designated_ok": designated_ok}
+    print(json.dumps(out, ensure_ascii=False))
+    return 1 if (strict and not ok) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

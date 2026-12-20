@@ -35,7 +35,7 @@ SCRIPTS = "/home/fred9303/.hermes/scripts"
 TARGETS = [
     ("index", "http://127.0.0.1:8082/", "index.html", 200000),
     ("study", "http://127.0.0.1:8082/study-app", "study.html", 12000),
-    ("shift", "http://127.0.0.1:8082/shift-app", "shift.html", 250000),
+    ("shift", "http://127.0.0.1:8082/shift-app", "shift.html", 60000),  # 261221-417: JS/CSS 외부 분리 뒤 정상 합본 92,662B라 옛 250,000 기준이 정상본을 깨짐으로 판정했음
     ("music", "http://127.0.0.1:8082/music-app", "music.html", 35000),
     ("invest", "http://127.0.0.1:8082/invest.html", "invest.html", 120000),
 ]

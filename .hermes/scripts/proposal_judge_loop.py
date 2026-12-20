@@ -17,6 +17,29 @@ DROP_TITLE = ['결재 검토가 움직였어요','착수:','끝냈어요','반�
 HOLD_NAME = ['zero_routines_자동실행_연결끊김','메타개선루프_','자율발굴_긴급단순','구조검진','structure_xray','doc_lint','번호이원화']
 HOLD_WORDS = ['대표 1건으로 묶','전수조사','대규모','구조 재편']
 
+def _norm_title(t):
+    return re.sub(r'[^0-9a-z가-힣]+', '', str(t or '').lower())
+
+def _existing_titles():
+    # 20261221 갈래D: 중복 진입 검증 — 대기/진행중/보류에 같은 제목이 있으면 채택하지 않음
+    seen = {}
+    for sub in ('대기', '보류'):
+        d = Q / sub
+        if d.is_dir():
+            for p in d.glob('*.md'):
+                if '.bak' in p.name: continue
+                head = p.read_text(errors='ignore')[:2000]
+                m = re.search(r'^title:\s*"?([^"\n]+)', head, re.M)
+                if m: seen[_norm_title(m.group(1))] = f'{sub}/{p.name}'
+    d = Q / '진행중'
+    if d.is_dir():
+        for p in d.rglob('*.md'):
+            if '.bak' in p.name: continue
+            head = p.read_text(errors='ignore')[:2000]
+            m = re.search(r'^title:\s*"?([^"\n]+)', head, re.M)
+            if m: seen[_norm_title(m.group(1))] = f'진행중/{p.parent.name}/{p.name}'
+    return seen
+
 def judge(f):
     t = f.read_text(errors='ignore')
     head = t[:1500]
@@ -76,10 +99,19 @@ def main():
         return 2
     dry = args == ['--dry-run']
     before = counts(); moved = {'채택':0,'보류':0,'내림':0,'남김':0}
+    _existing = _existing_titles()
     dest = {'채택':WAIT,'보류':HOLD,'내림':CANCEL}
     for f in sorted(BOX.glob('*.md')):
         if '.bak' in f.name: continue
         v, why = judge(f)
+        if v == '채택':
+            _txt = f.read_text(errors='ignore')
+            _m = re.search(r'^title:\s*"?([^"\n]+)', _txt[:2000], re.M) or re.search(r'^#\s+(.+)$', _txt, re.M)
+            _dup = _existing.get(_norm_title(_m.group(1))) if _m else None
+            if _dup:
+                v, why = '남김', f'중복 진입 차단: 이미 {_dup}'
+            elif not all(re.search(rf'^{k}:', _txt[:2000], re.M) for k in ('id', 'title', 'ready')):
+                v, why = '남김', '메타(id/title/ready) 없음 — 보완 후 판정 (갈래D 입구 검증)'
         if v == '채택' and (len(list(WAIT.glob('*.md'))) >= WAIT_CAP or moved['채택'] >= ADOPT_PER_RUN) and not dry:
             v, why = '남김', '대기 상한·회당 한도'
         moved[v] += 1

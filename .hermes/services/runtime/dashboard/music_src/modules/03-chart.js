@@ -126,7 +126,9 @@
       var cached = null;
       try { cached = JSON.parse(localStorage.getItem("mw_chart_" + j.date) || "null"); } catch(e){}
       if (Array.isArray(cached) && cached.length){ donePastNo1(j, cached); return; } // 261220-MD1854B
-      fetch(CHART_API + "?date=" + j.date).then(function(r){ return r.json().then(function(d){ if(!r.ok || !d || !d.ok || !Array.isArray(d.items) || !d.items.length) throw new Error("지난 1위 조회 실패"); return d; }); }).then(function(d){ // 261220-MD1854B
+      var _pp=null; /* 261221-MD0026A 동기 오류여도 실패 기록 길로 가고 다음 날짜도 이어져요 */
+      try{ _pp=fetch(CHART_API + "?date=" + j.date); }catch(e){ _pp=Promise.reject(e); }
+      Promise.resolve(_pp).then(function(r){ return r.json().then(function(d){ if(!r.ok || !d || !d.ok || !Array.isArray(d.items) || !d.items.length) throw new Error("지난 1위 조회 실패"); return d; }); }).then(function(d){ // 261220-MD1854B /* 261221-MD0026A */
         donePastNo1(j, d.items);
       }).catch(function(){
         S.pastNo1Err = (S.pastNo1Err || []).concat([j.label + " " + shortLabel(j.date)]);
@@ -1373,7 +1375,9 @@ function loadChart(dateStr, attempt, seq){
       S.chartErr = "차트가 30초 안에 안 와서 기다리기를 멈췄어요. 다시 불러와 볼까요?";
       render();
     }, 30000);
-    fetch((curSrc() === "billboard" ? BILLBOARD_API : CHART_API) + "?date=" + dateStr + (curSrc() === "bugs" ? "&src=bugs" : ""), _chOpts).then(function(r){
+    var _chp=null; /* 261221-MD0026A 동기 오류여도 재시도·실패 안내 길로 가요 */
+    try{ _chp=fetch((curSrc() === "billboard" ? BILLBOARD_API : CHART_API) + "?date=" + dateStr + (curSrc() === "bugs" ? "&src=bugs" : ""), _chOpts); }catch(e){ _chp=Promise.reject(e); }
+    Promise.resolve(_chp).then(function(r){ /* 261221-MD0026A */
       /* 261220-MD2158B 본문 다 읽을 때까지 느림·시간제한 타이머 유지 */
       if (!r.ok) throw new Error("차트를 불러오지 못했어요 (" + r.status + ")");
       return r.json();

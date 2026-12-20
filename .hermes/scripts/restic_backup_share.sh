@@ -14,7 +14,7 @@ SOURCES=(
   "/mnt/nas_10tb/hermes/04_에이전트_협업/02_산출물_공부자료"
 )
 LOG="$HOME/.hermes/logs/restic_backup_share.log"
-MAX_LOAD="${MAX_LOAD:-6.0}"
+MAX_LOAD="${MAX_LOAD:-12.0}"  # 261221 갈래C: 6.0은 상시 초과로 영구 건너뜀
 
 log() { printf '%s %s\n' "$(date '+%F %T%z')" "$*" >> "$LOG"; }
 
@@ -58,6 +58,6 @@ esac
 if restic forget --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --prune --quiet >> "$LOG" 2>&1; then
   log "FORGET/PRUNE OK"
 else
-  log "FORGET/PRUNE FAIL rc=$?"
+  log "FORGET/PRUNE FAIL rc=$?"; exit 1
 fi
 log "DONE"

@@ -229,10 +229,12 @@
       var cbs = S._ytCbs || []; S._ytCbs = [];
       cbs.forEach(function(f){ try { f(); } catch(e){} });
     };
-    var tag = document.createElement("script");
-    tag.src = "https://www.youtube.com/iframe_api";
-    tag.onerror = function(){ S._ytLoading = false; S._ytCbs = []; toast("영상을 불러오지 못했어요"); videoFail(); };
-    document.head.appendChild(tag);
+    try { /* 261221-MD0022D 붙이기가 동기 오류여도 불러오는 중으로 굳지 않고 실패 길로 가요 */
+      var tag = document.createElement("script");
+      tag.src = "https://www.youtube.com/iframe_api";
+      tag.onerror = function(){ S._ytLoading = false; S._ytCbs = []; toast("영상을 불러오지 못했어요"); videoFail(); };
+      document.head.appendChild(tag);
+    } catch(e){ S._ytLoading = false; S._ytCbs = []; toast("영상을 불러오지 못했어요"); videoFail(); } /* 261221-MD0022D */
   }
   function videoFail(why){
     if (!S.videoMode) return;

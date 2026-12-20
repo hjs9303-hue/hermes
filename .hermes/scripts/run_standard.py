@@ -18,6 +18,7 @@ import py_compile
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -76,7 +77,9 @@ COMMANDS = [
     ("packet-check", "작업패킷 JSON이 소형 배치 스키마(target 1~2개·10분 컷)를 지키는지 검증"),
     ("map-tags", "조사지도 파일명을 P1~P8 프로젝트로 0원 자동 태깅해 건수 보고 (읽기만)"),
     ("bak-scan", "스킬 폴더 .bak/backups dry-run 스캔·매핑 생성 (이동·삭제 없음)"),
+    ("conveyor", "0원 선처리 2단 컨베이어: 표준 레시피 티켓 verify_cmd 자동 실행, 실패·custom만 LLM 인계 (--apply)"),
 ]
+
 
 
 def cmd_list(_a):
@@ -438,6 +441,155 @@ def cmd_bak_scan(a):
     return 0
 
 
+
+# ---------- 261220-1182: 0원 선처리 2단 컨베이어 ----------
+CONVEYOR_LOG = HOME / ".hermes" / "state" / "run_standard_conveyor.jsonl"
+CONVEYOR_HANDOFF = HOME / ".hermes" / "state" / "run_standard_handoff.jsonl"
+
+
+def _conveyor_meta(path):
+    """티켓 머리말(--- ... ---)만 얕게 읽는다."""
+    meta = {}
+    try:
+        head = Path(path).read_text(encoding="utf-8", errors="ignore")[:4000]
+    except Exception:
+        return meta
+    if not head.startswith("---"):
+        return meta
+    end = head.find("\n---", 3)
+    block = head[3:end] if end > 0 else head
+    for line in block.splitlines():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        k = k.strip()
+        if k and re.match(r"^[A-Za-z_][\w-]*$", k):
+            meta[k] = v.strip().strip('"').strip("'")
+    return meta
+
+
+def _conveyor_is_standard(meta):
+    """표준 레시피(1~10) 또는 단순 정리·점검·색인 낱말이면 0원 처리 후보."""
+    r = str(meta.get("recipe") or "").strip()
+    if r in [str(i) for i in range(1, 11)]:
+        return True, "recipe:" + r
+    if r and r != "custom":
+        return False, "recipe_unknown:" + r
+    title = str(meta.get("title") or "")
+    for w in ("정리", "점검", "검문", "색인", "인덱스", "문법", "help", "오타"):
+        if w in title:
+            return True, "title:" + w
+    return False, "custom"
+
+
+def _conveyor_run_verify(cmd, timeout=60):
+    try:
+        p = subprocess.run(cmd, shell=True, cwd=str(HOME / ".hermes" / "scripts"),
+                           capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or "")[-400:], (p.stderr or "")[-400:]
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except Exception as exc:  # noqa: BLE001
+        return 125, "", str(exc)
+
+
+def _conveyor_log(path, row):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def cmd_conveyor(a):
+    """0원 선처리 2단: 표준 레시피 티켓은 verify_cmd 로 먼저 판정한다.
+
+    통과하고 --apply 면 queue_board claim→done 으로 키링(LLM) 호출 없이 닫는다.
+    실패·custom·claim 차단은 실패 로그와 함께 handoff(2단)로 넘긴다.
+    """
+    root = Path(a.root) if a.root else QUEUE_ROOT
+    if root is None:
+        print("conveyor FAIL: queue_root 없음 (%s)" % _SSOT_ERROR)
+        return 1
+    wait = root / "대기"
+    tickets = sorted(wait.glob("*.md")) if wait.exists() else []
+    stats = {"seen": 0, "standard_ok": 0, "handoff_fail": 0, "handoff_custom": 0,
+             "done": 0, "dry": not a.apply, "skipped": 0}
+    for p in tickets:
+        if stats["seen"] >= a.limit:
+            break
+        if ".bak" in p.name:
+            continue
+        meta = _conveyor_meta(p)
+        if not meta.get("id") or str(meta.get("status") or "") != "대기":
+            continue
+        if meta.get("ready") == "false" or meta.get("decision_owner") or meta.get("blocked_reason"):
+            stats["skipped"] += 1
+            continue
+        std, why = _conveyor_is_standard(meta)
+        if not std:
+            stats["handoff_custom"] += 1
+            _conveyor_log(CONVEYOR_HANDOFF, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "id": meta["id"],
+                                             "why": why, "title": meta.get("title", "")[:80]})
+            continue
+        stats["seen"] += 1
+        vc = str(meta.get("verify_cmd") or "").strip()
+        if not vc:
+            stats["handoff_fail"] += 1
+            _conveyor_log(CONVEYOR_HANDOFF, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "id": meta["id"],
+                                             "why": "no_verify_cmd", "title": meta.get("title", "")[:80]})
+            continue
+        rc, out, err = _conveyor_run_verify(vc, timeout=a.timeout)
+        if rc != 0:
+            stats["handoff_fail"] += 1
+            _conveyor_log(CONVEYOR_HANDOFF, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "id": meta["id"],
+                                             "why": "verify_rc_%s" % rc, "verify_cmd": vc,
+                                             "err": (err or out)[-200:]})
+            continue
+        stats["standard_ok"] += 1
+        if not a.apply:
+            continue
+        qb = str(SCRIPTS / "queue_board.py")
+        who = a.who
+        c1 = subprocess.run([sys.executable, qb, "claim", "--id", meta["id"], "--who", who],
+                            capture_output=True, text=True, timeout=90)
+        if c1.returncode != 0:
+            stats["handoff_fail"] += 1
+            _conveyor_log(CONVEYOR_HANDOFF, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "id": meta["id"],
+                                             "why": "claim_failed", "out": (c1.stdout or "")[-200:]})
+            continue
+        files = str(meta.get("files") or "").replace(",", ",")
+        d1 = subprocess.run([sys.executable, qb, "done", "--id", meta["id"], "--who", who,
+                             "--summary", "0원 선처리(conveyor) 검증 통과: %s" % vc[:120],
+                             "--files", files] if files else
+                            [sys.executable, qb, "done", "--id", meta["id"], "--who", who,
+                             "--summary", "0원 선처리(conveyor) 검증 통과: %s" % vc[:120]],
+                            capture_output=True, text=True, timeout=180)
+        if d1.returncode == 0:
+            stats["done"] += 1
+            _conveyor_log(CONVEYOR_LOG, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "id": meta["id"],
+                                         "why": why, "verify_cmd": vc, "result": "done"})
+        else:
+            stats["handoff_fail"] += 1
+            _conveyor_log(CONVEYOR_HANDOFF, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "id": meta["id"],
+                                             "why": "done_failed", "out": (d1.stdout or "")[-200:]})
+    _conveyor_log(CONVEYOR_LOG, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "stats": stats})
+    total_done = 0
+    try:
+        for line in CONVEYOR_LOG.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            if row.get("result") == "done":
+                total_done += 1
+    except Exception:
+        pass
+    stats["total_done_log"] = total_done
+    print(json.dumps({"conveyor": stats}, ensure_ascii=False))
+    return 0
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="run_standard.py", description="반복 작업 표준 실행기")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -468,12 +620,18 @@ def main(argv=None):
     p = sub.add_parser("ticket-lint", help="대기 티켓 머리말·중복 번호 점검")
     p.add_argument("--root", default="")
     p.add_argument("--limit", type=int, default=0)
+    p = sub.add_parser("conveyor", help="0원 선처리 2단 컨베이어: 표준 레시피 검증→done, 실패·custom 인계")
+    p.add_argument("--root", default="")
+    p.add_argument("--limit", type=int, default=5)
+    p.add_argument("--timeout", type=int, default=60)
+    p.add_argument("--who", default="zero_conveyor")
+    p.add_argument("--apply", action="store_true", help="통과 건을 실제 claim→done (없으면 미리보기)")
     a = parser.parse_args(argv)
     fn = {"list": cmd_list, "queue-health": cmd_queue_health,
           "deploy-check": cmd_deploy_check, "clean-all": cmd_clean_all,
           "qa-all": cmd_qa_all, "news-check": cmd_news_check,
           "split-verify": cmd_split_verify, "ticket-lint": cmd_ticket_lint,
-          "ssot-check": cmd_ssot_check, "giant-files": cmd_giant_files, "packet-check": cmd_packet_check, "map-tags": cmd_map_tags, "bak-scan": cmd_bak_scan}[a.cmd]
+          "ssot-check": cmd_ssot_check, "giant-files": cmd_giant_files, "packet-check": cmd_packet_check, "map-tags": cmd_map_tags, "bak-scan": cmd_bak_scan, "conveyor": cmd_conveyor}[a.cmd]
     return fn(a)
 
 

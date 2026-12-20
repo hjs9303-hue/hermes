@@ -58,6 +58,24 @@ LAYOUT_CHECK_PATTERNS = [
     ("완료인데 대기 중복 사본 잔류", "queue_board 중복 id"), ("선행 완료 하위폴더 게이트 막힘", "queue_board"),
     ("터치 스크롤 막힘", "모바일 터치 드래그 scrollTop 실측"),
     ("라이브 직접수정·조립본 어긋남", "modular_freeze_check"),
+    # 갈래A (2026-12-21) 구조 누수 재발 방지
+    ("동기화 rc 위장($(date) 뒤 $?)", "five_year_structure_check 동기화rc캡처"),
+    ("rclone 원격 소실 무알림", "gemini_box_sync #긴급비상 + five_year 제미나이원격"),
+    (".md.md 복제본 분모 오염", "five_year mdmd복제없음 + artifact_registry 제외"),
+    ("지표 버전·시각 없음/낡음 무경고", "metrics_canon check --alert"),
+    ("설계 적용률 분모 이원화", "metrics_canon DESIGN_RATE_BASIS 정본 인용"),
+    ("BOOT 주입 절단(앞부분만)", "five_year BOOT주입전체 + zero_routines r32"),
+    ("공용스킬 목록·사용기록 정지", "five_year 공용스킬목록정합/스킬사용기록장치"),
+    ("boot_ack 미확인 방치", "boot_ack.py list"),
+    # 갈래D (2026-12-21) 구조 누수 재발 방지
+    ("제안함 하위포함 총수를 실질로 보고", "proposal_cycle 분리 표시"),
+    ("제안 메타 없이 채택·중복 진입", "proposal_judge_loop 입구 검증"),
+    ("체크리스트 미체크·증거 없이 완료", "queue_board_verify 게이트"),
+    ("결정 동결 한 곳만 보고 판정", "decision_design_metrics 3원 확인"),
+    ("배포 라이브폴백·낡은스테이징 PASS", "pre_deploy weak_pass"),
+    ("부하 임계값 불일치·발동기록 없음", "load_thresholds+load_gate_events"),
+    ("BOARD_BUSY 대기시간 미측정", "board_lock_events"),
+    ("priority P0·owner 누락 표기", "queue_board normalize"),
 ]
 
 # 매수·매도 추천 같은 '권유 금지' 문구는 면책 안내에서도 나온다.

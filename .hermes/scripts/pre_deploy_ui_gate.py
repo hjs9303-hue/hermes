@@ -608,11 +608,17 @@ def _write_deploy_status(app: str, ok: bool, target: str, ts_str: str) -> None:
         unchecked = sorted(a for a in GATE_APPS_11 if a not in apps)
         passed = sorted(a for a in GATE_APPS_11
                         if (apps.get(a) or {}).get("status") == "PASS")
-        overall_ok = not blocked and not unchecked
+        # 20261221 갈래D: 라이브 폴백/낡은 스테이징 PASS는 배포 전 통과로 세지 않는다
+        weak_pass = sorted(a for a in passed
+                           if str((apps.get(a) or {}).get("target","")).startswith("live_fallback:")
+                           or "staging_stale:true" in str((apps.get(a) or {}).get("target","")))
+        overall_ok = not blocked and not unchecked and not weak_pass
         out = {"ok": overall_ok,
                "status": "PASS" if overall_ok else ("BLOCK" if blocked else "INCOMPLETE"),
                "coverage": f"{len(passed) + len(blocked)}/{len(GATE_APPS_11)}",
                "passed": passed, "blocked": blocked, "unchecked": unchecked,
+               "weak_pass_live_or_stale": weak_pass,
+               "weak_pass_live_or_stale": weak_pass,
                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                "last": last, "apps": apps}
         DEPLOY_STATUS_JSON.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -640,10 +646,16 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
     if app == "life_modules":
         life_mod = check_life_modules()
 
+    # 20261221 갈래D: 스테이징 검수인데 라이브로 떨어지면 배포 전 검수가 아니다.
+    # 라이브 화면이 멀쩡해도 PASS로 세지 않고 차단 사유를 명시한다(--target live는 건강검사로만 PASS).
+    _live_fallback = source_desc.startswith("live_fallback:")
+    _staging_stale = "staging_stale:true" in source_desc
     ok = (
         ui["ok"]
         and (boundary is None or boundary["ok"])
         and (life_mod is None or life_mod["ok"])
+        and not (_live_fallback and target_mode == "staging")
+        and not (_staging_stale and target_mode == "staging" and source_desc.startswith("staging"))
     )
 
     report = {
@@ -655,6 +667,9 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
         "ts_str": time.strftime("%Y-%m-%d %H:%M:%S"),
         "seconds": round(time.time() - started, 2),
         "src_mtime": app_src_mtime(app),
+        "block_reason": ("스테이징 없음 — 라이브 폴백 검수는 배포 전 검수가 아님 (staging/dist 빌드 필요)"
+                         if (_live_fallback and target_mode == "staging") else
+                         ("낡은 스테이징 검수 — dist/라이브보다 오래됨" if _staging_stale and not ok else "")),
         "viewports": ui["viewports"],
         "boundary_lint": boundary,
         "life_modules": life_mod,
@@ -767,7 +782,11 @@ def _core_count():
         return len(os.sched_getaffinity(0))
     except Exception:
         return os.cpu_count() or 3
-LOAD_GATE_MAX = float(_core_count() * 2)   # 코어 수 x2 (affinity 기준)
+try:  # 20261221 갈래D: 임계값 정본 load_thresholds (6.0 = 코어3x2)
+    import load_thresholds as _lt
+    LOAD_GATE_MAX = float(_lt.RENDER_MAX)
+except Exception:
+    LOAD_GATE_MAX = float(_core_count() * 2)
 _GATE_LOCK_FP = None
 
 
@@ -793,7 +812,7 @@ def _gate_load_guard(wait_sec: float = 180.0) -> tuple[bool, str]:
                     return False, "다른 화면 검수가 이미 실행 중 — 동시 실행 1개 제한"
                 time.sleep(2.0)
     except Exception as _e:
-        return True, f"동시 실행 잠금 생략({_e})"
+        return False, f"동시 실행 잠금 실패({_e}) — fail-open 금지, 검수 시작 안 함 (20261221 갈래D)"
 
 
 def main() -> int:
@@ -850,6 +869,10 @@ def main() -> int:
         for rep in results:
             mark = "PASS" if rep["ok"] else "BLOCK"
             print(f"[{mark}] {rep['app']} ({rep['label']}) · {rep['target']} · {rep['seconds']}s")
+            if rep.get("block_reason"):
+                print(f"  - [차단사유] {rep['block_reason']}")
+            if rep.get("block_reason"):
+                print(f"  - [차단사유] {rep['block_reason']}")
             for vp_name, vp in rep["viewports"].items():
                 if vp.get("ok"):
                     print(f"  - {vp_name}: OK (ovf={vp['overflow_px']}px, chars={vp['body_text_chars']})")

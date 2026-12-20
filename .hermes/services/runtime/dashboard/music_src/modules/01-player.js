@@ -68,7 +68,9 @@
     if (S.artistTrackCache[key]){ cb(S.artistTrackCache[key]); return; }
     var _t = (typeof _n === "number") ? _n : 0;
     var q = title + " " + artistName;
-    fetch(API + "/yt-search?q=" + encodeURIComponent(q)).then(function(r){
+    var _ratp=null; /* 261221-MD0028A 동기 오류여도 다시 시도·실패 알림 길로 가요 */
+    try{ _ratp=fetch(API + "/yt-search?q=" + encodeURIComponent(q)); }catch(e){ _ratp=Promise.reject(e); }
+    Promise.resolve(_ratp).then(function(r){ /* 261221-MD0028A */
       if (!r.ok) throw new Error("검색 응답 " + r.status);
       return r.json();
     }).then(function(d){
@@ -182,7 +184,9 @@
     var _rcCtrl = null; try { _rcCtrl = new AbortController(); } catch(e){}
     var _rcTo = setTimeout(function(){ try { if (_rcCtrl) _rcCtrl.abort(); } catch(e){} }, 12000);
     var _rcOpts = {}; if (_rcCtrl) _rcOpts.signal = _rcCtrl.signal;
-    fetch(API + "/yt-search?q=" + encodeURIComponent(q), _rcOpts).then(function(r){
+    var _rcp=null; /* 261221-MD0028A 동기 오류여도 타이머 해제·다시 시도 길로 가요 */
+    try{ _rcp=fetch(API + "/yt-search?q=" + encodeURIComponent(q), _rcOpts); }catch(e){ _rcp=Promise.reject(e); }
+    Promise.resolve(_rcp).then(function(r){ /* 261221-MD0028A */
       /* 261220-MD2158A 본문 다 읽을 때까지 타이머 유지 */
       if (!r.ok) throw new Error("검색 응답 " + r.status);
       return r.json();
@@ -510,9 +514,12 @@
     var to = setTimeout(function(){ try { if (ctrl) ctrl.abort(); } catch(e){} }, 3500);
     var opts = ctrl ? { signal: ctrl.signal } : {};
     var sq = t._altTries === 1 ? q : (q + " official audio live");
+    try:
     fetch(API + "/yt-search?q=" + encodeURIComponent(sq), opts).then(function(r){
       /* 261220-MD2158A 본문 다 읽을 때까지 타이머 유지, 멈추면 대체곡 재시도로 넘어가요 */
       if (!r.ok) throw new Error("http-" + r.status);
+    finally:
+        _altBusy = false
       return r.json();
     }).then(function(d){
       clearTimeout(to);
@@ -1563,7 +1570,9 @@
   function ensureArtistStages(){
     if(S.stageCatalogLoaded||S._artistStageLoading) return;
     S._artistStageLoading=true;
-    fetch(API+"/stage-videos",{cache:"no-store"}).then(function(r){return r.json();}).then(function(d){
+    var _asp=null; /* 261221-MD0022B 동기 오류여도 불러오는 중 표시가 풀려요 */
+    try{ _asp=fetch(API+"/stage-videos",{cache:"no-store"}); }catch(e){ _asp=Promise.reject(e); }
+    Promise.resolve(_asp).then(function(r){return r.json();}).then(function(d){ /* 261221-MD0022B */
       var arr=(d&&Array.isArray(d.videos))?d.videos:[];
       S.stageCatalog=arr.map(function(v){var c=Object.assign({},v);c.videoId=v.video_id||v.videoId||"";if(!c.title)c.title=cleanTitle(c.raw_title)||c.raw_title||"";if(!c.id)c.id=c.videoId?"yt:"+c.videoId:"";return c;});
       S.stageCatalogLoaded=true;S._artistStageLoading=false;

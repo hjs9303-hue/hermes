@@ -8,7 +8,7 @@ BAD = ["비밀번호", "삭제", "구매", "결제", "키 발급", "키발급"]
 KEYS = ("id", "owner", "ready", "priority", "prio", "status", "title", "tags", "kind",
         "decision_owner", "blocked_reason", "hold_reason", "gate_reason", "hq_hold",
         "blocked_by", "no_reclaim", "wait_human", "resume_after", "returned_at",
-        "released_at", "stage", "tier")
+        "released_at", "stage", "tier", "files", "target_file", "target_files")
 
 def clean(v):
     return v.strip().strip('"').strip("'").strip()
@@ -80,6 +80,29 @@ def blocked(head, d, now, who):
             return True
     return False
 
+
+def _norm_files(d):
+    out = set()
+    for k in ("files", "target_file", "target_files"):
+        raw = d.get(k) or ""
+        for part in re.split(r"[,\s]+", raw):
+            part = part.strip().strip(chr(39) + chr(34)).replace(chr(92), "/")
+            if not part or part in ("none", "null", "없음", "-"):
+                continue
+            out.add(os.path.basename(part).lower())
+    return out
+
+def active_inprog_files():
+    used = set()
+    for f in glob.glob(os.path.join(Q, "진행중", "*", "*.md")):
+        try:
+            with open(f, encoding="utf-8", errors="ignore") as fh:
+                head = fh.read(2500)
+            used |= _norm_files(meta(head))
+        except OSError:
+            continue
+    return used
+
 def main():
     ap = argparse.ArgumentParser(description="잡을 수 있는 후보 최대 5줄")
     ap.add_argument("--who", default="")
@@ -87,6 +110,7 @@ def main():
     a = ap.parse_args()
     limit = max(1, min(a.limit, 10))
     now = datetime.datetime.now()
+    busy_files = active_inprog_files()
     items = []
     for f in glob.glob(os.path.join(Q, "대기", "*.md")):
         try:
@@ -96,6 +120,8 @@ def main():
             continue
         d = meta(head)
         if blocked(head, d, now, a.who) or not owner_ok(d.get("owner"), a.who):
+            continue
+        if busy_files & _norm_files(d):
             continue
         m = re.search(r"\d+", d.get("priority") or d.get("prio") or "9")
         pr = int(m.group(0)) if m else 9

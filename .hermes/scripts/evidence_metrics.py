@@ -25,6 +25,7 @@ def main():
     done = tickets("완료"); wait = tickets("대기"); prog = tickets("진행중")
     hold = tickets("보류"); prop = tickets("제안함")
     recent, no_evid, done_ids = [], [], set()
+    no_ts_done = 0; skill_ref_24h = 0
     for p in done:
         try: head = p.read_text(encoding="utf-8", errors="ignore")[:2500]
         except OSError: continue
@@ -35,11 +36,15 @@ def main():
             if dt.tzinfo is None: dt = dt.replace(tzinfo=KST)
             is_recent = dt >= day_ago
         except Exception:
-            is_recent = p.stat().st_mtime >= time.time() - 86400
+            # 갈래A: mtime 폴백 금지(파일 이동만으로 완료24h가 부풀던 누수).
+            # 시각 없는 완료는 따로 세어 드러낸다.
+            no_ts_done += 1
+            is_recent = False
         if not is_recent: continue
         try: txt = p.read_text(encoding="utf-8", errors="ignore")
         except OSError: continue
         recent.append(p)
+        if "사용 스킬" in txt or "00_공용스킬_통합" in txt: skill_ref_24h += 1
         has = any(k in txt for k in EVID) and "검사 없음" not in txt
         unchecked = len(re.findall(r'- \[ \]', txt))
         if not has or (unchecked >= 3 and "후속 분리" not in txt):
@@ -76,20 +81,39 @@ def main():
             found |= {i for i in re.findall(r'\b\d{6}-[A-Za-z0-9]+\b|\bAA\d{3}\b', txt) if i in done_ids}
             for i in found: link.setdefault(i, []).append(p.name)
     idx = HOME / ".hermes/state/evidence_link_index.json"
-    idx.write_text(json.dumps({"ts": now.isoformat(timespec="seconds"),
+    idx.write_text(json.dumps({"schema_version": 2, "source": "evidence_metrics",
+        "ts": now.isoformat(timespec="seconds"),
         "완료id수": len(done_ids), "연계완료수": len(link),
         "연계율": round(len(link)/len(done_ids), 3) if done_ids else 0,
         "links": link}, ensure_ascii=False), encoding="utf-8")
     ack_p = HOME / ".hermes/state/boot_ack.json"
-    ack = json.loads(ack_p.read_text()) if ack_p.exists() else []
+    _ack_raw = json.loads(ack_p.read_text()) if ack_p.exists() else []
+    ack = list(_ack_raw.get("acks", {}).keys()) if isinstance(_ack_raw, dict) else list(_ack_raw)
     owners = set()
     for p in prog:
         try: owners.add(field(p.read_text(encoding="utf-8", errors="ignore")[:2500], "owner") or p.parent.name)
         except OSError: pass
     unknown = sorted(owners - set(ack) - {"any", ""})
-    # 지표 sanity: 하위폴더 실측과 top glob가 다르면 경고 필드 (거짓 정상 재발 감지)
-    top_prog = len(list((Q/"진행중").glob("*.md"))) if (Q/"진행중").is_dir() else 0
-    m = {"ts": now.isoformat(timespec="seconds"),
+    # 지표 경고 조건(갈래A): 실제로 조치 필요한 것만. top-glob 차이는 하위폴더
+    # 구조상 정상이라 경고에서 뺐다(상시 경고는 경고를 무시하게 만든다).
+    warns = []
+    if recent and len(no_evid) / len(recent) > 0.2: warns.append("증거없는비율>20%")
+    if unknown: warns.append("BOOT미확인담당 " + ",".join(unknown))
+    if hold_ready_bad: warns.append(f"보류ready불일치 {hold_ready_bad}")
+    prev_done24 = None
+    _sm = HOME / ".hermes/state/structure_metrics.jsonl"
+    if _sm.exists():
+        try:
+            _lines = [l for l in _sm.read_text(errors="ignore").splitlines() if l.strip()]
+            prev_done24 = json.loads(_lines[-1]).get("완료24h")
+        except Exception: pass
+    if prev_done24 and abs(len(recent) - prev_done24) > 100 and \
+            (len(recent) > prev_done24 * 3 or prev_done24 > max(len(recent), 1) * 3):
+        warns.append(f"완료24h 급변 {prev_done24}->{len(recent)}")
+    m = {"schema_version": 2, "source": "evidence_metrics",
+         "ts": now.isoformat(timespec="seconds"),
+         "완료24h기준": "completed_at|verified_at (mtime 폴백 없음)",
+         "시각없는완료": no_ts_done, "공용스킬참조24h": skill_ref_24h,
          "load1": round(os.getloadavg()[0], 2), "대기": len(wait), "진행중": len(prog),
          "보류": len(hold), "제안함": len(prop),
          "완료24h": len(recent), "증거없는완료24h": len(no_evid),
@@ -97,17 +121,22 @@ def main():
          "증거연계율": round(len(link)/len(done_ids), 3) if done_ids else 0,
          "보류ready불일치": hold_ready_bad,
          "중복제목활성": dup, "반납흔적": returns, "BOOT미확인담당": unknown,
-         "지표경고": "진행중 top-glob %d != 실측 %d" % (top_prog, len(prog)) if top_prog != len(prog) else ""}
+         "증거보관처": {"정본_백로그큐_증거": len(list((Q/'증거').rglob('*'))) if (Q/'증거').is_dir() else 0,
+                        "옛_공유_증거": len(list(pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/증거').rglob('*'))) if pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/증거').is_dir() else 0,
+                        "옛_hermes_evidence": len(list((HOME/'.hermes/evidence').rglob('*'))) if (HOME/'.hermes/evidence').is_dir() else 0,
+                        "안내": "새 증거는 백로그_큐/증거/에만. 옛 두 곳은 읽기 전용 안내 파일 참조"},
+         "지표경고": "; ".join(warns)}
     out = HOME / ".hermes/state/structure_metrics.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("a", encoding="utf-8") as f: f.write(json.dumps(m, ensure_ascii=False) + "\n")
     print(json.dumps(m, ensure_ascii=False))
     for x in no_evid[:10]: print("증거부족:", x["file"], "미체크", x["unchecked"])
-    if alert and (no_evid or unknown or hold_ready_bad):
+    if alert and (no_evid or unknown or hold_ready_bad or m["지표경고"]):
         msg = (f"[muse_4 표본검수] 최근24h 완료 {len(recent)}건 중 증거 부족 {len(no_evid)}건"
                f" ({m['증거없는비율']:.0%}), 증거연계율 {m['증거연계율']:.0%}, 보류ready불일치 {hold_ready_bad},"
                f" 중복제목 {dup}, 반납흔적 {returns}, 대기 {len(wait)}, 진행중 {len(prog)}."
-               + (f" BOOT 미확인 담당: {', '.join(unknown)}" if unknown else ""))
+               + (f" BOOT 미확인 담당: {', '.join(unknown)}" if unknown else "")
+               + (f" 지표경고: {m['지표경고']}" if m["지표경고"] else ""))
         subprocess.run([sys.executable, str(HOME/".hermes/scripts/team_bus.py"), "send", "#총괄", msg,
                         "--from", "muse_4"], capture_output=True, text=True, timeout=60)
         print("알림 발송")

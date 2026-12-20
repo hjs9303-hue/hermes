@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
-"""queue_db.py — N100 로컬 queue.db(SQLite WAL) 정본 읽기 연결 (261219-269)
+"""queue_db.py — queue.db(SQLite) 거울. 폴더(.md)가 정본, DB는 미러다.
 
-폴더(.md)가 아직 이동 동작의 정본이고, 이 DB는 조회 정본이다.
-sync: 대기·진행중·보류·완료·제안함·취소 폴더를 1회 적재(전량 교체).
-counts: status별 건수. list 조회(queue_board)가 이 DB를 먼저 읽는다.
+2026-12-21 갈래B 수리:
+- 기본 루트를 로컬 NVMe(local_queue)로. NAS 경로는 심볼릭이라 같은 곳이지만
+  정본 표기를 하나로 맞춘다.
+- connect() 조기 반환으로 죽어 있던 CREATE TABLE 복구.
+- sync 전량 교체 시 유령 행을 ghost_archive 에 아카이브하고, 바뀐 게 없으면
+  sync 이벤트를 남기지 않는다.
+- mirror()는 실제 상태가 바뀐 경우에만 transition 이벤트를 남긴다.
+  write_fm 이 같은 상태를 반복 써도 이벤트가 중복 적재되지 않는다.
+- dedupe-events: 2초 이내 동일 (kind,ticket_id,detail) 중복을
+  events_dup_archive 로 옮기고 원본에서 지운다(삭제 아님, 아카이브).
 """
 import argparse, json, os, re, sqlite3, sys, time
 from pathlib import Path
 
 HOME = Path.home()
-DB_PATH = Path(os.environ.get("QUEUE_DB_PATH") or (HOME / ".hermes/state/queue.db"))  # 261219-270: 격리 시험용
-DEFAULT_ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+DB_PATH = Path(os.environ.get("QUEUE_DB_PATH") or (HOME / ".hermes/state/queue.db"))
+_LOCAL = HOME / ".hermes/local_queue/백로그_큐"
+_NAS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+DEFAULT_ROOT = _LOCAL if _LOCAL.exists() else _NAS
 FOLDERS = ["대기", "보류", "완료", "제안함", "취소"]
 
-def connect(db=DB_PATH):
-    conn = sqlite3.connect(db)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA timeout=15;")
-    return conn
-    con = sqlite3.connect(str(db), timeout=10)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA synchronous=NORMAL")
+
+def _ensure(con):
     con.execute("""CREATE TABLE IF NOT EXISTS tickets(
         filename TEXT PRIMARY KEY, id TEXT, folder TEXT, status TEXT,
         owner TEXT, claimed_by TEXT, priority TEXT, title TEXT,
@@ -29,91 +32,160 @@ def connect(db=DB_PATH):
     con.execute("""CREATE TABLE IF NOT EXISTS events(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT,
         ticket_id TEXT, detail TEXT)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS ghost_archive(
+        archived_at REAL, filename TEXT, id TEXT, folder TEXT, claimed_by TEXT)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS events_dup_archive(
+        seq INTEGER, ts REAL, kind TEXT, ticket_id TEXT, detail TEXT,
+        archived_at REAL)""")
     con.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_tickets_id ON tickets(id)")
+
+
+def connect(db=DB_PATH):
+    Path(db).parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db), timeout=15)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA busy_timeout=15000")
+    _ensure(con)
+    con.commit()
     return con
 
+
 def parse_meta(p):
+    """앞머리 블록(최대 4개)을 합쳐 읽는다. 먼저 나온 값이 이긴다."""
     meta = {}
     try:
-        head = p.read_text(encoding="utf-8", errors="ignore")[:4000]
+        head = p.read_text(encoding="utf-8", errors="ignore")[:12000]
     except Exception:
         return meta
-    if head.startswith("---"):
-        end = head.find("\n---", 3)
-        block = head[3:end] if end > 0 else head
+    pos = 0
+    for _ in range(4):
+        if not head[pos:].startswith("---"):
+            break
+        end = head.find("\n---", pos + 3)
+        block = head[pos + 3:end] if end > 0 else head[pos + 3:]
         for line in block.splitlines():
             m = re.match(r'^([A-Za-z_][\w-]*)\s*:\s*"?([^"\n]*)"?\s*$', line)
-            if m:
+            if m and m.group(1) not in meta:
                 meta[m.group(1)] = m.group(2).strip()
+        if end < 0:
+            break
+        pos = end + 4
+        while pos < len(head) and head[pos] in "\r\n":
+            pos += 1
     return meta
 
+
+def _is_ticket_file(p):
+    return p.is_file() and ".bak" not in p.name and not p.name.startswith(".")
+
+
 def iter_tickets(root):
+    """폴더 정본 정의 한 곳: 대기·보류·제안함·취소는 맨 위 *.md,
+    완료는 하위폴더 포함, 진행중은 <담당>/*.md (_백업 폴더 제외)."""
+    root = Path(root)
     for folder in FOLDERS:
         d = root / folder
         if d.is_dir():
-            for p in sorted(d.rglob("*.md") if folder == "완료" else d.glob("*.md")):
-                if ".bak" in p.name:
+            files = d.rglob("*.md") if folder == "완료" else d.glob("*.md")
+            for p in sorted(files):
+                if not _is_ticket_file(p):
                     continue
-                # 261220-1098: 완료/음악앱처럼 하위폴더로 옮긴 티켓도 거울에 남긴다.
                 sub = p.parent.relative_to(d).as_posix()
                 yield folder, folder, "" if sub == "." else sub, p
     act = root / "진행중"
     if act.is_dir():
-        for sub in sorted(x for x in act.iterdir() if x.is_dir()):
+        for sub in sorted(x for x in act.iterdir()
+                          if x.is_dir() and not x.name.startswith("_")):
             for p in sorted(sub.glob("*.md")):
-                if ".bak" in p.name:
-                    continue
-                yield "진행중", "진행중", sub.name, p
+                if _is_ticket_file(p):
+                    yield "진행중", "진행중", sub.name, p
+
+
+def _row(folder, status, holder, p, m):
+    try:
+        mt = p.stat().st_mtime
+    except Exception:
+        mt = 0
+    return (f"{folder}/{holder + '/' if holder else ''}{p.name}",
+            m.get("id", ""), folder, status,
+            m.get("owner", ""),
+            m.get("claimed_by", "") or (holder if folder == "진행중" else ""),
+            m.get("priority", "") or m.get("prio", ""),
+            m.get("title", ""), m.get("stage", ""), m.get("tier", ""),
+            m.get("lease_until", ""), m.get("resume_after", ""), mt)
+
 
 def sync(root=DEFAULT_ROOT, db=DB_PATH):
+    rows = [_row(f, s, h, p, parse_meta(p)) for f, s, h, p in iter_tickets(root)]
     con = connect(db)
-    rows = []
-    for folder, status, holder, p in iter_tickets(Path(root)):
-        m = parse_meta(p)
-        try:
-            mt = p.stat().st_mtime
-        except Exception:
-            mt = 0
-        rows.append((f"{folder}/{holder+'/' if holder else ''}{p.name}",
-                     m.get("id", ""), folder, status,
-                     m.get("owner", ""), m.get("claimed_by", "") or (holder if folder == "진행중" else ""),
-                     m.get("priority", "") or m.get("prio", ""),
-                     m.get("title", ""), m.get("stage", ""), m.get("tier", ""),
-                     m.get("lease_until", ""), m.get("resume_after", ""), mt))
-    with con:
-        con.execute("DELETE FROM tickets")
-        con.executemany("INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
-        con.execute("INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
-                    (time.time(), "sync", "", f"{len(rows)}건 적재 root={root}"))
-    con.close()
-    return len(rows)
+    try:
+        old = {r[0]: r for r in con.execute(
+            "SELECT filename,id,folder,claimed_by FROM tickets")}
+        new_names = {r[0] for r in rows}
+        ghosts = [old[n] for n in sorted(set(old) - new_names)]
+        changed = bool(ghosts) or len(old) != len(rows) or any(
+            r[0] not in old or old[r[0]][1] != r[1] or old[r[0]][2] != r[2]
+            or old[r[0]][3] != r[5] for r in rows)
+        with con:
+            for g in ghosts:
+                con.execute("INSERT INTO ghost_archive VALUES (?,?,?,?,?)",
+                            (time.time(), g[0], g[1], g[2], g[3]))
+            con.execute("DELETE FROM tickets")
+            con.executemany(
+                "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+            if changed:
+                con.execute(
+                    "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
+                    (time.time(), "sync", "",
+                     f"{len(rows)}건 적재 root={root} 유령아카이브={len(ghosts)}"))
+        return len(rows)
+    finally:
+        con.close()
+
 
 def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
-    """261219-270: 상태 전이 1건을 queue.db tickets 에 즉시 반영한다(폴더 이동 정본과 함께).
-    실패해도 예외를 올리지 않는다 — 폴더 이동이 정본이라 DB 미러 실패가 전이를 막으면 안 된다."""
+    """상태 전이 1건을 즉시 반영. 같은 상태 반복 기록은 이벤트를 남기지 않는다."""
     if not Path(db).exists():
         return False
     try:
-        con = sqlite3.connect(str(db), timeout=5)
+        con = connect(db)
         try:
+            rel = str(rel_path)
+            tid = str(meta.get("id") or "").strip()
+            new = (rel, meta.get("id", ""), folder, folder,
+                   meta.get("owner", ""), meta.get("claimed_by", "") or holder,
+                   meta.get("priority", "") or meta.get("prio", ""),
+                   meta.get("title", ""), meta.get("stage", ""), meta.get("tier", ""),
+                   meta.get("lease_until", ""), meta.get("resume_after", ""),
+                   time.time())
+            cur = con.execute(
+                "SELECT filename,id,folder,status,owner,claimed_by,title "
+                "FROM tickets WHERE filename=?", (rel,)).fetchone()
+            same = bool(cur) and tuple(cur) == (new[0], new[1], new[2], new[3],
+                                                new[4], new[5], new[7])
             with con:
-                con.execute("DELETE FROM tickets WHERE filename = ?", (str(rel_path),))
-                _tid = str(meta.get("id") or "").strip()
-                if _tid:
-                    # 261219-270: 폴더 이동 뒤 옛 경로 행이 남지 않게 같은 id 의 다른 경로 행을 지운다.
-                    con.execute("DELETE FROM tickets WHERE id = ? AND filename != ?", (_tid, str(rel_path)))
+                con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
+                if tid:
+                    con.execute("DELETE FROM tickets WHERE id=? AND filename!=?",
+                                (tid, rel))
                 con.execute(
                     "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (str(rel_path), meta.get("id", ""), folder, folder,
-                     meta.get("owner", ""), meta.get("claimed_by", "") or holder,
-                     meta.get("priority", "") or meta.get("prio", ""),
-                     meta.get("title", ""), meta.get("stage", ""), meta.get("tier", ""),
-                     meta.get("lease_until", ""), meta.get("resume_after", ""),
-                     time.time()))
-                con.execute("INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
-                            (time.time(), "transition", meta.get("id", ""),
-                             f"{folder} {rel_path}"))
+                    new)
+                if not same:
+                    # 직전 이벤트와 같은 내용·2초 이내면 중복으로 보고 남기지 않는다
+                    last = con.execute(
+                        "SELECT ts,kind,ticket_id,detail FROM events "
+                        "ORDER BY seq DESC LIMIT 1").fetchone()
+                    detail = f"{folder} {rel}"
+                    if not (last and last[1] == "transition"
+                            and last[2] == new[1] and last[3] == detail
+                            and time.time() - float(last[0] or 0) <= 2):
+                        con.execute(
+                            "INSERT INTO events(ts,kind,ticket_id,detail) "
+                            "VALUES (?,?,?,?)",
+                            (time.time(), "transition", new[1], detail))
         finally:
             con.close()
         return True
@@ -121,19 +193,43 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
         return False
 
 
+def dedupe_events(db=DB_PATH, window=2.0):
+    """2초 이내 동일 키 중복 이벤트를 아카이브로 옮긴다. (남긴 수, 옮긴 수)"""
+    con = connect(db)
+    try:
+        rows = con.execute(
+            "SELECT seq,ts,kind,ticket_id,detail FROM events ORDER BY seq").fetchall()
+        last, dup_seqs = {}, []
+        for seq, ts, kind, tid, detail in rows:
+            k = (kind, tid, detail)
+            if k in last and float(ts or 0) - last[k] <= window:
+                dup_seqs.append(seq)
+            else:
+                last[k] = float(ts or 0)
+        with con:
+            for seq in dup_seqs:
+                con.execute(
+                    "INSERT INTO events_dup_archive "
+                    "SELECT seq,ts,kind,ticket_id,detail,? FROM events WHERE seq=?",
+                    (time.time(), seq))
+                con.execute("DELETE FROM events WHERE seq=?", (seq,))
+        return len(rows) - len(dup_seqs), len(dup_seqs)
+    finally:
+        con.close()
+
+
 def folder_rows(root=DEFAULT_ROOT):
-    """폴더 정본을 filename -> 비교용 행으로 읽는다 (261220-1098)."""
     rows = {}
     for folder, status, holder, p in iter_tickets(Path(root)):
         m = parse_meta(p)
         rel = f"{folder}/{holder + '/' if holder else ''}{p.name}"
-        rows[rel] = {
-            "filename": rel, "id": m.get("id", ""), "folder": folder,
-            "status": status, "owner": m.get("owner", ""),
-            "claimed_by": m.get("claimed_by", "") or (holder if folder == "진행중" else ""),
-            "title": m.get("title", ""),
-        }
+        rows[rel] = {"filename": rel, "id": m.get("id", ""), "folder": folder,
+                     "status": status, "owner": m.get("owner", ""),
+                     "claimed_by": m.get("claimed_by", "")
+                     or (holder if folder == "진행중" else ""),
+                     "title": m.get("title", "")}
     return rows
+
 
 def db_rows(db=DB_PATH):
     if not Path(db).exists() or Path(db).stat().st_size == 0:
@@ -146,30 +242,30 @@ def db_rows(db=DB_PATH):
     finally:
         con.close()
 
+
 def check(root=DEFAULT_ROOT, db=DB_PATH, limit=20):
-    """폴더 정본과 queue.db 거울을 대조한다. 어긋남 목록과 건수를 돌려준다."""
     folder = folder_rows(root)
-    mirror = db_rows(db)
-    missing = sorted(set(folder) - set(mirror))   # 폴더에만 있음
-    extra = sorted(set(mirror) - set(folder))     # 거울에만 남은 옛 행
+    mirror_rows = db_rows(db)
+    missing = sorted(set(folder) - set(mirror_rows))
+    extra = sorted(set(mirror_rows) - set(folder))
     changed = []
-    for rel in sorted(set(folder) & set(mirror)):
-        diff = {k: [folder[rel].get(k, ""), mirror[rel].get(k, "")]
+    for rel in sorted(set(folder) & set(mirror_rows)):
+        diff = {k: [folder[rel].get(k, ""), mirror_rows[rel].get(k, "")]
                 for k in ("id", "folder", "status", "owner", "claimed_by", "title")
-                if str(folder[rel].get(k, "")) != str(mirror[rel].get(k, ""))}
+                if str(folder[rel].get(k, "")) != str(mirror_rows[rel].get(k, ""))}
         if diff:
             changed.append({"filename": rel, "diff": diff})
-    total = len(missing) + len(extra) + len(changed)
-    return {
-        "folder_count": len(folder), "db_count": len(mirror),
-        "mismatch_count": total,
-        "missing_in_db": missing[:limit], "missing_in_db_count": len(missing),
-        "extra_in_db": extra[:limit], "extra_in_db_count": len(extra),
-        "changed": changed[:limit], "changed_count": len(changed),
-    }
+    from collections import Counter
+    return {"folder_count": len(folder), "db_count": len(mirror_rows),
+            "folder_by": dict(Counter(v["folder"] for v in folder.values())),
+            "db_by": dict(Counter(v["folder"] for v in mirror_rows.values())),
+            "mismatch_count": len(missing) + len(extra) + len(changed),
+            "missing_in_db": missing[:limit], "missing_in_db_count": len(missing),
+            "extra_in_db": extra[:limit], "extra_in_db_count": len(extra),
+            "changed": changed[:limit], "changed_count": len(changed)}
+
 
 def reconcile(root=DEFAULT_ROOT, db=DB_PATH):
-    """어긋남이 있으면 폴더 정본으로 거울을 다시 맞추고 재대조한다."""
     before = check(root, db)
     if before["mismatch_count"]:
         sync(Path(root), Path(db))
@@ -187,9 +283,10 @@ def counts(db=DB_PATH):
     finally:
         con.close()
 
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["sync", "counts", "check"])
+    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events"])
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
     ap.add_argument("--db", default=str(DB_PATH))
     ap.add_argument("--apply", action="store_true",
@@ -198,7 +295,13 @@ def main():
     try:
         if a.cmd == "sync":
             n = sync(Path(a.root), Path(a.db))
-            print(json.dumps({"synced": n, "counts": counts(Path(a.db))}, ensure_ascii=False))
+            print(json.dumps({"synced": n, "counts": counts(Path(a.db))},
+                             ensure_ascii=False))
+            return 0
+        if a.cmd == "dedupe-events":
+            kept, moved = dedupe_events(Path(a.db))
+            print(json.dumps({"kept": kept, "archived_dup": moved},
+                             ensure_ascii=False))
             return 0
         if a.cmd == "check":
             if a.apply:
@@ -210,13 +313,16 @@ def main():
             return 0 if result["mismatch_count"] == 0 else 1
         result = counts(Path(a.db))
         if not result:
-            print(json.dumps({"error": f"queue.db 없음 또는 비어 있음: {a.db}"}, ensure_ascii=False))
+            print(json.dumps({"error": f"queue.db 없음 또는 비어 있음: {a.db}"},
+                             ensure_ascii=False))
             return 1
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    except Exception as exc:  # 실패를 성공으로 숨기지 않는다
-        print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False))
+    except Exception as exc:
+        print(json.dumps({"error": f"{type(exc).__name__}: {exc}"},
+                         ensure_ascii=False))
         return 1
+
 
 if __name__ == "__main__":
     sys.exit(main())

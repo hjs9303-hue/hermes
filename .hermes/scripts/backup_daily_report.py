@@ -1,23 +1,41 @@
 #!/usr/bin/env python3
-# 261221 muse_4 무토큰: 백업 상태 일일 보고 (정상이어도 요약 1줄)
-import pathlib, shutil, subprocess, sys, time
-home = pathlib.Path.home()
-def age_h(p):
-    try: return (time.time() - p.stat().st_mtime) / 3600
-    except OSError: return None
+# 261221 갈래C: 백업 실제 결과(성공/실패/건너뜀)를 읽어 보고, 용량 경고 포함, rc 확인
+import datetime, pathlib, re, shutil, subprocess, sys
+HOME = pathlib.Path.home()
+def last_match(log, patterns):
+    p = HOME / ".hermes/logs" / log
+    try: lines = p.read_text(errors="ignore").splitlines()
+    except OSError: return "기록없음"
+    for l in reversed(lines):
+        for pat, label in patterns:
+            if re.search(pat, l):
+                return f"{label} ({l.strip()[:60]})"
+    return "결과줄 없음"
 def main():
     parts = []
-    for name, rel in [("GitHub", ".hermes/logs/github_backup.log"),
-                      ("오프사이트", ".hermes/logs/offsite_backup.log"),
-                      ("NAS스냅샷", ".hermes/logs/nas_snapshot.log"),
-                      ("제미나이동기화", ".hermes/logs/gemini_box_sync.log")]:
-        a = age_h(home / rel)
-        parts.append(f"{name} {'기록없음' if a is None else f'{a:.0f}시간전'}")
-    try:
-        u = shutil.disk_usage("/mnt/nas_10tb"); parts.append(f"NAS {u.used/u.total:.0%}")
-    except Exception: parts.append("NAS 확인불가")
+    parts.append("GitHub " + last_match("github_backup.log",
+        [(r"pushed", "✅"), (r"skip unchanged", "✅변경없음"), (r"ABORT|FAIL", "❌")]))
+    parts.append("오프사이트 " + last_match("offsite_backup.log",
+        [(r"offsite ok", "✅"), (r"FAIL|Fatal", "❌")]))
+    parts.append("NAS스냅샷 " + last_match("nas_snapshot.log",
+        [(r"snapshot .* rc=0", "✅"), (r"rc=[1-9]|SKIP|FAIL", "❌")]))
+    parts.append("restic공유 " + last_match("restic_backup_share.log",
+        [(r"BACKUP OK", "✅"), (r"BACKUP FAIL|SKIP", "❌건너뜀/실패")]))
+    parts.append("재시도 " + last_match("backup_orchestrator.log",
+        [(r"all ok", "✅"), (r"FAIL", "❌")]))
+    for name, path, limit in [("NAS10TB", "/mnt/nas_10tb", 0.80), ("NAS4TB", "/mnt/nas_4tb", 0.75)]:
+        try:
+            u = shutil.disk_usage(path); pct = u.used / u.total
+            parts.append(f"{name} {pct:.0%}" + (" ⚠용량경고" if pct >= limit else ""))
+        except Exception:
+            parts.append(f"{name} 확인불가")
     msg = "[백업 일일보고] " + " · ".join(parts)
-    subprocess.run([sys.executable, str(home/".hermes/scripts/team_bus.py"),
-                    "send", "#총괄", msg, "--from", "muse_4"], capture_output=True, timeout=60)
     print(msg)
-if __name__ == "__main__": main()
+    r = subprocess.run([sys.executable, str(HOME/".hermes/scripts/team_bus.py"),
+                        "send", "#총괄", msg, "--from", "muse_4"],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        print(f"team_bus FAIL rc={r.returncode}"); return 1
+    return 0
+if __name__ == "__main__":
+    sys.exit(main())

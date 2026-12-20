@@ -52,6 +52,10 @@ CHECKS = [
     ('지식검색', ['collab_kb.py', 'build']),
     # 261217-DB15: 티켓 폴더 -> SQLite 장부 거울도 같은 5분 묶음에서 갱신. 새 타이머 없음.
     ('장부', ['queue_ledger.py']),
+    # 2026-12-21 갈래B: queue.db 거울도 5분마다 폴더 정본으로 재동기화하고,
+    # 원장·파일잠금·ready 누수가 재발하면 누수검수에 숫자로 드러나게 한다.
+    ('원장동기화', ['queue_db.py', 'check', '--apply']),
+    ('누수검수', ['queue_leak_check.py']),
     # 261219-963 (keyring1-3): 폴더 읽기 전용 병행 장부 거울(공유/장부하나_병행/ticket_mirror.json).
     # 새 타이머 없이 5분 묶음에 얹는다. 토큰 0, 원본 폴더는 읽기만.
     ('병행장부', ['queue_mirror.py']),
@@ -64,6 +68,9 @@ CHECKS = [
     ('느린명령', ['bridge_slow_exec.py']),
     # 261219-ZT05 (pickle_2): 5대 앱 HTTP 200·최소 크기 확인, 깨지면 직전 정상 스냅샷 자동 복원. 새 타이머 없음.
     ('앱자동복원', ['zero_app_autorestore.py', '--apply']),
+    # 261221-404 (keyring_2): 12-20 18:19 override.conf 사고(값 없는 OnCalendar= → 타이머 거부)를
+    # 잡으려고 만든 timer_override_check.py 가 아무 데서도 안 돌고 있었다. 5분 묶음에 얹는다. 새 타이머 없음.
+    ('타이머override', ['timer_override_check.py', '--json']),
 ]
 
 
@@ -255,6 +262,10 @@ def main():
                 warn.append('앱 자동복원 실패 %d건: %s' % (len(d['failed']), ', '.join(d['failed'])[:100]))
             if d.get('bad') and not d.get('restored') and not d.get('failed'):
                 warn.append('앱 이상 %d건: %s' % (len(d['bad']), ', '.join(d['bad'])[:100]))
+        if name == '타이머override' and d.get('bad'):
+            warn.append('타이머 override 깨짐 %d/%d: %s' % (
+                d.get('bad', 0), d.get('total', 0),
+                ', '.join((x.get('path') or '').split('/')[-2] for x in (d.get('items') or [])[:3])))
         if name == '생존감시' and d.get('이상'):
             warn.append('조용히 죽은 타이머 %d개: %s' % (
                 d['이상'], ', '.join(d.get('목록', [])[:3])))

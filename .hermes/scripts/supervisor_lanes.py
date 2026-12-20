@@ -107,6 +107,94 @@ def _closed_ids():
     _CLOSED_IDS_CACHE = ids
     return ids
 
+import datetime as _dt
+
+def _resume_future(head):
+    """resume_after 가 아직 안 지났는가 — 날짜뿐 아니라 시각까지 본다(261221 keyring_3)."""
+    m = re.search(r'^resume_after:\s*"?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?)', head, re.M)
+    if not m:
+        return False
+    s = m.group(1).replace("T", " ")
+    d = None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            d = _dt.datetime.strptime(s, fmt); break
+        except ValueError:
+            continue
+    return bool(d and d > _dt.datetime.now())
+
+_DONE_IDS_CACHE = None
+def _done_ids_big():
+    """완료 티켓 id 집합(대문자). queue_board 장부 우선, 실패 시 완료/ 스캔."""
+    global _DONE_IDS_CACHE
+    if _DONE_IDS_CACHE is not None:
+        return _DONE_IDS_CACHE
+    ids = None
+    try:
+        import sys as _sys
+        _sd = os.path.expanduser("~/.hermes/scripts")
+        if _sd not in _sys.path:
+            _sys.path.insert(0, _sd)
+        import queue_board as _qb
+        _ids = _qb._ledger_ids("완료")
+        if _ids is not None:
+            ids = {str(i).strip().upper() for i in _ids if i}
+    except Exception:
+        ids = None
+    if ids is None:
+        ids = set()
+        for f in glob.glob(Q + "/완료/**/*.md", recursive=True):
+            n = os.path.basename(f)
+            if ".bak" in n or n.startswith("."):
+                continue
+            m = re.match(r"^(?:auto_)?([0-9]{6}-[0-9A-Za-z]+(?:_[0-9A-Za-z]+)?)_", n)
+            if m:
+                ids.add(m.group(1).upper()); continue
+            try:
+                head = open(f, encoding="utf-8", errors="replace").read(600)
+                mm = re.search(r'(?m)^id:\s*"?([^"\n]+)"?', head)
+                if mm:
+                    ids.add(mm.group(1).strip().upper())
+            except OSError:
+                pass
+    _DONE_IDS_CACHE = ids
+    return ids
+
+def _declared_files(p):
+    """이 티켓이 잠그는 파일 이름 집합(소문자 basename). readonly/선작업은 잠그지 않는다."""
+    try:
+        t = open(p, encoding="utf-8", errors="replace").read(4000)
+    except OSError:
+        return set()
+    head = t[:2000]
+    if re.search(r'(?mi)^(readonly|prework):\s*"?(1|true|yes)', head):
+        return set()
+    if re.search(r'(?mi)^lane:\s*"?(prework|readonly)', head):
+        return set()
+    out = set()
+    for k in ("files", "target", "target_file"):
+        m = re.search(r'(?m)^%s:\s*(.+)$' % k, head)
+        if not m:
+            continue
+        raw = m.group(1).strip().strip('"\'')
+        for f in re.split(r"[,|]", raw):
+            f = f.strip().strip('"\'')
+            if f:
+                out.add(f.replace("\\", "/").rsplit("/", 1)[-1].lower())
+    return out
+
+def _active_file_targets():
+    """진행중/<누군가>/ 티켓이 잡고 있는 파일 이름 -> '사람/티켓' 지도."""
+    used = {}
+    for f in glob.glob(Q + "/진행중/*/*.md"):
+        n = os.path.basename(f)
+        if n.startswith(".") or ".bak" in n:
+            continue
+        for x in _declared_files(f):
+            used.setdefault(x, os.path.basename(os.path.dirname(f)) + "/" + n[:30])
+    return used
+
+
 def _intentional_stop(p):
     """261217-142: 의도 멈춤 티켓은 배정하지 않는다(ready=false·resume_after 미래·
     wait_human·결정권자가 사람·status 보류/취소·게이트 사유). 18:05:38 에 resume_after
@@ -117,8 +205,7 @@ def _intentional_stop(p):
     if re.search(r'^ready:\s*"?false',head,re.M|re.I): return "ready=false"
     if re.search(r'^wait_human:\s*"?(yes|true|1|y)',head,re.M|re.I): return "wait_human"
     if re.search(r'^status:\s*"?(보류|취소)',head,re.M): return "status"
-    mr=re.search(r'^resume_after:\s*"?([0-9]{4}-[0-9]{2}-[0-9]{2})',head,re.M)
-    if mr and mr.group(1)>time.strftime("%F"): return "resume_after "+mr.group(1)
+    if _resume_future(head): return "resume_after "+str(re.search(r'^resume_after:\s*"?([^"\n]+)',head,re.M).group(1)).strip()[:16]
     md=re.search(r'^decision_owner:\s*"?([^"\n]+)',head,re.M)
     if md:
         who=md.group(1).split("(")[0].strip()
@@ -143,6 +230,19 @@ def _intentional_stop(p):
         _tid=_mn.group(1) if _mn else ""
     if _tid and _tid.upper() in _closed_ids():
         return "closed_id " + _tid
+    # 261221 keyring_3: 미완료 선행(depends_on)은 배정하지 않는다(queue_board._claim_gate_block 과 같은 규칙).
+    _mdep = re.search(r'(?m)^depends_on:\s*(.+)$', head)
+    if _mdep:
+        _rawdep = _mdep.group(1).strip().strip('"\'')
+        _toks = re.findall(r'[0-9]{6}-[0-9A-Za-z]+(?:_[0-9A-Za-z]+)?', _rawdep)
+        if not _toks and _rawdep and _rawdep.lower() not in ("none", "null", "-"):
+            _toks = [x.strip().strip('"\'') for x in re.split(r"[,|]", _rawdep) if x.strip()]
+        if _toks:
+            _D = _done_ids_big()
+            _DU = {i.upper() for i in _D}
+            _miss = [t for t in _toks if t.upper() not in _DU]
+            if _miss:
+                return "선행 미완료 " + ",".join(_miss)[:60]
     return ""
 
 
@@ -168,11 +268,15 @@ def _active_ids():
             ids.add(tid.upper())
     return ids
 
+busy_files=_active_file_targets()
 waiting_all=sorted(glob.glob(Q+"/대기/*.md"),key=lambda p:(prio_of(p),os.path.getmtime(p)))
 skipped={}
 waiting=[]
 for _p in waiting_all:
     _why=_intentional_stop(_p)
+    if not _why:
+        _hits=[x for x in _declared_files(_p) if x in busy_files]
+        if _hits: _why="동일 파일 충돌 "+_hits[0]
     if _why:
         skipped[os.path.basename(_p)[:36]]=_why
     else:
@@ -241,7 +345,7 @@ if _PERF:
 # 역할 구분은 효율용이지 차단용이 아니다(2026-12-17 지우님): 빈 사람은 총괄 포함 바로 배정 후보.
 idle=idle+coord_idle
 slots=max(0,cap-len(prog)) if cap else 0
-plan=[]; used_apps=set(busy_apps)
+plan=[]; used_apps=set(busy_apps); _plan_files=set()
 for p in waiting:
     if os.path.basename(p).startswith("261217-118"): continue
     if len(plan)>=max(slots,len(idle)) and load>_dyn_load_limit(15.0): break
@@ -249,12 +353,18 @@ for p in waiting:
     if load>_dyn_load_limit(15.0) and pr>1: continue
     # 앱 겹침은 차단하지 않음(2026-12-17 게이트 완화): 같은 파일만 queue_board가 막음
     # 261217-ORG02: 빈 담당자 중 남은 후보에서 성과 순으로 고른다(이미 배정된 사람은 skip)
+    _pf=_declared_files(p)
+    _ph=[x for x in _pf if x in busy_files or x in _plan_files]
+    if _ph:
+        skipped[os.path.basename(p)[:36]]="계획중 파일 충돌 "+_ph[0]
+        continue
     _taken={x["worker"] for x in plan}
     _cand=[w for w in idle if w not in _taken]
     worker=_cand[0] if _cand else "미정(빈 담당자 없음)"
     plan.append({"ticket":os.path.basename(p),"lane":pr,"app":a,"worker":worker,
                  "age_min":round((time.time()-os.path.getmtime(p))/60)})
     if a: used_apps.add(a)
+    _plan_files|=_pf
     if len(plan)>=16: break
 out={"ts":time.strftime("%F %T"),"load":round(load,2),"cap":cap,"inprogress":len(prog),"promoted":promoted,
      "skipped_intentional_stop":skipped,
@@ -272,6 +382,7 @@ out["unacked_prev"]=unacked
 out["ack_rate_prev"]=None if not _assigned else round(1-len(unacked)/len(_assigned),2)
 # 확정 배정: 빈 담당자에게 배정된 티켓은 알림이 아니라 진행중 폴더로 직접 옮긴다
 _confirmed=[]
+_active_now=_active_file_targets()
 for x in plan:
     w=x.get("worker")
     if not w or w.startswith("미정"): continue
@@ -294,6 +405,15 @@ for x in plan:
             if _cd and _cd.upper() in _active_ids():
                 out.setdefault("skip_active_dup_confirmed", []).append(x["ticket"][:60])
                 continue
+            # 261221 keyring_3: 옮기기 직전에 게이트를 한 번 더 본다(계획이 낡았을 수 있다).
+            _why2 = _intentional_stop(src)
+            if not _why2:
+                _h2 = [y for y in _declared_files(src) if y in _active_now]
+                if _h2:
+                    _why2 = "동일 파일 충돌 " + _h2[0]
+            if _why2:
+                out.setdefault("skip_gate_confirmed", []).append(x["ticket"][:50] + " · " + _why2[:40])
+                continue
         except OSError:
             pass
         os.makedirs(dstdir,exist_ok=True)
@@ -313,6 +433,7 @@ for x in plan:
             t+=f"\n\n## 확정 배정 ({time.strftime('%F %T')})\n- 감독관이 {w}에게 확정 배정했다. 바로 시작하고 진행 기록을 남긴다.\n"
             open(dstf,"w",encoding="utf-8").write(t); os.remove(src)
             _confirmed.append({"ticket":x["ticket"],"worker":w})
+            _active_now.update({y: w + "/" + x["ticket"][:30] for y in _declared_files(dstf)})
         except OSError:
             pass
 out["confirmed"]= _confirmed

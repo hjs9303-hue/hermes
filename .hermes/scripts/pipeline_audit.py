@@ -52,7 +52,7 @@ def check_processes() -> Dict[str, Any]:
     # 주기적 oneshot 서비스 (타이머가 enabled면 OK, inactive 정상이므로 is-enabled 확인)
     timer_services = [
         "newspipe-tick.service",  # 261220: 구형 4단(news-consumer) -> newspipe-tick 단일 3단 이주(261220-905)
-        "hermes-nas-ocr.service",
+        "paperless-sync.service",  # 261221-535: hermes-nas-ocr.service 는 not-found(없는 유닛). 실제 OCR 적재는 paperless-sync(30분 타이머)
         "hermes-telegram-bridge.service",
         "hermes-book-pipeline.service",
         "hermes-compound-learning.service",
@@ -89,6 +89,11 @@ def check_processes() -> Dict[str, Any]:
             # disabled면 타이머가 enabled인지 확인
             if enabled in ("enabled", "static"):
                 results[svc] = f"enabled={enabled}"
+            elif enabled in ("not-found", ""):
+                # 261221-535: 검사 목록의 유닛이 사라지면 그건 '검사가 낡았다'는 신호다.
+                #   조용히 통과시키면 감사가 무뎌지므로 실패로 잡아 목록 갱신을 강제한다.
+                results[svc] = f"unit-missing({enabled or 'empty'})"
+                failed.append(f"{svc} unit-missing(검사 목록 갱신 필요)")
             elif enabled == "disabled":
                 # 타이머가 enabled인지 확인
                 timer_name = svc.replace(".service", ".timer")
@@ -124,7 +129,7 @@ def check_processes() -> Dict[str, Any]:
 def check_logs() -> Dict[str, Any]:
     """최근 6시간 내 실행 로그 존재 확인"""
     pipelines = {
-        "nas-ocr": "hermes-nas-ocr.service",
+        "paperless-sync": "paperless-sync.service",  # 261221-535: 위와 같은 이유로 교체
         "telegram-bridge": "hermes-telegram-bridge.service",
         "book-pipeline": "hermes-book-pipeline.service",
         "compound-learning": "hermes-compound-learning.service",
@@ -135,6 +140,15 @@ def check_logs() -> Dict[str, Any]:
     results = {}
     
     for name, svc in pipelines.items():
+        # 261221-535: 유닛이 없으면 건너뛰지 않고 실패로 잡는다(감사를 약하게 만들지 않는다).
+        try:
+            _ex = subprocess.run(["systemctl", "--user", "is-enabled", svc],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+            if _ex in ("not-found", ""):
+                results[name] = {"has_recent_log": False, "skipped": "unit-missing"}
+                continue
+        except Exception:
+            pass
         try:
             out = subprocess.run(
                 ["journalctl", "--user", "-u", svc, "--since", since, "--no-pager"],
@@ -225,14 +239,31 @@ def check_database() -> Dict[str, Any]:
             missing.add("telegram")
     
     # news는 품질 게이트로 간헐적 → 24시간 내 있으면 OK
+    # 261221: 뉴스 정본이 newspipe-tick(news_pipe_items, 운영DB)으로 이주(261220-905).
+    #         concepts 적재가 없어도 news_pipe_items에 24시간 내 기사가 있으면 정상으로 본다.
     news_recent_6h = any(r[0] == "news" for r in recent_6h)
     if not news_recent_6h:
-        conn2 = psycopg2.connect(**cfg)
-        cur2 = conn2.cursor()
-        cur2.execute("SELECT 1 FROM concepts WHERE source_type = 'news' AND created_at > %s LIMIT 1", (since_24h,))
-        news_24h = cur2.fetchone() is not None
-        cur2.close()
-        conn2.close()
+        news_24h = False
+        try:
+            conn2 = psycopg2.connect(**cfg)
+            cur2 = conn2.cursor()
+            cur2.execute("SELECT 1 FROM concepts WHERE source_type = 'news' AND created_at > %s LIMIT 1", (since_24h,))
+            news_24h = cur2.fetchone() is not None
+            cur2.close()
+            conn2.close()
+        except Exception:
+            news_24h = False
+        if not news_24h:
+            try:
+                op_cfg2 = get_operational_db_config()
+                conn_np = psycopg2.connect(**op_cfg2)
+                cur_np = conn_np.cursor()
+                cur_np.execute("SELECT 1 FROM news_pipe_items WHERE created_at > NOW() - INTERVAL '24 hours' LIMIT 1")
+                news_24h = cur_np.fetchone() is not None
+                cur_np.close()
+                conn_np.close()
+            except Exception:
+                pass
         if not news_24h:
             missing.add("news")
     

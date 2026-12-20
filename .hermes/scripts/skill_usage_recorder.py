@@ -9,6 +9,7 @@ SKILL_USAGE_PATH = Path.home() / '.hermes/runtime/state/skill_usage.json'
 SESSION_LOG_PATH = Path.home() / '.hermes/runtime/state/skill_usage_session.jsonl'
 
 def ensure_file(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         path.write_text(json.dumps({"version":1,"last_updated":datetime.now(timezone.utc).isoformat(),"total_skills":0,"skills":{}}, ensure_ascii=False))
 
@@ -45,6 +46,7 @@ def record_skills(skill_names):
     data = load_usage(SKILL_USAGE_PATH)
     now = datetime.now(timezone.utc).isoformat()
     data['last_updated'] = now
+    data['version'] = 2  # 갈래A 정본 스키마
     for name in skill_names:
         entry = data['skills'].setdefault(name, {
             'view_count': 0,
@@ -56,6 +58,7 @@ def record_skills(skill_names):
         entry['view_count'] = entry.get('view_count', 0) + 1
         entry['last_viewed_at'] = now
         entry['last_used_at'] = now
+    data['total_skills'] = len(data['skills'])
     save_usage(SKILL_USAGE_PATH, data)
     # append session log
     with SESSION_LOG_PATH.open('a', encoding='utf-8') as f:

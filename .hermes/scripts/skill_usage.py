@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-REGISTRY_PATH = Path("/home/fred9303/.hermes/runtime/registry/skill_usage.json")
+REGISTRY_PATH = Path("/home/fred9303/.hermes/runtime/state/skill_usage.json")  # 갈래A: recorder와 같은 정본 파일
 
 
 def _load() -> Dict[str, Any]:
@@ -77,13 +77,13 @@ def get(skill_name: str) -> Dict[str, Any]:
 
 def report() -> Dict[str, Any]:
     data = _load()
-    skills = list(data.get("skills", {}).values())
+    skills = [dict(v, name=k) for k, v in data.get("skills", {}).items()]
     return {
         "total_tracked": len(skills),
-        "total_calls": sum(int(s.get("calls", 0)) for s in skills),
+        "total_calls": sum(int(s.get("calls", s.get("view_count", 0))) for s in skills),
         "total_success": sum(int(s.get("success", 0)) for s in skills),
         "total_failure": sum(int(s.get("failure", 0)) for s in skills),
-        "skills": sorted(skills, key=lambda x: x.get("calls", 0), reverse=True),
+        "skills": sorted(skills, key=lambda x: x.get("calls", x.get("view_count", 0)), reverse=True),
     }
 
 
@@ -95,7 +95,7 @@ def main() -> int:
     print(f"실패: {r['total_failure']}건")
     print("상위 스킬:")
     for s in r["skills"][:10]:
-        print(f"- {s['name']}: calls={s.get('calls',0)}, success={s.get('success',0)}, last_used={s.get('last_used')}")
+        print(f"- {s.get('name','?')}: calls={s.get('calls', s.get('view_count',0))}, success={s.get('success',0)}, last_used={s.get('last_used') or s.get('last_used_at')}")
     return 0
 
 

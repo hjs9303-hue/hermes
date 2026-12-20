@@ -118,6 +118,11 @@ def _should_skip_auto_heal(unit: str) -> bool:
         "hermes-postgres.service",     # DB 컨테이너 - 데이터 무결성 우선
         "hermes-llm-proxy.service",    # 프록시 - 연결 중인 요청 영향
     ]
+    # 261221 branchC: timer oneshot auto-heal repeats failure+alerts, exclude
+    import os as _os
+    if unit.endswith(".service") and _os.path.exists(
+            _os.path.expanduser(f"~/.config/systemd/user/{unit[:-8]}.timer")):
+        return True
     return any(pattern in unit for pattern in skip_patterns)
 
 

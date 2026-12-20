@@ -236,6 +236,32 @@ def intentional_stop_timers():
         pass
     return out
 
+def heal_bad_overrides(dry=False):
+    """261220-1818: 값 없는 `OnCalendar=` 만 남은 override.conf 가 있으면
+    daemon-reload 순간 systemd 가 그 타이머를 통째로 거부한다
+    ("Timer unit lacks value setting. Refusing."). restart 로는 안 낫는다.
+    reload 전에 override 를 고치고 reload 해서, 아래 재활성화가 실제로 살아나게 한다.
+    """
+    checker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timer_override_check.py")
+    if not os.path.exists(checker):
+        return [], "no_checker"
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("timer_override_check", checker)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        bad, total = mod.scan(fix=not dry)
+    except Exception as e:
+        return [], "checker_error: %s" % e
+    if not bad:
+        return [], ""
+    names = [os.path.basename(os.path.dirname(p)) for p, _ in bad]
+    if dry:
+        return names, "dry-run"
+    sh("systemctl", "--user", "daemon-reload")
+    return names, "fixed+reload"
+
+
 def check_and_heal_enabled_timers(dry=False):
     """enabled 타이머 중 NEXT가 비었거나 inactive인 항목을 찾아 5분 주기 안에 자동 재활성화한다."""
     rc, out = sh("systemctl", "--user", "list-unit-files", "--type=timer", "--state=enabled", "--no-pager", "--no-legend")
@@ -317,6 +343,10 @@ def main():
     as_json = "--json" in _args
 
     enforce_banned(dry=dry)
+    # 261220-1818: override 부터 고친다. 순서를 뒤집으면 거부된 타이머를 restart 만 반복한다.
+    ov_fixed, ov_note = heal_bad_overrides(dry=dry)
+    if ov_fixed:
+        log("%s OVERRIDE_FIX %d개 (%s): %s" % (now_str(), len(ov_fixed), ov_note, ", ".join(ov_fixed)))
     stuck, healed, heal_failed = check_and_heal_enabled_timers(dry=dry)
 
     bad = []
@@ -353,6 +383,7 @@ def main():
             "stuck": stuck,
             "healed": healed,
             "heal_failed": heal_failed,
+            "override_fixed": ov_fixed,
         }, ensure_ascii=False))
         return 0
 

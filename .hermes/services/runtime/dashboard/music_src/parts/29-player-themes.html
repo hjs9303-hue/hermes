@@ -56,19 +56,23 @@
       pop.classList.add("open");
     }
     window.mwOpenPlayerTheme=openPop;
-    document.addEventListener("click",function(e){if(e.target.closest&&e.target.closest("#pgPlayerTheme"))openPop();});
+    document.addEventListener("click",function(e){try{if(e.target&&e.target.closest&&e.target.closest("#pgPlayerTheme"))openPop();}catch(err){}}); // 261221-68 클릭 처리 오류 격리
     var obs=new MutationObserver(function(){
+      try{ // 261221-68 관찰 콜백에서 던진 오류가 테마 화면을 통째로 멈추지 않게 격리
       var _se=document.getElementById("mw-ptheme-css"); // 261220-MD2329A 갈리거나 비워진 테마 스타일 다시 입혀요
-      if(!_se){if(document.head)document.head.appendChild(st);}else if((_se.textContent||"").indexOf(".ptheme-pop")<0){_se.textContent=css;}
+      if(!_se){if(document.head&&document.head.appendChild)document.head.appendChild(st);}else if(!_se.isConnected||(typeof _se.textContent==="string"&&_se.textContent.indexOf(".ptheme-pop")<0)){_se.textContent=css;}
       var _t=cur(); if(document.body&&(document.body.getAttribute("data-ptheme")||"")!==_t)apply(_t); // 261220-MD2329A 지워진 테마 표시도 복원
       var row=document.getElementById("pgDesign");
-      if(row&&!document.getElementById("pgPlayerTheme")){
+      if(row&&row.closest&&!document.getElementById("pgPlayerTheme")){
         var wrap=row.closest(".set-prow");
-        if(wrap){var d=document.createElement("div");d.className="set-prow";
+        if(wrap&&wrap.parentNode){var d=document.createElement("div");d.className="set-prow";
           d.innerHTML='<span>플레이어 테마<span class="sub">애플뮤직·수노·멜론풍 미리보기를 보고 골라요</span></span><button class="chip" id="pgPlayerTheme">테마 고르기</button>';
           wrap.parentNode.insertBefore(d,wrap.nextSibling);}
       }
+      }catch(e){} // 261221-68 오류는 여기서 멈춘다(화면 유지)
     });
-    (function _obs(){if(document.body){obs.observe(document.body,{childList:true,subtree:true});if(document.head)obs.observe(document.head,{childList:true});apply(cur());}else setTimeout(_obs,500);})(); // 261220-MD2038B body 늦어도 관찰·테마 적용 // 261220-MD2329A 머리 스타일 갈림도 지켜봐요
+    (function _obs(){try{if(document.body){ // 261221-68 html 전체를 봐서 머리(스타일)가 갈려도 다시 잡아요
+      var _rt=document.documentElement||document.body;obs.observe(_rt,{childList:true,subtree:true});apply(cur());
+    }else setTimeout(_obs,500);}catch(e){try{obs.observe(document.body,{childList:true,subtree:true});apply(cur());}catch(e2){}}})(); // 261220-MD2038B body 늦어도 관찰·테마 적용
   })();
 </script>

@@ -25,7 +25,7 @@ NUMMAP = BASE / "번호매핑.md"
 NAMES = {
     "keyring": "키링1", "keyring_2": "키링2", "keyring_3": "키링3", "keyring_4": "키링4", "keyring_5": "키링5",
     "pickle": "피클1", "pickle_2": "피클2", "pickle_3": "피클3", "pickle_4": "피클4",
-    "muse": "뮤즈1", "muse_2": "뮤즈2", "muse_3": "총괄팀",
+    "muse": "뮤즈1", "muse_2": "뮤즈2", "muse_3": "총괄팀", "muse_4": "뮤즈4",
     "gemini_agent": "제미나이", "gemini_auto": "제미나이AUTO1", "gemini_auto_2": "제미나이AUTO2",
     # 261219-283: 이름 오타 보정 — 실제 표기는 queuing_1/2/3, gemini_auto1/2
     "queuing": "큐잉1", "queuing_1": "큐잉1", "queuing_2": "큐잉2", "queuing_3": "큐잉3",

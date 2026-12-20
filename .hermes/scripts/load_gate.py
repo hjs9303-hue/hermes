@@ -17,10 +17,15 @@ import random
 import time
 
 STATE = os.path.expanduser("~/.hermes/state/load_gate.json")
-LOAD_HIGH = float(os.environ.get("LOAD_GATE_HIGH", "4.0"))
-LOAD_LOW = float(os.environ.get("LOAD_GATE_LOW", "2.5"))
-D_HIGH = int(os.environ.get("LOAD_GATE_D_HIGH", "3"))
-D_LOW = int(os.environ.get("LOAD_GATE_D_LOW", "1"))
+try:  # 20261221 갈래D: 임계값 정본은 load_thresholds 한 곳
+    import load_thresholds as _lt
+    LOAD_HIGH, LOAD_LOW, D_HIGH, D_LOW = _lt.WAKE_HIGH, _lt.WAKE_LOW, _lt.D_HIGH, _lt.D_LOW
+except Exception:
+    _lt = None
+    LOAD_HIGH = float(os.environ.get("LOAD_GATE_HIGH", "4.0"))
+    LOAD_LOW = float(os.environ.get("LOAD_GATE_LOW", "2.5"))
+    D_HIGH = int(os.environ.get("LOAD_GATE_D_HIGH", "3"))
+    D_LOW = int(os.environ.get("LOAD_GATE_D_LOW", "1"))
 
 
 def d_state_count():
@@ -80,13 +85,16 @@ def check(persist=True, load1=None, d_count=None, rng=None):
         try:
             _l = float(os.getloadavg()[0])
         except Exception:
-            _l = 0.0
+            _l = LOAD_HIGH  # fail-open 금지: 못 읽으면 차단 쪽 (20261221 갈래D)
+            if _lt: _lt.log_event("load_gate", "load_read_fail_block", None, "getloadavg 실패")
         if load1 is None:
             load1 = _l
         if d_count is None:
             d_count = d_state_count()
     prev = bool(_read_state().get("blocked"))
     blocked, reason = decide(float(load1), int(d_count), prev)
+    if _lt and blocked != prev:  # 발동 기록: 전환만 남긴다
+        _lt.log_event("load_gate", "block" if blocked else "resume", round(float(load1),2), reason)
     r = rng or random
     jitter_s = round(r.uniform(0.0, 1.0), 2) if not blocked else 0.0
     out = {

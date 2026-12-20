@@ -891,3 +891,91 @@ try:
     _guard_long_temp_procs()
 except Exception:
     pass
+
+
+# 15. LOW_ACTIVE_WORKERS_GUARD v2: 가용정원 50% 비례 · 원인분기(고부하/dep_unlock/타이머) · 2연속 미회복 시 보고 (0토큰)
+def _guard_low_active_workers():
+    import os, time, json, subprocess
+    from pathlib import Path
+    if os.environ.get("LOW_ACTIVE_WORKERS_GUARD", "1") == "0":
+        return
+    bq = Path.home() / ".hermes/local_queue/백로그_큐"
+    wait_cnt = len(list((bq / "대기").glob("*.md"))) if (bq / "대기").exists() else 0
+    prog_cnt = len(list((bq / "진행중").glob("*.md"))) if (bq / "진행중").exists() else 0
+    _qdb = Path.home() / ".hermes/state/queue.db"
+    if _qdb.exists():
+        try:
+            import sqlite3 as _sq
+            _c = _sq.connect(str(_qdb), timeout=2)
+            _rows = dict(_c.execute("SELECT status, COUNT(*) FROM tickets GROUP BY status").fetchall())
+            _c.close()
+            wait_cnt = max(wait_cnt, int(_rows.get("대기", 0)))
+            prog_cnt = max(prog_cnt, int(_rows.get("진행중", 0)))
+        except Exception:
+            pass
+    if wait_cnt < 10:
+        return
+
+    # 1) 가용 정원 계산 (활성 타이머/워커 기준 최소 4, 기본 20의 50% 또는 활성 워커 기준)
+    cap = 0
+    for t in ("hermes-worker.timer", "muse4-worker.timer", "hermes-gemini-worker.timer", "hermes-gemini-worker-2.timer"):
+        r = subprocess.run(["systemctl", "--user", "is-active", t], capture_output=True, text=True)
+        if r.stdout.strip() == "active":
+            cap += 4
+    threshold = max(4, cap // 2) if cap > 0 else 6
+    state_f = Path.home() / ".hermes/logs/low_workers_guard_state.json"
+    state_f.parent.mkdir(parents=True, exist_ok=True)
+    if prog_cnt > threshold:
+        if state_f.exists():
+            state_f.write_text(json.dumps({"streak": 0, "ts": time.time()}))
+        return
+
+    # 2) 원인 분기: load5(5분 평균) >= 15.0이면 먼저 #14 폭주/장기점유 정리 1회 후 재측정, 그래도 >= 15.0이면 스킵
+    load5 = float(Path("/proc/loadavg").read_text().split()[1])
+    if load5 >= 15.0:
+        for fn_name in ("_recover_load_causes", "_guard_long_temp_procs"):
+            fn = globals().get(fn_name)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        load5 = float(Path("/proc/loadavg").read_text().split()[1])
+        if load5 >= 15.0:
+            return
+
+    now = time.time()
+    prev = {}
+    if state_f.exists():
+        try:
+            prev = json.loads(state_f.read_text())
+        except Exception:
+            prev = {}
+    if now - prev.get("ts", 0) < 1200:  # 20분 쿨다운
+        return
+
+    # 3) dep_unlock 즉시 1회 실행 + 꺼진 워커 타이머 복구
+    dep = Path.home() / ".hermes/scripts/dep_unlock.py"
+    if dep.exists():
+        subprocess.run(["python3", str(dep)], capture_output=True, timeout=15)
+    revived = []
+    for t in ("hermes-worker.timer", "muse4-worker.timer", "factory-supervisor.timer"):
+        r = subprocess.run(["systemctl", "--user", "is-active", t], capture_output=True, text=True)
+        if r.stdout.strip() != "active":
+            subprocess.run(["systemctl", "--user", "start", t], capture_output=True)
+            revived.append(t)
+
+    streak = int(prev.get("streak", 0)) + 1
+    state_f.write_text(json.dumps({"streak": streak, "ts": now, "wait": wait_cnt, "prog": prog_cnt, "threshold": threshold, "revived": revived}))
+
+    # 4) 2연속(20분+) 미회복 시에만 #총괄 보고
+    if streak >= 2:
+        tb = Path.home() / ".hermes/scripts/team_bus.py"
+        if tb.exists():
+            msg = f"[이상감지/2연속] 대기 {wait_cnt}건 · 실행중 {prog_cnt}건(기준≤{threshold}) 미회복. dep_unlock+재가동={revived or '없음'}"
+            subprocess.run(["python3", str(tb), "publish", "--channel", "총괄", "--from", "self_heal", "--msg", msg], capture_output=True)
+
+try:
+    _guard_low_active_workers()
+except Exception:
+    pass

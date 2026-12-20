@@ -16,7 +16,9 @@
   function loadHomeChart(){
     S.homeLoading = !(S.homeItems && S.homeItems.length);
     var ds = todayStr();
-    fetch(CHART_API + "?date=" + ds).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+    var _hcp=null; /* 261221-MD0029B 동기 오류여도 홈 불러오는 중 표시가 풀려요 */
+    try{ _hcp=fetch(CHART_API + "?date=" + ds); }catch(e){ _hcp=Promise.reject(e); }
+    Promise.resolve(_hcp).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){ /* 261221-MD0029B */
       var _homeItems = (d && d.ok && Array.isArray(d.items)) ? d.items.filter(function(it){ return it && typeof it === "object"; }) : []; // 261220-MD1854A
       if (_homeItems.length){
         S.homeDate = String(d.date || ds); S.homeSource = d.source || "melon"; S.homeWeekOf = d.week_of || "";
@@ -163,7 +165,9 @@
   function fetchArtistHit(q){
     if (S.searchScope === "mine") return;
     S.artistHitQuery = q;
-    fetch(API + "/artist-search?q=" + encodeURIComponent(q)).then(function(r){ return r.json(); }).then(function(d){
+    var _eap=null; /* 261221-MD0023A 동기 오류여도 바쁜 표시가 풀려요 */
+    try{ _eap=fetch(API + "/artist-search?q=" + encodeURIComponent(q)); }catch(e){ _eap=Promise.reject(e); }
+    Promise.resolve(_eap).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0023A */
       if (S.artistHitQuery !== q) return;
       if (d && d.ok && d.artist && d.artist.browseId){
         S.artistHit = { browseId: d.artist.browseId, name: d.artist.name, thumb: d.artist.thumb || "", query: q };
@@ -199,7 +203,9 @@
     el.classList.add("open");
     artistBackEl(true);
     var _fetchArtist = function(bid){
-      fetch(API + "/artist?id=" + encodeURIComponent(bid || "") + "&q=" + encodeURIComponent(query || "")).then(function(r){ return r.json(); }).then(function(d){
+      var _arp=null; /* 261221-MD0029B 동기 오류여도 가수 페이지 실패 길로 가요 */
+      try{ _arp=fetch(API + "/artist?id=" + encodeURIComponent(bid || "") + "&q=" + encodeURIComponent(query || "")); }catch(e){ _arp=Promise.reject(e); }
+      Promise.resolve(_arp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0029B */
         if (d && d.ok && d.artist){
           if (S.artistScrollToAlbumGrid && !(d.artist.albums && d.artist.albums.length)){
             _artistFallbackAlbumSearch(d.artist.koreanName || d.artist.name || query, "앨범 정보가 비어 있어 앨범 검색으로 이동해요");
@@ -229,7 +235,9 @@
       });
     };
     if (!browseId && query){
-      fetch(API + "/artist-search?q=" + encodeURIComponent(query)).then(function(r){ return r.json(); }).then(function(sd){
+      var _asp=null; /* 261221-MD0029B 동기 오류여도 가수 찾기 실패 길로 가요 */
+      try{ _asp=fetch(API + "/artist-search?q=" + encodeURIComponent(query)); }catch(e){ _asp=Promise.reject(e); }
+      Promise.resolve(_asp).then(function(r){ return r.json(); }).then(function(sd){ /* 261221-MD0029B */
         var bid = (sd && sd.ok && sd.artist && sd.artist.browseId) ? sd.artist.browseId : "";
         if (!bid && S.artistScrollToAlbumGrid){
           _artistFallbackAlbumSearch(query, "가수 앨범 목록이 없어 앨범 검색으로 이동해요");
@@ -310,7 +318,9 @@
     S.artistComp = { key: key, loading: true, list: null };
     var name = p.koreanName || p.name || p.query || "";
     var names = [p.koreanName, p.name, p.query].filter(Boolean).map(function(x){ return String(x).toLowerCase(); });
-    fetch(API + "/yt-search?q=" + encodeURIComponent(name + " 플레이리스트 모음")).then(function(r){ return r.json(); }).then(function(d){
+    var _acp=null; /* 261221-MD0029B 동기 오류여도 모음 불러오는 중 표시가 풀려요 */
+    try{ _acp=fetch(API + "/yt-search?q=" + encodeURIComponent(name + " 플레이리스트 모음")); }catch(e){ _acp=Promise.reject(e); }
+    Promise.resolve(_acp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0029B */
       if (!S.artistComp || S.artistComp.key !== key) return;
       var seen = {}, list = [];
       ((d && Array.isArray(d.results)) ? d.results : []).forEach(function(r){ // 261220-MD1910A
@@ -544,7 +554,9 @@
       S.artistAlbumOpen = id; S.artistScrollToAlbum = true;
       if (S.artistAlbum[id]){ renderArtistSheet(); return; }
       S.artistAlbumLoading = id; renderArtistSheet();
-      fetch(API + "/album?id=" + encodeURIComponent(id)).then(function(r){ return r.json(); }).then(function(d){
+      var _aap=null; /* 261221-MD0022C 동기 오류여도 불러오는 중 표시가 풀려요 */
+      try{ _aap=fetch(API + "/album?id=" + encodeURIComponent(id)); }catch(e){ _aap=Promise.reject(e); }
+      Promise.resolve(_aap).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0022C */
         if (d && d.ok && d.album){
           S.artistAlbum[id] = d.album;
         } else {
@@ -1583,7 +1595,9 @@
     var url = API + "/download?id=" + encodeURIComponent(realId);
     var baseName = dlFileName(t);
     toast("파일을 준비하고 있어요…");
-    fetch(url).then(function(resp){
+    var _dlp=null; /* 261221-MD0029A 동기 오류여도 직접 저장 실패 길로 가요 */
+    try{ _dlp=fetch(url); }catch(e){ _dlp=Promise.reject(e); }
+    Promise.resolve(_dlp).then(function(resp){ /* 261221-MD0029A */
       if (!resp.ok) throw new Error("http-" + resp.status);
       var fileName = baseName + dlExtFromResp(resp);
       return resp.blob().then(function(blob){ return { blob: blob, fileName: fileName }; });
@@ -1652,10 +1666,14 @@
     var vid = t.videoId || t.video_id || id.replace(/^yt:/, "");
     if (!vid){ toast("저장할 곡을 찾지 못했어요"); return; }
     toast("소리를 먼저 받아 둘게요. 조금만요");
-    fetch(API + "/yt-save?id=" + encodeURIComponent(vid)).then(function(r){ return r.json(); }).then(function(){
+    var _ysp=null; /* 261221-MD0029A 동기 오류여도 받지 못했다는 알림 길로 가요 */
+    try{ _ysp=fetch(API + "/yt-save?id=" + encodeURIComponent(vid)); }catch(e){ _ysp=Promise.reject(e); }
+    Promise.resolve(_ysp).then(function(r){ return r.json(); }).then(function(){ /* 261221-MD0029A */
       var tries = 0;
       var poll = function(){
-        fetch(API + "/yt-status?id=" + encodeURIComponent(vid)).then(function(r){ return r.json(); }).then(function(st){
+        var _ytp=null; /* 261221-MD0029A 동기 오류여도 받지 못했다는 알림 길로 가요 */
+        try{ _ytp=fetch(API + "/yt-status?id=" + encodeURIComponent(vid)); }catch(e){ _ytp=Promise.reject(e); }
+        Promise.resolve(_ytp).then(function(r){ return r.json(); }).then(function(st){ /* 261221-MD0029A */
           if (st.state === "done" && st.track && st.track.id){
             t.id = st.track.id; t.isYt = false;
             if (st.track.artist && !t.artist) t.artist = st.track.artist;
@@ -2144,7 +2162,9 @@
     var localHits = exPool().filter(function(t){
       return String(t.artist || "").toLowerCase().indexOf(ql) >= 0 || String(t.title || "").toLowerCase().indexOf(ql) >= 0;
     });
-    fetch(API + "/yt-search?q=" + encodeURIComponent(q + " 대표곡")).then(function(r){ return r.json(); }).then(function(d){
+    var _bbp=null; /* 261221-MD0023B 동기 오류여도 블라인드 바쁜 표시가 풀려요 */
+    try{ _bbp=fetch(API + "/yt-search?q=" + encodeURIComponent(q + " 대표곡")); }catch(e){ _bbp=Promise.reject(e); }
+    Promise.resolve(_bbp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0023B */
       S.exBlindBusy = false;
       var remote = _blindMapYt((d && d.results) || [], q);
       var merged = _blindDedupTracks(localHits.concat(remote));
@@ -2301,7 +2321,9 @@
     if (!q){ toast("가수 이름을 적어 주세요"); return; }
     S.exArtistQ = q;
     S.exArtistBusy = true; S.exArtistErr = ""; render();
-    fetch(API + "/artist-search?q=" + encodeURIComponent(q)).then(function(r){ return r.json(); }).then(function(d){
+    var _exp=null; /* 261221-MD0023B 동기 오류여도 가수검색 바쁜 표시가 풀려요 */
+    try{ _exp=fetch(API + "/artist-search?q=" + encodeURIComponent(q)); }catch(e){ _exp=Promise.reject(e); }
+    Promise.resolve(_exp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0023B */
       S.exArtistBusy = false;
       if (d && d.ok && d.artist && d.artist.browseId){
         var a = d.artist;
@@ -2323,7 +2345,9 @@
     /* 261219-TREND1: 외부 차트(멜론·벅스) 상승폭만 쓴다. 개인 청취 곡으로 채우지 않는다. */
     if (!S.trendLoaded && !S.trendLoading){
       S.trendLoading = true;
-      fetch("/music-app/api/chart/trending").then(function(r){ return r.json(); }).then(function(d){
+      var _trp=null; /* 261221-MD0023A 동기 오류여도 급상승 불러오기가 풀려요 */
+      try{ _trp=fetch("/music-app/api/chart/trending"); }catch(e){ _trp=Promise.reject(e); }
+      Promise.resolve(_trp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0023A */
         S.trendItems = (d && d.items) ? d.items.slice(0, 5) : [];
         S.trendLoaded = true; S.trendLoading = false; render();
       }).catch(function(){ S.trendItems = []; S.trendLoaded = true; S.trendLoading = false; render(); });

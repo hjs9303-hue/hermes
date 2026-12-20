@@ -84,7 +84,7 @@ def iso(dt: datetime | None = None) -> str:
     RESUME_TICKETS = {"261220-V3C": "2026-12-21 00:00", "261220-V3B": "2026-12-21 00:00", "261220-SKL1": "2026-12-21 00:00"}
 
     # Prevent reallocation before reset time
-    if datetime.datetime.now() < datetime.datetime(2026, 12, 21, 0, 0):
+    if now() < datetime(2026, 12, 21, 0, 0, tzinfo=KST):
         raise RuntimeError("Reallocation before reset time is prohibited")
     return (dt or now()).replace(microsecond=0).isoformat()
 
@@ -133,6 +133,23 @@ def set_directive(worker: str, kind: str, reset_at: str | None = None, note: str
     return rec
 
 
+PING_HUMAN_MARKS = ("생존확인 핑 무응답", "무기록 20분 초과", "휴먼/한도 추정", "생존확인 핑")
+
+
+def _is_ping_human(st: dict) -> bool:
+    """261219-S02: 생존확인 핑 무응답으로 찍힌 human 인가(지우님 지시 human 은 아니다).
+
+    새 기록은 source == "ticket_wake", 옛 기록(12-19 이전)은 source 칸 없이 note 에
+    '생존확인 핑 무응답 — 무기록 20분 초과로 휴먼/한도 추정' 이 붙는다.
+    """
+    note = str(st.get("note") or "")
+    if "지우님 지시" in note:
+        return False
+    if str(st.get("source") or "") == "ticket_wake":
+        return True
+    return any(k in note for k in PING_HUMAN_MARKS)
+
+
 def directive_for(worker: str) -> dict:
     """저장된 지시. 없으면 상태 파일이 human 일 때 그것을 지시로 본다(옛 기록 호환).
     261218-RC01 P0-2 (pickle_2): 상태 파일의 human 이 저장된 지시보다 최근이면(예: 오늘 다시 적힌 한도 휴먼)
@@ -149,14 +166,14 @@ def directive_for(worker: str) -> dict:
         if rec is None or (_sa is not None and (_ra is None or _sa > _ra)):
             # 261220-P542: ticket_wake 가 쓴 human 은 '무응답 기록'일 뿐 휴먼 지시가 아니다.
             #   짧은 TTL 만 인정하고, TTL 이 지나면 이 후보를 버려 저장 지시/일반 판정으로 간다.
-            if str(st.get("source") or "") == "ticket_wake":
+            if _is_ping_human(st):
                 _ttl_end = (_sa + timedelta(minutes=TICKET_WAKE_HUMAN_TTL_MIN)) if _sa else None
                 if _ttl_end is None or _ttl_end <= now():
                     cand = None
                 else:
                     cand["reset_at"] = _ttl_end.strftime("%Y-%m-%d %H:%M")
                     cand["note"] = (str(cand.get("note") or "") +
-                                    " · ticket_wake 무응답 TTL %d분" % TICKET_WAKE_HUMAN_TTL_MIN)
+                                    " · 핑 무응답 TTL %d분" % TICKET_WAKE_HUMAN_TTL_MIN)
             if cand is not None:
                 return cand
     if rec:
@@ -173,7 +190,7 @@ def stale_ticket_wake_human(worker: str) -> bool:
     st = read_status(worker)
     if str(st.get("status") or "").strip().lower() != "human":
         return False
-    if str(st.get("source") or "") != "ticket_wake":
+    if not _is_ping_human(st):
         return False
     at = parse_ts(st.get("updated_at"))
     if at is None:
@@ -485,7 +502,7 @@ def _main(argv=None) -> int:
     p_set.add_argument("--reset-at", default=None)
     p_set.add_argument("--note", default="")
     p_show = sub.add_parser("show", help="조건 판정 결과 출력")
-    p_show.add_argument("who", nargs="?")
+    p_show.add_argument("who", nargs="*")  # 261221-405: verify_cmd 의 다중 이름 허용
     p_show.add_argument("--json", action="store_true")
     sub.add_parser("selftest", help="규칙 시험")
     a = ap.parse_args(argv)
@@ -496,9 +513,11 @@ def _main(argv=None) -> int:
         print(json.dumps(rec, ensure_ascii=False))
         return 0
     if a.cmd == "show":
-        if a.who:
-            v = judge(a.who)
+        if len(a.who) == 1:
+            v = judge(a.who[0])
             print(json.dumps(v, ensure_ascii=False, indent=1))
+        elif a.who:
+            print(json.dumps({w: judge(w) for w in a.who}, ensure_ascii=False, indent=1))
         else:
             vv = all_verdicts()
             if a.json:

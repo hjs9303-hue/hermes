@@ -195,14 +195,52 @@ def _js_check_cmd(path):
     return "node --check " + path
 
 
+# ---------- 261221-401: 개수 고정 검사 완화 ----------
+# 왜: 완료 때 verify_cmd 에 자체검사 개수(grep -q 6/6)를 박아 두면, 자체검사
+# 항목이 10/10 으로 늘어난 뒤 하루 뒤 재검사가 멀쩡한 완료를 실패로 찍는다.
+# 규칙: 같은 수/수 꼴(6/6, 10/10)만 "전부 통과(a/a)" 검사로 바꾼다.
+#       n/m 처럼 다른 수(3/10)는 그대로 둔다(진짜 실패는 계속 잡힌다).
+_COUNT_PIN_RE = re.compile(
+    r"(?P<pre>grep\s+-q(?P<flags>[a-zA-Z]*)\s+)(?P<q>['\"]?)(?P<n>\d+)/(?P<n2>\d+)(?P=q)")
+
+
+def _count_pin_quote(cmd):
+    """이미 sh -c '...' 로 감싸인 명령이면 안쪽은 큰따옴표를 쓴다."""
+    if re.search(r"sh\s+-c\s+'", cmd or ""):
+        return '"'
+    if re.search(r'sh\s+-c\s+"', cmd or ""):
+        return "'"
+    return "'"
+
+
+def soften_count_pins(cmd):
+    """(new_cmd, changed) — 개수 고정 검사만 '전부 통과' 검사로 완화한다."""
+    if not cmd:
+        return cmd, False
+    q = _count_pin_quote(cmd)
+    changed = [False]
+
+    def _sub(m):
+        n, n2 = m.group("n"), m.group("n2")
+        if n != n2:
+            return m.group(0)
+        changed[0] = True
+        flags = m.group("flags") or ""
+        if "E" not in flags:
+            flags += "E"
+        return "grep -q%s %s([0-9]+)/\\1%s" % (flags, q, q)
+
+    return _COUNT_PIN_RE.sub(_sub, cmd), changed[0]
+
+
 def get_verify_cmd(meta, body):
     v = _strip_verify_quotes(meta.get("verify_cmd"))
     if v:
-        return v
+        return soften_count_pins(v)[0]
     m = re.search(r"^verify_cmd\s*:\s*(.+)$", body, re.M)
     if not m:
         return ""
-    return _strip_verify_quotes(m.group(1))
+    return soften_count_pins(_strip_verify_quotes(m.group(1)))[0]
 
 
 def derive_verify_cmd_from_files(files):
@@ -531,7 +569,7 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
     lane = (meta.get("lane") or "").strip().lower()
 
     # 음악앱 단일 원본: 모듈·템플릿·라이브를 고쳤다고 보고하면 조립본=라이브여야 완료된다.
-    _mf = str(files or "") + "," + str(meta.get("files", "") or "")
+    _mf = str(files or "").strip() or str(meta.get("files", "") or "")
     if any(x in _mf for x in ("music.html", "music_src/", "template.html")):
         try:
             _r = subprocess.run([sys.executable, os.path.expanduser("~/.hermes/scripts/music_sync_ok.py")],
@@ -872,15 +910,22 @@ def is_truncated_verify_cmd(cmd, body=""):
 
 def restore_verify_cmd(meta, body):
     """(cmd, status) — status 는 'ok' | 'restored' | 'unrestorable' | 'none'."""
-    cmd = get_verify_cmd(meta, body)
+    # 261221-401: 완료 때 박아 둔 개수 고정 검사(grep -q 6/6)를 먼저 완화한다.
+    # 바뀌었으면 'restored' 로 돌려줘서 재검사가 티켓의 verify_cmd 도 고쳐 적는다.
+    raw = _strip_verify_quotes((meta or {}).get("verify_cmd"))
+    if not raw:
+        _m = re.search(r"^verify_cmd\s*:\s*(.+)$", body or "", re.M)
+        if _m:
+            raw = _strip_verify_quotes(_m.group(1))
+    cmd, _pin_changed = soften_count_pins(raw)
     title = str((meta or {}).get("title") or "")
     if not cmd:
         derived = derive_verify_cmd(title, body or "")
         if not derived:
             return "", "none"
-        return derived, "ok"
+        return soften_count_pins(derived)[0], "ok"
     if not is_truncated_verify_cmd(cmd, body):
-        return cmd, "ok"
+        return cmd, ("restored" if _pin_changed else "ok")
     cand = derive_verify_cmd(title, body or "")
     if cand and cand != cmd and not is_truncated_verify_cmd(cand, body):
         return cand, "restored"
@@ -1112,6 +1157,18 @@ def _structure_reduction_ok(meta, text):
             return True
     return False
 
+def _unchecked_checklist(body):
+    """미체크 체크리스트 항목 (인수인계·후속·예시 절은 제외). 20261221 갈래D"""
+    items, section = [], ""
+    for ln in str(body or "").splitlines():
+        if ln.startswith("##"):
+            section = ln.strip()
+            continue
+        m = re.match(r"^\s*- \[ \] (.+)$", ln)
+        if m and not any(k in section for k in ("인수인계", "후속", "예시", "다음 개선")):
+            items.append(m.group(1).strip()[:80])
+    return items
+
 def _check_evidence_for_done(a):
     """True/False — 요약·변경 파일에 확인 가능한 증거가 있는지 본다."""
     if getattr(a, "no_gate", False):
@@ -1120,6 +1177,17 @@ def _check_evidence_for_done(a):
     p, meta = find_ticket(a.root, a.id)
     body = parse(p)[1] if p else ""
     text = " ".join(str(getattr(a, k, "") or "") for k in ("summary", "files"))
+    # 20261221 갈래D: 체크리스트 미완료 완료 재발 차단 (3건 재발 실측).
+    # 후속으로 분리했다고 요약에 명시하거나 --no-evidence 사유가 있으면 통과시킨다.
+    _un = _unchecked_checklist(body)
+    if _un and "후속 분리" not in text and not str(getattr(a, "no_evidence", "") or "").strip():
+        say(f"[체크리스트 게이트] 미체크 {len(_un)}건이 남아 완료를 막습니다: {_un[:3]}")
+        say("  → 항목을 체크하거나, 남은 일을 후속 티켓으로 분리하고 요약에 '후속 분리'를 적어 주세요.")
+        try:
+            append_log(p, "%s: 체크리스트 미체크 %d건으로 완료 차단" % (getattr(a, "who", "") or "keyring", len(_un)))
+        except Exception:
+            pass
+        return False
     if not _structure_reduction_ok(meta, text + " " + str(getattr(a, "note", "") or "")):
         say("[구조 축소 게이트] 구조 티켓은 줄어든 규칙/파일/단계/숫자 전후 숫자가 있어야 닫힙니다. 예: 파일 3→2 (예외: 안전·보안·가짜완료 차단을 기존 게이트에 합친 경우 그 문구 명시)")
         return False
@@ -1160,8 +1228,18 @@ def _check_evidence_for_done(a):
         except Exception:
             pass
         return True
-    say("[증거 검사] ⚠ 증거가 기록되지 않았습니다(경고만, 완료는 계속)")
-    say("  → 나중에 --summary 에 바뀐 파일 경로나 확인한 화면 주소를 적어 주세요.")
+    # 20261221 갈래D: 실재 증거 없는 완료 111건(4.8%) — 검사 명령도 없으면 막는다.
+    # verify_cmd가 있으면 뒤 단계에서 실제로 돌므로 그 결과가 증거가 된다.
+    _has_verify = bool(str((meta or {}).get("verify_cmd") or "").strip()) or "verify_cmd" in (body or "")
+    if not _has_verify:
+        say("[증거 검사] 실재 증거(파일 경로·화면 주소)도 검사 명령도 없어 완료를 막습니다.")
+        say("  → --summary/--files 에 바뀐 파일 경로나 확인한 주소를 적거나, 문서·조사면 --no-evidence 사유를 적어 주세요. 증거 보관처 정본은 백로그_큐/증거/ 입니다.")
+        try:
+            append_log(p, "%s: 증거·검사 모두 없어 완료 차단(갈래D)" % (getattr(a, "who", "") or "keyring"))
+        except Exception:
+            pass
+        return False
+    say("[증거 검사] ⚠ 증거 경로는 없지만 검사 명령이 있어 그 결과로 판정합니다(표시 남김)")
     try:
         append_log(p, "%s: 증거 미기재 상태로 완료(막지 않음)"
                    % (getattr(a, "who", "") or "keyring"))
@@ -1298,7 +1376,8 @@ _APP_QA_PASS_WORDS = ("통과", "pass", "성공", "정상", "0건", "오류 없�
 def _app_qa_routes(files, meta=None):
     """보고한 파일이 어느 앱 화면 코드인지 → [(캐시키, 프리셋, 표시이름)]."""
     items = [x.strip() for x in str(files or "").split(",") if x.strip()]
-    items += [x.strip() for x in str((meta or {}).get("files") or "").split(",") if x.strip()]
+    if not items:
+        items = [x.strip() for x in str((meta or {}).get("files") or "").split(",") if x.strip()]
     out, seen = [], set()
     for rule in APP_QA_RULES:
         pats, key, preset, label = rule

@@ -11,7 +11,7 @@ done
 # 경고 기준: 서버 80%, NAS 85%
 for m in / /mnt/nas_10tb /mnt/nas_4tb; do
   pct=$(df --output=pcent "$m" 2>/dev/null | tail -1 | tr -dc '0-9')
-  limit=85; [ "$m" = "/" ] && limit=80
+  limit=80; [ "$m" = "/mnt/nas_4tb" ] && limit=75  # 261221 갈래C: 4TB 76% 무감시 -> 75% 경고
   if [ -n "$pct" ] && [ "$pct" -ge "$limit" ]; then echo "경고: $m 사용률 ${pct}% (기준 ${limit}%)"; fi
 done
 # 백업 쌓임 경고 (지우지 않음)
@@ -25,3 +25,14 @@ echo "정리: 하루 넘은 설치 찌꺼기 제거 완료"
 } >> "$LOG" 2>&1
 # 기록 파일 상한: 최근 2000줄만
 tail -n 2000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+
+# 261221 갈래C: 경고가 로그에만 남던 것을 팀버스 알림으로 연결 (하루 1회)
+if grep -q "경고:" "$LOG" && tail -n 30 "$LOG" | grep -q "경고:"; then
+  STATE="$HOME/.hermes/state/capacity_alert_state"
+  TODAY=$(date +%F)
+  if [ "$(cat "$STATE" 2>/dev/null)" != "$TODAY" ]; then
+    WARN=$(tail -n 30 "$LOG" | grep "경고:" | head -3 | tr '\n' ' ')
+    python3 "$HOME/.hermes/scripts/team_bus.py" send '#총괄' "[용량 경고] $WARN" --from muse_4 --kind wake >> "$LOG" 2>&1 \
+      && echo "$TODAY" > "$STATE" && echo "용량 경고 알림 전송" >> "$LOG"
+  fi
+fi

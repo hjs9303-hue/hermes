@@ -45,7 +45,31 @@ for d in ('대기', '보류', '완료'):
         except Exception:
             pass
 
+# 20261221 갈래D: 하위 포함 총수(220) 착시 방지 — 실질/아카이브/보강요청 분리 표시
+def _sub_count(sub):
+    d = BOX / sub
+    return len([p for p in d.rglob('*.md') if '.bak' not in p.name]) if d.is_dir() else 0
+_meta_missing = 0
+_titles = {}
+_dup_titles = []
+for _f in sorted(BOX.glob('*.md')):
+    if '.bak' in _f.name: continue
+    _t = _f.read_text(encoding='utf-8', errors='ignore')
+    _head = _t[:2000]
+    if not all(re.search(rf'^{k}:', _head, re.M) for k in ('id', 'title', 'ready')):
+        _meta_missing += 1
+    _m = re.search(r'^title:\s*"?([^"\n]+)', _head, re.M) or re.search(r'^#\s+(.+)$', _t, re.M)
+    if _m:
+        _key = re.sub(r'[^0-9a-z가-힣]+', '', _m.group(1).lower())
+        if _key in _titles: _dup_titles.append([_titles[_key], _f.name])
+        else: _titles[_key] = _f.name
 out = {
+    '제안함_실질_top': len(rows),
+    '제안함_아카이브': _sub_count('아카이브') + _sub_count('_아카이브') + _sub_count('_archive_20261216'),
+    '제안함_보강요청': _sub_count('보강요청'),
+    '제안함_하위포함총수_참고만': len([p for p in BOX.rglob('*.md') if '.bak' not in p.name]),
+    '메타누락_id_title_ready': _meta_missing,
+    '중복제목_실질내': _dup_titles,
     '제안함_문서': len(rows),
     '판정됨': len(rows) - len(unjudged),
     '미판정': len(unjudged),

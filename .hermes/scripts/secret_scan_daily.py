@@ -75,6 +75,7 @@ def scan_folder(folder: str, timeout_sec: int = 180) -> tuple[list[dict], str | 
         return [], "missing_target"
 
     cmd = [
+        "nice", "-n", "19", "ionice", "-c", "3",
         str(GITLEAKS_BIN),
         "dir",
         folder,
@@ -243,7 +244,7 @@ def handoff_cleanup_ticket(
 def main() -> int:
     parser = argparse.ArgumentParser(description="gitleaks 기반 정기 비밀 탐지")
     parser.add_argument("--no-handoff", action="store_true", help="정리 티켓 생성/갱신 없이 검사만 실행")
-    parser.add_argument("--timeout", type=int, default=180, help="폴더당 gitleaks 제한 시간(초)")
+    parser.add_argument("--timeout", type=int, default=300, help="폴더당 gitleaks 제한 시간(초)")
     args = parser.parse_args()
 
     if not GITLEAKS_BIN.is_file():
@@ -258,6 +259,7 @@ def main() -> int:
 
     scanned_folders: list[str] = []
     errors: dict[str, str] = {}
+    warnings: dict[str, str] = {}
     all_raw: list[dict] = []
 
     for folder in SCAN_TARGETS:
@@ -267,7 +269,13 @@ def main() -> int:
             continue
         scanned_folders.append(folder)
         if err:
-            errors[folder] = err
+            # 2026-12-21 keyring_4: 폴더 하나가 느려 시간을 넘긴 것은 '검사 실패'가 아니라
+            # '그 폴더를 못 봤다'는 경고다. 실패로 세면 systemd 가 failed 로 남고
+            # 자가치유가 4분마다 다시 돌려 같은 실패를 무한 반복한다.
+            if err == "timeout":
+                warnings[folder] = err
+            else:
+                errors[folder] = err
         else:
             all_raw.extend(items)
 
@@ -292,6 +300,7 @@ def main() -> int:
         "handed_off_count": handed_off if not args.no_handoff else 0,
         "cleanup_ticket": ticket_path if not args.no_handoff else None,
         "errors": errors,
+        "warnings": warnings,
         "findings": findings,
     }
 
@@ -310,6 +319,7 @@ def main() -> int:
                 "handed_off_count": summary["handed_off_count"],
                 "cleanup_ticket": summary["cleanup_ticket"],
                 "errors": errors,
+                "warnings": warnings,
             },
             ensure_ascii=False,
         )

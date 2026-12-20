@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """티켓 폴더 -> SQLite 장부 거울. 숫자와 어긋남을 한 번에 본다."""
 import glob, os, re, sqlite3, time
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+# 2026-12-21 갈래B: 폴더 정본은 로컬 NVMe. NAS 경로는 심볼릭이라 같은 곳.
+_LOCAL_Q = os.path.expanduser("~/.hermes/local_queue/백로그_큐")
+Q = _LOCAL_Q if os.path.isdir(_LOCAL_Q) else "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
 DB = os.path.expanduser("~/.hermes/state/queue_ledger.db")
 
 def fm(text, key):  # inspected
@@ -26,18 +28,21 @@ def _ensure_tables(con):  # inspected
     con.execute("CREATE TABLE IF NOT EXISTS snapshots(at REAL, folder TEXT, n INTEGER)")
 
 def sync_ticket(file_path, folder, owner_override=None):
-    """폴더 이동 직후 단일 티켓 행을 queue_ledger.db에 즉시 동기화한다(261219-978/Q21)."""
+    """폴더 이동 직후 단일 티켓 행을 queue_ledger.db에 즉시 동기화한다(261219-978/Q21).
+    2026-12-21 갈래B: status 는 머리말이 아니라 폴더가 정본이고, 같은 id 의
+    옛 폴더 행은 지운다(유령 행 방지)."""
     os.makedirs(os.path.dirname(DB), exist_ok=True)
-    head = open(file_path, encoding="utf-8", errors="replace").read(2000)
+    head = open(file_path, encoding="utf-8", errors="replace").read(4000)
     tid = tid_of(head, file_path)
     owner = owner_override if owner_override is not None else fm(head, "owner")
     now = time.time()
     con = sqlite3.connect(DB, timeout=5.0)
     try:
         _ensure_tables(con)
+        con.execute("DELETE FROM tickets WHERE id=? AND folder!=?", (tid, folder))
         con.execute(
             "INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?)",
-            (tid, fm(head, "status"), folder, owner, fm(head, "ready"),
+            (tid, folder, folder, owner, fm(head, "ready"),
              fm(head, "title")[:120], os.path.getmtime(file_path), now),
         )
         con.commit()
@@ -46,47 +51,54 @@ def sync_ticket(file_path, folder, owner_override=None):
     return tid
 
 def rebuild():
+    """폴더 정본으로 장부를 전량 교체한다(2026-12-21 갈래B).
+
+    예전에는 제안함·취소가 빠져 ledger 숫자가 폴더와 어긋났고, status 를
+    머리말에서 읽어 폴더와 다른 숫자가 나왔다. 이제 status=폴더이고,
+    .bak·숨김 파일은 세지 않으며, snapshots 는 7일만 남긴다.
+    """
     os.makedirs(os.path.dirname(DB), exist_ok=True)
-    con = sqlite3.connect(DB, timeout=10.0)
-    _ensure_tables(con)
-    now = time.time(); counts = {}
-    for folder in ["대기", "보류", "완료"]:
-        if folder == "완료":
-            files = glob.glob(os.path.join(Q, folder, "**", "*.md"), recursive=True)
-        else:
-            files = glob.glob(os.path.join(Q, folder, "*.md"))
-        counts[folder] = len(files)
+    now = time.time(); counts = {}; rows = []; fm_mismatch = 0
+    groups = []
+    for folder in ["대기", "보류", "제안함", "취소"]:
+        groups.append((folder, glob.glob(os.path.join(Q, folder, "*.md")), None))
+    groups.append(("완료", glob.glob(os.path.join(Q, "완료", "**", "*.md"),
+                                     recursive=True), None))
+    for d in sorted(glob.glob(os.path.join(Q, "진행중", "*"))):
+        if os.path.isdir(d) and not os.path.basename(d).startswith("_"):
+            groups.append(("진행중", glob.glob(os.path.join(d, "*.md")),
+                           os.path.basename(d)))
+    for folder, files, holder in groups:
+        files = [f for f in files
+                 if ".bak" not in os.path.basename(f)
+                 and not os.path.basename(f).startswith(".")]
+        key = folder + ("/" + holder if holder else "")
+        counts[key] = len(files)
         for f in files:
             try:
-                head = open(f, encoding="utf-8", errors="replace").read(2000)
+                head = open(f, encoding="utf-8", errors="replace").read(4000)
             except Exception:
                 continue
-            tid = tid_of(head, f)
-            con.execute("INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?)",
-                        (tid, fm(head, "status"), folder, fm(head, "owner"), fm(head, "ready"),
+            if fm(head, "status") and fm(head, "status") != folder:
+                fm_mismatch += 1
+            rows.append((tid_of(head, f), folder, folder,
+                         holder or fm(head, "owner"), fm(head, "ready"),
                          fm(head, "title")[:120], os.path.getmtime(f), now))
-    for d in glob.glob(os.path.join(Q, "진행중", "*")):
-        if os.path.isdir(d):
-            files = glob.glob(os.path.join(d, "*.md"))
-            counts["진행중/" + os.path.basename(d)] = len(files)
-            for f in files:
-                try:
-                    head = open(f, encoding="utf-8", errors="replace").read(2000)
-                except Exception:
-                    continue
-                tid = tid_of(head, f)
-                con.execute("INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?)",
-                            (tid, fm(head, "status"), "진행중", os.path.basename(d), fm(head, "ready"),
-                             fm(head, "title")[:120], os.path.getmtime(f), now))
-    for k, v in counts.items():
-        con.execute("INSERT INTO snapshots VALUES(?,?,?)", (now, k, v))
-    con.execute("DELETE FROM tickets WHERE seen_at < ?", (now,))
-    con.commit()
-    print("ledger", counts)
-    print("total tickets", con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0])
-    print("mismatch status!=folder", con.execute(
-        "SELECT COUNT(*) FROM tickets WHERE status!='' AND status!=folder AND folder IN ('대기','보류')").fetchone()[0])
-    con.close()
+    con = sqlite3.connect(DB, timeout=10.0)
+    try:
+        _ensure_tables(con)
+        with con:
+            con.execute("DELETE FROM tickets")
+            con.executemany("INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?)",
+                            rows)
+            for k, v in counts.items():
+                con.execute("INSERT INTO snapshots VALUES(?,?,?)", (now, k, v))
+            con.execute("DELETE FROM snapshots WHERE at < ?", (now - 7 * 86400,))
+        print("ledger", counts)
+        print("total tickets", con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0])
+        print("fm status!=folder", fm_mismatch)
+    finally:
+        con.close()
 
 
 def report():

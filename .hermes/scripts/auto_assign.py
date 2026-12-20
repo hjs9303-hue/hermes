@@ -36,7 +36,7 @@ def _clean(v):
 
 def meta_of(s):
  d={}
- for k in ("id","owner","ready","priority","prio","status","title","tags","kind","decision_owner",
+ for k in ("id","owner","fallback_owner","files","target_file","depends_on","waiting_for","claimed_by","ready","priority","prio","status","title","tags","kind","decision_owner",
            "blocked_reason","hold_reason","gate_reason","hq_hold","blocked_by","no_reclaim","wait_human",
            "resume_after","returned_at","released_at","stage","tier"):
   m=re.search(r"^"+k+r":[ \t]*(.*)$", s[:2500], re.M)
@@ -155,8 +155,25 @@ for a in agents:
   dpath=os.path.join(prog,a); os.makedirs(dpath,exist_ok=True)
   if glob.glob(dpath+"/*.md"): continue
   pick=None
+  # 2026-12-21 갈래B: 자동 배정도 queue_board claim 게이트(파일 잠금·선행·
+  # 지정 담당·files 메타)를 그대로 통과해야 한다. 게이트를 못 읽으면 배정하지 않는다.
+  try:
+   import sys as _sys2; _sys2.path.insert(0,os.path.expanduser("~/.hermes/scripts"))
+   import queue_board as _qb
+   _gate=_qb._claim_gate_block
+  except Exception:
+   note("assign_gate_unavailable"); continue
   for it in items:
-   if not owner_ok(it[4].get("owner"),a): continue
+   _desig=(it[4].get("owner") or "").strip()
+   if not _desig or _desig.lower() in ("any","미정","none","null"):
+    _desig=(it[4].get("fallback_owner") or "").strip()
+   if not owner_ok(_desig,a): continue
+   try:
+    import pathlib as _pl
+    _m,_b=_qb.parse(_pl.Path(it[3]))
+    if _gate(_m,_pl.Path(Q),_b,who=a): continue
+   except Exception:
+    continue
    if _no_reclaim_block(it[4],a): continue  # AA058 반납한 사람에게 다시 배정 금지
    if a in assist_only:
     _st=(it[4].get('stage') or '')+' '+(it[4].get('tier') or '')+' '+(it[4].get('title') or '')+' '+(it[4].get('tags') or '')

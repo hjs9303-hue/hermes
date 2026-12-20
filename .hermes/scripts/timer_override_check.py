@@ -9,6 +9,7 @@
 사용:
   python3 timer_override_check.py          # 점검만(문제 있으면 rc=1)
   python3 timer_override_check.py --fix    # 문제 파일에서 값 없는 OnCalendar= 줄 제거
+  python3 timer_override_check.py --json   # 기계용 한 줄 JSON (hq_check_all 배선용)
 환경변수 TIMER_UNIT_DIR 로 검사 폴더를 바꿀 수 있다(시험용).
 """
 import glob
@@ -49,8 +50,15 @@ def scan(fix=False):
 
 
 def main(argv):
+    import json as _json
     fix = "--fix" in argv
+    as_json = "--json" in argv
     bad, total = scan(fix)
+    if as_json:
+        print(_json.dumps({"bad": len(bad), "total": total,
+                           "items": [{"path": p, "why": w} for p, w in bad]},
+                          ensure_ascii=False))
+        return 1 if bad else 0
     for p, why in bad:
         print("BAD %s — %s%s" % (p, why, " (고침)" if fix else ""))
     if not bad:

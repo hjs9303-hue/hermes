@@ -25,8 +25,12 @@ def mark(p, txt, tag, note):
         return False
 def main():
     # 1) 선행 완료 해제 연동
-    subprocess.run([sys.executable, str(pathlib.Path.home()/".hermes/scripts/dep_unlock.py")],
-                   capture_output=True, timeout=300)
+    _dep = subprocess.run([sys.executable, str(pathlib.Path.home()/".hermes/scripts/dep_unlock.py")],
+                   capture_output=True, text=True, timeout=300)
+    try:
+        _dep_out = json.loads((_dep.stdout or "").strip().splitlines()[-1])
+    except Exception:
+        _dep_out = {"error": (_dep.stdout or _dep.stderr or "")[-200:]}
     waiting = sorted((ROOT / "대기").glob("*.md"))
     today = datetime.date.today()
     titles, actions, ambiguous = {}, {"중복표시":0,"쪼개기후보":0,"재검토일":0}, []
@@ -56,7 +60,11 @@ def main():
             if mark(p, txt, "[재검토일]", f"{review} 총괄 재검토 (대기 {age}일)"):
                 actions["재검토일"] += 1
             ambiguous.append(f"{tid} 오래된대기 {age}일")
-    rec = {"date": today.isoformat(), "waiting": len(waiting),
+    rec = {"schema_version": 2, "source": "auto_coord",
+           "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+           "date": today.isoformat(), "waiting": len(waiting),
+           "dep_unlock": {k: len(_dep_out.get(k) or []) if isinstance(_dep_out.get(k), list) else _dep_out.get(k)
+                          for k in ("unlocked", "demoted_ready_false", "promoted_from_hold")},
            "interventions": sum(actions.values()), "actions": actions,
            "return_loops": loops,
            "avg_wait_age_days": round(sum(ages)/len(ages), 1) if ages else 0}

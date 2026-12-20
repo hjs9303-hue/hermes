@@ -24,7 +24,11 @@ QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
 SIG = "server_py_unlock_gt10m"
 MARKER = f"meta-loop-qa:{SIG}"
 UNLOCK_LIMIT_SEC = 600
-HEAVY_LOAD_THRESHOLD = 10.0
+try:  # 20261221 갈래D 임계값 정본
+    import load_thresholds as _lt
+    HEAVY_LOAD_THRESHOLD = float(_lt.HEAVY_MIN)
+except Exception:
+    HEAVY_LOAD_THRESHOLD = 10.0
 
 
 def should_defer_heavy_job(job_name: str, threshold: float = HEAVY_LOAD_THRESHOLD) -> tuple[bool, float]:
@@ -32,7 +36,7 @@ def should_defer_heavy_job(job_name: str, threshold: float = HEAVY_LOAD_THRESHOL
     try:
         l1 = os.getloadavg()[0]
     except OSError:
-        return False, 0.0
+        return True, -1.0  # fail-open 금지: 못 읽으면 연기 (20261221 갈래D)
     if l1 >= threshold:
         return True, round(l1, 2)
     return False, round(l1, 2)

@@ -2470,7 +2470,7 @@ DEAD_PROTECT = {
 }
 
 
-def _boot_headlines(limit=18):
+def _boot_headlines(limit=200):  # 갈래A: 18줄 절단으로 BOOT 뒷부분(구조축·공용스킬·강제규칙)이 주입에서 빠지던 누수
     """BOOT.md 정본에서 제목·소제목·규칙 줄만 뽑는다(읽기 전용, 0원).
 
     규칙 줄은 `**` 강조가 없는 항목도 버리지 않는다 — 5계명 1~4번이 그렇다.
@@ -2548,6 +2548,25 @@ def r32_boot_lesson_inject(apply=False):
                 "summary": "BOOT.md·교훈 모두 못 읽음(경로 확인 필요)", "detail": []}
     block = ["[세션 첫 턴 주입 · BOOT 1장 + 최근 교훈 %d줄]" % len(lessons), ""]
     block += heads
+    # 갈래A: 공용스킬 통합본 목차(절 목록)를 주입에 포함해 목록 정합을 눈으로 확인 가능하게
+    try:
+        _skill_doc = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/00_공용스킬_통합.md")
+        _secs = []
+        for _ln in _skill_doc.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if _ln.startswith("# 스킬:"):
+                _secs.append(_ln[len("# 스킬:"):].split("(")[0].strip())
+            elif _ln.startswith("## 5 Why"):
+                _secs.append("5 Why 근본 해결")
+        if _secs:
+            block.append("")
+            block.append("## 공용스킬 통합본 목차 (%d절, 공유/00_공용스킬_통합.md)" % len(_secs))
+            block.append("- " + " · ".join(_secs))
+            block.append("- 착수 전 해당 절 확인, 완료 기록에 '사용 스킬: <절 이름>' 1줄 + "
+                         "python3 ~/.hermes/scripts/skill_usage_recorder.py \"<절 이름>\" 로 사용 기록.")
+    except OSError:
+        pass
+    block.append("- 세션 시작 시 본인 이름으로 BOOT 수신확인: "
+                 "python3 ~/.hermes/scripts/boot_ack.py ack <이름> (미확인 명단은 boot_ack.py list)")
     if lessons:
         block.append("")
         block.append("## 최근 교훈 (같은 실수 반복 금지)")

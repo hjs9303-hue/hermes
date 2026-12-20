@@ -10,6 +10,7 @@ import sys
 import os
 
 ROUTES=[
+ ('디자인','human-ui-design'),('UI','human-ui-design'),('ui','human-ui-design'),('도식','human-ui-design'),('SVG','human-ui-design'),('화면','human-ui-design'),
  ('선작업','prework-supply'),('휴먼','human-limit'),('한도','human-limit'),
  ('소통','ack-communication'),('수신','ack-communication'),
  ('대시보드','dashboard-qa'),('음악','music-qa'),('폰','phone-qa'),
@@ -36,6 +37,7 @@ MCP_ROUTES=[
  ('한글 문서','kordoc'),
 ]
 
+SHARED_ROUTER = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/스킬/skill_router.py'
 LOCK_PATH=os.path.expanduser('~/.hermes/state/mcp_one.lock')
 HERE=os.path.dirname(os.path.abspath(__file__))
 
@@ -81,6 +83,9 @@ def take_lock():
 
 
 def main(argv):
+    if argv and argv[0] == '--match':
+        import subprocess
+        return subprocess.call([sys.executable, SHARED_ROUTER] + list(argv))
     if '--mcp' in argv:
         rest=[a for a in argv if a != '--mcp']
         load1=d_count=None

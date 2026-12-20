@@ -10,7 +10,9 @@
     var ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
     var to = setTimeout(function(){ try { if (ac) ac.abort(); } catch(e){} }, ms || 20000);
     var opt = ac ? { signal: ac.signal } : undefined;
-    return fetch(url, opt).then(function(r){ return r.json(); })
+    var _lp=null; /* 261221-MD0025A 동기 오류여도 실패 안내 길로 가고 타이머를 꺼요 */
+    try{ _lp=fetch(url, opt); }catch(e){ _lp=Promise.reject(e); }
+    return Promise.resolve(_lp).then(function(r){ return r.json(); }) /* 261221-MD0025A */
       .then(function(j){ clearTimeout(to); return j; },
             function(e){ clearTimeout(to); throw e; });
   }
@@ -808,7 +810,9 @@
   function lyrFindClose(){ var sh = $("lyrFindSheet"); if (sh) sh.classList.remove("open"); }
   function lyrInfoClose(){ var sh = $("lyrInfoSheet"); if (sh) sh.classList.remove("open"); }
   function lyrYtSearch(q){
-    return fetch(API + "/yt-search?q=" + encodeURIComponent(q))
+    var _yp=null; /* 261221-MD0025A 동기 오류여도 빈 결과 길로 가요 */
+    try{ _yp=fetch(API + "/yt-search?q=" + encodeURIComponent(q)); }catch(e){ _yp=Promise.reject(e); }
+    return Promise.resolve(_yp) /* 261221-MD0025A */
       .then(function(r){ return r.json(); })
       .then(function(d){ return (d && d.ok !== false && Array.isArray(d.results)) ? d.results.filter(function(r){ return r && typeof r === "object"; }) : []; }) // 261220-MD1910B
       .catch(function(){ return []; });

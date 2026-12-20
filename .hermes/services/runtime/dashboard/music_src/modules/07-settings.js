@@ -1440,7 +1440,9 @@ function mwChangelogData(){
         if (!ok){ toast("비밀번호가 틀렸어요"); return; }
         setAdminMode(true);
         toast("관리자 모드를 켰어요.");
-        fetch(API + "/list").then(function(r){ return r.json(); }).then(function(j){ if (!j || typeof j !== "object" || Array.isArray(j)) j = {}; S.data = { upload: Array.isArray(j.upload) ? j.upload : [], nas: Array.isArray(j.nas) ? j.nas : [], chart: Array.isArray(j.chart) ? j.chart : [], youtube: Array.isArray(j.youtube) ? j.youtube : [] }; render(); }).catch(function(){ render(); }); // 261220-MD1931B
+        var _alp=null; /* 261221-MD0027A 동기 오류여도 실패 길(render)로 가고 저장버튼 동기화도 이어져요 */
+        try{ _alp=fetch(API + "/list"); }catch(e){ _alp=Promise.reject(e); }
+        Promise.resolve(_alp).then(function(r){ return r.json(); }) /* 261221-MD0027A */.then(function(j){ if (!j || typeof j !== "object" || Array.isArray(j)) j = {}; S.data = { upload: Array.isArray(j.upload) ? j.upload : [], nas: Array.isArray(j.nas) ? j.nas : [], chart: Array.isArray(j.chart) ? j.chart : [], youtube: Array.isArray(j.youtube) ? j.youtube : [] }; render(); }).catch(function(){ render(); }); // 261220-MD1931B
         try { offSyncSaveBtn(); } catch(e){}
       });
     });

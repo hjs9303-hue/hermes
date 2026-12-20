@@ -2248,7 +2248,7 @@ try:
     _hs = {}
     try:
         if os.path.exists(SELF_HEAL_STATE):
-            _hs = json.loads(safe_read(SELF_HEAL_STATE) or "{}")
+            _hs = json.loads(open(SELF_HEAL_STATE, encoding='utf-8').read() or "{}")  # 261221 branchC: safe_read needs Path, str always raised, cooldown dead
     except Exception:
         _hs = {}
     _now_ts = time.time()
@@ -2257,6 +2257,10 @@ try:
     for line in f_out.stdout.splitlines():
         unit = line.split()[0] if line.split() else ""
         if not (unit and unit.endswith(".service")):
+            continue
+        # 261221 branchC: timer oneshot restart repeats same failure + alert spam; leave to next timer run
+        if os.path.exists(os.path.expanduser(f"~/.config/systemd/user/{unit[:-8]}.timer")):
+            actions.append(f"self_heal_skip_timer_oneshot:{unit}")
             continue
         last = float(_hs.get(unit, 0) or 0)
         if _now_ts - last < SELF_HEAL_COOLDOWN_SEC:

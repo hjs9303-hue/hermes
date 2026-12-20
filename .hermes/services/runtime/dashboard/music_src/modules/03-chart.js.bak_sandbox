@@ -125,8 +125,8 @@
     jobs.forEach(function(j){
       var cached = null;
       try { cached = JSON.parse(localStorage.getItem("mw_chart_" + j.date) || "null"); } catch(e){}
-      if (cached && cached.length){ donePastNo1(j, cached); return; }
-      fetch(CHART_API + "?date=" + j.date).then(function(r){ return r.json().then(function(d){ if(!r.ok || !d || !d.ok || !d.items || !d.items.length) throw new Error("지난 1위 조회 실패"); return d; }); }).then(function(d){
+      if (Array.isArray(cached) && cached.length){ donePastNo1(j, cached); return; } // 261220-MD1854B
+      fetch(CHART_API + "?date=" + j.date).then(function(r){ return r.json().then(function(d){ if(!r.ok || !d || !d.ok || !Array.isArray(d.items) || !d.items.length) throw new Error("지난 1위 조회 실패"); return d; }); }).then(function(d){ // 261220-MD1854B
         donePastNo1(j, d.items);
       }).catch(function(){
         S.pastNo1Err = (S.pastNo1Err || []).concat([j.label + " " + shortLabel(j.date)]);
@@ -135,7 +135,8 @@
     });
   }
   function donePastNo1(j, items){
-    var list = items.map(function(it){ return { id: "c" + it.rank, chart: true, rank: it.rank, date: j.date, title: decodeEntities(it.title), artist: fmtArtist(it), thumb: it.img, img: it.img }; });
+    var _items = Array.isArray(items) ? items.filter(function(it){ return it && typeof it === "object"; }) : []; // 261220-MD1854B
+    var list = _items.map(function(it){ return { id: "c" + it.rank, chart: true, rank: it.rank, date: j.date, title: decodeEntities(it.title), artist: fmtArtist(it), thumb: it.img, img: it.img }; });
     if (!list.length) return;
     S.pastNo1[j.key] = { date: j.date, label: j.label, items: list, no1: list[0] };
     if (S.tab === "chart") render();
@@ -366,7 +367,9 @@
   function getOnboardPrefs(){
     try {
       var v = JSON.parse(localStorage.getItem(ONBOARD_KEY) || "null");
-      return (v && typeof v === "object") ? v : null;
+      if (!v || typeof v !== "object" || Array.isArray(v)) return null; /* 261220-MD2366D 깨진 저장 모양이면 취향을 다시 고를 수 있어요 */
+      var _sa = function(a){ return Array.isArray(a) ? a.filter(function(s){ return typeof s === "string" && s; }) : []; }; /* 261220-MD2366D 목록 아닌 취향값이어도 맞춤 믹스가 멈추지 않아요 */
+      return { artists: _sa(v.artists), moods: _sa(v.moods), skipped: v.skipped === true, at: (typeof v.at === "number" && isFinite(v.at)) ? v.at : 0 }; /* 261220-MD2366D */
     } catch(e){ return null; }
   }
   function isFreshVisitor(){
@@ -591,7 +594,7 @@
     if (isNaN(dt.getTime())) return "아직 백업한 적이 없어요";
     var p = function(n){ return String(n).padStart(2, "0"); };
     var s = (dt.getMonth() + 1) + "월 " + dt.getDate() + "일 " + p(dt.getHours()) + ":" + p(dt.getMinutes());
-    return "마지막 백업 " + s + " · " + (d.n || 0) + "개 항목";
+    return "마지막 백업 " + s + " · " + ((typeof d.n === "number" && isFinite(d.n) && d.n > 0) ? Math.floor(d.n) : 0) + "개 항목"; /* 261220-MD2366D 개수 아닌 백업 기록은 0으로 보여요 */
   }
   function backupMyData(){
     var keys = {};
@@ -624,14 +627,15 @@
     fr.onload = function(){
       var d = null;
       try { d = JSON.parse(String(fr.result || "")); } catch(e){ d = null; }
-      if (!d || d.app !== "musewave" || !d.keys || typeof d.keys !== "object"){ toast("뮤즈웨이브 백업 파일이 아니에요"); return; }
+      if (!d || typeof d !== "object" || Array.isArray(d) || d.app !== "musewave" || !d.keys || typeof d.keys !== "object" || Array.isArray(d.keys)){ toast("뮤즈웨이브 백업 파일이 아니에요"); return; } // 261220-MD1920A2
       var n = Object.keys(d.keys).length;
       mwConfirm("백업한 항목 " + n + "개로 이 기기의 내 데이터를 덮어쓸까요? 지금 값은 사라져요.", "덮어쓰기", function(){
       var ok = 0;
       try {
         Object.keys(d.keys).forEach(function(k){
           if (k.indexOf("mw_") !== 0 || k === ADMIN_KEY) return;
-          localStorage.setItem(k, String(d.keys[k])); ok++;
+          var _bv = d.keys[k]; if (typeof _bv !== "string" && typeof _bv !== "number" && typeof _bv !== "boolean") return; // 261220-MD1920A2
+          localStorage.setItem(k, String(_bv)); ok++;
         });
       } catch(e){}
       try { localStorage.setItem(BACKUP_STAMP_KEY, JSON.stringify({ at: new Date().toISOString(), n: ok })); } catch(e){}
@@ -1155,10 +1159,12 @@
       }
       /* 내 목록 (운동할 때·출근길 등 여러 개) */
       html += '<div class="sec-t">내 목록 <span class="sec-sub">운동할 때·출근길처럼 나눠서</span></div><div class="chips"><button class="chip" data-act="mypl-new">+ 새 목록 만들기</button></div>';
-      if ((S.mylists||[]).length){
-        S.mylists.forEach(function(L){
-          html += sectionHead(esc(L.name), L.tracks.length + "곡") + '<div class="chips"><button class="chip" data-act="mypl-playall" data-list="'+esc(L.id)+'">전체 듣기</button><button class="chip" data-act="mypl-dellist" data-list="'+esc(L.id)+'">목록 지우기</button></div>';
-          if (L.tracks.length){ html += '<div class="list">' + L.tracks.map(function(t,i){ return myplRow2(t,L,i); }).join("") + '</div>'; }
+      var _mylists = Array.isArray(S.mylists) ? S.mylists.filter(function(L){ return L && typeof L === "object"; }) : []; // 261220-MD1854B
+      if (_mylists.length){
+        _mylists.forEach(function(L){
+          var _tracks = Array.isArray(L.tracks) ? L.tracks.filter(function(t){ return t && typeof t === "object"; }) : []; // 261220-MD1854B
+          html += sectionHead(esc(L.name), _tracks.length + "곡") + '<div class="chips"><button class="chip" data-act="mypl-playall" data-list="'+esc(L.id)+'">전체 듣기</button><button class="chip" data-act="mypl-dellist" data-list="'+esc(L.id)+'">목록 지우기</button></div>';
+          if (_tracks.length){ html += '<div class="list">' + _tracks.map(function(t,i){ return myplRow2(t,L,i); }).join("") + '</div>'; } // 261220-MD1854B
           else { html += '<div class="empty">빈 목록이에요. 곡 메뉴에서 내 목록에 담아 보세요.</div>'; }
         });
       } else {
@@ -1336,6 +1342,7 @@ function loadChart(dateStr, attempt, seq){
     /* AP044: 저장해 둔 그 날짜 차트가 있으면 기다리지 않고 먼저 그려요 (뒤에서 새 차트로 갱신) */
     var swrCached = null;
     try { swrCached = JSON.parse(localStorage.getItem("mw_chart_" + curSrc() + "_" + dateStr) || "null"); } catch(e){}
+    if (Array.isArray(swrCached)) swrCached = swrCached.filter(function(it){ return it && typeof it === "object"; }); else swrCached = null; // 261220-MD1920A2
     if (fresh && swrCached && swrCached.length){
       S.chartItems = dedupChartItems(swrCached);
       S.chartLoading = false;
@@ -1367,14 +1374,15 @@ function loadChart(dateStr, attempt, seq){
       render();
     }, 30000);
     fetch((curSrc() === "billboard" ? BILLBOARD_API : CHART_API) + "?date=" + dateStr + (curSrc() === "bugs" ? "&src=bugs" : ""), _chOpts).then(function(r){
-      _chStop();
+      /* 261220-MD2158B 본문 다 읽을 때까지 느림·시간제한 타이머 유지 */
       if (!r.ok) throw new Error("차트를 불러오지 못했어요 (" + r.status + ")");
       return r.json();
     }).then(function(d){
+      _chStop(); /* 261220-MD2158B 본문까지 읽은 뒤에야 타이머 해제 */
       if (seq !== chartSeq) return;   /* 그 사이 다른 날짜를 골랐으면 이 응답은 버려요 */
       S.chartSlow = false; S.chartTimeout = false;
       /* AP053: 서버가 다른 날짜 차트를 돌려주면 그 날짜 이름으로 보여주지 않아요 (순위 뒤바뀜 방지) */
-      if (d && d.ok && d.items && d.items.length && d.date && String(d.date) !== String(dateStr)){
+      if (d && d.ok && Array.isArray(d.items) && d.items.length && d.date && String(d.date) !== String(dateStr)){ // 261220-MD1920A2
         throw new Error("다른 날짜 차트가 와서 다시 받아볼게요");
       }
       if (d && d.ok === false && (d.code === "no_data" || d.error === "자료 없음")){
@@ -1383,8 +1391,8 @@ function loadChart(dateStr, attempt, seq){
         return;
       }
       S.chartLoading = false;
-      if (d && d.ok && d.items && d.items.length){
-        S.chartItems = dedupChartItems(d.items.map(function(it){
+      if (d && d.ok && Array.isArray(d.items) && d.items.some(function(it){ return it && typeof it === "object"; })){ // 261220-MD1920A2
+        S.chartItems = dedupChartItems(d.items.filter(function(it){ return it && typeof it === "object"; }).map(function(it){ // 261220-MD1920A2
           return { id: "c" + it.rank, chart: true, rank: it.rank, date: d.date, title: decodeEntities(it.title), artist: fmtArtist(it), thumb: it.img, img: it.img, official: it.official, tags: it.tags };
         }));
         S.chartDate = d.date; S.chartErr = ""; S.chartStale = !!d.stale; S.chartOld = null; try { fetch("/music-app/api/chart/freshness").then(function(r){ return r.json(); }).then(function(fr){ var s = fr && fr.sources && fr.sources[curSrc()]; if (s && s.old_warning) { S.chartOld = s; render(); } }).catch(function(){}); } catch(e){} S.chartSource = d.source || 'melon'; S.chartNoData = false; S.chartWeekOf = d.week_of || "";
@@ -1409,9 +1417,11 @@ function loadChart(dateStr, attempt, seq){
       var cached = null;
       try { cached = JSON.parse(localStorage.getItem("mw_chart_" + curSrc() + "_" + dateStr) || "null"); } catch(e){}
       /* AP053: 과거 날짜인데 저장본이 오늘 차트와 똑같으면 잘못 저장된 것이라 쓰지 않아요 */
+      if (Array.isArray(cached)) cached = cached.filter(function(it){ return it && typeof it === "object"; }); else cached = null; // 261220-MD1920A2
       if (cached && cached.length && dateStr !== todayStr()){
         var todayCached = null;
         try { todayCached = JSON.parse(localStorage.getItem("mw_chart_" + curSrc() + "_" + todayStr()) || "null"); } catch(e){}
+        if (Array.isArray(todayCached)) todayCached = todayCached.filter(function(it){ return it && typeof it === "object"; }); else todayCached = null; // 261220-MD1920A2
         if (todayCached && todayCached.length === cached.length){
           var same = true;
           for (var _i = 0; _i < cached.length; _i++){
@@ -1425,3 +1435,4 @@ function loadChart(dateStr, attempt, seq){
         syncDateUrl(dateStr);
         S.chartErr = "지금은 새 차트를 못 가져와서 저장해 둔 차트를 보여줘요.";
 /* @@MW-SLICE-END@@ */
+/* 261220-MD1920A2 */
