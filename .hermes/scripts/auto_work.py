@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""자동화 모드 — 한 번 부르면 '일이 끊기지 않는' 한 바퀴를 돈다.
+
+2026-12-14 지우님 지시(티켓 261214-105):
+  "묻지 않고 대기 일을 자동으로 가져가 처리하고 결과만 보고해요.
+   빈손 담당자는 바로 다음 일을 가져가고, 기록이 끊기면 풀어 이어받고,
+   완료는 증거가 있어야 닫혀요."
+
+이 스크립트는 그 네 가지를 한 진입점으로 묶는다. 새 규칙을 만들지 않고,
+이미 있는 부품을 순서대로 부른다.
+  ① 상태 자가치유 — 내가 human/limit 로 굳어 있으면 idle 로 되돌린다
+     (state_heal.py 가 하는 일 중 '내 것'만)
+  ② 쥔 티켓 확인 — 진행중/<내이름>/ 에 티켓이 있으면 그대로 이어서 한다
+  ③ 빈손이면 바로 다음 일 — hq_do.py 잡기 (1인1티켓·파일락·밀기 확인 포함)
+  ④ 결과만 보고 — 사람에게 묻지 않는다. 무엇을 잡았는지만 JSON 으로 돌려준다
+
+쓰는 법
+  python3 ~/.hermes/scripts/auto_work.py --agent keyring_2            # 보기만
+  python3 ~/.hermes/scripts/auto_work.py --agent keyring_2 --apply    # 실제로 잡기
+  python3 ~/.hermes/scripts/auto_work.py --agent keyring_2 --apply --json
+
+완료는 이 스크립트가 하지 않는다. 완료는 증거가 있어야 닫히므로
+hq_do.py 완료 … --apply 로 따로 부른다(게이트가 증거를 요구한다).
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+KST = timezone(timedelta(hours=9))
+SCRIPTS = os.path.expanduser("~/.hermes/scripts")
+Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+WS = os.path.expanduser("~/.hermes/worker_status")
+
+# 사람이 일부러 잠근 표시 — 건드리지 않는다 (state_heal.py 와 같은 기준)
+HARD_LOCK_WORDS = ("한도", "지시", "초기화", "사람이 처리", "사람이 풀")
+
+
+def now_iso():
+    return datetime.now(KST).strftime("%Y-%m-%dT%H:%M:%S+09:00")
+
+
+def sh(cmd, timeout=90):
+    try:
+        r = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        return 1, "  (실행 실패: %s)" % str(e)[:80]
+
+
+def status_path(agent):
+    return os.path.join(WS, agent + ".json")
+
+
+def read_status(agent):
+    p = status_path(agent)
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def heal_own_status(agent, apply):
+    """내가 soft 휴먼이면 idle 로 되돌린다. hard lock 은 그대로 둔다."""
+    st = read_status(agent)
+    cur = (st.get("status") or "").lower()
+    note = (st.get("note") or "")
+    if cur not in ("human", "limit", "dead", "blocked"):
+        return None
+    blob = (cur + " " + note)
+    if any(w in blob for w in HARD_LOCK_WORDS):
+        return {"healed": False, "why": "사람이 잠근 상태(한도·지시) — 건드리지 않음", "was": cur}
+    if not apply:
+        return {"healed": False, "why": "미리보기(--apply 없음)", "was": cur}
+    st.update({"status": "idle", "ticket": None, "updated_at": now_iso(),
+               "note": "auto_work: %s → idle (활동 재개)" % cur})
+    try:
+        os.makedirs(WS, exist_ok=True)
+        with open(status_path(agent), "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False, indent=2)
+        return {"healed": True, "was": cur}
+    except Exception as e:
+        return {"healed": False, "why": "상태 파일 쓰기 실패: %s" % str(e)[:60], "was": cur}
+
+
+def held_tickets(agent):
+    """진행중/<내이름>/ 아래에서 내가 쥔 티켓(owner 가 나 또는 any)을 센다."""
+    out = []
+    for p in glob.glob(os.path.join(Q, "진행중", agent, "*.md")):
+        b = os.path.basename(p)
+        if ".bak" in b or b.startswith("."):
+            continue
+        try:
+            head = open(p, encoding="utf-8", errors="replace").read(1500)
+        except OSError:
+            continue
+        m = re.search(r"(?m)^id:\s*\"?([^\"\n]+)\"?", head)
+        t = re.search(r"(?m)^title:\s*\"?([^\"\n]+)\"?", head)
+        out.append({"id": (m.group(1).strip() if m else b.split("_")[0]),
+                    "file": b,
+                    "title": (t.group(1).strip() if t else b)})
+    return out
+
+
+def queue_counts():
+    def n(sub):
+        return len([p for p in glob.glob(os.path.join(Q, sub, "*.md"))
+                    if ".bak" not in os.path.basename(p)])
+    return {"대기": n("대기"),
+            "진행중": len([p for p in glob.glob(os.path.join(Q, "진행중", "**", "*.md"), recursive=True)
+                        if ".bak" not in os.path.basename(p)]),
+            "보류": n("보류")}
+
+
+def take_next(agent, apply):
+    """hq_do.py 잡기 를 부른다. 잡기 하나로 밀기 확인·1인1티켓·파일락이 함께 걸린다."""
+    cmd = "python3 %s/hq_do.py 잡기 --who %s%s" % (SCRIPTS, agent, " --apply" if apply else "")
+    rc, out = sh(cmd, timeout=120)
+    out = out.strip()
+    # 미리보기일 때는 '후보가 있다'와 '정말 없어서 못 잡았다'를 갈라야 한다.
+    has_candidate = bool(re.search(r"1순위는\s*\[", out)) or ("받았습니다" in out)
+    return {"rc": rc, "applied": apply, "has_candidate": has_candidate, "out": out[-1200:]}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--agent", required=True)
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    me = a.agent
+
+    result = {"agent": me, "at": now_iso(), "applied": a.apply}
+    result["heal"] = heal_own_status(me, a.apply)
+    held = held_tickets(me)
+    result["held"] = held
+    result["queue_before"] = queue_counts()
+
+    if held:
+        result["action"] = "이어서 처리"
+        result["note"] = "쥔 티켓이 있어 새로 잡지 않는다(1인 1티켓)"
+    else:
+        result["take"] = take_next(me, a.apply)
+        result["held_after"] = held_tickets(me)
+        if result["held_after"]:
+            result["action"] = "다음 일 잡음"
+        elif a.apply:
+            result["action"] = "빈손(지금 내가 가져갈 수 있는 일 없음)"
+        elif result["take"].get("has_candidate"):
+            result["action"] = "다음 일 후보 있음(미리보기 — --apply 로 실제로 잡는다)"
+        else:
+            result["action"] = "빈손(지금 내가 가져갈 수 있는 일 없음)"
+
+    result["queue_after"] = queue_counts()
+
+    if a.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print("### 자동화 모드 · %s  (%s)" % (me, "실행" if a.apply else "미리보기"))
+        h = result["heal"]
+        if h:
+            print("  상태: %s" % (("고침 %s → idle" % h.get("was")) if h.get("healed")
+                                else "그대로 (%s)" % h.get("why")))
+        if held:
+            print("  쥔 티켓: %s — 이어서 처리" % ", ".join("%s(%s)" % (x["id"], x["title"]) for x in held))
+        else:
+            print("  쥔 티켓: 없음 → 다음 일 확인")
+            print("  " + result["take"]["out"].replace("\n", "\n  "))
+        q = result["queue_after"]
+        print("  큐: 대기 %d · 진행중 %d · 보류 %d" % (q["대기"], q["진행중"], q["보류"]))
+        print("  → %s" % result["action"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

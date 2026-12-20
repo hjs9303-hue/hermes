@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""일일 에이전트 성적표 (Q15) — 공유 폴더 일일_성적표_최신.md 생성."""
+import os, time, glob, subprocess, json, re
+from pathlib import Path
+from datetime import datetime
+from collections import defaultdict
+QB = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+EVENTS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
+OUT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/일일_성적표_최신.md")
+def count_dir(p):
+    return len([x for x in Path(p).glob("*")]) if Path(p).exists() else 0
+def sh(cmd, timeout=12):
+    try:
+        r = subprocess.run(["bash","-lc",cmd],capture_output=True,text=True,timeout=timeout,errors="ignore")
+        return (r.stdout or "")+(r.stderr or "")
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+today = time.strftime("%Y-%m-%d")
+done_today = 0
+for f in (QB/"완료").rglob("*.md"):
+    try:
+        if f.stat().st_mtime >= time.mktime(time.strptime(today,"%Y-%m-%d")): done_today += 1
+    except OSError: pass
+tg = len(glob.glob("/mnt/nas_10tb/hermes/03_자료/텔레그램/PDF/*.pdf")) if os.path.exists("/mnt/nas_10tb/hermes/03_자료/텔레그램/PDF") else 0
+bk = sh("ls -dt /mnt/nas_10tb/hermes/99_시스템_운영_백업/* 2>/dev/null | head -1").strip()
+load = sh("cat /proc/loadavg").strip()
+
+def calc_ticket_speed_lines():
+    if not EVENTS.exists():
+        return ["- 티켓 해결 시간: events.jsonl 없음 (미확인)"]
+    starts = {}
+    durations = []
+    pat = re.compile(r"(26\d{4}-\d+)")
+    with EVENTS.open("r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            m = pat.search(str(ev.get("task", "")))
+            if not m:
+                continue
+            tid = m.group(1)
+            st = ev.get("status", "")
+            ts_str = ev.get("ts", "")
+            src = ev.get("source", "unknown")
+            if not ts_str:
+                continue
+            try:
+                ts = datetime.fromisoformat(ts_str).timestamp()
+            except Exception:
+                continue
+            if st == "running":
+                starts[tid] = (ts, src)
+            elif st == "done" and tid in starts:
+                t0, _ = starts[tid]
+                dur = ts - t0
+                if 0 <= dur <= 86400:
+                    durations.append((tid, src, dur))
+    if not durations:
+        return ["- 티켓 해결 시간: 측정된 완료 건 없음"]
+    by_src = defaultdict(list)
+    for _, src, dur in durations:
+        by_src[src].append(dur)
+    all_avg = sum(d for _, _, d in durations) / len(durations)
+    lines = [f"- 전체 티켓 해결 시간(누적 {len(durations)}건): 평균 {all_avg:.1f}초"]
+    lines.append("- 종류(담당)별 속도 점수 (100점 만점, 빠를수록 높음):")
+    for src, ds in sorted(by_src.items(), key=lambda x: sum(x[1]) / len(x[1])):
+        avg = sum(ds) / len(ds)
+        score = max(10, round(100 / (1 + avg / 300)))
+        lines.append(f"  - {src}: {score}점 (평균 {avg:.1f}초 · {len(ds)}건)")
+    return lines
+
+try:
+    _dl=json.loads(Path.home().joinpath('.hermes/services/runtime/dashboard/static/data/decision_links.json').read_text(encoding='utf-8'))
+    link_line=f"- 결정·티켓 연결 비율: {_dl.get('linked')}/{_dl.get('decision_items')}건 ({_dl.get('attach_ratio')}%) · 미부착 {_dl.get('unlinked')}건"
+except Exception:
+    link_line="- 결정·티켓 연결 비율: 자료 없음 (미확인)"
+speed_block = "\n".join(calc_ticket_speed_lines())
+content = f"""# 일일 성적표 — {today} (자동 생성, Q15)
+
+- 작성: keyring 스크립트 · {time.strftime("%Y-%m-%dT%H:%M:%S+09:00")}
+- 오늘 완료 티켓(백로그 완료 폴더, 오늘 수정): {done_today}건
+- 텔레그램 변환 PDF 누적: {tg}개
+- 최신 백업: {bk or "확인 안 됨"}
+- N100 로드 평균: {load}
+- 대기 큐: {count_dir(QB/'대기')}건 · 진행중: {len(list((QB/'진행중').rglob('*.md'))) if (QB/'진행중').exists() else 0}건
+{link_line}\n{speed_block}
+
+공유 규칙: 작성자·날짜·시간 표시 필수. 이 파일은 매일 23:00 자동 갱신됩니다.
+"""
+OUT.write_text(content, encoding="utf-8")
+print(f"WROTE {OUT} done_today={done_today} tg={tg}")

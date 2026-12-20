@@ -1,0 +1,22 @@
+<div id="tab-books" class="view-content">
+    <div class="intro" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+        <div>
+            <h1 style="font-size:1.4rem; font-weight:700; color:#fff; margin:0 0 4px;"> 독서 파이프라인</h1>
+            <p style="margin:0; font-size:0.85rem; color:var(--text-muted);">요청된 도서의 자료조사 → 집필 → 검증 → 저장 → 전달 실시간 진행률</p>
+        </div>
+        <div style="display:flex; gap:8px;">
+            <button class="btn-action" style="padding:6px 12px; font-size:0.8rem;" data-action="loadBooksPipeline"> 새로고침</button>
+            <button class="btn-action" style="padding:6px 12px; font-size:0.8rem;" data-act="switchTab" data-arg="tab-textbooks">교재관 가기 →</button>
+        </div>
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+        <div class="card-header" style="margin-bottom:12px;">
+            <span class="card-title">도서 집필 진행 및 상태 목록</span>
+            <span class="badge" id="books-pipeline-badge" style="background:rgba(59,130,246,0.2); color:#93c5fd;">조회 대기</span>
+        </div>
+        <div id="books-pipeline-list" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="muted">도서 파이프라인 상태를 불러오는 중…</div>
+        </div>
+    </div>
+</div>
+        <!-- 1. 오늘의 뉴스 & 브리핑 화면 -->

@@ -1,0 +1,142 @@
+        <div id="tab-briefing" class="view-content">
+            <!-- 뉴스 · 유튜브 허브 전환 (하단 5탭) -->
+            <div class="pills-container" style="margin-bottom: 10px;">
+                <div class="pills">
+                    <button class="pill-btn active" data-act="switchTab" data-arg="tab-briefing">뉴스</button>
+                    <button class="pill-btn" data-act="switchTab" data-arg="tab-youtube">유튜브 요약</button>
+                </div>
+            </div>
+
+            <!-- 헤르메스 투자비서 AI 우선 알림 (뉴스 파이프라인 내장) -->
+            <div class="card" style="background:#fff; border: 1px solid var(--accent); box-shadow:0 1px 2px rgba(0,0,0,.06); margin-bottom: 16px;">
+                <div class="card-header" style="border-bottom: 1px solid rgba(255, 255, 255, 0.1);">
+                    <span class="card-title" style="color:#14532d; font-size: 1.05rem;">
+                        <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3b82f6; margin-right: 6px; box-shadow:0 1px 2px rgba(0,0,0,.06);"></span>
+                        오늘의 핵심 뉴스
+                    </span>
+                    <span class="badge" style="background:#e7f2ea; color:#14532d;">AI 추천</span>
+                </div>
+                <div style="font-size: 0.92rem; color:#3d4754; line-height:1.6; margin-bottom: 14px;">
+                    보유·관심 종목과 시장에서 꼭 챙겨볼 실적·일정입니다.
+                </div>
+                <div id="jarvis-priority-news" style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px;">
+                    <div style="color: var(--text-muted); font-size: 0.88rem;">핵심 뉴스를 정리하고 있습니다…</div>
+                </div>
+                <div style="display: flex; gap: 8px;">
+                    <button class="btn-primary" style="flex: 1; padding: 10px 14px; font-size: 0.85rem;" onclick="showNewsMode('feed'); const el=document.getElementById('news-feed'); if(el){ el.scrollIntoView({behavior:'smooth'}); }">
+                        피드로 이동 ↓
+                    </button>
+                    <button class="btn-action" style="padding: 10px 14px; font-size: 0.85rem;" data-act="switchTab" data-arg="tab-charts">
+                        차트·타점 보기
+                    </button>
+                </div>
+            </div>
+
+<div class="news-mode-switch" id="news-subnav">
+    <button class="pill-btn active" id="btn-mode-feed" data-act="showNewsMode" data-arg="feed" data-pass="this"> 실시간 뉴스</button>
+    <button class="pill-btn" id="btn-mode-digest" data-act="showNewsMode" data-arg="digest" data-pass="this"> 채널별 요약</button>
+    <button class="pill-btn" id="btn-mode-brief" data-act="showNewsMode" data-arg="brief" data-pass="this"> 모닝 브리핑</button>
+</div>
+<section id="news-feed"><div class="intro"><div><span class="eyebrow">HERMES NEWS</span><h1>실시간 뉴스 피드</h1><p id="news-day">한국시간 오늘 수집된 뉴스</p></div><div style="display:flex;gap:6px;"><button class="btn-action" data-action="triggerNewsPipeline" data-arg-special="this"> 외신 뉴스 수집</button><button class="btn-action" data-action="resetNewsFeed">새 뉴스 확인</button></div></div>
+<div id="news-counts" class="news-counts" aria-live="polite"></div>
+<div class="news-controls"><label>범위 <select id="news-scope" onchange="resetNewsFeed()"><option value="all">오늘 수집 전체</option><option value="key">주요 뉴스 후보</option></select></label><label>분야 <select id="news-sector" onchange="updateSectorPills(); resetNewsFeed()"><option value="all">전체 분야</option><option value="us">미국 주식</option><option value="kr">국내 증시</option><option value="crypto">코인</option><option value="macro">거시경제</option><option value="ai">AI·반도체</option><option value="other">미분류·기타</option></select></label><label>채널 <select id="news-channel" onchange="resetNewsFeed()"><option value="all">전체 채널</option></select></label><label>정렬 <select id="news-sort" onchange="resetNewsFeed()"><option value="latest">최신순</option><option value="importance">중요순</option></select></label></div>
+<div class="news-sector-quick-bar" style="display: flex; gap: 6px; overflow-x: auto; padding: 6px 0 10px; margin-bottom: 8px; scrollbar-width: none;">
+    <button type="button" class="pill-btn active" data-sector-pill="all" data-action="selectNewsSector" data-arg="all" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 전체</button>
+    <button type="button" class="pill-btn" data-sector-pill="ai" data-action="selectNewsSector" data-arg="ai" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> AI·반도체</button>
+    <button type="button" class="pill-btn" data-sector-pill="crypto" data-action="selectNewsSector" data-arg="crypto" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 코인</button>
+    <button type="button" class="pill-btn" data-sector-pill="us" data-action="selectNewsSector" data-arg="us" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 미국주식</button>
+    <button type="button" class="pill-btn" data-sector-pill="kr" data-action="selectNewsSector" data-arg="kr" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 국내증시</button>
+    <button type="button" class="pill-btn" data-sector-pill="macro" data-action="selectNewsSector" data-arg="macro" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 거시경제</button>
+</div>
+<p class="muted">발표 시각과 수집 시각은 다릅니다. 주요 뉴스는 저장된 분류와 규칙으로 추린 후보이며, 확인되지 않은 해석은 추가하지 않습니다.</p>
+<div id="news-feed-list"></div><div id="news-feed-status" role="status"></div><button id="news-more" class="btn-action" data-action="loadMoreNews">뉴스 더 보기</button><div id="news-sentinel" aria-hidden="true"></div></section>
+<div id="channel-digest-panel" hidden>
+    <div class="card" style="margin-bottom: 16px;">
+        <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 1.3rem;"></span>
+                <span class="card-title" style="font-size: 1.05rem;">채널별 일일 핵심 요약</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <label style="font-size: 0.82rem; color: var(--text-muted);">날짜:
+                    <select id="digest-date-select" onchange="triggerChannelDigest()" style="background:#fff; color:#17202a; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem; margin-left: 4px;">
+                        <option value="">불러오는 중…</option>
+                    </select>
+                </label>
+                <label style="font-size: 0.82rem; color: var(--text-muted);">채널:
+                    <select id="digest-channel-select" onchange="triggerChannelDigest()" style="background:#fff; color:#17202a; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem; margin-left: 4px;">
+                        <option value="all">전체 채널 보기</option>
+                    </select>
+                </label>
+            </div>
+        </div>
+        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 14px;">
+            각 텔레그램 채널에서 하루 동안 공유된 메시지를 분석하여 주요 관심사와 시황 해석을 종합 정리했습니다. (글이 없는 채널은 미발행 안내 표기)
+        </p>
+        <div id="channel-digest-list" style="display: flex; flex-direction: column; gap: 14px;">
+            <div class="muted">채널별 요약을 불러오는 중…</div>
+        </div>
+    </div>
+</div>
+
+<div id="daily-briefing-panel" hidden>
+
+            <!-- 1분 모닝 브리핑 카드 -->
+            <div class="card" style="border: 1px solid var(--accent); margin-bottom: 16px;">
+                <div class="card-header">
+                    <span class="card-title">출근길 1분 모닝 브리핑</span>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                        <button id="btn-morning-refresh" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="loadMorningBriefing"> 새로고침</button>
+                        <button id="btn-morning-tg" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="sendMorningToTelegram">텔레그램 전송</button>
+                        <span class="badge" id="morning-mode-badge" style="background:#e7f2ea; color:#14532d;">당일 발행본</span>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; justify-content: space-between; align-items: center;">
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button id="morning-tab-easy" class="pill-btn active" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="easy"> 쉬운 모닝 브리핑</button>
+                        <button id="morning-tab-alert" class="pill-btn" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="alert"> 1분 핵심 알람</button>
+                        <button id="morning-tab-edu" class="pill-btn" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="education"> 아침 투자 교재</button>
+                        <button id="morning-tab-archive" class="pill-btn" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="archive"> 일자별 보관함</button>
+                    </div>
+                    <div id="morning-archive-selector-wrap" style="display: none; align-items: center; gap: 6px;">
+                        <label for="morning-archive-select" style="font-size: 0.78rem; color: var(--text-muted);">발행일:</label>
+                        <select id="morning-archive-select" onchange="loadMorningArchiveItem(this.value)" style="background:#fff; color:#17202a; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; padding: 4px 8px; font-size: 0.8rem; outline: none; cursor: pointer;">
+                            <option value="">불러오는 중…</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="briefing-box" id="morning-report-content" style="max-height: 480px; overflow-y: auto; font-size: 0.92rem; line-height: 1.7; color:#17202a;">
+                    모닝 브리핑을 불러오는 중입니다...
+                </div>
+            </div>
+        </div>
+            <!-- 3. 오늘의 중요 뉴스 (포털형 피드) -->
+            <div class="card" style="margin-bottom: 16px; overflow: hidden; max-width: 100%; box-sizing: border-box;">
+                <div class="card-header home-news-header" style="flex-direction: column; align-items: stretch; gap: 8px; max-width: 100%; box-sizing: border-box;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; min-width: 0;">
+                        <span class="card-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 1rem;">오늘의 주요 뉴스</span>
+                        <button class="btn-action" style="padding: 4px 8px; font-size: 0.76rem; flex-shrink: 0; white-space: nowrap;" data-act="switchTab" data-arg="tab-briefing" aria-label="오늘 뉴스 전체 보기">전체 피드 →</button>
+                    </div>
+                    <!-- 뉴스 검색 및 북마크 토글 바 -->
+                    <div style="display: flex; gap: 6px; align-items: center; width: 100%; box-sizing: border-box;">
+                        <input type="text" id="home-news-search-input" placeholder=" 뉴스 검색 (키워드/종목/내용)..." style="flex: 1; background:#fff; border:1px solid #cfd4da; border-radius: 6px; padding: 4px 8px; color:#17202a; font-size:0.76rem;" oninput="onHomeNewsSearchInput(this.value)">
+                        <button type="button" id="btn-home-news-bookmark-toggle" class="btn-action" style="padding: 4px 8px; font-size: 0.74rem; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px;" data-action="toggleHomeNewsBookmarkView" data-arg-special="this" title="보관한 뉴스 모아보기">보관함</button>
+                    </div>
+                    <!-- 분야별 퀵 필터 바 (모바일 가로 넘침 방지 및 부드러운 가로 스크롤) -->
+                    <div id="home-news-sector-bar" style="display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 4px; max-width: 100%; width: 100%; box-sizing: border-box; scrollbar-width: none;">
+                        <button type="button" class="pill-btn active" data-home-sector="all" onclick="filterHomeNewsSector('all', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 전체</button>
+                        <button type="button" class="pill-btn" data-home-sector="kr" onclick="filterHomeNewsSector('kr', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 국내증시</button>
+                        <button type="button" class="pill-btn" data-home-sector="us" onclick="filterHomeNewsSector('us', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 미국주식</button>
+                        <button type="button" class="pill-btn" data-home-sector="ai" onclick="filterHomeNewsSector('ai', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> AI·반도체</button>
+                        <button type="button" class="pill-btn" data-home-sector="crypto" onclick="filterHomeNewsSector('crypto', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 코인</button>
+                        <button type="button" class="pill-btn" data-home-sector="macro" onclick="filterHomeNewsSector('macro', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 거시경제</button>
+                    </div>
+                </div>
+                <div id="home-news-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 480px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.2) transparent; width: 100%; max-width: 100%; box-sizing: border-box;">
+                    <div class="muted">저장된 주요 뉴스 피드 불러오는 중…</div>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- 2. 차트 & 타점 화면 -->

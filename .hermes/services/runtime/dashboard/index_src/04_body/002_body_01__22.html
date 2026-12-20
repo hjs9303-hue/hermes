@@ -1,0 +1,308 @@
+            <div id="settings-subtab-security" style="display: none;">
+    <!-- API 키 볼트 (보안) -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">API 키 볼트 (보안 저장소)</span>
+            <span class="badge" id="vault-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            NVIDIA, NOUS, OpenAI 등 프로바이더별 API 키를 암호화하여 안전하게 저장/관리합니다. 
+            키는 Fernet(AES-128)로 암호화되어 디스크에 저장되며, 메모리에서만 복호화됩니다.
+        </div>
+        
+        <!-- 프로바이더별 키 목록 -->
+        <div id="vault-provider-list" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px;">
+            <div class="muted">볼트를 불러오는 중...</div>
+        </div>
+        
+        <!-- 새 키 추가 폼 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 12px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 새 키 추가 / 수정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <select id="vault-provider" class="search-input" style="padding: 8px 12px;">
+                    <option value="">프로바이더 선택</option>
+                    <option value="nvidia">NVIDIA (Nemotron 등)</option>
+                    <option value="nous">NOUS Research</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic</option>
+                    <option value="google">Google/Gemini</option>
+                    <option value="xai">xAI/Grok</option>
+                    <option value="custom">기타 (직접 입력)</option>
+                </select>
+                <input type="text" id="vault-key-name" class="search-input" placeholder="키 이름 (예: API_KEY, SECRET_KEY)" style="padding: 8px 12px;">
+                <input type="password" id="vault-key-value" class="search-input" placeholder="API 키 값" style="padding: 8px 12px;">
+                <button class="btn-primary" data-action="saveVaultKey" style="padding: 8px 16px;"> 저장</button>
+            </div>
+            <div style="display: flex; gap: 8px;">
+                <button class="btn-action" data-action="testVaultKey"> 선택된 키 테스트</button>
+                <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="deleteVaultKey"> 삭제</button>
+                <span class="muted" style="align-self: center; font-size: 0.75rem;">테스트는 저장된 키로만 가능</span>
+            </div>
+        </div>
+        
+        <div id="vault-test-result" style="margin-top: 12px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 8px;">테스트 결과</div>
+            <div id="vault-test-result-content"></div>
+        </div>
+    </div>
+
+    <!-- 게이트웨이 설정 편집기 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">게이트웨이 설정 편집기 (routing_preference.yaml)</span>
+            <span class="badge" id="gateway-config-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            모델 라우팅, 폴백 체인, 풀 설정, 프록시 튜닝을 실시간으로 편집/검증/적용합니다. 저장 시 백업이 자동 생성되며, 리로드 버튼으로 게이트웨이에 즉시 반영할 수 있습니다.
+        </div>
+        <div style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+            <button class="btn-action" data-action="loadGatewayConfig"> 새로고침</button>
+            <button class="btn-action" data-action="validateGatewayConfig"> 검증만</button>
+            <button class="btn-primary" data-action="saveGatewayConfig"> 저장</button>
+            <button class="btn-action" style="background: rgba(139, 92, 246, 0.2); border-color: rgba(139, 92, 246, 0.3); color: #a78bfa;" data-action="reloadGatewayConfig"> 게이트웨이 리로드</button>
+        </div>
+        <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 8px; min-height: 400px;">
+            <textarea id="gateway-config-editor" style="width: 100%; min-height: 400px; background: transparent; border: none; outline: none; color: #e2e8f0; font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 0.8rem; line-height: 1.6; padding: 12px; resize: vertical;" placeholder="설정을 불러오는 중..."></textarea>
+        </div>
+        <div id="gateway-config-validation" style="margin-top: 12px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 8px;">검증 결과</div>
+            <div id="gateway-config-validation-content"></div>
+        </div>
+    </div>
+
+    <!-- 감사 로그/접근 제어 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">감사 로그/접근 제어</span>
+            <span class="badge" id="audit-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            변경 이력 추적, IP 화이트리스트/블랙리스트, 2FA 설정, 접근 테스트. 모든 관리 작업 자동 기록.
+        </div>
+
+        <!-- 감사 로그 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 감사 로그 (최근 100개)</div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <select id="audit-filter-type" class="search-input" style="padding: 8px 12px; width: 180px;" onchange="loadAuditLog()">
+                        <option value="">전체 유형</option>
+                        <option value="config_change">설정 변경</option>
+                        <option value="login">로그인</option>
+                        <option value="api_access">API 접근</option>
+                        <option value="data_export">데이터 내보내기</option>
+                        <option value="backup_restore">백업/복원</option>
+                        <option value="user_mgmt">사용자 관리</option>
+                    </select>
+                    <input type="text" id="audit-filter-user" class="search-input" placeholder="사용자 필터" style="padding: 8px 12px; width: 150px;" onchange="loadAuditLog()">
+                    <button class="btn-action" data-action="loadAuditLog"> 새로고침</button>
+                </div>
+            </div>
+            <div id="audit-log-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto;">
+                <div class="muted">감사 로그를 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 접근 제어 설정 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 접근 제어 설정</div>
+            
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">IP 화이트리스트 (쉼표 구분, 비우면 전체 허용)</label>
+                    <textarea id="access-ip-whitelist" class="search-input" placeholder="192.168.1.0/24, 10.0.0.1" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">IP 블랙리스트 (차단할 IP/대역)</label>
+                    <textarea id="access-ip-blacklist" class="search-input" placeholder="192.168.1.100, 203.0.113.0/24" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+            </div>
+            
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">허용 사용자 (쉼표 구분)</label>
+                    <textarea id="access-allowed-users" class="search-input" placeholder="admin, operator" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">차단 사용자</label>
+                    <textarea id="access-blocked-users" class="search-input" placeholder="blocked_user" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+            </div>
+            
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; margin-bottom: 12px; align-items: end;">
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">세션 타임아웃 (분)</label>
+                    <input type="number" id="access-session-timeout" class="search-input" value="60" style="width: 100%; padding: 8px 12px;">
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">최대 실패 횟수</label>
+                    <input type="number" id="access-max-failed" class="search-input" value="5" style="width: 100%; padding: 8px 12px;">
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">잠금 시간 (분)</label>
+                    <input type="number" id="access-lockout-minutes" class="search-input" value="15" style="width: 100%; padding: 8px 12px;">
+                </div>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                    <input type="checkbox" id="access-require-2fa">
+                    <label style="font-size: 0.85rem;">2FA 필수</label>
+                </div>
+            </div>
+            
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button class="btn-primary" data-action="saveAccessControl"> 저장</button>
+                <button class="btn-action" data-action="loadAccessControl"> 새로고침</button>
+            </div>
+        </div>
+
+        <!-- 접근 테스트 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 접근 테스트</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="test-ip" class="search-input" placeholder="테스트할 IP (예: 192.168.1.50)" style="padding: 8px 12px;">
+                <input type="text" id="test-user" class="search-input" placeholder="테스트할 사용자 (예: admin)" style="padding: 8px 12px;">
+                <button class="btn-primary" data-action="testAccess"> 테스트 실행</button>
+            </div>
+            <div id="access-test-result" style="min-height: 40px; padding: 8px; background: var(--bg-card); border-radius: 4px; font-family: monospace; font-size: 0.8rem;">
+                <span class="muted">테스트 결과를 여기에 표시합니다.</span>
+            </div>
+        </div>
+    </div>
+
+            </div>
+
+            <!-- 4. 시스템 & 인프라 서브탭 -->
+            <div id="settings-subtab-system" style="display: none;">
+            <!-- 앱 환경 설정 (전역 기능 토글) -->
+            <div class="card" style="margin-top: 16px;">
+                <div class="card-header">
+                    <span class="card-title">앱 환경 설정</span>
+                    <span class="badge" id="app-env-status">로드 중</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+                    전역 편의 기능의 켜기/끄기를 제어합니다. 끄면 해당 기능이 앱 전체에서 비활성화됩니다.
+                </div>
+
+                <!-- WebSocket 실시간 푸시 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border);">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> WebSocket 실시간 푸시</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">메트릭, 봇 상태, 투자 알림을 실시간으로 받습니다.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-websocket" checked onchange="toggleWebSocket(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <!-- PWA 오프라인 지원 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border);">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> PWA 오프라인 지원</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Service Worker로 정적 자산/API 캐시, 오프라인 시 마지막 데이터 표시.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-pwa" checked onchange="togglePWA(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <!-- Telegram WebApp 네이티브 모드 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border);">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> Telegram WebApp 네이티브 모드</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">텔레그램 내에서 풀스크린, 햅틱, 생체인증, 메인버튼 자동 활성화.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-webapp" checked onchange="toggleWebApp(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <!-- Service Worker 자동 등록 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0;">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> Service Worker 자동 등록</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">페이지 로드 시 sw.js 자동 등록, 주기적 백그라운드 동기화.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-sw" checked onchange="toggleSW(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- 실시간 메트릭/트레이싱 -->
+            <div class="card" style="margin-top: 16px;">
+                <div class="card-header">
+                    <span class="card-title">실시간 메트릭/트레이싱</span>
+                    <span class="badge" id="metrics-status">로드 중</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+                    CPU, 메모리, 디스크, 네트워크, GPU 실시간 그래프. LLM 요청 지연시간, 프록시 상태, 요청 트레이싱.
+                </div>
+
+                <!-- 시스템 메트릭 -->
+                <div style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <div style="font-weight: 600; color: #fff;"> 시스템 리소스 (실시간)</div>
+                        <button class="btn-action" data-action="loadSystemMetrics"> 새로고침</button>
+                    </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;">
+                        <div class="metric-card" id="metric-cpu">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">CPU 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-memory">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">메모리 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-disk">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">디스크 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-network">
+                            <div class="metric-num">-- MB/s</div>
+                            <div class="metric-label">네트워크 I/O</div>
+                        </div>
+                        <div class="metric-card" id="metric-gpu">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">GPU 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-processes">
+                            <div class="metric-num">--</div>
+                            <div class="metric-label">프로세스 수</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- LLM 프록시 메트릭 -->
+                <div style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <div style="font-weight: 600; color: #fff;"> LLM 프록시 메트릭</div>
+                        <button class="btn-action" data-action="loadLLMProxyMetrics"> 새로고침</button>
+                    </div>
+                    <div id="llm-proxy-metrics" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div class="muted">메트릭을 불러오는 중...</div>
+                    </div>
+                </div>
+
+                <!-- 요청 트레이싱 -->
+                <div style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <div style="font-weight: 600; color: #fff;"> 요청 트레이싱 (최근 50개)</div>
+                        <div style="display: flex; gap: 8px;">
+                            <select id="trace-filter" class="search-input" style="padding: 8px 12px; width: 150px;" onchange="loadTraceData()">
+                                <option value="all">전체</option>
+                                <option value="success">성공</option>
+                                <option value="error">에러</option>
+                                <option value="slow">느림 (>5s)</option>
+                            </select>
+                            <button class="btn-action" data-action="loadTraceData"> 새로고침</button>
+                        </div>
+                    </div>
+                    <div id="trace-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto;">
+                        <div class="muted">트레이스 데이터를 불러오는 중...</div>
+                    </div>
+                </div>
+            </div>
+

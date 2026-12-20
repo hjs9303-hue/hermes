@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-invest-search.js?v=b2b168b2"></script>

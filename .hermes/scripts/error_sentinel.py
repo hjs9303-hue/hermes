@@ -1,0 +1,734 @@
+#!/usr/bin/env python3
+"""
+error_sentinel.py - Proactive Recurring Error Detector & Alerting Sentinel.
+
+Features:
+1. Inspects systemd user failed units (`systemctl --user list-units --failed`).
+2. Scans ~/.hermes/logs/errors.log for new error entries using offset checkpointing.
+3. Groups and counts recurring error patterns (normalizes timestamps, session IDs, threads).
+4. Emits structured report to ~/.hermes/runtime/reports/error_sentinel_latest.json.
+5. If recurring errors (>= 3 occurrences) or failed units exist:
+   Dispatches alert via send_telegram_alert.py if configured.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
+ERRORS_LOG = HERMES_HOME / "logs" / "errors.log"
+STATE_FILE = HERMES_HOME / "runtime" / "state" / "error_sentinel_state.json"
+REPORT_FILE = HERMES_HOME / "runtime" / "reports" / "error_sentinel_latest.json"
+TELEGRAM_ALERT_SCRIPT = HERMES_HOME / "scripts" / "send_telegram_alert.py"
+
+RECURRING_THRESHOLD = 3
+ALERT_COOLDOWN_SEC = 600  # 10분 동일 알림 쿨다운
+# 동일 failed unit이 heal되지 않고 반복 감지될 때 알람 간격을 넓힌다.
+# sentinel 30분 주기 × 10분 쿨다운 = 매번 알람 폭주 방지용.
+UNIT_ALERT_COOLDOWN_SEC = 7200  # 2시간: 같은 unit의 unhealed 알람 간격
+ALERT_HISTORY_FILE = HERMES_HOME / "runtime" / "state" / "error_sentinel_alerts.json"
+
+
+def refresh_runtime_manifest() -> dict:
+    """Refresh existing read-only topology evidence on the sentinel's schedule.
+
+    The manifest is consumed by the control-plane projection.  It is evidence,
+    not recovery state: a refresh failure must never hide sentinel findings or
+    trigger a service mutation.
+    """
+    try:
+        from scripts.runtime_manifest import build_manifest, write_manifest
+        path = write_manifest(build_manifest())
+        return {"status": "updated", "path": str(path)}
+    except Exception as exc:
+        return {"status": "unavailable", "detail": str(exc)[:240]}
+
+
+def attempt_auto_heal_unit(unit: str, env: dict) -> bool:
+    """Attempt to reset-failed and restart a failed systemd unit."""
+    try:
+        subprocess.run(["systemctl", "--user", "reset-failed", unit], env=env, capture_output=True, timeout=10)
+        subprocess.run(["systemctl", "--user", "restart", unit], env=env, capture_output=True, timeout=25)
+        time.sleep(1)
+        res = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, env=env)
+        return res.stdout.strip() == "active"
+    except Exception:
+        return False
+
+
+def check_and_heal_failed_units() -> tuple[list[str], list[str]]:
+    """Check failed systemd units and attempt auto-heal.
+    
+    Returns (unhealed_units, healed_units).
+    """
+    uid = os.getuid()
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+
+    try:
+        res = subprocess.run(
+            ["systemctl", "--user", "list-units", "--failed", "--no-legend"],
+            capture_output=True, text=True, timeout=10, env=env
+        )
+        failed_units = []
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 1:
+                unit_name = parts[1] if parts[0] == "●" else parts[0]
+                failed_units.append(unit_name)
+
+        if not failed_units:
+            return [], []
+
+        # Attempt auto-heal for each failed unit
+        healed = []
+        unhealed = []
+        
+        for unit in failed_units:
+            # Skip certain units that shouldn't be auto-restarted
+            if _should_skip_auto_heal(unit):
+                unhealed.append(unit)
+                continue
+                
+            if attempt_auto_heal_unit(unit, env):
+                healed.append(unit)
+                _record_heal_audit(unit, "success")
+            else:
+                unhealed.append(unit)
+                _record_heal_audit(unit, "failed")
+
+        return unhealed, healed
+    except Exception as exc:
+        return [f"systemctl_check_failed: {exc}"], []
+
+
+def _should_skip_auto_heal(unit: str) -> bool:
+    """Units that should NOT be auto-healed (require manual intervention)."""
+    skip_patterns = [
+        "hermes-gateway.service",      # 7개 봇 공용 - 신중하게 재시작 필요
+        "hermes-postgres.service",     # DB 컨테이너 - 데이터 무결성 우선
+        "hermes-llm-proxy.service",    # 프록시 - 연결 중인 요청 영향
+    ]
+    return any(pattern in unit for pattern in skip_patterns)
+
+
+def _record_heal_audit(unit: str, result: str) -> None:
+    """Record auto-heal attempt to audit log."""
+    try:
+        import datetime
+        audit_entry = {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "event_type": "auto_heal",
+            "unit": unit,
+            "result": result,
+            "source": "error_sentinel"
+        }
+        audit_dir = HERMES_HOME / "runtime" / "audit"
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        audit_file = audit_dir / "auto_heal_log.jsonl"
+        with open(audit_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(audit_entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass  # Audit logging failure shouldn't break sentinel
+
+
+def check_storage_anomalies() -> list[str]:
+    """Check NAS mount status and root disk space."""
+    anomalies = []
+    # 1. NAS mount check
+    nas_path = Path("/mnt/nas_10tb")
+    if not (nas_path.exists() and os.path.ismount(nas_path)):
+        anomalies.append("10TB NAS 마운트 해제됨 (/mnt/nas_10tb)")
+
+    # 2. Root disk space check (> 85%)
+    try:
+        import shutil
+        du = shutil.disk_usage("/")
+        pct = (du.used / du.total) * 100
+        if pct > 85.0:
+            anomalies.append(f"로컬 SSD 용량 부족 ({pct:.1f}% 사용 중, 여유 {round(du.free / (1024**3), 1)}GB)")
+    except Exception as exc:
+        anomalies.append(f"디스크 용량 확인 실패: {exc}")
+
+    # 3. NAS 용량은 5분 점검(nas_check)이 단독으로 맡는다.
+    #    여기서 또 재면 같은 경고가 두 길로 나간다(2026-12-14 하나로 이음).
+    #    이쪽은 마운트 해제와 서버 용량만 본다.
+
+    return anomalies
+
+
+def check_and_heal_cron_failures(env: dict) -> tuple[list[str], list[str]]:
+    """Check failed systemd timers and stale cron job logs, attempt auto-heal.
+    
+    Returns (unhealed_items, healed_items).
+    """
+    healed = []
+    unhealed = []
+    
+    try:
+        # 1. Check failed systemd timer units
+        res = subprocess.run(
+            ["systemctl", "--user", "list-units", "--type=timer", "--failed", "--no-legend"],
+            capture_output=True, text=True, timeout=10, env=env
+        )
+        failed_timers = []
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 1:
+                unit_name = parts[1] if parts[0] == "●" else parts[0]
+                # Convert timer to service name (e.g., foo.timer -> foo.service)
+                if unit_name.endswith(".timer"):
+                    service_name = unit_name.replace(".timer", ".service")
+                    failed_timers.append(service_name)
+                else:
+                    failed_timers.append(unit_name)
+        
+        for service in failed_timers:
+            if _should_skip_auto_heal(service):
+                unhealed.append(f"timer:{service}")
+                continue
+            if attempt_auto_heal_unit(service, env):
+                healed.append(f"timer:{service}")
+                _record_heal_audit(service, "success", source="timer")
+            else:
+                unhealed.append(f"timer:{service}")
+                _record_heal_audit(service, "failed", source="timer")
+        
+        # 2. Check cron job log staleness (crontab entries)
+        cron_jobs = _parse_crontab_jobs()
+        for job in cron_jobs:
+            if job.get("log_path") and Path(job["log_path"]).exists():
+                is_stale = _is_cron_log_stale(job.get("schedule", ""), job["log_path"], job.get("max_age_seconds", 3600 * 6))
+                if is_stale:
+                    # Try to re-run the cron command
+                    cmd = job.get("command")
+                    if cmd:
+                        try:
+                            # 2026-12-13 muse2: 종료 코드를 봐야 한다. 안 보면 실패도 '고쳐짐'으로 적힌다.
+                            _res = subprocess.run(cmd, shell=True, capture_output=True, timeout=120, env=env, cwd="/home/fred9303")
+                            if _res.returncode == 0:
+                                healed.append(f"cron:{job['name']}")
+                                _record_heal_audit(job['name'], "success", source="cron")
+                            else:
+                                print(f"cron re-run failed rc={_res.returncode}: {job['name']}")
+                                unhealed.append(f"cron:{job['name']}")
+                                _record_heal_audit(job['name'], "failed", source="cron")
+                        except Exception:
+                            unhealed.append(f"cron:{job['name']}")
+                            _record_heal_audit(job['name'], "failed", source="cron")
+                    else:
+                        unhealed.append(f"cron:{job['name']}")
+        
+    except Exception as exc:
+        unhealed.append(f"cron_check_failed: {exc}")
+    
+    return unhealed, healed
+
+
+def _parse_crontab_jobs() -> list[dict]:
+    """Parse user crontab for jobs with log paths."""
+    jobs = []
+    try:
+        res = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0:
+            return jobs
+        
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or line.startswith("XDG"):
+                continue
+            # Parse: schedule ... command >> log_path 2>&1
+            # Find log path after >>
+            if ">>" in line:
+                parts = line.split(">>")
+                if len(parts) >= 2:
+                    log_part = parts[1].strip().split()[0]
+                    log_path = log_part
+                    # Extract command before >>
+                    cmd_part = parts[0].strip()
+                    # Find schedule (first 5 fields) and command
+                    fields = cmd_part.split()
+                    if len(fields) >= 6:
+                        schedule = " ".join(fields[:5])
+                        command = " ".join(fields[5:])
+                        # Estimate max age based on schedule
+                        max_age = _estimate_max_age(schedule)
+                        # Extract job name from command
+                        job_name = _extract_job_name(command)
+                        jobs.append({
+                            "name": job_name,
+                            "schedule": schedule,
+                            "command": command,
+                            "log_path": log_path,
+                            "max_age_seconds": max_age
+                        })
+    except Exception:
+        pass
+    return jobs
+
+
+def _is_cron_log_stale(schedule: str, log_path: str, fallback_max_age: int = 3600 * 25) -> bool:
+    """Check if a cron job's log is stale based on its schedule.
+    
+    Uses croniter to find the most recent expected execution time.
+    If the log was last modified before the previous scheduled run
+    (with a 2-hour grace period buffer), the job missed its execution.
+    """
+    try:
+        log_file = Path(log_path)
+        if not log_file.exists():
+            return False
+        log_mtime = log_file.stat().st_mtime
+        
+        try:
+            import croniter
+            import datetime
+            now = datetime.datetime.now()
+            cron = croniter.croniter(schedule, now)
+            prev_expected = cron.get_prev(datetime.datetime)
+            log_dt = datetime.datetime.fromtimestamp(log_mtime)
+            # 2 hour buffer for run execution delay
+            grace_period = datetime.timedelta(seconds=7200)
+            return log_dt < (prev_expected - grace_period)
+        except Exception:
+            # Fallback to simple max_age if croniter fails or is missing
+            age_seconds = time.time() - log_mtime
+            return age_seconds > fallback_max_age
+    except Exception:
+        return False
+
+
+def _estimate_max_age(schedule: str) -> int:
+    """Estimate maximum expected age in seconds based on cron schedule."""
+    # Simple heuristic: if schedule has */N or specific minutes, use 2x interval
+    if "*/" in schedule:
+        # e.g., */30 * * * *
+        try:
+            interval_min = int(schedule.split("*/")[1].split()[0])
+            return interval_min * 60 * 3  # 3x interval as buffer
+        except Exception:
+            return 3600
+    # Daily or specific time - use 25 hours
+    return 25 * 3600
+
+
+def _extract_job_name(command: str) -> str:
+    """Extract a readable job name from command."""
+    if "python3" in command:
+        script = command.split("python3")[-1].strip().split()[0]
+        return Path(script).stem
+    if "bash" in command:
+        script = command.split("bash")[-1].strip().split()[0]
+        return Path(script).stem
+    return command[:50]
+
+
+def _record_heal_audit(unit: str, result: str, source: str = "systemd") -> None:
+    """Record auto-heal attempt to audit log."""
+    try:
+        import datetime
+        audit_entry = {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "event_type": "auto_heal",
+            "unit": unit,
+            "result": result,
+            "source": f"error_sentinel_{source}"
+        }
+        audit_dir = HERMES_HOME / "runtime" / "audit"
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        audit_file = audit_dir / "auto_heal_log.jsonl"
+        with open(audit_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(audit_entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def check_and_heal_telegram_conflicts(env: dict) -> tuple[list[str], list[str]]:
+    """Detect and resolve Telegram 409 conflicts for all bot tokens.
+    
+    Returns (unhealed_conflicts, healed_conflicts).
+    """
+    healed = []
+    unhealed = []
+    
+    try:
+        import urllib.request
+        import urllib.parse
+        
+        # Find all bot .env files to get tokens
+        bot_envs = list(HERMES_HOME.glob("profiles/*/.env"))
+        bot_envs += list(HERMES_HOME.glob("profiles/*/config/.env"))
+        
+        seen_tokens = {}
+        
+        for env_file in bot_envs:
+            try:
+                token = None
+                with open(env_file, "r") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith("TELEGRAM_BOT_TOKEN="):
+                            token = line.split("=", 1)[1].strip()
+                            break
+                if not token:
+                    continue
+                    
+                # Track which bot profiles use this token
+                bot_name = env_file.parent.name
+                if token not in seen_tokens:
+                    seen_tokens[token] = []
+                seen_tokens[token].append(bot_name)
+                
+                # Check webhook status for this token
+                webhook_info = _get_webhook_info(token)
+                if webhook_info and webhook_info.get("url"):
+                    # Webhook exists - delete it to allow polling
+                    if _delete_webhook(token):
+                        healed.append(f"webhook_deleted:{bot_name}")
+                        _record_heal_audit(f"webhook:{bot_name}", "success", source="telegram_409")
+                    else:
+                        unhealed.append(f"webhook_delete_failed:{bot_name}")
+                        _record_heal_audit(f"webhook:{bot_name}", "failed", source="telegram_409")
+                        
+            except Exception as exc:
+                unhealed.append(f"check_failed:{env_file}: {exc}")
+        
+        # Check for duplicate processes per token
+        for token, bot_names in seen_tokens.items():
+            if len(bot_names) > 1:
+                # Multiple bots using same token - this is expected for gateway workers
+                # but for independent bots, it's a conflict
+                pass  # Gateway manages this, skip for now
+                
+    except Exception as exc:
+        unhealed.append(f"telegram_conflict_check_failed: {exc}")
+    
+    return unhealed, healed
+
+
+def _get_webhook_info(token: str) -> dict | None:
+    """Get webhook info for a bot token."""
+    try:
+        import urllib.request
+        import json
+        url = f"https://api.telegram.org/bot{token}/getWebhookInfo"
+        req = urllib.request.Request(url)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode())
+            if data.get("ok"):
+                return data.get("result", {})
+    except Exception:
+        pass
+    return None
+
+
+def _delete_webhook(token: str) -> bool:
+    """Delete webhook for a bot token."""
+    try:
+        import urllib.request
+        import json
+        url = f"https://api.telegram.org/bot{token}/deleteWebhook"
+        req = urllib.request.Request(url, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode())
+            return data.get("ok", False)
+    except Exception:
+        return False
+
+
+def normalize_error_line(line: str) -> str:
+    """Normalize dynamic values from error lines to group identical patterns."""
+    # Strip timestamp: 2026-09-13 08:31:11,123
+    cleaned = re.sub(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[,\.]\d{3}\s+", "", line)
+    # Strip session IDs: [20260913_083111_dc7eb880] or [cron_...]
+    cleaned = re.sub(r"\[(?:cron_|\d{8}_)[^\]]+\]\s*", "", cleaned)
+    # Strip thread IDs: thread=hermes-gateway_0:138523550144192
+    cleaned = re.sub(r"thread=[^\s]+", "thread=<tid>", cleaned)
+    # Strip memory addresses: 0x7f9a...
+    cleaned = re.sub(r"0x[0-9a-fA-F]+", "0x<addr>", cleaned)
+    # Strip ephemeral port numbers: 127.0.0.1:\d+
+    cleaned = re.sub(r"127\.0\.0\.1:\d+", "127.0.0.1:<port>", cleaned)
+    # Strip elapsed seconds in tool errors: (0.74s)
+    cleaned = re.sub(r"\(\d+\.\d+s\)", "(<sec>)", cleaned)
+    # Strip variable numbers of tokens / numbers
+    cleaned = re.sub(r"\b\d{4,}\b", "<N>", cleaned)
+    return cleaned.strip()
+
+
+def scan_error_log() -> tuple[Counter, int]:
+    """Scan newly appended lines in errors.log since last checkpoint."""
+    if not ERRORS_LOG.exists():
+        return Counter(), 0
+
+    # If current log is empty (rotated), scan the rotated .1 file instead
+    if ERRORS_LOG.stat().st_size == 0 and (HERMES_HOME / "logs" / "errors.log.1").exists():
+        rotated = HERMES_HOME / "logs" / "errors.log.1"
+        patterns = Counter()
+        line_count = 0
+        with open(rotated, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line_count += 1
+                if "WARNING" in line or "ERROR" in line or "Traceback" in line:
+                    norm = normalize_error_line(line)
+                    if norm:
+                        patterns[norm] += 1
+        STATE_FILE.write_text(json.dumps({
+            "offset": 0,
+            "last_checked_at": time.time(),
+            "lines_scanned": line_count
+        }, indent=2))
+        return patterns, line_count
+
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    last_offset = 0
+    if STATE_FILE.exists():
+        try:
+            state = json.loads(STATE_FILE.read_text())
+            last_offset = state.get("offset", 0)
+        except Exception:
+            last_offset = 0
+
+    current_size = ERRORS_LOG.stat().st_size
+    if current_size < last_offset:
+        # File rotated or truncated
+        last_offset = 0
+
+    patterns = Counter()
+    line_count = 0
+
+    with open(ERRORS_LOG, "r", encoding="utf-8", errors="replace") as f:
+        f.seek(last_offset)
+        for line in f:
+            line_count += 1
+            if "WARNING" in line or "ERROR" in line or "Traceback" in line:
+                norm = normalize_error_line(line)
+                if norm:
+                    patterns[norm] += 1
+        new_offset = f.tell()
+
+    # Save new offset
+    STATE_FILE.write_text(json.dumps({
+        "offset": new_offset,
+        "last_checked_at": time.time(),
+        "lines_scanned": line_count
+    }, indent=2))
+
+    return patterns, line_count
+
+
+def send_alert(message: str) -> bool:
+    """Send alert via send_telegram_alert.py if available."""
+    if not TELEGRAM_ALERT_SCRIPT.exists():
+        return False
+    try:
+        result = subprocess.run(
+            [sys.executable, str(TELEGRAM_ALERT_SCRIPT), message],
+            capture_output=True, text=True, timeout=15
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+def load_alert_history() -> dict:
+    if ALERT_HISTORY_FILE.exists():
+        try:
+            return json.loads(ALERT_HISTORY_FILE.read_text())
+        except Exception:
+            pass
+    return {}
+
+def save_alert_history(hist: dict) -> None:
+    ALERT_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ALERT_HISTORY_FILE.write_text(json.dumps(hist, indent=2))
+
+def should_alert(pattern_key: str, count: int) -> bool:
+    """쿨타임 내 동일 패턴은 알림 억제"""
+    hist = load_alert_history()
+    last = hist.get(pattern_key, 0)
+    if time.time() - last < ALERT_COOLDOWN_SEC:
+        return False
+    hist[pattern_key] = time.time()
+    save_alert_history(hist)
+    return True
+
+
+def all_units_in_cooldown(units: list[str]) -> bool:
+    """모든 failed unit이 개별 unit 쿨다운 중이면 True 반환.
+
+    서비스 조합이 바뀌어도 개별 unit 기준으로 알람 폭주를 억제한다.
+    한 unit이라도 쿨다운 밖이면 False → 알람 발송 허용.
+    """
+    if not units:
+        return False
+    hist = load_alert_history()
+    now = time.time()
+    all_cooled = True
+    for unit in units:
+        key = f"unit:{unit}"
+        last = hist.get(key, 0)
+        if now - last >= UNIT_ALERT_COOLDOWN_SEC:
+            all_cooled = False
+            hist[key] = now
+    if not all_cooled:
+        save_alert_history(hist)
+    return all_cooled
+
+# Known stable/expected patterns that don't need alerting
+STABLE_PATTERNS = [
+    "stable prompt compacted",
+]
+
+# A fallback entry that already failed in the same model turn is diagnostic
+# noise, not an independent outage. Keep it in the report, but do not let it
+# amplify a service-failure alert.
+NON_ACTIONABLE_PATTERNS = [
+    "Fallback skip: chain entry ",
+]
+
+
+def main() -> int:
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Running Hermes Error Sentinel...")
+
+    uid = os.getuid()
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+
+    # 1. Systemd checks & Auto-heal
+    unhealed_units, healed_units = check_and_heal_failed_units()
+
+    # 2. Cron/Timer checks & Auto-heal
+    cron_unhealed, cron_healed = check_and_heal_cron_failures(env)
+
+    # 3. Telegram 409 conflict checks & Auto-heal
+    telegram_unhealed, telegram_healed = check_and_heal_telegram_conflicts(env)
+
+    # Combine results
+    all_healed = healed_units + cron_healed + telegram_healed
+    all_unhealed = unhealed_units + cron_unhealed + telegram_unhealed
+
+    # 4. Storage & NAS checks
+    storage_anomalies = check_storage_anomalies()
+
+    # 5. Log patterns
+    patterns, lines_scanned = scan_error_log()
+
+    # The existing sentinel cron is the observation owner.  Refresh the
+    # read-only manifest here rather than introducing a second dashboard timer.
+    manifest_refresh = refresh_runtime_manifest()
+
+    recurring_issues = [
+        {"pattern": pat, "count": count}
+        for pat, count in patterns.most_common()
+        if count >= RECURRING_THRESHOLD
+    ]
+
+    # Filter known stable patterns
+    recurring_issues = [
+        item for item in recurring_issues
+        if not any(sp in item["pattern"] for sp in STABLE_PATTERNS)
+    ]
+    informational_issues = [
+        item for item in recurring_issues
+        if any(sp in item["pattern"] for sp in NON_ACTIONABLE_PATTERNS)
+    ]
+    actionable_issues = [
+        item for item in recurring_issues
+        if item not in informational_issues
+    ]
+
+    # Save report
+    REPORT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    report = {
+        "timestamp": time.time(),
+        "lines_scanned": lines_scanned,
+        "failed_unhealed_units": all_unhealed,
+        "auto_healed_units": all_healed,
+        "storage_anomalies": storage_anomalies,
+        "recurring_errors": actionable_issues,
+        "informational_errors": informational_issues,
+        "total_distinct_patterns": len(patterns),
+        "runtime_manifest": manifest_refresh,
+    }
+    REPORT_FILE.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+
+    has_issue = bool(all_unhealed or actionable_issues or all_healed or storage_anomalies)
+
+    if all_healed:
+        print(f"🔄 AUTO-HEALED UNITS: {', '.join(all_healed)}")
+    if all_unhealed:
+        print(f"🚨 UNHEALED FAILED UNITS: {', '.join(all_unhealed)}")
+    if storage_anomalies:
+        print(f"💾 STORAGE ANOMALIES: {', '.join(storage_anomalies)}")
+    if actionable_issues:
+        print(f"⚠️  RECURRING ERRORS DETECTED (>= {RECURRING_THRESHOLD} times):")
+        for item in actionable_issues[:5]:
+            print(f"   [{item['count']}x] {item['pattern'][:120]}")
+
+    if not has_issue:
+        print(f"✅ Healthy: 0 failed units, 0 storage issues, 0 recurring error bursts (scanned {lines_scanned} new lines).")
+        return 0
+
+    # Dispatch Alert
+    alert_lines = []
+    if all_healed and not all_unhealed and not actionable_issues and not storage_anomalies:
+        alert_lines.append("🔄 <b>[Hermes 자가 치유 완료]</b>")
+        alert_lines.append(f"• 일시 실패했던 서비스 자동 복구: <code>{', '.join(all_healed)}</code>")
+    else:
+        alert_lines.append("🚨 <b>[Hermes Sentinel 이상 감지]</b>")
+        if storage_anomalies:
+            alert_lines.append("• <b>스토리지/NAS 이상:</b>")
+            for sa in storage_anomalies:
+                alert_lines.append(f"  - ⚠️ {sa}")
+        if all_unhealed:
+            alert_lines.append(f"• <b>복구 불가 실패 서비스:</b> <code>{', '.join(all_unhealed)}</code>")
+        if all_healed:
+            alert_lines.append(f"• <b>자동 복구 성공 서비스:</b> <code>{', '.join(all_healed)}</code>")
+        if actionable_issues:
+            alert_lines.append("• <b>다발 오류 패턴:</b>")
+            for item in actionable_issues[:3]:
+                snip = item['pattern'].replace('\n', ' ')[:100]
+                alert_lines.append(f"  - ({item['count']}회) {snip}")
+
+    alert_lines.append("\n상세: <code>runtime/reports/error_sentinel_latest.json</code>")
+    alert_msg = "\n".join(alert_lines)
+
+    # Send alert only if not in cooldown for top recurring pattern
+    alert_dimensions = []
+    if all_unhealed:
+        alert_dimensions.append("failed:" + ",".join(sorted(all_unhealed)))
+    if storage_anomalies:
+        alert_dimensions.extend("storage:" + item for item in sorted(storage_anomalies))
+    if actionable_issues:
+        alert_dimensions.extend("error:" + item["pattern"][:120] for item in actionable_issues[:3])
+    alert_key = "|".join(alert_dimensions)
+    if alert_key and not should_alert(alert_key, 1):
+        print(f"Alert suppressed (cooldown): {alert_key[:160]}")
+        return 0
+    # Unit-level dedup: 동일 failed unit의 반복 알람을 2시간 간격으로 억제.
+    # composite key가 변해도(다른 unit이 동시 실패/복구) 개별 unit 기준으로 폭주 방지.
+    if all_unhealed and not actionable_issues and not storage_anomalies:
+        if all_units_in_cooldown(all_unhealed):
+            print(f"Alert suppressed (unit cooldown): {','.join(all_unhealed)}")
+            return 0
+
+    sent = send_alert(alert_msg)
+    print(f"Alert dispatched: {sent}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

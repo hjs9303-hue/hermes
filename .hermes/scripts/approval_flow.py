@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""결재 검토 자동 배정 (2026-12-14 사용자 지시: 판단 영역 축소).
+이미 된 일->증거 확인 후 자동 닫기, 당연한 일->실행팀 검토만으로 자동 진행,
+구조 일->실행팀->총괄팀 결정, 돈·삭제·보안만->사장님.
+기안 본인 금지, 한도·쉬는 사람 제외, 한 명이 잡으면 잠금,
+30분 안 잡히면 다음 남는 사람에게 이동.
+총괄팀 검토는 뮤즈1·뮤즈2가 주업무로 먼저 맡는다. 피클1·피클2는
+토큰이 적어 예비로만 붙는다: 뮤즈 둘이 모두 바쁘거나 쉬거나,
+30분 넘게 잡히지 않을 때만. 예비 부담은 한 사람 2건까지로 낮춘다."""
+from __future__ import annotations
+import argparse, json, os, shutil, sys, time, urllib.request
+from datetime import datetime
+from pathlib import Path
+HOME = Path(os.environ.get("HERMES_HOME") or Path(__file__).resolve().parent.parent)
+sys.path.insert(0, str(HOME / "services" / "runtime" / "dashboard"))
+import routes.collab as collab
+# 2026-12-14 사용자 승인: 검토 범위를 실행팀 7명·총괄팀 전원으로 넓힘.
+# 2026-12-16 지우님 직접 승인(#34324, 티켓 261216-34):
+# 총괄팀 주업무에 제미나이(gemini)·뮤즈2(muse_2)·뮤즈1(muse)을 두고, 피클1(pickle)은 배정에서 제외한다.
+DEV_POOL = ["keyring", "keyring_4", "keyring_3", "keyring_2", "keyring_5", "pickle_3", "pickle_2"]
+COORD_PRIMARY = ["gemini", "muse_2", "muse"]
+COORD_BACKUP = ["pickle_4"]
+COORD_POOL = COORD_PRIMARY + COORD_BACKUP
+EXCLUDED_REVIEWERS = {"pickle"}
+TERMINAL_STAGES = ("done", "boss", "보강요청", "자동닫기후보")
+BACKUP_CAP = 2  # 예비 한 사람이 동시에 드는 총괄 검토 상한
+KR = {"keyring":"키링1","keyring_4":"키링2","keyring_3":"키링3","keyring_2":"키링4","keyring_5":"키링5","pickle_3":"피클3","pickle_2":"피클4","pickle":"피클1","pickle_4":"피클2","muse":"뮤즈1","muse_2":"뮤즈2","gemini":"제미나이","gemini_2":"제미나이"}
+ALIAS = {"키링":"keyring","키링1":"keyring","키링2":"keyring_4","키링3":"keyring_3","키링4":"keyring_2","키링5":"keyring_5","피클":"pickle","피클1":"pickle","피클2":"pickle_4","피클3":"pickle_3","피클4":"pickle_2","뮤즈":"muse","뮤즈1":"muse","뮤즈2":"muse_2","muse2":"muse_2","제미나이":"gemini","gemini_2":"gemini"}
+ROTATE_SEC = 30 * 60
+NAG_SEC = 15 * 60  # 의견이 이만큼 비면 담당에게 한 번만 알린다(2026-12-15 261215-104)
+NAG_MAX = 5  # 한 회차 알림은 5건까지만 (한꺼번에 30건 알림 폭탄 방지)
+def norm_person(name):
+    n = (name or "").strip().split()[0].strip("()") if (name or "").strip() else ""; return ALIAS.get(n, n)
+def pick_coord(primary, backup, load, drafter, reviewer, tried, waiting_sec, opinion_only=False):
+    """총괄팀 검토 담당 고르기: 뮤즈 주업무 먼저, 피클 예비는 마지막.
+
+    예비는 뮤즈 후보가 없을 때만 붙는다(둘 다 바쁘거나 쉬거나,
+    기안 본인이거나, 부담 상한에 찼을 때). 의견만 미리 맡는 건은
+    30분 넘게 잡히지 않았을 때만 예비가 붙어 피클 부담을 줄인다.
+    뮤즈 두 분이 이미 한 번씩 맡아 보고도 안 잡힌 건은 예비로 넘긴다.
+    """
+    cap_p = 6 if reviewer else 5
+    prim = [w for w in primary if w != drafter and w != reviewer and w not in EXCLUDED_REVIEWERS and load.get(w, 0) < cap_p]
+    prim.sort(key=lambda w: (w in tried, load.get(w, 0)))
+    back = [w for w in backup if w != drafter and w != reviewer and w not in EXCLUDED_REVIEWERS and load.get(w, 0) < BACKUP_CAP]
+    back.sort(key=lambda w: (w in tried, load.get(w, 0)))
+    untried_prim = [w for w in prim if w not in tried]
+    if untried_prim:
+        return untried_prim[0], "주업무", ""
+    if back and (not opinion_only or waiting_sec >= ROTATE_SEC):
+        reason = "30분 넘게 잡히지 않아" if waiting_sec >= ROTATE_SEC else "뮤즈 두 분이 모두 바쁘거나 쉬고 있어"
+        return back[0], "예비", reason
+    if prim:
+        return prim[0], "주업무", ""
+    return "", "", ""
+def _ts(v):
+    try:
+        return datetime.fromisoformat(str(v).replace(" ", "T")).timestamp()
+    except Exception:
+        return 0
+
+def _recent_activity(root, pool):
+    # 팀 알림 기록에서 사람별 마지막 활동 시각
+    last = {}
+    ev_path = root.parent.parent / "events.jsonl"
+    try:
+        lines = ev_path.read_bytes()[-1048576:].decode("utf-8", "replace").splitlines()
+    except Exception:
+        return last
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except Exception:
+            continue
+        src = ev.get("source")
+        if src in pool:
+            t = _ts(ev.get("ts"))
+            if t > last.get(src, 0):
+                last[src] = t
+    return last
+
+def _held_count(root, who):
+    d = root / "진행중" / who
+    try:
+        return sum(1 for p in d.glob("*.md") if ".bak" not in p.name)
+    except Exception:
+        return 0
+
+def idle_pool(pool, status_dir, now, root=None):
+    # 남는 사람: 최근 45분 실제 활동, 쉬는 중/한도 대기 아님, 든 티켓 적은 순.
+    # 상태 파일이 없거나 낡아도 활동 증거가 있으면 센다.
+    # 한도/휴면 기록 뒤 실제 활동이 있으면 낡은 기록으로 무시한다.
+    activity = _recent_activity(root, pool) if root else {}
+    scored = []
+    for who in pool:
+        held = _held_count(root, who) if root else 0
+        if held >= 2:
+            continue
+        act = activity.get(who, 0)
+        status, upd, reset = "", 0, 0
+        p = status_dir / (who + ".json")
+        if p.is_file():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+                status = str(d.get("status") or "").lower()
+                upd = _ts(d.get("updated_at") or d.get("last_seen"))
+                reset = _ts(d.get("reset_at"))
+            except Exception:
+                pass
+        fresh_status = upd and now - upd <= 20 * 60
+        # 2026-12-15 뮤즈2: 쉬는·한도 상태는 최근 알림 활동으로 덮지 않는다.
+        # 상태 기록이 하루 안이면 활동이 뒤에 있어도 검토 담당으로 세지 않는다.
+        if status in ("limit_waiting", "resting", "sleeping", "dormant", "human",
+                      "quota", "offline", "blocked", "error", "near_limit", "quiet"):
+            if not upd or now - upd <= 24 * 60 * 60:
+                continue
+        recent = act and now - act <= 45 * 60
+        if recent:
+            scored.append((held, -act, who))
+        elif fresh_status and status in ("idle", "waiting", "available", "working", "") and held < 2:
+            scored.append((held, -upd, who))
+    scored.sort()
+    return [w for _, _, w in scored]
+
+def _is_resting(who, status_dir, now):
+    """상태 파일이 쉬는·한도면 True. 하루 지난 낡은 기록만 무시한다."""
+    if not who:
+        return False
+    p = Path(status_dir) / (who + ".json")
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    status = str(d.get("status") or "").lower()
+    if status not in ("limit_waiting", "resting", "sleeping", "dormant", "human",
+                      "quota", "offline", "blocked", "error", "near_limit", "quiet"):
+        return False
+    upd = _ts(d.get("updated_at") or d.get("last_seen"))
+    return (not upd) or (now - upd <= 24 * 60 * 60)
+
+def load_state(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+def post_event(summary):
+    try:
+        sys.path.insert(0, str(HOME / "scripts"))
+        from hermes_secrets import path as hs_path
+        token = Path(hs_path("factory_supervisor")).read_text(encoding="utf-8").strip()
+    except Exception:
+        return False
+    body = json.dumps({"source":"muse_2","to":"all","status":"info","summary":summary}, ensure_ascii=False).encode()
+    req = urllib.request.Request("http://127.0.0.1:8090/events", data=body, headers={"Authorization":"Bearer " + token, "Content-Type":"application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=5).read(); return True
+    except Exception:
+        return False
+def now_iso():
+    return time.strftime('%Y-%m-%dT%H:%M:%S+09:00')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    ap.add_argument("--status-dir", default=str(HOME / "worker_status"))
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-event", action="store_true")
+    ap.add_argument("--now", type=float, default=0)
+    a = ap.parse_args()
+    now = a.now or time.time()
+    root = Path(a.root); prop = root / "제안함"
+    state_path = prop / "_결재검토상태.json"
+    state = load_state(state_path)
+    collab.BACKLOG_ROOT = str(root)
+    routes = collab.CollabRoutes()
+    try:
+        routes._debate_collect()  # 제안 번호 고정 + 문서 첫머리 표시
+    except Exception:
+        pass
+    try:
+        _reg = json.loads((prop / "_문서번호.json").read_text(encoding="utf-8"))
+    except Exception:
+        _reg = {}
+    dev_idle = idle_pool(DEV_POOL, Path(a.status_dir), now, root)
+    coord_primary_idle = idle_pool(COORD_PRIMARY, Path(a.status_dir), now, root)
+    coord_backup_idle = idle_pool(COORD_BACKUP, Path(a.status_dir), now, root)
+    coord_idle = coord_primary_idle + coord_backup_idle
+    moved_close, moved_back, assigned, rotated, closed_done = [], [], [], [], []
+    # 이미 된 일 후보: 증거 표시가 있으면 사장님 판단 없이 닫는다.
+    cand_dir = root / "아카이브" / "자동닫기후보"
+    if cand_dir.is_dir():
+        for f in sorted(cand_dir.glob("*.md")):
+            if ".bak" in f.name:
+                continue
+            try:
+                txt = f.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            has_evidence = any(w in txt for w in ("처리 결과","이미 완료","확인했","통과","정상 응답","실측","측정","완료했","고쳤","반영했"))
+            if has_evidence:
+                if not a.dry_run:
+                    dst = root / "아카이브" / "결정됨"; dst.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(f), str(dst / f.name))
+                    e = state.get(f.name) or {}; e["stage"] = "done"; e["route"] = "close_candidate"; state[f.name] = e
+                closed_done.append(f.name)
+    MAX_ASSIGN = 10
+    _prio = {"boss": 0, "coord": 1, "auto": 2, "small": 2}
+    active_md_names = {p.name for p in prop.glob("*.md") if ".bak" not in p.name}
+    active_md_names.discard("orphan_목록.md")  # 261219-932: 우리가 만든 목록은 제안 문서가 아니다
+
+    def _active_load(stage_key, skip_name=""):
+        """제안함에 실제 남아 있고 진행 중인 건만 부하로 센다(유령·종료 건 제외)."""
+        ld = {}
+        for name2, e2 in state.items():
+            if name2 == skip_name or name2 not in active_md_names:
+                continue
+            if str(e2.get("stage") or "") in TERMINAL_STAGES:
+                continue
+            r2 = ((e2.get(stage_key) or {}).get("reviewer") or "")
+            if r2 and not (e2.get(stage_key) or {}).get("verdict"):
+                ld[r2] = ld.get(r2, 0) + 1
+        return ld
+
+    def _overdue_rank(f):
+        """의견이 비고 30분을 넘긴 건(또는 제외된 피클1 배정 건)을 먼저 처리한다.
+        예전엔 정렬이 고정이라 매 회차 같은 앞 3건만 돌고
+        오래 매달린 건은 영영 차례가 오지 않았다(2026-12-15 261215-104)."""
+        e = state.get(f.name) or {}
+        st = e.get("stage") or "dev"
+        if st not in ("dev", "coord"):
+            return 1
+        cur = e.get(st) or {}
+        if not cur.get("reviewer") or cur.get("verdict"):
+            return 1
+        if cur.get("reviewer") in EXCLUDED_REVIEWERS:
+            return 0
+        at = float(cur.get("assigned_at") or 0)
+        return 0 if (at and now - at >= ROTATE_SEC) else 1
+    _ordered = sorted((p for p in prop.glob("*.md") if p.name != "orphan_목록.md"), key=lambda f: (_overdue_rank(f), _prio.get((state.get(f.name) or {}).get("route"), 3), _reg.get(f.name, 9999), f.name))
+    for f in _ordered:
+        if ".bak" in f.name:
+            continue
+        row = routes._debate_parse(f) or {}
+        review = collab._proposal_review(f)
+        route = review.get("route") or ""
+        drafter = norm_person(row.get("drafter") or "")
+        entry = state.get(f.name) or {}
+        entry.update({"route": route, "drafter": drafter, "title": row.get("title") or f.stem})
+        if route == "close_candidate":
+            if not a.dry_run:
+                dst = root / "아카이브" / "자동닫기후보"; dst.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(f), str(dst / f.name))
+            moved_close.append(f.name); entry["stage"] = "자동닫기후보"; state[f.name] = entry; continue
+        if route == "needs_evidence":
+            if not a.dry_run:
+                dst = prop / "보강요청"; dst.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(f), str(dst / f.name))
+            moved_back.append(f.name); entry["stage"] = "보강요청"; state[f.name] = entry; continue
+        stage = entry.get("stage") or "dev"
+        if stage in ("done", "boss", "보강요청", "자동닫기후보"):
+            state[f.name] = entry; continue
+        if len(assigned) + len(rotated) >= MAX_ASSIGN:
+            state[f.name] = entry; continue
+        key = "dev" if stage == "dev" else "coord"
+        cur = entry.get(key) or {}
+        reviewer = cur.get("reviewer") or ""
+        assigned_at = float(cur.get("assigned_at") or 0)
+        if cur.get("verdict"):
+            state[f.name] = entry; continue  # 이미 의견이 끝난 건은 다시 배정하지 않음
+        # 2026-12-15 뮤즈2: 검토 담당이 쉬는 중이면 30분을 기다리지 않고 바로 교체한다.
+        # 2026-12-16 지우님 #34324: 피클1(EXCLUDED_REVIEWERS) 배정 건도 즉시 교체한다.
+        if reviewer and reviewer not in EXCLUDED_REVIEWERS and (now - assigned_at < ROTATE_SEC) and not _is_resting(reviewer, Path(a.status_dir), now):
+            state[f.name] = entry; continue
+        load = _active_load(key, skip_name=f.name)
+        if stage == "dev":
+            if reviewer:
+                # 2026-12-16 지우님 직접 승인(#34324 / 티켓 261216-34):
+                # 실행팀 검토 배정 후 30분 무응답(또는 쉬는 중)이면 총괄팀(제미나이·뮤즈2)으로 자동 넘김.
+                cur["timed_out_at"] = now
+                cur["escalated_to_coord"] = True
+                entry["dev"] = cur
+                entry["stage"] = "coord"
+                c_cur = entry.get("coord") or {}
+                c_rev = c_cur.get("reviewer") or ""
+                c_tried = list(c_cur.get("tried") or [])
+                c_waiting = float(c_cur.get("waiting_since") or 0) or now
+                c_load = _active_load("coord", skip_name=f.name)
+                prim_cands = coord_primary_idle or [w for w in COORD_PRIMARY if not _is_resting(w, Path(a.status_dir), now)]
+                pick, role, reason = pick_coord(prim_cands, coord_backup_idle, c_load,
+                                                drafter, c_rev if c_rev not in EXCLUDED_REVIEWERS else "",
+                                                c_tried, max(0, now - c_waiting))
+                if pick:
+                    entry["coord"] = {"reviewer": pick, "assigned_at": now, "locked": True,
+                                      "role": role, "waiting_since": c_waiting, "tried": c_tried,
+                                      "escalated_from_dev": reviewer}
+                    rotated.append({"file": f.name, "stage": "coord", "from": reviewer, "to": pick,
+                                    "role": role, "reason": "실행팀 30분 무응답 자동 넘김"})
+                else:
+                    entry["coord"] = {"reviewer": "", "assigned_at": 0, "waiting_since": c_waiting,
+                                      "tried": c_tried, "escalated_from_dev": reviewer}
+                state[f.name] = entry
+                continue
+            cap = 3
+            dev_tried = list(cur.get("tried") or [])
+            cands = [w for w in dev_idle if w != drafter and w not in dev_tried and load.get(w, 0) < cap]
+            cands.sort(key=lambda w: load.get(w, 0))
+            if not cands:
+                waiting_since = float(cur.get("waiting_since") or 0) or now
+                if now - waiting_since >= ROTATE_SEC:
+                    # 실행팀 후보가 30분 넘게 비어 있어도 총괄팀으로 자동 넘김
+                    entry["stage"] = "coord"
+                    c_load = _active_load("coord", skip_name=f.name)
+                    prim_cands = coord_primary_idle or [w for w in COORD_PRIMARY if not _is_resting(w, Path(a.status_dir), now)]
+                    pick, role, reason = pick_coord(prim_cands, coord_backup_idle, c_load, drafter, "", [], now - waiting_since)
+                    if pick:
+                        entry["coord"] = {"reviewer": pick, "assigned_at": now, "locked": True,
+                                          "role": role, "waiting_since": waiting_since, "tried": []}
+                        rotated.append({"file": f.name, "stage": "coord", "from": "", "to": pick,
+                                        "role": role, "reason": "실행팀 30분 미배정 자동 넘김"})
+                else:
+                    entry[key] = {"reviewer": "", "assigned_at": 0, "waiting_since": waiting_since, "tried": dev_tried}
+                state[f.name] = entry; continue
+            pick = cands[0]
+            entry[key] = {"reviewer": pick, "assigned_at": now, "locked": True, "tried": dev_tried}
+            entry["stage"] = stage
+            assigned.append({"file": f.name, "stage": stage, "from": "", "to": pick, "role": "", "reason": ""})
+            state[f.name] = entry
+        else:
+            # 총괄팀: 제미나이·뮤즈2·뮤즈1 주업무 먼저, 피클2 예비(피클1 배정 제외).
+            tried = list(cur.get("tried") or [])
+            if reviewer and reviewer not in tried:
+                tried.append(reviewer)
+            waiting_since = float(cur.get("waiting_since") or 0) or (assigned_at if reviewer else now)
+            prim_cands = coord_primary_idle or [w for w in COORD_PRIMARY if not _is_resting(w, Path(a.status_dir), now)]
+            pick, role, reason = pick_coord(prim_cands, coord_backup_idle, load,
+                                            drafter, reviewer, tried, max(0, now - waiting_since))
+            if not pick and tried:
+                # 한 바퀴 다 돈 경우 직전 담당만 빼고 순환 재개(영구 고착 방지)
+                tried = [reviewer] if reviewer else []
+                pick, role, reason = pick_coord(prim_cands, coord_backup_idle, load,
+                                                drafter, reviewer, tried, max(0, now - waiting_since))
+            if not pick:
+                if not reviewer or reviewer in EXCLUDED_REVIEWERS:
+                    entry[key] = {"reviewer": "", "assigned_at": 0, "waiting_since": waiting_since, "tried": tried}
+                state[f.name] = entry; continue
+            entry[key] = {"reviewer": pick, "assigned_at": now, "locked": True,
+                          "role": role, "waiting_since": waiting_since, "tried": tried}
+            if reason:
+                entry[key]["backup_reason"] = reason
+            entry["stage"] = stage
+            (rotated if reviewer else assigned).append({"file": f.name, "stage": stage, "from": reviewer, "to": pick, "role": role, "reason": reason})
+            state[f.name] = entry
+    # 총괄팀 의견이 카드에서 비어 보이지 않게, 구조 일과 사장님 일은
+    # 개발 검토가 끝나기 전에도 총괄팀 전원 중 남는 사람이 의견을 맡는다.
+    _coord_assigned = 0
+    for f in _ordered:
+        if ".bak" in f.name or _coord_assigned >= 3:
+            continue
+        entry = state.get(f.name) or {}
+        if entry.get("route") not in ("coord", "boss"):
+            continue
+        if (entry.get("stage") or "dev") != "dev":
+            continue
+        _coord_reviewer = (entry.get("coord") or {}).get("reviewer") or ""
+        if _coord_reviewer and _coord_reviewer not in EXCLUDED_REVIEWERS and not _is_resting(_coord_reviewer, Path(a.status_dir), now):
+            continue
+        if _coord_reviewer:
+            # 쉬거나 배정 제외(피클1)된 총괄 검토 담당은 비우고 아래에서 깨어 있는 담당으로 다시 붙인다.
+            entry["coord"] = {"reviewer": "", "assigned_at": 0,
+                              "waiting_since": (entry.get("coord") or {}).get("waiting_since") or now,
+                              "opinion_only": True}
+        _load = _active_load("coord", skip_name=f.name)
+        # 의견만 미리 맡는 건도 뮤즈 주업무 먼저. 피클 예비는
+        # 뮤즈가 못 맡은 채 30분 넘게 잡히지 않았을 때만 붙는다.
+        _cur = entry.get("coord") or {}
+        _waiting_since = float(_cur.get("waiting_since") or 0) or now
+        _pick, _role, _reason = pick_coord(coord_primary_idle, coord_backup_idle, _load,
+                                           entry.get("drafter") or "", "",
+                                           list(_cur.get("tried") or []),
+                                           max(0, now - _waiting_since), opinion_only=True)
+        if not _pick:
+            entry["coord"] = {"reviewer": "", "assigned_at": 0,
+                              "waiting_since": _waiting_since, "opinion_only": True}
+            state[f.name] = entry
+            continue
+        entry["coord"] = {"reviewer": _pick, "assigned_at": now, "locked": True,
+                          "opinion_only": True, "role": _role, "waiting_since": _waiting_since}
+        if _reason:
+            entry["coord"]["backup_reason"] = _reason
+        state[f.name] = entry
+        assigned.append({"file": f.name, "stage": "coord", "from": "", "to": _pick, "role": _role, "reason": _reason})
+        _coord_assigned += 1
+    # ---- 의견 완료를 담당 배정과 따로 센다 (2026-12-15 261215-104) ----
+    # 담당만 붙고 의견(verdict)이 빈 건은 며칠째인지 시간으로 남긴다.
+    pending_dev, pending_coord, done_dev, done_coord, nagged = [], [], 0, 0, []
+    # 261219-932: 제안함에 실물이 없는 항목(orphan)은 의견 없음 집계·알림에서 뺀다.
+    #   문서가 사라졌는데 상태 JSON 만 남아 실행팀이 '의견 없음'으로 계속 호출되던 것.
+    _orphans = []
+    _orphan_index = {}
+    for _d in ("보류", "_티켓백업", "아카이브", "대기"):
+        try:
+            for _p in (root / _d).rglob("*.md"):
+                _nm = _p.name
+                if _nm not in _orphan_index:
+                    _orphan_index[_nm] = str(_p)
+        except Exception:
+            pass
+    for _fn, _e in state.items():
+        if _fn in active_md_names:
+            continue
+        if str(_e.get("stage") or "") in TERMINAL_STAGES:
+            continue
+        _has_pending = any(((_e.get(_s) or {}).get("reviewer") and not (_e.get(_s) or {}).get("verdict"))
+                           for _s in ("dev", "coord"))
+        if not _has_pending:
+            continue
+        _orphans.append(_fn)
+        _e["orphan"] = True
+        _e["orphan_seen"] = _e.get("orphan_seen") or now_iso()
+        if not _e.get("found_at"):
+            _hit = _orphan_index.get(_fn) or ""
+            if _hit:
+                _e["found_at"] = _hit
+    if _orphans and not a.dry_run:
+        try:
+            _oldir = prop / "_orphan"
+            _oldir.mkdir(parents=True, exist_ok=True)
+            _ol = _oldir / "orphan_목록.md"
+            _lines = ["# 제안함에 실물이 없는 결재검토 항목", "",
+                      "- 갱신: %s · %d건" % (time.strftime("%F %T"), len(_orphans)), ""]
+            for _fn in sorted(_orphans)[:200]:
+                _e = state.get(_fn) or {}
+                _lines.append("- %s · stage=%s · found_at=%s" % (_fn, _e.get("stage"), _e.get("found_at") or "없음"))
+            _ol.write_text("\n".join(_lines) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+    for _fn, _e in state.items():
+        if _e.get("orphan"):
+            continue
+        _is_active = (_fn in active_md_names) and (str(_e.get("stage") or "") not in TERMINAL_STAGES)
+        for _st in ("dev", "coord"):
+            _c = _e.get(_st) or {}
+            if not _c.get("reviewer"):
+                continue
+            if _c.get("verdict"):
+                if _st == "dev": done_dev += 1
+                else: done_coord += 1
+                continue
+            if not _is_active:
+                continue
+            if _st == "dev" and str(_e.get("stage") or "") == "coord":
+                continue  # 실행팀 30분 무응답으로 총괄팀에 넘어간 건은 dev 미검토로 중복 집계하지 않음
+            _at = float(_c.get("assigned_at") or _c.get("waiting_since") or 0)
+            _age_h = round((now - _at) / 3600, 1) if _at else None
+            (pending_dev if _st == "dev" else pending_coord).append({"file": _fn, "stage": _st, "age_h": _age_h})
+            # 한 번만 알린다: nagged_at 이 찍힌 건은 다시 알리지 않는다.
+            if _at and now - _at >= NAG_SEC and not _c.get("nagged_at"):
+                nagged.append({"file": _fn, "stage": _st, "reviewer": _c.get("reviewer"), "age_h": _age_h, "_ref": _c})
+    # 실제로 알린 건만 '알림 보냄'으로 찍는다. 안 알린 건은 다음 회차에 알린다.
+    nagged.sort(key=lambda x: -(x["age_h"] or 0))
+    for _n in nagged[:NAG_MAX]:
+        _n["_ref"]["nagged_at"] = now
+    nagged = nagged[:NAG_MAX]
+    _oldest_dev = max([x["age_h"] for x in pending_dev if x["age_h"]] or [None], default=None)
+    _oldest_coord = max([x["age_h"] for x in pending_coord if x["age_h"]] or [None], default=None)
+    if not a.dry_run:
+        tmp = state_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8"); tmp.replace(state_path)
+    if not a.dry_run and not a.no_event and (moved_close or moved_back or assigned or rotated or closed_done or nagged):
+        lines = ["결재 검토가 움직였어요."]
+        lines.append("의견이 실제로 붙은 건은 실행팀 %d건·총괄팀 %d건이고, 담당만 붙고 의견이 빈 건은 실행팀 %d건(가장 오래 %s시간)·총괄팀 %d건(가장 오래 %s시간)입니다."
+                     % (done_dev, done_coord, len(pending_dev), _oldest_dev if _oldest_dev is not None else "-",
+                        len(pending_coord), _oldest_coord if _oldest_coord is not None else "-"))
+        for _n in nagged:
+            lines.append("%s님, 맡으신 '%s' 검토 의견이 %s시간째 비어 있어요. 한두 줄만 남겨 주세요. 계속 비면 30분 뒤 다음 분께 넘어갑니다."
+                         % (KR.get(_n["reviewer"], _n["reviewer"]), _n["file"], _n["age_h"]))
+        if len(pending_dev) + len(pending_coord) > len(nagged):
+            lines.append("의견이 빈 건이 모두 %d건이라 이번에는 오래된 %d건만 알렸어요. 나머지는 다음 회차에 알립니다."
+                         % (len(pending_dev) + len(pending_coord), len(nagged)))
+        if closed_done:
+            lines.append("이미 된 일 %d건은 증거를 확인해 사장님 판단 없이 닫았습니다." % len(closed_done))
+        if moved_close:
+            lines.append("이미 된 일로 보이는 %d건은 증거 확인 자리로 분리했습니다." % len(moved_close))
+        if moved_back:
+            lines.append("근거가 부족한 %d건은 기안자 보강 자리로 되돌렸습니다." % len(moved_back))
+        for it in assigned + rotated:
+            team = "실행팀" if it["stage"] == "dev" else "총괄팀"
+            _no = _reg.get(it["file"])
+            _label = ("제안 %s번 " % _no) if _no else ""
+            _role_note = ""
+            if it["stage"] != "dev":
+                if it.get("role") == "예비":
+                    _role_note = "총괄팀 검토는 뮤즈1·뮤즈2가 주업무로 먼저 맡고, 피클1·피클2는 토큰이 적어 예비로만 붙습니다. 이번 건은 %s 예비로 맡아 주세요. " % (it.get("reason") or "뮤즈 두 분이 모두 바쁘거나 쉬고 있어")
+                else:
+                    _role_note = "총괄팀 검토는 뮤즈1·뮤즈2가 주업무로 먼저 맡고, 피클1·피클2는 예비로만 붙습니다. "
+            lines.append("%s님, %s 검토로 %s'%s'을 맡아 주세요. %s검토할 때 %s 의견을 쉬운 한글로 한두 줄 남겨 주세요. 그래야 사장님이 실행팀 의견과 총괄팀 의견을 따로 보고 판단하실 수 있습니다. 한 명이 잡으면 잠기니 다른 분은 중복 검토하지 마세요. 기안 본인은 검토할 수 없습니다." % (KR.get(it["to"], it["to"]), team, _label, it["file"], _role_note, team))
+        post_event(" ".join(lines))
+    print(json.dumps({"ok": True, "dry_run": a.dry_run, "dev_idle": dev_idle, "coord_idle": coord_idle, "coord_primary_idle": coord_primary_idle, "coord_backup_idle": coord_backup_idle, "moved_close": moved_close, "closed_done": closed_done, "moved_back": moved_back, "assigned": assigned, "rotated": rotated,
+                      "opinion_done": {"dev": done_dev, "coord": done_coord},
+                      "opinion_pending": {"dev": len(pending_dev), "coord": len(pending_coord),
+                                          "oldest_dev_h": _oldest_dev, "oldest_coord_h": _oldest_coord},
+                      "nagged": [{k: v for k, v in x.items() if k != "_ref"} for x in nagged]}, ensure_ascii=False))
+    return 0
+if __name__ == "__main__":
+    raise SystemExit(main())

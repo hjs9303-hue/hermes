@@ -1,0 +1,86 @@
+            <!-- 4-1. 차분남 실전 매매 논리 섹션 -->
+            <div id="invest-subview-chabun" class="card">
+                <div class="card-header">
+                    <span class="card-title">차분남 관점 아카이브</span>
+                    <span class="badge" style="background:#374151; color:#9ca3af;">187건</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    텔레그램에 기록된 진입·대응 원문 기록입니다.
+                </div>
+                
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="chabun-search-input" class="search-input" placeholder="차분남 관점 검색 (예: 숏, 롱, 넥라인, 0.618, 손절, 1시간봉)..." oninput="filterChabunInPage()">
+                </div>
+
+                <div class="pills-container">
+                    <div class="pills-label">핵심 전략 필터</div>
+                    <div class="pills">
+                        <button class="pill-btn active" onclick="loadChabunCycles('', this)">전체 사이클 (187)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('support_resistance', this)">지지·저항 (144)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('breakout_retest', this)">돌파·리테스트 (115)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('ema', this)">이동평균선 (73)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('trendline_channel', this)">추세선·채널 (60)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('bollinger', this)">볼린저밴드 (12)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('fibonacci', this)">피보나치 (12)</button>
+                    </div>
+                </div>
+
+                <div id="chabun-cycles-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">차분남 실전 사이클을 불러오는 중...</div>
+                </div>
+            </div>
+
+            <!-- 4-1B. 텔레그램 37채널 투자공부 아카이브 -->
+            <div id="invest-subview-channels" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">텔레그램 37채널 투자공부</span>
+                    <span id="channels-total-badge" class="badge" style="background:#374151; color:#9ca3af;">37개 채널</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    기술적 분석, 거시 시황, 수급·공시, 온체인 전문 텔레그램 채널의 정본 색인과 핵심 관점입니다.
+                </div>
+
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="channels-search-input" class="search-input" placeholder="채널명 또는 핵심 관점 검색 (예: 비트코인, 유동성, 숏, 신고가, 나스닥)..." oninput="loadInvestmentChannels()">
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 14px;">
+                    <div class="pills-label">분야별 필터</div>
+                    <div id="channels-cat-pills" class="pills">
+                        <button class="pill-btn active" onclick="filterChannelsCategory('', this)">전체 (37)</button>
+                    </div>
+                </div>
+
+                <div id="channels-archive-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">채널 목록을 불러오는 중...</div>
+                </div>
+            </div>
+
+            <!-- 4-2. 지텐 거시경제·온체인 연구관 -->
+            <div id="invest-subview-gten" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">지텐 온체인 & 리포트</span>
+                    <span id="gten-badge-count" class="badge" style="background:#064e3b; color:#34d399;">114종 리포트</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    거시경제, 유동성, 온체인 지표 PDF 리포트와 87대 핵심 투자 개념입니다.
+                </div>
+
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="gten-search-input" class="search-input" placeholder="지텐 리포트 및 개념 검색 (예: 금리, 유가, 온체인, 01, BPS, RSI)..." oninput="filterGtenMaterials()">
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 14px;">
+                    <div class="pills-label">자료 유형</div>
+                    <div class="pills">
+                        <button id="gten-filter-all" class="pill-btn active" onclick="switchGtenViewMode('all', this)">전체</button>
+                        <button id="gten-filter-pdf" class="pill-btn" onclick="switchGtenViewMode('pdf', this)">정본 리포트 (19)</button>
+                        <button id="gten-filter-concept" class="pill-btn" onclick="switchGtenViewMode('concept', this)">핵심 개념 (87)</button>
+                    </div>
+                </div>
+
+                <div id="gten-materials-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">지텐 아카이브를 불러오는 중...</div>
+                </div>
+            </div>
+

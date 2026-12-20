@@ -1,0 +1,56 @@
+        <!-- 전체 메뉴 (More Tab) -->
+        <div id="tab-more" class="view-content">
+            <div class="intro">
+                <div>
+                    <span class="eyebrow">HERMES · ALL SERVICES</span>
+                    <h1>전체 메뉴</h1>
+                    <p>개인 설정과 운영 상태를 확인하는 공간</p>
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 24px;">
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" data-act="switchTab" data-arg="tab-account">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">계좌 현황</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">증권사 연결, 현금, 보유 종목을 읽기 전용으로 확인</div>
+                </button>
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" data-act="switchTab" data-arg="tab-ops">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">운영관리 (시스템·자동화·보안)</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">시스템 리소스, 봇 상태, 백업, 크론, 무결성 점검</div>
+                </button>
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" onclick="window.open('/collab.html','_blank')">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">협업 현황 (피클·키링·N100)</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">최근 이벤트, N100 작업·타이머, 브리지 응답 상태</div>
+                </button>
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" data-act="switchTab" data-arg="tab-settings">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">환경설정 & 보안 볼트</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">API 키 볼트, 게이트웨이, 감사 로그, 알림 규칙, 레이아웃 설정</div>
+                </button>
+            </div>
+        </div>
+        <!-- 7. 개인화 설정 및 시스템 운영 설정 화면 -->
+        <div id="tab-settings" class="view-content">
+            <div class="intro" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                <div>
+                    <h1 style="font-size: 1.4rem; font-weight: 700; color: #fff; margin: 0 0 4px;"> 운영 관리 & 시스템 설정</h1>
+                    <p style="margin: 0; font-size: 0.85rem; color: var(--text-muted);">API 키 볼트, 게이트웨이, 감사 로그, 백업, 알림, 크론 상세 설정</p>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <button class="btn-action" type="button" data-action="toggleDashboardTheme" style="display: flex; align-items: center; gap: 6px; padding: 7px 12px; font-weight: 600;">
+                        <span id="settings-header-theme-icon"></span>
+                        <span id="settings-header-theme-label">다크/라이트 모드</span>
+                    </button>
+                    <button class="btn-action" data-act="switchTab" data-arg="tab-more">← 전체 메뉴</button>
+                </div>
+            </div>
+            <!-- 설정 하위 탭 바 -->
+            <div class="settings-subtab-bar" style="display: flex; gap: 8px; margin: 16px 0 14px; background: rgba(30,41,59,0.6); padding: 4px; border-radius: 10px; border: 1px solid var(--border); overflow-x: auto;">
+                <button id="settings-subtab-btn-alerts" class="pill-btn active" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="alerts"> 알림 & 백업</button>
+                <button id="settings-subtab-btn-personal" class="pill-btn" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="personal"> 개인화 & 마스터</button>
+                <button id="settings-subtab-btn-security" class="pill-btn" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="security"> 보안 & 볼트</button>
+                <button id="settings-subtab-btn-system" class="pill-btn" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="system"> 시스템 & 인프라</button>
+            </div>
+            <!-- 1. 알림 & 백업 서브탭 -->

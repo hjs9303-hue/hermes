@@ -1,0 +1,36 @@
+        <!-- 4-1. NAS 10TB 파일 탐색기 화면 -->
+        <div id="tab-nas" class="view-content">
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button id="learning-shortcut-textbooks-nas" class="pill-btn" data-act="openLearning" data-arg="textbooks">교재관</button>
+                    <button id="learning-shortcut-research-nas" class="pill-btn" data-act="openLearning" data-arg="research"> 투자연구소</button>
+                    <button id="learning-shortcut-nas-nas" class="pill-btn active" data-act="openLearning" data-arg="nas">NAS 자료실</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">NAS 자료실</span>
+                    <span class="badge" id="nas-current-path-badge">공유 자료실 (최상위)</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    보관된 PDF 교재, 강의록, 리포트를 확인하고 다운로드할 수 있습니다.
+                </div>
+
+                <!-- 탐색기 상단 내비게이션 바 및 검색창 -->
+                <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap;">
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.82rem;" data-action="loadNasDir" data-arg=""> 최상위</button>
+                    <button id="nas-parent-btn" class="btn-action" style="padding: 6px 12px; font-size: 0.82rem; display: none;" data-action="loadNasParent"> 상위 폴더</button>
+                    <span id="nas-breadcrumb" style="font-size: 0.85rem; color: #93c5fd; font-weight: 600; word-break: break-all;">/</span>
+                </div>
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="nas-search-input" class="search-input" placeholder="현재 폴더 내 자료 이름 검색 (예: 부자보고서, 기술적분석)..." oninput="filterNasEntries()">
+                </div>
+
+                <!-- 폴더 및 파일 목록 -->
+                <div id="nas-entry-list" style="display: flex; flex-direction: column; gap: 8px;">
+                    <div class="muted">NAS 자료를 불러오는 중…</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 5. 운영관리 화면 -->

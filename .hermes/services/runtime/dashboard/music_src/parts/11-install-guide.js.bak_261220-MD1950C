@@ -1,0 +1,63 @@
+/* 261212-306 앱 설치 안내 (pickle_2) */
+(function () {
+  var banner = document.getElementById('ibBanner');
+  if (!banner) return;
+  var hint = document.getElementById('ibHint');
+  var goBtn = document.getElementById('ibGo');
+  var closeBtn = document.getElementById('ibClose');
+  var KEY = 'mw_install_hint_closed';
+  var promptEvent = null;
+  function isStandalone() {
+    try {
+      if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) return true;
+      if (window.matchMedia && window.matchMedia('(display-mode: fullscreen)').matches) return true;
+    } catch (e) {}
+    return !!(window.navigator && window.navigator.standalone);
+  }
+  function closedBefore() {
+    try { return localStorage.getItem(KEY) === '1'; } catch (e) { return false; }
+  }
+  function show() {
+    if (isStandalone() || closedBefore()) return;
+    banner.classList.add('on');
+    document.body.classList.add('ib-on');
+  }
+  function hide(remember) {
+    banner.classList.remove('on');
+    document.body.classList.remove('ib-on');
+    if (remember) { try { localStorage.setItem(KEY, '1'); } catch (e) {} }
+  }
+  if (isStandalone()) return;
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    promptEvent = e;
+    if (hint) hint.textContent = '홈 화면에 추가하면 앱처럼 바로 열려요';
+    if (goBtn) goBtn.style.display = '';
+    show();
+  });
+  window.addEventListener('appinstalled', function () { hide(true); });
+  if (goBtn) {
+    goBtn.addEventListener('click', function () {
+      if (!promptEvent || typeof promptEvent.prompt !== 'function') { hide(true); return; }
+      var ev = promptEvent;
+      promptEvent = null;
+      try { ev.prompt(); } catch (e) { hide(true); return; }
+      if (ev.userChoice && typeof ev.userChoice.then === 'function') {
+        ev.userChoice.then(function () { hide(true); }, function () { hide(true); });
+      } else { hide(true); }
+    });
+  }
+  if (closeBtn) closeBtn.addEventListener('click', function () { hide(true); });
+  if (!window.isSecureContext) {
+    if (hint) hint.textContent = '지금 주소는 보안 연결이 아니라 설치가 안 돼요. 메뉴에서 바로가기 만들기를 쓰면 앱처럼 열려요';
+    if (goBtn) goBtn.style.display = 'none';
+    show();
+  }
+  var ua = navigator.userAgent || '';
+  var isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) {
+    if (hint) hint.textContent = "Safari 아래 공유 버튼을 누르고 '홈 화면에 추가'를 고르면 앱처럼 열려요";
+    if (goBtn) goBtn.style.display = 'none';
+    show();
+  }
+})();

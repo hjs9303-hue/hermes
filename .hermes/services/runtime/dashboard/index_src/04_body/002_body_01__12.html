@@ -1,0 +1,99 @@
+        <!-- 4-9. 지식 베이스 검색·연결 탐색기 (NEW) -->
+        <div id="invest-subview-knowledge" class="card" style="display: none; border: 1px solid rgba(139, 92, 246, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">지식 베이스 통합 검색 & 연결 탐색기</span>
+                <span class="badge" style="background: rgba(139, 92, 246, 0.15); color: #a78bfa;">5435 + Telegram + YouTube + 교재</span>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                개념·채널·교재·유튜브를 한 번에 검색하고, 지식 간 연결 그래프를 탐색합니다.
+            </div>
+
+            <!-- 검색 바 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;">
+                <div style="flex: 1; min-width: 200px;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: block; margin-bottom: 4px;">검색어</label>
+                    <input type="text" id="knowledge-search-input" class="search-input" placeholder="검색어 입력 (예: 볼린저, RSI, 엘리어트, 거시경제)..." onkeypress="if(event.key==='Enter') runUnifiedSearch()">
+                </div>
+                <div style="display: flex; gap: 4px; align-items: flex-end;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-concepts" checked> 개념
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-telegram" checked> 텔레그램
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-youtube"> 유튜브
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-textbooks"> 교재
+                    </label>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: flex-end;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        한도:
+                        <select id="knowledge-limit" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="10">10</option>
+                            <option value="20" selected>20</option>
+                            <option value="50">50</option>
+                            <option value="100">100</option>
+                        </select>
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="runUnifiedSearch"> 검색</button>
+                </div>
+            </div>
+
+            <!-- 탭: 검색 결과 / 연결 그래프 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; background: var(--bg-subcard); padding: 6px; border-radius: 10px; border: 1px solid var(--border); overflow-x: auto;">
+                <button id="kb-tab-search" class="pill-btn active" data-action="switchKbTab" data-arg="search"> 검색 결과</button>
+                <button id="kb-tab-graph" class="pill-btn" data-action="switchKbTab" data-arg="graph"> 연결 그래프</button>
+            </div>
+
+            <!-- 검색 결과 뷰 -->
+            <div id="kb-view-search" class="kb-view">
+                <div id="knowledge-search-results" style="display: flex; flex-direction: column; gap: 8px;">
+                    <div class="muted" style="text-align: center; padding: 20px;">검색어를 입력하고  검색을 눌러보세요.</div>
+                </div>
+            </div>
+
+            <!-- 연결 그래프 뷰 -->
+            <div id="kb-view-graph" class="kb-view" style="display: none;">
+                <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        중심 노드:
+                        <input type="text" id="graph-center-input" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);" value="볼린저" placeholder="예: 볼린저, RSI, 엘리어트">
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        깊이:
+                        <select id="graph-depth" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="1">1단계</option>
+                            <option value="2" selected>2단계</option>
+                            <option value="3">3단계</option>
+                        </select>
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        최대 노드:
+                        <select id="graph-limit" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="20">20</option>
+                            <option value="50" selected>50</option>
+                            <option value="100">100</option>
+                        </select>
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="loadKnowledgeGraph"> 그래프 로드</button>
+                </div>
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-height: 400px;">
+                    <canvas id="knowledge-graph-canvas" style="width: 100%; height: 380px;"></canvas>
+                </div>
+                <div style="margin-top: 12px; font-size: 0.8rem; color: var(--text-sub);">
+                    <strong>그래프 범례:</strong> 
+                    <span style="color: #38bdf8;">●</span> 중심 
+                    <span style="color: #22c55e;">●</span> 투자 
+                    <span style="color: #38bdf8;">●</span> 기술 
+                    <span style="color: #a78bfa;">●</span> 개념 
+                    <span style="color: #fbbf24;">●</span> 채널 
+                    <span style="color: #f87171;">●</span> 유튜브 
+                    <span style="color: #fbbf24;">●</span> 교재 
+                    <span style="color: #a78bfa;">●</span> 클러스터
+                </div>
+            </div>
+        </div>
+

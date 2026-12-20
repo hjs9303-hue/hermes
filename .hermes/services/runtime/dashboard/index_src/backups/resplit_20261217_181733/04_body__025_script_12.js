@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-settings.js?v=c9c9734d"></script>

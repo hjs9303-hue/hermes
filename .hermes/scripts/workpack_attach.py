@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+# 무토큰 작업팩 부착기: 대기 티켓에 유형별 작업팩을 자동으로 붙인다 (LLM 없음)
+import sys
+if len(sys.argv)>1 and sys.argv[1] not in ("--report","-h","--help"):
+    print("사용법: workpack_attach.py [--report]"); sys.exit(2)
+if len(sys.argv)>1 and sys.argv[1] in ("-h","--help"):
+    print("사용법: workpack_attach.py [--report]  대기 티켓에 작업팩 자동 부착 / 측정 보고"); sys.exit(0)
+import os,re,json,time,collections
+try:
+    from compound_pattern_reuse import find_similar_success
+except Exception:
+    find_similar_success=lambda **kw: ''
+SHARE="/mnt/nas_10tb/hermes/04_에이전트_협업/공유"
+WAIT=os.path.join(SHARE,"백로그_큐","대기")
+PACKDIR=os.path.join(SHARE,"작업팩")
+METRICS=os.path.join(PACKDIR,"측정.jsonl")
+MARK="<!-- workpack:v1 -->"
+RULES=[
+("01_도움말_인자방어",["도움말","오타 인자","모르는 인자","--help","인자에도","인자 방어"]),
+("02_실패숨기기_빈값덮기방어",["성공 위장","성공으로","빈값","빈 값","덮기","덮어쓰기","실패해도","숨기기","방어","깨진","없음깨짐","음수"]),
+("04_검수패턴_영향도",["검수 패턴","검수패턴","영향도","오탐","키워드"]),
+("06_화면UI",["스크롤","팝업","버튼","화면","탭","UX","디자인","가로스크롤"]),
+("05_모듈조각_조립",["모듈","조립","조각","resplit","동기화 모듈"]),
+("07_데이터_수집차트",["차트","가격","수집","시계열","oEmbed","가사","플레이리스트"]),
+("03_큐_감시자_배정",["큐병목","감시자","watch","감독관","배정","타이머","휴먼","queue","BOARD","선점","반납"]),
+("08_문서_색인정리",["문서","색인","조사지도","정리","대화록","이름 잔재","옛이름"]),
+]
+SENSITIVE=["비밀번호","키 발급","구매","secret","credential","자격증명"]
+def classify(name,head):
+    for pack,ks in RULES:
+        if any(k in name for k in ks): return pack
+    t=head[:1500]
+    for pack,ks in RULES:
+        if any(k in t for k in ks): return pack
+    return "09_큰구조_쪼개기"
+def targets(head):
+    found=re.findall(r"`([^`\n]{3,90}\.(?:py|md|html|css|js|json|sh))`",head)
+    found+=re.findall(r"(?<![\w/])((?:~/|\.hermes/|공유/|백로그_큐/)[\w가-힣./-]{3,80})",head)
+    out=[]
+    for f in found:
+        if f not in out: out.append(f)
+    return out[:5]
+def verify(head):
+    for line in head.splitlines():
+        if "verify_cmd" in line or "검증 명령" in line:
+            return line.strip()[:160]
+    return "작업팩 검증 항목대로 합성 3건만"
+if len(sys.argv)>1 and sys.argv[1]=="--report":
+    rows=[]
+    if os.path.exists(METRICS):
+        for l in open(METRICS,encoding="utf-8"):
+            try: rows.append(json.loads(l))
+            except: pass
+    if not rows: print("측정 없음"); sys.exit(0)
+    full=sum(r["full_chars"] for r in rows); read=sum(r["read_est_chars"] for r in rows)
+    print(f"작업팩 붙은 티켓 {len(rows)}건, 유형 {dict(collections.Counter(r['pack'] for r in rows))}")
+    print(f"읽는 양 평균 {full//len(rows)}자 -> {read//len(rows)}자, 감소 {round(100*(1-read/full))}%")
+    sys.exit(0)
+lock=os.path.join(PACKDIR,".attach.lock")
+try:
+    fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY); os.close(fd)
+except FileExistsError:
+    print("already running"); sys.exit(0)
+try:
+    attached=skipped=already=0; by=collections.Counter()
+    for f in sorted(os.listdir(WAIT)):
+        if not f.endswith(".md"): continue
+        p=os.path.join(WAIT,f)
+        try: text=open(p,encoding="utf-8",errors="ignore").read()
+        except: continue
+        if MARK in text: already+=1; continue
+        if any(k in f for k in SENSITIVE): skipped+=1; continue
+        pack=classify(f,text)
+        tg=targets(text)
+        section=(f"\n\n{MARK}\n## 작업팩\n"
+          f"- 유형: `공유/작업팩/{pack}.md` (이 팩과 머리말·끝 요약만 읽는다)\n"
+          f"- 대상 파일: {', '.join(tg) if tg else '티켓 머리말에서 하나만 지정'}\n"
+          f"- 선작업: 조사지도 경량 색인에서 키워드만 확인, 탐색·목록은 스크립트\n"
+          f"- 수정 조각: 팩의 수정 조각만, 같은 파일 한 명\n"
+          f"- 검증: {verify(text)}\n"
+          f"- 완료 기준: 팩 기준 + 읽은 양·걸린 시간 한 줄 기록\n")
+        with open(p,"a",encoding="utf-8") as fh: fh.write(section)
+        full=len(text); read_est=min(full,2050)+len(section)
+        with open(METRICS,"a",encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts":int(time.time()),"ticket":f[:60],"pack":pack,"full_chars":full,"pack_chars":len(section),"read_est_chars":read_est},ensure_ascii=False)+"\n")
+        attached+=1; by[pack]+=1
+    print(json.dumps({"attached":attached,"already":already,"skipped_sensitive":skipped,"by_pack":dict(by)},ensure_ascii=False))
+finally:
+    try: os.remove(lock)
+    except: pass

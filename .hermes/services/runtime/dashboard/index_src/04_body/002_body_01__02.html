@@ -1,0 +1,263 @@
+<!-- 261213-156 (keyring_2): 빅테크·반도체 실적DB. 실적 일정·기록만, 매매 판단 없음. -->
+                <div class="card" id="home-earnings-card" style="display:none; margin-bottom: 16px; border-left: 3px solid #a78bfa; overflow: hidden; box-sizing: border-box;">
+                    <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">빅테크·반도체 실적</span>
+                        <span class="badge" id="home-earnings-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">확인 중</span>
+                    </div>
+                    <div id="home-earnings-upcoming" style="font-size: 0.82rem; color: var(--text-sub); line-height: 1.5;">실적 일정을 불러오는 중…</div>
+                    <details id="home-earnings-recent-wrap" style="display:none; margin-top:10px;">
+                        <summary style="font-size:0.78rem; color:var(--text-muted); cursor:pointer;">최근 실적 기록 보기</summary>
+                        <div id="home-earnings-recent" style="margin-top:8px;"></div>
+                    </details>
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.72rem; color: var(--text-muted); line-height: 1.5; word-break: keep-all;">
+                        시놀로지 실적DB에서 확인된 발표 일정과 최근 기록만 옮겼습니다. 컨센서스가 원장에 없으면 '미확인'으로 둡니다. 매수·매도 판단은 넣지 않습니다.
+                    </div>
+                </div>
+
+                <!-- 261213-151 (keyring_3): 6종목 1페이지 핵심요약 카드. 정보만 표시, 매매 판단 없음. -->
+                <div class="card" id="home-stock-cards" style="margin-bottom: 16px; overflow: hidden; box-sizing: border-box; max-width: 100%;">
+                    <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">종목 카드</span>
+                        <span class="badge" id="home-stock-cards-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">기준일 2026-12-12</span>
+                    </div>
+                    <div id="home-stock-cards-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px;"></div>
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.72rem; color: var(--text-muted); line-height: 1.5; word-break: keep-all;">
+                        6종목 1페이지 핵심요약(2026-12-12)에 적힌 확인된 수치와 일정만 옮겼습니다. 카드를 누르면 지지·저항·일정이 펼쳐집니다. 매수·매도 판단은 넣지 않습니다.
+                    </div>
+                </div>
+
+                <!-- 3-1. 무한매수 VR 3종 미니 차트 (xlsx raw data) -->
+                <div class="card" id="home-vr-chart-card" style="margin-bottom: 16px;">
+                    <div class="card-header">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">무한매수 VR 종목</span>
+                        <span class="badge" id="home-vr-chart-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">자료 확인 중</span>
+                    </div>
+                    <div id="home-vr-stale-warning" style="display:none; margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: rgba(245,158,11,0.12); border-left: 3px solid #fbbf24; color: #fbbf24; font-size: 0.78rem; line-height: 1.4;"></div>
+                    <div id="home-vr-chart-grid" class="home-watchlist-chart-grid" aria-live="polite">
+                        <div class="muted">차트 자료를 불러오는 중…</div>
+                    </div>
+                    <div style="font-size: 0.7rem; color: var(--text-muted); line-height: 1.35; margin-top: 8px; word-break: keep-all;">
+                        시놀로지 <code>라오어_무한매수_VR</code> xlsx 원본의 종가만 그립니다. 매수·매도 판단은 넣지 않았습니다.
+                    </div>
+                </div>
+
+                <!-- 4. 내 관심 종목 현황 (접기/펼치기 적용으로 홈 화면 컴팩트화) -->
+                <div class="card" style="margin-bottom: 16px;">
+                    <details class="home-mobile-details" id="home-watchlist-details">
+                        <summary style="cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center;">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">관심 종목</span>
+                                <span class="badge" id="home-watchlist-time-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">기준일 확인 중</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 6px;">
+                                <span style="font-size: 0.76rem; color: var(--text-muted);">펼치기 ▾</span>
+                            </div>
+                        </summary>
+                        <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
+                            <div class="home-watchlist-tabs" role="tablist" aria-label="관심 종목 보기 방식" style="margin-bottom: 10px;">
+                                <button id="home-watchlist-tab-cards" class="pill-btn active" type="button" role="tab" aria-selected="true" data-action="setHomeWatchlistView" data-arg="cards">가격·타점</button>
+                                <button id="home-watchlist-tab-charts" class="pill-btn" type="button" role="tab" aria-selected="false" data-action="setHomeWatchlistView" data-arg="charts">미니 차트</button>
+                            </div>
+                            <div id="home-watchlist-cards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px;">
+                                <div class="muted">저장된 관심 종목 불러오는 중…</div>
+                            </div>
+                            <div id="home-watchlist-charts" class="home-watchlist-chart-grid" hidden aria-live="polite"></div>
+                        </div>
+                    </details>
+                </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">종목 분석</span>
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        <span id="chart-stance-badge" class="badge" style="display: none; font-size: 0.78rem; font-weight: 700; padding: 3px 8px; border-radius: 6px;"></span>
+                        <span id="chart-stance-reason" style="display: none; font-size: 0.72rem; color: var(--text-muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></span>
+                        <button type="button" class="btn-action" style="padding: 2px 8px; font-size: 0.78rem; font-weight: 700;" onclick="navigateFavoriteTicker(-1)" title="이전 즐겨찾기 종목">◀</button>
+                        <span class="badge" id="chart-target-badge" data-ticker="BTC-USD">BTC-USD</span>
+                        <button type="button" class="btn-action" style="padding: 2px 8px; font-size: 0.78rem; font-weight: 700;" onclick="navigateFavoriteTicker(1)" title="다음 즐겨찾기 종목">▶</button>
+                    </div>
+                </div>
+
+                <!-- 즐겨찾기 / 최근조회 세그먼트 토글 탭 -->
+                <div style="display: flex; gap: 6px; margin-bottom: 10px; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; gap: 6px;">
+                        <button type="button" id="chart-tab-toggle-fav" class="btn-action" style="padding: 4px 12px; font-size: 0.78rem; font-weight: 700; border-radius: 6px; background: var(--accent); color: #fff; border: 1px solid rgba(255,255,255,0.2);" data-action="switchChartTickerTab" data-arg="favorites">즐겨찾기 <small id="chart-favorites-count"></small></button>
+                        <button type="button" id="chart-tab-toggle-hist" class="btn-action" style="padding: 4px 12px; font-size: 0.78rem; font-weight: 600; border-radius: 6px; background:#fff; color:#3d4754; border:1px solid #cfd4da;" data-action="switchChartTickerTab" data-arg="history"> 최근 조회 <small id="chart-history-count"></small></button>
+                    </div>
+                    <button type="button" id="chart-history-clear-btn" class="btn-action" style="display: none; padding: 3px 8px; font-size:0.72rem; color:#5b6672;" data-action="clearTickerHistory">기록 지우기</button>
+                </div>
+
+                <div id="chart-favorites-container" class="pills-container ticker-list-panel" style="margin-bottom: 12px;">
+                    <div class="pills ticker-list-body" id="chart-quick-pills"></div>
+                </div>
+
+                <!-- 최근 조회 종목 히스토리 바 -->
+                <div id="chart-history-container" class="pills-container ticker-list-panel" style="display: none; margin-bottom: 12px;">
+                    <div class="pills ticker-list-body" id="chart-history-pills"></div>
+                </div>
+
+                <div class="search-bar">
+                    <input type="text" id="chart-ticker-input" class="search-input" placeholder="회사명 또는 티커 · 삼성전자, 엔비디아, TSLA" autocomplete="off" aria-label="종목 검색" oninput="searchSymbols(this.value)" onkeydown="symbolSearchKey(event)">
+                    <button class="btn-primary" data-action="loadCustomTickerChart">조회</button>
+                </div>
+                <div style="margin-bottom: 14px;">
+                    <button class="btn-action" style="width: 100%; justify-content: center; padding: 12px 16px; font-size: 0.95rem; font-weight: 600;" data-action="triggerChartAction">리포트 즉시 생성</button>
+                </div>
+                <div id="chart-tab-job-banner" style="display: none; margin-bottom: 14px;"></div>
+
+                <div id="symbol-results" class="symbol-results" aria-live="polite"></div>
+                <div id="selected-symbol" class="selected-symbol">
+                    <div class="symbol-monogram" style="overflow:hidden;position:relative;background:#1e293b;display:flex;align-items:center;justify-content:center;">
+                        <img src="/static/logos/btc.png" alt="BTC-USD" style="width:100%;height:100%;object-fit:cover;border-radius:12px;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+                        <span style="display:none;width:100%;height:100%;align-items:center;justify-content:center;font-weight:800;font-size:1.15rem;color:#fff;background:linear-gradient(135deg,#2563eb,#3b82f6);">BT</span>
+                    </div>
+                    <div>
+                        <h2>비트코인</h2>
+                        <p>BTC-USD · 가상자산</p>
+                    </div>
+                </div>
+
+                <!-- 종목 분석 뷰 전환 탭: 기업 공부 vs 차트/기술분석 리포트 -->
+                <div class="pills" style="margin-top: 14px; margin-bottom: 6px; gap: 8px;">
+                    <button type="button" id="stock-view-company" class="pill-btn active" style="flex: 1; padding: 10px; font-weight: 700; font-size: 0.9rem;" data-action="switchStockAnalysisView" data-arg="company"> 기업 공부</button>
+                    <button type="button" id="stock-view-technical" class="pill-btn" style="flex: 1; padding: 10px; font-weight: 700; font-size: 0.9rem;" data-action="switchStockAnalysisView" data-arg="technical"> 차트 · 리포트</button>
+                </div>
+
+                <section id="company-analysis-panel">
+                    <div class="card" style="background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                        <div class="card-header" style="margin-bottom: 10px;">
+                            <span class="card-title" id="company-profile-title">이 기업은 어떤 회사일까요?</span>
+                            <span class="badge" id="company-profile-status">기업 공부</span>
+                        </div>
+                        <div id="company-profile-box" class="briefing-box" style="margin-bottom: 0;">기업 정보를 불러오는 중...</div>
+                    </div>
+                </section>
+
+                <div class="card technical-study-card market-chart-card" style="display: none; background: #0b1220; margin-top: 12px; padding: 14px; border: 1px solid #25324a;">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title">주기별 캔들차트</span>
+                        <span class="badge" id="daily-candle-status">일봉 · 조회 대기</span>
+                    </div>
+                    <div id="chart-timeframe-tabs" class="pills" style="margin: 0 0 10px; gap: 6px;">
+                        <button class="pill-btn" data-market-timeframe="1h" onclick="loadChartTimeframe('1h', this)">1시간</button>
+                        <button class="pill-btn" data-market-timeframe="4h" onclick="loadChartTimeframe('4h', this)">4시간</button>
+                        <button class="pill-btn active" data-market-timeframe="1d" onclick="loadChartTimeframe('1d', this)">일봉</button>
+                        <button class="pill-btn" data-market-timeframe="1w" onclick="loadChartTimeframe('1w', this)">주봉</button>
+                        <button class="pill-btn" data-market-timeframe="1M" onclick="loadChartTimeframe('1M', this)">월봉</button>
+                    </div>
+                    <div id="daily-candlestick-chart" style="min-height: 300px; display: flex; align-items: center; justify-content: center; color: var(--text-muted);">일봉 시세를 불러오는 중...</div>
+                </div>
+
+                <!-- 차트 갤러리 (가격 차트) -->
+                <div class="card technical-study-card" id="judgment-history-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 12px;">
+                        <span class="card-title">저장된 차트</span>
+                        <span class="badge">주봉·일봉·4시간</span>
+                    </div>
+                    <div id="chart-images-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;">
+                        <div style="color: var(--text-muted); font-size: 0.9rem;">차트 이미지를 불러오는 중입니다...</div>
+                    </div>
+                </div>
+
+                <!-- 현재 기술판단: 방향·근거·무효화. 아래 매매 타점과 역할을 분리한다. -->
+                <div class="card technical-study-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title">현재 기술판단</span>
+                        <span class="badge" id="technical-judgment-status">대기</span>
+                    </div>
+                    <div id="technical-judgment-box" class="briefing-box" style="margin-bottom: 0;">현재 판단을 불러오는 중...</div>
+                </div>
+
+                <!-- 타점 브리핑 -->
+                <div class="card technical-study-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px;">
+                    <div class="card-header" style="flex-wrap: nowrap; gap: 8px;">
+                        <span class="card-title" style="white-space: nowrap; flex-shrink: 0;">매매 타점</span>
+                        <div style="display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: nowrap; min-width: 0;">
+                            <button id="btn-copy-strategy" class="btn-action" style="padding: 4px 8px; font-size: 0.75rem; white-space: nowrap; flex-shrink: 0;" data-action="copyStrategyBriefing">복사</button>
+                            <span class="badge" id="strategy-status-badge" style="white-space: nowrap; flex-shrink: 0; font-size: 0.72rem; padding: 2px 8px;">대기</span>
+                        </div>
+                    </div>
+                    <div id="strategy-briefing-box" class="briefing-box" style="margin-bottom: 0;">타점 분석을 불러오는 중...</div>
+                </div>
+
+                <!-- 종목 관련 실시간 5434 시황 속보 영역 -->
+                <div class="card" style="background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 8px; padding-bottom: 6px;">
+                        <span class="card-title" style="font-size: 0.95rem;">관련 뉴스</span>
+                        <span class="badge" id="stock-news-badge">실시간</span>
+                    </div>
+                    <div id="stock-news-box" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div style="color: var(--text-muted); font-size: 0.85rem;">시황 뉴스를 확인하는 중...</div>
+                    </div>
+                </div>
+
+                <!-- 관련 교재 및 강의 연동 블록 -->
+                <div class="card" style="background: var(--bg-subcard); margin-top: 12px; padding: 14px;">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem;">관련 교재</span>
+                        <span class="badge" id="stock-textbook-badge">연동</span>
+                    </div>
+                    <div id="stock-textbook-box" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div style="color: var(--text-muted); font-size: 0.85rem;">관련 교재를 확인하는 중...</div>
+                    </div>
+                </div>
+
+                <!-- 저장된 판단의 1·7·30일 복기 -->
+                <div class="card technical-study-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem;">과거 판단 복기</span>
+                        <span class="badge" id="judgment-history-status">저장 기록</span>
+                    </div>
+                    <div id="judgment-history-box">과거 판단과 결과를 불러오는 중...</div>
+                </div>
+
+                            </div>
+
+            <!-- 홈 배너: 무한매수 & VR 전략 도구 바로가기 -->
+            <div class="card" style="margin-top: 14px; border: 1px solid rgba(56, 189, 248, 0.25); background: linear-gradient(135deg, rgba(15, 23, 42, 0.6) 0%, rgba(30, 41, 59, 0.4) 100%);">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                    <div>
+                        <div style="font-weight: 700; font-size: 0.98rem; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+                            <span> 무한매수 & VR 전략 도구</span>
+                            <span class="badge" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; font-size: 0.72rem;">공식 8종 도우미</span>
+                        </div>
+                        <div style="font-size: 0.82rem; color: #94a3b8; margin-top: 4px; line-height: 1.4;">
+                            TQQQ·SOXL 40분할 계산기, VR 5.0 밴드 리밸런싱 및 외부 검증 도구 바로가기
+                        </div>
+                    </div>
+                    <div class="investment-tool-actions" style="display: flex; gap: 8px;">
+                        <button class="btn-primary" style="padding: 7px 14px; font-size: 0.82rem;" data-act="openInvestment" data-arg="infinite">무한매수</button>
+                        <button class="btn-primary" style="padding: 7px 14px; font-size: 0.82rem; background: #059669;" data-act="openInvestment" data-arg="vr">VR 계산</button>
+                        
+                    </div>
+                </div>
+            </div>
+            <!-- 최근 저장 판단의 실제 결과: 홈에서는 한 종목만 짧게 보여 준다. -->
+            <div class="card" id="home-judgment-review-card" hidden style="margin-bottom: 16px;">
+                <div class="card-header">
+                    <span class="card-title">최근 판단 복기</span>
+                    <span class="badge" id="home-judgment-review-badge">확인 중</span>
+                </div>
+                <div id="home-judgment-review" class="muted">저장된 판단 결과를 확인하고 있습니다…</div>
+            </div>
+
+        
+            <!-- 투자 체크리스트 (261213-159, 뮤즈2) -->
+            <div class="card" id="invest-checklist-card" style="margin-bottom:16px">
+                <div class="card-header">
+                    <span class="card-title">투자 체크리스트</span>
+                    <span class="badge" id="invest-checklist-badge">이 기기에 저장</span>
+                </div>
+                <div style="font-size:0.82rem;color:var(--text-muted);line-height:1.5;margin-bottom:8px">매매 판단이 아니라 점검 목록이에요. 체크하면 이 기기에 저장돼요.</div>
+                <details open>
+                    <summary style="cursor:pointer;font-weight:700;padding:6px 0">실전매매 흔한 실수 점검</summary>
+                    <div><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-0" style="margin-top:3px;flex:0 0 auto"><span>밴드 안에서 조급하게 거래하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-1" style="margin-top:3px;flex:0 0 auto"><span>적립금을 0으로 만들거나 마이너스로 쓰기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-2" style="margin-top:3px;flex:0 0 auto"><span>손절 기준 없이 버티기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-3" style="margin-top:3px;flex:0 0 auto"><span>목표가 평균만 보고 사기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-4" style="margin-top:3px;flex:0 0 auto"><span>T값·V값 계산 없이 감으로 하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-5" style="margin-top:3px;flex:0 0 auto"><span>거래량 없는 돌파를 믿고 추격하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-6" style="margin-top:3px;flex:0 0 auto"><span>RSI 다이버전스만 보고 반등 매수하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-7" style="margin-top:3px;flex:0 0 auto"><span>타점만 받아서 그대로 따라가기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-8" style="margin-top:3px;flex:0 0 auto"><span>&quot;손절 한 번 없이 순항&quot; 같은 말을 손절 불필요로 읽기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-9" style="margin-top:3px;flex:0 0 auto"><span>단기 계좌에서 무한매수식 물타기 하기</span></label></div>
+                </details>
+                <details>
+                    <summary style="cursor:pointer;font-weight:700;padding:6px 0">수수료·환전·세금 절감 점검</summary>
+                    <div><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-0" style="margin-top:3px;flex:0 0 auto"><span>규칙 외 단타 억제 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-1" style="margin-top:3px;flex:0 0 auto"><span>미국주식(NVDA·TSLA·GOOGL·TQQQ 등) 수수료 이벤트 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-2" style="margin-top:3px;flex:0 0 auto"><span>국내주식(현대차·삼성전자) 매매 비용</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-3" style="margin-top:3px;flex:0 0 auto"><span>가상자산(BTC) 거래소 수수료</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-4" style="margin-top:3px;flex:0 0 auto"><span>환전 우대율 적용 시간 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-5" style="margin-top:3px;flex:0 0 auto"><span>원화 주문(통합증거금) 자동환전 점검</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-6" style="margin-top:3px;flex:0 0 auto"><span>달러 예수금 재투자 순환</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-7" style="margin-top:3px;flex:0 0 auto"><span>국내·미국 배당 원천징수 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-8" style="margin-top:3px;flex:0 0 auto"><span>연간 금융소득(이자+배당) 2,000만 원 기준선 점검</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-9" style="margin-top:3px;flex:0 0 auto"><span>절세 계좌 우선 배분 검토</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-10" style="margin-top:3px;flex:0 0 auto"><span>연간 실현 손익 누적 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-11" style="margin-top:3px;flex:0 0 auto"><span>연말 손익통산(Tax-Loss Harvesting) 검토</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-12" style="margin-top:3px;flex:0 0 auto"><span>결제일(T+1) 착오 방지</span></label></div>
+                </details>
+                <button class="btn-action" id="invest-checklist-reset" style="padding:7px 14px;font-size:0.82rem;margin-top:10px">체크 모두 지우기</button>
+            </div>
+</div>
+

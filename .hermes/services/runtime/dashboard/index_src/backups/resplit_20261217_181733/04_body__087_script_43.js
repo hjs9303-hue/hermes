@@ -1,0 +1,1 @@
+<script src="/static/js/invest-redesign.js?v=e8cad0f4"></script>

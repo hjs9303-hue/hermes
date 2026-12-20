@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""스스로 가져가기 (261212-196) — 대기열에서 내가 직접 다음 일을 고른다.
+
+왜: 지금은 뮤즈가 5분마다 일을 나눠 준다. 그래서 일꾼이 비어 있어도 누가 시켜야 움직인다.
+이제 일꾼이 대기열에서 직접 가져가고, 뮤즈는 막힌 것만 돕는다.
+
+규칙 (지우님 결정 2026-12-12):
+  1) 가져가기 전에 '내가 가져간다'는 기록을 먼저 남긴다 (/events, status=claiming).
+  2) 가져간 뒤 10분 안에 시작한다 — `queue_board.py touch --id X` 또는 진행 한 줄.
+     10분이 지나도 시작 기록이 없으면 `--check` 가 알려준다(자동 반납은 하지 않는다).
+  3) 한 파일은 한 명만 — queue_board 의 target 잠금이 막는다.
+  4) 같은 티켓을 두 명이 가져갈 수 없다 — 진행중/<누구>/ 로 옮기는 것이 곧 잠금이다.
+
+쓰는 법:
+  python3 ~/.hermes/scripts/self_take.py --who pickle_2              # 다음 1건 골라 가져오기
+  python3 ~/.hermes/scripts/self_take.py --who cue --dry-run         # 고르기만, 안 가져감
+  python3 ~/.hermes/scripts/self_take.py --who keyring --size 작음   # 작은 일만
+  python3 ~/.hermes/scripts/self_take.py --who pickle_2 --id 261212-207
+  python3 ~/.hermes/scripts/self_take.py --who pickle_2 --check      # 10분 안에 못 시작한 내 티켓
+  python3 ~/.hermes/scripts/self_take.py --who pickle_2 --check --start-min 1
+
+옵션: --root PATH(기본 공용 큐) · --no-event(기록 안 남김) · --no-reap(다른 사람 티켓 안 건드림)
+      --max-est 분 · --json(기계가 읽기) · --start-min 분(기본 10)
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+try:
+    import queue_board as qb
+except Exception as exc:  # 큐 스크립트가 없으면 혼자 못 한다
+    print(f"[error] queue_board.py 를 읽지 못했습니다: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+
+QB = HERE / "queue_board.py"
+START_MIN = 10          # 가져간 뒤 시작까지 허용 시간(분)
+STALE_MIN = 30          # 진행 기록이 이만큼 없으면 다른 사람이 이어받을 수 있다(#165)
+
+
+def now():
+    return datetime.now().astimezone()
+
+
+def parse_iso(raw):
+    if not raw:
+        return None
+    s = str(raw).strip().strip('"')
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.astimezone()
+
+
+def _assignment_blocked(meta, who, busy):
+    """2026-12-15 뮤즈2: 스스로 집는 길에도 배정 차단을 건다.
+
+    결정 대기 표시, 격리 표시, 직전 담당 재선점, 파일 겹침이면 집지 않는다.
+    보호 파일인 queue_board 본체 수정은 티켓으로 따로 남겼다.
+    """
+    if (meta.get("status") or "").strip() == "보류":
+        return True
+    if str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes"):
+        return True
+    if (meta.get("escalated_reason") or "").strip():
+        return True
+    if (meta.get("hold_reason") or "").strip() and (meta.get("status") or "").strip() != "진행중":
+        return True
+    decider = (meta.get("decision_owner") or "").strip()
+    if decider in ("지우님", "사장님", "사람", "human", "Human"):
+        return True
+    w = (who or "").strip().lower()
+    for key, ts_key in (("no_reclaim", None), ("released_from", "released_at"),
+                        ("reaped_from", "returned_at"),
+                        ("quick_reject_by", "quick_reject_at")):
+        names = [x.strip().strip('"').lower() for x in re.split(r"[,\s]+", str(meta.get(key) or "")) if x.strip()]
+        if w not in names:
+            continue
+        if ts_key:
+            dt = parse_iso(meta.get(ts_key))
+            if dt and (now() - dt).total_seconds() > 60 * 60:
+                continue
+        return True
+    mine = qb._ticket_files(meta)
+    if mine and busy and qb._files_clash(mine, busy):
+        return True
+    return False
+
+
+def candidates(root, who, size=None, max_est=None):
+    """내가 지금 가져갈 수 있는 대기 티켓 — 우선순위 숫자 오름차순."""
+    out = []
+    busy = set(qb._busy_files(root))
+    # 진행 중 티켓의 target: 칸도 잠금으로 본다(files:만 읽는 길의 빈틈 보완).
+    _doing = Path(root) / "진행중"
+    if _doing.exists():
+        for _tp in _doing.rglob("*.md"):
+            if ".bak" in _tp.name:
+                continue
+            try:
+                _meta, _ = qb.parse(_tp)
+                busy.update(qb._ticket_files(_meta))
+            except Exception:
+                continue
+    for p in qb.pending_files(root):
+        if ".bak" in p.name:
+            continue
+        meta, _body = qb.parse(p)
+        if not qb.usable(p, meta, who):
+            continue
+        if (meta.get("status") or "").strip() == "보류":
+            continue
+        # 261219-120: claim 게이트와 같은 기준으로 거른다. 여기서 안 거르면 후보에 올라와
+        # 잡으려다 실패("앞 후보 3건이 모두 잡혔습니다" 처럼 보임)만 되풀이된다.
+        try:
+            if qb._claim_gate_block(meta, root, _body):
+                continue
+        except Exception:
+            pass
+        if _assignment_blocked(meta, who, busy):
+            continue
+        if qb.resume_blocked_until(meta) is not None:
+            continue
+        if size:
+            want = qb.size_value(size)
+            have = qb.size_value(meta.get("size"))
+            if want and have and have != want:
+                continue
+            if want and not have:
+                continue  # 크기를 모르는 티켓은 그 크기 요청에서 뺀다
+        if max_est:
+            sec = qb._est_seconds(meta)
+            if sec and sec > max_est * 60:
+                continue
+        out.append((qb.meta_prio(meta), p.name, p, meta))
+    out.sort(key=lambda t: (t[0], t[1]))
+    return out
+
+
+def one_line(meta, p):
+    size = qb.size_value(meta.get("size")) or "미지정"
+    return (f"[{meta.get('id', '?')}] pri={qb.meta_prio(meta)} · 규모={size} · "
+            f"owner={meta.get('owner', '?')} · {meta.get('title') or p.stem}")
+
+
+def post(ev):
+    return qb.post_event(ev, quiet=True)
+
+
+def claim(root, tid, who, no_event, no_reap):
+    """queue_board 의 선점을 그대로 부른다(폴더 이동 = 잠금)."""
+    cmd = [sys.executable, str(QB), "--root", str(root)]
+    if no_event:
+        cmd.append("--no-event")
+    cmd += ["claim", "--id", tid, "--who", who]
+    env = dict(os.environ)
+    if no_reap:
+        env["QUEUE_REAP_TTL_SEC"] = "999999"
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=280, env=env)
+    except subprocess.TimeoutExpired:
+        return False, "[error] 선점 명령이 280초를 넘었습니다 (NAS 지연). 잠시 뒤 다시 보세요."
+    out = (r.stdout or "").strip()
+    # 2026-12-15 수리: queue_board claim 은 오답노트·경고를 먼저 찍고 그 뒤에 CLAIMED: 를 남긴다.
+    # startswith 로 보면 실제로 가져갔는데도 실패로 읽혀 "[건너뜀]/못 가져감"을 찍고 다음 후보로 넘어갔다.
+    ok = "CLAIMED:" in out
+    return ok, out or (r.stderr or "").strip()
+
+
+def do_take(a):
+    root = Path(a.root)
+    who = a.who.lower()
+    cands = candidates(root, who, a.size, a.max_est)
+
+    if a.id:
+        tid = a.id.upper()
+        picked = [c for c in cands if (c[3].get("id", "").upper() == tid
+                                       or c[2].name.upper().startswith(tid + "_"))]
+        if not picked:
+            p, meta = qb.find_ticket(root, tid)
+            if not p:
+                print(f"[없음] {a.id} 티켓을 대기/진행중/에서 찾지 못했습니다.")
+            elif p.parent.name != "대기":
+                print(f"[이미 잡힘] {a.id} 는 {p.parent.name}/ 에 있습니다: {p.name}")
+            else:
+                print(f"[못 가져감] {a.id}: {p.name} — 내 담당이 아니거나 다시 시작 시간 전입니다.")
+            return 1
+        cands = picked
+
+    if not cands:
+        blocked = qb.blocked_tickets(root, who)
+        print(f"[빈 큐] {who} 가 지금 가져갈 수 있는 대기 티켓이 없습니다.")
+        if blocked:
+            print(f"  다시 시작을 기다리는 티켓 {len(blocked)}건 (가장 빠른 {blocked[0][0].strftime('%Y-%m-%d %H:%M')})")
+        print("  → 할 일이 없으면 뮤즈/피클에게 '내 큐 비었어요' 한 줄만 보내고 쉽니다.")
+        return 1
+
+    if a.json:
+        print(json.dumps([{"id": c[3].get("id"), "prio": c[0], "title": c[3].get("title") or c[2].stem,
+                           "size": qb.size_value(c[3].get("size")), "owner": c[3].get("owner"),
+                           "file": str(c[2])} for c in cands[:10]], ensure_ascii=False, indent=1))
+    else:
+        print(f"== {who} 가 가져갈 수 있는 일 {len(cands)}건 (위가 먼저) ==")
+        for prio, name, p, meta in cands[: a.show]:
+            print("  " + one_line(meta, p))
+
+    if a.dry_run:
+        print(f"\n[dry-run] 1순위는 [{cands[0][3].get('id', '?')}] {cands[0][3].get('title') or cands[0][2].stem} — 실제로 가져오지 않았습니다.")
+        return 0
+
+    # 가져가기 전 기록 → 선점. 앞 후보가 그 찰나에 남에게 잡히면 다음 후보로 넘어간다.
+    for prio, name, p, meta in cands[:3]:
+        tid = meta.get("id") or p.stem.split("_")[0]
+        if who.lower() in {"gemini", "gemini_2", "gemini_3", "gemini_4", "gemini_5", "hermes_3", "hermes_4"}:
+            print(f"RETIRED_WORKER:{who}")
+            return 1
+        ok, out = claim(root, tid, who, a.no_event, a.no_reap)
+        if ok:
+            claim_ts = now()
+            deadline = claim_ts.timestamp() + START_MIN * 60
+            dl = datetime.fromtimestamp(deadline).strftime("%H:%M")
+            print(f"\n[가져옴] [{tid}] {p.name}  →  진행중/{who}/")
+            print(f"  규모 {qb.size_value(meta.get('size')) or '미지정'} · 예상 {meta.get('est') or '?'} · 우선순위 {prio}")
+            # 구 헤르메스 흡수 (2026-12-15): 집은 순간 관련 교훈·조사기록·스킬을 실제로 찾아 붙인다
+            try:
+                import subprocess as _sp2
+                _r = _sp2.run([sys.executable, str(HERE / "lesson_attach.py"), str(meta.get("title") or p.stem)], capture_output=True, text=True, timeout=30)
+                for _l in (_r.stdout or "").splitlines():
+                    print("  " + _l)
+            except Exception as _e:
+                print(f"  먼저 볼 것 조회 실패: {_e}")
+            print(f"  10분 규칙: {dl} 까지 시작하세요 — `python3 ~/.hermes/scripts/queue_board.py touch --id {tid}`")
+            print(f"  끝나면: queue_board.py done --id {tid} --who {who} --summary \"한줄\"")
+            if not a.no_event:
+                post({"source": who, "to": "pickle",
+                      "task": f"[{tid}] 착수: {meta.get('title') or p.stem}",
+                      "status": "running",
+                      "summary": f"{who} 가 스스로 가져감 (진행중/{who}/). 시작 기한 {dl}."})
+            return 0
+        first = (out or "").splitlines()[0] if out else "(이유 없음)"
+        print(f"  [건너뜀] [{tid}] {first}")
+        if first.startswith(("RESUME_AFTER", "TARGET_LOCKED")):
+            continue
+    print("[못 가져감] 앞 후보 3건이 모두 그 사이에 잡혔습니다. 조금 뒤 다시 실행하세요.")
+    return 1
+
+
+def do_check(a):
+    """내가 가져간 티켓이 10분 안에 시작됐는지, 30분 넘게 조용한지 본다."""
+    root = Path(a.root)
+    who = a.who.lower()
+    base = root / "진행중" / who
+    if not base.exists():
+        print(f"[{who}] 진행중인 티켓이 없습니다.")
+        return 0
+    rows, late, stale = [], 0, 0
+    for p in sorted(base.glob("*.md")):
+        if ".bak" in p.name:
+            continue
+        meta, _ = qb.parse(p)
+        tid = meta.get("id") or p.stem.split("_")[0]
+        claimed = parse_iso(meta.get("claimed_at"))
+        if not claimed:
+            rows.append(f"- [{tid}] 가져간 시각을 모릅니다 (오래된 티켓) · {p.name}")
+            continue
+        age = (now() - claimed).total_seconds() / 60
+        quiet = (now() - datetime.fromtimestamp(p.stat().st_mtime).astimezone()).total_seconds() / 60
+        # 파일이 가져온 뒤에 바뀌었으면 '시작했다'로 본다(write_fm 이 파일 시각을 새로 쓴다).
+        started = (p.stat().st_mtime - claimed.timestamp()) > 60
+        if not started and age >= a.start_min:
+            late += 1
+            rows.append(f"- ⏰ [{tid}] 가져온 지 {age:.0f}분 — 시작 기록 없음. "
+                        f"지금 시작: touch --id {tid} / 못 하면: release --id {tid} --summary \"다른 일\"")
+        elif quiet >= STALE_MIN:
+            stale += 1
+            rows.append(f"- 🕒 [{tid}] {quiet:.0f}분째 조용함 — 진행 한 줄 남기거나 다른 사람에게 넘기세요")
+        else:
+            rows.append(f"- ✅ [{tid}] {age:.0f}분째 진행 중 · 마지막 기록 {quiet:.0f}분 전")
+    print(f"== {who} 진행중 {len(rows)}건 (시작 지연 {late} · 조용함 {stale}) ==")
+    for r in rows:
+        print(r)
+    return 0 if late == 0 else 4
+
+
+def _pull_dispatch_first(who, root=None):
+    """레디스 밀기 줄에서 '내 것' 하나를 꺼내 티켓 id 를 돌려준다.
+
+    2026-12-13 (키링4, 261213-102): 티켓이 생기면 몇 초 안에 밀어 주는데
+    일꾼이 크론으로만 깨어나 9분씩 기다리던 문제를, 실행 방식을 바꾸지 않고 푼다.
+    밀기가 없거나 레디스가 없으면 None — 그러면 지금처럼 대기열에서 고른다.
+    """
+    import subprocess as _sp
+    w = (who or "").strip().lower()
+    if not w:
+        return None
+    try:
+        r = _sp.run(["redis-cli", "LLEN", f"q:dispatch:{w}"],
+                    capture_output=True, text=True, timeout=3)
+        n = r.stdout.strip()
+        if not n.isdigit() or int(n) == 0:
+            return None
+    except Exception:
+        return None
+
+    # 최대 3개까지 꺼내 보며 '아직 대기 중이고 내 것'인 것을 찾는다
+    for _ in range(3):
+        try:
+            r = _sp.run(["redis-cli", "LPOP", f"q:dispatch:{w}"],
+                        capture_output=True, text=True, timeout=3)
+            tid = r.stdout.strip()
+        except Exception:
+            return None
+        if not tid:
+            return None
+        _r = Path(root) if root else qb.ROOT
+        hits = (list((_r / "대기").glob(f"*{tid}*.md"))
+                + list((_r / "보조").glob(f"*{tid}*.md")))
+        if not hits:
+            continue                      # 이미 잡혔거나 사라짐
+        owner = ""
+        try:
+            for line in hits[0].read_text(encoding="utf-8", errors="ignore").split("\n")[:15]:
+                if line.startswith("owner:"):
+                    owner = line.split(":", 1)[1].strip().strip('"').strip("'")
+                    break
+        except Exception:
+            pass
+        if owner and owner.lower() not in (w, "any"):
+            continue                      # 남의 티켓은 건드리지 않는다
+        return tid
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description="대기열에서 내가 직접 다음 일 가져오기")
+    ap.add_argument("--who", required=True, help="내 이름 (pickle_2, keyring, cue, hermes, muse ...)")
+    ap.add_argument("--root", default=str(qb.ROOT))
+    ap.add_argument("--id", default="", help="이 티켓만 가져오기")
+    ap.add_argument("--size", default="", help="작음|중간|큼 만")
+    ap.add_argument("--max-est", type=int, default=0, help="예상 시간이 이 분 이하인 것만")
+    ap.add_argument("--show", type=int, default=5)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--check", action="store_true", help="가져간 티켓의 시작·진행 상태 점검")
+    ap.add_argument("--start-min", type=int, default=START_MIN)
+    ap.add_argument("--no-event", action="store_true")
+    ap.add_argument("--no-reap", action="store_true", help="다른 사람 티켓을 반납시키지 않음")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    if a.check:
+        return do_check(a)
+    # 밀기 우선: --id 를 안 줬고, 아직 내 진행중 티켓이 없을 때만
+    if not getattr(a, "id", "") and not getattr(a, "dry_run", False):
+        mine = qb.ROOT / "진행중" / (a.who or "")
+        already = list(mine.glob("*.md")) if mine.exists() else []
+        if not already:
+            pushed = _pull_dispatch_first(a.who, a.root)
+            if pushed:
+                a.id = pushed
+                print(f"[밀기] {pushed} 를 바로 받았어요 (기다리지 않음)")
+    return do_take(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,70 @@
+    <!-- DB 백업/복원 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">DB 백업/복원</span>
+            <span class="badge" id="backup-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            학습 DB(knowledge_*.db) 백업 관리. 자동 일일 백업 + 수동 백업/복원/무결성 검증/오래된 백업 정리.
+        </div>
+
+        <!-- 백업 목록 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 백업 목록</div>
+                <button class="btn-action" data-action="loadBackupList"> 새로고침</button>
+            </div>
+            <div id="backup-list" style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="muted">백업 목록을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 액션 버튼 -->
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
+            <button class="btn-primary" data-action="createBackup"> 수동 백업 생성</button>
+            <button class="btn-action" data-action="verifyLatestBackup"> 최신 백업 무결성 검사</button>
+            <button class="btn-action" data-action="testRestoreLatest"> 복원 테스트 (임시)</button>
+            <button class="btn-action" style="background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.3); color: #fbbf24;" data-action="pruneBackups"> 30일 이전 정리</button>
+        </div>
+
+        <!-- 복원 영역 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 백업에서 복원</div>
+            <div style="display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <select id="backup-restore-select" class="search-input" style="padding: 8px 12px;">
+                    <option value="">복원할 백업 선택 (먼저 새로고침)</option>
+                </select>
+                <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="restoreBackup"> 복원 실행</button>
+            </div>
+            <div class="muted" style="font-size: 0.75rem;"> 복원은 현재 DB를 덮어씁니다. 신중하게 실행하세요.</div>
+        </div>
+
+        <!-- 매니페스트/로그 -->
+        <div id="backup-manifest" style="margin-top: 16px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 8px;"> 마지막 백업 매니페스트</div>
+            <pre id="backup-manifest-content" style="font-size: 0.75rem; color: var(--text-sub); max-height: 200px; overflow: auto;"></pre>
+        </div>
+    </div>
+
+            </div>
+
+            <!-- 2. 개인화 & 마스터 서브탭 -->
+            <div id="settings-subtab-personal" style="display: none;">
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">서버 인프라 상태</span>
+                    <span class="badge">N100 런타임</span>
+                </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            관심 종목 등 개인화 값을 저장합니다. 발송 시간을 저장하면 다음 자동 브리핑 일정에도 반영됩니다.
+        </div>
+
+        <button id="settings-theme-toggle" class="settings-theme-control" type="button" data-action="toggleDashboardTheme" aria-pressed="false">
+            <span class="settings-theme-icon" aria-hidden="true"></span>
+            <span class="settings-theme-copy">
+                <strong id="settings-theme-label">밝은 테마 사용</strong>
+                <small id="settings-theme-hint">눈이 편한 밝은 화면으로 바꿉니다.</small>
+            </span>
+            <span class="settings-theme-arrow" aria-hidden="true">›</span>
+        </button>
+

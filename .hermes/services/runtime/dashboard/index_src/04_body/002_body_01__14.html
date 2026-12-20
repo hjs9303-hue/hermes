@@ -1,0 +1,57 @@
+        <!-- 4-11. 통합 투자 워크플로: 차트 + 전략 + 교재 원클릭 (NEW) -->
+        <div id="invest-subview-workflow" class="card" style="display: none; border: 1px solid rgba(59, 130, 246, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">통합 투자 워크플로 — 종목 하나로 차트·전략·교재 한 번에</span>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap: wrap;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        종목:
+                        <input id="workflow-ticker" type="text" placeholder="BTC-USD, 005930, AAPL..." style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text); width: 140px;" value="BTC-USD">
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="loadInvestmentWorkflow"> 실행</button>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content; background: #3b82f6; color: #fff;" data-action="generateChartAndStrategy"> 차트+전략 생성</button>
+                </div>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                종목 티커 입력 → [실행]으로 기존 데이터 조회, [차트+전략 생성]으로 실시간 차트 4종 + 전략 브리핑 + 교재 링크까지 원클릭 생성.
+            </div>
+
+            <!-- 차트 4종 프리뷰 -->
+            <div style="margin-bottom: 16px;">
+                <div style="font-weight: 600; color: #38bdf8; margin-bottom: 10px;"> 차트 4종 (사전 생성 시 즉시 확인 가능)</div>
+                <div id="workflow-charts-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px;">
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">주봉 차트</div>
+                        <div id="workflow-chart-weekly" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">일봉 차트</div>
+                        <div id="workflow-chart-daily" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">4시간봉 차트</div>
+                        <div id="workflow-chart-4h" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">기술분석 리포트 PDF</div>
+                        <div id="workflow-chart-pdf" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 전략 브리핑 -->
+            <div style="margin-bottom: 16px;">
+                <div style="font-weight: 600; color: #fbbf24; margin-bottom: 10px;"> 전략 브리핑 (실전 타점)</div>
+                <div id="workflow-strategy" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 14px; max-height: 350px; overflow-y: auto; font-size: 0.8rem; font-family: monospace; white-space: pre-wrap;">
+                    종목을 입력하고 [실행] 또는 [차트+전략 생성]을 누르세요.
+                </div>
+            </div>
+
+            <!-- 교재 링크 -->
+            <div>
+                <div style="font-weight: 600; color: #a78bfa; margin-bottom: 10px;"> 관련 교재 (지식 베이스)</div>
+                <div id="workflow-textbooks" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 14px; max-height: 200px; overflow-y: auto; font-size: 0.8rem;">
+                    <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                </div>
+            </div>
+        </div>
+

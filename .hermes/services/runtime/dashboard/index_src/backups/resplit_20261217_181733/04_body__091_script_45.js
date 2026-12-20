@@ -1,0 +1,1 @@
+<script src="/static/js/news-core.js?v=b4bf7333"></script>

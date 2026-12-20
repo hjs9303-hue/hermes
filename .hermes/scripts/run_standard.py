@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""반복 작업 표준 실행기 (261220-993 복구 · 261220-912 원클릭 5종 추가).
+
+261220-910 티켓이 번호 겹침으로 다른 일로 닫혀 이 파일이 실제로 없었고,
+선행으로 묶인 261220-911·916이 없는 파일을 기다렸다. 여기서 최소 표준
+명령만 0토큰으로 제공한다. 서버 재기동·삭제는 하지 않는다.
+
+261220-912(keyring_4): 대시보드 원클릭 운영 5종용 서브커맨드 3종 추가
+  clean-all  : 0원 청소 점검(미리보기, 삭제 없음) — zero_routines r16 --json
+  qa-all     : 4대 앱 HTTP 200 + JS 문법 검사 — app_health_zero_check.py
+  news-check : 뉴스 변화 감지 24시간 통계(읽기만) — news_change_brief.py --stats
+"""
+import argparse
+import ast
+import json
+import os
+import py_compile
+import re
+import subprocess
+import sys
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+HOME = Path.home()
+# 261220-HQ665 1단계 + 261220-1101: 경로·포트 상수는 config/system_ssot.json 한 곳에서만 읽는다.
+# 파일이 없거나 깨지면 빈 값으로 성공인 척하지 않고 _SSOT_ERROR에 남겨 ssot-check/queue-health가 실패로 낸다.
+SSOT_PATH = HOME / ".hermes/config/system_ssot.json"
+SSOT_REQUIRED = ("queue_root", "shared_root", "events_file", "dashboard_dir", "scripts_dir", "dashboard_port")
+
+
+def _load_ssot(path=SSOT_PATH):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 - 실패를 숨기지 않고 그대로 돌려준다
+        return {}, f"{type(exc).__name__}: {exc}"
+    if not isinstance(data, dict) or not data:
+        return {}, "system_ssot.json이 비었거나 객체가 아닙니다"
+    return data, ""
+
+
+def _validate_ssot(data):
+    """(문제 목록) — 필수 키 누락·빈 값·없는 경로·포트 이상을 모두 문제로 센다."""
+    problems = []
+    for key in SSOT_REQUIRED:
+        val = data.get(key)
+        if val is None or val == "":
+            problems.append(f"{key} 없음/빈 값")
+    for key in ("queue_root", "shared_root", "dashboard_dir", "scripts_dir"):
+        val = data.get(key)
+        if val and not Path(val).exists():
+            problems.append(f"{key} 경로 없음: {val}")
+    port = data.get("dashboard_port")
+    if port is not None and not (isinstance(port, int) and 1 <= port <= 65535):
+        problems.append(f"dashboard_port 이상: {port!r}")
+    return problems
+
+
+_SSOT, _SSOT_ERROR = _load_ssot()
+QUEUE_ROOT = Path(_SSOT["queue_root"]) if _SSOT.get("queue_root") else None
+DASHBOARD = Path(_SSOT.get("dashboard_dir") or HOME / ".hermes/services/runtime/dashboard")
+SCRIPTS = Path(_SSOT.get("scripts_dir") or HOME / ".hermes/scripts")
+DASHBOARD_PORT = _SSOT.get("dashboard_port")
+
+COMMANDS = [
+    ("list", "표준 명령 목록"),
+    ("queue-health", "큐 폴더 건수와 부하"),
+    ("deploy-check", "대시보드 서버 문법검사 + 로컬 HTTP 확인 (재기동 없음, --quick은 문법만)"),
+    ("clean-all", "0원 청소 점검(미리보기, 삭제 없음): /tmp·.bak 정리 대상 수"),
+    ("qa-all", "4대 앱 로컬·공개 HTTP 200 + JS 문법 검사 (0원)"),
+    ("news-check", "뉴스 변화 감지 최근 24시간 통계 (읽기만)"),
+    ("split-verify", "원본 파일 심볼이 분할 모듈에 다 있는지 대조"),
+    ("ticket-lint", "대기 티켓 머리말 누락·중복 번호 점검"),
+    ("ssot-check", "system_ssot.json 필수 키·경로·포트 검증 (문제 있으면 실패)"),
+    ("giant-files", "거대 파일 실측 순서표 (조립 결과물 표시, 읽기만)"),
+    ("packet-check", "작업패킷 JSON이 소형 배치 스키마(target 1~2개·10분 컷)를 지키는지 검증"),
+    ("map-tags", "조사지도 파일명을 P1~P8 프로젝트로 0원 자동 태깅해 건수 보고 (읽기만)"),
+    ("bak-scan", "스킬 폴더 .bak/backups dry-run 스캔·매핑 생성 (이동·삭제 없음)"),
+]
+
+
+def cmd_list(_a):
+    for name, desc in COMMANDS:
+        print(f"{name}: {desc}")
+    return 0
+
+
+def cmd_queue_health(a):
+    if not a.root and QUEUE_ROOT is None:
+        print(f"queue-health FAIL: system_ssot.json에서 queue_root를 못 읽음 ({_SSOT_ERROR or '키 없음'})")
+        return 1
+    root = Path(a.root) if a.root else QUEUE_ROOT
+    total = 0
+    for sub in ("대기", "진행중", "보류", "완료", "제안함"):
+        d = root / sub
+        n = len(list(d.rglob("*.md"))) if d.exists() else 0
+        total += n
+        print(f"{sub}: {n}")
+    print(f"합계: {total}")
+    try:
+        print("loadavg: " + " ".join(f"{x:.2f}" for x in os.getloadavg()))
+    except OSError:
+        pass
+    return 0
+
+
+def cmd_deploy_check(a):
+    files = []
+    server = DASHBOARD / "server.py"
+    if server.exists():
+        files.append(server)
+    routes = DASHBOARD / "routes"
+    if routes.is_dir():
+        files += sorted(routes.glob("*.py"))
+    if not files:
+        print("deploy-check FAIL: 검사할 서버 파일이 없습니다")
+        return 1
+    bad = []
+    for f in files:
+        try:
+            py_compile.compile(str(f), doraise=True)
+        except Exception as exc:  # noqa: BLE001 - 검사 결과를 그대로 보고
+            bad.append(f"{f.name}: {exc}")
+    print(f"문법검사: {len(files) - len(bad)}/{len(files)} 통과")
+    for b in bad:
+        print("FAIL " + b)
+    if bad:
+        return 1
+    if a.quick:
+        print("deploy-check OK (quick, HTTP 생략)")
+        return 0
+    url = a.url or (f"http://127.0.0.1:{DASHBOARD_PORT}/" if DASHBOARD_PORT else "")
+    if not url:
+        print("deploy-check FAIL: system_ssot.json에 dashboard_port가 없어 HTTP 확인 주소를 모릅니다")
+        return 1
+    try:
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            print(f"HTTP {resp.status} {url}")
+            return 0 if resp.status < 400 else 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"deploy-check FAIL: HTTP 확인 실패 {exc}")
+        return 1
+
+
+def cmd_clean_all(_a):
+    """0원 청소 점검 — 미리보기만. 파일을 지우지 않는다."""
+    if not (SCRIPTS / "zero_routines.py").exists():
+        print("clean-all FAIL: zero_routines.py 없음")
+        return 1
+    try:
+        cp = subprocess.run(
+            [sys.executable, str(SCRIPTS / "zero_routines.py"), "--only=r16", "--json"],
+            capture_output=True, text=True, timeout=45,
+        )
+        d = json.loads((cp.stdout or "").strip() or "{}")
+        res = (d.get("results") or [{}])[0]
+        print("청소 점검(미리보기, 삭제 없음): " + str(res.get("summary", ""))[:200])
+        print("이번 호출 적용 여부: " + ("적용" if d.get("apply") else "미리보기 — 파일 삭제 0"))
+        print("실제 정리는 기존 일일 루틴(r16 --apply)이 맡는다")
+        return 0 if res.get("ok") else 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"clean-all FAIL: {str(exc)[:160]}")
+        return 1
+
+
+def cmd_qa_all(_a):
+    """4대 앱 건강검진(0원) — app_health_zero_check.py."""
+    script = SCRIPTS / "app_health_zero_check.py"
+    if not script.exists():
+        print("qa-all FAIL: app_health_zero_check.py 없음")
+        return 1
+    try:
+        cp = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+        lines = [ln for ln in (cp.stdout or "").splitlines() if ln.strip()]
+        last = lines[-1] if lines else "(출력 없음)"
+        print("앱 건강검진: " + last[:200])
+        print("판정: " + ("통과" if cp.returncode == 0 else "확인 필요"))
+        bad = [ln for ln in lines[:-1] if "FAIL" in ln or "NG" in ln][:1]
+        print("참고: " + (bad[0][:160] if bad else "실패 줄 없음"))
+        return 0 if cp.returncode == 0 else 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"qa-all FAIL: {str(exc)[:160]}")
+        return 1
+
+
+def cmd_news_check(_a):
+    """뉴스 변화 감지 24시간 통계 — 읽기만(--stats)."""
+    script = SCRIPTS / "news_change_brief.py"
+    if not script.exists():
+        print("news-check FAIL: news_change_brief.py 없음")
+        return 1
+    try:
+        cp = subprocess.run([sys.executable, str(script), "--stats"], capture_output=True, text=True, timeout=60)
+        lines = [ln for ln in (cp.stdout or "").splitlines() if ln.strip()]
+        for ln in lines[:3]:
+            print(ln[:220])
+        if not lines:
+            print("news-check: 출력 없음 (rc=%s)" % cp.returncode)
+        return 0 if cp.returncode == 0 else 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"news-check FAIL: {str(exc)[:160]}")
+        return 1
+
+
+def _symbols(path):
+    tree = ast.parse(Path(path).read_text(encoding="utf-8", errors="replace"))
+    return {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+
+
+def cmd_split_verify(a):
+    orig = _symbols(a.original)
+    have = set()
+    for m in a.modules:
+        have |= _symbols(m)
+    missing = sorted(orig - have)
+    print(f"원본 심볼 {len(orig)}개, 분할 모듈 심볼 {len(have)}개, 누락 {len(missing)}개")
+    for name in missing:
+        print("MISSING " + name)
+    return 1 if missing else 0
+
+
+def cmd_ticket_lint(a):
+    root = Path(a.root) if a.root else QUEUE_ROOT
+    wait = root / "대기"
+    files = sorted(wait.glob("*.md")) if wait.exists() else []
+    ids = []
+    missing = 0
+    for p in files[: a.limit] if a.limit else files:
+        head = p.read_text(encoding="utf-8", errors="replace")[:3000]
+        m = re.search(r'^id:\s*"?([^"\n]+)', head, re.M)
+        if not m or not re.search(r"^title:", head, re.M):
+            missing += 1
+            print(f"머리말 누락: {p.name}")
+        if m:
+            ids.append(m.group(1).strip())
+    dup = [k for k, v in Counter(ids).items() if v > 1]
+    print(f"대기 검사 {len(files)}건, 머리말 누락 {missing}건, 중복 번호 {len(dup)}건")
+    for d in dup:
+        print("DUP " + d)
+    return 0
+
+
+def cmd_ssot_check(_a):
+    if _SSOT_ERROR:
+        print(f"ssot-check FAIL: {SSOT_PATH} 읽기 실패 {_SSOT_ERROR}")
+        return 1
+    problems = _validate_ssot(_SSOT)
+    if problems:
+        for p in problems:
+            print("FAIL " + p)
+        print(f"ssot-check FAIL: 문제 {len(problems)}건")
+        return 1
+    print(f"ssot-check OK: 필수 {len(SSOT_REQUIRED)}키·경로 존재·포트 {DASHBOARD_PORT}")
+    return 0
+
+
+def _giant_files(roots, min_lines=1000):
+    """(줄수, 바이트, 경로, 조립결과물여부) 목록. 못 읽은 파일은 세지 않고, 빈 결과는 호출 쪽에서 실패로 낸다."""
+    rows = []
+    for base, patterns in roots:
+        base = Path(base)
+        if not base.is_dir():
+            continue
+        for pat in patterns:
+            for p in base.glob(pat):
+                if ".bak" in p.name or p.name.startswith("."):
+                    continue
+                try:
+                    data = p.read_bytes()
+                except OSError:
+                    continue
+                lines = data.count(b"\n") + 1
+                if lines < min_lines:
+                    continue
+                assembled = (p.parent / f"{p.stem}_src" / "build.py").exists()
+                rows.append((lines, len(data), str(p), assembled))
+    return sorted(rows, reverse=True)
+
+
+def cmd_giant_files(a):
+    rows = _giant_files([(SCRIPTS, ("*.py",)), (DASHBOARD, ("*.py", "*.html"))],
+                        min_lines=a.min_lines)
+    if not rows:
+        print(f"giant-files FAIL: {a.min_lines}줄 이상 파일을 하나도 못 찾음 (경로 확인 필요)")
+        return 1
+    for lines, size, path, assembled in rows[:a.limit]:
+        mark = "조립결과물(조각만 수정)" if assembled else "직접 파일"
+        print(f"{lines:6d}줄 {size:7d}B {mark} {path}")
+    print(f"giant-files OK: {min(a.limit, len(rows))}/{len(rows)}건 표시")
+    return 0
+
+
+PACKET_SCHEMA = HOME / ".hermes/config/work_packet_schema.json"
+PACKET_REQUIRED = ("id", "title", "target_files", "minutes", "purpose", "verify")
+
+
+def _validate_packet(data):
+    """소형 배치 작업패킷 문제 목록. 빈 값·우산(target 3개 이상)·10분 초과를 모두 문제로 센다."""
+    if not isinstance(data, dict) or not data:
+        return ["패킷이 비었거나 객체가 아닙니다"]
+    problems = []
+    for key in PACKET_REQUIRED:
+        if data.get(key) in (None, "", []):
+            problems.append(f"{key} 없음/빈 값")
+    files = data.get("target_files")
+    if isinstance(files, list):
+        if not 1 <= len(files) <= 2:
+            problems.append(f"target_files {len(files)}개 (1~2개만 허용, 3개 이상은 우산이라 분할 필요)")
+        if any(not isinstance(f, str) or not f.strip() for f in files):
+            problems.append("target_files에 빈 항목")
+    elif files is not None:
+        problems.append("target_files는 목록이어야 합니다")
+    minutes = data.get("minutes")
+    if minutes is not None and not (isinstance(minutes, int) and 1 <= minutes <= 10):
+        problems.append(f"minutes 이상: {minutes!r} (1~10분 컷만 허용)")
+    return problems
+
+
+def cmd_packet_check(a):
+    try:
+        schema = json.loads(PACKET_SCHEMA.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"packet-check FAIL: 스키마 읽기 실패 {exc}")
+        return 1
+    if schema.get("required") != list(PACKET_REQUIRED):
+        print("packet-check FAIL: 스키마 required가 검증기와 어긋납니다")
+        return 1
+    try:
+        data = json.loads(Path(a.file).read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"packet-check FAIL: 패킷 읽기 실패 {exc}")
+        return 1
+    problems = _validate_packet(data)
+    if problems:
+        for p in problems:
+            print("FAIL " + p)
+        print(f"packet-check FAIL: 문제 {len(problems)}건")
+        return 1
+    print(f"packet-check OK: {data['id']} target {len(data['target_files'])}개·{data['minutes']}분 컷")
+    return 0
+
+
+MAP_TAGS = HOME / ".hermes/config/research_map_tags.json"
+
+
+def _classify_map_name(name, rules):
+    """(주태그, 부태그 목록, 미매칭여부). 복수 매칭이면 낮은 번호가 주태그, 미매칭은 P8."""
+    low = name.lower()
+    hits = [r["project"] for r in rules
+            if any(k.lower() in low for k in r.get("keywords", []))]
+    if not hits:
+        return "P8", [], True
+    return hits[0], hits[1:], False
+
+
+def cmd_map_tags(a):
+    try:
+        rules = json.loads(MAP_TAGS.read_text(encoding="utf-8"))["rules"]
+    except Exception as exc:  # noqa: BLE001
+        print(f"map-tags FAIL: 룰셋 읽기 실패 {exc}")
+        return 1
+    if len(rules) != 8:
+        print(f"map-tags FAIL: 룰이 8개가 아님 ({len(rules)}개)")
+        return 1
+    shared = Path(_SSOT.get("shared_root") or "")
+    folder = Path(a.dir) if a.dir else shared / "조사지도"
+    if not folder.is_dir():
+        print(f"map-tags FAIL: 조사지도 폴더 없음 {folder}")
+        return 1
+    names = sorted(p.name for p in folder.iterdir() if p.is_file() and p.suffix == ".md")
+    if not names:
+        print("map-tags FAIL: 조사지도 md 파일이 0건 (빈 결과 성공 아님)")
+        return 1
+    counts = Counter(); unmatched = 0; samples = []
+    for name in names:
+        primary, _sub, miss = _classify_map_name(name, rules)
+        counts[primary] += 1
+        unmatched += 1 if miss else 0
+        if miss and len(samples) < a.limit:
+            samples.append(name)
+    names_by = {r["project"]: r["name"] for r in rules}
+    for proj in sorted(counts):
+        print(f"{proj} {names_by.get(proj, '')}: {counts[proj]}건")
+    print(f"합계 {len(names)}건 · 미매칭 P8 {unmatched}건")
+    for s in samples:
+        print("미매칭 예: " + s)
+    return 0
+
+
+BAK_SKIP_DIRS = {"인우", "flag", "private", ".git", "__pycache__"}
+
+
+def _bak_scan(root):
+    """읽기 전용 스캔. (전체, bak, backups안, SKILL.md, 후보 상대경로 목록)"""
+    root = Path(root)
+    total = bak = in_backups = skillmd = 0
+    candidates = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in BAK_SKIP_DIRS]
+        rel_dir = Path(dirpath).relative_to(root)
+        for fn in filenames:
+            total += 1
+            is_bak = ".bak" in fn
+            is_backup = "backups" in rel_dir.parts
+            bak += 1 if is_bak else 0
+            in_backups += 1 if is_backup else 0
+            skillmd += 1 if fn == "SKILL.md" else 0
+            if is_bak or is_backup:
+                candidates.append(str(rel_dir / fn))
+    return total, bak, in_backups, skillmd, sorted(candidates)
+
+
+def cmd_bak_scan(a):
+    shared = Path(_SSOT.get("shared_root") or "")
+    roots = [Path(a.root)] if a.root else [shared / "스킬", HOME / ".hermes/skills"]
+    mapping = []
+    for root in roots:
+        if not root.is_dir():
+            print(f"bak-scan FAIL: 폴더 없음 {root}")
+            return 1
+        total, bak, in_backups, skillmd, candidates = _bak_scan(root)
+        if total == 0:
+            print(f"bak-scan FAIL: 파일 0건 {root} (빈 결과 성공 아님)")
+            return 1
+        print(f"{root}: 전체 {total} · .bak {bak} · backups안 {in_backups} · SKILL.md {skillmd} · 이동후보 {len(candidates)}")
+        # 이동 매핑은 설계팩 대상인 공유/스킬만. 다른 루트는 건수 보고만 한다.
+        if shared and str(root).startswith(str(shared)):
+            for rel in candidates:
+                mapping.append({"source": str(root / rel),
+                                "target": str(shared / "archive/skills_261220/backups" / rel)})
+    if a.mapping_out:
+        out = Path(a.mapping_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"dry_run": True, "delete_count": 0, "count": len(mapping),
+                                   "note": "이동은 승인 뒤에만. 롤백은 매핑 역순 원복.",
+                                   "mapping": mapping}, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"dry-run 매핑 {len(mapping)}건 -> {out} (이동·삭제 0건)")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="run_standard.py", description="반복 작업 표준 실행기")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="표준 명령 목록")
+    p = sub.add_parser("queue-health", help="큐 폴더 건수와 부하")
+    p.add_argument("--root", default="")
+    p = sub.add_parser("deploy-check", help="서버 문법검사 + 로컬 HTTP 확인")
+    p.add_argument("--quick", action="store_true", help="문법검사만")
+    p.add_argument("--url", default="", help="비우면 system_ssot.json의 dashboard_port 사용")
+    sub.add_parser("clean-all", help="0원 청소 점검(미리보기, 삭제 없음)")
+    sub.add_parser("qa-all", help="4대 앱 HTTP 200 + JS 문법 검사")
+    sub.add_parser("news-check", help="뉴스 변화 감지 24시간 통계")
+    p = sub.add_parser("split-verify", help="원본 심볼 누락 대조")
+    p.add_argument("original")
+    p.add_argument("modules", nargs="+")
+    sub.add_parser("ssot-check", help="system_ssot.json 필수 키·경로·포트 검증")
+    p = sub.add_parser("giant-files", help="거대 파일 실측 순서표 (읽기만)")
+    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--min-lines", type=int, default=1000)
+    p = sub.add_parser("packet-check", help="작업패킷 JSON 소형 배치 스키마 검증")
+    p.add_argument("file")
+    p = sub.add_parser("map-tags", help="조사지도 P1~P8 자동 태깅 건수 (읽기만)")
+    p.add_argument("--dir", default="")
+    p.add_argument("--limit", type=int, default=5)
+    p = sub.add_parser("bak-scan", help="스킬 .bak/backups dry-run 스캔 (이동·삭제 없음)")
+    p.add_argument("--root", default="")
+    p.add_argument("--mapping-out", default="")
+    p = sub.add_parser("ticket-lint", help="대기 티켓 머리말·중복 번호 점검")
+    p.add_argument("--root", default="")
+    p.add_argument("--limit", type=int, default=0)
+    a = parser.parse_args(argv)
+    fn = {"list": cmd_list, "queue-health": cmd_queue_health,
+          "deploy-check": cmd_deploy_check, "clean-all": cmd_clean_all,
+          "qa-all": cmd_qa_all, "news-check": cmd_news_check,
+          "split-verify": cmd_split_verify, "ticket-lint": cmd_ticket_lint,
+          "ssot-check": cmd_ssot_check, "giant-files": cmd_giant_files, "packet-check": cmd_packet_check, "map-tags": cmd_map_tags, "bak-scan": cmd_bak_scan}[a.cmd]
+    return fn(a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

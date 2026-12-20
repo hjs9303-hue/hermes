@@ -1,0 +1,222 @@
+model:
+  base_url: https://integrate.api.nvidia.com/v1
+  default: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+  max_tokens: 8192
+  provider: nvidia
+fallback_providers:
+  - provider: nvidia
+    model: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+    base_url: https://integrate.api.nvidia.com/v1
+agent:
+  restart_drain_timeout: 120
+  api_max_retries: 3
+  gateway_startup_restore_drain_timeout: 15
+  tool_allowlist:
+    - search_files
+    - read_file
+    - write_file
+    - terminal
+    - web_search
+    - patch
+    - execute_code
+    - memory
+    - session_search
+    - skill_view
+web:
+  backend: firecrawl
+  use_gateway: true
+browser:
+  cloud_provider: browser-use
+  use_gateway: true
+compression:
+  enabled: true
+  threshold: 0.65
+  hygiene_threshold: 0.65
+  max_attempts: 2
+  proactive_prune_tokens: 6000
+  proactive_prune_min_reclaim_tokens: 512
+  hygiene_hard_message_limit: 1000
+  hygiene_timeout_seconds: 20
+  hygiene_total_ceiling_seconds: 45
+  hygiene_failure_cooldown_seconds: 300
+  context_timeout_seconds: 30
+  context_total_ceiling_seconds: 60
+display:
+  file_mutation_verifier: false
+  credits_notices: false
+  turn_completion_explainer: false
+  language: ko
+  tool_progress_grouping: accumulate
+  runtime_footer:
+    enabled: false
+  live_status: full
+  tool_progress_mode: new
+tts:
+  provider: openai
+  use_gateway: true
+stt:
+  provider: openai
+  use_gateway: true
+memory:
+  memory_enabled: true
+  memory_char_limit: 5000
+skills:
+  external_dirs:
+    - /home/fred9303/.hermes/skills
+telegram:
+  home_channel: 5579592681
+  send_non_retryable_codes:
+    - 400
+    - 403
+    - 404
+  send_retry_max: 3
+  token_file: /home/fred9303/.hermes/resources/secrets/telegram/bots/jiwoo_hermes_bot.secret
+approvals:
+  destructive_slash_confirm: false
+command_allowlist:
+  - copy/move file into system config path
+  - script execution via heredoc
+  - telegram
+  - shell command via -c/-lc flag
+  - overwrite project env/config via redirection
+  - force kill processes
+  - stop/restart system service
+  - execute_code
+  - script execution via -e/-c flag
+security:
+  redact_secrets: true
+cron:
+  failure_notify: true
+  retry_max: 3
+kanban:
+  dispatch_in_gateway: true
+gateway:
+  default_profile: jiwoo_hermes_bot
+  multiplex_profiles: true
+  profile_routes:
+    - bot_id: '8454891794'
+      name: jiwoo
+      platform: telegram
+      profile: jiwoo_hermes_bot
+    - bot_id: '8811244832'
+      name: investing
+      platform: telegram
+      profile: jiwoo_investing_bot
+    - bot_id: '8208216099'
+      name: supervisor
+      platform: telegram
+      profile: supervisor_bot
+onboarding:
+  seen:
+    busy_input_prompt: true
+    openclaw_residue_cleanup: true
+    tool_progress_prompt: true
+lsp:
+  enabled: false
+  install_strategy: 'off'
+proxy:
+  enabled: true
+  tunnel_port: 9092
+_config_version: 57
+image_gen:
+  use_gateway: true
+known_builtin_toolsets:
+  cli:
+    - browser
+    - clarify
+    - code_execution
+    - computer_use
+    - connections
+    - context_engine
+    - cronjob
+    - delegation
+    - discord
+    - discord_admin
+    - file
+    - homeassistant
+    - image_gen
+    - memory
+    - session_search
+    - skills
+    - spotify
+    - stt
+    - terminal
+    - todo
+    - tts
+    - video
+    - video_gen
+    - vision
+    - web
+    - x_search
+    - yuanbao
+known_plugin_toolsets:
+  cli:
+    - a2a
+    - spotify
+  telegram:
+    - spotify
+llm_policy_file: /home/fred9303/.hermes/config/routing_preference.yaml
+mcp_servers:
+  officecli:
+    args:
+      - mcp
+      - stdio
+      - --connect-timeout
+      - '60'
+    command: /home/fred9303/.local/bin/officecli
+    enabled: false
+platform_toolsets:
+  cli:
+    - browser
+    - clarify
+    - code_execution
+    - computer_use
+    - connections
+    - cronjob
+    - delegation
+    - file
+    - image_gen
+    - memory
+    - session_search
+    - skills
+    - terminal
+    - todo
+    - tts
+    - vision
+    - web
+  telegram:
+    - browser
+    - clarify
+    - code_execution
+    - computer_use
+    - connections
+    - cronjob
+    - delegation
+    - file
+    - governance
+    - image_gen
+    - memory
+    - session_search
+    - skills
+    - terminal
+    - todo
+    - tts
+    - vision
+    - web
+platforms:
+  telegram:
+    enabled: true
+    home_channel: 5579592681
+    token_file: /home/fred9303/.hermes/resources/secrets/telegram/bots/jiwoo_hermes_bot.secret
+plugins:
+  disabled: []
+  enabled:
+    - hermes-self-review
+    - investment_analysis
+    - planning-with-files
+session:
+  cleanup_on_new: true
+system_prompt: '공유 운영 정책은 /home/fred9303/.hermes/governance/HERMES_RUNTIME_POLICY.md를 따른다.
+
+  사용자가 종목명만 제공하면 차트 분석을 우선 실행하고 정본 리포트를 작성·전송한다.'
+version: 1.0.0

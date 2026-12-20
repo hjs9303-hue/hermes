@@ -1,0 +1,318 @@
+<style>
+/* ==== muse2 design v33 20261215: 움직임을 자연스럽게 다듬기 ==== */
+@keyframes mwTabIn{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}
+html body #view.mw-tab-in{animation:mwTabIn .34s cubic-bezier(.22,1,.36,1) both!important;}
+html body button{
+  transition:transform .22s cubic-bezier(.22,1,.36,1),
+             background .22s ease,color .22s ease,opacity .22s ease,
+             box-shadow .22s ease!important;
+}
+html body button:active{transform:scale(.985)!important;}
+html body .tabbar button.on{transform:none!important;}
+html body .tabbar button.on svg{transform:scale(1.08)!important;}
+html body .tabbar button svg{transition:transform .3s cubic-bezier(.22,1,.36,1)!important;}
+html body .hero::after{animation-duration:6s!important;opacity:.55;}
+html body .hero{animation-duration:5s!important;}
+html body .full .lyr-btn,
+html body .chip{transition:background .25s ease,color .25s ease,transform .22s cubic-bezier(.22,1,.36,1)!important;}
+html body .rail{scroll-behavior:smooth;}
+</style>
+<style>
+/* muse2 design v34: 가사가 음량 판에 가려지지 않게 */
+html body .full.lyr-on .f-lyr-body{padding-right:56px!important;box-sizing:border-box!important;}
+html body .full .pn-panel{margin-bottom:2px!important;}
+</style>
+<style>
+/* ==== muse2 design v35 20261215: 음량 판은 음소거 버튼을 눌러야 떠요 ==== */
+html body .full .vol-vert{
+  opacity:0!important;pointer-events:none!important;
+  transform:translateY(-50%) translateX(14px)!important;
+  transition:opacity .3s cubic-bezier(.22,1,.36,1),transform .3s cubic-bezier(.22,1,.36,1)!important;
+}
+html body .full.mw-vol-show .vol-vert{
+  opacity:1!important;pointer-events:auto!important;
+  transform:translateY(-50%) translateX(0)!important;
+}
+</style>
+<script>
+/* muse2 volume show v35: 스피커 버튼을 누르면 음량 판이 뜨고 잠시 뒤 사라져요 */
+(function(){
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    var full=document.querySelector('.full');
+    if(!full){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 늦은 재생화면 재시도
+    function show(){
+      full.classList.add('mw-vol-show');
+      clearTimeout(full._mwVolTimer);
+      full._mwVolTimer=setTimeout(function(){full.classList.remove('mw-vol-show')},4500);
+    }
+    if(!full.dataset.mwVolShow){full.dataset.mwVolShow='1'; // 261220-MD2038C 클릭 중복 방지
+    full.addEventListener('click',function(e){
+      var btn=e.target.closest&&e.target.closest('button');
+      if(!btn)return;
+      if(btn.id==='fMuteBtn'||btn.classList.contains('mute-btn')){
+        if(!full.classList.contains('mw-vol-show')){
+          /* 처음 누르면 음소거하지 않고 음량 판만 띄워요 */
+          e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+        }
+        show();
+      }
+    },true);}
+    var wrap=document.getElementById('volVert');
+    if(!wrap){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 음량판 늦으면 다시
+    if(!wrap.dataset.mwVolWrap){wrap.dataset.mwVolWrap='1'; // 261220-MD2038C 중복 방지
+      wrap.addEventListener('pointerdown',function(){
+        clearTimeout(full._mwVolTimer);
+      },true);
+      wrap.addEventListener('pointerup',function(){
+        clearTimeout(full._mwVolTimer);
+        full._mwVolTimer=setTimeout(function(){full.classList.remove('mw-vol-show')},3000);
+      },true);
+    }
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<style>
+/* ==== muse2 design v36 20261215: 반짝임 제거, 눈 편하게 ==== */
+html body #view.mw-tab-in{animation:none!important;}
+html body .hero{animation:none!important;}
+html body .hero::after{display:none!important;}
+html body .hero .crown,html body .hero .badge{animation:none!important;}
+html body button{transition:background .15s ease,color .15s ease!important;}
+html body button:active{transform:none!important;}
+html body .tabbar button svg{transition:none!important;}
+html body .tabbar button.on svg{transform:none!important;}
+html body .chip.on,html body .chip.active{animation:none!important;}
+html body .full .f-art.mw-art-in{animation:none!important;}
+html body .ex-card.mw-flip,html body .ex-roul.mw-roul-in{animation:none!important;}
+html body .toast{animation:none!important;}
+</style>
+<style>
+/* muse2 design v37: 맨 아래 잡티 제거 */
+body:has(.full.open) .mini{display:none!important;}
+html body .full .pn-panel{box-shadow:none!important;}
+html body .full{border-bottom:none!important;}
+</style>
+<style>
+/* ==== muse2 design v38 20261215: 영상 모드 가사 자막 자리 ==== */
+html body .full .mw-vid-lyr{z-index:30!important;bottom:38%!important;}
+html body .full .mw-vid-lyr-btn{z-index:31!important;}
+</style>
+<script>
+/* muse2 video lyrics v38: 싱크 가사가 없으면 알려줘요 */
+(function(){
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    var full=document.querySelector('.full');
+    if(!full){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C
+    if(full.dataset.mwVidLyr2)return;
+    full.dataset.mwVidLyr2='1';
+    full.addEventListener('click',function(e){
+      var btn=e.target.closest&&e.target.closest('.mw-vid-lyr-btn');
+      if(!btn)return;
+      setTimeout(function(){
+        if(!full.classList.contains('mw-vid-lyr-on'))return;
+        var cur=document.querySelector('.f-lyr-body .lyr-line.cur, .f-lyr-body .cur');
+        if(!cur||!cur.textContent.trim()){
+          if(window.toast)toast('이 곡은 싱크 가사가 없어요');
+        }
+      },1200);
+    },true);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<style>
+/* muse2 design v39: 앱 설치 버튼 */
+.mw-install-btn{
+  position:fixed;right:14px;bottom:118px;z-index:80;display:none;
+  border:none;border-radius:999px;padding:11px 18px;cursor:pointer;
+  background:linear-gradient(135deg,#c91d38,#d92644);color:#fff;
+  font-family:inherit;font-size:14px;font-weight:800;
+  box-shadow:0 10px 26px rgba(229,72,77,.4);
+}
+.mw-install-btn.show{display:block;}
+</style>
+<script>
+/* muse2 install+volume v39: 설치 버튼과 음량 막대 연동 */
+(function(){
+  var deferred=null;var _mwInstalled=false; /* 261220-MD2000A */
+  window.addEventListener('beforeinstallprompt',function(e){
+    e.preventDefault();if(_mwInstalled)return;deferred=e;
+    var b=document.querySelector('.mw-install-btn');
+    if(b)b.classList.add('show');
+  });
+  window.addEventListener('appinstalled',function(){ /* 261220-MD2000A 설치 뒤 잔류 방지 */
+    _mwInstalled=true;deferred=null;
+    var b=document.querySelector('.mw-install-btn');
+    if(b)b.classList.remove('show');
+  });
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    if(!document.body){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C
+    if(!document.querySelector('.mw-install-btn')){
+      var btn=document.createElement('button');
+      btn.type='button';btn.className='mw-install-btn';
+      btn.textContent='앱으로 설치하기';
+      document.body.appendChild(btn);
+      btn.addEventListener('click',function(){ /* 261220-MD2000A 거절·실패 방어 */
+        if(!deferred){if(window.toast)toast('브라우저 메뉴에서 홈 화면에 추가를 눌러 주세요');return;}
+        var ev=deferred;deferred=null;btn.classList.remove('show');
+        try{
+          var pr=ev.prompt();
+          if(pr&&pr.catch)pr.catch(function(){if(window.toast)toast('브라우저 메뉴에서 홈 화면에 추가를 눌러 주세요');});
+          if(ev.userChoice&&ev.userChoice.then)ev.userChoice.then(function(c){
+            if(c&&c.outcome==='accepted'){_mwInstalled=true;}
+            /* 거절은 기억하지 않아요: 다음 beforeinstallprompt에 다시 안내해요 */
+          }).catch(function(){});
+        }catch(e){if(window.toast)toast('브라우저 메뉴에서 홈 화면에 추가를 눌러 주세요');}
+      });
+      if(deferred)btn.classList.add('show');
+    }
+    /* 소리 크기가 밖에서 바뀌면 음량 막대도 따라가요 */
+    ['aud','audB'].forEach(function(id){
+      var a=document.getElementById(id);
+      if(!a||a.dataset.mwVolSync)return;
+      a.dataset.mwVolSync='1';
+      a.addEventListener('volumechange',function(){
+        var fill=document.getElementById('volVertFill');
+        var thumb=document.getElementById('volVertThumb');
+        var v=a.muted?0:a.volume;
+        if(fill)fill.style.height=(v*100)+'%';
+        if(thumb)thumb.style.bottom=(v*100)+'%';
+      });
+    });
+    /* 잠금 화면·알림에서 곡 정보와 버튼이 보이게 */
+    if('mediaSession' in navigator){
+      var title=document.getElementById('fTitle');
+      if(title&&!title.dataset.mwMs){
+        title.dataset.mwMs='1';
+        new MutationObserver(function(){
+          try{
+            navigator.mediaSession.metadata=new MediaMetadata({
+              title:title.textContent.trim(),
+              artist:(document.getElementById('fSub')||{}).textContent||''
+            });
+          }catch(e){}
+        }).observe(title,{childList:true,characterData:true,subtree:true});
+      }
+    }
+    if((!document.getElementById('aud')||!document.getElementById('fTitle'))&&_tries++<20)setTimeout(setup,500); // 261220-MD2038C 늦은 재생 요소·제목 재시도
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<script>
+/* muse2 worldcup scroll v40: 짧게 듣기를 눌러도 화면이 맨 위로 가지 않아요 */
+(function(){
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    var view=document.getElementById('view');
+    if(!view){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 늦은 화면 재시도
+    if(view.dataset.mwWcScroll)return;
+    view.dataset.mwWcScroll='1';
+    view.addEventListener('click',function(e){
+      var btn=e.target.closest&&e.target.closest('[data-act="ex-wc-preview"],[data-act="ex-wc-pick"]');
+      if(!btn)return;
+      var y=window.scrollY;
+      [30,120,300,600].forEach(function(ms){
+        setTimeout(function(){
+          if(Math.abs(window.scrollY-y)>4)window.scrollTo(0,y);
+        },ms);
+      });
+    },true);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<script>
+/* muse2 scroll keep v41: 블라인드·월드컵 버튼을 눌러도 화면 자리 고정 */
+(function(){
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    var view=document.getElementById('view');
+    if(!view){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 늦은 화면 재시도
+    if(view.dataset.mwScrollKeep)return;
+    view.dataset.mwScrollKeep='1';
+    view.addEventListener('click',function(e){
+      var btn=e.target.closest&&e.target.closest(
+        '[data-act^="ex-blind"],[data-act^="ex-wc"],[data-act="ex-roulette"]');
+      if(!btn)return;
+      var y=window.scrollY;
+      [30,120,300,600,1000].forEach(function(ms){
+        setTimeout(function(){
+          if(Math.abs(window.scrollY-y)>4)window.scrollTo(0,y);
+        },ms);
+      });
+    },true);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<style>
+/* muse2 design v42: 영상 안내 문구는 잠시만 */
+html body .vid-load{transition:opacity .4s ease;}
+html body .vid-load.mw-fade{opacity:0!important;pointer-events:none!important;}
+</style>
+<script>
+/* muse2 video first v42: 영상 탭에서 누르면 영상 모드로 먼저 열려요 */
+(function(){
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    var view=document.getElementById('view');
+    if(!view){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 늦은 화면 재시도
+    if(view.dataset.mwVidFirst)return;
+    view.dataset.mwVidFirst='1';
+    view.addEventListener('click',function(e){
+      if(!view.querySelector('.vid-chips'))return;
+      var row=e.target.closest&&e.target.closest('.row');
+      if(!row)return;
+      setTimeout(function(){
+        var btn=document.getElementById('fVideoBtn');
+        var full=document.querySelector('.full');
+        if(btn&&full&&!full.classList.contains('vid-on'))btn.click();
+      },350);
+    },true);
+    setInterval(function(){
+      if(document.hidden)return; // 261220-MD2048C 숨긴 화면 타이머 쉼, 자동 건너뛰기는 그대로
+      document.querySelectorAll('.vid-load').forEach(function(el){
+        if(el.dataset.mwSeen)return;
+        el.dataset.mwSeen='1';
+        setTimeout(function(){el.classList.add('mw-fade')},2600);
+      });
+    },700);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<script>
+/* muse2 auto skip v43: 못 가져온 곡은 자동으로 다음 곡으로 */
+(function(){
+  var fails=0,lastTitle='';
+  setInterval(function(){
+    var st=document.querySelector('.pstatus');
+    var title=(document.getElementById('fTitle')||{}).textContent||'';
+    if(!st)return;
+    var txt=st.textContent||'';
+    if(/가져오지 못했어요|시간이 너무 걸려요|틀 수 없어요/.test(txt)){
+      if(title===lastTitle)return;
+      lastTitle=title; fails++;
+      st.textContent='이 곡은 건너뛰고 다음 곡을 틀게요';
+      setTimeout(function(){
+        var next=document.getElementById('fNext');
+        if(next&&fails<=8)next.click();
+      },900);
+    }else if(txt===''||/찾는 중/.test(txt)){
+      if(title!==lastTitle){lastTitle=title;}
+    }
+    if(!/건너뛰고/.test(txt)&&txt==='')fails=0;
+  },800);
+})();
+</script>

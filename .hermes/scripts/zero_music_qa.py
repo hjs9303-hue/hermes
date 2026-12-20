@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+import json, re, sys, time, urllib.request, glob, os
+from datetime import date, timedelta
+BASE = "http://127.0.0.1:8082"
+DASH = os.path.expanduser("~/.hermes/services/runtime/dashboard")
+checks = []
+def add(name, ok, detail):
+    checks.append({"name": name, "ok": bool(ok), "detail": str(detail)[:200]})
+def get(path, timeout=10):
+    t0 = time.time()
+    with urllib.request.urlopen(BASE + path, timeout=timeout) as r:
+        body = r.read()
+        st = r.status
+    return st, body, round((time.time() - t0) * 1000)
+def _items(d):
+    # 261220-230: 깨진 차트 항목만 빼고 정상 곡으로 검수
+    items = d.get("items") if isinstance(d, dict) else None
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+def get_json(path):
+    st, body, ms = get(path)
+    return st, json.loads(body.decode("utf-8", "ignore")), ms
+USAGE = "사용법: zero_music_qa.py [--json] [--apply]\n  인자 없이 실행하면 음악앱 검수를 돌립니다. --json: 결과를 JSON 으로 출력합니다.\n  --apply: 정기검사(zero_routines)가 붙여 보내는 인자 — 읽기 전용 검사라 결과는 같습니다.\n  -h/--help: 이 도움말만 보여주고 검수 없이 끝납니다."
+def main():
+    args = sys.argv[1:]
+    if args in (["-h"], ["--help"]):
+        print(USAGE); return 0
+    # 261220-84: zero_routines._run_zero_script 가 모든 자식에게 --apply 를 붙인다.
+    # 이 검사는 읽기 전용이라 --apply 는 받아들이고 결과는 같다.
+    known, unknown = [], []
+    for a in args:
+        (known if a in ("--json", "--apply") else unknown).append(a)
+    if unknown:
+        print(USAGE, file=sys.stderr); return 2
+    today = date.today()
+    yday = today - timedelta(days=1)
+    charts = {}
+    for src in ("melon", "bugs"):
+        try:
+            st, d, ms = get_json("/music-app/api/chart?src=%s&date=%s" % (src, today.strftime("%Y%m%d")))
+            items = _items(d)
+            charts[src] = items
+            add("자료개수_" + src, st == 200 and len(items) >= 50, "%d곡 · %dms" % (len(items), ms))
+            add("응답속도_" + src, ms < 2000, "%dms" % ms)
+        except Exception as e:
+            add("자료개수_" + src, False, e)
+    movers = 0
+    yday_fails = 0  # 261220-MD1855D: 어제 차트 실패를 숨기지 않는다
+    for src, items in charts.items():
+        try:
+            _, d, _ = get_json("/music-app/api/chart?src=%s&date=%s" % (src, yday.strftime("%Y%m%d")))
+            old = {(i.get("title"), i.get("artist")): i.get("rank") for i in _items(d)}
+            for i in items:
+                o = old.get((i.get("title"), i.get("artist")))
+                # 261220-1800C: bool·NaN 순위는 숫자로 세지 않는다
+                def _rank_ok(v):
+                    return isinstance(v,(int,float)) and not isinstance(v,bool) and v == v and abs(v) != float("inf")
+                if o is None or (_rank_ok(o) and _rank_ok(i.get("rank")) and o > i["rank"]):
+                    movers += 1
+        except Exception:
+            yday_fails += 1
+    add("차트상승폭_계산", movers > 0 and yday_fails == 0, "상승·신규 %d곡 · 어제조회실패 %d건" % (movers, yday_fails))
+    dirty = 0
+    total = 0
+    for items in charts.values():
+        for i in items:
+            total += 1
+            t = str(i.get("title", "")) + " " + str(i.get("artist", ""))
+            # 261219-ZMQ1 검수 패턴: music_qa_wide BAD_TITLE_KEYWORDS와 동일 (1109·MPAT2)
+            if re.search(r"official\s*(music\s*)?video|가수확인필요|수트댄스|suit\s*dance|performance|퍼포먼스|예매\s*관심|관심\s*속|케이팝\s*트렌드|kpop\s*trend|하이라이트|한도초과|직캠|fancam|티저|teaser|속보|화제|근황|실시간\s*검색|검색어\s*순위|모아보기|몰아보기|됐다며|비주얼\s*쇼크|관심도", t, re.I):
+                dirty += 1
+    add("제목태그_깔끔함", total > 0 and dirty == 0, "표본 %d곡 중 지저분 %d곡" % (total, dirty))
+    bundle = ""
+    bundle_read_fails = 0
+    # 261220 muse_4: 옛 dist 자산까지 읽으면 지운 기능이 남아 있는 것처럼 오탐 — 라이브가 참조하는 자산만 읽는다
+    _live = ""
+    try:
+        _live = open(os.path.join(DASH, "music.html"), encoding="utf-8", errors="ignore").read()
+    except OSError:
+        bundle_read_fails += 1
+    bundle += _live
+    _assets = sorted(set(re.findall(r"mw-(?:app|style)-[A-Za-z0-9-]+\.(?:js|css)", _live)))
+    for pat in [os.path.join("music_src/dist", a) for a in _assets] + ["music_src/template.html"]:
+        for f in sorted(glob.glob(os.path.join(DASH, pat))):
+            try:
+                bundle += open(f, encoding="utf-8", errors="ignore").read()
+            except OSError:
+                # 261220-1800C: 조립본 읽기 실패를 조용히 빼지 않는다
+                bundle_read_fails += 1
+    add("조립본_읽기", len(bundle) > 10000 and bundle_read_fails == 0, "%d자 · 읽기실패 %d건" % (len(bundle), bundle_read_fails))
+    add("버튼_있음", bundle.count("data-act=") >= 20, "버튼 동작 %d곳" % bundle.count("data-act="))
+    add("급상승버튼_있음", "ex-play-trending" in bundle, "전체 듣기 버튼")
+    add("영상탭_있음", "영상" in bundle, "영상 문구")
+    vert = len(re.findall(r"writing-mode\s*:\s*vertical", bundle))
+    add("세로표기_없음", vert == 0, "세로쓰기 %d곳" % vert)
+    add("NAS표시_없음", "NAS에 있는 곡" not in bundle and "오프라인 보관 곡" not in bundle, "NAS·오프라인 구역 문구")
+    # 261220-MD1855D: 문구만이 아니라 내부 경로·IP 자체가 조립본에 새면 실패
+    _leaks = len(re.findall(r"/mnt/|/home/[A-Za-z0-9_.-]+/|nas_10tb|\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|tail[0-9a-f]+\.ts\.net", bundle))  # 127.0.0.1 자기기기 주석은 제외
+    add("내부경로IP_없음", _leaks == 0, "경로·IP 흔적 %d곳" % _leaks)
+    wide = [int(x) for x in re.findall(r"(?:^|[;{])\s*(?:min-)?width\s*:\s*(\d{3,})px", bundle)]
+    over = [w for w in wide if w > 430]
+    add("정렬_가로넘침위험", len(over) <= 5, "430px 넘는 고정 너비 %d곳" % len(over))
+    small = [int(x) for x in re.findall(r"font-size\s*:\s*(\d+)px", bundle) if int(x) < 11]
+    add("글자_너무작음", len(small) <= 10, "11px 미만 글자 %d곳" % len(small))
+
+    # 261220 muse_4: 지우님 지적 사항 검수 패턴 (재생바·영상가사·가사정렬·다음곡가수·정주행·차트사진·재생실패·대시보드스크롤)
+    add("재생바_부드러움", 'step="0.01"' in bundle and "Math.round(pct)" not in bundle, "소수점 재생바·반올림 튐 없음")
+    add("영상가사버튼_없음", "가사 끄기" not in bundle and "가사 켜기" not in bundle and "mw-vid-lyr" not in bundle, "영상 위 가사 끄기/켜기 잔여 없음")
+    add("가사_가운데정렬", bool(re.search(r"\.f-lyr[^}]*text-align\s*:\s*center", bundle)), "가사 가운데 정렬 규칙")
+    add("이전다음곡_가수표시", bool(re.search(r"\.pn-artist\{display:block", bundle)), "이전·다음 곡 가수 표시 규칙")
+    add("정주행_중복제거", "seenTitle" in bundle, "정주행 같은 무대 중복 제거")
+    add("정주행_스크롤", "overscroll-behavior:contain" in bundle and "scrollbar-width:none" in bundle, "정주행 시트 스크롤·스크롤바 숨김")
+    _img_ok = _dup = 0; _tot = 0
+    for items in charts.values():
+        _seen = set()
+        for i in items:
+            _tot += 1
+            if i.get("img"): _img_ok += 1
+            _k = (i.get("title"), i.get("artist"))
+            if _k in _seen: _dup += 1
+            _seen.add(_k)
+    add("차트_앨범사진", _tot > 0 and _img_ok == _tot, "앨범사진 %d/%d곡" % (_img_ok, _tot))
+    add("차트_중복곡없음", _tot > 0 and _dup == 0, "중복 %d곡" % _dup)
+    try:
+        _yt = open(os.path.join(DASH, "study_audio/youtube.py"), encoding="utf-8", errors="ignore").read()
+    except OSError:
+        _yt = ""
+    add("재생실패_변수방어", "info = {}" in _yt, "다운로드 마무리 info 변수 초기화")
+    try:
+        _idx = open(os.path.join(DASH, "index.html"), encoding="utf-8", errors="ignore").read()
+        _boot = open(os.path.join(DASH, "static/js/boot-pwa-theme.js"), encoding="utf-8", errors="ignore").read()
+    except OSError:
+        _idx = _boot = ""
+    add("대시보드_스크롤", "overflow-y:scroll" in _idx and "disableVerticalSwipes" in _boot, "메인 대시보드 세로 스크롤 규칙")
+    ok = sum(1 for c in checks if c["ok"])
+    out = {"ok": ok == len(checks), "pass": ok, "fail": len(checks) - ok, "checks": checks}
+    if "--json" in sys.argv:
+        print(json.dumps(out, ensure_ascii=False))
+    else:
+        for c in checks:
+            print(("통과 " if c["ok"] else "실패 ") + c["name"] + " · " + c["detail"])
+        print("결과: 통과 %d · 실패 %d" % (ok, len(checks) - ok))
+    return 0 if out["ok"] else 1
+if __name__ == "__main__":
+    sys.exit(main())

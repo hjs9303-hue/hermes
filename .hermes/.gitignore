@@ -1,0 +1,51 @@
+# Hermes 환경 파일
+.env
+.env.*
+*.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# 로그
+logs/*.log
+logs/*.json
+
+# 임시 파일
+runtime/tmp/
+*.tmp
+*.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+__pycache__/
+*.pyc
+*.pyo
+
+# Hermes local dotfiles/noise
+.*
+!/.gitignore
+!.git/
+!**/.gitkeep
+
+# logs / runtime tmp
+logs/*.log
+logs/*.json
+runtime/tmp/
+*.tmp
+*.lock

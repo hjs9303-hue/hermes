@@ -1,0 +1,42 @@
+/* 2026-12-15 keyring_2 (261214-19 ④): 폰(390px)에서 손가락 닿는 높이가 34px 아래로
+   내려가던 버튼을 올린다. 앱이 zoom 0.9 를 걸어서 CSS 38px = 실제 34.2px.
+   페이지가 도중에 head 에 스타일을 덧붙이므로, 여기서 맨 끝에 한 번 더 붙인다. */
+(function(){
+  var _tries=0; // 261220-MD2038A
+  function apply(){
+    if (!document.head) { if (_tries++<20) setTimeout(apply,500); return; } // 261220-MD2038A head 늦어도 붙어요
+    var _old=document.getElementById('kr2-touch-final');
+    if (_old) { document.head.appendChild(_old); return; } // 261220-MD2038A 뒤 스타일에 밀리지 않게 맨 끝으로 다시
+    var st = document.createElement('style');
+    st.id = 'kr2-touch-final';
+    st.textContent = [
+      '@media (max-width:680px){',
+      'html body .hdr .icon-btn,html body .mini-btn,html body .tool,html body .txt-btn,',
+      'html body .search-box button,html body .big-btn,html body .hero-btns .big-btn,',
+      'html body .chip,html body .chips .chip,html body .ai-chips .chip,',
+      'html body .eq-presets button,html body .set-prow .chip,html body .vid-chips button,',
+      'html body .vid-seg button,html body .vid-kind button,html body .seg button,',
+      'html body .row .pbtn,html body .mini .pbtn,html body .rail-nav,',
+      'html body .search-box .mic-btn,html body .q-head .mini-btn{',
+      'min-height:38px!important;height:auto!important;padding-top:0!important;padding-bottom:0!important;',
+      'line-height:1.1!important;align-items:center!important;display:inline-flex!important}',
+      'html body .row .pbtn,html body .mini .pbtn,html body .rail-nav,html body .search-box .mic-btn{',
+      'min-width:38px!important;width:38px!important;justify-content:center!important;display:grid!important}',
+      'html body .mini .pbtn.play{min-width:42px!important;width:42px!important;min-height:42px!important}',
+      'html body .row .pbtn.play{min-width:38px!important;width:38px!important;min-height:38px!important;height:38px!important}',
+      'html body .row .pbtn{height:38px!important}',
+      'html body .hero-btns .big-btn,html body .hero-btns .big-btn.hot,html body .hero-btns .big-btn.ghost{',
+      'min-height:38px!important;height:38px!important}',
+      'html body .chips .chip,html body .ai-chips .chip,html body .vid-chips button{min-height:38px!important;height:38px!important}',
+      'html body .row{padding-top:4px!important;padding-bottom:4px!important}',
+      '}'
+    ].join('\n');
+    document.head.appendChild(st);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function(){ setTimeout(apply, 0); });
+  } else {
+    setTimeout(apply, 0);
+  }
+  window.addEventListener('load', function(){ setTimeout(apply, 0); });
+})();

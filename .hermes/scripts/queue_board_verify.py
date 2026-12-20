@@ -1,0 +1,1486 @@
+#!/usr/bin/env python3
+"""queue_board_verify.py — queue_board 검증·게이트·증거검사 보조 (2026-12-16, 261216-168 1단계 분리).
+
+queue_board.py 에서 다음 보조 함수군을 그대로 옮겼다(동작 변경 없음).
+  * verify_cmd 조회·실행(run_verify), 검사 3단 분류(verify_level), 기본 검사 생성(derive_verify_cmd)
+  * 완료 전 검증 게이트(run_gate)와 검증 전용 티켓 예외(_gate_verify_only_pass ...)
+  * 완료 요약 증거 검사(_check_evidence_for_done)·구문 게이트(_check_syntax_gate_for_done)·다음 추천
+
+queue_board.py 는 이 이름들을 from queue_board_verify import ... 로 그대로 다시 써서 기존 호출부가
+바뀌지 않는다. 순환 import 를 피하려고 queue_board 의 핵심 함수 4개(find_ticket·parse·append_log·write_fm)는
+queue_board.py 가 파일 끝에서 bind_core(...) 로 이 모듈 전역에 넣어 준다.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from queue_board_notify import say
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+VERIFY_TIMEOUT = 180   # verify_cmd 기본 제한 시간(초) — 원래 queue_board.py 에 있던 값
+
+# queue_board.py 핵심 함수 자리 — queue_board 가 bind_core(...) 로 채운다(순환 import 회피).
+find_ticket = None
+parse = None
+append_log = None
+write_fm = None
+
+
+def bind_core(**fns):
+    """queue_board.py 의 핵심 함수를 이 모듈 전역으로 넣는다."""
+    g = globals()
+    for _k, _fn in fns.items():
+        g[_k] = _fn
+    return sorted(fns)
+
+
+# ---------- 선작업(prework) 판별·전용 증거 검사 (261218-9989, 제안 308) ----------
+# 왜: 선작업 티켓은 원래 티켓의 실행 전 사실 확인만 하고 코드·화면은 고치지 않는다.
+#     그런데 완료 검사가 원래 티켓의 verify_cmd 와 app_qa_gate·pre_deploy_ui_gate_check 를
+#     물려받아, 조사를 제대로 할수록 404·검수 누락으로 반려·벌점이 쌓였다(261218-20).
+# 규칙: 선작업 티켓은 앱 검수·배포 전 UI 게이트·부모 verify_cmd 를 쓰지 않고,
+#       진행 기록의 결과·확인 방법·증거 자리 + 실제로 존재하는 비어 있지 않은 증거 파일로 판정한다.
+PREWORK_VERIFY_LABEL = "선작업 전용 증거 검사(증거 파일 실재·비어 있지 않음)"
+_PW_LINE_LABELS = ("결과", "확인 방법", "증거 자리")
+_PW_EVID_PATH_RE = re.compile(
+    r"(?<![\w:/])~?/(?:[^\s'\"`<>,;()\[\]]+)"
+    r"|(?:[\w가-힣][\w가-힣./\\-]*\.(?:md|txt|log|json|csv|html))")
+
+
+def is_prework_ticket(meta, body=""):
+    """이 티켓이 선작업(prework)인지 — queue_board.is_prework_meta 와 같은 규칙.
+
+    머리말 prework(1/true/yes), lane(prework/보조), 제목 [선작업] 시작이면 선작업이고,
+    prework_for 가 적혀 있어도 선작업으로 본다(생성기가 prework 표시를 빠뜨린 경우 대비).
+    """
+    m = meta or {}
+    if str(m.get("prework") or "").strip().strip('"').strip("'").lower() in ("1", "true", "yes", "참", "맞음"):
+        return True
+    if str(m.get("lane") or "").strip().strip('"').strip("'").lower() in ("prework", "보조"):
+        return True
+    if str(m.get("title") or "").strip().strip('"').strip("'").startswith("[선작업]"):
+        return True
+    if str(m.get("prework_for") or "").strip().strip('"').strip("'"):
+        return True
+    return False
+
+
+def _prework_label_present(text, label):
+    """진행 기록에 '- 결과: <내용>' 처럼 라벨과 값이 있는 줄이 있는지."""
+    pat = (r"^\s*[-*·]?\s*" + r"\s*".join(re.escape(part) for part in label.split())
+           + r"\s*[:：]\s*\S")
+    return re.search(pat, text or "", re.M) is not None
+
+
+def _prework_evidence_refs(meta, body, summary=""):
+    """'- 증거 자리:' 줄(본문·요약·머리말)에서 증거 파일·폴더 이름을 추린다."""
+    raw_lines = []
+    for t in (body or "", summary or ""):
+        for m in re.finditer(r"^\s*[-*·]?\s*증거\s*자리\s*[:：]\s*(.+)$", str(t or ""), re.M):
+            raw_lines.append(m.group(1))
+    for key in ("증거 자리", "증거_자리", "증거", "evidence", "evidence_path"):
+        v = str((meta or {}).get(key) or "").strip().strip('"').strip("'")
+        if v:
+            raw_lines.append(v)
+    refs, seen = [], set()
+    for line in raw_lines:
+        for m in _PW_EVID_PATH_RE.finditer(line):
+            tok = m.group(0).strip().strip("'\"`.,;:)")
+            if not tok or tok in seen:
+                continue
+            seen.add(tok)
+            refs.append(tok)
+    return refs
+
+
+def _prework_resolve_one(ref):
+    """증거 이름을 실제 파일로 바꾼다. 끝에 붙은 한글 조사(를/은/의…)는 떼어 보고 한 번 더 찾는다."""
+    name = os.path.expanduser(ref) if ref.startswith("~") else ref
+    real = _gate_find_file(name)
+    if real is not None:
+        return real
+    trimmed = re.sub(r"(?:입니다|이다|에서|으로|를|을|은|는|과|와|의|에|로)$", "", name)
+    if trimmed and trimmed != name:
+        return _gate_find_file(trimmed)
+    return None
+
+
+def _prework_evidence_check_files(refs):
+    """(good, missing, empty) — 명시된 증거 파일이 실재하고 비어 있지 않은지."""
+    good, missing, empty = [], [], []
+    for ref in refs:
+        real = _prework_resolve_one(ref)
+        if real is None:
+            missing.append(ref)
+            continue
+        try:
+            if real.is_dir():
+                inner = [x for x in real.rglob("*") if x.is_file() and x.stat().st_size > 0]
+                (good if inner else empty).append(str(real))
+                continue
+            if real.stat().st_size <= 0:
+                empty.append(str(real))
+                continue
+            head = real.read_text(encoding="utf-8", errors="ignore")[:4000]
+            if not head.strip():
+                empty.append(str(real))
+                continue
+        except OSError:
+            missing.append(ref)
+            continue
+        good.append(str(real))
+    return good, missing, empty
+
+
+def prework_evidence_check(meta, body, summary=""):
+    """(ok, why). 선작업 티켓의 진행 기록(결과·확인 방법·증거 자리)과 실제 증거 파일을 확인한다."""
+    text = (body or "") + "\n" + (summary or "")
+    missing_labels = [lb for lb in _PW_LINE_LABELS if not _prework_label_present(text, lb)]
+    if missing_labels:
+        return False, ("선작업 티켓은 진행 기록에 "
+                       + ", ".join("'- %s: <내용>'" % x for x in missing_labels)
+                       + " 줄이 있어야 합니다 — 조사 결과를 남기지 않고 빨리 닫을 수 없습니다(261218-9989, 제안 308).")
+    refs = _prework_evidence_refs(meta, body, summary)
+    if not refs:
+        return False, ("선작업 티켓인데 '- 증거 자리:' 줄에 증거 파일 경로가 없습니다 — "
+                       "실제로 존재하는 증거 파일을 적어 주세요(261218-9989, 제안 308).")
+    good, missing, empty = _prework_evidence_check_files(refs)
+    if missing:
+        return False, ("선작업 티켓이 가리킨 증거 파일이 없습니다: " + ", ".join(missing[:3])
+                       + " — 실제로 만든 증거 파일 경로를 적어 주세요(261218-9989, 제안 308).")
+    if empty:
+        return False, ("선작업 티켓이 가리킨 증거 파일이 비어 있습니다(0바이트): " + ", ".join(empty[:3])
+                       + " — 내용 있는 증거를 남긴 뒤 다시 완료하세요(261218-9989, 제안 308).")
+    if not good:
+        return False, ("선작업 티켓의 증거 파일을 확인하지 못했습니다 — "
+                       "'- 증거 자리:' 에 실제 파일 경로를 적어 주세요(261218-9989, 제안 308).")
+    return True, "선작업 증거 확인(%s)" % ", ".join(
+        os.path.basename(x.rstrip("/")) for x in good[:3])
+
+
+# ---------- verify_cmd ----------
+def _strip_verify_quotes(v):
+    """261219-26 (제안 458): verify_cmd 값의 감싼 따옴표를 홑·큰 구분 없이 벗긴다.
+    예전에는 큰따옴표만 벗겨서 verify_cmd: '...' 로 적힌 티켓이 rc=127 로 반려됐다."""
+    v = (v or "").strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+        v = v[1:-1].strip()
+    return v
+
+
+_SCRIPT_WRAP_RE = re.compile(r"^\s*<script\b", re.I)
+
+
+def _js_check_cmd(path):
+    """<script> 태그로 시작하는 조각은 태그를 벗겨 문법 검사한다(261220-2399).
+
+    aptech_src/04_body/*.js 처럼 조각 첫 줄이 <script> 인 규격은 단독
+    node --check 가 'Unexpected token <' 로 항상 rc=1 이라, 정상 완료가
+    가짜 완료로 반려됐다. 태그만 벗겨 검사하면 진짜 문법 오류는 그대로 잡힌다.
+    """
+    try:
+        head = Path(path).read_text(encoding="utf-8", errors="replace")[:400]
+    except OSError:
+        head = ""
+    if _SCRIPT_WRAP_RE.match(head):
+        return ("node -e 'new (require(\"vm\").Script)(require(\"fs\").readFileSync("
+                "process.argv[1],\"utf8\").replace(/<\\/?script[^>]*>/g,\"\"))' " + path)
+    return "node --check " + path
+
+
+def get_verify_cmd(meta, body):
+    v = _strip_verify_quotes(meta.get("verify_cmd"))
+    if v:
+        return v
+    m = re.search(r"^verify_cmd\s*:\s*(.+)$", body, re.M)
+    if not m:
+        return ""
+    return _strip_verify_quotes(m.group(1))
+
+
+def derive_verify_cmd_from_files(files):
+    """261219-977: --files 로 보고된 실제 파일로 기본 검사 명령을 만든다.
+
+    티켓 본문에 파일 경로가 없어도, 완료할 때 --files 로 변경 파일을 보고했으면
+    그중 .py(py_compile)·.js(node --check, music_src 제외)·.sh(bash -n)·.json(json.load)
+    으로 검사 명령을 만든다. 실제로 있는 파일만 쓴다.
+    """
+    if not files:
+        return ""
+    items = files if isinstance(files, (list, tuple)) else str(files).split(",")
+    scripts = Path(os.path.expanduser("~/.hermes/scripts"))
+    parts = []
+    for raw in items:
+        f = str(raw or "").strip().strip('"').strip("'")
+        if not f:
+            continue
+        base = os.path.basename(f)
+        if "secret" in base.lower() or base.endswith((".key", ".pem")):
+            continue
+        cand = os.path.expanduser(f)
+        if not os.path.isfile(cand):
+            alt = scripts / base
+            if alt.is_file():
+                cand = str(alt)
+            else:
+                continue
+        cand = os.path.abspath(cand)
+        low = cand.lower()
+        if low.endswith(".py"):
+            c = "python3 -m py_compile " + cand
+        elif low.endswith(".js"):
+            if "music_src" in cand:
+                continue
+            c = _js_check_cmd(cand)
+        elif low.endswith(".sh"):
+            c = "bash -n " + cand
+        elif low.endswith(".json"):
+            c = "python3 -c 'import json,sys; json.load(open(sys.argv[1]))' " + cand
+        else:
+            continue
+        if c not in parts:
+            parts.append(c)
+        if len(parts) >= 2:
+            break
+    return " && ".join(parts[:2])
+
+
+def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
+    """(ok, cmd, rc, out) — verify_cmd 가 없으면 (True, '', None, '') 로 통과."""
+    # 261218-9989 (제안 308): 선작업 티켓은 부모 verify_cmd 를 물려받아 실행하지 않는다.
+    # 화면·코드 수정이 없으므로 404 로 반려되지 않게, 선작업 전용 증거 검사로 판정한다.
+    if is_prework_ticket(meta, body):
+        _pw_ok, _pw_why = prework_evidence_check(meta, body, summary)
+        if _pw_ok:
+            say(f"[검증] {PREWORK_VERIFY_LABEL}: {_pw_why}")
+            return True, PREWORK_VERIFY_LABEL + " · " + _pw_why, 0, _pw_why
+        return False, PREWORK_VERIFY_LABEL, 127, _pw_why
+    cmd = get_verify_cmd(meta, body)
+    if not cmd:
+        # 261216-67: 검사 없는 티켓은 유형별 기본 검사를 만들어 돌리고,
+        # 그래도 만들 수 없으면 완료로 닫지 않고 보강 대기로 돌린다.
+        cmd = derive_verify_cmd(str((meta or {}).get("title") or ""), body or "")
+        if not cmd and files:
+            # 261219-977: 본문에 경로가 없으면 --files 로 보고된 실제 파일로 만든다.
+            cmd = derive_verify_cmd_from_files(files)
+            if cmd:
+                say(f"[검증] 기본 검사 자동 생성(--files): {cmd}")
+        if cmd:
+            say(f"[검증] 기본 검사 자동 생성: {cmd}")
+        else:
+            # 261219-Q22: 파일 경로가 없는 티켓은 기본 검사를 만들 수 없어
+            # rc=126 으로 완료를 막으면 보강 대기 고리만 돈다. 기계 검사는
+            # 건너뛰고 앞단 증거 게이트 판정에 맡긴다.
+            return True, "", None, "(파일 경로 없음 — 기계 검사 불가, 증거 게이트로 판정)"
+    say(f"[검증] {cmd}")
+    # 261217-GB15: 실행 직전 안전 관문 — 삭제·비밀·범위 밖·외부 전송은 돌리지 않는다.
+    try:
+        import sys as _sys, os as _os
+        _sdir = _os.path.dirname(_os.path.abspath(__file__))
+        if _sdir not in _sys.path:
+            _sys.path.insert(0, _sdir)
+        import exec_safety_gate as _esg
+        _safe, _why = _esg.check_and_note(cmd, where="verify_cmd")
+        if not _safe:
+            _txt = ", ".join("%s(%s)" % (w.get("why"), w.get("kind")) for w in _why)
+            return False, cmd, 125, "실행 전 안전 관문 차단: " + _txt
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(cmd, shell=True, cwd=str(path.parent),
+                           capture_output=True, text=True, timeout=timeout)
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        return r.returncode == 0, cmd, r.returncode, out
+    except subprocess.TimeoutExpired:
+        return False, cmd, 124, f"verify_cmd 시간 초과({timeout}s)"
+    except Exception as exc:  # noqa: BLE001
+        return False, cmd, 125, f"verify_cmd 실행 실패: {exc}"
+
+
+# ---------- 검사 3단 분류 (261215-42) ----------
+# L1 존재: 파일이 있는지만 본다. L2 실행: 실제로 돌려 종료코드·내용을 본다.
+# L3 실사용: 사용자가 보는 주소가 응답하는지 본다. L4(하루 뒤 다시 보기)는
+# 완료 때 recheck_after 를 적어 두고 recheck 명령이 같은 검사를 다시 돌린다.
+_VERIFY_L3_RE = re.compile(r"\b(curl|wget)\b[^;&|]*https?://")
+_VERIFY_L1_RE = re.compile(r"^\s*(test\s+-[efsd]|\[\s+-[efsd]|ls\b|stat\b)")
+_VERIFY_L0_RE = re.compile(r"^\s*(true|:|echo\b.*|printf\b.*|exit\s+0\b.*)\s*$")
+# AA056: 글자·문법만 보는 검사는 행동시험이 아니다(빠른 완료 면제 근거로 못 씀).
+_VERIFY_TEXT_RE = re.compile(
+    r"^\s*(grep\b|rg\b|cat\b|head\b|tail\b|wc\b|diff\b"
+    r"|python3?\s+-m\s+py_compile\b|node\s+--check\b|bash\s+-n\b|sh\s+-n\b)")
+
+
+def is_behavioral_verify(cmd):
+    # 실제 실행·응답 조각이 하나라도 있으면 True
+    for seg in re.split(r"&&|\|\||;", cmd or ""):
+        seg = seg.strip()
+        if not seg or _VERIFY_L0_RE.match(seg) or _VERIFY_L1_RE.match(seg):
+            continue
+        if _VERIFY_TEXT_RE.match(seg):
+            continue
+        return True
+    return False
+
+
+def verify_level(cmd):
+    """검사 명령이 몇 단인지 0~3 으로. 빈 명령·항상 통과하는 명령은 0단이다."""
+    cmd = (cmd or "").strip()
+    if not cmd:
+        return 0
+    level = 0
+    for seg in re.split(r"&&|\|\||;", cmd):
+        seg = seg.strip()
+        if not seg or _VERIFY_L0_RE.match(seg):
+            continue
+        if _VERIFY_L3_RE.search(seg):
+            level = max(level, 3)
+        elif _VERIFY_L1_RE.match(seg):
+            level = max(level, 1)
+        else:
+            # py_compile·node --check·grep·스크립트 실행 등 실제로 돌리는 검사
+            level = max(level, 2)
+    return level
+
+
+_VERIFY_LEVEL_WORD = {0: "검사 없음", 1: "1단 존재", 2: "2단 실행", 3: "3단 실사용"}
+
+
+# ---------- 완료 전 검증 게이트 (261212-275) ----------
+FAKE_EMPTY_RE = re.compile(r"자료\s*(가\s*)?없|내용\s*없|파일\s*없|확인\s*불가|산출물\s*없")
+DOC_SUFFIXES = (".md", ".txt", ".html", ".json", ".csv")
+GATE_ROOTS = [Path("/mnt/nas_10tb/hermes"), Path("/home/fred9303")]
+
+
+def _gate_declared_output(meta, body):
+    """티켓이 밝힌 산출물 경로 하나를 찾는다(없으면 None)."""
+    for key in ("output", "산출물", "artifact", "result_path"):
+        v = (meta.get(key) or "").strip()
+        if v:
+            return Path(v)
+    m = re.search(r"^(?:output|산출물)\s*:\s*(\S+)", body, re.M)
+    if m:
+        return Path(m.group(1).strip().strip("'\"`"))
+    sec = ""
+    mm = re.search(r"^##+\s*산출물\s*$(.*?)(?=^##+\s|\Z)", body, re.M | re.S)
+    if mm:
+        sec = mm.group(1)
+    _src = sec or body
+    # 261215-71: 티켓 본문에 적힌 '자기 자신의 경로'(백로그_큐/대기|진행중|완료|보류|취소/...md)를
+    # 산출물로 오인하면, 티켓이 대기 폴더를 떠나는 순간 영원히 '산출물 없음'으로 반려된다.
+    # 큐 폴더 안의 티켓 파일 경로는 산출물 후보에서 뺀다.
+    _qre = re.compile(r"/백로그_큐/(?:대기|진행중|완료|보류|취소|증거|제안함|토론함)/")
+    for _m in re.finditer(r"(/(?:mnt|home|tmp|opt|var)/[^\s'\"`,、]+\.(?:jsonl|md|txt|html|json|csv))", _src):
+        _cand = _m.group(1)
+        if _qre.search(_cand):
+            continue
+        return Path(_cand)
+    return None
+
+
+_GATE_BASES = [
+    Path("/home/fred9303/.hermes/services/runtime/dashboard"),
+    Path("/home/fred9303/.hermes/scripts"),
+    Path("/home/fred9303/.hermes"),
+]
+_GATE_SKIP_DIRS = {
+    "node_modules", ".git", "__pycache__", ".venv", "venv", ".cache",
+    "photos", "photo", "study_yt", "site-packages", ".npm", ".local",
+}
+GATE_MAX_DEPTH = 6
+
+
+def _gate_walk_find(root, filename, max_depth=GATE_MAX_DEPTH):
+    """파일 이름 하나를 찾되 깊이를 제한한다.
+
+    2026-12-13: 예전에는 root.rglob(name) 로 /mnt/nas_10tb/hermes 전체(수십만 파일,
+    CIFS 마운트)를 재귀로 훑어서, 상대 경로로 --files 를 넘긴 done 이 D 상태로 멈췄다.
+    이제는 깊이 6까지만, 무거운 폴더는 건너뛴다.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return None
+    base_depth = len(root.parts)
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            depth = len(Path(dirpath).parts) - base_depth
+            if depth >= max_depth:
+                dirnames[:] = []
+                continue
+            dirnames[:] = [d for d in dirnames
+                           if d not in _GATE_SKIP_DIRS and not d.startswith(".")]
+            if filename in filenames:
+                cand = Path(dirpath) / filename
+                if cand.is_file():
+                    return cand
+    except (OSError, PermissionError):
+        return None
+    return None
+
+
+def _gate_find_file(name):
+    """보고된 파일 이름으로 실제 파일을 찾는다(이름만 온 경우 대비)."""
+    p = Path(name)
+    if p.is_absolute():
+        if any(c in str(p) for c in "*?["):
+            import glob as _glob
+            hits = [Path(h) for h in sorted(_glob.glob(str(p))) if Path(h).is_file()]
+            return hits[0] if hits else None
+        return p if p.exists() else None
+    # 1) 알려진 기준 폴더 기준 상대경로를 먼저 본다(빠르고 정확).
+    for base in _GATE_BASES:
+        cand = base / p
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    # 2) 이름만 온 경우 — 깊이를 제한해 찾는다. 빠른 곳(코드 폴더)부터, NAS 는 얕게만.
+    for base in _GATE_BASES:
+        hit = _gate_walk_find(base, p.name, max_depth=9)
+        if hit:
+            return hit
+    for root in GATE_ROOTS:
+        hit = _gate_walk_find(root, p.name, max_depth=4)
+        if hit:
+            return hit
+    return None
+
+def _gate_is_code_ticket(meta, body, lane_hint=""):
+    text = (lane_hint or "") + " " + body
+    if (meta.get("lane") or "").strip().lower() == "sandbox_patch":
+        return True
+    # 2026-12-13 pickle_4 수정.
+    # 예전에는 본문에 .py/.js 가 '언급'되기만 해도 코드 티켓으로 봤다.
+    # 그래서 "music.html을 확인하라" 같은 검사 티켓이 완료 때마다
+    # '변경 파일이 보고되지 않았습니다(--files)'로 막혔다(27·270·키링4 09:29·09:37).
+    # 이제는 종류를 '선언한' 티켓만 코드로 본다. 선언이 없으면 막지 않고 통과시킨다.
+    kind = (meta.get("종류") or meta.get("kind") or "").strip().strip('"')
+    if kind:
+        return kind == "코드"
+    if (meta.get("tier") or "").strip().lower() in ("code", "코드"):
+        return True
+    return False
+
+
+CODE_FILE_SUFFIXES = (".py", ".js", ".css", ".html", ".ts", ".tsx", ".jsx", ".vue", ".sh")
+
+
+def _gate_files_are_code(files):
+    """보고한 변경 파일에 코드·디자인 파일이 있으면 코드 티켓으로 본다.
+    종류를 안 적어도 --files로 .css/.js 등을 보고하면 코드 일이다(261213-130)."""
+    items = files.split(",") if isinstance(files, str) else (files or [])
+    for f in items:
+        if (f or "").strip().lower().endswith(CODE_FILE_SUFFIXES):
+            return True
+    return False
+
+
+def _gate_modified_after_claim(path, claimed_at):
+    """보고한 파일이 선점(claimed_at) 뒤에 바뀐 적이 있는지.
+    선점 전에 마지막으로 바뀐 파일은 이번 일로 고친 게 아니다(261213-130)."""
+    try:
+        from datetime import datetime as _dt
+        claimed = _dt.fromisoformat(str(claimed_at).strip())
+    except Exception:
+        return True
+    try:
+        mtime = _dt.fromtimestamp(Path(path).stat().st_mtime).astimezone()
+    except Exception:
+        return True
+    if claimed.tzinfo is None:
+        claimed = claimed.astimezone()
+    return (mtime - claimed).total_seconds() >= -60
+
+
+def run_gate(path, meta, body, who, files, disabled=False, summary=""):
+    """(ok, reason) — 완료로 넘겨도 되는지 검사한다.
+
+    확실한 가짜 완료 증거가 있을 때만 (False, 이유) 를 돌려준다.
+    판단이 안 되는 경우는 통과시키고 경고만 남긴다(공용 큐 보호).
+    """
+    if disabled:
+        return True, "게이트 끔(--no-gate)"
+    gate_flag = (meta.get("gate") or "").strip().lower()
+    if not gate_flag:
+        gm = re.search(r"^\s*gate\s*:\s*(off|none|skip)\s*$", body, re.M | re.I)
+        gate_flag = gm.group(1).lower() if gm else ""
+    if gate_flag in ("off", "none", "skip"):
+        return True, "게이트 끔(티켓 지시)"
+
+    # 261218-9989 (제안 308): 선작업 티켓은 화면·코드를 고치지 않는다.
+    #   부모의 verify_cmd·app_qa_gate·pre_deploy_ui_gate_check 를 물려받지 않고
+    #   선작업 전용 증거(진행 기록 3줄 + 실재하는 비어 있지 않은 증거 파일)로만 판정한다.
+    if is_prework_ticket(meta, body):
+        _pw_ok, _pw_why = prework_evidence_check(meta, body, summary)
+        if not _pw_ok:
+            return False, _pw_why
+        return True, ("선작업 티켓 · %s · 앱 검수·배포 전 UI 게이트 건너뜀(제안 308)" % _pw_why)
+
+    # 1) 요약이 비어 있으면 무엇을 했는지 알 수 없다 — 기록만 남긴다.
+    warn = ""
+    if not (summary or "").strip():
+        warn = "요약 없음(경고)"
+
+    lane = (meta.get("lane") or "").strip().lower()
+
+    # 음악앱 단일 원본: 모듈·템플릿·라이브를 고쳤다고 보고하면 조립본=라이브여야 완료된다.
+    _mf = str(files or "") + "," + str(meta.get("files", "") or "")
+    if any(x in _mf for x in ("music.html", "music_src/", "template.html")):
+        try:
+            _r = subprocess.run([sys.executable, os.path.expanduser("~/.hermes/scripts/music_sync_ok.py")],
+                                capture_output=True, text=True, timeout=120)
+            if _r.returncode != 0:
+                return False, "음악앱 모듈과 화면이 어긋남 — 모듈/템플릿을 고친 뒤 music_build_locked.py --write로 조립하세요: " + (_r.stdout or _r.stderr).strip()[-200:]
+        except Exception as _e:
+            return False, f"음악앱 동기화 확인 실패: {_e}"
+
+    # 261217-131: 완료 증거 숫자 표준 — 워커 기록에 단위 붙은 숫자나 전후 비교가 있는지 본다.
+    #   시스템 자동 줄(queue_board 시각·티켓번호)은 숫자로 치지 않는다. 안 그러면 전건 100% 통과.
+    #   기본은 경고만. DONE_NUMBER_STRICT=1 일 때만 거절한다(지우님: 조건 때문에 완료가 막히지 않게).
+    try:
+        if path:
+            import done_number_standard as _dns
+            _flags, _num_ok = _dns.check(path)
+            if not _num_ok:
+                _msg131 = ("완료 기록에 숫자 증거가 없습니다 — 결과를 건수·바이트·전후 숫자로 적어 주세요"
+                           "(261217-131). 예: '바뀐 파일 3개 · 88,464 -> 89,510바이트 · 부족 12곳 -> 0곳'")
+                if os.environ.get("DONE_NUMBER_STRICT") == "1":
+                    return False, _msg131
+                warn = (warn + " · " if warn else "") + "숫자 증거 없음(경고, 261217-131)"
+    except Exception:
+        pass
+
+    # 2) 문서 티켓: 산출물이 실제로 있는지, '자료 없음' 으로 때우지 않았는지.
+    out = _gate_declared_output(meta, body)
+    if out is not None:
+        real = _gate_find_file(str(out))
+        if real is None:
+            return False, f"산출물 파일이 없습니다: {out}"
+        try:
+            if real.stat().st_size == 0:
+                return False, f"산출물이 0바이트입니다: {real}"
+            # 261219-ZT07: 산출물 최소 크기 — 껍데기 파일로 완료 닫기 차단
+            if real.stat().st_size < 100:
+                return False, f"산출물이 최소 크기 100바이트 미만입니다: {real} ({real.stat().st_size}바이트)"
+            head = real.read_text(encoding="utf-8", errors="ignore")[:4000]
+        except OSError as exc:
+            return True, f"산출물 읽기 실패({exc}) — 통과"
+        if len(head.strip()) < 40 and FAKE_EMPTY_RE.search(head):
+            return False, f"산출물이 '자료 없음' 수준입니다: {real.name}"
+
+    # 2-b) 261215-101: 접속·열쇠·배정 방식을 바꾼 일은 실제 접속 확인이 기록에 있어야 닫는다.
+    try:
+        import completion_five as _cf101
+        if _cf101.needs_access_check(meta):
+            _found101 = _cf101.extract_five(body, summary)
+            if not _cf101._value_ok("접속 확인", _found101.get("접속 확인", ""), meta, files):
+                return False, ("접속·열쇠·배정을 바꾼 일인데 실제 접속 확인이 없습니다 — "
+                               "진행 기록에 '- 접속 확인: 총괄·실행·지원 각 1명 통과, 클라우드 정상'처럼 "
+                               "역할과 결과를 함께 적어 주세요(261215-101).")
+    except Exception:
+        pass
+
+    # 2-c) 261217-30: 교번앱·공부앱·뮤직앱·대시보드 화면 파일을 고친 티켓은
+    #      선점 뒤에 실제로 돈 앱 검수(app_deep_qa) 통과 증거가 있어야 닫는다.
+    try:
+        _aq_ok, _aq_why = app_qa_gate(meta, body, files, summary or "")
+        if not _aq_ok:
+            return False, _aq_why
+    except Exception:
+        pass
+
+    # 2-c2) 261218-9932: 4대 앱·life_modules 수정 시 배포 전 0원 UI 게이트 통과 영수증 확인
+    try:
+        _pd_ok, _pd_why = pre_deploy_ui_gate_check(meta, files, body)
+        if not _pd_ok:
+            return False, _pd_why
+    except Exception:
+        pass
+
+    # 2-d) 261217-78: 스트림 무결성 — 종료신호 없는 스트림·중간 에러 은닉을 완료로 닫지 않는다.
+    try:
+        _si_ok, _si_why = stream_integrity_gate(meta, body, files, summary or "")
+        if not _si_ok:
+            return False, _si_why
+    except Exception:
+        pass
+
+    # 261219-ZT07: 화면 파일(.html/.js/.css)을 고친 완료는 대시보드 HTTP 200 정확히 확인
+    _web = str(files or "") + "," + str(meta.get("files", "") or "") + "," + str(meta.get("target_file", "") or "")
+    if any(x in _web.lower() for x in (".html", ".js", ".css")):
+        try:
+            import urllib.request as _ur
+            _code = _ur.urlopen("http://127.0.0.1:8082/", timeout=4).status
+            if _code != 200:
+                return False, f"대시보드 HTTP {_code} — 200이 아니라 완료를 반송합니다(261219-ZT07)"
+        except Exception as _e:
+            return False, f"대시보드 HTTP 200 확인 실패 — 완료를 반송합니다(261219-ZT07): {_e}"
+
+    # 3) 코드 티켓: 변경 파일이 보고됐고 실제로 존재하는지, 이번 일 시간에 바뀐 건지.
+    if _gate_is_code_ticket(meta, body, lane) or _gate_files_are_code(files):
+        claimed_at = (meta.get("claimed_at") or meta.get("created") or "").strip()
+        # 2026-12-14: --files 를 안 줬으면 티켓에 적힌 files: / target_file: 칸을 쓴다.
+        is_sandbox_patch = (
+            lane == "sandbox_patch"
+            or bool(re.search(r"^\s*(?:lane|fib|worker)\s*:\s*sandbox_patch\s*$", body or "", re.M | re.I))
+        )
+        ticket_targets = [x.strip().strip('"') for x in
+                          str(meta.get("files", "") or "").split(",")
+                          if x.strip() and ".bak" not in x]
+        for _tk in ("target_file", "target"):
+            for _tv in str(meta.get(_tk, "") or "").split(","):
+                _tv = _tv.strip().strip('"')
+                if _tv and ".bak" not in _tv and _tv.lower() not in ("none", "null", "-") and _tv not in ticket_targets:
+                    ticket_targets.append(_tv)
+        if not ticket_targets and body:
+            _bhead = body[:body.find("## 진행 기록")] if "## 진행 기록" in body else body
+            for _bm in re.finditer(r"^[ \t]*target_file:[ \t]*(.+?)[ \t]*$", _bhead, re.M):
+                for _tv in _bm.group(1).split(","):
+                    _tv = _tv.strip().strip('"')
+                    if _tv and ".bak" not in _tv and _tv.lower() not in ("none", "null", "-") and _tv not in ticket_targets:
+                        ticket_targets.append(_tv)
+
+        reported = [x.strip().strip('"') for x in (files or "").split(",") if x.strip()]
+        if not reported:
+            reported = list(ticket_targets)
+        pass_why = ""
+        refuse = ""
+        if not reported:
+            if get_verify_cmd(meta, body) and not is_sandbox_patch:
+                pass_why = "코드 티켓 · verify_cmd 가 검사함"
+            elif is_sandbox_patch:
+                refuse = "샌드박스 패치 레인인데 변경 파일이 보고되지 않았습니다(바뀐 파일 0개)"
+            else:
+                refuse = "코드 티켓인데 변경 파일이 보고되지 않았습니다(--files)"
+        else:
+            pairs = [(f, _gate_find_file(f)) for f in reported]
+            found = [f for f, real in pairs if real is not None]
+            if not found:
+                refuse = "보고한 변경 파일을 찾을 수 없습니다: %s" % ", ".join(reported[:3])
+            else:
+                changed = ([f for f, real in pairs
+                            if real is not None and _gate_modified_after_claim(real, claimed_at)]
+                           if claimed_at else found)
+                if changed:
+                    # sandbox_patch 인데 티켓 대상 파일(files:/target_file:)이 따로 있고 그중 하나도 안 바뀌었으면 차단
+                    if is_sandbox_patch and ticket_targets and claimed_at:
+                        _tpairs = [(f, _gate_find_file(f)) for f in ticket_targets]
+                        _tfound = [(f, real) for f, real in _tpairs if real is not None]
+                        if _tfound and not any(_gate_modified_after_claim(real, claimed_at) for _, real in _tfound):
+                            refuse = ("샌드박스 패치 대상 파일이 선점 뒤에 바뀌지 않았습니다 "
+                                      "(바뀐 파일 0개): %s" % ", ".join(f for f, _ in _tfound[:3]))
+                    if not refuse:
+                        pass_why = ("코드 티켓 · 변경 파일 %d개 확인" % len(changed)
+                                    + (" · %s" % warn if warn else ""))
+                else:
+                    refuse = ("보고한 변경 파일이 선점 뒤에 바뀌지 않았습니다 "
+                              "(마지막 변경이 선점 전): %s" % ", ".join(found[:3]))
+        # 261218-9985: verify_cmd 가 정작 고친 파일(files:)을 하나도 언급하지 않으면
+        # 경고만 붙인다(예: timer_survival.py 티켓에 server.py 컴파일만 붙음).
+        # 2026-12-14 결정에 따라 차단은 하지 않는다.
+        _vc_warn = ""
+        _vc_cmd = get_verify_cmd(meta, body)
+        _vc_files = []
+        for _f in list(reported) + [x.strip().strip('"') for x in
+                                    str(meta.get("files", "") or "").split(",") if x.strip()]:
+            if _f and _f not in _vc_files and ".bak" not in _f:
+                _vc_files.append(_f)
+        if _vc_cmd and _vc_files:
+            _vc_names = set()
+            for _f in _vc_files:
+                _bn = Path(_f.replace("\\", "/")).name
+                if _bn:
+                    _vc_names.add(_bn)
+                    _st = Path(_bn).stem
+                    if _st:
+                        _vc_names.add(_st)
+            if not any(_n and _n in _vc_cmd for _n in _vc_names):
+                _vc_warn = ("경고: verify_cmd가 티켓 files의 어느 파일(%s)도 언급하지 않음 — %s"
+                            % (", ".join(sorted(_vc_names))[:80], _vc_cmd.strip()[:140]))
+        if pass_why:
+            if _vc_warn:
+                pass_why = pass_why + " · " + _vc_warn
+            return True, pass_why
+        # 2026-12-18 제안 420: sandbox_patch 레인이 바뀐 파일 0개인 상태에서는 완료를 차단한다.
+        if is_sandbox_patch and refuse:
+            if _vc_warn:
+                return False, "%s · %s" % (refuse, _vc_warn)
+            return False, refuse
+        # 2026-12-14 지우님: "조건때문에 일이 ... 종료되지 못하게 해줘"
+        # 게이트가 확정하지 못한 것은 경고로 남기고 완료를 막지 않는다.
+        # (거짓 완료를 잡는 목적은 유지하되, 사람이 다시 손대게 만들지 않는다)
+        if _vc_warn:
+            return True, "게이트 경고만(막지 않음): %s · %s" % (refuse or "확인 못 함", _vc_warn)
+        return True, "게이트 경고만(막지 않음): %s" % (refuse or "확인 못 함")
+        # 검증 전용 예외(261213-179): 검사만 하는 티켓은 바뀐 코드 파일 대신
+        # 선점 뒤에 만든 증거 문서(보고서·로그)를 증거로 인정한다.
+        _vo_ok, _vo_why = _gate_verify_only_pass(meta, body, files, claimed_at,
+                                                 who=who,
+                                                 tid=str(meta.get("id") or ""))
+        if _vo_ok:
+            return True, _vo_why
+        if _vo_why:
+            return False, _vo_why
+        return False, refuse
+    return True, (warn or "문서 티켓 · 산출물 경로 미선언(통과)")
+
+
+# ---------- 검증 전용 티켓 게이트 예외 (261213-179, 2026-12-13 pickle_2) ----------
+# 왜: 검사·점검만 하는 티켓은 고칠 파일이 없어서 코드 티켓 분기에서 거절됐다.
+#     --files 로 검사 대상이나 쓰던 도구를 보고하면 "선점 뒤에 바뀌지 않았습니다"로
+#     막히고, 그 거절이 가짜 완료로 집계돼 벌칙·재작업 인계까지 갔다.
+# 규칙: 종류가 검사/점검/조사/검수/리서치이거나 검증전용: true 인 티켓이,
+#       선점 뒤에 만든 증거 문서(보고서·로그 200바이트 이상, '자료 없음' 수준 아님)를
+#       --files 또는 증거:/증거 자리: 로 내밀면 통과시킨다.
+#       증거를 안 내밀면 예전처럼 거절한다(가짜 완료 방지).
+#       '종류: 코드' 티켓에는 이 예외를 쓰지 못한다(선언이 어긋나면 거절).
+# 감사: 예외로 통과한 건은 ~/.hermes/data/gate_verify_only_log.jsonl 에 한 줄씩 남는다.
+VERIFY_ONLY_LOG = Path(os.path.expanduser("~/.hermes/data/gate_verify_only_log.jsonl"))
+VERIFY_ONLY_MIN_BYTES = 200
+_VERIFY_KIND_WORDS = ("검사", "점검", "조사", "검수", "리서치", "확인만",
+                      "verify", "inspect", "audit")
+_CODE_KIND_WORDS = ("코드", "code", "개발", "구현", "sandbox_patch")
+_VERIFY_DOC_SUFFIXES = (".md", ".txt", ".log", ".json", ".csv")
+
+
+def _gate_ticket_kind(meta):
+    """티켓이 밝힌 종류(종류/kind/type/tier/lane) 하나."""
+    for key in ("종류", "kind", "type", "tier", "lane"):
+        v = str(meta.get(key) or "").strip().strip('"').strip("'").lower()
+        if v:
+            return v
+    return ""
+
+
+def _gate_is_verify_only(meta, body):
+    """(검증 전용 선언인가, 이유). 코드 선언과 겹치면 선언하지 않은 것으로 본다."""
+    kind = _gate_ticket_kind(meta)
+    flag = str(meta.get("검증전용") or meta.get("verify_only") or "").strip().strip('"').lower()
+    m = re.search(r"^\s*(?:검증전용|verify_only)\s*:\s*(\S+)", body or "", re.M | re.I)
+    if m:
+        flag = m.group(1).strip().strip('"').lower()
+    declared = (flag in ("true", "yes", "y", "1", "참", "맞음")
+                or any(w in kind for w in _VERIFY_KIND_WORDS))
+    if not declared:
+        return False, ""
+    if any(w in kind for w in _CODE_KIND_WORDS):
+        return False, "종류가 '%s'라 검증 전용 예외를 쓰지 않습니다" % kind
+    return True, "검증 전용"
+
+
+def _gate_verify_evidence(meta, body, files):
+    """티켓이 내민 증거 후보 중 실제로 있는 문서 파일들."""
+    names = []
+    items = files.split(",") if isinstance(files, str) else (files or [])
+    names.extend((x or "").strip() for x in items)
+    for key in ("증거", "증거 자리", "evidence", "output", "산출물", "result_path"):
+        v = str(meta.get(key) or "").strip()
+        if v:
+            names.append(v)
+    text = body or ""
+    for rx in (r"^\s*(?:증거|증거\s*자리|보고서|evidence|output|산출물)\s*:\s*(\S+)",
+               r"(/(?:home|mnt|tmp|opt|var|srv)/[^\s'`,\u3001]+\.(?:md|txt|log|json|csv))"):
+        for m in re.finditer(rx, text, re.M):
+            names.append(m.group(1).strip().strip("'\"`"))
+    out, seen = [], set()
+    for n in names:
+        if not n or n in seen or not n.lower().endswith(_VERIFY_DOC_SUFFIXES):
+            continue
+        seen.add(n)
+        real = _gate_find_file(n)
+        if real is not None:
+            out.append(real)
+    return out
+
+
+def _gate_verify_only_pass(meta, body, files, claimed_at, who="", tid=""):
+    """검증 전용 티켓의 증거 확인. (통과, 이유) — 선언이 없으면 (False, '')."""
+    declared, why = _gate_is_verify_only(meta, body)
+    if not declared:
+        return False, why
+    good = []
+    for real in _gate_verify_evidence(meta, body, files):
+        try:
+            size = real.stat().st_size
+        except OSError:
+            continue
+        if size < VERIFY_ONLY_MIN_BYTES:
+            continue
+        if claimed_at and not _gate_modified_after_claim(real, claimed_at):
+            continue
+        try:
+            head = real.read_text(encoding="utf-8", errors="ignore")[:4000]
+        except OSError:
+            head = ""
+        if FAKE_EMPTY_RE.search(head) and len(head.strip()) < 400:
+            continue
+        good.append((real, size))
+    if not good:
+        return False, ("검증 전용 티켓인데 선점 뒤에 만들어진 증거 파일이 없습니다 "
+                       "(보고서·로그 200바이트 이상, 선점 후 작성)")
+    real, size = good[0]
+    try:
+        VERIFY_ONLY_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(VERIFY_ONLY_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                "id": tid, "who": who, "evidence": str(real),
+                                "bytes": size, "files": files or ""},
+                               ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return True, ("검증 전용 · 선점 뒤 증거 확인(%s, %dB) — 바뀐 코드 파일 없이 통과(261213-179)"
+                  % (real.name, size))
+
+
+_LOG_LINE_RE = re.compile(r"^\s*-\s*20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\n]*$", re.M)
+_SECRET_VERIFY_NAMES = {"auth.json", ".env", "credentials.json", "secrets.json"}
+
+
+def _nonlog_body(body):
+    """진행 기록의 타임스탬프 로그 줄과 종료 교훈을 빼고 본문만 남긴다(261218-83)."""
+    text = re.sub(r"\n##\s*종료 교훈[\s\S]*$", "", body or "")
+    return _LOG_LINE_RE.sub("", text)
+
+
+def is_truncated_verify_cmd(cmd, body=""):
+    """저장·로그 과정에서 잘린 검사 명령인지 판정한다(261218-83)."""
+    c = (cmd or "").strip()
+    if not c:
+        return False
+    if c.count("'") % 2 == 1 or c.count('"') % 2 == 1:
+        return True
+    # 옛 [:160] 잘림 길이와 같고 본문 로그에도 같은 160자 잘림이 남아 있는 경우
+    if len(c) == 160 and c in (body or ""):
+        return True
+    # http://127.0.0.1:PORT/api/x 처럼 짧은 꼬리가 본문의 더 긴 /api/... 주소의 앞부분인 경우
+    m = re.search(r"https?://(?:127\.0\.0\.1|localhost):\d+(/[\w./\-]+)$", c)
+    if m:
+        tail = m.group(1)
+        nb = _nonlog_body(body)
+        for full_u in re.findall(r"(?<![\w./-])(/api/[\w./\-]+)", nb):
+            if full_u.startswith(tail) and len(full_u) > len(tail):
+                return True
+    return False
+
+
+def restore_verify_cmd(meta, body):
+    """(cmd, status) — status 는 'ok' | 'restored' | 'unrestorable' | 'none'."""
+    cmd = get_verify_cmd(meta, body)
+    title = str((meta or {}).get("title") or "")
+    if not cmd:
+        derived = derive_verify_cmd(title, body or "")
+        if not derived:
+            return "", "none"
+        return derived, "ok"
+    if not is_truncated_verify_cmd(cmd, body):
+        return cmd, "ok"
+    cand = derive_verify_cmd(title, body or "")
+    if cand and cand != cmd and not is_truncated_verify_cmd(cand, body):
+        return cand, "restored"
+    return "", "unrestorable"
+
+
+def derive_verify_cmd(title, body):
+    """검사 명령이 없을 때 유형별 기본 검사를 자동으로 붙인다(261215-42).
+
+    실제로 있는 파일·주소만 지목한다. 없는 파일을 가리키거나 항상 통과하는
+    명령은 만들지 않는다. 존재만 보는 1단 검사는 만들지 않고, 내용·실행·
+    응답까지 보는 2단 이상으로 만든다.
+    """
+    # 261218-9989 (제안 308): 선작업 티켓은 코드·화면을 고치지 않으므로 본문에
+    #   언급된 부모 티켓의 API·파일을 검사 명령으로 물려받지 않는다(선작업 전용 증거 검사로 판정).
+    if str(title or "").strip().strip('"').startswith("[선작업]"):
+        return ""
+    body = (title or "") + "\n" + _nonlog_body(body or "")
+    scripts = Path(os.path.expanduser("~/.hermes/scripts"))
+    parts = []
+
+    def _existing(pat):
+        for p in re.findall(pat, body):
+            raw = os.path.expanduser(p)
+            if os.path.basename(raw) in _SECRET_VERIFY_NAMES or raw.endswith((".key", ".pem")):
+                continue
+            if os.path.isfile(raw):
+                return os.path.abspath(raw)
+            cand = scripts / os.path.basename(p)
+            if cand.is_file():
+                return str(cand)
+        return ""
+
+    py = _existing(r"[\w\-./]+\.py")
+    if py:
+        parts.append("python3 -m py_compile " + py)
+    if len(parts) < 2:
+        js = _existing(r"[\w\-./]+\.js")
+        # 음악 조각은 단독 문법 검사가 안 되므로 붙이지 않는다.
+        if js and "music_src" not in js:
+            parts.append(_js_check_cmd(js))
+    if len(parts) < 2:
+        sh = _existing(r"[\w\-./]+\.sh")
+        if sh:
+            parts.append("bash -n " + sh)
+    if len(parts) < 2:
+        jsn = _existing(r"[\w\-./]+\.json")
+        if jsn:
+            parts.append("python3 -c 'import json,sys; json.load(open(sys.argv[1]))' " + jsn)
+    # 실사용(3단): 본문에 적힌 화면·자료 주소가 실제로 응답하는지 본다.
+    # 잠깐 끊긴 것으로 되돌아가지 않게 두 번까지 다시 시도한다.
+    # 261217-136 (제안 139): SSE·스트림 경로는 끝나지 않아 curl 이 rc=28 로 막히므로 헤더/첫 응답만 확인한다.
+    def _url_probe(url):
+        low_u = url.lower()
+        if "stream" in low_u or "sse" in low_u:
+            return ('python3 -c "import urllib.request; r=urllib.request.urlopen(%r, timeout=5); '
+                    'assert r.status==200; r.close()"' % url)
+        return "curl -sf --retry 2 --retry-delay 2 --max-time 10 -o /dev/null " + url
+
+    def _is_get_route(route):
+        """조회 길에 실제로 있는 주소인가. 261218-9972(제안 335): 보내기 전용
+        주소(/api/home-act 등)를 조회로 찌르면 404 로 항상 실패해 완료가
+        거짓 반려됐다. 보내기 검사는 부작용이 있어 하지 않고, 조회 길에
+        확인되는 주소만 조회 검사로 쓴다."""
+        route = route.split("?")[0].rstrip("/")
+        if not route.startswith("/api/"):
+            return True
+        dash = Path(os.path.expanduser("~/.hermes/services/runtime/dashboard"))
+        get_rx = re.compile(r"(?<!post_)\bpath\s*==\s*[\"']" + re.escape(route) + r"[\"']")
+        pre_rx = re.compile(r"(?<!post_)\bpath\.startswith\(\s*[\"']([^\"']+)[\"']")
+        try:
+            files = [dash / "server.py"] + sorted((dash / "routes").glob("*.py"))
+            for f in files:
+                try:
+                    src = f.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if get_rx.search(src):
+                    return True
+                for pm in pre_rx.finditer(src):
+                    pre = pm.group(1)
+                    # "/api/" 처럼 넓은 접두는 모든 주소를 조회로 만들어 버린다.
+                    if len([x for x in pre.split("/") if x]) >= 2 and route.startswith(pre.rstrip("/")):
+                        return True
+        except OSError:
+            return False
+        return False
+
+    if len(parts) < 2:
+        m = re.search(r"https?://(?:127\.0\.0\.1|localhost)(:\d+)(/[\w./\-?=&%]*)", body)
+        if m and _is_get_route(m.group(2)):
+            parts.append(_url_probe("http://127.0.0.1" + m.group(1) + m.group(2)))
+        elif not m:
+            # 보내기 전용 주소가 먼저 나와도 뒤의 조회 주소를 찾아 쓴다.
+            for cand in re.finditer(r"(?<![\w./-])(/api/[\w./\-]+)(\?[^\s\"')\]]*)?", body):
+                route = cand.group(1).rstrip(".")
+                # 쿼리가 붙어야 하는 주소는 맨 주소로 찌르면 404 오탐이다.
+                if cand.group(2):
+                    continue
+                if _is_get_route(route):
+                    parts.append(_url_probe("http://127.0.0.1:8082" + route))
+                    break
+    # 화면·문서: 존재만이 아니라 비어 있지 않고 내용이 있는지까지 본다(2단).
+    if not parts:
+        html = _existing(r"[\w\-./]+\.html")
+        if html:
+            parts.append("test -s " + html + " && grep -q '<' " + html)
+    if not parts:
+        doc = _existing(r"[\w\-./]+\.(?:md|txt)")
+        if doc:
+            parts.append("test -s " + doc + " && grep -q . " + doc)
+    return " && ".join(parts[:2])
+
+
+# ---------- 완료 요약 증거 검사 (261214-28, 2026-12-14 지우님 지시) ----------
+# 왜: 검증한 완료 20건 중 17건이 "했다"는 서술뿐이었고, 확인할 파일도 화면 주소도 없었다.
+# 규칙: done 요약(--summary)이나 --files 에 (1) 실제로 있는 파일 경로, 또는
+#       (2) 확인 가능한 화면 주소(http/https)가 하나도 없으면 완료로 옮기지 않고 사유를 알린다.
+#       문서·조사·정리 티켓은 --no-evidence "<사유>" 로 통과한다(사유가 비면 거절).
+#       --no-gate 는 긴급용으로 이 검사도 건너뛴다(화면에 남긴다).
+#       기존 완료 535건은 건드리지 않는다(이 검사는 앞으로의 done 에만 돈다).
+_EVID_PATH_RE = re.compile(
+    r"(/(?:home|mnt|tmp|opt|var|srv)/[^\s'\"`,;)\]]+"
+    r"|[\w가-힣./~-]+\.(?:py|js|css|html|md|json|txt|log|csv|sh|png|jpg|pdf)\b)")
+_EVID_URL_RE = re.compile(r"https?://[^\s'\"`<>\]]+")
+_EVID_DOC_KIND_WORDS = ("문서", "조사", "정리", "검사", "점검", "검수", "리서치", "보고")
+_EVID_PLACEHOLDER = {"", "-", "--", "없음", "없었음", "해당없음", "해당 없음",
+                     "n/a", "na", "tbd", "미정", "모름", "x", "o", "."}
+
+
+def _evidence_kind_is_doc(meta, body):
+    """문서·조사·정리 쪽 일인가(코드 선언이면 아니다)."""
+    kind = ""
+    for key in ("종류", "kind", "type", "tier", "lane"):
+        v = str((meta or {}).get(key) or "").strip().strip('"').strip("'").lower()
+        if v:
+            kind = v
+            break
+    if not kind:
+        m = re.search(r"^\s*(?:종류|kind)\s*:\s*(\S+)", body or "", re.M | re.I)
+        if m:
+            kind = m.group(1).strip().strip('"').strip("'").lower()
+    if kind and any(w in kind for w in ("코드", "code", "개발", "구현")):
+        return False
+    if kind and any(w in kind for w in _EVID_DOC_KIND_WORDS):
+        return True
+    title = str((meta or {}).get("title") or "")
+    return any(w in title for w in _EVID_DOC_KIND_WORDS)
+
+
+def _evidence_hits(text, check_files=True):
+    """글 안에서 '실제로 있는 파일 경로'와 '화면 주소'를 찾는다. (paths, urls)"""
+    text = str(text or "")
+    urls = [u.rstrip(".,;:)") for u in _EVID_URL_RE.findall(text)]
+    paths = []
+    for raw in _EVID_PATH_RE.findall(text):
+        cand = raw.strip().strip("'\"`.,;:)")
+        if not cand:
+            continue
+        if cand.startswith("~"):
+            cand = str(Path(cand).expanduser())
+        elif cand.startswith("./"):
+            cand = cand[2:]
+        try:
+            if Path(cand).is_file():
+                paths.append(cand)
+                continue
+        except OSError:
+            pass
+        if check_files and _gate_find_file(cand) is not None:
+            paths.append(cand)
+    return paths, urls
+
+
+def _declared_done_files_changed(meta):
+    """티켓 files: 경로를 완료 증거로 인정할 때 실제로 이번 작업 뒤 바뀌었는지 확인한다."""
+    claimed_at = (meta.get("claimed_at") or meta.get("created") or "").strip()
+    changed = []
+    for raw in str(meta.get("files", "") or "").split(","):
+        name = raw.strip().strip('"')
+        if not name or ".bak" in name:
+            continue
+        real = _gate_find_file(name)
+        if real is not None and _gate_modified_after_claim(real, claimed_at):
+            changed.append(name)
+    return changed
+
+
+# 261217-70: 완료 기록에 잠금 숫자 같은 비밀값이 섞였는지 '모양'만 본다. 값은 절대 출력하지 않는다.
+_SECRET_KW = ("pin", "비밀번호", "비밀 숫자", "잠금 숫자", "잠금숫자", "암호", "패스코드", "passcode")
+_SECRET_NUM = re.compile(r"(?<![\d\-.x×])[0-9]{4,6}(?![\d\-.x×]|px)")
+
+
+def _secret_shape_hits(text):
+    """비밀값 모양이 있는 줄 번호와 개수만 돌려준다(값은 담지 않는다)."""
+    hits = []
+    for i, ln in enumerate((text or "").splitlines(), 1):
+        if "값은 적지" in ln:
+            continue
+        low = ln.lower()
+        if not any(k in low for k in _SECRET_KW):
+            continue
+        if re.search(r"\d+\s*[x×]\s*\d+", ln):
+            continue  # 화면 해상도(1280x800) 같은 수치는 비밀이 아니다
+        # 파일 경로 안의 숫자(fred9303, 2026-12-17 등)는 비밀이 아니다 — 경로를 지우고 본다
+        _stripped = re.sub(r"(?:~|/[\w가-힣._\-]+)+", " ", ln)
+        toks = [t for t in _SECRET_NUM.findall(_stripped)
+                if not re.fullmatch(r"(?:19|20)\d{2}", t) and not re.fullmatch(r"26\d{4}", t)]
+        if toks:
+            hits.append((i, len(toks)))
+    return hits
+
+
+
+def _structure_reduction_ok(meta, text):
+    """AA054: 구조 티켓은 줄어든 규칙/파일/단계/숫자 전후 숫자가 있어야 닫힌다.
+    예외: 안전·보안·가짜완료 차단이 기존 게이트에 합쳐진 경우만."""
+    import re as _re
+    title = str((meta or {}).get("title") or "")
+    # 프로젝트 이름(예: 협업관제_큐구조)만으로 구조 티켓으로 보지 않는다 — 제목만 판정 (261220-501)
+    blob = title
+    if not any(k in blob for k in ("구조", "단순화", "게이트", "큐구조", "메타개선", "정본", "규칙 통합", "규칙통합")):
+        return True
+    s = str(text or "")
+    if any(k in s for k in ("안전", "보안", "가짜완료", "가짜 완료")) and "기존 게이트" in s:
+        return True
+    for m in _re.finditer(r"(규칙|파일|단계|숫자)[^0-9]{0,12}(\d+)\s*(?:→|->|에서)\s*(\d+)", s):
+        if int(m.group(3)) < int(m.group(2)):
+            return True
+    return False
+
+def _check_evidence_for_done(a):
+    """True/False — 요약·변경 파일에 확인 가능한 증거가 있는지 본다."""
+    if getattr(a, "no_gate", False):
+        say("[증거 검사] --no-gate 로 건너뜀(긴급)")
+        return True
+    p, meta = find_ticket(a.root, a.id)
+    body = parse(p)[1] if p else ""
+    text = " ".join(str(getattr(a, k, "") or "") for k in ("summary", "files"))
+    if not _structure_reduction_ok(meta, text + " " + str(getattr(a, "note", "") or "")):
+        say("[구조 축소 게이트] 구조 티켓은 줄어든 규칙/파일/단계/숫자 전후 숫자가 있어야 닫힙니다. 예: 파일 3→2 (예외: 안전·보안·가짜완료 차단을 기존 게이트에 합친 경우 그 문구 명시)")
+        return False
+    paths, urls = _evidence_hits(text)
+    _sec = _secret_shape_hits(text + "\n" + (body or ""))
+    if _sec:
+        say("[증거 검사] ⚠ 비밀값 모양이 기록에 있습니다 — 자리 %d곳(값은 표시하지 않음). "
+            "'잠금 숫자(값은 적지 않음)'처럼 바꿔 주세요." % len(_sec))
+        try:
+            append_log(p, "%s: 완료 기록에 비밀값 모양 %d곳(줄 %s) — 값은 기록하지 않음"
+                       % (getattr(a, "who", "") or "keyring", len(_sec),
+                          ",".join(str(i) for i, _ in _sec[:6])))
+        except Exception:
+            pass
+    if paths or urls:
+        say("[증거 검사] 통과 — 파일 %d개 · 화면 주소 %d개" % (len(paths), len(urls)))
+        return True
+    no_ev = str(getattr(a, "no_evidence", "") or "").strip()
+    if no_ev and no_ev.lower() not in _EVID_PLACEHOLDER:
+        if _evidence_kind_is_doc(meta, body):
+            say("[증거 검사] 예외 통과 — 문서·조사 티켓 사유: %s" % no_ev[:120])
+            try:
+                append_log(p, "%s: 증거 없는 완료 예외(--no-evidence) — %s"
+                           % (getattr(a, "who", "") or "keyring", no_ev[:160]))
+            except Exception:
+                pass
+            return True
+        say("[증거 검사] --no-evidence 는 문서·조사·정리 티켓에만 쓸 수 있습니다.")
+    # files:는 작업 대상 선언이지, 파일이 원래 존재한다는 사실만으로 결과 증거가 되지는 않는다.
+    # 261214-45에서 대상 파일의 기존 존재만으로 완료가 통과한 오판을 막는다.
+    _declared_ok = _declared_done_files_changed(meta)
+    if _declared_ok:
+        say("[증거 검사] 통과 — 티켓의 대상 중 이번 작업 뒤 바뀐 파일 %d개(%s)"
+            % (len(_declared_ok), ", ".join(_declared_ok[:3])))
+        try:
+            append_log(p, "%s: 선점 뒤 변경된 files 증거 자동 인정 — %s"
+                       % (getattr(a, "who", "") or "keyring", ", ".join(_declared_ok[:5])))
+        except Exception:
+            pass
+        return True
+    say("[증거 검사] ⚠ 증거가 기록되지 않았습니다(경고만, 완료는 계속)")
+    say("  → 나중에 --summary 에 바뀐 파일 경로나 확인한 화면 주소를 적어 주세요.")
+    try:
+        append_log(p, "%s: 증거 미기재 상태로 완료(막지 않음)"
+                   % (getattr(a, "who", "") or "keyring"))
+        meta["evidence_missing"] = "완료 시 증거 미기재"
+        try:
+            write_fm(p, meta, body)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return True   # 2026-12-14: 증거 미기재는 경고일 뿐, 완료를 막지 않는다
+
+
+def _check_syntax_gate_for_done(a):
+    import re as _re, subprocess as _sp, pathlib as _pl
+    paths = []
+    for attr in ("files", "summary", "note"):
+        val = str(getattr(a, attr, "") or "")
+        paths += _re.findall(r"(/home/fred9303/[^\s\"'\)\],]+\.(?:py|js))", val)
+    seen = set()
+    for pstr in paths[:6]:
+        if pstr in seen: continue
+        seen.add(pstr)
+        p = _pl.Path(pstr)
+        if not p.exists(): continue
+        if pstr.endswith(".py"):
+            r = _sp.run(["python3", "-m", "py_compile", pstr], capture_output=True, text=True, timeout=10)
+            if r.returncode != 0:
+                say(f"[error] 문법 오류로 완료를 차단했습니다: {pstr}\n{r.stderr[:200]}")
+                return False
+        elif pstr.endswith(".js"):
+            # music_src/modules/*.js 는 인라인 script 를 자른 '조각'이라 단독 문법검사가 불가능하다.
+            # 조각이면 build.py 되붙이기 검사(body_md5 일치)로 본다. (261214-19 반복 반송 방지)
+            _slice = "music_src" in p.parts and "modules" in p.parts
+            if _slice:
+                try:
+                    _h = p.read_text(encoding="utf-8", errors="replace")[:4000]
+                except Exception:
+                    _h = ""
+                if "--- 원문 " in _h and "행:" in _h:
+                    _dash = None
+                    for _par in p.parents:
+                        if (_par / "build.py").exists() and (_par / "manifest.json").exists():
+                            _dash = _par
+                            break
+                    if _dash is None:
+                        continue
+                    _br = _sp.run(["python3", str(_dash / "build.py")], capture_output=True,
+                                  text=True, timeout=120, cwd=str(_dash))
+                    _out = _br.stdout or ""
+                    _ok = _br.returncode == 0 and ('"body_identical": true' in _out
+                                                   or _body_matches_dist_asset(_dash, _out))
+                    if not _ok:
+                        say(f"[error] 조각 파일 되붙이기 검사 실패: {pstr}")
+                        return False
+                    continue
+            r = _sp.run(["node", "--check", pstr], capture_output=True, text=True, timeout=10)
+            if r.returncode != 0:
+                say(f"[error] JS 문법 오류로 완료를 차단했습니다: {pstr}\n{r.stderr[:200]}")
+                return False
+    return True
+
+def _body_matches_dist_asset(dash, out):
+    """261218-개선2-slicefix: 라이브가 외부화된 뒤 body_identical 은 항상 false 다.
+    재조립 본문 md5 가 dist/mw-app-*.js 자산 md5 와 같으면 통과로 본다."""
+    import hashlib as _h
+    import json as _j
+    try:
+        i = out.index("{")
+        res = _j.loads(out[i:])
+    except Exception:
+        return False
+    want = res.get("body_md5_rebuilt") or ""
+    if not want:
+        return False
+    import pathlib as _pl2
+    try:
+        files = sorted((_pl2.Path(dash) / "dist").glob("mw-app-*.js"))
+    except Exception:
+        return False
+    for f in files:
+        try:
+            if _h.md5(f.read_text(encoding="utf-8").encode("utf-8")).hexdigest() == want:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _suggest_next_ticket_after_done(root):
+    import pathlib as _pl
+    wait_dir = _pl.Path(root) / "대기"
+    if not wait_dir.exists(): return
+    cands = []
+    for f in sorted(wait_dir.glob("*.md")):
+        try:
+            t = f.read_text(encoding="utf-8", errors="ignore")[:1800]
+        except OSError:
+            continue  # 261219-1137: glob 뒤 다른 작업자가 옮긴 파일은 건너뛴다
+        if 'owner: "any"' in t or "owner: any" in t:
+            score = 0 if "scout_ready: true" in t else 1
+            title = ""
+            for ln in t.splitlines():
+                if ln.startswith("title:"):
+                    title = ln.split(":", 1)[1].strip().strip('"\'')[:45]
+                    break
+            cands.append((score, f.name.split("_")[0], title or f.name[:35]))
+    if cands:
+        cands.sort(key=lambda x: x[0])
+        _, tid, ttitle = cands[0]
+        say(f"💡 [다음 추천] {tid} — {ttitle} (설계서 준비됨)" if cands[0][0] == 0 else f"💡 [다음 추천] {tid} — {ttitle}")
+
+
+# ---------- 앱 수정 완료 게이트: 자동 렌더·클릭 검수 연동 (261217-30) ----------
+# 왜: 화면 파일(music.html·study.html·shift.html·collab.html·대시보드)을 고친 티켓이
+#     검수를 안 돌리고 "고쳤다"만 남겨도 완료됐다. deep_qa_pass_cache 의 통과 기록은
+#     선점 뒤에 실제로 돈 검수만 남는다(강제 실행 시 code_mtime 갱신).
+# 규칙: 보고한 파일이 앱 화면 코드면, 그 앱의 검수가 선점 뒤·코드 수정 뒤에 통과한
+#       기록이 캐시에 있어야 한다. 또는 진행 기록에 '- 앱 검수: <앱> 통과 ...' 한 줄.
+#       증거가 없으면 (False, 사유). 앱과 무관한 파일만 보고하면 검사하지 않는다.
+APP_QA_CACHE = Path(os.path.expanduser("~/.hermes/state/deep_qa_pass_cache.json"))
+APP_QA_RULES = (
+    # (파일 이름 조각, 캐시 키, 검수 프리셋, 사람이 부르는 이름)
+    (("music.html", "music_src/", "music_src\\", "music_build"), "/music-app", "music", "뮤직앱"),
+    (("study.html", "study_src/", "study_src\\"), "/study-app", "study", "공부앱"),
+    (("shift.html", "shift_src/", "shift_src\\"), "/shift-app", "shift", "교번앱"),
+    (("collab.html", "collab_src/", "collab_src\\"), "/collab", "collab", "협업앱"),
+    (("index.html", "dashboard/server.py", "routes/investment.py", "invest.html"),
+     "/", "invest", "대시보드"),
+)
+_APP_QA_PASS_WORDS = ("통과", "pass", "성공", "정상", "0건", "오류 없음")
+
+
+def _app_qa_routes(files, meta=None):
+    """보고한 파일이 어느 앱 화면 코드인지 → [(캐시키, 프리셋, 표시이름)]."""
+    items = [x.strip() for x in str(files or "").split(",") if x.strip()]
+    items += [x.strip() for x in str((meta or {}).get("files") or "").split(",") if x.strip()]
+    out, seen = [], set()
+    for rule in APP_QA_RULES:
+        pats, key, preset, label = rule
+        if any(p in it for it in items for p in pats):
+            if key not in seen:
+                seen.add(key)
+                out.append((key, preset, label))
+    return out
+
+
+def _app_qa_cache_ok(key, preset, claimed_at, files, pats=None):
+    """캐시에 선점 뒤·코드 수정 뒤 통과 기록이 있는지.
+
+    코드 mtime 은 그 앱의 화면 파일(patterns 에 걸린 것)만 본다 — 같은 티켓이
+    같이 고친 백엔드 라우트(routes/*.py)까지 최신으로 세면 검수기가 추적하지 않는
+    파일 때문에 '검수를 다시 안 돌렸다' 로 잘못 반려된다(2026-12-17 실측).
+    """
+    if not APP_QA_CACHE.exists():
+        return False, "검수 캐시 없음"
+    try:
+        cache = json.loads(APP_QA_CACHE.read_text(encoding="utf-8"))
+    except Exception:
+        return False, "검수 캐시를 읽지 못함"
+    ent = cache.get(key) or cache.get(preset)
+    if not isinstance(ent, dict):
+        return False, "검수 통과 기록 없음"
+    try:
+        from datetime import datetime as _dt
+        claimed = _dt.fromisoformat(str(claimed_at).strip()).timestamp()
+    except Exception:
+        claimed = 0.0
+    ts = float(ent.get("ts") or 0)
+    code_mt = float(ent.get("code_mtime") or 0)
+    newest = 0.0
+    for f in str(files or "").split(","):
+        f = f.strip()
+        if not f:
+            continue
+        if pats and not any(p in f for p in pats):
+            continue
+        try:
+            newest = max(newest, Path(f).stat().st_mtime)
+        except Exception:
+            continue
+    _st_note = "PIN 잠금으로 클릭 검수 불가(사람 확인 필요)" if ent.get("status") == "BLOCKED_BY_PIN" else "검수 통과"
+    if newest and code_mt:
+        # 코드를 마지막으로 고친 뒤에 돈 검수인가 — 이게 핵심이다(재선점 뒤에도 이 기준은 그대로 유효).
+        if code_mt < newest - 2:
+            return False, "코드를 고친 뒤로 검수를 다시 돌리지 않음"
+        return True, "%s %s" % (_st_note, ent.get("ts_str") or "")
+    if ts and ts < claimed - 60:
+        return False, "검수 기록이 선점(%s)보다 앞섬" % str(claimed_at)[:19]
+    return True, "%s %s" % (_st_note, ent.get("ts_str") or "")
+
+
+def app_qa_gate(meta, body, files, summary=""):
+    """(ok, why). 앱 화면 코드를 고친 티켓이면 검수 통과 증거를 요구한다."""
+    # 261218-9989 (제안 308): 선작업 티켓은 화면 코드를 고치지 않는다 → 앱 검수 게이트 건너뜀.
+    if is_prework_ticket(meta, body):
+        return True, "선작업 티켓 — 앱 검수 게이트 건너뜀(제안 308)"
+    routes = _app_qa_routes(files, meta)
+    if not routes:
+        return True, ""
+    text = (body or "") + "\n" + (summary or "")
+    claimed = str((meta or {}).get("claimed_at") or "").strip()
+    missing = []
+    for key, preset, label in routes:
+        pats = next((r[0] for r in APP_QA_RULES if r[1] == key), None)
+        ok, why = _app_qa_cache_ok(key, preset, claimed, files, pats)
+        if ok:
+            continue
+        # 사람이 기록한 증거 한 줄도 인정한다: '- 앱 검수: 뮤직앱 통과 (클릭 7, 오류 0)'
+        named = False
+        for line in text.splitlines():
+            if "앱 검수" not in line:
+                continue
+            if label not in line and preset not in line and key not in line:
+                continue
+            low = line.lower()
+            if any(w in low for w in _APP_QA_PASS_WORDS):
+                named = True
+                break
+        if named:
+            continue
+        missing.append("%s(%s) — %s" % (label, preset, why))
+    if not missing:
+        return True, ""
+    return False, ("화면 코드를 고친 티켓인데 자동 렌더·클릭 검수 통과 증거가 없습니다: "
+                   + "; ".join(missing)
+                   + " — 선점 뒤 `~/.hermes/venvs/ui-check/bin/python ~/.hermes/scripts/app_deep_qa.py "
+                   "<music|study|shift|collab|invest> --force` 를 돌려 PASS 를 받고, "
+                   "진행 기록에 '- 앱 검수: <앱> 통과 (클릭 N, 오류 0)' 를 적어 주세요(261217-30).")
+
+
+PRE_DEPLOY_GATE_RULES = (
+    (("music.html", "music_src/", "music_src\\", "music_build"), "music", "MuseWave"),
+    (("study.html", "study_src/", "study_src\\"), "study", "공부앱"),
+    (("shift.html", "shift_src/", "shift_src\\"), "shift", "교번앱"),
+    (("collab.html", "collab_src/", "collab_src\\"), "collab", "협업관제"),
+    (("life_modules/", "life_modules\\"), "life_modules", "생활모듈"),
+)
+
+
+def pre_deploy_ui_gate_check(meta, files, body=""):
+    """(ok, why). 4대 앱·life_modules 수정 시 pre_deploy_ui_gate 합격 영수증을 요구한다(261218-9932)."""
+    # 261218-9989 (제안 308): 선작업 티켓은 화면을 배포하지 않는다 → 배포 전 UI 게이트 건너뜀.
+    if is_prework_ticket(meta, body):
+        return True, "선작업 티켓 — 배포 전 UI 게이트 건너뜀(제안 308)"
+    items = [x.strip() for x in str(files or "").split(",") if x.strip()]
+    items += [x.strip() for x in str((meta or {}).get("files") or "").split(",") if x.strip()]
+    targets = []
+    seen = set()
+    for pats, app_key, label in PRE_DEPLOY_GATE_RULES:
+        if any(p in it for it in items for p in pats) and app_key not in seen:
+            seen.add(app_key)
+            targets.append((app_key, label))
+    if not targets:
+        return True, ""
+    try:
+        import pre_deploy_ui_gate as _pdug
+    except Exception:
+        return True, ""
+    missing = []
+    for app_key, label in targets:
+        ok, why, _ = _pdug.verify_receipt(app_key)
+        if not ok:
+            missing.append(f"{label}({app_key}): {why}")
+    if not missing:
+        return True, ""
+    return False, ("배포 전 0원 UI 게이트 통과 영수증이 없습니다: "
+                   + "; ".join(missing)
+                   + " — `/home/fred9303/.hermes/venvs/ui-check/bin/python "
+                   "/home/fred9303/.hermes/scripts/pre_deploy_ui_gate.py --app <앱>` 을 실행해 PASS 를 받으세요(261218-9932).")
+
+
+# ---------- 스트림 무결성 게이트 (261217-78, connect-ai v0.5.7 '생성 멈춤 6원인' 흡수) ----------
+# 왜: 모델 스트림이 종료 신호([DONE]/완료 finish_reason) 없이 끊겼는데 정상 완료로 넘어가면
+#     반쪽 답이 그대로 저장된다. 기존 가짜완료 게이트(run_gate)에 합쳐, 증거 파일에 끊긴
+#     스트림 흔적이 있으면 완료를 반려한다. 확실한 증거(종료신호 없음·error 이벤트)가 있을 때만 막는다.
+# 261219-G919: 순수 데이터 .json(문항/설정) 오탐 제외 — .json 은 *stream*.json/*events*.json 만 검사
+_STREAM_EVID_SUFFIXES = (".log", ".jsonl", ".txt", ".out", ".sse")
+
+
+def _is_stream_json_name(low_path):
+    base = os.path.basename(low_path)
+    return base.endswith(".json") and ("stream" in base or "events" in base)
+
+
+def _stream_evidence_files(files, meta=None):
+    """보고한 파일 중 스트림 산출물일 수 있는 것만 추린다."""
+    items = [x.strip() for x in str(files or "").split(",") if x.strip()]
+    items += [x.strip() for x in str((meta or {}).get("files") or "").split(",") if x.strip()]
+    out = []
+    for f in items:
+        if ".bak" in f:
+            continue
+        low = f.lower()
+        if (low.endswith(_STREAM_EVID_SUFFIXES) or _is_stream_json_name(low)) and os.path.isfile(f):
+            if f not in out:
+                out.append(f)
+    return out[:20]
+
+
+def stream_integrity_gate(meta, body, files, summary=""):
+    """(ok, why). 증거 파일에 종료신호 없는 스트림/중간 에러가 있으면 완료를 막는다."""
+    try:
+        import stream_integrity as _si
+    except Exception:
+        _si = None
+    targets = _stream_evidence_files(files, meta)
+    if not targets or _si is None:
+        return True, ""
+    bad = []
+    for f in targets:
+        try:
+            r = _si.inspect_file(f)
+        except Exception:
+            continue
+        if r.get("verdict") == "error":
+            bad.append("%s: %s" % (os.path.basename(f), (r.get("reasons") or ["?"])[0]))
+    if not bad:
+        return True, ""
+    return False, ("스트림 무결성: 증거 파일에 종료신호 없는 스트림 또는 중간 에러가 있습니다 — "
+                   "끊긴 스트림은 완료가 아니라 에러로 드러내야 합니다(261217-78). "
+                   + "; ".join(bad[:3]))

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""can_claim 하나: list 표시와 claim 판정이 공유할 순수 판정(AA044).
+queue_board 통합 전 독립 모듈. 이유코드를 반환해 오차단을 보이게 한다."""
+from datetime import datetime
+BLOCKED_FOLDERS={"보류","제안함","취소","완료","아카이브"}
+def _truth(v): return str(v).strip().lower() in {"true","1","yes","y"}
+def _items(v):
+ if v is None: return []
+ if isinstance(v,(list,tuple,set)): return [str(x).strip() for x in v if str(x).strip()]
+ return [x.strip() for x in str(v).replace(";",",").split(",") if x.strip()]
+def can_claim(meta,folder,who,now=None,done_ids=(),busy_files=(),active_ids=(),body=None):
+ # 261220-1433: 깨진 메타·시간대·목록 입력을 죽지 않고 이유코드로 판정
+ if not isinstance(meta,dict): return {"ok":False,"reasons":["meta_invalid"]}
+ now=now or datetime.now()
+ if getattr(now,"tzinfo",None) is not None: now=now.replace(tzinfo=None)
+ who=str(who or ""); reasons=[]
+ if folder in BLOCKED_FOLDERS: reasons.append("blocked_folder")
+ if folder!="대기": reasons.append("not_waiting")
+ if not _truth(meta.get("ready","true")): reasons.append("not_ready")
+ deps=_items(meta.get("depends_on",""))
+ if any(d not in set(_items(done_ids)) for d in deps): reasons.append("dependency_unmet")
+ if _truth(meta.get("is_parent","")) or str(meta.get("stage","")) in {"총괄","부모","대표"}: reasons.append("parent_ticket")
+ resume=str(meta.get("resume_after") or meta.get("resume_date") or "").strip()
+ if resume:
+  try:
+   _r=datetime.fromisoformat(resume.replace("Z","+00:00")).replace(tzinfo=None)
+   if _r>now: reasons.append("resume_future")
+  except ValueError: reasons.append("resume_invalid")
+ owner=str(meta.get("owner") or "any")
+ if owner not in {"any",who}: reasons.append("owner_mismatch")
+ if str(meta.get("decision_owner") or "") and _truth(meta.get("decision_waiting","")): reasons.append("decision_waiting")
+ lease=str(meta.get("lease_until") or "")
+ if lease:
+  try:
+   if datetime.fromisoformat(lease.replace("Z","+00:00")).replace(tzinfo=None)>now: reasons.append("lease_active")
+  except ValueError: reasons.append("lease_invalid")
+ files=set(_items(meta.get("files") or meta.get("target_file") or ""))
+ if len(files)>=3: reasons.append("too_many_targets")
+ if body is not None and len(str(body).strip())<20: reasons.append("spec_missing")
+ if files & set(_items(busy_files)): reasons.append("same_file_busy")
+ if str(meta.get("id") or "") in set(_items(active_ids)): reasons.append("duplicate_active")
+ return {"ok":not reasons,"reasons":reasons}
+def _parse_ticket(path):
+    import pathlib as _pl2
+    text=_pl2.Path(path).read_text(encoding="utf-8",errors="ignore")
+    meta,body={},text
+    if text.startswith("---"):
+        parts=text.split("---",2)
+        if len(parts)>=3:
+            for line in parts[1].splitlines():
+                if ":" in line and not line.strip().startswith("#"):
+                    k,v=line.split(":",1); meta[k.strip()]=v.strip().strip('"').strip("'")
+            body=parts[2]
+    return meta,body
+
+def check_file(path,who,root=None):
+    """list 표시와 claim 판정이 함께 쓰는 단일 입구 (261220-1097).
+    티켓 파일 하나로 폴더·본문·진행중 중복·같은 파일 점유를 읽어 이유코드를 돌려준다."""
+    import pathlib as _pl
+    path=_pl.Path(path); meta,body=_parse_ticket(path)
+    folder=path.parent.parent.name if path.parent.parent.name=="진행중" else path.parent.name
+    if path.parent.parent.name=="진행중": folder="진행중"
+    active_ids,busy_files=set(),set()
+    root=_pl.Path(root) if root else None
+    if root and (root/"진행중").is_dir():
+        for f in (root/"진행중").rglob("*.md"):
+            if ".bak" in f.name or f.resolve()==path.resolve(): continue
+            m,_=_parse_ticket(f)
+            if m.get("id"): active_ids.add(m["id"])
+            for x in str(m.get("files") or m.get("target_file") or "").replace(";",",").split(","):
+                if x.strip(): busy_files.add(x.strip())
+    done_ids=set()
+    if root and (root/"완료").is_dir():
+        for f in (root/"완료").rglob("*.md"):
+            if ".bak" in f.name: continue
+            m,_=_parse_ticket(f)
+            if m.get("id"): done_ids.add(m["id"])
+    result=can_claim(meta,folder,who,done_ids=done_ids,busy_files=busy_files,active_ids=active_ids,body=body)
+    result.update({"id":meta.get("id",""),"folder":folder,"who":who})
+    return result
+
+
+def selftest():
+ base={"id":"T1","ready":"true","owner":"any"}
+ cases=[(can_claim(base,"대기","muse_3")["ok"],True),(can_claim(base,"보류","muse_3")["ok"],False),
+ (can_claim({**base,"depends_on":"X"},"대기","muse_3")["reasons"],["dependency_unmet"]),
+ (can_claim({**base,"stage":"총괄"},"대기","muse_3")["ok"],False),
+ (can_claim({**base,"files":"a.py"},"대기","muse_3",busy_files={"a.py"})["ok"],False),
+ (can_claim({**base,"lease_until":"2999-01-01T00:00:00"},"대기","muse_3")["ok"],False),
+ (can_claim({**base,"target_file":"a.py,b.py,c.py"},"대기","muse_3")["reasons"],["too_many_targets"]),
+ (can_claim(base,"대기","muse_3",body="")["reasons"],["spec_missing"]),
+ (can_claim(base,"대기","muse_3",body="목적과 완료 기준이 적힌 본문 명세입니다")["ok"],True),
+ (can_claim({**base,"resume_after":"2999-01-01 13:10"},"대기","muse_3")["reasons"],["resume_future"])]
+ assert all(a==b for a,b in cases),cases; print("can_claim selftest %d/%d"%(len(cases),len(cases)))
+if __name__=="__main__":
+ import sys,json,argparse
+ _args=sys.argv[1:]
+ if _args in ([],["-h"],["--help"]):
+  print("usage: queue_can_claim.py [--selftest] | check <티켓파일> --who <이름> [--root <큐루트>]")
+ elif _args==["--selftest"]: selftest()
+ elif _args and _args[0]=="check":
+  ap=argparse.ArgumentParser(prog="queue_can_claim.py check")
+  ap.add_argument("ticket"); ap.add_argument("--who",required=True); ap.add_argument("--root",default="")
+  a=ap.parse_args(_args[1:])
+  try:
+   r=check_file(a.ticket,a.who,a.root or None)
+  except Exception as exc:
+   print(json.dumps({"ok":False,"reasons":["check_error"],"error":f"{type(exc).__name__}: {exc}"},ensure_ascii=False)); sys.exit(1)
+  print(json.dumps(r,ensure_ascii=False)); sys.exit(0 if r["ok"] else 1)
+ else:
+  print("usage: queue_can_claim.py [--selftest] | check <티켓파일> --who <이름> [--root <큐루트>]"); sys.exit(2)

@@ -1,0 +1,254 @@
+providers:
+  nous:
+    admission:
+      bucket_capacity: 50
+      cooldown_on_exhausted: 5
+      current_concurrent: 20
+      max_concurrent: 50
+      max_requests_per_minute: 300
+      max_requests_per_second: 20
+      min_concurrent: 10
+      token_refill_rate: 25.0
+    api_key_env: NOUS_API_KEY
+    api_mode: openai_chat
+    base_url: https://inference-api.nousresearch.com/v1
+    context_windows:
+      stepfun/step-3.7-flash:free: 131072
+    cost_per_1k: 0.0
+    enabled: false
+    expected_keys: 1
+    fallback_enabled: false
+    keys_env: HERMES_NOUS_KEYS
+    max_concurrent: 50
+    model_map:
+      stepfun/step-3.7-flash:free: stepfun/step-3.7-flash:free
+    model_patterns:
+    - stepfun
+    models:
+    - stepfun/step-3.7-flash:free
+    priority: 100
+    profile: nous_free
+    rpm_limit: 100
+    type: builtin
+  nvidia:
+    admission:
+      bucket_capacity: 28
+      cooldown_on_exhausted: 5
+      current_concurrent: 20
+      max_concurrent: 28
+      max_requests_per_minute: 500
+      max_requests_per_second: 28
+      min_concurrent: 8
+      min_tune_interval: 30.0
+      token_refill_rate: 14.0
+      tune_429_threshold_down: 0.05
+      tune_429_threshold_up: 0.15
+      tune_audit_log:
+      - changes: tune_window=100, tune_429_threshold_up=0.15, tune_429_threshold_down=0.05, tune_latency_p95_threshold=10.0, min_tune_interval=30.0
+        reason: 5년 비용 효율 구조 개선 작업 — 실천 데이터 기반 안정성 확인
+        source: providers.yaml SSOT
+        timestamp: '2026-07-27'
+        tuned_by: hermes-change-verify
+      tune_latency_p95_threshold: 10.0
+      tune_window: 100
+    key_cooldown_seconds: 20
+    api_key_env: NVIDIA_API_KEY
+    api_mode: openai_chat
+    base_url: https://integrate.api.nvidia.com
+    context_windows:
+      nvidia/nemotron-3.5-super-vl-120b-a12b: 131072
+      z-ai/glm-5.3-flash: 131072
+      nvidia/nemotron-3-nano-omni-30b-a3b-reasoning: 131072
+      nvidia/nemotron-3-ultra-550b-a55b: 131072
+      nvidia/ising-calibration-1.5-31b: 131072
+      moonshotai/kimi-k3.1-pro: 131072
+    cooldown_seconds: 120
+    cost_per_1k: 0.0
+    enabled: true
+    expected_keys: 10
+    fallback_enabled: true
+    keys_env: HERMES_NVIDIA_KEYS
+    max_concurrent: 28
+    max_concurrent_per_key: 4
+    model_cooldown_seconds: 180
+    model_failure_threshold: 3
+    degraded_cooldown_seconds: 1800
+    model_map:
+      moonshotai/kimi-k3.1-pro: moonshotai/kimi-k3.1-pro
+      nvidia/nemotron-3.5-super-vl-120b-a12b: nvidia/nemotron-3.5-super-vl-120b-a12b
+      nvidia/nemotron-3-nano-omni-30b-a3b-reasoning: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      nvidia/nemotron-3-ultra-550b-a55b: nvidia/nemotron-3-ultra-550b-a55b
+      z-ai/glm-5.3-flash: z-ai/glm-5.3-flash
+      nvidia/ising-calibration-1.5-31b: nvidia/ising-calibration-1.5-31b
+    model_patterns:
+    - nemotron
+    - llama
+    - deepseek
+    - mistral
+    - gemma
+    - phi
+    - moonshot
+    - poolside
+    - writer
+    models:
+    - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+    - nvidia/nemotron-3-ultra-550b-a55b
+    - nvidia/nemotron-3.5-super-vl-120b-a12b
+    - z-ai/glm-5.3-flash
+    - nvidia/ising-calibration-1.5-31b
+    - moonshotai/kimi-k3.1-pro
+    priority: 100
+    profile: nvidia_free
+    rpm_limit: 40
+    type: builtin
+routing:
+  deepseek:
+    providers:
+    - nvidia
+  default:
+    providers:
+    - nous
+    - nvidia
+  enable_admission_queue: true
+  max_queue_size: 100
+  nemotron:
+    providers:
+    - nvidia
+  queue_timeout_sec: 30.0
+  tasks:
+    chat:
+      models:
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      - z-ai/glm-5.3-flash
+      - nvidia/nemotron-3-ultra-550b-a55b
+      provider: nvidia
+      workload_class: interactive
+    company_analysis:
+      reserve_fallback: true
+      fallback_reserve_seconds: 15
+      models:
+      - nvidia/nemotron-3-ultra-550b-a55b
+      - z-ai/glm-5.3-flash
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      provider: nvidia
+      workload_class: interactive
+    investment_image:
+      models:
+      - nvidia/nemotron-3.5-super-vl-120b-a12b
+      fallback_on:
+        provider_errors:
+        - ResourceExhausted
+        - Service Unavailable
+        status_codes:
+        - 500
+        - 502
+        - 503
+        - 504
+        - timeout
+      input_type: image
+      provider: nvidia
+      workload_class: bulk
+    investment_text:
+      models:
+      - z-ai/glm-5.3-flash
+      - nvidia/nemotron-3-ultra-550b-a55b
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      - moonshotai/kimi-k3.1-pro
+      - nvidia/ising-calibration-1.5-31b
+      provider: nvidia
+      fallback_providers:
+      - provider: nous
+        models:
+        - stepfun/step-3.7-flash:free
+      fallback_on:
+        provider_errors:
+        - ResourceExhausted
+        - ServiceUnavailable
+        status_codes:
+        - 500
+        - 502
+        - 503
+        - 504
+        - timeout
+      input_type: text
+      workload_class: bulk
+      reserve_fallback: true
+      fallback_reserve_seconds: 90
+    chart:
+      models:
+      - z-ai/glm-5.3-flash
+      - nvidia/nemotron-3-ultra-550b-a55b
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      provider: nvidia
+      workload_class: bulk
+    nas:
+      models:
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      - z-ai/glm-5.3-flash
+      - nvidia/nemotron-3-ultra-550b-a55b
+      provider: nvidia
+      workload_class: bulk
+    ocr:
+      models:
+      - nvidia/nemotron-3.5-super-vl-120b-a12b
+      provider: nvidia
+      workload_class: bulk
+    news:
+      models:
+      - z-ai/glm-5.3-flash
+      - nvidia/nemotron-3-ultra-550b-a55b
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      fallback_reserve_seconds: 5
+      provider: nvidia
+      workload_class: bulk
+    vision:
+      model: nvidia/nemotron-3.5-super-vl-120b-a12b
+      models:
+      - nvidia/nemotron-3.5-super-vl-120b-a12b
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      input_type: image
+      provider: nvidia
+      workload_class: bulk
+    youtube_textbook:
+      models:
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      - nvidia/nemotron-3-ultra-550b-a55b
+      - z-ai/glm-5.3-flash
+      provider: nvidia
+      workload_class: bulk
+      reserve_fallback: true
+      fallback_reserve_seconds: 90
+    general:
+      models:
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      - z-ai/glm-5.3-flash
+      - nvidia/nemotron-3-ultra-550b-a55b
+      provider: nvidia
+      workload_class: background
+  workload_class:
+    analysis: interactive
+    background: background
+    batch: bulk
+    chart_batch: bulk
+    chat: interactive
+    coding: interactive
+    critical: urgent
+    cron: interactive
+    document_batch: bulk
+    document_summary: interactive
+    general:
+      models:
+      - nvidia/nemotron-3-ultra-550b-a55b
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      provider: nvidia
+      workload_class: background
+    investment: interactive
+    investment_analysis: interactive
+    knowledge_ingestion: background
+    nas_batch: bulk
+    news_batch: bulk
+    ocr: bulk
+    sync: background
+    urgent: urgent
+    youtube_analysis: bulk
+version: 1

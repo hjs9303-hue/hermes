@@ -1,0 +1,230 @@
+            <div id="invest-subview-vr" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">VR 5.0 리밸런싱 시스템</span>
+                    <div style="display: flex; gap: 6px;">
+                        <button id="vr-mode-visual-btn" class="pill-btn" hidden style="padding: 4px 10px; font-size: 0.78rem;" data-action="switchVrMode" data-arg="visual"> 시각화 차트</button>
+                        <button id="vr-mode-calc-btn" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem;" data-action="switchVrMode" data-arg="calc">연동 계산기</button>
+                        <button id="vr-mode-embed-btn" class="pill-btn active" style="padding: 4px 10px; font-size: 0.78rem;" data-action="switchVrMode" data-arg="embed">공식 VR 5.0</button>
+                    </div>
+                </div>
+
+                <!-- 1. TQQQ·SOXL VR 5.0 인터랙티브 시각화 차트 및 종합 정보 패널 -->
+                <div id="vr-container-visual" hidden style="margin-top: 4px; display: none;">
+                    <!-- 인라인 실시간 수치 조절 컨트롤러 바 -->
+                    <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(56,189,248,0.25); border-radius:8px; padding:10px 12px; margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <span style="font-size:0.82rem; font-weight:700; color:#38bdf8;"> 풀(Pool) 설정</span>
+                                <div style="display:flex; gap:4px;">
+                                    <button id="vr-ticker-tqqq-btn" type="button" class="pill-btn active" style="padding:2px 8px; font-size:0.75rem;" data-action="switchVrVisualTicker" data-arg="TQQQ">TQQQ</button>
+                                    <button id="vr-ticker-soxl-btn" type="button" class="pill-btn" style="padding:2px 8px; font-size:0.75rem;" data-action="switchVrVisualTicker" data-arg="SOXL">SOXL</button>
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:6px;">
+                                <button type="button" class="btn-action" style="font-size:0.75rem; padding:3px 8px;" onclick="syncAccountHoldingsToInputs('vr'); setTimeout(loadVrVisualDashboard, 400);">내 잔고 불러오기</button>
+                                <button type="button" class="btn-action" style="font-size:0.75rem; padding:3px 8px;" onclick="setVrQuickPreset(150, 10000, 8000)">기본 150주</button>
+                                <button type="button" class="btn-action" style="font-size:0.75rem; padding:3px 8px;" onclick="setVrQuickPreset(250, 15000, 12000)">중형 250주</button>
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px;">
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">보유 수량 (주)</label>
+                                <input id="vr-ctrl-shares" class="search-input" type="number" min="0" step="1" value="150" oninput="debounceVrVisualUpdate()">
+                            </div>
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">기준 V 값 ($)</label>
+                                <input id="vr-ctrl-vval" class="search-input" type="number" min="100" step="100" value="10000" oninput="debounceVrVisualUpdate()">
+                            </div>
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">풀 대기 현금 ($)</label>
+                                <input id="vr-ctrl-cash" class="search-input" type="number" min="0" step="100" value="8000" oninput="debounceVrVisualUpdate()">
+                            </div>
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">사이클 주기 (G값)</label>
+                                <select id="vr-ctrl-gcycles" class="search-input" onchange="loadVrVisualDashboard()">
+                                    <option value="10" selected>G = 10 (표준)</option>
+                                    <option value="15">G = 15</option>
+                                    <option value="20">G = 20 (보수적)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 상단 요약 카드 그리드 -->
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:8px; margin-bottom:12px;">
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div id="vr-vis-price-label" style="font-size:0.75rem; color:var(--text-muted);">TQQQ 현재가</div>
+                            <div id="vr-vis-price" style="font-size:1.15rem; font-weight:700; color:#38bdf8; margin-top:2px;">--</div>
+                            <div id="vr-vis-stance" style="font-size:0.72rem; color:#94a3b8; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">--</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div id="vr-vis-eval-label" style="font-size:0.75rem; color:var(--text-muted);">현재 평가액</div>
+                            <div id="vr-vis-eval" style="font-size:1.15rem; font-weight:700; color:#f8fafc; margin-top:2px;">--</div>
+                            <div id="vr-vis-eval-diff" style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">기준 V 대비 --</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div style="font-size:0.75rem; color:var(--text-muted);">현재 V 기준값</div>
+                            <div id="vr-vis-vval" style="font-size:1.15rem; font-weight:700; color:#60a5fa; margin-top:2px;">--</div>
+                            <div id="vr-vis-bands" style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">밴드: -- ~ --</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div style="font-size:0.75rem; color:var(--text-muted);">2주 뒤 목표 V (G=10)</div>
+                            <div id="vr-vis-nextv" style="font-size:1.15rem; font-weight:700; color:#34d399; margin-top:2px;">--</div>
+                            <div id="vr-vis-vincrement" style="font-size:0.72rem; color:#34d399; margin-top:2px;">+P/G: $--</div>
+                        </div>
+                    </div>
+
+                    <!-- VR 밴드 위치 실시간 게이지 바 -->
+                    <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                            <span style="font-size:0.8rem; font-weight:600; color:#cbd5e1;">현재 평가액 밴드 위치 (±15%)</span>
+                            <span id="vr-vis-gauge-label" style="font-size:0.8rem; font-weight:700; color:#38bdf8;">--</span>
+                        </div>
+                        <div style="position:relative; background:rgba(255,255,255,0.06); height:16px; border-radius:8px; overflow:hidden;">
+                            <!-- 밴드 안전구역 (중앙 60%) -->
+                            <div style="position:absolute; left:20%; width:60%; height:100%; background:rgba(56,189,248,0.18); border-left:1px dashed #38bdf8; border-right:1px dashed #38bdf8;"></div>
+                            <!-- V 중심선 (중앙 50%) -->
+                            <div style="position:absolute; left:50%; width:2px; height:100%; background:rgba(255,255,255,0.4); transform:translateX(-50%);"></div>
+                            <!-- 현재 평가액 포인터 바 -->
+                            <div id="vr-vis-gauge-pointer" style="position:absolute; left:50%; width:10px; height:100%; background:#38bdf8; border-radius:4px; transform:translateX(-50%); transition:left 0.4s ease; box-shadow:0 1px 2px rgba(0,0,0,.06);"></div>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; font-size:0.72rem; color:#64748b; margin-top:4px;">
+                            <span id="vr-vis-gauge-min">하단 매수선: $--</span>
+                            <span id="vr-vis-gauge-v">중심선 V: $--</span>
+                            <span id="vr-vis-gauge-max">상단 매도선: $--</span>
+                        </div>
+                    </div>
+
+                    <!-- 인터랙티브 SVG VR 밴드 차트 영역 -->
+                    <div style="background:rgba(15,23,42,0.8); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <div style="display:inline-flex; gap:2px; background:rgba(255,255,255,0.06); padding:2px; border-radius:6px;">
+                                    <button id="vr-chart-tab-tqqq" class="pill-btn active" style="padding:2px 8px; font-size:0.72rem; font-weight:700;" data-action="switchVrVisualTicker" data-arg="TQQQ">TQQQ</button>
+                                    <button id="vr-chart-tab-soxl" class="pill-btn" style="padding:2px 8px; font-size:0.72rem; font-weight:700;" data-action="switchVrVisualTicker" data-arg="SOXL">SOXL</button>
+                                </div>
+                                <div id="vr-chart-title" style="font-size:0.84rem; font-weight:700; color:#cbd5e1;">
+                                     평가금 흐름 vs VR 밴드
+                                </div>
+                                <div id="vr-chart-days-btns" style="display:inline-flex; gap:4px;">
+                                    <button class="pill-btn" style="padding:2px 6px; font-size:0.7rem;" onclick="changeVrChartDays(20, this)">1개월</button>
+                                    <button class="pill-btn active" style="padding:2px 6px; font-size:0.7rem;" onclick="changeVrChartDays(45, this)">45일</button>
+                                    <button class="pill-btn" style="padding:2px 6px; font-size:0.7rem;" onclick="changeVrChartDays(60, this)">3개월</button>
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:10px; font-size:0.72rem; align-items:center;">
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#f87171; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="band" title="밴드 음영 켜기/끄기"><span style="display:inline-block; width:8px; height:8px; background:#f87171; border-radius:2px;"></span>상단(+15%)</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#60a5fa; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="v" title="계획 V선 켜기/끄기"><span style="display:inline-block; width:8px; height:2px; background:#60a5fa;"></span>계획 V곡선</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#94a3b8; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="principal" title="원금 기준선 켜기/끄기"><span style="display:inline-block; width:8px; height:2px; background:#94a3b8; border-top:1px dashed #94a3b8;"></span>원금기준</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#34d399; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="band" title="밴드 음영 켜기/끄기"><span style="display:inline-block; width:8px; height:8px; background:#34d399; border-radius:2px;"></span>하단(-15%)</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#38bdf8; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="eval" title="평가액 실선 켜기/끄기"><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#38bdf8;"></span>평가액</span>
+                            </div>
+                        </div>
+                        <div id="vr-chart-svg-container" style="width:100%; height:200px; position:relative;">
+                            <div style="display:flex; height:100%; justify-content:center; align-items:center; color:#64748b; font-size:0.84rem;">
+                                차트 시각화 데이터를 불러오는 중...
+                            </div>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; padding-top:6px; border-top:1px dashed rgba(255,255,255,0.08); flex-wrap:wrap; gap:6px;">
+                            <div id="vr-chart-summary-badge" style="display:flex; gap:6px; align-items:center;">
+                                <span id="vr-vis-rate-badge" class="badge" style="background:rgba(56,189,248,0.15); color:#38bdf8; font-size:0.73rem;">계획 대비 달성률: --</span>
+                                <span id="vr-vis-net-badge" class="badge" style="background:rgba(148,163,184,0.15); color:#cbd5e1; font-size:0.73rem;">원금 대비 손익: --</span>
+                            </div>
+                            <div id="vr-chart-hover-info" style="font-size:0.75rem; color:#94a3b8; min-height:16px; text-align:right;">
+                                포인트에 마우스나 손가락을 대면 해당 일자 평가액과 밴드가 표시됩니다
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 실전 2주 리밸런싱 주문 & TQQQ 분석 연계 카드 -->
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px; margin-bottom:8px;">
+                        <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(56,189,248,0.25); border-radius:8px; padding:12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                                <div style="font-weight:700; color:#38bdf8; font-size:0.86rem;"> 이번 사이클 권장 주문</div>
+                                <div style="display:flex; gap:6px;">
+                                    <button id="btn-copy-vis-order" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(56,189,248,0.15); border-color:#38bdf8; color:#38bdf8;" data-action="copyVrVisualCurrentOrder"> 복사</button>
+                                    <button id="btn-apply-next-v" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(16,185,129,0.15); border-color:#34d399; color:#34d399;" data-action="applyNextVToCurrentPool">다음 V 반영</button>
+                                    <button id="btn-portfolio-vis-order" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(168,85,247,0.15); border-color:#c084fc; color:#c084fc;" data-action="jumpToPortfolioFromVisual"> 비중 보기</button>
+                                    <button id="btn-tg-vis-order" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(59,130,246,0.15); border-color:rgba(96,165,250,0.4); color:#60a5fa;" data-action="sendVrVisualOrderToTelegram">텔레그램 전송</button>
+                                </div>
+                            </div>
+                            <div id="vr-vis-order-content" style="font-size:0.82rem; line-height:1.6; color:#cbd5e1;">
+                                계산 중...
+                            </div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px;">
+                            <div id="vr-vis-tech-title" style="font-weight:700; color:#a78bfa; font-size:0.86rem; margin-bottom:8px;"> TQQQ 실전 기술분석 타점</div>
+                            <div id="vr-vis-tech-content" style="font-size:0.82rem; line-height:1.6; color:#cbd5e1;">
+                                로딩 중...
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. 공식 VR 5.0 웹앱 인앱 임베드 프레임 -->
+                <div id="vr-container-embed" style="margin-top: 4px;">
+                    <!-- 제휴형 실시간 잔고 & 빠른 액션 바 -->
+                    <div style="background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <div style="font-weight: 700; font-size: 0.88rem; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+                                <span> 라오어 공식 VR 5.0</span>
+                                <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 0.72rem; padding: 1px 6px;">실시간 PWA 연동</span>
+                            </div>
+                            <div id="vr-embed-balance-chip" style="font-size: 0.76rem; color: #cbd5e1; background: rgba(255, 255, 255, 0.05); padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08);">
+                                내 증권 잔고: <span id="vr-embed-balance-text" style="color:#14532d; font-weight: 600;">불러오는 중...</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                            <button type="button" class="btn-action" style="font-size: 0.74rem; padding: 3px 8px; background: rgba(59, 130, 246, 0.15); border-color: #3b82f6; color: #93c5fd;" data-action="refreshVrEmbedBalance"> 잔고 갱신</button>
+                            <button type="button" class="btn-action" style="font-size: 0.74rem; padding: 3px 8px;" data-action="toggleVrFullscreen"> 전체화면</button>
+                            <a href="https://vr5.pages.dev/" target="_blank" rel="noopener noreferrer" class="btn-action" style="font-size: 0.74rem; padding: 3px 8px; text-decoration: none; color: #60a5fa;">새 창 </a>
+                        </div>
+                    </div>
+
+                    <!-- 관련 제휴 웹앱 원클릭 연결 퀵 링크 바 -->
+                    <div style="display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: none;">
+                        <button type="button" class="pill-btn active" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap; border-color: #38bdf8;" onclick="loadVrEmbedApp('https://vr5.pages.dev/', this)"> VR 5.0 (공식)</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="loadVrEmbedApp('https://woongdeongi-book-9080.web.app/?build=38', this)"> 웅덩이 매매법(QLD)</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="loadVrEmbedApp('https://infinite-buying-helper.vercel.app/', this)"> 시장 온도계</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="loadVrEmbedApp('https://mks.nexuslogic.cloud/', this)"> MKS 백테스팅</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="switchInvestSubTab('tools', document.getElementById('subtab-btn-tools'))"> 제휴 도구 10종 전체 </button>
+                    </div>
+
+                    <div style="font-size: 0.78rem; color: var(--text-sub); line-height: 1.45; margin-bottom: 8px;">
+                         공식 VR 5.0 웹앱 및 제휴 도구를 인앱 화면에서 바로 전환하며 활용할 수 있습니다. 상단에서 실시간 내 잔고를 대조하며 입력하세요.
+                    </div>
+                    <div id="vr-iframe-wrapper" style="width: 100%; height: min(780px, calc(100vh - 200px)); min-height: 540px; border-radius: 12px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.2); background: #0f172a; transition: all 0.3s ease;">
+                        <iframe id="vr-official-iframe" src="https://vr5.pages.dev/" style="width: 100%; height: 100%; border: none;" title="공식 VR 5.0 계산기" loading="lazy"></iframe>
+                    </div>
+                </div>
+
+                <!-- 3. 헤르메스 계좌 연동 자체 계산기 -->
+                <div id="vr-container-calc" style="display: none;">
+                    <div style="font-size: 0.86rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.55;">
+                        TQQQ·SOXL의 최신 일봉 가격과 내 풀(Pool)의 설정 VR 값을 넣어 밴드(±15%) 및 리밸런싱 주문을 계산합니다.
+                    </div>
+                    <div style="display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap;">
+                        <span style="font-size:0.8rem; color:var(--text-muted); align-self:center; margin-right:4px;">기본 포트폴리오:</span>
+                        <button class="pill-btn active" style="padding:4px 10px; font-size:0.8rem;" onclick="applyVrSample('default', this)">TQQQ + SOXL 듀얼 풀</button>
+                        <button class="pill-btn" style="padding:4px 10px; font-size:0.8rem;" onclick="applyVrSample('tqqq_only', this)">TQQQ 단독 풀</button>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:8px;">
+                        <input id="vr-tqqq-price" class="search-input" type="number" min="0.01" step="0.01" placeholder="TQQQ 가격">
+                        <input id="vr-soxl-price" class="search-input" type="number" min="0.01" step="0.01" placeholder="SOXL 가격">
+                        <input id="vr-tqqq-shares" class="search-input" type="number" min="0" step="1" value="0" placeholder="TQQQ 보유 수량">
+                        <input id="vr-soxl-shares" class="search-input" type="number" min="0" step="1" value="0" placeholder="SOXL 보유 수량">
+                        <input id="vr-cash" class="search-input" type="number" min="0" step="0.01" value="0" placeholder="대기 현금">
+                        <input id="vr-tqqq-value" class="search-input" type="number" min="0" step="0.01" placeholder="TQQQ VR 값">
+                        <input id="vr-soxl-value" class="search-input" type="number" min="0" step="0.01" placeholder="SOXL VR 값">
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px; margin-top:10px; flex-wrap:wrap;">
+                        <button class="btn-action" data-action="loadVrLatestCloses">최근 일봉 종가 불러오기</button>
+                        <button class="btn-action" data-action="syncAccountHoldingsToInputs" data-arg="vr" style="background:rgba(59,130,246,0.15); border-color:#3b82f6; color:#93c5fd;">내 계좌 잔고 채우기</button>
+                        <button class="btn-action" data-action="resetVrInputs" style="color:var(--text-muted);">입력 초기화</button>
+                        <span id="vr-price-asof" style="font-size:.78rem; color:var(--text-muted);">가격 직접 입력 또는 최근 일봉 종가 사용</span>
+                    </div>
+                    <button class="btn-primary" style="width:100%; margin-top:12px;" data-action="calculateVr">참고 계산하기</button>
+                    <div id="vr-result" class="briefing-box" style="margin-top:12px; display:none;"></div>
+                </div>
+            </div>
+

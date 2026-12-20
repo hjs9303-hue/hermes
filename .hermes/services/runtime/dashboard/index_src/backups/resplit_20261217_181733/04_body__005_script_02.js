@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-invest-portfolio.js?v=f893f772"></script>

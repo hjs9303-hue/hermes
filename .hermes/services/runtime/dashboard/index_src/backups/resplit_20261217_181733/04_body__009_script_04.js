@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-invest-vr.js?v=6635fe18"></script>

@@ -1,0 +1,99 @@
+        <div id="tab-charts" class="view-content">
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button id="investment-shortcut-charts" class="pill-btn active" data-act="openInvestment" data-arg="charts">차트·타점</button>
+                    <button class="pill-btn" data-act="switchTab" data-arg="tab-vision"> AI 사진진단</button>
+                    <button id="investment-shortcut-infinite" class="pill-btn" data-act="openInvestment" data-arg="infinite">무한매수</button>
+                    <button id="investment-shortcut-vr" class="pill-btn" data-act="openInvestment" data-arg="vr">VR</button>
+                </div>
+            </div>
+                <!-- 0-1. 오늘의 AI 종합 브리핑 (투자·공부·건강·생활 통합 브리핑) -->
+                <div class="card home-investment-action" id="home-investment-action-card" style="margin-bottom: 16px; border-left: 3px solid #38bdf8; overflow: hidden; box-sizing: border-box; max-width: 100%;">
+                    <div class="card-header">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span class="card-title" style="font-size: 1rem; font-weight: 700;">오늘의 AI 브리핑</span>
+                            <span class="badge status-ok" id="home-briefing-time">실시간</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                            <button type="button" id="btn-home-briefing-audio" class="btn-action" style="padding: 2px 8px; font-size: 0.72rem; font-weight: 600; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px;" data-action="toggleHomeBriefingAudio" data-arg-special="this"> 요약 듣기</button>
+                            <span class="badge" id="home-investment-temperature-badge">시장 확인 중</span>
+                            <span class="badge" id="home-investment-time-badge" style="display:none;"></span>
+                        </div>
+                    </div>
+                    <div class="investment-temperature-panel">
+                        <div class="investment-temperature-reading">
+                            <small>시장 온도</small>
+                            <strong id="home-investment-temperature-value" style="white-space:nowrap;">--°C</strong>
+                            <span class="investment-temperature-metrics" id="home-investment-temperature-metrics">공포탐욕 -- · VIX --</span>
+                        </div>
+                        <div>
+                            <div class="investment-temperature-meter" aria-label="시장 온도 범위">
+                                <span></span><span></span><span></span><span></span>
+                                <i class="investment-temperature-marker" id="home-investment-temperature-marker" aria-hidden="true"></i>
+                            </div>
+                            <div class="investment-temperature-scale"><span>공포</span><span>중립</span><span>과열</span></div>
+                        </div>
+                    </div>
+                    <div id="home-investment-action-summary" style="display: none;"></div>
+        
+                    <!-- 4대 영역 통합 AI 아침 브리핑 (투자·공부·건강·생활) -->
+                    <div id="home-integrated-briefing-pillars" style="margin-top: 12px; display: flex; flex-direction: column; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #38bdf8; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="openInvestment" data-arg="charts">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #38bdf8;">투자 ·</strong> <span id="home-briefing-pillar-invest">시장 지표 및 오늘 밤 개장 일정 확인 중…</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(245, 158, 11, 0.08); border-left: 3px solid #fbbf24; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="openLearning" data-arg="textbooks">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #fbbf24;">공부 ·</strong> <span id="home-briefing-pillar-study">오늘의 학습 과제 확인 중…</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(52, 211, 153, 0.08); border-left: 3px solid #34d399; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="switchTab" data-arg="tab-fitness">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #34d399;">건강 ·</strong> <span id="home-briefing-pillar-health">운동 및 단식 컨디션 확인 중…</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(168, 85, 247, 0.08); border-left: 3px solid #c084fc; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="switchTab" data-arg="tab-fitness">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #c084fc;">생활 ·</strong> <span id="home-briefing-pillar-life">근무 패턴 및 당일 일과 확인 중…</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <details class="home-mobile-details" id="home-investment-details" style="margin-top: 10px;">
+                        <summary style="font-size: 0.82rem; color: #94a3b8; cursor: pointer; padding: 4px 0;"> 시장 심층 브리핑 원문 펼치기</summary>
+                    <!-- 당일 3대 핵심 브리핑 요약 -->
+                    <div id="home-market-summary" style="font-size: 0.95rem; line-height: 1.6; color: var(--text-sub); margin-top: 10px;">
+                        자료를 확인하는 중…
+                    </div>
+
+                    <!-- 1번 기능: 오늘의 통합 루틴 배너 (운동 루틴 & 단식 연계) -->
+                    <div id="home-routine-banner" style="margin-top: 14px; display: none;"></div>
+
+                    <!-- 하단 투자 바로가기 및 안내문 (컴팩트 카드 인라인 래핑) -->
+                    <div style="margin-top: 14px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px; width: 100%; box-sizing: border-box;">
+                        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box; margin-bottom: 6px;">
+                            <button type="button" class="btn-action" style="padding: 8px 10px; font-size: 0.8rem; font-weight: 600; text-align: center; border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; width: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; background: rgba(16, 185, 129, 0.08); margin: 0;" data-act="openLearning" data-arg="research">
+                                <span></span> <span>공부 · 투자연구소 바로가기 →</span>
+                            </button>
+                            <button type="button" class="btn-action" style="padding: 8px 10px; font-size: 0.8rem; font-weight: 600; text-align: center; border: 1px solid rgba(59, 130, 246, 0.35); color: #93c5fd; width: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; background: rgba(59, 130, 246, 0.08); margin: 0;" data-act="openInvestment" data-arg="charts">
+                                <span></span> <span>종목 차트 & 타점 분석 보기 →</span>
+                            </button>
+                        </div>
+                        <div style="font-size: 0.7rem; color: var(--text-muted); line-height: 1.35; word-break: keep-all;">
+                            참고용 진단입니다. 주문이나 계좌 잔고는 변경하지 않습니다.
+                        </div>
+                    </div>
+                    </details>
+                </div>
+                <script>if (window.matchMedia('(max-width: 600px)').matches) document.getElementById('home-investment-details')?.removeAttribute('open');</script>
+                <!-- 261218-9961: 세계은행·거시경제 지표 카드 (invest_src/modules/12-macro.js 가 여기에 직접 그린다) -->
+                <div id="invest-macro-card-root"></div>
+                <!-- 261217-AX14: 코스피·코스닥·삼성전자 낙폭 + 국내 비중 자리 (invest_src/modules/13-kr-drawdown.js) -->
+                <div id="invest-kr-drawdown-root"></div>
+                <!-- 261217-AX25: VR 2주 사이클 리포트 (invest_src/modules/14-vr-cycle-report.js) -->
+                <div id="invest-vr-cycle-report-root"></div>

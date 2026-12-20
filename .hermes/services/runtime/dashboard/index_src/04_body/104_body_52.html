@@ -1,0 +1,17 @@
+<!-- 화면 기능: 검색 덮개 · 차트 크게 보기 · 당김 표시 · 작은 알림 -->
+<div id="ds-search-overlay" hidden>
+  <div class="ds-search-box">
+    <div style="display:flex;gap:8px;">
+      <input id="ds-search-input" type="search" placeholder="티켓·뉴스·투자 내용을 찾아요" aria-label="검색">
+      <button id="ds-search-close" type="button" class="btn-action">닫기</button>
+    </div>
+    <div id="ds-search-results"><div class="ds-search-hint">두 글자 이상 적어주세요.</div></div>
+  </div>
+</div>
+<div id="ds-chart-modal" hidden>
+  <div id="ds-chart-title">차트</div>
+  <img id="ds-chart-img" alt="크게 본 차트">
+  <button id="ds-chart-close" type="button">닫기</button>
+</div>
+<div id="ds-pull-ind" hidden>아래로 당기면 새로고침해요</div>
+<div id="ds-toast" hidden></div>

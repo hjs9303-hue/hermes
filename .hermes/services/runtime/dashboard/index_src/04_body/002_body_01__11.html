@@ -1,0 +1,235 @@
+        <!-- 4-8. 투자 복리 시각화 (NEW) -->
+        <div id="invest-subview-compound" class="card" style="display: none; border: 1px solid rgba(59, 130, 246, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">투자 복리 시각화 & 시뮬레이터</span>
+                <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #93c5fd;">포트폴리오·전략·시나리오·지식 루프</span>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                판단→실행→결과→지식 복리 구조를 시각화하고, 전략별 기여도와 시나리오를 시뮬레이션합니다.
+            </div>
+
+            <!-- 기간 선택 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;">
+                <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 6px;">
+                    기간:
+                    <select id="compound-period" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                        <option value="1w">1주</option>
+                        <option value="1m" selected>1개월</option>
+                        <option value="3m">3개월</option>
+                        <option value="6m">6개월</option>
+                        <option value="1y">1년</option>
+                    </select>
+                </label>
+                <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem;" data-action="loadCompoundData"> 새로고침</button>
+            </div>
+
+            <!-- 4개 탭 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; background: var(--bg-subcard); padding: 6px; border-radius: 10px; border: 1px solid var(--border); overflow-x: auto;">
+                <button id="compound-tab-timeline" class="pill-btn active" data-act="switchCompoundTab" data-arg="timeline"> 포트폴리오 타임라인</button>
+                <button id="compound-tab-contribution" class="pill-btn" data-act="switchCompoundTab" data-arg="contribution"> 전략 기여도</button>
+                <button id="compound-tab-simulator" class="pill-btn" data-act="switchCompoundTab" data-arg="simulator"> 시나리오 시뮬레이터</button>
+                <button id="compound-tab-compound" class="pill-btn" data-act="switchCompoundTab" data-arg="compound"> 지식 복리 루프</button>
+                <button id="compound-tab-validation" class="pill-btn" data-act="switchCompoundTab" data-arg="validation"> 검증 루프</button>
+            </div>
+
+            <!-- 타임라인 뷰 -->
+            <div id="compound-view-timeline" class="compound-view">
+                <div id="portfolio-summary-cards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px;"></div>
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-height: 300px;">
+                    <canvas id="portfolio-timeline-chart" style="width: 100%; height: 280px;"></canvas>
+                </div>
+                <div style="margin-top: 12px; font-size: 0.8rem; color: var(--text-sub);">
+                    <strong>해석:</strong> 포트폴리오 총 가치와 현금 비중의 시계열 변화입니다. 상승 구간에서 전략이 어떻게 작동했는지 확인하세요.
+                </div>
+            </div>
+
+            <!-- 전략 기여도 뷰 -->
+            <div id="compound-view-contribution" class="compound-view" style="display: none;">
+                <div id="contribution-chart-container" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-height: 300px;">
+                    <canvas id="contribution-chart" style="width: 100%; height: 280px;"></canvas>
+                </div>
+                <div id="contribution-table" style="margin-top: 16px; font-size: 0.8rem;"></div>
+            </div>
+
+            <!-- 시나리오 시뮬레이터 뷰 -->
+            <div id="compound-view-simulator" class="compound-view" style="display: none;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 시뮬레이션 설정</div>
+                        <div style="display: flex; flex-direction: column; gap: 10px;">
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">전략</label>
+                                <select id="sim-strategy" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                                    <option value="infinite_buy">무한매수 (분할매수)</option>
+                                    <option value="ict">ICT (오더블록 + FVG)</option>
+                                    <option value="fvg">FVG (페어 밸류 갭)</option>
+                                    <option value="elliott">엘리어트 파동</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">종목</label>
+                                <input type="text" id="sim-ticker" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);" value="TQQQ">
+                            </div>
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">초기 자금 (원)</label>
+                                <input type="number" id="sim-cash" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);" value="10000000" step="1000000">
+                            </div>
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">기간</label>
+                                <select id="sim-period" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                                    <option value="1m">1개월</option>
+                                    <option value="3m">3개월</option>
+                                    <option value="6m" selected>6개월</option>
+                                    <option value="1y">1년</option>
+                                </select>
+                            </div>
+                            <button class="btn-action" style="padding: 8px 16px; font-size: 0.85rem; margin-top: 8px;" data-action="runScenarioSimulation"> 시뮬레이션 실행</button>
+                        </div>
+                    </div>
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 시뮬레이션 결과</div>
+                        <div id="sim-result" style="font-size: 0.85rem; color: var(--text-sub); line-height: 1.6;">
+                            설정을 조정하고 <strong>시뮬레이션 실행</strong>을 눌러보세요.
+                        </div>
+                        <div id="sim-chart-container" style="margin-top: 16px; min-height: 200px;">
+                            <canvas id="sim-equity-chart" style="width: 100%; height: 200px;"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 지식 복리 루프 뷰 -->
+            <div id="compound-view-compound" class="compound-view" style="display: none;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px;">
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="compound-execution-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #38bdf8;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">실행률 (판단→주문)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="compound-completion-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #22c55e;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">완료률 (주문→체결)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="compound-validation-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #fbbf24;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">검증률 (체결→검증)</div>
+                    </div>
+                </div>
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                    <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 지식 복리 루프 프로세스</div>
+                    <div style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(56, 189, 248, 0.08); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #38bdf8; margin: 6px 0;">1. 판단</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">분석·타점·근거 기록</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(34, 197, 94, 0.08); border-radius: 8px; border: 1px solid rgba(34, 197, 94, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #22c55e; margin: 6px 0;">2. 실행</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">모의/실전 주문 체결</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(251, 191, 36, 0.08); border-radius: 8px; border: 1px solid rgba(251, 191, 36, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #fbbf24; margin: 6px 0;">3. 결과</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">수익/손실·원인 분석</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(139, 92, 246, 0.08); border-radius: 8px; border: 1px solid rgba(139, 92, 246, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #a78bfa; margin: 6px 0;">4. 지식</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">패턴 축적·전략 개선</div>
+                        </div>
+                    </div>
+                </div>
+                <div id="compound-recent-decisions" style="margin-top: 16px; font-size: 0.8rem; color: var(--text-sub);"></div>
+            </div>
+
+            <!-- 검증 루프 뷰 (NEW) -->
+            <div id="compound-view-validation" class="compound-view" style="display: none;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px;">
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-total-opportunities" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #38bdf8;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">감지된 기회</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-total-trades" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #22c55e;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">실행된 주문</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-execution-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #fbbf24;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">실행률 (%)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-completion-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #a78bfa;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">완료률 (%)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-validation-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #f43f5e;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">검증률 (%)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-pending-count" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #64748b;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">미검증 대기</div>
+                    </div>
+                </div>
+
+                <!-- 검증 루프 흐름 시각화 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px;">
+                    <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 투자 검증 루프: 판단 → 실행 → 결과 → 검증 → 지식</div>
+                    <div style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(56, 189, 248, 0.08); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #38bdf8; margin: 6px 0;">1. 기회 감지</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step1-desc">투자 기회 포착</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(34, 197, 94, 0.08); border-radius: 8px; border: 1px solid rgba(34, 197, 94, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #22c55e; margin: 6px 0;">2. 판단</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step2-desc">분석·타점·근거 기록</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(251, 191, 36, 0.08); border-radius: 8px; border: 1px solid rgba(251, 191, 36, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #fbbf24; margin: 6px 0;">3. 실행</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step3-desc">모의/실전 주문 체결</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(244, 63, 94, 0.08); border-radius: 8px; border: 1px solid rgba(244, 63, 94, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #f43f5e; margin: 6px 0;">4. 결과</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step4-desc">수익/손실·원인 분석</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(139, 92, 246, 0.08); border-radius: 8px; border: 1px solid rgba(139, 92, 246, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #a78bfa; margin: 6px 0;">5. 검증·지식</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step5-desc">패턴 축적·전략 개선</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 최근 기회/주문/검증 목록 -->
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                            <div style="font-weight: 600; color: #fff;"> 최근 감지된 기회 (상위 10)</div>
+                            <button class="pill-btn" style="padding: 4px 8px; font-size: 0.7rem;" data-action="loadValidationLoop">새로고침</button>
+                        </div>
+                        <div id="validation-opportunity-list" style="font-size: 0.75rem; color: var(--text-sub); max-height: 300px; overflow-y: auto;">로딩 중...</div>
+                    </div>
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 최근 체결 및 검증 현황</div>
+                        <div id="validation-trade-list" style="font-size: 0.75rem; color: var(--text-sub); max-height: 300px; overflow-y: auto;">로딩 중...</div>
+                    </div>
+                </div>
+
+                <!-- 검증 완료된 학습 내용 -->
+                <div style="margin-top: 16px;">
+                    <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 최근 검증 완료 및 학습 내용 (상위 10)</div>
+                    <div id="validation-lesson-list" style="font-size: 0.75rem; color: var(--text-sub); max-height: 250px; overflow-y: auto;">로딩 중...</div>
+                </div>
+            </div>
+        </div>
+

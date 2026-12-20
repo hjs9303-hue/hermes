@@ -1,0 +1,81 @@
+# Hermes Runtime Registry v0.2
+# 실제 소유권/운용 상태 기준.
+
+components:
+
+  telegram:
+    owner: hermes-gateway.service
+    type: input
+    status: active
+    inbound_owner: hermes-gateway.service multiplex workers
+    outbound_owner: hermes-gateway.service multiplex workers
+    fallback_outbound: telegram_dispatcher.service
+    fallback_status: dormant
+    access:
+      - receive_message
+      - send_message
+    forbidden:
+      - profile_gateway
+      - worker
+      - capability
+
+  execution:
+    owner: hermes-gateway.service
+    type: control
+    status: active
+    mechanism: one shared gateway with isolated profile workers
+    responsibility:
+      - worker_dispatch
+      - resource_routing
+      - cron_scheduling
+      - evidence_creation
+
+  workers:
+    - name: jiwoo_hermes
+      profile: jiwoo_hermes_bot
+      status: active
+      execution: gateway multiplex worker
+    - name: supervisor
+      profile: supervisor_bot
+      status: active
+      execution: gateway multiplex worker
+    - name: investing
+      profile: jiwoo_investing_bot
+      status: active
+      execution: gateway multiplex worker
+    - name: gpt3
+      profile: hermes_gpt3_bot
+      status: active
+      execution: gateway multiplex worker
+    - name: gpt4
+      profile: hermes_gpt4_bot
+      status: active
+      execution: gateway multiplex worker
+    - name: gpt12
+      profile: hermes_gpt12_bot
+      status: active
+      execution: gateway multiplex worker
+    - name: dispatch
+      profile: dispatch_bot
+      status: active
+      execution: gateway multiplex worker
+
+  storage:
+    postgres:
+      owner: hermes-postgres.service
+      type: database
+      status: active
+    vector:
+      owner: hermes-postgres.service
+      type: vector_db
+      status: active
+    sqlite_state:
+      owner: hermes-gateway.service multiplex workers
+      type: database
+      status: active
+
+  governance:
+    type: policy
+    status: active
+    ssot: governance/architecture/HERMES_V5_ARCHITECTURE.md
+    registry: governance/core/SERVICE_REGISTRY.yaml

@@ -1,0 +1,662 @@
+<style>/* muse2 mini player gap 20261215: 곡 정보와 버튼 사이 빈칸 줄이기 */@media (max-width:680px){:root{--tab-h:58px}html body .mini{gap:7px!important;bottom:calc(var(--tab-h) + env(safe-area-inset-bottom,0px) + 8px)}html body .mini .meta{flex:.75 1 0!important;min-width:0!important}html body .mini .acts{flex:1.65 1 0!important;max-width:240px!important;display:flex!important;align-items:center!important;justify-content:space-between!important;gap:2px!important;margin-left:auto!important}}</style><style>
+/* ==== muse2 design v7 20261215: 가사 가독성 + 버튼 더 보기 새 판 + 검수 수정 ==== */
+/* 밝은 화면 아래에 검은 띠가 남던 것 */
+html{background:#0e0e12;}
+html:has(body.light){background:#f6f4ef;}
+body{min-height:100dvh;}
+
+/* ── 가사 판: 커버 색조는 살리고 바탕은 거의 불투명하게 ── */
+html body .full .f-lyr.open,
+html body .full.lyr-on .f-lyr.open{
+  background:linear-gradient(165deg,
+    hsla(var(--lyr-h,330),42%,15%,.96) 0%,
+    hsla(calc(var(--lyr-h,330) + 24),36%,9%,.97) 100%);
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+  border:1px solid rgba(255,255,255,.10)!important;
+  border-radius:20px!important;
+  box-shadow:0 14px 40px rgba(0,0,0,.34)!important;
+  color:#fff!important;text-shadow:none!important;
+}
+html body.light .full .f-lyr.open,
+html body.light .full.lyr-on .f-lyr.open{
+  background:linear-gradient(165deg,
+    hsla(var(--lyr-h,330),72%,97%,.985) 0%,
+    hsla(calc(var(--lyr-h,330) + 20),58%,93%,.985) 100%);
+  border-color:rgba(0,0,0,.08)!important;
+  box-shadow:0 14px 36px rgba(30,20,25,.16)!important;
+  color:#1d1c1a!important;
+}
+/* 가사 줄: 흐린 회색을 진하게, 현재 줄은 또렷하게 */
+html body .f-lyr .f-lyr-body{
+  font-size:clamp(calc(16px * var(--app-font-scale,1)),2.2dvh,calc(20px * var(--app-font-scale,1)))!important;
+  line-height:1.78!important;padding:10px 18px 28px!important;
+}
+html body .f-lyr .lyr-line{opacity:.78!important;padding:4px 0!important;font-weight:560;}
+html body .f-lyr .lyr-line.past{opacity:.52!important;}
+html body .f-lyr .lyr-line.on{
+  opacity:1!important;font-weight:850!important;color:#ffd9a8!important;
+  text-shadow:0 1px 10px rgba(0,0,0,.45)!important;transform:none!important;
+}
+html body .f-lyr .lyr-line.on::before{background:#ffb86b!important;}
+html body.light .f-lyr .lyr-line{color:#26221f!important;opacity:.74!important;}
+html body.light .f-lyr .lyr-line.past{opacity:.5!important;}
+html body.light .f-lyr .lyr-line.on{color:#b23c17!important;text-shadow:none!important;}
+html body.light .f-lyr .lyr-line.on::before{background:#b23c17!important;}
+html body .f-lyr .lyr-line.on::before{display:none!important;}
+html body .f-lyr .f-lyr-tt{font-size:calc(14px * var(--app-font-scale,1))!important;}
+html body .f-lyr .f-lyr-ss{font-size:calc(12px * var(--app-font-scale,1))!important;opacity:.68!important;}
+/* 가사 위 버튼 두 개가 제목을 눌러 좁히던 것: 낮고 작게 */
+html body .f-lyr .lyr-sync>button,
+html body .f-lyr .lyr-focus-btn{
+  height:32px!important;min-height:32px!important;padding:0 11px!important;
+  font-size:calc(12px * var(--app-font-scale,1))!important;font-weight:700!important;
+  border-radius:999px!important;white-space:nowrap!important;
+}
+html body .f-lyr .f-lyr-top{gap:7px!important;padding:14px 12px 6px!important;}
+/* 전주 건너뛰기가 숨겨져야 할 때도 떠 있던 것 */
+html body #lyrIntroBtn[style*="none"]{display:none!important;}
+
+/* ── 버튼 더 보기: 아래로 밀려 잘리던 펼침 → 하단 새 판 ── */
+html body .full .tray-btn{
+  height:32px!important;min-height:32px!important;padding:0 16px!important;
+  font-size:calc(12px * var(--app-font-scale,1))!important;font-weight:700!important;
+  border-radius:999px!important;margin-top:8px!important;
+}
+html body .full .f-traybox{
+  position:fixed!important;left:0!important;right:0!important;
+  bottom:calc(10px + env(safe-area-inset-bottom,0px))!important;
+  width:min(94vw,520px)!important;margin:0 auto!important;
+  max-height:none!important;overflow:visible!important;
+  display:grid!important;grid-template-columns:repeat(3,1fr)!important;gap:8px!important;
+  padding:12px!important;box-sizing:border-box!important;
+  background:rgba(24,24,32,.97)!important;color:#fff!important;
+  border:1px solid rgba(255,255,255,.12)!important;border-radius:22px!important;
+  box-shadow:0 18px 50px rgba(0,0,0,.5),0 0 0 100vmax rgba(0,0,0,.38)!important;
+  opacity:0!important;pointer-events:none!important;
+  transform:translateY(18px)!important;
+  transition:transform .26s cubic-bezier(.22,1,.36,1),opacity .2s ease!important;
+  z-index:96!important;
+}
+html body.light .full .f-traybox{
+  background:rgba(255,255,255,.98)!important;color:#1d1c1a!important;
+  border-color:rgba(0,0,0,.09)!important;
+  box-shadow:0 18px 50px rgba(30,20,25,.28),0 0 0 100vmax rgba(20,16,18,.34)!important;
+}
+html body .full.tray-open .f-traybox{
+  opacity:1!important;pointer-events:auto!important;transform:translateY(0)!important;
+}
+html body .full .f-traybox::before{
+  content:"버튼 더 보기";grid-column:1/-1;
+  height:22px;line-height:22px;font-size:14px;font-weight:850;letter-spacing:-.01em;
+  padding:0 2px;
+}
+html body .full.tray-open .f-traybox .ctrls2,
+html body .full.tray-open .f-traybox .f-tools,
+html body .full.tray-open .f-traybox .ctl-grp{display:contents!important;}
+html body .full.tray-open .f-traybox button{
+  width:100%!important;max-width:none!important;height:50px!important;min-height:50px!important;
+  margin:0!important;padding:4px 6px!important;box-sizing:border-box!important;
+  display:flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;
+  background:rgba(255,255,255,.07)!important;border:1px solid rgba(255,255,255,.10)!important;
+  border-radius:14px!important;color:inherit!important;
+  font-family:inherit!important;font-size:calc(12.5px * var(--app-font-scale,1))!important;
+  font-weight:700!important;line-height:1.2!important;white-space:normal!important;
+  text-align:center!important;cursor:pointer!important;
+}
+html body.light .full .f-traybox button{
+  background:rgba(0,0,0,.045)!important;border-color:rgba(0,0,0,.07)!important;
+}
+html body .full .f-traybox button:active{transform:scale(.96)!important;}
+html body .full .f-traybox button.on{color:#ff8fab!important;border-color:rgba(255,143,171,.55)!important;}
+html body.light .full .f-traybox button.on{color:#d61c4e!important;border-color:rgba(214,28,78,.4)!important;}
+html body .full .f-traybox button svg{width:16px!important;height:16px!important;flex:0 0 auto;}
+/* 펼친 판 위에 접기 버튼이 보이게 */
+html body .full.tray-open .tray-btn{
+  position:fixed!important;right:16px!important;
+  bottom:calc(232px + env(safe-area-inset-bottom,0px))!important;z-index:97!important;
+  background:rgba(24,24,32,.97)!important;color:#fff!important;
+  border:1px solid rgba(255,255,255,.16)!important;
+  box-shadow:0 8px 24px rgba(0,0,0,.4)!important;margin:0!important;
+}
+html body.light .full.tray-open .tray-btn{
+  background:#1d1c1a!important;color:#fff!important;border-color:transparent!important;
+}
+
+/* ── 검수 수정: 어두운 화면에서 믹스 카드만 파스텔로 뜨던 것 ── */
+html body:not(.light) .mix{color:#fff!important;border-color:rgba(255,255,255,.08)!important;}
+html body:not(.light) .mix.m1{background:linear-gradient(135deg,#5d3a3e,#33272a)!important;}
+html body:not(.light) .mix.m2{background:linear-gradient(135deg,#33405c,#232c40)!important;}
+html body:not(.light) .mix.m3{background:linear-gradient(135deg,#2c4a3f,#223129)!important;}
+html body:not(.light) .mix.m4{background:linear-gradient(135deg,#463a58,#2e2536)!important;}
+html body:not(.light) .mix.m5{background:linear-gradient(135deg,#3d4a61,#1d2634)!important;}
+html body:not(.light) .mix .m-count{color:rgba(255,255,255,.66)!important;}
+html body:not(.light) .mix .m-go{background:rgba(255,255,255,.10)!important;color:#fff!important;border-color:rgba(255,255,255,.14)!important;}
+/* 거르기 칩이 너무 낮아 누르기 어렵던 것 */
+@media (max-width:680px){
+  html body .chips .chip,
+  html body .vid-chips .chip,
+  html body .vid-chips button{height:34px!important;min-height:34px!important}
+  /* 진행바와 시간 사이 벌어진 간격 */
+  html body .full .seek{margin-top:2px!important}
+  html body .full .times{margin-top:-4px!important}
+}
+</style>
+<style>
+/* ==== muse2 design v8 20261215: 검수 남은 문제 정리 ==== */
+@media (max-width:680px){
+  /* 차트: 출처·날짜·빠른 이동 세 줄을 촘촘하게 */
+  html body .chips{margin:0 0 6px!important;gap:6px!important}
+  html body .date-nav{
+    display:grid!important;grid-template-columns:58px 82px minmax(0,1fr) 58px!important;
+    gap:6px!important;margin:0 0 6px!important;align-items:stretch!important;
+  }
+  html body .date-nav button,
+  html body .date-nav select,
+  html body .date-nav input[type=date]{
+    width:100%!important;min-width:0!important;height:36px!important;min-height:36px!important;
+    padding:0 4px!important;font-size:12.5px!important;border-radius:10px!important;
+    text-align:center!important;box-sizing:border-box!important;
+  }
+  html body .jump-row{display:flex!important;gap:6px!important;margin:0 0 10px!important}
+  html body .jump-row button{
+    flex:1 1 0!important;min-width:0!important;height:34px!important;min-height:34px!important;
+    padding:0 2px!important;font-size:12px!important;border-radius:10px!important;
+    white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;
+  }
+  html body .jump-row button:last-child{flex:1.45 1 0!important}
+  /* 영상 거르기: 칩이 여러 줄로 쌓여 목록이 밀리던 것 → 한 줄씩 옆으로 */
+  html body .vid-chip-lab{margin:8px 0 5px!important;font-size:12.5px!important}
+  html body .vid-chips{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    gap:6px!important;margin:0 0 4px!important;padding:0 0 4px!important;
+    scrollbar-width:none!important;-webkit-overflow-scrolling:touch;
+  }
+  html body .vid-chips::-webkit-scrollbar{display:none!important}
+  html body .vid-chips .chip,
+  html body .vid-chips button{flex:0 0 auto!important}
+  /* 빈 화면 여백 축소 */
+  html body .empty{padding:20px 12px!important;line-height:1.6!important}
+  /* 목록 재생 버튼이 줄을 지배하던 것 */
+  html body .pbtn{width:38px!important;height:38px!important}
+  html body .pbtn svg{width:18px!important;height:18px!important}
+}
+/* 영상 준비 중 검은 상자 → 커버 색조 바탕에 안내 */
+html body .vid-box{background:linear-gradient(150deg,#2a2a34,#14141a)!important;}
+html body .vid-load{
+  background:linear-gradient(150deg,hsla(var(--lyr-h,330),30%,22%,1),#14141a)!important;
+  color:rgba(255,255,255,.85)!important;font-weight:650!important;
+}
+</style>
+<style>
+/* ==== muse2 design v9 20261215: 글씨 위계와 배치 재정리 ==== */
+/* 배율 90%에 작은 글씨가 겹쳐 두 번 줄어 보이던 것을 바로잡아요.
+   제목은 확실히 크게, 본문은 읽기 좋게, 보조 글씨는 한 단계 아래로 나눕니다. */
+html body{
+  font-size:calc(14.5px * var(--app-font-scale,1))!important;
+  line-height:1.45!important;letter-spacing:-.01em;
+  font-family:var(--mw-app-font,"Pretendard","Noto Sans KR",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)!important;
+}
+html body .app{padding:12px 14px 0!important;}
+html body .brand{font-size:calc(20px * var(--app-font-scale,1))!important;font-weight:850!important;letter-spacing:-.03em!important;}
+html body .hdr .icon-btn{font-size:calc(13px * var(--app-font-scale,1))!important;font-weight:650!important;}
+html body .search-box{height:46px!important;border-radius:14px!important;margin:10px 0 14px!important;}
+html body .search-box input{font-size:16px!important;letter-spacing:-.01em!important;}
+html body .search-box button{font-size:calc(13.5px * var(--app-font-scale,1))!important;font-weight:700!important;}
+
+/* 구역 제목은 본문보다 확실히 크게 */
+html body .sec-t{margin:22px 0 10px!important;align-items:center!important;}
+html body .sec-ttl,
+html body .sec-t .hd-t{
+  font-size:calc(17.5px * var(--app-font-scale,1))!important;
+  font-weight:850!important;letter-spacing:-.025em!important;line-height:1.3!important;
+}
+html body .sec-sub,
+html body .hd-sub{font-size:calc(12.5px * var(--app-font-scale,1))!important;font-weight:500!important;}
+html body .mini-btn{font-size:calc(13px * var(--app-font-scale,1))!important;font-weight:650!important;}
+
+/* 오늘 1위 카드 */
+html body .hero{border-radius:20px!important;padding:16px!important;}
+html body .ht-k,html body .ht-d{font-size:calc(12px * var(--app-font-scale,1))!important;}
+html body .hero-title{
+  font-size:calc(20px * var(--app-font-scale,1))!important;
+  font-weight:850!important;letter-spacing:-.025em!important;line-height:1.28!important;
+}
+html body .hero-sub{font-size:calc(13.5px * var(--app-font-scale,1))!important;margin-top:3px!important;}
+html body .hero-btns .big-btn{font-size:calc(14px * var(--app-font-scale,1))!important;font-weight:750!important;}
+
+/* 카드와 목록 곡 제목 */
+html body #view .t{
+  font-size:calc(14px * var(--app-font-scale,1))!important;
+  font-weight:700!important;line-height:1.35!important;letter-spacing:-.015em!important;
+}
+html body #view .an{font-size:calc(12.5px * var(--app-font-scale,1))!important;margin-top:2px!important;}
+html body .row{padding:9px 2px!important;gap:11px!important;}
+html body .row .thumb{width:50px!important;height:50px!important;border-radius:11px!important;flex:0 0 auto!important;}
+html body .row .title{
+  font-size:calc(15.5px * var(--app-font-scale,1))!important;
+  font-weight:700!important;line-height:1.35!important;letter-spacing:-.015em!important;
+}
+html body .row .sub{font-size:calc(13px * var(--app-font-scale,1))!important;margin-top:2px!important;}
+html body .row .rank{font-size:calc(15px * var(--app-font-scale,1))!important;font-weight:800!important;}
+
+/* 칩과 거르기 */
+html body .chip,
+html body .vid-chips button,
+html body .vid-chips .chip{
+  font-size:calc(13.5px * var(--app-font-scale,1))!important;font-weight:650!important;letter-spacing:-.01em!important;
+}
+html body .vid-chip-lab{font-size:calc(13.5px * var(--app-font-scale,1))!important;font-weight:750!important;}
+html body .date-nav button,
+html body .date-nav select,
+html body .date-nav input[type=date],
+html body .jump-row button{font-size:calc(13px * var(--app-font-scale,1))!important;font-weight:650!important;}
+
+/* 믹스 카드 */
+html body .mix{padding:14px!important;min-height:98px!important;border-radius:16px!important;}
+html body .m-name{font-size:calc(16px * var(--app-font-scale,1))!important;font-weight:800!important;letter-spacing:-.02em!important;line-height:1.35!important;}
+html body .m-count{font-size:calc(12.5px * var(--app-font-scale,1))!important;margin-top:2px!important;}
+html body .m-go{font-size:calc(12.5px * var(--app-font-scale,1))!important;font-weight:700!important;}
+
+/* 설명 글과 빈 화면 */
+html body .ai-p{font-size:calc(14px * var(--app-font-scale,1))!important;line-height:1.6!important;}
+html body .empty{font-size:calc(14px * var(--app-font-scale,1))!important;}
+
+/* 하단탭과 미니 플레이어 */
+html body .tabbar button{
+  font-size:calc(12px * var(--app-font-scale,1))!important;font-weight:650!important;
+  padding:6px 1px 5px!important;gap:3px!important;line-height:1.15!important;
+}
+html body .tabbar button svg{width:23px!important;height:23px!important;}
+html body .mini .title{font-size:calc(14.5px * var(--app-font-scale,1))!important;font-weight:700!important;letter-spacing:-.015em!important;}
+html body .mini .sub{font-size:calc(12.5px * var(--app-font-scale,1))!important;}
+
+/* 전체 플레이어 제목 */
+html body .full .f-title{
+  font-size:calc(22px * var(--app-font-scale,1))!important;
+  font-weight:850!important;letter-spacing:-.025em!important;line-height:1.3!important;
+}
+html body .full .f-sub{font-size:calc(14.5px * var(--app-font-scale,1))!important;margin-top:3px!important;}
+</style>
+<style>
+/* ==== muse2 design v10 20261215: 대시보드처럼 깔끔한 글씨체 ==== */
+html body,
+html body button,
+html body input,
+html body select,
+html body textarea{
+  font-family:var(--mw-app-font,"Pretendard",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Segoe UI",Roboto,sans-serif)!important;
+}
+html body{
+  -webkit-font-smoothing:antialiased!important;
+  -moz-osx-font-smoothing:grayscale!important;
+  text-rendering:optimizeLegibility!important;
+  letter-spacing:-.015em!important;
+  font-weight:500!important;
+}
+html body .brand,
+html body .sec-ttl,
+html body .sec-t .hd-t,
+html body .hero-title,
+html body .full .f-title{letter-spacing:-.03em!important;}
+html body .row .title,
+html body #view .t,
+html body .m-name{letter-spacing:-.02em!important;}
+/* 대시보드 카드처럼 얇은 테두리와 가벼운 그림자 */
+html body.light .hero,
+html body.light .mix{
+  border:1px solid rgba(30,35,30,.08)!important;
+  box-shadow:0 1px 3px rgba(30,35,30,.05)!important;
+}
+html body.light .search-box{
+  border:1px solid rgba(30,35,30,.09)!important;
+  box-shadow:none!important;
+}
+</style>
+<style>
+/* ==== muse2 design v11 20261215: 큰 버튼과 창 줄이기 + 접기 ==== */
+html body .ex-card,
+html body .ai-card{padding:14px!important;margin:12px 0!important;border-radius:16px!important;}
+html body .ex-card input,
+html body .ai-card input{height:42px!important;min-height:42px!important;}
+html body .ex-card button,
+html body .ai-card button{min-height:36px!important;padding:7px 13px!important;}
+html body .ai-card .chip,
+html body .ex-card .chip{min-height:34px!important;padding:6px 11px!important;}
+html body .ex-card .empty,
+html body .ai-card .empty{padding:16px 12px!important;}
+html body .hero{padding:14px!important;}
+html body .mix{min-height:88px!important;padding:12px!important;}
+html body .search-box{height:44px!important;}
+html body .empty{padding:18px 12px!important;}
+/* 접기 버튼 */
+.mw-fold-btn{
+  margin-left:auto;flex:0 0 auto;border:1px solid var(--line,rgba(0,0,0,.12));
+  background:transparent;color:var(--muted,#888);border-radius:999px;
+  font-size:12px!important;font-weight:650!important;min-height:28px!important;
+  padding:3px 10px!important;cursor:pointer;font-family:inherit;
+}
+.ex-card,.ai-card{position:relative;}
+.ex-card>.mw-fold-btn,.ai-card>.mw-fold-btn{position:absolute;top:12px;right:12px;margin:0;}/*mqa2-fold*/.ex-card .ex-hd-row{padding-right:76px;box-sizing:border-box;}
+.mw-fold-hide{display:none!important;}
+</style>
+<script>
+/* muse2 fold v11: 구역과 카드를 접고 펼치며 접은 상태를 기억해요 */
+(function(){
+  var KEY='mw_fold_v1';
+  function load(){try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return{}}}
+  function save(s){try{localStorage.setItem(KEY,JSON.stringify(s))}catch(e){}}
+  function titleOf(el){
+    var t=(el.textContent||'').replace(/\s+/g,' ').trim();
+    return t.slice(0,40);
+  }
+  function makeBtn(key,targets){
+    var btn=document.createElement('button');
+    btn.type='button';btn.className='mw-fold-btn';
+    var state=load();
+    function apply(folded){
+      targets.forEach(function(t){t.classList.toggle('mw-fold-hide',folded)});
+      btn.textContent=folded?'펼치기 ▾':'접기 ▴';
+      btn.setAttribute('aria-expanded',String(!folded));
+    }
+    apply(!!state[key]);
+    btn.addEventListener('click',function(ev){
+      ev.preventDefault();ev.stopPropagation();
+      var s=load();s[key]=!s[key];save(s);apply(!!s[key]);
+    });
+    return btn;
+  }
+  function setup(){
+    var view=document.getElementById('view');if(!view)return;
+    view.querySelectorAll('.sec-t').forEach(function(head){
+      if(head.dataset.mwFold)return;
+      var targets=[];var n=head.nextElementSibling;
+      while(n&&!n.classList.contains('sec-t')){targets.push(n);n=n.nextElementSibling}
+      if(!targets.length)return;
+      head.dataset.mwFold='1';
+      head.appendChild(makeBtn('sec:'+titleOf(head),targets));
+    });
+    view.querySelectorAll('.ex-card,.ai-card').forEach(function(card){
+      if(card.dataset.mwFold||card.children.length<2)return;
+      card.dataset.mwFold='1';
+      var targets=[].slice.call(card.children,1);
+      card.appendChild(makeBtn('card:'+titleOf(card.children[0]),targets));
+    });
+  }
+  var timer=null;
+  function queue(){clearTimeout(timer);timer=setTimeout(setup,120)}
+  document.addEventListener('DOMContentLoaded',function(){
+    setup();
+    var view=document.getElementById('view');
+    if(view)new MutationObserver(queue).observe(view,{childList:true,subtree:false});
+  });
+})();
+</script>
+<style>
+/* ==== muse2 design v11b 20261215: 카드 안 간격 더 줄이기 ==== */
+html body .ex-card,
+html body .ai-card{gap:8px!important;}
+html body .ex-h,
+html body .ai-h{font-size:calc(16px * var(--app-font-scale,1))!important;font-weight:800!important;letter-spacing:-.02em!important;}
+html body .ex-p,
+html body .ai-p{line-height:1.45!important;}
+html body .ex-artist-in input,
+html body .ex-artist-in button{height:40px!important;min-height:40px!important;}
+html body .ex-roul{padding:10px 12px!important;min-height:0!important;}
+html body .ex-btn{min-height:36px!important;padding:7px 14px!important;}
+</style>
+<style>
+/* ==== muse2 design v12 20261215: 플레이어 한눈에 들어오게 ==== */
+/* 큐와 재생 목록은 같은 창이라 큐 버튼을 빼요 */
+html body #fQueue2{display:none!important;}
+/* 재생 목록 · 버튼 더 보기 · 음량을 한 줄로 */
+.mw-prow{display:flex;align-items:center;gap:8px;width:100%;}
+.mw-prow .pl-row{margin:0!important;flex:0 0 auto;}
+.mw-prow .tray-btn{margin:0!important;flex:0 0 auto;}
+.mw-prow .mvol{flex:1 1 auto;min-width:0;margin:0!important;}
+.mw-prow .mvol input[type=range]{width:100%!important;min-width:0;}
+html body .full .pl-btn,
+html body .full .tray-btn{min-height:38px!important;height:38px!important;padding:0 14px!important;font-size:13.5px!important;}
+/* 전체 높이를 줄여 이전·다음 곡까지 한 화면에 */
+html body .full{gap:7px!important;}
+html body .full .f-art{width:min(60vw,248px)!important;height:min(60vw,248px)!important;margin:2px auto!important;}
+html body .full .f-title{font-size:calc(20px * var(--app-font-scale,1))!important;margin-top:2px!important;}
+html body .full .f-sub{font-size:calc(14px * var(--app-font-scale,1))!important;margin-top:0!important;}
+html body .full .f-sub2 .lyr-btn{min-height:38px!important;height:38px!important;font-size:13.5px!important;}
+html body .full .seek{margin:0!important;}
+html body .full .ctrls .cbtn{width:52px!important;height:52px!important;}
+html body .full .ctrls .cbtn.big{width:70px!important;height:70px!important;}
+html body .full .pn-panel{gap:8px!important;margin-top:2px!important;}
+html body .full .pn-btn{padding:9px 12px!important;}
+html body .full .pn-label{font-size:11.5px!important;}
+html body .full .pn-title{font-size:15px!important;}
+html body .full .pn-artist{font-size:12.5px!important;}
+/* 버튼 더 보기 판 버튼도 낮게 */
+html body .full.tray-open .f-traybox .cbtn,
+html body .full.tray-open .f-traybox .tool{min-height:48px!important;height:48px!important;}
+</style>
+<script>
+/* muse2 player row v12: 재생 목록·버튼 더 보기·음량을 한 줄로 모아요 */
+(function(){
+  function setup(){
+    var full=document.querySelector('.full');
+    if(!full||full.querySelector('.mw-prow'))return;
+    var pl=full.querySelector('.pl-row');
+    var tray=document.getElementById('fTray');
+    var mvol=document.getElementById('mVolRow');
+    var vol=document.getElementById('volRow');
+    var pn=document.getElementById('pnPanel');
+    if(!pl||!tray||!pn)return;
+    var row=document.createElement('div');
+    row.className='mw-prow';
+    pn.parentNode.insertBefore(row,pn);
+    row.appendChild(pl);
+    row.appendChild(tray);
+    if(mvol)row.appendChild(mvol);
+    if(vol)row.appendChild(vol);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<style>
+/* ==== muse2 design v13 20261215: 플레이어 배치 간격과 아래 여백 ==== */
+html body .full{
+  gap:10px!important;
+  padding-bottom:calc(14px + env(safe-area-inset-bottom,0px))!important;
+}
+html body .full .f-art{width:min(66vw,272px)!important;height:min(66vw,272px)!important;}
+html body .full .ctrls .cbtn{width:56px!important;height:56px!important;}
+html body .full .ctrls .cbtn.big{width:76px!important;height:76px!important;}
+html body .full .pn-panel{margin-top:auto!important;}
+html body .full .f-sub2{margin-top:2px!important;}
+html body .full .seek{margin-top:2px!important;}
+</style>
+<style>
+/* ==== muse2 design v13b 20261215: 간격을 고르게 펴기 ==== */
+html body .full.open{justify-content:space-evenly!important;}
+html body .full .pn-panel{margin-top:0!important;}
+html body .full .f-art{width:min(68vw,282px)!important;height:min(68vw,282px)!important;}
+</style>
+<style>
+/* ==== muse2 design v14 20261215: 음량은 앨범 옆 세로로, 버튼 더 보기는 가운데 ==== */
+html body .full.open .vol-vert{
+  display:flex!important;position:absolute!important;
+  right:10px!important;top:24%!important;transform:translateY(-50%)!important;
+  z-index:5!important;padding:12px 7px!important;border-radius:18px!important;
+}
+html body .full .vol-vert-track{height:168px!important;width:8px!important;}
+html body .full.lyr-focus .vol-vert,
+html body .full.ctl-clean .vol-vert{display:none!important;}
+/* 가로 음량 막대는 빼고, 버튼 더 보기는 가운데, 재생 목록은 오른쪽 */
+.mw-prow{display:grid!important;grid-template-columns:1fr auto 1fr!important;align-items:center!important;}
+.mw-prow .mvol,.mw-prow .vol-row{display:none!important;}
+.mw-prow .tray-btn{grid-column:2!important;justify-self:center!important;}
+.mw-prow .pl-row{grid-column:3!important;justify-self:end!important;}
+</style>
+<style>
+/* ==== muse2 design v14b 20261215: 음량은 앨범 옆 세로로, 버튼 더 보기는 가운데 ==== */
+html body .full.open .vol-vert{
+  display:flex!important;position:absolute!important;
+  right:10px!important;top:24%!important;transform:translateY(-50%)!important;
+  z-index:5!important;padding:12px 7px!important;border-radius:18px!important;
+}
+html body .full .vol-vert-track{height:168px!important;width:8px!important;}
+html body .full.lyr-focus .vol-vert,
+html body .full.ctl-clean .vol-vert{display:none!important;}
+/* 가로 음량 막대는 빼고, 버튼 더 보기는 가운데, 재생 목록은 오른쪽 */
+.mw-prow{display:grid!important;grid-template-columns:1fr auto 1fr!important;align-items:center!important;}
+.mw-prow .mvol,.mw-prow .vol-row{display:none!important;}
+.mw-prow .tray-btn{grid-column:2!important;grid-row:1!important;justify-self:center!important;}
+.mw-prow .pl-row{grid-column:3!important;grid-row:1!important;justify-self:end!important;}
+</style>
+<style>
+/* ==== muse2 design v15 20261215: 접기 빈칸, 음량과 다음 곡 표시, 버튼 펼치기 ==== */
+/* 정리 모드에서도 세로 음량과 이전·다음 곡은 보이게 */
+html body .full.open.ctl-clean .vol-vert{display:flex!important;}
+html body .full.ctl-clean .pn-panel{display:flex!important;}
+html body .full .pn-panel.mw-pn-empty{display:none!important;}
+html body .full.lyr-focus .pn-panel{display:none!important;}
+/* 재생 버튼 주변을 넓게 펴기 */
+html body .full .ctrls{
+  display:flex!important;justify-content:space-between!important;
+  align-items:center!important;width:100%!important;padding:0 4px!important;
+}
+/* 떠다니던 접기 알약은 없애고 빈칸 버튼으로 */
+html body .full.tray-open .tray-btn{display:none!important;}
+.mw-tray-close{
+  min-height:48px!important;height:48px!important;border-radius:14px;
+  border:1px solid var(--line,rgba(0,0,0,.1));
+  background:var(--ink,#222);color:var(--bg,#fff);
+  font-size:14px;font-weight:750;font-family:inherit;cursor:pointer;
+}
+</style>
+<script>
+/* muse2 player v15: 빈칸 접기 버튼, 다음 곡 표시 유지, 스와이프와 두 번 누르기 */
+(function(){
+  function setup(){
+    var full=document.querySelector('.full');
+    if(!full||full.dataset.mwV15)return;
+    full.dataset.mwV15='1';
+
+    /* 버튼 더 보기 빈칸에 접기 버튼 */
+    var box=document.getElementById('fTrayBox');
+    var tray=document.getElementById('fTray');
+    if(box&&tray&&!box.querySelector('.mw-tray-close')){
+      var close=document.createElement('button');
+      close.type='button';close.className='mw-tray-close';close.textContent='▴ 접기';
+      close.addEventListener('click',function(){tray.click()});
+      box.appendChild(close);
+    }
+
+    /* 이전·다음 곡 판: 내용이 있으면 정리 모드에서도 보이게 */
+    var pn=document.getElementById('pnPanel');
+    function pnSync(){
+      if(!pn)return;
+      var has=(document.getElementById('pnPrevTitle')||{}).textContent||
+              (document.getElementById('pnNextTitle')||{}).textContent;
+      pn.classList.toggle('mw-pn-empty',!has);
+      if(has)pn.style.display='flex';
+    }
+    pnSync();setInterval(pnSync,1000);
+
+    /* 스와이프: 좌우 이전·다음 곡, 아래로 닫기, 위로 버튼 더 보기 */
+    var sx=0,sy=0,st=0,lastTap=0,lastX=0;
+    full.addEventListener('touchstart',function(e){
+      var t=e.touches[0];sx=t.clientX;sy=t.clientY;st=Date.now();
+    },{passive:true});
+    full.addEventListener('touchend',function(e){
+      if(!full.classList.contains('open'))return;
+      var t=e.changedTouches[0];
+      var dx=t.clientX-sx,dy=t.clientY-sy,dt=Date.now()-st;
+      var target=e.target;
+      var onControl=target.closest&&target.closest('button,input,.vol-vert,.f-traybox,.f-lyr-body');
+      if(dt<600&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.4){
+        var btn=document.getElementById(dx<0?'fNext':'fPrev');
+        if(btn)btn.click();
+        return;
+      }
+      if(!onControl&&dt<600&&Math.abs(dy)>80&&Math.abs(dy)>Math.abs(dx)*1.4){
+        if(dy>0){
+          if(full.classList.contains('tray-open')&&tray)tray.click();
+          else{var back=document.getElementById('fBack');if(back)back.click();}
+        }else if(tray&&!full.classList.contains('tray-open')){
+          tray.click();
+        }
+        return;
+      }
+      /* 앨범 사진 두 번 누르기: 왼쪽 15초 뒤로, 오른쪽 15초 앞으로 */
+      var art=document.getElementById('fArt');
+      if(art&&target.closest&&target.closest('#fArt')){
+        var now=Date.now();
+        if(now-lastTap<320&&Math.abs(t.clientX-lastX)<60){
+          var r=art.getBoundingClientRect();
+          var seek=document.getElementById(t.clientX<r.left+r.width/2?'fBack15':'fFwd15');
+          if(seek)seek.click();
+          lastTap=0;
+        }else{lastTap=now;lastX=t.clientX;}
+      }
+    },{passive:true});
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>
+<style>
+/* ==== muse2 design v16 20261215: 버튼 반응과 재생 시작 속도 ==== */
+html body button{
+  touch-action:manipulation!important;
+  -webkit-tap-highlight-color:transparent!important;
+}
+html body button:active{transform:scale(.96);opacity:.82;}
+html body .full .f-bg{pointer-events:none!important;}
+html body #view .row{content-visibility:auto;contain-intrinsic-size:auto 68px;}
+</style>
+<script>
+/* muse2 speed v16: 공유 버튼 무반응 고치기, 그림 늦게 불러오기, 다음 곡 미리 받기 */
+(function(){
+  function toastMsg(msg){
+    if(typeof window.toast==='function'){window.toast(msg);return;}
+    var t=document.createElement('div');
+    t.textContent=msg;
+    t.style.cssText='position:fixed;left:50%;bottom:110px;transform:translateX(-50%);'+
+      'background:rgba(20,20,24,.92);color:#fff;padding:10px 16px;border-radius:999px;'+
+      'font-size:13.5px;z-index:999;max-width:88vw;text-align:center';
+    document.body.appendChild(t);
+    setTimeout(function(){t.remove()},2200);
+  }
+  function setup(){
+    /* 공유: 공유 창이 안 뜨는 기기에서는 링크 복사로 답해요 */
+    var share=document.getElementById('fShare');
+    if(share&&!share.dataset.mwShare){
+      share.dataset.mwShare='1';
+      share.addEventListener('click',function(){
+        setTimeout(function(){
+          if(navigator.share)return;
+          var title=(document.getElementById('fTitle')||{}).textContent||'';
+          var text=title?title+' 듣는 중':'';
+          if(navigator.clipboard&&navigator.clipboard.writeText){
+            navigator.clipboard.writeText(text+' '+location.href).then(
+              function(){toastMsg('링크를 복사했어요')},
+              function(){toastMsg('공유를 열 수 없어요')});
+          }else toastMsg('공유를 열 수 없어요');
+        },60);
+      },true);
+    }
+    /* 목록 그림은 화면에 가까워질 때 불러와 버튼 반응을 가볍게 해요 */
+    var view=document.getElementById('view');
+    if(view&&!view.dataset.mwLazy){
+      view.dataset.mwLazy='1';
+      var mark=function(){
+        view.querySelectorAll('img:not([loading])').forEach(function(img){
+          img.loading='lazy';img.decoding='async';
+        });
+      };
+      mark();
+      new MutationObserver(function(){setTimeout(mark,80)})
+        .observe(view,{childList:true,subtree:true});
+    }
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

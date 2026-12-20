@@ -1,0 +1,1 @@
+<script>if (window.matchMedia('(max-width: 600px)').matches) document.getElementById('home-investment-details')?.removeAttribute('open');</script>

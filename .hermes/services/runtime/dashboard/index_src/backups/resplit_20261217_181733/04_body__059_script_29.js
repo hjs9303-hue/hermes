@@ -1,0 +1,1 @@
+<script src="/static/js/modules/fitness-rpg-goals.js?v=3fd01172"></script>

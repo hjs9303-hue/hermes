@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-books.js?v=7d0bfa3e"></script>

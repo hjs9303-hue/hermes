@@ -1,0 +1,97 @@
+            <div id="settings-subtab-alerts">
+    <!-- 알림 채널/규칙 설정 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">알림 채널/규칙 설정</span>
+            <span class="badge" id="alert-config-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            텔레그램, 슬랙, 이메일, 웹훅 등 알림 채널을 등록하고, 장애/임계치/크론실패 등에 대한 발송 규칙을 관리합니다.
+        </div>
+
+        <!-- 채널 목록 -->
+        <div style="margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 등록된 채널</div>
+            <div id="alert-channel-list" style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="muted">채널을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 채널 추가/수정 폼 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 채널 추가 / 수정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <select id="alert-channel-type" class="search-input" style="padding: 8px 12px;">
+                    <option value="">채널 유형 선택</option>
+                    <option value="telegram"> 텔레그램</option>
+                    <option value="slack"> 슬랙</option>
+                    <option value="email"> 이메일</option>
+                    <option value="webhook"> 웹훅</option>
+                    <option value="custom">기타</option>
+                </select>
+                <input type="text" id="alert-channel-id" class="search-input" placeholder="채널 ID (예: telegram_main, slack_ops)" style="padding: 8px 12px;">
+                <button class="btn-primary" data-action="saveAlertChannel" style="padding: 8px 16px;"> 저장</button>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                <textarea id="alert-channel-config" class="search-input" placeholder="채널 설정 YAML (예: chat_id, bot_token, webhook_url 등)" style="padding: 8px 12px; min-height: 80px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                <div style="display: flex; flex-direction: column; justify-content: center; gap: 4px;">
+                    <label style="display: flex; align-items: center; gap: 4px; font-size: 0.85rem;">
+                        <input type="checkbox" id="alert-channel-enabled" checked> 활성화
+                    </label>
+                    <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="deleteAlertChannel"> 삭제</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 규칙 목록 -->
+        <div style="margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 발송 규칙</div>
+            <div id="alert-rule-list" style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="muted">규칙을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 규칙 추가/수정 폼 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 규칙 추가 / 수정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="alert-rule-id" class="search-input" placeholder="규칙 ID (예: bot_down, disk_full, cron_fail)" style="padding: 8px 12px;">
+                <input type="text" id="alert-rule-name" class="search-input" placeholder="규칙 이름 (예: 봇 다운 감지)" style="padding: 8px 12px;">
+            </div>
+            <div style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="alert-rule-condition" class="search-input" placeholder="조건 (예: bot_status != active, disk_usage > 90, cron_status == failed)" style="padding: 8px 12px;">
+                <select id="alert-rule-severity" class="search-input" style="padding: 8px 12px;">
+                    <option value="info">ℹ 정보</option>
+                    <option value="warning" selected> 경고</option>
+                    <option value="critical"> 긴급</option>
+                </select>
+                <select id="alert-rule-channels" class="search-input" style="padding: 8px 12px;" multiple>
+                    <option value="">대상 채널 선택 (Ctrl+클릭으로 다중 선택)</option>
+                </select>
+            </div>
+            <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+                <label style="display: flex; align-items: center; gap: 4px; font-size: 0.85rem;">
+                    <input type="checkbox" id="alert-rule-enabled" checked> 활성화
+                </label>
+                <button class="btn-primary" data-action="saveAlertRule" style="padding: 8px 16px;"> 저장</button>
+                <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="deleteAlertRule"> 삭제</button>
+            </div>
+        </div>
+
+        <!-- 테스트 발송 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 테스트 알림 발송</div>
+            <div style="display: grid; grid-template-columns: 1fr auto; gap: 8px;">
+                <select id="alert-test-channel" class="search-input" style="padding: 8px 12px;">
+                    <option value="">테스트할 채널 선택</option>
+                </select>
+                <button class="btn-primary" data-action="testAlertChannel" style="padding: 8px 16px;"> 테스트 발송</button>
+            </div>
+            <input type="text" id="alert-test-message" class="search-input" placeholder="테스트 메시지 내용" style="padding: 8px 12px; margin-top: 8px;">
+            <div id="alert-test-result" style="margin-top: 12px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+                <div style="font-weight: 600; color: #fff; margin-bottom: 8px;">테스트 결과</div>
+                <div id="alert-test-result-content"></div>
+            </div>
+        </div>
+    </div>
+

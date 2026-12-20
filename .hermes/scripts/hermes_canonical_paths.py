@@ -1,0 +1,1 @@
+/home/fred9303/.hermes/hermes-agent/.venv/lib/python3.12/site-packages/hermes_canonical_paths.py

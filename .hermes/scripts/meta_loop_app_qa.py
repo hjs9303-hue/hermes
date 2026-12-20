@@ -1,0 +1,1086 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""메타루프 자동 앱 검사 (무토큰, 눈검수 스킬 기준).
+
+1시간마다 가벼운 검사(--light), 하루 1번 전수(--full, 야간 QA와 같은 시간대).
+회차 설계: 1회차 앱 고장 찾기, 2회차 검사기 오탐·미탐 교차검증,
+3회차부터 고친 것 재검사/새 발견 확인. 새 발견 없으면 멈추고,
+발견이 이어질 때만 최대 10회. 회차별 기록은 rounds/ 아래 분리 저장.
+고장 확정은 캡처·콘솔·네트워크·숫자 교차검증 뒤에만(2회 연속 확인).
+예방 게이트: 처음은 경고(관찰), 7일 동안 오탐 없으면 차단(긴급 티켓) 승격.
+정상: 기록만. 확정 고장: 해시 중복 방지 후 티켓 자동 발행 + 팀 알림.
+비밀번호 공유 금지 — 내부 주소(127.0.0.1:8082)만 연다. 부하 10 초과 시 건너뜀.
+제안함·보류 자동훑기(meta_loop_queue_sweep.py)도 매 실행 같이 돈다:
+명시 승인만 승인·대표 합침, 내리기/결정은 목록+총괄 알림, 보류 재개 조건 충족 시 대기로.
+"""
+import argparse, fcntl, hashlib, json, os, re, sys, time, urllib.request
+from pathlib import Path
+
+BASE = "http://127.0.0.1:8082"
+DASH = Path("/home/fred9303/.hermes/services/runtime/dashboard")
+LOG_DIR = Path("/home/fred9303/.hermes/logs/meta_loop_qa")
+LOCK_PATH = LOG_DIR / "meta_loop_app_qa.lock"
+PROGRESS_PATH = LOG_DIR / "progress.json"
+QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+# (이름, 내부 경로, 파일, 프로젝트, 가벼운 검사 주기 시간)
+# 자주 바뀌는 앱은 매시간, 조용한 앱은 길게. 전수(--full)는 전부 검사.
+# 파일 없으면 아직 없는 앱으로 건너뜀(생활앱 등)
+APPS = [
+    ("음악앱", "/music-app", "music.html", "음악앱", 1),
+    ("교번앱", "/shift.html", "shift.html", "교번앱", 1),
+    ("공부방", "/study.html", "study.html", "공부방", 3),
+    ("협업관제", "/collab", "collab.html", "협업관제_큐구조", 1),
+    ("투자앱", "/invest.html", "invest.html", "투자", 6),
+    ("업무앱", "/work-app/", "work-app/index.html", "업무앱", 6),
+    ("앱테크", "/aptech.html", "aptech.html", "앱테크", 3),
+    ("생활앱", "/life.html", "life.html", "생활앱", 3),
+    # 261217-139: 뉴스앱이 news.html 껍데기(iframe → news2.html)로 바뀌어 검사 대상에 넣는다.
+    ("뉴스앱", "/news.html", "news.html", "뉴스앱", 3),
+]
+# 검사 대상 제외 앱과 이유 (대시보드 카드에 이유 표시)
+EXCLUDED_APPS = []   # 261217-139: 뉴스앱을 검사 대상으로 편입(제외 해제)
+URGENT_KINDS = {"열기실패", "HTTP오류", "빈화면", "로딩멈춤"}  # 9. 긴급 고장
+TASTE_PATH = LOG_DIR / "taste_rules.json"  # 2. 취향 기준 파일
+BASELINE_DIR = LOG_DIR / "shots_baseline"  # 4. 캡처 비교 기준
+STATUS_JSON = DASH / "meta_loop_status.json"  # 8. 대시보드 카드 자료
+SKIP_CLICK = ["삭제", "승인", "반려", "보내기", "재시작", "초기화", "로그아웃",
+              "다운로드", "받기", "재생", "구매", "결제", "출첵", "참여"]
+try:
+    from qa_keyword_patterns import find_patterns as _qa_find_patterns  # 261219-1194
+except Exception:
+    _qa_find_patterns = lambda app, txt: []
+BAD_WORDS = ["undefined", "NaN", "[object Object]", "불러오기 실패", "로딩 실패"]
+EN_ALLOW = {"CPU", "RAM", "NAS", "AI", "OK", "TOP", "SM", "JYP", "DIA", "PIN", "API", "URL"}
+
+
+def load1():
+    return os.getloadavg()[0]
+
+
+def post_event(summary):
+    try:
+        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        from hermes_secrets import read as hs_read
+        token = hs_read("factory_supervisor")
+    except Exception:
+        return {"ok": False, "how": "token unavailable"}
+    body = json.dumps({"source": "meta_loop_qa", "status": "doing", "to": "any",
+                       "task": "메타루프 앱 자동검사", "summary": summary},
+                      ensure_ascii=False).encode()
+    req = urllib.request.Request("http://127.0.0.1:8090/events", data=body, method="POST",
+                                 headers={"Authorization": "Bearer " + token,
+                                          "Content-Type": "application/json; charset=utf-8"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return {"ok": r.status in (200, 201), "how": str(r.status)}
+    except Exception as e:
+        return {"ok": False, "how": type(e).__name__}
+
+
+def ticket_exists(sig):
+    marker = f"meta-loop-qa:{sig}"
+    for sub in ("대기", "진행중", "보류"):
+        root = QUEUE / sub
+        if not root.exists():
+            continue
+        for f in root.rglob("*.md"):
+            if sig in f.name:
+                return True
+            try:
+                if marker in f.read_text(encoding="utf-8", errors="ignore")[:2000]:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def ticket_location(sig):
+    """티켓이 어느 폴더에 있는지. 완료 뒤 재검사(1번)에 쓴다."""
+    marker = f"meta-loop-qa:{sig}"
+    for sub in ("대기", "진행중", "보류", "완료"):
+        root = QUEUE / sub
+        if not root.exists():
+            continue
+        for f in root.rglob("*.md"):
+            try:
+                if marker in f.read_text(encoding="utf-8", errors="ignore")[:2000]:
+                    return sub, f
+            except OSError:
+                pass
+    return None, None
+
+
+def make_ticket(app, project, defects, sig, shot, prio=2):
+    tid = f"QA-{time.strftime('%y%m%d')}-{sig[:6]}"
+    fname = f"auto_{tid}_메타루프자동검사_{app}.md"
+    lines = "\n".join(f"- {d['kind']}: {d['detail']}" for d in defects)
+    body = f"""---
+id: {tid}
+owner: "any"
+prio: {prio}
+status: 대기
+ready: true
+project: {project}
+title: [자동검사] {app} 고장 발견
+---
+
+# [자동검사] {app} 고장 발견
+
+메타루프 자동 앱 검사가 찾은 고장이에요. 같은 고장은 해시로 한 번만 발행돼요.
+meta-loop-qa:{sig}
+
+## 발견 내용
+{lines}
+
+## 고치는 규칙
+- 작은 건 총괄팀이 바로 고치고 재캡처로 확인, 비용 크면 이 티켓으로 처리.
+- 모듈화 → 테스트페이지 → 검수 → 라이브. 눈검수 스킬 기준, 다크모드 대비 확인.
+- 완료 증거: 고친 뒤 자동검사 재실행 결과(고장 0건)와 캡처 경로.
+
+캡처: {shot or '없음'}
+"""
+    dest = QUEUE / "대기" / fname
+    dest.write_text(body, encoding="utf-8")
+    return tid
+
+
+TASTE_DEFAULT = {
+    "설명": "지우님 취향 검사 기준. 지적이 나올 때마다 규칙 한 줄 추가. "
+            "order=앞 문구가 뒤 문구보다 먼저 보여야 함, contains=있어야 함",
+    "rules": [
+        {"app": "협업관제", "type": "order", "before": "작업보드", "after": "작업검색",
+         "label": "작업보드 먼저, 작업검색 맨 밑"},
+        {"app": "협업관제", "type": "contains", "text": "프로젝트별 현황",
+         "label": "프로젝트 막대 시각화"},
+        {"app": "협업관제", "type": "contains", "text": "사무실",
+         "label": "사무실 흐름 팀별 책상"},
+        {"app": "*", "type": "note", "label": "홈 핵심만, 전체 한글화, 펼치기 구조, "
+         "버튼 눌러도 배열 불변, 설정에서 디자인 변경 (사람 눈검수 병행)"},
+    ],
+}
+
+
+def load_taste():
+    if not TASTE_PATH.exists():
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        TASTE_PATH.write_text(json.dumps(TASTE_DEFAULT, ensure_ascii=False, indent=1),
+                              encoding="utf-8")
+        return TASTE_DEFAULT
+    try:
+        return json.loads(TASTE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return TASTE_DEFAULT
+
+
+def taste_checks(app, txt):
+    out = []
+    low = txt.lower()  # QA-261220-7b9c5f: Musewave/MuseWave 대소문자만 다르면 같은 문구
+    for r in load_taste().get("rules", []):
+        if r.get("app") not in (app, "*") or r.get("type") == "note":
+            continue
+        if r["type"] == "contains" and r["text"].lower() not in low:
+            out.append({"kind": "취향기준", "detail": f"{r['label']} 없음", "hard": False})
+        elif r["type"] == "order":
+            a, b = low.find(r["before"].lower()), low.find(r["after"].lower())
+            if a >= 0 and b >= 0 and a > b:
+                out.append({"kind": "취향기준", "detail": f"{r['label']} 순서 어긋남", "hard": False})
+    return out
+
+
+CONTRAST_JS = """() => {
+  const lum = c => { const m = c.match(/\\d+(\\.\\d+)?/g); if (!m) return null;
+    const [r,g,b] = m.slice(0,3).map(v => { v = v/255; return v <= 0.03928 ? v/12.92 : Math.pow((v+0.055)/1.055, 2.4); });
+    return 0.2126*r + 0.7152*g + 0.0722*b; };
+  let worst = 99, checked = 0, bad = 0;
+  for (const el of document.querySelectorAll('body *')) {
+    const t = (el.innerText || '').trim();
+    if (!t || t.length > 80 || el.children.length > 2) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8 || r.top < 0 || r.top > innerHeight) continue;
+    const cs = getComputedStyle(el);
+    let bg = cs.backgroundColor, p = el;
+    while ((bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') && p.parentElement) {
+      p = p.parentElement; bg = getComputedStyle(p).backgroundColor; }
+    const l1 = lum(cs.color), l2 = lum(bg);
+    if (l1 === null || l2 === null) continue;
+    const ratio = (Math.max(l1,l2)+0.05) / (Math.min(l1,l2)+0.05);
+    checked++; if (ratio < worst) worst = ratio; if (ratio < 3) bad++;
+    if (checked >= 200) break;
+  }
+  return {checked, worst: Math.round(worst*100)/100, bad};
+}"""
+
+
+def write_progress(stage, **extra):
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"),
+                   "pid": os.getpid(), "stage": stage}
+        payload.update(extra)
+        PROGRESS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=1),
+                                 encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _add_unlock_cookie(ctx):
+    """앱 공용 잠금(261217-72) 쿠키를 서버에서 바로 발급해 넣는다.
+
+    잠금은 고장이 아니다. 쿠키 없이 열면 화면과 API가 401 을 돌려주므로,
+    검사기가 잠긴 앱을 'HTTP오류·불러오기 실패'로 오인한다(생활앱 QA-261217-4239ed).
+    비밀번호를 몰라도 되고, 서버가 서명한 쿠키를 그대로 쓰므로 잠금을 우회하지 않는다.
+    """
+    try:
+        if str(DASH) not in sys.path:
+            sys.path.insert(0, str(DASH))
+        import app_unlock as _au
+        if not _au.is_set():
+            return False
+        hdr = _au.cookie_header()
+        if not hdr:
+            return False
+        name, val = hdr.split(";")[0].split("=", 1)
+        ctx.add_cookies([{"name": name, "value": val,
+                          "domain": "127.0.0.1", "path": "/"}])
+        return True
+    except Exception:
+        return False
+
+
+BRIDGE_BASE = "http://127.0.0.1:8090"
+
+
+def _pub_get(path, cookie=None, timeout=15):
+    """공개 주소 경유(브리지 8090)로 한 번 받아 본다. (status, content_type, body_head, length)"""
+    req = urllib.request.Request(BRIDGE_BASE + path)
+    if cookie:
+        req.add_header("Cookie", cookie)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read(4000)
+            return r.status, r.headers.get("Content-Type", ""), data.decode("utf-8", "ignore"), int(r.headers.get("Content-Length") or len(data))
+    except Exception as e:
+        code = getattr(e, "code", 0) or 0
+        try:
+            data = e.read(2000).decode("utf-8", "ignore")
+        except Exception:
+            data = ""
+        return code, "", data, 0
+
+
+def _unlock_cookie_header():
+    try:
+        if str(DASH) not in sys.path:
+            sys.path.insert(0, str(DASH))
+        import app_unlock as _au
+        if not _au.is_set():
+            return ""
+        return _au.cookie_header() or ""
+    except Exception:
+        return ""
+
+
+def check_public_route(app, route):
+    """261217-139: 공개 주소 경유 점검.
+
+    - 쿠키 없이 열면 잠금 화면(HTML 200)이어야 한다. JSON 401(비밀번호 확인 화면도 아님)은 고장.
+    - 쿠키를 넣으면 8082 와 같은 화면이 나와야 한다(브리지가 몰라 401 로 막던 것).
+    - iframe 껍데기면 안쪽 화면 주소도 브리지로 열려야 한다.
+    """
+    if not route.startswith("/"):
+        return []
+    defects = []
+    st, ctype, body, _n = _pub_get(route)
+    low = body[:200].lower()
+    if st != 200 or "text/html" not in ctype.lower():
+        defects.append({"kind": "공개주소오류", "detail": f"{route} 잠금화면 없음: {st} {ctype[:30]}", "hard": True})
+    elif "unauthorized" in body[:400] or '"ok": false' in low:
+        defects.append({"kind": "공개주소오류", "detail": f"{route} 잠금 대신 JSON 오류", "hard": True})
+    ck = _unlock_cookie_header()
+    if ck:
+        st2, ct2, body2, n2 = _pub_get(route, ck)
+        if st2 != 200 or "text/html" not in ct2.lower():
+            defects.append({"kind": "공개주소오류", "detail": f"{route} 쿠키 넣어도 {st2} {ct2[:30]}", "hard": True})
+        else:
+            m = re.search(r'<iframe[^>]+src="([^"]+)"', body2)
+            if m:
+                inner = m.group(1).split("#")[0]
+                if inner.startswith("/"):
+                    st3, ct3, _b, _n3 = _pub_get(inner, ck)
+                    if st3 != 200 or "text/html" not in ct3.lower():
+                        defects.append({"kind": "공개주소오류",
+                                        "detail": f"{route} 안쪽 {inner} 이 공개 주소에서 {st3} {ct3[:20]}", "hard": True})
+    return defects
+
+
+
+def check_app(pw_browser, app, route, full, shot_dir,
+              app_budget=30.0, button_budget=15.0):
+    t0 = time.monotonic()
+    defects, metrics = [], {}
+    ctx = pw_browser.new_context(viewport={"width": 390, "height": 844},
+                                 color_scheme="dark" if full else "light")
+    _add_unlock_cookie(ctx)
+    pg = ctx.new_page()
+    console_errs, page_errs, net_fails = [], [], []
+    pg.on("console", lambda m: console_errs.append(m.text[:140]) if m.type == "error" else None)
+    pg.on("pageerror", lambda e: page_errs.append(str(e)[:140]))
+    pg.on("response", lambda r: net_fails.append(f"{r.status} {r.url.split('8082')[-1][:70]}")
+          if r.status >= 400 and "favicon" not in r.url else None)
+    pg.on("dialog", lambda d: d.dismiss())
+    status = None
+    try:
+        goto_ms = max(5000, int(min(20.0, app_budget * 0.6) * 1000))
+        resp = pg.goto(BASE + route, wait_until="domcontentloaded", timeout=goto_ms)
+        status = resp.status if resp else None
+        pg.wait_for_timeout(2000 if full else 1500)
+    except Exception as e:
+        defects.append({"kind": "열기실패", "detail": str(e).splitlines()[0][:120], "hard": True})
+    metrics["http"] = status
+    if status and status >= 400:
+        defects.append({"kind": "HTTP오류", "detail": f"{route} {status}", "hard": True})
+    txt = ""
+    try:
+        txt = pg.evaluate("document.body ? document.body.innerText : ''") or ""
+    except Exception:
+        pass
+    # 껍데기(iframe) 화면이면 안쪽 문서 글자를 합쳐 센다. (261217 투자앱 빈화면 오탐)
+    # 안쪽 문서가 늦게 차므로 잠깐 기다리며 다시 잰다.
+    if len(txt.strip()) < 50:
+        for _ in range(6):
+            try:
+                inner = pg.evaluate("Array.from(document.querySelectorAll('iframe')).map(function(f){try{return (f.contentDocument&&f.contentDocument.body)?f.contentDocument.body.innerText:''}catch(e){return ''}}).join(String.fromCharCode(10))") or ""
+            except Exception:
+                inner = ""
+            if len(inner.strip()) > len(txt.strip()):
+                txt = inner
+            if len(txt.strip()) >= 50:
+                break
+            pg.wait_for_timeout(500)
+    metrics["text_len"] = len(txt)
+    if status == 200 and len(txt.strip()) < 50:
+        defects.append({"kind": "빈화면", "detail": f"글자 {len(txt.strip())}자", "hard": True})
+    for w in BAD_WORDS:
+        if w in txt:
+            defects.append({"kind": "오류문구", "detail": w, "hard": True})
+    if "불러오는 중" in txt and len(txt.strip()) < 200:
+        defects.append({"kind": "로딩멈춤", "detail": "불러오는 중 화면에서 멈춤 의심", "hard": True})
+    # 숫자 불일치 의심: 프로젝트별/전체처럼 범위가 다르면 정상일 수 있어
+    # 확정 고장이 아니라 관찰로 둔다(교차검증에서 범위 확인 필요).
+    # 티켓 제목(.ttl)이나 보류 사유(.reason)에 박힌 과거 스냅샷 숫자는 상태 카운터가 아니므로 제외한다.
+    count_txt = txt
+    try:
+        ct = pg.evaluate("""() => {
+            const b = document.body;
+            if (!b) return '';
+            const skip = [];
+            b.querySelectorAll('.ttl, .reason').forEach(el => {
+                const t = (el.innerText || '').trim();
+                if (t) skip.push(t);
+            });
+            let out = b.innerText || '';
+            for (const s of skip) out = out.split(s).join(' ');
+            return out;
+        }""") or ""
+        if len(ct.strip()) >= 50:
+            count_txt = ct
+    except Exception:
+        pass
+    for _hit in _qa_find_patterns(app, count_txt):  # 261219-1194, 티켓 제목 제외 글자만
+        if _hit["match"] not in BAD_WORDS:
+            defects.append({"kind": "검수패턴", "detail": _hit["label"], "hard": False})
+    for label in ("대기", "진행중", "완료", "보류"):
+        nums = set(re.findall(label + r"\s*(\d+)\s*건", count_txt))
+        if len(nums) > 1:
+            defects.append({"kind": "숫자불일치의심", "detail": f"{label} {sorted(nums)}건 (범위 다를 수 있음)", "hard": False})
+    # 261220 QA-acae28: 홈 더 보기 details 안에 접어 둔 내용(프로젝트 현황·사무실)을
+    # innerText 가 읽지 않아 취향기준 없음으로 오판했다. 접힌 details 글자를 검사에만 보탠다.
+    fold_txt = ""
+    try:
+        fold_txt = pg.evaluate("() => Array.from(document.querySelectorAll('details:not([open]), .ch-presets')).map(d => d.textContent || '').join(' ')") or ""
+    except Exception:
+        fold_txt = ""
+    defects.extend(taste_checks(app, txt + "\n" + fold_txt))
+    # 영어 문구 잔류 (허용 약어 제외, 문장형 영어만)
+    en = [w for w in re.findall(r"[A-Za-z]{3,}", txt) if w.upper() not in EN_ALLOW]
+    metrics["english_words"] = len(en)
+    if full and len(en) > 40:
+        defects.append({"kind": "영어문구", "detail": f"영어 단어 {len(en)}개, 예: {', '.join(en[:8])}", "hard": False})
+    try:
+        overflow = pg.evaluate("Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
+    except Exception:
+        overflow = 0
+    metrics["overflow_px"] = overflow
+    if overflow > 0:
+        defects.append({"kind": "가로넘침", "detail": f"{overflow}px", "hard": True})
+    # 261220-914: scrollWidth 는 overflow-x:clip 에 가려 0 이 될 수 있어
+    # 보이는 자식 요소가 390px 밖으로 나가는지도 본다. 가로 스크롤 줄
+    # (overflow-x auto/scroll 조상) 안 카드와 닫힌 details 안은 정상이라 뺀다.
+    try:
+        child_ov = pg.evaluate("""() => {
+            const vw = window.innerWidth, out = [];
+            for (const el of document.querySelectorAll('body *')) {
+                const cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0 || r.right <= vw + 1 || r.left >= vw) continue;
+                let p = el.parentElement, inScroll = false, ancOver = false;
+                while (p && p !== document.body) {
+                    const pcs = getComputedStyle(p);
+                    if ((pcs.overflowX === 'auto' || pcs.overflowX === 'scroll')
+                        && p.scrollWidth > p.clientWidth + 1) inScroll = true;
+                    const pr = p.getBoundingClientRect();
+                    if (pr.right > vw + 1 && pr.left < vw) ancOver = true;
+                    p = p.parentElement;
+                }
+                if (inScroll || ancOver) continue;
+                out.push(el.tagName + '.' + String(el.className).slice(0, 40)
+                    + ' right=' + Math.round(r.right)
+                    + ' ' + (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 40));
+            }
+            return {count: out.length, items: out.slice(0, 5)};
+        }""")
+    except Exception:
+        child_ov = {"count": 0, "items": []}
+    metrics["overflow_child"] = child_ov.get("count", 0)
+    if child_ov.get("count", 0) > 0:
+        defects.append({"kind": "가로넘침요소",
+                        "detail": f"{child_ov['count']}곳 예: {child_ov['items'][0]}",
+                        "hard": True})
+    net_status = {e.split()[0] for e in net_fails if e.split()}
+    console_errs = [e for e in console_errs
+                    if not any(f"status of {c}" in e for c in net_status)]
+    for kind, errs in (("콘솔오류", console_errs), ("화면오류", page_errs), ("요청실패", net_fails)):
+        uniq = list(dict.fromkeys(errs))
+        metrics[kind] = len(uniq)
+        for e in uniq[:3]:
+            defects.append({"kind": kind, "detail": e, "hard": True})
+    if full:
+        try:
+            c = pg.evaluate(CONTRAST_JS)
+            metrics["contrast"] = c
+            if c["checked"] >= 10 and c["bad"] > 0:
+                defects.append({"kind": "다크대비", "detail": f"대비 3:1 미만 {c['bad']}곳, 최악 {c['worst']}:1", "hard": False})
+        except Exception:
+            pass
+        # 버튼 반응: 보이는·가려지지 않은 버튼만 클릭, 숨김/가려짐은 오류가 아닌 건너뜀으로 분류
+        clicked = no_change = click_err = 0
+        hidden_skipped = safe_skipped = budget_skipped = 0
+        total_btns = 0
+        visible_labels = []
+        try:
+            btn_info = pg.evaluate("""() => {
+                const btns = [...document.querySelectorAll('button')];
+                const visible = [];
+                let hidden = 0;
+                for (const el of btns) {
+                    const cs = getComputedStyle(el);
+                    const r = el.getBoundingClientRect();
+                    const lab = (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 30);
+                    const isVis = el.offsetParent !== null && cs.display !== 'none'
+                        && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05
+                        && r.width >= 4 && r.height >= 4 && !el.disabled;
+                    if (!isVis || !lab) { hidden++; continue; }
+                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                    if (cx >= 0 && cx <= innerWidth && cy >= 0 && cy <= innerHeight) {
+                        const hit = document.elementFromPoint(cx, cy);
+                        if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
+                            hidden++; continue;
+                        }
+                    }
+                    visible.push(lab);
+                }
+                return {total: btns.length, visible, hidden};
+            }""")
+            total_btns = btn_info.get("total", 0)
+            visible_labels = btn_info.get("visible", [])
+            hidden_skipped = btn_info.get("hidden", 0)
+        except Exception:
+            visible_labels = []
+        seen = set()
+        btn_t0 = time.monotonic()
+        for lab in visible_labels:
+            if lab in seen:
+                continue
+            seen.add(lab)
+            if any(s in lab for s in SKIP_CLICK):
+                safe_skipped += 1
+                continue
+            if (clicked >= 60 or (time.monotonic() - btn_t0) >= button_budget
+                    or (time.monotonic() - t0) >= max(5.0, app_budget - 3.0)):
+                budget_skipped += 1
+                continue
+            try:
+                loc = pg.locator("button:visible").filter(has_text=lab).first
+                if loc.count() == 0 or not loc.is_visible():
+                    hidden_skipped += 1
+                    continue
+                before = hashlib.md5(pg.evaluate("document.body.innerText.slice(0,20000)").encode()).hexdigest()
+                url0 = pg.url
+                loc.click(timeout=1200)
+                pg.wait_for_timeout(250)
+                after = hashlib.md5(pg.evaluate("document.body.innerText.slice(0,20000)").encode()).hexdigest()
+                clicked += 1
+                if before == after and pg.url == url0:
+                    no_change += 1
+                    defects.append({"kind": "버튼무반응", "detail": lab, "hard": False})
+                if pg.url != url0:
+                    pg.go_back(); pg.wait_for_timeout(800)
+            except Exception as e:
+                emsg = str(e).lower()
+                if any(k in emsg for k in ("intercept", "not visible", "outside of the viewport",
+                                           "timeout", "detached", "obscured", "not enabled")):
+                    hidden_skipped += 1
+                else:
+                    click_err += 1
+        metrics["buttons"] = {
+            "total": total_btns,
+            "visible": len(visible_labels),
+            "clicked": clicked,
+            "hidden_skipped": hidden_skipped,
+            "safe_skipped": safe_skipped,
+            "budget_skipped": budget_skipped,
+            "no_change": no_change,
+            "errors": click_err,
+        }
+    metrics["elapsed_sec"] = round(time.monotonic() - t0, 2)
+    shot = None
+    shot_dir.mkdir(parents=True, exist_ok=True)
+    shot = str(shot_dir / f"{app}.png")
+    try:
+        pg.screenshot(path=shot)
+    except Exception:
+        shot = None
+    if shot:
+        # 어제/전수 기준 캡처와 비교. 크게 달라졌으면 화면 깨짐 의심(관찰).
+        # 261219-176: 기준 캡처는 '이번 회차 화면이 정상일 때'만 새로 잡는다.
+        # 빈 화면·오류 화면을 기준으로 덮어쓰면 그날 내내 그 잘못된 화면이
+        # '정상 기준'이 되어, 이후 진짜 정상 화면이 '화면변화큼'으로 몰린다.
+        BASELINE_DIR.mkdir(parents=True, exist_ok=True)
+        base = BASELINE_DIR / f"{app}_{'full' if full else 'light'}.png"
+        cur = os.path.getsize(shot)
+        hard_kinds = sorted({d["kind"] for d in defects if d.get("hard")})
+        text_len = metrics.get("text_len", 0) or 0
+        # 261219-176(2차): 글자는 있는데 캡처가 단색이면 눈에 보이는 화면은 비어 있다.
+        # (다크/전수 모드에서 실제로 이렇게 찍히는 앱이 있었다) 그런 캡처를
+        # '정상 기준'으로 저장하면 이후 정상 화면이 전부 '화면변화큼'으로 몰린다.
+        flat_shot = False
+        try:
+            from PIL import Image
+            _im = Image.open(shot).convert("RGB")
+            _cols = _im.getcolors(maxcolors=4000000) or []
+            if _cols:
+                _total = sum(c for c, _ in _cols) or 1
+                _top = max(c for c, _ in _cols)
+                flat_shot = (len(_cols) <= 3) or (_top / _total > 0.995)
+                metrics["shot_colors"] = len(_cols)
+        except Exception:
+            flat_shot = False
+        if flat_shot:
+            metrics["shot_flat"] = True
+            defects.append({"kind": "빈캡처", "detail": "캡처가 단색 (보이는 화면 없음)",
+                            "hard": False})
+        baseline_ok = (status == 200 and text_len >= 50 and not hard_kinds and not flat_shot)
+        if not baseline_ok:
+            metrics["baseline_kept"] = True
+            metrics["baseline_skip_reason"] = (
+                "HTTP오류(%s)" % status if status != 200
+                else ("빈화면(글자 %d자)" % text_len if text_len < 50
+                      else ("단색캡처" if flat_shot else ",".join(hard_kinds)[:60])))
+        if baseline_ok and base.exists() and base.stat().st_size >= 10000:
+            diff = abs(cur - base.stat().st_size) / base.stat().st_size
+            metrics["shot_diff_pct"] = round(diff * 100, 1)
+            if diff > 0.5 and abs(cur - base.stat().st_size) > 20000:
+                defects.append({"kind": "화면변화큼",
+                                "detail": f"기준 캡처와 크기 {round(diff*100)}% 차이 (깨짐 의심)",
+                                "hard": False})
+        if baseline_ok:
+            stale = (not base.exists()
+                     or time.strftime("%Y%m%d", time.localtime(base.stat().st_mtime))
+                     != time.strftime("%Y%m%d"))
+            if stale:  # 기준은 하루 한 번만 새로 잡음 (매시간 흔들림 방지)
+                import shutil
+                shutil.copyfile(shot, base)
+                metrics["baseline_updated"] = True
+        else:
+            metrics["baseline_updated"] = False
+    ctx.close()
+    return defects, metrics, shot
+
+
+
+
+STATE_PATH = LOG_DIR / "state.json"
+# 관찰 체크리스트: 파일 없음 보고 전 생성 책임·경로 확인
+MISSING_OWNER = {"생활앱": "261217-121 생활앱 뼈대 티켓", "업무앱": "업무앱 기존 티켓 확인 필요",
+                 "뉴스앱": "뉴스앱 기존 티켓 확인 필요"}
+
+
+def defect_sig(app, d):
+    detail = re.sub(r"\d+", "#", d["detail"])
+    return hashlib.sha1(f"{app}|{d['kind']}|{detail}".encode()).hexdigest()[:10]
+
+
+def load_state():
+    try:
+        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {"open": {}, "gate": {}}
+
+
+def save_state(state):
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def gate_mode(state, kind, now):
+    """예방 게이트: 처음 경고, 7일 오탐 없으면 차단 승격."""
+    g = state["gate"].setdefault(kind, {"first_seen": now, "false_positives": 0, "mode": "warn"})
+    if g["mode"] == "warn" and g["false_positives"] == 0 and now - g["first_seen"] >= 7 * 86400:
+        g["mode"] = "block"
+    return g["mode"]
+
+
+def run_round(browser, apps, full, shot_dir, app_budget=30.0, button_budget=15.0,
+              overall_deadline=None, rnd=1):
+    results = []
+    for idx, (app, route, fname, project, _period) in enumerate(apps):
+        if overall_deadline is not None and time.monotonic() >= overall_deadline:
+            results.append({"app": app, "skipped": "전체 시간 예산 초과"})
+            continue
+        if not (DASH / fname).exists():
+            results.append({"app": app, "skipped": "아직 없음",
+                            "checklist": {"file": fname, "route": route,
+                                          "생성책임": MISSING_OWNER.get(app, "확인 필요"),
+                                          "경로확인": f"{DASH}/{fname} 없음 확인"}})
+            continue
+        write_progress("checking_app", round=rnd, app=app, done=idx, total=len(apps))
+        rem = (overall_deadline - time.monotonic()) if overall_deadline is not None else app_budget
+        eff_app_budget = max(5.0, min(app_budget, rem))
+        eff_btn_budget = min(button_budget, max(3.0, eff_app_budget - 5.0))
+        defects, metrics, shot = check_app(
+            browser, app, route, full, shot_dir,
+            app_budget=eff_app_budget, button_budget=eff_btn_budget)
+        for d in defects:
+            d["sig"] = defect_sig(app, d)
+        try:
+            pdef = check_public_route(app, route)
+        except Exception:
+            pdef = []
+        for d in pdef:
+            d["sig"] = defect_sig(app, d)
+        defects.extend(pdef)
+        results.append({"app": app, "route": route, "project": project,
+                        "metrics": metrics, "defects": defects, "shot": shot})
+    return results
+
+
+def weekly_summary(state, now, no_ticket):
+    """10. 주간 요약: 7일 고장 종류를 세어 반복 패턴을 제안함에."""
+    last = state.get("last_weekly", 0)
+    if now - last < 7 * 86400:
+        return None
+    kinds, apps_n, runs = {}, {}, 0
+    hist = LOG_DIR / "history.jsonl"
+    if hist.exists():
+        for line in hist.read_text(encoding="utf-8", errors="ignore").splitlines()[-500:]:
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            runs += 1
+            for j in r.get("judgments", []):
+                kinds[j["kind"]] = kinds.get(j["kind"], 0) + 1
+                apps_n[j["app"]] = apps_n.get(j["app"], 0) + 1
+            for o in r.get("observations", []):
+                kinds[o["kind"] + "(관찰)"] = kinds.get(o["kind"] + "(관찰)", 0) + 1
+    state["last_weekly"] = now
+    top = sorted(kinds.items(), key=lambda x: -x[1])[:10]
+    summary = {"runs": runs, "top_kinds": top, "apps": apps_n}
+    if top and not no_ticket:
+        pf = QUEUE / "제안함" / f"{time.strftime('%Y-%m-%d')}_메타루프_주간요약.md"
+        if not pf.exists():
+            lines = "\n".join(f"- {k}: {n}건" for k, n in top)
+            pf.write_text("# [메타루프 주간요약] 반복 패턴\n\n"
+                          f"최근 기록 {runs}회 실행 기준 고장·관찰 종류예요.\n{lines}\n\n"
+                          "반복되는 종류는 구조로 막는 제안을 붙여 승인받으세요.\n",
+                          encoding="utf-8")
+            summary["proposal"] = pf.name
+    return summary
+
+
+def _summarize_queue_sweep(qs):
+    if not isinstance(qs, dict) or "proposal" not in qs:
+        try:
+            st = json.loads((LOG_DIR / "queue_sweep_state.json").read_text(encoding="utf-8"))
+            if isinstance(st.get("summary"), dict):
+                return st["summary"]
+        except Exception:
+            pass
+        return {}
+    p = qs.get("proposal", {})
+    h = qs.get("hold", {})
+    dec_list = p.get("decision", [])
+    rev_list = p.get("review_wait", [])
+    stale_n = p.get("stale_count")
+    if stale_n is None:
+        stale_n = sum(1 for x in (dec_list + rev_list) if "일째)" in str(x))
+    return {
+        "ts": qs.get("ts"),
+        "proposal_total": p.get("total", 0),
+        "proposal_decision": len(dec_list),
+        "proposal_review": len(rev_list),
+        "proposal_stale": stale_n,
+        "proposal_supplement": p.get("supplement", 0),
+        "proposal_drop": len(p.get("drop_list", [])),
+        "hold_total": h.get("total", 0),
+        "hold_decision": len(h.get("decision", [])),
+        "hold_releasable": len(h.get("released", [])) + len(h.get("releasable_waiting_cap", [])),
+        "hold_ready_false": h.get("ready_false", 0),
+        "hold_reasons": h.get("reason_counts", {}),
+        "wait_count": qs.get("wait_after", qs.get("wait_before", 0)),
+        "claimable_now": qs.get("claimable_now"),
+        "wait_blocked": qs.get("wait_blocked"),
+        "wait_cap": qs.get("wait_cap", 20),
+        "idle_workers": qs.get("idle_workers", 0),
+    }
+
+
+def write_status_json(rec, state, queue_only=False):
+    """8. 대시보드 카드가 읽는 자료. 정적 파일로 서빙됨."""
+    try:
+        qsum = _summarize_queue_sweep(rec.get("queue_sweep", {}))
+        if queue_only and STATUS_JSON.exists():
+            try:
+                cur = json.loads(STATUS_JSON.read_text(encoding="utf-8"))
+            except Exception:
+                cur = {}
+            cur["apps_excluded"] = EXCLUDED_APPS
+            if qsum:
+                cur["queue"] = qsum
+            STATUS_JSON.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            return
+        payload = {
+            "ts": rec["ts"], "mode": rec["mode"], "rounds": len(rec["rounds"]),
+            "confirmed": rec["confirmed_defects"],
+            "observations": len(rec["observations"]),
+            "open_defects": len(state.get("open", {})),
+            "tickets": rec["tickets_created"],
+            "resolved": rec["resolved_since_last"],
+            "reopened": rec.get("reopened", []),
+            "apps_checked": rec.get("apps_checked", []),
+            "apps_skipped": rec["apps_skipped"],
+            "apps_excluded": EXCLUDED_APPS,
+            "elapsed_sec": rec.get("elapsed_sec"),
+            "weekly": rec.get("weekly"),
+        }
+        if qsum:
+            payload["queue"] = qsum
+        STATUS_JSON.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--full", action="store_true", help="전수 검사 (버튼·대비·영어)")
+    ap.add_argument("--auto", action="store_true", help="23시 전수, 그 외 가벼운 검사")
+    ap.add_argument("--no-ticket", action="store_true", help="티켓 발행 없이 기록만")
+    ap.add_argument("--max-rounds", type=int, default=10)
+    ap.add_argument("--force-all", action="store_true", help="주기 차등 무시하고 전부 검사")
+    ap.add_argument("--weekly", action="store_true", help="주간 요약 강제 실행")
+    ap.add_argument("--only", default="", help="특정 앱만 검사 (쉼표 구분)")
+    ap.add_argument("--app", default="", help="단일/특정 앱 분리 검사 (--only와 동일, 쉼표 구분 가능)")
+    ap.add_argument("--app-budget", type=float, default=30.0, help="앱 1개당 시간 예산(초, 기본 30)")
+    ap.add_argument("--button-budget", type=float, default=15.0, help="앱당 버튼 클릭 시간 예산(초, 기본 15)")
+    ap.add_argument("--overall-budget", type=float, default=210.0, help="전체 실행 시간 예산(초, 기본 210)")
+    ap.add_argument("--ignore-load", action="store_true", help="수동 시험용 부하 게이트 무시")
+    ap.add_argument("--queue-only", action="store_true", help="제안함·보류 자동훑기만 실행")
+    args = ap.parse_args()
+    if args.auto and time.localtime().tm_hour == 23:
+        args.full = True
+    mode = "full" if args.full else "light"
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
+    now = time.time()
+    run_t0 = time.monotonic()
+    overall_deadline = run_t0 + max(10.0, args.overall_budget)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    # 중복 실행 잠금 (flock)
+    lock_fh = open(LOCK_PATH, "w", encoding="utf-8")
+    try:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        rec = {"ts": ts, "mode": mode, "skipped": "이미 실행 중 (flock 잠금)"}
+        print(json.dumps(rec, ensure_ascii=False))
+        return 0
+    lock_fh.write(f"{os.getpid()} {ts}\n")
+    lock_fh.flush()
+    write_progress("start", mode=mode, app=args.app or args.only or "all")
+    # 제안함·보류 자동훑기: 앱 검사와 같은 실행에서 같이 돈다 (무토큰)
+    queue_sweep = {}
+    try:
+        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        from meta_loop_queue_sweep import sweep as queue_sweep_run
+        queue_sweep = queue_sweep_run(dry_run=args.no_ticket, event_fn=post_event)
+    except Exception as e:
+        queue_sweep = {"error": type(e).__name__}
+    # 261215-53: server.py 444 잠금 해제 10분 초과 시 메타루프 확정 고장 발행
+    server_lock = {}
+    try:
+        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        from server_lock_guard import check_server_lock
+        server_lock = check_server_lock(dry_run=args.no_ticket)
+    except Exception as e:
+        server_lock = {"error": type(e).__name__}
+    if args.queue_only:
+        write_status_json({"ts": ts, "queue_sweep": queue_sweep, "server_lock": server_lock}, load_state(), queue_only=True)
+        write_progress("done", mode="queue_only", elapsed_sec=round(time.monotonic() - run_t0, 2))
+        print(json.dumps({"ts": ts, "queue_sweep": queue_sweep, "server_lock": server_lock}, ensure_ascii=False))
+        return 0
+    if load1() >= 10.0 and not args.ignore_load:
+        rec = {"ts": ts, "mode": mode, "skipped": f"부하 {load1():.1f} >= 10 (신규 시작 연기)",
+               "queue_sweep": queue_sweep, "server_lock": server_lock}
+        with open(LOG_DIR / "history.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        print(json.dumps(rec, ensure_ascii=False))
+        return 0
+    from playwright.sync_api import sync_playwright
+    run_id = time.strftime("%Y%m%d-%H%M%S")
+    round_dir = LOG_DIR / "rounds" / run_id
+    round_dir.mkdir(parents=True, exist_ok=True)
+    state = load_state()
+    state.setdefault("last_checked", {})
+    state.setdefault("obs_counts", {})   # 7. 오탐 학습: 관찰 반복 횟수
+    state.setdefault("tickets", {})      # 1. 발행 티켓 추적
+    if args.weekly:
+        state["last_weekly"] = 0
+    seen_sigs, confirmed, rounds_log = set(), {}, []
+    seen_counts = {}  # 회차별 등장 횟수 (오탐 많은 종류는 한 회차 더 봄)
+    app_latest = {}
+    final_results = []
+    period_skipped = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+        apps = []
+        only_raw = ",".join(x for x in (args.only, args.app) if x)
+        only = {x.strip() for x in only_raw.split(",") if x.strip()}
+        for a in APPS:
+            if only and a[0] not in only:
+                continue
+            last = state["last_checked"].get(a[0], 0)
+            if args.full or args.force_all or only or now - last >= a[4] * 3600:
+                apps.append(a)
+            else:
+                period_skipped.append(a[0])
+        for rnd in range(1, args.max_rounds + 1):
+            if time.monotonic() >= overall_deadline:
+                break
+            shot_dir = round_dir / f"round{rnd}_shots"
+            results = run_round(
+                browser, apps, args.full, shot_dir,
+                app_budget=args.app_budget, button_budget=args.button_budget,
+                overall_deadline=overall_deadline, rnd=rnd)
+            for r in results:
+                app_latest[r["app"]] = r
+                if "defects" in r:
+                    state["last_checked"][r["app"]] = now
+            final_results = list(app_latest.values())
+            round_sigs = {}
+            for r in results:
+                for d in r.get("defects", []):
+                    round_sigs[d["sig"]] = (r, d)
+            new_sigs = set(round_sigs) - seen_sigs
+            # 교차검증: 2회 연속 보인 고장만 확정. 사라진 건 오탐 후보로 기록.
+            for sig, (r, d) in round_sigs.items():
+                seen_counts[sig] = seen_counts.get(sig, 0) + 1
+                # 오탐이 잦았던 종류는 3회, 평소는 2회 연속이면 확정
+                fp = state["gate"].get(d["kind"], {}).get("false_positives", 0)
+                need = 3 if fp >= 3 else 2
+                if d["hard"] and seen_counts[sig] >= need:
+                    confirmed[sig] = (r, d)
+            vanished = seen_sigs - set(round_sigs)
+            for sig in vanished:
+                kind = state["open"].get(sig, {}).get("kind")
+                if kind:
+                    state["gate"].setdefault(kind, {"first_seen": now, "false_positives": 0, "mode": "warn"})
+                    state["gate"][kind]["false_positives"] += 1
+            rec_r = {"round": rnd, "role": {1: "앱 고장 찾기", 2: "검사기 오탐·미탐 교차검증"}.get(rnd, "고친 것 재검사·새 발견 확인"),
+                     "apps": [r["app"] for r in results], "defects": len(round_sigs),
+                     "new": len(new_sigs), "confirmed_so_far": len(confirmed),
+                     "vanished": len(vanished), "results": results}
+            (round_dir / f"round{rnd}.json").write_text(
+                json.dumps(rec_r, ensure_ascii=False, indent=1), encoding="utf-8")
+            rounds_log.append({k: rec_r[k] for k in ("round", "role", "defects", "new", "confirmed_so_far", "vanished")})
+            seen_sigs |= set(round_sigs)
+            if not round_sigs:
+                break  # 고장 없음, 멈춤
+            hard_pending = any(d["hard"] and sig not in confirmed
+                               for sig, (r, d) in round_sigs.items())
+            if rnd >= 2 and not hard_pending:
+                break  # 관찰만 남음 — 회차 반복해도 확정 안 됨, 멈춤
+            if rnd >= 3 and not new_sigs:
+                break
+            # 다음 회차는 고장 있는 앱만 다시 본다
+            bad_apps = {r["app"] for r in results if r.get("defects")}
+            apps = [a for a in APPS if a[0] in bad_apps]
+            if load1() > 10 and not args.ignore_load:
+                break
+        browser.close()
+    # 확정 고장만 앱별로 묶어 티켓. 관찰(soft/의심)은 기록만.
+    tickets, observations = [], []
+    by_app = {}
+    for sig, (r, d) in confirmed.items():
+        by_app.setdefault(r["app"], (r, []))[1].append(d)
+    for r in final_results:
+        for d in r.get("defects", []):
+            if d["sig"] not in confirmed:
+                observations.append({"app": r["app"], "kind": d["kind"], "detail": d["detail"]})
+    for app, (r, defects) in by_app.items():
+        sig_src = app + "|" + "|".join(sorted(d["sig"] for d in defects))
+        sig = hashlib.sha1(sig_src.encode()).hexdigest()[:10]
+        modes = {gate_mode(state, d["kind"], now) for d in defects}
+        for d in defects:
+            state["open"][d["sig"]] = {"app": app, "kind": d["kind"], "detail": d["detail"],
+                                       "first_seen": state["open"].get(d["sig"], {}).get("first_seen", now),
+                                       "last_seen": now, "gate": gate_mode(state, d["kind"], now)}
+        urgent = any(d["kind"] in URGENT_KINDS for d in defects)
+        if args.no_ticket:
+            continue
+        if ticket_exists(sig):
+            tickets.append(f"{app}:이미있음")
+        else:
+            tid = make_ticket(app, r["project"], defects, sig, r.get("shot"),
+                              prio=1 if urgent else 2)
+            tickets.append(tid + ("(긴급)" if urgent else "")
+                           + ("(차단승격)" if "block" in modes else ""))
+            state["tickets"][sig] = {"app": app, "ticket": tid,
+                                     "defect_sigs": [d["sig"] for d in defects],
+                                     "reopened": state["tickets"].get(sig, {}).get("reopened", 0)}
+    # 6+7. 관찰이 3회 이상 반복되면 오탐이 아니라 구조 문제로 승격
+    escalated = []
+    for o in observations:
+        key = f"{o['app']}|{o['kind']}|{o['detail'].split()[0] if o['detail'] else ''}"
+        state["obs_counts"][key] = state["obs_counts"].get(key, 0) + 1
+        if state["obs_counts"][key] >= 3 and not args.no_ticket:
+            sig = hashlib.sha1(("obs|" + key).encode()).hexdigest()[:10]
+            if not ticket_exists(sig):
+                proj = next((a[3] for a in APPS if a[0] == o["app"]), "협업관제_큐구조")
+                tid = make_ticket(o["app"], proj,
+                                  [{"kind": o["kind"] + "(반복관찰)",
+                                    "detail": o["detail"] + " — 3회 이상 반복. 숫자면 단일 출처로 합치거나 범위 표시를 붙이세요"}],
+                                  sig, None)
+                escalated.append(tid)
+                state["obs_counts"][key] = 0
+    tickets.extend(escalated)
+    checked_apps = {r["app"] for r in final_results if "defects" in r}
+    seen_keys = {f"{o['app']}|{o['kind']}|{o['detail'].split()[0] if o['detail'] else ''}"
+                 for o in observations}
+    for key in list(state["obs_counts"]):
+        if key.split("|")[0] in checked_apps and key not in seen_keys:
+            state["obs_counts"][key] -= 1
+            if state["obs_counts"][key] <= 0:
+                del state["obs_counts"][key]
+
+    # 1. 고친 뒤 자동 재검사: 완료된 티켓의 고장이 아직 있으면 다시 열기
+    reopened = []
+    current_all = {d["sig"] for r in final_results for d in r.get("defects", [])}
+    for sig, info in list(state["tickets"].items()):
+        loc, path = ticket_location(sig)
+        if loc != "완료":
+            continue
+        still = [x for x in info["defect_sigs"] if x in current_all]
+        checked = info["app"] in {r["app"] for r in final_results if "defects" in r}
+        if still and checked and not args.no_ticket:
+            dest = QUEUE / "대기" / path.name
+            if not dest.exists():
+                body = path.read_text(encoding="utf-8", errors="ignore")
+                body = body.replace("status: 완료", "status: 대기")
+                body += (f"\n\n## 자동 재검사 다시 열림 {ts}\n"
+                         "완료 뒤 자동검사에서 같은 고장이 아직 보여요. 다시 고치고 재검사 증거를 붙이세요.\n")
+                dest.write_text(body, encoding="utf-8")
+                path.unlink()
+                info["reopened"] = info.get("reopened", 0) + 1
+                reopened.append(f"{info['ticket']}({info['reopened']}회)")
+        elif checked and not still:
+            del state["tickets"][sig]  # 고장 사라짐 확인, 추적 종료
+
+    # 지난번 열려 있던 고장이 이번에 없으면 고친 것 재검사 통과로 닫음
+    resolved = []
+    current_sigs = {d["sig"] for r in final_results for d in r.get("defects", [])}
+    checked_apps = {r["app"] for r in final_results if "defects" in r}
+    for sig in list(state["open"]):
+        if sig not in current_sigs and state["open"][sig]["app"] in checked_apps:
+            resolved.append(state["open"].pop(sig))
+    save_state(state)
+
+    # ---- 메타 판정(질문 5개·L1~L5) + 개선 반영 경로 ----
+    kind_counts = {}
+    for sig, (r, d) in confirmed.items():
+        kind_counts[d["kind"]] = kind_counts.get(d["kind"], 0) + 1
+    judgments, proposals = [], []
+    for app, (r, defects) in by_app.items():
+        for d in defects:
+            n_same = kind_counts[d["kind"]]
+            pattern = n_same >= 2
+            route_to = "제안함(패턴·구조)" if pattern else "바로 고침/티켓(단일 앱)"
+            judgments.append({
+                "app": app, "kind": d["kind"], "detail": d["detail"],
+                "L1_현상": f"{app} {d['kind']}: {d['detail']}",
+                "L2_패턴": f"같은 종류 {n_same}곳" + (" — 패턴" if pattern else " — 단일"),
+                "L3_시스템원인": "규칙과 실행 어긋남 의심" if d["kind"] in ("버튼무반응", "요청실패", "콘솔오류") else "단일 출처/표시 문제 의심",
+                "L4_근본원인": "담당자가 5Why로 확정 (자동 판정은 후보까지)",
+                "L5_해결": route_to,
+                "질문5": {
+                    "1건인가N건인가": f"{n_same}건",
+                    "규칙과실행일치": "어긋남 의심" if d["kind"] in ("버튼무반응", "요청실패") else "확인 필요",
+                    "단일진실": "아님 의심" if "숫자" in d["kind"] else "해당 없음",
+                    "자동차단작동": gate_mode(state, d["kind"], now),
+                    "오래유지": "규칙·파일·단계·숫자 중 하나 줄이는 고침 우선"},
+                "반영경로": route_to})
+            if pattern and not args.no_ticket:
+                pf = QUEUE / "제안함" / f"{time.strftime('%Y-%m-%d')}_메타루프_{d['kind']}_패턴.md"
+                if not pf.exists():
+                    pf.write_text(f"# [메타루프 제안] {d['kind']} 패턴\n\n"
+                                  f"자동검사에서 같은 종류 고장이 {n_same}곳에서 확정됐어요.\n"
+                                  f"예: {app} {d['detail']}\n\n구조로 막는 방법을 제안함에 올려요. "
+                                  f"승인되면 대표 티켓으로 합쳐요.\n", encoding="utf-8")
+                    proposals.append(pf.name)
+    (round_dir / "judgment.json").write_text(
+        json.dumps(judgments, ensure_ascii=False, indent=1), encoding="utf-8")
+    weekly = weekly_summary(state, now, args.no_ticket)
+    save_state(state)
+    elapsed_sec = round(time.monotonic() - run_t0, 2)
+    rec = {"ts": ts, "mode": mode, "run_id": run_id, "load": round(load1(), 2),
+           "elapsed_sec": elapsed_sec,
+           "budgets": {"app": args.app_budget, "button": args.button_budget, "overall": args.overall_budget},
+           "rounds": rounds_log, "confirmed_defects": len(confirmed),
+           "observations": observations, "tickets_created": tickets,
+           "resolved_since_last": len(resolved), "judgments": judgments, "proposals": proposals,
+           "reopened": reopened, "weekly": weekly,
+           "apps_checked": [r["app"] for r in final_results if "defects" in r],
+           "apps_period_skipped": period_skipped,
+           "apps_skipped": [r["app"] for r in final_results if "skipped" in r],
+           "apps_excluded": EXCLUDED_APPS,
+           "queue_sweep": queue_sweep}
+    write_progress("done", mode=mode, elapsed_sec=elapsed_sec,
+                   apps_checked=rec["apps_checked"], confirmed=len(confirmed))
+    with open(LOG_DIR / "history.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    (LOG_DIR / "latest.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_status_json(rec, state)
+    urgent_apps = [a for a, (_, ds) in by_app.items()
+                   if any(d["kind"] in URGENT_KINDS for d in ds)]
+    if (confirmed or reopened) and not args.no_ticket:
+        bad = ", ".join(f"{a} {len(ds)}건" for a, (_, ds) in by_app.items())
+        head = "긴급 " if urgent_apps else ""
+        post_event(f"총괄팀: {head}메타루프 자동검사({mode}, {len(rounds_log)}회차) 확정 고장 {len(confirmed)}건 — {bad}. "
+                   f"티켓 {tickets}. 다시 열린 티켓 {reopened}. 작은 건 바로 고치고 재검사하세요.")
+    print(json.dumps(rec, ensure_ascii=False))
+    return 1 if confirmed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+

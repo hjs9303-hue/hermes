@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-knowledge.js?v=fb63b177"></script>

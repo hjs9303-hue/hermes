@@ -1,0 +1,1 @@
+<script src="/static/js/modules/fitness-core.js?v=ed7afebd"></script>

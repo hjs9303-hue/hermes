@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""스킬/도구 라우터 (기본 출력 그대로) + MCP 3종 선택 로드 힌트(--mcp).
+
+--mcp 모드: 티켓 글에서 필요한 MCP 한 종만 골라 이름을 한 줄로 낸다(없으면 빈 줄).
+  기본은 load_gate(load1 < 4.0, D상태 < 3)를 통과할 때만 이름을 낸다(막히면 exit 3).
+  동시 실행 1개: --lock 을 함께 주면 ~/.hermes/state/mcp_one.lock 에 flock 비차단 잠금을 잡고,
+  이미 잡혀 있으면 exit 4 로 물러난다(작업 끝나면 프로세스 종료로 자동 해제).
+"""
+import sys
+import os
+
+ROUTES=[
+ ('선작업','prework-supply'),('휴먼','human-limit'),('한도','human-limit'),
+ ('소통','ack-communication'),('수신','ack-communication'),
+ ('대시보드','dashboard-qa'),('음악','music-qa'),('폰','phone-qa'),
+ ('백업','backup-restore'),('복원','backup-restore'),
+ ('티켓 합치','ticket-merge'),('중복 티켓','ticket-merge'),
+ ('무기록','stall-reclaim'),('멈춤','stall-reclaim'),
+ ('완료 증거','completion_verification'),('가짜 완료','completion_verification'),
+ ('문제','problem-solving'),('개선점','improvement-discovery'),
+ ('학습','study-material'),('투자','investment-info'),
+ ('제안','proposal-loop'),('새벽','dawn-load'),('부하','dawn-load'),
+ ('비밀','secret-handling'),('열쇠','access-keys'),
+ ('토큰','token-efficiency'),('인수인계','handoff'),('결정','decision-record'),
+ ('감독관','supervisor-integrity'),('큐','supervisor-integrity'),
+]
+
+# MCP 선택 로드 규칙: 앞에서부터 먼저 맞는 한 종만 (기본 OFF, 온디맨드 1샷)
+MCP_ROUTES=[
+ ('#앱QA','playwright'),('앱qa','playwright'),('앱 QA','playwright'),
+ ('플레이라이트','playwright'),('playwright','playwright'),('390px','playwright'),
+ ('가로스크롤','playwright'),('클릭 검수','playwright'),
+ ('법령','korean_law'),('법제처','korean_law'),('조문','korean_law'),
+ ('판례','korean_law'),('korean law','korean_law'),('korean_law','korean_law'),
+ ('kordoc','kordoc'),('.hwp','kordoc'),('hwpx','kordoc'),('한글문서','kordoc'),
+ ('한글 문서','kordoc'),
+]
+
+LOCK_PATH=os.path.expanduser('~/.hermes/state/mcp_one.lock')
+HERE=os.path.dirname(os.path.abspath(__file__))
+
+
+def route(text):
+    hits=[]
+    for k,v in ROUTES:
+        if k in text and v not in hits:hits.append(v)
+    return hits or ['problem-solving']
+
+
+def mcp_pick(text):
+    """필요한 MCP 한 종(없으면 None)."""
+    for k,v in MCP_ROUTES:
+        if k.lower() in text.lower():
+            return v
+    return None
+
+
+def load_allowed(load1=None, d_count=None):
+    """load_gate 로 부하 가드(load1 < 4.0, D상태 < 3). 실패하면 통과로 두지 않는다."""
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import load_gate
+        g = load_gate.check(persist=False, load1=load1, d_count=d_count)
+        return bool(g.get('allowed')), g
+    except Exception as e:  # 게이트를 못 읽으면 켜지 않는다(안전 쪽)
+        return False, {'allowed': False, 'reason': 'load_gate_error:%s' % e}
+
+
+def take_lock():
+    """동시 1개 잠금(비차단). 잡으면 fd 반환, 이미 잡혀 있으면 None."""
+    import fcntl
+    os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def main(argv):
+    if '--mcp' in argv:
+        rest=[a for a in argv if a != '--mcp']
+        load1=d_count=None
+        if '--load1' in rest:
+            i=rest.index('--load1'); load1=float(rest[i+1]); del rest[i:i+2]
+        if '--d' in rest:
+            i=rest.index('--d'); d_count=int(rest[i+1]); del rest[i:i+2]
+        want_lock='--lock' in rest
+        if want_lock:
+            rest=[a for a in rest if a != '--lock']
+        pick=mcp_pick(' '.join(rest))
+        if not pick:
+            print('')
+            return 0
+        ok, g = load_allowed(load1, d_count)
+        if not ok:
+            print('', file=sys.stdout)
+            print('MCP 보류: %s (load1=%s d=%s)' % (g.get('reason'), g.get('load1'), g.get('d_state')),
+                  file=sys.stderr)
+            return 3
+        if want_lock and take_lock() is None:
+            print('', file=sys.stdout)
+            print('MCP 보류: 다른 MCP 실행 중(동시 1개)', file=sys.stderr)
+            return 4
+        print(pick)
+        return 0
+    print('\n'.join(route(' '.join(argv))))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""bundle_gate_scan.py — 261220-19. 묶음 마감 미리보기 + 증거 없는 완료 목록 (0토큰)."""
+import json, os, re, subprocess, sys, time
+HOME = os.path.expanduser("~")
+QUEUE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+STATE = os.path.join(HOME, ".hermes", "state", "bundle_gate_scan")
+SCRIPTS = os.path.join(HOME, ".hermes", "scripts")
+sys.path.insert(0, SCRIPTS)
+
+def _load(p, d):
+    try:
+        return json.load(open(p, encoding="utf-8"))
+    except Exception:
+        return d
+
+def _save(p, d):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    t = p + ".tmp"
+    json.dump(d, open(t, "w", encoding="utf-8"), ensure_ascii=False)
+    os.replace(t, p)
+
+def preview():
+    import bundle_close_gate as B
+    seen_p = os.path.join(STATE, "preview_seen.json")
+    seen = _load(seen_p, {})
+    new = []
+    for root, _, files in os.walk(os.path.join(QUEUE, "진행중")):
+        for fn in files:
+            if not fn.endswith(".md"):
+                continue
+            p = os.path.join(root, fn)
+            try:
+                c = B.check(p)
+            except Exception:
+                continue
+            if not (c.get("need_close") or c.get("warnings")):
+                continue
+            key = p + "|" + str(c.get("current_open")) + "|" + str(c.get("need_close"))
+            if seen.get(p) == key:
+                continue
+            seen[p] = key
+            new.append((os.path.basename(p)[:50], c.get("current_total"), c.get("current_open"), (c.get("warnings") or [""])[0][:60]))
+    _save(seen_p, seen)
+    if new:
+        msg = "묶음 마감 미리보기 %d건: " % len(new) + "; ".join("%s(항목%s/미완료%s)" % (n[0], n[1], n[2]) for n in new[:5])
+        subprocess.run([sys.executable, os.path.join(SCRIPTS, "team_bus.py"), "send", "#총괄", msg, "--from", "bundle_gate_scan"], capture_output=True)
+    print(json.dumps({"mode": "preview", "new": len(new), "items": new[:10]}, ensure_ascii=False))
+
+PATH_RE = re.compile(r'(?:~/|/)[^\s`"\'<>()\[\]]+\.[A-Za-z0-9]{1,5}')
+
+def _has_evidence(text):
+    for m in PATH_RE.findall(text):
+        q = os.path.expanduser(m)
+        if q.startswith("/") and os.path.exists(q):
+            return True
+        if os.path.exists(os.path.join(QUEUE, m.lstrip("/"))):
+            return True
+    return False
+
+def evidence():
+    today = time.strftime("%Y%m%d")
+    out_p = os.path.join(STATE, "evidence_less_%s.json" % today)
+    seen_p = os.path.join(STATE, "evidence_attached.json")
+    seen = _load(seen_p, {})
+    total = 0
+    less = []
+    for root, _, files in os.walk(os.path.join(QUEUE, "완료")):
+        for fn in files:
+            if not fn.endswith(".md"):
+                continue
+            p = os.path.join(root, fn)
+            total += 1
+            try:
+                t = open(p, encoding="utf-8", errors="ignore").read()
+            except Exception:
+                continue
+            if not _has_evidence(t):
+                tid = fn.split("_")[0][:40]
+                less.append(tid)
+                seen.setdefault(tid, today)
+    _save(out_p, {"date": today, "total": total, "evidence_less": len(less), "ids": less[:800]})
+    _save(seen_p, seen)
+    # 공유 폴더에 하루 1회 요약
+    try:
+        sh = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/bundle_gate_증거없는완료_%s.md" % today
+        with open(sh, "w", encoding="utf-8") as f:
+            f.write("# 증거 없는 완료 목록 %s\n\n완료 %d건 중 실재 증거 경로가 없는 것 %d건\n\n" % (today, total, len(less)))
+            f.write("\n".join("- " + x for x in less[:200]) + "\n")
+    except Exception:
+        pass
+    print(json.dumps({"mode": "evidence", "total": total, "evidence_less": len(less)}, ensure_ascii=False))
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args in (["-h"], ["--help"]):
+        print("usage: bundle_gate_scan.py [preview|evidence]")
+    elif args in ([], ["preview"]):
+        preview()
+    elif args == ["evidence"]:
+        evidence()
+    else:
+        print("usage: bundle_gate_scan.py [preview|evidence]", file=sys.stderr)
+        sys.exit(2)

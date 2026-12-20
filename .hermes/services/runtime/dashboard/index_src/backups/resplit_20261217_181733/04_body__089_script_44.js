@@ -1,0 +1,1 @@
+<script src="/static/js/invest-clean.js?v=ecbfbd55"></script>

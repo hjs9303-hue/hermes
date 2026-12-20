@@ -1,0 +1,1 @@
+<script src="/static/js/modules/ws-home-core.js?v=2c0fd3ae"></script>

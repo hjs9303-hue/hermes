@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-invest-alerts.js?v=3a4316fd"></script>

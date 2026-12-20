@@ -1,0 +1,68 @@
+            <!-- 4-2B. 자산제곱 실전 포트폴리오 연구관 -->
+            <div id="invest-subview-jasan" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">자산제곱 리포트 & 포트폴리오</span>
+                    <span id="jasan-badge-count" class="badge" style="background:#7c2d12; color:#fdba74;">102종 리포트</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    글로벌 자산배분, 주차별 마스터 커리큘럼, 알트코인/소형주/테마주 분석 원본 PDF입니다.
+                </div>
+
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="jasan-search-input" class="search-input" placeholder="자산제곱 리포트 검색 (예: 1주차, 2025, 트럼프, 알트코인, 팔란티어, 버핏)..." oninput="loadJasanjegopMaterials()">
+                </div>
+
+                <!-- 4단계 입문 추천 로드맵 -->
+                <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(249, 115, 22, 0.25); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+                    <div style="font-size: 0.82rem; font-weight: 700; color: #fdba74; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
+                        <span></span> <span>어디서부터 읽어야 할지 모를 때 (4단계 추천 학습 로드맵)</span>
+                    </div>
+                    <div class="pills" style="display: flex; flex-wrap: wrap; gap: 6px;">
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(1, this)">1단계: 자산설계 & 멘탈</button>
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(2, this)">2단계: 종목선정 & 버핏</button>
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(3, this)">3단계: 거시경제 & 시나리오</button>
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(4, this)">4단계: 알트코인 & 혁신주</button>
+                    </div>
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 10px;">
+                    <div class="pills-label">커리큘럼 / 주차별 필터</div>
+                    <div id="jasan-cat-pills" class="pills">
+                        <button class="pill-btn active" onclick="filterJasanCategory('', this)">전체</button>
+                    </div>
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 14px;">
+                    <div class="pills-label">실전 투자 테마 큐레이션</div>
+                    <div class="pills">
+                        <button class="pill-btn" onclick="quickJasanSearch('알트 코인', this)"> 알트코인/크립토</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('트럼프', this)"> 트럼프/지정학</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('시나리오', this)"> 시나리오/심리분석</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('종목 선정', this)"> 종목선정/버핏</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('포트폴리오', this)"> 실전 포트폴리오</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('', this)"> 전체 초기화</button>
+                    </div>
+                </div>
+
+                <div id="jasan-materials-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">자산제곱 자료를 불러오는 중...</div>
+                </div>
+            </div>
+
+            <!-- 4-3. 5435 정본 지식 통합 검색 -->
+            <div id="invest-subview-search" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">투자 개념 검색</span>
+                    <span class="badge">지식 검색</span>
+                </div>
+                
+                <div class="search-bar">
+                    <input type="text" id="invest-search-input" class="search-input" placeholder="투자 개념 검색 (예: 볼린저밴드, RSI, 피보나치, 상승 삼각형)..." onkeypress="if(event.key==='Enter') doInvestSearch()">
+                    <button class="btn-primary" data-action="doInvestSearch">검색</button>
+                </div>
+
+                <div id="invest-results">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">투자 개념이나 지표명을 검색해 보세요.</div>
+                </div>
+            </div>
+

@@ -1,0 +1,94 @@
+    <!-- 크론 이력 캘린더 뷰 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">크론 이력 캘린더 뷰</span>
+            <span class="badge" id="cron-history-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            크론 작업 실행 이력을 달력 형태로 조회. 일자별 성공/실패/실행 중 시각화, 기간 필터, 상세 로그 확인.
+        </div>
+
+        <!-- 통계 요약 -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px;">
+            <div class="metric-card" id="cron-stat-total">
+                <div class="metric-num">--</div>
+                <div class="metric-label">총 실행</div>
+            </div>
+            <div class="metric-card" id="cron-stat-success">
+                <div class="metric-num">--%</div>
+                <div class="metric-label">성공률</div>
+            </div>
+            <div class="metric-card" id="cron-stat-avg">
+                <div class="metric-num">--ms</div>
+                <div class="metric-label">평균 소요시간</div>
+            </div>
+            <div class="metric-card" id="cron-stat-crons">
+                <div class="metric-num">--</div>
+                <div class="metric-label">크론 종류</div>
+            </div>
+        </div>
+
+        <!-- 캘린더 뷰 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+                <div style="font-weight: 600; color: #fff;"> 실행 달력 (최근 30일)</div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <select id="cron-period" class="search-input" style="padding: 8px 12px;" onchange="loadCronHistory()">
+                        <option value="7">최근 7일</option>
+                        <option value="30" selected>최근 30일</option>
+                        <option value="90">최근 90일</option>
+                    </select>
+                    <select id="cron-filter-id" class="search-input" style="padding: 8px 12px; width: 200px;" onchange="loadCronHistory()">
+                        <option value="">전체 크론</option>
+                    </select>
+                    <button class="btn-action" data-action="loadCronHistory"> 새로고침</button>
+                </div>
+            </div>
+            <div id="cron-calendar" style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; font-size: 0.75rem;">
+                <!-- 캘린더 헤더 -->
+                <div style="grid-column: 1 / -1; display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; font-weight: 600; color: var(--text-sub); text-align: center; padding: 4px 0; border-bottom: 1px solid var(--border);">
+                    <div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div>
+                </div>
+                <div class="muted" style="grid-column: 1 / -1; text-align: center; padding: 20px;">달력을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 상세 로그 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 최근 실행 상세 (최대 200개)</div>
+                <button class="btn-action" data-action="loadCronHistory"> 새로고침</button>
+            </div>
+            <div id="cron-log-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto;">
+                <div class="muted">로그를 불러오는 중...</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <span class="card-title">서버 인프라 상태</span>
+            <span class="badge">N100 런타임</span>
+        </div>
+        <div class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-num">8082</div>
+                <div class="metric-label">대시보드 웹 포트</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-num">5434 / 5435</div>
+                <div class="metric-label">뉴스 / 지식 데이터베이스</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-num">18081</div>
+                <div class="metric-label">LLM 프록시 게이트웨이</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-num">정상</div>
+                <div class="metric-label">NAS 10TB 마운트</div>
+            </div>
+        </div>
+    </div>
+            </div>
+</div>
+

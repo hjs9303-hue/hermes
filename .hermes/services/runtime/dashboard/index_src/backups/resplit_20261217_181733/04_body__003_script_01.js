@@ -1,0 +1,1 @@
+<script src="/static/js/modules/app-chat.js?v=c26b44f0"></script>

@@ -1,0 +1,69 @@
+        <!-- 4-10. 검증 루프: 판단 → 실행 → 결과 → 지식 (NEW) -->
+        <div id="invest-subview-validation" class="card" style="display: none; border: 1px solid rgba(245, 158, 11, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">투자 검증 루프 — Judgment  Execution  Outcome  Knowledge</span>
+                <div style="display:flex; gap:8px; align-items:center;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        기간:
+                        <select id="validation-period" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="1w">1주일</option>
+                            <option value="1m" selected>1개월</option>
+                            <option value="3m">3개월</option>
+                            <option value="6m">6개월</option>
+                            <option value="1y">1년</option>
+                        </select>
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="loadValidationLoop"> 새로고침</button>
+                </div>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                판단(기회 탐지) → 실행(모의 주문) → 결과(체결/청산) → 지식(검증/학습) 4단계 파이프라인의 통과율과 병목을 한눈에 봅니다.
+            </div>
+
+            <!-- 요약 카드 4개 -->
+            <div id="validation-summary" class="metrics-grid" style="margin-bottom: 16px;"></div>
+
+            <!-- 단계별 상세 -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px;">
+                <!-- 1단계: 판단 - 기회 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #38bdf8; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>1⃣</span> 판단 — 탐지된 투자 기회
+                    </div>
+                    <div id="validation-opportunities" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+
+                <!-- 2단계: 실행 - 주문 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #fbbf24; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>2⃣</span> 실행 — 모의 주문 체결
+                    </div>
+                    <div id="validation-trades" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+
+                <!-- 3단계: 결과 - 검증 상태 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #22c55e; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>3⃣</span> 결과 — 검증 대기 / 완료
+                    </div>
+                    <div id="validation-pending" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+
+                <!-- 4단계: 지식 - 학습 내용 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #a78bfa; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>4⃣</span> 지식 — 검증에서 얻은 교훈
+                    </div>
+                    <div id="validation-lessons" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+

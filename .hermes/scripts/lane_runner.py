@@ -1,0 +1,126 @@
+import json, os, re, subprocess, time
+from pathlib import Path
+
+ENV = os.path.expanduser("~/.hermes/.env")
+WRAP = os.path.expanduser("~/.hermes/scripts/hermes_backlog_worker_wrap.py")
+
+# 261220-SCALE3: 연속 장애 모델 격리 게이트 (model_circuit 상태 재사용, 0토큰)
+_CIRCUIT = Path.home() / ".hermes/runtime/model_circuit.json"
+def _circuit_state(path=None):
+    try:
+        d = json.loads((path or _CIRCUIT).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+def _pick_model(candidates, state, now=None):
+    """격리(until>now) 안 된 첫 모델. 전부 격리면 None이라 레인을 쉬게 한다."""
+    now = time.time() if now is None else now
+    seen = []
+    for m in candidates:
+        if not isinstance(m, str) or not m or m in seen:
+            continue
+        seen.append(m)
+        r = state.get(m) if isinstance(state, dict) else None
+        until = r.get("until", 0) if isinstance(r, dict) else 0
+        try:
+            until = float(until)
+        except (TypeError, ValueError):
+            until = 0
+        if until <= now:
+            return m
+    return None
+
+keys = {}
+for ln in open(ENV, encoding="utf-8", errors="replace"):
+    m = re.match(r"^([A-Z0-9_]+)=(.*)$", ln.strip())
+    if m and m.group(1).startswith("NVIDIA_API_KEY") and m.group(2).strip():
+        keys[m.group(1)] = m.group(2).strip()
+lanes = [k for k in sorted(keys) if k != "NVIDIA_API_KEY"]
+
+load1 = os.getloadavg()[0]
+# 261221-49: 레인 상한을 부하 구간에 연동한다(lane_cap.py).
+#   <=6 전원(코어3 기준 적정 동시성 6) / 6~10 절반(3) / >10 0개(긴급 prio 0/1 은 선점 게이트가 통과)
+try:
+    import lane_cap
+except Exception:
+    class lane_cap:  # 모듈이 없어도 이전 동작으로 떨어지지 않게 인라인 폴백
+        @staticmethod
+        def cap(total=None, load1=None):
+            l = float(load1 if load1 is not None else os.getloadavg()[0])
+            n = int(total) if total is not None else 6
+            if l <= 6:
+                return {"load1": round(l, 2), "band": "full", "cap": n, "total": n}
+            if l <= 10:
+                return {"load1": round(l, 2), "band": "half", "cap": max(1, n // 2), "total": n}
+            return {"load1": round(l, 2), "band": "off", "cap": 0, "total": n}
+_base_total = min(6, len(lanes))
+_c = lane_cap.cap(total=_base_total, load1=load1)
+target = min(_c["cap"], len(lanes))
+limit = "20" if _c["band"] == "full" else ("28" if _c["band"] == "half" else "12")
+
+print(f"현재 부하={load1:.2f} {_c['band']} -> 동적 레인={target}개 (상한 {limit})")
+try:
+    import json as _j49, time as _t49
+    _sf49 = Path.home() / ".hermes/state/lane_cap_last.json"
+    _sf49.parent.mkdir(parents=True, exist_ok=True)
+    _sf49.write_text(_j49.dumps({"ts": _t49.strftime("%Y-%m-%dT%H:%M:%S%z"), "load1": _c["load1"],
+                                 "band": _c["band"], "cap": _c["cap"], "target": target,
+                                 "total": _c["total"]}, ensure_ascii=False), encoding="utf-8")
+except Exception:
+    pass
+
+# [NV_STATS_0TOKEN] 직전 회차 /tmp/lane*.log 덮어쓰기 전에 429·503·타임아웃·성공 횟수 누적
+try:
+    import json as _json
+    from datetime import datetime as _dt
+    _sf = Path.home() / ".hermes/state/nvidia_usage_stats.json"
+    _sf.parent.mkdir(parents=True, exist_ok=True)
+    _st = _json.loads(_sf.read_text(encoding="utf-8")) if _sf.exists() else {}
+    _day = _dt.now().strftime("%Y-%m-%d")
+    _d = _st.setdefault(_day, {"runs": 0, "ok": 0, "e429": 0, "e503": 0, "timeout": 0})
+    _d["runs"] += 1
+    for _lf in Path("/tmp").glob("lane[0-9]*.log"):
+        try:
+            _lt = _lf.read_text(encoding="utf-8", errors="ignore")
+            _d["ok"] += _lt.count("완료")
+            _d["e429"] += _lt.count("429")
+            _d["e503"] += _lt.count("503")
+            _d["timeout"] += _lt.lower().count("timeout")
+        except Exception:
+            pass
+    _sf.write_text(_json.dumps(_st, ensure_ascii=False, indent=2), encoding="utf-8")
+except Exception:
+    pass
+
+for i, k in enumerate(lanes[:target], start=1):
+    env = dict(os.environ)
+    env["NVIDIA_API_KEY"] = keys[k]
+    env["HERMES_WORKER_SLOT"] = str(20 + i)
+    _nv_tier_models = [
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3.5-ultra-550b-a55b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3-ultra-550b-a55b",
+    ]
+    _preferred = _nv_tier_models[(i - 1) % len(_nv_tier_models)]
+    _picked = _pick_model([_preferred] + _nv_tier_models, _circuit_state())
+    if _picked is None:
+        print("레인", i, "쉼: 쓸 수 있는 모델이 전부 격리 중이에요")
+        continue
+    if _picked != _preferred:
+        print("레인", i, "예비 모델로 우회:", _preferred, "->", _picked)
+    env["FREE_NVIDIA_MODEL"] = _picked
+    cmd = [
+        "/usr/bin/flock", "-n", "-E", "0", f"/tmp/hermes-lane{i}.lock",
+        "/usr/bin/python3", WRAP,
+        "--max-tickets", "10", "--budget-sec", "240", "--load-limit", limit,
+    ]
+    time.sleep(0.3 if load1 < 15 else 1.0)
+    subprocess.Popen(cmd, env=env, stdout=open(f"/tmp/lane{i}.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    print("레인", i, "시작", k)
