@@ -5,7 +5,7 @@
 경로 등록표가 없으면 건너뛰고 그 사실을 한 줄로 남긴다(실패로 보지 않는다).
 """
 import importlib.util, pathlib, sys
-CORE=[pathlib.Path.home()/'.hermes/scripts/queue_board.py',pathlib.Path.home()/'.hermes/scripts/factory_supervisor.py',pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'),pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl')]
+CORE=[pathlib.Path.home()/'.hermes/scripts/queue_board.py',pathlib.Path.home()/'.hermes/scripts/factory_supervisor.py',pathlib.Path('/home/fred9303/.hermes/local_queue/백로그_큐'),pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl')]
 MODULES=['sqlite3','json','pathlib']
 REGISTRY_MODULE='hermes_canonical_paths'
 def registry_paths():

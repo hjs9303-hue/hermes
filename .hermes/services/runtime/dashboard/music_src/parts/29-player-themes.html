@@ -27,7 +27,21 @@
     +"body[data-ptheme=melon] .ctrls{gap:10px}body[data-ptheme=melon] .ctrls .pbtn{width:42px;height:42px;border-radius:50%;background:transparent}"
     +"body[data-ptheme=melon] .ctrls .pbtn.play{width:52px;height:52px;background:#00cd3c;color:#fff}"
     +"body[data-ptheme=melon] .seek input{accent-color:#00cd3c}"
-    +"body[data-ptheme=melon] .full .f-art{border-radius:8px;box-shadow:none}";
+    +"body[data-ptheme=melon] .full .f-art{border-radius:8px;box-shadow:none}"
+    /* 261221-MUSIC-PLAYER-FIX1: 실제 버튼(.cbtn/.cbtn.big·미니 .pbtn.play)에 테마 반영 */
+    +"html body[data-ptheme=apple] #full .f-art{border-radius:22px!important;box-shadow:0 24px 60px rgba(0,0,0,.35)!important}"
+    +"html body[data-ptheme=apple] #full .ctrls .cbtn{border-radius:50%!important;background:rgba(255,255,255,.14)!important;border:1px solid rgba(255,255,255,.28)!important;backdrop-filter:blur(14px)}"
+    +"html body.light[data-ptheme=apple] #full .ctrls .cbtn{background:rgba(0,0,0,.06)!important;border-color:rgba(0,0,0,.10)!important;color:#1d1d1f!important}"
+    +"html body[data-ptheme=apple] #full .ctrls .cbtn.big{background:rgba(255,255,255,.78)!important;color:#111!important;box-shadow:0 12px 32px rgba(0,0,0,.28)!important;border-color:transparent!important}"
+    +"html body[data-ptheme=apple] .mini .pbtn.play{background:rgba(255,255,255,.78)!important;color:#111!important;border-radius:50%!important}"
+    +"html body[data-ptheme=suno] #full .f-art{border-radius:18px!important;box-shadow:0 0 44px rgba(168,85,247,.55)!important}"
+    +"html body[data-ptheme=suno] #full .ctrls .cbtn{border-radius:16px!important;background:rgba(168,85,247,.16)!important;color:#e9d5ff!important;border:1px solid rgba(217,70,239,.45)!important}"
+    +"html body[data-ptheme=suno] #full .ctrls .cbtn.big{background:linear-gradient(135deg,#a855f7,#ec4899)!important;color:#fff!important;box-shadow:0 0 28px rgba(217,70,239,.7)!important;border-color:transparent!important}"
+    +"html body[data-ptheme=suno] .mini .pbtn.play{background:linear-gradient(135deg,#a855f7,#ec4899)!important;color:#fff!important;border-radius:12px!important}"
+    +"html body[data-ptheme=melon] #full .f-art{border-radius:8px!important;box-shadow:none!important}"
+    +"html body[data-ptheme=melon] #full .ctrls .cbtn{border-radius:50%!important;background:transparent!important;border:1px solid rgba(0,205,60,.45)!important}"
+    +"html body[data-ptheme=melon] #full .ctrls .cbtn.big{background:#00cd3c!important;color:#fff!important;box-shadow:0 8px 22px rgba(0,205,60,.35)!important;border-color:transparent!important}"
+    +"html body[data-ptheme=melon] .mini .pbtn.play{background:#00cd3c!important;color:#fff!important;border-radius:50%!important}";
     var st=document.createElement("style");st.textContent=css;st.id="mw-ptheme-css";
     var _stTries=0;function _putStyle(){if(document.getElementById("mw-ptheme-css"))return;if(document.head){document.head.appendChild(st);return;}if(_stTries++<20)setTimeout(_putStyle,500);} _putStyle(); // 261220-MD2059C 머리말 늦어도 스타일 붙어요
     function cur(){try{var v=localStorage.getItem(KEY)||"";return (v==="apple"||v==="suno"||v==="melon")?v:"";}catch(e){return "";}} // 261220-MD2038B 깨진 저장값은 지금 모양으로
@@ -47,9 +61,9 @@
         document.body.appendChild(pop);
         pop.addEventListener("click",function(e){
           if(e.target===pop||e.target.id==="pthemeClose"){pop.classList.remove("open");return;}
-          if(e.target.id==="pthemeReset"){apply("");pop.classList.remove("open");if(window.toast)toast("지금 모양으로 되돌렸어요");return;}
+          if(e.target.id==="pthemeReset"){apply("");pop.classList.remove("open");if(typeof toast==="function")toast("지금 모양으로 되돌렸어요");return;}
           var b=(e.target&&e.target.closest)?e.target.closest("[data-ptheme-pick]"):null; // 261220-MD2059C
-          if(b){var _pick=b.getAttribute("data-ptheme-pick");apply(_pick);pop.classList.remove("open");if(window.toast)toast((names[_pick]||"플레이어")+" 테마를 적용했어요");} // 261220-MD2059C 저장 실패해도 고른 이름으로 안내해요
+          if(b){var _pick=b.getAttribute("data-ptheme-pick");apply(_pick);pop.classList.remove("open");if(typeof toast==="function")toast((names[_pick]||"플레이어")+" 테마를 적용했어요");} // 261220-MD2059C 저장 실패해도 고른 이름으로 안내해요
         });
       }
       pop.querySelectorAll(".ptheme-card").forEach(function(c){c.classList.toggle("on",c.getAttribute("data-ptheme-pick")===cur());});

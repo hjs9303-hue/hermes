@@ -16,6 +16,7 @@ import json
 import os
 import py_compile
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -106,6 +107,60 @@ def cmd_queue_health(a):
         pass
     return 0
 
+SNAPSHOT_DIR = Path("/dev/shm/last_good_dashboard")  # 261220-916: 직전 정상본 1개만(재기동 시 자동 폐기)
+
+
+def _snapshot_refresh(files):
+    """검사에 통과한 현재 서버 파일을 '마지막 정상본'으로 1벌만 저장한다."""
+    try:
+        tmp = SNAPSHOT_DIR.with_name("last_good_dashboard.new")
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        tmp.mkdir(parents=True)
+        for f in files:
+            rel = Path(f).relative_to(DASHBOARD)
+            dest = tmp / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, dest)
+        (tmp / "manifest.json").write_text(
+            json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "count": len(files)}, ensure_ascii=False),
+            encoding="utf-8")
+        if SNAPSHOT_DIR.exists():
+            shutil.rmtree(SNAPSHOT_DIR)
+        tmp.rename(SNAPSHOT_DIR)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 스냅샷 실패로 검사를 막지 않는다
+        print(f"스냅샷 갱신 실패(계속): {type(exc).__name__}: {exc}")
+        return False
+
+
+def _snapshot_restore():
+    """마지막 정상본을 대시보드로 되돌리고 재기동한다. 되돌린 파일 수(없으면 0)."""
+    if not SNAPSHOT_DIR.is_dir():
+        print("자동 원복 불가: 정상본 스냅샷이 없습니다")
+        return 0
+    n = 0
+    for src in SNAPSHOT_DIR.rglob("*"):
+        if not src.is_file() or src.name == "manifest.json":
+            continue
+        rel = src.relative_to(SNAPSHOT_DIR)
+        dest = DASHBOARD / rel
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+            n += 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"원복 실패 {rel}: {exc}")
+    script = SCRIPTS / "dashboard_restart.sh"
+    if n and script.exists():
+        try:
+            subprocess.run([str(script), "deploy-check-rollback"], timeout=60,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("자동 원복 완료: 정상본 복원 + 대시보드 재기동 요청")
+        except Exception as exc:  # noqa: BLE001
+            print(f"자동 원복 재기동 실패: {exc}")
+    return n
+
 
 def cmd_deploy_check(a):
     files = []
@@ -128,6 +183,7 @@ def cmd_deploy_check(a):
     for b in bad:
         print("FAIL " + b)
     if bad:
+        _snapshot_restore()
         return 1
     if a.quick:
         print("deploy-check OK (quick, HTTP 생략)")
@@ -138,11 +194,17 @@ def cmd_deploy_check(a):
         return 1
     try:
         with urllib.request.urlopen(url, timeout=3) as resp:
+            ok_http = resp.status < 400
             print(f"HTTP {resp.status} {url}")
-            return 0 if resp.status < 400 else 1
     except Exception as exc:  # noqa: BLE001
         print(f"deploy-check FAIL: HTTP 확인 실패 {exc}")
-        return 1
+        ok_http = False
+    if ok_http:
+        _snapshot_refresh(files)  # 통과한 지금 상태를 다음 실패 때 되돌릴 정상본으로
+        return 0
+    if not getattr(a, "no_rollback", False):
+        _snapshot_restore()
+    return 1
 
 
 def cmd_clean_all(_a):
@@ -599,6 +661,7 @@ def main(argv=None):
     p = sub.add_parser("deploy-check", help="서버 문법검사 + 로컬 HTTP 확인")
     p.add_argument("--quick", action="store_true", help="문법검사만")
     p.add_argument("--url", default="", help="비우면 system_ssot.json의 dashboard_port 사용")
+    p.add_argument("--no-rollback", action="store_true", help="실패해도 자동 원복하지 않음")
     sub.add_parser("clean-all", help="0원 청소 점검(미리보기, 삭제 없음)")
     sub.add_parser("qa-all", help="4대 앱 HTTP 200 + JS 문법 검사")
     sub.add_parser("news-check", help="뉴스 변화 감지 24시간 통계")

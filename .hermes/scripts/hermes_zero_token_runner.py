@@ -10,7 +10,7 @@ HOME = Path.home()
 SCRIPTS = HOME / ".hermes" / "scripts"
 LOG = HOME / ".hermes" / "logs" / "hermes_zero_token_runner.log"
 STATE = HOME / ".hermes" / "zero_token_state.json"
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 
 JOBS = [  # (이름, 스크립트, 주기분)
     ("헤르메스선작업반납", "hermes_prework_guard.py", 10),

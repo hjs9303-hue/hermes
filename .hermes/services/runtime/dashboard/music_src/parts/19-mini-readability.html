@@ -187,7 +187,9 @@ html body .full .f-lyr-body{scroll-behavior:auto!important;}
 .mw-ob-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:18px;flex-wrap:wrap;}
 .mw-ob-count{font-size:12.5px;font-weight:700;color:rgba(244,245,248,.75);}
 .mw-ob-acts{display:flex;align-items:center;gap:8px;margin-left:auto;}
-.mw-ob-skip{border:0;background:transparent;color:rgba(244,245,248,.6);font-size:13px;padding:8px 10px;cursor:pointer;}
+.mw-ob-skip{border:0;background:transparent;color:rgba(244,245,248,.6);font-size:13px;padding:8px 10px;cursor:pointer;min-height:44px!important;min-width:44px!important;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;}
+/* 261221: 공용 surface/mobile 강제 36px보다 구체적으로 이 버튼만 44px (토글 일괄규칙 아님, 투명 배경이라 겉모양 유지) */
+html body #mwOnboardModal .mw-ob-skip{min-height:44px!important;min-width:44px!important;}
 .mw-ob-go{border:0;border-radius:999px;padding:10px 16px;font-size:13.5px;font-weight:700;background:#fff;color:#11131a;cursor:pointer;transition:opacity .15s;}
 .mw-ob-go:disabled{opacity:.38;cursor:not-allowed;}
 .mw-cmix-card{background:rgba(255,255,255,.06);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:14px;margin-bottom:14px;box-sizing:border-box;max-width:100%;}

@@ -2,7 +2,7 @@
 """대기 티켓 앞머리(frontmatter) 무토큰 점검. 읽기 전용."""
 import argparse, json, re, sys
 from pathlib import Path
-DEFAULT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기"
+DEFAULT = "/home/fred9303/.hermes/local_queue/백로그_큐/대기"
 def check(folder):
     bad = []
     files = sorted(Path(folder).glob("*.md"))

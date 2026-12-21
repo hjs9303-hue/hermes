@@ -148,8 +148,9 @@
     });
     var mixes = { all: fallbackPool.slice() };
     MOODS.forEach(function(m){ mixes[m.key] = []; });
+    var _ms = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0042A 분위기 믹스는 글자만 섞어요 */
     fallbackPool.forEach(function(t){
-      var hay = ((t.title || "") + " " + (t.artist || "")).toLowerCase();
+      var hay = (_ms(t && t.title) + " " + _ms(t && t.artist)).toLowerCase(); /* 261221-MD0042A */
       MOODS.forEach(function(m){
         for (var i = 0; i < m.words.length; i++){
           if (hay.indexOf(m.words[i].toLowerCase()) >= 0){ mixes[m.key].push(t); break; }
@@ -202,8 +203,10 @@
     var out = {};
     TIME_MIXES.forEach(function(tm, idx){
       var scored = [];
+      var _ts = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0042A 시간대 믹스도 글자만 섞어요 */
       pool.forEach(function(t){
-        var hay = ((t.title || "") + " " + (t.artist || "") + " " + (t.album || "") + " " + ((t.tags || []).join(" "))).toLowerCase();
+        var _tags = Array.isArray(t && t.tags) ? t.tags.map(_ts).filter(Boolean).join(" ") : _ts(t && t.tags); /* 261221-MD0042A 태그가 목록이 아니어도 멈추지 않아요 */
+        var hay = (_ts(t && t.title) + " " + _ts(t && t.artist) + " " + _ts(t && t.album) + " " + _tags).toLowerCase(); /* 261221-MD0042A */
         var sc = likedSet[String(t.id)] ? 2 : 0;
         for (var i = 0; i < tm.words.length; i++){
           if (hay.indexOf(tm.words[i].toLowerCase()) >= 0){ sc += 3; break; }
@@ -322,7 +325,9 @@
     var ctrl = null, timer = null;
     try { ctrl = new AbortController(); opts.signal = ctrl.signal; } catch(e){}
     if (ctrl) timer = setTimeout(function(){ try { ctrl.abort(); } catch(e){} }, 100000);
-    return fetch(AI_API, opts).then(function(r){
+    var _aip=null; /* 261221-MD0021C 동기 오류여도 실패 안내 길로 가요 */
+    try { _aip = fetch(AI_API, opts); } catch(e){ _aip = Promise.reject(e); }
+    return Promise.resolve(_aip).then(function(r){
       return r.text().then(function(txt){
         if (timer) clearTimeout(timer); /* 261220-MD2146G 본문 다 읽은 뒤에야 타이머 해제 */
         var d = null;
@@ -473,7 +478,9 @@
   function ytResolve(want){
     var q = [want && want.title, want && want.artist].filter(Boolean).join(" ").trim();
     if (!q) return Promise.resolve(null);
-    return fetch(API + "/yt-search?q=" + encodeURIComponent(q)).then(function(r){ return r.text(); }).then(function(txt){
+    var _yrp=null; /* 261221-MD0032C 동기 오류여도 이 곡만 건너뛰어요 */
+    try{ _yrp=fetch(API + "/yt-search?q=" + encodeURIComponent(q)); }catch(e){ _yrp=Promise.reject(e); }
+    return Promise.resolve(_yrp).then(function(r){ return r.text(); }).then(function(txt){ /* 261221-MD0032C */
       var d = null;
       try { d = JSON.parse(txt); } catch(e){}
       var list = (d && Array.isArray(d.results)) ? d.results : [];
@@ -801,17 +808,20 @@
     }).catch(function(){ return localSimilar(t); });
   }
   function localSimilar(t){
-    var key = String((t && t.id) || "") + "|" + String((t && (t.title || t.name)) || "");
+    var _ls = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0041A 가수·제목은 글자만 비교해요 */
+    var _lt = _ls(t && t.title) || _ls(t && t.name); /* 261221-MD0041A */
+    var key = String((t && t.id) || "") + "|" + _lt;
     if (S.simCache[key]) return Promise.resolve(S.simCache[key]);
     var lib = libForAi(200);
-    var artist = String((t && t.artist) || "").toLowerCase();
-    var words = String((t && (t.title || t.name)) || "").toLowerCase().split(/\s+/).filter(function(w){ return w.length > 1; });
+    var artist = _ls(t && t.artist).toLowerCase(); /* 261221-MD0041A */
+    var words = _lt.toLowerCase().split(/\s+/).filter(function(w){ return w.length > 1; });
     var score = [];
     lib.forEach(function(x){
       if (String(x.id) === String(t && t.id)) return;
       var s = 0;
-      if (artist && x.artist.toLowerCase() === artist) s += 2;
-      var hay = (x.title + " " + x.artist).toLowerCase();
+      var _xa = _ls(x && x.artist).toLowerCase(); /* 261221-MD0041A 목록 가수가 글자가 아니어도 멈추지 않아요 */
+      if (artist && _xa === artist) s += 2;
+      var hay = ((_ls(x && x.title) || _ls(x && x.name)) + " " + _ls(x && x.artist)).toLowerCase(); /* 261221-MD0041A */
       words.forEach(function(w){ if (hay.indexOf(w) >= 0) s += 2; });
       score.push({ x: x, s: s });
     });
@@ -1004,8 +1014,9 @@
       var raw = localStorage.getItem(swrKey(url));
       if (!raw) return null;
       var o = JSON.parse(raw);
-      if (!o || typeof o.t !== "number" || !o.d) return null;
-      if (maxAge && (Date.now() - o.t) > maxAge) return null;
+      var now = Date.now();
+      if (!o || typeof o.t !== "number" || !isFinite(o.t) || o.t <= 0 || o.t > now || !o.d) return null; /* 261221-MD0058A 유한하고 지금보다 과거인 저장 시각만 캐시로 받아요 */
+      if (maxAge && (now - o.t) > maxAge) return null;
       return o.d;
     } catch(e){ return null; }
   }
@@ -1015,7 +1026,9 @@
   function fetchJSONSWR(url, opts, onCached){
     var cached = swrRead(url, (opts && opts.maxAge) || SWR_TTL);
     if (cached && typeof onCached === "function"){ try { onCached(cached); } catch(e){} }
-    return fetch(url, opts && opts.fetchOpts).then(function(r){
+    var _fp=null; /* 261221-MD0021C 동기 오류여도 실패 안내·재시도 길로 가요 */
+    try { _fp = fetch(url, opts && opts.fetchOpts); } catch(e){ _fp = Promise.reject(e); }
+    return Promise.resolve(_fp).then(function(r){
       if (!r.ok) throw new Error("응답 " + r.status);
       return r.json();
     }).then(function(d){ swrWrite(url, d); return d; });
@@ -1023,7 +1036,8 @@
 
   function loadList(){
     try { syncAdminFromServer(); } catch(e){}
-    fetchJSONSWR(API + "/list", {}, function(d){
+    var _lp=null; /* 261221-MD0021C 동기 오류여도 실패 안내·재시도 길로 가요 */
+    try { _lp = fetchJSONSWR(API + "/list", {}, function(d){
       var _pool = function(v){ return Array.isArray(v) ? v.filter(function(t){ return t && typeof t === "object"; }) : []; }; // 261220-MD1902A
       S.data = {
         upload: _pool(d && d.upload), nas: _pool(d && d.nas),
@@ -1031,7 +1045,8 @@
       };
       if (!S.listLoaded && (S.data.upload.length + S.data.youtube.length + S.data.chart.length) > 0) S.listLoaded = true;
       render();
-    }).then(function(d){
+    }); } catch(e){ _lp = Promise.reject(e); }
+    Promise.resolve(_lp).then(function(d){
       var _pool = function(v){ return Array.isArray(v) ? v.filter(function(t){ return t && typeof t === "object"; }) : []; }; // 261220-MD1902A
       S.data = {
         upload: _pool(d && d.upload), nas: _pool(d && d.nas),
@@ -1063,19 +1078,24 @@
   function refillCovers(force){
     if (!missingCoverCount()) return;
     var key = "mw_cover_kick", now = Date.now(), last = 0;
-    try { last = Number(localStorage.getItem(key) || 0) || 0; } catch(e){}
+    try { var _raw = localStorage.getItem(key); last = (typeof _raw === "string" && /^\d+$/.test(_raw.trim())) ? Number(_raw.trim()) : 0; if (!(last > 0 && last <= now)) last = 0; } catch(e){} /* 261221-MD0054A 미래·16진·지수 시각이면 표지 채우기가 계속 막히던 것 방지 */
     if (!force && now - last < 20 * 60 * 1000) return;
     try { localStorage.setItem(key, String(now)); } catch(e){}
     var round = 0;
     function startRound(){
       round++;
       var q = (force && round === 1) ? "?force=1" : "";
-      fetch(API + "/cover-backfill" + q).then(function(){
+      var _cbp=null; /* 261221-MD0031B 동기 오류여도 다음 차례로 넘어가요 */
+      try{ _cbp=fetch(API + "/cover-backfill" + q); }catch(e){ _cbp=Promise.reject(e); }
+      Promise.resolve(_cbp).then(function(){
         setTimeout(function(){ poll(1); }, 3500);
-      }).catch(function(){});
+      }).catch(function(){ next(); }); /* 261221-MD0031B */
     }
     function refreshList(then){
-      fetch(API + "/list").then(function(r){ return r.json(); }).then(function(j){
+      var _rlp=null, _rldone=false; /* 261221-MD0032A 실패해도 다음 차례로 넘어가요 */
+      function _rlfin(){ if (_rldone) return; _rldone=true; if (then) then(); }
+      try{ _rlp=fetch(API + "/list"); }catch(e){ _rlp=Promise.reject(e); }
+      Promise.resolve(_rlp).then(function(r){ return r.json(); }).then(function(j){ /* 261221-MD0032A */
         var _pool2 = function(v){ return Array.isArray(v) ? v.filter(function(t){ return t && typeof t === "object"; }) : []; }; // 261220-MD1902A
         S.data = { upload: _pool2(j && j.upload), nas: _pool2(j && j.nas), chart: _pool2(j && j.chart), youtube: _pool2(j && j.youtube) };
         if (!adminMode()) S.data.nas = [];
@@ -1084,15 +1104,17 @@
           render();
           if (vv) { try { vv.scrollTop = y; } catch(e){} }
         }
-        if (then) then();
-      }).catch(function(){});
+        _rlfin();
+      }).catch(function(){ try{ _rlfin(); }catch(e){} }); /* 261221-MD0032A */
     }
     function poll(n){
-      fetch(API + "/cover-backfill?status=1").then(function(r){ return r.json(); }).then(function(d){
+      var _csp=null; /* 261221-MD0031B 동기 오류여도 다음 차례로 넘어가요 */
+      try{ _csp=fetch(API + "/cover-backfill?status=1"); }catch(e){ _csp=Promise.reject(e); }
+      Promise.resolve(_csp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0031B */
         if (!d) return;
         if (d.running && n < 20){ setTimeout(function(){ poll(n + 1); }, 4000); return; }
         if (d.filled) refreshList(next); else next();
-      }).catch(function(){});
+      }).catch(function(){ next(); }); /* 261221-MD0031B */
     }
     function next(){
       if (!missingCoverCount() || round >= 3) return;
@@ -1135,7 +1157,7 @@
     if (img.getAttribute("data-art-fb") === "2"){ artPlaceholder(img); return; }
     if (s.indexOf(COVER_API) === 0){
       var m = s.match(/[?&]u=([^&]+)/);
-      if (m){ var nb = nextThumb(decodeURIComponent(m[1])); if (nb) next = COVER_API + "?u=" + encodeURIComponent(nb); }
+      if (m){ /* 261221-MD0033A: 깨진 퍼센트(%zz 등)면 decodeURIComponent 가 URIError 를 던져 대체 표지로 못 갔어요 — 원문으로 폴백 */ var _u = m[1]; try { _u = decodeURIComponent(m[1]); } catch(_e){ _u = m[1]; } var nb = nextThumb(_u); if (nb) next = COVER_API + "?u=" + encodeURIComponent(nb); }
     } else {
       next = nextThumb(s);
     }
@@ -1689,7 +1711,9 @@ function videoViews(t){ return +(t.views || t.viewCount || t.view_count || 0) ||
     });
     if (!ids.length || S.videoLikesLoading) return;
     S.videoLikesLoading = true;
-    fetch(API + "/video-stats?ids=" + encodeURIComponent(ids.slice(0, 20).join(","))).then(function(r){
+    var _vlp=null; /* 261221-MD0030A 동기 오류여도 좋아요 불러오는 중 표시가 풀려요 */
+    try{ _vlp=fetch(API + "/video-stats?ids=" + encodeURIComponent(ids.slice(0, 20).join(","))); }catch(e){ _vlp=Promise.reject(e); }
+    Promise.resolve(_vlp).then(function(r){ /* 261221-MD0030A */
       if (!r.ok) throw new Error("stats " + r.status);
       return r.json();
     }).then(function(d){
@@ -1712,7 +1736,9 @@ function videoViews(t){ return +(t.views || t.viewCount || t.view_count || 0) ||
     if (Date.now() - (S.videoCatalogTryAt || 0) < 30000) return;
     S.videoCatalogLoading = true;
     S.videoCatalogTryAt = Date.now();
-    fetch(API + "/videos", { cache: "no-store" }).then(function(r){
+    var _vcp=null; /* 261221-MD0030A 동기 오류여도 영상 목록 불러오는 중 표시가 풀려 재시도돼요 */
+    try{ _vcp=fetch(API + "/videos", { cache: "no-store" }); }catch(e){ _vcp=Promise.reject(e); }
+    Promise.resolve(_vcp).then(function(r){ /* 261221-MD0030A */
       if (!r.ok) throw new Error("videos " + r.status);
       return r.json();
     }).then(function(d){
@@ -1739,7 +1765,9 @@ function videoViews(t){ return +(t.views || t.viewCount || t.view_count || 0) ||
     if (Date.now() - (S.stageCatalogTryAt || 0) < 30000) return;
     S.stageCatalogLoading = true;
     S.stageCatalogTryAt = Date.now();
-    fetch(API + "/stage-videos", { cache: "no-store" }).then(function(r){
+    var _scp=null; /* 261221-MD0030A 동기 오류여도 무대영상 불러오는 중 표시가 풀려 재시도돼요 */
+    try{ _scp=fetch(API + "/stage-videos", { cache: "no-store" }); }catch(e){ _scp=Promise.reject(e); }
+    Promise.resolve(_scp).then(function(r){ /* 261221-MD0030A */
       if (!r.ok) throw new Error("stage-videos " + r.status);
       return r.json();
     }).then(function(d){
@@ -2294,7 +2322,7 @@ function videoViews(t){ return +(t.views || t.viewCount || t.view_count || 0) ||
       if (sb2){ openBinge(prog, sb2.getAttribute("data-binge-season")); return; }
       if (e.target.id === "mwBingeMore"){ openBinge(prog, season, limit+40); return; }
       var btn = e.target.closest ? e.target.closest("[data-binge-idx]") : null;
-      if (btn){ var idx = +btn.getAttribute("data-binge-idx"); pop.remove(); bingePlay(prog, list, idx); }
+      if (btn){ var _bg=(btn.getAttribute("data-binge-idx")||"").trim(); if(!/^\d+$/.test(_bg)) return; pop.remove(); bingePlay(prog, list, Number(_bg)); } /* 261221-MD0069A 빈 회차 순번이 0번으로 둔갑해 첫 회차가 재생되던 것 방지 */
     });
   }
   /* 261213: 가수·프로그램 영상을 더 가져올 때 쓸 검색어들 */
@@ -2322,7 +2350,9 @@ function videoViews(t){ return +(t.views || t.viewCount || t.view_count || 0) ||
     queries.forEach(function(q){
       var ctrl = null;
       try { ctrl = new AbortController(); setTimeout(function(){ try { ctrl.abort(); } catch(e){} }, 12000); } catch(e){}
-      fetch(API + "/yt-search?q=" + encodeURIComponent(q), ctrl ? { signal: ctrl.signal } : {})
+      var _vmp=null; /* 261221-MD0030B 동기 오류여도 완료 셈이 차서 다시 그려져요 */
+      try{ _vmp=fetch(API + "/yt-search?q=" + encodeURIComponent(q), ctrl ? { signal: ctrl.signal } : {}); }catch(e){ _vmp=Promise.reject(e); }
+      Promise.resolve(_vmp) /* 261221-MD0030B */
         .then(function(r){ return r.json(); })
         .then(function(d){
           ((d && d.results) || []).forEach(function(r){
@@ -2452,7 +2482,9 @@ function videoViews(t){ return +(t.views || t.viewCount || t.view_count || 0) ||
     var chain = Promise.resolve();
     (queries || []).forEach(function(q){
       chain = chain.then(function(){
-        return fetch(API + "/yt-search?q=" + encodeURIComponent(q)).then(function(r){ return r.json(); }).then(function(d){
+        var _ysp=null; /* 261221-MD0030C 동기 오류여도 검색 결과가 반환돼요 */
+        try{ _ysp=fetch(API + "/yt-search?q=" + encodeURIComponent(q)); }catch(e){ _ysp=Promise.reject(e); }
+        return Promise.resolve(_ysp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0030C */
           ((d && d.results) || []).forEach(function(r){
             var vid = r.videoId || r.video_id || r.id || "";
             if (!vid) return;

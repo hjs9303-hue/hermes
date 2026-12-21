@@ -2,7 +2,7 @@
 """BUILD10 열 조각이 실제로 있는지 한 번에 확인하는 0토큰 점검."""
 import os, glob
 S = os.path.expanduser("~/.hermes/scripts")
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 PIECES = [
  ("패치 붙이기", ["safe_edit.py", "safe_parallel_merge.py"]),
  ("파일 순서 잠금", ["core_lock.py", "redis_lock_cache.py", "queue_lock_sweep.py"]),

@@ -63,9 +63,15 @@ except FileExistsError:
     print("already running"); sys.exit(0)
 try:
     attached=skipped=already=0; by=collections.Counter()
-    for f in sorted(os.listdir(WAIT)):
-        if not f.endswith(".md"): continue
-        p=os.path.join(WAIT,f)
+    paths=[os.path.join(WAIT,f) for f in sorted(os.listdir(WAIT)) if f.endswith(".md")]
+    prog=os.path.join(SHARE,"백로그_큐","진행중")
+    if os.path.isdir(prog):
+        for d in sorted(os.listdir(prog)):
+            dp=os.path.join(prog,d)
+            if os.path.isdir(dp):
+                paths += [os.path.join(dp,f) for f in sorted(os.listdir(dp)) if f.endswith(".md")]
+    for p in paths:
+        f=os.path.basename(p)
         try: text=open(p,encoding="utf-8",errors="ignore").read()
         except: continue
         if MARK in text: already+=1; continue

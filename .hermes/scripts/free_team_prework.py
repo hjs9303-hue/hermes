@@ -38,7 +38,7 @@ import urllib.request, urllib.error
 
 HOME = pathlib.Path.home()
 Q = pathlib.Path(os.environ.get("PREWORK_SUPPLY_ROOT",
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"))
+    "/home/fred9303/.hermes/local_queue/백로그_큐"))
 WAIT = Q / "대기"
 STATE = HOME / ".hermes/state"
 HEALTH_F = STATE / "free_lane_health.json"

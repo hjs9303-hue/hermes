@@ -4,7 +4,7 @@
 - 조각만 바뀌고 라이브는 그대로면 build --write 로 자동 조립하고 재검수한다.
 - 라이브만 바뀌면(직접수정) 덮지 않고 어긋남으로 실패 보고한다.
 - 둘 다 바뀌면 충돌로 멈춘다. 기준선이 없으면 덮지 않는다.
-실행: cron 매분. 수동: modular_zero_auto.py [--app collab] [--check-only] [--init]
+실행: cron 5분(단순화B 매분에서 완화, 무토큰 러너 10분과 병행). 수동: modular_zero_auto.py [--app collab] [--check-only] [--init]
 """
 import argparse, fcntl, hashlib, json, os, pathlib, random, subprocess, sys, time
 HOME=pathlib.Path.home(); D=HOME/".hermes/services/runtime/dashboard"

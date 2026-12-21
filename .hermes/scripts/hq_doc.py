@@ -12,7 +12,7 @@ import os, re, sys, glob, json, time, shutil, subprocess
 from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 
 DOC = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/구조_현행_2026-12-14.md'
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 NICK = {'pickle': '피클', 'pickle_2': '피클2', 'pickle_3': '피클3', 'pickle_4': '피클4',
         'keyring': '키링', 'keyring_2': '키링2', 'keyring_3': '키링3', 'keyring_4': '키링4',
         'muse': '뮤즈', 'muse_2': '뮤즈2', 'queing': '큐잉', 'queing_2': '큐잉2', "queing": '큐잉',

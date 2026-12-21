@@ -19,7 +19,7 @@ import sys
 
 HOME = os.path.expanduser("~")
 SCRIPTS = os.path.join(HOME, ".hermes", "scripts")
-QUEUE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐"
 
 
 def sh(cmd, timeout=25):

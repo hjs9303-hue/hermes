@@ -23,7 +23,7 @@ import sys
 from datetime import datetime, timezone, timedelta
 
 KST = timezone(timedelta(hours=9))
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 HOME = os.path.expanduser("~")
 STATE = os.path.join(HOME, ".hermes", "state")
 OUT = os.path.join(Q, "증거", "261216-81")

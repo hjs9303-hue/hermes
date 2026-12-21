@@ -314,3 +314,97 @@
   window.addEventListener('load', loadTop3);
   setInterval(loadTop3, 60000);
 })();
+
+/* 2026-12-21 muse_4: 하단 작업 탭 이동 피드백 + 투자 탭 기본 접힘
+   투자 탭이 390px에서 13,000px를 넘어(카드 15개 안팎이 전부 펼쳐짐) 요약만 먼저
+   보여 주고 나머지는 '투자 상세 펼치기' 뒤에 둔다. 내용은 지우지 않는다.
+   늦게 그려지는 카드(거시경제·국내 낙폭·VR 리포트 등)도 접힌 상태를 유지한다. */
+(function(){
+  if (window.__hubFoldBound) return; window.__hubFoldBound = 1;
+
+  /* 작업 탭: 링크 이동이 시작되면 바로 눌린 표시를 준다(느린 연결에서 무반응으로 보이지 않게) */
+  document.addEventListener('click', function(ev){
+    var a = ev.target && ev.target.closest ? ev.target.closest('#bottom-hub a.hub-tab[data-hub="work"]') : null;
+    if (!a) return;
+    document.querySelectorAll('#bottom-hub .hub-tab').forEach(function(t){
+      var on = t === a;
+      t.classList.toggle('active', on);
+      if (on) t.setAttribute('aria-current','page'); else t.removeAttribute('aria-current');
+    });
+    a.classList.add('hub-loading');
+  }, false);
+
+  var panel = document.getElementById('tab-charts');
+  if (!panel) return;
+  var expanded = false, bar = null, btn = null, summary = null, applying = false;
+  var KEEP = '.diagram-hero,.tr-banner,.iv-flow,.pills-container,#home-investment-action-card,#inv-fold-bar';
+  var TITLES = {'invest-macro-card-root':'거시경제 지표','invest-kr-drawdown-root':'국내 낙폭',
+                'invest-vr-cycle-report-root':'VR 사이클 리포트'};
+  function titleOf(el){
+    if (TITLES[el.id]) return TITLES[el.id];
+    var t = el.querySelector ? el.querySelector('.card-title') : null;
+    var txt = t ? String(t.textContent||'').replace(/\s+/g,' ').trim() : '';
+    return txt || '';
+  }
+  function ensureBar(){
+    if (bar && panel.contains(bar)) return;
+    bar = document.createElement('div'); bar.id = 'inv-fold-bar';
+    btn = document.createElement('button'); btn.type = 'button'; btn.id = 'inv-fold-btn';
+    btn.setAttribute('aria-expanded','false');
+    summary = document.createElement('div'); summary.id = 'inv-fold-summary';
+    bar.appendChild(btn); bar.appendChild(summary);
+    btn.addEventListener('click', function(){ setExpanded(!expanded); });
+    var anchor = document.getElementById('home-investment-action-card');
+    if (anchor && anchor.parentNode === panel) panel.insertBefore(bar, anchor.nextSibling);
+    else panel.appendChild(bar);
+  }
+  function apply(){
+    if (applying) return; applying = true;
+    try {
+      ensureBar();
+      var titles = [], hidden = 0;
+      Array.prototype.forEach.call(panel.children, function(el){
+        if (el.tagName === 'SCRIPT') return;
+        if (el.matches && el.matches(KEEP)) { el.classList.remove('inv-fold-hidden'); return; }
+        el.classList.toggle('inv-fold-hidden', !expanded);
+        if (!expanded) {
+          hidden++;
+          var t = titleOf(el);
+          if (t && titles.indexOf(t) < 0) titles.push(t);
+        }
+      });
+      btn.textContent = expanded ? '투자 상세 접기'
+                                 : '투자 상세 펼치기 · 카드 ' + hidden + '개';
+      btn.setAttribute('aria-expanded', String(expanded));
+      summary.textContent = expanded ? '' : titles.join(' · ');
+      summary.style.display = expanded ? 'none' : '';
+    } finally { applying = false; }
+  }
+  function setExpanded(on){
+    expanded = !!on; apply();
+    if (expanded) setTimeout(function(){
+      try { window.dispatchEvent(new Event('resize')); } catch(e) {}
+    }, 60);
+  }
+  window.__invFold = { expand:function(){ setExpanded(true); },
+                       collapse:function(){ setExpanded(false); },
+                       isExpanded:function(){ return expanded; } };
+
+  /* 투자 안쪽 바로가기(차트·타점/무한매수/VR)를 누르면 접힌 상세를 먼저 펼친다 */
+  document.addEventListener('click', function(ev){
+    var el = ev.target && ev.target.closest
+      ? ev.target.closest('#tab-charts [data-act="openInvestment"]') : null;
+    if (el && !expanded) setExpanded(true);
+  }, true);
+
+  var timer = null;
+  new MutationObserver(function(){
+    if (timer) return;
+    timer = setTimeout(function(){ timer = null; apply(); }, 200);
+  }).observe(panel, { childList: true });
+
+  apply();
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', apply);
+  setTimeout(apply, 900); setTimeout(apply, 2600);
+})();

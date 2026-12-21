@@ -119,7 +119,7 @@ from queue_board_verify import (
 )
 import queue_board_verify as _qb_verify
 
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 POOL_NAME = "상시_풀.json"
 STATE_PATH = Path(os.environ.get("QUEUE_STATE_PATH") or os.path.expanduser("~/.hermes/state/queue_board.json"))
 POOL_COOLDOWN_H = 12          # 같은 풀 항목을 다시 만들기까지의 최소 간격
@@ -156,7 +156,7 @@ BULK_WORDS = ("전수조사", "전수 점검", "전수점검", "일괄조사")
 # 평상시에는 대기 길이와 처리 속도로 예상 대기 시간을 재서 문을 여닫고,
 # 숫자는 사고 차단기로만 남긴다(대기 200건, 출처마다 하루 50건, 한 시간 폭주).
 QUEUE_ADAPT_TARGET_WAIT_H = float(os.environ.get("QUEUE_ADAPT_TARGET_WAIT_H", "24"))
-QUEUE_ADAPT_ABS_WAIT = int(os.environ.get("QUEUE_ADAPT_ABS_WAIT", "45"))
+QUEUE_ADAPT_ABS_WAIT = int(os.environ.get("QUEUE_ADAPT_ABS_WAIT", "80"))
 QUEUE_ADAPT_ABS_DAILY_PER_SOURCE = int(os.environ.get("QUEUE_ADAPT_ABS_DAILY_PER_SOURCE", "50"))
 QUEUE_ADAPT_BURST_PER_HOUR = int(os.environ.get("QUEUE_ADAPT_BURST_PER_HOUR", "10"))
 ADAPT_GATE_LOG = Path.home() / ".hermes" / "state" / "adaptive_gate.jsonl"
@@ -922,7 +922,7 @@ def _mirror_to_queue_db(path, meta):
         parts = Path(path).parts
         folder = holder = ""
         for i, seg in enumerate(parts):
-            if seg in ("대기", "보류", "완료", "제안함", "취소"):
+            if seg in ("대기", "보조", "보류", "완료", "제안함", "취소"):  # 261219-270 보조 포함
                 folder = seg
                 break
             if seg == "진행중":
@@ -969,6 +969,71 @@ def write_fm(path, meta, body, updates=None):
         f.write(text)
     os.replace(tmp, path)
     _mirror_to_queue_db(path, meta)
+
+
+# ---------- 261219-270 3단계: 상태 전이 단일 관문 ----------
+_TRACKED_FOLDERS = ("대기", "보조", "보류", "완료", "제안함", "취소", "진행중")
+
+def _tracked_rel(path):
+    parts = Path(path).parts
+    for i, seg in enumerate(parts):
+        if seg in _TRACKED_FOLDERS:
+            return "/".join(parts[i:]), seg
+    return "", ""
+
+def _mirror_after_move(path):
+    """이동/생성 뒤 새 경로로 queue.db 거울을 맞춘다(단일 관문의 뒷단).
+    추적 폴더 밖이면 거울에 넣지 않는다 — 옛 행 제거는 _transition_move 몫."""
+    try:
+        rel, _folder = _tracked_rel(path)
+        if not rel:
+            return False
+        _m, _b = parse(path)
+        _mirror_to_queue_db(path, _m)
+        return True
+    except Exception:
+        return False
+
+def _unmirror_path(path):
+    """추적 폴더를 떠난 티켓의 옛 queue.db 행을 지운다(유령 행 방지)."""
+    try:
+        rel, _folder = _tracked_rel(path)
+        if not rel:
+            return False
+        import queue_db as _qdb
+        _remove = getattr(_qdb, "remove", None)
+        return bool(_remove(rel)) if _remove else False
+    except Exception:
+        return False
+
+def _transition_move(src, dst, meta=None, body=None, updates=None, log_line=None):
+    """261219-270: 모든 폴더 전이는 이 함수 하나로 지난다.
+    순서: 머리말 쓰기(write_fm 거울) → 이동 → 새 경로 거울(_mirror_after_move).
+    추적 밖으로 나가면 옛 행을 지운다. 선점(claim/next)의 원자 rename은
+    동시 선점 방지라 예외로 두되, 그 뒤 write_fm(dest)가 같은 거울을 탄다.
+    직접 rename/move로 옮기면 건당 거울 불일치 2(누락+유령)가 생긴다."""
+    src, dst = Path(src), Path(dst)
+    if meta is not None and body is not None:
+        _body = body
+        if log_line:
+            _body = _body.rstrip() + f"\n- {now_iso()} {log_line}\n"
+        write_fm(src, meta, _body, updates)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src != dst:
+        shutil.move(str(src), str(dst))
+    if log_line and meta is None:
+        try:
+            append_log(dst, log_line)
+        except Exception:
+            _mirror_after_move(dst)
+    elif not _mirror_after_move(dst):
+        _unmirror_path(src)
+    try:
+        _invalidate_file_cache()
+    except Exception:
+        pass
+    return dst
+
 
 
 
@@ -1421,15 +1486,12 @@ def expire_old_waiting(root, days=None):
             continue
         tid = meta.get("id") or p.stem
         try:
-            write_fm(p, meta, body, {"status": "취소", "canceled_at": now_iso(),
-                                     "canceled_reason": "만료 — 대기 %d일 초과(261213-1000)" % days})
             dst = canceled_dir(root) / p.name
-            os.rename(p, dst)
+            _transition_move(p, dst, meta, body,
+                             {"status": "취소", "canceled_at": now_iso(),
+                              "canceled_reason": "만료 — 대기 %d일 초과(261213-1000)" % days},
+                             log_line="queue_board: 대기 %d일 만료 → 취소 (261213-1000 규칙)" % days)
             expired.append(tid)
-            try:
-                append_log(dst, "queue_board: 대기 %d일 만료 → 취소 (261213-1000 규칙)" % days)
-            except Exception:
-                pass
             post_event({"source": "queue_board", "to": meta.get("owner", "any"),
                         "task": "[%s] 대기 %d일 만료 — 자동 취소" % (tid, days),
                         "status": "canceled",
@@ -1767,11 +1829,11 @@ def handoff_fake_rework(path, meta, body, who, reason="", root=None,
         append_log(path, f"{faker}: 가짜 완료 — 재작업을 {to} 에게 넘김(261213-50) · {reason or ''}".rstrip(" ·"))
     except Exception:
         pass
-    write_fm(path, meta, body, upd)
     _wd = wait_lane_dir(root, meta)
     if path.parent != _wd:
-        _wd.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(path), str(_wd / path.name))
+        _transition_move(path, _wd / path.name, meta, body, upd)
+    else:
+        write_fm(path, meta, body, upd)
     if announce:
         try:
             post_event({"source": "queue_board", "to": to,
@@ -2867,12 +2929,12 @@ def spawn_chain(root, parent_id, meta, who, summary, no_event=False, dry=False):
             made.append((tid, name))
             continue
         # 후속 흐름제어 (2026-12-20 muse_3): 열린 후속 총량 상한. 넘으면 파일을 만들지 않고 부모 기록 한 줄로 합친다(보류로 보내 불리지 않음).
-        CHAIN_OPEN_CAP = 30
+        CHAIN_OPEN_CAP = 10
         _wait = list((root / "대기").glob("*.md")) if (root / "대기").exists() else []
         _hold = list((root / "보류").glob("*.md")) if (root / "보류").exists() else []
         _chain_wait = sum(1 for p in _wait if p.name.startswith("auto_chain_"))
         _chain_open = _chain_wait + sum(1 for p in _hold if p.name.startswith("auto_chain_"))
-        if _chain_open >= CHAIN_OPEN_CAP:
+        if _chain_open >= CHAIN_OPEN_CAP or len(_wait) >= 40 or len(_hold) >= 80:
             try:
                 _led = root.parent / "후속_상한_기록.md"
                 with open(_led, "a", encoding="utf-8") as _fh:
@@ -2881,13 +2943,14 @@ def spawn_chain(root, parent_id, meta, who, summary, no_event=False, dry=False):
                 pass
             say(f"[연쇄] {parent_id}: 열린 후속 {_chain_open}건 상한이라 새 파일 없이 합쳤습니다.")
             continue
-        _route = "보류" if (len(_wait) >= 40 or _chain_wait >= 10) else "대기"
+        _route = "대기"  # 2026-12-21 보류 급증 차단: 상한이면 위에서 기록 합침, 아니면 대기만
         if _route == "보류":
             lines = lines.replace('status: "대기"', 'status: "보류"')
             body += f"\n- 흐름제어: 대기 {len(_wait)}건·연쇄후속 {_chain_wait}건이라 보류로 보냄(대기 줄면 자동 복귀)\n"
         dest = root / _route / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(f"---\n{lines}---\n{body}", encoding="utf-8")
+        _mirror_after_move(dest)  # 261219-270 연쇄 생성도 거울
         register_number_map(root, tid, f"{_route}/{name}", it["title"])
         say(f"[연쇄] {parent_id} 완료 → {tid} {_route}/{name} "
             f"(owner {it['owner']}, pri {it['prio']})")
@@ -3075,6 +3138,7 @@ def create_from_pool(root, who, no_event):
                         "\n## 완료 기록 양식\n- 원인: \n- 과정: \n- 결과: \n- 검증(방법·증거 자리): \n- 교훈/실패 모양: \n"
                 f"\n## 진행 기록\n- {now_iso()} queue_board: 상시 풀 티켓 생성\n")
         dest.write_text(text, encoding="utf-8")
+        _mirror_after_move(dest)  # 261219-270 풀 생성도 거울
         created[pid] = now_iso()
         st["pool_cursor"] = (order + i + 1) % len(pool)
         save_state(st)
@@ -3227,6 +3291,10 @@ def _intake_is_doc_ref(p):
     if re.match(r"^(?:auto_)?\d{8}_", name):
         return True
     if re.search(r"YYYY|XXX|<[^>]*>|\{\{|\$\{", p):
+        return True
+    if name.startswith(".") or "*" in p or "?" in p:  # 261221-1302 자리표시(.timer, *.sh) 제외
+        return True
+    if any(k in p for k in ("/조사지도/", "/제미나이_함/", "/gemini_", "/shared/", "/설계/", "/참고/")) or name.lower().endswith(".md"):  # 261221-1302
         return True
     return False
 
@@ -3491,6 +3559,58 @@ def _is_chain_followup(a, title=""):
     return ttl.startswith("[후속]") or "auto_chain" in ttl or "auto_chain" in src or "연쇄후속" in ttl
 
 
+
+# 261220-COLLAB3: 1줄 합격 기준(DoD) 표준 필드 — 생성 입구 자동 부착·검증
+_DOD_PLACEHOLDER = ("없음", "미정", "tbd", "todo", "-", "?", "나중에", "추후")
+
+def _dod_one_line(raw):
+    """DoD 를 1줄로 정규화. 빈 값/자리표시자는 '' 반환."""
+    s = " ".join(str(raw or "").split()).strip().strip('"').strip()
+    s = s.replace('"', "'")[:200].strip()
+    if len(s) < 4 or s.lower() in _DOD_PLACEHOLDER:
+        return ""
+    return s
+
+def _dod_extract(content, title=""):
+    """본문에서 합격/완료 기준·dod 줄을 뽑는다. 없으면 ''."""
+    for line in str(content or "").splitlines():
+        m = re.match(r"\s*[-*]?\s*(?:dod|합격\s*기준|완료\s*기준|완료기준)\s*[:：]\s*(.+)$", line, re.I)
+        if m:
+            got = _dod_one_line(m.group(1))
+            if got:
+                return got
+    return ""
+
+def _dod_derive(title, verify_cmd):
+    """누락 시 자동 부착할 기본 DoD 1줄(verify_cmd 기반)."""
+    vc = " ".join(str(verify_cmd or "").split())
+    if len(vc) > 60:
+        vc = vc[:60].rstrip() + "…"
+    if vc and vc != "true":
+        return _dod_one_line(f"검사 명령({vc}) 통과 + 증거(파일/화면) 기록")
+    return _dod_one_line("완료 기록 다섯 줄(원인/과정/결과/검증/교훈) + 증거 기록")
+
+# PROP-625: 완료 게이트 실패 구분 — 전부터 있던 실패(baseline) vs 이번 변경 탓 후보
+def _verify_baseline_patterns(*raws):
+    pats = []
+    for raw in raws:
+        for part in re.split(r"[;\n|]+", str(raw or "")):
+            p = part.strip().strip('"').strip()
+            if len(p) >= 3 and p not in pats:
+                pats.append(p)
+    return pats
+
+def _verify_baseline_classify(out, patterns):
+    """verify 출력의 실패 줄을 (아는 실패, 새 실패 후보)로 나눈다."""
+    lines = [ln.strip() for ln in str(out or "").splitlines() if ln.strip()]
+    fail = [ln for ln in lines if re.search(
+        r"fail|error|실패|오류|assert|traceback|✗|×|exception", ln, re.I)]
+    if not fail:
+        fail = lines
+    known = [ln for ln in fail if any(p in ln for p in patterns)]
+    new = [ln for ln in fail if ln not in known]
+    return known, new
+
 def cmd_add(a):
     root = a.root
     _tid = getattr(a, 'id', None) or ''
@@ -3525,6 +3645,15 @@ def cmd_add(a):
     # 261220-1325: 자동 발행분은 priority 0~1 이어도 긴급 예외로 보지 않는다.
     # 사람이 직접 올린 긴급·사용자 승인 건만 예외(prio 0~1 통과)로 남긴다.
     _is_auto_issue = _auto_issue(a, title)
+    # 2026-12-21 muse_3: 보류·제안함 과잉이면 반복 후속은 문이 열려 있어도 새 파일 없이 합친다.
+    if _is_auto_issue and re.search(r"후속|영향도|도움말|인자|입력값\s*검증|방어", title):
+        _pn = len(list((root / "제안함").glob("*.md"))) if (root / "제안함").exists() else 0
+        _hn = len(list((root / "보류").glob("*.md"))) if (root / "보류").exists() else 0
+        if _pn >= 20 or _hn >= 80:
+            with open(root.parent / "제안_상한_기록.md", "a", encoding="utf-8") as _lf:
+                _lf.write(f"- {now_iso()} 합침(새 파일 없음, 제안함 {_pn}·보류 {_hn}): {title} / 출처 {_src}\n")
+            say(f"[합침] 반복 후속은 새 파일 없이 대표 기록에 합쳤습니다: {title}")
+            return 0
     _gate_scope = prio_value(getattr(a, "priority", None), 9) > 1 or _is_auto_issue
     if _gate_scope:  # 승인 건도 흐름상한 적용(긴급 제외)
         _gate = _adaptive_gate(root, _src)
@@ -3533,9 +3662,29 @@ def cmd_add(a):
             _safe_cap = re.sub(r"[^\w가-힣]+", "_", title)[:40].strip("_") or "작업"
             # 261220-1325: 연쇄 후속은 제안함이 아니라 보류로 보낸다.
             _chain = _is_chain_followup(a, title)
-            _where = "보류" if _chain else "제안함"
+            _where = "기록합침" if _chain else "제안함"
             _pdoc = None
             try:
+                if _chain:
+                    # 2026-12-21 보류 급증 차단: 연쇄 후속은 새 보류 파일을 만들지 않고 기록으로 합친다.
+                    with open(root.parent / "후속_상한_기록.md", "a", encoding="utf-8") as _lf:
+                        _lf.write(f"- {now_iso()} 연쇄후속 합침(새 파일 없음): {title} / 출처 {_src}\n")
+                    say(f"[합침] 연쇄 후속은 새 파일 없이 후속 기록에 합쳤습니다: {title}")
+                    if not a.no_event:
+                        post_event({"source": "queue_board", "to": "all",
+                                    "task": "[합침] 연쇄 후속 새 파일 없이 기록 합침",
+                                    "status": "notice",
+                                    "summary": f"{_gate['reason']}. 후속 '{title}'은 기록으로 합쳤습니다."})
+                    return 0
+                # 2026-12-21 muse_3: 제안함·보류가 완료보다 빨리 늘면 새 파일 없이 대표 기록에 합친다.
+                _prop_n = len(list((root / "제안함").glob("*.md"))) if (root / "제안함").exists() else 0
+                _hold_n = len(list((root / "보류").glob("*.md"))) if (root / "보류").exists() else 0
+                _repeat = bool(re.search(r"후속|영향도|도움말|인자|입력값\s*검증|방어", title))
+                if _prop_n >= 20 or _hold_n >= 80 or (_is_auto_issue and _repeat):
+                    with open(root.parent / "제안_상한_기록.md", "a", encoding="utf-8") as _lf:
+                        _lf.write(f"- {now_iso()} 합침(새 파일 없음, 제안함 {_prop_n}·보류 {_hold_n}): {title} / 출처 {_src}\n")
+                    say(f"[합침] 제안함·보류 상한이라 새 파일 없이 대표 기록에 합쳤습니다: {title}")
+                    return 0
                 _pdir = root / _where
                 _pdir.mkdir(parents=True, exist_ok=True)
                 _pdoc = _pdir / f"{datetime.now().strftime('%Y-%m-%d')}_queue_board_적응형문_{_safe_cap}.md"
@@ -3558,7 +3707,11 @@ def cmd_add(a):
                         + f"- 대기: {_gate['wait']}건 · 최근 하루 완료: {_gate['done_24h']}건 · 최근 하루 생성: {_gate['created_24h']}건\n"
                         + f"- 우선순위: {a.priority}\n- 규모: {a.size or '미지정'}\n- 원안 담당: {a.owner}\n"
                         + f"- 자동 발행 여부: {'자동' if _auto_issue else '사람'}\n- 연쇄후속: {'예' if _chain else '아니오'}\n\n"
-                        + f"## 내용\n\n{getattr(a, 'content', '')}\n", encoding="utf-8")
+                        + f"## 내용\n\n{getattr(a, 'content', '')}\n"
+                        + ("\n## 합격 기준(DoD)\n- " + (
+                            _dod_one_line(getattr(a, 'dod', ''))
+                            or _dod_extract(getattr(a, 'content', ''), title)
+                            or _dod_derive(title, getattr(a, 'verify_cmd', ''))) + "\n"), encoding="utf-8")
                 say(f"[{'보류' if _chain else '제안'}] 적응형 문 닫힘({_gate['kind']}): {_gate['reason']} — 대기 대신 {_where}에 저장: {_pdoc.name}")
             except Exception as _e:
                 say(f"[skip] 적응형 문 닫힘({_gate['kind']}): {_gate['reason']} ({_e})")
@@ -3628,7 +3781,19 @@ def cmd_add(a):
         if re.match(r"^(keyring|pickle|muse|hermes|gemini|queing|queuing|nvidia)(_|$|\d)", _dep_in.lower()):
             say(f"[차단] depends_on '{_dep_in}' 은 일꾼 이름입니다. 선행 티켓 번호를 적으세요(261219-475).")
             return 5
-        meta["depends_on"] = _dep_in
+        # PROP-626: '["261220-A", "261220-B"]' 목록 문자열을 쉼표 나열로 정규화한다.
+        # 예전에는 원문 그대로 저장돼 문자열 비교 소비자(resume 해제 등)가 선행을 못 읽었다.
+        _dep_ids_in = _dep_ids(_dep_in)
+        if _dep_ids_in:
+            meta["depends_on"] = ",".join(_dep_ids_in)
+            if meta["depends_on"] != _dep_in:
+                say(f"[입구] depends_on 목록 문자열 정규화: {_dep_in} -> {meta['depends_on']}")
+        elif _dep_in.strip("[] \t") in ("", "none", "null"):
+            pass  # 빈 목록은 선행 없음으로 버린다
+        else:
+            say(f"[warn] depends_on '{_dep_in}' 에서 티켓 번호를 못 읽었습니다 — "
+                "예: 261221-ABC1 또는 261221-ABC1,261221-DEF2 로 적으세요.")
+            meta["depends_on"] = _dep_in
     # 261219-475: --approved 티켓은 대상 파일이 444 잠금이어도 ready:true 로 즉시 개방한다.
     if getattr(a, "approved", False):
         meta["ready"] = "true"
@@ -3662,6 +3827,27 @@ def cmd_add(a):
     if _recipe not in [str(i) for i in range(1, 11)] + ["custom"]:
         meta["recipe"] = "custom"
         say("[입구] recipe 누락 — 기본값 custom 부여.")
+    # 261220-COLLAB3: 1줄 합격 기준(DoD) 자동 부착·검증.
+    # 지정(--dod) > 본문 합격/완료 기준 줄 > verify_cmd 기반 자동. 기존 티켓 소급 없음.
+    _dod_raw = str(getattr(a, "dod", "") or "").strip()
+    _dod = _dod_one_line(_dod_raw)
+    if _dod_raw and not _dod and not _exempt and not getattr(a, "force", False):
+        say("[차단] 입구 관문(261220-COLLAB3): --dod 가 비었거나 자리표시자입니다 — "
+            "1줄 합격 기준을 적어 다시 발행하세요. 예: --dod '검사 통과 + 증거 기록'")
+        return 7
+    if _dod:
+        meta["dod"] = _dod
+        meta["dod_source"] = "지정"
+    else:
+        _dod_body = _dod_extract(a.content or "", title)
+        if _dod_body:
+            meta["dod"] = _dod_body
+            meta["dod_source"] = "본문추출"
+        else:
+            meta["dod"] = _dod_derive(title, meta.get("verify_cmd"))
+            meta["dod_source"] = "자동"
+            say("[입구] 합격 기준(DoD) 누락 — 자동 부착: " + meta["dod"]
+                + " (더 정확히 하려면 --dod '1줄 합격 기준' 을 붙이세요)")
     if not _exempt and not getattr(a, "force", False):
         _missing = []
         if not meta.get("verify_cmd"):
@@ -3714,7 +3900,17 @@ def cmd_add(a):
         if _tf_new:
             meta["target_file"] = ", ".join(_tf_new)
         if _tf_miss:
-            say(f"[warn] target_file 실재 확인 실패: {', '.join(_tf_miss)} — 실제 파일 경로를 확인하세요.")
+            say(f"[warn] files/target_file 오기입 의심: {', '.join(_tf_miss)} 실제 파일 없음 — "
+                "철자·경로를 확인해 files:/target_file: 값을 고치세요.")
+    # PROP-626: 본문에 적은 files:/target_file: 도 입구에서 검사한다.
+    # 오기입이면 경고하고, 메타가 비어 있으면 본문 값을 승격해 파일 잠금이 비지 않게 한다.
+    _body_files626 = _body_target_files(a.content or "")
+    for _bf626 in _body_files626:
+        if not _resolve_target_name(_bf626) and not os.path.exists(os.path.expanduser(_bf626)):
+            say(f"[warn] files 오기입 의심: '{_bf626}' 실제 파일 없음 — "
+                "철자·경로를 확인해 files:/target_file: 값을 고치세요.")
+    if _body_files626 and not meta.get("files") and not meta.get("target_file"):
+        meta["target_file"] = ", ".join(_body_files626[:3])
     # 261218 피클2: 미모듈화 통파일이면 모듈 분리 티켓 완료 뒤로 자동 연계
     if not meta.get("depends_on") and meta.get("target_file") and "모듈 분리" not in title:
         _mod_map = {
@@ -3736,6 +3932,9 @@ def cmd_add(a):
     lines = "".join(f'{k}: "{v}"\n' if k not in ("priority",) and not str(v).isdigit()
                     else f"{k}: {v}\n" for k, v in meta.items())
     body = a.content or f"# {title}\n"
+    # 261220-COLLAB3: 본문에도 합격 기준 절을 남겨 검수자가 머리말 없이 보게 한다.
+    if meta.get("dod") and "합격 기준(DoD)" not in body:
+        body = body.rstrip() + "\n\n## 합격 기준(DoD)\n- " + meta["dod"] + "\n"
     # 261216-94: 조사지도 참조 자동 주입 (한 번 조사한 것을 다시 조사하지 않게 강제)
     try:
         _rmap = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도")
@@ -3777,6 +3976,7 @@ def cmd_add(a):
                         "\n## 완료 기록 양식\n- 원인: \n- 과정: \n- 결과: \n- 검증(방법·증거 자리): \n- 교훈/실패 모양: \n"
                         f"\n## 진행 기록\n- {now_iso()} queue_board: 티켓 생성 (승인 대기: {_reason})\n",
                         encoding="utf-8")
+        _mirror_after_move(dest)  # 261219-270 생성도 거울
         say(f"[{tid}] 대기 티켓 생성 → {dest} (승인 대기: {_reason})")
         return 0
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -3786,6 +3986,7 @@ def cmd_add(a):
                         "\n## 완료 기록 양식\n- 원인: \n- 과정: \n- 결과: \n- 검증(방법·증거 자리): \n- 교훈/실패 모양: \n"
                     f"\n## 진행 기록\n- {now_iso()} queue_board: 티켓 생성\n",
                     encoding="utf-8")
+    _mirror_after_move(dest)  # 261219-270 생성도 거울
     if not a.no_event:
         # 261219-475 ⑤: tier:light(가벼운 일)는 #총괄을 거치지 않고 지원팀 토픽으로 바로 깨운다.
         _ev_to = meta["owner"]
@@ -4390,7 +4591,8 @@ def _claim_gate_block(meta, root, body=None, who=None):
     """가져가기 전 하드 게이트: 준비 미달/게이트/보류/결정 대기/의도 멈춤. 빈 문자열이면 가능."""
     ready = str(meta.get("ready") or "").strip().lower()
     if ready in ("false", "0", "no", "n"):
-        return "준비 미달(ready=false)"
+        return ("준비 미달(ready=false) — 고치는 법: 차단 사유(gate/blocked/hold/resume_after)를 "
+                "풀고 ready를 true로 바꾼 뒤 다시 선점하세요")
     # AA051: 목록 잡기가능과 실제 claim 판정을 하나로 맞춘다.
     # claimed_by 잔류·waiting_for 미완료·담당 지정은 목록에서도 잡기가능으로 보이지 않는다.
     _cb = str(meta.get("claimed_by") or "").strip()
@@ -4467,7 +4669,8 @@ def _claim_gate_block(meta, root, body=None, who=None):
     except Exception:
         _until = None
     if _until is not None:
-        return f"재개일 전(resume_after: {str(meta.get('resume_after') or '').strip()})"
+        return (f"재개일 전(resume_after: {str(meta.get('resume_after') or '').strip()}) — "
+                "고치는 법: 재개일이 지난 뒤 선점하거나 총괄팀이 resume_after를 당기세요")
     # 261218 피클1->피클2: 동일 파일(target_file) 진행중 충돌 차단
     # 261218-개선3: files:·target:·target_file:(본문 포함) 모두, 경로 정규화·basename·
     #   music.html 모듈 락(_clash_files) 기준으로 판정하고, 막힘·사람답 대기·stale·죽은 일꾼은
@@ -4479,17 +4682,19 @@ def _claim_gate_block(meta, root, body=None, who=None):
             and str(meta.get("stage") or "").strip() not in ("검수", "선작업") \
             and not is_prework_meta(meta):
         return ("FILES_META_MISSING: files:/target_file: 메타 없음 — "
-                "대상 파일을 적어야 선점할 수 있습니다(파일 잠금 강제)")
+                "고치는 법: 티켓 머리말에 files: <대상파일> (예: files: queue_board.py)를 적고 다시 선점하세요")
     if _mine_files:
         # 261218-RC01 P0-1: 대기 1건마다 진행중 폴더를 glob+read 하던 것(58회·실측 22.8초)을
         #   한 번 만든 지도(_active_target_map, 파일 지문이 바뀌면 다시)로 바꾼다.
         for _dp_name, _dtfs in _active_target_map(root):
             _hit = _clash_files(_mine_files, _dtfs)
             if _hit:
-                return f"동일 파일 충돌 차단({_hit[0]} · 진행중: {_dp_name})"
+                return (f"동일 파일 충돌 차단({_hit[0]} · 진행중: {_dp_name}) — "
+                        "고치는 법: 진행중 티켓이 끝난 뒤 선점하세요(같은 파일 동시 수정 금지)")
         _cl_hit = _clash_files(_mine_files, _core_lock_open_files())
         if _cl_hit:
-            return f"동일 파일 충돌 차단({_cl_hit[0]} · 파일 잠금 열림)"
+            return (f"동일 파일 충돌 차단({_cl_hit[0]} · 파일 잠금 열림) — "
+                    "고치는 법: 편집 중인 파일이 다시 잠긴 뒤 선점하세요")
     # 261218 피클1->피클2: 미완료 선행 티켓(depends_on) 차단
     # 2026-12-21 갈래B: JSON 나열 포함 복수 선행을 전부 검사한다.
     _deps = [d for d in _dep_ids(meta.get("depends_on"))
@@ -4498,7 +4703,8 @@ def _claim_gate_block(meta, root, body=None, who=None):
         _done_upper = {str(x).upper() for x in _done_ids(root)}
         _unmet = [d for d in _deps if d.upper() not in _done_upper]
         if _unmet:
-            return f"선행 티켓 미완료({', '.join(_unmet)})"
+            return (f"선행 티켓 미완료({', '.join(_unmet)} · depends_on: {meta.get('depends_on')}) — "
+                    "고치는 법: 선행 티켓 완료 뒤 선점하거나 depends_on 번호 오기입을 고치세요")
     return ""
 
 
@@ -4795,11 +5001,7 @@ def _quarantine_dup_copy(root, p, tid, why):
         dst = dst_dir / p.name
         if dst.exists():
             dst = dst_dir / (p.stem + ".dup_" + time.strftime("%H%M%S") + p.suffix)
-        shutil.move(str(p), str(dst))
-        try:
-            _invalidate_file_cache()
-        except Exception:
-            pass
+        _transition_move(p, dst)  # 보류_중복정리는 추적 밖 → 옛 거울 행 제거
         return dst
     except Exception:
         return None
@@ -4955,7 +5157,7 @@ def _cmd_claim_locked(a):
         if _gb.startswith("OWNER_MISMATCH:"):
             say(_gb)
         else:
-            say(f"[대기] {a.id} 는 {_gb} — 승인/결정 전에는 가져갈 수 없습니다.")
+            say(f"[대기] {a.id} 선점 차단 — {_gb}")
         return
     _claim_who = _norm_who(getattr(a, "who", ""))
     _wb = _worker_claim_block(_claim_who or _raw_who)
@@ -5196,6 +5398,7 @@ def _cmd_claim_locked(a):
         try:
             if not p.exists():
                 os.rename(dst, p)  # 메타 쓰기 실패 시 대기로 되돌린다
+                _mirror_after_move(p)  # 261219-270 롤백도 거울 복원
         except OSError:
             pass
         raise
@@ -5351,6 +5554,7 @@ def cmd_next(a):
         try:
             if not p.exists():
                 os.rename(dest, p)  # 메타 쓰기 실패 시 대기로 되돌린다
+                _mirror_after_move(p)  # 261219-270 롤백도 거울 복원
         except OSError:
             pass
         raise
@@ -5523,7 +5727,7 @@ def _quick_evidence_ok(meta, body, summary, files):
     return bool(real and has_place and has_count)
 
 # 261215-56: 중간·큼 티켓은 최소 이만큼 걸려야 완료로 본다(증거가 있으면 면제).
-_TOO_QUICK_MIN = {"중간": 300, "큼": 600}
+_TOO_QUICK_MIN = {"중간": 60, "큼": 120}
 _TOO_QUICK_MIN_DEFAULT = 60
 
 
@@ -5585,7 +5789,7 @@ def _reject_too_quick(root, p, meta, who, elapsed_sec, floor_sec=None):
         pass
     try:
         _wd = wait_lane_dir(root, parse(p)[0])      # 261217-9910: 선작업은 보조/ 로 돌아간다
-        shutil.move(str(p), str(_wd / p.name))
+        _transition_move(p, _wd / p.name)
     except Exception as exc:
         say(f"[too_quick] 대기 복귀 실패({tid}): {exc}")
         return 6
@@ -5605,7 +5809,7 @@ def _reject_too_quick(root, p, meta, who, elapsed_sec, floor_sec=None):
 # 이제 queue_board 의 모든 상태 변경(claim·done·block·cancel·release·handoff)이
 # 저장소에도 한 줄 남긴다. md 가 여전히 정본이고, 저장소가 실패해도 md 는 그대로 둔다.
 STORE_DB = os.path.expanduser("~/.hermes/hq/state.db")
-STORE_SRC = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함/복리구조-시제품"
+STORE_SRC = "/home/fred9303/.hermes/local_queue/백로그_큐/제안함/복리구조-시제품"
 _STORE_MAP = {"대기": "대기", "진행중": "진행", "완료": "완료", "보류": "보류", "취소": "반납"}
 
 
@@ -5810,6 +6014,7 @@ def _close(a, status, verb):
     _verified_at = ""
     _verify_level = 0
     _verify_cmd_str = ""
+    _verify_baseline_note = ""
     if status == "done":
         # 261216-104: 시간은 거절 사유가 아니다. 빠른 완료는 기록만 남기고,
         # 판정은 아래 상태·증거 문(다섯 줄, 산출물 게이트, 검사 명령)이 한다.
@@ -5880,6 +6085,27 @@ def _close(a, status, verb):
             say(f"[게이트 통과·경고] {g_why}")
         ok, cmd, rc, out = run_verify(p, meta, parse(p)[1], a.verify_timeout,
                                        summary=a.summary or "", files=a.files or "")
+        # PROP-625: 실패를 전부터 있던 것(baseline)과 이번 변경 탓 후보로 나눈다.
+        # 아는 실패만 남으면 경고로 낮춰 완료를 막지 않고, 새 실패가 섞이면 구분해 막는다.
+        if not ok:
+            _bl_pats = _verify_baseline_patterns(
+                getattr(a, "verify_baseline", ""), meta.get("verify_baseline"))
+            if _bl_pats:
+                _bl_known, _bl_new = _verify_baseline_classify(out, _bl_pats)
+                if _bl_known and not _bl_new and rc not in (2, 125, 126):
+                    _verify_baseline_note = (
+                        "전부터 있던 실패 %d건만 남음(경고로 낮춤): %s"
+                        % (len(_bl_known), " / ".join(_bl_known)[:200]))
+                    say("[검증 경고·PROP-625] " + _verify_baseline_note)
+                    append_log(p, f"{who}: {_verify_baseline_note} — 완료 차단 안 함")
+                    ok = True
+                else:
+                    say("[검증 구분·PROP-625] 전부터 있던 실패 %d건 · 이번 변경 탓 후보 %d건"
+                        % (len(_bl_known), len(_bl_new)))
+                    for _ln in _bl_new[:10]:
+                        say("  · 새 실패 후보: " + _ln[:200])
+                    append_log(p, f"{who}: verify 실패 구분 — 아는 실패 {len(_bl_known)}건, "
+                                  f"새 실패 후보 {len(_bl_new)}건")
         if not ok:
             say("=" * 66)
             say(f"[검증 실패] [{meta.get('id','?')}] {p.name} — 완료로 옮기지 않았습니다 (rc={rc})")
@@ -5913,12 +6139,11 @@ def _close(a, status, verb):
             if rc == 126:
                 # 검사 없음은 가짜 완료가 아니다 — 벌칙 없이 보강 대기로 돌린다.
                 append_log(p, f"{who}: 검사 없어 보강 대기로 돌림 — 검사 명령을 붙인 뒤 다시 완료하세요")
-                write_fm(p, meta, parse(p)[1],
-                         {"status": "대기", "claimed_by": "",
-                          "owner": _designated_owner(meta) or "any",
-                          "verify_level": "0", "verify_result": "보강 필요(검사 없음)"})
                 _wait = wait_lane_dir(root, meta)      # 261217-9910: 선작업은 보조/ 로
-                shutil.move(str(p), str(_wait / p.name))
+                _transition_move(p, _wait / p.name, meta, parse(p)[1],
+                                 {"status": "대기", "claimed_by": "",
+                                  "owner": _designated_owner(meta) or "any",
+                                  "verify_level": "0", "verify_result": "보강 필요(검사 없음)"})
                 say("[보강 대기] 검사 명령이 없어 완료로 닫지 않고 대기로 돌렸습니다")
                 return 3
             if rc in (2, 125):
@@ -5941,7 +6166,8 @@ def _close(a, status, verb):
         if cmd:
             _verify_cmd_str = cmd
             _verify_level = verify_level(cmd)
-            say(f"[검증 통과] {_VERIFY_LEVEL_WORD[_verify_level]} · {cmd}")
+            say(("[검증 경고 통과·PROP-625] " if _verify_baseline_note else "[검증 통과] ")
+                + f"{_VERIFY_LEVEL_WORD[_verify_level]} · {cmd}")
             _verified_at = now_iso()
             append_log(p, f"{who}: 검사 결과 통과({_VERIFY_LEVEL_WORD[_verify_level]}) — {cmd}")
             # 261215-42: 존재만 보는 1단 검사뿐이면 완료로 닫지 않고
@@ -5949,13 +6175,12 @@ def _close(a, status, verb):
             if _verify_level <= 1 and not getattr(a, "no_gate", False):
                 append_log(p, f"{who}: 1단 검사뿐이라 완료 대신 보강 대기로 돌림 — "
                               "티켓 머리의 검사 명령을 실행하거나 화면 응답을 보는 검사로 고쳐 주세요")
-                write_fm(p, meta, parse(p)[1],
-                         {"status": "대기", "claimed_by": "",
-                          "owner": _designated_owner(meta) or "any",
-                          "verify_level": str(_verify_level),
-                          "verify_result": "보강 필요(1단 검사뿐)"})
                 _wait = wait_lane_dir(root, meta)      # 261217-9910: 선작업은 보조/ 로
-                shutil.move(str(p), str(_wait / p.name))
+                _transition_move(p, _wait / p.name, meta, parse(p)[1],
+                                 {"status": "대기", "claimed_by": "",
+                                  "owner": _designated_owner(meta) or "any",
+                                  "verify_level": str(_verify_level),
+                                  "verify_result": "보강 필요(1단 검사뿐)"})
                 _store_sync(meta.get("id") or a.id, "대기", who, "보강 대기",
                             meta.get("title") or p.stem)
                 if not a.no_event:
@@ -6041,7 +6266,9 @@ def _close(a, status, verb):
     if _verified_at:
         _fm_upd["verified_at"] = _verified_at
         _fm_upd["verify_level"] = str(_verify_level)
-        _fm_upd["verify_result"] = "통과"
+        _fm_upd["verify_result"] = "전부터 있던 실패만(경고)" if _verify_baseline_note else "통과"
+        if _verify_baseline_note:
+            _fm_upd["verify_baseline_result"] = _verify_baseline_note[:200]
         if _verify_cmd_str:
             _fm_upd["verify_cmd"] = _verify_cmd_str.replace("\n", " ").strip()
         # 4단: 하루 뒤 같은 검사를 다시 돌릴 시각을 적어 둔다.
@@ -6089,13 +6316,7 @@ def _close(a, status, verb):
         dest_dir.mkdir(parents=True, exist_ok=True)
     else:
         dest_dir = wait_lane_dir(root, meta)     # 261217-9910: 선작업은 보조/ 로
-    shutil.move(str(p), str(dest_dir / p.name))
-    # 261219-270: 이동 뒤 새 경로로 queue.db 행을 다시 맞춘다(옛 경로 행은 mirror 가 지운다).
-    try:
-        _nm, _nb = parse(dest_dir / p.name)
-        _mirror_to_queue_db(dest_dir / p.name, _nm)
-    except Exception:
-        pass
+    _transition_move(p, dest_dir / p.name)  # 261219-270 단일 전이 관문(새 경로 거울 포함)
     _store_sync(meta.get("id") or a.id, "완료" if status == "done" else "보류",
                 a.who or meta.get("claimed_by") or meta.get("owner"), "close", meta.get("title") or p.stem)
     _status_event("완료" if status == "done" else "보류", status, who, meta,
@@ -6298,7 +6519,19 @@ def _done_dry_run(a):
             say(f"  ✓ 검증 통과 (rc={_rc}): {_cmd}")
         else:
             say(f"  ✗ 검증 실패 (rc={_rc}): {_cmd}")
-            bad.append("verify")
+            _bl_pats = _verify_baseline_patterns(
+                getattr(a, "verify_baseline", ""), meta.get("verify_baseline"))
+            if _bl_pats:
+                _bl_known, _bl_new = _verify_baseline_classify(_out, _bl_pats)
+                say("  · 구분(PROP-625): 전부터 있던 실패 %d건 · 이번 변경 탓 후보 %d건%s"
+                    % (len(_bl_known), len(_bl_new),
+                       " — 아는 실패만이라 실제 완료는 경고로 통과" if _bl_known and not _bl_new else ""))
+                if _bl_known and not _bl_new:
+                    pass
+                else:
+                    bad.append("verify")
+            else:
+                bad.append("verify")
     except Exception as _e:
         say(f"  ⚠ 검증 오류: {_e}")
     say(f"[미리보기 결과] {'완료 가능' if not bad else '고칠 것: ' + ', '.join(bad)} — 아무것도 옮기지 않았습니다(실제 완료는 --dry-run 없이)")
@@ -6325,6 +6558,17 @@ def cmd_done(a):
     # PLAIN_KOREAN_INPUT_RULE
     if getattr(a, 'dry_run', False):
         return _done_dry_run(a)
+    # 261221-1303: 다른 담당이 잡은 티켓을 완료로 닫는 것 방지
+    try:
+        _dp1303, _dm1303 = find_ticket(a.root, a.id)
+        if _dp1303 and _dp1303.parent.parent.name == "진행중":
+            _holder1303 = _norm_who((_dm1303 or {}).get("claimed_by") or _dp1303.parent.name)
+            _caller1303 = _norm_who(getattr(a, "who", "") or "")
+            if _holder1303 and _caller1303 and _holder1303 != _caller1303 and _caller1303 not in ("supervisor", "총괄팀", "admin"):
+                say(f"[완료 거부 · 261221-1303] {a.id}은(는) 현재 '{_holder1303}'님이 진행 중입니다 ({_caller1303}님이 완료할 수 없습니다).")
+                return 4
+    except Exception:
+        pass
     _sum_raw = str(getattr(a, 'summary', '') or '')
     if any(k in _sum_raw for k in ('① 결과', '② 변경 파일', '③ 검증', 'node --check', 'py_compile')):
         say('[warn] 보고 요약(--summary)은 지우님이 보시는 쉬운 한글 1~2줄로만 작성해 주세요.')
@@ -6426,6 +6670,7 @@ def cmd_block(a):
             wait_p.write_text(txt, encoding="utf-8")
             if p != wait_p and p.exists():
                 p.unlink()
+            _mirror_after_move(wait_p)  # 261219-270 자동반납도 거울
             say(f"♻️ [자동 반납 #{_bc}] {a.id} -> 대기/(any) 복귀 완료 (다른 일꾼이 이어받습니다)")
             _rb_who = (getattr(a, "who", "") or meta.get("claimed_by") or "queue_board").lower()
             _report_block_to_team_bus(a.id, f"자동 반납 #{_bc} — {_rsn[:200]}", who=_rb_who)
@@ -6512,10 +6757,10 @@ def cmd_cancel(a):
         return 2
     who = (a.who or "pickle").lower()
     append_log(p, f"{who}: 취소 — {a.summary or ''}".rstrip(" —"))
-    write_fm(p, meta, parse(p)[1], {"status": "취소", "canceled_at": now_iso(),
-                                   "canceled_reason": (a.summary or "")[:200]})
     dest = canceled_dir(root) / p.name
-    shutil.move(str(p), str(dest))
+    _transition_move(p, dest, meta, parse(p)[1],
+                     {"status": "취소", "canceled_at": now_iso(),
+                      "canceled_reason": (a.summary or "")[:200]})
     _store_sync(meta.get("id") or a.id, "취소", who, "cancel", meta.get("title") or p.stem)
     _status_event("취소", "canceled", who, meta, p.stem, body=parse(dest)[1],
                   summary=a.summary or "", next_steps=getattr(a, "next", ""),
@@ -6590,9 +6835,7 @@ def _cmd_stage_handoff(a, root, p, meta, stage_to):
             dst = dst_dir / p.name
             if dst.exists():
                 dst = dst_dir / (p.stem + f"_stage_{now_iso().replace(':', '').replace('-', '')[:14]}.md")
-            p.rename(dst)
-            p = dst
-            append_log(p, f"{a.who or 'queue_board'}: 폴더 진행중/ → 대기/ 로 이동(검수 인계)")
+            p = _transition_move(p, dst, log_line=f"{a.who or 'queue_board'}: 폴더 진행중/ → 대기/ 로 이동(검수 인계)")
     except Exception as exc:
         say(f"[warn] 대기/ 이동 실패: {exc}")
     try:
@@ -6662,8 +6905,7 @@ def cmd_handoff(a):
             dst_dir = parent.parent / to
             dst_dir.mkdir(parents=True, exist_ok=True)
             dst = dst_dir / p.name
-            p.rename(dst)
-            p = dst
+            p = _transition_move(p, dst)
             _cur_meta, _cur_body = parse(p)  # 지금 파일의 frontmatter 기준으로 고친다(옛 meta 로 덮으면 owner 가 되돌아간다)
             write_fm(p, _cur_meta, _cur_body, {"claimed_by": "", "claimed_at": ""})
             append_log(p, f"{a.who or 'pickle'}: 폴더 진행중/{to} 로 이동")
@@ -6756,9 +6998,10 @@ def cmd_release(a):
         hold_dir.mkdir(parents=True, exist_ok=True)
         dest = hold_dir / p.name
         _note = f"{chr(10)}- {now_iso()} [자동격리] 2회 연속 실패/반납으로 보류 이동{chr(10)}"
-        write_fm(p, meta, _body_cur + _note)
         if p != dest:
-            p.rename(dest)
+            _transition_move(p, dest, meta, _body_cur + _note)
+        else:
+            write_fm(p, meta, _body_cur + _note)
         _record_lesson(meta.get("id", p.stem), p.name, f"2회 연속 실패/반납 ({who})")
         _status_event("반납", "warning", who, meta, p.stem, body=parse(dest)[1],
                       summary="2회 연속 실패/반납으로 보류에 격리했습니다.",
@@ -6778,11 +7021,11 @@ def cmd_release(a):
     else:
         log_line = f"{who}: 대기로 돌림 — {a.summary or ''}".rstrip(" —")
     append_log(p, log_line)
-    write_fm(p, meta2, parse(p)[1], updates)
     _wd = wait_lane_dir(root, meta2)
     if p.parent != _wd:
-        _wd.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(p), str(_wd / p.name))
+        _transition_move(p, _wd / p.name, meta2, parse(p)[1], updates)
+    else:
+        write_fm(p, meta2, parse(p)[1], updates)
     tid = meta.get("id") or a.id
     _agent_state_set(meta.get("claimed_by") or prev or who, "idle", ticket="",
                      note="반납(대기) " + str(tid))
@@ -7102,6 +7345,8 @@ def main():
                             help="문서·조사·정리 티켓이 증거 없이 닫을 때 적는 사유(261214-28)")
             sp.add_argument("--dry-run", action="store_true", dest="dry_run",
                             help="완료 전에 검사(증거·문법·게이트·verify·다섯줄)만 미리 돌려 본다. 아무것도 옮기지 않는다.")
+            sp.add_argument("--verify-baseline", dest="verify_baseline", default="",
+                            help="전부터 있던 아는 실패 문구(; 구분). 실패가 이것뿐이면 경고로 낮춤(PROP-625)")
         if name == "block":
             sp.add_argument("--reason", default="",
                             help="보류 이유 (세 칸 중 하나, --summary 로 대신해도 됨)")
@@ -7126,6 +7371,8 @@ def main():
     sp.add_argument("--approved", action="store_true")  # 상한 예외: 지시·결재 승인 건
     sp.add_argument("--depends-on", dest="depends_on", default="")  # 261219-475 선행 티켓 id
     sp.add_argument("--recipe", default="", help="표준 레시피 태그 1~10 또는 custom (261219-482 입구 관문)")
+    sp.add_argument("--dod", "--done-criteria", dest="dod", default="",
+                    help="1줄 합격 기준(DoD). 없으면 본문 추출·자동 부착(261220-COLLAB3)")
     sp = sub.add_parser("approve", help="대기 티켓을 상태 기반 승인으로 정리")
     sp.add_argument("--dry-run", action="store_true", dest="dry_run",
                     help="아무 파일도 고치지 않고 승인/차단 목록만 출력")

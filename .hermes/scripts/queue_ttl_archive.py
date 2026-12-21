@@ -49,7 +49,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
-ROOT_DEFAULT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+ROOT_DEFAULT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 STATE = os.path.expanduser("~/.hermes/state/queue_archive_weekly.json")
 ARCHIVE_NAME = "_아카이브"
 ID_RE = re.compile(r"([0-9]{6}-[0-9A-Za-z]+)")
@@ -407,7 +407,7 @@ def main():
             dest = os.path.join(dest_dir, os.path.basename(p))
             if os.path.exists(dest):
                 # 같은 이름이 한 회차에 3건 이상이면 stamp 접두만으로는 또 겹쳐
-                # 앞서 옮긴 파일을 덮어쓴다(2026-12-20 369건 중 45건 소실).
+                # 앞서 옮긴 파일을 덮어쓴다(2026-12-20 369건 중 50건 소실).
                 # 붙는 번호를 올려 가며 반드시 빈 자리를 찾는다.
                 n = 1
                 while True:

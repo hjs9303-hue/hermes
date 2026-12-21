@@ -13,7 +13,7 @@ UNIT = HOME / ".config/systemd/user"
 for u in ["restic-backup-share","important-data-backup","hermes-weekly-backup","hermes-4tb-backup"]:
     conf = UNIT/f"{u}.service.d/dawn-only.conf"
     t = conf.read_text() if conf.exists() else ""
-    check(f"재시도창 {u}", "backup_window_gate.sh 2-9" in t)
+    check(f"재시도창 {u}", "backup_window_gate.sh 2-11" in t)
 # 2) Persistent
 for u in ["restic-backup-share","important-data-backup","hermes-weekly-backup","capacity-guard"]:
     t = (UNIT/f"{u}.timer").read_text() if (UNIT/f"{u}.timer").exists() else ""
@@ -53,6 +53,11 @@ for rel in [".hermes/runtime/config/gateway.env", ".hermes/config/config.yaml"]:
 # 8) 오케스트레이터 실패 기록 구조
 t = (HOME/".hermes/scripts/backup_orchestrator.py").read_text()
 check("오케스트레이터 FAIL 기록", "FAIL {unit}" in t and "exec-condition" in t)
+# 9) 인증 암호화 백업 (2026-12-21 muse_4): 타이머 등록 + 최근 2일 성공
+r = subprocess.run(["systemctl","--user","is-enabled","auth-backup-encrypted.timer"], capture_output=True, text=True)
+check("인증 암호화 타이머", r.stdout.strip() == "enabled", r.stdout.strip())
+d = log_age_days("auth_backup_encrypted.log", r"AUTH_ENCRYPTED_OK")
+check("인증 암호화 2일 이내 성공", d is not None and d <= 2, f"days={d}")
 msg = f"{time.strftime('%F %T')} QA {'FAIL '+', '.join(fails) if fails else 'PASS 전부 통과'}"
 with open(LOG, "a") as f: f.write(msg + "\n")
 print(msg)

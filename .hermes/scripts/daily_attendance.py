@@ -1,54 +1,187 @@
 #!/usr/bin/env python3
-import json, pathlib, time, urllib.request
-from playwright.sync_api import sync_playwright
-from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
+# -*- coding: utf-8 -*-
+"""매일 출석체크 12곳 — N100 Playwright(headless, 영구 프로필) 0원 자동화.
 
-PROFILE = str(pathlib.Path.home() / "pw_profile")
+261221-ATT1. 0토큰으로 돈다. 결과는 공유/출석_결과_최신.json 에 남긴다.
+  * 영구 크롬 프로필: ~/.hermes/browser_profiles/attendance
+    (카카오·네이버 로그인 세션을 한 번 저장해 두고 재사용)
+  * 로그인이 풀렸거나 캡차가 보이면 그 사이트는 state=needs_login 으로 표시만 하고
+    추정 금액은 적지 않는다. 실제 적립이 확인된 금액만 receipt 에 남긴다.
+
+사용법:
+  python3 daily_attendance.py            # 12곳 전부 실행
+  python3 daily_attendance.py --dry-run  # 프로필 확인 + 1회 순회만, 기록은 임시 파일로
+  python3 daily_attendance.py --site G마켓
+"""
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+
+HOME = pathlib.Path.home()
+PROFILE = str(HOME / ".hermes/browser_profiles/attendance")
+SHARED = pathlib.Path(
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/출석_결과_최신.json"
+)
+LOCAL_STATE = HOME / ".hermes/runtime/state/daily_attendance_last.json"
+NEEDS_LOGIN_FLAG = HOME / ".hermes/runtime/state/daily_attendance_needs_login.flag"
+
+LOGIN_WORDS = ("로그인", "Sign in", "Login")
+# 적립이 실제로 확인됐다고 볼 문구 (상품 가격 오탐 방지)
+CREDIT_HINTS = (
+    "출석체크 완료", "출석 완료", "출석이 완료", "적립 완료", "적립되었",
+    "받았습니다", "이미 출석", "오늘 출석", "출석했습니다", "스탬프 적립",
+)
+AMOUNT_RE = r"(\d{1,6})\s*(원|포인트|P|코인|coins?)"
+# 사이트별: (이름, 주소, 출석 버튼 글자 후보)
 SITES = [
-    ("G마켓", "https://www.gmarket.co.kr/n/smilehome", "출첵"),
-    ("칠성몰", "https://mall.lottechilsung.co.kr/daily-check", "출석"),
-    ("알리익스프레스", "https://www.aliexpress.com/p/coin-pc-index/index.html", "받기"),
-    ("셰프애찬", "https://www.chefechan.com/Board/newDetail/4337", "출석"),
-    ("푸드엔", "https://www.fooden.com/shop/attend_list.php", "출석"),
-    ("현대Hmall", "https://www.hmall.com/md/eva/evntView?evntNo=00078365", "출석"),
-    ("꿈꾸는달팽이", "https://ggumdalmall.com/attend/stamp.html", "출석"),
-    ("프로쉬몰", "https://m.frosch.co.kr/attend/stamp.html", "출석"),
-    ("크린랩몰", "https://www.cleanlabmall.co.kr/ASP/Event/Attend.asp", "출석"),
-    ("네이버페이", "https://point.pay.naver.com/m/main", "원"),
-    ("알라딘", "https://www.aladin.co.kr/events/wevent.aspx?EventId=318854", "출석"),
-    ("옥션퀴즈", "https://eventv2.auction.co.kr/event3/2022/08/0822_MaeilPlus/w_point.aspx", "퀴즈"),
+    ("G마켓", "https://www.gmarket.co.kr/n/smilehome", ["출첵", "출석체크", "출석"]),
+    ("칠성몰", "https://mall.lottechilsung.co.kr/daily-check", ["출석", "출석체크", "확인"]),
+    ("알리익스프레스", "https://www.aliexpress.com/p/coin-pc-index/index.html", ["받기", "Get", "Collect"]),
+    ("셰프애찬", "https://www.chefechan.com/Board/newDetail/4337", ["출석", "출석체크"]),
+    ("푸드엔", "https://www.fooden.com/shop/attend_list.php", ["출석", "출석체크"]),
+    ("현대Hmall", "https://www.hmall.com/md/eva/evntView?evntNo=00078365", ["출석", "출석체크"]),
+    ("꿈꾸는달팽이", "https://ggumdalmall.com/attend/stamp.html", ["출석", "스탬프", "확인"]),
+    ("프로쉬몰", "https://m.frosch.co.kr/attend/stamp.html", ["출석", "스탬프", "확인"]),
+    ("크린랩몰", "https://www.cleanlabmall.co.kr/ASP/Event/Attend.asp", ["출석", "출석체크"]),
+    ("네이버페이", "https://point.pay.naver.com/pc/main", ["클릭", "적립", "받기"]),
+    ("알라딘", "https://www.aladin.co.kr/events/wevent.aspx?EventId=318854", ["출석", "출석체크", "확인"]),
+    ("옥션퀴즈", "https://eventv2.auction.co.kr/event3/2022/08/0822_MaeilPlus/w_point.aspx", ["퀴즈", "정답", "제출"]),
 ]
 
-results = []
-with sync_playwright() as p:
-    ctx = p.chromium.launch_persistent_context(
-        PROFILE,
-        executable_path="/snap/bin/chromium",
-        headless=True,
-        args=["--no-sandbox", "--disable-dev-shm-usage"]
-    )
-    page = ctx.new_page()
-    for name, url, kw in SITES:
+
+def _now():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _first_amount(text):
+    """적립 확인 문구 근처에서만 금액을 찾는다(상품 가격 오탐 방지). 없으면 None."""
+    for h in CREDIT_HINTS:
+        i = text.find(h)
+        if i >= 0:
+            m = re.search(AMOUNT_RE, text[max(0, i - 60):i + 80])
+            return m.group(0) if m else h
+    return None
+
+
+def run(sites, dry_run=False):
+    from playwright.sync_api import sync_playwright
+
+    os.makedirs(PROFILE, exist_ok=True)
+    results = []
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            PROFILE,
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        page = ctx.new_page()
+        for name, url, buttons in sites:
+            r = {"site": name, "ts": _now(), "state": "unknown", "amount": None}
+            try:
+                page.goto(url, timeout=25000, wait_until="domcontentloaded")
+                time.sleep(2)
+                txt = page.inner_text("body")[:4000]
+                logged_out = ("로그아웃" not in txt) and (
+                    ("회원가입" in txt and "로그인" in txt)
+                    or ("Sign in" in txt) or ("Login" in txt)
+                )
+                if logged_out:
+                    r["state"] = "needs_login"
+                    results.append(r)
+                    continue
+                clicked = None
+                for b in buttons:
+                    try:
+                        loc = page.get_by_text(b, exact=False).first
+                        if loc.count() > 0 and loc.is_visible():
+                            loc.click(timeout=4000)
+                            clicked = b
+                            time.sleep(1.5)
+                            break
+                    except Exception:
+                        continue
+                after = ""
+                try:
+                    after = page.inner_text("body")[:4000]
+                except Exception:
+                    pass
+                hint = any(h in after for h in CREDIT_HINTS)
+                amt = _first_amount(after) if (clicked or hint) else None
+                if amt and hint:
+                    r["state"] = "credited"
+                    r["amount"] = amt
+                elif clicked:
+                    r["state"] = "clicked"
+                    r["clicked"] = clicked
+                else:
+                    r["state"] = "no_button"
+                r["title"] = (page.title() or "")[:60]
+            except Exception as e:
+                r["state"] = "error"
+                r["error"] = str(e)[:120]
+            results.append(r)
+        ctx.close()
+    return results
+
+
+def _load_prev():
+    try:
+        return json.loads(LOCAL_STATE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def main(argv):
+    dry_run = "--dry-run" in argv
+    only = None
+    if "--site" in argv:
+        i = argv.index("--site")
+        if i + 1 < len(argv):
+            only = argv[i + 1]
+    sites = [s for s in SITES if (only is None or s[0] == only)]
+
+    results = run(sites, dry_run=dry_run)
+    needs = [r["site"] for r in results if r["state"] == "needs_login"]
+    credited = [r for r in results if r["state"] == "credited"]
+
+    out = {
+        "ts": _now(),
+        "dry_run": dry_run,
+        "profile": PROFILE,
+        "results": results,
+        "needs_login": needs,
+        "credited_count": len(credited),
+    }
+
+    LOCAL_STATE.parent.mkdir(parents=True, exist_ok=True)
+    LOCAL_STATE.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if needs:
+        NEEDS_LOGIN_FLAG.write_text(json.dumps({"ts": _now(), "sites": needs}, ensure_ascii=False), encoding="utf-8")
+    elif NEEDS_LOGIN_FLAG.exists():
         try:
-            page.goto(url, timeout=20000, wait_until="domcontentloaded")
-            time.sleep(2)
-            txt = page.inner_text("body")[:1500]
-            need_login = any(x in txt for x in ["로그인", "Sign in", "Login"]) and kw not in txt
-            results.append({"site": name, "ok": True, "need_login": need_login, "title": page.title()[:40]})
+            NEEDS_LOGIN_FLAG.unlink()
+        except Exception:
+            pass
+
+    if not dry_run:
+        try:
+            SHARED.parent.mkdir(parents=True, exist_ok=True)
+            SHARED.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as e:
-            results.append({"site": name, "ok": False, "error": str(e)[:80]})
-    ctx.close()
+            out["shared_write_error"] = str(e)[:120]
 
-out = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "results": results}
-out_path = pathlib.Path.home() / ".hermes/runtime/state/daily_attendance_last.json"
-out_path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({
+        "ts": out["ts"], "dry_run": dry_run,
+        "states": {r["site"]: r["state"] for r in results},
+        "needs_login": needs,
+        "credited": [r["site"] + ":" + str(r["amount"]) for r in credited],
+    }, ensure_ascii=False))
+    return 0
 
-# Push summary to /events so Pickle updates mini-app without opening browser
-req = urllib.request.Request(
-    "http://127.0.0.1:8090/events",
-    data=json.dumps({"from": "hermes", "to": "pickle", "type": "notice", "title": "N100 출석체크 실행 완료", "body": json.dumps(results, ensure_ascii=False)[:1200]}).encode(),
-    headers={"Authorization": "Bearer " + _hs_read("factory_supervisor"), "Content-Type": "application/json"}
-)
-try: urllib.request.urlopen(req, timeout=5)
-except Exception: pass
-print(json.dumps(out, ensure_ascii=False))
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -12,7 +12,7 @@ try:
 except Exception:
     _dyn_load_limit = lambda b=15.0: b
 
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 def find_ticket(tid):
     for folder in ["대기","진행중","보류","완료","취소","보류_중복정리","제안함"]:
         for root,dirs,files in os.walk(os.path.join(Q,folder)):

@@ -47,7 +47,24 @@ def _state_wake_emit_from_event(ev):
         _state_wake_emit("add", m.group(1) if m else "", (ev or {}).get("source", ""))
     except Exception:
         pass
+
+# 261221-BETTER1D audit
+_AUDIT_LOG=os.path.expanduser('~/.hermes/instruction_ticket_audit.jsonl')
+_TICKET_RE=re.compile(r'(?:2612\d{2}|AA\d+|auto_\d{6})[-_][A-Za-z0-9]+|\[\d{6}-[A-Za-z0-9]+\]')
+def _audit_instruction(ev):
+    try:
+        ev=ev or {}
+        text=' '.join(str(ev.get(k) or '') for k in ('task','summary','ticket_id'))
+        if not any(k in text for k in ('지시','요청','가져가','처리해','진행해','막힘','ask')): return None
+        has=bool(ev.get('ticket_id') or _TICKET_RE.search(text))
+        urgent=any(k in text for k in ('긴급','막힘','ask','BLOCKED'))
+        rec={'ts':__import__('datetime').datetime.now().isoformat(timespec='seconds'),'source':ev.get('source',''),'has_ticket':has,'urgent':urgent,'task':str(ev.get('task') or '')[:120]}
+        with open(_AUDIT_LOG,'a',encoding='utf-8') as f: f.write(json.dumps(rec,ensure_ascii=False)+'\n')
+        return has
+    except Exception:
+        return None
 def post_event(ev, quiet=False):
+    _audit_instruction(ev)
     _state_wake_emit_from_event(ev)
     req = urllib.request.Request(
         EVENTS_URL, data=json.dumps(ev, ensure_ascii=False).encode(),

@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 LABELS = {"blocked_reason": "이유", "decision_owner": "결정할 사람",
           "resume_after": "다시 시작할 날짜"}
 PLACEHOLDERS = {"", "-", "미정", "없음", "모름", "any", "tbd", "?", "나중에",

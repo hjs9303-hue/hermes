@@ -142,8 +142,17 @@ def main(argv=None):
         msg = ",".join(bad[:6])
         if apply:
             wake_app_qa(msg)
-        print("NG app_health_zero_check bad=%s" % msg)
-        return 1
+        # 261221-1345: 공개 주소(musewave-music.pages.dev) 시간초과는 바깥 회선 사정이지
+        # 이 서버 앱의 고장이 아니다. 그것만으로 rc=1 을 내면 zero-routines.service 가
+        # 통째로 failed 가 되고 자가치유 티켓이 다시 발행된다(오늘 하루 11회).
+        # 로컬 8082·정적 JS 문법 실패만 서비스 실패로 센다. 공개 주소 이상은 알림만 남긴다.
+        _soft_prefix = {n for n, _ in PUBLIC_TARGETS} | {"urls"}
+        hard = [b for b in bad if b.split("=", 1)[0] not in _soft_prefix]
+        if hard:
+            print("NG app_health_zero_check bad=%s" % ",".join(hard[:6]))
+            return 1
+        print("WARN app_health_zero_check 공개주소 지연=%s (로컬·JS 정상)" % msg)
+        return 0
     total = len(LOCAL_TARGETS) + len(PUBLIC_TARGETS)
     print("OK app_health_zero_check %d/%d HTTP200+JS" % (total, total))
     return 0

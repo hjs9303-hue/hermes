@@ -1,5 +1,5 @@
 import glob,os,re,collections,time,json
-ROOT="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+ROOT="/home/fred9303/.hermes/local_queue/백로그_큐"
 DASH=os.path.expanduser("~/.hermes/services/runtime/dashboard")
 STATES=("대기","진행중","보류","완료")
 OWNERS={"pickle","pickle_2","pickle_3","pickle_4","muse","muse_2","keyring","keyring_2","keyring_3","keyring_4","keyring_5","queuing","queuing_2","hermes","hermes_2","nvidia_team","gemini","미분류"}

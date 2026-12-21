@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-Q = Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+Q = Path('/home/fred9303/.hermes/local_queue/백로그_큐')
 FOLDERS = ['대기', '진행중', '완료', '보류', '보류_중복정리', '취소', '제안함', '증거']
 TABLE = 'ticket_index'
 AUDIT = 'ticket_index_audit'

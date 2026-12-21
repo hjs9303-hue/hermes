@@ -7,7 +7,7 @@
 """
 import glob, json, os, re, sys, time
 
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 OUT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/장부하나_병행"
 USAGE = "사용법: python3 queue_mirror.py  (인자 없음=거울 생성, -h/--help=사용법만)"
 

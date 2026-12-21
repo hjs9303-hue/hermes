@@ -3,11 +3,12 @@
 import datetime, pathlib, re, subprocess, sys
 HOME = pathlib.Path.home()
 STAGES = [
+    ("06:35 전 앱 검수", "full_app_qa.log"),
     ("08:40 백업 보고", "backup_daily_report.log"),
     ("08:50 실패 집계", "automation_failure_digest.log"),
     ("08:55 백업 검수", "backup_visibility_qa.log"),
-    ("09:00 증거 지표", "evidence_metrics.log"),
-    ("09:02 결정·설계 지표", "decision_design.log"),
+    ("09:05 증거 지표(통합러너)", "evidence_metrics.log"),
+    ("09:05 결정·설계 지표(통합러너)", "decision_design.log"),
     ("09:05 검수 표본", "evidence_sample.log"),
     ("09:07 자동조율", "auto_coord.log"),
     ("09:10 대기 점검", "wait_audit.log"),
@@ -27,13 +28,13 @@ def stage_line(name, log, today):
     # 오늘 날짜가 찍힌 줄 중 실패 표시를 찾는다 (마지막 줄만 보던 문제 수리)
     todays = [l for l in lines if today in l] or lines[-20:]
     fails = [l for l in todays if FAIL_RE.search(l)]
-    last = lines[-1][:140] if lines else "(기록 없음)"
+    last = lines[-1][:320] if lines else "(기록 없음)"  # 단순화B: 개별 보고 통합분 본문 보존
     if fails:
-        return f"- {name}: ❌ 실패 {len(fails)}건 예) {fails[-1][:140]}"
+        return f"- {name}: ❌ 실패 {len(fails)}건 예) {fails[-1][:320]}"
     return f"- {name}: ✅ {last}"
 def main():
     today = datetime.date.today().isoformat()
-    parts = [f"[아침 요약 {today}] 무토큰 파이프라인"]
+    parts = [f"[아침 요약 {today}] 무토큰 파이프라인 (개별 아침 보고 통합본)"]
     parts += [stage_line(n, l, today) for n, l in STAGES]
     msg = "\n".join(parts)
     print(msg)

@@ -360,7 +360,7 @@ ASK_MAX_HOPS = 3          # 티켓당 질문(왕복) 상한 (261219-S12: 3회 �
 ASK_DEDUPE_SEC = 600      # 같은 질문 10분 내 중복 금지
 ASK_UNANSWERED_SEC = 600  # 261219-S12: 질문 10분 무응답이면 총괄로 자동 에스컬레이션
 CONV_DIR = (_SSOT.get("shared_root") or "/mnt/nas_10tb/hermes/04_에이전트_협업/공유") + "/대화록"
-QUEUE_ROOT = _SSOT.get("queue_root") or "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE_ROOT = _SSOT.get("queue_root") or "/home/fred9303/.hermes/local_queue/백로그_큐"
 
 
 def _hgetall_dict(key):

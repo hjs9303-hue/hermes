@@ -30,7 +30,7 @@ HERMES = HOME / ".hermes"
 STATUS_DIR = HERMES / "worker_status"
 STATE_DIR = HERMES / "state"
 DIRECTIVES = STATE_DIR / "worker_directives.json"
-QUEUE_ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS_PATH = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 KST = timezone(timedelta(hours=9))
 
@@ -59,6 +59,193 @@ ROSTER = ("pickle", "pickle_2", "pickle_3", "pickle_4", "keyring", "keyring_2",
           "gemini_agent", "gemini_auto", "gemini_auto_2")
 
 _TS = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})")
+
+# ---------- 261221-BN-LIMIT1: 한도초과 오해제 방지 + 서킷브레이커 ----------
+# 2026-12-21 16:51 지우님 지시(keyring_4 한도초과 오해제 사고).
+#   LIMIT_GUARD_V1=0 (환경변수 또는 이 상수) 이면 즉시 OFF — 옛 판정 그대로.
+LIMIT_GUARD_V1 = int(os.environ.get("LIMIT_GUARD_V1", "1") or 1)
+# 261221-AUTO-HEAL1: 유령 quiet·옛 별칭 human 자동 idle 복구 (0 이면 즉시 OFF)
+AUTO_HEAL_V1 = int(os.environ.get("AUTO_HEAL_V1", "1") or 1)
+LEGACY_HUMAN_ALIASES = frozenset({"pickle", "queing", "queuing_3", "hermes"})
+GHOST_QUIET_MIN = 5
+HUMAN_FRESH_MIN = 360
+LIMIT_STATES = ("limit", "quota", "limit_waiting")
+LIMIT_RE = re.compile(r"(rate[\s_-]?limit|quota|\b429\b|한도\s*(초과|소진)|포인트\s*한도)", re.I)
+LIMIT_BACKOFF = (1800, 7200)   # 재잠금 1회 30분 → 2회 2시간 → 3회부터 다음 자정
+def _locks_path():
+    return STATE_DIR / "limit_locks.json"   # 상태 파일을 watcher 가 덮어도 잠금이 남는 자리
+
+
+def _load_locks() -> dict:
+    try:
+        d = json.loads(_locks_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_locks(d: dict) -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _locks_path().with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, _locks_path())
+    except Exception:
+        pass
+
+
+def _lock_record(worker: str, until_ts: int, why: str = "", strikes: int = 0) -> None:
+    d = _load_locks()
+    cur = d.get(worker) or {}
+    d[worker] = {"until_ts": int(until_ts), "since": cur.get("since") or iso(),
+                 "strikes": strikes or cur.get("strikes") or 1, "why": why[:120]}
+    _save_locks(d)
+
+
+def _drop_lock_record(worker: str) -> None:
+    d = _load_locks()
+    if worker in d:
+        d.pop(worker, None)
+        _save_locks(d)
+
+
+def _limit_status(st: dict) -> bool:
+    """상태 파일이 '한도초과 잠금' 인가. source=human_jiwoo 도 한도 지시로 본다."""
+    s = str(st.get("status") or "").strip().lower()
+    if s in LIMIT_STATES or "limit" in s:
+        return True
+    if str(st.get("source") or "").strip().lower() == "human_jiwoo":
+        return True
+    # 감시자가 worker_verdict 판정을 human 으로 옮겨 적은 경우(노트에 표식)도 한도 잠금으로 본다.
+    # (안 그러면 watcher 가 status 를 human 으로 덮은 뒤 한도 가드가 풀린다)
+    if "한도초과 잠금" in str(st.get("note") or ""):
+        return True
+    return False
+
+
+def next_reset_at(worker: str, ref: datetime | None = None) -> datetime | None:
+    """다음 도래 리셋 시각: keyring* 00:00, pickle* 04:00 (지우님 확정 규칙)."""
+    ref = ref or now()
+    if worker in WEEKLY_WORKERS:
+        return None
+    hh = CHARGE_HOUR.get(worker, 0)
+    cand = ref.replace(hour=hh, minute=0, second=0, microsecond=0)
+    if cand <= ref:
+        cand += timedelta(days=1)
+    return cand
+
+
+def limit_locked(worker: str, ref: datetime | None = None) -> dict:
+    """한도초과 잠금이 아직 유지돼야 하는지. 과거 reset_at 만으로는 안 푼다.
+    푸는 증거는 둘 중 하나: limit_probe_ok(실제 1회 프로브/로그 무에러) 또는
+    limit_cleared_at(사람이 명시 해제). 없으면 cooldown_until_ts·다음 리셋까지 잠근다."""
+    ref = ref or now()
+    if not LIMIT_GUARD_V1:
+        return {"locked": False, "why": "LIMIT_GUARD_V1=0 (OFF)"}
+    st = read_status(worker)
+    if str(st.get("limit_probe_ok") or "").strip().lower() in ("1", "true", "yes") or parse_ts(st.get("limit_cleared_at")) is not None:
+        _drop_lock_record(worker)
+        return {"locked": False, "why": "프로브 성공·명시 해제 기록 있음"}
+    rec = _load_locks().get(worker)
+    if rec:
+        # 상태 파일을 watcher 가 quiet/idle 로 덮어도 잠금 기록은 남는다.
+        try:
+            if float(rec.get("until_ts") or 0) > ref.timestamp():
+                return {"locked": True,
+                        "until": datetime.fromtimestamp(float(rec["until_ts"]), tz=KST).strftime("%Y-%m-%d %H:%M"),
+                        "until_ts": int(rec["until_ts"]), "since": str(rec.get("since") or ""),
+                        "why": "한도초과 잠금 유지(기록) — 해제 예정 " + str(rec.get("until") or "")}
+        except Exception:
+            pass
+        # 기한이 지났으면 기록을 푼다(프로브 불필요 — 기한이 해제 조건).
+        _drop_lock_record(worker)
+    if not _limit_status(st):
+        return {"locked": False, "why": "한도 상태 아님"}
+    if str(st.get("limit_probe_ok") or "").strip().lower() in ("1", "true", "yes"):
+        return {"locked": False, "why": "프로브 성공 확인됨"}
+    if parse_ts(st.get("limit_cleared_at")) is not None:
+        return {"locked": False, "why": "명시 해제 기록 있음"}
+    until = None
+    try:
+        cd = float(st.get("cooldown_until_ts") or 0)
+        if cd > ref.timestamp():
+            until = datetime.fromtimestamp(cd, tz=KST)
+    except Exception:
+        until = None
+    if until is None:
+        until = next_reset_at(worker, ref)
+    return {"locked": True, "until": _fmt(until), "until_ts": (int(until.timestamp()) if until else 0),
+            "since": str(st.get("updated_at") or ""),
+            "why": "한도초과 잠금 — 과거 reset_at 만으로 해제하지 않음"}
+
+
+def _limit_notify(worker: str, until_txt: str, reason: str) -> dict:
+    """총괄팀·pickle_3 인박스로 한도 잠금 1줄 통지. 실패해도 판정은 멈추지 않는다."""
+    msg = "[%s] 한도초과 재잠금 — 해제 예정 %s · %s" % (worker, until_txt or "-", (reason or "")[:120])
+    out = {}
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import team_bus
+        out["총괄팀"] = team_bus.publish("총괄팀", msg, source="worker_verdict")
+        out["pickle_3"] = team_bus.publish("pickle_3", msg, source="worker_verdict")
+        out["pickle_4"] = team_bus.publish("pickle_4", msg, source="worker_verdict")
+    except Exception as exc:
+        out["error"] = str(exc)[:100]
+    return out
+
+
+def note_limit_hit(worker: str, evidence: str = "", ref: datetime | None = None,
+                   notify: bool = True) -> dict:
+    """서킷브레이커: 로그·핑에 한도오류가 다시 잡히면 즉시 한도 잠금.
+    백오프 30분 → 2시간 → 다음 자정(또는 +12시간). 상태 파일에 limit_strikes 를 센다."""
+    ref = ref or now()
+    if not LIMIT_GUARD_V1:
+        return {"locked": False, "why": "LIMIT_GUARD_V1=0 (OFF)"}
+    st = read_status(worker)
+    strikes = int(st.get("limit_strikes") or 0) + 1
+    if strikes <= len(LIMIT_BACKOFF):
+        until = ref + timedelta(seconds=LIMIT_BACKOFF[strikes - 1])
+    else:
+        until = next_reset_at(worker, ref) or (ref + timedelta(hours=12))
+    rec = dict(st)
+    rec.update({
+        "worker": worker,
+        "status": "limit",
+        "ticket": st.get("ticket"),
+        "reset_at": until.strftime("%Y-%m-%d %H:%M"),
+        "cooldown_until_ts": int(until.timestamp()),
+        "limit_strikes": strikes,
+        "updated_at": ref.replace(microsecond=0).isoformat(),
+        "last_seen": st.get("last_seen") or ref.replace(microsecond=0).isoformat(),
+        "source": "limit_guard",
+        "note": "한도 오류 재잠금(서킷브레이커): " + (evidence or "")[:120],
+    })
+    rec.pop("limit_probe_ok", None)
+    try:
+        _lock_record(worker, int(until.timestamp()), why=evidence or "", strikes=strikes)
+    except Exception:
+        pass
+    tmp = (STATUS_DIR / (worker + ".json")).with_suffix(".tmp")
+    STATUS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, STATUS_DIR / (worker + ".json"))
+    until_txt = until.strftime("%Y-%m-%d %H:%M")
+    nl = _limit_notify(worker, until_txt, evidence) if notify else {}
+    return {"locked": True, "strikes": strikes, "until": until_txt, "until_ts": int(until.timestamp()),
+            "notify": nl}
+
+
+def relock_if_limit_text(worker: str, text: str, ref: datetime | None = None,
+                         notify: bool = True) -> dict | None:
+    """워커 로그/tmux 출력 글에 한도오류가 보이면 재잠금. 없으면 None."""
+    if not LIMIT_GUARD_V1 or not text:
+        return None
+    m = LIMIT_RE.search(str(text))
+    if not m:
+        return None
+    line = next((ln.strip() for ln in str(text).splitlines() if LIMIT_RE.search(ln)), m.group(0))
+    return note_limit_hit(worker, evidence=line[:120], ref=ref, notify=notify)
 
 
 def now() -> datetime:
@@ -318,7 +505,31 @@ def last_activity(worker: str, ref: datetime | None = None) -> tuple[datetime | 
 
 # ---------- 판정 ----------
 KR = {"working": "일하는 중", "idle": "빈손", "human": "휴먼 처리", "resting": "쉬는 중",
-      "suspect_no_record": "기록 없음 의심", "suspect_quiet": "조용함 의심"}
+      "suspect_no_record": "기록 없음 의심", "suspect_quiet": "조용함 의심",
+      "limit": "한도 잠금"}
+
+
+
+def wake_fail_recent(worker, ref=None, ttl_min=30):
+    """261220-WAKE2: ~/.hermes/state/wake_fail.log 의 최근 깨우기 실패 1건."""
+    try:
+        ref = ref or now()
+        p = STATE_DIR / "wake_fail.log"
+        if not p.is_file():
+            return None
+        last = None
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]:
+            parts = line.split("\t")
+            if len(parts) >= 3 and parts[1] == worker:
+                last = parts
+        if not last:
+            return None
+        at = parse_ts(last[0])
+        if at is None or (ref - at).total_seconds() > ttl_min * 60:
+            return None
+        return {"at": at, "reason": last[2]}
+    except Exception:
+        return None
 
 
 def judge(worker: str, ref: datetime | None = None) -> dict:
@@ -354,7 +565,24 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
     _dir_at = parse_ts(d.get("at")) if d else None
     _active = act_age is not None and act_age <= ACTIVE_MIN and \
         (not is_human or _dir_at is None or (act is not None and act > _dir_at))
-    if _active:
+    _lg = limit_locked(worker, ref) if LIMIT_GUARD_V1 else {"locked": False}
+    if _lg.get("locked"):
+        try:
+            if worker not in _load_locks():
+                _ut = int(_lg.get("until_ts") or 0) or int((next_reset_at(worker, ref) or (ref + timedelta(hours=12))).timestamp())
+                _lock_record(worker, _ut, why=str(_lg.get("why") or ""))
+        except Exception:
+            pass
+        # 261221-BN-LIMIT1: 한도초과 잠금은 과거 reset_at 만으로 풀지 않는다.
+        #   잠금 시각(updated_at) 뒤에 본인 활동(진행 기록·본인 알림)이 실제로 보이면 그때만 복귀.
+        _lock_at = parse_ts(_lg.get("since"))
+        if _active and _lock_at is not None and act is not None and act > _lock_at:
+            state = "working" if ticket else "idle"
+            why = "한도 잠금 시각(%s) 뒤 본인 활동 확인 → 복귀" % _fmt(_lock_at)
+        else:
+            state = "human"
+            why = "한도초과 잠금 유지(오해제 방지) — 해제 예정 %s" % (_lg.get("until") or "")
+    elif _active:
         state = "working" if ticket else "idle"
         why = ("마지막 활동 %d분 전(%s)" % (int(act_age), act_basis)) + \
               (" · 휴먼 지시보다 최근 활동 우선" if is_human else "")
@@ -369,7 +597,11 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
         else:
             state, why = "idle", "핑 무응답 기록 %d분 TTL 지남 → 빈손 복귀(하루 잠금 아님)" % TICKET_WAKE_HUMAN_TTL_MIN
     elif is_human and chg_passed:
-        state, why = "idle", "휴먼 지시가 있었지만 충전 시간(%s)이 지나 빈손으로 자동 전환" % chg_txt
+        if _lg.get("locked"):
+            state, why = ("human", "휴먼 지시 + 한도초과 잠금 유지(오해제 방지) — 해제 예정 %s"
+                          % (_lg.get("until") or ""))
+        else:
+            state, why = "idle", "휴먼 지시가 있었지만 충전 시간(%s)이 지나 빈손으로 자동 전환" % chg_txt
     elif ticket:
         state, why = "suspect_no_record", "티켓 %s 보유 · 마지막 활동 30분 초과" % ticket
     elif act_age is not None and act_age > SUSPECT_MIN and chg_passed:
@@ -377,6 +609,30 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
     else:
         state, why = "resting", "티켓 없음 · 마지막 활동 30분 초과"
 
+    # 261221-AUTO-HEAL1: 유령 quiet / 옛 별칭 human 자동 idle 복구
+    if AUTO_HEAL_V1 and not _lg.get("locked"):
+        _st = str(st.get("status") or "").strip().lower()
+        _held = held_ticket(worker)
+        if _st == "quiet" and not _held:
+            _upd = parse_ts(st.get("updated_at") or st.get("last_seen"))
+            if _upd is not None and (ref - _upd).total_seconds() / 60.0 >= GHOST_QUIET_MIN:
+                state = "idle"
+                why = "유령 quiet(진행중 티켓 없음) %d분 경과 → idle 복구" % int((ref - _upd).total_seconds() / 60.0)
+        elif state == "human" and is_human and worker in LEGACY_HUMAN_ALIASES:
+            _stored = (load_directives() or {}).get(worker) or {}
+            _genuine = str(_stored.get("kind") or "").lower() == "human"
+            _sreset = parse_ts(_stored.get("reset_at")) if _stored else None
+            if (not _genuine) or (_sreset is not None and _sreset <= ref):
+                state = "idle"
+                why = "옛 별칭 %s 휴먼 고착(저장 지시 없음/기한 지남) → idle 복구" % worker
+    # 261220-WAKE2: 깨우기 실패 기록이 있고 그 뒤 본인 활동이 없으면 빈손으로 세지 않는다
+    _wf = wake_fail_recent(worker, ref)
+    if _wf and state == "idle":
+        _wf_at = _wf.get("at")
+        if act is None or (_wf_at is not None and act <= _wf_at):
+            state = "suspect_quiet"
+            why = "깨우기 실패(%s %s) 뒤 활동 없음 — 못 깨운 담당은 배정 제외" % (
+                _wf.get("reason") or "", _fmt(_wf_at) if _wf_at else "")
     return {"worker": worker, "state": state, "state_kr": KR.get(state, state),
             "working": state == "working",
             "reclaim_candidate": state == "suspect_no_record" or (state == "human" and bool(ticket)),
@@ -487,6 +743,39 @@ def _selftest() -> int:
         (QUEUE_ROOT / "진행중" / "gemini_auto").mkdir(parents=True, exist_ok=True)
         (QUEUE_ROOT / "진행중" / "gemini_auto" / "261217-SL06_x.md").write_text("x", encoding="utf-8")
         check("SL06 든 티켓 인식", held_ticket("gemini_auto") == "261217-SL06")
+        # 12) 261221-BN-LIMIT1: 한도 상태는 지난 reset_at 만으로 idle 이 되지 않는다
+        (QUEUE_ROOT / "진행중" / "gemini_auto" / "261217-SL06_x.md").unlink()
+        put("keyring_1", "limit", "2026-12-16T23:00:00+09:00", "2026-12-17 00:00")
+        v = judge("keyring_1", ref)
+        check("한도 상태 · 지난 reset_at → 오해제 안 됨", v["state"] == "human" and not v["assignable"])
+        # 13) 프로브 성공 증거가 있으면 푼다
+        (STATUS_DIR / "keyring_1.json").write_text(json.dumps({
+            "worker": "keyring_1", "status": "limit", "limit_probe_ok": True,
+            "updated_at": "2026-12-16T23:00:00+09:00"}, ensure_ascii=False), encoding="utf-8")
+        v = judge("keyring_1", ref)
+        check("limit_probe_ok → 잠금 해제", v["state"] != "human")
+        # 14) human 지시 + status limit 도 오해제 안 됨
+        put("keyring_1", "limit", "2026-12-16T23:00:00+09:00", "2026-12-17 00:00")
+        set_directive("keyring_1", "human", "2026-12-17 00:00", "한도 소진")
+        v = judge("keyring_1", ref)
+        check("한도 상태 + human 지시 → 잠금 유지", v["state"] == "human")
+        set_directive("keyring_1", "return")
+        # 15) 서킷브레이커: 30분 → 2시간 → 다음 자정
+        r1 = note_limit_hit("keyring_1", "429 rate limit", ref=ref, notify=False)
+        check("재잠금 1회 30분", r1["strikes"] == 1 and r1["until_ts"] - int(ref.timestamp()) == 1800)
+        r2 = note_limit_hit("keyring_1", "quota", ref=ref, notify=False)
+        check("재잠금 2회 2시간", r2["strikes"] == 2 and r2["until_ts"] - int(ref.timestamp()) == 7200)
+        r3 = note_limit_hit("keyring_1", "한도 초과", ref=ref, notify=False)
+        check("재잠금 3회 다음 자정", r3["until"] == "2026-12-18 00:00")
+        # 16) 로그 글에 한도오류가 없으면 안 잠근다
+        check("한도문구 없음 → 재잠금 안 함", relock_if_limit_text("keyring_1", "정상 동작", ref=ref, notify=False) is None)
+        # 17) LIMIT_GUARD_V1=0 이면 옛 판정(idle)
+        global LIMIT_GUARD_V1
+        put("keyring_1", "limit", "2026-12-16T23:00:00+09:00", "2026-12-17 00:00")
+        LIMIT_GUARD_V1 = 0
+        v = judge("keyring_1", ref)
+        LIMIT_GUARD_V1 = 1
+        check("LIMIT_GUARD_V1=0 → OFF(옛 판정)", v["state"] != "human")
     STATUS_DIR, STATE_DIR, DIRECTIVES, QUEUE_ROOT, EVENTS_PATH = keep
     print("SELF-TEST " + ("OK" if ok else "FAILED"))
     return 0 if ok else 1
@@ -505,9 +794,23 @@ def _main(argv=None) -> int:
     p_show.add_argument("who", nargs="*")  # 261221-405: verify_cmd 의 다중 이름 허용
     p_show.add_argument("--json", action="store_true")
     sub.add_parser("selftest", help="규칙 시험")
+    p_lh = sub.add_parser("limit-hit", help="한도 오류 재잠금(서킷브레이커): limit-hit <who> [--text 글]")
+    p_lh.add_argument("who")
+    p_lh.add_argument("--text", default="")
+    p_lh.add_argument("--no-notify", action="store_true")
+    p_lc = sub.add_parser("limit-state", help="한도 잠금 상태 보기: limit-state <who>")
+    p_lc.add_argument("who")
     a = ap.parse_args(argv)
     if a.cmd == "selftest":
         return _selftest()
+    if a.cmd == "limit-hit":
+        txt = a.text or "한도 초과(수동 기록)"
+        print(json.dumps(note_limit_hit(a.who, txt, notify=not a.no_notify),
+                         ensure_ascii=False))
+        return 0
+    if a.cmd == "limit-state":
+        print(json.dumps(limit_locked(a.who), ensure_ascii=False))
+        return 0
     if a.cmd == "set":
         rec = set_directive(a.who, a.kind, a.reset_at, a.note)
         print(json.dumps(rec, ensure_ascii=False))

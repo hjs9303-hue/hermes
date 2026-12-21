@@ -56,6 +56,11 @@ CHECKS = [
     # 원장·파일잠금·ready 누수가 재발하면 누수검수에 숫자로 드러나게 한다.
     ('원장동기화', ['queue_db.py', 'check', '--apply']),
     ('누수검수', ['queue_leak_check.py']),
+    # 261221 muse_4: 재선점·touch만 반복하고 진척 없는 점유를 5분 묶음에서 회수·재배정.
+    # 진척 지문 120분 무변화+묻기 30분 유예 뒤에만 움직인다(오회수 가드 내장).
+    ('좀비점유', ['zombie_claim_reclaimer.py', '--apply']),
+    # 261221 muse_4: boot_ack 미확인 추적도 같은 묶음에서(명단 변화·24h 경과 때만 공지).
+    ('boot_ack추적', ['boot_ack_followup.py']),
     # 261219-963 (keyring1-3): 폴더 읽기 전용 병행 장부 거울(공유/장부하나_병행/ticket_mirror.json).
     # 새 타이머 없이 5분 묶음에 얹는다. 토큰 0, 원본 폴더는 읽기만.
     ('병행장부', ['queue_mirror.py']),
@@ -91,7 +96,7 @@ def run(args):
 
 def check_pending_debates_ntfy():
     try:
-        prop = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함")
+        prop = Path("/home/fred9303/.hermes/local_queue/백로그_큐/제안함")
         cands = list(prop.glob("토론_*.md"))
         if len(cands) < 5:
             return
@@ -419,7 +424,7 @@ def _daily_10pm_ntfy_summary():
         sm = ws.get("summary", {})
         done24 = (sm.get("completed") or {}).get("last24h", 0)
         wait_cnt = (sm.get("tickets") or {}).get("waiting", 0)
-        prop_cnt = len(list(_pl.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함").glob("*.md")))
+        prop_cnt = len(list(_pl.Path("/home/fred9303/.hermes/local_queue/백로그_큐/제안함").glob("*.md")))
         msg = f"오늘 24h 완료 {done24}건 · 남은 대기 {wait_cnt}건 · 새 제안 {prop_cnt}건"
         req = _ur.Request(
             "http://127.0.0.1:8093/jiwoo-alert",

@@ -19,7 +19,7 @@ import fcntl
 import pathlib
 import sys
 
-Q_DEFAULT = pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+Q_DEFAULT = pathlib.Path('/home/fred9303/.hermes/local_queue/백로그_큐')
 SCRIPTS = pathlib.Path.home() / '.hermes' / 'scripts'
 
 

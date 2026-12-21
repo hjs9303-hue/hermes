@@ -2,7 +2,7 @@
 """대기 티켓 ready 누락·비표준 복구 (0원). 기본 미리보기, --apply 실제 적용.
 민감·결정 건은 건드리지 않는다."""
 import os, re, sys
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐/대기"
 SENS = ("비밀번호", "삭제", "구매", "결제", "키 발급", "키발급", "지우님 결정", "decision_owner")
 def main():
     _args = sys.argv[1:]

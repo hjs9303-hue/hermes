@@ -9,7 +9,7 @@ import glob, json, os, shutil, sqlite3, subprocess, sys, time
 HOME = os.path.expanduser("~")
 S = os.path.join(HOME, ".hermes", "scripts")
 STATE = os.path.join(HOME, ".hermes", "state", "zero_toolkit_probe.json")
-OUT_MD = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/증거/2026-12-19_AA009_무토큰_도구_묶음_실측.md"
+OUT_MD = "/home/fred9303/.hermes/local_queue/백로그_큐/증거/2026-12-19_AA009_무토큰_도구_묶음_실측.md"
 
 
 def exists(*paths):

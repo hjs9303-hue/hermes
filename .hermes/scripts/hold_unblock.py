@@ -23,7 +23,7 @@ def main():
     except Exception:
         d = {"error": (r.stdout or r.stderr or "")[-300:], "rc": r.returncode}
     released = list(d.get("promoted_from_hold") or [])
-    kept = [{"file": x, "why": "대기 상한(45) 여유 없음"}
+    kept = [{"file": x, "why": "대기 상한(50) 여유 없음"}
             for x in (d.get("promotable_kept_cap") or [])]
     out = {"apply": a.apply, "released": released, "kept": kept,
            "unlocked": d.get("unlocked") or [],

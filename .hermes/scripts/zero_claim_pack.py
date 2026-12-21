@@ -15,7 +15,7 @@ import argparse, json, re, sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-Q = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+Q = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 KST = timezone(timedelta(hours=9))
 SENSITIVE = ["비밀번호", "삭제", "구매", "결제", "키 발급", "키발급"]
 EXCLUDE_WORKERS = {"keyring", "keyring_3", "hermes", "hermes_2"}

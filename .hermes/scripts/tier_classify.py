@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """대기 티켓을 가벼운 일과 무거운 일로 나누는 무토큰 분류기 (261219-TIER). 읽기 전용."""
 import glob, os, re, sys
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 LIGHT=("문서","정리","검수","자료","조사","선작업","대조","목록","보고","흡수","지도")
 HEAVY=("엔진","queue_board","보안","배포","마이그레이션","단일화","게이트","잠금","핵심 코드","구조개선")
 def classify(path):

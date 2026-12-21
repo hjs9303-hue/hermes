@@ -27,7 +27,8 @@ def main():
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     top = ", ".join(r[2] for r in rows[:5])
     msg = f"[무토큰 재검토] 오래된/막힌 대기 후보 {len(rows)}건. 우선: {top}. 보고서 {report.name}"
-    subprocess.run([sys.executable, str(pathlib.Path.home()/".hermes/scripts/team_bus.py"),
-                    "send", "#총괄", msg, "--from", "muse_4"], capture_output=True, timeout=60)
+    if "--no-send" not in sys.argv:  # 단순화B: 아침 요약에 통합
+        subprocess.run([sys.executable, str(pathlib.Path.home()/".hermes/scripts/team_bus.py"),
+                        "send", "#총괄", msg, "--from", "muse_4"], capture_output=True, timeout=60)
     print(msg)
 if __name__ == "__main__": main()

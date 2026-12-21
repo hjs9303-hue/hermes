@@ -2,7 +2,7 @@
 import pathlib, re, time, difflib, json, collections
 from pathlib import Path
 
-base = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+base = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 
 # 1. Duplicate ticket scanner in 대기/
 wait_files = sorted((base / "대기").rglob("*.md"))
@@ -153,7 +153,7 @@ print("SHARE_CLUTTER_CLEANED:", _clean_share_clutter())
 def _promote_repeated_lessons():
     from collections import Counter as _Ctr
     lp = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/lessons_learned.jsonl")
-    prop_dir = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함")
+    prop_dir = Path("/home/fred9303/.hermes/local_queue/백로그_큐/제안함")
     if not lp.exists() or not prop_dir.exists():
         return 0
     rows = [json.loads(l) for l in lp.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -305,7 +305,8 @@ _L3_DRY = _l3_os.environ.get("LOOP3_DRY") == "1"
 # 검사에서 빼는 폴더: 백업·보관, 그리고 티켓이 하루에도 수십 번 드나드는 큐 폴더.
 _L3_SKIP_DIRS = ("backups", "백업", "_archive", "__pycache__", "99_구판", "아카이브", "아카이브_옛문서",
                  "완료", "보류", "진행중", "취소", "증거", "_티켓백업", "메시지함",
-                 "실패기록", "결정기록", "워커_패치결과", "보류_중복정리")
+                 "실패기록", "결정기록", "워커_패치결과", "보류_중복정리",
+                 "02_지식_그물망_조사지도")  # 2026-12-21 muse_4: 제미나이_함 동기화 사본 색인(원본은 조사지도/)이라 링크 대상이 없어 깨진링크 929건 오탐
 # 문서가 아니라 '값'을 적은 자리라 없는 경로가 정상인 것들(인우·flag 는 열지도 않는다).
 _L3_LINK_PLACEHOLDER = {"링크", "링크주소", "url", "link", "path", "경로", "...", "…", "타임스탬프",
                         "문제", "해설"}  # 261219-984: 교재 파일명 끝 (문제)/(해설) 표기, 링크 아님
@@ -347,6 +348,10 @@ def _l3_md_files():
             # (규칙 문서 세 개만 남긴다). 이렇게 해야 '같은 내용이면 다시 안 올림'이 실제로 지켜진다.
             if "백로그_큐" in p.parts and p.name not in _L3_QUEUE_DOCS:
                 continue
+            # 2026-12-21 doclint: 공유/ 안에 큐를 통째로 복사해 둔 '백로그_큐_nas_backup_*'
+            # 폴더가 생겨 그 사본 문서들의 상대링크가 전부 깨진 링크(929건)로 잡혔다. 사본은 뺀다.
+            if any(pt.startswith("백로그_큐_nas_backup") for pt in p.parts):
+                continue
             out.append(p)
     except OSError:
         pass
@@ -365,7 +370,18 @@ _L3_KNOWN_DOCS = ("00_README_에이전트_필독.md", "시스템_헌법.md",
 def _l3_scan_docs():
     """(깨진 링크, 없는 정본 참조, 없는 경로, 빈 문서)를 모은다. 읽기만 한다."""
     broken, missing_canon, dead_path, empty = [], [], [], []
-    canon_present = {p.name for p in _L3_SHARE.glob("구조_현행_*.md") if ".bak" not in p.name}
+    # 2026-12-21 doclint: 정본이 아카이브_옛문서/ 로 옮겨진 뒤에도 옛 정본 인용이
+    # '없는 정본 참조'로 잡혔다(19건 전부 오탐). 아카이브까지 정본 존재로 센다.
+    canon_present = set()
+    for _base in (_L3_SHARE, _L3_SHARE / "아카이브_옛문서"):
+        try:
+            for _p in _base.glob("구조_현행_*.md*"):
+                _nm = _p.name
+                if ".bak" in _nm:
+                    continue
+                canon_present.add(_nm.split(".failed")[0])
+        except OSError:
+            pass
     for p in _l3_md_files():
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -373,7 +389,9 @@ def _l3_scan_docs():
             continue                      # 검사 중에 큐가 옮겨 갈 수 있다
         rel = str(p.relative_to(_L3_SHARE))
         if len(text.strip()) < 150:
-            if not rel.startswith("대화록/"):
+            # 2026-12-21 doclint: 03_프로젝트별_설계방/ 의 '경계 선언' 문서는 일부러 짧다.
+            _is_stub = ("## 이 앱의 경계" in text) or rel.startswith("대화록/")
+            if not _is_stub:
                 empty.append((rel, len(text.strip())))
             continue
         for no, line in enumerate(text.splitlines(), 1):
@@ -395,7 +413,9 @@ def _l3_scan_docs():
                     continue      # 더 새 정본이 있다 = 옛 정본을 인용한 역사 기록
                 missing_canon.append((rel, ref))
         for name in _L3_KNOWN_DOCS:
-            if name in text and not (_L3_SHARE / name).exists():
+            # 2026-12-21 doclint: 핵심 문서도 아카이브_옛문서/ 로 옮겨졌다. 두 자리를 다 본다.
+            if name in text and not ((_L3_SHARE / name).exists()
+                                     or (_L3_SHARE / "아카이브_옛문서" / name).exists()):
                 missing_canon.append((rel, name))
         for raw in set(_L3_BT_PATH.findall(text)):
             if rel.startswith("대화록/"):
@@ -403,6 +423,10 @@ def _l3_scan_docs():
             x = raw.strip()
             if not x.startswith(("/home/", "/mnt/", "/tmp/", "/opt/")):
                 continue
+            if x.startswith("/tmp/"):
+                continue          # 2026-12-21 doclint: /tmp 는 실행 중 임시 자리 — 정본 경로가 아니다
+            if x.startswith("/tmp/"):
+                continue          # 2026-12-21 doclint: /tmp 는 실행 중 임시 자리 — 정본 경로가 아니다
             if any(m in x for m in _L3_PATH_SKIP_MARK) or x.endswith("/"):
                 continue
             if "/백로그_큐/" in x:

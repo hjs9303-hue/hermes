@@ -32,7 +32,7 @@ if os.getloadavg()[0] >= _dyn_load_limit(15.0):
     print("SCOUT_SKIP_HIGH_LOAD")
     raise SystemExit(0)
 
-q_wait = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기")
+q_wait = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐/대기")
 search_roots = [
     pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard"),
     pathlib.Path("/home/fred9303/.hermes/scripts"),
@@ -182,7 +182,7 @@ def _fact_card_text(ticket_path_str, ticket_text):
 
 
 LLM_DESIGN_TIMEOUT = 120   # 한 번의 LLM 호출 상한(2분컷)
-LLM_MIN_BUDGET = 30         # 이보다 적게 남으면 LLM 을 부르지 않는다(무토큰 대체)
+LLM_MIN_BUDGET = 999999     # [0-TOKEN-261221] 기본 무토큰 모드(기계 사실카드만 부착, LLM 호출 생략)
 _SCOUT_T0 = time.time()
 SCOUT_BUDGET = float(os.environ.get("HERMES_SCOUT_BUDGET", "120"))
 
@@ -349,7 +349,7 @@ def _append_llm_design_note(ticket_path_str, ticket_text):
 
 def _run_llm_design_batch(max_items=2):
     import pathlib as _pl
-    wait_dir = _pl.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기")
+    wait_dir = _pl.Path("/home/fred9303/.hermes/local_queue/백로그_큐/대기")
     done = 0
     for f in sorted(wait_dir.glob("*.md")):
         if done >= max_items:

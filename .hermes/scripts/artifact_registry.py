@@ -41,7 +41,7 @@ if __name__ == "__main__":
         data["gemini_classification"] = cls
         # 분류표 비율은 설계 적용률과 다른 지표다. 이름을 분리해 섞지 않는다.
         data["분류표적용률_pct"] = round(cls["already_applied"]/cls["to_apply"]*100,1) if cls.get("to_apply") else None
-        data["분류표기준"] = "분류표(%s) 적용 확인 %d/%d" % (cls.get("source", ""), cls["already_applied"], cls["to_apply"])
+        data["분류표기준"] = "분류표(%s) 적용확인 %d/%d 부분확인 %s 미확인 %s (갱신 %s)" % (cls.get("source", ""), cls["already_applied"], cls["to_apply"], cls.get("partial"), cls.get("unconfirmed"), cls.get("ts", ""))
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     print(f"등록 {data['count']}건 -> {OUT}")

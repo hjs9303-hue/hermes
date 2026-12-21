@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""큐 건강검진 — 읽기만 한다. 아무 파일도 고치지 않는다.
+"""큐 건강검진 — 티켓은 읽기만 한다. 261221-STAT1부터 공유/상태요약_1장.json 한 파일만 쓴다.
 사용: python3 queue_health.py [--root 큐경로] [--json]
 피클4가 2026-12-13에 만듦. 문제 있는 티켓을 찾아 사람이 판단할 수 있게 보여준다."""
 import os, sys
@@ -108,9 +108,51 @@ def dispatch_report():
     return out
 
 
+def write_one_page_summary(R, rep, out_path=None):
+    """261221-STAT1: 피클1 조회용 0원 1장 상태요약(1KB 이내) 원자 갱신. 이 파일 하나만 쓴다."""
+    import tempfile
+    out_path = out_path or '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/상태요약_1장.json'
+    try:
+        now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
+        workers = []
+        for p2 in sorted(glob.glob(os.path.join(R, '진행중', '*', '*.md'))):
+            t2 = open(p2, encoding='utf-8', errors='replace').read()
+            d2 = fm(t2)
+            m2 = re.search(r'^title:\s*(.+)$', t2, re.M)
+            workers.append({'who': os.path.relpath(p2, os.path.join(R, '진행중')).split(os.sep)[0],
+                            'id': (d2.get('id') or '').strip(), 'title': (m2.group(1).strip().strip('"')[:12] if m2 else '')})
+        recent = 0
+        cut = time.time() - 3600
+        for p3 in glob.glob(os.path.join(R, '완료', '**', '*.md'), recursive=True):
+            try:
+                if os.path.getmtime(p3) >= cut: recent += 1
+            except OSError: pass
+        nv = {'healthy': None, 'keys_available': None, 'open_circuits': None}
+        try:
+            import urllib.request
+            with urllib.request.urlopen('http://127.0.0.1:18081/health', timeout=2) as r:
+                nd = (json.loads(r.read()).get('nvidia') or {})
+            nv = {'healthy': bool(nd.get('healthy')), 'keys_available': nd.get('keys_available', nd.get('keys')),
+                  'open_circuits': nd.get('keys_in_cooldown', len(nd.get('key_circuits') or {}))}
+        except Exception: pass
+        out = {'ts': now.isoformat(timespec='seconds'),
+               'load_1m': round(os.getloadavg()[0], 2),
+               'queue_counts': {'대기': rep['대기']['count'], '진행중': rep['진행중']['count'],
+                                '보류': rep['보류']['count'], '제안함': len(rep['제안함'])},
+               'active_workers': workers[:8], 'recent_done_1h': recent, 'nvidia_health': nv}
+        blob = json.dumps(out, ensure_ascii=False, separators=(',', ':'))
+        d = os.path.dirname(out_path)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix='.상태요약_', suffix='.tmp')
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(blob)
+        os.replace(tmp, out_path)
+        return len(blob.encode('utf-8'))
+    except Exception:
+        return 0
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--root', default='/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+    ap.add_argument('--root', default='/home/fred9303/.hermes/local_queue/백로그_큐')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args()
     R = a.root
@@ -217,6 +259,13 @@ def main():
     rep['대기_파일_예약'] = _wait_file_reservations(R)
     rep['제안함'] = [os.path.basename(p) for p in sorted(glob.glob(os.path.join(R, '제안함', '*.md')))]
     rep['완료'] = {'count': len(glob.glob(os.path.join(R, '완료', '**', '*.md'), recursive=True))}
+    # 261221-STAT1: 1장 상태요약 원자 갱신(새 데몬 없음, 실패해도 건강검진은 계속)
+    try:
+        _n = write_one_page_summary(R, rep)
+        if _n > 1024:
+            print('· 상태요약 1장이 1KB를 넘어요: %d bytes' % _n, file=sys.stderr)
+    except Exception:
+        pass
 
     # 실시간 밀기(레디스) 적체 — queue_push.py 가 비춘 것만 읽는다
     rep['밀기'] = dispatch_report()

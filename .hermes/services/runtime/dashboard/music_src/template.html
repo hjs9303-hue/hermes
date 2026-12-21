@@ -7,7 +7,7 @@
 if(ds.design==='dark')t='dark';else if(ds.design&&ds.design!=='claude')t='light';
 else if(t!=='light'&&t!=='dark')t=ds.theme;
 if(t!=='light'&&t!=='dark')t=localStorage.getItem('hermes-dashboard-theme');
-if(t!=='light'&&t!=='dark')t=(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';
+if(t!=='light'&&t!=='dark')t='dark'; /* 261221-MW-P0-04: 라이트 기본 진입 금지 — 저장값 없으면 다크 */
 document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 <script src="/static/js/display-settings.js?v=d54e3116"></script>
 <script src="/static/js/music-profile.js?v=7e1e7640"></script>

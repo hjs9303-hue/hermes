@@ -18,7 +18,7 @@ import re
 import sys
 from pathlib import Path
 
-BASE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+BASE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 DLG = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/대화록")
 SEEN = Path.home() / ".hermes/state/dialogue_autolog_seen.json"
 NUMMAP = BASE / "번호매핑.md"
@@ -38,6 +38,16 @@ NAMES = {
 ALIASES = {"keyring1": "keyring"}
 # 261220-412: 퇴역 이름(muse_3·조율팀)은 총괄팀 파일로 모으고 줄머리에 출처 표시를 붙인다.
 SOURCE_TAGS = {"muse_3": "#뮤즈3", "조율팀": "#조율팀"}
+# PROP-510: 퇴역 이름 표시이름은 teams.json retired_display_names 한 곳에서 파생한다.
+# 조율팀이 NAMES에 없어 조율팀_<날짜>.md가 되살아나던 것 방지. 읽기 실패 시 내장 표 유지.
+NAMES.setdefault("조율팀", "총괄팀")
+try:
+    _rdn = json.loads((Path.home() / ".hermes/registry/teams.json").read_text(encoding="utf-8")).get("retired_display_names") or {}
+    for _k, _v in _rdn.items():
+        if isinstance(_k, str) and isinstance(_v, str) and _k and _v:
+            NAMES[_k] = _v
+except Exception:
+    pass
 SYS_PREFIX = re.compile(r"^\s*-\s*#\d+\s")
 
 

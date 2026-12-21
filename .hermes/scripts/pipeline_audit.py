@@ -223,20 +223,28 @@ def check_database() -> Dict[str, Any]:
         except Exception:
             pass
 
-    # telegram 메시지 5434 적재 여부 확인
+    # telegram 적재 여부 확인
+    # 261221 공장점검: 텔레그램 정본이 news-pipe tg_ingest -> news_pipe_items 로 이주(261220-905).
+    #   raw_messages 는 12-20 수집기 중단 이후 비어 24시간 무적재가 정상이다.
+    #   news_pipe_items 에 24시간 내 수집분이 있으면 텔레그램 수집은 살아 있는 것으로 본다.
+    telegram_active = False
     try:
-        op_cfg = get_operational_db_config()
-        conn_op = psycopg2.connect(**op_cfg)
+        conn_op = psycopg2.connect(**get_operational_db_config())
         cur_op = conn_op.cursor()
         cur_op.execute("SELECT 1 FROM raw_messages WHERE ingested_at > NOW() - INTERVAL '24 hours' LIMIT 1")
         telegram_active = cur_op.fetchone() is not None
+        if not telegram_active:
+            try:
+                cur_op.execute("SELECT 1 FROM news_pipe_items WHERE created_at > NOW() - INTERVAL '24 hours' LIMIT 1")
+                telegram_active = cur_op.fetchone() is not None
+            except Exception:
+                conn_op.rollback()
         cur_op.close()
         conn_op.close()
-        if not telegram_active and "telegram" not in active_sources_6h:
-            missing.add("telegram")
     except Exception:
-        if "telegram" not in active_sources_6h:
-            missing.add("telegram")
+        telegram_active = False
+    if not telegram_active and "telegram" not in active_sources_6h:
+        missing.add("telegram")
     
     # news는 품질 게이트로 간헐적 → 24시간 내 있으면 OK
     # 261221: 뉴스 정본이 newspipe-tick(news_pipe_items, 운영DB)으로 이주(261220-905).

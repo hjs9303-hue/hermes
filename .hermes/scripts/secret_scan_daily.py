@@ -24,7 +24,7 @@ from pathlib import Path
 GITLEAKS_BIN = Path("/home/fred9303/.local/bin/gitleaks")
 CONFIG_PATH = Path("/home/fred9303/.hermes/config/gitleaks.toml")
 STATE_OUT = Path("/home/fred9303/.hermes/hq/last_secret_scan.json")
-QUEUE_DIR = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE_DIR = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 QUEUE_WAIT = QUEUE_DIR / "대기"
 QUEUE_INPROG = QUEUE_DIR / "진행중"
 

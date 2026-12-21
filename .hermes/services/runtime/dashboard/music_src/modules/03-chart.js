@@ -146,13 +146,14 @@
   function pastNo1Html(){
     if (!S.pastNo1) return "";
     var cards = [];
+    var _ps = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0042B 그때 1위는 글자만 보여줘요 */
     ["rand1", "rand2"].forEach(function(k){
       var p = S.pastNo1[k];
-      if (!p || !p.no1) return;
+      if (!p || typeof p !== "object" || !p.no1 || typeof p.no1 !== "object") return; /* 261221-MD0042B */
       cards.push('<button class="past1-card" data-act="past-no1" data-k="' + k + '" title="누르면 그날 차트에서 이 곡 자리로 가요">' +
-        '<span class="past1-tag">' + esc(String(p.label || '').split(' · ')[0]) + ' 1위 · ' + esc(shortLabel(p.date)) + '</span>' +
-        '<span class="past1-title">' + esc(p.no1.title) + '</span>' +
-        '<span class="past1-artist">' + esc(p.no1.artist) + '</span></button>');
+        '<span class="past1-tag">' + esc(_ps(p.label).split(' · ')[0]) + ' 1위 · ' + esc(shortLabel(_ps(p.date) || (typeof p.date === "number" && isFinite(p.date) ? String(p.date) : ""))) + '</span>' + /* 261221-MD0042B */
+        '<span class="past1-title">' + esc(_ps(p.no1.title)) + '</span>' + /* 261221-MD0042B */
+        '<span class="past1-artist">' + esc(_ps(p.no1.artist)) + '</span></button>');
     });
     var err = (S.pastNo1Err && S.pastNo1Err.length)
       ? '<div class="notice">지난 1위 일부를 못 가져왔어요 · ' + esc(S.pastNo1Err.join(", ")) + '</div>' : "";
@@ -164,8 +165,9 @@
      좋은 기능(그 곡 바로 듣기)은 그대로 두고 차트 이동만 더해요. */
   function pastNo1GoChart(k){
     var p = S.pastNo1 && S.pastNo1[k];
-    if (!p || !p.no1) return false;
-    var ds = String(p.date || "").replace(/[^0-9]/g, "");
+    if (!p || typeof p !== "object" || !p.no1 || typeof p.no1 !== "object") return false; /* 261221-MD0042B */
+    var _gs = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0042B */
+    var ds = (_gs(p.date) || (typeof p.date === "number" && isFinite(p.date) ? String(p.date) : "")).replace(/[^0-9]/g, ""); /* 261221-MD0042B */
     if (!/^\d{8}$/.test(ds)) return false;
     /* 261212-278: 그때 1위는 지난 날짜라서, 멜론(오늘만)·빌보드(주간)로는 그날 일간 차트를 못 봐요.
        벅스 기록(2006-10-01~)으로 바꾼 뒤 그 기록의 범위로 날짜를 맞춰요. */
@@ -177,7 +179,8 @@
     /* 날짜가 차트 범위 밖이면 가장 가까운 날짜로 가요 */
     if (ds > todayStr()) ds = todayStr();
     if (ds < srcMin()) ds = srcMin();
-    S.pendingRank = { date: ds, title: String(p.no1.title || ""), artist: String(p.no1.artist || ""), rank: Number(p.no1.rank || 1) };
+    var _rk = (typeof p.no1.rank === "number" && isFinite(p.no1.rank) && p.no1.rank > 0) ? Math.round(p.no1.rank) : ((typeof p.no1.rank === "string" && /^\d+$/.test(p.no1.rank.trim())) ? Number(p.no1.rank) : 1); /* 261221-MD0042B 순위는 숫자만 써요 */
+    S.pendingRank = { date: ds, title: _gs(p.no1.title), artist: _gs(p.no1.artist), rank: _rk }; /* 261221-MD0042B */
     if (S.tab !== "chart") switchTab("chart");
     if (S.chartDate === ds && !S.chartLoading && S.chartItems.length){ render(); }
     else { loadChart(ds); }
@@ -190,14 +193,16 @@
     if (String(S.chartDate) !== String(pr.date)) return;
     var v = $("view"); if (!v) return;
     var want = null, i;
+    var _ss = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0042B 자리 찾기도 글자만 비교해요 */
+    var _pt = _ss(pr.title), _pa = _ss(pr.artist); /* 261221-MD0042B */
     for (i = 0; i < S.chartItems.length; i++){
       var it = S.chartItems[i];
-      if (String(it.title || "") === pr.title){ want = it; break; }
+      if (_pt && _ss(it && it.title) === _pt){ want = it; break; } /* 261221-MD0042B */
     }
-    if (!want && pr.artist){
+    if (!want && _pa){
       for (i = 0; i < S.chartItems.length; i++){
         var it2 = S.chartItems[i];
-        if (String(it2.title || "") === pr.title && String(it2.artist || "").indexOf(pr.artist.slice(0, 4)) >= 0){ want = it2; break; }
+        if (_pt && _ss(it2 && it2.title) === _pt && _ss(it2 && it2.artist).indexOf(_pa.slice(0, 4)) >= 0){ want = it2; break; } /* 261221-MD0042B */
       }
     }
     if (!want){
@@ -237,7 +242,7 @@
     hist: readStoredJSON("mw_hist_v1", {}),
     chartDates: readStoredJSON("mw_chartdates_v1", []),
     queue: readStoredJSON("mw_queue_v1", []),
-    qidx: parseInt(localStorage.getItem("mw_qidx_v1") || "-1", 10),
+    qidx: (function(){ try { var _q = String(localStorage.getItem("mw_qidx_v1") || "").trim(); var _n = /^\d+$/.test(_q) ? Number(_q) : -1; return Number.isSafeInteger(_n) ? _n : -1; } catch(e){ return -1; } })(), /* 261221-MD0050A 순번 저장값은 온전한 숫자 글자만 쓰고 16진·지수·뒤글자는 기본값(-1)으로 */
     cur: null, shuffle: false, repeat: "off", unlocked: false,
     chartDate: (function(){ var u = dateFromUrl(); if (u) return u; return todayStr(); })(), chartItems: [], chartLoading: false, chartSlow: false, chartTimeout: false, chartErr: "", chartStale: false, chartOld: null, chartSource: 'melon', chartSrc: srcFromStore(), chartWeekOf: "", chartNoData: false, pastNo1: null, pastNo1Loading: false,
     chartCache: {},
@@ -245,8 +250,8 @@
     homeDate: todayStr(), homeItems: [], homeSource: "melon", homeWeekOf: "", homeLoading: false,
     /* 261212-310: 소리 크기가 0으로 저장돼 있으면 음소거 상태로 시작해 "지금 듣기"가 소리 없이 틀렸어요.
        사용자가 직접 음소거한 기록(mw_mute_v1=1)이 있을 때만 0으로 두고, 아니면 기본 90%로 켜요. */
-    vol: (function(){ try { var v = parseFloat(localStorage.getItem("mw_vol_v1")); if (isNaN(v)) return 0.9; v = Math.max(0, Math.min(1, v)); if (v === 0 && localStorage.getItem("mw_mute_v1") !== "1") return 0.9; return v; } catch(e){ return 0.9; } })(),
-    rate: parseFloat(localStorage.getItem("mw_rate") || "1") || 1,
+    vol: (function(){ try { var _vs = String(localStorage.getItem("mw_vol_v1") || "").trim(); if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(_vs)) return 0.9; var v = parseFloat(_vs); if (isNaN(v)) return 0.9; /* 261221-MD0050A 소리 크기 저장값은 온전한 숫자 글자만, 16진·지수·뒤글자는 기본값(0.9) */ v = Math.max(0, Math.min(1, v)); if (v === 0 && localStorage.getItem("mw_mute_v1") !== "1") return 0.9; return v; } catch(e){ return 0.9; } })(),
+    rate: (function(){ try { var _rs = String(localStorage.getItem("mw_rate") || "").trim(); return (_rs === "0.8" || _rs === "1" || _rs === "1.25") ? Number(_rs) : 1; } catch(e){ return 1; } })(), /* 261221-MD0063B 고를 수 있는 속도만 저장값으로 받아요 */
     xfade: localStorage.getItem("mw_xfade") !== "0",
     sleep: { mode: null, until: 0, timer: null },
     searchScope: "all", offlineOnly: false,
@@ -825,12 +830,13 @@
       if (k.indexOf(pre) !== 0) continue;
       var day = hist[k]; if (!day || !day.tracks) continue;
       var dn = 0;
-      for (var id in day.tracks){ var n = day.tracks[id] || 0; if (n > 0){ dn += n; tracks[id] = (tracks[id] || 0) + n; } }
+      /* 261221-MD0058C: 글자 참값("3")이면 dn += n 이 이어붙기가 되던 것 — Number+isFinite 로 숫자만 더한다 */
+      for (var id in day.tracks){ var n = Number(day.tracks[id]); if (isFinite(n) && n > 0){ dn += n; tracks[id] = (Number(tracks[id]) || 0) + n; } }
       if (!dn) continue;
       days++; plays += dn;
       var mo = String(Number(k.slice(5, 7)));
       mons[mo] = (mons[mo] || 0) + dn;
-      for (var hb in (day.hours || {})){ if (bands[hb] !== undefined) bands[hb] += (day.hours[hb] || 0); }
+      for (var hb in (day.hours || {})){ if (bands[hb] !== undefined){ var hn = Number(day.hours[hb]); if (isFinite(hn) && hn > 0) bands[hb] += hn; } }
     }
     var head = '<div class="ywrap" id="yearWrap"><div class="ywrap-hd"><span class="ywrap-yr">' + y + ' 올해의 기록</span><span class="ywrap-sub">이 기기에서 들은 것</span></div>';
     if (!days || !plays){
@@ -879,10 +885,12 @@
       if (k.indexOf(pre) !== 0) continue;
       var day = hist[k]; if (!day || !day.tracks) continue;
       var dn = 0;
-      for (var id in day.tracks){ var n = day.tracks[id] || 0; if (n > 0){ dn += n; tracks[id] = (tracks[id] || 0) + n; } }
+      /* 261221-MD0058C: 재생 횟수가 글자("3")면 이어붙지 않게 Number+isFinite 로 숫자만 더한다 */
+      for (var id in day.tracks){ var n = Number(day.tracks[id]); if (isFinite(n) && n > 0){ dn += n; tracks[id] = (Number(tracks[id]) || 0) + n; } }
       if (!dn) continue;
       days++; plays += dn;
-      for (var hb in (day.hours || {})){ if (bands[hb] !== undefined) bands[hb] += (day.hours[hb] || 0); }
+      /* 261221-MD0058C: 시간대 횟수도 숫자만 더한다(글자면 이어붙음) */
+      for (var hb in (day.hours || {})){ if (bands[hb] !== undefined){ var hn = Number(day.hours[hb]); if (isFinite(hn) && hn > 0) bands[hb] += hn; } }
     }
     var head = '<div class="mwrap" id="monthReport"><div class="mwrap-hd"><span class="mwrap-yr">' + m + '월 취향 리포트</span><span class="mwrap-sub">이번 달 내 음악 요약</span></div>';
     if (!days || !plays){
@@ -1405,7 +1413,7 @@ function loadChart(dateStr, attempt, seq){
         attachRankPrev(d.date);
         try { localStorage.setItem("mw_chart_" + curSrc() + "_" + d.date, JSON.stringify(S.chartItems)); } catch(e){}
         prefetchTop1(); prefetchTop5();
-        if (curSrc() !== "billboard") fetch(API + "/warmup-chart?date=" + d.date).catch(function(){});
+        try { if (curSrc() !== "billboard") fetch(API + "/warmup-chart?date=" + d.date).catch(function(){}); } catch(e){} /* 261221-MD0033C 미리받기 동기 오류는 차트 실패가 아니에요 261221-MD0033C */
         refreshWarm();
       } else {
         throw new Error((d && d.error) || "차트 내용이 비었어요");

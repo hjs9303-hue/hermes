@@ -59,6 +59,14 @@ INVEST_TABS = [
     ("tab-investment", "투자연구소"),
 ]
 
+# qa-miss-20261221154407: 화면이 안 부르는 종목의 차트 API 도 살아 있어야 한다.
+# (검수 때 이 세 주소가 무응답이었는데 화면이 안 불러서 '놓친 버그'로 남았다)
+INVEST_CHART_BASELINE = [
+    "/api/charts/daily-series?ticker=BTC-USD&timeframe=1d",
+    "/api/charts/artifacts?ticker=BTC-USD",
+    "/api/charts/history?ticker=BTC-USD",
+]
+
 # qa-miss-20261218121011: 업무앱(#tabbar) 탭 8개. 탭을 눌러야 그려지는 화면이라
 # 홈 한 장만 보면 탭 안의 스크립트 오류·4xx 를 놓친다.
 WORKAPP_TABS = [
@@ -69,7 +77,7 @@ WORKAPP_TABS = [
 # 탭(홈·달력·2호선·식사·집계·더보기)을 눌러야 그려지는 화면의 스크립트 오류를 놓친다.
 SHIFT_TABS = [
     ("home", "홈"), ("cal", "달력"), ("line2", "2호선"),
-    ("meal", "식사"), ("stat", "집계"), ("emg", "더보기"),
+    ("meal", "식사"), ("stat", "집계"), ("set", "더보기"),  # 261222-SWIPE1: 더보기 첫 화면이 설정(set)으로 바뀜
 ]
 # 이름으로 부를 때의 다른 표기(업무앱/workapp/work_app).
 WORKAPP_ALIASES = {"work", "workapp", "work_app", "업무앱"}
@@ -91,7 +99,7 @@ QA_MISS_LOG = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/qa_miss_l
 QA_KEYWORD_PATTERNS = ["빈 본문", "빈 화면", "탭 아이콘 안 보임", "밝은 화면에 검정 탭바",
                        "어두운 화면에 흰 탭바", "본문이 비", "탭바 검정", "홈 안 보임",
                        "그림 안 나옴", "도식 안 보임", "도식 모음에만", "단원에 그림 없음", "뒤로 버튼 가림", "선택탭 구별 안 됨", "하단탭 선택 안 보임"]
-QUEUE_WAIT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기")
+QUEUE_WAIT = Path("/home/fred9303/.hermes/local_queue/백로그_큐/대기")
 
 
 def _normalize_route(raw):
@@ -500,6 +508,23 @@ def _music_net_tracker(page):
     return snapshot, wait_settle, api_urls, stop
 
 
+def _collect_tab_ui(page, label, tab_ui):
+    """탭을 눌러야 그려지는 화면의 공통 UI 결함을 tab_ui 에 모은다.
+
+    홈 한 장만 훑으면 탭 안에서만 보이는 dup_num·badge_wrap·md_leak·
+    img_404·long_list 를 놓친다(qa-miss-20261222003916 study 에서 시작).
+    검사 자체가 실패해도 탭 검사를 막지 않는다(조용히 건너뜀).
+    """
+    try:
+        _ui = _common_ui_patterns(page) or {}
+    except Exception:
+        _ui = {}
+    for _k in UI_PATTERN_KEYS:
+        _v = _ui.get(_k)
+        if isinstance(_v, list) and _v:
+            tab_ui.setdefault(_k, []).extend("%s: %s" % (label, _s) for _s in _v[:2])
+
+
 def _music_tab_sweep(page, console_errs, page_errs, http_fails, net_fails=None, wait_max_ms=12000):
     """음악앱 탭 6개를 차례로 눌러 탭마다 오류·넘침·빈 화면을 기록한다(261218 qa-miss).
 
@@ -511,7 +536,7 @@ def _music_tab_sweep(page, console_errs, page_errs, http_fails, net_fails=None, 
     요청이 잦아들 때까지(최대 12초) 기다렸다가 세고, 탭이 실제로 부른 읽기 전용 API 를
     직접 한 번 더 불러 4xx/5xx·무응답도 잡는다.
     """
-    tabs, problems = [], []
+    tabs, problems, tab_ui = [], [], {}
     # qa-miss-20261219150840: 홈을 처음 열 때 난 오류는 탭 클릭 구간 밖이라 놓쳤다.
     if console_errs or page_errs:
         problems.append("화면 스크립트 오류(홈)")
@@ -549,6 +574,7 @@ def _music_tab_sweep(page, console_errs, page_errs, http_fails, net_fails=None, 
             click_err = str(e).splitlines()[0][:120]
             problems.append("탭 클릭 실패(%s)" % label)
         waited_ms, pending_left = wait_settle(s0, d0, max_ms=wait_max_ms)
+        _collect_tab_ui(page, label, tab_ui)  # qa-miss-20261222004029 badge_wrap
         c_errs = console_errs[before[0]:]
         p_errs = page_errs[before[1]:]
         h_errs = http_fails[before[2]:]
@@ -638,7 +664,7 @@ def _music_tab_sweep(page, console_errs, page_errs, http_fails, net_fails=None, 
         stop_tracker()
     except Exception:
         pass
-    return {"tabs": tabs, "problems": problems, "api_checks": api_checks}
+    return {"tabs": tabs, "problems": problems, "api_checks": api_checks, "tab_ui": tab_ui}
 
 
 def _invest_net_tracker(page):
@@ -784,11 +810,29 @@ def _invest_tab_sweep(page, console_errs, page_errs, http_fails, net_fails=None,
         pass
 
     # invest 화면이 실제로 부른 차트 API 를 직접 한 번 더 불러 본다(응답이 늦거나 묻혀도 잡게).
+    # qa-miss-20261221154407: 화면이 그 종목을 안 부르면 그 API 가 죽어 있어도 검사에 안 걸렸다.
+    # 그래서 '화면이 부른 것' + '기준선(꼭 살아 있어야 하는 것)'을 합쳐 검사한다.
     api_checks = []
-    for _u in [x for x in chart_urls if "/api/charts/" in x][:6]:
-        _st = _route_status(_u, timeout=15)
-        _path = _u.split("8082")[-1][:90]
-        api_checks.append({"url": _path, "status": _st, "ok": 0 < _st < 400})
+    _probe_urls = [x for x in chart_urls if "/api/charts/" in x][:6]
+    for _b in INVEST_CHART_BASELINE:
+        _bu = BASE_URL + _b
+        if _bu not in _probe_urls:
+            _probe_urls.append(_bu)
+    _seen_paths = set()
+    _uniq = []
+    for _u in _probe_urls:
+        _p = _u.split("8082")[-1][:90]
+        if _p in _seen_paths:
+            continue
+        _seen_paths.add(_p)
+        _uniq.append((_u, _p))
+    from concurrent.futures import ThreadPoolExecutor as _TPE2
+    with _TPE2(max_workers=8) as _ex2:
+        _stats2 = list(_ex2.map(lambda _t: _route_status(_t[0], timeout=15), _uniq))
+    for (_u, _path), _st in zip(_uniq, _stats2):
+        _is_base = _u.startswith(BASE_URL) and _u[len(BASE_URL):] in INVEST_CHART_BASELINE
+        api_checks.append({"url": _path, "status": _st, "ok": 0 < _st < 400,
+                           "baseline": bool(_is_base)})
         if _st == 0 or _st >= 400:
             _name = _path.split("/api/charts/")[-1][:44]
             _msg = "차트 API %s(%s)" % (_st if _st else "무응답", _name)
@@ -971,7 +1015,7 @@ def _study_tab_sweep(page, console_errs, page_errs, http_fails):
     qa-miss-20261220214106: 홈 한 장만 보고 끝내면 과목 탭을 눌러야 그려지는
     법령·면접 화면의 클릭 실패를 놓친다. 화면에 실제로 있는 버튼을 읽어 누른다.
     """
-    tabs, problems = [], []
+    tabs, problems, tab_ui = [], [], {}
     try:
         found = page.evaluate("""() => [...document.querySelectorAll('#subjectTabs button')]
           .map(b => [b.getAttribute('data-k') || '', (b.innerText || '').trim().slice(0, 12)])
@@ -1011,6 +1055,16 @@ def _study_tab_sweep(page, console_errs, page_errs, http_fails):
             clicked = False
             problems.append("탭 클릭 실패(%s)" % label)
         page.wait_for_timeout(500)
+        # qa-miss-20261222003916: 탭을 눌러야 그려지는 화면의 공통 UI 결함(dup_num·badge_wrap)도 본다.
+        #  홈 한 장만 훑으면 과목 탭 안에서만 보이는 중복 숫자·배지 줄바꿈을 놓친다.
+        try:
+            _ui = _common_ui_patterns(page) or {}
+        except Exception:
+            _ui = {}
+        for _k in UI_PATTERN_KEYS:
+            _v = _ui.get(_k)
+            if isinstance(_v, list) and _v:
+                tab_ui.setdefault(_k, []).extend("%s: %s" % (label, _s) for _s in _v[:2])
         c_errs = console_errs[before[0]:]
         p_errs = page_errs[before[1]:]
         h_errs = http_fails[before[2]:]
@@ -1041,7 +1095,8 @@ def _study_tab_sweep(page, console_errs, page_errs, http_fails):
             page.wait_for_timeout(300)
     except Exception:
         pass
-    return {"buttons": len(found), "tabs": tabs, "problems": problems}
+    return {"buttons": len(found), "tabs": tabs, "problems": problems,
+            "tab_ui": tab_ui}
 
 
 def _shift_tab_sweep(page, console_errs, page_errs, http_fails):
@@ -1130,7 +1185,7 @@ def _collab_tab_sweep(page, console_errs, page_errs, http_fails):
     달라(생활앱·시스템 → 설정) 하드코딩하면 헛실패가 나므로 실제 버튼을 읽는다.
     설정 탭이 없거나 못 누르면 문제로 센다.
     """
-    tabs, problems = [], []
+    tabs, problems, tab_ui = [], [], {}
     try:
         found = page.evaluate("""() => [...document.querySelectorAll('#tabs button')]
           .map(b => [b.getAttribute('data-tab') || b.id, (b.innerText || '').trim().slice(0, 20)])
@@ -1168,6 +1223,7 @@ def _collab_tab_sweep(page, console_errs, page_errs, http_fails):
             clicked = False
             problems.append("탭 클릭 실패(%s)" % label)
         page.wait_for_timeout(500)
+        _collect_tab_ui(page, label, tab_ui)  # qa-miss-20261222004042 dup_num·badge_wrap·long_list
         c_errs = console_errs[before[0]:]
         p_errs = page_errs[before[1]:]
         h_errs = http_fails[before[2]:]
@@ -1198,7 +1254,124 @@ def _collab_tab_sweep(page, console_errs, page_errs, http_fails):
     except Exception:
         pass
     return {"selector": "#tabs button", "buttons": len(found),
-            "tabs": tabs, "problems": problems}
+            "tabs": tabs, "problems": problems, "tab_ui": tab_ui}
+
+# ══════════════════════════════════════════════════════════════════════════
+# 261221-QA-PATTERN1 공통 UI 검수 패턴 5종 (0토큰, 화면은 읽기만)
+#  1) 이미지 404/빈 그림  2) 카드 안 숫자·건수 중복  3) 마크다운 원문 누수
+#  4) 상단 배지·칩 줄바꿈/넘침  5) 긴 줄글 텍스트 나열
+#  검출 결과는 report["ui_patterns"] 에 남기고 err_total 에 합산한다.
+# ══════════════════════════════════════════════════════════════════════════
+UI_PATTERN_KEYS = ("img_404", "dup_num", "md_leak", "badge_wrap", "long_list")
+
+
+def _common_ui_patterns(page):
+    """공통 UI 결함 5종을 한 번에 훑는다. 화면을 누르거나 바꾸지 않는다."""
+    js = r"""
+    () => {
+      const out = {img_404: [], img_checked: 0, dup_num: [], md_leak: [], badge_wrap: [], long_list: []};
+      // 1) 이미지: 주소는 있는데 실제로 못 그린 그림(naturalWidth 0)
+      const basePath = location.origin + "/";
+      for (const im of Array.from(document.images || [])) {
+        const s = (im.currentSrc || im.src || "").trim();
+        if (!s || s.startsWith("data:")) continue;
+        // 261221-QA-PATTERN1: 빈 src 는 문서 주소로 풀려 naturalWidth 0 이 된다(그림 404 아님).
+        if (s === basePath || s === location.href || (im.getAttribute("src") || "").trim() === "") continue;
+        if (im.loading === "lazy" && !im.complete) continue;
+        out.img_checked++;
+        if (im.complete && im.naturalWidth === 0) {
+          out.img_404.push(s.split("/").slice(-2).join("/").slice(0, 80));
+        }
+      }
+      const SEL = ".card, .item, .row, .tile, .panel, [class*='card'], [class*='item'], [class*='summary']";
+      // 261221-QA-PATTERN1: 부모 카드가 자식 카드 글자를 함께 담아 같은 숫자를 두 번 세지 않도록
+      // 후보 중 안쪽(자손 후보가 없는) 카드만 센다.
+      const cards = Array.from(document.querySelectorAll(SEL))
+        .filter(el => !el.querySelector(SEL)).slice(0, 400);
+      const numRe = /(\d[\d,.]*)\s*(개|건|장|단원|%|점|명|회|곡|종|과|시간|분)/g;
+      const mdRes = [/^#{2,6}\s+\S/m, /\|\s*-{3,}\s*\|/, /^\s*\|[^|\n]+\|[^|\n]+\|\s*$/m];
+      for (const c of cards) {
+        const t = (c.innerText || "").trim();
+        if (!t) continue;
+        // 2) 한 카드 안 같은 숫자+단위 2회 이상
+        const seen = {}, dup = [];
+        let m;
+        numRe.lastIndex = 0;
+        while ((m = numRe.exec(t)) !== null) {
+          const k = m[1] + m[2];
+          seen[k] = (seen[k] || 0) + 1;
+          if (seen[k] === 2) dup.push(k);
+        }
+        if (dup.length) out.dup_num.push(dup.slice(0, 3).join(",") + " @ " + t.replace(/\s+/g, " ").slice(0, 50));
+        // 3) 마크다운 원문 누수
+        for (const re of mdRes) {
+          if (re.test(t)) { out.md_leak.push(t.replace(/\s+/g, " ").slice(0, 60)); break; }
+        }
+        // 5) 긴 줄글: '·' 로 이어진 조각 10개 이상 + 300자 초과
+        const parts = t.split("·").map(x => x.trim()).filter(Boolean);
+        if (parts.length >= 10 && t.length > 300) out.long_list.push(t.replace(/\s+/g, " ").slice(0, 50));
+      }
+      // 4) 상단 배지·칩 줄바꿈/넘침
+      const badges = Array.from(document.querySelectorAll(
+        ".dday, .badge, .chip, [class*='badge'], [class*='chip'], [class*='pill']"
+      )).slice(0, 200);
+      const vh = window.innerHeight || 844;
+      for (const b of badges) {
+        const txt = (b.innerText || "").trim();
+        if (!txt || txt.length > 24) continue;   // 배지가 아니라 문장 블록은 제외
+        const rc = b.getBoundingClientRect();
+        if (rc.top > vh * 0.45) continue;        // 상단 배지만 본다(아래쪽은 카드 본문)
+        if (b.closest("button, a, [role=button], [onclick]")) continue;  // 누르는 버튼은 배지가 아니다
+        const h = rc.height;
+        const ws = getComputedStyle(b).whiteSpace;
+        if (h > 34) out.badge_wrap.push(txt.replace(/\s+/g, " ").slice(0, 30) + " h=" + Math.round(h));
+        else if (ws !== "nowrap" && txt.split("\n").length > 1) {
+          out.badge_wrap.push(txt.replace(/\s+/g, " ").slice(0, 30) + " 줄바꿈");
+        }
+      }
+      for (const k of Object.keys(out)) {
+        if (Array.isArray(out[k])) out[k] = Array.from(new Set(out[k])).slice(0, 6);
+      }
+      return out;
+    }
+    """
+    try:
+        return page.evaluate(js) or {}
+    except Exception as e:
+        return {"error": str(e).splitlines()[0][:80]}
+
+
+# 261221-QA-PATTERN1: 404(빈 그림)만 '실패'로 센다. 나머지 4종은 경고로 남긴다.
+#  이유: 경고까지 실패로 세면 모든 앱이 늘 ISSUES_FOUND 가 되어 화면 티켓의 완료 게이트가
+#  영구히 막힌다(음악앱 no_video_count 로 겪은 것과 같은 함정).
+UI_HARD_KEYS = ("img_404",)
+UI_WARN_KEYS = ("dup_num", "md_leak", "badge_wrap", "long_list")
+
+
+def _ui_pattern_errs(ui_q):
+    """ui_patterns 결과에서 실패로 셀 건수(하드 결함만)."""
+    if not ui_q or ui_q.get("error"):
+        return 0
+    n = 0
+    for k in UI_HARD_KEYS:
+        v = ui_q.get(k)
+        if isinstance(v, list):
+            n += len(v)
+    return n
+
+
+def _ui_pattern_warns(ui_q):
+    """경고로만 남길 결함 수와 유형 이름."""
+    if not ui_q or ui_q.get("error"):
+        return 0, []
+    n, hit = 0, []
+    for k in UI_WARN_KEYS:
+        v = ui_q.get(k)
+        if isinstance(v, list) and v:
+            n += len(v)
+            hit.append(k)
+    return n, hit
+
 
 def run_deep_qa(route="/music-app", force=False, preset=None):
     from playwright.sync_api import sync_playwright
@@ -1245,6 +1418,7 @@ def run_deep_qa(route="/music-app", force=False, preset=None):
     skip_pressable = 0  # qa-miss-20261219175049: 가려져 건너뛴 버튼 수(조용히 사라지지 않게)
     skipped_labels = []
     skip_moving = 0   # 261218 qa-miss-20261218081526: 움직여서 좌표를 못 잡아 건너뛴 버튼 수
+    ui_q = None  # 261221-QA-PATTERN1 공통 UI 결함 5종 결과
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -1476,6 +1650,7 @@ def run_deep_qa(route="/music-app", force=False, preset=None):
             snap_md5 = hashlib.md5(snap_text.encode("utf-8", "ignore")).hexdigest()
         except Exception:
             pass
+        ui_q = _common_ui_patterns(page)  # 261221-QA-PATTERN1
         browser.close()
         _qa_marks["buttons_ms"] = int((time.time()-_qa_t0)*1000)
 
@@ -1523,7 +1698,15 @@ def run_deep_qa(route="/music-app", force=False, preset=None):
         _invest_late_attribute(tab_q, console_errs, page_errs, http_fails, _invest_after_sweep)
     if preset_name == "music" and tab_q is not None and _music_after_sweep is not None:
         _music_late_attribute(tab_q, console_errs, page_errs, http_fails, _music_after_sweep)
-    err_total = len(click_fails) + len(console_errs) + len(page_errs) + len(http_fails) + mq_errs + len((tab_q or {}).get("problems") or [])  # qa-miss-20261220183138: 탭 문제만 있어도 통과 캐시 금지
+    # qa-miss-20261222003916: 과목 탭에서만 보이는 공통 UI 결함을 홈 결과에 합친다.
+    if isinstance(tab_q, dict) and tab_q.get("tab_ui"):
+        for _k, _v in tab_q["tab_ui"].items():
+            _old_v = ui_q.get(_k)
+            if isinstance(_old_v, list) and _v:
+                ui_q[_k] = list(dict.fromkeys(list(_old_v) + list(_v)))[:6]
+    ui_errs = _ui_pattern_errs(ui_q)  # 261221-QA-PATTERN1
+    ui_warns, ui_warn_keys = _ui_pattern_warns(ui_q)
+    err_total = len(click_fails) + len(console_errs) + len(page_errs) + len(http_fails) + mq_errs + len((tab_q or {}).get("problems") or []) + ui_errs  # qa-miss-20261220183138: 탭 문제만 있어도 통과 캐시 금지
     overflow_ok = overflow <= overflow_max
     if err_total == 0 and overflow_ok:
         cache[route] = {"ts": now, "ts_str": time.strftime("%Y-%m-%d %H:%M"), "code_mtime": code_mt,
@@ -1550,6 +1733,8 @@ def run_deep_qa(route="/music-app", force=False, preset=None):
         miss_parts.append("화면 스크립트 오류")
     if http_fails:
         miss_parts.append("요청 4xx/5xx")
+    if ui_errs:  # 261221-QA-PATTERN1: 이미지 404 는 실패로 남긴다
+        miss_parts.append("공통UI 이미지404")
     if hard:
         miss_parts.append("음악 품질 " + ",".join(sorted(hard)))
     miss_result = None
@@ -1587,6 +1772,10 @@ def run_deep_qa(route="/music-app", force=False, preset=None):
         "collab_tabs": tab_q if preset_name == "collab" else None,
         "study_tabs": tab_q if preset_name == "study" else None,  # qa-miss-20261220214106
         "shift_tabs": tab_q if preset_name == "shift" else None,  # qa-miss-20261220201546
+        "ui_patterns": ui_q,  # 261221-QA-PATTERN1
+        "ui_errs": ui_errs,
+        "ui_warns": ui_warns,
+        "ui_warn_keys": ui_warn_keys,
         "miss_log": miss_result,
         "snapshot": snap_path,
         "snapshot_md5": snap_md5,
@@ -1605,7 +1794,7 @@ def run_deep_qa(route="/music-app", force=False, preset=None):
 # ══════════════════════════════════════════════════════════════════════════
 
 BASE_URL = "http://127.0.0.1:8082"
-JOURNEY_SHOTS_DIR = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/증거/261217-GB09")
+JOURNEY_SHOTS_DIR = Path("/home/fred9303/.hermes/local_queue/백로그_큐/증거/261217-GB09")
 JOURNEY_RECEIPT_DIR = RECEIPT_DIR
 # 비밀값 규칙(261217-GB09):
 #  1) 여정은 127.0.0.1:8082 의 인증 없는 읽기 경로만 쓴다. 로그인·PIN 화면이 나오면 뚫지 않고 멈춘다.
@@ -2208,6 +2397,32 @@ if __name__ == "__main__":
         desc = args[i + 1] if i + 1 < len(args) else ""
         preset = args[0] if args and not args[0].startswith("-") else "music"
         print(json.dumps(log_qa_miss(preset, desc), ensure_ascii=False, indent=2))
+    elif args and args[0] in ("all", "*"):
+        # 261221-QA-PATTERN1: 'all' 은 가족앱 전체(PRESETS 전부)를 차례로 검사한다.
+        import io as _io, contextlib as _cl
+        _res = {}
+        for _pn in PRESETS:
+            _buf = _io.StringIO()
+            try:
+                with _cl.redirect_stdout(_buf):
+                    run_deep_qa(PRESETS[_pn]["route"], force=True, preset=_pn)
+                _rep = json.loads(_buf.getvalue() or "{}")
+                _tq = _rep.get("shift_tabs") or _rep.get("study_tabs") or _rep.get("collab_tabs") \
+                    or _rep.get("invest_tabs") or _rep.get("music_tabs") or _rep.get("workapp_tabs") or {}
+                _res[_pn] = {"status": _rep.get("status"), "ui_errs": _rep.get("ui_errs"),
+                             "ui_warns": _rep.get("ui_warns"),
+                             "tab_problems": _tq.get("problems") or [],
+                             "overflow_px": _rep.get("overflow_px"),
+                             "buttons_tested": _rep.get("buttons_tested")}
+            except Exception as _e:
+                _res[_pn] = {"status": "ERROR", "error": str(_e).splitlines()[0][:120]}
+        # 261221-QA-PATTERN1: 공통 UI 하드 결함(이미지 404)만 실패로 본다.
+        _bad = [k for k, v in _res.items() if (v.get("ui_errs") or 0) > 0 or v.get("status") == "ERROR"]
+        _tabs = {k: v["tab_problems"] for k, v in _res.items() if v.get("tab_problems")}
+        print(json.dumps({"mode": "all", "overall": "PASS" if not _bad else "ISSUES_FOUND",
+                          "failed": _bad, "tab_problems": _tabs, "apps": _res},
+                         ensure_ascii=False, indent=1))
+        sys.exit(0 if not _bad else 4)
     else:
         target = args[0] if args else "music"
         name, cfg = resolve_preset(target)

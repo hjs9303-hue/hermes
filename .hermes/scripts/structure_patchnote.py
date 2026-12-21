@@ -16,7 +16,7 @@
 """
 import argparse, concurrent.futures, datetime, fcntl, html, json, os, pathlib, re, subprocess, sys
 
-Q = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+Q = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 DASH = pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard")
 HISTORY = pathlib.Path("/home/fred9303/.hermes/scripts/structure_patchnote_history.json")
 PAGE = DASH / "patchnote.html"

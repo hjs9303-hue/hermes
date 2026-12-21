@@ -30,7 +30,7 @@ import urllib.request
 from datetime import datetime, timezone, timedelta
 
 KST = timezone(timedelta(hours=9))
-DEFAULT_QUEUE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+DEFAULT_QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐"
 DEFAULT_STATE = "/home/fred9303/.hermes/state/stale_ticket_nudge.json"
 LOG_FILE = "/home/fred9303/.hermes/logs/stale_ticket_nudge.log"
 EVENTS_URL = "http://127.0.0.1:8090/events"

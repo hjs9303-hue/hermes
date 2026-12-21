@@ -148,6 +148,63 @@ def read(title, limit=5):
     return hit_rows
 
 
+
+def _rotate_promote_md(main_path=None, budget=5200):
+    main = str(main_path or PROMOTE_MD)
+    if not os.path.exists(main) or os.path.getsize(main) <= 6000:
+        return {"rotated": False}
+    raw = open(main, encoding="utf-8").read()
+    lines = raw.splitlines(True)
+    idx = next((i for i, ln in enumerate(lines) if ln.startswith("## ")), len(lines))
+    header_lines = [ln for ln in lines[:idx] if not ln.startswith("> **회전 규칙") and not ln.startswith("> 마지막 회전:")]
+    header = "".join(header_lines).rstrip("\n")
+    body = "".join(lines[idx:])
+    secs, cur = [], []
+    for ln in body.splitlines(True):
+        if ln.startswith("## ") and cur:
+            secs.append("".join(cur))
+            cur = [ln]
+        else:
+            cur.append(ln)
+    if cur:
+        secs.append("".join(cur))
+    secs = [s for s in secs if s.strip()]
+    if len(secs) <= 1:
+        return {"rotated": False}
+    keep, used = [], 0
+    for s in reversed(secs):
+        n = len(s.encode("utf-8"))
+        if used + n > budget and keep:
+            break
+        keep.append(s)
+        used += n
+    keep.reverse()
+    drop = secs[:len(secs) - len(keep)]
+    if not drop:
+        return {"rotated": False}
+    ym = _now()[:7]
+    arch = os.path.join(os.path.dirname(main), f"교훈_{ym}.md")
+    stamp = _now()
+    arch_new = not os.path.exists(arch)
+    with open(arch, "a", encoding="utf-8") as fh:
+        if arch_new:
+            fh.write(f"# 교훈 아카이브 {ym} (자동승격_교훈.md 회전분)\n\n")
+            fh.write("> 활성 파일에서 내려온 절들. 삭제 없이 append 만 한다.\n\n")
+        fh.write(f"<!-- 회전 {stamp} · {len(drop)}절 -->\n\n")
+        fh.write("".join(drop))
+    new_header = header + (
+        f"\n\n> **회전 규칙 (261221-664)**: 최근 교훈이 {budget}B를 넘으면 오래된 절부터 `교훈_{ym}.md`로 옮긴다(append, 삭제 0건).\n"
+        f"> 마지막 회전: {stamp} · 활성 {len(keep)}절 유지 / {len(drop)}절 아카이브\n"
+    )
+    new_main = new_header + "\n" + "".join(keep)
+    if not new_main.endswith("\n"):
+        new_main += "\n"
+    tmp = main + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(new_main)
+    os.replace(tmp, main)
+    return {"rotated": True, "keep": len(keep), "drop": len(drop), "after": len(new_main.encode("utf-8")), "arch": arch}
+
 def promote(dry=False):
     """같은 (영역, kind) 3회 누적 → 공용스킬 규칙 후보로 승격."""
     rows = load()
@@ -194,8 +251,9 @@ def promote(dry=False):
                 fh.write("- … 외 %d건\n" % (len(items) - 5))
             fh.write("\n")
     save_all(rows)
+    _rot = _rotate_promote_md(PROMOTE_MD)
     return {"ok": True, "promoted": len(promoted), "file": PROMOTE_MD,
-            "groups": ["%s/%s" % (a, k) for a, k, _ in promoted]}
+            "groups": ["%s/%s" % (a, k) for a, k, _ in promoted], "rotate": _rot}
 
 
 CAND = os.path.join(SHARED, "지표", "교훈후보.md")

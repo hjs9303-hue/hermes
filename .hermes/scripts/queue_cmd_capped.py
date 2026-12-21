@@ -11,7 +11,7 @@ import datetime, json, pathlib, subprocess, sys, time
 H = pathlib.Path.home()
 QB = H / ".hermes/scripts/queue_board.py"
 PENDING = H / ".hermes/state/queue_pending.jsonl"
-QUEUE = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 MAX_TRIES = 3
 BACKOFF = [5, 15]
 

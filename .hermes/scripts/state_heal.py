@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
 WS = os.path.expanduser("~/.hermes/worker_status")
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 LOG = os.path.expanduser("~/.hermes/hq/state_heal.log")
 
 # 사람이 일부러 잠근 것으로 보는 표시 (건드리지 않는다)

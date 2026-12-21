@@ -3,7 +3,7 @@
 # 증거 자리 줄을 ① 경로 있음+실존 ② 경로 있음+비실존 ③ 경로 없음(설명만) 으로 가른다.
 import os, re, glob, json, datetime
 
-S = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/완료"
+S = "/home/fred9303/.hermes/local_queue/백로그_큐/완료"
 OUT = "/home/fred9303/.hermes/logs/completion_evidence_audit_20261214.md"
 
 LABELS = ["원인", "과정", "결과", "확인 방법", "다시 쓸 것", "실패 모양", "증거 자리"]

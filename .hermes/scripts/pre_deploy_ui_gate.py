@@ -246,10 +246,13 @@ DOM_INSPECT_JS = r"""() => {
   const bodyText = (document.body && document.body.innerText || '').trim();
   const bodyLen = bodyText.length;
   // 261218-9986: 잠금 화면 판별 — 구조로 본다(문구가 바뀌어도 잡힌다).
+  // 2026-12-21 업무앱: 숨은 잠금 레이어의 password 입력칸까지 잠금 화면으로
+  // 오판해 본문(1377자)이 있어도 BLOCK 이었다. 실제로 보이는 것만 잠금으로 본다.
+  const _vis = (el) => !!el && isVisible(el);
   const lockScreen = (
     /잠금/.test(document.title || '')
-    || !!document.querySelector('form[action*="app-unlock"]')
-    || !!document.querySelector('input[type="password"]')
+    || _vis(document.querySelector('form[action*="app-unlock"]'))
+    || [...document.querySelectorAll('input[type="password"]')].some(_vis)
     || /비밀번호로 모든 앱을 엽니다|비밀번호를 풀어|공용 비밀번호/.test(bodyText)
   );
   return {

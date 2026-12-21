@@ -37,6 +37,12 @@ ROUTES = {
     "study": "/study-app",
     "aptech": "/aptech-app/",
     "invest": "/invest-app/",
+    # 2026-12-21: deploy_app 게이트가 11앱으로 넓어졌는데 스모크는 7앱이라
+    # work 배포가 스모크 인자 오류로 롤백됐다. deploy_app APPS 경로와 맞춘다.
+    "deck": "/deck.html",
+    "life": "/life-app",
+    "news": "/news",
+    "work": "/work-app",
 }
 TIMEOUT = 6
 

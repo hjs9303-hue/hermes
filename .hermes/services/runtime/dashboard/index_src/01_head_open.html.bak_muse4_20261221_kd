@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ko" data-app="dashboard">
+<head>
+<link rel="stylesheet" href="/shared_tokens.css?v=261219ui2"><!-- 261219-UI2 공용 디자인 토큰 -->
+    <script src="/static/js/boot-fetch.js?v=04aebfff"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+    <title>HERMES — 개인 AI 연구소</title>
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#0b0f19">
+    <script src="/static/js/boot-pwa-theme.js?v=261220-scroll2"></script>
+<script>try{var __ds=JSON.parse(localStorage.getItem('hermes-display-settings')||'{}');var __dt=document.documentElement;__dt.setAttribute('data-ds-font',__ds.font||'medium');__dt.setAttribute('data-ds-scale',String(__ds.scale||90));__dt.setAttribute('data-ds-face',__ds.face||'noto');__dt.setAttribute('data-ds-gap',__ds.gap||'medium');var __dsg=__ds.design||'claude';__dt.setAttribute('data-ds-design',__dsg);var __th=(__dsg==='dark')?'dark':((__dsg!=='claude')?'light':(__ds.theme||'auto'));if(__th==='auto'){__th=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';}__dt.setAttribute('data-ds-theme',__th);__dt.setAttribute('data-theme',__th);}catch(__e){}</script>
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="HERMES">
+    <link rel="apple-touch-icon" sizes="180x180" href="/index-icon-180.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="/index-icon-192.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Gowun+Batang&display=swap">
+    <!-- Telegram WebApp SDK -->
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="/fitness.css?v=20261117_light_v1" />
+    <link rel="stylesheet" href="/fitness-growth.css?v=20261117_light_v1" />
+    <link rel="stylesheet" href="/fitness-sheet.css?v=20261114_6" />
+    <!-- 261212-60 (pickle_2, 2026-12-12): 이 화면의 인라인 CSS/JS를 static/ 파일로 나눴습니다.\n     메인 로직 = /static/js/modules/app-*.js (15개, 261212-74 분리) / 스타일 = /static/css/app.css\n     나머지 = /static/js/boot-fetch.js, boot-pwa-theme.js, theme-toggle.js, home-core.js\n     이 스크립트를 고칠 때는 index.html이 아니라 위 파일을 고치고 ?v= 값을 함께 올려 주세요\n     (정적 파일은 브라우저가 1일 캐시합니다). -->
+    <link rel="stylesheet" href="/static/css/app.css?v=b3d4f2c6">
+    <link rel="stylesheet" href="/workspace.css?v=20261117_light_mode_v2">
+
+<!-- AP048 pass4: 퀵런처 모노톤 정돈 -->
+
+
+
+<link rel="stylesheet" href="/static/css/collab-home.css?v=168021dd">
+<link rel="stylesheet" href="/static/css/dashboard-redesign.css?v=48d238a4">
+<link rel="stylesheet" href="/static/css/dashboard-mobile.css?v=47b0665d">
+<link rel="stylesheet" href="/static/css/invest-redesign.css?v=c6ce3826">
+<link rel="stylesheet" href="/static/css/home-shortcuts.css?v=9fc91ea0">
+<link rel="stylesheet" href="/static/css/card-collapse.css?v=11905a1a">
+<link rel="stylesheet" href="/static/css/dashboard-renewal.css?v=506f5920">
+    <link rel="stylesheet" href="/static/css/tab-roles.css?v=d829f62b">
+<link rel="stylesheet" href="/static/css/display-settings.css?v=2fba5f34">
+<link rel="stylesheet" href="/static/css/flow-redesign.css?v=8e1c08dd">
+<link rel="stylesheet" href="/static/css/card-contrast.css?v=d4c3d4aa">
+<link rel="stylesheet" href="/static/css/invest-clean.css?v=47a486e2">
+<style id="muse2-ios-no-hscroll">/* 2026-12-14 아이폰 사파리 가로 확대·스크롤 막기 */

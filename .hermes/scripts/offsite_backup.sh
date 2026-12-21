@@ -7,6 +7,9 @@ export RESTIC_PASSWORD_FILE=/home/fred9303/.hermes/config/restic_offsite_passwor
 LOG=/home/fred9303/.hermes/logs/offsite_backup.log
 exec 9>"$HOME/.hermes/offsite_backup.lock"
 if ! flock -n 9; then echo "$(date -Is) SKIP already running" >> "$LOG"; exit 75; fi
+# 2026-12-21 muse_2 (261221-555): 같은 원본(공유 폴더)을 읽는 백업끼리 겹치지 않게 한 줄로 세운다.
+exec 8>"$HOME/.hermes/backup_src.lock"
+if ! flock -w 1800 8; then echo "$(date -Is) SKIP lock wait exceeded 1800s (다른 백업이 같은 원본을 읽는 중)" >> "$LOG"; exit 75; fi
 if [ ! -f "$RESTIC_PASSWORD_FILE" ]; then
   echo "$(date -Is) FAIL password file missing (자동 생성 금지: 기존 저장소와 불일치 위험)" >> "$LOG"; exit 1
 fi

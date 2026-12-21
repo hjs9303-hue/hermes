@@ -7,7 +7,7 @@ if sys.argv[1:]:
     print(USAGE, file=sys.stderr); sys.exit(2)
 """보류 출구 + 제안함 자동 판정 후보 + 지표 기록. 삭제 없음, 후보 목록만 만든다."""
 import glob, json, os, re, time
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 OUT="/mnt/nas_10tb/hermes/04_에이전트_협업/공유"
 # 261220-1294: 큐를 못 읽으면 빈 지표·상태피드로 기존 기록을 덮지 않는다
 if not os.path.isdir(OUT) or any(not os.path.isdir(Q+"/"+_f) for _f in ("대기","진행중","보류","제안함","완료")):  # 261220-1358·1366 읽는 폴더와 지표 폴더 전부 검사

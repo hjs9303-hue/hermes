@@ -18,7 +18,7 @@
   1) 깨우기 전에 '지금 그 워커가 실제로 집을 수 있는 티켓'이 있는지 다시 확인한다.
      없으면 깨우지 않고 로그만 남긴다 → 빈 깨우기 0건.
   2) 진행중 티켓을 이미 쥔 워커는 깨우지 않는다(1인 1티켓).
-  3) 같은 워커를 90초 안에 두 번 깨우지 않는다. 한 번 스캔에 최대 2명.
+  3) 같은 워커를 90초 안에 두 번 깨우지 않는다. 서지 브레이크(261221-SURGE1): 한 번 스캔에 최대 2명, 신규 기동 후 120초 쿨다운, load1>=6.0 보류/<=3.0 해제(SURGE_BRAKE=0 우회).
   4) 첫 실행은 지금 있는 티켓을 '이미 본 것'으로 기준선만 잡는다(85건 폭주 방지).
   5) 상태가 human/limit/dead/blocked 인 워커는 깨우지 않는다.
 
@@ -56,7 +56,7 @@ except Exception:
     _ticket_allows_pickle1 = lambda text: False
 PICKLE1_GAP = 1800  # 261217-59: 피클1 협업 감시 30분 주기
 
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 WAIT = QUEUE / "대기"
 DONE = QUEUE / "완료"
 PROG = QUEUE / "진행중"
@@ -68,7 +68,47 @@ QUOTA_UNTIL = Path("/home/fred9303/.hermes/state/gemini_quota_until.json")
 INTENTIONAL_STOPS = Path("/home/fred9303/.hermes/intentional_stops.json")
 
 SAME_AGENT_GAP = 90      # 같은 워커 재깨우기 최소 간격(초)
-MAX_WAKE_PER_SCAN = 2    # 한 스캔에 깨울 최대 인원
+# 261221-SURGE1 서지 3중 브레이크 (지우님 완화 기준)
+#  1) 워밍업: 1틱당 최대 2명  2) 쿨다운: 신규 기동 후 120초
+#  3) 히스테리시스: load1>=6.0 기상 보류, <=3.0 해제. SURGE_BRAKE=0 이면 이 브레이크만 우회
+#     (scan()의 load_gate >=4.0/<=2.5 차단은 별도 층이라 우회되지 않는다)
+SURGE_MAX_PER_TICK = 2
+SURGE_COOLDOWN_SEC = 120
+SURGE_LOAD_HIGH = 6.0
+SURGE_LOAD_LOW = 3.0
+
+def _surge_decide(st, load1, now_ts):
+    """순수 판정: (이번 틱 기상 상한, 새 상태). 상태는 wake_hysteresis.json 모양."""
+    st = dict(st or {})
+    gate = st.get("gate", "OPEN")
+    if load1 >= SURGE_LOAD_HIGH:
+        st["gate"], st["cool_ok"] = "BLOCKED", 0
+        return 0, st
+    if gate == "BLOCKED":
+        if load1 > SURGE_LOAD_LOW:
+            st["cool_ok"] = 0
+            return 0, st
+        st["gate"], st["cool_ok"] = "OPEN", 0
+    if now_ts - float(st.get("last_wake_ts", 0) or 0) < SURGE_COOLDOWN_SEC:
+        return 0, st
+    st["last_wake_ts"] = now_ts
+    return SURGE_MAX_PER_TICK, st
+
+def _dynamic_max_wake():
+    if os.environ.get("SURGE_BRAKE", "1") == "0":
+        return SURGE_MAX_PER_TICK
+    try:
+        import json, time, pathlib
+        st_p = pathlib.Path.home() / ".hermes/data/wake_hysteresis.json"
+        st = json.loads(st_p.read_text(encoding="utf-8")) if st_p.is_file() else {"gate": "OPEN", "cool_ok": 0, "last_wake_ts": 0}
+        quota, st = _surge_decide(st, os.getloadavg()[0], time.time())
+        st_p.parent.mkdir(parents=True, exist_ok=True)
+        st_p.write_text(json.dumps(st), encoding="utf-8")
+        return quota
+    except Exception:
+        return 0  # fail-closed: 부하를 못 읽으면 깨우지 않는다 (우회는 SURGE_BRAKE=0)
+
+MAX_WAKE_PER_SCAN = _dynamic_max_wake()
 DEAD_STATUS = {
     "human", "limit", "quota", "limit_waiting", "near_limit",
     "dead", "blocked", "pause", "paused", "offline", "error",

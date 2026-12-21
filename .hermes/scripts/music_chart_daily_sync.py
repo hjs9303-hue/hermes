@@ -65,6 +65,19 @@ def main():
         _write(lines)
         return 1
     failures = []
+    # 261219-Z2922: 신선도 검사 전에 벅스 오늘 차트를 새로 받아온다.
+    # 예전에는 멜론만 받고 벅스는 새벽에 받아 둔 저장본으로 신선도를 재서,
+    # 벅스 차트가 낮에 바뀌어도 09:00 검사가 어제와 똑같다며 실패했다.
+    try:
+        bugs = get(BASE + "/music-app/api/chart?src=bugs&date=" + day + "&refresh=1", timeout=120)
+        lines.append("bugs-chart ok=%s source=%s count=%s" % (
+            bugs.get("ok"), bugs.get("source"), bugs.get("count")))
+        if not _chart_ok(bugs):
+            lines.append("bugs-chart fail: ok/count check failed")
+            failures.append("bugs-chart")
+    except Exception as exc:
+        lines.append("bugs-chart fail: %s" % str(exc)[:200])
+        failures.append("bugs-chart")
     # 261213-140: 차트 신선도 자동 확인 (멜론/벅스/빌보드). 실패해도 동기화는 끝내요.
     try:
         sys.path.insert(0, "/home/fred9303/.hermes/scripts")

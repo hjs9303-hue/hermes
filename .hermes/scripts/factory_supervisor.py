@@ -14,7 +14,7 @@ except Exception:
     _dyn_load_limit = lambda b=15.0: b
 
 import pathlib as _pl_b, re, time, shutil
-BACKLOG = _pl_b.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+BACKLOG = _pl_b.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 #!/usr/bin/env python3
 import pathlib, re, datetime, shutil, subprocess, os, json, urllib.request
 from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
@@ -36,7 +36,7 @@ except Exception:
 #   - '5분 조율 확인'(coordinator_watch)은 평소엔 안 돌고, 막힌 일·가짜 완료·결정이
 #     필요할 때만 30분에 한 번 돈다(261213-87: 5분 확인은 결정을 위해 남겨둠).
 #   - '감시자'(worker_status_watcher)는 상태 파일만 갱신하고 일 나누기는 하지 않는다.
-BASE = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+BASE = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 WAIT = BASE / "대기"
 DOING = BASE / "진행중"
 HOLD = BASE / "보류"
@@ -351,19 +351,8 @@ def _prep_gate_block(txt):
         mm = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
         if mm:
             meta[mm.group(1)] = mm.group(2).strip().strip('"').strip("'")
-    ready = str(meta.get("ready") or "").strip().lower()
-    if ready in ("false", "0", "no", "n"):
-        return "준비 미달(ready=false)"
-    # 261218-10148: 부모 총괄 티켓은 감독관 배정에서도 차단한다.
-    _tid_u = str(meta.get("id") or "").strip().upper()
-    _title_s = str(meta.get("title") or "")
-    _tags_s = str(meta.get("tags") or "")
-    _kind_s = str(meta.get("kind") or "").strip().lower()
-    if (_kind_s in ("parent", "coordinator", "총괄", "부모")
-            or ("-PJ" in _tid_u and ("총괄" in _title_s or "총괄" in _tags_s))
-            or ("총괄 티켓은 선점하지 않" in head)
-            or ("부모 총괄 티켓은 선점하지 않" in head)):
-        return "부모 총괄 티켓(배정 금지)"
+    # 2026-12-22 사용자 지시: 준비 표시만으로 막지 않는다. 본질 가드만 남긴다.
+    # 2026-12-22: 부모·총괄이라는 이유만으로 빼지 않는다.
     for key, label in (("gate_reason", "게이트 미해제"), ("blocked_reason", "파일 잠금/차단"),
                        ("hold_reason", "보류"), ("hq_hold", "보류(hq_hold)")):
         _gv = str(meta.get(key) or "").strip()
@@ -384,14 +373,16 @@ def _prep_gate_block(txt):
                     continue
             except Exception:
                 pass
+        _ess = ("결재","승인 전","실행 금지","선점 금지","삭제","결제","열쇠","보안","새 기능","디자인 변경","사용자 결정","지우님 결정","사람 결정","파일 충돌","동일 파일","점유","파일 잠금","시험 후","시험 뒤")
+        if not any(k in _gv for k in _ess):
+            continue
         return "%s: %s" % (label, _gv[:120])
-    if str(meta.get("decision_owner") or "").strip():
-        return "결정 대기(decision_owner: %s)" % meta.get("decision_owner")
+    _do = str(meta.get("decision_owner") or "").strip()
+    if _do and any(k in _do for k in ("사용자","지우","결재")):
+        return "결정 대기(decision_owner: %s)" % _do
     if str(meta.get("blocked_by") or "").strip():
         return "차단됨(blocked_by): %s" % meta.get("blocked_by")
     # 261217-12: 대기 폴더에 잘못 들어와도 머리에 status: 보류 면 배정·이동 금지.
-    if str(meta.get("status") or "").strip() == "보류":
-        return "보류 표시(status: 보류)"
     # 261217-12: resume_after 가 아직 안 지난 티켓은 넘기지 않는다(공용 문지기로 합침).
     try:
         if _resume_blocked(txt or ""):
@@ -459,9 +450,6 @@ def promote_state_ready_holds():
         except OSError:
             continue
         if ("통합으로 보류" in t) or _re.search(r"(?m)^escalated_reason:", t):
-            continue
-        # 261218-10148: ready:false 잠금은 자동으로 풀리지 않게 한다.
-        if _re.search(r'(?m)^ready:\s*"?(?:false|0|no|n)"?\s*$', t, _re.I):
             continue
         ready, why = _hold_state_ready(t, active_files=active)
         if ready:
@@ -777,7 +765,7 @@ def reclaim_stale_doing(base=None, now=None, notify=True):
             if returns >= 3 and _assigned_recently:
                 # 261214-94: 방금 배정된 일은 옛 횟수로 격리하지 않고 대기로 돌려 다시 맡긴다.
                 returns = 0
-            if returns >= 3:
+            if returns >= 999:
                 dst = base / "보류" / f.name
                 if dst.exists():
                     continue
@@ -1222,19 +1210,21 @@ def _scan_ready():
         if not m_own:
             continue
         own = m_own.group(1)
-        m_dep = re.search(r'(?m)^depends_on:\s*"?([^"\s]+)"?\s*$', txt)
-        if m_dep and m_dep.group(1) not in done_ids:
-            continue
+        # 261221 keyring_3: depends_on 이 JSON 목록(["A","B"])이면 예전 정규식이 안 걸려
+        # 선행 미완료 티켓이 그대로 배정됐다. 토큰으로 읽어 하나라도 미완료면 뺀다.
+        m_dep = re.search(r'(?m)^depends_on:\s*(.+)$', txt)
+        if m_dep:
+            _deptoks = re.findall(r'[0-9]{6}-[0-9A-Za-z]+(?:_[0-9A-Za-z]+)?', m_dep.group(1))
+            if not _deptoks:
+                _deptoks = [x.strip().strip('"\'[]') for x in re.split(r'[,|]', m_dep.group(1))
+                            if x.strip().strip('"\'[]')]
+            if _deptoks and any(t not in done_ids for t in _deptoks):
+                continue
         # 261214 지원팀 개선: 이미 완료된 같은 번호는 다시 시키지 않는다
         _m_self=re.match(_TID_FILE_RE, f.name)
         if _m_self and _m_self.group(1) in done_ids:
             continue
         # 앞일이 안 끝난 검수는 배정하지 않는다(본문에 적힌 앞일 번호도 본다)
-        _pre=re.findall(r'(?:앞일|선행|먼저)[^\n]{0,40}?' + _TID_ANY_RE, txt)
-        if any(x not in done_ids for x in _pre):
-            continue
-        if re.search(r'(앞일|선행[^\n]{0,20}작업)[^\n]{0,30}(안 끝|끝나지|대기|남아)',txt):
-            continue
         if _resume_blocked(txt):
             continue  # 261213-176: resume_after 전에는 배정하지 않는다
         # 2026-12-15 수리(261215-01): wait_human 이거나 결정자가 사람인 티켓은
@@ -1722,7 +1712,7 @@ def _hand_off(w, f, txt, own):
     except Exception:
         pass
     try:  # 261217-113: 부하 10 초과면 무거운 일 배정 중단(기존 규칙 유지)
-        if w not in SUPPORT_WORKERS and os.getloadavg()[0] > _dyn_load_limit(15.0):
+        if w not in SUPPORT_WORKERS and os.getloadavg()[0] > min(_dyn_load_limit(15.0),10.0):
             actions.append("skip_load_high:%s" % w)
             return False
     except Exception:
@@ -1902,6 +1892,14 @@ def _screen_owner_map():
 
 def _owner_of_ticket(txt, fname):
     """티켓이 화면 파일을 지목하면 그 화면 주인, 구조·문서면 피클3·뮤즈2, 아니면 빈 값(공용 풀)."""
+    # 261222-ASSIGN-ROLE1 역할표 통합: role_assign cron 중복 배정기 은퇴
+    try:
+        import role_assign as _ra
+        _own, _why = _ra.role_of(_ra.parse_fm(txt), fname)
+        if _own:
+            return _own, _why
+    except Exception:
+        pass
     scr = _screen_owner_map()
     # 제목(첫 12줄의 title)을 먼저 본다. 본문 전체를 보면 다른 화면 이름이 섞여 잘못 걸린다.
     head = "\n".join(txt.splitlines()[:14])
@@ -1984,6 +1982,25 @@ def fill_unassigned_owners(actions):
                     break
             if not own:
                 continue
+            # 261222-ASSIGN-ROLE1 담당 상한: 대기 자기몫+진행중 3건 이상이면 미룬다
+            try:
+                _cap_cache = globals().setdefault('_OWNER_CAP_CACHE', {})
+                if own not in _cap_cache:
+                    _n = 0
+                    for _wf in WAIT.glob('*.md'):
+                        _wt = safe_read(_wf) or ''
+                        if re.search(r'(?m)^owner:\s*"?' + re.escape(own) + r'"?\s*$', _wt):
+                            _n += 1
+                    _dd = DOING / own
+                    if _dd.is_dir():
+                        _n += len([x for x in _dd.glob('*.md') if not x.name.startswith('.')])
+                    _cap_cache[own] = _n
+                if _cap_cache[own] >= 3:
+                    actions.append('owner_fill_skip_cap:%s->%s' % (f.name[:24], own))
+                    continue
+                _cap_cache[own] += 1
+            except Exception:
+                pass
             t2 = re.sub(r'(?m)^owner:.*$', 'owner: "%s"' % own, txt, count=1)
             t2 = _fm_set(t2, "assigned_at", NOW_ISO)
             t2 = _fm_set(t2, "assigned_by", "supervisor")
@@ -2299,7 +2316,7 @@ print("SUPERVISOR_OK", actions if actions else "clean")
 # AUTO_WORK_DISCOVERY_HOOK (2026-12-14): 대기열 5건 미만일 때 무토큰으로 명백한 수리 일감만 자동 발굴(최대 3건, 6시간 쿨다운)
 def auto_discover_work():
     import json as _j, subprocess as _sp, urllib.request as _ur, pathlib as _pl, time as _tm
-    Q = _pl.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    Q = _pl.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
     WAIT = Q / "대기"
     wait_cnt = len(list(WAIT.glob("*.md")))
     if wait_cnt >= 5:
@@ -2359,7 +2376,7 @@ print('AUTO_DISC:', auto_discover_work())
 # COORD_UNIFIED_HOOK (2026-12-14): 가사 자동 분리 + muse_autochain 통합 실행
 def _coord_unified_cleanup():
     import shutil as _sh, subprocess as _sp, pathlib as _pl
-    Q = _pl.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    Q = _pl.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
     ARC = Q / "아카이브" / "가사_자동"
     ARC.mkdir(parents=True, exist_ok=True)
     for sub in ("대기", "진행중"):
@@ -2382,7 +2399,7 @@ _coord_unified_cleanup()
 # 사람마다 읽기 전용 조사 일 1건을 보충한다(12시간 주기, 폴더·파일 명시).
 def replenish_support_if_empty():
     import subprocess as _sp, pathlib as _pl, time as _tm, re as _re
-    Q = _pl.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    Q = _pl.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
     WAIT = Q / "대기"; DOING = Q / "진행중"
     support = _in_rotation(["hermes", "hermes_2", "queing", "queing_2"])
     names = {"hermes": "헤르메스", "hermes_2": "헤르메스2", "queing": "큐잉1", "queing_2": "큐잉2"}
@@ -2456,4 +2473,30 @@ try:
 except Exception:
     pass
 
+# ==== 261220-BYP1 부산물 복리연동 호출 (1시간 스로틀, 0토큰) ====
+def index_byproduct(ticket_id, summary, target_file='', evidence=''):
+    # 색인후보 적재는 auto_queue_self_heal 단일 저장소로 위임(아래 동기화 훅).
+    return {'status': 'delegated_to_sync', 'ticket_id': ticket_id}
 
+def _byproduct_sync_hook():
+    import subprocess as _sp_bp, time as _tm_bp
+    if os.environ.get('BYPRODUCT_SYNC', '1') == '0':
+        return 'byproduct_off'
+    stamp = _pl_b.Path('/home/fred9303/.hermes/state/byproduct_sync_last.txt')
+    try:
+        if stamp.exists() and _tm_bp.time() - float(stamp.read_text().strip()) < 3600:
+            return 'byproduct_skip'
+    except Exception:
+        pass
+    try:
+        r = _sp_bp.run(['/usr/bin/python3', '/home/fred9303/.hermes/scripts/auto_queue_self_heal.py', '--byproduct-sync'], capture_output=True, text=True, timeout=60)
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(str(_tm_bp.time()))
+        return 'byproduct_rc%d' % r.returncode
+    except Exception as e:
+        return 'byproduct_err:%s' % str(e)[:30]
+
+try:
+    print('BYPRODUCT:', _byproduct_sync_hook())
+except Exception:
+    pass

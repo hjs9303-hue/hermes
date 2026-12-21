@@ -2,7 +2,7 @@
 """동적 배치 점검 (0토큰, 읽기 전용) - 261219-DYN
 휴먼/휴식 담당 보유, 빈 담당, 기록 끊긴 진행중, 배정 가능 대기를 센다. 이동·삭제 없음."""
 import os, glob, json, time
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 WS=os.path.expanduser("~/.hermes/worker_status")
 def main():
     human=[]; human_age={}

@@ -17,7 +17,7 @@
 """
 import os, re, sys, glob, json, time, urllib.request
 
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 MEILI = 'http://127.0.0.1:7700'
 KEY = 'jiwoo_meili_n100_master_2026'
 FOLDER_STATE = {'대기': '대기', '진행중': '진행', '보류': '보류', '완료': '완료'}

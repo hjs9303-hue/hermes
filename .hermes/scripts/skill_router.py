@@ -8,6 +8,9 @@
 """
 import sys
 import os
+import re
+import json
+import glob
 
 ROUTES=[
  ('디자인','human-ui-design'),('UI','human-ui-design'),('ui','human-ui-design'),('도식','human-ui-design'),('SVG','human-ui-design'),('화면','human-ui-design'),
@@ -40,6 +43,39 @@ MCP_ROUTES=[
 SHARED_ROUTER = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/스킬/skill_router.py'
 LOCK_PATH=os.path.expanduser('~/.hermes/state/mcp_one.lock')
 HERE=os.path.dirname(os.path.abspath(__file__))
+
+# ---- 261221 SR_DEDUP_GATE: 입구 중복 제목·빈 depends_on 게이트 (SR_DEDUP_GATE=0 즉시 OFF) ----
+SR_DEDUP_GATE = os.environ.get('SR_DEDUP_GATE', '1') != '0'
+QUEUE_ROOT = os.environ.get('HERMES_QUEUE_ROOT', os.path.expanduser('~/.hermes/local_queue/백로그_큐'))
+
+def _dedup_key(title):
+    return ''.join(str(title or '').split()).lower()[:18]
+
+def dedup_gate(text, root=None):
+    if not SR_DEDUP_GATE:
+        return {'ok': True, 'disabled': True, 'blocked': False, 'warn': False,
+                'depends_on_empty': False, 'normalized_text': str(text or '')}
+    t = str(text or '')
+    empty_dep = bool(re.search(r'^depends_on:\s*\[\s*\]\s*$', t, re.M))
+    if empty_dep:
+        t = re.sub(r'^depends_on:\s*\[\s*\]\s*\n', '', t, count=1, flags=re.M)
+    m = re.search(r'^title:\s*"?([^"\n]+)', t, re.M)
+    key = _dedup_key(m.group(1)) if m else ''
+    dup = None
+    if key:
+        r = os.path.expanduser(root or QUEUE_ROOT)
+        for folder in ('대기', '진행중', '보류'):
+            for f in glob.glob(os.path.join(r, folder, '**', '*.md'), recursive=True):
+                parts = os.path.relpath(f, r).split(os.sep)
+                if '.bak' in f or any(x.startswith('_') or x == '아카이브' for x in parts[1:-1]): continue
+                try: head = open(f, encoding='utf-8', errors='ignore').read(3000)
+                except OSError: continue
+                mm = re.search(r'^title:\s*"?([^"\n]+)', head, re.M)
+                if mm and _dedup_key(mm.group(1)) == key:
+                    dup = os.path.relpath(f, r); break
+            if dup: break
+    return {'ok': not dup, 'blocked': bool(dup), 'warn': bool(dup), 'title_key': key,
+            'depends_on_empty': empty_dep, 'duplicate': dup, 'normalized_text': t}
 
 
 def route(text):
@@ -83,6 +119,17 @@ def take_lock():
 
 
 def main(argv):
+    if argv and argv[0] == '--dedup-gate':
+        rest = [a for a in argv[1:] if a != '--json']
+        text = open(rest[0], encoding='utf-8', errors='ignore').read() if rest and os.path.isfile(rest[0]) else ' '.join(rest)
+        res = dedup_gate(text)
+        if '--json' in argv:
+            print(json.dumps(res, ensure_ascii=False))
+        elif res.get('disabled'): print('SR_DEDUP_GATE=0 (OFF)')
+        elif res.get('blocked'): print('WARN 중복 제목(앞18자): %s ~ %s' % (res['title_key'], res['duplicate']))
+        elif res.get('depends_on_empty'): print('OK(빈 depends_on 제거 대상)')
+        else: print('OK')
+        return 2 if res.get('blocked') else 0
     if argv and argv[0] == '--match':
         import subprocess
         return subprocess.call([sys.executable, SHARED_ROUTER] + list(argv))
@@ -118,3 +165,4 @@ def main(argv):
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))
+# [261221-QUANT1] 퀀트 키워드: 퀀트, 백테스트, 샤프, MDD, 켈리, ATR, 포지션 -> stock-analysis

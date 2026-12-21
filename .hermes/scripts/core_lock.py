@@ -32,7 +32,7 @@ from pathlib import Path
 
 HOME = Path.home()
 LOG = Path(os.environ.get("CORE_LOCK_LOG", HOME / ".hermes/state/core_lock_log.jsonl"))
-QUEUE_ROOT = Path(os.environ.get("CORE_LOCK_QUEUE_ROOT", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"))
+QUEUE_ROOT = Path(os.environ.get("CORE_LOCK_QUEUE_ROOT", "/home/fred9303/.hermes/local_queue/백로그_큐"))
 BASELINE = HOME / ".hermes/protected_core_hashes.json"
 BACKUP_DIR = HOME / ".hermes/backups/core_relock"
 DEFAULT_MINUTES = 30

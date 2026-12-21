@@ -270,11 +270,11 @@
     return '<div class="sec-t"><span class="sec-ttl">새 앨범 나왔어요</span><span class="sec-sub">내 음악 가수의 새 앨범이에요</span></div>' +
       list.map(function(a){
         var key = newAlbumKey(a);
-        var date = (a.release_date || "").slice(0, 10);
+        var date = (typeof a.release_date === "string" ? a.release_date : "").slice(0, 10); /* 261221-MD0040A 날짜 글자만 보여요 */
         return '<div class="newalb"><button class="newalb-main" data-act="new-album-search" data-artist="' + esc(a.artist) + '" data-album="' + esc(a.album) + '">' +
           (a.artwork ? '<img src="' + esc(a.artwork) + '" alt="">' : '<span class="newalb-ic">' + IC.note + '</span>') +
           '<span class="newalb-info"><span class="newalb-t">' + esc(a.album) + '</span>' +
-          '<span class="newalb-a">' + esc(a.artist) + (date ? ' · ' + date : '') + '</span></span></button>' +
+          '<span class="newalb-a">' + esc(a.artist) + (date ? ' · ' + esc(date) : '') /* 261221-MD0040A */ + '</span></span></button>' +
           '<button class="newalb-x" data-act="new-album-hide" data-key="' + esc(key) + '" aria-label="닫기">닫기</button></div>';
       }).join("");
   }
@@ -705,12 +705,12 @@
     if (act === "ex-blind-mode"){ S.exBlindMode = b.getAttribute("data-mode") || "normal"; render(); return; }
     if (act === "ex-blind-cat"){ S.exBlindCat = b.getAttribute("data-cat") || "random"; if (S.exBlindCat === "random") S.exBlindCatVal = ""; render(); return; }
     if (act === "ex-blind-catval"){ S.exBlindCatVal = b.getAttribute("data-val") || ""; render(); return; }
-    if (act === "ex-blind-level"){ _blindSetLevel(Number(b.getAttribute("data-level") || 3)); render(); return; }
+    if (act === "ex-blind-level"){ var _blv = String(b.getAttribute("data-level") || "").trim(); _blindSetLevel(/^[1-9]\d*$/.test(_blv) ? Number(_blv) : 3); render(); return; } /* 261221-MD0068B */
     if (act === "ex-blind-ai"){ blindAiReview(); return; }
     if (act === "ex-blind-theme"){ S.exBlindTheme = b.getAttribute("data-theme") || "all"; render(); return; }
     if (act === "ex-blind-artist-go"){ exBlindStartArtist(); return; }
     if (act === "ex-blind-start"){ exBlindStart(); return; }
-    if (act === "ex-blind-pick"){ exBlindPick(Number(b.getAttribute("data-idx"))); return; }
+    if (act === "ex-blind-pick"){ var _bix = String(b.getAttribute("data-idx") || "").trim(); if (/^\d+$/.test(_bix)) exBlindPick(Number(_bix)); return; } /* 261221-MD0068B */
     if (act === "ex-blind-submit"){ exBlindSubmitInput(); return; }
     if (act === "ex-blind-hint-ch"){ exBlindHint("ch"); return; }
     if (act === "ex-blind-hint-ar"){ exBlindHint("ar"); return; }
@@ -719,20 +719,19 @@
     if (act === "ex-blind-stop"){ exBlindStop(); return; }
     if (act === "ex-blind-next"){ exBlindNext(); return; }
     if (act === "ex-wc-theme"){ S.exWcTheme = b.getAttribute("data-theme") || "all"; render(); return; }
-    if (act === "ex-wc-size"){ S.exWcSize = Number(b.getAttribute("data-size") || 16); render(); return; }
-    if (act === "ex-wc-level"){ _wcSetLevel(Number(b.getAttribute("data-level") || 3)); render(); return; }
+    if (act === "ex-wc-size"){ var _wcs = String(b.getAttribute("data-size") || "").trim(); S.exWcSize = /^[1-9]\d*$/.test(_wcs) ? Number(_wcs) : 16; render(); return; } /* 261221-MD0068B */
+    if (act === "ex-wc-level"){ var _wlv = String(b.getAttribute("data-level") || "").trim(); _wcSetLevel(/^[1-9]\d*$/.test(_wlv) ? Number(_wlv) : 3); render(); return; } /* 261221-MD0068B */
     if (act === "ex-wc-ai"){ wcAiReview(); return; }
     if (act === "ex-wc-start"){ exWcStart(); return; }
-    if (act === "ex-wc-preview"){ exWcPreview(Number(b.getAttribute("data-idx"))); return; }
-    if (act === "ex-wc-pick"){ exWcPick(Number(b.getAttribute("data-idx"))); return; }
+    if (act === "ex-wc-preview"){ var _wpx = String(b.getAttribute("data-idx") || "").trim(); if (/^\d+$/.test(_wpx)) exWcPreview(Number(_wpx)); return; } /* 261221-MD0068B */
+    if (act === "ex-wc-pick"){ var _wkx = String(b.getAttribute("data-idx") || "").trim(); if (/^\d+$/.test(_wkx)) exWcPick(Number(_wkx)); return; } /* 261221-MD0068B */
     if (act === "ex-wc-stop"){ exWcStop(); return; }
     if (act === "ex-wc-share"){ exWcShare(); return; }
     if (act === "ex-wc-play-win"){ if (S.exWc && S.exWc.winner) playTrack(S.exWc.winner); return; }
     if (act === "lyr-find-open"){ lyrFindOpen(); return; }
     if (act === "lyr-find-close"){ lyrFindClose(); return; }
     if (act === "lyr-info-close"){ lyrInfoClose(); return; }
-    if (act === "lyr-saved-play"){ lyrSavedPlay(+b.dataset.idx); return; }
-    if (act === "lyr-saved-del"){ lyrSavedDel(+b.dataset.idx); return; }
+    if (act === "lyr-saved-play" || act === "lyr-saved-del"){ var _ls = (typeof b.dataset.idx === "string") ? b.dataset.idx.trim() : ""; if (/^\d+$/.test(_ls)){ if (act === "lyr-saved-play") lyrSavedPlay(Number(_ls)); else lyrSavedDel(Number(_ls)); } return; } /* 261221-MD0065A 빈 버튼값이 0번으로 둔갑해 첫 저장 가사가 재생·삭제되던 것 방지 */
     if (act === "mypl-new"){ openMyplSheet("new", ""); return; }
     if (act === "mypl-rename"){ openMyplSheet("rename", b.dataset.list || ""); return; }
     if (act === "mypl-listup" || act === "mypl-listdown"){
@@ -747,9 +746,9 @@
     }
     if (act === "mypl-playall"){ var LL = myListById(b.dataset.list); if (LL && LL.tracks.length) playTrack(LL.tracks[0], LL.tracks.slice()); return; }
     if (act === "mypl-dellist"){ S.mylists = S.mylists.filter(function(x){ return String(x.id)!==String(b.dataset.list); }); saveMyLists(); render(); toast("목록을 지웠어요"); return; }
-    if (act === "mypl-play"){ var L2 = myListById(b.dataset.list); var i2 = parseInt(b.dataset.i,10); if (L2 && L2.tracks[i2]) playTrack(L2.tracks[i2], L2.tracks.slice()); return; }
-    if (act === "mypl-rm"){ var L3 = myListById(b.dataset.list); var i3 = parseInt(b.dataset.i,10); if (L3){ L3.tracks.splice(i3,1); saveMyLists(); render(); } return; }
-    if (act === "mypl-up" || act === "mypl-down"){ var L4 = myListById(b.dataset.list); var i4 = parseInt(b.dataset.i,10); if (L4){ var j4 = act==="mypl-up" ? i4-1 : i4+1; if (j4>=0 && j4<L4.tracks.length){ var tmp=L4.tracks[i4]; L4.tracks[i4]=L4.tracks[j4]; L4.tracks[j4]=tmp; saveMyLists(); render(); } } return; }
+    if (act === "mypl-play"){ var L2 = myListById(b.dataset.list); var _s2 = (typeof b.dataset.i === "string") ? b.dataset.i.trim() : ""; var i2 = /^\d+$/.test(_s2) ? Number(_s2) : -1; if (L2 && i2 >= 0 && i2 < L2.tracks.length && L2.tracks[i2]) playTrack(L2.tracks[i2], L2.tracks.slice()); return; } /* 261221-MD0063A 버튼 순번은 온전한 숫자만 */
+    if (act === "mypl-rm"){ var L3 = myListById(b.dataset.list); var _s3 = (typeof b.dataset.i === "string") ? b.dataset.i.trim() : ""; var i3 = /^\d+$/.test(_s3) ? Number(_s3) : -1; if (L3 && i3 >= 0 && i3 < L3.tracks.length){ L3.tracks.splice(i3,1); saveMyLists(); render(); } return; } /* 261221-MD0063A 빈값·음수면 첫 곡·마지막 곡이 지워지던 것 방지 */
+    if (act === "mypl-up" || act === "mypl-down"){ var L4 = myListById(b.dataset.list); var _s4 = (typeof b.dataset.i === "string") ? b.dataset.i.trim() : ""; var i4 = /^\d+$/.test(_s4) ? Number(_s4) : -1; if (L4 && i4 >= 0 && i4 < L4.tracks.length){ /* 261221-MD0063A */ var j4 = act==="mypl-up" ? i4-1 : i4+1; if (j4>=0 && j4<L4.tracks.length){ var tmp=L4.tracks[i4]; L4.tracks[i4]=L4.tracks[j4]; L4.tracks[j4]=tmp; saveMyLists(); render(); } } return; }
     if (act === "tab-ai"){ switchTab("ai"); return; }
         if (act === "video-section"){
       var _sec = b.dataset.sec || "";
@@ -902,17 +901,17 @@
       render();
       scrollTop0();
     } else if (act === "play-chart"){
-      var rank = parseInt(b.dataset.rank, 10);
+      var _rs = (typeof b.dataset.rank === "string") ? b.dataset.rank.trim() : ""; var rank = /^\d+$/.test(_rs) ? Number(_rs) : 0; /* 261221-MD0065B 글자 섞인 순위값이 앞숫자로 둔갑하던 것 방지 */
       var item = S.chartItems[rank - 1];
       if (item) playTrack(item, S.chartItems);
     } else if (act === "play-home"){
-      var hrank = parseInt(b.dataset.rank, 10);
+      var _hs = (typeof b.dataset.rank === "string") ? b.dataset.rank.trim() : ""; var hrank = /^\d+$/.test(_hs) ? Number(_hs) : 0; /* 261221-MD0065B */
       var hlist = (S.homeItems && S.homeItems.length) ? S.homeItems : S.chartItems;
       var hitem = hlist[hrank - 1];
       if (hitem) playTrack(hitem, hlist);
     } else if (act === "play-top30"){
       var tlist = top30Items((S.homeItems && S.homeItems.length) ? S.homeItems : S.chartItems);
-      var titem = tlist[parseInt(b.dataset.idx, 10)];
+      var _ts = (typeof b.dataset.idx === "string") ? b.dataset.idx.trim() : ""; var titem = /^\d+$/.test(_ts) ? tlist[Number(_ts)] : null; /* 261221-MD0065B */
       if (titem) playTrack(titem, tlist);
     } else if (act === "shuffle-home"){
       var hlist2 = (S.homeItems && S.homeItems.length) ? S.homeItems : S.chartItems;
@@ -1003,7 +1002,9 @@
       return;
     }
     S.exWcBusy = true; render();
-    fetch(API + "/yt-search?q=" + encodeURIComponent(th.q || th.key)).then(function(r){ return r.json(); }).then(function(d){
+    var _wcp = null; /* 261221-MD0034A 동기 오류여도 바쁜 표시가 풀려요 */
+    try { _wcp = fetch(API + "/yt-search?q=" + encodeURIComponent(th.q || th.key)); } catch(e){ _wcp = Promise.reject(e); }
+    Promise.resolve(_wcp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0034A */
       S.exWcBusy = false;
       var remote = _blindMapYt((d && d.results) || [], "");
       S.exThemeCache[th.key] = remote;
@@ -1125,11 +1126,12 @@
     var title = cleanTitle(w.winner.title) || w.winner.title;
     var msg = "🏆 음악 월드컵 우승 (" + w.themeLabel + " · " + w.startSize + "강)\n" + title + (w.winner.artist ? " - " + w.winner.artist : "");
     if (navigator.share){
-      navigator.share({ title: "음악 월드컵 결과", text: msg }).catch(function(){});
-      return;
+      try { navigator.share({ title: "음악 월드컵 결과", text: msg }).catch(function(){}); return; } catch(e){} /* 261221-MD0035A 동기 오류면 복사 안내로 가요 */
     }
     if (navigator.clipboard && navigator.clipboard.writeText){
-      navigator.clipboard.writeText(msg).then(function(){ toast("우승 결과를 복사했어요!"); }).catch(function(){ toast(msg); });
+      var _wshp = null; /* 261221-MD0035A */
+      try { _wshp = navigator.clipboard.writeText(msg); } catch(e){ _wshp = Promise.reject(e); }
+      Promise.resolve(_wshp).then(function(){ toast("우승 결과를 복사했어요!"); }).catch(function(){ toast(msg); });
       return;
     }
     toast(msg);
@@ -1156,8 +1158,9 @@
   function handlePlayerJump(act){
     if (!S.cur){ toast("지금 재생 중인 곡이 없어요"); return; }
     var parsedCur = (typeof parseTrack === "function") ? parseTrack(S.cur.title || "", S.cur.artist || S.cur.channel || "") : { title: S.cur.title || "", artist: S.cur.artist || "" };
-    var artistQ = (parsedCur.artist || S.cur.artist || S.cur.channel || "").trim();
-    var albumQ = (S.cur.album || "").trim();
+    var _qs = function(v){ return typeof v === "string" ? v.trim() : ""; }; /* 261221-MD0040A 글자 아닌 값이어도 이동이 멈추지 않아요 */
+    var artistQ = _qs(parsedCur.artist) || _qs(S.cur.artist) || _qs(S.cur.channel);
+    var albumQ = _qs(S.cur.album); /* 261221-MD0040A */
     var fullEl = $("full"); if (fullEl) fullEl.classList.remove("open");
     if (act === "player-album-go" && albumQ){
       var aq = (artistQ ? artistQ + " " : "") + albumQ;
@@ -1167,8 +1170,8 @@
       return;
     }
     if (!artistQ){
-      if (act === "player-album-go" && S.cur.title){
-        var tq = String(S.cur.title).trim() + " 앨범";
+      if (act === "player-album-go" && typeof S.cur.title === "string" && S.cur.title.trim()){ /* 261221-MD0040A 제목 글자만 검색해요 */
+        var tq = S.cur.title.trim() + " 앨범";
         var qBox2 = $("qInput"); if (qBox2) qBox2.value = tq;
         if (typeof switchTab === "function") switchTab("search");
         if (typeof doSearch === "function") doSearch(tq, 0);

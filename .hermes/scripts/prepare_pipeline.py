@@ -28,7 +28,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import scout_fact_card  # noqa: E402
 import research_db  # noqa: E402
 
-QUEUE = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 STATE = pathlib.Path.home() / ".hermes" / "state" / "prepare_pipeline.json"
 
 

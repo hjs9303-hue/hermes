@@ -403,7 +403,7 @@ def cmd_stale(a):
 # ---------- 기존 자료에서 채우기 ----------
 def _from_tickets(c, dry):
     """완료 티켓의 진행 기록(원인·과정·결과)에서 조사성 지식을 뽑는다."""
-    base = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/완료"
+    base = "/home/fred9303/.hermes/local_queue/백로그_큐/완료"
     if not os.path.isdir(base):
         return 0, 0
     n = 0

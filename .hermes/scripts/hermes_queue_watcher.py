@@ -32,7 +32,7 @@ except Exception:
 
 WAIT_DIR = Path(os.environ.get(
     "QUEUE_WAIT_DIR",
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기"))
+    "/home/fred9303/.hermes/local_queue/백로그_큐/대기"))
 SEEN_PATH = Path(os.environ.get(
     "QUEUE_SEEN_PATH", "/home/fred9303/.hermes/watcher_data/queue_watcher_seen.json"))
 EVENTS_URL = os.environ.get("QUEUE_EVENTS_URL", "http://127.0.0.1:8090/events")

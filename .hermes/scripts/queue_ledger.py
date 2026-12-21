@@ -3,7 +3,7 @@
 import glob, os, re, sqlite3, time
 # 2026-12-21 갈래B: 폴더 정본은 로컬 NVMe. NAS 경로는 심볼릭이라 같은 곳.
 _LOCAL_Q = os.path.expanduser("~/.hermes/local_queue/백로그_큐")
-Q = _LOCAL_Q if os.path.isdir(_LOCAL_Q) else "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = _LOCAL_Q if os.path.isdir(_LOCAL_Q) else "/home/fred9303/.hermes/local_queue/백로그_큐"
 DB = os.path.expanduser("~/.hermes/state/queue_ledger.db")
 
 def fm(text, key):  # inspected
@@ -17,14 +17,16 @@ def tid_of(head, path):  # inspected
     m = re.match(r'(?:auto_chain_)?(AA\d{3}|26\d{4}-[A-Za-z0-9]+)', os.path.basename(path))
     return m.group(1) if m else os.path.basename(path)[:-3]
 
-def _ensure_tables(con):  # inspected
+def _ensure_tables(con):
+    # 2026-12-21 갈래B: 같은 id 티켓이 한 폴더에 둘 있으면 PK(id,folder)가
+    # 한 행으로 눌러 ledger 숫자가 폴더보다 적었다. filename까지 PK로 넓힌다.
     row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='tickets'").fetchone()
-    if row and 'id TEXT PRIMARY KEY' in (row[0] or ''):
-        con.execute('ALTER TABLE tickets RENAME TO tickets_old_q21')
-        con.execute('CREATE TABLE tickets(id TEXT, status TEXT, folder TEXT, owner TEXT, ready TEXT, title TEXT, mtime REAL, seen_at REAL, PRIMARY KEY(id, folder))')
-        con.execute('INSERT OR REPLACE INTO tickets SELECT * FROM tickets_old_q21')
-        con.execute('DROP TABLE tickets_old_q21')
-    con.execute('CREATE TABLE IF NOT EXISTS tickets(id TEXT, status TEXT, folder TEXT, owner TEXT, ready TEXT, title TEXT, mtime REAL, seen_at REAL, PRIMARY KEY(id, folder))')
+    if row and 'filename' not in (row[0] or ''):
+        con.execute('ALTER TABLE tickets RENAME TO tickets_old_b')
+        con.execute('CREATE TABLE tickets(id TEXT, status TEXT, folder TEXT, owner TEXT, ready TEXT, title TEXT, mtime REAL, seen_at REAL, filename TEXT, PRIMARY KEY(id, folder, filename))')
+        con.execute('INSERT OR REPLACE INTO tickets SELECT *, id FROM tickets_old_b')
+        con.execute('DROP TABLE tickets_old_b')
+    con.execute('CREATE TABLE IF NOT EXISTS tickets(id TEXT, status TEXT, folder TEXT, owner TEXT, ready TEXT, title TEXT, mtime REAL, seen_at REAL, filename TEXT, PRIMARY KEY(id, folder, filename))')
     con.execute("CREATE TABLE IF NOT EXISTS snapshots(at REAL, folder TEXT, n INTEGER)")
 
 def sync_ticket(file_path, folder, owner_override=None):
@@ -41,9 +43,10 @@ def sync_ticket(file_path, folder, owner_override=None):
         _ensure_tables(con)
         con.execute("DELETE FROM tickets WHERE id=? AND folder!=?", (tid, folder))
         con.execute(
-            "INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?,?)",
             (tid, folder, folder, owner, fm(head, "ready"),
-             fm(head, "title")[:120], os.path.getmtime(file_path), now),
+             fm(head, "title")[:120], os.path.getmtime(file_path), now,
+             os.path.basename(file_path)),
         )
         con.commit()
     finally:
@@ -83,13 +86,19 @@ def rebuild():
                 fm_mismatch += 1
             rows.append((tid_of(head, f), folder, folder,
                          holder or fm(head, "owner"), fm(head, "ready"),
-                         fm(head, "title")[:120], os.path.getmtime(f), now))
+                         fm(head, "title")[:120], os.path.getmtime(f), now,
+                         os.path.relpath(f, Q)))
     con = sqlite3.connect(DB, timeout=10.0)
     try:
         _ensure_tables(con)
+        # 수집 중 sync_ticket 로 들어온 최신 행은 옛 수집본으로 지우지 않는다
+        _recent = [r for r in con.execute("SELECT * FROM tickets WHERE seen_at>=?",
+                                          (now,))]
+        _recent_keys = {(r[0], r[2]) for r in _recent}
+        rows = [r for r in rows if (r[0], r[2]) not in _recent_keys] + _recent
         with con:
             con.execute("DELETE FROM tickets")
-            con.executemany("INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?)",
+            con.executemany("INSERT OR REPLACE INTO tickets VALUES(?,?,?,?,?,?,?,?,?)",
                             rows)
             for k, v in counts.items():
                 con.execute("INSERT INTO snapshots VALUES(?,?,?)", (now, k, v))

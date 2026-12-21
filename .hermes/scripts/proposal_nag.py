@@ -17,7 +17,7 @@ import sys
 import urllib.request
 
 BOX = pathlib.Path(os.environ.get('PROPOSAL_NAG_BOX',
-                                  '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함'))
+                                  '/home/fred9303/.hermes/local_queue/백로그_큐/제안함'))
 BR = 'http://127.0.0.1:8090/events'
 # 2026-12-16 키링2 (261216-78): 토큰 정본은 ~/.hermes/.env 하나. 옛 사본 경로 상수는 지웠다.
 # 두 회차 연속 남은 제안을 기억하는 자리(회차 간 상태). 시험할 때는 환경변수로 갈아 끼운다.

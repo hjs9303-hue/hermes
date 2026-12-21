@@ -14,11 +14,31 @@ from pathlib import Path
 
 HERMES = Path.home() / ".hermes"
 DASH = HERMES / "services/runtime/dashboard"
-QUEUE_ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 KST = timezone(timedelta(hours=9))
 
 _ROUTE_RE = re.compile(r"(?<![A-Za-z0-9_])(/api/[a-zA-Z0-9_/-]{2,60})")
 _METHOD_ROUTE_RE = re.compile(r"\b(GET|POST|PUT|DELETE|PATCH)\s+(/api/[a-zA-Z0-9_/-]{2,60})")
+
+
+def _find_target_by_name(name: str) -> Path | None:
+    """상대경로가 바로 안 맞을 때 파일 이름으로 한두 단계 아래 폴더까지 찾는다.
+
+    261221: target_file 이 scripts/tg_accuracy_ext.py 인데 실제 파일이
+    scripts/investment/tg_accuracy_ext.py 여서 'target_file 미존재'로 오반려됐다.
+    """
+    name = (name or "").strip()
+    if not name:
+        return None
+    for root in (HERMES / "scripts", DASH):
+        for pat in (name, "*/" + name, "*/*/" + name):
+            try:
+                for hit in root.glob(pat):
+                    if hit.is_file():
+                        return hit
+            except OSError:
+                continue
+    return None
 
 
 def _resolve_target_paths(raw: str) -> list[Path]:
@@ -37,10 +57,21 @@ def _resolve_target_paths(raw: str) -> list[Path]:
                 out.append(cand)
                 break
         else:
+            guess = None
             if s.startswith(("scripts/", "services/", "skills/")):
-                out.append(HERMES / s)
+                guess = HERMES / s
             elif s.endswith((".html", ".js", ".css")) or s.startswith(("routes/", "music_src/", "study_src/", "invest_src/", "static/")):
-                out.append(DASH / s)
+                guess = DASH / s
+            if guess is not None and not guess.exists():
+                hit = _find_target_by_name(Path(s).name)
+                if hit is not None:
+                    guess = hit
+            elif guess is None:
+                hit = _find_target_by_name(Path(s).name)
+                if hit is not None:
+                    guess = hit
+            if guess is not None:
+                out.append(guess)
     return out
 
 

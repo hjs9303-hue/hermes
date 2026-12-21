@@ -18,6 +18,12 @@ MAX_LOAD="${MAX_LOAD:-12.0}"  # 261221 갈래C: 6.0은 상시 초과로 영구 �
 
 log() { printf '%s %s\n' "$(date '+%F %T%z')" "$*" >> "$LOG"; }
 
+# 2026-12-21 muse_2 (261221-555): 같은 원본(공유 폴더)을 읽는 백업끼리 겹치지 않게 한 줄로 세운다.
+exec 9>"$HOME/.hermes/backup_src.lock"
+if ! flock -w 1800 9; then
+  log "SKIP: lock wait exceeded 1800s (다른 백업이 같은 원본을 읽는 중, 성공 아님, exit 75)"; exit 75
+fi
+
 if ! mountpoint -q /mnt/nas_10tb; then
   log "SKIP: /mnt/nas_10tb not mounted (성공 아님, exit 75)"; exit 75
 fi

@@ -86,7 +86,7 @@ def _safe_key(prefix: str, stem: str, idx: int) -> str:
 
 
 def sync_tickets() -> int:
-    base = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    base = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
     items = []
     for folder in ("대기", "보류", "진행중", "완료"):
         for f in _find_md(base / folder, max_depth=3):

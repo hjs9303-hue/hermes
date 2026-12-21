@@ -10,7 +10,7 @@ if len(_sys.argv)>1:
     print("사용법: auto_assign.py (인자 없음 — 빈 실행팀 폴더에 준비된 티켓 1건씩 배정)")
     _sys.exit(0 if _sys.argv[1] in ("-h","--help") else 2)
 import os,re,glob,shutil,datetime,json
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 wait,prog=Q+"/대기",Q+"/진행중"
 agents=["keyring","keyring_2","keyring_3","keyring_4","keyring_5","pickle_3","pickle_2","muse_3","queuing_3"]
 # 큐잉3 실행팀: 본티켓도 배정받아 완료까지 닫는다 (2026-12-19 지우님 지시)
@@ -111,7 +111,13 @@ def gate_block(s,d,now,who=None):
    return "반납 직후("+k+")"
  return ""
 
-# SINGLE_LANE 2026-12-20 사용자 지시: 본티켓 동시 1건만
+# SINGLE_LANE 2026-12-22 사용자 승인으로 해제(enabled=false). 담당당 진행중 1건(빈 폴더만)·전체 상한 병렬.
+try:
+ _load1=os.getloadavg()[0]
+except Exception:
+ _load1=0
+if _load1>10:
+ note(f'load_hold load={_load1:.2f}'); print(0,['load_hold',round(_load1,2)]); raise SystemExit(0)
 try:
  _sl=json.load(open(os.path.expanduser("~/.hermes/state/single_lane.json")))
 except Exception:
@@ -185,7 +191,7 @@ for a in agents:
   t=open(dest,encoding='utf-8',errors='ignore').read()
   t=re.sub(r'^status:.*$', 'status: "진행중"', t, count=1, flags=re.M)
   t=re.sub(r'^claimed_by:.*$', 'claimed_by: '+a, t, count=1, flags=re.M) if 'claimed_by:' in t else t.replace('---\n','---\nclaimed_by: '+a+'\n',1)
-  open(dest,'w',encoding='utf-8').write(t); _ledger_sync(dest, '진행중', owner=a); moved.append(a+':'+os.path.basename(f)[:40]); break
+  open(dest,'w',encoding='utf-8').write(t); _ledger_sync(dest, '진행중', owner=a); moved.append(a+':'+os.path.basename(f)[:40])  # 261222-ASSIGN-ROLE1 병렬: 빈 담당마다 1건씩
  except Exception:
   continue
 note(f"assigned={len(moved)} {moved} waiting={len(glob.glob(wait+'/*.md'))}")

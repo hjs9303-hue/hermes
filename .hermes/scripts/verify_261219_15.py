@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 261219-15 AA021 후속 영향도 확인 검사 — 증거 파일 실재·핵심 수치·자료 응답
 import json, os, sys, urllib.request
-EV = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/증거/261219-15/261219-15_keyring_3_AA021_영향도_확인.md'
+EV = '/home/fred9303/.hermes/local_queue/백로그_큐/증거/261219-15/261219-15_keyring_3_AA021_영향도_확인.md'
 ok = True
 if not os.path.isfile(EV) or os.path.getsize(EV) < 500:
     print('FAIL evidence missing/small'); ok = False

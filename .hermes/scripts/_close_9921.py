@@ -5,7 +5,7 @@ import re
 import shutil
 import sys
 
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 TID = "261217-9921"
 
 VERIFY = ("python3 ~/.hermes/scripts/before_after_stats.py --if-stale 1 --quiet && "
@@ -22,7 +22,7 @@ RECORD = """
 - 다시 쓸 것: before_after_stats.py --if-stale 600 --quiet 는 어떤 주기 작업에도 그대로 얹을 수 있다(JSON 한 줄 출력, 예외를 밖으로 던지지 않음). verify_261217_9921.py 의 JS_AUDIT(넘침·대비·글자 확인)는 다른 화면 검수에 복사해 쓸 수 있다. LINK_MAP(파일→지금 이걸 쓰는 곳)은 패치노트 자동 설명에 재사용.
 - 실패 모양: (1) 브리지 /exec 응답이 384KB에서 잘려 스크린샷이 393,216B 로 딱 떨어졌다 → base64 를 12만 자씩 나눠 받아 합쳤다. (2) 검수 중 ERR_CONNECTION_REFUSED 는 다른 워커의 대시보드 재시작(01:36·01:37·01:40) 때문이었고 서비스는 active 였다 → 코드 탓으로 단정하지 말고 is-active 와 재시도 시각을 먼저 본다. (3) routes 모듈 수정은 대시보드 재시작 뒤에 산다 — 내가 재시작하지 않았다.
 - 상태 사실: 2026-12-18T01:41:19 에 회수 규칙(30분 무응답 3회 누적)으로 이 티켓이 보류/로 격리됐다(return_count 3, decision_owner 총괄팀). 작업·검수는 그 뒤에도 끝까지 마쳤고, 격리 해제(resume) 뒤 아래 한 줄로 닫으면 된다: python3 ~/.hermes/scripts/queue_board.py done --id 261217-9921 --who pickle_2 --summary "..." (이 티켓 앞머리에 verify_cmd 를 넣어 두었다: 3단 검증이 exit 0 이어야 닫힌다)
-- 증거 자리: /mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/증거/2026-12-18_261217-9921_전후체감통계_패치노트타임라인_pickle_2.md · 납품 문서 피클_받을곳/2026-12-18_0155_피클_261217-9921_전후체감통계_패치노트타임라인.md · 스크린샷 12장+구역 8장 (앱 작업실 downloads/261217-9921/)
+- 증거 자리: /home/fred9303/.hermes/local_queue/백로그_큐/증거/2026-12-18_261217-9921_전후체감통계_패치노트타임라인_pickle_2.md · 납품 문서 피클_받을곳/2026-12-18_0155_피클_261217-9921_전후체감통계_패치노트타임라인.md · 스크린샷 12장+구역 8장 (앱 작업실 downloads/261217-9921/)
 """
 
 

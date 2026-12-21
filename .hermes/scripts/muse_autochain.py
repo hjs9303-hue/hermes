@@ -34,7 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 
-ROOT_DEFAULT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT_DEFAULT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS_DEFAULT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 STATE_DEFAULT = Path(os.path.expanduser("~/.hermes/state/muse_autochain.json"))
 STUDY = "/mnt/nas_10tb/hermes/01_부산교통공사_운전직"

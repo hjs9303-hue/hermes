@@ -19,7 +19,7 @@ sys.path.insert(0, "/home/fred9303/.hermes/scripts")
 import queue_board as qb
 import queue_gate_helpers as qgh
 
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 SENS = ("비밀번호", "삭제", "구매", "결제", "키 발급", "키발급", "토큰 교체", "지우님 승인", "지우님 결정")
 BLOCK_KEYS = ("gate_reason", "blocked_reason", "hold_reason", "hq_hold", "decision_owner",
               "wait_human", "blocked_by", "no_reclaim", "depends_on")

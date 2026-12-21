@@ -48,6 +48,13 @@
     playTrack(S.queue[prevIdx], S.queue);
   }
   /* 이전곡·다음곡 창: 풀플레이어 맨 아래에 앞뒤 곡을 보여줘요 */
+  /* 261221-MD0045A: 제목·가수가 덩어리(객체)·참값(불리언)·목록이면 "[object Object]"·"true" 글자가
+     그대로 보였어요. 글자(또는 유한한 숫자)일 때만 보여 주고 나머지는 빈 값으로 둡니다. */
+  function pnText(v){
+    if (typeof v === "string") return v;
+    if (typeof v === "number" && isFinite(v)) return String(v);
+    return "";
+  }
   function renderPrevNext(){
     var panel = $("pnPanel"); if (!panel) return;
     var pb = $("pnPrev"), nb = $("pnNext");
@@ -61,15 +68,15 @@
     if (pb){
       if (prev){
         pb.style.display = "";
-        $("pnPrevTitle").textContent = cleanTitle(prev.title || prev.name) || prev.title || prev.name || "";
-        $("pnPrevArtist").textContent = prev.artist || prev.channel || "가수 미상";
+        $("pnPrevTitle").textContent = cleanTitle(pnText(prev.title) || pnText(prev.name)) || pnText(prev.title) || pnText(prev.name) || ""; /* 261221-MD0045A */
+        $("pnPrevArtist").textContent = pnText(prev.artist) || pnText(prev.channel) || "가수 미상"; /* 261221-MD0045A */
       } else pb.style.display = "none";
     }
     if (nb){
       if (next){
         nb.style.display = "";
-        $("pnNextTitle").textContent = cleanTitle(next.title || next.name) || next.title || next.name || "";
-        $("pnNextArtist").textContent = next.artist || next.channel || "가수 미상";
+        $("pnNextTitle").textContent = cleanTitle(pnText(next.title) || pnText(next.name)) || pnText(next.title) || pnText(next.name) || ""; /* 261221-MD0045A */
+        $("pnNextArtist").textContent = pnText(next.artist) || pnText(next.channel) || "가수 미상"; /* 261221-MD0045A */
       } else nb.style.display = "none";
     }
   }
@@ -159,11 +166,13 @@
   /* 영상 자체가 소리라서 싱크는 저절로 맞아요. 앱을 닫거나 화면을 끄면 소리만 틀어요. */
   S.videoMode = false; S.yt = null; S._ytVid = ""; S._ytTick = null; S._audTrackId = null;
   function curVideoId(t){
-    if (!t) return "";
-    var v = t.videoId || t.video_id || t.youtube_id || t.youtubeId || "";
-    if (!v && t.id && String(t.id).indexOf("yt:") === 0) v = String(t.id).slice(3);
-    if (!v && t.id && /^[a-zA-Z0-9_-]{11}$/.test(String(t.id))) v = String(t.id);
-    return v || "";
+    if (!t || typeof t !== "object") return "";
+    var _cand = [t.videoId, t.video_id, t.youtube_id, t.youtubeId];
+    var v = "";
+    for (var _i = 0; _i < _cand.length; _i++){ if (typeof _cand[_i] === "string" && _cand[_i].trim()){ v = _cand[_i].trim(); break; } } /* 261221-MD0060A 영상 아이디는 글자일 때만 써요 */
+    if (!v && typeof t.id === "string" && t.id.indexOf("yt:") === 0) v = t.id.slice(3);
+    if (!v && typeof t.id === "string" && /^[a-zA-Z0-9_-]{11}$/.test(t.id)) v = t.id;
+    return v || ""; /* 261221-MD0060A */
   }
   function ytReady(){ return !!(S.yt && S.yt.player && S.yt.player.getCurrentTime); }
   function ytIsPlaying(){
@@ -261,17 +270,17 @@
     playTrack(S.cur);
   }
   function videoLoadTrack(t, startSec){
-    S._ytStartAt = Math.floor(startSec || 0);
+    S._ytStartAt = (typeof startSec === "number" && isFinite(startSec) && startSec > 0) ? Math.floor(startSec) : 0; /* 261221-MD0038B 시작 위치는 0 이상 유한한 초예요 261221-MD0038B */
     S._ytResumeAt = S._ytStartAt;   /* 261216-12: 영상이 안 될 때 소리를 되돌릴 자리 */
     var vid = curVideoId(t);
     if (!vid){ S.videoMode = false; hideVideoUI(); return false; }
     if (ytReady() && S._ytVid === vid){
-      try { S.yt.player.seekTo(startSec || 0, true); S.yt.player.playVideo(); } catch(e){}
+      try { S.yt.player.seekTo(S._ytStartAt, true) /* 261221-MD0038B */; S.yt.player.playVideo(); } catch(e){}
       startVideoTick(); syncUI(); return true;
     }
     showVideoUI();
     if (ytReady()){
-      try { S.yt.player.loadVideoById({ videoId: vid, startSeconds: Math.floor(startSec || 0) }); S._ytVid = vid; } catch(e){ videoFail(); return false; }
+      try { S.yt.player.loadVideoById({ videoId: vid, startSeconds: S._ytStartAt /* 261221-MD0038B */ }); S._ytVid = vid; } catch(e){ videoFail(); return false; }
       try { S.yt.player.setPlaybackRate(S.rate || 1); } catch(e){}
       startVideoTick(); syncUI(); return true;
     }

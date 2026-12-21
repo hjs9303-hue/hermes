@@ -39,7 +39,18 @@
     card.style.display = "block";
     if(!d || d.ok === false){ up.textContent = "실적 자료를 불러오지 못했어요"; return; }
     if(badge) badge.textContent = "기준 " + String(d.source_updated || d.generated_at || "").slice(0, 16);
-    var list = d.upcoming || [];
+    // 261221 muse4: 자료가 오래돼 지난 일정이 '예정 D-3'으로 남지 않게,
+    // 오늘(KST) 기준으로 지난 건 빼고 D-day를 다시 센다.
+    var todayKst = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+    var list = (d.upcoming || []).filter(function(it){
+      var m = /^(\d{4}-\d{2}-\d{2})/.exec(String(it.when || ""));
+      if(!m) return true;
+      var diff = Math.round((Date.parse(m[1] + "T00:00:00Z") -
+                             Date.parse(todayKst + "T00:00:00Z")) / 86400000);
+      if(diff < 0) return false;
+      it.d_day = diff === 0 ? "D-Day" : "D-" + diff;
+      return true;
+    });
     if(!list.length){
       up.innerHTML = '<div style="color:var(--text-sub);">잡힌 실적 일정이 아직 없습니다.</div>';
     } else {

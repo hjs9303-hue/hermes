@@ -92,7 +92,15 @@ def main():
     add("영상탭_있음", "영상" in bundle, "영상 문구")
     vert = len(re.findall(r"writing-mode\s*:\s*vertical", bundle))
     add("세로표기_없음", vert == 0, "세로쓰기 %d곳" % vert)
-    add("NAS표시_없음", "NAS에 있는 곡" not in bundle and "오프라인 보관 곡" not in bundle, "NAS·오프라인 구역 문구")
+    # 261221: 문구가 "관리자 모드에서만 보임"으로 숨기는 코드 안에 들어 있으면 화면에 안 보이므로 통과.
+    # (regex 로 감싸 display:none 처리하는 줄은 사용자에게 노출되지 않는다)
+    _vis_nas = 0
+    for _ln in bundle.splitlines():
+        if "NAS에 있는 곡" in _ln or "오프라인 보관 곡" in _ln:
+            if "관리자 모드에서만" in _ln or "display = 'none'" in _ln or 'display = "none"' in _ln:
+                continue
+            _vis_nas += 1
+    add("NAS표시_없음", _vis_nas == 0, "NAS·오프라인 구역 노출 %d곳" % _vis_nas)
     # 261220-MD1855D: 문구만이 아니라 내부 경로·IP 자체가 조립본에 새면 실패
     _leaks = len(re.findall(r"/mnt/|/home/[A-Za-z0-9_.-]+/|nas_10tb|\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|tail[0-9a-f]+\.ts\.net", bundle))  # 127.0.0.1 자기기기 주석은 제외
     add("내부경로IP_없음", _leaks == 0, "경로·IP 흔적 %d곳" % _leaks)
@@ -131,6 +139,9 @@ def main():
     except OSError:
         _idx = _boot = ""
     add("대시보드_스크롤", "overflow-y:scroll" in _idx and "disableVerticalSwipes" in _boot, "메인 대시보드 세로 스크롤 규칙")
+    # 261221 muse_4: 토글 알약 얇게 (터치 44px 일괄 규칙이 토글을 원형으로 키운 사용자 지적 재발 방지)
+    _tg = re.search(r"button\.set-toggle\{width:(\d+)px!important;height:(\d+)px!important;min-height:(\d+)px!important", bundle)
+    add("토글_알약얇게", bool(_tg) and int(_tg.group(2)) <= 28 and int(_tg.group(3)) <= 28 and int(_tg.group(1)) > int(_tg.group(2)), "토글 %s" % ((_tg.group(1) + "x" + _tg.group(2)) if _tg else "규칙 없음"))
     ok = sum(1 for c in checks if c["ok"])
     out = {"ok": ok == len(checks), "pass": ok, "fail": len(checks) - ok, "checks": checks}
     if "--json" in sys.argv:

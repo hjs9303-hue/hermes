@@ -5,8 +5,8 @@
 <script src="/static/js/modules/app-nav-home.js?v=9f4bf0b5"></script>
 <script src="/static/js/modules/app-books.js?v=7d0bfa3e"></script>
 <script src="/static/js/modules/app-invest-search.js?v=b2b168b2"></script>
-<script src="/static/js/modules/app-ops.js?v=e7d1c5f1"></script>
-<script src="/static/js/modules/app-ops-status.js?v=4db7bf8d"></script>
+<script src="/static/js/modules/app-ops.js?v=932e0d3"></script>
+<script src="/static/js/modules/app-ops-status.js?v=6f4f3322"></script>
 <script src="/static/js/modules/app-ops-admin.js?v=d8af585e"></script>
 <script src="/static/js/modules/app-common.js?v=7993f883"></script>
 <script src="/static/js/modules/app-settings.js?v=c9c9734d"></script>
@@ -21,7 +21,7 @@
     <script src="/static/js/modules/charts-ws-series.js?v=8c9a7ea1"></script>
     <script src="/static/js/modules/charts-ws-vision.js?v=2e4f5ef6"></script>
     <script src="/static/js/modules/ws-home-core.js?v=2c0fd3ae"></script>
-    <script src="/static/js/modules/ws-overview-books.js?v=9074e1c7"></script>
+    <script src="/static/js/modules/ws-overview-books.js?v=100f7d20"></script>
     <script src="/static/js/modules/ws-modals-widgets.js?v=994be2fc"></script>
 <script src="/news-feed.js?v=20261213_t132b"></script>
 <script src="/static/js/modules/fitness-core.js?v=ed7afebd"></script>

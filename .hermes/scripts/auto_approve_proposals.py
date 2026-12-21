@@ -11,7 +11,7 @@
   · 제안서가 music.html·study.html 을 건드리는 이야기인데 쓴 사람이 그 화면 주인이 아니면 남긴다.
 
 규칙 — 정본은 dashboard/routes/collab.py 의 _proposal_review 다. 그 함수를 그대로 복제했다.
-  (그 함수를 고치면 이 파일도 같이 고친다. 2026-12-14 두 쪽 판정이 같은지 45건 전수 비교함.)
+  (그 함수를 고치면 이 파일도 같이 고친다. 2026-12-14 두 쪽 판정이 같은지 50건 전수 비교함.)
   verdict == "찍을 만함"  AND  scale in {"작음","중간"}  AND  위험 낱말 없음  → 자동 승인 후보
 
 쓰는 법
@@ -36,7 +36,7 @@ import sys
 from datetime import datetime
 
 HOME = pathlib.Path(os.environ.get("HERMES_HOME") or (pathlib.Path.home() / ".hermes"))
-QUEUE_DEFAULT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE_DEFAULT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 STATE_DEFAULT = pathlib.Path(__file__).with_name("auto_approve_proposals.state.json")
 
 # 자동 승인 금지 낱말 — 하나라도 있으면 사장님 결재로 남긴다 (2026-12-14 지우님 확정 목록)

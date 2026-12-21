@@ -196,7 +196,7 @@ def main():
             'llm_proxy',
             'postgres:',
         ]
-        args.network = ['localhost:5435', 'localhost:18080']
+        args.network = ['localhost:5435']  # 18080(open-webui)은 2026-12-14 의도적 중지
         # config는 기본 검증에 항상 포함 (드리프트 조기 발견)
         args.configs = ['/home/fred9303/.hermes/resources/config/bots.yaml']
 

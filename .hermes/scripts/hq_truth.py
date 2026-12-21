@@ -32,7 +32,7 @@ CANON = {
     '큐 상태': {
         'canonical': '~/.hermes/hq/queue.db',
         'kind': 'db',
-        'copies': ['/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기/'],
+        'copies': ['/home/fred9303/.hermes/local_queue/백로그_큐/대기/'],
     },
     '완료 색인': {
         'canonical': os.path.join(SHARE, '완료색인/', '완료색인.json'),
@@ -87,7 +87,7 @@ def db_count():
 
 def _store_drift_once():
     """저장소(state.db)와 md 폴더의 상태가 어긋난 티켓을 센다. 2026-12-13 파일럿."""
-    Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+    Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
     SRC = Q + '/제안함/복리구조-시제품'
     try:
         import sys

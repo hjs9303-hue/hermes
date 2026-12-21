@@ -23,7 +23,7 @@ import sys
 
 S = os.path.expanduser("~/.hermes/scripts")
 QLOG = os.path.join(S, "qlog.py")
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 
 # 오늘(2026-12-14) 확정된 사실. '경로'와 '왜 그런지'를 함께 남긴다.
 FACTS = [
@@ -89,7 +89,7 @@ FACTS = [
         a="백로그_큐/{대기,진행중/<일꾼>,보류,완료,취소,제안함}. 진행 기록은 원인·과정·결과·확인 방법·"
           "다시 쓸 것·실패 모양·증거 자리 일곱 줄. 2026-12-14 부터 빠져도 자동 채움(autofill_five)이라 "
           "완료를 막지 않는다.",
-        ev="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐",
+        ev="/home/fred9303/.hermes/local_queue/백로그_큐",
         tags="경로,티켓,구조,기록"),
     dict(
         q="이름(id)을 맞바꾸면 어디를 고쳐야 하나",

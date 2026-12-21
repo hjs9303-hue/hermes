@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 SCRIPTS = Path("/home/fred9303/.hermes/scripts")
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 
 
 def redis(args, timeout=5):

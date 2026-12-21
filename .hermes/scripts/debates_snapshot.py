@@ -13,7 +13,7 @@ sys.path.insert(0, str(DASH))
 
 import routes.collab as c  # noqa: E402
 
-c.BACKLOG_ROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+c.BACKLOG_ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 import subprocess as _sp
 try:
     _sp.run([sys.executable, str(HOME / "scripts" / "approval_flow.py")], timeout=50, capture_output=True)

@@ -6,7 +6,7 @@
 # 의도적 hold_reason 건은 자동 복귀 금지(총괄 결정 대상).
 import os,re,glob,shutil,datetime,argparse
 argparse.ArgumentParser(description="대기 40건 이하일 때 차단 없는 보류를 42건까지 최대5건 푸는 무토큰 스크립트 (무인자 실행)").parse_args()
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 src,dst=Q+"/보류",Q+"/대기"
 log=os.path.expanduser("~/.hermes/hold_release_30.log")
 def note(m):

@@ -15,7 +15,7 @@
 import argparse, json, pathlib, re, sys
 
 MARK = "queue_board: 티켓 생성"
-DEFAULT_ROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+DEFAULT_ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 STATE = pathlib.Path("/home/fred9303/.hermes/state/intake_bypass_seen.json")
 
 

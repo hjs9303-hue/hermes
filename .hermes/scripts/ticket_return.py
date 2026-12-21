@@ -8,7 +8,7 @@
 """
 import argparse, subprocess, sys
 from pathlib import Path
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 BOARD = Path.home() / ".hermes/scripts/queue_board.py"
 def main():
     p = argparse.ArgumentParser(description="잘못 집은 티켓 대기로 돌리기")

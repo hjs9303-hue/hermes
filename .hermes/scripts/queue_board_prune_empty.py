@@ -14,7 +14,7 @@ import argparse
 import time
 from pathlib import Path
 
-DEFAULT_ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+DEFAULT_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 # 역할 폴더·백업 폴더는 빈 채로 남아 있는 게 정상이라 건드리지 않는다.
 KEEP = {"_티켓백업", "조율팀", "총괄팀"}
 

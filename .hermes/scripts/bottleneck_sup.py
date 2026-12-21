@@ -17,7 +17,7 @@ import subprocess
 import time
 import urllib.request
 
-Q = os.environ.get("BOTTLENECK_SUP_Q", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+Q = os.environ.get("BOTTLENECK_SUP_Q", "/home/fred9303/.hermes/local_queue/백로그_큐")
 STATE_DIR = os.environ.get("BOTTLENECK_SUP_STATE", os.path.expanduser("~/.hermes/state"))
 LOG = os.path.expanduser("~/.hermes/bottleneck_guard.log")
 LONGWORK_STATE = os.path.join(STATE_DIR, "bottleneck_longwork.json")

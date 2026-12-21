@@ -8,7 +8,7 @@ from collections import defaultdict, Counter
 from pathlib import Path
 
 H = Path('/home/fred9303/.hermes')
-Q = Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+Q = Path('/home/fred9303/.hermes/local_queue/백로그_큐')
 SHARE = Q.parent
 MARK = '<!-- relation-insights -->'
 

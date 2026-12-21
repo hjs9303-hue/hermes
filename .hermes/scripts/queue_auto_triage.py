@@ -23,7 +23,7 @@ import sys
 from collections import Counter, defaultdict
 from datetime import date, datetime
 
-DEFAULT_Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+DEFAULT_Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 FOLDERS = ["대기", "보류", "거절", "제안함"]
 REJECT_LABEL = "거절(취소)"  # 거절 폴더가 없을 때 취소 폴더를 이렇게 센다
 

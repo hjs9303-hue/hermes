@@ -3,7 +3,7 @@
 import os, re, sqlite3, time
 from pathlib import Path
 
-Q = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+Q = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 DB = Path.home() / ".hermes/state/tickets_wal.db"
 REAP_LOG = Path(os.environ.get("TICKET_SYNC_REAP_LOG", str(Path.home() / ".hermes/state/wal_ghost_reaped.json")))
 DB.parent.mkdir(parents=True, exist_ok=True)

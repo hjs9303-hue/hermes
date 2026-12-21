@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 SCR = "/home/fred9303/.hermes/scripts"
-DONE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/완료"
+DONE = "/home/fred9303/.hermes/local_queue/백로그_큐/완료"
 NAMED = [
     "verify_261217_9968_ok.py", "verify_261217_60.py", "verify_130_ok.py",
     "verify_261217_140_ok.py", "verify_261218_TD01_ok.py", "verify_261217_9913_ok.py",

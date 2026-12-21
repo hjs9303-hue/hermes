@@ -28,7 +28,7 @@ STATUS_DIR = Path(os.environ.get("HUMAN_GUARD_STATUS_DIR", HOME / ".hermes/worke
 DLG = Path(os.environ.get("HUMAN_GUARD_DLG_DIR",
            "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/대화록"))
 QUEUE = Path(os.environ.get("HUMAN_GUARD_QUEUE_DIR",
-             "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"))
+             "/home/fred9303/.hermes/local_queue/백로그_큐"))
 STATE = Path(os.environ.get("HUMAN_GUARD_STATE",
              HOME / ".hermes/state/human_closeout_seen.json"))
 REST = {"human", "resting"}
@@ -48,6 +48,14 @@ NAMES = {
 }
 # 261220-910: 퇴역 이름(muse_3·조율팀) 레인은 총괄팀 파일로 모으고 출처 표시를 붙인다(dialogue_autolog 261220-412와 같은 규칙).
 SOURCE_TAGS = {"muse_3": "#뮤즈3", "조율팀": "#조율팀"}
+# PROP-510: 퇴역 이름 표시이름은 teams.json retired_display_names 한 곳에서 파생한다.
+try:
+    _rdn = json.loads((HOME / ".hermes/registry/teams.json").read_text(encoding="utf-8")).get("retired_display_names") or {}
+    for _k, _v in _rdn.items():
+        if isinstance(_k, str) and isinstance(_v, str) and _k and _v:
+            NAMES[_k] = _v
+except Exception:
+    pass
 
 
 def display_name(worker):

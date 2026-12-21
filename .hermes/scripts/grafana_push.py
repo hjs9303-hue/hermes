@@ -112,7 +112,7 @@ def _latest_backup():
         return None
 
 
-BACKLOG_DONE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/완료")
+BACKLOG_DONE = Path("/home/fred9303/.hermes/local_queue/백로그_큐/완료")
 WATCH_SNAP = HOME / ".hermes/data/investment/watchlist_snapshot.json"
 
 

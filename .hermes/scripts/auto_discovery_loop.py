@@ -258,7 +258,7 @@ def main():
     # [0-TOKEN-GATE-261221] 제안함 >= 20건이면 LLM 교차검토 생략(0토큰)
     import glob as _g, sys as _s
     if '--force' not in _s.argv:
-        _cnt = len(_g.glob('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함/*.md'))
+        _cnt = len(_g.glob('/home/fred9303/.hermes/local_queue/백로그_큐/제안함/*.md'))
         if _cnt >= 20:
             print(f'[0-token gate] 제안함 {_cnt}건 >= 20건이므로 LLM 발굴 생략')
             return 0

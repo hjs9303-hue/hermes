@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 QUEUE = Path(os.environ.get("MQP_QUEUE") or
-             "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+             "/home/fred9303/.hermes/local_queue/백로그_큐")
 PLAN_DIR = Path(os.environ.get("MQP_PLAN_DIR") or
                 "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/일일계획")
 STATE = Path(os.environ.get("MQP_STATE") or

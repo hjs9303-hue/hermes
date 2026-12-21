@@ -10,7 +10,7 @@ if _args in (["-h"], ["--help"]):
 if _args not in ([], ["--dry-run"]):
     print(_usage, file=sys.stderr); sys.exit(2)
 
-BASE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+BASE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 DLG = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/대화록")
 SEEN = Path.home() / ".hermes/state/dialogue_seen.json"
 now = time.time()

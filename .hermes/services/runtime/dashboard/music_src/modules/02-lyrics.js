@@ -741,9 +741,15 @@
       var privateHost = !host || /^(localhost|127\.|0\.0\.0\.0$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
       if (privateHost){ toast("이 기기 안에서만 통하는 주소라 링크는 복사하지 않았어요"); return; }
       var url = location.origin + location.pathname + "#mymusic";
-      if (navigator.clipboard && navigator.clipboard.writeText){
-        navigator.clipboard.writeText(url).then(function(){ toast("목록 링크를 복사했어요"); }).catch(function(){ toast("링크: " + url); });
-      } else toast("링크: " + url);
+      /* 261221-MD0035C: clipboard.writeText 동기 오류도 기존 링크 안내로 보낸다 */
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText){
+          var clipP = navigator.clipboard.writeText(url);
+          if (clipP && typeof clipP.then === "function"){
+            clipP.then(function(){ toast("목록 링크를 복사했어요"); }).catch(function(){ toast("링크: " + url); });
+          } else toast("링크: " + url);
+        } else toast("링크: " + url);
+      } catch(e){ toast("링크: " + url); }
     }
   };
 

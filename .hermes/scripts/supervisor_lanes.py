@@ -10,7 +10,7 @@ try:
 except Exception:
     _dyn_load_limit = lambda b=15.0: b
 
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 APPS={"뮤직":["뮤직","MuseWave","music"],"교번":["교번","shift"],"공부":["공부","study"],"투자":["투자","무한","VR"],"대시보드":["대시보드","협업관제","collab"]}
 def app_of(name):
     for a,ks in APPS.items():
@@ -358,9 +358,30 @@ for p in waiting:
     if _ph:
         skipped[os.path.basename(p)[:36]]="계획중 파일 충돌 "+_ph[0]
         continue
+    # 2026-12-21 갈래B: 지정 담당(owner, 없으면 fallback_owner)이 있으면
+    # 그 사람에게만 확정 배정한다. 261219-270(muse_4_2 지정)을 keyring_5/3
+    # 에게 배정하던 누수 차단. files 메타가 없으면 잠금이 비므로 배정하지 않는다.
+    _head=open(p,encoding="utf-8",errors="replace").read(3000)
+    def _fm(_k):
+        _m=re.search(r'(?m)^%s:\s*"?([^"\n]*)"?' % _k,_head)
+        return _m.group(1).strip().lower() if _m else ""
+    _desig=_fm("owner")
+    if not _desig or _desig in ("any","미정","none","null"):
+        _desig=_fm("fallback_owner")
+        if _desig in ("any","미정","none","null"): _desig=""
+    if not _pf and _fm("readonly") not in ("1","true","yes") \
+            and _fm("stage") not in ("검수","선작업"):
+        skipped[os.path.basename(p)[:36]]="FILES_META_MISSING"
+        continue
     _taken={x["worker"] for x in plan}
     _cand=[w for w in idle if w not in _taken]
-    worker=_cand[0] if _cand else "미정(빈 담당자 없음)"
+    if _desig:
+        if _desig not in _cand:
+            skipped[os.path.basename(p)[:36]]="지정 담당 대기 "+_desig
+            continue
+        worker=_desig
+    else:
+        worker=_cand[0] if _cand else "미정(빈 담당자 없음)"
     plan.append({"ticket":os.path.basename(p),"lane":pr,"app":a,"worker":worker,
                  "age_min":round((time.time()-os.path.getmtime(p))/60)})
     if a: used_apps.add(a)

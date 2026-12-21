@@ -5,7 +5,7 @@
 import json, hashlib, os, re
 from datetime import datetime
 EV='/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl'
-PROP='/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함'
+PROP='/home/fred9303/.hermes/local_queue/백로그_큐/제안함'
 STATE='/home/fred9303/.hermes/runtime/idea_collect_state.json'
 KW=re.compile(r'(아이디어|하면 좋|개선안|도입하면|자동화하면|제안해요|제안합니다)')
 BAD=re.compile(r"(제안 검토|제안함|새 티켓|인수 요청|진행 기록|진행중|완료|선점|반납|차단|막힘|결재 검토가 움직였어요|실행팀 검토|총괄팀 검토|끝냈어요|보고서:|\[제안자동투입\])")

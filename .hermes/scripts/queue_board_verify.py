@@ -1140,11 +1140,26 @@ def _secret_shape_hits(text):
 
 
 
+def _done_number_text(body):
+    """본문 '진행 기록'·'완료 다섯 줄' 절만 모은다 — 줄어든 전후 숫자 근거로도 본다(261221)."""
+    out, keep = [], False
+    for ln in str(body or "").splitlines():
+        if ln.startswith("##"):
+            keep = any(k in ln for k in ("완료 다섯 줄", "진행 기록", "완료 기록", "결과"))
+            continue
+        if keep:
+            out.append(ln)
+    return "\n".join(out)
+
+
 def _structure_reduction_ok(meta, text):
     """AA054: 구조 티켓은 줄어든 규칙/파일/단계/숫자 전후 숫자가 있어야 닫힌다.
     예외: 안전·보안·가짜완료 차단이 기존 게이트에 합쳐진 경우만."""
     import re as _re
     title = str((meta or {}).get("title") or "")
+    # 자동 생성 진단 티켓([구조기록] 병목 확인)은 줄어든 숫자를 원리상 만들 수 없다 — 건너뛴다 (261221)
+    if title.lstrip().startswith("[구조기록]") or "구조 업데이트 기록 자동 집계" in str((meta or {}).get("source") or ""):
+        return True
     # 프로젝트 이름(예: 협업관제_큐구조)만으로 구조 티켓으로 보지 않는다 — 제목만 판정 (261220-501)
     blob = title
     if not any(k in blob for k in ("구조", "단순화", "게이트", "큐구조", "메타개선", "정본", "규칙 통합", "규칙통합")):
@@ -1188,7 +1203,7 @@ def _check_evidence_for_done(a):
         except Exception:
             pass
         return False
-    if not _structure_reduction_ok(meta, text + " " + str(getattr(a, "note", "") or "")):
+    if not _structure_reduction_ok(meta, text + " " + str(getattr(a, "note", "") or "") + "\n" + _done_number_text(body)):
         say("[구조 축소 게이트] 구조 티켓은 줄어든 규칙/파일/단계/숫자 전후 숫자가 있어야 닫힙니다. 예: 파일 3→2 (예외: 안전·보안·가짜완료 차단을 기존 게이트에 합친 경우 그 문구 명시)")
         return False
     paths, urls = _evidence_hits(text)

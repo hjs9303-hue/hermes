@@ -7,7 +7,7 @@ events.jsonl 에서 '[티켓발행] ...' 줄을 읽어 대기 티켓을 만든�
 인자 없이 실행한다. --help / -h 는 이 도움말만 보여 주고 아무 일도 하지 않는다.
 """
 
-Q_WAIT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/대기")
+Q_WAIT = Path("/home/fred9303/.hermes/local_queue/백로그_큐/대기")
 EVENTS_FILE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 STATE_FILE = Path.home() / ".hermes/services/runtime/remote_intake_offset.json"
 

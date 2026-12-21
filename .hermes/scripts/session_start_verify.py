@@ -12,7 +12,7 @@ Session Start Verify — 얇은 오케스트레이터.
 출력: runtime/registry/session_start_verify_report.json
 종료: exit 0=PASS, 1=FAIL
 """
-import json, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -81,6 +81,14 @@ scan_roots = [
     HERMES / 'dashboard',
     HERMES / 'data',
 ]
+_nas_ok = os.path.ismount('/mnt/nas_10tb')
+_WL = ('.tmp', '.bak', '_bak', '/아카이브/', '/archive/', '스킬_원본보관_')
+
+
+def _symlink_whitelisted(rel):
+    return any(w in ('/' + rel) for w in _WL)
+
+
 for root in scan_roots:
     if not root.exists():
         continue
@@ -90,7 +98,9 @@ for root in scan_roots:
                 target = p.readlink()
                 if not p.exists():
                     rel = str(p.relative_to(HERMES))
-                    if 'quarantine' not in rel and 'archive' not in rel:
+                    if ('quarantine' not in rel and 'archive' not in rel
+                            and 'runtime/backups' not in rel and 'Singleton' not in rel
+                            and not _symlink_whitelisted(rel)):
                         target_str = str(target)
                         if not target_str.startswith('/mnt/') and not target_str.startswith('/media/'):
                             broken.append(rel)
@@ -101,8 +111,15 @@ for root in scan_roots:
             except Exception:
                 pass
 findings.append({'check': 'broken_symlinks_non_quarantine',
-                 'status': 'PASS' if not broken else 'FAIL',
+                 'status': 'PASS' if not broken else 'WARN',
                  'count': len(broken), 'paths': broken[:20]})
+try:
+    _bsr = HERMES / 'state' / 'broken_symlinks_report.json'
+    _bsr.parent.mkdir(parents=True, exist_ok=True)
+    _bsr.write_text(json.dumps({'ts': datetime.now(timezone.utc).isoformat(),
+        'nas_mounted': _nas_ok, 'count': len(broken), 'paths': broken[:50]}, ensure_ascii=False, indent=1), encoding='utf-8')
+except Exception:
+    pass
 if self_ref:
     findings.append({'check': 'self_ref_symlinks_policy',
                      'status': 'FAIL',
@@ -191,6 +208,9 @@ preflight_fail = False
 for profile in ['supervisor_bot', 'hermes_gpt12_bot', 'hermes_gpt3_bot',
                  'hermes_gpt4_bot', 'jiwoo_hermes_bot', 'jiwoo_investing_bot']:
     resume_path = HERMES / 'profiles' / profile / 'SESSION_RESUME.md'
+    if not (HERMES / 'profiles' / profile / 'config.yaml').exists():
+        resume_details.append(f'{profile}: 프로필 없음(은퇴) — 건너뜀')
+        continue
     if not resume_path.exists():
         resume_ok = False
         resume_details.append(f'{profile}: missing')
@@ -331,13 +351,27 @@ _required_skills = [
     'system-investigation-navigation',
 ]
 _skills_missing = []
+_skills_archived = []
+_archive_roots = sorted(HERMES.glob('skills_archive_*'))
 for _skill in _required_skills:
     _found = list(_SKILLS_ROOT.rglob(f'{_skill}/SKILL.md')) if _SKILLS_ROOT.exists() else []
-    if not _found:
+    if _found:
+        continue
+    # 2026-12-10 스킬 정리 때 아카이브로 옮긴 것은 '없는 것'이 아니다 — 위치만 다르다
+    _in_archive = []
+    for _ar in _archive_roots:
+        _in_archive = list(_ar.rglob(f'{_skill}/SKILL.md'))
+        if _in_archive:
+            break
+    if _in_archive:
+        _skills_archived.append(f'{_skill} @ {_in_archive[0].parent.parent.name}')
+    else:
         _skills_missing.append(_skill)
 findings.append({'check': 'required_skills_present',
                  'status': 'PASS' if not _skills_missing else 'FAIL',
-                 'missing': _skills_missing[:5]})
+                 'missing': _skills_missing[:5],
+                 'archived': _skills_archived[:5],
+                 'note': '아카이브(skills_archive_*)에 있는 스킬은 존재로 본다'})
 
 # 10e. db_password_unified: .env와 gateway runtime 일치
 db_pw_ok = True
@@ -460,4 +494,5 @@ print(f"\nSESSION_START_VERIFY: {status} ({report['fail_count']} failures)")
 for f in findings:
     icon = '✓' if f['status'] == 'PASS' else ('!' if f['status'] == 'WARN' else '✗')
     print(f"  {icon} {f['check']}: {f['status']}")
-sys.exit(0 if status == 'PASS' else 1)
+_EXIT2 = bool(broken) or (not _nas_ok)
+sys.exit(0 if (status == 'PASS' and not _EXIT2) else (1 if status == 'FAIL' else 2))

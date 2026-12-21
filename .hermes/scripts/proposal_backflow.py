@@ -17,7 +17,7 @@ import os
 import re
 import sys
 
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 PROP = os.path.join(Q, '제안함')
 DECIDED = os.path.join(Q, '아카이브', '결정됨')
 REJECTED = os.path.join(Q, '아카이브', '기각됨')

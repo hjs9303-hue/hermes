@@ -21,7 +21,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVID = QUEUE / "증거" / "regression_smoke_261215.txt"
 PROP = QUEUE / "제안함"
 STATE = Path(os.path.expanduser("~/.hermes/state/regression_smoke_store.json"))

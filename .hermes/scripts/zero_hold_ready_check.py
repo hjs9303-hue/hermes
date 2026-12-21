@@ -1,8 +1,4 @@
-import glob,re,sys
-fs=glob.glob('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/보류/**/*.md',recursive=True)
-rt=0
-for p in fs:
-    m=re.search(r'^ready:\\s*"?(true|false)',open(p,encoding='utf-8',errors='ignore').read(2000),re.M)
-    if m and m.group(1)=='true': rt+=1
-print('hold_total',len(fs),'ready_true',rt)
-sys.exit(0 if rt==0 and len(fs)>0 else 1)
+#!/usr/bin/env python3
+"""두 상태 전환 후: 보류 재유입 검수기로 위임 (2026-12-22 B갈래)."""
+import subprocess,sys,pathlib
+sys.exit(subprocess.run([sys.executable,str(pathlib.Path(__file__).parent/"zero_hold_reentry_check.py")]).returncode)

@@ -6,7 +6,7 @@ if sys.argv[1:]:
         print(USAGE); sys.exit(0)
     print(USAGE, file=sys.stderr); sys.exit(2)
 import pathlib,re,time,shutil,json
-Q=pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+Q=pathlib.Path('/home/fred9303/.hermes/local_queue/백로그_큐')
 WAIT,DOING,DONE,HOLD=Q/'대기',Q/'진행중',Q/'완료',Q/'보류'
 DUP=Q/'보류_중복정리';DUP.mkdir(exist_ok=True)
 def txt(p):

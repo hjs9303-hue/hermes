@@ -15,8 +15,8 @@ fail-open 금지: 부하를 못 읽으면 통과가 아니라 차단 쪽으로 �
 import json, os, time
 from pathlib import Path
 
-WAKE_HIGH = float(os.environ.get("LOAD_GATE_HIGH", "4.0"))
-WAKE_LOW = float(os.environ.get("LOAD_GATE_LOW", "2.5"))
+WAKE_HIGH = float(os.environ.get("LOAD_GATE_HIGH", "6.5"))
+WAKE_LOW = float(os.environ.get("LOAD_GATE_LOW", "5.0"))
 D_HIGH = int(os.environ.get("LOAD_GATE_D_HIGH", "3"))
 D_LOW = int(os.environ.get("LOAD_GATE_D_LOW", "1"))
 RENDER_MAX = float(os.environ.get("LOAD_RENDER_MAX", "6.0"))      # 코어3 x2

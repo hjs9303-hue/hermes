@@ -16,7 +16,7 @@
 """
 import os, re, sys, glob, json, shutil, subprocess, urllib.request
 
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 BR = 'https://musewave.tail62e386.ts.net'
 def _load_bridge_token():
     import os as _os

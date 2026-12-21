@@ -17,7 +17,7 @@ import re
 import sys
 from datetime import datetime
 
-ROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/완료"
+ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐/완료"
 SYS_LINE = re.compile(
     r"^\s*-\s*\d{4}-\d{2}-\d{2}T[\d:+.Z-]+\s+"
     r"(?:queue_board|factory_supervisor|supervisor|hermes_[0-9a-z]+)\s*:")

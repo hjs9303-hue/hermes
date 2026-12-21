@@ -21,7 +21,7 @@
 """
 import os, re, sys, glob, json, shutil, argparse, datetime, subprocess
 
-Q = os.environ.get('HQ_QUEUE_ROOT', '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+Q = os.environ.get('HQ_QUEUE_ROOT', '/home/fred9303/.hermes/local_queue/백로그_큐')
 SCRIPTS = os.path.expanduser('~/.hermes/scripts')
 LEGAL = {('대기', '진행'), ('진행', '검증'), ('검증', '완료'), ('진행', '보류'),
          ('보류', '진행'), ('대기', '보류'), ('진행', '대기'), ('검증', '진행')}
@@ -151,7 +151,7 @@ def cmd_state(a):
 
 # ---- 저장소 경유 쓰기 (2026-12-13 파일럿: md는 화면, 저장소가 원본) ----
 STORE_DB = os.path.expanduser('~/.hermes/hq/state.db')
-STORE_SRC = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함/복리구조-시제품'
+STORE_SRC = '/home/fred9303/.hermes/local_queue/백로그_큐/제안함/복리구조-시제품'
 _MAP = {'대기': '대기', '진행중': '진행', '완료': '완료', '보류': '보류', '취소': '반납'}
 
 

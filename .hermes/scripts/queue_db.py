@@ -18,9 +18,9 @@ from pathlib import Path
 HOME = Path.home()
 DB_PATH = Path(os.environ.get("QUEUE_DB_PATH") or (HOME / ".hermes/state/queue.db"))
 _LOCAL = HOME / ".hermes/local_queue/백로그_큐"
-_NAS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+_NAS = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 DEFAULT_ROOT = _LOCAL if _LOCAL.exists() else _NAS
-FOLDERS = ["대기", "보류", "완료", "제안함", "취소"]
+FOLDERS = ["대기", "보조", "보류", "완료", "제안함", "취소"]  # 261219-270: 보조(선작업 레인)도 원장에
 
 
 def _ensure(con):
@@ -118,13 +118,23 @@ def _row(folder, status, holder, p, m):
 
 
 def sync(root=DEFAULT_ROOT, db=DB_PATH):
+    sync_start = time.time()
     rows = [_row(f, s, h, p, parse_meta(p)) for f, s, h, p in iter_tickets(root)]
     con = connect(db)
     try:
         old = {r[0]: r for r in con.execute(
-            "SELECT filename,id,folder,claimed_by FROM tickets")}
+            "SELECT filename,id,folder,claimed_by,updated_at FROM tickets")}
         new_names = {r[0] for r in rows}
-        ghosts = [old[n] for n in sorted(set(old) - new_names)]
+        # 수집 중 mirror() 로 갱신된 행(updated_at>=sync_start)은 최신 전이라
+        # 옛 수집본으로 덮거나 유령 아카이브하지 않고 그대로 남긴다.
+        recent = {n for n, r in old.items()
+                  if float(r[4] or 0) >= sync_start}
+        ghosts = [old[n] for n in sorted(set(old) - new_names - recent)]
+        keep_rows = []
+        if recent:
+            keep_rows = [r for r in con.execute("SELECT * FROM tickets")
+                         if r[0] in recent]
+            rows = [r for r in rows if r[0] not in recent] + keep_rows
         changed = bool(ghosts) or len(old) != len(rows) or any(
             r[0] not in old or old[r[0]][1] != r[1] or old[r[0]][2] != r[2]
             or old[r[0]][3] != r[5] for r in rows)
@@ -189,6 +199,35 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
         finally:
             con.close()
         return True
+    except Exception:
+        return False
+
+
+def remove(rel_path, db=DB_PATH):
+    """261219-270: 추적 폴더를 떠난 티켓(보류_중복정리 등)의 거울 행 제거.
+    행은 ghost_archive에 남기고 transition 이벤트를 적는다. 같은 id의 다른
+    경로 행(진행중 원본 등)은 건드리지 않는다."""
+    if not Path(db).exists():
+        return False
+    try:
+        con = connect(db)
+        try:
+            rel = str(rel_path)
+            cur = con.execute(
+                "SELECT filename,id,folder,claimed_by FROM tickets WHERE filename=?",
+                (rel,)).fetchone()
+            if not cur:
+                return False
+            with con:
+                con.execute("INSERT INTO ghost_archive VALUES (?,?,?,?,?)",
+                            (time.time(), cur[0], cur[1], cur[2], cur[3]))
+                con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
+                con.execute(
+                    "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
+                    (time.time(), "transition", cur[1], f"제외 {rel}"))
+            return True
+        finally:
+            con.close()
     except Exception:
         return False
 

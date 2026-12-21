@@ -14,7 +14,7 @@
     var atab = S.artistTab || "songs";
     var stageGroups = artistStageGroups(p, songs);
     var stageTotal = stageGroups.reduce(function(n,g){ return n + g.stages.length; }, 0);
-    var tabs = [["songs","대표곡 " + songs.length],["stages","무대영상 " + stageTotal],["albums","앨범 " + ((p.albums||[]).length)],["timeline","타임라인"]];
+    var tabs = [["songs","대표곡 " + songs.length],["stages","무대영상 " + stageTotal],["albums","앨범 " + (Array.isArray(p.albums) ? p.albums.filter(function(al){ return al && typeof al === "object"; }).length : 0) /* 261221-MD0043B 앨범은 목록일 때만 세요 */],["timeline","타임라인"]];
     h += '<div role="tablist" aria-label="가수 탭" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">' +
       tabs.map(function(t){ return '<button role="tab" aria-selected="' + (atab===t[0]) + '" class="chip' + (atab===t[0] ? " on" : "") + '" data-act="artist-tab" data-tab="' + t[0] + '" style="flex:1 1 auto;min-width:0;white-space:nowrap">' + t[1] + '</button>'; }).join("") + '</div>';
     if (atab === "timeline"){
@@ -26,28 +26,31 @@
       h += '<div class="a-sec">' + sectionHead("대표곡", songs.length + "곡 · " + artistSortLabel(), "") +
         (songs.length ? '<div class="list">' + songs.map(function(sg, i){ return artistSongRow(sg) + artistSongStagesHtml(stageGroups[i]); }).join("") + '</div>' : '<div class="empty">대표곡을 못 가져왔어요.</div>') + '</div>';
     }
-    var albs = p.albums || [];
+    var albs = Array.isArray(p.albums) ? p.albums.filter(function(al){ return al && typeof al === "object"; }) : []; /* 261221-MD0043B */
     if (atab === "albums"){
     h += '<div class="a-sec">' + sectionHead("앨범", albs.length ? albs.length + "장 · 1집부터" : "", "");
     if (!albs.length){
       h += '<div class="empty">앨범 정보가 없어요.<div style="margin-top:10px"><button class="mini-btn hot" data-act="artist-album-search">앨범 검색으로 찾기 ›</button></div></div>';
     } else {
+      var _as = function(v){ return typeof v === "string" ? v : ((typeof v === "number" && isFinite(v)) ? String(v) : ""); }; /* 261221-MD0043B 앨범 표시는 글자·숫자만 보여줘요 */
       h += '<div class="album-grid">' + albs.map(function(al){
-        return '<button class="album-card" data-act="artist-album" data-id="' + esc(al.id) + '">' +
-          (al.thumb ? '<img loading="lazy" src="' + esc(al.thumb) + '" alt="">' : '<div style="aspect-ratio:1;background:var(--line);border-radius:10px"></div>') +
-          '<span class="al-t">' + esc(al.title) + '</span>' +
-          '<span class="al-y">' + esc(al.type || "앨범") + (al.year ? " · " + esc(al.year) : "") + '</span></button>';
+        var _athumb = (typeof al.thumb === "string") ? al.thumb : ""; /* 261221-MD0043B */
+        var _ayear = (typeof al.year === "string" && al.year) ? al.year : ((typeof al.year === "number" && isFinite(al.year) && al.year > 0) ? String(al.year) : ""); /* 261221-MD0043B */
+        return '<button class="album-card" data-act="artist-album" data-id="' + esc(_as(al.id)) + '">' + /* 261221-MD0043B */
+          (_athumb ? '<img loading="lazy" src="' + esc(_athumb) + '" alt="">' : '<div style="aspect-ratio:1;background:var(--line);border-radius:10px"></div>') +
+          '<span class="al-t">' + esc(_as(al.title)) + '</span>' + /* 261221-MD0043B */
+          '<span class="al-y">' + esc(_as(al.type) || "앨범") + (_ayear ? " · " + esc(_ayear) : "") + '</span></button>'; /* 261221-MD0043B */
       }).join("") + '</div>';
       if (S.artistAlbumOpen){
         var ab = S.artistAlbum[S.artistAlbumOpen];
         h += '<div id="artistAlbumBox" style="margin-top:12px">';
         if (S.artistAlbumLoading === S.artistAlbumOpen){
           h += '<div style="margin-bottom:8px"><button class="mini-btn" data-act="artist-album-back">‹ 뒤로</button></div><div class="empty"><span class="spin"></span> 앨범 곡 가져오는 중…</div>';
-        } else if (ab){
-          h += '<div style="display:flex;align-items:center;gap:10px;margin:2px 0 10px"><button class="mini-btn" data-act="artist-album-back">‹ 뒤로</button>' + (ab.thumb ? '<img src="' + esc(ab.thumb) + '" alt="" style="width:64px;height:64px;border-radius:10px;object-fit:cover;flex:0 0 64px">' : '') + '<span style="min-width:0;flex:1"><b style="display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(ab.title) + '</b><span style="font-size:13px;color:var(--muted)">' + esc(ab.type || "앨범") + (ab.year ? " · " + esc(ab.year) : "") + ' · ' + (ab.tracks || []).length + '곡' + ((ab.trackCount && ab.trackCount > (ab.tracks || []).length) ? ' · 전체 ' + ab.trackCount + '곡' : '') + '</span></span></div>' +
-            '<div style="display:flex;gap:8px;margin:6px 0 10px"><button class="mini-btn hot" data-act="artist-album-play" data-id="' + esc(ab.id) + '">전체 듣기</button>' +
-            '<button class="mini-btn" data-act="artist-album-add" data-id="' + esc(ab.id) + '">전체 담기</button></div>' +
-            '<div class="list">' + (ab.tracks || []).map(function(tr, i){ return artistAlbumTrackRow(ab, tr, i); }).join("") + '</div>';
+        } else if (ab && typeof ab === "object"){ /* 261221-MD0043B */
+          h += '<div style="display:flex;align-items:center;gap:10px;margin:2px 0 10px"><button class="mini-btn" data-act="artist-album-back">‹ 뒤로</button>' + ((typeof ab.thumb === "string" && ab.thumb) ? '<img src="' + esc(ab.thumb) + /* 261221-MD0043B */ '" alt="" style="width:64px;height:64px;border-radius:10px;object-fit:cover;flex:0 0 64px">' : '') + '<span style="min-width:0;flex:1"><b style="display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(ab.title) + '</b><span style="font-size:13px;color:var(--muted)">' + esc(ab.type || "앨범") + (ab.year ? " · " + esc(ab.year) : "") + ' · ' + (ab.tracks || []).length + '곡' + ((ab.trackCount && ab.trackCount > (ab.tracks || []).length) ? ' · 전체 ' + ab.trackCount + '곡' : '') + '</span></span></div>' +
+            '<div style="display:flex;gap:8px;margin:6px 0 10px"><button class="mini-btn hot" data-act="artist-album-play" data-id="' + esc((typeof ab.id === "string" || (typeof ab.id === "number" && isFinite(ab.id))) ? ab.id : "") + '">전체 듣기</button>' + /* 261221-MD0043B */
+            '<button class="mini-btn" data-act="artist-album-add" data-id="' + esc((typeof ab.id === "string" || (typeof ab.id === "number" && isFinite(ab.id))) ? ab.id : "") + '">전체 담기</button></div>' + /* 261221-MD0043B */
+            '<div class="list">' + (Array.isArray(ab.tracks) ? ab.tracks : []) /* 261221-MD0043B 곡은 목록일 때만 그려요 */.map(function(tr, i){ return artistAlbumTrackRow(ab, tr, i); }).join("") + '</div>';
         }
         h += '</div>';
       }
@@ -57,11 +60,13 @@
     return h;
   }
   function artistAlbumTrackRow(ab, tr, i){
-    var artists = (tr.artists || []).join(", ") || (S.artistPage && S.artistPage.name) || "";
+    var _trs = function(v){ return typeof v === "string" ? v : ((typeof v === "number" && isFinite(v)) ? String(v) : ""); }; /* 261221-MD0043B 앨범곡은 글자·숫자만 보여줘요 */
+    tr = (tr && typeof tr === "object") ? tr : {}; ab = (ab && typeof ab === "object") ? ab : {}; /* 261221-MD0043B */
+    var artists = (Array.isArray(tr.artists) ? tr.artists.map(_trs).filter(Boolean).join(", ") : _trs(tr.artists)) || _trs(S.artistPage && S.artistPage.name) || ""; /* 261221-MD0043B */
     return '<div class="a-track"><span class="a-no">' + (i + 1) + '</span>' +
-      '<span class="a-tt"><b>' + esc(tr.title) + '</b><span>' + esc(artists) + (tr.duration ? " · " + esc(tr.duration) : "") + '</span></span>' +
-      '<button class="pbtn play" data-act="artist-track-play" data-al="' + esc(ab.id) + '" data-ti="' + esc(tr.title) + '" title="듣기">' + IC.play + '</button>' +
-      '<button class="pbtn" data-act="artist-track-add" data-al="' + esc(ab.id) + '" data-ti="' + esc(tr.title) + '" title="플리에 담기">+</button></div>';
+      '<span class="a-tt"><b>' + esc(_trs(tr.title)) + '</b><span>' + esc(artists) + (_trs(tr.duration) ? " · " + esc(_trs(tr.duration)) : "") + '</span></span>' + /* 261221-MD0043B */
+      '<button class="pbtn play" data-act="artist-track-play" data-al="' + esc(_trs(ab.id)) + '" data-ti="' + esc(_trs(tr.title)) + '" title="듣기">' + IC.play + '</button>' + /* 261221-MD0043B */
+      '<button class="pbtn" data-act="artist-track-add" data-al="' + esc(_trs(ab.id)) + '" data-ti="' + esc(_trs(tr.title)) + '" title="플리에 담기">+</button></div>'; /* 261221-MD0043B */
   }
   function resolveArtistTrack(title, artistName, cb, _n){
     var key = (artistName || "") + "|" + (title || "");
@@ -153,13 +158,17 @@
   function refreshWarm(){
     if (S.tab !== "chart") return;
     var el = $("warmLine"); if (!el) return;
-    fetch(API + "/warmup-status?date=" + S.chartDate).then(function(r){ return r.json(); }).then(function(d){
+    var _rwp = null; /* 261221-MD0033B 동기 오류여도 차트 불러오기로 번지지 않아요 */
+    try { _rwp = fetch(API + "/warmup-status?date=" + S.chartDate); } catch(e){ _rwp = Promise.reject(e); }
+    Promise.resolve(_rwp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0033B */
       if (!d || !d.ok) return;
       if (d.resolved){ S.warmupMap = S.warmupMap || {}; var _dk = S.chartDate; Object.keys(d.resolved).forEach(function(rk){ S.warmupMap[_dk + ":" + rk] = d.resolved[rk]; }); }
       var el2 = $("warmLine"); if (!el2) return;
       var txt = "";
-      if (d.running || d.queued > 0) txt = "뒤에서 받는 중이에요 " + d.done + "/" + d.total + "곡" + (d.failed ? " · 실패 " + d.failed + "곡" : "");
-      else if (d.total > 0) txt = "미리 받아두기 끝났어요 " + d.done + "/" + d.total + "곡" + (d.failed ? " · 실패 " + d.failed + "곡" : "");
+      var _wn = function(v){ return (typeof v === "number" && isFinite(v) && v >= 0) ? Math.round(v) : 0; }; /* 261221-MD0040C 곡수는 숫자만 세어요 */
+      var _wd = _wn(d.done), _wt = _wn(d.total), _wf = _wn(d.failed), _wq = _wn(d.queued); /* 261221-MD0040C */
+      if (d.running || _wq > 0) txt = "뒤에서 받는 중이에요 " + _wd + "/" + _wt + "곡" + (_wf ? " · 실패 " + _wf + "곡" : "");
+      else if (_wt > 0) txt = "미리 받아두기 끝났어요 " + _wd + "/" + _wt + "곡" + (_wf ? " · 실패 " + _wf + "곡" : ""); /* 261221-MD0040C */
       el2.textContent = txt;
     }).catch(function(){});
   }
@@ -514,12 +523,11 @@
     var to = setTimeout(function(){ try { if (ctrl) ctrl.abort(); } catch(e){} }, 3500);
     var opts = ctrl ? { signal: ctrl.signal } : {};
     var sq = t._altTries === 1 ? q : (q + " official audio live");
-    try:
-    fetch(API + "/yt-search?q=" + encodeURIComponent(sq), opts).then(function(r){
+    var _atp=null; /* 261221-MD0028B 동기 오류여도 실패 안내·다시 시도 길로 가요 */
+    try { _atp = fetch(API + "/yt-search?q=" + encodeURIComponent(sq), opts); } catch(e){ _atp = Promise.reject(e); }
+    Promise.resolve(_atp).then(function(r){
       /* 261220-MD2158A 본문 다 읽을 때까지 타이머 유지, 멈추면 대체곡 재시도로 넘어가요 */
       if (!r.ok) throw new Error("http-" + r.status);
-    finally:
-        _altBusy = false
       return r.json();
     }).then(function(d){
       clearTimeout(to);
@@ -725,14 +733,14 @@
      커버에서 색을 못 뽑으면(CORS·실패) 곡·가수 글자로 만든 색조로, 그것도 없으면 기본 테마 색으로. */
   var lyrCoverHue = null;
   var auroraSeq = 0;
-  function _cl01(v){ return v < 0 ? 0 : (v > 1 ? 1 : v); }
+  function _cl01(v){ v = (typeof v === "number" && isFinite(v)) ? v : 0; return v < 0 ? 0 : (v > 1 ? 1 : v); } /* 261221-MD0038A 깨진 색 값은 0으로 봐요 261221-MD0038A */
   function _hsl01(h, s, l){
-    h = ((Math.round(h) % 360) + 360) % 360;
+    h = (typeof h === "number" && isFinite(h)) ? ((Math.round(h) % 360) + 360) % 360 : 0; /* 261221-MD0038A */
     return "hsl(" + h + "," + Math.round(_cl01(s) * 100) + "%," + Math.round(_cl01(l) * 100) + "%)";
   }
   function auroraApply(h, s, l){
     var full = $("full"); if (!full) return;
-    h = ((Math.round(h) % 360) + 360) % 360;
+    h = (typeof h === "number" && isFinite(h)) ? ((Math.round(h) % 360) + 360) % 360 : 0; /* 261221-MD0038A */
     s = _cl01(s == null ? .55 : s); l = _cl01(l == null ? .55 : l);
     lyrCoverHue = h;
     /* 다크: 색빛이 도는 중간 밝기, 라이트: 흰빛을 섞은 옅은 파스텔 */
@@ -810,19 +818,25 @@
     if (!S.cur) return;
     var _blindHide = !!(S.exBlind && S.exBlind.active && !S.exBlind.revealed);
     $("mini").style.display = "flex";
-    $("mTitle").textContent = songOnly(S.cur.title || S.cur.name, S.cur.artist) || "";
-    $("mSub").textContent = S.cur.artist || "가수 미상";
+    /* 261221-MD0045B: 제목·이름·가수는 문자열(string)일 때만 노출 */
+    var _rawTitle = (typeof S.cur.title === "string" && S.cur.title) ? S.cur.title : ((typeof S.cur.name === "string" && S.cur.name) ? S.cur.name : "");
+    var _rawArtist = (typeof S.cur.artist === "string") ? S.cur.artist : "";
+    var _dispTitle = (typeof songOnly === "function" ? songOnly(_rawTitle, _rawArtist) : "") || _rawTitle;
+    if (typeof _dispTitle !== "string") _dispTitle = "";
+    var _dispArtist = _rawArtist || "가수 미상";
+    $("mTitle").textContent = _dispTitle;
+    $("mSub").textContent = _dispArtist;
     var curTh = thumbFor(S.cur);
     var mt = $("mThumb");
     if (mt){ mt.innerHTML = curTh ? '<img src="' + esc(thumbSm(S.cur)) + '">' : IC.note;
       mt.style.background = curTh ? "" : artBg(S.cur); }
     var fa = $("fArt");
     if (fa){ fa.style.background = curTh ? "" : artBg(S.cur); }
-    $("fTitle").innerHTML = esc(songOnly(S.cur.title || S.cur.name, S.cur.artist) || S.cur.title || S.cur.name || "") + (S.cur.official ? '<span class="offc">공식</span>' : "");
+    $("fTitle").innerHTML = esc(_dispTitle) + (S.cur.official ? '<span class="offc">공식</span>' : "");
     var fl = $("fLike"); if (fl){ var _lk = isLiked(S.cur.id); fl.innerHTML = _lk ? IC.heartOn : IC.heartOff; fl.classList.toggle("on", _lk); }
     var fad = $("fAdd"); if (fad){ fad.classList.toggle("on", (S.playlist||[]).some(function(x){ return String(x.id)===String(S.cur.id); })); fad.innerHTML = fad.classList.contains("on") ? IC.plistOn : IC.plistOff; fad.title = fad.classList.contains("on") ? "내 플리에 담겨 있어요" : "내 플리에 담기"; }
     offSyncSaveBtn();
-    $("fSub").textContent = S.cur.artist || "가수 미상";
+    $("fSub").textContent = _dispArtist;
     var ft = $("fTags"); if (ft) ft.innerHTML = tagsHtml(S.cur);
     $("fArt").innerHTML = curTh ? '<img src="' + esc(curTh) + '" alt="" data-nozoom>' : IC.note;
     var bg = $("fBg");
@@ -1091,8 +1105,10 @@
     try { if (lyrOpen && lyrSynced && lyrSynced.length) hasLyr = true; } catch(e){}
     var btns = document.querySelectorAll(".lyr-report-btn");
     for (var i = 0; i < btns.length; i++){ btns[i].disabled = true; }
-    fetch(API + "/lyrics-report", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ artist: artist, title: title, duration: dur, pos: pos, offset: lyrOff(), has_lyrics: hasLyr }) }).then(function(r){ return r.json(); }).then(function(d){
+    var _lrp = null; /* 261221-MD0039A 동기 오류여도 버튼이 풀리고 실패 안내로 가요 */
+    try { _lrp = fetch(API + "/lyrics-report", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ artist: artist, title: title, duration: dur, pos: pos, offset: lyrOff(), has_lyrics: hasLyr }) }); } catch(e){ _lrp = Promise.reject(e); }
+    Promise.resolve(_lrp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0039A */
       for (var j = 0; j < btns.length; j++){ btns[j].disabled = false; }
       if (d && d.ok){ toast("신고했어요. 다음에 틀 때 고쳐서 나올게요"); } else { toast("신고를 못 보냈어요. 다시 눌러 주세요"); }
     }).catch(function(){
@@ -1228,7 +1244,8 @@
     S.sleep.mode = mode;
     if (mode === "end"){ sleepLabel(); toast("지금 곡이 끝나면 멈춰요"); }
     else {
-      var mins = parseInt(mode, 10);
+      var mins = parseInt(mode, 10); /* 261221-MD0037A 분 값이 깨지면 바로 멈추지 않아요 */
+      if (!isFinite(mins) || mins <= 0 || mins > 1440){ S.sleep.mode = null; S.sleep.until = 0; sleepLabel(); updateSleepBtn(); return; } /* 261221-MD0037A */
       S.sleep.until = Date.now() + mins * 60000;
       S.sleep.timer = setTimeout(function(){
         clearSleep();
@@ -1280,7 +1297,7 @@
 /* @@MW-SLICE-END@@ */
 /* --- 원문 6756-6813행: // ---------- 재생 화면 버튼·뒤로가기 ----------  --- */
     if (!m) return;
-    var id = decodeURIComponent(m[1]);
+    var id = ""; try { id = decodeURIComponent(m[1]); } catch(e){ return; } /* 261221-MD0033D 깨진 링크여도 목록 불러오기로 번지지 않아요 261221-MD0033D */
     var t = findTrack(id);
     if (!t && id.indexOf("c") === 0){
       var rank = parseInt(id.slice(1), 10);
@@ -1765,7 +1782,7 @@ el.classList.add("open");
       if(t){ playTrack(t); artistOpenFull(); } }
     else if(act==="player-reco-go"){ openRecoSheet(); }
     else if(act==="reco-close"){ var el2=document.getElementById("recoSheet"); if(el2) el2.classList.remove("open"); }
-    else if(act==="reco-play"){ var t2=(S._recoList||[])[+b.getAttribute("data-idx")];
+    else if(act==="reco-play"){ var _rx=String(b.getAttribute("data-idx")||"").trim(); var _ri2=/^\d+$/.test(_rx)?Number(_rx):-1; var t2=(_ri2>=0)?(S._recoList||[])[_ri2]:null; /* 261221-MD0066A 순번값이 비면 첫 추천이 골라지던 것 — 온전한 숫자 글자일 때만 재생 */
       if(t2){ var el3=document.getElementById("recoSheet"); if(el3) el3.classList.remove("open"); playTrack(t2, S._recoList); } }
   }, true);
 

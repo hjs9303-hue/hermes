@@ -27,7 +27,7 @@ STATE = "/home/fred9303/.hermes/timer_guard.state.json"
 LOG = "/home/fred9303/.hermes/timer_guard.log"
 EVENTS = "http://127.0.0.1:8090/events"
 TOKEN_FILE = "/home/fred9303/.hermes/registry/secrets/factory_supervisor.secret"
-QUEUE_ROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE_ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 QUEUE_BOARD = "/home/fred9303/.hermes/scripts/queue_board.py"
 
 # 감시·자동복구 계열. 이게 꺼지면 고장을 아무도 못 본다.

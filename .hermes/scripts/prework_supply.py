@@ -22,7 +22,7 @@ except OSError:
 # === /SINGLE_INSTANCE_FLOCK ===
 import pathlib, re, subprocess, datetime, os, json, sys, time
 
-Q = pathlib.Path(os.environ.get('PREWORK_SUPPLY_ROOT', '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'))
+Q = pathlib.Path(os.environ.get('PREWORK_SUPPLY_ROOT', '/home/fred9303/.hermes/local_queue/백로그_큐'))
 WAIT, DOING, DONE = Q / '대기', Q / '진행중', Q / '완료'
 # 261217-9910: 선작업은 '보조' 레인(폴더)에 산다. 대기/ 는 실제 실행 대기만 센다.
 LANE = Q / '보조'

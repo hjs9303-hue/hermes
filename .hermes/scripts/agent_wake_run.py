@@ -49,6 +49,17 @@ def main():
         print("사용법: agent_wake_run.py <에이전트이름>")
         return 2
     agent = sys.argv[1]
+    # 261221-N100-SVC-BOOSTER: 부스터 가족 3슬롯 45초 시차 (BOOSTER_3SLOT_V1=0 이면 OFF)
+    try:
+        sys.path.insert(0, SCRIPTS)
+        import booster_control as _bc
+        if _bc.is_booster_worker(agent) and _bc.BOOSTER_3SLOT_V1:
+            _d = _bc.stagger_delay(agent)
+            if _d > 0:
+                time.sleep(min(_d, 90))
+            _bc.stagger_mark(agent)
+    except Exception:
+        pass
     # 2026-12-17: 선작업 전용 레인은 본티켓을 집지 않는다(auto_work 선점 차단).
     if agent in ("openrouter_team",):  # 261218 지우님 지시: nvidia_team 본티켓 허용
         _log(agent, "선작업전용", "본티켓 선점 금지, 선작업 레인으로만 운용")

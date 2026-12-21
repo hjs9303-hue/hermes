@@ -21,7 +21,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 DASH = os.path.expanduser("~/.hermes/services/runtime/dashboard")
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 CONV = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/대화록"
 OUT_DIR = os.path.join(DASH, "static", "data")
 LEDGER_DB = os.path.expanduser("~/.hermes/state/queue_ledger.db")

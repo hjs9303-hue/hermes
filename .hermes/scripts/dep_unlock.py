@@ -8,26 +8,37 @@
    부모 총괄 사유)이 남아 있는 건 → ready=false 로 바로잡음(거짓 ready 제거).
    단 대기상한_자동·파일잠금 같은 낡은 표시는 지우고 ready 유지.
 3) 보류 중 선행 완료/대기상한 만료이고 사람 결정이 아닌 건 →
-   대기 상한(45) 여유만큼 prio 순으로 대기로 승격(ready=true).
+   대기 상한(50) 여유만큼 prio 순으로 대기로 승격(ready=true).
 JSON 형식 depends_on(["261220-PAIN1"])도 읽는다. 삭제 없음, 백업 후 수정.
 사용법: dep_unlock.py [--dry-run]
 """
-import datetime, json, pathlib, re, shutil, sys
+import datetime, json, os, pathlib, re, shutil, sys
 
 ROOT = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
 if not ROOT.exists():
-    ROOT = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    ROOT = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 BAK = ROOT / "_티켓백업" / "dep_unlock"
-WAIT_CAP = 45
+WAIT_CAP = 45  # 두 상태: ready=할 일만 센다 (wait_cap_guard CAP과 동일, 옛 50 총량 핑퐁 제거)
+# 261221-AUTO-HEAL1: 파일 비겹침 자동 판별 (0 이면 즉시 OFF)
+AUTO_HEAL_V1 = int(os.environ.get("AUTO_HEAL_V1", "1") or 1)
+OVERLAP_HINTS = ("파일 겹침", "동일 파일 충돌", "파일 잠금")
+OVERLAP_RE = re.compile(r"겹침|동일 파일 충돌|파일 잠금|파일 충돌")
+OVERLAP_EXCLUDE = ("기능 겹침", "중복", "같은 일", "이미 진행")
+STRONG_HUMAN_HINTS = ("지우님 결정", "지우님 승인", "사람 승인", "승인이 필요",
+                      "결정이 필요", "통합됨", "따로 처리하지 말")
 HUMAN_HINTS = ("지우님 결정", "지우님 승인", "총괄팀 결정", "승인이 필요",
                "결정이 필요", "사람 승인", "부모 총괄", "부모 우산",
                "선점 금지", "실행 금지", "통합됨", "따로 처리하지 말")
 TID_RE = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?")
+# 261221-AUTO-HEAL1: 본문·진행기록의 "선행 261221-XXX" 표기도 선행으로 읽는다
+BODY_DEP_RE = re.compile(r"(?:선행|의존|depends_on|waiting_for)[^0-9\n]{0,15}?"
+                         r"(\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?)")
 
 
-def meta(p):
+def meta(p, body=False):
     try:
-        t = p.read_text(encoding="utf-8", errors="ignore")[:8000]
+        raw = p.read_text(encoding="utf-8", errors="ignore")[:30000 if body else 8000]
+        t = raw[:8000]
     except OSError:
         return {}
     m, pos = {}, 0
@@ -45,6 +56,8 @@ def meta(p):
         pos = end + 4
         while pos < len(t) and t[pos] in "\r\n":
             pos += 1
+    if body and AUTO_HEAL_V1:
+        m["_body_deps"] = " ".join(dict.fromkeys(BODY_DEP_RE.findall(raw)))
     return m
 
 
@@ -71,6 +84,58 @@ def folder_files(folder):
     return sorted(p for p in d.glob("*.md") if is_ticket(p))
 
 
+def files_of(m):
+    raw = str(m.get("files") or "").strip().strip("[]")
+    out = []
+    for x in re.split(r"[,\n]", raw):
+        x = x.strip().strip("\"'")
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def _nfile(x):
+    return re.sub(r"^\./", "", str(x).replace("\\", "/").strip())
+
+
+def _busy_files():
+    busy = []
+    for p in folder_files("진행중"):
+        for f in files_of(meta(p)):
+            if f not in busy:
+                busy.append(f)
+    return busy
+
+
+def files_clash(mine, busy):
+    ms = {_nfile(x) for x in mine}
+    mb = {_nfile(x).split("/")[-1] for x in mine}
+    bs = {_nfile(x) for x in busy}
+    bb = {_nfile(x).split("/")[-1] for x in busy}
+    return bool((ms & bs) or (mb & bb))
+
+
+def _overlap_free(m, busy):
+    reason = " ".join(str(m.get(k) or "") for k in
+                      ("blocked_reason", "hold_reason", "gate_reason"))
+    if not OVERLAP_RE.search(reason):
+        return False
+    if any(x in reason for x in OVERLAP_EXCLUDE):
+        return False
+    mine = files_of(m)
+    if not mine:
+        return False
+    return not files_clash(mine, busy)
+
+
+def _strong_human(m):
+    if truthy(m.get("wait_human")):
+        return True
+    reason = " ".join(str(m.get(k) or "") for k in
+                      ("blocked_reason", "hold_reason", "gate_reason"))
+    return any(h in reason for h in STRONG_HUMAN_HINTS)
+
+
 def build_index():
     index = {}
     for folder in ("대기", "진행중", "보류", "제안함", "완료", "취소"):
@@ -83,7 +148,8 @@ def build_index():
 
 def deps_of(m):
     deps = dep_ids(m.get("depends_on")) + dep_ids(m.get("waiting_for"))
-    mentioned = dep_ids(m.get("blocked_reason")) + dep_ids(m.get("hold_reason"))
+    mentioned = (dep_ids(m.get("blocked_reason")) + dep_ids(m.get("hold_reason"))
+                 + dep_ids(m.get("_body_deps")))
     own = str(m.get("id") or "").upper()
     return [d for d in dict.fromkeys(deps + mentioned) if d.upper() != own]
 
@@ -117,7 +183,9 @@ def truthy(v):
 
 
 def human_blocked(m):
-    if truthy(m.get("wait_human")) or str(m.get("decision_owner") or "").strip():
+    # decision_owner는 보류 세 칸 기본값(총괄팀)이라 단독으로는 사람 결정이 아니다.
+    # 실제 결정 대기는 wait_human/decision_waiting 또는 사유 문구로만 판정한다.
+    if truthy(m.get("wait_human")) or truthy(m.get("decision_waiting")):
         return True
     reason = " ".join(str(m.get(k) or "") for k in
                       ("blocked_reason", "hold_reason", "gate_reason"))
@@ -151,7 +219,9 @@ def backup(p, stamp):
 
 def clear_blockers(t, m):
     for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold",
-              "blocked_by", "claimed_by", "claimed_at", "resume_after"):
+              "blocked_by", "claimed_by", "claimed_at", "resume_after",
+              "decision_owner", "hold_decider", "wait_human",
+              "cap_hold_count", "cap_held_at"):
         if str(m.get(k) or "").strip():
             t = set_fm(t, k, "")
     return t
@@ -162,26 +232,43 @@ def main():
     now = datetime.datetime.now()
     stamp = now.strftime("%Y%m%d")
     index = build_index()
+    busy = _busy_files() if AUTO_HEAL_V1 else []
     unlocked, demoted, promoted, kept = [], [], [], []
+    overlap_unblocked = []
 
-    # 1·2) 대기 ready 정합
+    # 1·2) 대기 ready 정합 (해제는 할 일 상한 안에서만)
+    ready_n = sum(1 for p in folder_files("대기")
+                  if str(meta(p).get("ready") or "").strip().lower() != "false")
     for p in folder_files("대기"):
-        m = meta(p)
+        m = meta(p, body=True)
         if not m.get("id"):
             continue
         ready = str(m.get("ready") or "").strip().lower()
         has_deps, done, unmet = deps_done(m, index)
         passed = resume_passed(m, now)
-        blockers = [k for k in ("blocked_reason", "hold_reason", "gate_reason",
-                                "hq_hold", "blocked_by")
-                    if str(m.get(k) or "").strip() and not stale_reason(m.get(k))]
+        overlap_free = AUTO_HEAL_V1 and _overlap_free(m, busy)
+        blockers = []
+        for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by"):
+            v = str(m.get(k) or "").strip()
+            if not v or stale_reason(v):
+                continue
+            if overlap_free and any(x in v for x in OVERLAP_HINTS):
+                continue
+            blockers.append(k)
         stale = [k for k in ("blocked_reason", "hold_reason", "gate_reason",
                              "hq_hold")
                  if str(m.get(k) or "").strip() and stale_reason(m.get(k))]
+        if overlap_free:
+            stale += [k for k in ("blocked_reason", "hold_reason", "gate_reason")
+                      if any(x in str(m.get(k) or "") for x in OVERLAP_HINTS) and k not in stale]
         if ready == "false":
             auto = stale and not blockers
             if (passed and not human_blocked(m) and not blockers
                     and ((has_deps and done) or auto)):
+                if ready_n >= WAIT_CAP:
+                    kept.append(m["id"] + "(상한대기)")
+                    continue
+                ready_n += 1
                 unlocked.append(m["id"])
                 if not dry:
                     backup(p, stamp)
@@ -215,16 +302,29 @@ def main():
                 unlocked.append(m["id"] + "(표시정리)")
 
     # 3) 보류 승격 (대기 상한 여유만큼)
-    wait_n = len(folder_files("대기"))
+    wait_n = ready_n  # 막힘(ready=false)은 상한에 안 센다
     cands = []
     for p in folder_files("보류"):
-        m = meta(p)
-        if not m.get("id") or human_blocked(m) or not resume_passed(m, now):
+        m = meta(p, body=True)
+        if not m.get("id"):
             continue
         has_deps, done, _ = deps_done(m, index)
         reasons = " ".join(str(m.get(k) or "") for k in
-                           ("blocked_reason", "hold_reason"))
-        auto = "대기상한_자동" in reasons or "자동 격리" in reasons
+                           ("blocked_reason", "hold_reason", "gate_reason"))
+        cap_auto = "대기상한_자동" in reasons or "자동 격리" in reasons
+        auto = cap_auto
+        ov = (AUTO_HEAL_V1 and _overlap_free(m, busy)
+              and (not has_deps or done))
+        if ov and not _strong_human(m):
+            auto = True
+        elif human_blocked(m):
+            continue
+        # 대기상한 가드가 건 resume_after 는 상한 여유가 생기면 기다릴 이유가 없다
+        # 겹침 해제만으로 다시 볼 날짜를 건너뛰지 않는다(대기상한 자동만 예외)
+        if not resume_passed(m, now) and not cap_auto:
+            continue
+        if ov and not _strong_human(m):
+            overlap_unblocked.append(m["id"])
         if (has_deps and done) or auto:
             try:
                 prio = int(float(str(m.get("priority") or m.get("prio") or 9)))
@@ -258,6 +358,8 @@ def main():
     print(json.dumps({"unlocked": unlocked, "demoted_ready_false": demoted,
                       "promoted_from_hold": promoted,
                       "promotable_kept_cap": kept,
+                      "overlap_unblocked": overlap_unblocked,
+                      "auto_heal_v1": AUTO_HEAL_V1,
                       "count": len(unlocked) + len(promoted), "dry_run": dry},
                      ensure_ascii=False))
     return 0

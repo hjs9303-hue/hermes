@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-BASE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+BASE = "/home/fred9303/.hermes/local_queue/백로그_큐"
 CACHE_DIR = "/dev/shm/n100_cache"
 OUT_PATH = os.path.join(CACHE_DIR, "queue_index.json")
 MAP_DIR = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도"

@@ -12,7 +12,7 @@ SCRIPTS = pathlib.Path.home() / ".hermes/scripts"
 sys.path.insert(0, str(SCRIPTS))
 ROOT = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
 if not ROOT.exists():
-    ROOT = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    ROOT = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 
 
 def main():
@@ -132,7 +132,7 @@ def main():
 
     # 4) 270 담당 강제
     t270 = {}
-    for p, m, b in data["진행중"] + data["대기"]:
+    for p, m, b in data["진행중"] + data["대기"] + data["보류"]:
         if m.get("id") == "261219-270":
             t270 = {"folder": p.parent.name, "owner": m.get("owner"),
                     "fallback_owner": m.get("fallback_owner"),
@@ -140,11 +140,41 @@ def main():
     designated_ok = (not t270 or t270.get("owner") == "muse_4_2"
                      or t270.get("claimed_by") == "muse_4_2")
 
+    # 5) 코어 파일 공정 대기열 (2026-12-21 270 착수: 동시점유·새치기 재발 감시)
+    core_queue_violations, ticket270_queue = [], {}
+    try:
+        import core_file_queue as _cfq
+        _pf = _cfq.scan(ROOT)
+        core_queue_violations = _cfq.violations(_pf)
+        _chk = _cfq.check_ticket(_pf, "261219-270")
+        ticket270_queue = _chk[0] if _chk else {}
+    except Exception as exc:
+        core_queue_violations = [{"kind": "core_file_queue 오류",
+                                  "error": str(exc)[:120]}]
+
+    # 6) 261219-270 전이 단일 관문 회귀: queue_board.py 직접 이동은 관문 내부와
+    # 선점 원자 rename(뒤 write_fm 거울)만 허용. 새 직접 rename이 생기면 여기서 잡힌다.
+    transition_bypass = []
+    try:
+        for _i, _ln in enumerate(
+                (SCRIPTS / "queue_board.py").read_text(
+                    encoding="utf-8", errors="ignore").splitlines(), 1):
+            _s = _ln.strip()
+            if _s.startswith("#"):
+                continue
+            if ("shutil.move" in _s or "os.rename(p" in _s
+                    or "p.rename(" in _s) and not (
+                    "shutil.move(str(src)" in _s
+                    or "원본이 이미 이동됐으면" in _s):
+                transition_bypass.append(f"{_i}:{_s[:80]}")
+    except Exception as exc:
+        transition_bypass = [f"scan error: {exc}"]
     ledger_mismatch = sum(abs(folder_by[k] - ledger_by.get(k, 0))
                           for k in folder_by) if ledger_by else -1
     ok = (mismatch == 0 and ledger_mismatch == 0 and ghost_doing == 0
           and not clashes and ready_true_blocked == 0
           and ready_false_unlockable == 0 and designated_ok
+          and not transition_bypass
           and event_dup_1h.get("dup_within_2s", 0) == 0)
     out = {"ok": ok, "folder": folder_by, "queue_db": db_by,
            "ledger": ledger_by, "db_mismatch": mismatch,
@@ -156,7 +186,10 @@ def main():
            "ready_false_unlockable": ready_false_unlockable,
            "hold_resume_overdue": hold_overdue,
            "hold_dep_done_residue": hold_dep_done,
-           "ticket270": t270, "ticket270_designated_ok": designated_ok}
+           "ticket270": t270, "ticket270_designated_ok": designated_ok,
+           "core_queue_violations": core_queue_violations,
+           "ticket270_queue": ticket270_queue,
+           "transition_bypass": transition_bypass}
     print(json.dumps(out, ensure_ascii=False))
     return 1 if (strict and not ok) else 0
 

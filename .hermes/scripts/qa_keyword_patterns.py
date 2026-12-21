@@ -51,7 +51,8 @@ LAYOUT_CHECK_PATTERNS = [
     ("어두운 배경 어두운 글씨·밝은 화면 밝은 글씨", "zero_contrast_qa"),
     ("버튼 눌러도 안 됨", "app_deep_qa 클릭"), ("중복 버튼·숫자", "meta_loop 숫자불일치"),
     ("팝업 안 사라짐", "music_qa_wide"), ("중복 문항", "study_field_quiz"),
-    ("선행 완료인데 게이트 막힘", "queue_board"), ("완료 숫자 섞임", "AA061 숫자 정본"),
+    ("선행 완료인데 게이트 막힘", "queue_board"),
+    ("보류 폴더 재유입·막힘 이유 없음(두 상태 위반)", "zero_hold_reentry_check"), ("완료 숫자 섞임", "AA061 숫자 정본"),
     ("도식 겹침·작은 글자", "diagram_check"), ("표 가로 스크롤", "study_layout_check"),
     ("--help인데 실제 실행됨", "인자 안전장치 검수"), ("모르는 인자에도 성공 종료", "인자 안전장치 검수"),
     ("검사 안 했는데 OK 보고", "행동시험 검수"), ("조립 때 표시 사라짐", "원본·조립본 대조"),
@@ -66,7 +67,10 @@ LAYOUT_CHECK_PATTERNS = [
     ("설계 적용률 분모 이원화", "metrics_canon DESIGN_RATE_BASIS 정본 인용"),
     ("BOOT 주입 절단(앞부분만)", "five_year BOOT주입전체 + zero_routines r32"),
     ("공용스킬 목록·사용기록 정지", "five_year 공용스킬목록정합/스킬사용기록장치"),
-    ("boot_ack 미확인 방치", "boot_ack.py list"),
+    ("boot_ack 미확인 방치", "boot_ack_followup.py #총괄·#실행·#지원 공지+3회째 wake"),
+    ("boot_ack 공지가 미확인자 토픽에 안 감", "boot_ack_followup topics 실측"),
+    ("좀비 점유(재선점·touch만 반복, 진척 없음)", "zombie_claim_reclaimer --selftest + hq_check_all 좀비점유"),
+    ("좀비 회수 뒤 같은 담당 재선점", "queue_board zombie_ban 선점 게이트"),
     # 갈래D (2026-12-21) 구조 누수 재발 방지
     ("제안함 하위포함 총수를 실질로 보고", "proposal_cycle 분리 표시"),
     ("제안 메타 없이 채택·중복 진입", "proposal_judge_loop 입구 검증"),
@@ -76,6 +80,16 @@ LAYOUT_CHECK_PATTERNS = [
     ("부하 임계값 불일치·발동기록 없음", "load_thresholds+load_gate_events"),
     ("BOARD_BUSY 대기시간 미측정", "board_lock_events"),
     ("priority P0·owner 누락 표기", "queue_board normalize"),
+    # 후속C (2026-12-21) 전 앱 실사용 검수
+    ("주요 탭 클릭 실측 0건·자산차단 빈 화면", "full_app_qa 매일 06:35 + APP_QA_PATTERN.md"),
+    # 담당C (2026-12-21) 티켓 분류 단순화 재발 방지
+    ("priority 3단계(1/2/5) 밖 표기 P0·0·9·빈값", "ticket_class_check check 어긋남0"),
+    ("stage/tier 빈값 방치로 단계·등급 판정 불가", "ticket_class_check audit 빈값0"),
+    ("owner any/빈값을 배정으로 보고", "claimed_by 기준 보고 + ticket_class_check audit"),
+    # 단순화B (2026-12-21) cron·지표·아침보고 재발 방지
+    ("매분 cron 재발(* * * * *)", "cron_and_config_linter 단순화B 검사"),
+    ("시간당 지표 5중 개별 cron 재발", "metrics_hourly 단일 러너 + cron_and_config_linter"),
+    ("아침 보고 개별 발송 재발(09:30 요약과 중복)", "--no-send/--no-alert + cron_and_config_linter"),
 ]
 
 # 매수·매도 추천 같은 '권유 금지' 문구는 면책 안내에서도 나온다.

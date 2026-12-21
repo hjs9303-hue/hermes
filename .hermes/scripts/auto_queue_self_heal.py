@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """N100 5분 정리 주기용 0토큰 무인 큐 자동 치유 (2026-12-18)."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-BASE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+BASE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 WAIT = BASE / "대기"
 HOLD = BASE / "보류"
 DONE = BASE / "완료"
@@ -58,6 +59,10 @@ def extract_file_cautions(target_file: str, done_dir: Path = DONE, hold_dir: Pat
                 seen.add(norm)
                 cautions.append(line)
                 break
+    try:
+        cautions = byproduct_cautions(tf, limit=limit) + cautions
+    except Exception:
+        pass
     return cautions[:limit]
 
 
@@ -190,8 +195,262 @@ def release_stale_file_locks(wait_dir=WAIT, now=None, max_age=7200):
         released.append(f.name)
     return released
 
+
+def auto_unhold_due(hold_dir=HOLD, wait_dir=WAIT, now=None, limit=5):
+    """261221-SH-UNHOLD1: resume_after 도래+선행 완료 보류만 대기로 자동 복귀.
+    SH_AUTO_UNHOLD=0 이면 끈다. 사람결정·민감·대기상한(50) 건은 건드리지 않는다."""
+    if os.environ.get("SH_AUTO_UNHOLD", "1") == "0":
+        return []
+    now = time.time() if now is None else now
+    hold_dir, wait_dir = Path(hold_dir), Path(wait_dir)
+    if not hold_dir.exists() or (wait_dir.exists() and len(list(wait_dir.glob("*.md"))) >= 50):
+        return []
+    moved = []
+    for f in sorted(hold_dir.glob("*.md")):
+        if len(moved) >= limit:
+            break
+        try:
+            txt = f.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        head = txt[:2500]
+        if not re.search(r'^ready:\s*"?(?:false|0|no|n)"?\s*$', head, re.M | re.I):
+            continue
+        m = re.search(r'^resume_after:\s*"?(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?)', head, re.M)
+        if not m:
+            continue
+        try:
+            fmt = "%Y-%m-%d %H:%M" if len(m.group(1)) > 10 else "%Y-%m-%d"
+            if time.mktime(time.strptime(m.group(1).replace("T", " "), fmt)) > now:
+                continue
+        except Exception:
+            continue
+        if re.search(r"^decision_owner:\s*\S", head, re.M) or re.search(r'^wait_human:\s*"?(?:true|1)', head, re.M | re.I):
+            continue
+        hr = re.search(r"^hold_reason:\s*(.+)$", head, re.M)
+        if hr and any(k in hr.group(1) for k in ("사람", "결정", "승인", "비밀번호", "결제", "보안")):
+            continue
+        deps = []
+        dm = re.search(r"^depends_on:\s*(.+)$", head, re.M)
+        if dm:
+            deps = re.findall(r"[0-9]{6}-[A-Za-z0-9_-]+", dm.group(1))
+        def _done(dep):
+            return any(next((BASE / d).rglob("*" + dep + "*.md"), None) is not None for d in ("완료", "취소") if (BASE / d).exists())
+        if deps and not all(_done(d) for d in deps):
+            continue
+        if (wait_dir / f.name).exists():
+            continue
+        nt = txt
+        for key in ("hold_reason", "resume_after", "blocked_reason", "gate_reason"):
+            nt = re.sub(rf"^{key}:.*\n", "", nt, flags=re.M)
+        nt = re.sub(r"^ready:.*$", 'ready: "true"', nt, count=1, flags=re.M)
+        nt = re.sub(r"^status:.*$", 'status: "대기"', nt, count=1, flags=re.M)
+        nt = re.sub(r"^claimed_by:.*$", 'claimed_by: ""', nt, count=1, flags=re.M)
+        nt = re.sub(r"^claimed_at:.*$", 'claimed_at: ""', nt, count=1, flags=re.M)
+        nt += "\n- 261221-SH-UNHOLD1: resume_after 도래·선행 완료 확인으로 보류→대기 자동 복귀 (0토큰)\n"
+        wait_dir.mkdir(parents=True, exist_ok=True)
+        (wait_dir / f.name).write_text(nt, encoding="utf-8")
+        f.unlink()
+        moved.append(f.name)
+    return moved
+
+
+def runbook_check(nas="/mnt/nas_10tb", wal_dir=None, disk_path="/", wal_limit=100*1024*1024):
+    """261220-RUN1: 핵심 장애 4종 드라이런 탐지(삭제·TRUNCATE·락해제 실행 없음)."""
+    import shutil as _sh
+    wal_dir = Path(wal_dir) if wal_dir else Path.home() / ".hermes/state"
+    wal_big = []
+    if wal_dir.exists():
+        for f in wal_dir.glob("*.db-wal"):
+            try:
+                if f.stat().st_size > wal_limit:
+                    wal_big.append(f.name)
+            except OSError:
+                pass
+    try:
+        du = _sh.disk_usage(disk_path); disk_pct = round(du.used * 100 / du.total, 1) if du.total else 0
+    except OSError:
+        disk_pct = -1
+    return {"nas_ok": Path(nas).is_mount(), "wal_big": wal_big,
+            "stale_lock_candidates": sum(1 for _ in Path("/tmp").glob("qb_*.lock")),
+            "disk_pct": disk_pct, "disk_alert": disk_pct >= 90, "dry_run": True}
+
+
+# ==== 261220-BYP1 작업 부산물 3종 복리연동 (영수증·교훈·색인후보) ====
+# 새 스크립트·데몬 0개. 저장소 state/byproducts.jsonl, BYPRODUCT_SYNC=0 즉시 OFF.
+import hashlib as _bp_hashlib
+import gzip as _bp_gzip
+BYPRODUCT_STORE = Path.home() / '.hermes/state/byproducts.jsonl'
+BYPRODUCT_ARCHIVE = Path.home() / '.hermes/state/archive/byproducts'
+_BP_SECRET_RE = re.compile(r'(sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{16,}|xox[bap]-|AKIA[0-9A-Z]{16}|-----BEGIN|password\s*[:=]|api[_-]?key\s*[:=]|secret\s*[:=]|token\s*[:=]\s*\S{12,}|client_secret)', re.I)
+_BP_PRIVATE_RE = re.compile(r'(개인|비공개|private|superseded_by|dup_of)', re.I)
+
+def _bp_enabled():
+    return os.environ.get('BYPRODUCT_SYNC', '1') != '0'
+
+def _bp_sig(kind, target_file, summary):
+    raw = '%s|%s|%s' % (kind, target_file or '', (summary or '')[:100])
+    return _bp_hashlib.sha256(raw.encode('utf-8')).hexdigest()[:12]
+
+def _bp_load(store=None):
+    store = Path(store) if store else BYPRODUCT_STORE
+    rows = []
+    try:
+        for line in store.read_text(encoding='utf-8', errors='ignore').splitlines():
+            if line.strip():
+                try:
+                    rows.append(json.loads(line))
+                except Exception:
+                    pass
+    except OSError:
+        pass
+    return rows
+
+def _bp_save(rows, store=None):
+    store = Path(store) if store else BYPRODUCT_STORE
+    store.parent.mkdir(parents=True, exist_ok=True)
+    tmp = store.with_suffix('.jsonl.tmp')
+    tmp.write_text(''.join(json.dumps(r, ensure_ascii=False) + chr(10) for r in rows), encoding='utf-8')
+    tmp.replace(store)
+
+def record_byproduct(kind, ticket_id, summary, target_file='', evidence='', rollback_path=None, store=None, now=None):
+    if kind not in ('receipt', 'lesson', 'index_candidate'):
+        return {'status': 'bad_kind', 'kind': kind}
+    if not _bp_enabled():
+        return {'status': 'off'}
+    summary = re.sub(r'\s+', ' ', str(summary or '')).strip()[:100]
+    if not summary:
+        return {'status': 'empty'}
+    if _BP_SECRET_RE.search(summary) or _BP_SECRET_RE.search(str(evidence or '')):
+        return {'status': 'blocked_secret'}
+    if _BP_PRIVATE_RE.search(summary):
+        return {'status': 'blocked_private'}
+    now = float(now) if now else time.time()
+    sig = _bp_sig(kind, target_file, summary)
+    rows = _bp_load(store)
+    for r in rows:
+        if r.get('sig_hash') == sig and now - float(r.get('last_epoch') or r.get('ts_epoch') or 0) <= 7 * 86400:
+            r['count'] = int(r.get('count') or 1) + 1
+            r['last_ts'] = datetime.fromtimestamp(now).isoformat(timespec='seconds')
+            r['last_epoch'] = now
+            _bp_save(rows, store)
+            return {'status': 'dedup', 'sig_hash': sig, 'count': r['count']}
+    rows.append({'ts': datetime.fromtimestamp(now).isoformat(timespec='seconds'), 'ts_epoch': now,
+        'last_epoch': now, 'last_ts': datetime.fromtimestamp(now).isoformat(timespec='seconds'),
+        'ticket_id': str(ticket_id or ''), 'kind': kind, 'target_file': str(target_file or ''),
+        'sig_hash': sig, 'summary_1line': summary, 'evidence': str(evidence or '')[:120],
+        'ttl_days': 30, 'rollback_path': rollback_path, 'count': 1})
+    _bp_save(rows, store)
+    return {'status': 'recorded', 'sig_hash': sig, 'count': 1}
+
+def record_receipt(ticket_id, summary, target_file='', evidence='', **kw):
+    return record_byproduct('receipt', ticket_id, summary, target_file, evidence, **kw)
+
+def record_lesson(ticket_id, summary, target_file='', evidence='', **kw):
+    return record_byproduct('lesson', ticket_id, summary, target_file, evidence, **kw)
+
+def index_byproduct(ticket_id, summary, target_file='', evidence='', **kw):
+    return record_byproduct('index_candidate', ticket_id, summary, target_file, evidence, **kw)
+
+def byproduct_cautions(target_file, limit=2, store=None):
+    tf = Path(str(target_file or '')).name
+    if not tf:
+        return []
+    out = []
+    for r in reversed(_bp_load(store)):
+        if r.get('kind') == 'lesson' and Path(str(r.get('target_file') or '')).name == tf:
+            out.append('[부산물교훈/%s] %s (x%d)' % (r.get('ticket_id', ''), r.get('summary_1line', ''), int(r.get('count') or 1)))
+            if len(out) >= limit:
+                break
+    return out
+
+def archive_old_byproducts(days=30, store=None, archive_root=None, now=None):
+    if not _bp_enabled():
+        return {'status': 'off', 'archived': 0}
+    now = float(now) if now else time.time()
+    rows = _bp_load(store)
+    old = [r for r in rows if now - float(r.get('ts_epoch') or now) > days * 86400]
+    keep = [r for r in rows if now - float(r.get('ts_epoch') or now) <= days * 86400]
+    if not old:
+        return {'status': 'ok', 'archived': 0, 'kept': len(keep)}
+    root = Path(archive_root) if archive_root else BYPRODUCT_ARCHIVE
+    dst_dir = root / datetime.fromtimestamp(now).strftime('%Y-%m')
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst = dst_dir / ('byproducts_%s.jsonl.gz' % datetime.fromtimestamp(now).strftime('%Y%m%d_%H%M%S'))
+    with _bp_gzip.open(dst, 'wt', encoding='utf-8') as fh:
+        for r in old:
+            fh.write(json.dumps(r, ensure_ascii=False) + chr(10))
+    _bp_save(keep, store)
+    return {'status': 'ok', 'archived': len(old), 'kept': len(keep), 'archive': str(dst)}
+
+def sync_byproducts_from_done(done_dir=None, limit=50, store=None):
+    if not _bp_enabled():
+        return {'status': 'off'}
+    done_dir = Path(done_dir) if done_dir else DONE
+    stats = {'receipt': 0, 'lesson': 0, 'index_candidate': 0, 'dedup': 0, 'blocked': 0}
+    def _fm(head, key):
+        m = re.search(r'(?m)^%s:\s*"?([^"\n]+)' % key, head)
+        return m.group(1).strip().strip(chr(34)) if m else ''
+    def _tally(kind, r):
+        stats[kind if r['status'] == 'recorded' else ('dedup' if r['status'] == 'dedup' else 'blocked')] += 1
+    try:
+        files = sorted(done_dir.rglob('*.md'), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    except OSError:
+        files = []
+    for fp in files:
+        if '.bak' in fp.name:
+            continue
+        try:
+            head = fp.read_text(encoding='utf-8', errors='ignore')[:2000]
+        except OSError:
+            continue
+        tid, title, target = _fm(head, 'id'), _fm(head, 'title'), _fm(head, 'target_file')
+        if not tid or not title:
+            continue
+        _tally('receipt', record_receipt(tid, title, target_file=target, evidence='done_ticket', store=store))
+        _tally('index_candidate', index_byproduct(tid, title, target_file=target, evidence='done_ticket', store=store))
+    try:
+        holds = sorted(HOLD.rglob('*.md'), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    except OSError:
+        holds = []
+    for fp in holds:
+        if '.bak' in fp.name:
+            continue
+        try:
+            head = fp.read_text(encoding='utf-8', errors='ignore')[:2000]
+        except OSError:
+            continue
+        tid = _fm(head, 'id')
+        reason = _fm(head, 'hold_reason') or _fm(head, 'blocked_reason')
+        if not tid or not reason or reason in ('없음', '-'):
+            continue
+        _tally('lesson', record_lesson(tid, reason, target_file=_fm(head, 'target_file'), evidence='hold_ticket', store=store))
+    stats['archive'] = archive_old_byproducts(store=store)
+    stats['status'] = 'ok'
+    return stats
+
+def _test_byproduct():
+    import tempfile
+    td = Path(tempfile.mkdtemp()); store = td / 'byproducts.jsonl'
+    r1 = record_receipt('T-1', '합성 영수증', target_file='zero_routines.py', store=store)
+    r2 = record_receipt('T-1', '합성 영수증', target_file='zero_routines.py', store=store)
+    r3 = record_lesson('T-2', 'api_key=abcd1234abcd1234 노출', store=store)
+    r4 = record_lesson('T-3', '같은 파일 반납 반복', target_file='zero_routines.py', store=store)
+    os.environ['BYPRODUCT_SYNC'] = '0'
+    r5 = record_receipt('T-4', '꺼짐 확인', store=store)
+    del os.environ['BYPRODUCT_SYNC']
+    record_receipt('T-5', '오래된 영수증', store=store, now=time.time() - 31 * 86400)
+    arch = archive_old_byproducts(store=store, archive_root=td / 'archive')
+    rows = _bp_load(store)
+    ok = (r1['status'] == 'recorded' and r2['status'] == 'dedup' and r2['count'] == 2
+        and r3['status'] == 'blocked_secret' and r4['status'] == 'recorded'
+        and r5['status'] == 'off' and arch['archived'] == 1 and len(rows) == 2
+        and bool(byproduct_cautions('zero_routines.py', store=store)))
+    print(json.dumps({'ok': ok, 'r2': r2, 'r3': r3, 'r5': r5, 'archive': arch, 'rows': len(rows)}, ensure_ascii=False))
+    return 0 if ok else 1
+
 # 261220-161: 입구 인자 빈틈 — --help/오타 인자가 본문 치유(티켓 이동·알림·잠금 해제)를 돌리지 않게 먼저 가른다
-_TEST_FLAGS = ("--test-caution", "--test-pattern", "--test-mesh")
+_TEST_FLAGS = ("--test-caution", "--test-pattern", "--test-mesh", "--test-unhold", "--test-runbook", "--test-byproduct", "--byproduct-sync")
 _ARGV = sys.argv[1:]
 if _ARGV and not any(_t in _ARGV for _t in _TEST_FLAGS):
     if any(_a in ("-h", "--help") for _a in _ARGV):
@@ -202,6 +461,38 @@ if _ARGV and not any(_t in _ARGV for _t in _TEST_FLAGS):
     print("사용법은 --help 를 보세요. (오타 인자로 치유 본문을 돌리지 않습니다)", file=sys.stderr)
     sys.exit(2)
 
+
+
+
+
+if "--test-byproduct" in sys.argv:
+    sys.exit(_test_byproduct())
+
+if "--byproduct-sync" in sys.argv:
+    print(json.dumps(sync_byproducts_from_done(), ensure_ascii=False))
+    sys.exit(0)
+
+if "--test-runbook" in sys.argv:
+    import tempfile
+    _td = Path(tempfile.mkdtemp()); (_td / "x.db-wal").write_bytes(b"x" * 2048)
+    _r = runbook_check(nas=str(_td), wal_dir=_td, disk_path=str(_td), wal_limit=1024)
+    _r2 = runbook_check()
+    print(json.dumps({"synthetic": _r, "live": _r2}, ensure_ascii=False))
+    sys.exit(0 if _r["wal_big"] == ["x.db-wal"] and _r["dry_run"] and _r2["nas_ok"] else 1)
+
+if "--test-unhold" in sys.argv:
+    import tempfile
+    _td = Path(tempfile.mkdtemp()); _h = _td / "보류"; _w = _td / "대기"; _h.mkdir(); _w.mkdir()
+    def _mk(name, extra):
+        (_h / name).write_text('---\nid: "T1"\nstatus: "보류"\nready: "false"\n' + extra + '---\n본문\n', encoding="utf-8")
+    _mk("due.md", 'resume_after: "2020-01-01"\n')
+    _mk("future.md", 'resume_after: "2999-01-01"\n')
+    _mk("human.md", 'resume_after: "2020-01-01"\ndecision_owner: "지우"\n')
+    _mk("dep.md", 'resume_after: "2020-01-01"\ndepends_on: "261221-NOSUCHDEP"\n')
+    _moved = auto_unhold_due(_h, _w)
+    os.environ["SH_AUTO_UNHOLD"] = "0"; _off = auto_unhold_due(_h, _w)
+    print(json.dumps({"moved": _moved, "flag_off_moved": _off, "left": sorted(x.name for x in _h.glob("*.md"))}, ensure_ascii=False))
+    sys.exit(0 if _moved == ["due.md"] and _off == [] else 1)
 
 if "--test-caution" in sys.argv:
     _idx = sys.argv.index("--test-caution")
@@ -523,20 +814,28 @@ if _budget_go("heal"):
     print(f"ONESHOT_VERIFY_ARCHIVED={_v_moved}")
 
 if _budget_go("heal"):
-    # 6. 14일 지난 오래된 .bak* 임시 백업 정리 (0토큰)
+    # 6. 14일 지난 오래된 .bak* 임시 백업을 NAS 보관함으로 이동 (0토큰, 삭제 아님 · 261220-SCALE4)
     _cut14 = time.time() - 14 * 86400
     _bak_cleaned = 0
+    _bak_arch_root = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/99_아카이브/2026-12/.bak_자동정리")
+    _bak_day = _bak_arch_root / time.strftime("%Y%m%d")
+    _nas_ok = _bak_arch_root.parent.exists() and os.access(str(_bak_arch_root.parent), os.W_OK)
     for _bd in (Path.home() / ".hermes/scripts", Path.home() / ".hermes/services/runtime/dashboard"):
-        if _bd.exists():
+        if _bd.exists() and _nas_ok:
             for _bf in _bd.glob("*.bak*"):
                 if _bf.is_file() and _bf.stat().st_mtime < _cut14:
                     try:
-                        _bf.chmod(0o644)
-                        _bf.unlink()
+                        _bak_day.mkdir(parents=True, exist_ok=True)
+                        _dst = _bak_day / (_bf.parent.name + "__" + _bf.name)
+                        _n = 1
+                        while _dst.exists():
+                            _dst = _bak_day / ("%s__%s.%d" % (_bf.parent.name, _bf.name, _n))
+                            _n += 1
+                        shutil.move(str(_bf), str(_dst))
                         _bak_cleaned += 1
                     except Exception:
                         pass
-    print(f"OLD_BAK_CLEANED={_bak_cleaned}")
+    print(f"OLD_BAK_ARCHIVED={_bak_cleaned} nas_ok={_nas_ok}")
 
 if _budget_go("heal"):
     # 7. 3일 경과 서류 자동 아카이브 (0토큰, 일 1회 게이트 -> queue_ttl_archive.py --days 3)
@@ -594,7 +893,7 @@ if _budget_go("heal"):
 if _budget_go("heal"):
     # [Q82+S02] empty in-progress & stale human auto-clean
     try:
-        _inprog = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/진행중")
+        _inprog = Path("/home/fred9303/.hermes/local_queue/백로그_큐/진행중")
         _rm_empty = 0
         if _inprog.exists():
             for _d in _inprog.iterdir():
@@ -671,6 +970,46 @@ if _budget_go("recover"):
 
 
 if _budget_go("recover"):
+    # 8b. 제안함 입구 상한(하루 3건)·근거누락 0토큰 격리 (261220-TOKEN3, keyring_4 2026-12-21)
+    try:
+        _peg_p = Path.home() / ".hermes/scripts/proposal_entry_gate.py"
+        _peg_state_p = Path.home() / ".hermes/state/proposal_entry_gate.json"
+        if _peg_p.exists():
+            _now_ts = time.time()
+            try:
+                _peg_st = json.loads(_peg_state_p.read_text(encoding="utf-8"))
+            except Exception:
+                _peg_st = {}
+            _since = _peg_st.get("last_ts")
+            if not isinstance(_since, (int, float)) or _since <= 0:
+                _since = _now_ts - 86400
+            _peg = subprocess.run(
+                ["python3", str(_peg_p), "--apply", "--json", "--since", str(float(_since))],
+                capture_output=True, text=True, timeout=_sub_timeout(25))
+            _line = (_peg.stdout or "").strip().splitlines()
+            _jr = {}
+            try:
+                _jr = json.loads(_line[-1]) if _line else {}
+            except Exception:
+                _jr = {}
+            print("PROPOSAL_ENTRY_GATE cap=%s today_new=%s capped=%s no_evidence=%s apply=1"
+                  % (_jr.get("cap"), _jr.get("today_new"),
+                     len(_jr.get("capped") or []), len(_jr.get("no_evidence") or [])))
+            try:
+                _peg_state_p.parent.mkdir(parents=True, exist_ok=True)
+                _peg_state_p.write_text(json.dumps(
+                    {"last_ts": _now_ts, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                     "last": {"today_new": _jr.get("today_new"),
+                              "capped": len(_jr.get("capped") or []),
+                              "no_evidence": len(_jr.get("no_evidence") or [])}},
+                    ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+    except Exception as _e:
+        print(f"PROPOSAL_ENTRY_GATE_ERR={str(_e)[:100]}")
+
+
+if _budget_go("recover"):
     # 9. 사내연락망 감독관: 0순위 방치·장기 정체 감시 (261219-S14, 0토큰)
     try:
         _sup_state_p = Path.home() / ".hermes/state/supervisor_ping.json"
@@ -724,6 +1063,8 @@ if _budget_go("recover"):
     try:
         _zt06 = release_stale_file_locks()
         print(f"STALE_LOCK_RELEASED={len(_zt06)}")
+        print(f"SH_AUTO_UNHOLD={len(auto_unhold_due())}")
+        print(f"RUNBOOK={runbook_check()}")
     except Exception as _e:
         print(f"STALE_LOCK_ERR={str(_e)[:80]}")
 
@@ -866,6 +1207,50 @@ def _auto_recover_load_and_silent_failures():
     if actions:
         print("AUTO_RECOVER:", ",".join(actions))
     return actions
+
+
+
+# ==== 261221-LIFE21 30일 미사용·오탐 항목 자동 퇴역 (삭제 0건 · archive/ 보관 · 기본 드라이런) ====
+
+PROTECT_TAGS = {"awaiting_user", "p0", "security", "rollback", "read_only"}
+
+
+def retire_stale_items(items, archive_root, days=30, max_move=30):
+    """AUTO_RETIRE_ENABLED=0 즉시 OFF. AUTO_RETIRE_DRYRUN 기본 1(이동 안 함).
+    items: [{name, path, last_used(epoch), tags[], future_date(bool)}] → {status,candidates,moved}"""
+    import os as _os, shutil as _sh, time as _time
+    if _os.getenv("AUTO_RETIRE_ENABLED", "1") == "0":
+        return {"status": "OFF", "candidates": [], "moved": []}
+    dryrun = _os.getenv("AUTO_RETIRE_DRYRUN", "1") != "0"
+    cutoff = _time.time() - days * 86400
+    candidates, moved = [], []
+    ym = _time.strftime("%Y-%m")
+    for it in items or []:
+        tags = {str(t).lower() for t in it.get("tags", [])}
+        if (tags & PROTECT_TAGS) or it.get("future_date"):
+            continue
+        try:
+            lu = float(it.get("last_used") or 0)
+        except (TypeError, ValueError):
+            continue
+        if lu > cutoff:
+            continue
+        candidates.append(it.get("name"))
+        if dryrun or len(moved) >= max_move:
+            continue
+        src = it.get("path")
+        if not src or not _os.path.exists(src):
+            continue
+        dst_dir = _os.path.join(str(archive_root), ym)
+        try:
+            _os.makedirs(dst_dir, exist_ok=True)
+            _sh.move(src, _os.path.join(dst_dir, _os.path.basename(src)))
+            moved.append(it.get("name"))
+        except Exception:
+            pass
+    return {"status": "DRYRUN" if dryrun else "APPLIED", "candidates": candidates[:100], "moved": moved}
+
+
 
 if __name__ == "__main__":
     _auto_recover_load_and_silent_failures()

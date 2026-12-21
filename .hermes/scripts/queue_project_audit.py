@@ -1,5 +1,5 @@
-import os, re, collections, datetime, sys
-B="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+import os, re, collections, datetime, sys, json
+B="/home/fred9303/.hermes/local_queue/백로그_큐"
 OUT="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도/2026-12-19_프로젝트통합_선행후행_점검.md"
 KEYS=[("공부",["study","공부","NCS","함정카드","OX"]),("교번",["shift","교번","다이아"]),("음악",["music","음악","뮤직"]),("투자",["invest","투자","무한매수"]),("대시보드",["dashboard","대시보드","collab","협업관제"]),("구조",["queue","큐","구조","타이머","잠금","선점","자동화","0토큰"]),("지원",["선작업","지원","헤르메스","엔비디아"])]
 def parse(p):
@@ -25,6 +25,16 @@ def load(sub):
         for f in fs:
             if f.endswith(".md") and ".bak" not in f: out.append(parse(os.path.join(dp,f)))  # 261220-1738C 백업 사본은 세지 않는다
     return out
+
+def instruction_audit():
+    p=os.path.expanduser('~/.hermes/instruction_ticket_audit.jsonl'); total=has=urgent_missing=0
+    try:
+        for line in open(p,encoding='utf-8'):
+            try: r=json.loads(line)
+            except Exception: continue
+            total+=1; has+=bool(r.get('has_ticket')); urgent_missing+=bool(r.get('urgent') and not r.get('has_ticket'))
+    except OSError: pass
+    return total,has,total-has,urgent_missing
 USAGE="사용법: queue_project_audit.py [--help]  (무인자=큐 프로젝트 점검 후 조사지도 보고서 작성)"
 def main(argv=None):
     args=list(sys.argv[1:] if argv is None else argv)
@@ -64,7 +74,7 @@ def main(argv=None):
         open(OUT,"w",encoding="utf-8").write("\n".join(lines)+"\n")
     except OSError as e:
         print(f"프로젝트점검 실패: 보고서 쓰기 실패 {e}",file=sys.stderr); return 1
-    print(f"wait={len(wait)} hold={len(hold)} groups={dict(groups)} umbrella={len(umbrella)} blocked_dep={len(blocked)} dup_title_groups={dups}")
+    _it,_ih,_im,_iu=instruction_audit(); print(f"instruction_total={_it} with_ticket={_ih} missing={_im} urgent_missing={_iu} ratio={(_ih/_it if _it else 0):.1%}"); print(f"wait={len(wait)} hold={len(hold)} groups={dict(groups)} umbrella={len(umbrella)} blocked_dep={len(blocked)} dup_title_groups={dups}")
     print("report="+OUT)
     return 0
 if __name__=="__main__":

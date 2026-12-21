@@ -19,7 +19,7 @@ import os
 import os, re, sys, json, glob, argparse, datetime, hashlib, subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.environ.get('HQ_ROOT', '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+ROOT = os.environ.get('HQ_ROOT', '/home/fred9303/.hermes/local_queue/백로그_큐')
 BOARD = os.path.expanduser('~/.hermes/scripts/queue_board.py')
 TZ = datetime.timezone(datetime.timedelta(hours=9))
 NUDGE_MIN = 30

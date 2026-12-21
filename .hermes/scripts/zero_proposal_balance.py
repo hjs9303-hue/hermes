@@ -8,7 +8,7 @@
 """
 import argparse, datetime, json, pathlib, sys
 
-ROOT = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 STATE = pathlib.Path.home() / ".hermes" / "state" / "proposal_balance.json"
 
 def verdict(top_now, top_before, created_today, decided_today):

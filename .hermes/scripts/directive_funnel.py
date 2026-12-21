@@ -17,7 +17,7 @@ from pathlib import Path
 
 HOME = Path.home()
 EVENTS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 STATE = HOME / ".hermes/state/directive_funnel.json"
 BOARD = HOME / ".hermes/scripts/queue_board.py"
 DAILY_CAP = 5

@@ -30,6 +30,11 @@ WINDOW = "21:00-24:00"
 MAX_PER_WORKER = 3          # 1인 하드 상한(본체+사이드)
 MAX_TOTAL_SIDES = 10        # 키링1~5 전체 사이드 상한(각 2개 × 5)
 BASES = ["keyring", "keyring_2", "keyring_3", "keyring_4", "keyring_5"]
+# 261221-N100-SVC-BOOSTER: 3슬롯 밴드 감속 + 45초 시차 (0 이면 즉시 OFF)
+BOOSTER_3SLOT_V1 = int(os.environ.get("BOOSTER_3SLOT_V1", "1") or 1)
+STAGGER_SEC = 45
+BAND_SLOTS = {"NORMAL": 3, "HIGH": 2, "SURGE": 1, "NIGHT_IO": 2}
+STAGGER_FILE = pathlib.Path(os.path.expanduser("~/.hermes/state/booster_stagger.json"))
 # 261220 조건부 자동 부스터 문턱값
 AUTO_ON_GROUPS = 20
 AUTO_OFF_GROUPS = 10
@@ -172,7 +177,7 @@ def free_slot_name(who):
     if not base:
         return None
     for nm in slot_folders(who)[1:]:
-        d = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/진행중") / nm
+        d = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐/진행중") / nm
         try:
             if not any(p for p in d.glob("*.md") if ".bak" not in p.name and not p.name.startswith(".")):
                 return nm
@@ -212,6 +217,49 @@ def _load_info():
             "d_state": int(d_state), "reason": str(g.get("reason") or "")}
 
 
+def band_slot_cap():
+    """load_state.json 밴드에 따른 지금 가동 가능 슬롯 수 (NORMAL 3 / HIGH 2 / SURGE 1)."""
+    if not BOOSTER_3SLOT_V1:
+        return MAX_PER_WORKER
+    try:
+        d = json.loads(pathlib.Path(os.path.expanduser("~/.hermes/state/load_state.json")).read_text(encoding="utf-8"))
+        band = str(d.get("band") or "NORMAL").upper()
+    except Exception:
+        band = "NORMAL"
+    return max(1, min(MAX_PER_WORKER, int(BAND_SLOTS.get(band, 3))))
+
+
+def stagger_delay(who, now_ts=None):
+    """같은 가족이 방금 깨어났으면 45초 간격을 맞추는 데 남은 초."""
+    if not BOOSTER_3SLOT_V1:
+        return 0
+    base, _ = _split(who)
+    if not base:
+        return 0
+    try:
+        d = json.loads(STAGGER_FILE.read_text(encoding="utf-8")) if STAGGER_FILE.exists() else {}
+    except Exception:
+        d = {}
+    last = float(d.get(base) or 0)
+    t = time.time() if now_ts is None else now_ts
+    if last and (t - last) < STAGGER_SEC:
+        return int(STAGGER_SEC - (t - last)) + 1
+    return 0
+
+
+def stagger_mark(who, now_ts=None):
+    base, _ = _split(who)
+    if not base:
+        return
+    try:
+        d = json.loads(STAGGER_FILE.read_text(encoding="utf-8")) if STAGGER_FILE.exists() else {}
+        d[base] = time.time() if now_ts is None else now_ts
+        STAGGER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STAGGER_FILE.write_text(json.dumps(d), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def effective_slot_limit(who=None, force=None):
     """지금 이 일꾼의 실제 병렬 슬롯 상한(1~3).
     부스터 OFF · 키링 가족 아님 · load_gate 차단 → 1."""
@@ -233,7 +281,10 @@ def effective_slot_limit(who=None, force=None):
         return 1
     if base is None:
         return max([1] + [int(v) for v in s["limits"].values()])
-    return max(1, min(MAX_PER_WORKER, int(s.get("limits", {}).get(base, 1))))
+    lim = max(1, min(MAX_PER_WORKER, int(s.get("limits", {}).get(base, 1))))
+    if BOOSTER_3SLOT_V1 and str(s.get("mode") or "").lower() != "manual":
+        lim = min(lim, band_slot_cap())
+    return lim
 
 
 def set_limits(targets, slots, by="", note="", mode="manual", manual_off=False, until_ts=None):

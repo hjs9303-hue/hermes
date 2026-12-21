@@ -21,7 +21,7 @@ DASH = Path("/home/fred9303/.hermes/services/runtime/dashboard")
 LOG_DIR = Path("/home/fred9303/.hermes/logs/meta_loop_qa")
 LOCK_PATH = LOG_DIR / "meta_loop_app_qa.lock"
 PROGRESS_PATH = LOG_DIR / "progress.json"
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 # (이름, 내부 경로, 파일, 프로젝트, 가벼운 검사 주기 시간)
 # 자주 바뀌는 앱은 매시간, 조용한 앱은 길게. 전수(--full)는 전부 검사.
 # 파일 없으면 아직 없는 앱으로 건너뜀(생활앱 등)

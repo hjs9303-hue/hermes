@@ -37,7 +37,7 @@ SCRIPTS = "/home/fred9303/.hermes/scripts"
 PY = "/usr/bin/python3"
 STATE = "/home/fred9303/.hermes/state/zero_routines.json"
 DASH = "/home/fred9303/.hermes/services/runtime/dashboard"
-QROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 SHM_CACHE = "/dev/shm/n100_cache"
 
 
@@ -65,7 +65,17 @@ def _notify_cmd():
             return a.split("=", 1)[1]
         if a == "--no-notify":
             return "echo"
-    return os.environ.get("ZERO_ROUTINES_NOTIFY_CMD") or "n100-notify"
+    env_cmd = os.environ.get("ZERO_ROUTINES_NOTIFY_CMD")
+    if env_cmd:
+        return env_cmd
+    import shutil as _sh
+    found = _sh.which("n100-notify")
+    if found:
+        return found
+    for cand in REAL_NOTIFY:
+        if cand.startswith("/") and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "n100-notify"  # 261221-1913
 
 
 def _is_real_notify(cmd):
@@ -570,26 +580,41 @@ def r15_invest_entry_points(apply=False):
 
 def r16_daily_cleanup(apply=False):
     """261219-487 (keyring_2 2026-12-19): 일회성 잔재 자동 청소 영구화.
-    /tmp/*.py 24시간 초과 · .bak* 는 파일당 최신 1개만 남기고 삭제(444 코어·인우 제외).
+    /tmp/*.py 24시간 초과 · .bak* 는 24시간 지난 것만 파일당 최신 1개 남기고 삭제(444 코어·인우 제외).
+    261221-544: 24시간 안에 만든 백업은 지우지 않는다(수리 중 원본 복원 불가 방지).
     """
     import glob as _glob
     now = time.time()
     day = 86400
     # (1) /tmp/*.py 24시간 초과
     tmp = [f for f in _glob.glob("/tmp/*.py") if os.path.isfile(f) and now - os.path.getmtime(f) > day]
-    # (2) .bak* 최신 1개만 남김
+    # (2) .bak* 최신 1개만 남김 — 단 24시간 안에 만든 백업은 건드리지 않는다
+    #     261221-544: 수리 도중 만든 .bak 이 몇 분 만에 지워져 원본 복원이 불가능했다.
+    #     지우지 않고 24시간 지난 것만, 그것도 파일당 최신 1개를 남기고 정리한다.
+    PROTECT_S = 24 * 3600
+
     def _baks(pat):
         fs = [f for f in _glob.glob(pat) if os.path.isfile(f)]
         groups = {}
         for f in fs:
             groups.setdefault(f.split(".bak")[0], []).append(f)
         old = []
+        protected = 0
         for _b, g in groups.items():
             g.sort(key=lambda x: os.path.getmtime(x), reverse=True)
-            old.extend(g[1:])
-        return len(fs), len(old), old
-    d_tot, d_old, d_list = _baks(DASH + "/*.bak*")
-    s_tot, s_old, s_list = _baks(SCRIPTS + "/*.bak*")
+            for f in g[1:]:
+                try:
+                    age = now - os.path.getmtime(f)
+                except OSError:
+                    protected += 1
+                    continue
+                if age < PROTECT_S:
+                    protected += 1   # 오늘 만든 백업은 보호
+                    continue
+                old.append(f)
+        return len(fs), len(old), old, protected
+    d_tot, d_old, d_list, d_prot = _baks(DASH + "/*.bak*")
+    s_tot, s_old, s_list, s_prot = _baks(SCRIPTS + "/*.bak*")
     removed_tmp = removed_bak = 0
     if apply:
         for f in tmp:
@@ -607,8 +632,9 @@ def r16_daily_cleanup(apply=False):
                   d_tot, d_tot - (removed_bak if apply else len(d_list)),
                   s_tot, s_tot - (0 if apply else 0) if False else (s_tot - 0),
                   "" if apply else " (미리보기)"))
-    summary = ("/tmp/*.py 24h↑ %d · dash .bak %d(정리대상 %d) · scripts .bak %d(정리대상 %d)%s"
-               % (removed_tmp if apply else len(tmp), d_tot, d_old, s_tot, s_old,
+    summary = ("/tmp/*.py 24h↑ %d · dash .bak %d(정리대상 %d·보호 %d) · scripts .bak %d(정리대상 %d·보호 %d)%s"
+               % (removed_tmp if apply else len(tmp), d_tot, d_old, d_prot,
+                  s_tot, s_old, s_prot,
                   "" if apply else " (미리보기)"))
     return {"name": "r16_daily_cleanup", "field": "자원·정리", "ok": True, "summary": summary,
             "detail": []}
@@ -718,8 +744,13 @@ def r17_silent_failure_watch(apply=False):
     if not faults:
         return {"name": "r17_silent_failure_watch", "field": "고장감시", "ok": True,
                 "summary": "정상 (failed=0, burst=0, ghost=0 · 무알림)", "detail": []}
-    return {"name": "r17_silent_failure_watch", "field": "고장감시", "ok": False,
-            "summary": f"고장감지: {'; '.join(faults)} ({','.join(acted) or 'cool/dry'})", "detail": faults}
+    # 261221: 남의 유닛 failed 는 '경보'지 이 러너의 고장이 아니다.
+    # failed_units 를 NG 로 승격하면 zero-routines 자신이 failed 가 되고 다음 회차가
+    # 그것을 또 감지해 self-sustaining streak(7일 257회)이 됐다. 경보 발행은 그대로 두고 ok 만 분리한다.
+    warn_only = all(f.startswith("failed_units=") for f in faults)
+    return {"name": "r17_silent_failure_watch", "field": "고장감시", "ok": warn_only,
+            "summary": f"고장{'경보' if warn_only else '감지'}: {'; '.join(faults)} ({','.join(acted) or 'cool/dry'})",
+            "detail": faults}
 
 
 # ---------------------------------------------------------------- 6 DB 백업·무결성 (261219-484)
@@ -2699,12 +2730,704 @@ def r33_dead_script_candidates(apply=False):
             "detail": ["%s (%s일)" % (c["script"], c["age_days"]) for c in cands[:5]]}
 
 
+def r34_invest_core3(apply=False):
+    """261221-INV1: 제미나이 회신 3종(스킬 슬림 라우터·0원 찬반 카드·주간 GitHub 레이더) 0토큰 실행.
+    각각 INV_SKILL_CORE=0 / INVEST_DEBATE_V1=0 / GH_RADAR_V1=0 으로 즉시 OFF."""
+    try:
+        import zero_inv_core3 as _zic
+        res = _zic.run_routine(apply=apply, notify_cmd=_notify_cmd())
+        res.setdefault("name", "r34_invest_core3")
+        res.setdefault("field", "생활·돈")
+        return res
+    except Exception as e:
+        return {"name": "r34_invest_core3", "field": "생활·돈", "ok": False,
+                "summary": "ERR %s: %s" % (type(e).__name__, str(e)[:120]), "detail": []}
+
+
 ROUTINES = [r01_stalled_workers, r02_hold_unblock, r03_app_health, r04_music_unplayable,
             r05_archive_candidates, r06_meili_sync, r07_rogue_process, r08_shm_and_lock,
             r09_life_expiry, r10_line2_sync, r11_study_today10, r20_field_quiz, r12_dia_db_build,
             r13_nas_dedupe, r14_study_data_divergence, r15_invest_entry_points, r16_daily_cleanup, r28_research_map_index, r17_silent_failure_watch, r18_db_backup_integrity, r19_zombie_chrome_cleanup, r21_wait_ready_normalizer, r22_hold_due_reclaimer, r23_proposal_dedup_closer, r24_app_health_zero_check, r25_idle_p0_pump, r26_knowledge_mesh, r27_music_qa, r18_gemini_pack_ingest, r29_patch_verify_audit, r17_hq_inbox_watch, r30_compound_pattern_and_light_route, r31_self_heal_error_watch,
-            r32_boot_lesson_inject, r33_dead_script_candidates]
+            r32_boot_lesson_inject, r33_dead_script_candidates, r34_invest_core3]
 
+
+
+
+
+
+# ==== 261221-LIFE21 생명주기 D-day · 1분 결재판 · 백업 복원 리허설 (0토큰 · 드라이런 기본) ====
+
+def _l21_flag(name, default="1"):
+    return os.getenv(name, default) != "0"
+
+L21_RCLONE_EXPIRE = "2027-04-01"
+
+
+def check_perm_drift(secret_paths=None, core_paths=None):
+    """민감파일 600·보호코어 444 권한 드리프트만 본다(값 출력 없음)."""
+    if not _l21_flag("PERM_DRIFT_CHK"):
+        return []
+    alerts = []
+    for p in (secret_paths or []):
+        try:
+            m = os.stat(p).st_mode & 0o777
+            if m != 0o600:
+                alerts.append("SECRET_PERM %o %s" % (m, os.path.basename(p)))
+        except OSError:
+            pass
+    for p in (core_paths or []):
+        try:
+            m = os.stat(p).st_mode & 0o777
+            if m != 0o444:
+                alerts.append("CORE_PERM %o %s" % (m, os.path.basename(p)))
+        except OSError:
+            pass
+    return alerts
+
+
+def check_reboot_required(path="/var/run/reboot-required"):
+    if not _l21_flag("REBOOT_CHK"):
+        return False
+    return os.path.exists(path)
+
+
+def check_rclone_health(today=None):
+    if not _l21_flag("GAP_RCLONE"):
+        return None
+    d0 = today or date.today()
+    y, m, d = [int(x) for x in L21_RCLONE_EXPIRE.split("-")]
+    return (date(y, m, d) - d0).days
+
+
+def check_api_expiry_and_budget(meta_path=None):
+    """api_budget_meta.json: {items:[{name, expires}]} 만 읽는다(비밀값 없음). D-7 이하 경보."""
+    if not _l21_flag("API_GUARD_ALERT"):
+        return []
+    meta_path = meta_path or "/home/fred9303/.hermes/state/api_budget_meta.json"
+    alerts = []
+    try:
+        d = json.load(open(meta_path, encoding="utf-8"))
+    except Exception:
+        return alerts
+    rows = d.get("items", d) if isinstance(d, dict) else d
+    if isinstance(rows, dict):
+        rows = [dict(v, name=k) for k, v in rows.items() if isinstance(v, dict)]
+    for r in (rows if isinstance(rows, list) else []):
+        if not isinstance(r, dict):
+            continue
+        try:
+            dd = datetime.strptime(str(r.get("expires") or "")[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        left = (dd - date.today()).days
+        if left <= 7:
+            alerts.append("API_EXPIRY %s D-%d" % (r.get("name", "?"), left))
+    return alerts
+
+
+def trim_runtime_bloat(wal_path=None, max_mb=100):
+    """queue.db-wal 이 max_mb 를 넘으면 WAL checkpoint(TRUNCATE). 조치 문자열 목록 반환."""
+    if not _l21_flag("GAP_BLOAT"):
+        return []
+    wal_path = wal_path or os.path.join(QROOT, "queue.db-wal")
+    out = []
+    try:
+        if os.path.exists(wal_path) and os.path.getsize(wal_path) > max_mb * 1024 * 1024:
+            dbp = wal_path[:-4] if wal_path.endswith("-wal") else wal_path
+            import sqlite3 as _sq
+            con = _sq.connect(dbp, timeout=2)
+            try:
+                con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                con.close()
+            out.append("WAL_CHECKPOINT %s %.1fMB" % (os.path.basename(dbp), os.path.getsize(wal_path) / 1048576.0))
+    except Exception as e:
+        out.append("WAL_ERR %s" % str(e)[:60])
+    return out
+
+
+def check_core_lock_ttl(lock_dir=None, ttl_sec=1800):
+    """core_lock 30분 초과 방치 락 경보(읽기만)."""
+    if not _l21_flag("LOCK_TTL_CHK"):
+        return []
+    lock_dir = lock_dir or "/home/fred9303/.hermes/locks"
+    alerts = []
+    now = time.time()
+    try:
+        for f in os.listdir(lock_dir):
+            if "core" not in f.lower() or not f.endswith(".lock"):
+                continue
+            p = os.path.join(lock_dir, f)
+            try:
+                age = now - os.path.getmtime(p)
+            except OSError:
+                continue
+            if age > ttl_sec:
+                alerts.append("LOCK_STALE %s %dm" % (f, int(age // 60)))
+    except OSError:
+        pass
+    return alerts
+
+
+def render_one_min_board(date_str, approvals, visuals, blockers):
+    """하루 1회 3줄 결재판(고정 3칸, 각 최대 3건)."""
+    if not _l21_flag("DAILY_BOARD_1MIN"):
+        return ""
+
+    def fmt(items):
+        trimmed = [str(s).strip()[:60] for s in (items or []) if str(s).strip()][:3]
+        return " · ".join("[%d] %s" % (i + 1, v) for i, v in enumerate(trimmed)) if trimmed else "없음"
+
+    return "\n".join([
+        "[1분 결재판 | %s] (집계: 0토큰)" % date_str,
+        "① 승인할 것(%d): %s" % (min(3, len(approvals or [])), fmt(approvals)),
+        "② 폰 눈확인(%d): %s" % (min(3, len(visuals or [])), fmt(visuals)),
+        "③ 막힌 것/시한폭탄(%d): %s" % (min(3, len(blockers or [])), fmt(blockers)),
+        "→ 답장: 1 승인 / 2 보류 / 3 패스",
+    ])
+
+
+FORBIDDEN_PARTS = {".env", "rclone.conf", "id_rsa", "id_ed25519", "secrets", "credentials"}
+
+
+def run_backup_rehearsal(local_db, src_dir, mirror_dir, git_tree_dir=None):
+    """TemporaryDirectory 격리 복원 리허설: 원본은 읽기만. 합격 기준 위반만 반환."""
+    if not _l21_flag("REHEARSAL_CHECK"):
+        return {"status": "OFF"}
+    import shutil as _sh, sqlite3 as _sq, tempfile as _tf
+    issues = []
+    with _tf.TemporaryDirectory(prefix="rehearsal_") as tmp:
+        dst_db = os.path.join(tmp, "queue.db")
+        try:
+            _sh.copy2(local_db, dst_db)
+            con = _sq.connect("file:%s?mode=ro" % dst_db, uri=True, timeout=5)
+            try:
+                chk = con.execute("PRAGMA integrity_check;").fetchone()[0]
+            finally:
+                con.close()
+            if chk != "ok":
+                issues.append("DB_CORRUPT:%s" % str(chk)[:60])
+        except Exception as e:
+            issues.append("DB_ERR:%s" % str(e)[:60])
+
+        def _count(d):
+            if not d or not os.path.isdir(d):
+                return -1
+            n = 0
+            for dp, _, fn in os.walk(d):
+                for f in fn:
+                    if not f.endswith(("-wal", "-shm")) and not f.startswith("."):
+                        n += 1
+            return n
+
+        cs, cm = _count(src_dir), _count(mirror_dir)
+        if cs >= 0 and cm >= 0 and cs != cm:
+            issues.append("COUNT_MISMATCH src=%d mirror=%d" % (cs, cm))
+        for base in (git_tree_dir,):
+            if base and os.path.isdir(base):
+                for dp, _, fn in os.walk(base):
+                    for f in fn:
+                        if f in FORBIDDEN_PARTS or f.startswith(".env") or f.endswith(".pem"):
+                            issues.append("FORBIDDEN_FILE %s" % os.path.relpath(os.path.join(dp, f), base))
+                break
+    return {"status": "FAIL" if issues else "OK", "issues": issues[:20]}
+
+
+def r34_lifecycle_dday(apply=False):
+    """261221-LIFE21: 시한폭탄 6종 D-day 감지(값 출력 없음, 읽기만)."""
+    name = "r34_lifecycle_dday"
+    try:
+        alerts = []
+        rc = check_rclone_health()
+        if rc is not None and rc <= 30:
+            alerts.append("rclone client_id D-%d" % rc)
+        if check_reboot_required():
+            alerts.append("N100 재부팅 필요(/var/run/reboot-required)")
+        core = [os.path.join(SCRIPTS, "zero_routines.py"), os.path.join(SCRIPTS, "auto_queue_self_heal.py")]
+        alerts += check_perm_drift([], core)
+        alerts += trim_runtime_bloat() if apply else []
+        alerts += check_core_lock_ttl()
+        alerts += check_api_expiry_and_budget()
+        return {"name": name, "field": "서버·NAS", "ok": True,
+                "summary": "D-day 경보 %d건%s" % (len(alerts), (" — " + " / ".join(alerts[:3])) if alerts else ""),
+                "detail": alerts[:10]}
+    except Exception as e:
+        return {"name": name, "field": "서버·NAS", "ok": False, "summary": "ERR %s" % str(e)[:100], "detail": []}
+
+
+def r35_one_min_board(apply=False):
+    """261221-LIFE21: 하루 1회 3줄 결재판 생성해 상태 파일로 남긴다(알림 발송 없음)."""
+    name = "r35_one_min_board"
+    if not _l21_flag("DAILY_BOARD_1MIN"):
+        return {"name": name, "field": "문서·색인", "ok": True, "summary": "OFF", "detail": []}
+    try:
+        board_p = "/home/fred9303/.hermes/state/one_min_board.txt"
+        today = date.today().isoformat()
+        try:
+            if open(board_p, encoding="utf-8").read().startswith("[1분 결재판 | " + today):
+                return {"name": name, "field": "문서·색인", "ok": True, "summary": "오늘 결재판 이미 생성", "detail": []}
+        except OSError:
+            pass
+        blockers = []
+        rc = check_rclone_health()
+        if rc is not None and rc <= 30:
+            blockers.append("rclone client_id(D-%d)" % rc)
+        if check_reboot_required():
+            blockers.append("재부팅 필요")
+        blockers += check_perm_drift([], [os.path.join(SCRIPTS, "zero_routines.py")])
+        approvals = []
+        try:
+            import glob as _g
+            for f in sorted(_g.glob(os.path.join(QROOT, "제안함", "*.md")))[-3:]:
+                approvals.append(os.path.basename(f)[:40])
+        except Exception:
+            pass
+        text = render_one_min_board(datetime.now().strftime("%Y-%m-%d %H:%M KST"), approvals, [], blockers)
+        if apply:
+            os.makedirs(os.path.dirname(board_p), exist_ok=True)
+            open(board_p, "w", encoding="utf-8").write(text + "\n")
+        return {"name": name, "field": "문서·색인", "ok": True,
+                "summary": "결재판 %d줄%s" % (len(text.splitlines()), "" if apply else " (미리보기)"), "detail": []}
+    except Exception as e:
+        return {"name": name, "field": "문서·색인", "ok": False, "summary": "ERR %s" % str(e)[:100], "detail": []}
+
+
+def r36_backup_rehearsal(apply=False):
+    """261221-LIFE21: 월 1회(1일 또는 --rehearsal-now) 격리 복원 리허설."""
+    name = "r36_backup_rehearsal"
+    if not _l21_flag("REHEARSAL_CHECK"):
+        return {"name": name, "field": "서버·NAS", "ok": True, "summary": "OFF", "detail": []}
+    force = "--rehearsal-now" in sys.argv
+    if not force and date.today().day != 1:
+        return {"name": name, "field": "서버·NAS", "ok": True, "summary": "월간 대기(1일 실행)", "detail": []}
+    try:
+        dbp = os.path.join(QROOT, "queue.db")
+        res = run_backup_rehearsal(dbp, QROOT, "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+        return {"name": name, "field": "서버·NAS", "ok": res.get("status") != "FAIL",
+                "summary": "복원 리허설 %s%s" % (res.get("status"),
+                    (" — " + "; ".join(res.get("issues", [])[:3])) if res.get("issues") else ""), "detail": res.get("issues", [])}
+    except Exception as e:
+        return {"name": name, "field": "서버·NAS", "ok": False, "summary": "ERR %s" % str(e)[:100], "detail": []}
+
+
+
+def r37_skill_doc_size(apply=False):
+    """261221-SKL1: 공용스킬 정본 5KB 상한 가드. >5000 WARN, >6000 BLOCK."""
+    name = "r37_skill_doc_size"
+    base = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
+    targets = [(base / "00_공용스킬_통합.md", 5000, 6000),
+               (base / "스킬/00_공용스킬_묶음.md", 1000, 2000),
+               (base / "스킬/team-coordination/SKILL.md", 1000, 2000),
+               (base / "스킬/README.md", 1000, 2000)]
+    detail, ok = [], True
+    for f, warn, block in targets:
+        try:
+            n = f.stat().st_size
+        except OSError:
+            detail.append(f"MISSING {f.name}"); ok = False; continue
+        if n > block:
+            detail.append(f"BLOCK_SKILL_DOC_BLOAT {f.name} {n}B>{block}B 상세는 전문 파일로 분리하라")
+            ok = False
+        elif n > warn:
+            detail.append(f"WARN_SKILL_DOC_SIZE {f.name} {n}B>{warn}B")
+        else:
+            detail.append(f"OK {f.name} {n}B")
+    return {"name": name, "field": "문서·색인", "ok": ok,
+            "summary": "; ".join(detail)[:200], "detail": detail}
+
+
+# ==== 261220-INV2 투자 READ_ONLY 30초 결정카드·4관점·Decimal 3지표 (0토큰) ====
+# 4중 잠금: (1) 실행 키·함수 없음 (2) 조회 전용 배너 고정 (3) 낡은 자료는 숫자 대신 경보
+# (4) 소수 계산은 Decimal 고정. 끄기: INVEST_BRIEF3_V1=0
+INV2_BANNER = "조회 전용 · 투자 판단 참고용"
+INV2_BOARD = "/home/fred9303/.hermes/state/invest_brief3.json"
+
+def _inv2_dec(v):
+    """숫자만 Decimal로. 참값·글자·무한값·0 이하 가격은 미확인(None)."""
+    from decimal import Decimal, InvalidOperation
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, str):
+        v = v.strip().replace(",", "")
+        if not v or v.lower() in ("nan", "inf", "-inf", "infinity"):
+            return None
+    try:
+        d = Decimal(str(v))
+    except (InvalidOperation, ValueError):
+        return None
+    return d if d.is_finite() and d > 0 else None
+
+def _inv2_q(d, places="0.01"):
+    from decimal import Decimal
+    return str(d.quantize(Decimal(places))) if d is not None else None
+
+def inv2_metrics(prices):
+    """가격열 -> 누적수익률%·최대낙폭%·샤프 근사치 (전부 Decimal, 자료 부족이면 None)."""
+    from decimal import Decimal
+    vals = [d for d in (_inv2_dec(p) for p in (prices or [])) if d is not None]
+    if len(vals) < 2:
+        return None
+    cum = (vals[-1] / vals[0] - 1) * 100
+    peak, mdd = vals[0], Decimal(0)
+    for v in vals:
+        peak = max(peak, v)
+        mdd = min(mdd, (v / peak - 1) * 100)
+    rets = [vals[i] / vals[i - 1] - 1 for i in range(1, len(vals))]
+    sharpe = None
+    if len(rets) >= 2:
+        mean = sum(rets) / len(rets)
+        var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1)
+        if var > 0:
+            sharpe = mean / var.sqrt() * Decimal(252).sqrt()
+    return {"cum_return_pct": _inv2_q(cum), "mdd_pct": _inv2_q(mdd),
+            "sharpe_approx": _inv2_q(sharpe, "0.0001"), "points": len(vals),
+            "source": "price_series"}
+
+def _inv2_backtest_metrics(row):
+    b = row.get("backtest_1y") if isinstance(row, dict) else None
+    if not isinstance(b, dict):
+        return None
+    cagr, mdd, sharpe = _inv2_dec(b.get("cagr_pct")), None, None
+    from decimal import Decimal, InvalidOperation
+    try:
+        mdd = Decimal(str(b.get("mdd_pct")))
+        mdd = mdd if mdd.is_finite() else None
+    except (InvalidOperation, ValueError, TypeError):
+        mdd = None
+    try:
+        sharpe = Decimal(str(b.get("sharpe")))
+        sharpe = sharpe if sharpe.is_finite() else None
+    except (InvalidOperation, ValueError, TypeError):
+        sharpe = None
+    if cagr is None and mdd is None and sharpe is None:
+        return None
+    return {"cum_return_pct": _inv2_q(cagr), "mdd_pct": _inv2_q(mdd),
+            "sharpe_approx": _inv2_q(sharpe, "0.0001"), "points": None,
+            "source": "backtest_1y_cagr"}
+
+def inv2_decision_card(row, source_ts, now=None):
+    """30초 결정카드 1장. 낡았거나 시각을 모르면 숫자 대신 경보를 먼저 낸다."""
+    row = row if isinstance(row, dict) else {}
+    now = now or datetime.now()
+    age = None
+    try:
+        dt = datetime.strptime(str(source_ts or "")[:19], "%Y-%m-%d %H:%M:%S")
+        age = int((now - dt).total_seconds())
+    except Exception:
+        age = None
+    stale = age is None or age > ENTRY_MAX_STALE
+    name = str(row.get("name") or row.get("sym") or "미확인")
+    views = {
+        "기업": {"근거": name, "반대": "실적·공시 미확인"},
+        "거시": {"근거": str(row.get("market_state") or "미확인"), "반대": "거시 지표 미확인"},
+        "퀀트": {"근거": "신호 %s" % (", ".join(str(s) for s in (row.get("signals") or [])) or "없음"),
+                 "반대": "과거 신호가 미래를 보장하지 않음"},
+        "리스크": {"근거": "손절 기준 %s" % (row.get("stop_loss") if row.get("stop_loss") is not None else "미확인"),
+                   "반대": "낙폭 확대 가능"},
+    }
+    card = {"name": name, "sym": str(row.get("sym") or ""), "banner": INV2_BANNER,
+            "source_ts": source_ts, "source_age_sec": age, "stale": stale,
+            "views": views, "metrics": None, "warning": None}
+    if stale:
+        card["warning"] = "시세 자료가 낡았거나 시각 미확인 — 숫자 대신 경보 우선"
+        return card
+    card["metrics"] = inv2_metrics(row.get("prices") or row.get("history")) or _inv2_backtest_metrics(row)
+    if card["metrics"] is None:
+        card["warning"] = "3지표 자료 미확인"
+    return card
+
+def r38_invest_brief3(apply=False):
+    """레이더 자료만 읽어 결정카드를 상태판에 남긴다. 알림·실행 없음."""
+    if os.getenv("INVEST_BRIEF3_V1", "1") == "0":
+        return {"name": "r38_invest_brief3", "field": "생활·돈", "ok": True,
+                "summary": "결정카드 OFF (INVEST_BRIEF3_V1=0)", "detail": []}
+    try:
+        d = json.load(open(RADAR, encoding="utf-8"))
+    except Exception as e:
+        return {"name": "r38_invest_brief3", "field": "생활·돈", "ok": True,
+                "summary": "결정카드: 레이더 자료 없음(%s) — 미확인" % type(e).__name__, "detail": []}
+    cards = [inv2_decision_card(r, d.get("ts")) for r in (d.get("results") or [])]
+    stale_n = sum(1 for c in cards if c["stale"])
+    board = {"ts": datetime.now().isoformat(timespec="seconds"), "banner": INV2_BANNER,
+             "source_ts": d.get("ts"), "count": len(cards), "stale": stale_n, "cards": cards}
+    try:
+        os.makedirs(os.path.dirname(INV2_BOARD), exist_ok=True)
+        json.dump(board, open(INV2_BOARD, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+    return {"name": "r38_invest_brief3", "field": "생활·돈", "ok": True,
+            "summary": "결정카드 %d장 · 낡음 경보 %d장 · %s" % (len(cards), stale_n, INV2_BANNER),
+            "detail": ["%s %s" % (c["name"], c["warning"] or c["metrics"]) for c in cards[:6]]}
+
+
+# ==== 261220-GDRIVE1 rclone(jiwoo:) 0토큰 자동화 흡수 ====
+# 새 스크립트·데몬 0개. zero-routines 타이머(15분)에 r39로 탄다.
+# 화이트리스트 폴더 밖 접근 금지, delete 금지(copy/copyto만), GDRIVE_SYNC=0 즉시 OFF.
+# 현행 흡수분: 제미나이 수거는 gemini_box_sync.sh, 주간 오프사이트는 offsite_backup.sh.
+GDRIVE_WHITELIST = ('제미나이_함', '지우님_투입함', '공부앱_배포함', 'N100_백업', 'N100_리포트')
+GDRIVE_RCLONE = '/home/fred9303/.local/bin/rclone'
+GDRIVE_STATE = '/home/fred9303/.hermes/state/gdrive_sync.json'
+GDRIVE_RECEIPT = '/home/fred9303/.hermes/state/gdrive_sync_receipt.json'
+
+def _gdrive_remote(path):
+    p = str(path or '').strip().strip('/')
+    if not p or '..' in p.split('/'):
+        return None
+    if p.split('/')[0] not in GDRIVE_WHITELIST:
+        return None
+    return 'jiwoo:' + p
+
+def _gdrive_cmd(args, timeout=120):
+    if not args or args[0] in ('delete', 'sync', 'purge', 'move', 'moveto', 'rmdir'):
+        return -2, 'blocked_cmd'
+    for a in args[1:]:
+        if isinstance(a, str) and a.startswith('jiwoo:'):
+            if _gdrive_remote(a[len('jiwoo:'):]) is None:
+                return -2, 'blocked_whitelist'
+    return _run([GDRIVE_RCLONE] + list(args), timeout=timeout)
+
+def _gdrive_state_load():
+    try:
+        return json.loads(open(GDRIVE_STATE, encoding='utf-8').read())
+    except Exception:
+        return {}
+
+def _gdrive_state_save(d):
+    try:
+        os.makedirs(os.path.dirname(GDRIVE_STATE), exist_ok=True)
+        json.dump(d, open(GDRIVE_STATE, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+def _gdrive_due(state, key, hours, now=None):
+    now = now or time.time()
+    return now - float(state.get(key) or 0) >= hours * 3600
+
+def _gdrive_advisory_md():
+    def _count(sub):
+        try:
+            return len([f for f in os.listdir(os.path.join(QROOT, sub)) if f.endswith('.md')])
+        except OSError:
+            return -1
+    try:
+        load1 = os.getloadavg()[0]
+    except OSError:
+        load1 = -1
+    return '\n'.join(['# N100 양방향 자문요청 (자동 집계)',
+        '- 생성: ' + datetime.now().isoformat(timespec='seconds'),
+        '- 부하 load1: %.2f' % load1,
+        '- 대기 %d건 · 보류 %d건' % (_count('대기'), _count('보류')),
+        '- 요청: 보류 적체와 반복 실패를 줄일 구조 개선 자문', ''])
+
+
+# ==== 261221-GDRIVE-AUTO2 REPLY_ASK 자동 적재·티켓화·승인선 필터 ====
+GDRIVE_DESIGN_DIR = '/home/fred9303/.hermes/shared/gemini_designs'
+GDRIVE_PENDING = '/home/fred9303/.hermes/state/pending_approvals.json'
+GDRIVE_APPROVAL_KEYWORDS = ('systemctl --user restart', 'disable --now', 'OnCalendar',
+    '타이머', '삭제', '서비스 정지')
+
+def _gdrive_replyask_specs(text):
+    """REPLY_ASK 본문에서 티켓 스펙(id+제목)을 0토큰 파싱. 표 행·제목 줄만 본다."""
+    specs, seen = [], set()
+    for line in str(text or '').splitlines():
+        s = line.strip()
+        if not (s.startswith('|') or s.startswith('#') or s.startswith('- ')):
+            continue
+        m = re.search(r'\b(26\d{4}-[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)\b', s)
+        if not m or m.group(1) in seen:
+            continue
+        cells = [c.strip(' `*') for c in s.strip('|').split('|')] if s.startswith('|') else [s.lstrip('#- ').strip()]
+        title = max(cells, key=len) if cells else m.group(1)
+        title = re.sub(r'\s+', ' ', title)[:120]
+        if len(title) < 8:
+            title = m.group(1) + ' (REPLY_ASK 자동 티켓)'
+        seen.add(m.group(1))
+        specs.append({'id': m.group(1), 'title': title, 'line': s[:300]})
+    return specs
+
+def _gdrive_approval_hits(text):
+    return [k for k in GDRIVE_APPROVAL_KEYWORDS if k in str(text or '')]
+
+def _gdrive_ticket_exists(ticket_id, qroot=None):
+    import glob as _glob
+    root = qroot or QROOT
+    for sub in ('대기', '진행중', '완료', '보류', '제안함'):
+        if _glob.glob(os.path.join(root, sub, '**', '*' + ticket_id + '*'), recursive=True):
+            return True
+    return False
+
+def _gdrive_replyask_process(state, apply=False, design_dir=None, qroot=None, pending_path=None):
+    """새 REPLY_ASK만 티켓화. 승인선 포함은 보류+pending_approvals+#총괄 1줄.
+    GDRIVE_AUTO_TICKET_V1=0 이면 티켓화 없이 정본 적재만 유지(호출측 수거 job)."""
+    import hashlib as _hashlib
+    detail = []
+    if os.environ.get('GDRIVE_AUTO_TICKET_V1', '1') == '0':
+        return ['티켓화 꺼짐(GDRIVE_AUTO_TICKET_V1=0), 정본 적재만']
+    design_dir = design_dir or GDRIVE_DESIGN_DIR
+    qroot = qroot or QROOT
+    pending_path = pending_path or GDRIVE_PENDING
+    processed = state.setdefault('replyask_processed', {})
+    try:
+        names = sorted(n for n in os.listdir(design_dir)
+                       if 'REPLY_ASK_' in n and n.endswith('.md'))
+    except OSError:
+        return ['정본 폴더 없음: %s' % design_dir]
+    for name in names:
+        path = os.path.join(design_dir, name)
+        try:
+            raw = open(path, 'rb').read()
+        except OSError:
+            continue
+        digest = _hashlib.sha256(raw).hexdigest()
+        if processed.get(name) == digest:
+            continue
+        text = raw.decode('utf-8', errors='ignore')
+        specs = _gdrive_replyask_specs(text)
+        hits = _gdrive_approval_hits(text)
+        if not specs:
+            detail.append('%s 스펙 없음, 티켓화 생략' % name)
+            if apply:
+                processed[name] = digest
+            continue
+        for spec in specs:
+            if _gdrive_ticket_exists(spec['id'], qroot):
+                detail.append('%s 이미 있음, 건너뜀' % spec['id'])
+                continue
+            if hits:
+                detail.append('%s 승인선(%s) 보류' % (spec['id'], ','.join(hits)))
+                if apply:
+                    hold = os.path.join(qroot, '보류')
+                    os.makedirs(hold, exist_ok=True)
+                    body = ('---\nid: "%s"\ntitle: "%s"\nstatus: "보류"\nready: "false"\n'
+                            'blocked_reason: "지우님_승인필요"\nsource: "gdrive_auto"\n---\n'
+                            'REPLY_ASK 정본: %s\n승인선 키워드: %s\n스펙 줄: %s\n'
+                            % (spec['id'], spec['title'].replace('"', "'"), path, ', '.join(hits), spec['line']))
+                    with open(os.path.join(hold, spec['id'] + '.md'), 'w', encoding='utf-8') as f:
+                        f.write(body)
+                    try:
+                        pend = json.loads(open(pending_path, encoding='utf-8').read())
+                        if not isinstance(pend, list):
+                            pend = []
+                    except Exception:
+                        pend = []
+                    pend.append({'id': spec['id'], 'title': spec['title'], 'keywords': hits,
+                                 'source_file': path, 'ts': datetime.now().isoformat(timespec='seconds'),
+                                 'reason': '지우님_승인필요'})
+                    os.makedirs(os.path.dirname(pending_path), exist_ok=True)
+                    json.dump(pend, open(pending_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+                    _run(['/usr/bin/python3', '/home/fred9303/.hermes/scripts/team_bus.py', 'send', '#총괄',
+                          '[승인필요] REPLY_ASK 자동 티켓 %s 보류: %s' % (spec['id'], ','.join(hits)),
+                          '--from', 'muse_4_2'], timeout=30)
+            else:
+                detail.append('%s 티켓 발행%s' % (spec['id'], '' if apply else ' (dry-run)'))
+                if apply:
+                    rc, out = _run(['/usr/bin/python3', '/home/fred9303/.hermes/scripts/queue_board.py', 'add',
+                                    '--id', spec['id'], '--title', spec['title'], '--owner', 'any',
+                                    '--priority', '1', '--source', 'gdrive_auto',
+                                    '--content', 'REPLY_ASK 정본: %s\n스펙 줄: %s' % (path, spec['line'])], timeout=60)
+                    detail.append('%s add rc=%d' % (spec['id'], rc))
+        if apply:
+            processed[name] = digest
+    return detail
+
+def r39_gdrive_sync(apply=False):
+    name, field = 'r39_gdrive_sync', '서버·NAS'
+    if os.environ.get('GDRIVE_SYNC', '1') == '0':
+        return {'name': name, 'field': field, 'ok': True, 'summary': 'GDRIVE_SYNC=0 꺼짐(롤백 상태)', 'detail': []}
+    if not os.path.exists(GDRIVE_RCLONE):
+        return {'name': name, 'field': field, 'ok': False, 'summary': 'rclone 없음', 'detail': []}
+    state = _gdrive_state_load(); now = time.time(); detail, ng = [], 0
+    dry = [] if apply else ['--dry-run']
+    missing = set()
+    for folder in GDRIVE_WHITELIST:
+        rc, _o = _gdrive_cmd(['lsd', _gdrive_remote(folder), '--max-depth', '1'], timeout=30)
+        if rc != 0:
+            if apply:
+                rc2, _o2 = _gdrive_cmd(['mkdir', _gdrive_remote(folder)], timeout=30)
+                detail.append('mkdir %s rc=%d' % (folder, rc2)); ng += 0 if rc2 == 0 else 1
+            else:
+                missing.add(folder); detail.append('폴더없음(적용 시 mkdir) %s' % folder)
+    jobs = []
+    jobs.append(('제미나이수거', ['copy', _gdrive_remote('제미나이_함'), GDRIVE_DESIGN_DIR, '--include', '*REPLY_ASK_*.md', '--max-age', '30d', '--timeout', '60s'] + dry))
+    jobs.append(('투입함수거', ['copy', _gdrive_remote('지우님_투입함'), '/home/fred9303/.hermes/shared/jiwoo_inbox', '--max-age', '30d', '--timeout', '60s'] + dry))
+    advisory_local = '/home/fred9303/.hermes/state/gdrive_advisory_latest.md'
+    if _gdrive_due(state, 'advisory_ts', 3, now):
+        try:
+            open(advisory_local, 'w', encoding='utf-8').write(_gdrive_advisory_md())
+        except OSError:
+            pass
+        jobs.append(('자문요청업로드', ['copyto', advisory_local, _gdrive_remote('제미나이_함/N100_에서_온_자료/N100_양방향_자문요청_최신.md'), '--timeout', '60s'] + dry))
+    if datetime.now().hour == 4 and _gdrive_due(state, 'backup_ts', 20, now):
+        snap = '/home/fred9303/.hermes/state/queue_snapshot.db'
+        code = 'import sqlite3; s=sqlite3.connect("file:/home/fred9303/.hermes/state/queue.db?mode=ro",uri=True); d=sqlite3.connect("' + snap + '"); s.backup(d); d.close(); s.close()'
+        rc, out = _run(['/usr/bin/python3', '-c', code], timeout=60)
+        if rc == 0:
+            jobs.append(('야간백업', ['copyto', snap, _gdrive_remote('N100_백업/queue_%s.db' % datetime.now().strftime('%Y%m%d')), '--timeout', '120s'] + dry))
+        else:
+            detail.append('queue 스냅샷 실패 rc=%d' % rc); ng += 1
+    report = '/home/fred9303/.hermes/logs/backup_daily_report.log'
+    if os.path.exists(report) and _gdrive_due(state, 'report_ts', 20, now):
+        jobs.append(('리포트보관', ['copyto', report, _gdrive_remote('N100_리포트/backup_daily_report_%s.log' % datetime.now().strftime('%Y%m%d')), '--timeout', '60s'] + dry))
+    deploy_dir = '/home/fred9303/.hermes/shared/study_deploy'
+    if os.path.isdir(deploy_dir) and os.listdir(deploy_dir):
+        jobs.append(('배포함배포', ['copy', deploy_dir, _gdrive_remote('공부앱_배포함'), '--timeout', '60s'] + dry))
+    for label, args in jobs:
+        remotes = [a for a in args if isinstance(a, str) and a.startswith('jiwoo:')]
+        if any(a[len('jiwoo:'):].split('/')[0] in missing for a in remotes):
+            detail.append('%s 건너뜀(폴더없음, 적용 시 mkdir 뒤 실행)' % label); continue
+        rc, out = _gdrive_cmd(args, timeout=150)
+        detail.append('%s rc=%d%s' % (label, rc, ' (dry-run)' if dry else ''))
+        if rc != 0:
+            ng += 1
+        elif apply:
+            key = {'자문요청업로드': 'advisory_ts', '야간백업': 'backup_ts', '리포트보관': 'report_ts'}.get(label)
+            if key:
+                state[key] = now
+    detail += _gdrive_replyask_process(state, apply=apply)
+    if apply:
+        _gdrive_state_save(state)
+    receipt = {'ts': datetime.now().isoformat(timespec='seconds'), 'apply': bool(apply), 'jobs': detail, 'ng': ng,
+        'whitelist_block_test': _gdrive_remote('비밀폴더/x') is None and _gdrive_cmd(['delete', 'jiwoo:제미나이_함/x'])[0] == -2}
+    try:
+        json.dump(receipt, open(GDRIVE_RECEIPT, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+    return {'name': name, 'field': field, 'ok': ng == 0,
+        'summary': 'gdrive %s 작업 %d건 실패 %d건' % ('적용' if apply else 'dry-run', len(jobs), ng), 'detail': detail}
+
+ROUTINES += [r34_lifecycle_dday, r35_one_min_board, r36_backup_rehearsal, r37_skill_doc_size, r38_invest_brief3]
+ROUTINES += [r39_gdrive_sync]
+
+def r40_orphan_guard(apply=False):
+    # 261221 단순화 담당A(muse_4): 시험/고아 페이지 루트 재유입 + 접속 카운터 상태 검수
+    return _run_zero_script("orphan_page_guard.py", "r40_orphan_guard", "앱·단순화", apply)
+
+ROUTINES += [r40_orphan_guard]
+
+
+def r41_hq_zero_ask(apply=False):
+    """261221-COMM1 (keyring_4): 총괄_함 0바이트 빈 답장 → 반영완료로 넘기지 않고 ASK_ 재요청.
+    실제 생성은 hq_zero_ask_guard.py 가 하고(멱등·state 기록), 여기서는 결과만 집계한다."""
+    name = "r41_hq_zero_ask"
+    script = "/home/fred9303/.hermes/scripts/hq_zero_ask_guard.py"
+    if not os.path.isfile(script):
+        return {"name": name, "field": "문서·색인", "ok": True,
+                "summary": "hq_zero_ask_guard.py 없음 — 건너뜀", "detail": []}
+    try:
+        import subprocess as _sp
+        args = [sys.executable, script] + ([] if apply else ["--dry-run"])
+        r = _sp.run(args, capture_output=True, text=True, timeout=120)
+        lines = (r.stdout or "").splitlines()
+        head = lines[0] if lines else "rc=%d" % r.returncode
+        made = [l.strip()[2:] for l in lines[1:] if l.strip().startswith("+ ")]
+        return {"name": name, "field": "문서·색인", "ok": r.returncode == 0,
+                "summary": head, "detail": made[:10]}
+    except Exception as e:
+        return {"name": name, "field": "문서·색인", "ok": False,
+                "summary": "ERR %s: %s" % (type(e).__name__, str(e)[:120]), "detail": []}
+
+
+ROUTINES += [r41_hq_zero_ask]
 
 
 
@@ -2755,13 +3478,13 @@ def main():
         pass
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
-        return 0 if report["ng"] == 0 else 1
+        return 0 if report["ng"] == 0 else 2
     print("ZERO_ROUTINES %s apply=%s ok=%d ng=%d (%.1fs)" % (
         report["ts"], apply, report["ok"], report["ng"], report["elapsed_s"]))
     for r in results:
         print("  [%s] %-9s %s :: %s" % ("OK" if r.get("ok") else "NG", r.get("field", ""),
                                        r["name"], r.get("summary", "")))
-    return 0 if report["ng"] == 0 else 1
+    return 0 if report["ng"] == 0 else 2
 
 
 if __name__ == "__main__":

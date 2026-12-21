@@ -5,7 +5,7 @@
 - 빈칸 수를 로그에 남김. 완료를 막지는 않음(과거 대기 폭증 방지)
 """
 import glob, os, re, sys, tempfile
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 LOG = os.path.expanduser("~/.hermes/logs/hermes_prework_guard.log")
 START = "\n## 시작 기록 (헤르메스 선작업 필수)\n- 조사지도 먼저 봤는지: \n- 실제 파일 자리: \n- 여태 작업에서 얻은 개선사항: \n"
 END = "\n## 종료 교훈 (헤르메스 선작업 필수)\n- 교훈 한 줄: \n- 실제 파일 자리: \n- 개선사항 제안: \n"

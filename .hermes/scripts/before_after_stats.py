@@ -51,7 +51,7 @@ HISTORY = STATE / "before_after_history.json"
 BDATA = DASH / "bottleneck_data.json"
 N3_STATE = STATE / "nightly_3line_score.json"
 REGRESSION = STATE / "regression_checks.jsonl"
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 BASE = "http://127.0.0.1:8082"
 
 # 지우님 지시서(2026-12-16)에 적힌 개선 전 숫자 — bottleneck_data.py 와 같은 값

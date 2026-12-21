@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """지원팀(헤르메스) 일일 자동화: (1) 제안함 TOP5 요약 갱신 (2) 운전직 문제은행 암기팁 초안 10개씩 누적"""
-import json, os, urllib.request
+import json, os, sys, urllib.request
 from pathlib import Path
 from datetime import datetime
 
@@ -76,26 +76,12 @@ def run_proposal_top5():
         items.append(f"- {f.name}{_tag}: {first_lines}")
     if not items:
         return "empty_proposals"
-    prompt = (
-        "아래는 AI 팀원들이 제안함에 쌓아 둔 개선 아이디어 목록이다. "
-        "서로 겹치는 제안은 하나로 묶고, 지우 님(사용자) 입장에서 효과가 큰 순서로 TOP 5만 한국어로 깔끔히 요약해 줘.\n\n"
-        + "\n".join(items)
-    )
-    ans = ask_free_llm(prompt, 700)
-    # 261219-289 (keyring_2 2026-12-19): 무료 모델이 영어 속생각("We need to summarize...")을
-    # 그대로 뱉어 TOP5 문서 첫머리가 영어로 덮였다. 한국어 비율이 낮으면 다시 묻고, 여전히
-    # 낮으면 영어 원문으로 덮지 않고 이전 정상 문서를 남긴다.
-    def _ko_ok(_t):
-        _k = sum(1 for c in _t if '\uac00' <= c <= '\ud7a3')
-        return _k >= max(20, len(_t) * 0.12)
-    if ans and not _ko_ok(ans):
-        ans = ask_free_llm(prompt + "\n\n반드시 한국어만 써라. 영어 문장으로 생각을 적지 말고 최종 요약만 써라.", 700)
-    if ans and _ko_ok(ans):
-        TOP5_OUT.write_text(f"# 제안함 요약 TOP 5 (자동 갱신: {datetime.now():%Y-%m-%d %H:%M})\n\n{ans}\n", encoding="utf-8")
-        return f"top5_ok({len(items)})"
-    if ans:
-        return "top5_not_korean_kept_old"
-    return "top5_empty"
+    # [0-TOKEN-261221] LLM 없이 취향필터 미적중 최신 5건을 한국어 요약으로 즉시 생성
+    clean = [it for it in items if "[취향필터 걸림:" not in it]
+    picked = (clean or items)[:5]
+    ans = "\n".join(f"{idx}. {line[2:]}" for idx, line in enumerate(picked, 1))
+    TOP5_OUT.write_text(f"# 제안함 요약 TOP 5 (자동 갱신·0원: {datetime.now():%Y-%m-%d %H:%M})\n\n{ans}\n", encoding="utf-8")
+    return f"top5_0token({len(picked)})"
 
 def run_study_tips_batch(limit=10):
     if not BANK_PATH.exists():
@@ -126,7 +112,14 @@ def run_study_tips_batch(limit=10):
                 "반드시 '~이다/~한다' 명료체로만 쓰고, 인사말/감탄사 없이 핵심 구분 포인트만 적는다.\n"
                 f"문제: {qtext}\n정답: {ans_txt}"
             )
-            tip = ask_free_llm(prompt, 220)
+            # [0-TOKEN-261221] 해설이 있으면 0원 추출, 없으면 기본 0원(LLM 생략)
+            _exp = str(q.get("explanation") or q.get("commentary") or "").strip()
+            if _exp:
+                tip = _exp[:180]
+            elif "--with-llm" in sys.argv:
+                tip = ask_free_llm(prompt, 220)
+            else:
+                tip = ""
             if tip:
                 out.write(json.dumps({"id": qid, "tip": tip, "ts": datetime.now().isoformat()}, ensure_ascii=False) + "\n")
                 added += 1

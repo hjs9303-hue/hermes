@@ -26,7 +26,7 @@ import subprocess
 import sys
 
 Q = os.environ.get('HQ_QUEUE_ROOT',
-                   '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+                   '/home/fred9303/.hermes/local_queue/백로그_큐')
 SCRIPTS = os.path.expanduser('~/.hermes/scripts')
 HOME = os.path.expanduser('~')
 STATE = os.path.join(HOME, '.hermes', 'hq', 'hold_loop_last.json')

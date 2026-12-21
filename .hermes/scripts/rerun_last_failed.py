@@ -33,7 +33,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 SCRIPTS = Path("/home/fred9303/.hermes/scripts")
 KST = timezone(timedelta(hours=9))
 WHO = "pickle"

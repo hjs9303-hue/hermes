@@ -19,7 +19,7 @@ def main():
     rate = (len(weak) / len(done) * 100) if done else 0
     msg = f"[완료 검수 표본] 최근 {len(done)}건 중 증거 약함 {len(weak)}건({rate:.1f}%). 보고서 {report.name}"
     print(msg)
-    if weak:
+    if weak and "--no-send" not in sys.argv:  # 단순화B: 아침 요약에 통합
         subprocess.run([sys.executable, str(pathlib.Path.home()/".hermes/scripts/team_bus.py"),
                         "send", "#총괄", msg, "--from", "muse_4"], capture_output=True, timeout=60)
 if __name__ == "__main__": main()

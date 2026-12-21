@@ -26,7 +26,7 @@ MODEL_CIRCUIT = HERMES / "runtime" / "model_circuit.json"
 QUOTA_REPORT = HERMES / "state" / "gemini_quota_report.json"
 CONTRACT_YAML = HERMES / "governance" / "architecture" / "hermes_5y_contract.yaml"
 
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 HOLD_DIR = QUEUE / "보류"
 WAIT_DIR = QUEUE / "대기"
 

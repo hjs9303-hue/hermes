@@ -24,20 +24,38 @@
     '<button type="button" id="mwConfirmOk">확인</button></div></div>';
   document.body.appendChild(wrap);
   var cb = null; var _confirmQ = []; // 261220-MD1950A 겹친 확인은 차례로
-  function _showConfirm(msg, okLabel, fn){ // 261220-MD2253A 떨어진 상자는 다시 붙이고 깨진 문구는 기본값으로
+  var _confirmInner = '<div id="mwConfirmBox"><p id="mwConfirmMsg"></p><div id="mwConfirmBtns">' +
+    '<button type="button" id="mwConfirmCancel">취소</button>' +
+    '<button type="button" id="mwConfirmOk">확인</button></div></div>';
+  function _ensureConfirmDom(){ // 261221-P576 안쪽 문구·버튼이 갈리거나 바뀌어도 상자를 다시 세워요
+    // 261221-P576 같은 id 상자가 여럿이면 getElementById 가 남의 상자를 집어 확인이 사라져요 — 내 상자 하나만 남겨요
+    try { var _dups=document.querySelectorAll("#mwConfirmWrap"); for(var _i=0;_i<_dups.length;_i++){ if(_dups[_i]!==wrap && _dups[_i].parentNode) _dups[_i].parentNode.removeChild(_dups[_i]); } } catch(e){}
     if (!document.contains(wrap) && document.body) document.body.appendChild(wrap);
+    var _msgEl=document.getElementById("mwConfirmMsg"), _okEl=document.getElementById("mwConfirmOk"),
+        _cancelEl=document.getElementById("mwConfirmCancel");
+    if (!_msgEl || !_okEl || !_cancelEl || !wrap.contains(_msgEl) || !wrap.contains(_okEl) || !wrap.contains(_cancelEl)) {
+      wrap.innerHTML = _confirmInner;
+    }
+  }
+  function _showConfirm(msg, okLabel, fn){ // 261220-MD2253A 떨어진 상자는 다시 붙이고 깨진 문구는 기본값으로
+    _ensureConfirmDom(); // 261221-P576 갈린 안쪽 요소 때문에 확인이 사라지지 않게
     var _msgEl=document.getElementById("mwConfirmMsg"), _okEl=document.getElementById("mwConfirmOk");
-    if (!_msgEl || !_okEl) { cb = null; return; }
+    if (!_msgEl || !_okEl) { // 261221-P576 그래도 없으면 상자를 한 번 더 세우고, 끝내 못 만들면 조용히 사라지지 않게 알려요
+      _ensureConfirmDom(); _msgEl=document.getElementById("mwConfirmMsg"); _okEl=document.getElementById("mwConfirmOk");
+    }
+    if (!_msgEl || !_okEl) { try{ console.warn("[mwConfirm] 확인창 요소를 만들지 못했어요"); }catch(e3){} cb = null; return; }
     _msgEl.textContent = (typeof msg === "string" || typeof msg === "number") ? String(msg) : "";
     _okEl.textContent = (typeof okLabel === "string" && okLabel.trim()) ? okLabel : "확인";
     cb = (typeof fn === "function") ? fn : null; wrap.classList.add("open");
     setTimeout(function(){ try { document.getElementById("mwConfirmCancel").focus(); } catch(e){} }, 60);
   }
   function close(){ wrap.classList.remove("open"); cb = null; var n = _confirmQ.shift(); if (n) _showConfirm(n[0], n[1], n[2]); }
-  wrap.addEventListener("click", function(e){ if (e.target === wrap) close(); });
+  wrap.addEventListener("click", function(e){ // 261221-P576 버튼이 새 요소로 바뀌어도 위임으로 한 번씩만 동작해요
+    var _t = (e.target && e.target.closest) ? e.target.closest("#mwConfirmOk,#mwConfirmCancel") : null;
+    if (_t && _t.id === "mwConfirmOk") { var f = cb; close(); if (f) { try { f(); } catch(e2){} } return; } // 261220-MD2119A 콜백이 던져도 다음 확인 유지
+    if ((_t && _t.id === "mwConfirmCancel") || e.target === wrap) close();
+  });
   document.addEventListener("keydown", function(e){ if ((e.key === "Escape" || e.keyCode === 27) && wrap.classList.contains("open")) close(); }); // 261220-MD1950A Esc 취소
-  document.getElementById("mwConfirmCancel").addEventListener("click", close);
-  document.getElementById("mwConfirmOk").addEventListener("click", function(){ var f = cb; close(); if (f) { try { f(); } catch(e){} } }); // 261220-MD2119A 콜백이 던져도 다음 확인 유지
   window.mwConfirm = function(msg, okLabel, fn){
     if (wrap.classList.contains("open")) { _confirmQ.push([msg, okLabel, fn]); return; } // 261220-MD1950A 첫 콜백 보존
     _showConfirm(msg, okLabel, fn);

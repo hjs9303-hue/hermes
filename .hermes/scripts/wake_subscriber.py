@@ -25,6 +25,41 @@ SKIP_WHO = {"nvidia_team", "openrouter_team", "any", "all", "전체", "모두",
             "총괄팀", "실행팀", "지원팀", "미정", "unknown"}
 last = {}
 
+# 261220-WAKE2: 깨우지 못한 쪽지는 조용히 버리지 않고 실패 기록을 남긴다.
+# (쿨다운/부하게이트 스킵, flock 잠금으로 실제 기동 못 한 경우 포함)
+WAKE_FAIL_LOG = os.path.expanduser("~/.hermes/state/wake_fail.log")
+def record_wake_fail(who, reason):
+    try:
+        os.makedirs(os.path.dirname(WAKE_FAIL_LOG), exist_ok=True)
+        with open(WAKE_FAIL_LOG, "a", encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), who, reason))
+    except Exception:
+        pass
+    try:
+        r.hset("q:team:wake_fail", who, json.dumps(
+            {"ts": time.time(), "reason": reason}, ensure_ascii=False))
+        r.expire("q:team:wake_fail", 3 * 24 * 3600)
+    except Exception:
+        pass
+    print("wake_fail", who, reason, flush=True)
+
+def _lock_held(who):
+    """agent_wake flock 이 이미 잡혀 있으면 True (기동해도 아무 일 안 일어남)."""
+    import fcntl
+    try:
+        fd = os.open("/tmp/agent-wake-%s.lock" % who, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+    except Exception:
+        return False
+
+
 def route(who, payload):
     """채널 대상 + payload -> (깨울 대상 또는 None, 이유). 피클1 게이트 포함(261217-59)."""
     if who in SKIP_WHO:
@@ -83,7 +118,7 @@ def main():
         now = time.time()
         cd = PICKLE1_COOLDOWN if is_pickle1(who) else COOLDOWN
         if now - last.get(who, 0) < cd:
-            print("cooldown skip", who, flush=True)
+            record_wake_fail(who, "cooldown_skip")  # 261220-WAKE2
             continue
         # 이미 티켓 들고 있으면 깨우지 않음
         try:
@@ -95,10 +130,14 @@ def main():
             import load_gate as _lg
             _g = _lg.check(persist=False)
             if not _g.get("allowed", True):
-                print("load_gate skip", who, _g.get("reason"), flush=True)
+                record_wake_fail(who, "load_gate_skip:" + str(_g.get("reason") or ""))  # 261220-WAKE2
                 continue
         except Exception:
             pass
+        # 261220-WAKE2: flock 잠금 중이면 기동해도 무반응인데 woken 으로 오기록하던 구멍 차단
+        if _lock_held(who):
+            record_wake_fail(who, "lock_held")
+            continue
         last[who] = now
         print("wake", who, "held", held, flush=True)
         try:
@@ -107,8 +146,12 @@ def main():
                  "/usr/bin/python3", "/home/fred9303/.hermes/scripts/agent_wake_run.py", who],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             r.hset("q:team:woken", who, now)
+            try:
+                r.hdel("q:team:wake_fail", who)
+            except Exception:
+                pass
         except Exception as e:
-            print("wake error", who, e, flush=True)
+            record_wake_fail(who, "spawn_error:" + str(e)[:80])
 
 if __name__ == "__main__":
     main()

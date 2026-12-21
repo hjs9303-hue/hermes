@@ -13,7 +13,7 @@ import argparse, json, re, shutil, sys
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 MAP = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도")
 HEALTH = Path.home() / ".hermes/state/free_lane_health.json"
 SIMPLE_KEYS = ["가사 매칭", "가사매칭", "문구 수정", "문구수정", "OCR", "링크 점검",

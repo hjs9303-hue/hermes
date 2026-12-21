@@ -5,7 +5,7 @@ import subprocess
 # ---------- tips ----------
 import os, re, sys, glob, json, argparse, urllib.request
 
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 SCRIPTS = os.path.expanduser('~/.hermes/scripts')
 MEILI = 'http://127.0.0.1:7700'
 KEY = 'jiwoo_meili_n100_master_2026'
@@ -188,7 +188,7 @@ def main_debt():
 # ---------- merge ----------
 import glob, json, os, re, collections, itertools, datetime
 
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 STOP = set('''그리고 그래서 하지만 이것 저것 우리 지금 오늘 이번 다음 위한 대한 통해 관련 대한
 하는 하기 되게 만들기 정리 확인 점검 수정 추가 삭제 진행 작업 티켓 후속 자동 감지 막기
 있게 없애기 넣기 바꾸기 맞추기 올리기 보여주기 돌리기 잡기 닫기'''.split())

@@ -20,7 +20,7 @@ from pathlib import Path
 
 SERVER_PY = Path("/home/fred9303/.hermes/services/runtime/dashboard/server.py")
 UNLOCK_STAMP = Path("/tmp/.server_py_unlocked_since")
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 SIG = "server_py_unlock_gt10m"
 MARKER = f"meta-loop-qa:{SIG}"
 UNLOCK_LIMIT_SEC = 600

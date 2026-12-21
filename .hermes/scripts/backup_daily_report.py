@@ -31,6 +31,8 @@ def main():
             parts.append(f"{name} 확인불가")
     msg = "[백업 일일보고] " + " · ".join(parts)
     print(msg)
+    if "--no-send" in sys.argv:  # 단순화B: 아침 요약(morning_pipeline)에 통합
+        return 0
     r = subprocess.run([sys.executable, str(HOME/".hermes/scripts/team_bus.py"),
                         "send", "#총괄", msg, "--from", "muse_4"],
                        capture_output=True, text=True, timeout=60)

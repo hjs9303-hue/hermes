@@ -266,7 +266,7 @@
       st.auto = localStorage.getItem("mw_eq_auto") !== "0";
       st.preset = localStorage.getItem("mw_eq_preset") || "";
       var g = JSON.parse(localStorage.getItem("mw_eq_gains") || "null");
-      if (Array.isArray(g) && g.length === 5) st.gains = g.map(function(x){ var n = +x; return isFinite(n) ? Math.max(-12, Math.min(12, n)) : 0; }); // 261220-MD1931B
+      if (Array.isArray(g) && g.length === 5) st.gains = g.map(function(x){ return (typeof x === "number" && isFinite(x)) ? Math.max(-12, Math.min(12, x)) : 0; }); /* 261221-MD0056A 16진·지수·참값·목록 저장값은 소리 크기가 아니에요 */ // 261220-MD1931B
     } catch(e){}
     if (st.preset && !EQ_PRESETS[st.preset]) st.preset = "";
     return st;
@@ -386,7 +386,13 @@
   function eqAutoPick(t){
     var st = eqState();
     if (!st.auto || !t) return;
-    var hay = (((t.tags || []).join(" ")) + " " + (t.title || "") + " " + (t.artist || "")).toLowerCase();
+    /* 261221-MD0043A: 태그·제목·가수가 글자가 아니면(오브젝트·숫자) 글자만 골라 씁니다. 오브젝트가 글자로 섞이지 않아요. */
+    var _tags = t.tags, _tagStr = "";
+    if (typeof _tags === "string") _tagStr = _tags;
+    else if (Object.prototype.toString.call(_tags) === "[object Array]"){
+      _tagStr = _tags.filter(function(x){ return typeof x === "string" && x !== ""; }).join(" ");
+    }
+    var hay = (_tagStr + " " + (typeof t.title === "string" ? t.title : "") + " " + (typeof t.artist === "string" ? t.artist : "")).toLowerCase();
     var name = "일반";
     if (/발라드|보컬|트롯|어쿠스틱/.test(hay)) name = "보컬";
     else if (/댄스|팝|아이돌|edm|일렉/.test(hay)) name = "팝";
@@ -466,8 +472,8 @@
     return m;
   }
   function devZoomKey(m){ return "mw_app_zoom_" + (m === "pc" || m === "mobile" ? m : devModeCurrent()); }
-  function appZoomClamp(v){
-    var n = parseInt(v, 10);
+  function appZoomClamp(v){ /* 261221-MD0051A 16진·지수·뒤글자 배율은 기본값으로 */
+    var n = (typeof v === "number" && isFinite(v)) ? Math.round(v) : (typeof v === "string" && /^[+-]?\d+(\.\d+)?$/.test(v.trim()) ? Math.round(parseFloat(v.trim())) : NaN);
     if (isNaN(n)) return 90;
     return Math.max(80, Math.min(120, n));
   }
@@ -757,7 +763,9 @@
         toast((label || "목록") + " " + done + "곡을 저장했어요" + (fail ? " (" + fail + "곡은 실패)" : ""));
         return;
       }
-      offSaveTrack(list[i], { quiet: true }).then(function(ok){ if (ok) done++; else fail++; step(i + 1); });
+      /* 261221-MD0035B: 한 곡이 동기로 던지거나 약속이 거부돼도 실패로 세고 다음 곡으로 넘어가요 */
+      var _p; try { _p = offSaveTrack(list[i], { quiet: true }); } catch(e){ _p = Promise.resolve(false); }
+      Promise.resolve(_p).then(function(ok){ if (ok) done++; else fail++; step(i + 1); }, function(){ fail++; step(i + 1); });
     };
     toast(list.length + "곡 저장을 시작했어요. 화면을 켜 둬 주세요");
     step(0);
@@ -780,10 +788,10 @@
     { k: "focus", n: "집중" }, { k: "workout", n: "운동" },
     { k: "liked", n: "좋아요한 곡" }, { k: "lib", n: "내 음악 전곡" }
   ];
-  function schedAll(){
+  function schedAll(){ /* 261221-MD0061A */
     try {
       var v = JSON.parse(localStorage.getItem("mw_sched_v1") || "[]");
-      return Array.isArray(v) ? v.filter(function(r){ return r && typeof r === "object" && !Array.isArray(r) && r.id != null && r.id !== ""; }) : []; // 261220-MD1931B
+      return Array.isArray(v) ? v.filter(function(r){ if (!r || typeof r !== "object" || Array.isArray(r)) return false; if (!((typeof r.id === "string" && r.id.trim()) || (typeof r.id === "number" && isFinite(r.id)))) return false; if (typeof r.at !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(r.at)) r.at = "07:00"; return true; }) : []; // 261220-MD1931B /* 261221-MD0061A 없는 시각은 기본 시각으로 되돌려요 */
     } catch(e){ return []; }
   }
   function schedSave(l){ try { localStorage.setItem("mw_sched_v1", JSON.stringify(l)); return true; } catch(e){ return false; } }
@@ -826,7 +834,7 @@
     var mixes = buildMixes();
     return (mixes && Array.isArray(mixes[src])) ? mixes[src].slice() : []; // 261220-MD1931B
   }
-  var _schedLast = "";
+  var _schedDone = {}; /* 261221-MD0055A 울린 규칙은 날짜·규칙별로 각각 기억해요 */
   function schedFire(rule){
     var list = shuffled(schedTracks(rule));
     if (!list.length){ toast("시간대 자동 재생: " + schedSrcName(rule) + "에 곡이 아직 없어요"); return; }
@@ -840,11 +848,12 @@
     var now = new Date();
     var hm = (now.getHours() < 10 ? "0" : "") + now.getHours() + ":" + (now.getMinutes() < 10 ? "0" : "") + now.getMinutes();
     var day = todayStr(now);
+    Object.keys(_schedDone).forEach(function(k){ if (k.indexOf(day + "|") !== 0) delete _schedDone[k]; }); /* 261221-MD0055A 지난 날짜 기억은 비워요 */
     schedAll().forEach(function(r){
       if (!r.on || r.at !== hm) return;
       var key = day + "|" + r.id;
-      if (_schedLast === key) return;
-      _schedLast = key;
+      if (_schedDone[key]) return; /* 261221-MD0055A 같은 시각 규칙이 여럿이어도 각각 한 번만 울려요 */
+      _schedDone[key] = 1;
       schedFire(r);
     });
   }
@@ -992,7 +1001,7 @@
   function syncEqSliders(){
     var st = eqState();
     document.querySelectorAll("[data-eq-band]").forEach(function(sl){
-      var i = +sl.dataset.eqBand;
+      var _eb = (typeof sl.dataset.eqBand === "string") ? sl.dataset.eqBand.trim() : ""; if (!/^\d+$/.test(_eb)) return; var i = Number(_eb); /* 261221-MD0066B 빈 이퀄라이저 순번이 0번 칸으로 둔갑하던 것 방지 */
       sl.value = st.gains[i];
       var b = document.querySelector('[data-eq-val="' + i + '"]');
       if (b) b.textContent = (st.gains[i] > 0 ? "+" : "") + st.gains[i] + "dB";
@@ -1160,25 +1169,25 @@ function mwChangelogData(){
     });
     v.querySelectorAll("[data-eq-band]").forEach(function(sl){
       sl.addEventListener("input", function(){
-        var i = +sl.dataset.eqBand;
-        var st = eqState(); st.gains[i] = +sl.value;
+        var _eb2 = (typeof sl.dataset.eqBand === "string") ? sl.dataset.eqBand.trim() : ""; if (!/^\d+$/.test(_eb2)) return; var i = Number(_eb2); /* 261221-MD0066B */
+        var _gv = (typeof sl.value === "string") ? sl.value.trim() : ""; if (!/^-?\d+$/.test(_gv) || Number(_gv) < -12 || Number(_gv) > 12) return; var st = eqState(); st.gains[i] = Number(_gv); /* 261221-MD0067A 빈 이퀄라이저 값이 0으로 저장되던 것 방지 */
         try { localStorage.setItem("mw_eq_gains", JSON.stringify(st.gains)); localStorage.setItem("mw_eq_preset", ""); } catch(e){}
         var b = document.querySelector('[data-eq-val="' + i + '"]');
-        if (b) b.textContent = ((+sl.value) > 0 ? "+" : "") + sl.value + "dB";
+        if (b) b.textContent = (Number(_gv) > 0 ? "+" : "") + Number(_gv) + "dB"; /* 261221-MD0067A */
         v.querySelectorAll("[data-eq-preset]").forEach(function(x){ x.classList.remove("on"); });
         if (st.on) eqApplyGains(); else eqTurnOn(false);
       });
     });
     var pv = $("pgVol");
     if (pv) pv.addEventListener("input", function(){
-      S.vol = (+this.value || 0) / 100;
+      var _pv = (typeof this.value === "string") ? this.value.trim() : ""; if (!/^\d+$/.test(_pv) || Number(_pv) > 100) return; S.vol = Number(_pv) / 100; /* 261221-MD0067A 빈 볼륨값이 0으로 저장되던 것 방지 */
       try { localStorage.setItem("mw_vol_v1", String(S.vol)); } catch(e){}
       applyVol();
-      var vv = $("pgVolVal"); if (vv) vv.textContent = this.value + "%";
+      var vv = $("pgVolVal"); if (vv) vv.textContent = Number(_pv) + "%";
     });
     v.querySelectorAll("#pgRate button").forEach(function(b){
       b.onclick = function(){
-        S.rate = +b.dataset.rate;
+        var _rt = (typeof b.dataset.rate === "string") ? b.dataset.rate.trim() : ""; if (["0.8","1","1.25"].indexOf(_rt) < 0) return; S.rate = Number(_rt); /* 261221-MD0066B 빈 속도값이 0으로 저장되던 것 방지 */
         try { localStorage.setItem("mw_rate", String(S.rate)); } catch(e){}
         applyRate();
         v.querySelectorAll("#pgRate button").forEach(function(x){ x.classList.toggle("on", x === b); });
@@ -1520,7 +1529,7 @@ function mwChangelogData(){
     /* ---- 261212-172: 설정창 기능 추가분 ---- */
     v.querySelectorAll("#pgFadeMs button").forEach(function(b){
       b.onclick = function(){
-        setFadeMs(+b.dataset.fade);
+        var _fd = (typeof b.dataset.fade === "string") ? b.dataset.fade.trim() : ""; if (["1000","3000","5000"].indexOf(_fd) < 0) return; setFadeMs(Number(_fd)); /* 261221-MD0066B */
         v.querySelectorAll("#pgFadeMs button").forEach(function(x){ x.classList.toggle("on", x === b); });
       };
     });
@@ -1769,19 +1778,19 @@ function mwChangelogData(){
   };
   $("qList").onclick = function(e){
     var b = e.target.closest("[data-qact]"); if (!b) return;
-    var i = parseInt(b.dataset.i, 10), act = b.dataset.qact;
+    var _qs = (typeof b.dataset.i === "string") ? b.dataset.i.trim() : ""; var i = /^\d+$/.test(_qs) ? Number(_qs) : -1, act = b.dataset.qact; /* 261221-MD0064A 빈값·음수면 엉뚱한 곡이 빠지던 것 방지 */
     if (act === "play"){
       if (S.queue[i]) playTrack(S.queue[i], S.queue);
-    } else if (act === "del"){
+    } else if (act === "del" && i >= 0 && i < S.queue.length){ /* 261221-MD0064A */
       S.queue.splice(i, 1);
       if (i < S.qidx) S.qidx--;
       else if (i === S.qidx) S.qidx = -1;
       saveQueue(); renderQueue(); toast("큐에서 뺐어요");
-    } else if (act === "up" && i > 0){
+    } else if (act === "up" && i > 0 && i < S.queue.length){ /* 261221-MD0064A */
       var t = S.queue[i]; S.queue[i] = S.queue[i-1]; S.queue[i-1] = t;
       if (S.qidx === i) S.qidx = i - 1; else if (S.qidx === i - 1) S.qidx = i;
       saveQueue(); renderQueue();
-    } else if (act === "down" && i < S.queue.length - 1){
+    } else if (act === "down" && i >= 0 && i < S.queue.length - 1){ /* 261221-MD0064A */
       var t2 = S.queue[i]; S.queue[i] = S.queue[i+1]; S.queue[i+1] = t2;
       if (S.qidx === i) S.qidx = i + 1; else if (S.qidx === i + 1) S.qidx = i;
       saveQueue(); renderQueue();

@@ -34,7 +34,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(os.environ.get("QUEUE_ROOT", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"))
+ROOT = Path(os.environ.get("QUEUE_ROOT", "/home/fred9303/.hermes/local_queue/백로그_큐"))
 DOC_DIR = Path(os.environ.get("QUEUE_DOC_DIR", "/mnt/nas_10tb/hermes/04_에이전트_협업/03_보고서_리서치"))
 STATE = Path(os.environ.get("QUEUE_DOC_STATE", os.path.expanduser("~/.hermes/state/queue_doc_journal.json")))
 AUTHOR = "피클"                      # harness doc 허용 작성자
@@ -290,7 +290,7 @@ import sqlite3 as _ql_sq
 
 _QLOG_SCRIPT = Path("/home/fred9303/.hermes/scripts/qlog.py")
 _QLOG_DB = Path(os.environ.get("QLOG_DB") or os.path.expanduser("~/.hermes/investigation_log.db"))
-_QL_NUMMAP = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/번호매핑.md")
+_QL_NUMMAP = Path("/home/fred9303/.hermes/local_queue/백로그_큐/번호매핑.md")
 _QL_BITS = re.compile(r"^[-*]\s*(결과|증거 자리|확인 방법|다시 쓸 것)\s*[:：]\s*(.+)$", re.M)
 
 

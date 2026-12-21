@@ -210,6 +210,48 @@ def active_since(info):
     return None
 
 
+def service_last_run(unit):
+    """짝 서비스가 마지막으로 돈 시각(초). 저널에서 읽는다.
+
+    왜 저널인가: 끝난 유닛에서는 systemctl show 의
+    ExecMainStartTimestamp·ActiveEnterTimestamp가 비어 오고,
+    list-timers 의 LAST는 타이머를 다시 시작해도 옆 값으로 남는다.
+    서비스 자신의 마지막 기록이 실제 실행 시각에 가장 가까워서
+    그것을 더 최근 쪽으로 본다(261221-1642).
+    """
+    if not unit:
+        return None
+    out = sh(['journalctl', '--user', '-u', unit, '-o', 'json', '--no-pager',
+              '--grep=^Start', '-n', '5'], t=15)
+    last = None
+    for line in out.splitlines():
+        try:
+            d = json.loads(line)
+            ts = int(d.get('__REALTIME_TIMESTAMP')) / 1e6
+        except Exception:
+            continue
+        if last is None or ts > last:
+            last = ts
+    return last
+
+
+def judge_run_age(now, period, last_ts, svc_ts):
+    """마지막 실행 경과로 판정한다.
+
+    돌려주는 값: 'ok'(정상) · 'last_only'(타이머 LAST만 낙음, 서비스는 돌았음)
+             · 'stop'(진짜 멈춤). 경과초도 함께 돌려준다.
+    """
+    limit = 2 * period + GRACE_S
+    if last_ts is None:
+        return 'ok', 0
+    age = now - last_ts
+    if age <= limit:
+        return 'ok', age
+    if svc_ts is not None and (now - svc_ts) <= limit:
+        return 'last_only', age
+    return 'stop', age
+
+
 def notify(text):
     try:
         tok = open(TOKEN_FILE, encoding='utf-8').read().strip()
@@ -283,6 +325,7 @@ def main():
     infos = show_map([r['unit'] for r in rows])
 
     problems, notes, cur = [], [], {}
+    last_only = []
     for r in rows:
         unit = r['unit']
         info = infos.get(unit, {})
@@ -304,12 +347,22 @@ def main():
             notes.append('%s 주기 못 잼' % unit)
             continue
         last = r.get('last')
+        svc_ts = None
         if last:
-            age = now - (last / 1e6)
-            if age > 2 * period + GRACE_S:
+            verdict, age = judge_run_age(now, period, last / 1e6, None)
+            if verdict == 'stop':
+                # 타이머 LAST 만 보면, 타이머를 다시 시작한 뒤 옛 LAST 가 남아
+                # 실제로는 주기 안에 돈 서비스를 '멈춤'으로 잘못 읽는다(261221-1642).
+                svc_ts = service_last_run(r.get('activates'))
+                verdict, age = judge_run_age(now, period, last / 1e6, svc_ts)
+            if verdict == 'stop':
                 problems.append('%s 멈춤 — 마지막 %s (주기 %s)'
                                 % (unit, _ago(age), _dur(period)))
+            elif verdict == 'last_only':
+                last_only.append('%s 타이머 LAST만 낡음(%s) — 서비스는 %s에 정상 실행'
+                                 % (unit, _ago(age), _ago(now - svc_ts)))
         else:
+            # 한 번도 안 돈 경우는 기존 판단 그대로(켜진 지 기대 주기의 2배).
             since = active_since(info)
             if since and (now - since) > 2 * period + GRACE_S:
                 problems.append('%s 한 번도 안 돎 — 켜진 지 %s (주기 %s)'
@@ -390,6 +443,7 @@ def main():
         log('검사 %d개 · 이상 %d · 변화 %d' % (len(cur), len(problems), len(changes)))
 
     result = {'ok': len(problems) == 0, 'timers': len(rows), '이상': len(problems),
+              '타이머LAST만낙음': len(last_only),
               '목록': problems[:12], '변화': len(changes), '알림': alerted,
               '이벤트압축': arch, '주기못잼': len(notes)}
     if want_json:

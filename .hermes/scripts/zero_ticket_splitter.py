@@ -23,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BASE = Path(os.environ.get("ZTS_ROOT") or "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+BASE = Path(os.environ.get("ZTS_ROOT") or "/home/fred9303/.hermes/local_queue/백로그_큐")
 QB = Path.home() / ".hermes" / "scripts" / "queue_board.py"
 LANES = ("대기", "진행중", "보류", "완료", "보조")
 

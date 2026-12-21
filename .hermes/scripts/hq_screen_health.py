@@ -32,7 +32,7 @@ from html.parser import HTMLParser
 HOME = os.path.expanduser('~')
 DASH = os.path.join(HOME, '.hermes', 'services', 'runtime', 'dashboard')
 DATA = os.path.join(DASH, 'data')
-QUEUE = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+QUEUE = '/home/fred9303/.hermes/local_queue/백로그_큐'
 REGISTRY = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/team_registry.json'
 STATE = os.path.join(HOME, '.hermes', 'hq', 'screen_health.json')
 BOARD = os.path.join(HOME, '.hermes', 'scripts', 'queue_board.py')

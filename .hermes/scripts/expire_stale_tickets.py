@@ -41,7 +41,7 @@ except Exception as exc:  # noqa: BLE001
     print(json.dumps({"ok": False, "error": f"queue_board 불러오기 실패: {exc}"}, ensure_ascii=False))
     raise SystemExit(1)
 
-QUEUE_DEFAULT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE_DEFAULT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 WHO = "expire_stale_tickets"
 CANCEL_REASON = "만료: 생성 후 {days}일, 아무도 잡지 않음(지우님 지시 2026-12-14)"
 UNHOLD_LINE = "보류 만료: 다시 볼 날짜가 지나 대기로 되돌림(지우님 지시 2026-12-14)"

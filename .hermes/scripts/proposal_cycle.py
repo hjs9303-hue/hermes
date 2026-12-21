@@ -9,9 +9,9 @@
 import json, re, sys, time
 from pathlib import Path
 
-BOX = Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/제안함')
-QUEUE = Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
-DECIDED = Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/아카이브/결정됨')
+BOX = Path('/home/fred9303/.hermes/local_queue/백로그_큐/제안함')
+QUEUE = Path('/home/fred9303/.hermes/local_queue/백로그_큐')
+DECIDED = Path('/home/fred9303/.hermes/local_queue/백로그_큐/아카이브/결정됨')
 OLD_DECIDE_DAYS = 7
 OLD_CLEAN_DAYS = 30
 DECISION_WORDS = ('지우님 결정', '지우님 승인', '결정 필요', '방향 결정', '승인 필요')

@@ -3,10 +3,10 @@
 채택->대기, 보류->보류, 내림->취소, 민감(결정·키발급·삭제·구매·비밀번호·보안결정)은 제안함에 남긴다.
 대기 상한을 넘으면 채택만 멈추고 내림·보류는 계속한다."""
 import pathlib, re, shutil, sys, datetime
-Q = pathlib.Path('/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐')
+Q = pathlib.Path('/home/fred9303/.hermes/local_queue/백로그_큐')
 BOX, WAIT, HOLD, CANCEL = Q/'제안함', Q/'대기', Q/'보류', Q/'취소'
 LOG = pathlib.Path.home()/'.hermes/logs/proposal_judge_loop.log'
-WAIT_CAP = 45  # 2026-12-20 muse_3 흐름상한 통일
+WAIT_CAP = 50  # 2026-12-20 muse_3 흐름상한 통일
 ADOPT_PER_RUN = 8
 
 SENSITIVE = ['지우님 결정','결정 필요','결정필요','키 발급','키발급','구매','결제 승인','비밀번호 변경','비밀번호 통일','비밀 열쇠 교체','토큰 교체','토큰 재발급']

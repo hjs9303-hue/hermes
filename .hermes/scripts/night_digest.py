@@ -21,7 +21,7 @@ from collections import Counter, deque
 from datetime import datetime, timedelta
 from pathlib import Path
 
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 OUT_DIR = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/03_보고서_리서치/브리핑")
 FALLBACK_DIR = Path.home() / ".hermes" / "reports" / "night_digest"

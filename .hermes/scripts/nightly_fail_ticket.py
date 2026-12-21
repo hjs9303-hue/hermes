@@ -26,7 +26,7 @@ import subprocess
 import sys
 from datetime import datetime
 
-ROOT = os.environ.get("NFT_QUEUE_ROOT") or "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+ROOT = os.environ.get("NFT_QUEUE_ROOT") or "/home/fred9303/.hermes/local_queue/백로그_큐"
 QB = "/home/fred9303/.hermes/scripts/queue_board.py"
 QA = "/home/fred9303/.hermes/scripts/nightly_full_qa.py"
 LOG_DIR = "/home/fred9303/.hermes/logs/nightly_qa"

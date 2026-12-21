@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 HOME=os.path.expanduser("~"); KST=timezone(timedelta(hours=9))
 BRIDGE=os.path.join(HOME,"pickle_bridge.py"); ENV=os.path.join(HOME,".hermes/.env")
 KEYDIR=os.path.join(HOME,".hermes/bridge_keys")
-Q="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 TICKET=os.path.join(Q,"보류/261212-214_공용토큰폐기.md")
 EVID=os.path.join(Q,"증거/261215-60_공용열쇠_3단계_증거.md")
 ts=datetime.now(KST).strftime("%Y%m%d_%H%M%S"); now=datetime.now(KST).isoformat(timespec="seconds")

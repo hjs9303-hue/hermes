@@ -82,6 +82,50 @@ def _brief_for_symbol(symbol: str) -> str:
     return f"[{symbol}] 기준일 {last_date}\n{report}"
 
 
+TELEGRAM_LIMIT = 4000  # 텔레그램 상한 4096, 여유 96
+
+
+def _split_for_telegram(text: str, limit: int = TELEGRAM_LIMIT) -> list:
+    """긴 브리핑을 텔레그램 상한 안으로 나눈다(2026-12-21 공장점검).
+
+    종목이 늘어 4096자를 넘기면 Telegram 이 400 'message is too long' 으로
+    거절해 브리핑이 통째로 실패했다(08:01 크론 실패). 빈 줄 경계로 자르고,
+    경계가 없으면 줄 단위, 그것도 안 되면 글자로 자른다.
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+    if len(text) <= limit:
+        return [text]
+    chunks, cur = [], ""
+    for block in text.split("\n\n"):
+        piece = block if not cur else "\n\n" + block
+        if len(cur) + len(piece) <= limit:
+            cur += piece
+            continue
+        if cur:
+            chunks.append(cur)
+            cur = ""
+        if len(block) <= limit:
+            cur = block
+            continue
+        for line in block.split("\n"):
+            piece = line if not cur else "\n" + line
+            if len(cur) + len(piece) <= limit:
+                cur += piece
+                continue
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            while len(line) > limit:
+                chunks.append(line[:limit])
+                line = line[limit:]
+            cur = line
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 def main() -> int:
     # 261220-1307: 채널 없음·빈 감시목록·전송 실패를 성공으로 숨기지 않는다
     policy = _load_policy()
@@ -113,8 +157,10 @@ def main() -> int:
         return 1
     try:
         bot = _get_bot()
-        bot.send_message(chat_id, text)
-        print("브리핑 전송 완료")
+        chunks = _split_for_telegram(text)
+        for idx, chunk in enumerate(chunks, 1):
+            bot.send_message(chat_id, chunk)
+        print("브리핑 전송 완료(%d조각)" % len(chunks))
         return 1 if failures else 0
     except Exception as exc:
         print(f"전송 실패: {exc}", file=sys.stderr)

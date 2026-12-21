@@ -3,7 +3,7 @@
 2026-12-13 지우님 지시: 앱 화면이 아니라 대시보드에 구현."""
 import glob, html, json, os, re, time
 
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 OUT = os.path.expanduser('~/.hermes/services/runtime/dashboard/team.html')
 한글 = {'pickle_4': '피클4', 'pickle_3': '피클3', 'pickle_2': '피클2', 'pickle': '피클1',
         'keyring_4': '키링4', 'keyring_3': '키링3', 'keyring_2': '키링2', 'keyring': '키링1',

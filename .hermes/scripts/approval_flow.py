@@ -24,8 +24,8 @@ COORD_POOL = COORD_PRIMARY + COORD_BACKUP
 EXCLUDED_REVIEWERS = {"pickle"}
 TERMINAL_STAGES = ("done", "boss", "보강요청", "자동닫기후보")
 BACKUP_CAP = 2  # 예비 한 사람이 동시에 드는 총괄 검토 상한
-KR = {"keyring":"키링1","keyring_4":"키링2","keyring_3":"키링3","keyring_2":"키링4","keyring_5":"키링5","pickle_3":"피클3","pickle_2":"피클4","pickle":"피클1","pickle_4":"피클2","muse":"뮤즈1","muse_2":"뮤즈2","gemini":"제미나이","gemini_2":"제미나이"}
-ALIAS = {"키링":"keyring","키링1":"keyring","키링2":"keyring_4","키링3":"keyring_3","키링4":"keyring_2","키링5":"keyring_5","피클":"pickle","피클1":"pickle","피클2":"pickle_4","피클3":"pickle_3","피클4":"pickle_2","뮤즈":"muse","뮤즈1":"muse","뮤즈2":"muse_2","muse2":"muse_2","제미나이":"gemini","gemini_2":"gemini"}
+KR = {"keyring":"키링1","keyring_4":"키링4","keyring_3":"키링3","keyring_2":"키링2","keyring_5":"키링5","pickle_3":"피클3","pickle_2":"피클4","pickle":"피클1","pickle_4":"피클2","muse":"뮤즈1","muse_2":"뮤즈2","gemini":"제미나이","gemini_2":"제미나이"}
+ALIAS = {"키링":"keyring","키링1":"keyring","키링2":"keyring_2","키링3":"keyring_3","키링4":"keyring_4","키링5":"keyring_5","피클":"pickle","피클1":"pickle","피클2":"pickle_4","피클3":"pickle_3","피클4":"pickle_2","뮤즈":"muse","뮤즈1":"muse","뮤즈2":"muse_2","muse2":"muse_2","제미나이":"gemini","gemini_2":"gemini"}
 ROTATE_SEC = 30 * 60
 NAG_SEC = 15 * 60  # 의견이 이만큼 비면 담당에게 한 번만 알린다(2026-12-15 261215-104)
 NAG_MAX = 5  # 한 회차 알림은 5건까지만 (한꺼번에 30건 알림 폭탄 방지)
@@ -162,7 +162,7 @@ def now_iso():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+    ap.add_argument("--root", default="/home/fred9303/.hermes/local_queue/백로그_큐")
     ap.add_argument("--status-dir", default=str(HOME / "worker_status"))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-event", action="store_true")

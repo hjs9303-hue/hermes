@@ -6,7 +6,7 @@
 import pathlib, re, sys
 from collections import Counter, defaultdict
 
-Q = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+Q = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 
 def meta(t):
     head = t[:2500]; d = {}

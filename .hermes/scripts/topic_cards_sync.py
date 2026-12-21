@@ -13,7 +13,7 @@ from pathlib import Path
 
 KST = timezone(timedelta(hours=9))
 HERMES_HOME = Path(os.environ.get("HERMES_HOME") or "/home/fred9303/.hermes")
-QUEUE_ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 STATE_DIR = HERMES_HOME / "state" / "topic_cards"
 NAS_DIR = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/주제별_요약카드")
 
@@ -107,7 +107,7 @@ def build_cards() -> dict[str, dict]:
             "title": "백로그 큐와 팀 구조",
             "keywords": ["백로그", "큐", "티켓", "선점", "완료", "총괄팀", "감독관", "queue"],
             "status": f"대기 {q_wait}건 · 진행중 {q_prog}건 · 보류 {q_hold}건 · 완료 {q_done}건",
-            "canonical": "/home/fred9303/.hermes/scripts/queue_board.py, queue_board_verify.py, /mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/",
+            "canonical": "/home/fred9303/.hermes/scripts/queue_board.py, queue_board_verify.py, /home/fred9303/.hermes/local_queue/백로그_큐/",
             "decisions": ", ".join(_recent_titles("완료", ("큐", "티켓", "감독관", "문지기"))) or "가짜 완료 차단·안전 관문·선점 과거기록 자동 첨부 적용",
             "open_work": ", ".join(_recent_titles("진행중", ("큐", "색인", "티켓"))) or "진행중 확인",
             "caution": "완료 시 다섯 줄(결과·확인 방법·다시 쓸 것·실패 모양·증거 자리) 누락 금지, core_lock 준수",

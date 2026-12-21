@@ -45,7 +45,7 @@ from pathlib import Path
 
 HOME = Path.home()
 QUEUE_ROOT = Path(os.environ.get("HC_QUEUE_ROOT")
-                  or "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+                  or "/home/fred9303/.hermes/local_queue/백로그_큐")
 STATUS_DIR = Path(os.environ.get("HC_STATUS_DIR") or (HOME / ".hermes" / "worker_status"))
 STATE_PATH = Path(os.environ.get("HC_STATE_PATH") or (HOME / ".hermes" / "state" / "hermes_coordinator.json"))
 LOG_PATH = Path(os.environ.get("HC_LOG_PATH") or (HOME / ".hermes" / "logs" / "hermes_coordinator.log"))

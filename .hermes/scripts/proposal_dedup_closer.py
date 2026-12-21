@@ -2,7 +2,7 @@
 """제안함 중 완료와 제목이 정확히 같거나 제안함 안 중복인 건을 취소로 마감 (0원).
 유사 판정은 하지 않는다 — 오마감 방지. 기본 미리보기."""
 import json, os, re, sys
-ROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 def norm(s):
     return re.sub(r'[^0-9a-z가-힣]', '', s.lower())
 CACHE_PATH = "/home/fred9303/.hermes/state/proposal_dedup_title_cache.json"

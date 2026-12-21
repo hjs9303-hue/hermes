@@ -7,7 +7,7 @@
 import os, re, sys, glob, time
 from datetime import datetime
 
-QUEUE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐"
 TS = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})")
 
 

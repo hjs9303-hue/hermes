@@ -1,5 +1,5 @@
 import glob,os,re,time
-B="/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+B="/home/fred9303/.hermes/local_queue/백로그_큐"
 def meta(f,k):
     t=open(f,encoding="utf-8",errors="ignore").read(1500)
     m=re.search(rf"^{k}: *(.*)$",t,re.M); return (m.group(1).strip().strip('"') if m else "")

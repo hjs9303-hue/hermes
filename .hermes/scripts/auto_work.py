@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
 SCRIPTS = os.path.expanduser("~/.hermes/scripts")
-Q = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 WS = os.path.expanduser("~/.hermes/worker_status")
 
 # 사람이 일부러 잠근 표시 — 건드리지 않는다 (state_heal.py 와 같은 기준)

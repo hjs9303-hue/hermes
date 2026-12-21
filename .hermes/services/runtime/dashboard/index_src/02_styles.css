@@ -78,3 +78,36 @@ html[data-ds-theme="dark"] #teamflow .tf-live,html[data-theme="dark"] #teamflow 
 #tab-ops details,#tab-briefing details{border:1px solid #e3e0d8;border-radius:14px;padding:10px 12px;background:#fff;margin:10px 0}
 #tab-ops summary,#tab-briefing summary{cursor:pointer;font-weight:700;color:#17202a}
 html,body{overflow-y:auto!important;height:auto!important;touch-action:pan-y;-webkit-overflow-scrolling:touch}
+
+/* 261221-UI-DASH human-ui-design 보강 */
+:root{--bg:var(--tf-bg);--card:var(--tf-card);--text:var(--tf-ink);--muted:var(--tf-sub);--accent:#5E6AD2;--border:var(--tf-line)}
+body{line-height:1.5}
+h1,h2,h3{font-weight:600;letter-spacing:-.02em}
+.o6-v,.tf-live,time,.num{font-variant-numeric:tabular-nums}
+html[data-app="dashboard"] body button,html[data-app="dashboard"] body .btn-action,html[data-app="dashboard"] body .app-tabs.main-nav .app-tab,html[data-app="dashboard"] body #top5card .t5-ok{min-height:44px!important}
+@media (max-width:680px){html[data-app="dashboard"] body button,html[data-app="dashboard"] body .app-tabs.main-nav .app-tab{min-height:49px!important}}
+.app-tabs.main-nav .app-tab{display:inline-flex;align-items:center;justify-content:center}
+.btn-action,#top5card .t5-ok{min-width:44px}
+svg{max-width:100%;height:auto}
+.container,.card,#teamflow,#top5card{box-sizing:border-box;min-width:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@keyframes fadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+#teamflow,#top5card{animation:fadeUp .24s ease-out}
+@media (prefers-reduced-motion:reduce){#teamflow,#top5card{animation:none}}
+@media (max-width:480px){.app-tabs.main-nav .app-tab{padding:10px 8px!important}}
+html[data-app="dashboard"] body .container button,html[data-app="dashboard"] body .container .btn-action,html[data-app="dashboard"] body .container .fold-btn,html[data-app="dashboard"] body #top5card .t5-ok{min-height:44px!important}
+@media (max-width:680px){html[data-app="dashboard"] body .container button,html[data-app="dashboard"] body .container .btn-action,html[data-app="dashboard"] body .container .fold-btn,html[data-app="dashboard"] body #top5card .t5-ok,html[data-app="dashboard"] body .app-tabs.main-nav .app-tab{min-height:49px!important}}
+
+/* 2026-12-21 muse_4: 하단 탭 클릭 보장 + 투자 탭 기본 접힘
+   - 모바일 CSS가 hub-tab min-height를 0으로 눌러 터치 높이가 38px이었다(44px 미만).
+   - 아이콘/글자가 클릭 대상이 되면 일부 폰 브라우저에서 탭이 씹힐 수 있어 자식은 통과시킨다.
+   - 작업 탭은 <a> 링크이므로 밑줄 제거. */
+/* surface-mode.css(뒤에 붙음)가 min-height:0으로 눌러서 선택자를 한 단계 높인다 */
+html[data-app="dashboard"][data-surface] body #bottom-hub,html[data-app="dashboard"] body #bottom-hub{pointer-events:auto!important;touch-action:manipulation}
+html[data-app="dashboard"][data-surface] body #bottom-hub .hub-tab,html[data-app="dashboard"] body #bottom-hub .hub-tab{min-height:49px!important;height:auto!important;pointer-events:auto!important;touch-action:manipulation;text-decoration:none;-webkit-tap-highlight-color:transparent}
+html[data-app="dashboard"][data-surface] body #bottom-hub .hub-tab>*,html[data-app="dashboard"] body #bottom-hub .hub-tab>*{pointer-events:none!important}
+html[data-app="dashboard"] body #bottom-hub .hub-tab.hub-loading{opacity:.55}
+#tab-charts .inv-fold-hidden{display:none!important}
+#inv-fold-bar{margin:4px 0 14px}
+#inv-fold-btn{width:100%;min-height:49px!important;border:1px solid var(--border,#e3e0d8);border-radius:14px;background:var(--card,#fff);color:var(--text,#17202a);font-size:.92rem;font-weight:800;cursor:pointer;padding:12px 14px}
+#inv-fold-summary{margin-top:8px;font-size:.78rem;line-height:1.5;color:var(--muted,#6b7280);word-break:keep-all}

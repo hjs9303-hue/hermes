@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 QUEUE_ROOT = Path(os.environ.get(
-    "QUEUE_ROOT", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"))
+    "QUEUE_ROOT", "/home/fred9303/.hermes/local_queue/백로그_큐"))
 PREFIX = os.environ.get("QUEUE_PREFIX", "q")
 REDIS_DB = int(os.environ.get("QUEUE_REDIS_DB", "0"))
 STATUS_DIR = Path(os.path.expanduser("~/.hermes/worker_status"))

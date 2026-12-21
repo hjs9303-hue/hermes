@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
+_DURATION_MAX = 25
 DEFAULT_CHANNELS = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/yt_watch_channels_core.json"
 DEFAULT_STATE = str(pathlib.Path.home() / ".hermes/state/yt_rss_watch.json")
 DIGEST = str(pathlib.Path.home() / ".hermes/scripts/yt_digest.py")
@@ -90,6 +91,25 @@ def resolve_channel_id(channel, cache):
     return ids[0]
 
 
+YTDLP = "/home/fred9303/.hermes/hermes-agent/.venv/bin/yt-dlp"
+
+
+def fetch_duration_sec(video_id, timeout=15):
+    """yt-dlp 으로 영상 길이를 읽는다. 실패하면 None (필터는 길이 미확인=통과)."""
+    try:
+        p = subprocess.run(
+            [YTDLP, "--skip-download", "--no-warnings", "--print", "%(duration)s",
+             f"https://www.youtube.com/watch?v={video_id}"],
+            capture_output=True, text=True, timeout=timeout)
+        for ln in reversed((p.stdout or "").strip().splitlines()):
+            ln = ln.strip()
+            if ln.isdigit():
+                return int(ln)
+    except Exception:
+        return None
+    return None
+
+
 def rss_entries(channel_id, limit):
     url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
     root = ET.fromstring(fetch(url))
@@ -139,6 +159,7 @@ def main():
     ap = argparse.ArgumentParser(description="Watch core YouTube channels via RSS (0 agent tokens)")
     ap.add_argument("--channels", default=DEFAULT_CHANNELS)
     ap.add_argument("--state", default=DEFAULT_STATE)
+    ap.add_argument("--no-duration", action="store_true", help="yt-dlp 길이 보강 건너뛰기")
     ap.add_argument("--limit-channels", type=int, default=0, help="0 = all")
     ap.add_argument("--limit-videos", type=int, default=3, help="RSS entries per channel")
     ap.add_argument("--init", action="store_true", help="mark current entries seen, collect nothing")
@@ -171,10 +192,39 @@ def main():
                     continue
                 seen.add(entry["video_id"])
                 if not args.init:
-                    new_videos.append({**entry, "channel": ch.get("title", ""), "cat": ch.get("cat", ""), "channel_id": cid})
+                    entry["channel"] = ch.get("title", "")
+                    entry["cat"] = ch.get("cat", "")
+                    entry["channel_id"] = cid
+                    new_videos.append(entry)
         except Exception as exc:  # one bad channel must not stop the watch
             failed += 1
             errors.append({"channel": ch.get("title", ""), "error": f"{type(exc).__name__}: {exc}"[:200]})
+
+    # ── 길이 보강(261221-YT-CURATION2 결함1): RSS 에 duration 이 없어 Gate 1 이 안 걸림 ──
+    duration_enriched = 0
+    if new_videos and not getattr(args, "no_duration", False):
+        for _v in new_videos[:_DURATION_MAX]:
+            if _v.get("duration_sec") is not None:
+                continue
+            _d = fetch_duration_sec(_v["video_id"])
+            if _d is not None:
+                _v["duration_sec"] = _d
+                duration_enriched += 1
+
+    # ── 0토큰 잡음 필터 (YT_CURATION_V2, 261221-YT-CURATION2) ──
+    filter_dropped = []
+    if new_videos:
+        try:
+            import importlib.util as _ilu
+            _fp = str(pathlib.Path(__file__).with_name("yt_signal_filter.py"))
+            _spec = _ilu.spec_from_file_location("yt_signal_filter", _fp)
+            _ysf = _ilu.module_from_spec(_spec)
+            _spec.loader.exec_module(_ysf)
+            ch_map = {c.get("title", ""): c for c in channels}
+            fstate = _ysf.FilterState()
+            new_videos, filter_dropped = _ysf.filter_videos(new_videos, ch_map, None, None, fstate)
+        except Exception as exc:
+            filter_dropped = [{"reason": f"FILTER_ERROR: {type(exc).__name__}: {exc}"[:200]}]
 
     for item in new_videos[:args.transcript_limit]:
         try:
@@ -196,6 +246,9 @@ def main():
         "channels_resolved": resolved,
         "channels_failed": failed,
         "new_count": len(new_videos),
+        "filter_dropped_count": len(filter_dropped),
+        "duration_enriched": duration_enriched,
+        "filter_dropped": filter_dropped[:20],
         "new_videos": new_videos,
         "errors": errors[:10],
         "state": args.state,

@@ -51,7 +51,7 @@ try:
 except Exception:
     _five = None
 
-ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS_LOG = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 DASH = "http://127.0.0.1:8082"
 BRIDGE_EVENTS = "http://127.0.0.1:8090/events"

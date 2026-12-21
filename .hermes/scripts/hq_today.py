@@ -2,7 +2,7 @@
 """hq_today — '오늘의 큐' 화면에 넣을 하루치 데이터를 만든다(JSON)."""
 import os, re, glob, json, datetime, subprocess
 
-Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 IDX = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/완료색인/완료색인.json'
 NICK = {'pickle': '피클', 'pickle_2': '피클2', 'pickle_3': '피클3', 'pickle_4': '피클4',
         'keyring': '키링', 'keyring_2': '키링2', 'keyring_3': '키링3', 'keyring_4': '키링4',
@@ -108,7 +108,7 @@ def collect():
 
 def board():
     """팀 보드용 JSON: 사람별로 무엇을 들고 있는지, 조각 진행이 어디까지인지."""
-    Q = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐'
+    Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
     한글 = {'pickle_4': '피클4', 'pickle_3': '피클3', 'pickle_2': '피클2', 'pickle': '피클1',
             'keyring_4': '키링4', 'keyring_3': '키링3', 'keyring_2': '키링2', 'keyring': '키링1',
             'muse_2': '뮤즈2', 'muse': '뮤즈', 'queing_2': '큐잉2', 'queing': '큐잉',

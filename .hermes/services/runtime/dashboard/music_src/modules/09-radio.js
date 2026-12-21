@@ -76,14 +76,14 @@
     return o.q || (o.name + " 음악");
   }
   function mwrCountryName(code, fallback){
-    var c = String(code || "").toUpperCase();
+    var c = (typeof code === "string" ? code : "").toUpperCase(); /* 261221-MD0044A 나라는 글자일 때만 */
     if (c && MWR_CC_NAME[c]) return MWR_CC_NAME[c];
-    var fb = String(fallback || "").trim();
+    var fb = (typeof fallback === "string" ? fallback : "").trim(); /* 261221-MD0044A */
     if (fb && fb.length <= 14) return fb;
     return c || "";
   }
   function mwrCacheKey(mode, key){ return "mw_radio_v1:" + mode + ":" + key; }
-  function mwrCacheGet(mode, key){
+  function mwrCacheGet(mode, key){ /* 261221-MD0062A */
     var ck = mode + ":" + key;
     var _mem = MWR.mem[ck]; // 261220-MD1941A 메모리 캐시도 만료 검사
     if (_mem){ if (typeof _mem.ts === "number" && isFinite(_mem.ts) && _mem.ts <= Date.now() && (Date.now() - _mem.ts) <= MWR_TTL && Array.isArray(_mem.list) && _mem.list.length) return _mem; delete MWR.mem[ck]; } // 261220-MD1941A
@@ -92,7 +92,18 @@
       if (!raw) return null;
       var d = JSON.parse(raw);
       if (!d || !Array.isArray(d.list) || typeof d.ts !== "number" || !isFinite(d.ts) || d.ts > Date.now() || (Date.now() - d.ts) > MWR_TTL) return null; // 261220-MD1941A 미래 시각 캐시 버림
-      var _clean = d.list.filter(function(s){ return s && typeof s === "object" && typeof s.url === "string" && s.url && typeof s.name === "string" && s.name; }); // 261220-MD1902C
+      var _cs = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0044A 옛 캐시의 덩어리·참값 방어 */
+      var _cn = function(v){ return (typeof v === "number" && isFinite(v) && v > 0) ? Math.round(v) : 0; }; /* 261221-MD0044A */
+      var _clean = d.list.filter(function(s){ if (!s || typeof s !== "object" || Array.isArray(s)) return false; var _n = typeof s.name === "string" ? s.name.replace(/\s+/g, " ").trim() : ""; var _u = typeof s.url === "string" ? s.url.trim() : ""; if (!_n || !/^https:\/\//i.test(_u) || /\.(m3u8|m3u|pls)(\?|$)/i.test(_u)) return false; if (/adult|sex|xxx|erotic|에로|성인/i.test(_n)) return false; return true; }).map(function(s){ /* 261220-MD1902C · 261221-MD0044A · 261221-MD0062A 옛 캐시도 새 목록과 같은 검사를 거쳐요 */
+        var o = {};
+        for (var k in s){ if (Object.prototype.hasOwnProperty.call(s, k)) o[k] = s[k]; }
+        o.name = s.name.replace(/\s+/g, " ").trim(); o.url = s.url.trim();
+        o.id = (typeof s.id === "string" && s.id.trim()) ? s.id.trim() : ((typeof s.id === "number" && isFinite(s.id)) ? String(s.id) : o.url);
+        o.codec = _cs(s.codec); o.country = _cs(s.country); o.cc = _cs(s.cc);
+        o.bitrate = _cn(s.bitrate); o.votes = _cn(s.votes);
+        o.tags = Array.isArray(s.tags) ? s.tags.filter(function(x){ return typeof x === "string" && x; }) : [];
+        return o;
+      });
       if (!_clean.length) return null;
       MWR.mem[ck] = { ts: d.ts, list: _clean };
       return MWR.mem[ck];
@@ -106,32 +117,34 @@
   }
   function mwrFilter(data){
     var out = [], seen = {};
+    var _rs = function(v){ return typeof v === "string" ? v : ""; }; /* 261221-MD0041B 방송국 값은 글자만 써요 */
+    var _rn = function(v){ return (typeof v === "number" && isFinite(v) && v >= 0) ? Math.round(v) : ((typeof v === "string" && /^\d+(\.\d+)?$/.test(v.trim())) ? Math.round(Number(v)) : 0); }; /* 261221-MD0041B */
     if (!Array.isArray(data)) return out;
     for (var i = 0; i < data.length && out.length < MWR_MAX; i++){
-      var s = data[i] || {};
-      var u = String(s.url_resolved || "").trim();
-      if (!/^https:\/\//i.test(u)) u = String(s.url || "").trim();
+      var s = (data[i] && typeof data[i] === "object") ? data[i] : {}; /* 261221-MD0041B */
+      var u = _rs(s.url_resolved).trim();
+      if (!/^https:\/\//i.test(u)) u = _rs(s.url).trim();
       if (!/^https:\/\//i.test(u)) continue;
       if (s.hls || /\.m3u8(\?|$)|\.m3u(\?|$)|\.pls(\?|$)/i.test(u)) continue;
-      var codec = String(s.codec || "").toUpperCase();
+      var codec = _rs(s.codec).toUpperCase(); /* 261221-MD0041B */
       if (codec && !/^(MP3|AAC|AAC\+|OGG|OPUS|UNKNOWN)/.test(codec)) continue;
-      var name = String(s.name || "").replace(/\s+/g, " ").trim();
+      var name = _rs(s.name).replace(/\s+/g, " ").trim(); /* 261221-MD0041B */
       if (!name) continue;
       if (/adult|sex|xxx|erotic|에로|성인/i.test(name)) continue;
       var dk = name.toLowerCase() + "|" + u;
       if (seen[dk]) continue;
       seen[dk] = 1;
-      var tags = String(s.tags || "").split(",").map(function(x){ return x.trim(); }).filter(Boolean).slice(0, 2);
+      var tags = _rs(s.tags).split(",").map(function(x){ return x.trim(); }).filter(Boolean).slice(0, 2); /* 261221-MD0041B */
       out.push({
-        id: String(s.stationuuid || ("r" + i)),
+        id: (typeof s.stationuuid === "string" && s.stationuuid) ? s.stationuuid : ((typeof s.stationuuid === "number" && isFinite(s.stationuuid)) ? String(s.stationuuid) : ("r" + i)), /* 261221-MD0041B */
         name: name,
         url: u,
-        cc: String(s.countrycode || "").toUpperCase(),
-        country: String(s.country || ""),
+        cc: _rs(s.countrycode).toUpperCase(),
+        country: _rs(s.country),
         tags: tags,
         codec: codec === "UNKNOWN" ? "" : codec,
-        bitrate: Number(s.bitrate) || 0,
-        votes: Number(s.votes) || 0
+        bitrate: _rn(s.bitrate), /* 261221-MD0041B */
+        votes: _rn(s.votes)
       });
     }
     return out;
@@ -143,8 +156,8 @@
     if (cn) parts.push(cn);
     if (Array.isArray(s.tags) && s.tags.length) parts.push(s.tags.filter(function(x){ return typeof x === "string" && x; }).join(" · ")); // 261220-MD1902C
     var ab = [];
-    if (s.codec) ab.push(s.codec);
-    if (s.bitrate) ab.push(s.bitrate + "k");
+    if (typeof s.codec === "string" && s.codec) ab.push(s.codec); /* 261221-MD0044A 코덱은 글자일 때만 */
+    if (typeof s.bitrate === "number" && isFinite(s.bitrate) && s.bitrate > 0) ab.push(s.bitrate + "k"); /* 261221-MD0044A 비트레이트는 숫자일 때만 */
     if (ab.length) parts.push(ab.join(" "));
     return parts.join(" · ");
   }
@@ -510,7 +523,7 @@
       else { MWR.list = []; mwrPaint(); mwrLoad(m, k, false); }
       return true;
     }
-    if (act === "mwr-play"){ mwrPlay(parseInt(b.getAttribute("data-idx"), 10)); return true; }
+    if (act === "mwr-play"){ var _mw=(b.getAttribute("data-idx")||"").trim(); if(!/^\d+$/.test(_mw)) return true; mwrPlay(Number(_mw)); return true; } /* 261221-MD0070A 깨진 방송 순번이 앞자리 숫자로 읽혀 엉뚱한 방송이 재생되던 것 방지 */
     if (act === "mwr-toggle"){ mwrToggle(); return true; }
     if (act === "mwr-next"){ mwrNext(); return true; }
     if (act === "mwr-stop"){ mwrStop(); return true; }

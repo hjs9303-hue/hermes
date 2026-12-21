@@ -5,7 +5,7 @@ LLM 호출 전에 문법(py_compile)·읽기전용 권한·경로 누락·반납
 """
 import os, re, sys, glob, py_compile
 
-QUEUE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐"
 
 
 def find_ticket(arg):

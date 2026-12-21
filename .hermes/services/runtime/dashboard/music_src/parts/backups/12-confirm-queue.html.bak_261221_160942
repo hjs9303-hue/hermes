@@ -1,0 +1,135 @@
+<script>
+/* 2026-12-13 뮤즈2: 앱 안 확인창 + 그림 단추 이름/크기 */
+(function(){
+  var _tries=0; // 261220-MD2038G
+  var _earlyQ=[]; // 261220-MD2119A 붙기 전 확인은 차례에 넣어요
+  if(typeof window.mwConfirm!=="function")window.mwConfirm=function(m,o,f){_earlyQ.push([m,o,f])}; // 261220-MD2119A
+  function init(){
+  if(!document.head||!document.body){if(_tries++<20)setTimeout(init,500);return;} // 261220-MD2038G head·body 늦어도 붙어요
+  var css = document.createElement("style");
+  css.textContent =
+    ".icon-btn,.mini-btn,.pbtn,.cbtn,.tool,.vid-btn,.pn-btn,.vbtn{min-width:40px;min-height:40px}" +
+    ".newalb-x{min-width:40px;height:40px}.vol-vert-mute{width:40px;height:40px}.f-lyr-art{width:40px;height:40px}" +
+    "#mwConfirmWrap{position:fixed;inset:0;z-index:99999;display:none;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.45)}" +
+    "#mwConfirmWrap.open{display:flex}" +
+    "#mwConfirmBox{width:min(440px,calc(100% - 24px));margin:0 12px calc(16px + env(safe-area-inset-bottom));background:var(--card,#1c1c22);color:var(--ink,#fff);border:1px solid var(--line,rgba(255,255,255,.14));border-radius:18px;padding:18px;box-shadow:0 18px 50px rgba(0,0,0,.45)}" +
+    "#mwConfirmMsg{font-size:15px;line-height:1.6;white-space:pre-line;margin:0 0 16px}" +
+    "#mwConfirmBtns{display:flex;gap:10px}#mwConfirmBtns button{flex:1;min-height:48px;border-radius:12px;border:1px solid var(--line,rgba(255,255,255,.14));background:transparent;color:inherit;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit}" +
+    "#mwConfirmOk{background:var(--accent,#ff4d6d)!important;border-color:transparent!important;color:#fff!important}";
+  document.head.appendChild(css);
+  var wrap = document.createElement("div");
+  wrap.id = "mwConfirmWrap"; wrap.setAttribute("role","alertdialog"); wrap.setAttribute("aria-modal","true");
+  wrap.innerHTML = '<div id="mwConfirmBox"><p id="mwConfirmMsg"></p><div id="mwConfirmBtns">' +
+    '<button type="button" id="mwConfirmCancel">취소</button>' +
+    '<button type="button" id="mwConfirmOk">확인</button></div></div>';
+  document.body.appendChild(wrap);
+  var cb = null; var _confirmQ = []; // 261220-MD1950A 겹친 확인은 차례로
+  var _confirmInner = '<div id="mwConfirmBox"><p id="mwConfirmMsg"></p><div id="mwConfirmBtns">' +
+    '<button type="button" id="mwConfirmCancel">취소</button>' +
+    '<button type="button" id="mwConfirmOk">확인</button></div></div>';
+  function _ensureConfirmDom(){ // 261221-P576 안쪽 문구·버튼이 갈리거나 바뀌어도 상자를 다시 세워요
+    if (!document.contains(wrap) && document.body) document.body.appendChild(wrap);
+    var _msgEl=document.getElementById("mwConfirmMsg"), _okEl=document.getElementById("mwConfirmOk"),
+        _cancelEl=document.getElementById("mwConfirmCancel");
+    if (!_msgEl || !_okEl || !_cancelEl || !wrap.contains(_msgEl) || !wrap.contains(_okEl) || !wrap.contains(_cancelEl)) {
+      wrap.innerHTML = _confirmInner;
+    }
+  }
+  function _showConfirm(msg, okLabel, fn){ // 261220-MD2253A 떨어진 상자는 다시 붙이고 깨진 문구는 기본값으로
+    _ensureConfirmDom(); // 261221-P576 갈린 안쪽 요소 때문에 확인이 사라지지 않게
+    var _msgEl=document.getElementById("mwConfirmMsg"), _okEl=document.getElementById("mwConfirmOk");
+    if (!_msgEl || !_okEl) { cb = null; return; }
+    _msgEl.textContent = (typeof msg === "string" || typeof msg === "number") ? String(msg) : "";
+    _okEl.textContent = (typeof okLabel === "string" && okLabel.trim()) ? okLabel : "확인";
+    cb = (typeof fn === "function") ? fn : null; wrap.classList.add("open");
+    setTimeout(function(){ try { document.getElementById("mwConfirmCancel").focus(); } catch(e){} }, 60);
+  }
+  function close(){ wrap.classList.remove("open"); cb = null; var n = _confirmQ.shift(); if (n) _showConfirm(n[0], n[1], n[2]); }
+  wrap.addEventListener("click", function(e){ // 261221-P576 버튼이 새 요소로 바뀌어도 위임으로 한 번씩만 동작해요
+    var _t = (e.target && e.target.closest) ? e.target.closest("#mwConfirmOk,#mwConfirmCancel") : null;
+    if (_t && _t.id === "mwConfirmOk") { var f = cb; close(); if (f) { try { f(); } catch(e2){} } return; } // 261220-MD2119A 콜백이 던져도 다음 확인 유지
+    if ((_t && _t.id === "mwConfirmCancel") || e.target === wrap) close();
+  });
+  document.addEventListener("keydown", function(e){ if ((e.key === "Escape" || e.keyCode === 27) && wrap.classList.contains("open")) close(); }); // 261220-MD1950A Esc 취소
+  window.mwConfirm = function(msg, okLabel, fn){
+    if (wrap.classList.contains("open")) { _confirmQ.push([msg, okLabel, fn]); return; } // 261220-MD1950A 첫 콜백 보존
+    _showConfirm(msg, okLabel, fn);
+  };
+  while(_earlyQ.length){ var _e=_earlyQ.shift(); window.mwConfirm(_e[0],_e[1],_e[2]); } // 261220-MD2119A 먼저 온 확인부터 보여요
+  var byId = {themeBtn:"밝기 바꾸기",setBtn:"설정 열기",qShuffle:"큐 섞기",qClear:"큐 비우기",qClose:"큐 닫기",
+    fClose:"닫기",vidOff:"영상 끄기",vidFull:"전체화면으로 보기",vidPip:"작은 화면으로 보기",fTray:"단추 더 보기",
+    fShare:"공유하기",fDownload:"다운로드",fQueue2:"큐 보기",fNext2:"다음 곡",fSleep:"수면 타이머",
+    pnPrev:"이전 곡",pnNext:"다음 곡",setClearCache:"임시 데이터 비우기",setClose:"설정 닫기",ibGo:"앱 설치하기",
+    fAlbumBtn:"앨범아트 보기",fLyricsBtn:"가사 보기",fVideoBtn:"영상만 보기"};
+  function labelButtons(root){
+    (root || document).querySelectorAll("button").forEach(function(b){
+      var _curLabel = b.getAttribute("aria-label");
+      if (_curLabel && b.dataset.mwAutoLabel !== _curLabel) return; // 261220-MD1950A 사람이 붙인 이름은 보존, 자동 이름만 갱신
+      var t = (b.getAttribute("title") || "").trim();
+      if (!t && b.id && byId[b.id]) t = byId[b.id];
+      if (!t){
+        var txt = (b.textContent || "").replace(/\s+/g," ").trim();
+        if (txt && txt.length <= 20) t = txt;
+      }
+      if (t) { if (_curLabel !== t) b.setAttribute("aria-label", t); b.dataset.mwAutoLabel = t; }
+      else if (_curLabel) { b.removeAttribute("aria-label"); delete b.dataset.mwAutoLabel; } // 261220-MD1950A 낡은 자동 이름 제거
+    });
+  }
+  labelButtons(document);
+  var pending = false;
+  new MutationObserver(function(){
+    if (pending) return; pending = true;
+    setTimeout(function(){ pending = false; labelButtons(document); }, 300);
+  }).observe(document.body, {childList:true, subtree:true});
+  }
+  init(); // 261220-MD2038G
+})();
+</script>
+<script id="muse2-ios-no-zoom">document.addEventListener('gesturestart',function(e){e.preventDefault()},{passive:false});document.addEventListener('gesturechange',function(e){e.preventDefault()},{passive:false});</script>
+<script>
+function toggleQueue() {
+    // 261220-1184: 화면에 없는 큐 패널을 검사 없이 읽어 예외가 나지 않게 막는다
+    const panel = document.getElementById('queuePanel');
+    if (!panel || !panel.classList) return;
+    if (panel.classList.contains('expanded')) {
+        panel.classList.remove('expanded');
+    } else {
+        panel.classList.add('expanded');
+    }
+}
+(function(){ /* 261220-MD2006G 화면 다 뜬 뒤 실행돼도 붙어요 */
+    var _tries=0; // 261220-MD2038G
+    function _bindQueue(){
+        const playlistBtn = document.querySelector('#playlistBtn');
+        if((!playlistBtn||!document.querySelector('#closeQueueBtn'))&&_tries++<20)setTimeout(_bindQueue,500); // 261220-MD2038G 늦은 큐 버튼 재시도
+        if (playlistBtn && !playlistBtn.dataset.mwQueueBound) { playlistBtn.dataset.mwQueueBound='1'; playlistBtn.addEventListener('click', toggleQueue); }
+        const closeBtn = document.querySelector('#closeQueueBtn');
+        if (closeBtn && !closeBtn.dataset.mwQueueBound) { closeBtn.dataset.mwQueueBound='1'; closeBtn.addEventListener('click', toggleQueue); }
+    }
+    try { var _qT=null; new MutationObserver(function(){ clearTimeout(_qT); _qT=setTimeout(_bindQueue,300); }).observe(document.documentElement,{childList:true,subtree:true}); } catch(e) {} // 261220-MD2313B 늦게 생긴 큐 버튼도 붙여요
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bindQueue);
+    else _bindQueue();
+})();
+</script>
+<script>
+(function(){ /* 261220-MD2006G */
+  var _tries=0; // 261220-MD2038G
+  var _livesRem=3; // 261220-MD2136G 실제 남은 목숨을 기억해 늦게 붙어도 덮지 않아요
+  function _paintLives(){ var el=document.getElementById('lives'); if(el){ var _txt='💔'.repeat(_livesRem)+'🖤'.repeat(3-_livesRem); if(el.textContent!==_txt)el.textContent=_txt; } } // 261220-MD2136G 갈린 표시에도 그려요
+  window.updateLives = function(rem) { _livesRem = (typeof rem === "number" && isFinite(rem)) ? Math.max(0, Math.min(3, Math.round(rem))) : 0; _paintLives(); }; // 261220-MD2313B 참거짓·글자·덩어리는 목숨 개수가 아니에요
+  function _bindLives(){
+    const livesEl = document.getElementById('lives');
+    if(!livesEl){if(_tries++<20)setTimeout(_bindLives,500);return;} _tries=0; // 261220-MD2038G 늦은 목숨 표시 재시도
+    _paintLives(); // 261220-MD2136G 무조건 3개로 덮지 않아요
+  }
+  try { var _lvT=null; new MutationObserver(function(){ clearTimeout(_lvT); _lvT=setTimeout(_paintLives,300); }).observe(document.documentElement,{childList:true,subtree:true}); } catch(e) {} // 261220-MD2136G 표시가 갈리면 다시 그려요
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bindLives);
+  else _bindLives();
+})();
+</script>
+<script>
+if (typeof likes !== 'undefined' && Array.isArray(likes) && likes.length > 60) { // 261220-MD2038G 모양 깨져도 안 죽어요
+    likes = likes.slice(0, 60);
+}
+</script>
+<!-- 261220-MD1950A -->

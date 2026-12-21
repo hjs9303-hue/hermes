@@ -25,7 +25,7 @@ LOG = os.path.expanduser("~/.hermes/logs/asset_version_bump.log")
 # 화면 파일들. 새 화면이 생기면 여기에 추가한다.
 PAGES = ["index.html", "collab.html", "study.html", "music.html", "invest.html", "aptech.html"]
 
-QUEUE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/진행중"
+QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐/진행중"
 
 
 def busy_pages():

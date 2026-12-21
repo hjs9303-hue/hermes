@@ -4,7 +4,7 @@ import argparse, json, os, re, sys, tempfile, time
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
-QUEUE = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐"
 OUT = os.path.expanduser("~/.hermes/services/runtime/dashboard/team_daily_chart.json")
 
 def front(path):

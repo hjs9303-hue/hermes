@@ -2,7 +2,7 @@
 """Zero-token nightly 3-line scorecard: backlog file counts, N100 load, token cache savings (261217-9918)."""
 import datetime, json, os
 
-QROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐"
+QROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 STATE = os.path.expanduser("~/.hermes/state/nightly_3line_score.json")
 USAGE = os.path.expanduser("~/.hermes/logs/llm-usage.jsonl")
 OUT_MD = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/성적표_3줄_최신.md"

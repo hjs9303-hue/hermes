@@ -47,7 +47,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 HOME = Path.home()
-QUEUE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 INBOX_DIR = HOME / ".hermes" / "inbox"
 STATE_PATH = HOME / ".hermes" / "state" / "realtime_ops.json"
 EVENTS_URL = "http://127.0.0.1:8090/events"
@@ -55,7 +55,7 @@ TOKEN_FILE = HOME / ".hermes" / "registry" / "secrets" / "factory_supervisor.sec
 KST = timezone(timedelta(hours=9))
 
 RESTING = {"gemini", "gemini_2", "gemini_3", "gemini_4", "gemini_5", "pickle", "pickle_4"}
-KR = {"keyring": "키링1", "keyring_4": "키링2", "keyring_3": "키링3", "keyring_2": "키링4",
+KR = {"keyring": "키링1", "keyring_4": "키링4", "keyring_3": "키링3", "keyring_2": "키링2",
       "keyring_5": "키링5", "pickle_3": "피클3", "pickle_2": "피클4", "pickle": "피클1",
       "pickle_4": "피클2", "muse": "뮤즈1", "muse_2": "뮤즈2", "hermes": "헤르메스",
       "hermes_2": "헤르메스2", "queing": "큐잉1", "queing_2": "큐잉2", "queing": "큐"}

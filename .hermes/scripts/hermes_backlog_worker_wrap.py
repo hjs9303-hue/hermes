@@ -151,7 +151,7 @@ def write_status(status: str, ticket: str | None = None,
         log(f"상태 파일 쓰기 실패: {exc}")
 
 
-QUEUE_ROOT = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 
 
 def _frontmatter(path: Path) -> dict[str, str]:
