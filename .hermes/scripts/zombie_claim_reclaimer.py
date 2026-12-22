@@ -222,9 +222,9 @@ def reclaim(root, path, meta, body, who, now, reason):
            "zombie_ban": ",".join(ban), "zombie_reclaim_count": str(zc),
            "zombie_reclaimed_at": now_iso(now)}
     if nth >= 3:
-        dst_dir = root / "보류"
-        upd.update({"status": "보류", "decision_owner": "총괄팀",
-                    "blocked_reason": "좀비 점유 회수 누적 — 반납 3회째라 보류 격리",
+        dst_dir = root / "대기"  # 2026-12-22 보류 폐지: 대기+blocked_reason 격리
+        upd.update({"status": "대기", "ready": "false", "owner": "any", "decision_owner": "총괄팀",
+                    "blocked_reason": "좀비 점유 회수 누적 — 반납 3회째라 대기(막힘) 격리",
                     "resume_after": (datetime.fromtimestamp(now).astimezone()
                                      + timedelta(days=3)).date().isoformat()})
     else:
@@ -239,7 +239,7 @@ def reclaim(root, path, meta, body, who, now, reason):
         f"\n- {now_iso(now)} zombie_claim: {who} 점유 회수({reason}) → "
         f"{dst_dir.name}/ · owner=any · 같은 담당 재선점 금지(zombie_ban)\n")
     write_ticket(path, meta2, body2)
-    os.rename(path, dst)
+    __import__('queue_transition').move_and_mirror(path, dst)
     return dst_dir.name
 
 

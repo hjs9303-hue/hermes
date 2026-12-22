@@ -1002,7 +1002,7 @@
       return;
     }
     S.exWcBusy = true; render();
-    var _wcp = null; /* 261221-MD0034A 동기 오류여도 바쁜 표시가 풀려요 */
+    var _wcp = null; /* 261221-MD0034A / 261221-MD0022A 동기 오류여도 바쁜 표시가 풀려요 */
     try { _wcp = fetch(API + "/yt-search?q=" + encodeURIComponent(th.q || th.key)); } catch(e){ _wcp = Promise.reject(e); }
     Promise.resolve(_wcp).then(function(r){ return r.json(); }).then(function(d){ /* 261221-MD0034A */
       S.exWcBusy = false;

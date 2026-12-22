@@ -21,7 +21,8 @@ APPS={
  "deck":("deck.html","build.py"),
 }
 SKIP_DIRS={"dist","backups","__pycache__",".release_locks","_legacy_parts_20261218"}
-BACKOFF_SEC=(60,300,900)
+BACKOFF_ENABLED=os.environ.get("MODULAR_ZERO_BACKOFF","1")!="0"
+BACKOFF_SEC=(60,600,3600)
 def backoff_delay(count):
     return BACKOFF_SEC[min(max(count,1),len(BACKOFF_SEC))-1]
 def fail_record(prev,key,action):
@@ -30,6 +31,7 @@ def fail_record(prev,key,action):
     now=time.time(); delay=backoff_delay(count)
     return {"key":key,"count":count,"at_ts":now,"next_ts":now+delay,"delay_sec":delay,"action":action}
 def fail_waiting(prev,key):
+    if not BACKOFF_ENABLED: return False
     f=(prev or {}).get("_fail",{})
     return f.get("key")==key and time.time()<f.get("next_ts",0)
 def sha(b): return hashlib.sha256(b).hexdigest()
@@ -161,7 +163,9 @@ def main():
         elif prev and live_changed and not src_changed:
             action="라이브직접수정어긋남(덮지않음)"; bad.append(app)
         elif prev and src_changed and live_changed:
+            prev_c=(prev.get("_fail",{}) if prev.get("_fail",{}).get("key")==fail_key else {}).get("count",0)
             action="조각·라이브둘다변경충돌(덮지않음)"; bad.append(app)
+            if prev_c>=1: detail=(detail+" [반복충돌·알림생략]")
         else:
             action="기준선없음어긋남(덮지않음)"; bad.append(app)
         if not ok and prev and action not in ("실패백오프대기(헛도음방지)","조립실패백오프대기(옛화면유지)") and not a.check_only:

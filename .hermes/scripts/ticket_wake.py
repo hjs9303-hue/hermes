@@ -130,7 +130,14 @@ ARTIFACT_BASES = (
 ARTIFACT_SCAN_LIMIT = 8          # 한 티켓에서 볼 files: 개수 상한
 ARTIFACT_DIR_FILE_CAP = 60       # 증거 폴더에서 볼 파일 개수 상한
 # 2026-12-18: 선작업 전용 레인 — agent_wake_run.py 가 본티켓을 아예 안 집는다.
-PREWORK_ONLY = {"nvidia_team", "openrouter_team"}
+PREWORK_ONLY = {"nvidia_team", "openrouter_team"} if __import__("os").environ.get("NVIDIA_PROXY_V1", "1") == "0" else {"openrouter_team"} if __import__("os").environ.get("NVIDIA_PROXY_V1", "1") == "0" else {"openrouter_team"}
+
+def _prefer_free_for_light(tier: str, candidates: list) -> list:
+    if os.environ.get("LIGHT_FREE_ROUTE_V1", "1") == "1" and str(tier).lower() == "light":
+        free_first = [c for c in candidates if any(k in c for k in ("nvidia", "gemini_auto"))]
+        rest = [c for c in candidates if c not in free_first]
+        return free_first + rest
+    return candidates
 
 def _is_prework_only(a):
     # 2026-12-19 지우님 지시: 헤르메스 계열은 선작업 전용이라 본티켓 깨우기에서 제외
@@ -474,9 +481,9 @@ def _reclaim_ticket_to_wait(p: Path, agent: str, ticket_id: str, dry: bool = Fal
         if dst.exists():
             dst = WAIT / ("%s_%d.md" % (p.stem, int(now())))
         try:
-            os.replace(p, dst)
+            __import__('queue_transition').move_and_mirror(p, dst)
         except OSError:
-            shutil.move(str(p), str(dst))
+            __import__('queue_transition').move_and_mirror(p, dst)
         return True
     except Exception:
         return False
@@ -518,14 +525,30 @@ def ticket_artifact_mtime(meta: dict, tid: str = "") -> float:
     for name in names[:ARTIFACT_SCAN_LIMIT]:
         p = Path(name)
         cands = [p] if p.is_absolute() else [base / name for base in ARTIFACT_BASES]
+        _found = False
         for c in cands:
             try:
                 if c.is_file():
+                    _found = True
                     mt = c.stat().st_mtime
                     if mt > latest:
                         latest = mt
             except OSError:
                 continue
+        # 261222 kr4: 하위 모듈 이름은 대시보드 트리에서 이름으로 찾는다
+        if not _found and not p.is_absolute() and "/" not in name:
+            try:
+                for _r, _d, _fs in os.walk(ARTIFACT_BASES[1]):
+                    _d[:] = [x for x in _d if x not in ("__pycache__", ".git", "node_modules", "backups")]
+                    if name in _fs:
+                        try:
+                            mt = (Path(_r) / name).stat().st_mtime
+                            if mt > latest:
+                                latest = mt
+                        except OSError:
+                            pass
+            except OSError:
+                pass
     if tid:
         try:
             ev = QUEUE / "증거" / str(tid)
@@ -777,12 +800,17 @@ def waiting_tickets() -> list[dict]:
 
 
 def _quota_dead(agent: str) -> bool:
-    """제미나이 쿼터가 소진 상태면 그 워커는 깨워도 '쿼터소진'으로 끝난다(2026-12-18).
-
-    실측: gemini_quota_until.json 의 until 이 48시간 뒤였는데 ticket_wake 는
-    그걸 몰라 90초마다 gemini_auto·gemini_auto_2 를 깨웠다. 깨우기만 반복되고
-    아무 일도 안 일어난다.
-    """
+    """제미나이 + 클라우팀(limit_locks.json) 전 일꾼의 한도초과·휴먼 잠금을 함께 판별한다."""
+    if os.getenv("QUOTA_ALL_AGENTS_V1", "1") == "1":
+        try:
+            ll_p = Path.home() / ".hermes/state/limit_locks.json"
+            if ll_p.is_file():
+                ll = json.loads(ll_p.read_text(encoding="utf-8"))
+                rec = ll.get(agent) or {}
+                if float(rec.get("until_ts") or 0) > now() and (float(rec.get("until_ts") or 0) - now()) <= 5 * 3600:
+                    return True
+        except Exception:
+            pass
     if not (agent or "").lower().startswith("gemini"):
         return False
     try:
@@ -831,6 +859,15 @@ def pick_free_worker(candidates: list[str], last_wake: dict, gap: float = SAME_A
     # 2026-12-18: 예전엔 후보 전부를 훑어 usable() 을 다 돌렸다(스캔 17초).
     # 노는 순서(마지막 깨움 오래된 순)대로 보면서 '집을 수 있는' 첫 워커에서 멈춘다.
     order = sorted(candidates, key=lambda a: float(last_wake.get(a) or 0))
+    _tier = str((ticket or {}).get("tier") or "")
+    if not _tier and ticket and ticket.get("file"):
+        try:
+            _head = (WAIT / ticket["file"]).read_text(encoding="utf-8", errors="ignore")[:1500]
+            _m = re.search(r"^tier:\s*\"?(\w+)", _head, re.M)
+            _tier = _m.group(1) if _m else ""
+        except Exception:
+            _tier = ""
+    order = _prefer_free_for_light(_tier, order)  # 가벼운 일은 무료 레인 먼저 (LIGHT_FREE_ROUTE_V1=0 롤백)
     for a in order:
         st = worker_status(a)
         if is_blocked_status(st):
@@ -1068,14 +1105,432 @@ def report() -> int:
     return 0
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 261222-LIVE-W2-BATON (keyring_4): Redis Pub/Sub 0초 바통터치 · 429 즉시 우회 ·
+#   동적 부스터 슬롯. 부모 261222-LIVE-P0-BUS(live_redis_bus.py) 위에 얹는다.
+#   롤백: REDIS_BATON_V1=0 (바통/429), DYNAMIC_BOOSTER_V1=0 (슬롯 자동조절).
+# ─────────────────────────────────────────────────────────────────────────────
+REDIS_BATON_V1 = os.environ.get("REDIS_BATON_V1", "1") != "0"
+DYNAMIC_BOOSTER_V1 = os.environ.get("DYNAMIC_BOOSTER_V1", "1") != "0"
+BATON_LOG = Path("/home/fred9303/.hermes/state/baton.log")
+BATON_STATE = Path("/home/fred9303/.hermes/state/baton.json")
+BOOSTER_LOAD_HIGH = 7.5   # 이 이상이면 0.1초 만에 슬롯 1로 축소
+BOOSTER_LOAD_LOW = 5.5    # 이 미만이면 슬롯 3으로 승격
+NIGHT_START_H, NIGHT_END_H, NIGHT_END_MIN = 21, 23, 55
+NIGHT_LOAD_CAP = 7.0
+
+
+def _bus():
+    """live_redis_bus 모듈 (부모 티켓 산출물). 없으면 None."""
+    try:
+        import live_redis_bus as _b  # noqa: F401
+        return _b
+    except Exception:
+        return None
+
+
+def _baton_log(rec: dict) -> None:
+    try:
+        BATON_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with BATON_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": now_iso(), **rec}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _load_baton_state() -> dict:
+    try:
+        return json.loads(BATON_STATE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_baton_state(d: dict) -> None:
+    try:
+        BATON_STATE.parent.mkdir(parents=True, exist_ok=True)
+        BATON_STATE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _matches_child(meta: dict, tid: str) -> bool:
+    """이 티켓 머리말이 tid 를 선행으로 가리키는가 (depends_on·chain·parent)."""
+    tid = str(tid or "").strip()
+    if not tid:
+        return False
+    dep = str(meta.get("depends_on") or "")
+    chain = str(meta.get("chain") or "")
+    parent = str(meta.get("parent") or "").strip()
+    if parent == tid:
+        return True
+    # 261221-메모: depends_on 은 "["id"]" 처럼 괄호·따옴표로 와도 정상 파싱한다
+    if re.search(r"(?<![0-9A-Za-z_-])" + re.escape(tid) + r"(?![0-9A-Za-z_-])", dep):
+        return True
+    if tid in chain:
+        return True
+    return False
+
+
+def child_tickets_of(ticket_id: str) -> list:
+    """대기/ 에서 depends_on·chain·parent 가 ticket_id 인 자식 티켓(0토큰, 파일만 읽음)."""
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return []
+    out = []
+    for t in waiting_tickets():
+        p = WAIT / t["file"]
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        meta = parse_frontmatter(text)
+        if _matches_child(meta, tid):
+            t2 = dict(t)
+            t2["meta"] = meta
+            out.append(t2)
+    return out
+
+
+def baton_on_done(ticket_id: str, done_worker: str = "", dry: bool = False) -> dict:
+    """완료 이벤트 → 자식 티켓 일꾼을 즉시 깨운다(0초 바통터치)."""
+    if not REDIS_BATON_V1:
+        return {"ok": False, "reason": "REDIS_BATON_V1=0"}
+    kids = child_tickets_of(ticket_id)
+    st = load_state()
+    last_wake = st.get("last_wake") or {}
+    woke = []
+    for t in kids:
+        ow = t["owner"]
+        tgt = None
+        if ow in ("any", ""):
+            tgt = pick_free_worker(roster(), last_wake, ticket=t)
+        elif ow in roster() and not is_blocked_status(worker_status(ow)) and not holds_ticket(ow):
+            tgt = ow
+        if tgt and start_wake(tgt, dry):
+            last_wake[tgt] = now()
+            woke.append({"id": t["id"], "target": tgt})
+    if woke and not dry:
+        st["last_wake"] = last_wake
+        save_state(st)
+    res = {"ok": True, "children": [k["id"] for k in kids], "woke": woke, "dry": dry}
+    _baton_log({"event": "baton_done", "ticket": ticket_id, "by": done_worker, **res})
+    return res
+
+
+def baton_on_limit(agent: str, ticket_id: str = "", dry: bool = False) -> dict:
+    """429 한도 이벤트 → 그 일꾼을 즉시 human 표식하고 남는 일꾼으로 우회."""
+    if not REDIS_BATON_V1:
+        return {"ok": False, "reason": "REDIS_BATON_V1=0"}
+    marked = False
+    if not dry:
+        try:
+            _mark_worker_human_limit(agent, ticket_id, dry=False)
+            marked = True
+        except Exception:
+            pass
+    alt = None
+    if ticket_id:
+        for t in waiting_tickets():
+            if str(t["id"]) != str(ticket_id):
+                continue
+            cands = [a for a in roster() if a != agent]
+            alt = pick_free_worker(cands, load_state().get("last_wake") or {}, ticket=t)
+            break
+    woke_alt = bool(alt) and start_wake(alt, dry)
+    res = {"ok": True, "agent": agent, "ticket": ticket_id, "marked_human": marked,
+           "alternate": alt, "alternate_woken": woke_alt, "dry": dry}
+    _baton_log({"event": "baton_limit", **res})
+    return res
+
+
+def _night_window(ts=None) -> bool:
+    lt = time.localtime(ts)
+    if lt.tm_hour == NIGHT_START_H or lt.tm_hour == NIGHT_END_H - 1:
+        return True
+    return lt.tm_hour == NIGHT_END_H and lt.tm_min <= NIGHT_END_MIN
+
+
+def dynamic_booster_slots(load1: float, limit_hit: bool = False, ts=None) -> int:
+    """load1·한도 상태로 지금 가동할 슬롯 수(1~3)."""
+    try:
+        load1 = float(load1)
+    except Exception:
+        load1 = 0.0
+    if limit_hit or load1 >= BOOSTER_LOAD_HIGH:
+        return 1
+    if _night_window(ts) and load1 < NIGHT_LOAD_CAP:
+        return 3          # 야간 총력전: 한도 남은 일꾼 전원 최대 가동
+    if load1 < BOOSTER_LOAD_LOW:
+        return 3
+    return 2
+
+
+def dynamic_booster_tick(load1: float, limit_hit: bool = False, dry: bool = False, ts=None) -> dict:
+    """booster_control 에 슬롯 수를 auto 모드로 반영(수동 설정은 건드리지 않음)."""
+    if not DYNAMIC_BOOSTER_V1:
+        return {"ok": False, "reason": "DYNAMIC_BOOSTER_V1=0"}
+    want = dynamic_booster_slots(load1, limit_hit, ts=ts)
+    prev = _load_baton_state().get("booster_slots")
+    applied = False
+    err = ""
+    if not dry and prev != want:
+        try:
+            import booster_control as _bc
+            _bc.set_limits(["*"], want, by="baton",
+                           note="dynamic load1=%.2f limit=%s" % (float(load1), limit_hit),
+                           mode="auto")
+            applied = True
+        except Exception as e:
+            err = type(e).__name__
+    if not dry:
+        d = _load_baton_state()
+        d["booster_slots"] = want
+        d["booster_at"] = now_iso()
+        d["booster_load1"] = float(load1)
+        _save_baton_state(d)
+    res = {"ok": True, "slots": want, "prev": prev, "applied": applied, "err": err, "dry": dry}
+    if applied or err:
+        _baton_log({"event": "booster_tick", "load1": float(load1), "limit_hit": limit_hit, **res})
+    return res
+
+
+def _resp_encode(*args) -> bytes:
+    buf = [b"*%d\r\n" % len(args)]
+    for a in args:
+        e = str(a).encode("utf-8")
+        buf.append(b"$%d\r\n" % len(e) + e + b"\r\n")
+    return b"".join(buf)
+
+
+def _parse_resp_messages(buf: bytes):
+    """RESP 스트림에서 완성된 메시지 배열 목록과 남은 버퍼.
+
+    배열 원소는 bulk string·정수(:N)·단순문자(+/-) 모두 올 수 있다.
+    SUBSCRIBE 확인(*3 $9 subscribe $12 board:events :1)처럼 정수 원소가 섞인
+    배열을 만나면 파싱을 멈추지 말고 그대로 소비해 다음 메시지로 넘어간다.
+    """
+    msgs = []
+    i = 0
+    n = len(buf)
+    while i < n:
+        if buf[i:i + 1] != b"*":
+            break
+        j = buf.find(b"\r\n", i)
+        if j < 0:
+            break
+        try:
+            count = int(buf[i + 1:j])
+        except Exception:
+            break
+        p = j + 2
+        parts = []
+        ok = True
+        for _ in range(max(0, count)):
+            tag = buf[p:p + 1]
+            if tag == b"$":
+                q = buf.find(b"\r\n", p)
+                if q < 0:
+                    ok = False
+                    break
+                try:
+                    ln = int(buf[p + 1:q])
+                except Exception:
+                    ok = False
+                    break
+                start = q + 2
+                end = start + ln
+                if end + 2 > n:
+                    ok = False
+                    break
+                parts.append(buf[start:end].decode("utf-8", errors="ignore"))
+                p = end + 2
+            elif tag in (b":", b"+", b"-"):
+                q = buf.find(b"\r\n", p)
+                if q < 0:
+                    ok = False
+                    break
+                parts.append(buf[p:q].decode("utf-8", errors="ignore"))
+                p = q + 2
+            else:
+                ok = False
+                break
+        if not ok:
+            break
+        msgs.append(parts)
+        i = p
+    return msgs, buf[i:]
+
+
+def baton_loop(dry: bool = False, max_events: int = 0, budget_sec: float = 0.0) -> int:
+    """board:events 구독 루프. Redis 가 없으면 조용히 --scan 폴백으로 넘긴다."""
+    b = _bus()
+    if not REDIS_BATON_V1 or not b or not b.enabled():
+        print("baton: redis unavailable/off — --scan 폴백")
+        _baton_log({"event": "baton_loop", "note": "redis unavailable - fallback"})
+        return 0
+    import socket
+    t0 = now()
+    handled = 0
+    sock = None
+    try:
+        sock = socket.create_connection((b.REDIS_HOST, b.REDIS_PORT), timeout=1.0)
+        sock.settimeout(1.0)
+        sock.sendall(_resp_encode("SUBSCRIBE", b.EVENT_CHANNEL))
+        buf = b""
+        while True:
+            if max_events and handled >= max_events:
+                break
+            if budget_sec and (now() - t0) >= budget_sec:
+                break
+            try:
+                chunk = sock.recv(65536)
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            msgs, buf = _parse_resp_messages(buf)
+            for m in msgs:
+                if len(m) < 3 or m[0] != "message":
+                    continue
+                try:
+                    ev = json.loads(m[2])
+                except Exception:
+                    continue
+                kind = str(ev.get("ev") or ev.get("type") or "").lower()
+                if kind in ("done", "complete", "completed"):
+                    baton_on_done(str(ev.get("ticket") or ""), str(ev.get("worker") or ""), dry=dry)
+                    handled += 1
+                elif kind in ("limit", "429", "quota"):
+                    baton_on_limit(str(ev.get("worker") or ""), str(ev.get("ticket") or ""), dry=dry)
+                    handled += 1
+                else:
+                    continue
+    except Exception as e:
+        _baton_log({"event": "baton_loop_error", "err": type(e).__name__})
+        print("baton: loop error %s" % type(e).__name__)
+    finally:
+        try:
+            if sock:
+                sock.close()
+        except Exception:
+            pass
+    _baton_log({"event": "baton_loop_end", "handled": handled, "dry": dry})
+    print("baton: handled %d event(s)" % handled)
+    return 0
+
+
+def baton_selftest() -> int:
+    """합성 3건: ①자식 탐색 ②슬롯 결정 ③바통/429 판단(dry). 실제 상태 변경 없음."""
+    fails = []
+    # ① 대기 중 선행을 가진 티켓을 하나 찾아, 그 선행 id 로 자식 탐색이 되는지
+    probe_id = ""
+    for t in waiting_tickets():
+        try:
+            meta = parse_frontmatter((WAIT / t["file"]).read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+        m = re.search(r"[0-9]{6}-[A-Za-z0-9_-]+", str(meta.get("depends_on") or ""))
+        if m:
+            probe_id = m.group(0)
+            break
+    kids = child_tickets_of(probe_id) if probe_id else []
+    print("T1 child_tickets_of(%s) = %s" % (probe_id or "-", [k["id"] for k in kids]))
+    if not probe_id:
+        print("T1 SKIP: 대기/에 depends_on 가진 티켓이 없음")
+    elif not kids:
+        fails.append("T1: 자식 탐색 0건")
+    # ② 슬롯 결정
+    cases = [(4.0, False, 3), (6.0, False, 2), (8.0, False, 1), (4.0, True, 1)]
+    for load1, lim, want in cases:
+        got = dynamic_booster_slots(load1, lim)
+        print("T2 slots(load1=%.1f limit=%s) = %d (기대 %d)" % (load1, lim, got, want))
+        if got != want:
+            fails.append("T2: load1=%.1f limit=%s -> %d" % (load1, lim, got))
+    # ③ 바통/429 dry 판단
+    r3 = baton_on_done(probe_id or "261222-LIVE-P0-BUS", "selftest", dry=True)
+    print("T3 baton_on_done(dry) =", json.dumps(r3, ensure_ascii=False)[:300])
+    if not r3.get("ok"):
+        fails.append("T3: baton_on_done 실패")
+    r4 = baton_on_limit("keyring_4", "261222-LIVE-W2-BATON", dry=True)
+    print("T3b baton_on_limit(dry) =", json.dumps(r4, ensure_ascii=False)[:300])
+    if not r4.get("ok"):
+        fails.append("T3b: baton_on_limit 실패")
+    # ④ RESP 스트림 파서 (부분 수신·구독확인 정수원소·2건 연속)
+    def _enc(*args):
+        out = b"*%d\r\n" % len(args)
+        for a in args:
+            e = str(a).encode("utf-8")
+            out += b"$%d\r\n" % len(e) + e + b"\r\n"
+        return out
+    sub_ack = b"*3\r\n$9\r\nsubscribe\r\n$12\r\nboard:events\r\n:1\r\n"
+    raw = (sub_ack +
+           _enc("message", "board:events", '{"ev":"done","ticket":"X1","worker":"w1"}') +
+           _enc("message", "board:events", '{"ev":"limit","ticket":"X2","worker":"w2"}'))
+    msgs, rest = _parse_resp_messages(raw[:40])
+    print("T4 partial parse =", len(msgs), "rest", len(rest))
+    if [m for m in msgs if m and m[0] == "message"]:
+        fails.append("T4: 잘린 스트림에서 메시지를 냈다")
+    msgs, rest = _parse_resp_messages(raw)
+    hits = [m for m in msgs if m and m[0] == "message"]
+    print("T4 full parse =", [m[2][:20] for m in hits], "rest", len(rest))
+    if len(hits) != 2 or rest:
+        fails.append("T4: 구독확인 뒤 2건 파싱 실패")
+    if fails:
+        print("BATON_SELFTEST_FAIL:", " | ".join(fails))
+        return 1
+    print("BATON_SELFTEST_OK")
+    return 0
+
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scan", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--baton", action="store_true", help="Redis board:events 구독 루프")
+    ap.add_argument("--baton-once", default="", help="이벤트 JSON 1건 즉시 처리")
+    ap.add_argument("--baton-test", action="store_true", help="합성 3건 자체시험(dry)")
+    ap.add_argument("--baton-budget", type=float, default=0.0, help="구독 루프 최대 초")
+    ap.add_argument("--baton-max", type=int, default=0, help="구독 루프 최대 처리 건수")
+    ap.add_argument("--booster-tick", default="", help="load1 값을 주면 동적 슬롯 1회 반영")
     a = ap.parse_args()
     if a.report:
         return report()
+    if a.baton_test:
+        return baton_selftest()
+    if a.baton_once:
+        try:
+            ev = json.loads(a.baton_once)
+        except Exception:
+            print("bad json")
+            return 2
+        kind = str(ev.get("ev") or ev.get("type") or "").lower()
+        if kind in ("done", "complete", "completed"):
+            print(json.dumps(baton_on_done(str(ev.get("ticket") or ""),
+                                           str(ev.get("worker") or ""),
+                                           dry=a.dry_run), ensure_ascii=False))
+        elif kind in ("limit", "429", "quota"):
+            print(json.dumps(baton_on_limit(str(ev.get("worker") or ""),
+                                            str(ev.get("ticket") or ""),
+                                            dry=a.dry_run), ensure_ascii=False))
+        else:
+            print("unknown event kind: %s" % kind)
+            return 2
+        return 0
+    if a.booster_tick:
+        try:
+            load1 = float(a.booster_tick)
+        except Exception:
+            print("bad load1")
+            return 2
+        print(json.dumps(dynamic_booster_tick(load1, dry=a.dry_run), ensure_ascii=False))
+        return 0
+    if a.baton:
+        return baton_loop(dry=a.dry_run, max_events=a.baton_max, budget_sec=a.baton_budget)
     if a.scan:
         return scan(dry=a.dry_run)
     ap.print_help()

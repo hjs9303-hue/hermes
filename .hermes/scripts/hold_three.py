@@ -237,20 +237,19 @@ def audit_and_return(root, state_path):
         _owner = _v.get("decision_owner") or "총괄팀"
         _resume = _v.get("resume_after") or default_resume()
         text2 = apply_fields(text, _reason, _owner, _resume)
-        text2 = re.sub(r"(?m)^status:.*$", 'status: "보류"', text2, count=1)
+        text2 = re.sub(r"(?m)^status:.*$", 'status: "대기"', text2, count=1)  # 2026-12-22 보류 폐지
         if "status:" not in text2[:800]:
-            text2 = text2.replace("---\n", '---\nstatus: "보류"\n', 1)
+            text2 = text2.replace("---\n", '---\nstatus: "대기"\nready: "false"\n', 1)
         note = ("\n> 보류 세 칸 중 " + ", ".join(miss) + "이(가) 비어 있어 "
                 "아는 값(사유·결정할 사람=총괄팀·다시 시작할 날짜=" + _resume
-                + ")으로 채워 보류에 그대로 두었습니다(261216-09 고리 끊기).\n")
+                + ")으로 채워 대기(막힘)에 두었습니다(2026-12-22 보류 폐지).\n")
         try:
-            if folder == "보류":
+            dst = root / "대기" / p.name
+            if dst.resolve() == p.resolve():
                 p.write_text(text2.rstrip() + note, encoding="utf-8")
-            else:
-                dst = root / "보류" / p.name
-                if not dst.exists():
-                    dst.write_text(text2.rstrip() + note, encoding="utf-8")
-                    p.unlink()
+            elif not dst.exists():
+                dst.write_text(text2.rstrip() + note, encoding="utf-8")
+                p.unlink()
             filled.append({"file": p.name, "filled": miss})
         except OSError:
             keep.add(key)

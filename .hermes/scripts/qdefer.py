@@ -79,6 +79,39 @@ def is_busy(rc, out):
     return rc in (75,) or any(m in out for m in BUSY_MARKS)
 
 
+def naming_block(rest):
+    """신규 티켓 명명·연속 배정 (2026-12-22): add의 --id/제목 앞
+    축약 코드명을 거부한다. 풀네임+순번만 허용 (ticket_naming.py)."""
+    if not rest or rest[0] != "add":
+        return ""
+
+    def opt(name):
+        for i, a in enumerate(rest):
+            if a == name and i + 1 < len(rest):
+                return rest[i + 1]
+            if a.startswith(name + "="):
+                return a.split("=", 1)[1]
+        return ""
+
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import ticket_naming as tn
+    except Exception:
+        return ""
+    tid = opt("--id")
+    if tid:
+        ok, why = tn.validate_name(tid)
+        if not ok:
+            return ("[명명 규칙] --id '%s' 거부: %s. 다음 순번은 "
+                    "python3 ~/.hermes/scripts/ticket_naming.py next <풀네임>"
+                    % (tid, why))
+    bad = tn.title_code_prefix(opt("--title"))
+    if bad:
+        return ("[명명 규칙] 제목 앞 축약 코드명 '[%s]' 거부: "
+                "풀네임+순번으로 (예: [음악앱-3] ...)" % bad)
+    return ""
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=True, description="queue_board BOARD_BUSY 재시도 도우미")
     ap.add_argument("--max-tries", type=int, default=12)
@@ -107,6 +140,14 @@ def main():
     if not rest:
         ap.print_help()
         return 2
+
+    _nb = naming_block(rest)
+    if _nb:
+        if "--force" in rest:
+            print(_nb + " (--force라 통과시킴)")
+        else:
+            print(_nb)
+            return 2
 
     key = key_of(rest)
     os.makedirs(STATE, exist_ok=True)

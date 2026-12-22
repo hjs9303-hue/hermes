@@ -1153,20 +1153,34 @@
   function artFallback(img){
     if (!img) return;
     var s = img.getAttribute("src") || "", next = "";
-    /* 이미 한 바퀴 돌았으면 다시 시도하지 않고 색 표지로 마무리해요 (깜빡임 방지) */
-    if (img.getAttribute("data-art-fb") === "2"){ artPlaceholder(img); return; }
+    /* 261222 앨범깨짐: 공개 경로 커버 프록시가 유튜브 썸네일을 403으로 막는데
+       폴백이 프록시 안에서만 돌아 전부 실패→초록 플레이스홀더가 됐어요.
+       프록시 실패 시 원본 직접 주소로 넘어가고, 그 다음에야 규격을 낮춥니다. */
+    var tries = parseInt(img.getAttribute("data-art-fb") || "0", 10) || 0;
+    if (tries >= 4){ artPlaceholder(img); return; }
     if (s.indexOf(COVER_API) === 0){
       var m = s.match(/[?&]u=([^&]+)/);
-      if (m){ /* 261221-MD0033A: 깨진 퍼센트(%zz 등)면 decodeURIComponent 가 URIError 를 던져 대체 표지로 못 갔어요 — 원문으로 폴백 */ var _u = m[1]; try { _u = decodeURIComponent(m[1]); } catch(_e){ _u = m[1]; } var nb = nextThumb(_u); if (nb) next = COVER_API + "?u=" + encodeURIComponent(nb); }
+      if (m){ var _u = m[1]; try { _u = decodeURIComponent(m[1]); } catch(_e){ _u = m[1]; } if (/^https?:\/\//i.test(_u)) next = _u; }
     } else {
       next = nextThumb(s);
     }
-    if (next){ img.setAttribute("data-art-fb", "1"); img.setAttribute("src", next); return; }
+    if (next && next !== s){ img.setAttribute("data-art-fb", String(tries + 1)); img.setAttribute("src", next); return; }
     artPlaceholder(img);
   }
   document.addEventListener("error", function(e){
     var t = e.target;
     if (t && t.tagName === "IMG") artFallback(t);
+  }, true);
+  /* 261222 재생화면플레이스홀더: maxres 없는 옛 영상은 유튜브가 404와 함께
+     회색 점 세 개 플레이스홀더(120x90)를 줘서 error가 안 뜨고 그대로 보여요.
+     load에서 실제 크기를 보고 규격을 낮춥니다(default 120x90은 정상이라 제외). */
+  document.addEventListener("load", function(e){
+    var t = e.target;
+    if (!t || t.tagName !== "IMG") return;
+    if (t.naturalWidth > 120 || t.naturalHeight > 90) return;
+    var s = t.getAttribute("src") || "";
+    try { s = decodeURIComponent(s); } catch(_e){}
+    if (/i\.ytimg\.com\/vi\/[^\/]+\/(maxresdefault|hq720|sddefault|mqdefault|hqdefault)\.jpg/i.test(s)) artFallback(t);
   }, true);
   /* AP052: 표지가 없는 곡은 곡 이름에서 뽑은 색으로 그라데이션 표지를 그려요 */
   function hueOf(t){

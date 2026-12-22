@@ -144,6 +144,20 @@ def _dash_alive() -> bool:
     return st2 is not None
 
 
+def _is_needs_restart(meta: dict | None, txt: str = "") -> bool:
+    """261222-KR4-GATE1: 라우트 추가형 티켓의 needs_restart: true 표시 여부."""
+    val = str((meta or {}).get("needs_restart") or "").strip().strip('"').strip("'").lower()
+    if val in ("true", "1", "yes", "on"):
+        return True
+    if txt:
+        m = re.search(r"^needs_restart\s*:\s*([^\n]+)", txt[:2000], re.M)
+        if m:
+            v2 = m.group(1).strip().strip('"').strip("'").lower()
+            if v2 in ("true", "1", "yes", "on"):
+                return True
+    return False
+
+
 def check_before_done(ticket_path: Path | str, meta: dict | None = None) -> tuple[bool, list[str]]:
     """완료 전 0원 게이트: (통과여부, 실패사유 목록)."""
     p = Path(ticket_path)
@@ -164,6 +178,7 @@ def check_before_done(ticket_path: Path | str, meta: dict | None = None) -> tupl
                 reasons.append(f"target_file 미존재: {tp}")
 
     routes = _extract_new_api_routes(txt)
+    needs_restart = _is_needs_restart(meta, txt)
     if routes and not is_readonly:
         alive = _dash_alive()
         for route, meth in routes:
@@ -171,7 +186,7 @@ def check_before_done(ticket_path: Path | str, meta: dict | None = None) -> tupl
                 reasons.append(f"신규 라우트 코드 미반영: {route} (server.py/routes/*.py에 없음)")
             elif alive:
                 st = _http_route_status(route, meth)
-                if st == 404:
+                if st == 404 and not needs_restart:
                     reasons.append(f"신규 라우트 HTTP 404: {meth} {route}")
 
     if not reasons:
@@ -281,10 +296,15 @@ def audit_recent_done(apply: bool = False, hours: int = 24) -> dict:
         if any(k in title for k in ("검수", "조사", "정찰", "리서치", "점검", "확인만", "취소", "중복")):
             continue
 
+        m_st = re.search(r"^status:\s*[\x22\x27]?([^\x22\x27\n]+)", head, re.M)
+        st_val = (m_st.group(1) if m_st else "").strip()
+        skip_404 = _is_needs_restart(None, head) or st_val == "재시작 대기"
+
         misses: list[str] = []
-        for route, meth in _extract_new_api_routes(txt):
-            if alive and _http_route_status(route, meth) == 404:
-                misses.append(f"HTTP 404: {meth} {route}")
+        if not skip_404:
+            for route, meth in _extract_new_api_routes(txt):
+                if alive and _http_route_status(route, meth) == 404:
+                    misses.append(f"HTTP 404: {meth} {route}")
 
         m_tf = re.search(r"^target_file:\s*[\x22\x27]?([^\x22\x27\n]+)", head, re.M)
         m_cr = re.search(r"^created_at:\s*[\x22\x27]?([^\x22\x27\n]+)", head, re.M)

@@ -116,11 +116,17 @@ def write_one_page_summary(R, rep, out_path=None):
         now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
         workers = []
         for p2 in sorted(glob.glob(os.path.join(R, '진행중', '*', '*.md'))):
+            _lane = os.path.relpath(p2, os.path.join(R, '진행중')).split(os.sep)[0]
+            if _lane.startswith('_') or '.bak' in os.path.basename(p2):
+                continue  # 261222-STAB-STAT1 세는 범위 단일 정본
             t2 = open(p2, encoding='utf-8', errors='replace').read()
             d2 = fm(t2)
             m2 = re.search(r'^title:\s*(.+)$', t2, re.M)
-            workers.append({'who': os.path.relpath(p2, os.path.join(R, '진행중')).split(os.sep)[0],
-                            'id': (d2.get('id') or '').strip(), 'title': (m2.group(1).strip().strip('"')[:12] if m2 else '')})
+            _wid = (d2.get('id') or '').strip()
+            if not _wid:
+                continue  # 빈 id 행 제외
+            workers.append({'who': _lane,
+                            'id': _wid, 'title': (m2.group(1).strip().strip('"')[:12] if m2 else '')})
         recent = 0
         cut = time.time() - 3600
         for p3 in glob.glob(os.path.join(R, '완료', '**', '*.md'), recursive=True):
@@ -135,11 +141,30 @@ def write_one_page_summary(R, rep, out_path=None):
             nv = {'healthy': bool(nd.get('healthy')), 'keys_available': nd.get('keys_available', nd.get('keys')),
                   'open_circuits': nd.get('keys_in_cooldown', len(nd.get('key_circuits') or {}))}
         except Exception: pass
+        ah_exp, ah_cd = [], []
+        try:
+            import account_health as _ah
+            _ahs = _ah.get_health_summary()
+            ah_exp = _ahs.get('expired_accounts') or []
+            ah_cd = _ahs.get('cooldown_accounts') or []
+        except Exception: pass
         out = {'ts': now.isoformat(timespec='seconds'),
                'load_1m': round(os.getloadavg()[0], 2),
                'queue_counts': {'대기': rep['대기']['count'], '진행중': rep['진행중']['count'],
                                 '보류': rep['보류']['count'], '제안함': len(rep['제안함'])},
-               'active_workers': workers[:8], 'recent_done_1h': recent, 'nvidia_health': nv}
+               'active_workers': workers[:8], 'recent_done_1h': recent, 'nvidia_health': nv,
+               'expired_accounts': ah_exp, 'cooldown_accounts': ah_cd}
+        try:
+            _za2_p = os.path.expanduser('~/.hermes/state/zero_auto2_metrics.json')
+            if os.path.isfile(_za2_p):
+                _za2 = json.load(open(_za2_p, encoding='utf-8'))
+                if isinstance(_za2, dict):
+                    for _k in ('tokens_1h', 'tokens_24h', 'empty_agent_24h', 'top_caller',
+                               'mapping_drift_count'):
+                        if _k in _za2:
+                            out[_k] = _za2[_k]
+        except Exception:
+            pass
         blob = json.dumps(out, ensure_ascii=False, separators=(',', ':'))
         d = os.path.dirname(out_path)
         fd, tmp = tempfile.mkstemp(dir=d, prefix='.상태요약_', suffix='.tmp')
@@ -201,7 +226,9 @@ def main():
     # 진행중 나이
     stale = []
     files = collections.defaultdict(list)
-    for p in glob.glob(os.path.join(R, '진행중', '**', '*.md'), recursive=True):
+    for p in glob.glob(os.path.join(R, '진행중', '*', '*.md')):
+        if os.path.relpath(p, os.path.join(R, '진행중')).split(os.sep)[0].startswith('_') or '.bak' in os.path.basename(p):
+            continue  # 261222-STAB-STAT1 진행중 범위
         t = open(p, encoding='utf-8', errors='replace').read()
         d = fm(t)
         # 2026-12-13 피클4: 30분 규칙의 '붙잡힌 시간'은 **마지막 활동 이후**로 잰다.

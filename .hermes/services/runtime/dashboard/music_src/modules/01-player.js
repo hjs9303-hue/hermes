@@ -236,7 +236,7 @@
     }
     /* 화면·소리 엇갈림 고치기: 곡이 바뀌는 순간 옛날 가사를 지워요. 가사 판이 열려 있으면 새 곡 가사로 이어서 갈아 끼워요. */
     lyrFollowTrack();
-    t._streamTries = 0; t._directStarted = false; t._directFailed = false;
+    t._streamTries = 0; t._netRetryDone = false; t._directStarted = false; t._directFailed = false;
     unlock();
     if (t.chart && !queueList && S.chartItems && S.chartItems.length){
       queueList = S.chartItems.map(function(it){ return { id: "c" + it.rank, chart: true, rank: it.rank, date: it.date || S.chartDate, title: it.title, artist: it.artist, thumb: it.img, official: it.official, tags: it.tags }; });
@@ -557,13 +557,40 @@
     t._failAt = now;
     if (errName === "NotAllowedError"){ showStatus("재생 버튼을 한 번 더 눌러 주세요", "load"); syncUI(); return; }
     t._streamTries = (t._streamTries || 0) + 1;
+    /* 261222-MUSIC-005: 네트워크가 잠깐 끊긴 곡은 같은 곡을 1회만 다시 이어 틀어요.
+       그래도 실패하면 아래 대체 음원/다음 곡 자동 스킵으로 넘어가요(무한 멈춤 방지). */
+    if (!t._netRetryDone){
+      t._netRetryDone = true;
+      t._failed = false;
+      showStatus("연결이 잠깐 끊겼어요 · 다시 이어 볼게요", "load");
+      var _rtEl = (typeof aud !== "undefined" && aud && String(S._audTrackId) === String(t.id)) ? aud : null;
+      setTimeout(function(){
+        if (S.cur !== t) return;
+        try {
+          if (_rtEl){
+            var _rtPos = _rtEl.currentTime || 0;
+            _rtEl.load();
+            try { if (_rtPos > 0 && isFinite(_rtPos)) _rtEl.currentTime = _rtPos; } catch(e){}
+            var _rtP = _rtEl.play();
+            if (_rtP && _rtP.catch) _rtP.catch(function(err){
+              if (err && err.name === "AbortError") return;
+              handlePlayFail(t, err && err.name);
+            });
+          } else {
+            startStream(t);
+          }
+        } catch(e){ tryAltTrack(t, "net-retry-err"); }
+      }, 1000);
+      syncUI();
+      return;
+    }
     t._failed = true;
     try { clearTimeout(_failTimer); } catch(e){}
     tryAltTrack(t, errName || "stream-err");
     syncUI();
   }
   function startStream(t){
-    S.cur = t; t._failed = false; introSkippedKey = ""; S._resolving = false;
+    S.cur = t; t._failed = false; t._netRetryDone = false; introSkippedKey = ""; S._resolving = false;
     try { eqAutoPick(t); } catch(e){}
     lyrFollowTrack();
     saveResume(true, (typeof resumeSeekTo === "number" && resumeSeekTo > 0) ? resumeSeekTo : 0);

@@ -55,7 +55,15 @@ t = (HOME/".hermes/scripts/backup_orchestrator.py").read_text()
 check("오케스트레이터 FAIL 기록", "FAIL {unit}" in t and "exec-condition" in t)
 # 9) 인증 암호화 백업 (2026-12-21 muse_4): 타이머 등록 + 최근 2일 성공
 r = subprocess.run(["systemctl","--user","is-enabled","auth-backup-encrypted.timer"], capture_output=True, text=True)
-check("인증 암호화 타이머", r.stdout.strip() == "enabled", r.stdout.strip())
+_state = r.stdout.strip()
+_hub_ok = False
+try:
+    _hub = (HOME/".hermes/scripts/timer_hub_27.py").read_text(encoding="utf-8", errors="ignore")
+    _zr = subprocess.run(["systemctl","--user","is-enabled","zero-routines.timer"], capture_output=True, text=True).stdout.strip()
+    _hub_ok = ('"auth-backup-encrypted"' in _hub) and (_zr == "enabled")
+except OSError:
+    pass
+check("인증 암호화 타이머", _state == "enabled" or _hub_ok, _state + (" +hub27(흡수)" if _hub_ok and _state != "enabled" else ""))
 d = log_age_days("auth_backup_encrypted.log", r"AUTH_ENCRYPTED_OK")
 check("인증 암호화 2일 이내 성공", d is not None and d <= 2, f"days={d}")
 msg = f"{time.strftime('%F %T')} QA {'FAIL '+', '.join(fails) if fails else 'PASS 전부 통과'}"

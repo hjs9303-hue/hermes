@@ -96,13 +96,16 @@ def main():
                 txt = _h3.apply_fields(txt, _r, _o, _d)
             except Exception:
                 pass
-            txt = re.sub(r"(?m)^status:.*$", 'status: "보류"', txt, count=1)
+            txt = re.sub(r"(?m)^status:.*$", 'status: "대기"', txt, count=1)  # 2026-12-22 보류 폐지
+            txt = re.sub(r"(?m)^ready:.*$", 'ready: "false"', txt, count=1)
+            if "ready:" not in txt[:2000]:
+                txt = txt.replace("---\n", '---\nready: "false"\n', 1)
             line = ("\n- " + now_iso() + " hold_reason_clean: 자동 격리 표시를 지우지 않고 "
-                    "보류/로 옮겼습니다(261216-09 고리 끊기).\n")
-            hold_dir = ROOT / "보류"
+                    "대기(막힘)로 옮겼습니다(2026-12-22 보류 폐지).\n")
+            hold_dir = ROOT / "대기"
             hold_dir.mkdir(parents=True, exist_ok=True)
             dst = hold_dir / p.name
-            if dst.exists():
+            if dst.exists() and dst.resolve() != p.resolve():
                 dst = hold_dir / (p.stem + "_보류이동.md")
             dst.write_text(txt.rstrip() + line, encoding="utf-8")
             if p != dst and p.exists():
@@ -128,7 +131,7 @@ def main():
         for _, m, _ in clean:
             print(f"  [CLEAN] {m.get('id')}")
         for _, m, _ in held:
-            print(f"  [보류이동] {m.get('id')} (자동 격리 표시 유지)")
+            print(f"  [대기막힘] {m.get('id')} (자동 격리 표시 유지)")
         for i in skip:
             print(f"  [SKIP 결정대기] {i}")
         if a.apply:

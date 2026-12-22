@@ -32,6 +32,30 @@ INVEST_STEPS = [
     ("invest_market", [sys.executable, os.path.join(HOME, "invest/invest_market.py")], 420,
      os.path.join(DASH, "invest_market.json"), "updated"),
 ]
+ORGANIZE = os.path.join(HOME, ".hermes/scripts/invest_folder_organize.py")
+
+
+def run_organize(timeout=180):
+    """INVF-P4: 새 유입 투자파일 5칸 분류 + 중복 해시 아카이브(--incremental, 삭제 0건).
+    새 타이머 없이 이 기존 아침 루틴(invest-dashboard-refresh)에만 붙는다."""
+    if os.getenv("INVF_INCREMENTAL_V1", "1") == "0":
+        print("STEP invest_organize OFF (INVF_INCREMENTAL_V1=0)")
+        return True
+    if not os.path.exists(ORGANIZE):
+        print("STEP invest_organize SKIP (스크립트 없음)")
+        return False
+    try:
+        r = subprocess.run([sys.executable, ORGANIZE, "--incremental", "--apply"],
+                           capture_output=True, text=True, timeout=timeout)
+        lines = (r.stdout or "").strip().splitlines()
+        tail = lines[-1][:200] if lines else ""
+        print(f"STEP invest_organize rc={r.returncode} {tail}")
+        return r.returncode == 0
+    except Exception as e:  # noqa
+        print(f"STEP invest_organize ERROR {str(e)[:160]}")
+        return False
+
+
 EARNINGS_SRC = os.path.join(HOME, ".hermes/data/earnings_db.json")
 EARNINGS_DASH = os.path.join(DASH, "earnings_db.json")
 
@@ -126,6 +150,7 @@ def main():
 
     results = []
     if a.only in ("invest", "all"):
+        results.append(run_organize())
         for name, cmd, timeout, out_path, field in INVEST_STEPS:
             results.append(run_step(name, cmd, timeout, out_path, field))
     if a.only in ("earnings", "all"):

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+
+import sys as _qb_sys; from pathlib import Path as _qb_Path
+if str(_qb_Path(__file__).resolve().parent) not in _qb_sys.path:
+    _qb_sys.path.insert(0, str(_qb_Path(__file__).resolve().parent))
 """queue_board.py v4 — 백로그 큐(폴더형) 로컬 보드. LLM 호출 0.
 
 폴더가 곧 상태다:
@@ -44,15 +48,15 @@ v4 추가 (2026-12-12 뮤즈):
   python3 ~/.hermes/scripts/queue_board.py next --who keyring
   python3 ~/.hermes/scripts/queue_board.py done --id Q2 --summary "..." --files a.pdf,b.pdf
   python3 ~/.hermes/scripts/queue_board.py block --id Q5 --reason "관리자 승인 필요" --decision-owner "총괄팀" --resume-after "2026-12-20"  # 보류 세 칸 필수
-  python3 ~/.hermes/scripts/queue_board.py add --title "..." --owner keyring --priority 9 --content "..."
-  python3 ~/.hermes/scripts/queue_board.py sync
-  python3 ~/.hermes/scripts/queue_board.py normalize        # high/normal → 1/5 정리
+  python3 ~/.hermes/scripts/queue_board.py add --title "..." --owner keyring --priority 2 --content "..."
+  (sync 은퇴 2026-12-22: 옛 상태 파일을 재생성하지 않음)
+  python3 ~/.hermes/scripts/queue_board.py normalize        # priority를 상/중/하 1/2/5로 접기 (백업 후)
   python3 ~/.hermes/scripts/queue_board.py cancel --id AP010 --summary "..."
   python3 ~/.hermes/scripts/queue_board.py handoff --id AP014 --to hermes --summary "..."
   python3 ~/.hermes/scripts/queue_board.py release --id AP067 --resume-after "2026-12-12 04:00" --summary "한도 초기화 대기"
   python3 ~/.hermes/scripts/queue_board.py rework --list        # 가짜 완료 재작업 대기 보기
   python3 ~/.hermes/scripts/queue_board.py rework --id 261213-77 --to keyring_2 --summary "수동 인계"
-우선순위: urgent/high/normal/low → 0/1/5/9 (숫자면 그대로, 모르는 값은 50)
+우선순위 3단계: 상=1(0/P0/1/P1/high) · 중=2(2/3/P2/빈값·기본) · 하=5(4/5/9/normal/low). 원표기는 priority_raw 보존 (261221-CLS3-P1)
 옵션: --root PATH(기본 공용 백로그_큐), --no-event, --who
 
 v8 추가 (2026-12-14, 261214-47):
@@ -162,24 +166,55 @@ QUEUE_ADAPT_BURST_PER_HOUR = int(os.environ.get("QUEUE_ADAPT_BURST_PER_HOUR", "1
 ADAPT_GATE_LOG = Path.home() / ".hermes" / "state" / "adaptive_gate.jsonl"
 
 # 문자열 우선순위 → 숫자 (2026-12-11 수정: high/normal이 int() 실패로 99가 되던 버그)
-PRIORITY_MAP = {"urgent": 0, "highest": 0, "critical": 0,
-                "high": 1, "상": 1,
+PRIORITY_MAP = {"urgent": 0, "highest": 0, "critical": 0, "긴급": 0, "최우선": 0, "p0": 0,
+                "high": 1, "상": 1, "p1": 1,
+                "중": 2, "p2": 2, "p3": 3,
                 "normal": 5, "medium": 5, "보통": 5,
-                "low": 9, "하": 9}
+                "low": 9, "하": 9}  # 2026-12-22 C: P0/긴급=0 최우선, P1/상=1, P2/중=2 (옛 표기가 50으로 떨어지던 버그)
 
 
 def prio_value(raw, default=50):
     """'high' → 1, 'normal' → 5, 'low' → 9, 숫자면 그대로. 모르는 값은 default."""
     if raw is None:
         return default
-    s = str(raw).strip().lower()
+    s = str(raw).strip().strip('"').strip("'").lower()
     if not s:
         return default
     try:
         return int(float(s))
     except ValueError:
+        if re.match(r"^p\d+$", s):
+            return int(s[1:])
         return PRIORITY_MAP.get(s, default)
 
+
+
+PRIO3 = (1, 2, 5)  # 상/중/하 (261221-CLS3-P1)
+
+
+def fold_priority(raw):
+    """기존 priority 표기 → 상/중/하 1/2/5. ticket_class_check.fold_priority와 같은 규칙.
+
+    상=1: 0/P0/1/P1/urgent/critical/highest/high/상
+    중=2: 2/3/P2/빈값/모르는 값 (신규 기본값)
+    하=5: 4/5/7/9/50/99/normal/medium/보통/low/하
+    값 1/2/5를 유지해 기존 게이트 문턱(prio>1 차단 등)은 바꾸지 않는다.
+    """
+    s = str(raw or "").strip().strip('"').strip("'").lower()
+    if s in ("", "2", "3", "p2", "중"):
+        return 2
+    if s in ("0", "p0", "1", "p1", "urgent", "critical", "highest", "high", "상", "긴급", "최우선"):
+        return 1
+    if s in ("4", "5", "7", "9", "50", "99", "normal", "medium", "보통", "low", "하"):
+        return 5
+    m = re.match(r"^p(\d)$", s)
+    if m:
+        return 1 if int(m.group(1)) <= 1 else 2
+    try:
+        n = int(float(s))
+    except ValueError:
+        return 2
+    return 1 if n <= 1 else (2 if n <= 3 else 5)
 
 
 def meta_prio(meta, default=50):
@@ -188,11 +223,21 @@ def meta_prio(meta, default=50):
     티켓마다 적는 이름이 달라서(priority / prio), 한쪽만 읽으면 전부 기본값(50)이 되어
     '우선순위 높은 1건' 선택이 무력해진다 (261212-206 작업 중 발견).
     """
+    base = None
     for k in ("priority", "prio"):
         v = meta.get(k)
         if v is not None and str(v).strip() != "":
-            return prio_value(v, default)
-    return default
+            base = prio_value(v, default)
+            break
+    if base is None:
+        base = default
+    # 2026-12-22 C: 상(1)으로 접힌 티켓 안에서 옛 P0/긴급 원표기는 최우선(0)으로
+    # 살린다. 중/하로 내린 티켓(priority 2/5)은 원표기로 되살리지 않는다.
+    if base <= 1:
+        raw = str((meta or {}).get("priority_raw") or "").strip().strip('"').strip("'").lower()
+        if raw in ("0", "p0", "긴급", "최우선", "urgent", "critical", "highest"):
+            return 0
+    return base
 
 # ---------- 규모 태그 (2026-12-12 지우님 결정: 일 크기별 협업 규칙) ----------
 SIZE_WORDS = {"작음": "작음", "중간": "중간", "큼": "큼",
@@ -253,14 +298,14 @@ def simple_score(meta):
     """261220-V3A: 0원 정수 스코어. 클수록 먼저 집는다.
 
     score = impact*30 + unblocks*20 + size_bonus - retry_penalty*25
-      impact       P0/상=3 · P1/중=2 · 그 밖=1
+      impact       P0/긴급=4 · P1/상=3 · P2/중=2 · 그 밖=1
       unblocks     후속·자식 수(chain 의 '|any|' 꼬리 수, 상한 3)
       size_bonus   light +15 · medium +5 · 큼·우산 -999(실행팀 선점 차단)
       retry_penalty return_count + release_count
     """
     meta = meta or {}
     prio = meta_prio(meta)
-    impact = 3 if prio <= 0 else (2 if prio <= 2 else 1)
+    impact = 4 if prio <= 0 else (3 if prio <= 1 else (2 if prio <= 2 else 1))
     unblocks = 0
     raw = str(meta.get("unblocks") or "").strip()
     if raw.isdigit():
@@ -371,7 +416,7 @@ def quad_info(meta, body="", mtime_h=None, now=None):
 
     u = 0                                    # 긴급도 — 지금 해야 하는 이유
     if prio <= 0:
-        u += 6; why_u.append("prio<=0")
+        u += 8; why_u.append("prio0긴급")
     elif prio <= 1:
         u += 5; why_u.append("prio1")
     elif prio <= 2:
@@ -406,7 +451,9 @@ def quad_info(meta, body="", mtime_h=None, now=None):
         u += 3; why_u.append("장애낱말")
 
     i = 0                                    # 중요도 — 해 두면 남는 것
-    if prio <= 1:
+    if prio <= 0:
+        i += 5; why_i.append("prio0긴급")
+    elif prio <= 1:
         i += 4; why_i.append("prio1")
     elif prio <= 2:
         i += 3; why_i.append("prio2")
@@ -961,6 +1008,22 @@ def write_fm(path, meta, body, updates=None):
                     meta[_rk] = _prev_meta[_rk]
         except Exception:
             pass
+    # 261221-CLS3-P1: 머리말 쓰기 단일 관문에서 priority를 1/2/5로 접는다.
+    # 제안함 승격·선점·반납 등 어느 경로로 써도 3단계 밖 값이 남지 않는다.
+    # 완료/취소는 역사라 건드리지 않고, 머리말 없는 파일(meta에 id 없음)도 건드리지 않는다.
+    _segs = set(Path(path).parts)
+    if meta.get("id") and not (_segs & {"완료", "취소"}) \
+            and str(meta.get("status") or "").strip() not in ("완료", "취소"):
+        _raw_p = meta.get("priority")
+        if _raw_p is None or str(_raw_p).strip() == "":
+            _raw_p = meta.get("prio")
+        _folded_p = fold_priority(_raw_p)
+        if str(_raw_p or "").strip() not in ("1", "2", "5") and str(_raw_p or "").strip():
+            meta["priority_raw"] = str(_raw_p).strip()
+        meta["priority"] = str(_folded_p)
+        # prio(감독관 배정 우선순위)는 priority와 별도 값이라 따로 접는다.
+        if str(meta.get("prio") or "").strip():
+            meta["prio"] = str(fold_priority(meta.get("prio")))
     lines = "".join(f'{k}: "{v}"\n' if k not in ("priority",) and not str(v).isdigit()
                     else f"{k}: {v}\n" for k, v in meta.items())
     text = f"---\n{lines}---\n{body}"
@@ -1050,14 +1113,8 @@ def _invalidate_file_cache():
     _FILE_LIST_CACHE["ts"] = 0.0
 
 
-# ---------- 261218-RC01 P0-1 (pickle_2): queue_ledger.db(DB11) 읽기 연결 ----------
-# 큐 판정이 NAS 폴더를 여러 번 glob/rglob 하던 자리를 장부(SQLite, ~/.hermes/state/queue_ledger.db) 읽기 1회로
-# 바꾼다. 장부는 hq_check_all 5분 묶음(queue_ledger.py)이 폴더를 그대로 비춘 거울이다.
-# 장부가 없거나, 오래됐거나(기본 15분), 읽기에 실패하면 None 을 돌려주고 호출부는 예전 폴더 스캔으로
-# 그대로 내려간다(폴백). QUEUE_LEDGER=0 으로 끌 수 있다.
-LEDGER_DB = Path(os.path.expanduser("~/.hermes/state/queue_ledger.db"))
-LEDGER_MAX_AGE_SEC = int(os.environ.get("QUEUE_LEDGER_MAX_AGE_SEC", "900"))
-_LEDGER_MEMO = {"sig": None, "at": 0.0, "rows": None}
+# ---------- 옛 장부 읽기 은퇴 (2026-12-22 A) ----------
+# 정본은 폴더 + queue.db. 옛 장부 파일은 보관 은퇴돼 읽지 않는다.
 
 
 # ---------- 261220-V3A: SQLite WAL 접속 + BEGIN IMMEDIATE 지터 재시도 ----------
@@ -1123,46 +1180,6 @@ def _qdb_write(con, fn, attempts=None):
                 return False, e, attempt + 1
             time.sleep(0.03 * (2 ** attempt) + random.uniform(0, 0.02))
     return False, last, n
-
-
-def _ledger_rows(max_age=None):
-    """장부(DB11)의 tickets 행과 장부 나이(초)를 돌려준다. 못 읽거나 오래됐으면 None."""
-    if str(os.environ.get("QUEUE_LEDGER", "1")).strip() == "0":
-        return None
-    try:
-        st = LEDGER_DB.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-        now_t = time.time()
-        if _LEDGER_MEMO["sig"] == sig and (now_t - _LEDGER_MEMO["at"]) < 5.0 and _LEDGER_MEMO["rows"] is not None:
-            rows = _LEDGER_MEMO["rows"]
-        else:
-            import sqlite3
-            con = _qdb_connect(LEDGER_DB, readonly=True)  # 261220-V3A: busy_timeout 고정
-            try:
-                rows = con.execute(
-                    "SELECT id, status, folder, owner, ready, title, mtime, seen_at FROM tickets").fetchall()
-            finally:
-                con.close()
-            _LEDGER_MEMO.update(sig=sig, at=now_t, rows=rows)
-        if not rows:
-            return None
-        newest = max(float(r[7] or 0) for r in rows)
-        age = now_t - newest
-        limit = LEDGER_MAX_AGE_SEC if max_age is None else max_age
-        if age > limit:
-            return None
-        return ([{"id": r[0], "status": r[1], "folder": r[2], "owner": r[3], "ready": r[4],
-                  "title": r[5], "mtime": r[6], "seen_at": r[7]} for r in rows], age)
-    except Exception:
-        return None
-
-
-def _ledger_ids(folder, max_age=None):
-    """장부의 폴더별 id 집합. 장부를 못 쓰면 None(호출부 폴더 스캔 폴백)."""
-    snap = _ledger_rows(max_age)
-    if not snap:
-        return None
-    return {str(r.get("id") or "") for r in snap[0] if r.get("folder") == folder}
 
 
 _ACTIVE_TARGET_MEMO = {"key": None, "at": 0.0, "rows": []}
@@ -1280,6 +1297,29 @@ def active_files(root):
     _FILE_LIST_CACHE["active"] = out
     _FILE_LIST_CACHE["ts"] = now
     return out
+
+
+def auto_tag_ticket(title, content="", name=""):
+    """261222-108 N5: 제목·본문 키워드로 기본 프로젝트 태그를 정한다(미지정·기타 방지).
+    제목의 키워드를 본문보다 무겁게 세고, 긴 키워드일수록 점수를 더 준다."""
+    if _rollback_108():
+        return done_project_of(name, str(title or "") + " " + str(content or ""))
+    t = str(title or "").lower()
+    b = (str(content or "")[:600] + " " + str(name or "")).lower()
+    best, bscore = "", 0
+    for proj, kws in _DONE_PROJECT_RULES:
+        sc = 0
+        for k in kws:
+            kk = str(k).lower()
+            if not kk:
+                continue
+            if kk in t:
+                sc += 3 * len(kk)
+            elif kk in b:
+                sc += len(kk)
+        if sc > bscore:
+            best, bscore = proj, sc
+    return best or "협업관제_큐구조"
 
 
 def done_files(root):
@@ -1659,6 +1699,51 @@ def _norm_who(who):
     return (who or "").strip().lower()
 
 
+# ---------- 261222-108: 퇴역 이름(teams.json retired + team_bus.RETIRED_EXTRA) ----------
+def _rollback_108():
+    """261222-108 롤백 스위치: QUEUE_ROLLBACK_108=1 이면 이 티켓이 넣은 세 동작을 끈다."""
+    return os.environ.get("QUEUE_ROLLBACK_108", "") == "1"
+
+
+def _retired_names():
+    """퇴역한 에이전트 이름 집합. registry/teams.json retired + team_bus.RETIRED_EXTRA."""
+    out = set()
+    try:
+        d = json.load(open(os.path.expanduser("~/.hermes/registry/teams.json"), encoding="utf-8"))
+        out |= {str(x).strip().lower() for x in (d.get("retired") or [])}
+        for k in (d.get("retired_display_names") or {}):
+            out.add(str(k).strip().lower())
+        out |= {str(x).strip().lower() for x in (d.get("retired_display_names") or {})}
+    except Exception:
+        pass
+    try:
+        import team_bus as _tb
+        out |= {str(x).strip().lower() for x in getattr(_tb, "RETIRED_EXTRA", set())}
+    except Exception:
+        pass
+    return out
+
+
+def retired_who_block(who):
+    """퇴역 이름이면 안내 문구, 아니면 ''. 퇴역 이름이 현역 별칭이면 그 이름으로 안내한다."""
+    w = _norm_who(who)
+    if not w:
+        return ""
+    if _rollback_108() or w not in _retired_names():
+        return ""
+    hint = ""
+    try:
+        d = json.load(open(os.path.expanduser("~/.hermes/registry/teams.json"), encoding="utf-8"))
+        for key in ("legacy_aliases", "retired_display_names"):
+            v = (d.get(key) or {}).get(w)
+            if v:
+                hint = str(v); break
+    except Exception:
+        pass
+    return ("RETIRED_WORKER:%s: 퇴역한 에이전트 이름은 티켓을 가져갈 수 없습니다."
+            % w) + (" (현역 이름: %s)" % hint if hint else "")
+
+
 def _is_hermes_lane(owner):
     return (owner or "").strip().lower().split("_")[0] == "hermes"
 
@@ -1956,7 +2041,7 @@ def _done_ids(root):
         for p in d.rglob("*.md"):
             if ".bak" in p.name or p.name.startswith("."):
                 continue
-            m = re.match(r"^(?:auto_)?([0-9]{6}-[0-9A-Za-z]+)_", p.name)
+            m = re.match(r"^(?:auto_)?([0-9]{6}(?:-[0-9A-Za-z]+)+)_", p.name)
             if m:
                 ids.add(m.group(1).upper())
                 continue
@@ -1981,7 +2066,7 @@ def _dep_ids(raw):
     게이트는 전체 문자열을 한 번호로 봐서 JSON 선행이 영영 안 풀렸다.
     """
     out = []
-    for x in re.findall(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?", str(raw or "")):
+    for x in re.findall(r"\d{6}(?:-[A-Za-z0-9]+)+", str(raw or "")):
         if x not in out:
             out.append(x)
     return out
@@ -2869,7 +2954,7 @@ def parse_chain(meta):
         size = size_value(f[3]) if len(f) > 3 else ""
         resume = f[4] if len(f) > 4 and f[4] else ""
         out.append({"title": title, "owner": owner,
-                    "prio": prio_value(prio_raw, 5), "size": size, "resume": resume})
+                    "prio": fold_priority(prio_raw), "size": size, "resume": resume})
     return out
 
 
@@ -2901,6 +2986,20 @@ def spawn_chain(root, parent_id, meta, who, summary, no_event=False, dry=False):
         name = f"auto_chain_{parent_id}_{i}_{slug}.md"
         if name in already:
             continue
+        # 261222-SLIM-BYPASS1: spawn_chain()도 slim_gates 24h 중복·일일 상한 통과 필수 (AUTO_BYPASS_GATE=0 OFF)
+        if os.getenv("AUTO_BYPASS_GATE", "1") == "1":
+            try:
+                import sys as _s_bp
+                _bp_dir = str(Path.home() / ".hermes/shared/lib")
+                if _bp_dir not in _s_bp.path:
+                    _s_bp.path.insert(0, _bp_dir)
+                from slim_gates import allow_ticket_create as _bp_allow
+                _bp_ok, _bp_reason = _bp_allow("auto_chain", f"{parent_id}:{it['title']}")
+                if not _bp_ok:
+                    print(f"🚫 [AUTO_BYPASS_GATE:{_bp_reason}] 연쇄 생성 억제: {name}")
+                    continue
+            except Exception:
+                pass
         # 261220-키링: 번호는 예약 잠금 발급기(alloc_id)로 받는다.
         # 예전엔 next_ticket_id 를 그대로 불러, 같은 순간에 두 프로세스가 만들면
         # 같은 번호가 나왔다(실측: 261220-1166 이 대기·완료에 동시 존재).
@@ -2943,10 +3042,7 @@ def spawn_chain(root, parent_id, meta, who, summary, no_event=False, dry=False):
                 pass
             say(f"[연쇄] {parent_id}: 열린 후속 {_chain_open}건 상한이라 새 파일 없이 합쳤습니다.")
             continue
-        _route = "대기"  # 2026-12-21 보류 급증 차단: 상한이면 위에서 기록 합침, 아니면 대기만
-        if _route == "보류":
-            lines = lines.replace('status: "대기"', 'status: "보류"')
-            body += f"\n- 흐름제어: 대기 {len(_wait)}건·연쇄후속 {_chain_wait}건이라 보류로 보냄(대기 줄면 자동 복귀)\n"
+        _route = "대기"  # 2026-12-21 보류 급증 차단: 상한이면 위에서 기록 합침, 아니면 대기만 (2026-12-22 C: 닿지 않는 status:보류 분기 제거)
         dest = root / _route / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(f"---\n{lines}---\n{body}", encoding="utf-8")
@@ -3125,7 +3221,7 @@ def create_from_pool(root, who, no_event):
         body = item.get("body") or f"# {item.get('title', pid)}\n"
         body = body.replace("{date}", now.strftime("%Y-%m-%d"))
         meta = {
-            "id": tid, "owner": who, "priority": prio_value(item.get("priority", 50)),
+            "id": tid, "owner": who, "priority": fold_priority(item.get("priority", 2)),
             "status": "대기", "est": item.get("est", "30분"), "created": now_iso(),
             "source": f"상시 순환 풀({POOL_NAME}) 자동 생성 — 대기 고갈",
             "pool_id": pid,
@@ -3611,399 +3707,10 @@ def _verify_baseline_classify(out, patterns):
     new = [ln for ln in fail if ln not in known]
     return known, new
 
-def cmd_add(a):
-    root = a.root
-    _tid = getattr(a, 'id', None) or ''
-    if _tid:
-        _hit = _global_id_exists(_tid, root)
-        if _hit:
-            print(f'🚫 [중복 ID 차단] {_tid} 이미 존재함')
-            return 1
-    if a.id:
-        tid = a.id
-    else:
-        # 261215-177: 선작업(prework_supply)과 일반 add 가 같은 발급기(예약 잠금 포함)를 쓰게 합친다.
-        try:
-            from ticket_number import alloc_id as _alloc_id
-            tid = _alloc_id(root)
-        except Exception:
-            tid = next_ticket_id(root)
-    if not a.id and _global_id_exists(tid, root):
-        # 261215-177: 자동 번호도 한 번 더 확인한다(동시 발급·다른 폴더 누락 대비).
-        for _try in range(5):
-            tid = next_ticket_id(root)
-            if not _global_id_exists(tid, root):
-                break
-        else:
-            print(f'🚫 [중복 ID 차단] 자동 번호 {tid} 가 이미 존재함')
-            return 1
-    title = a.title.strip()
-    _exempt = bool(getattr(a, "approved", False)) or (getattr(a, "source", "") or "").strip() in ("지시", "jiwoo", "승인", "approved")
-    # 261214-33: 고정 상한 대신 적응형 문. 지시·결재 승인 건과 번호를
-    # 직접 지정한 건은 지금처럼 예외다.
-    _src = (getattr(a, "source", "") or "queue_board add").strip()
-    # 261220-1325: 자동 발행분은 priority 0~1 이어도 긴급 예외로 보지 않는다.
-    # 사람이 직접 올린 긴급·사용자 승인 건만 예외(prio 0~1 통과)로 남긴다.
-    _is_auto_issue = _auto_issue(a, title)
-    # 2026-12-21 muse_3: 보류·제안함 과잉이면 반복 후속은 문이 열려 있어도 새 파일 없이 합친다.
-    if _is_auto_issue and re.search(r"후속|영향도|도움말|인자|입력값\s*검증|방어", title):
-        _pn = len(list((root / "제안함").glob("*.md"))) if (root / "제안함").exists() else 0
-        _hn = len(list((root / "보류").glob("*.md"))) if (root / "보류").exists() else 0
-        if _pn >= 20 or _hn >= 80:
-            with open(root.parent / "제안_상한_기록.md", "a", encoding="utf-8") as _lf:
-                _lf.write(f"- {now_iso()} 합침(새 파일 없음, 제안함 {_pn}·보류 {_hn}): {title} / 출처 {_src}\n")
-            say(f"[합침] 반복 후속은 새 파일 없이 대표 기록에 합쳤습니다: {title}")
-            return 0
-    _gate_scope = prio_value(getattr(a, "priority", None), 9) > 1 or _is_auto_issue
-    if _gate_scope:  # 승인 건도 흐름상한 적용(긴급 제외)
-        _gate = _adaptive_gate(root, _src)
-        _adaptive_gate_log(_src, _gate, root)
-        if not _gate["open"]:
-            _safe_cap = re.sub(r"[^\w가-힣]+", "_", title)[:40].strip("_") or "작업"
-            # 261220-1325: 연쇄 후속은 제안함이 아니라 보류로 보낸다.
-            _chain = _is_chain_followup(a, title)
-            _where = "기록합침" if _chain else "제안함"
-            _pdoc = None
-            try:
-                if _chain:
-                    # 2026-12-21 보류 급증 차단: 연쇄 후속은 새 보류 파일을 만들지 않고 기록으로 합친다.
-                    with open(root.parent / "후속_상한_기록.md", "a", encoding="utf-8") as _lf:
-                        _lf.write(f"- {now_iso()} 연쇄후속 합침(새 파일 없음): {title} / 출처 {_src}\n")
-                    say(f"[합침] 연쇄 후속은 새 파일 없이 후속 기록에 합쳤습니다: {title}")
-                    if not a.no_event:
-                        post_event({"source": "queue_board", "to": "all",
-                                    "task": "[합침] 연쇄 후속 새 파일 없이 기록 합침",
-                                    "status": "notice",
-                                    "summary": f"{_gate['reason']}. 후속 '{title}'은 기록으로 합쳤습니다."})
-                    return 0
-                # 2026-12-21 muse_3: 제안함·보류가 완료보다 빨리 늘면 새 파일 없이 대표 기록에 합친다.
-                _prop_n = len(list((root / "제안함").glob("*.md"))) if (root / "제안함").exists() else 0
-                _hold_n = len(list((root / "보류").glob("*.md"))) if (root / "보류").exists() else 0
-                _repeat = bool(re.search(r"후속|영향도|도움말|인자|입력값\s*검증|방어", title))
-                if _prop_n >= 20 or _hold_n >= 80 or (_is_auto_issue and _repeat):
-                    with open(root.parent / "제안_상한_기록.md", "a", encoding="utf-8") as _lf:
-                        _lf.write(f"- {now_iso()} 합침(새 파일 없음, 제안함 {_prop_n}·보류 {_hold_n}): {title} / 출처 {_src}\n")
-                    say(f"[합침] 제안함·보류 상한이라 새 파일 없이 대표 기록에 합쳤습니다: {title}")
-                    return 0
-                _pdir = root / _where
-                _pdir.mkdir(parents=True, exist_ok=True)
-                _pdoc = _pdir / f"{datetime.now().strftime('%Y-%m-%d')}_queue_board_적응형문_{_safe_cap}.md"
-                if not _pdoc.exists():
-                    _extra = ""
-                    if _chain:
-                        _extra = ("---\n"
-                                  f"id: \"{tid}\"\n"
-                                  f"title: \"{title}\"\n"
-                                  "owner: \"any\"\n"
-                                  "status: \"보류\"\n"
-                                  f"source: \"{_src}\"\n"
-                                  "blocked_reason: \"흐름상한(연쇄후속은 보류) — 261220-1325\"\n"
-                                  f"created: \"{now_iso()}\"\n"
-                                  "---\n")
-                    _pdoc.write_text(
-                        _extra
-                        + f"# {title}\n\n적응형 문이 닫혀 티켓 대신 {_where}에 저장했습니다(출처 {_src}).\n\n"
-                        + f"- 판정: {_gate['kind']}\n- 사유: {_gate['reason']}\n"
-                        + f"- 대기: {_gate['wait']}건 · 최근 하루 완료: {_gate['done_24h']}건 · 최근 하루 생성: {_gate['created_24h']}건\n"
-                        + f"- 우선순위: {a.priority}\n- 규모: {a.size or '미지정'}\n- 원안 담당: {a.owner}\n"
-                        + f"- 자동 발행 여부: {'자동' if _auto_issue else '사람'}\n- 연쇄후속: {'예' if _chain else '아니오'}\n\n"
-                        + f"## 내용\n\n{getattr(a, 'content', '')}\n"
-                        + ("\n## 합격 기준(DoD)\n- " + (
-                            _dod_one_line(getattr(a, 'dod', ''))
-                            or _dod_extract(getattr(a, 'content', ''), title)
-                            or _dod_derive(title, getattr(a, 'verify_cmd', ''))) + "\n"), encoding="utf-8")
-                say(f"[{'보류' if _chain else '제안'}] 적응형 문 닫힘({_gate['kind']}): {_gate['reason']} — 대기 대신 {_where}에 저장: {_pdoc.name}")
-            except Exception as _e:
-                say(f"[skip] 적응형 문 닫힘({_gate['kind']}): {_gate['reason']} ({_e})")
-            if not a.no_event:
-                _breaker = _gate["kind"] in ("사고차단기", "폭주차단기")
-                post_event({"source": "queue_board", "to": "all" if _breaker else "pickle",
-                            "task": f"[{'차단기' if _breaker else '적응형 문'}] {_src} 새 티켓을 만들지 않았습니다",
-                            "status": "notice",
-                            "summary": (f"{_gate['reason']}. 새 티켓 '{title}'은 {_where}에 남겼습니다. "
-                                        + ("이 출처는 사람이 확인할 때까지 정지 후보입니다." if _breaker
-                                           else "대기가 짧아지면 문은 저절로 다시 열립니다."))})
-            return 0
-    _body_chk = str(getattr(a, "body", "") or "") + " " + str(getattr(a, "content", "") or "") + " " + title
-    _files_chk = set(re.findall(r'[\w\-./]+\.(?:py|html|js|css|sh|md)', _body_chk))
-    _big_size = (str(getattr(a, "size", "") or "").strip() == "큼")
-    # 261218-30 (#37673-3): --approved(지시·결재 승인) 티켓은 큰 티켓 형식 거절을 면제한다.
-    if ((_big_size or len(_files_chk) >= 3) and not getattr(a, "force", False)
-            and not getattr(a, "approved", False)):
-        say("[거절] 큰 티켓: 규모가 큼이거나 파일이 3개 이상입니다. 단계별로 쪼개서 발행하세요(한 장에 파일 1~2개, 규모 작음~중간). 각 장은 10분~30분에 끝나야 하고, 부모 번호를 본문에 적으세요. 정말로 쪼갤 수 없는 일이면 --force 를 붙이세요.")
-        return 3
-    if not _exempt and not getattr(a, "id", None) and not getattr(a, "force", False):
-        _cx = _complexity_gate(title, _body_chk)
-        if _cx:
-            say(_cx)
-            return 4
-    safe = re.sub(r"[^\w가-힣]+", "_", title)[:40].strip("_") or "작업"
-    # _filebase_guard: --file 은 티켓 파일명 자리다. 절대경로가 오면 root 밖에
-    # 엉뚱한 파일을 쓰므로 파일명만 취한다(2026-12-15 keyring1-1 실사고).
-    # 261220-1290: --file 에 .md 가 아닌 이름(.py/.js/.html 등)이 오면 티켓 파일명으로 쓰지 않는다.
-    # 파일명이 .md 가 아니면 대기 목록(glob *.md)에서 빠져 영영 안 잡힌다. 그 값은 대상 파일 힌트로만 남긴다.
-    _file_arg = os.path.basename(str(a.file).strip()) if a.file else ""
-    _file_arg_target = ""
-    if _file_arg and _file_arg.lower().endswith(".md"):
-        name = _file_arg
-    else:
-        name = f"auto_{tid}_{safe}.md"
-        if _file_arg:
-            _file_arg_target = _file_arg
-    # 261217-9910: 제목이 [선작업] 이면 보조 레인에 만든다(대기 숫자를 부풀리지 않게).
-    _dest_dir = prework_lane_dir(root) if str(title).strip().startswith("[선작업]") else (root / "대기")
-    _dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = _dest_dir / name
-    if dest.exists():
-        say(f"[error] 이미 같은 이름의 티켓이 있습니다: {dest}")
-        return 2
-    now = datetime.now().astimezone()
-    size = size_value(getattr(a, "size", ""))
-    if getattr(a, "size", "") and not size:
-        say(f"[warn] 규모 '{a.size}' 를 못 읽었습니다. 작음/중간/큼 중 하나로 적어 주세요 (미지정으로 저장).")
-    # 261215-59: 새 티켓을 특정 담당으로 고정하려면 사유가 있어야 한다. 없으면 any 로 되돌린다.
-    _owner = (a.owner or "any").lower()
-    if _owner not in ("any", ""):
-        _reason = (getattr(a, "assign_reason", "") or "").strip()
-        if not _reason:
-            say(f"[담당] '{_owner}' 고정에 사유가 없어 any(공용 풀)로 만들었습니다 — "
-                f"고정하려면 --assign-reason '<사유>' 를 붙이세요(261215-59).")
-            _owner = "any"
-    meta = {"id": tid, "owner": _owner, "priority": prio_value(a.priority, 9),
-            "status": "대기", "size": size, "est": a.est or "30분", "created": now_iso(),
-            "title": title, "project": done_project_of(name, title + " " + (a.content or "")),  # 2026-12-17 프로젝트 연계
-            "source": a.source or "queue_board add"}
-    if _file_arg_target and not meta.get("target_file"):
-        meta["target_file"] = _file_arg_target
-    # 261219-475: depends_on/after 가 일꾼명이면 비티켓 ID라 입구에서 차단한다.
-    _dep_in = str(getattr(a, "depends_on", "") or "").strip().strip("\"'")
-    if _dep_in:
-        if re.match(r"^(keyring|pickle|muse|hermes|gemini|queing|queuing|nvidia)(_|$|\d)", _dep_in.lower()):
-            say(f"[차단] depends_on '{_dep_in}' 은 일꾼 이름입니다. 선행 티켓 번호를 적으세요(261219-475).")
-            return 5
-        # PROP-626: '["261220-A", "261220-B"]' 목록 문자열을 쉼표 나열로 정규화한다.
-        # 예전에는 원문 그대로 저장돼 문자열 비교 소비자(resume 해제 등)가 선행을 못 읽었다.
-        _dep_ids_in = _dep_ids(_dep_in)
-        if _dep_ids_in:
-            meta["depends_on"] = ",".join(_dep_ids_in)
-            if meta["depends_on"] != _dep_in:
-                say(f"[입구] depends_on 목록 문자열 정규화: {_dep_in} -> {meta['depends_on']}")
-        elif _dep_in.strip("[] \t") in ("", "none", "null"):
-            pass  # 빈 목록은 선행 없음으로 버린다
-        else:
-            say(f"[warn] depends_on '{_dep_in}' 에서 티켓 번호를 못 읽었습니다 — "
-                "예: 261221-ABC1 또는 261221-ABC1,261221-DEF2 로 적으세요.")
-            meta["depends_on"] = _dep_in
-    # 261219-475: --approved 티켓은 대상 파일이 444 잠금이어도 ready:true 로 즉시 개방한다.
-    if getattr(a, "approved", False):
-        meta["ready"] = "true"
-    if (getattr(a, "assign_reason", "") or "").strip():
-        meta["assign_reason"] = a.assign_reason.strip()
-    if a.verify_cmd:
-        meta["verify_cmd"] = a.verify_cmd
-        meta["verify_source"] = "지정"
-    else:
-        _auto_v = derive_verify_cmd(title, a.content or "")
-        if _auto_v:
-            meta["verify_cmd"] = _auto_v
-            meta["verify_source"] = "자동"
-            say("[검사] 기본 검사를 자동으로 붙였습니다: " + _auto_v)
-    if meta.get("verify_cmd"):
-        meta["verify_level"] = str(verify_level(meta["verify_cmd"]))
-    # 261219-482 입구 관문: 신규 add 는 verify_cmd 와 레시피 태그가 있어야 대기 등록.
-    # --approved/지시 승인(_exempt)과 --force 긴급 우회는 막지 않는다. 기존 대기 소급 차단 없음.
-    _recipe = str(getattr(a, "recipe", "") or "").strip().lower()
-    if not _recipe:
-        _m = re.search(r"(?:recipe|레시피)\s*[:：]?\s*(10|[1-9]|custom)", (a.content or "") + " " + title, re.I)
-        _recipe = _m.group(1).lower() if _m else ""
-    if _recipe:
-        meta["recipe"] = _recipe
-    # 261221 muse_4: 입구 기본값 — 누락으로 발행을 막지 않고 기본값을 부여해 알린다.
-    if not meta.get("verify_cmd"):
-        meta["verify_cmd"] = "true"
-        meta["verify_source"] = "자동기본"
-        meta["verify_level"] = "1"
-        say("[입구] verify_cmd 누락 — 기본값 true 부여. 완료 시 증거 기록 필수.")
-    if _recipe not in [str(i) for i in range(1, 11)] + ["custom"]:
-        meta["recipe"] = "custom"
-        say("[입구] recipe 누락 — 기본값 custom 부여.")
-    # 261220-COLLAB3: 1줄 합격 기준(DoD) 자동 부착·검증.
-    # 지정(--dod) > 본문 합격/완료 기준 줄 > verify_cmd 기반 자동. 기존 티켓 소급 없음.
-    _dod_raw = str(getattr(a, "dod", "") or "").strip()
-    _dod = _dod_one_line(_dod_raw)
-    if _dod_raw and not _dod and not _exempt and not getattr(a, "force", False):
-        say("[차단] 입구 관문(261220-COLLAB3): --dod 가 비었거나 자리표시자입니다 — "
-            "1줄 합격 기준을 적어 다시 발행하세요. 예: --dod '검사 통과 + 증거 기록'")
-        return 7
-    if _dod:
-        meta["dod"] = _dod
-        meta["dod_source"] = "지정"
-    else:
-        _dod_body = _dod_extract(a.content or "", title)
-        if _dod_body:
-            meta["dod"] = _dod_body
-            meta["dod_source"] = "본문추출"
-        else:
-            meta["dod"] = _dod_derive(title, meta.get("verify_cmd"))
-            meta["dod_source"] = "자동"
-            say("[입구] 합격 기준(DoD) 누락 — 자동 부착: " + meta["dod"]
-                + " (더 정확히 하려면 --dod '1줄 합격 기준' 을 붙이세요)")
-    if not _exempt and not getattr(a, "force", False):
-        _missing = []
-        if not meta.get("verify_cmd"):
-            _missing.append("verify_cmd")
-        if _recipe not in [str(i) for i in range(1, 11)] + ["custom"]:
-            _missing.append("recipe(1~10/custom)")
-        if _missing:
-            say("[차단] 입구 관문(261219-482): " + ", ".join(_missing) + " 누락 — --verify-cmd 와 --recipe 1~10/custom 을 붙여 다시 발행하세요.")
-            return 6
-    # 261218 지우님 지시: 가벼운 작업 구별(tier: light) — 지원팀·엔비디아 레인이 선작업 겸 즉시 처리
-    if not meta.get("tier"):
-        _ts = title + " " + (a.content or "")[:600]
-        _heavy_kw = re.search(r"모듈\s*분리|대규모|재설계|마이그레이션|설치|인증|비밀|결제|삭제|전면\s*전환", _ts)
-        _light_kw = re.search(r"조사|검수|정리|요약|목록|색인|매핑|대조|가이드|규칙|문서|라벨|오탈자|표기|확인", _ts)
-        if not _heavy_kw and (_light_kw or str(getattr(a, "size", "") or "").upper() == "S"):
-            meta["tier"] = "light"
-        elif _heavy_kw:
-            meta["tier"] = "heavy"
-        else:
-            meta["tier"] = "normal"
-    if not meta.get("stage"):
-        meta["stage"] = "실행" if meta.get("tier") == "light" else "선작업"
-    # 261218 피클2: target_file 자동 추론 (동일 파일 동시 선점 충돌 방지)
-    if not meta.get("target_file"):
-        _s = title + " " + (a.content or "")[:1500]
-        _hits = []
-        for _fn in ("music.html", "shift.html", "index.html", "collab.html", "invest.html", "study.html", "aptech.html", "life.html", "news2.html", "queue_board.py", "factory_supervisor.py"):
-            if _fn in _s:
-                _hits.append(_fn)
-        if not _hits:
-            for _kws, _fn in ((("뮤직", "MuseWave", "음악앱"), "music.html"), (("교번",), "shift.html"), (("투자앱", "투자"), "invest.html"), (("공부앱", "공부방"), "study.html"), (("협업관제",), "collab.html"), (("앱테크",), "aptech.html"), (("대시보드", "메인 홈"), "index.html")):
-                if any(k in _s for k in _kws):
-                    _hits.append(_fn)
-                    break
-        if _hits:
-            meta["target_file"] = ", ".join(_hits[:3])
-    # 261218-2차개선: 생성 시 target_file 실재 확인 및 이름 보정(없는 파일은 경고)
-    if meta.get("target_file"):
-        _tf_parts = [x.strip() for x in str(meta["target_file"]).split(",") if x.strip()]
-        _tf_new = []
-        _tf_miss = []
-        for _tf_x in _tf_parts:
-            _tf_got = _resolve_target_name(_tf_x)
-            if _tf_got:
-                _tf_new.append(_tf_got)
-            else:
-                _tf_new.append(_tf_x)
-                if not os.path.exists(os.path.expanduser(_tf_x)) and not os.path.exists(_tf_x):
-                    _tf_miss.append(_tf_x)
-        if _tf_new:
-            meta["target_file"] = ", ".join(_tf_new)
-        if _tf_miss:
-            say(f"[warn] files/target_file 오기입 의심: {', '.join(_tf_miss)} 실제 파일 없음 — "
-                "철자·경로를 확인해 files:/target_file: 값을 고치세요.")
-    # PROP-626: 본문에 적은 files:/target_file: 도 입구에서 검사한다.
-    # 오기입이면 경고하고, 메타가 비어 있으면 본문 값을 승격해 파일 잠금이 비지 않게 한다.
-    _body_files626 = _body_target_files(a.content or "")
-    for _bf626 in _body_files626:
-        if not _resolve_target_name(_bf626) and not os.path.exists(os.path.expanduser(_bf626)):
-            say(f"[warn] files 오기입 의심: '{_bf626}' 실제 파일 없음 — "
-                "철자·경로를 확인해 files:/target_file: 값을 고치세요.")
-    if _body_files626 and not meta.get("files") and not meta.get("target_file"):
-        meta["target_file"] = ", ".join(_body_files626[:3])
-    # 261218 피클2: 미모듈화 통파일이면 모듈 분리 티켓 완료 뒤로 자동 연계
-    if not meta.get("depends_on") and meta.get("target_file") and "모듈 분리" not in title:
-        _mod_map = {
-            "index.html": ("index_src", "261218-9942"),
-            "collab.html": ("collab_src", "261218-9943"),
-            "aptech.html": ("aptech_src", "261218-9944"),
-            "study.html": ("study_src", "261218-9945"),
-        }
-        _dash = Path("/home/fred9303/.hermes/services/runtime/dashboard")
-        for _hf, (_sd, _mid) in _mod_map.items():
-            if _hf in str(meta["target_file"]) and not list((_dash / _sd / "modules").glob("*.js")):
-                meta["depends_on"] = _mid
-                break
-    # AA023 연쇄 기본화(2026-12-19): 새 본티켓은 완료 시 후속작업 연쇄가 기본으로 붙는다.
-    # [후속]/[선작업] 자체에는 붙이지 않아 무한 연쇄를 막는다. 1장 3단계는 본문 단계로만 둔다.
-    if not meta.get("chain") and not title.startswith(("[후속]", "[선작업]")):
-        _ct = re.sub(r'[|;"\n\r]+', ' ', title).strip()[:80]
-        meta["chain"] = chain_line_for(_ct, title, a.content or "", meta.get("target_file") or "")
-    lines = "".join(f'{k}: "{v}"\n' if k not in ("priority",) and not str(v).isdigit()
-                    else f"{k}: {v}\n" for k, v in meta.items())
-    body = a.content or f"# {title}\n"
-    # 261220-COLLAB3: 본문에도 합격 기준 절을 남겨 검수자가 머리말 없이 보게 한다.
-    if meta.get("dod") and "합격 기준(DoD)" not in body:
-        body = body.rstrip() + "\n\n## 합격 기준(DoD)\n- " + meta["dod"] + "\n"
-    # 261216-94: 조사지도 참조 자동 주입 (한 번 조사한 것을 다시 조사하지 않게 강제)
-    try:
-        _rmap = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도")
-        _hits = []
-        if _rmap.is_dir():
-            _words = {w for w in re.findall(r"[가-힣]{2,}", title) if len(w) >= 2}
-            for _f in sorted(_rmap.glob("*.md")):
-                if _f.name == "INDEX.md":
-                    continue
-                _t = _f.read_text(encoding="utf-8", errors="ignore")
-                if _words and len(_words & set(re.findall(r"[가-힣]{2,}", _t))) >= 2:
-                    _head = _t.strip().splitlines()[0].lstrip("# ").strip()
-                    _res = next((l.split("결론:", 1)[1].strip() for l in _t.splitlines() if "결론:" in l), "")
-                    _hits.append(f"- {_head}: {_res} ({_f.name})")
-        _sec = "\n## 조사지도 참조\n" + ("\n".join(_hits[:4]) if _hits else "- 해당 없음 — 이번이 신규 조사다. 끝나면 조사지도에 한 장 남긴다.")
-        body = body + _sec
-    except Exception:
-        pass
-
-    # 261214-25: 생성 입구 거름망. 근거 없는 파일 지목·같은 제목 중복이면 대기에 넣지 않는다.
-    if not getattr(a, "force", False):
-        _ok, _why = _intake_gate(root, tid, title, body, a.source or "", a.no_event)
-        if not _ok:
-            say(f"[거름망] {tid} 생성 거절 — {_why}")
-            _intake_reject(root, tid, title, _why, _intake_targets(title, body), a.source or "")
-            return 0
-    # 2026-12-16 병목 개선: 상태 기반 승인 체크 (대기 진입 전)
-    _approved, _reason = (True, "approved") if getattr(a, "approved", False) else _status_based_approval(meta, root)
-    if not _approved:
-        # 승인 안 되면 제안함으로 보내거나 사유 기록 후 대기 유지
-        meta["gate_reason"] = _reason
-        meta["ready"] = "false"
-        lines = "".join(f'{k}: "{v}"\n' if k not in ("priority",) and not str(v).isdigit()
-                        else f"{k}: {v}\n" for k, v in meta.items())
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(f"---\n{lines}---\n\n{body}\n\n"
-                        "완료할 때는 진행 기록에 원인, 과정, 결과, 확인 방법, 다시 쓸 것, 실패 모양, 증거 자리 "
-                        "다섯 줄을 적어야 합니다. 하나라도 빠지면 완료로 닫히지 않습니다.\n"
-                        "\n## 완료 기록 양식\n- 원인: \n- 과정: \n- 결과: \n- 검증(방법·증거 자리): \n- 교훈/실패 모양: \n"
-                        f"\n## 진행 기록\n- {now_iso()} queue_board: 티켓 생성 (승인 대기: {_reason})\n",
-                        encoding="utf-8")
-        _mirror_after_move(dest)  # 261219-270 생성도 거울
-        say(f"[{tid}] 대기 티켓 생성 → {dest} (승인 대기: {_reason})")
-        return 0
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(f"---\n{lines}---\n\n{body}\n\n"
-                    "완료할 때는 진행 기록에 원인, 과정, 결과, 확인 방법, 다시 쓸 것, 실패 모양, 증거 자리 "
-                    "다섯 줄을 적어야 합니다. 하나라도 빠지면 완료로 닫히지 않습니다.\n"
-                        "\n## 완료 기록 양식\n- 원인: \n- 과정: \n- 결과: \n- 검증(방법·증거 자리): \n- 교훈/실패 모양: \n"
-                    f"\n## 진행 기록\n- {now_iso()} queue_board: 티켓 생성\n",
-                    encoding="utf-8")
-    _mirror_after_move(dest)  # 261219-270 생성도 거울
-    if not a.no_event:
-        # 261219-475 ⑤: tier:light(가벼운 일)는 #총괄을 거치지 않고 지원팀 토픽으로 바로 깨운다.
-        _ev_to = meta["owner"]
-        _ev_task = f"[{tid}] 새 티켓: {title}"
-        if str(meta.get("tier") or "") == "light":
-            _ev_to = "지원팀"
-            _ev_task = f"[#지원] [{tid}] 가벼운 티켓: {title}"
-        post_event({"source": "queue_board", "to": _ev_to,
-                    "task": _ev_task, "status": "assigned",
-                    "summary": f"백로그_큐/대기/{name}"})
-    # 2026-12-13 피클4: 만드는 순간에도 저장소에 적는다. add 만 빠져 있어서
-    # 새 티켓 4건이 곧바로 '저장소에 없음'으로 잡혔다(평가 중 발견).
-    _store_sync(tid, "대기", meta["owner"], "add", title)
-    n = register_number_map(root, tid, f"대기/{name}", title)
-    say(f"[{tid}] 대기 티켓 생성 → {dest}" + (f" · 번호매핑 #{n}" if n else ""))
-    suggest_similar_lessons(title, body)
-    return 0
+def cmd_add(*args, **kwargs):  # QB_STRANGLER_V1
+    import sys as _s
+    from qb_modules import qb_add as _m
+    return _m.cmd_add_impl(_s.modules[__name__], *args, **kwargs)
 
 
 # ---------- commands ----------
@@ -4057,11 +3764,53 @@ def _dup_lane_files(root):
     return out
 
 
+def _dup_groups_from_db(root):
+    """261220-907: 중복 id 그룹을 queue.db(단일 조회 정본)에서 만든다.
+    폴더 3494파일 파싱(실측 1.23초) 대신 DB 행으로 그룹만 잡고, 중복 그룹 파일만 파싱한다.
+    DB 없음/행 없음/중복 파일이 실물에 없으면 None(폴더 스캔 폴백)."""
+    try:
+        import queue_db as _qdb
+        rows = list(_qdb.db_rows().values())
+    except Exception:
+        return None
+    if not rows:
+        return None
+    lanes = ("대기", "보류", "진행중", "완료")
+    by_id = {}
+    for r in rows:
+        lane = str(r.get("folder") or "")
+        rel = str(r.get("filename") or "")
+        tid = str(r.get("id") or "").strip().strip('"')
+        if lane not in lanes or not tid or not rel.endswith(".md") or ".bak" in rel:
+            continue
+        parts = rel.split("/")
+        if any(x.startswith("_") for x in parts[1:-1]):
+            continue
+        by_id.setdefault(tid, []).append((lane, rel))
+    groups = {}
+    for tid, items in by_id.items():
+        if len({x[0] for x in items}) < 2:
+            continue
+        for lane, rel in items:
+            fp = Path(root) / rel
+            if not fp.is_file():
+                return None  # DB가 실물과 어긋남 -> 폴더 스캔으로 정확히
+            try:
+                meta, _body = parse(fp)
+            except Exception:
+                continue
+            groups.setdefault(tid, []).append((lane, rel, meta, fp))
+    return groups
+
+
 def _dup_id_warnings(root):
     """다른 자리(대기/보류/진행중/완료)에 같은 id 가 함께 있으면 경고 한 건씩 돌려준다.
     정본 후보: resume_after 가 비어 있지 않은 쪽 우선, 같으면 created(없으면 파일 mtime) 가 더 오래된 쪽.
     같은 자리 안 중복은 이 검사 대상이 아니다."""
     root = Path(root)
+    groups = _dup_groups_from_db(root)
+    if groups is not None:
+        return _dup_warnings_from_groups(groups)
     groups = {}
     for lane, p in _dup_lane_files(root):
         try:
@@ -4076,6 +3825,10 @@ def _dup_id_warnings(root):
         except ValueError:
             rel = "%s/%s" % (lane, p.name)
         groups.setdefault(tid, []).append((lane, rel, meta, p))
+    return _dup_warnings_from_groups(groups)
+
+
+def _dup_warnings_from_groups(groups):
     out = []
     for tid in sorted(groups):
         rows = groups[tid]
@@ -4117,15 +3870,16 @@ def _dup_id_warnings(root):
 
 
 def cmd_list(a):
-    reap_stale(Path(a.root))
-    # 261213-16: 목록이 느려지지 않게 10분에 한 번만 보정한다(NAS 읽기가 비쌈).
-    try:
-        stamp = Path(a.root) / ".번호매핑_sync"
-        if not stamp.exists() or (time.time() - stamp.stat().st_mtime) > 600:
-            backfill_number_map(Path(a.root))
-            stamp.write_text(datetime.now().astimezone().isoformat(), encoding="utf-8")
-    except Exception as exc:
-        print(f"[warn] 번호매핑 보정 실패: {exc}", file=sys.stderr)
+    # 261220-907: 읽기 전용 list 는 QUEUE_SQLITE_SSOT!=0 일 때 쓰기·락(reap/backfill) 없이 즉시 반환한다.
+    if os.environ.get("QUEUE_SQLITE_SSOT", "1") == "0":
+        reap_stale(Path(a.root))
+        try:
+            stamp = Path(a.root) / ".번호매핑_sync"
+            if not stamp.exists() or (time.time() - stamp.stat().st_mtime) > 600:
+                backfill_number_map(Path(a.root))
+                stamp.write_text(datetime.now().astimezone().isoformat(), encoding="utf-8")
+        except Exception as exc:
+            print(f"[warn] 번호매핑 보정 실패: {exc}", file=sys.stderr)
     root = a.root
     say(f"# 백로그 큐 ({root})")
     # 261219-269: 조회는 로컬 queue.db(WAL)를 먼저 읽는다. 폴더 이동 동작은 아직 정본.
@@ -4194,22 +3948,6 @@ def cmd_list(a):
             f" · owner={m.get('owner','any')}"
             f"{'/fallback='+m['fallback_owner'] if m.get('fallback_owner') else ''}"
             f" · pri={m.get('priority') or m.get('prio','?')}({meta_prio(m)}) · 규모={sz} · {m.get('status','')} · {vc}{ra}{gm}")
-    # 261218-RC01 P0-1: 대기 목록·건수를 장부(DB11)와 대조한다. 같으면 장부 일치로, 다르면 폴더 기준으로 적는다.
-    _led_note = ""
-    try:
-        _led = _ledger_rows()
-        if _led:
-            _led_wait = {str(r.get("id") or "") for r in _led[0] if r.get("folder") == "대기"}
-            _wait_ids = {str(m.get("id") or p.stem) for _k, p, m, body, _qi in pend}
-            if _led_wait == _wait_ids:
-                _led_note = f" · 장부(DB11) 일치 {len(_led_wait)}건"
-            else:
-                _miss = len(_wait_ids - _led_wait)
-                _extra = len(_led_wait - _wait_ids)
-                _led_note = (f" · 장부(DB11)와 차이(폴더에만 {_miss}·장부에만 {_extra})"
-                             f" → 폴더 스캔 기준 · 장부 {int(_led[1])}초 전 갱신")
-    except Exception:
-        _led_note = ""
     _hold_n = 0
     try:
         _hd = Path(root) / "보류"
@@ -4219,7 +3957,7 @@ def cmd_list(a):
         _hold_n = 0
     _wh_tot = len(pend) + _hold_n
     _wh_ratio = f"{(len(pend) * 100 / _wh_tot):.0f}%:{(_hold_n * 100 / _wh_tot):.0f}%" if _wh_tot else "0%:0%"
-    say(f"→ 대기 {len(pend)}건(잡기 가능 {_n_free}건 / 차단 {_n_block}건) · 보류 {_hold_n}건 · 대기/보류 비율 {_wh_ratio} (실제 선점 판정 기준){_led_note}")
+    say(f"→ 대기 {len(pend)}건(잡기 가능 {_n_free}건 / 차단 {_n_block}건) · 보류 {_hold_n}건 · 대기/보류 비율 {_wh_ratio} (실제 선점 판정 기준)")
     if _prew:
         say(f"\n## 보조 (선작업 레인 — 실행 대기 숫자에 넣지 않음) {len(_prew)}건")
         _pw = []
@@ -4256,16 +3994,7 @@ def cmd_list(a):
                    if p.parent.name != PREWORK_LANE and not size_value(parse(p)[0].get("size")))
     if untagged:
         say(f"\n※ 규모 태그 없는 대기 {untagged}건 — 2026-12-12 규칙: 티켓 머리에 size: 작음|중간|큼 (애매하면 한 단계 위)")
-    # 261218-RC01 P0-1: 완료 건수는 장부(DB11)에서 센다. 장부를 못 쓰면 완료 폴더를 rglob(폴백).
-    _done_n = None
-    try:
-        _led2 = _ledger_rows()
-        if _led2:
-            _done_n = sum(1 for r in _led2[0] if r.get("folder") == "완료")
-    except Exception:
-        _done_n = None
-    if _done_n is None:
-        _done_n = len(done_files(root))
+    _done_n = len(done_files(root))
     say(f"\n## 완료 {_done_n}건")
     return 0
 
@@ -4587,6 +4316,33 @@ def _return_lock_reason(meta, who=""):
     return ""
 
 
+_CFQ_SCAN_CACHE = {"sig": None, "pf": None}
+
+
+def _cfq_scan_cached(root, cfq):
+    """같은 디렉터리 스냅샷에서 core_file_queue.scan(root) 중복 호출을 줄인다."""
+    r = Path(root)
+    parts = [str(r)]
+    for sub in ("대기", "진행중"):
+        d = r / sub
+        try:
+            st = d.stat()
+            parts.append(f"{sub}:{st.st_mtime_ns}")
+            if sub == "진행중":
+                for c in sorted(d.iterdir()):
+                    if c.is_dir():
+                        parts.append(f"{c.name}:{c.stat().st_mtime_ns}")
+        except OSError:
+            parts.append(f"{sub}:missing")
+    sig = "|".join(parts)
+    if _CFQ_SCAN_CACHE["sig"] == sig and _CFQ_SCAN_CACHE["pf"] is not None:
+        return _CFQ_SCAN_CACHE["pf"]
+    pf = cfq.scan(r)
+    _CFQ_SCAN_CACHE["sig"] = sig
+    _CFQ_SCAN_CACHE["pf"] = pf
+    return pf
+
+
 def _claim_gate_block(meta, root, body=None, who=None):
     """가져가기 전 하드 게이트: 준비 미달/게이트/보류/결정 대기/의도 멈춤. 빈 문자열이면 가능."""
     ready = str(meta.get("ready") or "").strip().lower()
@@ -4695,6 +4451,18 @@ def _claim_gate_block(meta, root, body=None, who=None):
         if _cl_hit:
             return (f"동일 파일 충돌 차단({_cl_hit[0]} · 파일 잠금 열림) — "
                     "고치는 법: 편집 중인 파일이 다시 잠긴 뒤 선점하세요")
+        _tid_cfq = str(meta.get("id") or "").strip()
+        if _tid_cfq:
+            try:
+                import core_file_queue as _cfq
+                _pf_cfq = _cfq_scan_cached(root, _cfq)
+                for _cr in _cfq.check_ticket(_pf_cfq, _tid_cfq):
+                    if not _cr.get("can_claim"):
+                        _blk = ", ".join(_cr.get("blocked_by") or []) or f"대기{_cr.get('position')}번"
+                        return (f"QUEUE_ORDER_BLOCK:{_cr['file']}:대기{_cr['position']}번 — "
+                                f"대기0번만 선점 가능합니다(앞선 대기/점유: {_blk})")
+            except Exception:
+                pass
     # 261218 피클1->피클2: 미완료 선행 티켓(depends_on) 차단
     # 2026-12-21 갈래B: JSON 나열 포함 복수 선행을 전부 검사한다.
     _deps = [d for d in _dep_ids(meta.get("depends_on"))
@@ -4952,6 +4720,32 @@ def _booster_slot_block(who, root):
     return ""
 
 
+
+def _is_done_protected(meta, max_sec=600):
+    """PROP-636: done_started_at이 max_sec(10분) 이내면 선점·회수 보호."""
+    v = str((meta or {}).get("done_started_at") or "").strip()
+    if not v:
+        return False
+    try:
+        ts = float(v)
+    except Exception:
+        return False
+    return (time.time() - ts) < max_sec
+
+def _set_done_started(p, clear=False):
+    if not p or not Path(p).is_file():
+        return
+    s = Path(p).read_text(encoding="utf-8", errors="replace")
+    if not s.startswith("---"):
+        return
+    parts = s.split("---", 2)
+    if len(parts) < 3:
+        return
+    lines = [ln for ln in parts[1].splitlines() if not ln.startswith("done_started_at:")]
+    if not clear:
+        lines.append(f'done_started_at: "{int(time.time())}"')
+    Path(p).write_text("---" + "\n".join(lines) + "\n---" + parts[2], encoding="utf-8")
+
 def cmd_claim(a):
     import fcntl as _fcntl
     _lock_f = open("/tmp/qb_claim.lock", "w")
@@ -5006,416 +4800,10 @@ def _quarantine_dup_copy(root, p, tid, why):
     except Exception:
         return None
 
-def _cmd_claim_locked(a):
-    _retired = {"gemini", "gemini_2", "gemini_3", "gemini_4", "gemini_5", "hermes_3", "hermes_4"}
-    _raw_who = str(getattr(a, "who", "") or "").strip().lower()
-    if _raw_who in _retired:
-        say(f"RETIRED_WORKER:{_raw_who}: 퇴역한 에이전트 이름은 티켓을 가져갈 수 없습니다.")
-        return
-    root = Path(a.root)
-    reap_stale(root)
-    try:
-        _prune_stale_reservations()   # 261218-개선2: 24시간 넘은 파일 예약 정리
-    except Exception:
-        pass
-    p, meta = find_ticket(root, a.id)
-    _, body = parse(p) if p else (None, "")
-    if not p:
-        # AA051/AA044: 보류·제안함·취소·완료에 있으면 위치를 밝혀 거부한다(없는 티켓과 구분).
-        _found_loc = ""
-        for _sub in ("보류", "제안함", "취소", "완료"):
-            _d = root / _sub
-            if not _d.exists():
-                continue
-            for _f in _d.rglob("*.md"):
-                if str(a.id).upper() not in _f.name.upper():
-                    continue
-                try:
-                    _m, _ = parse(_f)
-                except Exception:
-                    continue
-                if str((_m or {}).get("id") or "").upper() == str(a.id).upper() or _f.name.upper().startswith(str(a.id).upper() + "_"):
-                    _found_loc = _sub
-                    break
-            if _found_loc:
-                break
-        if _found_loc:
-            say(f"ALREADY_CLAIMED:{a.id}: 현재 '{_found_loc}' 폴더에 있음 — 대기/보조 폴더 티켓만 선점 가능합니다.")
-        else:
-            say(f"ALREADY_CLAIMED:{a.id}: 티켓을 찾을 수 없습니다(대기/진행중/보류/완료 어디에도 없음).")
-        return
-    if p.parent.name not in ("대기", PREWORK_LANE):
-        _loc = f"{p.parent.parent.name}/{p.parent.name}" if p.parent.parent.name == "진행중" else p.parent.name
-        _st = (meta or {}).get("status") or "?"
-        _cb = (meta or {}).get("claimed_by") or ""
-        say(f"ALREADY_CLAIMED:{a.id}: 현재 '{_loc}' 폴더에 있음(status={_st}, claimed_by={_cb or '없음'}) — 대기/보조 폴더 티켓만 선점 가능합니다.")
-        return
-    # 261217-136 (제안 136): 머리말 id 가 사라진 손상 티켓은 선점을 막는다.
-    if not str((meta or {}).get("id") or "").strip():
-        say(f"CORRUPT_NO_ID:{a.id}: 티켓 머리말에 id 가 없습니다 — 복구 전에는 선점할 수 없습니다.")
-        return
-    # 261219-935 (합쳐진 261219-Q81) — 대기 사본에 claimed_by 가 남아 있으면 다시 선점하지 않는다.
-    #   261219-477 실사례: keyring_3 가 07:00 선점·07:14 수정 완료한 티켓을 hermes_21 이
-    #   07:10 대기 사본으로 다시 선점했다.
-    _prev_cb = str((meta or {}).get("claimed_by") or "").strip()
-    if _prev_cb and _prev_cb.lower() != _norm_who(getattr(a, "who", "") or ""):
-        # 261219-041: 같은 번호가 진행중/ 에 있으면 이 대기 파일은 사본이다. 지우지 말고 보류_중복정리 로 옮긴다.
-        try:
-            _tid_dup = str((meta or {}).get("id") or a.id or "").strip()
-            _act = _active_copy_of(root, _tid_dup)
-            if _act is not None and Path(p).parent.name == "대기":
-                _qd = _quarantine_dup_copy(root, Path(p), _tid_dup,
-                                           f"진행중/{_act.parent.name}/ 에 같은 번호가 있음")
-                if _qd is not None:
-                    say(f"DUP_COPY_MOVED:{a.id}: 대기 사본을 보류_중복정리 로 옮겼습니다(진행중/{_act.parent.name}/ 에 이미 있음).")
-                    return
-        except Exception:
-            pass
-        say(f"ALREADY_CLAIMED:{a.id}: 이미 {_prev_cb} 이(가) 쥔 티켓입니다(claimed_by) — 대기 사본이어도 다시 선점하지 않습니다.")
-        return
-    # [261217-134] 닫힌 번호·중복 번호 재선점 차단 (2026-12-17 pickle_2)
-    _dup = _closed_dup_reason(root, p, meta)
-    if _dup:
-        # 261219-041: DUP_ID(같은 번호·제목 사본) + 진행중에 원본이 있으면 대기 사본을 보류_중복정리 로 옮긴다.
-        if _dup.startswith("DUP_ID:") and Path(p).parent.name == "대기":
-            try:
-                _act_d = _active_copy_of(root, str((meta or {}).get("id") or a.id or "").strip())
-                if _act_d is not None:
-                    _qd_d = _quarantine_dup_copy(root, Path(p), str((meta or {}).get("id") or a.id or ""),
-                                                 f"진행중/{_act_d.parent.name}/ 에 같은 번호가 있음")
-                    if _qd_d is not None:
-                        say(f"DUP_COPY_MOVED:{a.id}: 대기 사본을 보류_중복정리 로 옮겼습니다(진행중/{_act_d.parent.name}/ 에 이미 있음).")
-                        return
-            except Exception:
-                pass
-        say(_dup)
-        if not str(meta.get("closed_dup_alerted") or "").strip():
-            try:
-                append_log(p, f"{getattr(a, 'who', '?')}: 선점 거부({_dup.split(':')[0]}) — {_dup[:200]}")
-                _m2, _b2 = parse(p)
-                write_fm(p, _m2, _b2, {"closed_dup_alerted": now_iso()})
-            except Exception:
-                pass
-            if not getattr(a, "no_event", False):
-                try:
-                    post_event({"source": _norm_who(getattr(a, "who", "")) or "queue_board",
-                                "to": "pickle",
-                                "task": f"[{meta.get('id') or a.id}] 닫힌·중복 번호라 선점 차단: {p.stem}",
-                                "status": "notice",
-                                "summary": _dup[:500]})
-                except Exception:
-                    pass
-        return
-    # 261221 muse_4: 같은 제목 티켓이 다른 번호로 진행중이면 중복 시작 차단
-    #   (제미나이 레인 같은 작업 반복 시작 실사례). 제목 정규화 비교.
-    try:
-        _my_tk = re.sub(r"[^0-9a-z가-힣]+", "", str((meta or {}).get("title") or "").lower())
-        _my_id = str((meta or {}).get("id") or a.id or "").strip().upper()
-        if _my_tk:
-            for _tid2, _tk2 in _active_title_keys(root):
-                if _tk2 == _my_tk and _tid2 != _my_id:
-                    say(f"DUP_TITLE_ACTIVE:{a.id}: 같은 제목 티켓 {_tid2} 가 이미 진행중입니다 — 중복 시작을 막습니다. 그 티켓이 끝난 뒤에 가져가세요.")
-                    return
-    except Exception:
-        pass
-    # 20261221 갈래D: 선점 부하 게이트 임계값을 레인상한 off 구간(>10)과 통일.
-    # 옛 >12는 레인상한(>10)에 가려 발동 불가였고, 예외 시 통과(fail-open)였다.
-    try:
-        import load_thresholds as _lt
-        _load1, _lerr = _lt.load1()
-        if _load1 is None:
-            if meta_prio(meta) > 1:
-                _lt.log_event("claim", "load_read_fail_block", None, _lerr)
-                say(f"LOAD_GATE:{a.id}: 부하를 읽지 못해 일반 선점을 막습니다(fail-open 금지). (prio 0/1 긴급은 통과)")
-                return
-        elif _load1 > _lt.CLAIM_MAX and meta_prio(meta) > 1:
-            _lt.log_event("claim", "block", round(_load1, 2), f"id={a.id}")
-            say(f"LOAD_GATE:{a.id}: 부하 {_load1:.1f} 로 높아 일반 선점을 막습니다 — 진행 중 작업이 끝나 부하가 내려간 뒤 가져가세요. (prio 0/1 긴급은 통과)")
-            return
-    except ImportError:
-        pass
-    # 261221-49: 레인 상한 게이트 — 부하 6~10 은 절반, >10 은 긴급(prio 0/1)만 (lane_cap.py)
-    try:
-        import lane_cap as _lc49
-        _l49 = float(open("/proc/loadavg").read().split()[0])
-        if not _lc49.allows(meta_prio(meta), load1=_l49):
-            say(f"LANE_CAP:{a.id}: 부하 {_l49:.1f} (레인 상한 0개 구간) — 일반 티켓 선점을 막습니다. 부하가 10 아래로 내려가면 다시 열립니다. (prio 0/1 긴급은 통과)")
-            return
-    except Exception:
-        pass
-    # AA025 AUTO 실패 반납 고리 차단: 반납 3회 이상+owner any는 담당 지정 전 선점 금지,
-    # AUTO는 반납 1회 이상 티켓 재선점 금지(쿨다운 포함). 잠금 해제는 owner 지정으로만.
-    _rl_aa025 = _return_lock_reason(meta, getattr(a, "who", "") or "")
-    if _rl_aa025:
-        if _rl_aa025.startswith("RETURN_LOOP_LOCK"):
-            say(f"RETURN_LOOP_LOCK:{a.id}: 반납 {meta.get('return_count')}회 티켓은 담당자 지정(owner) 전에는 선점할 수 없습니다. 총괄팀이 담당을 정해 주세요.")
-        else:
-            say(f"{_rl_aa025.replace('AUTO_RETURN_BLOCK:', 'AUTO_RETURN_BLOCK:' + str(a.id) + ':', 1)}. 상위 담당자가 맡아 주세요.")
-        return
-    _gb = _claim_gate_block(meta, root, body, who=_norm_who(getattr(a, "who", "")) or _raw_who)
-    if _gb:
-        if _gb.startswith("OWNER_MISMATCH:"):
-            say(_gb)
-        else:
-            say(f"[대기] {a.id} 선점 차단 — {_gb}")
-        return
-    _claim_who = _norm_who(getattr(a, "who", ""))
-    _wb = _worker_claim_block(_claim_who or _raw_who)
-    if _wb:
-        say(f"{_wb}: 휴먼·쿼터 소진 상태라 티켓을 가져갈 수 없습니다.")
-        return
-    _bsb = _booster_slot_block(_claim_who or _raw_who, Path(a.root))
-    if _bsb:
-        say(_bsb)
-        return
-    if not _owner_allowed(meta, _claim_who or _raw_who, path=p):
-        _own_req = str(meta.get("owner") or "").strip()
-        say(f"OWNER_MISMATCH:{a.id}:{_own_req}:{_claim_who or _raw_who}: 지정된 담당자({_own_req})만 선점할 수 있습니다(owner=any만 누구나 가능).")
-        return
-    if _is_hermes_lane(_claim_who) and not _hermes_allowed_ticket(meta, body):
-        say(f"HERMES_PREWORK_ONLY:{a.id}: 헤르메스는 명시된 선작업만 맡습니다. 코드·화면·검수·완료 판단은 맡기지 않습니다.")
-        return
-    if _quick_reject_banned(meta, _claim_who):
-        say(f"QUICK_REJECT_COOLDOWN:{a.id}:{_claim_who}: 1분 안 완료가 거절된 티켓은 거절된 사람이 60분 동안 다시 가져갈 수 없습니다. 다른 사람이 가져가거나 60분 뒤에 다시 시도하세요. 검사 실패로 되돌아온 재시도는 이 제한에 걸리지 않습니다.")
-        return
-    if _needs_strong_blocked(meta, _claim_who):
-        say(f"NEEDS_STRONG:{a.id}:{_claim_who}: 두 번 이상 빨리 끝내려다 거절된 티켓은 강한 담당자가 맡아야 합니다.")
-        return
-    if _claim_who and (_claim_who != "pickle"):
-        _mine = list((root / "진행중" / _claim_who).glob("*.md"))
-        # 2026-12-14: 쥔 티켓이 막혀 있으면 새 일을 못 받게 하지 않는다.
-        # (막힌 티켓은 세지 않는다 — 그래야 일이 끊기지 않는다)
-        _live = []
-        for _t in _mine:
-            try:
-                _tm, _ = parse(_t)
-                if str(_tm.get("blocked_reason") or "").strip():
-                    continue                      # 막힌 티켓은 세지 않음
-                if str(_tm.get("wait_human") or "").strip() in ("1", "true", "yes"):
-                    continue
-                if (time.time() - _t.stat().st_mtime) > 3 * 3600:
-                    continue                      # 3시간 넘게 손 안 댄 것도 세지 않음
-                _live.append(_t)
-            except Exception:
-                _live.append(_t)
-        if _live:
-            # 261217-137(제안 217): 같은 이름 워커가 둘 이상이면 남이 잡은 티켓이 내 한도로
-            # 세어져 회차가 통째로 빈손이 된다. 최소 조치로 '누가 언제 잡았는지'를 함께 찍는다.
-            def _claim_probe(_t):
-                try:
-                    _tm, _ = parse(_t)
-                    _cb = str(_tm.get("claimed_by") or _tm.get("owner") or "").strip() or "?"
-                    _ca = str(_tm.get("claimed_at") or _tm.get("assigned_at") or "").strip()
-                    _age = int((time.time() - _t.stat().st_mtime) / 60)
-                    return "%s[%s%s·%d분 전 손댐]" % (
-                        _t.name[:30], _cb,
-                        ("·" + _ca[:16]) if _ca else "·시각없음", _age)
-                except Exception:
-                    return _t.name[:30]
-            say(f"ONE_TICKET_LIMIT:{a.who}: 이미 진행 중인 티켓이 있어 새 티켓을 잡을 수 없습니다.")
-            say("  (막힌 티켓은 세지 않습니다. 지금 쥔 것: %s)" % ", ".join(_claim_probe(t) for t in _live[:3]))
-            say(f"  같은 이름 워커가 둘 이상이면 남이 잡은 티켓이 내 한도로 세어질 수 있습니다. "
-                f"위 목록의 잡은 사람·시각을 보고 내가 잡은 것인지 확인한 뒤, 아니면 "
-                f"`--who {a.who}_2` 처럼 이름을 달리 쓰세요.")
-            return
-        if _mine:
-            say(f"  · 쥐고 있던 티켓 {len(_mine)}건이 막혀 있어 새 일을 받습니다(막지 않음)")
-    _print_relevant_lessons(p.name, body)
-    _print_claim_context(body, p)
-    print("[필수 0토큰 도구] locate_code.py -> safe_edit.py -> quick_test.py -> verify_check.py (skills/zero-token-toolbox)")
-    if _is_hermes_lane(meta.get("owner")) and is_fake_banned(_norm_who(getattr(a, "who", ""))):
-        say(f"FAKE_BANNED 경고:{a.who}: 가짜 완료 {fake_strikes(a.who)}회 — 경고 후 진행(막지 않음)")
-    if is_fake_banned(_norm_who(getattr(a, "who", ""))) and _gate_is_code_ticket(meta, body, (meta.get("lane") or "")):
-        say(f"FAKE_BANNED 경고:{a.who}: 가짜 완료 {fake_strikes(a.who)}회 — 경고 후 진행(막지 않음)")
-    if _norm_who(getattr(a, "who", "")) and (meta.get("fake_handover_from") or "").strip().lower() == _norm_who(a.who):
-        say(f"FAKE_BANNED 경고:{a.who}: 자기 가짜 완료로 넘긴 티켓 — 경고 후 진행(막지 않음)")
-    if _norm_who(getattr(a, "who", "")) and _norm_who(meta.get("rework_from")) == _norm_who(a.who):
-        say(f"REWORK_FROM_SELF 경고:{a.who}: 가짜로 끝낸 티켓 — 경고 후 진행(막지 않음)")
-    _sim = similar_fake_reason(getattr(a, "who", ""), meta, p)
-    if _sim:
-        # 2026-12-14 지우님: "조건때문에 일이 비정상적으로 시작하지 못하게 해줘"
-        say(f"FAKE_SIMILAR 경고:{a.who}: {_sim} — 경고 후 진행(막지 않음)")
-    if waiting_unmet(meta, root):
-        # 2026-12-14: 기다리던 티켓이 이미 완료됐으면 풀어 준다(영구 대기 금지).
-        _wf = str(meta.get("waiting_for") or "").strip().strip('"')
-        _wf_done = False
-        try:
-            if _wf:
-                _wf_done = any((root / "완료").rglob("*%s*" % _wf)) or \
-                           any((root / "취소").rglob("*%s*" % _wf))
-        except Exception:
-            pass
-        if _wf_done:
-            say(f"WAITING_FOR 자동 해제:{meta.get('id') or a.id} (선행 {_wf} 완료) — 진행합니다")
-        else:
-            say(f"WAITING_FOR:{meta.get('id') or a.id}:{meta.get('waiting_for')}")
-            say(f"[대기] {meta.get('id') or a.id} 는 {meta.get('waiting_for')} 결정을 기다리는 티켓입니다. "
-                f"그 티켓이 완료되면 자동으로 풀립니다.")
-            return
-    until = resume_blocked_until(meta)
-    if until is not None:
-        # 2026-12-14: 다시 볼 날짜가 지났거나, 선행 티켓이 이미 끝났으면 기다리지 않는다.
-        _past = until.timestamp() < time.time()
-        _dep_done = False
-        try:
-            _dep = str(meta.get("depends_on") or "").strip().strip('"')
-            if _dep:
-                _dep_done = any((root / "완료").rglob("*%s*" % _dep))
-        except Exception:
-            pass
-        if _past or _dep_done:
-            say(f"RESUME_AFTER 자동 해제:{meta.get('id') or a.id} "
-                f"({'날짜 지남' if _past else '선행 티켓 완료'}) — 진행합니다")
-        else:
-            say(f"RESUME_AFTER:{meta.get('id') or a.id}:{until.strftime(RESUME_FMT)}")
-            say(f"[대기] {meta.get('id') or a.id} 티켓은 {until.strftime(RESUME_FMT)} 뒤에 다시 시작하는 티켓입니다. 그때까지 가져갈 수 없습니다.")
-            return
-    my_files = _ticket_files(meta, body)
-    if my_files:
-        for active in (root / "진행중").rglob("*.md"):
-            am, abody = parse(active)
-            # 2026-12-14: 막힌 티켓은 파일 잠금도 잡지 않는다.
-            # (막혀 있는 일이 파일을 쥐고 있으면 아무도 그 파일로 일을 못 한다)
-            # 261218-개선3: 막힘·사람답 대기·3시간 무진행·죽은 일꾼은 잠금을 행사하지 않는다.
-            if _active_lock_exempt(am, active, active.parent.name):
-                continue
-            busy = set(_ticket_files(am, abody))
-            if not busy:
-                continue
-            overlap = _clash_files(my_files, busy)   # 261217-9908: 모듈 단위 락
-            if overlap:
-                who_has = am.get("claimed_by") or active.parent.name
-                say(f"FILE_LOCKED:{overlap[0]}:by:{who_has}")
-                say(f"[대기] {', '.join(overlap)} 파일을 {who_has} 님이 이미 고치고 있어요. "
-                    f"겹치면 서로 덮어써서 사고가 나니, 그 파일이 끝난 뒤에 잡으세요.")
-                return
-        # 261218-개선3: core_lock.py 로 열어 둔 파일도 잠긴 것으로 본다(못 읽으면 빈 집합).
-        _cl_overlap = _clash_files(my_files, _core_lock_open_files())
-        if _cl_overlap:
-            say(f"FILE_LOCKED:{_cl_overlap[0]}:by:core_lock")
-            say(f"[대기] {', '.join(_cl_overlap)} 파일이 지금 잠금 해제되어 편집 중입니다(core_lock). "
-                f"다시 잠긴 뒤에 잡으세요.")
-            return
-    # [261216-230] state_reservation: 상태 기반 승인 및 파일별 FIFO 예약 연동
-    try:
-        import state_reservation as _sr
-        _sr_files = [x.strip() for x in str(meta.get("files") or "").split(",") if x.strip()]
-        _sr_app = _sr.check_approval(
-            ready=True,
-            file_unlocked=True,
-            assignable=True,
-            not_waiting_decision=not bool(str(meta.get("waiting_for") or "").strip()),
-            load_normal=True,
-        )
-        if _sr_app.get("approved"):
-            for _sf in _sr_files:
-                _sr.reserve_file(_sf, _claim_who or a.who, str(meta.get("id") or a.id))
-    except Exception:
-        pass
-    dst = root / "진행중" / a.who / p.name
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    meta = {k: v for k, v in meta.items() if k not in ("resume_after", "quick_reject_by", "quick_reject_at")}  # 다른 사람이 가져가면 거절 기록은 지운다
-    # [261217-175 중복 선점 수정] 호스트가 달라도 막히는 원자적 선점.
-    # 기존: 잠금이 로컬 flock(board.lock, /tmp/qb_claim.lock)뿐이라 다른 호스트/VM
-    #   실행끼리 서로 안 막혔고, write_fm(p) 가 이미 이동된 대기 파일을 되살려
-    #   (tmp 후 os.replace) 전원 rename 에 성공해 중복 CLAIMED 가 났다(실측 20명 중 11명).
-    # 수정: (1) 공유 큐 루트에 티켓별 O_CREAT|O_EXCL 마커로 한 명만 통과시키고,
-    #       (2) rename 을 먼저 해 원본을 가져간 사람만 성공하게 하며,
-    #       (3) 메타는 이동 뒤 dst 에 쓴다(사라진 원본을 되살리지 않음).
-    _tid_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(meta.get("id") or a.id))
-    _lock_dir = root / ".claim_locks"
-    _marker = _lock_dir / (_tid_key + ".lock")
-    _token = "%s:%s:%s" % (a.who, os.getpid(), time.time_ns())
-    # [261217-DB12] Redis 분산 선점 잠금(lock:claim:{tid}) 강제 (Redis 불가 시 기존 파일 마커 폴백)
-    _redis_claim_locked = False
-    try:
-        import redis_lock_cache as _rlc
-        if _rlc.ping():
-            if not _rlc.acquire_lock(f"claim:{_tid_key}", _token, ttl=60):
-                say(f"ALREADY_CLAIMED:{a.id}")
-                return
-            _redis_claim_locked = True
-    except Exception:
-        pass
-    _got_marker = False
-    for _attempt in range(2):
-        try:
-            _lock_dir.mkdir(parents=True, exist_ok=True)
-            _fd = os.open(_marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            with os.fdopen(_fd, "w", encoding="utf-8") as _mf:
-                _mf.write(_token + "\n")
-            _got_marker = True
-            break
-        except FileExistsError:
-            try:
-                _age = time.time() - _marker.stat().st_mtime
-            except OSError:
-                _age = 0
-            if _age > 120:  # 죽은 실행이 남긴 마커만 치우고 한 번 재시도
-                try:
-                    _marker.unlink()
-                except OSError:
-                    pass
-                continue
-            break
-        except OSError:
-            break  # 마커를 못 만들면 rename 원자성만으로 진행
-    if not _got_marker and _marker.exists():
-        if _redis_claim_locked:
-            try:
-                import redis_lock_cache as _rlc
-                _rlc.release_lock(f"claim:{_tid_key}", _token)
-            except Exception:
-                pass
-        say(f"ALREADY_CLAIMED:{a.id}")
-        return
-    try:
-        if dst.exists():
-            say(f"ALREADY_CLAIMED:{a.id}")
-            return
-        os.rename(p, dst)  # 원본이 이미 이동됐으면 FileNotFoundError -> ALREADY
-    except FileNotFoundError:
-        say(f"ALREADY_CLAIMED:{a.id}")
-        return
-    finally:
-        if _got_marker:
-            try:
-                if _marker.read_text(encoding="utf-8").strip() == _token:
-                    _marker.unlink()
-            except OSError:
-                pass
-        if _redis_claim_locked:
-            try:
-                import redis_lock_cache as _rlc
-                _rlc.release_lock(f"claim:{_tid_key}", _token)
-            except Exception:
-                pass
-    try:
-        write_fm(dst, meta, body, {"status": "진행중", "claimed_by": a.who, "claimed_at": now_iso(),
-                                   "lease_until": _lease_until_iso(meta, body), "reclaim_asked_at": "",
-                                   "ready": "true"})
-    except Exception:
-        try:
-            if not p.exists():
-                os.rename(dst, p)  # 메타 쓰기 실패 시 대기로 되돌린다
-                _mirror_after_move(p)  # 261219-270 롤백도 거울 복원
-        except OSError:
-            pass
-        raise
-    try:
-        _fix_target_files(dst, meta, body)   # 261218-개선2: target_file 실재 확인·보정
-    except Exception:
-        pass
-    say(f"CLAIMED:{meta.get('id') or a.id}:{a.who}")
-    _record_skill_routing(body, meta.get("id") or a.id, a.who)
-    _agent_state_set(a.who, "working", ticket=str(meta.get('id') or a.id),
-                     note="선점 " + str(meta.get('title') or p.stem)[:120], pid=os.getpid())
-    append_log(dst, f"{a.who}: 대기 → 진행중 가져감")
-    _claim_start_record(dst, a.who, meta.get("id") or a.id, how="claim")
-    _status_event("가져감", "running", a.who, meta, p.stem, body=body,
-                  next_steps=getattr(a, "next", ""), no_event=a.no_event)
-    _store_sync(meta.get("id") or a.id, "진행중", a.who, "claim", meta.get("title") or p.stem)
-    suggest_similar_lessons(meta.get("title") or p.stem, body)
+def _cmd_claim_locked(*args, **kwargs):  # QB_STRANGLER_V1
+    import sys as _s
+    from qb_modules import qb_claim as _m
+    return _m._cmd_claim_locked_impl(_s.modules[__name__], *args, **kwargs)
 
 def cmd_touch(a):
     """진행 기록을 남긴다 — 파일 시간 갱신(30분 되돌리기 방지) + 상태 이벤트 자동 발행.
@@ -6002,382 +5390,10 @@ def _duration_min_since(meta):
         return None
 
 
-def _close(a, status, verb):
-    root = a.root
-    p, meta = find_ticket(root, a.id)
-    if not p:
-        say(f"[error] {a.id} 티켓을 대기/·진행중/에서 찾지 못했습니다.")
-        return 2
-    who = (a.who or meta.get("claimed_by") or meta.get("owner") or "keyring").lower()
-    files = [x.strip() for x in (a.files or "").split(",") if x.strip()]
-
-    _verified_at = ""
-    _verify_level = 0
-    _verify_cmd_str = ""
-    _verify_baseline_note = ""
-    if status == "done":
-        # 261216-104: 시간은 거절 사유가 아니다. 빠른 완료는 기록만 남기고,
-        # 판정은 아래 상태·증거 문(다섯 줄, 산출물 게이트, 검사 명령)이 한다.
-        _elapsed = _elapsed_since_claim(meta)
-        _floor = _too_quick_floor(meta)
-        if _elapsed is not None and _elapsed < _floor:
-            append_log(p, f"{who}: 빠른 완료 {_elapsed:.0f}초 — 시간으로는 막지 않고 증거로 판정")
-            # AA056: 빠른 완료는 행동시험(실제 실행·응답 검사)이 있을 때만 통과.
-            # 글자·문법 검사(grep·py_compile 등)뿐이면 거절해 대기로 돌린다.
-            _vcmd = get_verify_cmd(meta, parse(p)[1]) or derive_verify_cmd(
-                str(meta.get("title") or ""), parse(p)[1])
-            if not _too_quick_exempt(meta, parse(p)[1]) and not is_behavioral_verify(_vcmd):
-                return _reject_too_quick(root, p, meta, who, _elapsed, _floor)
-        # 다섯 가지 검사: 하나라도 빠지면 완료로 닫지 않는다.
-        # 빠진 기록은 가짜 완료가 아니므로 벌칙과 재작업 인계는 하지 않는다.
-        if _five is None:
-            say("[다섯 가지 검사] 검사 모듈을 못 불러왔습니다 — 검사 없이 완료합니다(막지 않음)")
-        _missing = _five.missing_five(meta, parse(p)[1],
-                                      summary=a.summary or "",
-                                      files=a.files or "")
-        if _missing:
-            # 2026-12-14 지우님: "누구라도 작업종료만시키면되는거아니야?"
-            # 기록이 없다고 완료를 막지 않는다. 아는 값으로 채우고 그대로 닫는다.
-            try:
-                _newbody, _filled = _five.autofill_five(
-                    meta, parse(p)[1], summary=a.summary or "", files=a.files or "")
-                if _filled:
-                    meta["five_autofilled"] = ", ".join(_filled)
-                    write_fm(p, meta, _newbody)
-                    append_log(p, f"{who}: 다섯 줄 자동 채움(막지 않음) — {', '.join(_filled)}")
-                    say(f"  · 기록이 비어 있어 자동으로 채웠습니다: {', '.join(_filled)}")
-            except Exception as _e:
-                append_log(p, f"{who}: 자동 채움 실패(완료는 계속) — {_e}")
-        g_ok, g_why = run_gate(p, meta, parse(p)[1], who, a.files or "",
-                               disabled=getattr(a, "no_gate", False),
-                               summary=a.summary or "")
-        if not g_ok:
-            say("=" * 66)
-            say(f"[게이트 실패] [{meta.get('id','?')}] {p.name} — 완료로 옮기지 않았습니다")
-            say(f"  이유: {g_why}")
-            # 261217-136 (제안 186): 앱 검수(app_qa_gate) 증거 누락은 코드가 이미 적용된 상태에서
-            # 검수 실행만 빠진 경우이므로 가짜 완료 벌점·타인 재배정 없이 현재 자리에서 보완하게 한다.
-            _is_app_qa_miss = ("자동 렌더·클릭 검수 통과 증거가 없습니다" in str(g_why or ""))
-            if _is_app_qa_miss:
-                say("  → 앱 검수(app_deep_qa.py <앱> --force)를 돌린 뒤 같은 자리에서 다시 done 하세요. (벌점·타인 재배정 없음)")
-                say("  → 정말 검사가 필요 없으면 --no-gate 또는 티켓에 gate: off")
-                say("=" * 66)
-                append_log(p, f"{who}: 앱 검수 증거 누락 — 현재 자리 유지(벌점·재배정 없음) · {g_why[:160]}")
-                return 4
-            say("  → 산출물·변경 파일을 갖춘 뒤 다시 done 하세요. (거짓 완료 차단)")
-            say("  → 정말 검사가 필요 없으면 --no-gate 또는 티켓에 gate: off")
-            say("=" * 66)
-            append_log(p, f"{who}: 검증 게이트 실패 — {g_why[:160]}")
-            if not a.no_event:
-                post_event({"source": who, "to": "pickle",
-                            "task": f"[{meta.get('id','?')}] 게이트 실패로 완료 보류: {p.stem}",
-                            "status": "failed", "summary": g_why[:600]})
-            record_fake_completion_lesson(p, f"가짜 완료 차단(게이트): {g_why}")
-            note_fake_completion(who, f"가짜 완료 차단(게이트): {g_why}", p,
-                                 announce=not a.no_event, root=root)
-            _rw = handoff_fake_rework(p, meta, parse(p)[1], who,
-                                      f"가짜 완료 차단(게이트): {g_why}", root=root,
-                                      announce=not a.no_event)
-            if _rw:
-                note_rework_turn(_rw["taker"])
-            return 4
-        if g_why and "경고" in g_why:
-            say(f"[게이트 통과·경고] {g_why}")
-        ok, cmd, rc, out = run_verify(p, meta, parse(p)[1], a.verify_timeout,
-                                       summary=a.summary or "", files=a.files or "")
-        # PROP-625: 실패를 전부터 있던 것(baseline)과 이번 변경 탓 후보로 나눈다.
-        # 아는 실패만 남으면 경고로 낮춰 완료를 막지 않고, 새 실패가 섞이면 구분해 막는다.
-        if not ok:
-            _bl_pats = _verify_baseline_patterns(
-                getattr(a, "verify_baseline", ""), meta.get("verify_baseline"))
-            if _bl_pats:
-                _bl_known, _bl_new = _verify_baseline_classify(out, _bl_pats)
-                if _bl_known and not _bl_new and rc not in (2, 125, 126):
-                    _verify_baseline_note = (
-                        "전부터 있던 실패 %d건만 남음(경고로 낮춤): %s"
-                        % (len(_bl_known), " / ".join(_bl_known)[:200]))
-                    say("[검증 경고·PROP-625] " + _verify_baseline_note)
-                    append_log(p, f"{who}: {_verify_baseline_note} — 완료 차단 안 함")
-                    ok = True
-                else:
-                    say("[검증 구분·PROP-625] 전부터 있던 실패 %d건 · 이번 변경 탓 후보 %d건"
-                        % (len(_bl_known), len(_bl_new)))
-                    for _ln in _bl_new[:10]:
-                        say("  · 새 실패 후보: " + _ln[:200])
-                    append_log(p, f"{who}: verify 실패 구분 — 아는 실패 {len(_bl_known)}건, "
-                                  f"새 실패 후보 {len(_bl_new)}건")
-        if not ok:
-            say("=" * 66)
-            say(f"[검증 실패] [{meta.get('id','?')}] {p.name} — 완료로 옮기지 않았습니다 (rc={rc})")
-            say(f"  명령: {cmd}")
-            if out:
-                say("  출력:")
-                for line in out.splitlines()[:40]:
-                    say("    " + line)
-            say("  → 산출물/경로를 고친 뒤 다시 done 하세요. (거짓 완료 차단)")
-            say("=" * 66)
-            append_log(p, f"{who}: verify_cmd 실패(rc={rc}) — 완료 차단, {cmd[:160]}")
-            try:
-                _vt = p.read_text(encoding="utf-8", errors="ignore")
-                if "## verify 실패 메모" not in _vt:
-                    _vb = ("\n\n## verify 실패 메모\n"
-                           "- 거절 이유: verify_cmd 가 rc=%s 로 실패해 완료가 막혔습니다.\n"
-                           "- 명령: %s\n"
-                           "- 출력(앞부분): %s\n"
-                           "- 고칠 곳: 산출물 경로/명령을 맞춘 뒤 다시 done 하세요.\n"
-                           % (rc, cmd[:200], (out or "")[:300].replace("\n", " ")))
-                    p.write_text(_vt + _vb, encoding="utf-8")
-            except Exception:
-                pass
-            if not a.no_event:
-                post_event({"source": who, "to": "pickle",
-                            "task": f"[{meta.get('id','?')}] 검증 실패로 완료 보류: {p.stem}",
-                            "status": "failed",
-                            "summary": (out or f"rc={rc}")[:600]})
-            # rc=2(명령어 문법 오류)·125(실행 실패)는 검증 명령 자체가 고장 난 거라
-            # 일꾼 가짜 완료가 아니다. 벌칙을 붙이지 않고 도구 오류로만 알린다.
-            if rc == 126:
-                # 검사 없음은 가짜 완료가 아니다 — 벌칙 없이 보강 대기로 돌린다.
-                append_log(p, f"{who}: 검사 없어 보강 대기로 돌림 — 검사 명령을 붙인 뒤 다시 완료하세요")
-                _wait = wait_lane_dir(root, meta)      # 261217-9910: 선작업은 보조/ 로
-                _transition_move(p, _wait / p.name, meta, parse(p)[1],
-                                 {"status": "대기", "claimed_by": "",
-                                  "owner": _designated_owner(meta) or "any",
-                                  "verify_level": "0", "verify_result": "보강 필요(검사 없음)"})
-                say("[보강 대기] 검사 명령이 없어 완료로 닫지 않고 대기로 돌렸습니다")
-                return 3
-            if rc in (2, 125):
-                say(f"[검증 도구 오류] verify_cmd 자체가 실행되지 않았습니다(rc={rc}) — 벌칙 없이 보류")
-                if not a.no_event:
-                    post_event({"source": who, "to": "pickle",
-                                "task": f"[{meta.get('id','?')}] 검증 명령 고장(rc={rc}): {p.stem}",
-                                "status": "failed",
-                                "summary": f"verify_cmd가 실행되지 않아 완료를 보류했습니다(rc={rc}). 명령을 고쳐야 합니다: {cmd[:300]}"})
-                return 3
-            record_fake_completion_lesson(p, f"가짜 완료 차단(검증 rc={rc}): {cmd}")
-            note_fake_completion(who, f"가짜 완료 차단(검증 rc={rc}): {cmd}", p,
-                                 announce=not a.no_event, root=root)
-            _rw = handoff_fake_rework(p, meta, parse(p)[1], who,
-                                      f"가짜 완료 차단(검증 rc={rc}): {cmd}", root=root,
-                                      announce=not a.no_event)
-            if _rw:
-                note_rework_turn(_rw["taker"])
-            return 3
-        if cmd:
-            _verify_cmd_str = cmd
-            _verify_level = verify_level(cmd)
-            say(("[검증 경고 통과·PROP-625] " if _verify_baseline_note else "[검증 통과] ")
-                + f"{_VERIFY_LEVEL_WORD[_verify_level]} · {cmd}")
-            _verified_at = now_iso()
-            append_log(p, f"{who}: 검사 결과 통과({_VERIFY_LEVEL_WORD[_verify_level]}) — {cmd}")
-            # 261215-42: 존재만 보는 1단 검사뿐이면 완료로 닫지 않고
-            # 보강 대기로 돌린다. 실행·실사용 검사를 붙인 뒤 다시 완료한다.
-            if _verify_level <= 1 and not getattr(a, "no_gate", False):
-                append_log(p, f"{who}: 1단 검사뿐이라 완료 대신 보강 대기로 돌림 — "
-                              "티켓 머리의 검사 명령을 실행하거나 화면 응답을 보는 검사로 고쳐 주세요")
-                _wait = wait_lane_dir(root, meta)      # 261217-9910: 선작업은 보조/ 로
-                _transition_move(p, _wait / p.name, meta, parse(p)[1],
-                                 {"status": "대기", "claimed_by": "",
-                                  "owner": _designated_owner(meta) or "any",
-                                  "verify_level": str(_verify_level),
-                                  "verify_result": "보강 필요(1단 검사뿐)"})
-                _store_sync(meta.get("id") or a.id, "대기", who, "보강 대기",
-                            meta.get("title") or p.stem)
-                if not a.no_event:
-                    post_event({"source": who, "to": "all",
-                                "task": f"[{meta.get('id','?')}] 보강 대기로 돌렸습니다: {p.stem}",
-                                "status": "notice",
-                                "summary": "파일이 있는지만 보는 검사뿐이라 완료로 닫지 않았습니다. "
-                                           "실제로 실행하거나 화면 응답을 보는 검사를 붙인 뒤 다시 완료해 주세요."})
-                say(f"[{meta.get('id','?')}] 1단 검사뿐이라 완료 대신 보강 대기(대기/)로 돌렸습니다.")
-                return 9
-
-    _hold_vals = {}
-    if status != "done":
-        # 보류 세 칸 강제(2026-12-14): 이유·결정할 사람·다시 시작할 날짜가
-        # 모두 없으면 보류로 넘기지 않고 티켓을 제자리에 둔다.
-        if _hold is None:
-            say("[보류 세 칸 검사] 검사를 불러오지 못해 보류로 옮기지 않았습니다.")
-            return 6
-        _txt = p.read_text(encoding="utf-8", errors="ignore")
-        _reason = getattr(a, "reason", "") or a.summary or ""
-        _miss = _hold.missing(_txt, reason=_reason,
-                              decision_owner=getattr(a, "decision_owner", "") or "",
-                              resume_after=getattr(a, "resume_after", "") or "")
-        # 2026-12-14 지우님 지시: 다시 볼 날짜가 비어 있으면 오늘+7일로 적는다.
-        # (이유·결정할 사람 두 칸은 그대로 강제 — 보류 세 칸 규칙은 유지)
-        if _hold.LABELS["resume_after"] in _miss:
-            a.resume_after = (datetime.now().date() + timedelta(days=7)).isoformat()
-            try:
-                append_log(p, f"{who}: 다시 볼 날짜가 없어 오늘+7일({a.resume_after})로 적음")
-            except Exception:
-                pass
-            _miss = _hold.missing(_txt, reason=_reason,
-                                  decision_owner=getattr(a, "decision_owner", "") or "",
-                                  resume_after=a.resume_after)
-        if _miss:
-            # 2026-12-14 지우님: "조건때문에 일이 ... 종료되지 못하게 해줘"
-            # 세 칸이 비었다고 보류를 막지 않는다. 아는 값으로 채우고 넘긴다.
-            _av, _filled = _hold.autofill(_txt, reason=_reason,
-                                          decision_owner=getattr(a, "decision_owner", "") or "",
-                                          resume_after=getattr(a, "resume_after", "") or "")
-            if not getattr(a, "decision_owner", ""):
-                a.decision_owner = _av.get("decision_owner") or ""
-            if not getattr(a, "resume_after", ""):
-                a.resume_after = _av.get("resume_after") or ""
-            if not _reason:
-                _reason = _av.get("blocked_reason") or ""
-            say("  · 보류 세 칸을 자동으로 채웠습니다(막지 않음): %s" % ", ".join(_filled))
-            append_log(p, f"{who}: 보류 세 칸 자동 채움(막지 않음) — {', '.join(_filled)}")
-            _miss = []
-        if not a.summary:
-            a.summary = _reason
-        _hold_vals = _hold.values(_txt, reason=_reason,
-                                  decision_owner=getattr(a, "decision_owner", "") or "",
-                                  resume_after=getattr(a, "resume_after", "") or "")
-    _vnote = ""
-    if status == "done":
-        if _verified_at:
-            _vnote = " · 검사 결과 통과(%s) · %s" % (
-                _VERIFY_LEVEL_WORD[_verify_level], (_verify_cmd_str or ""))
-        else:
-            _vnote = " · 검사 결과 없음(사유: %s)" % ((out or "").strip()[:120] or "사유 없음")
-    append_log(p, f"{who}: {verb} — {a.summary or ''}{_vnote}".rstrip(" —"))
-    _fm_upd = {
-        "status": "완료" if status == "done" else "보류",
-        f"{'completed' if status == 'done' else 'blocked'}_at": now_iso(),
-    }
-    # 261215-168 (135 사례): 완료한 사람과 티켓 주인이 다르면 그 사실을 남긴다.
-    #   (owner muse 인데 keyring_5 가 닫고 claimed_by 가 비어 있던 일)
-    try:
-        _owner_who = _norm_who(meta.get("owner") or "")
-        _claim_who = _norm_who(meta.get("claimed_by") or "")
-        if status == "done" and _owner_who and _owner_who != "any" and who != _owner_who:
-            _fm_upd["completed_by"] = who
-            if not _claim_who:
-                _fm_upd["completion_note"] = (
-                    f"주인 {meta.get('owner')} 와 다른 {who} 가 닫음 · claimed_by 비어 있었음")
-                append_log(p, f"{who}: 주인({meta.get('owner')})과 다른 사람이 완료 — "
-                              "claimed_by 빈 상태 기록 남김")
-    except Exception:
-        pass
-    # 2026-12-14 why5_queue_clean_core ③: verify_cmd 를 실제로 통과한 완료에만
-    # verified_at 을 남긴다(검증 없이 통과한 완료에는 남기지 않는다).
-    if _verified_at:
-        _fm_upd["verified_at"] = _verified_at
-        _fm_upd["verify_level"] = str(_verify_level)
-        _fm_upd["verify_result"] = "전부터 있던 실패만(경고)" if _verify_baseline_note else "통과"
-        if _verify_baseline_note:
-            _fm_upd["verify_baseline_result"] = _verify_baseline_note[:200]
-        if _verify_cmd_str:
-            _fm_upd["verify_cmd"] = _verify_cmd_str.replace("\n", " ").strip()
-        # 4단: 하루 뒤 같은 검사를 다시 돌릴 시각을 적어 둔다.
-        # 새 일정은 만들지 않고 기존 자동 검사 회차가 recheck 를 함께 돈다.
-        _fm_upd["recheck_after"] = (datetime.now().astimezone()
-                                    + timedelta(hours=24)).replace(microsecond=0).isoformat()
-    elif status == "done":
-        _fm_upd["verify_level"] = "0"
-        _fm_upd["verify_result"] = "검사 없음"
-    _fm_upd.update(_hold_vals)
-    if status == "done":
-        # 261219-888: 완료 티켓에 소요시간(분)·조사지도 참조 여부를 0원으로 자동 기록한다.
-        _started = str(meta.get("started_at") or meta.get("claimed_at") or "").strip()
-        if _started:
-            _fm_upd["started_at"] = _started
-        _dur = _duration_min_since(meta)
-        if _dur is not None:
-            _fm_upd["duration_min"] = _dur
-        try:
-            _fm_upd["used_research_map"] = "true" if _research_map_used(parse(p)[1]) else "false"
-        except Exception:
-            _fm_upd["used_research_map"] = "false"
-    write_fm(p, meta, parse(p)[1], _fm_upd)
-    if status == "done":
-        # 261217-SL09: 완료 폴더 이름과 project 칸을 같은 값으로 맞춘다.
-        # project 칸에 완료/ 아래에 없는 이름(예: 세부 주제)이 들어 있으면
-        # done_project_of 로 폴더를 정하고 project 칸도 그 값으로 다시 적는다.
-        _done_root = root / "완료"
-        _known_dirs = {d.name for d in _done_root.iterdir() if d.is_dir()} if _done_root.exists() else set()
-        _proj = (meta.get("project") or "").strip()
-        if _proj not in _known_dirs:
-            _proj = done_project_of(p.name, meta.get("title") or "")
-        _fm_upd["project"] = _proj
-        # 261219-S09: 같은 project 이어 집기용 — 일꾼의 직전 완료 project 기록(실패해도 완료는 계속)
-        try:
-            record_last_project(who, _proj, meta.get("id") or a.id)
-        except Exception:
-            pass
-        # 2026-12-18 keyring1-4: 첫 write_fm 이 status=완료·completed_at 를 이미 적었다.
-        # 여기서 옛 meta(진행중)를 넘기면 write_fm 이 그걸 다시 써서 완료를 덮어쓴다
-        # (완료 폴더에 status: 진행중 이 남던 83건의 원인). 방금 쓴 파일의 머리말을 다시 읽어 넘긴다.
-        _cur_meta, _cur_body = parse(p)
-        write_fm(p, _cur_meta, _cur_body, {"project": _proj})
-        dest_dir = _done_root / _proj
-        dest_dir.mkdir(parents=True, exist_ok=True)
-    else:
-        dest_dir = wait_lane_dir(root, meta)     # 261217-9910: 선작업은 보조/ 로
-    _transition_move(p, dest_dir / p.name)  # 261219-270 단일 전이 관문(새 경로 거울 포함)
-    _store_sync(meta.get("id") or a.id, "완료" if status == "done" else "보류",
-                a.who or meta.get("claimed_by") or meta.get("owner"), "close", meta.get("title") or p.stem)
-    _status_event("완료" if status == "done" else "보류", status, who, meta,
-                  p.stem, body=parse(dest_dir / p.name)[1],
-                  summary=a.summary or "",
-                  next_steps=getattr(a, "next", ""), files=files,
-                  no_event=a.no_event)
-    say(f"[{meta.get('id','?')}] → {'완료/' if status=='done' else '대기/(보류)'}  {a.summary or ''}")
-    if status == "done":
-        record_completion_doc(root)
-        record_ticket_lesson(dest_dir / p.name, a.summary or "")
-        record_ticket_concept(dest_dir / p.name, meta, who, a.summary or "", files)
-        try:
-            # 261215-194: 완료된 티켓에서 확인된 사실을 조사기록 저장소에 자동 적재
-            import research_db as _rdb2
-            _c2 = _rdb2.connect()
-            _rdb2.record_completion_fact(
-                _c2, meta.get("id") or a.id, a.summary or "", files,
-                agent=who)
-            _c2.close()
-        except Exception as _e:
-            pass
-        try:
-            _idea_steps = _split_steps(getattr(a, "next", ""))
-            if not _idea_steps:
-                try:
-                    _idea_steps = _body_next_ideas(parse(dest_dir / p.name)[1])
-                except Exception:
-                    _idea_steps = []
-            _idea = _intake_next_idea(root, meta, who, _idea_steps, a.summary or "")
-            if _idea:
-                say("  · 다음 개선점을 제안함에 남겼습니다: %s" % _idea.name)
-        except Exception as _ie:
-            say("[warn] 다음 개선점 기록 건너뜀: %s" % _ie)
-        try:
-            spawn_chain(root, meta.get("id"), meta, who, a.summary or "", a.no_event)
-        except Exception as exc:
-            say(f"[warn] 연쇄 티켓 생성 실패: {exc}")
-        try:
-            import agent_teach
-            agent_teach.extract_from_done(meta.get("id", "?"), who, a.summary or "", files=files)
-        except Exception:
-            pass
-    _res_file = root / "다음일_예약.json"
-    _res_info = None
-    try:
-        if _res_file.exists():
-            _rdata = json.loads(_res_file.read_text(encoding="utf-8"))
-            if who in _rdata:
-                _res_info = _rdata.get(who)
-    except Exception:
-        _res_info = None
-    if _res_info and (root / "대기" / str(_res_info.get("file") or "")).exists():
-        say(f"예약된 다음 일: [{_res_info.get('id','?')}] {_res_info.get('file')} (pri {_res_info.get('prio','?')}) → 바로 이어하기: queue_board.py next --who {who}")
-    else:
-        nxt, nmeta = pick_next(root, who)
-        if nxt:
-            say(f"다음 대기: [{nmeta.get('id','?')}] {nxt.name} (pri {nmeta.get('priority','?')}) → 계속: queue_board.py next --who {who}")
-        else:
-            say(f"{who} 담당 대기 없음 → queue_board.py next --who {who} (상시 풀 자동 보충)")
-    return 0
+def _close(*args, **kwargs):  # QB_STRANGLER_V1
+    import sys as _s
+    from qb_modules import qb_close as _m
+    return _m._close_impl(_s.modules[__name__], *args, **kwargs)
 
 
 def cmd_recheck(a):
@@ -6586,7 +5602,10 @@ def cmd_done(a):
                 say("[안내] " + str(_bw19))
     except Exception:
         pass
+    _p636, _ = find_ticket(a.root, a.id)
+    _set_done_started(_p636, clear=False)
     if not _check_evidence_for_done(a):
+        _set_done_started(_p636, clear=True)
         return 7
     if not _check_syntax_gate_for_done(a):
         return 2
@@ -6680,8 +5699,8 @@ def cmd_block(a):
                           next_steps=getattr(a, "next", ""),
                           no_event=a.no_event)
             return 0
-    _report_block_to_team_bus(a.id, f"보류 — {_rsn[:200]}", who=(getattr(a, "who", "") or meta.get("claimed_by") or "queue_board").lower())
-    return _close(a, "blocked", "보류")
+    _report_block_to_team_bus(a.id, f"차단(대기 ready=false) — {_rsn[:200]}", who=(getattr(a, "who", "") or meta.get("claimed_by") or "queue_board").lower())
+    return _close(a, "blocked", "차단")
 
 
 
@@ -6700,48 +5719,125 @@ def _report_block_to_team_bus(ticket_id, reason, who=""):
 
 
 def cmd_normalize(a):
-    """표기 정규화 (20261221 갈래D 확장): priority P0/P1·문자열·prio·누락, owner 누락.
+    """priority 3단계 정규화 (261221-CLS3-P1).
 
-    규칙: priority는 숫자 하나로(P0=0,P1=1,high=1,normal=5,low=9,누락=5),
-    prio 칸은 priority로 합치고, owner 누락은 any(집는 때 정한다).
-    대상은 대기+진행중+보류(완료·취소는 역사라 건드리지 않음).
+    대기+진행중+보류(보조 포함)의 priority/prio를 상/중/하 1/2/5로 접고
+    원표기는 priority_raw에 보존한다. 완료/취소/제안함은 건드리지 않는다
+    (제안함은 승격 때 write_fm 관문이 접는다). 바꾸기 전 원본을
+    _backups/normalize_priority_<시각>/에 복사하고 건수를 보고한다.
+    머리말을 읽을 수 없는 파일(id 없음)은 훼손 방지를 위해 건너뛰고 따로 센다.
+    --dry-run이면 아무것도 쓰지 않는다.
     """
     root = Path(a.root)
-    changed = []
+    dry = bool(getattr(a, "dry_run", False))
     _hold = [p for p in (root / "보류").glob("*.md") if ".bak" not in p.name] if (root / "보류").is_dir() else []
-    for p in pending_files(root) + active_files(root) + _hold:
+    targets = pending_files(root) + active_files(root) + _hold
+    changed, skipped_no_fm, transitions = [], [], {}
+    backup_dir = None
+    for p in targets:
         try:
             meta, body = parse(p)
         except Exception:
+            skipped_no_fm.append(p.name)
             continue
-        upd = {}
+        if not meta.get("id"):
+            # id가 뒤쪽 머리말에만 있는 파일: 첫 머리말 priority만 제자리에서 접는다.
+            # (머리말 전체를 다시 쓰면 id·제목이 사라질 수 있어 건드리지 않는다)
+            try:
+                _txt = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                skipped_no_fm.append(p.name)
+                continue
+            if not _txt.startswith("---") or _txt.find("\n---", 3) < 0:
+                skipped_no_fm.append(p.name)
+                continue
+            _end0 = _txt.find("\n---", 3)
+            _first0 = _txt[3:_end0]
+            _m = re.search(r"^priority:\s*(.*)$", _first0, re.M)
+            if _m and _m.group(1).strip().strip('"').strip("'") in ("1", "2", "5"):
+                skipped_no_fm.append(p.name)
+                continue
+            if _m:
+                _raw0 = _m.group(1).strip().strip('"').strip("'")
+                _fold0 = fold_priority(_raw0)
+                _new_first = re.sub(r"^priority:\s*.*$",
+                                    f'priority: {_fold0}\npriority_raw: "{_raw0}"',
+                                    _first0, count=1, flags=re.M)
+                _new_txt = "---" + _new_first + _txt[_end0:]
+            else:
+                _mp = re.search(r"^prio:\s*(.*)$", _first0, re.M) or \
+                    re.search(r"^prio:\s*(.*)$", _txt[:8000], re.M) or \
+                    re.search(r"^priority:\s*(.*)$", _txt[:8000], re.M)
+                _raw0 = _mp.group(1).strip().strip('"').strip("'") if _mp else ""
+                _fold0 = fold_priority(_raw0)
+                _new_txt = "---" + _first0.rstrip("\n") + f"\npriority: {_fold0}" + _txt[_end0:]
+            transitions[f"{_raw0 or '<빈값>'}->{_fold0}"] = \
+                transitions.get(f"{_raw0 or '<빈값>'}->{_fold0}", 0) + 1
+            changed.append((p, _raw0 or None, _fold0))
+            if not dry:
+                if backup_dir is None:
+                    backup_dir = root / "_backups" / ("normalize_priority_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+                    backup_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    _dest = backup_dir / ("__".join(p.relative_to(root).parts))
+                except ValueError:
+                    _dest = backup_dir / p.name
+                if not _dest.exists():
+                    shutil.copy2(p, _dest)
+                p.write_text(_new_txt, encoding="utf-8")
+            continue
         raw = meta.get("priority")
         if raw is None or str(raw).strip() == "":
-            raw2 = meta.get("prio")
-            upd["priority"] = prio_value(raw2, 5) if raw2 else 5
-            if raw2:
-                upd["priority_raw"] = str(raw2)
-        else:
-            s = str(raw).strip()
-            m = __import__("re").match(r"^[Pp](\d)$", s)
-            if m:
-                upd["priority"] = int(m.group(1)); upd["priority_raw"] = s
-            else:
-                try:
-                    int(s)
-                except ValueError:
-                    upd["priority"] = prio_value(s); upd["priority_raw"] = s
+            raw = meta.get("prio")
+        folded = fold_priority(raw)
+        upd = {}
+        if str(meta.get("priority") or "").strip() != str(folded):
+            upd["priority"] = folded
+            if str(raw or "").strip() and str(raw).strip() not in ("1", "2", "5"):
+                upd["priority_raw"] = str(raw).strip()
+        if str(meta.get("prio") or "").strip() and \
+                str(meta.get("prio")).strip() != str(fold_priority(meta.get("prio"))):
+            upd["prio"] = fold_priority(meta.get("prio"))
         if not str(meta.get("owner") or "").strip():
             upd["owner"] = "any"
+        # 머리말이 여러 블록이면 priority가 뒤쪽에만 있을 수 있다. 검사는 첫 블록만
+        # 보므로, 첫 블록에 접힌 값이 없으면 다시 써서 한 블록으로 합친다.
+        try:
+            _head = p.read_text(encoding="utf-8", errors="ignore")[:8000]
+        except OSError:
+            _head = ""
+        _first = _head[3:_head.find("\n---", 3)] if _head.startswith("---") and _head.find("\n---", 3) > 0 else ""
+        _fm = re.search(r"^priority:\s*(.*)$", _first, re.M)
+        if not _fm or _fm.group(1).strip().strip('"').strip("'") != str(folded):
+            upd["priority"] = folded
         if not upd:
             continue
+        key = f"{str(raw or '').strip() or '<빈값>'}->{folded}"
+        transitions[key] = transitions.get(key, 0) + 1
+        changed.append((p, raw, folded))
+        if dry:
+            continue
+        if backup_dir is None:
+            backup_dir = root / "_backups" / ("normalize_priority_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+            backup_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            rel = p.relative_to(root)
+            dest = backup_dir / ("__".join(rel.parts))
+        except ValueError:
+            dest = backup_dir / p.name
+        shutil.copy2(p, dest)
         write_fm(p, meta, body, upd)
-        changed.append((p.name, raw, upd.get("priority", raw)))
-    for name, raw, new in changed:
-        say(f"[정리] {name}: priority {raw} → {new}")
-    say(f"normalize 완료: {len(changed)}건 수정 (검사 {len(pending_files(root)) + len(active_files(root))}건)")
+    for p, raw, new in changed:
+        say(f"[정리] {p.parent.name}/{p.name}: priority {raw} -> {new}")
+    say(f"normalize {'미리보기' if dry else '완료'}: {len(changed)}건 수정 (검사 {len(targets)}건, "
+        f"머리말없음 건너뜀 {len(skipped_no_fm)}건)")
+    if transitions:
+        say("접기 내역: " + ", ".join(f"{k} {v}건" for k, v in sorted(transitions.items())))
+    if skipped_no_fm:
+        say("머리말없음(수동 확인): " + ", ".join(skipped_no_fm[:10]))
+    if backup_dir is not None:
+        say(f"백업: {backup_dir} ({len(changed)}건)")
     return 0
-
 
 def canceled_dir(root):
     d = root / "취소"
@@ -6890,6 +5986,25 @@ def cmd_handoff(a):
                  + "\n\n## 인수인계 체크리스트\n" + _cl_arg + "\n")
     to = a.to.strip().lower()
     origin = meta.get("owner", "")
+    # 261222-ASSIGN-LOOP1: 같은 티켓 넘김 반복 차단(입구). 선점이 막힌 티켓을
+    # 두 이름 사이에서 8초 간격으로 넘기며 알림만 쌓던 고리를 끊는다.
+    # 같은 담당으로의 넘김은 항상 무효, 직전 넘김 뒤 10분 안 재넘김은 막는다.
+    # 총괄이 꼭 필요하면 --force 로 한 번 넘길 수 있다.
+    if not getattr(a, "force", False):
+        if to and to == str(origin or "").strip().lower():
+            say(f"[넘김 차단] [{meta.get('id','?')}] 이미 담당이 {to} 입니다. 같은 담당 넘김은 하지 않습니다.")
+            return 9
+        _ha = str(meta.get("handoff_at") or "").strip()
+        try:
+            _hdt = datetime.fromisoformat(_ha)
+        except Exception:
+            _hdt = None
+        if _hdt is not None:
+            _now = datetime.now(_hdt.tzinfo) if _hdt.tzinfo else datetime.now()
+            _age = (_now - _hdt).total_seconds()
+            if 0 <= _age < 600:
+                say(f"[넘김 차단] [{meta.get('id','?')}] 직전 넘김 뒤 {int(_age)}초밖에 안 됐습니다. 10분 안 재넘김은 막습니다(담당 {origin} 유지, 총괄 강행은 --force).")
+                return 9
     had_resume = bool(meta.get("resume_after"))
     append_log(p, f"{a.who or 'pickle'}: 담당 {origin} → {to} 인수인계 — {a.summary or ''}".rstrip(" —") + (" (다시 시작 대기 해제)" if had_resume else ""))
     meta = {k: v for k, v in meta.items() if k != "resume_after"}  # 넘기면 대기 시간도 푼다
@@ -6990,24 +6105,28 @@ def cmd_release(a):
         _rcnt += 1
         meta["release_count"] = str(_rcnt)
     if (not _skip_strike) and _rcnt >= 2:
-        meta["status"] = "보류"
-        meta["hold_reason"] = f"2회 연속 실패/반납 자동 격리 (by {who})"
+        # 2026-12-22 보류 폐지: 보류/로 보내지 않고 대기/에서 ready=false+blocked_reason으로 격리
+        meta["status"] = "대기"
+        meta["ready"] = "false"
+        meta["claimed_by"] = ""
+        meta["blocked_reason"] = f"2회 연속 실패/반납 자동 격리 (by {who}) — 총괄팀 결정 필요"
+        meta["hold_reason"] = meta["blocked_reason"]
+        if not str(meta.get("decision_owner") or "").strip():
+            meta["decision_owner"] = "총괄팀"
         if _explicit_resume and until is not None:
             meta["resume_after"] = until.strftime(RESUME_FMT)
-        hold_dir = Path(root) / "보류"
-        hold_dir.mkdir(parents=True, exist_ok=True)
-        dest = hold_dir / p.name
-        _note = f"{chr(10)}- {now_iso()} [자동격리] 2회 연속 실패/반납으로 보류 이동{chr(10)}"
+        dest = wait_lane_dir(root, meta) / p.name
+        _note = f"{chr(10)}- {now_iso()} [자동격리] 2회 연속 실패/반납으로 대기 차단(ready=false){chr(10)}"
         if p != dest:
             _transition_move(p, dest, meta, _body_cur + _note)
         else:
             write_fm(p, meta, _body_cur + _note)
         _record_lesson(meta.get("id", p.stem), p.name, f"2회 연속 실패/반납 ({who})")
         _status_event("반납", "warning", who, meta, p.stem, body=parse(dest)[1],
-                      summary="2회 연속 실패/반납으로 보류에 격리했습니다.",
+                      summary="2회 연속 실패/반납으로 대기에서 차단(ready=false) 격리했습니다.",
                       next_steps=getattr(a, "next", ""), to="총괄팀",
                       no_event=a.no_event)
-        say(f"[자동격리 → 보류/] {p.name} 2회 연속 실패/반납 -> 보류/ 이동 및 총괄팀 알림 완료")
+        say(f"[자동격리 → 대기/차단] {p.name} 2회 연속 실패/반납 -> 대기 ready=false 격리 및 총괄팀 알림 완료")
         _report_block_to_team_bus(meta.get("id") or a.id,
                                   f"2회 연속 실패/반납 자동격리 — {(a.summary or '')[:200]}", who=who)
         return 0
@@ -7051,36 +6170,9 @@ def cmd_release(a):
 
 
 def cmd_sync(a):
-    root = a.root
-    items = []
-    for p in pending_files(root):
-        m, _ = parse(p)
-        it = {"id": m.get("id"), "file": p.name, "owner": m.get("owner"),
-              "status": m.get("status", "대기"), "priority": m.get("priority"),
-              "title": p.stem, "where": "대기"}
-        if m.get("resume_after"):
-            it["resume_after"] = m.get("resume_after")
-        items.append(it)
-    for p in active_files(root):
-        m, _ = parse(p)
-        items.append({"id": m.get("id"), "file": p.name, "owner": m.get("owner"),
-                      "status": m.get("status", "진행중"), "priority": m.get("priority"),
-                      "title": p.stem, "where": f"진행중/{p.parent.name}"})
-    for p in done_files(root):
-        m, _ = parse(p)
-        items.append({"id": m.get("id"), "file": p.name, "owner": m.get("owner"),
-                      "status": "완료", "priority": m.get("priority"), "title": p.stem,
-                      "where": "완료"})
-    data = {"version": 3, "updated": now_iso(), "root": str(root), "items": items}
-    out = root / "queue_state.json"
-    fd, tmp = tempfile.mkstemp(dir=str(root), prefix=".q_", suffix=".json")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, out)
-    _n_prew = len(list((root / PREWORK_LANE).glob("*.md"))) if (root / PREWORK_LANE).exists() else 0
-    say(f"sync → {out} ({len(items)}건: 대기 {len(wait_only_files(root))} / 보조 {_n_prew} / 진행중 {len(active_files(root))} / 완료 {len(done_files(root))})")
+    """옛 상태 파일 쓰기 은퇴 (2026-12-22 A). 손으로 불러도 재생성하지 않는다."""
+    say("sync 은퇴: 옛 상태 파일은 만들지 않습니다. 폴더·queue.db가 정본입니다.")
     return 0
-
 
 def cmd_rework(a):
     """가짜 완료 재작업을 보고·넘긴다 (261213-50)."""
@@ -7213,7 +6305,7 @@ import contextlib as _ctx
 BOARD_LOCK_PATH = Path(os.environ.get("QUEUE_BOARD_LOCK", "/home/fred9303/.hermes/locks/board.lock"))
 BOARD_LOCK_TIMEOUT = float(os.environ.get("QUEUE_BOARD_LOCK_TIMEOUT", "60"))
 # 읽기 전용 명령. **next 는 읽기가 아니라 선점(쓰기)이다** — 절대 여기 넣지 말 것.
-_READ_ONLY_CMDS = {"list", "syncmap"}
+_READ_ONLY_CMDS = {"list", "sync"}  # sync는 2026-12-22 은퇴(무쓰기), syncmap은 쓰기라 락 유지
 
 
 @_ctx.contextmanager
@@ -7358,7 +6450,7 @@ def main():
     sp.add_argument("--title", required=True)
     sp.add_argument("--owner", default="any")  # 261213-1000: 담당은 만드는 때가 아니라 집는 때 정한다
     sp.add_argument("--assign-reason", default="", dest="assign_reason")  # 261215-59: 고정 배정 사유(필수)
-    sp.add_argument("--priority", default=9)
+    sp.add_argument("--priority", default=2)  # 261221-CLS3-P1: 기본 중(2), 입력은 1/2/5로 접어 저장
     sp.add_argument("--est", default="")
     sp.add_argument("--content", default="")
     sp.add_argument("--verify-cmd", "--verify", dest="verify_cmd", default="",
@@ -7368,6 +6460,7 @@ def main():
     sp.add_argument("--id", default="")
     sp.add_argument("--file", default="")
     sp.add_argument("--force", action="store_true")  # 261214-25: 거름망 우회
+    sp.add_argument("--allow-machine-id", action="store_true", dest="allow_machine_id")  # 기계 멱등키(auto_/support_) 명명 예외 전용
     sp.add_argument("--approved", action="store_true")  # 상한 예외: 지시·결재 승인 건
     sp.add_argument("--depends-on", dest="depends_on", default="")  # 261219-475 선행 티켓 id
     sp.add_argument("--recipe", default="", help="표준 레시피 태그 1~10 또는 custom (261219-482 입구 관문)")
@@ -7378,6 +6471,8 @@ def main():
                     help="아무 파일도 고치지 않고 승인/차단 목록만 출력")
     sp.add_argument("--limit", type=int, default=0, help="이번 실행에서 승인할 최대 건수(0=전체)")
     sp = sub.add_parser("normalize")
+    sp.add_argument("--dry-run", action="store_true", dest="dry_run",
+                    help="priority 3단계 접기 대상만 보고 아무것도 쓰지 않는다")
     sp = sub.add_parser("cancel")
     sp.add_argument("--id", required=True)
     sp.add_argument("--summary", default="")
@@ -7449,6 +6544,9 @@ def main():
            "maint": cmd_maint, "quadrant": cmd_quadrant, "pmerge": cmd_pmerge,
            "dbself": cmd_dbself}[a.cmd]
     # 보드 락: 상태 변경이 겹치지 않게 디스패치 전체를 감싼다(개선안 1, 2026-12-14).
+    # 261220-907: 읽기 전용(list)은 락 없이 즉시 반환한다.
+    if a.cmd in _READ_ONLY_CMDS:
+        return _fn(a)
     try:
         with _board_lock(a.cmd):
             return _fn(a)

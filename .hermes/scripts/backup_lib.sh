@@ -32,7 +32,7 @@ telegram_alert() {
 }
 
 nas_healthcheck() {
-  local nas_base="${1:-/mnt/nas_10tb/hermes/backups}"
+  local nas_base="${1:-/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups}"
   local nas_full="$nas_base/full"
   jsonl_log nas_healthcheck_start
   if ! mountpoint -q /mnt/nas_10tb; then

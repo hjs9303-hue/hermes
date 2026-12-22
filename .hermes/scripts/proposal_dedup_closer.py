@@ -91,7 +91,7 @@ def main():
             if apply:
                 with open(p, "a", encoding="utf-8") as f:
                     f.write("\n- proposal_dedup_closer: 완료 기반영 또는 제안함 중복으로 마감\n")
-                os.rename(p, os.path.join(cancel, fn))
+                __import__('queue_transition').move_and_mirror(p, os.path.join(cancel, fn))
         else:
             seen.add(tt)
     print("OK proposal_dedup_closer closed=%d apply=%s" % (closed, apply))

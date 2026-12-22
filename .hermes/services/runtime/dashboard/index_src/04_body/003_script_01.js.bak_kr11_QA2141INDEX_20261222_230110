@@ -1,0 +1,29 @@
+<script src="/static/js/modules/app-chat.js?v=c26b44f0"></script>
+<script src="/static/js/modules/app-invest-portfolio.js?v=f893f772"></script>
+<script src="/static/js/modules/app-invest-alerts.js?v=3a4316fd"></script>
+<script src="/static/js/modules/app-invest-vr.js?v=6635fe18"></script>
+<script src="/static/js/modules/app-nav-home.js?v=9f4bf0b5"></script>
+<script src="/static/js/modules/app-books.js?v=7d0bfa3e"></script>
+<script src="/static/js/modules/app-invest-search.js?v=b2b168b2"></script>
+<script src="/static/js/modules/app-ops.js?v=932e0d3"></script>
+<script src="/static/js/modules/app-ops-status.js?v=6f4f3322"></script>
+<script src="/static/js/modules/app-ops-admin.js?v=d8af585e"></script>
+<script src="/static/js/modules/app-common.js?v=7993f883"></script>
+<script src="/static/js/modules/app-settings.js?v=c9c9734d"></script>
+<script src="/static/js/modules/app-backup-layout.js?v=24bd283b"></script>
+<script src="/static/js/modules/app-jobs.js?v=c4c5e0ce"></script>
+<script src="/static/js/modules/app-bootstrap.js?v=c93e2b2f"></script>
+<script src="/static/js/modules/app-knowledge.js?v=fb63b177"></script>
+<script src="/static/js/action-delegate.js?v=46099545"></script>
+    <script src="/static/js/theme-toggle.js?v=89dd3754"></script>
+    <script src="/static/js/display-settings.js?v=72bf8655"></script>
+<script src="/static/js/modules/charts-ws-utils.js?v=a3bc1028"></script>
+    <script src="/static/js/modules/charts-ws-series.js?v=8c9a7ea1"></script>
+    <script src="/static/js/modules/charts-ws-vision.js?v=2e4f5ef6"></script>
+    <script src="/static/js/modules/ws-home-core.js?v=2c0fd3ae"></script>
+    <script src="/static/js/modules/ws-overview-books.js?v=100f7d20"></script>
+    <script src="/static/js/modules/ws-modals-widgets.js?v=994be2fc"></script>
+<script src="/news-feed.js?v=20261213_t132b"></script>
+<script src="/static/js/modules/fitness-core.js?v=ed7afebd"></script>
+    <script src="/static/js/modules/fitness-health-api.js?v=3f5d0c48"></script>
+    <script src="/static/js/modules/fitness-rpg-goals.js?v=3fd01172"></script>

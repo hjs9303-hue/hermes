@@ -82,9 +82,14 @@ for folder in ["대기","진행중"]:
         if pf in ("보류","완료","취소","보류_중복정리"):
             text=open(p,encoding="utf-8",errors="replace").read()
             text=re.sub(r'ready:\s*"?true"?','ready: false',text,count=1)
-            text+=f"\n\n## 병목 가드 자동 정리\n- 부모 티켓 {parent}가 {pf} 상태라 선작업을 보류로 옮겼다. 부모가 대기로 돌아오면 다시 켠다.\n"
-            dst=os.path.join(Q,"보류",name)
-            if not os.path.exists(dst):
+            text+=f"\n\n## 병목 가드 자동 정리\n- 부모 티켓 {parent}가 {pf} 상태라 선작업을 대기(막힘)로 돌렸다(2026-12-22 보류 폐지). 부모가 풀리면 다시 켠다.\n"
+            dst=os.path.join(Q,"대기",name)
+            text=re.sub(r'^status:.*$','status: "대기"',text,count=1,flags=re.M)
+            if 'blocked_reason:' not in text[:2000]:
+                text=text.replace('---\n','---\nblocked_reason: "선행 부모 %s %s — 병목 가드"\n' % (parent,pf),1)
+            if os.path.abspath(dst)==os.path.abspath(p):
+                open(p,"w",encoding="utf-8").write(text); moved.append((name,parent,pf))
+            elif not os.path.exists(dst):
                 open(dst,"w",encoding="utf-8").write(text); os.remove(p); moved.append((name,parent,pf))
 # 2) 같은 앱 동시 진행 경고
 apps={"뮤직":["뮤직","MuseWave","music"],"교번":["교번","shift"],"공부":["공부","study"],"투자":["투자","무한","VR"],"대시보드":["대시보드","협업관제","collab"]}

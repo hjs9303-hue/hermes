@@ -1,26 +1,21 @@
 #!/usr/bin/env python3
-"""티켓 분류 3단계 검사 (담당C 단순화, 2026-12-21).
+"""티켓 분류 3단계 검사 (담당C 단순화, 2026-12-21 · CLS3-P2 반영).
 
 왜: 활성 티켓 priority 표기가 9종(0/P0/1/2/3/4/5/9/빈값)으로 갈라져
 정렬·게이트 판정이 표기마다 달라진다. stage/tier 빈값도 절반 가까이 된다.
 owner는 any가 대부분이라 배정 정보가 없다.
 
-3단계 정본(제안, 코어 반영은 별도 티켓):
-  상=1 : 0,P0,1,P1,urgent,critical,highest,high,상
-  중=2 : 2,3,P2, 빈값(기본)
-  하=5 : 4,5,7,9,50,99,normal,medium,보통,low,하
-값 1/2/5를 쓰는 이유: 기존 게이트(prio<=1 긴급예외, simple_score impact,
-4분면 문턱)를 안 바꾸고 그대로 쓸 수 있다. 상을 0으로 몰면 활성 63%가
-긴급중요로 부풀어 정렬이 무너진다(선작업 실측).
-
-stage 정본: 선작업/실행/검수 3종만. 빈값은 tier로 유추(light=실행, 그외=선작업)
-  — queue_board add의 기존 기본값 규칙과 같다.
-tier 정본: light/normal/heavy 3종만. medium/작음 등은 normal/light로 접는다.
-owner: any/빈값/미정은 배정 아님. 지정 owner는 사유와 함께만 의미가 있다.
+정본 규칙:
+  priority 3단계: 상=1, 중=2, 하=5
+  stage 정본: 선작업/실행/검수 3종만 (지원/총괄/조율/자문 -> 선작업, 빈값은 tier light면 실행 아니면 선작업)
+  tier 정본: light/normal/heavy 3종만 (size보다 tier를 정본으로 사용; 빈값/medium=normal, 작음=light, 큼=heavy)
+  owner 규칙: any/빈값/미정은 배정 아님(실제 담당 보고는 claimed_by 기준).
+              지정 owner는 assign_reason/owner_reason 사유 있을 때만 인정, 오래 미선점이면 any로 해제.
 
 쓰는 법:
-  ticket_class_check.py audit    # 활성 폴더 분포 + 접기 시뮬레이션 (읽기 전용)
-  ticket_class_check.py check    # 대기+진행중이 3단계 정본인지, 어긋나면 rc=1
+  ticket_class_check.py audit               # 활성 폴더 분포 + 사유 누락 감사 (읽기 전용)
+  ticket_class_check.py check               # 대기+진행중이 정본인지 검사, 어긋나면 rc=1
+  ticket_class_check.py migrate-p2 --apply  # stage/tier 빈값 정리 + 무사유 오래된 owner 해제
   ticket_class_check.py --selftest
 """
 import collections
@@ -33,6 +28,7 @@ ROOT = os.path.expanduser("~/.hermes/local_queue/백로그_큐")
 PRIO3 = {1: "상", 2: "중", 5: "하"}
 STAGES = ("선작업", "실행", "검수")
 TIERS = ("light", "normal", "heavy")
+UNASSIGNED_OWNERS = ("", "any", "미정", "none", "null")
 
 
 def fold_priority(raw):
@@ -71,7 +67,7 @@ def fold_tier(raw):
         return "light"
     if s in ("큼", "large", "xl"):
         return "heavy"
-    return "normal"  # 빈값·medium·보통 포함
+    return "normal"
 
 
 def parse_fm(path):
@@ -106,28 +102,29 @@ def audit():
     files = active_files(folders)
     print(f"활성 파일 {len(files)}건 " + " ".join(
         f"{fo}={sum(1 for f, _ in files if f == fo)}" for fo in folders))
-    for key in ("priority", "stage", "tier", "owner"):
+    for key in ("priority", "stage", "tier", "owner", "claimed_by"):
         c = collections.Counter()
         for _, p in files:
             v = parse_fm(p).get(key, "")
             c[v if v else "<빈값>"] += 1
-        top = ", ".join(f"{k}={n}" for k, n in c.most_common(12))
+        top = ", ".join(f"{k}={n}" for k, n in c.most_common(10))
         print(f"{key}: {len(c)}종 | {top}")
-    folded = collections.Counter()
-    changed = 0
-    for _, p in files:
-        m = parse_fm(p)
-        new = fold_priority(m.get("priority", m.get("prio", "")))
-        folded[PRIO3[new]] += 1
-        if str(m.get("priority", "")).strip() != str(new):
-            changed += 1
-    print(f"priority 접기 뒤: {dict(folded)} (표기 바뀌는 건 {changed})")
-    empty_stage = sum(1 for _, p in files if not parse_fm(p).get("stage"))
-    empty_tier = sum(1 for _, p in files if not parse_fm(p).get("tier"))
-    any_owner = sum(1 for _, p in files
-                    if parse_fm(p).get("owner", "") in ("", "any", "미정"))
-    print(f"stage 빈값 {empty_stage} · tier 빈값 {empty_tier} · "
-          f"owner any/빈값/미정 {any_owner} / {len(files)}")
+    fm_list = [(fo, p, parse_fm(p)) for fo, p in files]
+    fm_ok = [(fo, p, m) for fo, p, m in fm_list if m]
+    no_fm = len(fm_list) - len(fm_ok)
+    empty_stage = sum(1 for _, _, m in fm_ok if not m.get("stage"))
+    empty_tier = sum(1 for _, _, m in fm_ok if not m.get("tier"))
+    any_owner = sum(1 for _, _, m in fm_ok
+                    if m.get("owner", "") in UNASSIGNED_OWNERS)
+    no_reason_owner = sum(
+        1 for _, _, m in fm_ok
+        if m.get("owner", "") not in UNASSIGNED_OWNERS
+        and not (m.get("assign_reason") or m.get("owner_reason"))
+    )
+    print(f"정본대상(FM유) {len(fm_ok)}건 (FM없음 {no_fm}건 별도) | "
+          f"stage 빈값 {empty_stage} · tier 빈값 {empty_tier} · "
+          f"owner any/빈값/미정 {any_owner}/{len(fm_ok)} (배정 아님, 실제 담당=claimed_by) · "
+          f"지정 owner 사유 누락 {no_reason_owner}건")
     return 0
 
 
@@ -135,17 +132,104 @@ def check():
     bad = []
     for fo, p in active_files(["대기", "진행중"]):
         m = parse_fm(p)
+        if not m:
+            continue
         pr = str(m.get("priority", "")).strip()
+        st = str(m.get("stage", "")).strip()
+        tr = str(m.get("tier", "")).strip()
+        ow = str(m.get("owner", "")).strip()
         if pr not in ("1", "2", "5"):
             bad.append((fo, os.path.basename(p), f"priority={pr or '<빈값>'}"))
-        elif m.get("stage") and m["stage"] not in STAGES:
-            bad.append((fo, os.path.basename(p), f"stage={m['stage']}"))
-        elif m.get("tier") and m["tier"] not in TIERS:
-            bad.append((fo, os.path.basename(p), f"tier={m['tier']}"))
+        elif not st or st not in STAGES:
+            bad.append((fo, os.path.basename(p), f"stage={st or '<빈값>'}"))
+        elif not tr or tr not in TIERS:
+            bad.append((fo, os.path.basename(p), f"tier={tr or '<빈값>'}"))
+        elif ow not in UNASSIGNED_OWNERS and not (m.get("assign_reason") or m.get("owner_reason")):
+            bad.append((fo, os.path.basename(p), f"owner={ow}(사유없음)"))
     for fo, name, why in bad[:30]:
         print(f"[어긋남] {fo}/{name} {why}")
     print(f"check: 어긋남 {len(bad)}건")
     return 1 if bad else 0
+
+
+def migrate_p2(apply=False):
+    files = active_files(["대기", "진행중", "보류", "제안함"])
+    updated = 0
+    for fo, p in files:
+        try:
+            txt = open(p, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        if not txt.startswith("---"):
+            continue
+        end = txt.find("\n---", 3)
+        if end < 0:
+            continue
+        fm_block = txt[3:end]
+        meta = parse_fm(p)
+        new_tier = fold_tier(meta.get("tier") or meta.get("size"))
+        new_stage = fold_stage(meta.get("stage"), new_tier)
+        ow = meta.get("owner", "")
+        reason = meta.get("assign_reason") or meta.get("owner_reason")
+        claimed = meta.get("claimed_by", "")
+        new_pr = str(fold_priority(meta.get("priority")))
+
+        lines = fm_block.splitlines()
+        seen_keys = set()
+        new_lines = []
+        changed = False
+        for ln in lines:
+            m = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", ln)
+            if not m:
+                new_lines.append(ln)
+                continue
+            k = m.group(1)
+            seen_keys.add(k)
+            if k == "tier":
+                if meta.get("tier", "") != new_tier:
+                    new_lines.append(f'tier: "{new_tier}"')
+                    changed = True
+                else:
+                    new_lines.append(ln)
+            elif k == "stage":
+                if meta.get("stage", "") != new_stage:
+                    new_lines.append(f'stage: "{new_stage}"')
+                    changed = True
+                else:
+                    new_lines.append(ln)
+            elif k == "priority":
+                if str(meta.get("priority", "")).strip() != new_pr:
+                    new_lines.append(f'priority: "{new_pr}"')
+                    changed = True
+                else:
+                    new_lines.append(ln)
+            elif k == "owner" and ow not in UNASSIGNED_OWNERS and not reason and not claimed:
+                new_lines.append('owner: "any"')
+                changed = True
+            else:
+                new_lines.append(ln)
+
+        if "tier" not in seen_keys:
+            new_lines.append(f'tier: "{new_tier}"')
+            changed = True
+        if "priority" not in seen_keys:
+            new_lines.append(f'priority: "{new_pr}"')
+            changed = True
+        if "stage" not in seen_keys:
+            new_lines.append(f'stage: "{new_stage}"')
+            changed = True
+        if ow not in UNASSIGNED_OWNERS and not reason and claimed and "owner_reason" not in seen_keys:
+            new_lines.append('owner_reason: "선점 실행 중"')
+            changed = True
+
+        if changed:
+            updated += 1
+            if apply:
+                new_txt = "---" + "\n".join(new_lines) + txt[end:]
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(new_txt)
+    print(f"migrate-p2 ({'APPLY' if apply else 'DRY-RUN'}): 변경 대상 {updated} / {len(files)}건")
+    return 0
 
 
 def selftest():
@@ -158,12 +242,15 @@ def selftest():
     assert fold_stage("", "light") == "실행"
     assert fold_stage("", "heavy") == "선작업"
     assert fold_stage("검수") == "검수"
-    assert fold_stage("지원") == "선작업"
+    for st in ("지원", "총괄", "조율", "자문"):
+        assert fold_stage(st) == "선작업"
     assert fold_tier("") == "normal"
     assert fold_tier("medium") == "normal"
     assert fold_tier("작음") == "light"
+    assert fold_tier("큼") == "heavy"
     assert fold_tier("heavy") == "heavy"
-    print("selftest PASS", len(cases) + 8, "건")
+    assert str(fold_priority("P0")) == "1" and str(fold_priority("")) == "2"
+    print("selftest PASS", len(cases) + 12, "건")
     return 0
 
 
@@ -173,4 +260,6 @@ if __name__ == "__main__":
         sys.exit(selftest())
     if arg == "check":
         sys.exit(check())
+    if arg == "migrate-p2":
+        sys.exit(migrate_p2(apply="--apply" in sys.argv[2:]))
     sys.exit(audit())

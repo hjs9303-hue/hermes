@@ -12,6 +12,7 @@
 """
 import argparse
 import ast
+import hashlib
 import json
 import os
 import py_compile
@@ -79,8 +80,105 @@ COMMANDS = [
     ("map-tags", "조사지도 파일명을 P1~P8 프로젝트로 0원 자동 태깅해 건수 보고 (읽기만)"),
     ("bak-scan", "스킬 폴더 .bak/backups dry-run 스캔·매핑 생성 (이동·삭제 없음)"),
     ("conveyor", "0원 선처리 2단 컨베이어: 표준 레시피 티켓 verify_cmd 자동 실행, 실패·custom만 LLM 인계 (--apply)"),
+    ("prep-pack", "토큰 최적화 3종: PREP_PACK 100줄 컷 + 출력 80줄 상한 + sha1 무변화 스킵"),
 ]
 
+
+
+# ---------- 261221-PREP1: 토큰 최적화 3종 (PREP_PACK 100줄 컷 · 출력 80줄 상한 · sha1 스킵) ----------
+# 플래그: TOKEN_OPT_V1=0 이면 예전 동작(자르지 않음·스킵 없음)으로 즉시 복귀.
+TOKEN_OPT_V1 = os.getenv("TOKEN_OPT_V1", "1") == "1"
+PREP_CTX_MAX_LINES = 100     # 주입 컨텍스트 최대 줄 수
+PREP_CTX_MAX_CHARS = 6000    # 이중 하드캡(무료 모델 length_cut 차단)
+PREP_HEAD_LINES = 40         # 컨텍스트 앞에서 살리는 줄 수
+PREP_OUT_MAX_LINES = 80      # LLM 출력 상한
+PREP_STATE = HOME / ".hermes/state/prep_pack_sha.json"
+
+
+def _prep_state_load():
+    try:
+        data = json.loads(PREP_STATE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 - 상태 파일이 없거나 깨지면 빈 장부로 시작
+        return {}
+
+
+def _prep_prev_sha(key=""):
+    return str(_prep_state_load().get(key or "") or "")
+
+
+def _prep_save_sha(key, sha):
+    """다음 회차 무변화 판정용으로 sha1 을 남긴다. 실패는 숨기지 않고 문자열로 돌려준다."""
+    try:
+        data = _prep_state_load()
+        data[key or ""] = sha
+        PREP_STATE.parent.mkdir(parents=True, exist_ok=True)
+        PREP_STATE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return ""
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
+
+
+def build_prep_pack(lines, prev_sha="", max_ctx_lines=PREP_CTX_MAX_LINES, max_out_lines=PREP_OUT_MAX_LINES):
+    """컨텍스트를 100줄/6,000자로 자르고, 직전과 입력이 같으면 LLM 호출 자체를 생략한다."""
+    lines = [str(x) for x in lines]
+    body = "\n".join(lines)
+    cur_sha = hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]
+    if TOKEN_OPT_V1 and prev_sha and cur_sha == prev_sha:
+        return {"skip": True, "reason": "SKIP_NO_DELTA", "sha": cur_sha, "output_max_lines": max_out_lines}
+    kept, trimmed = lines, 0
+    if TOKEN_OPT_V1 and len(kept) > max_ctx_lines:
+        trimmed = len(kept) - max_ctx_lines + 1
+        head = kept[:PREP_HEAD_LINES]
+        tail = kept[-(max_ctx_lines - PREP_HEAD_LINES - 1):]
+        kept = head + [f"... ({trimmed} lines trimmed by PREP_PACK) ..."] + tail
+    text = "\n".join(kept)
+    chars_cut = 0
+    if TOKEN_OPT_V1 and len(text) > PREP_CTX_MAX_CHARS:
+        chars_cut = len(text) - PREP_CTX_MAX_CHARS
+        text = text[:PREP_CTX_MAX_CHARS]
+    return {
+        "skip": False,
+        "sha": cur_sha,
+        "lines_in": len(lines),
+        "lines_out": len(kept),
+        "trimmed": trimmed,
+        "chars_cut": chars_cut,
+        "context": text,
+        "output_max_lines": max_out_lines,
+        "output_rule": f"응답은 핵심 결론·패치 위주로 최대 {max_out_lines}줄 이내로 작성",
+    }
+
+
+def cap_output(text, max_out_lines=PREP_OUT_MAX_LINES):
+    """LLM 출력이 상한을 넘으면 자르고, 몇 줄 잘렸는지 한 줄 남긴다."""
+    if not TOKEN_OPT_V1:
+        return text
+    lines = str(text).split("\n")
+    if len(lines) <= max_out_lines:
+        return text
+    return "\n".join(lines[:max_out_lines]) + f"\n... (출력 {max_out_lines}줄 상한, {len(lines) - max_out_lines}줄 잘림)"
+
+
+def cmd_prep_pack(a):
+    """파일(또는 stdin) 한 덩이를 작업팩으로 조립한다. --apply 면 sha1 장부에 기록."""
+    if a.file:
+        try:
+            raw = Path(a.file).read_text(encoding="utf-8", errors="replace")
+        except Exception as exc:  # noqa: BLE001
+            print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False))
+            return 1
+    else:
+        raw = sys.stdin.read()
+    lines = raw.split("\n")
+    key = a.key or (a.file or "stdin")
+    prev = a.prev_sha if a.prev_sha is not None else ("" if a.no_state else _prep_prev_sha(key))
+    pack = build_prep_pack(lines, prev_sha=prev, max_ctx_lines=a.max_lines, max_out_lines=a.max_out)
+    if not pack.get("skip") and a.apply:
+        err = _prep_save_sha(key, pack["sha"])
+        pack["state_error"] = err
+    print(json.dumps(pack, ensure_ascii=False))
+    return 0
 
 
 def cmd_list(_a):
@@ -689,12 +787,21 @@ def main(argv=None):
     p.add_argument("--timeout", type=int, default=60)
     p.add_argument("--who", default="zero_conveyor")
     p.add_argument("--apply", action="store_true", help="통과 건을 실제 claim→done (없으면 미리보기)")
+    p = sub.add_parser("prep-pack", help="토큰 최적화 3종: 100줄 컷·80줄 상한·sha1 스킵")
+    p.add_argument("file", nargs="?", default="", help="컨텍스트 파일 (없으면 stdin)")
+    p.add_argument("--key", default="", help="sha1 장부 키 (기본: 파일 경로)")
+    p.add_argument("--prev-sha", default=None, help="직전 sha1 직접 지정")
+    p.add_argument("--no-state", action="store_true", help="장부를 읽지 않음(스킵 판정 안 함)")
+    p.add_argument("--apply", action="store_true", help="계산한 sha1 을 장부에 기록")
+    p.add_argument("--max-lines", type=int, default=PREP_CTX_MAX_LINES, help="컨텍스트 최대 줄 수")
+    p.add_argument("--max-out", type=int, default=PREP_OUT_MAX_LINES, help="출력 상한 줄 수")
     a = parser.parse_args(argv)
     fn = {"list": cmd_list, "queue-health": cmd_queue_health,
           "deploy-check": cmd_deploy_check, "clean-all": cmd_clean_all,
           "qa-all": cmd_qa_all, "news-check": cmd_news_check,
           "split-verify": cmd_split_verify, "ticket-lint": cmd_ticket_lint,
-          "ssot-check": cmd_ssot_check, "giant-files": cmd_giant_files, "packet-check": cmd_packet_check, "map-tags": cmd_map_tags, "bak-scan": cmd_bak_scan, "conveyor": cmd_conveyor}[a.cmd]
+          "ssot-check": cmd_ssot_check, "giant-files": cmd_giant_files, "packet-check": cmd_packet_check, "map-tags": cmd_map_tags, "bak-scan": cmd_bak_scan, "conveyor": cmd_conveyor,
+          "prep-pack": cmd_prep_pack}[a.cmd]
     return fn(a)
 
 

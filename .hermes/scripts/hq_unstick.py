@@ -65,16 +65,16 @@ def main():
         if not apply_:
             continue
         t = open(p, encoding='utf-8').read()
-        t2 = re.sub(r'^status:.*$', 'status: "보류"', t, count=1, flags=re.M)
+        t2 = re.sub(r'^status:.*$', 'status: "대기"', t, count=1, flags=re.M)  # 2026-12-22 보류 폐지
         if 'status:' not in t2[:600]:
-            t2 = t2.replace('---\n', '---\nstatus: "보류"\n', 1)
-        t2 += '\n## ⛔ 보류로 옮김 (%s, hq_unstick)\n- 진행중에 남아 있으면 1인1티켓 규칙 때문에 그 일꾼이 새 일을 못 잡는다.\n- 막힌 이유를 풀면 다시 진행중으로 옮기면 된다.\n' % now
+            t2 = t2.replace('---\n', '---\nstatus: "대기"\nready: "false"\n', 1)
+        t2 += '\n## ⛔ 대기(막힘)로 옮김 (%s, hq_unstick)\n- 진행중에 남아 있으면 1인1티켓 규칙 때문에 그 일꾼이 새 일을 못 잡는다.\n- 막힌 이유를 풀면 다시 진행중으로 옮기면 된다.\n' % now
         shutil.copy2(p, p + '.bak_unstick')
-        _dst = os.path.join(Q, '보류', os.path.basename(p))
+        _dst = os.path.join(Q, '대기', os.path.basename(p))
         open(_dst, 'w', encoding='utf-8').write(t2)
         if os.path.abspath(_dst) != os.path.abspath(p):
             os.remove(p)
-        print('  → 보류/로 이동')
+        print('  → 대기(막힘)/로 이동')
     if not apply_:
         print('\n(--apply 로 옮긴다)')
     return 6 if skipped else 0

@@ -342,9 +342,11 @@ def autofill_five(meta, body, summary="", files="", result="", check="", reuse="
                 v = "바뀐 파일: " + file_txt
             if not _value_ok(c, v, meta, files):
                 v = v + " (자동 기록, 확인 필요)"
-        lines.append("- %s: %s" % (c, v))
+        # 261222-EVID-GATE1 (3/4): 자동 채움 줄은 실제 기록과 구분되게 표시한다.
+        lines.append("- %s: %s 〔자동 채움〕" % (c, v))
 
-    block = ("\n\n## 진행 기록 (자동 채움 · %s)\n" % datetime.now().strftime("%Y-%m-%d %H:%M")
+    block = ("\n\n## 진행 기록 (자동 채움 · 실제 기록 아님 · %s)\n" % datetime.now().strftime("%Y-%m-%d %H:%M")
              + "\n".join(lines) + "\n"
-             + "> 기록이 비어 있어 완료를 막지 않고 아는 값으로 채웠습니다. 티켓 주인은 필요하면 고쳐 주세요.\n")
+             + "> 기록이 비어 있어 완료를 막지 않고 아는 값으로 채웠습니다. 〔자동 채움〕 표시가 붙은 줄은"
+               " 일꾼이 쓴 기록이 아니라 도구가 채운 값입니다. 티켓 주인은 필요하면 고쳐 주세요.\n")
     return (body or "").rstrip() + block, missing

@@ -12,6 +12,7 @@ gemini_worker.py 와 같은 구조. 다른 점:
 - /mnt/nas_10tb/인우/ 에는 들어가지 않는다. 백업을 지우지 않는다.
 """
 from __future__ import annotations
+import queue_transition as _qt  # 270 단일 관문
 try:
     from dynamic_load_limit import get_load_limit as _dyn_load_limit
 except Exception:
@@ -191,7 +192,7 @@ def process_one(ticket: Path) -> bool:
     # 진 쪽은 unlink 만 FileNotFoundError 로 실패해 진행중 사본이 남았다
     # (261217-86 이 진행중/gemini_auto 와 진행중/gemini_auto_2 에 동시에 생김).
     try:
-        os.rename(ticket, dest)
+        _qt.move_and_mirror(ticket, dest)
     except FileNotFoundError:
         return False
     text = dest.read_text(encoding="utf-8")
@@ -277,6 +278,11 @@ def _clear_quota() -> None:
             QUOTA_STATE.unlink()
     except Exception:
         pass
+    try:
+        import account_health as _ah
+        _ah.mark_active_if_tracked(WHO, source=WHO)
+    except Exception:
+        pass
 
 
 def _quota_reason(raw: str) -> str:
@@ -302,6 +308,13 @@ def _quota_reason(raw: str) -> str:
 
 def _mark_quota(reason: str) -> None:
     """429/RESOURCE_EXHAUSTED 면 워커별 상태 파일에 최대 30분 짧은 재탐색 대기를 기록한다."""
+    if re.search(r"\b(401|403)\b|unauthenticated|invalid_grant|auth.*expired", reason or "", re.I):
+        try:
+            import account_health as _ah
+            _sc = 403 if re.search(r"\b403\b", reason or "") else 401
+            _ah.record_account_event(WHO, status_code=_sc, state="expired", reason=(reason or "")[:120], source=WHO)
+        except Exception:
+            pass
     if not re.search(r"RESOURCE_EXHAUSTED|quota reached|429", reason or "", re.I):
         return
     m = re.search(r"Resets in (\d+)h(\d+)m", reason or "")
@@ -309,6 +322,11 @@ def _mark_quota(reason: str) -> None:
     probe_sec = min(max(raw_sec, 60), PROBE_CAP_SEC)
     now = time.time()
     until = now + probe_sec
+    try:
+        import account_health as _ah
+        _ah.record_account_event(WHO, status_code=429, state="cooldown", retry_after_sec=raw_sec, reason=(reason or "")[:120], source=WHO)
+    except Exception:
+        pass
     try:
         QUOTA_STATE.parent.mkdir(parents=True, exist_ok=True)
         QUOTA_STATE.write_text(json.dumps({

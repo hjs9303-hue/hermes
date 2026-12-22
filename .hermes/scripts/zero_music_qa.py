@@ -142,6 +142,68 @@ def main():
     # 261221 muse_4: 토글 알약 얇게 (터치 44px 일괄 규칙이 토글을 원형으로 키운 사용자 지적 재발 방지)
     _tg = re.search(r"button\.set-toggle\{width:(\d+)px!important;height:(\d+)px!important;min-height:(\d+)px!important", bundle)
     add("토글_알약얇게", bool(_tg) and int(_tg.group(2)) <= 28 and int(_tg.group(3)) <= 28 and int(_tg.group(1)) > int(_tg.group(2)), "토글 %s" % ((_tg.group(1) + "x" + _tg.group(2)) if _tg else "규칙 없음"))
+    # 261222 muse_4: 앨범 깨짐(초록 플레이스홀더) 재발 방지.
+    # 놓친 이유: 차트_앨범사진은 img 칸 존재만 봤고, 유튜브 곡·공개 프록시 403은 안 봤다.
+    # 공개 프록시로 표본을 실제 받아 보고, 실패하면 직접 주소 폴백까지 성공해야 통과.
+    _ph_tot = _ph_bad = _ph_proxy_fail = 0
+    try:
+        import urllib.parse as _up
+        _, _ld, _ = get_json("/music-app/api/audio/list")
+        _sample = []
+        for _t in (_ld.get("youtube") or []):
+            _v = _t.get("video_id") or _t.get("videoId")
+            if _v: _sample.append("https://i.ytimg.com/vi/%s/mqdefault.jpg" % _v)
+            if len(_sample) >= 12: break
+        for _u in _sample:
+            _ph_tot += 1
+            _ok = False
+            for _url in ("https://musewave-music.pages.dev/music-app/api/cover?u=" + _up.quote(_u, safe=""), _u):
+                try:
+                    _req = urllib.request.Request(_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(_req, timeout=6) as _r:
+                        _ct = _r.headers.get("content-type") or ""
+                        _body = _r.read(64)
+                    if _r.status == 200 and _ct.startswith("image/") and len(_body) > 10:
+                        _ok = True; break
+                    if "pages.dev" in _url: _ph_proxy_fail += 1
+                except Exception:
+                    if "pages.dev" in _url: _ph_proxy_fail += 1
+            if not _ok: _ph_bad += 1
+    except Exception as _e:
+        _ph_tot = 0
+    _ph_ratio = (_ph_bad / _ph_tot) if _ph_tot else 1
+    add("앨범깨짐_플레이스홀더비율", _ph_tot >= 8 and _ph_ratio <= 0.1 and "앨범깨짐" in bundle,
+        "표본 %d곡 중 플레이스홀더 %d곡(%.0f%%) · 공개프록시실패 %d · 직접폴백 %s" % (_ph_tot, _ph_bad, _ph_ratio * 100, _ph_proxy_fail, "있음" if "앨범깨짐" in bundle else "없음"))
+    # 261222 재생화면 플레이스홀더 재발 방지: maxres 없는 옛 영상(거미 그대라서)은
+    # 유튜브가 404+회색 120x90 플레이스홀더를 줘 error가 안 뜬다. load 크기 감지 폴백이
+    # 번들에 있고, 실제 maxres가 플레이스홀더이며 mq 폴백이 진짜 그림인지 실측한다.
+    def _jpeg_dims(b):
+        i = 2
+        while i < len(b) - 9:
+            if b[i] != 0xFF:
+                i += 1; continue
+            m = b[i+1]
+            if m in (0xC0, 0xC1, 0xC2):
+                import struct as _st
+                h, w = _st.unpack(">HH", b[i+5:i+9]); return w, h
+            if m in (0xD8, 0xD9) or 0xD0 <= m <= 0xD7:
+                i += 2; continue
+            import struct as _st
+            i += 2 + _st.unpack(">H", b[i+2:i+4])[0]
+        return 0, 0
+    _ph2 = {}
+    for _name in ("maxresdefault", "mqdefault"):
+        try:
+            _req = urllib.request.Request("https://i.ytimg.com/vi/JDUBMM9nskM/%s.jpg" % _name, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(_req, timeout=6) as _r:
+                _ph2[_name] = (_r.status, _jpeg_dims(_r.read()))
+        except urllib.error.HTTPError as _e:
+            _ph2[_name] = (_e.code, _jpeg_dims(_e.read()))
+        except Exception as _e:
+            _ph2[_name] = (0, (0, 0))
+    _mx = _ph2.get("maxresdefault", (0, (0, 0))); _mq = _ph2.get("mqdefault", (0, (0, 0)))
+    add("재생화면_플레이스홀더감지", "재생화면플레이스홀더" in bundle and _mx[1] == (120, 90) and _mq[0] == 200 and _mq[1][0] > 120,
+        "maxres %s %s · mq폴백 %s %s · 크기감지 %s" % (_mx[0], _mx[1], _mq[0], _mq[1], "있음" if "재생화면플레이스홀더" in bundle else "없음"))
     ok = sum(1 for c in checks if c["ok"])
     out = {"ok": ok == len(checks), "pass": ok, "fail": len(checks) - ok, "checks": checks}
     if "--json" in sys.argv:

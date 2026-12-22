@@ -100,7 +100,7 @@ def main():
     dry = args == ['--dry-run']
     before = counts(); moved = {'채택':0,'보류':0,'내림':0,'남김':0}
     _existing = _existing_titles()
-    dest = {'채택':WAIT,'보류':HOLD,'내림':CANCEL}
+    dest = {'채택':WAIT,'보류':WAIT,'내림':CANCEL}  # 2026-12-22 보류 폐지: 보류 판정은 대기+blocked_reason
     for f in sorted(BOX.glob('*.md')):
         if '.bak' in f.name: continue
         v, why = judge(f)
@@ -128,7 +128,17 @@ def main():
                 txt = re.sub(r'^ready:.*$', 'ready: true', txt, count=1, flags=re.M)
                 txt = _ensure_id(txt, f)
                 f.write_text(txt, encoding='utf-8')
-            shutil.move(str(f), str(target))
+            elif v == '보류':
+                txt = f.read_text(errors='ignore')
+                txt = re.sub(r'^status:.*$', 'status: "대기"', txt, count=1, flags=re.M)
+                if re.search(r'^ready:', txt, re.M):
+                    txt = re.sub(r'^ready:.*$', 'ready: "false"', txt, count=1, flags=re.M)
+                else:
+                    txt = txt.replace('---\n', '---\nready: "false"\n', 1)
+                if 'blocked_reason:' not in txt[:2000]:
+                    txt = txt.replace('---\n', '---\nblocked_reason: "제안 판정 보류: %s"\n' % why.replace('"', "'")[:120], 1)
+                f.write_text(txt, encoding='utf-8')
+            __import__('queue_transition').move_and_mirror(f, target)
         except Exception as e:
             print('ERR', f.name, e)
     after = counts()

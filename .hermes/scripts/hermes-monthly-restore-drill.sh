@@ -7,7 +7,7 @@ set -uo pipefail
 
 LOG=/home/fred9303/.hermes/logs/monthly-drill.log
 STAGING=/mnt/nas_10tb/hermes/99_시스템_운영_백업/3일_풀백업/full
-OFFSITE=/mnt/nas_10tb/hermes/backups/offsite
+OFFSITE=/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/offsite
 DRILL_DIR=/tmp/hermes-monthly-drill-$$
 PASSED=0; FAILED=0
 TELEGRAM_ALERT_SENT=0

@@ -6,40 +6,34 @@
                 <div class="app-name">HERMES 2.0</div>
             </div>
             <div style="display: flex; gap: 8px; align-items: center;">
-                <button id="topbar-jobs-btn" class="badge" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; white-space: nowrap; flex-shrink: 0; transition: all 0.2s ease;" data-action="toggleJobsHistoryModal" title="최근 작업 알림판 열기">
+                <button id="topbar-jobs-btn" class="badge" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; white-space: nowrap; flex-shrink: 0; transition: all 0.2s ease;" data-action="toggleJobsHistoryModal" title="최근 작업 알림판 열기" aria-label="작업 게시판 열기">
                     <span id="topbar-jobs-label">작업 게시판</span>
                     <span id="topbar-jobs-count" style="display: none; background: #2563eb; color: #fff; font-size: 0.72rem; padding: 1px 5px; border-radius: 9999px; font-weight: 700;">0</span>
                 </button>
-                <button id="topbar-bots-badge" class="badge status-ok" style="cursor: pointer; border: none; font-size: 0.75rem; padding: 4px 10px;" data-act="switchTab" data-arg="tab-ops" title="시스템 상태 · 자세한 내용은 운영 탭">시스템 정상</button>
-                <button id="ds-search-btn" class="badge" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; border-radius: 6px;" title="티켓·뉴스·투자 검색">검색</button>
+                <button id="topbar-bots-badge" class="badge status-ok" style="cursor: pointer; border: none; font-size: 0.75rem; padding: 4px 10px;" data-act="switchTab" data-arg="tab-ops" title="시스템 상태 · 자세한 내용은 운영 탭" aria-label="시스템 상태, 운영 탭 열기">시스템 정상</button>
+                <button id="ds-search-btn" class="badge" aria-label="검색" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; border-radius: 6px;" title="티켓·뉴스·투자 검색">검색</button>
                 <button id="theme-toggle-btn" class="badge" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; border-radius: 6px; transition: all 0.2s ease;" data-action="toggleTheme" title="화이트/다크 모드 전환">모드</button>
                 <div class="app-clock" id="server-time">연결 확인 중...</div>
             </div>
         </header>
 
-        <!-- 261219-484 (pickle_2): 상단 고정 6숫자 실시간 바 (대기·진행·load·RAM·시간당완료·실패) · SSE /api/ops6/stream -->
-        <div id="ops6bar" role="status" aria-label="실시간 운영 6숫자">
+        <!-- 261219-484 (pickle_2): 오늘 상태 한 줄 (대기·진행·실패) · load·RAM·시간당완료는 운영 탭 · SSE /api/ops6/stream -->
+        <div id="ops6bar" role="status" aria-label="오늘 상태: 대기·진행·실패">
             <span class="o6"><span class="o6-k">대기</span><b class="o6-v" id="o6-wait">–</b></span>
             <span class="o6"><span class="o6-k">진행</span><b class="o6-v" id="o6-doing">–</b></span>
-            <span class="o6"><span class="o6-k">load</span><b class="o6-v" id="o6-load">–</b></span>
-            <span class="o6"><span class="o6-k">RAM</span><b class="o6-v" id="o6-ram">–</b></span>
-            <span class="o6"><span class="o6-k">시간당완료</span><b class="o6-v" id="o6-done1h">–</b></span>
             <span class="o6"><span class="o6-k">실패</span><b class="o6-v" id="o6-failed">–</b></span>
             <span class="o6-conn" id="o6-conn">연결 중…</span>
+            <button id="team-chat-btn" type="button" aria-expanded="false" aria-label="팀 대화 열기" style="flex:0 0 auto;border:1px solid var(--border,#ddd);background:var(--card,#fff);color:var(--text,#111);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer">팀 대화</button>
         </div>
 
 <!-- 261220-912 (keyring_4): 오늘 체감 변화 Top 3 + 원클릭 운영 5종 -->
-<section id="ops-quick" aria-label="오늘 체감 변화 Top 3 · 원클릭 운영 5종">
+<section id="ops-quick" aria-label="오늘 체감 변화 Top 3 · 앱 검진">
   <div id="impact-top3" class="oq-card">
     <div class="oq-head"><b>오늘 체감 변화 Top 3</b><span id="oq-sub" class="oq-sub">최근 24시간 · 불러오는 중…</span></div>
     <ol id="oq-top3-list" class="oq-list"><li class="oq-empty">불러오는 중…</li></ol>
   </div>
-  <div class="oq-btnbar" role="group" aria-label="원클릭 운영 5종">
-    <button type="button" class="oq-btn" data-oq-sub="clean-all">청소 점검</button>
+  <div class="oq-btnbar" role="group" aria-label="앱 검진">
     <button type="button" class="oq-btn" data-oq-sub="qa-all">앱 검진</button>
-    <button type="button" class="oq-btn" data-oq-sub="deploy-check">모듈 점검</button>
-    <button type="button" class="oq-btn" data-oq-sub="queue-health">큐 진단</button>
-    <button type="button" class="oq-btn" data-oq-sub="news-check">뉴스 점검</button>
   </div>
   <div id="oq-result" class="oq-result" aria-live="polite"></div>
 </section>
@@ -52,7 +46,7 @@
 #ops-quick .oq-list{margin:4px 0 0;padding-left:18px;font-size:12.5px;line-height:1.5;color:var(--text-body,#1a1915)}
 #ops-quick .oq-list li{margin:1px 0;overflow-wrap:anywhere}
 #ops-quick .oq-list .oq-empty{list-style:none;margin-left:-18px;color:var(--text-muted,#6b6860)}
-#ops-quick .oq-btnbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;max-width:100%}
+#ops-quick .oq-btnbar{display:grid;grid-template-columns:1fr;gap:6px;max-width:100%}
 #ops-quick .oq-btn{min-height:40px;padding:6px 4px;border:1px solid var(--border,#d8d2c4);border-radius:10px;background:#fff;color:var(--text-body,#1a1915);font-size:12.5px;font-weight:700;line-height:1.2;cursor:pointer;white-space:normal;word-break:keep-all;touch-action:manipulation}
 #ops-quick .oq-btn:active{transform:translateY(1px);background:#f3efe4}
 #ops-quick .oq-btn[disabled]{opacity:.55;cursor:default}
@@ -64,13 +58,6 @@
 @media (max-width:480px){#ops-quick .oq-btnbar{grid-template-columns:repeat(3,minmax(0,1fr))}}
 </style>
 
-        <!-- 261219-908: 지식그물망 미니 뷰어 (파일 클릭 시 영향범위) -->
-        <details id="kg-mini" style="margin:8px 0;border:1px solid var(--border,#cbd5e1);border-radius:10px;padding:8px 12px;">
-            <summary style="cursor:pointer;font-weight:700;">지식그물망 미니 뷰어 <span id="kg-count" style="font-weight:400;font-size:0.82rem;">불러오는 중…</span></summary>
-            <input id="kg-q" type="search" placeholder="파일 이름으로 찾기 (예: queue_board)" style="width:100%;margin:8px 0;padding:8px;border-radius:8px;border:1px solid var(--border,#cbd5e1);box-sizing:border-box;">
-            <div id="kg-list" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
-            <div id="kg-detail" style="margin-top:8px;font-size:0.86rem;line-height:1.55;"></div>
-        </details>
 
     <style id="nav-sep-css">
 nav.main-nav .nav-sep{flex:0 0 auto;align-self:center;width:1px;height:18px;margin:0 2px;background:var(--border,#d8d2c4);opacity:.85}

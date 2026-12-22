@@ -323,15 +323,142 @@ def counts(db=DB_PATH):
         con.close()
 
 
+# ---------- 261219-270 후속A: 워커 우회 이동 감지 + 자동 대조 ----------
+# queue_board 밖 워커/에이전트가 티켓 파일을 직접 mv 하면 거울이 어긋난다
+# (건당 누락1+유령1). hq 5분 묶음(실제 15분+지터) 대조만으로는 그 사이
+# 불일치가 수십 건 쌓여 폴더 보기 전환 조건(연속 0)을 영원히 못 채운다.
+# guard 는 2분 cron 으로: 감지 → 행 단위 자동 대조(전량 sync 아님) →
+# 이력 jsonl 적재. before==0 연속 횟수가 폴더 보기 전환의 판정 근거다.
+GUARD_HISTORY = HOME / ".hermes/state/queue_bypass_history.jsonl"
+GUARD_RECENT_SEC = 10.0  # 전이 진행 중(_transition_move 중간) 행은 건드리지 않음
+GUARD_SETTLE_SEC = float(os.environ.get("QUEUE_GUARD_SETTLE_SEC", "3.0"))
+
+
+def _mismatch_keys(chk):
+    return (set(chk["missing_in_db"]) | set(chk["extra_in_db"])
+            | {c["filename"] for c in chk["changed"]})
+
+
+def _rel_folder_holder(rel):
+    parts = rel.split("/")
+    folder = parts[0]
+    holder = parts[1] if folder == "진행중" and len(parts) > 2 else ""
+    return folder, holder
+
+
+def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
+    root, db = Path(root), Path(db)
+    before = check(root, db, limit=100000)
+    # 2026-12-22 A담당 판정 정상화: check 는 폴더 스캔→DB 스캔 비원자라
+    # 정상 선점/전이(관문 거울까지 수 ms~수 초)와 신규 생성, 감시자(1~2초)
+    # 대조가 스냅샷에 걸리면 before>0 으로 연속0 이 영원히 안 쌓였다
+    # (실측 107회 중 before0 55회, 최대 연속 11). settle 뒤 재확인해
+    # 두 번 다 어긋난 것만 settled_before 로 세고 연속 판정은 이걸로 한다.
+    # guard 개입 없이 스스로 수렴하면 정상, settle 뒤에도 남으면 우회/누락.
+    settled = before
+    if before["mismatch_count"]:
+        time.sleep(GUARD_SETTLE_SEC)
+        settled = check(root, db, limit=100000)
+    raw_keys = _mismatch_keys(before)
+    settled_keys = raw_keys & _mismatch_keys(settled)
+    settled_before = len(settled_keys)
+    raw_before = before["mismatch_count"]
+    transient = len(raw_keys - settled_keys)
+    before = settled  # 고치는 대상은 최신 스냅샷
+    missing = before["missing_in_db"]
+    extra = before["extra_in_db"]
+    changed = [c["filename"] for c in before["changed"]]
+    # 우회 이동 쌍: 같은 파일명이 누락(새 자리)과 유령(옛 자리)에 동시 존재
+    extra_by_name = {}
+    for rel in extra:
+        extra_by_name.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
+    bypass_pairs = [{"from": extra_by_name[rel.rsplit("/", 1)[-1]][0], "to": rel}
+                    for rel in missing
+                    if rel.rsplit("/", 1)[-1] in extra_by_name]
+    fixed = {"mirrored": 0, "removed": 0, "skipped_recent": 0}
+    if not dry_run and before["mismatch_count"]:
+        now = time.time()
+        # 유령 행 중 방금 갱신된 것은 전이 진행 중일 수 있어 다음 회차로 미룬다
+        recent_extra = set()
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+            recent_extra = {r[0] for r in con.execute(
+                "SELECT filename FROM tickets WHERE updated_at>=?",
+                (now - GUARD_RECENT_SEC,))}
+            con.close()
+        except Exception:
+            pass
+        for rel in missing + changed:
+            fp = root / rel
+            try:
+                if now - fp.stat().st_mtime < 2.0:
+                    fixed["skipped_recent"] += 1
+                    continue
+            except Exception:
+                continue
+            folder, holder = _rel_folder_holder(rel)
+            if mirror(rel, parse_meta(fp), folder=folder, holder=holder, db=db):
+                fixed["mirrored"] += 1
+        for rel in extra:
+            if rel in recent_extra:
+                fixed["skipped_recent"] += 1
+                continue
+            if remove(rel, db=db):
+                fixed["removed"] += 1
+    after = check(root, db, limit=5) if not dry_run else before
+    # 연속 0 판정: 이번 before 가 0 이면 이력 꼬리의 연속 0 에 +1
+    streak = 0
+    if settled_before == 0:
+        streak = 1
+        try:
+            lines = Path(history).read_text(encoding="utf-8").splitlines()[-200:]
+            for line in reversed(lines):
+                d = json.loads(line)
+                # 옛 이력은 settled_before 가 없다: 옛 기준(before)으로 끊는다
+                if d.get("settled_before", d.get("before")) == 0:
+                    streak += 1
+                else:
+                    break
+        except Exception:
+            pass
+    out = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+           "before": raw_before,
+           "settled_before": settled_before,
+           "transient": transient,
+           "settle_sec": GUARD_SETTLE_SEC,
+           "after": after["mismatch_count"],
+           "missing": len(missing), "extra": len(extra),
+           "changed": len(changed), "bypass_pairs": len(bypass_pairs),
+           "bypass_sample": bypass_pairs[:5], "fixed": fixed,
+           "zero_streak": streak,
+           # 2분 간격 settled_before==0 연속 30회=1시간이면 폴더 보기 전환 검토 가능
+           "folder_view_ready": streak >= 30, "dry_run": dry_run}
+    if not dry_run:
+        try:
+            Path(history).parent.mkdir(parents=True, exist_ok=True)
+            with open(history, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(out, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+    return out
+
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events"])
+    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events", "guard"])
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
     ap.add_argument("--db", default=str(DB_PATH))
     ap.add_argument("--apply", action="store_true",
                     help="check에서 어긋난 거울을 폴더 정본으로 재동기화")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="guard: 감지만 하고 대조/이력 적재 안 함")
     a = ap.parse_args()
     try:
+        if a.cmd == "guard":
+            result = guard(Path(a.root), Path(a.db), dry_run=a.dry_run)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result["after"] == 0 else 1
         if a.cmd == "sync":
             n = sync(Path(a.root), Path(a.db))
             print(json.dumps({"synced": n, "counts": counts(Path(a.db))},

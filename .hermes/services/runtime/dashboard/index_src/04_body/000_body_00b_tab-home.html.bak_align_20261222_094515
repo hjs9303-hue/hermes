@@ -1,0 +1,343 @@
+<div id="tab-home" class="view-content active">
+<style id="home-fold-css">
+#tab-home details.home-fold{margin-top:12px;border:1px solid var(--border,#e6e2d8);border-radius:12px;background:var(--bg-subcard,#fffdf8);max-width:100%;box-sizing:border-box}
+#tab-home details.home-fold>summary.hf-sum{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:11px 14px;font-size:14px;font-weight:800;color:var(--text-body,#1a1915);touch-action:manipulation;min-height:44px;box-sizing:border-box}
+#tab-home details.home-fold>summary.hf-sum::-webkit-details-marker{display:none}
+#tab-home details.home-fold>summary.hf-sum::before{content:"\25B8";flex:0 0 auto;font-size:12px;color:var(--text-muted,#6b6860);transition:transform .15s ease}
+#tab-home details.home-fold[open]>summary.hf-sum::before{transform:rotate(90deg)}
+#tab-home details.home-fold>summary.hf-sum .hf-hint{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--text-muted,#6b6860)}
+#tab-home details.home-fold[open]>summary.hf-sum .hf-hint::after{content:"접기"}
+#tab-home details.home-fold:not([open])>summary.hf-sum .hf-hint::after{content:"펼치기"}
+#tab-home details.home-fold>.card{margin-top:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+</style>
+    <div class="intro home-hero">
+        <div>
+            <h1 id="home-title">오늘 한눈에</h1>
+            <p id="home-subtitle" style="color: #6B6860; font-weight: 500; font-size: 0.84rem; margin: 2px 0 0;">중요한 것만 모았어요</p>
+            <p id="home-data-basis" style="color: var(--text-muted); font-size: 0.72rem; margin: 2px 0 0;">오늘 자료를 조회하는 중입니다.</p>
+            <style id="data-freshness-css">
+#data-freshness{box-sizing:border-box;max-width:100%;margin:8px 0 0;padding:7px 10px;border:1px solid #d8d2c4;border-left:3px solid #8a8578;border-radius:10px;background:#fbfaf7;color:#4c473c;font-size:12px;line-height:1.45;font-weight:600;overflow-wrap:anywhere;word-break:keep-all}
+#data-freshness[data-state="fresh"]{border-color:#cfe3d4;border-left-color:#2d7a4f;background:#f4faf5;color:#245c3d}
+#data-freshness[data-state="stale"]{border-color:#ecd9ae;border-left-color:#b7791f;background:#fffaf0;color:#7a5410}
+#data-freshness[data-state="failed"]{border-color:#efc4bd;border-left-color:#b3261e;background:#fdf5f3;color:#7a2e20}
+html[data-ds-theme="dark"] #data-freshness,html[data-theme="dark"] #data-freshness{background:#26251f;border-color:#3a3833;color:#cfc9bb}
+html[data-ds-theme="dark"] #data-freshness[data-state="fresh"],html[data-theme="dark"] #data-freshness[data-state="fresh"]{background:#1b3327;border-color:#2a4c39;color:#9fd8b4}
+html[data-ds-theme="dark"] #data-freshness[data-state="stale"],html[data-theme="dark"] #data-freshness[data-state="stale"]{background:#352f1d;border-color:#4a4126;color:#e8cf8f}
+html[data-ds-theme="dark"] #data-freshness[data-state="failed"],html[data-theme="dark"] #data-freshness[data-state="failed"]{background:#3d2320;border-color:#5a332e;color:#f0b3aa}
+/* 261216-201 (keyring_5): 정상 알림은 아래에서 올라오는 팝업으로 잠깐 보이고 스스로 닫힌다. */
+#kr-status-pop{position:fixed;left:0;right:0;bottom:0;z-index:80;display:none;justify-content:center;
+  padding:0 10px calc(118px + var(--sab,0px));pointer-events:none}
+#kr-status-pop.show{display:flex}
+#kr-status-pop .kr-pop-in{pointer-events:auto;width:100%;max-width:520px;display:flex;align-items:center;gap:10px;
+  background:#1f2937;color:#f1f5f9;border:1px solid rgba(148,163,184,.35);border-radius:14px;
+  padding:11px 12px;font-size:12.5px;line-height:1.45;font-weight:600;
+  box-shadow:0 8px 24px rgba(0,0,0,.22);animation:krPopUp .22s ease-out}
+#kr-status-pop .kr-pop-txt{flex:1 1 auto;min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+#kr-status-pop .kr-pop-x{flex:0 0 auto;background:transparent;border:1px solid rgba(148,163,184,.45);
+  color:#e2e8f0;border-radius:8px;font-size:11.5px;padding:4px 9px;cursor:pointer;font-family:inherit;min-height:30px}
+#kr-status-pop .kr-pop-x:hover{background:rgba(148,163,184,.18)}
+@keyframes krPopUp{from{transform:translateY(18px);opacity:0}to{transform:translateY(0);opacity:1}}
+@media (prefers-reduced-motion:reduce){#kr-status-pop .kr-pop-in{animation:none}}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-in,html[data-theme="dark"] #kr-status-pop .kr-pop-in{
+  background:#e8e4d8;color:#24221c;border-color:#b8b2a2;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-x,html[data-theme="dark"] #kr-status-pop .kr-pop-x{
+  color:#24221c;border-color:rgba(36,34,28,.35)}
+</style>
+<div id="data-freshness" data-state="loading" role="status" aria-live="polite">작업 자료를 읽는 중이에요. 아직 숫자를 확정하지 않았어요.</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+            <span id="home-clock" style="font-size: 0.95rem; font-weight: 700; color: #1A1915; letter-spacing: -0.2px;">--:--</span>
+            <button class="btn-action" data-action="refreshOverview">새로고침</button>
+            <button class="btn-action" id="ds-home-edit-btn" type="button">홈 꾸미기</button>
+        </div>
+    </div>
+
+    <div id="ds-home-edit-panel" hidden style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px;">
+        <div style="font-weight: 700; margin-bottom: 4px;">홈 꾸미기</div>
+    </div>
+
+    <section id="teamflow" aria-label="오늘 팀 구조">
+        <div class="tf-head"><h2>오늘 팀이 움직이는 방식</h2><span class="tf-live">사내연락망 연결됨</span></div>
+        <div class="tf-flow">
+            <div class="tf-node"><b>제미나이</b><span>도식·문제·초안 생산</span></div><div class="tf-arrow">→</div>
+            <div class="tf-node"><b>총괄팀</b><span>방향 조율·화면 검수</span></div><div class="tf-arrow">→</div>
+            <div class="tf-node"><b>실행팀</b><span>핵심 코드만 구현</span></div><div class="tf-arrow">→</div>
+            <div class="tf-node"><b>지원팀</b><span>선작업·가벼운 검수·마감</span></div>
+        </div>
+        <div class="tf-grid">
+            <a class="tf-mini" href="/collab.html"><b>양방향으로 바로 조율</b><span>막힘·보류·순서는 팀끼리 먼저 풀고, 결정은 작업판에 남겨요.</span></a>
+            <a class="tf-mini" href="/study.html"><b>공부 자료가 바로 들어와요</b><span>도식 11조각과 문제은행이 공부방으로 이어져요.</span></a>
+            <a class="tf-mini" href="/team.html"><b>조립식으로 나눠 맡아요</b><span>각자 자기 구간만 맡아 중복과 반납을 줄여요.</span></a>
+            <a class="tf-mini" href="/collab.html"><b>평소 감시는 가볍게</b><span>이상할 때만 깨우고, 평소에는 비용 없이 지켜봐요.</span></a>
+        </div>
+    </section>
+
+    <!-- 261219-484 (pickle_2): 제안함 큰 안건 TOP 5 · 원탭 승인(대기 티켓 이관) -->
+    <section id="top5card" aria-label="제안함 큰 안건 TOP 5">
+        <div class="t5-head">
+            <div>
+                <div class="t5-title">제안함 큰 안건 TOP 5</div>
+                <div class="t5-sub">규모·분량으로 고른 큰 안건 · 승인 버튼 한 번이면 대기 티켓으로 넘어가요</div>
+            </div>
+            <button class="btn-action" type="button" id="t5-refresh" title="목록 새로고침">새로고침</button>
+        </div>
+        <div class="t5-list" id="t5-list"><div class="t5-msg">불러오는 중…</div></div>
+        <div class="t5-msg" id="t5-msg"></div>
+    </section>
+
+    <section class="home-shortcuts" aria-label="홈 바로가기">
+        <div class="hs-head">
+            <h2 class="hs-title">바로가기</h2>
+            <span class="hs-sub">상자를 누르면 그 자리로 바로 가요</span>
+        </div>
+        <style>
+        /* 261217-RR-L4 (pickle_2): 자료·연구 도구 바로가기 — 바깥 사이트는 새 창으로 연다 */
+        .hs-subhead{grid-column:1/-1;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+          margin:4px 0 0;padding-top:11px;border-top:1px dashed var(--border,#e6e2d8)}
+        .hs-subhead b{font-size:13px;font-weight:800;letter-spacing:-.01em;color:var(--text-body,#1a1915)}
+        .hs-subhead span{font-size:11.5px;line-height:1.4;color:var(--text-muted,#6b6860);word-break:keep-all}
+        .hs-box.hs-ext{position:relative}
+        .hs-badge{position:absolute;top:9px;right:9px;font-size:10.5px;line-height:1;font-weight:800;
+          padding:4px 6px;border-radius:7px;background:#F6E7DC;color:#8A3F1D;border:1px solid #E7CDBC}
+        .hs-ext .hs-go{color:#8A3F1D}
+        html[data-ds-theme="dark"] .hs-badge,html[data-theme="dark"] .hs-badge{
+          background:#3A2A20;color:#F4C7A8;border-color:#5A4132}
+        html[data-ds-theme="dark"] .hs-ext .hs-go,html[data-theme="dark"] .hs-ext .hs-go{color:#F4C7A8!important}
+        html[data-ds-theme="dark"] .hs-subhead,html[data-theme="dark"] .hs-subhead{border-top-color:#4a4438}
+        html[data-ds-theme="dark"] .hs-subhead b,html[data-theme="dark"] .hs-subhead b{color:#ece7db}
+        html[data-ds-theme="dark"] .hs-subhead span,html[data-theme="dark"] .hs-subhead span{color:#b9b2a4}
+        @media(min-width:681px){ .hs-box.hs-ext{padding-right:38px} }
+        @media(max-width:680px){
+          .hs-subhead{justify-content:center;text-align:center;padding-top:9px}
+          .hs-badge{top:6px;right:6px;font-size:9.5px;padding:3px 4px;border-radius:6px}
+        }
+        </style>
+        <div class="hs-grid">
+            <button type="button" class="hs-box" onclick="switchTab('tab-briefing'); if (typeof showNewsMode === 'function') showNewsMode('brief');">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg>
+                <span class="hs-name">아침 요약</span>
+                <span class="hs-desc">오늘 핵심을 한 번에 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <button type="button" class="hs-box" data-act="openInvestment" data-arg="charts">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 20h17"/><path d="M7 20v-7M12 20V6M17 20v-4.5"/></svg>
+                <span class="hs-name">투자</span>
+                <span class="hs-desc">투자 판단과 자산을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <a class="hs-box" href="/study.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H20v17.5H7.5A2.5 2.5 0 0 0 5 22z"/><path d="M5 19.5V4.5M9 7h7M9 11h5"/></svg>
+                <span class="hs-name">공부</span>
+                <span class="hs-desc">공부방과 교재로 가요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <button type="button" class="hs-box" data-act="switchTab" data-arg="tab-fitness">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12h4l2.5-5.5 4 11L16.5 12h4"/></svg>
+                <span class="hs-name">건강</span>
+                <span class="hs-desc">몸 기록과 오늘 실행을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <a class="hs-box" href="/shift-app">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M7.5 13h3M13.5 13h3M7.5 17h3"/></svg>
+                <span class="hs-name">교번표</span>
+                <span class="hs-desc">교대 근무와 시간표를 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/work-app/">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="M6 10v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/><path d="M21 7.5v5"/></svg>
+                <span class="hs-name">업무 매뉴얼</span>
+                <span class="hs-desc">2호선 35일차·원리·고장 찾기</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/music-app/" data-app6="music">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+                <span class="hs-name">음악</span>
+                <span class="hs-desc">차트와 내 목록을 들어요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/collab.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M8 9.5h8M8 13h5M8 16.5h3"/></svg>
+                <span class="hs-name">협업</span>
+                <span class="hs-desc">작업 중·대기·막힌 일을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/yt2.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M10.2 9.3v5.4l4.8-2.7z"/></svg>
+                <span class="hs-name">유튜브 교재</span>
+                <span class="hs-desc">영상으로 만든 교재를 찾아봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+
+            <div class="hs-subhead"><b>자료·연구 도구</b><span>바깥 사이트라 새 창에서 열려요</span></div>
+            <a class="hs-box hs-ext" href="https://notebooklm.google/" target="_blank" rel="noopener noreferrer" aria-label="NotebookLM — 새 창에서 열기" title="PDF·유튜브·문서를 넣으면 그 자료 안에서만 답하고 요약·카드·퀴즈를 만들어줘요. — 공부 자료 한 묶음을 넣고 질문·요약을 화면에서 볼 때. 답변을 NAS로 자동 저장하는 연동은 아직 없어요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h9A2.5 2.5 0 0 1 18 6v14H9a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M6.5 17.5V3.5"/><path d="M10 8h4M10 11.5h4"/></svg>
+                <span class="hs-name">NotebookLM</span>
+                <span class="hs-desc">넣은 자료 안에서만 답해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://elicit.com" target="_blank" rel="noopener noreferrer" aria-label="Elicit — 새 창에서 열기" title="논문을 찾아 표로 정리하고 보고서·문헌검토를 만들어주는 연구 도구예요. — 논문 여러 편을 표로 비교할 때. API 연동은 유료(Pro 이상)라 무료 화면과 CSV 내보내기로 먼저 써요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9.5 9.5v10"/></svg>
+                <span class="hs-name">Elicit</span>
+                <span class="hs-desc">논문을 찾아 표로 정리해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://www.scholarcy.com" target="_blank" rel="noopener noreferrer" aria-label="Scholarcy — 새 창에서 열기" title="긴 논문·문서를 요약 카드로 바꾸고 여러 자료를 비교표로 합쳐줘요. — 긴 자료를 빠르게 훑을 때. 결과는 마크다운으로 내보내 NAS에 넣어요. 무료는 하루 1회 수준이에요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8.5h8M8 12h8M8 15.5h5"/></svg>
+                <span class="hs-name">Scholarcy</span>
+                <span class="hs-desc">긴 논문을 요약 카드로 바꿔요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://clovanote.naver.com/" target="_blank" rel="noopener noreferrer" aria-label="클로바노트 — 새 창에서 열기" title="한국어 회의·강의 녹음을 글로 받아 적고 요약해줘요. 네이버 계정 로그인이 필요해요. — 한국어 녹음을 회의록으로 만들 때. 개인용은 연동 API가 없어 다운로드해서 NAS에 넣어요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+                <span class="hs-name">클로바노트</span>
+                <span class="hs-desc">한국어 녹음을 글로 적고 요약해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+        </div>
+    </section>
+    <div id="tl-stale-banner" role="status" aria-live="polite" style="display:none; margin-top:12px; padding:11px 14px; border:1px solid #E7C9BE; border-left:3px solid #B3261E; border-radius:14px; background:#FDFAF8; font-size:13px; color:#7A2E20; font-weight:600;">오늘 배운 것 내용이 오래됐어요 — <span id="tl-stale-age">10분 넘게</span> 그대로예요. <span style="font-weight:500; color:#8A6A60;">자동 정리가 멈췄는지 확인해 주세요.</span></div>
+    <details class="home-fold" id="fold-today-learned"><summary class="hf-sum">오늘 배운 것 <span class="hf-hint"></span></summary>
+    <div class="card" id="today-learned-card" role="region" aria-label="오늘 배운 것" style="display:none; margin-top:12px;">
+        <style>
+        #today-learned-card .tl-list{list-style:none; margin:0; padding:0}
+        #today-learned-card .tl-row{margin:0 0 6px; padding-left:42px; text-indent:-42px; font-size:14px; line-height:1.45}
+        #today-learned-card .tl-row:last-child{margin-bottom:0}
+        #today-learned-card .tl-lab{display:inline-block; width:34px; margin-right:8px; text-indent:0; font-size:12px; font-weight:800; letter-spacing:-.01em; white-space:nowrap}
+        #today-learned-card .tl-lab.done{color:var(--rn-green,#2D6A4F)}
+        #today-learned-card .tl-lab.block{color:var(--rn-red,#B3261E)}
+        #today-learned-card .tl-lab.rule{color:var(--rn-blue,#2F5D8C)}
+        #today-learned-card .tl-lab.next{color:var(--rn-muted,#736E60)}
+        #today-learned-card .tl-txt{color:var(--rn-ink,#1B1913); overflow-wrap:anywhere}
+        </style>
+        <div class="card-header">
+            <span class="card-title">오늘 배운 것</span>
+            <span id="tl-made" style="margin-left:auto; font-size:12px; font-weight:600; color:var(--rn-muted);"></span>
+        </div>
+        <ul id="tl-body" class="tl-list"></ul>
+        <div style="margin-top:10px;">
+            <a href="/collab.html" style="font-size:13px; font-weight:700; color:var(--rn-blue); text-decoration:none;">작업 기록 전체 보기 →</a>
+        </div>
+    </div>
+    </details>
+    <details class="home-fold" id="fold-materials"><summary class="hf-sum">자료 연결 · 투자 규칙 · 런북 <span class="hf-hint"></span></summary>
+    <div class="card" id="gm8-materials-card" role="region" aria-label="제미나이 자료 연결" style="margin-top:12px; max-width:100%; box-sizing:border-box;">
+<style>
+#gm8-materials-card .gm8-list{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.5;overflow-wrap:anywhere}
+#gm8-materials-card h4{margin:16px 0 0;font-size:14px}
+#gm8-materials-card .gm8-guard{color:var(--rn-muted,#736E60);font-size:12.5px}
+#gm8-materials-card .gm8-dim{color:var(--rn-muted,#736E60);font-size:12.5px}
+#gm8-materials-card .gm8-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#gm8-materials-card .gm8-chip{font-size:12px;padding:4px 9px;border-radius:999px;border:1px solid var(--border,rgba(128,128,128,.3))}
+</style>
+<div class="card-header"><span class="card-title">자료 연결 — 투자 규칙·교번 패턴·런북·주간회고</span>
+<span id="gm8-dday" style="margin-left:auto;font-size:12px;font-weight:700;color:var(--rn-blue,#2F5D8C)"></span></div>
+<p class="gm8-dim" style="margin-top:6px">제미나이 납품 자료를 대시보드에 연결했어요. 투자 규칙은 개념 예시이며 투자 권유가 아니에요.</p>
+<h4>투자 VR·배당 규칙 4종</h4><ul class="gm8-list"><li><b>배당 재투자 (DRIP)</b> — 수령한 배당금을 소비하지 않고 동일 자산에 재매수해 수량(주식 수) 복리를 누적<br><span class="gm8-guard">지킬 선: 고배당률 숫자만 보고 이익 훼손(배당 함정) 종목 추격 금지</span></li><li><b>무한매수법 (분할매수 개념)</b> — 총 투자금을 일정 횟수(예: 분할 회차)로 나누어 하락 구간 평균단가를 관리하고 반등 시 분할 청산<br><span class="gm8-guard">지킬 선: 레버리지 종목은 장기 횡보·급락 시 변동성 끌림(음의 복리) 위험 극대</span></li><li><b>VR (밸류 리밸런싱 ±밴드)</b> — 목표 평가액(V)과 ±밴드를 정해 상단 돌파 시 일부 매도(현금 확보), 하단 이탈 시 일부 매수(적립 투입)<br><span class="gm8-guard">지킬 선: 풀(현금) 소진 후 무계획 추가 대출·물타기 절대 금지</span></li><li><b>수익 vs 낙폭(MDD) 가드레일</b> — 기대 수익률보다 최대 낙폭 회복 배수(예: -50% → 원금 회복에 +100% 필요)를 우선 점검<br><span class="gm8-guard">지킬 선: 손실 회복 조급증으로 포지션 크기를 2배 키우는 마틴게일 금지</span></li></ul>
+<h4>교번 평일·토·휴일 패턴</h4><ul class="gm8-list"><li><b>평일</b> — 교대 인계 시 지연 여부·차량 특이사항 3줄 복창 필수</li><li><b>토요일</b> — 행사역 진입 전 관제 혼잡 정보와 역무원 유도 여부 체크</li><li><b>휴일(일·공휴일)</b> — 임시 시각표·서행 구간을 출고 전 다이아로 재확인</li></ul>
+<p class="gm8-dim" style="margin-top:6px">종착·거점 점검: 광안 · 장산 · 양산 · 최소 휴식 11시간</p>
+<h4>N100 런북 12종</h4><div class="gm8-chips"><span class="gm8-chip">RB01 502 Bad Gateway</span><span class="gm8-chip">RB02 파일 잠금 데드락</span><span class="gm8-chip">RB03 0바이트 파일 덮어쓰기</span><span class="gm8-chip">RB04 API 한도 소진 (429)</span><span class="gm8-chip">RB05 AppArmor / 권한 차단</span><span class="gm8-chip">RB06 만료 임차 (stale lease)</span><span class="gm8-chip">RB07 큐 중복 점유</span><span class="gm8-chip">RB08 가짜 완료 게이트 반려</span><span class="gm8-chip">RB09 디스크 풀 / NAS 지연</span><span class="gm8-chip">RB10 메모리·스왑 급등</span><span class="gm8-chip">RB11 SSE / 팀 버스 끊김</span><span class="gm8-chip">RB12 JSON 파싱 오류</span></div>
+<h4>주간 복리 회고 6항목</h4>
+<ul class="gm8-list"><li>완료 작업 · 팀 조율 · 핵심 성과 · 고친 점 · 고칠 점 · 다음 주 복리 개선 1건</li>
+<li class="gm8-dim">주간 수치는 정산 파이프라인 자동 집계 전이라 아직 비어 있어요.</li></ul>
+<h4>대시보드 위젯 규격</h4><ul class="gm8-list"><li><b>W01</b> 큐 5지표 요약 <span class="gm8-dim">(GET /queue/summary)</span></li><li><b>W02</b> 일꾼 헬스 상태 <span class="gm8-dim">(GET /workers/health)</span></li><li><b>W03</b> 만료 임차(Lease) 경보 <span class="gm8-dim">(GET /leases/stale)</span></li><li><b>W04</b> 앱 서비스 상태 <span class="gm8-dim">(GET /apps/status)</span></li><li><b>W05</b> 최근 완료 피드 <span class="gm8-dim">(GET /events?limit=20)</span></li><li><b>W06</b> 시험 D-Day 위젯 <span class="gm8-dim">(static/config)</span></li></ul>
+<script>(function(){var t=new Date('2027-05-15T00:00:00+09:00'),n=new Date();var dd=Math.ceil((t-n)/86400000);var el=document.getElementById('gm8-dday');if(el)el.textContent='시험 D-'+dd;})();</script>
+</div>
+    </details>
+<div class="card" id="daily-news-summary-card" role="region" aria-label="일별 뉴스 요약" style="margin-top:12px; max-width:100%; box-sizing:border-box;">
+        <style>
+        #daily-news-summary-card .dns-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+        #daily-news-summary-card .dns-meta{font-size:12px; font-weight:600; color:var(--rn-muted,#736E60)}
+        #daily-news-summary-card .dns-sel{margin-left:auto; font-size:12px; padding:4px 8px; border-radius:8px; border:1px solid var(--border,rgba(128,128,128,.25)); background:var(--bg-subcard,transparent); color:var(--rn-ink,inherit)}
+        #daily-news-summary-card .dns-list{list-style:none; margin:10px 0 0; padding:0; display:flex; flex-direction:column; gap:7px}
+        #daily-news-summary-card .dns-row{display:flex; gap:8px; align-items:flex-start; font-size:13.5px; line-height:1.45; color:var(--rn-ink,inherit); overflow-wrap:anywhere}
+        #daily-news-summary-card .dns-num{flex:0 0 18px; font-weight:800; color:var(--rn-blue,#2F5D8C)}
+        #daily-news-summary-card .dns-foot{margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap}
+        #daily-news-summary-card .dns-link{background:none; border:0; padding:0; font-size:13px; font-weight:700; color:var(--rn-blue,#2F5D8C); cursor:pointer}
+        </style>
+        <div class="card-header dns-head">
+            <span class="card-title">일별 뉴스 요약</span>
+            <span id="dns-meta" class="dns-meta">불러오는 중…</span>
+            <select id="dns-day-select" class="dns-sel" aria-label="뉴스 요약 날짜 선택" style="display:none;"></select>
+        </div>
+        <ol id="dns-list" class="dns-list">
+            <li class="dns-meta">오늘 수집된 뉴스 요약을 불러오고 있어요.</li>
+        </ol>
+        <div class="dns-foot">
+            <button type="button" class="dns-link" onclick="if(typeof switchTab==='function')switchTab('tab-briefing');">뉴스 피드 보기 →</button>
+            <span id="dns-updated" class="dns-meta"></span>
+        </div>
+    </div>
+    <script>
+    (function(){
+        var card = document.getElementById('daily-news-summary-card');
+        if (!card) return;
+        var metaEl = document.getElementById('dns-meta');
+        var listEl = document.getElementById('dns-list');
+        var selEl = document.getElementById('dns-day-select');
+        var updEl = document.getElementById('dns-updated');
+        async function loadDailyNewsSummary(day) {
+            try {
+                var url = '/api/news/daily-summary' + (day ? ('?date=' + encodeURIComponent(day)) : '');
+                var res = await fetch(url, { credentials: 'same-origin' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                var data = await res.json();
+                if (!data || !data.ok) throw new Error((data && data.error) || '조회 실패');
+                var cntTxt = (typeof data.count === 'number') ? ('수집 ' + data.count + '건') : '수집 건수 미확인';
+                var items = Array.isArray(data.items) ? data.items : [];
+                metaEl.textContent = (data.day ? (data.day + ' · ') : '') + cntTxt + ' · 주요 ' + items.length + '건';
+                if (Array.isArray(data.available_days) && data.available_days.length > 1) {
+                    if (selEl.options.length !== data.available_days.length) {
+                        selEl.innerHTML = '';
+                        data.available_days.forEach(function(d){
+                            var opt = document.createElement('option');
+                            opt.value = d;
+                            opt.textContent = d;
+                            selEl.appendChild(opt);
+                        });
+                    }
+                    selEl.value = data.day || data.available_days[0];
+                    selEl.style.display = 'inline-block';
+                }
+                listEl.innerHTML = '';
+                if (!items.length) {
+                    var emptyLi = document.createElement('li');
+                    emptyLi.className = 'dns-meta';
+                    emptyLi.textContent = '이 날짜에 정리된 주요 뉴스가 아직 없어요.';
+                    listEl.appendChild(emptyLi);
+                } else {
+                    items.forEach(function(title, idx){
+                        var li = document.createElement('li');
+                        li.className = 'dns-row';
+                        var num = document.createElement('span');
+                        num.className = 'dns-num';
+                        num.textContent = (idx + 1) + '.';
+                        var txt = document.createElement('span');
+                        txt.textContent = title;
+                        li.appendChild(num);
+                        li.appendChild(txt);
+                        listEl.appendChild(li);
+                    });
+                }
+                updEl.textContent = data.total_rows ? ('누적 ' + data.total_rows + '일 기록') : '';
+            } catch (err) {
+                metaEl.textContent = '불러오기 실패';
+                listEl.innerHTML = '';
+                var errLi = document.createElement('li');
+                errLi.className = 'dns-meta';
+                errLi.textContent = '일별 뉴스 요약을 잠시 불러오지 못했어요.';
+                listEl.appendChild(errLi);
+            }
+        }
+        selEl.addEventListener('change', function(){ loadDailyNewsSummary(selEl.value); });
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function(){ loadDailyNewsSummary(''); });
+        } else {
+            loadDailyNewsSummary('');
+        }
+    })();
+    </script>
+</div>

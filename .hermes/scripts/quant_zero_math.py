@@ -25,6 +25,8 @@
 """
 from __future__ import annotations
 
+import io
+import json
 import math
 import os
 from decimal import Decimal, ROUND_HALF_UP
@@ -33,6 +35,9 @@ __all__ = [
     "enabled", "round_half_up",
     "calc_kelly", "atr", "atr_stop",
     "max_drawdown", "sharpe", "position_size",
+    "sma", "ema_series", "kojro_stage",  # 261221-ICT-EXT1 고지로
+    "score_4pillars", "grade_shadow_log",  # 261222-INVEST-016 4기둥·복기채점
+    "shadow_price_lookup", "grade_shadow_file",
 ]
 
 
@@ -153,6 +158,266 @@ def position_size(equity: float, risk_pct: float, entry: float, stop: float) -> 
     }
 
 
+# ---------------------------------------------------------------- 고지로 5·20·40·200
+# 261221-ICT-EXT1: 고지로 강사《이동평균선 투자법》5·20·40·200 6스테이지 대순환을
+# 0토큰 순수 계산으로 흡수. 아래 판별은 이 모듈의 운용 정의다(책 문장 복제 아님).
+#   1 상승전환: 5>20, 20<=40 (단기가 중기를 막 넘음)
+#   2 상승정배열: 5>20>40 이고 종가>200
+#   3 상승확산: 정배열 + (5-40)/40 간격이 큼(>=8%) — 과열·이격 주의
+#   4 하락전환: 5<20, 20>=40
+#   5 하락역배열: 5<20<40 이고 종가<200
+#   6 바닥수렴: 역배열이나 선 간격이 좁게 수렴((40-5)/40<=2%) — 전환 대기
+# 함께 주는 실전 필터: 200일선 위 + 20~50EMA 눌림 + 횡보 휩쏘 필터.
+
+def sma(values, period: int):
+    """단순이동평균(마지막 period 개). 부족하면 None."""
+    xs = [float(v) for v in values]
+    if period <= 0 or len(xs) < period:
+        return None
+    return round_half_up(sum(xs[-period:]) / period, 6)
+
+
+def ema_series(values, period: int) -> list:
+    """EMA 전체 시계열(첫 값=첫 종가로 시드). 룩어헤드 없음."""
+    xs = [float(v) for v in values]
+    if not xs or period <= 0:
+        return []
+    k = 2.0 / (period + 1)
+    out = [xs[0]]
+    for v in xs[1:]:
+        out.append(out[-1] + k * (v - out[-1]))
+    return out
+
+
+def kojro_stage(closes) -> dict:
+    """고지로 5·20·40·200 6스테이지 판별 + 실전 필터 3종.
+
+    반환: {stage(1~6|None), label, ma5/20/40/200, spread_pct(선 간격 확산/수렴),
+           above_200, ema_pullback(20~50EMA 눌림), whipsaw_ok(횡보 휩쏘 아님)}
+    200개 미만이면 stage=None(LOW_COVERAGE) — 없는 값을 0으로 만들지 않는다.
+    """
+    xs = [float(v) for v in closes]
+    ma5, ma20, ma40, ma200 = sma(xs, 5), sma(xs, 20), sma(xs, 40), sma(xs, 200)
+    if ma200 is None or ma40 in (None, 0):
+        return {"stage": None, "label": "LOW_COVERAGE", "ma5": ma5, "ma20": ma20,
+                "ma40": ma40, "ma200": ma200, "spread_pct": None,
+                "above_200": None, "ema_pullback": False, "whipsaw_ok": False}
+    px = xs[-1]
+    spread = (ma5 - ma40) / ma40 * 100  # + 확산(정배열) / - 역배열, 0 근처 수렴
+    if abs(spread) <= 0.5:
+        stage, label = 6, "수렴·혼조(방향 대기)"
+    elif ma5 > ma20 > ma40 and spread >= 8:
+        stage, label = 3, "상승확산(과열·이격 주의)"
+    elif ma5 > ma20 > ma40 and px > ma200:
+        stage, label = 2, "상승정배열"
+    elif ma5 > ma20 and ma20 <= ma40:
+        stage, label = 1, "상승전환"
+    elif ma5 < ma20 < ma40 and abs(spread) <= 2:
+        stage, label = 6, "바닥수렴(전환 대기)"
+    elif ma5 < ma20 < ma40 and px < ma200:
+        stage, label = 5, "하락역배열"
+    elif ma5 < ma20 and ma20 >= ma40:
+        stage, label = 4, "하락전환"
+    elif ma5 > ma20 > ma40:
+        stage, label = 2, "상승정배열(200 아래)"
+    else:
+        stage, label = 6, "수렴·혼조"
+    # 20~50EMA 눌림: 종가가 EMA20 아래~EMA50 위 밴드 안(추세 속 눌림 자리)
+    ema20 = ema_series(xs, 20)[-1]
+    ema50 = ema_series(xs, 50)[-1]
+    pullback = bool(ema50 <= px <= ema20 * 1.01 and ema20 > ema50)
+    # 횡보 휩쏘 필터: 최근 20봉 종가가 MA20을 4회 이상 교차하면 휩쏘로 보고 제외
+    crosses = 0
+    for i in range(max(20, len(xs) - 20), len(xs)):
+        m_now, m_prev = sma(xs[:i + 1], 20), sma(xs[:i], 20)
+        if m_now is None or m_prev is None:
+            continue
+        if (xs[i] - m_now) * (xs[i - 1] - m_prev) < 0:
+            crosses += 1
+    return {"stage": stage, "label": label,
+            "ma5": ma5, "ma20": ma20, "ma40": ma40, "ma200": ma200,
+            "spread_pct": round_half_up(spread, 2),
+            "above_200": bool(px > ma200),
+            "ema_pullback": pullback,
+            "whipsaw_ok": bool(crosses < 4), "ma20_crosses_20d": crosses}
+
+
+
+# ---------------------------------------------------------------- 4기둥 (261222-INVEST-016)
+def score_4pillars(closes, indicators=None, tg_rules=None, fee_bps: float = 25.0) -> dict:
+    """4기둥 100점 점수(추세·자리·타이밍·노하우 각 25점 상한) + BRAKE_1S + STALE.
+
+    설계서: 공유/제미나이_함/REPLY_2026-12-22_32번_..._심층설계.md
+    - PILLAR4_FULL_V1=0 이면 기존 3/4 점수로 즉시 롤백(legacy_3of4).
+    - closes 는 '지금'까지의 종가만 넘긴다(룩어헤드 금지). 200봉 미만이면 INSUFFICIENT_DATA.
+    - indicators: ichimoku_above_cloud, ict_mss_bull, in_golden_or_ote, near_fvg_or_ob,
+      near_support, bb_squeeze_turn, macd_bull, rsi, stale(True 면 prices.db 낡음)
+    - tg_rules: score(0~25), taboo_hit(True 면 금기 문장 적중)
+    """
+    if os.environ.get("PILLAR4_FULL_V1", "1").strip() in ("0", "false", "False", "off"):
+        return {"enabled": False, "mode": "legacy_3of4"}
+    ind = indicators or {}
+    tg = tg_rules or {}
+    xs = [float(v) for v in (closes or [])]
+    if len(xs) < 200:
+        return {"enabled": True, "score": 0, "status": "INSUFFICIENT_DATA",
+                "pillars": [0, 0, 0, 0], "brake_1s": True, "read_only": True,
+                "reason": "200봉 미만(%d)" % len(xs)}
+    s5, s20, s40, s200 = sma(xs, 5), sma(xs, 20), sma(xs, 40), sma(xs, 200)
+    p1 = 0
+    if s5 > s20 > s40:
+        p1 += 12
+    if xs[-1] > s200:
+        p1 += 6
+    if ind.get("ichimoku_above_cloud"):
+        p1 += 4
+    if ind.get("ict_mss_bull"):
+        p1 += 3
+    p2 = ((10 if ind.get("in_golden_or_ote") else 0)
+          + (8 if ind.get("near_fvg_or_ob") else 0)
+          + (7 if ind.get("near_support") else 0))
+    rsi = float(ind.get("rsi", 50))
+    p3 = ((8 if ind.get("bb_squeeze_turn") else 0)
+          + (9 if 35 <= rsi <= 65 else 0)
+          + (8 if ind.get("macd_bull") else 0))
+    try:
+        p4 = min(25, max(0, int(tg.get("score", 0))))
+    except (TypeError, ValueError):
+        p4 = 0
+    total = int(min(100, p1 + p2 + p3 + p4))
+    stale = bool(ind.get("stale"))
+    brake = bool(rsi >= 70 or tg.get("taboo_hit") or stale)
+    if brake:
+        status = "BRAKE_1S"
+    elif total >= 65:
+        status = "WATCH"
+    elif total >= 30:
+        status = "CONFLICT"
+    else:
+        status = "WAIT"
+    return {"enabled": True, "score": total, "pillars": [p1, p2, p3, p4],
+            "status": status, "brake_1s": brake, "stale": stale, "rsi": rsi,
+            "fee_bps": fee_bps, "read_only": True}
+
+
+# ---------------------------------------------------------------- 복기 채점 (261222-INVEST-016)
+def grade_shadow_log(log_path: str, price_lookup_fn, roundtrip_fee_pct: float = 0.25,
+                     tax_pct: float = 0.0) -> dict:
+    """invest_shadow_log.jsonl 을 3·7·30일 뒤 세후·수수료 기준으로 채점.
+
+    - SHADOW_GRADE_V1=0 이면 즉시 롤백({"enabled": False}).
+    - 로그 한 줄은 {ts|date, symbols:[{name|symbol, price}]} 또는
+      {date, symbol, price} 두 모양을 모두 받는다.
+    - price_lookup_fn(symbol, date_str, days) -> 그 날 종가 또는 None.
+    - 수익률 = (미래가-진입가)/진입가*100 - 왕복수수료 - (양수 수익*세율).
+    """
+    if os.environ.get("SHADOW_GRADE_V1", "1").strip() in ("0", "false", "False", "off"):
+        return {"enabled": False}
+    if not log_path or not os.path.exists(log_path):
+        return {"enabled": True, "graded": 0, "status": "no_log"}
+    stats = {"3d": [], "7d": [], "30d": []}
+    rows = 0
+    with open(log_path, encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            date = str(row.get("date") or str(row.get("ts", ""))[:10])
+            picks = []
+            if isinstance(row.get("symbols"), list):
+                for s in row["symbols"]:
+                    picks.append((s.get("symbol") or s.get("name"), s.get("price")))
+            elif row.get("symbol"):
+                picks.append((row.get("symbol"), row.get("price")))
+            for sym, px in picks:
+                try:
+                    px = float(px)
+                except (TypeError, ValueError):
+                    continue
+                if not sym or px <= 0 or not date:
+                    continue
+                rows += 1
+                for horizon, days in (("3d", 3), ("7d", 7), ("30d", 30)):
+                    fut = price_lookup_fn(sym, date, days)
+                    if fut is None:
+                        continue
+                    raw = (float(fut) - px) / px * 100.0
+                    net = raw - roundtrip_fee_pct - (max(0.0, raw) * tax_pct / 100.0)
+                    stats[horizon].append(round_half_up(net, 2))
+    out = {"enabled": True, "rows": rows, "graded": sum(len(v) for v in stats.values())}
+    for k, v in stats.items():
+        if v:
+            out[k] = {"n": len(v),
+                      "avg_net_pct": round_half_up(sum(v) / len(v), 2),
+                      "win_rate": round_half_up(sum(1 for x in v if x > 0) / len(v) * 100, 1)}
+    if not out["graded"]:
+        out["status"] = "no_price_yet"
+    return out
+
+
+# shadow_log 의 한글 종목 이름 → prices.db 심볼 (2026-12-22 기록 기준)
+SHADOW_NAME_TO_SYMBOL = {
+    "엔비디아": "NVDA", "테슬라": "TSLA", "구글": "GOOGL", "비트코인": "BTC-USD",
+    "현대차": "005380.KS", "삼성전자": "005930.KS", "애플": "AAPL", "마이크로소프트": "MSFT",
+    "TQQQ": "TQQQ", "나스닥": "QQQ", "S&P500": "SPY",
+}
+
+
+# ---------------------------------------------------------------- prices.db 조회 + CLI
+def shadow_price_lookup(db_path: str = None):
+    """prices.db(ohlc) 에서 (symbol, 기준일, 일수) 뒤 종가를 찾는 함수를 만든다.
+
+    날짜가 정확히 없으면 그 뒤 가장 가까운(≤ +3일) 봉 종가를 쓴다. 없으면 None.
+    """
+    import sqlite3
+
+    path = db_path or os.path.expanduser("~/.hermes/data/prices.db")
+
+    def _lookup(symbol, date_str, days):
+        symbol = SHADOW_NAME_TO_SYMBOL.get(str(symbol), str(symbol))
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+        except Exception:
+            return None
+        try:
+            row = con.execute(
+                "SELECT date, close FROM ohlc WHERE symbol=? AND date>=? ORDER BY date LIMIT 1",
+                (str(symbol), str(date_str)),
+            ).fetchone()
+            if not row:
+                return None
+            # date_str 로부터 days 일 뒤에 가장 가까운 봉
+            import datetime as _dt
+            try:
+                d0 = _dt.date.fromisoformat(str(date_str)[:10])
+            except ValueError:
+                return None
+            want = (d0 + _dt.timedelta(days=int(days))).isoformat()
+            r2 = con.execute(
+                "SELECT date, close FROM ohlc WHERE symbol=? AND date>=? ORDER BY date LIMIT 1",
+                (str(symbol), want),
+            ).fetchone()
+            if not r2:
+                return None
+            return r2[1]
+        except Exception:
+            return None
+        finally:
+            con.close()
+
+    return _lookup
+
+
+def grade_shadow_file(log_path: str = None, db_path: str = None,
+                      roundtrip_fee_pct: float = 0.25, tax_pct: float = 0.0) -> dict:
+    """invest_shadow_log.jsonl 을 prices.db 로 3·7·30일 세후 채점한다(읽기 전용)."""
+    lp = log_path or os.path.expanduser("~/.hermes/state/invest_shadow_log.jsonl")
+    return grade_shadow_log(lp, shadow_price_lookup(db_path), roundtrip_fee_pct, tax_pct)
+
 if __name__ == "__main__":
     print("enabled:", enabled())
     print("kelly(0.55,1.5):", calc_kelly(0.55, 1.5))
@@ -161,3 +426,6 @@ if __name__ == "__main__":
     print("mdd:", max_drawdown([100, 120, 90, 130]))
     print("sharpe:", sharpe([0.01, -0.005, 0.02, 0.0]))
     print("size:", position_size(10_000_000, 0.02, 70000, 66500))
+    if "--grade-shadow" in __import__("sys").argv:
+        import json as _json
+        print(_json.dumps(grade_shadow_file(), ensure_ascii=False))

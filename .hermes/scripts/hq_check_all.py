@@ -50,8 +50,10 @@ CHECKS = [
     ('전후통계', ['before_after_stats.py', '--if-stale', '600', '--quiet']),
     # 261217-DB15 (keyring1-2): 협업 기록 지식검색 색인을 5분마다 변경분만 갱신. 새 타이머 없음.
     ('지식검색', ['collab_kb.py', 'build']),
-    # 261217-DB15: 티켓 폴더 -> SQLite 장부 거울도 같은 5분 묶음에서 갱신. 새 타이머 없음.
-    ('장부', ['queue_ledger.py']),
+    # 2026-12-22 A담당 은퇴: queue_ledger.db 2벌째 장부 재집계 중단.
+    # 조회 정본은 queue.db 하나(아래 원장동기화), queue_board list 의 장부
+    # 표시는 파일이 없으면 폴더 스캔 폴백으로 내려간다. 롤백은
+    # scripts/_archive_retired_20261222/README_은퇴기록.md 참고.
     # 2026-12-21 갈래B: queue.db 거울도 5분마다 폴더 정본으로 재동기화하고,
     # 원장·파일잠금·ready 누수가 재발하면 누수검수에 숫자로 드러나게 한다.
     ('원장동기화', ['queue_db.py', 'check', '--apply']),

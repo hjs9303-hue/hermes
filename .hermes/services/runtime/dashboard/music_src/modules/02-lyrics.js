@@ -145,6 +145,41 @@
     if (document.hidden && S.videoMode && S.cur){ disableVideoMode(true); toast("영상을 끄고 소리만 틀어요"); }
   });
 
+  /* ---------- 261220-1093B: 화면 복귀 가사 재정렬 + 비차단 네트워크 복구 배너 ---------- */
+  var mwNetBanner = null;
+  function mwNetBannerShow(){
+    try {
+      if (mwNetBanner && mwNetBanner.parentNode) return;
+      var b = document.createElement("div");
+      b.id = "mw-net-retry-banner";
+      b.setAttribute("role", "status");
+      b.style.cssText = "position:fixed;left:0;right:0;top:0;z-index:99999;background:#ffd400;color:#111;" +
+        "padding:calc(7px + env(safe-area-inset-top, 0px)) 12px 7px;font-size:13px;font-weight:700;" +
+        "text-align:center;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.25);";
+      b.textContent = "네트워크가 끊겼어요 · 다시 연결되면 이어서 재생할게요";
+      (document.body || document.documentElement).appendChild(b);
+      mwNetBanner = b;
+    } catch(e){}
+  }
+  function mwNetBannerHide(){
+    try { if (mwNetBanner && mwNetBanner.parentNode) mwNetBanner.parentNode.removeChild(mwNetBanner); } catch(e){}
+    mwNetBanner = null;
+  }
+  function mwLyrResyncNow(){
+    try {
+      if (!lyrOpen || !lyrSynced || !lyrSynced.length) return;
+      lyrTick(true);
+    } catch(e){}
+  }
+  document.addEventListener("visibilitychange", function(){
+    if (document.hidden) return;
+    mwLyrResyncNow();
+    try { if (navigator && navigator.onLine === false) mwNetBannerShow(); else mwNetBannerHide(); } catch(e){}
+  });
+  window.addEventListener("offline", mwNetBannerShow);
+  window.addEventListener("online", mwNetBannerHide);
+  try { if (navigator && navigator.onLine === false) mwNetBannerShow(); } catch(e){}
+
   /* ---------- 가사: 앨범 사진을 누르면 큰 가사 화면이 나와요 ---------- */
   /* 261213-1040: 한 번 받은 가사는 휴대전화에 저장해 두고 다시 안 받아요(최근 40곡·30일).
      같은 곡을 두 번 동시에 받지 않고, 다음 곡 가사는 지금 곡을 트는 동안 미리 받아 둬요. */
@@ -174,6 +209,9 @@
   }
   function lyrCachePut(k, v){
     if (!k || !v) return v;
+    /* 261221-1305: 저장에도 글자 아닌 가사·싱크는 들이지 않아요(다음에 [object Object] 로 되살아나요) */
+    if (v.lyrics != null && typeof v.lyrics !== "string") v.lyrics = lyrNormLineTxt(v.lyrics);
+    if (v.synced != null && !Array.isArray(v.synced)) v.synced = null;
     var old = lyrCache[k];
     if (old && old.lyrics && !v.lyrics) return old;
     if (v.lyrics && !v.ts) v.ts = Date.now();
@@ -328,8 +366,63 @@
     if (cur) lyrChunk(cur[1], cur[0], out, MAXL);
     return out;
   }
+  /* 261221-1305: 가사 본문·싱크 줄이 글자/목록 모양이 아니면 [object Object] 로 보이거나
+     그리다가 멈췄어요. 그리기 전에 모양을 한 번 다듬어요.
+     - 본문: 글자만 인정. 목록이면 줄 단위로 이어 붙이고, 그 밖의 모양은 버려요.
+     - 싱크 줄: [초, 글자] 짜리만 남겨요. {t, text} 꼴은 받아 주고, 초가 숫자가 아니거나
+       글자가 비면 그 줄만 건너뛰어요(전체를 버리지 않아요). */
+  function lyrAsText(v){
+    if (typeof v === "string") return v;
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    if (v && typeof v === "object" && typeof v.text === "string") return v.text;
+    if (v && typeof v === "object" && typeof v.lyrics === "string") return v.lyrics;
+    return "";
+  }
+  function lyrNormLineTxt(s){
+    var t = lyrAsText(s);
+    if (!t) return "";
+    if (t.indexOf("[object Object]") >= 0) return "";
+    return t;
+  }
+  function lyrNormalizeData(data){
+    var out = { lyrics: "", synced: null };
+    if (!data || typeof data !== "object") return out;
+    try {
+      if (Array.isArray(data.lyrics)){
+        out.lyrics = data.lyrics.map(lyrNormLineTxt).filter(function(s){ return s; }).join("\n");
+      } else {
+        out.lyrics = lyrNormLineTxt(data.lyrics);
+      }
+    } catch(e){ out.lyrics = ""; }
+    try {
+      var syn = data.synced;
+      if (Array.isArray(syn) && syn.length){
+        var keep = [];
+        for (var i = 0; i < syn.length; i++){
+          var ln = syn[i], t = NaN, tx = "";
+          var _raw = null;
+          if (Array.isArray(ln)){
+            _raw = ln[0]; tx = lyrNormLineTxt(ln[1]);
+          } else if (ln && typeof ln === "object"){
+            _raw = (ln.t != null) ? ln.t : ((ln.time != null) ? ln.time : ((ln.start != null) ? ln.start : ln[0]));
+            var _x = (ln.text != null) ? ln.text : ((ln.line != null) ? ln.line : ln[1]);
+            tx = lyrNormLineTxt(_x);
+          }
+          /* 261221-1305: Number(null) 은 0 이라 빈 초가 0초로 통과해요 — 빈 값은 먼저 걸러요 */
+          if (_raw === null || _raw === undefined || _raw === "" || typeof _raw === "boolean") continue;
+          t = Number(_raw);
+          if (!isFinite(t) || t < 0 || !tx) continue;
+          keep.push([t, tx]);
+        }
+        if (keep.length) out.synced = keep;
+      }
+    } catch(e){ out.synced = null; }
+    if (data.hangulMiss) out.hangulMiss = true;
+    return out;
+  }
   function renderLyr(data){
     var body = $("fLyrBody"); if (!body) return;
+    data = lyrNormalizeData(data);   /* 261221-1305 */
     body.innerHTML = "";
     lyrSynced = null; lyrCurIdx = -1;
     if (!data || !data.lyrics){ if (data && data.hangulMiss){ body.innerHTML = '<div class="lyr-empty">한글 가사를 못 찾았어요<br>이 곡은 한글 가사를 찾을 수 없어요<br><button class="lyr-report-btn" type="button">가사가 이상해요</button></div>'; } else { body.innerHTML = '<div class="lyr-empty">가사가 없어요<br>이 곡은 가사를 찾을 수 없어요<br><button class="lyr-report-btn" type="button">가사가 이상해요</button></div>'; } lyrSetHint(false); return; }
@@ -551,7 +644,16 @@
     markFullView(keepVideo ? "video" : "lyrics");
     var body = $("fLyrBody"); if (!body) return;
     var k = lyrKey(S.cur);
-    if (lyrCache[k]){ renderLyr(lyrCache[k]); return; }
+    /* 261221-1305: 저장본 모양이 깨져 그리다 예외가 나면 화면이 '가져오는 중' 에서 멈춰요 */
+    if (lyrCache[k]){
+      try { renderLyr(lyrCache[k]); }
+      catch(e){
+        try { delete lyrCache[k]; lyrCacheSave(); } catch(e2){}
+        body.innerHTML = '<div class="lyr-empty">가사를 보여 주지 못했어요<br>'
+          + '<button class="lyr-retry-btn" type="button">다시 불러오기</button></div>';
+      }
+      return;
+    }
     if (lyrLoadTimer) clearTimeout(lyrLoadTimer);
     lyrLoadTimer = setTimeout(function(){
       if (lyrOpen && S.cur && lyrKey(S.cur) === k) body.innerHTML = '<div class="lyr-empty">가사를 가져오는 중…</div>';
@@ -586,42 +688,6 @@
      화면을 한 번 누르면 버튼이 다시 나오고, '가사만 보기'를 다시 누르면 또 숨깁니다.
      모드는 곡이 바뀌어도 끄기 전까지 유지됩니다. */
   function lyrFocusLayout(){
-  /* ---------- 261220-1093B: 화면 복귀 가사 재정렬 + 네트워크 복구 배너 ---------- */
-  /* 백그라운드에 다녀오면 소리는 흘러 있는데 가사 줄은 그대로예요.
-     복귀하는 순간 지금 재생 위치로 한 번에 맞춰요(lyrTick 은 currentTime 기준). */
-  var mwNetBanner = null;
-  function mwNetBannerShow(){
-    try {
-      if (mwNetBanner && mwNetBanner.parentNode) return;
-      var b = document.createElement("div");
-      b.id = "mw-net-retry-banner";
-      b.setAttribute("role", "status");
-      b.style.cssText = "position:fixed;left:0;right:0;top:0;z-index:9999;background:#ffd400;color:#111;" +
-        "padding:7px 12px;font-size:13px;font-weight:700;text-align:center;pointer-events:none;" +
-        "box-shadow:0 1px 4px rgba(0,0,0,.25);";
-      b.textContent = "네트워크가 끊겼어요 · 다시 연결되면 이어서 재생할게요";
-      (document.body || document.documentElement).appendChild(b);
-      mwNetBanner = b;
-    } catch(e){}
-  }
-  function mwNetBannerHide(){
-    try { if (mwNetBanner && mwNetBanner.parentNode) mwNetBanner.parentNode.removeChild(mwNetBanner); } catch(e){}
-    mwNetBanner = null;
-  }
-  function mwLyrResyncNow(){
-    try {
-      if (!lyrOpen || !lyrSynced || !lyrSynced.length) return;
-      lyrTick(true);            /* 재생을 막지 않고 줄만 다시 맞춘다 */
-    } catch(e){}
-  }
-  document.addEventListener("visibilitychange", function(){
-    if (document.hidden) return;
-    mwLyrResyncNow();
-    try { if (navigator && navigator.onLine === false) mwNetBannerShow(); else mwNetBannerHide(); } catch(e){}
-  });
-  window.addEventListener("offline", mwNetBannerShow);
-  window.addEventListener("online", mwNetBannerHide);
-  try { if (navigator && navigator.onLine === false) mwNetBannerShow(); } catch(e){}
 /* @@MW-SLICE-END@@ */
 /* --- 원문 6422-6444행: // ---------- 가사: 동기화 판 버튼 ----------  --- */
     var body = $("fLyrBody"); if (!body) return;

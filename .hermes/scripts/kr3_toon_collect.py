@@ -6,7 +6,7 @@
   python3 kr3_toon_collect.py collect <manhwa|webtoon> <work_id> [--limit N] [--sleep S] [--dir D] [--ep-from N] [--log F]
 
 저장: <dir>/<제목>/<0000화>_<eid>/_manifest.json + 001.jpg ...
-      <dir> 기본값 /mnt/nas_10tb/hermes/04_만화/뉴토끼
+      <dir> 기본값 /mnt/nas_10tb/hermes/05_만화/뉴토끼
 """
 import argparse, base64, hashlib, hmac, json, os, re, socket, subprocess, sys, time
 from pathlib import Path
@@ -21,7 +21,7 @@ import requests
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
 BASE = "https://newtoki1.org"
-DEFAULT_DIR = "/mnt/nas_10tb/hermes/04_만화/뉴토끼"
+DEFAULT_DIR = "/mnt/nas_10tb/hermes/05_만화/뉴토끼"
 LOCK = "/tmp/kr3_toon_collect.lock"
 BLOCK_MARK = "자동 수집으로"
 

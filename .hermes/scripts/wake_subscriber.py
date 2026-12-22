@@ -73,6 +73,36 @@ def route(who, payload):
     return who, "ok"
 
 
+
+def _h7_write_open_asks(who: str):
+    if os.getenv("HIVE_REPLY_V1", "1") != "1":
+        return
+    try:
+        tb = os.path.expanduser("~/.hermes/scripts/team_bus.py")
+        out = subprocess.check_output(["python3", tb, "asks"], text=True, timeout=3, errors="ignore")
+        opens = []
+        for line in out.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                it = json.loads(line)
+            except Exception:
+                continue
+            if it.get("status") == "open":
+                opens.append(it)
+        picked = opens[:3]
+        dst = os.path.expanduser(f"~/.hermes/state/open_asks_{who}.txt")
+        if picked:
+            lines = ["[필수 응답 대기 질문 — 작업 전 먼저 team_bus.py reply <qid> 남길 것]"]
+            for it in picked:
+                lines.append(f"- {it.get('id')}: {str(it.get('summary') or '')[:120]}")
+            open(dst, "w", encoding="utf-8").write(chr(10).join(lines) + chr(10))
+        elif os.path.exists(dst):
+            open(dst, "w", encoding="utf-8").write("")
+    except Exception:
+        pass
+
 def main():
     ps = r.pubsub()
     ps.psubscribe("q:team:wake:*")
@@ -140,6 +170,7 @@ def main():
             continue
         last[who] = now
         print("wake", who, "held", held, flush=True)
+        _h7_write_open_asks(who)
         try:
             subprocess.Popen(
                 ["/usr/bin/flock", "-n", "-E", "0", "/tmp/agent-wake-%s.lock" % who,

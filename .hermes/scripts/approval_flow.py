@@ -8,7 +8,7 @@
 토큰이 적어 예비로만 붙는다: 뮤즈 둘이 모두 바쁘거나 쉬거나,
 30분 넘게 잡히지 않을 때만. 예비 부담은 한 사람 2건까지로 낮춘다."""
 from __future__ import annotations
-import argparse, json, os, shutil, sys, time, urllib.request
+import argparse, json, os, re, shutil, sys, time, urllib.request
 from datetime import datetime
 from pathlib import Path
 HOME = Path(os.environ.get("HERMES_HOME") or Path(__file__).resolve().parent.parent)
@@ -186,7 +186,7 @@ def main():
     coord_primary_idle = idle_pool(COORD_PRIMARY, Path(a.status_dir), now, root)
     coord_backup_idle = idle_pool(COORD_BACKUP, Path(a.status_dir), now, root)
     coord_idle = coord_primary_idle + coord_backup_idle
-    moved_close, moved_back, assigned, rotated, closed_done = [], [], [], [], []
+    moved_close, moved_back, assigned, rotated, closed_done, synced_opinions = [], [], [], [], [], []
     # 이미 된 일 후보: 증거 표시가 있으면 사장님 판단 없이 닫는다.
     cand_dir = root / "아카이브" / "자동닫기후보"
     if cand_dir.is_dir():
@@ -247,6 +247,27 @@ def main():
         drafter = norm_person(row.get("drafter") or "")
         entry = state.get(f.name) or {}
         entry.update({"route": route, "drafter": drafter, "title": row.get("title") or f.stem})
+        # 261222-TOKEN-LEAK1: 문서에 붙은 총괄팀 의견을 상태 기록에 동기화해 반복 호출을 끊는다.
+        _coord = entry.get("coord") or {}
+        if not _coord.get("verdict"):
+            try:
+                _txt = f.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                _txt = ""
+            _m = re.search(r"^##\s*총괄팀 의견([^\n]*)\n(.*?)(?=^##\s|\Z)", _txt, re.M | re.S)
+            if _m:
+                _opinion = _m.group(2).strip()
+                _verdict = "caution" if "주의 찬성" in _opinion else "approve" if "찬성" in _opinion else "against" if "반대" in _opinion else ""
+                if _verdict:
+                    _who = re.search(r"\(([^,)]+)", _m.group(1))
+                    _coord = dict(_coord)
+                    _coord["reviewer"] = _coord.get("reviewer") or norm_person(_who.group(1) if _who else "")
+                    _coord["verdict"] = _verdict
+                    _coord["opinion"] = _opinion[:500]
+                    _coord["reviewed_at"] = now
+                    _coord.pop("nagged_at", None)
+                    entry["coord"] = _coord
+                    synced_opinions.append(f.name)
         if route == "close_candidate":
             if not a.dry_run:
                 dst = root / "아카이브" / "자동닫기후보"; dst.mkdir(parents=True, exist_ok=True)
@@ -497,7 +518,7 @@ def main():
             lines.append("%s님, %s 검토로 %s'%s'을 맡아 주세요. %s검토할 때 %s 의견을 쉬운 한글로 한두 줄 남겨 주세요. 그래야 사장님이 실행팀 의견과 총괄팀 의견을 따로 보고 판단하실 수 있습니다. 한 명이 잡으면 잠기니 다른 분은 중복 검토하지 마세요. 기안 본인은 검토할 수 없습니다." % (KR.get(it["to"], it["to"]), team, _label, it["file"], _role_note, team))
         post_event(" ".join(lines))
     print(json.dumps({"ok": True, "dry_run": a.dry_run, "dev_idle": dev_idle, "coord_idle": coord_idle, "coord_primary_idle": coord_primary_idle, "coord_backup_idle": coord_backup_idle, "moved_close": moved_close, "closed_done": closed_done, "moved_back": moved_back, "assigned": assigned, "rotated": rotated,
-                      "opinion_done": {"dev": done_dev, "coord": done_coord},
+                      "opinion_done": {"dev": done_dev, "coord": done_coord}, "synced_opinions": len(synced_opinions),
                       "opinion_pending": {"dev": len(pending_dev), "coord": len(pending_coord),
                                           "oldest_dev_h": _oldest_dev, "oldest_coord_h": _oldest_coord},
                       "nagged": [{k: v for k, v in x.items() if k != "_ref"} for x in nagged]}, ensure_ascii=False))

@@ -58,6 +58,7 @@ def apply(bad):
         tmp = p.with_suffix(".md.tmp_muse4")
         tmp.write_text(new, encoding="utf-8")
         os.replace(tmp, p)
+        __import__("queue_transition").mirror_path(p)  # 270 관문
         changed.append(item)
     return changed
 def main():

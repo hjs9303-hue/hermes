@@ -14,7 +14,10 @@ COMMON = [
 ]
 COMMON_REGEX = [
     ("이벤트번호 노출", r"\bev_[0-9a-f]{8,}\b"),
-    ("내부 파일명 노출", r"\b[\w\-가-힣]+\.(?:md|py|json)\b"),
+    ("내부 파일명 노출", r"\b[\w\-가-힣]+\.(?:md|py|json|html|js|sh|db)\b"),
+    ("티켓코드 노출", r"\b\d{6}-[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b|\b[A-Z]{2,}-\d{6}-[0-9a-f]{4,}\b"),
+    ("파일경로 노출", r"(?:~/|\.hermes/|scripts/|services/runtime/)[\w./-]*"),
+    ("제안 메타 노출", r"제안\s*메타|proposal[_-]?meta"),
 ]
 
 APP_PATTERNS = {
@@ -38,7 +41,7 @@ APP_REGEX = {
 # 협업관제는 운영 화면이라 티켓·파일 이름이 실시간 기록에 그대로 보이는 게 정상이다
 # (QA-261220-6df102: 정적 조각에는 manifest 외 파일명이 없고, 노출은 운영 기록에서 옴).
 # 다른 앱에서는 내부 파일명 노출을 계속 오류로 잡는다.
-APP_REGEX_EXEMPT = {"협업관제": {"내부 파일명 노출"}}
+APP_REGEX_EXEMPT = {"협업관제": {"내부 파일명 노출", "티켓코드 노출", "파일경로 노출", "제안 메타 노출"}}
 ALIASES = {"music": "음악앱", "study": "공부방", "invest": "투자앱", "shift": "교번앱",
            "collab": "협업관제", "news": "뉴스앱", "work": "업무앱", "work-app": "업무앱",
            "aptech": "앱테크", "life": "생활앱"}
@@ -83,9 +86,17 @@ LAYOUT_CHECK_PATTERNS = [
     # 후속C (2026-12-21) 전 앱 실사용 검수
     ("주요 탭 클릭 실측 0건·자산차단 빈 화면", "full_app_qa 매일 06:35 + APP_QA_PATTERN.md"),
     # 담당C (2026-12-21) 티켓 분류 단순화 재발 방지
-    ("priority 3단계(1/2/5) 밖 표기 P0·0·9·빈값", "ticket_class_check check 어긋남0"),
+    ("priority 3단계(1/2/5) 밖 표기 P0·0·9·빈값", "ticket_class_check check 어긋남0 + queue_board add 기본2·write_fm 관문·normalize 첫머리말 접기"),
     ("stage/tier 빈값 방치로 단계·등급 판정 불가", "ticket_class_check audit 빈값0"),
     ("owner any/빈값을 배정으로 보고", "claimed_by 기준 보고 + ticket_class_check audit"),
+    # 대시보드 문제10 (2026-12-22, 스크롤 제외 실측)
+    ("대비 2.2 미만 글자·빈 src 이미지·확대 잠금·11px 미만 글자 다수·작은 터치 판정 없음", "full_app_qa lowContrastText/emptySrcImgs/zoomLocked/smallText11/smallTargets"),
+    # 대시보드 홈 문제 5종 (2026-12-22)
+    ("재연결 중 상시 표시", "full_app_qa connStale"),
+    ("팀 대화 버튼이 카드 가림", "full_app_qa fabCover"),
+    ("바로가기 카드 빈 공간/설명 없음", "full_app_qa shortcutEmpty"),
+    ("뉴스 요약 날짜 뒤짐", "full_app_qa newsStaleDate"),
+    ("티켓코드·파일경로·제안 메타 노출", "full_app_qa internalHits 확장 + qa_keyword_patterns COMMON_REGEX"),
     # 단순화B (2026-12-21) cron·지표·아침보고 재발 방지
     ("매분 cron 재발(* * * * *)", "cron_and_config_linter 단순화B 검사"),
     ("시간당 지표 5중 개별 cron 재발", "metrics_hourly 단일 러너 + cron_and_config_linter"),
@@ -150,6 +161,7 @@ def _selftest():
         ("음악앱", "속보 화제 근황 모아보기"), ("음악앱", "곡명 Official Music Video"),
         ("협업관제", "화면이 8초 안에 답을 받지 못했어요 — 화면이 멈춘 것일 수 있어요"),
         ("투자앱", "이 종목은 매도 추천합니다"), ("공부방", "출처 study_notes.md"),
+        ("뉴스앱", "261222-SHIFT-PROP5 제안 메타 없음 ~/.hermes/scripts/full_app_qa.py"),
     ]
     good = [
         ("음악앱", "바로 듣기 Girls Never Die"), ("공부방", "부산교통공사 운전직 기계일반"),
@@ -160,6 +172,8 @@ def _selftest():
         ("투자앱", "이 앱은 계산만 해요. 매수·매도 추천, 자동매매는 하지 않아요."),
         ("투자앱", "특정 종목 매수·매도 추천이나 자동 주문 기능은 제공하지 않아요."),
         ("협업관제", "queue_board.py 티켓 기록"),
+        ("협업관제", "261222-SHIFT-PROP5 티켓 기록"),
+        ("뉴스앱", "2026-12-22 · 주요 5건"),
     ]
     fails = []
     for app, txt in bad:

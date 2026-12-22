@@ -53,6 +53,6 @@ for pr,mt,f in items[:max(0,min(5,42-waiting))]:
  s=re.sub(r"^claimed_at:.*$",'claimed_at: ""',s,count=1,flags=re.M)
  s=re.sub(r"^lease_until:.*$",'lease_until: ""',s,count=1,flags=re.M)
  open(f,"w",encoding="utf-8").write(s)
- shutil.move(f,os.path.join(dst,os.path.basename(f))); moved+=1
+ __import__('queue_transition').move_and_mirror(f,os.path.join(dst,os.path.basename(f))); moved+=1
 note(f"moved={moved} waiting={len(glob.glob(dst+'/*.md'))} hold={len(glob.glob(src+'/*.md'))} eligible={len(items)}")
 print(moved)

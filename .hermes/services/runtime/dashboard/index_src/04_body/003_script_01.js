@@ -18,7 +18,7 @@
     <script src="/static/js/theme-toggle.js?v=89dd3754"></script>
     <script src="/static/js/display-settings.js?v=72bf8655"></script>
 <script src="/static/js/modules/charts-ws-utils.js?v=a3bc1028"></script>
-    <script src="/static/js/modules/charts-ws-series.js?v=8c9a7ea1"></script>
+    <script src="/static/js/modules/charts-ws-series.js?v=b5bb710f"></script>
     <script src="/static/js/modules/charts-ws-vision.js?v=2e4f5ef6"></script>
     <script src="/static/js/modules/ws-home-core.js?v=2c0fd3ae"></script>
     <script src="/static/js/modules/ws-overview-books.js?v=100f7d20"></script>

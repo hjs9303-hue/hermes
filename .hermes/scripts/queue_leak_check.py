@@ -2,7 +2,7 @@
 """queue_leak_check — 원장·파일잠금·ready 누수 검수 (읽기 전용, 무토큰).
 
 2026-12-21 갈래B: 고친 항목이 재발하면 hq_check_all 5분 묶음에서 바로 보이게 한다.
-판정 기준은 폴더 정본. queue.db·queue_ledger.db 는 미러라 폴더와 다르면 누수다.
+판정 기준은 폴더 정본. queue.db 는 미러라 폴더와 다르면 누수다. (queue_ledger.db 는 2026-12-22 은퇴)
 출력: JSON 한 줄. ok=false 여도 rc=0 (점검 묶음이 죽지 않게), --strict 면 rc=1.
 """
 import datetime, json, pathlib, re, sqlite3, sys, time
@@ -59,18 +59,9 @@ def main():
         event_dup_1h = {"events": len(ev), "dup_within_2s": dup}
     except Exception as exc:
         event_dup_1h = {"error": str(exc)[:120]}
-    try:
-        con = sqlite3.connect(
-            f"file:{pathlib.Path.home()}/.hermes/state/queue_ledger.db?mode=ro",
-            uri=True)
-        ledger_by = {k: 0 for k in folder_by}
-        for folder, n in con.execute(
-                "SELECT folder,COUNT(*) FROM tickets GROUP BY folder"):
-            if folder in ledger_by:
-                ledger_by[folder] = n
-        con.close()
-    except Exception:
-        ledger_by = {}
+    # 2026-12-22 A담당: 옛 장부(queue_ledger.db) 은퇴. ledger 칸은
+    # 하위 호환용으로 queue.db 숫자를 그대로 싣는다(2벌 대조 아님).
+    ledger_by = dict(db_by)
 
     # 2) 파일 잠금: 진행중 동시 점유 + files 메타 누락
     filemap = defaultdict(list)
@@ -169,6 +160,65 @@ def main():
                 transition_bypass.append(f"{_i}:{_s[:80]}")
     except Exception as exc:
         transition_bypass = [f"scan error: {exc}"]
+
+    # 7) 261219-270 후속A: 워커 우회 이동 전수 — queue_board 밖에서 티켓 파일을
+    # 직접 mv/rename 하는 알려진 부채 목록(전부 거울 미경유 실측 2026-12-22).
+    # 목록 밖 새 파일이 같은 패턴으로 나타나면 transition_bypass 로 잡아 ok=false.
+    # 부채 자체는 queue_db.py guard(2분 cron)가 감지+자동 대조로 연결한다.
+    _known_bypass = set("""auto_queue_self_heal.py queue_ttl_archive.py
+    hold_triage.py inbox_watcher.py impossible_list_retry.py hold_release_30.py
+    queue_auto_verify.py gemini_box_sync.sh queue_gate_helpers.py
+    gemini_worker_2.py expire_stale_tickets.py gemini_worker_auto2.py
+    queue_auto_triage.py ticket_wake.py wait_cap_guard.py approval_flow.py
+    auto_assign.py factory_supervisor.py lane_typo_check.py
+    proposal_dedup_closer.py hold_due_reclaimer.py zombie_claim_reclaimer.py
+    queue_integrity.py meta_loop_queue_sweep.py hermes_prework_guard.py
+    muse2_shared_key_final.py hold_untangle.py dep_unlock.py
+    zero_compound_pack.py backlog_worker_modules/queue_ops.py
+    backlog_worker_modules/gate_ops.py backlog_worker_modules_k5/queue_ops.py
+    backlog_worker_modules_k5/gate_ops.py""".split())
+    _exempt = {"weekly_bak_log_clean.py", "yt_ocr_diagram_gate.py",
+               "queue_mirror_watch.py"}  # 로그/이미지 이동, 감시자 selftest 우회 재현
+    worker_bypass_known, worker_bypass_new = [], []
+    try:
+        _move = re.compile(r"(shutil\.move\(|os\.rename\(|\.rename\()")
+        _ctx = re.compile(r"(백로그|local_queue|대기|진행중|보류|제안함|ROOT|queue|티켓|ticket)")
+        _paths = (list(SCRIPTS.glob("*.py")) + list(SCRIPTS.glob("*.sh"))
+                  + list(SCRIPTS.glob("backlog_worker_modules*/*.py")))
+        for _p in _paths:
+            _rel = str(_p.relative_to(SCRIPTS))
+            if _rel in ("queue_board.py", "queue_db.py",
+                        "queue_leak_check.py") or ".bak" in _rel:
+                continue
+            _lines = _p.read_text(encoding="utf-8",
+                                  errors="ignore").splitlines()
+            for _i, _ln in enumerate(_lines):
+                _s = _ln.strip()
+                if _s.startswith("#") or not _move.search(_s):
+                    continue
+                if "tmp" in _s or ".bak" in _s:
+                    continue
+                if _ctx.search("\n".join(_lines[max(0, _i - 3):_i + 3])):
+                    if _rel in _known_bypass:
+                        if _rel not in worker_bypass_known:
+                            worker_bypass_known.append(_rel)
+                    elif _rel not in _exempt:
+                        worker_bypass_new.append(f"{_rel}:{_i + 1}")
+                    break
+    except Exception as exc:
+        worker_bypass_new = [f"scan error: {exc}"]
+    transition_bypass = transition_bypass + worker_bypass_new
+    # guard 이력 요약: 연속 0 이 폴더 보기 전환 판정 근거
+    bypass_guard = {}
+    try:
+        _hist = pathlib.Path.home() / ".hermes/state/queue_bypass_history.jsonl"
+        _last = json.loads(_hist.read_text(encoding="utf-8").splitlines()[-1])
+        bypass_guard = {k: _last.get(k) for k in
+                        ("ts", "before", "settled_before", "transient",
+                         "after", "bypass_pairs",
+                         "zero_streak", "folder_view_ready")}
+    except Exception:
+        bypass_guard = {"error": "guard 이력 없음 — cron 확인"}
     ledger_mismatch = sum(abs(folder_by[k] - ledger_by.get(k, 0))
                           for k in folder_by) if ledger_by else -1
     ok = (mismatch == 0 and ledger_mismatch == 0 and ghost_doing == 0
@@ -189,7 +239,10 @@ def main():
            "ticket270": t270, "ticket270_designated_ok": designated_ok,
            "core_queue_violations": core_queue_violations,
            "ticket270_queue": ticket270_queue,
-           "transition_bypass": transition_bypass}
+           "transition_bypass": transition_bypass,
+           "worker_bypass_known": sorted(worker_bypass_known),
+           "worker_bypass_debt_files": len(_known_bypass),
+           "bypass_guard": bypass_guard}
     print(json.dumps(out, ensure_ascii=False))
     return 1 if (strict and not ok) else 0
 

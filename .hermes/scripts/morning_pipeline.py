@@ -15,7 +15,7 @@ STAGES = [
     ("09:20 중복 병합", "dup_merge.log"),
     ("09:25 오래된 보고", "stale_report.log"),
 ]
-FAIL_RE = re.compile(r"\bFAIL\b|Traceback|rc=[1-9]|exit [1-9]|ABORT|Fatal|❌", re.I)  # 제목의 실패 단어 오탐 제외
+FAIL_RE = re.compile(r"\bFAIL\w*\b|Traceback|rc=[1-9]|exit [1-9]|ABORT|Fatal|❌|⚠|미회복 [1-9]|실패 [1-9]|용량경고|확인불가", re.I)  # 261222 muse_4: 경고·미회복도 실패로 표시  # 제목의 실패 단어 오탐 제외
 def stage_line(name, log, today):
     p = HOME / ".hermes/logs" / log
     try:
@@ -23,6 +23,8 @@ def stage_line(name, log, today):
         lines = [l.strip() for l in p.read_text(errors="ignore").splitlines() if l.strip()]
     except OSError:
         return f"- {name}: ⚠ 로그 없음"
+    if not lines:
+        return f"- {name}: ⚠ 오늘 기록 없음 (빈 로그)"  # 261222 muse_4: 빈 로그를 ✅로 위장 금지
     if mtime.date().isoformat() != today:
         return f"- {name}: ⚠ 오늘 기록 없음 (마지막 {mtime.date()})"
     # 오늘 날짜가 찍힌 줄 중 실패 표시를 찾는다 (마지막 줄만 보던 문제 수리)

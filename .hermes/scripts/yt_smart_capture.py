@@ -135,6 +135,141 @@ def parse_ts_arg(ts_str: str):
             out.append(nums[0])
     return out
 
+
+def _vid_from_url(url: str) -> str:
+    m = re.search(r"(?:v=|youtu\.be/|shorts/)([\w-]{11})", url or "")
+    if m:
+        return m.group(1)
+    return "local"
+
+
+def iter_playlist_entries(pl_url: str):
+    """재생목록/채널 URL -> [(video_id, title)]. 목록만 읽고 영상은 받지 않는다."""
+    res = subprocess.run(
+        [YTDLP, "--flat-playlist", "--no-warnings", "--print", "%(id)s\t%(title)s", pl_url],
+        capture_output=True, text=True, timeout=180, check=False)
+    out, seen = [], set()
+    for line in (res.stdout or "").splitlines():
+        if "\t" not in line:
+            continue
+        vid, title = line.split("\t", 1)
+        vid = vid.strip()
+        if re.fullmatch(r"[\w-]{11}", vid) and vid not in seen:
+            seen.add(vid)
+            out.append((vid, title.strip()))
+    return out
+
+
+def run_batch(args):
+    """재생목록 전체를 영상별로 훑어 대본+도식 캡처를 모으고 batch_index.json 을 남긴다.
+    영상 하나가 실패해도 나머지는 계속한다(전체 MP4 다운로드 없음)."""
+    root = Path(args.out_dir) if args.out_dir else Path.home() / ".hermes/data/yt_captures"
+    root.mkdir(parents=True, exist_ok=True)
+    entries = iter_playlist_entries(args.batch)
+    if args.batch_limit:
+        entries = entries[:args.batch_limit]
+    index = {"batch": args.batch, "total": len(entries), "videos": []}
+    for n, (vid, title) in enumerate(entries, 1):
+        vdir = root / vid
+        vdir.mkdir(parents=True, exist_ok=True)
+        cmd = [sys.executable, str(Path(__file__).resolve()),
+               "--url", "https://www.youtube.com/watch?v=" + vid,
+               "--out-dir", str(vdir), "--category", args.category or "공부",
+               "--max-frames", str(args.max_frames), "--min-gap", str(args.min_gap),
+               "--merge-gap", str(args.merge_gap)]
+        if args.ocr:
+            cmd.append("--ocr")
+        if args.ocr_gate:
+            cmd.append("--ocr-gate")
+        if args.timestamps:
+            cmd += ["--timestamps", args.timestamps]
+        rec = {"video_id": vid, "title": title, "dir": str(vdir)}
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=args.per_video_timeout, check=False)
+            txt = (r.stdout or "").strip()
+            js = txt[txt.find("{"): txt.rfind("}") + 1] if "{" in txt else ""
+            data = json.loads(js) if js else {}
+            rec.update({
+                "segments": data.get("transcript_segments", 0),
+                "targets": data.get("targets_selected", 0),
+                "captured": data.get("captured_count", 0),
+                "dedup_dropped": data.get("dedup_dropped", 0),
+                "images": [f.get("image") for f in data.get("frames", [])],
+                "error": "" if data else (r.stderr or "")[-200:],
+            })
+        except subprocess.TimeoutExpired:
+            rec["error"] = "timeout"
+        except Exception as exc:
+            rec["error"] = str(exc)[:200]
+        index["videos"].append(rec)
+        print("[%d/%d] %s seg=%s cap=%s %s" % (n, len(entries), vid,
+              rec.get("segments", 0), rec.get("captured", 0), rec.get("error", "")), flush=True)
+        (root / "batch_index.json").write_text(
+            json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+    ok = sum(1 for v in index["videos"] if not v.get("error"))
+    print(json.dumps({"batch": args.batch, "videos": len(entries), "ok": ok,
+                      "captured": sum(v.get("captured", 0) for v in index["videos"]),
+                      "index": str(root / "batch_index.json")}, ensure_ascii=False))
+
+
+
+DIGEST_KEYS = ["철도안전법", "도시철도법", "지방공기업법", "철도사업법", "철도산업발전", "운전면허",
+               "비상", "음주", "과태료", "벌칙", "면접", "기출", "공식", "법령", "도식"]
+
+
+def build_digest(dirs):
+    """batch_index.json 들을 모아 영상별 대본 요약·도식 프레임 목록을 한 장으로 정리한다."""
+    rows = []
+    for d in dirs:
+        bf = Path(d) / "batch_index.json"
+        if not bf.is_file():
+            continue
+        data = json.loads(bf.read_text(encoding="utf-8"))
+        for v in data.get("videos", []):
+            vdir = Path(v.get("dir", ""))
+            tf = vdir / (v["video_id"] + ".transcript.json")
+            hits = {}
+            first_text = ""
+            if tf.is_file():
+                try:
+                    segs = json.loads(tf.read_text(encoding="utf-8")).get("segments", [])
+                    joined = " ".join(s.get("text", "") for s in segs)
+                    first_text = joined[:200]
+                    hits = {k: joined.count(k) for k in DIGEST_KEYS if joined.count(k) > 0}
+                except Exception:
+                    pass
+            rows.append({
+                "video_id": v["video_id"], "title": v.get("title", ""),
+                "batch": data.get("batch", ""), "segments": v.get("segments", 0),
+                "captured": v.get("captured", 0), "error": v.get("error", ""),
+                "dir": v.get("dir", ""), "images": v.get("images", []),
+                "keyword_hits": hits, "lead": first_text,
+            })
+    return {"videos": len(rows), "total_segments": sum(r["segments"] for r in rows),
+            "total_frames": sum(r["captured"] for r in rows),
+            "with_error": sum(1 for r in rows if r["error"]), "items": rows}
+
+
+def run_digest(args):
+    dirs = args.digest.split(",")
+    dg = build_digest(dirs)
+    out = Path(args.out_dir) if args.out_dir else Path.home() / ".hermes/data/yt_captures"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "INGEST1_digest.json").write_text(json.dumps(dg, ensure_ascii=False, indent=2), encoding="utf-8")
+    lines = ["# 유튜브 대본·도식 수집 요약 (%d편)" % dg["videos"], ""]
+    for r in dg["items"]:
+        if r["error"]:
+            continue
+        kw = ", ".join("%s×%d" % (k, n) for k, n in sorted(r["keyword_hits"].items(), key=lambda x: -x[1])[:5])
+        lines.append("- **%s** — %s | 구간 %d · 도식 %d | %s" % (
+            r["video_id"], (r["title"] or "")[:60], r["segments"], r["captured"], kw))
+    (out / "INGEST1_digest.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(json.dumps({"videos": dg["videos"], "segments": dg["total_segments"],
+                      "frames": dg["total_frames"], "errors": dg["with_error"],
+                      "out": str(out)}, ensure_ascii=False))
+
+
 def main():
     ap = argparse.ArgumentParser(description="유튜브 대본 기반 선택 장면 캡처")
     ap.add_argument("--url", default="", help="YouTube 영상 URL (--dry-run 시 생략 가능)")
@@ -151,9 +286,19 @@ def main():
     ap.add_argument("--dry-run", action="store_true",
                     help="네트워크 없이 VTT 병합·타깃 선별만 검증")
     ap.add_argument("--vtt-file", default="", help="dry-run/오프라인용 로컬 VTT 파일")
+    ap.add_argument("--batch", default="", help="재생목록/채널 URL 전체를 영상별로 훑어 수집")
+    ap.add_argument("--batch-limit", type=int, default=0, help="배치에서 앞에서 N개만")
+    ap.add_argument("--per-video-timeout", type=int, default=180, help="배치 영상 하나 제한(초)")
+    ap.add_argument("--digest", default="", help="쉼표로 구분한 배치 출력 폴더들 → 요약 문서 생성")
     args = ap.parse_args()
-    if not args.dry_run and not args.url:
+    if args.digest:
+        run_digest(args)
+        return
+    if not args.dry_run and not args.url and not args.batch:
         ap.error("--url 이 필요합니다 (--dry-run 제외)")
+    if args.batch:
+        run_batch(args)
+        return
 
     v2 = pipe_v2_enabled()
     out_dir = Path(args.out_dir) if args.out_dir else Path.home() / ".hermes/data/yt_captures"
@@ -178,6 +323,13 @@ def main():
     raw_seg_count = len(segs)
     if v2:
         segs = merge_vtt_segments(segs, merge_gap_sec=args.merge_gap)
+    if not args.dry_run and segs:
+        try:
+            (out_dir / (_vid_from_url(args.url) + ".transcript.json")).write_text(
+                json.dumps({"url": args.url, "segments": segs}, ensure_ascii=False),
+                encoding="utf-8")
+        except Exception:
+            pass
 
     targets = []
     if args.timestamps:

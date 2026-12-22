@@ -360,14 +360,8 @@ def check_app(pw_browser, app, route, full, shot_dir,
     metrics["text_len"] = len(txt)
     if status == 200 and len(txt.strip()) < 50:
         defects.append({"kind": "빈화면", "detail": f"글자 {len(txt.strip())}자", "hard": True})
-    for w in BAD_WORDS:
-        if w in txt:
-            defects.append({"kind": "오류문구", "detail": w, "hard": True})
-    if "불러오는 중" in txt and len(txt.strip()) < 200:
-        defects.append({"kind": "로딩멈춤", "detail": "불러오는 중 화면에서 멈춤 의심", "hard": True})
-    # 숫자 불일치 의심: 프로젝트별/전체처럼 범위가 다르면 정상일 수 있어
-    # 확정 고장이 아니라 관찰로 둔다(교차검증에서 범위 확인 필요).
-    # 티켓 제목(.ttl)이나 보류 사유(.reason)에 박힌 과거 스냅샷 숫자는 상태 카운터가 아니므로 제외한다.
+    # 티켓 제목(.ttl)이나 보류 사유(.reason)에 박힌 글자·과거 스냅샷 숫자는
+    # 앱 고장(오류문구)이나 상태 카운터가 아니므로 제외한다.
     count_txt = txt
     try:
         ct = pg.evaluate("""() => {
@@ -386,6 +380,13 @@ def check_app(pw_browser, app, route, full, shot_dir,
             count_txt = ct
     except Exception:
         pass
+    for w in BAD_WORDS:
+        if w in count_txt:
+            defects.append({"kind": "오류문구", "detail": w, "hard": True})
+    if "불러오는 중" in txt and len(txt.strip()) < 200:
+        defects.append({"kind": "로딩멈춤", "detail": "불러오는 중 화면에서 멈춤 의심", "hard": True})
+    # 숫자 불일치 의심: 프로젝트별/전체처럼 범위가 다르면 정상일 수 있어
+    # 확정 고장이 아니라 관찰로 둔다(교차검증에서 범위 확인 필요).
     for _hit in _qa_find_patterns(app, count_txt):  # 261219-1194, 티켓 제목 제외 글자만
         if _hit["match"] not in BAD_WORDS:
             defects.append({"kind": "검수패턴", "detail": _hit["label"], "hard": False})
@@ -422,6 +423,11 @@ def check_app(pw_browser, app, route, full, shot_dir,
             for (const el of document.querySelectorAll('body *')) {
                 const cs = getComputedStyle(el);
                 if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                // QA-261222-cdd9bd: 장식용 고정 배경(fixed·aria-hidden·pointer-events none)은
+                // inset -20% 등으로 화면 밖까지 깔리는 게 정상이라 가로넘침 오탐에서 뺀다.
+                // 실제 버튼·글자는 aria-hidden/pointer-events 조건에 안 걸려 계속 잡힌다.
+                if (cs.position === 'fixed' && cs.pointerEvents === 'none'
+                    && el.getAttribute('aria-hidden') === 'true') continue;
                 if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
                 const r = el.getBoundingClientRect();
                 if (r.width === 0 || r.height === 0 || r.right <= vw + 1 || r.left >= vw) continue;
@@ -1077,10 +1083,139 @@ def main():
         post_event(f"총괄팀: {head}메타루프 자동검사({mode}, {len(rounds_log)}회차) 확정 고장 {len(confirmed)}건 — {bad}. "
                    f"티켓 {tickets}. 다시 열린 티켓 {reopened}. 작은 건 바로 고치고 재검사하세요.")
     print(json.dumps(rec, ensure_ascii=False))
-    return 1 if confirmed else 0
+    return _exit_rc(len(confirmed))
+
+
+def _exit_rc(findings):
+    """EXIT_CONTRACT_V1: 0=정상, 2=정상 실행+결함 발견, 1=진짜 크래시만."""
+    try:
+        sys.path.insert(0, os.path.expanduser("~/.hermes/shared/lib"))
+        import exit_contract as _ec
+        return _ec.finish_code(findings)
+    except Exception:
+        return 2 if findings else 0
+
+
+
+
+def run_deep_probes():
+    """META_DEEP_PROBES_V1: 파일 존재가 아닌 실제 응답·데이터·허브·역참조 심층 점검."""
+    if os.getenv("META_DEEP_PROBES_V1", "1") == "0":
+        return {"ok": True, "skipped": True, "defects": []}
+    import urllib.request, time as _t
+    from pathlib import Path as _P
+    hh = _P.home() / ".hermes"
+    defects = []
+    checks = {}
+
+    # 1. Core app HTML HTTP 200 + anti-truncation size guard (>= 100KB)
+    for app_path, min_kb in [
+        ("/music.html", 500),
+        ("/study.html", 400),
+        ("/shift.html", 400),
+        ("/invest.html", 200),
+    ]:
+        try:
+            with urllib.request.urlopen(f"{BASE}{app_path}", timeout=6) as resp:
+                body = resp.read()
+                kb = len(body) // 1024
+                checks[app_path] = f"{resp.status}:{kb}KB"
+                if resp.status != 200 or kb < min_kb:
+                    defects.append(f"app_corrupt:{app_path}={resp.status}/{kb}KB<{min_kb}KB")
+                # APP_INVARIANT_V1: domain/UX/READ_ONLY HTML checks (0 extra HTTP calls)
+                if os.getenv("APP_INVARIANT_V1", "1") != "0":
+                    import re as _re_inv
+                    _ht = body.decode("utf-8", errors="ignore")
+                    if app_path == "/music.html" and _re_inv.search(r"(/mnt/nas|NAS\s*서버|\.hermes)", _ht):
+                        defects.append("music_internal_term_exposed")
+                    elif app_path == "/study.html":
+                        for _bad in ("임시문항", "테스트문항", "60일 전 법령", "VVVF"):
+                            if _bad in _ht:
+                                defects.append(f"study_banned:{_bad}")
+                    elif app_path == "/invest.html" and _re_inv.search(r"/api/(order|buy|sell)\b", _ht):
+                        defects.append("invest_readonly_violation")
+        except Exception as e:
+            checks[app_path] = f"ERR:{type(e).__name__}"
+            defects.append(f"app_down:{app_path}={type(e).__name__}")
+
+    # 2. Study API live payload check (기계의진리 active pool > 0)
+    try:
+        with urllib.request.urlopen(f"{BASE}/api/study/question-bank?limit=3", timeout=6) as resp:
+            jd = json.loads(resp.read().decode("utf-8"))
+            tot = jd.get("total_matched", 0)
+            checks["study_qbank_api"] = f"total={tot}"
+            if tot < 500:
+                defects.append(f"study_api_low:{tot}<500")
+    except Exception as e:
+        checks["study_qbank_api"] = f"ERR:{type(e).__name__}"
+        defects.append(f"study_api_err:{type(e).__name__}")
+
+    # 3. Hub receipt staleness (>2h for p15m/hourly) & circuit-breaker open check
+    cb_dir = hh / "state/hub_cb"
+    cb_open = []
+    if cb_dir.exists():
+        for p in cb_dir.glob("*.json"):
+            try:
+                if json.loads(p.read_text(encoding="utf-8")).get("open_until", 0) > _t.time():
+                    cb_open.append(p.stem)
+            except Exception:
+                pass
+    if cb_open:
+        defects.append(f"hub_cb_open:{cb_open[:3]}")
+    checks["hub_cb_open"] = len(cb_open)
+
+    stale_hubs = []
+    for hn in ("hub37_p15m_queue.json", "hub37_p15m_apps.json", "hub37_hourly.json"):
+        rp = hh / "state/receipts" / hn
+        if rp.exists():
+            age_m = (_t.time() - rp.stat().st_mtime) / 60
+            if age_m > 120:
+                stale_hubs.append(f"{hn}:{int(age_m)}m")
+        else:
+            stale_hubs.append(f"{hn}:missing")
+    if stale_hubs:
+        defects.append(f"hub_stale:{stale_hubs}")
+    checks["hub_stale"] = stale_hubs
+
+    # 4. Queue/대기 junk (.bak / .tmp) pollution check
+    wd = hh / "local_queue/백로그_큐/대기"
+    junk = [p.name for p in wd.iterdir() if p.is_file() and (".bak" in p.name or p.name.endswith(".tmp"))] if wd.exists() else []
+    checks["wait_junk"] = len(junk)
+    if junk:
+        defects.append(f"wait_junk:{len(junk)}")
+
+    # 5. Reuse r62_compound_wiring_audit (reverse-ref, old path, timers, KG!)
+    try:
+        sys.path.insert(0, str(hh / "scripts"))
+        import zero_routines as _zr
+        r62_res = _zr.r62_compound_wiring_audit(apply=False)
+        checks["r62_ok"] = r62_res.get("ok")
+        if not r62_res.get("ok"):
+            defects.append(f"r62_ng:{r62_res.get('detail')}")
+    except Exception as e:
+        checks["r62_ok"] = f"ERR:{type(e).__name__}"
+
+    return {"ok": len(defects) == 0, "checks": checks, "defects": defects}
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.path.insert(0, os.path.expanduser("~/.hermes/shared/lib"))
+    import receipt as _rcpt
+    with _rcpt.receipt_guard("meta-loop-qa") as _st:
+        try:
+            _rc = main()
+        except BaseException:
+            _st["rc"] = 1
+            raise
+        _st["rc"] = _rc
+        try:
+            _dp = run_deep_probes()
+            _st["deep_probes"] = _dp
+            if not _dp.get("ok") and _rc == 0:
+                _rc = 2
+            _st["summary"] = "auto rc=%s deep=%s" % (_rc, "OK" if _dp.get("ok") else len(_dp.get("defects", [])))
+        except Exception:
+            _st["summary"] = "auto rc=%s" % _rc
+    sys.exit(_rc)
 
 

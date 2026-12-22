@@ -21,7 +21,12 @@ def proj(f,st):
     except FileNotFoundError:
         return None  # 다른 에이전트가 그 사이 티켓을 옮김(경합)
     m=re.search(r"^project:\s*\"?([^\"\n]+)",s,re.M)
-    if m: return m.group(1).strip()
+    if m and m.group(1).strip(): return m.group(1).strip()
+    try:
+        import queue_board as _qb2
+        return _qb2.auto_tag_ticket(title(s), "", os.path.basename(f))
+    except Exception:
+        pass
     rel=os.path.relpath(os.path.dirname(f),f"{ROOT}/{st}")
     if rel!=".":
         first=rel.split("/")[0]

@@ -32,6 +32,8 @@ html body:has(#full.open) .mw-install-btn{display:none!important;}
 .ex-hd-row .ex-h{flex:1 1 auto;min-width:0;}
 .ex-hd-row .mini-btn{flex:0 0 auto;position:static!important;white-space:nowrap;}
 .trend-badge{display:block;font-size:10px;font-weight:800;color:#e0245e;white-space:nowrap;margin-top:2px;}
+/* 261222-ALIGN-MUSIC1: 순위 배지(▲16 · 멜론 48px)가 22px 순위 칸 밖으로 삐져나옴 — 탐색 급상승 목록만 순위 칸을 배지 너비로 넓힌다 */
+.ex-bundle-list .rank{width:50px;flex:0 0 50px;}
 .ex-bundle-list{margin-top:8px;}
 .ex-latest-albs{display:flex;flex-direction:column;gap:8px;margin-top:8px;}
 .ex-alb-btn{width:100%;display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--ink);text-align:left;cursor:pointer;font-family:inherit;}

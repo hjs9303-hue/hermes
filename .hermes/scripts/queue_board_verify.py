@@ -69,6 +69,12 @@ def is_prework_ticket(meta, body=""):
         return True
     if str(m.get("prework_for") or "").strip().strip('"').strip("'"):
         return True
+    # 261221-406: 문서·자문 티켓은 화면을 고치지 않는다. stage=선작업/ tier=light는
+    # 실제 구현 티켓도 쓰므로 넣지 않는다(화면 수정이 검수를 건너뛰는 길 차단).
+    if str(m.get("role_type") or "").strip().strip('"').strip("'").lower() in ("doc", "문서"):
+        return True
+    if str(m.get("stage") or "").strip().strip('"').strip("'") == "자문":
+        return True
     return False
 
 
@@ -236,11 +242,13 @@ def soften_count_pins(cmd):
 def get_verify_cmd(meta, body):
     v = _strip_verify_quotes(meta.get("verify_cmd"))
     if v:
-        return soften_count_pins(v)[0]
+        return _promote_l1_verify(soften_count_pins(v)[0])
     m = re.search(r"^verify_cmd\s*:\s*(.+)$", body, re.M)
     if not m:
         return ""
-    return soften_count_pins(_strip_verify_quotes(m.group(1)))[0]
+    # 261221-705: 존재만 보는 1단 검사는 완료 경로에서도 내용까지 보는 2단으로 승격한다.
+    #  이렇게 해야 done 이 '1단 검사뿐' 으로 대기/ 에 되돌리는 반려 왕복이 사라진다.
+    return _promote_l1_verify(soften_count_pins(_strip_verify_quotes(m.group(1)))[0])
 
 
 def derive_verify_cmd_from_files(files):
@@ -290,6 +298,81 @@ def derive_verify_cmd_from_files(files):
     return " && ".join(parts[:2])
 
 
+def _record_verify_evidence(p, meta, cmd, rc, out, summary="", files=""):
+    """261222-EVID-GATE1: 검사 결과를 티켓 '증거 자리'로 남긴다(증거 경로가 없을 때만).
+
+    검사만 있고 증거 경로가 없던 완료(12-21 이후 evidence_missing 5건)를
+    '경고만' 대신 실재 기록으로 바꾼다. 이미 실재 증거(파일·주소)가 있으면 건드리지 않는다.
+    """
+    if not p:
+        return False
+    pp = Path(p)
+    if not pp.exists():
+        return False
+    try:
+        paths, urls = _evidence_hits(" ".join(str(x or "") for x in (files, summary)))
+        if paths or urls:
+            return False
+    except Exception:
+        pass
+    _short = "`%s` rc=%d · 출력: %s" % (
+        str(cmd or "").replace("\n", " ")[:180], int(rc),
+        ((out or "").strip().replace("\n", " ")[:240] or "(출력 없음)"))
+    try:
+        append_log(pp, "queue_board: 검사 결과를 증거 칸에 자동 기록 — %s" % _short[:300])
+    except Exception:
+        pass
+    try:
+        cur_m, cur_b = parse(pp)
+        cur_m["verify_evidence"] = _short[:400]
+        cur_m.pop("evidence_missing", None)
+        write_fm(pp, cur_m, cur_b)
+    except Exception:
+        pass
+    say("[증거 자동기록] 검사 결과를 티켓 증거 칸에 남김 — %s" % _short[:120])
+    return True
+
+
+_EVID_MARK_KEYS = ("verify_evidence", "verified_at", "evidence_missing", "no_gate_reason")
+
+
+def scan_completed_without_evidence(root, since="2026-12-22"):
+    """완료 폴더에 증거 없이 바로 들어간 티켓을 '목록으로' 찾는다(되돌리지 않는다).
+
+    261222-EVID-GATE1 (4/4): 완료/ 직접 이동은 게이트를 안 거치므로, 사후에
+    증거 흔적(검사 결과·증거 경로·주소·증거 자리 줄)이 없는 건을 보고만 한다.
+    """
+    out = []
+    base = Path(root) / "완료"
+    if not base.exists():
+        return out
+    for f in base.rglob("*.md"):
+        if ".bak" in f.name or f.name.startswith("."):
+            continue
+        try:
+            s = f.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        head = s[:4000]
+        m = re.search(r'^(?:completed_at|completed)[ \t]*:[ \t]*"?([0-9T:\-+]+)', head, re.M)
+        if not m or m.group(1) < str(since):
+            continue
+        if any(k in head for k in ("verify_evidence", "verified_at", "evidence_missing", "no_gate_reason")):
+            continue
+        body = s
+        paths, urls = _evidence_hits(body)
+        if paths or urls:
+            continue
+        if re.search(r"^\s*-\s*증거 자리\s*:\s*\S", body, re.M):
+            continue
+        tid = ""
+        mt = re.search(r'^id[ \t]*:[ \t]*"?([^"\n]+)', head, re.M)
+        if mt:
+            tid = mt.group(1).strip()
+        out.append((str(f), tid or f.stem))
+    return out
+
+
 def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
     """(ok, cmd, rc, out) — verify_cmd 가 없으면 (True, '', None, '') 로 통과."""
     # 261218-9989 (제안 308): 선작업 티켓은 부모 verify_cmd 를 물려받아 실행하지 않는다.
@@ -335,6 +418,14 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
         r = subprocess.run(cmd, shell=True, cwd=str(path.parent),
                            capture_output=True, text=True, timeout=timeout)
         out = ((r.stdout or "") + (r.stderr or "")).strip()
+        if r.returncode == 0:
+            # 261222-EVID-GATE1 (2/4): 증거 경로 없이 검사 결과만으로 닫히는 경우,
+            # 그 결과(명령·rc·출력요약)를 티켓 증거 칸에 실재 기록으로 남긴다.
+            try:
+                _record_verify_evidence(path, meta, cmd, r.returncode, out,
+                                        summary=summary, files=files)
+            except Exception as _e:
+                say(f"[증거 자동기록] 실패(완료는 계속): {_e}")
         return r.returncode == 0, cmd, r.returncode, out
     except subprocess.TimeoutExpired:
         return False, cmd, 124, f"verify_cmd 시간 초과({timeout}s)"
@@ -417,6 +508,11 @@ def _gate_declared_output(meta, body):
     for _m in re.finditer(r"(/(?:mnt|home|tmp|opt|var)/[^\s'\"`,、]+\.(?:jsonl|md|txt|html|json|csv))", _src):
         _cand = _m.group(1)
         if _qre.search(_cand):
+            continue
+        # 261222-KR4P6: 백업 경로(x.html.bak_20261223_014145)를 산출물로 오인해 done 이 반송되던 것 차단.
+        # 매치 바로 뒤에 .bak/.orig/.tmp 가 붙거나 파일 이름 자체가 백업이면 후보에서 뺀다.
+        _tail = _src[_m.end():_m.end() + 16]
+        if re.match(r"\.(?:bak|orig|tmp|old|swp|save)", _tail) or re.search(r"\.(?:bak|orig|tmp|old|swp|save)", Path(_cand).name):
             continue
         return Path(_cand)
     return None
@@ -600,7 +696,7 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
     if out is not None:
         real = _gate_find_file(str(out))
         if real is None:
-            return False, f"산출물 파일이 없습니다: {out}"
+            return False, (f"산출물 파일이 없습니다: {out} — 백업 경로(.bak_*/.orig/.tmp)는 산출물로 적지 말고 실제 산출물 경로만 쓰세요")
         try:
             if real.stat().st_size == 0:
                 return False, f"산출물이 0바이트입니다: {real}"
@@ -887,12 +983,55 @@ def _nonlog_body(body):
     return _LOG_LINE_RE.sub("", text)
 
 
+# ---------- 261221-705: 인라인 python3 -c 따옴표 깨짐 · 1단 검사 승격 ----------
+# 왜: 티켓 머리 verify_cmd 에 인라인 python3 -c 를 넣으면 frontmatter 파싱과
+# /bin/sh -c 를 거치며 안쪽 따옴표가 풀려 `Syntax error: "(" unexpected`(rc=2)로
+# 검사가 아예 실행되지 않는다. 이건 내용 실패가 아니라 '명령이 깨진' 것이라
+# 완료를 반려하기 전에 안전한 형태로 되돌린다(restore_verify_cmd 경유).
+_INLINE_PY_BARE_RE = re.compile(r"python3?\s+-c\s+(?!['\"])")
+
+
+def _inline_py_broken(cmd):
+    """인라인 python3 -c 인자가 따옴표 없이 노출된(셸에서 깨질) 명령인지.
+
+    정상 인라인 파이썬은 항상 인자를 따옴표로 감싼다. 감싸지 않은 채
+    괄호·중괄호·달러·백틱이 남아 있으면 셸이 `Syntax error`로 죽는다.
+    """
+    c = (cmd or "").strip()
+    if not c or "python3" not in c:
+        return False
+    if not _INLINE_PY_BARE_RE.search(c):
+        return False
+    # 따옴표가 아예 없는데 셸 특수문자가 있으면 확실히 깨진 명령이다.
+    return bool(re.search(r"[()\[\]{}$`]", c))
+
+
+# 1단(존재)만 보는 검사는 done 이 '보강 대기'로 되돌린다. 생성 시점에 내용까지
+# 보는 2단으로 승격해 반려 왕복을 없앤다(제안 705 (C)).
+_L1_ONLY_RE = re.compile(r"^\s*(?:test\s+-[ef]|\[\s+-[ef])\s+(?P<path>[^\]\s]+)\s*\]?\s*$")
+
+
+def _promote_l1_verify(cmd):
+    """`test -f <경로>` 하나뿐인 검사를 '존재 + 내용 있음' 2단으로 승격한다."""
+    c = (cmd or "").strip()
+    m = _L1_ONLY_RE.match(c)
+    if not m:
+        return cmd
+    path = m.group("path")
+    # 존재만 보던 검사를 유지하면서, 비어 있지 않은지까지 본다(2단).
+    return (c + " && python3 -c 'import os,sys; assert os.path.getsize(sys.argv[1])>0' "
+            + path)
+
+
 def is_truncated_verify_cmd(cmd, body=""):
     """저장·로그 과정에서 잘린 검사 명령인지 판정한다(261218-83)."""
     c = (cmd or "").strip()
     if not c:
         return False
     if c.count("'") % 2 == 1 or c.count('"') % 2 == 1:
+        return True
+    # 261221-705: 인라인 python3 -c 가 셸에서 깨지는 형태면 잘린 명령과 같이 본다.
+    if _inline_py_broken(c):
         return True
     # 옛 [:160] 잘림 길이와 같고 본문 로그에도 같은 160자 잘림이 남아 있는 경우
     if len(c) == 160 and c in (body or ""):
@@ -925,6 +1064,10 @@ def restore_verify_cmd(meta, body):
             return "", "none"
         return soften_count_pins(derived)[0], "ok"
     if not is_truncated_verify_cmd(cmd, body):
+        # 261221-705: 존재만 보는 1단 검사는 내용까지 보는 2단으로 승격한다.
+        _up = _promote_l1_verify(cmd)
+        if _up and _up != cmd:
+            return _up, "restored"
         return cmd, ("restored" if _pin_changed else "ok")
     cand = derive_verify_cmd(title, body or "")
     if cand and cand != cmd and not is_truncated_verify_cmd(cand, body):
@@ -1187,7 +1330,35 @@ def _unchecked_checklist(body):
 def _check_evidence_for_done(a):
     """True/False — 요약·변경 파일에 확인 가능한 증거가 있는지 본다."""
     if getattr(a, "no_gate", False):
-        say("[증거 검사] --no-gate 로 건너뜀(긴급)")
+        # 261222-EVID-GATE1 (1/4): --no-gate 는 사유가 있어야 한다. 사유가 없으면 완료를 거부한다.
+        _p_ng, _m_ng = find_ticket(a.root, a.id)
+        _b_ng = parse(_p_ng)[1] if _p_ng else ""
+        _why_ng = str(getattr(a, "no_gate_reason", "") or "").strip()
+        if not _why_ng:
+            # 머리말(meta) → 본문 순서로 찾는다(사유는 보통 frontmatter 에 적힌다).
+            _why_ng = str((_m_ng or {}).get("no_gate_reason") or "").strip().strip('"').strip()
+        if not _why_ng:
+            _mm = re.search(r"^\s*no_gate_reason\s*:\s*(.+)$", _b_ng or "", re.M)
+            _why_ng = (_mm.group(1).strip().strip('"').strip() if _mm else "")
+        if not _why_ng or _why_ng.lower() in _EVID_PLACEHOLDER:
+            say("[증거 검사] --no-gate 는 사유가 있어야 합니다 — 티켓 머리말에 "
+                "'no_gate_reason: <왜 게이트를 껐는지>' 한 줄을 적어 주세요(사유 없으면 완료 거부).")
+            try:
+                append_log(_p_ng, "%s: --no-gate 사유 없음 → 완료 거부"
+                           % (getattr(a, "who", "") or "keyring"))
+            except Exception:
+                pass
+            return False
+        try:
+            _m_ng["no_gate_reason"] = _why_ng[:300]
+            _m_ng["no_gate_used_at"] = __import__("datetime").datetime.now().astimezone() \
+                .replace(microsecond=0).isoformat()
+            write_fm(_p_ng, _m_ng, _b_ng)
+            append_log(_p_ng, "%s: --no-gate 사용(사유 기록) — %s"
+                       % (getattr(a, "who", "") or "keyring", _why_ng[:200]))
+        except Exception:
+            pass
+        say("[증거 검사] --no-gate(사유 기록됨) — 증거 검사는 건너뜀: %s" % _why_ng[:120])
         return True
     p, meta = find_ticket(a.root, a.id)
     body = parse(p)[1] if p else ""
@@ -1388,11 +1559,30 @@ APP_QA_RULES = (
 _APP_QA_PASS_WORDS = ("통과", "pass", "성공", "정상", "0건", "오류 없음")
 
 
+def _gate_actual_items(meta, files):
+    """이번 회차에 실제로 바뀐 파일만. 261221-406.
+
+    files: 머리말은 '손댈 수 있는 대상 후보'이지 '이번에 바꾼 파일'이 아니다.
+    --files 선언이 있으면 그것을 쓰고, 없으면 선점 뒤 mtime이 바뀐 선언 파일만 쓴다.
+    선점 시각이 없으면 후보 전체를 실제 변경으로 오인하지 않는다(빈 목록).
+    """
+    items = [x.strip() for x in str(files or "").split(",") if x.strip()]
+    if items:
+        return items
+    claimed = str((meta or {}).get("claimed_at") or "").strip()
+    if not claimed:
+        return []
+    try:
+        from datetime import datetime as _dt
+        _dt.fromisoformat(claimed)
+    except Exception:
+        return []
+    return _declared_done_files_changed(meta or {})
+
+
 def _app_qa_routes(files, meta=None):
     """보고한 파일이 어느 앱 화면 코드인지 → [(캐시키, 프리셋, 표시이름)]."""
-    items = [x.strip() for x in str(files or "").split(",") if x.strip()]
-    if not items:
-        items = [x.strip() for x in str((meta or {}).get("files") or "").split(",") if x.strip()]
+    items = _gate_actual_items(meta, files) if meta is not None else [x.strip() for x in str(files or "").split(",") if x.strip()]
     out, seen = [], set()
     for rule in APP_QA_RULES:
         pats, key, preset, label = rule
@@ -1501,8 +1691,7 @@ def pre_deploy_ui_gate_check(meta, files, body=""):
     # 261218-9989 (제안 308): 선작업 티켓은 화면을 배포하지 않는다 → 배포 전 UI 게이트 건너뜀.
     if is_prework_ticket(meta, body):
         return True, "선작업 티켓 — 배포 전 UI 게이트 건너뜀(제안 308)"
-    items = [x.strip() for x in str(files or "").split(",") if x.strip()]
-    items += [x.strip() for x in str((meta or {}).get("files") or "").split(",") if x.strip()]
+    items = _gate_actual_items(meta, files)  # 261221-406: 후보 메타 전체가 아닌 실제 변경만
     targets = []
     seen = set()
     for pats, app_key, label in PRE_DEPLOY_GATE_RULES:

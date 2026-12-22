@@ -25,7 +25,7 @@ for w in ('hermes','hermes_2'):
   if field(t,'prework') in ('1','true','yes') or field(t,'lane')=='prework' or '[선작업]' in field(t,'title'):continue
   t=setf(t,'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w)
   dst=WAIT/f.name
-  if not dst.exists():f.write_text(t,encoding='utf-8');shutil.move(str(f),str(dst));print('hermes_nonprework_released',tid(f.name),w)
+  if not dst.exists():f.write_text(t,encoding='utf-8');__import__('queue_transition').move_and_mirror(f,dst);print('hermes_nonprework_released',tid(f.name),w)
 # 0-1) 헤르메스가 일반 티켓을 완료로 옮겨도 대기로 되돌린다
 for f in list(DONE.rglob("*261215-*.md")):
  t=txt(f)
@@ -33,7 +33,7 @@ for f in list(DONE.rglob("*261215-*.md")):
  if field(t,'prework') in ('1','true','yes') or field(t,'lane')=='prework' or '[선작업]' in field(t,'title'):continue
  t=setf(t,'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',field(t,'claimed_by'));t=setf(t,'claimed_by','')
  dst=WAIT/f.name
- if not dst.exists():f.write_text(t,encoding='utf-8');shutil.move(str(f),str(dst));print('hermes_fake_done_returned',tid(f.name))
+ if not dst.exists():f.write_text(t,encoding='utf-8');__import__('queue_transition').move_and_mirror(f,dst);print('hermes_fake_done_returned',tid(f.name))
 # 1) 진행중/완료와 같은 번호의 대기 복사본 격리 (261217-SL06: 대표 티켓 기록 + 자식 재연결)
 import sys as _sq0, os as _oq0
 _sq0.path.insert(0, _oq0.path.dirname(_oq0.path.abspath(__file__)))
@@ -71,7 +71,7 @@ for w,files in by.items():
  for f in sorted(files,key=lambda x:x.stat().st_mtime)[:-1]:
   t=setf(txt(f),'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w)
   dst=WAIT/f.name
-  if not dst.exists():f.write_text(t,encoding='utf-8');shutil.move(str(f),str(dst));print('excess_released',tid(f.name),w)
+  if not dst.exists():f.write_text(t,encoding='utf-8');__import__('queue_transition').move_and_mirror(f,dst);print('excess_released',tid(f.name),w)
 # 4) 무기록 진행중 회수 (2026-12-16 keyring_3_2 수리: 10분 맹목 회수 → 활동 기준 30분)
 #    예전엔 파일 mtime만 보고 10분 넘으면 회수했다. worker_status 가 working 이어도,
 #    진행 기록 이벤트를 남겼어도, claimed_at 이 10분 전이라도 그대로 뺏어 갔다
@@ -148,7 +148,7 @@ for f in list(DOING.glob('*/*.md')):
  if not dst.exists():
   with open(f,'a',encoding='utf-8') as _ap:
    _ap.write('\n- 261217-65 회수: 진행중이던 흔적(.bak 최근): %s\n' % (', '.join(_rf) if _rf else '없음'))
-  f.write_text(t,encoding='utf-8');shutil.move(str(f),str(dst));print('stale_released',tid(f.name),w)
+  f.write_text(t,encoding='utf-8');__import__('queue_transition').move_and_mirror(f,dst);print('stale_released',tid(f.name),w)
 
 # 5) 개선3 시작 확인: 확정 배정·선점 뒤 첫 기록이 없으면 재배정 후보.
 #    - 휴먼 판정인데 티켓을 들고 있으면 기다리지 않고 대기로 돌린다.
@@ -215,7 +215,7 @@ try:
   t2+='\n- 개선3 시작 확인: %s → 재배정 후보로 대기로 돌림 (담당 %s)\n'%(_why,w)
   dst=WAIT/f.name
   if not dst.exists():
-   f.write_text(t2,encoding='utf-8');shutil.move(str(f),str(dst));print('start_no_record_released',_tid,w,_why)
+   f.write_text(t2,encoding='utf-8');__import__('queue_transition').move_and_mirror(f,dst);print('start_no_record_released',_tid,w,_why)
 except Exception as _e5:
  print('start_check_err',str(_e5)[:80])
 # 5) 261217-SL06 재발 방지: 보류_중복정리를 가리키는 죽은 depends_on 대표 티켓 자동 교체

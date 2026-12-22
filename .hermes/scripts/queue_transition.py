@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""270 단일 관문(외부 스크립트용): 이동+즉시 미러. 직접 mv 금지, 이걸 경유."""
+import shutil, sys
+from pathlib import Path
+sys.path.insert(0, str(Path.home() / ".hermes/scripts"))
+import queue_db
+
+def _rel(p):
+    p = Path(p).resolve()
+    try:
+        return p.relative_to(queue_db.DEFAULT_ROOT.resolve()).as_posix()
+    except Exception:
+        return None
+
+def mirror_path(p):
+    rel = _rel(p)
+    if not rel or not Path(p).exists():
+        return False
+    folder, holder = queue_db._rel_folder_holder(rel)
+    return queue_db.mirror(rel, queue_db.parse_meta(Path(p)), folder=folder, holder=holder)
+
+def move_and_mirror(src, dst):
+    src, dst = Path(src), Path(dst)
+    # 2026-12-22 보류 폐지 가드: 보류/ 행 이동은 대기/로 돌리고 막힘 사유를 남긴다.
+    if dst.parent.name == "보류":
+        dst = dst.parent.parent / "대기" / dst.name
+        try:
+            _t = src.read_text(encoding="utf-8", errors="ignore")
+            _t2 = _t.replace('status: "보류"', 'status: "대기"').replace("status: 보류", 'status: "대기"')
+            if "blocked_reason:" not in _t2[:2000]:
+                _t2 = _t2.replace("---\n", '---\nblocked_reason: "보류 폐지 정책으로 대기 전환(2026-12-22)"\nready: "false"\n', 1)
+            if _t2 != _t:
+                src.write_text(_t2, encoding="utf-8")
+        except Exception:
+            pass
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    if not mirror_path(dst):
+        rel = _rel(src)
+        if rel:
+            queue_db.remove(rel)
+    return dst

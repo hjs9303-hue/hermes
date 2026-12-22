@@ -41,7 +41,7 @@ def main():
         return 0
     env = dict(os.environ, HERMES_HOME=str(HOME / ".hermes"))
     LOGS.mkdir(parents=True, exist_ok=True)
-    results, failed = [], 0
+    results, failed, warned = [], 0, 0
     for name, extra, log, mlog, warn_ok in JOBS:
         argv = [sys.executable, str(SCRIPTS / f"{name}.py")] + extra
         if alert and name in ("evidence_metrics", "decision_design_metrics"):
@@ -57,11 +57,13 @@ def main():
             with open(LOGS / target, "a", encoding="utf-8") as f:
                 f.write(head + out)
         ok = rc == 0 or (warn_ok and rc == 1)  # metrics_canon rc1=경고 있음(알림은 스크립트 담당)
+        if warn_ok and rc == 1:
+            warned += 1  # 261222 muse_4: 경고를 전부정상으로 표기 금지
         if not ok:
             failed += 1
         results.append(f"{name}:rc{rc}({time.time()-t0:.1f}s)")
     print(f"{time.strftime('%F %T')} metrics_hourly alert={alert} " + " ".join(results)
-          + (f" 실패{failed}건" if failed else " 전부정상"))
+          + (f" 실패{failed}건" if failed else (f" 경고{warned}건" if warned else " 전부정상")))
     return 1 if failed else 0
 
 if __name__ == "__main__":

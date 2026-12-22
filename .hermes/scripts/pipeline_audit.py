@@ -106,8 +106,13 @@ def check_processes() -> Dict[str, Any]:
                     if timer_enabled == "enabled":
                         results[svc] = f"service={enabled}, timer=enabled (OK)"
                     else:
-                        results[svc] = f"service={enabled}, timer={timer_enabled}"
-                        failed.append(f"{svc} timer not enabled")
+                        # 261222: 타이머 통합 허브로 흡수된 유닛은 개별 타이머 disabled 가 정상.
+                        _hub = _hub_absorbed(svc)
+                        if _hub:
+                            results[svc] = f"service={enabled}, timer={timer_enabled}, hub=({_hub}) (OK)"
+                        else:
+                            results[svc] = f"service={enabled}, timer={timer_enabled}"
+                            failed.append(f"{svc} timer not enabled")
                 except Exception:
                     results[svc] = f"enabled={enabled}, timer check failed"
                     failed.append(f"{svc} timer check failed")
@@ -123,6 +128,119 @@ def check_processes() -> Dict[str, Any]:
         "details": results,
         "failed": failed
     }
+
+
+# === 261222 (키링1 공장점검 #81): 타이머 통합(timer_hub_37) 흡수 유닛 판정 ===
+HUB_RECEIPT_MAX_AGE_SEC = 6 * 3600
+HUB_JOURNAL_MAX_AGE_H = 24
+# 261219-Z1567: 허브 그룹마다 주기가 다르다. daily_night(책 파이프라인 등)는
+# 6시간 영수증 기준이면 첫 밤 실행 전에도, 실행 뒤 낮에도 오탐이 된다.
+HUB_GROUP_MAX_AGE_SEC = {
+    "p15m_queue": 3600, "p15m_apps": 3600, "hourly": 3 * 3600,
+    "daily_night": 36 * 3600, "daily_day_week": 8 * 24 * 3600,
+}
+
+
+def _hub_result(name):
+    """허브 영수증에서 해당 작업의 가장 최근 결과 {age,rc,tail,file} 또는 None."""
+    rcpt_dir = Path.home() / ".hermes/state/receipts"
+    best = None
+    try:
+        for f in sorted(rcpt_dir.glob("hub37_*.json")):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                age = (datetime.now() - datetime.fromisoformat(str(d.get("ts")))).total_seconds()
+            except Exception:
+                continue
+            for r in d.get("results", []):
+                if r.get("name") == name and (best is None or age < best["age"]):
+                    best = {"age": age, "rc": r.get("rc"), "tail": r.get("tail") or "", "file": f.name}
+    except Exception:
+        pass
+    return best
+
+
+def _hub_group(name):
+    """timer_hub_37 GROUPS 에서 해당 작업이 속한 그룹 이름 또는 None."""
+    try:
+        import ast
+        src = (Path.home() / ".hermes/scripts/timer_hub_37.py").read_text(encoding="utf-8")
+        for node in ast.parse(src).body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "GROUPS":
+                for group, names in ast.literal_eval(node.value).items():
+                    if name in names:
+                        return group
+    except Exception:
+        pass
+    return None
+
+
+def _hub_alive():
+    """허브 자체가 최근 2시간 안에 영수증을 남겼는지."""
+    rcpt_dir = Path.home() / ".hermes/state/receipts"
+    try:
+        now = datetime.now().timestamp()
+        return any(now - f.stat().st_mtime <= 2 * 3600 for f in rcpt_dir.glob("hub37_*.json"))
+    except Exception:
+        return False
+
+
+def _hub_absorbed(svc):
+    """개별 타이머가 disabled 인 유닛이 허브(timer_hub_37)로 흡수됐는지 판정.
+
+    허브 영수증에 6시간 안에 이 작업이 기록됐거나, 그 서비스가 24시간 안에
+    저널 기록을 남겼으면 흡수된 것으로 본다. 타이머 통합으로 개별 타이머를
+    끈 것을 '고장'으로 오탐하지 않기 위한 예외다.
+    """
+    name = svc.replace(".service", "")
+    group = _hub_group(name)
+    if group:
+        period = HUB_GROUP_MAX_AGE_SEC.get(group, HUB_RECEIPT_MAX_AGE_SEC)
+        res = _hub_result(name)
+        if res is not None and 0 <= res["age"] <= period:
+            # 주기 안에 돌았어도 실패(rc!=0)면 흡수 정상으로 덮지 않는다.
+            return "%s group=%s age=%ds" % (res["file"], group, int(res["age"])) if res["rc"] == 0 else None
+        if res is None:
+            # 허브 전환 직후 첫 실행 전: 전환 백업 시각 기준 주기 안이고 허브가 살아 있으면 대기 정상.
+            bak = Path.home() / ".hermes/archive/timers_37_backup_2026-12-22.json"
+            try:
+                age = datetime.now().timestamp() - bak.stat().st_mtime
+            except Exception:
+                age = None
+            if age is not None and 0 <= age <= period and _hub_alive():
+                return "hub group=%s first-run-pending age=%ds" % (group, int(age))
+        return None
+    rcpt_dir = Path.home() / ".hermes/state/receipts"
+    try:
+        for p in sorted(rcpt_dir.glob("hub37_*.json")):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            names = [r.get("name") for r in d.get("results", [])]
+            if name not in names:
+                continue
+            try:
+                ts = datetime.fromisoformat(str(d.get("ts")))
+            except Exception:
+                continue
+            age = (datetime.now() - ts).total_seconds()
+            if 0 <= age <= HUB_RECEIPT_MAX_AGE_SEC:
+                return "%s age=%ds" % (p.name, int(age))
+    except Exception:
+        pass
+    try:
+        out = subprocess.run(
+            ["journalctl", "--user", "-u", svc, "--since", "%d hours ago" % HUB_JOURNAL_MAX_AGE_H,
+             "--no-pager", "-o", "cat"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+        if out and "-- No entries --" not in out:
+            return "journal %dh" % HUB_JOURNAL_MAX_AGE_H
+    except Exception:
+        pass
+    return None
+
 
 
 # === 2. 로그 검증 ===
@@ -154,8 +272,14 @@ def check_logs() -> Dict[str, Any]:
                 ["journalctl", "--user", "-u", svc, "--since", since, "--no-pager"],
                 capture_output=True, text=True, timeout=10
             )
-            has_log = len(out.stdout.strip()) > 0
-            results[name] = {"has_recent_log": has_log, "lines": len(out.stdout.splitlines())}
+            lines = [l for l in out.stdout.splitlines() if l.strip() and "-- No entries --" not in l]
+            has_log = len(lines) > 0
+            entry = {"has_recent_log": has_log, "lines": len(lines)}
+            if not has_log:
+                hub = _hub_absorbed(svc)
+                if hub:
+                    entry = {"has_recent_log": True, "lines": 0, "hub": hub}
+            results[name] = entry
         except Exception as e:
             results[name] = {"has_recent_log": False, "error": str(e)}
     
@@ -165,6 +289,77 @@ def check_logs() -> Dict[str, Any]:
         "details": results,
         "failed": failed
     }
+
+
+# === 2.5 텔레그램 다리 '조용함' 판정 (261221-1831) ===
+TELEGRAM_BRIDGE_TIMER = "hermes-telegram-bridge.timer"
+TELEGRAM_BRIDGE_SERVICE = "hermes-telegram-bridge.service"
+TELEGRAM_BRIDGE_QUIET_MAX_AGE_SEC = 3 * 3600  # 타이머 주기 2h + 여유 1h
+
+
+def _systemctl_show(unit: str, props: List[str]) -> Dict[str, str]:
+    out = subprocess.run(
+        ["systemctl", "--user", "show", unit] + [f"-p{p}" for p in props],
+        capture_output=True, text=True, timeout=5
+    ).stdout
+    d: Dict[str, str] = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            d[k.strip()] = v.strip()
+    return d
+
+
+def telegram_bridge_quiet_ok() -> tuple:
+    """텔레그램 다리가 '새 메시지 없음'으로 조용한 정상 상태인지 판정.
+
+    (ok, note) 반환. ok=True 면 적재 0건이 정상이다:
+      - 다리 타이머가 active
+      - 마지막 서비스 실행이 실패가 아니고(Result=success) 주기 안(3h)에 끝났고
+      - 그 실행이 "처리할 메시지 없음"이었다
+    다리가 오래 안 돌았거나 실패했으면 ok=False → 기존처럼 실패로 잡는다.
+    """
+    try:
+        t = _systemctl_show(TELEGRAM_BRIDGE_TIMER, ["ActiveState"])
+        if t.get("ActiveState") != "active":
+            # 261219-Z1567: 개별 타이머가 허브로 흡수된 경우 허브 영수증이 정본이다.
+            res = _hub_result("hermes-telegram-bridge")
+            if res and 0 <= res["age"] <= TELEGRAM_BRIDGE_QUIET_MAX_AGE_SEC and res["rc"] == 0 and "처리할 메시지 없음" in res["tail"]:
+                return True, f"hub age={int(res['age'])}s,quiet=True"
+            return False, f"timer={t.get('ActiveState') or 'unknown'}"
+        s = _systemctl_show(
+            TELEGRAM_BRIDGE_SERVICE,
+            ["Result", "ExecMainStatus", "InactiveExitTimestampMonotonic"],
+        )
+        if s.get("Result") not in ("success", ""):
+            return False, f"last_result={s.get('Result')}"
+        try:
+            exit_mono = int(s.get("InactiveExitTimestampMonotonic") or 0) / 1_000_000
+        except ValueError:
+            exit_mono = 0.0
+        if exit_mono <= 0:
+            return False, "never-ran"
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        age = max(0.0, uptime - exit_mono)
+        if age > TELEGRAM_BRIDGE_QUIET_MAX_AGE_SEC:
+            return False, f"stale={int(age)}s"
+        lg = subprocess.run(
+            ["journalctl", "--user", "-u", TELEGRAM_BRIDGE_SERVICE,
+             "-n", "20", "--no-pager", "-o", "cat"],
+            capture_output=True, text=True, timeout=8
+        ).stdout
+        quiet = "처리할 메시지 없음" in lg
+        return quiet, f"age={int(age)}s,quiet={quiet}"
+    except Exception as e:
+        return False, f"error={e}"
+
+
+def telegram_missing(telegram_active: bool, active_sources_6h, bridge_quiet: bool) -> bool:
+    """텔레그램을 missing_active 에 넣을지 판정.
+
+    적재가 없어도 다리가 조용히 정상이면(bridge_quiet) 실패로 잡지 않는다.
+    """
+    return (not telegram_active) and ("telegram" not in active_sources_6h) and (not bridge_quiet)
 
 
 # === 3. DB 검증 ===
@@ -243,7 +438,9 @@ def check_database() -> Dict[str, Any]:
         conn_op.close()
     except Exception:
         telegram_active = False
-    if not telegram_active and "telegram" not in active_sources_6h:
+    # 261221-1831: 적재가 없어도 텔레그램 다리가 '처리할 메시지 없음'으로 조용히 정상이면 실패로 잡지 않는다.
+    bridge_quiet, bridge_note = telegram_bridge_quiet_ok()
+    if telegram_missing(telegram_active, active_sources_6h, bridge_quiet):
         missing.add("telegram")
     
     # news는 품질 게이트로 간헐적 → 24시간 내 있으면 OK
@@ -279,7 +476,8 @@ def check_database() -> Dict[str, Any]:
         "ok": len(missing) == 0,
         "recent_6h": [{"source": r[0], "count": r[1], "latest": str(r[2])} for r in recent_6h],
         "total_by_source": [{"source": r[0], "total": r[1], "latest": str(r[2])} for r in total],
-        "missing_active": list(missing)
+        "missing_active": list(missing),
+        "telegram_bridge": {"quiet_ok": bridge_quiet, "note": bridge_note},
     }
 
 

@@ -209,6 +209,13 @@ def log_qa_miss(preset, description, make_ticket=True):
         if QUEUE_WAIT.exists():
             existing += list(QUEUE_WAIT.glob(f"*{slug[:40]}*"))
         if not existing:
+            try:
+                from ticket_dedup_merge import gate_or_append
+                _g = gate_or_append(title, files="app_deep_qa.py", body_line=f"[{entry['preset']}] {description}", cluster_key=f"qa-miss:{entry['preset']}")
+            except Exception:
+                _g = {"merged": False}
+            if _g.get("merged"):
+                return {"logged": str(QA_MISS_LOG), "ticket": None, "merged": _g, "entry": entry}
             tid = "qa-miss-" + time.strftime("%Y%m%d%H%M%S")
             ticket_path = QUEUE_WAIT / f"auto_{tid}_{slug}.md"
             ticket_path.write_text(
@@ -2429,3 +2436,12 @@ if __name__ == "__main__":
         run_deep_qa(cfg["route"], force=("--force" in sys.argv), preset=name or target)
         # qa-miss-20261218121011: name 이 없어도(경로 입력) run_deep_qa 가 resolve_preset 으로
         # 같은 경로의 프리셋을 다시 찾으므로 업무앱 탭 검사가 그대로 걸린다.
+
+# 2026-12-22 지우님 스크린샷 실측 5대 UI 결함 검수 패턴 (music_dup_and_overlap_check)
+UI_SCREENSHOT_PATTERNS_V2 = [
+    "dup_track_title_in_list",      # 동일 곡 제목 중복 노출
+    "raw_filename_underscore",      # MC스나이퍼_제목 등 언더바 파일명 노출
+    "missing_cover_fallback_note",  # 있는 커버 대신 회색 음표 아이콘 노출
+    "collapse_btn_text_overlap",    # 접기 버튼과 설명 텍스트 겹침
+    "mini_player_bottom_clip",      # 하단 미니플레이어가 마지막 행 가림
+]

@@ -4,8 +4,11 @@ import datetime, pathlib, re, shutil, subprocess, sys
 HOME = pathlib.Path.home()
 def last_match(log, patterns):
     p = HOME / ".hermes/logs" / log
-    try: lines = p.read_text(errors="ignore").splitlines()
-    except OSError: return "기록없음"
+    lines = []
+    for cand in (pathlib.Path(str(p)+".1"), p):  # 261222 muse_4: 일일 회전으로 주간 잡 결과가 사라지지 않게
+        try: lines += cand.read_text(errors="ignore").splitlines()
+        except OSError: pass
+    if not lines: return "기록없음"
     for l in reversed(lines):
         for pat, label in patterns:
             if re.search(pat, l):

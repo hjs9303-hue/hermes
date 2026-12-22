@@ -79,7 +79,7 @@ def main():
 
     try:
         # 1) 발행
-        r = qb(root, state, "add", "--id", tid, "--title", "계약검사 시험 티켓",
+        r = qb(root, state, "add", "--allow-machine-id", "--id", tid, "--title", "계약검사 시험 티켓",
                "--size", "작음", "--source", "계약검사",
                "--verify-cmd", "/bin/true", "--recipe", "custom", "--content", "자동 계약 검사용 시험 티켓")
         ok = "대기 티켓 생성" in (r.stdout or "")
@@ -111,7 +111,7 @@ def main():
         # 4) 가짜 통과 차단 — 검사 명령 없는 티켓은 완료로 못 가야 한다
         if not fail:
             bad = "CB-" + stamp
-            qb(root, state, "add", "--id", bad, "--title", "게이트 확인용 시험 티켓",
+            qb(root, state, "add", "--allow-machine-id", "--id", bad, "--title", "게이트 확인용 시험 티켓",
                "--size", "작음", "--source", "계약검사", "--verify-cmd", "/bin/true",
                "--recipe", "custom", "--content", "검사 명령 없음")
             qb(root, state, "claim", "--id", bad, "--who", WHO)

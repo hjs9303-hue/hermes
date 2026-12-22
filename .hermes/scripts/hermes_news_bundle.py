@@ -65,7 +65,12 @@ def unit_anomalies(snapshot):
         if not isinstance(u, dict) or not u.get("unit"):
             out.append("<broken>")
             continue
-        if (u.get("timer_active") != "active"
+        en = str(u.get("timer_enabled") or "").strip()
+        ac = str(u.get("timer_active") or "").strip()
+        # 261222 news-1: NY-P3 intentionally disabled+inactive = retired, not anomaly
+        if en == "disabled" and ac == "inactive" and u.get("svc_result") in ("success", "exec-condition", ""):
+            continue
+        if (ac != "active"
                 or u.get("svc_result") not in ("success", "exec-condition", "")
                 or str(u.get("svc_exit_code") or "").strip() not in ("", "0")):
             out.append(u["unit"])

@@ -2,8 +2,10 @@
 """dep_unlock — ready/보류 해제 트리거 (무토큰, 2026-12-21 갈래B 수리).
 
 하는 일 (폴더가 정본):
-1) 대기 ready=false 중 선행(depends_on·사유 속 번호)이 완료/취소됐고
-   재개일이 지난 건 → ready=true, 낡은 차단 칸 정리.
+1) 대기 ready=false 중 선행(depends_on·사유 속 번호)이 완료/취소됐거나
+   재개시각이 지난 건 → ready=true, 낡은 차단 칸 정리.
+   blocked_reason이 남아 있어도 위 조건이면 해제한다(사람 결정·선점금지·
+   미완 선행·별도 잠금은 제외). 강등할 때는 blocked_reason에 사유를 남긴다.
 2) 대기 ready=true 인데 실제 차단(결정·사람답·선행 미완·재개일 전·
    부모 총괄 사유)이 남아 있는 건 → ready=false 로 바로잡음(거짓 ready 제거).
    단 대기상한_자동·파일잠금 같은 낡은 표시는 지우고 ready 유지.
@@ -18,7 +20,7 @@ ROOT = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
 if not ROOT.exists():
     ROOT = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 BAK = ROOT / "_티켓백업" / "dep_unlock"
-WAIT_CAP = 45  # 두 상태: ready=할 일만 센다 (wait_cap_guard CAP과 동일, 옛 50 총량 핑퐁 제거)
+WAIT_CAP = 45  # 기록용 상한값. 2026-12-22 C 잠금 폐지로 해제/승격을 막지 않는다(입구+순서로만 유지)
 # 261221-AUTO-HEAL1: 파일 비겹침 자동 판별 (0 이면 즉시 OFF)
 AUTO_HEAL_V1 = int(os.environ.get("AUTO_HEAL_V1", "1") or 1)
 OVERLAP_HINTS = ("파일 겹침", "동일 파일 충돌", "파일 잠금")
@@ -27,12 +29,12 @@ OVERLAP_EXCLUDE = ("기능 겹침", "중복", "같은 일", "이미 진행")
 STRONG_HUMAN_HINTS = ("지우님 결정", "지우님 승인", "사람 승인", "승인이 필요",
                       "결정이 필요", "통합됨", "따로 처리하지 말")
 HUMAN_HINTS = ("지우님 결정", "지우님 승인", "총괄팀 결정", "승인이 필요",
-               "결정이 필요", "사람 승인", "부모 총괄", "부모 우산",
+               "결정이 필요", "승인 필요", "결정 필요", "사람 승인", "부모 총괄", "부모 우산",
                "선점 금지", "실행 금지", "통합됨", "따로 처리하지 말")
-TID_RE = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?")
+TID_RE = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")  # 2026-12-22 B(a): 3단 이상 번호 절단 방지
 # 261221-AUTO-HEAL1: 본문·진행기록의 "선행 261221-XXX" 표기도 선행으로 읽는다
 BODY_DEP_RE = re.compile(r"(?:선행|의존|depends_on|waiting_for)[^0-9\n]{0,15}?"
-                         r"(\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?)")
+                         r"(\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)")
 
 
 def meta(p, body=False):
@@ -146,12 +148,30 @@ def build_index():
     return index
 
 
+def _drop_prefix_ghosts(ids):
+    """2026-12-22 (261221-MW-P1-01): 사유 글에 인용된 **상위 접두 번호**를 선행에서 버린다.
+
+    사유에 "3단 번호를 261221-MW-P0으로 잘라" 처럼 잘린 번호가 인용되면 그 번호는
+    어떤 티켓의 id 도 아니라 index 조회가 영원히 비어 ready=false 로 자기 재차단한다.
+    같은 집합 안에서 다른 번호의 접두사인 번호는 '설명 속 인용'으로 보고 제외한다.
+    서로 접두사가 아닌 진짜 선행은 그대로 둔다.
+    """
+    uniq = list(dict.fromkeys(ids))
+    out = []
+    for d in uniq:
+        u = d.upper()
+        if any(o.upper() != u and o.upper().startswith(u + "-") for o in uniq):
+            continue  # 더 긴 진짜 번호가 있으니 이건 잘린 인용
+        out.append(d)
+    return out
+
+
 def deps_of(m):
     deps = dep_ids(m.get("depends_on")) + dep_ids(m.get("waiting_for"))
     mentioned = (dep_ids(m.get("blocked_reason")) + dep_ids(m.get("hold_reason"))
                  + dep_ids(m.get("_body_deps")))
     own = str(m.get("id") or "").upper()
-    return [d for d in dict.fromkeys(deps + mentioned) if d.upper() != own]
+    return _drop_prefix_ghosts([d for d in dict.fromkeys(deps + mentioned) if d.upper() != own])
 
 
 def deps_done(m, index):
@@ -263,11 +283,26 @@ def main():
                       if any(x in str(m.get(k) or "") for x in OVERLAP_HINTS) and k not in stale]
         if ready == "false":
             auto = stale and not blockers
-            if (passed and not human_blocked(m) and not blockers
-                    and ((has_deps and done) or auto)):
-                if ready_n >= WAIT_CAP:
-                    kept.append(m["id"] + "(상한대기)")
-                    continue
+            # 2026-12-22 B(c): blocked_reason이 남아 있어도 선행 완료 또는
+            # 재개시각 경과면 자동 해제한다. 단 사람 결정·선점금지
+            # (human_blocked), 미완 선행, gate/hq/blocked_by 별도 잠금,
+            # 아직 겹치는 파일 사유는 그대로 막는다.
+            _has_resume = bool(str(m.get("resume_after") or "").strip())
+            _hard = [k for k in blockers
+                     if k in ("gate_reason", "hq_hold", "blocked_by")]
+            _reason_text = " ".join(str(m.get(k) or "") for k in blockers)
+            _overlap_still = (any(x in _reason_text for x in OVERLAP_HINTS)
+                              and not overlap_free)
+            _dep_time_released = (
+                not _hard and not _overlap_still
+                and ((has_deps and done)
+                     or (_has_resume and passed
+                         and not (has_deps and not done))))
+            # 사유 칸이 전부 빈 ready=false(옛 상한잠금 잔재)도 해제한다.
+            if (passed and not human_blocked(m)
+                    and ((not blockers and not (has_deps and not done))
+                         or _dep_time_released)):
+                # 상한 초과여도 잠그지 않는다(C). 순서는 점수로만 정한다.
                 ready_n += 1
                 unlocked.append(m["id"])
                 if not dry:
@@ -278,19 +313,55 @@ def main():
                     t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 선행 완료/낡은 차단 "
                           f"확인해 ready 해제 (deps={deps_of(m)})\n")
                     p.write_text(t, encoding="utf-8")
+            elif not dry and (unmet or not passed or human_blocked(m) or blockers)                     and (not str(m.get("blocked_reason") or "").strip()
+                         or stale_reason(m.get("blocked_reason"))):
+                # B(b) 확장: 이미 ready=false인데 사유 칸이 빈 차단(본문 선행 등)도
+                # blocked_reason에 기록해 사유없는 차단을 남기지 않는다.
+                _why = []
+                if unmet:
+                    _why.append("선행 미완료: " + ",".join(unmet))
+                if not passed:
+                    _why.append("재개시각 대기: " + str(m.get("resume_after") or ""))
+                if human_blocked(m):
+                    _why.append("사람 승인/결정 대기")
+                if blockers:
+                    _why.append("차단 사유 잔존: " + ",".join(blockers))
+                backup(p, stamp)
+                t = p.read_text(encoding="utf-8", errors="ignore")
+                t = set_fm(t, "blocked_reason", "; ".join(_why).replace(chr(34), chr(39)))
+                t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 차단 사유 기록 "
+                      f"({chr(59).join(_why)})\n")
+                p.write_text(t, encoding="utf-8")
             continue
         if ready == "true":
             real_block = bool(blockers) or human_blocked(m) or not passed \
                 or (has_deps and not done)
             if real_block:
                 demoted.append(m["id"])
+                # 2026-12-22 B(b): 강등 사유를 blocked_reason에 남긴다.
+                # 기존 의미 있는 사유는 보존하고, 비었거나 낡은 표시만 교체.
+                _why = []
+                if has_deps and not done:
+                    _why.append("선행 미완료: " + ",".join(unmet))
+                if not passed:
+                    _why.append("재개시각 대기: " + str(m.get("resume_after") or ""))
+                if human_blocked(m):
+                    _why.append("사람 승인/결정 대기")
+                if blockers:
+                    _why.append("차단 사유 잔존: " + ",".join(blockers))
+                _demote_reason = "; ".join(_why) or "차단 사유 잔존"
                 if not dry:
                     backup(p, stamp)
                     t = p.read_text(encoding="utf-8", errors="ignore")
                     t = set_fm(t, "ready", "false")
+                    if (not str(m.get("blocked_reason") or "").strip()
+                            or stale_reason(m.get("blocked_reason"))):
+                        t = set_fm(t, "blocked_reason",
+                                   _demote_reason.replace('"', "'"))
                     t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 차단 사유 잔존이라 "
-                          f"ready=false 로 바로잡음 (blockers={blockers} "
-                          f"unmet={unmet} resume_passed={passed})\n")
+                          f"ready=false 로 바로잡음 (사유={_demote_reason} "
+                          f"blockers={blockers} unmet={unmet} "
+                          f"resume_passed={passed})\n")
                     p.write_text(t, encoding="utf-8")
             elif stale:
                 if not dry:
@@ -333,9 +404,7 @@ def main():
             cands.append((prio, p.stat().st_mtime, p, m))
     cands.sort(key=lambda x: (x[0], x[1]))
     for prio, _mt, p, m in cands:
-        if wait_n >= WAIT_CAP:
-            kept.append(m["id"])
-            continue
+        # 상한 초과여도 보류에 가두지 않는다(C).
         dst = ROOT / "대기" / p.name
         if dst.exists():
             kept.append(m["id"])

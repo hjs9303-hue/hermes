@@ -12,8 +12,8 @@ with tempfile.TemporaryDirectory() as td:
     open(os.path.join(b,"y.md"),"w").write("2")
     assert z.run_backup_rehearsal(db,a,b)["status"]=="FAIL"
 names=[f.__name__ for f in z.ROUTINES]
-assert all(n in names for n in ("r34_lifecycle_dday","r35_one_min_board","r36_backup_rehearsal"))
+assert all(n in names for n in ("r74_lifecycle_dday","r35_one_min_board","r36_backup_rehearsal"))
 joined="\n".join(names)
-assert "r34_lifecycle_dday" in joined
+assert "r74_lifecycle_dday" in joined
 assert h.retire_stale_items([], "/tmp/none")["status"] in ("DRYRUN","OFF")
 print("LIFE21 SELFTEST PASS")

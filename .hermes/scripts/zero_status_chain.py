@@ -173,7 +173,7 @@ def auto_archive_done_and_stale() -> dict:
             for p in top_md:
                 try:
                     if p.stat().st_mtime < cutoff:
-                        shutil.move(str(p), str(arc / p.name))
+                        __import__('queue_transition').move_and_mirror(p, arc / p.name)
                         moved_done += 1
                 except Exception:
                     pass
@@ -187,7 +187,7 @@ def auto_archive_done_and_stale() -> dict:
                 try:
                     arc = fd / "_아카이브"
                     arc.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(p), str(arc / p.name))
+                    __import__('queue_transition').move_and_mirror(p, arc / p.name)
                     moved_stale += 1
                 except Exception:
                     pass

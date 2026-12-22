@@ -150,6 +150,17 @@ def _prework_dst(root, meta, name):
     return d / name
 
 
+def _elapsed_min(meta, ttl_sec=0):
+    """261222-108 N4: claimed_at(없으면 마지막 기록) 경과분. 실패하면 ttl_sec//60."""
+    try:
+        _ca = _adapt_ts((meta or {}).get("claimed_at"))
+        if _ca:
+            return max(0, int((time.time() - _ca.timestamp()) // 60))
+    except Exception:
+        pass
+    return max(0, int((ttl_sec or 0) // 60))
+
+
 def _ev_reclaimed(prev, meta, p, nth, ttl_sec, min_quiet, dead=False):
     """회수 사실을 원 담당자에게 /events 로 알린다(261218-개선1 요구 3).
 
@@ -166,23 +177,23 @@ def _ev_reclaimed(prev, meta, p, nth, ttl_sec, min_quiet, dead=False):
             "status": "notice",
             "summary": ("%s 티켓을 대기로 회수했습니다(무기록 최소 창 %d분 · 반납 %d회). "
                         "이어서 하려면 대기에서 다시 잡으세요: queue_board.py claim --id %s --who %s"
-                        % ("죽은 것으로 판단해" if dead is True else "진행 기록이 %d분 없어" % int(ttl_sec // 60),
+                        % ("죽은 것으로 판단해" if dead is True else "진행 기록이 %d분 없어" % _elapsed_min(meta, ttl_sec),
                            int(min_quiet // 60), nth, tid, prev))})
     except Exception:
         pass
 
 
 def _ev_held(prev, meta, p, nth, ttl_sec, min_quiet):
-    """3회 반납으로 보류/ 격리될 때 원 담당자에게도 알린다(261218-개선1 요구 3)."""
+    """3회 반납으로 대기 차단(ready=false) 격리될 때 원 담당자에게도 알린다(261218-개선1 요구 3)."""
     pe = globals().get("post_event")
     if not pe or not prev:
         return
     tid = meta.get("id") or p.stem
     try:
         pe({"source": "queue_board", "to": prev,
-            "task": "[%s] 회수 알림 — 보류/로 격리됐습니다" % tid,
+            "task": "[%s] 회수 알림 — 대기 차단(ready=false)으로 격리됐습니다" % tid,
             "status": "notice",
-            "summary": ("%d회 반납되어 대기로 되돌리지 않고 보류/로 격리했습니다(무기록 최소 창 %d분). "
+            "summary": ("%d회 반납되어 대기에서 ready=false+blocked_reason으로 격리했습니다(무기록 최소 창 %d분). "
                         "이어서 하려면 총괄팀 결정 뒤에 다시 잡으세요." % (nth, int(min_quiet // 60)))})
     except Exception:
         pass
@@ -237,12 +248,17 @@ def reap_stale(root, ttl_sec=None):
             # 261217-65: 판정은 reclaim_decision 한 함수가 한다(임대 lease_until 우선).
             _state, _expires, _asked_pre = reclaim_decision(meta, last_act, eff_ttl, now, _dead is True)
             _stale = _state in ("ask", "wait", "reclaim")
+            # 261222-108 N4: 고정값 대신 claimed_at 경과분을 실제로 센다(없으면 마지막 기록 기준).
+            if os.environ.get("QUEUE_ROLLBACK_108", "") == "1":
+                _mins = max(0, int(ttl_sec // 60))
+            else:
+              try:
+                _ca = _adapt_ts(meta.get("claimed_at"))
+                _mins = max(0, int((now - _ca.timestamp()) // 60)) if _ca else max(0, int((now - last_act) // 60))
+              except Exception:
+                _mins = max(0, int(ttl_sec // 60))
             if _dead is True:
                 _stale = True
-                try:
-                    _mins = int((now - _worker_last_seen(_owner)) // 60)
-                except Exception:
-                    _mins = DEAD_WORKER_MIN
             if _stale:
                 # 2026-12-17 (사용자 지시): 뺏기 전에 먼저 묻는다 — "아직 하고 있어요?"
                 # 묻고 _ASK_GRACE 안에 진행 기록(touch)이 없을 때만 회수한다.
@@ -279,14 +295,13 @@ def reap_stale(root, ttl_sec=None):
                 # 일꾼의 무응답이 아니다. 반납 횟수를 올리지 않아 3회 격리로 흘러가지 않게 한다.
                 _blocked = str(meta.get("blocked_reason") or "").strip()
                 nth = int(meta.get("return_count") or 0) + (0 if _blocked else 1)
-                # 피클 결정(261213-35): 3회 이상 반납된 티켓은 대기로 되돌리지 않고 보류/ 폴더로 격리한다.
+                # 2026-12-22 보류 폐지(구 261213-35 격리 유지): 보류/가 아니라
+                # 대기/에서 ready=false+blocked_reason으로 격리한다.
                 if nth >= 3:
-                    hold_dir = root / "보류"
-                    hold_dir.mkdir(parents=True, exist_ok=True)
-                    dst = hold_dir / p.name
+                    dst = _prework_dst(root, meta, p.name)
                     _hv = _hold.values("", decision_owner=meta.get("decision_owner") or "총괄팀",
                                        resume_after=meta.get("resume_after") or _hold.default_resume()) if _hold else {}
-                    upd = {"status": "보류", "claimed_by": "", "reaped_from": prev,
+                    upd = {"status": "대기", "ready": "false", "claimed_by": "", "reaped_from": prev,
                            "reclaim_asked_at": "",
                            "blocked_reason": _blocked or "3회 반납 초과 — 선행 일 확인 필요",
                            "decision_owner": _hv.get("decision_owner") or "총괄팀",
@@ -298,15 +313,15 @@ def reap_stale(root, ttl_sec=None):
                     os.rename(p, dst)
                     _agent_state_idle(prev, "held")
                     try:
-                        append_log(dst, f"queue_board: {prev or '?'} {int(ttl_sec // 60)}분 무응답 {nth}회 누적 → 대기 복귀 대신 보류/로 격리(261213-35 결정)")
+                        append_log(dst, f"queue_board: {prev or '?'} {int(ttl_sec // 60)}분 무응답 {nth}회 누적 → 대기 차단(ready=false) 격리(보류 폐지)")
                     except Exception:
                         pass
                     reaped.append(meta.get("id") or p.stem)
                     _ev_held(prev, meta, p, nth, ttl_sec, _min_quiet)
                     post_event({"source": "queue_board", "to": "pickle",
-                                "task": f"[{meta.get('id') or p.stem}] {nth}회 반납 초과 — 보류/ 격리",
+                                "task": f"[{meta.get('id') or p.stem}] {nth}회 반납 초과 — 대기 차단 격리",
                                 "status": "blocked",
-                                "summary": f"{nth}회 이상 30분 무응답 반납되어 대기열로 되돌리지 않고 보류/ 폴더로 격리했습니다(261213-35). 피클 확인 후 재개·취소를 결정해 주세요."})
+                                "summary": f"{nth}회 이상 30분 무응답 반납되어 대기에서 ready=false+blocked_reason으로 격리했습니다(보류 폐지). 피클 확인 후 재개·취소를 결정해 주세요."})
                 else:
                     dst = _prework_dst(root, meta, p.name)     # 261217-9910
                     upd = {"status": "대기", "claimed_by": "", "reaped_from": prev,
@@ -321,7 +336,7 @@ def reap_stale(root, ttl_sec=None):
                     _agent_state_idle(prev, "reaped")
                     try:
                         _rf = reclaim_working_files()
-                        append_log(dst, ((f"queue_board: {prev or '?'} 일꾼이 {_mins}분 조용(죽은 것으로 판단) → 즉시 회수({nth}회)" if _dead is True else f"queue_board: {prev or '?'} 진행 기록 {int(ttl_sec // 60)}분 없음 → 대기로 반납({nth}회)")
+                        append_log(dst, ((f"queue_board: {prev or '?'} 일꾼이 {_mins}분 조용(죽은 것으로 판단) → 즉시 회수({nth}회)" if _dead is True else f"queue_board: {prev or '?'} 진행 기록 {_mins}분 없음 → 대기로 반납({nth}회)")
                                         + (f" · 손댄 흔적: {', '.join(_rf)}" if _rf else "")
                                         if not _blocked else
                                         f"queue_board: 선행 일이 막힌 티켓(blocked_reason) — 대기로 돌려보냄, 반납 횟수는 올리지 않음")
@@ -351,20 +366,18 @@ def reap_stale(root, ttl_sec=None):
             if (meta.get("status") or "").strip() == "보류":
                 rc = int(meta.get("retry_count") or 0)
                 if rc >= 3:
-                    # 피클 결정(261213-35): 보류 재시도 3회 초과 티켓도 대기/에 남기지 않고 보류/로 격리
-                    hold_dir = root / "보류"
-                    hold_dir.mkdir(parents=True, exist_ok=True)
-                    dst = hold_dir / p.name
+                    # 2026-12-22 보류 폐지: 보류/로 옮기지 않고 대기 제자리에서
+                    # status 대기+ready=false+blocked_reason으로 격리한다.
+                    dst = p
                     _hv = _hold.values("", decision_owner=meta.get("decision_owner") or "총괄팀",
                                        resume_after=meta.get("resume_after") or _hold.default_resume()) if _hold else {}
-                    write_fm(p, meta, body, {"status": "보류", "escalated_at": now_iso(),
+                    write_fm(p, meta, body, {"status": "대기", "ready": "false", "escalated_at": now_iso(),
                                              "blocked_reason": str(meta.get("blocked_reason") or f"보류 재시도 {rc}회 초과 — 선행 일 확인 필요"),
                                              "decision_owner": _hv.get("decision_owner") or "총괄팀",
                                              "resume_after": _hv.get("resume_after") or "",
-                                             "escalated_reason": f"보류 재시도 {rc}회 초과 — 보류/ 격리(261213-35)"})
-                    os.rename(p, dst)
+                                             "escalated_reason": f"보류 재시도 {rc}회 초과 — 대기 차단 격리(보류 폐지)"})
                     try:
-                        append_log(dst, f"queue_board: 보류 재시도 {rc}회 초과 → 보류/ 폴더로 격리(261213-35 결정)")
+                        append_log(dst, f"queue_board: 보류 재시도 {rc}회 초과 → 대기 차단(ready=false) 격리(보류 폐지)")
                     except Exception:
                         pass
                     reaped.append(meta.get("id") or p.stem)

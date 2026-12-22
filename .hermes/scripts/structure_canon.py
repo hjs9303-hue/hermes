@@ -5,7 +5,7 @@
 서브커맨드
   components [--write]   앱별 조립 부품 목록 + 공용 부품 used_by → static/data/component_catalog.json
   impact <path>          한 파일이 바뀌면 영향받는 앱·부품을 보여 준다(의존그래프 연동)
-  numbers   [--write]    큐 폴더 실측 vs SQLite 장부(queue_ledger.db) 숫자 대조 → static/data/number_canon.json
+  numbers   [--write]    큐 폴더 실측 vs SQLite 정본(queue.db) 숫자 대조 → static/data/number_canon.json
   decisions [--limit N]  대화록 결정 항목 → 티켓/증거 부착 비율 → static/data/decision_links.json
   all       [--write]    셋 다 + 요약 한 장
 
@@ -24,7 +24,7 @@ DASH = os.path.expanduser("~/.hermes/services/runtime/dashboard")
 Q = "/home/fred9303/.hermes/local_queue/백로그_큐"
 CONV = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/대화록"
 OUT_DIR = os.path.join(DASH, "static", "data")
-LEDGER_DB = os.path.expanduser("~/.hermes/state/queue_ledger.db")
+LEDGER_DB = os.path.expanduser("~/.hermes/state/queue.db")  # 2026-12-22 queue_ledger.db 은퇴
 KST = ZoneInfo("Asia/Seoul")
 
 # 앱 이름 정본(디렉터리 → 표시 이름, 진입 html)
@@ -229,13 +229,22 @@ def scan_numbers():
             ledger_stale = ledger_age_sec > 30
         import sqlite3
         con = sqlite3.connect("file:%s?mode=ro" % LEDGER_DB, uri=True)
-        for tid, folder in con.execute("select id, folder from tickets"):
+        for tid, folder, fn in con.execute(
+                "select id, folder, filename from tickets"):
             top = (folder or "").split("/")[0]
             if top not in ledger:
                 continue
-            ledger[top] += 1
+            # queue.db id 가 비면 폴더 쪽 _folder_ids 와 같은 규칙으로
+            # 파일명에서 id 를 뽑는다(옛 장부 tid_of 폴백과 동일).
+            tid = (tid or "").strip()
+            if not tid:
+                base = os.path.basename(fn or "")
+                m = re.match(r"(?:auto_chain_)?(AA\d{3}|26\d{4}-[A-Za-z0-9]+)", base)
+                tid = m.group(1) if m else base[:-3]
             ledger_ids[top].add(tid)
         con.close()
+        # 폴더 쪽이 unique id 수라 장부도 unique id 수로 맞춘다
+        ledger = {k: len(v) for k, v in ledger_ids.items()}
     except Exception as ex:
         note = "장부 읽기 실패: %s" % ex
     folder_id_sets = {f: _folder_ids(f) for f in folders}
@@ -258,7 +267,7 @@ def scan_numbers():
         "ledger_mtime": ledger_mtime,
         "ledger_age_sec": ledger_age_sec,
         "ledger_stale": ledger_stale,
-        "source_of_truth": {"canonical": "folders", "folders": Q, "ledger": "~/.hermes/state/queue_ledger.db"},
+        "source_of_truth": {"canonical": "folders", "folders": Q, "ledger": "~/.hermes/state/queue.db"},
         "canonical": folders,
         "folders": folders, "folders_unique": folders_unique, "duplicate_copies": duplicate_copies, "ledger": ledger, "diff": diff,
         "match": ok, "note": note,
@@ -274,7 +283,7 @@ def cmd_numbers(write=False):
         _st = "30초 초과 낡음" if n.get("ledger_stale") else "최신(30초 이내)"
         print("           장부시각: %s (%s초 전 · %s)" % (n["ledger_mtime"], n.get("ledger_age_sec"), _st))
     print("           차이: %s · %s" % (" ".join("%s %+d" % (k, v) for k, v in n["diff"].items()),
-                                    "일치" if n["match"] else "어긋남(장부 재집계 필요: python3 ~/.hermes/scripts/queue_ledger.py)"))
+                                    "일치" if n["match"] else "어긋남(거울 대조 필요: python3 ~/.hermes/scripts/queue_db.py guard)"))
     if n["note"]:
         print("           %s" % n["note"])
     if n.get("stale_ledger_ids") or n.get("folder_only_ids"):

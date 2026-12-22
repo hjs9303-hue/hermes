@@ -110,6 +110,22 @@ def main():
             "source_kind": x.get("source_kind") or "",
         }
 
+    # 261221-STUDY-FIG1: no_figure 도식 매칭(diagram_id) 재적용 — STUDY_FIG_MATCH_V1=0 이면 OFF
+    if os.environ.get("STUDY_FIG_MATCH_V1", "1") != "0":
+        try:
+            _mf = DATA / "study_figure_match.json"
+            _mi = json.loads(_mf.read_text(encoding="utf-8")).get("items", {}) if _mf.is_file() else {}
+            _n = 0
+            for _qid, _m in _mi.items():
+                _o = overlay.get(_qid)
+                if isinstance(_o, dict) and _o.get("excluded_reason") == "no_figure" and _m.get("diagram_id"):
+                    _o["diagram_id"] = _m["diagram_id"]
+                    _o["active"] = True
+                    _o["status"] = "ACTIVE_CLEAN"
+                    _n += 1
+        except Exception:
+            _n = 0
+
     if dry_run:
         act0=[v for v in overlay.values() if v["active"]]
         print(json.dumps({"dry_run":True,"total":len(overlay),"active":len(act0),"status":dict(collections.Counter(v["status"] for v in overlay.values())),"bridge_supplement":sum(1 for v in overlay.values() if v["bridge_supplement"]),"concepts":len(concepts),"flags":{"STUDY_TRUTH_ONLY":os.environ.get("STUDY_TRUTH_ONLY","0"),"STUDY_QUALITY_V1":os.environ.get("STUDY_QUALITY_V1","0"),"STUDY_TIER_V1":os.environ.get("STUDY_TIER_V1","0")},"reasons":dict(reasons),"bank_sha256":bank_sha_before},ensure_ascii=False)); return 0

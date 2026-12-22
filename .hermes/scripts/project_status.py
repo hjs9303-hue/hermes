@@ -44,23 +44,28 @@ def norm_status(where):
 
 
 def queue_status():
-    """id → 상태. queue_state.json 이 있으면 그걸 먼저 믿고, 없으면 폴더로 찾는다."""
+    """id → 상태. queue.db(조회 정본)를 먼저 믿고, 없으면 폴더로 찾는다.
+    2026-12-22 A담당: queue_state.json 은퇴(대기/진행/완료만 있어
+    보류·제안·취소·보조가 빠지고 낡은 숫자를 먼저 믿던 씨앗 제거)."""
+    import sqlite3
     m = {}
-    qs = QUEUE / 'queue_state.json'
+    db = QUEUE / 'queue.db'  # 실큐에서는 state/queue.db 심볼릭
     try:
-        d = json.loads(qs.read_text(encoding='utf-8'))
-        for it in d.get('items', []):
-            tid = str(it.get('id') or '').strip()
-            if not tid:
-                continue
-            m[tid] = norm_status(it.get('where') or it.get('status'))
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        # 같은 id 중복 시 완료/취소가 이긴다(옛 queue_state 순서와 동일)
+        for tid, folder in con.execute(
+                "SELECT id, folder FROM tickets WHERE id != '' ORDER BY "
+                "CASE folder WHEN '완료' THEN 3 WHEN '취소' THEN 3 "
+                "WHEN '진행중' THEN 2 ELSE 1 END"):
+            m[str(tid).strip()] = norm_status(folder)
+        con.close()
     except Exception:
         pass
     return m
 
 
 def folder_status(tid, cache):
-    """queue_state 에 없을 때 폴더에서 파일 이름으로 찾는다(폴더당 한 번만 목록화)."""
+    """queue.db 에 없을 때 폴더에서 파일 이름으로 찾는다(폴더당 한 번만 목록화)."""
     for folder in ('진행중', '완료', '취소', '보류', '대기'):
         if folder not in cache:
             p = QUEUE / folder

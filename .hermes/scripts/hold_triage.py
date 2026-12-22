@@ -930,7 +930,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode_group = parser.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--dry-run", action="store_true", help="파일 이동 없이 분류 시뮬레이션 및 리포트만 출력")
     mode_group.add_argument("--apply", action="store_true", help="실제 파일 이동 수행 (삭제 0건, 매니페스트 기록)")
-    mode_group.add_argument("--rollback", type=Path, metavar="MANIFEST", help="지정 매니페스트 기반 100% 원복")
+    mode_group.add_argument("--rollback", type=Path, metavar="MANIFEST", help="지정 매니페스트 기반 100%% 원복")
 
     args = parser.parse_args(argv)
 

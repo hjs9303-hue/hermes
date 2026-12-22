@@ -107,6 +107,44 @@ def classify_ready_false(apply: bool = False) -> dict:
     return res
 
 
+
+def detect_files_mismatch(folder=None) -> list:
+    """261221-717: 지원·선작업 티켓 머리말 files와 본문 실행 파일이 전혀 겹치지 않으면 보고한다.
+
+    자동 ready=false는 오탐 한 번에 큐를 세울 수 있어 하지 않는다. 무토큰 점검 결과
+    (queue_balance.json files_mismatch)에 올려 총괄이 머리말을 고치거나 실행 티켓을 따로 낸다.
+    """
+    folder = folder or WAIT
+    out = []
+    if not folder.is_dir():
+        return out
+    for f in sorted(folder.glob('*.md')):
+        if '.bak' in f.name:
+            continue
+        t = f.read_text(encoding='utf-8', errors='ignore')
+        m = re.match(r'^---\n(.*?)\n---\n', t, re.S)
+        if not m:
+            continue
+        head, body = m.group(1), t[m.end():]
+        stage = ' '.join(re.findall(r'^(?:stage|role_stage):\s*"?([^"\n]+)', head, re.M))
+        if '지원' not in stage and '선작업' not in stage:
+            continue
+        header_files = set()
+        for key in ('files', 'target_file'):
+            for v in re.findall(r'^' + key + r':\s*"?([^"\n]+)', head, re.M):
+                for part in v.split(','):
+                    part = part.strip().strip('"')
+                    if part:
+                        header_files.add(pathlib.Path(part).name)
+        if not header_files:
+            continue
+        body_files = {pathlib.Path(x).name for x in re.findall(r'[A-Za-z0-9_./-]+\.(?:py|json|js|html)', body)
+                      if '.bak' not in x}
+        if body_files and not (header_files & body_files):
+            out.append({'ticket': f.name, 'header_files': sorted(header_files),
+                        'body_files': sorted(body_files)[:5]})
+    return out
+
 def measure_inflow() -> dict:
     now = datetime.datetime.now().timestamp()
     counts = {"qa": 0, "auto": 0, "proposal": 0, "human": 0}
@@ -139,7 +177,16 @@ def self_test() -> int:
     # Verify ghost recovery timestamp check & cap constants
     assert PRODUCER_CAPS["human"] > 100
     assert PRODUCER_CAPS["qa"] == 10 and PRODUCER_CAPS["auto"] == 10 and PRODUCER_CAPS["proposal"] == 5
-    print("SELF_TEST_OK")
+    # 261221-717 합성 3건: 어긋남 검출 / 겹침 정상 / 머리말 없음 제외
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+        (d / 'bad.md').write_text('---\nstage: "지원"\nfiles: "scripts/zero_status_chain.py"\n---\n실행 대상은 queue_board.py와 queue_renotify.py다.\n', encoding='utf-8')
+        (d / 'good.md').write_text('---\nstage: "지원"\nfiles: "scripts/queue_board.py"\n---\n실행 대상은 queue_board.py다.\n', encoding='utf-8')
+        (d / 'nohead.md').write_text('---\nstage: "지원"\n---\n실행 대상은 queue_board.py다.\n', encoding='utf-8')
+        got = detect_files_mismatch(d)
+        assert [g['ticket'] for g in got] == ['bad.md'], got
+    print("SELF_TEST_OK files_mismatch=1/3")
     return 0
 
 
@@ -156,12 +203,14 @@ def main() -> int:
     ghosts = recover_ghost_working(apply=args.apply)
     ready_cls = classify_ready_false(apply=args.apply)
     inflow = measure_inflow()
+    mismatch = detect_files_mismatch()
     out = {
         "ts": datetime.datetime.now().isoformat(timespec="seconds"),
         "apply": args.apply,
         "ghost_recovered": ghosts,
         "ready_false_classified": {k: len(v) for k, v in ready_cls.items()},
         "inflow": inflow,
+        "files_mismatch": mismatch,
     }
     STATE_OUT.parent.mkdir(parents=True, exist_ok=True)
     STATE_OUT.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

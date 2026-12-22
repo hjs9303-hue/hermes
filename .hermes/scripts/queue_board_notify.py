@@ -189,6 +189,26 @@ def _status_event(stage, status, who, meta, stem, body="", summary="",
     if no_event:
         return None
     tid = (meta or {}).get("id") or "?"
+    # 261222-ASSIGN-LOOP1: 넘김 알림 묶음. 같은 티켓 넘김 이벤트는 10분에 1건만
+    # 내보내 깨우기가 반복되지 않게 한다(입구 가드와 이중 방어).
+    if stage == "넘김":
+        try:
+            import json as _json, os as _os, time as _time
+            _sp = _os.path.expanduser("~/.hermes/state/handoff_event_dedup.json")
+            _os.makedirs(_os.path.dirname(_sp), exist_ok=True)
+            try:
+                _st = _json.loads(open(_sp, encoding="utf-8").read() or "{}")
+            except Exception:
+                _st = {}
+            _key = f"{tid}:{to}"
+            _last = float(_st.get(_key) or 0)
+            if _time.time() - _last < 600:
+                return None
+            _st[_key] = _time.time()
+            _st = {k: v for k, v in _st.items() if _time.time() - float(v or 0) < 86400}
+            open(_sp, "w", encoding="utf-8").write(_json.dumps(_st))
+        except Exception:
+            pass
     title = (meta or {}).get("title") or stem
     steps = _split_steps(next_steps) or _extract_next_steps(body)
     for d in _STAGE_NEXT.get(stage, _STAGE_NEXT["진행"]):

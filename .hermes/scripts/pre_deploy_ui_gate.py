@@ -255,6 +255,57 @@ DOM_INSPECT_JS = r"""() => {
     || [...document.querySelectorAll('input[type="password"]')].some(_vis)
     || /비밀번호로 모든 앱을 엽니다|비밀번호를 풀어|공용 비밀번호/.test(bodyText)
   );
+  // 261221-QA-PATTERN1: 공통 UI 결함 5종(이미지404·숫자중복·마크다운누수·배지줄바꿈·긴줄글).
+  //  app_deep_qa.py 의 _common_ui_patterns 와 같은 규칙 — 404 만 '실패', 나머지는 경고 기록.
+  const uiPatterns = {img_404: [], img_checked: 0, dup_num: [], md_leak: [], badge_wrap: [], long_list: []};
+  const _basePath = location.origin + '/';
+  for (const im of Array.from(document.images || [])) {
+    const s = (im.currentSrc || im.src || '').trim();
+    if (!s || s.startsWith('data:')) continue;
+    if (s === _basePath || s === location.href || (im.getAttribute('src') || '').trim() === '') continue;
+    if (im.loading === 'lazy' && !im.complete) continue;
+    uiPatterns.img_checked++;
+    if (im.complete && im.naturalWidth === 0) uiPatterns.img_404.push(s.split('/').slice(-2).join('/').slice(0, 80));
+  }
+  const _CARD_SEL = ".card, .item, .row, .tile, .panel, [class*='card'], [class*='item'], [class*='summary']";
+  const _cards = Array.from(document.querySelectorAll(_CARD_SEL)).filter(el => !el.querySelector(_CARD_SEL)).slice(0, 400);
+  const _numRe = /(\d[\d,.]*)\s*(개|건|장|단원|%|점|명|회|곡|종|과|시간|분)/g;
+  const _mdRes = [/^#{2,6}\s+\S/m, /\|\s*-{3,}\s*\|/, /^\s*\|[^|\n]+\|[^|\n]+\|\s*$/m];
+  for (const c of _cards) {
+    if (!isVisible(c)) continue;
+    const t = (c.innerText || '').trim();
+    if (!t) continue;
+    const _seen = {}; const _dup = [];
+    let mm; _numRe.lastIndex = 0;
+    while ((mm = _numRe.exec(t)) !== null) {
+      const k = mm[1] + mm[2];
+      _seen[k] = (_seen[k] || 0) + 1;
+      if (_seen[k] === 2) _dup.push(k);
+    }
+    if (_dup.length) uiPatterns.dup_num.push(_dup.slice(0, 3).join(',') + ' @ ' + t.replace(/\s+/g, ' ').slice(0, 50));
+    for (const _re of _mdRes) {
+      if (_re.test(t)) { uiPatterns.md_leak.push(t.replace(/\s+/g, ' ').slice(0, 60)); break; }
+    }
+    const _parts = t.split('·').map(x => x.trim()).filter(Boolean);
+    if (_parts.length >= 10 && t.length > 300) uiPatterns.long_list.push(t.replace(/\s+/g, ' ').slice(0, 50));
+  }
+  const _badges = Array.from(document.querySelectorAll(".dday, .badge, .chip, [class*='badge'], [class*='chip'], [class*='pill']")).slice(0, 200);
+  const _vh = window.innerHeight || 844;
+  for (const b of _badges) {
+    const txt = (b.innerText || '').trim();
+    if (!txt || txt.length > 24) continue;
+    if (!isVisible(b)) continue;
+    const rc = b.getBoundingClientRect();
+    if (rc.top > _vh * 0.45) continue;
+    if (b.closest("button, a, [role=button], [onclick]")) continue;
+    const ws = getComputedStyle(b).whiteSpace;
+    if (rc.height > 34) uiPatterns.badge_wrap.push(txt.replace(/\s+/g, ' ').slice(0, 30) + ' h=' + Math.round(rc.height));
+    else if (ws !== 'nowrap' && txt.split('\n').length > 1) uiPatterns.badge_wrap.push(txt.replace(/\s+/g, ' ').slice(0, 30) + ' 줄바꿈');
+  }
+  for (const _k of Object.keys(uiPatterns)) {
+    if (Array.isArray(uiPatterns[_k])) uiPatterns[_k] = Array.from(new Set(uiPatterns[_k])).slice(0, 6);
+  }
+
   return {
     bodyText: bodyText.slice(0, 400),
     lockScreen,
@@ -265,6 +316,7 @@ DOM_INSPECT_JS = r"""() => {
     badText,
     clipped,
     overlaps,
+    ui_patterns: uiPatterns,
   };
 }"""
 
@@ -306,6 +358,14 @@ class _StagingProxyHandler(http.server.BaseHTTPRequestHandler):
         req = urllib.request.Request(url, data=body, method=method)
         for k, v in self.headers.items():
             if k.lower() not in ("host", "content-length", "connection"):
+                # 261222-QA2141-INDEX: 스테이징 프록시는 8082와 같은 출처로 보이게 Origin/Referer 를 업스트림으로 맞춘다.
+                # (그대로 넘기면 서버 Same-origin 검사가 403 을 돌려줘 게이트가 거짓 BLOCK)
+                if k.lower() == "origin":
+                    req.add_header(k, self.upstream)
+                    continue
+                if k.lower() == "referer":
+                    req.add_header(k, self.upstream + "/")
+                    continue
                 req.add_header(k, v)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -544,6 +604,9 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
                 page.wait_for_timeout(wait_ms)
 
                 dom = page.evaluate(DOM_INSPECT_JS)
+                # 261221-QA-PATTERN1: 공통 UI 패턴 — 이미지 404 만 실패로 센다(나머지는 경고 기록).
+                ui_q = dom.get("ui_patterns") or {}
+                ui_hard = len(ui_q.get("img_404") or [])
                 page.screenshot(path=str(after_shot), full_page=False)
 
                 lock_only = bool(dom.get("lockScreen")) or _is_lock_screen(dom.get("bodyText", ""))
@@ -555,6 +618,7 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
                     and len(dom["badText"]) == 0
                     and len(dom["clipped"]) == 0
                     and len(dom["overlaps"]) == 0
+                    and ui_hard == 0
                     and len(errors) == 0
                     and len(failed_reqs) == 0
                 )
@@ -574,6 +638,8 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
                     "bad_text": dom["badText"],
                     "clipped": dom["clipped"],
                     "overlaps": dom["overlaps"],
+                    "ui_patterns": ui_q,
+                    "ui_hard_fails": ui_hard,
                     "console_errors": errors[:15],
                     "failed_requests": failed_reqs[:15],
                     "screenshot_after": str(after_shot),

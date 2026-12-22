@@ -34,7 +34,7 @@ from pathlib import Path
 
 BASE = Path(os.environ.get(
     "TG39_BASE",
-    "/mnt/nas_10tb/hermes/02_투자_자산/투자자료/텔레그램 채널 자료",
+    "/mnt/nas_10tb/hermes/02_투자_자산/투자자료/01_원본_자료/텔레그램_채널",
 ))
 CACHE = Path(os.environ.get("TG39_CACHE", os.path.expanduser("~/.hermes/state/tg39_cache")))
 READ_ONLY = True
@@ -218,14 +218,23 @@ def bareun_scorecard():
         for f in by_month[mk]:
             try:
                 wb = openpyxl.load_workbook(f, data_only=True, read_only=True)
-                ws = wb[wb.sheetnames[0]]
+                # 첫 시트가 차트시트(Chart1)인 장부가 있다 → 값이 있는 워크시트 중 가장 많은 행을 고른다.
                 rows = []
-                for r in ws.iter_rows(values_only=True):
-                    if not r or all(v is None for v in r):
+                for ws in wb.worksheets:
+                    try:
+                        cand = []
+                        for r in ws.iter_rows(values_only=True):
+                            if not r or all(v is None for v in r):
+                                continue
+                            cand.append([v for v in r[:9]])
+                    except Exception:
                         continue
-                    rows.append([v for v in r[:9]])
+                    if len(cand) > len(rows):
+                        rows = cand
                 wb.close()
             except Exception:
+                continue
+            if not rows:
                 continue
             sig = hashlib.md5(json.dumps(rows, default=str, ensure_ascii=False).encode()).hexdigest()
             if best is None or len(rows) > best[0]:
@@ -281,6 +290,12 @@ def bareun_scorecard():
         )
     else:
         res["warnings"].append("집계할 매매 행을 찾지 못했어요(표 구조가 다를 수 있어요).")
+    skipped = sorted(
+        f"{y}-{m:02d}" for (y, m) in by_month
+        if f"{y}-{m:02d}" not in {s["month"] for s in res["months"]}
+    )
+    if skipped:
+        res["warnings"].append("집계하지 못한 달: " + ", ".join(skipped))
     return res
 
 

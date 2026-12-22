@@ -126,8 +126,9 @@ def active_textbook_dirs():
 
 
 def read_feed_posts():
-    """02_소화_텍스트/external_feeds/ 의 최신 글(스레드·카페·유튜브 대본) 읽기"""
+    """02_소화_텍스트/external_feeds/ 및 스레드 수집 본문 읽기"""
     posts = []
+    seen = set()
     if EXT_FEEDS.is_dir():
         files = sorted([p for p in EXT_FEEDS.iterdir() if p.is_file() and p.suffix.lower() in (".md", ".txt")],
                        key=lambda p: p.stat().st_mtime, reverse=True)[:30]
@@ -135,8 +136,19 @@ def read_feed_posts():
             try:
                 t = p.read_text(encoding="utf-8", errors="ignore")[:20000]
                 posts.append((p.name, t))
+                seen.add(p.name)
             except Exception:
                 continue
+    adir = OUT / "authors"
+    if adir.is_dir():
+        for p in sorted(adir.glob("threads_*.md")):
+            if p.name not in seen:
+                try:
+                    t = p.read_text(encoding="utf-8", errors="ignore")[:20000]
+                    if "## 최근 글 본문" in t:
+                        posts.append((p.name, t))
+                except Exception:
+                    continue
     return posts
 
 
@@ -247,6 +259,19 @@ def build_agreement_conflict_card():
     keywords = keywords[:8]
 
     stats, risk_lines, scanned = scan_textbook(keywords)
+    tg_stats = {}
+    if int(os.environ.get("TG_CROSSCHECK_V1", "1") or 1):
+        try:
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import kr3_crosscheck as KC
+            for kw in keywords:
+                try:
+                    tg_stats[kw] = KC.tg_hits(kw, limit=2)
+                except Exception:
+                    tg_stats[kw] = {"count": 0, "items": []}
+        except Exception:
+            pass
 
     # 소셜 글 방향성 (external_feeds 본문에 있을 때만 계산)
     social_dir = {}
@@ -281,10 +306,18 @@ def build_agreement_conflict_card():
     lines.append("")
     lines.append("## 2. 키워드별 교과서 대조표")
     lines.append("")
-    lines.append("| 키워드 | 소셜 방향 | 교과서 언급(파일) | 교과서 원칙·리스크 문장(발췌) | 교과서 톤 | 판정 |")
+    lines.append("| 키워드 | 소셜 방향 | 텔레그램 39채널 | 교과서 언급(파일) | 교과서 원칙·리스크 문장(발췌) | 종합 판정 |")
     lines.append("|---|---|---|---|---|---|")
     for kw in keywords:
         st = stats.get(kw, {"files": 0, "snippets": [], "bull": 0, "bear": 0})
+        tg = tg_stats.get(kw, {"count": 0, "items": []})
+        tg_n = int(tg.get("count") or 0)
+        tg_snip = ""
+        if tg.get("items"):
+            it0 = tg["items"][0]
+            tg_snip = f"[{it0.get('channel','')}] {re.sub(r'\s+', ' ', it0.get('text',''))[:65]}"
+        tg_cell = f"{tg_n}건 · {tg_snip}" if tg_n else "0건"
+        tg_cell = tg_cell.replace("|", "/")
         if st["bear"] > st["bull"]:
             tone = "신중·리스크 강조"
         elif st["bull"] > st["bear"]:
@@ -295,18 +328,20 @@ def build_agreement_conflict_card():
             tone = "교과서 무언급"
         sd = social_dir.get(kw, "미수집")
         if sd == "미수집":
-            verdict = "확인 필요(소셜 방향 미수집)" if st["files"] else "근거 없음(교과서 무언급)"
+            verdict = "근거 확인(소셜 미수집)" if (st["files"] or tg_n) else "근거 없음"
+        elif st["files"] == 0 and tg_n == 0:
+            verdict = "과거 근거 없음"
         elif st["files"] == 0:
-            verdict = "교과서 근거 없음"
+            verdict = f"채널만 {tg_n}건(교과서 무언급)"
         elif (sd in ("낙관/매수", "경계/비관")) and (tone == "기회·매수 강조") == (sd == "낙관/매수"):
-            verdict = "합의"
+            verdict = f"합의({tone})"
         elif sd == "혼재" or tone == "중립·혼재":
-            verdict = "혼재(부분 합의)"
+            verdict = f"혼재({tone})"
         else:
-            verdict = "충돌(교과서 반대)"
+            verdict = f"충돌({tone})"
         snip = " / ".join(f"{s} — {fn[:28]}" for s, fn in st["snippets"][:2]) if st["snippets"] else "—"
-        snip = snip.replace("|", "/").replace("\n", " ")[:300]
-        lines.append(f"| {kw} | {sd} | {st['files']}개 | {snip} | {tone} | {verdict} |")
+        snip = snip.replace("|", "/").replace("\n", " ")[:240]
+        lines.append(f"| {kw} | {sd} | {tg_cell} | {st['files']}개 | {snip} | {verdict} |")
     lines.append("")
     lines.append("## 3. 교과서 공통 리스크 원칙 3줄")
     n = 0
@@ -430,6 +465,13 @@ def naver_crawl_collect():
             ctx = pw.chromium.launch_persistent_context(
                 str(pdir), headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            _ckf = HOME / ".hermes/secrets/naver_cookies.json"
+            if _ckf.exists():
+                try:
+                    _ck = json.loads(_ckf.read_text(encoding="utf-8"))
+                    _add = [{"name": k, "value": v, "domain": ".naver.com", "path": "/"} for k, v in _ck.items() if v]
+                    if _add: ctx.add_cookies(_add)
+                except Exception: pass
             page.goto("https://cafe.naver.com/likeusstock", wait_until="domcontentloaded", timeout=30000)
             time.sleep(1.5)
             ok_login = "로그아웃" in page.content()
@@ -441,6 +483,7 @@ def naver_crawl_collect():
             for cid, authors in targets.items():
                 c = cur.setdefault(cid, {"page": 1, "seen": [], "backfill_done": False})
                 page_no = int(c.get("page") or 1)
+                auth_fail = 0   # 이 페이지에서 본문 인증(401/403) 실패 건수
                 api = ("https://apis.naver.com/cafe-web/cafe-boardlist-api/v1/cafes/%s/menus/0/articles"
                        "?page=%d&pageSize=15&sortBy=LATEST&viewType=L" % (cid, page_no))
                 try:
@@ -478,6 +521,8 @@ def naver_crawl_collect():
                             const t = await r.text(); return {s:r.status, t:t}; }""",
                             "https://apis.naver.com/cafe-web/cafe-articleapi/v2.1/cafes/%s/articles/%s" % (cid, aid))
                         if ares.get("s") != 200:
+                            if ares.get("s") in (401, 403):
+                                auth_fail += 1
                             st["errors"].append(f"{cid}/{aid}: article HTTP {ares.get('s')}")
                             continue
                         aj = json.loads(ares["t"])
@@ -506,12 +551,21 @@ def naver_crawl_collect():
                 if done_all:
                     break
                 # 다음 페이지로 이동(과거글로 backfill)
-                if len(lst) < 15:
-                    c["backfill_done"] = True
+                # 본문 인증 실패(401/403)가 난 페이지는 커서를 넘기지 않는다.
+                # 넘기면 다시 로그인해도 그 페이지 글을 영영 못 읽는다
+                # (2026-12-21 22:06 실측: page=3·collected=0·401 30건 → 앞 페이지 유실).
+                if auth_fail:
+                    st["errors"].append(
+                        "%s/%s: 커서 유지(본문 인증 실패 %d건, page %d)" % (prof, cid, auth_fail, page_no))
+                    c["seen"] = list(seen)[-4000:]
+                    cur[cid] = c
                 else:
-                    c["page"] = page_no + 1
-                c["seen"] = list(seen)[-4000:]
-                cur[cid] = c
+                    if len(lst) < 15:
+                        c["backfill_done"] = True
+                    else:
+                        c["page"] = page_no + 1
+                    c["seen"] = list(seen)[-4000:]
+                    cur[cid] = c
                 time.sleep(random.uniform(*NAVER_DELAY_RANGE))
             ctx.close(); pw.stop()
             if got >= NAVER_MAX_PER_RUN:
@@ -539,21 +593,51 @@ def naver_crawl_collect():
 def run():
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     collected = []
+    def _fetch_threads_text(handle: str):
+        url = f"https://www.threads.com/@{handle}"
+        try:
+            from scrapling.fetchers import DynamicFetcher
+            page = DynamicFetcher.fetch(url, headless=True, timeout=20000)
+            raw_txt = page.get_all_text() if hasattr(page, "get_all_text") else ""
+            ui_skip = {
+                "Threads", "Say more", "Home", "Create", "New thread", "Search",
+                "Messages", "Notifications", "Activity", "Profile", "Insights",
+                "Log in", "More", "Back", "Replies", "Media", "Reposts", handle,
+            }
+            kept = []
+            for ln in raw_txt.splitlines():
+                s = ln.strip()
+                if not s or s in ui_skip or len(s) < 4:
+                    continue
+                kept.append(s)
+            body = "\n".join(kept)[:15000]
+            if len(body) >= 80:
+                return body, "scrapling"
+        except Exception:
+            pass
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="replace")
+        (OUT / "raw" / f"threads_{handle}.html").write_text(html[:120000], encoding="utf-8")
+        m = re.search(r'<meta[^>]+(?:property|name)="og:description"[^>]+content="([^"]*)"', html)
+        desc = html_lib.unescape(m.group(1))[:200] if m else ""
+        return desc, "urllib"
+
     for h in CONFIG["threads"]:
         url = f"https://www.threads.com/@{h}"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            html = urllib.request.urlopen(req, timeout=5).read().decode("utf-8", errors="replace")
-            (OUT / "raw" / f"threads_{h}.html").write_text(html[:120000], encoding="utf-8")
-            hits = [t for t in CONFIG["tickers"] if count_kw(html, t) > 1]
-            m = re.search(r'<meta[^>]+(?:property|name)="og:description"[^>]+content="([^"]*)"', html)
-            desc = html_lib.unescape(m.group(1))[:120] if m else ""
-            (OUT / "authors" / f"threads_{h}.md").write_text(
-                f"# Threads @{h} ({now})\n- 감지 키워드: {', '.join(hits) if hits else '없음'}\n"
-                f"- 프로필: {desc}\n- 출처: {url}\n",
-                encoding="utf-8",
+            body, mode = _fetch_threads_text(h)
+            hits = [t for t in CONFIG["tickers"] + DEFAULT_WATCH_KEYWORDS if count_kw(body, t) > 0]
+            hits = list(dict.fromkeys(hits))
+            md_txt = (
+                f"# Threads @{h} ({now} · {mode})\n"
+                f"- 감지 키워드: {', '.join(hits) if hits else '없음'}\n"
+                f"- 출처: {url}\n\n"
+                f"## 최근 글 본문\n{body}\n"
             )
-            collected.append((h, len(html), hits))
+            (OUT / "authors" / f"threads_{h}.md").write_text(md_txt, encoding="utf-8")
+            if EXT_FEEDS.is_dir():
+                (EXT_FEEDS / f"threads_{h}_latest.md").write_text(md_txt, encoding="utf-8")
+            collected.append((h, len(body), hits))
         except Exception as e:
             collected.append((h, 0, [str(e)[:30]]))
     (OUT / "00_복리수집_최신.md").write_text(

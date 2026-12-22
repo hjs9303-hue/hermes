@@ -207,7 +207,7 @@ def ticket_report(path, apply_it, who=WHO):
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp.replace(dest)
         path.unlink(missing_ok=True)
-        rc, out, err = sh("python3 %s/queue_board.py sync --no-event" % SCRIPTS, timeout=60)
+        rc, out, err = sh("python3 %s/queue_db.py check --apply" % SCRIPTS, timeout=60)  # 2026-12-22 queue_state.json 은퇴
         lines.append("다음: 대기로 되돌렸습니다(%s). 큐 동기화 %s." % (dest.name, "완료" if rc == 0 else "실패 rc=%s" % rc))
     else:
         lines.append("다음: --apply 로 붙이면 대기로 되돌리고 큐를 다시 맞춥니다.")

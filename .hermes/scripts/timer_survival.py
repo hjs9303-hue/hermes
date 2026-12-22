@@ -210,29 +210,71 @@ def active_since(info):
     return None
 
 
-def service_last_run(unit):
-    """짝 서비스가 마지막으로 돈 시각(초). 저널에서 읽는다.
+def _parse_systemctl_ts(s):
+    """systemctl show 의 'Tue 2026-12-22 06:01:11 KST' 꼴 시각을 초로."""
+    s = (s or '').strip()
+    if not s or s in ('n/a', ''):
+        return None
+    # 요일 접두가 붙은 경우 떼고 파싱한다.
+    s2 = re.sub(r'^[A-Za-z]{3}\s+', '', s)
+    for fmt in ('%Y-%m-%d %H:%M:%S %Z', '%Y-%m-%d %H:%M:%S'):
+        try:
+            import datetime as _dt
+            return _dt.datetime.strptime(s2, fmt).timestamp()
+        except Exception:
+            continue
+    return None
 
-    왜 저널인가: 끝난 유닛에서는 systemctl show 의
-    ExecMainStartTimestamp·ActiveEnterTimestamp가 비어 오고,
-    list-timers 의 LAST는 타이머를 다시 시작해도 옆 값으로 남는다.
-    서비스 자신의 마지막 기록이 실제 실행 시각에 가장 가까워서
-    그것을 더 최근 쪽으로 본다(261221-1642).
+
+def service_show_last_run(unit):
+    """systemctl show 로 짝 서비스의 마지막 실행 시각(초).
+
+    왜 필요한가(261213-1062): 저널만 보면 사용자 저널이 회전·중단된 구간에서
+    실제로 돈 실행이 통째로 빠진다. 2026-12-22 06:01 실행은 저널에 없고
+    systemctl show 의 ExecMainStartTimestamp 에만 남아 있었다.
     """
     if not unit:
         return None
+    out = sh(['systemctl', '--user', 'show', unit, '--no-pager',
+              '-p', 'ExecMainStartTimestamp', '-p', 'ActiveEnterTimestamp',
+              '-p', 'InactiveExitTimestamp'], t=10)
+    best = None
+    for line in out.splitlines():
+        if '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        ts = _parse_systemctl_ts(v)
+        if ts is not None and (best is None or ts > best):
+            best = ts
+    return best
+
+
+def service_last_run(unit):
+    """짝 서비스가 마지막으로 돈 시각(초). 저널 + systemctl show 중 더 최근.
+
+    왜 둘 다 보나: 끝난 유닛에서는 systemctl show 의 시각이 비어 오는 경우가 있고,
+    반대로 사용자 저널이 끊긴 구간에서는 저널에 실행 기록이 없다(2026-12-22 확인).
+    한쪽만 믿으면 실제로 돈 서비스를 '멈춤'으로 잘못 읽는다(261221-1642, 261213-1062).
+    """
+    if not unit:
+        return None
+    best = None
+    # 1) 저널 — 실행 기록이 가장 촘촘하다. 느리므로 짧게 끊는다.
     out = sh(['journalctl', '--user', '-u', unit, '-o', 'json', '--no-pager',
-              '--grep=^Start', '-n', '5'], t=15)
-    last = None
+              '--grep=^Start', '-n', '5'], t=20)
     for line in out.splitlines():
         try:
             d = json.loads(line)
             ts = int(d.get('__REALTIME_TIMESTAMP')) / 1e6
         except Exception:
             continue
-        if last is None or ts > last:
-            last = ts
-    return last
+        if best is None or ts > best:
+            best = ts
+    # 2) systemctl show — 저널이 비어도 마지막 실행 시각을 들고 있다.
+    ts2 = service_show_last_run(unit)
+    if ts2 is not None and (best is None or ts2 > best):
+        best = ts2
+    return best
 
 
 def judge_run_age(now, period, last_ts, svc_ts):

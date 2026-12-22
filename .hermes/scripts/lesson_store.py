@@ -19,6 +19,7 @@
       --one-line "..." [--cause "..."] [--fix "..."] [--ticket 261217-xx] [--agent keyring_3]
   lesson_store.py read "티켓 제목"          # claim 시 자동 첨부용
   lesson_store.py promote                    # 3회 누적 승격 검사
+  lesson_store.py retire --days 30 [--dry]   # 30일 무재발 교훈 아카이브 이동
   lesson_store.py stats
 """
 import argparse
@@ -27,7 +28,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 SHARED = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유"
 STORE = os.path.join(SHARED, "지표", "교훈정본.jsonl")
@@ -103,6 +104,13 @@ def write(kind, area, title, one_line, cause="", fix="", ticket="", agent=""):
         return {"ok": False, "why": "one_line 비어 있음"}
     if BANNED.search(one_line):
         return {"ok": False, "why": "기계적 문구는 저장하지 않는다"}
+    # 261222-CORE-012 agentmemory 패턴: 기억은 양이 아니라 재사용 품질.
+    # 짧고 모호한 한줄/해결책 없는 함정은 회수 때 잡음이 되므로 입구에서 거른다.
+    if os.environ.get("LESSON_QUALITY_V1", "1") != "0":
+        if len(one_line.strip()) < 15:
+            return {"ok": False, "why": "one_line 15자 미만은 재사용 불가(구체적 상황·행동 포함)"}
+        if kind in ("trap", "fake_done") and not (fix or "").strip():
+            return {"ok": False, "why": "trap/fake_done 은 fix(다음에 할 행동) 필수"}
     if kind == "failure" and not (cause or "").strip():
         return {"ok": False, "why": "failure 는 5-Why 원인(cause) 필수"}
     area = norm_area(area)
@@ -126,7 +134,8 @@ def write(kind, area, title, one_line, cause="", fix="", ticket="", agent=""):
 
 def read(title, limit=5):
     """티켓 제목으로 관련 정예 교훈을 찾는다(claim 시 자동 첨부)."""
-    words = [w for w in re.split(r"[^0-9A-Za-z가-힣_]+", title or "") if len(w) >= 2]
+    words = list(dict.fromkeys(
+        w for w in re.split(r"[^0-9A-Za-z가-힣_]+", title or "") if len(w) >= 2))
     if not words:
         return []
     rows = load()
@@ -134,16 +143,19 @@ def read(title, limit=5):
     for r in rows:
         blob = " ".join([r.get("area", ""), r.get("title", ""), r.get("one_line", ""),
                          r.get("cause", ""), r.get("fix", "")])
-        score = sum(1 for w in words if w in blob)
+        head = " ".join([r.get("area", ""), r.get("title", "")])
+        score = sum(2 if w in head else 1 for w in words if w in blob)
         if score:
             scored.append((score, r))
     scored.sort(key=lambda x: (-x[0], -int(x[1].get("hits") or 1)))
     hit_rows = [r for _, r in scored[:limit]]
     if hit_rows:
         fps = {r["fp"] for r in hit_rows}
+        stamp = _now()
         for r in rows:
             if r.get("fp") in fps:
                 r["hits"] = int(r.get("hits") or 1) + 1
+                r["last_seen"] = stamp          # 읽힘 = 재발 신호(퇴역 판정 기준)
         save_all(rows)
     return hit_rows
 
@@ -215,17 +227,30 @@ def promote(dry=False):
             continue
         groups.setdefault((area, r.get("kind")), []).append(r)
     promoted = []
+    thr = 2 if os.environ.get("HINDSIGHT_LESS_V1", "1") != "0" else PROMOTE_AT
     for (area, kind), items in groups.items():
-        if len(items) < PROMOTE_AT:
+        if len(items) < thr:
             continue
         # 같은 티켓에서 뽑은 줄은 1회로 센다(티켓 3건 이상 누적이 조건)
-        if len({i.get("ticket") or i.get("fp") for i in items}) < PROMOTE_AT:
+        if len({i.get("ticket") or i.get("fp") for i in items}) < thr:
             continue
         if all(i.get("promoted") for i in items):
             continue
         promoted.append((area, kind, items))
         for i in items:
             i["promoted"] = True
+    # 261222-OSS-W1-LESS: 동일 오류 시그니처(hits) 2회 이상 재발도 단건 승격한다.
+    # 위 묶음 승격은 '티켓 수'를 세므로, 한 시그니처가 2번 나면 1건으로만 세어 빠졌다.
+    seen_fp = {i.get("fp") for _, _, its in promoted for i in its}
+    for r in rows:
+        if (r.get("area") or "미분류") == "legacy" or r.get("promoted"):
+            continue
+        if r.get("fp") in seen_fp:
+            continue
+        if int(r.get("hits") or 1) < thr:
+            continue
+        promoted.append(((r.get("area") or "미분류"), r.get("kind"), [r]))
+        r["promoted"] = True
     if not promoted:
         return {"ok": True, "promoted": 0}
     if dry:
@@ -239,7 +264,8 @@ def promote(dry=False):
             fh.write("> 같은 영역·같은 종류 교훈이 3회 누적되면 lesson_store.py 가 자동으로 올린다.\n"
                      "> 총괄팀이 검토해 공용스킬 규칙 또는 검증 게이트로 확정한다.\n\n")
         for area, kind, items in promoted:
-            fh.write("## [%s] %s — %d회 누적 (%s)\n" % (kind, area, len(items), _now()))
+            cnt = sum(int(i.get("hits") or 1) for i in items)
+            fh.write("## [%s] %s — 재발 %d회 · 교훈 %d건 (%s)\n" % (kind, area, cnt, len(items), _now()))
             for i in items[:5]:
                 fh.write("- %s (티켓 %s, %s)\n" % (i.get("one_line"), i.get("ticket") or "-",
                                                   i.get("created", "")))
@@ -255,6 +281,29 @@ def promote(dry=False):
     return {"ok": True, "promoted": len(promoted), "file": PROMOTE_MD,
             "groups": ["%s/%s" % (a, k) for a, k, _ in promoted], "rotate": _rot}
 
+
+
+
+def retire_stale(days=30, dry=False):
+    """30일 이상 무재발 교훈을 교훈_퇴역.jsonl로 아카이브 이동(삭제 0건)."""
+    if os.environ.get("HINDSIGHT_LESS_V1", "1") == "0":
+        return {"ok": True, "retired": 0, "disabled": True}
+    rows = load()
+    cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    keep, drop = [], []
+    for r in rows:
+        dt = (r.get("last_seen") or r.get("last_hit") or r.get("created") or "")[:10]
+        if dt and dt < cutoff:
+            drop.append(r)
+        else:
+            keep.append(r)
+    if drop and not dry:
+        arch = os.path.join(os.path.dirname(PROMOTE_MD), "교훈_퇴역.jsonl")
+        with open(arch, "a", encoding="utf-8") as fh:
+            for r in drop:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        save_all(keep)
+    return {"ok": True, "retired": len(drop), "keep": len(keep), "dry": dry}
 
 CAND = os.path.join(SHARED, "지표", "교훈후보.md")
 
@@ -397,6 +446,9 @@ def main(argv=None):
     i = sub.add_parser("ingest")
     i.add_argument("--hours", type=int, default=24)
     i.add_argument("--dry", action="store_true")
+    t = sub.add_parser("retire")
+    t.add_argument("--days", type=int, default=30)
+    t.add_argument("--dry", action="store_true")
     sub.add_parser("stats")
     a = ap.parse_args(argv)
 
@@ -427,6 +479,9 @@ def main(argv=None):
         return 0
     if a.cmd == "ingest":
         print(json.dumps(ingest(a.hours, a.dry), ensure_ascii=False))
+        return 0
+    if a.cmd == "retire":
+        print(json.dumps(retire_stale(a.days, a.dry), ensure_ascii=False))
         return 0
     print(json.dumps(stats(), ensure_ascii=False))
     return 0

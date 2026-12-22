@@ -292,11 +292,20 @@ def _append_llm_design_note(ticket_path_str, ticket_text):
     if card:
         base = base + "\n\n" + card
     ans, why = "", ""
+    _clear = False
+    if not no_target and not os.environ.get("HERMES_SCOUT_FORCE_LLM"):
+        _tp = list(dict.fromkeys(q.split("/")[-1] for q in re.findall(r'[\w\-./]+\.(?:py|js|html)', ticket_text[:2800])))
+        if _tp and _has_confirmed_file(card_src):
+            _clear = True
+            ans = ("- 대상 파일(기계 확인): " + ", ".join("`%s`" % u for u in _tp[:3]) +
+                   ". 사실 카드의 '확인한 것' 칸을 근거로 그 파일만 고친다.\n"
+                   "- 수정 전 `.bak_YYYYMMDD` 백업, 수정 후 `python3 -m py_compile` 로 확인.\n"
+                   "- 0원 로컬 템플릿 설계서(LLM 미호출).")
     if no_target:
         base = base.replace("(`scout_ready: true`)",
                             "(`scout_ready: false` — 지목된 파일을 기계로 확인하지 못했습니다)")
     else:
-        left = _budget_left()
+        left = 0 if _clear else _budget_left()
         if left < LLM_MIN_BUDGET:
             # 2분컷 무토큰 대체: 시간이 없으면 LLM 을 부르지 않는다.
             why = "이번 회차 시간 예산(%d초 남음)이 모자라 LLM 설계서를 만들지 않았습니다." % int(left)
@@ -336,7 +345,7 @@ def _append_llm_design_note(ticket_path_str, ticket_text):
             except Exception:
                 why = "LLM 응답이 %d초 안에 오지 않아 설계서를 만들지 못했습니다." % int(tmo)
 
-    out = base + "\n\n" + _three_slot_note(card_src, ans, no_target, why)
+    out = base + "\n\n" + _three_slot_note(card_src, ans, no_target, "" if _clear else why)
     tmp = p.with_name(p.name + ".tmp_scout")
     tmp.write_text(out, encoding="utf-8")
     tmp.replace(p)

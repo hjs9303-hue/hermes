@@ -111,3 +111,66 @@ html[data-app="dashboard"] body #bottom-hub .hub-tab.hub-loading{opacity:.55}
 #inv-fold-bar{margin:4px 0 14px}
 #inv-fold-btn{width:100%;min-height:49px!important;border:1px solid var(--border,#e3e0d8);border-radius:14px;background:var(--card,#fff);color:var(--text,#17202a);font-size:.92rem;font-weight:800;cursor:pointer;padding:12px 14px}
 #inv-fold-summary{margin-top:8px;font-size:.78rem;line-height:1.5;color:var(--muted,#6b7280);word-break:keep-all}
+
+/* 2026-12-22 muse_4 정렬 스캔: 지식그물망 칩의 긴 파일 경로가 390px 화면 밖으로
+   나가고(초과 41px) 새로고침 버튼이 flex에 눌려 글자가 삐져나오던 것 */
+#kg-list button{max-width:100%;overflow-wrap:anywhere;text-align:left}
+#kg-detail{overflow-wrap:anywhere}
+#t5-refresh{flex:0 0 auto;white-space:nowrap}
+
+/* 2026-12-22 muse_4 대시보드 문제10 실측 수리(스크롤 제외):
+   390px에서 o6 라벨 10.5px·팀흐름 설명 10px, fold-caret 7x20(collab-polish
+   미연결), pill 링크 높이 31, 생활탭 연보라 글자 대비 1.71, 상단바 버튼
+   폭 33/38. 라이트 테마에서만 어두운 보라/호박으로 바꾼다(다크는 그대로). */
+@media (max-width:480px){
+  #ops6bar .o6-k,#ops6bar .o6-conn{font-size:11.5px}
+  #teamflow .tf-node span{font-size:11px}
+  #topbar-jobs-btn,#ds-search-btn{min-width:40px;justify-content:center}
+  .app-topbar{gap:6px}
+}
+.fold-caret{display:inline-flex;align-items:center;justify-content:center;min-width:32px;min-height:32px}
+a.pill-btn,button.pill-btn{display:inline-flex;align-items:center;min-height:38px}
+.dh-kicker,.diagram-loop{font-size:11px!important}
+html[data-ds-theme="light"] [style*="#c4b5fd"],html[data-theme="light"] [style*="#c4b5fd"]{color:#6d28d9!important}
+html[data-ds-theme="light"] [style*="#fbbf24"],html[data-theme="light"] [style*="#fbbf24"]{color:#92400e!important}
+html[data-app="dashboard"] a.pill-btn{min-height:44px!important}
+html[data-app="dashboard"] .diagram-hero .dh-kicker,html[data-app="dashboard"] .diagram-loop{font-size:12.5px!important}
+
+/* 2026-12-22 muse_4 자산차단 붕괴 수리: 탭 숨김(.view-content)이 외부
+   app.css에만 있어 CSS 차단/401 시 14개 탭이 전부 펼쳐졌다(scrollH 24063px).
+   핵심 숨김 규칙은 인라인으로 보장한다. */
+.view-content{display:none!important}
+.view-content.active{display:block!important}
+[hidden]{display:none!important}
+/* 자산차단 시 모달이 본문에 펼쳐지고(677+719+373px) 바로가기 격자가
+   한 줄씩 쌓이며 아이콘 svg가 354px로 커지던 것. 값은 외부 CSS와 동일,
+   모달 열기는 인라인 style.display=flex라 이 규칙에 막히지 않는다. */
+.modal{display:none}
+.hs-box{display:flex;flex-direction:column;align-items:flex-start;width:100%;box-sizing:border-box;text-align:left}
+.hs-box svg{width:20px;height:20px}
+@media(max-width:680px){.hs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}}
+
+/* 2026-12-22 muse_4 홈화면: 바로가기 카드 빈 공간 축소(설명 표시 보장) */
+.hs-grid{align-items:start}
+.hs-box{gap:2px!important;padding:10px 12px!important}
+.hs-box svg{width:18px;height:18px}
+.hs-desc{display:block!important;font-size:11.5px;line-height:1.35}
+.hs-go{font-size:11.5px;margin-top:2px}
+#team-chat-btn{min-height:36px!important}
+
+/* 2026-12-22 muse_4 홈 단순화: 바로가기 압축(글씨 유지, 설명·열기 숨김, 3열) */
+.home-shortcuts .hs-desc,.home-shortcuts .hs-go{display:none!important}
+.home-shortcuts .hs-box{align-items:center!important;text-align:center!important;gap:4px!important;padding:9px 4px!important;min-height:64px}
+.home-shortcuts .hs-name{word-break:keep-all;line-height:1.25}
+@media(max-width:680px){.home-shortcuts .hs-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:7px!important}.home-shortcuts .hs-subhead{padding-top:7px!important;margin-top:2px!important}}
+#ops-moved .o6{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
+#ops-moved .o6-k{font-size:11px;color:var(--text-muted,#6b6860);font-weight:600}
+#ops-moved .o6-v{font-size:13px;font-weight:800;font-variant-numeric:tabular-nums}
+#ops-moved .oq-btnbar-ops{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:6px}
+#ops-moved .oq-btn{min-height:40px;padding:6px 4px;border:1px solid var(--border,#d8d2c4);border-radius:10px;background:#fff;color:var(--text-body,#1a1915);font-size:12.5px;font-weight:700;line-height:1.2;cursor:pointer;word-break:keep-all;touch-action:manipulation}
+#ops-moved .oq-btn[disabled]{opacity:.55;cursor:default}
+#ops-moved .oq-btn.oq-busy{background:#eef4ff;border-color:#9db8e8}
+#ops-moved .oq-result{margin-top:6px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#ops-moved .oq-result:empty{display:none}
+/* 2026-12-22 muse_4 홈 검수 3건: 팀 대화 버튼을 떠 있는 자리에서 상태 한 줄 안으로 옮겨 카드 내용을 가리지 않게 함(글씨 크기 유지) */
+#ops6bar #team-chat-btn{flex:0 0 auto;min-height:36px;line-height:1.2;touch-action:manipulation}

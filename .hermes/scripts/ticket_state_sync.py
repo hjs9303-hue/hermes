@@ -24,8 +24,7 @@ def _atomic_write(p: Path, txt: str):
     tmp = p.with_suffix(".md.tmp")
     tmp.write_text(txt, encoding="utf-8")
     os.replace(tmp, p)
-
-
+    __import__("queue_transition").mirror_path(p)  # 270 관문
 def sync():
     con = sqlite3.connect(DB)
     con.execute("PRAGMA journal_mode=WAL")

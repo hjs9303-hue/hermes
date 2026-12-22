@@ -12,15 +12,16 @@ if len(_sys.argv)>1:
 import os,re,glob,shutil,datetime,json
 Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 wait,prog=Q+"/대기",Q+"/진행중"
-agents=["keyring","keyring_2","keyring_3","keyring_4","keyring_5","pickle_3","pickle_2","muse_3","queuing_3"]
+agents=["keyring","keyring_2","keyring_3","keyring_4","keyring_5","pickle_3","pickle_2","queuing_3"]
 # 큐잉3 실행팀: 본티켓도 배정받아 완료까지 닫는다 (2026-12-19 지우님 지시)
 assist_only=set()
 COOLDOWN_MIN=30  # 반납 직후 재선점 차단 시간: 10분 크론 3회 동안 그대로 두어 반납한 사람·감독관이 다시 볼 여유를 준다
 # 2026-12-20 자정 복귀: keyring·keyring_3 휴먼 해제(판정기 assignable), 아래 휴먼 판정으로만 제외
 def _ledger_sync(path, folder, owner=None):
+ # 2026-12-22 A담당: queue_ledger.db 은퇴. queue.db 정본 거울만 맞춘다.
  try:
-  import queue_ledger
-  queue_ledger.sync_ticket(path, folder, owner_override=owner)
+  import queue_transition
+  queue_transition.mirror_path(path)
  except Exception:
   pass
 
@@ -187,7 +188,7 @@ for a in agents:
    pick=it; break
   if not pick: continue
   items.remove(pick); pr,_pw,mt,f,_=pick
-  dest=os.path.join(dpath,os.path.basename(f)); shutil.move(f,dest)
+  dest=os.path.join(dpath,os.path.basename(f)); __import__('queue_transition').move_and_mirror(f,dest)
   t=open(dest,encoding='utf-8',errors='ignore').read()
   t=re.sub(r'^status:.*$', 'status: "진행중"', t, count=1, flags=re.M)
   t=re.sub(r'^claimed_by:.*$', 'claimed_by: '+a, t, count=1, flags=re.M) if 'claimed_by:' in t else t.replace('---\n','---\nclaimed_by: '+a+'\n',1)

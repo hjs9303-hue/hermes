@@ -203,6 +203,27 @@ def llm_review(model, cand):
         return {"model": model, "ok": False, "vote": "", "note": str(e)[:60]}
 
 
+
+# === [ZERO_PREFILTER_V1] LLM 교차검토 전 0원 사전 필터 (kr3 2026-12-22) ===
+ZERO_PREFILTER_V1 = os.environ.get("ZERO_PREFILTER_V1", "1") not in ("0", "false", "False", "off", "")
+ZERO_PREFILTER_JACCARD = 0.35   # 0.50(중복 스킵)보다 느슨: 비슷한 것도 LLM 안 보냄
+
+
+def zero_prefilter(cand, seen_titles):
+    """LLM 호출 전 0원 사전 필터. 사유 문자열 반환('' 이면 LLM 보낼 만함)."""
+    if not ZERO_PREFILTER_V1:
+        return ""
+    t = toks(cand.get("title", ""))
+    if len(t) < 3:
+        return "제목 토큰 3개 미만(신호 약함)"
+    for n, tt in seen_titles:
+        if tt and jac(t, tt) >= ZERO_PREFILTER_JACCARD:
+            return "이미 제안함·대기에 비슷한 제목(%s, %.2f)" % (n or "-", jac(t, tt))
+    if not re.search(r"\d", cand.get("title", "") + cand.get("why", "")):
+        return "숫자 근거 없음"
+    return ""
+# === /ZERO_PREFILTER_V1 ===
+
 def write_proposal(cand, review):
     """제안함에 후보를 남긴다(항상). 파일 이름에 날짜·해시."""
     os.makedirs(PROPOSALS, exist_ok=True)
@@ -312,10 +333,13 @@ def main():
     pool = ThreadPoolExecutor(max_workers=6)
     for c in fresh[:3]:
         review = []
-        if not a.no_llm:
+        _zwhy = "" if a.no_llm else zero_prefilter(c, seen_titles)
+        if _zwhy:
+            c["zero_prefilter"] = _zwhy
+        if not a.no_llm and not _zwhy:
             futs = [pool.submit(llm_review, m, c) for m in MODELS]
             review = [f.result() for f in futs]
-        agree = (not a.no_llm) and all(r.get("vote") == "찬성" for r in review) and len(review) == 2
+        agree = (not a.no_llm) and (not _zwhy) and all(r.get("vote") == "찬성" for r in review) and len(review) == 2
         c["agree"] = agree
         c["review"] = review
         path = None
@@ -327,6 +351,7 @@ def main():
             made += 1
         decisions.append({"title": c["title"][:80], "quad": c["quad"],
                           "agree": agree, "danger": c["danger"],
+                          "zero_prefilter": c.get("zero_prefilter", ""),
                           "review": review, "proposal": path, "ticket": ticket})
 
     pool.shutdown(wait=False)

@@ -34,6 +34,23 @@ checks=[
  ('급·호봉 기본값 한곳(PAY_DEF)','PAY_DEF_GRADE' in html and html.count("grade:'7급'")==0),
  ('토글 얇은 크기(49px 일괄 제외)','.seg button,.mealseg button,.rttoggle button{min-height:34px !important' in html),
  ('강차 호포·광안만',"s==='호포'||s==='광안'" in line2),
+ ('체크박스 토글 새로고침 금지(더보기 설정)', 'el.onchange' in src and 'save();location.reload()' not in src),
+ ('달력 메모·출근시간 설정 renderCal 반영', 'uiCalMemo' in src and 'uiCalTime' in src and '_showMemo' in src and '_showTime' in src),
+ ('집에서 나가는 시간 출발역·환승역·도착역 표기', '역 환승' in src and 'rec.seomyeon' in src and 'rec.board' in src and "stnLabel('gwangan')+'역 '" in src and "stnLabel('hopo')+' 방면 '" not in src),
+ # 261222 muse4 정렬·defFrom 연동 (390px 실측: 홈 16px 카드 vs .card 12px 비뚤어짐, rw-m 107>104 잘림, defFrom 변경 시 서면 환승 하드코딩)
+ ('정렬: 카드 좌우 여백 12px 통일(홈·foldall)', '#homeSummary,#homeGo,#homeMemo{margin-left:12px !important' in tpl and '.pane.on>.foldall{margin-left:12px' in tpl and '.hero,.weekstrip{margin-left:12px' in tpl),
+ ('정렬: 식사 rw-m 글자 잘림 해소(max-width 해제)', '.restwins .rw-m{max-width:none}' in tpl and '.restwins .rw-p{min-width:0}' in tpl),
+ ('defFrom: 부전 시간표 전용 게이트(commuteTimetableOK)', 'function commuteTimetableOK' in src and 'PLACE_DEFAULTS.defFrom' in src and 'cfg.from===PLACE_CFG.defFrom' not in src),
+ ('defFrom: 저장 시 출퇴근 출발역 연동(commute.from)', 'from:PLACE_CFG.defFrom' in src and 'from:PLACE_DEFAULTS.defFrom' in src),
+ # 전체 근무표 그리드 (2026-12-22 사용자 사진 요청: 광안/호포·평일/토/공휴일·카드 3열·탭 크게보기)
+ ('전체근무표: 화면 pane-alldia+선택버튼(광안/호포·평일/토/공휴일)', 'id="pane-alldia"' in tpl and 'data-ad-office="gwangan"' in tpl and 'data-ad-office="hopo"' in tpl and 'data-ad-kind="weekday"' in tpl and 'data-ad-kind="saturday"' in tpl and 'data-ad-kind="holiday"' in tpl),
+ ('전체근무표: 진입(홈 바로가기+달력 하위탭+goPane 연결)', 'data-q="alldia"' in tpl and 'data-sub="alldia"' in tpl and "alldia:'cal'" in src and 'renderAllDia()' in src and "'alldia'" in src),
+ ('전체근무표: 3열 그리드+큰 초록 번호+영업/회송/계 표', 'grid-template-columns:repeat(3,minmax(0,1fr))' in tpl and '.ad-num{' in tpl and '#2e7d32' in tpl and "'영업'" in src and "'회송'" in src and "'계'" in src),
+ ('전체근무표: 실데이터 DIA_D 사용+없는 조합 정직 표시(가짜 금지)', 'DIA_D[_adOffice]' in src and '근무표 자료가 없어요' in src and 'diaSvgHTML(rec,_adKind,n,null)' in src),
+ ('전체근무표: 카드 탭 크게보기+닫기/이전/다음', 'function openAllDiaCard' in src and 'function closeAllDiaCard' in src and 'adOvClose' in src and 'adOvPrev' in src and 'adOvNext' in src),
+ ('전체근무표: 보기 전용 선택(소속 S.office 미변경)+선택 기억', 'shiftApp.allDia' in src and 'S.office=_adOffice' not in src),
+ ('노선도 열차점 선색과 구분(검은점+흰테두리+후광)', '#111827' in line2 and 'fill-opacity="0.18"' in line2 and 'stroke-width="2.5"' in line2),
+ ('노선도 하선제목-열번 간격(yDown-44, H276)', 'yDown-44' in line2 and 'H=276' in line2 and 'yDown=166' in line2),
 ]
 
 # 261221-SHIFT-P1: 출퇴근 단일 정본 108건(54다이아x평일/휴일) py/js 교차검증

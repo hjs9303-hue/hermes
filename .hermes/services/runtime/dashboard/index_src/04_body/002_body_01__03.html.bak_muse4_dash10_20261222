@@ -1,0 +1,74 @@
+        <!-- 2-1. AI 사진진단 전용 독립 화면 -->
+        <div id="tab-vision" class="view-content">
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button class="pill-btn" data-act="switchTab" data-arg="tab-charts"> 차트 & 타점</button>
+                    <button class="pill-btn active" data-act="switchTab" data-arg="tab-vision"> AI 사진진단</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header" style="margin-bottom: 10px;">
+                    <span class="card-title" style="font-size: 0.95rem;">차트 사진 AI 정밀 진단</span>
+                    <span class="badge" style="background: rgba(139, 92, 246, 0.2); color: #c084fc;">독립 비전 분석실</span>
+                </div>
+                <div style="font-size: 0.85rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.4;">
+                    차트 캡처 사진을 올리면 AI가 추세, 지지·저항, 대응 타점을 단독 진단합니다.
+                </div>
+                <div id="vision-dropzone" style="border:1px dashed var(--border); border-radius: 10px; padding: 24px 16px; text-align: center; cursor: pointer; transition: all 0.2s ease; background: rgba(0,0,0,0.15);" onclick="document.getElementById('vision-file-input').click()">
+                    <input type="file" id="vision-file-input" accept="image/*" style="display: none;" onchange="handleVisionImageSelected(event)">
+                    <div id="vision-dropzone-prompt">
+                        <span style="font-size: 2rem;"></span>
+                        <div style="font-size: 0.92rem; font-weight: 600; color: #ffffff; margin-top: 6px;">차트 이미지 선택 또는 드래그 앤 드롭</div>
+                        <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">스마트폰 캡처, TradingView 사진 (PNG, JPG, WEBP) 지원</div>
+                    </div>
+                    <div id="vision-preview-box" style="display: none; align-items: center; justify-content: center; gap: 12px;">
+                        <img id="vision-preview-img" src="" alt="업로드 차트" style="max-height: 140px; max-width: 200px; border-radius: 6px; border: 1px solid var(--border); object-fit: contain;">
+                        <div style="text-align: left;">
+                            <div id="vision-preview-name" style="font-size: 0.85rem; font-weight: 600; color: #fff;"></div>
+                            <div id="vision-preview-size" style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 8px;"></div>
+                            <button type="button" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" onclick="event.stopPropagation(); resetVisionUpload();">사진 취소</button>
+                        </div>
+                    </div>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px;">
+                    <button type="button" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem; border-color: rgba(148, 163, 184, 0.3);" data-action="setVisionPresetQuestion" data-arg="진입 타점과 절대 손절가, 목표가는 어떻게 되나요?"> 추천 진입·손절 타점</button>
+                    <button type="button" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem; border-color: rgba(148, 163, 184, 0.3);" data-action="setVisionPresetQuestion" data-arg="현재 구간 주요 지지선과 저항선 분석해줘"> 주요 지지·저항</button>
+                    <button type="button" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem; border-color: rgba(148, 163, 184, 0.3);" data-action="setVisionPresetQuestion" data-arg="추세선 이탈 여부와 단기 반등 가능성은?"> 추세 및 반등 가능성</button>
+                </div>
+                <div class="vision-question-form" style="display: flex; gap: 8px; margin-top: 10px;">
+                    <input type="text" id="vision-question-input" class="search-input" style="padding: 10px 14px; font-size: 0.88rem; flex: 1;" placeholder="추가 질문 (예: 진입 타점과 손절가는?)">
+                    <button id="btn-run-vision" class="btn-primary" style="padding: 10px 18px; font-size: 0.88rem;" data-action="runVisionDiagnosis" disabled>진단 실행</button>
+                </div>
+                <div id="vision-result-container" style="display: none; margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                        <span style="font-size: 0.92rem; font-weight: 700; color: #93c5fd;">진단 결과</span>
+                        <div style="display: flex; gap: 6px;">
+                            <button id="btn-copy-vision" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="copyVisionResult"> 결과 복사</button>
+                            <button id="btn-tg-vision" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="sendVisionToTelegram">텔레그램 전송</button>
+                        </div>
+                    </div>
+                    <div id="vision-ticker-link-container" style="display: none; margin-bottom: 10px; padding: 10px 14px; background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <div>
+                            <span style="font-size: 0.86rem; color: #93c5fd; font-weight: 700;"> 감지된 종목: <strong id="vision-detected-ticker-label" style="color: #fff; font-size: 0.95rem;"></strong></span>
+                            <div style="font-size: 0.74rem; color: #cbd5e1; margin-top: 2px;">헤르메스 정밀 시세 캔들차트와 오버레이 타점으로 즉시 다시 그립니다.</div>
+                        </div>
+                        <button type="button" id="btn-vision-goto-chart" class="btn-primary" style="padding: 6px 14px; font-size: 0.82rem; font-weight: 700; box-shadow:0 1px 2px rgba(0,0,0,.06);" data-action="jumpToDetectedTicker"> 정밀 차트로 다시 그리기 →</button>
+                    </div>
+                    <!-- 새로 재해석해 그린 차트 이미지 미리보기 영역 -->
+                    <div id="vision-reinterpreted-chart-box" style="display: none; margin-bottom: 12px; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 12px; text-align: center;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                            <span style="font-size: 0.82rem; font-weight: 700; color: #38bdf8;"> 헤르메스 정본 캔들차트 재해석</span>
+                            <span id="vision-reinterpreted-badge" class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-size: 0.72rem;">실시간 시세 반영</span>
+                        </div>
+                        <div id="vision-reinterpreted-img-wrap" style="position: relative; overflow: hidden; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: #0b1120;">
+                            <img id="vision-reinterpreted-img" src="" alt="재해석된 정밀 차트" style="width: 100%; height: auto; display: block; max-height: 380px; object-fit: contain;">
+                        </div>
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                            <a id="vision-reinterpreted-link" href="#" target="_blank" rel="noopener" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; text-decoration: none;">원본 차트 크게 열기 </a>
+                        </div>
+                    </div>
+                    <div id="vision-result-content" class="briefing-box" style="margin-bottom: 0; font-size: 0.9rem; line-height: 1.6; max-height: 400px; overflow-y: auto;"></div>
+                </div>
+            </div>
+        </div>
+

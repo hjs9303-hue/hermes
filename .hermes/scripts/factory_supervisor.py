@@ -636,6 +636,68 @@ def _qgh_reclaim_decision(txt, last, ttl, now):
         return ("alive", last + ttl, 0.0)
 
 
+
+_ART_WALK_SKIP = ("__pycache__", ".git", "node_modules", "backups")
+
+
+def _artifact_activity(txt, tid=""):
+    """티켓이 선언한 대상 파일(files:·target_file:)·증거 폴더의 최근 수정 시각.
+
+    261222: 회수 판정이 티켓 한 장의 mtime 만 보면, 대상 코드를 오래 고치는
+    중인 일꾼이 '무기록'으로 회수된다(queue_board·ticket_wake 와 같은 규칙).
+    상대 이름(20-calendar.js 등)은 대시보드 트리에서 이름으로 찾는다.
+    """
+    latest = 0.0
+    parts = []
+    for k in ("files", "target_file", "target_files"):
+        v = _fm_get(txt, k)
+        if v:
+            parts.append(v)
+    raw = ",".join(parts).replace(";", ",")
+    names = [x.strip().strip('"\'') for x in raw.split(",") if x.strip()]
+    bases = (pathlib.Path("/home/fred9303/.hermes/scripts"),
+             pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard"))
+    for name in names[:8]:
+        p = pathlib.Path(name)
+        cands = [p] if p.is_absolute() else [b / name for b in bases]
+        found = False
+        for c in cands:
+            try:
+                if c.is_file():
+                    found = True
+                    latest = max(latest, c.stat().st_mtime)
+            except OSError:
+                pass
+        if not found and not p.is_absolute() and "/" not in name:
+            try:
+                for r, d, fs in os.walk(bases[1]):
+                    d[:] = [x for x in d if x not in _ART_WALK_SKIP]
+                    if name in fs:
+                        try:
+                            latest = max(latest, (pathlib.Path(r) / name).stat().st_mtime)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+    if tid:
+        try:
+            ev = BACKLOG / "\uc99d\uac70" / str(tid)
+        except Exception:
+            ev = None
+        try:
+            if ev is not None and ev.is_dir():
+                latest = max(latest, ev.stat().st_mtime)
+                n = 0
+                for q in ev.rglob("*"):
+                    n += 1
+                    if n > 60:
+                        break
+                    if q.is_file():
+                        latest = max(latest, q.stat().st_mtime)
+        except OSError:
+            pass
+    return latest
+
 def reclaim_stale_doing(base=None, now=None, notify=True):
     """진행 기록이 30분 넘게 끊긴 일을 대기로 돌린다(2026-12-14).
 
@@ -703,8 +765,23 @@ def reclaim_stale_doing(base=None, now=None, notify=True):
                     _assigned_recently = (now - _asd.timestamp()) < 30 * 60
                 except ValueError:
                     pass
+            # 261222 kr4: 대상 코드(files:/target_file:) 수정 시각도 진행 기록으로 센다.
+            try:
+                _art = _artifact_activity(txt, tid)
+            except Exception:
+                _art = 0.0
+            _txt_dec = txt
+            if _art > last:
+                last = _art
+                try:
+                    _nl = datetime.datetime.fromtimestamp(
+                        last + max(_STALE_DOING_SEC, _RECLAIM_MIN_SEC),
+                        datetime.timezone(datetime.timedelta(hours=9))).isoformat(timespec="seconds")
+                    _txt_dec = _fm_set(txt, "lease_until", _nl)
+                except Exception:
+                    _txt_dec = txt
             _state, _expires_f, _asked_cur = _qgh_reclaim_decision(
-                txt, last, max(_STALE_DOING_SEC, _RECLAIM_MIN_SEC), now)
+                _txt_dec, last, max(_STALE_DOING_SEC, _RECLAIM_MIN_SEC), now)
             if _state == "alive":
                 continue
             # 일꾼이 아직 working 이면 회수하지 않는다(조용함은 긴 도구 호출일 수 있다)
@@ -766,10 +843,12 @@ def reclaim_stale_doing(base=None, now=None, notify=True):
                 # 261214-94: 방금 배정된 일은 옛 횟수로 격리하지 않고 대기로 돌려 다시 맡긴다.
                 returns = 0
             if returns >= 999:
-                dst = base / "보류" / f.name
+                # 2026-12-22 보류 폐지: 격리해도 보류/가 아니라 대기/ ready=false+blocked_reason
+                dst = base / "대기" / f.name
                 if dst.exists():
                     continue
-                txt2 = _fm_set(txt, "status", "보류")
+                txt2 = _fm_set(txt, "status", "대기")
+                txt2 = _fm_set(txt2, "ready", "false")
                 txt2 = _fm_set(txt2, "reclaim_asked_at", "")
                 txt2 = _fm_set(txt2, "claimed_by", "")
                 txt2 = _fm_set(txt2, "claimed_at", "")
@@ -797,12 +876,12 @@ def reclaim_stale_doing(base=None, now=None, notify=True):
                 try:
                     _mins = int((now - last) / 60)
                     _sil = datetime.datetime.fromtimestamp(last, datetime.timezone(datetime.timedelta(hours=9)))
-                    txt2 = _fm_set(txt2, "reclaim_reason", "진행 기록 %d분 끊김이 %d회 누적 (보류 격리)" % (_mins, returns))
+                    txt2 = _fm_set(txt2, "reclaim_reason", "진행 기록 %d분 끊김이 %d회 누적 (대기 차단 격리)" % (_mins, returns))
                     txt2 = _fm_set(txt2, "silent_since", _sil.isoformat(timespec="seconds"))
                 except Exception:
                     pass
-                txt2 += "\n> 감독관: 진행 기록이 30분 넘게 끊긴 일이 세 번 쌓여 보류로 격리했어요. 총괄팀이 나눌지 정해 주세요.\n"
-                state = "보류"
+                txt2 += "\n> 감독관: 진행 기록이 30분 넘게 끊긴 일이 세 번 쌓여 대기에서 차단(ready=false) 격리했어요. 총괄팀이 나눌지 정해 주세요.\n"
+                state = "대기차단"
             else:
                 dst = base / "대기" / f.name
                 if dst.exists():
@@ -843,9 +922,9 @@ def reclaim_stale_doing(base=None, now=None, notify=True):
                         "분이 가져갈 수 있게 열어 뒀습니다." % f.name)
                 else:
                     post_event(
-                        "all", "기록 끊긴 일 보류로 격리: " + f.name,
+                        "all", "기록 끊긴 일 대기 차단 격리: " + f.name,
                         "%s 일은 진행 기록이 30분 넘게 끊긴 일이 세 번 쌓여 "
-                        "보류로 격리했어요. 총괄팀이 일을 나눌지 정해 주세요."
+                        "대기에서 차단(ready=false) 격리했어요. 총괄팀이 일을 나눌지 정해 주세요."
                         % f.name)
         except Exception:
             continue
@@ -904,14 +983,17 @@ for f in WAIT.glob("*.md"):
             continue
         actions.append(f"typo:{f.name}->{fixed}")
 
-# 2. Auto-hold quota/repeated-failure tickets in 대기/
-HOLD.mkdir(parents=True, exist_ok=True)
+# 2. 한도 소진 티켓은 대기 제자리에서 차단한다(2026-12-22 보류 폐지: 보류/ 이동 금지)
+HOLD.mkdir(parents=True, exist_ok=True)  # 옛 보류 읽기 경로용(신규 유입 아님)
 for f in list(WAIT.glob("*.md")):
     txt = safe_read(f)
     if txt is None:
         continue
     if re.search(r'(?m)^fail_reason:.*(RESOURCE_EXHAUSTED|Individual quota reached)', txt):
-        txt = re.sub(r'(?m)^status:.*$', 'status: 보류', txt, count=1)
+        if re.search(r'(?mi)^ready:\s*"?false', txt) and re.search(r'(?m)^blocked_reason:\s*\S', txt):
+            continue  # 이미 대기 차단 상태 — 매 회차 재기록(mtime churn) 방지
+        txt = re.sub(r'(?m)^status:.*$', 'status: 대기', txt, count=1)
+        txt = _fm_set(txt, "ready", "false")
         if _hold is not None:
             _hv = _hold.values(txt)
             txt = _hold.apply_fields(
@@ -919,8 +1001,8 @@ for f in list(WAIT.glob("*.md")):
                 reason=_hv["blocked_reason"] or "한도 소진 — 한도가 돌아온 뒤 다시 시작",
                 decision_owner=_hv["decision_owner"] or "총괄팀",
                 resume_after=_hv["resume_after"] or _hold.default_resume())
-        if safe_write(f, txt) and safe_move(f, HOLD / f.name):
-            actions.append(f"auto_hold:{f.name}")
+        if safe_write(f, txt):
+            actions.append(f"auto_block_wait:{f.name}")
 
 # 3. Protect long_running: true tickets in 진행중/
 for f in DOING.rglob("*.md"):
@@ -1669,6 +1751,55 @@ def update_next_reservations(ready_heavy, ready_light):
     if changed:
         _save_next_reserves(reserves)
 
+def _inherit_claimed_at(f, txt):
+    """PROP-650: 재배정 시 NOW_ISO 로 덮지 않고 원 담당자 마지막 변경 시각(또는 기존 claimed_at)을 유지."""
+    m = re.match(r"(?s)^---\n(.*?)\n---", txt or "")
+    head = m.group(1) if m else (txt or "")[:2000]
+    _prev_ca = ""
+    _mca = re.search(r'(?m)^claimed_at:\s*"?([^"\n]*)"?', head)
+    if _mca:
+        _prev_ca = _mca.group(1).strip().strip('"\'')
+    _is_reclaim = bool(_prev_ca)
+    if not _is_reclaim:
+        for _rk in ("reaped_from", "no_reclaim", "released_from"):
+            _mr = re.search(r'(?m)^%s:\s*"?([^"\n]*)"?' % _rk, head)
+            if _mr and _mr.group(1).strip().strip('"\''):
+                _is_reclaim = True
+                break
+    if not _is_reclaim:
+        return NOW_ISO
+    _latest_mt = 0.0
+    _bases = (
+        pathlib.Path.home() / ".hermes/scripts",
+        pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard"),
+        pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업"),
+    )
+    for _k in ("files", "target", "target_file"):
+        _mf = re.search(r'(?m)^%s:\s*(.+)$' % _k, head)
+        if not _mf:
+            continue
+        for _item in re.split(r"[,|]", _mf.group(1).strip().strip('"\'')):
+            _item = _item.strip().strip('"\'')
+            if not _item:
+                continue
+            _p = pathlib.Path(_item)
+            _cands = [_p] if _p.is_absolute() else [b / _item for b in _bases]
+            for _c in _cands:
+                try:
+                    if _c.is_file():
+                        _latest_mt = max(_latest_mt, _c.stat().st_mtime)
+                except OSError:
+                    continue
+    if _latest_mt > 0:
+        try:
+            return datetime.datetime.fromtimestamp(
+                _latest_mt, datetime.timezone(datetime.timedelta(hours=9))
+            ).isoformat(timespec="seconds")
+        except Exception:
+            pass
+    return _prev_ca or NOW_ISO
+
+
 def _hand_off(w, f, txt, own):
     """대기 티켓 파일을 진행중/<w>로 직접 옮기고 선점 표시를 남긴다."""
     if _is_dead_retired_worker(w):
@@ -1738,7 +1869,8 @@ def _hand_off(w, f, txt, own):
                    + datetime.timedelta(seconds=1800)).isoformat(timespec="seconds")
         except Exception:
             _ls = NOW_ISO
-        for key, val in (("claimed_by", w), ("claimed_at", NOW_ISO), ("assigned_by", "supervisor"),
+        _claim_at_val = _inherit_claimed_at(f, txt)
+        for key, val in (("claimed_by", w), ("claimed_at", _claim_at_val), ("assigned_by", "supervisor"),
                          ("lease_until", _ls)):
             if re.search(r'(?m)^%s:' % key, new):
                 new = re.sub(r'(?m)^%s:.*$' % key, '%s: "%s"' % (key, val), new, count=1)
@@ -1917,6 +2049,27 @@ def _owner_of_ticket(txt, fname):
     return "", ""
 
 
+def _continuity_owner(txt, fname):
+    """신규 티켓 명명·연속 배정 (2026-12-22): 같은 프로젝트 직전 완료자."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import ticket_naming as _tn
+        _pk = _tn.project_key(_tn.parse_fm(txt), fname)
+        if not _pk:
+            return "", ""
+        _idx = globals().get("_CONT_INDEX")
+        if _idx is None:
+            _idx = _tn.completer_index(str(BASE))
+            globals()["_CONT_INDEX"] = _idx
+        _hit = _idx.get(_pk)
+        if _hit:
+            return _hit[0], "프로젝트 연속:%s 직전 완료자" % _pk
+    except Exception:
+        pass
+    return "", ""
+
+
 def fill_unassigned_owners(actions):
     """대기인데 owner 가 any 인 티켓에 담당을 자동으로 채운다(261216-68, 지우님 승인 05:50).
 
@@ -1957,7 +2110,9 @@ def fill_unassigned_owners(actions):
                     continue
             except Exception:
                 pass
-            own, why = _owner_of_ticket(txt, f.name)
+            own, why = _continuity_owner(txt, f.name)
+            if not own:
+                own, why = _owner_of_ticket(txt, f.name)
             if own and _is_dead_retired_worker(own):
                 own = ""   # 261216-321: 화면 주인표에 죽은 이름이 남아 있으면 공용 풀로 연다
             if own and _is_hermes_worker(own) and not _hermes_allowed_txt(txt):
@@ -1968,6 +2123,8 @@ def fill_unassigned_owners(actions):
                 try:
                     if not _worker_ready(own):
                         actions.append("owner_fill_skip_unready:%s->%s" % (f.name[:24], own))
+                        if why.startswith("프로젝트 연속"):
+                            continue  # 직전 완료자가 받을 때까지 미룸(남는사람 금지)
                         own = ""
                 except Exception:
                     pass
@@ -2146,8 +2303,27 @@ except Exception:
 FALLBACK_STATE = pathlib.Path(os.path.expanduser("~/.hermes/state/supervisor_owner_fallback.json"))
 
 
+def _is_designated_owner_ticket(txt):
+    """감독관 자동 배정(assigned_by=supervisor)이 아닌 지정 담당/인수인계 티켓인지 판별."""
+    def _fm(k):
+        mm = re.search(r'(?m)^%s:\s*"?([^"\n]*)"?\s*$' % re.escape(k), txt)
+        return mm.group(1).strip() if mm else ""
+    if _fm("owner_fixed").lower() in ("1", "true", "yes", "y"):
+        return True
+    if _fm("no_owner_fallback").lower() in ("1", "true", "yes", "y"):
+        return True
+    _fb = _fm("fallback_owner").lower()
+    if _fb and _fb not in ("any", "미정", "none", "null"):
+        return True
+    if _fm("handoff_at") or _fm("handoff_reason"):
+        return True
+    if _fm("assigned_by").lower() != "supervisor":
+        return True
+    return False
+
+
 def _owner_fallback(actions):
-    """지정 담당자가 연속 2회 못 받으면 담당을 같은 팀 가용자 또는 any 로 바꾼다."""
+    """지정 담당자가 연속 2회 못 받으면 담당을 같은 팀 가용자 또는 any 로 바꾼다(단, 지정·인수인계 담당은 유지)."""
     try:
         state = json.loads(FALLBACK_STATE.read_text(encoding="utf-8"))
     except Exception:
@@ -2171,6 +2347,10 @@ def _owner_fallback(actions):
             continue
         own = m.group(1)
         if own == "any" or own not in rot:
+            continue
+        if _is_designated_owner_ticket(txt):
+            if state.pop(f.name, None) is not None:
+                changed = True
             continue
         key = f.name
         try:
@@ -2361,7 +2541,7 @@ def auto_discover_work():
     qb = "/home/fred9303/.hermes/scripts/queue_board.py"
     for title, desc, tier in candidates[:3]:
         tid = f"auto_disc_{_tm.strftime('%y%m%d_%H%M')}_{created+1}"
-        cmd = ["python3", qb, "add", "--id", tid, "--title", title, "--owner", "any", "--size", ("작음" if tier=="light" else "큼"), "--priority", "2", "--content", desc]
+        cmd = ["python3", qb, "add", "--allow-machine-id", "--id", tid, "--title", title, "--owner", "any", "--size", ("작음" if tier=="light" else "큼"), "--priority", "2", "--content", desc]
         r = _sp.run(cmd, capture_output=True, text=True, timeout=15)
         if r.returncode == 0:
             created += 1
@@ -2438,7 +2618,7 @@ def replenish_support_if_empty():
         title, desc = jobs[w]
         tid = "support_" + w + "_" + _tm.strftime("%y%m%d_%H%M")
         content = desc + ". 코드는 고치지 말고 읽기 전용으로 확인한다.\n\n## 지원팀 확인 자리\n- 탐색 대상 폴더: /home/fred9303/.hermes/services/runtime/dashboard\n- 탐색 대상 폴더: /mnt/nas_10tb/hermes/04_에이전트_협업/공유\n- 참고 파일: /home/fred9303/.hermes/services/runtime/dashboard/collab.html\n- 참고 파일: /home/fred9303/.hermes/services/runtime/dashboard/server.py\n- 확인할 것: 실제로 확인한 자리와 건수와 증거를 진행 기록에 남긴다."
-        r = _sp.run(["python3", "/home/fred9303/.hermes/scripts/queue_board.py", "add", "--id", tid, "--title", names[w] + " " + title, "--owner", w, "--priority", "2", "--size", "작음", "--content", content], capture_output=True, text=True, timeout=15)
+        r = _sp.run(["python3", "/home/fred9303/.hermes/scripts/queue_board.py", "add", "--allow-machine-id", "--id", tid, "--title", names[w] + " " + title, "--owner", w, "--priority", "2", "--size", "작음", "--content", content], capture_output=True, text=True, timeout=15)
         if r.returncode == 0:
             stamp.parent.mkdir(parents=True, exist_ok=True); stamp.write_text(str(now)); added.append(w)
     return "support_added(%s)" % ",".join(added) if added else "support_ok"

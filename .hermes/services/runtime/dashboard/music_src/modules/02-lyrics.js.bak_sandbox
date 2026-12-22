@@ -10,7 +10,9 @@
     var ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
     var to = setTimeout(function(){ try { if (ac) ac.abort(); } catch(e){} }, ms || 20000);
     var opt = ac ? { signal: ac.signal } : undefined;
-    return fetch(url, opt).then(function(r){ return r.json(); })
+    var _lp=null; /* 261221-MD0025A 동기 오류여도 실패 안내 길로 가고 타이머를 꺼요 */
+    try{ _lp=fetch(url, opt); }catch(e){ _lp=Promise.reject(e); }
+    return Promise.resolve(_lp).then(function(r){ return r.json(); }) /* 261221-MD0025A */
       .then(function(j){ clearTimeout(to); return j; },
             function(e){ clearTimeout(to); throw e; });
   }
@@ -172,6 +174,9 @@
   }
   function lyrCachePut(k, v){
     if (!k || !v) return v;
+    /* 261221-1305: 저장에도 글자 아닌 가사·싱크는 들이지 않아요(다음에 [object Object] 로 되살아나요) */
+    if (v.lyrics != null && typeof v.lyrics !== "string") v.lyrics = lyrNormLineTxt(v.lyrics);
+    if (v.synced != null && !Array.isArray(v.synced)) v.synced = null;
     var old = lyrCache[k];
     if (old && old.lyrics && !v.lyrics) return old;
     if (v.lyrics && !v.ts) v.ts = Date.now();
@@ -326,8 +331,63 @@
     if (cur) lyrChunk(cur[1], cur[0], out, MAXL);
     return out;
   }
+  /* 261221-1305: 가사 본문·싱크 줄이 글자/목록 모양이 아니면 [object Object] 로 보이거나
+     그리다가 멈췄어요. 그리기 전에 모양을 한 번 다듬어요.
+     - 본문: 글자만 인정. 목록이면 줄 단위로 이어 붙이고, 그 밖의 모양은 버려요.
+     - 싱크 줄: [초, 글자] 짜리만 남겨요. {t, text} 꼴은 받아 주고, 초가 숫자가 아니거나
+       글자가 비면 그 줄만 건너뛰어요(전체를 버리지 않아요). */
+  function lyrAsText(v){
+    if (typeof v === "string") return v;
+    if (typeof v === "number" || typeof v === "boolean") return String(v);
+    if (v && typeof v === "object" && typeof v.text === "string") return v.text;
+    if (v && typeof v === "object" && typeof v.lyrics === "string") return v.lyrics;
+    return "";
+  }
+  function lyrNormLineTxt(s){
+    var t = lyrAsText(s);
+    if (!t) return "";
+    if (t.indexOf("[object Object]") >= 0) return "";
+    return t;
+  }
+  function lyrNormalizeData(data){
+    var out = { lyrics: "", synced: null };
+    if (!data || typeof data !== "object") return out;
+    try {
+      if (Array.isArray(data.lyrics)){
+        out.lyrics = data.lyrics.map(lyrNormLineTxt).filter(function(s){ return s; }).join("\n");
+      } else {
+        out.lyrics = lyrNormLineTxt(data.lyrics);
+      }
+    } catch(e){ out.lyrics = ""; }
+    try {
+      var syn = data.synced;
+      if (Array.isArray(syn) && syn.length){
+        var keep = [];
+        for (var i = 0; i < syn.length; i++){
+          var ln = syn[i], t = NaN, tx = "";
+          var _raw = null;
+          if (Array.isArray(ln)){
+            _raw = ln[0]; tx = lyrNormLineTxt(ln[1]);
+          } else if (ln && typeof ln === "object"){
+            _raw = (ln.t != null) ? ln.t : ((ln.time != null) ? ln.time : ((ln.start != null) ? ln.start : ln[0]));
+            var _x = (ln.text != null) ? ln.text : ((ln.line != null) ? ln.line : ln[1]);
+            tx = lyrNormLineTxt(_x);
+          }
+          /* 261221-1305: Number(null) 은 0 이라 빈 초가 0초로 통과해요 — 빈 값은 먼저 걸러요 */
+          if (_raw === null || _raw === undefined || _raw === "" || typeof _raw === "boolean") continue;
+          t = Number(_raw);
+          if (!isFinite(t) || t < 0 || !tx) continue;
+          keep.push([t, tx]);
+        }
+        if (keep.length) out.synced = keep;
+      }
+    } catch(e){ out.synced = null; }
+    if (data.hangulMiss) out.hangulMiss = true;
+    return out;
+  }
   function renderLyr(data){
     var body = $("fLyrBody"); if (!body) return;
+    data = lyrNormalizeData(data);   /* 261221-1305 */
     body.innerHTML = "";
     lyrSynced = null; lyrCurIdx = -1;
     if (!data || !data.lyrics){ if (data && data.hangulMiss){ body.innerHTML = '<div class="lyr-empty">한글 가사를 못 찾았어요<br>이 곡은 한글 가사를 찾을 수 없어요<br><button class="lyr-report-btn" type="button">가사가 이상해요</button></div>'; } else { body.innerHTML = '<div class="lyr-empty">가사가 없어요<br>이 곡은 가사를 찾을 수 없어요<br><button class="lyr-report-btn" type="button">가사가 이상해요</button></div>'; } lyrSetHint(false); return; }
@@ -549,7 +609,16 @@
     markFullView(keepVideo ? "video" : "lyrics");
     var body = $("fLyrBody"); if (!body) return;
     var k = lyrKey(S.cur);
-    if (lyrCache[k]){ renderLyr(lyrCache[k]); return; }
+    /* 261221-1305: 저장본 모양이 깨져 그리다 예외가 나면 화면이 '가져오는 중' 에서 멈춰요 */
+    if (lyrCache[k]){
+      try { renderLyr(lyrCache[k]); }
+      catch(e){
+        try { delete lyrCache[k]; lyrCacheSave(); } catch(e2){}
+        body.innerHTML = '<div class="lyr-empty">가사를 보여 주지 못했어요<br>'
+          + '<button class="lyr-retry-btn" type="button">다시 불러오기</button></div>';
+      }
+      return;
+    }
     if (lyrLoadTimer) clearTimeout(lyrLoadTimer);
     lyrLoadTimer = setTimeout(function(){
       if (lyrOpen && S.cur && lyrKey(S.cur) === k) body.innerHTML = '<div class="lyr-empty">가사를 가져오는 중…</div>';
@@ -739,9 +808,15 @@
       var privateHost = !host || /^(localhost|127\.|0\.0\.0\.0$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
       if (privateHost){ toast("이 기기 안에서만 통하는 주소라 링크는 복사하지 않았어요"); return; }
       var url = location.origin + location.pathname + "#mymusic";
-      if (navigator.clipboard && navigator.clipboard.writeText){
-        navigator.clipboard.writeText(url).then(function(){ toast("목록 링크를 복사했어요"); }).catch(function(){ toast("링크: " + url); });
-      } else toast("링크: " + url);
+      /* 261221-MD0035C: clipboard.writeText 동기 오류도 기존 링크 안내로 보낸다 */
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText){
+          var clipP = navigator.clipboard.writeText(url);
+          if (clipP && typeof clipP.then === "function"){
+            clipP.then(function(){ toast("목록 링크를 복사했어요"); }).catch(function(){ toast("링크: " + url); });
+          } else toast("링크: " + url);
+        } else toast("링크: " + url);
+      } catch(e){ toast("링크: " + url); }
     }
   };
 
@@ -808,7 +883,9 @@
   function lyrFindClose(){ var sh = $("lyrFindSheet"); if (sh) sh.classList.remove("open"); }
   function lyrInfoClose(){ var sh = $("lyrInfoSheet"); if (sh) sh.classList.remove("open"); }
   function lyrYtSearch(q){
-    return fetch(API + "/yt-search?q=" + encodeURIComponent(q))
+    var _yp=null; /* 261221-MD0025A 동기 오류여도 빈 결과 길로 가요 */
+    try{ _yp=fetch(API + "/yt-search?q=" + encodeURIComponent(q)); }catch(e){ _yp=Promise.reject(e); }
+    return Promise.resolve(_yp) /* 261221-MD0025A */
       .then(function(r){ return r.json(); })
       .then(function(d){ return (d && d.ok !== false && Array.isArray(d.results)) ? d.results.filter(function(r){ return r && typeof r === "object"; }) : []; }) // 261220-MD1910B
       .catch(function(){ return []; });

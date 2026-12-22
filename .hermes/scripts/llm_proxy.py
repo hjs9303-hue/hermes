@@ -112,17 +112,31 @@ def _identify_caller(request) -> str:
         return ""
 
 
-def _record_usage_line(model, provider, usage, agent: str = "") -> None:
+def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: int = 0, out_chars: int = 0) -> None:
+    """벤더별 usage 키 정규화 + usage 없으면 문자수/4 추정 (LLM_USAGE_EST_V1=0 롤백)."""
     try:
-        if not isinstance(usage, dict):
-            return
-        tokens_in = usage.get("prompt_tokens")
-        tokens_out = usage.get("completion_tokens")
-        # bool 은 int 의 하위형이라 형을 정확히 본다.
-        if type(tokens_in) is not int or type(tokens_out) is not int:
-            return
-        if tokens_in < 0 or tokens_out < 0:
-            return
+        u = usage if isinstance(usage, dict) else {}
+        if isinstance(u.get("usageMetadata"), dict):
+            u = {**u, **u["usageMetadata"]}
+        def _int(*keys):
+            for k in keys:
+                v = u.get(k)
+                if type(v) is int and v >= 0:
+                    return v
+                if isinstance(v, str) and v.isdigit():
+                    return int(v)
+            return 0
+        tokens_in = _int("prompt_tokens", "promptTokenCount", "input_tokens")
+        tokens_out = _int("completion_tokens", "candidatesTokenCount", "output_tokens")
+        est = False
+        if tokens_in == 0 and tokens_out == 0:
+            if os.getenv("LLM_USAGE_EST_V1", "1") != "1":
+                return
+            tokens_in = max(1, prompt_chars // 4) if prompt_chars else 0
+            tokens_out = max(1, out_chars // 4) if out_chars else 0
+            if tokens_in == 0 and tokens_out == 0:
+                return
+            est = True
         row = {
             "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
             "model": model or "",
@@ -131,14 +145,16 @@ def _record_usage_line(model, provider, usage, agent: str = "") -> None:
             "out": tokens_out,
             "agent": agent or "",
         }
-        details = usage.get("prompt_tokens_details")
+        if est:
+            row["est"] = True
+        details = u.get("prompt_tokens_details")
         if isinstance(details, dict) and type(details.get("cached_tokens")) is int:
             row["cached"] = details["cached_tokens"]
         line = json.dumps(row, ensure_ascii=False)
         with _usage_write_lock:
             USAGE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             with USAGE_LOG_PATH.open("a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+                handle.write(line + chr(10))
     except Exception:
         return
 
@@ -419,6 +435,8 @@ async def chat_completions(request: Request):
                     response.headers.get("X-Hermes-Provider"),
                     getattr(response, "provider_usage", {}),
                     agent=_identify_caller(request),
+                    prompt_chars=len(json.dumps(body, ensure_ascii=False)),
+                    out_chars=len(getattr(response, "body", b"") or b""),
                 )
                 try:
                     if _hck and response.status_code == 200 and "json" in (response.media_type or ""):

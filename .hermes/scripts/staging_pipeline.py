@@ -75,6 +75,58 @@ def assemble_bytes(app):
     except Exception:
         return None
 
+def _load_src_build(app):
+    """앱의 *_src/build.py 를 모듈로 읽는다(main 은 __main__ 가드 밖에서 안 돈다)."""
+    import importlib.util
+    bp = DASH / f"{app}_src/build.py"
+    if not bp.is_file():
+        return None
+    try:
+        s = importlib.util.spec_from_file_location(f"_stage_{app}_build", str(bp))
+        m = importlib.util.module_from_spec(s)
+        s.loader.exec_module(m)
+        return m
+    except Exception:
+        return None
+
+
+def special_bytes(app):
+    """build.py 가 assemble()/PARTS 로 안 잡히는 앱의 src 조립본(2026-12-23 keyring_4).
+    invest: template.html 의 /*@@INV_MODULES@@*/ 자리에 ORDER 모듈을 끼운다.
+    news:   껍데기 정본 news_src/news.html (토큰 태그 강제는 shell_data 가 한다)."""
+    if app == "invest":
+        m = _load_src_build("invest")
+        if not m or not hasattr(m, "ORDER") or not hasattr(m, "MARK"):
+            return None
+        src = DASH / "invest_src"
+        mods, tpl = src / "modules", src / "template.html"
+        if not tpl.is_file():
+            return None
+        parts = []
+        for name in m.ORDER:
+            fp = mods / name
+            if not fp.is_file():
+                return None
+            parts.append(f"/* ===== {name} ===== */")
+            parts.append(fp.read_text(encoding="utf-8").rstrip())
+        body = "\n\n".join(parts)
+        t = tpl.read_text(encoding="utf-8")
+        if m.MARK not in t:
+            return None
+        if hasattr(m, "order_guard_hits") and m.order_guard_hits(body + "\n" + t):
+            return None
+        return t.replace(m.MARK, body).encode("utf-8")
+    if app == "news":
+        m = _load_src_build("news")
+        if not m or not hasattr(m, "shell_data"):
+            return None
+        try:
+            return m.shell_data("news.html")
+        except SystemExit:
+            return None
+    return None
+
+
 def build_check(app):
     bp = DASH / f"{app}_src/build.py"
     if not bp.is_file(): return None, "build.py 없음"
@@ -99,6 +151,8 @@ def stage_one(app, dry):
     _bp = src / "build.py"
     _inline_build = _bp.is_file() and "_inline" in _bp.read_text(encoding="utf-8", errors="ignore")
     pb = (assemble_bytes(app) or parts_bytes(src)) if _inline_build else (parts_bytes(src) or assemble_bytes(app))
+    if not pb:
+        pb = special_bytes(app)  # 2026-12-23 keyring_4: invest/news src 조립본
     if pb:
         data, source = pb, "src_assemble"
     else:

@@ -7,6 +7,8 @@
 배정 0건이다. muse_4(UI·디자인·조판·검수)·gemini_agent(코어)는 두
 배정기 후보 명단에 아예 없다. 이 스크립트는 그 빈틈만 메운다.
 
+신규 티켓 명명·연속 배정 (2026-12-22): 같은 프로젝트 다음 순번은
+직전 완료자에게 먼저 연속 배정하고, 없을 때만 역할표로 간다.
 규칙(한 줄): 대기 + owner any/빈값 + ready + 게이트 없음 티켓에,
 제목·태그·대상파일이 역할표와 맞으면 그 역할 담당을 owner로 채운다.
 역할이 안 맞으면 건드리지 않는다(남는사람 배정은 supervisor 몫).
@@ -18,7 +20,7 @@ team_registry.json screen_owners_draft. 아래 키워드는 그 표의 번역이
 
 사용:
   role_assign.py audit    # 읽기 전용: 분포+배정 시뮬레이션+증거 지표
-  role_assign.py apply    # 실제 owner 채움 (cron 10분)
+  role_assign.py apply    # 실제 owner 채움 (수동 전용 — cron 은퇴 2026-12-22 ASSIGN-ROLE1, supervisor 통합)
   role_assign.py --selftest
 """
 import collections
@@ -50,13 +52,14 @@ ROLE_RULES = [
     ("muse", "역할:앱QA",
      ("앱 QA", "E2E 스모크", "실사용 동선 QA", "최종 QA", "통합 격리")),
     # 화면 주인 (team_registry screen_owners_draft)
+    ("keyring", "화면 주인:음악", ("music.html", "[음악앱]", "음악앱", "뮤직앱")),
     ("keyring_3", "화면 주인:투자", ("invest.html", "[투자앱]", "투자앱")),
     ("keyring_2", "화면 주인:협업관제", ("collab.html", "collab.js", "협업관제")),
     ("pickle_2", "화면 주인:학습", ("study.html", "[공부앱]", "공부앱")),
     # 구조·문서는 기존 supervisor 규칙 유지 (피클3·뮤즈2 교대)
     ("__struct__", "구조·문서", ("구조개선", "구조 개편", "문서화", "지침 정리")),
 ]
-UNAVAILABLE = {"keyring"}  # teams.json unavailable — 음악 화면주인이나 못 받음
+UNAVAILABLE = set()  # 2026-12-22 ASSIGN-ROLE1: keyring 휴먼 해제(12-20)·assignable 실측으로 복귀, teams.json unavailable 동기화
 
 
 def fold_priority(raw):
@@ -178,6 +181,13 @@ def plan(root=ROOT, now=None):
     now = now or datetime.datetime.now()
     load = owner_load(root)
     cands, skipped = [], collections.Counter()
+    _cont = {}
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import ticket_naming as _tn
+        _cont = _tn.completer_index(root)
+    except Exception:
+        _tn = None
     for p, txt, m in load_wait(root):
         owner = str(m.get("owner", "")).strip()
         if owner and owner.lower() not in ("any", "미정", "none", "null"):
@@ -193,7 +203,14 @@ def plan(root=ROOT, now=None):
         if time.time() - os.path.getmtime(p) < MIN_AGE_SEC:
             skipped["발행 5분 안"] += 1
             continue
-        who, why = role_of(m, os.path.basename(p))
+        who, why = "", ""
+        if _tn is not None:
+            _pk = _tn.project_key(m, os.path.basename(p))
+            _hit = _cont.get(_pk) if _pk else None
+            if _hit and _hit[0] not in UNAVAILABLE:
+                who, why = _hit[0], "프로젝트 연속:%s 직전 완료자" % _pk
+        if not who:
+            who, why = role_of(m, os.path.basename(p))
         if not who:
             skipped["역할 안 맞음(supervisor 몫)"] += 1
             continue
@@ -236,6 +253,7 @@ def apply(root=ROOT):
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(txt)
             os.replace(tmp, p)
+            __import__("queue_transition").mirror_path(p)  # 270 관문
             done.append((tid, who, why, prio))
         except OSError as e:
             skipped[f"쓰기 실패:{e.__class__.__name__}"] += 1
@@ -265,6 +283,25 @@ def audit(root=ROOT):
         print(f"  {tid} -> {who} ({why}, 우선순위 {pr})")
     print(f"건너뜀 {dict(skipped)}")
     print(f"담당 몫(대기+진행중) {load.most_common(10)}")
+    # ASSIGN-ROLE1 합격 지표: 대기+진행중 assign_reason 분포와 남는사람 비율
+    reasons = collections.Counter()
+    for _p2, _t2, _m2 in wait:
+        _r = str(_m2.get("assign_reason", "")).strip()
+        if _r:
+            reasons[_r] += 1
+    for _p2 in glob.glob(os.path.join(root, "진행중", "**", "*.md"), recursive=True):
+        if ".bak" in os.path.basename(_p2):
+            continue
+        try:
+            _m2 = parse_fm(open(_p2, encoding="utf-8", errors="ignore").read(4000))
+        except OSError:
+            continue
+        _r = str(_m2.get("assign_reason", "")).strip()
+        if _r:
+            reasons[_r] += 1
+    _tot = sum(reasons.values())
+    _left = reasons.get("남는 사람", 0)
+    print(f"배정 사유(대기+진행중 {_tot}건) {reasons.most_common(8)} · 남는사람 비율 {_left}/{_tot}={100.0*_left/_tot:.1f}%" if _tot else "배정 사유 없음")
     # 완료 증거 지표: 최근 완료(completed_at 2026-12-21 이후) 중 증거 흔적
     ev = collections.Counter()
     n = 0
@@ -285,7 +322,16 @@ def audit(root=ROOT):
             ev["five_autofilled"] += 1
         if "no-gate" in s:
             ev["no_gate흔적"] += 1
-    print(f"완료 증거 지표(12-21 이후 {n}건): {dict(ev)}")
+    _ratio = (100.0 * ev["five_autofilled"] / n) if n else 0.0
+    print(f"완료 증거 지표(12-21 이후 {n}건): {dict(ev)} · 자동채움 비율 {_ratio:.1f}%")
+    # 261222-EVID-GATE1 (4/4): 완료/ 직접 이동으로 게이트를 건너뛴 '증거 없는 완료'는 목록으로 보고한다.
+    try:
+        import queue_board_verify as _qbv
+        _noev = _qbv.scan_completed_without_evidence(root, since="2026-12-22")
+        print(f"증거 없는 완료(직접 이동 의심, 12-22 이후) {len(_noev)}건"
+              + (": " + ", ".join(str(t) for _p, t in _noev[:8]) if _noev else ""))
+    except Exception as _e:
+        print(f"증거 없는 완료 감지 실패: {_e}")
     return 0
 
 
@@ -297,6 +343,7 @@ def selftest():
     assert role_of({"title": "계정 토큰 감지기"})[0] == "pickle_2"
     assert role_of({"title": "queue_board 상태 전이"})[0] == "muse_2"
     assert role_of({"title": "[투자앱] ICT"})[0] == "keyring_3"
+    assert role_of({"title": "[음악앱] 가사 싱크"})[0] == "keyring"
     assert role_of({"title": "교번 메모 저장"})[0] == ""
     now = datetime.datetime.now()
     assert gate_block({"ready": "false"}, now)
@@ -304,7 +351,23 @@ def selftest():
     assert not gate_block({"ready": "true"}, now)
     txt = fm_set('---\nowner: "any"\n---\n본문', "owner", "muse_4")
     assert 'owner: "muse_4"' in txt
-    print("selftest PASS 12건")
+    # 연속 배정 합성: 역할(muse_4)보다 직전 완료자(keyring)가 먼저
+    import tempfile
+    with tempfile.TemporaryDirectory() as _root:
+        for _d in ("대기", "완료", "진행중"):
+            os.makedirs(os.path.join(_root, _d))
+        with open(os.path.join(_root, "완료", "음악앱-2.md"), "w", encoding="utf-8") as _f:
+            _f.write('---\nid: "음악앱-2"\nproject: "음악앱"\nclaimed_by: "keyring"\n'
+                     'completed_at: "2026-12-22T07:00:00+09:00"\nstatus: "최종완료"\n---\n본문\n')
+        _wait = os.path.join(_root, "대기", "음악앱-3.md")
+        with open(_wait, "w", encoding="utf-8") as _f:
+            _f.write('---\nid: "음악앱-3"\nproject: "음악앱"\ntitle: "공통UI 검수"\n'
+                     'owner: "any"\nready: "true"\npriority: 2\n---\n본문\n')
+        _old = time.time() - 3600
+        os.utime(_wait, (_old, _old))
+        _picked, _sk, _ld = plan(_root)
+        assert _picked and _picked[0][2] == "keyring" and "연속" in _picked[0][3], _picked
+    print("selftest PASS 13건+연속배정")
     return 0
 
 

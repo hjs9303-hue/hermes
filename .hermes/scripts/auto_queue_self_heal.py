@@ -449,9 +449,76 @@ def _test_byproduct():
     print(json.dumps({'ok': ok, 'r2': r2, 'r3': r3, 'r5': r5, 'archive': arch, 'rows': len(rows)}, ensure_ascii=False))
     return 0 if ok else 1
 
+def _read_load1() -> float:
+    try:
+        return float(Path("/proc/loadavg").read_text(encoding="utf-8").split()[0])
+    except Exception:
+        try:
+            return float(os.getloadavg()[0])
+        except Exception:
+            return 0.0
+
+
+def max_llm_concurrency(load1=None) -> int:
+    """261222-BLIND-2-DAGCAP: 4코어 N100 LLM 동시성 상한 (DAG_INVERT_V1=0 시 즉시 OFF)."""
+    if os.environ.get("DAG_INVERT_V1", "1") == "0":
+        return 2
+    import math
+    l1 = _read_load1() if load1 is None else float(load1)
+    if l1 >= 9.0:
+        return 0
+    return max(1, min(2, math.floor(4.0 - l1 * 0.4)))
+
+
+_SIMPLE_DAG_KINDS = {"aggregate", "move", "regex", "집계", "이동", "정규식"}
+
+
+def run_dag_first(task_kind="", dag_fn=None, llm_fn=None, load1=None, **kwargs):
+    """261222-BLIND-2-DAGCAP: 결정론적 DAG(rc=0) 우선, rc=1/2 모호·예외 시에만 상한 확인 후 LLM 단발 호출."""
+    if os.environ.get("DAG_INVERT_V1", "1") == "0":
+        res = llm_fn(**kwargs) if callable(llm_fn) else None
+        return {"status": "off", "mode": "off", "rc": None, "max_llm": max_llm_concurrency(load1=load1), "result": res}
+
+    rc = 0
+    dag_res = None
+    if callable(dag_fn):
+        try:
+            out = dag_fn(**kwargs)
+            if isinstance(out, tuple) and len(out) == 2 and isinstance(out[0], int):
+                rc, dag_res = out[0], out[1]
+            elif isinstance(out, dict) and "rc" in out:
+                rc, dag_res = int(out["rc"]), out
+            elif isinstance(out, int):
+                rc, dag_res = out, None
+            else:
+                rc, dag_res = 0, out
+        except Exception as e:
+            rc, dag_res = 2, {"error": str(e)[:160]}
+    elif str(task_kind).strip().lower() in _SIMPLE_DAG_KINDS:
+        rc, dag_res = 0, {"kind": task_kind, "handled": "dag"}
+    else:
+        rc, dag_res = 1, {"kind": task_kind, "reason": "no_dag_fn"}
+
+    cap = max_llm_concurrency(load1=load1)
+    if rc == 0:
+        return {"status": "dag_done", "mode": "dag", "rc": 0, "max_llm": cap, "result": dag_res}
+
+    if cap <= 0:
+        return {"status": "llm_blocked_high_load", "mode": "dag_only", "rc": rc, "max_llm": 0, "result": dag_res}
+
+    llm_res = llm_fn(**kwargs) if callable(llm_fn) else None
+    return {"status": "llm_called", "mode": "llm_fallback", "rc": rc, "max_llm": cap, "dag_result": dag_res, "result": llm_res}
+
+
 # 261220-161: 입구 인자 빈틈 — --help/오타 인자가 본문 치유(티켓 이동·알림·잠금 해제)를 돌리지 않게 먼저 가른다
-_TEST_FLAGS = ("--test-caution", "--test-pattern", "--test-mesh", "--test-unhold", "--test-runbook", "--test-byproduct", "--byproduct-sync")
+_TEST_FLAGS = ("--test-caution", "--test-pattern", "--test-mesh", "--test-unhold", "--test-runbook", "--test-byproduct", "--byproduct-sync", "--test-dagcap")
 _ARGV = sys.argv[1:]
+# 261220-IMP1 (2026-12-22 keyring_4): zero_status_chain.py 가 ["--once"] 로 부른다. 이 스크립트는
+# 원래 "인자 없이 실행 = 본문 1회" 구조라 --once 는 같은 뜻인데, 261220-161 입구 가드가 이를
+# 오타 인자로 보고 exit(2) 로 끝내 10분 연쇄에서 로테이션·청소가 통째로 안 돌았다
+# (실측: 다리_접근기록.jsonl 08:02 이후 46MB, 로테이션 0회). 뜻이 같은 인자만 조용히 받는다.
+_NOOP_FLAGS = ("--once",)
+_ARGV = [a for a in _ARGV if a not in _NOOP_FLAGS]
 if _ARGV and not any(_t in _ARGV for _t in _TEST_FLAGS):
     if any(_a in ("-h", "--help") for _a in _ARGV):
         print("사용법: auto_queue_self_heal.py [-h|--help] [--test-caution [파일] | --test-pattern [문구] [파일] | --test-mesh [파일]]")
@@ -516,6 +583,37 @@ if "--test-mesh" in sys.argv:
     _ml, _mg = mesh_context_lines(_tf, "", "")
     print(json.dumps({"target_file": _tf, "lines": _ml, "globals": _mg}, ensure_ascii=False, indent=2))
     sys.exit(0)
+
+
+if "--test-dagcap" in sys.argv:
+    _llm_calls = []
+    def _syn_llm(**kw):
+        _llm_calls.append(kw)
+        return {"llm": "called", "kw": kw}
+    _c1 = run_dag_first(task_kind="regex", dag_fn=lambda: (0, {"matched": 3}), llm_fn=_syn_llm, load1=7.48)
+    _c2 = run_dag_first(task_kind="ambiguous", dag_fn=lambda: (1, {"reason": "unclear"}), llm_fn=_syn_llm, load1=7.48)
+    _c3 = run_dag_first(task_kind="exception", dag_fn=lambda: (_ for _ in ()).throw(RuntimeError("boom")), llm_fn=_syn_llm, load1=9.2)
+    os.environ["DAG_INVERT_V1"] = "0"
+    _c_off = run_dag_first(task_kind="regex", llm_fn=_syn_llm, load1=9.2)
+    del os.environ["DAG_INVERT_V1"]
+    _live_l1 = _read_load1()
+    _live_cap = max_llm_concurrency(_live_l1)
+    _ok = (
+        _c1["status"] == "dag_done" and _c1["rc"] == 0
+        and _c2["status"] == "llm_called" and _c2["max_llm"] == 1
+        and _c3["status"] == "llm_blocked_high_load" and _c3["max_llm"] == 0
+        and _c_off["status"] == "off"
+        and len(_llm_calls) == 2
+    )
+    print(json.dumps({
+        "ok": _ok,
+        "live_load1": _live_l1,
+        "live_max_llm": _live_cap,
+        "load748_max_llm": max_llm_concurrency(7.48),
+        "load900_max_llm": max_llm_concurrency(9.0),
+        "cases": [_c1["status"], _c2["status"], _c3["status"], _c_off["status"]],
+    }, ensure_ascii=False))
+    sys.exit(0 if _ok else 1)
 
 
 

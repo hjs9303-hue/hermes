@@ -6,7 +6,7 @@
  둘을 한 표(songs, FTS5: title/artist/lyrics)로 합쳐 ~/.hermes/services/runtime/dashboard/music_search.db 에 쓴다.
 --check 로 건수 대조.
 """
-import json, os, sqlite3, sys, time
+import json, os, re, sqlite3, sys, time
 from pathlib import Path
 
 META = Path("/mnt/nas_10tb/music/music_metadata.json")
@@ -15,6 +15,14 @@ DB = Path("/home/fred9303/.hermes/services/runtime/dashboard/music_search.db")
 
 def norm(s):
     return " ".join(str(s or "").split()).lower()
+
+_PUNCT = re.compile(r"[\s\-_.,'\"()\[\]!?·~&]+")
+
+
+def ckey(s):
+    """261220-1054: 띄어쓰기·문장부호 차이를 없앤 가사 연결 키."""
+    return _PUNCT.sub("", str(s or "")).lower()
+
 
 def load():
     try:
@@ -29,26 +37,43 @@ def load():
     # 261220-1467: 제목 없는 곡은 검색 색인과 건수 대조 양쪽에서 제외
     # 261220-1807H: 숫자·bool 제목은 곡으로 세지 않는다
     songs = [s for s in songs if isinstance(s.get("title"), str) and norm(s.get("title"))]
-    lyrs = {}
+    by_full, by_title = {}, {}
     try:
         rows = json.loads(LYR.read_text(encoding="utf-8"))
         for r in rows if isinstance(rows, list) else []:
             if not isinstance(r, dict): continue
             d = r.get("data")
             if not isinstance(d, dict): continue
-            k = norm(r.get("artist")) + "|" + norm(r.get("title"))
-            if isinstance(d.get("lyrics"), str) and d.get("lyrics"):
-                lyrs[k] = d.get("lyrics")
+            ly = d.get("lyrics")
+            if not (isinstance(ly, str) and ly): continue
+            ca, ct = ckey(r.get("artist")), ckey(r.get("title"))
+            by_full[ca + "|" + ct] = ly
+            by_title.setdefault(ct, []).append((ca, ly))
     except Exception as e:
         print("lyrics load err", e, file=sys.stderr)
-    return songs, lyrs
+    return songs, (by_full, by_title)
+
+
+def lyric_for(song, lyr_idx):
+    """261220-1054: 띄어쓰기·문장부호를 뺀 키로 가사를 찾는다.
+    ① 아티스트+제목 compact 키 ② 같은 제목에 아티스트가 서로 포함(도경수 vs 도경수(D.O.))"""
+    by_full, by_title = lyr_idx
+    ca = ckey(song.get("artist")) if isinstance(song.get("artist"), str) else ""
+    ct = ckey(song.get("title"))
+    ly = by_full.get(ca + "|" + ct)
+    if ly: return ly
+    for ra, ly2 in by_title.get(ct, []):
+        if ca and ra and (ca in ra or ra in ca) and min(len(ca), len(ra)) >= 3:
+            return ly2
+    return ""
+
 
 def build():
     songs, lyrs = load()
     if not songs:
         print("VERDICT FAIL 곡 0건 — 기존 색인 보존", file=sys.stderr)
         return 1
-    if not lyrs:
+    if not lyrs[0]:
         print("VERDICT FAIL 가사 0건 — 기존 색인 보존", file=sys.stderr)
         return 1
     DB.parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +98,7 @@ def _build_write(songs, lyrs, tmp_db):
         t = norm(s.get("title"))
         a = norm(s.get("artist")) if isinstance(s.get("artist"), str) else ""
         al = norm(s.get("album")) if isinstance(s.get("album"), str) else  ""
-        ly = lyrs.get(a + "|" + t, "")
+        ly = lyric_for(s, lyrs)
         if ly: ln += 1
         conn.execute("INSERT INTO songs (id,title,artist,album,lyrics) VALUES (?,?,?,?,?)",
                      (str(s.get("id") or s.get("youtube_id") or "") if isinstance(s.get("id") or s.get("youtube_id"), (str, int)) and not isinstance(s.get("id") or s.get("youtube_id"), bool) else "", t, a, al, norm(ly)))
@@ -119,8 +144,8 @@ def check():
     songs, lyrs = load()  # 261220-183: 색인과 같은 정상 곡 수로 대조
     meta_songs = len(songs)
     # 261220-1807H: 가사 연결이 기대보다 줄면 실패 (가사 자료 자체를 못 읽으면 기존 기준)
-    expected = sum(1 for s in songs if lyrs.get((norm(s.get("artist")) if isinstance(s.get("artist"), str) else "") + "|" + norm(s.get("title"))))
-    lyrics_ok = (nl == expected) if lyrs else (nl > 0)
+    expected = sum(1 for s in songs if lyric_for(s, lyrs))
+    lyrics_ok = (nl == expected) if lyrs[0] else (nl > 0)
     ok = n == meta_songs and nl > 0 and lyrics_ok and dup == 0
     print("VERDICT", "OK" if ok else "FAIL", json.dumps({"db_songs": n, "meta_songs": meta_songs, "with_lyrics": nl, "expected_lyrics": expected, "dup_ids": dup}, ensure_ascii=False))
     return 0 if ok else 1

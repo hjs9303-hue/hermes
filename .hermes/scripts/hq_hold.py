@@ -178,11 +178,11 @@ def main():
     _hv = _hold.values(t, reason=a.reason, decision_owner=a.decision_owner,
                        resume_after=a.resume_after)
     now = datetime.datetime.now().astimezone().strftime('%Y-%m-%dT%H:%M:%S+09:00')
-    t2 = re.sub(r'^status:.*$', 'status: "보류"', t, count=1, flags=re.M)
+    t2 = re.sub(r'^status:.*$', 'status: "대기"', t, count=1, flags=re.M)  # 2026-12-22 보류 폐지: 대기+blocked_reason
     if 'status:' not in t2[:800]:
-        t2 = t2.replace('---\n', '---\nstatus: "보류"\n', 1)
+        t2 = t2.replace('---\n', '---\nstatus: "대기"\n', 1)
     add = ''
-    for key, val in (('blocked_at', now), ('blocked_by', a.who), ('blocked_reason', a.reason)):
+    for key, val in (('blocked_at', now), ('blocked_by', a.who), ('blocked_reason', a.reason), ('ready', 'false')):
         if not re.search(r'^%s:' % key, t2, re.M):
             add += '%s: "%s"\n' % (key, val.replace('"', "'"))
     if add:
@@ -210,18 +210,18 @@ def main():
         _conds.append('파일 비기: %s' % a.wait_file)
     if a.wait_human:
         _conds.append('사람 결정')
-    t2 += ('\n## ⛔ 보류 (hq_hold · %s)\n- 이유: %s\n- 결정할 사람: %s\n- 다시 시작할 날짜: %s\n'
+    t2 += ('\n## ⛔ 막힘·대기 (hq_hold · %s)\n- 이유: %s\n- 결정할 사람: %s\n- 다시 시작할 날짜: %s\n'
            '- 재개 조건: %s\n'
            '- 재개 조건이 풀리면 감독관이 자동으로 `대기/` 로 되돌린다(상태 기반).\n'
            % (now, _hv['blocked_reason'], _hv['decision_owner'], _hv['resume_after'],
               (' · '.join(_conds) if _conds else '시간(안전망)만 — 원인을 적어 두면 더 정확히 풀린다')))
 
     shutil.copy2(p, p + '.bak_hold')
-    _dst = os.path.join(Q, '보류', os.path.basename(p))
+    _dst = os.path.join(Q, '대기', os.path.basename(p))  # 보류 폐지
     open(_dst, 'w', encoding='utf-8').write(t2)
     if os.path.abspath(_dst) != os.path.abspath(p):
         os.remove(p)
-    print('보류로 옮김: %s' % os.path.basename(p))
+    print('대기(막힘)로 옮김: %s' % os.path.basename(p))
 
     nxt = ''
     if not a.no_next:
@@ -230,7 +230,7 @@ def main():
         nxt = _next_label(out)
         print('다음 일: %s' % (nxt[:120] or '없음'))
 
-    notify(a.who, '보류하고 손에서 놓았습니다 — %s (%s). %s' %
+    notify(a.who, '대기(막힘)로 손에서 놓았습니다 — %s (%s). %s' %
            (os.path.basename(p)[:40], a.reason[:60], ('다음 일: ' + nxt[:60]) if nxt else '다음 일 없음'))
     # opt-in only: existing broadcast remains unchanged; one selected helper gets a replyable inbox thread.
     # level=next deliberately does not trigger wakeups. It asks for advice, not ticket/file changes.

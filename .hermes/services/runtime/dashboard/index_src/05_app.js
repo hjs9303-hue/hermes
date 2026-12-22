@@ -17,8 +17,8 @@
     if (!c) return '';
     var st=c['완료3단']; var done=st?('완료 작업 '+st['작업완료']+'·적용 '+st['적용완료']+'·최종 '+st['최종완료']+'·미분류 '+st['미분류']+'건'):('완료 '+c['완료']+'건'); return '진행중 ' + c['진행중'] + '건 · 대기 ' + c['대기'] + '건 · ' + done;
   }
-  /* 261216-201 (keyring_5): 정상(fresh)은 화면에 계속 붙어 있지 않고 아래에서 올라오는 팝업으로
-     잠깐 보였다 스스로 닫힌다. 바깥을 누르거나 닫기 버튼으로도 닫힌다. 낡음·오류는 계속 남긴다. */
+  /* 261216-201 (keyring_5) + 2026-12-22 muse_4: 정상(fresh)이면 팝업·배너를 아예 띄우지 않는다
+     (홈을 열 때마다 뜨던 팝업이 계속 표시로 잡힘). 낡음·오류일 때만 조건부로 남긴다. */
   var _krPop = null, _krPopT = null, _krLastState = '';
   function krPopClose(){
     clearTimeout(_krPopT);
@@ -48,7 +48,7 @@
   function show(state, text){
     if (state === 'fresh'){
       el.style.display = 'none';
-      if (_krLastState !== 'fresh') krPopup(text, state);
+      krPopClose();
     } else {
       el.style.display = '';
       el.setAttribute('data-state', state);
@@ -87,7 +87,7 @@
         if (age > STALE_MS || serverStale) {
           show('stale', '낡은 자료예요. 마지막으로 제대로 읽은 시각은 ' + hhmmss(at) + ' (' + ageText(at) + ')예요. ' + countsText(counts) + ' (옛 숫자예요).');
         } else {
-          show('fresh', '현재 자료예요. 마지막으로 제대로 읽은 시각은 ' + hhmmss(at) + ' (' + ageText(at) + ')예요. ' + countsText(counts) + '.');
+          show('fresh', '최신 자료예요. 마지막으로 제대로 읽은 시각은 ' + hhmmss(at) + ' (' + ageText(at) + ')예요. ' + countsText(counts) + '.');
         }
       })
       .catch(function(){ if (kill) clearTimeout(kill); showLastGood('작업 자료 읽기에 실패했어요.'); });
@@ -121,7 +121,7 @@
     function pollOnce(){
       fetch('/api/ops6', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(d){
         paint(d); lastAt = Date.now();
-        if (mode !== 'sse') setConn('폴링 10초', 'poll');
+        if (mode !== 'sse') setConn('', 'live');
       }).catch(function(){ setConn('연결 끊김', ''); });
     }
     function startPoll(){ if (pollTimer) return; pollOnce(); pollTimer = setInterval(pollOnce, 10000); }
@@ -131,10 +131,10 @@
       try { es = new EventSource('/api/ops6/stream'); } catch (e) { mode = 'poll'; startPoll(); return; }
       es.addEventListener('ops6', function(ev){
         try { paint(JSON.parse(ev.data)); lastAt = Date.now();
-          if (mode !== 'sse') { mode = 'sse'; stopPoll(); setConn('SSE 실시간', 'live'); }
+          if (mode !== 'sse') { mode = 'sse'; stopPoll(); setConn('', 'live'); }
         } catch (e) {}
       });
-      es.onerror = function(){ setConn('재연결 중…', 'poll'); if (!pollTimer) startPoll(); };
+      es.onerror = function(){ mode = 'poll'; if (Date.now() - lastAt > 12000) setConn('재연결 중…', 'poll'); if (!pollTimer) startPoll(); };
     }
     startSSE();
     setInterval(function(){ if (Date.now() - lastAt > 12000 && !pollTimer) { mode = 'poll'; startPoll(); } }, 5000);
@@ -145,6 +145,20 @@
   var t5msg = document.getElementById('t5-msg');
   if (!t5list) return;
   function setMsg(t){ if (t5msg) t5msg.textContent = t || ''; }
+  function cleanTitle(t){
+    return String(t || '')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\bprio\s*0\s*[~\-]\s*1\b/gi, '긴급 작업')
+      .replace(/\bprio\s*2\s*이상\b/gi, '일반 작업')
+      .replace(/\bprio\b/gi, '우선순위')
+      .replace(/\b[\w\uAC00-\uD7A3-]+\.(?:html|js|json|md|sh|py|db|css)\b/gi, ' ')
+      .replace(/(?:~\/|\.hermes\/|scripts\/|services\/runtime\/)[\w./-]*/g, ' ')
+      .replace(/\buid\b/gi, ' ').replace(/제안\s*메타/g, ' ').replace(/proposal[_-]?meta/gi, ' ')
+      .replace(/localhost|127\.0\.0\.1/g, ' ').replace(/\b(?:TODO|FIXME)\b/g, ' ')
+      .replace(/\b\d{6}-[A-Z0-9][A-Z0-9\-]*\b/g, ' ')
+      .replace(/\S+\/\S+/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+  }
   function renderTop5(items){
     t5list.innerHTML = '';
     if (!items || !items.length) {
@@ -155,11 +169,11 @@
       var row = document.createElement('div'); row.className = 't5-row';
       var main = document.createElement('div'); main.className = 't5-main';
       var ttl = document.createElement('div'); ttl.className = 't5-ttl';
-      ttl.textContent = (it.doc_no ? '[' + it.doc_no + '] ' : '') + (it.title || it.file);
+      ttl.textContent = cleanTitle(it.title || '');
       var meta = document.createElement('div'); meta.className = 't5-meta';
-      meta.textContent = '규모 ' + (it.size_label || '미지정') + ' · 점수 ' + (it.big_score || 0)
-        + ((it.big_reasons && it.big_reasons.length) ? ' · ' + it.big_reasons.join(' / ') : '')
-        + (it.drafter ? ' · 기안 ' + it.drafter : '');
+      meta.textContent = (it.size_label && it.size_label !== '미지정')
+        ? '규모 ' + it.size_label + ' · 승인하면 대기 작업으로 넘어가요'
+        : '승인하면 대기 작업으로 넘어가요';
       main.appendChild(ttl); main.appendChild(meta);
       var btn = document.createElement('button');
       btn.type = 'button'; btn.className = 't5-ok'; btn.textContent = '승인 → 대기';
@@ -177,7 +191,7 @@
       .then(function(res){
         var j = res.body || {};
         if (res.status === 200 && j.ok) {
-          setMsg('승인 완료 · 티켓 ' + (j.ticket || '생성') + ' 이(가) 대기로 이관됐어요.');
+          setMsg('승인 완료 · 대기 작업으로 넘어갔어요.');
           loadTop5();
         } else if (res.status === 401) {
           setMsg('앱 잠금을 먼저 풀어 주세요(인증이 필요해요).'); btn.disabled = false; btn.textContent = before;
@@ -259,7 +273,17 @@
           list.innerHTML = '<li class="oq-empty">최근 24시간 완료된 사용자 앱 변화가 아직 없어요.</li>';
         } else {
           list.innerHTML = items.slice(0, 3).map(function(it){
-            return '<li>' + esc(it.line || ((it.app || '') + ' · ' + (it.title || ''))) + '</li>';
+            var t = String(it.title || '')
+              .replace(/\[[^\]]*\]/g, ' ')
+              .replace(/\([^)]*(제안|티켓)[^)]*$/g, ' ')
+              .replace(/\b[\w\uAC00-\uD7A3-]+\.(?:html|js|json|md|sh|py|db|css)\b/gi, ' ')
+              .replace(/(?:~\/|\.hermes\/|scripts\/|services\/runtime\/)[\w./-]*/g, ' ')
+              .replace(/\buid\b/gi, ' ').replace(/제안\s*메타/g, ' ').replace(/proposal[_-]?meta/gi, ' ')
+              .replace(/localhost|127\.0\.0\.1/g, ' ').replace(/\b(?:TODO|FIXME)\b/g, ' ')
+              .replace(/\b\d{6}-[A-Z0-9][A-Z0-9\-]*\b/g, ' ')
+              .replace(/\S+\/\S+/g, ' ')
+              .replace(/\s+/g, ' ').trim();
+            return '<li>' + esc((it.app ? it.app + ' · ' : '') + t + (it.at ? ' (' + it.at + ')' : '')) + '</li>';
           }).join('');
         }
         if (sub) sub.textContent = '최근 24시간 · ' + (d && d.ts ? String(d.ts).slice(11, 16) : '') + ' 기준';
@@ -271,7 +295,7 @@
   }
 
   function setBusy(btn, on){
-    var all = box.querySelectorAll('.oq-btn');
+    var all = document.querySelectorAll('.oq-btn');
     for (var i = 0; i < all.length; i++) {
       if (on) { all[i].disabled = true; } else { all[i].disabled = false; all[i].classList.remove('oq-busy'); }
     }
@@ -280,9 +304,10 @@
 
   function runSub(btn){
     var subName = btn.getAttribute('data-oq-sub') || '';
+    var outEl = (btn.closest && btn.closest('#tab-ops')) ? (document.getElementById('oq-result-ops') || out) : out;
     if (!subName) return;
     setBusy(btn, true);
-    out.innerHTML = '<span class="oq-r-h">' + esc(btn.textContent) + '</span> 실행 중…';
+    outEl.innerHTML = '<span class="oq-r-h">' + esc(btn.textContent) + '</span> 실행 중…';
     fetch('/api/ops/run-standard', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -291,23 +316,23 @@
       .then(function(r){ return r.json(); })
       .then(function(d){
         setBusy(null, false);
-        if (!d || d.ok === undefined) { out.innerHTML = '<span class="oq-r-bad">결과를 받지 못했어요.</span>'; return; }
+        if (!d || d.ok === undefined) { outEl.innerHTML = '<span class="oq-r-bad">결과를 받지 못했어요.</span>'; return; }
         var lines = (d.lines || []).slice(0, 3);
         var head = '<span class="oq-r-h' + (d.ok ? '' : ' oq-r-bad') + '">' + esc(d.label_ko || d.label || subName) + (d.ok ? ' 완료' : ' 확인 필요') + '</span>';
         if (d.elapsed_s) head += ' <span class="oq-sub">(' + esc(d.elapsed_s) + '초)</span>';
         if (d.error) head += ' <span class="oq-r-bad">' + esc(d.error) + '</span>';
-        out.innerHTML = head + (lines.length ? '<br>' + lines.map(esc).join('<br>') : '');
+        outEl.innerHTML = head + (lines.length ? '<br>' + lines.map(esc).join('<br>') : '');
       })
       .catch(function(){
         setBusy(null, false);
-        out.innerHTML = '<span class="oq-r-bad">실행 요청이 서버에 닿지 못했어요.</span>';
+        outEl.innerHTML = '<span class="oq-r-bad">실행 요청이 서버에 닿지 못했어요.</span>';
       });
   }
 
-  box.addEventListener('click', function(ev){
+  document.addEventListener('click', function(ev){
     var t = ev.target;
-    while (t && t !== box && !(t.classList && t.classList.contains('oq-btn'))) t = t.parentNode;
-    if (t && t !== box && t.classList && t.classList.contains('oq-btn')) runSub(t);
+    while (t && t !== document.body && !(t.classList && t.classList.contains('oq-btn'))) t = t.parentNode;
+    if (t && t.classList && t.classList.contains('oq-btn')) runSub(t);
   });
 
   loadTop3();
@@ -407,4 +432,152 @@
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', apply);
   setTimeout(apply, 900); setTimeout(apply, 2600);
+})();
+
+/* 261222-UX-BRIEF10S: 홈 상단 10초 아침 성적표 (MORNING_CARD_V1=1 / 0 즉시 복귀) */
+(function(){
+  if (window.__morning10sBound) return; window.__morning10sBound = true;
+  var card = document.getElementById('morning-10s-card');
+  if (!card) return;
+  var badgeEl = document.getElementById('mc10-badge');
+  var detailEl = document.getElementById('mc10-detail');
+  var chgEl = document.getElementById('mc10-changes');
+  var appEl = document.getElementById('mc10-approvals');
+  var msgEl = document.getElementById('mc10-msg');
+  var qEl = document.getElementById('mc10-qcounts');
+  var refBtn = document.getElementById('mc10-refresh');
+  var opsQuick = document.getElementById('ops-quick');
+
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  function fmtVal(v, suffix){
+    if (v === null || v === undefined || v === '' || (typeof v === 'string' && v.indexOf('집계') >= 0)) return '집계 대기';
+    var n = Number(v);
+    if (!isFinite(n)) return '집계 대기';
+    return String(n) + (suffix || '');
+  }
+  function getOverride(){
+    try {
+      var sp = new URLSearchParams(window.location.search || '');
+      if (sp.get('morning_card_v1') === '0' || sp.get('v1') === '0') return '0';
+      if (sp.get('morning_card_v1') === '1' || sp.get('v1') === '1') return '1';
+    } catch (e) {}
+    return '';
+  }
+
+  function renderFallback(){
+    card.hidden = true;
+    card.style.display = 'none';
+    if (opsQuick) opsQuick.style.display = '';
+  }
+
+  function approveItem(it, btn){
+    if (!it || !it.file || btn.disabled) return;
+    btn.disabled = true;
+    var before = btn.textContent;
+    btn.textContent = '처리 중…';
+    if (msgEl) msgEl.textContent = '';
+    fetch('/api/debates/decide', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({file: it.file, decision: 'approve'})
+    })
+      .then(function(r){ return r.json().then(function(j){ return {status: r.status, body: j}; }); })
+      .then(function(res){
+        var j = res.body || {};
+        if (res.status === 200 && j.ok) {
+          if (msgEl) msgEl.textContent = '결재 완료 · 대기 작업으로 넘겼어요.';
+          loadCard();
+        } else if (res.status === 401) {
+          if (msgEl) msgEl.textContent = '앱 잠금을 먼저 풀어 주세요.';
+          btn.disabled = false; btn.textContent = before;
+        } else {
+          if (msgEl) msgEl.textContent = '처리하지 못했어요: ' + (j.error || res.status);
+          btn.disabled = false; btn.textContent = before;
+        }
+      })
+      .catch(function(){
+        if (msgEl) msgEl.textContent = '결재 요청이 서버에 닿지 못했어요.';
+        btn.disabled = false; btn.textContent = before;
+      });
+  }
+
+  function paint(d){
+    if (!d || d.enabled === false) { renderFallback(); return; }
+    card.hidden = false;
+    card.style.display = '';
+    if (opsQuick) opsQuick.style.display = 'none';
+
+    var st = d.status || {};
+    if (badgeEl) {
+      badgeEl.textContent = st.badge || '집계 대기';
+      badgeEl.setAttribute('data-level', st.level || 'warn');
+    }
+    if (detailEl) detailEl.textContent = st.detail || '집계 대기';
+
+    var chg = Array.isArray(d.changes) ? d.changes.slice(0, 3) : [];
+    if (chgEl) {
+      if (chg.length) {
+        chgEl.innerHTML = chg.map(function(it){
+          var lbl = (it.app ? '[' + esc(it.app) + '] ' : '') + esc(it.title || '집계 대기');
+          return '<li>' + lbl + '</li>';
+        }).join('');
+      } else {
+        chgEl.innerHTML = '<li class="mc10-empty-li">' + esc(d.changes_note || '집계 대기') + '</li>';
+      }
+    }
+
+    var apps = Array.isArray(d.approvals) ? d.approvals.slice(0, 3) : [];
+    if (appEl) {
+      appEl.innerHTML = '';
+      if (!apps.length) {
+        var emp = document.createElement('div');
+        emp.className = 'mc10-empty';
+        emp.textContent = d.approvals_empty || '오늘 누를 것 없음';
+        appEl.appendChild(emp);
+      } else {
+        apps.forEach(function(it){
+          var row = document.createElement('div');
+          row.className = 'mc10-app-row';
+          var txt = document.createElement('div');
+          txt.className = 'mc10-app-txt';
+          txt.innerHTML = esc(it.title || '') + '<span class="mc10-app-sc">우선점수 ' + esc(fmtVal(it.score, '점')) + '</span>';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mc10-btn';
+          btn.textContent = '결재';
+          btn.addEventListener('click', function(){ approveItem(it, btn); });
+          row.appendChild(txt);
+          row.appendChild(btn);
+          appEl.appendChild(row);
+        });
+      }
+    }
+
+    var qc = d.queue_counts || {};
+    if (qEl) {
+      qEl.textContent = '대기 ' + fmtVal(qc['대기'], '건')
+        + ' · 진행중 ' + fmtVal(qc['진행중'], '건')
+        + ' · 보류 ' + fmtVal(qc['보류'], '건')
+        + ' · 제안함 ' + fmtVal(qc['제안함'], '건')
+        + ' · 비용 ' + (d.cost_text || '집계 대기');
+    }
+  }
+
+  function loadCard(){
+    var ov = getOverride();
+    if (ov === '0') { renderFallback(); return; }
+    var url = '/api/morning-card' + (ov ? '?v1=' + ov : '');
+    fetch(url, {cache: 'no-store'})
+      .then(function(r){ return r.json(); })
+      .then(paint)
+      .catch(function(){
+        if (badgeEl) { badgeEl.textContent = '잠깐 지연'; badgeEl.setAttribute('data-level', 'warn'); }
+        if (detailEl) detailEl.textContent = '집계 대기';
+        if (chgEl) chgEl.innerHTML = '<li class="mc10-empty-li">집계 대기</li>';
+        if (appEl) appEl.innerHTML = '<div class="mc10-empty">집계 대기</div>';
+      });
+  }
+
+  if (refBtn) refBtn.addEventListener('click', loadCard);
+  loadCard();
 })();

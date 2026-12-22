@@ -143,7 +143,7 @@ def check_tips_milestone():
     tid = f"auto_tips_{milestone}"
     title = f"운전직 암기 팁 초안 {milestone}개 문체 다듬어 공부앱 반영"
     desc = f"{TIPS_OUT} 에 누적된 초안 중 최근 50개(총 {cnt}개)를 '~이다/~한다' 명료체로 검수해 공부앱 문제 해설에 반영한다."
-    r = _sp.run(["python3", qb, "add", "--id", tid, "--title", title, "--owner", "any", "--size", "큼", "--priority", "3", "--content", desc], capture_output=True, text=True, timeout=15)
+    r = _sp.run(["python3", qb, "add", "--allow-machine-id", "--id", tid, "--title", title, "--owner", "any", "--size", "큼", "--priority", "3", "--content", desc], capture_output=True, text=True, timeout=15)
     if r.returncode == 0:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(str(milestone))

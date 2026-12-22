@@ -78,8 +78,7 @@ def save_state(path: Path, state: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
-
-
+    __import__("queue_transition").mirror_path(path)  # 270 관문
 # ---------------------------------------------------------------- 티켓 읽기
 def best_note(body: str) -> tuple[str, str, str]:
     """티켓 본문 기록에서 (담당, 한 줄 요약, 시각)을 고른다.

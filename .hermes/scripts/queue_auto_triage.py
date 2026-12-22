@@ -349,12 +349,10 @@ def is_light_candidate(t):
 
 
 def apply_changes(qroot, tickets, report, today):
-    """명시 --apply 때만: 미래 재개일→보류, 확정중복(대기 쪽)→_중복아카이브,
+    """명시 --apply 때만: 미래 재개일→대기(막힘) 표시(2026-12-22 보류 폐지), 확정중복(대기 쪽)→_중복아카이브,
     만료 재개일 잠금 해제. 후보 등급은 건드리지 않는다. 삭제 없음."""
     moved_hold = archived = unblocked = skipped = tagged_light = 0
-    hold = os.path.join(qroot, "보류")
     dup_dir = os.path.join(qroot, "대기", "_중복아카이브")
-    os.makedirs(hold, exist_ok=True)
     os.makedirs(dup_dir, exist_ok=True)
 
     def safe_move(src, dst_dir):
@@ -385,10 +383,15 @@ def apply_changes(qroot, tickets, report, today):
                     open(t["path"], "w", encoding="utf-8").write(nt)
                     tagged_light += 1
         if t["future_resume"]:
-            if safe_move(t["path"], hold):
-                moved_hold += 1
-            else:
-                skipped += 1
+            # 2026-12-22 보류 폐지: 폴더 이동 없이 대기(막힘)으로 표시만 한다.
+            txt = open(t["path"], encoding="utf-8", errors="ignore").read()
+            nt = re.sub(r"^status:.*$", 'status: "대기"', txt, count=1, flags=re.M)
+            nt = re.sub(r"^ready:.*$", 'ready: "false"', nt, count=1, flags=re.M)
+            if "blocked_reason:" not in nt[:2000]:
+                nt = nt.replace("---\n", '---\nblocked_reason: "재개일 미래(resume_after) — 대기(막힘)"\n', 1)
+            if nt != txt:
+                open(t["path"], "w", encoding="utf-8").write(nt)
+            moved_hold += 1
             continue
         if t["file"] in dup_files:
             if safe_move(t["path"], dup_dir):

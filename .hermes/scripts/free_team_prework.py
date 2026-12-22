@@ -55,6 +55,10 @@ OPENROUTER_CONCURRENCY = 3
 OPENROUTER_MAX_TOKENS = 1000  # 1000 미만이면 빈 응답 (2026-12-17 실측)
 NVIDIA_SHORT_MAX_TOKENS = 2500  # 261220-990: 추론 토큰이 800을 다 써 content=null 실패 83%
 NVIDIA_LONG_MAX_TOKENS = 3500   # 261220-990: 긴 지원도 추론 토큰 몫을 포함해 상향
+# FLAG=NEMO_SAFE_PARSE_V1 (261222-CMD-2-NEMOPARSE): 끄려면 환경변수 NEMO_SAFE_PARSE_V1=0
+NEMO_SAFE_PARSE_V1 = os.environ.get("NEMO_SAFE_PARSE_V1", "1") not in ("0", "false", "False", "off", "")
+LITE_PROMPT_CAP = 1600
+NEMO_RETRY_MAX_TOKENS = 3500
 LONG_SUPPORT_KINDS = {"long", "긴지원", "자료수집", "사실확인", "문서정리", "검수보조",
                       "초안", "관계망 정리", "고립 파일 분류", "새 선작업 후보 찾기"}
 # 선작업이 끝나면 순서대로 맡길 지원 업무. 긴 일은 엔비디아, 짧은 일은 오픈라우터.
@@ -541,6 +545,52 @@ def prompt_for(team, pid, title, body, task_kind=None):
     return (mesh_lookup_block(title, body, pid=pid) + survey_lookup_block(title, body, pid=pid)
             + _prompt_for_base(team, pid, title, body, task_kind))
 
+def build_lite_prompt(team, pid, title, body, task_kind=None, cap=LITE_PROMPT_CAP):
+    """네모트론용 가벼운 프롬프트. 전체 길이를 1,600자 이하로 캡한다."""
+    cap = max(200, min(int(cap or LITE_PROMPT_CAP), LITE_PROMPT_CAP))
+    base = _prompt_for_base(team, pid, title, body, task_kind)
+    try:
+        extra = mesh_lookup_block(title, body, pid=pid) + survey_lookup_block(title, body, pid=pid)
+    except Exception:
+        extra = ""
+    if extra:
+        extra = extra[:400]
+        return (extra + base[:cap - len(extra)])[:cap]
+    return base[:cap]
+
+
+def parse_nemotron_reply(data):
+    """방탄 파서. 빈 content는 절대 ok가 아니고, 추론만 남은 빈 응답은 length_cut이다."""
+    choice, msg = {}, {}
+    if isinstance(data, dict):
+        if isinstance(data.get("choices"), list) and data["choices"]:
+            choice = data["choices"][0] or {}
+        elif "message" in data or "finish_reason" in data:
+            choice = data
+        else:
+            msg = data
+        if choice:
+            msg = choice.get("message") or {}
+    elif isinstance(data, str):
+        msg = {"content": data}
+    content = msg.get("content") if isinstance(msg, dict) else ""
+    if isinstance(content, list):
+        content = "".join(str(x.get("text", "")) if isinstance(x, dict) else str(x) for x in content)
+    text = content.strip() if isinstance(content, str) else ""
+    reasoning = msg.get("reasoning_content") if isinstance(msg, dict) else None
+    if not text:
+        if reasoning or (isinstance(choice, dict) and choice.get("finish_reason") == "length"):
+            return {"ok": False, "text": "", "error": "length_cut", "data": None}
+        return {"ok": False, "text": "", "error": "empty", "data": None}
+    parsed = None
+    s, e = text.find("{"), text.rfind("}")
+    if 0 <= s < e:
+        try:
+            parsed = json.loads(text[s:e + 1])
+        except Exception:
+            parsed = None
+    return {"ok": True, "text": text, "error": "", "data": parsed}
+
 
 def call_lane(team, idx, key, pid, title, body, task_kind=None):
     cfg = TEAMS[team]
@@ -548,7 +598,8 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
         return {"team": team, "lane": idx, "pid": pid, "ok": False,
                 "status": 403, "sec": 0.0, "text": ""}
     mt = max_tokens_for(team, task_kind)
-    prompt = prompt_for(team, pid, title, body, task_kind)
+    prompt = (build_lite_prompt(team, pid, title, body, task_kind) if NEMO_SAFE_PARSE_V1
+              else prompt_for(team, pid, title, body, task_kind))
     t0 = time.time()
     for attempt in range(2):
         payload = json.dumps({
@@ -564,20 +615,25 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
-            choice = (data.get("choices") or [{}])[0] or {}
-            msg = choice.get("message") or {}
-            text = msg.get("content") or ""
-            # 261220-990: 추론 토큰이 한도를 다 쓰면 content=null·finish_reason=length.
-            # 빈 응답으로 뭉개지 말고 길이 초과로 표시해 한 번 더 큰 한도로 재시도한다.
-            length_cut = (not text.strip()) and (
-                choice.get("finish_reason") == "length" or bool(msg.get("reasoning_content")))
-            if length_cut and attempt == 0 and mt < NVIDIA_LONG_MAX_TOKENS:
-                mt = min(mt * 2, NVIDIA_LONG_MAX_TOKENS)
+            if NEMO_SAFE_PARSE_V1:
+                parsed = parse_nemotron_reply(data)
+                text, parse_error = parsed["text"], parsed["error"]
+                length_cut = parse_error == "length_cut"
+            else:
+                choice = (data.get("choices") or [{}])[0] or {}
+                msg = choice.get("message") or {}
+                text = msg.get("content") or ""
+                length_cut = (not text.strip()) and (
+                    choice.get("finish_reason") == "length" or bool(msg.get("reasoning_content")))
+                parse_error = "length_cut" if length_cut else ("" if text.strip() else "empty")
+            # 빈 응답은 ok 금지. 길이 초과면 max_tokens=3500으로 1회만 재시도한다.
+            if length_cut and attempt == 0 and mt < NEMO_RETRY_MAX_TOKENS:
+                mt = NEMO_RETRY_MAX_TOKENS
                 continue
             cap = 4000 if mt > NVIDIA_SHORT_MAX_TOKENS else 1200
             return {"team": team, "lane": idx, "pid": pid, "ok": bool(text.strip()),
                     "status": 200, "sec": round(time.time() - t0, 2), "max_tokens": mt,
-                    "error": "length" if length_cut else "",
+                    "error": parse_error,
                     "task_kind": task_kind, "text": text.strip()[:cap]}
         except urllib.error.HTTPError as e:
             return {"team": team, "lane": idx, "pid": pid, "ok": False,
@@ -599,7 +655,7 @@ def record_health(h, r):
         st["ok"] += 1
         if r["sec"] > SLOW_SEC:
             rest = REST_SLOW_MIN
-    elif r.get("error") == "length":
+    elif r.get("error") in ("length", "length_cut"):
         # 261220-990: 길이 초과는 길(키) 잘못이 아니라 한도 문제라 쉬게 하지 않는다.
         st["fail"] += 1; st["length_cut"] = st.get("length_cut", 0) + 1; rest = 0
     else:
@@ -635,12 +691,53 @@ def update_status(team, concurrency, note):
     p.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+
+# === [RULE_PREWORK_V1] 소형·단순 티켓 규칙 기반 0원 선작업 (kr3 2026-12-22, LLM 호출 생략) ===
+RULE_PREWORK_V1 = os.environ.get("RULE_PREWORK_V1", "1") not in ("0", "false", "False", "off", "")
+
+
+def _rule_prework_text(t):
+    """size: 작음 + 사실 카드에 확인된 파일이 있으면 LLM 없이 로컬 템플릿을 돌려준다. 아니면 ''."""
+    if not RULE_PREWORK_V1:
+        return ""
+    sz = (field(t, "size") or field(t, "규모") or "").strip()
+    if sz not in ("작음", "소형", "작은"):
+        return ""
+    if "## 🧾 지원팀 사실 카드" not in t:
+        return ""
+    card = t.split("## 🧾 지원팀 사실 카드", 1)[1][:4000]
+    if "### 확인한 것" not in card:
+        return ""
+    conf = card.split("### 확인한 것", 1)[1].split("###", 1)[0]
+    if " 있음" not in conf:
+        return ""
+    files = [x.strip() for x in re.findall(r"`([\w\-./]+\.(?:py|js|html))`", conf)]
+    if not files:
+        fs = field(t, "files") or field(t, "target_file") or ""
+        files = [x.strip() for x in fs.split(",") if x.strip()]
+    if not files:
+        return ""
+    return ("규칙 기반 0원 선작업(LLM 미호출): 대상 파일 " + ", ".join("`%s`" % f for f in files[:3]) +
+            " — 사실 카드 '확인한 것' 칸 근거. 수정 전 `.bak_YYYYMMDD` 백업, 수정 후 `python3 -m py_compile` 확인.")
+# === /RULE_PREWORK_V1 ===
+
 def run_team(team, keys, h, limit=None, dry=False, loop=None):
     cfg = TEAMS[team]
     if loop is None:
         loop = load_loop()
     available = {i + 1 for i, name in enumerate(cfg["key_names"]) if keys.get(name)}
     cands = front_tickets(team, loop)
+    # [RULE_PREWORK_V1] 소형·단순 티켓은 LLM 대신 규칙 템플릿을 붙인다(0토큰)
+    if not dry and RULE_PREWORK_V1:
+        _keep = []
+        for _c in cands:
+            _txt = _rule_prework_text(_c[3])
+            if _txt and _c[2].parent.name == "대기" and _c[2].exists():
+                attach(team, _c[2], _c[4], {"text": _txt})
+                loop.setdefault("rule_prework", {})["%s:%s" % (team, _c[4])] = now().isoformat(timespec="seconds")
+            else:
+                _keep.append(_c)
+        cands = _keep
     late_waiting=0
     for pr,mt,f,t,pid in cands:
         seen=_parse_iso(loop["candidates"].get(f"{team}:{pid}",{}).get("first_seen",""))

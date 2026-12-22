@@ -35,7 +35,13 @@ ROOT = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
 
 
 def _load_qb():
-    import queue_board as qb
+    qb = sys.modules.get("queue_board")
+    if qb is None:
+        m = sys.modules.get("__main__")
+        if m is not None and hasattr(m, "_ticket_files") and hasattr(m, "_active_lock_exempt"):
+            qb = m
+        else:
+            import queue_board as qb
     import queue_db as qdb
     return qb, qdb
 

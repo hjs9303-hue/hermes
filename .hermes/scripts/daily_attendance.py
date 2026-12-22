@@ -134,8 +134,74 @@ def _load_prev():
         return {}
 
 
+def check_sessions(dry_run=False):
+    """09:50 매일: 카카오·네이버 로그인 쿠키 유효성만 0원 사전 점검."""
+    from playwright.sync_api import sync_playwright
+
+    os.makedirs(PROFILE, exist_ok=True)
+    checks = [
+        ("kakao_session", "https://accounts.kakao.com/weblogin/account/info", ("NID_AUT",)),
+        ("naver_session", "https://nid.naver.com/user2/help/myInfo?lang=ko_KR", ("NID_AUT", "NID_SES")),
+    ]
+    out = {"ts": _now(), "dry_run": dry_run, "sessions": {}}
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            PROFILE,
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        cookies = ctx.cookies()
+        cookie_names = {c.get("name") for c in cookies if not c.get("expires") or c.get("expires", 0) == -1 or c.get("expires", 0) > time.time()}
+        page = ctx.new_page()
+        for key, url, _ in checks:
+            st = "active"
+            why = "ok"
+            try:
+                page.goto(url, timeout=20000, wait_until="domcontentloaded")
+                time.sleep(1.5)
+                cur = page.url or ""
+                txt = ""
+                try:
+                    txt = page.inner_text("body")[:2000]
+                except Exception:
+                    pass
+                if key == "naver_session":
+                    has_cookie = ("NID_AUT" in cookie_names) or ("NID_SES" in cookie_names)
+                    if "nidlogin" in cur or (not has_cookie and "로그인" in txt):
+                        st = "expired"
+                        why = "네이버 로그인 풀림(재로그인 필요)"
+                else:
+                    if "login" in cur.lower() or ("카카오계정" in txt and "로그인" in txt and "로그아웃" not in txt):
+                        st = "expired"
+                        why = "카카오 로그인 풀림(재로그인 필요)"
+            except Exception as e:
+                st = "expired"
+                why = f"점검오류:{type(e).__name__}"
+            out["sessions"][key] = {"status": st, "reason": why}
+        ctx.close()
+
+    try:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import account_health as _ah
+        for key, info in out["sessions"].items():
+            if info["status"] == "expired":
+                _ah.record_account_event(
+                    key, status_code=401, state="expired",
+                    reason=info["reason"], source="session_precheck_0950",
+                    notify=(not dry_run), dry_run=dry_run,
+                )
+            else:
+                _ah.mark_active_if_tracked(key, source="session_precheck_0950")
+    except Exception:
+        pass
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
 def main(argv):
     dry_run = "--dry-run" in argv
+    if "--check-sessions" in argv:
+        return check_sessions(dry_run=dry_run)
     only = None
     if "--site" in argv:
         i = argv.index("--site")

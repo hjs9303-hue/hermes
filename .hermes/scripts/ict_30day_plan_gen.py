@@ -8,6 +8,62 @@ import json, os, re, sys, random, html, subprocess, shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# ── 261221-ICT-UPG2: 공용 모듈 연결(없으면 기존 로컬 구현으로 폴백) ──
+try:
+    import ict_quiz_gen as _qg
+except Exception:
+    _qg = None
+try:
+    import ict_day_evidence as _de
+except Exception:
+    _de = None
+try:
+    import textbook_assets as _ta
+except Exception:
+    _ta = None
+
+# 13축 → textbook_assets.svg_diagram 6종 매핑
+AXIS_SVG_KIND = {
+    "FVG": "fvg", "Order Block": "order_block", "Liquidity": "liquidity_sweep",
+    "BOS/MSS": "bos_choch", "Premium/Discount": "ote_fib",
+    "Supply/Demand": "order_block", "Killzone/Session": "killzone_bar",
+    "Risk/Reward": "ote_fib", "Support/Resistance": "liquidity_sweep",
+    "Trend": "bos_choch", "Candle": "liquidity_sweep", "Volume": "bos_choch",
+    "Backtest": "bos_choch",
+}
+
+
+def svg_for_day(day, axis, title):
+    """공용 textbook_assets.svg_diagram 우선, 실패하면 기존 svg_for 폴백."""
+    kind = AXIS_SVG_KIND.get(axis)
+    if _ta is not None and kind:
+        try:
+            svg = _ta.svg_diagram(kind, title=f"Day {day} · {title}")
+            if svg and svg.lstrip().startswith("<svg"):
+                return svg, kind
+        except Exception:
+            pass
+    return svg_for(day, axis, title), None
+
+
+def slot_from_evidence(ev):
+    """day_evidence 한 Day → 6슬롯 근거 카드(교재 본문이 쓰는 모양)."""
+    if not ev:
+        return None
+    def q(lst, n=2):
+        return [it["quote"] for it in (lst or [])[:n]]
+    numeric = [it for it in (ev.get("cases") or []) if any(ch.isdigit() for ch in it["quote"])]
+    slot = {
+        "원리": q(ev.get("principles")),
+        "비유": q(ev.get("analogies")),
+        "판별조건": q(ev.get("cases")),
+        "함정": q(ev.get("counterexamples")),
+        "영상인용": [f"[{it['t']}] \"{it['quote']}\" — {it['vid']}"
+                     for it in (ev.get("quotes") or [])[:3]],
+        "수치사례": [it["quote"] for it in numeric[:2]] or q(ev.get("cases"), 1),
+    }
+    return {k: v for k, v in slot.items()}
+
 SRC = Path("/mnt/nas_10tb/hermes/02_투자_자산/투자자료/02_소화_텍스트/external_feeds/ict_circle")
 OUT_MD = SRC / "02_ict_circle_30일_플랜_교재.md"
 OUT_DIR = Path.home() / ".hermes/data/invest_overlay/ict"
@@ -447,6 +503,19 @@ def main():
     by_id = {v["id"]: v for v in vids}
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "svg").mkdir(exist_ok=True)
+    # 261221-ICT-UPG2: day_evidence 를 먼저 조립해 교재 본문 근거로 쓴다
+    ev_path = OUT_DIR / "day_evidence.json"
+    ev_stats, _evs = {}, []
+    if _de is not None:
+        try:
+            _evs = _de.build_all(DAYS, vids, by_id, AXIS_KW)
+            _payload = _de.write_json(_evs, ev_path)
+            ev_stats = dict(_payload.get("stats") or {})
+            print(f"day_evidence {ev_path} {ev_path.stat().st_size}B stats={ev_stats}")
+        except Exception as _e:
+            print(f"day_evidence 실패: {_e}")
+            _evs = []
+
     used, days, md = {}, [], []
     md.append("# ICT 30일 공부 플랜 교재 (@ict_circle 72편 기반)\n")
     md.append("- 원천: 같은 폴더 색인 `00_ict_circle_전영상_목록_및_개념색인.md` + 대본 72편 `[MM:SS]` (0토큰 정적 파싱, 삭제 0건)")
@@ -458,25 +527,37 @@ def main():
         axis, title, kws, principle, analogy, checks, traps = spec
         day = i + 1
         videos = pick_videos(vids, axis, kws, used)
-        svg = svg_for(day, axis, title)
+        svg, svg_kind = svg_for_day(day, axis, title)
         (OUT_DIR / "svg" / f"day{day:02d}.svg").write_text(svg, encoding="utf-8")
-        ev_slot = build_evidence_slot(day, spec, videos, by_id)
+        ev_slot = None
+        if _evs and i < len(_evs):
+            ev_slot = slot_from_evidence(_evs[i])
+        if not ev_slot:
+            ev_slot = build_evidence_slot(day, spec, videos, by_id)
         drills = [
           {"type": "찾기", "prompt": f"최근 차트 3개에서 '{title}' 장면을 찾아 날짜·시간대·근거를 기록하라. 없으면 '없음'이라고 적어라."},
           {"type": "반례", "prompt": f"겉보기엔 맞지만 함정({traps[0]})에 해당하는 반례 1개를 찾아 왜 무효인지 적어라."},
           {"type": "계획", "prompt": "가상 진입 계획을 세워라: 진입 구간 / 손절(구조 기준) / 목표(유동성 기준) / 손익비. 손익비 2 미만이면 '패스'로 기록하라. 실거래 금지."}]
-        quiz = quiz_for(i, spec, DAYS)
+        if _qg is not None:
+            try:
+                quiz = _qg.build_quiz(i, spec, DAYS, day_id=f"day{day:02d}")
+            except Exception as _e:
+                print(f"quiz_gen 실패 Day{day}: {_e}")
+                quiz = quiz_for(i, spec, DAYS)
+        else:
+            quiz = quiz_for(i, spec, DAYS)
         d = {"day": day, "axis": axis, "title": title, "principle": principle, "analogy": analogy,
              "checklist": checks, "traps": traps, "videos": videos, "drills": drills, "quiz": quiz,
              "evidence_slot": ev_slot,
-             "svg": f"svg/day{day:02d}.svg", "frame": None, "frame_note": "캡처 안 함",
+             "svg": f"svg/day{day:02d}.svg", "svg_kind": svg_kind, "frame": None, "frame_note": "캡처 안 함",
              "progress_key": "ict_30d_progress"}
         d["sections"] = build_sections(d)
         days.append(d)
         md.append(f"\n## Day {day} — {title} ({axis})\n")
         md.append(f"### 1. {SECTIONS[0]}\n{d['sections'][SECTIONS[0]]}")
         md.append(f"### 2. {SECTIONS[1]}\n{d['sections'][SECTIONS[1]]}")
-        md.append(f"### 3. {SECTIONS[2]}\n{d['sections'][SECTIONS[2]]}\n\n{svg}")
+        md.append(f"### 3. {SECTIONS[2]}\n{d['sections'][SECTIONS[2]]}\n\n"
+                  f"![Day {day} 도식](svg/day{day:02d}.svg)")
         md.append(f"### 4. {SECTIONS[3]}\n{d['sections'][SECTIONS[3]]}")
         md.append(f"### 5. {SECTIONS[4]}\n{d['sections'][SECTIONS[4]]}")
         md.append(f"### 6. {SECTIONS[5]}\n{d['sections'][SECTIONS[5]]}\n\n대표 영상 구간:\n" + "\n".join(
@@ -497,11 +578,12 @@ def main():
             for d, fr in zip(days, ex.map(capture_frame, days)):
                 d["frame"] = fr
         print("frames", sum(1 for d in days if d["frame"]), "/30")
-    data = {"schema": "ict_30day_plan/v2", "ticket": "261221-ICT-PLAN30-V2", "enabled": enabled,
+    data = {"schema": "ict_30day_plan/v2", "ticket": "261221-ICT-UPG2", "enabled": enabled,
             "flag_env": "ICT_DRILL_V1", "quality_flag_env": "ICT_QUALITY_V1",
             "app_scope": "/invest only (study.html 혼입 0)",
             "progress_storage": "localStorage['ict_30d_progress']", "source_videos": len(vids),
             "evidence_slots": list(SLOT_KEYS),
+            "day_evidence": "day_evidence.json", "day_evidence_stats": ev_stats,
             "axes": sorted({d['axis'] for d in days}), "days": days}
     OUT_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     # 대시보드 API 가 읽는 자리에도 같은 JSON 을 둔다 (SSOT: invest_overlay 원본 → 대시보드 복사)

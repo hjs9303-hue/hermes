@@ -8,7 +8,9 @@
   폴백만 돌았다.
 
 하는 일:
-  1) 설정에 등재된 nvidia 모델을 업스트림에 직접 찔러 본다(max_tokens=8).
+  0) 먼저 프록시 /health(127.0.0.1:18081)를 읽는다 — 0원. 프로바이더가 정상이고
+     격리 의심 모델도 없으면 업스트림 프로브를 통째로 생략한다(261222-ZERO-ALL1).
+  1) 격리 의심 모델만 업스트림에 직접 찔러 본다(max_tokens=8).
   2) DEGRADED / 400 / not found 면 llm_proxy_health.json 에 30분 격리를 미리 써서
      프록시가 그 모델을 첫 후보로 붙잡지 않게 한다.
   3) 상태가 바뀔 때만 텔레그램으로 알린다(같은 내용 반복 금지).
@@ -34,14 +36,17 @@ REPORT = HOME / "runtime" / "reports" / "model_health_watch_latest.json"
 ALERT = HOME / "scripts" / "send_telegram_alert.py"
 ENV = HOME / ".env"
 UPSTREAM = "https://integrate.api.nvidia.com/v1/chat/completions"
+PROXY_HEALTH = "http://127.0.0.1:18081/health"
 QUARANTINE_SEC = 1800
+SHM_QUARANTINE = Path("/dev/shm/model_quarantine.json")
+TIMEOUT_STREAK_LIMIT = 3
+TIMEOUT_QUARANTINE_SEC = 600
 
 # 감시할 모델: 설정 파일에 적힌 것 + 항상 보는 핵심 후보
 # 2026-12-13: 업스트림에서 내려간 모델(bolt-e4b·step-5-preview)은 ALWAYS 에서도 뺐다.
 # 여기 남겨 두면 매 실행마다 '죽은 모델'로 다시 격리 기록을 써서 진짜 장애가 묻힌다.
 ALWAYS = [
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-    "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "z-ai/glm-5.3-flash",
 ]
@@ -121,6 +126,9 @@ def probe(model: str, key: str) -> tuple[str, float, str]:
             return "missing", time.time() - t0, f"HTTP {e.code} 모델 없음"
         return "error", time.time() - t0, f"HTTP {e.code}"
     except Exception as e:  # noqa: BLE001
+        _reason = str(getattr(e, "reason", e)).lower()
+        if isinstance(e, TimeoutError) or "timed out" in _reason or "timeout" in _reason:
+            return "timeout", time.time() - t0, type(e).__name__
         return "error", time.time() - t0, type(e).__name__
 
 
@@ -172,6 +180,60 @@ def alert(msg: str) -> None:
         pass
 
 
+
+def update_timeout_quarantine(results: dict, state: dict, now: float | None = None,
+                              path: Path = SHM_QUARANTINE) -> dict:
+    """연속 3회 Timeout 모델을 /dev/shm/model_quarantine.json 에 원자 기록(600초).
+    ok 응답이면 연속 횟수 초기화 + 격리 해제. 반환: 갱신된 state."""
+    now = time.time() if now is None else now
+    streaks = dict(state.get("timeout_streak") or {})
+    try:
+        quarantine = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        quarantine = {}
+    quarantine = {m: e for m, e in quarantine.items()
+                  if float((e or {}).get("until", 0) or 0) > now}
+    for model, r in results.items():
+        status = (r or {}).get("status")
+        if status == "timeout":
+            streaks[model] = int(streaks.get(model, 0)) + 1
+            if streaks[model] >= TIMEOUT_STREAK_LIMIT:
+                quarantine[model] = {"until": now + TIMEOUT_QUARANTINE_SEC,
+                                     "streak": streaks[model], "updated_at": now,
+                                     "reason": "model_health_watch: 연속 timeout"}
+        elif status == "ok":
+            streaks[model] = 0
+            quarantine.pop(model, None)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(quarantine, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+    state = dict(state); state["timeout_streak"] = streaks
+    return state
+
+
+def read_proxy_health() -> dict | None:
+    """프록시 /health 0원 조회. 실패하면 None(그때만 업스트림 프로브로 넘어간다).
+
+    반환: {"providers": {이름: {...}}, "suspicious": {모델: 이유}} — suspicious 는
+    지금 격리 중이거나 error_count>0 인 프로바이더의 모델만 담는다.
+    """
+    try:
+        with urllib.request.urlopen(PROXY_HEALTH, timeout=6) as r:
+            data = json.loads(r.read())
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict):
+        return None
+    providers = {k: v for k, v in data.items() if isinstance(v, dict)}
+    suspicious: dict[str, str] = {}
+    for name, p in providers.items():
+        if p.get("healthy") is False or p.get("disabled_reason"):
+            suspicious[name] = p.get("disabled_reason") or "unhealthy"
+        for m, q in (p.get("quarantined_models") or {}).items():
+            suspicious[m] = f"quarantined {int(float(q.get('remaining_seconds', 0) or 0))}s"
+    return {"providers": providers, "suspicious": suspicious}
+
+
 def main() -> int:
     keys = load_keys()
     if not keys:
@@ -180,9 +242,44 @@ def main() -> int:
     key = keys[0]
     skip = excluded_models()
     models = [m for m in dict.fromkeys(ALWAYS + configured_models()) if m not in skip]
-    results = {}
-    dead = []
-    for m in models:
+
+    health = read_proxy_health()
+    results: dict = {}
+    dead: list[str] = []
+    if health is not None and not health["suspicious"]:
+        # 0원 경로: 프록시가 모든 프로바이더 정상·격리 없음 → 업스트림 호출 생략
+        prev = load_state()
+        prev = update_timeout_quarantine(
+            {m: {"status": "ok"} for m in models}, prev)
+        prev_dead = set(prev.get("dead") or [])
+        if prev_dead:
+            alert("[헤르메스 모델 감시]\n모델 복구: " + ", ".join(sorted(prev_dead)))
+        save_state({**prev, "dead": [], "checked_at": time.time(),
+                    "source": "proxy_health"})
+        REPORT.parent.mkdir(parents=True, exist_ok=True)
+        REPORT.write_text(json.dumps(
+            {"checked_at": time.time(), "dead": [], "source": "proxy_health",
+             "skipped_upstream": True,
+             "providers": {k: {"healthy": v.get("healthy"),
+                               "keys": v.get("keys"),
+                               "error_count": v.get("error_count")}
+                           for k, v in health["providers"].items()}},
+            ensure_ascii=False, indent=1), encoding="utf-8")
+        print("proxy_health ok (0원) — 업스트림 프로브 생략")
+        return 0
+
+    probe_targets = models
+    if health is not None:
+        model_hits = [m for m in models if m in health["suspicious"]]
+        provider_hits = [k for k in health["suspicious"] if k not in models]
+        if model_hits:
+            probe_targets = model_hits
+        elif provider_hits:
+            probe_targets = models  # 프로바이더 단위 이상 → 소속 모델 전수 확인
+        print("proxy_health 의심:", ", ".join(sorted(health["suspicious"])) or "-",
+              "→ 프로브 대상", len(probe_targets), "개")
+
+    for m in probe_targets:
         status, secs, note = probe(m, key)
         results[m] = {"status": status, "seconds": round(secs, 1), "note": note}
         if status in ("degraded", "missing"):
@@ -190,8 +287,8 @@ def main() -> int:
         print(f"{m} {status} {secs:.1f}s {note}")
 
     pre_quarantine(dead)
-
     prev = load_state()
+    prev = update_timeout_quarantine(results, prev)
     prev_dead = set(prev.get("dead") or [])
     now_dead = set(dead)
     newly = sorted(now_dead - prev_dead)
@@ -206,7 +303,7 @@ def main() -> int:
     if lines:
         alert("[헤르메스 모델 감시]\n" + "\n".join(lines))
 
-    save_state({"dead": sorted(now_dead), "checked_at": time.time()})
+    save_state({**prev, "dead": sorted(now_dead), "checked_at": time.time()})
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps({"checked_at": time.time(), "dead": sorted(now_dead),
                                   "results": results}, ensure_ascii=False, indent=1),

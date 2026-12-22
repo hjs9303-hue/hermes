@@ -26,7 +26,7 @@ SCRIPTS = os.path.expanduser('~/.hermes/scripts')
 LEGAL = {('대기', '진행'), ('진행', '검증'), ('검증', '완료'), ('진행', '보류'),
          ('보류', '진행'), ('대기', '보류'), ('진행', '대기'), ('검증', '진행')}
 FOLDER_STATE = {'대기': '대기', '진행중': '진행', '보류': '보류', '완료': '완료'}
-STATE_FOLDER = {'대기': '대기', '진행': '진행중', '검증': '진행중', '보류': '보류', '완료': '완료'}
+STATE_FOLDER = {'대기': '대기', '진행': '진행중', '검증': '진행중', '보류': '대기', '완료': '완료'}  # 2026-12-22 보류 폐지: 보류 동사는 대기+blocked_reason
 
 
 def now():
@@ -152,7 +152,7 @@ def cmd_state(a):
 # ---- 저장소 경유 쓰기 (2026-12-13 파일럿: md는 화면, 저장소가 원본) ----
 STORE_DB = os.path.expanduser('~/.hermes/hq/state.db')
 STORE_SRC = '/home/fred9303/.hermes/local_queue/백로그_큐/제안함/복리구조-시제품'
-_MAP = {'대기': '대기', '진행중': '진행', '완료': '완료', '보류': '보류', '취소': '반납'}
+_MAP = {'대기': '대기', '진행중': '진행', '완료': '완료', '보류': '대기', '취소': '반납'}
 
 
 def store_sync(tid, md_state, actor, reason, title=''):
@@ -542,7 +542,7 @@ def main():
     if (cur, target[0] if a.verb != '재개' else '진행') not in LEGAL and a.verb != '완료':
         print('불법 전이: %s → %s (%s)' % (cur, target[0], a.verb))
         return 1
-    extra = {'blocked_at': now(), 'blocked_reason': a.reason or '이유 미기재'} if a.verb == '보류' else \
+    extra = {'blocked_at': now(), 'blocked_reason': a.reason or '이유 미기재', 'ready': 'false'} if a.verb == '보류' else \
             {'completed_at': now(), 'work_done_at': (r['meta'].get('work_done_at') or now()), 'work_done_by': (r['meta'].get('work_done_by') or a.who or ''), 'summary': a.summary[:200]}
     move(r, target[-1], extra, a.apply)
     if a.verb == '보류' and a.apply and a.ask_agent:

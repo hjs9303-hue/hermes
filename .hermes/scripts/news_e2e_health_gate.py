@@ -61,11 +61,26 @@ def newspipe_3stage_check() -> dict:
     return checks
 
 
+def _looks_transient(output: str) -> bool:
+    # 261213-1061: 다시 시도해서 나아질 수 있는 실패만 골라낸다.
+    text = (output or "").lower()
+    markers = ("readtimeout", "timed out", "timeout", "503 service unavailable",
+               "connection reset", "connection aborted", "temporarily unavailable")
+    return any(m in text for m in markers)
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class _GateDone(Exception):
+    pass
+
+
 def main() -> int:
+    # 261222-ZERO-ALL1: 0원 점검(타이머·화면 200)이 통과하면 LLM 실호출을 생략한다.
+    # 실제 LLM까지 봐야 할 때는 --real-llm 을 붙인다.
+    real_llm = "--real-llm" in sys.argv[1:]
     try:
         timeout = timeout_seconds()
         retry_limit = retries()
@@ -85,7 +100,16 @@ def main() -> int:
     }
 
     try:
-        np_chk = {}
+        np_chk = newspipe_3stage_check()
+        result["newspipe_3stage"] = np_chk
+        if np_chk.get("all_ok") and not real_llm:
+            result["status"] = "PASS"
+            result["exit_code"] = 0
+            result["llm_skipped"] = True
+            result["reason"] = "0원 점검 통과로 LLM 실호출 생략 (--real-llm 으로 강제 실행)"
+            result["attempts"].append({"attempt": 0, "exit_code": 0,
+                                       "status": "PASS", "at": now()})
+            raise _GateDone
         output = ""
         for attempt in range(1, retry_limit + 2):
             completed = subprocess.run(
@@ -109,9 +133,15 @@ def main() -> int:
             # 통과했거나, 화면 점검이 깨진 경우(재시도로 안 고쳐짐)에는 더 돌지 않는다.
             if result["status"] == "PASS" or not np_chk.get("all_ok"):
                 break
+            # 261213-1061: 일시 실패(타임아웃·503·연결 끊김)만 한 번 더. 404 같은 설정 오류는
+            # 다시 돌아도 같은 자리에서 죽으므로 시험 뉴스만 늘린다.
+            if not _looks_transient(output[-4000:]):  # 꼬리만 본다(앞쪽 JSON 키에 timeout 낱말이 있어 오판)
+                break
             if attempt <= retry_limit:
                 print(f"[news-e2e-gate] {attempt}차 실패(exit={completed.returncode}) — 일시 실패로 보고 한 번 더 시도합니다.",
                       file=sys.stderr, flush=True)
+    except _GateDone:
+        pass
     except subprocess.TimeoutExpired as exc:
         result["status"] = "FAIL"
         result["reason"] = f"timeout after {timeout}s"
@@ -134,7 +164,22 @@ def main() -> int:
             os.unlink(tmp_name)
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if result["status"] == "PASS" else 1
+    rc = 0 if result["status"] == "PASS" else 2
+    try:
+        import sys as _sys
+        _sys.path.insert(0, os.path.expanduser("~/.hermes/shared/lib"))
+        import exit_contract as _ec, receipt as _rcpt
+        rc = _ec.finish_code(0 if result["status"] == "PASS" else 1)
+        _rcpt.write_receipt(
+            "hermes-news-e2e-smoke",
+            rc,
+            int(result.get("elapsed_ms", 0) or 0),
+            summary=f"status={result.get('status')} reason={result.get('reason','')}",
+            error_tail=str(result.get("output_tail", ""))[-500:],
+        )
+    except Exception:
+        rc = 0 if result["status"] == "PASS" else 1
+    return rc
 
 
 if __name__ == "__main__":

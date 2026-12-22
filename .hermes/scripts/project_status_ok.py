@@ -26,7 +26,11 @@ if not u.is_file():
     fails.append('hermes-reconcile.service 없음')
 else:
     t = u.read_text(encoding='utf-8')
-    if 'project_status.py' not in t:
+    # 2026-12-22: ExecStartPost 는 reconcile_post_async.py 를 거쳐
+    # project_status.py 를 부르는 구조로 바뀌었다. 둘 중 하나면 통과.
+    _post = HOME / '.hermes/scripts/reconcile_post_async.py'
+    _chain = _post.is_file() and 'project_status.py' in _post.read_text(encoding='utf-8')
+    if 'project_status.py' not in t and not ('reconcile_post_async.py' in t and _chain):
         fails.append('ExecStartPost 에 project_status.py 없음')
     if 'ExecStartPost=-' not in t:
         fails.append('ExecStartPost 형식 아님')
@@ -46,8 +50,11 @@ try:
     pd.mkdir(parents=True); (base / 'Q/완료').mkdir(parents=True)
     (pd / 'plan.md').write_text(
         '---\nstatus: "open"\n---\n\n## 연결 티켓\n- 261215-901\n', encoding='utf-8')
-    (base / 'Q/queue_state.json').write_text(
-        json.dumps({'items': [{'id': '261215-901', 'where': '완료'}]}), encoding='utf-8')
+    import sqlite3
+    _con = sqlite3.connect(base / 'Q/queue.db')
+    _con.execute("CREATE TABLE tickets(filename TEXT, id TEXT, folder TEXT)")
+    _con.execute("INSERT INTO tickets VALUES('완료/x.md','261215-901','완료')")
+    _con.commit(); _con.close()
     env = dict(os.environ, PROJECTS_ROOT=str(base / 'P'), QUEUE_ROOT=str(base / 'Q'))
     r = subprocess.run([sys.executable, str(p)], capture_output=True, text=True, env=env)
     body = (pd / 'plan.md').read_text(encoding='utf-8')

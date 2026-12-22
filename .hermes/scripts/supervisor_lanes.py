@@ -246,6 +246,27 @@ def _intentional_stop(p):
     return ""
 
 
+def _claimed_worker_alive(p):
+    """261223-16 (제안800 C안): 대기로 돌아온 티켓의 claimed_by 담당이 agent_state 상
+    실제로 일하는 중(working + PID 생존)이면 확정 배정을 건너뛴다."""
+    try:
+        t = open(p, encoding="utf-8", errors="replace").read(1200)
+        m = re.search(r'(?m)^claimed_by:\s*"?([^"\n]+)"?', t)
+        who = (m.group(1).strip() if m else "")
+        if not who or who in ("any", "미정", "none", "null"):
+            return ""
+        import sys as _sys
+        _sd = os.path.expanduser("~/.hermes/scripts")
+        if _sd not in _sys.path:
+            _sys.path.insert(0, _sd)
+        import agent_state as _as
+        verdict, rec = _as.is_working(who)
+        if verdict == "alive":
+            return "담당 생존 " + who
+    except Exception:
+        pass
+    return ""
+
 def _active_ids():
     """진행중/<누군가>/ 에 지금 있는 티켓 번호(대문자) 집합. 261219-041: 같은 id 사본이 새로 생기는 것을 막는다."""
     ids = set()
@@ -277,6 +298,10 @@ for _p in waiting_all:
     if not _why:
         _hits=[x for x in _declared_files(_p) if x in busy_files]
         if _hits: _why="동일 파일 충돌 "+_hits[0]
+    if not _why:
+        # 261223-16 (제안800 C안): 대기로 돌아온 티켓의 claimed_by 담당이 아직 살아 일하는 중이면
+        # 확정 배정 후보에서 뺀다(재배정 건너뜀).
+        _why=_claimed_worker_alive(_p)
     if _why:
         skipped[os.path.basename(_p)[:36]]=_why
     else:
@@ -401,6 +426,76 @@ _assigned=[x for x in prev.get("plan",[]) if x.get("worker") and not x["worker"]
 unacked=[x for x in _assigned if x.get("ticket") in waiting_names]
 out["unacked_prev"]=unacked
 out["ack_rate_prev"]=None if not _assigned else round(1-len(unacked)/len(_assigned),2)
+_AUTO_PROGRESS_MARKERS = (
+    "자동 채움", "자동 기록", "자동추출", "자동 조립", "자동지원",
+    "확정 배정", "개선3 시작 확인", "ticket_wake", "dep_unlock",
+    "자동 병합", "자동 승격", "자동조율", "메타루프 자동 재개",
+    "유입 상한 승격", "제안함 자동 승격", "owner 폴백", "queue_board:",
+)
+
+def _parse_ts_epoch(raw):
+    if not raw:
+        return 0.0
+    s = str(raw).strip().strip('"\'')
+    if not s:
+        return 0.0
+    try:
+        return _dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return _dt.datetime.strptime(s[:19], fmt).timestamp()
+        except ValueError:
+            continue
+    return 0.0
+
+
+def _recent_activity_after_claim(p):
+    """PROP-650: claimed_at 이후 대상 파일 mtime 또는 비자동 진행 기록이 있으면 배정 보류."""
+    try:
+        t = open(p, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+    m = re.match(r"(?s)^---\n(.*?)\n---", t)
+    head = m.group(1) if m else t[:2000]
+    body = t[m.end():] if m else ""
+    mc = re.search(r'(?m)^claimed_at:\s*"?([^"\n]+)"?', head)
+    if not mc:
+        return ""
+    ca_ts = _parse_ts_epoch(mc.group(1))
+    if ca_ts <= 0:
+        return ""
+    _bases = (
+        os.path.expanduser("~/.hermes/scripts"),
+        "/home/fred9303/.hermes/services/runtime/dashboard",
+        "/mnt/nas_10tb/hermes/04_에이전트_협업",
+    )
+    for k in ("files", "target", "target_file"):
+        mf = re.search(r'(?m)^%s:\s*(.+)$' % k, head)
+        if not mf:
+            continue
+        raw = mf.group(1).strip().strip('"\'')
+        for item in re.split(r"[,|]", raw):
+            item = item.strip().strip('"\'')
+            if not item:
+                continue
+            cands = [item] if os.path.isabs(item) else [os.path.join(b, item) for b in _bases]
+            for c in cands:
+                try:
+                    if os.path.isfile(c) and os.path.getmtime(c) > ca_ts:
+                        return "최근 파일 변경(" + os.path.basename(c) + ")"
+                except OSError:
+                    continue
+    for line in body.splitlines():
+        if any(mk in line for mk in _AUTO_PROGRESS_MARKERS):
+            continue
+        for tm in re.finditer(r'(20[0-9]{2}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:\+[0-9]{2}:[0-9]{2})?)', line):
+            ts = _parse_ts_epoch(tm.group(1))
+            if ts > ca_ts:
+                return "최근 비자동 진행 기록"
+    return ""
+
 # 확정 배정: 빈 담당자에게 배정된 티켓은 알림이 아니라 진행중 폴더로 직접 옮긴다
 _confirmed=[]
 _active_now=_active_file_targets()
@@ -434,6 +529,15 @@ for x in plan:
                     _why2 = "동일 파일 충돌 " + _h2[0]
             if _why2:
                 out.setdefault("skip_gate_confirmed", []).append(x["ticket"][:50] + " · " + _why2[:40])
+                continue
+            _act_why = _recent_activity_after_claim(src)
+            if _act_why:
+                out.setdefault("skip_recent_activity_confirmed", []).append(x["ticket"][:50] + " · " + _act_why[:40])
+                continue
+            # 261223-16: 원 담당이 아직 살아 일하는 중이면 확정 배정하지 않는다(생존 확인).
+            _alive_why = _claimed_worker_alive(src)
+            if _alive_why:
+                out.setdefault("skip_alive_worker_confirmed", []).append(x["ticket"][:50] + " · " + _alive_why[:40])
                 continue
         except OSError:
             pass

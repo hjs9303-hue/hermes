@@ -1,0 +1,358 @@
+        <div id="tab-ops" class="view-content">
+            <div class="pills-container" style="margin-bottom: 10px;">
+                <div class="pills">
+                    <a href="/collab.html" class="pill-btn" style="text-decoration: none;">협업 · 백로그 열기 →</a>
+                </div>
+            </div>
+
+            <!-- 운영상황 하위 뷰 전환 탭바 -->
+                        <div class="ops-subtab-bar" style="display:flex; gap:8px; margin-bottom:14px; background:rgba(30,41,59,0.6); padding:4px; border-radius:10px; border:1px solid var(--border); overflow-x:auto;">
+                            <button id="ops-subtab-btn-system" class="pill-btn active" style="flex:1; min-width:110px; padding:8px 12px; font-size:0.85rem; font-weight:600;" data-act="switchOpsSubTab" data-arg="system"> 시스템 & 봇</button>
+                            <button id="ops-subtab-btn-health" class="pill-btn" style="flex:1; min-width:110px; padding:8px 12px; font-size:0.85rem; font-weight:600;" data-act="switchOpsSubTab" data-arg="health"> 헬스체크 & 복구</button>
+                            <button id="ops-subtab-btn-cron" class="pill-btn" style="flex:1; min-width:110px; padding:8px 12px; font-size:0.85rem; font-weight:600;" data-act="switchOpsSubTab" data-arg="cron"> 자동화 (크론·타이머)</button>
+                            <button id="ops-subtab-btn-resource" class="pill-btn" style="flex:1; min-width:110px; padding:8px 12px; font-size:0.85rem; font-weight:600;" data-act="switchOpsSubTab" data-arg="resource"> 리소스 모니터</button>
+                            <button id="ops-subtab-btn-session" class="pill-btn" style="flex:1; min-width:110px; padding:8px 12px; font-size:0.85rem; font-weight:600;" data-act="switchOpsSubTab" data-arg="session"> 세션 연속성</button>
+                            <button id="ops-subtab-btn-approvals" class="pill-btn" style="flex:1; min-width:110px; padding:8px 12px; font-size:0.85rem; font-weight:600;" data-act="switchOpsSubTab" data-arg="approvals"> 승인 히스토리</button>
+                        </div>
+
+                        <!-- 자동화 전용 탭 섹션 -->
+                        <div id="ops-subtab-cron" style="display:none;">
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title"> 헤르메스 자동화 정기 작업 (크론 6개)</span>
+                                    <span class="badge status-ok" id="ops-cron-active-badge">6개 가동 중</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    실제 crontab에 등록되어 24시간 백그라운드로 자동 실행되는 일일 브리핑, 센티널 치유, 뉴스 수집 및 긴급 알림 파이프라인입니다.
+                                </div>
+                                <div id="ops-cron-jobs-list" style="display:flex; flex-direction:column; gap:8px;">
+                                    <div class="muted">크론 작업 목록을 불러오는 중…</div>
+                                </div>
+                            </div>
+
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title"> 자동화·타이머 (상태기반 · 타이머기반 2분류)</span>
+                                    <span class="badge status-ok" id="ops-timers-active-badge">불러오는 중…</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    상태기반 계열(초인종형: 변경이 생기면 깨우는 훅·변경감지)과 타이머기반 계열(알람시계형: 정해진 시각·간격 + 비상 안전망)로 묶어 각 개수·켜짐/대기 상태·최근 발동 시각을 보여 줍니다.
+                                </div>
+                                <div id="ops-timers-jobs-list" style="display:flex; flex-direction:column; gap:8px;">
+                                    <div class="muted">타이머 작업 목록을 불러오는 중…</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 리소스 모니터 탭 섹션 -->
+                        <div id="ops-subtab-resource" style="display:none;">
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">디스크 사용량 현황</span>
+                                    <span class="badge status-ok" id="ops-disk-status-badge">정상</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    로컬 SSD / NAS 10TB 실시간 사용량 및 트렌드입니다. 임계치 초과 시 자동 알림이 발송됩니다.
+                                </div>
+                                <div class="metrics-grid" style="margin-bottom: 16px;">
+                                    <div class="metric-card">
+                                        <div class="metric-num" id="ops-local-disk-pct">-</div>
+                                        <div class="metric-label">로컬 SSD 사용률</div>
+                                    </div>
+                                    <div class="metric-card">
+                                        <div class="metric-num" id="ops-local-disk-used">-</div>
+                                        <div class="metric-label">로컬 사용/전체</div>
+                                    </div>
+                                    <div class="metric-card">
+                                        <div class="metric-num" id="ops-nas-pct">-</div>
+                                        <div class="metric-label">NAS 10TB 사용률</div>
+                                    </div>
+                                    <div class="metric-card">
+                                        <div class="metric-num" id="ops-nas-used">-</div>
+                                        <div class="metric-label">NAS 사용/전체</div>
+                                    </div>
+                                </div>
+                                <div style="background: rgba(30,41,59,0.6); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 16px;">
+                                    <div style="font-weight: 600; color: #fff; margin-bottom: 8px;"> 7일/30일 트렌드</div>
+                                    <div id="ops-disk-trend" style="font-size: 0.85rem; color: var(--text-sub);">데이터 누적 중 (시계열 DB 필요)</div>
+                                </div>
+                            </div>
+
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">백업 상태 모니터</span>
+                                    <span class="badge status-ok" id="ops-backup-status-badge">정상</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    PostgreSQL 덤프(5434/5435) 최신 상태 및 크기 변화 추적입니다.
+                                </div>
+                                <div id="ops-backup-list" style="display:flex; flex-direction:column; gap:8px; margin-bottom: 16px;">
+                                    <div class="muted">백업 목록을 불러오는 중…</div>
+                                </div>
+                                <div style="background: rgba(30,41,59,0.6); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 16px;">
+                                    <div style="font-weight: 600; color: #fff; margin-bottom: 8px;"> 복원 검증 현황</div>
+                                    <div id="ops-drill-status" style="font-size: 0.85rem; color: var(--text-sub);">확인 중…</div>
+                                    <div id="ops-drill-reason" style="font-size: 0.78rem; color: var(--text-muted); margin-top:4px; line-height:1.5;">무엇을 확인해야 하는지 불러오는 중…</div>
+                                    <button class="btn-action" style="margin-top:8px; padding:4px 10px; font-size:0.75rem;" data-action="loadOps">재점검</button>
+                                </div>
+                            </div>
+
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">메모리 누수 감시</span>
+                                    <span class="badge status-ok" id="ops-memory-status-badge">정상</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    주요 프로세스(봇/게이트웨이/프록시) 메모리 증가 추세 감지입니다. 임계치 초과 시 경고.
+                                </div>
+                                <div id="ops-memory-suspicious" style="display:flex; flex-direction:column; gap:8px; margin-bottom: 16px;">
+                                    <div class="muted">감시 중… (메모리 급증 프로세스 없음)</div>
+                                </div>
+                                <div style="background: rgba(30,41,59,0.6); border: 1px solid var(--border); border-radius: 8px; padding: 12px;">
+                                    <div style="font-weight: 600; color: #fff; margin-bottom: 8px;"> 체크 설정</div>
+                                    <div style="font-size: 0.85rem; color: var(--text-sub);">임계치: 일일 +50MB 이상 증가 시 경고 / 주간 +200MB 이상 증가 시 알림</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 세션 연속성 탭 섹션 -->
+                        <div id="ops-subtab-session" style="display:none;">
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">현재 핸드오프 매니페스트</span>
+                                    <span class="badge status-ok" id="ops-handoff-status-badge">확인 중</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    다음 세션이 이어받을 수 있도록 자동 생성된 인계 문서입니다. 차단 항목, 열린 결정, 활성 전략을 포함합니다.
+                                </div>
+                                <div id="ops-handoff-current" style="background: rgba(30,41,59,0.6); border: 1px solid var(--border); border-radius: 8px; padding: 12px; max-height: 400px; overflow: auto; font-family: monospace; font-size: 0.75rem; white-space: pre-wrap;">
+                                    로드 중…
+                                </div>
+                            </div>
+
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">핸드오프 히스토리</span>
+                                    <span class="badge" id="ops-handoff-history-count">0건</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    과거 세션 인계 기록(아카이브 스냅샷 포함)입니다. 타임라인 형태로 보여줍니다.
+                                </div>
+                                <div id="ops-handoff-history-list" style="display:flex; flex-direction:column; gap:8px;">
+                                    <div class="muted">히스토리 로드 중…</div>
+                                </div>
+                            </div>
+
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">세션 워크로그</span>
+                                    <span class="badge" id="ops-worklog-status-badge">로드 중</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    현재 프로필의 세션 작업 기록(markdown)입니다.
+                                </div>
+                                <div id="ops-worklog-content" style="background: rgba(30,41,59,0.6); border: 1px solid var(--border); border-radius: 8px; padding: 12px; max-height: 400px; overflow: auto; font-family: monospace; font-size: 0.75rem; white-space: pre-wrap;">
+                                    로드 중…
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 승인 히스토리 탭 섹션 -->
+                        <div id="ops-subtab-approvals" style="display:none;">
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">승인/거절 전체 히스토리</span>
+                                    <span class="badge" id="ops-approvals-count">0건</span>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    모든 승인 및 거절 기록입니다. 최신순으로 정렬되어 있습니다.
+                                </div>
+                                <div id="ops-approvals-history-list" style="display:flex; flex-direction:column; gap:8px; max-height: 500px; overflow:auto;">
+                                    <div class="muted">히스토리 로드 중…</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 시스템 & 봇 기존 운영 섹션 -->
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">시스템 현황</span>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="triggerAction" data-arg="system_check"> 무결성 점검</button>
+                        <span class="badge status-ok" id="ops-health-badge">정상 가동</span>
+                    </div>
+                </div>
+                <div class="metrics-grid">
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-5434-cnt">-</div>
+                        <div class="metric-label">뉴스 수집량</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-5435-cnt">-</div>
+                        <div class="metric-label">지식 자료(건)</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-local-disk">-</div>
+                        <div class="metric-label">로컬 SSD 용량</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-nas-status">-</div>
+                        <div class="metric-label">NAS 10TB 용량</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-nas-4tb">-</div>
+                        <div class="metric-label">NAS 4TB 여유</div>
+                    </div>
+                    <div class="metric-card" style="cursor: pointer;" data-act="switchOpsSubTab" data-arg="cron" title="클릭하여 자동화 탭으로 바로 이동">
+                        <div class="metric-num" id="ops-cron-status">-</div>
+                        <div class="metric-label">자동화 정상 (타이머+크론)</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-llm-status">-</div>
+                        <div class="metric-label">AI 프록시</div>
+                    </div>
+                </div>
+                <div id="ops-integrity-reason" style="margin-top:8px; font-size:0.78rem; color:var(--text-muted); line-height:1.5;">무결성 점검 기준을 확인하는 중…</div>
+            </div>
+
+            <!-- 운영 팀 현황 카드 (261212-55 현행화: 유령 봇 제거, 실측 워커 표시) -->
+<style>
+    .team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+    .team-card { background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .team-card.is-warn { border-color: rgba(248,113,113,0.45); }
+    .team-card.is-hot { border-color: rgba(16,185,129,0.45); }
+    .team-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .team-name { font-weight: 700; font-size: 0.92rem; color: var(--text-title); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .team-what { font-size: 0.82rem; color: var(--text-body); overflow: hidden; text-overflow: ellipsis; }
+    .team-line { font-size: 0.74rem; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @media (max-width: 480px) {
+        .team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        .team-card { padding: 9px; gap: 3px; }
+        .team-name { font-size: 0.84rem; }
+        .team-what { font-size: 0.72rem; }
+        .team-line { font-size: 0.72rem; }
+        .team-hide-mobile { display: none !important; }
+        .team-line { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+        .team-badge-mobile { font-size: 0.72rem !important; padding: 1px 5px !important; }
+    }
+</style>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">일하는 팀 현황</span>
+                    <div class="bots-actions" style="display:flex; gap:8px; align-items:center;">
+                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="loadTeamStatus">새로고침</button>
+                        <a href="/collab.html" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; text-decoration:none;">협업판</a>
+                        <span class="badge status-ok" id="bots-overall-badge">확인 중</span>
+                    </div>
+                </div>
+                <div style="font-size: 0.85rem; color: var(--text-sub); margin-bottom: 8px; line-height: 1.5;">
+                    지금 실제로 도는 피클·키링·뮤즈·헤르메스가 어느 백로그를 잡고 있는지 보여 줍니다. 게이트웨이는 하나로 묶어 한 줄로만 적습니다.
+                </div>
+                <div id="team-alert-strip" style="display:none; margin-bottom:10px; padding:9px 12px; border-radius:8px; background: rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); font-size:0.82rem; color:var(--text-body); line-height:1.5;"></div>
+                <div id="team-gateway-row" style="margin-bottom:10px; padding:9px 12px; border-radius:8px; background: rgba(56,189,248,0.07); border:1px solid rgba(56,189,248,0.22); font-size:0.8rem; color:var(--text-body); line-height:1.6;">
+                    공유 게이트웨이 상태를 확인하는 중…
+                </div>
+                <div id="team-grid" class="team-grid"><div class="muted">팀 상태를 불러오는 중…</div></div>
+            </div>
+
+            <!-- 백업 및 복원 상태 카드 -->
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">백업 및 복원 검증</span>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; background: var(--accent); color: #fff;" data-action="triggerAction" data-arg="backup_restore_drill"> 검증 실행</button>
+                        <span class="badge status-ok" id="ops-backup-status-badge-2">-</span>
+                    </div>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    매일 새벽 자동 생성되는 운영(5434)·지식(5435) DB 덤프 및 NAS 거울 아카이브의 무결성을 실시간 점검합니다.
+                </div>
+                <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));">
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-time" style="font-size: 0.95rem;">-</div>
+                        <div class="metric-label">최근 덤프 시각</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-next" style="font-size: 0.95rem; color: var(--accent);">-</div>
+                        <div class="metric-label">다음 덤프 예정</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-5434">-</div>
+                        <div class="metric-label">5434 운영 DB</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-5435">-</div>
+                        <div class="metric-label">5435 지식 DB</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-drill" style="font-size: 0.95rem;">-</div>
+                        <div class="metric-label">모의훈련 결과</div>
+                    </div>
+                </div>
+                <div style="margin-top: 10px; padding: 10px 12px; background: rgba(255,255,255,0.03); border-radius: 8px; border: 1px solid var(--border); font-size: 0.8rem; line-height: 1.6; color: var(--text-sub);">
+                    <div>• <b>격리 실측 복원 검증:</b> <span id="ops-backup-proof" style="color: #10b981;">-</span></div>
+                    <div>• <b>자동 백업 주기:</b> 일일 DB 덤프(매일 04:00) | 전체 압축본(매주 일 03:00) | 정기 복구 모의훈련(매월 1일 02:00)</div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">브리핑 설정</span>
+                    <span class="badge">설정</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+                    모닝 브리핑 및 관심 종목, 발송 시각을 설정합니다.
+                </div>
+                <div>
+                    <button class="btn-action" style="padding: 8px 16px; font-size: 0.85rem;" data-act="switchTab" data-arg="tab-settings">설정 이동 →</button>
+                </div>
+            </div>
+
+            <!-- 파이프라인 가동 현황 (운영관리 이전) -->
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">파이프라인 현황</span>
+                    <span class="badge" id="pipeline-overall-badge">확인 중</span>
+                </div>
+                <div id="pipeline-grid" class="pipeline-grid team-grid"></div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">운영 로그 (최근 실제 기록)</span>
+                    <span class="badge">상태</span>
+                </div>
+                <div id="ops-alerts-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">기록을 확인하는 중...</div>
+                </div>
+            </div>
+            </div> <!-- End of ops-subtab-system -->
+
+                        <!-- 헬스체크 & 복구 탭 -->
+                        <div id="ops-subtab-health" style="display:none;">
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">헬스체크 현황</span>
+                                    <div style="display:flex; gap:8px; align-items:center;">
+                                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="loadHealthCheck"> 새로고침</button>
+                                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; background: var(--accent); color: #fff;" data-action="triggerAutoHeal"> 자동 복구 실행</button>
+                                        <span class="badge" id="health-overall-badge">확인 중</span>
+                                    </div>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    게이트웨이·독립 브리지 프로세스 생존·리소스·임계치 상세 점검입니다. 메모리 > 2GB / CPU > 80% 지속 시 경고.
+                                </div>
+                                <div id="health-gateway" style="margin-bottom: 16px;"></div>
+                                <div id="health-bridges" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px;"></div>
+                                <div id="health-warnings" style="margin-top: 16px; padding: 12px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 8px; display: none;">
+                                    <div style="font-weight: 600; color: #fbbf24; margin-bottom: 8px;"> 경고 항목</div>
+                                    <div id="health-warnings-list" style="font-size: 0.85rem; color: var(--text-sub);"></div>
+                                </div>
+                                <div id="health-healed" style="margin-top: 16px; padding: 12px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; display: none;">
+                                    <div style="font-weight: 600; color: #10b981; margin-bottom: 8px;"> 자동 복구 완료</div>
+                                    <div id="health-healed-list" style="font-size: 0.85rem; color: var(--text-sub);"></div>
+                                </div>
+                            </div>
+                        </div>
+

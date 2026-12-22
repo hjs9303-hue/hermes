@@ -123,8 +123,7 @@ def save_json(p, data):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, p)
-
-
+    __import__("queue_transition").mirror_path(p)  # 270 관문
 def post_event(ev):
     req = urllib.request.Request(
         EVENTS_URL, data=json.dumps(ev, ensure_ascii=False).encode(),
