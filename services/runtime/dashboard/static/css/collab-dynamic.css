@@ -1,0 +1,149 @@
+/* muse2 협업 동적 배치 (2026-12-13) 선·상자·화살표 도식화 */
+.collab-dynamic{background:var(--panel,#fff);border:1px solid var(--border,#ddd6c8);border-radius:16px;padding:16px;box-shadow:0 1px 3px rgba(26,25,21,.04)}
+.dyn-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dyn-head h2{font-size:1rem;margin:0}
+.dyn-at{font-size:.68rem;color:var(--muted,#777)}
+.dyn-fold{margin-left:auto}
+.dyn-sub{font-size:.78rem;color:var(--muted,#777);margin:6px 0 12px;line-height:1.5}
+.dyn-h{font-size:.86rem;margin:18px 0 8px}
+.dyn-note{font-size:.72rem;color:var(--muted,#777);line-height:1.55;margin:6px 0}
+.dyn-empty{border:1px dashed var(--border,#ddd6c8);border-radius:12px;padding:12px;font-size:.8rem;color:var(--muted,#777);line-height:1.55}
+.dyn-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.dyn-kpi{border:1px solid var(--border,#ddd6c8);border-radius:13px;padding:11px 12px;background:var(--panel2,#faf8f2)}
+.dyn-kpi span{display:block;font-size:.68rem;color:var(--muted,#777);font-weight:700}
+.dyn-kpi b{display:block;font-size:1.3rem;margin-top:3px}
+.dyn-flow{display:flex;align-items:stretch;gap:6px}
+.dyn-node{flex:1 1 0;border:1.5px solid #9db8a4;border-radius:13px;padding:11px 8px;text-align:center;background:#fbfdfb;min-width:0}
+.dyn-node b{display:block;font-size:.82rem}
+.dyn-node span{display:block;font-size:.68rem;color:var(--muted,#777);margin-top:4px;line-height:1.4}
+.dyn-flow-arrow{align-self:center;font-size:1rem;color:#5b7a63;font-weight:700}
+.dyn-loop{margin-top:8px;border-top:1.5px dashed #b9c6bb;padding-top:7px;text-align:center;font-size:.7rem;color:#5b7a63}
+.dyn-filters{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.dyn-filter{border:1px solid var(--border,#ddd6c8);background:var(--panel2,#faf8f2);color:var(--muted,#666);border-radius:999px;padding:6px 12px;font-size:.72rem;font-weight:700;cursor:pointer;font-family:inherit;min-height:32px}
+.dyn-filter.is-on{background:#2f5d3a;border-color:#2f5d3a;color:#fff}
+.dyn-edges{display:grid;gap:7px}
+.dyn-edge{display:grid;grid-template-columns:76px minmax(36px,1fr) 104px auto;align-items:center;gap:8px;border:1px solid var(--border,#ddd6c8);border-radius:12px;padding:9px 11px}
+.dyn-from{display:inline-flex;align-items:center;font-weight:800;font-size:.82rem;white-space:nowrap;min-width:0}
+.dyn-arrow{position:relative;height:2px;background:#8fae97;display:block}
+.dyn-arrow i{position:absolute;right:-1px;top:-3px;width:8px;height:8px;border-top:2px solid #8fae97;border-right:2px solid #8fae97;transform:rotate(45deg)}
+.dyn-to b{display:inline-flex;align-items:center;font-size:.82rem;white-space:nowrap}
+.dyn-to em{display:block;font-style:normal;font-size:.64rem;color:#6d28d9;font-weight:700;margin-top:2px;padding-left:27px}
+.dyn-edge-meta{font-size:.68rem;color:var(--muted,#777);white-space:nowrap}
+.dyn-edge-task{grid-column:1/-1;font-size:.72rem;color:var(--muted,#666);line-height:1.45}
+.dyn-teams{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+.dyn-team{border:1px solid var(--border,#ddd6c8);border-radius:14px;padding:11px;min-width:0}
+.dyn-team-총괄팀{border-top:3px solid #15803d}
+.dyn-team-지원팀{border-top:3px solid #6d28d9}
+.dyn-team-실행팀{border-top:3px solid #b45309}
+.dyn-team-실행팀{border-top:3px solid #1d4ed8}
+.dyn-team-휴면{border-top:3px solid #94a3b8;background:#fafafa}
+.dyn-team-head{display:flex;justify-content:space-between;gap:6px;align-items:baseline;margin-bottom:8px}
+.dyn-team-head b{font-size:.86rem}
+.dyn-team-head span{font-size:.64rem;color:var(--muted,#777);white-space:nowrap}
+.dyn-person{border:1px solid var(--border,#e3ddd0);border-radius:11px;padding:8px 9px;margin-bottom:7px;background:var(--panel2,#faf8f2)}
+.dyn-person.is-rest{opacity:.68}
+.dyn-person-head{display:flex;justify-content:space-between;gap:6px;align-items:baseline}
+.dyn-person-head b{font-size:.8rem}
+.dyn-state{font-size:.62rem;font-weight:800;color:#2f5d3a;white-space:nowrap}
+.dyn-person.is-rest .dyn-state{color:var(--muted,#888)}
+.dyn-person.is-wait .dyn-state{color:#b45309}
+.dyn-job{display:block;font-size:.68rem;color:var(--muted,#666);line-height:1.45;margin-top:4px;overflow-wrap:anywhere}
+.dyn-job.is-none{color:var(--faint,#aaa)}
+.dyn-timeline{list-style:none;margin:0;padding:0;display:grid;gap:0}
+.dyn-timeline li{display:grid;grid-template-columns:44px 150px 1fr;gap:8px;padding:8px 2px;border-bottom:1px solid var(--border,#eee7da);font-size:.74rem;line-height:1.5}
+.dyn-timeline li:last-child{border-bottom:0}
+.dyn-time{font-weight:800;color:#2f5d3a}
+.dyn-who{font-weight:700}
+.dyn-what{color:var(--muted,#666);overflow-wrap:anywhere}
+@media (max-width:900px){
+  .dyn-teams{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dyn-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:680px){
+  .collab-dynamic{padding:13px;border-radius:14px}
+  .dyn-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dyn-flow{display:grid;grid-template-columns:1fr;gap:4px}
+  .dyn-flow-arrow{transform:rotate(90deg);justify-self:center;line-height:1}
+  .dyn-node{padding:9px}
+  .dyn-edge{grid-template-columns:64px minmax(28px,1fr) 88px}
+  .dyn-edge-meta{grid-column:1/-1;white-space:normal}
+  .dyn-teams{grid-template-columns:1fr}
+  .dyn-timeline li{grid-template-columns:42px 1fr}
+  .dyn-what{grid-column:2}
+  .dyn-filter{min-height:40px;padding:8px 13px}
+}
+
+/* 총괄팀 상자에서 각 팀으로 점선·움직이는 점이 이어지는 그림 */
+.dyn-hero{margin-top:12px;border:1px solid var(--border,#ddd6c8);border-radius:18px;padding:10px 8px 6px;background:linear-gradient(180deg,#fffdf8,#faf6ee)}
+.dyn-hero>svg{display:block;width:100%;height:auto}
+.dyn-wire{fill:none;stroke:#b9b2a4;stroke-width:1.8;stroke-dasharray:5 6;stroke-linecap:round;animation:dyn-dash 1.6s linear infinite}
+@keyframes dyn-dash{to{stroke-dashoffset:-22}}
+.dyn-dot{fill:#2f4b7c}
+.dyn-dot.is-soft{fill:#c2410c;opacity:.75}
+.dyn-svg-box rect{fill:#fff;stroke:#ddd6c8;stroke-width:1.4}
+.dyn-svg-coord rect{fill:#fdf0e7;stroke:#e5a583;stroke-width:1.8}
+.dyn-svg-team{font-size:16px;font-weight:800;fill:#26241f}
+.dyn-svg-sub{font-size:12.5px;fill:#8a8578}
+.dyn-svg-on{font-size:13px;font-weight:800;fill:#c2410c}
+.dyn-svg-sent{font-size:11.5px;fill:#8a8578}
+.dyn-hero-legend{display:flex;flex-wrap:wrap;gap:6px 14px;padding:4px 8px 8px;font-size:.7rem;color:var(--muted,#777);font-weight:700}
+.dyn-hero-legend span{display:inline-flex;align-items:center;gap:5px}
+.dyn-hero .dyn-icon,.dyn-icon{width:18px;height:18px;flex:none}
+.dyn-node .dyn-icon{width:24px;height:24px;color:#5b7a63;margin:0 auto 5px;display:block}
+.dyn-team-head b{display:inline-flex;align-items:center;gap:6px}
+.dyn-team-총괄팀 .dyn-icon{color:#c2410c}.dyn-team-실행팀 .dyn-icon{color:#1d4ed8}
+.dyn-team-지원팀 .dyn-icon{color:#6d28d9}.dyn-team-실행팀 .dyn-icon{color:#b45309}
+.dyn-team-휴면 .dyn-icon{color:#94a3b8}
+.dyn-avatar{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;font-size:.66rem;font-weight:800;margin-right:5px;vertical-align:-6px;background:#efe9dc;color:#5c5648;border:1px solid #ddd6c8}
+.dyn-avatar-총괄팀{background:#fdf0e7;color:#c2410c;border-color:#e5a583}
+.dyn-avatar-휴면{background:#f1f2f4;color:#64748b;border-color:#cbd5e1}
+.dyn-avatar-실행팀{background:#e8eefc;color:#1d4ed8;border-color:#b9c9f2}
+.dyn-avatar-지원팀{background:#f1eafd;color:#6d28d9;border-color:#d3c2f5}
+.dyn-avatar-실행팀{background:#fdf3e0;color:#b45309;border-color:#ecd3a3}
+.dyn-arrow{background:repeating-linear-gradient(90deg,#8fae97 0 5px,transparent 5px 10px);background-size:20px 2px;animation:dyn-slide 1.2s linear infinite}
+@keyframes dyn-slide{to{background-position-x:20px}}
+.dyn-arrow u{position:absolute;top:-3px;left:0;width:8px;height:8px;border-radius:50%;background:#2f4b7c;animation:dyn-travel 2.4s ease-in-out infinite}
+@keyframes dyn-travel{0%{left:0;opacity:0}15%{opacity:1}85%{opacity:1}100%{left:calc(100% - 10px);opacity:0}}
+.dyn-flow-arrow{position:relative;width:22px;height:2px;background:repeating-linear-gradient(90deg,#5b7a63 0 5px,transparent 5px 10px);background-size:20px 2px;animation:dyn-slide 1.2s linear infinite}
+.dyn-flow-arrow i{position:absolute;right:-1px;top:-4px;width:8px;height:8px;border-top:2px solid #5b7a63;border-right:2px solid #5b7a63;transform:rotate(45deg)}
+.dyn-pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:4px;vertical-align:1px}
+.dyn-person.is-on .dyn-pulse{animation:dyn-pulse 1.8s ease-in-out infinite}
+@keyframes dyn-pulse{0%,100%{box-shadow:0 0 0 0 rgba(47,93,58,.35)}50%{box-shadow:0 0 0 5px rgba(47,93,58,0)}}
+.dyn-seq{list-style:none;margin:0;padding:0;display:grid;gap:0;position:relative}
+.dyn-seq li{display:flex;gap:10px;padding:9px 2px;position:relative}
+.dyn-seq li:not(:last-child)::before{content:"";position:absolute;left:13px;top:38px;bottom:-4px;border-left:2px dashed #c9c2b2}
+.dyn-seq-num{flex:none;width:26px;height:26px;border-radius:50%;background:#fdf0e7;border:1.6px solid #e5a583;color:#c2410c;font-weight:800;font-size:.74rem;display:flex;align-items:center;justify-content:center;z-index:1}
+.dyn-seq-body{display:grid;gap:2px;font-size:.78rem;line-height:1.5;min-width:0}
+.dyn-seq-body em{font-style:normal;font-size:.68rem;color:#c2410c;font-weight:700}
+.dyn-seq-body span{color:var(--muted,#666);overflow-wrap:anywhere}
+@media (max-width:680px){
+  .dyn-hero{padding:6px 2px 2px;border-radius:14px}
+  .dyn-flow-arrow{transform:none;width:2px;height:20px;justify-self:center;background:repeating-linear-gradient(180deg,#5b7a63 0 5px,transparent 5px 10px);background-size:2px 20px;animation:dyn-slide-y 1.2s linear infinite}
+  .dyn-flow-arrow i{right:-4px;top:auto;bottom:-1px;transform:rotate(135deg)}
+  @keyframes dyn-slide-y{to{background-position-y:20px}}
+}
+@media (prefers-reduced-motion:reduce){
+  .dyn-wire,.dyn-arrow,.dyn-arrow u,.dyn-flow-arrow,.dyn-person.is-on .dyn-pulse{animation:none}
+  .dyn-dot{display:none}
+}
+
+/* 팀별 설명 (2026-12-14) */
+.dyn-hero-legend{display:grid;gap:7px;padding:8px}
+.dyn-legend-row{display:flex;align-items:flex-start;gap:7px;font-size:.74rem;line-height:1.5;color:var(--muted,#666);font-weight:400;overflow-wrap:anywhere}
+.dyn-legend-row b{flex:none;color:var(--text,#26241f);font-size:.78rem;padding-top:1px}
+.dyn-legend-row .dyn-icon{margin-top:1px}
+.dyn-mission{font-size:.72rem;line-height:1.55;color:var(--muted,#666);margin:0 0 9px;overflow-wrap:anywhere}
+
+/* 2026-12-14 지우님 지시: 총괄팀 상태 실시간 표시 */
+.dyn-coord-live{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;
+  margin:2px 0 10px;padding:8px 10px;border:1px solid #e7dfcd;border-radius:12px;background:#fffdf6}
+.dcl-label{font-size:11.5px;font-weight:700;color:#8a6a1f;letter-spacing:.02em}
+.dcl-person{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:#3f3a31}
+.dcl-person em{font-style:normal;font-weight:400;font-size:11.5px;color:#8b8271}
+.dcl-person.on em{color:#1f6b3a}
+.dcl-person.rest em{color:#8a4b17}
+.dcl-at{margin-left:auto;font-size:11px;color:#a39a89}
+.dyn-swap{transition:opacity .2s ease}
+@media(prefers-reduced-motion:reduce){.dyn-swap{transition:none}}
+html[data-theme='dark'] .dyn-coord-live{background:#20201d;border-color:#3a3833}
+html[data-theme='dark'] .dcl-person{color:#e6e0d2}

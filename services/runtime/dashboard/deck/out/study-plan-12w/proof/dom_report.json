@@ -1,0 +1,78 @@
+{
+ "deck": "study-plan-12w",
+ "edits": [
+  {
+   "request": {
+    "op": "set_text",
+    "region": "s1:title",
+    "value": "12주 안에 필기 한 번에 끝내기"
+   },
+   "note": "표지 제목을 실제 계획서 말투로 바꿈",
+   "version": 2,
+   "target": "s1:title",
+   "changed_regions": [
+    "s1:title"
+   ],
+   "style_changed_regions": [],
+   "unchanged_regions": 14,
+   "before_text": "12주 안에 필기 끝내기",
+   "after_text": "12주 안에 필기 한 번에 끝내기",
+   "ok": true
+  },
+  {
+   "request": {
+    "op": "set_item",
+    "region": "s2:bullets",
+    "index": 3,
+    "value": "매주 일요일 오답 50제만 다시 풀기"
+   },
+   "note": "복습 분량을 100제에서 50제로 줄임",
+   "version": 3,
+   "target": "s2:bullets",
+   "changed_regions": [
+    "s2:bullets"
+   ],
+   "style_changed_regions": [],
+   "unchanged_regions": 14,
+   "before_text": "NCS 의사소통·수리·문제해결 — 5주전공(철도차량·신호·운전이론) — 5주법령(도시철도법·철도안전법) — 2주매주 일요일 오답 100제 다시 풀기",
+   "after_text": "NCS 의사소통·수리·문제해결 — 5주전공(철도차량·신호·운전이론) — 5주법령(도시철도법·철도안전법) — 2주매주 일요일 오답 50제만 다시 풀기",
+   "ok": true
+  },
+  {
+   "request": {
+    "op": "tone",
+    "region": "s3:note",
+    "value": "accent"
+   },
+   "note": "새벽 블록 설명을 포인트색으로 올림",
+   "version": 4,
+   "target": "s3:note",
+   "changed_regions": [
+    "s3:note"
+   ],
+   "style_changed_regions": [
+    "s3:note"
+   ],
+   "unchanged_regions": 14,
+   "before_text": "새벽 블록은 체력이 남는 날만 채웁니다. 못 채운 날은 낮 블록에서 30분으로 메웁니다.",
+   "after_text": "새벽 블록은 체력이 남는 날만 채웁니다. 못 채운 날은 낮 블록에서 30분으로 메웁니다.",
+   "ok": true
+  },
+  {
+   "request": {
+    "op": "set_style",
+    "value": "shift-night"
+   },
+   "note": "카탈로그에서 근무표 밤 스타일 고름",
+   "version": 5,
+   "target": "",
+   "content_changed": [],
+   "color_changed_regions": 15,
+   "root_bg_before": "#faf9f5",
+   "root_bg_after": "#2e2a24",
+   "ok": true
+  }
+ ],
+ "ok": true,
+ "console_errors": []
+}

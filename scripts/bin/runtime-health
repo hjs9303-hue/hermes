@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# 표준 런타임 건강검사 진입점: health_check.sh 위임.
+# 기존 정본은 수정하지 않는다.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+export HERMES_HOME="${HERMES_HOME:-$ROOT}"
+exec bash "$ROOT/scripts/health_check.sh" "$@"

@@ -1,0 +1,165 @@
+<script id="data-freshness-js">
+(function(){
+  var _tries = 0; // 261220-MD2038D
+  function init(){
+  if (window.__dataFreshness) return;
+  var el = document.getElementById('data-freshness');
+  if (!el) { if (_tries++ < 20) setTimeout(init, 500); return; } // 261220-MD2038D 늦은 요소에도 시작
+  window.__dataFreshness = true;
+  var KEY = 'dataFreshnessLastGoodV1', STALE_MS = 180000, lastGood = null, timer = null;
+  try { lastGood = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch(e) {}
+  if (!lastGood || typeof lastGood !== 'object' || Array.isArray(lastGood) || !((typeof lastGood.at === 'number' && isFinite(lastGood.at)) || (typeof lastGood.at === 'string' && /^\d+(\.\d+)?$/.test(lastGood.at.trim()))) || +lastGood.at <= 0 || +lastGood.at > Date.now() + 60000 || !lastGood.counts || typeof lastGood.counts !== 'object' || Array.isArray(lastGood.counts)) lastGood = null; /* 261221-MD0056B 16진·지수·참값·목록 시각은 마지막 시각이 아니에요 */ if (lastGood) lastGood.at = +lastGood.at; /* 261221-MD0059B */ // 261220-MD1910D
+  function pad(n){ return (n < 10 ? '0' : '') + n; }
+  function hhmmss(ms){ var d = new Date(+ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); } /* 261221-MD0059B 숫자 글자 시각도 숫자로 읽어요 */
+  function ageText(ms){
+    var s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 10) return '방금';
+    if (s < 60) return s + '초 전';
+    if (s < 3600) return Math.floor(s / 60) + '분 전';
+    if (s < 86400) return Math.floor(s / 3600) + '시간 전';
+    return Math.floor(s / 86400) + '일 전';
+  }
+  function _cnt(v){ var n = (typeof v === 'number' || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()))) ? +v : NaN; return isFinite(n) && n >= 0 ? Math.round(n) : 0; } // 261220-MD1910D 261221-MD0037B 261221-MD0046A 16진·지수 표기는 건수가 아니에요
+  function _cntOk(v){ return (typeof v === 'number' && isFinite(v) && v >= 0) || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())); } /* 261221-MD0050B 참값·16진·빈값·목록은 건수가 아니에요 */
+  function countsText(c){
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return ''; // 261220-MD1910D
+    return '전체 진행중 ' + _cnt(c['진행중']) + '건 · 전체 대기 ' + _cnt(c['대기']) + '건 · 전체 마감 ' + _cnt(c['완료']) + '건';
+  }
+  /* 261216-201 (keyring_5): 정상(fresh)은 화면에 계속 붙어 있지 않고 아래에서 올라오는 팝업으로
+     잠깐 보였다 스스로 닫힌다. 바깥을 누르거나 닫기 버튼으로도 닫힌다. 낡음·오류는 계속 남긴다. */
+  var _krPop = null, _krPopT = null, _krLastState = '';
+  var _krWrap = document.getElementById('df-wrap');   /* 261216-201-s1: 정상이면 안내 줄과 펴기 버튼을 통째로 숨긴다 */
+  function krPopClose(){
+    clearTimeout(_krPopT);
+    if (_krPop) _krPop.classList.remove('show');
+  }
+  function krPopup(text, state){
+    if (_krPop && document.body && !document.contains(_krPop)) document.body.appendChild(_krPop); // 261220-MD2126E 화면 갈려 떨어진 팝업 다시 붙여요
+    if (!_krPop){
+      var w = document.createElement('div');
+      w.id = 'kr-status-pop';
+      w.setAttribute('role', 'status');
+      w.setAttribute('aria-live', 'polite');
+      w.innerHTML = '<div class="kr-pop-in"><div class="kr-pop-txt"></div>'
+        + '<button type="button" class="kr-pop-x" aria-label="닫기">닫기</button></div>';
+      document.body.appendChild(w);
+      w.addEventListener('click', function(e){
+        if (e.target === w || (e.target.classList && e.target.classList.contains('kr-pop-x'))) krPopClose();
+      });
+      _krPop = w;
+    }
+    _krPop.setAttribute('data-state', state);
+    var t = _krPop.querySelector('.kr-pop-txt');
+    if (t && t.textContent !== text) t.textContent = text; // 261220-MD1941C 같은 글자 반복 쓰기 금지
+    _krPop.classList.add('show');
+    clearTimeout(_krPopT);
+    _krPopT = setTimeout(krPopClose, 4500);
+  }
+  function show(state, text){
+    var _el = document.getElementById('data-freshness') || el; // 261220-MD2006D 교체된 새 요소에 표시
+    var _wrap = document.getElementById('df-wrap') || _krWrap;
+    if (state === 'fresh'){
+      _el.setAttribute('data-state', state); // 261220-MD2232A 정상 복귀 때 옛 경고 상태 지워요
+      if (_el.textContent !== text) _el.textContent = text;
+      _el.style.display = 'none';
+      if (_wrap) _wrap.style.display = 'none';
+      /* 261222-BOARD-FIX1: 정상일 때는 팝업을 띄우지 않는다 */ krPopClose();
+    } else {
+      _el.style.display = '';
+      if (_wrap) _wrap.style.display = '';
+      _el.setAttribute('data-state', state);
+      if (_el.textContent !== text) _el.textContent = text;
+    }
+    _krLastState = state;
+  }
+  function lagOf(ms){ if (!isFinite(ms)) return null; return Math.round((Date.now() - ms) / 1000); } // 261220-MD1941C 미래 시각은 음수
+  function lagWord(s){
+    if (s == null) return '시각 모름';
+    if (s < -60) return '미래 시각'; // 261220-MD1941C
+    if (s < 10) return '방금';
+    if (s < 60) return s + '초 전';
+    if (s < 3600) return Math.floor(s / 60) + '분 전';
+    return Math.floor(s / 3600) + '시간 전';
+  }
+  function _parseAt(v){ if (typeof v !== 'string') return NaN; var m = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/); if (m){ var dt = new Date(Date.UTC(+m[1], +m[2]-1, +m[3])); if (dt.getUTCFullYear() !== +m[1] || dt.getUTCMonth() !== +m[2]-1 || dt.getUTCDate() !== +m[3]) return NaN; if (m[4] !== undefined && (+m[4] > 23 || +m[5] > 59 || (m[6] !== undefined && +m[6] > 59))) return NaN; } return Date.parse(v); } /* 261221-MD0061B 없는 날짜는 다음 달로 넘기지 않아요 */
+  function boardAt(d){ return _parseAt((d && (d.ts || (d.measure && d.measure.built_at))) || ''); } /* 261221-MD0061B */
+  function opsAt(d){
+    var s = d && d.system; if (!s) return NaN;
+    if (typeof s.measured_at === 'number') return s.measured_at * 1000;
+    return _parseAt(s.ts || '');
+  }
+  /* 261215-201 (keyring_5): 늦는 이유와 '어느 숫자가 늦는지'를 함께 적는다.
+     응답은 왔는데 값이 옛것이면 '숫자만 늦음', 응답 자체가 없으면 '화면이 멈춘 것'으로 나눈다. */
+  function whyText(d, atMs){
+    var bLag = lagOf(boardAt(d)), oLag = lagOf(opsAt(d)), tLag = lagOf(atMs);
+    var why;
+    var _re=(d&&typeof d.refresh_error==='string'&&d.refresh_error.trim())?d.refresh_error.trim():''; /* 261221-MD0039C 오류 글자만 보여요 */
+    if (_re) why = '보드를 다시 읽다가 실패했어요(' + _re + ')';
+    else if (d && d.refreshing) why = '지금 보드를 다시 읽는 중이에요';
+    else if (bLag != null && bLag > 120) why = '보드 읽기가 오래 걸리고 있어요';
+    else why = '보드 값이 조금 오래됐어요';
+    return '늦는 이유: ' + why
+      + ' · 보드(' + ((d && d.measure && typeof d.measure.source==='string' && d.measure.source.trim()) ? d.measure.source.trim() : 'NAS 백로그_큐 폴더') /* 261221-MD0039C */ + ') ' + lagWord(bLag) + ' 값'
+      + ' · 운영 지표(' + ((d && d.system && typeof d.system.source==='string' && d.system.source.trim()) ? d.system.source.trim() : 'N100 /proc 실측') /* 261221-MD0039C */ + ') ' + lagWord(oLag) + ' 값'
+      + ' · 화면 응답은 ' + lagWord(tLag) + ' 받음(멈춘 건 아님)';
+  }
+  function showLastGood(prefix, d, atMs){
+    var extra = (d && isFinite(atMs)) ? ' ' + whyText(d, atMs) : '';
+    if (lastGood && lastGood.at && lastGood.counts) {
+      show('failed', prefix + ' 마지막 정상 자료는 ' + hhmmss(lastGood.at) + ' (' + ageText(lastGood.at) + ') 기준이에요. ' + countsText(lastGood.counts) + ' (옛 숫자예요).' + extra);
+    } else {
+      show('failed', prefix + ' 보여줄 마지막 정상 자료가 없어 숫자를 0건으로 표시하지 않아요.' + extra);
+    }
+  }
+  if (lastGood && lastGood.at && lastGood.counts) {
+    show('stale', '작업 자료를 다시 읽는 중이에요. 마지막 정상 자료는 ' + hhmmss(lastGood.at) + ' (' + ageText(lastGood.at) + ') 기준이에요. ' + countsText(lastGood.counts) + ' (확인 전 옛 숫자예요).');
+  }
+  var _loadSeq = 0; // 261220-MD1941C 겹친 조회 순서
+  function load(){
+    var _mySeq = ++_loadSeq; // 261220-MD1941C
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var kill = ctrl ? setTimeout(function(){ ctrl.abort(); }, 8000) : null;
+    var _bp=null; /* 261221-MD0024A 동기 오류여도 실패 안내와 주기 조회가 이어져요 */
+    try{ _bp=fetch('/api/backlog?compact=1', {cache:'no-store', signal: ctrl ? ctrl.signal : undefined}); }catch(e){ _bp=Promise.reject(e); }
+    Promise.resolve(_bp)
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }) /* 261221-MD0024A */
+      .then(function(d){
+        if (kill) clearTimeout(kill);
+        if (_mySeq !== _loadSeq) return; // 261220-MD1941C 옛 응답이 새 숫자 덮지 않음
+        var c = (d && d.counts && typeof d.counts === 'object' && !Array.isArray(d.counts)) ? d.counts : null; // 261220-MD1910D
+        var atRaw = d && (d.read_at || (d.measure && d.measure.read_at) || d.measured_at || d.ts);
+        var at = atRaw ? _parseAt(atRaw) : NaN;
+        if (!d || d.ok === false || !c || !_cntOk(c['진행중']) || !_cntOk(c['대기']) || (!_cntOk(c['완료']) && !_cntOk(d.done_total)) || !isFinite(at)) { /* 261221-MD0050B */ // 261220-MD1910D
+          showLastGood('작업 자료를 제대로 읽지 못했어요.', d, at); return;
+        }
+        var _sm = (d.summary && d.summary.tickets) || {}; var counts = {'진행중': _cnt(_sm.in_progress != null ? _sm.in_progress : c['진행중']), '대기': _cnt(_sm.waiting != null ? _sm.waiting : c['대기']), '완료': _cnt(d.summary && d.summary.completed && d.summary.completed.total != null ? d.summary.completed.total : (_cntOk(c['완료']) ? c['완료'] : d.done_total))}; /* 261222-BOARD-FIX1 상단 숫자와 한 기준 */ /* 261221-MD0050B */ // 261220-MD1910D
+        lastGood = {at: at, counts: counts};
+        try { localStorage.setItem(KEY, JSON.stringify(lastGood)); } catch(e) {}
+        var age = Date.now() - at;
+        var serverStale = !!(d.measure && d.measure.stale) || d.loading === true || (d.refreshing === true && age > 60000);
+        if (age > STALE_MS || age < -60000 || serverStale) { // 261220-MD1941C 미래 시각도 늦음으로
+          show('stale', (age < -60000 ? '시각이 미래로 찍혔어요. ' : '숫자가 늦어요. ') + whyText(d, at) + '. ' + countsText(counts) + ' (옛 숫자예요).');
+        } else {
+          show('fresh', '현재 자료예요. 마지막으로 제대로 읽은 시각은 ' + hhmmss(at) + ' (' + ageText(at) + ')예요. ' + countsText(counts) + '.');
+        }
+      })
+      .catch(function(err){
+        if (kill) clearTimeout(kill);
+        if (_mySeq !== _loadSeq) return; // 261220-MD1941C
+        var aborted = !!(ctrl && ctrl.signal && ctrl.signal.aborted);
+        var head = aborted
+          ? '화면이 8초 안에 답을 받지 못했어요 — 화면이 멈춘 것일 수 있어요(숫자만 늦은 것과 달라요).'
+          : '작업 자료 읽기에 실패했어요(' + ((err && err.message) || '연결 실패') + ').';
+        showLastGood(head, null, NaN);
+      });
+  }
+  load();
+  timer = setInterval(function(){ if (!document.hidden) load(); }, 20000);
+  var _visQ = false; /* 261221-MD0055B 돌아오기 다시 읽기 예약은 한 개만 */
+  document.addEventListener('visibilitychange', function(){ if (document.hidden || _visQ) return; _visQ = true; setTimeout(function(){ _visQ = false; if (!document.hidden) load(); }, 0); }); /* 261221-MD0055B 신호가 몰려도 한 번만 다시 읽어요 */
+  }
+  init(); // 261220-MD2038D
+})();
+</script>
+<!-- 261220-MD1910D -->
+<!-- 261220-MD1941C -->

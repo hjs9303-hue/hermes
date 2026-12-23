@@ -1,0 +1,44 @@
+{
+ "theme": "dark",
+ "scrollW": 390,
+ "innerW": 390,
+ "items": [
+  {
+   "kind": "span",
+   "text": "[관점]",
+   "cls": "",
+   "id": "",
+   "color": "#ef4444",
+   "bg": "#202b36",
+   "ratio": 3.82,
+   "need": 4.5,
+   "size": 15,
+   "shadow": ""
+  },
+  {
+   "kind": "span",
+   "text": "[SHORT]",
+   "cls": "",
+   "id": "",
+   "color": "#ef4444",
+   "bg": "#202b36",
+   "ratio": 3.82,
+   "need": 4.5,
+   "size": 15,
+   "shadow": ""
+  },
+  {
+   "kind": "span",
+   "text": "[LONG]",
+   "cls": "",
+   "id": "",
+   "color": "#3b82f6",
+   "bg": "#202b36",
+   "ratio": 3.91,
+   "need": 4.5,
+   "size": 15,
+   "shadow": ""
+  }
+ ],
+ "total": 3
+}

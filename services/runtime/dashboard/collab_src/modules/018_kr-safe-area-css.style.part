@@ -1,0 +1,8 @@
+<style id="kr-safe-area-css">
+/* 261215-79 (keyring_5, 2026-12-15): PWA 상단 safe-area 유지.
+   dashboard-mobile.css(<=680px)의 header{padding:10px 12px!important} 가
+   collab.css 의 padding:calc(12px + var(--sat)) 을 덮어써 상단바가 붙던 문제 보정. */
+@media (max-width:680px){
+  header{padding-top:calc(10px + env(safe-area-inset-top,0px))!important}
+}
+</style>

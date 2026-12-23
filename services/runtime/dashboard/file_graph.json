@@ -1,0 +1,1691 @@
+{
+  "files": [
+    {
+      "file": "queue_board.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 10,
+      "doing": [
+        {
+          "id": "index.md",
+          "owner": "keyring_2",
+          "title": "index.md",
+          "depends_on": ""
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261220-1094",
+          "owner": "any",
+          "title": "같은 스크립트(gemini_pack_to_tickets.py)를 두 레인이 동시에 수정 —",
+          "depends_on": ""
+        },
+        {
+          "id": "PROP-635",
+          "owner": "any",
+          "title": "board.lock 을 한 프로세스가 수 분 잡으면 큐 전체가 BOARD_BUSY 로 멈춘",
+          "depends_on": ""
+        },
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_verify_cmd_인라인따옴표_깨짐과_1단검사_반려",
+          "depends_on": ""
+        },
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_전자결재_검토승인이_같은제목_대기티켓때문에_500으로",
+          "depends_on": ""
+        },
+        {
+          "id": "261220-SYS1",
+          "owner": "any",
+          "title": "queue_board 단일입구·50건 상한 브레이크 + team_bus --pin 고정공지",
+          "depends_on": "[\"261220-V3A\", \"261220-PAIN1\"]"
+        },
+        {
+          "id": "261221-AUTH1",
+          "owner": "any",
+          "title": "계정 토큰·429 휴면 실시간 감지기 및 카카오·네이버 세션 사전 점검 구축 (0원)",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-QUE-FIX1",
+          "owner": "any",
+          "title": "큐잉 이름정규화·10분회수·로컬add우회 및 대기상한 보호가드",
+          "depends_on": "[\"261221-QB-SSOT1\", \"261221-SH-UNHOLD1\"]"
+        },
+        {
+          "id": "261221-SKL-P3",
+          "owner": "any",
+          "title": "Phase3 헤르메스_공용 vs 헤르메스_공용_고침 diff 병합",
+          "depends_on": "[\"261221-SKL-P2\"]"
+        },
+        {
+          "id": "261222-SLIM-P1",
+          "owner": "any",
+          "title": "[PJ-SLIM22-P1] auto 티켓 10/일 하드 캡 · 부모 자동 마감 · os.r",
+          "depends_on": "[]"
+        },
+        {
+          "id": "261219-986",
+          "owner": "muse",
+          "title": "유령사본_261219-09_auto_chain_AA025_1_중복격리",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "zero_routines.py",
+      "locked": true,
+      "doing_count": 2,
+      "waiting_count": 6,
+      "doing": [
+        {
+          "id": "261221-SKL-P2",
+          "owner": "hermes_21",
+          "title": "Phase2 00_공용스킬_통합 5KB 고정 및 중복 3벌 스텁화",
+          "depends_on": "[\"261221-SKL-P1\"]"
+        },
+        {
+          "id": "261221-ZERO5",
+          "owner": "keyring_3",
+          "title": "0토큰 핵심 루틴 5종 zero_routines.py 흡수 (새 스크립트 0개)",
+          "depends_on": ""
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261220-AUDIT2",
+          "owner": "muse_4_2_8",
+          "title": "zero_routines.py 내부 데코레이터 1개로 루틴별 타임아웃·실패 백오프(1m->",
+          "depends_on": "[\"261220-SKL1\"]"
+        },
+        {
+          "id": "261220-GITBAP1",
+          "owner": "any",
+          "title": "GitBap 일 1회 0토큰 스캔 및 부분흡수 후보 자문대기 적재",
+          "depends_on": "[\"261220-AUDIT2\"]"
+        },
+        {
+          "id": "261220-LOOP1",
+          "owner": "any",
+          "title": "원형폐루프 5대 확장·0토큰 복리승격·일꾼 오늘 완료건수 0토큰 집계 흡수",
+          "depends_on": "[\"261220-BYP1\", \"261220-GATE1\"]"
+        },
+        {
+          "id": "261221-AUTH1",
+          "owner": "any",
+          "title": "계정 토큰·429 휴면 실시간 감지기 및 카카오·네이버 세션 사전 점검 구축 (0원)",
+          "depends_on": ""
+        },
+        {
+          "id": "261222-SLIM-P3",
+          "owner": "any",
+          "title": "[PJ-SLIM22-P3] 버킷 디스패처(95->25 통합 준비) + 네이버/OAuth 4",
+          "depends_on": "[\"261222-SLIM-P1\"]"
+        },
+        {
+          "id": "261221-CLS3-P2",
+          "owner": "any",
+          "title": "티켓 분류 축소 2: stage/tier 빈값 정리+owner any 무의미 해소",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "/home/fred9303/.hermes/scripts/queue_board.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 5,
+      "doing": [
+        {
+          "id": "261221-406",
+          "owner": "keyring_2_2",
+          "title": "제안: 문서·제안 티켓이 `files:` 메타 때문에 앱 검수 게이트에 반려된다",
+          "depends_on": ""
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261220-SPEED1",
+          "owner": "any",
+          "title": "실행팀 선작업 묶음 입구 강제와 가벼운 일 엔비디아 배정",
+          "depends_on": "261219-HUMAN1"
+        },
+        {
+          "id": "261221-BATON-QB1",
+          "owner": "any",
+          "title": "queue_board.py 바통터치(role_stage 전이·support SHA256 무",
+          "depends_on": ""
+        },
+        {
+          "id": "261220-907",
+          "owner": "any",
+          "title": "[성능·안정] queue.db 단일 정본 전환 완료 + BOARD_BUSY 100초 락 대",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-1848",
+          "owner": "any",
+          "title": "[270후속] 코어 공정 대기열 강제 연결 선점게이트+워커 우회 차단",
+          "depends_on": "261219-270"
+        },
+        {
+          "id": "261221-SIMPL-D3",
+          "owner": "any",
+          "title": "[단순화·판단] 고아 스크립트 741개 처리 방침 결정 — 분류 기준과 아카이브 범위",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "music.html",
+      "locked": true,
+      "doing_count": 2,
+      "waiting_count": 4,
+      "doing": [
+        {
+          "id": "MUSIC-001",
+          "owner": "keyring_4",
+          "title": "뮤직앱 4대 완전 차별화 프리셋 + 60fps GPU 모션 CSS(02-themes-mot",
+          "depends_on": ""
+        },
+        {
+          "id": "261222-UI-W1-TOK",
+          "owner": "pickle_3",
+          "title": "common_design_tokens.css(웜아이보리·야간다크 2종 우선) 및 theme",
+          "depends_on": ""
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261221-STUDY-TTS1",
+          "owner": "any",
+          "title": "[P0] 공부앱 이동 중 3분 '귀로 듣는 요약/OX/오답' 무료 브라우저 TTS 모드",
+          "depends_on": ""
+        },
+        {
+          "id": "261216-57",
+          "owner": "any",
+          "title": "5개 분야별 exec 0토큰 자동화(교번파싱·뮤직복구·공부10문제·투자타점·NAS다이어트)",
+          "depends_on": ""
+        },
+        {
+          "id": "261218-34",
+          "owner": "any",
+          "title": "[프로젝트] 우리 구조 단순화 — 큐·구헤르메스·유령폴더·모니터링 일괄 다이어트",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-1305",
+          "owner": "any",
+          "title": "음악 가사 본문과 싱크 줄 모양이 아니면 오브젝트 글자로 보이거나 멈추던 것 (제안 684",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "shift.html",
+      "locked": true,
+      "doing_count": 2,
+      "waiting_count": 3,
+      "doing": [
+        {
+          "id": "261221-SHIFT-P2",
+          "owner": "keyring_5_1",
+          "title": "[교번-2] shift.html 150KB 이하 경량화·지연 로딩·모바일 390px 시인성",
+          "depends_on": "[\"261221-SHIFT-P1\"]"
+        },
+        {
+          "id": "",
+          "owner": "총괄팀",
+          "title": "_이동기록_261221.md",
+          "depends_on": ""
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261221-SHIFT-ZEROERR1",
+          "owner": "any",
+          "title": "교번앱 shift.html 0오류 심층설계 핵심 패치 적용",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-STUDY-TTS1",
+          "owner": "any",
+          "title": "[P0] 공부앱 이동 중 3분 '귀로 듣는 요약/OX/오답' 무료 브라우저 TTS 모드",
+          "depends_on": ""
+        },
+        {
+          "id": "261222-SIMPL-D4-E3",
+          "owner": "any",
+          "title": "[단순화·실행 E3] 스킬 내부 중복 2건 정본 선택",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "build.py",
+      "locked": true,
+      "doing_count": 2,
+      "waiting_count": 3,
+      "doing": [
+        {
+          "id": "261221-SHIFT-P2",
+          "owner": "keyring_5_1",
+          "title": "[교번-2] shift.html 150KB 이하 경량화·지연 로딩·모바일 390px 시인성",
+          "depends_on": "[\"261221-SHIFT-P1\"]"
+        },
+        {
+          "id": "261220-1093B",
+          "owner": "stale_ticket_watch",
+          "title": "[음악] 가사 재싱크·비차단 네트워크 복구 배너 (부모 261220-1093 승인 2/2)",
+          "depends_on": "261220-1093A"
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261221-SHIFT-ZEROERR1",
+          "owner": "any",
+          "title": "교번앱 shift.html 0오류 심층설계 핵심 패치 적용",
+          "depends_on": ""
+        },
+        {
+          "id": "261222-UI-LIVE-BOARD1",
+          "owner": "any",
+          "title": "대시보드·협업관제 화면 Redis SSE 상태 기반 실시간 갱신 전환",
+          "depends_on": ""
+        },
+        {
+          "id": "MUSIC-004",
+          "owner": "any",
+          "title": "뮤직앱 미참조 구형 mw-app-*.js 아카이브 이동 및 390px 스모크·딥QA 통과",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "invest.html",
+      "locked": true,
+      "doing_count": 3,
+      "waiting_count": 1,
+      "doing": [
+        {
+          "id": "261222-KG-GRAPHIFY1",
+          "owner": "keyring_2_1",
+          "title": "graphify 로컬 AST 지식그래프 N100 0토큰 구조 색인 연동",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-100T4",
+          "owner": "muse_4",
+          "title": "[P0] Post-IPO 오버행·배당락 캘린더 + D-3 ntfy 알림 (0토큰)",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-TG3",
+          "owner": "pickle_4",
+          "title": "[P0] 핵심 채널 Top 10 온디맨드 차트 OCR + 보유·관심 종목별 타임라인",
+          "depends_on": "[261221-TG1]"
+        }
+      ],
+      "waiting": [
+        {
+          "id": "auto-discovery-a871a2af",
+          "owner": "any",
+          "title": "대기 132건 중 구조 티켓 38건 — 대표 1건으로 묶어 줄이기",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "study.html",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 3,
+      "doing": [
+        {
+          "id": "261221-TEXTBOOK-V2",
+          "owner": "muse_4_2",
+          "title": "[공부앱] 교재엔진 v2 3모드(exam/chart/quick) · 취향 진화 · 에셋 공",
+          "depends_on": "[]"
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261221-ICT-QUAL-GEN1",
+          "owner": "any",
+          "title": "261221-ICT-QUAL-GEN1_ICT30일교재_결함10종해소_근거추출_퀴즈셔플_SV",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-STUDY-PACE1",
+          "owner": "any",
+          "title": "[P0] 공부앱 시험일(2027-05-15) 역산 '이번 주 기초 1단계 목표' 홈 상단 ",
+          "depends_on": "261221-STUDY-JINRI-UI1"
+        },
+        {
+          "id": "261221-STUDY-TTS1",
+          "owner": "any",
+          "title": "[P0] 공부앱 이동 중 3분 '귀로 듣는 요약/OX/오답' 무료 브라우저 TTS 모드",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "collab.html",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 4,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-ICT-QUAL-GEN1",
+          "owner": "any",
+          "title": "261221-ICT-QUAL-GEN1_ICT30일교재_결함10종해소_근거추출_퀴즈셔플_SV",
+          "depends_on": ""
+        },
+        {
+          "id": "261221-1305",
+          "owner": "any",
+          "title": "음악 가사 본문과 싱크 줄 모양이 아니면 오브젝트 글자로 보이거나 멈추던 것 (제안 684",
+          "depends_on": ""
+        },
+        {
+          "id": "QA-261222-4a6adc",
+          "owner": "any",
+          "title": "[자동검사] 협업관제 고장 발견",
+          "depends_on": ""
+        },
+        {
+          "id": "QA-261222-b9349c",
+          "owner": "any",
+          "title": "[자동검사] 협업관제 고장 발견",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "invest_folder_organize.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 1,
+      "doing": [
+        {
+          "id": "261221-INVF-P4",
+          "owner": "keyring_5",
+          "title": "[투자자료 Phase 4] 새 투자파일 자동 분류·중복 해시 아카이브 루틴",
+          "depends_on": ""
+        }
+      ],
+      "waiting": [
+        {
+          "id": "261221-INVF-P1",
+          "owner": "any",
+          "title": "[투자자료 Phase 1] 34GB+ 5칸 대정리 및 심볼릭 링크 호환 (삭제 0건)",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "team_bus.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 2,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-SYS1",
+          "owner": "any",
+          "title": "queue_board 단일입구·50건 상한 브레이크 + team_bus --pin 고정공지",
+          "depends_on": "[\"261220-V3A\", \"261220-PAIN1\"]"
+        },
+        {
+          "id": "261221-AUTH1",
+          "owner": "any",
+          "title": "계정 토큰·429 휴면 실시간 감지기 및 카카오·네이버 세션 사전 점검 구축 (0원)",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "ticket_wake.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 2,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-SYS1",
+          "owner": "any",
+          "title": "queue_board 단일입구·50건 상한 브레이크 + team_bus --pin 고정공지",
+          "depends_on": "[\"261220-V3A\", \"261220-PAIN1\"]"
+        },
+        {
+          "id": "261222-LIVE-W2-BATON",
+          "owner": "any",
+          "title": "Redis Pub/Sub 기반 완료 즉시 0초 바통터치 + 429 한도 0.1초 자동 우회",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "/home/fred9303/.hermes/scripts/zero_social_compound.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-NAVER-CRAWL1",
+          "owner": "coord_duty",
+          "title": "저장된 네이버 2계정(naver_1·naver_2)으로 카페 6인 과거글 0토큰 수집 연결",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "conveyor_core.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "CORE-002",
+          "owner": "gemini_auto_2",
+          "title": "6공정 무중단 컨베이어(conveyor_core.py) · 앱별 WIP=2 · 안돈(And",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "easy_investment_suite.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-INVF-P3",
+          "owner": "gemini_web",
+          "title": "[투자자료 Phase 3] 투자앱 매수 전 1분 교차체크·교과서 1장 요약 연동 (READ",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "study_handle.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-1746A",
+          "owner": "keyring",
+          "title": "공부 면접 키워드가 모르는 값·constructor면 첫 단원이 열리는 것 방지",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "07-settings.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "MUSIC-003",
+          "owner": "keyring_1",
+          "title": "뮤직앱 4프리셋 선택 UI 연결 + 지우님 스크린샷 5대 결함 일괄 수정",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "01-player.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "MUSIC-003",
+          "owner": "keyring_1",
+          "title": "뮤직앱 4프리셋 선택 UI 연결 + 지우님 스크린샷 5대 결함 일괄 수정",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "04-search.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "MUSIC-003",
+          "owner": "keyring_1",
+          "title": "뮤직앱 4프리셋 선택 UI 연결 + 지우님 스크린샷 5대 결함 일괄 수정",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "02-motion.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "MUSIC-002",
+          "owner": "keyring_1_1",
+          "title": "뮤직앱 프리셋 전환·앰비언트 앨범 글로우·가사 포커스 스크롤(02-motion.js)",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "ict_30day_plan_gen.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-ICT-UPG2",
+          "owner": "keyring_1_2",
+          "title": "[투자앱] ICT 30일 2단계 — day_evidence 추출 · 셔플 퀴즈 · text",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "day_evidence.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-ICT-UPG2",
+          "owner": "keyring_1_2",
+          "title": "[투자앱] ICT 30일 2단계 — day_evidence 추출 · 셔플 퀴즈 · text",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "ict_quiz_gen.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-ICT-UPG2",
+          "owner": "keyring_1_2",
+          "title": "[투자앱] ICT 30일 2단계 — day_evidence 추출 · 셔플 퀴즈 · text",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "/home/fred9303/.hermes/services/runtime/dashboard/static/js/collab.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-406",
+          "owner": "keyring_2_2",
+          "title": "제안: 문서·제안 티켓이 `files:` 메타 때문에 앱 검수 게이트에 반려된다",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "/home/fred9303/.hermes/scripts/study_weak_plan.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-406",
+          "owner": "keyring_2_2",
+          "title": "제안: 문서·제안 티켓이 `files:` 메타 때문에 앱 검수 게이트에 반려된다",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "shift_src/modules/20-calendar.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-SHIFT-P2",
+          "owner": "keyring_5_1",
+          "title": "[교번-2] shift.html 150KB 이하 경량화·지연 로딩·모바일 390px 시인성",
+          "depends_on": "[\"261221-SHIFT-P1\"]"
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "/home/fred9303/.hermes/scripts/app_deep_qa.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-QA-PATTERN1",
+          "owner": "muse",
+          "title": "[P0] 가족앱 공통 UI 검수 패턴(이미지 404·숫자 중복·마크다운 누수·배지 줄바꿈)",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "/home/fred9303/.hermes/services/runtime/dashboard/static/shared/shared_app_core.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-BOARD-FIX1",
+          "owner": "muse_2",
+          "title": "작업 보드 숫자 갈림·새 버전 배너·현재 자료 팝업 계속 뜨는 문제 고치기",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "/home/fred9303/.hermes/services/runtime/dashboard/collab-sw.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-BOARD-FIX1",
+          "owner": "muse_2",
+          "title": "작업 보드 숫자 갈림·새 버전 배너·현재 자료 팝업 계속 뜨는 문제 고치기",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "/home/fred9303/.hermes/services/runtime/dashboard/server.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-BOARD-FIX1",
+          "owner": "muse_2",
+          "title": "작업 보드 숫자 갈림·새 버전 배너·현재 자료 팝업 계속 뜨는 문제 고치기",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "/home/fred9303/.hermes/scripts/skill_router.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-SIMPL-D4-E2",
+          "owner": "muse_3",
+          "title": "[단순화·실행 E2] skill_router 단일화 래퍼",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "textbook_assets.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-TEXTBOOK-V2",
+          "owner": "muse_4_2",
+          "title": "[공부앱] 교재엔진 v2 3모드(exam/chart/quick) · 취향 진화 · 에셋 공",
+          "depends_on": "[]"
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "textbook_pref.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-TEXTBOOK-V2",
+          "owner": "muse_4_2",
+          "title": "[공부앱] 교재엔진 v2 3모드(exam/chart/quick) · 취향 진화 · 에셋 공",
+          "depends_on": "[]"
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "youtube_knowledge_bridge.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-NY-P4",
+          "owner": "muse_4_2_4",
+          "title": "Phase4 구형 hermes-youtube 아카이브 및 YT-RSS1 본가동",
+          "depends_on": "[\"261221-NY-P3\", \"261221-YT-RSS1\"]"
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "factory_logger.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "CORE-001",
+          "owner": "pickle_2",
+          "title": "기가팩토리 5대 표준(JSONL 로그·에러코드·앱별 DoD·아카이브 TTL·컨텍스트 캡) ",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "factory_events.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "CORE-001",
+          "owner": "pickle_2",
+          "title": "기가팩토리 5대 표준(JSONL 로그·에러코드·앱별 DoD·아카이브 TTL·컨텍스트 캡) ",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "theme-switcher.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-UI-W1-TOK",
+          "owner": "pickle_3",
+          "title": "common_design_tokens.css(웜아이보리·야간다크 2종 우선) 및 theme",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "thread_public_check.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261221-THREAD-QA1",
+          "owner": "pickle_3_app",
+          "title": "스레드 3명 공개 요약 단건 scrapling 대조(ToS 준수 읽기 전용)",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "pickle_bridge_asgi.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-LIVE-P1-SSE",
+          "owner": "queuing_3",
+          "title": "pickle_bridge_asgi.py 실시간 SSE(/events/stream) 및 0.",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "live_daemon.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-LIVE-P1-SSE",
+          "owner": "queuing_3",
+          "title": "pickle_bridge_asgi.py 실시간 SSE(/events/stream) 및 0.",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "live_comm.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-LIVE-P1-SSE",
+          "owner": "queuing_3",
+          "title": "pickle_bridge_asgi.py 실시간 SSE(/events/stream) 및 0.",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "music_src/modules/02-lyrics.js",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261220-1093B",
+          "owner": "stale_ticket_watch",
+          "title": "[음악] 가사 재싱크·비차단 네트워크 복구 배너 (부모 261220-1093 승인 2/2)",
+          "depends_on": "261220-1093A"
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "template.html",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261220-1093B",
+          "owner": "stale_ticket_watch",
+          "title": "[음악] 가사 재싱크·비차단 네트워크 복구 배너 (부모 261220-1093 승인 2/2)",
+          "depends_on": "261220-1093A"
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "ctx_compress.py",
+      "locked": true,
+      "doing_count": 1,
+      "waiting_count": 0,
+      "doing": [
+        {
+          "id": "261222-OSS-W1-CTX",
+          "owner": "조율팀",
+          "title": "ctx_compress.py mtime/sha1 증분 색인·2MB 상한 및 BOOT.md ",
+          "depends_on": ""
+        }
+      ],
+      "waiting": []
+    },
+    {
+      "file": "rerun_last_failed.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-1001",
+          "owner": "any",
+          "title": "대시보드 추가 기능 10선 (제안함 보관)",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "gemini_pack_to_tickets.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-1094",
+          "owner": "any",
+          "title": "같은 스크립트(gemini_pack_to_tickets.py)를 두 레인이 동시에 수정 —",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "export_ticket_index.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-1094",
+          "owner": "any",
+          "title": "같은 스크립트(gemini_pack_to_tickets.py)를 두 레인이 동시에 수정 —",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "verify_xray.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_verify_cmd_인라인따옴표_깨짐과_1단검사_반려",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "queue_board_verify.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_verify_cmd_인라인따옴표_깨짐과_1단검사_반려",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "collab.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_전자결재_검토승인이_같은제목_대기티켓때문에_500으로",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "zero_status_chain.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_지원티켓_files머리말이_실행대상과_어긋남.md",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "meili_sync.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_지원티켓_files머리말이_실행대상과_어긋남.md",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "events.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "2026-12-21",
+          "owner": "any",
+          "title": "2026-12-21_keyring_3_지원티켓_files머리말이_실행대상과_어긋남.md",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "work_src/modules/00-design-core.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "PROP-616",
+          "owner": "any",
+          "title": "업무메뉴얼 디자인값에 공백 대문자가 있으면 기본 디자인으로 떨어지는 것 방지",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "improvement_scan.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "PROP-20261221-muse-meta-loop-1039",
+          "owner": "any",
+          "title": "[제안] 메타·개선 통합 루프 2026-12-21 10:39 — prio/priority ",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "~/.hermes/logs/hermes_news_bundle_compare.jsonl",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261217-141",
+          "owner": "any",
+          "title": "타이머 묶기 3일 병행 뒤 전환해 70개 안쪽으로 줄이기 (261214-39 후속)",
+          "depends_on": "261218-9943"
+        }
+      ]
+    },
+    {
+      "file": "공유/공부앱_도식화/team_code_patterns_30.json",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261219-GM5B",
+          "owner": "any",
+          "title": "코드 패턴 30종 공용 문서·스킬 연결",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "~/.hermes/scripts/quick_test.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261219-GM5C",
+          "owner": "any",
+          "title": "QA 엣지 30종 quick_test·verify_check 연결",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "~/.hermes/services/runtime/dashboard/shift.html",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261219-GM9",
+          "owner": "any",
+          "title": "[제미나이납품9] 8·9차(오디오대본30·무매VR계산기·2호선노선도·음악입문20) 앱 연결",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "study_concept.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-SDIAG1",
+          "owner": "any",
+          "title": "공부앱 개념 본문에 도식 삽입",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "study_machine.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-SDIAG1",
+          "owner": "any",
+          "title": "공부앱 개념 본문에 도식 삽입",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "study_diagrams.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-SDIAG1",
+          "owner": "any",
+          "title": "공부앱 개념 본문에 도식 삽입",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "study_explain_enrich.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-ICT-QUAL-GEN1",
+          "owner": "any",
+          "title": "261221-ICT-QUAL-GEN1_ICT30일교재_결함10종해소_근거추출_퀴즈셔플_SV",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "invest_archive_index.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-INVF-P2",
+          "owner": "any",
+          "title": "[투자자료 Phase 2] .docx·텍스트 PDF 0토큰 색인 및 배치 OCR (load",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "static/js/mw_cover_lyrics.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-MW-P0-02",
+          "owner": "any",
+          "title": "MuseWave 가사·커버 프론트 정본 — [object Object] 박멸·syncEpo",
+          "depends_on": "261221-MW-P0-01"
+        }
+      ]
+    },
+    {
+      "file": "static/js/mw_radio_worldcup.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-MW-P0-03",
+          "owner": "any",
+          "title": "MuseWave 라디오·월드컵·가수플리 정본 — 옛 캐시 무효화·무한로딩 방어·가수플리 7",
+          "depends_on": "261221-MW-P0-01"
+        }
+      ]
+    },
+    {
+      "file": "~/.hermes/services/runtime/dashboard/music_src/modules/07-settings.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-MW-P1-01",
+          "owner": "any",
+          "title": "MuseWave 플레이어·오디오 정본 — UID별 오프라인/EQ 격리·13개 핵심 기능 회",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "queue_push.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-QUE-FIX1",
+          "owner": "any",
+          "title": "큐잉 이름정규화·10분회수·로컬add우회 및 대기상한 보호가드",
+          "depends_on": "[\"261221-QB-SSOT1\", \"261221-SH-UNHOLD1\"]"
+        }
+      ]
+    },
+    {
+      "file": "auto_queue_self_heal.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-QUE-FIX1",
+          "owner": "any",
+          "title": "큐잉 이름정규화·10분회수·로컬add우회 및 대기상한 보호가드",
+          "depends_on": "[\"261221-QB-SSOT1\", \"261221-SH-UNHOLD1\"]"
+        }
+      ]
+    },
+    {
+      "file": "shift_commute_core.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-SHIFT-P3",
+          "owner": "any",
+          "title": "[교번-3] 백엔드 7종 단일 엔진 치환 · 108건 전수 교차검증(zero_shift_q",
+          "depends_on": "[\"261221-SHIFT-P2\"]"
+        }
+      ]
+    },
+    {
+      "file": "zero_shift_qa.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-SHIFT-P3",
+          "owner": "any",
+          "title": "[교번-3] 백엔드 7종 단일 엔진 치환 · 108건 전수 교차검증(zero_shift_q",
+          "depends_on": "[\"261221-SHIFT-P2\"]"
+        }
+      ]
+    },
+    {
+      "file": "shift_commute60.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-SHIFT-P3",
+          "owner": "any",
+          "title": "[교번-3] 백엔드 7종 단일 엔진 치환 · 108건 전수 교차검증(zero_shift_q",
+          "depends_on": "[\"261221-SHIFT-P2\"]"
+        }
+      ]
+    },
+    {
+      "file": "core_lock.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-SHIFT-ZEROERR1",
+          "owner": "any",
+          "title": "교번앱 shift.html 0오류 심층설계 핵심 패치 적용",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "qlog_hook.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-SKL-P3",
+          "owner": "any",
+          "title": "Phase3 헤르메스_공용 vs 헤르메스_공용_고침 diff 병합",
+          "depends_on": "[\"261221-SKL-P2\"]"
+        }
+      ]
+    },
+    {
+      "file": "skill_index_slim.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-SKL-P4",
+          "owner": "any",
+          "title": "Phase4 초대형 SKILL 4종 분할 및 슬림 인덱스 단일화",
+          "depends_on": "[\"261221-SKL-P3\"]"
+        }
+      ]
+    },
+    {
+      "file": "usage.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-SKL-P4",
+          "owner": "any",
+          "title": "Phase4 초대형 SKILL 4종 분할 및 슬림 인덱스 단일화",
+          "depends_on": "[\"261221-SKL-P3\"]"
+        }
+      ]
+    },
+    {
+      "file": "booster_control.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261222-LIVE-W2-BATON",
+          "owner": "any",
+          "title": "Redis Pub/Sub 기반 완료 즉시 0초 바통터치 + 429 한도 0.1초 자동 우회",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "queue_balance.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261222-SLIM-P1",
+          "owner": "any",
+          "title": "[PJ-SLIM22-P1] auto 티켓 10/일 하드 캡 · 부모 자동 마감 · os.r",
+          "depends_on": "[]"
+        }
+      ]
+    },
+    {
+      "file": "auto_suppressed.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261222-SLIM-P1",
+          "owner": "any",
+          "title": "[PJ-SLIM22-P1] auto 티켓 10/일 하드 캡 · 부모 자동 마감 · os.r",
+          "depends_on": "[]"
+        }
+      ]
+    },
+    {
+      "file": "auth_health.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261222-SLIM-P3",
+          "owner": "any",
+          "title": "[PJ-SLIM22-P3] 버킷 디스패처(95->25 통합 준비) + 네이버/OAuth 4",
+          "depends_on": "[\"261222-SLIM-P1\"]"
+        }
+      ]
+    },
+    {
+      "file": "night_burner.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "CORE-003",
+          "owner": "any",
+          "title": "야간 총력전(night_burner.py) — 매일 21:00~23:55 KST 당일 한도",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "archive_ttl_clean.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "CORE-004",
+          "owner": "any",
+          "title": "archive/bak_YYYY-MM 3개 상한 자동 정리 및 기가팩토리 월간 지표 집계",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "ui_smoke_390.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "MUSIC-004",
+          "owner": "any",
+          "title": "뮤직앱 미참조 구형 mw-app-*.js 아카이브 이동 및 390px 스모크·딥QA 통과",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "app_deep_qa.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "MUSIC-004",
+          "owner": "any",
+          "title": "뮤직앱 미참조 구형 mw-app-*.js 아카이브 이동 및 390px 스모크·딥QA 통과",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "scripts/team_bus.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261220-924",
+          "owner": "any",
+          "title": "[양방향소통·코어] thread_id 스레드 · 5분 무응답 재호출 · 3줄 인수인계 · ",
+          "depends_on": "261220-923"
+        }
+      ]
+    },
+    {
+      "file": "pre_deploy_ui_gate.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-1305",
+          "owner": "any",
+          "title": "음악 가사 본문과 싱크 줄 모양이 아니면 오브젝트 글자로 보이거나 멈추던 것 (제안 684",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "/home/fred9303/.hermes/services/runtime/dashboard/shift_src/modules/66-dia.js",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-1948B",
+          "owner": "any",
+          "title": "교번 사업 알림 시각값이 깨진 표기면 다음 날로 넘어가 엉뚱하게 알리는 것 방지",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "/home/fred9303/.hermes/scripts/hermes_support_daily.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-574",
+          "owner": "any",
+          "title": "실측 토큰 누수 5대 원인 무토큰·경량화 일괄 차단",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "ticket_class_check.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261221-CLS3-P2",
+          "owner": "any",
+          "title": "티켓 분류 축소 2: stage/tier 빈값 정리+owner any 무의미 해소",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "file_lease.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261222-23",
+          "owner": "any",
+          "title": "[후속] [구조C] supervisor 배정에 역할표 통합 + 단일레인(max_main=1",
+          "depends_on": "261222-ASSIGN-ROLE1"
+        }
+      ]
+    },
+    {
+      "file": "ticket_dedup_merge.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "261222-23",
+          "owner": "any",
+          "title": "[후속] [구조C] supervisor 배정에 역할표 통합 + 단일레인(max_main=1",
+          "depends_on": "261222-ASSIGN-ROLE1"
+        }
+      ]
+    },
+    {
+      "file": "zero_token_ops.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "auto",
+          "owner": "any",
+          "title": "[자동검수] 공유 문서 정리 663건 (깨진 링크·없는 경로·빈 문서)",
+          "depends_on": ""
+        }
+      ]
+    },
+    {
+      "file": "verify_261216_78_ok.py",
+      "locked": false,
+      "doing_count": 0,
+      "waiting_count": 1,
+      "doing": [],
+      "waiting": [
+        {
+          "id": "auto",
+          "owner": "any",
+          "title": "[자동검수] 공유 문서 정리 663건 (깨진 링크·없는 경로·빈 문서)",
+          "depends_on": ""
+        }
+      ]
+    }
+  ],
+  "total_files": 93
+}

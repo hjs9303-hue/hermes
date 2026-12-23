@@ -1,0 +1,1582 @@
+{
+ "updated_at": "2026-12-22T03:09:48+09:00",
+ "source": "structure_patchnote.py 완료 티켓 집계",
+ "entries": [
+  {
+   "project": "교번앱",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T02:47:49+09:00",
+   "count": 155,
+   "tickets": [
+    {
+     "id": "261222-SHIFT-PROP5",
+     "title": "교번앱 제안 5건 — 검수 검사 추가·소속 잠금·집계 기준·상세 요약·밥 장소",
+     "project": "교번앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T02:47:49+09:00",
+     "files": [],
+     "result": "blocked_reason: \"\""
+    },
+    {
+     "id": "261221-ICT-PLAN30-V2",
+     "title": "ICT 30일 교재 Day5 완성본 품질·교재게이트·PDF Paged Media 변환",
+     "project": "교번앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:46:50+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/ict_30day_plan_gen.py",
+      "/home/fred9303/.hermes/scripts/ict_quality_gate.py",
+      "/home/fred9303/.hermes/scripts/ict_pdf_export.py"
+     ],
+     "result": "y: \"keyring_2\""
+    },
+    {
+     "id": "261221-SHIFT-P1",
+     "title": "[교번-1] SSOT·조립 게이트 해소 및 출퇴근 단일 계산 엔진(shift_commute_core)",
+     "project": "교번앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T22:11:49+09:00",
+     "files": [
+      "shift_commute_rules.v1.json",
+      "dia.json"
+     ],
+     "result": "no_reclaim: \"muse_4_2\""
+    },
+    {
+     "id": "261221-5WHY-DIAG1",
+     "title": "zero_compound_pack.py 0토큰 5-Why 클러스터 자동진단 블록 + 기존 티켓 role_stage 소급 + 사유미기록 20건 초",
+     "project": "교번앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T19:10:51+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/zero_compound_pack.py"
+     ],
+     "result": "start_no_record_at: \"2026-12-21T18:42:16+09:00\""
+    },
+    {
+     "id": "261221-UI-SHIFT",
+     "title": "교번앱(shift.html) human-ui-design 전체 보강",
+     "project": "교번앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T10:58:52+09:00",
+     "files": [
+      "shift.html"
+     ],
+     "result": "silent_since: \"2026-12-21T10:25:55+09:00\""
+    },
+    {
+     "id": "261220-1522",
+     "title": "[후속] 교번 날짜교환 30-change 날짜칸·시트 없거나 교환기록 모양 깨지면 멈추는 것 방어 코드 변경 영향도 조사(관계망)",
+     "project": "교번앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T07:37:10+09:00",
+     "files": [],
+     "result": "return_count: 0"
+    }
+   ],
+   "fixed": [
+    "교번앱 제안 5건 — 검수 검사 추가·소속 잠금·집계 기준·상세 요약·밥 장소",
+    "ICT 30일 교재 Day5 완성본 품질·교재게이트·PDF Paged Media 변환",
+    "[교번-1] SSOT·조립 게이트 해소 및 출퇴근 단일 계산 엔진(shift_commute_core)",
+    "zero_compound_pack.py 0토큰 5-Why 클러스터 자동진단 블록 + 기존 티켓 role_stage 소급 + 사유미기록 20건 초"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/scripts/app_deep_qa.py",
+    "/home/fred9303/.hermes/scripts/ict_30day_plan_gen.py",
+    "/home/fred9303/.hermes/scripts/ict_pdf_export.py",
+    "/home/fred9303/.hermes/scripts/ict_quality_gate.py",
+    "/home/fred9303/.hermes/scripts/pre_deploy_ui_gate.py",
+    "/home/fred9303/.hermes/scripts/shift_db_build.py",
+    "/home/fred9303/.hermes/scripts/shift_line2_sync.py",
+    "/home/fred9303/.hermes/scripts/shift_morning_brief.py"
+   ],
+   "links": [
+    "백로그 큐 선점·완료 규칙 전체",
+    "8082 대시보드 본체"
+   ],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "음악앱",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T02:43:17+09:00",
+   "count": 446,
+   "tickets": [
+    {
+     "id": "261221-ICT-SKILL1",
+     "title": "@ict_circle 72편 기반 ICT 스킬화·공부교재·차트 오버레이 연결",
+     "project": "음악앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T02:43:17+09:00",
+     "files": [],
+     "result": "start_no_record_at: \"2026-12-22T02:29:58+09:00\""
+    },
+    {
+     "id": "qa-miss-20261222004029",
+     "title": "QA 놓친 버그 프리셋 체크 추가 (music): 공통UI badge_wrap",
+     "project": "음악앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:33:20+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/app_deep_qa.py"
+     ],
+     "result": "cap_hold_count: 1"
+    },
+    {
+     "id": "261221-MW-P0-04",
+     "title": "MuseWave UI·레이아웃 정본 — 애플뮤직 다크 글래스·3단 고정·가로스크롤 0px·내부 흔적 0%",
+     "project": "음악앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:09:42+09:00",
+     "files": [],
+     "result": "start_no_record_at: \"2026-12-22T00:04:12+09:00\""
+    },
+    {
+     "id": "261221-MUSIC-COVER-SEC1",
+     "title": "음악앱 썸네일 404 폴백(Redis 네거티브 캐시) 및 지인 공유 uid 격리·NAS 흔적 0% 적용",
+     "project": "음악앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:02:05+09:00",
+     "files": [
+      "music.py",
+      "music_recommend.py",
+      "server.py",
+      "music_build_locked.py",
+      "music.html",
+      "news-feed.js"
+     ],
+     "result": "start_no_record_at: \"2026-12-22T00:01:37+09:00\""
+    },
+    {
+     "id": "261221-CHART-TV1",
+     "title": "[투자앱] 차트 오버레이 + TradingView LWC 합본 및 사후 적중률 채점",
+     "project": "음악앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T23:01:21+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/invest_overlay_build.py",
+      "/home/fred9303/.hermes/services/runtime/dashboard/invest_src/modules/34-chart-lwc.js",
+      "/home/fred9303/.hermes/services/runtime/dashboard/invest_src/modules/09-chart.js",
+      "/home/fred9303/.hermes/scripts/investment/tg_accuracy_ext.py"
+     ],
+     "result": "no_reclaim: \"keyring_2\""
+    },
+    {
+     "id": "261221-MD0028B",
+     "title": "음악 대체곡 찾기가 동기 오류면 찾는 중으로 굳어 다음 시도가 막히던 것",
+     "project": "음악앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T22:27:13+09:00",
+     "files": [
+      "01-player.js"
+     ],
+     "result": "start_no_record_at: \"2026-12-21T21:41:21+09:00\""
+    }
+   ],
+   "fixed": [
+    "@ict_circle 72편 기반 ICT 스킬화·공부교재·차트 오버레이 연결",
+    "QA 놓친 버그 프리셋 체크 추가 (music): 공통UI badge_wrap",
+    "MuseWave UI·레이아웃 정본 — 애플뮤직 다크 글래스·3단 고정·가로스크롤 0px·내부 흔적 0%",
+    "음악앱 썸네일 404 폴백(Redis 네거티브 캐시) 및 지인 공유 uid 격리·NAS 흔적 0% 적용"
+   ],
+   "files": [
+    "-",
+    "/home/fred9303/.hermes/scripts/app_deep_qa.py",
+    "/home/fred9303/.hermes/scripts/exam_drill.py",
+    "/home/fred9303/.hermes/scripts/invest_overlay_build.py",
+    "/home/fred9303/.hermes/scripts/investment/tg_accuracy_ext.py",
+    "/home/fred9303/.hermes/scripts/meta_loop_app_qa.py",
+    "/home/fred9303/.hermes/scripts/music_build_locked.py",
+    "/home/fred9303/.hermes/scripts/music_chart_daily_sync.py"
+   ],
+   "links": [
+    "8082 대시보드 본체",
+    "백로그 큐 선점·완료 규칙 전체"
+   ],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "공부앱",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T02:43:11+09:00",
+   "count": 4,
+   "tickets": [
+    {
+     "id": "261221-STUDY-HOME-V2",
+     "title": "공부앱 390x660 3단 압축 홈·적응형CTA·더보기 서랍13종 보존",
+     "project": "공부앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T02:43:11+09:00",
+     "files": [
+      "services/runtime/dashboard/study_src/modules/01-home.html",
+      "services/runtime/dashboard/study_src/modules/study_home_v2.js"
+     ],
+     "result": "summary: \"공부앱 홈 3단 압축(homeV2) 반영 확인: study_src/modules/02-view-home.html homeV2 블록, services/runtime/dashboard/study.htm"
+    },
+    {
+     "id": "261221-STUDY-CONTENT-4SLOT",
+     "title": "공부앱 빈해설 293제 4단 모범해설·그림53제 SVG·TTS 기호정규화",
+     "project": "공부앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T22:44:34+09:00",
+     "files": [
+      "scripts/study_explain_enrich.py",
+      "services/runtime/dashboard/study_src/modules/tts_clean.js"
+     ],
+     "result": "summary: \"TTS 발음정규화 낭독단계 적용(33개 치환·TTS_CLEAN_V1=0 복귀), 4단 모범해설 293제 중 78제 생성(자리표시자 0), 합본 빌드 반영\""
+    },
+    {
+     "id": "261220-SDESIGN1",
+     "title": "공부앱 디자인 선택 토글 상단 고정·문제 화면 숨김",
+     "project": "공부앱",
+     "kind": "project",
+     "completed_at": "2026-12-20T22:20:02+09:00",
+     "files": [],
+     "result": "id: \"261220-SDESIGN1\""
+    },
+    {
+     "id": "AA028",
+     "title": "공부앱 단원별 다듬기·실전스킬 단원카드 정리",
+     "project": "공부앱",
+     "kind": "project",
+     "completed_at": "2026-12-19T17:10:03+09:00",
+     "files": [],
+     "result": "priority: 2"
+    }
+   ],
+   "fixed": [
+    "공부앱 390x660 3단 압축 홈·적응형CTA·더보기 서랍13종 보존",
+    "공부앱 빈해설 293제 4단 모범해설·그림53제 SVG·TTS 기호정규화",
+    "공부앱 디자인 선택 토글 상단 고정·문제 화면 숨김",
+    "공부앱 단원별 다듬기·실전스킬 단원카드 정리"
+   ],
+   "files": [
+    "scripts/study_explain_enrich.py",
+    "services/runtime/dashboard/study_src/modules/01-home.html",
+    "services/runtime/dashboard/study_src/modules/study_home_v2.js",
+    "services/runtime/dashboard/study_src/modules/tts_clean.js"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "앱테크",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T02:39:22+09:00",
+   "count": 51,
+   "tickets": [
+    {
+     "id": "261221-559",
+     "title": "앱테크 수익 기록 날짜에 앞뒤 공백이 있으면 최신순 정렬이 어긋나는 것 방지",
+     "project": "앱테크",
+     "kind": "project",
+     "completed_at": "2026-12-22T02:39:22+09:00",
+     "files": [],
+     "result": "cap_hold_count: \"\""
+    },
+    {
+     "id": "261221-ATT1",
+     "title": "[무토큰] 매일 출석체크 12곳 N100 Playwright 0원 자동화 이관 설계 및 구현",
+     "project": "앱테크",
+     "kind": "project",
+     "completed_at": "2026-12-21T10:46:17+09:00",
+     "files": [
+      "scripts/daily_attendance.py",
+      "browser_profiles/attendance",
+      "04_에이전트_협업/공유/출석_결과_최신.json"
+     ],
+     "result": "assign_reason: \"구조·문서\""
+    },
+    {
+     "id": "261221-570",
+     "title": "앱테크 적립 종류 상태 값에 공백 대문자가 있으면 확정 합계에서 빠지는 것 방지",
+     "project": "앱테크",
+     "kind": "project",
+     "completed_at": "2026-12-21T09:50:09+09:00",
+     "files": [],
+     "result": "start_no_record_at: \"2026-12-21T08:57:53+09:00\""
+    },
+    {
+     "id": "261221-557",
+     "title": "앱테크 상태 곳수에 참값이나 배열이 오면 곳수로 둔갑하는 것 방지",
+     "project": "앱테크",
+     "kind": "project",
+     "completed_at": "2026-12-21T08:41:58+09:00",
+     "files": [],
+     "result": "target_file: \"/home/fred9303/.hermes/services/runtime/dashboard/aptech_src/04_body/01_script_06.js\""
+    },
+    {
+     "id": "261221-571",
+     "title": "앱테크 주간 수익 그래프 날짜에 앞뒤 공백이 있으면 막대에서 빠지는 것 방지",
+     "project": "앱테크",
+     "kind": "project",
+     "completed_at": "2026-12-21T08:32:31+09:00",
+     "files": [],
+     "result": "start_no_record_at: \"2026-12-21T08:23:38+09:00\""
+    },
+    {
+     "id": "261221-556",
+     "title": "앱테크 모두출첵 팝업 완료 날짜에 앞뒤 공백이 있으면 끝난 곳이 다시 뜨는 것 방지",
+     "project": "앱테크",
+     "kind": "project",
+     "completed_at": "2026-12-21T08:21:57+09:00",
+     "files": [],
+     "result": "target_file: \"aptech_src/04_body/01_script_07.js\""
+    }
+   ],
+   "fixed": [
+    "앱테크 수익 기록 날짜에 앞뒤 공백이 있으면 최신순 정렬이 어긋나는 것 방지",
+    "[무토큰] 매일 출석체크 12곳 N100 Playwright 0원 자동화 이관 설계 및 구현",
+    "앱테크 적립 종류 상태 값에 공백 대문자가 있으면 확정 합계에서 빠지는 것 방지",
+    "앱테크 상태 곳수에 참값이나 배열이 오면 곳수로 둔갑하는 것 방지"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/services/runtime/dashboard/aptech_src/04_body/01_script_00.js",
+    "01_script_03.js",
+    "01_script_07.js",
+    "04_에이전트_협업/공유/출석_결과_최신.json",
+    "aptech_src/01_head_open.html",
+    "aptech_src/02_styles.css",
+    "aptech_src/03_head_close.html",
+    "aptech_src/04_body/00_body_00.html"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "[P0] 텔레그램 37채널 사후 적중률 성적표 + 핵심 채널 Top 10 선별 (0토큰)",
+   "kind": "ticket",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T02:33:17+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261221-TG1",
+     "title": "[P0] 텔레그램 37채널 사후 적중률 성적표 + 핵심 채널 Top 10 선별 (0토큰)",
+     "project": "[P0] 텔레그램 37채널 사후 적중률 성적표 + 핵심 채널 Top 10 선별 (0토큰)",
+     "kind": "ticket",
+     "completed_at": "2026-12-22T02:33:17+09:00",
+     "files": [],
+     "result": "start_no_record_at: \"2026-12-22T02:14:09+09:00\""
+    }
+   ],
+   "fixed": [
+    "[P0] 텔레그램 37채널 사후 적중률 성적표 + 핵심 채널 Top 10 선별 (0토큰)"
+   ],
+   "files": [],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "협업관제_큐구조",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T02:02:47+09:00",
+   "count": 572,
+   "tickets": [
+    {
+     "id": "261221-COMM1",
+     "title": "양방향 소통 구조 개선 — 총괄_함 처리완료/ 이관 및 0바이트 빈 답장 자동 재요청",
+     "project": "협업관제_큐구조",
+     "kind": "project",
+     "completed_at": "2026-12-22T02:02:47+09:00",
+     "files": [],
+     "result": "start_no_record_at: \"2026-12-22T01:40:31+09:00\""
+    },
+    {
+     "id": "qa-miss-20261222004042",
+     "title": "QA 놓친 버그 프리셋 체크 추가 (collab): 공통UI dup_num,badge_wrap,long_list",
+     "project": "협업관제_큐구조",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:34:08+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/app_deep_qa.py"
+     ],
+     "result": "cap_hold_count: 1"
+    },
+    {
+     "id": "261219-270",
+     "title": "[단순화-2] queue_board.py 상태 전이 queue.db 단일화 및 6,010줄 모듈 경량화",
+     "project": "협업관제_큐구조",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:28:18+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/queue_board.py",
+      "/home/fred9303/.hermes/scripts/queue_db.py"
+     ],
+     "result": "계: 바뀐 상태 전이를 /tmp 격리 보드에서 시험(claim→done→release 왕복)한 뒤 core_lock.py relock"
+    },
+    {
+     "id": "261220-SCALE4",
+     "title": "확장 대비 4: 14일 경과 .bak_*·임시 작업 파일 자동 아카이브/정리 규칙 (rm 금지·NAS 보관함 이동 우선)",
+     "project": "협업관제_큐구조",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:22:51+09:00",
+     "files": [
+      "auto_queue_self_heal.py"
+     ],
+     "result": "claimed_by: \"keyring_4\""
+    },
+    {
+     "id": "261221-YT-VISION-REFINE1",
+     "title": "[W3] 0원 무료 비전 수식·도식 정제 야간 배치 워커(일일 150장 상한)",
+     "project": "협업관제_큐구조",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:13:22+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/yt_free_vision_refiner.py"
+     ],
+     "result": "cap_hold_count: \"\""
+    },
+    {
+     "id": "261221-INV-COCKPIT-SNAP",
+     "title": "10분 체인 0토큰 사전계산 invest_cockpit_snapshot 및 읽기 API",
+     "project": "협업관제_큐구조",
+     "kind": "project",
+     "completed_at": "2026-12-21T23:16:27+09:00",
+     "files": [
+      "scripts/invest_cockpit_build.py",
+      "/home/fred9303/.hermes/services/runtime/dashboard/routes/investment.py"
+     ],
+     "result": "assign_reason: \"구조·문서\""
+    }
+   ],
+   "fixed": [
+    "양방향 소통 구조 개선 — 총괄_함 처리완료/ 이관 및 0바이트 빈 답장 자동 재요청",
+    "QA 놓친 버그 프리셋 체크 추가 (collab): 공통UI dup_num,badge_wrap,long_list",
+    "[단순화-2] queue_board.py 상태 전이 queue.db 단일화 및 6,010줄 모듈 경량화",
+    "확장 대비 4: 14일 경과 .bak_*·임시 작업 파일 자동 아카이브/정리 규칙 (rm 금지·NAS 보관함 이동 우선)"
+   ],
+   "files": [
+    "/home/fred9303/.config/systemd/user/study-library-index.timer",
+    "/home/fred9303/.config/systemd/user/study-library-index.timer.d/override.conf",
+    "/home/fred9303/.hermes/local_queue/백로그_큐/완료/공부방/auto_chain_261220-951_1_후속_공부_법령감시_조회실패_날짜없음_성공종료_방어_코드_변경_영향도.md",
+    "/home/fred9303/.hermes/local_queue/백로그_큐/완료/협업관제_큐구조/auto_chain_261219-1241_1_후속_대시보드_장부_거울_queue_mirror_도움말_모르는_인자_i.md",
+    "/home/fred9303/.hermes/scripts/app_deep_qa.py",
+    "/home/fred9303/.hermes/scripts/app_health_zero_check.py",
+    "/home/fred9303/.hermes/scripts/approval_flow.py",
+    "/home/fred9303/.hermes/scripts/auto_assign.py"
+   ],
+   "links": [
+    "백로그 큐 선점·완료 규칙 전체",
+    "8082 협업관제 라우터(/api/backlog 등)",
+    "8082 대시보드 본체"
+   ],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "공부방",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T01:40:42+09:00",
+   "count": 865,
+   "tickets": [
+    {
+     "id": "261220-S2225A",
+     "title": "교번 오늘메모 저장칸없음·깨진저장모양 격리",
+     "project": "공부방",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:40:42+09:00",
+     "files": [
+      "/home/fred9303/.hermes/services/runtime/dashboard/study.html"
+     ],
+     "result": "assign_reason: \"남는 사람\""
+    },
+    {
+     "id": "261220-1201",
+     "title": "뉴스 newspipe-tick 2분 틱 실패 알림 연결 없음 — 텔레그램 수집 실패가 조용히 묻힘 방어",
+     "project": "공부방",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:40:30+09:00",
+     "files": [
+      "/home/fred9303/.config/systemd/user/newspipe-tick.service.d/onfailure-muse2.conf"
+     ],
+     "result": "reclaim_asked_at: \"\""
+    },
+    {
+     "id": "261221-1700E",
+     "title": "교번 휴가 조합 위치값이 빈값·16진이면 첫 조합을 불러오거나 지우는 것 방지",
+     "project": "공부방",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:31:46+09:00",
+     "files": [],
+     "result": "role_stage: \"실행\""
+    },
+    {
+     "id": "261221-1647",
+     "title": "ICT 30일 플랜 투자앱 화면 연결 UI",
+     "project": "공부방",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:30:00+09:00",
+     "files": [
+      "/home/fred9303/.hermes/services/runtime/dashboard/invest.html"
+     ],
+     "result": "role_stage: \"총괄\""
+    },
+    {
+     "id": "261221-1727B",
+     "title": "교번 동료 순서·제외 위치값이 빈값·16진이면 첫 동료가 지워지거나 순서가 바뀌는 것 방지",
+     "project": "공부방",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:17:23+09:00",
+     "files": [],
+     "result": "role_stage: \"실행\""
+    },
+    {
+     "id": "261221-2015B",
+     "title": "공부 단원 버튼 권·단원값이 빈값·깨진 표기면 엉뚱한 단원이 열리는 것 방지",
+     "project": "공부방",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:15:52+09:00",
+     "files": [],
+     "result": "escalated_reason: \"진행 기록 끊김 4회 — 대기 자동 복귀 중단\""
+    }
+   ],
+   "fixed": [
+    "교번 오늘메모 저장칸없음·깨진저장모양 격리",
+    "뉴스 newspipe-tick 2분 틱 실패 알림 연결 없음 — 텔레그램 수집 실패가 조용히 묻힘 방어",
+    "교번 휴가 조합 위치값이 빈값·16진이면 첫 조합을 불러오거나 지우는 것 방지",
+    "ICT 30일 플랜 투자앱 화면 연결 UI"
+   ],
+   "files": [
+    "/home/fred9303/.config/systemd/user/newspipe-tick.service.d/onfailure-muse2.conf",
+    "/home/fred9303/.hermes/scripts/app_deep_qa.py",
+    "/home/fred9303/.hermes/scripts/chabun_live_radar.py",
+    "/home/fred9303/.hermes/scripts/chart/overlays/apply.py",
+    "/home/fred9303/.hermes/scripts/coord_duty.py",
+    "/home/fred9303/.hermes/scripts/invest_timeseries_append.py",
+    "/home/fred9303/.hermes/scripts/law_watch.py",
+    "/home/fred9303/.hermes/scripts/modular_freeze_check.py"
+   ],
+   "links": [
+    "8082 대시보드 본체"
+   ],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "투자",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T01:17:48+09:00",
+   "count": 126,
+   "tickets": [
+    {
+     "id": "261221-ICT-UPG1",
+     "title": "[투자앱] ICT 30일 1단계 — 경로 단일화 · 풀 렌더 · 품질 게이트 · .tmp 정리",
+     "project": "투자",
+     "kind": "project",
+     "completed_at": "2026-12-22T01:17:48+09:00",
+     "files": [
+      "/home/fred9303/.hermes/services/runtime/dashboard/invest_src/modules/35-ict-lab.js",
+      "/home/fred9303/.hermes/services/runtime/dashboard/static/shared/textbook-feedback.js"
+     ],
+     "result": "cap_hold_count: \"\""
+    },
+    {
+     "id": "261221-INV-BOOK-CORE",
+     "title": "모듈형 투자교재 코어(VR·무매 Ch3)·QR 딥링크·투자전용 오답DB",
+     "project": "투자",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:14:42+09:00",
+     "files": [
+      "scripts/textbook_invest_core.py",
+      "scripts/packs/pack_vr_mummae.py",
+      "data/invest_study_mistakes.sqlite"
+     ],
+     "result": "start_no_record_at: \"2026-12-21T21:11:20+09:00\""
+    },
+    {
+     "id": "261221-ICT-OVL1",
+     "title": "[투자앱] ICT 사전계산(ict_overlay_build.py) 및 /api/investment/ict-overlay 라우트",
+     "project": "투자",
+     "kind": "project",
+     "completed_at": "2026-12-21T23:16:34+09:00",
+     "files": [
+      "scripts/ict_overlay_build.py",
+      "services/runtime/dashboard/data/ict_overlay.json"
+     ],
+     "result": "silent_since: \"2026-12-21T22:20:47+09:00\""
+    },
+    {
+     "id": "261221-1913",
+     "title": "zero-routines 투자 타점 알림이 n100-notify를 못 찾아 실패하는 것 고치기",
+     "project": "투자",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:12:16+09:00",
+     "files": [
+      "scripts/zero_routines.py"
+     ],
+     "result": "claimed_at: \"2026-12-21T21:11:16+09:00\""
+    },
+    {
+     "id": "PROP-597",
+     "title": "투자 VR 판단값에 공백·소문자가 있으면 유지로 잘못 보이는 것 방지",
+     "project": "투자",
+     "kind": "project",
+     "completed_at": "2026-12-21T16:59:40+09:00",
+     "files": [],
+     "result": "reclaim_asked_at: \"\""
+    },
+    {
+     "id": "PROP-603",
+     "title": "투자 회차표 버전값에 공백·소문자가 있으면 분할 기본값이 어긋나는 것 방지",
+     "project": "투자",
+     "kind": "project",
+     "completed_at": "2026-12-21T13:40:30+09:00",
+     "files": [
+      "/home/fred9303/.hermes/services/runtime/dashboard/invest_src/modules/15-round-table.js"
+     ],
+     "result": "start_no_record_at: \"2026-12-21T12:37:07+09:00\""
+    }
+   ],
+   "fixed": [
+    "[투자앱] ICT 30일 1단계 — 경로 단일화 · 풀 렌더 · 품질 게이트 · .tmp 정리",
+    "모듈형 투자교재 코어(VR·무매 Ch3)·QR 딥링크·투자전용 오답DB",
+    "[투자앱] ICT 사전계산(ict_overlay_build.py) 및 /api/investment/ict-overlay 라우트",
+    "zero-routines 투자 타점 알림이 n100-notify를 못 찾아 실패하는 것 고치기"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/data/zero_reports/00_헤르메스_미연결_보물_전수조사표.md",
+    "/home/fred9303/.hermes/scripts/app_deep_qa.py",
+    "/home/fred9303/.hermes/scripts/aptech_schedule_check.py",
+    "/home/fred9303/.hermes/scripts/invest_brief.py",
+    "/home/fred9303/.hermes/scripts/invest_data_quality.py",
+    "/home/fred9303/.hermes/scripts/queue_scan_cache.py",
+    "/home/fred9303/.hermes/services/runtime/dashboard/invest.html",
+    "/home/fred9303/.hermes/services/runtime/dashboard/invest_src/modules/15-round-table.js"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "자료_OCR",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T00:59:13+09:00",
+   "count": 4,
+   "tickets": [
+    {
+     "id": "261221-YT-WIRE-SKILL1",
+     "title": "[W3] yt_smart_capture.py VTT 8초 병합·OCR게이트 배선 및 SKILL.md 프리플라이트 계약 반영",
+     "project": "자료_OCR",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:59:13+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/yt_smart_capture.py",
+      "/home/fred9303/.hermes/skills/youtube-smart-capture/SKILL.md"
+     ],
+     "result": "assign_reason: \"남는 사람\""
+    },
+    {
+     "id": "261221-YT-OCRGATE1",
+     "title": "[W1] 0토큰 OpenCV+Tesseract TSV 2단 OCR/도식 판별 및 dHash 중복 필터 구축",
+     "project": "자료_OCR",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:02:34+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/yt_ocr_diagram_gate.py",
+      "/home/fred9303/.hermes/tests/test_yt_ocr_gate.py"
+     ],
+     "result": "id: \"261221-YT-OCRGATE1\""
+    },
+    {
+     "id": "261219-SMTMOLD",
+     "title": "쇼미더머니 옛 시즌 엠넷 무대 수집",
+     "project": "자료_OCR",
+     "kind": "project",
+     "completed_at": "2026-12-19T17:08:40+09:00",
+     "files": [],
+     "result": "ready: \"true\""
+    },
+    {
+     "id": "261219-F02",
+     "title": "[마무리2] 핵심 유튜브 33채널 channel_id(UC) 추출 및 RSS+자막 첫 수집 검증",
+     "project": "자료_OCR",
+     "kind": "project",
+     "completed_at": "2026-12-19T14:42:08+09:00",
+     "files": [],
+     "result": "ready: \"true\""
+    }
+   ],
+   "fixed": [
+    "[W3] yt_smart_capture.py VTT 8초 병합·OCR게이트 배선 및 SKILL.md 프리플라이트 계약 반영",
+    "[W1] 0토큰 OpenCV+Tesseract TSV 2단 OCR/도식 판별 및 dHash 중복 필터 구축",
+    "쇼미더머니 옛 시즌 엠넷 무대 수집",
+    "[마무리2] 핵심 유튜브 33채널 channel_id(UC) 추출 및 RSS+자막 첫 수집 검증"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/scripts/yt_ocr_diagram_gate.py",
+    "/home/fred9303/.hermes/scripts/yt_smart_capture.py",
+    "/home/fred9303/.hermes/skills/youtube-smart-capture/SKILL.md",
+    "/home/fred9303/.hermes/tests/test_yt_ocr_gate.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "교번표_앱",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T00:50:02+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261222-SHIFT-DIA1",
+     "title": "교번앱 다이아 그림 회차 NaN·시각 역전·방향 표기, 휴무 화면 카드, 메모 가독성 수정",
+     "project": "교번표_앱",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:50:02+09:00",
+     "files": [],
+     "result": "id: \"261222-SHIFT-DIA1\""
+    }
+   ],
+   "fixed": [
+    "교번앱 다이아 그림 회차 NaN·시각 역전·방향 표기, 휴무 화면 카드, 메모 가독성 수정"
+   ],
+   "files": [],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "검수 패턴 내용 검사 8종 추가 — NaN·숫자 갈림·배너 반복·범례 끼어듦",
+   "kind": "ticket",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T00:50:02+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261222-QACONTENT1",
+     "title": "검수 패턴 내용 검사 8종 추가 — NaN·숫자 갈림·배너 반복·범례 끼어듦",
+     "project": "검수 패턴 내용 검사 8종 추가 — NaN·숫자 갈림·배너 반복·범례 끼어듦",
+     "kind": "ticket",
+     "completed_at": "2026-12-22T00:50:02+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/full_app_qa.py",
+      "/home/fred9303/.hermes/docs/APP_QA_PATTERN.md"
+     ],
+     "result": ""
+    }
+   ],
+   "fixed": [
+    "검수 패턴 내용 검사 8종 추가 — NaN·숫자 갈림·배너 반복·범례 끼어듦"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/docs/APP_QA_PATTERN.md",
+    "/home/fred9303/.hermes/scripts/full_app_qa.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "[W2] Redis 3단계 서킷브레이커 + bgutil POT + /dev/shm 스테이징 안전 백필 구축",
+   "kind": "ticket",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T00:12:40+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261221-YT-BACKOFF1",
+     "title": "[W2] Redis 3단계 서킷브레이커 + bgutil POT + /dev/shm 스테이징 안전 백필 구축",
+     "project": "[W2] Redis 3단계 서킷브레이커 + bgutil POT + /dev/shm 스테이징 안전 백필 구축",
+     "kind": "ticket",
+     "completed_at": "2026-12-22T00:12:40+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/yt_safe_backfill.py"
+     ],
+     "result": "id: \"261221-YT-BACKOFF1\""
+    }
+   ],
+   "fixed": [
+    "[W2] Redis 3단계 서킷브레이커 + bgutil POT + /dev/shm 스테이징 안전 백필 구축"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/scripts/yt_safe_backfill.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "백업_보안",
+   "kind": "project",
+   "version": "v2026.12.22",
+   "date": "2026-12-22",
+   "last_at": "2026-12-22T00:11:12+09:00",
+   "count": 11,
+   "tickets": [
+    {
+     "id": "261221-YT-CONTRACT1",
+     "title": "[W1] 다음 세션 무혼선 4중 계약 + NAS 센티넬 + SQLite WAL(channel_aliases) 구축",
+     "project": "백업_보안",
+     "kind": "project",
+     "completed_at": "2026-12-22T00:11:12+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/yt_preflight_check.py",
+      "/home/fred9303/.hermes/scripts/yt_gen_handoff_docs.py"
+     ],
+     "result": "id: \"261221-YT-CONTRACT1\""
+    },
+    {
+     "id": "261221-BN-NVME1",
+     "title": "핫 스크립트 11개 NAS 동기 스캔 제거·EVENTS_LOG 로컬 NVMe 미러·server.py 52% CPU 0토큰 진단",
+     "project": "백업_보안",
+     "kind": "project",
+     "completed_at": "2026-12-21T20:59:31+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/zero_status_chain.py",
+      "/home/fred9303/.hermes/scripts/meili_sync.py"
+     ],
+     "result": "reclaim_asked_at: \"2026-12-21T20:46:53+09:00\""
+    },
+    {
+     "id": "261221-555",
+     "title": "2026-12-21_keyring_5_restic_offsite_백업직렬화_잠금밖",
+     "project": "백업_보안",
+     "kind": "project",
+     "completed_at": "2026-12-21T10:44:07+09:00",
+     "files": [],
+     "result": "stage: \"선작업\""
+    },
+    {
+     "id": "261221-LIFE21",
+     "title": "시한폭탄 D-day·1분 결재판·30일 자동퇴역·백업 복원 리허설 통합",
+     "project": "백업_보안",
+     "kind": "project",
+     "completed_at": "2026-12-21T10:27:23+09:00",
+     "files": [
+      "auto_queue_self_heal.py"
+     ],
+     "result": "start_no_record_at: \"2026-12-21T10:07:50+09:00\""
+    },
+    {
+     "id": "261221-75",
+     "title": "2026-12-21_keyring_3_4tb백업_같은원본_rsync4개_동시실행_직렬화",
+     "project": "백업_보안",
+     "kind": "project",
+     "completed_at": "2026-12-21T04:46:45+09:00",
+     "files": [],
+     "result": "assigned_at: \"2026-12-21T04:38:01+09:00\""
+    },
+    {
+     "id": "261220-1091",
+     "title": "note_ack 잘못된 기간값 통과 방어",
+     "project": "백업_보안",
+     "kind": "project",
+     "completed_at": "2026-12-20T12:18:12+09:00",
+     "files": [],
+     "result": "ready: \"true\""
+    }
+   ],
+   "fixed": [
+    "[W1] 다음 세션 무혼선 4중 계약 + NAS 센티넬 + SQLite WAL(channel_aliases) 구축",
+    "핫 스크립트 11개 NAS 동기 스캔 제거·EVENTS_LOG 로컬 NVMe 미러·server.py 52% CPU 0토큰 진단",
+    "2026-12-21_keyring_5_restic_offsite_백업직렬화_잠금밖",
+    "시한폭탄 D-day·1분 결재판·30일 자동퇴역·백업 복원 리허설 통합"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/scripts/meili_sync.py",
+    "/home/fred9303/.hermes/scripts/yt_gen_handoff_docs.py",
+    "/home/fred9303/.hermes/scripts/yt_preflight_check.py",
+    "/home/fred9303/.hermes/scripts/zero_status_chain.py",
+    "NAS_폴더_단순화_설계안_2026-12-18.md",
+    "auto_queue_self_heal.py",
+    "server.py"
+   ],
+   "links": [
+    "8082 대시보드 본체"
+   ],
+   "numbers": {
+    "claim_wait": 39.1,
+    "files": 3443,
+    "token_rate": 0.0,
+    "rework_rate": 13.0,
+    "ms": 1.0
+   }
+  },
+  {
+   "project": "병목해소",
+   "kind": "project",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T23:10:01+09:00",
+   "count": 2,
+   "tickets": [
+    {
+     "id": "261221-N100-NIGHT-NVME",
+     "title": "야간백업 8종 직렬화·EVENTS_LOG NVMe 정본 및 5분 미러",
+     "project": "병목해소",
+     "kind": "project",
+     "completed_at": "2026-12-21T23:10:01+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/night_backup_serial.sh",
+      "scripts/nvme_mirror_sync.py",
+      "/home/fred9303/.hermes/scripts/queue_auto_verify.py"
+     ],
+     "result": "no_reclaim: \"keyring\""
+    },
+    {
+     "id": "261221-BN-LIMIT1",
+     "title": "일꾼 한도초과(limit/quota) 오해제 방지·실패 시 자동 재잠금·피클4 알림 설계 및 적용",
+     "project": "병목해소",
+     "kind": "project",
+     "completed_at": "2026-12-21T18:52:55+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/worker_verdict.py"
+     ],
+     "result": "summary: \"한도초과(limit) 일꾼이 지난 reset_at 만으로 idle 로 오해제되던 것 — worker_verdict 에 LIMIT_GUARD_V1 가드·limit_locks.json 잠금 기록·서킷브"
+    }
+   ],
+   "fixed": [
+    "야간백업 8종 직렬화·EVENTS_LOG NVMe 정본 및 5분 미러",
+    "일꾼 한도초과(limit/quota) 오해제 방지·실패 시 자동 재잠금·피클4 알림 설계 및 적용"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/scripts/night_backup_serial.sh",
+    "/home/fred9303/.hermes/scripts/queue_auto_verify.py",
+    "/home/fred9303/.hermes/scripts/worker_verdict.py",
+    "scripts/nvme_mirror_sync.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "[P0] 공부앱 study_qbank.js 진리 기본값 · 기초/실전/심화 3단계 탭 · 진행률 바 · ⚠ 이상해요 1탭 신고",
+   "kind": "ticket",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T23:00:02+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261221-STUDY-JINRI-UI1",
+     "title": "[P0] 공부앱 study_qbank.js 진리 기본값 · 기초/실전/심화 3단계 탭 · 진행률 바 · ⚠ 이상해요 1탭 신고",
+     "project": "[P0] 공부앱 study_qbank.js 진리 기본값 · 기초/실전/심화 3단계 탭 · 진행률 바 · ⚠ 이상해요 1탭 신고",
+     "kind": "ticket",
+     "completed_at": "2026-12-21T23:00:02+09:00",
+     "files": [
+      "study_qbank.js"
+     ],
+     "result": "lane_promoted: 1797855038"
+    }
+   ],
+   "fixed": [
+    "[P0] 공부앱 study_qbank.js 진리 기본값 · 기초/실전/심화 3단계 탭 · 진행률 바 · ⚠ 이상해요 1탭 신고"
+   ],
+   "files": [
+    "study_qbank.js"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "[P0] 공부앱 routes/study.py·today10 진리 전용 기본값 · 4곳 동일 게이트 · 1탭 신고 API",
+   "kind": "ticket",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T23:00:02+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261221-STUDY-JINRI-API1",
+     "title": "[P0] 공부앱 routes/study.py·today10 진리 전용 기본값 · 4곳 동일 게이트 · 1탭 신고 API",
+     "project": "[P0] 공부앱 routes/study.py·today10 진리 전용 기본값 · 4곳 동일 게이트 · 1탭 신고 API",
+     "kind": "ticket",
+     "completed_at": "2026-12-21T23:00:02+09:00",
+     "files": [
+      "study.py",
+      "study_weak_plan.py"
+     ],
+     "result": "role_stage: \"총괄\""
+    }
+   ],
+   "fixed": [
+    "[P0] 공부앱 routes/study.py·today10 진리 전용 기본값 · 4곳 동일 게이트 · 1탭 신고 API"
+   ],
+   "files": [
+    "study.py",
+    "study_weak_plan.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "투자앱",
+   "kind": "project",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T22:05:44+09:00",
+   "count": 2,
+   "tickets": [
+    {
+     "id": "261221-INV-DATA-GUARD",
+     "title": "수정주가 분할갭·서머타임 킬존·미래참조 차단 데이터 가드 구축",
+     "project": "투자앱",
+     "kind": "project",
+     "completed_at": "2026-12-21T22:05:44+09:00",
+     "files": [
+      "scripts/investment/price_guard.py",
+      "scripts/investment/tz_killzone.py"
+     ],
+     "result": "summary: \"Wave1 데이터 가드: price_guard.py(분할갭·미래참조 없는 스윙) + tz_killzone.py(ZoneInfo NY DST 킬존) 신규, 단위시험 37 PASS, 기존 파일 무수정\""
+    },
+    {
+     "id": "261220-APP2",
+     "title": "투자앱 주문 4중 영구 차단 정적 가드 & 아침 30초 1장 JSON 브리핑 스키마 적용",
+     "project": "투자앱",
+     "kind": "project",
+     "completed_at": "2026-12-20T17:58:36+09:00",
+     "files": [],
+     "result": "ready: \"true\""
+    }
+   ],
+   "fixed": [
+    "수정주가 분할갭·서머타임 킬존·미래참조 차단 데이터 가드 구축",
+    "투자앱 주문 4중 영구 차단 정적 가드 & 아침 30초 1장 JSON 브리핑 스키마 적용"
+   ],
+   "files": [
+    "scripts/investment/price_guard.py",
+    "scripts/investment/tz_killzone.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "PJ-STUDY-LOOP21",
+   "kind": "project",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T21:58:01+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261221-STUDY-LOOP-C",
+     "title": "[공부앱] 장기복리 레인 C — TERM1 · TTS1 · PACE1 · CBT1 UI 모듈 및 build 통합",
+     "project": "PJ-STUDY-LOOP21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:58:01+09:00",
+     "files": [
+      "build.py"
+     ],
+     "result": "summary: \"레인 C: study_loop_ui.js(TERM1·TTS1·PACE1) + study_term_dict(1192)·study_loop_pace·study_compound_metrics 생성, bu"
+    }
+   ],
+   "fixed": [
+    "[공부앱] 장기복리 레인 C — TERM1 · TTS1 · PACE1 · CBT1 UI 모듈 및 build 통합"
+   ],
+   "files": [
+    "build.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "점검서비스 실패율0% 튜닝 및 부스터3슬롯 cgroup v2·시차 격리",
+   "kind": "ticket",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T21:40:23+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "261221-N100-SVC-BOOSTER",
+     "title": "점검서비스 실패율0% 튜닝 및 부스터3슬롯 cgroup v2·시차 격리",
+     "project": "점검서비스 실패율0% 튜닝 및 부스터3슬롯 cgroup v2·시차 격리",
+     "kind": "ticket",
+     "completed_at": "2026-12-21T21:40:23+09:00",
+     "files": [
+      "/home/fred9303/.config/systemd/user/zero-routines.service.d/override.conf",
+      "/home/fred9303/.hermes/scripts/session_start_verify.py"
+     ],
+     "result": "claimed_at: \"2026-12-21T21:35:46+09:00\""
+    }
+   ],
+   "fixed": [
+    "점검서비스 실패율0% 튜닝 및 부스터3슬롯 cgroup v2·시차 격리"
+   ],
+   "files": [
+    "/home/fred9303/.config/systemd/user/zero-routines.service.d/override.conf",
+    "/home/fred9303/.hermes/scripts/session_start_verify.py"
+   ],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "PJ-BOTTLE21",
+   "kind": "project",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T21:30:02+09:00",
+   "count": 3,
+   "tickets": [
+    {
+     "id": "261221-BOTTLE-P1",
+     "title": "[인프라] N100 병목 1단계 — 4밴드 통일 · flock 2개 · hq-checks/ticket-wake/zero-routines 조정",
+     "project": "PJ-BOTTLE21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:30:02+09:00",
+     "files": [],
+     "result": "id: 261221-BOTTLE-P1"
+    },
+    {
+     "id": "261221-BOTTLE-P3",
+     "title": "[인프라] N100 병목 3단계 — EVENTS_LOG 로컬 NVMe 미러 · server.py 프로파일링 · auto-verify 180s 캡",
+     "project": "PJ-BOTTLE21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:30:02+09:00",
+     "files": [],
+     "result": ""
+    },
+    {
+     "id": "261221-BOTTLE-P2",
+     "title": "[인프라] N100 병목 2단계 — 야간 백업 8종 직렬화 · 리틀의 법칙 유입 제어 · 유령 바쁨 정리",
+     "project": "PJ-BOTTLE21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:30:02+09:00",
+     "files": [],
+     "result": ""
+    }
+   ],
+   "fixed": [
+    "[인프라] N100 병목 1단계 — 4밴드 통일 · flock 2개 · hq-checks/ticket-wake/zero-routines 조정",
+    "[인프라] N100 병목 3단계 — EVENTS_LOG 로컬 NVMe 미러 · server.py 프로파일링 · auto-verify 180s 캡",
+    "[인프라] N100 병목 2단계 — 야간 백업 8종 직렬화 · 리틀의 법칙 유입 제어 · 유령 바쁨 정리"
+   ],
+   "files": [],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "PJ-5CAT21",
+   "kind": "project",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T21:30:02+09:00",
+   "count": 4,
+   "tickets": [
+    {
+     "id": "261221-5CAT-P3",
+     "title": "[5분류-3] 0토큰+복리: zero_token_pipe · ticket_bus · rule_to_code · compound_score",
+     "project": "PJ-5CAT21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:30:02+09:00",
+     "files": [],
+     "result": ""
+    },
+    {
+     "id": "261221-5CAT-P4",
+     "title": "[5분류-4] 폐루프: verify_gate(가짜완료 차단) · five_why_diag · +7일 재발추적",
+     "project": "PJ-5CAT21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:30:02+09:00",
+     "files": [],
+     "result": ""
+    },
+    {
+     "id": "261221-5CAT-P1",
+     "title": "[5분류-1] 누수방지: survival_guard(18081) · load_guard(4밴드) · token_guard",
+     "project": "PJ-5CAT21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:30:02+09:00",
+     "files": [],
+     "result": ""
+    },
+    {
+     "id": "261221-5CAT-P2",
+     "title": "[5분류-2] 구조개선: core_router · ssot_guard(0o444/0o555) · complexity_budget",
+     "project": "PJ-5CAT21",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:30:02+09:00",
+     "files": [],
+     "result": ""
+    }
+   ],
+   "fixed": [
+    "[5분류-3] 0토큰+복리: zero_token_pipe · ticket_bus · rule_to_code · compound_score",
+    "[5분류-4] 폐루프: verify_gate(가짜완료 차단) · five_why_diag · +7일 재발추적",
+    "[5분류-1] 누수방지: survival_guard(18081) · load_guard(4밴드) · token_guard",
+    "[5분류-2] 구조개선: core_router · ssot_guard(0o444/0o555) · complexity_budget"
+   ],
+   "files": [],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "대기 63건 중 구조 티켓 11건 — 대표 1건으로 묶어 줄이기",
+   "kind": "ticket",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T21:27:37+09:00",
+   "count": 1,
+   "tickets": [
+    {
+     "id": "auto-discovery-2d9252d1",
+     "title": "대기 63건 중 구조 티켓 11건 — 대표 1건으로 묶어 줄이기",
+     "project": "대기 63건 중 구조 티켓 11건 — 대표 1건으로 묶어 줄이기",
+     "kind": "ticket",
+     "completed_at": "2026-12-21T21:27:37+09:00",
+     "files": [],
+     "result": "summary: \"구조 티켓 files 중복 점검 스크립트 작성·합성 7 PASS. 실측 구조 27건·files 7건, 같은 files 묶음 1개(QB-SSOT1B·GUARD21B → 대표 1건 후보). 자동 병합 "
+    }
+   ],
+   "fixed": [
+    "대기 63건 중 구조 티켓 11건 — 대표 1건으로 묶어 줄이기"
+   ],
+   "files": [],
+   "links": [],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "선작업",
+   "kind": "project",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T21:25:14+09:00",
+   "count": 142,
+   "tickets": [
+    {
+     "id": "261221-1913F",
+     "title": "후속: 다음 zero-routines 실행에서 타점 알림 검사 실패 없음 확인",
+     "project": "선작업",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:25:14+09:00",
+     "files": [],
+     "result": "id: \"261221-1913F\""
+    },
+    {
+     "id": "261221-1303",
+     "title": "다른 담당이 잡은 티켓을 완료로 닫을 수 있는 것 방지 (제안 665)",
+     "project": "선작업",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:13:26+09:00",
+     "files": [
+      "queue_board.py",
+      "core_lock.py"
+     ],
+     "result": "role_stage: \"지원\""
+    },
+    {
+     "id": "261221-1302",
+     "title": "입구 거름망이 참고 문서와 확장자 자리표시를 고칠 코드로 세어 진짜 일감을 오거절하는 것 방지 (제안 662)",
+     "project": "선작업",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:13:17+09:00",
+     "files": [
+      "/home/fred9303/.hermes/scripts/queue_board.py",
+      "/home/fred9303/.hermes/scripts/core_lock.py"
+     ],
+     "result": "role_stage: \"지원\""
+    },
+    {
+     "id": "261221-1311",
+     "title": "기업정보 화면 본문이 덩어리 값이면 오브젝트 글자로 보이는 것 방지 (제안 686)",
+     "project": "선작업",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:03:43+09:00",
+     "files": [
+      "/home/fred9303/.hermes/services/runtime/dashboard/deck_src/deck_core.py",
+      "/home/fred9303/.hermes/services/runtime/dashboard/deck_src/deck_tool.py",
+      "/home/fred9303/.hermes/services/runtime/dashboard/deck.html",
+      "history.json"
+     ],
+     "result": "summary: \"기업정보 study_corp.js _corpTxt 방어 실물 확인 + 합성시험 6 PASS. 덩어리·참값 누수 0, 정상값 유지, node --check rc0. 코드 추가 수정 불필요(18:56 "
+    },
+    {
+     "id": "261221-1306",
+     "title": "공부 공통 표시와 메모 글자값 입력값 검증 (제안 685)",
+     "project": "선작업",
+     "kind": "project",
+     "completed_at": "2026-12-21T15:47:09+09:00",
+     "files": [],
+     "result": "assign_reason: \"남는 사람\""
+    },
+    {
+     "id": "261221-1304",
+     "title": "공부 시험 회차 문항 개수 입력값 검증 (제안 682)",
+     "project": "선작업",
+     "kind": "project",
+     "completed_at": "2026-12-21T15:40:00+09:00",
+     "files": [
+      "static/study_modules/js/study_exam.js"
+     ],
+     "result": "id: \"261221-1304\""
+    }
+   ],
+   "fixed": [
+    "후속: 다음 zero-routines 실행에서 타점 알림 검사 실패 없음 확인",
+    "다른 담당이 잡은 티켓을 완료로 닫을 수 있는 것 방지 (제안 665)",
+    "입구 거름망이 참고 문서와 확장자 자리표시를 고칠 코드로 세어 진짜 일감을 오거절하는 것 방지 (제안 662)",
+    "기업정보 화면 본문이 덩어리 값이면 오브젝트 글자로 보이는 것 방지 (제안 686)"
+   ],
+   "files": [
+    ".textbook_state.json",
+    "/home/fred9303/.hermes/scripts/app_health_zero_check.py",
+    "/home/fred9303/.hermes/scripts/auto_assign.py",
+    "/home/fred9303/.hermes/scripts/chart/overlays/apply.py",
+    "/home/fred9303/.hermes/scripts/compound_loop.py",
+    "/home/fred9303/.hermes/scripts/core_lock.py",
+    "/home/fred9303/.hermes/scripts/dialogue_autolog.py",
+    "/home/fred9303/.hermes/scripts/free_team_prework.py"
+   ],
+   "links": [
+    "백로그 큐 선점·완료 규칙 전체",
+    "8082 대시보드 본체"
+   ],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  },
+  {
+   "project": "협업관제",
+   "kind": "project",
+   "version": "v2026.12.21",
+   "date": "2026-12-21",
+   "last_at": "2026-12-21T21:20:01+09:00",
+   "count": 10,
+   "tickets": [
+    {
+     "id": "261221-AUTO-HEAL1",
+     "title": "0토큰 자동조율 3종 보강(선행완료 보류해제·파일 비겹침 판별·유령 quiet/human 복구)",
+     "project": "협업관제",
+     "kind": "project",
+     "completed_at": "2026-12-21T21:20:01+09:00",
+     "files": [
+      "scripts/worker_verdict.py",
+      "scripts/dep_unlock.py",
+      "scripts/zero_routines.py"
+     ],
+     "result": "assigned_at: \"2026-12-21T21:02:02+09:00\""
+    },
+    {
+     "id": "261220-1017",
+     "title": "완료 티켓 261220-1009 파일 널 바이트 깨짐 원인과 복구",
+     "project": "협업관제",
+     "kind": "project",
+     "completed_at": "2026-12-20T10:48:48+09:00",
+     "files": [
+      "완료/공부방/auto_261220-1009_공부_weak_plan_today10_파일쓰기_실패_종료코드.md"
+     ],
+     "result": "id: \"261220-1017\""
+    },
+    {
+     "id": "261220-412",
+     "title": "옛 이름 대화록 다시 생겨 하루 뒤 재검사 깨진 것 고치기",
+     "project": "협업관제",
+     "kind": "project",
+     "completed_at": "2026-12-20T08:27:10+09:00",
+     "files": [],
+     "result": "reclaim_asked_at: \"\""
+    },
+    {
+     "id": "261220-315",
+     "title": "협업관제 실시간 배너(live3) 화면 연결 끊김 고치기",
+     "project": "협업관제",
+     "kind": "project",
+     "completed_at": "2026-12-20T08:21:20+09:00",
+     "files": [
+      "/home/fred9303/.hermes/services/runtime/dashboard/static/js/collab-live3.js",
+      "/home/fred9303/.hermes/services/runtime/dashboard/server.py",
+      "music.html",
+      "/home/fred9303/.hermes/services/runtime/dashboard/study.html"
+     ],
+     "result": "id: \"261220-315\""
+    },
+    {
+     "id": "261220-363",
+     "title": "261219-Q30 결과 파일 아카이브 이동으로 하루 뒤 재검사 깨진 것 고치기",
+     "project": "협업관제",
+     "kind": "project",
+     "completed_at": "2026-12-20T08:15:09+09:00",
+     "files": [
+      "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/진행중/keyring_5/261220-363_Q30_결과파일_아카이브이동_재검사깨짐_고치기.md"
+     ],
+     "result": "claimed_by: \"keyring_5\""
+    },
+    {
+     "id": "261220-16",
+     "title": "모듈조립식 협업관제 조각 라이브 동기화와 뮤직 대시보드 분리 계획",
+     "project": "협업관제",
+     "kind": "project",
+     "completed_at": "2026-12-20T05:13:53+09:00",
+     "files": [
+      "/home/fred9303/.hermes/services/runtime/dashboard/deck_src/deck_core.py",
+      "/home/fred9303/.hermes/services/runtime/dashboard/deck_src/deck_tool.py",
+      "/home/fred9303/.hermes/services/runtime/dashboard/deck.html",
+      "history.json"
+     ],
+     "result": "assign_reason: \"남는 사람\""
+    }
+   ],
+   "fixed": [
+    "0토큰 자동조율 3종 보강(선행완료 보류해제·파일 비겹침 판별·유령 quiet/human 복구)",
+    "완료 티켓 261220-1009 파일 널 바이트 깨짐 원인과 복구",
+    "옛 이름 대화록 다시 생겨 하루 뒤 재검사 깨진 것 고치기",
+    "협업관제 실시간 배너(live3) 화면 연결 끊김 고치기"
+   ],
+   "files": [
+    "/home/fred9303/.hermes/services/runtime/dashboard/deck.html",
+    "/home/fred9303/.hermes/services/runtime/dashboard/deck_src/deck_core.py",
+    "/home/fred9303/.hermes/services/runtime/dashboard/deck_src/deck_tool.py",
+    "/home/fred9303/.hermes/services/runtime/dashboard/server.py",
+    "/home/fred9303/.hermes/services/runtime/dashboard/static/js/collab-live3.js",
+    "/home/fred9303/.hermes/services/runtime/dashboard/study.html",
+    "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/진행중/keyring_5/261220-363_Q30_결과파일_아카이브이동_재검사깨짐_고치기.md",
+    "history.json"
+   ],
+   "links": [
+    "8082 대시보드 본체"
+   ],
+   "numbers": {
+    "claim_wait": 22.8,
+    "files": 3409,
+    "token_rate": 12.7,
+    "rework_rate": 13.8,
+    "ms": 0.9
+   }
+  }
+ ]
+}

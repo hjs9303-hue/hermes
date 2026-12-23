@@ -1,0 +1,74 @@
+{
+ "theme": "light",
+ "scrollW": 390,
+ "innerW": 390,
+ "items": [
+  {
+   "kind": "입력안내",
+   "text": "채널 ID (예: telegram_main, slack_ops)",
+   "cls": "search-input",
+   "id": "alert-channel-id",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  },
+  {
+   "kind": "입력안내",
+   "text": "채널 설정 YAML (예: chat_id, bot_token, webho",
+   "cls": "search-input",
+   "id": "alert-channel-config",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  },
+  {
+   "kind": "입력안내",
+   "text": "규칙 ID (예: bot_down, disk_full, cron_fail",
+   "cls": "search-input",
+   "id": "alert-rule-id",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  },
+  {
+   "kind": "입력안내",
+   "text": "규칙 이름 (예: 봇 다운 감지)",
+   "cls": "search-input",
+   "id": "alert-rule-name",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  },
+  {
+   "kind": "입력안내",
+   "text": "조건 (예: bot_status != active, disk_usage ",
+   "cls": "search-input",
+   "id": "alert-rule-condition",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  },
+  {
+   "kind": "입력안내",
+   "text": "테스트 메시지 내용",
+   "cls": "search-input",
+   "id": "alert-test-message",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  }
+ ],
+ "total": 6
+}

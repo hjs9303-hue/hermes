@@ -1,0 +1,630 @@
+{
+ "ok": true,
+ "generated_at": "2026-12-23T07:28:22+09:00",
+ "source_updated": "2026-12-23 07:28:22 KST",
+ "source": "시놀로지 02_투자_자산/리서치/빅테크_반도체_실적DB.md",
+ "upcoming_count": 15,
+ "recent_count": 15,
+ "upcoming": [
+  {
+   "name": "오라클",
+   "ticker": "ORCL",
+   "when": "2026-12-15 새벽(KST) / 미 12/14 장후",
+   "d_day": "D+8",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "하이코",
+   "ticker": "HEI",
+   "when": "2026-12-16 새벽(KST) / 미 12/15 장후",
+   "d_day": "D+7",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "자빌",
+   "ticker": "JBL",
+   "when": "2026-12-16 새벽(KST) / 미 12/16 장전",
+   "d_day": "D+7",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "레나",
+   "ticker": "LEN",
+   "when": "2026-12-17 새벽(KST) / 미 12/16 장후",
+   "d_day": "D+6",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "신타스",
+   "ticker": "CTAS",
+   "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+   "d_day": "D+6",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "액센츄어",
+   "ticker": "ACN",
+   "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+   "d_day": "D+6",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "퓨얼셀 에너지",
+   "ticker": "FCEL",
+   "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+   "d_day": "D+6",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "제너럴 밀스",
+   "ticker": "GIS",
+   "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+   "d_day": "D+6",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "카맥스",
+   "ticker": "KMX",
+   "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+   "d_day": "D+6",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "팩트셋",
+   "ticker": "FDS",
+   "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+   "d_day": "D+6",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "마이크론 테크놀로지",
+   "ticker": "MU",
+   "when": "2026-12-18 새벽(KST) / 미 12/17 장후",
+   "d_day": "D+5",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "나이키",
+   "ticker": "NKE",
+   "when": "2026-12-18 새벽(KST) / 미 12/17 장후",
+   "d_day": "D+5",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "블랙베리",
+   "ticker": "BB",
+   "when": "2026-12-18 새벽(KST) / 미 12/17 장후",
+   "d_day": "D+5",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "카니발",
+   "ticker": "CCL",
+   "when": "2026-12-18 새벽(KST) / 미 12/18 장전",
+   "d_day": "D+5",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  },
+  {
+   "name": "다든 레스토랑",
+   "ticker": "DRI",
+   "when": "2026-12-18 새벽(KST) / 미 12/18 장전",
+   "d_day": "D+5",
+   "consensus": "미확인(원장 미수집)",
+   "link": "https://t.me/insidertracking/71539"
+  }
+ ],
+ "recent": [
+  {
+   "date": "2026-12-19",
+   "name": "애플",
+   "ticker": "AAPL",
+   "status": "실적/일정 언급",
+   "summary": "애플, 2026 회계연도 매출·잉여현금흐름 사상 최대 https://www.nasdaq.com/articles/apple-magnificent-seven-and-michael-hartnetts-cloud-9-which-one-it-really [관련 종목] Apple",
+   "link": "https://t.me/moneythemestock/67826"
+  },
+  {
+   "date": "2026-12-19",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적/일정 언급",
+   "summary": "미 상무장관, 수출허가로 엔비디아 중국 매출 400억달러 손실 언급 https://stocktwits.com/news-articles/markets/equity/howard-lutnick-grilled-over-nvidia-china-chip-sales-jassy-warns-of-nyc-exit-musk-maps-out-…",
+   "link": "https://t.me/moneythemestock/67821"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적 상회 언급",
+   "summary": "*특징 종목: 앤트로픽, 아이온큐 급등, 테슬라, 애플, 엔비디아, MS, 팔란티어 상승, 마이크론 낙폭 축소 메모리, 스토리지 반도체: 마이크론, 성장 둔화에 하락 후 낙폭 축소 마이크론(-6.22%)은 분기 매출이 전년 대비 366% 증가한 636.1억 달러로 시장 예상을 상회했지만 전분기 대비 증가율이 31%에서 1…",
+   "link": "https://t.me/tazastock/83622"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적 상회 언급",
+   "summary": "12/18 미 증시, 반도체 부진에도 옵션 및 연말 수급 개선에 상승 확대 미 증시는 마이크론(-6.22%)의 실적 발표 이후 메모리 수요 둔화 우려와 미·중 반도체 규제 불확실성이 재차 부각되며 반도체 기업들을 중심으로 부진한 모습. 윌리엄스 뉴욕 연은 총재의 추가 금리 인상 관련 발언도 부담이나 이미 알려진 내용이라는…",
+   "link": "https://t.me/tazastock/83621"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "마이크론",
+   "ticker": "MU",
+   "status": "실적/일정 언급",
+   "summary": "뉴욕증시의 3대 주가지수는 3거래일 연속 동반 상승했다. 마이크론테크놀러지의 신중한 실적 전망에 반도체주의 랠리는 주춤했으나 저가 매수세가 다른 업종으로 확산하면서 주요 주가지수를 밀어 올렸다. 미국 국채가격은 단기물의 상대적 약세 속에 하락했다. 수익률곡선은 다소 평평해졌다.(베어 플래트닝) 뉴욕증시 3대 지수가 사흘째…",
+   "link": "https://t.me/assets_x2/10137"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "마이크론",
+   "ticker": "MU",
+   "status": "실적/일정 언급",
+   "summary": "브로드컴, 강한 AI 칩 수요와 1250억달러 매출 전망에 매도 압력 회복 https://www.fool.com/coverage/stock-market-today/2026/12/18/stock-market-today-dec-18-broadcom-stock-shrugs-off-elon-musk-s-spacex-denial-…",
+   "link": "https://t.me/moneythemestock/67816"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적/일정 언급",
+   "summary": "미국 증시 주요 애널리스트 평가 ━━━━━━━━━━━━━━ 🟢 투자의견 상향 • 카맥스 (KMX) • 웰스파고 (WFC) • 액센츄어 (ACN) • 웨이페어 (W) ━━━━━━━━━━━━━━ 📈 목표주가 상향 • 테슬라 (TSLA) 시포트 글로벌 | Buy 유지 $475 → $483 • 그리드 다이내믹스 (GDYN) 니덤…",
+   "link": "https://t.me/insidertracking/72026"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적 상회 언급",
+   "summary": "미국 기업 섹터별 소식 정리 (실적 제외) ━━━━━━━━━━━━━━ 🤖 AI · 클라우드 · 소프트웨어 • 알파벳 (GOOGL) — 신규 AI 모델 Gemini Helium 출시. 오픈AI와 앤트로픽의 유사 모델 대비 25% 저렴하며, 기존 모델 대비 일부 코딩 작업 비용을 20~30% 절감하고 작업 속도를 최대 2배…",
+   "link": "https://t.me/insidertracking/72025"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적/일정 언급",
+   "summary": "🇺🇸 미국 증시 마감 브리핑 📅 2026년 12월 19일 (토요일) ━━━━━━━━━━━━━━━━━━ 📊 1. 미국 증시 마감 현황 • 다우 30: 49,574.63 (+1.23%) • S&P 500: 7,301.33 (+1.46%) • 나스닥: 24,888.18 (+1.92%) • 러셀 2000: 2,687.17 (+0…",
+   "link": "https://t.me/insidertracking/72024"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적 상회 언급",
+   "summary": "트럼프 발언 및 미국 정치 관련 정리 - 2026년 12월 19일 📍트럼프·이재명 한미 정상회담 · 트럼프와 이재명 대통령, 미국 플로리다에서 실무 정상회담 진행 · 트럼프, 이재명 대통령과 좋은 관계를 유지하고 있다고 발언 · 트럼프, 이재명 대통령과 무역 문제를 논의하고 싶다고 발언 · 한국과의 무역적자 문제를 해결해…",
+   "link": "https://t.me/insidertracking/72020"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "status": "실적 하회 언급",
+   "summary": "애널리스트 평가 정리 ━━━━━━━━━━━━━━ 🟢 투자의견 상향 • 발레로 에너지 (VLO) - 에버코어 ISI: 아웃퍼폼으로 상향 - 목표주가: $385 (상승여력 +10.3%) - 2027년 정제마진 개선 및 봄철 업황 회복 전망. • 액센츄어 (ACN) - 제프리스: 보유 → 매수 - 목표주가: $240 → $26…",
+   "link": "https://t.me/insidertracking/72015"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "마이크론",
+   "ticker": "MU",
+   "status": "실적/일정 언급",
+   "summary": "미국 기업 섹터별 소식 정리 (실적 제외) ━━━━━━━━━━━━━━ 💾 반도체 · 데이터센터 • 마이크론 (MU) — 7거래일 동안 약 190억 달러를 투입해 자사주 2,500만 주를 매입했으며, 이는 전체 발행주식의 약 2%에 해당. 이사회가 자사주 매입 한도를 360억 달러 추가 승인하면서 잔여 매입 한도는 520억…",
+   "link": "https://t.me/insidertracking/72014"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "메타",
+   "ticker": "META",
+   "status": "실적 상회 언급",
+   "summary": "✅ 18일 금요일 애프터마켓 특이종목 (18시 기준) 일양약품 (007570) ( +26.88% ) 애프터마켓 일부 제약/바이오 관련주 상승. 장 마감 후 NSAIDs 투여와 관련된 소화성궤양 예방의 일라프라졸(Ilaprazole) 국내 제3상 임상 시험 Top-line결과 수령 공시. [일양약품, 소화성궤양 예방 '일라…",
+   "link": "https://t.me/tazastock/83619"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "현대차",
+   "ticker": "005380.KS",
+   "status": "실적 상회 언급",
+   "summary": "✅ 18일 금요일 상한가 및 급등주 엠비디 (498150) (+30.00%) 제약/바이오 관련주 상승 속 동물실험 대체 오가노이드 분야 지속 부각 등에 상한가 페스카로 (0015S0) (+29.93%) 보안주(정보) 테마 상승 속 국내외 완성차 및 모빌리티 기업들과 신규 사이버보안 프로젝트 논의 소식 등에 상한가 아이엠비…",
+   "link": "https://t.me/tazastock/83618"
+  },
+  {
+   "date": "2026-12-18",
+   "name": "마이크론",
+   "ticker": "MU",
+   "status": "실적/일정 언급",
+   "summary": "12월 18일 카운터포인트리서치에 따르면 올해 글로벌 DRAM 매출액 기준 시장점유율은 삼성전자 38%, SK하이닉스 28%, 미국 마이크론 22%로 예상. 지난해에는 SK하이닉스가 35%의 점유율로 삼성전자(34%)를 1%포인트 앞섰으나, 올해는 삼성전자가 SK하이닉스를 10%포인트 앞설 전망. 올해 DRAM과 NAND…",
+   "link": "https://t.me/insidertracking/72008"
+  }
+ ],
+ "tickers": {
+  "ORCL": {
+   "name": "오라클",
+   "ticker": "ORCL",
+   "upcoming": [
+    {
+     "name": "오라클",
+     "ticker": "ORCL",
+     "when": "2026-12-15 새벽(KST) / 미 12/14 장후",
+     "d_day": "D+8",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "HEI": {
+   "name": "하이코",
+   "ticker": "HEI",
+   "upcoming": [
+    {
+     "name": "하이코",
+     "ticker": "HEI",
+     "when": "2026-12-16 새벽(KST) / 미 12/15 장후",
+     "d_day": "D+7",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "JBL": {
+   "name": "자빌",
+   "ticker": "JBL",
+   "upcoming": [
+    {
+     "name": "자빌",
+     "ticker": "JBL",
+     "when": "2026-12-16 새벽(KST) / 미 12/16 장전",
+     "d_day": "D+7",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "LEN": {
+   "name": "레나",
+   "ticker": "LEN",
+   "upcoming": [
+    {
+     "name": "레나",
+     "ticker": "LEN",
+     "when": "2026-12-17 새벽(KST) / 미 12/16 장후",
+     "d_day": "D+6",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "CTAS": {
+   "name": "신타스",
+   "ticker": "CTAS",
+   "upcoming": [
+    {
+     "name": "신타스",
+     "ticker": "CTAS",
+     "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+     "d_day": "D+6",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "ACN": {
+   "name": "액센츄어",
+   "ticker": "ACN",
+   "upcoming": [
+    {
+     "name": "액센츄어",
+     "ticker": "ACN",
+     "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+     "d_day": "D+6",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "FCEL": {
+   "name": "퓨얼셀 에너지",
+   "ticker": "FCEL",
+   "upcoming": [
+    {
+     "name": "퓨얼셀 에너지",
+     "ticker": "FCEL",
+     "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+     "d_day": "D+6",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "GIS": {
+   "name": "제너럴 밀스",
+   "ticker": "GIS",
+   "upcoming": [
+    {
+     "name": "제너럴 밀스",
+     "ticker": "GIS",
+     "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+     "d_day": "D+6",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "KMX": {
+   "name": "카맥스",
+   "ticker": "KMX",
+   "upcoming": [
+    {
+     "name": "카맥스",
+     "ticker": "KMX",
+     "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+     "d_day": "D+6",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "FDS": {
+   "name": "팩트셋",
+   "ticker": "FDS",
+   "upcoming": [
+    {
+     "name": "팩트셋",
+     "ticker": "FDS",
+     "when": "2026-12-17 새벽(KST) / 미 12/17 장전",
+     "d_day": "D+6",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "MU": {
+   "name": "마이크론 테크놀로지",
+   "ticker": "MU",
+   "upcoming": [
+    {
+     "name": "마이크론 테크놀로지",
+     "ticker": "MU",
+     "when": "2026-12-18 새벽(KST) / 미 12/17 장후",
+     "d_day": "D+5",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": [
+    {
+     "date": "2026-12-18",
+     "name": "마이크론",
+     "ticker": "MU",
+     "status": "실적/일정 언급",
+     "summary": "뉴욕증시의 3대 주가지수는 3거래일 연속 동반 상승했다. 마이크론테크놀러지의 신중한 실적 전망에 반도체주의 랠리는 주춤했으나 저가 매수세가 다른 업종으로 확산하면서 주요 주가지수를 밀어 올렸다. 미국 국채가격은 단기물의 상대적 약세 속에 하락했다. 수익률곡선은 다소 평평해졌다.(베어 플래트닝) 뉴욕증시 3대 지수가 사흘째…",
+     "link": "https://t.me/assets_x2/10137"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "마이크론",
+     "ticker": "MU",
+     "status": "실적/일정 언급",
+     "summary": "브로드컴, 강한 AI 칩 수요와 1250억달러 매출 전망에 매도 압력 회복 https://www.fool.com/coverage/stock-market-today/2026/12/18/stock-market-today-dec-18-broadcom-stock-shrugs-off-elon-musk-s-spacex-denial-…",
+     "link": "https://t.me/moneythemestock/67816"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "마이크론",
+     "ticker": "MU",
+     "status": "실적/일정 언급",
+     "summary": "미국 기업 섹터별 소식 정리 (실적 제외) ━━━━━━━━━━━━━━ 💾 반도체 · 데이터센터 • 마이크론 (MU) — 7거래일 동안 약 190억 달러를 투입해 자사주 2,500만 주를 매입했으며, 이는 전체 발행주식의 약 2%에 해당. 이사회가 자사주 매입 한도를 360억 달러 추가 승인하면서 잔여 매입 한도는 520억…",
+     "link": "https://t.me/insidertracking/72014"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "마이크론",
+     "ticker": "MU",
+     "status": "실적/일정 언급",
+     "summary": "12월 18일 카운터포인트리서치에 따르면 올해 글로벌 DRAM 매출액 기준 시장점유율은 삼성전자 38%, SK하이닉스 28%, 미국 마이크론 22%로 예상. 지난해에는 SK하이닉스가 35%의 점유율로 삼성전자(34%)를 1%포인트 앞섰으나, 올해는 삼성전자가 SK하이닉스를 10%포인트 앞설 전망. 올해 DRAM과 NAND…",
+     "link": "https://t.me/insidertracking/72008"
+    }
+   ]
+  },
+  "NKE": {
+   "name": "나이키",
+   "ticker": "NKE",
+   "upcoming": [
+    {
+     "name": "나이키",
+     "ticker": "NKE",
+     "when": "2026-12-18 새벽(KST) / 미 12/17 장후",
+     "d_day": "D+5",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "BB": {
+   "name": "블랙베리",
+   "ticker": "BB",
+   "upcoming": [
+    {
+     "name": "블랙베리",
+     "ticker": "BB",
+     "when": "2026-12-18 새벽(KST) / 미 12/17 장후",
+     "d_day": "D+5",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "CCL": {
+   "name": "카니발",
+   "ticker": "CCL",
+   "upcoming": [
+    {
+     "name": "카니발",
+     "ticker": "CCL",
+     "when": "2026-12-18 새벽(KST) / 미 12/18 장전",
+     "d_day": "D+5",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "DRI": {
+   "name": "다든 레스토랑",
+   "ticker": "DRI",
+   "upcoming": [
+    {
+     "name": "다든 레스토랑",
+     "ticker": "DRI",
+     "when": "2026-12-18 새벽(KST) / 미 12/18 장전",
+     "d_day": "D+5",
+     "consensus": "미확인(원장 미수집)",
+     "link": "https://t.me/insidertracking/71539"
+    }
+   ],
+   "recent": []
+  },
+  "AAPL": {
+   "name": "애플",
+   "ticker": "AAPL",
+   "upcoming": [],
+   "recent": [
+    {
+     "date": "2026-12-19",
+     "name": "애플",
+     "ticker": "AAPL",
+     "status": "실적/일정 언급",
+     "summary": "애플, 2026 회계연도 매출·잉여현금흐름 사상 최대 https://www.nasdaq.com/articles/apple-magnificent-seven-and-michael-hartnetts-cloud-9-which-one-it-really [관련 종목] Apple",
+     "link": "https://t.me/moneythemestock/67826"
+    }
+   ]
+  },
+  "NVDA": {
+   "name": "엔비디아",
+   "ticker": "NVDA",
+   "upcoming": [],
+   "recent": [
+    {
+     "date": "2026-12-19",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적/일정 언급",
+     "summary": "미 상무장관, 수출허가로 엔비디아 중국 매출 400억달러 손실 언급 https://stocktwits.com/news-articles/markets/equity/howard-lutnick-grilled-over-nvidia-china-chip-sales-jassy-warns-of-nyc-exit-musk-maps-out-…",
+     "link": "https://t.me/moneythemestock/67821"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적 상회 언급",
+     "summary": "*특징 종목: 앤트로픽, 아이온큐 급등, 테슬라, 애플, 엔비디아, MS, 팔란티어 상승, 마이크론 낙폭 축소 메모리, 스토리지 반도체: 마이크론, 성장 둔화에 하락 후 낙폭 축소 마이크론(-6.22%)은 분기 매출이 전년 대비 366% 증가한 636.1억 달러로 시장 예상을 상회했지만 전분기 대비 증가율이 31%에서 1…",
+     "link": "https://t.me/tazastock/83622"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적 상회 언급",
+     "summary": "12/18 미 증시, 반도체 부진에도 옵션 및 연말 수급 개선에 상승 확대 미 증시는 마이크론(-6.22%)의 실적 발표 이후 메모리 수요 둔화 우려와 미·중 반도체 규제 불확실성이 재차 부각되며 반도체 기업들을 중심으로 부진한 모습. 윌리엄스 뉴욕 연은 총재의 추가 금리 인상 관련 발언도 부담이나 이미 알려진 내용이라는…",
+     "link": "https://t.me/tazastock/83621"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적/일정 언급",
+     "summary": "미국 증시 주요 애널리스트 평가 ━━━━━━━━━━━━━━ 🟢 투자의견 상향 • 카맥스 (KMX) • 웰스파고 (WFC) • 액센츄어 (ACN) • 웨이페어 (W) ━━━━━━━━━━━━━━ 📈 목표주가 상향 • 테슬라 (TSLA) 시포트 글로벌 | Buy 유지 $475 → $483 • 그리드 다이내믹스 (GDYN) 니덤…",
+     "link": "https://t.me/insidertracking/72026"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적 상회 언급",
+     "summary": "미국 기업 섹터별 소식 정리 (실적 제외) ━━━━━━━━━━━━━━ 🤖 AI · 클라우드 · 소프트웨어 • 알파벳 (GOOGL) — 신규 AI 모델 Gemini Helium 출시. 오픈AI와 앤트로픽의 유사 모델 대비 25% 저렴하며, 기존 모델 대비 일부 코딩 작업 비용을 20~30% 절감하고 작업 속도를 최대 2배…",
+     "link": "https://t.me/insidertracking/72025"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적/일정 언급",
+     "summary": "🇺🇸 미국 증시 마감 브리핑 📅 2026년 12월 19일 (토요일) ━━━━━━━━━━━━━━━━━━ 📊 1. 미국 증시 마감 현황 • 다우 30: 49,574.63 (+1.23%) • S&P 500: 7,301.33 (+1.46%) • 나스닥: 24,888.18 (+1.92%) • 러셀 2000: 2,687.17 (+0…",
+     "link": "https://t.me/insidertracking/72024"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적 상회 언급",
+     "summary": "트럼프 발언 및 미국 정치 관련 정리 - 2026년 12월 19일 📍트럼프·이재명 한미 정상회담 · 트럼프와 이재명 대통령, 미국 플로리다에서 실무 정상회담 진행 · 트럼프, 이재명 대통령과 좋은 관계를 유지하고 있다고 발언 · 트럼프, 이재명 대통령과 무역 문제를 논의하고 싶다고 발언 · 한국과의 무역적자 문제를 해결해…",
+     "link": "https://t.me/insidertracking/72020"
+    },
+    {
+     "date": "2026-12-18",
+     "name": "엔비디아",
+     "ticker": "NVDA",
+     "status": "실적 하회 언급",
+     "summary": "애널리스트 평가 정리 ━━━━━━━━━━━━━━ 🟢 투자의견 상향 • 발레로 에너지 (VLO) - 에버코어 ISI: 아웃퍼폼으로 상향 - 목표주가: $385 (상승여력 +10.3%) - 2027년 정제마진 개선 및 봄철 업황 회복 전망. • 액센츄어 (ACN) - 제프리스: 보유 → 매수 - 목표주가: $240 → $26…",
+     "link": "https://t.me/insidertracking/72015"
+    }
+   ]
+  },
+  "META": {
+   "name": "메타",
+   "ticker": "META",
+   "upcoming": [],
+   "recent": [
+    {
+     "date": "2026-12-18",
+     "name": "메타",
+     "ticker": "META",
+     "status": "실적 상회 언급",
+     "summary": "✅ 18일 금요일 애프터마켓 특이종목 (18시 기준) 일양약품 (007570) ( +26.88% ) 애프터마켓 일부 제약/바이오 관련주 상승. 장 마감 후 NSAIDs 투여와 관련된 소화성궤양 예방의 일라프라졸(Ilaprazole) 국내 제3상 임상 시험 Top-line결과 수령 공시. [일양약품, 소화성궤양 예방 '일라…",
+     "link": "https://t.me/tazastock/83619"
+    }
+   ]
+  },
+  "005380.KS": {
+   "name": "현대차",
+   "ticker": "005380.KS",
+   "upcoming": [],
+   "recent": [
+    {
+     "date": "2026-12-18",
+     "name": "현대차",
+     "ticker": "005380.KS",
+     "status": "실적 상회 언급",
+     "summary": "✅ 18일 금요일 상한가 및 급등주 엠비디 (498150) (+30.00%) 제약/바이오 관련주 상승 속 동물실험 대체 오가노이드 분야 지속 부각 등에 상한가 페스카로 (0015S0) (+29.93%) 보안주(정보) 테마 상승 속 국내외 완성차 및 모빌리티 기업들과 신규 사이버보안 프로젝트 논의 소식 등에 상한가 아이엠비…",
+     "link": "https://t.me/tazastock/83618"
+    }
+   ]
+  }
+ },
+ "data_latest": "2026-12-19",
+ "note": "수집 원장에서 확인된 실적 일정·기록만 옮겼습니다. 투자 판단이 아닙니다."
+}

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" width="980" height="420">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="980" height="420" rx="18" fill="#111113"/>
+  <text x="36" y="48" font-size="22" font-weight="700" fill="#F4F4F5">부산교통공사 운전직 마일스톤 배지 10종</text>
+  <text x="944" y="46" text-anchor="end" font-size="13" font-weight="600" fill="#FA2D48">목표일 2027-05-15</text>
+  <line x1="36" y1="68" x2="944" y2="68" stroke="#2A2A31" stroke-width="1.2"/>
+  
+  <g transform="translate(98,148)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#2C2C33" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#2C2C33" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">D-150</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">출발선 고정</text>
+  </g>
+  <g transform="translate(294,148)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#2C2C33" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#2C2C33" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">D-100</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">두 자릿수 진입</text>
+  </g>
+  <g transform="translate(490,148)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#1E3A5F" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#1E3A5F" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">D-60</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">핵심 회독 완성</text>
+  </g>
+  <g transform="translate(686,148)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#1E3A5F" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#1E3A5F" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">D-30</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">실전 모의 집중</text>
+  </g>
+  <g transform="translate(882,148)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#FA2D48" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#FA2D48" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">D-7</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">오답·공식 최종 점검</text>
+  </g>
+  <g transform="translate(98,316)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#30A46C" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#30A46C" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">100Q</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">첫 100문제 돌파</text>
+  </g>
+  <g transform="translate(294,316)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#30A46C" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#30A46C" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">TRAP 50</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">오답·함정 50 클리어</text>
+  </g>
+  <g transform="translate(490,316)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#E5A00D" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#E5A00D" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">7 DAYS</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">7일 연속 학습</text>
+  </g>
+  <g transform="translate(686,316)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#4F46E5" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#4F46E5" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">MOCK</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">모의고사 2세트 완주</text>
+  </g>
+  <g transform="translate(882,316)">
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="#1A1A1E" stroke="#FA2D48" stroke-width="3"/>
+    <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#FA2D48" opacity="0.16"/>
+    <text x="0" y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#F4F4F5">PASS</text>
+    <text x="0" y="78" text-anchor="middle" font-size="12.5" font-weight="600" fill="#A1A1AA">최종 합격 기원</text>
+  </g>
+</svg>

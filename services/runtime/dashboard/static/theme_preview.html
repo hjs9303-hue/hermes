@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>공부방 테마 미리보기 · theme_clean.css</title>
+<link rel="stylesheet" href="/static/vendor/fullcalendar/7.1.5/skeleton.css">
+<link rel="stylesheet" href="/static/vendor/fullcalendar/7.1.5/themes/monarch/theme.css">
+<link rel="stylesheet" href="/static/vendor/fullcalendar/7.1.5/themes/monarch/palettes/paper.css">
+<link rel="stylesheet" href="/static/theme_clean.css">
+<script src="/static/vendor/fullcalendar/7.1.5/all/global.min.js"></script>
+<script src="/static/vendor/fullcalendar/7.1.5/themes/monarch/global.min.js"></script>
+<script src="/static/vendor/fullcalendar/7.1.5/locales/ko/global.min.js"></script>
+<style>
+  body { margin: 0; padding: 20px 16px 60px; }
+  .wrap { max-width: 900px; margin: 0 auto; display: grid; gap: 18px; }
+  h1 { font-size: 1.15rem; margin: 0; }
+  h2 { font-size: .82rem; font-weight: 700; margin: 0 0 8px; color: #6B6860; letter-spacing: 0; }
+  .grid3 { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px,1fr)); }
+  .note { font-size: .78rem; color: #6B6860; line-height: 1.7; margin: 0; }
+  #cal { font-size: .82rem; }
+  iframe { width: 100%; height: 520px; border: 1px solid #E6E2D8; border-radius: 12px; background:#fff; }
+  .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+</style>
+<link rel="stylesheet" href="/static/css/dashboard-mobile.css?v=20261213_muse2">
+</head>
+<body class="tc-theme">
+<div class="wrap">
+  <div>
+    <h1>공부방 테마 미리보기</h1>
+    <p class="note">theme_clean.css + FullCalendar 7.1.5 + pdf.js 6.5.438(legacy) 를 N100 로컬 파일로만 불러온 화면입니다.
+    이 페이지는 확인용이며, 실제 study.html에는 영향을 주지 않습니다.</p>
+  </div>
+
+  <section class="tc-card">
+    <div class="tc-card__head">
+      <h2 class="tc-card__title">오늘</h2>
+      <span class="tc-dday" data-tone="soon">D-155</span>
+    </div>
+    <div class="grid3">
+      <div class="tc-kpi"><span class="tc-kpi__label">계획</span>
+        <span class="tc-kpi__value">3<span class="tc-kpi__unit">시간</span></span></div>
+      <div class="tc-kpi"><span class="tc-kpi__label">순공</span>
+        <span class="tc-kpi__value">2.1<span class="tc-kpi__unit">시간</span></span></div>
+      <div class="tc-kpi"><span class="tc-kpi__label">남은 복습</span>
+        <span class="tc-kpi__value">12<span class="tc-kpi__unit">문항</span></span></div>
+    </div>
+    <div style="margin-top:14px">
+      <div class="tc-gauge" style="--tc-progress:70%;--tc-target:100%" data-state="ok" role="progressbar"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="70" aria-label="오늘 순공 시간">
+        <span class="tc-gauge__fill"></span><span class="tc-gauge__target"></span>
+      </div>
+      <div class="tc-gauge__legend"><span>2.1 / 3시간</span><span>70%</span></div>
+    </div>
+    <div style="margin-top:10px">
+      <div class="tc-gauge" style="--tc-progress:118%" data-state="over" role="progressbar"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="118" aria-label="초과 예시">
+        <span class="tc-gauge__fill"></span>
+      </div>
+      <div class="tc-gauge__legend"><span>초과 예시 (계획 3시간 / 순공 3.5시간)</span><span>118%</span></div>
+    </div>
+  </section>
+
+  <section class="row">
+    <button class="tc-timer" type="button" style="--tc-ring:62" data-running="true" aria-label="집중 타이머">
+      <span class="tc-timer__time">24:59</span><span class="tc-timer__label">집중</span>
+    </button>
+    <button class="tc-timer" type="button" style="--tc-ring:0" data-running="false" aria-label="쉬는 시간 타이머">
+      <span class="tc-timer__time">05:00</span><span class="tc-timer__label">휴식</span>
+    </button>
+    <div class="tc-seg" role="group" aria-label="달력 보기 전환">
+      <button type="button" aria-pressed="true">월</button>
+      <button type="button" aria-pressed="false">주</button>
+      <button type="button" aria-pressed="false">리스트</button>
+    </div>
+  </section>
+
+  <section class="tc-card">
+    <div class="tc-card__head"><h2 class="tc-card__title">44일 계획 달력</h2>
+      <span class="tc-card__sub">study_44day_plan.json 44건 + 시험일</span></div>
+    <div id="cal"></div>
+  </section>
+
+  <section class="tc-card tc-card--flat">
+    <div class="tc-card__head"><h2 class="tc-card__title">오늘 할 일 (목록 행 예시)</h2></div>
+    <button class="tc-row" type="button" aria-current="true"><span class="tc-chip" data-subj="mech">기계</span><span class="tc-row__main"><span class="tc-row__title">1권 기계재료 1 — 금속의 성질, 철과 강</span><span class="tc-row__meta">2026-12-14 · 1일차 · ★3은 건너뛰고 ★1~★2만 본다</span></span><span class="tc-num tc-muted">D-43</span></button><button class="tc-row" type="button" aria-current="false"><span class="tc-chip" data-subj="mech">기계</span><span class="tc-row__main"><span class="tc-row__title">1권 기계재료 2 — 합금(황동·청동), 열처리(담금질·뜨임)</span><span class="tc-row__meta">2026-12-15 · 2일차 · 황동은 구리+아연, 청동은 구리+주석, 헷갈리지 않게</span></span><span class="tc-num tc-muted">D-42</span></button><button class="tc-row" type="button" aria-current="false"><span class="tc-chip" data-subj="mech">기계</span><span class="tc-row__main"><span class="tc-row__title">2권 기계공작법 — 주조·단조·밀링·드릴</span><span class="tc-row__meta">2026-12-16 · 3일차 · 만드는 방법마다 뭐가 다른지 그림으로 외우기</span></span><span class="tc-num tc-muted">D-41</span></button><button class="tc-row" type="button" aria-current="false"><span class="tc-chip" data-subj="mech">기계</span><span class="tc-row__main"><span class="tc-row__title">3권 재료역학 1 — 응력·변형률, 훅의 법칙</span><span class="tc-row__meta">2026-12-17 · 4일차 · 응력은 힘 나누기 면적, 단위부터 확실히</span></span><span class="tc-num tc-muted">D-40</span></button><button class="tc-row" type="button" aria-current="false"><span class="tc-chip" data-subj="mech">기계</span><span class="tc-row__main"><span class="tc-row__title">3권 재료역학 2 — 인장·압축·전단, 안전율</span><span class="tc-row__meta">2026-12-18 · 5일차 · 안전율은 나누는 방향만 틀려도 답이 뒤집힌다</span></span><span class="tc-num tc-muted">D-39</span></button><button class="tc-row" type="button" aria-current="false"><span class="tc-chip" data-subj="mech">기계</span><span class="tc-row__main"><span class="tc-row__title">3권 재료역학 3 — 보의 굽힘, 비틀림</span><span class="tc-row__meta">2026-12-19 · 6일차 · 굽힘 모멘트 그림은 손으로 직접 그려보기</span></span><span class="tc-num tc-muted">D-38</span></button>
+  </section>
+
+  <section class="tc-card">
+    <div class="tc-card__head"><h2 class="tc-card__title">PDF 뷰어 (pdf.js legacy)</h2>
+      <span class="tc-card__sub">?file= 샘플 PDF · 검색은 돋보기 버튼</span></div>
+    <iframe title="pdf.js 미리보기"
+      src="/static/vendor/pdfjs/6.5.438/web/viewer.html?file=compressed.tracemonkey-pldi-09.pdf"></iframe>
+  </section>
+
+  <section class="row">
+    <span class="tc-chip" data-subj="mech">기계</span>
+    <span class="tc-chip" data-subj="ncs">NCS</span>
+    <span class="tc-chip" data-subj="law">법령</span>
+    <span class="tc-chip" data-subj="interview">면접</span>
+    <span class="tc-dday" data-tone="far">D-155</span>
+    <span class="tc-dday" data-tone="soon">D-21</span>
+    <span class="tc-dday" data-tone="urgent">D-3</span>
+    <span class="tc-dday" data-tone="done">D-DAY</span>
+  </section>
+</div>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    var el = document.getElementById("cal");
+    var cal = new FullCalendar.Calendar(el, {
+      initialView: "dayGridMonth",
+      initialDate: "2026-12-14",
+      locale: "ko",
+      height: "auto",
+      dayMaxEvents: 2,
+      moreLinkClick: "popover",
+      headerToolbar: { left: "prev,next today", center: "title", right: "dayGridMonth,listWeek" },
+      events: [{"id": "plan-d1", "title": "1일 · 1권 기계재료 1 — 금속의 성질, 철과 강", "start": "2026-12-14", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 1, "subject": "기계", "note": "★3은 건너뛰고 ★1~★2만 본다"}}, {"id": "plan-d2", "title": "2일 · 1권 기계재료 2 — 합금(황동·청동), 열처리(담금질·뜨임)", "start": "2026-12-15", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 2, "subject": "기계", "note": "황동은 구리+아연, 청동은 구리+주석, 헷갈리지 않게"}}, {"id": "plan-d3", "title": "3일 · 2권 기계공작법 — 주조·단조·밀링·드릴", "start": "2026-12-16", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 3, "subject": "기계", "note": "만드는 방법마다 뭐가 다른지 그림으로 외우기"}}, {"id": "plan-d4", "title": "4일 · 3권 재료역학 1 — 응력·변형률, 훅의 법칙", "start": "2026-12-17", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 4, "subject": "기계", "note": "응력은 힘 나누기 면적, 단위부터 확실히"}}, {"id": "plan-d5", "title": "5일 · 3권 재료역학 2 — 인장·압축·전단, 안전율", "start": "2026-12-18", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 5, "subject": "기계", "note": "안전율은 나누는 방향만 틀려도 답이 뒤집힌다"}}, {"id": "plan-d6", "title": "6일 · 3권 재료역학 3 — 보의 굽힘, 비틀림", "start": "2026-12-19", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 6, "subject": "기계", "note": "굽힘 모멘트 그림은 손으로 직접 그려보기"}}, {"id": "plan-d7", "title": "7일 · 복습일 — 1~3권 복습, 암기카드 돌리기", "start": "2026-12-20", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 7, "subject": "기계", "note": "새 진도 없이 이번 주 한 것만 다시 보기"}}, {"id": "plan-d8", "title": "8일 · 4권 열역학 1 — 열역학 법칙, 열과 일", "start": "2026-12-21", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 8, "subject": "기계", "note": "법칙은 말로 설명할 수 있을 때까지"}}, {"id": "plan-d9", "title": "9일 · 4권 열역학 2 — 사이클, 효율", "start": "2026-12-22", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 9, "subject": "기계", "note": "효율 공식은 분자·분모가 뭔지부터"}}, {"id": "plan-d10", "title": "10일 · 4권 열역학 3 — 증기·냉동 기초", "start": "2026-12-23", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 10, "subject": "기계", "note": "증기표 보는 법만 익혀도 반은 먹는다"}}, {"id": "plan-d11", "title": "11일 · 5권 유체역학 1 — 압력, 파스칼·베르누이", "start": "2026-12-24", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 11, "subject": "기계", "note": "베르누이는 속도 빠르면 압력 낮아진다"}}, {"id": "plan-d12", "title": "12일 · 5권 유체역학 2 — 유량, 관로 손실", "start": "2026-12-25", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 12, "subject": "기계", "note": "단위 함정이 제일 많은 단원, 단위부터 체크"}}, {"id": "plan-d13", "title": "13일 · 5권 유체역학 3 — 펌프·터빈 기초", "start": "2026-12-26", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 13, "subject": "기계", "note": "펌프는 압력 올려주는 장치, 양정이 핵심"}}, {"id": "plan-d14", "title": "14일 · 복습일 — 4~5권 복습, 틀린 부분만 다시 보기", "start": "2026-12-27", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 14, "subject": "기계", "note": "틀린 부분만 다시, 아는 건 건드리지 않기"}}, {"id": "plan-d15", "title": "15일 · 6권 기계설계 1 — 나사·볼트·리벳", "start": "2026-12-28", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 15, "subject": "기계", "note": "나사 종류는 그림과 함께 외우기"}}, {"id": "plan-d16", "title": "16일 · 6권 기계설계 2 — 기어·베어링·축", "start": "2026-12-29", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 16, "subject": "기계", "note": "기어·베어링·나사 구분이 시험에 자주 나온다"}}, {"id": "plan-d17", "title": "17일 · 7권 유압기기 — 유압·공압 기초, 밸브·실린더", "start": "2026-12-30", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 17, "subject": "기계", "note": "유압은 하루에 끝내기, 밸브 그림이 핵심"}}, {"id": "plan-d18", "title": "18일 · 기본서 1회독 마무리 — 1~7권 핵심 훑기, 모르는 부분 표시하기", "start": "2026-12-31", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 18, "subject": "기계", "note": "모르는 부분에 표시만 해두면 다음 단계에서 잡는다"}}, {"id": "plan-d19", "title": "19일 · 문제은행 A급 1 — 재료·공작 문제 20개", "start": "2027-01-01", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 19, "subject": "기계", "note": "틀린 문제는 답만 보지 말고 왜 틀렸는지 한 줄 적기"}}, {"id": "plan-d20", "title": "20일 · 문제은행 A급 2 — 재료역학 문제 20개", "start": "2027-01-02", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 20, "subject": "기계", "note": "계산 문제는 단위부터 다시 확인하기"}}, {"id": "plan-d21", "title": "21일 · 복습일 — 19~20일 틀린 문제 다시 풀기", "start": "2027-01-03", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 21, "subject": "기계", "note": "새 문제 없이 틀린 것만 다시 풀기"}}, {"id": "plan-d22", "title": "22일 · 문제은행 A급 3 — 열역학 문제 20개", "start": "2027-01-04", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 22, "subject": "기계", "note": "공식 대입 전에 단위가 맞는지 먼저 보기"}}, {"id": "plan-d23", "title": "23일 · 문제은행 A급 4 — 유체역학 문제 20개", "start": "2027-01-05", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 23, "subject": "기계", "note": "베르누이·유량 문제는 그림 그리고 풀기"}}, {"id": "plan-d24", "title": "24일 · 문제은행 A급 5 — 설계 문제 20개", "start": "2027-01-06", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 24, "subject": "기계", "note": "기어·베어링 구분 문제는 그림이 답이다"}}, {"id": "plan-d25", "title": "25일 · 문제은행 A급 6 — 전 범위 섞어 20개", "start": "2027-01-07", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 25, "subject": "기계", "note": "섞어 풀 때 약한 단원이 어디인지 표시하기"}}, {"id": "plan-d26", "title": "26일 · 문제은행 A급 7 — 전 범위 섞어 27개 (A급 147개 마무리)", "start": "2027-01-08", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 26, "subject": "기계", "note": "147개 끝, 틀린 문제 목록이 다음 복습 재료"}}, {"id": "plan-d27", "title": "27일 · 유압 문제 60개 — 1~7권 유압 + 공유압 문제", "start": "2027-01-09", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 27, "subject": "기계", "note": "유압 60개 한 번에, 밸브·실린더 그림 위주로"}}, {"id": "plan-d28", "title": "28일 · 복습일 — 문제은행 틀린 문제만 다시 풀기", "start": "2027-01-10", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 28, "subject": "기계", "note": "틀린 문제만, 아는 문제는 건드리지 않기"}}, {"id": "plan-d29", "title": "29일 · NCS 문제풀이 1 — 의사소통·수리", "start": "2027-01-11", "allDay": true, "backgroundColor": "#E3ECF5", "textColor": "#2F5E8C", "borderColor": "#E3ECF5", "extendedProps": {"day": 29, "subject": "NCS", "note": "NCS는 시간 싸움, 시간 재고 풀기"}}, {"id": "plan-d30", "title": "30일 · NCS 문제풀이 2 — 문제해결·정보·자원관리", "start": "2027-01-12", "allDay": true, "backgroundColor": "#E3ECF5", "textColor": "#2F5E8C", "borderColor": "#E3ECF5", "extendedProps": {"day": 30, "subject": "NCS", "note": "모르는 유형은 건너뛰고 아는 것부터"}}, {"id": "plan-d31", "title": "31일 · 관계법령 — 철도안전법 제79조의2 (0.02%는 관제·운전만, 0.03%는 승무·점검·정비)", "start": "2027-01-13", "allDay": true, "backgroundColor": "#E8EBDD", "textColor": "#4B5A34", "borderColor": "#E8EBDD", "extendedProps": {"day": 31, "subject": "법령", "note": "0.02%와 0.03% 대상이 다르다, 숫자 함정 주의"}}, {"id": "plan-d32", "title": "32일 · 법령 + NCS 마무리 — 지방공기업법·도시철도법, NCS 디지털 개편", "start": "2027-01-14", "allDay": true, "backgroundColor": "#E8EBDD", "textColor": "#4B5A34", "borderColor": "#E8EBDD", "extendedProps": {"day": 32, "subject": "법령|NCS", "note": "법령 수치와 NCS 바뀐 부분만 가볍게"}}, {"id": "plan-d33", "title": "33일 · 모의고사 1회차(45분 타이머) + 채점·오답 표시", "start": "2027-01-15", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 33, "subject": "기계|NCS|법령", "note": "45분 타이머 꼭 재고, 시간 안에 못 푼 문제 표시하기"}}, {"id": "plan-d34", "title": "34일 · 모의고사 2회차(45분 타이머) + 채점·오답 표시", "start": "2027-01-16", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 34, "subject": "기계|NCS|법령", "note": "1회차 오답이 또 틀렸는지 확인하기"}}, {"id": "plan-d35", "title": "35일 · 모의고사 3회차(45분) + 1~2회 오답 복습", "start": "2027-01-17", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 35, "subject": "기계|NCS|법령", "note": "모의고사 + 복습일, 새 문제보다 오답이 먼저"}}, {"id": "plan-d36", "title": "36일 · 모의고사 4회차(45분 타이머) + 채점·오답 표시", "start": "2027-01-18", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 36, "subject": "기계|NCS|법령", "note": "틀린 단원이 겹치는지 보면 약점이 보인다"}}, {"id": "plan-d37", "title": "37일 · 모의고사 5회차(45분 타이머) + 채점·약점 단원 확인", "start": "2027-01-19", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 37, "subject": "기계|NCS|법령", "note": "마지막 모의고사, 약점 단원 목록 만들기"}}, {"id": "plan-d38", "title": "38일 · 오답 복습 1회차 1 — 모의고사 틀린 문제 다시 풀기", "start": "2027-01-20", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 38, "subject": "기계|NCS|법령", "note": "틀린 문제 다시 풀 때 답 외우지 말고 풀이 외우기"}}, {"id": "plan-d39", "title": "39일 · 오답 복습 1회차 2 — 약점 단원 유사 문제 5개씩", "start": "2027-01-21", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 39, "subject": "기계|NCS|법령", "note": "약점 단원마다 비슷한 문제 5개씩만"}}, {"id": "plan-d40", "title": "40일 · 오답 복습 2회차 1 — 아직도 틀리는 문제만 모아서", "start": "2027-01-22", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 40, "subject": "기계|NCS|법령", "note": "두 번 틀린 문제는 따로 모아두기"}}, {"id": "plan-d41", "title": "41일 · 오답 복습 2회차 2 — 전 범위 틀린 문제 최종 확인", "start": "2027-01-23", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 41, "subject": "기계|NCS|법령", "note": "여기서도 틀리면 개념으로 돌아가기"}}, {"id": "plan-d42", "title": "42일 · 개념사전 정리 1 + 전 범위 복습", "start": "2027-01-24", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 42, "subject": "기계", "note": "개념사전 정리 + 복습일, 전 범위 한 번 훑기"}}, {"id": "plan-d43", "title": "43일 · 개념사전 정리 2 — 공식·단위·법령 수치 암기카드", "start": "2027-01-25", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 43, "subject": "기계|법령", "note": "공식·단위·법령 숫자는 카드로 마지막 정리"}}, {"id": "plan-d44", "title": "44일 · 개념사전 정리 3 + 면접 자기소개 훑기", "start": "2027-01-26", "allDay": true, "backgroundColor": "#F1E5DA", "textColor": "#7A4B2A", "borderColor": "#F1E5DA", "extendedProps": {"day": 44, "subject": "기계|NCS|법령|면접", "note": "마지막 날은 가볍게, 아는 것만 확인하고 쉬기"}}, {"id": "exam-day", "title": "부산교통공사 운전직 필기 (가정 2027-05-15)", "start": "2027-05-15", "allDay": true, "backgroundColor": "#B4482E", "textColor": "#FFFFFF", "borderColor": "#B4482E", "extendedProps": {"day": 0, "subject": "시험", "note": "D-day 기준일"}}],
+      eventDidMount: function (info) {
+        if (info.event.extendedProps && info.event.extendedProps.note) {
+          info.el.setAttribute("title", info.event.extendedProps.note);
+        }
+      }
+    });
+    cal.render();
+  });
+</script>
+<script src="/static/js/dashboard-mobile.js?v=20261213_muse2"></script>
+</body>
+</html>

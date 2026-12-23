@@ -1,0 +1,18 @@
+/* 카드 접기·펼치기 버튼 (2026-12-13) — 모든 화면 공통, 모바일에서 누르기 쉽게 */
+.fold-btn{
+  margin-left:auto;flex:0 0 auto;border:1px solid var(--border,var(--line,#d8d2c4));
+  background:var(--panel2,var(--card,transparent));color:inherit;opacity:.78;
+  border-radius:999px;padding:5px 12px;font-size:.72rem;font-weight:700;
+  cursor:pointer;font-family:inherit;min-height:32px;line-height:1.2;white-space:nowrap}
+.fold-btn:hover{opacity:1}
+.fold-btn:focus-visible{outline:2px solid rgba(217,119,87,.55);outline-offset:2px}
+.fold-head-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.card-folded{padding-bottom:12px}
+.sect .card-fold-btn{margin-left:8px}
+@media (max-width:680px){
+  .fold-btn{min-height:40px!important;padding:7px 15px;font-size:.8rem}
+  .card>.card-header,.fold-head-row{flex-wrap:wrap}
+}
+@media (prefers-reduced-motion:reduce){
+  .fold-btn{transition:none}
+}

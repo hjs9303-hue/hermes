@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_12_01" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#0F766E"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#0F766E"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">NCS·법령 01/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_12_01</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">거·속·시 삼각 도표 &amp; 단위</text>
+  <text x="28" y="102" font-size="13" fill="#475569">거리·속력·시간 관계와 열차 문제 필수 단위 변환 세트</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <polygon points="220,152 100,368 340,368" fill="#F0FDFA" stroke="#0F766E" stroke-width="3"/>
+        <line x1="158" y1="262" x2="282" y2="262" stroke="#0F766E" stroke-width="2.5"/>
+        <line x1="220" y1="262" x2="220" y2="368" stroke="#0F766E" stroke-width="2.5"/>
+        <text x="220" y="232" text-anchor="middle" font-size="22" font-weight="700" fill="#0F766E">거 (d)</text>
+        <text x="172" y="330" text-anchor="middle" font-size="20" font-weight="700" fill="#0F172A">속 (v)</text>
+        <text x="268" y="330" text-anchor="middle" font-size="20" font-weight="700" fill="#0F172A">시 (t)</text>
+        <rect x="404" y="160" width="356" height="208" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="428" y="196" font-size="14" font-weight="700" fill="#0F766E">단위 변환 3종 자동 암기</text>
+        <text x="428" y="236" font-size="16" font-weight="700" fill="#0F172A">36 km/h  =  10 m/s</text>
+        <text x="428" y="272" font-size="16" font-weight="700" fill="#0F172A">72 km/h  =  20 m/s</text>
+        <text x="428" y="308" font-size="16" font-weight="700" fill="#0F172A">108 km/h =  30 m/s</text>
+        <text x="428" y="346" font-size="12" fill="#475569">터널 통과 거리 = 터널 + 열차 길이</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 마주 보기: 속력 합(v₁+v₂) / 따라잡기: 속력 차(v₂−v₁)</text>
+</svg>

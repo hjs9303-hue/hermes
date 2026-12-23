@@ -1,0 +1,2455 @@
+{
+ "generated_at": "2026-12-19T14:49:45+09:00",
+ "source_of_truth": {
+  "shared": "static/shared/manifest.json",
+  "app_parts": "*_src/ (study=static/study_modules)"
+ },
+ "shared_count": 10,
+ "shared": [
+  {
+   "file": "app-chart.js",
+   "path": "static/shared/app-chart.js",
+   "exists": true,
+   "bytes": 2668,
+   "lines": 50,
+   "used_by": [
+    "study",
+    "music",
+    "invest",
+    "aptech"
+   ]
+  },
+  {
+   "file": "app-core.js",
+   "path": "static/shared/app-core.js",
+   "exists": true,
+   "bytes": 1534,
+   "lines": 54,
+   "used_by": [
+    "study",
+    "music",
+    "shift",
+    "invest",
+    "aptech",
+    "life",
+    "news"
+   ]
+  },
+  {
+   "file": "app-design.js",
+   "path": "static/shared/app-design.js",
+   "exists": true,
+   "bytes": 26543,
+   "lines": 451,
+   "used_by": [
+    "collab",
+    "study",
+    "music",
+    "shift",
+    "aptech",
+    "life"
+   ]
+  },
+  {
+   "file": "app-gesture.js",
+   "path": "static/shared/app-gesture.js",
+   "exists": true,
+   "bytes": 5065,
+   "lines": 112,
+   "used_by": [
+    "study",
+    "music"
+   ]
+  },
+  {
+   "file": "app-settings.js",
+   "path": "static/shared/app-settings.js",
+   "exists": true,
+   "bytes": 2070,
+   "lines": 57,
+   "used_by": [
+    "index",
+    "study",
+    "music",
+    "shift",
+    "invest",
+    "aptech",
+    "life",
+    "news"
+   ]
+  },
+  {
+   "file": "app-shell.css",
+   "path": "static/shared/app-shell.css",
+   "exists": true,
+   "bytes": 180,
+   "lines": 6,
+   "used_by": [
+    "study",
+    "music",
+    "shift",
+    "invest",
+    "aptech",
+    "life",
+    "news"
+   ]
+  },
+  {
+   "file": "design-theme.css",
+   "path": "static/shared/design-theme.css",
+   "exists": true,
+   "bytes": 10276,
+   "lines": 183,
+   "used_by": [
+    "index",
+    "collab",
+    "study",
+    "music",
+    "shift",
+    "invest",
+    "aptech",
+    "life",
+    "news"
+   ]
+  },
+  {
+   "file": "design-theme.js",
+   "path": "static/shared/design-theme.js",
+   "exists": true,
+   "bytes": 11619,
+   "lines": 273,
+   "used_by": [
+    "index",
+    "collab",
+    "study",
+    "music",
+    "shift",
+    "invest",
+    "aptech",
+    "life",
+    "news"
+   ]
+  },
+  {
+   "file": "shared_app_core.css",
+   "path": "static/shared/shared_app_core.css",
+   "exists": true,
+   "bytes": 5904,
+   "lines": 159,
+   "used_by": [
+    "index",
+    "collab",
+    "study",
+    "music",
+    "shift"
+   ]
+  },
+  {
+   "file": "shared_app_core.js",
+   "path": "static/shared/shared_app_core.js",
+   "exists": true,
+   "bytes": 19937,
+   "lines": 446,
+   "used_by": [
+    "index",
+    "collab",
+    "study",
+    "music",
+    "shift"
+   ]
+  }
+ ],
+ "app_count": 11,
+ "apps": {
+  "index": {
+   "label": "대시보드 홈",
+   "entry": "index.html",
+   "src": "index_src",
+   "module_count": 0,
+   "file_count": 145,
+   "total_lines": 5352,
+   "uses_shared": [
+    "app-settings.js",
+    "design-theme.css",
+    "design-theme.js",
+    "shared_app_core.css",
+    "shared_app_core.js"
+   ],
+   "modules": [
+    {
+     "file": "index_src/01_head_open.html",
+     "lines": 43,
+     "bytes": 4189,
+     "is_module": false
+    },
+    {
+     "file": "index_src/02_styles.css",
+     "lines": 64,
+     "bytes": 7390,
+     "is_module": false
+    },
+    {
+     "file": "index_src/03_head_close.html",
+     "lines": 9,
+     "bytes": 743,
+     "is_module": false
+    },
+    {
+     "file": "index_src/05_app.js",
+     "lines": 199,
+     "bytes": 10931,
+     "is_module": false
+    },
+    {
+     "file": "index_src/06_tail.html",
+     "lines": 2,
+     "bytes": 25,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/000_body_00.html",
+     "lines": 797,
+     "bytes": 75163,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/001_script_00.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__01.html",
+     "lines": 75,
+     "bytes": 7234,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__02.html",
+     "lines": 263,
+     "bytes": 30427,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__03.html",
+     "lines": 74,
+     "bytes": 8295,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__04.html",
+     "lines": 320,
+     "bytes": 37359,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__05.html",
+     "lines": 86,
+     "bytes": 5743,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__06.html",
+     "lines": 68,
+     "bytes": 5175,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__07.html",
+     "lines": 180,
+     "bytes": 19725,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__08.html",
+     "lines": 230,
+     "bytes": 25337,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__09.html",
+     "lines": 88,
+     "bytes": 9467,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__10.html",
+     "lines": 91,
+     "bytes": 10505,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__11.html",
+     "lines": 235,
+     "bytes": 21982,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__12.html",
+     "lines": 99,
+     "bytes": 7495,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__13.html",
+     "lines": 69,
+     "bytes": 4907,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__14.html",
+     "lines": 57,
+     "bytes": 5170,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__15.html",
+     "lines": 36,
+     "bytes": 2523,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__16.html",
+     "lines": 358,
+     "bytes": 27821,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__17.html",
+     "lines": 57,
+     "bytes": 4749,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__18.html",
+     "lines": 56,
+     "bytes": 5410,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__19.html",
+     "lines": 97,
+     "bytes": 6979,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__20.html",
+     "lines": 70,
+     "bytes": 4431,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__21.html",
+     "lines": 162,
+     "bytes": 11236,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__22.html",
+     "lines": 308,
+     "bytes": 21387,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__23.html",
+     "lines": 94,
+     "bytes": 5082,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/002_body_01__24.html",
+     "lines": 76,
+     "bytes": 5512,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/003_script_01.js",
+     "lines": 29,
+     "bytes": 2077,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/004_body_02.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/005_script_02.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/006_body_03.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/007_script_03.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/008_body_04.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/009_script_04.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/010_body_05.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/011_script_05.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/012_body_06.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/013_script_06.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/014_body_07.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/015_script_07.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/016_body_08.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/017_script_08.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/018_body_09.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/019_script_09.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/020_body_10.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/021_script_10.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/022_body_11.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/023_script_11.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/024_body_12.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/025_script_12.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/026_body_13.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/027_script_13.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/028_body_14.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/029_script_14.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/030_body_15.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/031_script_15.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/032_body_16.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/033_script_16.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/034_body_17.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/035_script_17.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/036_body_18.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/037_script_18.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/038_body_19.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/039_script_19.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/040_body_20.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/041_script_20.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/042_body_21.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/043_script_21.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/044_body_22.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/045_script_22.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/046_body_23.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/047_script_23.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/048_body_24.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/049_script_24.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/050_body_25.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/051_script_25.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/052_body_26.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/053_script_26.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/054_body_27.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/055_script_27.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/056_body_28.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/057_script_28.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/058_body_29.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/059_script_29.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/060_body_30.html",
+     "lines": 2,
+     "bytes": 158,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/061_script_30.js",
+     "lines": 1,
+     "bytes": 59,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/062_body_31.html",
+     "lines": 6,
+     "bytes": 224,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/063_script_31.js",
+     "lines": 51,
+     "bytes": 3295,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/064_body_32.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/065_script_32.js",
+     "lines": 65,
+     "bytes": 3912,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/066_body_33.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/067_script_33.js",
+     "lines": 88,
+     "bytes": 5277,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/068_body_34.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/069_script_34.js",
+     "lines": 47,
+     "bytes": 4524,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/070_body_35.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/071_script_35.js",
+     "lines": 47,
+     "bytes": 2918,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/072_body_36.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/073_script_36.js",
+     "lines": 60,
+     "bytes": 4218,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/074_body_37.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/075_script_37.js",
+     "lines": 97,
+     "bytes": 5528,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/076_body_38.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/077_script_38.js",
+     "lines": 31,
+     "bytes": 1527,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/078_body_39.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/079_script_39.js",
+     "lines": 33,
+     "bytes": 1625,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/080_body_40.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/081_script_40.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/082_body_41.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/083_script_41.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/084_body_42.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/085_script_42.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/086_body_43.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/087_script_43.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/088_body_44.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/089_script_44.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/090_body_45.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/091_script_45.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/092_body_46.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/093_script_46.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/094_body_47.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/095_script_47.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/096_body_48.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/097_script_48.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/098_body_49.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/099_script_49.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/100_body_50.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/101_script_50.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/102_body_51.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/103_script_51.js",
+     "lines": 98,
+     "bytes": 3972,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/104_body_52.html",
+     "lines": 17,
+     "bytes": 843,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/105_script_52.js",
+     "lines": 74,
+     "bytes": 3950,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/106_body_53.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/107_script_53.js",
+     "lines": 68,
+     "bytes": 3587,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/108_body_54.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/109_script_54.js",
+     "lines": 88,
+     "bytes": 4536,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/110_body_55.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/111_script_55.js",
+     "lines": 56,
+     "bytes": 4102,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/112_body_56.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/113_script_56.js",
+     "lines": 29,
+     "bytes": 1515,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/114_body_57.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/115_script_57.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "index_src/04_body/116_body_58.html",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    }
+   ]
+  },
+  "collab": {
+   "label": "협업관제",
+   "entry": "collab.html",
+   "src": "collab_src",
+   "module_count": 0,
+   "file_count": 38,
+   "total_lines": 765,
+   "uses_shared": [
+    "app-design.js",
+    "design-theme.css",
+    "design-theme.js",
+    "shared_app_core.css",
+    "shared_app_core.js"
+   ],
+   "modules": [
+    {
+     "file": "collab_src/01_head_open.html",
+     "lines": 30,
+     "bytes": 2396,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/02_styles.css",
+     "lines": 151,
+     "bytes": 10576,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/03_head_close.html",
+     "lines": 103,
+     "bytes": 6130,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/05_app.js",
+     "lines": 61,
+     "bytes": 3844,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/06_tail.html",
+     "lines": 12,
+     "bytes": 547,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/00_body_00.html",
+     "lines": 327,
+     "bytes": 22208,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/01_script_00.js",
+     "lines": 1,
+     "bytes": 55,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/02_body_01.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/03_script_01.js",
+     "lines": 1,
+     "bytes": 64,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/04_body_02.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/05_script_02.js",
+     "lines": 1,
+     "bytes": 67,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/06_body_03.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/07_script_03.js",
+     "lines": 1,
+     "bytes": 60,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/08_body_04.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/09_script_04.js",
+     "lines": 1,
+     "bytes": 65,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/10_body_05.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/11_script_05.js",
+     "lines": 1,
+     "bytes": 63,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/12_body_06.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/13_script_06.js",
+     "lines": 1,
+     "bytes": 61,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/14_body_07.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/15_script_07.js",
+     "lines": 1,
+     "bytes": 63,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/16_body_08.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/17_script_08.js",
+     "lines": 2,
+     "bytes": 127,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/18_body_09.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/19_script_09.js",
+     "lines": 1,
+     "bytes": 65,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/20_body_10.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/21_script_10.js",
+     "lines": 1,
+     "bytes": 67,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/22_body_11.html",
+     "lines": 10,
+     "bytes": 556,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/23_script_11.js",
+     "lines": 1,
+     "bytes": 63,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/24_body_12.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/25_script_12.js",
+     "lines": 1,
+     "bytes": 63,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/26_body_13.html",
+     "lines": 2,
+     "bytes": 113,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/27_script_13.js",
+     "lines": 1,
+     "bytes": 66,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/28_body_14.html",
+     "lines": 2,
+     "bytes": 2,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/29_script_14.js",
+     "lines": 16,
+     "bytes": 753,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/30_body_15.html",
+     "lines": 1,
+     "bytes": 1,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/31_script_15.js",
+     "lines": 22,
+     "bytes": 979,
+     "is_module": false
+    },
+    {
+     "file": "collab_src/04_body/32_body_16.html",
+     "lines": 2,
+     "bytes": 32,
+     "is_module": false
+    }
+   ]
+  },
+  "study": {
+   "label": "공부앱",
+   "entry": "study.html",
+   "src": "static/study_modules",
+   "module_count": 0,
+   "file_count": 46,
+   "total_lines": 7042,
+   "uses_shared": [
+    "app-chart.js",
+    "app-core.js",
+    "app-design.js",
+    "app-gesture.js",
+    "app-settings.js",
+    "app-shell.css",
+    "design-theme.css",
+    "design-theme.js",
+    "shared_app_core.css",
+    "shared_app_core.js"
+   ],
+   "modules": [
+    {
+     "file": "static/study_modules/js/study_boot.js",
+     "lines": 24,
+     "bytes": 1874,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_commute.js",
+     "lines": 313,
+     "bytes": 13914,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_concept.js",
+     "lines": 83,
+     "bytes": 5232,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_core.js",
+     "lines": 268,
+     "bytes": 12696,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_corp.js",
+     "lines": 382,
+     "bytes": 19287,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_devzoom.js",
+     "lines": 5,
+     "bytes": 599,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_diagrams.js",
+     "lines": 210,
+     "bytes": 9509,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_exam.js",
+     "lines": 461,
+     "bytes": 24829,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_exam_data.js",
+     "lines": 40,
+     "bytes": 39025,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_fsrs_boot.js",
+     "lines": 14,
+     "bytes": 948,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_handle.js",
+     "lines": 284,
+     "bytes": 15565,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_home.js",
+     "lines": 320,
+     "bytes": 21572,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_install.js",
+     "lines": 14,
+     "bytes": 983,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_launch.js",
+     "lines": 362,
+     "bytes": 24546,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_law.js",
+     "lines": 194,
+     "bytes": 11263,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_library.js",
+     "lines": 214,
+     "bytes": 13766,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_live.js",
+     "lines": 104,
+     "bytes": 5326,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_machine.js",
+     "lines": 354,
+     "bytes": 22044,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_navlink.js",
+     "lines": 109,
+     "bytes": 4263,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_ncs_law.js",
+     "lines": 268,
+     "bytes": 21642,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_pilot.js",
+     "lines": 181,
+     "bytes": 8244,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_planner.js",
+     "lines": 193,
+     "bytes": 10909,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_project30.js",
+     "lines": 313,
+     "bytes": 16538,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_qbank.js",
+     "lines": 175,
+     "bytes": 11478,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_reader.js",
+     "lines": 212,
+     "bytes": 9694,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_run.js",
+     "lines": 344,
+     "bytes": 17370,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_state.js",
+     "lines": 56,
+     "bytes": 2695,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_textbook.js",
+     "lines": 128,
+     "bytes": 8995,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_thumb.js",
+     "lines": 54,
+     "bytes": 2109,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_today.js",
+     "lines": 330,
+     "bytes": 15530,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_view.js",
+     "lines": 40,
+     "bytes": 2196,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_weak.js",
+     "lines": 67,
+     "bytes": 3593,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/js/study_wrong.js",
+     "lines": 147,
+     "bytes": 8630,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/base.css",
+     "lines": 82,
+     "bytes": 5329,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/corp.css",
+     "lines": 82,
+     "bytes": 8440,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/exam.css",
+     "lines": 64,
+     "bytes": 5192,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/home-today.css",
+     "lines": 36,
+     "bytes": 2364,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/home.css",
+     "lines": 118,
+     "bytes": 8745,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/install.css",
+     "lines": 29,
+     "bytes": 1920,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/pilot.css",
+     "lines": 24,
+     "bytes": 1925,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/planner.css",
+     "lines": 57,
+     "bytes": 4124,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/reader.css",
+     "lines": 68,
+     "bytes": 5531,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/run.css",
+     "lines": 87,
+     "bytes": 6915,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/settings.css",
+     "lines": 102,
+     "bytes": 8579,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/thumb.css",
+     "lines": 4,
+     "bytes": 541,
+     "is_module": false
+    },
+    {
+     "file": "static/study_modules/css/wrong.css",
+     "lines": 26,
+     "bytes": 2219,
+     "is_module": false
+    }
+   ]
+  },
+  "music": {
+   "label": "음악앱",
+   "entry": "music.html",
+   "src": "music_src",
+   "module_count": 10,
+   "file_count": 15,
+   "total_lines": 35591,
+   "uses_shared": [
+    "app-chart.js",
+    "app-core.js",
+    "app-design.js",
+    "app-gesture.js",
+    "app-settings.js",
+    "app-shell.css",
+    "design-theme.css",
+    "design-theme.js",
+    "shared_app_core.css",
+    "shared_app_core.js"
+   ],
+   "modules": [
+    {
+     "file": "music_src/template.html",
+     "lines": 4748,
+     "bytes": 305644,
+     "is_module": false
+    },
+    {
+     "file": "music_src/modules/00-core.js",
+     "lines": 1200,
+     "bytes": 71805,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/01-player.js",
+     "lines": 1476,
+     "bytes": 76834,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/02-lyrics.js",
+     "lines": 875,
+     "bytes": 43116,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/03-chart.js",
+     "lines": 1420,
+     "bytes": 90535,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/04-search.js",
+     "lines": 2566,
+     "bytes": 126830,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/05-playlist.js",
+     "lines": 2746,
+     "bytes": 163702,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/06-video.js",
+     "lines": 393,
+     "bytes": 21420,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/07-settings.js",
+     "lines": 1885,
+     "bytes": 113746,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/08-changelog.js",
+     "lines": 84,
+     "bytes": 8049,
+     "is_module": true
+    },
+    {
+     "file": "music_src/modules/09-radio.js",
+     "lines": 545,
+     "bytes": 23804,
+     "is_module": true
+    },
+    {
+     "file": "music_src/dist/music.html",
+     "lines": 1509,
+     "bytes": 73891,
+     "is_module": false
+    },
+    {
+     "file": "music_src/dist/mw-app-4c926710.js",
+     "lines": 12970,
+     "bytes": 721787,
+     "is_module": false
+    },
+    {
+     "file": "music_src/dist/mw-style-base-54087e37.css",
+     "lines": 1503,
+     "bytes": 116919,
+     "is_module": false
+    },
+    {
+     "file": "music_src/dist/mw-style-ext-37f3c35e.css",
+     "lines": 1671,
+     "bytes": 113558,
+     "is_module": false
+    }
+   ]
+  },
+  "shift": {
+   "label": "교번앱",
+   "entry": "shift.html",
+   "src": "shift_src",
+   "module_count": 23,
+   "file_count": 25,
+   "total_lines": 19121,
+   "uses_shared": [
+    "app-core.js",
+    "app-design.js",
+    "app-settings.js",
+    "app-shell.css",
+    "design-theme.css",
+    "design-theme.js",
+    "shared_app_core.css",
+    "shared_app_core.js"
+   ],
+   "modules": [
+    {
+     "file": "shift_src/template.html",
+     "lines": 2378,
+     "bytes": 162272,
+     "is_module": false
+    },
+    {
+     "file": "shift_src/modules/00-core.js",
+     "lines": 345,
+     "bytes": 25559,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/10-hero.js",
+     "lines": 270,
+     "bytes": 12408,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/20-calendar.js",
+     "lines": 227,
+     "bytes": 12457,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/30-change.js",
+     "lines": 224,
+     "bytes": 9481,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/40-team.js",
+     "lines": 32,
+     "bytes": 1470,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/50-alarm.js",
+     "lines": 144,
+     "bytes": 7157,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/60-tools.js",
+     "lines": 98,
+     "bytes": 4952,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/65-commute.js",
+     "lines": 1899,
+     "bytes": 109018,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/70-weather.js",
+     "lines": 159,
+     "bytes": 6866,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/72-busan-weather.js",
+     "lines": 359,
+     "bytes": 17663,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/75-worktools.js",
+     "lines": 202,
+     "bytes": 9787,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/80-sixtools.js",
+     "lines": 572,
+     "bytes": 26218,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/82-worklife.js",
+     "lines": 555,
+     "bytes": 20165,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/85-diasvg.js",
+     "lines": 314,
+     "bytes": 18748,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/86-line2.js",
+     "lines": 135,
+     "bytes": 8819,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/88-onboard.js",
+     "lines": 163,
+     "bytes": 9756,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/90-stat.js",
+     "lines": 58,
+     "bytes": 2610,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/92-pay.js",
+     "lines": 122,
+     "bytes": 7556,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/93-paycalc.js",
+     "lines": 116,
+     "bytes": 5322,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/94-dday.js",
+     "lines": 66,
+     "bytes": 3237,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/95-theme.js",
+     "lines": 432,
+     "bytes": 24782,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/96-common.js",
+     "lines": 284,
+     "bytes": 14199,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/modules/97-boot.js",
+     "lines": 430,
+     "bytes": 20319,
+     "is_module": true
+    },
+    {
+     "file": "shift_src/dist/shift.html",
+     "lines": 9537,
+     "bytes": 538400,
+     "is_module": false
+    }
+   ]
+  },
+  "invest": {
+   "label": "투자앱",
+   "entry": "invest.html",
+   "src": "invest_src",
+   "module_count": 25,
+   "file_count": 26,
+   "total_lines": 6721,
+   "uses_shared": [
+    "app-chart.js",
+    "app-core.js",
+    "app-settings.js",
+    "app-shell.css",
+    "design-theme.css",
+    "design-theme.js"
+   ],
+   "modules": [
+    {
+     "file": "invest_src/template.html",
+     "lines": 130,
+     "bytes": 10245,
+     "is_module": false
+    },
+    {
+     "file": "invest_src/modules/00-core.js",
+     "lines": 239,
+     "bytes": 9916,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/01-calc.js",
+     "lines": 196,
+     "bytes": 11319,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/02-vr.js",
+     "lines": 217,
+     "bytes": 13453,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/03-pct.js",
+     "lines": 98,
+     "bytes": 4698,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/04-sim.js",
+     "lines": 344,
+     "bytes": 14629,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/05-record.js",
+     "lines": 84,
+     "bytes": 3785,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/06-market.js",
+     "lines": 115,
+     "bytes": 4945,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/07-settings.js",
+     "lines": 88,
+     "bytes": 4117,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/08-home.js",
+     "lines": 156,
+     "bytes": 8187,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/09-chart.js",
+     "lines": 176,
+     "bytes": 9122,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/10-strategy.js",
+     "lines": 95,
+     "bytes": 4759,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/11-news.js",
+     "lines": 407,
+     "bytes": 20557,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/12-macro.js",
+     "lines": 592,
+     "bytes": 34039,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/13-kr-drawdown.js",
+     "lines": 246,
+     "bytes": 13470,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/14-vr-cycle-report.js",
+     "lines": 182,
+     "bytes": 10282,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/15-round-table.js",
+     "lines": 137,
+     "bytes": 5908,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/16-big-num.js",
+     "lines": 304,
+     "bytes": 14446,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/17-cycles.js",
+     "lines": 473,
+     "bytes": 19675,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/18-journal.js",
+     "lines": 328,
+     "bytes": 14065,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/19-etf-rsi.js",
+     "lines": 236,
+     "bytes": 10185,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/20-guide.js",
+     "lines": 367,
+     "bytes": 22140,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/21-columns.js",
+     "lines": 480,
+     "bytes": 26341,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/22-onboarding.js",
+     "lines": 354,
+     "bytes": 17700,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/23-search-theme.js",
+     "lines": 483,
+     "bytes": 22345,
+     "is_module": true
+    },
+    {
+     "file": "invest_src/modules/24-order-alert.js",
+     "lines": 194,
+     "bytes": 8477,
+     "is_module": true
+    }
+   ]
+  },
+  "aptech": {
+   "label": "앱테크",
+   "entry": "aptech.html",
+   "src": "aptech_src",
+   "module_count": 0,
+   "file_count": 16,
+   "total_lines": 714,
+   "uses_shared": [
+    "app-chart.js",
+    "app-core.js",
+    "app-design.js",
+    "app-settings.js",
+    "app-shell.css",
+    "design-theme.css",
+    "design-theme.js"
+   ],
+   "modules": [
+    {
+     "file": "aptech_src/01_head_open.html",
+     "lines": 12,
+     "bytes": 511,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/02_styles.css",
+     "lines": 108,
+     "bytes": 8145,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/03_head_close.html",
+     "lines": 25,
+     "bytes": 1707,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/05_app.js",
+     "lines": 0,
+     "bytes": 0,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/06_tail.html",
+     "lines": 3,
+     "bytes": 187,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/00_body_00.html",
+     "lines": 42,
+     "bytes": 1992,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_00.js",
+     "lines": 60,
+     "bytes": 3865,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_01.js",
+     "lines": 74,
+     "bytes": 3825,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_02.js",
+     "lines": 35,
+     "bytes": 2214,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_03.js",
+     "lines": 120,
+     "bytes": 10411,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_04.js",
+     "lines": 32,
+     "bytes": 1502,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_05.js",
+     "lines": 80,
+     "bytes": 5444,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_06.js",
+     "lines": 37,
+     "bytes": 2336,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_07.js",
+     "lines": 64,
+     "bytes": 4881,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/01_script_08.js",
+     "lines": 18,
+     "bytes": 749,
+     "is_module": false
+    },
+    {
+     "file": "aptech_src/04_body/02_body_01.html",
+     "lines": 4,
+     "bytes": 351,
+     "is_module": false
+    }
+   ]
+  },
+  "life": {
+   "label": "생활앱",
+   "entry": "life.html",
+   "src": "life_src",
+   "module_count": 7,
+   "file_count": 9,
+   "total_lines": 2553,
+   "uses_shared": [
+    "app-core.js",
+    "app-design.js",
+    "app-settings.js",
+    "app-shell.css",
+    "design-theme.css",
+    "design-theme.js"
+   ],
+   "modules": [
+    {
+     "file": "life_src/template.html",
+     "lines": 298,
+     "bytes": 16787,
+     "is_module": false
+    },
+    {
+     "file": "life_src/modules/00-core.js",
+     "lines": 216,
+     "bytes": 7683,
+     "is_module": true
+    },
+    {
+     "file": "life_src/modules/10-home.js",
+     "lines": 104,
+     "bytes": 4976,
+     "is_module": true
+    },
+    {
+     "file": "life_src/modules/20-schedule.js",
+     "lines": 56,
+     "bytes": 2544,
+     "is_module": true
+    },
+    {
+     "file": "life_src/modules/30-nav.js",
+     "lines": 110,
+     "bytes": 4015,
+     "is_module": true
+    },
+    {
+     "file": "life_src/modules/40-home-manage.js",
+     "lines": 103,
+     "bytes": 5202,
+     "is_module": true
+    },
+    {
+     "file": "life_src/modules/50-money.js",
+     "lines": 134,
+     "bytes": 6422,
+     "is_module": true
+    },
+    {
+     "file": "life_src/modules/60-yuju.js",
+     "lines": 256,
+     "bytes": 12091,
+     "is_module": true
+    },
+    {
+     "file": "life_src/dist/life.html",
+     "lines": 1276,
+     "bytes": 58801,
+     "is_module": false
+    }
+   ]
+  },
+  "news": {
+   "label": "뉴스앱",
+   "entry": "news2.html",
+   "src": "news_src",
+   "module_count": 8,
+   "file_count": 8,
+   "total_lines": 504,
+   "uses_shared": [
+    "app-core.js",
+    "app-settings.js",
+    "app-shell.css",
+    "design-theme.css",
+    "design-theme.js"
+   ],
+   "modules": [
+    {
+     "file": "news_src/modules/00-state.js",
+     "lines": 3,
+     "bytes": 135,
+     "is_module": true
+    },
+    {
+     "file": "news_src/modules/01-topics-sector.js",
+     "lines": 40,
+     "bytes": 1471,
+     "is_module": true
+    },
+    {
+     "file": "news_src/modules/02-mode-digest.js",
+     "lines": 35,
+     "bytes": 1289,
+     "is_module": true
+    },
+    {
+     "file": "news_src/modules/03-channel-digest.js",
+     "lines": 65,
+     "bytes": 3871,
+     "is_module": true
+    },
+    {
+     "file": "news_src/modules/04-item-format.js",
+     "lines": 128,
+     "bytes": 5233,
+     "is_module": true
+    },
+    {
+     "file": "news_src/modules/05-channel-cards.js",
+     "lines": 144,
+     "bytes": 8214,
+     "is_module": true
+    },
+    {
+     "file": "news_src/modules/06-feed-load.js",
+     "lines": 49,
+     "bytes": 4242,
+     "is_module": true
+    },
+    {
+     "file": "news_src/modules/07-switch-pipeline.js",
+     "lines": 40,
+     "bytes": 2330,
+     "is_module": true
+    }
+   ]
+  },
+  "work": {
+   "label": "업무앱",
+   "entry": "work.html",
+   "src": "work_src",
+   "module_count": 9,
+   "file_count": 15,
+   "total_lines": 1184,
+   "uses_shared": [],
+   "modules": [
+    {
+     "file": "work_src/01_head_open.html",
+     "lines": 13,
+     "bytes": 754,
+     "is_module": false
+    },
+    {
+     "file": "work_src/02_styles.css",
+     "lines": 262,
+     "bytes": 22201,
+     "is_module": false
+    },
+    {
+     "file": "work_src/03_head_close.html",
+     "lines": 10,
+     "bytes": 461,
+     "is_module": false
+    },
+    {
+     "file": "work_src/06_tail.html",
+     "lines": 5,
+     "bytes": 318,
+     "is_module": false
+    },
+    {
+     "file": "work_src/modules/00-design-core.js",
+     "lines": 40,
+     "bytes": 3121,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/01-home.js",
+     "lines": 147,
+     "bytes": 11424,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/02-fault.js",
+     "lines": 60,
+     "bytes": 3210,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/03-system.js",
+     "lines": 161,
+     "bytes": 15997,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/04-search.js",
+     "lines": 124,
+     "bytes": 9021,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/05-quiz.js",
+     "lines": 88,
+     "bytes": 6305,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/06-course.js",
+     "lines": 87,
+     "bytes": 9512,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/07-interview-lock.js",
+     "lines": 99,
+     "bytes": 6107,
+     "is_module": true
+    },
+    {
+     "file": "work_src/modules/08-render.js",
+     "lines": 40,
+     "bytes": 1532,
+     "is_module": true
+    },
+    {
+     "file": "work_src/04_body/00_main.html",
+     "lines": 47,
+     "bytes": 1860,
+     "is_module": false
+    },
+    {
+     "file": "work_src/04_body/01_script_open.js",
+     "lines": 1,
+     "bytes": 9,
+     "is_module": false
+    }
+   ]
+  },
+  "deck": {
+   "label": "발표자료",
+   "entry": "deck.html",
+   "src": "deck_src",
+   "module_count": 0,
+   "file_count": 6,
+   "total_lines": 578,
+   "uses_shared": [],
+   "modules": [
+    {
+     "file": "deck_src/01_head_open.html",
+     "lines": 6,
+     "bytes": 188,
+     "is_module": false
+    },
+    {
+     "file": "deck_src/02_styles.css",
+     "lines": 86,
+     "bytes": 5923,
+     "is_module": false
+    },
+    {
+     "file": "deck_src/03_head_close.html",
+     "lines": 3,
+     "bytes": 24,
+     "is_module": false
+    },
+    {
+     "file": "deck_src/04_body.html",
+     "lines": 99,
+     "bytes": 4379,
+     "is_module": false
+    },
+    {
+     "file": "deck_src/05_app.js",
+     "lines": 381,
+     "bytes": 15784,
+     "is_module": false
+    },
+    {
+     "file": "deck_src/06_tail.html",
+     "lines": 3,
+     "bytes": 26,
+     "is_module": false
+    }
+   ]
+  }
+ },
+ "totals": {
+  "app_files": 349,
+  "app_module_files": 82
+ }
+}

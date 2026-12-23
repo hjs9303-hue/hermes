@@ -1,0 +1,79 @@
+{
+ "theme": "light",
+ "scrollW": 390,
+ "innerW": 390,
+ "items": [
+  {
+   "kind": "button",
+   "text": "★",
+   "cls": "",
+   "id": "",
+   "color": "#fbf8f2",
+   "bg": "#faf6ef",
+   "ratio": 1.02,
+   "need": 4.5,
+   "size": 18,
+   "shadow": ""
+  },
+  {
+   "kind": "span",
+   "text": "HERMES NEWS",
+   "cls": "eyebrow",
+   "id": "",
+   "color": "#b0c9be",
+   "bg": "#fffdf9",
+   "ratio": 1.73,
+   "need": 4.5,
+   "size": 11,
+   "shadow": ""
+  },
+  {
+   "kind": "div",
+   "text": "아래로 스크롤하면 다음 뉴스를 불러옵니다.",
+   "cls": "",
+   "id": "news-feed-status",
+   "color": "#a0aec0",
+   "bg": "#fffdf9",
+   "ratio": 2.22,
+   "need": 4.5,
+   "size": 13,
+   "shadow": ""
+  },
+  {
+   "kind": "summary",
+   "text": "동일 본문 2건 · 출처 보기",
+   "cls": "",
+   "id": "",
+   "color": "#a0aec0",
+   "bg": "#ffffff",
+   "ratio": 2.26,
+   "need": 4.5,
+   "size": 13,
+   "shadow": ""
+  },
+  {
+   "kind": "입력안내",
+   "text": " 뉴스 검색 (키워드/종목/내용)...",
+   "cls": "",
+   "id": "home-news-search-input",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  },
+  {
+   "kind": "span",
+   "text": "3줄 핵심 요약",
+   "cls": "news-summary-badge",
+   "id": "",
+   "color": "#2563eb",
+   "bg": "#dfe8fa",
+   "ratio": 4.19,
+   "need": 4.5,
+   "size": 11,
+   "shadow": ""
+  }
+ ],
+ "total": 6
+}

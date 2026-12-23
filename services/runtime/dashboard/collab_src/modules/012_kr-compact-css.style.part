@@ -1,0 +1,15 @@
+<style id="kr-compact-css">
+/* 협업 관제에서는 뉴스·투자 흐름 패널을 쓰지 않는다(자리만 먹음) */
+body .structure-flow{display:none!important}
+/* 머리줄 압축: 제목과 링크를 한 줄에 작게 */
+.hrow{gap:8px}
+.hrow h1{font-size:16px}
+.hrow .sub{display:none}
+.sitelinks{font-size:11px;gap:8px}
+.ds-collab-btn{padding:4px 10px!important;font-size:11px!important;border-radius:99px!important}
+#tabs{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;
+  max-width:1100px;margin:0 auto;padding:6px 10px 0}
+#tabs::-webkit-scrollbar{display:none}
+#tabs::-webkit-scrollbar{display:none}
+#tabs .tab{flex:1 1 0;min-width:0;padding:8px 4px;font-size:12.5px;white-space:nowrap}
+</style>

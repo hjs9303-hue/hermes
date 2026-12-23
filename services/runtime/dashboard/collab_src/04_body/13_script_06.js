@@ -1,0 +1,1 @@
+<script src="/static/js/quality-card.js?v=9a7a2cac"></script>

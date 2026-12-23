@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""표준 백업 진입점: backup_integrity.py / backup_ttl_enforcer.py 위임."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+VENV_PYTHON = ROOT / "hermes-agent" / ".venv" / "bin" / "python3"
+os.environ.setdefault("HERMES_HOME", str(ROOT))
+
+if __name__ == "__main__":
+    python = VENV_PYTHON if VENV_PYTHON.exists() else sys.executable
+    if len(sys.argv) > 1 and sys.argv[1] == "ttl":
+        target = ROOT / "scripts" / "backup_ttl_enforcer.py"
+        cmd = [str(python), str(target)] + sys.argv[2:]
+    else:
+        target = ROOT / "scripts" / "backup_integrity.py"
+        cmd = [str(python), str(target)] + sys.argv[1:]
+    raise SystemExit(subprocess.run(cmd).returncode)

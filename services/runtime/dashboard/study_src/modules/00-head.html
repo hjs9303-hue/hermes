@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ko" data-app="study" data-ds-nofab data-dt-nofab>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="공부방">
+<meta name="theme-color" content="#FAF9F5">
+<link rel="manifest" href="/study-app/manifest-study.json">
+<link rel="apple-touch-icon" sizes="180x180" href="/study-app/study-app-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/study-app/study-app-192.png">
+<title>공부방 · 부산교통공사 운전직</title>
+<link rel="stylesheet" href="/study-app/shared_tokens.css?v=261219ui2"><!-- 261219-UI2 공용 디자인 토큰 -->
+<!-- 261212-75: 인라인 <style>(45KB)를 static/study_modules/css/ 로 분리 (순서 = 원래 순서) -->
+<style id="study-first-paint">html{background:#FAF9F5}@media (prefers-color-scheme:dark){html{background:#161513}}body{margin:0}#studySkeleton{padding:18px 16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#6B675E}#studySkeleton b{font-size:20px;color:#1A1915}@media (prefers-color-scheme:dark){#studySkeleton b{color:#F2EFE9}}#studySkeleton .bar{height:14px;border-radius:7px;background:rgba(128,120,105,.22);margin:14px 0}</style>
+<link rel="stylesheet" href="/study-app/static/study_modules/css/base.css?v=98bcad17">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/home.css?v=e46d18f3">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/reader.css?v=39fa6d14">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/run.css?v=088530cd">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/exam.css?v=075b8ff4">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/wrong.css?v=8680f8b4">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/planner.css?v=5efe9885">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/settings.css?v=08d4b1de">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/corp.css?v=44f526ad">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/home-today.css?v=8a64210e">
+<link rel="stylesheet" href="/study-app/static/study_modules/css/pilot.css?v=8b5b1624">
+<!-- pdf.js는 PDF를 열 때만 불러온다 (첫 화면 지연 방지) -->
+
+<!-- shared modules (261212-201) -->
+<link rel="stylesheet" href="/study-app/static/shared/app-shell.css">
+<script src="/study-app/static/shared/app-core.js" defer></script>
+<script src="/study-app/static/shared/app-settings.js" defer></script>
+<script src="/study-app/static/shared/app-chart.js" defer></script>
+<link rel="stylesheet" href="/study-app/static/shared/shared_app_core.css?v=32f5a585">
+<script src="/study-app/static/shared/shared_app_core.js?v=4e006436" defer></script>
+<link rel="stylesheet" href="/study-app/static/css/dashboard-mobile.css?v=47b0665d">
+<style id="muse2-ios-no-hscroll">/* 2026-12-14 아이폰 사파리 가로 확대·스크롤 막기 */
+html,body{max-width:100%!important;overflow-x:clip!important;overscroll-behavior-x:none!important;-webkit-text-size-adjust:100%}
+@supports not (overflow:clip){html,body{overflow-x:hidden!important}}
+body{touch-action:manipulation;position:relative}
+img,video,iframe,canvas{max-width:100%!important}
+@media (max-width:680px){html body input:not([type=checkbox]):not([type=radio]),html body select,html body textarea{font-size:16px!important}}
+</style><script src="/study-app/static/js/surface-mode.js?v=cb84e547" defer></script><link rel="stylesheet" href="/study-app/static/css/surface-mode.css?v=fe6fe251"><meta name='project_id' content='PRJ-DASHBOARD_REFAC'><script src="/study-app/static/shared/app-design.js" defer></script>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/study-app/static/shared/design-theme.css?v=780e41da">
+<script src="/study-app/static/shared/design-theme.js?v=dcb6f9c6" defer></script>
+<style id="study-svg-261220-UI3">
+.study-svg{width:100%;height:auto;shape-rendering:geometricPrecision;max-width:100%}
+.study-svg path,.study-svg line,.study-svg rect{stroke-width:1px}
+.study-svg text{font-size:12px}
+</style>
+<style id="study-design-toggle-fold-261221-SGEM2">
+/* 261221-SGEM2: 디자인 토글은 첫 화면 상단에만 두고 문제·모의·집중·읽기 화면에서는 접는다 */
+body:has(#run.on) #studyDesignBtn,body:has(#exam.on) #studyDesignBtn,body:has(#focus.on) #studyDesignBtn,body:has(#reader.on) #studyDesignBtn{display:none!important}
+</style>
+<!-- 261223-DESIGN-002 · 공통 디자인 코어 v2 (DESIGN_COMMON_V2=0 롤백 가드) -->
+<link rel="stylesheet" href="/study-app/static/shared/common_design_v2.css?v=261223v2">
+<script src="/study-app/static/shared/common_ui_v2.js?v=261223v2" defer></script>
+  <link rel="stylesheet" href="/static/css/hermes-paper-ui.css?v=20261223u2">
+<style id="study-ui-polish-261223">
+/* 261223-APP-001: 버튼 높이 3종 이하 통일 + 섹션 경계선 보강 */
+.btn,.ibtn,.tab,.htab,.hv2-cta,.hv2-tool,.hv2-sub{height:44px!important;min-height:44px!important;padding-top:2px!important;padding-bottom:2px!important;box-sizing:border-box!important;display:inline-flex!important;align-items:center!important;justify-content:center!important}
+.hv2-sub{flex-direction:column!important;line-height:1.1!important}
+#view-home,#study-svg64-wrap{border:1px solid rgba(0,0,0,0.06);box-shadow:0 1px 2px rgba(0,0,0,0.03);border-radius:12px}
+</style>
+</head>

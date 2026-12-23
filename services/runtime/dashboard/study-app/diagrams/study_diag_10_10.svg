@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_10_10" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#4F46E5"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#4F46E5"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">기계·열유체 10/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_10_10</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">나사 경사면 자립조건</text>
+  <text x="28" y="102" font-size="13" fill="#475569">나사산을 펼친 경사면 힘 평형과 스스로 풀리지 않는 자립 조건</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <polygon points="80,356 420,356 420,214" fill="#EEF2FF" stroke="#4F46E5" stroke-width="2.5"/>
+        <text x="250" y="380" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1E3A8A">밑변 = π · d₂ (유효지름 둘레)</text>
+        <text x="434" y="290" font-size="12.5" font-weight="700" fill="#4F46E5">높이 = 리드(L)</text>
+        <text x="150" y="344" font-size="12.5" font-weight="700" fill="#DC2626">리드각 λ</text>
+        <rect x="492" y="158" width="276" height="218" rx="12" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.5"/>
+        <text x="514" y="192" font-size="13.5" font-weight="700" fill="#92400E">자립 조건 핵심</text>
+        <text x="514" y="232" font-size="21" font-weight="700" fill="#B45309">tan λ ≤ μ (= tan ρ)</text>
+        <text x="514" y="270" font-size="12.5" fill="#78350F">• 리드각 λ ≤ 마찰각 ρ → 안 풀림</text>
+        <text x="514" y="302" font-size="12.5" fill="#78350F">• 다중나사: L↑ → λ↑ → 자립성↓</text>
+        <text x="514" y="334" font-size="12.5" fill="#78350F">• 체결용: 마찰 큰 삼각나사 유리</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 리드 L = n·p (줄 수 × 피치) · tan λ = L / (πd₂)</text>
+</svg>

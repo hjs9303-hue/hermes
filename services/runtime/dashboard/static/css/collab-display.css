@@ -1,0 +1,21 @@
+/* 협업 관제 표시 정리 층 (muse2) */
+.acard .avt svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+.acard .avt.lg svg {
+  width: 24px;
+  height: 24px;
+}
+.acard .astats {
+  gap: 6px 14px;
+  flex-wrap: wrap;
+}
+.acard .ri .tt {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .acard .avt svg { width: 18px; height: 18px; }
+  .acard .avt.lg svg { width: 20px; height: 20px; }
+}

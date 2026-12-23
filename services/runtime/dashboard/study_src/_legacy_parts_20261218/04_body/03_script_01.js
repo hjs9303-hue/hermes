@@ -1,0 +1,1 @@
+<script src="/static/study_fsrs.js" defer></script>

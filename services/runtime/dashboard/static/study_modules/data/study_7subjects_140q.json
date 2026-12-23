@@ -1,0 +1,2802 @@
+[
+  {
+    "id": "S1-01",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "기초",
+    "question": "열역학 제0법칙이 직접 설명하는 물리적 원리는?",
+    "choices": [
+      "① 열평형과 온도 측정",
+      "② 에너지 보존",
+      "③ 엔트로피 증가",
+      "④ 절대영도 한계"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "A=C, B=C이면 A=B인 열평형 원리입니다.",
+    "wrong_trap": "제2법칙과 혼동 주의",
+    "formula_ref": "열평형",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-02",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "열역학 제1법칙에 따라 불가능한 기관은?",
+    "choices": [
+      "① 제2종 영구기관",
+      "② 제1종 영구기관",
+      "③ 카르노 기관",
+      "④ 랭킨 기관"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "무(無)에서 에너지를 창조할 수 없습니다.",
+    "wrong_trap": "번호=법칙 번호",
+    "formula_ref": "Q = ΔU + W",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-03",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "열역학 제2법칙이 규정하는 자연 현상의 방향성은?",
+    "choices": [
+      "① 저온에서 고온으로 자발 이동",
+      "② 엔트로피 항상 감소",
+      "③ 열은 고온에서 저온으로 자발 이동",
+      "④ 가역과정만 존재"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "고립계 엔트로피는 항상 증가하거나 일정합니다.",
+    "wrong_trap": "역방향은 외부 일 필요",
+    "formula_ref": "ΔS ≥ 0",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-04",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "심화",
+    "question": "이상기체에서 정압비열(Cₚ)과 정적비열(Cᵥ)의 관계는?",
+    "choices": [
+      "① Cᵥ − Cₚ = R",
+      "② Cₚ = Cᵥ",
+      "③ Cₚ × Cᵥ = R",
+      "④ Cₚ − Cᵥ = R (Cₚ > Cᵥ)"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "팽창 일까지 포함하므로 Cₚ가 항상 큽니다.",
+    "wrong_trap": "Cᵥ가 크다는 선지 주의",
+    "formula_ref": "Cₚ − Cᵥ = R",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-05",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "기초",
+    "question": "동일 압축비(ε)에서 이론 열효율 순서는?",
+    "choices": [
+      "① 오토 > 사바테 > 디젤",
+      "② 디젤 > 사바테 > 오토",
+      "③ 사바테 > 오토 > 디젤",
+      "④ 모두 동일"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "같은 압축비에서는 정적 가열 오토가 가장 높습니다.",
+    "wrong_trap": "최고압력 동일 조건과 구분",
+    "formula_ref": "η_otto",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-06",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "등온 변화(T 일정)에서 이상기체의 내부에너지 변화(ΔU)는?",
+    "choices": [
+      "① Q",
+      "② 0",
+      "③ W",
+      "④ PΔV"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "이상기체 내부에너지는 온도만의 함수입니다.",
+    "wrong_trap": "단열(Q=0)과 구분",
+    "formula_ref": "ΔU = 0",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-07",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "단열 변화의 정의로 옳은 것은?",
+    "choices": [
+      "① 온도 일정(ΔT = 0)",
+      "② 체적 일정(ΔV = 0)",
+      "③ 외부와 열 출입이 없음(Q = 0)",
+      "④ 압력 일정(ΔP = 0)"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "Q = 0이므로 W = -ΔU입니다.",
+    "wrong_trap": "등온과 혼동 주의",
+    "formula_ref": "Q = 0",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-08",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "심화",
+    "question": "랭킨 사이클의 4대 구성품 순서는?",
+    "choices": [
+      "① 압축기 → 응축기 → 팽창밸브 → 증발기",
+      "② 보일러 → 펌프 → 응축기 → 터빈",
+      "③ 터빈 → 보일러 → 펌프 → 응축기",
+      "④ 펌프 → 보일러 → 터빈 → 응축기"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "화력·원자력 증기 원동기의 기본 사이클입니다.",
+    "wrong_trap": "냉동사이클과 구분",
+    "formula_ref": "Rankine",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-09",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "기초",
+    "question": "절대영도(0 K)를 섭씨로 나타내면?",
+    "choices": [
+      "① 약 −273℃",
+      "② 0℃",
+      "③ −100℃",
+      "④ −373℃"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "T(K) = t(℃) + 273 관계에서 도출됩니다.",
+    "wrong_trap": "부호 주의",
+    "formula_ref": "K = ℃ + 273",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-10",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "가역 단열 과정을 다른 말로 부르면?",
+    "choices": [
+      "① 등엔탈피 과정",
+      "② 등엔트로피 과정",
+      "③ 등온 과정",
+      "④ 정적 과정"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "dQ = 0이고 가역이면 dS = dQ/T = 0입니다.",
+    "wrong_trap": "팽창밸브는 등엔탈피",
+    "formula_ref": "ΔS = 0",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-11",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "고열원 327℃, 저열원 127℃인 카르노 기관의 열효율은?",
+    "choices": [
+      "① 26.3%",
+      "② 40.3%",
+      "③ 33.3%",
+      "④ 61.2%"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "절대온도 변환 후 1 - 400/600 = 33.3%입니다.",
+    "wrong_trap": "℃ 대입 금지",
+    "formula_ref": "η = 1 − T₂/T₁",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-12",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "심화",
+    "question": "고열원 427℃, 저열원 27℃인 카르노 기관의 열효율은?",
+    "choices": [
+      "① 50.1%",
+      "② 64.1%",
+      "③ 93.7%",
+      "④ 57.1%"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "절대온도 변환 후 1 - 300/700 = 57.1%입니다.",
+    "wrong_trap": "℃ 대입 금지",
+    "formula_ref": "η = 1 − T₂/T₁",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-13",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "기초",
+    "question": "고열원 527℃, 저열원 127℃인 카르노 기관의 열효율은?",
+    "choices": [
+      "① 50.0%",
+      "② 43.0%",
+      "③ 57.0%",
+      "④ 75.9%"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "절대온도 변환 후 1 - 400/800 = 50.0%입니다.",
+    "wrong_trap": "℃ 대입 금지",
+    "formula_ref": "η = 1 − T₂/T₁",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-14",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "고열원 627℃, 저열원 27℃인 카르노 기관의 열효율은?",
+    "choices": [
+      "① 59.7%",
+      "② 66.7%",
+      "③ 73.7%",
+      "④ 95.7%"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "절대온도 변환 후 1 - 300/900 = 66.7%입니다.",
+    "wrong_trap": "℃ 대입 금지",
+    "formula_ref": "η = 1 − T₂/T₁",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-15",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "고열원 727℃, 저열원 127℃인 카르노 기관의 열효율은?",
+    "choices": [
+      "① 53.0%",
+      "② 67.0%",
+      "③ 60.0%",
+      "④ 82.5%"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "절대온도 변환 후 1 - 400/1000 = 60.0%입니다.",
+    "wrong_trap": "℃ 대입 금지",
+    "formula_ref": "η = 1 − T₂/T₁",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-16",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "심화",
+    "question": "열 500 kJ 흡수, 내부에너지 200 kJ 증가 시 외부 일(W)은?",
+    "choices": [
+      "① 340 kJ",
+      "② 260 kJ",
+      "③ 700 kJ",
+      "④ 300 kJ"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "W = Q - ΔU = 500 - 200 = 300 kJ입니다.",
+    "wrong_trap": "흡열/증가 부호 확인",
+    "formula_ref": "Q = ΔU + W",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-17",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "기초",
+    "question": "열 600 kJ 흡수, 내부에너지 250 kJ 증가 시 외부 일(W)은?",
+    "choices": [
+      "① 350 kJ",
+      "② 390 kJ",
+      "③ 310 kJ",
+      "④ 850 kJ"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "W = Q - ΔU = 600 - 250 = 350 kJ입니다.",
+    "wrong_trap": "흡열/증가 부호 확인",
+    "formula_ref": "Q = ΔU + W",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-18",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "열 700 kJ 흡수, 내부에너지 300 kJ 증가 시 외부 일(W)은?",
+    "choices": [
+      "① 440 kJ",
+      "② 400 kJ",
+      "③ 360 kJ",
+      "④ 1000 kJ"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "W = Q - ΔU = 700 - 300 = 400 kJ입니다.",
+    "wrong_trap": "흡열/증가 부호 확인",
+    "formula_ref": "Q = ΔU + W",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-19",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "표준",
+    "question": "열 800 kJ 흡수, 내부에너지 350 kJ 증가 시 외부 일(W)은?",
+    "choices": [
+      "① 490 kJ",
+      "② 410 kJ",
+      "③ 450 kJ",
+      "④ 1150 kJ"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "W = Q - ΔU = 800 - 350 = 450 kJ입니다.",
+    "wrong_trap": "흡열/증가 부호 확인",
+    "formula_ref": "Q = ΔU + W",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S1-20",
+    "subject_no": 1,
+    "unit": "열역학",
+    "difficulty": "심화",
+    "question": "열 900 kJ 흡수, 내부에너지 400 kJ 증가 시 외부 일(W)은?",
+    "choices": [
+      "① 540 kJ",
+      "② 460 kJ",
+      "③ 1300 kJ",
+      "④ 500 kJ"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "W = Q - ΔU = 900 - 400 = 500 kJ입니다.",
+    "wrong_trap": "흡열/증가 부호 확인",
+    "formula_ref": "Q = ΔU + W",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-01",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "기초",
+    "question": "수평 벤투리관의 좁은 목에서 정압(P)은?",
+    "choices": [
+      "① 감소한다",
+      "② 증가한다",
+      "③ 일정하다",
+      "④ 무한대"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "유속 증가만큼 동압이 늘어 정압이 감소합니다.",
+    "wrong_trap": "단면↓=압력↑ 착각 주의",
+    "formula_ref": "베르누이",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-02",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "원관 층류에서 관마찰계수(f) 공식은?",
+    "choices": [
+      "① 0.316 / Re",
+      "② 64 / Re",
+      "③ Re / 64",
+      "④ 16 / Re"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "하겐-푸아죄유 흐름에서 f = 64/Re입니다.",
+    "wrong_trap": "난류는 조도 영향",
+    "formula_ref": "f = 64/Re",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-03",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "원관 유동에서 층류와 난류의 대표 임계 구간은?",
+    "choices": [
+      "① Re ≈ 100 ~ 200",
+      "② Re ≈ 500 ~ 800",
+      "③ Re ≈ 2,100 ~ 4,000",
+      "④ Re ≈ 10,000 ~ 20,000"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "2,100 이하 층류, 4,000 이상 난류입니다.",
+    "wrong_trap": "3,500은 천이 영역",
+    "formula_ref": "Re = ρvd/μ",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-04",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "심화",
+    "question": "비압축성 유체에서 관경(D)이 2배 넓어지면 유속(v)은?",
+    "choices": [
+      "① 1/2배",
+      "② 2배",
+      "③ 4배",
+      "④ 1/4배"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "단면적 A ∝ D²이므로 유속은 제곱에 반비례합니다.",
+    "wrong_trap": "1/2배 오답 주의",
+    "formula_ref": "A₁v₁ = A₂v₂",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-05",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "기초",
+    "question": "유량(Q)이 일정할 때 마찰손실(h_f)은 관경(D)에 어떻게 비례하나?",
+    "choices": [
+      "① D⁻⁵ (5제곱 반비례)",
+      "② D⁻¹",
+      "③ D⁻²",
+      "④ D²"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "v = 4Q/πD²를 v²에 대입하면 D⁻⁵가 됩니다.",
+    "wrong_trap": "v 일정 시엔 D⁻¹",
+    "formula_ref": "h_f ∝ Q²/D⁵",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-06",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "펌프 캐비테이션의 직접 원인은?",
+    "choices": [
+      "① 토출관 지름 확대",
+      "② 흡입측 압력이 포화증기압 이하로 하강",
+      "③ 유체 온도 0℃",
+      "④ 회전수 지나치게 감소"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "기포 생성 후 고압부에서 붕괴하며 충격파를 냅니다.",
+    "wrong_trap": "회전수↑는 악화",
+    "formula_ref": "NPSH",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-07",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "펌프 상사법칙에서 회전수(N) 2배 시 축동력(P)은?",
+    "choices": [
+      "① 2배",
+      "② 4배",
+      "③ 8배",
+      "④ 16배"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "Q∝N, H∝N², P∝N³입니다.",
+    "wrong_trap": "2³=8",
+    "formula_ref": "P ∝ N³",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-08",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "급확대 부손실 공식(보다-카르노)은?",
+    "choices": [
+      "① (v₁ + v₂)² / 2g",
+      "② v₁² / 2g",
+      "③ v₂ / g",
+      "④ (v₁ − v₂)² / 2g"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "유속차 제곱을 2g로 나눕니다.",
+    "wrong_trap": "관 출구 손실 K=1",
+    "formula_ref": "h_L = K·v²/2g",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-09",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "기초",
+    "question": "동점성계수(ν)의 정의식은?",
+    "choices": [
+      "① μ / ρ",
+      "② ρ / μ",
+      "③ μ × ρ",
+      "④ ρg / μ"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "점성계수를 밀도로 나눈 값입니다.",
+    "wrong_trap": "단위 m²/s",
+    "formula_ref": "ν = μ/ρ",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-10",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "레이놀즈 수(Re)가 나타내는 힘의 비율은?",
+    "choices": [
+      "① 점성력 / 관성력",
+      "② 관성력 / 점성력",
+      "③ 중력 / 관성력",
+      "④ 압력 / 표면장력"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "무차원 수로 유동 안정성을 판별합니다.",
+    "wrong_trap": "분자/분모 반대 주의",
+    "formula_ref": "Re = ρvd/μ",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-11",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "A₁=0.06 m², v₁=2 m/s일 때 A₂=0.02 m² 구간 유속 v₂는?",
+    "choices": [
+      "① 3.0 m/s",
+      "② 8.0 m/s",
+      "③ 6.0 m/s",
+      "④ 12.0 m/s"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "v₂ = (0.06×2)/0.02 = 6.0 m/s입니다.",
+    "wrong_trap": "A₁v₁=A₂v₂",
+    "formula_ref": "Q = Av",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-12",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "심화",
+    "question": "A₁=0.08 m², v₁=2 m/s일 때 A₂=0.02 m² 구간 유속 v₂는?",
+    "choices": [
+      "① 4.0 m/s",
+      "② 10.0 m/s",
+      "③ 16.0 m/s",
+      "④ 8.0 m/s"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "v₂ = (0.08×2)/0.02 = 8.0 m/s입니다.",
+    "wrong_trap": "A₁v₁=A₂v₂",
+    "formula_ref": "Q = Av",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-13",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "기초",
+    "question": "A₁=0.10 m², v₁=2 m/s일 때 A₂=0.02 m² 구간 유속 v₂는?",
+    "choices": [
+      "① 10.0 m/s",
+      "② 5.0 m/s",
+      "③ 12.0 m/s",
+      "④ 20.0 m/s"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "v₂ = (0.10×2)/0.02 = 10.0 m/s입니다.",
+    "wrong_trap": "A₁v₁=A₂v₂",
+    "formula_ref": "Q = Av",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-14",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "A₁=0.12 m², v₁=2 m/s일 때 A₂=0.02 m² 구간 유속 v₂는?",
+    "choices": [
+      "① 6.0 m/s",
+      "② 12.0 m/s",
+      "③ 14.0 m/s",
+      "④ 24.0 m/s"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "v₂ = (0.12×2)/0.02 = 12.0 m/s입니다.",
+    "wrong_trap": "A₁v₁=A₂v₂",
+    "formula_ref": "Q = Av",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-15",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "A₁=0.14 m², v₁=2 m/s일 때 A₂=0.02 m² 구간 유속 v₂는?",
+    "choices": [
+      "① 7.0 m/s",
+      "② 16.0 m/s",
+      "③ 14.0 m/s",
+      "④ 28.0 m/s"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "v₂ = (0.14×2)/0.02 = 14.0 m/s입니다.",
+    "wrong_trap": "A₁v₁=A₂v₂",
+    "formula_ref": "Q = Av",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-16",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "심화",
+    "question": "Q=0.05 m³/s, H=16 m, η=70%인 물 펌프 축동력은?",
+    "choices": [
+      "① 5.49 kW",
+      "② 14.20 kW",
+      "③ 5.60 kW",
+      "④ 11.20 kW"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "P = (9800×0.05×16)/(1000×0.7) = 11.20 kW입니다.",
+    "wrong_trap": "η로 나누기",
+    "formula_ref": "P = γQH/1000η",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-17",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "기초",
+    "question": "Q=0.05 m³/s, H=18 m, η=70%인 물 펌프 축동력은?",
+    "choices": [
+      "① 12.60 kW",
+      "② 6.17 kW",
+      "③ 15.60 kW",
+      "④ 6.30 kW"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "P = (9800×0.05×18)/(1000×0.7) = 12.60 kW입니다.",
+    "wrong_trap": "η로 나누기",
+    "formula_ref": "P = γQH/1000η",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-18",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "Q=0.05 m³/s, H=20 m, η=70%인 물 펌프 축동력은?",
+    "choices": [
+      "① 6.86 kW",
+      "② 14.00 kW",
+      "③ 17.00 kW",
+      "④ 7.00 kW"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "P = (9800×0.05×20)/(1000×0.7) = 14.00 kW입니다.",
+    "wrong_trap": "η로 나누기",
+    "formula_ref": "P = γQH/1000η",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-19",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "표준",
+    "question": "Q=0.05 m³/s, H=22 m, η=70%인 물 펌프 축동력은?",
+    "choices": [
+      "① 7.55 kW",
+      "② 18.40 kW",
+      "③ 15.40 kW",
+      "④ 7.70 kW"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "P = (9800×0.05×22)/(1000×0.7) = 15.40 kW입니다.",
+    "wrong_trap": "η로 나누기",
+    "formula_ref": "P = γQH/1000η",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S2-20",
+    "subject_no": 2,
+    "unit": "유체역학",
+    "difficulty": "심화",
+    "question": "Q=0.05 m³/s, H=24 m, η=70%인 물 펌프 축동력은?",
+    "choices": [
+      "① 8.23 kW",
+      "② 19.80 kW",
+      "③ 8.40 kW",
+      "④ 16.80 kW"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "P = (9800×0.05×24)/(1000×0.7) = 16.80 kW입니다.",
+    "wrong_trap": "η로 나누기",
+    "formula_ref": "P = γQH/1000η",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-01",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "기초",
+    "question": "훅의 법칙(σ = Eε)이 성립하는 한계점은?",
+    "choices": [
+      "① 비례한도",
+      "② 항복점",
+      "③ 극한강도",
+      "④ 파단점"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "기울기 E가 일정한 선형 구간 한계입니다.",
+    "wrong_trap": "탄성한도와 구분",
+    "formula_ref": "σ = Eε",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-02",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "1 N/mm²과 같은 압력/응력 단위는?",
+    "choices": [
+      "① 1 Pa",
+      "② 1 MPa",
+      "③ 1 kPa",
+      "④ 1 GPa"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "10⁶ N/m² = 1 N/mm² = 1 MPa입니다.",
+    "wrong_trap": "필수 환산",
+    "formula_ref": "σ = P/A",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-03",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "안전율(S)의 크기 범위는?",
+    "choices": [
+      "① 항상 1보다 작다",
+      "② 0이다",
+      "③ 항상 1보다 크다",
+      "④ 음수이다"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "기준강도가 허용응력보다 커야 안전합니다.",
+    "wrong_trap": "분자/분모 반대 주의",
+    "formula_ref": "S = σ_기준/σ_허용",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-04",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "보에서 최대 굽힘모멘트가 발생하는 지점의 전단력은?",
+    "choices": [
+      "① 최대",
+      "② 최소(음수 최대)",
+      "③ 하중의 2배",
+      "④ 0"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "M의 미분이 V이므로 V=0 지점에서 M이 극대입니다.",
+    "wrong_trap": "V 최대=M 최대 오답",
+    "formula_ref": "σ = M/Z",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-05",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "기초",
+    "question": "담금질 후 취성을 줄이고 인성을 회복하는 열처리는?",
+    "choices": [
+      "① 뜨임",
+      "② 풀림",
+      "③ 불림",
+      "④ 침탄"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "재가열 후 냉각해 잔류응력을 완화합니다.",
+    "wrong_trap": "경도↑는 담금질",
+    "formula_ref": "열처리",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-06",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "4대 열처리 중 냉각 속도가 가장 느린 것은?",
+    "choices": [
+      "① 담금질(급랭)",
+      "② 풀림(노랭)",
+      "③ 불림(공랭)",
+      "④ 뜨임"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "노 안에서 서서히 식혀 조직을 연화시킵니다.",
+    "wrong_trap": "담>불>풀",
+    "formula_ref": "냉각속도",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-07",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "변태점 이하에서 질소(N)를 침투시켜 열변형이 적은 표면경화법은?",
+    "choices": [
+      "① 침탄법",
+      "② 화염경화",
+      "③ 질화법",
+      "④ 고주파경화"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "별도 담금질이 필요 없어 정밀 부품에 유리합니다.",
+    "wrong_trap": "C=침탄, N=질화",
+    "formula_ref": "질화법",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-08",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "기초",
+    "question": "포아송 비(ν)의 정의는?",
+    "choices": [
+      "① ε_종 / ε_횡",
+      "② σ / ε",
+      "③ ΔL / L",
+      "④ −ε_횡 / ε_종"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "인장 시 가로 수축 때문에 음수 부호를 붙입니다.",
+    "wrong_trap": "금속 약 0.25~0.35",
+    "formula_ref": "ν = −ε_횡/ε_종",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-09",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "기초",
+    "question": "연성재료 설계 시 주로 쓰는 기준강도는?",
+    "choices": [
+      "① 항복강도(항복점)",
+      "② 파단강도",
+      "③ 비례한도",
+      "④ 경도"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "영구변형이 시작되는 항복점을 기준으로 합니다.",
+    "wrong_trap": "취성은 인장강도",
+    "formula_ref": "설계기준",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-10",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "불림 열처리의 주된 목적은?",
+    "choices": [
+      "① 경도 최대화",
+      "② 결정립 미세화 및 조직 균질화",
+      "③ 표면 탄소 침투",
+      "④ 완전 용융"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "공기 중 냉각으로 표준화(Normalizing)합니다.",
+    "wrong_trap": "풀림은 연화",
+    "formula_ref": "불림",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-11",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "단면적 100 mm²인 봉에 20,000 N 인장력 작용 시 응력은?",
+    "choices": [
+      "① 20 MPa",
+      "② 400 MPa",
+      "③ 200 MPa",
+      "④ 225 MPa"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "σ = 20,000/100 = 200 MPa입니다.",
+    "wrong_trap": "N/mm²=MPa",
+    "formula_ref": "σ = P/A",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-12",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "심화",
+    "question": "단면적 100 mm²인 봉에 25,000 N 인장력 작용 시 응력은?",
+    "choices": [
+      "① 25 MPa",
+      "② 500 MPa",
+      "③ 275 MPa",
+      "④ 250 MPa"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "σ = 25,000/100 = 250 MPa입니다.",
+    "wrong_trap": "N/mm²=MPa",
+    "formula_ref": "σ = P/A",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-13",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "기초",
+    "question": "단면적 100 mm²인 봉에 30,000 N 인장력 작용 시 응력은?",
+    "choices": [
+      "① 300 MPa",
+      "② 30 MPa",
+      "③ 600 MPa",
+      "④ 325 MPa"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "σ = 30,000/100 = 300 MPa입니다.",
+    "wrong_trap": "N/mm²=MPa",
+    "formula_ref": "σ = P/A",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-14",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "단면적 100 mm²인 봉에 35,000 N 인장력 작용 시 응력은?",
+    "choices": [
+      "① 35 MPa",
+      "② 350 MPa",
+      "③ 700 MPa",
+      "④ 375 MPa"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "σ = 35,000/100 = 350 MPa입니다.",
+    "wrong_trap": "N/mm²=MPa",
+    "formula_ref": "σ = P/A",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-15",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "단면적 100 mm²인 봉에 40,000 N 인장력 작용 시 응력은?",
+    "choices": [
+      "① 40 MPa",
+      "② 800 MPa",
+      "③ 400 MPa",
+      "④ 425 MPa"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "σ = 40,000/100 = 400 MPa입니다.",
+    "wrong_trap": "N/mm²=MPa",
+    "formula_ref": "σ = P/A",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-16",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "심화",
+    "question": "기준강도 360 MPa, 안전율 2.0일 때 허용응력은?",
+    "choices": [
+      "① 720 MPa",
+      "② 210 MPa",
+      "③ 150 MPa",
+      "④ 180 MPa"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "허용응력 = 360/2.0 = 180 MPa입니다.",
+    "wrong_trap": "S>1",
+    "formula_ref": "S = 기준/허용",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-17",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "기초",
+    "question": "기준강도 420 MPa, 안전율 2.0일 때 허용응력은?",
+    "choices": [
+      "① 210 MPa",
+      "② 840 MPa",
+      "③ 240 MPa",
+      "④ 180 MPa"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "허용응력 = 420/2.0 = 210 MPa입니다.",
+    "wrong_trap": "S>1",
+    "formula_ref": "S = 기준/허용",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-18",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "기준강도 480 MPa, 안전율 2.0일 때 허용응력은?",
+    "choices": [
+      "① 960 MPa",
+      "② 240 MPa",
+      "③ 270 MPa",
+      "④ 210 MPa"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "허용응력 = 480/2.0 = 240 MPa입니다.",
+    "wrong_trap": "S>1",
+    "formula_ref": "S = 기준/허용",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-19",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "표준",
+    "question": "기준강도 540 MPa, 안전율 2.0일 때 허용응력은?",
+    "choices": [
+      "① 1080 MPa",
+      "② 300 MPa",
+      "③ 270 MPa",
+      "④ 240 MPa"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "허용응력 = 540/2.0 = 270 MPa입니다.",
+    "wrong_trap": "S>1",
+    "formula_ref": "S = 기준/허용",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S3-20",
+    "subject_no": 3,
+    "unit": "재료역학",
+    "difficulty": "심화",
+    "question": "기준강도 600 MPa, 안전율 2.0일 때 허용응력은?",
+    "choices": [
+      "① 1200 MPa",
+      "② 330 MPa",
+      "③ 270 MPa",
+      "④ 300 MPa"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "허용응력 = 600/2.0 = 300 MPa입니다.",
+    "wrong_trap": "S>1",
+    "formula_ref": "S = 기준/허용",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-01",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "기초",
+    "question": "나사가 스스로 풀리지 않는 자립 조건은?",
+    "choices": [
+      "① tan λ ≤ μ",
+      "② tan λ ≥ μ",
+      "③ tan λ = 1",
+      "④ μ = 0"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "리드각이 마찰각 이하일 때 자립합니다.",
+    "wrong_trap": "부등호 주의",
+    "formula_ref": "tan λ ≤ μ",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-02",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "체결용으로 가장 널리 쓰이는 나사 산 형태는?",
+    "choices": [
+      "① 사각나사",
+      "② 삼각나사",
+      "③ 사다리꼴나사",
+      "④ 톱니나사"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "마찰이 커서 풀림 방지에 유리합니다.",
+    "wrong_trap": "사각=고효율",
+    "formula_ref": "나사",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-03",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "두 기어가 맞물리기 위해 같아야 하는 핵심 조건은?",
+    "choices": [
+      "① 잇수(Z)",
+      "② 축 길이",
+      "③ 모듈(m)과 압력각",
+      "④ 재질 색상"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "치형 규격이 같아야 부드럽게 맞물립니다.",
+    "wrong_trap": "m = D/Z",
+    "formula_ref": "기어",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-04",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "심화",
+    "question": "직교·엇갈림 축에서 큰 감속비와 자립성을 얻는 기어는?",
+    "choices": [
+      "① 스퍼기어",
+      "② 베벨기어",
+      "③ 랙기어",
+      "④ 웜기어"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "역전 방지 효과가 크며 감속비가 높습니다.",
+    "wrong_trap": "교차축=베벨",
+    "formula_ref": "웜기어",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-05",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "기초",
+    "question": "헬리컬 기어의 장점에 해당하는 것은?",
+    "choices": [
+      "① 정숙하고 고하중 전달 유리",
+      "② 축방향 추력이 전혀 없음",
+      "③ 평행축에 사용 불가",
+      "④ 가공이 스퍼보다 단순"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "경사 치형으로 물림률이 높지만 추력이 생깁니다.",
+    "wrong_trap": "추력 발생 주의",
+    "formula_ref": "헬리컬",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-06",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "볼 베어링의 하중(P)이 2배 되면 수명(L₁₀)은?",
+    "choices": [
+      "① 1/2배",
+      "② 1/8배",
+      "③ 1/4배",
+      "④ 1/16배"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "볼 지수 p=3 → (1/2)³=1/8배입니다.",
+    "wrong_trap": "롤러 p=10/3",
+    "formula_ref": "L₁₀",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-07",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "롤러 베어링의 수명 지수(p)는?",
+    "choices": [
+      "① 2",
+      "② 3",
+      "③ 10/3",
+      "④ 4"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "선 접촉이라 볼보다 하중에 강합니다.",
+    "wrong_trap": "볼은 3",
+    "formula_ref": "p=10/3",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-08",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "기초",
+    "question": "기동 마찰이 작고 표준화되어 교환이 쉬운 베어링은?",
+    "choices": [
+      "① 미끄럼 베어링",
+      "② 유체 정압 베어링",
+      "③ 목재 베어링",
+      "④ 구름 베어링"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "볼·롤러가 전동 접촉합니다.",
+    "wrong_trap": "정숙·고하중=미끄럼",
+    "formula_ref": "베어링",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-09",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "기초",
+    "question": "미끄럼이 없어 확실한 속도비를 전달하는 전동 장치는?",
+    "choices": [
+      "① 체인 전동",
+      "② 평벨트",
+      "③ V벨트",
+      "④ 로프 전동"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "스프로킷과 맞물려 미끄럼이 없습니다.",
+    "wrong_trap": "과부하 보호=벨트",
+    "formula_ref": "체인/벨트",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-10",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "같은 무게에서 중실축보다 비틀림 강도가 유리한 축은?",
+    "choices": [
+      "① 중실축",
+      "② 중공축",
+      "③ 유리축",
+      "④ 평판축"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "외곽에 재료가 집중되어 극관성모멘트가 큽니다.",
+    "wrong_trap": "속 빈 축",
+    "formula_ref": "중공축",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-11",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "P=5 kW, N=1000 rpm인 축의 전달 토크는?",
+    "choices": [
+      "① 4.8 N·m",
+      "② 95.6 N·m",
+      "③ 47.8 N·m",
+      "④ 59.8 N·m"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "T = 9550×5/1000 = 47.8 N·m입니다.",
+    "wrong_trap": "kW·rpm 필수",
+    "formula_ref": "T = 9550P/N",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-12",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "심화",
+    "question": "P=10 kW, N=1000 rpm인 축의 전달 토크는?",
+    "choices": [
+      "① 9.6 N·m",
+      "② 191.0 N·m",
+      "③ 107.5 N·m",
+      "④ 95.5 N·m"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "T = 9550×10/1000 = 95.5 N·m입니다.",
+    "wrong_trap": "kW·rpm 필수",
+    "formula_ref": "T = 9550P/N",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-13",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "기초",
+    "question": "P=15 kW, N=1000 rpm인 축의 전달 토크는?",
+    "choices": [
+      "① 143.2 N·m",
+      "② 14.3 N·m",
+      "③ 286.4 N·m",
+      "④ 155.2 N·m"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "T = 9550×15/1000 = 143.2 N·m입니다.",
+    "wrong_trap": "kW·rpm 필수",
+    "formula_ref": "T = 9550P/N",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-14",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "P=20 kW, N=1000 rpm인 축의 전달 토크는?",
+    "choices": [
+      "① 19.1 N·m",
+      "② 191.0 N·m",
+      "③ 382.0 N·m",
+      "④ 203.0 N·m"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "T = 9550×20/1000 = 191.0 N·m입니다.",
+    "wrong_trap": "kW·rpm 필수",
+    "formula_ref": "T = 9550P/N",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-15",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "P=25 kW, N=1000 rpm인 축의 전달 토크는?",
+    "choices": [
+      "① 23.9 N·m",
+      "② 477.6 N·m",
+      "③ 238.8 N·m",
+      "④ 250.8 N·m"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "T = 9550×25/1000 = 238.8 N·m입니다.",
+    "wrong_trap": "kW·rpm 필수",
+    "formula_ref": "T = 9550P/N",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-16",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "심화",
+    "question": "m=4 mm, Z₁=20, Z₂=24 외접 기어 중심거리는?",
+    "choices": [
+      "① 176 mm",
+      "② 44 mm",
+      "③ 103 mm",
+      "④ 88 mm"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "a = 4×(20+24)/2 = 88 mm입니다.",
+    "wrong_trap": "÷2 누락 주의",
+    "formula_ref": "a = m(Z₁+Z₂)/2",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-17",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "기초",
+    "question": "m=5 mm, Z₁=20, Z₂=28 외접 기어 중심거리는?",
+    "choices": [
+      "① 120 mm",
+      "② 240 mm",
+      "③ 60 mm",
+      "④ 135 mm"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "a = 5×(20+28)/2 = 120 mm입니다.",
+    "wrong_trap": "÷2 누락 주의",
+    "formula_ref": "a = m(Z₁+Z₂)/2",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-18",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "m=3 mm, Z₁=20, Z₂=32 외접 기어 중심거리는?",
+    "choices": [
+      "① 156 mm",
+      "② 78 mm",
+      "③ 39 mm",
+      "④ 93 mm"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "a = 3×(20+32)/2 = 78 mm입니다.",
+    "wrong_trap": "÷2 누락 주의",
+    "formula_ref": "a = m(Z₁+Z₂)/2",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-19",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "표준",
+    "question": "m=4 mm, Z₁=20, Z₂=36 외접 기어 중심거리는?",
+    "choices": [
+      "① 224 mm",
+      "② 56 mm",
+      "③ 112 mm",
+      "④ 127 mm"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "a = 4×(20+36)/2 = 112 mm입니다.",
+    "wrong_trap": "÷2 누락 주의",
+    "formula_ref": "a = m(Z₁+Z₂)/2",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S4-20",
+    "subject_no": 4,
+    "unit": "기계요소",
+    "difficulty": "심화",
+    "question": "m=5 mm, Z₁=20, Z₂=40 외접 기어 중심거리는?",
+    "choices": [
+      "① 300 mm",
+      "② 75 mm",
+      "③ 165 mm",
+      "④ 150 mm"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "a = 5×(20+40)/2 = 150 mm입니다.",
+    "wrong_trap": "÷2 누락 주의",
+    "formula_ref": "a = m(Z₁+Z₂)/2",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-01",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "기초",
+    "question": "금속을 녹여 주형에 부어 복잡 형상을 만드는 가공법은?",
+    "choices": [
+      "① 주조",
+      "② 절삭가공",
+      "③ 소성가공",
+      "④ 용접"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "사형·다이캐스팅·원심주조가 대표적입니다.",
+    "wrong_trap": "칩=절삭",
+    "formula_ref": "주조",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-02",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "고압으로 금형에 용융 금속을 주입해 정밀 부품을 대량 생산하는 방법은?",
+    "choices": [
+      "① 사형주조",
+      "② 다이캐스팅",
+      "③ 원심주조",
+      "④ 단조"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "비철금속 정밀 대량 생산에 유리합니다.",
+    "wrong_trap": "파이프=원심",
+    "formula_ref": "다이캐스팅",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-03",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "관·파이프류 제작에 적합한 주조법은?",
+    "choices": [
+      "① 사형주조",
+      "② 다이캐스팅",
+      "③ 원심주조",
+      "④ 인발"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "원심력으로 밀도 높은 중공 원통을 만듭니다.",
+    "wrong_trap": "중공관",
+    "formula_ref": "원심주조",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-04",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "심화",
+    "question": "금속을 녹이지 않고 두드려 단류선을 만들고 강도를 높이는 가공법은?",
+    "choices": [
+      "① 주조",
+      "② 연삭",
+      "③ 용접",
+      "④ 단조"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "소성가공의 대표 공정입니다.",
+    "wrong_trap": "단류선 형성",
+    "formula_ref": "단조",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-05",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "기초",
+    "question": "롤러 사이로 재료를 통과시켜 판재·형강을 만드는 가공법은?",
+    "choices": [
+      "① 압연",
+      "② 압출",
+      "③ 인발",
+      "④ 드릴링"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "열간·냉간 압연으로 구분합니다.",
+    "wrong_trap": "밀어내기=압출",
+    "formula_ref": "압연",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-06",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "다이스를 통해 재료를 잡아당겨 가는 선재를 만드는 가공법은?",
+    "choices": [
+      "① 압출",
+      "② 인발",
+      "③ 압연",
+      "④ 주조"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "와이어·철사 제작에 쓰입니다.",
+    "wrong_trap": "압출은 밀기",
+    "formula_ref": "인발",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-07",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "공작물을 회전시키고 바이트로 원통 외경을 깎는 공작기계는?",
+    "choices": [
+      "① 밀링",
+      "② 드로잉",
+      "③ 선반",
+      "④ 프레스"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "축·원통·나사 절삭에 쓰입니다.",
+    "wrong_trap": "평면·홈=밀링",
+    "formula_ref": "선반",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-08",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "심화",
+    "question": "회전하는 다날 커터로 평면·홈·기어를 가공하는 공작기계는?",
+    "choices": [
+      "① 선반",
+      "② 셰이퍼",
+      "③ 리머",
+      "④ 밀링"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "상향·하향 밀링을 구분합니다.",
+    "wrong_trap": "외경 회전=선반",
+    "formula_ref": "밀링",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-09",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "기초",
+    "question": "텅스텐 비소모성 전극과 Ar 보호가스를 쓰는 고품질 용접은?",
+    "choices": [
+      "① TIG 용접",
+      "② MIG 용접",
+      "③ 피복아크용접",
+      "④ 저항 점용접"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "슬래그가 적고 알루미늄·SUS에 적합합니다.",
+    "wrong_trap": "소모성 와이어=MIG",
+    "formula_ref": "TIG",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-10",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "구멍 기준식에서 축 기호가 f, g인 끼워맞춤은?",
+    "choices": [
+      "① 중간 끼워맞춤",
+      "② 헐거운 끼워맞춤",
+      "③ 억지 끼워맞춤",
+      "④ 압입 맞춤"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "최소 구멍 > 최대 축으로 항상 틈새가 남습니다.",
+    "wrong_trap": "p,s는 억지",
+    "formula_ref": "H7/g6",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-11",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "구멍 기준식에서 축 기호가 p, s인 끼워맞춤은?",
+    "choices": [
+      "① 헐거운 끼워맞춤",
+      "② 중간 끼워맞춤",
+      "③ 억지 끼워맞춤",
+      "④ 유동 맞춤"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "최소 축 > 최대 구멍으로 압입·열박음합니다.",
+    "wrong_trap": "g,f는 헐거움",
+    "formula_ref": "H7/p6",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-12",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "심화",
+    "question": "공차역이 서로 겹쳐 틈새나 죔새가 발생할 수 있는 맞춤은?",
+    "choices": [
+      "① 헐거운 끼워맞춤",
+      "② 억지 끼워맞춤",
+      "③ 자유 맞춤",
+      "④ 중간 끼워맞춤"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "j, k, m 축 기호가 해당합니다.",
+    "wrong_trap": "겹침=중간",
+    "formula_ref": "H7/k6",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-13",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "기초",
+    "question": "아베(Abbe)의 원리를 만족하는 측정기는?",
+    "choices": [
+      "① 마이크로미터",
+      "② 버니어 캘리퍼스",
+      "③ 줄자",
+      "④ 강철자"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "측정선과 눈금축이 일직선입니다.",
+    "wrong_trap": "버니어는 미충족",
+    "formula_ref": "아베 원리",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-14",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "마이크로미터에서 일정 측정압을 유지하게 돕는 부품은?",
+    "choices": [
+      "① 앤빌",
+      "② 래칫 스톱",
+      "③ 프레임",
+      "④ 고정나사"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "과도한 힘으로 생기는 오차를 막습니다.",
+    "wrong_trap": "딸깍 소리",
+    "formula_ref": "마이크로미터",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-15",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "표준 마이크로미터 스핀들 나사 피치는?",
+    "choices": [
+      "① 0.01 mm",
+      "② 1.0 mm",
+      "③ 0.5 mm",
+      "④ 2.0 mm"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "딤블 50등분으로 최소 0.01 mm를 읽습니다.",
+    "wrong_trap": "0.5 mm 눈금 주의",
+    "formula_ref": "피치 0.5mm",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-16",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "랙-피니언으로 미세 변위를 확대하는 비교 측정기는?",
+    "choices": [
+      "① 버니어 캘리퍼스",
+      "② 마이크로미터",
+      "③ 버니어 하이트",
+      "④ 다이얼 게이지"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "평면도·흔들림 측정 시 수직 배치합니다.",
+    "wrong_trap": "직접 측정기 아님",
+    "formula_ref": "다이얼 게이지",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-17",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "기초",
+    "question": "버니어 캘리퍼스 1대로 측정 가능한 항목이 아닌 것은?",
+    "choices": [
+      "① 표면 거칠기(Ra)",
+      "② 외경",
+      "③ 내경",
+      "④ 깊이·단차"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "외경·내경·깊이·단차 4가지 다목적입니다.",
+    "wrong_trap": "거칠기는 전용기",
+    "formula_ref": "버니어",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-18",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "주조 결함 중 응고 수축으로 내부에 빈 공간이 생기는 것은?",
+    "choices": [
+      "① 백래시",
+      "② 수축공",
+      "③ 언더컷",
+      "④ 피칭"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "압탕 설계로 방지합니다.",
+    "wrong_trap": "기공과 함께 체크",
+    "formula_ref": "주조 결함",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-19",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "표준",
+    "question": "금속의 재결정 온도 이상에서 수행하는 소성가공은?",
+    "choices": [
+      "① 냉간가공",
+      "② 상온연삭",
+      "③ 열간가공",
+      "④ 전해연마"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "변형 저항이 작고 가공경화가 적습니다.",
+    "wrong_trap": "정밀도·강도=냉간",
+    "formula_ref": "재결정온도",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S5-20",
+    "subject_no": 5,
+    "unit": "기계공작",
+    "difficulty": "심화",
+    "question": "표면 다듬질 정밀도를 가장 높게 얻는 연마·절삭 계열 가공은?",
+    "choices": [
+      "① 사형주조",
+      "② 단조",
+      "③ 아크용접",
+      "④ 연삭"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "고속 회전 숫돌로 미세 절삭합니다.",
+    "wrong_trap": "초정밀 다듬질",
+    "formula_ref": "연삭",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-01",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "기초",
+    "question": "4행정 기관에서 크랭크축 1사이클 회전각은?",
+    "choices": [
+      "① 720° (2회전)",
+      "② 180°",
+      "③ 360° (1회전)",
+      "④ 540°"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "흡입·압축·폭발·배기 4행정입니다.",
+    "wrong_trap": "2행정은 360°",
+    "formula_ref": "4행정",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-02",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "4행정 중 실제로 일(동력)을 생성하는 행정은?",
+    "choices": [
+      "① 흡입 행정",
+      "② 폭발(팽창) 행정",
+      "③ 압축 행정",
+      "④ 배기 행정"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "나머지 3행정은 관성/플라이휠로 유지합니다.",
+    "wrong_trap": "유일한 동력 행정",
+    "formula_ref": "폭발 행정",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-03",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "가솔린 기관의 안티노크성 지표는?",
+    "choices": [
+      "① 세탄가",
+      "② 점도지수",
+      "③ 옥탄가",
+      "④ 경도"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "옥탄가가 높을수록 노킹에 강합니다.",
+    "wrong_trap": "디젤=세탄가",
+    "formula_ref": "옥탄가",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-04",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "기초",
+    "question": "디젤 기관의 착화성 지표는?",
+    "choices": [
+      "① 옥탄가",
+      "② 엔트로피",
+      "③ 포아송비",
+      "④ 세탄가"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "세탄가가 높을수록 착화 지연이 짧아집니다.",
+    "wrong_trap": "가솔린=옥탄가",
+    "formula_ref": "세탄가",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-05",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "기초",
+    "question": "디젤 기관에서 흡입 행정 시 실린더에 들어가는 것은?",
+    "choices": [
+      "① 공기만",
+      "② 혼합기",
+      "③ 액체 연료만",
+      "④ 배기가스만"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "압축 말기에 연료를 분사해 압축착화합니다.",
+    "wrong_trap": "가솔린은 혼합기",
+    "formula_ref": "CI 기관",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-06",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "가솔린 노킹 방지 대책으로 틀린 것은?",
+    "choices": [
+      "① 옥탄가↑",
+      "② 압축비 지나치게 상향",
+      "③ 냉각 개선",
+      "④ 화염 전파 거리 단축"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "과도한 압축비는 자기착화 노킹을 유발합니다.",
+    "wrong_trap": "열효율과 상충",
+    "formula_ref": "노킹",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-07",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "파스칼의 원리가 성립하는 조건은?",
+    "choices": [
+      "① 개방된 고속 공기",
+      "② 고체 막대",
+      "③ 밀폐된 정지 유체",
+      "④ 진공 공간"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "가해진 압력이 전 방향으로 균등 전달됩니다.",
+    "wrong_trap": "F₁/A₁ = F₂/A₂",
+    "formula_ref": "파스칼",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-08",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "기초",
+    "question": "유압 시스템의 장점으로 옳은 것은?",
+    "choices": [
+      "① 누유 오염 없음",
+      "② 대기 방출 가능",
+      "③ 온도 영향 전혀 없음",
+      "④ 고압·대출력·정밀 위치 제어"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "비압축성 작동유 덕분입니다.",
+    "wrong_trap": "청정·리턴불필요=공압",
+    "formula_ref": "유압",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-09",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "기초",
+    "question": "공압 시스템이 전동차 제동·출입문에 널리 쓰이는 이유는?",
+    "choices": [
+      "① 청정·고속 응답·리턴 배관 불필요",
+      "② 초고압(50 MPa) 출력",
+      "③ 완전 비압축성",
+      "④ 누유 화재 위험"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "사용 후 대기로 방출할 수 있습니다.",
+    "wrong_trap": "정밀 저속은 유압",
+    "formula_ref": "공압",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-10",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "유·공압 기호에서 채워진 삼각형이 바깥을 향하는 것은?",
+    "choices": [
+      "① 유압 모터",
+      "② 유압 펌프",
+      "③ 공압 모터",
+      "④ 체크 밸브"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "채움=유압, 바깥=토출(펌프)입니다.",
+    "wrong_trap": "안쪽=모터",
+    "formula_ref": "ISO 기호",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-11",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "행정체적 450 cc, 간극체적 50 cc일 때 압축비(ε)는?",
+    "choices": [
+      "① 9",
+      "② 11",
+      "③ 10",
+      "④ 12"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "ε = (450+50)/50 = 10입니다.",
+    "wrong_trap": "간극체적 포함",
+    "formula_ref": "ε=(Vₛ+V_c)/V_c",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-12",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "심화",
+    "question": "행정체적 500 cc, 간극체적 50 cc일 때 압축비(ε)는?",
+    "choices": [
+      "① 10",
+      "② 12",
+      "③ 13",
+      "④ 11"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "ε = (500+50)/50 = 11입니다.",
+    "wrong_trap": "간극체적 포함",
+    "formula_ref": "ε=(Vₛ+V_c)/V_c",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-13",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "기초",
+    "question": "행정체적 550 cc, 간극체적 50 cc일 때 압축비(ε)는?",
+    "choices": [
+      "① 12",
+      "② 11",
+      "③ 13",
+      "④ 14"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "ε = (550+50)/50 = 12입니다.",
+    "wrong_trap": "간극체적 포함",
+    "formula_ref": "ε=(Vₛ+V_c)/V_c",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-14",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "행정체적 600 cc, 간극체적 50 cc일 때 압축비(ε)는?",
+    "choices": [
+      "① 12",
+      "② 13",
+      "③ 14",
+      "④ 15"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "ε = (600+50)/50 = 13입니다.",
+    "wrong_trap": "간극체적 포함",
+    "formula_ref": "ε=(Vₛ+V_c)/V_c",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-15",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "행정체적 650 cc, 간극체적 50 cc일 때 압축비(ε)는?",
+    "choices": [
+      "① 13",
+      "② 15",
+      "③ 14",
+      "④ 16"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "ε = (650+50)/50 = 14입니다.",
+    "wrong_trap": "간극체적 포함",
+    "formula_ref": "ε=(Vₛ+V_c)/V_c",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-16",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "심화",
+    "question": "D₁=2 cm에 50 N 가할 때 D₂=10 cm 피스톤 출력은?",
+    "choices": [
+      "① 250 N",
+      "② 625 N",
+      "③ 1,500 N",
+      "④ 1,250 N"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "F₂ = 50×(10/2)² = 1,250 N입니다.",
+    "wrong_trap": "지름 제곱비",
+    "formula_ref": "F∝D²",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-17",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "기초",
+    "question": "D₁=2 cm에 60 N 가할 때 D₂=10 cm 피스톤 출력은?",
+    "choices": [
+      "① 1,500 N",
+      "② 300 N",
+      "③ 750 N",
+      "④ 1,750 N"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "F₂ = 60×(10/2)² = 1,500 N입니다.",
+    "wrong_trap": "지름 제곱비",
+    "formula_ref": "F∝D²",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-18",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "D₁=2 cm에 70 N 가할 때 D₂=10 cm 피스톤 출력은?",
+    "choices": [
+      "① 350 N",
+      "② 1,750 N",
+      "③ 875 N",
+      "④ 2,000 N"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "F₂ = 70×(10/2)² = 1,750 N입니다.",
+    "wrong_trap": "지름 제곱비",
+    "formula_ref": "F∝D²",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-19",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "표준",
+    "question": "D₁=2 cm에 80 N 가할 때 D₂=10 cm 피스톤 출력은?",
+    "choices": [
+      "① 400 N",
+      "② 1,000 N",
+      "③ 2,000 N",
+      "④ 2,250 N"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "F₂ = 80×(10/2)² = 2,000 N입니다.",
+    "wrong_trap": "지름 제곱비",
+    "formula_ref": "F∝D²",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S6-20",
+    "subject_no": 6,
+    "unit": "내연기관·유압공압",
+    "difficulty": "심화",
+    "question": "D₁=2 cm에 90 N 가할 때 D₂=10 cm 피스톤 출력은?",
+    "choices": [
+      "① 450 N",
+      "② 1,125 N",
+      "③ 2,500 N",
+      "④ 2,250 N"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "F₂ = 90×(10/2)² = 2,250 N입니다.",
+    "wrong_trap": "지름 제곱비",
+    "formula_ref": "F∝D²",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-01",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "기초",
+    "question": "진동 없이 가장 빠르게 평형점으로 복귀하는 감쇠 상태는?",
+    "choices": [
+      "① 임계감쇠 (ζ = 1)",
+      "② 미감쇠 (ζ = 0)",
+      "③ 부족감쇠 (0 < ζ < 1)",
+      "④ 과감쇠 (ζ > 1)"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "오버슈트 없이 최단 시간 복귀합니다.",
+    "wrong_trap": "과감쇠는 느림",
+    "formula_ref": "ζ = 1",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-02",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "공진(Resonance)이 발생하는 조건은?",
+    "choices": [
+      "① 감쇠비 무한대",
+      "② 외력 진동수 ≈ 고유진동수",
+      "③ 질량 = 0",
+      "④ 강성 = 0"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "진폭이 급증해 파손 위험이 큽니다.",
+    "wrong_trap": "ω ≈ ωₙ",
+    "formula_ref": "공진",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-03",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "고유진동수 fₙ(Hz)와 고유각진동수 ωₙ(rad/s) 관계는?",
+    "choices": [
+      "① fₙ = 2π·ωₙ",
+      "② fₙ = ωₙ²",
+      "③ fₙ = ωₙ / 2π",
+      "④ fₙ = √ωₙ"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "rad/s를 2π로 나누어 Hz로 변환합니다.",
+    "wrong_trap": "2π 위치 주의",
+    "formula_ref": "fₙ = ωₙ/2π",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-04",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "기초",
+    "question": "센서로 출력을 측정해 목표와 비교·보정하는 제어는?",
+    "choices": [
+      "① 개루프 제어",
+      "② 타이머 제어",
+      "③ 수동 조작",
+      "④ 폐루프(피드백) 제어"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "외란에 강하고 오차를 줄입니다.",
+    "wrong_trap": "피드백 유무",
+    "formula_ref": "Closed-Loop",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-05",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "기초",
+    "question": "PID 중 정상상태 오차(Offset)를 제거하는 동작은?",
+    "choices": [
+      "① I (적분)",
+      "② P (비례)",
+      "③ D (미분)",
+      "④ ON-OFF"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "누적 오차를 보정에 반영합니다.",
+    "wrong_trap": "D는 오버슈트 억제",
+    "formula_ref": "PID",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-06",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "PID 중 오버슈트를 억제하나 고주파 노이즈에 민감한 동작은?",
+    "choices": [
+      "① P (비례)",
+      "② D (미분)",
+      "③ I (적분)",
+      "④ 피드포워드"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "오차 변화율(de/dt)로 선제 대응합니다.",
+    "wrong_trap": "단독 사용 드뭄",
+    "formula_ref": "D 동작",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-07",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "증기압축식 냉동사이클의 올바른 순환 순서는?",
+    "choices": [
+      "① 압축기 → 증발기 → 응축기 → 팽창밸브",
+      "② 응축기 → 압축기 → 증발기 → 팽창밸브",
+      "③ 압축기 → 응축기 → 팽창밸브 → 증발기",
+      "④ 증발기 → 팽창밸브 → 압축기 → 응축기"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "앞글자 압-응-팽-증 순서입니다.",
+    "wrong_trap": "4대 기기 순서",
+    "formula_ref": "압-응-팽-증",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-08",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "팽창밸브에서 일어나는 과정의 특징은?",
+    "choices": [
+      "① 등온 압축",
+      "② 등압 가열",
+      "③ 등엔트로피 압축",
+      "④ 교축 팽창 (등엔탈피, h 일정)"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "압력을 낮춰 저온 습증기로 만듭니다.",
+    "wrong_trap": "h 일정",
+    "formula_ref": "등엔탈피",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-09",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "기초",
+    "question": "열전달 3방식 중 진공에서도 전달되는 방식은?",
+    "choices": [
+      "① 복사",
+      "② 전도",
+      "③ 대류",
+      "④ 증발"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "전자기파로 전달되며 T⁴에 비례합니다.",
+    "wrong_trap": "매질 불필요",
+    "formula_ref": "복사",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-10",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "스테판-볼츠만 법칙에서 절대온도(K) 2배 시 복사 열량은?",
+    "choices": [
+      "① 2배",
+      "② 16배",
+      "③ 4배",
+      "④ 8배"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "2⁴ = 16배입니다.",
+    "wrong_trap": "K 기준 4제곱",
+    "formula_ref": "Q = εσAT⁴",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-11",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "k=100 N/m, m=1 kg인 계의 고유각진동수 ωₙ은?",
+    "choices": [
+      "① 100 rad/s",
+      "② 15 rad/s",
+      "③ 10 rad/s",
+      "④ 5 rad/s"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "ωₙ = √(100/1) = 10 rad/s입니다.",
+    "wrong_trap": "제곱근 확인",
+    "formula_ref": "ωₙ = √(k/m)",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-12",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "심화",
+    "question": "k=400 N/m, m=1 kg인 계의 고유각진동수 ωₙ은?",
+    "choices": [
+      "① 400 rad/s",
+      "② 25 rad/s",
+      "③ 15 rad/s",
+      "④ 20 rad/s"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "ωₙ = √(400/1) = 20 rad/s입니다.",
+    "wrong_trap": "제곱근 확인",
+    "formula_ref": "ωₙ = √(k/m)",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-13",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "기초",
+    "question": "k=900 N/m, m=1 kg인 계의 고유각진동수 ωₙ은?",
+    "choices": [
+      "① 30 rad/s",
+      "② 900 rad/s",
+      "③ 35 rad/s",
+      "④ 25 rad/s"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "ωₙ = √(900/1) = 30 rad/s입니다.",
+    "wrong_trap": "제곱근 확인",
+    "formula_ref": "ωₙ = √(k/m)",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-14",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "k=1600 N/m, m=1 kg인 계의 고유각진동수 ωₙ은?",
+    "choices": [
+      "① 1600 rad/s",
+      "② 40 rad/s",
+      "③ 45 rad/s",
+      "④ 35 rad/s"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "ωₙ = √(1600/1) = 40 rad/s입니다.",
+    "wrong_trap": "제곱근 확인",
+    "formula_ref": "ωₙ = √(k/m)",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-15",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "k=2500 N/m, m=1 kg인 계의 고유각진동수 ωₙ은?",
+    "choices": [
+      "① 2500 rad/s",
+      "② 55 rad/s",
+      "③ 50 rad/s",
+      "④ 45 rad/s"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "ωₙ = √(2500/1) = 50 rad/s입니다.",
+    "wrong_trap": "제곱근 확인",
+    "formula_ref": "ωₙ = √(k/m)",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-16",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "심화",
+    "question": "같은 사이클의 냉동기 COP_R이 3.0일 때 히트펌프 COP_HP는?",
+    "choices": [
+      "① 3.0",
+      "② 2.0",
+      "③ 5.0",
+      "④ 4.0"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "COP_HP = COP_R + 1 = 4.0입니다.",
+    "wrong_trap": "항상 +1",
+    "formula_ref": "COP_HP=COP_R+1",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-17",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "기초",
+    "question": "같은 사이클의 냉동기 COP_R이 3.5일 때 히트펌프 COP_HP는?",
+    "choices": [
+      "① 4.5",
+      "② 3.5",
+      "③ 2.5",
+      "④ 5.5"
+    ],
+    "answer_index": 0,
+    "answer_label": "①",
+    "explanation": "COP_HP = COP_R + 1 = 4.5입니다.",
+    "wrong_trap": "항상 +1",
+    "formula_ref": "COP_HP=COP_R+1",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-18",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "같은 사이클의 냉동기 COP_R이 4.0일 때 히트펌프 COP_HP는?",
+    "choices": [
+      "① 4.0",
+      "② 5.0",
+      "③ 3.0",
+      "④ 6.0"
+    ],
+    "answer_index": 1,
+    "answer_label": "②",
+    "explanation": "COP_HP = COP_R + 1 = 5.0입니다.",
+    "wrong_trap": "항상 +1",
+    "formula_ref": "COP_HP=COP_R+1",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-19",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "표준",
+    "question": "같은 사이클의 냉동기 COP_R이 4.5일 때 히트펌프 COP_HP는?",
+    "choices": [
+      "① 4.5",
+      "② 3.5",
+      "③ 5.5",
+      "④ 6.5"
+    ],
+    "answer_index": 2,
+    "answer_label": "③",
+    "explanation": "COP_HP = COP_R + 1 = 5.5입니다.",
+    "wrong_trap": "항상 +1",
+    "formula_ref": "COP_HP=COP_R+1",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  },
+  {
+    "id": "S7-20",
+    "subject_no": 7,
+    "unit": "기계진동·제어·냉동",
+    "difficulty": "심화",
+    "question": "같은 사이클의 냉동기 COP_R이 5.0일 때 히트펌프 COP_HP는?",
+    "choices": [
+      "① 5.0",
+      "② 4.0",
+      "③ 7.0",
+      "④ 6.0"
+    ],
+    "answer_index": 3,
+    "answer_label": "④",
+    "explanation": "COP_HP = COP_R + 1 = 6.0입니다.",
+    "wrong_trap": "항상 +1",
+    "formula_ref": "COP_HP=COP_R+1",
+    "source_type": "창작 연습문제",
+    "source_note": "기출 원문이 아닌 학습·연습용 창작 문항 (법령 세부 수치는 국가법령정보센터 최신 원문 확인)"
+  }
+]

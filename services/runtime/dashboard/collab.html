@@ -1,0 +1,1615 @@
+<!DOCTYPE html>
+<html lang="ko" data-app="collab">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FAF9F5">
+<link rel="manifest" href="/manifest-collab.json" crossorigin="use-credentials">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="협업관제">
+<link rel="apple-touch-icon" sizes="180x180" href="/collab-icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<title>협업 관제</title>
+<link rel="stylesheet" href="/static/css/collab.css?v=35d6abe2">
+<link rel="stylesheet" href="/static/css/collab-home.css?v=168021dd">
+
+<link rel="stylesheet" href="/static/css/dashboard-mobile.css?v=47b0665d">
+<link rel="stylesheet" href="/static/css/collab-display.css?v=a35e0f43">
+<link rel="stylesheet" href="/static/css/quality-card.css?v=a3d940a8">
+<link rel="stylesheet" href="/static/css/structure-flow.css?v=2d363f89">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Gowun+Batang&display=swap">
+<link rel="stylesheet" href="/static/css/display-settings.css?v=2fba5f34">
+<link rel="stylesheet" href="/static/css/flow-redesign.css?v=8e1c08dd">
+<link rel="stylesheet" href="/static/css/collab-numbers.css?v=5a8b89be">
+<link rel="stylesheet" href="/static/css/collab-dynamic.css?v=e31aebd7">
+<link rel="stylesheet" href="/static/css/dashboard-renewal.css?v=506f5920">
+<link rel="stylesheet" href="/static/css/card-contrast.css?v=d4c3d4aa">
+<link rel="stylesheet" href="/static/css/collab-polish.css?v=261220ui2">
+<link rel="stylesheet" href="/static/css/collab-office.css?v=261220ui2">
+<link rel="stylesheet" href="/static/css/collab-life.css?v=c0827784">
+<script>try{var __ds=JSON.parse(localStorage.getItem('hermes-display-settings')||'{}');if(!__ds||typeof __ds!=="object"||Array.isArray(__ds))__ds={}; /* 261220-MD1920D */ function __pick(v,fb){return (typeof v==='string'&&/^[a-z0-9_-]{1,30}$/i.test(v))?v:fb} var __font=__pick(__ds.font,'medium');var __sv=(typeof __ds.scale==='number'||(typeof __ds.scale==='string'&&/^\d+(\.\d+)?$/.test(__ds.scale.trim())))?+__ds.scale:NaN;var __scale=(isFinite(__sv)&&__sv>=70&&__sv<=130)?String(Math.round(__sv)):'90'; /* 261221-MD0047A 16진·지수·목록 배율은 기본값으로 */var __face=__pick(__ds.face,'noto');var __gap=__pick(__ds.gap,'medium');var __dsg=(typeof __ds.design==="string"&&/^[a-z0-9_-]{1,30}$/i.test(__ds.design))?__ds.design:'claude';var __dt=document.documentElement;__dt.setAttribute('data-ds-font',__font);__dt.setAttribute('data-ds-scale',__scale);__dt.setAttribute('data-ds-face',__face);__dt.setAttribute('data-ds-gap',__gap);__dt.setAttribute('data-ds-design',__dsg);var __th=(__dsg==='dark')?'dark':((__dsg!=='claude')?'light':(__ds.theme==='light'||__ds.theme==='dark'||__ds.theme==='auto')?__ds.theme:'auto');if(__th==='auto'){__th=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';}__dt.setAttribute('data-ds-theme',__th);__dt.setAttribute('data-theme',__th);}catch(__e){try{document.documentElement.setAttribute('data-ds-theme','light');document.documentElement.setAttribute('data-theme','light');}catch(_e2){}}</script>
+<!-- 261220-MD1920D -->
+
+<style id="kr-flow-notice-css">
+/* 2026-12-14 지우님 지시: 대화 양방향(답장·스레드) + 공지게시판 */
+.ch-reply{margin-top:6px}
+.ch-reply-open{border:1px solid #ddd6c6;background:#fffdf6;color:#6b6151;font-size:12px;
+  padding:3px 10px;border-radius:99px;cursor:pointer;line-height:1.4}
+.ch-reply-open:hover{background:#f7f1e2}
+.ch-reply-form{margin-top:6px}
+.ch-reply-text{width:100%;box-sizing:border-box;border:1px solid #ddd6c6;border-radius:10px;
+  padding:8px;font-size:13px;line-height:1.45;resize:vertical;font-family:inherit;background:#fffefa;color:#3f3a31}
+.ch-reply-acts{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.ch-back-link{font-size:11px;color:#8b8271;margin-left:6px}
+.ch-thread{border:1px solid #e7dfcd;border-radius:14px;padding:8px 10px 4px;margin-bottom:10px;background:#fffdf8}
+.ch-thread-head{font-size:11.5px;color:#8b8271;margin-bottom:6px;letter-spacing:.02em}
+.ch-thread-head b{color:#c0392b}
+.ch-thread-replies{border-left:3px solid #e7dfcd;margin-left:6px;padding-left:10px}
+/* 2026-12-15 (261215-39): 접힌 스레드는 한 줄만, 길면 말줄임 */
+details.ch-thread>summary{cursor:pointer;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:2px 0 6px}
+details.ch-thread>summary::-webkit-details-marker{display:none}
+details.ch-thread:not([open]){padding-bottom:2px}
+.cmsg.is-reply{background:#fbf7ee}
+html[data-theme='dark'] .ch-reply-open{background:#24231f;border-color:#3a3833;color:#cfc9bb}
+html[data-theme='dark'] .ch-reply-text{background:#24231f;border-color:#3a3833;color:#e6e0d2}
+html[data-theme='dark'] .ch-thread{background:#20201d;border-color:#3a3833}
+html[data-theme='dark'] .cmsg.is-reply{background:#26241f}
+/* 2026-12-14 (261214-213) 긴급도 3단계 · 새 쪽지 · 읽음 표시 */
+.ch-lev{display:inline-block;font-size:10px;font-weight:700;line-height:1;padding:3px 6px;border-radius:999px;
+  margin-left:6px;vertical-align:middle;letter-spacing:.02em}
+.ch-lev.lv-now{background:#fde8e4;color:#b42318;border:1px solid #f6c9c0}
+.ch-lev.lv-next{background:#fff4dc;color:#a05a00;border:1px solid #f0dcae}
+b.lv-now{color:#b42318}
+b.lv-next{color:#a05a00}
+.ch-new-tag{font-size:10px;font-weight:700;color:#1f6f43;background:#e6f4ea;border:1px solid #bfe0cb;
+  border-radius:999px;padding:2px 6px;margin-left:6px}
+.cmsg.ch-new{animation:chNewIn .45s ease-out both}
+@keyframes chNewIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+html[data-theme='dark'] .ch-lev.lv-now{background:#3a1f1c;color:#ff9b8e;border-color:#5a2e28}
+html[data-theme='dark'] .ch-lev.lv-next{background:#3a2f18;color:#ffcc7a;border-color:#5a4a28}
+html[data-theme='dark'] .ch-new-tag{background:#1c3a28;color:#7ddba2;border-color:#2c5a3e}
+@media (prefers-reduced-motion: reduce){.cmsg.ch-new{animation:none}}
+
+.nt-form{display:flex;flex-direction:column;gap:8px;margin:10px 0 16px;
+  border:1px solid #e7dfcd;border-radius:14px;padding:12px;background:#fffdf6}
+.nt-form input,.nt-form textarea{width:100%;box-sizing:border-box;border:1px solid #ddd6c6;
+  border-radius:10px;padding:9px 11px;font-size:13.5px;font-family:inherit;line-height:1.5;
+  background:#fffefa;color:#3f3a31;resize:vertical}
+.nt-form-acts{display:flex;gap:8px;align-items:center}
+.nt-list{display:flex;flex-direction:column;gap:10px;padding-bottom:24px}
+.nt-card{border:1px solid #e7dfcd;border-radius:14px;padding:12px 14px;background:#fffdf6;
+  box-shadow:0 1px 2px rgba(90,70,30,.05)}
+.nt-card.is-board{border-color:#d9c9a4;background:#fffaf0}
+.nt-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+.nt-badge{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:99px;
+  background:#efece4;color:#6b6253}
+.nt-card.is-board .nt-badge{background:#fbf0d6;color:#7a5c15}
+.nt-date{font-size:11px;color:#8b8271}
+.nt-card h3{margin:0 0 5px;font-size:15px;line-height:1.35;word-break:keep-all}
+.nt-body{margin:0 0 6px;font-size:13px;line-height:1.55;color:#4b463c;word-break:keep-all;
+  display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.nt-file{font-size:10.5px;color:#a39a89;word-break:break-all}
+html[data-theme='dark'] .nt-form{background:#20201d;border-color:#3a3833}
+html[data-theme='dark'] .nt-form input,html[data-theme='dark'] .nt-form textarea{background:#24231f;border-color:#3a3833;color:#e6e0d2}
+html[data-theme='dark'] .nt-card{background:#20201d;border-color:#3a3833}
+html[data-theme='dark'] .nt-body{color:#cfc9bb}
+.nt-none{font-size:11.5px;color:#8d8678;padding:2px 0}
+.nt-more{margin-top:6px}
+.nt-more>summary{font-size:11.5px;color:#52616c;cursor:pointer;list-style:none;
+  padding:3px 8px;border-radius:7px;background:#f1f4f6;display:inline-block}
+.nt-more>summary::-webkit-details-marker{display:none}
+.nt-more>summary::before{content:"▸ ";}
+.nt-more[open]>summary::before{content:"▾ ";}
+html[data-ds-theme="dark"] .nt-more>summary{background:#2a2e33;color:#9aa5b0}
+.nt-teams{display:flex;gap:7px;flex-wrap:wrap;padding:2px 0 0}
+.nt-team{display:inline-flex;align-items:center;gap:6px;border-radius:11px;
+  padding:7px 11px 7px 9px;font-size:11.5px;font-weight:700;
+  background:#f5f3ee;color:#625b4f;border:1px solid transparent;
+  transition:background .2s ease, border-color .2s ease}
+.nt-team i{font-style:normal;font-size:10px;line-height:1;opacity:.75}
+.nt-team b{font-weight:700;letter-spacing:-.2px}
+.nt-team em{font-style:normal;font-size:11px;font-weight:900;line-height:1;margin-left:1px}
+.nt-team em:empty{display:none}
+.nt-team.full{background:#e6f5ea;color:#1a6b3a;border-color:#c9e8d3}
+.nt-team.full i{opacity:1;color:#1a6b3a}
+.nt-team.part{background:#fdf6e5;color:#8a6410;border-color:#f0e2bc}
+.nt-team.none{background:#f5f3ee;color:#6d6455}
+html[data-ds-theme="dark"] .nt-team{background:#2a2c2a;color:#9aa5b0;border-color:transparent}
+html[data-ds-theme="dark"] .nt-team.none,html[data-theme="dark"] .nt-team.none{background:#2a2c2a;color:#c9c2b2;border-color:#3a3c3a}
+html[data-ds-theme="dark"] .nt-team.full{background:#1b3327;color:#79d49a;border-color:#2a4c39}
+html[data-ds-theme="dark"] .nt-team.part{background:#352f1d;color:#e2c274;border-color:#4a4126}
+.nt-board-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  font-size:.79rem;font-weight:800;color:#332f28;margin:16px 0 9px;letter-spacing:-.2px}
+.nt-legend{display:flex;gap:8px;font-weight:500;color:#8a8378;font-size:.7rem}
+.nt-legend i{display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:3px}
+.nt-legend i.s0{background:#d8d3c7}.nt-legend i.s1{background:#8fb8e8}
+.nt-legend i.s2{background:#7bbf8f}.nt-legend i.s3{background:#e0a03a}
+.nt-bc{background:#fff;border:1px solid #ece7dc;border-radius:16px;padding:14px 15px 13px;
+  margin-bottom:11px;box-shadow:0 1px 2px rgba(60,50,30,.035), 0 6px 16px -12px rgba(60,50,30,.16)}
+.nt-bc-head{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.nt-bc-title{font-size:.87rem;font-weight:700;color:#26221d;line-height:1.4;letter-spacing:-.15px}
+.nt-bc-meta{font-size:.69rem;color:#968e81;letter-spacing:-.1px}
+.nt-bars{display:flex;flex-direction:column;gap:4px;margin-bottom:11px}
+.nt-bar{position:relative;height:17px;background:#f5f2ec;border-radius:99px;overflow:hidden}
+.nt-bar i{opacity:.95}
+.nt-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;transition:width .45s ease}
+.nt-bar i.s1{background:#c3daf5}.nt-bar i.s2{background:#c2e6cf}.nt-bar i.s3{background:#f4d9a5}
+.nt-bar span{position:relative;font-size:.68rem;color:#4a453d;line-height:17px;padding-left:9px;font-weight:600;letter-spacing:-.1px}
+.nt-chips{display:flex;flex-wrap:wrap;gap:5px}
+.nt-chip{font-size:.68rem;padding:3px 8px;border-radius:99px;background:#f4f1ea;color:#6b6559;border:1px solid #e6e1d6}
+.nt-chip b{font-weight:800}
+.nt-chip.s1{background:#eaf3fd;border-color:#cfe2f8;color:#2f5f8f}
+.nt-chip.s2{background:#eaf7ee;border-color:#cdebd6;color:#2f6b40}
+.nt-chip.s3{background:#fdf4e3;border-color:#f6e0b8;color:#8a5f14}
+.rs-list{display:flex;flex-direction:column;gap:10px}
+.rs-card{background:#fff;border:1px solid #e6e1d6;border-radius:14px;padding:12px 14px}
+.rs-head{display:flex;justify-content:space-between;gap:8px;margin-bottom:6px}
+.rs-who{font-size:.7rem;font-weight:700;color:#2f6b40;background:#eaf7ee;padding:2px 8px;border-radius:99px}
+.rs-date{font-size:.7rem;color:#8a8378}
+.rs-card h3{margin:0 0 6px;font-size:.9rem;color:#2f2b25;line-height:1.4}
+.rs-body{margin:0 0 8px;font-size:.78rem;color:#5c574d;line-height:1.55}
+.rs-file{font-size:.66rem;color:#a9a294;word-break:break-all}
+html[data-ds-theme="dark"] .nt-bc,html[data-ds-theme="dark"] .rs-card{background:#232323;border-color:#3a3a3a}
+html[data-ds-theme="dark"] .nt-bc-title,html[data-ds-theme="dark"] .rs-card h3{color:#eee}
+html[data-ds-theme="dark"] .nt-bar{background:#2f2f2f}
+html[data-ds-theme="dark"] .nt-chip{background:#2f2f2f;border-color:#3f3f3f;color:#bbb}
+.nt-prog{margin:2px 0 12px}
+.nt-track{position:relative;height:9px;background:#f2efe8;border-radius:99px;
+  overflow:hidden;box-shadow:inset 0 1px 2px rgba(60,50,30,.05)}
+.nt-track i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;
+  transition:width .5s cubic-bezier(.3,.9,.4,1)}
+.nt-track i.p1{background:linear-gradient(90deg,#bcd7f6,#a8cbee);z-index:1}
+.nt-track i.p2{background:linear-gradient(90deg,#b7e3c6,#9fd8b4);z-index:2}
+.nt-track i.p3{background:linear-gradient(90deg,#f2d29a,#eabf70);z-index:3}
+.nt-prog-nums{display:flex;align-items:center;gap:10px;margin-top:6px;
+  font-size:.67rem;color:#8f8779;font-weight:600;letter-spacing:-.1px}
+.nt-prog-nums b{font-weight:800;color:#4a443a;margin-left:1px}
+.nt-prog-nums .n1::before,.nt-prog-nums .n2::before,.nt-prog-nums .n3::before{
+  content:"";display:inline-block;width:6px;height:6px;border-radius:99px;
+  margin-right:4px;vertical-align:1px}
+.nt-prog-nums .n1::before{background:#bcd7f6}
+.nt-prog-nums .n2::before{background:#b7e3c6}
+.nt-prog-nums .n3::before{background:#f2d29a}
+.nt-of{margin-left:auto;color:#b0a898;font-weight:600}
+html[data-ds-theme="dark"] .nt-track{background:#2c2c2c}
+html[data-ds-theme="dark"] .nt-prog-nums{color:#8e97a1}
+html[data-ds-theme="dark"] .nt-prog-nums b{color:#e6e6e6}
+.nt-head-sub{font-weight:600;color:#8f8779;font-size:.7rem;letter-spacing:-.1px}
+html[data-ds-theme="dark"] .nt-head-sub{color:#8e97a1}
+.bfrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
+.bfrow .bkfix{font-size:.82rem;padding:6px 10px;border:1px solid var(--cc-line,#d8d2c4);border-radius:999px;background:var(--cc-card,#fff);color:var(--ink,inherit);cursor:pointer;min-height:34px}
+.bfrow .bkfix:disabled{opacity:.55;cursor:default}
+.bfrow .bfnote{font-size:.8rem;color:var(--muted,#666)}
+.bfrow .bfnote.ok{color:var(--ok-ink,#1f6b3a)}
+.bfrow .bfnote.err{color:var(--err-ink,#a3342a)}
+:root{--ok-ink:#15803d;--err-ink:#dc2626}
+html[data-ds-theme="dark"],html[data-theme="dark"]{--ok-ink:#79d49a;--err-ink:#ff8a80}
+html[data-ds-theme="dark"] .bfrow .bkfix,html[data-theme="dark"] .bfrow .bkfix{background:#26251f;border-color:#3a3833;color:#ece7db}
+html[data-ds-theme="dark"] [data-proj],html[data-theme="dark"] [data-proj]{background:#24221d!important;border-color:#3a3833!important;color:#ece7db!important}
+html[data-ds-theme="dark"] #ch-graph-mode,html[data-theme="dark"] #ch-graph-mode{background:#26251f!important;border-color:#3a3833!important;color:#ece7db!important}
+</style>
+<style id="kr-tabs-css">
+.segbar{display:flex;gap:6px;padding:8px 12px 2px;max-width:1100px;margin:0 auto;overflow-x:auto;
+  -webkit-overflow-scrolling:touch;scrollbar-width:none}
+.segbar::-webkit-scrollbar{display:none}
+.segbar[hidden]{display:none}
+.seg{flex:0 0 auto;border:1px solid #e2dccd;background:#fffdf7;color:#6b6151;font-size:12.5px;
+  font-weight:600;padding:7px 14px;border-radius:99px;cursor:pointer;line-height:1.3;white-space:nowrap}
+.seg.on{background:#2f5d3f;border-color:#2f5d3f;color:#fff}
+.seg .n{display:inline-block;margin-left:5px;font-size:11px;opacity:.8}
+html[data-ds-theme="dark"] .seg{background:#26251f;border-color:#3a3833;color:#cfc9bb}
+html[data-ds-theme="dark"] .seg.on{background:#3d7a55;border-color:#3d7a55;color:#fff}
+</style>
+<script id="kr-flow-fold-default">(function(){
+  try{ var _v=localStorage.getItem("structureFlowFold"); if(location.pathname.indexOf("collab")>-1 && _v!=="0" && _v!=="1") /* 261220-MD2329C 깨진 저장값은 기본 접힘으로 */
+    localStorage.setItem("structureFlowFold","1"); }catch(e){}
+})();</script>
+<style id="kr-statusline-css">
+.statusline{max-width:1100px;margin:0 auto;padding:0 12px 6px}
+.statusline>summary{list-style:none;display:flex;align-items:center;gap:7px;cursor:pointer;
+  font-size:11.5px;color:#8a8378;padding:5px 2px;user-select:none}
+.statusline>summary::-webkit-details-marker{display:none}
+.statusline>summary::after{content:"▾";margin-left:2px;opacity:.55;font-size:10px}
+.statusline[open]>summary::after{content:"▴"}
+.sl-dot{width:7px;height:7px;border-radius:99px;background:#8bbf9a;flex:0 0 auto}
+.sl-dot.warn{background:#e0a03a}.sl-dot.bad{background:#d1584c}
+.sl-text{font-weight:600;color:#6b6559}
+html[data-ds-theme="dark"] .statusline>summary{color:#9c968a}
+html[data-ds-theme="dark"] .sl-text{color:#bbb}
+</style>
+<style id="kr-compact-css">
+/* 협업 관제에서는 뉴스·투자 흐름 패널을 쓰지 않는다(자리만 먹음) */
+body .structure-flow{display:none!important}
+/* 머리줄 압축: 제목과 링크를 한 줄에 작게 */
+.hrow{gap:8px}
+.hrow h1{font-size:16px}
+.hrow .sub{display:none}
+.sitelinks{font-size:11px;gap:8px}
+.ds-collab-btn{padding:4px 10px!important;font-size:11px!important;border-radius:99px!important}
+#tabs{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;
+  max-width:1100px;margin:0 auto;padding:6px 10px 0}
+#tabs::-webkit-scrollbar{display:none}
+#tabs::-webkit-scrollbar{display:none}
+#tabs .tab{flex:1 1 0;min-width:0;padding:8px 4px;font-size:12.5px;white-space:nowrap}
+</style>
+<style id="kr-writebox-css">
+.writebox{margin:8px 0 12px;border:1px solid #e6e1d6;border-radius:12px;background:#fffdf7;overflow:hidden}
+.writebox>summary{list-style:none;cursor:pointer;padding:10px 14px;font-size:12.5px;font-weight:700;color:#5c574d}
+.writebox>summary::-webkit-details-marker{display:none}
+.writebox>summary::before{content:"✎ ";opacity:.6}
+.writebox[open]>summary{border-bottom:1px solid #eee9dd}
+.writebox .nt-form{border:0;margin:0;border-radius:0}
+html[data-ds-theme="dark"] .writebox{background:#26251f;border-color:#3a3833}
+html[data-ds-theme="dark"] .writebox>summary{color:#cfc9bb}
+</style>
+<style id="kr-evidence-css">
+/* 2026-12-14 공지 보드 — 말이 아니라 실제 일 기록 + 참고/필수 구분 */
+.nt-act{font-style:normal;font-size:.62rem;font-weight:800;color:#1d6b3a;background:#e3f5e8;
+  border-radius:6px;padding:0 4px;margin-left:2px;vertical-align:1px}
+.nt-kind{font-style:normal;font-size:.59rem;font-weight:800;border-radius:7px;
+  padding:2px 6px;margin-left:6px;vertical-align:1.5px;white-space:nowrap;letter-spacing:-.1px}
+.nt-kind.req{background:#fdeceb;color:#b23a30}
+.nt-kind.note{background:#eef1f4;color:#5f6b76}
+html[data-ds-theme="dark"] .nt-act{background:#1f3a2a;color:#7fd6a0}
+html[data-ds-theme="dark"] .nt-kind.req{background:#3d2320;color:#f0a49b}
+html[data-ds-theme="dark"] .nt-kind.note{background:#2a2e33;color:#9aa5b0}
+.nt-hint{margin-top:9px;font-size:11px;line-height:1.5;color:#6b6355;
+  background:#fbf8f0;border-radius:10px;padding:8px 10px;border:1px solid #f1ece0}
+.nt-hint b{color:#4a4438}
+html[data-ds-theme="dark"] .nt-hint{background:#26251f;color:#a8a294}
+.chfoldbtn{border:1px solid var(--cc-line,#e3ddd2);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;font-size:.76rem;cursor:pointer;font-family:inherit}
+.chfoldbtn:hover{background:rgba(0,0,0,.04)}
+.chfoldbtn.on{background:rgba(217,119,87,.12);border-color:rgba(217,119,87,.45);color:#B4482E}
+</style>
+<script src="/static/js/surface-mode.js?v=cb84e547"></script><link rel="stylesheet" href="/static/css/surface-mode.css?v=fe6fe251"><style id="kr-safe-area-css">
+/* 261215-79 (keyring_5, 2026-12-15): PWA 상단 safe-area 유지.
+   dashboard-mobile.css(<=680px)의 header{padding:10px 12px!important} 가
+   collab.css 의 padding:calc(12px + var(--sat)) 을 덮어써 상단바가 붙던 문제 보정. */
+@media (max-width:680px){
+  header{padding-top:calc(10px + env(safe-area-inset-top,0px))!important}
+}
+</style>
+<style id="kr-wide-css">
+/* 2026-12-16 261216-76 지우님 지시: PC 넓은 화면에서는 본문이 가로로 꽉 차게, 모바일은 그대로 */
+@media (min-width:1024px){
+  main{max-width:none !important;width:100% !important;padding-left:14px !important;padding-right:14px !important}
+  header{padding-left:14px !important;padding-right:14px !important}
+  #df-wrap{margin:8px 0 0}
+}
+</style>
+<style id="kr-people-css">
+/* 261216-311: 폰 주인 숫자 태그 · 같은 파일 보유자/다음 순서 줄 */
+.ph{display:inline-block;margin-left:5px;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:800;
+  line-height:1.5;letter-spacing:-.1px;vertical-align:1px;border:1px solid #d8d2c4;background:#f6f2e8;color:#6b6151;white-space:nowrap}
+.ph.ph1{background:#e8f1fd;border-color:#c3daf5;color:#245c9c}
+.ph.ph2{background:#eaf7ee;border-color:#cdebd6;color:#2f6b40}
+.ph.ph3{background:#fdf4e3;border-color:#f6e0b8;color:#8a5f14}
+.ph.ph4{background:#f3ecfb;border-color:#dcccf2;color:#5f3d99}
+.ph.phm{background:#f4f1ea;border-color:#e2dccd;color:#6b6253}
+html[data-ds-theme="dark"] .ph,html[data-theme="dark"] .ph{background:#2f2f2f;border-color:#404040;color:#c7c1b5}
+html[data-ds-theme="dark"] .ph.ph1,html[data-theme="dark"] .ph.ph1{background:#1e2f47;border-color:#2f4a6b;color:#9cc4f5}
+html[data-ds-theme="dark"] .ph.ph2,html[data-theme="dark"] .ph.ph2{background:#1b3327;border-color:#2a4c39;color:#8fd8a9}
+html[data-ds-theme="dark"] .ph.ph3,html[data-theme="dark"] .ph.ph3{background:#3a2f18;border-color:#5a4a28;color:#f0cc7d}
+html[data-ds-theme="dark"] .ph.ph4,html[data-theme="dark"] .ph.ph4{background:#2e2440;border-color:#49376b;color:#c9aef5}
+.alim.limitcycle{font-size:11px;color:#7d7566}
+html[data-ds-theme="dark"] .alim.limitcycle,html[data-theme="dark"] .alim.limitcycle{color:#a8a294}
+.fline{margin-top:5px;font-size:11px;line-height:1.45;color:#5f6b76;background:#f2f5f8;border:1px solid #e2e8ee;
+  border-radius:8px;padding:4px 8px;word-break:keep-all}
+html[data-ds-theme="dark"] .fline,html[data-theme="dark"] .fline{background:#252a30;border-color:#353d47;color:#a8b4c1}
+</style>
+
+<style id="fix-261217-58">
+/* 261217-58 desktop graph & card width fix */
+@media (min-width: 1024px) {
+  #team-graph, .team-graph, #org-graph, svg[data-role="team-graph"] {
+    max-height: 360px !important;
+    overflow: hidden;
+  }
+  #agents-full {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #agents-full .acards, #agents-full .team-grid, #agents-full details > .acards {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)) !important;
+    gap: 10px !important;
+  }
+  #agents-full .acard, #agents-full .agent-card {
+    min-width: 210px !important;
+    width: auto !important;
+  }
+}
+#agents-full .acard:empty, #agents-full .acards:empty {
+  display: none !important;
+}
+</style>
+
+<script src="/static/shared/app-design.js"></script>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/static/shared/design-theme.css?v=780e41da">
+<script src="/static/shared/design-theme.js?v=dcb6f9c6"></script>
+<link rel="stylesheet" href="/static/shared/shared_app_core.css?v=108de3e8">
+<script src="/static/shared/shared_app_core.js?v=f7d6f446"></script>
+<!-- 261223-DESIGN-002 · 공통 디자인 코어 v2 (DESIGN_COMMON_V2=0 롤백 가드) -->
+<link rel="stylesheet" href="/static/shared/common_design_v2.css?v=261223v2">
+<script src="/static/shared/common_ui_v2.js?v=261223v2" defer></script>
+</head>
+<body>
+
+<header>
+  <div class="hrow">
+    <h1>협업 관제 <span class="sub">N100 · 명부 기준</span></h1>
+    <div class="sitelinks"><a href="/home3.html">홈</a><a href="/">대시보드</a><a href="/study.html">공부방</a><a href="/skills.html">스킬</a><a href="/#tab-charts">투자</a><a href="/patchnote.html">패치노트</a><a href="/bottleneck_board.html">전후통계</a></div>
+    <button type="button" class="ds-collab-btn" onclick="var p=document.getElementById('ds-collab-panel');p.hidden=!p.hidden;this.textContent=p.hidden?'화면 설정':'화면 설정 닫기';">화면 설정</button>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="협업 메뉴">
+    <button type="button" class="tab active" data-tab="home">홈</button>
+    <button type="button" class="tab" data-tab="life">생활앱</button>
+    <button type="button" class="tab" data-tab="tasks">작업<span class="n" id="n-tasks"></span></button>
+    <button type="button" class="tab" data-tab="comm">소통</button>
+    <button type="button" class="tab" data-tab="agents">에이전트</button>
+    <button type="button" class="tab" data-tab="system">시스템</button>
+  </nav>
+  <div class="segbar" id="subnav" hidden></div>
+  <details class="statusline" id="statusline">
+    <summary><span class="sl-dot" id="sl-dot"></span><span class="sl-text" id="sl-text">상태 확인 중…</span></summary>
+    <div class="clock">
+      <span>연결 <b id="clk-bridge">—</b></span>
+      <span>화면 갱신 <b id="clk-screen">—</b></span>
+      <span>작업 데이터 <b id="clk-data">—</b></span>
+      <span>운영 지표 <b id="clk-ops">—</b></span>
+      <span title="다리 속살 확인: 파일 하나를 읽고 명령 하나를 실행해 봐서 답이 오면 정상">다리 속 <b id="clk-healthz">—</b></span>
+      <span id="clk-err" class="errtext" style="display:none"></span>
+    </div>
+    <div class="loadbar" id="loadbar" aria-label="서버 부하" title="N100 서버 실측값 · 5초마다 새로 잽니다">
+      <span class="lb" id="lb-item-load" title="부하 = 동시에 처리하려고 기다리는 일의 양"><span>부하</span><b id="lb-load">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-cpu" title="CPU 사용률"><span>CPU</span><b id="lb-cpu">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-ram" title="사용 중 / 전체 메모리"><span>램</span><b id="lb-ram">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-disk" title="N100 SSD 사용률"><span>디스크</span><b id="lb-disk">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-nas" title="10TB 스토리지 사용률"><span>NAS</span><b id="lb-nas">–</b><i class="bar"><i></i></i></span>
+    </div>
+  </details>
+  <style id="data-freshness-css">
+#data-freshness{box-sizing:border-box;max-width:100%;margin:8px 0 0;padding:7px 10px;border:1px solid #d8d2c4;border-left:3px solid #8a8578;border-radius:10px;background:#fbfaf7;color:#4c473c;font-size:12px;line-height:1.45;font-weight:600;overflow-wrap:anywhere;word-break:keep-all}
+#data-freshness[data-state="fresh"]{border-color:#cfe3d4;border-left-color:#2d7a4f;background:#f4faf5;color:#245c3d}
+#data-freshness[data-state="stale"]{border-color:#ecd9ae;border-left-color:#b7791f;background:#fffaf0;color:#7a5410}
+#data-freshness[data-state="failed"]{border-color:#efc4bd;border-left-color:#b3261e;background:#fdf5f3;color:#7a2e20}
+html[data-ds-theme="dark"] #data-freshness,html[data-theme="dark"] #data-freshness{background:#26251f;border-color:#3a3833;color:#cfc9bb}
+html[data-ds-theme="dark"] #data-freshness[data-state="fresh"],html[data-theme="dark"] #data-freshness[data-state="fresh"]{background:#1b3327;border-color:#2a4c39;color:#9fd8b4}
+html[data-ds-theme="dark"] #data-freshness[data-state="stale"],html[data-theme="dark"] #data-freshness[data-state="stale"]{background:#352f1d;border-color:#4a4126;color:#e8cf8f}
+html[data-ds-theme="dark"] #data-freshness[data-state="failed"],html[data-theme="dark"] #data-freshness[data-state="failed"]{background:#3d2320;border-color:#5a332e;color:#f0b3aa}
+/* 261216-201 (keyring_5): 정상 알림은 아래에서 올라오는 팝업으로 잠깐 보이고 스스로 닫힌다. */
+#kr-status-pop{position:fixed;left:0;right:0;bottom:0;z-index:80;display:none;justify-content:center;
+  padding:0 10px calc(118px + var(--sab,0px));pointer-events:none}
+#kr-status-pop.show{display:flex}
+#kr-status-pop .kr-pop-in{pointer-events:auto;width:100%;max-width:520px;display:flex;align-items:center;gap:10px;
+  background:#1f2937;color:#f1f5f9;border:1px solid rgba(148,163,184,.35);border-radius:14px;
+  padding:11px 12px;font-size:12.5px;line-height:1.45;font-weight:600;
+  box-shadow:0 8px 24px rgba(0,0,0,.22);animation:krPopUp .22s ease-out}
+#kr-status-pop .kr-pop-txt{flex:1 1 auto;min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+#kr-status-pop .kr-pop-x{flex:0 0 auto;background:transparent;border:1px solid rgba(148,163,184,.45);
+  color:#e2e8f0;border-radius:8px;font-size:11.5px;padding:4px 9px;cursor:pointer;font-family:inherit;min-height:30px}
+#kr-status-pop .kr-pop-x:hover{background:rgba(148,163,184,.18)}
+@keyframes krPopUp{from{transform:translateY(18px);opacity:0}to{transform:translateY(0);opacity:1}}
+@media (prefers-reduced-motion:reduce){#kr-status-pop .kr-pop-in{animation:none}}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-in,html[data-theme="dark"] #kr-status-pop .kr-pop-in{
+  background:#e8e4d8;color:#24221c;border-color:#b8b2a2;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-x,html[data-theme="dark"] #kr-status-pop .kr-pop-x{
+  color:#24221c;border-color:rgba(36,34,28,.35)}
+/* 2026-12-16 261216-76: 상단 자료 안내는 기본 접힘(한 줄) · 접은 상태 기억 */
+#df-wrap{display:flex;align-items:flex-start;gap:6px;margin:8px 0 0}
+#df-wrap>#data-freshness{flex:1 1 auto;margin:0;min-width:0}
+#df-wrap[data-df-open="0"]>#data-freshness{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-top:6px;padding-bottom:6px}
+#df-toggle{flex:0 0 auto;margin-top:8px;border:1px solid #d8d2c4;background:#fffdf6;color:#6b6151;
+  font-size:11px;line-height:1.2;padding:4px 9px;border-radius:999px;cursor:pointer;font-weight:700;font-family:inherit}
+#df-toggle:hover{background:#f7f1e2}
+#df-wrap[data-df-open="0"] #df-toggle::after{content:" \25BE"}
+#df-wrap[data-df-open="1"] #df-toggle::after{content:" \25B4"}
+html[data-ds-theme="dark"] #df-toggle,html[data-theme="dark"] #df-toggle{background:#24231f;border-color:#3a3833;color:#cfc9bb}
+@media (max-width:560px){#df-toggle{font-size:10px;padding:3px 8px}}
+/* 2026-12-16 261216-76: 홈 지시 상자 머리말 (단축 버튼과 같은 자리에 둔다) */
+#pane-home>#home-dirbox-head{order:2;margin:10px 0 0;padding:10px 12px;border:1px solid var(--border,#e6e2d8);
+  border-radius:14px;background:var(--panel,#fff);font-size:12.5px;line-height:1.5;color:#6b6151;word-break:keep-all}
+#pane-home>#home-dirbox-head b{font-size:13.5px;color:#332f28;margin-right:6px}
+html[data-ds-theme="dark"] #pane-home>#home-dirbox-head,html[data-theme="dark"] #pane-home>#home-dirbox-head{background:#20201d;border-color:#3a3833;color:#cfc9bb}
+html[data-ds-theme="dark"] #pane-home>#home-dirbox-head b,html[data-theme="dark"] #pane-home>#home-dirbox-head b{color:#e6e0d2}
+@media (max-width:560px){#pane-home>#home-dirbox-head{font-size:12px;padding:9px 11px}}
+</style>
+<div id="df-wrap" data-df-open="0">
+  <div id="data-freshness" data-state="loading" role="status" aria-live="polite">작업 자료를 읽는 중이에요. 아직 숫자를 확정하지 않았어요.</div>
+  <button type="button" id="df-toggle" aria-expanded="false" aria-controls="data-freshness" title="자료 안내 문구 접기·펴기">펴기</button>
+</div>
+</header>
+
+<div id="ds-collab-panel" hidden>
+  <h3>화면 보기</h3>
+  <div style="font-size:.85rem;color:var(--muted,#777);margin-bottom:10px;line-height:1.5;">글씨 크기, 화면 배율, 밝기, 글꼴, 카드 간격을 바꿔요. 바꾼 값은 이 폰에 저장돼서 다음에 열어도 그대로예요.</div>
+  <div id="ds-controls"></div>
+  <div id="ds-saved-note" class="ds-saved" style="margin-top:8px;"></div>
+</div>
+
+<main>
+  <!-- ============ 홈 ============ -->
+  <div class="pane on" id="pane-home">
+    <div class="blockedline" id="blocked-line" role="status"><span>막힌 이유: 확인 중이에요</span></div>
+    <div id="home-dirbox-head"><b>지시 상자</b> <span>버튼 한 번이면 총괄팀에 지시가 가고 작업판 티켓이 함께 만들어집니다. 발행·배정·진행·완료는 아래 ‘최근 작업 활동’에 시간순으로 쌓입니다.</span></div>
+    <div class="home-actions" id="home-actions">
+      <button type="button" class="btn home-act" data-home-act="coordinate">총괄팀 조율하기</button>
+      <button type="button" class="btn home-act" data-home-act="reassign">막힌 일 재배정하기</button>
+      <button type="button" class="btn home-act" data-home-act="continue">대기 일 이어서 처리하기</button>
+      <button type="button" class="btn home-act" data-home-act="report">오늘 결과 정리하기</button>
+    </div>
+    <div class="home-act-result" id="home-act-result" role="status" aria-live="polite"></div>
+      <!-- 261220-1192: 직통 지시 상자 스타일 잔재 제거 -->
+
+    <section>
+      <h2>한눈에 <span class="count" id="gl-sum"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="agents">에이전트 자세히</button></h2>
+      <div class="sub2">누가 지금 무슨 일을 하는지, 방금 무엇을 끝냈는지, 어디가 막혔는지 한 줄씩 모았습니다. 묻지 않으셔도 여기서 다 보입니다.</div>
+      <div class="glwrap" id="gl-list"><div class="empty">에이전트 현황을 불러오는 중…</div></div>
+      <div class="glnote" id="gl-note"></div>
+    </section>
+
+
+    <section id="proj-sec">
+      <h2>프로젝트별 현황 <span class="count" id="proj-count"></span></h2>
+      <div id="proj-app-filter" style="display:flex;gap:4px;flex-wrap:wrap;margin:4px 0 8px"></div>
+      <div id="proj-list"><div class="empty">프로젝트 현황을 불러오는 중…</div></div>
+      <div id="proj-recent" style="margin-top:8px"></div>
+    </section>
+    <section id="meta-loop-sec">
+      <h2>메타루프 자동검사 <span class="count" id="ml-count"></span></h2>
+      <div id="ml-body"><div class="empty">검사 결과를 불러오는 중…</div></div>
+      <div id="ad-line" style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(127,127,127,.2);font-size:12.5px;opacity:.9"></div>
+    </section>
+<script>
+(function(){
+  function _escTxt(v){ /* 261221-MD0042C 이름 표시는 글자·숫자일 때만, 덩어리·참값은 빈 값으로 */
+    if(v===null||v===undefined) return "";
+    var _t=typeof v;
+    if(_t==="string") return v;
+    if(_t==="number") return isFinite(v)?String(v):"";
+    return "";
+  }
+  function esc(s){return _escTxt(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+  function _setHtml(el,html){if(el&&el._lastHtml261220_11!==html){el._lastHtml261220_11=html;el.innerHTML=html;}} /* 261220-11 무변경 재그리기 막기 */
+  function _setText(el,txt){if(el&&el.textContent!==txt)el.textContent=txt;} /* 261220-11 */
+  var _mlSeq=0,_adSeq=0; // 261220-MD1941B 겹친 조회 순서
+  function _fetchT(url){ // 261220-MD2006E 시간 제한 // 261220-MD2136A 본문 다 읽을 때까지 타이머 유지
+    var _ctl=null,_tm=null,_p=null; /* 261220-MD2359C 동기 오류여도 실패 안내 길로 가요 */
+    var _done=function(v){if(_tm)clearTimeout(_tm);return v;};
+    var _fail=function(e){if(_tm)clearTimeout(_tm);throw e;};
+    try{ _ctl=(window.AbortController?new AbortController():null);
+    _tm=_ctl?setTimeout(function(){try{_ctl.abort()}catch(e){}},8000):null;
+    _p=fetch(url,{cache:"no-store",signal:_ctl?_ctl.signal:undefined}); }catch(e){ _p=Promise.reject(e); }
+    return Promise.resolve(_p).then(function(r){if(!r.ok)throw new Error(r.status);return r.json();}).then(_done,_fail); /* 261220-MD2359C */
+  }
+  var _mlTries=0,_adTries=0; var _mlRetryT=null,_adRetryT=null; /* 261221-MD0048B 재시도는 종류마다 한 사슬만 */ // 261220-MD2059D 늦은 자리 재시도
+  function load(){
+    if(!document.getElementById("ml-body")){if(_mlRetryT)return; if(_mlTries++<20)_mlRetryT=setTimeout(function(){_mlRetryT=null;load();},500);return;} /* 261221-MD0048B */ // 261220-MD2059D 자리 생긴 뒤 읽어요
+    _mlTries=0; if(_mlRetryT){clearTimeout(_mlRetryT);_mlRetryT=null;} /* 261221-MD0048B */
+    var _my=++_mlSeq; // 261220-MD1941B
+    _fetchT("/meta_loop_status.json").then(function(d){ // 261220-MD2136A
+      if(_my!==_mlSeq)return; // 261220-MD1941B 옛 응답이 새 숫자 덮지 않음
+      if(!d||typeof d!=="object"||Array.isArray(d))throw new Error("meta shape"); // 261220-MD1902D
+      var _arr=function(v){return Array.isArray(v)?v:[]}; // 261220-MD1902D
+      var _num=function(v){return (typeof v==="number"&&isFinite(v)&&v>0)?Math.round(v):0}; // 261220-MD2253C 음수·소수·불리언은 0으로
+      var _cnt=function(v){return (typeof v==="number"&&isFinite(v)&&v>0)?Math.round(v):0}; // 261220-MD2253C 숫자 타입만 표시
+      var bad=_num(d.confirmed)>0, obs=_num(d.observations); // 261220-MD1902D
+      var _tsTxt=function(v){ if(typeof v!=="string")return ""; var m=v.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/); if(!m)return ""; var dt=new Date(Date.UTC(+m[1],+m[2]-1,+m[3],+m[4],+m[5])); if(dt.getUTCFullYear()!==+m[1]||dt.getUTCMonth()!==+m[2]-1||dt.getUTCDate()!==+m[3]||dt.getUTCHours()!==+m[4]||dt.getUTCMinutes()!==+m[5])return ""; return v.slice(5,16).replace("T"," "); }; /* 261221-MD0060B 없는 날짜는 시각으로 보이지 않아요 */
+      var _mc=document.getElementById("ml-count"); _setText(_mc, // 261220-MD1941B
+        _tsTxt(d.ts)+" · "+(d.mode==="full"?"전수":"가벼운 검사")+" · "+_num(d.rounds)+"회차"); // 261220-MD2253C /* 261221-MD0060B */
+      var bar=function(n,c){var w=Math.min(100,Math.max(0,(typeof n==="number"&&isFinite(n)?n:0)*20)); return '<span style="display:block;height:100%;width:'+w+'%;background:'+c+'"></span>'};
+      var q=(d.queue&&typeof d.queue==="object"&&!Array.isArray(d.queue))?d.queue:null; // 261220-MD1902D
+      var _txt=function(v){return (typeof v==="string"&&v.trim())?v.trim():((typeof v==="number"&&isFinite(v))?String(v):"")}; // 261220-MD2313D 덩어리·무한 숫자는 글자로 찍지 않아요
+      var excl=_arr(d.apps_excluded).filter(function(x){return x&&typeof x==="object"&&!Array.isArray(x)&&_txt(x.app)}).map(function(x){return esc(_txt(x.app))+(_txt(x.reason)?'('+esc(_txt(x.reason))+')':"")}).join(" · "); // 261220-MD2313D
+      var qHtml="";
+      if(q){
+        var hr=(q.hold_reasons&&typeof q.hold_reasons==="object"&&!Array.isArray(q.hold_reasons))?q.hold_reasons:{}; // 261220-MD1902D
+        qHtml='<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(127,127,127,.2);font-size:12.5px;display:flex;flex-direction:column;gap:4px">'
+          +'<div>제안함 <b>'+_cnt(q.proposal_total)+'건</b> (+보강요청 '+_cnt(q.proposal_supplement)+'건) · '
+          +'결정 필요 <b style="color:var(--err-ink,#dc2626)">'+_cnt(q.proposal_decision)+'건</b> · '
+          +'검토할 제안 <b>'+_cnt(q.proposal_review)+'건</b> · '
+          +'오래된 것(3일+) <b>'+_cnt(q.proposal_stale)+'건</b></div>'
+          +'<div>검사 시점 멈춤 <b>'+_cnt(q.hold_total)+'건</b> · '
+          +'결정 필요 <b>'+_cnt(q.hold_decision)+'건</b> · '
+          +'풀기 가능 <b>'+_cnt(q.hold_releasable)+'건</b> · '
+          +'사유(선행 '+_cnt(hr["선행"])+' · 결정 '+_cnt(hr["결정"])+' · 날짜 '+_cnt(hr["날짜"])+' · 기타 '+_cnt(hr["기타"])+')</div>'
+          +'<div><small>대기 '+_cnt(q.wait_count)+' / 동적 상한 '+((typeof q.wait_cap==="number"&&isFinite(q.wait_cap)&&q.wait_cap>=0)?Math.round(q.wait_cap):20)+'건 (빈손 담당자 '+_cnt(q.idle_workers)+'명 연동)</small></div>' // 261220-MD2313D 상한 0을 20으로 바꾸지 않아요
+          +'</div>';
+      }
+      var _mb=document.getElementById("ml-body"); if(_mb){if(_mb.dataset)_mb.dataset.mwLoaded="1"; _setHtml(_mb, // 261220-MD2048D 본 숫자 표시 // 261220-MD1941B
+        
+        '<div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px">'
+        +'<span>확정 고장 <b style="color:'+(bad?"var(--err-ink,#dc2626)":"var(--ok-ink,#15803d)")+'">'+_num(d.confirmed)+'건</b></span>'
+        +'<span>관찰 <b>'+obs+'건</b></span>'
+        +'<span>열린 고장 <b>'+_num(d.open_defects)+'건</b></span>'
+        +'<span>고쳐진 것 <b>'+_num(d.resolved)+'건</b></span>'
+        +'<span>다시 열린 티켓 <b>'+_arr(d.reopened).length+'건</b></span></div>'
+        +'<span style="display:flex;height:10px;border-radius:5px;overflow:hidden;background:rgba(127,127,127,.18);margin:6px 0">'
+        +bar(_num(d.confirmed),"#dc2626")+bar(obs,"#d97706")+'</span>' // 261220-MD2313D 막대도 표시 개수와 같은 값으로
+        +'<small>검사한 앱 '+esc(_arr(d.apps_checked).map(_txt).filter(Boolean).join(" · "))+'</small>' // 261220-MD2313D
+        +(excl?'<div><small>검사 제외 앱: '+excl+'</small></div>':"")
+        +((_arr(d.tickets).map(_txt).filter(Boolean).length)?'<div><small>발행 티켓 '+esc(_arr(d.tickets).map(_txt).filter(Boolean).join(", "))+'</small></div>':"") // 261220-MD2313D
+        +qHtml);}
+    }).catch(function(){if(_my!==_mlSeq)return; var _mb2=document.getElementById("ml-body"); if(_mb2&&_mb2.dataset&&_mb2.dataset.mwLoaded)return; _setHtml(_mb2,'<div class="empty">메타루프 검사 결과를 못 불러왔어요</div>')}); // 261220-11
+  }
+  load(); setInterval(function(){if(!document.hidden)load();},60000); // 261220-MD2006E 숨긴 화면 쉼
+  function loadAd(){if(!document.getElementById("ad-line")){if(_adRetryT)return; if(_adTries++<20)_adRetryT=setTimeout(function(){_adRetryT=null;loadAd();},500);return;} _adTries=0; if(_adRetryT){clearTimeout(_adRetryT);_adRetryT=null;} /* 261221-MD0048B */ var _myAd=++_adSeq; // 261220-MD2059D 늦은 줄 재시도
+    _fetchT("/auto_discovery_status.json").then(function(d){ // 261220-MD2136A
+    if(_myAd!==_adSeq)return; var _al=document.getElementById("ad-line"); if(_al&&_al.dataset)_al.dataset.mwLoaded="1"; _setText(_al, // 261220-MD2048D // 261220-MD1941B
+      "🤖 "+((d&&typeof d==="object"&&typeof d.line==="string"&&d.line)||"자율 발굴 기록 없음")); // 261220-MD1902D
+  }).catch(function(){if(_myAd!==_adSeq)return; var _al2=document.getElementById("ad-line"); if(_al2&&_al2.dataset&&_al2.dataset.mwLoaded)return; if(_al2&&_al2.textContent!=="")_al2.textContent="";});} // 261220-MD2048D 실패해도 옛 줄 유지 // 261220-MD1941B
+  loadAd(); setInterval(function(){if(!document.hidden)loadAd();},60000); // 261220-MD2006E 숨긴 화면 쉼
+  var _visQ=false; /* 261221-MD0054B 돌아오기 다시 읽기 예약은 한 개만 */
+  document.addEventListener("visibilitychange",function(){if(document.hidden||_visQ)return;_visQ=true;setTimeout(function(){_visQ=false;if(!document.hidden){load();loadAd();}},0);}); // 261220-MD2059D 돌아오면 바로 다시 읽어요 /* 261221-MD0054B 신호가 몰려도 한 번만 다시 읽어요 */
+})();
+</script>
+<!-- 261220-MD1941B -->
+
+<script>
+(function(){
+  // 261221-MD0021D: 이름 칸이 {name:...} 같은 덩어리여도 "[object Object]" 대신 읽을 글자를 고른다
+  function _txt(v){ /* 261221-MD0062B 공백·무한 숫자·참값은 읽을 글자가 아니에요 */
+    if(v===null||v===undefined||typeof v==="boolean") return "";
+    if(typeof v==="number") return isFinite(v) ? String(v) : "";
+    if(typeof v==="object"){
+      var _k=["name","title","label","project","text","id"];
+      for(var _i=0;_i<_k.length;_i++){ var _v=v[_k[_i]]; if(typeof _v==="string"&&_v.trim()) return _v.trim(); if(typeof _v==="number"&&isFinite(_v)) return String(_v); }
+      if(Array.isArray(v)) return v.map(_txt).filter(Boolean).join(" ");
+      return "";
+    }
+    return String(v).trim();
+  }
+  function esc(s){return _txt(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+  function _setHtml(el,html){if(el&&el._lastHtml261220_11!==html){el._lastHtml261220_11=html;el.innerHTML=html;}} /* 261220-11 무변경 재그리기 막기 */
+  function _setText(el,txt){if(el&&el.textContent!==txt)el.textContent=txt;} /* 261220-11 */
+  function _bt(v){return (typeof v==="boolean")?"":_txt(v)} // 261221-MD0041C 참값은 읽을 글자가 아니에요
+  function _grp(p){return _bt(p&&p.app_group)||"기타"} // 261221-MD0021D 261221-MD0041C /* 261221-MD0062B */
+  function _num(v){return (typeof v==="number"&&isFinite(v)&&v>=0)?Math.round(v):0} // 261220-MD2305D 빈 값·참거짓·글자는 개수가 아니에요
+  var APP_ORDER=["전체","뮤직","투자","뉴스","공부","협업","교번","업무메뉴얼","대시보드","기타"];
+  var curApp="전체", curProjIdx=-1, curProjKey="", curStateFilter="전체", allProjects=[], totalCount=0; // 261220-MD2126D 선택은 순번이 아니라 프로젝트로 기억해요
+  function projKey(p){return p?(_grp(p)+"|"+_bt(p.project)):""} // 261221-MD0041C
+
+  function badgeBtn(idx, stKey, label, cnt, bg, fg){
+    var active=(curProjIdx===idx && curStateFilter===stKey);
+    var ring=active?'outline:2px solid '+fg+';outline-offset:1px;font-weight:700;':'';
+    return '<button type="button" class="proj-st-badge" data-proj-idx="'+idx+'" data-proj-st="'+esc(stKey)+'" '
+      +'style="display:inline-flex;align-items:center;gap:3px;padding:3px 8px;border-radius:999px;border:1px solid '+bg+';background:'+bg+';color:'+fg+';font-size:11px;cursor:pointer;line-height:1.3;'+ring+'">'
+      +esc(label)+' <b>'+cnt+'</b></button>';
+  }
+
+  function renderDetail(){
+    var box=document.getElementById("proj-recent");
+    if(!box) return; // 261220-MD1910C
+    if(curProjIdx<0 || !allProjects[curProjIdx]){ _setHtml(box,""); return; }
+    var p=allProjects[curProjIdx];
+    var _rawItems=Array.isArray(p.items)&&p.items.length?p.items:(Array.isArray(p.recent)?p.recent:[]); // 261220-MD1854D
+    var items=_rawItems.filter(function(r){return r&&typeof r==="object";});
+    var filtered=items.filter(function(r){
+      if(curStateFilter==="전체") return true;
+      if(curStateFilter==="막힘") return !!(r.blocked || r.state==="보류");
+      if(curStateFilter==="멈춤") return !!r.stalled;
+      return r.state===curStateFilter;
+    });
+    var _repId=(p.rep&&typeof p.rep==="object"&&typeof p.rep.id!=="boolean")?_txt(p.rep.id).trim():""; // 261221-MD0040B 대표는 읽을 글자가 있을 때만 보여요
+    var repHtml=_repId
+      ? '<span style="display:inline-block;padding:2px 7px;border-radius:999px;background:var(--cc-blue-bg);color:var(--cc-blue);font-size:11px;margin-left:6px">대표 '+esc(_repId)+'</span>' /* 261221-MD0040B */
+      : '<span style="display:inline-block;padding:2px 7px;border-radius:999px;background:var(--cc-soft);color:var(--cc-muted);font-size:11px;margin-left:6px">대표 미지정</span>';
+    var head='<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--cc-line,#ccc);border-radius:10px;background:var(--cc-card,#fff)">'
+      +'<div style="font-size:13px"><b>'+esc(_bt(p.project))+'</b> <!-- 261221-MD0041C --> · <span>'+esc(curStateFilter)+' ('+filtered.length+'건)</span>'+repHtml+'</div>'
+      +'<button type="button" id="proj-detail-close" style="padding:2px 8px;border:1px solid var(--cc-line,#ccc);border-radius:6px;background:transparent;color:inherit;font-size:11px;cursor:pointer">닫기</button>';
+    if(!filtered.length){
+      _setHtml(box,head+'<div style="width:100%;font-size:12px;opacity:.75;margin-top:6px">선택한 상태('+esc(curStateFilter)+') 티켓이 없어요.</div></div>');
+    } else {
+      var rows=filtered.slice(0,20).map(function(r){
+        var tags='';
+        if(r.is_rep) tags+=' <span style="padding:1px 5px;border-radius:4px;background:var(--cc-blue-bg);color:var(--cc-blue);font-size:10px">대표</span>';
+        if(r.stalled) tags+=' <span style="padding:1px 5px;border-radius:4px;background:var(--cc-red-bg);color:var(--cc-red);font-size:10px">멈춤 30분+</span>';
+        var _dep=(typeof r.depends_on==="boolean")?"":_txt(r.depends_on).trim(); if(_dep){ // 261221-MD0040B 선행은 읽을 글자만 배지로 보여요 261221-MD0040B
+          tags+=' <span style="padding:1px 5px;border-radius:4px;background:'+(r.dep_done?'var(--cc-green-bg);color:var(--cc-green)':'var(--cc-amber-bg);color:var(--cc-amber)')+';font-size:10px">선행 '+esc(_dep)+(r.dep_done?' 완료':' 대기')+'</span>';
+        }
+        var _br=(typeof r.blocked_reason==="boolean")?"":_txt(r.blocked_reason).slice(0,24); if(_br) tags+=' <span style="padding:1px 5px;border-radius:4px;background:var(--cc-soft);color:var(--cc-ink);font-size:10px">'+esc(_br)+'</span>'; // 261221-MD0039B 막힘 이유는 읽을 글자만 보여요 261221-MD0039B
+        return '<li style="margin:4px 0;font-size:12px;line-height:1.4;overflow-wrap:anywhere">['+esc(_bt(r.state))+'] <code>'+esc(_bt(r.id))+'</code> '+esc(_bt(r.title))+tags+'</li>'; // 261221-MD0041C
+      }).join("");
+      _setHtml(box,head+'<ul style="width:100%;margin:6px 0 0;padding-left:18px">'+rows+'</ul></div>');
+    }
+    var cb=document.getElementById("proj-detail-close");
+    if(cb&&!cb._bound261220_11){cb._bound261220_11=1; cb.addEventListener("click",function(){curProjIdx=-1;curProjKey="";curStateFilter="전체";renderList();renderDetail();});} // 261220-11 중복 바인딩 막기
+  }
+
+  function renderAppFilter(){
+    var fbox=document.getElementById("proj-app-filter");
+    if(!fbox) return;
+    var present={};
+    (Array.isArray(allProjects)?allProjects:[]).forEach(function(p){if(p&&typeof p==="object")present[_grp(p)]=true;}); // 261220-MD1910C
+    var tabs=APP_ORDER.filter(function(a){return a==="전체" || present[a];});
+    var _fHtml=tabs.map(function(a){
+      var on=(a===curApp);
+      return '<button type="button" class="proj-app-btn" data-app="'+esc(a)+'" style="padding:4px 9px;border-radius:999px;border:1px solid '+(on?'#2563eb':'var(--cc-line,#ccc)')+';background:'+(on?'#2563eb':'var(--cc-card,#fff)')+';color:'+(on?'#fff':'inherit')+';font-size:11px;cursor:pointer">'+esc(a)+'</button>';
+    }).join("");
+    if(fbox._lastHtml261220_11===_fHtml) return; _setHtml(fbox,_fHtml); /* 261220-11 */
+    fbox.querySelectorAll(".proj-app-btn").forEach(function(b){
+      b.addEventListener("click",function(){
+        curApp=b.getAttribute("data-app")||"전체";
+        curProjIdx=-1; curProjKey=""; curStateFilter="전체"; // 261220-MD2126D
+        renderAppFilter(); renderList(); renderDetail();
+      });
+    });
+  }
+
+  function renderList(){
+    var _projects=Array.isArray(allProjects)?allProjects:[]; // 261220-MD1854D
+    var list=_projects.map(function(p,i){return {p:p,i:i};}).filter(function(x){return x.p&&typeof x.p==="object";}).filter(function(x){
+      return curApp==="전체" || _grp(x.p)===curApp;
+    });
+    var seg=function(n,tot,c){var _t=_num(tot);var w=_t?Math.min(100,_num(n)/_t*100):0;return w>0?'<span style="display:block;height:100%;width:'+w+'%;background:'+c+'"></span>':''}; // 261220-MD2305D 막대가 전체를 넘지 않아요
+    var html=list.map(function(x){
+      var p=x.p, i=x.i;
+      var done=(typeof p.progress_pct==="number"&&isFinite(p.progress_pct))?Math.max(0,Math.min(100,Math.round(p.progress_pct))):(_num(p.total)?Math.min(100,Math.round(_num(p["완료"])/_num(p.total)*100)):0); // 261220-MD2305D 진행률은 100을 넘지 않아요
+      var blocked=(typeof p["막힘"]==="number"&&isFinite(p["막힘"]))?_num(p["막힘"]):_num(p["보류"]); // 261220-MD1910C
+      var stalled=_num(p["멈춤"]); // 261220-MD1910C
+      var depCnt=_num(p.dep_count); // 261220-MD1910C
+      var _repId=(p.rep&&typeof p.rep==="object"&&typeof p.rep.id!=="boolean")?_txt(p.rep.id).trim():""; // 261221-MD0040B
+      var repTag=_repId
+        ? '<span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--cc-blue-bg);color:var(--cc-blue)">대표 '+esc(_repId)+'</span>' /* 261221-MD0040B */
+        : '<span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--cc-soft);color:var(--cc-muted)">대표 미지정</span>';
+      var depTag=depCnt>0?'<span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--cc-amber-bg);color:var(--cc-amber)">선행연결 '+depCnt+'</span>':'';
+      var stallBadge=stalled>0?badgeBtn(i,"멈춤","멈춤",stalled,"var(--cc-red-bg)","var(--cc-red)"):'';
+      return '<div style="margin:6px 0;padding:10px;border:1px solid var(--cc-line,#ccc);border-radius:10px;background:var(--cc-card,#fff);box-sizing:border-box">'
+        +'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">'
+        +'<button type="button" data-proj="'+i+'" style="border:0;background:transparent;color:inherit;padding:0;font-size:14px;font-weight:700;cursor:pointer;text-align:left">'+esc(_bt(p.project))+' <!-- 261221-MD0041C --> <span style="font-weight:400;font-size:11px;opacity:.7">('+esc(_grp(p))+')</span></button>'
+        +'<span style="font-size:12px"><b>진행률 '+done+'%</b> · '+_num(p.total)+'건</span></div>'
+        +'<div style="display:flex;gap:5px;flex-wrap:wrap;margin:5px 0">'+repTag+depTag+'</div>'
+        +'<div class="proj-progress-bar" role="progressbar" aria-label="프로젝트 진행 막대" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+done+'" title="완료 '+ _num(p["완료"]) +' · 진행 '+_num(p["진행중"])+' · 대기 '+_num(p["대기"])+' · 보류 '+_num(p["보류"])+'" style="display:flex;height:9px;border-radius:5px;overflow:hidden;background:rgba(127,127,127,.16);margin:6px 0">'
+        +seg(p["완료"],p.total,"#15803d")+seg(p["진행중"],p.total,"#2563eb")+seg(p["대기"],p.total,"#d97706")+seg(p["보류"],p.total,"#6b7280")+'</div>'
+        +'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">'
+        +badgeBtn(i,"대기","대기",_num(p["대기"]),"var(--cc-amber-bg)","var(--cc-amber)")
+        +badgeBtn(i,"진행중","진행",_num(p["진행중"]),"var(--cc-blue-bg)","var(--cc-blue)")
+        +badgeBtn(i,"막힘","막힘",blocked,"var(--cc-soft)","var(--cc-ink)")
+        +stallBadge
+        +badgeBtn(i,"완료","완료",_num(p["완료"]),"var(--cc-green-bg)","var(--cc-green)")
+        +'</div></div>';
+    }).join("");
+    var _pl=document.getElementById("proj-list"); var _plHtml=html||'<div class="empty">표시할 프로젝트가 없어요</div>'; if(_pl&&_pl._lastHtml261220_11===_plHtml) return; _setHtml(_pl,_plHtml); /* 261220-11 무변경이면 목록·리스너 재그리기 생략 */
+    document.querySelectorAll("[data-proj]").forEach(function(btn){
+      btn.addEventListener("click",function(){
+        var _pj=(btn.getAttribute("data-proj")||"").trim(); if(!/^\d+$/.test(_pj)) return; curProjIdx=Number(_pj); /* 261221-MD0068A 빈 프로젝트 순번이 0번으로 둔갑해 첫 프로젝트가 골라지던 것 방지 */
+        curProjKey=projKey(allProjects[curProjIdx]); // 261220-MD2126D
+        curStateFilter="전체";
+        renderList(); renderDetail();
+      });
+    });
+    document.querySelectorAll(".proj-st-badge").forEach(function(btn){
+      btn.addEventListener("click",function(){
+        var _pi=(btn.getAttribute("data-proj-idx")||"").trim(); if(!/^\d+$/.test(_pi)) return; var idx=Number(_pi); /* 261221-MD0068A */
+        var st=btn.getAttribute("data-proj-st")||"전체";
+        if(curProjIdx===idx && curStateFilter===st){ curStateFilter="전체"; }
+        else { curProjIdx=idx; curProjKey=projKey(allProjects[idx]); curStateFilter=st; } // 261220-MD2126D
+        renderList(); renderDetail();
+      });
+    });
+  }
+
+  var _projSeq=0; // 261220-MD2006C 겹친 조회 순서
+  function loadProjects(){
+    var _my=++_projSeq;
+    var _ctl=null,_tm=null,_p=null; /* 261220-MD2366C 동기 오류여도 실패 안내 길로 가요 */
+    try{ _ctl=(window.AbortController?new AbortController():null);
+    _tm=_ctl?setTimeout(function(){try{_ctl.abort()}catch(e){}},8000):null; // 261220-MD2006C 시간 제한
+    _p=fetch("/api/projects",{cache:"no-store",signal:_ctl?_ctl.signal:undefined}); }catch(e){ _p=Promise.reject(e); }
+    Promise.resolve(_p).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){ if(_tm)clearTimeout(_tm); /* 261220-MD2146A 본문 다 읽은 뒤에야 타이머 해제 */ /* 261220-MD2366C */
+      if(_my!==_projSeq)return;
+      allProjects=(d&&Array.isArray(d.projects))?d.projects.filter(function(p){return p&&typeof p==="object";}):[];
+      totalCount=(d&&typeof d.total==="number"&&isFinite(d.total)&&d.total>=0)?Math.round(d.total):allProjects.length;
+      var _pc=document.getElementById("proj-count"); _setText(_pc,"전체 "+totalCount+"건 · "+allProjects.length+"개 프로젝트"); /* 261220-11 */
+      if(curProjKey){ var _found=-1; for(var _i=0;_i<allProjects.length;_i++){ if(projKey(allProjects[_i])===curProjKey){_found=_i;break;} } if(_found>=0){curProjIdx=_found;}else{curProjIdx=-1;curProjKey="";curStateFilter="전체";} } // 261220-MD2126D 순서 바뀌어도 같은 프로젝트 유지
+      else if(curProjIdx>=allProjects.length){curProjIdx=-1;curStateFilter="전체";} // 261220-MD2038F 범위 밖 선택 초기화
+      renderAppFilter();
+      renderList();
+      renderDetail(); // 261220-MD2038F 상세도 새 자료로
+    }).catch(function(){if(_tm)clearTimeout(_tm);if(_my!==_projSeq)return;if(allProjects.length)return;var _pl2=document.getElementById("proj-list"); _setHtml(_pl2,'<div class="empty">프로젝트 현황을 못 불러왔어요</div>')}); // 261220-MD2038F 실패해도 옛 목록 유지
+  }
+  var _projQ=false; /* 261221-MD0053B 다시 읽기 예약은 한 개만 */
+  loadProjects();
+  window.addEventListener('kr:soft-refresh',function(){if(_projQ)return;_projQ=true;setTimeout(function(){_projQ=false;loadProjects();},0);}); // 261220-MD2006C 새로고침 뒤 최신 현황 /* 261221-MD0053B 신호가 몰려도 한 번만 다시 읽어요 */
+})();
+</script>
+<!-- 261220-MD1910C -->
+<!-- 261220-MD2006C -->
+
+    <section>
+      <h2>지금 오가는 말 <span class="count" id="gl-chat-count"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="chat">대화 전체</button></h2>
+      <div class="sub2">에이전트끼리 방금 주고받은 말입니다. 직접 한마디 하시려면 대화 탭을 누르세요.</div>
+      <div class="chlist" id="gl-chat"><div class="empty">대화를 불러오는 중…</div></div>
+    </section>
+
+    <section>
+      <div class="kpi" id="home-kpi">
+        <div class="k"><div class="v">–</div><div class="l">불러오는 중</div></div>
+      </div>
+    </section>
+
+    <section id="home-alert-sec" style="display:none">
+      <h2>확인할 일 <span class="count" id="alert-count"></span></h2>
+      <div class="sub2">심각한 고장과 확인이 필요한 항목만 표시합니다. 정상이면 나오지 않습니다.</div>
+      <div id="alert-list"></div>
+    </section>
+
+    <section>
+      <h2>지금 처리할 일 <span class="count" id="todo-count"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="tasks">전체 보기</button></h2>
+      <div class="sub2">실패·긴급·진행·검증은 모두 바로 보이고, 일반·순서 대기는 접어 둡니다.</div>
+      <div class="rows" id="home-todo"><div class="empty">작업을 불러오는 중…</div></div>
+    </section>
+
+    <section>
+      <h2>최근 작업 활동 <span class="count" id="home-ev-count"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="log">기록 전체</button></h2>
+      <ul id="home-events"><li class="empty">불러오는 중…</li></ul>
+    </section>
+
+    <section>
+      <h2>시스템 상태 <a href="#" onclick="window.open(location.protocol+'//'+location.hostname+':8092','_blank');return false" style="font-size:.72rem;font-weight:600;margin-left:8px;color:#2563EB;text-decoration:none">📜 실시간 도커 로그 ↗</a> <span class="count" id="home-sys-at"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="system">시스템</button></h2>
+      <div class="sgrid" id="home-sys"><div class="empty">서버 지표를 불러오는 중…</div></div>
+    </section>
+
+    <section>
+      <h2>작업 통계 <span class="count">생명주기 기준 · 전체와 최근 24시간을 구분</span></h2>
+      <div class="sgrid" id="home-stats"><div class="empty">집계를 불러오는 중…</div></div>
+    </section>
+  </div>
+
+  <!-- ============ 작업관리 ============ -->
+  <!-- ============ 생활앱 (261217-9932 · 모듈 자동 로더) ============ -->
+  <div class="pane" id="pane-life">
+    <div class="life-head">
+      <b>생활앱</b>
+      <span id="life-sum">불러오는 중…</span>
+      <button type="button" id="life-refresh" title="지금 다시 읽기">새로고침</button>
+    </div>
+    <div id="life-mods" aria-live="polite"><p class="life-empty">생활앱 정보를 불러오는 중이에요.</p></div>
+  </div>
+  <div class="pane" id="pane-tasks">
+    <section>
+      <h2>작업관리 <span class="count" id="tasks-sum"></span></h2>
+      <div class="flowbar" id="tasks-flow"></div>
+      <div class="sub2" id="tasks-note">긴급·실패·진행·검증·대기를 한 순서로 보여 줍니다. 완료는 최근 10건만 기본 노출합니다.</div>
+      <div id="tasks-groups"><div class="empty">작업을 불러오는 중…</div></div>
+    </section>
+
+    <section><h2>통합 검색 · 개인 사서</h2><div class="tools">
+        <input id="q" type="search" placeholder="작업 · NAS 자료 통합 검색 (번호 · 제목 · 내용 · 담당자)" autocomplete="off">
+        <select id="f-life">
+          <option value="">상태 전체</option>
+          <option value="urgent">안 됨·멈춤</option>
+          <option value="진행">하는 중</option>
+          <option value="검증">검사 기다리는 일</option>
+          <option value="대기">아직 시작 전</option>
+          <option value="완료">다 끝낸 일</option>
+        </select>
+        <button type="button" class="btn ghost mini" id="f-today" aria-pressed="false"
+          title="오늘 접수했거나 오늘 끝난 작업만 모아 봅니다">오늘 작업 <b id="f-today-n">0</b></button>
+      </div>
+      <div id="librarian-box" style="display:none;margin-top:10px"></div>
+    </section>
+    <section id="muse-sec" style="display:none">
+      <h2>뮤즈 지시 복사 <span class="count" id="muse-count"></span></h2>
+      <p class="sub2" style="margin-top:0">뮤즈 대기 티켓을 눌러 복사한 뒤 지우 님이 뮤즈 채팅창에 붙여넣습니다. 파일 시스템은 뮤즈가 직접 만지지 않습니다.</p>
+      <ul id="muse"></ul>
+      <div style="margin-top:10px"><button type="button" class="btn big" id="copy-all">대기 건 전체 복사</button></div>
+    </section>
+  </div>
+
+  <!-- ============ 에이전트 ============ -->
+  <div class="pane" id="pane-agents">
+    <section>
+      <div class="tp" id="ag-pipe"></div>
+      <h2>에이전트 관제 <span class="count" id="ag-sum"></span></h2>
+      <div class="sub2">총괄팀 6명(피클1·피클2·뮤즈1·뮤즈2·뮤즈3·제미나이 에이전트) · 실행팀 9명(키링1·키링2·키링3·키링4·키링5·피클3·피클4·제미나이 AUTO1·제미나이 AUTO2) · 지원팀 5명(헤르메스·헤르메스2·큐잉1·큐잉2·큐잉3), 모두 20명입니다. 카드마다 소속 배지와 최근에 끝낸 일 3건을 보여 줍니다. 카드마다 마지막 활동·오늘 완료·상태(일감을 들고 있거나 최근 20분 활동이면 작업 중, 20~60분이면 대기 중, 60분을 넘기면 쉬는 중)를 함께 봅니다. 카드마다 소속 배지와 최근에 끝낸 일 3건을 보여 줍니다. 카드마다 마지막 활동·오늘 완료·상태(일감을 들고 있거나 최근 20분 활동이면 작업 중, 20~60분이면 대기 중, 60분을 넘기면 쉬는 중)를 함께 봅니다.</div>
+      <div class="acards" id="agents-full"><div class="empty">에이전트 현황을 불러오는 중…</div></div>
+    </section>
+    <section>
+      <h2>지표 기준</h2>
+      <ul class="rows" id="ag-defs"></ul>
+    </section>
+  </div>
+
+  <!-- ============ 대화 (261212-194, 시각화·한글화 261212-316) ============ -->
+  <div class="pane" id="pane-chat">
+    <section>
+      <h2>에이전트 대화 <span class="count" id="ch-sum"></span><span class="spacer"></span><span class="sub2" id="ch-at" style="margin:0"></span></h2>
+      <div id="ch-fold" style="display:none;margin:-4px 0 8px"></div>
+      <div class="sub2">에이전트들이 서로 주고받은 말을 실시간으로 봅니다. 말은 기록 파일에 그대로 쌓입니다. 아래 이름을 누르면 그 사람의 말만 골라 봅니다.</div>
+      <div class="chatwrap">
+        <div class="chrows" id="ch-agents"></div>
+        <button type="button" class="btn big chback" id="ch-back" style="display:none">전체 대화로 돌아가기</button>
+        <div class="chlist" id="ch-list"><div class="empty">대화를 불러오는 중…</div></div>
+        <div class="writebox ch-compose"><div class="ch-compose-h">말 보내기</div>
+        <div class="ch-presets" id="ch-presets" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"><button type="button" class="btn mini" data-ch-preset="진행 상황">진행 상황</button><button type="button" class="btn mini" data-ch-preset="막힌 이유">막힌 이유</button><button type="button" class="btn mini" data-ch-preset="다음 티켓 처리">다음 티켓 처리</button><button type="button" class="btn mini" data-ch-preset="검수 결과">검수 결과</button></div>
+        <form class="chform" id="ch-form" autocomplete="off">
+          <select id="ch-to" aria-label="받는 사람"></select>
+          <select id="ch-level" aria-label="긴급도">
+            <option value="next">다음 차례에 읽기</option>
+            <option value="now">바로 깨우기</option>
+            <option value="digest">모아보기</option>
+          </select>
+          <input id="ch-input" type="text" maxlength="1000" placeholder="에이전트에게 한마디" aria-label="보낼 말">
+          <button type="submit" class="btn mini" id="ch-send">보내기</button>
+        </form>
+        <div class="ch-compose-note">바로 깨우기는 받는 팀 대표 한 명만 깨웁니다. 읽음과 답장은 이 대화에 표시됩니다.</div></div>
+      </div>
+    </section>
+  </div>
+
+
+  <div class="chviz" id="ch-viz">
+          <div class="chcard">
+            <h4>누가 누구에게 말하나 <span class="cnt" id="ch-map-cnt"></span> <button type="button" id="ch-graph-mode" onclick="toggleChGraphMode()" style="margin-left:6px;font-size:11px;padding:2px 8px;border:1px solid var(--cc-line,#d5d0c4);border-radius:99px;background:var(--cc-card,#fff);color:inherit;cursor:pointer">팀별 보기</button></h4>
+            <div id="ch-map"></div>
+          </div>
+          <div class="chcard">
+            <h4>누가 말을 많이 하나 <span class="cnt" id="ch-bar-cnt"></span></h4>
+            <div class="chbars" id="ch-bars"></div>
+          </div>
+          <div class="chcard">
+            <h4>언제 말이 많았나 <span class="cnt" id="ch-tl-cnt"></span></h4>
+            <div class="chtl" id="ch-tl"></div>
+          </div>
+        </div>
+  <!-- ============ 공지게시판 (2026-12-14 지우님 지시) ============ -->
+  <div class="pane" id="pane-notices">
+    <section>
+      <h2>공지게시판 <span class="count" id="nt-sum"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" id="nt-refresh">새로고침</button></h2>
+      <div class="sub2">팀 공지(공유 폴더의 공지 문서)와 여기서 쓴 글이 한 화면에 모입니다. 새 글은 공유 폴더 <b>공지게시판</b>에 파일로 남아 에이전트도 읽습니다.</div>
+      <details class="writebox"><summary>공지 쓰기</summary>
+      <form id="nt-form" autocomplete="off" class="nt-form">
+        <input id="nt-title" type="text" maxlength="120" placeholder="공지 제목" aria-label="공지 제목">
+        <textarea id="nt-text" rows="4" maxlength="4000" placeholder="내용을 적어 주세요 (에이전트들이 읽습니다)" aria-label="공지 내용"></textarea>
+        <div class="nt-form-acts"><button type="submit" class="btn mini" id="nt-send">공지 올리기</button><span id="nt-msg" class="meta"></span></div>
+      </form>
+      </details>
+      <div id="nt-board" class="nt-board"></div>
+      <div id="nt-list" class="nt-list"><div class="empty">공지를 불러오는 중…</div></div>
+    </section>
+  </div>
+
+
+  <!-- ============ 조사기록 (2026-12-14) ============ -->
+  <div class="pane" id="pane-research">
+    <section>
+      <h2>조사기록 <span class="count" id="rs-sum"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" id="rs-refresh">새로고침</button></h2>
+      <div class="sub2">직접 남긴 기록만이 아니라, 일하면서 쌓인 증거와 조사 저장소 요약까지 함께 보여 줍니다. 원본 자리는 카드 아래에 접어 둡니다.</div>
+      <div id="rs-usage" class="rs-usage" aria-live="polite"></div>
+      <details class="writebox"><summary>조사기록 쓰기</summary>
+      <form id="rs-form" autocomplete="off" class="nt-form">
+        <input id="rs-title" type="text" maxlength="120" placeholder="무엇을 조사했나요 (제목)" aria-label="조사 제목">
+        <textarea id="rs-text" rows="5" maxlength="8000" placeholder="무엇을 어떻게 확인했고, 결론이 무엇인지 적어 주세요" aria-label="조사 내용"></textarea>
+        <div class="nt-form-acts"><button type="submit" class="btn mini" id="rs-send">조사기록 남기기</button><span id="rs-msg" class="meta"></span></div>
+      </form>
+      </details>
+      <div id="rs-list" class="rs-list"><div class="empty">조사기록을 불러오는 중…</div></div>
+    </section>
+  </div>
+
+  <!-- ============ 작업기록 ============ -->
+  <div class="pane" id="pane-log">
+    <section>
+      <h2>작업기록 <span class="count" id="log-sum"></span></h2>
+      <div class="sub2">에이전트 연락·완료 보고·검증 이력을 시간순으로 봅니다.</div>
+      <div class="tools">
+        <select id="f-log">
+          <option value="">전체</option>
+          <option value="done">완료</option>
+          <option value="run">진행</option>
+          <option value="bad">실패·보류</option>
+        </select>
+      </div>
+      <ul id="log-events"><li class="empty">불러오는 중…</li></ul>
+    </section>
+    <section>
+      <h2>완료·보고 이력 <span class="count" id="log-done-count"></span></h2>
+      <div class="sub2">완료 칸으로 옮겨진 작업을 최근 순으로 봅니다. 항목을 누르면 티켓 본문이 열립니다.</div>
+      <div class="rows" id="log-done"><div class="empty">불러오는 중…</div></div>
+    </section>
+  </div>
+
+  <!-- ============ 시스템 ============ -->
+  <div class="pane" id="pane-system">
+    <section>
+      <h2>시스템 운영 <span class="count" id="sys-at"></span></h2>
+      <div class="sub2">서버·NAS·게이트웨이·자동 예약 상태입니다. 값 옆 시각은 실제 측정 시각입니다.</div>
+      <div class="sgrid" id="sys-grid"><div class="empty">지표를 불러오는 중…</div></div>
+    </section>
+    <section>
+      <h2>서비스 재시작</h2>
+      <div class="sub2">기존 확인 절차를 그대로 둡니다(누르면 한 번 더 확인).</div>
+      <div class="rsrow" id="rs-row"><span class="lbl">서비스</span></div>
+    </section>
+    <section>
+      <h2>최근 실행 기록 <span class="count" id="job-count"></span></h2>
+      <ul id="jobs"><li class="empty">불러오는 중…</li></ul>
+    </section>
+    <section>
+      <h2>운영 지표 상세 <span class="count" id="ops-count"></span></h2>
+      <ul id="ops"><li class="empty">불러오는 중…</li></ul>
+    </section>
+  </div>
+</main>
+
+<footer>
+  20초마다 자료만 새로 읽기(화면 안 갈아엎음) · <a href="/">대시보드</a> · <a href="/study.html">공부방</a><br>
+  화면에 쓰는 자료: 일감 목록 · 일꾼 상태 · 협업 상태 · 운영 상태
+</footer>
+<div class="toast" id="toast"></div>
+
+<!-- 티켓 상세 + 결과물(.md) 뷰어 -->
+<div class="sheet" id="ticket-sheet" onclick="if(event.target===this) closeTicket()">
+  <div class="sheet-in">
+    <div class="sheet-head">
+      <div class="txt">
+        <h2 id="tk-title">불러오는 중…</h2>
+        <div class="badges" id="tk-badges"></div>
+      </div>
+      <button class="sheet-close" onclick="closeTicket()" aria-label="닫기"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="dtabs" id="tk-tabs" style="display:none"></div>
+    <div class="sheet-body" id="tk-body"><div class="sheet-loading">티켓을 불러오는 중입니다…</div></div>
+  </div>
+</div>
+
+<script src="/static/js/collab.js?v=6a1ebd74"></script>
+<script src="/static/js/collab_note_ack.js?v=478a6dff"></script>
+<script src="/static/js/collab_note_ticket.js?v=15032991"></script>
+<script src="/static/js/collab-home.js?v=ac989c6d"></script>
+<script src="/static/js/dashboard-mobile.js?v=a1a33d72"></script>
+<script src="/static/js/collab-display.js?v=c20c9194"></script>
+<script src="/static/js/quality-card.js?v=9a7a2cac"></script>
+<script src="/static/js/structure-flow.js?v=b1e598e5"></script>
+<script src="/static/js/collab_debates.js?v=333d35b4"></script>
+<script src="/static/js/collab_ledger.js?v=53a6d631"></script>
+<script src="/static/js/display-settings.js?v=72bf8655"></script>
+<script src="/static/js/dashboard-features.js?v=fb014e71"></script>
+<style id="rs-usage-css">
+.rs-usage{margin:8px 0 12px;padding:10px 12px;border:1px solid var(--cc-line,#ddd6c8);border-radius:10px;background:var(--cc-card,#fff)}
+.rs-usage h4{margin:0 0 6px;font-size:.82rem;font-weight:600;color:var(--text,#333)}
+.rs-usage .nums{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.8rem;line-height:1.7}
+.rs-usage .nums b{font-size:.95rem}
+.rs-usage .none{color:var(--muted,#888)}
+.rs-usage .basis{margin-top:6px;font-size:.72rem;color:var(--muted,#888);line-height:1.6}
+.rs-usage .err{font-size:.78rem;color:#b4482e}
+</style>
+<script src="/static/js/collab-numbers.js?v=eed1ca26"></script>
+<script src="/static/js/collab-dynamic.js?v=cf231d00"></script>
+<!-- card-collapse 는 협업 화면에서 끈다: 카드마다 접기 버튼이 붙어 버튼이 넘친다 -->
+<script src="/static/js/dashboard-renewal.js?v=d976caee"></script>
+<script src="/static/js/collab-office.js?v=261220ui2"></script>
+<script src="/static/js/collab_agent_action.js?v=db2e08ef"></script>
+
+<script id="keyring-auto-refresh">
+/* [keyring-fix 2026-12-14] 예전엔 30초마다 location.reload() 로 화면 전체를 다시 그렸다.
+   그래서 제안함·결재함 버튼을 누르면 보던 내용이 사라지고 늦게 다시 떴다.
+   이제는 화면을 갈아엎지 않고 '자료만' 다시 읽으라고 알린다(각 화면이 부드럽게 갱신). */
+(function () {
+  var SEC = 20;
+  if (window.__krAutoRefresh) return;
+  window.__krAutoRefresh = true;
+  var _pending = false; // 261220-MD2119F 건너뛴 차례 기억
+  function _editing(){ var a = document.activeElement; return !!(a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable || (a.getAttribute && a.getAttribute('role') === 'textbox'))); } // 261220-MD2006A 편집칸 입력 중 새로고침 금지
+  function _fire(){ _pending = false; try { window.dispatchEvent(new CustomEvent("kr:soft-refresh")); } catch (e) {} }
+  setInterval(function () {
+    if (window.__sseUiAlive) return; // 261222-UI-LIVE-BOARD1: SSE 살아있으면 폴링 건너뜀(끊기면 즉시 재개)
+    if (document.hidden || _editing()) { _pending = true; return; } // 261220-MD2119F
+    _fire();
+  }, SEC * 1000);
+  function _catchUp(){ if (_pending && !document.hidden && !_editing()) _fire(); } // 261220-MD2119F 돌아오거나 입력 마치면 따라잡아요
+  document.addEventListener("visibilitychange", _catchUp);
+  var _catchT = null; /* 261221-MD0048C 따라잡기 예약은 한 개만 */
+  document.addEventListener("focusout", function(){ if (_catchT) return; _catchT = setTimeout(function(){ _catchT = null; _catchUp(); }, 200); }); /* 261221-MD0048C */
+})();
+</script>
+<script id="df-toggle-js">
+(function(){
+  var KEY = 'dfNoticeOpenV1'; var _tries = 0; var _open = null; var _bindT = null, _bindQ = false; /* 261221-MD0047C 재시도는 한 사슬만 */ // 261220-MD2320D 지금 접기펴기 상태 기억 // 261220-MD2119E 늦은 버튼 재시도
+  function bind(){ /* 261220-MD2000C 새로고침으로 요소가 갈려도 다시 붙어요 */
+    var wrap = document.getElementById('df-wrap'), btn = document.getElementById('df-toggle');
+    if (!wrap || !btn) { if (_bindT) return; if (_tries++ < 20) _bindT = setTimeout(function(){ _bindT = null; bind(); }, 500); return; } _tries = 0; if (_bindT) { clearTimeout(_bindT); _bindT = null; } /* 261221-MD0047C */ // 261220-MD2119E
+    function paint(open){ // 261220-MD2136D 상태 입히기를 먼저 정의해 갈린 줄도 붙여요
+      var w = document.getElementById('df-wrap') || wrap, b = document.getElementById('df-toggle') || btn; // 261220-MD2024E 쓸 때마다 새 요소
+      w.setAttribute('data-df-open', open ? '1' : '0');
+      b.setAttribute('aria-expanded', open ? 'true' : 'false');
+      b.textContent = open ? '접기' : '펴기';
+    }
+    if (_open === null) { var saved = '0'; try { saved = localStorage.getItem(KEY) || '0'; } catch(e) {} _open = saved === '1'; } // 261220-MD2320D 저장 실패해도 새로고침마다 접지 않아요
+    paint(_open);            /* 기본은 접힘, 펼친 상태를 기억한 경우에만 편다 */
+    function toggle(open){
+      _open = open; // 261220-MD2320D
+      paint(open);
+      try { localStorage.setItem(KEY, open ? '1' : '0'); } catch(e) {}
+    }
+    function bindEl(){ var el = document.getElementById('data-freshness'); if (el && !el.dataset.dfBound) { el.dataset.dfBound = '1'; el.addEventListener('click', function(){ var w = document.getElementById('df-wrap'); if (w && w.getAttribute('data-df-open') !== '1') toggle(true); }); } } // 261220-MD2136D 갈린 신선도 줄에도 다시 붙어요
+    if (btn.dataset.dfBound) { paint(_open); bindEl(); return; } // 261220-MD2320D 버튼이 그대로여도 지금 상태로 다시 입혀요
+    btn.dataset.dfBound = '1';
+    btn.addEventListener('click', function(){ toggle((document.getElementById('df-wrap') || wrap).getAttribute('data-df-open') !== '1'); }); // 261220-MD2024E
+    bindEl();
+  }
+  bind();
+  window.addEventListener('kr:soft-refresh', function(){ if (_bindQ) return; _bindQ = true; setTimeout(function(){ _bindQ = false; _tries = 0; bind(); }, 0); }); /* 261221-MD0047C */ /* 261220-MD2000C */ /* 261221-MD0012A 재시도를 다 써도 늦게 나타난 접기 버튼에 다시 붙어요 */
+})();
+</script>
+<!-- 261220-MD2000C -->
+
+<script id="data-freshness-js">
+(function(){
+  var _tries = 0; // 261220-MD2038D
+  function init(){
+  if (window.__dataFreshness) return;
+  var el = document.getElementById('data-freshness');
+  if (!el) { if (_tries++ < 20) setTimeout(init, 500); return; } // 261220-MD2038D 늦은 요소에도 시작
+  window.__dataFreshness = true;
+  var KEY = 'dataFreshnessLastGoodV1', STALE_MS = 180000, lastGood = null, timer = null;
+  try { lastGood = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch(e) {}
+  if (!lastGood || typeof lastGood !== 'object' || Array.isArray(lastGood) || !((typeof lastGood.at === 'number' && isFinite(lastGood.at)) || (typeof lastGood.at === 'string' && /^\d+(\.\d+)?$/.test(lastGood.at.trim()))) || +lastGood.at <= 0 || +lastGood.at > Date.now() + 60000 || !lastGood.counts || typeof lastGood.counts !== 'object' || Array.isArray(lastGood.counts)) lastGood = null; /* 261221-MD0056B 16진·지수·참값·목록 시각은 마지막 시각이 아니에요 */ if (lastGood) lastGood.at = +lastGood.at; /* 261221-MD0059B */ // 261220-MD1910D
+  function pad(n){ return (n < 10 ? '0' : '') + n; }
+  function hhmmss(ms){ var d = new Date(+ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); } /* 261221-MD0059B 숫자 글자 시각도 숫자로 읽어요 */
+  function ageText(ms){
+    var s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 10) return '방금';
+    if (s < 60) return s + '초 전';
+    if (s < 3600) return Math.floor(s / 60) + '분 전';
+    if (s < 86400) return Math.floor(s / 3600) + '시간 전';
+    return Math.floor(s / 86400) + '일 전';
+  }
+  function _cnt(v){ var n = (typeof v === 'number' || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()))) ? +v : NaN; return isFinite(n) && n >= 0 ? Math.round(n) : 0; } // 261220-MD1910D 261221-MD0037B 261221-MD0046A 16진·지수 표기는 건수가 아니에요
+  function _cntOk(v){ return (typeof v === 'number' && isFinite(v) && v >= 0) || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())); } /* 261221-MD0050B 참값·16진·빈값·목록은 건수가 아니에요 */
+  function countsText(c){
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return ''; // 261220-MD1910D
+    return '전체 진행중 ' + _cnt(c['진행중']) + '건 · 전체 대기 ' + _cnt(c['대기']) + '건 · 전체 마감 ' + _cnt(c['완료']) + '건';
+  }
+  /* 261216-201 (keyring_5): 정상(fresh)은 화면에 계속 붙어 있지 않고 아래에서 올라오는 팝업으로
+     잠깐 보였다 스스로 닫힌다. 바깥을 누르거나 닫기 버튼으로도 닫힌다. 낡음·오류는 계속 남긴다. */
+  var _krPop = null, _krPopT = null, _krLastState = '';
+  var _krWrap = document.getElementById('df-wrap');   /* 261216-201-s1: 정상이면 안내 줄과 펴기 버튼을 통째로 숨긴다 */
+  function krPopClose(){
+    clearTimeout(_krPopT);
+    if (_krPop) _krPop.classList.remove('show');
+  }
+  function krPopup(text, state){
+    if (_krPop && document.body && !document.contains(_krPop)) document.body.appendChild(_krPop); // 261220-MD2126E 화면 갈려 떨어진 팝업 다시 붙여요
+    if (!_krPop){
+      var w = document.createElement('div');
+      w.id = 'kr-status-pop';
+      w.setAttribute('role', 'status');
+      w.setAttribute('aria-live', 'polite');
+      w.innerHTML = '<div class="kr-pop-in"><div class="kr-pop-txt"></div>'
+        + '<button type="button" class="kr-pop-x" aria-label="닫기">닫기</button></div>';
+      document.body.appendChild(w);
+      w.addEventListener('click', function(e){
+        if (e.target === w || (e.target.classList && e.target.classList.contains('kr-pop-x'))) krPopClose();
+      });
+      _krPop = w;
+    }
+    _krPop.setAttribute('data-state', state);
+    var t = _krPop.querySelector('.kr-pop-txt');
+    if (t && t.textContent !== text) t.textContent = text; // 261220-MD1941C 같은 글자 반복 쓰기 금지
+    _krPop.classList.add('show');
+    clearTimeout(_krPopT);
+    _krPopT = setTimeout(krPopClose, 4500);
+  }
+  function show(state, text){
+    var _el = document.getElementById('data-freshness') || el; // 261220-MD2006D 교체된 새 요소에 표시
+    var _wrap = document.getElementById('df-wrap') || _krWrap;
+    if (state === 'fresh'){
+      _el.setAttribute('data-state', state); // 261220-MD2232A 정상 복귀 때 옛 경고 상태 지워요
+      if (_el.textContent !== text) _el.textContent = text;
+      _el.style.display = 'none';
+      if (_wrap) _wrap.style.display = 'none';
+      /* 261222-BOARD-FIX1: 정상일 때는 팝업을 띄우지 않는다 */ krPopClose();
+    } else {
+      _el.style.display = '';
+      if (_wrap) _wrap.style.display = '';
+      _el.setAttribute('data-state', state);
+      if (_el.textContent !== text) _el.textContent = text;
+    }
+    _krLastState = state;
+  }
+  function lagOf(ms){ if (!isFinite(ms)) return null; return Math.round((Date.now() - ms) / 1000); } // 261220-MD1941C 미래 시각은 음수
+  function lagWord(s){
+    if (s == null) return '시각 모름';
+    if (s < -60) return '미래 시각'; // 261220-MD1941C
+    if (s < 10) return '방금';
+    if (s < 60) return s + '초 전';
+    if (s < 3600) return Math.floor(s / 60) + '분 전';
+    return Math.floor(s / 3600) + '시간 전';
+  }
+  function _parseAt(v){ if (typeof v !== 'string') return NaN; var m = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/); if (m){ var dt = new Date(Date.UTC(+m[1], +m[2]-1, +m[3])); if (dt.getUTCFullYear() !== +m[1] || dt.getUTCMonth() !== +m[2]-1 || dt.getUTCDate() !== +m[3]) return NaN; if (m[4] !== undefined && (+m[4] > 23 || +m[5] > 59 || (m[6] !== undefined && +m[6] > 59))) return NaN; } return Date.parse(v); } /* 261221-MD0061B 없는 날짜는 다음 달로 넘기지 않아요 */
+  function boardAt(d){ return _parseAt((d && (d.ts || (d.measure && d.measure.built_at))) || ''); } /* 261221-MD0061B */
+  function opsAt(d){
+    var s = d && d.system; if (!s) return NaN;
+    if (typeof s.measured_at === 'number') return s.measured_at * 1000;
+    return _parseAt(s.ts || '');
+  }
+  /* 261215-201 (keyring_5): 늦는 이유와 '어느 숫자가 늦는지'를 함께 적는다.
+     응답은 왔는데 값이 옛것이면 '숫자만 늦음', 응답 자체가 없으면 '화면이 멈춘 것'으로 나눈다. */
+  function whyText(d, atMs){
+    var bLag = lagOf(boardAt(d)), oLag = lagOf(opsAt(d)), tLag = lagOf(atMs);
+    var why;
+    var _re=(d&&typeof d.refresh_error==='string'&&d.refresh_error.trim())?d.refresh_error.trim():''; /* 261221-MD0039C 오류 글자만 보여요 */
+    if (_re) why = '보드를 다시 읽다가 실패했어요(' + _re + ')';
+    else if (d && d.refreshing) why = '지금 보드를 다시 읽는 중이에요';
+    else if (bLag != null && bLag > 120) why = '보드 읽기가 오래 걸리고 있어요';
+    else why = '보드 값이 조금 오래됐어요';
+    return '늦는 이유: ' + why
+      + ' · 보드(' + ((d && d.measure && typeof d.measure.source==='string' && d.measure.source.trim()) ? d.measure.source.trim() : 'NAS 백로그_큐 폴더') /* 261221-MD0039C */ + ') ' + lagWord(bLag) + ' 값'
+      + ' · 운영 지표(' + ((d && d.system && typeof d.system.source==='string' && d.system.source.trim()) ? d.system.source.trim() : 'N100 /proc 실측') /* 261221-MD0039C */ + ') ' + lagWord(oLag) + ' 값'
+      + ' · 화면 응답은 ' + lagWord(tLag) + ' 받음(멈춘 건 아님)';
+  }
+  function showLastGood(prefix, d, atMs){
+    var extra = (d && isFinite(atMs)) ? ' ' + whyText(d, atMs) : '';
+    if (lastGood && lastGood.at && lastGood.counts) {
+      show('failed', prefix + ' 마지막 정상 자료는 ' + hhmmss(lastGood.at) + ' (' + ageText(lastGood.at) + ') 기준이에요. ' + countsText(lastGood.counts) + ' (옛 숫자예요).' + extra);
+    } else {
+      show('failed', prefix + ' 보여줄 마지막 정상 자료가 없어 숫자를 0건으로 표시하지 않아요.' + extra);
+    }
+  }
+  if (lastGood && lastGood.at && lastGood.counts) {
+    show('stale', '작업 자료를 다시 읽는 중이에요. 마지막 정상 자료는 ' + hhmmss(lastGood.at) + ' (' + ageText(lastGood.at) + ') 기준이에요. ' + countsText(lastGood.counts) + ' (확인 전 옛 숫자예요).');
+  }
+  var _loadSeq = 0; // 261220-MD1941C 겹친 조회 순서
+  function load(){
+    var _mySeq = ++_loadSeq; // 261220-MD1941C
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var kill = ctrl ? setTimeout(function(){ ctrl.abort(); }, 8000) : null;
+    var _bp=null; /* 261221-MD0024A 동기 오류여도 실패 안내와 주기 조회가 이어져요 */
+    try{ _bp=fetch('/api/backlog?compact=1', {cache:'no-store', signal: ctrl ? ctrl.signal : undefined}); }catch(e){ _bp=Promise.reject(e); }
+    Promise.resolve(_bp)
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }) /* 261221-MD0024A */
+      .then(function(d){
+        if (kill) clearTimeout(kill);
+        if (_mySeq !== _loadSeq) return; // 261220-MD1941C 옛 응답이 새 숫자 덮지 않음
+        var c = (d && d.counts && typeof d.counts === 'object' && !Array.isArray(d.counts)) ? d.counts : null; // 261220-MD1910D
+        var atRaw = d && (d.read_at || (d.measure && d.measure.read_at) || d.measured_at || d.ts);
+        var at = atRaw ? _parseAt(atRaw) : NaN;
+        if (!d || d.ok === false || !c || !_cntOk(c['진행중']) || !_cntOk(c['대기']) || (!_cntOk(c['완료']) && !_cntOk(d.done_total)) || !isFinite(at)) { /* 261221-MD0050B */ // 261220-MD1910D
+          showLastGood('작업 자료를 제대로 읽지 못했어요.', d, at); return;
+        }
+        var _sm = (d.summary && d.summary.tickets) || {}; var counts = {'진행중': _cnt(_sm.in_progress != null ? _sm.in_progress : c['진행중']), '대기': _cnt(_sm.waiting != null ? _sm.waiting : c['대기']), '완료': _cnt(d.summary && d.summary.completed && d.summary.completed.total != null ? d.summary.completed.total : (_cntOk(c['완료']) ? c['완료'] : d.done_total))}; /* 261222-BOARD-FIX1 상단 숫자와 한 기준 */ /* 261221-MD0050B */ // 261220-MD1910D
+        lastGood = {at: at, counts: counts};
+        try { localStorage.setItem(KEY, JSON.stringify(lastGood)); } catch(e) {}
+        var age = Date.now() - at;
+        var serverStale = !!(d.measure && d.measure.stale) || d.loading === true || (d.refreshing === true && age > 60000);
+        if (age > STALE_MS || age < -60000 || serverStale) { // 261220-MD1941C 미래 시각도 늦음으로
+          show('stale', (age < -60000 ? '시각이 미래로 찍혔어요. ' : '숫자가 늦어요. ') + whyText(d, at) + '. ' + countsText(counts) + ' (옛 숫자예요).');
+        } else {
+          show('fresh', '현재 자료예요. 마지막으로 제대로 읽은 시각은 ' + hhmmss(at) + ' (' + ageText(at) + ')예요. ' + countsText(counts) + '.');
+        }
+      })
+      .catch(function(err){
+        if (kill) clearTimeout(kill);
+        if (_mySeq !== _loadSeq) return; // 261220-MD1941C
+        var aborted = !!(ctrl && ctrl.signal && ctrl.signal.aborted);
+        var head = aborted
+          ? '화면이 8초 안에 답을 받지 못했어요 — 화면이 멈춘 것일 수 있어요(숫자만 늦은 것과 달라요).'
+          : '작업 자료 읽기에 실패했어요(' + ((err && err.message) || '연결 실패') + ').';
+        showLastGood(head, null, NaN);
+      });
+  }
+  load();
+  timer = setInterval(function(){ if (!document.hidden) load(); }, 20000);
+  var _visQ = false; /* 261221-MD0055B 돌아오기 다시 읽기 예약은 한 개만 */
+  document.addEventListener('visibilitychange', function(){ if (document.hidden || _visQ) return; _visQ = true; setTimeout(function(){ _visQ = false; if (!document.hidden) load(); }, 0); }); /* 261221-MD0055B 신호가 몰려도 한 번만 다시 읽어요 */
+  }
+  init(); // 261220-MD2038D
+})();
+</script>
+<!-- 261220-MD1910D -->
+<!-- 261220-MD1941C -->
+
+<script id="collab-sse-push">
+/* 261217-60: 20초 폴링을 기다리지 않고 상태·큐가 바뀌면 1초 안에 다시 읽는다.
+   서버 /api/collab-stream 이 보내는 refresh 이벤트를 받아 기존 kr:soft-refresh 신호를 쏜다.
+   EventSource 가 없거나 끊기면 기존 20초 타이머가 그대로 동작한다. */
+(function(){
+  if (!window.EventSource || window.__krSsePush) return;
+  window.__krSsePush = true;
+  var deb = null, pending = false; // 261220-MD2059E 버려진 신호 기억
+  function editing(){
+    var a = document.activeElement;
+    return !!(a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable || (a.getAttribute && a.getAttribute('role') === 'textbox')));
+  }
+  function fire(){
+    if (document.hidden){ pending = true; clearTimeout(deb); deb = null; return; } // 261220-MD2059E 숨긴 동안 온 신호는 돌아올 때 따라잡아요
+    clearTimeout(deb);
+    deb = setTimeout(function(){
+      deb = null;
+      if (document.hidden || editing()){ pending = true; return; } // 261220-MD2059E 입력 중 신호도 마친 뒤 따라잡아요
+      pending = false;
+      try { window.dispatchEvent(new CustomEvent("kr:soft-refresh")); } catch(e) {}
+    }, 150);
+  }
+  function catchUp(){ if (pending && !document.hidden && !editing()) fire(); } // 261220-MD2059E
+  document.addEventListener("visibilitychange", catchUp);
+  var _catchUpT = null; /* 261221-MD0049C 따라잡기 예약은 한 개만 */
+  document.addEventListener("focusout", function(){ if (_catchUpT) return; _catchUpT = setTimeout(function(){ _catchUpT = null; catchUp(); }, 200); }); /* 261221-MD0049C */
+  var es = null, _retryMs = 3000, _retryT = null; // 261220-MD2126G 완전히 닫히면 쉬었다 다시 붙어요
+  function connect(){
+    try { // 261220-MD2329D 연결 만들기·붙이기가 동기 오류여도 쉬었다 다시 시도해요
+      es = new EventSource("/api/collab-stream");
+      var cur = es;
+      cur.addEventListener("refresh", function(){ _retryMs = 3000; fire(); });
+      cur.onopen = function(){ _retryMs = 3000; };
+      cur.onerror = function(){
+        if (es === cur && cur.readyState === 2) schedule(); // 261220-MD2126G 닫힌 연결만 다시 만들어요 // 261220-MD2329D 옛 연결 오류는 무시
+      };
+    } catch(e) { schedule(); }
+  }
+  function schedule(){
+    if (_retryT) return;
+    _retryT = setTimeout(function(){ _retryT = null; connect(); }, _retryMs);
+    _retryMs = Math.min(_retryMs * 2, 60000);
+  }
+  connect();
+})();
+</script>
+<!-- 261220-MD1941E -->
+
+
+<script id="fix-261217-58-sync">
+(function () {
+  if (window.__fix26121758Bound) return; window.__fix26121758Bound = true; // 261220-MD2024G 재실행돼도 리스너 한 번만
+  function syncCollab26121758() {
+    try {
+      var cards = document.querySelectorAll('#agents-full .acard, #agents-full .agent-card');
+      if (document.querySelector('#agents-full')) { // 261220-MD2136E 카드 0장이어도 숫자를 0으로 맞춰요
+        var sub = document.querySelector('h1 .sub');
+        if (sub && /에이전트/.test(sub.textContent)) {
+          var _sub = 'N100 · ' + cards.length + ' 에이전트'; if (sub.textContent !== _sub) sub.textContent = _sub; // 261220-MD1931D
+        }
+        var sub2 = document.querySelector('#agents-full') && document.querySelector('#agents-full').previousElementSibling;
+        if (sub2 && sub2.classList && sub2.classList.contains('sub2')) {
+          var _sub2 = sub2.textContent.replace(/모두\s*\d+명/, '모두 ' + cards.length + '명'); if (sub2.textContent !== _sub2) sub2.textContent = _sub2; // 261220-MD1931D
+        }
+      }
+      var nodes = document.querySelectorAll('#agents-full a, #agents-full .title, #agents-full .acard-title, #agents-full .name, #agents-full h3, #agents-full b, #agents-full span');
+      for (var i = 0; i < nodes.length; i++) {
+        try { /* 261220-MD2346D 한 칸이 깨져도 나머지 설명 동기화는 계속해요 */
+        var el = nodes[i];
+        if ((!el.getAttribute('title') || el.dataset.mwSyncTitle) && el.children.length === 0) { // 261220-MD1950E 자동 설명만 갱신
+          var t = (el.textContent || '').trim();
+          if (t.length >= 12 && el.scrollWidth > el.clientWidth) {
+            if (el.getAttribute('title') !== t) el.setAttribute('title', t);
+            el.dataset.mwSyncTitle = '1';
+          } else if (el.dataset.mwSyncTitle) {
+            el.removeAttribute('title'); delete el.dataset.mwSyncTitle; // 261220-MD1950E 낡은 설명 제거
+          }
+        }
+        } catch (e2) {} /* 261220-MD2346D */
+      }
+    } catch (e) {}
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', syncCollab26121758);
+  } else {
+    syncCollab26121758();
+  }
+  setTimeout(syncCollab26121758, 1200);
+  setTimeout(syncCollab26121758, 3000);
+  var _syncBusy = false; /* 261221-MD0048A 동기화 예약은 한 사슬만 */
+  window.addEventListener('kr:soft-refresh', function(){ if (_syncBusy) return; _syncBusy = true; setTimeout(syncCollab26121758, 50); setTimeout(function(){ _syncBusy = false; syncCollab26121758(); }, 600); }); // 261220-MD1950E 새로고침 뒤 숫자 동기화 /* 261221-MD0048A */
+})();
+</script>
+<!-- 261220-MD1931D -->
+<!-- 261220-MD1950E -->
+
+
+
+<script>/* 261216-146 협업관제 설치형 앱: 전용 서비스워커는 꾸데기만 저장 */
+if ('serviceWorker' in navigator && !window.__krSwReg) {
+  window.__krSwReg = true; // 261220-MD2006F 중복 등록 방지
+  var _krSwRetried = false; // 261220-MD2119G 한 번 실패해도 다시 시도
+  var _krSwFail = function () { if (_krSwRetried) { window.__krSwReg = false; return; } _krSwRetried = true; setTimeout(_krRegSw, 5000); }; // 261220-MD2320C
+  var _krRegSw = function () {
+    try { Promise.resolve(navigator.serviceWorker.register('/collab-sw.js', { scope: '/collab.html' })).catch(_krSwFail); } catch (e) { _krSwFail(); } // 261220-MD2320C 동기 오류·약속 아닌 반환도 재시도해요
+  };
+  if (document.readyState === 'complete') _krRegSw(); // 261220-MD2006F load가 이미 지난 뒤에도 등록
+  else window.addEventListener('load', _krRegSw);
+}
+</script>
+<!-- 261220-MD2006F -->
+
+
+<style id="kr2-install-hint-css">
+#kr2ih{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:9999;
+  display:none;align-items:center;gap:10px;padding:12px 12px 12px 14px;border-radius:14px;
+  background:#12321f;color:#f2fbf5;box-shadow:0 8px 26px rgba(0,0,0,.28);
+  font-family:inherit;font-size:13.5px;line-height:1.45;letter-spacing:-.01em}
+#kr2ih.show{display:flex}
+#kr2ih .kr2ih-tx{flex:1;min-width:0}
+#kr2ih b{font-weight:800}
+#kr2ih button{flex:none;border:0;border-radius:10px;min-height:36px;padding:0 12px;font-size:13px;
+  font-weight:800;cursor:pointer;font-family:inherit}
+#kr2ih .kr2ih-go{background:#4ade80;color:#0b2415}
+#kr2ih .kr2ih-x{background:transparent;color:#c9e8d5;min-width:44px;min-height:44px;padding:0 6px;font-size:18px}
+</style>
+<style id="kr2ih-size-fix">/* 261216-146 화면 배율(90%)에서도 손가락 영역 44px 이상 되게 */
+#kr2ih #kr2ih-go,#kr2ih #kr2ih-x{min-height:56px !important;min-width:56px !important;display:inline-flex !important;align-items:center;justify-content:center;padding:0 12px;line-height:1.1}
+#kr2ih #kr2ih-go{min-width:76px !important;padding:0 18px}
+</style>
+
+<style id="tiny-text-fix">/* 2026-12-21 전 앱 검수: 읽기 어려운 작은 글자(<10px) 해소.
+  실측: .glr .gsub .tm 9.92px(.62rem) 6~7곳, .k .d 9.6px, .tr .first 9.92px.
+  같은 .62rem 이하 시간·배지·보조 라벨도 11px로 올려 재발 방지(도표·타임라인
+  밀집 라벨은 레이아웃 보호로 제외). */
+.glr .gsub .tm,.cmsg .tm,.line .what .tm,.arw .ri .tm,.arw .lb,
+.k .d,.tr .first,.alert .ah .lv,.acard .ah .abdg,.loadbar,
+.nt-act,.nt-kind,.glmini-r .st,.acard .org,.dyn-state,#pane-chat #ch-at,
+#office-sec .of-chip,#office-sec .of-desk .tk,#office-sec .of-desk .st,
+#office-sec .of-desk .nm,#office-sec .of-note .mt,#office-sec .of-legend,
+#office-sec .of-empty,
+.ph,.arw .ri .id,.glnote,.num-detail-state,.tmeta,.tr-top,.clock,.sub2,
+.blockedline .sub,.meta,footer{font-size:11px}
+</style>
+
+<div id="kr2ih" role="dialog" aria-label="앱 설치 안내">
+  <div class="kr2ih-tx" id="kr2ih-tx"></div>
+  <button type="button" class="kr2ih-go" id="kr2ih-go">설치</button>
+  <button type="button" class="kr2ih-x" id="kr2ih-x" aria-label="닫기">✕</button>
+</div>
+<script>/* 261216-146 설치 안내 — 이미 설치했으면 숨김, 닫으면 다시 안 띄움 */
+(function(){
+  var KEY='kr2-install-hint-dismissed-collab';
+  var deferred=null, installed=false, prompting=false, _tries=0, _initRetryT=null, /* 261221-MD0049A 재시도는 한 사슬만 */ _boundBox=null, _boundGo=null, _boundX=null; // 261220-MD2253D 안쪽 버튼도 따로 기억 // 261220-MD2136C 붙인 상자 자체를 기억해 갈리면 다시 붙어요 // 261220-MD2059F 신호를 먼저 듣고 상자는 늦어도 붙어요
+  function dismissed(){ try{ return localStorage.getItem(KEY)==='1'; }catch(e){ return false; } }
+  window.addEventListener('beforeinstallprompt', function(e){ // 261220-MD2059F 상자보다 먼저 온 신호도 잡아요
+    e.preventDefault(); deferred=e;
+    if(installed || dismissed()) return;
+    init();
+    var box=document.getElementById('kr2ih'), tx=document.getElementById('kr2ih-tx'), go=document.getElementById('kr2ih-go');
+    var _sa=(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches)||window.navigator.standalone===true; if(_sa||installed||dismissed()){ if(box)box.classList.remove('show'); return; } /* 261221-MD0047B 설치형이면 안내 다시 안 띄워요 */
+    if(box){ prompting=false; if(go){go.disabled=false;go.style.display='';} if(tx)tx.innerHTML='<b>홈 화면에 앱으로 설치</b><br>주소창 없이 전체 화면으로 열려요.'; box.classList.add('show'); }
+  });
+  window.addEventListener('appinstalled', function(){ installed=true; deferred=null; var box=document.getElementById('kr2ih'); if(box)box.classList.remove('show'); try{ localStorage.setItem(KEY,'1'); }catch(e){} });
+  function init(){
+  try{
+    var box=document.getElementById('kr2ih'), tx=document.getElementById('kr2ih-tx'),
+        go=document.getElementById('kr2ih-go'), x=document.getElementById('kr2ih-x');
+    if(!box){ if(_initRetryT)return; if(_tries++<20)_initRetryT=setTimeout(function(){_initRetryT=null;init();},500); return; } /* 261221-MD0049A */ // 261220-MD2059F 늦은 상자 재시도
+    if(_initRetryT){clearTimeout(_initRetryT);_initRetryT=null;} /* 261221-MD0049A */
+    if(_boundBox===box && _boundGo===go && _boundX===x) return; _boundBox=box; _boundGo=go; _boundX=x; _tries=0; // 261220-MD2253D 상자는 같아도 안쪽 버튼이 갈리면 다시 붙어요
+    var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    if(standalone || installed || dismissed()) return;
+    var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+    function show(html, withButton){
+      prompting=false; if(go)go.disabled=false;
+      if(tx)tx.innerHTML=html;
+      if(go)go.style.display = withButton ? '' : 'none';
+      box.classList.add('show');
+    }
+    if(deferred){
+      show('<b>홈 화면에 앱으로 설치</b><br>주소창 없이 전체 화면으로 열려요.', true);
+    } else if(isIOS){
+      show('<b>아이폰은 홈 화면 추가</b><br>사파리 아래 <b>공유</b> → <b>홈 화면에 추가</b> 순서예요.', false);
+    } else {
+      show('<b>앱처럼 설치해서 쓰기</b><br>브라우저 메뉴에서 <b>앱 설치</b>(또는 홈 화면에 추가)를 눌러 주세요.', false);
+    }
+    if(go && !(go.dataset&&go.dataset.kr2ihBound)){ if(go.dataset)go.dataset.kr2ihBound='1'; go.addEventListener('click', function(){ // 261220-MD2253D
+      if(prompting) return;
+      if(deferred && typeof deferred.prompt==="function"){ prompting=true; var ev=deferred; deferred=null; go.disabled=true; var _done=function(){prompting=false;go.disabled=false;var _cb=document.getElementById('kr2ih')||box;_cb.classList.remove('show');}; /* 261220-MD2313C 갈린 상자도 숨겨요 */ var _pr=null; try{_pr=ev.prompt();}catch(e){_done();return} if(_pr&&typeof _pr.catch==="function")_pr.catch(_done); var _uc=ev.userChoice; if(_uc&&typeof _uc.then==="function"){_uc.then(_done,_done);}else{_done();} }
+      else { (document.getElementById('kr2ih')||box).classList.remove('show'); } /* 261220-MD2313C */
+    }); }
+    if(x && !(x.dataset&&x.dataset.kr2ihBound)){ if(x.dataset)x.dataset.kr2ihBound='1'; x.addEventListener('click', function(){ // 261220-MD2313C 닫기도 지금 상자를 숨겨요
+      (document.getElementById('kr2ih')||box).classList.remove('show');
+      try{ localStorage.setItem(KEY,'1'); }catch(e){}
+    }); }
+  }catch(e){}
+  }
+  init();
+  var _softT=null; /* 261221-MD0051B 다시 붙이기 예약은 한 개만 */
+  window.addEventListener('kr:soft-refresh', function(){ if(_softT)return; _softT=setTimeout(function(){_softT=null;init();},0); }); /* 261221-MD0051B */ // 261220-MD2136C 새로고침으로 갈린 상자 재바인딩
+})();
+</script>
+<!-- 261220-MD2059F -->
+<style id="collab-simple-css">
+/* COLLAB1 단순화: 핵심만 보이고 나머지는 접기, 부드러운 움직임 */
+html{scroll-behavior:smooth;overflow-y:auto!important;height:auto!important}
+body{overflow-y:auto!important;overflow-x:clip;height:auto!important;min-height:100%;touch-action:pan-y;-webkit-overflow-scrolling:touch}
+.pane{overflow:visible!important;height:auto!important;max-height:none!important}
+.sheet:not(.on):not(.open){pointer-events:none}
+.pane{animation:simpleFade .22s ease-out}
+@keyframes simpleFade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+button,.tab,.seg{transition:background .18s ease,color .18s ease,transform .12s ease}
+button:active,.tab:active,.seg:active{transform:scale(.98)}
+#df-wrap{display:none!important}
+/* 261220-315: 접힌 details 안 .rows/.tr의 display:flex가 UA 숨김을 이겨 다음 칸과 겹치던 것 차단 */
+details:not([open])>*:not(summary){display:none!important}
+#df-wrap.simple-show{display:flex!important}
+#data-freshness{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sitelinks,.ds-collab-btn{display:none!important}
+#n-tasks{display:none!important}
+#simple-more{margin:14px 0;border:1px solid var(--border,#e6e2d8);border-radius:14px;padding:10px 12px;background:var(--panel,#fff)}
+#simple-more>summary{cursor:pointer;font-weight:700;font-size:13px;padding:4px 0}
+.db-btn{pointer-events:auto!important;position:relative;z-index:2;min-height:40px}
+@media (prefers-reduced-motion:reduce){.pane{animation:none}html{scroll-behavior:auto}}
+</style>
+<script id="collab-simple">
+(function(){
+function hide(el){if(el)el.style.display='none'}
+var _runTries=0,_retryTimer=null,_runQ=false; /* 261221-MD0050C 새로고침 예약은 한 개만 */ // 261220-MD2038E · 261221-MD0049B 재시도 사슬은 하나만
+function run(){
+  var tabs=document.getElementById('tabs');
+  if(!tabs){ // 261221-MD0049B 탭 없을 때: 사슬 하나만 돌리고, 이미 예약된 타이머가 있으면 겹쳐 걸지 않아요
+    if(_retryTimer===null&&_runTries<20){_runTries++;var _t=setTimeout(function(){_retryTimer=null;run();},500);_retryTimer=_t;}
+    return;
+  }
+  _runTries=0; // 261221-MD0049B 탭을 찾으면 시도 횟수를 풀어요
+  if(_retryTimer!==null){clearTimeout(_retryTimer);_retryTimer=null;} // 261221-MD0049B 남아 있던 사슬 정리
+  var _tabsDone=!!(tabs.dataset.simple&&document.getElementById('simple-settings-tab')); // 261220-MD2059G 주석에 묻혔던 멈춤을 살려 탭 부분만 다시 안 돌려요
+  tabs.dataset.simple='1';
+  // 탭 다섯 개만: 홈·작업·에이전트·소통·설정 (생활앱·시스템 버튼 제거)
+  var order={home:1,tasks:2,agents:3,comm:4};
+  if(!_tabsDone)tabs.querySelectorAll('.tab').forEach(function(b){ // 261220-MD2059G
+    var t=b.dataset.tab;
+    if(t==='life'||t==='system'){b.remove();return}
+    b.style.order=order[t]||9;
+  });
+  tabs.style.display='flex';
+  var set=document.getElementById('simple-settings-tab'); /* 261220-MD2048E 이미 있으면 눌린 표시까지 그대로 둬요 */
+  if(!set){set=document.createElement('button');set.type='button';set.className='tab';set.textContent='설정';set.style.order=5;set.id='simple-settings-tab';tabs.appendChild(set);}
+  set.onclick=function(){
+    tabs.querySelectorAll('.tab').forEach(function(b){b.classList.remove('active')});set.classList.add('active');
+    document.querySelectorAll('.pane').forEach(function(p){p.classList.remove('on')});
+    var p=document.getElementById('ds-collab-panel'); if(p){p.hidden=false;p.scrollIntoView({behavior:'smooth',block:'start'})}
+  };
+  if(set.parentNode!==tabs)tabs.appendChild(set); /* 261220-MD2048E 탭 줄이 갈렸을 때만 옮겨요 */
+  if(!tabs.dataset.simpleBound){tabs.dataset.simpleBound='1'; // 261220-MD2038E 리스너 중복 방지
+  tabs.addEventListener('click',function(e){var _t=(e.target&&e.target.closest)?e.target.closest('.tab'):null; // 261220-MD1931C
+    if(_t&&_t.id!=='simple-settings-tab'){var p=document.getElementById('ds-collab-panel');if(p)p.hidden=true;var _s=document.getElementById('simple-settings-tab');if(_s)_s.classList.remove('active');} // 261220-MD2059G 지금 설정 탭으로 판단해요
+  });} // 261220-MD2038E
+  // 지시 상자·검색 제거 (중복 버튼 통합)
+  hide(document.getElementById('home-dirbox-head'));
+  hide(document.getElementById('home-actions'));
+  var q=document.getElementById('q'); if(q)hide(q.closest('section'));
+  // 홈: 핵심(막힌 이유·핵심 숫자·지금 일하는 사람·최근 완료)만 남기고 나머지 접기
+  var home=document.getElementById('pane-home');
+  if(home){
+    var more=document.getElementById('simple-more');
+    if(!more||more.parentNode!==home){more=document.createElement('details');more.id='simple-more';more.innerHTML='<summary>더 보기 (프로젝트·통계·시스템 등)</summary>';home.appendChild(more);} // 261220-MD2126F 새로고침 뒤 새 구역도 접어요
+    var secs=[].slice.call(home.querySelectorAll(':scope > section'));
+    secs.forEach(function(s){
+      var txt=(s.querySelector('h2')||{}).textContent||'';
+      var keep=/한눈에|최근 작업 활동/.test(txt)||s.querySelector('#home-kpi')||s.querySelector('#home-todo');
+      if(!keep)more.appendChild(s);
+    });
+    if(more.parentNode!==home)home.appendChild(more);
+  }
+  // 실패·옛 숫자 경고: 정상이면 숨기고, 문제일 때만 한 줄로
+  var df=document.getElementById('data-freshness'),wrap=document.getElementById('df-wrap'),_simpleObs=null; // 261221-MD0046B 관찰자는 하나만 둬요
+  if(df&&wrap){
+    var sync=function(){ // 261220-MD2232A 갈린 새 요소 기준으로 다시 보고 관찰자도 다시 붙여요
+      var cur=document.getElementById('data-freshness')||df;
+      var curWrap=document.getElementById('df-wrap')||wrap;
+      var st=cur.dataset.state;
+      if(st==='fresh'||st==='loading'){curWrap.classList.remove('simple-show')}
+      else{curWrap.classList.add('simple-show');
+        var _msg=st==='failed'?'연결이 잠깐 끊겼어요. 마지막 숫자를 보여줘요.':'숫자가 조금 늦어요. 곧 새로 읽어요.'; if(cur.textContent!==_msg)cur.textContent=_msg;}
+      if(cur!==df||!cur.dataset.simpleObs){cur.dataset.simpleObs='1';if(_simpleObs)_simpleObs.disconnect();_simpleObs=new MutationObserver(sync);_simpleObs.observe(cur,{attributes:true,childList:true,characterData:true,subtree:true});df=cur;wrap=curWrap;} // 261221-MD0046B 옛 관찰자는 끊어요
+    };
+    sync();
+  }
+  // 승인 버튼이 다른 요소에 가리지 않게
+  document.querySelectorAll('.db-btn').forEach(function(b){b.style.pointerEvents='auto'});
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();
+setTimeout(run,600);
+window.addEventListener('kr:soft-refresh',function(){if(_runQ)return;_runQ=true;setTimeout(function(){_runQ=false;run();},0)}); /* 261221-MD0050C */ /* 261220-MD2000D 다섯 탭 유지 */
+})();
+</script>
+
+<script>
+(function(){if(window.__krPresetBound)return;window.__krPresetBound=true; // 261220-MD2038E 교체된 프리셋 버튼도 위임으로
+document.addEventListener('click',function(e){var b=e.target&&e.target.closest?e.target.closest('[data-ch-preset]'):null;if(!b)return;var el=document.getElementById('ch-input');if(el){el.value=b.getAttribute('data-ch-preset');el.focus();}});})();
+</script>
+<!-- 261220-MD1931C -->
+<script id="aa015-link-ratio">
+(function(){
+ var _re=null; /* 261221-MD0052B 다시 붙이기 예약은 하나만 둡니다 */
+ function _soon(ms){ if(_re)clearTimeout(_re); _re=setTimeout(function(){_re=null;run();},ms); }
+ function run(){
+  var _old=document.getElementById("aa015-link"); // 261220-MD2024F 실패한 안내만 걷어내고 다시 읽기
+  if(_old){ if(_old.dataset&&_old.dataset.aaState==="failed"&&_old.parentNode){_old.parentNode.removeChild(_old);}else return; }
+  var host=document.getElementById("data-freshness"); if(!host||!host.parentNode)return;
+  var det=document.createElement("details"); det.id="aa015-link";
+  det.style.cssText="margin:8px 0 0;padding:7px 10px;border:1px solid #d8d2c4;border-radius:10px;background:#fbfaf7;color:#4c473c;font-size:12px;line-height:1.5";
+  det.innerHTML="<summary style=\"cursor:pointer;font-weight:700\">결정·티켓 연결 비율</summary><div id=\"aa015-link-body\">읽는 중이에요.</div>";
+  host.parentNode.insertBefore(det,host.nextSibling);
+  var _ctl=null,_tm=null,_p=null; /* 261220-MD2346C 동기 오류여도 읽는 중으로 굳지 않아요 */
+  try{ _ctl=(window.AbortController?new AbortController():null); _tm=_ctl?setTimeout(function(){try{_ctl.abort()}catch(e){}},6000):null; /* 261220-MD2000E 읽는 중 멈춤 방지 */
+  _p=fetch("/static/data/decision_links.json",{cache:"no-store",signal:_ctl?_ctl.signal:undefined}); }catch(e){ _p=Promise.reject(e); }
+  Promise.resolve(_p).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){ if(_tm)clearTimeout(_tm); // 261220-MD2136B 본문 다 읽은 뒤에야 타이머 해제
+   if(!document.contains(det)){ _soon(0); return; } /* 261221-MD0052B 다시 붙이기 예약 하나만 */ // 261220-MD2119D 조회 중 갈렸으면 새 자리에 다시 붙어요
+   var b=document.getElementById("aa015-link-body"); if(!b)return;
+   function _n(v){return (typeof v==="number"&&isFinite(v)&&v>=0)?Math.round(v):null} // 261220-MD2305C 빈 값·참거짓·글자는 개수가 아니에요
+   if(!d||typeof d!=="object"||Array.isArray(d)||_n(d.decision_items)==null||_n(d.linked)==null||_n(d.unlinked)==null||_n(d.linked)+_n(d.unlinked)!==_n(d.decision_items)||typeof d.attach_ratio!=="number"||!isFinite(d.attach_ratio)){if(det.dataset)det.dataset.aaState="failed";b.textContent="연결 비율 자료를 아직 못 읽었어요.";return} // 261220-MD2305C-MD2024F 261221-MD0046D 합이 전체와 같을 때만 보여요
+   if(det.dataset)det.dataset.aaState="done"; // 261220-MD2024F 성공 뒤 중복 조회 방지
+   var _ratio=_n(d.decision_items)>0?Math.round(_n(d.linked)/_n(d.decision_items)*100):0; /* 261221-MD0057B 퍼센트는 건수로 다시 계산해요 */ // 261220-MD2305C
+   var _ga=(typeof d.generated_at==="string")?d.generated_at:""; var _gm=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(_ga); var _gok=false; if(_gm){var _gd=new Date(Date.UTC(+_gm[1],+_gm[2]-1,+_gm[3])); _gok=_gd.getUTCFullYear()===+_gm[1]&&_gd.getUTCMonth()===+_gm[2]-1&&_gd.getUTCDate()===+_gm[3]&&+_gm[4]<=23&&+_gm[5]<=59;} /* 261221-MD0058B 없는 날짜는 기준 시각이 아니에요 */
+   b.textContent="대화록 결정 "+_n(d.decision_items)+"건 중 티켓·증거 붙음 "+_n(d.linked)+"건 ("+_ratio+"%) · 미부착 "+_n(d.unlinked)+"건"+(_gok?" · 기준 "+_ga.slice(0,16).replace("T"," "):""); // 261220-MD2305C
+  }).catch(function(){ if(_tm)clearTimeout(_tm); if(!document.contains(det)) /* 261220-MD2136B */{ _soon(0); return; } /* 261221-MD0052B 다시 붙이기 예약 하나만 */ if(det.dataset)det.dataset.aaState="failed"; /* 261220-MD2119D */var b=document.getElementById("aa015-link-body"); if(b)b.textContent="연결 비율 자료를 아직 못 읽었어요.";}); // 261220-MD2024F
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",run);else run();
+ setTimeout(run,800); setTimeout(run,2500); // 261220-MD2024F 늦게 생긴 자리 재시도
+ window.addEventListener("kr:soft-refresh",function(){_soon(0)}); /* 261221-MD0052B 신호마다 쌓이지 않게 */ /* 261220-MD2000E 사라져도 재부착 */
+})();
+</script>
+<!-- 261220-MD1920C -->
+<script id="sse-ui-v1">
+/* 261222-UI-LIVE-BOARD1: /events/stream(Redis TTL 15s 일꾼 생존·큐 건수)을 즉시 반영한다.
+   바뀐 순간에만 kr:soft-refresh 를 쏘고, 연결이 끊기거나 SSE_UI_V1=0 이면
+   기존 20초 폴링(collab-stream·auto-refresh)이 그대로 이어받는다(무중단). */
+(function(){
+  if (!window.EventSource || window.__sseUiV1) return;
+  window.__sseUiV1 = true;
+  var lastSig = '', retryMs = 2000, retryT = null, es = null;
+  function sig(d){
+    var c = (d && d.counts) || {};
+    var a = (d && d.alive) || [];
+    var ids = '';
+    for (var i = 0; i < a.length; i++) ids += (a[i].worker || '') + ':' + (a[i].ticket || '') + ':' + (a[i].state || '') + ',';
+    return [c.wait, c.doing, c.done, ids].join('|');
+  }
+  function fire(){ try { window.dispatchEvent(new CustomEvent('kr:soft-refresh')); } catch(e) {} }
+  function connect(){
+    if (document.hidden || es) return;
+    var cur;
+    try { cur = new EventSource('/api/events/stream'); } catch(e) { schedule(); return; }
+    es = cur;
+    cur.addEventListener('live', function(ev){
+      var d = null; try { d = JSON.parse(ev.data); } catch(e) { return; }
+      retryMs = 2000;
+      window.__sseUiAlive = true;
+      var s = sig(d);
+      if (lastSig && s !== lastSig) fire();
+      lastSig = s;
+      try { window.__sseUiState = {seq: d.seq || null, ts: d.ts || 0, at: Date.now(), counts: d.counts || null, alive: (d.alive || []).length}; } catch(e) {}
+    });
+    cur.onopen = function(){ retryMs = 2000; };
+    cur.onerror = function(){
+      if (es !== cur) return;
+      window.__sseUiAlive = false;
+      try { cur.close(); } catch(e) {}
+      es = null;
+      schedule();
+    };
+  }
+  function schedule(){
+    if (retryT) return;
+    retryT = setTimeout(function(){ retryT = null; connect(); }, retryMs);
+    retryMs = Math.min(retryMs * 2, 60000);
+  }
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden && !es) { retryMs = 2000; connect(); } });
+  connect();
+})();
+</script>
+
+<script src="/static/js/collab-life.js?v=6be3d95c"></script>
+<script src="/static/js/collab-live3.js?v=261221ux1"></script>
+<script src="/static/shared/pwa-install.js?v=8b779ed3" data-app="collab" data-sw="/collab-sw.js" data-scope="/collab.html" data-name="협업관제" data-color="#2F5D3F" data-offline="lock" data-snapshot=".kpi" defer></script>
+<script src="/static/js/jiwoo_command.js?v=364fce44"></script>
+<style id="scroll-fix-261220-11b">
+/* 261220-11 후속: 폰 터치 스크롤 보장 — 뒤에 붙는 공용 CSS보다 우선 */
+html,body{overflow-y:auto!important;height:auto!important;touch-action:pan-y!important;overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch}
+main,.pane,section,article,textarea{touch-action:pan-y}
+#tabs,#bottom-hub,.segbar,.app-tabs{touch-action:pan-x pan-y}
+.sheet:not(.on):not(.open),[hidden]{pointer-events:none!important}
+</style>
+</body>
+</html>
+
+

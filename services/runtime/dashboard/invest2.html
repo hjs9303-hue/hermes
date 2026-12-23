@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#f6f4ef">
+<title>투자 · 자산 카드</title>
+<style>
+:root{--bg:#f6f4ef;--card:#ffffff;--ink:#1a1a1d;--muted:#5f5b53;--line:#e9e4d9;--soft:#f1ece1;
+  --accent:#2f6b4f;--accent-bg:#e8f2ec;--up:#c0392b;--down:#1a56c4;--warn:#8a5d1c;--warn-bg:#fbf3e4;
+  --err:#b4482e;--err-bg:#fbece8;--on-accent:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#111418;--card:#191d23;--ink:#eef0f3;--muted:#a8b0ba;--line:#2a3038;--soft:#21262d;--accent:#5fbf8c;--accent-bg:#1c2b24;--up:#ff8a7a;--down:#7fb1ff;--warn:#e5b566;--warn-bg:#2c2415;--err:#ff9b85;--err-bg:#2e1d1a}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-size:15px;line-height:1.5}
+.wrap{max-width:680px;margin:0 auto;padding:14px 14px calc(30px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:10px;padding:6px 0 12px}
+header h1{margin:0;font-size:18px;font-weight:800}
+header .sp{flex:1}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 12px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
+.card h2{margin:0 0 10px;font-size:14px;font-weight:800;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.card h2 .hint{font-size:11.5px;font-weight:500;color:var(--muted)}
+.big{font-size:26px;font-weight:800;letter-spacing:-.01em}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.kv>div{background:var(--soft);border-radius:11px;padding:8px 10px}
+.kv small{display:block;font-size:11px;color:var(--muted);font-weight:600}
+.kv b{font-size:14.5px;font-weight:800;white-space:nowrap}
+.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--muted)}
+.muted{color:var(--muted);font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 5px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-size:11.5px;font-weight:700}
+td.name{white-space:normal;font-weight:600}
+td.sec{color:var(--muted);font-size:11px}
+details{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent)}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.tile{background:var(--soft);border-radius:12px;padding:10px 11px;display:flex;flex-direction:column;gap:2px}
+.tile .t-head{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.tile .sym{font-weight:800;font-size:14px}
+.tile .px{font-size:13px;font-weight:700}
+.tile .pct{font-size:12.5px;font-weight:800}
+.tile svg{width:100%;height:34px;margin-top:4px;display:block}
+.warnbox{background:var(--warn-bg);border:1px solid var(--warn);color:var(--warn);border-radius:10px;padding:9px 11px;font-size:12px;margin-bottom:10px}
+.errbox{background:var(--err-bg);border:1px solid var(--err);color:var(--err);border-radius:10px;padding:9px 11px;font-size:12px;margin-bottom:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>투자 자산</h1>
+    <span class="sp"></span>
+    <button class="btn" id="reload">새로고침</button>
+  </header>
+  <div id="warn"></div>
+  <div id="body"><div class="card"><div class="muted" id="loading">불러오는 중…</div></div></div>
+</div>
+<script>
+(function(){
+  "use strict";
+  var S = null;
+  function won(n){
+    if (n === null || n === undefined || isNaN(n)) return "-";
+    var s = Math.round(Math.abs(Number(n))).toLocaleString("ko-KR");
+    return (Number(n) < 0 ? "-" : "") + s + "원";
+  }
+  function pct(x){ if (x === null || x === undefined || isNaN(x)) return "-"; return (x > 0 ? "+" : "") + (Number(x)).toFixed(2) + "%"; }
+  function cls(x){ return x > 0 ? "up" : (x < 0 ? "down" : "flat"); }
+  function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+
+  function spark(values){
+    if (!values || values.length < 2) return "";
+    var w = 100, h = 34, min = Math.min.apply(null, values), max = Math.max.apply(null, values);
+    var span = (max - min) || 1;
+    var pts = values.map(function(v, i){
+      var x = (i / (values.length - 1)) * w;
+      var y = h - 2 - ((v - min) / span) * (h - 4);
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    var col = values[values.length - 1] >= values[0] ? "var(--up)" : "var(--down)";
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="' + col + '" stroke-width="1.8" points="' + pts + '"/></svg>';
+  }
+
+  function render(){
+    var body = document.getElementById("body"), warn = document.getElementById("warn");
+    if (!S) { body.innerHTML = '<div class="card"><div class="errbox">불러오기 실패 — 자료를 읽지 못했어요.</div></div>'; return; }
+    var sm = S.summary || {};
+    var h = "";
+    var errs = S.errors || [];
+    if (errs.length) h += '<div class="warnbox">일부 조회 실패: ' + esc(errs.join(" / ")) + '</div>';
+    if (!sm.by_market || !sm.by_market["메리츠"] || !sm.by_market["메리츠"].ok) h += '<div class="errbox">메리츠 조회 실패 — 그 계좌는 빠져 있어요.</div>';
+    if (!sm.by_market || !sm.by_market["토스"] || !sm.by_market["토스"].ok) h += '<div class="errbox">토스 조회 실패 — 그 계좌는 빠져 있어요.</div>';
+    warn.innerHTML = h;
+
+    var pl = sm.pl || 0, plp = sm.pl_pct || 0;
+    h = '<div class="card">'
+      + '<h2>총 자산 <span class="hint">' + esc((S.updated || "").replace("T", " ").slice(0, 16)) + ' 기준</span></h2>'
+      + '<div class="big">' + won(sm.total_value) + '</div>'
+      + '<div class="' + cls(pl) + '" style="font-weight:800;font-size:14px">' + (pl > 0 ? "▲ " : (pl < 0 ? "▼ " : "")) + won(pl).replace("-", "") + ' (' + pct(plp) + ')</div>'
+      + '<div class="kv">'
+      +   '<div><small>총 매입</small><b>' + won(sm.total_buy) + '</b></div>'
+      +   '<div><small>평가</small><b>' + won(sm.total_value) + '</b></div>'
+      +   '<div><small>손익</small><b class="' + cls(pl) + '">' + won(pl) + '</b></div>'
+      + '</div>'
+      + '<div class="muted" style="margin-top:8px">환율 ' + won(S.fx && S.fx.usdkrw ? S.fx.usdkrw : 0).replace("원", "") + '원/달러' + (S.fx && S.fx.source ? ' (' + esc(S.fx.source) + ')' : '') + '</div>'
+      + '</div>';
+
+    // 계좌별
+    var bm = sm.by_market || {};
+    h += '<div class="card"><h2>계좌별</h2>';
+    ["메리츠","토스"].forEach(function(k){
+      var v = bm[k] || {};
+      if (!v.ok) { h += '<div class="muted">' + esc(k) + ' — 불러오기 실패</div>'; return; }
+      var d = (v.value || 0) - (v.buy || 0);
+      h += '<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line)"><b>' + esc(k) + '</b>'
+         + '<span>' + won(v.value) + ' <span class="' + cls(d) + '">(' + pct(v.buy ? d / v.buy * 100 : 0) + ')</span></span></div>';
+    });
+    h += '</div>';
+
+    // 종목
+    var hs = S.holdings || [];
+    h += '<div class="card"><h2>보유 종목 <span class="hint">' + hs.length + '개</span></h2>'
+       + '<div class="scroll"><table><thead><tr><th>종목</th><th>수량</th><th>평가</th><th>수익률</th></tr></thead><tbody>';
+    hs.slice(0, 5).forEach(function(it){
+      h += '<tr><td class="name">' + esc(it.name) + ' <span class="sec">' + esc(it.market) + '</span></td>'
+         + '<td>' + (Number(it.quantity).toFixed(it.quantity < 1 ? 4 : (it.quantity % 1 ? 2 : 0))) + '</td>'
+         + '<td>' + won(it.value_krw) + '</td>'
+         + '<td class="' + cls(it.rate) + '">' + pct((it.rate || 0) * 100) + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+    if (hs.length > 5) {
+      h += '<details><summary>나머지 ' + (hs.length - 5) + '개 더 보기</summary><div class="scroll"><table><tbody>';
+      hs.slice(5).forEach(function(it){
+        h += '<tr><td class="name">' + esc(it.name) + ' <span class="sec">' + esc(it.market) + '</span></td>'
+           + '<td>' + (Number(it.quantity).toFixed(it.quantity < 1 ? 4 : (it.quantity % 1 ? 2 : 0))) + '</td>'
+           + '<td>' + won(it.value_krw) + '</td>'
+           + '<td class="' + cls(it.rate) + '">' + pct((it.rate || 0) * 100) + '</td></tr>';
+      });
+      h += '</tbody></table></div></details>';
+    }
+    h += '</div>';
+
+    // 관심종목 타일
+    var ws = S.watch || [];
+    h += '<div class="card"><h2>관심종목 <span class="hint">30일</span></h2><div class="tiles">';
+    ws.forEach(function(w){
+      var ch = w.change_pct;
+      h += '<div class="tile"><div class="t-head"><span class="sym">' + esc(w.symbol) + '</span>'
+         + '<span class="pct ' + cls(ch) + '">' + (ch === null || ch === undefined ? '-' : pct(ch * 100)) + '</span></div>'
+         + '<span class="px">' + (w.price === null || w.price === undefined ? '-' : (Number(w.price).toLocaleString("ko-KR") + (w.currency === "USD" ? "$" : "원"))) + '</span>'
+         + spark(w.candles) + '</div>';
+    });
+    h += '</div></div>';
+
+    body.innerHTML = h;
+  }
+
+  function load(){
+    document.getElementById("loading") && (document.getElementById("loading").textContent = "불러오는 중…");
+    fetch("/invest_state.json?t=" + Date.now(), {cache: "no-store"})
+      .then(function(r){ if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function(d){ S = d; render(); })
+      .catch(function(){ S = null; render(); });
+  }
+  document.getElementById("reload").addEventListener("click", load);
+  load();
+})();
+</script>
+  <div class="muted" id="readonlyNote" style="text-align:center;margin-top:10px">이 화면은 읽기 전용이에요 · 주문·매매는 하지 않아요</div>
+<script src="/invest-news.js" defer></script>
+<script src="/invest-market.js" defer></script>
+<script src="/invest-journal.js" defer></script>
+</body>
+</html>

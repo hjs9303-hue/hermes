@@ -1,0 +1,4 @@
+<script id="kr-flow-fold-default">(function(){
+  try{ var _v=localStorage.getItem("structureFlowFold"); if(location.pathname.indexOf("collab")>-1 && _v!=="0" && _v!=="1") /* 261220-MD2329C 깨진 저장값은 기본 접힘으로 */
+    localStorage.setItem("structureFlowFold","1"); }catch(e){}
+})();</script>

@@ -1,0 +1,83 @@
+{
+  "name": "부교공 운전직 공부방",
+  "short_name": "운전직공부",
+  "description": "부산교통공사 운전직 시험 공부방 — NCS, 기계일반, 법령, 면접",
+  "id": "/study-app/",
+  "start_url": "/study-app/?src=pwa",
+  "scope": "/study-app/",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "portrait",
+  "background_color": "#FAF9F5",
+  "theme_color": "#FAF9F5",
+  "lang": "ko",
+  "dir": "ltr",
+  "categories": [
+    "education",
+    "productivity"
+  ],
+  "icons": [
+    {
+      "src": "/study-app/study-app-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/study-app/study-app-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/study-app/study-app-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "오늘의 공부",
+      "short_name": "오늘",
+      "description": "오늘 볼 분량",
+      "url": "/study-app/?view=home",
+      "icons": [
+        {
+          "src": "/study-app/study-app-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "OX 퀴즈",
+      "short_name": "OX",
+      "description": "문제 풀기",
+      "url": "/study-app/?view=exam",
+      "icons": [
+        {
+          "src": "/study-app/study-app-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "면접",
+      "short_name": "면접",
+      "description": "면접 질문과 답",
+      "url": "/study-app/?view=hub",
+      "icons": [
+        {
+          "src": "/study-app/study-app-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+/home/fred9303/.hermes/libs/news/analysis/news_storage_reader.py

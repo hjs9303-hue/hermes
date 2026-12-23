@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">재료역학 함정 7선</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">기계 함정 50선에서 선별 · 암기 문구</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">비례한도 vs 탄성한</text>
+<text x="74" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">도</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">선형=비례, 복원=탄성</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">응력 단위 환산</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">N과 mm 조합 = MP</text>
+<text x="486" y="336" font-family="sans-serif" font-size="28" fill="#111111">a</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">안전율 크기 방향</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">허용응력이 기준보다 작다</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">보 최대 굽힘·전단 </text>
+<text x="486" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">위치</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">V가 0인 곳이 M 최고</text>
+<text x="486" y="598" font-family="sans-serif" font-size="28" fill="#111111">점</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">4대 열처리 냉각 속</text>
+<text x="74" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">도</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">담-불-풀 빠름→느림</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">뜨임의 목적 혼동</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">담금질 뒤엔 꼭 뜨임</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">침탄법 vs 질화법</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">C침탄 급랭 / N질화 </text>
+<text x="74" y="1122" font-family="sans-serif" font-size="28" fill="#111111">저온</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 암기 문구 먼저 · 함정: 단위·방향 뒤집기</text></svg>

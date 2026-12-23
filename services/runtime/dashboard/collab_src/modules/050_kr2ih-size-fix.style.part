@@ -1,0 +1,18 @@
+<style id="kr2ih-size-fix">/* 261216-146 화면 배율(90%)에서도 손가락 영역 44px 이상 되게 */
+#kr2ih #kr2ih-go,#kr2ih #kr2ih-x{min-height:56px !important;min-width:56px !important;display:inline-flex !important;align-items:center;justify-content:center;padding:0 12px;line-height:1.1}
+#kr2ih #kr2ih-go{min-width:76px !important;padding:0 18px}
+</style>
+
+<style id="tiny-text-fix">/* 2026-12-21 전 앱 검수: 읽기 어려운 작은 글자(<10px) 해소.
+  실측: .glr .gsub .tm 9.92px(.62rem) 6~7곳, .k .d 9.6px, .tr .first 9.92px.
+  같은 .62rem 이하 시간·배지·보조 라벨도 11px로 올려 재발 방지(도표·타임라인
+  밀집 라벨은 레이아웃 보호로 제외). */
+.glr .gsub .tm,.cmsg .tm,.line .what .tm,.arw .ri .tm,.arw .lb,
+.k .d,.tr .first,.alert .ah .lv,.acard .ah .abdg,.loadbar,
+.nt-act,.nt-kind,.glmini-r .st,.acard .org,.dyn-state,#pane-chat #ch-at,
+#office-sec .of-chip,#office-sec .of-desk .tk,#office-sec .of-desk .st,
+#office-sec .of-desk .nm,#office-sec .of-note .mt,#office-sec .of-legend,
+#office-sec .of-empty,
+.ph,.arw .ri .id,.glnote,.num-detail-state,.tmeta,.tr-top,.clock,.sub2,
+.blockedline .sub,.meta,footer{font-size:11px}
+</style>

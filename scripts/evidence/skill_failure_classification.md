@@ -1,0 +1,116 @@
+# Skill Failure Classification
+
+- Total: 861
+- Group A (simple): 532
+- Group B (insufficient): 0
+- Group C (core): 224
+- PASS: 105
+
+## Group C — Core
+
+- knowledge-hygiene-loop | description_same_as_index | /home/fred9303/.hermes/skills/governance/knowledge-hygiene-loop/SKILL.md
+- session-boundary-verification | description_same_as_index | /home/fred9303/.hermes/skills/governance/session-boundary-verification/SKILL.md
+- knowledge-governance-layer | description_same_as_index | /home/fred9303/.hermes/skills/governance/knowledge-governance-layer/SKILL.md
+- hermes-structure-maintenance | description_same_as_index | /home/fred9303/.hermes/skills/governance/hermes-structure-maintenance/SKILL.md
+- ssot-symlink-audit | description_same_as_index | /home/fred9303/.hermes/skills/governance/ssot-symlink-audit/SKILL.md
+- asset-registry | description_same_as_index | /home/fred9303/.hermes/skills/governance/asset-registry/SKILL.md
+- governance-document-architecture | description_same_as_index | /home/fred9303/.hermes/skills/governance/governance-document-architecture/SKILL.md
+- coordination-layer-pitfalls | description_same_as_index | /home/fred9303/.hermes/skills/governance/coordination-layer-pitfalls/SKILL.md
+- asset-lifecycle-governance | description_same_as_index | /home/fred9303/.hermes/skills/governance/asset-lifecycle-governance/SKILL.md
+- hermes-runtime-audit-cycle | description_same_as_index | /home/fred9303/.hermes/skills/governance/hermes-runtime-audit-cycle/SKILL.md
+- session-coordination | description_same_as_index | /home/fred9303/.hermes/skills/governance/session-coordination/SKILL.md
+- hermes-path-drift-discipline | description_same_as_index | /home/fred9303/.hermes/skills/governance/hermes-path-drift-discipline/SKILL.md
+- hermes-coordination-layer | description_same_as_index | /home/fred9303/.hermes/skills/governance/hermes-coordination-layer/SKILL.md
+- duplicate-asset-detector | description_same_as_index | /home/fred9303/.hermes/skills/governance/duplicate-asset-detector/SKILL.md
+- archive-migration-pattern | description_same_as_index | /home/fred9303/.hermes/skills/governance/archive-migration-pattern/SKILL.md
+- skill-metadata-v2-migration | description_same_as_index | /home/fred9303/.hermes/skills/governance/skill-metadata-v2-migration/SKILL.md
+- knowledge-index-regenerator | description_same_as_index | /home/fred9303/.hermes/skills/governance/knowledge-index-regenerator/SKILL.md
+- hermes-operational-audit | description_same_as_index | /home/fred9303/.hermes/skills/domain/hermes-operational-audit/SKILL.md
+- hermes-agent-skill-authoring | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/hermes-agent-skill-authoring/SKILL.md
+- polymarket | description_same_as_index | /home/fred9303/.hermes/skills/domain/research/polymarket/SKILL.md
+- teams-meeting-pipeline | description_same_as_index | /home/fred9303/.hermes/skills/domain/productivity/teams-meeting-pipeline/SKILL.md
+- verification-discipline | description_same_as_index | /home/fred9303/.hermes/skills/verification/verification-discipline/SKILL.md
+- hermes-prompt-injection-verification | description_same_as_index | /home/fred9303/.hermes/skills/verification/hermes-prompt-injection-verification/SKILL.md
+- hermes-applied-verification | description_same_as_index | /home/fred9303/.hermes/skills/verification/hermes-applied-verification/SKILL.md
+- session-workflow-verification | description_same_as_index | /home/fred9303/.hermes/skills/verification/session-workflow-verification/SKILL.md
+- hermes-validation-runtime-integration | description_same_as_index | /home/fred9303/.hermes/skills/verification/hermes-validation-runtime-integration/SKILL.md
+- archive-path-migrate | description_same_as_index | /home/fred9303/.hermes/skills/ops/archive-path-migrate/SKILL.md
+- cron-job-ops | description_same_as_index | /home/fred9303/.hermes/skills/ops/cron-job-ops/SKILL.md
+- hermes-telegram-analysis-pipeline | description_same_as_index | /home/fred9303/.hermes/skills/ops/hermes-telegram-analysis-pipeline/SKILL.md
+- market-briefing-automation | description_same_as_index | /home/fred9303/.hermes/skills/ops/market-briefing-automation/SKILL.md
+- cron-operations-standard | description_same_as_index | /home/fred9303/.hermes/skills/ops/cron-operations-standard/SKILL.md
+- hermes-structure-stewardship | description_same_as_index | /home/fred9303/.hermes/skills/ops/hermes-structure-stewardship/SKILL.md
+- knowledge-hygiene-loop | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/knowledge-hygiene-loop/SKILL.md
+- session-boundary-verification | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/session-boundary-verification/SKILL.md
+- knowledge-governance-layer | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/knowledge-governance-layer/SKILL.md
+- hermes-structure-maintenance | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/hermes-structure-maintenance/SKILL.md
+- ssot-symlink-audit | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/ssot-symlink-audit/SKILL.md
+- asset-registry | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/asset-registry/SKILL.md
+- governance-document-architecture | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/governance-document-architecture/SKILL.md
+- coordination-layer-pitfalls | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/coordination-layer-pitfalls/SKILL.md
+- asset-lifecycle-governance | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/asset-lifecycle-governance/SKILL.md
+- hermes-runtime-audit-cycle | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/hermes-runtime-audit-cycle/SKILL.md
+- session-coordination | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/session-coordination/SKILL.md
+- hermes-path-drift-discipline | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/hermes-path-drift-discipline/SKILL.md
+- hermes-coordination-layer | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/hermes-coordination-layer/SKILL.md
+- duplicate-asset-detector | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/duplicate-asset-detector/SKILL.md
+- archive-migration-pattern | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/archive-migration-pattern/SKILL.md
+- skill-metadata-v2-migration | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/skill-metadata-v2-migration/SKILL.md
+- knowledge-index-regenerator | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/governance/knowledge-index-regenerator/SKILL.md
+- hermes-operational-audit | description_same_as_index | /home/fred9303/.hermes/profiles/supervisor_bot/skills/domain/hermes-operational-audit/SKILL.md
+
+## Group B — Insufficient
+
+
+## Group A — Simple
+
+- built-feature-activation | description_same_as_index | /home/fred9303/.hermes/skills/built-feature-activation/SKILL.md
+- concept-note-authoring | description_same_as_index | /home/fred9303/.hermes/skills/study/concept-note-authoring/SKILL.md
+- railway-driving-exam-prep | description_same_as_index | /home/fred9303/.hermes/skills/domain/railway-driving-exam-prep/SKILL.md
+- korean-public-exam-concept-notes | description_same_as_index | /home/fred9303/.hermes/skills/domain/korean-public-exam-concept-notes/SKILL.md
+- exam-prep-longterm-strategy | description_same_as_index | /home/fred9303/.hermes/skills/domain/exam-prep-longterm-strategy/SKILL.md
+- huggingface-hub | description_same_as_index | /home/fred9303/.hermes/skills/domain/mlops/huggingface-hub/SKILL.md
+- evaluating-llms-harness | description_same_as_index | /home/fred9303/.hermes/skills/domain/mlops/evaluation/evaluating-llms-harness/SKILL.md
+- weights-and-biases | description_same_as_index | /home/fred9303/.hermes/skills/domain/mlops/evaluation/weights-and-biases/SKILL.md
+- serving-llms-vllm | description_same_as_index | /home/fred9303/.hermes/skills/domain/mlops/inference/serving-llms-vllm/SKILL.md
+- llama-cpp | description_same_as_index | /home/fred9303/.hermes/skills/domain/mlops/inference/llama-cpp/SKILL.md
+- ascii-art | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/ascii-art/SKILL.md
+- humanizer | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/humanizer/SKILL.md
+- ascii-video | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/ascii-video/SKILL.md
+- pretext | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/pretext/SKILL.md
+- architecture-diagram | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/architecture-diagram/SKILL.md
+- manim-video | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/manim-video/SKILL.md
+- comfyui | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/comfyui/SKILL.md
+- touchdesigner-mcp | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/touchdesigner-mcp/SKILL.md
+- baoyu-infographic | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/baoyu-infographic/SKILL.md
+- p5js | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/p5js/SKILL.md
+- popular-web-designs | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/popular-web-designs/SKILL.md
+- sketch | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/sketch/SKILL.md
+- design-md | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/design-md/SKILL.md
+- claude-design | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/claude-design/SKILL.md
+- excalidraw | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/excalidraw/SKILL.md
+- songwriting-and-ai-music | description_same_as_index | /home/fred9303/.hermes/skills/domain/creative/songwriting-and-ai-music/SKILL.md
+- imessage | description_same_as_index | /home/fred9303/.hermes/skills/domain/apple/imessage/SKILL.md
+- findmy | description_same_as_index | /home/fred9303/.hermes/skills/domain/apple/findmy/SKILL.md
+- apple-notes | description_same_as_index | /home/fred9303/.hermes/skills/domain/apple/apple-notes/SKILL.md
+- apple-reminders | description_same_as_index | /home/fred9303/.hermes/skills/domain/apple/apple-reminders/SKILL.md
+- himalaya | description_same_as_index | /home/fred9303/.hermes/skills/domain/email/himalaya/SKILL.md
+- youtube-content | description_same_as_index | /home/fred9303/.hermes/skills/domain/media/youtube-content/SKILL.md
+- gif-search | description_same_as_index | /home/fred9303/.hermes/skills/domain/media/gif-search/SKILL.md
+- songsee | description_same_as_index | /home/fred9303/.hermes/skills/domain/media/songsee/SKILL.md
+- inspecting-hermes-desktop-dom | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/inspecting-hermes-desktop-dom/SKILL.md
+- plan | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/plan/SKILL.md
+- systematic-debugging | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/systematic-debugging/SKILL.md
+- requesting-code-review | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/requesting-code-review/SKILL.md
+- node-inspect-debugger | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/node-inspect-debugger/SKILL.md
+- python-debugpy | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/python-debugpy/SKILL.md
+- test-driven-development | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/test-driven-development/SKILL.md
+- background-parallel-investigation | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/background-parallel-investigation/SKILL.md
+- spike | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/spike/SKILL.md
+- simplify-code | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/simplify-code/SKILL.md
+- dogfood | description_same_as_index | /home/fred9303/.hermes/skills/domain/software-development/dogfood/SKILL.md
+- xurl | description_same_as_index | /home/fred9303/.hermes/skills/domain/social-media/xurl/SKILL.md
+- blogwatcher | description_same_as_index | /home/fred9303/.hermes/skills/domain/research/blogwatcher/SKILL.md
+- arxiv | description_same_as_index | /home/fred9303/.hermes/skills/domain/research/arxiv/SKILL.md
+- llm-wiki | description_same_as_index | /home/fred9303/.hermes/skills/domain/research/llm-wiki/SKILL.md
+- grounded-citations | description_same_as_index | /home/fred9303/.hermes/skills/domain/research/grounded-citations/SKILL.md

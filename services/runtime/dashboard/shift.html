@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="ko" data-app="shift">
+<head>
+<link rel="stylesheet" href="/shift-app/assets/shared-head.css?v=06392eff"><script src="/shift-app/assets/theme-switcher.js?v=60a3dc90" defer></script>
+<!-- 261219-UI2 공용 디자인 토큰 -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#faf9f5">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<script>window.__shiftVer='261216-212';window.addEventListener('pageshow',function(e){if(e.persisted)location.reload();});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState!=='visible')return;
+  fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
+    var m=t.match(/__shiftVer='([^']+)'/);if(m&&m[1]!==window.__shiftVer)location.reload();
+  }).catch(function(){});});</script>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="교번표">
+<link rel="manifest" href="/shift-app/manifest.json">
+<link rel="apple-touch-icon" href="/shift-app/img/icon-192.png">
+<title>교번표</title>
+<link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&family=Noto+Sans+KR:wght@100..900&family=Noto+Serif+KR:wght@200..900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/shift-app/assets/shift-styles.css?v=e88d8a38">
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<script src="/shift-app/assets/shared-bundle.js?v=9b35d6ac"></script>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/shift-app/assets/shared-ui.css?v=7ef9aec9">
+
+<!-- 261218 CM01 공통 기능 연결: app-core → app-settings (localStorage 접두사 공통) -->
+
+
+
+
+
+<!-- 261221-UI-COMMON1 웜아이보리 공통 디자인 모듈 (PAPER_UI_V1=0 으로 끔) -->
+
+
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="ttl">
+      <h1>교번표</h1>
+      <div class="sub" id="hSub">광안 · 4교대</div>
+    </div>
+    <div class="hbtns">
+      <button class="iconbtn" id="btnToday" aria-label="홈" title="홈"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg></button>
+      <button class="iconbtn" id="themeBtn" aria-label="화면 모드" title="화면 모드"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z"/></svg></button>
+    </div>
+  </header>
+  <nav>
+    <button class="on" data-p="home">홈</button>
+    <button data-p="cal">달력</button>
+    <button data-p="line2">2호선</button>
+    <button data-p="meal">식사</button>
+    <button data-p="stat">집계</button>
+    <button data-p="set">더보기</button>
+  </nav>
+  <main>
+    <div class="pane on" id="pane-home">
+      <div id="homeSummary" style="margin:12px 16px 0"></div>
+      <div class="hero" id="heroCard" aria-live="polite"></div>
+      <div id="homeGo" style="margin:14px 16px 0"></div>
+      <div id="homeMemo" style="margin:14px 16px 0"></div>
+      <div class="weekstrip">
+        <div class="wsh">
+          <button class="wknav" id="wkPrev" aria-label="이전 주">‹</button>
+          <b id="wkLabel">이번 주</b>
+          <button class="wknav" id="wkNext" aria-label="다음 주">›</button>
+          <button id="btnToday2">오늘</button>
+        </div>
+        <div class="wsd" id="weekDays"></div>
+        <div class="wkhint">좌우로 밀면 다른 주를 볼 수 있어요</div>
+      </div>
+      <div class="card" id="quickCard">
+        <h3>바로가기</h3>
+        <div class="in">
+          <div class="qgrid" id="quickGrid">
+            <button class="qbtn" data-q="alldia"><b>🗂️</b><span>전체 근무표</span></button>
+            <button class="qbtn" data-q="meal"><b>🍚</b><span>식사</span></button>
+            <button class="qbtn" data-q="change"><b>🔁</b><span>변경·교환</span></button>
+            <button class="qbtn" data-q="mate"><b>👥</b><span>동료 교번</span></button>
+            <button class="qbtn" data-q="stat"><b>📊</b><span>집계</span></button>
+            <button class="qbtn" data-q="emg"><b>🚨</b><span>비상</span></button>
+            <button class="qbtn" data-q="set"><b>⚙️</b><span>설정</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-cal"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="monbar">
+        <div class="m" id="monLabel">2026 <span>12월</span></div>
+        <div class="nav2">
+          <button id="prevM" aria-label="이전 달">‹</button>
+          <button id="nextM" aria-label="다음 달">›</button>
+        </div>
+      </div>
+      <div id="calDataNote"></div>
+      <div class="cal">
+        <div class="wk"><span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span></div>
+        <div class="days" id="days"></div>
+      </div>
+      <div class="legend">
+        <span class="bdg k-day">주1·주2</span>
+        <span class="bdg k-night">야간</span>
+        <span class="bdg k-rest">비번</span>
+        <span class="bdg k-off">휴·휴1·휴2·퐁당휴</span>
+        <span class="bdg k-standby">S</span>
+        <span class="bdg k-d1">대기1</span>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-change"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>근무 바꾸기</h3>
+        <div class="in">
+          <div class="qstrip" id="ovQuick"></div>
+          <div class="pickrow"><select id="ovDate" aria-label="다른 날짜 고르기"></select></div>
+          <div class="hint" id="ovNow"></div>
+          <div class="nearchips" id="ovNear"></div>
+          <div class="grp" id="grpRecent" style="display:none"><span class="grp-t">최근 고른 다이아</span><div class="chipbox" id="chRecent"></div></div>
+          <div class="grp"><span class="grp-t">야간 01~18DIA</span><div class="chipbox" id="chNight"></div></div>
+          <div class="grp"><span class="grp-t">주간 19~54DIA</span><div class="chipbox" id="chDay"></div></div>
+          <div class="grp"><span class="grp-t">그 외</span><div class="chipbox" id="chEtc"></div></div>
+          <div class="hint" id="ovPreview">바꿀 근무를 고르세요.</div>
+          <div class="applybar"><button class="btn pri" id="btnSet">이 근무로 바꾸기</button></div>
+          <div class="btnrow"><button class="btn" id="btnReset">이 날 되돌리기</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>바꾼 기록 <span id="ovCount"></span></h3>
+        <div class="in tight" id="ovList"></div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-mate"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>동료 등록</h3>
+        <div class="in">
+          <div class="hint">버튼을 누르면 팝업에서 이름을 고르고, 달력 날짜와 그날 다이아를 설정하면 자동으로 등록돼요.</div>
+          <div class="btnrow" style="margin-top:12px"><button class="btn pri" id="btnMateReg" style="width:100%">동료 등록</button></div>
+          <div class="btnrow" style="margin-top:8px"><button class="btn" id="btnRecentClear2" style="width:100%;font-size:12.5px">최근 선택 지우기</button></div>
+        </div>
+      </div>
+      <div id="mateCards"></div>
+      <div class="card">
+        <h3>동료 근무 바꾸기</h3>
+        <div class="in">
+          <div class="hint">패턴과 다르게 실제로 바뀐 날만 넣어 주세요. 안 넣은 날은 패턴 그대로 계산해요. 최근에 고른 동료가 맨 위에 있어요.</div>
+          <div class="setrow" style="border:0;padding:12px 0 0">
+            <div class="nm"><b>동료</b></div>
+            <select id="ovMate" style="width:130px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>날짜</b></div>
+            <input type="date" id="mateOvDate" style="width:140px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>바뀐 근무</b></div>
+            <select id="ovShift" style="width:130px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="btnrow" style="margin-top:12px;gap:8px">
+            <button class="btn" id="btnOvClear" style="flex:1">되돌리기</button>
+            <button class="btn pri" id="btnOvSave" style="flex:1">변경 저장</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>약속 잡기</h3>
+        <div class="in">
+          <div class="hint">동료와 <b>둘 다 쉬는 날</b>을 찾아 줘요. 앞으로 60일 안에서 골라요.</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>같이 볼 동료</b></div>
+            <div class="seg" id="meetSeg" style="flex-wrap:wrap"></div>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnMeet" style="width:100%">같이 쉬는 날 찾기</button></div>
+          <div class="meetres" id="meetRes"></div>
+        </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-alldia"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="ad-wrap">
+        <div class="ad-title">전체 근무표</div>
+        <div class="ad-sub">사업소와 요일 종류를 고르면 다이아를 카드로 한눈에 볼 수 있어요. 카드를 누르면 크게 보여요.</div>
+        <div class="ad-seg" id="adOffice" role="group" aria-label="사업소 선택">
+          <button type="button" data-ad-office="gwangan">광안</button>
+          <button type="button" data-ad-office="hopo">호포</button>
+        </div>
+        <div class="ad-seg" id="adKind" role="group" aria-label="요일 종류 선택">
+          <button type="button" data-ad-kind="weekday">평일</button>
+          <button type="button" data-ad-kind="saturday">토요일</button>
+          <button type="button" data-ad-kind="holiday">공휴일</button>
+        </div>
+        <div class="ad-count" id="adCount"></div>
+        <div class="ad-grid" id="adGrid"></div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-team">
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card"><h3 data-stn-label="gwangan">광안</h3><div class="in tight" id="teamGw"></div></div>
+      <div class="card"><h3 data-stn-label="hopo">호포</h3><div class="in tight" id="teamHp"></div></div>
+    </div>
+
+    <div class="pane" id="pane-stat">
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>근무 집계 · 연차 · 통계</h3>
+        <div class="in">
+          <div class="statnav">
+            <button id="stPrev" aria-label="이전 달">‹</button>
+            <b id="stMon"></b>
+            <button id="stNext" aria-label="다음 달">›</button>
+            <button class="sty" id="stYear">연간</button>
+          </div>
+          <div class="statgrid" id="statGrid"></div>
+          <div class="hint" style="margin-top:10px" id="statNote"></div>
+          <div class="rp" id="rpGrid"></div>
+          <div class="hint" id="rpNote" style="margin-top:10px"></div>
+          <h3 style="margin-top:22px;font-size:14px">작년과 비교</h3>
+          <div class="rp2" id="yrGrid"></div>
+          <div class="hint" id="yrNote" style="margin-top:9px"></div>
+
+          <h3 style="margin-top:22px;font-size:14px">휴가 계산기</h3>
+          <div class="hint" style="margin-top:4px">쉬고 싶은 날을 고르면 <b>휴가를 며칠 써야 하는지</b>, 앞뒤로 원래 쉬는 날까지 합쳐 <b>며칠 연속 쉬는지</b> 알려 줘요.</div>
+          <div class="hint" style="margin-top:8px;line-height:1.7">
+            <b>촉진</b> — 1년에 6개예요. 1월부터 12월 사이에 써야 하고, 안 쓰면 사라져요.<br>
+            <b>연차</b> — 1년에 6개예요. 1월부터 12월 사이에 써요. 안 쓰면 돈(수당)으로 돌려받아요.<br>
+            <b>보상</b> — 1년에 6개예요. 3월부터 다음 해 2월 사이에 써요. 다음 해로 넘길 수 없어요.
+          </div>
+          <div class="hint" style="margin-top:8px;line-height:1.7;background:#f6f8fa;border-radius:8px;padding:8px 10px"><b>예를 들어</b><br>· 비번 날에 <b>촉진 1일</b>을 내면 촉진 1개만 써요.<br>· 야간·주간 근무 날에 <b>연차 1일</b>을 내면 연차 1개만 써요.<br>· S 근무인데 다음 날이 야간이면 주간·주간으로 처리돼서 <b>휴가 2개</b>가 들어요.<br>· 3일을 내는데 앞뒤가 원래 쉬는 날이면, 휴가는 3개만 쓰고 <b>5일 연속</b>으로 쉬어요.</div>
+          <div class="hint" id="lvProfLine" style="margin-top:6px"></div>
+          <div class="pickrow" style="margin-top:9px"><select id="lvDate" aria-label="휴가 쓸 날"></select></div>
+          <div class="setrow" style="border:0;padding:6px 0 0">
+            <div class="nm"><b>어떤 휴가를 쓸까요?</b></div>
+            <div class="seg" id="lvKind">
+              <button data-k="promo">촉진</button><button data-k="annual">연차</button><button data-k="comp">보상</button>
+            </div>
+          </div>
+          <div class="setrow" style="border:0;padding:6px 0 0">
+            <div class="nm"><b>며칠 연속으로 낼까요?</b></div>
+            <div class="seg" id="lvN"><button data-n="1">1일</button><button data-n="2">2일</button><button data-n="3">3일</button><button data-n="4">4일</button></div>
+          </div>
+          <div style="margin-top:14px">
+            <div style="font-size:12.5px;font-weight:600;color:var(--ink-3)">자주 쓰는 조합</div>
+            <div class="lvpresets" id="lvPresets" style="margin-top:7px;justify-content:flex-start"></div>
+            <div class="btnrow" style="margin-top:8px;gap:8px">
+              <button class="btn" id="btnLvPresetSave" style="flex:1;font-size:12.5px">지금 조합 저장</button>
+            </div>
+            <div class="hint" id="lvPresetNote" style="margin-top:6px"></div>
+          </div>
+          <div id="lvResult" style="margin-top:12px"></div>
+
+          <h3 style="margin-top:24px;font-size:14px">연차 사용 현황 <span id="lvYearLbl"></span></h3>
+          <div class="hint" id="lvYearHint" style="margin-top:4px">촉진과 연차는 1월부터 12월 사이에, 보상은 3월부터 다음 해 2월 사이에 써요. 촉진은 안 쓰면 사라지고, 연차는 안 쓰면 돈으로 돌려받아요.</div>
+          <div id="lvYear" style="margin-top:10px"></div>
+
+          <h3 style="margin-top:24px;font-size:14px">교번표 저장</h3>
+          <div class="hint" style="margin-top:4px">이번 달 교번표를 그림 한 장으로 만들어 저장해요. 가족에게 보내기 좋아요.</div>
+          <div class="btnrow" style="margin-top:9px"><button class="btn" id="btnImg">이번 달 교번표 그림으로 저장</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>실무 도구</h3>
+        <div class="in">
+          <div class="hint">S 뒤 야간 확률 · 교육 가능일 · 지금 같이 근무하는 동료 · 이번 달 PDF를 한자리에서 봐요.</div>
+
+          <div class="setrow" style="border:0;padding:12px 0 0">
+            <div class="nm"><b>S·S 야간 확률</b><small>내 패턴에서 S 다음 날이 야간인 비율</small></div>
+          </div>
+          <div id="ssProb"></div>
+
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>광안·호포대기 다이아</b><small>광안·호포에서 사업 종료하고 다음 사업까지 그곳에 있는 다이아</small></div>
+          </div>
+          <div id="eduList"></div>
+
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>지금 같이 근무하는 동료</b><small>오늘 같은 사업소에서 근무 중인 사람</small></div>
+          </div>
+          <div id="nowMate"></div>
+
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>이번 달 교번표 PDF</b><small>인쇄·보관용</small></div>
+          </div>
+          <button class="btn pdfbtn" id="btnPdf">이번 달 교번표 PDF로 저장</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>수당 계산</h3>
+        <div class="in">
+          <div class="hint">호봉을 넣으면 급여표에서 기본급을 찾아 <b>야간·휴일 수당</b>을 계산해요.
+            실제 지급액과는 다를 수 있어요(수당·복리후생 제외).</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>직급</b></div>
+            <select id="payGrade" style="width:110px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>올해 호봉</b><small>매년 5월에 자동으로 올라가요</small></div>
+            <select id="payStep" style="width:110px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>호봉 기준</b><small>그 해 5월에 이 호봉이 돼요</small></div>
+            <span style="display:flex;gap:6px;flex:none">
+              <select id="payBaseYear" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="payBaseStep" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+            </span>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>기본급</b><small id="payBaseNote">표에서 자동으로 가져와요</small></div>
+            <input type="number" id="payBase" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>월 소정근로</b><small>통상시급 계산 기준</small></div>
+            <input type="number" id="payHours" value="209" style="width:90px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>통상 고정수당</b><small>기술·운전·급식 등 시급 포함 수당 합계</small></div>
+            <input type="number" id="payOrdAllow" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="paybox" id="payBox"></div>
+          <details class="calbox" id="calBox">
+            <summary class="cbh" style="cursor:pointer">명세서 금액으로 맞추기 (필요할 때만 펼쳐요)</summary>
+            <div class="hint" style="padding:0 0 10px">실제 명세서의 야간·휴일 수당을 넣으면 회당 단가를 역산해요.
+              휴충당·시간외수당이 섞여 있어도 실제 금액 그대로 맞춰져요. 비워 두면 위 계산식으로 계산해요.</div>
+            <div class="setrow" style="border:0;padding:0 0 8px">
+              <div class="nm"><b>기준 월</b></div>
+              <select id="calMonth" style="width:110px;flex:none;padding:9px 11px;font-size:13px"></select>
+            </div>
+            <div class="setrow" style="border:0;padding:0 0 8px">
+              <div class="nm"><b>야간수당 총액</b><small id="calNightN">이 달 야간 0회</small></div>
+              <input type="number" id="calNight" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+            </div>
+            <div class="setrow" style="border:0;padding:0 0 10px">
+              <div class="nm"><b>휴일·시간외 총액</b><small id="calHolN">이 달 휴일 0회</small></div>
+              <input type="number" id="calHol" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+            </div>
+            <div class="btnrow"><button class="btn pri" id="btnCal" style="width:100%">이 금액으로 단가 맞추기</button>
+              <button class="btn" id="btnCalReset" style="width:100%;margin-top:6px">기본 계산식으로 초기화</button></div>
+            <div class="hint" id="calNow" style="padding:10px 0 0"></div>
+          </details>
+        </div>
+      </div>
+      <div class="card" id="payCalcCard">
+        <h3>연봉 · 미래 월급 계산기</h3>
+        <div class="in">
+          <div class="hint">급여표의 기본급과 아래에 직접 넣은 수당으로 계산해요. 재미로 보는 값이에요.</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>내 직급·호봉 기준</b><small>그 해 5월에 이 호봉이 된다</small></div>
+            <span style="display:flex;gap:6px;flex:none">
+              <select id="pcGrade" style="width:72px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="pcBaseYear" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="pcBaseStep" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+            </span>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>월 소득 합계</b><small>명세서 소득합계 기준</small></div>
+            <input type="number" id="pcGross" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>고정·변동수당 평균</b><small>월 평균, 모르면 0</small></div>
+            <input type="number" id="pcFixed" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>연봉 인상률</b><small>%</small></div>
+            <input type="number" id="pcRaise" value="3" style="width:90px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="paybox" id="pcAnnual"></div>
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>미래의 월급</b><small>설정한 5월 호봉에서 매년 한 칸</small></div>
+            <span style="display:flex;gap:6px;flex:none">
+              <select id="pcYear" style="width:88px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="pcMonth" style="width:74px;flex:none;padding:9px 8px;font-size:13px"></select>
+            </span>
+          </div>
+          <div class="paybox" id="pcFuture"></div>
+        </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-emg"><div class="subnav"><button data-sub="set" onclick="goPane('set')">설정</button><button data-sub="emg" onclick="goPane('emg')">비상 대응</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>비상 대응</h3>
+        <div class="in">
+          <div class="hint">업무 매뉴얼의 비상 6종이에요. 누르면 조치 순서가 펼쳐져요.</div>
+          <div class="emg" id="emgGrid"></div>
+          <div class="emgbody" id="emgBody" style="display:none"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>고장 조치 <span id="faultCnt"></span></h3>
+        <div class="in">
+          <div class="fchips" id="faultSys"></div>
+          <input type="text" id="faultQ" placeholder="증상으로 찾기 (예: 추진, 출입문, 제동)"
+                 style="width:100%;padding:10px 12px;border-radius:11px;border:1px solid var(--line);
+                        background:var(--card);font-size:13px;margin-bottom:9px;font-family:inherit">
+          <div id="faultList"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>안내방송 20선</h3>
+        <div class="in">
+          <div class="hint">상황별 방송 문구예요. 눌러서 펼쳐 봐요. 실제 문구·절차는 소속 공사 최신 매뉴얼이 기준이에요(창작 정리 자료).</div>
+          <details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출근 러시아워 혼잡 분산</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“열차가 혼잡합니다. 승차하신 승객께서는 객실 안쪽으로 이동해 주시고, 출입문 부근 안전사고에 유의해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 무리한 승차 자제 방송을 정시에 짧고 명확하게 송출</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출입문 재개폐 및 끼임 방지</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“출입문을 다시 닫습니다. 옷자락이나 소지품이 끼이지 않도록 한 걸음 물러나 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 문 닫힘 경고음 후 조작, 승객 끼임 해제 확인 필수</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>환승역 사전 안내</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“이번 역은 [역명]역입니다. [환승노선]으로 갈아타실 승객께서는 미리 준비해 주시고, 내리실 문은 [좌/우측]입니다.”<br><span style="color:var(--ink-3)">확인: 승강장 진입 전 여유 있게 송출해 혼선 최소화</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>배차 간격 조정 일시 정차</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“앞 열차와의 간격 조정을 위해 [역명]역에서 잠시 대기 후 출발하겠습니다. 이용에 불편을 드려 죄송합니다.”<br><span style="color:var(--ink-3)">확인: 막연한 침묵 대신 대기 사유와 재개 예고 안내</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>퇴근 시간대 냉난방 조절</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“현재 객실 내 적정 온도를 유지 중입니다. 온도 변화가 불편하신 승객께서는 [약냉방/일반] 칸을 이용해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 객실 상태 확인 후 정중하게 안내</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>막차·종착역 잔류 승객 확인</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“이번 역은 이 열차의 마지막 역인 [역명]역입니다. 놓고 내리시는 물건이 없는지 확인하신 후 모두 내려 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 차고지 입고 전 객실 내 잔류 승객 여부 철저 확인</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>지역 행사·인파 집중역 안내</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“[행사명] 이용으로 [역명]역 승강장이 혼잡합니다. 역무원의 안내에 따라 천천히 이동해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 급한 뛰기·역주행 방지, 계단/에스컬레이터 안전 강조</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>유모차·휠체어 교통약자 승하차</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“교통약자 승객께서 승하차 중입니다. 잠시 기다려 주시고, 승강장 사이 발 빠짐에 주의해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 출입문 폐쇄 전 승하차 완료 여부 재확인</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>관광·나들이 대형 수하물 주의</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“큰 가방이나 유모차를 이용하시는 승객께서는 출입문에서 떨어져 손잡이를 꼭 잡아 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 휴대품 통로 적치 및 급제동 시 전도 예방</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>악천후(우천) 미끄럼 주의</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“비로 인해 승강장과 객실 바닥이 미끄럽습니다. 내리실 때 발밑을 잘 살피고 서둘러 이동하지 마시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 우산 빗물 및 승강장 단차 안전 동시 안내</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>임시 열차·시간표 변경 안내</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“오늘 열차는 [운행구간/행사] 일정으로 [변경내용] 운행합니다. 이용 전 행선지를 확인해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 행선표시기와 방송 내용 일치 여부 사전 점검</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>신호·선로 장애 정차</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“현재 [역간/역명] 부근 신호 확인을 위해 잠시 정차 중입니다. 확인이 끝나는 대로 출발하겠습니다.”<br><span style="color:var(--ink-3)">확인: 승객 불안 완화 위해 정기적으로 상황 업데이트</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>차량 고장 및 구원/대체 안내</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“열차 점검이 필요하여 [역명]역에서 운행을 잠시 중단합니다. 안전한 대피와 이용을 위해 다음 열차를 이용해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 임의 이동 금지, 역무원 유도 시까지 차분한 질서 유지</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>터널 내 정차 (선로 하차 금지)</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“열차가 터널 내에 정차했습니다. 선로는 매우 위험하오니 안내가 있을 때까지 절대 출입문을 열거나 내리지 마시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 가장 중요한 초기 안전 수칙 — 임의 탈출 차단</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>객실 내 응급환자 발생</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“[호차]번 칸에서 응급환자가 발생했습니다. 다음 [역명]역에 구급대원이 대기 중이오니 주변 승객께서는 통로를 확보해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 정차역 정확 전달 및 구급 인계 동선 확보</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>화재·연기 감지 초기 대응</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“[호차]번 칸에서 연기가 감지되었습니다. 코와 입을 가리고 낮은 자세로 반대편 칸으로 이동하며 역무원 안내를 따라 주십시오.”<br><span style="color:var(--ink-3)">확인: 역 진입 가능 여부 판단·관제 협의 최우선</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>지진·외부 재해 감지 정차</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“지진 등 안전 점검을 위해 열차를 정차했습니다. 손잡이를 잡고 차분히 대기하시며 추가 안내 방송을 들어 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 선로·시설물 안전 확인 전 임의 재출발 금지</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>승객 간 다툼·치안 신고</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“안전한 열차 이용을 위해 소란을 멈춰 주시기 바랍니다. 도움이 필요하시면 출입문 옆 비상통화장치로 알려 주십시오.”<br><span style="color:var(--ink-3)">확인: 기관사 직접 개입보다 관제·지상 인력 즉시 출동 요청</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>비상통화장치 오조작·확인</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“비상통화장치가 눌렸습니다. 응급 상황이나 이상이 있으시면 말씀해 주시고, 괜찮으시면 안전하게 이용해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 무응답 시에도 실제 위급 가능성을 고려해 역 확인 요청</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>운행 지연 후 복구·감사 안내</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“점검이 완료되어 열차가 다시 출발합니다. 현재 [소요시간] 가량 지연 운행 중입니다. 기다려 주셔서 대단히 감사합니다.”<br><span style="color:var(--ink-3)">확인: 운행 정상화 시점에도 정중하게 마무리 방송 송출</span></div></details>
+        </div>
+      </div>
+      <div class="card">
+        <h3>비상대응 20선</h3>
+        <div class="in">
+          <div class="hint">상황과 바른 조치를 눌러서 확인해요. 실제 조치는 소속 공사 최신 매뉴얼이 기준이에요(창작 정리 자료).</div>
+          <details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출입문 개폐 장애(닫힘 불량)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">역 승강장에서 승하차 후 출입문을 닫았으나 특정 출입문 표시등이 계속 점등되지 않고 출발 조건이 성립되지 않는다.<br><b>바른 조치:</b> ② 정차 유지 후 해당 출입문 장애 확인, 관제 보고, 역무 지원 요청 및 안내방송을 한다.<br><span style="color:var(--ink-3)">정확해요! 안전 조건이 확보되지 않은 상태에서는 정차 유지·확인·보고·협업이 원칙이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>팬터그래프·전차선 이상(아크·단전)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">주행 중 상부에서 큰 스파크(아크)와 함께 가선 전압이 급락하고 동력이 상실되었다.<br><b>바른 조치:</b> ① 즉시 안전한 정차·방호 조치를 취하고 관제에 단전·이상 상황을 긴급 보고하며 안내방송한다.<br><span style="color:var(--ink-3)">정확해요! 전차선 이상은 감전·2차 아크 위험이 커 즉시 정차·방호·관제 보고가 최우선이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>제동 불완해(완해 불량)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">정차 후 출발 조작을 시도했으나 특정 객차의 제동이 풀리지 않는 표시가 뜨고 열차가 원활히 움직이지 않는다.<br><b>바른 조치:</b> ③ 즉시 정차 유지 후 제동 계통 이상을 확인하고 관제 보고 및 승객 안내 후 매뉴얼 절차를 따른다.<br><span style="color:var(--ink-3)">정확해요! 정차 확보 후 계통 확인과 관제 보고를 통해 안전 조치 여부를 판단해야 해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>추진제어장치(인버터) 고장</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">역 간 주행 중 추진제어장치 고장 경고가 점등되며 가속력이 크게 떨어졌다.<br><b>바른 조치:</b> ④ 고장 내용을 확인하고 관제에 즉시 보고한 뒤, 승인된 절차에 따라 안전하게 운전·안내방송한다.<br><span style="color:var(--ink-3)">정확해요! 고장 범위 확인 → 관제 보고 → 승인된 처치·운행이 표준 대응이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>보조전원장치 정전(조명·냉난방 꺼짐)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">정차 직후 객실 조명 일부와 냉난방이 꺼지고 비상등만 켜지며 보조전원 이상 표시가 떴다.<br><b>바른 조치:</b> ① 즉시 정차 유지·상황 확인 후 관제 보고와 침착한 안심 안내방송을 실시한다.<br><span style="color:var(--ink-3)">정확해요! 어둠과 정전은 승객 불안을 크게 키우므로 안전 정차·보고·즉시 방송이 핵심이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>신호기 현시 불능·소등</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">전방 진행 신호기가 갑자기 소등되어 현시 상태를 확인할 수 없다.<br><b>바른 조치:</b> ③ 신호기 외방에 즉시 정차하고 관제에 보고한 뒤 지시·승인에 따라 조치한다.<br><span style="color:var(--ink-3)">정확해요! 현시 불능·소등은 정지 신호로 취급해 즉시 정차·보고·승인 후 행동해야 해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>열차무선 통신 두절</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 관제 호출에 응답이 없고 주 무선장치가 먹통이 되어 통신이 끊겼다.<br><b>바른 조치:</b> ② 예비 통신수단을 확인하고 안전 정차 또는 규정 절차에 따라 관제와 연락을 회복한 뒤 지시를 받는다.<br><span style="color:var(--ink-3)">정확해요! 예비 통신망 전환·안전 확보·연락 복구가 우선이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>ATP/ATC(신호제어장치) 이상</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 ATP/ATC 장치에 이상 경고가 뜨고 정상적인 속도 코드가 표시되지 않는다.<br><b>바른 조치:</b> ④ 즉시 안전 정차·이상 확인 후 관제에 보고하고, 승인된 매뉴얼 절차와 제한 속도 지시를 따른다.<br><span style="color:var(--ink-3)">정확해요! 보안장치 이상은 정차·보고·승인 후 운전 원칙이 핵심이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>진로 미개통(분기기·진로 표시 이상)</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">역 출발 또는 분기기 진입 전 전방 진로 표시가 개통되지 않은 상태로 확인되었다.<br><b>바른 조치:</b> ① 분기기 외방에 정차 유지 후 관제에 진로 미개통을 보고하고 확인·승인을 기다린다.<br><span style="color:var(--ink-3)">정확해요! 진로가 열리지 않은 상태에서 진입하면 탈선·측면충돌 위험이 매우 커요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>궤도회로 단락 이상(선행 점유 오표시 등)</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">전방 구간에 실제 열차가 보이지 않는데 신호·제어 화면상 점유 이상이 표시되었다.<br><b>바른 조치:</b> ② 즉시 안전 정차·보고 후 관제와 확인하고, 승인된 주의운전 절차에 따라 전방 주시를 강화한다.<br><span style="color:var(--ink-3)">정확해요! 이상 표시는 실제 위험으로 간주하고 확인·승인 후 조심스럽게 대응해야 해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>승객 쓰러짐·응급환자 발생</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 비상인터폰으로 &#x27;객실 내 승객이 갑자기 쓰러져 의식이 없다&#x27;는 신고가 접수되었다.<br><b>바른 조치:</b> ③ 비상인터폰으로 상태·위치를 즉시 파악해 관제·다음 역 역무·구급 연계를 요청하고 승객 협조 방송을 한다.<br><span style="color:var(--ink-3)">정확해요! 상황 파악 + 관제/역무/119 연계 + 협조 방송이 가장 빠르고 안전한 대응이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출입문 끼임 사고 우려</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">승강장 혼잡 중 승객의 가방 끈이나 옷자락이 출입문에 낀 정황이 확인되었다.<br><b>바른 조치:</b> ② 즉시 정차 유지(출발 중지) 후 출입문을 안전하게 재개폐하고 승객 안전·관제 보고를 확인한다.<br><span style="color:var(--ink-3)">정확해요! 끼임이 조금이라도 의심되면 무조건 정지·확인·재개폐가 원칙이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>객실 내 소란·위협 상황</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">취객 또는 승객 간 다툼으로 고성과 위협 행동이 벌어지고 있다는 비상호출이 들어왔다.<br><b>바른 조치:</b> ④ 운전실을 지키며 관제·역무·보안(철도경찰 등) 출동을 즉시 요청하고, 주변 승객에게 안전 이동을 안내한다.<br><span style="color:var(--ink-3)">정확해요! 운전실 사수 + 공권력/역무 연계 + 주변 승객 보호 방송이 가장 안전해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>만차 승강장 과혼잡</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">출퇴근·행사 인파로 승강장과 출입문 주변이 극심하게 혼잡해 승하차가 지연되고 있다.<br><b>바른 조치:</b> ④ 무리한 탑승이 줄도록 단호·차분한 분산 안내방송을 하고 역무·관제와 혼잡 정보를 공유하며 확인 후 출발한다.<br><span style="color:var(--ink-3)">정확해요! 혼잡 상황의 핵심은 끼임·전도 예방을 위한 &#x27;여유 있는 확인 + 분산 안내 + 공조&#x27;예요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>교통약자 비상호출</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">휠체어 이용 승객 또는 어르신이 비상호출로 승하차 도움이나 이동 불안을 호소했다.<br><b>바른 조치:</b> ③ 호출 내용을 친절히 확인한 뒤 관제·역무에 지원을 요청하고, 여유 있는 정차·부드러운 운전과 안내로 안전을 확보한다.<br><span style="color:var(--ink-3)">정확해요! 친절한 응대 + 역무 연계 + 여유 있는 승하차/부드러운 제동이 모범 대응이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>객실·하부 연기·화재 감지</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">화재경보가 울리고 객실 또는 하부에서 매운 냄새와 연기가 난다는 신고가 접수되었다.<br><b>바른 조치:</b> ① 즉시 관제 긴급 보고와 함께 안전한 장소(가능 시 역 승강장) 정차·통제 대피 원칙을 시행하고 안내방송한다.<br><span style="color:var(--ink-3)">정확해요! 화재는 초기 보고·연기 차단·안전 구역 정차·통제 대피가 생사를 갈라요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>터널 내 불가피 정차·대피</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">돌발 장애로 역에 닿지 못하고 터널 안에 장시간 정차하게 되어 대피 검토가 필요한 상황이다.<br><b>바른 조치:</b> ④ 관제의 인접선 통제·단전 확인 등 승인 후에 정해진 대피 방향·유도 절차에 따라 질서 있게 대피시킨다.<br><span style="color:var(--ink-3)">정확해요! 터널 대피는 &#x27;관제 승인(인접선·전력 안전 확인) → 유도 대피&#x27;가 철칙이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>선로 지장물·추락 발견</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">전방 선로에 큰 지장물(또는 선로 추락자)이 있음을 육안 또는 경보로 발견했다.<br><b>바른 조치:</b> ② 즉시 비상제동으로 최대한 정차·방호하고 관제에 긴급 보고하며 인접선 주의·안내방송을 한다.<br><span style="color:var(--ink-3)">정확해요! 선로 위 사람·지장물은 망설임 없이 즉시 비상제동·방호·긴급 보고가 정답이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>집중호우·침수 우려</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">폭우가 이어지며 지하·지상 연결 구간과 배수 취약 지점에 침수 우려가 커지고 있다.<br><b>바른 조치:</b> ③ 기상·관제 지시와 선로 상태를 예의주시하고 이상·침수 징후 발견 시 즉시 감속·정차 후 보고한다.<br><span style="color:var(--ink-3)">정확해요! 침수 우려 시에는 사전 감속·전방 주시 강화·즉시 정차 및 보고가 핵심이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>지진 감지 시 서행·정차</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 강한 진동이 느껴지거나 지진 경보가 전파되었다.<br><b>바른 조치:</b> ① 지진 흔들림 정도에 맞춰 즉시 안전하게 감속·정차하고 관제 보고 및 승객 안전 안내방송을 실시한다.<br><span style="color:var(--ink-3)">정확해요! 지진 시에는 즉시 감속·정차로 탈선을 막고, 구조물·신호 안전 확인 후 관제 지시에 따라야 해요.</span></div></details>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-meal">
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>구내식당 식단</h3>
+        <div class="in">
+          <div class="mealhead">
+            <button id="mlPrev" aria-label="이전 주">‹</button>
+            <b id="mlWeek"></b>
+            <button id="mlNext" aria-label="다음 주">›</button>
+          </div>
+          <div class="mealseg" id="mlOffice">
+            <button data-o="gwangan" data-stn-label="gwangan">광안</button><button data-o="hopo" data-stn-label="hopo">호포</button>
+          </div>
+          <div class="hint" id="mlTime"></div>
+          <div id="mlList"></div>
+        </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-line2">
+      <div id="line2Body"><div class="hint" style="padding:16px">2호선 자료를 불러오는 중…</div></div>
+      <div class="hint" style="margin:12px 14px 0">열번 위치는 교번표 시각표로 계산한 예상 위치예요. 실제 운행과 다를 수 있어요.</div>
+    </div>
+
+    <div class="pane" id="pane-set"><div class="subnav"><button data-sub="set" onclick="goPane('set')">설정</button><button data-sub="emg" onclick="goPane('emg')">비상 대응</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+
+      <div class="card" id="profileCard">
+        <h3>내 정보 등록</h3>
+        <div class="in">
+          <div class="hint">사번과 이름은 이 기기와 다른 기기에서도 같은 교번을 받도록 서버에 저장돼요. 공개 앱에서는 사번으로 본인 근무를 구분합니다.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">사번
+              <input type="text" id="profEmp" placeholder="사번" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">이름
+              <input type="text" id="profName" placeholder="이름" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">입사일자
+              <input type="date" id="profHire" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">단독근무 시작일
+              <input type="date" id="profSolo" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="setrow" style="border:0;padding:10px 0 0"><div class="nm"><b>사업소</b><small>광안·호포를 고르면 상단 표시와 달력이 함께 바뀌어요</small></div><div class="seg"><button type="button" data-off="gwangan" data-stn-label="gwangan">광안</button><button type="button" data-off="hopo" data-stn-label="hopo">호포</button></div></div>
+          <div class="hint" id="profDateNote" style="padding:8px 0 0">입사일자와 단독근무 시작일을 넣으면 근속·단독근무 경과가 집계와 연차 화면에 연동돼요.</div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnProfSave" style="width:100%">등록 저장</button></div>
+          <div class="hint" id="profNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+
+      <div class="card" id="patCard">
+        <h3>내 교번 설정</h3>
+        <div class="in">
+          <div class="hint">기준 날짜에 본인이 몇 번 근무였는지 고르면 패턴을 파악해서 달력 전체에 넣어 줘요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">기준 날짜
+              <input type="date" id="patDate" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">그날 근무
+              <select id="patKind" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="day">주간 다이아</option><option value="night">야간 다이아</option>
+                <option value="rest">비번</option><option value="off">휴무</option>
+                <option value="d1">대기1</option><option value="standby">스탠바이</option>
+              </select></label>
+            <label style="flex:1;min-width:100px;font-size:11.5px;color:var(--ink-3)">다이아 번호
+              <input type="number" id="patNum" min="1" max="60" placeholder="번호" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnPatApply" style="width:100%">패턴 계산해서 달력에 넣기</button></div>
+          <div class="hint" id="patNote" style="padding:8px 0 0"></div>
+          <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">달력 출근시간 표시 <input type="checkbox" id="uiCalTime" checked></label>
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">달력 메모 표시 <input type="checkbox" id="uiCalMemo" checked></label>
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">첫 화면 달력으로 시작 <input type="checkbox" id="uiFirstCal"></label>
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">탭 순서 뒤집기 <input type="checkbox" id="uiFlipTabs"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px;gap:8px"><button class="btn" id="btnGuide" style="flex:1">이용 가이드</button><button class="btn" style="flex:1" onclick="showDiaGuide()">다이아 그림 안내 다시 보기</button></div>
+          <div class="hint" id="guideBox" style="display:none;padding:10px 0 0;line-height:1.9">
+            1. 설정에서 사번·이름을 등록해요.<br>
+            2. 소속 사업소를 고르고, 내 교번 설정에서 기준 날짜와 그날 근무를 넣어 패턴을 맞춰요.<br>
+            3. 출퇴근 관리 설정에서 집 근처 출발역을 고르면 집에서 나갈 시간이 계산돼요.<br>
+            4. 달력에서 날짜를 누르면 다이아 그림과 출퇴근이 펼쳐져요.<br>
+            5. 식사 탭에서 광안·호포 식단을 보고, 홈에서 날씨와 알람을 확인해요.
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="linkCard">
+        <h3>연동</h3>
+        <div class="in">
+          <div class="hint">달력 내보내기, 알람, 위젯 주소를 한곳에서 쓸 수 있어요.</div>
+          <div class="btnrow" style="margin-top:10px;gap:8px">
+            <button class="btn pri" id="btnIcs" style="flex:1">달력 파일 내려받기</button>
+            <button class="btn" id="btnWidget" style="flex:1">히어로보드 주소 복사</button>
+          </div>
+          <div class="btnrow" style="margin-top:8px;gap:8px">
+            <button class="btn" id="btnAlarmCopy" style="flex:1">알람 시각 복사</button>
+            <button class="btn" id="btnNotify" style="flex:1">알림 허용하기</button>
+          </div>
+          <div class="hint" id="linkNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+
+      <div class="card" id="themeCard">
+        <h3>디자인과 글자</h3>
+        <div class="in">
+          <div class="hint">디자인 다섯 가지와 글씨체, 배율을 고를 수 있어요.</div>
+          <div class="wl-design-grid">
+            <button class="btn" data-theme-preset="claude">클로드형</button>
+            <button class="btn" data-theme-preset="light">밝은형</button>
+            <button class="btn" data-theme-preset="dark">어두운형</button>
+            <button class="btn" data-theme-preset="glass">유리형</button>
+            <button class="btn" data-theme-preset="minimal">최소형</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">글씨체
+              <select id="fontSel" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="">기본</option>
+                <option value="Pretendard">프리텐다드</option>
+                <option value="Noto Sans KR">노토산스</option>
+                <option value="Gowun Dodum">고운돋움</option>
+                <option value="Gowun Batang">고운바탕</option>
+              </select></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">배율
+              <select id="scaleSel" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="0.8">80%</option><option value="0.9">90%</option>
+                <option value="1">100%</option><option value="1.1">110%</option>
+              </select></label>
+          </div>
+        </div>
+      </div>
+      <div class="card"><h3>도구</h3><div class="in">      <div class="toolrow">
+        <button id="btnDiaSearch">다이아 검색</button>
+        <button id="btnTimeTable">출근 시간표</button>
+        <button id="btnBackup" class="admin-only">백업·복원</button>
+      </div>
+</div></div>
+      <div class="card" id="adminCard">
+        <h3>관리자 모드</h3>
+        <div class="in">
+          <label class="setrow" style="border:0;padding:0;cursor:pointer">
+            <div class="nm"><b>관리자 전용 메뉴 보기</b><small id="adminModeNote">기본은 꺼짐이에요. 켜면 백업·복원, 엑셀 가져오기, 초기화 메뉴가 나타나요.</small></div>
+            <input type="checkbox" id="uiAdminMode" style="width:20px;height:20px;flex:none;accent-color:var(--accent,#b85432)">
+          </label>
+        </div>
+      </div>
+      <div class="card">
+        <h3>최근 선택 기억</h3>
+        <div class="in">
+          <div class="hint" id="recentInfo"></div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn" id="btnRecentClear" style="width:100%">최근 선택·저장한 조합 지우기</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>기본 설정</h3>
+        <div class="setrow">
+          <div class="nm"><b>사업소</b><small>선택한 사업소 패턴으로 계산합니다</small></div>
+          <div class="seg"><button data-off="gwangan" data-stn-label="gwangan">광안</button><button data-off="hopo" data-stn-label="hopo">호포</button></div>
+        </div>
+        <div class="setrow">
+          <div class="nm"><b>내 이름</b><small>조 편성에서 찾기 쉽게</small></div>
+          <input type="text" id="myName" style="width:112px;flex:none;text-align:right;padding:8px 10px;font-size:13px">
+        </div>
+      </div>
+      <div class="card admin-only" id="planImportCard">
+        <h3>교번계획 가져오기</h3>
+        <div class="in">
+          <div class="hint">사내 교번계획 엑셀을 그대로 올리면 그 달 계획을 실제 값으로 바꿔요.
+            계산값보다 실제 계획이 우선해요.</div>
+          <div class="setrow" style="border:0;padding:12px 0 0">
+            <div class="nm"><b>엑셀 파일</b><small id="upNote">연간·월별 계획 모두 돼요</small></div>
+            <label class="btn" style="flex:none;padding:9px 14px;font-size:12.5px;cursor:pointer">
+              파일 고르기<input type="file" id="planFile" accept=".xlsx,.xls" style="display:none">
+            </label>
+          </div>
+          <div class="btnrow" style="margin-top:10px">
+            <button class="btn pri" id="btnPlanUp" style="width:100%" disabled>계획 반영하기</button>
+          </div>
+          <div class="hint" id="upResult" style="padding:10px 0 0"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>화면 테마</h3>
+        <div class="in">
+          <div class="hint">야간 근무 끝나고 새벽에 볼 때 눈이 편해요. <b>자동</b>은 폰 설정을 따라가요.</div>
+          <div class="seg" id="thmSeg" style="margin-top:10px">
+            <button data-thm="auto">자동</button><button data-thm="light">밝게</button><button data-thm="sepia">세피아</button><button data-thm="dark">어둡게</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>글꼴</h3>
+        <div class="in">
+          <div class="hint">미리보기를 누르면 앱 전체 글꼴이 바로 바뀌고 이 기기에 저장돼요.</div>
+          <div class="fontopts" id="fontOpts"></div>
+        </div>
+      </div>
+
+
+      <div class="card">
+        <h3>화면 스타일</h3>
+        <div class="in">
+          <div class="hint">스타일을 고르면 바로 바뀌고 이 기기에 저장돼요. 백업에도 포함돼요.</div>
+          <div class="styleopts" id="styleSeg">
+            <button data-uistyle="cream" style="background:#f7efe2"><span class="pv"></span>크림형</button>
+            <button data-uistyle="color" style="background:linear-gradient(135deg,#f3e2d3,#dcead9,#dbe4f2)"><span class="pv"></span>색상 카드형</button>
+            <button data-uistyle="dark" style="background:#2a241d;color:#f3ead9"><span class="pv"></span>어두운형</button>
+            <button data-uistyle="bright" style="background:#ffffff"><span class="pv"></span>밝은형</button>
+            <button data-uistyle="glass" style="background:rgba(220,230,240,.7)"><span class="pv"></span>유리형</button>
+            <button data-uistyle="minimal" style="background:transparent"><span class="pv"></span>최소형</button>
+          </div>
+          <div class="nm" style="margin-top:14px"><b>강조 배지</b></div>
+          <div class="seg" id="uiBadgeSeg"><button data-v="1">켜기</button><button data-v="0">끄기</button></div>
+          <div class="nm" style="margin-top:12px"><b>카드 상단 띠</b></div>
+          <div class="seg" id="uiBandSeg"><button data-v="1">켜기</button><button data-v="0">끄기</button></div>
+          <div class="nm" style="margin-top:12px"><b>글자 크기</b></div>
+          <div class="seg" id="uiFontSeg"><button data-v="s">작게</button><button data-v="m">보통</button><button data-v="l">크게</button></div>
+          <div class="nm" style="margin-top:12px"><b>카드 간격</b></div>
+          <div class="seg" id="uiGapSeg"><button data-v="s">좁게</button><button data-v="m">보통</button><button data-v="l">넓게</button></div>
+          <div class="nm" style="margin-top:12px"><b>탭 스와이프</b></div>
+          <div class="seg" id="uiTabSwipeSeg"><button data-v="1">켜기</button><button data-v="0">끄기</button></div>
+          <div class="hint" style="margin-top:6px">길게 밀 때만 탭이 넘어가요. 작은 달력·날짜 줄 안에서는 넘어가지 않아요.</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>조 편성</h3>
+        <div class="in">
+          <button class="btn pri" id="btnTeamSet" style="width:100%" onclick="goPane('team')">조 편성 보기</button>
+        </div>
+      </div>
+      <div class="card" id="patchCard">
+        <h3>변경된 다이아 바뀐점</h3>
+        <div class="in">
+          <button class="btn" id="btnPatchNote" style="width:100%" onclick="openPop('patchPop')">오피셜 대조 결과 보기</button>
+          <div class="hint" style="padding:8px 0 0">오피셜 사진과 지금 교번표를 맞춰 본 결과를 모아 둡니다.</div>
+        </div>
+      </div>
+      <div class="card" id="prefCard">
+        <h3>편의기능</h3>
+        <div class="in">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">알람 몇 분 전
+              <select id="prefAlarm" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="10">10분 전</option><option value="20">20분 전</option>
+                <option value="30">30분 전</option><option value="45">45분 전</option><option value="60">60분 전</option>
+              </select></label>
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">밥 가능 기준 대기(분)
+              <select id="prefMeal" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="20">20분</option><option value="30">30분</option>
+                <option value="40">40분</option><option value="50">50분</option>
+              </select></label>
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">여유 시각표 추가 여유(분)
+              <select id="prefExtra" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="10">10분</option><option value="15">15분</option>
+                <option value="20">20분</option><option value="30">30분</option>
+              </select></label>
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">글자 배율
+              <select id="prefScale" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="80">80%</option><option value="90">90%</option>
+                <option value="100">100%</option><option value="110">110%</option>
+              </select></label>
+          </div>
+          <div class="hint" style="padding:10px 0 0">홈 카드 접힌 상태는 기억해요. 소속 사업소는 설정에서 확인 창을 거쳐 바꿔요.</div>
+        </div>
+      </div>
+      <div class="card" id="placeCfgCard">
+        <h3>역·장소 기준 설정</h3>
+        <div class="in">
+          <div class="hint">역 표시명(광안·호포·장산·양산중앙역 방향)과 기본 출발역, 날씨 좌표를 여기서 바꿔요. 바꾸지 않으면 기본값을 써요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">광안 표시명
+              <input type="text" id="stnLabGwangan" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">호포 표시명
+              <input type="text" id="stnLabHopo" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">장산 표시명
+              <input type="text" id="stnLabJangsan" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">양산 종착 표시명
+              <input type="text" id="stnLabYangsan" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">기본 출발역
+              <select id="placeDefFrom" style="width:100%;padding:10px;font-size:13px;border-radius:10px;margin-top:4px"></select></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">날씨 좌표(위도)
+              <input type="number" step="0.0001" id="placeWxLat" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">날씨 좌표(경도)
+              <input type="number" step="0.0001" id="placeWxLon" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnPlaceCfgSave" style="width:100%">저장</button>
+          <button class="btn" id="btnPlaceCfgReset" style="width:100%;margin-top:6px">기본값으로</button></div>
+          <div class="hint" id="placeCfgNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card" id="timeCfgCard">
+        <h3>시간 기준 설정</h3>
+        <div class="in">
+          <div class="hint">환승 여유·퇴근 준비처럼 사람마다 다른 분 수예요. 바꾸지 않으면 지금 값(5분·15분)을 써요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">환승 여유(분)
+              <input type="number" min="0" max="30" id="cfgTransferMin" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">퇴근 준비(분)
+              <input type="number" min="0" max="60" id="cfgEndEarly" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">식사 짧은 창 기준(분)
+              <input type="number" min="0" max="120" id="cfgMealGapShort" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnTimeCfgSave" style="width:100%">저장</button></div>
+          <div class="hint" id="timeCfgNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card" id="holCfgCard">
+        <h3>공휴일 자료</h3>
+        <div class="in">
+          <div class="hint">연도별 자료가 있는 해: <b id="holYears"></b>. 없는 해는 달력에 확인 필요로 표시돼요. 아래에 그 해 공휴일을 날짜별로 넣어 추가할 수 있어요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:100px;font-size:11.5px;color:var(--ink-3)">연도
+              <input type="number" id="holYearIn" placeholder="2028" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:200px;font-size:11.5px;color:var(--ink-3)">날짜 목록(YYYY-MM-DD, 쉼표로 구분)
+              <input type="text" id="holDatesIn" placeholder="2028-01-01, 2028-03-01" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn" id="btnHolSave" style="width:100%">이 해 공휴일 저장</button></div>
+          <div class="hint" id="holCfgNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card" id="commuteSetCard">
+        <h3>출퇴근 관리 설정</h3>
+        <div class="in">
+          <div class="hint">지하철이면 집 근처 역을 지정해 환승까지 계산하고, 자차면 집에서 광안·호포까지 걸리는 시간을 직접 넣어 계산해요. 근무지가 광안인지 호포인지에 따라 맞는 시간을 써요.</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>이동 방법</b><small>지하철 역 기준 또는 자차 시간 기준</small></div>
+            <div class="seg" id="commuteModeSeg"><button type="button" data-cm="subway">지하철</button><button type="button" data-cm="car">자차</button></div>
+          </div>
+          <div id="commuteCarBox" style="display:none">
+            <div style="display:flex;gap:8px;margin-top:10px">
+              <label style="flex:1;font-size:11.5px;color:var(--ink-3)">집 → 광안 운전(분)
+                <input type="number" id="carGwangan" min="0" max="300" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+              <label style="flex:1;font-size:11.5px;color:var(--ink-3)">집 → 호포 운전(분)
+                <input type="number" id="carHopo" min="0" max="300" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+              <label style="flex:1;font-size:11.5px;color:var(--ink-3)">주차·도보 여유(분)
+                <input type="number" id="carPark" min="0" max="60" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            </div>
+            <div class="hint" style="padding:8px 0 0">평소 걸리는 시간으로 넣어 주세요. 집에서 나가는 시간은 운전 + 주차·도보 + 여유를 빼서 계산해요.</div>
+          </div>
+          <div id="commuteSubwayRow" style="display:flex;gap:8px;margin-top:10px;align-items:end">
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">출발역 (집 근처 역)
+              <select id="commuteFrom" style="width:100%;padding:11px 10px;font-size:13px;border-radius:11px;margin-top:4px"></select></label>
+            <div style="padding-bottom:12px;color:var(--ink-3)">→</div>
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">도착역 (근무지)
+              <select id="commuteTo" style="width:100%;padding:11px 10px;font-size:13px;border-radius:11px;margin-top:4px"></select></label>
+          </div>
+          <div class="hint" id="commuteRouteNote" style="padding:10px 0 0"></div>
+          <div id="commuteSubwayRow2" style="display:flex;gap:8px;margin-top:10px">
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">집에서 역까지 도보(분)
+              <input type="number" id="commuteWalk" min="0" max="60" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">이동 시간 직접 고치기(분, 비우면 자동)
+              <input type="number" id="commuteRide" min="0" max="180" placeholder="자동" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">여유(분)
+              <input type="number" id="commuteBuf" min="0" max="60" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnCommuteSave" style="width:100%">경로 저장</button></div>
+          <div class="hint" id="commuteSaveNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>날씨 · 출근 조정</h3>
+        <div class="in">
+          <div class="hint">비나 눈이 오면 출발역까지 도보 시간을 늘려 출발 시각을 앞당겨요. 기상청이 아니라 무료 세계기상 API(Open-Meteo)를 써요.</div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>날씨 반영</b><small>비·눈이면 도보 +5~10분</small></div>
+            <div class="seg" id="wxSeg"><button data-wx="1">켜기</button><button data-wx="0">끄기</button></div>
+          </div>
+          <div class="wxbar" id="wxNow" style="margin-top:10px"><span class="wxi">⏳</span><span>날씨를 확인하는 중…</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>출근 알람</h3>
+        <div class="in">
+          <div class="hint">캘린더에 넣을 때 <b>출근 몇 분 전</b>에 울릴지 정합니다. 폰 기본 캘린더 앱이 그 시각에 알려 줘요.</div>
+          <div class="setrow" style="border:0;padding:6px 0 0">
+            <div class="nm"><b>알람 규칙</b><small id="alarmNow">출고 60분 전 · 승차 10분 전</small></div>
+          </div>
+          <div style="margin-top:14px">
+            <div class="nm" style="margin-bottom:6px"><b>매크로드로이드 웹훅 주소</b><small style="display:block;color:var(--ink-3);font-size:11.5px;margin-top:3px">아래 순서대로 매크로를 만들면 나오는 웹훅 주소를 붙여 넣어 주세요. 다른 앱은 필요 없어요.</small></div>
+            <input type="url" id="macroUrl" placeholder="https://trigger.macrodroid.com/.../근무알람세팅"
+              style="width:100%;padding:11px 13px;font-size:12.5px;border-radius:11px">
+            <div class="btnrow" style="margin-top:8px"><button class="btn" id="btnMacroSave">주소 저장</button><button class="btn" id="btnMacroTest">테스트 발송</button></div>
+            <div class="btnrow" style="margin-top:8px;gap:8px">
+              <a class="btn" href="https://play.google.com/store/apps/details?id=com.arlosoft.macrodroid" target="_blank" rel="noopener" style="flex:1;text-align:center;text-decoration:none">MacroDroid 설치</a>
+              <button class="btn" id="btnMacroGuide" style="flex:1">매크로 만들기 순서</button>
+            </div>
+            <div class="btnrow" style="margin-top:8px"><button class="btn" id="btnMacroFile" style="width:100%">매크로 설정 순서 파일 받기</button></div>
+            <div class="hint" style="margin-top:10px">순서: ① MacroDroid 설치 → ② 매크로 만들기 순서대로 웹훅 매크로 생성 → ③ 웹훅 URL 복사 → ④ 위에 붙여넣고 주소 저장 → ⑤ 테스트 발송으로 확인</div>
+          </div>
+          <div class="hint" style="margin-top:12px">승차 시각 <b>N분 전</b>에 웹훅을 부릅니다. 앱을 켜 둔 동안 자동으로 나가고, 날짜 상세의 <b>알람 설정</b>에서 그날 알람을 한 번에 등록할 수도 있어요.</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>홈 화면 위젯</h3>
+        <div class="in">
+          <div class="hint">안드로이드 홈 화면 위젯(WebsiteWidget 같은 웹 위젯 앱)에 붙여 넣는 주소예요. 위젯 앱에서 위젯을 추가하고 아래 주소를 붙여 넣으면 돼요. 아이폰은 <b>공유 → 홈 화면에 추가</b>를 쓰면 앱처럼 열려요.</div>
+          <div class="btnrow" style="flex-wrap:wrap;gap:8px">
+            <button class="btn" id="btnCopyWidget" style="flex:1">히어로보드 주소 복사</button>
+            <button class="btn" id="btnCopyCalWidget" style="flex:1">달력 주소 복사</button>
+          </div>
+          <div class="btnrow" style="flex-wrap:wrap;gap:8px;margin-top:8px">
+            <a class="btn" href="https://play.google.com/store/search?q=WebsiteWidget&c=apps" target="_blank" rel="noopener" style="flex:1;text-align:center;text-decoration:none">WebsiteWidget 설치</a>
+            <button class="btn" id="btnCopyCal" style="flex:1">오늘 근무 요약 복사</button>
+          </div>
+          <div class="hint" style="margin-top:10px">히어로보드는 오늘 근무만 크게, 달력은 이번 달 근무를 한눈에 보여 줘요. 주소에는 개인 정보가 들어가지 않아요.</div>
+          <div class="hint" id="widgetInfo" style="margin-top:10px"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>캘린더로 내보내기</h3>
+        <div class="in">
+          <div class="hint">지금 교번표를 폰 캘린더에 넣을 수 있는 파일로 내려받습니다. 바꾼 날짜도 그대로 반영되고, 2년치가 들어갑니다. 위에서 고른 알람도 함께 들어가요.</div>
+          <div class="btnrow" style="gap:8px">
+            <button class="btn pri" id="btnIcs2" style="flex:1">캘린더 파일 내려받기 (알람 포함)</button>
+            <a class="btn" href="https://calendar.google.com/" target="_blank" rel="noopener" style="flex:1;text-align:center;text-decoration:none">구글 캘린더 열기</a>
+          </div>
+          <div class="hint" style="margin-top:10px">구글 캘린더 등록 순서: ① 위 파일 내려받기 → ② 구글 캘린더 열기 → ③ 설정 → 가져오기/내보내기 → ④ 내려받은 파일 선택해 가져오기. 근무가 바뀌면 파일을 다시 받아 가져오면 돼요. 구독 링크 방식은 개인 근무표가 서버에 없어서 지금은 파일 방식만 돼요.</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>데이터</h3>
+        <div class="in">
+          <div class="hint" id="dataInfo"></div>
+          <div class="btnrow"><button class="btn dan" id="btnClear">바꾼 기록 모두 지우기</button></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="sheet" id="sheet">
+  <div class="sheetbox">
+    <div class="shhead">
+      <div class="info">
+        <div class="d" id="shDate"></div>
+        <div class="srow"><div class="s" id="shShift"></div><button class="alicon" id="shAlarmIcon" aria-label="이 날 알람 연동" title="이 날 알람 연동">🔔</button></div>
+        <div class="t" id="shTime"></div>
+      </div>
+      <button class="shclose" id="shClose" aria-label="닫기">✕</button>
+    </div>
+    <div class="shbody" id="shBody"></div>
+  </div>
+</div>
+
+<div class="sheet" id="mateSheet">
+  <div class="sheetbox">
+    <div class="shhead">
+      <div class="info"><div class="s" id="mateSheetTitle" style="font-size:19px">오늘 다이아 선택</div>
+      <div class="t" id="mateSheetSub"></div></div>
+      <button class="shclose" id="mateSheetClose" aria-label="닫기">✕</button>
+    </div>
+    <div class="shbody" id="mateSheetBody"></div>
+  </div>
+</div>
+
+<div class="alarmpop" id="alarmPop">
+  <div class="dim" id="alarmDim"></div>
+  <div class="box">
+    <div class="hd"><b id="alarmTitle">근무 상세 알람</b><small id="alarmSub"></small></div>
+    <div class="bd" id="alarmBody"></div>
+    <div class="ft">
+      <button class="btn" id="alarmCancel">취소</button>
+      <button class="btn pri" id="alarmOk">등록</button>
+    </div>
+  </div>
+</div>
+
+<div class="toolpop" id="diaPop">
+  <div class="dim" data-close="diaPop"></div>
+  <div class="box">
+    <div class="hd"><b>다이아 검색</b><button class="shclose" data-close="diaPop" aria-label="닫기">✕</button></div>
+    <div class="bd">
+      <div class="btnrow" style="margin-bottom:10px"><button class="btn pri" id="diaToday" style="width:100%">오늘 근무 먼저 찾기</button></div>
+      <div class="dsearch"><input type="number" id="diaNum" min="1" max="57" placeholder="번호"><button id="diaGo">찾기</button></div>
+      <div class="hint" style="margin-bottom:10px">1~18은 야간, 19~54는 주간이에요. 번호를 넣으면 올해 안에 그 근무가 언제인지 보여 줘요.</div>
+      <div class="dres" id="diaRes"></div>
+    </div>
+  </div>
+</div>
+<div class="toolpop" id="timePop">
+  <div class="dim" data-close="timePop"></div>
+  <div class="box">
+    <div class="hd"><b>출근 시간표</b><button class="shclose" data-close="timePop" aria-label="닫기">✕</button></div>
+    <div class="bd"><div id="timeBody"></div></div>
+  </div>
+</div>
+<div class="toolpop" id="backupPop">
+  <div class="dim" data-close="backupPop"></div>
+  <div class="box">
+    <div class="hd"><b>데이터 백업·복원</b><button class="shclose" data-close="backupPop" aria-label="닫기">✕</button></div>
+    <div class="bd">
+      <div class="hint" style="margin-bottom:12px">바꾼 근무 기록과 설정을 파일로 저장하거나 다시 불러옵니다.</div>
+      <div class="btnrow" style="flex-direction:column;gap:8px">
+        <button class="btn pri" id="btnBackupFile" style="width:100%">데이터 백업 (파일로 저장)</button>
+        <button class="btn" id="btnRestore" style="width:100%">데이터 복원 (파일 불러오기)</button>
+      </div>
+      <input type="file" id="restoreFile" accept="application/json,.json" style="display:none">
+    </div>
+  </div>
+</div>
+
+<div class="toolpop" id="patchPop">
+  <div class="dim" data-close="patchPop"></div>
+  <div class="box">
+    <div class="hd"><b>변경된 다이아 바뀐점</b><button class="shclose" data-close="patchPop" aria-label="닫기">✕</button></div>
+    <div class="bd">
+      <div style="font-size:13px;line-height:1.7;color:var(--ink-2)">오피셜 사진 133장을 지금 교번표와 맞춰 봤어요.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px">
+        <div style="flex:1;min-width:80px;text-align:center;padding:10px 4px;border-radius:10px;background:var(--bg-2)">
+          <div style="font-size:18px;font-weight:800">133</div><div style="font-size:11.5px;color:var(--ink-3)">사진</div></div>
+        <div style="flex:1;min-width:80px;text-align:center;padding:10px 4px;border-radius:10px;background:var(--bg-2)">
+          <div style="font-size:18px;font-weight:800">7</div><div style="font-size:11.5px;color:var(--ink-3)">대조한 다이아</div></div>
+        <div style="flex:1;min-width:80px;text-align:center;padding:10px 4px;border-radius:10px;background:var(--bg-2)">
+          <div style="font-size:18px;font-weight:800">0</div><div style="font-size:11.5px;color:var(--ink-3)">바뀐 구간</div></div>
+      </div>
+      <div style="font-size:13.5px;font-weight:700;margin-bottom:4px">바뀐 곳</div>
+      <div style="font-size:13px;color:var(--ink-2);margin-bottom:10px">없어요. 수정된 7개 다이아의 구간·시각·승하차 장소·대기 시간 모두 지금 교번표와 같아요.</div>
+      <div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">9번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">18:49:00 · 20:00:45 · 21:14:30 · 출고 06:36:35</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">13번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">20:43:05 · 21:47:05 · 출고 07:17:30</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">20번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">07:18:00 · 09:05:25 · 10:26:25 · 11:25:25</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">29번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:06:05 · 10:35:25 · 14:47:55</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">31번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:28:35 · 10:45:15 · 13:27:00 · 출고 16:34:05</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">34번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:43:00 · 14:13:35 · 출고 17:11:35</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">35번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:56:30 · 14:19:30 · 17:25:05</div></div>
+      <div class="hint" style="padding-top:12px">번호를 읽은 사진 111장(평일 31 · 토요일 40 · 공휴일 38)이고, 제목을 못 읽어 확인하지 못한 사진이 21장 있어요. 토요일 44번과 공휴일 1번은 사진이 두 장씩 있어요.</div>
+      <div class="hint" style="padding-top:6px">같은 내용 문서: 공유 폴더 <b>2026-12-16_오피셜_다이아_사진_전수조사.md</b></div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>window.__SHIFT_CHUNKS__={"line2":"/shift-app/assets/shift-lazy-line2.js?v=e54c59e4","stat":"/shift-app/assets/shift-lazy-stat.js?v=09639db2","emg":"/shift-app/assets/shift-lazy-emg.js?v=562c58cf","caltools":"/shift-app/assets/shift-lazy-caltools.js?v=8cf0c687"};</script>
+<script src="/shift-app/assets/shift-core.js?v=f1fe7e13"></script>
+<script src="/shift-app/assets/pwa-install.js?v=b8b9fca6" data-app="shift" data-sw="/shift-app/sw.js" data-scope="/shift-app/" data-name="교번표" data-color="#1F7A3D" defer></script>
+
+<script>fetch("./life_rhythm_core.json").then(r=>r.ok?r.json():null).then(d=>{if(d)window.__LIFE_RHYTHM_CORE__=d;}).catch(()=>{});</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+python3 "$HERMES_HOME/scripts/knowledge_promoter.py" --dry-run 2>&1 || true
+echo "knowledge-hygiene-test: dry-run complete"

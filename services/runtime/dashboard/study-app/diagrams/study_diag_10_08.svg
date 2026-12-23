@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_10_08" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#4F46E5"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#4F46E5"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">기계·열유체 08/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_10_08</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">기어 치형 및 모듈</text>
+  <text x="28" y="102" font-size="13" fill="#475569">표준 스퍼기어 원 3종(이끝·피치·이뿌리)과 모듈 개념</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <circle cx="240" cy="276" r="118" fill="none" stroke="#DC2626" stroke-width="2" stroke-dasharray="5 3"/>
+        <circle cx="240" cy="276" r="92" fill="#EEF2FF" stroke="#4F46E5" stroke-width="3"/>
+        <circle cx="240" cy="276" r="64" fill="#FFFFFF" stroke="#059669" stroke-width="2"/>
+        <circle cx="240" cy="276" r="14" fill="#334155"/>
+        <text x="366" y="218" font-size="12" font-weight="700" fill="#DC2626">이끝원 (D_a = D + 2m)</text>
+        <text x="342" y="278" font-size="12" font-weight="700" fill="#4F46E5">피치원 (D = m · Z)</text>
+        <text x="314" y="340" font-size="12" font-weight="700" fill="#059669">이뿌리원 (D_f = D − 2.5m)</text>
+        <rect x="492" y="156" width="276" height="220" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="514" y="190" font-size="13.5" font-weight="700" fill="#312E81">기어 핵심 공식</text>
+        <text x="514" y="226" font-size="13" fill="#334155">모듈 m = D / Z</text>
+        <text x="514" y="260" font-size="13" fill="#334155">원주피치 p = π · m</text>
+        <text x="514" y="294" font-size="13" fill="#334155">중심거리 a = m(Z₁+Z₂) / 2</text>
+        <text x="514" y="328" font-size="13" font-weight="700" fill="#4F46E5">맞물림: m·압력각 동일</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 표준 전치 높이 = 2.25m (어덴덤 m + 디덴덤 1.25m)</text>
+</svg>

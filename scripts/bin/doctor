@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+export HERMES_HOME="${HERMES_HOME:-$ROOT}"
+export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+TARGET="$ROOT/scripts/hermes_doctor.py"
+# 2026-12-20: F07 격리(_archive/legacy_unused)로 옮겨진 뒤에도 계속 동작하게 폴백
+if [ ! -f "$TARGET" ] && [ -f "$ROOT/scripts/_archive/legacy_unused/hermes_doctor.py" ]; then
+  TARGET="$ROOT/scripts/_archive/legacy_unused/hermes_doctor.py"
+fi
+exec python3 "$TARGET" "$@"

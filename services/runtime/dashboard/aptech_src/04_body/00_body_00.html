@@ -1,0 +1,42 @@
+<body>
+<div class="wrap">
+  <div class="hdr">
+    <div>
+      <h1>앱테크 대시보드</h1>
+      <div class="sub" id="today">-</div><div class="sub" id="srvState" style="margin-top:2px">서버 확인 중…</div>
+    </div>
+    <div class="sub" id="synced" style="text-align:right"></div>
+  </div>
+
+  <div class="kpi">
+    <div class="box"><div class="lab">오늘 확정 적립</div><div class="val" id="kpiToday">0<small>원</small></div></div>
+    <div class="box"><div class="lab">이번 달 확정 적립</div><div class="val" id="kpiMonth">0<small>원</small></div></div>
+    <div class="box"><div class="lab">환급 가능 금액</div><div class="val" id="kpiRefund">0<small>원</small></div></div>
+    <div class="box"><div class="lab">남은 할 일</div><div class="val" id="kpiTodo">0<small>건</small></div></div>
+  </div>
+
+  <div class="card">
+    <div class="sec-t" style="margin:0 0 2px"><h2>최근 7일 실제 적립</h2><span class="hint">확정만</span></div>
+    <div class="chart" id="chart"></div>
+  </div>
+
+  <div class="tabs" id="tabs"></div>
+  <div id="view"></div>
+
+  <div class="foot">
+    <b>지키는 원칙</b> · 자동 로그인·자동 응답·자동 제출 없음(직접 눌러 참여) · 네이버·네이버페이 자동화 제외 · 비밀번호·인증번호 저장 안 함 · 추천인 코드는 본인 것만 직접 입력 · 수익은 보장되지 않음.
+    <br>자료는 이 기기(브라우저 저장소)에 저장됩니다. 기기를 바꾸려면 [내보내기]로 JSON을 받아 두세요.
+  </div>
+</div>
+
+<div class="nav"><div class="in">
+  <button class="btn" onclick="refreshAll()">현황 새로고침</button>
+  <button class="btn" onclick="showExpiring()">소멸 예정 확인</button>
+  <button class="btn ghost" onclick="exportJson()">내보내기</button>
+</div></div>
+
+<div class="sheet" id="sheet" onclick="if(event.target===this)closeSheet()">
+  <div class="pane" id="sheetPane"></div>
+</div>
+<div class="toast" id="toast"></div>
+

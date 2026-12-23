@@ -1,0 +1,476 @@
+/*!
+ * theme_clean.css — 공부방(8082) 라이트 테마 토큰
+ * ---------------------------------------------------------------------------
+ * 만든 사람 : 피클 (2026-12-11, AP004 준비)
+ * 성격      : 디자인 토큰 + 소형 컴포넌트 클래스. 색·간격·반지름·그림자만 담는다.
+ *             기존 study.html의 <style>을 덮어쓰지 않는다(아래 "적용 범위" 참고).
+ * 문법 출처 : Tabler v1.4.0 (MIT, --tblr-* 변수 체계)
+ *             shadcn/ui (MIT, 시맨틱 HSL 토큰 --background/--primary/...)
+ *             FullCalendar v7.1.5 monarch 테마 팔레트 변수(--fc-monarch-*)
+ * 색 출처   : study.html :root 팔레트(따뜻한 종이톤 #FAF9F5 · 테라코타 #D97757)
+ * 라이선스  : 이 파일 자체는 MIT. 위 프로젝트의 상표·코드는 포함하지 않는다.
+ *
+ * 적용 범위
+ *   - --tc-* 원시값과 --fc-* 달력 색은 :root (이름이 겹치지 않아 안전)
+ *   - 시맨틱 토큰(--background, --bg, --accent, --tblr-*)은
+ *     `.tc-theme` 또는 `[data-theme="clean"]` 안에서만 산다.
+ *     → 공부방 모듈을 <section class="tc-theme"> 로 감싸면 그 안에서만 적용된다.
+ *     → 페이지 전체에 적용하려면 <body class="tc-theme">.
+ *   - 다크 모드는 이 파일에 없다(라이트 전용). 다크는 별도 파일로 만든다.
+ * ---------------------------------------------------------------------------
+ */
+
+/* ==========================================================================
+   1. 원시 토큰 (Primitives) — :root, --tc- 접두사
+   ========================================================================== */
+:root {
+  /* 종이·잉크 계열 (warm neutral) */
+  --tc-paper:        #FAF9F5;   /* 배경 */
+  --tc-paper-2:      #F3F1EA;   /* 보조 면 */
+  --tc-paper-3:      #FBF1EC;   /* 선택된 행(테라코타 5%) */
+  --tc-white:        #FFFFFF;
+  --tc-line:         #E6E2D8;   /* 1px 헤어라인 */
+  --tc-line-strong:  #D8D3C6;
+  --tc-ink:          #1A1915;   /* 본문 */
+  --tc-ink-2:        #6B6860;   /* 보조 글자 */
+  --tc-ink-3:        #9C9889;   /* 장식용(대비 2.7:1, 본문 금지) */
+
+  /* 테라코타 (브랜드) */
+  --tc-clay:         #D97757;   /* 채움·그래픽 */
+  --tc-clay-ink:     #A9552F;   /* 글자용(흰 바탕 5.2:1) */
+  --tc-clay-soft:    #F6E3DB;
+  --tc-clay-line:    #EBC7B8;
+
+  /* 상태색 — 글자용(-ink)은 흰 바탕 4.5:1 이상 */
+  --tc-ok:           #2D6A4F;
+  --tc-ok-soft:      #E4EFE9;
+  --tc-warn:         #8A5A22;
+  --tc-warn-soft:    #F7ECD9;
+  --tc-err:          #B4482E;
+  --tc-err-soft:     #F8E3DD;
+  --tc-info:         #2F5E8C;
+  --tc-info-soft:    #E3ECF5;
+
+  /* 과목색 (달력 이벤트·리스트 칩) — 배경/글자 쌍으로 쓴다 */
+  --tc-subj-mech:      #7A4B2A;  --tc-subj-mech-bg: #F1E5DA;   /* 기계 */
+  --tc-subj-ncs:       #2F5E8C;  --tc-subj-ncs-bg:  #E3ECF5;   /* NCS */
+  --tc-subj-law:       #4B5A34;  --tc-subj-law-bg:  #E8EBDD;   /* 법령 */
+  --tc-subj-interview: #6B4A72;  --tc-subj-interview-bg: #EFE6F1; /* 면접 */
+
+  /* 간격 4px 스케일 */
+  --tc-s1: 4px;  --tc-s2: 8px;  --tc-s3: 12px; --tc-s4: 16px;
+  --tc-s5: 20px; --tc-s6: 24px; --tc-s8: 32px; --tc-s10: 40px; --tc-s12: 48px;
+
+  /* 반지름 */
+  --tc-r-sm: 6px; --tc-r: 10px; --tc-r-md: 12px; --tc-r-lg: 16px; --tc-r-full: 999px;
+
+  /* 그림자 — 종이 위에 살짝 */
+  --tc-sh-1: 0 1px 2px rgba(26, 25, 21, .05);
+  --tc-sh-2: 0 2px 8px rgba(26, 25, 21, .07);
+  --tc-sh-3: 0 8px 24px rgba(26, 25, 21, .10);
+
+  /* 글자 */
+  --tc-font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI",
+             Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --tc-font-num: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --tc-fs-xs: .68rem; --tc-fs-sm: .78rem; --tc-fs-base: .92rem;
+  --tc-fs-md: 1.05rem; --tc-fs-lg: 1.25rem; --tc-fs-xl: 1.6rem;
+  --tc-lh: 1.65; --tc-lh-tight: 1.35;
+
+  /* 움직임 */
+  --tc-ease: cubic-bezier(.2, .7, .3, 1);
+  --tc-dur: 160ms;
+
+  /* 겹침 순서 */
+  --tc-z-base: 1; --tc-z-sticky: 20; --tc-z-overlay: 60; --tc-z-toast: 80;
+
+  /* 컴포넌트가 인라인 style로 넣는 값 — 기본값을 여기서 선언해 둔다 */
+  --tc-progress: 0%;   /* .tc-gauge  채움 비율 */
+  --tc-target: 100%;   /* .tc-gauge  계획 시간 눈금 위치 */
+  --tc-ring: 0;        /* .tc-timer   남은 비율(0~100) */
+
+  /* ------------------------------------------------------------------------
+     FullCalendar v7 monarch 팔레트 덮어쓰기
+     vendor/fullcalendar/7.1.5/themes/monarch/palettes/purple.css 대신
+     palettes/paper.css 를 불러도 되고, 이 블록만으로도 덮어써진다.
+     (--fc-* 는 FullCalendar만 읽으므로 :root에 두어도 다른 화면에 영향 없음)
+     ---------------------------------------------------------------------- */
+  --fc-monarch-primary:            var(--tc-clay-ink);
+  --fc-monarch-primary-foreground: #FFFFFF;
+  --fc-monarch-primary-over:       #9E4C29;
+  --fc-monarch-primary-down:       #8F4527;
+
+  --fc-monarch-secondary:            var(--tc-clay-soft);
+  --fc-monarch-secondary-foreground: #7A3E22;
+  --fc-monarch-secondary-over:       #F1D8CD;
+  --fc-monarch-secondary-down:       #EBCBBC;
+
+  --fc-monarch-tertiary:            #A9552F;
+  --fc-monarch-tertiary-foreground: #FFFFFF;
+  --fc-monarch-tertiary-over:       #9E4C29;
+  --fc-monarch-tertiary-down:       #8F4527;
+
+  /* theme.css가 참조하지만 팔레트에 없는 값들 */
+  --fc-monarch-strong-foreground:    var(--tc-ink);
+  --fc-monarch-popover-foreground:   var(--tc-ink);
+  --fc-monarch-border-style:         solid;
+  --fc-monarch-ring-color:           #A9552F;
+
+  --fc-monarch-event:          var(--fc-monarch-primary);
+  --fc-monarch-event-contrast: var(--fc-monarch-primary-foreground);
+  --fc-monarch-highlight:      rgba(217, 119, 87, .18);
+  --fc-monarch-now:            #B4482E;
+
+  --fc-monarch-selected:            #4A463C;
+  --fc-monarch-selected-foreground: #FFFFFF;
+
+  --fc-monarch-popover:     #FFFFFF;
+  --fc-monarch-background:  var(--tc-paper);
+  --fc-monarch-faint:       rgba(26, 25, 21, .04);
+  --fc-monarch-muted:       rgba(26, 25, 21, .07);
+  --fc-monarch-strong:      rgba(26, 25, 21, .16);
+  --fc-monarch-stronger:    rgba(26, 25, 21, .24);
+  --fc-monarch-strongest:   rgba(26, 25, 21, .34);
+
+  --fc-monarch-foreground:         var(--tc-ink);
+  --fc-monarch-faint-foreground:   var(--tc-ink-3);
+  --fc-monarch-muted-foreground:   var(--tc-ink-2);
+
+  --fc-monarch-border:        var(--tc-line);
+  --fc-monarch-strong-border: var(--tc-line-strong);
+}
+
+/* ==========================================================================
+   2. 시맨틱 토큰 — .tc-theme / [data-theme="clean"] 안에서만
+   ========================================================================== */
+.tc-theme,
+[data-theme="clean"] {
+  color-scheme: light;
+
+  /* --- shadcn/ui 방식: HSL 삼중값(공백 구분). hsl(var(--background)) 로 쓴다 --- */
+  --background: 48 33.3% 97.1%;          /* #FAF9F5 */
+  --foreground: 48 10.6% 9.2%;           /* #1A1915 */
+
+  --card: 0 0% 100%;                     /* #FFFFFF */
+  --card-foreground: 48 10.6% 9.2%;
+
+  --popover: 0 0% 100%;
+  --popover-foreground: 48 10.6% 9.2%;
+
+  --primary: 15 63.1% 59.6%;             /* #D97757 — 채움 전용 */
+  --primary-foreground: 0 0% 100%;
+  --primary-strong: 16 49.2% 48.6%;      /* #A9552F — 글자·작은 버튼 */
+
+  --secondary: 47 27.3% 93.5%;           /* #F3F1EA */
+  --secondary-foreground: 48 10.6% 9.2%;
+
+  /* 주의: shadcn의 --muted/--accent/--border는 이 블록에서 정의하지 않는다.
+     study.html이 같은 이름을 '글자색/포인트색/선색'으로 이미 쓰고 있어,
+     삼중값으로 덮으면 그 화면의 color·background가 깨진다.
+     표면색이 필요하면 아래 --muted-surface / --accent-surface 를 쓴다. */
+  --muted-surface: 47 27.3% 93.5%;       /* #F3F1EA */
+  --muted-foreground: 44 5.4% 39.8%;     /* #6B6860 */
+  --accent-surface: 18 65% 95.5%;        /* #FBF1EC */
+  --accent-surface-foreground: 16 49.2% 48.6%;
+
+  --destructive: 12 59.3% 44.3%;         /* #B4482E */
+  --destructive-foreground: 0 0% 100%;
+
+  --input: 43 21.9% 87.5%;
+  --ring: 16 49.2% 48.6%;
+
+  --radius: var(--tc-r-md);
+
+  /* 차트 — 종이톤 위에서 서로 구분되는 5색 */
+  --chart-1: 16 49.2% 48.6%;   /* 테라코타 */
+  --chart-2: 153 40.4% 29.6%;  /* 딥그린 */
+  --chart-3: 207 50% 37%;      /* 블루 */
+  --chart-4: 33 57.2% 42.2%;   /* 앰버 */
+  --chart-5: 289 20% 37%;      /* 플럼 */
+
+  /* --- study.html 기존 변수와 같은 이름의 별칭 (모듈 안에서만 덮어씀) --- */
+  --bg: var(--tc-paper);
+  --panel: var(--tc-white);
+  --panel2: var(--tc-paper-2);
+  --text: var(--tc-ink);
+  --accent-ink: var(--tc-clay-ink);
+  --ok: var(--tc-ok);
+  --err: var(--tc-err);
+  --warn: var(--tc-warn);
+
+  /* --- Tabler 1.4 별칭 --- */
+  --tblr-body-bg: var(--tc-paper);
+  --tblr-body-color: var(--tc-ink);
+  --tblr-body-color-rgb: 26, 25, 21;
+  --tblr-border-color: var(--tc-line);
+  --tblr-border-color-translucent: rgba(26, 25, 21, .08);
+  --tblr-primary: var(--tc-clay);
+  --tblr-primary-rgb: 217, 119, 87;
+  --tblr-secondary: var(--tc-ink-2);
+  --tblr-success: var(--tc-ok);
+  --tblr-warning: var(--tc-warn);
+  --tblr-danger: var(--tc-err);
+  --tblr-info: var(--tc-info);
+  --tblr-light: var(--tc-paper-2);
+  --tblr-dark: var(--tc-ink);
+  --tblr-link-color: var(--tc-clay-ink);
+  --tblr-border-radius: var(--tc-r);
+  --tblr-border-radius-lg: var(--tc-r-md);
+  --tblr-border-radius-sm: var(--tc-r-sm);
+  --tblr-font-sans-serif: var(--tc-font);
+  --tblr-font-monospace: var(--tc-font-num);
+
+  font-family: var(--tc-font);
+  line-height: var(--tc-lh);
+  letter-spacing: -.01em;
+  color: var(--tc-ink);
+  background: var(--tc-paper);
+  -webkit-text-size-adjust: 100%;
+}
+
+.tc-theme *,
+[data-theme="clean"] * {
+  box-sizing: border-box;
+}
+
+.tc-theme :focus-visible,
+[data-theme="clean"] :focus-visible {
+  outline: 2px solid var(--tc-clay-ink);
+  outline-offset: 2px;
+  border-radius: var(--tc-r-sm);
+}
+
+/* ==========================================================================
+   3. 컴포넌트 — .tc- 접두사 (기존 클래스와 겹치지 않게)
+   ========================================================================== */
+
+/* 3.1 카드 */
+.tc-card {
+  background: var(--tc-white);
+  border: 1px solid var(--tc-line);
+  border-radius: var(--tc-r-md);
+  padding: var(--tc-s4);
+  box-shadow: var(--tc-sh-1);
+}
+.tc-card--flat { box-shadow: none; }
+.tc-card--pad { padding: var(--tc-s5) var(--tc-s4); }
+.tc-card__head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: var(--tc-s2); margin-bottom: var(--tc-s3);
+}
+.tc-card__title { font-size: var(--tc-fs-base); font-weight: 700; margin: 0; }
+.tc-card__sub { font-size: var(--tc-fs-xs); color: var(--tc-ink-2); letter-spacing: 0; }
+
+/* 3.2 숫자 지표 (계획/순공/남은 일수) */
+.tc-kpi { display: flex; flex-direction: column; gap: 2px; }
+.tc-kpi__label { font-size: var(--tc-fs-xs); color: var(--tc-ink-2); letter-spacing: 0; }
+.tc-kpi__value {
+  font-family: var(--tc-font-num);
+  font-size: var(--tc-fs-lg);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.02em;
+}
+.tc-kpi__unit { font-size: var(--tc-fs-xs); color: var(--tc-ink-2); margin-left: 2px; }
+
+/* 3.3 오늘 게이지 (Super Productivity 방식: 계획 시간 대비 순공 시간)
+   <div class="tc-gauge" style="--tc-progress:72%" data-state="ok">
+     <span class="tc-gauge__fill"></span>
+   </div>
+   data-state: ok | over | danger  (스크립트가 계산해 넣는다) */
+.tc-gauge {
+  position: relative;
+  height: 10px;
+  border-radius: var(--tc-r-full);
+  background: var(--tc-paper-2);
+  border: 1px solid var(--tc-line);
+  overflow: hidden;
+}
+.tc-gauge__fill {
+  display: block;
+  height: 100%;
+  width: clamp(0%, var(--tc-progress, 0%), 100%);
+  background: var(--tc-clay);
+  border-radius: inherit;
+  transition: width var(--tc-dur) var(--tc-ease), background var(--tc-dur) var(--tc-ease);
+}
+.tc-gauge[data-state="over"] .tc-gauge__fill { background: var(--tc-warn); }
+.tc-gauge[data-state="danger"] .tc-gauge__fill { background: var(--tc-err); }
+.tc-gauge__legend {
+  display: flex; justify-content: space-between;
+  font-size: var(--tc-fs-xs); color: var(--tc-ink-2);
+  letter-spacing: 0; margin-top: var(--tc-s1);
+  font-variant-numeric: tabular-nums;
+}
+.tc-gauge__target {
+  position: absolute; top: -2px; bottom: -2px; width: 2px;
+  background: var(--tc-ink-2); opacity: .55;
+  left: clamp(0%, var(--tc-target, 100%), 100%);
+}
+
+/* 3.4 집중 타이머 링
+   <button class="tc-timer" style="--tc-ring:60" data-running="true">
+     <span class="tc-timer__time">24:59</span>
+     <span class="tc-timer__label">집중</span>
+   </button>
+   --tc-ring: 0~100 (남은 비율). data-running 으로 색을 바꾼다. */
+.tc-timer {
+  --tc-ring-color: var(--tc-clay-ink);
+  position: relative;
+  display: inline-grid; place-items: center;
+  width: 112px; height: 112px;
+  padding: 0;
+  border: 0; border-radius: 50%;
+  background:
+    conic-gradient(var(--tc-ring-color) calc(var(--tc-ring, 0) * 1%), var(--tc-paper-2) 0);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.tc-timer::before {
+  content: "";
+  position: absolute; inset: 7px;
+  background: var(--tc-white);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--tc-line);
+}
+.tc-timer[data-running="false"] { --tc-ring-color: var(--tc-ink-3); }
+.tc-timer[data-state="done"]    { --tc-ring-color: var(--tc-ok); }
+.tc-timer__time {
+  position: relative;
+  font-family: var(--tc-font-num);
+  font-size: var(--tc-fs-lg);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.02em;
+}
+.tc-timer__label {
+  position: relative;
+  font-size: var(--tc-fs-xs);
+  color: var(--tc-ink-2);
+  letter-spacing: 0;
+  margin-top: -2px;
+}
+.tc-timer:active { transform: scale(.985); }
+
+/* 3.5 D-day 배지
+   <span class="tc-dday" data-tone="soon">D-54</span>
+   data-tone: far | soon(≤30일) | urgent(≤7일) | done */
+.tc-dday {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 9px;
+  border-radius: var(--tc-r-full);
+  border: 1px solid var(--tc-clay-line);
+  background: var(--tc-clay-soft);
+  color: var(--tc-clay-ink);
+  font-size: var(--tc-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+.tc-dday[data-tone="far"]    { background: var(--tc-paper-2); border-color: var(--tc-line); color: var(--tc-ink-2); }
+.tc-dday[data-tone="urgent"] { background: var(--tc-err-soft); border-color: #E7C0B5; color: var(--tc-err); }
+.tc-dday[data-tone="done"]   { background: var(--tc-ok-soft); border-color: #C9DED3; color: var(--tc-ok); }
+
+/* 3.6 과목 칩 */
+.tc-chip {
+  display: inline-flex; align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--tc-r-full);
+  font-size: var(--tc-fs-xs);
+  font-weight: 600;
+  letter-spacing: 0;
+  border: 1px solid transparent;
+}
+.tc-chip[data-subj="mech"]      { background: var(--tc-subj-mech-bg); color: var(--tc-subj-mech); }
+.tc-chip[data-subj="ncs"]       { background: var(--tc-subj-ncs-bg); color: var(--tc-subj-ncs); }
+.tc-chip[data-subj="law"]       { background: var(--tc-subj-law-bg); color: var(--tc-subj-law); }
+.tc-chip[data-subj="interview"] { background: var(--tc-subj-interview-bg); color: var(--tc-subj-interview); }
+
+/* 3.7 목록 행 (오늘 할 일) */
+.tc-row {
+  display: flex; align-items: center; gap: var(--tc-s3);
+  padding: var(--tc-s3) var(--tc-s2);
+  border-bottom: 1px solid var(--tc-line);
+  text-align: left;
+  background: transparent;
+  width: 100%;
+  border-left: 0; border-right: 0; border-top: 0;
+  font: inherit; color: inherit;
+  cursor: pointer;
+  transition: background var(--tc-dur) var(--tc-ease);
+}
+.tc-row:last-child { border-bottom: 0; }
+.tc-row:hover, .tc-row:active { background: var(--tc-paper-3); }
+.tc-row[aria-current="true"] {
+  background: var(--tc-paper-3);
+  box-shadow: inset 2px 0 0 var(--tc-clay);
+}
+.tc-row__main { flex: 1; min-width: 0; }
+.tc-row__title {
+  display: block;
+  font-size: var(--tc-fs-base);
+  font-weight: 600;
+  letter-spacing: -.01em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tc-row__meta {
+  display: block;
+  font-size: var(--tc-fs-xs);
+  color: var(--tc-ink-2);
+  letter-spacing: 0;
+  margin-top: 1px;
+}
+
+/* 3.8 분절 컨트롤 (월/주/리스트 전환 등) */
+.tc-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--tc-paper-2);
+  border: 1px solid var(--tc-line);
+  border-radius: var(--tc-r);
+}
+.tc-seg > button {
+  border: 0;
+  background: transparent;
+  color: var(--tc-ink-2);
+  font: inherit;
+  font-size: var(--tc-fs-sm);
+  padding: 5px 12px;
+  border-radius: calc(var(--tc-r) - 2px);
+  cursor: pointer;
+  letter-spacing: 0;
+}
+.tc-seg > button[aria-pressed="true"] {
+  background: var(--tc-white);
+  color: var(--tc-ink);
+  font-weight: 700;
+  box-shadow: var(--tc-sh-1);
+}
+
+/* 3.9 보조 유틸 */
+.tc-num { font-family: var(--tc-font-num); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.tc-muted { color: var(--tc-ink-2); }
+.tc-sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.tc-divider { height: 1px; background: var(--tc-line); border: 0; margin: var(--tc-s4) 0; }
+
+/* ==========================================================================
+   4. 접근성·인쇄
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .tc-theme *,
+  [data-theme="clean"] * {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@media print {
+  .tc-card { box-shadow: none; break-inside: avoid; }
+  .tc-timer, .tc-gauge { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .tc-row:hover, .tc-row:active { background: transparent; }
+}

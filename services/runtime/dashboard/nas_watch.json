@@ -1,0 +1,50 @@
+{
+ "date": "2026-12-19",
+ "threshold_pct": 90.0,
+ "disks": [
+  {
+   "path": "/mnt/nas_10tb",
+   "total_gb": 9916.9,
+   "used_gb": 7684.1,
+   "free_gb": 2232.8,
+   "used_pct": 77.5
+  },
+  {
+   "path": "/home/fred9303",
+   "total_gb": 1966.7,
+   "used_gb": 276.4,
+   "free_gb": 1670.3,
+   "used_pct": 14.1
+  }
+ ],
+ "backup_scanned": 11318,
+ "zero_byte_backups": [
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/memories/hermes_gpt12_bot/MEMORY.md.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/memories/hermes_gpt12_bot/USER.md.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/.env.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/auth.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/processes.json.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/state.db-wal.stale-20261210_200019",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/runtime/bot_live_delivery/.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/runtime/state/llm_model_health.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/cache/plugin-update-locks/qqbot.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/cache/plugin-update-locks/google.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/cache/plugin-update-locks/hermes-mobile-app-connector.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/cache/plugin-update-locks/weixin.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/cron/.jobs.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/cron/READONLY_QUARANTINE",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/cron/.tick.lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/backups/keyring-profile-archive-20261210/profiles/hermes_gpt12_bot/sessions/state.db",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/n100_이관/2026-12-18/scripts/diag_lyr_unmeasurable.log",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/n100_이관/2026-12-18/scripts/__drift_cleanup_watch_1785994917",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/n100_이관/2026-12-18/scripts/.canonical_recovery_lock",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/n100_이관/2026-12-18/scripts/.write_test",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/n100_이관/2026-12-18/scripts/__init__.py",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/n100_이관/2026-12-18/scripts/validation/__init__.py",
+  "/mnt/nas_10tb/hermes/99_시스템_운영_백업/n100_이관/2026-12-18/scripts/runner_cycle/__init__.py"
+ ],
+ "alerts": [
+  "백업 0바이트 파일 23건"
+ ],
+ "ok": false
+}

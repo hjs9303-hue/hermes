@@ -1,0 +1,87 @@
+.fitness-subnav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:6px;border:1px solid rgba(251,191,36,.25);border-radius:14px;background:linear-gradient(135deg,#0b0b0d,#19140b)}
+.fitness-subnav button{min-width:0;min-height:52px;border:0;border-radius:10px;background:transparent;color:var(--text-muted);font-size:.72rem;cursor:pointer}.fitness-subnav button span{display:block;font-size:1.05rem;margin-bottom:2px}.fitness-subnav button.active{background:rgba(251,191,36,.16);color:#fcd34d;font-weight:700}
+.fitness-goal-list{display:grid;gap:10px;margin-top:14px}.fitness-goal{display:grid;grid-template-columns:1fr auto;gap:5px 12px;padding:11px 0;border-top:1px solid var(--border);font-size:.84rem}.fitness-goal span,.fitness-goal small{color:var(--text-muted);text-align:right}.fitness-goal i{grid-column:1/-1;height:6px;background:rgba(255,255,255,.08);border-radius:6px;overflow:hidden}.fitness-goal i b{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#b8860b,#fcd34d)}.fitness-goal small{grid-column:1/-1;text-align:left}
+.fitness-honors{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:12px}.fitness-honors>div{display:grid;gap:4px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subcard);font-size:.8rem}.fitness-honors b{font-size:1.25rem}.fitness-honors small{color:var(--text-muted)}.fitness-honors button{margin-top:4px;min-height:36px}
+@media(max-width:600px){.fitness-subnav{position:sticky;top:0;z-index:4;margin:0 -2px;gap:2px;border-radius:10px}.fitness-subnav button{min-height:48px;font-size:.63rem;padding:3px}.fitness-subnav button span{font-size:.95rem}.fitness-goal{grid-template-columns:1fr}.fitness-goal span{text-align:left}.fitness-honors{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.fitness-current-set{margin-top:12px;padding:16px;border:1px solid rgba(251,191,36,.38);border-radius:14px;background:linear-gradient(145deg,rgba(58,43,12,.45),rgba(15,23,42,.7))}.fitness-current-set h3{margin:10px 0;font-size:1.25rem}.fitness-current-set h3 small{display:block;margin-top:4px;color:var(--text-muted);font-size:.78rem;font-weight:400}.fitness-current-inputs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}.fitness-current-inputs label{color:var(--text-muted);font-size:.74rem}.fitness-current-inputs input{box-sizing:border-box;width:100%;min-height:48px;margin-top:4px;border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--bg-subcard);color:var(--text-body);font-size:17px}.fitness-stale-session{margin:12px 0;padding:10px;border-radius:9px;background:rgba(245,158,11,.12);color:#fcd34d;font-size:.8rem;line-height:1.45}.fitness-session-plan{margin-top:10px;color:var(--text-muted);font-size:.8rem}.fitness-session-plan summary{cursor:pointer}.fitness-session-plan ol{padding-left:20px;line-height:1.8}@media(max-width:600px){.fitness-current-inputs{grid-template-columns:1fr 1fr}.fitness-current-inputs label:last-child{grid-column:1/-1}.fitness-current-set{padding:13px}}
+.fitness-current-set .fitness-legacy-plan{color:#fcd34d;line-height:1.45}
+
+/* Keep the growth home focused on today's progress, not its redundant page heading. */
+#tab-fitness .intro{display:none}
+#tab-fitness .fitness-root{margin-top:0;padding-top:0}
+.fitness-subnav{margin-bottom:10px}
+@media(max-width:600px){
+  #tab-fitness{margin-top:0;padding-top:0}
+  .fitness-subnav{margin-bottom:8px}
+}
+
+/* Health screen: keep the decision and data-quality state visible without changing data or actions. */
+.fitness-health-content{gap:14px!important}
+.fitness-health-overview{position:relative;overflow:hidden;padding:18px!important;background:linear-gradient(135deg,rgba(14,30,51,.96),rgba(15,23,42,.9) 58%,rgba(25,38,58,.92))!important;border-color:rgba(125,211,252,.2)!important;box-shadow:0 12px 30px rgba(2,6,23,.22)}
+.fitness-health-overview:after{content:"";position:absolute;inset:auto -12% -65% auto;width:260px;height:260px;border-radius:50%;background:radial-gradient(circle,rgba(56,189,248,.13),transparent 66%);pointer-events:none}
+.fitness-card-header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.fitness-card-title-row{display:flex;align-items:center;gap:10px}.fitness-card-title-row h2,.fitness-card-header h2{margin:0}.fitness-eyebrow{display:block;margin-bottom:3px;color:#7dd3fc;font-size:.68rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase}.fitness-health-overview-header{position:relative;z-index:1;margin-bottom:15px}.fitness-health-overview-tools,.fitness-card-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:flex-end}.fitness-score-badge{border:1px solid color-mix(in srgb,var(--fitness-score-color) 50%,transparent);border-radius:999px;padding:5px 9px;background:color-mix(in srgb,var(--fitness-score-color) 12%,transparent);color:var(--fitness-score-color);font-size:.72rem;font-weight:800;cursor:pointer}.fitness-report-button,.fitness-card-actions .btn-action{min-height:32px;padding:4px 9px!important;font-size:.73rem!important}.fitness-shift-note{color:#94a3b8;font-size:.73rem;line-height:1.35}.fitness-shift-note strong{font-size:.8rem}
+.fitness-health-filters{position:relative;z-index:1;display:flex;gap:7px;overflow-x:auto;margin:0 -2px 13px;padding:2px 2px 7px;-webkit-overflow-scrolling:touch;scrollbar-width:thin}.fitness-health-filter{flex:0 0 auto;min-height:32px!important;padding:4px 10px!important;border-radius:999px!important;border-color:rgba(255,255,255,.1)!important;color:#94a3b8!important;font-size:.73rem!important}.fitness-health-filter.is-active{border-color:#38bdf8!important;background:rgba(56,189,248,.14)!important;color:#7dd3fc!important;font-weight:800}
+.fitness-health-metrics{position:relative;z-index:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.fitness-health-metric{min-width:0;padding:11px;border:1px solid rgba(255,255,255,.07);border-radius:11px;background:rgba(255,255,255,.035);color:var(--text-body);text-align:left;cursor:pointer;transition:border-color .15s ease,background .15s ease,transform .15s ease}.fitness-health-metric:hover,.fitness-health-metric:focus-visible{border-color:color-mix(in srgb,var(--fitness-metric-color) 65%,transparent);background:color-mix(in srgb,var(--fitness-metric-color) 9%,rgba(255,255,255,.035));outline:none}.fitness-health-metric:active{transform:translateY(1px)}.fitness-health-metric.is-selected{border-color:var(--fitness-metric-color);box-shadow:inset 3px 0 0 var(--fitness-metric-color);background:color-mix(in srgb,var(--fitness-metric-color) 11%,rgba(255,255,255,.035))}.fitness-health-metric-label{display:flex;justify-content:space-between;gap:5px;color:#94a3b8;font-size:.72rem}.fitness-health-metric-selected{color:#7dd3fc;font-size:.64rem}.fitness-health-metric strong{display:block;overflow:hidden;margin-top:5px;color:var(--fitness-metric-color);font-size:1.1rem;line-height:1.2;text-overflow:ellipsis;white-space:nowrap}.fitness-health-metric small{display:block;overflow:hidden;margin-top:3px;color:#64748b;font-size:.68rem;text-overflow:ellipsis;white-space:nowrap}
+.fitness-data-card{background:linear-gradient(160deg,var(--bg-card),color-mix(in srgb,var(--bg-card) 88%,#0f172a))}.fitness-card-description{min-height:2.7em;margin:7px 0 0!important;line-height:1.45}.fitness-stat-strip{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:14px 0 5px;padding:10px 0 8px;border-bottom:1px solid rgba(255,255,255,.08)}.fitness-stat-strip>span{color:#94a3b8;font-size:.78rem}.fitness-stat-strip strong{font-size:1.35rem;letter-spacing:-.02em}.fitness-stat-strip strong small{font-size:.8rem}.fitness-cardio-stat strong{color:#fbbf24}.fitness-body-stat strong,.fitness-body-value{color:#7dd3fc}.fitness-data-caption{margin-bottom:8px;color:#64748b;font-size:.73rem;line-height:1.45}.fitness-data-warning,.fitness-data-row .is-incomplete{color:#fbbf24}.fitness-pr-panel{margin:11px 0;padding:11px;border:1px solid rgba(251,191,36,.18);border-radius:11px;background:linear-gradient(135deg,rgba(251,191,36,.07),rgba(255,255,255,.015))}.fitness-pr-panel-header{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;color:#cbd5e1;font-size:.73rem;line-height:1.4}.fitness-pr-panel-header strong{color:#fde68a}.fitness-record-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.fitness-record-chip{min-width:0;padding:7px;border:1px solid rgba(148,163,184,.14);border-radius:8px;background:rgba(15,23,42,.22)}.fitness-record-chip.is-recorded{border-color:rgba(251,191,36,.32)}.fitness-record-chip strong{display:block;color:#f8fafc;font-size:.76rem}.fitness-record-chip span{display:block;overflow:hidden;margin-top:2px;color:#94a3b8;font-size:.7rem;text-overflow:ellipsis;white-space:nowrap}.fitness-record-chip.is-recorded span{color:#fbbf24}.fitness-pr-note{margin-top:8px;color:#64748b;font-size:.67rem;line-height:1.4}.fitness-data-row{display:flex;align-items:center;justify-content:space-between;gap:9px;margin-top:6px;padding:9px 10px;border:1px solid rgba(255,255,255,.07);border-radius:8px;background:rgba(255,255,255,.022);font-size:.77rem;line-height:1.35}.fitness-data-row>span:last-child{color:#94a3b8;text-align:right}.fitness-row-action{min-height:27px!important;margin-left:4px;padding:2px 6px!important;font-size:.67rem!important}.fitness-body-value{font-weight:700}.fitness-body-value span{color:#94a3b8;font-weight:400}
+@media(max-width:600px){.fitness-health-content{gap:10px!important}.fitness-health-overview{padding:14px!important}.fitness-health-overview-header{align-items:flex-start;flex-direction:column}.fitness-health-overview-tools{width:100%;justify-content:space-between}.fitness-health-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.fitness-health-metric{padding:9px}.fitness-health-metric strong{font-size:1rem}.fitness-card-header{align-items:flex-start;flex-direction:column}.fitness-card-actions{width:100%;justify-content:flex-start}.fitness-card-actions .btn-action{flex:1 1 auto}.fitness-card-description{min-height:0}.fitness-record-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.fitness-pr-panel-header{align-items:flex-start;flex-direction:column}.fitness-data-row{align-items:flex-start;flex-direction:column}.fitness-data-row>span:last-child{text-align:left}.fitness-stat-strip strong{font-size:1.25rem}}
+
+/* ==========================================================================
+   Hermes Light Mode Overrides for Fitness & Growth
+   ========================================================================== */
+[data-theme="light"] .fitness-subnav {
+    background: #f1f5f9 !important;
+    border: 1px solid rgba(100, 116, 139, 0.25) !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04) !important;
+}
+[data-theme="light"] .fitness-subnav button {
+    color: #475569 !important;
+    font-weight: 600 !important;
+}
+[data-theme="light"] .fitness-subnav button.active {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08) !important;
+}
+[data-theme="light"] .fitness-card,
+[data-theme="light"] .growth-hero,
+[data-theme="light"] .growth-kpi,
+[data-theme="light"] .growth-panel,
+[data-theme="light"] .fitness-program-sheet {
+    background: #ffffff !important;
+    border-color: rgba(100, 116, 139, 0.25) !important;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05) !important;
+    color: #1e293b !important;
+}
+[data-theme="light"] .growth-hero,
+[data-theme="light"] .growth-panel {
+    background: #ffffff !important;
+}
+[data-theme="light"] .fitness-card h2,
+[data-theme="light"] .growth-hero h2,
+[data-theme="light"] .growth-hero h3,
+[data-theme="light"] .growth-kpi strong,
+[data-theme="light"] .growth-panel h3,
+[data-theme="light"] .fitness-program-sheet h2,
+[data-theme="light"] .fitness-program-sheet h3 {
+    color: #0f172a !important;
+}
+[data-theme="light"] .fitness-card p,
+[data-theme="light"] .growth-hero p,
+[data-theme="light"] .growth-kpi span,
+[data-theme="light"] .growth-panel p,
+[data-theme="light"] .fitness-program-sheet p,
+[data-theme="light"] .fitness-program-sheet li {
+    color: #334155 !important;
+}
+[data-theme="light"] .fitness-card small,
+[data-theme="light"] .growth-panel small {
+    color: #64748b !important;
+}
+[data-theme="light"] .growth-kpi,
+[data-theme="light"] .growth-subcard,
+[data-theme="light"] .growth-quest-item,
+[data-theme="light"] .growth-log-item {
+    background: #f8fafc !important;
+    border: 1px solid rgba(100, 116, 139, 0.2) !important;
+    color: #1e293b !important;
+}

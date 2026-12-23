@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+python3 "$HERMES_HOME/scripts/knowledge_promoter.py" || true
+queue_count=$(python3 -c "from pathlib import Path; print(len(list(Path('$HERMES_HOME/governance/knowledge/PROMOTION_QUEUE').glob('*.json'))))" 2>/dev/null || echo 0)
+echo "promotion_queue_count=$queue_count"
+if [ "$queue_count" -eq 0 ]; then
+  echo "PROMOTION_QUEUE refill 필요. 새 후보를 추가하세요."
+fi

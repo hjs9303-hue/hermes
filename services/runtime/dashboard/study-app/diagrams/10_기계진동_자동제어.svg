@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .title { font-size: 35px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; }
+      .sec-title { font-size: 19px; font-weight: 700; fill: #0F172A; }
+      .cell { font-size: 13px; font-weight: 400; fill: #1E293B; }
+      .cell-sm { font-size: 12px; font-weight: 400; fill: #334155; }
+      .cell-b { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .formula { font-size: 18px; font-weight: 700; fill: #0F172A; }
+      .note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-3%" y="-2%" width="106%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrDark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#334155"/>
+    </marker>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <rect x="0" y="0" width="1080" height="8" fill="#4F46E5"/>
+  <rect x="44" y="26" width="171" height="28" rx="14" fill="#4F46E5"/>
+  <text x="129.5" y="44.5" text-anchor="middle" class="pill-text">기계의진리 · 심화 10</text>
+  <text x="1036" y="45" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 심화 단원 도식</text>
+  <text x="44" y="99" class="title">기계진동 &amp; 자동제어 핵심 도식</text>
+  <text x="44" y="128" class="subtitle">고유진동수 · 감쇠비(ζ) 응답 곡선 · 공진 방지 · 개/폐루프 · PID 제어</text>
+  <line x1="44" y1="143" x2="1036" y2="143" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- Upper: 기계진동 -->
+  <g transform="translate(44, 162)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#4F46E5"/>
+    <text x="18" y="22" class="sec-title">1. 기계진동: 고유진동수 &amp; 감쇠비(ζ)별 응답 그래프</text>
+
+    <!-- Formula strip -->
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <rect width="992" height="84" rx="14" fill="#1E293B"/>
+      <text x="36" y="30" style="font-size:12px;font-weight:600;fill:#A5B4FC;">고유각진동수 (rad/s)</text>
+      <text x="36" y="63" style="font-size:21px;font-weight:700;fill:#FFFFFF;">ω<tspan dy="4" style="font-size:14px;">n</tspan><tspan dy="-4"> = √(k / m)</tspan></text>
+      <line x1="270" y1="18" x2="270" y2="66" stroke="#475569" stroke-width="1.2"/>
+      <text x="298" y="30" style="font-size:12px;font-weight:600;fill:#A5B4FC;">고유진동수 (Hz)</text>
+      <text x="298" y="63" style="font-size:21px;font-weight:700;fill:#FFFFFF;">f<tspan dy="4" style="font-size:14px;">n</tspan><tspan dy="-4"> = ω</tspan><tspan dy="4" style="font-size:14px;">n</tspan><tspan dy="-4"> / 2π</tspan></text>
+      <line x1="538" y1="18" x2="538" y2="66" stroke="#475569" stroke-width="1.2"/>
+      <text x="566" y="30" style="font-size:12px;font-weight:600;fill:#A5B4FC;">감쇠비 (Damping Ratio)</text>
+      <text x="566" y="63" style="font-size:21px;font-weight:700;fill:#FFFFFF;">ζ = c / c<tspan dy="4" style="font-size:14px;">c</tspan><tspan dy="-4"> = c / (2√km)</tspan></text>
+    </g>
+
+    <!-- Damping Response Curves -->
+    <g transform="translate(0, 140)" filter="url(#cardShadow)">
+      <rect width="992" height="310" rx="16" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.6"/>
+      <!-- Axes -->
+      <g transform="translate(46, 28)">
+        <line x1="36" y1="136" x2="580" y2="136" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="5 4"/>
+        <line x1="36" y1="238" x2="36" y2="16" stroke="#334155" stroke-width="2" marker-end="url(#arrDark)"/>
+        <line x1="36" y1="136" x2="590" y2="136" stroke="#334155" stroke-width="1.5" marker-end="url(#arrDark)"/>
+        <text x="24" y="20" text-anchor="end" style="font-size:12px;font-weight:700;fill:#0F172A;">x(t)</text>
+        <text x="596" y="140" style="font-size:12px;font-weight:700;fill:#0F172A;">t</text>
+
+        <!-- Undamped (ζ = 0) -->
+        <path d="M 36 46 Q 68 46 92 136 T 148 226 T 204 136 T 260 46 T 316 136 T 372 226 T 428 136 T 484 46 T 540 136" fill="none" stroke="#94A3B8" stroke-width="2" stroke-dasharray="4 3"/>
+        <!-- Underdamped (0 < ζ < 1) -->
+        <path d="M 36 46 Q 74 46 98 136 Q 124 198 158 190 Q 192 182 216 136 Q 244 96 276 104 Q 308 112 332 136 Q 360 156 394 148 Q 428 140 460 136 L 560 136" fill="none" stroke="#2563EB" stroke-width="3"/>
+        <!-- Critically damped (ζ = 1) -->
+        <path d="M 36 46 Q 94 114 176 134 L 560 136" fill="none" stroke="#059669" stroke-width="3"/>
+        <!-- Overdamped (ζ > 1) -->
+        <path d="M 36 46 Q 160 88 380 128 L 560 134" fill="none" stroke="#DC2626" stroke-width="2.5"/>
+      </g>
+
+      <!-- Legend Right -->
+      <g transform="translate(672, 34)">
+        <rect width="292" height="244" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+        <text x="20" y="32" class="cell-b" fill="#1E3A5F">▸ 감쇠비(ζ)별 응답 특징</text>
+
+        <line x1="20" y1="62" x2="54" y2="62" stroke="#94A3B8" stroke-width="2.5" stroke-dasharray="4 3"/>
+        <text x="64" y="66" class="cell-b">ζ = 0 (미감쇠)</text>
+        <text x="64" y="84" class="note">진폭 줄지 않고 영원히 진동</text>
+
+        <line x1="20" y1="112" x2="54" y2="112" stroke="#2563EB" stroke-width="3"/>
+        <text x="64" y="116" class="cell-b" fill="#1D4ED8">0 &lt; ζ &lt; 1 (부족감쇠)</text>
+        <text x="64" y="134" class="note">진동하며 점차 0으로 수렴</text>
+
+        <line x1="20" y1="162" x2="54" y2="162" stroke="#059669" stroke-width="3"/>
+        <text x="64" y="166" class="cell-b" fill="#047857">ζ = 1 (임계감쇠)</text>
+        <text x="64" y="184" class="note">진동 없이 가장 빠르게 복귀!</text>
+
+        <line x1="20" y1="212" x2="54" y2="212" stroke="#DC2626" stroke-width="2.5"/>
+        <text x="64" y="216" class="cell-b" fill="#B91C1C">ζ &gt; 1 (과감쇠)</text>
+        <text x="64" y="234" class="note">진동 없으나 복귀 속도 느림</text>
+      </g>
+    </g>
+
+    <!-- Resonance Prevention Strip -->
+    <g transform="translate(0, 466)">
+      <rect width="992" height="62" rx="12" fill="#FEF2F2" stroke="#FECACA" stroke-width="1.5"/>
+      <text x="24" y="26" style="font-size:13.5px;font-weight:700;fill:#B91C1C;">⚠ 공진(Resonance): 외력 진동수(ω) ≈ 고유진동수(ωₙ) → 진폭 급증·파손!</text>
+      <text x="24" y="48" class="cell-sm" fill="#7F1D1D">방지법: ① 강성(k)·질량(m) 조정해 ωₙ 회피  ② 감쇠기(댐퍼) 설치  ③ 운전 속도 변경  ④ 방진고무/흡진기 적용</text>
+    </g>
+  </g>
+
+  <line x1="44" y1="714" x2="1036" y2="714" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="6 6"/>
+
+  <!-- Lower: 자동제어 -->
+  <g transform="translate(44, 738)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#0F766E"/>
+    <text x="18" y="22" class="sec-title">2. 자동제어: 개루프 vs 폐루프 블록 선도 &amp; PID 제어</text>
+
+    <!-- Block Diagrams -->
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <!-- Open Loop -->
+      <rect width="992" height="106" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+      <text x="24" y="30" class="cell-b" fill="#475569">① 개루프 제어 (Open-Loop · 피드백 없음)</text>
+      <text x="968" y="30" text-anchor="end" class="note">예: 타이머 토스터, 일반 선풍기</text>
+      <!-- Blocks -->
+      <text x="90" y="71" text-anchor="middle" class="cell-b">입력(목표)</text>
+      <line x1="138" y1="66" x2="220" y2="66" stroke="#334155" stroke-width="2.2" marker-end="url(#arrDark)"/>
+      <rect x="228" y="44" width="180" height="44" rx="8" fill="#F1F5F9" stroke="#475569" stroke-width="2"/>
+      <text x="318" y="71" text-anchor="middle" class="cell-b">제어기 / 조작부</text>
+      <line x1="408" y1="66" x2="500" y2="66" stroke="#334155" stroke-width="2.2" marker-end="url(#arrDark)"/>
+      <rect x="508" y="44" width="180" height="44" rx="8" fill="#F1F5F9" stroke="#475569" stroke-width="2"/>
+      <text x="598" y="71" text-anchor="middle" class="cell-b">제어 대상 (플랜트)</text>
+      <line x1="688" y1="66" x2="778" y2="66" stroke="#334155" stroke-width="2.2" marker-end="url(#arrDark)"/>
+      <text x="836" y="71" text-anchor="middle" class="cell-b">출력 (결과)</text>
+
+      <!-- Closed Loop -->
+      <rect y="122" width="992" height="162" rx="14" fill="#F0FDFA" stroke="#0F766E" stroke-width="1.8"/>
+      <text x="24" y="152" class="cell-b" fill="#0F766E">② 폐루프 제어 (Closed-Loop · 피드백으로 오차 자동 보정!)</text>
+      <text x="968" y="152" text-anchor="end" class="note">예: 에어컨 온도유지, 크루즈 컨트롤</text>
+      <!-- Blocks -->
+      <text x="72" y="196" text-anchor="middle" class="cell-b">목표(r)</text>
+      <line x1="110" y1="192" x2="162" y2="192" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrGreen)"/>
+      <!-- Summing junction -->
+      <circle cx="182" cy="192" r="16" fill="#FFFFFF" stroke="#0F766E" stroke-width="2.2"/>
+      <text x="182" y="197" text-anchor="middle" style="font-size:15px;font-weight:700;fill:#0F766E;">Σ</text>
+      <text x="158" y="182" style="font-size:12px;font-weight:700;fill:#059669;">+</text>
+      <text x="164" y="218" style="font-size:14px;font-weight:700;fill:#DC2626;">−</text>
+      <line x1="198" y1="192" x2="278" y2="192" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrGreen)"/>
+      <text x="238" y="182" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#0F766E;">오차(e)</text>
+      <rect x="286" y="170" width="166" height="44" rx="8" fill="#FFFFFF" stroke="#0F766E" stroke-width="2"/>
+      <text x="369" y="197" text-anchor="middle" class="cell-b" fill="#0F766E">PID 제어기</text>
+      <line x1="452" y1="192" x2="526" y2="192" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrGreen)"/>
+      <rect x="534" y="170" width="180" height="44" rx="8" fill="#FFFFFF" stroke="#0F766E" stroke-width="2"/>
+      <text x="624" y="197" text-anchor="middle" class="cell-b" fill="#0F766E">제어 대상 (플랜트)</text>
+      <line x1="714" y1="192" x2="826" y2="192" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrGreen)"/>
+      <text x="876" y="196" text-anchor="middle" class="cell-b">출력(y)</text>
+      <!-- Feedback path -->
+      <circle cx="770" cy="192" r="4" fill="#0F766E"/>
+      <path d="M 770 192 L 770 256 L 548 256" fill="none" stroke="#DC2626" stroke-width="2.2"/>
+      <rect x="424" y="238" width="124" height="36" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8"/>
+      <text x="486" y="261" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#B91C1C;">센서 (피드백)</text>
+      <path d="M 424 256 L 182 256 L 182 214" fill="none" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrRed)"/>
+    </g>
+
+    <!-- PID Comparison Table -->
+    <g transform="translate(0, 342)" filter="url(#cardShadow)">
+      <rect width="992" height="252" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 976 0 A 16 16 0 0 1 992 16 L 992 48 L 0 48 Z" fill="#0F766E"/>
+      <text x="108" y="30" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">제어 동작</text>
+      <text x="292" y="30" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">기준 신호</text>
+      <text x="580" y="30" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">주요 효과</text>
+      <text x="862" y="30" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">주의 / 부작용</text>
+      <line x1="214" y1="0" x2="214" y2="252" stroke="#E2E8F0" stroke-width="1.2"/>
+      <line x1="370" y1="0" x2="370" y2="252" stroke="#E2E8F0" stroke-width="1.2"/>
+      <line x1="744" y1="0" x2="744" y2="252" stroke="#E2E8F0" stroke-width="1.2"/>
+
+      <rect x="1" y="48" width="990" height="66" fill="#EFF6FF"/>
+      <text x="108" y="86" text-anchor="middle" style="font-size:16px;font-weight:700;fill:#1D4ED8;">P (비례)</text>
+      <text x="292" y="86" text-anchor="middle" class="cell-b">현재 오차 e(t)</text>
+      <text x="392" y="86" class="cell">응답 속도 향상 · 오차 크기에 비례해 조작</text>
+      <text x="868" y="86" text-anchor="middle" class="cell-sm">정상상태 오차(Offset) 잔존</text>
+      <line x1="0" y1="114" x2="992" y2="114" stroke="#E2E8F0" stroke-width="1"/>
+
+      <rect x="1" y="115" width="990" height="66" fill="#FFFFFF"/>
+      <text x="108" y="153" text-anchor="middle" style="font-size:16px;font-weight:700;fill:#059669;">I (적분)</text>
+      <text x="292" y="153" text-anchor="middle" class="cell-b">누적 오차 ∫e(t)dt</text>
+      <text x="392" y="153" class="cell"><tspan font-weight="700" fill="#047857">정상상태 오차(Offset) 완전 제거!</tspan></text>
+      <text x="868" y="153" text-anchor="middle" class="cell-sm">오버슈트·진동·지연 커짐</text>
+      <line x1="0" y1="181" x2="992" y2="181" stroke="#E2E8F0" stroke-width="1"/>
+
+      <rect x="1" y="182" width="990" height="69" fill="#FFFBEB"/>
+      <text x="108" y="220" text-anchor="middle" style="font-size:16px;font-weight:700;fill:#B45309;">D (미분)</text>
+      <text x="292" y="220" text-anchor="middle" class="cell-b">오차 변화율 de/dt</text>
+      <text x="392" y="220" class="cell"><tspan font-weight="700" fill="#92400E">오버슈트 억제 · 안정성 &amp; 속응성↑</tspan></text>
+      <text x="868" y="220" text-anchor="middle" class="cell-sm">고주파 노이즈에 매우 민감</text>
+    </g>
+  </g>
+
+  
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ PID 암기: P=현재(속도), I=과거 누적(오차 제거), D=미래 예측(오버슈트 억제)</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 · 기계의진리 심화</text>
+
+</svg>

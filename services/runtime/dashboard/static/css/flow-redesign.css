@@ -1,0 +1,297 @@
+/* ===== flow-redesign.css — "오늘 흐름" 스타일 통일 + 새 기능 모양
+   투자 탭(#tab-charts, #tab-investment)과 생활 탭(#tab-fitness)을
+   오늘 흐름 카드(크림색·금색 테두리·둥근 모서리) 느낌으로 다시 꾸며요.
+   내용은 그대로 두고 배치·색·간격만 바꿔요. ===== */
+
+/* --- 오늘 흐름 숫자 --- */
+.sf-num {
+  display: block;
+  font-size: .72rem;
+  font-weight: 800;
+  color: #2f5d3a;
+  margin-top: 4px;
+  line-height: 1.3;
+}
+.sf-node.sf-blocked {
+  border-color: #dc2626 !important;
+  background: #fef2f2 !important;
+}
+.sf-node.sf-blocked .sf-num { color: #dc2626; }
+.sf-node.sf-blocked b { color: #b91c1c; }
+
+/* --- 투자·생활 탭 카드: 오늘 흐름 카드처럼 --- */
+#tab-charts .card,
+#tab-investment .card,
+#tab-fitness .card {
+  background: #fffdf8 !important;
+  border: 1px solid #e7ddcb !important;
+  border-radius: 18px !important;
+  box-shadow: 0 8px 24px rgba(90, 70, 40, .08) !important;
+  color: #2b2620 !important;
+}
+/* 어둡게 칠해진 카드 속 밝은 글씨는 어둡게 (배지·버튼·입력칸은 그대로) */
+#market-thermometer-card :not(.badge):not(button):not(input):not(select):not(textarea),
+#invest-daily-guide-card :not(.badge):not(button):not(input):not(select):not(textarea),
+#cash-ladder-card :not(.badge):not(button):not(input):not(select):not(textarea),
+#contrarian-card :not(.badge):not(button):not(input):not(select):not(textarea),
+#home-growth-widget :not(.badge):not(button):not(input):not(select):not(textarea) {
+  color: #2b2620 !important;
+}
+#tab-charts .card .card-title,
+#tab-investment .card .card-title,
+#tab-fitness .card .card-title {
+  color: #2b2620 !important;
+  font-weight: 800 !important;
+}
+/* 어두운 카드 속 입력칸은 밝게 */
+#tab-charts .card input,
+#tab-investment .card input,
+#tab-fitness .card input {
+  background: #ffffff !important;
+  color: #1a1915 !important;
+  border-color: #e7ddcb !important;
+}
+/* 투자·생활 탭 알약 버튼: 흐름 스타일 */
+#tab-charts .pill-btn,
+#tab-investment .pill-btn,
+#tab-fitness .pill-btn {
+  background: #f7f1e3 !important;
+  border: 1.5px solid #c9b896 !important;
+  color: #2b2620 !important;
+  border-radius: 999px !important;
+}
+#tab-charts .pill-btn.active,
+#tab-investment .pill-btn.active,
+#tab-fitness .pill-btn.active {
+  background: #2f5d3a !important;
+  border-color: #2f5d3a !important;
+  color: #ffffff !important;
+}
+/* 투자·생활 탭 소제목: 흐름 느낌 */
+#tab-charts .intro h1,
+#tab-investment .intro h1,
+#tab-fitness .intro h1 {
+  color: #2b2620;
+}
+
+/* --- 어두운 화면일 땐 크림 카드도 어둡게 --- */
+html[data-ds-theme="dark"] #tab-charts .card,
+html[data-ds-theme="dark"] #tab-investment .card,
+html[data-ds-theme="dark"] #tab-fitness .card {
+  background: #211e1a !important;
+  border-color: #3d382f !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35) !important;
+  color: #ece7db !important;
+}
+html[data-ds-theme="dark"] #market-thermometer-card :not(.badge):not(button):not(input):not(select):not(textarea),
+html[data-ds-theme="dark"] #invest-daily-guide-card :not(.badge):not(button):not(input):not(select):not(textarea),
+html[data-ds-theme="dark"] #cash-ladder-card :not(.badge):not(button):not(input):not(select):not(textarea),
+html[data-ds-theme="dark"] #contrarian-card :not(.badge):not(button):not(input):not(select):not(textarea),
+html[data-ds-theme="dark"] #home-growth-widget :not(.badge):not(button):not(input):not(select):not(textarea) {
+  color: #ece7db !important;
+}
+html[data-ds-theme="dark"] #tab-charts .card .card-title,
+html[data-ds-theme="dark"] #tab-investment .card .card-title,
+html[data-ds-theme="dark"] #tab-fitness .card .card-title {
+  color: #f2ede3 !important;
+}
+html[data-ds-theme="dark"] #tab-charts .card input,
+html[data-ds-theme="dark"] #tab-investment .card input,
+html[data-ds-theme="dark"] #tab-fitness .card input {
+  background: #2b2721 !important;
+  color: #ece7db !important;
+  border-color: #3d382f !important;
+}
+html[data-ds-theme="dark"] #tab-charts .pill-btn,
+html[data-ds-theme="dark"] #tab-investment .pill-btn,
+html[data-ds-theme="dark"] #tab-fitness .pill-btn {
+  background: #2b2721 !important;
+  border-color: #4a4438 !important;
+  color: #ece7db !important;
+}
+html[data-ds-theme="dark"] .sf-num { color: #7fb98a; }
+html[data-ds-theme="dark"] .sf-node.sf-blocked {
+  border-color: #ef4444 !important;
+  background: #2b1a1a !important;
+}
+html[data-ds-theme="dark"] .sf-node.sf-blocked .sf-num,
+html[data-ds-theme="dark"] .sf-node.sf-blocked b { color: #fca5a5; }
+
+/* --- 검색 덮개 --- */
+#ds-search-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 18, 16, .55);
+  z-index: 9999;
+  display: flex;
+  justify-content: center;
+  padding: 12vh 14px 14px;
+}
+#ds-search-overlay[hidden] { display: none; }
+.ds-search-box {
+  width: 100%;
+  max-width: 560px;
+  height: fit-content;
+  background: var(--bg-card, #fffdf8);
+  border: 1px solid var(--border, #e7ddcb);
+  border-radius: 18px;
+  padding: 14px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .3);
+}
+.ds-search-box input {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border, #e7ddcb);
+  font-size: 1rem;
+  background: var(--bg-subcard, #f3f1ea);
+  color: var(--text-body, #1a1915);
+}
+#ds-search-results { margin-top: 10px; max-height: 55vh; overflow-y: auto; }
+.ds-search-group {
+  font-size: .78rem;
+  font-weight: 800;
+  color: var(--text-muted, #6b6860);
+  margin: 12px 0 4px;
+}
+.ds-search-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border, #e7ddcb);
+  background: var(--bg-card, #fff);
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+.ds-search-item b {
+  display: block;
+  font-size: .88rem;
+  color: var(--text-title, #1a1915);
+  line-height: 1.4;
+}
+.ds-search-item span {
+  display: block;
+  font-size: .75rem;
+  color: var(--text-muted, #6b6860);
+  margin-top: 2px;
+  word-break: break-all;
+}
+.ds-search-hint {
+  font-size: .85rem;
+  color: var(--text-muted, #6b6860);
+  padding: 10px 4px;
+  line-height: 1.5;
+}
+
+/* --- 차트 크게 보기 --- */
+#ds-chart-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 18, 16, .8);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+#ds-chart-modal[hidden] { display: none; }
+#ds-chart-modal img {
+  max-width: 100%;
+  max-height: 76vh;
+  border-radius: 14px;
+  background: #fff;
+}
+#ds-chart-title {
+  color: #fff;
+  font-weight: 800;
+  margin-bottom: 10px;
+  font-size: 1rem;
+}
+#ds-chart-close {
+  margin-top: 12px;
+  padding: 10px 22px;
+  border-radius: 999px;
+  border: none;
+  background: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+/* --- 당겨서 새로고침 표시 --- */
+#ds-pull-ind {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 9998;
+  text-align: center;
+  padding: 10px;
+  background: #2f5d3a;
+  color: #fff;
+  font-size: .85rem;
+  font-weight: 700;
+}
+#ds-pull-ind[hidden] { display: none; }
+
+/* --- 홈 꾸미기 --- */
+.ds-home-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border, #e7ddcb);
+  font-size: .88rem;
+  font-weight: 600;
+}
+.ds-home-row span { flex: 1; }
+.ds-home-row button {
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 9px;
+  border: 1.5px solid var(--border, #e7ddcb);
+  background: var(--bg-subcard, #f3f1ea);
+  font-weight: 800;
+  cursor: pointer;
+}
+.ds-home-row button:disabled { opacity: .35; cursor: default; }
+
+/* --- 작은 알림 말풍선 --- */
+#ds-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  z-index: 9999;
+  background: #26241f;
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: .85rem;
+  font-weight: 700;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .3);
+  white-space: nowrap;
+}
+#ds-toast[hidden] { display: none; }
+
+/* --- 협업관제 화면 설정 판 --- */
+#ds-collab-panel {
+  margin: 0 12px 12px;
+  background: var(--panel, #fffdf8);
+  border: 1px solid var(--border, #e7ddcb);
+  border-radius: 16px;
+  padding: 14px;
+}
+#ds-collab-panel[hidden] { display: none; }
+#ds-collab-panel h3 { margin: 0 0 10px; font-size: .95rem; }
+.ds-collab-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #ddd6c8);
+  background: var(--panel2, #faf8f2);
+  font-weight: 700;
+  font-size: .78rem;
+  cursor: pointer;
+}

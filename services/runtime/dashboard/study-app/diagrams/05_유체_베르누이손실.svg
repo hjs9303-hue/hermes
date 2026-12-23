@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .title { font-size: 35px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; }
+      .sec-title { font-size: 19px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 17px; font-weight: 700; fill: #0F172A; }
+      .label-b { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .cell { font-size: 13px; font-weight: 400; fill: #1E293B; }
+      .cell-sm { font-size: 12px; font-weight: 400; fill: #334155; }
+      .cell-b { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .formula { font-size: 17px; font-weight: 700; fill: #0F172A; }
+      .note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-3%" y="-2%" width="106%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#334155"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <rect x="0" y="0" width="1080" height="8" fill="#2563EB"/>
+  <rect x="44" y="26" width="171" height="28" rx="14" fill="#2563EB"/>
+  <text x="129.5" y="44.5" text-anchor="middle" class="pill-text">기계의진리 · 단원 02</text>
+  <text x="1036" y="45" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 2차 상세 도식</text>
+  <text x="44" y="99" class="title">유체역학: 베르누이 · 관로 손실 · 펌프</text>
+  <text x="44" y="128" class="subtitle">연속방정식 · 단면 변화 벡터 도식 · 레이놀즈 수 · 주/부손실 · 캐비테이션</text>
+  <line x1="44" y1="143" x2="1036" y2="143" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- Section 1: Venturi / Pipe Cross-Section Schematic + Formulas -->
+  <g transform="translate(44, 162)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#2563EB"/>
+    <text x="18" y="22" class="sec-title">1. 연속방정식 &amp; 베르누이 방정식 (단면 변화 도식)</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <rect width="992" height="318" rx="18" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.6"/>
+
+      <!-- Vector Pipe Schematic -->
+      <g transform="translate(44, 24)">
+        <!-- Wide Left -> Narrow Middle -> Wide Right -->
+        <path d="M 30 36 L 260 36 L 360 72 L 544 72 L 644 36 L 874 36" fill="none" stroke="#1E3A8A" stroke-width="3.5"/>
+        <path d="M 30 156 L 260 156 L 360 120 L 544 120 L 644 156 L 874 156" fill="none" stroke="#1E3A8A" stroke-width="3.5"/>
+        <!-- Water Fill -->
+        <path d="M 30 38 L 260 38 L 360 74 L 544 74 L 644 38 L 874 38 L 874 154 L 644 154 L 544 118 L 360 118 L 260 154 L 30 154 Z" fill="#EFF6FF"/>
+        <!-- Piezometer Tubes showing Pressure Drop -->
+        <rect x="136" y="-8" width="22" height="44" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.6"/>
+        <text x="147" y="-14" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#1E40AF;">P₁ 높음</text>
+        <rect x="441" y="42" width="22" height="30" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.6"/>
+        <text x="452" y="34" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#B91C1C;">P₂ 낮음</text>
+        <rect x="748" y="-2" width="22" height="38" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.6"/>
+        <text x="759" y="-9" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#1E40AF;">P₃ 회복</text>
+
+        <!-- Streamlines -->
+        <line x1="60" y1="96" x2="210" y2="96" stroke="#2563EB" stroke-width="2.5" marker-end="url(#arrBlue)"/>
+        <line x1="370" y1="96" x2="534" y2="96" stroke="#DC2626" stroke-width="3.2" marker-end="url(#arrRed)"/>
+        <line x1="690" y1="96" x2="840" y2="96" stroke="#2563EB" stroke-width="2.5" marker-end="url(#arrBlue)"/>
+
+        <!-- Labels -->
+        <text x="147" y="138" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#1E3A8A;">단면① (A₁ 넓음 · v₁ 느림)</text>
+        <text x="452" y="144" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#B91C1C;">단면② (A₂ 좁음 · v₂ 빠름!)</text>
+        <text x="759" y="138" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#1E3A8A;">단면③ (A₃ 넓음 · v₃ 느림)</text>
+
+        <!-- Datum line z -->
+        <line x1="20" y1="184" x2="884" y2="184" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <text x="20" y="199" class="note">기준면 (위치수두 z 기준)</text>
+      </g>
+
+      <!-- Bottom Formulas inside Card -->
+      <rect x="28" y="232" width="456" height="68" rx="12" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+      <text x="44" y="256" class="cell-b" fill="#1D4ED8">연속방정식 (질량보존 · 비압축성)</text>
+      <text x="44" y="286" class="formula" fill="#1E3A8A">Q = A₁v₁ = A₂v₂ = 일정</text>
+
+      <rect x="504" y="232" width="460" height="68" rx="12" fill="#1E293B"/>
+      <text x="520" y="256" style="font-size:13px;font-weight:700;fill:#93C5FD;">베르누이 방정식 (에너지보존 · 수두형)</text>
+      <text x="520" y="286" style="font-size:19px;font-weight:700;fill:#FFFFFF;">P/γ + v²/2g + z = 일정</text>
+    </g>
+  </g>
+
+  <!-- Section 2: 층류 vs 난류 (Reynolds Number) -->
+  <g transform="translate(44, 544)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#2563EB"/>
+    <text x="18" y="22" class="sec-title">2. 층류 vs 난류 판별 (레이놀즈 수)</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <rect width="992" height="196" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+      <!-- Formula Left -->
+      <rect x="24" y="24" width="268" height="148" rx="14" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+      <text x="158" y="54" text-anchor="middle" class="cell-b" fill="#1D4ED8">레이놀즈 수 (무차원)</text>
+      <text x="158" y="96" text-anchor="middle" style="font-size:26px;font-weight:700;fill:#0F172A;">Re = ρvd / μ</text>
+      <line x1="56" y1="114" x2="260" y2="114" stroke="#93C5FD" stroke-width="1"/>
+      <text x="158" y="137" text-anchor="middle" class="cell-sm">= v·d / ν  (관성력 ÷ 점성력)</text>
+      <text x="158" y="157" text-anchor="middle" class="note">ν: 동점성계수 (= μ/ρ)</text>
+
+      <!-- Visual Spectrum Bar Right -->
+      <g transform="translate(322, 30)">
+        <text x="0" y="16" class="cell-b">원관 임계 레이놀즈 수 기준 (시험 빈출!)</text>
+        <!-- Bar -->
+        <rect x="0" y="34" width="220" height="36" rx="8" fill="#10B981"/>
+        <text x="110" y="57" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">층류 (Laminar)</text>
+        <rect x="226" y="34" width="166" height="36" rx="8" fill="#F59E0B"/>
+        <text x="309" y="57" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">천이 영역</text>
+        <rect x="398" y="34" width="246" height="36" rx="8" fill="#EF4444"/>
+        <text x="521" y="57" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">난류 (Turbulent)</text>
+        <!-- Threshold Markers -->
+        <text x="223" y="90" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#0F172A;">Re ≈ 2,100</text>
+        <text x="395" y="90" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#0F172A;">Re ≈ 4,000</text>
+
+        <!-- Key diffs -->
+        <text x="0" y="122" class="cell-sm"><tspan font-weight="700" fill="#047857">층류:</tspan> 매끈한 평행 유동, 마찰계수 f = 64/Re</text>
+        <text x="0" y="144" class="cell-sm"><tspan font-weight="700" fill="#B91C1C">난류:</tspan> 불규칙 소용돌이, 관 거칠기(상대조도) 영향 큼</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- Section 3: 관로 손실 (주손실 vs 부손실) -->
+  <g transform="translate(44, 804)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#2563EB"/>
+    <text x="18" y="22" class="sec-title">3. 관로 손실 수두 (주손실 + 부손실)</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <!-- Major Loss -->
+      <rect x="0" y="0" width="484" height="236" rx="16" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.6"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 468 0 A 16 16 0 0 1 484 16 L 484 48 L 0 48 Z" fill="#2563EB"/>
+      <text x="24" y="31" style="font-size:17px;font-weight:700;fill:#FFFFFF;">주손실 (직관 마찰 손실)</text>
+      <text x="462" y="30" text-anchor="end" style="font-size:12px;font-weight:600;fill:#DBEAFE;">달시-바이스바흐 공식</text>
+      <rect x="24" y="66" width="436" height="62" rx="10" fill="#EFF6FF"/>
+      <text x="242" y="106" text-anchor="middle" style="font-size:23px;font-weight:700;fill:#1E3A8A;">h<tspan dy="4" style="font-size:15px;">f</tspan><tspan dy="-4"> = f · (L / D) · (v² / 2g)</tspan></text>
+      <text x="26" y="156" class="cell">• 길이(L)에 <tspan font-weight="700">비례</tspan>, 관경(D)에 <tspan font-weight="700">반비례</tspan></text>
+      <text x="26" y="182" class="cell">• 유속(v)의 <tspan font-weight="700">제곱(v²)</tspan>에 비례 → 유속 2배 시 손실 4배</text>
+      <text x="26" y="208" class="cell">• 유량(Q) 기준으로는 <tspan font-weight="700">D⁵에 반비례</tspan> (매우 민감!)</text>
+
+      <!-- Minor Loss -->
+      <rect x="508" y="0" width="484" height="236" rx="16" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.6"/>
+      <path d="M 508 16 A 16 16 0 0 1 524 0 L 976 0 A 16 16 0 0 1 992 16 L 992 48 L 508 48 Z" fill="#4F46E5"/>
+      <text x="532" y="31" style="font-size:17px;font-weight:700;fill:#FFFFFF;">부손실 (형상·국부 손실)</text>
+      <text x="970" y="30" text-anchor="end" style="font-size:12px;font-weight:600;fill:#E0E7FF;">손실계수 K 적용</text>
+      <rect x="532" y="66" width="436" height="62" rx="10" fill="#EEF2FF"/>
+      <text x="750" y="106" text-anchor="middle" style="font-size:23px;font-weight:700;fill:#312E81;">h<tspan dy="4" style="font-size:15px;">L</tspan><tspan dy="-4"> = K · (v² / 2g)</tspan></text>
+      <text x="534" y="156" class="cell">• <tspan font-weight="700">급확대</tspan> (보다-카르노): (v₁ − v₂)² / 2g</text>
+      <text x="534" y="182" class="cell">• <tspan font-weight="700">급축소 · 관 입구/출구</tspan> (출구 K=1.0)</text>
+      <text x="534" y="208" class="cell">• <tspan font-weight="700">밸브 · 엘보 · 티</tspan>: 굴곡·개도 작을수록 K↑</text>
+    </g>
+  </g>
+
+  <!-- Section 4: 펌프 & 캐비테이션 -->
+  <g transform="translate(44, 1104)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#0F766E"/>
+    <text x="18" y="22" class="sec-title">4. 펌프 핵심 공식 &amp; 캐비테이션(공동현상)</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <!-- Left: Pump Head & Power -->
+      <rect x="0" y="0" width="484" height="216" rx="16" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.6"/>
+      <text x="24" y="34" class="cell-b" fill="#0F766E">▸ 펌프 전양정 &amp; 축동력</text>
+      <rect x="24" y="48" width="436" height="48" rx="8" fill="#F0FDFA"/>
+      <text x="38" y="78" class="cell-b">전양정 H = 실양정 + 손실수두 + 속도수두</text>
+      <rect x="24" y="106" width="436" height="54" rx="8" fill="#F0FDFA"/>
+      <text x="38" y="140" class="formula" fill="#0F766E">축동력 P = (γ · Q · H) / (1000 · η) [kW]</text>
+      <text x="26" y="188" class="cell-sm">상사법칙: Q∝N, H∝N², P∝N³ (회전수 N 2배 → 동력 8배!)</text>
+
+      <!-- Right: Cavitation -->
+      <rect x="508" y="0" width="484" height="216" rx="16" fill="#FEF2F2" stroke="#FECACA" stroke-width="1.6"/>
+      <text x="532" y="34" class="cell-b" fill="#B91C1C">▸ 캐비테이션 (공동현상) 원인 · 방지법</text>
+      <text x="532" y="64" class="cell"><tspan font-weight="700" fill="#991B1B">원인:</tspan> 펌프 흡입측 압력이 유체의 <tspan font-weight="700">포화증기압 이하</tspan>로</text>
+      <text x="532" y="86" class="cell">하강 → 기포 생성 후 고압부에서 급격히 붕괴(충격파)</text>
+      <line x1="532" y1="102" x2="968" y2="102" stroke="#FECACA" stroke-width="1"/>
+      <text x="532" y="126" class="cell-b" fill="#991B1B">방지 대책 4가지 (필수 암기)</text>
+      <text x="532" y="150" class="cell-sm">① 흡입양정을 낮추고(설치 위치 하강) 흡입관 손실 축소</text>
+      <text x="532" y="172" class="cell-sm">② 회전수(N)를 낮추거나 흡입관경 확대</text>
+      <text x="532" y="194" class="cell-sm">③ 양흡입 펌프 사용 · 유효흡입수두(NPSH) 충분히 확보</text>
+    </g>
+  </g>
+
+  
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ 유속이 빨라지면 압력은 떨어져요 → 벤투리 효과 + 캐비테이션 원리가 하나로 연결돼요</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 · 기계의진리 상세 도식</text>
+
+</svg>

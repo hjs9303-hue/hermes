@@ -1,0 +1,64 @@
+/* muse2 투자 탭 다시 짜기 (2026-12-13)
+   핵심 판단 먼저, 나머지는 접기 묶음. 글자와 틀은 모바일 통일 규칙을 따른다. */
+#tab-charts{flex-direction:column}
+#tab-charts.active{display:flex}
+#tab-charts>.diagram-hero{order:0}
+#tab-charts>.inv-core{order:1;border:1.5px solid var(--rd-invest,#2F5D8C)!important;
+  background:linear-gradient(180deg,#EEF3F9,#fff 55%)!important}
+#tab-charts>.inv-market{order:2}
+#tab-charts>.inv-watch{order:3}
+#tab-charts>.inv-search{order:4}
+#tab-charts>.inv-asset{order:5}
+#tab-charts>.inv-candle{order:6}
+#tab-charts>.inv-saved{order:7}
+#tab-charts>.inv-news{order:8}
+#tab-charts>.inv-book{order:9}
+#tab-charts>.inv-review{order:10}
+#tab-charts>.inv-review2{order:11}
+#tab-charts>.inv-tools{order:12}
+#tab-charts>.inv-dup{display:none!important}
+#tab-charts .inv-core .card-header{font-size:17px!important}
+#tab-charts .inv-verdict{display:inline-block;padding:3px 12px;border-radius:999px;
+  background:#B3261E;color:#fff;font-weight:800;font-size:14px;margin-left:8px;vertical-align:middle}
+#tab-charts .inv-verdict.ok{background:#2D6A4F}
+#tab-charts .inv-copy{margin-left:8px;border:1px solid #E6E2D8;background:#fff;
+  border-radius:999px;padding:6px 14px;font-weight:700;font-size:14px;min-height:36px;cursor:pointer}
+#tab-charts .card{border-radius:16px!important;padding:14px!important;margin-bottom:12px!important}
+#tab-charts .card-header{font-size:15px!important;margin-bottom:10px!important;
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#tab-charts .card-header .fold-btn{margin-left:auto}
+#tab-charts .diagram-hero{padding:16px 14px 12px;border-radius:16px;margin-bottom:12px}
+#tab-charts .diagram-hero h2{font-size:20px}
+#tab-charts .diagram-hero p{font-size:14px}
+#tab-charts .diagram-node{min-height:84px;padding:10px 6px 8px!important}
+#tab-charts .diagram-node .dn-title{font-size:14px}
+#tab-charts .diagram-node .dn-sub{font-size:12.5px}
+/* 저장 차트 버튼 간격 */
+#tab-charts .inv-saved button,#tab-charts .inv-saved a{margin:4px 6px 4px 0!important}
+/* 복기 미기록 묶음 */
+#tab-charts .inv-norecord{display:flex;align-items:center;gap:8px;width:100%;
+  border:1px dashed #E6E2D8;background:#FAF9F5;border-radius:12px;
+  padding:10px 12px;font-size:14px;color:#6B6860;cursor:pointer;text-align:left;min-height:44px}
+#tab-charts .inv-hidden-row{display:none!important}
+@media (max-width:680px){
+  #tab-charts .card{padding:14px!important}
+  #tab-charts .diagram-hero h2{font-size:20px}
+}
+
+/* 261213-132: 기업 카드의 인라인 색이 어두운 테마 기준(#dbeafe·#a7f3d0 등)이라
+   밝은 카드 위에서 글자가 거의 보이지 않았다. 카드 안 글자색만 읽히게 바로잡는다. */
+#tab-charts .inv-asset #company-profile-box,
+#tab-charts .inv-asset #company-profile-box div,
+#tab-charts .inv-asset #company-profile-box span,
+#tab-charts .inv-asset #company-profile-box li,
+#tab-charts .inv-asset #company-profile-box summary{color:#2A3A4D!important}
+#tab-charts .inv-asset #company-profile-box strong{color:#16283B!important}
+#tab-charts .inv-asset #company-profile-box .badge{color:#1F4E79!important;background:#E8EFF7!important}
+#tab-charts .inv-asset #company-profile-box a{color:#1D4ED8!important}
+#tab-charts .inv-asset #company-profile-box .muted,
+#tab-charts .inv-asset #company-profile-box p.muted{color:#5C6675!important}
+#tab-charts .inv-asset #company-profile-box [style*="border-left:3px solid"]{color:#243244!important}
+
+/* 261213-132: 조심할 점 불릿(•)이 혼자 한 줄을 차지하던 것을 글자 앞에 붙인다. */
+#tab-charts .inv-asset #company-profile-box div[style*="display:flex"]>span:first-child{
+  flex:0 0 auto;align-self:flex-start;margin-top:0!important;line-height:1.55}

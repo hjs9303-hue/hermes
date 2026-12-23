@@ -1,0 +1,48 @@
+
+
+<script src="/static/shared/app-design.js"></script>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/static/shared/design-theme.css?v=780e41da">
+<script src="/static/shared/design-theme.js?v=dcb6f9c6"></script>
+<link rel="stylesheet" href="/static/shared/shared_app_core.css?v=108de3e8">
+<script src="/static/shared/shared_app_core.js?v=f7d6f446"></script>
+<!-- 261223-DESIGN-002 · 공통 디자인 코어 v2 (DESIGN_COMMON_V2=0 롤백 가드) -->
+<link rel="stylesheet" href="/static/shared/common_design_v2.css?v=261223v2">
+<script src="/static/shared/common_ui_v2.js?v=261223v2" defer></script>
+</head>
+<body>
+
+<header>
+  <div class="hrow">
+    <h1>협업 관제 <span class="sub">N100 · 명부 기준</span></h1>
+    <div class="sitelinks"><a href="/home3.html">홈</a><a href="/">대시보드</a><a href="/study.html">공부방</a><a href="/skills.html">스킬</a><a href="/#tab-charts">투자</a><a href="/patchnote.html">패치노트</a><a href="/bottleneck_board.html">전후통계</a></div>
+    <button type="button" class="ds-collab-btn" onclick="var p=document.getElementById('ds-collab-panel');p.hidden=!p.hidden;this.textContent=p.hidden?'화면 설정':'화면 설정 닫기';">화면 설정</button>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="협업 메뉴">
+    <button type="button" class="tab active" data-tab="home">홈</button>
+    <button type="button" class="tab" data-tab="life">생활앱</button>
+    <button type="button" class="tab" data-tab="tasks">작업<span class="n" id="n-tasks"></span></button>
+    <button type="button" class="tab" data-tab="comm">소통</button>
+    <button type="button" class="tab" data-tab="agents">에이전트</button>
+    <button type="button" class="tab" data-tab="system">시스템</button>
+  </nav>
+  <div class="segbar" id="subnav" hidden></div>
+  <details class="statusline" id="statusline">
+    <summary><span class="sl-dot" id="sl-dot"></span><span class="sl-text" id="sl-text">상태 확인 중…</span></summary>
+    <div class="clock">
+      <span>연결 <b id="clk-bridge">—</b></span>
+      <span>화면 갱신 <b id="clk-screen">—</b></span>
+      <span>작업 데이터 <b id="clk-data">—</b></span>
+      <span>운영 지표 <b id="clk-ops">—</b></span>
+      <span title="다리 속살 확인: 파일 하나를 읽고 명령 하나를 실행해 봐서 답이 오면 정상">다리 속 <b id="clk-healthz">—</b></span>
+      <span id="clk-err" class="errtext" style="display:none"></span>
+    </div>
+    <div class="loadbar" id="loadbar" aria-label="서버 부하" title="N100 서버 실측값 · 5초마다 새로 잽니다">
+      <span class="lb" id="lb-item-load" title="부하 = 동시에 처리하려고 기다리는 일의 양"><span>부하</span><b id="lb-load">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-cpu" title="CPU 사용률"><span>CPU</span><b id="lb-cpu">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-ram" title="사용 중 / 전체 메모리"><span>램</span><b id="lb-ram">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-disk" title="N100 SSD 사용률"><span>디스크</span><b id="lb-disk">–</b><i class="bar"><i></i></i></span>
+      <span class="lb" id="lb-item-nas" title="10TB 스토리지 사용률"><span>NAS</span><b id="lb-nas">–</b><i class="bar"><i></i></i></span>
+    </div>
+  </details>
+  

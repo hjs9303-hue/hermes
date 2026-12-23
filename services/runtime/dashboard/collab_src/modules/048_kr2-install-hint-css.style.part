@@ -1,0 +1,13 @@
+<style id="kr2-install-hint-css">
+#kr2ih{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:9999;
+  display:none;align-items:center;gap:10px;padding:12px 12px 12px 14px;border-radius:14px;
+  background:#12321f;color:#f2fbf5;box-shadow:0 8px 26px rgba(0,0,0,.28);
+  font-family:inherit;font-size:13.5px;line-height:1.45;letter-spacing:-.01em}
+#kr2ih.show{display:flex}
+#kr2ih .kr2ih-tx{flex:1;min-width:0}
+#kr2ih b{font-weight:800}
+#kr2ih button{flex:none;border:0;border-radius:10px;min-height:36px;padding:0 12px;font-size:13px;
+  font-weight:800;cursor:pointer;font-family:inherit}
+#kr2ih .kr2ih-go{background:#4ade80;color:#0b2415}
+#kr2ih .kr2ih-x{background:transparent;color:#c9e8d5;min-width:44px;min-height:44px;padding:0 6px;font-size:18px}
+</style>

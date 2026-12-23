@@ -1,0 +1,162 @@
+/* static/shared/common_design_tokens.css */
+/* common_design_tokens.css — 전 앱 공용 디자인 토큰 (2026-12-22, 261222-UI-W1-TOK / keyring_3)
+   기본 테마: warm-ivory (지우님 선호), 야간: dark. 이후 modern-minimal / high-contrast 확장 여지.
+   - 값은 --pt-* 로만 정의하고, 마지막 절에서 각 앱이 이미 쓰는 변수(--bg/--card/--ink/--accent …)에 이어 붙인다.
+   - 이 파일은 html[data-pt] 가 있을 때만 화면을 바꾼다. 속성이 없으면 아무 영향도 주지 않는다(=안전한 기본값).
+   - 롤백: theme-switcher.js 에서 window.PAPER_THEME_V1='0' 이면 data-pt 를 아예 달지 않는다. */
+
+/* ---------- 1. 원본 토큰 ---------- */
+html[data-pt]{
+  --pt-radius:14px;
+  --pt-radius-sm:9px;
+  --pt-radius-lg:20px;
+  --pt-touch:44px;
+  --pt-font:-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;
+  --pt-num:tabular-nums;
+}
+
+/* 1-1. 웜 아이보리 (기본) */
+html[data-pt="warm-ivory"]{
+  --pt-bg:#FAF6EF;        /* 종이빛 바탕 */
+  --pt-bg2:#F3ECE0;
+  --pt-card:#FFFFFF;
+  --pt-card2:#FBF6EC;
+  --pt-ink:#2C2620;       /* 먹빛 글자 */
+  --pt-ink2:#6B6055;
+  --pt-ink3:#9A9083;
+  --pt-line:#E7DFD2;
+  --pt-line2:#F0E9DC;
+  --pt-accent:#B4652A;    /* 따뜻한 테라코타 */
+  --pt-accent-ink:#FFFFFF;
+  --pt-accent-soft:#F7E9DC;
+  --pt-up:#C0392B;
+  --pt-down:#1F6FB2;
+  --pt-warn:#B7791F;
+  --pt-ok:#2F7D50;
+  --pt-shadow:0 1px 2px rgba(44,38,32,.06), 0 8px 24px rgba(44,38,32,.07);
+  --pt-shadow-sm:0 1px 2px rgba(44,38,32,.06);
+  color-scheme:light;
+}
+
+/* 1-2. 야간 다크 */
+html[data-pt="dark"]{
+  --pt-bg:#141210;
+  --pt-bg2:#1A1714;
+  --pt-card:#201C18;
+  --pt-card2:#282320;
+  --pt-ink:#F3EDE4;
+  --pt-ink2:#BEB4A7;
+  --pt-ink3:#8E857A;
+  --pt-line:#352F29;
+  --pt-line2:#2B2620;
+  --pt-accent:#E0915A;
+  --pt-accent-ink:#1B1410;
+  --pt-accent-soft:#35281F;
+  --pt-up:#FF7B6B;
+  --pt-down:#77B4EA;
+  --pt-warn:#E8B75E;
+  --pt-ok:#6FC48D;
+  --pt-shadow:0 1px 2px rgba(0,0,0,.5), 0 10px 28px rgba(0,0,0,.45);
+  --pt-shadow-sm:0 1px 2px rgba(0,0,0,.45);
+  color-scheme:dark;
+}
+
+/* ---------- 2. 앱 변수에 이어 붙이기 ----------
+   앱마다 쓰는 이름이 달라서 같은 값을 여러 이름으로 준다. html 과 body 둘 다 준다. */
+/* [data-pt][data-pt] 로 한 단계 올린다 — 앱마다 이미 있는 테마 선택자(예: html[data-dt][data-dt])와
+   같은 무게로 서도록. 그래야 둘이 함께 실려도 우리 토큰이 조용히 밀리지 않는다. */
+html[data-pt][data-pt], html[data-pt][data-pt] body{
+  --bg:var(--pt-bg); --bg2:var(--pt-bg2); --bg-canvas:var(--pt-bg); --bg-s1:var(--pt-card);
+  --bg-s2:var(--pt-bg2); --bg-s3:var(--pt-card2);
+  --card:var(--pt-card); --card2:var(--pt-card2);
+  --ink:var(--pt-ink); --txt:var(--pt-ink); --text:var(--pt-ink); --fg:var(--pt-ink); --text-1:var(--pt-ink);
+  --ink2:var(--pt-ink2); --muted:var(--pt-ink2); --dim:var(--pt-ink2); --sub:var(--pt-ink2);
+  --subtext:var(--pt-ink2); --text-2:var(--pt-ink2);
+  --ink3:var(--pt-ink3); --text-3:var(--pt-ink3);
+  --line:var(--pt-line); --border:var(--pt-line); --hairline:var(--pt-line2);
+  --soft:var(--pt-card2); --chip:var(--pt-card2);
+  --accent:var(--pt-accent); --acc:var(--pt-accent); --point:var(--pt-accent);
+  --accent-bg:var(--pt-accent-soft); --on-accent:var(--pt-accent-ink); --on-ink:var(--pt-accent-ink);
+  --up:var(--pt-up); --down:var(--pt-down); --rise:var(--pt-up); --fall:var(--pt-down);
+  --warn:var(--pt-warn); --ok:var(--pt-ok);
+  --radius:var(--pt-radius); --radius-card:var(--pt-radius); --radius-btn:var(--pt-radius-sm);
+  --radius-modal:var(--pt-radius-lg); --touch-min:var(--pt-touch);
+  --shadow:var(--pt-shadow); --font-sans:var(--pt-font);
+  background:var(--pt-bg);
+  color:var(--pt-ink);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+
+/* 다크는 앱이 자체 다크 표시를 가진 경우에도 토큰을 이기도록 html 쪽에서 한 번 더 잠근다. */
+html[data-pt="dark"] body{ background:var(--pt-bg); color:var(--pt-ink); }
+
+/* ---------- 3. 아주 얇은 공통 손질 (레이아웃은 건드리지 않는다) ---------- */
+html[data-pt] h1, html[data-pt] h2, html[data-pt] h3{
+  letter-spacing:-.02em; font-weight:750; color:var(--pt-ink);
+}
+html[data-pt] ::selection{ background:var(--pt-accent-soft); color:var(--pt-ink) }
+html[data-pt] *{ scrollbar-color:var(--pt-line) transparent }
+html[data-pt] .num, html[data-pt] time, html[data-pt] .tabular{ font-variant-numeric:var(--pt-num) }
+
+/* ---------- 4. 공용 부품 (새 화면·카드가 쓰는 최소 세트) ---------- */
+.pt-card{ background:var(--pt-card); border-radius:var(--pt-radius); padding:20px;
+  box-shadow:var(--pt-shadow); color:var(--pt-ink); box-sizing:border-box }
+.pt-card--flat{ box-shadow:none; border:1px solid var(--pt-line) }
+.pt-title{ font-size:22px; font-weight:750; letter-spacing:-.03em; line-height:1.3; margin:0 }
+.pt-sub{ font-size:13.5px; line-height:1.55; color:var(--pt-ink2); margin:6px 0 0 }
+.pt-amount{ font-size:30px; font-weight:750; letter-spacing:-.03em; line-height:1.2;
+  font-variant-numeric:tabular-nums; margin:0 }
+.pt-up{ color:var(--pt-up) } .pt-down{ color:var(--pt-down) }
+.pt-badge{ display:inline-flex; align-items:center; height:24px; padding:0 9px; border-radius:8px;
+  font-size:11.5px; font-weight:700; background:var(--pt-accent-soft); color:var(--pt-accent) }
+.pt-btn{ display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  min-height:var(--pt-touch); padding:0 18px; border:0; border-radius:var(--pt-radius-sm);
+  background:var(--pt-accent); color:var(--pt-accent-ink); font:inherit; font-weight:700;
+  cursor:pointer; transition:filter .15s ease, transform .06s ease }
+.pt-btn:hover{ filter:brightness(1.06) }
+.pt-btn:active{ transform:translateY(1px) }
+.pt-btn--ghost{ background:var(--pt-card2); color:var(--pt-ink); border:1px solid var(--pt-line) }
+.pt-input{ min-height:var(--pt-touch); padding:0 14px; border-radius:var(--pt-radius-sm);
+  border:1px solid var(--pt-line); background:var(--pt-card); color:var(--pt-ink); font:inherit }
+.pt-input:focus{ outline:2px solid var(--pt-accent-soft); outline-offset:1px; border-color:var(--pt-accent) }
+.pt-hr{ height:1px; border:0; background:var(--pt-line2); margin:16px 0 }
+.pt-muted{ color:var(--pt-ink2) }
+
+/* shared_tokens.css */
+/* shared_tokens.css - 261219-UI1 전 앱 공용 디자인 토큰 (2026-12-19)
+   기준: 공유/2026-12-19_전체앱_인간디자이너_UI표준.md
+   앱 연결(UI2)에서 <link> 후 html에 data-app, data-theme 지정. 이 파일 단독으로는 기존 화면을 바꾸지 않는다. */
+:root{
+  --bg-canvas:#F7F8FA; --bg-s1:#FFFFFF; --bg-s2:#EFF1F5; --bg-s3:#E6E9EF;
+  --hairline:rgba(0,0,0,.07);
+  --text-1:#17181C; --text-2:#555B66; --text-3:#8A919C;
+  --accent:#5E6AD2; /* 대시보드 기본 */
+  --radius-card:12px; --radius-btn:8px; --radius-modal:16px;
+  --touch-min:44px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+}
+:root[data-theme="dark"]{
+  --bg-canvas:#0B0B0D; --bg-s1:#131316; --bg-s2:#1B1B20; --bg-s3:#232329;
+  --hairline:rgba(255,255,255,.08);
+  --text-1:#F2F3F5; --text-2:#A7ADB8; --text-3:#6E7580;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg-canvas:#0B0B0D; --bg-s1:#131316; --bg-s2:#1B1B20; --bg-s3:#232329;
+    --hairline:rgba(255,255,255,.08);
+    --text-1:#F2F3F5; --text-2:#A7ADB8; --text-3:#6E7580;
+  }
+}
+:root[data-app="music"]{--accent:#FA2D48}
+:root[data-app="study"]{--accent:#2563EB}
+:root[data-app="shift"]{--accent:#059669}
+:root[data-app="invest"]{--accent:#0F766E}
+:root[data-app="dashboard"]{--accent:#5E6AD2}
+body{font-family:var(--font-sans);line-height:1.5;color:var(--text-1);background:var(--bg-canvas)}
+h1,h2,h3{font-weight:600;letter-spacing:-.02em}
+.num,time,.tabular{font-variant-numeric:tabular-nums}
+button,a[role="button"],input,select{min-height:var(--touch-min)}
+.card{background:var(--bg-s1);border:1px solid var(--hairline);border-radius:var(--radius-card)}
+.btn{border-radius:var(--radius-btn);min-width:var(--touch-min)}
+.modal{border-radius:var(--radius-modal)}

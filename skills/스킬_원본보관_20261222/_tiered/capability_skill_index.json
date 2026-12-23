@@ -1,0 +1,310 @@
+{
+  "meta": {
+    "total_libs_modules": 170,
+    "total_skills": 928,
+    "connected_skills": 0,
+    "created_at": "2026-09-01T12:32:02.299063",
+    "note": "libs 모듈 → 스킬 연결 인덱스. 실제 파일 변경 없음."
+  },
+  "business_areas": {
+    "사용자 요청 처리": {
+      "module_count": 12,
+      "modules": [
+        "core/notification.py",
+        "workflows/daily_briefing.py",
+        "workflow/daily_briefing.py",
+        "mappers/tavily_mapper.py",
+        "mappers/jina_mapper.py",
+        "mappers/embedding_mapper.py",
+        "workflow/__init__.py",
+        "workflow/base.py",
+        "workflows/base.py",
+        "domain/models/tool.py",
+        "domain/models/workflow.py",
+        "mappers/base.py"
+      ],
+      "key_capabilities": []
+    },
+    "정보 수집/조사": {
+      "module_count": 21,
+      "modules": [
+        "core/news_consumer_v2.py",
+        "providers/news/jina.py",
+        "providers/search/tavily.py",
+        "news/analysis/run_news_analysis.py",
+        "news/analysis/news_storage_reader.py",
+        "news/analysis/news_context_builder.py",
+        "youtube/extraction/youtube_extractor_orchestrator.py",
+        "youtube/analysis/run_youtube_analysis.py",
+        "youtube/analysis/youtube_storage_reader.py",
+        "youtube/analysis/youtube_storage_writer.py",
+        "youtube/analysis/youtube_context_builder.py",
+        "youtube/understanding/video_understanding_pipeline.py",
+        "youtube/understanding/video_knowledge_absorber.py",
+        "youtube/understanding/video_understanding_document.py",
+        "pdf/analysis/run_pdf_analysis.py",
+        "pdf/analysis/pdf_storage_reader.py",
+        "pdf/analysis/pdf_context_builder.py",
+        "providers/embedding/local.py",
+        "youtube/understanding/__init__.py",
+        "youtube/understanding/youtube_understanding_pipeline.py",
+        "youtube/understanding/video_knowledge_absorber.py"
+      ],
+      "key_capabilities": []
+    },
+    "실행/변경": {
+      "module_count": 25,
+      "modules": [
+        "core/paper_trader.py",
+        "core/approval_token.py",
+        "core/signal_generator.py",
+        "core/signal_outcome_tracker.py",
+        "engines/infinite_buy_v4.py",
+        "engines/infinite_buy_v4_minimal_runner.py",
+        "engines/infinite_buy_v4_mode_runner.py",
+        "engines/infinite_buy_v4_full_cycle_sim.py",
+        "engines/infinite_buy_v4_reverse_loop.py",
+        "engines/infinite_buy_v4_state_engine.py",
+        "engines/v22_calculator.py",
+        "engines/v22_formula_audit.py",
+        "engines/v4_comparison_sim.py",
+        "engines/v4_decision_flow.py",
+        "engines/v4_decision_trace.py",
+        "engines/v4_policy_split.py",
+        "engines/v4_price_policy.py",
+        "engines/value_rebalancing_v5.py",
+        "engines/vr_engine.py",
+        "backtest/raw_xlsx_runner.py",
+        "backtest/v4_cycle_runner.py",
+        "backtest/__init__.py",
+        "engines/__init__.py",
+        "engines/v4_confirmed_policy_test.py",
+        "engines/v4_decision_structures.py"
+      ],
+      "key_capabilities": []
+    },
+    "지식 축적/저장": {
+      "module_count": 33,
+      "modules": [
+        "core/knowledge_payload.py",
+        "core/raw_material.py",
+        "core/concept_identity.py",
+        "core/educational_material.py",
+        "core/reputation_engine.py",
+        "repositories/article_repository.py",
+        "repositories/base.py",
+        "repositories/portfolio.py",
+        "repositories/transaction.py",
+        "services/article_service.py",
+        "domain/services.py",
+        "models/article.py",
+        "models/portfolio.py",
+        "models/transaction.py",
+        "models/alert_events.py",
+        "models/dead_letter.py",
+        "models/ims.py",
+        "models/vr5_state.py",
+        "models/vr_state.py",
+        "models/state_machine.py",
+        "domain/models/__init__.py",
+        "models/__init__.py",
+        "repositories/__init__.py",
+        "services/embedding/__init__.py",
+        "services/embedding/base.py",
+        "services/embedding/jina.py",
+        "services/embedding/local.py",
+        "services/embedding/openai.py",
+        "services/embedding/service.py",
+        "analysis/technical/storage.py",
+        "analysis/technical/storage_reader.py",
+        "domain/models/article.py",
+        "domain/models/summary.py"
+      ],
+      "key_capabilities": []
+    },
+    "분석/판단": {
+      "module_count": 45,
+      "modules": [
+        "analysis/technical/technical_master.py",
+        "analysis/technical/observation_mapper.py",
+        "analysis/technical/indicators.py",
+        "analysis/technical/market_structure.py",
+        "analysis/technical/pattern_recognizer.py",
+        "analysis/technical/scenario_engine.py",
+        "analysis/technical/trade_scenario.py",
+        "analysis/technical/result_builder.py",
+        "analysis/technical/data_quality_gate.py",
+        "analysis/technical/outcome_evaluator.py",
+        "analysis/technical/judgment_tracker.py",
+        "analysis/technical/judgment_quality.py",
+        "analysis/technical/judgment_review.py",
+        "analysis/technical/judgment_followup.py",
+        "analysis/technical/accuracy_analyzer.py",
+        "analysis/technical/signal_reliability.py",
+        "analysis/technical/similar_cases.py",
+        "analysis/technical/divergence_detector.py",
+        "analysis/technical/candle_analyzer.py",
+        "analysis/technical/support_resistance.py",
+        "analysis/technical/support_resistance_wrapper.py",
+        "analysis/technical/telegram_chart_handler.py",
+        "analysis/technical/telegram_formatter.py",
+        "analysis/technical/market_watch.py",
+        "analysis/technical/regime_change_detector.py",
+        "analysis/technical/move_reason_detector.py",
+        "analysis/technical/news_connector.py",
+        "analysis/technical/portfolio_checker.py",
+        "analysis/technical/scenario_monitor.py",
+        "analysis/technical/state_tracker.py",
+        "analysis/technical/backfill_history.py",
+        "analysis/technical/chart_generator.py",
+        "analysis/technical/premium_chart_generator.py",
+        "analysis/technical/conflicts.py",
+        "analysis/technical/signal_conflict.py",
+        "analysis/technical/self_corrector.py",
+        "core/hxl_loop.py",
+        "core/walk_forward_engine.py",
+        "analysis/technical/analysis_context_builder.py",
+        "analysis/technical/analysis_result.py",
+        "analysis/technical/failure_classifier.py",
+        "analysis/technical/models.py",
+        "analysis/technical/observations.py",
+        "analysis/technical/patterns_wrapper.py",
+        "analysis/technical/universal_asset_identifier.py"
+      ],
+      "key_capabilities": []
+    },
+    "시스템 유지보수": {
+      "module_count": 51,
+      "modules": [
+        "core/database.py",
+        "core/config.py",
+        "core/db_config.py",
+        "core/pipeline_status.py",
+        "core/recovery_manager.py",
+        "core/lifecycle_orchestrator.py",
+        "core/fsm.py",
+        "core/hermes_logging.py",
+        "core/idempotency.py",
+        "core/impact_scorer.py",
+        "core/event_extractor.py",
+        "core/exceptions.py",
+        "core/asset_identifier.py",
+        "core/asset_mapper.py",
+        "core/pipeline_config.py",
+        "core/ssot_loader.py",
+        "jobs/batch_item_tracker.py",
+        "jobs/batch_worker_pool.py",
+        "jobs/job_lock.py",
+        "jobs/job_recovery_manager.py",
+        "jobs/job_state.py",
+        "jobs/reembedding/batch_worker.py",
+        "jobs/reembedding/migrator.py",
+        "jobs/reembedding/scheduler.py",
+        "jobs/reembedding/state.py",
+        "jobs/reembedding/priority.py",
+        "scheduler/base.py",
+        "scheduler/engine.py",
+        "contracts/mapper.py",
+        "contracts/provider.py",
+        "contracts/workflow.py",
+        "contracts/repository.py",
+        "prompts/loader.py",
+        "metrics/collector.py",
+        "tools/base.py",
+        "ims/watcher.py",
+        "__init__.py",
+        "contracts/__init__.py",
+        "core/__init__.py",
+        "jobs/__init__.py",
+        "jobs/reembedding/__init__.py",
+        "policies/ranking/base.py",
+        "policies/ranking/hybrid.py",
+        "scheduler/__init__.py",
+        "tool_loader.py",
+        "analysis/technical/lazy_import_helper.py",
+        "analysis/technical/scripts/detect_unused_engines.py",
+        "analysis/technical/tests/conftest.py",
+        "analysis/technical/tests/test_investment_engine.py",
+        "core/tests/test_asset_identifier.py",
+        "models/daemon_status.py"
+      ],
+      "key_capabilities": []
+    }
+  },
+  "execution_files": [
+    {
+      "file": "services/runtime/worker.py",
+      "pid": "748481",
+      "purpose": "큐 소비 + Telegram 알림 발송",
+      "imports": [
+        "libs.core.database",
+        "libs.core.notification",
+        "yfinance",
+        "governance.builders.shadow_mode"
+      ],
+      "capabilities": [
+        "DB 접근",
+        "알림 발송",
+        "시장 데이터 조회"
+      ],
+      "connected_skills": [
+        "notification-alert-policy",
+        "gateway-restart-korean-notification"
+      ]
+    },
+    {
+      "file": "services/telegram/dailybrief_worker.py",
+      "pid": "748489",
+      "purpose": "뉴스 배치 파이프라인",
+      "imports": [
+        "libs.workflows.daily_briefing",
+        "libs.mappers.tavily_mapper",
+        "libs.policies.ranking.hybrid"
+      ],
+      "capabilities": [
+        "워크플로 실행",
+        "데이터 변환",
+        "랭킹 정책"
+      ],
+      "connected_skills": []
+    },
+    {
+      "file": "scripts/nas_ocr_pipeline_v2.py",
+      "pid": "784987",
+      "purpose": "NAS PDF → OCR → 텍스트 추출",
+      "imports": [
+        "libs.core.pipeline_status",
+        "libs.core.raw_material",
+        "pymupdf",
+        "pytesseract"
+      ],
+      "capabilities": [
+        "PDF 처리",
+        "OCR",
+        "이미지 전처리",
+        "품질 게이트"
+      ],
+      "connected_skills": [
+        "pdf-ocr-retry-patterns",
+        "pdf-textbook-ocr-verification"
+      ]
+    },
+    {
+      "file": "scripts/investment/decision_outcome_consumer.py",
+      "pid": "748486",
+      "purpose": "5435 큐에서 판정 결과 소비 → 기록",
+      "imports": [
+        "libs.core.db_config",
+        "scripts.investment.decision_outcome_writer"
+      ],
+      "capabilities": [
+        "DB 접근",
+        "투자 판정 기록"
+      ],
+      "connected_skills": [
+        "ops-evidence-based-operations"
+      ]
+    }
+  ],
+  "libs_modules": {}
+}

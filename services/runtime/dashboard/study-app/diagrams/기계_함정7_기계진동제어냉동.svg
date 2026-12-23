@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">기계진동·제어·냉동 함정 7선</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">기계 함정 50선에서 선별 · 암기 문구</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">고유진동수 ωₙ vs</text>
+<text x="74" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111"> fₙ</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">Hz엔 2π 나누기</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">임계감쇠 vs 과감쇠</text>
+<text x="486" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111"> 속도</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">ζ=1이 딱 골든타임</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">질량 증가와 고유진동</text>
+<text x="74" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">수</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">무거우면 느리게 흔들림</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">PID I동작 vs </text>
+<text x="486" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">D동작</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">I오차끝·D브레이크</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">냉동사이클 순환 순서</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">압-응-팽-증</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">히트펌프 vs 냉동기</text>
+<text x="486" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111"> COP</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">히트펌프는 +1 보너스</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">복사 온도 비례 법칙</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">복사는 K의 네제곱</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 암기 문구 먼저 · 함정: 단위·방향 뒤집기</text></svg>

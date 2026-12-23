@@ -1,0 +1,135 @@
+{
+  "goal_id": "P1_SCRIPT_PATH_DRIFT_FIX",
+  "created_at": "2026-08-01T11:16:01.189349",
+  "tasks": [
+    {
+      "id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-001",
+      "name": "{'before_inventory': '영향 받는 스크립트 목록'}",
+      "type": "deliverable",
+      "status": "DONE",
+      "constraints": [
+        "기존 cron 실행 로직 변경 금지",
+        "승인 정책 변경 금지",
+        "대규모 리팩토링 금지",
+        "새 부품은 최소 1개 스크립트로 제한",
+        ".bak 파일 삭제/수정 금지"
+      ],
+      "verification": [
+        {
+          "static_analysis": "grep 기반 경로 드리프트 검사"
+        },
+        {
+          "cron_path_resolution": "jobs.json 각 script 경로 존재 확인"
+        },
+        {
+          "runtime_smoke_test": "runtime_verify.py 실행 결과 확인"
+        }
+      ],
+      "done_at": "2026-08-01T11:18:06.763701",
+      "evidence": "/home/fred9303/.hermes/scripts/task_queue/P1_SCRIPT_PATH_DRIFT_FIX_before_inventory.json"
+    },
+    {
+      "id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-002",
+      "name": "{'patched_scripts': '경로 표준화된 스크립트'}",
+      "type": "deliverable",
+      "status": "DONE",
+      "constraints": [
+        "기존 cron 실행 로직 변경 금지",
+        "승인 정책 변경 금지",
+        "대규모 리팩토링 금지",
+        "새 부품은 최소 1개 스크립트로 제한",
+        ".bak 파일 삭제/수정 금지"
+      ],
+      "verification": [
+        {
+          "static_analysis": "grep 기반 경로 드리프트 검사"
+        },
+        {
+          "cron_path_resolution": "jobs.json 각 script 경로 존재 확인"
+        },
+        {
+          "runtime_smoke_test": "runtime_verify.py 실행 결과 확인"
+        }
+      ],
+      "done_at": "2026-08-01T11:21:45.321292",
+      "evidence": "/home/fred9303/.hermes/scripts/task_queue/P1_SCRIPT_PATH_DRIFT_FIX_change_diff.json"
+    },
+    {
+      "id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-003",
+      "name": "{'cron_path_validation': 'jobs.json 경로 검증 결과'}",
+      "type": "deliverable",
+      "status": "DONE",
+      "constraints": [
+        "기존 cron 실행 로직 변경 금지",
+        "승인 정책 변경 금지",
+        "대규모 리팩토링 금지",
+        "새 부품은 최소 1개 스크립트로 제한",
+        ".bak 파일 삭제/수정 금지"
+      ],
+      "verification": [
+        {
+          "static_analysis": "grep 기반 경로 드리프트 검사"
+        },
+        {
+          "cron_path_resolution": "jobs.json 각 script 경로 존재 확인"
+        },
+        {
+          "runtime_smoke_test": "runtime_verify.py 실행 결과 확인"
+        }
+      ],
+      "done_at": "2026-08-01T11:25:58.980604",
+      "evidence": "/home/fred9303/.hermes/scripts/task_queue/P1_SCRIPT_PATH_DRIFT_FIX_cron_path_validation.json"
+    },
+    {
+      "id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-004",
+      "name": "{'verification_report': 'runtime_verify.py 결과'}",
+      "type": "deliverable",
+      "status": "DONE",
+      "constraints": [
+        "기존 cron 실행 로직 변경 금지",
+        "승인 정책 변경 금지",
+        "대규모 리팩토링 금지",
+        "새 부품은 최소 1개 스크립트로 제한",
+        ".bak 파일 삭제/수정 금지"
+      ],
+      "verification": [
+        {
+          "static_analysis": "grep 기반 경로 드리프트 검사"
+        },
+        {
+          "cron_path_resolution": "jobs.json 각 script 경로 존재 확인"
+        },
+        {
+          "runtime_smoke_test": "runtime_verify.py 실행 결과 확인"
+        }
+      ],
+      "done_at": "2026-08-01T11:25:58.980604",
+      "evidence": "/home/fred9303/.hermes/scripts/task_queue/P1_SCRIPT_PATH_DRIFT_FIX_verification_report.json"
+    },
+    {
+      "id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-005",
+      "name": "verification",
+      "type": "verification",
+      "status": "DONE",
+      "constraints": [
+        "기존 cron 실행 로직 변경 금지",
+        "승인 정책 변경 금지",
+        "대규모 리팩토링 금지",
+        "새 부품은 최소 1개 스크립트로 제한",
+        ".bak 파일 삭제/수정 금지"
+      ],
+      "verification": [
+        {
+          "static_analysis": "grep 기반 경로 드리프트 검사"
+        },
+        {
+          "cron_path_resolution": "jobs.json 각 script 경로 존재 확인"
+        },
+        {
+          "runtime_smoke_test": "runtime_verify.py 실행 결과 확인"
+        }
+      ],
+      "done_at": "2026-08-01T11:26:13.035911"
+    }
+  ]
+}

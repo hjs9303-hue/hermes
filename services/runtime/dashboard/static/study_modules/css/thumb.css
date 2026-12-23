@@ -1,0 +1,4 @@
+/* thumb.css — PDF 썸네일 뒤로가기 버튼 스타일
+   study.html 인라인 <style> 에서 줄 단위로 그대로 옮김 (261212-75). 코드 동일. */
+#thumbBackBtn{position:fixed;right:16px;bottom:22px;z-index:130;display:none;align-items:center;gap:6px;padding:11px 16px;border-radius:12px;background:rgba(31,30,28,0.88);color:#fff;font-size:13.5px;font-weight:700;border:1px solid rgba(255,255,255,0.16);box-shadow:0 1px 2px rgba(0,0,0,.06);backdrop-filter:blur(8px);cursor:pointer}
+#thumbBackBtn:active{transform:scale(0.96)}

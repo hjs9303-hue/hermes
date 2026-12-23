@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">열역학 함정 8선</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">기계 함정 50선에서 선별 · 암기 문구</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">카르노 효율 섭씨 대</text>
+<text x="74" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">입</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">카르노는 켈빈(K)만 받</text>
+<text x="74" y="336" font-family="sans-serif" font-size="28" fill="#111111">는다</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">제0법칙과 제2법칙 </text>
+<text x="486" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">혼동</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">0평형·1보존·2방향·3</text>
+<text x="486" y="336" font-family="sans-serif" font-size="28" fill="#111111">절대영도</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">오토 vs 디젤 효율</text>
+<text x="74" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111"> 비교</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">압축비 같으면 오토 승</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">오토/디젤 가열 과정</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">오토는 정적, 디젤은 정</text>
+<text x="486" y="598" font-family="sans-serif" font-size="28" fill="#111111">압</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">등온 vs 단열 0항</text>
+<text x="74" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">목 혼동</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">등온은 온도일정(ΔU=0</text>
+<text x="74" y="860" font-family="sans-serif" font-size="28" fill="#111111">)</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">정압비열 vs 정적비</text>
+<text x="486" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">열 크기</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">정압이 일까지 해서 더 </text>
+<text x="486" y="860" font-family="sans-serif" font-size="28" fill="#111111">크다</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">제1종·제2종 영구기</text>
+<text x="74" y="1034" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">관</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">번호 그대로 법칙 번호</text>
+<rect x="460" y="944" width="388" height="238" rx="22" fill="#E9D5FF" stroke="#111111" stroke-width="2"/>
+<text x="486" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">랭킨 사이클 상변화</text>
+<text x="486" y="1084" font-family="sans-serif" font-size="28" fill="#111111">펌프-보일러-터빈-응축기</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 암기 문구 먼저 · 함정: 단위·방향 뒤집기</text></svg>

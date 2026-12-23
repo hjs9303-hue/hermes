@@ -1,0 +1,17 @@
+  <section class="view" id="view-hub" hidden>
+    <div id="hubTop"></div>
+    <div id="hubBody"></div>
+    <div id="hubLib" hidden>
+      <div class="sect"><span class="t">교재 · PDF 자료실</span><span class="grow"></span>
+        <button class="btn sm soft" data-act="libscope" id="libScope">핵심만</button></div>
+      <div class="continue" style="padding:9px 12px;box-shadow:none;background:var(--soft);margin:8px 0 4px">
+        <input id="libQ" placeholder="교재·OX 제목으로 찾기" oninput="onLibQ()" style="flex:1;border:0;background:transparent;font:inherit;outline:none;min-width:0" enterkeyhint="search" aria-label="자료실 검색">
+        <button class="btn sm soft" data-act="libq-clear" style="border-radius:6px">지우기</button></div>
+      <!-- 261219-F01: 구글드라이브 원본 연결 (NCS 최신개정판) -->
+      <a href="https://drive.google.com/file/d/1Ehbf6HwmIcRs4vYyC7gobFendaxmfPgi/view?usp=drivesdk" target="_blank" rel="noopener" style="display:flex;align-items:center;gap:8px;min-height:44px;padding:10px 12px;margin:8px 0 4px;border-radius:10px;background:var(--soft);color:inherit;text-decoration:none">
+        <span style="flex:1;min-width:0"><b>★NCS 합격의 관점 [최신개정판]</b><br><small>구글드라이브 원본 PDF · 새 창에서 열기</small></span><span aria-hidden="true">↗</span>
+      </a>
+      <div id="libList"></div>
+    </div>
+  </section>
+

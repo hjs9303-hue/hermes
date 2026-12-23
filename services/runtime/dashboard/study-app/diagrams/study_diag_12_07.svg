@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_12_07" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#0F766E"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#0F766E"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">NCS·법령 07/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_12_07</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">삼단논법·벤다이어그램</text>
+  <text x="28" y="102" font-size="13" fill="#475569">모든 A는 B이고 모든 B는 C이면, 모든 A는 C에 포함됨</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <circle cx="280" cy="274" r="126" fill="#F0FDFA" stroke="#0F766E" stroke-width="2.5"/>
+        <circle cx="262" cy="284" r="88" fill="#DBEAFE" stroke="#2563EB" stroke-width="2.5"/>
+        <circle cx="246" cy="294" r="50" fill="#1E3A5F"/>
+        <text x="246" y="300" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">A</text>
+        <text x="304" y="256" font-size="14" font-weight="700" fill="#1D4ED8">B</text>
+        <text x="356" y="206" font-size="14" font-weight="700" fill="#0F766E">C</text>
+        <rect x="460" y="166" width="300" height="210" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="482" y="204" font-size="13.5" font-weight="700" fill="#0F172A">포함관계 판별 3원칙</text>
+        <text x="482" y="242" font-size="12.5" fill="#334155">1. 모든 A는 B (A ⊂ B)</text>
+        <text x="482" y="276" font-size="12.5" fill="#334155">2. 모든 B는 C (B ⊂ C)</text>
+        <text x="482" y="310" font-size="12.5" font-weight="700" fill="#0F766E">결론: 모든 A는 C (A ⊂ C)</text>
+        <text x="482" y="346" font-size="11.5" fill="#B91C1C">역('모든 C는 A')은 거짓!</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ '어떤 A는 B'는 교집합 1개 이상 존재만 의미</text>
+</svg>

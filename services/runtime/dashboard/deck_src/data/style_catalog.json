@@ -1,0 +1,255 @@
+{
+ "version": 1,
+ "built_at": "2026-12-17T21:24:00+09:00",
+ "generated_by": "deck_src/catalog_build.py (pickle_2)",
+ "policy": "앱 정본 CSS에서 뽑은 값만 쓴다. 같은/구분 안 되는 값은 alias_of 로 숨긴다.",
+ "counts": {
+  "candidates": 11,
+  "visible": 9,
+  "hidden_alias": 2
+ },
+ "styles": [
+  {
+   "id": "study-paper",
+   "name": "공부 종이",
+   "app": "공부앱",
+   "note": "크림 종이 바탕에 테라코타 포인트. 오래 읽는 자료에 맞는 기본값.",
+   "source": {
+    "file": "static/study_modules/css/base.css",
+    "selector": ":root",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#faf9f5",
+    "bg2": "",
+    "card": "#ffffff",
+    "line": "#ede8dd",
+    "ink": "#18181b",
+    "muted": "#6f6b62",
+    "accent": "#d97757"
+   },
+   "raw_count": 20,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "light"
+  },
+  {
+   "id": "life-paper",
+   "name": "생활 종이",
+   "app": "생활앱",
+   "note": "한 톤 더 노란 종이. 표·체크리스트가 많은 장에 어울린다.",
+   "source": {
+    "file": "life_src/template.html",
+    "selector": ":root",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#f7f4ec",
+    "bg2": "#fffdf7",
+    "card": "#fffdf7",
+    "line": "#e6dfcc",
+    "ink": "#1d1c19",
+    "muted": "",
+    "accent": "#b4532a"
+   },
+   "raw_count": 19,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "light"
+  },
+  {
+   "id": "life-night",
+   "name": "생활 밤",
+   "app": "생활앱",
+   "note": "따뜻한 검정 바탕. 밤에 보는 장에 쓴다.",
+   "source": {
+    "file": "life_src/template.html",
+    "selector": ":root:not([data-design])",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#15140f",
+    "bg2": "#1e1c16",
+    "card": "#1e1c16",
+    "line": "#3a372c",
+    "ink": "#f3efe3",
+    "muted": "",
+    "accent": "#ffa97a"
+   },
+   "raw_count": 19,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "dark"
+  },
+  {
+   "id": "shift-night",
+   "name": "근무표 밤",
+   "app": "근무표앱",
+   "note": "갈색 기운이 남은 어두운 바탕. 근무표 야간 화면과 같은 값.",
+   "source": {
+    "file": "shift_src/template.html",
+    "selector": "html[data-theme=\"dark\"]",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#2e2a24",
+    "bg2": "",
+    "card": "#3d382f",
+    "line": "#524b3f",
+    "ink": "#f5efe2",
+    "muted": "",
+    "accent": "#e08a63"
+   },
+   "raw_count": 20,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "dark"
+  },
+  {
+   "id": "music-stage",
+   "name": "음악 무대",
+   "app": "음악앱",
+   "note": "거의 검정 바탕에 강한 빨강. 제목 한 장에 쓰는 무대형.",
+   "source": {
+    "file": "music_src/template.html",
+    "selector": ":root",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#0e0e12",
+    "bg2": "#17171d",
+    "card": "#1e1e26",
+    "line": "rgba(255,255,255,.09)",
+    "ink": "#f5f5f7",
+    "muted": "#9b9ba6",
+    "accent": "#fa2d48"
+   },
+   "raw_count": 13,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "dark"
+  },
+  {
+   "id": "music-light",
+   "name": "음악 하늘",
+   "app": "음악앱",
+   "note": "푸른 기운의 밝은 화면. 기본 파랑 포인트.",
+   "source": {
+    "file": "music_src/template.html",
+    "selector": "body[data-design=\"light\"]",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#f2f5fa",
+    "bg2": "#ffffff",
+    "card": "#ffffff",
+    "line": "#dce3ee",
+    "ink": "#101828",
+    "muted": "#475467",
+    "accent": "#2f5fe0"
+   },
+   "raw_count": 10,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "light"
+  },
+  {
+   "id": "music-dark",
+   "name": "음악 어둠",
+   "app": "음악앱",
+   "note": "중성 회색 어둠. 색 자극이 적다.",
+   "source": {
+    "file": "music_src/template.html",
+    "selector": "body[data-design=\"dark\"]",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#111315",
+    "bg2": "#17191c",
+    "card": "#1c1f22",
+    "line": "rgba(255,255,255,.10)",
+    "ink": "#eceef0",
+    "muted": "#9aa0a8",
+    "accent": "#e0655f"
+   },
+   "raw_count": 10,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "dark"
+  },
+  {
+   "id": "music-glass",
+   "name": "음악 유리",
+   "app": "음악앱",
+   "note": "반투명 카드형. 배경 그라데이션이 깔린다.",
+   "source": {
+    "file": "music_src/template.html",
+    "selector": "body[data-design=\"glass\"]",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#e9eef7",
+    "bg2": "rgba(255,255,255,.6)",
+    "card": "rgba(255,255,255,.62)",
+    "line": "rgba(255,255,255,.75)",
+    "ink": "#16202e",
+    "muted": "#4a5666",
+    "accent": "#3d5bd6"
+   },
+   "raw_count": 10,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "light"
+  },
+  {
+   "id": "music-minimal",
+   "name": "음악 담백",
+   "app": "음악앱",
+   "note": "흰 바탕 검정 글자만. 인쇄했을 때 가장 안전하다.",
+   "source": {
+    "file": "music_src/template.html",
+    "selector": "body[data-design=\"minimal\"]",
+    "occurrence": 0
+   },
+   "tokens": {
+    "bg": "#fcfcfc",
+    "bg2": "#ffffff",
+    "card": "#ffffff",
+    "line": "#e6e6e6",
+    "ink": "#111111",
+    "muted": "#666666",
+    "accent": "#111111"
+   },
+   "raw_count": 10,
+   "radius": "14px",
+   "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+   "mode": "light"
+  }
+ ],
+ "aliases": [
+  {
+   "id": "shift-sand",
+   "name": "근무표 모래",
+   "app": "근무표앱",
+   "alias_of": "study-paper",
+   "alias_reason": "바탕·글자가 사실상 같고 포인트색 차이 dE 32 (바탕 11, 글자 9)",
+   "source": {
+    "file": "shift_src/template.html",
+    "selector": ":root",
+    "occurrence": 0
+   }
+  },
+  {
+   "id": "music-claude",
+   "name": "음악 크림",
+   "app": "음악앱",
+   "alias_of": "life-paper",
+   "alias_reason": "바탕·글자가 사실상 같고 포인트색 차이 dE 21 (바탕 10, 글자 4)",
+   "source": {
+    "file": "music_src/template.html",
+    "selector": "body[data-design=\"claude\"]",
+    "occurrence": 0
+   }
+  }
+ ]
+}

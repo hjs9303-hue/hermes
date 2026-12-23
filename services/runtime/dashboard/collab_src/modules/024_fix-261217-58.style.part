@@ -1,0 +1,26 @@
+<style id="fix-261217-58">
+/* 261217-58 desktop graph & card width fix */
+@media (min-width: 1024px) {
+  #team-graph, .team-graph, #org-graph, svg[data-role="team-graph"] {
+    max-height: 360px !important;
+    overflow: hidden;
+  }
+  #agents-full {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #agents-full .acards, #agents-full .team-grid, #agents-full details > .acards {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)) !important;
+    gap: 10px !important;
+  }
+  #agents-full .acard, #agents-full .agent-card {
+    min-width: 210px !important;
+    width: auto !important;
+  }
+}
+#agents-full .acard:empty, #agents-full .acards:empty {
+  display: none !important;
+}
+</style>

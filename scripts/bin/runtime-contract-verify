@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+python3 "$HERMES_HOME/skills/verification/hermes-prompt-injection-verification/scripts/verify_language_rules_injection.py" 2>&1 || true

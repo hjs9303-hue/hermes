@@ -1,0 +1,1 @@
+/home/fred9303/.hermes/scripts/telegram_sender.py

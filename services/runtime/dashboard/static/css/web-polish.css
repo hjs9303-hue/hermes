@@ -1,0 +1,31 @@
+/* 2026-12-14 뮤즈2 웹 디자인 최적화: 넓은 화면 활용, 글자 선명도, 눌림 반응, 접근성 */
+html{scroll-behavior:smooth;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+html[data-theme='dark'],html[data-ds-theme='dark']{color-scheme:dark}
+html[data-theme='light'],html[data-ds-theme='light']{color-scheme:light}
+body{font-kerning:normal;word-break:keep-all;overflow-wrap:break-word}
+h1,h2,h3,.sec-t,.card-title{text-wrap:balance;letter-spacing:-.02em}
+button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
+button,a{transition:filter .15s ease,background-color .15s ease,color .15s ease,transform .08s ease}
+button{line-height:1.25}
+button:active{transform:scale(.98)}
+:focus-visible{outline:2px solid #38bdf8;outline-offset:2px;border-radius:8px}
+::selection{background:rgba(56,189,248,.35)}
+img{content-visibility:auto}
+@media (hover:hover) and (pointer:fine){button:hover,a:hover{filter:brightness(1.07)}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+/* 넓은 웹 화면: 가운데만 좁게 쓰지 않기 */
+@media (min-width:900px){
+ .container{max-width:1180px!important;margin-inline:auto!important;padding-inline:28px!important}
+ .app{max-width:980px!important;padding-inline:28px!important}
+ .artist-sheet .a-sec{max-width:980px!important}
+ .mini,.qsheet,.set-sheet,.tmenu,.ib,.off-panel{max-width:940px!important}
+ .tabbar{left:50%!important;right:auto!important;transform:translateX(-50%);width:min(980px,100%);border-inline:1px solid var(--line);border-radius:18px 18px 0 0}
+ .album-grid{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+}
+@media (min-width:1400px){.container{max-width:1280px!important}}
+/* 휴대전화: 좌우 여백과 카드 간격만 다듬고 버튼은 키우지 않기 */
+@media (max-width:680px){
+ .container{padding-inline:12px!important}
+ .app{padding-inline:14px!important}
+ .card{border-radius:16px}
+}

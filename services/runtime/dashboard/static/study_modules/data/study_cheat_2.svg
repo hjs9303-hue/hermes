@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 384" width="800" height="384">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="384" rx="16" fill="#1A1A1E"/>
+  <rect x="0" y="0" width="800" height="5" fill="#2563EB"/>
+  <text x="28" y="48" font-size="23" font-weight="700" fill="#F4F4F5">치트시트 2/7 · 유체역학</text>
+  <text x="772" y="46" text-anchor="end" font-size="12" fill="#A1A1AA">시험 직전 10분 총정리</text>
+  <line x1="28" y1="72" x2="772" y2="72" stroke="#2A2A31" stroke-width="1.2"/>
+  <text x="28" y="96" font-size="12" fill="#A1A1AA">study_7subjects_140q.json 연계 핵심 압축</text>
+  <rect x="28" y="112" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="143" font-size="13" font-weight="700" fill="#2563EB">연속·베르누이</text><text x="150" y="143" font-size="14" font-weight="500" fill="#F4F4F5">Q = Av (A∝D²) · P/γ + v²/2g + z = 일정 (v↑ → P↓)</text><rect x="28" y="174" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="205" font-size="13" font-weight="700" fill="#2563EB">레이놀즈</text><text x="150" y="205" font-size="14" font-weight="500" fill="#F4F4F5">Re = ρvd/μ (원관 ≈2,100 이하 층류 / 4,000+ 난류)</text><rect x="28" y="236" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="267" font-size="13" font-weight="700" fill="#2563EB">손실수두</text><text x="150" y="267" font-size="14" font-weight="500" fill="#F4F4F5">주손실 h_f = f(L/D)(v²/2g) · 유속 2배면 손실 4배</text><rect x="28" y="298" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="329" font-size="13" font-weight="700" fill="#2563EB">펌프</text><text x="150" y="329" font-size="14" font-weight="500" fill="#F4F4F5">P = γQH/(1000η), 캐비테이션엔 N↓·흡입양정↓</text>
+</svg>

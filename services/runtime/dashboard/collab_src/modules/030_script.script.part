@@ -1,0 +1,84 @@
+<script>
+(function(){
+  function _escTxt(v){ /* 261221-MD0042C 이름 표시는 글자·숫자일 때만, 덩어리·참값은 빈 값으로 */
+    if(v===null||v===undefined) return "";
+    var _t=typeof v;
+    if(_t==="string") return v;
+    if(_t==="number") return isFinite(v)?String(v):"";
+    return "";
+  }
+  function esc(s){return _escTxt(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+  function _setHtml(el,html){if(el&&el._lastHtml261220_11!==html){el._lastHtml261220_11=html;el.innerHTML=html;}} /* 261220-11 무변경 재그리기 막기 */
+  function _setText(el,txt){if(el&&el.textContent!==txt)el.textContent=txt;} /* 261220-11 */
+  var _mlSeq=0,_adSeq=0; // 261220-MD1941B 겹친 조회 순서
+  function _fetchT(url){ // 261220-MD2006E 시간 제한 // 261220-MD2136A 본문 다 읽을 때까지 타이머 유지
+    var _ctl=null,_tm=null,_p=null; /* 261220-MD2359C 동기 오류여도 실패 안내 길로 가요 */
+    var _done=function(v){if(_tm)clearTimeout(_tm);return v;};
+    var _fail=function(e){if(_tm)clearTimeout(_tm);throw e;};
+    try{ _ctl=(window.AbortController?new AbortController():null);
+    _tm=_ctl?setTimeout(function(){try{_ctl.abort()}catch(e){}},8000):null;
+    _p=fetch(url,{cache:"no-store",signal:_ctl?_ctl.signal:undefined}); }catch(e){ _p=Promise.reject(e); }
+    return Promise.resolve(_p).then(function(r){if(!r.ok)throw new Error(r.status);return r.json();}).then(_done,_fail); /* 261220-MD2359C */
+  }
+  var _mlTries=0,_adTries=0; var _mlRetryT=null,_adRetryT=null; /* 261221-MD0048B 재시도는 종류마다 한 사슬만 */ // 261220-MD2059D 늦은 자리 재시도
+  function load(){
+    if(!document.getElementById("ml-body")){if(_mlRetryT)return; if(_mlTries++<20)_mlRetryT=setTimeout(function(){_mlRetryT=null;load();},500);return;} /* 261221-MD0048B */ // 261220-MD2059D 자리 생긴 뒤 읽어요
+    _mlTries=0; if(_mlRetryT){clearTimeout(_mlRetryT);_mlRetryT=null;} /* 261221-MD0048B */
+    var _my=++_mlSeq; // 261220-MD1941B
+    _fetchT("/meta_loop_status.json").then(function(d){ // 261220-MD2136A
+      if(_my!==_mlSeq)return; // 261220-MD1941B 옛 응답이 새 숫자 덮지 않음
+      if(!d||typeof d!=="object"||Array.isArray(d))throw new Error("meta shape"); // 261220-MD1902D
+      var _arr=function(v){return Array.isArray(v)?v:[]}; // 261220-MD1902D
+      var _num=function(v){return (typeof v==="number"&&isFinite(v)&&v>0)?Math.round(v):0}; // 261220-MD2253C 음수·소수·불리언은 0으로
+      var _cnt=function(v){return (typeof v==="number"&&isFinite(v)&&v>0)?Math.round(v):0}; // 261220-MD2253C 숫자 타입만 표시
+      var bad=_num(d.confirmed)>0, obs=_num(d.observations); // 261220-MD1902D
+      var _tsTxt=function(v){ if(typeof v!=="string")return ""; var m=v.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/); if(!m)return ""; var dt=new Date(Date.UTC(+m[1],+m[2]-1,+m[3],+m[4],+m[5])); if(dt.getUTCFullYear()!==+m[1]||dt.getUTCMonth()!==+m[2]-1||dt.getUTCDate()!==+m[3]||dt.getUTCHours()!==+m[4]||dt.getUTCMinutes()!==+m[5])return ""; return v.slice(5,16).replace("T"," "); }; /* 261221-MD0060B 없는 날짜는 시각으로 보이지 않아요 */
+      var _mc=document.getElementById("ml-count"); _setText(_mc, // 261220-MD1941B
+        _tsTxt(d.ts)+" · "+(d.mode==="full"?"전수":"가벼운 검사")+" · "+_num(d.rounds)+"회차"); // 261220-MD2253C /* 261221-MD0060B */
+      var bar=function(n,c){var w=Math.min(100,Math.max(0,(typeof n==="number"&&isFinite(n)?n:0)*20)); return '<span style="display:block;height:100%;width:'+w+'%;background:'+c+'"></span>'};
+      var q=(d.queue&&typeof d.queue==="object"&&!Array.isArray(d.queue))?d.queue:null; // 261220-MD1902D
+      var _txt=function(v){return (typeof v==="string"&&v.trim())?v.trim():((typeof v==="number"&&isFinite(v))?String(v):"")}; // 261220-MD2313D 덩어리·무한 숫자는 글자로 찍지 않아요
+      var excl=_arr(d.apps_excluded).filter(function(x){return x&&typeof x==="object"&&!Array.isArray(x)&&_txt(x.app)}).map(function(x){return esc(_txt(x.app))+(_txt(x.reason)?'('+esc(_txt(x.reason))+')':"")}).join(" · "); // 261220-MD2313D
+      var qHtml="";
+      if(q){
+        var hr=(q.hold_reasons&&typeof q.hold_reasons==="object"&&!Array.isArray(q.hold_reasons))?q.hold_reasons:{}; // 261220-MD1902D
+        qHtml='<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(127,127,127,.2);font-size:12.5px;display:flex;flex-direction:column;gap:4px">'
+          +'<div>제안함 <b>'+_cnt(q.proposal_total)+'건</b> (+보강요청 '+_cnt(q.proposal_supplement)+'건) · '
+          +'결정 필요 <b style="color:var(--err-ink,#dc2626)">'+_cnt(q.proposal_decision)+'건</b> · '
+          +'검토할 제안 <b>'+_cnt(q.proposal_review)+'건</b> · '
+          +'오래된 것(3일+) <b>'+_cnt(q.proposal_stale)+'건</b></div>'
+          +'<div>검사 시점 멈춤 <b>'+_cnt(q.hold_total)+'건</b> · '
+          +'결정 필요 <b>'+_cnt(q.hold_decision)+'건</b> · '
+          +'풀기 가능 <b>'+_cnt(q.hold_releasable)+'건</b> · '
+          +'사유(선행 '+_cnt(hr["선행"])+' · 결정 '+_cnt(hr["결정"])+' · 날짜 '+_cnt(hr["날짜"])+' · 기타 '+_cnt(hr["기타"])+')</div>'
+          +'<div><small>대기 '+_cnt(q.wait_count)+' / 동적 상한 '+((typeof q.wait_cap==="number"&&isFinite(q.wait_cap)&&q.wait_cap>=0)?Math.round(q.wait_cap):20)+'건 (빈손 담당자 '+_cnt(q.idle_workers)+'명 연동)</small></div>' // 261220-MD2313D 상한 0을 20으로 바꾸지 않아요
+          +'</div>';
+      }
+      var _mb=document.getElementById("ml-body"); if(_mb){if(_mb.dataset)_mb.dataset.mwLoaded="1"; _setHtml(_mb, // 261220-MD2048D 본 숫자 표시 // 261220-MD1941B
+        
+        '<div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px">'
+        +'<span>확정 고장 <b style="color:'+(bad?"var(--err-ink,#dc2626)":"var(--ok-ink,#15803d)")+'">'+_num(d.confirmed)+'건</b></span>'
+        +'<span>관찰 <b>'+obs+'건</b></span>'
+        +'<span>열린 고장 <b>'+_num(d.open_defects)+'건</b></span>'
+        +'<span>고쳐진 것 <b>'+_num(d.resolved)+'건</b></span>'
+        +'<span>다시 열린 티켓 <b>'+_arr(d.reopened).length+'건</b></span></div>'
+        +'<span style="display:flex;height:10px;border-radius:5px;overflow:hidden;background:rgba(127,127,127,.18);margin:6px 0">'
+        +bar(_num(d.confirmed),"#dc2626")+bar(obs,"#d97706")+'</span>' // 261220-MD2313D 막대도 표시 개수와 같은 값으로
+        +'<small>검사한 앱 '+esc(_arr(d.apps_checked).map(_txt).filter(Boolean).join(" · "))+'</small>' // 261220-MD2313D
+        +(excl?'<div><small>검사 제외 앱: '+excl+'</small></div>':"")
+        +((_arr(d.tickets).map(_txt).filter(Boolean).length)?'<div><small>발행 티켓 '+esc(_arr(d.tickets).map(_txt).filter(Boolean).join(", "))+'</small></div>':"") // 261220-MD2313D
+        +qHtml);}
+    }).catch(function(){if(_my!==_mlSeq)return; var _mb2=document.getElementById("ml-body"); if(_mb2&&_mb2.dataset&&_mb2.dataset.mwLoaded)return; _setHtml(_mb2,'<div class="empty">메타루프 검사 결과를 못 불러왔어요</div>')}); // 261220-11
+  }
+  load(); setInterval(function(){if(!document.hidden)load();},60000); // 261220-MD2006E 숨긴 화면 쉼
+  function loadAd(){if(!document.getElementById("ad-line")){if(_adRetryT)return; if(_adTries++<20)_adRetryT=setTimeout(function(){_adRetryT=null;loadAd();},500);return;} _adTries=0; if(_adRetryT){clearTimeout(_adRetryT);_adRetryT=null;} /* 261221-MD0048B */ var _myAd=++_adSeq; // 261220-MD2059D 늦은 줄 재시도
+    _fetchT("/auto_discovery_status.json").then(function(d){ // 261220-MD2136A
+    if(_myAd!==_adSeq)return; var _al=document.getElementById("ad-line"); if(_al&&_al.dataset)_al.dataset.mwLoaded="1"; _setText(_al, // 261220-MD2048D // 261220-MD1941B
+      "🤖 "+((d&&typeof d==="object"&&typeof d.line==="string"&&d.line)||"자율 발굴 기록 없음")); // 261220-MD1902D
+  }).catch(function(){if(_myAd!==_adSeq)return; var _al2=document.getElementById("ad-line"); if(_al2&&_al2.dataset&&_al2.dataset.mwLoaded)return; if(_al2&&_al2.textContent!=="")_al2.textContent="";});} // 261220-MD2048D 실패해도 옛 줄 유지 // 261220-MD1941B
+  loadAd(); setInterval(function(){if(!document.hidden)loadAd();},60000); // 261220-MD2006E 숨긴 화면 쉼
+  var _visQ=false; /* 261221-MD0054B 돌아오기 다시 읽기 예약은 한 개만 */
+  document.addEventListener("visibilitychange",function(){if(document.hidden||_visQ)return;_visQ=true;setTimeout(function(){_visQ=false;if(!document.hidden){load();loadAd();}},0);}); // 261220-MD2059D 돌아오면 바로 다시 읽어요 /* 261221-MD0054B 신호가 몰려도 한 번만 다시 읽어요 */
+})();
+</script>
+<!-- 261220-MD1941B -->

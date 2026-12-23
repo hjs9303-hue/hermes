@@ -1,0 +1,342 @@
+/* music_src/02-themes-motion.css — MUSIC-001
+   4대 완전 차별화 프리셋 + 60fps GPU 모션 (TOP 8) + prefers-reduced-motion
+   설계 정본: ~/.hermes/data/gemini_replies/REPLY_ASK_2026-12-22_뮤직앱_프리셋기반_전면디자인_모션개편_심층자문.md
+
+   ■ 롤백 (MUSIC_PRO_UI_V1=0)
+     이 파일의 모든 프리셋·모션 규칙은 `:root[data-music-theme]` 아래에만 있다.
+     그 속성은 02-motion.js 의 applyMusicTheme() 만 세우고, 그 함수는
+     `window.MUSIC_PRO_UI_V1 === 0` 이면 즉시 return 한다.
+     → MUSIC_PRO_UI_V1=0 이면 이 파일은 한 줄도 적용되지 않고 기존 스킨으로 복귀한다.
+     (CSS 는 환경변수를 못 읽으므로 '적용 스위치'를 속성 하나로 모아 롤백 지점을 단일화했다.)
+
+   ■ GPU 합성 원칙
+     애니메이션은 transform·opacity 만 만진다. width/height/top/left/filter 의
+     키프레임 이동은 넣지 않았다(레이아웃 재계산 = 프레임 드랍).
+*/
+
+/* ── 0. 기본 모션 토큰 (프리셋이 덮어쓴다) ─────────────────────────── */
+:root[data-music-theme] {
+  --m-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-dur: 320ms;
+  --m-radius: 16px;
+  --m-blur: 0px;
+  --m-ambient: #2f5d8c;
+  --m-safe-b: env(safe-area-inset-bottom, 0px);
+  --m-title-font: inherit;
+}
+
+/* ── 1. 4대 프리셋 ──────────────────────────────────────────────── */
+
+/* 1-1. Apple Glass — 앰비언트 유리 블러 */
+:root[data-music-theme="apple-glass"] {
+  --bg: #0f1115;
+  --card: rgba(255, 255, 255, 0.09);
+  --ink: #f8fafc;
+  --muted: rgba(248, 250, 252, 0.68);
+  --line: rgba(255, 255, 255, 0.16);
+  --accent: #ff4f6e;
+  --m-radius: 20px;
+  --m-blur: 24px;
+  --m-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 1-2. Warm Ivory — 종이 질감 에디토리얼 */
+:root[data-music-theme="warm-ivory"] {
+  --bg: #fbfaf7;
+  --card: #fffdf7;
+  --ink: #1b1913;
+  --muted: #5c574b;
+  --line: #d8d2c4;
+  --accent: #a04a22;
+  --m-radius: 14px;
+  --m-blur: 0px;
+  --m-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --m-title-font: "Georgia", "Noto Serif KR", serif;
+}
+
+/* 1-3. Studio Dark — Spotify/Linear 고대비 */
+:root[data-music-theme="studio-dark"] {
+  --bg: #0c0d10;
+  --card: #14161b;
+  --ink: #eef2f7;
+  --muted: #8b94a5;
+  --line: #232833;
+  --accent: #22c55e;
+  --m-radius: 10px;
+  --m-blur: 8px;
+  --m-ease: cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+
+/* 1-4. Retro Vinyl — 촉각 물리 섀도우 */
+:root[data-music-theme="retro-vinyl"] {
+  --bg: #1c1815;
+  --card: #28221d;
+  --ink: #f4ece1;
+  --muted: #b7a896;
+  --line: #3f352d;
+  --accent: #d98b3c;
+  --m-radius: 18px;
+  --m-blur: 0px;
+  --m-ease: cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+
+/* 프리셋 공통 적용: 곡률·타이포·테두리 (색이 아니라 '성격'이 달라지는 지점) */
+:root[data-music-theme] .mw-card,
+:root[data-music-theme] .mw-sheet,
+:root[data-music-theme] .mw-mini-player {
+  border-radius: var(--m-radius);
+  border-color: var(--line);
+}
+
+:root[data-music-theme] .mw-title {
+  font-family: var(--m-title-font);
+}
+
+/* 웜아이보리: 종이 그림자(번짐 없는 낮은 대비) */
+:root[data-music-theme="warm-ivory"] .mw-card {
+  box-shadow: 0 1px 2px rgba(27, 25, 19, 0.06), 0 8px 20px rgba(27, 25, 19, 0.04);
+}
+
+/* 스튜디오 다크: 숫자 정렬 + 샤프 보더 */
+:root[data-music-theme="studio-dark"] .mw-meta,
+:root[data-music-theme="studio-dark"] .mw-time {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+/* 레트로 바이닐: 촉각 그림자 */
+:root[data-music-theme="retro-vinyl"] .mw-card {
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35), 0 10px 24px rgba(0, 0, 0, 0.28);
+}
+
+/* ── 2. 60fps GPU 모션 TOP 8 ───────────────────────────────────── */
+
+/* ① 풀스크린 플레이어 스프링 시트 */
+:root[data-music-theme] .mw-sheet {
+  transform: translate3d(0, 100%, 0);
+  opacity: 0;
+  transition: transform 420ms var(--m-ease), opacity 240ms ease;
+  will-change: transform, opacity;
+}
+:root[data-music-theme] .mw-sheet.is-open {
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+}
+
+/* ② 실시간 앰비언트 컬러 블러 (색은 02-motion.js 가 --m-ambient 로 주입) */
+:root[data-music-theme] .mw-ambient-bg {
+  position: fixed;
+  inset: -20%;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(circle at 30% 25%, var(--m-ambient), transparent 60%);
+  filter: blur(56px);
+  opacity: 0.35;
+  transition: background 800ms ease, opacity 500ms ease;
+}
+:root[data-music-theme="warm-ivory"] .mw-ambient-bg {
+  opacity: 0.18;
+}
+:root[data-music-theme="studio-dark"] .mw-ambient-bg {
+  opacity: 0.22;
+}
+
+/* ③ 가사 싱크 확대 · 포커스 블러 */
+:root[data-music-theme] .mw-lyric-line {
+  opacity: 0.42;
+  transform: scale(0.96);
+  filter: blur(0.6px);
+  transition: opacity 280ms ease, transform 320ms var(--m-ease), filter 280ms ease;
+  transform-origin: left center;
+}
+:root[data-music-theme] .mw-lyric-line.is-active {
+  opacity: 1;
+  transform: scale(1.04);
+  filter: blur(0);
+  color: var(--ink);
+}
+
+/* ④ 미니플레이어 유리 질감 + 실시간 이퀄라이저 바 */
+:root[data-music-theme] .mw-mini-player {
+  backdrop-filter: blur(var(--m-blur));
+  -webkit-backdrop-filter: blur(var(--m-blur));
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  padding-bottom: calc(10px + var(--m-safe-b));
+}
+
+@keyframes mwEqBar {
+  0%, 100% { transform: scaleY(0.28); }
+  50%      { transform: scaleY(1); }
+}
+
+:root[data-music-theme] .mw-eq span {
+  display: inline-block;
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: bottom center;
+  animation: mwEqBar 900ms var(--m-ease) infinite;
+}
+:root[data-music-theme] .mw-eq span:nth-child(2) { animation-delay: 180ms; }
+:root[data-music-theme] .mw-eq span:nth-child(3) { animation-delay: 360ms; }
+:root[data-music-theme] .mw-paused .mw-eq span { animation-play-state: paused; }
+
+/* ⑤ 목록·카드 Staggered 등장 + 터치 스케일 */
+@keyframes mwCardIn {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+:root[data-music-theme] .mw-stagger {
+  opacity: 0;
+  animation: mwCardIn 360ms var(--m-ease) forwards;
+  animation-delay: calc(var(--i, 0) * 35ms);
+}
+
+:root[data-music-theme] .mw-tap {
+  transition: transform 140ms var(--m-ease);
+}
+:root[data-music-theme] .mw-tap:active {
+  transform: scale(0.97);
+}
+
+/* ⑥ Retro Vinyl 회전 LP */
+@keyframes mwSpin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+:root[data-music-theme="retro-vinyl"] .mw-cover-art {
+  border-radius: 50%;
+  animation: mwSpin 18s linear infinite;
+}
+:root[data-music-theme="retro-vinyl"] .mw-paused .mw-cover-art {
+  animation-play-state: paused;
+}
+
+/* ⑦ 블라인드·월드컵 1:1 카드 뒤집기 */
+:root[data-music-theme] .mw-flip-wrap {
+  perspective: 1000px;
+}
+:root[data-music-theme] .mw-flip-card {
+  transition: transform 520ms var(--m-ease);
+  transform-style: preserve-3d;
+}
+:root[data-music-theme] .mw-flip-card.is-flipped {
+  transform: rotateY(180deg);
+}
+
+/* ⑧ 스켈레톤 셔머 (앨범아트 로딩 중 레이아웃 흔들림 없이) */
+@keyframes mwShimmer {
+  from { transform: translate3d(-100%, 0, 0); }
+  to   { transform: translate3d(100%, 0, 0); }
+}
+
+:root[data-music-theme] .mw-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--line);
+}
+:root[data-music-theme] .mw-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.16), transparent);
+  animation: mwShimmer 1.4s ease-in-out infinite;
+}
+
+/* ⑨ 재생 중 커버 글로우 브리딩 (지금 재생 중임을 '색'이 아니라 '숨'으로 알린다) */
+@keyframes mwBreathe {
+  0%, 100% { transform: scale(1); opacity: 0.55; }
+  50%      { transform: scale(1.04); opacity: 0.9; }
+}
+
+:root[data-music-theme] .mw-now-playing .mw-cover-glow {
+  position: absolute;
+  inset: 8%;
+  z-index: -1;
+  border-radius: var(--m-radius);
+  background: var(--accent);
+  filter: blur(28px);
+  animation: mwBreathe 3.6s ease-in-out infinite;
+}
+:root[data-music-theme] .mw-paused .mw-cover-glow {
+  animation-play-state: paused;
+  opacity: 0.3;
+}
+
+/* ⑩ 진행바 채움 (transform 으로만 — width 애니메이션은 레이아웃을 다시 계산한다) */
+@keyframes mwFill {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+
+:root[data-music-theme] .mw-progress-fill {
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+:root[data-music-theme] .mw-progress-fill.is-live {
+  animation: mwFill 600ms var(--m-ease) forwards;
+}
+
+/* ⑪ 시트 닫힘 시 아래로 가라앉기 */
+@keyframes mwSink {
+  from { transform: translate3d(0, 0, 0); opacity: 1; }
+  to   { transform: translate3d(0, 18%, 0); opacity: 0; }
+}
+
+:root[data-music-theme] .mw-sheet.is-closing {
+  animation: mwSink 260ms ease forwards;
+}
+
+/* ⑫ 좋아요/담기 하트 팝 */
+@keyframes mwPop {
+  0%   { transform: scale(1); }
+  40%  { transform: scale(1.28); }
+  70%  { transform: scale(0.94); }
+  100% { transform: scale(1); }
+}
+
+:root[data-music-theme] .mw-like.is-on {
+  animation: mwPop 340ms var(--m-ease);
+  color: var(--accent);
+}
+
+/* ── 3. 접근성: 움직임 줄이기 자동 존중 ─────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-music-theme] *,
+  :root[data-music-theme] *::before,
+  :root[data-music-theme] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  /* 회전 LP 는 '멈춘 판'으로 보이게 두는 편이 낫다(정지 상태가 자연스럽다) */
+  :root[data-music-theme="retro-vinyl"] .mw-cover-art {
+    animation: none;
+  }
+  :root[data-music-theme] .mw-skeleton::after {
+    animation: none;
+    background: none;
+  }
+  /* 글로우·하트팝·시트닫힘은 '최종 상태'로 바로 못박는다(중간 프레임 없이 결과만) */
+  :root[data-music-theme] .mw-now-playing .mw-cover-glow {
+    animation: none;
+    opacity: 0.45;
+    transform: none;
+  }
+  :root[data-music-theme] .mw-like.is-on {
+    animation: none;
+  }
+  :root[data-music-theme] .mw-progress-fill.is-live {
+    animation: none;
+    transform: scaleX(1);
+  }
+  :root[data-music-theme] .mw-sheet.is-closing {
+    animation: none;
+    opacity: 0;
+  }
+}

@@ -1,0 +1,48 @@
+<script id="sse-ui-v1">
+/* 261222-UI-LIVE-BOARD1: /events/stream(Redis TTL 15s 일꾼 생존·큐 건수)을 즉시 반영한다.
+   바뀐 순간에만 kr:soft-refresh 를 쏘고, 연결이 끊기거나 SSE_UI_V1=0 이면
+   기존 20초 폴링(collab-stream·auto-refresh)이 그대로 이어받는다(무중단). */
+(function(){
+  if (!window.EventSource || window.__sseUiV1) return;
+  window.__sseUiV1 = true;
+  var lastSig = '', retryMs = 2000, retryT = null, es = null;
+  function sig(d){
+    var c = (d && d.counts) || {};
+    var a = (d && d.alive) || [];
+    var ids = '';
+    for (var i = 0; i < a.length; i++) ids += (a[i].worker || '') + ':' + (a[i].ticket || '') + ':' + (a[i].state || '') + ',';
+    return [c.wait, c.doing, c.done, ids].join('|');
+  }
+  function fire(){ try { window.dispatchEvent(new CustomEvent('kr:soft-refresh')); } catch(e) {} }
+  function connect(){
+    if (document.hidden || es) return;
+    var cur;
+    try { cur = new EventSource('/api/events/stream'); } catch(e) { schedule(); return; }
+    es = cur;
+    cur.addEventListener('live', function(ev){
+      var d = null; try { d = JSON.parse(ev.data); } catch(e) { return; }
+      retryMs = 2000;
+      window.__sseUiAlive = true;
+      var s = sig(d);
+      if (lastSig && s !== lastSig) fire();
+      lastSig = s;
+      try { window.__sseUiState = {seq: d.seq || null, ts: d.ts || 0, at: Date.now(), counts: d.counts || null, alive: (d.alive || []).length}; } catch(e) {}
+    });
+    cur.onopen = function(){ retryMs = 2000; };
+    cur.onerror = function(){
+      if (es !== cur) return;
+      window.__sseUiAlive = false;
+      try { cur.close(); } catch(e) {}
+      es = null;
+      schedule();
+    };
+  }
+  function schedule(){
+    if (retryT) return;
+    retryT = setTimeout(function(){ retryT = null; connect(); }, retryMs);
+    retryMs = Math.min(retryMs * 2, 60000);
+  }
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden && !es) { retryMs = 2000; connect(); } });
+  connect();
+})();
+</script>

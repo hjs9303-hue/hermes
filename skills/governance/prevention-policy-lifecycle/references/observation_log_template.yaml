@@ -1,0 +1,24 @@
+# Observation Log Template
+
+## 엔트리 형식
+
+```yaml
+entries:
+  - id: PREV-OBS-001
+    timestamp: ISO-8601
+    rule_id: PREV-001
+    pattern: pattern_name
+    evidence:
+      key: value
+    result: BLOCK|WARN|PASS
+    target_change: 변경 대상
+    operator_decision: proceed|override|abort
+    final_result: success|fail|rollback
+    note: 자유 텍스트
+```
+
+## 컬렉션 규칙
+
+- record_all: true
+- false_positive은 명시적 마킹
+- tuning_candidate는 threshold 의심 시 마킹

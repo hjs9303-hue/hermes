@@ -1,0 +1,214 @@
+{
+ "disk": [
+  {
+   "label": "서버",
+   "used_pct": 12.2,
+   "free_gb": 1609.1
+  },
+  {
+   "label": "NAS 10TB",
+   "used_pct": 61.3,
+   "free_gb": 3576.0
+  }
+ ],
+ "backups": {
+  "bad": 0,
+  "items": [
+   {
+    "unit": "hermes-monthly-restore-drill",
+    "age_h": 541.1,
+    "interval_h": 744.0,
+    "status": "정상",
+    "result": "success",
+    "code": "0"
+   },
+   {
+    "unit": "hermes-weekly-backup",
+    "age_h": 44.1,
+    "interval_h": 56.5,
+    "status": "정상",
+    "result": "success",
+    "code": "0"
+   }
+  ]
+ },
+ "date": "2026-12-23",
+ "done": [
+  {
+   "title": "[OSS 흡수] changedetection.io 배포 (127.0.0.1:18116, 가격·공고 변경 알림)",
+   "owner": "아무나",
+   "time": "14:55",
+   "tags": ""
+  },
+  {
+   "title": "[출판·교재] 'ICT 30일 교재' PDF 책자 자동 조판(표지·목차·인쇄여백) 파이프라인 구축",
+   "owner": "아무나",
+   "time": "14:51",
+   "tags": ""
+  },
+  {
+   "title": "[백업·OSS] restic(38.1K★) 중복제거·암호화 증분 백업 전환 및 복원 리허설(병행, delete=0)",
+   "owner": "아무나",
+   "time": "14:41",
+   "tags": ""
+  },
+  {
+   "title": "queue_board(context PREP_PACK) + factory_supervisor(동일모듈 3연타·기상 100줄 다",
+   "owner": "아무나",
+   "time": "14:07",
+   "tags": ""
+  },
+  {
+   "title": "[교번앱 4/4] 터널·지하 오프라인 캐시(PWA) + 동료 1분 온보딩(3칸) + user_ov 정본 알림",
+   "owner": "아무나",
+   "time": "13:59",
+   "tags": ""
+  },
+  {
+   "title": "실행팀 선작업 묶음 입구 강제와 가벼운 일 엔비디아 배정",
+   "owner": "아무나",
+   "time": "13:56",
+   "tags": ""
+  },
+  {
+   "title": "[관문·OSS] caddyserver/caddy(80.4K★) 127.0.0.1 셀프호스트 앱 단일 HTTPS 역프록시 구성",
+   "owner": "아무나",
+   "time": "13:47",
+   "tags": ""
+  },
+  {
+   "title": "[관제·OSS] henrygd/beszel(28.3K★) N100 경량 서버·Docker·S.M.A.R.T. 관제 셀프호스트",
+   "owner": "아무나",
+   "time": "13:43",
+   "tags": ""
+  }
+ ],
+ "done_count": 181,
+ "blocked": [
+  {
+   "title": "[P0] 가족앱 공통 UI 검수 패턴(이미지 404·숫자 중복·마크다운 누수·배지 줄바꿈) 추가 및 전수 실행",
+   "owner": "아무나",
+   "reason": "8회 반납 초과 — 대기열 자동 복귀 중단(261213-35)"
+  },
+  {
+   "title": "대시보드 10선 1번 사장님 1분 배너 — 결재 대기를 한눈에",
+   "owner": "아무나",
+   "reason": "재개시각 대기: 2026-12-24"
+  },
+  {
+   "title": "[부모] 제미나이 장기개선안 정본 상태 입구 결정장부 성과숫자 줄이기",
+   "owner": "아무나",
+   "reason": "자식 AA053·AA054·AA055 완료, 261219-270 대기·AA044 보류라 부모는 선점 금지로 보류. 나눈 조각 "
+  },
+  {
+   "title": "[일정·연동] 구글 캘린더 가족 기념일 ↔ 개인 전용 /brief · 아침브리핑 연동 (교번·음악앱 제외)",
+   "owner": "아무나",
+   "reason": "이유: 사용자 결정으로 연동 제외, 인증 파일 없이 실연동 확인 불가"
+  },
+  {
+   "title": "[단순화·통합] scripts Wave 2~3 대통합 · 다음세션 무혼선 가드 · 29번 4대앱 검수 업그레이드",
+   "owner": "아무나",
+   "reason": "재개시각 대기: 2026-12-24"
+  },
+  {
+   "title": "zero_routines.py 내부 데코레이터 1개로 루틴별 타임아웃·실패 백오프(1m->5m->15m) 격리",
+   "owner": "아무나",
+   "reason": "3회 반납 초과 — 선행 일 확인 필요"
+  }
+ ],
+ "doing": [
+  {
+   "title": "[개인·보안창구] 지우님 전용 보안창구(/private) 신설 — PIN·Tailscale 전용 · 0o600 격리 · 개인정",
+   "owner": "gemini_agent"
+  },
+  {
+   "title": "[연결·대문] home3.html 전 앱 연결(health/growth/invest/music/life/yt2/aptech) ",
+   "owner": "뮤즈"
+  },
+  {
+   "title": "[무인QA] 매일 밤 03시 6대 앱 실제 클릭·API 응답·390px 레이아웃 무인 회귀 테스트",
+   "owner": "키링"
+  },
+  {
+   "title": "[가족·만기] 자동차·보험·가전필터 만기 및 가족 기념일(10주년·유주생일) D-30/7/1 알림 + /private 연동",
+   "owner": "피클2"
+  },
+  {
+   "title": "[스킬정리] 4KB 초과 비대 SKILL.md 75개 일괄 3KB 이하 슬림화 + references/ 분리",
+   "owner": "muse_4"
+  },
+  {
+   "title": "[체감·공부] 아내분 공부앱 오답 약점 분석 + 매일 아침 '오늘 꼭 볼 10문제' Groq 자동 생성",
+   "owner": "피클"
+  },
+  {
+   "title": "[보안·정화] 공용앱(music·shift·study·health·watch) 한정 개인정보·인프라용어 제거(개인관리앱 제외)",
+   "owner": "keyring_5"
+  },
+  {
+   "title": "[관리체계·긴급] 사용자 승인 티켓 '결재·보류' 오탐 26건 재발 차단 + manual_only 일꾼 자동배정 금지",
+   "owner": "stale_ticket_watch"
+  },
+  {
+   "title": "[빠진고리] 완료 입구 교훈(15자+) 강제·사전문맥 연결·후속 의존성 즉시 해제",
+   "owner": "키링3"
+  },
+  {
+   "title": "[공부앱] 아이패드·애플펜슬용 1탭 계산·도식 메모 캔버스(pointer events) 추가",
+   "owner": "뮤즈2"
+  },
+  {
+   "title": "[건강·신설] 피지컬갤러리 PDF 3종 기반 체형교정·마사지 루틴 건강 파트 구축",
+   "owner": "keyring_1_2"
+  },
+  {
+   "title": "[공부] 기계1~4_OCR·열역학/재료역학·부교공 합격선·직무기술서 공부앱 보강",
+   "owner": "keyring_1_1"
+  },
+  {
+   "title": "[큐구조·복리] 대기 발행 입구 동일 target_file 자동 depends_on 직렬화(충돌 영구 차단)",
+   "owner": "키링2"
+  },
+  {
+   "title": "음악앱(music.html) 스튜디오 다크 리디자인 이식 (MuseWave)",
+   "owner": "키링4"
+  },
+  {
+   "title": "[54·55탄 반영] sec_bug_scan 개인정보 누출 차단·Immich 스로틀·pg_dump 선행백업·Caddy 관문 통",
+   "owner": "pickle_3_app"
+  },
+  {
+   "title": "음악 검색 추천 버튼 순번값이 비면 첫 추천이 골라지던 것",
+   "owner": "queuing_3"
+  }
+ ],
+ "next": [
+  {
+   "unit": "bridge-raw-news",
+   "at": "15:06"
+  },
+  {
+   "unit": "timer-hub-core038-3m",
+   "at": "15:07"
+  },
+  {
+   "unit": "hermes-live-comm",
+   "at": "15:07"
+  },
+  {
+   "unit": "timer-hub-core009-watch",
+   "at": "15:07"
+  },
+  {
+   "unit": "hermes-gemini-worker-2",
+   "at": "15:07"
+  },
+  {
+   "unit": "kuma-team-alert",
+   "at": "15:07"
+  }
+ ],
+ "made": "15:05",
+ "ok": true,
+ "rules": []
+}

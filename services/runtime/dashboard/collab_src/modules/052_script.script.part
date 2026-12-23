@@ -1,0 +1,54 @@
+<script>/* 261216-146 설치 안내 — 이미 설치했으면 숨김, 닫으면 다시 안 띄움 */
+(function(){
+  var KEY='kr2-install-hint-dismissed-collab';
+  var deferred=null, installed=false, prompting=false, _tries=0, _initRetryT=null, /* 261221-MD0049A 재시도는 한 사슬만 */ _boundBox=null, _boundGo=null, _boundX=null; // 261220-MD2253D 안쪽 버튼도 따로 기억 // 261220-MD2136C 붙인 상자 자체를 기억해 갈리면 다시 붙어요 // 261220-MD2059F 신호를 먼저 듣고 상자는 늦어도 붙어요
+  function dismissed(){ try{ return localStorage.getItem(KEY)==='1'; }catch(e){ return false; } }
+  window.addEventListener('beforeinstallprompt', function(e){ // 261220-MD2059F 상자보다 먼저 온 신호도 잡아요
+    e.preventDefault(); deferred=e;
+    if(installed || dismissed()) return;
+    init();
+    var box=document.getElementById('kr2ih'), tx=document.getElementById('kr2ih-tx'), go=document.getElementById('kr2ih-go');
+    var _sa=(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches)||window.navigator.standalone===true; if(_sa||installed||dismissed()){ if(box)box.classList.remove('show'); return; } /* 261221-MD0047B 설치형이면 안내 다시 안 띄워요 */
+    if(box){ prompting=false; if(go){go.disabled=false;go.style.display='';} if(tx)tx.innerHTML='<b>홈 화면에 앱으로 설치</b><br>주소창 없이 전체 화면으로 열려요.'; box.classList.add('show'); }
+  });
+  window.addEventListener('appinstalled', function(){ installed=true; deferred=null; var box=document.getElementById('kr2ih'); if(box)box.classList.remove('show'); try{ localStorage.setItem(KEY,'1'); }catch(e){} });
+  function init(){
+  try{
+    var box=document.getElementById('kr2ih'), tx=document.getElementById('kr2ih-tx'),
+        go=document.getElementById('kr2ih-go'), x=document.getElementById('kr2ih-x');
+    if(!box){ if(_initRetryT)return; if(_tries++<20)_initRetryT=setTimeout(function(){_initRetryT=null;init();},500); return; } /* 261221-MD0049A */ // 261220-MD2059F 늦은 상자 재시도
+    if(_initRetryT){clearTimeout(_initRetryT);_initRetryT=null;} /* 261221-MD0049A */
+    if(_boundBox===box && _boundGo===go && _boundX===x) return; _boundBox=box; _boundGo=go; _boundX=x; _tries=0; // 261220-MD2253D 상자는 같아도 안쪽 버튼이 갈리면 다시 붙어요
+    var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    if(standalone || installed || dismissed()) return;
+    var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+    function show(html, withButton){
+      prompting=false; if(go)go.disabled=false;
+      if(tx)tx.innerHTML=html;
+      if(go)go.style.display = withButton ? '' : 'none';
+      box.classList.add('show');
+    }
+    if(deferred){
+      show('<b>홈 화면에 앱으로 설치</b><br>주소창 없이 전체 화면으로 열려요.', true);
+    } else if(isIOS){
+      show('<b>아이폰은 홈 화면 추가</b><br>사파리 아래 <b>공유</b> → <b>홈 화면에 추가</b> 순서예요.', false);
+    } else {
+      show('<b>앱처럼 설치해서 쓰기</b><br>브라우저 메뉴에서 <b>앱 설치</b>(또는 홈 화면에 추가)를 눌러 주세요.', false);
+    }
+    if(go && !(go.dataset&&go.dataset.kr2ihBound)){ if(go.dataset)go.dataset.kr2ihBound='1'; go.addEventListener('click', function(){ // 261220-MD2253D
+      if(prompting) return;
+      if(deferred && typeof deferred.prompt==="function"){ prompting=true; var ev=deferred; deferred=null; go.disabled=true; var _done=function(){prompting=false;go.disabled=false;var _cb=document.getElementById('kr2ih')||box;_cb.classList.remove('show');}; /* 261220-MD2313C 갈린 상자도 숨겨요 */ var _pr=null; try{_pr=ev.prompt();}catch(e){_done();return} if(_pr&&typeof _pr.catch==="function")_pr.catch(_done); var _uc=ev.userChoice; if(_uc&&typeof _uc.then==="function"){_uc.then(_done,_done);}else{_done();} }
+      else { (document.getElementById('kr2ih')||box).classList.remove('show'); } /* 261220-MD2313C */
+    }); }
+    if(x && !(x.dataset&&x.dataset.kr2ihBound)){ if(x.dataset)x.dataset.kr2ihBound='1'; x.addEventListener('click', function(){ // 261220-MD2313C 닫기도 지금 상자를 숨겨요
+      (document.getElementById('kr2ih')||box).classList.remove('show');
+      try{ localStorage.setItem(KEY,'1'); }catch(e){}
+    }); }
+  }catch(e){}
+  }
+  init();
+  var _softT=null; /* 261221-MD0051B 다시 붙이기 예약은 한 개만 */
+  window.addEventListener('kr:soft-refresh', function(){ if(_softT)return; _softT=setTimeout(function(){_softT=null;init();},0); }); /* 261221-MD0051B */ // 261220-MD2136C 새로고침으로 갈린 상자 재바인딩
+})();
+</script>
+<!-- 261220-MD2059F -->

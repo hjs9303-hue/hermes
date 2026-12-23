@@ -1,0 +1,16 @@
+[Unit]
+Description=Hermes LLM Proxy
+After=network.target
+
+[Service]
+Type=simple
+User=fred9303
+WorkingDirectory=/home/fred9303
+Environment=HERMES_HOME=/home/fred9303/.hermes
+Environment=PYTHONPATH=/home/fred9303:/home/fred9303/.hermes/libs:/home/fred9303/.hermes/services
+ExecStart=/home/fred9303/.hermes/hermes-agent/.venv/bin/python3 /home/fred9303/.hermes/scripts/llm_proxy.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

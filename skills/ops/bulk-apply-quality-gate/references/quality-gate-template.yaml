@@ -1,0 +1,55 @@
+# Bulk Apply Quality Gate — 예시 템플릿
+
+## 사용 시점
+- 그래프 구축 후 전체 삽입
+- 대량 마크다운 변환
+- 자동화 스크립트 전체 실행 전
+
+## 품질 기준 문서 예시
+
+```yaml
+quality_gate:
+  version: 1.0
+
+edge_policy:
+  same_subject_required: true
+  dedupe: true
+  min_confidence:
+    prerequisite: 0.7
+    related: 0.6
+    confusion: 0.8
+    application: 0.6
+
+validation:
+  isolated_core_concept_check: true
+  hub_manual_review_required: true
+  max_edges_per_concept: 8
+
+targets:
+  preferred_edge_count_range:
+    min: 80
+    max: 160
+  preferred_isolated_count_max: 10
+  preferred_avg_confidence_min: 0.65
+```
+
+## dry-run 출력 형식
+
+```
+FILE: path/to/file.md
+  - 연결 항목1
+  - 연결 항목2
+
+TOTAL: 적용 대상 N개
+```
+
+## 통과 기준
+- noise_rate < 20%
+- avg_confidence >= threshold
+- isolated_core_concept != hub_candidate
+- 사람이 5개 샘플 직접 확인
+
+## 실패 시 조치
+- apply 금지
+- 원인 분류: 데이터 부족 / 추출 로직 오류 / 기준 과도
+- 로직/기준 수정 후 다시 dry-run

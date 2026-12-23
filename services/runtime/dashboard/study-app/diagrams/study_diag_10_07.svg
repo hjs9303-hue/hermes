@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_10_07" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#DC2626"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#DC2626"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">기계·열유체 07/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_10_07</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">디젤·랭킨 P-V / T-s</text>
+  <text x="28" y="102" font-size="13" fill="#475569">디젤(압축착화·정압)과 랭킨(증기원동기·상변화) 선도 비교</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <rect x="44" y="144" width="340" height="252" rx="12" fill="#F8FAFC" stroke="#A7F3D0" stroke-width="1.5"/>
+        <text x="214" y="174" text-anchor="middle" font-size="14" font-weight="700" fill="#047857">디젤 (P-V 선도)</text>
+        <line x1="94" y1="354" x2="344" y2="354" stroke="#334155" stroke-width="1.8"/>
+        <line x1="94" y1="354" x2="94" y2="194" stroke="#334155" stroke-width="1.8"/>
+        <path d="M 148 228 L 210 228 Q 260 278 302 300 L 302 336 Q 214 320 148 296 Z" fill="#D1FAE5" stroke="#059669" stroke-width="2.5"/>
+        <text x="179" y="218" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">정압 가열</text>
+        <text x="308" y="324" font-size="11" font-weight="700" fill="#065F46">정적</text>
+        <text x="214" y="382" text-anchor="middle" font-size="11.5" fill="#475569">단절비(ρ) 작을수록 효율↑</text>
+
+        <rect x="416" y="144" width="340" height="252" rx="12" fill="#F8FAFC" stroke="#C7D2FE" stroke-width="1.5"/>
+        <text x="586" y="174" text-anchor="middle" font-size="14" font-weight="700" fill="#3730A3">랭킨 (T-s 선도)</text>
+        <line x1="466" y1="354" x2="716" y2="354" stroke="#334155" stroke-width="1.8"/>
+        <line x1="466" y1="354" x2="466" y2="194" stroke="#334155" stroke-width="1.8"/>
+        <path d="M 490 340 Q 590 176 692 340" fill="none" stroke="#CBD5E1" stroke-width="1.8" stroke-dasharray="4 3"/>
+        <path d="M 510 326 L 540 248 L 630 248 L 664 218 L 664 326 Z" fill="#EEF2FF" stroke="#4F46E5" stroke-width="2.5"/>
+        <text x="586" y="238" text-anchor="middle" font-size="11" font-weight="700" fill="#3730A3">보일러(정압)</text>
+        <text x="586" y="382" text-anchor="middle" font-size="11.5" fill="#475569">펌프→보일러→터빈→응축기</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 랭킨 사이클은 재열·재생 사이클로 열효율을 높임</text>
+</svg>

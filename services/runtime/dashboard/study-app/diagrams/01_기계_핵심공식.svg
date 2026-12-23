@@ -1,0 +1,302 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .mono { font-family: 'Noto Sans Mono CJK KR', 'DejaVu Sans Mono', monospace; }
+      .title { font-size: 36px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16.5px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; letter-spacing: 0.2px; }
+      .card-title { font-size: 24px; font-weight: 700; fill: #0F172A; }
+      .card-sub { font-size: 13px; font-weight: 500; fill: #64748B; }
+      .formula-label { font-size: 13.5px; font-weight: 600; fill: #334155; }
+      .formula-expr { font-size: 18px; font-weight: 700; fill: #0F172A; }
+      .formula-note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .tbl-head { font-size: 14.5px; font-weight: 700; fill: #FFFFFF; }
+      .tbl-cell { font-size: 13.5px; font-weight: 400; fill: #1E293B; }
+      .tbl-cell-b { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-4%" y="-2%" width="108%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrowNavy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#1E3A5F"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <!-- Header -->
+  <rect x="0" y="0" width="1080" height="8" fill="#1E3A5F"/>
+  <rect x="44" y="28" width="168" height="28" rx="14" fill="#1E3A5F"/>
+  <text x="128.0" y="46.5" text-anchor="middle" class="pill-text">기계의진리 · 7과목 핵심</text>
+  <text x="1036" y="47" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 1차 벡터 도식</text>
+  <text x="44" y="102" class="title">기계일반 핵심 공식 4대 영역</text>
+  <text x="44" y="131" class="subtitle">열역학 · 유체역학 · 재료역학 · 기계요소 한눈에 비교 도식</text>
+  <line x1="44" y1="146" x2="1036" y2="146" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- ================= CARD 1: 열역학 ================= -->
+  <g transform="translate(44, 168)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="20" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+    <path d="M 0 20 A 20 20 0 0 1 20 0 L 466 0 A 20 20 0 0 1 486 20 L 486 10 L 0 10 Z" fill="#DC2626"/>
+    <!-- Badge & Title -->
+    <rect x="24" y="28" width="44" height="28" rx="8" fill="#FEE2E2"/>
+    <text x="46" y="47" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#DC2626;">01</text>
+    <text x="80" y="50" class="card-title">열역학</text>
+    <text x="80" y="71" class="card-sub">Thermodynamics · 에너지 변환</text>
+    <!-- Vector Icon: Piston & P-V curve -->
+    <g transform="translate(382, 24)">
+      <rect x="0" y="0" width="80" height="62" rx="12" fill="#FEF2F2" stroke="#FECACA" stroke-width="1.2"/>
+      <line x1="16" y1="48" x2="66" y2="48" stroke="#DC2626" stroke-width="1.8"/>
+      <line x1="16" y1="14" x2="16" y2="48" stroke="#DC2626" stroke-width="1.8"/>
+      <path d="M 24 20 Q 34 38 60 41" fill="none" stroke="#DC2626" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="24" cy="20" r="3" fill="#DC2626"/>
+      <circle cx="60" cy="41" r="3" fill="#DC2626"/>
+      <text x="12" y="18" text-anchor="end" style="font-size:9px;font-weight:700;fill:#DC2626;">P</text>
+      <text x="66" y="57" text-anchor="end" style="font-size:9px;font-weight:700;fill:#DC2626;">V</text>
+    </g>
+    <line x1="24" y1="100" x2="462" y2="100" stroke="#F1F5F9" stroke-width="1.5"/>
+
+    <!-- Formula 1 -->
+    <rect x="24" y="118" width="438" height="72" rx="12" fill="#FEF2F2" stroke="#FECACA" stroke-width="1"/>
+    <text x="40" y="142" class="formula-label">이상기체 상태방정식</text>
+    <text x="40" y="172" class="formula-expr" fill="#991B1B">PV = nRT</text>
+    <text x="446" y="170" text-anchor="end" class="formula-note">T: 절대온도(K), R: 기체상수</text>
+
+    <!-- Formula 2 -->
+    <rect x="24" y="202" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="226" class="formula-label">열역학 제1법칙 (에너지 보존)</text>
+    <text x="40" y="256" class="formula-expr">Q = ΔU + W</text>
+    <text x="446" y="254" text-anchor="end" class="formula-note">내부에너지 변화 + 외부 일</text>
+
+    <!-- Formula 3 -->
+    <rect x="24" y="286" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="310" class="formula-label">열효율 (카르노 이상효율 기준)</text>
+    <text x="40" y="340" class="formula-expr">η = 1 − T₂ / T₁</text>
+    <text x="446" y="338" text-anchor="end" class="formula-note">T₁: 고열원, T₂: 저열원 (K)</text>
+
+    <!-- Cycle Comparison Table -->
+    <text x="24" y="392" style="font-size:15px;font-weight:700;fill:#DC2626;">▸ 핵심 사이클 3종 비교</text>
+    <rect x="24" y="406" width="438" height="154" rx="12" fill="#FFFFFF" stroke="#FECACA" stroke-width="1.2"/>
+    <path d="M 24 418 A 12 12 0 0 1 36 406 L 450 406 A 12 12 0 0 1 462 418 L 462 440 L 24 440 Z" fill="#DC2626"/>
+    <text x="86" y="428" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">사이클</text>
+    <text x="228" y="428" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">열공급 과정</text>
+    <text x="380" y="428" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">효율 핵심</text>
+
+    <line x1="148" y1="406" x2="148" y2="560" stroke="#FECACA" stroke-width="1"/>
+    <line x1="308" y1="406" x2="308" y2="560" stroke="#FECACA" stroke-width="1"/>
+    <line x1="24" y1="480" x2="462" y2="480" stroke="#F1F5F9" stroke-width="1.2"/>
+    <line x1="24" y1="520" x2="462" y2="520" stroke="#F1F5F9" stroke-width="1.2"/>
+
+    <text x="86" y="465" text-anchor="middle" class="tbl-cell-b">카르노</text>
+    <text x="228" y="465" text-anchor="middle" class="tbl-cell">등온 2 + 단열 2</text>
+    <text x="385" y="465" text-anchor="middle" class="tbl-cell">이론상 최대효율</text>
+
+    <text x="86" y="505" text-anchor="middle" class="tbl-cell-b">오토</text>
+    <text x="228" y="505" text-anchor="middle" class="tbl-cell">정적 (가솔린)</text>
+    <text x="385" y="505" text-anchor="middle" class="tbl-cell">압축비(ε) 클수록↑</text>
+
+    <text x="86" y="545" text-anchor="middle" class="tbl-cell-b">디젤</text>
+    <text x="228" y="545" text-anchor="middle" class="tbl-cell">정압 (디젤)</text>
+    <text x="385" y="545" text-anchor="middle" class="tbl-cell">압축비·단절비 영향</text>
+  </g>
+
+  <!-- ================= CARD 2: 유체역학 ================= -->
+  <g transform="translate(550, 168)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="20" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+    <path d="M 0 20 A 20 20 0 0 1 20 0 L 466 0 A 20 20 0 0 1 486 20 L 486 10 L 0 10 Z" fill="#2563EB"/>
+    <!-- Badge & Title -->
+    <rect x="24" y="28" width="44" height="28" rx="8" fill="#DBEAFE"/>
+    <text x="46" y="47" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#2563EB;">02</text>
+    <text x="80" y="50" class="card-title">유체역학</text>
+    <text x="80" y="71" class="card-sub">Fluid Mechanics · 관로와 유동</text>
+    <!-- Vector Icon: Venturi Tube -->
+    <g transform="translate(382, 24)">
+      <rect x="0" y="0" width="80" height="62" rx="12" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+      <path d="M 10 17 L 26 17 L 36 25 L 44 25 L 54 17 L 70 17" fill="none" stroke="#2563EB" stroke-width="2"/>
+      <path d="M 10 45 L 26 45 L 36 37 L 44 37 L 54 45 L 70 45" fill="none" stroke="#2563EB" stroke-width="2"/>
+      <path d="M 14 31 L 66 31" fill="none" stroke="#3B82F6" stroke-width="1.8" stroke-dasharray="4 3"/>
+      <polygon points="62,27 69,31 62,35" fill="#2563EB"/>
+      <path d="M 14 23 L 28 23 L 36 28 L 44 28 L 52 23 L 62 23" fill="none" stroke="#93C5FD" stroke-width="1.2"/>
+      <path d="M 14 39 L 28 39 L 36 34 L 44 34 L 52 39 L 62 39" fill="none" stroke="#93C5FD" stroke-width="1.2"/>
+    </g>
+    <line x1="24" y1="100" x2="462" y2="100" stroke="#F1F5F9" stroke-width="1.5"/>
+
+    <!-- Formula 1 -->
+    <rect x="24" y="118" width="438" height="72" rx="12" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="40" y="142" class="formula-label">베르누이 방정식 (에너지 보존)</text>
+    <text x="40" y="172" class="formula-expr" fill="#1E40AF">P + ½ρv² + ρgh = 일정</text>
+    <text x="446" y="170" text-anchor="end" class="formula-note">압력+동압+위치</text>
+
+    <!-- Formula 2 -->
+    <rect x="24" y="202" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="226" class="formula-label">연속 방정식 (질량 보존)</text>
+    <text x="40" y="256" class="formula-expr">Q = A · v</text>
+    <text x="446" y="254" text-anchor="end" class="formula-note">단면적↑ → 유속↓</text>
+
+    <!-- Formula 3 -->
+    <rect x="24" y="286" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="310" class="formula-label">레이놀즈 수 (무차원 수)</text>
+    <text x="40" y="340" class="formula-expr">Re = ρvd / μ</text>
+    <text x="446" y="338" text-anchor="end" class="formula-note">관성력 / 점성력</text>
+
+    <!-- Formula 4 -->
+    <rect x="24" y="370" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="394" class="formula-label">관마찰 손실 수두 (달시-바이스바흐)</text>
+    <text x="40" y="424" class="formula-expr">h<tspan dy="4" style="font-size:13px;">f</tspan><tspan dy="-4"> = f (L/D) (v² / 2g)</tspan></text>
+    <text x="446" y="422" text-anchor="end" class="formula-note">f: 관마찰계수</text>
+
+    <!-- Key Tip Box -->
+    <rect x="24" y="458" width="438" height="102" rx="12" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+    <text x="42" y="486" style="font-size:14.5px;font-weight:700;fill:#1D4ED8;">▸ 시험 빈출 핵심 감각</text>
+    <circle cx="46" cy="511" r="3.5" fill="#2563EB"/>
+    <text x="58" y="516" class="tbl-cell">유속(v)이 빨라지면 정압(P)은 낮아져요 (벤투리 원리)</text>
+    <circle cx="46" cy="538" r="3.5" fill="#2563EB"/>
+    <text x="58" y="543" class="tbl-cell">관 길이(L)↑·유속 제곱(v²)↑ → 마찰손실 급증, 관경(D)↑ → 감소</text>
+  </g>
+
+  <!-- ================= CARD 3: 재료역학 ================= -->
+  <g transform="translate(44, 774)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="20" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+    <path d="M 0 20 A 20 20 0 0 1 20 0 L 466 0 A 20 20 0 0 1 486 20 L 486 10 L 0 10 Z" fill="#059669"/>
+    <!-- Badge & Title -->
+    <rect x="24" y="28" width="44" height="28" rx="8" fill="#D1FAE5"/>
+    <text x="46" y="47" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#059669;">03</text>
+    <text x="80" y="50" class="card-title">재료역학</text>
+    <text x="80" y="71" class="card-sub">Mechanics of Materials · 강도와 열처리</text>
+    <!-- Vector Icon: Stress-Strain Bar -->
+    <g transform="translate(382, 24)">
+      <rect x="0" y="0" width="80" height="62" rx="12" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2"/>
+      <rect x="24" y="23" width="32" height="16" rx="2" fill="#A7F3D0" stroke="#059669" stroke-width="1.8"/>
+      <line x1="8" y1="31" x2="22" y2="31" stroke="#059669" stroke-width="2.2"/>
+      <polygon points="12,27 6,31 12,35" fill="#059669"/>
+      <line x1="58" y1="31" x2="72" y2="31" stroke="#059669" stroke-width="2.2"/>
+      <polygon points="68,27 74,31 68,35" fill="#059669"/>
+      <text x="40" y="53" text-anchor="middle" style="font-size:9px;font-weight:700;fill:#047857;">σ = P / A</text>
+    </g>
+    <line x1="24" y1="100" x2="462" y2="100" stroke="#F1F5F9" stroke-width="1.5"/>
+
+    <!-- Formula 1 -->
+    <rect x="24" y="118" width="438" height="72" rx="12" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="40" y="142" class="formula-label">수직 응력</text>
+    <text x="40" y="172" class="formula-expr" fill="#065F46">σ = P / A</text>
+    <text x="446" y="170" text-anchor="end" class="formula-note">하중(N) / 단면적(mm²)</text>
+
+    <!-- Formula 2 -->
+    <rect x="24" y="202" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="226" class="formula-label">탄성계수 (훅의 법칙)</text>
+    <text x="40" y="256" class="formula-expr">E = σ / ε</text>
+    <text x="446" y="254" text-anchor="end" class="formula-note">ε: 변형률(ΔL/L)</text>
+
+    <!-- Formula 3 -->
+    <rect x="24" y="286" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="310" class="formula-label">안전율</text>
+    <text x="40" y="340" class="formula-expr">S = 기준강도 / 허용응력</text>
+    <text x="446" y="338" text-anchor="end" class="formula-note">항상 1보다 큼</text>
+
+    <!-- Heat Treatment Comparison -->
+    <text x="24" y="392" style="font-size:15px;font-weight:700;fill:#059669;">▸ 열처리 4종 한줄 비교</text>
+    <g transform="translate(24, 406)">
+      <rect x="0" y="0" width="438" height="34" rx="8" fill="#ECFDF5"/>
+      <text x="16" y="22" class="tbl-cell-b" fill="#065F46">담금질</text>
+      <text x="92" y="22" class="formula-note">(급랭)</text>
+      <text x="158" y="22" class="tbl-cell">경도·강도 크게 상승 · 단 취성 증가</text>
+
+      <rect x="0" y="40" width="438" height="34" rx="8" fill="#F8FAFC"/>
+      <text x="16" y="62" class="tbl-cell-b">뜨임</text>
+      <text x="92" y="62" class="formula-note">(재가열)</text>
+      <text x="158" y="62" class="tbl-cell">담금질 후 취성 제거 · 인성 부여</text>
+
+      <rect x="0" y="80" width="438" height="34" rx="8" fill="#ECFDF5"/>
+      <text x="16" y="102" class="tbl-cell-b" fill="#065F46">풀림</text>
+      <text x="92" y="102" class="formula-note">(노랭)</text>
+      <text x="158" y="102" class="tbl-cell">조직 연화 · 잔류응력 제거 · 가공성↑</text>
+
+      <rect x="0" y="120" width="438" height="34" rx="8" fill="#F8FAFC"/>
+      <text x="16" y="142" class="tbl-cell-b">불림</text>
+      <text x="92" y="142" class="formula-note">(공랭)</text>
+      <text x="158" y="142" class="tbl-cell">결정립 미세화 · 조직 균질화 · 표준화</text>
+    </g>
+  </g>
+
+  <!-- ================= CARD 4: 기계요소 ================= -->
+  <g transform="translate(550, 774)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="20" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+    <path d="M 0 20 A 20 20 0 0 1 20 0 L 466 0 A 20 20 0 0 1 486 20 L 486 10 L 0 10 Z" fill="#4F46E5"/>
+    <!-- Badge & Title -->
+    <rect x="24" y="28" width="44" height="28" rx="8" fill="#E0E7FF"/>
+    <text x="46" y="47" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#4F46E5;">04</text>
+    <text x="80" y="50" class="card-title">기계요소</text>
+    <text x="80" y="71" class="card-sub">Machine Elements · 동력전달 핵심</text>
+    <!-- Vector Icon: Meshing Gears -->
+    <g transform="translate(382, 24)">
+      <rect x="0" y="0" width="80" height="62" rx="12" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1.2"/>
+      <!-- Gear 1 -->
+      <circle cx="31" cy="31" r="14" fill="none" stroke="#4F46E5" stroke-width="4" stroke-dasharray="6 4"/>
+      <circle cx="31" cy="31" r="9" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.8"/>
+      <circle cx="31" cy="31" r="3" fill="#4F46E5"/>
+      <!-- Gear 2 -->
+      <circle cx="56" cy="37" r="10" fill="none" stroke="#6366F1" stroke-width="3.5" stroke-dasharray="5 3"/>
+      <circle cx="56" cy="37" r="6" fill="#EEF2FF" stroke="#6366F1" stroke-width="1.6"/>
+      <circle cx="56" cy="37" r="2.2" fill="#6366F1"/>
+    </g>
+    <line x1="24" y1="100" x2="462" y2="100" stroke="#F1F5F9" stroke-width="1.5"/>
+
+    <!-- Formula 1 -->
+    <rect x="24" y="118" width="438" height="72" rx="12" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1"/>
+    <text x="40" y="142" class="formula-label">전달 토크</text>
+    <text x="40" y="172" class="formula-expr" fill="#3730A3">T = 9550 × P / N</text>
+    <text x="446" y="170" text-anchor="end" class="formula-note">P(kW), N(rpm) → N·m</text>
+
+    <!-- Formula 2 -->
+    <rect x="24" y="202" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="226" class="formula-label">원주 속도</text>
+    <text x="40" y="256" class="formula-expr">v = πDN / 60</text>
+    <text x="446" y="254" text-anchor="end" class="formula-note">D(m), N(rpm) → m/s</text>
+
+    <!-- Formula 3 -->
+    <rect x="24" y="286" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="310" class="formula-label">기어 모듈</text>
+    <text x="40" y="340" class="formula-expr">m = D / Z</text>
+    <text x="446" y="338" text-anchor="end" class="formula-note">피치원 지름 / 잇수</text>
+
+    <!-- Key Elements Summary -->
+    <text x="24" y="392" style="font-size:15px;font-weight:700;fill:#4F46E5;">▸ 나사 · 기어 · 베어링 핵심 요약</text>
+    <g transform="translate(24, 406)">
+      <rect x="0" y="0" width="438" height="46" rx="10" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1"/>
+      <rect x="12" y="11" width="60" height="24" rx="6" fill="#4F46E5"/>
+      <text x="42" y="28" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#FFFFFF;">나사</text>
+      <text x="86" y="28" class="tbl-cell">리드(L) = 줄 수(n) × 피치(P) · 1회전 시 이동 거리</text>
+
+      <rect x="0" y="54" width="438" height="46" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <rect x="12" y="65" width="60" height="24" rx="6" fill="#4F46E5"/>
+      <text x="42" y="82" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#FFFFFF;">기어</text>
+      <text x="86" y="82" class="tbl-cell">모듈(m) 동일해야 맞물림 · 중심거리 a = m(Z₁+Z₂)/2</text>
+
+      <rect x="0" y="108" width="438" height="46" rx="10" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1"/>
+      <rect x="12" y="119" width="60" height="24" rx="6" fill="#4F46E5"/>
+      <text x="42" y="136" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#FFFFFF;">베어링</text>
+      <text x="86" y="136" class="tbl-cell">구름(저마찰·고속) vs 미끄럼(고하중·정숙·충격흡수)</text>
+    </g>
+  </g>
+
+  
+  <!-- Footer -->
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ 단위 통일 필수: 절대온도(K), 길이(m), 힘(N), 동력(kW), 회전수(rpm)</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 학습 도식 · Vector Edition</text>
+
+</svg>

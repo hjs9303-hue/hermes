@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 716" width="800" height="716">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="716" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="800" height="7" fill="#DC2626"/>
+  <rect x="32" y="24" width="126" height="26" rx="13" fill="#DC2626"/>
+  <text x="95" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">공식 요약 12</text>
+  <text x="768" y="42" text-anchor="end" font-size="12" font-weight="700" fill="#64748B">study_machine_calc_80q 연계</text>
+  <text x="32" y="92" font-size="30" font-weight="700" fill="#0F172A">열역학 핵심 공식 시트</text>
+  <text x="32" y="118" font-size="14" fill="#475569">시험 직전 1분 스캔 · 핵심 방정식 &amp; 단위 체크</text>
+  <line x1="32" y1="132" x2="768" y2="132" stroke="#E2E8F0" stroke-width="1.5"/>
+  
+  <g transform="translate(32, 148)">
+    <rect width="736" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#DC2626"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">이상기체 상태방정식</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">PV = nRT  (P₁V₁/T₁ = P₂V₂/T₂)</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">T는 반드시 절대온도 K (+273)</text>
+  </g>
+  <g transform="translate(32, 232)">
+    <rect width="736" height="72" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#DC2626"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">열역학 제1법칙 (에너지 보존)</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">Q = ΔU + W</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">등온: ΔU=0 / 단열: Q=0 / 정적: W=0</text>
+  </g>
+  <g transform="translate(32, 316)">
+    <rect width="736" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#DC2626"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">카르노 이상 열효율</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">η = 1 − T₂ / T₁</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">섭씨(℃) 대입 금지!</text>
+  </g>
+  <g transform="translate(32, 400)">
+    <rect width="736" height="72" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#DC2626"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">오토 사이클 열효율</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">η = 1 − 1 / ε^(k−1)</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">압축비(ε)·비열비(k) 클수록↑</text>
+  </g>
+  <g transform="translate(32, 484)">
+    <rect width="736" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#DC2626"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">비열 관계 (마이어 식)</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">Cₚ − Cᵥ = R   |   k = Cₚ / Cᵥ</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">항상 Cₚ > Cᵥ, k > 1</text>
+  </g>
+  <g transform="translate(32, 568)">
+    <rect width="736" height="72" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#DC2626"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">엔트로피 변화</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">ΔS = ∫ dQ / T</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">가역 단열 = 등엔트로피(ΔS=0)</text>
+  </g>
+  <line x1="32" y1="670" x2="768" y2="670" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="32" y="696" font-size="12" fill="#64748B">※ 단위 체크: 절대온도(K), 열량·일(kJ), 압력(kPa), 비열비(공기≈1.4)</text>
+</svg>

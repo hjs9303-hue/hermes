@@ -1,0 +1,228 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .mono { font-family: 'Noto Sans Mono CJK KR', 'DejaVu Sans Mono', monospace; }
+      .title { font-size: 36px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16.5px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; letter-spacing: 0.2px; }
+      .card-title { font-size: 24px; font-weight: 700; fill: #0F172A; }
+      .card-sub { font-size: 13px; font-weight: 500; fill: #64748B; }
+      .formula-label { font-size: 13.5px; font-weight: 600; fill: #334155; }
+      .formula-expr { font-size: 18px; font-weight: 700; fill: #0F172A; }
+      .formula-note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .tbl-head { font-size: 14.5px; font-weight: 700; fill: #FFFFFF; }
+      .tbl-cell { font-size: 13.5px; font-weight: 400; fill: #1E293B; }
+      .tbl-cell-b { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-4%" y="-2%" width="108%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrowNavy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#1E3A5F"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <!-- Header -->
+  <rect x="0" y="0" width="1080" height="8" fill="#1E3A5F"/>
+  <rect x="44" y="28" width="138" height="28" rx="14" fill="#1E3A5F"/>
+  <text x="113.0" y="46.5" text-anchor="middle" class="pill-text">법령 · 부교공 면접</text>
+  <text x="1036" y="47" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 1차 벡터 도식</text>
+  <text x="44" y="102" class="title">법령 핵심 비교 &amp; 면접 3단 구조도</text>
+  <text x="44" y="131" class="subtitle">철도안전법 vs 도시철도법 · 부산교통공사 면접 답변 템플릿</text>
+  <line x1="44" y1="146" x2="1036" y2="146" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- ================= UPPER HALF: 법령 비교표 ================= -->
+  <g transform="translate(44, 168)">
+    <rect x="0" y="0" width="10" height="28" rx="4" fill="#1E3A5F"/>
+    <text x="20" y="23" style="font-size:22px;font-weight:700;fill:#0F172A;">상단 · 철도안전법 vs 도시철도법 핵심 비교</text>
+    <text x="992" y="22" text-anchor="end" style="font-size:13px;font-weight:600;fill:#64748B;">법령 개념 구분 중심 (처벌 수치 제외)</text>
+
+    <!-- Comparison Table Card -->
+    <g transform="translate(0, 42)" filter="url(#cardShadow)">
+      <rect width="992" height="416" rx="18" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+      <!-- Table Header -->
+      <path d="M 0 18 A 18 18 0 0 1 18 0 L 974 0 A 18 18 0 0 1 992 18 L 992 54 L 0 54 Z" fill="#1E3A5F"/>
+      <rect x="596" y="0" width="396" height="54" rx="0" fill="#0F766E"/>
+      <path d="M 974 0 A 18 18 0 0 1 992 18 L 992 54 L 974 54 Z" fill="#0F766E"/>
+      <line x1="200" y1="0" x2="200" y2="416" stroke="#CBD5E1" stroke-width="1.2"/>
+      <line x1="596" y1="0" x2="596" y2="416" stroke="#CBD5E1" stroke-width="1.2"/>
+
+      <text x="100" y="34" text-anchor="middle" style="font-size:16px;font-weight:700;fill:#FFFFFF;">구분</text>
+      <text x="398" y="34" text-anchor="middle" style="font-size:16.5px;font-weight:700;fill:#FFFFFF;">철도안전법</text>
+      <text x="794" y="34" text-anchor="middle" style="font-size:16.5px;font-weight:700;fill:#FFFFFF;">도시철도법</text>
+
+      <!-- Row 1: 목적 -->
+      <rect x="1" y="54" width="198" height="72" fill="#F8FAFC"/>
+      <text x="100" y="96" text-anchor="middle" style="font-size:15px;font-weight:700;fill:#0F172A;">입법 목적</text>
+      <text x="224" y="84" class="tbl-cell-b" fill="#1E3A5F">철도 안전 확보 및 사고 예방</text>
+      <text x="224" y="109" class="tbl-cell" fill="#475569">안전관리체계 확립 · 철도 운행질서 유지</text>
+      <text x="620" y="84" class="tbl-cell-b" fill="#0F766E">도시철도 건설 · 운영 원활화</text>
+      <text x="620" y="109" class="tbl-cell" fill="#475569">도시교통 편의 증진 · 지역사회 발전</text>
+      <line x1="0" y1="126" x2="992" y2="126" stroke="#E2E8F0" stroke-width="1.2"/>
+
+      <!-- Row 2: 적용·핵심 범위 -->
+      <rect x="1" y="127" width="198" height="72" fill="#FFFFFF"/>
+      <text x="100" y="169" text-anchor="middle" style="font-size:15px;font-weight:700;fill:#0F172A;">적용·핵심 범위</text>
+      <text x="224" y="157" class="tbl-cell-b" fill="#1E3A5F">철도시설 · 차량 · 운전 · 안전 전반</text>
+      <text x="224" y="182" class="tbl-cell" fill="#475569">종사자·운영기관·여객의 안전 준수 의무</text>
+      <text x="620" y="157" class="tbl-cell-b" fill="#0F766E">노선 · 운임 · 시설 · 운영 전반</text>
+      <text x="620" y="182" class="tbl-cell" fill="#475569">도시철도망 계획 · 건설 · 운송사업 운영</text>
+      <line x1="0" y1="199" x2="992" y2="199" stroke="#E2E8F0" stroke-width="1.2"/>
+
+      <!-- Row 3: 주요 안전/기준 키워드 -->
+      <rect x="1" y="200" width="198" height="76" fill="#F8FAFC"/>
+      <text x="100" y="244" text-anchor="middle" style="font-size:15px;font-weight:700;fill:#0F172A;">핵심 키워드</text>
+      <!-- Pills Left -->
+      <rect x="220" y="213" width="108" height="24" rx="12" fill="#DBEAFE"/>
+      <text x="274" y="230" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#1E40AF;">안전관리체계</text>
+      <rect x="336" y="213" width="100" height="24" rx="12" fill="#DBEAFE"/>
+      <text x="386" y="230" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#1E40AF;">종사자 자격</text>
+      <rect x="444" y="213" width="84" height="24" rx="12" fill="#FEE2E2"/>
+      <text x="486" y="230" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#B91C1C;">음주제한</text>
+      <rect x="220" y="243" width="84" height="24" rx="12" fill="#DBEAFE"/>
+      <text x="262" y="260" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#1E40AF;">신호준수</text>
+      <rect x="312" y="243" width="110" height="24" rx="12" fill="#DBEAFE"/>
+      <text x="367" y="260" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#1E40AF;">안전운행 기준</text>
+
+      <!-- Pills Right -->
+      <rect x="616" y="213" width="100" height="24" rx="12" fill="#D1FAE5"/>
+      <text x="666" y="230" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#065F46;">노선 · 운임</text>
+      <rect x="724" y="213" width="88" height="24" rx="12" fill="#D1FAE5"/>
+      <text x="768" y="230" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#065F46;">시설기준</text>
+      <rect x="820" y="213" width="88" height="24" rx="12" fill="#D1FAE5"/>
+      <text x="864" y="230" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#065F46;">여객편의</text>
+      <rect x="616" y="243" width="88" height="24" rx="12" fill="#D1FAE5"/>
+      <text x="660" y="260" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#065F46;">운영책임</text>
+      <rect x="712" y="243" width="112" height="24" rx="12" fill="#D1FAE5"/>
+      <text x="768" y="260" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#065F46;">운송사업 관리</text>
+      <line x1="0" y1="276" x2="992" y2="276" stroke="#E2E8F0" stroke-width="1.2"/>
+
+      <!-- Row 4: 기관사 관점 -->
+      <rect x="1" y="277" width="198" height="68" fill="#FFFFFF"/>
+      <text x="100" y="317" text-anchor="middle" style="font-size:15px;font-weight:700;fill:#0F172A;">기관사 관점</text>
+      <text x="224" y="307" class="tbl-cell">운전면허·적성검사·신체검사 및</text>
+      <text x="224" y="330" class="tbl-cell">운행 중 금지행위·사고 보고 절차 숙지</text>
+      <text x="620" y="307" class="tbl-cell">노선·역사·차량 운영기준 이해 및</text>
+      <text x="620" y="330" class="tbl-cell">승객 안전·편의 서비스와 운송책임 이행</text>
+      <line x1="0" y1="345" x2="992" y2="345" stroke="#E2E8F0" stroke-width="1.2"/>
+
+      <!-- Row 5: 시험 구분 포인트 -->
+      <rect x="1" y="346" width="198" height="69" fill="#F8FAFC"/>
+      <text x="100" y="386" text-anchor="middle" style="font-size:15px;font-weight:700;fill:#0F172A;">암기 구분 포인트</text>
+      <text x="224" y="386" class="tbl-cell-b" fill="#1E3A5F">“사고 예방 · 운행 안전 기준 · 종사자 의무”</text>
+      <text x="620" y="386" class="tbl-cell-b" fill="#0F766E">“노선·시설·운임 · 여객편의 · 운영책임”</text>
+    </g>
+
+    <!-- Mandatory Footnote Caution Box -->
+    <rect x="0" y="476" width="992" height="54" rx="12" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="24" y="509" style="font-size:14.5px;font-weight:700;fill:#92400E;">※ 세부 처벌 수치·개정 기준은 최신 법령 원문(국가법령정보센터)으로 최종 확인하세요.</text>
+    <text x="968" y="508" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#B45309;">law.go.kr</text>
+  </g>
+
+  <line x1="44" y1="734" x2="1036" y2="734" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="6 6"/>
+
+  <!-- ================= LOWER HALF: 부교공 면접 3단 답변 구조도 ================= -->
+  <g transform="translate(44, 758)">
+    <rect x="0" y="0" width="10" height="28" rx="4" fill="#2563EB"/>
+    <text x="20" y="23" style="font-size:22px;font-weight:700;fill:#0F172A;">하단 · 부산교통공사 면접 답변 3단 구조도</text>
+    <text x="992" y="22" text-anchor="end" style="font-size:13px;font-weight:600;fill:#64748B;">목표 분량 약 50~65초 · 두괄식 답변</text>
+
+    <!-- Chevron 3-Step Flow -->
+    <g transform="translate(0, 50)" filter="url(#cardShadow)">
+      <!-- Chevron 1: 결론 -->
+      <polygon points="0,0 306,0 344,78 306,156 0,156" fill="#1E3A5F"/>
+      <rect x="28" y="22" width="70" height="26" rx="13" fill="#38BDF8"/>
+      <text x="63" y="40" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#0F172A;">약 10초</text>
+      <text x="28" y="84" style="font-size:28px;font-weight:700;fill:#FFFFFF;">1. 결론</text>
+      <text x="28" y="114" style="font-size:14.5px;font-weight:400;fill:#E2E8F0;">핵심 답을 첫 문장에 명확히</text>
+      <text x="28" y="136" style="font-size:13px;font-weight:600;fill:#7DD3FC;">“저는 ~라고 생각합니다.”</text>
+
+      <!-- Chevron 2: 근거 -->
+      <polygon points="322,0 634,0 672,78 634,156 322,156 360,78" fill="#2563EB"/>
+      <rect x="382" y="22" width="84" height="26" rx="13" fill="#BFDBFE"/>
+      <text x="424" y="40" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#1E3A8A;">30~40초</text>
+      <text x="382" y="84" style="font-size:28px;font-weight:700;fill:#FFFFFF;">2. 근거</text>
+      <text x="382" y="114" style="font-size:14.5px;font-weight:400;fill:#EFF6FF;">경험 · 규정 · 수치로 설득</text>
+      <text x="382" y="136" style="font-size:13px;font-weight:600;fill:#DBEAFE;">“구체적 행동·결과를 1가지”</text>
+
+      <!-- Chevron 3: 적용 -->
+      <polygon points="650,0 992,0 992,156 650,156 688,78" fill="#059669"/>
+      <rect x="712" y="22" width="70" height="26" rx="13" fill="#A7F3D0"/>
+      <text x="747" y="40" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#065F46;">약 15초</text>
+      <text x="712" y="84" style="font-size:28px;font-weight:700;fill:#FFFFFF;">3. 적용</text>
+      <text x="712" y="114" style="font-size:14.5px;font-weight:400;fill:#ECFDF5;">부교공 직무 기여 연결</text>
+      <text x="712" y="136" style="font-size:13px;font-weight:600;fill:#D1FAE5;">“안전운행 · 시민서비스 실현”</text>
+    </g>
+
+    <!-- 2x2 Question-Type Mapping Grid -->
+    <text x="0" y="246" style="font-size:17px;font-weight:700;fill:#0F172A;">▸ 질문 유형별 3단 매핑 가이드</text>
+
+    <!-- Type 1: 인성/경험형 -->
+    <g transform="translate(0, 264)" filter="url(#cardShadow)">
+      <rect width="484" height="156" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+      <rect x="0" y="0" width="8" height="156" rx="4" fill="#1E3A5F"/>
+      <text x="26" y="34" style="font-size:17px;font-weight:700;fill:#1E3A5F;">인성 · 경험형</text>
+      <text x="462" y="32" text-anchor="end" style="font-size:12px;font-weight:600;fill:#64748B;">갈등·협업·성취</text>
+      <text x="26" y="66" class="tbl-cell"><tspan font-weight="700" fill="#1E3A5F">결론</tspan>  핵심 태도·강점을 한 줄로 선언</text>
+      <text x="26" y="96" class="tbl-cell"><tspan font-weight="700" fill="#2563EB">근거</tspan>  실제 상황·내 행동·결과(STAR 요약)</text>
+      <text x="26" y="126" class="tbl-cell"><tspan font-weight="700" fill="#059669">적용</tspan>  동료 소통·책임감 있는 기관사 태도</text>
+    </g>
+
+    <!-- Type 2: 상황대처형 -->
+    <g transform="translate(508, 264)" filter="url(#cardShadow)">
+      <rect width="484" height="156" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+      <rect x="0" y="0" width="8" height="156" rx="4" fill="#DC2626"/>
+      <text x="26" y="34" style="font-size:17px;font-weight:700;fill:#B91C1C;">상황대처형</text>
+      <text x="462" y="32" text-anchor="end" style="font-size:12px;font-weight:600;fill:#64748B;">이례상황·민원·고장</text>
+      <text x="26" y="66" class="tbl-cell"><tspan font-weight="700" fill="#1E3A5F">결론</tspan>  승객 안전 최우선 원칙 즉시 제시</text>
+      <text x="26" y="96" class="tbl-cell"><tspan font-weight="700" fill="#2563EB">근거</tspan>  매뉴얼 준수 → 관제 보고 → 초동 조치</text>
+      <text x="26" y="126" class="tbl-cell"><tspan font-weight="700" fill="#059669">적용</tspan>  침착한 안내방송 · 재발 방지 점검</text>
+    </g>
+
+    <!-- Type 3: 직무/법령형 -->
+    <g transform="translate(0, 440)" filter="url(#cardShadow)">
+      <rect width="484" height="156" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+      <rect x="0" y="0" width="8" height="156" rx="4" fill="#2563EB"/>
+      <text x="26" y="34" style="font-size:17px;font-weight:700;fill:#1D4ED8;">직무 · 법령형</text>
+      <text x="462" y="32" text-anchor="end" style="font-size:12px;font-weight:600;fill:#64748B;">규정·기계·운전</text>
+      <text x="26" y="66" class="tbl-cell"><tspan font-weight="700" fill="#1E3A5F">결론</tspan>  핵심 기준·안전 원칙 먼저 정리</text>
+      <text x="26" y="96" class="tbl-cell"><tspan font-weight="700" fill="#2563EB">근거</tspan>  철도안전법/도시철도법 · 핵심 원리</text>
+      <text x="26" y="126" class="tbl-cell"><tspan font-weight="700" fill="#059669">적용</tspan>  운행 전 점검 · 정시/안전 운행 실천</text>
+    </g>
+
+    <!-- Type 4: 시사/가치관형 -->
+    <g transform="translate(508, 440)" filter="url(#cardShadow)">
+      <rect width="484" height="156" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+      <rect x="0" y="0" width="8" height="156" rx="4" fill="#059669"/>
+      <text x="26" y="34" style="font-size:17px;font-weight:700;fill:#047857;">시사 · 가치관형</text>
+      <text x="462" y="32" text-anchor="end" style="font-size:12px;font-weight:600;fill:#64748B;">공공성·AI·탄소중립</text>
+      <text x="26" y="66" class="tbl-cell"><tspan font-weight="700" fill="#1E3A5F">결론</tspan>  본인 입장·방향성을 흔들림 없이 제시</text>
+      <text x="26" y="96" class="tbl-cell"><tspan font-weight="700" fill="#2563EB">근거</tspan>  기대효과와 우려점(균형 시각) 제시</text>
+      <text x="26" y="126" class="tbl-cell"><tspan font-weight="700" fill="#059669">적용</tspan>  공공성·친환경·교통공사 미래 비전</text>
+    </g>
+  </g>
+
+  
+  <!-- Footer -->
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ 면접 체크: 말투는 차분하고 단정하게, 첫 문장(결론)에 힘을 실어 전달해요</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 학습 도식 · Vector Edition</text>
+
+</svg>

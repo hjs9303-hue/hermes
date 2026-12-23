@@ -1,0 +1,1 @@
+{"ticker": "NVDA", "current_price": 239.36090936894644, "daily_supports": [175.0, 215.42], "daily_resistances": [251.33, 240.0], "weekly_support": 170.0, "weekly_resistance": 250.0, "monthly_support": 165.0, "monthly_resistance": 245.0, "ylim": [150, 250], "xlim": [0, 183], "last_x": 183, "plot_bbox": {"left": 0.08, "right": 0.92, "top": 0.88, "bottom": 0.62}}

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">기계요소 함정 7선</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">기계 함정 50선에서 선별 · 암기 문구</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">다중나사 리드 계산</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">두 줄이면 두 배 전진</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">나사 자립 조건 방향</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">리드각 작아야 안 풀린다</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">기어 잇수·회전수 관</text>
+<text x="74" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">계</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">큰 기어는 천천히 돈다</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">외접 기어 중심거리</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">지름이 아니라 반지름 합</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">볼 vs 롤러 수명 </text>
+<text x="74" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">지수</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">볼3 · 롤러3분의10</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">토크 9550 공식 </text>
+<text x="486" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">단위</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">9550 = kW·rpm</text>
+<text x="486" y="860" font-family="sans-serif" font-size="28" fill="#111111"> 짝</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">원주속도 지름 단위</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">D는 미터(m)로!</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 암기 문구 먼저 · 함정: 단위·방향 뒤집기</text></svg>

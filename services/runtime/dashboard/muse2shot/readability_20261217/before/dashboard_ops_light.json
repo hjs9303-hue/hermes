@@ -1,0 +1,20 @@
+{
+ "theme": "light",
+ "scrollW": 390,
+ "innerW": 390,
+ "items": [
+  {
+   "kind": "span",
+   "text": "검증 완료",
+   "cls": "",
+   "id": "ops-backup-proof",
+   "color": "#10b981",
+   "bg": "#faf6ef",
+   "ratio": 2.35,
+   "need": 4.5,
+   "size": 14,
+   "shadow": ""
+  }
+ ],
+ "total": 1
+}

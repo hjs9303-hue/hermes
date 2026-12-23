@@ -1,0 +1,408 @@
+{
+ "2026-12-11": {
+  "date": "2026-12-11",
+  "version": "v2026.12.11",
+  "created": 52,
+  "created_done": 52,
+  "done": 43,
+  "fast_done": 10,
+  "evidence_ok": 0,
+  "patch_lines": [
+   "음악앱 외부공유 안전판 및 차트 자동갱신",
+   "공부앱_오늘_화면_정리_및_팁_랜덤_순환",
+   "auto_조판_2026-12-11_뮤즈_공부앱_화면점검_정리"
+  ],
+  "score_parts": {
+   "completion": 30.0,
+   "fast": 19.2,
+   "evidence": 0.0
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10
+  },
+  "score": 75.7,
+  "score_scaled": true,
+  "bottleneck": {
+   "key": "evidence",
+   "label": "증거 충족률",
+   "deduct": 10.0
+  }
+ },
+ "2026-12-12": {
+  "date": "2026-12-12",
+  "version": "v2026.12.12",
+  "created": 3,
+  "created_done": 2,
+  "done": 0,
+  "fast_done": 0,
+  "evidence_ok": 0,
+  "patch_lines": [],
+  "score_parts": {
+   "completion": 20.0,
+   "fast": 0.0,
+   "evidence": 0.0
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10
+  },
+  "score": 30.8,
+  "score_scaled": true,
+  "bottleneck": {
+   "key": "fast",
+   "label": "1분 안 완료",
+   "deduct": 25.0
+  }
+ },
+ "2026-12-13": {
+  "date": "2026-12-13",
+  "version": "v2026.12.13",
+  "created": 1,
+  "created_done": 1,
+  "done": 0,
+  "fast_done": 0,
+  "evidence_ok": 0,
+  "patch_lines": [],
+  "score_parts": {
+   "completion": 30.0,
+   "fast": 0.0,
+   "evidence": 0.0
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10
+  },
+  "score": 46.2,
+  "score_scaled": true,
+  "bottleneck": {
+   "key": "fast",
+   "label": "1분 안 완료",
+   "deduct": 25.0
+  }
+ },
+ "2026-12-14": {
+  "date": "2026-12-14",
+  "version": "v2026.12.14",
+  "created": 107,
+  "created_done": 107,
+  "done": 109,
+  "fast_done": 11,
+  "evidence_ok": 105,
+  "patch_lines": [
+   "auto_ops_261214_nas_1tb_cleanup_plan_NAS_1_3_1_5TB_정리_후보_백업_분리_목록_추출_삭제_금지_제안",
+   "감시_자동화_생존_감시_조용히_죽은_타이머_서비스를_잡아내기",
+   "입구_자동_티켓_거름망_근거_중복_검사_통과한_것만_대기에_넣기"
+  ],
+  "snapshot": {
+   "timers": 91,
+   "warnings": 0,
+   "measured_at": "2026-12-15T08:56:08+09:00"
+  },
+  "score_parts": {
+   "completion": 30.0,
+   "fast": 22.5,
+   "evidence": 9.6,
+   "warning": 20,
+   "timer": 7.1
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 89.2,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "timer",
+   "label": "타이머 정리",
+   "deduct": 7.9
+  }
+ },
+ "2026-12-15": {
+  "date": "2026-12-15",
+  "version": "v2026.12.15",
+  "created": 2,
+  "created_done": 2,
+  "done": 0,
+  "fast_done": 0,
+  "evidence_ok": 0,
+  "patch_lines": [],
+  "snapshot": {
+   "timers": 93,
+   "warnings": 0,
+   "measured_at": "2026-12-16T03:08:57+09:00"
+  },
+  "score_parts": {
+   "completion": 30.0,
+   "fast": 0.0,
+   "evidence": 0.0,
+   "warning": 20,
+   "timer": 6.4
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 56.4,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "fast",
+   "label": "1분 안 완료",
+   "deduct": 25.0
+  }
+ },
+ "2026-12-16": {
+  "date": "2026-12-16",
+  "version": "v2026.12.16",
+  "created": 1,
+  "created_done": 0,
+  "done": 0,
+  "fast_done": 0,
+  "evidence_ok": 0,
+  "patch_lines": [],
+  "snapshot": {
+   "timers": 93,
+   "warnings": 0,
+   "measured_at": "2026-12-17T03:08:35+09:00"
+  },
+  "score_parts": {
+   "completion": 0.0,
+   "fast": 0.0,
+   "evidence": 0.0,
+   "warning": 20,
+   "timer": 6.4
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 26.4,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "completion",
+   "label": "완료율",
+   "deduct": 30.0
+  }
+ },
+ "2026-12-17": {
+  "date": "2026-12-17",
+  "version": "v2026.12.17",
+  "created": 105,
+  "created_done": 98,
+  "done": 31,
+  "fast_done": 6,
+  "evidence_ok": 23,
+  "patch_lines": [
+   "자동 복구와 좀비 선점 회수",
+   "교번앱 달력 칸 하루 뒤 검사 실패 복구 (261216-20)",
+   "[공부앱] 실시간 정보 3종 연동 (부교공 공고감시 · 법령개정 API · 실시간 취약단원)"
+  ],
+  "snapshot": {
+   "timers": 87,
+   "warnings": 1,
+   "measured_at": "2026-12-18T03:46:15+09:00"
+  },
+  "score_parts": {
+   "completion": 28.0,
+   "fast": 20.2,
+   "evidence": 7.4,
+   "warning": 16,
+   "timer": 8.6
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 80.2,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "timer",
+   "label": "타이머 정리",
+   "deduct": 6.4
+  }
+ },
+ "2026-12-18": {
+  "date": "2026-12-18",
+  "version": "v2026.12.18",
+  "created": 80,
+  "created_done": 78,
+  "done": 135,
+  "fast_done": 18,
+  "evidence_ok": 125,
+  "patch_lines": [
+   "[제안자동투입] 2026-12-18_keyring_2_배포전_UI게이트_잠금앱_",
+   "2026-12-18_keyring_3_261217-OS06_다음개선_개인_보안_위험_감시",
+   "[총괄팀] 주기별 0원 프로젝트·4분면 자동정리 + 상태기반 총괄팀 병렬배분 루틴"
+  ],
+  "snapshot": {
+   "timers": 85,
+   "warnings": 0,
+   "measured_at": "2026-12-19T07:03:58+09:00"
+  },
+  "score_parts": {
+   "completion": 29.2,
+   "fast": 21.7,
+   "evidence": 9.3,
+   "warning": 20,
+   "timer": 9.4
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 89.6,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "timer",
+   "label": "타이머 정리",
+   "deduct": 5.6
+  }
+ },
+ "2026-12-19": {
+  "date": "2026-12-19",
+  "version": "v2026.12.19",
+  "created": 339,
+  "created_done": 334,
+  "done": 502,
+  "fast_done": 132,
+  "evidence_ok": 448,
+  "patch_lines": [
+   "규칙 전부 읽고 최신 구조로 중복 통합 정리, 애매한 문구 풀어쓰기",
+   "[구조] 티켓 프로젝트별 통합·선행후행 구분 주기 자동화",
+   "[자동검사] 음악앱 고장 발견"
+  ],
+  "snapshot": {
+   "timers": 85,
+   "warnings": 0,
+   "measured_at": "2026-12-20T22:38:28+09:00"
+  },
+  "score_parts": {
+   "completion": 29.6,
+   "fast": 18.4,
+   "evidence": 8.9,
+   "warning": 20,
+   "timer": 9.4
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 86.3,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "fast",
+   "label": "1분 안 완료",
+   "deduct": 6.6
+  }
+ },
+ "2026-12-20": {
+  "date": "2026-12-20",
+  "version": "v2026.12.20",
+  "created": 1161,
+  "created_done": 1153,
+  "done": 1220,
+  "fast_done": 276,
+  "evidence_ok": 916,
+  "patch_lines": [
+   "추가 개선 2: 핵심 스크립트·앱 소스 GitHub 비공개 자동 백업 연동 (261219-924 연계·통합, 비밀키 제외)",
+   "제안함 200건·보류 32건 0토큰 자동 솎아내기 및 아카이브 정리",
+   "음악앱 CSS중복정리 검사도구가 포함표시 스타일블록에서 죽는 문제 고치기"
+  ],
+  "snapshot": {
+   "timers": 91,
+   "warnings": 2,
+   "measured_at": "2026-12-21T13:40:04+09:00"
+  },
+  "score_parts": {
+   "completion": 29.8,
+   "fast": 19.3,
+   "evidence": 7.5,
+   "warning": 12,
+   "timer": 7.1
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 75.8,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "warning",
+   "label": "경고(실패한 자동 일정)",
+   "deduct": 8
+  }
+ },
+ "2026-12-21": {
+  "date": "2026-12-21",
+  "version": "v2026.12.21",
+  "created": 501,
+  "created_done": 468,
+  "done": 653,
+  "fast_done": 214,
+  "evidence_ok": 577,
+  "patch_lines": [
+   "시한폭탄 D-day·1분 결재판·30일 자동퇴역·백업 복원 리허설 통합",
+   "`.bak_kr3_*` 백업이 정리 타이머에 즉시 쓸려간다 — 코드 수정 원본 복원 불가",
+   "0토큰 자동조율 3종 보강(선행완료 보류해제·파일 비겹침 판별·유령 quiet/human 복구)"
+  ],
+  "snapshot": {
+   "timers": 95,
+   "warnings": 1,
+   "measured_at": "2026-12-22T03:09:47+09:00"
+  },
+  "score_parts": {
+   "completion": 28.0,
+   "fast": 16.8,
+   "evidence": 8.8,
+   "warning": 16,
+   "timer": 5.6
+  },
+  "score_max_parts": {
+   "completion": 30,
+   "fast": 25,
+   "evidence": 10,
+   "warning": 20,
+   "timer": 15
+  },
+  "score": 75.3,
+  "score_scaled": false,
+  "bottleneck": {
+   "key": "timer",
+   "label": "타이머 정리",
+   "deduct": 9.4
+  },
+  "prev_bottleneck_line": "전일 병목 경고(실패한 자동 일정) 감점이 8점에서 4점으로 줄었습니다.",
+  "improvement": {
+   "created": false,
+   "lane": "대기",
+   "id": "261217-141",
+   "title": "타이머 묶기 3일 병행 뒤 전환해 70개 안쪽으로 줄이기 (261214-39 후속)",
+   "note": "같은 병목의 열린 일감이 이미 있어 새로 만들지 않고 연결했습니다."
+  },
+  "timeline_n": 24
+ }
+}

@@ -1,0 +1,248 @@
+{
+ "390": {
+  "status": 200,
+  "base": {
+   "textLen": 9337,
+   "elementCount": 1190,
+   "tabCount": 6,
+   "scrollW": 390,
+   "clientW": 390,
+   "links": 6,
+   "buttons": 19,
+   "fnActivate": "function",
+   "fnRenderPane": "function",
+   "fnToast": "function"
+  },
+  "styles": {
+   "body": {
+    "bg": "rgb(250, 249, 245)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "0px 0px 20px",
+    "disp": "block"
+   },
+   "header": {
+    "bg": "rgba(250, 249, 245, 0.97)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "12px 16px 10px",
+    "disp": "block"
+   },
+   "h1": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "700",
+    "radius": "0px",
+    "pad": "0px",
+    "disp": "block"
+   },
+   ".tabs": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "0px",
+    "disp": "flex"
+   },
+   ".tab": {
+    "bg": "rgb(26, 25, 21)",
+    "color": "rgb(255, 255, 255)",
+    "font": "12.16px",
+    "weight": "600",
+    "radius": "9px",
+    "pad": "8px 2px",
+    "disp": "block"
+   },
+   "button": {
+    "bg": "rgb(26, 25, 21)",
+    "color": "rgb(255, 255, 255)",
+    "font": "12.16px",
+    "weight": "600",
+    "radius": "9px",
+    "pad": "8px 2px",
+    "disp": "block"
+   },
+   ".card": null,
+   ".clock": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(156, 152, 137)",
+    "font": "10.56px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "0px",
+    "disp": "flex"
+   }
+  },
+  "tabs": {
+   "home": {
+    "click": "ok",
+    "textLen": 9337,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "tasks": {
+    "click": "ok",
+    "textLen": 7035,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "agents": {
+    "click": "ok",
+    "textLen": 3045,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "chat": {
+    "click": "ok",
+    "textLen": 6653,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "log": {
+    "click": "ok",
+    "textLen": 7311,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "system": {
+    "click": "ok",
+    "textLen": 1234,
+    "visiblePanes": 0,
+    "newErrors": 0
+   }
+  },
+  "errors": [],
+  "pageerrors": [],
+  "failedRequests": [],
+  "screenshot": "/home/fred9303/.hermes/scripts/ui_smoke_out/collab_19_before_390.png"
+ },
+ "1280": {
+  "status": 200,
+  "base": {
+   "textLen": 9620,
+   "elementCount": 1193,
+   "tabCount": 6,
+   "scrollW": 1280,
+   "clientW": 1280,
+   "links": 6,
+   "buttons": 19,
+   "fnActivate": "function",
+   "fnRenderPane": "function",
+   "fnToast": "function"
+  },
+  "styles": {
+   "body": {
+    "bg": "rgb(250, 249, 245)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "0px 0px 20px",
+    "disp": "block"
+   },
+   "header": {
+    "bg": "rgba(250, 249, 245, 0.97)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "12px 16px 10px",
+    "disp": "block"
+   },
+   "h1": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "700",
+    "radius": "0px",
+    "pad": "0px",
+    "disp": "block"
+   },
+   ".tabs": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(26, 25, 21)",
+    "font": "16px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "0px",
+    "disp": "flex"
+   },
+   ".tab": {
+    "bg": "rgb(26, 25, 21)",
+    "color": "rgb(255, 255, 255)",
+    "font": "12.16px",
+    "weight": "600",
+    "radius": "9px",
+    "pad": "8px 2px",
+    "disp": "block"
+   },
+   "button": {
+    "bg": "rgb(26, 25, 21)",
+    "color": "rgb(255, 255, 255)",
+    "font": "12.16px",
+    "weight": "600",
+    "radius": "9px",
+    "pad": "8px 2px",
+    "disp": "block"
+   },
+   ".card": null,
+   ".clock": {
+    "bg": "rgba(0, 0, 0, 0)",
+    "color": "rgb(156, 152, 137)",
+    "font": "10.56px",
+    "weight": "400",
+    "radius": "0px",
+    "pad": "0px",
+    "disp": "flex"
+   }
+  },
+  "tabs": {
+   "home": {
+    "click": "ok",
+    "textLen": 9620,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "tasks": {
+    "click": "ok",
+    "textLen": 6937,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "agents": {
+    "click": "ok",
+    "textLen": 3219,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "chat": {
+    "click": "ok",
+    "textLen": 6648,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "log": {
+    "click": "ok",
+    "textLen": 7308,
+    "visiblePanes": 0,
+    "newErrors": 0
+   },
+   "system": {
+    "click": "ok",
+    "textLen": 1244,
+    "visiblePanes": 0,
+    "newErrors": 0
+   }
+  },
+  "errors": [],
+  "pageerrors": [],
+  "failedRequests": [],
+  "screenshot": "/home/fred9303/.hermes/scripts/ui_smoke_out/collab_19_before_1280.png"
+ }
+}

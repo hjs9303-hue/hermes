@@ -1,0 +1,1 @@
+../validation/generate_prompt_sync_check.py

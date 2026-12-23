@@ -1,0 +1,42 @@
+{
+ "op": "set_item",
+ "target": "s2:bullets",
+ "deck_level": null,
+ "changed_regions": [
+  "s2:bullets"
+ ],
+ "unchanged_regions": 14,
+ "region_changed_detail": {
+  "items": [
+   [
+    "NCS 의사소통·수리·문제해결 — 5주",
+    "전공(철도차량·신호·운전이론) — 5주",
+    "법령(도시철도법·철도안전법) — 2주",
+    "매주 일요일 오답 100제 다시 풀기"
+   ],
+   [
+    "NCS 의사소통·수리·문제해결 — 5주",
+    "전공(철도차량·신호·운전이론) — 5주",
+    "법령(도시철도법·철도안전법) — 2주",
+    "매주 일요일 오답 50제만 다시 풀기"
+   ]
+  ]
+ },
+ "before_hash": "c4fc5d28545c6b7c",
+ "after_hash": "921e173e587c0783",
+ "version": 3,
+ "from_version": 2,
+ "deck": "study-plan-12w",
+ "request": {
+  "op": "set_item",
+  "region": "s2:bullets",
+  "index": 3,
+  "value": "매주 일요일 오답 50제만 다시 풀기",
+  "deck": "study-plan-12w"
+ },
+ "who": "pickle_2",
+ "note": "복습 분량을 100제에서 50제로 줄임",
+ "at": "2026-12-17T21:24:50+09:00",
+ "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v3/index.html",
+ "ok": true
+}

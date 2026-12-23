@@ -1,0 +1,295 @@
+/* 대시보드 새 디자인 (2026-12-13)
+   과거 층 위에 마지막으로 얹어 전체 모양을 하나로 다시 짠다.
+   종이 바탕 · 흰 상자 · 선과 화살표 도식 · 접기 토글 통일. */
+:root{
+  --rn-paper:#F6F2E9; --rn-card:#FFFFFF; --rn-ink:#1B1913; --rn-muted:#736E60;
+  --rn-line:#E7DFCE; --rn-soft:#FBF8F1; --rn-accent:#C25E3A; --rn-blue:#2F5D8C;
+  --rn-green:#2D6A4F; --rn-red:#B3261E; --rn-radius:20px;
+  --rn-shadow:0 3px 14px rgba(27,25,19,.06);
+}
+body{background:var(--rn-paper)!important;color:var(--rn-ink)!important;
+  font-family:Pretendard,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif!important;
+  -webkit-font-smoothing:antialiased}
+*{word-break:keep-all}
+
+/* ---------- 카드 통일: 겹겹 상자 없애기 ---------- */
+.card,.settings-card,.metric-card,.home-shortcuts,.diagram-hero,.structure-flow,.morning-summary,.super-app{
+  background:var(--rn-card)!important;border:1px solid var(--rn-line)!important;
+  border-radius:var(--rn-radius)!important;box-shadow:var(--rn-shadow)!important;
+  padding:16px!important;margin:0 0 12px!important;color:var(--rn-ink)!important}
+.card .card,.card .settings-card,.card .metric-card{
+  border:none!important;box-shadow:none!important;background:var(--rn-soft)!important;
+  border-radius:14px!important;padding:12px!important;margin:0 0 10px!important}
+.card-header{font-size:16px!important;font-weight:800!important;letter-spacing:-.02em;
+  color:var(--rn-ink)!important;margin:0 0 10px!important;display:flex;align-items:center;
+  gap:8px;flex-wrap:wrap;line-height:1.35}
+.card-header .fold-btn,.fold-btn,.rn-fold{
+  margin-left:auto!important;flex:0 0 auto;border:1px solid var(--rn-line)!important;
+  background:var(--rn-soft)!important;color:var(--rn-muted)!important;border-radius:999px!important;
+  padding:5px 13px!important;font-size:13px!important;font-weight:700!important;
+  min-height:32px!important;cursor:pointer;transition:background .2s,color .2s}
+.fold-btn:hover,.rn-fold:hover{background:var(--rn-paper)!important;color:var(--rn-ink)!important}
+.fold-btn::after,.rn-fold::after{content:"▾";display:inline-block;margin-left:5px;
+  transition:transform .25s ease;font-size:11px}
+.card.rn-folded .fold-btn::after,.card.folded .fold-btn::after,
+.rn-folded>.rn-fold::after{transform:rotate(-90deg)}
+.card{transition:box-shadow .25s ease}
+.card.rn-folded,.card.folded{padding-bottom:12px!important}
+.card.rn-folded>.card-header,.card.folded>.card-header{margin-bottom:0!important}
+
+/* ---------- 버튼·입력 통일 ---------- */
+button{font-family:inherit!important}
+.pill-btn,.btn-action{
+  border:1px solid var(--rn-line)!important;background:#fff!important;color:var(--rn-ink)!important;
+  border-radius:999px!important;padding:8px 15px!important;font-weight:700!important;
+  font-size:14px!important;min-height:40px!important;cursor:pointer;
+  transition:background .18s,border-color .18s,transform .12s}
+.pill-btn:active,.btn-action:active{transform:scale(.97)}
+.pill-btn.active,.pill-btn[aria-pressed="true"],.btn-action.active{
+  background:var(--rn-blue)!important;border-color:var(--rn-blue)!important;color:#fff!important}
+input,select,textarea{
+  border:1px solid var(--rn-line)!important;border-radius:14px!important;
+  background:var(--rn-soft)!important;color:var(--rn-ink)!important;
+  padding:11px 14px!important;font-size:16px!important;font-family:inherit!important}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--rn-blue);outline-offset:1px}
+
+/* ---------- 하단 6탭: 그대로, 모양만 새로 ---------- */
+#bottom-hub.bottom-hub,.tab-bar,.bottom-nav,#bottom-nav,nav.tab-bar{
+  background:rgba(255,255,255,.94)!important;backdrop-filter:blur(10px);
+  border-top:1px solid var(--rn-line)!important;box-shadow:0 -4px 18px rgba(27,25,19,.07)!important}
+#bottom-hub .hub-tab,.tab-bar button,.bottom-nav button,#bottom-nav button{
+  color:var(--rn-muted)!important;font-size:12.5px!important;font-weight:700!important;
+  background:none!important;border:none!important;transition:color .2s}
+#bottom-hub .hub-tab.active,.tab-bar button.active,.bottom-nav button.active,#bottom-nav button.active{
+  color:var(--rn-accent)!important}
+
+/* 떠다니는 물어보기 버튼: 검색·탭을 가리지 않게 작게 위로 */
+#hermes-chat-open.hermes-chat-fab,#ai-fab,.ai-fab,.chat-fab,#chat-fab,.floating-ai{
+  width:auto!important;height:auto!important;min-width:0!important;
+  padding:10px 16px!important;border-radius:999px!important;
+  background:var(--rn-ink)!important;color:#fff!important;font-size:13.5px!important;
+  font-weight:800!important;box-shadow:0 6px 18px rgba(27,25,19,.28)!important;
+  bottom:calc(84px + env(safe-area-inset-bottom,0px))!important;right:14px!important;z-index:60!important}
+
+/* ---------- 투자: 종목 칩 한 줄 가로 넘기기 ---------- */
+#tab-charts .rn-chiprow{
+  display:flex!important;flex-wrap:nowrap!important;gap:8px!important;overflow-x:auto;
+  padding:2px 2px 8px!important;margin:0 -2px 4px!important;scrollbar-width:none;
+  -webkit-overflow-scrolling:touch}
+#tab-charts .rn-chiprow::-webkit-scrollbar{display:none}
+#tab-charts .rn-chiprow>button,#tab-charts .rn-chiprow>a,#tab-charts .rn-chiprow>span{
+  flex:0 0 auto!important;min-height:38px!important;padding:7px 14px!important;
+  font-size:13.5px!important;border-radius:999px!important;white-space:nowrap}
+#tab-charts .rn-chiprow img{width:18px!important;height:18px!important;vertical-align:-4px}
+.rn-more-btn{display:flex;align-items:center;gap:8px;width:100%;border:1px dashed var(--rn-line);
+  background:var(--rn-soft);border-radius:14px;padding:10px 14px;font-size:13.5px;
+  font-weight:700;color:var(--rn-muted);cursor:pointer;min-height:42px;margin:2px 0 8px}
+.rn-more-btn .rn-arrow{margin-left:auto;transition:transform .25s}
+.rn-more-btn[aria-expanded="true"] .rn-arrow{transform:rotate(180deg)}
+.rn-hidden{display:none!important}
+
+/* ---------- 투자: 자산 개요 평평하게 ---------- */
+#tab-charts .inv-asset img{max-width:52px!important;max-height:52px!important;border-radius:14px}
+#tab-charts .inv-asset [class*="box"],#tab-charts .inv-asset [class*="card"]{
+  border:none!important;box-shadow:none!important}
+#tab-charts .inv-asset p{line-height:1.65!important;font-size:14.5px!important}
+
+/* ---------- 투자: 캔들 기간 버튼 한 줄 ---------- */
+#tab-charts .rn-periods{display:grid!important;grid-template-columns:repeat(5,1fr);gap:7px!important}
+#tab-charts .rn-periods>button{
+  min-height:42px!important;padding:8px 2px!important;font-size:13.5px!important;
+  border-radius:13px!important;white-space:nowrap;word-break:keep-all}
+#tab-charts .inv-candle canvas,#tab-charts .inv-candle svg{max-width:100%!important;height:auto}
+
+/* ---------- 오늘 흐름: 접힌 채로, 점이 흐르는 미니 도식 ---------- */
+.structure-flow.rn-folded>*:not(.sf-fold):not(h2):not(.rn-flowline){display:none!important}
+.rn-flowline{display:flex;align-items:center;gap:6px;margin:8px 2px 2px;
+  font-size:12px;font-weight:700;color:var(--rn-muted);flex-wrap:wrap}
+.rn-flowline .rn-node{border:1px solid var(--rn-line);background:var(--rn-soft);
+  border-radius:999px;padding:3px 10px;color:var(--rn-ink)}
+.rn-flowline .rn-link{position:relative;flex:1 1 14px;min-width:14px;height:0;
+  border-top:2px dashed var(--rn-line)}
+.rn-flowline .rn-link::after{content:"";position:absolute;top:-4px;left:0;width:6px;height:6px;
+  border-radius:50%;background:var(--rn-accent);animation:rn-flow 1.8s linear infinite}
+@keyframes rn-flow{from{left:0;opacity:0}15%{opacity:1}85%{opacity:1}to{left:calc(100% - 6px);opacity:0}}
+
+/* 홈 바로가기 상자: 눌림 반응과 화살표 점 */
+.home-shortcuts .hs-box{transition:transform .15s,border-color .2s,box-shadow .2s}
+.home-shortcuts .hs-box:active{transform:scale(.98)}
+.home-shortcuts .hs-box:hover{box-shadow:var(--rn-shadow)}
+
+/* 도식 그림 노드 */
+.diagram-node{transition:transform .15s,border-color .2s}
+.diagram-node:active{transform:scale(.97)}
+
+/* 등장 애니메이션: 카드가 살짝 떠오르며 나타남 */
+@keyframes rn-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.rn-rise{animation:rn-rise .45s ease both}
+
+@media (prefers-reduced-motion:reduce){
+  .rn-flowline .rn-link::after,.rn-rise{animation:none!important}
+  *{transition:none!important}
+}
+@media (max-width:680px){
+  .card,.settings-card,.home-shortcuts,.diagram-hero{padding:14px!important;border-radius:18px!important}
+  .card-header{font-size:15.5px!important}
+  body{padding-bottom:calc(76px + env(safe-area-inset-bottom,0px))}
+}
+
+/* 투자 중첩 카드: 순서와 중복 정리 (실제 구조 확인 뒤) */
+#tab-charts .inv-dup{display:none!important}
+#tab-charts .card .card{background:#fff!important;border:1px solid var(--rn-line)!important;
+  box-shadow:none!important;border-radius:16px!important}
+#chart-quick-pills,#chart-history-pills{
+  display:flex!important;flex-wrap:nowrap!important;gap:8px!important;overflow-x:auto;
+  padding:2px 2px 8px!important;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#chart-quick-pills::-webkit-scrollbar,#chart-history-pills::-webkit-scrollbar{display:none}
+#chart-quick-pills>button,#chart-history-pills>button{
+  flex:0 0 auto!important;min-height:38px!important;padding:7px 14px!important;
+  font-size:13.5px!important;white-space:nowrap}
+#chart-tab-toggle-fav,#chart-tab-toggle-hist,#chart-history-clear-btn{
+  min-height:36px!important;padding:6px 13px!important;font-size:13px!important}
+#chart-timeframe-tabs{display:grid!important;grid-template-columns:repeat(5,1fr);gap:7px!important}
+#chart-timeframe-tabs>button{min-height:42px!important;padding:8px 2px!important;
+  font-size:13.5px!important;border-radius:13px!important;white-space:nowrap}
+#company-profile-box>div,#company-profile-box section{
+  border:none!important;box-shadow:none!important;background:var(--rn-soft)!important;
+  border-radius:14px!important}
+#stock-view-company,#stock-view-technical{min-height:42px!important;padding:9px 20px!important}
+#tab-charts .pills-container{margin-bottom:6px!important}
+
+/* ── 홈 흐름도 압축 (2026-12-13 키링4 디자인 개선, kr4-compact-20261213)
+   대시보드에서 마지막에 불리는 CSS 라 여기 둔다. dashboard-mobile.css 의
+   112px 고정 높이(!important)를 덮으려면 이 파일 순서여야 한다.
+   노드는 2x2 로 모으고 아이콘·여백·설명을 줄여 한눈에 들어오게 한다. */
+.diagram-hero{
+  padding:16px 16px 12px!important;border-radius:18px!important;margin-bottom:12px!important;
+  box-shadow:0 1px 8px rgba(26,25,21,.04)!important}
+.diagram-hero h2{font-size:1.12rem!important;margin:2px 0 2px!important}
+.diagram-hero p{font-size:.79rem!important;line-height:1.5!important;margin:0 0 10px!important;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.diagram-hero .dh-kicker{font-size:.64rem!important;letter-spacing:.06em!important}
+.diagram-flow{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:8px!important}
+.diagram-node{padding:11px 6px 9px!important;min-height:0!important;border-radius:13px!important;gap:2px!important}
+.diagram-node+.diagram-node{margin-left:0!important}
+.diagram-node+.diagram-node::before{content:none!important}
+.diagram-node .dn-icon{width:34px!important;height:34px!important;margin-bottom:2px}
+.diagram-node .dn-icon svg{width:19px!important;height:19px!important}
+.diagram-node .dn-title{font-size:.78rem!important}
+.diagram-node .dn-sub{font-size:.62rem!important;line-height:1.32!important}
+.diagram-loop{margin-top:9px!important;font-size:.66rem!important}
+@media (max-width:640px){
+  .diagram-hero{padding:14px 14px 10px!important}
+  .diagram-flow{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}
+  .diagram-node{padding:10px 9px!important;flex-direction:row!important;
+    align-items:center!important;gap:9px!important;text-align:left!important;min-height:0!important}
+  .diagram-node .dn-icon{width:30px!important;height:30px!important;flex:0 0 30px;margin:0!important}
+  .diagram-node .dn-icon svg{width:17px!important;height:17px!important}
+  .diagram-node .dn-title{font-size:.8rem!important}
+  .diagram-node .dn-sub{display:none!important}
+}
+
+/* ── 흐름도 노드 모서리 (2026-12-13 키링4) — 전역 button 규칙이 999px 알약으로 만들어
+   타원처럼 보이던 것을 카드 모양으로 되돌린다. */
+.diagram-hero .diagram-node,#tab-charts .diagram-node,#tab-investment .diagram-node,
+#tab-fitness .diagram-node,#tab-settings .diagram-node,#tab-briefing .diagram-node{
+  border-radius:13px!important;min-height:0!important;
+  display:flex!important;align-items:center!important;gap:9px!important;
+  flex-direction:row!important;text-align:left!important;padding:10px 11px!important}
+.diagram-hero .diagram-node .dn-icon,#tab-charts .diagram-node .dn-icon{
+  flex:0 0 30px!important;width:30px!important;height:30px!important;margin:0!important}
+.diagram-hero .diagram-node .dn-icon svg{width:17px!important;height:17px!important}
+.diagram-hero .diagram-node .dn-title{font-size:.82rem!important;line-height:1.3!important}
+.diagram-hero .diagram-node .dn-sub{font-size:.64rem!important;line-height:1.3!important}
+@media (max-width:640px){
+  .diagram-hero .diagram-node{padding:10px 10px!important}
+  .diagram-hero .diagram-node .dn-sub{display:none!important}
+}
+
+/* rn-dark-fix (2026-12-13): 어두운 화면에서 밝은 카드와 어두운 상자가 섞여
+   글자가 안 보이던 것을 고친다. 색 변수만 어둡게 바꿔 카드·상자·글자를 함께 맞춘다. */
+html[data-ds-theme="dark"],html[data-theme="dark"]{
+  --rn-paper:#141210; --rn-card:#211e1a; --rn-ink:#ece7db; --rn-muted:#b8b09c;
+  --rn-line:#3d382f; --rn-soft:#2b2721; --rn-accent:#e08a63; --rn-blue:#7aa7d9;
+  --rn-green:#7fb98a; --rn-red:#fca5a5;
+  --rn-shadow:0 3px 14px rgba(0,0,0,.35);
+}
+html[data-ds-theme="dark"] body,html[data-theme="dark"] body{
+  background:var(--rn-paper)!important;color:var(--rn-ink)!important}
+html[data-ds-theme="dark"] .card,html[data-theme="dark"] .card,
+html[data-ds-theme="dark"] .settings-card,html[data-theme="dark"] .settings-card,
+html[data-ds-theme="dark"] .metric-card,html[data-theme="dark"] .metric-card,
+html[data-ds-theme="dark"] .home-shortcuts,html[data-theme="dark"] .home-shortcuts,
+html[data-ds-theme="dark"] .diagram-hero,html[data-theme="dark"] .diagram-hero,
+html[data-ds-theme="dark"] .structure-flow,html[data-theme="dark"] .structure-flow,
+html[data-ds-theme="dark"] .morning-summary,html[data-theme="dark"] .morning-summary,
+html[data-ds-theme="dark"] .super-app,html[data-theme="dark"] .super-app{
+  background:var(--rn-card)!important;border-color:var(--rn-line)!important;
+  color:var(--rn-ink)!important;box-shadow:var(--rn-shadow)!important}
+html[data-ds-theme="dark"] .card .card,html[data-theme="dark"] .card .card,
+html[data-ds-theme="dark"] #tab-charts .card .card,html[data-theme="dark"] #tab-charts .card .card{
+  background:var(--rn-soft)!important;border-color:var(--rn-line)!important;color:var(--rn-ink)!important}
+html[data-ds-theme="dark"] .card-title,html[data-theme="dark"] .card-title,
+html[data-ds-theme="dark"] .card-header,html[data-theme="dark"] .card-header,
+html[data-ds-theme="dark"] .hs-title,html[data-theme="dark"] .hs-title,
+html[data-ds-theme="dark"] .hs-name,html[data-theme="dark"] .hs-name,
+html[data-ds-theme="dark"] .app-name,html[data-theme="dark"] .app-name,
+html[data-ds-theme="dark"] .app-clock,html[data-theme="dark"] .app-clock{
+  color:var(--rn-ink)!important}
+html[data-ds-theme="dark"] .home-shortcuts .hs-box,html[data-theme="dark"] .home-shortcuts .hs-box{
+  background:var(--rn-soft)!important;border-color:var(--rn-line)!important;color:var(--rn-ink)!important}
+html[data-ds-theme="dark"] .home-shortcuts .hs-box:hover,html[data-theme="dark"] .home-shortcuts .hs-box:hover,
+html[data-ds-theme="dark"] .home-shortcuts .hs-box:focus-visible,html[data-theme="dark"] .home-shortcuts .hs-box:focus-visible{
+  background:#332e26!important;border-color:var(--rn-accent)!important}
+html[data-ds-theme="dark"] .hs-sub,html[data-theme="dark"] .hs-sub,
+html[data-ds-theme="dark"] .hs-desc,html[data-theme="dark"] .hs-desc{
+  color:var(--rn-muted)!important}
+html[data-ds-theme="dark"] .hs-go,html[data-theme="dark"] .hs-go{color:#8ab6e8!important}
+html[data-ds-theme="dark"] .hs-box svg,html[data-theme="dark"] .hs-box svg{
+  background:rgba(224,138,99,.16)!important;color:var(--rn-accent)!important}
+html[data-ds-theme="dark"] .pill-btn,html[data-theme="dark"] .pill-btn,
+html[data-ds-theme="dark"] .btn-action,html[data-theme="dark"] .btn-action{
+  background:var(--rn-soft)!important;border-color:var(--rn-line)!important;color:var(--rn-ink)!important}
+html[data-ds-theme="dark"] .pill-btn.active,html[data-theme="dark"] .pill-btn.active,
+html[data-ds-theme="dark"] .btn-action.active,html[data-theme="dark"] .btn-action.active{
+  background:var(--rn-blue)!important;border-color:var(--rn-blue)!important;color:#141210!important}
+html[data-ds-theme="dark"] input,html[data-theme="dark"] input,
+html[data-ds-theme="dark"] select,html[data-theme="dark"] select,
+html[data-ds-theme="dark"] textarea,html[data-theme="dark"] textarea{
+  background:var(--rn-soft)!important;border-color:var(--rn-line)!important;color:var(--rn-ink)!important}
+html[data-ds-theme="dark"] #bottom-hub.bottom-hub,html[data-theme="dark"] #bottom-hub.bottom-hub,
+html[data-ds-theme="dark"] .tab-bar,html[data-theme="dark"] .tab-bar,
+html[data-ds-theme="dark"] .bottom-nav,html[data-theme="dark"] .bottom-nav,
+html[data-ds-theme="dark"] #bottom-nav,html[data-theme="dark"] #bottom-nav{
+  background:rgba(33,30,26,.96)!important;border-top-color:var(--rn-line)!important}
+html[data-ds-theme="dark"] .diagram-node,html[data-theme="dark"] .diagram-node{
+  background:var(--rn-soft)!important;border-color:var(--rn-line)!important;color:var(--rn-ink)!important}
+
+/* 2026-12-14 버튼 세로 뚱뚱함 줄이기 (뮤즈2) — 공용 44 강제 해제, 플레이어 버튼 배열 제외 */
+@media (max-width:680px){
+  :where(button:not(.pbtn):not(.cbtn):not(.rail-nav):not(.diagram-node):not(.hs-box)),
+  .btn,.btn-action,.pill-btn,.tab,.app-tab,.seg{
+    min-height:36px!important;padding-top:6px!important;padding-bottom:6px!important;line-height:1.25!important}
+  .pill-btn,.btn-action{font-size:13.5px!important;padding-left:13px!important;padding-right:13px!important}
+  .btn.mini,.fold-btn,.chmode button{min-height:30px!important;padding-top:4px!important;padding-bottom:4px!important}
+  .tab,.seg{font-size:13px!important}
+  #tabs .tab{padding:6px 2px!important}
+  .tabs{gap:5px!important}
+  .segbar{gap:5px!important;padding-top:6px!important}
+  .seg{padding:6px 12px!important}
+  .btn.big{padding-top:9px!important;padding-bottom:9px!important;min-height:40px!important}
+  input,select,textarea{min-height:40px}
+  .ds-seg button{padding:7px 8px!important;min-height:36px!important}
+  #chart-timeframe-tabs>button,#tab-charts .rn-periods>button,
+  #stock-view-company,#stock-view-technical{min-height:36px!important;padding-top:6px!important;padding-bottom:6px!important}
+  #tab-charts .rn-chiprow>button,#chart-quick-pills>button,#chart-history-pills>button{
+    min-height:34px!important;padding-top:5px!important;padding-bottom:5px!important}
+  .rn-more-btn{min-height:38px!important;padding-top:8px!important;padding-bottom:8px!important}
+  .bottom-nav button,.tab-bar button,#bottom-nav button,#bottom-hub .hub-tab{
+    min-height:0!important;padding-top:4px!important;padding-bottom:4px!important}
+}
+@media (max-width:680px){
+  .card-header .fold-btn,.fold-btn.rn-fold,.fold-btn.card-fold-btn{min-height:30px!important;padding-top:4px!important;padding-bottom:4px!important}
+  #bottom-hub .hub-tab{gap:2px!important;padding-top:3px!important;padding-bottom:3px!important;font-size:11.5px!important}
+  #bottom-hub .hub-tab svg,#bottom-hub .hub-tab .icon{width:20px!important;height:20px!important}
+}

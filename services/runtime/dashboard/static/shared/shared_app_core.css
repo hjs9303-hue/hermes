@@ -1,0 +1,160 @@
+/* shared_app_core.css — 4대 앱(교번·공부·MuseWave·8082) 공통 뼈대 (261218-46)
+ *
+ * ② 모바일 2줄 규칙 + 가로 넘침 0px 보조
+ * ③ 팝업(다시 보지 않기) 모양
+ * ④ 에러 감지 안내 막대
+ * ① 캐시 새 버전 막대
+ *
+ * 기존 app-shell.css·앱 고유 스타일과 함께 쓰며, 앱 스타일을 덮지 않도록 낮은 특이도(:where)로 둔다.
+ */
+
+/* ---------- ② 모바일 2줄 규칙 ---------- */
+.app-2line,
+[data-app-2line] {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+/* 앱 공통 2줄 제한을 명시적으로 쓰고 싶은 곳: class="app-2line" 또는 data-two-line 속성 */
+@media (max-width: 480px) {
+  html[data-ac],
+  html[data-ac] body {
+    max-width: 100%;
+  }
+  html[data-ac] body img,
+  html[data-ac] body video,
+  html[data-ac] body iframe,
+  html[data-ac] body canvas,
+  html[data-ac] body svg {
+    max-width: 100%;
+  }
+  /* 넘치는 넓은 표·긴 글은 가로 스크롤 대신 줄바꿈을 허용한다 */
+  html[data-ac] body .app-2line,
+  html[data-ac] body [data-app-2line] {
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+}
+/* 가로 넘침 0px 보조: clip 은 스크롤 컨테이너를 만들지 않아 sticky·fixed 를 깨지 않는다 */
+html[data-ac] body { overflow-x: clip; }
+@supports not (overflow: clip) {
+  html[data-ac] body { overflow-x: hidden; }
+}
+@media (max-width: 680px) {
+  html[data-ac] body input:not([type=checkbox]):not([type=radio]),
+  html[data-ac] body select,
+  html[data-ac] body textarea { font-size: 16px; }
+}
+
+/* ---------- ③ 팝업(다시 보지 않기) ---------- */
+#ac-note {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  z-index: 2147483000;
+  display: none;
+  max-width: 520px;
+  margin: 0 auto;
+  background: #fffdf7;
+  color: #241f18;
+  border: 1px solid #e6dfcc;
+  border-radius: 16px;
+  padding: 13px 14px;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .22);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+  box-sizing: border-box;
+}
+#ac-note.on { display: block; }
+#ac-note .ac-note-h { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
+#ac-note .ac-note-title { font-weight: 800; font-size: 14.5px; flex: 1 1 auto; min-width: 0; }
+#ac-note .ac-note-x {
+  flex: 0 0 auto; border: 0; background: transparent; color: #6b6252;
+  font-size: 14px; padding: 4px 6px; cursor: pointer; line-height: 1;
+}
+#ac-note .ac-note-b { color: #4c463a; font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; }
+#ac-note .ac-note-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+#ac-note .ac-note-btn {
+  font: inherit; font-weight: 700; font-size: 12.5px;
+  border-radius: 10px; padding: 8px 11px; min-height: 36px; cursor: pointer;
+  border: 1px solid #ded6c4; background: transparent; color: #5c5648;
+}
+#ac-note .ac-note-main { background: #2f5d3f; border-color: #2f5d3f; color: #fff; flex: 1 1 auto; }
+#ac-note .ac-note-forever { color: #8a4a3a; border-color: #e2c4b8; }
+
+/* 다크 모드 (앱마다 표시가 조금씩 달라 셋 다 받는다) */
+html[data-ds-theme="dark"] #ac-note,
+body.dark #ac-note,
+body.light-dark #ac-note { background: #22211c; color: #f2ede3; border-color: #3a3833; }
+html[data-ds-theme="dark"] #ac-note .ac-note-b,
+body.dark #ac-note .ac-note-b { color: #c3bdae; }
+html[data-ds-theme="dark"] #ac-note .ac-note-btn,
+body.dark #ac-note .ac-note-btn { border-color: #45423b; color: #d6d0c2; }
+html[data-ds-theme="dark"] #ac-note .ac-note-main,
+body.dark #ac-note .ac-note-main { background: #3d7a55; border-color: #3d7a55; color: #fff; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-ds-theme="light"]) #ac-note { background: #22211c; color: #f2ede3; border-color: #3a3833; }
+  html:not([data-ds-theme="light"]) #ac-note .ac-note-b { color: #c3bdae; }
+  html:not([data-ds-theme="light"]) #ac-note .ac-note-btn { border-color: #45423b; color: #d6d0c2; }
+  html:not([data-ds-theme="light"]) #ac-note .ac-note-main { background: #3d7a55; border-color: #3d7a55; color: #fff; }
+}
+
+/* ---------- ④ 에러 감지 안내 막대 ---------- */
+#ac-err {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  z-index: 2147483001;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 520px;
+  margin: 0 auto;
+  background: #3a2f1f;
+  color: #ffeccd;
+  border-radius: 12px;
+  padding: 9px 12px;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .28);
+  box-sizing: border-box;
+}
+#ac-err .ac-err-acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+#ac-err button {
+  font: inherit; font-weight: 800; border-radius: 9px; padding: 6px 10px; cursor: pointer;
+  border: 0; background: #ffeccd; color: #3a2f1f; white-space: nowrap;
+}
+#ac-err .ac-err-x { background: transparent; color: #ffeccd; padding: 6px 8px; }
+
+/* ---------- ① 캐시: 새 버전 막대 ---------- */
+#ac-upd {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  z-index: 2147483000;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  max-width: 520px;
+  margin: 0 auto;
+  background: #1f3a2a;
+  color: #eafbf1;
+  border-radius: 12px;
+  padding: 9px 12px;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .28);
+  box-sizing: border-box;
+}
+#ac-upd.on { display: flex; }
+#ac-upd .ac-upd-x { background: transparent; color: #eafbf1; border: 1px solid rgba(234,251,241,.45); border-radius: 9px; padding: 6px 9px; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap; }
+#ac-upd .ac-upd-go {
+  margin-left: auto; background: #eafbf1; color: #173322; border: 0; border-radius: 9px;
+  padding: 6px 11px; font: inherit; font-weight: 800; cursor: pointer; white-space: nowrap;
+}

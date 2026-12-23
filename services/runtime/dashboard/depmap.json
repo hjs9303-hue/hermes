@@ -1,0 +1,1475 @@
+{
+ "generated_at": "2026-12-18T10:46:53+09:00",
+ "files_scanned": 2146,
+ "tools": [
+  {
+   "id": "redis",
+   "name": "Redis",
+   "port": 6379,
+   "role": "캐시·큐 미러·워커 상태 공유",
+   "health": true,
+   "health_detail": "PING → +PONG",
+   "runtime": {
+    "kind": "systemd 서비스",
+    "name": "redis-server.service",
+    "mem": "측정 불가"
+   },
+   "files": 24,
+   "lines": 47,
+   "components": {
+    "그 외 스크립트(소수)": 8,
+    "이벤트·워커 상태": 4,
+    "exec_* 계열": 2,
+    "큐코어·백로그": 2,
+    "8082 대시보드 기타": 2,
+    "협업관제(collab)": 1,
+    "교번앱(shift)": 1,
+    "생활앱(life)": 1,
+    "투자(invest)": 1,
+    "음악앱(music)": 1,
+    "8082 대시보드 코어": 1
+   },
+   "top_files": [
+    {
+     "path": "services/runtime/dashboard/routes/collab.py",
+     "hits": 4,
+     "line": 116,
+     "snippet": "import redis"
+    },
+    {
+     "path": "services/runtime/dashboard/routes/legacy.py",
+     "hits": 4,
+     "line": 734,
+     "snippet": "import redis as _redis"
+    },
+    {
+     "path": "scripts/exec_queue.py",
+     "hits": 2,
+     "line": 4,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/wake_subscriber.py",
+     "hits": 2,
+     "line": 4,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/queue_push.py",
+     "hits": 2,
+     "line": 59,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/event_redis_glue.py",
+     "hits": 2,
+     "line": 4,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/self_take.py",
+     "hits": 2,
+     "line": 301,
+     "snippet": "r = _sp.run([\"redis-cli\", \"LLEN\", f\"q:dispatch:{w}\"],"
+    },
+    {
+     "path": "scripts/exec_cache.py",
+     "hits": 2,
+     "line": 4,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/presence_sync.py",
+     "hits": 2,
+     "line": 4,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/aptech_queue_db.py",
+     "hits": 2,
+     "line": 17,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/queue_health.py",
+     "hits": 2,
+     "line": 39,
+     "snippet": "import redis"
+    },
+    {
+     "path": "scripts/rate_limit.py",
+     "hits": 2,
+     "line": 4,
+     "snippet": "import redis"
+    }
+   ]
+  },
+  {
+   "id": "meili",
+   "name": "Meilisearch",
+   "port": 7700,
+   "role": "전문 검색(자료·책·쪽지)",
+   "health": true,
+   "health_detail": "{\"status\":\"available\"}",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "meilisearch",
+    "mem": "115MiB"
+   },
+   "files": 17,
+   "lines": 56,
+   "components": {
+    "그 외 스크립트(소수)": 5,
+    "검색 색인(meili)": 4,
+    "hq_* 계열": 3,
+    "백로그 자동처리(zero_*)": 1,
+    "큐코어·백로그": 1,
+    "hermes_* 계열": 1,
+    "협업관제(collab)": 1,
+    "8082 대시보드 코어": 1
+   },
+   "top_files": [
+    {
+     "path": "scripts/yt_index.py",
+     "hits": 17,
+     "line": 8,
+     "snippet": "· 검색(파생)     : Meilisearch(127.0.0.1:7700) 의 media 인덱스  (meili_sync.py 와 같은 키·같은 방식)"
+    },
+    {
+     "path": "scripts/meilisearch_integration.py",
+     "hits": 9,
+     "line": 8,
+     "snippet": "meilisearch_integration.py find \"교번앱\" [--scope all|tickets|docs|media|files] [--limit 5] [--json]"
+    },
+    {
+     "path": "scripts/zero_routines.py",
+     "hits": 6,
+     "line": 13,
+     "snippet": "3 문서·색인 (5) .bak_*·미진행 서류 아카이브 후보  (6) 조사지도 INDEX·Meilisearch 동기화 (meili_sync)"
+    },
+    {
+     "path": "scripts/meili_search.py",
+     "hits": 4,
+     "line": 5,
+     "snippet": "python3 ~/.hermes/scripts/meili_search.py \"교번앱\""
+    },
+    {
+     "path": "scripts/hermes_scout.py",
+     "hits": 3,
+     "line": 56,
+     "snippet": "def meili_related(q):"
+    },
+    {
+     "path": "scripts/hq_report.py",
+     "hits": 3,
+     "line": 10,
+     "snippet": "MEILI = 'http://127.0.0.1:7700'"
+    },
+    {
+     "path": "scripts/topic_cards_sync.py",
+     "hits": 2,
+     "line": 4,
+     "snippet": "meili_sync.py 에서 함께 호출되며 새 타이머를 추가하지 않는다."
+    },
+    {
+     "path": "scripts/hq_index.py",
+     "hits": 2,
+     "line": 21,
+     "snippet": "MEILI = 'http://127.0.0.1:7700'"
+    },
+    {
+     "path": "services/runtime/dashboard/routes/collab.py",
+     "hits": 2,
+     "line": 636,
+     "snippet": "t_res = _sj.loads(_ur.urlopen(_ur.Request(f\"http://127.0.0.1:7700/indexes/tickets/search?q={_up.quote(q)}&limit=5\", headers=hdr), timeout=2).read().decode())"
+    },
+    {
+     "path": "scripts/change_guard.py",
+     "hits": 1,
+     "line": 118,
+     "snippet": "\"\"\"명시한 glob 만 본다 (재귀 안 함). meili_sync 처럼 비재귀 glob 으로 읽는 작업용.\"\"\""
+    },
+    {
+     "path": "scripts/queue_board.py",
+     "hits": 1,
+     "line": 2905,
+     "snippet": "print(\"먼저 조회 (브리지 exec 경유): python3 ~/.hermes/scripts/meili_search.py \\\"<낱말>\\\" · python3 ~/.hermes/scripts/qlog.py find \\\"<티켓 제목 낱말>\\\" · fd <번호> 백로그_큐/증거/ (탐색은 "
+    },
+    {
+     "path": "scripts/meili_sync.py",
+     "hits": 1,
+     "line": 20,
+     "snippet": "MEILI_URL = \"http://127.0.0.1:7700\""
+    }
+   ]
+  },
+  {
+   "id": "pg5435",
+   "name": "PostgreSQL 5435",
+   "port": 5435,
+   "role": "지식·개인 DB(personalos)",
+   "health": true,
+   "health_detail": "포트 열림",
+   "runtime": {
+    "kind": "systemd 서비스",
+    "name": "postgresql@18-main.service",
+    "mem": "461.1MiB"
+   },
+   "files": 36,
+   "lines": 67,
+   "components": {
+    "그 외 스크립트(소수)": 11,
+    "투자(invest)": 7,
+    "pg_* 계열": 4,
+    "backup_* 계열": 3,
+    "preflight_* 계열": 2,
+    "run_* 계열": 2,
+    "daily_* 계열": 2,
+    "verify_* 계열": 2,
+    "8082 대시보드 코어": 2,
+    "8082 대시보드 기타": 1
+   },
+   "top_files": [
+    {
+     "path": "scripts/backup_restore_test.py",
+     "hits": 6,
+     "line": 43,
+     "snippet": "\"pg-dump-personalos\","
+    },
+    {
+     "path": "scripts/run_signal_outcome_tracker.sh",
+     "hits": 4,
+     "line": 5,
+     "snippet": "if [ -f \"${HERMES_HOME}/runtime/config/db5435.env\" ]; then"
+    },
+    {
+     "path": "scripts/run_technical_outcome_tracker.sh",
+     "hits": 4,
+     "line": 4,
+     "snippet": "if [ -f \"${HERMES_HOME}/runtime/config/db5435.env\" ]; then"
+    },
+    {
+     "path": "scripts/backup_protection_map.py",
+     "hits": 3,
+     "line": 94,
+     "snippet": "\"pg-dump-personalos\": {"
+    },
+    {
+     "path": "scripts/yt_index.py",
+     "hits": 3,
+     "line": 7,
+     "snippet": "· 구조 저장(원본) : Postgres personalos(127.0.0.1:5435) 의 media_videos / media_segments"
+    },
+    {
+     "path": "scripts/preflight_verify.py",
+     "hits": 3,
+     "line": 24,
+     "snippet": "BASE / \"runtime/config/db5435.env\","
+    },
+    {
+     "path": "scripts/pg_dump_personalos.sh",
+     "hits": 3,
+     "line": 5,
+     "snippet": "OUT=/home/fred9303/nvme_backups/pg_dump_personalos_latest.dump"
+    },
+    {
+     "path": "services/runtime/dashboard/server.py",
+     "hits": 3,
+     "line": 8791,
+     "snippet": "conn = _get_pg_connection(\"db5435.env\")"
+    },
+    {
+     "path": "scripts/quality_check_5435.py",
+     "hits": 2,
+     "line": 8,
+     "snippet": "env_path = '/home/fred9303/.hermes/runtime/config/db5435.env'"
+    },
+    {
+     "path": "scripts/verification/verify_5435_integrity.py",
+     "hits": 2,
+     "line": 31,
+     "snippet": "dbname='personalos',"
+    },
+    {
+     "path": "scripts/verification/verify_source_type_canonical.py",
+     "hits": 2,
+     "line": 31,
+     "snippet": "dbname='personalos',"
+    },
+    {
+     "path": "scripts/knowledge_base/daily_morning_lesson.py",
+     "hits": 2,
+     "line": 17,
+     "snippet": "port=5435,"
+    }
+   ]
+  },
+  {
+   "id": "bgutil",
+   "name": "bgutil POT",
+   "port": 4416,
+   "role": "유튜브 수집 봇 차단 우회",
+   "health": true,
+   "health_detail": "HTTP 404 · POST /get_pot 만 받는 정상 상태",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "bgutil-provider",
+    "mem": "26.03MiB"
+   },
+   "files": 6,
+   "lines": 11,
+   "components": {
+    "그 외 스크립트(소수)": 3,
+    "앱 보조 스크립트": 1,
+    "음악앱(music)": 1,
+    "8082 대시보드 기타": 1
+   },
+   "top_files": [
+    {
+     "path": "scripts/yt_index.py",
+     "hits": 5,
+     "line": 6,
+     "snippet": "· 메타(제목·채널·길이): yt-dlp + bgutil POT provider(http://127.0.0.1:4416, 도커 컨테이너 bgutil-provider)"
+    },
+    {
+     "path": "scripts/yt_playlist_report.py",
+     "hits": 2,
+     "line": 37,
+     "snippet": "BGUTIL = \"http://127.0.0.1:4416\""
+    },
+    {
+     "path": "scripts/nas_backup_3day.sh",
+     "hits": 1,
+     "line": 112,
+     "snippet": "--exclude=\".hermes/bgutil-ytdlp-pot-provider\" \\"
+    },
+    {
+     "path": "services/study_music_refresh.py",
+     "hits": 1,
+     "line": 27,
+     "snippet": "\"--extractor-args\", \"youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416\"]"
+    },
+    {
+     "path": "services/runtime/dashboard/scripts/collect_music_videos.py",
+     "hits": 1,
+     "line": 31,
+     "snippet": "args += [\"--extractor-args\", \"youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416\"]"
+    },
+    {
+     "path": "services/runtime/dashboard/study_audio/youtube.py",
+     "hits": 1,
+     "line": 22,
+     "snippet": "args += [\"--extractor-args\", \"youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416\"]"
+    }
+   ]
+  },
+  {
+   "id": "ntfy",
+   "name": "ntfy",
+   "port": 8093,
+   "role": "휴대폰 알림 통로",
+   "health": true,
+   "health_detail": "{\"healthy\":true,\"role\":\"active\"}",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "ntfy",
+    "mem": "14.79MiB"
+   },
+   "files": 8,
+   "lines": 17,
+   "components": {
+    "그 외 스크립트(소수)": 6,
+    "hq_* 계열": 1,
+    "8082 대시보드 코어": 1
+   },
+   "top_files": [
+    {
+     "path": "scripts/hq_check_all.py",
+     "hits": 7,
+     "line": 82,
+     "snippet": "st_f = Path(\"/home/fred9303/.hermes/state/debate_ntfy_cooldown.txt\")"
+    },
+    {
+     "path": "scripts/aptech_schedule_check.py",
+     "hits": 2,
+     "line": 12,
+     "snippet": "2) n100-notify 로 지우님께 보낸다(127.0.0.1:8093 /jiwoo-alert)."
+    },
+    {
+     "path": "scripts/chabun_live_radar.py",
+     "hits": 2,
+     "line": 166,
+     "snippet": "_cd_p = pathlib.Path(\"/tmp/radar_ntfy_cooldown.json\")"
+    },
+    {
+     "path": "scripts/factory_supervisor.py",
+     "hits": 2,
+     "line": 135,
+     "snippet": "\"http://127.0.0.1:8093/jiwoo-alert\","
+    },
+    {
+     "path": "scripts/service_watchdog.py",
+     "hits": 1,
+     "line": 184,
+     "snippet": "\"http://127.0.0.1:8093/n100-health\","
+    },
+    {
+     "path": "scripts/server_lock_guard.py",
+     "hits": 1,
+     "line": 91,
+     "snippet": "\"http://127.0.0.1:8093/n100-health\","
+    },
+    {
+     "path": "scripts/news_change_brief.py",
+     "hits": 1,
+     "line": 14,
+     "snippet": "알림 수단 = 기존 n100-notify (~/.local/bin/n100-notify → 127.0.0.1:8093/jiwoo-alert)"
+    },
+    {
+     "path": "services/runtime/dashboard/routes/system.py",
+     "hits": 1,
+     "line": 1601,
+     "snippet": "checks[\"ntfy\"] = {\"ok\": _hz_tcp_ok(\"127.0.0.1\", 8093), \"required\": False, \"detail\": \"127.0.0.1:8093\"}"
+    }
+   ]
+  },
+  {
+   "id": "dash",
+   "name": "8082 대시보드",
+   "port": 8082,
+   "role": "모든 화면·상태 API",
+   "health": true,
+   "health_detail": "{\"ok\": true, \"source\": \"rescue\", \"measured_at\": \"2026-12-18T10:46:49+09:00\", \"re",
+   "runtime": {
+    "kind": "systemd 서비스",
+    "name": "hermes-dashboard-web.service",
+    "mem": "660.1MiB"
+   },
+   "files": 73,
+   "lines": 104,
+   "components": {
+    "그 외 스크립트(소수)": 29,
+    "8082 대시보드 기타": 9,
+    "백로그 자동처리(zero_*)": 4,
+    "etc_* 계열": 4,
+    "infinite_* 계열": 3,
+    "hq_* 계열": 3,
+    "앱 보조 스크립트": 3,
+    "exec_* 계열": 3,
+    "큐코어·백로그": 3,
+    "투자(invest)": 3,
+    "qa_* 계열": 3,
+    "hermes_* 계열": 2,
+    "알림(notify)": 1,
+    "verify_* 계열": 1,
+    "daily_* 계열": 1,
+    "8082 대시보드 코어": 1
+   },
+   "top_files": [
+    {
+     "path": "scripts/service_watchdog.py",
+     "hits": 8,
+     "line": 32,
+     "snippet": "\"http://127.0.0.1:8082/health\","
+    },
+    {
+     "path": "scripts/hq_watch.py",
+     "hits": 4,
+     "line": 13,
+     "snippet": "('대시보드', 'http', 'http://127.0.0.1:8082/'),"
+    },
+    {
+     "path": "scripts/factory_supervisor.py",
+     "hits": 4,
+     "line": 819,
+     "snippet": "st = urllib.request.urlopen(\"http://127.0.0.1:8082/\", timeout=3).status"
+    },
+    {
+     "path": "scripts/music_chart_daily_sync.py",
+     "hits": 3,
+     "line": 11,
+     "snippet": "BASE = \"http://127.0.0.1:8082\""
+    },
+    {
+     "path": "scripts/before_after_stats.py",
+     "hits": 3,
+     "line": 11,
+     "snippet": "4) 응답 속도 : 127.0.0.1:8082 정적 JSON 3회 요청 중 가장 가운데 값(ms)"
+    },
+    {
+     "path": "scripts/app_deep_qa.py",
+     "hits": 3,
+     "line": 190,
+     "snippet": "d = json.loads(urllib.request.urlopen(\"http://127.0.0.1:8082/music-app/api/audio/list\", timeout=10).read())"
+    },
+    {
+     "path": "scripts/_shots_9921.py",
+     "hits": 3,
+     "line": 15,
+     "snippet": "pg.goto(\"http://127.0.0.1:8082/bottleneck.html\", wait_until=\"load\", timeout=30000)"
+    },
+    {
+     "path": "scripts/lyrics_offset_check.py",
+     "hits": 2,
+     "line": 17,
+     "snippet": "--api     가사 API 주소 (기본 http://127.0.0.1:8082)"
+    },
+    {
+     "path": "scripts/queue_auto_verify.py",
+     "hits": 2,
+     "line": 11,
+     "snippet": "/study-app 등 → http://127.0.0.1:8082 HTTP 200 (대시보드 응답 가능 시)"
+    },
+    {
+     "path": "scripts/live_check.py",
+     "hits": 2,
+     "line": 20,
+     "snippet": "python3 live_check.py --url http://127.0.0.1:8082/music-app"
+    },
+    {
+     "path": "scripts/live3_verify.sh",
+     "hits": 2,
+     "line": 7,
+     "snippet": "B=http://127.0.0.1:8082"
+    },
+    {
+     "path": "scripts/team_board.py",
+     "hits": 2,
+     "line": 5,
+     "snippet": "입력: http://127.0.0.1:8082/api/backlog (없으면 hot_cache/backlog_snapshot.json)"
+    }
+   ]
+  },
+  {
+   "id": "queue",
+   "name": "큐코어(queue_board)",
+   "port": null,
+   "role": "백로그 큐 선점·완료·검수",
+   "health": true,
+   "health_detail": "대기 58 · 진행중 25 · 완료 908",
+   "runtime": {},
+   "files": 88,
+   "lines": 282,
+   "components": {
+    "그 외 스크립트(소수)": 38,
+    "큐코어·백로그": 16,
+    "hq_* 계열": 5,
+    "hold_* 계열": 4,
+    "8082 대시보드 기타": 4,
+    "이벤트·워커 상태": 3,
+    "etc_* 계열": 3,
+    "hermes_* 계열": 3,
+    "협업관제(collab)": 3,
+    "백로그 자동처리(auto_*)": 2,
+    "백로그 자동처리(zero_*)": 2,
+    "exec_* 계열": 1,
+    "verify_* 계열": 1,
+    "preflight_* 계열": 1,
+    "알림(notify)": 1,
+    "8082 대시보드 코어": 1
+   },
+   "top_files": [
+    {
+     "path": "scripts/queue_board.py",
+     "hits": 54,
+     "line": 2,
+     "snippet": "\"\"\"queue_board.py v4 — 백로그 큐(폴더형) 로컬 보드. LLM 호출 0."
+    },
+    {
+     "path": "scripts/queue_gate_helpers.py",
+     "hits": 13,
+     "line": 192,
+     "snippet": "append_log(p, f\"queue_board: {_owner or '?'} 에게 '아직 하고 있어요?' 확인 발송 — {int(_ASK_GRACE // 60)}분 안에 진행 기록이 없으면 대기로 돌린다\")"
+    },
+    {
+     "path": "services/runtime/dashboard/routes/collab.py",
+     "hits": 12,
+     "line": 297,
+     "snippet": "\"queue_board\", \"queue_watcher\", \"coord_duty\", \"bridge-rescue\", \"bridge_heal\","
+    },
+    {
+     "path": "services/runtime/dashboard/static/js/collab.js",
+     "hits": 11,
+     "line": 34,
+     "snippet": "autochain:\"자동 연쇄\", queue_board:\"큐 보드\", queue_auto_verify:\"자동 검증\", unknown:\"시스템\"};"
+    },
+    {
+     "path": "scripts/self_take.py",
+     "hits": 9,
+     "line": 9,
+     "snippet": "2) 가져간 뒤 10분 안에 시작한다 — `queue_board.py touch --id X` 또는 진행 한 줄."
+    },
+    {
+     "path": "scripts/intake_bypass_check.py",
+     "hits": 7,
+     "line": 4,
+     "snippet": "티켓을 만드는 코드가 `queue_board.py add` 를 거치지 않고 대기 폴더에 .md 를"
+    },
+    {
+     "path": "scripts/queue_board_verify.py",
+     "hits": 7,
+     "line": 2,
+     "snippet": "\"\"\"queue_board_verify.py — queue_board 검증·게이트·증거검사 보조 (2026-12-16, 261216-168 1단계 분리)."
+    },
+    {
+     "path": "scripts/qlog_seed.py",
+     "hits": 6,
+     "line": 33,
+     "snippet": "\"queue_board.py(실제 파일 이동, 3600줄) · factory_supervisor.py(2분 주기 감독관, 1450줄). \""
+    },
+    {
+     "path": "scripts/queue_board_notify.py",
+     "hits": 6,
+     "line": 2,
+     "snippet": "\"\"\"queue_board_notify.py — queue_board 알림 보조 (2026-12-16, 261216-168 1단계 분리)."
+    },
+    {
+     "path": "scripts/muse_autochain.py",
+     "hits": 5,
+     "line": 213,
+     "snippet": "BOARD = \"/home/fred9303/.hermes/scripts/queue_board.py\""
+    },
+    {
+     "path": "scripts/expire_stale_tickets.py",
+     "hits": 5,
+     "line": 6,
+     "snippet": "지났고 ③ 아무도 잡은 적이 없으면(`claimed_by` 없음) → queue_board.py cancel 로 취소."
+    },
+    {
+     "path": "scripts/factory_supervisor.py",
+     "hits": 5,
+     "line": 92,
+     "snippet": "import queue_board as _qb"
+    }
+   ]
+  }
+ ],
+ "candidates": [
+  {
+   "id": "pg5434",
+   "name": "hermes-postgres :5434",
+   "port": 5434,
+   "role": "운영 DB(hermes 1.5GB) · 유지 — 지식 DB(5435)와 다른 데이터, 35개 스크립트가 쓴다",
+   "health": true,
+   "health_detail": "포트 열림",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "hermes-postgres",
+    "mem": "334.8MiB"
+   },
+   "files": 50,
+   "lines": 76,
+   "components": {
+    "투자(invest)": 13,
+    "그 외 스크립트(소수)": 12,
+    "hermes_* 계열": 7,
+    "probe_* 계열": 3,
+    "8082 대시보드 기타": 3,
+    "알림(notify)": 2,
+    "run_* 계열": 2,
+    "8082 대시보드 코어": 2,
+    "앱 보조 스크립트": 1,
+    "구도구 연동(grafana·prom)": 1,
+    "preflight_* 계열": 1,
+    "큐코어·백로그": 1,
+    "backup_* 계열": 1,
+    "daily_* 계열": 1
+   },
+   "top_files": [
+    {
+     "path": "services/runtime/dashboard/workout_service.py",
+     "hits": 7
+    },
+    {
+     "path": "scripts/investment/tg_cobong_clean.py",
+     "hits": 5
+    },
+    {
+     "path": "services/runtime/dashboard/server.py",
+     "hits": 5
+    },
+    {
+     "path": "services/runtime/dashboard/routes/invest_market_db.py",
+     "hits": 5
+    },
+    {
+     "path": "scripts/investment/tg_accuracy_db.py",
+     "hits": 3
+    },
+    {
+     "path": "scripts/inv_macro_timeline.py",
+     "hits": 2
+    },
+    {
+     "path": "scripts/investment/invest_market_db_sync.py",
+     "hits": 2
+    },
+    {
+     "path": "scripts/investment/inv_earnings_db.py",
+     "hits": 2
+    }
+   ]
+  },
+  {
+   "id": "uptime",
+   "name": "Uptime-Kuma :3001",
+   "port": 3001,
+   "role": "감시 6개 살아 있음 · 알림 설정 0건 — 끄지 말고 알림만 ntfy 로 붙인다",
+   "health": true,
+   "health_detail": "<!DOCTYPE html> <html lang=\"en\"> <head>     <meta charset=\"UTF-8\" />     <meta n",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "uptime-kuma",
+    "mem": "88MiB"
+   },
+   "files": 0,
+   "lines": 0,
+   "components": {},
+   "top_files": []
+  },
+  {
+   "id": "grafana",
+   "name": "Grafana :3000",
+   "port": 3000,
+   "role": "대시보드 2개 · admin 마지막 접속 12-12 · grafana-push 꺼짐 — 끄기 1순위",
+   "health": true,
+   "health_detail": "{   \"commit\": \"5b85c4c2fcf5d32d4f68aaef345c53096359b2f1\",   \"database\": \"ok\",   ",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "hermes-grafana",
+    "mem": "55.78MiB"
+   },
+   "files": 0,
+   "lines": 0,
+   "components": {},
+   "top_files": []
+  },
+  {
+   "id": "prometheus",
+   "name": "Prometheus :9090",
+   "port": 9090,
+   "role": "알림 규칙 0 · 데이터 2.3GB · 소비자는 Grafana 뿐 — 2순위",
+   "health": true,
+   "health_detail": "Prometheus Server is Healthy.",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "hermes-prometheus",
+    "mem": "46.31MiB"
+   },
+   "files": 0,
+   "lines": 0,
+   "components": {},
+   "top_files": []
+  },
+  {
+   "id": "redis_exporter",
+   "name": "redis_exporter :9121",
+   "port": 9121,
+   "role": "Prometheus 부속 — Prometheus 와 함께 정리",
+   "health": true,
+   "health_detail": "포트 열림",
+   "runtime": {
+    "kind": "docker 컨테이너",
+    "name": "hermes-redis-exporter",
+    "mem": "10.68MiB"
+   },
+   "files": 1,
+   "lines": 1,
+   "components": {
+    "그 외 스크립트(소수)": 1
+   },
+   "top_files": [
+    {
+     "path": "scripts/health/service_health_check.sh",
+     "hits": 1
+    }
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "from": "그 외 스크립트(소수)",
+   "to": "redis",
+   "files": 8
+  },
+  {
+   "from": "이벤트·워커 상태",
+   "to": "redis",
+   "files": 4
+  },
+  {
+   "from": "exec_* 계열",
+   "to": "redis",
+   "files": 2
+  },
+  {
+   "from": "큐코어·백로그",
+   "to": "redis",
+   "files": 2
+  },
+  {
+   "from": "8082 대시보드 기타",
+   "to": "redis",
+   "files": 2
+  },
+  {
+   "from": "협업관제(collab)",
+   "to": "redis",
+   "files": 1
+  },
+  {
+   "from": "교번앱(shift)",
+   "to": "redis",
+   "files": 1
+  },
+  {
+   "from": "생활앱(life)",
+   "to": "redis",
+   "files": 1
+  },
+  {
+   "from": "투자(invest)",
+   "to": "redis",
+   "files": 1
+  },
+  {
+   "from": "음악앱(music)",
+   "to": "redis",
+   "files": 1
+  },
+  {
+   "from": "8082 대시보드 코어",
+   "to": "redis",
+   "files": 1
+  },
+  {
+   "from": "그 외 스크립트(소수)",
+   "to": "meili",
+   "files": 5
+  },
+  {
+   "from": "검색 색인(meili)",
+   "to": "meili",
+   "files": 4
+  },
+  {
+   "from": "hq_* 계열",
+   "to": "meili",
+   "files": 3
+  },
+  {
+   "from": "백로그 자동처리(zero_*)",
+   "to": "meili",
+   "files": 1
+  },
+  {
+   "from": "큐코어·백로그",
+   "to": "meili",
+   "files": 1
+  },
+  {
+   "from": "hermes_* 계열",
+   "to": "meili",
+   "files": 1
+  },
+  {
+   "from": "협업관제(collab)",
+   "to": "meili",
+   "files": 1
+  },
+  {
+   "from": "8082 대시보드 코어",
+   "to": "meili",
+   "files": 1
+  },
+  {
+   "from": "그 외 스크립트(소수)",
+   "to": "pg5435",
+   "files": 11
+  },
+  {
+   "from": "투자(invest)",
+   "to": "pg5435",
+   "files": 7
+  },
+  {
+   "from": "pg_* 계열",
+   "to": "pg5435",
+   "files": 4
+  },
+  {
+   "from": "backup_* 계열",
+   "to": "pg5435",
+   "files": 3
+  },
+  {
+   "from": "preflight_* 계열",
+   "to": "pg5435",
+   "files": 2
+  },
+  {
+   "from": "run_* 계열",
+   "to": "pg5435",
+   "files": 2
+  },
+  {
+   "from": "daily_* 계열",
+   "to": "pg5435",
+   "files": 2
+  },
+  {
+   "from": "verify_* 계열",
+   "to": "pg5435",
+   "files": 2
+  },
+  {
+   "from": "8082 대시보드 코어",
+   "to": "pg5435",
+   "files": 2
+  },
+  {
+   "from": "8082 대시보드 기타",
+   "to": "pg5435",
+   "files": 1
+  },
+  {
+   "from": "그 외 스크립트(소수)",
+   "to": "bgutil",
+   "files": 3
+  },
+  {
+   "from": "앱 보조 스크립트",
+   "to": "bgutil",
+   "files": 1
+  },
+  {
+   "from": "음악앱(music)",
+   "to": "bgutil",
+   "files": 1
+  },
+  {
+   "from": "8082 대시보드 기타",
+   "to": "bgutil",
+   "files": 1
+  },
+  {
+   "from": "그 외 스크립트(소수)",
+   "to": "ntfy",
+   "files": 6
+  },
+  {
+   "from": "hq_* 계열",
+   "to": "ntfy",
+   "files": 1
+  },
+  {
+   "from": "8082 대시보드 코어",
+   "to": "ntfy",
+   "files": 1
+  },
+  {
+   "from": "그 외 스크립트(소수)",
+   "to": "dash",
+   "files": 29
+  },
+  {
+   "from": "8082 대시보드 기타",
+   "to": "dash",
+   "files": 9
+  },
+  {
+   "from": "백로그 자동처리(zero_*)",
+   "to": "dash",
+   "files": 4
+  },
+  {
+   "from": "etc_* 계열",
+   "to": "dash",
+   "files": 4
+  },
+  {
+   "from": "infinite_* 계열",
+   "to": "dash",
+   "files": 3
+  },
+  {
+   "from": "hq_* 계열",
+   "to": "dash",
+   "files": 3
+  },
+  {
+   "from": "앱 보조 스크립트",
+   "to": "dash",
+   "files": 3
+  },
+  {
+   "from": "exec_* 계열",
+   "to": "dash",
+   "files": 3
+  },
+  {
+   "from": "큐코어·백로그",
+   "to": "dash",
+   "files": 3
+  },
+  {
+   "from": "투자(invest)",
+   "to": "dash",
+   "files": 3
+  },
+  {
+   "from": "qa_* 계열",
+   "to": "dash",
+   "files": 3
+  },
+  {
+   "from": "hermes_* 계열",
+   "to": "dash",
+   "files": 2
+  },
+  {
+   "from": "알림(notify)",
+   "to": "dash",
+   "files": 1
+  },
+  {
+   "from": "verify_* 계열",
+   "to": "dash",
+   "files": 1
+  },
+  {
+   "from": "daily_* 계열",
+   "to": "dash",
+   "files": 1
+  },
+  {
+   "from": "8082 대시보드 코어",
+   "to": "dash",
+   "files": 1
+  },
+  {
+   "from": "그 외 스크립트(소수)",
+   "to": "queue",
+   "files": 38
+  },
+  {
+   "from": "큐코어·백로그",
+   "to": "queue",
+   "files": 16
+  },
+  {
+   "from": "hq_* 계열",
+   "to": "queue",
+   "files": 5
+  },
+  {
+   "from": "hold_* 계열",
+   "to": "queue",
+   "files": 4
+  },
+  {
+   "from": "8082 대시보드 기타",
+   "to": "queue",
+   "files": 4
+  },
+  {
+   "from": "이벤트·워커 상태",
+   "to": "queue",
+   "files": 3
+  },
+  {
+   "from": "etc_* 계열",
+   "to": "queue",
+   "files": 3
+  },
+  {
+   "from": "hermes_* 계열",
+   "to": "queue",
+   "files": 3
+  },
+  {
+   "from": "협업관제(collab)",
+   "to": "queue",
+   "files": 3
+  },
+  {
+   "from": "백로그 자동처리(auto_*)",
+   "to": "queue",
+   "files": 2
+  },
+  {
+   "from": "백로그 자동처리(zero_*)",
+   "to": "queue",
+   "files": 2
+  },
+  {
+   "from": "exec_* 계열",
+   "to": "queue",
+   "files": 1
+  },
+  {
+   "from": "verify_* 계열",
+   "to": "queue",
+   "files": 1
+  },
+  {
+   "from": "preflight_* 계열",
+   "to": "queue",
+   "files": 1
+  },
+  {
+   "from": "알림(notify)",
+   "to": "queue",
+   "files": 1
+  },
+  {
+   "from": "8082 대시보드 코어",
+   "to": "queue",
+   "files": 1
+  }
+ ],
+ "orphans": [],
+ "units": [
+  {
+   "unit": "bridge-rescue.service",
+   "script": "../bridge_rescue.py",
+   "tools": [
+    "dash"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "decision-outcome.service",
+   "script": "scripts/investment/decision_outcome_consumer.py",
+   "tools": [
+    "pg5435"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-dashboard-web.service",
+   "script": "services/runtime/dashboard/server.py",
+   "tools": [
+    "dash",
+    "pg5434",
+    "pg5435",
+    "queue"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-event-redis-glue.service",
+   "script": "scripts/event_redis_glue.py",
+   "tools": [
+    "redis"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-pipeline-meta-loop.service",
+   "script": "scripts/knowledge_base/pipeline_meta_loop.py",
+   "tools": [
+    "pg5435"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-presence-sync.service",
+   "script": "scripts/presence_sync.py",
+   "tools": [
+    "redis"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-queue-push.service",
+   "script": "scripts/queue_push.py",
+   "tools": [
+    "queue",
+    "redis"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-validation-runner.service",
+   "script": "scripts/investment/validation_loop_runner.py",
+   "tools": [
+    "dash"
+   ],
+   "scope": "system"
+  },
+  {
+   "unit": "hermes-wake-subscriber.service",
+   "script": "scripts/wake_subscriber.py",
+   "tools": [
+    "redis"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "pickle-bridge.service",
+   "script": "../pickle_bridge_asgi.py",
+   "tools": [
+    "redis"
+   ],
+   "scope": "--user"
+  },
+  {
+   "unit": "ModemManager.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "at-spi-dbus-bus.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "chrony.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "containerd.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "cron.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "dbus.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "docker-forwarder.service",
+   "script": "scripts/docker_forwarder.py",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "docker.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "getty@tty1.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "glances.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-book-library.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-dailybrief-worker.service",
+   "script": "services/telegram/dailybrief_worker.py",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-gateway.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-health-monitor.service",
+   "script": "scripts/health_monitor.py",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "hermes-llm-proxy.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-news-collector.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-postgres.service",
+   "script": "",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "hermes-queue-watcher.service",
+   "script": "scripts/hermes_queue_watcher.py",
+   "tools": [],
+   "scope": "--user"
+  },
+  {
+   "unit": "multipathd.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "networkd-dispatcher.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "polkit.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "postgresql@18-main.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "redis-server.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "rsyslog.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "smartmontools.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "snap.cups.cups-browsed.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "snap.cups.cupsd.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "snap.multipass.multipassd.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "snapd.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "ssh.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "systemd-journald.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "systemd-logind.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "systemd-networkd.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "systemd-resolved.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "systemd-udevd.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "tailscaled.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "thermald.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "udisks2.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "unattended-upgrades.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "upower.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "user@1000.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  },
+  {
+   "unit": "wpa_supplicant.service",
+   "script": "",
+   "tools": [],
+   "scope": "system"
+  }
+ ],
+ "scan_roots": [
+  ".hermes/scripts",
+  ".hermes/services",
+  ".config/systemd/user"
+ ]
+}

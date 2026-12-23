@@ -1,0 +1,4 @@
+== news light attr=light scrollW=390/390 weak=0
+invest_landing light weak 0 []
+== news dark attr=dark scrollW=390/390 weak=0
+invest_landing dark weak 0 []

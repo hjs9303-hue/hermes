@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>스타일 카탈로그 · 발표자료</title>
+<style>
+:root{--bg:#faf9f5;--card:#fff;--ink:#1b1a17;--muted:#6f6a61;--line:#e7e1d5;--acc:#d97757}
+@media (prefers-color-scheme:dark){:root{--bg:#14130f;--card:#1d1c17;--ink:#f2eee3;--muted:#b3ada0;--line:#332f27;--acc:#e08a63}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif;line-height:1.55}
+main{max-width:1080px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:22px;margin:0 0 6px}
+.lead{color:var(--muted);font-size:13px;margin:0 0 18px}
+.cnt{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 22px;padding:0;list-style:none}
+.cnt li{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:5px 12px;font-size:12px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.st{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:12px;overflow:hidden}
+.demo{background:var(--s-bg);color:var(--s-ink);border-radius:10px;padding:14px 12px;display:flex;flex-direction:column;gap:4px;min-height:92px;border:1px solid rgba(0,0,0,.06)}
+.demo .k{font-size:10px;letter-spacing:.08em;color:var(--s-acc);font-weight:700}
+.demo b{font-size:17px;line-height:1.25}
+.demo i{font-style:normal;font-size:12px;opacity:.8}
+.meta{display:flex;align-items:center;gap:6px;margin:9px 0 2px;font-size:12px;flex-wrap:wrap}
+.meta code{font-size:11px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 5px}
+.meta em{margin-left:auto;color:var(--muted);font-style:normal;font-size:11px}
+.st p{margin:4px 0 0;font-size:12px;color:var(--muted)}
+.st .src{font-size:10.5px;opacity:.75;word-break:break-all}
+h2{font-size:15px;margin:30px 0 8px}
+ul.ali{margin:0;padding-left:18px;font-size:12px;color:var(--muted)}
+ul.ali li{margin:4px 0}
+ul.ali code{color:var(--ink)}
+</style></head><body><main>
+<h1>스타일 카탈로그</h1>
+<p class="lead">우리 앱 화면에서 실제로 쓰는 값만 골랐습니다. 같은 값은 별칭으로 숨겨 목록에 한 번만 보입니다. 만든 날 2026-12-17T21:24:00+09:00</p>
+<ul class="cnt">
+  <li>후보 11개</li>
+  <li>보이는 스타일 9개</li>
+  <li>별칭으로 숨김 2개</li>
+</ul>
+<div class="grid">
+    <article class="st" data-style="study-paper" style="--s-bg:#faf9f5;--s-ink:#18181b;--s-acc:#d97757;--s-card:#ffffff">
+      <div class="demo"><span class="k">공부앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>study-paper</code><span>공부 종이</span><em>light</em></div>
+      <p>크림 종이 바탕에 테라코타 포인트. 오래 읽는 자료에 맞는 기본값.</p>
+      <p class="src">static/study_modules/css/base.css · :root</p>
+    </article>
+    <article class="st" data-style="life-paper" style="--s-bg:#f7f4ec;--s-ink:#1d1c19;--s-acc:#b4532a;--s-card:#fffdf7">
+      <div class="demo"><span class="k">생활앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>life-paper</code><span>생활 종이</span><em>light</em></div>
+      <p>한 톤 더 노란 종이. 표·체크리스트가 많은 장에 어울린다.</p>
+      <p class="src">life_src/template.html · :root</p>
+    </article>
+    <article class="st" data-style="life-night" style="--s-bg:#15140f;--s-ink:#f3efe3;--s-acc:#ffa97a;--s-card:#1e1c16">
+      <div class="demo"><span class="k">생활앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>life-night</code><span>생활 밤</span><em>dark</em></div>
+      <p>따뜻한 검정 바탕. 밤에 보는 장에 쓴다.</p>
+      <p class="src">life_src/template.html · :root:not([data-design])</p>
+    </article>
+    <article class="st" data-style="shift-night" style="--s-bg:#2e2a24;--s-ink:#f5efe2;--s-acc:#e08a63;--s-card:#3d382f">
+      <div class="demo"><span class="k">근무표앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>shift-night</code><span>근무표 밤</span><em>dark</em></div>
+      <p>갈색 기운이 남은 어두운 바탕. 근무표 야간 화면과 같은 값.</p>
+      <p class="src">shift_src/template.html · html[data-theme="dark"]</p>
+    </article>
+    <article class="st" data-style="music-stage" style="--s-bg:#0e0e12;--s-ink:#f5f5f7;--s-acc:#fa2d48;--s-card:#1e1e26">
+      <div class="demo"><span class="k">음악앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>music-stage</code><span>음악 무대</span><em>dark</em></div>
+      <p>거의 검정 바탕에 강한 빨강. 제목 한 장에 쓰는 무대형.</p>
+      <p class="src">music_src/template.html · :root</p>
+    </article>
+    <article class="st" data-style="music-light" style="--s-bg:#f2f5fa;--s-ink:#101828;--s-acc:#2f5fe0;--s-card:#ffffff">
+      <div class="demo"><span class="k">음악앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>music-light</code><span>음악 하늘</span><em>light</em></div>
+      <p>푸른 기운의 밝은 화면. 기본 파랑 포인트.</p>
+      <p class="src">music_src/template.html · body[data-design="light"]</p>
+    </article>
+    <article class="st" data-style="music-dark" style="--s-bg:#111315;--s-ink:#eceef0;--s-acc:#e0655f;--s-card:#1c1f22">
+      <div class="demo"><span class="k">음악앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>music-dark</code><span>음악 어둠</span><em>dark</em></div>
+      <p>중성 회색 어둠. 색 자극이 적다.</p>
+      <p class="src">music_src/template.html · body[data-design="dark"]</p>
+    </article>
+    <article class="st" data-style="music-glass" style="--s-bg:#e9eef7;--s-ink:#16202e;--s-acc:#3d5bd6;--s-card:rgba(255,255,255,.62)">
+      <div class="demo"><span class="k">음악앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>music-glass</code><span>음악 유리</span><em>light</em></div>
+      <p>반투명 카드형. 배경 그라데이션이 깔린다.</p>
+      <p class="src">music_src/template.html · body[data-design="glass"]</p>
+    </article>
+    <article class="st" data-style="music-minimal" style="--s-bg:#fcfcfc;--s-ink:#111111;--s-acc:#111111;--s-card:#ffffff">
+      <div class="demo"><span class="k">음악앱</span><b>표본 제목</b><i>본문 글자 · 포인트</i></div>
+      <div class="meta"><code>music-minimal</code><span>음악 담백</span><em>light</em></div>
+      <p>흰 바탕 검정 글자만. 인쇄했을 때 가장 안전하다.</p>
+      <p class="src">music_src/template.html · body[data-design="minimal"]</p>
+    </article>
+</div>
+<h2>별칭으로 숨긴 것 2개</h2>
+<ul class="ali">
+<li><code>shift-sand</code> → <code>study-paper</code> <span>근무표 모래(근무표앱) — 바탕·글자가 사실상 같고 포인트색 차이 dE 32 (바탕 11, 글자 9)</span></li>
+<li><code>music-claude</code> → <code>life-paper</code> <span>음악 크림(음악앱) — 바탕·글자가 사실상 같고 포인트색 차이 dE 21 (바탕 10, 글자 4)</span></li>
+</ul>
+</main></body></html>

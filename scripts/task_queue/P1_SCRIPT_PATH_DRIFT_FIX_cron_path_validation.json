@@ -1,0 +1,37 @@
+{
+  "goal_id": "P1_SCRIPT_PATH_DRIFT_FIX",
+  "task_id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-003",
+  "type": "cron_path_validation",
+  "created_at": "2026-08-01T11:25:25.632356",
+  "jobs": [
+    {
+      "job_id": "backlog_refresh_5min",
+      "name": null,
+      "script": "backlog_self_audit.py",
+      "exists": true,
+      "resolved": "/home/fred9303/.hermes/profiles/supervisor_bot/scripts/backlog_self_audit.py"
+    },
+    {
+      "job_id": "f04f7a22-3ad4-4f2b-8efb-6e49e4b6b862",
+      "name": "boot_report_crosscheck_telegram_supervisor",
+      "script": "boot_report_crosscheck_telegram.py",
+      "exists": true,
+      "resolved": "/home/fred9303/.hermes/profiles/supervisor_bot/scripts/boot_report_crosscheck_telegram.py"
+    },
+    {
+      "job_id": "95e9303d-4f91-4b0e-ac39-d653cdc703ac",
+      "name": "task_queue_worker_supervisor",
+      "script": "task_queue/task_queue_worker.py",
+      "exists": true,
+      "resolved": "/home/fred9303/.hermes/profiles/supervisor_bot/scripts/task_queue/task_queue_worker.py"
+    },
+    {
+      "job_id": "ab00f8f1-0308-40a4-b2d8-018102d157fb",
+      "name": "task_queue_bridge_supervisor",
+      "script": "task_queue/task_queue_to_executor_bridge.py",
+      "exists": true,
+      "resolved": "/home/fred9303/.hermes/profiles/supervisor_bot/scripts/task_queue/task_queue_to_executor_bridge.py"
+    }
+  ],
+  "missing": []
+}

@@ -1,0 +1,235 @@
+<div id="tab-home" class="view-content active">
+<style id="home-fold-css">
+details.home-fold{margin-top:12px;border:1px solid var(--border,#e6e2d8);border-radius:12px;background:var(--bg-subcard,#fffdf8);max-width:100%;box-sizing:border-box}
+details.home-fold>summary.hf-sum{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:11px 14px;font-size:14px;font-weight:800;color:var(--text-body,#1a1915);touch-action:manipulation;min-height:44px;box-sizing:border-box}
+details.home-fold>summary.hf-sum::-webkit-details-marker{display:none}
+details.home-fold>summary.hf-sum::before{content:"\25B8";flex:0 0 auto;font-size:12px;color:var(--text-muted,#6b6860);transition:transform .15s ease}
+details.home-fold[open]>summary.hf-sum::before{transform:rotate(90deg)}
+details.home-fold>summary.hf-sum .hf-hint{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--text-muted,#6b6860)}
+details.home-fold[open]>summary.hf-sum .hf-hint::after{content:"접기"}
+details.home-fold:not([open])>summary.hf-sum .hf-hint::after{content:"펼치기"}
+details.home-fold>.card{margin-top:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+</style>
+    <section id="morning-10s-card" aria-label="10초 아침 성적표">
+      <style id="morning-10s-css">
+      #morning-10s-card{box-sizing:border-box;max-width:100%;margin:0 0 12px;padding:12px;border:1px solid var(--border,#e6e2d8);border-radius:14px;background:var(--bg-subcard,#fffdf8);color:var(--text-body,#1a1915);min-height:520px}
+      #morning-10s-card .mc10-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+      #morning-10s-card .mc10-badge{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:800;line-height:1.2;background:#e7f2ea;color:#14532d;border:1px solid #cfe3d4}
+      #morning-10s-card .mc10-badge[data-level="warn"]{background:#fffaf0;color:#7a5410;border-color:#ecd9ae}
+      #morning-10s-card .mc10-badge[data-level="error"]{background:#fdf5f3;color:#7a2e20;border-color:#efc4bd}
+      #morning-10s-card .mc10-detail{font-size:12px;color:var(--text-muted,#6b6860);font-weight:600;flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+      #morning-10s-card .mc10-ref{padding:4px 9px;border-radius:8px;border:1px solid var(--border,#d8d2c4);background:#fff;color:var(--text-body,#1a1915);font-size:11.5px;font-weight:700;cursor:pointer;min-height:30px}
+      #morning-10s-card .mc10-sec{margin-top:8px;padding-top:8px;border-top:1px dashed var(--border,#e6e2d8)}
+      /* 261223-UI-003: 내용이 늦게 채워지며 아래가 170px 밀리던 CLS 제거 — 두 칸 자리 미리 잡기 */
+      #morning-10s-card > .mc10-sec{min-height:112px}
+      #morning-10s-card > .mc10-sec + .mc10-sec{min-height:221px}
+      #morning-10s-card .mc10-stitle{font-size:12.5px;font-weight:800;color:var(--text-body,#1a1915);margin-bottom:5px}
+      #morning-10s-card .mc10-list{margin:0;padding-left:18px;font-size:13px;line-height:1.5;color:var(--text-body,#1a1915)}
+      #morning-10s-card .mc10-list li{margin:2px 0;overflow-wrap:anywhere}
+      #morning-10s-card .mc10-list li.mc10-empty-li{list-style:none;margin-left:-18px;color:var(--text-muted,#6b6860)}
+      #morning-10s-card .mc10-app-list{display:flex;flex-direction:column;gap:6px}
+      #morning-10s-card .mc10-app-row{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border,#e6e2d8);border-radius:10px;background:#fff}
+      #morning-10s-card .mc10-app-txt{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:600;line-height:1.35;overflow-wrap:anywhere;word-break:keep-all}
+      #morning-10s-card .mc10-app-sc{display:block;font-size:11px;font-weight:600;color:var(--text-muted,#6b6860);margin-top:2px}
+      #morning-10s-card .mc10-btn{flex:0 0 auto;min-height:38px;padding:6px 12px;border-radius:9px;border:1px solid #2d7a4f;background:#2d7a4f;color:#fff;font-size:12.5px;font-weight:800;cursor:pointer;white-space:nowrap;touch-action:manipulation}
+      #morning-10s-card .mc10-btn[disabled]{opacity:.55;cursor:default}
+      #morning-10s-card .mc10-empty,#morning-10s-card .mc10-msg{font-size:12.5px;color:var(--text-muted,#6b6860);margin-top:4px}
+      #morning-10s-card .mc10-qwrap{padding:0 14px 12px;font-size:12.5px;line-height:1.55}
+      #morning-10s-card .mc10-qcounts{margin-bottom:8px;color:var(--text-body,#1a1915);font-weight:600}
+      #morning-10s-card .mc10-qlinks{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+      #morning-10s-card .mc10-qlink{font-size:12.5px;font-weight:700;color:var(--rn-blue,#2F5D8C);text-decoration:none}
+      html[data-ds-theme="dark"] #morning-10s-card,html[data-theme="dark"] #morning-10s-card{background:#22211c;border-color:#3a3833;color:#e8e4d8}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-app-row,html[data-theme="dark"] #morning-10s-card .mc10-app-row,html[data-ds-theme="dark"] #morning-10s-card .mc10-ref,html[data-theme="dark"] #morning-10s-card .mc10-ref{background:#2b2923;border-color:#3f3c34;color:#e8e4d8}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-badge,html[data-theme="dark"] #morning-10s-card .mc10-badge{background:#1b3327;border-color:#2a4c39;color:#9fd8b4}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-badge[data-level="warn"],html[data-theme="dark"] #morning-10s-card .mc10-badge[data-level="warn"]{background:#352f1d;border-color:#4a4126;color:#e8cf8f}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-badge[data-level="error"],html[data-theme="dark"] #morning-10s-card .mc10-badge[data-level="error"]{background:#3d2320;border-color:#5a332e;color:#f0b3aa}
+      </style>
+      <div class="mc10-head">
+        <span id="mc10-badge" class="mc10-badge">집계 대기</span>
+        <span id="mc10-detail" class="mc10-detail">아침 성적표 불러오는 중…</span>
+        <button type="button" id="mc10-refresh" class="mc10-ref" aria-label="새로고침">새로고침</button>
+      </div>
+      <div class="mc10-sec">
+        <div class="mc10-stitle">어제 달라진 것</div>
+        <ol id="mc10-changes" class="mc10-list"><li class="mc10-empty-li">집계 대기</li></ol>
+      </div>
+      <div class="mc10-sec">
+        <div class="mc10-stitle">오늘 결재할 것</div>
+        <div id="mc10-approvals" class="mc10-app-list"><div class="mc10-empty">집계 대기</div></div>
+        <div id="mc10-msg" class="mc10-msg" aria-live="polite"></div>
+      </div>
+      <details class="home-fold" id="fold-all-queue">
+        <summary class="hf-sum">전체 큐 보기 <span class="hf-hint"></span></summary>
+        <div class="mc10-qwrap">
+          <div id="mc10-qcounts" class="mc10-qcounts">집계 대기</div>
+          <div class="mc10-qlinks">
+            <a href="/collab.html" class="mc10-qlink">전체 큐 목록·차트 보기 →</a>
+            <button type="button" class="oq-btn" data-oq-sub="qa-all" style="min-height:34px;padding:4px 10px;border-radius:8px;border:1px solid var(--border,#d8d2c4);background:#fff;font-size:12px;font-weight:700;cursor:pointer;">앱 검진</button>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <div class="intro home-hero">
+        <div>
+            <h1 id="home-title">오늘 한눈에</h1>
+            <p id="home-subtitle" style="color: #6B6860; font-weight: 500; font-size: 0.84rem; margin: 2px 0 0;">중요한 것만 모았어요</p>
+            <p id="home-data-basis" style="color: var(--text-muted); font-size: 0.72rem; margin: 2px 0 0;">오늘 자료를 조회하는 중입니다.</p>
+            <style id="data-freshness-css">
+#data-freshness{box-sizing:border-box;max-width:100%;margin:8px 0 0;padding:7px 10px;border:1px solid #d8d2c4;border-left:3px solid #8a8578;border-radius:10px;background:#fbfaf7;color:#4c473c;font-size:12px;line-height:1.45;font-weight:600;overflow-wrap:anywhere;word-break:keep-all}
+#data-freshness[data-state="fresh"]{border-color:#cfe3d4;border-left-color:#2d7a4f;background:#f4faf5;color:#245c3d}
+#data-freshness[data-state="stale"]{border-color:#ecd9ae;border-left-color:#b7791f;background:#fffaf0;color:#7a5410}
+#data-freshness[data-state="failed"]{border-color:#efc4bd;border-left-color:#b3261e;background:#fdf5f3;color:#7a2e20}
+html[data-ds-theme="dark"] #data-freshness,html[data-theme="dark"] #data-freshness{background:#26251f;border-color:#3a3833;color:#cfc9bb}
+html[data-ds-theme="dark"] #data-freshness[data-state="fresh"],html[data-theme="dark"] #data-freshness[data-state="fresh"]{background:#1b3327;border-color:#2a4c39;color:#9fd8b4}
+html[data-ds-theme="dark"] #data-freshness[data-state="stale"],html[data-theme="dark"] #data-freshness[data-state="stale"]{background:#352f1d;border-color:#4a4126;color:#e8cf8f}
+html[data-ds-theme="dark"] #data-freshness[data-state="failed"],html[data-theme="dark"] #data-freshness[data-state="failed"]{background:#3d2320;border-color:#5a332e;color:#f0b3aa}
+/* 261216-201 (keyring_5): 정상 알림은 아래에서 올라오는 팝업으로 잠깐 보이고 스스로 닫힌다. */
+#kr-status-pop{position:fixed;left:0;right:0;bottom:0;z-index:80;display:none;justify-content:center;
+  padding:0 10px calc(118px + var(--sab,0px));pointer-events:none}
+#kr-status-pop.show{display:flex}
+#kr-status-pop .kr-pop-in{pointer-events:auto;width:100%;max-width:520px;display:flex;align-items:center;gap:10px;
+  background:#1f2937;color:#f1f5f9;border:1px solid rgba(148,163,184,.35);border-radius:14px;
+  padding:11px 12px;font-size:12.5px;line-height:1.45;font-weight:600;
+  box-shadow:0 8px 24px rgba(0,0,0,.22);animation:krPopUp .22s ease-out}
+#kr-status-pop .kr-pop-txt{flex:1 1 auto;min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+#kr-status-pop .kr-pop-x{flex:0 0 auto;background:transparent;border:1px solid rgba(148,163,184,.45);
+  color:#e2e8f0;border-radius:8px;font-size:11.5px;padding:4px 9px;cursor:pointer;font-family:inherit;min-height:30px}
+#kr-status-pop .kr-pop-x:hover{background:rgba(148,163,184,.18)}
+@keyframes krPopUp{from{transform:translateY(18px);opacity:0}to{transform:translateY(0);opacity:1}}
+@media (prefers-reduced-motion:reduce){#kr-status-pop .kr-pop-in{animation:none}}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-in,html[data-theme="dark"] #kr-status-pop .kr-pop-in{
+  background:#e8e4d8;color:#24221c;border-color:#b8b2a2;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-x,html[data-theme="dark"] #kr-status-pop .kr-pop-x{
+  color:#24221c;border-color:rgba(36,34,28,.35)}
+</style>
+<div id="data-freshness" data-state="loading" role="status" aria-live="polite">작업 자료를 읽는 중이에요. 아직 숫자를 확정하지 않았어요.</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+            <span id="home-clock" style="font-size: 0.95rem; font-weight: 700; color: #1A1915; letter-spacing: -0.2px;">--:--</span>
+            <button class="btn-action" data-action="refreshOverview">새로고침</button>
+            <button class="btn-action" id="ds-home-edit-btn" type="button">홈 꾸미기</button>
+        </div>
+    </div>
+
+    <div id="ds-home-edit-panel" hidden style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px;">
+        <div style="font-weight: 700; margin-bottom: 4px;">홈 꾸미기</div>
+    </div>
+
+
+
+    <section class="home-shortcuts" aria-label="홈 바로가기">
+        <div class="hs-head">
+            <h2 class="hs-title">바로가기</h2>
+            <span class="hs-sub">상자를 누르면 그 자리로 바로 가요</span>
+        </div>
+        <style>
+        /* 261217-RR-L4 (pickle_2): 자료·연구 도구 바로가기 — 바깥 사이트는 새 창으로 연다 */
+        .hs-subhead{grid-column:1/-1;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+          margin:4px 0 0;padding-top:11px;border-top:1px dashed var(--border,#e6e2d8)}
+        .hs-subhead b{font-size:13px;font-weight:800;letter-spacing:-.01em;color:var(--text-body,#1a1915)}
+        .hs-subhead span{font-size:11.5px;line-height:1.4;color:var(--text-muted,#6b6860);word-break:keep-all}
+        .hs-box.hs-ext{position:relative}
+        .hs-badge{position:absolute;top:9px;right:9px;font-size:11px;line-height:1;font-weight:800;
+          padding:4px 6px;border-radius:7px;background:#F6E7DC;color:#8A3F1D;border:1px solid #E7CDBC}
+        .hs-ext .hs-go{color:#8A3F1D}
+        html[data-ds-theme="dark"] .hs-badge,html[data-theme="dark"] .hs-badge{
+          background:#3A2A20;color:#F4C7A8;border-color:#5A4132}
+        html[data-ds-theme="dark"] .hs-ext .hs-go,html[data-theme="dark"] .hs-ext .hs-go{color:#F4C7A8!important}
+        html[data-ds-theme="dark"] .hs-subhead,html[data-theme="dark"] .hs-subhead{border-top-color:#4a4438}
+        html[data-ds-theme="dark"] .hs-subhead b,html[data-theme="dark"] .hs-subhead b{color:#ece7db}
+        html[data-ds-theme="dark"] .hs-subhead span,html[data-theme="dark"] .hs-subhead span{color:#b9b2a4}
+        @media(min-width:681px){ .hs-box.hs-ext{padding-right:38px} }
+        @media(max-width:680px){
+          .hs-subhead{justify-content:center;text-align:center;padding-top:9px}
+          .hs-badge{top:6px;right:6px;font-size:11px;padding:3px 4px;border-radius:6px}
+        }
+        </style>
+        <div class="hs-grid">
+            <button type="button" class="hs-box" onclick="switchTab('tab-briefing'); if (typeof showNewsMode === 'function') showNewsMode('brief');">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg>
+                <span class="hs-name">아침 요약</span>
+                <span class="hs-desc">오늘 핵심을 한 번에 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <button type="button" class="hs-box" data-act="openInvestment" data-arg="charts">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 20h17"/><path d="M7 20v-7M12 20V6M17 20v-4.5"/></svg>
+                <span class="hs-name">투자</span>
+                <span class="hs-desc">투자 판단과 자산을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <a class="hs-box" href="/study.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H20v17.5H7.5A2.5 2.5 0 0 0 5 22z"/><path d="M5 19.5V4.5M9 7h7M9 11h5"/></svg>
+                <span class="hs-name">공부</span>
+                <span class="hs-desc">공부방과 교재로 가요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <button type="button" class="hs-box" data-act="switchTab" data-arg="tab-fitness">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12h4l2.5-5.5 4 11L16.5 12h4"/></svg>
+                <span class="hs-name">건강</span>
+                <span class="hs-desc">몸 기록과 오늘 실행을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <a class="hs-box" href="/shift-app">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M7.5 13h3M13.5 13h3M7.5 17h3"/></svg>
+                <span class="hs-name">교번표</span>
+                <span class="hs-desc">교대 근무와 시간표를 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/work-app/">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="M6 10v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/><path d="M21 7.5v5"/></svg>
+                <span class="hs-name">업무 매뉴얼</span>
+                <span class="hs-desc">2호선 35일차·원리·고장 찾기</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/music-app/" data-app6="music">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+                <span class="hs-name">음악</span>
+                <span class="hs-desc">차트와 내 목록을 들어요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/collab.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M8 9.5h8M8 13h5M8 16.5h3"/></svg>
+                <span class="hs-name">협업</span>
+                <span class="hs-desc">작업 중·대기·막힌 일을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/yt2.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M10.2 9.3v5.4l4.8-2.7z"/></svg>
+                <span class="hs-name">유튜브 교재</span>
+                <span class="hs-desc">영상으로 만든 교재를 찾아봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+
+            <div class="hs-subhead"><b>자료·연구 도구</b><span>바깥 사이트라 새 창에서 열려요</span></div>
+            <a class="hs-box hs-ext" href="https://notebooklm.google/" target="_blank" rel="noopener noreferrer" aria-label="NotebookLM — 새 창에서 열기" title="PDF·유튜브·문서를 넣으면 그 자료 안에서만 답하고 요약·카드·퀴즈를 만들어줘요. — 공부 자료 한 묶음을 넣고 질문·요약을 화면에서 볼 때. 답변을 NAS로 자동 저장하는 연동은 아직 없어요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h9A2.5 2.5 0 0 1 18 6v14H9a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M6.5 17.5V3.5"/><path d="M10 8h4M10 11.5h4"/></svg>
+                <span class="hs-name">NotebookLM</span>
+                <span class="hs-desc">넣은 자료 안에서만 답해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://elicit.com" target="_blank" rel="noopener noreferrer" aria-label="Elicit — 새 창에서 열기" title="논문을 찾아 표로 정리하고 보고서·문헌검토를 만들어주는 연구 도구예요. — 논문 여러 편을 표로 비교할 때. API 연동은 유료(Pro 이상)라 무료 화면과 CSV 내보내기로 먼저 써요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9.5 9.5v10"/></svg>
+                <span class="hs-name">Elicit</span>
+                <span class="hs-desc">논문을 찾아 표로 정리해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://www.scholarcy.com" target="_blank" rel="noopener noreferrer" aria-label="Scholarcy — 새 창에서 열기" title="긴 논문·문서를 요약 카드로 바꾸고 여러 자료를 비교표로 합쳐줘요. — 긴 자료를 빠르게 훑을 때. 결과는 마크다운으로 내보내 NAS에 넣어요. 무료는 하루 1회 수준이에요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8.5h8M8 12h8M8 15.5h5"/></svg>
+                <span class="hs-name">Scholarcy</span>
+                <span class="hs-desc">긴 논문을 요약 카드로 바꿔요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://clovanote.naver.com/" target="_blank" rel="noopener noreferrer" aria-label="클로바노트 — 새 창에서 열기" title="한국어 회의·강의 녹음을 글로 받아 적고 요약해줘요. 네이버 계정 로그인이 필요해요. — 한국어 녹음을 회의록으로 만들 때. 개인용은 연동 API가 없어 다운로드해서 NAS에 넣어요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+                <span class="hs-name">클로바노트</span>
+                <span class="hs-desc">한국어 녹음을 글로 적고 요약해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+        </div>
+    </section>
+</div>

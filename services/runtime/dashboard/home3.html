@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>관제 홈</title>
+<style>
+:root{
+  --bg:#f6f7fb; --card:#ffffff; --line:#e6e9f2; --txt:#111827; --dim:#6b7280;
+  --ok:#0f9d63; --warn:#d97706; --bad:#dc2626; --info:#2563eb; --soft:#eef2ff;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);padding:16px 14px 104px;
+  font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard",sans-serif;
+  -webkit-font-smoothing:antialiased}
+.hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.hd h1{font-size:20px;margin:0;letter-spacing:-.4px}
+.hd .date{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+.cmd{display:flex;gap:8px;margin-bottom:16px}
+.cmd input{flex:1;border:1.5px solid var(--line);background:#fff;border-radius:14px;
+  padding:13px 14px;font-size:14px;color:var(--txt);outline:none}
+.cmd input:focus{border-color:var(--info);box-shadow:0 0 0 3px rgba(37,99,235,.10)}
+.cmd button{border:0;background:var(--info);color:#fff;font-weight:700;font-size:14px;
+  border-radius:14px;padding:0 18px}
+.strip{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:6px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 10px;
+  box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.tile .k{font-size:11px;color:var(--dim);margin-bottom:6px;white-space:nowrap}
+.tile .v{font-size:21px;font-weight:800;letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.tile.ok .v{color:var(--ok)} .tile.warn .v{color:var(--warn)} .tile.bad .v{color:var(--bad)} .tile.info .v{color:var(--info)}
+h2{font-size:13px;color:var(--dim);font-weight:700;margin:22px 2px 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;
+  box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.prow{padding:13px 15px;border-bottom:1px solid var(--line);cursor:pointer}
+.prow:last-child{border-bottom:0}
+.prow .top{display:flex;align-items:center;gap:9px}
+.dot{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
+.dot.막힘{background:var(--bad)} .dot.진행{background:var(--ok)} .dot.대기{background:var(--warn)}
+.dot.멈춤{background:#9ca3af} .dot.완료{background:#cbd5e1}
+.pname{flex:1;font-size:15px;font-weight:700;letter-spacing:-.2px}
+.badge{font-size:10.5px;font-weight:800;padding:3px 8px;border-radius:999px;letter-spacing:.2px}
+.badge.막힘{background:#fee2e2;color:#b91c1c} .badge.진행{background:#dcfce7;color:#15803d}
+.badge.대기{background:#fef3c7;color:#b45309} .badge.멈춤{background:#e5e7eb;color:#4b5563}
+.ib{font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;margin-right:7px}
+.ib.진행{background:#dcfce7;color:#15803d} .ib.대기{background:#fef3c7;color:#b45309}
+.ib.보류{background:#e5e7eb;color:#4b5563}
+.pmeta{font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}
+.items{display:none;margin:10px 0 2px 18px;padding-left:0;list-style:none}
+.prow.open .items{display:block}
+.items li{font-size:12.5px;color:#374151;padding:5px 0;border-top:1px dashed var(--line)}
+.items li b{font-weight:700;color:var(--dim);margin-right:6px;font-size:11px}
+.recent li{font-size:13px;padding:9px 15px;border-bottom:1px solid var(--line);color:#374151}
+.recent li:last-child{border-bottom:0}
+.recent li span{color:var(--dim);font-size:11.5px;margin-right:8px;font-variant-numeric:tabular-nums}
+.apps{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.app{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;
+  padding:14px 8px 12px;text-align:center;color:var(--txt);text-decoration:none;font-size:12.5px;font-weight:700}
+.app .cnt{position:absolute;top:7px;right:8px;font-size:10px;font-weight:800;min-width:17px;
+  padding:2px 5px;border-radius:999px;background:#eef2ff;color:#3730a3}
+.app .cnt.hot{background:#fee2e2;color:#b91c1c}
+.app span{display:block;font-size:20px;margin-bottom:6px}
+.note{font-size:11.5px;color:var(--dim);margin-top:10px;line-height:1.6}
+.foot{position:fixed;left:0;right:0;bottom:0;z-index:50;display:grid;grid-template-columns:repeat(4,1fr);
+  background:#fff;border-top:1px solid var(--line);padding:7px 0 9px;
+  box-shadow:0 -6px 16px rgba(16,24,40,.06)}
+.foot a{text-align:center;font-size:10.5px;color:var(--dim);text-decoration:none}
+.foot a.on{color:var(--info);font-weight:700}
+.foot a b{display:block;font-size:16px;font-weight:400;margin-bottom:1px}
+@media(min-width:760px){
+  body{max-width:920px;margin:0 auto;padding-bottom:24px}
+  .cols{display:grid;grid-template-columns:1.1fr .9fr;gap:20px;align-items:start}
+  .foot{display:none}
+}
+</style>
+</head>
+<body>
+<div class="hd">
+  <h1>관제 홈</h1>
+  <div class="date" id="date"></div>
+</div>
+
+<div class="cmd">
+  <input id="cmdInput" placeholder="지시를 한 줄로 — 예: 공부방 진행률 화면 마무리해" autocomplete="off">
+  <button id="cmdBtn">보내기</button>
+</div>
+<div class="note" id="cmdNote"></div>
+
+<div class="strip">
+  <div class="tile ok"><div class="k">오늘 완료</div><div class="v" id="done">–</div></div>
+  <div class="tile warn"><div class="k">결정 대기</div><div class="v" id="decision">–</div></div>
+  <div class="tile bad"><div class="k">막힌 일</div><div class="v" id="blocked">–</div></div>
+  <div class="tile info"><div class="k">진행 프로젝트</div><div class="v" id="proj">–</div></div>
+</div>
+
+<div class="cols">
+  <div>
+    <h2>프로젝트 · 막힌 것부터 (눌러서 펼치기)</h2>
+    <div class="card" id="plist"></div>
+  </div>
+  <div>
+    <h2>최근 완료</h2>
+    <div class="card"><ul class="recent" id="recent" style="margin:0;padding:0;list-style:none"></ul></div>
+    <h2>바로가기</h2>
+    <div class="apps">
+      <a class="app" href="/collab.html"><span class="cnt" id="c-wait"></span><span>🗂️</span>협업·백로그</a>
+      <a class="app" href="/team.html"><span class="cnt" id="c-team"></span><span>👥</span>팀 보드</a>
+      <a class="app" href="/study.html"><span>📚</span>공부방</a>
+      <a class="app" href="/shift.html"><span>🚉</span>교번표</a>
+      <a class="app" href="/work-app/"><span>🧰</span>업무</a>
+      <a class="app" href="/skills.html"><span>✨</span>스킬</a>
+      <a class="app" href="/news2.html"><span class="cnt" id="c-news"></span><span>📰</span>뉴스</a>
+      <a class="app" href="/#tab-charts"><span>📈</span>투자</a>
+      <a class="app" href="/aptech.html"><span>🎟️</span>앱테크</a>
+    </div>
+    <div class="note" id="note"></div>
+  </div>
+</div>
+
+<nav class="foot">
+  <a class="on" href="/home3.html"><b>◎</b>홈</a>
+  <a href="/collab.html"><b>≣</b>백로그</a>
+  <a href="/team.html"><b>☰</b>팀</a>
+  <a href="/study.html"><b>✎</b>공부</a>
+</nav>
+
+<script>
+const now=new Date();
+document.getElementById('date').textContent =
+  now.getFullYear()+'.'+String(now.getMonth()+1).padStart(2,'0')+'.'+String(now.getDate()).padStart(2,'0')
+  +' '+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
+
+async function j(u){const r=await fetch(u,{cache:'no-store'});return r.ok?r.json():null;}
+
+(async()=>{
+  try{
+    const b=await j('/api/backlog'); const day=(b&&b.daily)||{};
+    document.getElementById('done').textContent=day.done_today??'–';
+    document.getElementById('decision').textContent=day.decision_now??'–';
+    document.getElementById('blocked').textContent=day.blocked_now??'–';
+    if(day.done_yesterday!=null)
+      document.getElementById('note').textContent='어제 완료 '+day.done_yesterday+'건 · '+(day.done_delta>=0?'+':'')+day.done_delta+'건';
+    const wEl=document.getElementById('c-wait');
+    if(day.blocked_now!=null){ wEl.textContent=day.blocked_now; if(day.blocked_now>=50) wEl.classList.add('hot'); }
+  }catch(e){}
+  try{
+    const p=await j('/projects_state.json?v='+Date.now()); const rows=(p&&p.projects)||[];
+    const order={'막힘':0,'진행':1,'대기':2,'멈춤':3,'완료':4};
+    rows.sort((a,b)=>(order[a.state]??9)-(order[b.state]??9)||((b.wait+b.hold)-(a.wait+a.hold)));
+    const show=rows.filter(r=>r.state!=='완료').slice(0,9);
+    document.getElementById('proj').textContent=rows.filter(r=>r.state==='진행').length||'–';
+    document.getElementById('plist').innerHTML=show.map(r=>{
+      const its=(r.items||[]).map(i=>`<li><span class="ib ${i.w}">${i.w}</span>${i.t}</li>`).join('')||'<li>표시할 티켓이 없습니다</li>';
+      return `<div class="prow" onclick="this.classList.toggle('open')">
+        <div class="top"><div class="dot ${r.state}"></div><div class="pname">${r.name}</div>
+        <span class="badge ${r.state}">${r.state}</span>
+        <div class="pmeta">진행 ${r.running} · 대기 ${r.wait} · 보류 ${r.hold}</div></div>
+        <ul class="items">${its}</ul></div>`;
+    }).join('');
+    const rec=(p&&p.recent)||[];
+    document.getElementById('recent').innerHTML=rec.length
+      ? rec.map(x=>`<li><span>${x.h}</span>${x.t}</li>`).join('')
+      : '<li style="color:var(--dim)">완료 기록이 없습니다</li>';
+    const teamEl=document.getElementById('c-team');
+    if(teamEl){
+      try{ const t=await j('/api/team-registry');
+        const n=Object.values((t&&t.teams)||{}).reduce((a,b)=>a+(b?b.length:0),0);
+        teamEl.textContent=n||'';
+      }catch(e){}
+    }
+    try{ const nh=await j('/news_health.json?v='+Date.now());
+      const el=document.getElementById('c-news');
+      if(nh&&nh.today!=null&&el) el.textContent=nh.today;
+    }catch(e){}
+    if(p&&p.updated) document.getElementById('note').textContent += ' · 상태판 '+p.updated.slice(11,16)+' 갱신';
+  }catch(e){
+    document.getElementById('plist').innerHTML='<div class="prow"><div class="pname" style="color:var(--dim)">상태판을 못 읽었어요</div></div>';
+  }
+})();
+
+document.getElementById('cmdBtn').onclick=async()=>{
+  const el=document.getElementById('cmdInput'); const v=el.value.trim();
+  const n=document.getElementById('cmdNote');
+  if(!v){n.textContent='한 줄 적어 주세요';return;}
+  n.textContent='보내는 중…';
+  try{
+    const r=await fetch('/events',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({source:'dashboard',to:'pickle_4',status:'instruction',summary:v})});
+    if(r.ok){n.textContent='보냈습니다 — 피클2가 티켓으로 받습니다';el.value='';}
+    else{n.textContent='실패 ('+r.status+')';}
+  }catch(e){n.textContent='실패: '+e.message;}
+};
+</script>
+
+<div style="text-align:center;padding:10px 0 18px;font-size:12px"><a href="core-map.html" style="color:#1f5f46;text-decoration:none;border:1px solid #d5d2c8;padding:5px 12px;border-radius:99px;background:#faf9f6">코어 메시 마인드맵 보기</a></div>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_10_02" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#059669"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#059669"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">기계·열유체 02/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_10_02</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">보의 SFD·BMD 선도</text>
+  <text x="28" y="102" font-size="13" fill="#475569">단순보 중앙 집중하중(P) 작용 시 전단력(SFD)·굽힘모멘트(BMD)</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <line x1="90" y1="168" x2="430" y2="168" stroke="#0F172A" stroke-width="4"/>
+        <polygon points="90,170 76,192 104,192" fill="#475569"/><polygon points="430,170 416,192 444,192" fill="#475569"/>
+        <line x1="260" y1="126" x2="260" y2="162" stroke="#DC2626" stroke-width="3"/>
+        <text x="272" y="142" font-size="12" font-weight="700" fill="#DC2626">P</text>
+        <rect x="90" y="220" width="170" height="40" fill="#DBEAFE" stroke="#2563EB" stroke-width="2"/>
+        <rect x="260" y="260" width="170" height="40" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+        <text x="72" y="246" text-anchor="end" font-size="11" font-weight="700" fill="#2563EB">+P/2</text>
+        <text x="442" y="286" font-size="11" font-weight="700" fill="#DC2626">-P/2</text>
+        <text x="38" y="264" font-size="11" font-weight="700" fill="#334155">SFD</text>
+        <polygon points="90,390 260,318 430,390" fill="#ECFDF5" stroke="#059669" stroke-width="2.5"/>
+        <text x="260" y="310" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">M_max = PL / 4 (V=0)</text>
+        <text x="38" y="370" font-size="11" font-weight="700" fill="#334155">BMD</text>
+        <rect x="492" y="148" width="276" height="236" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="514" y="182" font-size="13" font-weight="700" fill="#0F172A">핵심 판별 공식</text>
+        <text x="514" y="218" font-size="12.5" fill="#334155">반력 R_A = R_B = P / 2</text>
+        <text x="514" y="250" font-size="12.5" fill="#334155">전단력 V = ±P / 2 (계단형)</text>
+        <text x="514" y="282" font-size="12.5" fill="#334155">최대 모멘트 M_max = PL / 4</text>
+        <text x="514" y="314" font-size="12.5" fill="#334155">굽힘응력 σ = M / Z</text>
+        <text x="514" y="346" font-size="12" fill="#047857" font-weight="700">V = 0 지점에서 M 최대!</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 외팔보는 고정단(벽면)에서 V·M이 모두 최대</text>
+</svg>

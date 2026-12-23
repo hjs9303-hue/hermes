@@ -1,0 +1,244 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .title { font-size: 35px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; }
+      .sec-title { font-size: 19px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 17px; font-weight: 700; fill: #0F172A; }
+      .label-b { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .cell { font-size: 13px; font-weight: 400; fill: #1E293B; }
+      .cell-sm { font-size: 12px; font-weight: 400; fill: #334155; }
+      .cell-b { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .formula { font-size: 17px; font-weight: 700; fill: #0F172A; }
+      .note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-3%" y="-2%" width="106%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#334155"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <rect x="0" y="0" width="1080" height="8" fill="#4F46E5"/>
+  <rect x="44" y="26" width="171" height="28" rx="14" fill="#4F46E5"/>
+  <text x="129.5" y="44.5" text-anchor="middle" class="pill-text">기계의진리 · 단원 04</text>
+  <text x="1036" y="45" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 2차 상세 도식</text>
+  <text x="44" y="99" class="title">기계요소: 나사 · 기어 · 베어링 · 축/전동</text>
+  <text x="44" y="128" class="subtitle">동력전달과 체결 요소의 공식·특징·장단점 한눈에 비교</text>
+  <line x1="44" y1="143" x2="1036" y2="143" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- 2x2 Detailed Cards -->
+  <!-- CARD 1: 나사 -->
+  <g transform="translate(44, 166)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="18" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.6"/>
+    <path d="M 0 18 A 18 18 0 0 1 18 0 L 468 0 A 18 18 0 0 1 486 18 L 486 52 L 0 52 Z" fill="#4F46E5"/>
+    <text x="24" y="34" style="font-size:21px;font-weight:700;fill:#FFFFFF;">① 나사 (Screw)</text>
+    <text x="462" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#E0E7FF;">체결 · 동력전달</text>
+
+    <!-- Thread Profile Mini Icon -->
+    <g transform="translate(24, 70)">
+      <rect width="438" height="86" rx="12" fill="#EEF2FF"/>
+      <!-- Triangle -->
+      <path d="M 24 58 L 42 26 L 60 58 L 78 26 L 96 58" fill="none" stroke="#4F46E5" stroke-width="2.5"/>
+      <text x="60" y="76" text-anchor="middle" style="font-size:11.5px;font-weight:700;fill:#312E81;">삼각나사 (체결용)</text>
+      <!-- Trapezoid -->
+      <path d="M 164 58 L 172 28 L 194 28 L 202 58 L 210 28 L 232 28 L 240 58" fill="none" stroke="#2563EB" stroke-width="2.5"/>
+      <text x="202" y="76" text-anchor="middle" style="font-size:11.5px;font-weight:700;fill:#1E40AF;">사다리꼴 (이송용)</text>
+      <!-- Square -->
+      <path d="M 310 58 L 310 28 L 336 28 L 336 58 L 362 58 L 362 28 L 388 28 L 388 58" fill="none" stroke="#059669" stroke-width="2.5"/>
+      <text x="349" y="76" text-anchor="middle" style="font-size:11.5px;font-weight:700;fill:#065F46;">사각나사 (고효율)</text>
+    </g>
+
+    <!-- Formulas -->
+    <rect x="24" y="172" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="196" class="cell-sm">리드(L) · 1회전 시 이동 거리</text>
+    <text x="40" y="226" class="formula" fill="#312E81">L = n · p  (줄 수 × 피치)</text>
+
+    <rect x="24" y="256" width="438" height="72" rx="12" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.2"/>
+    <text x="40" y="280" class="cell-sm" fill="#92400E">자립 조건 (스스로 풀리지 않을 조건)</text>
+    <text x="40" y="310" class="formula" fill="#B45309">tan λ ≤ μ  (리드각 ≤ 마찰각)</text>
+
+    <!-- Key points -->
+    <text x="24" y="362" class="cell-b" fill="#4F46E5">▸ 나사 산 형태별 용도 &amp; 시험 포인트</text>
+    <text x="24" y="394" class="cell">• <tspan font-weight="700">삼각나사:</tspan> 마찰 커서 풀림 적음 → 볼트·너트 체결용</text>
+    <text x="24" y="424" class="cell">• <tspan font-weight="700">사각나사:</tspan> 효율 가장 좋음 → 프레스·잭 등 큰 하중</text>
+    <text x="24" y="454" class="cell">• <tspan font-weight="700">사다리꼴:</tspan> 강도·가공성 균형 → 선반 리드스크류</text>
+    <text x="24" y="484" class="cell">• <tspan font-weight="700">볼나사:</tspan> 구름 접촉으로 백래시↓ · 정밀 고속 이송</text>
+    <rect x="24" y="508" width="438" height="52" rx="10" fill="#EEF2FF"/>
+    <text x="40" y="539" class="cell-sm"><tspan font-weight="700" fill="#3730A3">암기:</tspan> 다중나사(n≥2)는 리드 커져 빠르지만 자립성↓</text>
+  </g>
+
+  <!-- CARD 2: 기어 -->
+  <g transform="translate(550, 166)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="18" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.6"/>
+    <path d="M 0 18 A 18 18 0 0 1 18 0 L 468 0 A 18 18 0 0 1 486 18 L 486 52 L 0 52 Z" fill="#2563EB"/>
+    <text x="24" y="34" style="font-size:21px;font-weight:700;fill:#FFFFFF;">② 기어 (Gear)</text>
+    <text x="462" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#DBEAFE;">정속비 · 확실 전동</text>
+
+    <!-- Formulas -->
+    <rect x="24" y="70" width="438" height="72" rx="12" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="40" y="94" class="cell-sm" fill="#1E40AF">모듈 (m) &amp; 중심거리 (a)</text>
+    <text x="40" y="124" class="formula" fill="#1E3A8A">m = D / Z   |   a = m(Z₁+Z₂) / 2</text>
+
+    <rect x="24" y="154" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="178" class="cell-sm">속도비 관계 (피치원 지름·잇수·회전수)</text>
+    <text x="40" y="208" class="formula">N₁ · Z₁ = N₂ · Z₂   (N₂/N₁ = Z₁/Z₂)</text>
+
+    <!-- Gear Type Comparison Table -->
+    <text x="24" y="260" class="cell-b" fill="#2563EB">▸ 주요 기어 4종 특징 비교</text>
+    <rect x="24" y="274" width="438" height="222" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.2"/>
+    <path d="M 24 286 A 12 12 0 0 1 36 274 L 450 274 A 12 12 0 0 1 462 286 L 462 310 L 24 310 Z" fill="#2563EB"/>
+    <text x="86" y="297" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">종류</text>
+    <text x="196" y="297" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">축 관계</text>
+    <text x="358" y="297" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">핵심 특징</text>
+
+    <line x1="146" y1="274" x2="146" y2="496" stroke="#BFDBFE" stroke-width="1"/>
+    <line x1="248" y1="274" x2="248" y2="496" stroke="#BFDBFE" stroke-width="1"/>
+    <line x1="24" y1="356" x2="462" y2="356" stroke="#F1F5F9" stroke-width="1"/>
+    <line x1="24" y1="402" x2="462" y2="402" stroke="#F1F5F9" stroke-width="1"/>
+    <line x1="24" y1="448" x2="462" y2="448" stroke="#F1F5F9" stroke-width="1"/>
+
+    <text x="85" y="338" text-anchor="middle" class="cell-b">스퍼</text>
+    <text x="197" y="338" text-anchor="middle" class="cell-sm">평행축</text>
+    <text x="262" y="338" class="cell-sm">구조 단순, 고속 소음 다소 큼</text>
+
+    <text x="85" y="384" text-anchor="middle" class="cell-b">헬리컬</text>
+    <text x="197" y="384" text-anchor="middle" class="cell-sm">평행·엇갈림</text>
+    <text x="262" y="384" class="cell-sm">정숙·고하중, 축방향 추력 발생</text>
+
+    <text x="85" y="430" text-anchor="middle" class="cell-b">베벨</text>
+    <text x="197" y="430" text-anchor="middle" class="cell-sm">교차축</text>
+    <text x="262" y="430" class="cell-sm">원뿔형, 보통 90° 방향 전환</text>
+
+    <text x="85" y="476" text-anchor="middle" class="cell-b">웜기어</text>
+    <text x="197" y="476" text-anchor="middle" class="cell-sm">직교·엇갈림</text>
+    <text x="262" y="476" class="cell-sm">큰 감속비, 자립성(역전 방지)</text>
+
+    <rect x="24" y="510" width="438" height="50" rx="10" fill="#EFF6FF"/>
+    <text x="40" y="540" class="cell-sm"><tspan font-weight="700" fill="#1D4ED8">주의:</tspan> 두 기어가 맞물리려면 <tspan font-weight="700">모듈(m)과 압력각</tspan>이 같아야 해요!</text>
+  </g>
+
+  <!-- CARD 3: 베어링 -->
+  <g transform="translate(44, 774)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="18" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.6"/>
+    <path d="M 0 18 A 18 18 0 0 1 18 0 L 468 0 A 18 18 0 0 1 486 18 L 486 52 L 0 52 Z" fill="#059669"/>
+    <text x="24" y="34" style="font-size:21px;font-weight:700;fill:#FFFFFF;">③ 베어링 (Bearing)</text>
+    <text x="462" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#D1FAE5;">구름 vs 미끄럼</text>
+
+    <!-- Comparison Table -->
+    <rect x="24" y="72" width="438" height="270" rx="12" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2"/>
+    <path d="M 24 84 A 12 12 0 0 1 36 72 L 450 72 A 12 12 0 0 1 462 84 L 462 110 L 24 110 Z" fill="#059669"/>
+    <text x="74" y="96" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">항목</text>
+    <text x="200" y="96" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">구름 (볼·롤러)</text>
+    <text x="372" y="96" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">미끄럼 (저널)</text>
+    <line x1="124" y1="72" x2="124" y2="342" stroke="#A7F3D0" stroke-width="1"/>
+    <line x1="280" y1="72" x2="280" y2="342" stroke="#A7F3D0" stroke-width="1"/>
+
+    <text x="74" y="138" text-anchor="middle" class="cell-b">기동마찰</text>
+    <text x="202" y="138" text-anchor="middle" class="cell-sm">매우 작음 (우수)</text>
+    <text x="371" y="138" text-anchor="middle" class="cell-sm">큼 (유막 형성 전)</text>
+    <line x1="24" y1="156" x2="462" y2="156" stroke="#F1F5F9" stroke-width="1"/>
+
+    <text x="74" y="184" text-anchor="middle" class="cell-b">충격·소음</text>
+    <text x="202" y="184" text-anchor="middle" class="cell-sm">약함 · 소음 있음</text>
+    <text x="371" y="184" text-anchor="middle" class="cell-sm">흡수 우수 · 정숙</text>
+    <line x1="24" y1="202" x2="462" y2="202" stroke="#F1F5F9" stroke-width="1"/>
+
+    <text x="74" y="230" text-anchor="middle" class="cell-b">하중·수명</text>
+    <text x="202" y="230" text-anchor="middle" class="cell-sm">표준화·교환 용이</text>
+    <text x="371" y="230" text-anchor="middle" class="cell-sm">고하중·반영구적</text>
+    <line x1="24" y1="248" x2="462" y2="248" stroke="#F1F5F9" stroke-width="1"/>
+
+    <text x="74" y="276" text-anchor="middle" class="cell-b">윤활·정비</text>
+    <text x="202" y="276" text-anchor="middle" class="cell-sm">그리스·간편</text>
+    <text x="371" y="276" text-anchor="middle" class="cell-sm">유막 관리 필수</text>
+    <line x1="24" y1="294" x2="462" y2="294" stroke="#F1F5F9" stroke-width="1"/>
+
+    <text x="74" y="322" text-anchor="middle" class="cell-b">접촉 형태</text>
+    <text x="202" y="322" text-anchor="middle" class="cell-sm">볼(점) · 롤러(선)</text>
+    <text x="371" y="322" text-anchor="middle" class="cell-sm">면 접촉</text>
+
+    <!-- L10 Life Box -->
+    <rect x="24" y="362" width="438" height="106" rx="12" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2"/>
+    <text x="40" y="390" class="cell-b" fill="#065F46">▸ 구름 베어링 피로수명 경향 (L₁₀)</text>
+    <text x="40" y="424" class="formula" fill="#047857">L₁₀ = (C / P)ᵖ  × 10⁶ [회전]</text>
+    <text x="40" y="451" class="cell-sm">• 볼 베어링: <tspan font-weight="700">p = 3</tspan> (하중 2배 → 수명 1/8배!)</text>
+
+    <rect x="24" y="482" width="438" height="78" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="512" class="cell-sm">• 롤러 베어링: <tspan font-weight="700">p = 10/3</tspan> (선 접촉이라 더 큰 하중 부담)</text>
+    <text x="40" y="538" class="cell-sm">• C: 기본 동정격하중 · P: 등가 레이디얼 하중</text>
+  </g>
+
+  <!-- CARD 4: 축 & 전동장치 -->
+  <g transform="translate(550, 774)" filter="url(#cardShadow)">
+    <rect width="486" height="584" rx="18" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.6"/>
+    <path d="M 0 18 A 18 18 0 0 1 18 0 L 468 0 A 18 18 0 0 1 486 18 L 486 52 L 0 52 Z" fill="#D97706"/>
+    <text x="24" y="34" style="font-size:21px;font-weight:700;fill:#FFFFFF;">④ 축 · 벨트 · 체인 전동</text>
+    <text x="462" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#FEF3C7;">토크 · 속도 · 비교</text>
+
+    <!-- Formulas -->
+    <rect x="24" y="72" width="438" height="72" rx="12" fill="#FFFBEB" stroke="#FDE68A" stroke-width="1"/>
+    <text x="40" y="96" class="cell-sm" fill="#92400E">전달 토크 (비틀림 모멘트)</text>
+    <text x="40" y="126" class="formula" fill="#B45309">T = 9550 × P / N   [N·m]</text>
+
+    <rect x="24" y="156" width="438" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="40" y="180" class="cell-sm">원주 속도 (풀리·기어 바깥둘레)</text>
+    <text x="40" y="210" class="formula">v = π D N / 60   [m/s]</text>
+
+    <!-- Belt vs Chain Table -->
+    <text x="24" y="262" class="cell-b" fill="#B45309">▸ 벨트 vs 체인 전동 비교</text>
+    <rect x="24" y="276" width="438" height="202" rx="12" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.2"/>
+    <path d="M 24 288 A 12 12 0 0 1 36 276 L 450 276 A 12 12 0 0 1 462 288 L 462 312 L 24 312 Z" fill="#D97706"/>
+    <text x="76" y="299" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">구분</text>
+    <text x="200" y="299" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">벨트 (마찰)</text>
+    <text x="372" y="299" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#FFFFFF;">체인 (맞물림)</text>
+    <line x1="126" y1="276" x2="126" y2="478" stroke="#FDE68A" stroke-width="1"/>
+    <line x1="278" y1="276" x2="278" y2="478" stroke="#FDE68A" stroke-width="1"/>
+
+    <text x="75" y="340" text-anchor="middle" class="cell-b">미끄럼</text>
+    <text x="202" y="340" text-anchor="middle" class="cell-sm">발생 (과부하 보호)</text>
+    <text x="370" y="340" text-anchor="middle" class="cell-sm">없음 (확실 전동)</text>
+    <line x1="24" y1="358" x2="462" y2="358" stroke="#F1F5F9" stroke-width="1"/>
+
+    <text x="75" y="388" text-anchor="middle" class="cell-b">소음·진동</text>
+    <text x="202" y="388" text-anchor="middle" class="cell-sm">조용·충격 흡수</text>
+    <text x="370" y="388" text-anchor="middle" class="cell-sm">다소 큼 (저속 유리)</text>
+    <line x1="24" y1="406" x2="462" y2="406" stroke="#F1F5F9" stroke-width="1"/>
+
+    <text x="75" y="436" text-anchor="middle" class="cell-b">효율</text>
+    <text x="202" y="436" text-anchor="middle" class="cell-sm">보통 (95~98%)</text>
+    <text x="370" y="436" text-anchor="middle" class="cell-sm">높음 (미끄럼 없음)</text>
+
+    <rect x="24" y="494" width="438" height="66" rx="12" fill="#FFFBEB"/>
+    <text x="40" y="522" class="cell-sm"><tspan font-weight="700" fill="#92400E">축 설계 핵심:</tspan> 비틀림 강도 + 굽힘 강도 동시 검토,</text>
+    <text x="40" y="544" class="cell-sm">중공축(속 빈 축)이 같은 무게 중실축보다 강도·강성 유리</text>
+  </g>
+
+  
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ 단위 주의: 토크 T=9550×P/N 에서 P는 kW, N은 rpm / 원주속도 v=πDN/60 에서 D는 m</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 · 기계의진리 상세 도식</text>
+
+</svg>

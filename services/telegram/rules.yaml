@@ -1,0 +1,146 @@
+# Hermes Alert Rules
+# 임계값 기반 알림 규칙
+
+alerts:
+
+  # Critical: Worker 상태
+  - id: worker_down
+    name: "Worker 장애"
+    severity: CRITICAL
+    enabled: true
+    condition:
+      type: equals
+      field: worker.status
+      value: "inactive"
+    cooldown_seconds: 3600
+
+  - id: worker_restart_loop
+    name: "Worker 반복 재시작"
+    severity: CRITICAL
+    enabled: true
+    condition:
+      type: greater_than
+      field: worker.restart_count_1h
+      value: 3
+    cooldown_seconds: 1800
+
+  # Warning: Queue 상태
+  - id: queue_backlog
+    name: "Queue 적체"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: greater_than
+      field: queue.pending
+      value: 50
+    cooldown_seconds: 3600
+
+  - id: queue_failed_spike
+    name: "Queue 실패 급증"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: greater_than
+      field: queue.failed
+      value: 10
+    cooldown_seconds: 300
+
+  # Warning: Health Score
+  - id: health_drop
+    name: "Health Score 하락"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: less_than
+      field: health.score
+      value: 70
+    cooldown_seconds: 3600
+
+  - id: health_critical
+    name: "Health Critical"
+    severity: CRITICAL
+    enabled: true
+    condition:
+      type: less_than
+      field: health.score
+      value: 40
+    cooldown_seconds: 180
+
+  # Warning: System 리소스
+  - id: memory_high
+    name: "메모리 사용량 높음"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: greater_than
+      field: system.mem_used_pct
+      value: 85
+    cooldown_seconds: 600
+
+  - id: swap_high
+    name: "Swap 사용량 높음"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: greater_than
+      field: system.swap_used_pct
+      value: 50
+    cooldown_seconds: 600
+
+  - id: disk_high
+    name: "디스크 사용량 높음"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: greater_than
+      field: system.disk_used_pct
+      value: 90
+    cooldown_seconds: 1800
+
+  # Warning: API/LLM
+  - id: api_rate_limit
+    name: "API Rate Limit 증가"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: greater_than
+      field: errors.api_rate_limit_1h
+      value: 10
+    cooldown_seconds: 300
+
+  - id: llm_fallback
+    name: "LLM Fallback 증가"
+    severity: WARNING
+    enabled: true
+    condition:
+      type: greater_than
+      field: errors.parse_failed_1h
+      value: 20
+    cooldown_seconds: 300
+
+  # Info: 데이터 입력
+  - id: no_telegram_input
+    name: "Telegram 입력 없음"
+    severity: INFO
+    enabled: true
+    condition:
+      type: equals
+      field: database.raw_messages_last_hour
+      value: 0
+    cooldown_seconds: 3600
+
+  # Info: 복구 알림
+  - id: recovery_detected
+    name: "시스템 복구 감지"
+    severity: INFO
+    enabled: true
+    condition:
+      type: and
+      conditions:
+        - type: equals
+          field: health.status
+          value: "GREEN"
+        - type: greater_than
+          field: worker.uptime_seconds
+          value: 300
+    cooldown_seconds: 3600

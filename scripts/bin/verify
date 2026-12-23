@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""표준 검증 진입점: 현재 runtime_verify.py로 위임한다."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+VENV_PYTHON = ROOT / "hermes-agent" / ".venv" / "bin" / "python3"
+TARGET = ROOT / "scripts" / "runtime_verify.py"
+os.environ.setdefault("HERMES_HOME", str(ROOT))
+
+if __name__ == "__main__":
+    python = VENV_PYTHON if VENV_PYTHON.exists() else sys.executable
+    cmd = [str(python), str(TARGET)] + sys.argv[1:]
+    raise SystemExit(subprocess.run(cmd).returncode)

@@ -1,0 +1,397 @@
+/* ===== display-settings.css — 화면 보기 설정 (글씨·배율·밝기·글꼴·간격)
+   뮤직앱 설정과 같은 방식. <html data-ds-*> 값으로 전체 화면을 바꿉니다.
+   localStorage 'hermes-display-settings'에 저장돼 다음에 열어도 유지돼요. ===== */
+
+/* --- 글씨 크기: 작게 / 보통 / 크게 --- */
+html[data-ds-font="small"] { font-size: 14px; }
+html[data-ds-font="medium"] { font-size: 16px; }
+html[data-ds-font="large"] { font-size: 18px; }
+html[data-ds-font="small"] body { font-size: 15px; }
+html[data-ds-font="large"] body { font-size: 17px; }
+
+/* --- 화면 배율: 80~120% (크롬 zoom, 폰·PC 둘 다 됨) --- */
+html[data-ds-scale="80"] body { zoom: 0.8; }
+html[data-ds-scale="85"] body { zoom: 0.85; }
+html[data-ds-scale="90"] body { zoom: 0.9; }
+html[data-ds-scale="95"] body { zoom: 0.95; }
+html[data-ds-scale="100"] body { zoom: 1; }
+html[data-ds-scale="105"] body { zoom: 1.05; }
+html[data-ds-scale="110"] body { zoom: 1.1; }
+html[data-ds-scale="115"] body { zoom: 1.15; }
+html[data-ds-scale="120"] body { zoom: 1.2; }
+
+/* --- 글꼴: Noto Sans KR / 고운돋움 / 고운바탕 --- */
+html[data-ds-face="noto"] body,
+html[data-ds-face="noto"] button,
+html[data-ds-face="noto"] input,
+html[data-ds-face="noto"] textarea,
+html[data-ds-face="noto"] select {
+  font-family: "Noto Sans KR", -apple-system, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+}
+html[data-ds-face="dodum"] body,
+html[data-ds-face="dodum"] button,
+html[data-ds-face="dodum"] input,
+html[data-ds-face="dodum"] textarea,
+html[data-ds-face="dodum"] select {
+  font-family: "Gowun Dodum", "Noto Sans KR", sans-serif;
+}
+html[data-ds-face="batang"] body,
+html[data-ds-face="batang"] button,
+html[data-ds-face="batang"] input,
+html[data-ds-face="batang"] textarea,
+html[data-ds-face="batang"] select {
+  font-family: "Gowun Batang", "Noto Serif KR", serif;
+}
+
+/* --- 카드 간격: 넓게 / 보통 / 좁게 --- */
+html[data-ds-gap="wide"] .card { padding: 20px !important; margin-bottom: 20px !important; }
+html[data-ds-gap="wide"] .container { gap: 20px; }
+html[data-ds-gap="narrow"] .card { padding: 10px 12px !important; margin-bottom: 8px !important; }
+html[data-ds-gap="narrow"] .container { gap: 8px; }
+
+/* --- 밝기: 어둡게 (변수만 바꿔 전체를 어둡게) --- */
+html[data-ds-theme="dark"] {
+  color-scheme: dark;
+  --bg-body: #141210;
+  --bg-card: #211e1a;
+  --bg-card-solid: #211e1a;
+  --bg-subcard: #2b2721;
+  --border: #3d382f;
+  --border-highlight: #4a4438;
+  --text-title: #f2ede3;
+  --text-body: #ece7db;
+  --text-sub: #c9c2b2;
+  --text-muted: #a39a86;
+  --accent: #e08a63;
+  --accent-glow: rgba(224, 138, 99, 0.18);
+}
+html[data-ds-theme="dark"] body {
+  background-color: #141210 !important;
+  background-image: none !important;
+  color: #ece7db !important;
+}
+html[data-ds-theme="dark"] .structure-flow,
+html[data-ds-theme="dark"] .ds-flow-card {
+  background: #211e1a;
+  border-color: #3d382f;
+  color: #ece7db;
+}
+html[data-ds-theme="dark"] .structure-flow p,
+html[data-ds-theme="dark"] .sf-node span,
+html[data-ds-theme="dark"] .sf-loop,
+html[data-ds-theme="dark"] .ds-flow-card p {
+  color: #a39a86;
+}
+html[data-ds-theme="dark"] .sf-node,
+html[data-ds-theme="dark"] .ds-flow-node {
+  background: #2b2721;
+  border-color: #4a4438;
+  color: #ece7db;
+}
+html[data-ds-theme="dark"] .sf-node svg,
+html[data-ds-theme="dark"] .ds-flow-node svg {
+  stroke: #d9a441;
+}
+html[data-ds-theme="dark"] .sf-chip,
+html[data-ds-theme="dark"] .ds-flow-chip {
+  background: #2b2721;
+}
+html[data-ds-theme="dark"] .sf-fold {
+  background: #2b2721;
+  border-color: #4a4438;
+  color: #ece7db;
+}
+
+/* --- 설정 화면 컨트롤 모양 --- */
+.ds-group { margin-bottom: 16px; }
+.ds-group > label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-title, #1a1915);
+  margin-bottom: 6px;
+}
+.ds-seg {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ds-seg button {
+  flex: 1 1 auto;
+  min-width: 64px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border, #e6e2d8);
+  background: var(--bg-subcard, #f3f1ea);
+  color: var(--text-body, #1a1915);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ds-seg button[aria-pressed="true"] {
+  border-color: var(--accent, #d97757);
+  background: var(--accent-glow, rgba(217, 119, 87, 0.15));
+  color: var(--text-title, #1a1915);
+}
+.ds-range-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ds-range-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent, #d97757);
+}
+.ds-range-val {
+  min-width: 52px;
+  text-align: right;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--text-title, #1a1915);
+}
+.ds-note {
+  font-size: 0.78rem;
+  color: var(--text-muted, #6b6860);
+  line-height: 1.5;
+  margin-top: 6px;
+}
+.ds-saved {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #2d6a4f;
+}
+
+/* ds-fix2 (2026-12-13): 글꼴·글씨 크기·배율이 실제로 먹게 하고,
+   어두운 화면에서 밝은 배경+밝은 글자가 섞이지 않게 한다.
+   원인: 새 디자인 층의 body 글꼴 !important와 모바일 글씨 크기 !important가
+   이 설정을 덮고 있었고, 협업 화면 색 변수는 어둡게 바뀌지 않았다. */
+
+/* --- 글꼴: 모든 글자에 강제 (코드·그림 제외) --- */
+html[data-ds-face="noto"] { --ds-face-font: "Noto Sans KR", -apple-system, "Apple SD Gothic Neo", sans-serif; }
+html[data-ds-face="dodum"] { --ds-face-font: "Gowun Dodum", "Noto Sans KR", sans-serif; }
+html[data-ds-face="batang"] { --ds-face-font: "Gowun Batang", "Noto Serif KR", serif; }
+html[data-ds-face] body,
+html[data-ds-face] body *:not(code):not(pre):not(svg):not(path):not(circle):not(rect) {
+  font-family: var(--ds-face-font) !important;
+}
+
+/* --- 글씨 크기: 모바일 고정값 변수까지 함께 바꿈 --- */
+html[data-ds-font="small"] { font-size: 14px !important; --m-title:18px; --m-h2:15px; --m-h3:13.5px; --m-body:13px; --m-small:11.5px; }
+html[data-ds-font="medium"] { font-size: 16px !important; --m-title:20px; --m-h2:17px; --m-h3:15px; --m-body:14px; --m-small:12.5px; }
+html[data-ds-font="large"] { font-size: 18px !important; --m-title:22px; --m-h2:19px; --m-h3:17px; --m-body:16px; --m-small:14px; }
+html[data-ds-font="small"] body { font-size: 13px !important; }
+html[data-ds-font="medium"] body { font-size: 14px !important; }
+html[data-ds-font="large"] body { font-size: 16px !important; }
+
+/* --- 화면 배율: body가 아니라 html 전체에 적용 (고정 탭까지 함께) --- */
+html[data-ds-scale] body { zoom: 1 !important; }
+html[data-ds-scale="80"] { zoom: 0.8; }
+html[data-ds-scale="85"] { zoom: 0.85; }
+html[data-ds-scale="90"] { zoom: 0.9; }
+html[data-ds-scale="95"] { zoom: 0.95; }
+html[data-ds-scale="100"] { zoom: 1; }
+html[data-ds-scale="105"] { zoom: 1.05; }
+html[data-ds-scale="110"] { zoom: 1.1; }
+html[data-ds-scale="115"] { zoom: 1.15; }
+html[data-ds-scale="120"] { zoom: 1.2; }
+
+/* --- 선택된 설정 단추: 밝은/어두운 화면 모두 읽히게 --- */
+.ds-seg button[aria-pressed="true"] {
+  background: #f3d9c8 !important; border-color: #c25e3a !important; color: #1b1913 !important;
+}
+html[data-ds-theme="dark"] .ds-seg button[aria-pressed="true"],
+html[data-theme="dark"] .ds-seg button[aria-pressed="true"] {
+  background: #e08a63 !important; border-color: #e08a63 !important; color: #1b1913 !important;
+}
+#ds-open-settings { font-weight: 800 !important; white-space: nowrap; }
+
+/* --- 어두운 화면: 협업·메인 색 변수 전부 어둡게 --- */
+html[data-ds-theme="dark"], html[data-theme="dark"] {
+  --bg:#141210; --panel:#211e1a; --panel2:#2b2721;
+  --text:#ece7db; --muted:#c9c2b2; --faint:#a39a86;
+  --accent:#e08a63; --accent-ink:#f0a37e;
+  --ok:#7fb98a; --warn:#e3b341; --err:#fca5a5; --run:#7aa7d9;
+  --bg-body:#141210; --bg-card:#211e1a; --bg-card-solid:#211e1a; --bg-subcard:#2b2721;
+  --border:#3d382f; --border-highlight:#4a4438;
+  --text-title:#f2ede3; --text-body:#ece7db; --text-sub:#c9c2b2; --text-muted:#a39a86;
+  --rn-paper:#141210; --rn-card:#211e1a; --rn-ink:#ece7db; --rn-muted:#b8b09c;
+  --rn-line:#3d382f; --rn-soft:#2b2721; --rn-accent:#e08a63; --rn-blue:#7aa7d9;
+  --rn-shadow:0 3px 14px rgba(0,0,0,.35);
+}
+html[data-ds-theme="dark"] body, html[data-theme="dark"] body {
+  background:#141210 !important; color:#ece7db !important; text-shadow:none !important;
+}
+html[data-ds-theme="dark"] header, html[data-theme="dark"] header,
+html[data-ds-theme="dark"] .app-topbar, html[data-theme="dark"] .app-topbar {
+  background:rgba(20,18,16,.97) !important; color:#ece7db !important;
+  border-bottom-color:#3d382f !important; text-shadow:none !important;
+}
+html[data-ds-theme="dark"] .card, html[data-theme="dark"] .card,
+html[data-ds-theme="dark"] .settings-card, html[data-theme="dark"] .settings-card,
+html[data-ds-theme="dark"] .metric-card, html[data-theme="dark"] .metric-card,
+html[data-ds-theme="dark"] .home-shortcuts, html[data-theme="dark"] .home-shortcuts,
+html[data-ds-theme="dark"] #ds-collab-panel, html[data-theme="dark"] #ds-collab-panel,
+html[data-ds-theme="dark"] .k, html[data-theme="dark"] .k,
+html[data-ds-theme="dark"] .alert, html[data-theme="dark"] .alert,
+html[data-ds-theme="dark"] .tr, html[data-theme="dark"] .tr,
+html[data-ds-theme="dark"] .glr, html[data-theme="dark"] .glr,
+html[data-ds-theme="dark"] .acard, html[data-theme="dark"] .acard,
+html[data-ds-theme="dark"] .chcard, html[data-theme="dark"] .chcard,
+html[data-ds-theme="dark"] .sc, html[data-theme="dark"] .sc {
+  background:#211e1a !important; border-color:#3d382f !important;
+  color:#ece7db !important; box-shadow:0 3px 14px rgba(0,0,0,.35) !important; text-shadow:none !important;
+}
+html[data-ds-theme="dark"] .hs-box, html[data-theme="dark"] .hs-box,
+html[data-ds-theme="dark"] .tab:not(.active), html[data-theme="dark"] .tab:not(.active),
+html[data-ds-theme="dark"] .ds-seg button, html[data-theme="dark"] .ds-seg button,
+html[data-ds-theme="dark"] .ds-collab-btn, html[data-theme="dark"] .ds-collab-btn,
+html[data-ds-theme="dark"] input, html[data-theme="dark"] input,
+html[data-ds-theme="dark"] select, html[data-theme="dark"] select,
+html[data-ds-theme="dark"] textarea, html[data-theme="dark"] textarea {
+  background:#2b2721 !important; border-color:#4a4438 !important; color:#ece7db !important;
+  text-shadow:none !important;
+}
+html[data-ds-theme="dark"] h1, html[data-theme="dark"] h1,
+html[data-ds-theme="dark"] h2, html[data-theme="dark"] h2,
+html[data-ds-theme="dark"] h3, html[data-theme="dark"] h3,
+html[data-ds-theme="dark"] h4, html[data-theme="dark"] h4,
+html[data-ds-theme="dark"] .card-title, html[data-theme="dark"] .card-title,
+html[data-ds-theme="dark"] .card-header, html[data-theme="dark"] .card-header,
+html[data-ds-theme="dark"] .hs-title, html[data-theme="dark"] .hs-title,
+html[data-ds-theme="dark"] .hs-name, html[data-theme="dark"] .hs-name,
+html[data-ds-theme="dark"] .app-name, html[data-theme="dark"] .app-name,
+html[data-ds-theme="dark"] .ds-group > label, html[data-theme="dark"] .ds-group > label,
+html[data-ds-theme="dark"] #ds-collab-panel h3, html[data-theme="dark"] #ds-collab-panel h3,
+html[data-ds-theme="dark"] .ttl, html[data-theme="dark"] .ttl {
+  color:#f2ede3 !important; text-shadow:none !important;
+}
+html[data-ds-theme="dark"] .sub2, html[data-theme="dark"] .sub2,
+html[data-ds-theme="dark"] .count, html[data-theme="dark"] .count,
+html[data-ds-theme="dark"] .clock, html[data-theme="dark"] .clock,
+html[data-ds-theme="dark"] .sitelinks a, html[data-theme="dark"] .sitelinks a,
+html[data-ds-theme="dark"] .hs-sub, html[data-theme="dark"] .hs-sub,
+html[data-ds-theme="dark"] .hs-desc, html[data-theme="dark"] .hs-desc,
+html[data-ds-theme="dark"] .ds-note, html[data-theme="dark"] .ds-note {
+  color:#c9c2b2 !important; text-shadow:none !important;
+}
+html[data-ds-theme="dark"] .tab.active, html[data-theme="dark"] .tab.active {
+  background:#ece7db !important; border-color:#ece7db !important; color:#1b1913 !important;
+}
+/* 밝은 화면에서 흰 글자로 박힌 설정 제목이 사라지지 않게 */
+html[data-ds-theme="light"] #tab-settings .intro h1,
+html[data-theme="light"] #tab-settings .intro h1 { color:#1b1913 !important; }
+html[data-ds-font="small"] .hs-name { font-size: 12px !important; }
+html[data-ds-font="large"] .hs-name { font-size: 15px !important; }
+
+/* ===== 디자인 종류 (261215-160 · keyring_5 · 2026-12-15) =====
+   설정 > 개인화 > 디자인 종류. 다섯 가지: 클로드형(기본)·어두운형·밝은형·유리형·최소형.
+   클로드형은 지금 종이빛 화면 그대로이고, 밝기 설정을 따릅니다.
+   어두운형은 기존 밝기 '어둡게' 규칙을 그대로 씁니다(여기 CSS 없음).
+   나머지 셋은 아래에서 색·그림자만 바꿉니다. */
+
+/* --- 밝은형: 서늘한 흰 바탕 + 파란 포인트 --- */
+html[data-ds-design="light"] {
+  --bg-body: #F2F5FA; --bg-card: #FFFFFF; --bg-card-solid: #FFFFFF; --bg-subcard: #EBF0F8;
+  --border: #DCE3EE; --border-highlight: #C5D1E3;
+  --text-title: #101828; --text-body: #1D2939; --text-sub: #475467; --text-muted: #667085;
+  --accent: #3B6EF6; --accent-glow: rgba(59, 110, 246, 0.16);
+  --bg: #F2F5FA; --panel: #FFFFFF; --panel2: #EBF0F8;
+  --text: #1D2939; --muted: #475467; --faint: #667085; --accent-ink: #2B5BE0;
+  --rn-paper: #F2F5FA; --rn-card: #FFFFFF; --rn-ink: #1D2939; --rn-muted: #475467;
+  --rn-line: #DCE3EE; --rn-soft: #EBF0F8; --rn-accent: #3B6EF6; --rn-blue: #3B6EF6;
+  --rn-shadow: 0 2px 10px rgba(16, 24, 40, 0.06);
+}
+html[data-ds-design="light"] body {
+  background-color: #F2F5FA !important; background-image: none !important; color: #1D2939 !important;
+}
+html[data-ds-design="light"] .card,
+html[data-ds-design="light"] .settings-card,
+html[data-ds-design="light"] .metric-card,
+html[data-ds-design="light"] .home-shortcuts,
+html[data-ds-design="light"] #ds-collab-panel,
+html[data-ds-design="light"] .acard,
+html[data-ds-design="light"] .sc {
+  background: #FFFFFF !important; border-color: #DCE3EE !important; color: #1D2939 !important;
+  box-shadow: 0 2px 10px rgba(16, 24, 40, 0.06) !important;
+}
+html[data-ds-design="light"] header,
+html[data-ds-design="light"] .app-topbar {
+  background: rgba(255, 255, 255, 0.94) !important; color: #1D2939 !important;
+  border-bottom-color: #DCE3EE !important;
+}
+
+/* --- 유리형: 그라데이션 바탕 + 반투명 카드 --- */
+html[data-ds-design="glass"] {
+  --bg-body: #E9EEF7; --bg-card: rgba(255, 255, 255, 0.62); --bg-card-solid: #F7FAFF;
+  --bg-subcard: rgba(255, 255, 255, 0.5);
+  --border: rgba(255, 255, 255, 0.75); --border-highlight: rgba(160, 180, 210, 0.55);
+  --text-title: #16202E; --text-body: #24303F; --text-sub: #4A5666; --text-muted: #6B7688;
+  --accent: #5B7CFA; --accent-glow: rgba(91, 124, 250, 0.18);
+  --bg: #E9EEF7; --panel: rgba(255, 255, 255, 0.66); --panel2: rgba(255, 255, 255, 0.5);
+  --text: #24303F; --muted: #4A5666; --faint: #6B7688; --accent-ink: #3F62E8;
+  --rn-paper: #E9EEF7; --rn-card: rgba(255, 255, 255, 0.66); --rn-ink: #24303F;
+  --rn-muted: #4A5666; --rn-line: rgba(160, 180, 210, 0.5); --rn-soft: rgba(255, 255, 255, 0.5);
+  --rn-accent: #5B7CFA; --rn-blue: #5B7CFA;
+  --rn-shadow: 0 8px 26px rgba(24, 38, 66, 0.12);
+}
+html[data-ds-design="glass"] body {
+  background-color: #E9EEF7 !important; color: #24303F !important;
+  background-image:
+    radial-gradient(1100px 620px at 12% -8%, rgba(124, 156, 255, 0.5), transparent 62%),
+    radial-gradient(900px 560px at 92% 4%, rgba(255, 190, 214, 0.45), transparent 60%),
+    radial-gradient(800px 700px at 50% 108%, rgba(150, 232, 214, 0.45), transparent 62%) !important;
+  background-attachment: fixed !important;
+}
+html[data-ds-design="glass"] .card,
+html[data-ds-design="glass"] .settings-card,
+html[data-ds-design="glass"] .metric-card,
+html[data-ds-design="glass"] .home-shortcuts,
+html[data-ds-design="glass"] #ds-collab-panel,
+html[data-ds-design="glass"] .acard,
+html[data-ds-design="glass"] .sc {
+  background: rgba(255, 255, 255, 0.62) !important;
+  border: 1px solid rgba(255, 255, 255, 0.8) !important;
+  color: #24303F !important;
+  -webkit-backdrop-filter: blur(14px) saturate(140%) !important;
+  backdrop-filter: blur(14px) saturate(140%) !important;
+  box-shadow: 0 8px 26px rgba(24, 38, 66, 0.12) !important;
+}
+html[data-ds-design="glass"] header,
+html[data-ds-design="glass"] .app-topbar {
+  background: rgba(255, 255, 255, 0.62) !important; color: #24303F !important;
+  border-bottom-color: rgba(255, 255, 255, 0.8) !important;
+  -webkit-backdrop-filter: blur(16px) !important; backdrop-filter: blur(16px) !important;
+}
+
+/* --- 최소형: 거의 흰 바탕, 그림자 없이 얇은 선만 --- */
+html[data-ds-design="minimal"] {
+  --bg-body: #FCFCFC; --bg-card: #FFFFFF; --bg-card-solid: #FFFFFF; --bg-subcard: #F7F7F7;
+  --border: #E6E6E6; --border-highlight: #D4D4D4;
+  --text-title: #111111; --text-body: #262626; --text-sub: #5A5A5A; --text-muted: #8A8A8A;
+  --accent: #262626; --accent-glow: rgba(38, 38, 38, 0.08);
+  --bg: #FCFCFC; --panel: #FFFFFF; --panel2: #F7F7F7;
+  --text: #262626; --muted: #5A5A5A; --faint: #8A8A8A; --accent-ink: #111111;
+  --rn-paper: #FCFCFC; --rn-card: #FFFFFF; --rn-ink: #262626; --rn-muted: #5A5A5A;
+  --rn-line: #E6E6E6; --rn-soft: #F7F7F7; --rn-accent: #262626; --rn-blue: #5A5A5A;
+  --rn-shadow: none;
+}
+html[data-ds-design="minimal"] body {
+  background-color: #FCFCFC !important; background-image: none !important; color: #262626 !important;
+}
+html[data-ds-design="minimal"] .card,
+html[data-ds-design="minimal"] .settings-card,
+html[data-ds-design="minimal"] .metric-card,
+html[data-ds-design="minimal"] .home-shortcuts,
+html[data-ds-design="minimal"] #ds-collab-panel,
+html[data-ds-design="minimal"] .acard,
+html[data-ds-design="minimal"] .sc {
+  background: #FFFFFF !important; border: 1px solid #E6E6E6 !important;
+  color: #262626 !important; box-shadow: none !important; border-radius: 8px !important;
+}
+html[data-ds-design="minimal"] header,
+html[data-ds-design="minimal"] .app-topbar {
+  background: #FFFFFF !important; color: #262626 !important; border-bottom-color: #E6E6E6 !important;
+}
+html[data-ds-design="minimal"] .ds-seg button[aria-pressed="true"] {
+  background: #262626 !important; border-color: #262626 !important; color: #FFFFFF !important;
+}

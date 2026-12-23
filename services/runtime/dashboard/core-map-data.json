@@ -1,0 +1,105 @@
+{
+  "schema": "core_mesh.v2_slim6",
+  "updated": "2026-12-23",
+  "isolation_rules": [
+    [
+      "life_rhythm_core",
+      "study_wife_core"
+    ]
+  ],
+  "nodes": {
+    "scan_registry": {
+      "file": "state/scan_registry.json",
+      "group": "core"
+    },
+    "llm_router": {
+      "file": "state/llm_router.json",
+      "group": "llm"
+    },
+    "queue_router": {
+      "file": "state/queue_router.json",
+      "group": "core"
+    },
+    "app_core": {
+      "file": "state/app_core.json",
+      "group": "app"
+    },
+    "life_rhythm_core": {
+      "file": "state/life_rhythm_core.json",
+      "group": "life"
+    },
+    "study_wife_core": {
+      "file": "state/study_wife_core.json",
+      "group": "wife"
+    }
+  },
+  "edges": [
+    [
+      "scan_registry",
+      "llm_router",
+      "llm_quota_scan"
+    ],
+    [
+      "scan_registry",
+      "queue_router",
+      "queue_dup_scan"
+    ],
+    [
+      "scan_registry",
+      "app_core",
+      "app_ui_guard"
+    ],
+    [
+      "llm_router",
+      "queue_router",
+      "tier_routing"
+    ],
+    [
+      "app_core",
+      "life_rhythm_core",
+      "shift_health_growth"
+    ],
+    [
+      "app_core",
+      "study_wife_core",
+      "study_only_isolated"
+    ]
+  ],
+  "ast_gate": {
+    "gate": "core_real_consumer_gate_ast_v2_strict",
+    "active_cores": 6,
+    "live_consumed": 4,
+    "live_rate_pct": 66.7,
+    "live_consumers": {
+      "scan_registry.json": [
+        "zr_queue.py"
+      ],
+      "llm_router.json": [
+        "llm_quota_scan.py"
+      ],
+      "queue_router.json": [
+        "queue_router.py"
+      ],
+      "app_core.json": [
+        "infra_guard_scan.py"
+      ],
+      "life_rhythm_core.json": [],
+      "study_wife_core.json": []
+    },
+    "unused_helper_warnings": {}
+  },
+  "telemetry": {
+    "exported_at": "2026-12-23 15:00:10",
+    "scanners_count": 18,
+    "hive_lessons": 20,
+    "queue_counts": {
+      "대기": 78,
+      "보류": 39,
+      "보조": 2,
+      "완료": 3251,
+      "제안함": 22,
+      "진행중": 13,
+      "취소": 270
+    }
+  }
+}

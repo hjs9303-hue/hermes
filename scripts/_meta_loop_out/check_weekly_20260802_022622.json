@@ -1,0 +1,75 @@
+{
+  "1.실존": {
+    "found": [
+      "/home/fred9303/.hermes/logs/weekly_backup_2026-07-26.log",
+      "/home/fred9303/.hermes/logs/weekly_backup_2026-07-28.log",
+      "/home/fred9303/.hermes/logs/_archive/zero-byte-logs/weekly_backup_2026-07-19.log.1",
+      "/home/fred9303/.hermes/archive/dev/frontend-fundamentals/fundamentals/today-i-learned/src/components/features/discussions/WeeklyTop5.tsx",
+      "/home/fred9303/.hermes/runtime/measured/meta-loop-weekly-drift.json",
+      "/home/fred9303/.hermes/runtime/measured/session_resume_trust_weekly.json",
+      "/home/fred9303/.hermes/runtime/measured/state_db_vacuum_weekly.json",
+      "/home/fred9303/.hermes/runtime/measured/archive_ttl_weekly.json",
+      "/home/fred9303/.hermes/scripts/meta_loop_weekly.sh",
+      "/home/fred9303/.hermes/scripts/contextual_recall_weekly_report.py",
+      "/home/fred9303/.hermes/scripts/_archive/meta_loop_isolated_20260723/meta_loop_weekly.sh",
+      "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/governance/.snapshot/scripts_20260731_071430/meta_loop_weekly.sh",
+      "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/governance/.snapshot/scripts_20260731_071430/contextual_recall_weekly_report.py",
+      "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/governance/.snapshot/scripts_20260731_071430/_archive/meta_loop_isolated_20260723/meta_loop_weekly.sh",
+      "/home/fred9303/.hermes/profiles/jiwoo_investing_bot/home/.hermes/logs/weekly_backup_2026-07-09.log",
+      "/home/fred9303/.hermes/profiles/jiwoo_investing_bot/cron/output/jobs_validator_weekly",
+      "/home/fred9303/.hermes/profiles/jiwoo_investing_bot/cron/output/archive_curation_weekly",
+      "/home/fred9303/.hermes/profiles/jiwoo_investing_bot/cron/output/state_orphan_index_weekly",
+      "/home/fred9303/.hermes/profiles/shared/scripts/contextual_recall_weekly_report.py.bak",
+      "/home/fred9303/.hermes/profiles/shared/scripts/meta_loop_weekly.sh"
+    ],
+    "duplicate_groups": [
+      "/home/fred9303/.hermes/scripts/meta_loop_weekly.sh",
+      "/home/fred9303/.hermes/scripts/contextual_recall_weekly_report.py",
+      "/home/fred9303/.hermes/scripts/_archive/meta_loop_isolated_20260723/meta_loop_weekly.sh"
+    ]
+  },
+  "2.레지스트리": {
+    "registered_in": []
+  },
+  "3.크론의존": {
+    "cron_refs": []
+  },
+  "4.문서드리프트": [
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-modular-runner-design/SKILL.md: /modular-runner-migration-plan.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-modular-runner-design/SKILL.md: /runner-cycle-problems-2026-08-01.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-asset-first-governance/SKILL.md: /session_harvest_protocol.sh (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-asset-first-governance/SKILL.md: /INDEX.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-asset-first-governance/SKILL.md: /session-philosophy-2026-07-31.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-asset-first-governance/SKILL.md: /session-lifecycle-workflow-2026-07-31.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-asset-first-governance/SKILL.md: /governance-layers-2026-07-31.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/output-consistency-governance/SKILL.md: /INDEX.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/output-consistency-governance/SKILL.md: /run.py (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /INDEX.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /knowledge/DESIGN/EXISTING_ASSET_MAP.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /EXISTING_ASSET_MAP.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /EXISTING_ASSET_MAP.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /security/backup/automation (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /hermes-cron-dedup-check/SKILL.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /hermes-canonical-path-guard/SKILL.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /infinite-improvement-cycle/SKILL.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /cron-release-policy-2026-08-01.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-prechange-asset-audit/SKILL.md: /existing-asset-map-drift-2026-08-01.md (NOT FOUND)",
+    "/home/fred9303/.hermes/profiles/jiwoo_hermes_bot/skills/governance/hermes-change-impact-analysis/SKILL.md: /scripts/cron/jobs.json (NOT FOUND)"
+  ],
+  "5.허울항목": {
+    "is_void": false,
+    "found_count": 44
+  },
+  "6.큐드리프트": [
+    "INFO: supervisor_bot/executor bind mount 공유 (예상된 구조)"
+  ],
+  "7.맥킨지7S": {
+    "Strategy(전략기록)": " + DECISION폴더 10건",
+    "Structure(포트폴리오)": "Void",
+    "Systems(파이프라인)": "DOWN",
+    "Style(철학)": "정의됨",
+    "Staff(역할)": "정의됨",
+    "Skills(역량)": 0,
+    "SharedValues(헌법)": "준수"
+  }
+}

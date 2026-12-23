@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""
+표준 세션 오케스트레이션 진입점: evolution_loop.py 위임.
+기존 정본은 수정하지 않는다.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = ROOT / "scripts" / "evolution_loop.py"
+os.environ.setdefault("HERMES_HOME", str(ROOT))
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if not args:
+        args = ["run"]
+    cmd = [sys.executable, str(TARGET)] + args
+    raise SystemExit(subprocess.run(cmd).returncode)

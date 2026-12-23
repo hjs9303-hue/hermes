@@ -1,0 +1,15 @@
+.structure-flow{box-sizing:border-box;width:100%;background:#fffdf8;border:1px solid #e7ddcb;border-radius:18px;padding:16px;margin:0 0 14px;box-shadow:0 8px 24px rgba(90,70,40,.08);color:#2b2620}
+.structure-flow h2{font-size:17px;margin:0 0 4px}
+.structure-flow p{font-size:13px;color:#6b6257;margin:0 0 12px;line-height:1.5}
+.sf-row{display:flex;align-items:stretch;gap:6px;flex-wrap:wrap}
+.sf-node{flex:1 1 90px;box-sizing:border-box;border:1.5px solid #c9b896;border-radius:14px;padding:10px 8px;text-align:center;background:#fff;cursor:pointer;min-height:64px}
+.sf-node b{display:block;font-size:15px;margin-bottom:3px}
+.sf-node span{font-size:12.5px;color:#6b6257;line-height:1.4;display:block}
+.sf-node svg{width:22px;height:22px;stroke:#8a6d3b;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sf-arrow{align-self:center;color:#8a6d3b;font-weight:700}
+.sf-loop{margin-top:10px;border-top:1.5px dashed #c9b896;padding-top:8px;font-size:12.5px;color:#6b6257;text-align:center}
+.sf-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.sf-chip{flex:1 1 120px;box-sizing:border-box;background:#f7f1e3;border-radius:12px;padding:10px;font-size:13px;line-height:1.5}
+.sf-chip b{display:block;font-size:15px}
+.sf-fold{float:right;border:1px solid #d8c9a8;background:#fff;border-radius:999px;padding:4px 12px;font-size:12.5px;min-height:32px;cursor:pointer}
+@media(max-width:680px){.structure-flow{border-radius:16px;padding:14px}.sf-node{flex:1 1 28%}.sf-arrow{display:none}.sf-chip{flex:1 1 44%}}

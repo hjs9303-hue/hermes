@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>뉴스 피드</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--line:#e6e9f2;--txt:#111827;--dim:#6b7280;--ok:#0f9d63;--info:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);padding:16px 14px 30px;
+ font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard",sans-serif}
+.hd{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px}
+.hd h1{font-size:19px;margin:0}
+.hd .t{font-size:12px;color:var(--dim)}
+.top{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:14px}
+.top b{font-size:22px;color:var(--ok)}
+ul{list-style:none;margin:0;padding:0}
+li{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px}
+li .h{font-size:11px;color:var(--dim);margin-bottom:5px;display:flex;gap:8px}
+li .ti{font-size:13.5px;line-height:1.45;font-weight:600;text-decoration:none;color:var(--txt);overflow-wrap:anywhere;word-break:break-word} /* 2026-12-21 전앱검수: 제목 속 긴 URL이 안 꺾여 25px 가로넘침 */
+li .ti:hover{color:var(--info)}
+.pill{font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:#eef2ff;color:#3730a3}
+.note{font-size:11.5px;color:var(--dim);margin-top:14px;line-height:1.6}
+</style>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/static/shared/design-theme.css?v=ds01d">
+<script src="/static/shared/design-theme.js?v=ds01d"></script>
+<!-- 261218 CM01 공통 기능 연결: app-core → app-settings (localStorage 접두사 공통) -->
+<link rel="stylesheet" href="/static/shared/app-shell.css">
+<script src="/static/shared/app-core.js"></script>
+<script src="/static/shared/app-settings.js"></script>
+</head>
+<body>
+<div class="hd"><h1>뉴스 피드</h1><div class="t" id="upd"></div></div>
+<div class="top">오늘 판정 통과 <b id="today">–</b>건 · <span id="dry"></span><div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="unread" class="pill">안읽음 –</span><label style="font-size:12px;color:var(--dim)"><input type="checkbox" id="news-read-toggle"> 읽은 것 숨기기</label><label style="font-size:12px;color:var(--dim)"><input type="checkbox" id="news-topic-toggle"> 관심 주제만</label></div></div>
+<ul id="list"></ul>
+<div class="note">규칙 판정(0토큰)을 통과해 텔레그램으로 나간 기사만 모입니다. 출처는 구독 채널 30곳.</div>
+<script>
+async function j(u,opt){const r=await fetch(u,Object.assign({cache:'no-store'},opt||{}));return r.ok?r.json():null;}
+function render(d){
+  var items=(d.items||[]).slice();
+  var hideRead=document.getElementById('news-read-toggle').checked;
+  var topicOnly=document.getElementById('news-topic-toggle').checked;
+  if(hideRead) items=items.filter(function(x){return !x.r;});
+  if(topicOnly && (d.topics||[]).length) items=items.filter(function(x){return x.t2;});
+  document.getElementById('today').textContent=d.today??'–';
+  document.getElementById('upd').textContent=(d.updated||'').replace('T',' ');
+  document.getElementById('dry').textContent=(d.items&&d.items.length)?'최근 '+d.items.length+'건':'';
+  document.getElementById('unread').textContent='안읽음 '+(d.unread??0);
+  document.getElementById('list').innerHTML=items.map(function(x){
+    var cls=x.r?'ti read':'ti';
+    return '<li'+(x.r?' style="opacity:.55"':'')+'><div class="h"><span>'+(x.h||'')+'</span>'
+      +'<span class="pill">'+(x.r?'읽음':(x.d||'발송'))+'</span>'
+      +(x.t2?'<span class="pill" style="background:#e7f6ee;color:#0f6b46">관심</span>':'')
+      +'</div>'+(x.u?'<a class="'+cls+'" data-id="'+x.i+'" href="'+x.u+'" target="_blank" rel="noopener">'+x.t+'</a>'
+                 :'<div class="'+cls+'" data-id="'+x.i+'">'+x.t+'</div>')+'</li>';
+  }).join('')||'<li>아직 없습니다</li>';
+}
+var ND=null;
+async function load(){
+  ND=await j('/news_feed.json?v='+Date.now());
+  if(!ND){document.getElementById('list').innerHTML='<li>피드를 못 읽었어요</li>';return;}
+  render(ND);
+}
+document.addEventListener('click',function(e){
+  var el=e.target.closest('[data-id]'); if(!el||!ND) return;
+  var id=Number(el.dataset.id); if(!id) return;
+  var it=(ND.items||[]).find(function(x){return x.i===id;}); if(!it||it.r) return;
+  it.r=true; ND.unread=Math.max(0,(ND.unread||1)-1); render(ND);
+  fetch('/api/news/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:[id]})}).catch(function(){});
+});
+document.addEventListener('change',function(e){
+  if(e.target.id==='news-read-toggle'||e.target.id==='news-topic-toggle'){ if(ND) render(ND); }
+});
+load();
+</script>
+</body>
+</html>

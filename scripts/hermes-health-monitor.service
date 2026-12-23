@@ -1,0 +1,16 @@
+[Unit]
+Description=HERMES Health Monitor - Periodic Health Checks & Alerts
+After=network-online.target hermes-dashboard.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/home/fred9303/.hermes/hermes-agent/.venv/bin/python /home/fred9303/.hermes/scripts/health_monitor.py
+WorkingDirectory=/home/fred9303/.hermes
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

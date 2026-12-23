@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ko" data-app="collab">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FAF9F5">
+<link rel="manifest" href="/manifest-collab.json" crossorigin="use-credentials">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="협업관제">
+<link rel="apple-touch-icon" sizes="180x180" href="/collab-icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<title>협업 관제</title>
+<link rel="stylesheet" href="/static/css/collab.css?v=35d6abe2">
+<link rel="stylesheet" href="/static/css/collab-home.css?v=168021dd">
+
+<link rel="stylesheet" href="/static/css/dashboard-mobile.css?v=47b0665d">
+<link rel="stylesheet" href="/static/css/collab-display.css?v=a35e0f43">
+<link rel="stylesheet" href="/static/css/quality-card.css?v=a3d940a8">
+<link rel="stylesheet" href="/static/css/structure-flow.css?v=2d363f89">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Gowun+Batang&display=swap">
+<link rel="stylesheet" href="/static/css/display-settings.css?v=2fba5f34">
+<link rel="stylesheet" href="/static/css/flow-redesign.css?v=8e1c08dd">
+<link rel="stylesheet" href="/static/css/collab-numbers.css?v=5a8b89be">
+<link rel="stylesheet" href="/static/css/collab-dynamic.css?v=e31aebd7">
+<link rel="stylesheet" href="/static/css/dashboard-renewal.css?v=506f5920">
+<link rel="stylesheet" href="/static/css/card-contrast.css?v=d4c3d4aa">
+<link rel="stylesheet" href="/static/css/collab-polish.css?v=261220ui2">
+<link rel="stylesheet" href="/static/css/collab-office.css?v=261220ui2">
+<link rel="stylesheet" href="/static/css/collab-life.css?v=c0827784">

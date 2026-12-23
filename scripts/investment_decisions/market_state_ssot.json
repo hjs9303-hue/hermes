@@ -1,0 +1,102 @@
+{
+  "updated_at": "2026-08-09T02:50:26.012637",
+  "entries": [
+    {
+      "overall": "high_volatility",
+      "symbols": [
+        {
+          "symbol": "TQQQ",
+          "regime": "고변동성",
+          "raw_regime": "high_volatility",
+          "trend": "neutral",
+          "score": 50.0,
+          "close": 74.47000122070312,
+          "sma20": null,
+          "sma60": null,
+          "rsi": 58.60241988800343,
+          "adx": 21.94071434908043,
+          "atr_ratio": 0.059284864502674436,
+          "bandwidth": 0.28453430214324016,
+          "volatility": "high_volatility",
+          "confidence": 50.0,
+          "source": "market_regime",
+          "features_used": [
+            "sma_20",
+            "sma_60",
+            "rsi_14",
+            "atr_14",
+            "adx",
+            "bollinger_bandwidth",
+            "dynamic_thresholds"
+          ],
+          "thresholds": {
+            "atr_ratio": 0.059284864502674436,
+            "volatility_band_low": 0.059284864502674436,
+            "volatility_band_high": 0.08,
+            "trend_strength_min": 25.0,
+            "rsi_overbought": 70.0,
+            "rsi_oversold": 30.0
+          },
+          "reasons": [
+            "regime=high_volatility",
+            "trend=neutral",
+            "adx=21.94",
+            "atr_ratio=0.0593",
+            "bandwidth=0.2845",
+            "rsi=58.6"
+          ]
+        },
+        {
+          "symbol": "SOXL",
+          "regime": "고변동성",
+          "raw_regime": "high_volatility",
+          "trend": "neutral",
+          "score": 55.0,
+          "close": 140.25,
+          "sma20": null,
+          "sma60": null,
+          "rsi": 51.0948448892038,
+          "adx": 25.474839045253304,
+          "atr_ratio": 0.1765304116933775,
+          "bandwidth": 0.615615086039267,
+          "volatility": "high_volatility",
+          "confidence": 50.0,
+          "source": "market_regime",
+          "features_used": [
+            "sma_20",
+            "sma_60",
+            "rsi_14",
+            "atr_14",
+            "adx",
+            "bollinger_bandwidth",
+            "dynamic_thresholds"
+          ],
+          "thresholds": {
+            "atr_ratio": 0.1765304116933775,
+            "volatility_band_low": 0.1765304116933775,
+            "volatility_band_high": 0.08,
+            "trend_strength_min": 25.0,
+            "rsi_overbought": 70.0,
+            "rsi_oversold": 30.0
+          },
+          "reasons": [
+            "regime=high_volatility",
+            "trend=neutral",
+            "adx=25.47",
+            "atr_ratio=0.1765",
+            "bandwidth=0.6156",
+            "rsi=51.09"
+          ]
+        }
+      ],
+      "up_count": 0,
+      "down_count": 0,
+      "high_volatility_count": 2,
+      "neutral_count": 0,
+      "volatility": "high_volatility",
+      "confidence": 50.0,
+      "source": "market_regime",
+      "updated_at": "2026-08-09T02:50:26.012585"
+    }
+  ]
+}

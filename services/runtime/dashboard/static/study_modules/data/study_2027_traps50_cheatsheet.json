@@ -1,0 +1,813 @@
+{
+  "schema_version": "1.0.0",
+  "document_id": "study_app_2027_traps50_cheatsheet_261220",
+  "generated_at_kst": "2026-12-20T16:54:30+09:00",
+  "target_exam": {
+    "agency": "부산교통공사",
+    "position": "운전직",
+    "target_year": 2027,
+    "included_scope": "기계의진리 7과목(재료역학·열역학·유체역학·기계재료·기계제작법/공작법·기계요소설계·기계동력학/유압기기) + NCS 직업기초능력",
+    "excluded_scope": [
+      "전기기초",
+      "VVVF 깊은 고장조치",
+      "공사 내부 업무내용"
+    ],
+    "verification_limits": {
+      "reform_2027_details": "미확인",
+      "busan_metro_2027_application": "미확인",
+      "revised_statute_articles": "미확인",
+      "exact_textbook_7subject_toc": "미확인"
+    }
+  },
+  "counts_verified": {
+    "traps_50": 50,
+    "cheatsheet_svgs_10": 10,
+    "mock_exams_3": 3,
+    "verification_status_breakdown": {
+      "확정 개념": 48,
+      "원문 대조 필요": 2
+    }
+  },
+  "traps_50": [
+    {
+      "id": "T01",
+      "subject": "재료역학",
+      "trap_type": "부호·단위 함정",
+      "common_wrong_belief": "푸아송 비(ν)는 등방성 탄성체에서 항상 0.5보다 클 수 있다.",
+      "correct_concept": "일반적인 등방성 선형탄성 재료의 푸아송 비는 -1 < ν ≤ 0.5 범위를 가지며, 비압축성 재료에서 상한 0.5에 도달한다.",
+      "one_line_memory_point": "등방성 탄성체 푸아송 비 상한은 0.5(비압축성).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T02",
+      "subject": "재료역학",
+      "trap_type": "공식 혼동",
+      "common_wrong_belief": "원형 단면의 극단면이차모멘트(J)와 단면이차모멘트(I)는 같은 값이다.",
+      "correct_concept": "원형 단면에서 I = πd⁴/64, J = πd⁴/32 이므로 J = 2I 관계다.",
+      "one_line_memory_point": "원형 비틀림 J는 굽힘 I의 2배(πd⁴/32).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T03",
+      "subject": "재료역학",
+      "trap_type": "경계조건 함정",
+      "common_wrong_belief": "단순지지보 중앙 집중하중 시 최대 처짐과 최대 굽힘모멘트는 양단에서 발생한다.",
+      "correct_concept": "양단은 모멘트와 처짐이 0이며, 최대 굽힘모멘트(PL/4)와 최대 처짐(PL³/48EI) 모두 중앙에서 발생한다.",
+      "one_line_memory_point": "단순지지 중앙하중: M=PL/4, δ=PL³/48EI(중앙 최대).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T04",
+      "subject": "재료역학",
+      "trap_type": "분포 착각",
+      "common_wrong_belief": "직사각형 단면 보의 횡전단응력은 상·하단 표면에서 최대다.",
+      "correct_concept": "전단응력은 중립축(중앙)에서 최대(τ_max = 1.5·τ_avg)이고 상·하단 자유표면에서 0이다.",
+      "one_line_memory_point": "직사각형 전단응력은 중립축에서 평균의 1.5배.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T05",
+      "subject": "재료역학",
+      "trap_type": "지승계수 함정",
+      "common_wrong_belief": "오일러 좌굴하중에서 양단 고정 기둥의 유효길이계수(K)는 2.0이다.",
+      "correct_concept": "양단 고정은 K=0.5(하중 4배), 양단 힌지는 K=1.0, 일단 고정-타단 자유(외팔)는 K=2.0(하중 1/4배)이다.",
+      "one_line_memory_point": "좌굴 K: 고정-고정 0.5, 힌지-힌지 1, 외팔 2.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T06",
+      "subject": "재료역학",
+      "trap_type": "응력변환 착각",
+      "common_wrong_belief": "최대 주응력이 작용하는 평면에는 최대 전단응력도 함께 작용한다.",
+      "correct_concept": "주응력면의 전단응력은 0이며, 최대 전단응력면은 주응력면에서 45° 회전한 평면이다.",
+      "one_line_memory_point": "주응력면 전단=0, 최대전단면은 45° 회전.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T07",
+      "subject": "재료역학",
+      "trap_type": "용어 혼동",
+      "common_wrong_belief": "열응력은 재료가 자유롭게 팽창할 때도 온도차에 비례해 발생한다.",
+      "correct_concept": "열응력은 팽창·수축이 구속될 때만 발생하며, 완전 자유 팽창 시 변형률만 생기고 열응력은 0이다.",
+      "one_line_memory_point": "구속 없으면 열변형만 있고 열응력은 0.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T08",
+      "subject": "열역학",
+      "trap_type": "정의 혼동",
+      "common_wrong_belief": "엔탈피(h)와 내부에너지(u)는 모든 상에서 이상기체처럼 온도만의 함수다.",
+      "correct_concept": "온도만의 함수인 것은 이상기체 조건이며, 실제기체·습증기 등에서는 압력이나 건도에도 의존한다.",
+      "one_line_memory_point": "u=u(T), h=h(T)는 이상기체 한정.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T09",
+      "subject": "열역학",
+      "trap_type": "과정 혼동",
+      "common_wrong_belief": "등엔트로피 과정과 단열 과정은 항상 완전히 동일한 개념이다.",
+      "correct_concept": "가역이면서 단열일 때만 등엔트로피(Δs=0)가 되며, 비가역 단열 과정은 엔트로피가 증가한다(Δs>0).",
+      "one_line_memory_point": "가역+단열 = 등엔트로피, 비가역 단열은 Δs>0.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T10",
+      "subject": "열역학",
+      "trap_type": "절대온도 단위 함정",
+      "common_wrong_belief": "카르노 열효율 η = 1 - T_L/T_H 에 섭씨온도(℃)를 그대로 대입해도 된다.",
+      "correct_concept": "효율과 이상기체 상태방정식의 온도 비는 반드시 절대온도(K = ℃ + 273.15)로 환산해야 한다.",
+      "one_line_memory_point": "카르노·이상기체 온도 비는 무조건 Kelvin.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T11",
+      "subject": "열역학",
+      "trap_type": "부호·계 혼동",
+      "common_wrong_belief": "개방계(정상유동)의 유동일과 밀폐계의 이동 경계일은 동일한 식 ∫Pdv 로 구한다.",
+      "correct_concept": "밀폐계 가역 경계일은 ∫Pdv 이고, 개방계 정상유동 축일(기술일)은 -∫vdP 로 계산한다.",
+      "one_line_memory_point": "밀폐계 ∫Pdv, 개방계 -∫vdP.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T12",
+      "subject": "열역학",
+      "trap_type": "사이클 비교 함정",
+      "common_wrong_belief": "동일 압축비와 동일 열공급 조건에서 디젤 사이클이 오토 사이클보다 열효율이 높다.",
+      "correct_concept": "동일 압축비에서는 오토 사이클이 디젤보다 열효율이 높고, 동일 최고압력·최고온도 조건에서는 디젤이 더 높다.",
+      "one_line_memory_point": "동일 압축비: 오토>디젤 / 동일 최고압·온도: 디젤>오토.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T13",
+      "subject": "열역학",
+      "trap_type": "교축 과정 착각",
+      "common_wrong_belief": "교축(팽창밸브) 과정은 압력이 떨어지므로 등엔트로피 과정이다.",
+      "correct_concept": "교축 과정은 대표적 비가역 과정으로 등엔탈피(h₁=h₂)이며 엔트로피는 증가한다.",
+      "one_line_memory_point": "교축밸브 = 등엔탈피(h₁=h₂) + 비가역(Δs>0).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T14",
+      "subject": "열역학",
+      "trap_type": "COP 공식 혼동",
+      "common_wrong_belief": "히트펌프 성능계수(COP_HP)와 냉동기 성능계수(COP_R)는 같은 값이다.",
+      "correct_concept": "동일 운전 조건에서 COP_HP = COP_R + 1 관계가 성립한다.",
+      "one_line_memory_point": "COP_HP = COP_R + 1 (난방이 항상 +1).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T15",
+      "subject": "유체역학",
+      "trap_type": "단위·정의 혼동",
+      "common_wrong_belief": "동점성계수(ν)와 점성계수(μ)의 단위가 같다.",
+      "correct_concept": "ν = μ/ρ 이므로 μ는 Pa·s(kg/m·s), ν는 m²/s(동점성) 단위를 갖는다.",
+      "one_line_memory_point": "동점성 ν = μ/ρ, 단위는 m²/s.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T16",
+      "subject": "유체역학",
+      "trap_type": "관로 층류/난류 착각",
+      "common_wrong_belief": "원관 내 완전발달 층류 유동에서 중심 최대유속은 평균유속의 1.5배다.",
+      "correct_concept": "원관 층류(하겐-푸아죄유)에서 최대유속은 평균유속의 2배이며, 1.5배는 평행평판 층류 조건이다.",
+      "one_line_memory_point": "원관 층류 Vmax = 2Vavg, 평행평판 1.5Vavg.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T17",
+      "subject": "유체역학",
+      "trap_type": "베르누이 전제 누락",
+      "common_wrong_belief": "점성이 큰 실제유체 압축성 급가속 구간에서도 기본 베르누이 방정식이 그대로 성립한다.",
+      "correct_concept": "기본 베르누이 식은 정상·비압축성·비점성·유선상(또는 비회전) 조건을 만족해야 한다.",
+      "one_line_memory_point": "베르누이 4조건: 정상·비압축·비점성·유선상.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T18",
+      "subject": "유체역학",
+      "trap_type": "수력직경 함정",
+      "common_wrong_belief": "원관의 수력직경(D_h)은 반지름과 같다.",
+      "correct_concept": "D_h = 4A/P 이므로 원관에서는 4(πD²/4)/(πD) = D 로 관 지름과 같다.",
+      "one_line_memory_point": "수력직경 D_h = 4A/P (원관은 D 그대로).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T19",
+      "subject": "유체역학",
+      "trap_type": "정수역학 중심 착각",
+      "common_wrong_belief": "경사·수직 평판에 작용하는 전수압의 작용점(압력중심)은 도심과 일치한다.",
+      "correct_concept": "깊이가 깊을수록 압력이 커지므로 압력중심은 항상 도심보다 아래쪽에 위치한다.",
+      "one_line_memory_point": "압력중심 y_p는 항상 도심 y_c보다 깊다.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T20",
+      "subject": "유체역학",
+      "trap_type": "마찰계수 관계 혼동",
+      "common_wrong_belief": "원관 층류에서 달시 마찰계수 f = 16/Re 이다.",
+      "correct_concept": "달시 마찰계수는 f = 64/Re 이며, 16/Re 는 패닝 마찰계수(f_F = f/4)이다.",
+      "one_line_memory_point": "달시 f = 64/Re, 패닝 f = 16/Re.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T21",
+      "subject": "유체역학",
+      "trap_type": "무차원수 짝짓기 함정",
+      "common_wrong_belief": "프루드 수(Fr)는 관성력과 점성력의 비다.",
+      "correct_concept": "Re=관성/점성, Fr=관성/중력, Ma=관성/탄성, We=관성/표면장력 비다.",
+      "one_line_memory_point": "Re(점)·Fr(중)·Ma(탄)·We(표).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T22",
+      "subject": "기계재료",
+      "trap_type": "철-탄소 상태도 온도 착각",
+      "common_wrong_belief": "공석변태(A₁) 온도와 공정변태 온도, 탄소량을 서로 바꿔 기억한다.",
+      "correct_concept": "공석점은 약 727℃·약 0.77~0.8%C(오스테나이트→펄라이트), 공정점은 약 1147~1148℃·4.3%C다.",
+      "one_line_memory_point": "공석 727℃/0.77%C, 공정 1148℃/4.3%C.",
+      "verification_status": "원문 대조 필요"
+    },
+    {
+      "id": "T23",
+      "subject": "기계재료",
+      "trap_type": "열처리 목적 혼동",
+      "common_wrong_belief": "담금질(Quenching)만 하면 인성과 연성이 함께 극대화된다.",
+      "correct_concept": "담금질은 마르텐사이트 생성으로 경도는 커지나 취성이 증가하므로 반드시 뜨임(Tempering)으로 인성을 보완한다.",
+      "one_line_memory_point": "담금질=경도↑취성↑, 뜨임=인성 회복.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T24",
+      "subject": "기계재료",
+      "trap_type": "결정격자 착각",
+      "common_wrong_belief": "α-철(페라이트)은 FCC, γ-철(오스테나이트)은 BCC 구조다.",
+      "correct_concept": "상온 α-철은 BCC(체심입방), 고온 γ-철은 FCC(면심입방)이며 γ-철이 탄소 고용량이 더 크다.",
+      "one_line_memory_point": "α=BCC(자성), γ=FCC(비자성·탄소고용↑).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T25",
+      "subject": "기계재료",
+      "trap_type": "비철합금 성분 혼동",
+      "common_wrong_belief": "황동은 구리+주석 합금이고 청동은 구리+아연 합금이다.",
+      "correct_concept": "황동(Brass)=Cu+Zn(아연), 청동(Bronze)=Cu+Sn(주석)이다.",
+      "one_line_memory_point": "황동=Cu+Zn, 청동=Cu+Sn.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T26",
+      "subject": "기계재료",
+      "trap_type": "표면경화법 분류 함정",
+      "common_wrong_belief": "고주파 담금질은 화학적 표면경화법(침탄·질화)에 속한다.",
+      "correct_concept": "침탄·질화·시안화는 화학적(확산) 표면경화법이고, 고주파·화염 담금질은 물리적 표면경화법이다.",
+      "one_line_memory_point": "고주파·화염=물리적, 침탄·질화=화학적.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T27",
+      "subject": "기계재료",
+      "trap_type": "KS 규격 표기 착각",
+      "common_wrong_belief": "SM45C에서 45는 인장강도 450MPa를 뜻한다.",
+      "correct_concept": "기계구조용 탄소강 SM45C의 숫자 45는 평균 탄소함유량(약 0.45%)을 뜻한다.",
+      "one_line_memory_point": "SM45C의 45 = 탄소 0.45%.",
+      "verification_status": "원문 대조 필요"
+    },
+    {
+      "id": "T28",
+      "subject": "기계제작법/공작법",
+      "trap_type": "주조 결함 원인 혼동",
+      "common_wrong_belief": "수축공(Shrinkage cavity)은 주물사 통기성 부족만으로 생긴다.",
+      "correct_concept": "수축공은 용탕 응고 시 체적 수축과 압탕 부족이 주원인이고, 기공(블로홀)이 가스 배출·통기성 부족과 관련된다.",
+      "one_line_memory_point": "수축공=압탕 부족, 블로홀=가스·통기성.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T29",
+      "subject": "기계제작법/공작법",
+      "trap_type": "절삭이론 칩 유형 착각",
+      "common_wrong_belief": "구성인선(Built-up edge)은 절삭속도를 매우 높이면 더 심해진다.",
+      "correct_concept": "구성인선은 중·저속 절삭에서 주로 발생하며, 절삭속도를 높이거나 경사각을 키우면 감소한다.",
+      "one_line_memory_point": "구성인선 억제: 고속 절삭 + 경사각↑ + 절삭유.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T30",
+      "subject": "기계제작법/공작법",
+      "trap_type": "공구수명 식 착각",
+      "common_wrong_belief": "테일러 공구수명식 VT^n = C 에서 지수 n은 절입 깊이에만 의존한다.",
+      "correct_concept": "n은 주로 공구 재질(고속도강, 초경, 세라믹 등)에 따라 달라지며 n이 클수록 속도 변화에 덜 민감하다.",
+      "one_line_memory_point": "VT^n=C: 고속도강 < 초경 < 세라믹 순으로 n↑.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T31",
+      "subject": "기계제작법/공작법",
+      "trap_type": "가공법 특성 혼동",
+      "common_wrong_belief": "방전가공(EDM)은 비전도체인 세라믹도 그대로 가공할 수 있다.",
+      "correct_concept": "방전가공은 공작물이 전도체여야 하며, 비전도체 취성재료 가공에는 초음파가공 등을 사용한다.",
+      "one_line_memory_point": "EDM=전도체 전용, 초음파=비전도체 취성재료.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T32",
+      "subject": "기계제작법/공작법",
+      "trap_type": "연삭숫돌 표시 착각",
+      "common_wrong_belief": "단단한 재료를 연삭할 때는 결합도가 높은(단단한) 숫돌을 쓴다.",
+      "correct_concept": "단단한 재료는 입자가 빨리 무뎌지므로 무른 숫돌(낮은 결합도)을 써서 자생작용을 유도한다.",
+      "one_line_memory_point": "경질재료=연질숫돌, 연질재료=경질숫돌.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T33",
+      "subject": "기계제작법/공작법",
+      "trap_type": "정밀입자가공 비교 함정",
+      "common_wrong_belief": "호닝(Honing)과 래핑(Lapping)은 모두 공작물 외경 전용 가공법이다.",
+      "correct_concept": "호닝은 주로 원통 내면(실린더 등)의 진원도·직진도 개선에, 래핑은 평면·원통 등의 초정밀 거울면에 쓴다.",
+      "one_line_memory_point": "호닝=내면 크로스해치, 래핑=초정밀 거울면.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T34",
+      "subject": "기계요소설계",
+      "trap_type": "나사 효율·자립조건 착각",
+      "common_wrong_belief": "나사의 자립(Self-locking) 조건은 리드각이 마찰각보다 클 때다.",
+      "correct_concept": "리드각(λ)이 마찰각(ρ)보다 작거나 같을 때(λ ≤ ρ) 자립조건이 성립하며 이때 효율은 50% 미만이다.",
+      "one_line_memory_point": "자립조건: λ ≤ ρ (효율 < 50%).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T35",
+      "subject": "기계요소설계",
+      "trap_type": "기어 간섭 방지 착각",
+      "common_wrong_belief": "언더컷(Undercut)을 방지하려면 압력각을 줄이고 잇수를 줄여야 한다.",
+      "correct_concept": "압력각을 키우거나 최소 잇수 이상 확보하고 전위기어를 적용하면 언더컷을 방지할 수 있다.",
+      "one_line_memory_point": "언더컷 방지: 잇수↑, 압력각↑, 전위기어.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T36",
+      "subject": "기계요소설계",
+      "trap_type": "베어링 수명 지수 함정",
+      "common_wrong_belief": "볼 베어링과 롤러 베어링의 정격수명 지수 p는 둘 다 3이다.",
+      "correct_concept": "L₁₀ = (C/P)^p 에서 볼 베어링은 p=3, 롤러 베어링은 p=10/3 이다.",
+      "one_line_memory_point": "볼 p=3, 롤러 p=10/3.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T37",
+      "subject": "기계요소설계",
+      "trap_type": "축 설계 지름 비례 착각",
+      "common_wrong_belief": "전달 토크가 2배가 되면 원형 축의 필요 지름도 2배가 된다.",
+      "correct_concept": "τ = 16T/(πd³) 이므로 지름 d는 토크 T의 세제곱근(T^(1/3))에 비례한다.",
+      "one_line_memory_point": "축 지름 d ∝ T^(1/3) (2배 토크 → 약 1.26배 지름).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T38",
+      "subject": "기계요소설계",
+      "trap_type": "키 설계 응력 혼동",
+      "common_wrong_belief": "평행 키의 강도 계산에서는 전단응력만 검토하면 충분하다.",
+      "correct_concept": "전단응력뿐 아니라 축·보스와의 접촉면에서 발생하는 압축(면압)응력도 반드시 검토한다.",
+      "one_line_memory_point": "키 설계: 전단 + 압축(면압) 둘 다 체크.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T39",
+      "subject": "기계요소설계",
+      "trap_type": "피로한도 보정 착각",
+      "common_wrong_belief": "응력집중계수(K_t)와 노치감도(q)는 재료와 무관하게 피로응력집중계수 K_f와 같다.",
+      "correct_concept": "K_f = 1 + q(K_t - 1) 로 정의되며, q=1(완전 민감)일 때만 K_f = K_t 가 된다.",
+      "one_line_memory_point": "K_f = 1 + q(K_t - 1).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T40",
+      "subject": "기계동력학·유압기기",
+      "trap_type": "고유진동수 직렬/병렬 착각",
+      "common_wrong_belief": "스프링을 직렬로 연결하면 합성 스프링상수가 k₁+k₂ 로 커진다.",
+      "correct_concept": "병렬은 k_eq = k₁+k₂, 직렬은 1/k_eq = 1/k₁ + 1/k₂ 로 합성상수가 작아진다.",
+      "one_line_memory_point": "스프링 병렬=합, 직렬=역수합.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T41",
+      "subject": "기계동력학·유압기기",
+      "trap_type": "감쇠비 분류 함정",
+      "common_wrong_belief": "임계감쇠(ζ=1)보다 과감쇠(ζ>1)가 평형 위치에 항상 가장 빨리 수렴한다.",
+      "correct_concept": "진동 없이 가장 빠르게 평형으로 복귀하는 조건은 임계감쇠(ζ=1)다.",
+      "one_line_memory_point": "무진동 최단 복귀 = 임계감쇠(ζ=1).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T42",
+      "subject": "기계동력학·유압기기",
+      "trap_type": "코리올리 가속도 누락",
+      "common_wrong_belief": "회전좌표계 위를 직선 운동하는 물체의 가속도는 구심가속도와 접선가속도뿐이다.",
+      "correct_concept": "회전계 내부 상대속도(v_rel)가 있으면 코리올리 가속도(2ω × v_rel)를 반드시 포함해야 한다.",
+      "one_line_memory_point": "코리올리 = 2ω × v_rel (회전+상대이동).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T43",
+      "subject": "기계동력학·유압기기",
+      "trap_type": "유압 펌프/모터 특성 혼동",
+      "common_wrong_belief": "기어 펌프 같은 용적형 유압펌프는 토출압력이 무한히 올라가도 토출량이 0이 되지 않으므로 릴리프밸브가 필요 없다.",
+      "correct_concept": "용적형 펌프는 막힘 시 압력이 급상승해 파손 위험이 크므로 릴리프밸브(안전밸브)가 필수다.",
+      "one_line_memory_point": "용적형 펌프 출구에는 릴리프밸브 필수.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T44",
+      "subject": "기계동력학·유압기기",
+      "trap_type": "유압·공압 비교 착각",
+      "common_wrong_belief": "공압 장치는 압축성이 없어 유압 장치보다 정밀한 중간 정지 제어에 유리하다.",
+      "correct_concept": "유압은 비압축성에 가까워 큰 힘·정밀 위치 제어에 유리하고, 공압은 압축성 때문에 속도·중간 정밀 제어가 불리하다.",
+      "one_line_memory_point": "유압=고압·정밀, 공압=고속·청정(압축성 주의).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T45",
+      "subject": "NCS(의사소통)",
+      "trap_type": "선지 과잉 추론",
+      "common_wrong_belief": "본문에 없는 상식적 배경지식을 끌어와 '맞는 내용'으로 고른다.",
+      "correct_concept": "NCS 의사소통 사실일치 문제는 반드시 지문에 명시된 문장 범위 안에서만 정오를 판단한다.",
+      "one_line_memory_point": "NCS 독해는 '내 상식'이 아니라 '지문 근거'.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T46",
+      "subject": "NCS(수리)",
+      "trap_type": "비율·증감률 기준 혼동",
+      "common_wrong_belief": "A가 20% 증가한 뒤 다시 20% 감소하면 원래 값과 같다.",
+      "correct_concept": "1.2 × 0.8 = 0.96 이므로 원래 값보다 4% 감소한다.",
+      "one_line_memory_point": "+r% 후 -r% = 항상 -(r²/100)% 감소.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T47",
+      "subject": "NCS(수리)",
+      "trap_type": "단위·퍼센트포인트 착각",
+      "common_wrong_belief": "점유율이 10%에서 12%로 오르면 '2% 증가'와 '2%p 증가'는 같다.",
+      "correct_concept": "단순 차이는 2%p(퍼센트포인트)이고, 상대 증가율은 (12-10)/10 = 20% 증가다.",
+      "one_line_memory_point": "차이=%p, (나중-처음)/처음=%.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T48",
+      "subject": "NCS(문제해결)",
+      "trap_type": "필요·충분조건 역전",
+      "common_wrong_belief": "'P이면 Q이다(P→Q)'가 참이면 'Q이면 P이다'도 참이다.",
+      "correct_concept": "원명제 P→Q 와 항상 동치인 것은 대우(~Q→~P)뿐이다.",
+      "one_line_memory_point": "참 명제의 확실한 짝 = 대우(~Q→~P).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T49",
+      "subject": "NCS(자원관리)",
+      "trap_type": "시간·인력 가산 착각",
+      "common_wrong_belief": "선후관계(임계경로)가 있는 공정에서 병렬 작업 시간을 전부 단순 합산한다.",
+      "correct_concept": "전체 최소 소요시간은 가장 긴 경로인 임계경로(Critical Path)의 합으로 구한다.",
+      "one_line_memory_point": "일정 최소시간 = 가장 긴 길(임계경로).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "T50",
+      "subject": "NCS(정보능력)",
+      "trap_type": "엑셀 참조·조건식 오류",
+      "common_wrong_belief": "혼합참조 $A1 을 아래로 복사하면 행 번호 1이 고정된다.",
+      "correct_concept": "$가 붙은 축만 고정되므로 $A1 은 열(A)만 고정되고 행(1→2→3)은 바뀐다.",
+      "one_line_memory_point": "$ 기호 바로 뒤만 고정($A1=열고정, A$1=행고정).",
+      "verification_status": "확정 개념"
+    }
+  ],
+  "cheatsheet_svgs_10": [
+    {
+      "id": "SVG-01",
+      "title": "보의 반력·모멘트·처짐 4종 한눈표",
+      "target_subjects": [
+        "재료역학"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 640 / 상단 헤더(52px) + 2×2 카드 그리드(각 170×250px, 간격 14px) + 하단 부호규약 바(56px)",
+      "core_formulas_and_axes": [
+        "단순지지 중앙하중(PL/4, PL³/48EI)",
+        "단순지지 등분포(wL²/8, 5wL⁴/384EI)",
+        "외팔 끝단하중(PL, PL³/3EI)",
+        "외팔 등분포(wL²/2, wL⁴/8EI)"
+      ],
+      "cautions": "모멘트와 처짐 단위(N·m vs mm) 변환 주의, 390px에서 분수 표기 최소 폰트 12px 유지",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-02",
+      "title": "단면이차모멘트(I)·극단면(J)·전단응력 분포",
+      "target_subjects": [
+        "재료역학"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 600 / 세로 3단 스택(직사각형·원형·중공원형) + 우측 포물선 전단분포 도식",
+      "core_formulas_and_axes": [
+        "I_rect=bh³/12",
+        "I_circle=πd⁴/64, J=πd⁴/32",
+        "τ_max(직사각형)=1.5τ_avg",
+        "τ_max(원형)=4/3 τ_avg"
+      ],
+      "cautions": "중립축 위치와 표면 0점 화살표 명확히 분리, 네온색 금지(웜차콜 배경+단색 앰버 강조)",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-03",
+      "title": "열역학 4대 사이클 P-v / T-s 비교도",
+      "target_subjects": [
+        "열역학"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 680 / 상단 P-v 선도(200px) + 중단 T-s 선도(200px) + 하단 효율 비교 테이블(180px)",
+      "core_formulas_and_axes": [
+        "카르노(η=1-T_L/T_H)",
+        "오토(압축비 r)",
+        "디젤(압축비 r, 차단비 ρ)",
+        "브레이턴(압력비 r_p)"
+      ],
+      "cautions": "동일 압축비 vs 동일 최고압·최고온도 비교축을 별도 배지로 분리 표기",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-04",
+      "title": "밀폐계 vs 개방계 일·에너지식 & COP",
+      "target_subjects": [
+        "열역학"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 560 / 좌우 2열 대비 카드(밀폐계 vs 개방계, 각 175px) + 하단 COP_HP=COP_R+1 다이어그램",
+      "core_formulas_and_axes": [
+        "δW_closed=∫Pdv",
+        "δW_open=-∫vdP",
+        "교축 h₁=h₂",
+        "COP_HP=COP_R+1"
+      ],
+      "cautions": "부호 규약(계로 들어오는 열 +, 계가 한 일 +)을 상단 고정 주석으로 명시",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-05",
+      "title": "유체역학 무차원수 & 관로 층류·난류",
+      "target_subjects": [
+        "유체역학"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 620 / 상단 무차원수 4행 카드(Re·Fr·Ma·We) + 하단 원관 vs 평행평판 속도분포 비교",
+      "core_formulas_and_axes": [
+        "Re=ρVD/μ=VD/ν",
+        "Fr=V/√(gL)",
+        "원관 f=64/Re (달시), 패닝 16/Re",
+        "Vmax=2Vavg(원관) vs 1.5Vavg(평판)"
+      ],
+      "cautions": "달시 마찰계수와 패닝 마찰계수 4배 차이를 붉은색/코랄 강조선으로 구분",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-06",
+      "title": "Fe-Fe3C 철-탄소 상태도 핵심점 요약",
+      "target_subjects": [
+        "기계재료"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 600 / 중앙 간략 상태도(350×360px) + 하단 3대 변태점 요약 칩(공석·공정·포정)",
+      "core_formulas_and_axes": [
+        "x축 탄소량 0~6.67%C",
+        "y축 온도(℃)",
+        "α(BCC) vs γ(FCC)",
+        "공석/공정점 좌표"
+      ],
+      "cautions": "세부 온도·탄소량 수치는 KS/교재 원문 대조 전 '원문 대조 필요' 라벨을 하단에 표기",
+      "verification_status": "원문 대조 필요"
+    },
+    {
+      "id": "SVG-07",
+      "title": "열처리 4종 & 비철합금 매트릭스",
+      "target_subjects": [
+        "기계재료"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 580 / 상단 가열-냉각 곡선 SVG(240px) + 하단 황동·청동·표면경화 2열 요약표",
+      "core_formulas_and_axes": [
+        "풀림(서냉·연화)",
+        "불림(공냉·결정립미세)",
+        "담금질(급냉·경화)",
+        "뜨임(재가열·인성)"
+      ],
+      "cautions": "화학적(침탄·질화) vs 물리적(고주파·화염) 구분이 한눈에 보이게 배치",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-08",
+      "title": "절삭이론·방전·연삭숫돌 선정 룰",
+      "target_subjects": [
+        "기계제작법/공작법"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 600 / 상단 공구각/구성인선 체크 + 중단 테일러 식 곡선 + 하단 경질↔연질 숫돌 교차표",
+      "core_formulas_and_axes": [
+        "VT^n=C",
+        "구성인선 억제 3요소",
+        "EDM(전도체) vs 초음파(비전도체)",
+        "연삭숫돌 반대 법칙"
+      ],
+      "cautions": "390px 화면에서 곡선 축 라벨이 겹치지 않게 여백 16px 이상 확보",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-09",
+      "title": "기계요소 핵심 공식 카드(나사·기어·베어링·축)",
+      "target_subjects": [
+        "기계요소설계"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 640 / 4단 가로형 카드(각 135px 높이, 좌측 미니 선도 80px + 우측 공식 270px)",
+      "core_formulas_and_axes": [
+        "나사 자립 λ≤ρ",
+        "기어 언더컷 방지 조건",
+        "베어링 수명 p=3(볼) / 10/3(롤러)",
+        "축 d ∝ T^(1/3)"
+      ],
+      "cautions": "공식 변수 기호 범례(C, P, L10, T, d)를 카드 하단 12px 보조문으로 통일",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SVG-10",
+      "title": "NCS 수리·문제해결·자원관리 실전 공식판",
+      "target_subjects": [
+        "NCS(수리)",
+        "NCS(문제해결)",
+        "NCS(자원관리)",
+        "NCS(정보능력)"
+      ],
+      "mobile_390_layout": "viewBox 0 0 390 620 / 2×2 모듈 그리드(증감률·%p / 명제·대우 / 임계경로 / 엑셀 참조) + 하단 90초 컷 규칙",
+      "core_formulas_and_axes": [
+        "+r/-r = -r²/100%",
+        "%p vs 상대증감률",
+        "P→Q ≡ ~Q→~P",
+        "CPM 임계경로 & $A1/A$1"
+      ],
+      "cautions": "계산 예시 숫자는 tabular-nums 고정폭 적용으로 모바일 정렬 유지",
+      "verification_status": "확정 개념"
+    }
+  ],
+  "mock_exams_3": [
+    {
+      "round": 1,
+      "title": "1회차: 개념·함정 진단형 (기초 고정)",
+      "total_questions_note": "미확인 (2027 부산교통공사 공식 문항수·배점 확정 공고 전, 아래 60문항 배분은 공부앱 내부 연습용 설계값)",
+      "subject_distribution": {
+        "재료역학": 6,
+        "열역학": 6,
+        "유체역학": 6,
+        "기계재료": 5,
+        "기계제작법/공작법": 5,
+        "기계요소설계": 6,
+        "기계동력학·유압기기": 6,
+        "NCS(5영역)": 20
+      },
+      "difficulty_curve": "하 40% / 중 45% / 상 15% (핵심 공식·정의 오답 소거 중심)",
+      "mapped_trap_ids": [
+        "T01",
+        "T02",
+        "T04",
+        "T08",
+        "T09",
+        "T10",
+        "T15",
+        "T16",
+        "T17",
+        "T22",
+        "T23",
+        "T24",
+        "T25",
+        "T28",
+        "T29",
+        "T34",
+        "T36",
+        "T40",
+        "T43",
+        "T45",
+        "T46",
+        "T48",
+        "T50"
+      ],
+      "time_allocation_strategy": {
+        "total_minutes_practice": 70,
+        "plan": "전공 암기형(재료·제작·요소 개념) 12분 → 역학 계산형 28분 → NCS 25분 → 마킹·검산 5분"
+      }
+    },
+    {
+      "round": 2,
+      "title": "2회차: 복합 계산·비교축 전환형 (실전 압박)",
+      "total_questions_note": "미확인 (2027 부산교통공사 공식 문항수·배점 확정 공고 전, 아래 60문항 배분은 공부앱 내부 연습용 설계값)",
+      "subject_distribution": {
+        "재료역학": 7,
+        "열역학": 7,
+        "유체역학": 6,
+        "기계재료": 4,
+        "기계제작법/공작법": 4,
+        "기계요소설계": 7,
+        "기계동력학·유압기기": 5,
+        "NCS(5영역)": 20
+      },
+      "difficulty_curve": "하 25% / 중 50% / 상 25% (단위 환산·경계조건·그래프 비교 집중)",
+      "mapped_trap_ids": [
+        "T03",
+        "T05",
+        "T06",
+        "T07",
+        "T11",
+        "T12",
+        "T13",
+        "T14",
+        "T18",
+        "T19",
+        "T20",
+        "T21",
+        "T26",
+        "T27",
+        "T30",
+        "T31",
+        "T32",
+        "T35",
+        "T37",
+        "T38",
+        "T41",
+        "T42",
+        "T47",
+        "T49"
+      ],
+      "time_allocation_strategy": {
+        "total_minutes_practice": 65,
+        "plan": "계산 길어지는 역학 문항 90초 스킵 규칙 적용: 전공 1차 패스 26분 → NCS 24분 → 스킵 문항 재도전 10분 → 마킹 5분"
+      }
+    },
+    {
+      "round": 3,
+      "title": "3회차: 최종 파이널 고함정 혼합형 (실수 제로화)",
+      "total_questions_note": "미확인 (2027 부산교통공사 공식 문항수·배점 확정 공고 전, 아래 60문항 배분은 공부앱 내부 연습용 설계값)",
+      "subject_distribution": {
+        "재료역학": 6,
+        "열역학": 6,
+        "유체역학": 6,
+        "기계재료": 5,
+        "기계제작법/공작법": 5,
+        "기계요소설계": 6,
+        "기계동력학·유압기기": 6,
+        "NCS(5영역)": 20
+      },
+      "difficulty_curve": "하 20% / 중 45% / 상 35% (T01~T50 전 함정 교차 배치)",
+      "mapped_trap_ids": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08",
+        "T09",
+        "T10",
+        "T11",
+        "T12",
+        "T13",
+        "T14",
+        "T15",
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20",
+        "T21",
+        "T22",
+        "T23",
+        "T24",
+        "T25",
+        "T26",
+        "T27",
+        "T28",
+        "T29",
+        "T30",
+        "T31",
+        "T32",
+        "T33",
+        "T34",
+        "T35",
+        "T36",
+        "T37",
+        "T38",
+        "T39",
+        "T40",
+        "T41",
+        "T42",
+        "T43",
+        "T44",
+        "T45",
+        "T46",
+        "T47",
+        "T48",
+        "T49",
+        "T50"
+      ],
+      "time_allocation_strategy": {
+        "total_minutes_practice": 60,
+        "plan": "실전 시간 압박 시뮬레이션: 전공 25분(문항당 37초 목표) → NCS 25분(지문 소거 우선) → 오답 취약 함정 재확인 7분 → 마킹 3분"
+      }
+    }
+  ]
+}

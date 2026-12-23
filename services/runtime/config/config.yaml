@@ -1,0 +1,9 @@
+# NON-CANONICAL STUB
+# This file is intentionally left minimal. Do not edit for runtime behavior.
+# Canonical config path: /home/fred9303/.hermes/config/config.yaml
+# Verified active execution path:
+#   systemd/services: hermes-gateway.service, bot-worker.service, hermes-dailybrief-worker.service
+#   profile config: /home/fred9303/.hermes/resources/config/bots/jiwoo_hermes_bot.yaml
+#   root config: /home/fred9303/.hermes/config.yaml
+# Purpose: reserved path only. No runtime consumption evidence found in this copy.
+# Removal or symlink changes require explicit user approval (L3+).

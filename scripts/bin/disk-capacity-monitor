@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+df -h "$HOME" 2>/dev/null || true
+du -sh "$HOME/.hermes"/* 2>/dev/null | sort -hr | head -10 || true

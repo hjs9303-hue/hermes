@@ -1,0 +1,61 @@
+{
+  "version": "1.1.0",
+  "shared_modules": [
+    "app-shell.css",
+    "app-core.js",
+    "app-settings.js",
+    "app-chart.js",
+    "app-gesture.js",
+    "shared_app_core.css",
+    "shared_app_core.js",
+    "app-design.js",
+    "design-theme.js",
+    "design-theme.css"
+  ],
+  "apps": {
+    "music": {
+      "entry": "music.html",
+      "modules_dir": "music_src/modules",
+      "uses_shared": true
+    },
+    "study": {
+      "entry": "study.html",
+      "modules_dir": "static/study_modules",
+      "uses_shared": true
+    },
+    "invest": {
+      "entry": "invest.html",
+      "modules_dir": "invest_src/modules"
+    },
+    "aptech": {
+      "entry": "aptech.html",
+      "uses_shared": true
+    },
+    "shift": {
+      "entry": "shift.html",
+      "modules_dir": "shift_src/modules",
+      "uses_shared": true
+    },
+    "dashboard": {
+      "entry": "index.html",
+      "also": "collab.html",
+      "uses_shared": true
+    }
+  },
+  "shared_core": {
+    "css": "shared_app_core.css",
+    "js": "shared_app_core.js",
+    "version": "1.0.0",
+    "ticket": "261218-46"
+  },
+  "design": {
+    "module": "app-design.js",
+    "version": "2.0.0",
+    "axes": [
+      "brightness",
+      "style",
+      "accent"
+    ],
+    "ticket": "261218-10163"
+  }
+}

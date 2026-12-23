@@ -1,0 +1,20 @@
+{
+  "name": "생활앱",
+  "short_name": "생활",
+  "description": "집안일·돈 흐름·유주 기록 — 잠금으로 보호되는 개인 생활 기록",
+  "id": "/life.html",
+  "start_url": "/life.html?src=pwa",
+  "scope": "/life.html",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#f7f4ec",
+  "theme_color": "#f7f4ec",
+  "lang": "ko",
+  "categories": ["lifestyle", "productivity"],
+  "icons": [
+    { "src": "/life-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/life-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/life-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

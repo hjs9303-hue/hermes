@@ -1,0 +1,13 @@
+<style id="kr-statusline-css">
+.statusline{max-width:1100px;margin:0 auto;padding:0 12px 6px}
+.statusline>summary{list-style:none;display:flex;align-items:center;gap:7px;cursor:pointer;
+  font-size:11.5px;color:#8a8378;padding:5px 2px;user-select:none}
+.statusline>summary::-webkit-details-marker{display:none}
+.statusline>summary::after{content:"▾";margin-left:2px;opacity:.55;font-size:10px}
+.statusline[open]>summary::after{content:"▴"}
+.sl-dot{width:7px;height:7px;border-radius:99px;background:#8bbf9a;flex:0 0 auto}
+.sl-dot.warn{background:#e0a03a}.sl-dot.bad{background:#d1584c}
+.sl-text{font-weight:600;color:#6b6559}
+html[data-ds-theme="dark"] .statusline>summary{color:#9c968a}
+html[data-ds-theme="dark"] .sl-text{color:#bbb}
+</style>

@@ -1,0 +1,8 @@
+<style id="kr-wide-css">
+/* 2026-12-16 261216-76 지우님 지시: PC 넓은 화면에서는 본문이 가로로 꽉 차게, 모바일은 그대로 */
+@media (min-width:1024px){
+  main{max-width:none !important;width:100% !important;padding-left:14px !important;padding-right:14px !important}
+  header{padding-left:14px !important;padding-right:14px !important}
+  #df-wrap{margin:8px 0 0}
+}
+</style>

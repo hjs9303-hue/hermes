@@ -1,0 +1,91 @@
+/* muse2 홈 디자인 개선 · 접기 버튼 (2026-12-13) */
+main{max-width:1180px;margin:0 auto;width:100%}
+.pane{gap:14px}
+#pane-home>section,.pane>section.fold-card{
+  background:var(--panel);border:1px solid var(--border);border-radius:16px;
+  padding:16px;box-shadow:0 1px 3px rgba(26,25,21,.04)}
+#pane-home>section h2{font-size:1rem;margin-bottom:6px}
+#pane-home .sub2{font-size:.72rem;margin-bottom:12px}
+.blockedline{border-radius:14px;padding:13px 15px;font-size:.9rem;box-shadow:0 1px 3px rgba(26,25,21,.04)}
+.fold-btn{
+  margin-left:auto;flex:0 0 auto;border:1px solid var(--border);background:var(--panel2);
+  color:var(--muted);border-radius:999px;padding:4px 11px;font-size:.68rem;font-weight:700;
+  cursor:pointer;font-family:inherit;min-height:28px}
+.fold-btn:hover{color:var(--text);border-color:#CFC9BC}
+.fold-btn:focus-visible,.glfam button:focus-visible,.team-h button:focus-visible,.grp h3 button:focus-visible{
+  outline:2px solid rgba(217,119,87,.45);outline-offset:2px}
+section.folded>*:not(h2):not(.fold-head){display:none!important}
+section.folded{padding-top:13px;padding-bottom:13px}
+section.folded h2{margin-bottom:0}
+.fold-head{display:flex;align-items:center;gap:7px;margin-bottom:10px}
+.fold-head b{font-size:.95rem}
+section.folded .fold-head{margin-bottom:0}
+.glfam{display:flex;align-items:center;gap:8px}
+.glfam button,.team-h button,.grp h3 button{
+  border:1px solid var(--border);background:var(--panel2);color:var(--muted);
+  border-radius:999px;padding:3px 10px;font-size:.66rem;font-weight:700;cursor:pointer;
+  font-family:inherit;min-height:26px}
+.glfam-dorm summary{display:flex;align-items:center;gap:8px}
+.glfam-dorm summary .fold-state{
+  border:1px solid var(--border);background:var(--panel2);color:var(--muted);
+  border-radius:999px;padding:3px 10px;font-size:.66rem;font-weight:700}
+@media (min-width:760px){
+  .glwrap{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .glfam,.glfam-dorm{grid-column:1/-1}
+  .glr{height:100%}
+}
+.glr{border-radius:12px;padding:11px 12px;transition:border-color .15s,box-shadow .15s}
+.glr:hover{border-color:#CFC9BC;box-shadow:0 2px 6px rgba(26,25,21,.05)}
+.glr.rest{opacity:.78}
+.k{border-radius:13px;padding:13px}
+.k .v{font-size:1.45rem}
+.chcard.folded>*:not(h4){display:none!important}
+.chcard h4 .fold-btn{margin-left:auto}
+@media (max-width:560px){
+  main{padding:12px}
+  #pane-home>section,.pane>section.fold-card{padding:13px;border-radius:14px}
+  .clock{font-size:.6rem;gap:3px 9px}
+  .loadbar .lb .bar{width:30px}
+  .tab{font-size:.72rem;padding:8px 1px}
+}
+@media (prefers-reduced-motion:reduce){
+  .glr{transition:none}
+}
+.head-summary{font-size:.66rem;color:var(--faint);margin-top:7px;letter-spacing:0}
+.head-fold-btn{margin-left:0}
+.card>.card-header{display:flex;align-items:center;gap:8px}
+.card>.card-header .fold-btn{margin-left:auto}
+.tr.oldwait{border-color:#E7C9BE;background:#FDFAF8}
+#home-alert-sec{border-left:3px solid var(--warn)}
+
+/* 대화: 최신 말 먼저, 찾기·보내기는 작게 맨 밑 (2026-12-13) */
+#pane-chat .chatwrap{gap:8px}
+#pane-chat #ch-list{order:1}
+#pane-chat #ch-viz{order:2}
+#pane-chat .ch-bottom-tools{order:3}
+#ch-list>.ch-mode-bar{order:999;margin:2px 0 0!important;justify-content:flex-end}
+#ch-list>.ch-mode-bar>span{font-size:.66rem!important}
+#ch-list>.ch-mode-bar .chmode{padding:2px;border-radius:7px}
+#ch-list>.ch-mode-bar .chmode button{font-size:.66rem;padding:3px 8px;min-height:26px}
+.ch-bottom-tools{border:1px dashed var(--border);border-radius:12px;padding:8px 10px;background:var(--panel2)}
+.ch-bottom-head{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;margin-bottom:6px}
+.ch-bottom-head b{font-size:.7rem;color:var(--muted)}
+.ch-bottom-head span{font-size:.64rem;color:var(--faint)}
+.ch-bottom-tools .chrows{margin-bottom:6px;padding-bottom:0}
+.ch-bottom-tools .chrow{font-size:.66rem;padding:3px 8px;min-height:28px}
+.ch-bottom-tools .chback{width:auto;font-size:.68rem;padding:4px 10px;min-height:30px;margin-bottom:6px}
+.ch-bottom-tools .chform{padding:5px 6px;gap:5px;border-radius:9px}
+.ch-bottom-tools .chform select{max-width:28%;font-size:.7rem;padding:4px 5px;min-height:34px}
+.ch-bottom-tools .chform input{font-size:.76rem;padding:5px 7px;min-height:34px}
+.ch-bottom-tools .chform button{font-size:.72rem;padding:5px 10px;min-height:34px}
+@media (max-width:680px){
+  #pane-chat>section>.sub2{display:none}
+  #pane-chat>section>h2{font-size:1rem;margin-bottom:8px}
+  #pane-chat #ch-at{font-size:.62rem}
+  .ch-bottom-tools{padding:7px 8px}
+  .ch-bottom-tools .chform select{max-width:26%;font-size:13px!important;min-height:38px!important}
+  .ch-bottom-tools .chform input{font-size:15px!important;min-height:38px!important}
+  .ch-bottom-tools .chform button{font-size:.78rem!important;min-height:38px!important}
+  .ch-bottom-tools .chrow{min-height:30px!important;font-size:.68rem!important}
+  #ch-list>.ch-mode-bar .chmode button{min-height:30px!important}
+}

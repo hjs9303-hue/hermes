@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200" viewBox="0 0 900 1200">
+<rect width="900" height="1200" fill="#FAF9F5"/>
+<text x="48" y="84" font-family="sans-serif" font-size="46" font-weight="700" fill="#111111">부교공 안전·서비스 축</text>
+<text x="48" y="132" font-family="sans-serif" font-size="28" fill="#333333">운전직 답변의 두 기둥</text>
+<rect x="48" y="176" width="388" height="268" rx="24" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="76" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">안전</text>
+<text x="76" y="300" font-family="sans-serif" font-size="30" fill="#111111">절차 준수 · 환호응답</text>
+<rect x="460" y="176" width="388" height="268" rx="24" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="488" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">정시</text>
+<text x="488" y="300" font-family="sans-serif" font-size="30" fill="#111111">기본을 지키는 운행</text>
+<rect x="48" y="476" width="388" height="268" rx="24" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="76" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">서비스</text>
+<text x="76" y="600" font-family="sans-serif" font-size="30" fill="#111111">시민 응대 · 안내</text>
+<rect x="460" y="476" width="388" height="268" rx="24" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="488" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">신뢰</text>
+<text x="488" y="600" font-family="sans-serif" font-size="30" fill="#111111">안심하고 타는 도시철도</text>
+<rect x="48" y="776" width="388" height="268" rx="24" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="76" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">현장</text>
+<text x="76" y="900" font-family="sans-serif" font-size="30" fill="#111111">이상 감지 · 비상 대응</text>
+<rect x="460" y="776" width="388" height="268" rx="24" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="488" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">함정</text>
+<text x="488" y="900" font-family="sans-serif" font-size="30" fill="#111111">안전 원칙 양보 표현 금</text>
+<text x="488" y="942" font-family="sans-serif" font-size="30" fill="#111111">지</text>
+<text x="48" y="1148" font-family="sans-serif" font-size="26" fill="#333333">예시: 결론에 안전 먼저 · 함정: 추측 단정</text>
+</svg>

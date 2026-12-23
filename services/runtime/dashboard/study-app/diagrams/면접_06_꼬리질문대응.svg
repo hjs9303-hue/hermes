@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200" viewBox="0 0 900 1200">
+<rect width="900" height="1200" fill="#FAF9F5"/>
+<text x="48" y="84" font-family="sans-serif" font-size="46" font-weight="700" fill="#111111">꼬리질문 대응법</text>
+<text x="48" y="132" font-family="sans-serif" font-size="28" fill="#333333">근거를 흔들 때 버티기</text>
+<rect x="48" y="176" width="388" height="268" rx="24" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="76" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">1. 멈추기</text>
+<text x="76" y="300" font-family="sans-serif" font-size="30" fill="#111111">질문 핵심 다시 잡기</text>
+<rect x="460" y="176" width="388" height="268" rx="24" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="488" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">2. 결론 유지</text>
+<text x="488" y="300" font-family="sans-serif" font-size="30" fill="#111111">첫 결론과 모순 금지</text>
+<rect x="48" y="476" width="388" height="268" rx="24" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="76" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">3. 근거 추가</text>
+<text x="76" y="600" font-family="sans-serif" font-size="30" fill="#111111">경험 한 가지 더</text>
+<rect x="460" y="476" width="388" height="268" rx="24" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="488" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">4. 적용</text>
+<text x="488" y="600" font-family="sans-serif" font-size="30" fill="#111111">부교공 현장으로</text>
+<rect x="48" y="776" width="388" height="268" rx="24" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="76" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">5. 짧게</text>
+<text x="76" y="900" font-family="sans-serif" font-size="30" fill="#111111">장황하게 늘리지 않기</text>
+<rect x="460" y="776" width="388" height="268" rx="24" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="488" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">함정</text>
+<text x="488" y="900" font-family="sans-serif" font-size="30" fill="#111111">추측을 단정하지 않기</text>
+<text x="48" y="1148" font-family="sans-serif" font-size="26" fill="#333333">예시: 절차 충돌 질문 · 함정: 안전 양보</text>
+</svg>

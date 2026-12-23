@@ -1,0 +1,90 @@
+2026-12-13 08:56:34 ok
+2026-12-13 09:15:17 ok
+2026-12-13 10:10:34 ok
+2026-12-13 10:12:28 ok
+2026-12-13 10:13:21 ok
+2026-12-13 10:16:19 ok
+2026-12-13 10:27:20 ok
+2026-12-13 11:38:13 ok
+2026-12-13 11:53:38 ok
+2026-12-13 12:50:42 ok
+2026-12-13 13:12:20 ok
+2026-12-13 13:13:15 ok
+2026-12-13 13:14:13 ok
+2026-12-13 15:27:20 ok
+2026-12-13 15:31:55 ok
+2026-12-13 15:35:26 ok
+2026-12-13 15:42:40 ok
+2026-12-13 15:43:34 ok
+2026-12-13 16:18:50 ok
+2026-12-13 16:21:04 ok
+2026-12-13 16:52:32 ok
+2026-12-13 16:54:35 ok
+2026-12-13 16:59:08 ok
+2026-12-13 20:43:06 ok
+2026-12-14 09:52:37 ok
+2026-12-14 10:07:22 ok
+2026-12-14 10:11:07 ok
+2026-12-14 11:06:12 ok
+2026-12-14 11:08:32 ok
+2026-12-14 13:47:28 ok
+2026-12-14 13:49:29 ok
+2026-12-14 15:50:44 ok
+2026-12-14 15:52:45 ok
+2026-12-14 15:54:49 ok
+2026-12-14 15:59:13 ok
+2026-12-14 16:01:14 ok
+2026-12-14 16:03:18 ok
+2026-12-14 16:06:42 ok
+2026-12-14 16:08:45 ok
+2026-12-15 01:38:02 FAIL 000000
+2026-12-15 01:40:04 FAIL 000000
+2026-12-15 09:04:14 ok
+2026-12-15 09:06:15 ok
+2026-12-15 20:14:48 ok who=fred9303 why=수동
+2026-12-16 03:24:10 ok who=keyring_5 why=261215-157 다이아 SVG
+2026-12-16 08:12:59 ok who=keyring_5 why=261216-56 브리지 복구 블록 들여쓰기 수리
+2026-12-16 09:48:06 ok who=keyring_5 why=261216-135 person() 반영
+2026-12-16 20:37:43 ok who=fred9303 why=수동
+2026-12-16 21:13:15 ok who=fred9303 why=수동
+2026-12-17 05:48:12 ok who=keyring_3 why=261215-202 오늘의 변화
+2026-12-17 05:53:14 ok who=keyring_3 why=261215-202 v2
+2026-12-17 10:43:10 ok who=fred9303 why=수동
+2026-12-17 11:21:32 ok who=fred9303 why=수동
+2026-12-17 11:49:55 ok who=keyring_3 why=261217-9929 공부앱 실시간 API
+2026-12-17 11:54:59 ok who=keyring_3 why=261217-9929 study live API + server.py 헤더 복구
+2026-12-17 12:55:18 ok who=keyring_2 why=261216-175 NAS 자료실 조회 연결
+2026-12-17 13:28:44 ok who=keyring_2_2 why=261215-199 에이전트 카드 말걸기/일맡기기
+2026-12-17 13:33:47 ok who=fred9303 why=--trail
+2026-12-17 13:38:50 ok who=keyring_2_2 why=261215-199 에이전트 카드 일맡기기 approved
+2026-12-17 14:42:56 ok who=keyring_2_4 why=261217-121 생활앱 라우트
+2026-12-17 14:50:12 ok who=keyring_5 why=261217-118 앱테크 출첵 실행팀 연동
+2026-12-17 14:55:14 ok who=keyring_5 why=261217-118 aptech_checkin 우선순위 수정
+2026-12-17 15:00:18 ok who=pickle_2 why=261217-134 worker-status role_kr
+2026-12-17 15:10:09 ok who=keyring_2_4 why=261217-9968 로그인 화면 대비
+2026-12-17 16:14:27 ok who=keyring_5 why=261217-122 생활앱 집안관리·돈흐름 탭
+2026-12-18 00:36:40 ok who=pickle_2 why=261217-9931 실시간 정보 3종(live3) 라우트 relock=already444
+2026-12-18 00:41:40 ok who=pickle_2 why=261217-9931 live3 신호등 임계·일꾼 신선도 수정 반영 relock=already444
+2026-12-18 02:28:17 ok who=fred9303 why=261216-56 무토큰 exec 액션 cwd 수정(pickle_2) relock=already444
+2026-12-18 07:18:18 ok who=fred9303 why=수동 relock=already444
+2026-12-18 07:23:23 ok who=fred9303 why=수동 relock=already444
+2026-12-18 07:28:25 ok who=fred9303 why=수동 relock=already444
+2026-12-18 20:08:39 ok who=fred9303 why=261218-30 tags 노출 relock=already444
+2026-12-18 23:19:31 ok who=fred9303 why=수동 relock=already444
+2026-12-19 01:01:40 ok who=fred9303 why=수동 relock=already444
+2026-12-19 08:32:00 ok who=fred9303 why=수동 relock=already444
+2026-12-19 13:14:26 ok who=keyring_5 why=261219-916 식단 fallback 반영 relock=already444
+2026-12-19 16:33:42 ok who=fred9303 why=수동 relock=already444
+2026-12-19 16:48:40 ok who=fred9303 why=수동 relock=already444
+2026-12-19 16:53:40 ok who=fred9303 why=수동 relock=already444
+2026-12-20 00:41:37 ok who=fred9303 why=수동 relock=already444
+2026-12-20 10:42:10 ok who=keyring_4 why=261220-912 ops 라우트 반영 relock=already444
+2026-12-20 10:47:14 ok who=keyring_4 why=261220-912 impact completed_at 기준 수정 relock=already444
+2026-12-20 11:16:37 ok who=keyring_5 why=261220-912 run-standard GET 405 relock=already444
+2026-12-20 15:52:42 ok who=service_watchdog why=watchdog:health=0,root=0,study-app=0,music-app=0,unit=inactive relock=already444
+2026-12-20 18:37:32 FAIL 000000 who=service_watchdog why=watchdog:health=0,root=0,study-app=0,music-app=0,unit=inactive relock=already444
+2026-12-21 22:22:04 ok who=fred9303 why=deploy-check-rollback relock=already444
+2026-12-21 23:10:55 ok who=keyring_5 why=261221-INV-COCKPIT-SNAP 조종석 읽기 라우트 추가 relock=already444
+2026-12-21 23:38:46 ok who=keyring_5 why=261221-STUDY-SYNC1 sync-progress 라우트 추가 relock=already444
+2026-12-21 23:43:46 ok who=keyring_5 why=261221-STUDY-SYNC1 POST전용 405 응답 relock=already444
+2026-12-21 23:48:50 ok who=keyring_5 why=261221-STUDY-SYNC1 POST전용 405 응답 반영 relock=already444

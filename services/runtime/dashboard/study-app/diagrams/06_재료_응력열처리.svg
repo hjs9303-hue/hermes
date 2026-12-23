@@ -1,0 +1,227 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .title { font-size: 35px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; }
+      .sec-title { font-size: 19px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 17px; font-weight: 700; fill: #0F172A; }
+      .label-b { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .cell { font-size: 13px; font-weight: 400; fill: #1E293B; }
+      .cell-sm { font-size: 12px; font-weight: 400; fill: #334155; }
+      .cell-b { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .formula { font-size: 17px; font-weight: 700; fill: #0F172A; }
+      .note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-3%" y="-2%" width="106%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#334155"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <rect x="0" y="0" width="1080" height="8" fill="#059669"/>
+  <rect x="44" y="26" width="171" height="28" rx="14" fill="#059669"/>
+  <text x="129.5" y="44.5" text-anchor="middle" class="pill-text">기계의진리 · 단원 03</text>
+  <text x="1036" y="45" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 2차 상세 도식</text>
+  <text x="44" y="99" class="title">재료역학: 응력-변형률 선도 &amp; 열처리</text>
+  <text x="44" y="128" class="subtitle">연성재료 σ-ε 선도 핵심 지점 · 탄성/보 체크 · 4대 열처리 &amp; 표면경화법</text>
+  <line x1="44" y1="143" x2="1036" y2="143" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- Section 1: Ductile Material Stress-Strain Curve -->
+  <g transform="translate(44, 162)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#059669"/>
+    <text x="18" y="22" class="sec-title">1. 연성재료 응력-변형률 (σ-ε) 선도</text>
+    <text x="992" y="21" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#64748B;">인장시험 기준 · 연강 대표 곡선</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <rect width="992" height="394" rx="18" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.6"/>
+
+      <!-- Left Graph Area -->
+      <g transform="translate(36, 26)">
+        <!-- Elastic shaded region -->
+        <polygon points="56,316 56,176 126,176 126,316" fill="#ECFDF5"/>
+        <text x="91" y="302" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#047857;">탄성 영역</text>
+        <text x="345" y="302" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#64748B;">소성 영역 (영구변형)</text>
+        <line x1="126" y1="316" x2="126" y2="120" stroke="#10B981" stroke-width="1.2" stroke-dasharray="4 4"/>
+
+        <!-- Axes -->
+        <line x1="56" y1="316" x2="578" y2="316" stroke="#334155" stroke-width="2.2" marker-end="url(#arrSlate)"/>
+        <line x1="56" y1="316" x2="56" y2="26" stroke="#334155" stroke-width="2.2" marker-end="url(#arrSlate)"/>
+        <text x="42" y="24" style="font-size:14px;font-weight:700;fill:#0F172A;">σ (응력)</text>
+        <text x="580" y="338" text-anchor="end" style="font-size:13px;font-weight:700;fill:#0F172A;">ε (변형률)</text>
+
+        <!-- Stress-Strain Curve -->
+        <path d="M 56 316 L 112 184 Q 119 169 126 160 L 142 146 Q 152 168 176 160 L 210 162 Q 300 84 378 68 Q 456 80 520 132" fill="none" stroke="#059669" stroke-width="4" stroke-linecap="round"/>
+
+        <!-- Key Points -->
+        <circle cx="112" cy="184" r="5" fill="#059669"/>
+        <circle cx="126" cy="160" r="5" fill="#047857"/>
+        <circle cx="142" cy="146" r="5.5" fill="#D97706"/>
+        <circle cx="378" cy="68" r="6" fill="#DC2626"/>
+        <circle cx="520" cy="132" r="5.5" fill="#1E293B"/>
+
+        <!-- Callouts -->
+        <line x1="112" y1="184" x2="70" y2="184" stroke="#94A3B8" stroke-width="1"/>
+        <text x="64" y="188" text-anchor="end" style="font-size:10.5px;font-weight:700;fill:#065F46;">P</text>
+        <text x="166" y="128" style="font-size:11.5px;font-weight:700;fill:#B45309;">③ 항복점 (σᵧ)</text>
+        <line x1="142" y1="146" x2="162" y2="128" stroke="#D97706" stroke-width="1.2"/>
+
+        <text x="378" y="48" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#B91C1C;">④ 극한강도 / 인장강도 (σᵤ)</text>
+        <text x="530" y="118" style="font-size:11.5px;font-weight:700;fill:#0F172A;">⑤ 파단점</text>
+        <text x="454" y="138" style="font-size:10.5px;fill:#64748B;">(네킹 현상)</text>
+        <text x="72" y="246" style="font-size:11px;font-weight:700;fill:#059669;" transform="rotate(-66, 72, 246)">기울기 = E</text>
+      </g>
+
+      <!-- Right Legend Card -->
+      <g transform="translate(668, 30)">
+        <rect width="298" height="334" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+        <text x="20" y="34" class="cell-b" fill="#065F46">▸ 주요 지점 5단계</text>
+
+        <text x="20" y="70" class="cell-b" fill="#059669">① 비례한도 (P)</text>
+        <text x="20" y="90" class="cell-sm">훅의 법칙(σ=Eε)이 성립하는 한계</text>
+
+        <text x="20" y="126" class="cell-b" fill="#047857">② 탄성한도 (E)</text>
+        <text x="20" y="146" class="cell-sm">하중 제거 시 원상 복구되는 한계</text>
+
+        <text x="20" y="182" class="cell-b" fill="#B45309">③ 항복점 (σᵧ)</text>
+        <text x="20" y="202" class="cell-sm">응력 증가 없이 변형 급증 · 설계 기준</text>
+
+        <text x="20" y="238" class="cell-b" fill="#B91C1C">④ 극한강도 (σᵤ)</text>
+        <text x="20" y="258" class="cell-sm">선도 최고점 · 이후 국부 수축(네킹)</text>
+
+        <text x="20" y="294" class="cell-b" fill="#0F172A">⑤ 파단점 (F)</text>
+        <text x="20" y="314" class="cell-sm">시험편이 완전히 끊어지는 지점</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- Section 2: 핵심 공식 & 보(Beam) 체크 -->
+  <g transform="translate(44, 622)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#059669"/>
+    <text x="18" y="22" class="sec-title">2. 핵심 공식 5선 &amp; 보의 굽힘·전단 체크</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <!-- 4 Mini Formula Cards -->
+      <rect x="0" y="0" width="236" height="106" rx="14" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.4"/>
+      <text x="16" y="28" class="cell-sm" fill="#047857">수직 응력</text>
+      <text x="16" y="64" class="formula" fill="#065F46">σ = P / A</text>
+      <text x="16" y="89" class="note">단위: MPa (= N/mm²)</text>
+
+      <rect x="252" y="0" width="236" height="106" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+      <text x="268" y="28" class="cell-sm">탄성계수 (영률)</text>
+      <text x="268" y="64" class="formula">E = σ / ε</text>
+      <text x="268" y="89" class="note">ε = ΔL / L (변형률)</text>
+
+      <rect x="504" y="0" width="236" height="106" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+      <text x="520" y="28" class="cell-sm">포아송 비</text>
+      <text x="520" y="64" class="formula">ν = −ε_횡 / ε_종</text>
+      <text x="520" y="89" class="note">금속 보통 0.25 ~ 0.35</text>
+
+      <rect x="756" y="0" width="236" height="106" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+      <text x="772" y="28" class="cell-sm">안전율 (S &gt; 1)</text>
+      <text x="772" y="64" class="formula">S = 기준 / 허용응력</text>
+      <text x="772" y="89" class="note">연성: 항복점 / 취성: 인장강도</text>
+
+      <!-- Beam Strip -->
+      <rect x="0" y="122" width="992" height="72" rx="14" fill="#1E293B"/>
+      <text x="26" y="152" style="font-size:13.5px;font-weight:700;fill:#6EE7B7;">보(Beam) 굽힘·전단 체크:</text>
+      <text x="26" y="177" style="font-size:14px;font-weight:600;fill:#FFFFFF;">굽힘응력 σ = M / Z  (Z: 단면계수)  ·  최대 굽힘모멘트 지점에서 전단력(V) = 0  ·  외팔보는 고정단에서 최대</text>
+    </g>
+  </g>
+
+  <!-- Section 3: 4대 열처리 비교표 -->
+  <g transform="translate(44, 882)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#059669"/>
+    <text x="18" y="22" class="sec-title">3. 4대 열처리 비교표 (냉각 속도 순)</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <rect width="992" height="282" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 976 0 A 16 16 0 0 1 992 16 L 992 48 L 0 48 Z" fill="#059669"/>
+      <text x="90" y="30" text-anchor="middle" style="font-size:14.5px;font-weight:700;fill:#FFFFFF;">열처리</text>
+      <text x="276" y="30" text-anchor="middle" style="font-size:14.5px;font-weight:700;fill:#FFFFFF;">냉각 방식</text>
+      <text x="536" y="30" text-anchor="middle" style="font-size:14.5px;font-weight:700;fill:#FFFFFF;">핵심 목적 · 물성 변화</text>
+      <text x="844" y="30" text-anchor="middle" style="font-size:14.5px;font-weight:700;fill:#FFFFFF;">대표 조직 · 키워드</text>
+
+      <line x1="180" y1="0" x2="180" y2="282" stroke="#E2E8F0" stroke-width="1.2"/>
+      <line x1="372" y1="0" x2="372" y2="282" stroke="#E2E8F0" stroke-width="1.2"/>
+      <line x1="700" y1="0" x2="700" y2="282" stroke="#E2E8F0" stroke-width="1.2"/>
+
+      <rect x="1" y="48" width="990" height="58" fill="#FEF2F2"/>
+      <text x="90" y="83" text-anchor="middle" class="cell-b" fill="#DC2626">담금질</text>
+      <text x="276" y="83" text-anchor="middle" class="cell-b">급랭 (물·기름)</text>
+      <text x="392" y="83" class="cell"><tspan font-weight="700" fill="#B91C1C">경도·강도↑</tspan> (내마모성↑), 단 취성(깨짐) 증가</text>
+      <text x="846" y="83" text-anchor="middle" class="cell-sm">마르텐사이트</text>
+      <line x1="0" y1="106" x2="992" y2="106" stroke="#E2E8F0" stroke-width="1"/>
+
+      <rect x="1" y="107" width="990" height="58" fill="#FFFFFF"/>
+      <text x="90" y="142" text-anchor="middle" class="cell-b" fill="#D97706">뜨임</text>
+      <text x="276" y="142" text-anchor="middle" class="cell">재가열 후 냉각</text>
+      <text x="392" y="142" class="cell">담금질 후 잔류응력 완화 · <tspan font-weight="700" fill="#B45309">취성↓ 인성 회복</tspan></text>
+      <text x="846" y="142" text-anchor="middle" class="cell-sm">소르바이트·트루스타이트</text>
+      <line x1="0" y1="165" x2="992" y2="165" stroke="#E2E8F0" stroke-width="1"/>
+
+      <rect x="1" y="166" width="990" height="58" fill="#ECFDF5"/>
+      <text x="90" y="201" text-anchor="middle" class="cell-b" fill="#059669">풀림</text>
+      <text x="276" y="201" text-anchor="middle" class="cell">서랭 (노랭)</text>
+      <text x="392" y="201" class="cell"><tspan font-weight="700" fill="#065F46">연화·잔류응력 제거</tspan> · 절삭/가공성 향상</text>
+      <text x="846" y="201" text-anchor="middle" class="cell-sm">펄라이트 (가장 무름)</text>
+      <line x1="0" y1="224" x2="992" y2="224" stroke="#E2E8F0" stroke-width="1"/>
+
+      <rect x="1" y="225" width="990" height="56" fill="#FFFFFF"/>
+      <text x="90" y="258" text-anchor="middle" class="cell-b" fill="#2563EB">불림</text>
+      <text x="276" y="258" text-anchor="middle" class="cell">공랭 (대기 중)</text>
+      <text x="392" y="258" class="cell"><tspan font-weight="700" fill="#1D4ED8">결정립 미세화</tspan> · 조직 균질화 · 표준화</text>
+      <text x="846" y="258" text-anchor="middle" class="cell-sm">표준화 열처리</text>
+    </g>
+  </g>
+
+  <!-- Section 4: 표면경화법 1줄 요약 -->
+  <g transform="translate(44, 1226)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#0F172A"/>
+    <text x="18" y="22" class="sec-title">4. 표면경화법 3종 한눈에 (속은 인성, 겉은 경도↑)</text>
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <rect x="0" y="0" width="318" height="94" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+      <text x="20" y="34" class="cell-b" fill="#1E3A5F">침탄법 (C 침투)</text>
+      <text x="20" y="58" class="cell-sm">저탄소강 표면에 탄소 침투 → 담금질</text>
+      <text x="20" y="78" class="note">기어·핀 등 내마모 부품</text>
+
+      <rect x="337" y="0" width="318" height="94" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+      <text x="357" y="34" class="cell-b" fill="#059669">질화법 (N 침투)</text>
+      <text x="357" y="58" class="cell-sm">변태점 이하 처리 → 열변형 거의 없음</text>
+      <text x="357" y="78" class="note">내식성·피로강도 우수</text>
+
+      <rect x="674" y="0" width="318" height="94" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+      <text x="694" y="34" class="cell-b" fill="#DC2626">고주파 경화</text>
+      <text x="694" y="58" class="cell-sm">유도가열 표피 급열·급랭 (매우 빠름)</text>
+      <text x="694" y="78" class="note">크랭크축·레일 등 부분 경화</text>
+    </g>
+  </g>
+
+  
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ 냉각 속도 순서: 담금질(가장 빠름) &gt; 불림(공랭) &gt; 풀림(가장 느림)</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 · 기계의진리 상세 도식</text>
+
+</svg>

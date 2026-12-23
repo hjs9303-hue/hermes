@@ -1,0 +1,102 @@
+/* settings.css — 보기 설정·글자 크기·테마
+   study.html 인라인 <style> 에서 줄 단위로 그대로 옮김 (261212-75). 코드 동일. */
+  /* 보기 설정 */
+  #settings{position:fixed;inset:0;z-index:94;background:var(--bg);display:none;flex-direction:column;height:100dvh}
+  #settings.on{display:flex}
+  .set-head{display:flex;align-items:center;gap:10px;padding:calc(14px + var(--sat)) 18px 12px;border-bottom:1px solid var(--line)}
+  .set-body{flex:1;min-height:0;overflow-y:auto;padding:8px 18px calc(30px + var(--sab));max-width:640px;width:100%;margin:0 auto}
+  .set-row{display:flex;align-items:center;gap:12px;padding:16px 2px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .set-t{flex:1;min-width:110px;font-size:.94rem;font-weight:700}
+  .set-t .sm{display:block;font-weight:400;font-size:.76rem;margin-top:2px}
+  .set-opts{display:flex;gap:6px;flex-wrap:wrap}
+  .set-opts button{padding:8px 12px;border-radius:10px;background:var(--soft);font-size:.82rem;font-weight:700;color:var(--ink)}
+  .set-opts button.on{background:var(--accent-btn);color:var(--on-accent)}
+  .switch{position:relative;display:inline-block;width:48px;height:28px}
+  .switch input{opacity:0;width:0;height:0}
+  .switch span{position:absolute;inset:0;background:#DCD6C8;border-radius:99px;transition:.2s}
+  .switch span:before{content:"";position:absolute;width:22px;height:22px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .switch input:checked + span{background:var(--accent)}
+  .switch input:checked + span:before{transform:translateX(20px)}
+  #bluefilter{position:fixed;inset:0;z-index:997;pointer-events:none;background:#FFB65C;opacity:0;mix-blend-mode:multiply;transition:opacity .2s}
+  body.blue-on #bluefilter{opacity:.16}
+
+  /* 글자 크기 · 글꼴 · 줄간격 */
+  body.fs1 .md,body.fs1 .prose,body.fs1 .qbody .md,body.fs1 .stem{font-size:13px;line-height:1.7}
+  body.fs2 .md,body.fs2 .prose,body.fs2 .qbody .md,body.fs2 .stem{font-size:14.5px}
+  body.fs3 .md,body.fs3 .prose,body.fs3 .qbody .md,body.fs3 .stem{font-size:16px}
+  body.fs4 .md,body.fs4 .prose,body.fs4 .qbody .md,body.fs4 .stem{font-size:17.5px}
+  body.fs5 .md,body.fs5 .prose,body.fs5 .qbody .md,body.fs5 .stem{font-size:19px;line-height:1.85}
+  body.font-serif .md,body.font-serif .prose,body.font-serif .qbody .md,body.font-serif .stem,
+  body.font-serif .choice{font-family:"Nanum Myeongjo","Apple SD Gothic Neo",Georgia,serif;letter-spacing:-0.005em}
+  body.lh-wide .md,body.lh-wide .prose,body.lh-wide .qbody .md{line-height:2.0}
+  body.lh-wide .choice{line-height:1.9}
+
+  /* 다크 · 아이보리 */
+  body.theme-ivory{--bg:#FBF6EC;--card:#FFFDF8;--line:#EFE6D6;--soft:#F5EEE0;--ink:#241F18;--muted:#6E6657}
+  body.theme-dark{--bg:#16161A;--card:#1E1E23;--line:#2C2C33;--soft:#24242B;--ink:#ECEAE4;--muted:#A8A498;--accent:#E08A66;--accent-ink:#E8A183;--accent-btn:#E08A66;--on-accent:#16161A;--accent-soft:#33241C;--ok:#7FBF9B;--ok-bg:#1E2E26;--err:#E88A6D;--err-bg:#33221D;--warn:#E0B36A}
+  body.theme-sepia{--bg:#F5EFE3;--card:#FCF8EF;--line:#E7DCC4;--soft:#EFE7D3;--ink:#2B251A;--muted:#665B47;--accent:#C07A52;--accent-ink:#8F4E2A;--accent-btn:#9A5A36;--on-accent:#FFFFFF;--accent-soft:#F3E3D3}
+  body.theme-sepia header,body.theme-sepia .rd-head{background:#F5EFE3}
+  body.theme-sepia .today{background:linear-gradient(160deg,#FCF8EF,#F3EAD6)}
+  body.theme-sepia .qtile,body.theme-sepia .vcard,body.theme-sepia .continue,body.theme-sepia .ucard,body.theme-sepia .lrow .lmain,body.theme-sepia .field,body.theme-sepia .calgrid .cd{background:#FCF8EF}
+  body.pad-narrow main{padding:12px 12px 30px}
+  body.pad-wide main{padding:24px 28px 30px}
+  .run-top .tm{font-size:.86rem;font-weight:800;color:var(--accent-ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .run-top .tm.low{color:var(--err)}
+  .weakrow{display:flex;align-items:center;gap:10px;width:100%;padding:11px 2px;border-bottom:1px solid var(--line);text-align:left}
+  .statbar{height:8px;border-radius:99px;background:rgba(24,24,27,.08);overflow:hidden}
+  .statbar i{display:block;height:100%;background:var(--accent)}
+  body.theme-dark header,body.theme-dark nav#nav,body.theme-dark .rd-head,body.theme-dark .fc-head,
+  body.theme-dark .run-top,body.theme-dark .fc-bottom,body.theme-dark .run-bottom,body.theme-dark .pdf-nav{background:#16161A}
+  body.theme-dark .tab.on{background:var(--accent-btn);color:var(--on-accent)}
+  body.theme-dark .vcard,body.theme-dark .ucard,body.theme-dark .choice,body.theme-dark .btn,body.theme-dark .qtile,
+  body.theme-dark .continue,body.theme-dark .calgrid .cd,body.theme-dark .lrow .lmain,body.theme-dark .lrow .star,
+  body.theme-dark .field,body.theme-dark .goalrow .field{background:#1E1E23;color:var(--ink);box-shadow:none;border-color:var(--line)}
+  body.theme-dark .today{background:linear-gradient(160deg,#23232A,#1C1C21)}
+  body.theme-dark .callout,body.theme-dark .tipbox,body.theme-dark .passage,body.theme-dark .tsec-paper,
+  body.theme-dark .diagram img{background:#23232A;color:#DDD9D0}
+  body.theme-dark .tsec-warn{background:#2E211E} body.theme-dark .tsec-tip{background:#20261D}
+  body.theme-dark .prose,body.theme-dark .md{color:#E6E3DB}
+  body.theme-dark .choice.right{box-shadow:inset 0 0 0 1.5px #3E6B52}
+  body.theme-dark .choice.wrong{box-shadow:inset 0 0 0 1.5px #7A3E2F}
+
+  .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(80px + var(--sab));z-index:995;
+    background:#26251F;color:#fff;padding:10px 16px;border-radius:12px;font-size:.84rem;font-weight:700;
+    opacity:0;transition:opacity .2s;pointer-events:none;max-width:88vw;text-align:center}
+  .toast.on{opacity:1}
+
+  @media (max-width:699px){
+    .md table,.prose table{display:table;width:100%;table-layout:fixed;overflow:visible;margin:10px 0}
+    .md th,.md td,.prose th,.prose td{white-space:normal;word-break:keep-all;overflow-wrap:anywhere;
+      padding:7px 6px;font-size:.78rem;line-height:1.55;vertical-align:top}
+    .md th,.prose th{font-size:.76rem}
+  }
+  @media (min-width:700px){
+    main{padding:24px 28px 40px}
+    .quick{grid-template-columns:repeat(4,1fr)}
+    .vgrid{grid-template-columns:repeat(3,1fr)}
+    .run-scroll{padding:40px 28px 160px}
+    .qbody{font-size:1.24rem}
+    .rd-body{padding:26px 28px 54px}
+    .goalrow{grid-template-columns:repeat(3,minmax(0,220px))}
+  }
+  @media (min-width:820px){
+    :root{--navh:0px}
+    body{padding-bottom:0}
+    nav#nav{position:static;justify-content:flex-start;gap:4px;padding:0 24px 4px;background:transparent;backdrop-filter:none}
+    nav#nav button{flex-direction:row;gap:6px;font-size:.86rem;padding:7px 12px}
+    nav#nav button .i{font-size:1rem}
+    .vgrid{grid-template-columns:repeat(4,1fr)}
+    #reader .rd-shell{flex-direction:row}
+    #rdList{display:block;width:0;flex:0 0 auto;overflow:hidden;transition:width .2s;background:var(--card)}
+    #reader.list-on #rdList{width:300px;overflow:auto;padding:12px}
+    .pdf-nav{position:sticky}
+    .choices{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .run-wrap{max-width:760px}
+  }
+  /* 261215-159: 디자인 종류 5가지 (토큰만 바꿔요) */
+  body.design-light{--bg:#F2F5FA;--card:#FFFFFF;--line:#DCE3EE;--soft:#EBF0F8;--ink:#101828;--muted:#475467;--accent:#3B6EF6;--accent-ink:#2456C8;--accent-btn:#2456C8;--on-accent:#FFFFFF;--accent-soft:#E3EBFC}
+  body.design-dark{--bg:#111315;--card:#1C1F22;--line:#2C3036;--soft:#1A1D20;--ink:#ECEEF0;--muted:#9AA0A8;--accent:#E0655F;--accent-ink:#F09A94;--accent-btn:#E0655F;--on-accent:#16161A;--accent-soft:#332222;--ok:#7FBF9B;--ok-bg:#1E2E26;--err:#E88A6D;--err-bg:#33221D}
+  body.design-glass{--bg:#E9EEF7;--card:rgba(255,255,255,.62);--line:rgba(255,255,255,.75);--soft:rgba(255,255,255,.5);--ink:#16202E;--muted:#3E4A5C;--accent:#5B7CFA;--accent-ink:#2F4FC0;--accent-btn:#2F4FC0;--on-accent:#FFFFFF;--accent-soft:#DCE6FC}
+  body.design-glass{background-image:radial-gradient(1100px 620px at 12% -8%,rgba(124,156,255,.45),transparent 62%),radial-gradient(900px 560px at 92% 4%,rgba(255,190,214,.4),transparent 60%),radial-gradient(800px 700px at 50% 108%,rgba(150,232,214,.4),transparent 62%);background-attachment:fixed}
+  body.design-glass .card,body.design-glass .today,body.design-glass .set-card{-webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%)}
+  body.design-minimal{--bg:#FCFCFC;--card:#FFFFFF;--line:#E6E6E6;--soft:#F4F4F4;--ink:#111111;--muted:#595959;--accent:#111111;--accent-ink:#111111;--accent-btn:#111111;--on-accent:#FFFFFF;--accent-soft:#EEEEEE}

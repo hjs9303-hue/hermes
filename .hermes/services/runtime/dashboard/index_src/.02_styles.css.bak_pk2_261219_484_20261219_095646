@@ -1,5 +1,0 @@
-html,body{max-width:100%!important;overflow-x:clip!important;overscroll-behavior-x:none!important;-webkit-text-size-adjust:100%}
-@supports not (overflow:clip){html,body{overflow-x:hidden!important}}
-body{touch-action:manipulation;position:relative}
-img,video,iframe,canvas{max-width:100%!important}
-@media (max-width:680px){html body input:not([type=checkbox]):not([type=radio]),html body select,html body textarea{font-size:16px!important}}

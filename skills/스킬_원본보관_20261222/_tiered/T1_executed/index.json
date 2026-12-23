@@ -1,0 +1,22 @@
+{
+  "tier": "T1_executed",
+  "count": 14,
+  "description": "실제 실행 확인된 스킬. 핵심 업무 능력.",
+  "skills": [
+    "ops-evidence-based-operations",
+    "skill-canonical-path-verification",
+    "skill-e2e-utilization-probe",
+    "skill-improvement-runtime-patterns",
+    "skill-keyword-enricher",
+    "skill-knowledge-compound-maintainer",
+    "skill-lifecycle-classification",
+    "skill-meta-loop-runner",
+    "skill-registry-maintenance",
+    "skill-security-gate",
+    "skill-selection-quality-verification",
+    "skill-usage-analytics",
+    "skill-utilization-verification",
+    "skill-verification-runner"
+  ],
+  "created_at": "2026-09-01T12:28:51.195569"
+}

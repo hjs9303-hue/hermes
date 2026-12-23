@@ -1,0 +1,7 @@
+=== Fact Check Report ===
+/home/fred9303/.hermes/services/runtime/dashboard/collab.html: exists=True, lines=1316
+/home/fred9303/.hermes/services/runtime/dashboard/server.py: exists=True, lines=9388
+/home/fred9303/.hermes/services/runtime/dashboard/invest.html: exists=True, lines=5992
+/home/fred9303/.hermes/services/runtime/dashboard/index.html: exists=True, lines=5369
+
+Total existing files: 4

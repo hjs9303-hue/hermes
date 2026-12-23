@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200" viewBox="0 0 900 1200">
+<rect width="900" height="1200" fill="#FAF9F5"/>
+<text x="48" y="84" font-family="sans-serif" font-size="46" font-weight="700" fill="#111111">부교공 채용→면접 연결</text>
+<text x="48" y="132" font-family="sans-serif" font-size="28" fill="#333333">공부한 것을 답변으로</text>
+<rect x="48" y="176" width="388" height="268" rx="24" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="76" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">채용 전략</text>
+<text x="76" y="300" font-family="sans-serif" font-size="30" fill="#111111">지원동기와 연결</text>
+<rect x="460" y="176" width="388" height="268" rx="24" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="488" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">면접 질문</text>
+<text x="488" y="300" font-family="sans-serif" font-size="30" fill="#111111">유형별로 준비</text>
+<rect x="48" y="476" width="388" height="268" rx="24" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="76" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">답변 방향</text>
+<text x="76" y="600" font-family="sans-serif" font-size="30" fill="#111111">결론·근거·적용</text>
+<rect x="460" y="476" width="388" height="268" rx="24" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="488" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">꼬리질문</text>
+<text x="488" y="600" font-family="sans-serif" font-size="30" fill="#111111">근거를 한 번 더</text>
+<rect x="48" y="776" width="388" height="268" rx="24" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="76" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">함정</text>
+<text x="76" y="900" font-family="sans-serif" font-size="30" fill="#111111">블라인드 금기 확인</text>
+<rect x="460" y="776" width="388" height="268" rx="24" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="488" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">마무리</text>
+<text x="488" y="900" font-family="sans-serif" font-size="30" fill="#111111">안전·신뢰로 닫기</text>
+<text x="48" y="1148" font-family="sans-serif" font-size="26" fill="#333333">예시: 질문마다 3단 답변 · 함정: 장황함</text>
+</svg>

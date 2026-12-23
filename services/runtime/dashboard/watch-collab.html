@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>협업 상태</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:#fff;font-family:sans-serif;padding:14px}
+h1{font-size:28px;margin:6px 0 2px}
+.sub{color:#aaa;font-size:15px;margin-bottom:14px}
+.flow{display:flex;align-items:stretch;gap:6px;margin-bottom:12px}
+.node{flex:1;background:#1a1a1a;border:1px solid #3a3a3a;border-radius:20px;padding:14px 6px;text-align:center}
+.node svg{width:24px;height:24px;color:#9ecbff}
+.node .label{font-size:15px;color:#bbb;margin-top:4px}
+.node .num{font-size:42px;font-weight:800;line-height:1.1}
+.node .unit{font-size:14px;color:#999}
+.arrow{align-self:center;color:#777;font-size:20px}
+.card{background:#1a1a1a;border:1px solid #333;border-radius:22px;padding:16px;margin-bottom:12px}
+.card h2{font-size:16px;color:#9ecbff;margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.card h2 svg{width:20px;height:20px}
+.main{font-size:23px;font-weight:700;line-height:1.4;word-break:keep-all}
+.detail{font-size:17px;color:#ddd;line-height:1.45;margin-top:8px;word-break:keep-all}
+.age{font-size:14px;color:#999;margin-top:10px}
+.warn{border-color:#8a6d2f;background:#211b0d}
+button{width:100%;min-height:56px;border-radius:18px;border:1px solid #444;background:#222;color:#fff;font-size:18px}
+.foot{color:#888;font-size:13px;line-height:1.55;margin-top:14px}
+</style>
+</head>
+<body>
+<h1>협업 상태</h1>
+<div class="sub" id="now">불러오는 중이에요</div>
+<div id="box"></div>
+<button type="button" id="again">새로 보기</button>
+<div class="foot">5분마다 스스로 새로 불러와요. 자료가 없거나 오래됐으면 그대로 적어요. 워치 3에서는 휴대전화 알림으로 받아 보세요.</div>
+<script>
+(function(){
+'use strict';
+var ICON={
+ people:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.5a3.5 3.5 0 0 1 0 6M18 14.7c2 .7 3 2.4 3 5.3"/></svg>',
+ wait:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8M8 14h5"/></svg>',
+ held:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg>',
+ done:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.5 2.5L16 9.5"/></svg>'};
+function clean(s){
+ return String(s||'')
+  .replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu,'')
+  .replace(/\([^)]*[A-Za-z][^)]*\)/g,'')
+  .replace(/\b\d{3,4}[x×]\d{3,4}\b/g,'')
+  .replace(/\s+/g,' ').trim();
+}
+function esc(s){return clean(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function ageText(v){
+ if(!v)return '기준 시각 없음';
+ var t=new Date(v);if(isNaN(t))return '기준 '+clean(v);
+ var mins=Math.max(0,Math.round((Date.now()-t.getTime())/60000));
+ if(mins<2)return '방금 기준';
+ if(mins<60)return mins+'분 전 기준';
+ if(mins<1440)return Math.floor(mins/60)+'시간 전 기준';
+ return Math.floor(mins/1440)+'일 전 자료';
+}
+function isStale(v){
+ if(!v)return true;
+ var t=new Date(v);if(isNaN(t))return true;
+ return Date.now()-t.getTime()>10*60000;
+}
+function getJson(url){return fetch(url,{headers:{'Accept':'application/json'}}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json();});}
+function node(icon,label,num,unit){
+ return '<div class="node">'+ICON[icon]+'<div class="label">'+label+'</div>'+
+ '<div class="num">'+(num==null?'—':num)+'</div><div class="unit">'+unit+'</div></div>';
+}
+function render(worker,backlog){
+ var summary=(worker&&worker.summary)||{};
+ var agents=summary.agents||{};
+ var tickets=summary.tickets||{};
+ var counts=(backlog&&backlog.counts)||{};
+ var working=agents.working!=null?agents.working:(worker&&worker.working_count);
+ var waiting=counts['대기']!=null?counts['대기']:tickets.waiting;
+ var held=tickets.held;
+ var ts=(worker&&(worker.measured_at||worker.ts))||(backlog&&backlog.ts);
+ var stale=isStale(ts);
+ var doneItem=null;
+ if(backlog&&backlog.columns){
+  for(var i=0;i<backlog.columns.length;i++){
+   if(backlog.columns[i].key==='완료'&&backlog.columns[i].items&&backlog.columns[i].items.length){
+    doneItem=backlog.columns[i].items[0];break;
+   }
+  }
+ }
+ var html='<div class="flow">'+
+  node('people','작업 중',working,'명')+'<div class="arrow">→</div>'+
+  node('wait','대기',waiting,'건')+'<div class="arrow">→</div>'+
+  node('held','막힌 일',held,'건')+'</div>';
+ if(worker&&worker.eta_line){
+  html+='<section class="card" style="padding:10px 14px"><div class="detail" style="margin-top:0">예상완료: '+esc(worker.eta_line)+'</div></section>';
+ }
+ if(!worker&&!backlog){
+  html+='<section class="card warn"><h2>'+ICON.held+'자료 없음</h2>'+
+   '<div class="main">협업 자료를 가져오지 못했어요</div>'+
+   '<div class="detail">서버 연결을 확인한 뒤 새로 보기를 눌러 주세요.</div></section>';
+  return html;
+ }
+ if(stale){
+  html+='<section class="card warn"><h2>'+ICON.held+'오래된 자료</h2>'+
+   '<div class="main">'+esc(ageText(ts))+'</div>'+
+   '<div class="detail">지금 상태와 다를 수 있어요.</div></section>';
+ }
+ if(doneItem){
+  html+='<section class="card"><h2>'+ICON.done+'최근 끝난 일</h2>'+
+   '<div class="main">'+esc(doneItem.display_name||doneItem.title||'제목 없음')+'</div>'+
+   '<div class="detail">'+esc(doneItem.owner_kr||'맡은 사람 기록 없음')+
+   (doneItem.lifecycle_kr?' · '+esc(doneItem.lifecycle_kr):'')+'</div>'+
+   '<div class="age">'+esc(ageText(doneItem.updated_iso))+'</div></section>';
+ }else{
+  html+='<section class="card"><h2>'+ICON.done+'최근 끝난 일</h2>'+
+   '<div class="main">기록이 아직 없어요</div>'+
+   '<div class="age">'+esc(ageText(ts))+'</div></section>';
+ }
+ html+='<section class="card"><h2>'+ICON.people+'전체</h2>'+
+  '<div class="detail">등록 '+(agents.registered!=null?agents.registered+'명':'기록 없음')+
+  ' · 대기 중 '+(agents.idle!=null?agents.idle+'명':'기록 없음')+
+  ' · 쉬는 중 '+(agents.resting!=null?agents.resting+'명':'기록 없음')+'</div>'+
+  '<div class="age">'+esc(ageText(ts))+'</div></section>';
+ return html;
+}
+function load(){
+ document.getElementById('now').textContent='불러오는 중이에요';
+ getJson('/api/watch-status').then(function(d){
+  var worker={ts:d.ts,eta_line:d.eta_line||d.eta||'',summary:{agents:{working:d.working,registered:d.registered,idle:d.idle,resting:d.resting},tickets:{waiting:d.waiting,held:d.held}}};
+  var backlog={ts:d.ts,counts:{'대기':d.waiting},columns:d.recent_done?[{key:'완료',items:[{display_name:d.recent_done.title,owner_kr:d.recent_done.owner,updated_iso:d.recent_done.updated}]}]:[]};
+  document.getElementById('box').innerHTML=render(worker,backlog);
+ }).catch(function(){
+  return Promise.allSettled([getJson('/api/worker-status'),getJson('/api/backlog')]).then(function(rs){
+   var worker=rs[0].status==='fulfilled'?rs[0].value:null;
+   var backlog=rs[1].status==='fulfilled'?rs[1].value:null;
+   document.getElementById('box').innerHTML=render(worker,backlog);
+  });
+ }).then(function(){
+  var d=new Date();
+  document.getElementById('now').textContent=(d.getMonth()+1)+'월 '+d.getDate()+'일 '+
+   String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+' 기준';
+ });
+}
+document.getElementById('again').addEventListener('click',load);
+load();
+setInterval(load,300000);
+})();
+</script>
+<script src="/static/js/dismiss-notice.js?v=261217-9934" defer></script>
+<script src="/static/js/collapse-all-bar.js?v=261217-9934" defer></script>
+</body>
+</html>

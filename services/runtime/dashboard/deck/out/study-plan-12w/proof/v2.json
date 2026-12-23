@@ -1,0 +1,31 @@
+{
+ "op": "set_text",
+ "target": "s1:title",
+ "deck_level": null,
+ "changed_regions": [
+  "s1:title"
+ ],
+ "unchanged_regions": 14,
+ "region_changed_detail": {
+  "text": [
+   "12주 안에 필기 끝내기",
+   "12주 안에 필기 한 번에 끝내기"
+  ]
+ },
+ "before_hash": "ef6587e3e667500f",
+ "after_hash": "c4fc5d28545c6b7c",
+ "version": 2,
+ "from_version": 1,
+ "deck": "study-plan-12w",
+ "request": {
+  "op": "set_text",
+  "region": "s1:title",
+  "value": "12주 안에 필기 한 번에 끝내기",
+  "deck": "study-plan-12w"
+ },
+ "who": "pickle_2",
+ "note": "표지 제목을 실제 계획서 말투로 바꿈",
+ "at": "2026-12-17T21:24:49+09:00",
+ "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v2/index.html",
+ "ok": true
+}

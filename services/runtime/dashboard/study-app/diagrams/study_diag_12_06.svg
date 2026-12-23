@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_12_06" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#1E3A5F"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#1E3A5F"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">NCS·법령 06/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_12_06</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">명제(원·역·이·대우) 진위</text>
+  <text x="28" y="102" font-size="13" fill="#475569">원명제와 대우는 진위가 항상 같고, 역과 이도 진위가 항상 같음</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <rect x="90" y="162" width="240" height="82" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="2.2"/>
+        <text x="210" y="198" text-anchor="middle" font-size="15" font-weight="700" fill="#1D4ED8">원명제 (p → q)</text>
+        <text x="210" y="224" text-anchor="middle" font-size="12" fill="#334155">대우와 진위 동일</text>
+        <rect x="470" y="162" width="240" height="82" rx="12" fill="#F8FAFC" stroke="#64748B" stroke-width="2"/>
+        <text x="590" y="198" text-anchor="middle" font-size="15" font-weight="700" fill="#334155">역 (q → p)</text>
+        <text x="590" y="224" text-anchor="middle" font-size="12" fill="#475569">이와 진위 동일</text>
+        <rect x="90" y="294" width="240" height="82" rx="12" fill="#F8FAFC" stroke="#64748B" stroke-width="2"/>
+        <text x="210" y="330" text-anchor="middle" font-size="15" font-weight="700" fill="#334155">이 (~p → ~q)</text>
+        <text x="210" y="356" text-anchor="middle" font-size="12" fill="#475569">역과 진위 동일</text>
+        <rect x="470" y="294" width="240" height="82" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="2.2"/>
+        <text x="590" y="330" text-anchor="middle" font-size="15" font-weight="700" fill="#1D4ED8">대우 (~q → ~p)</text>
+        <text x="590" y="356" text-anchor="middle" font-size="12" fill="#334155">원명제와 진위 동일</text>
+        <line x1="330" y1="226" x2="470" y2="310" stroke="#2563EB" stroke-width="2.5"/>
+        <line x1="470" y1="226" x2="330" y2="310" stroke="#94A3B8" stroke-width="2" stroke-dasharray="5 3"/>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 원명제가 참이라고 역·이가 참인 것은 아님 (반례 확인 필수)</text>
+</svg>

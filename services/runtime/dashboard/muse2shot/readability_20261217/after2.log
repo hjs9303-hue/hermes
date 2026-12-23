@@ -1,0 +1,18 @@
+== dashboard_home light attr=light scrollW=390/390 weak=0
+== invest_charts light attr=light scrollW=390/390 weak=0
+== news light attr=light scrollW=390/390 weak=1
+  4.19:1 need4.5 #2563eb on #dfe8fa 11px [span] .news-summary-badge # '3줄 핵심 요약' 
+== dashboard_settings light attr=light scrollW=390/390 weak=0
+== dashboard_home dark attr=dark scrollW=390/390 weak=0
+== invest_charts dark attr=dark scrollW=390/390 weak=0
+== news dark attr=dark scrollW=390/390 weak=0
+== dashboard_settings dark attr=dark scrollW=390/390 weak=0
+== dashboard_ops light attr=light scrollW=390/390 weak=0
+== dashboard_more light attr=light scrollW=390/390 weak=0
+== dashboard_settings light attr=light scrollW=390/390 weak=0
+== invest_tab light attr=light scrollW=390/390 weak=0
+== dashboard_ops dark attr=dark scrollW=390/390 weak=0
+== dashboard_more dark attr=dark scrollW=390/390 weak=0
+== dashboard_settings dark attr=dark scrollW=390/390 weak=0
+== invest_tab dark attr=dark scrollW=390/390 weak=0
+AFTER2DONE

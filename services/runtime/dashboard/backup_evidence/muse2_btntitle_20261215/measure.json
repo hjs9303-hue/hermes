@@ -1,0 +1,192 @@
+{
+ "light": {
+  "innerW": 390,
+  "scrollW": 390,
+  "searchBtn": {
+   "w": 71,
+   "h": 34,
+   "x": 300
+  },
+  "mic": {
+   "w": 36,
+   "h": 34,
+   "x": 258
+  },
+  "searchBox": {
+   "w": 362,
+   "h": 44,
+   "x": 14
+  },
+  "play": {
+   "w": 36,
+   "h": 36,
+   "x": 276
+  },
+  "like": {
+   "w": 30,
+   "h": 30,
+   "x": 314
+  },
+  "thumb": {
+   "w": 48,
+   "h": 48,
+   "x": 46
+  },
+  "meta": {
+   "w": 166,
+   "h": 38,
+   "x": 102
+  },
+  "toggle": {
+   "w": 46,
+   "h": 27,
+   "x": 315
+  },
+  "chip": {
+   "w": 48,
+   "h": 30,
+   "x": 29
+  },
+  "mini": {
+   "w": 370,
+   "h": 58,
+   "x": 10
+  },
+  "miniPlay": {
+   "w": 42,
+   "h": 42,
+   "x": 267
+  },
+  "miniPrev": {
+   "w": 32,
+   "h": 32,
+   "x": 235
+  },
+  "miniTitle": {
+   "w": 162,
+   "h": 36,
+   "x": 65
+  },
+  "titles": [
+   {
+    "text": "꿈꾸던 어른이 되는 법",
+    "w": 166,
+    "h": 19,
+    "scrollH": 20,
+    "clientH": 19
+   },
+   {
+    "text": "연애의 조건 (Love Condition)",
+    "w": 166,
+    "h": 38,
+    "scrollH": 39,
+    "clientH": 38
+   },
+   {
+    "text": "아주 긴 제목의 노래가 두 줄까지 잘리지 않고 보이는지 확인하는 곡",
+    "w": 166,
+    "h": 38,
+    "scrollH": 58,
+    "clientH": 38
+   }
+  ],
+  "pageerrors": [
+   "Failed to register a ServiceWorker for scope ('http://127.0.0.1:18099/music-app/') with script ('http://127.0.0.1:18099/music-app/sw.js'): A bad HTTP response code (404) was received when fetching the"
+  ]
+ },
+ "dark": {
+  "innerW": 390,
+  "scrollW": 390,
+  "searchBtn": {
+   "w": 71,
+   "h": 34,
+   "x": 300
+  },
+  "mic": {
+   "w": 36,
+   "h": 34,
+   "x": 258
+  },
+  "searchBox": {
+   "w": 362,
+   "h": 44,
+   "x": 14
+  },
+  "play": {
+   "w": 36,
+   "h": 36,
+   "x": 276
+  },
+  "like": {
+   "w": 30,
+   "h": 30,
+   "x": 314
+  },
+  "thumb": {
+   "w": 48,
+   "h": 48,
+   "x": 46
+  },
+  "meta": {
+   "w": 166,
+   "h": 38,
+   "x": 102
+  },
+  "toggle": {
+   "w": 46,
+   "h": 27,
+   "x": 315
+  },
+  "chip": {
+   "w": 48,
+   "h": 30,
+   "x": 29
+  },
+  "mini": {
+   "w": 370,
+   "h": 58,
+   "x": 10
+  },
+  "miniPlay": {
+   "w": 42,
+   "h": 42,
+   "x": 267
+  },
+  "miniPrev": {
+   "w": 32,
+   "h": 32,
+   "x": 235
+  },
+  "miniTitle": {
+   "w": 162,
+   "h": 36,
+   "x": 65
+  },
+  "titles": [
+   {
+    "text": "꿈꾸던 어른이 되는 법",
+    "w": 166,
+    "h": 19,
+    "scrollH": 20,
+    "clientH": 19
+   },
+   {
+    "text": "연애의 조건 (Love Condition)",
+    "w": 166,
+    "h": 38,
+    "scrollH": 39,
+    "clientH": 38
+   },
+   {
+    "text": "아주 긴 제목의 노래가 두 줄까지 잘리지 않고 보이는지 확인하는 곡",
+    "w": 166,
+    "h": 38,
+    "scrollH": 58,
+    "clientH": 38
+   }
+  ],
+  "pageerrors": [
+   "Failed to register a ServiceWorker for scope ('http://127.0.0.1:18099/music-app/') with script ('http://127.0.0.1:18099/music-app/sw.js'): A bad HTTP response code (404) was received when fetching the"
+  ]
+ }
+}

@@ -1,0 +1,46 @@
+{
+ "ts": "2026-12-23T15:05:04+09:00",
+ "mode": "light",
+ "rounds": 2,
+ "confirmed": 0,
+ "observations": 1,
+ "open_defects": 0,
+ "tickets": [],
+ "resolved": 0,
+ "reopened": [],
+ "apps_checked": [
+  "음악앱",
+  "교번앱",
+  "협업관제",
+  "투자앱",
+  "업무앱"
+ ],
+ "apps_skipped": [],
+ "apps_excluded": [],
+ "elapsed_sec": 31.71,
+ "weekly": null,
+ "queue": {
+  "ts": "2026-12-23T15:05:04+09:00",
+  "proposal_total": 22,
+  "proposal_decision": 0,
+  "proposal_review": 37,
+  "proposal_stale": 11,
+  "proposal_supplement": 16,
+  "proposal_drop": 1,
+  "hold_total": 43,
+  "hold_decision": 0,
+  "hold_releasable": 1,
+  "hold_ready_false": 1,
+  "hold_reasons": {
+   "선행": 21,
+   "결정": 5,
+   "날짜": 16,
+   "기타": 1
+  },
+  "wait_count": 74,
+  "claimable_now": 22,
+  "wait_blocked": 52,
+  "wait_cap": 40,
+  "idle_workers": 14
+ }
+}

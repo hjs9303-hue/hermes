@@ -1,0 +1,98 @@
+[
+ {
+  "from": "./server.py.backup",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-11-17/server.py.backup",
+  "size": 214110,
+  "day": "2026-11-17"
+ },
+ {
+  "from": "./server.py.test_cmp",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-11-20/server.py.test_cmp",
+  "size": 214110,
+  "day": "2026-11-20"
+ },
+ {
+  "from": "./data/study_yt/JleoAppaxi0.json.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/JleoAppaxi0.json.bak_20261212",
+  "size": 221,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/tfmwbxBKPh0.json.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/tfmwbxBKPh0.json.bak_20261212",
+  "size": 289,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/LKQ-18LoFQk.m4a.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/LKQ-18LoFQk.m4a.bak_20261212",
+  "size": 3927676,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/etugD1bQkoA.m4a.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/etugD1bQkoA.m4a.bak_20261212",
+  "size": 3785354,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/JleoAppaxi0.m4a.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/JleoAppaxi0.m4a.bak_20261212",
+  "size": 5224735,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/7V8JI93Lov4.m4a.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/7V8JI93Lov4.m4a.bak_20261212",
+  "size": 3850249,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/kPa7bsKwL-c.m4a.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/kPa7bsKwL-c.m4a.bak_20261212",
+  "size": 4076381,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/fw77hyiICu8.json.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/fw77hyiICu8.json.bak_20261212",
+  "size": 269,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/7V8JI93Lov4.json.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/7V8JI93Lov4.json.bak_20261212",
+  "size": 268,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/LKQ-18LoFQk.json.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/LKQ-18LoFQk.json.bak_20261212",
+  "size": 309,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/kPa7bsKwL-c.json.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/kPa7bsKwL-c.json.bak_20261212",
+  "size": 249,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/tfmwbxBKPh0.m4a.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/tfmwbxBKPh0.m4a.bak_20261212",
+  "size": 4959607,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/etugD1bQkoA.json.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/etugD1bQkoA.json.bak_20261212",
+  "size": 277,
+  "day": "2026-12-11"
+ },
+ {
+  "from": "./data/study_yt/fw77hyiICu8.m4a.bak_20261212",
+  "to": "/home/fred9303/.hermes/services/runtime/dashboard-backups/2026-12-11/data/study_yt/fw77hyiICu8.m4a.bak_20261212",
+  "size": 916156,
+  "day": "2026-12-11"
+ }
+]

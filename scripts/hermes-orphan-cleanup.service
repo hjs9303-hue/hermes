@@ -1,0 +1,17 @@
+[Unit]
+Description=Cleanup orphan processes for antigravity bots
+Requires=hermes-antigravity-bot.service hermes-antigravity2-bot.service hermes-antigravity3-bot.service hermes-antigravity4-bot.service
+After=hermes-antigravity-bot.service hermes-antigravity2-bot.service hermes-antigravity3-bot.service hermes-antigravity4-bot.service
+
+[Service]
+Type=oneshot
+ExecStart=/home/fred9303/.hermes/hermes-agent/.venv/bin/python /home/fred9303/.hermes/scripts/cleanup_orphan_processes.py
+WorkingDirectory=/home/fred9303/.hermes/scripts
+Environment="PATH=/home/fred9303/.hermes/hermes-agent/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="VIRTUAL_ENV=/home/fred9303/.hermes/hermes-agent/.venv"
+Environment="HERMES_HOME=/home/fred9303/.hermes"
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

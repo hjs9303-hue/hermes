@@ -1,0 +1,180 @@
+{
+ "updated": "2026-12-23T07:50:04+09:00",
+ "date": "2026-12-23",
+ "month": "2026-12",
+ "source": "Toss Securities Open API (읽기 전용 GET) + Meritz 평가 조회",
+ "market": {
+  "status": "휴장",
+  "session_date": null,
+  "regular_start": null,
+  "regular_end": null,
+  "next_business_day": null,
+  "as_of": null,
+  "as_of_label": null,
+  "delay_note": "조회 2026-12-23 07:50 · 휴장일(최근 영업일 종가)",
+  "indices": [
+   {
+    "symbol": "KOSPI",
+    "name": "코스피",
+    "last": null,
+    "prev_close": null,
+    "change": null,
+    "change_pct": null,
+    "as_of": null,
+    "as_of_label": null,
+    "delayed": true,
+    "source": "GET /api/v1/market-indicators/prices + /{symbol}/candles(1d)"
+   },
+   {
+    "symbol": "KOSDAQ",
+    "name": "코스닥",
+    "last": null,
+    "prev_close": null,
+    "change": null,
+    "change_pct": null,
+    "as_of": null,
+    "as_of_label": null,
+    "delayed": true,
+    "source": "GET /api/v1/market-indicators/prices + /{symbol}/candles(1d)"
+   }
+  ],
+  "source": "GET /api/v1/market-indicators/prices + /api/v1/market-indicators/{symbol}/candles"
+ },
+ "rankings": {
+  "as_of": null,
+  "as_of_label": "2026-12-23 07:50",
+  "duration": "1d",
+  "duration_label": "1일 누적",
+  "delay_note": "토스 랭킹 집계 2026-12-23 07:50 집계 · 조회 2026-12-23 07:50 · 장 마감 후 집계(지연)",
+  "trading_amount": {
+   "top": [],
+   "bottom": [],
+   "list_count": 0,
+   "bottom_label": "거래대금 상위 100위권 내 하위 3 (-위)",
+   "bottom_note": "토스 /api/v1/rankings 는 거래대금 상위 100위까지만 제공 — 하위 3은 상위 100위 목록의 끝 3개(98~100위)"
+  },
+  "gainers": {
+   "as_of": null,
+   "items": []
+  },
+  "losers": {
+   "as_of": null,
+   "items": []
+  }
+ },
+ "sectors": {
+  "as_of": null,
+  "as_of_label": "2026-12-23 07:50",
+  "duration": "1d",
+  "duration_label": "1일 등락률",
+  "count": 0,
+  "delay_note": "1일 등락률 · 조회 2026-12-23 07:50 · 장 마감 종가 반영(지연)",
+  "top": [],
+  "bottom": [],
+  "bottom_note": "등락률 랭킹에 오른 0개 섹터 중 꼬리 3개",
+  "by_amount": {
+   "items": [],
+   "note": "1일 누적 거래대금 상위 3 섹터"
+  },
+  "sectors_total": 0,
+  "sectors_depth_counts": {
+   "대분류": 0,
+   "중분류": 0,
+   "소분류": 0
+  },
+  "source": "GET /api/v1/sectors/rankings + /api/v1/sectors"
+ },
+ "health": {
+  "month": "2026-12",
+  "as_of": "2026-12-23 07:50",
+  "delay_note": "거래내역 결제일 2026-12-01~2026-12-31 조회 · 현금·평가는 조회 2026-12-23 07:50 기준",
+  "scope_note": "수수료·매매금액은 토스 계좌 거래내역 기준(메리츠 거래내역 API 미연동). 현금·평가는 토스+메리츠 두 계좌.",
+  "fee": {
+   "total_krw": 0,
+   "krw": 0,
+   "usd": 0.0,
+   "rates": [],
+   "transaction_count": 0,
+   "settled_count": 0,
+   "unsettled_count": 0,
+   "cancellation_count": 0,
+   "note": "이번 달 거래내역 commission 필드 합계 (취소 거래 0건 제외)"
+  },
+  "trade": {
+   "buy_count": 0,
+   "sell_count": 0,
+   "buy_krw": 0,
+   "sell_krw": 0,
+   "buy_usd": 0.0,
+   "sell_usd": 0.0,
+   "traded_krw": 0,
+   "fx_note": "체결 건은 거래별 exchangeRate, 미결제 건은 현재 환율(1336.63) 적용"
+  },
+  "turnover": {
+   "pct": 0.0,
+   "estimated": true,
+   "basis": "이번 달 매매금액(매수+매도) ÷ 현재 총자산",
+   "note": "추정 — 평균 자산이 아닌 현재 총자산 기준, 메리츠 거래내역 미포함"
+  },
+  "cash": {
+   "total_krw": 2249443,
+   "meritz_krw": 2249443,
+   "toss_krw": 0,
+   "toss_bp_krw": 0,
+   "toss_bp_usd": 0.0,
+   "ratio_pct": 48.6,
+   "note": "현금 = 메리츠 외화예수금+원화예수금 + 토스 현금 기준 매수 가능 금액. 토스는 예수금 조회 API가 없어 buying-power(현금 기준)를 씀"
+  },
+  "assets": {
+   "total_krw": 4628228,
+   "stock_krw": 2378785,
+   "meritz_stock_krw": 2378785,
+   "toss_stock_krw": 0,
+   "meritz_ok": true,
+   "meritz": {
+    "stock_krw": 2378785,
+    "foreign_cash_krw": 2249437,
+    "krw_cash": 6,
+    "cash_krw": 2249443,
+    "total_krw": 4628228,
+    "note": "메리츠 평가금액(vltn_amt)에는 외화예수금(frcr_tfam)이 포함 — 중복을 피해 주식(mksc_vltn_amt)+현금으로 나눠 셈"
+   },
+   "fx_usdkrw": 1336.63,
+   "fx_source": "invest_state.json 환율(대체)"
+  },
+  "month_filter": {
+   "api_date_field": "settlementDate",
+   "api_from": "2026-11-21",
+   "api_to": "2026-12-31",
+   "used": "transactionTime(거래 처리일) 이 2026-12 + 미결제(예상 결제일 이번 달)",
+   "note": "토스 /api/v1/transactions 날짜 필터는 결제일 기준이라 2026-11-21~2026-12-31로 넓게 조회 후 2026-12 거래만 셈. 11월 거래는 모두 11월 결제라 경계 차이 없음. 미결제 0건은 transactionTime이 null이라 예상 결제일이 이번 달인 것으로 포함.",
+   "fetched": 0,
+   "counted": 0,
+   "unsettled": 0
+  }
+ },
+ "notes": [
+  "읽기 전용(GET)만 호출 — 주문·타이머·삭제 없음. 계좌 식별번호는 저장하지 않음(accountSeq만 사용).",
+  "거래대금 '하위 3'은 토스가 상위 100위까지만 제공해 상위 100위 목록의 끝 3개(98~100위)를 씀.",
+  "섹터 순위는 토스증권 자체 산업 분류(대분류+중분류) 기준.",
+  "수수료·회전율은 토스 계좌 거래내역 기준, 현금·평가는 두 계좌 합산."
+ ],
+ "errors": [
+  "calendar HTTP 403",
+  "indicators HTTP 403",
+  "KOSPI_candles HTTP 403",
+  "KOSDAQ_candles HTTP 403",
+  "rank_amount HTTP 403",
+  "rank_gainers HTTP 403",
+  "rank_losers HTTP 403",
+  "sector_gainers HTTP 403",
+  "sector_amount HTTP 403",
+  "sectors HTTP 403",
+  "transactions_p1 HTTP 403",
+  "exchange_rate HTTP 403",
+  "commissions HTTP 403",
+  "holdings HTTP 403",
+  "bp_krw HTTP 403",
+  "bp_usd HTTP 403"
+ ]
+}

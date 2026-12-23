@@ -1,0 +1,260 @@
+/* study_run.js — 문제 풀이: 문제 세팅·채점·해설·결과·오답 저장
+   study.html 인라인 스크립트에서 줄 단위로 그대로 옮김 (261212-75). 코드 동일.
+   다른 모듈과 같은 전역 이름을 함께 씁니다(원래 한 함수 안에 있던 코드). */
+"use strict";
+var R = { q: [], i: 0, right: 0, sel: null, answered: false, defer: false, label: "", subject: "machine", unitId: "", lock: 0, mockMin: 0, mockEnd: 0, mockTimer: null, mockDone: false, combo: 0, bestCombo: 0 };
+
+function normalizeQ(x) {
+  var kind = x.kind || ((x.choices && x.choices.length) ? "mc" : (String(x.a || x.answer) === "O" || String(x.a || x.answer) === "X" ? "ox" : "mc"));
+  if (kind === "mc" && !(x.choices && x.choices.length) && (String(x.a || x.answer) === "O" || String(x.a || x.answer) === "X")) kind = "ox";
+  return {
+    id: x.id || ("q" + Math.random().toString(36).slice(2, 8)),
+    q: x.q || "", choices: x.choices || [], a: x.a || x.answer || "",
+    why: x.explain || x.why || "", source: x.source || x.file || "",
+    section: x.section || x.unit || "", subject: x.subject || S.subject, kind: kind,
+    no: x.no || x.n || null,
+    area_total: x.area_total || 0
+  };
+}
+function startRun(items, opts) {
+  opts = opts || {};
+  if (!items || !items.length) { toast("문항이 없습니다"); return; }
+  R.q = items.map(normalizeQ);
+  R.i = 0; R.right = 0; R.sel = null; R.answered = false;
+  R.combo = 0; R.bestCombo = 0;
+  R.defer = !!opts.defer; R.label = opts.label || ""; R.subject = opts.subject || S.subject; R.unitId = opts.unitId || "";
+  R.mockMin = opts.mockMin || 0; R.mockDone = false;
+  R.mockEnd = R.mockMin ? Date.now() + R.mockMin * 60000 : 0;
+  if (R.mockTimer) { clearInterval(R.mockTimer); R.mockTimer = null; }
+  if (R.mockEnd) { R.mockTimer = setInterval(mockTick, 1000); }
+  if (R.unitId) {
+    logRecent("quiz", "unit:" + R.unitId, R.label, "");
+    saveLast({ kind: "quiz", ref: "unit:" + R.unitId, title: R.label, meta: "" });
+  }
+  else if (R.mockMin) logRecent("quiz", "subject:" + R.subject, R.label, "");
+  $("runLabel").textContent = R.label;
+  if ($("reader").classList.contains("on")) closeReader();
+  if ($("focus").classList.contains("on")) closeFocus();
+  layer($("run"), true);
+  renderRun();
+}
+function mockTick() {
+  var el = $("runTimer");
+  if (!R.mockEnd || !$("run").classList.contains("on")) { if (el) el.hidden = true; return; }
+  var left = Math.max(0, R.mockEnd - Date.now());
+  var s = Math.ceil(left / 1000);
+  var mm = Math.floor(s / 60), ss = ("0" + (s % 60)).slice(-2);
+  if (el) { el.hidden = false; el.textContent = "남은 " + mm + ":" + ss; el.classList.toggle("low", s <= 300); }
+  if (left <= 0) {
+    if (R.mockTimer) { clearInterval(R.mockTimer); R.mockTimer = null; }
+    R.mockDone = true;
+    toast("시간이 끝났어요. 자동 채점할게요.");
+    renderResult();
+  }
+}
+function splitQuestion(text) {
+  var s = String(text || "").trim();
+  if (!s) return { stem: "", passage: "" };
+  if (s.length < 90) return { stem: s, passage: "" };
+  var qi = s.lastIndexOf("?");
+  var cut = -1;
+  if (qi > 20 && qi >= s.length - 8) {
+    var head = s.slice(0, qi);
+    var m = head.match(/[\n]|(?:다\.\s)|(?:\.\s)(?=[^.]*$)/g);
+    cut = Math.max(head.lastIndexOf("\n"), head.lastIndexOf("다. "), head.lastIndexOf(". "));
+    if (cut > 40 && cut < head.length - 5) cut += 1;
+    else cut = -1;
+  }
+  if (cut > 40) return { stem: s.slice(cut).trim(), passage: s.slice(0, cut).trim() };
+  return { stem: s, passage: "" };
+}
+
+/* 261217-9925: 정답 콤보 · 단원 숙련도 게이지 피드백 */
+function ensureRunHud() {
+  var top = document.querySelector("#run .run-top");
+  if (top && !document.getElementById("runCombo")) {
+    var cmb = document.createElement("span");
+    cmb.id = "runCombo"; cmb.className = "run-combo"; cmb.hidden = true;
+    var rc = document.getElementById("runCount");
+    if (rc && rc.parentNode === top) top.insertBefore(cmb, rc); else top.appendChild(cmb);
+  }
+  var prog = document.querySelector("#run .run-prog");
+  if (prog && prog.parentNode && !document.getElementById("runMastery")) {
+    var mh = document.createElement("div");
+    mh.id = "runMastery"; mh.className = "run-mastery"; mh.hidden = true;
+    mh.innerHTML = '<span class="rm-lb">단원 숙련도</span><span class="rm-bar"><i id="runMasteryBar"></i></span><span class="rm-pc" id="runMasteryPc"></span>';
+    prog.parentNode.insertBefore(mh, prog.nextSibling);
+  }
+}
+function unitMasteryPct() {
+  if (!R.unitId) return null;
+  var prog = storeJSON("study.unitprog") || {};
+  var u = prog[R.unitId];
+  if (!u || !u.total) return 0;
+  return Math.max(0, Math.min(100, Math.round((u.right || 0) / u.total * 100)));
+}
+function paintRunHud(animateCombo) {
+  var cmb = document.getElementById("runCombo");
+  if (cmb) {
+    if (R.combo >= 2) { cmb.hidden = false; cmb.textContent = "🔥 " + R.combo + "콤보"; }
+    else { cmb.hidden = true; cmb.textContent = ""; }
+    if (animateCombo && R.combo >= 2) {
+      cmb.classList.remove("pop"); void cmb.offsetWidth; cmb.classList.add("pop");
+    }
+  }
+  var mh = document.getElementById("runMastery"), bar = document.getElementById("runMasteryBar"), pc = document.getElementById("runMasteryPc");
+  var p = unitMasteryPct();
+  if (!mh || p === null) { if (mh) mh.hidden = true; return; }
+  mh.hidden = false;
+  if (pc) pc.textContent = p + "%";
+  if (bar) bar.style.width = p + "%";
+}
+function renderRun() {
+  if (R.i >= R.q.length) return renderResult();
+  var q = R.q[R.i];
+  R.sel = null; R.answered = false;
+  ensureRunHud();
+  $("runProg").style.width = Math.round(R.i / R.q.length * 100) + "%";
+  $("runCount").textContent = (R.i + 1) + " / " + R.q.length + " · 정답 " + R.right;
+  paintRunHud(false);
+  var typeLabel = q.kind === "ox" ? "OX" : "기출·응용";
+  if (/NCS/i.test(R.label)) typeLabel = "모듈형";
+  else if (/확인문제/.test(R.label)) typeLabel = "확인문제";
+  else if (/기출|회/.test(R.label)) typeLabel = "기출·응용";
+  else if (/함정/.test(R.label)) typeLabel = "함정카드";
+  var chips = '<span class="qtype">' + esc(typeLabel) + "</span>";
+  if (q.section) {
+    var _secTxt = String(q.section);
+    // NCS 모듈 문항: '의사소통 — 24문항'은 그 단원 문항 수라서 영역 전체 수와 헷갈린다.
+    if (q.area_total) _secTxt = "단원 · " + _secTxt.replace(/\s*[—–-]\s*\d+\s*문항\s*$/, "");
+    chips += '<span class="pill">' + esc(cutEnd(_secTxt, 30)) + "</span>";
+  }
+  if (q.area_total) chips += '<span class="pill">영역 전체 ' + q.area_total + "문항</span>";
+  if (q.source) chips += '<span class="pill">' + esc(cutEnd(String(q.source), 30)) + "</span>";
+  var split = splitQuestion(q.q);
+  var answerArea;
+  if (q.kind === "ox") {
+    answerArea = '<div class="oxrow" id="oxRow"><button data-act="ans" data-v="O">O</button><button data-act="ans" data-v="X">X</button></div>';
+  } else if (!(q.choices && q.choices.length)) {
+    answerArea = '<div class="empty" style="padding:18px 2px">이 문제는 보기가 아직 없어요. 원본에서 보기를 복원하는 중이에요. 다음 문제로 넘어가세요.</div>';
+  } else {
+    answerArea = '<div class="choices" id="choiceBox">' + q.choices.map(function (c, idx) {
+      var mk = (String(c).match(/^([①②③④⑤⑥])/) || [])[1] || String.fromCharCode(0x2460 + idx);
+      var tx = String(c).replace(/^[①②③④⑤⑥]\s*/, "");
+      return '<button class="choice" data-act="ans" data-v="' + mk + '"><span class="mk">' + mk + "</span><span>" + esc(tx) + "</span></button>";
+    }).join("") + "</div>";
+  }
+  $("runBody").innerHTML = '<div class="qk">' + chips + "</div>" +
+    '<div class="stem">' + esc(split.stem) + "</div>" +
+    (split.passage ? '<div class="passage"><div class="md">' + mdRender(split.passage) + "</div></div>" : "") +
+    answerArea + '<div class="fb" id="fb"></div>';
+  $("runBottom").innerHTML = '<button class="btn soft" data-act="run-close">그만하기</button>' +
+    '<button class="btn primary" data-act="run-next">' + (R.i + 1 >= R.q.length ? "결과 보기" : "다음 문제") + "</button>";
+  var sc = document.querySelector("#run .run-scroll");
+  if (sc) sc.scrollTop = 0;
+}
+
+/* 해설 구조화 */
+function explainParts(text) {
+  var s = String(text || "");
+  var source = "";
+  var srcM = s.match(/\[출처[:：][^\]]*\]/g);
+  if (srcM) { source = srcM.join(" · "); s = s.replace(/\[출처[:：][^\]]*\]/g, ""); }
+  var tips = [];
+  s = s.replace(/(^|\n)\s*(풀이\)|풀이\s*:|정답\s*:|해설\s*:)\s*/g, "$1$2 ");
+  s = s.replace(/(^|\n)\s*※\s*/g, "$1\n\n※ ");
+  s = s.replace(/\s*(∴)\s*/g, " $1 ");
+  s = s.replace(/\*\*(암기|주의|함정|포인트|TIP|팁)[^*\n]*\*\*\s*[—:-]?\s*([^\n]*)/g, function (m0, label, rest) {
+    if (rest && rest.trim()) tips.push({ label: label, text: rest.trim() });
+    return "";
+  });
+  s = s.replace(/\*\*왜 이 선지를 넣었나\*\*\s*[—:-]?\s*([^\n]*)/g, function (m0, rest) {
+    if (rest && rest.trim()) tips.push({ label: "함정", text: rest.trim() });
+    return "";
+  });
+  s = s.replace(/\*\*([^*\n]{2,20})\*\*/g, "$1");
+  s = s.replace(/^[-–—]\s*/gm, "");
+  return { main: s.trim(), tips: tips, source: source.replace(/^\[|\]$/g, "") };
+}
+function explainHtml(q, ok) {
+  var parts = explainParts(q.why);
+  var main = parts.main;
+  var longMain = main.length > 260;
+  var html = '<div class="fbhead"><span class="badge ' + (ok ? "ok" : "no") + '">' + (ok ? "정답" : "오답") + "</span>" +
+    '<span class="ansline">정답 ' + (q.kind === "ox" ? (String(q.a) === "O" ? "O · 맞다" : "X · 틀리다") : esc(String(q.a))) + "</span>" +
+    '<span class="grow"></span><button class="reset" data-act="ans-reset">다시 고르기</button></div>';
+  html += '<div class="why"><div class="' + (longMain ? "clamp" : "") + '" id="whyBody">' + mdRender(main || "해설이 없습니다.") + "</div>" +
+    (longMain ? '<button class="more" data-act="why-more">해설 더 보기</button>' : "") + "</div>";
+  if (parts.tips.length) {
+    html += '<div class="tipbox">' + parts.tips.map(function (t) {
+      return '<p><span class="tl">' + esc(t.label) + "</span>" + inline(t.text) + "</p>";
+    }).join("") + "</div>";
+  }
+  if (parts.source) html += '<div class="srcline">' + esc(parts.source) + "</div>";
+  html += '<div class="relwrap"><div class="rh">관련 개념 · 핵심 바로 보기</div><div id="relBox"><div class="sm">찾는 중…</div></div></div>' +
+    '<div style="margin-top:10px"><button class="btn sm soft" data-act="rel-law">관련 법령 찾기</button></div>';
+  return html;
+}
+
+function paintChoices() {
+  var q = R.q[R.i];
+  if (!q) return;
+  Array.prototype.forEach.call(document.querySelectorAll("#runBody [data-act='ans']"), function (b) {
+    var bv = String(b.dataset.v);
+    b.classList.remove("sel-o", "sel-x", "right", "wrong", "sel");
+    if (R.sel === null) return;
+    if (q.kind === "ox") {
+      if (bv === String(q.a) && bv === R.sel) b.classList.add(String(q.a) === "O" ? "sel-o" : "sel-x");
+      else if (bv === R.sel) b.classList.add(String(bv) === "O" ? "sel-o" : "sel-x");
+      else if (bv === String(q.a)) b.classList.add(String(q.a) === "O" ? "sel-o" : "sel-x");
+    } else {
+      if (bv === R.sel) b.classList.add(String(q.a) === bv ? "right" : "wrong");
+      if (bv === String(q.a)) b.classList.add("right");
+    }
+  });
+}
+
+function selectChoice(v) {
+  var q = R.q[R.i];
+  if (!q) return;
+  if (R.sel !== null && String(R.sel) === String(v)) {
+    R.sel = null;
+    var fb0 = $("fb");
+    if (fb0) { fb0.className = "fb"; fb0.innerHTML = ""; }
+    paintChoices();
+    return;
+  }
+  R.sel = String(v);
+  R.answered = true;
+  paintChoices();
+  var ok = String(R.sel) === String(q.a);
+  if (ok) {
+    var hit = document.querySelector("#runBody [data-act='ans'][data-v='" + R.sel + "']");
+    if (hit) { hit.classList.remove("pop"); void hit.offsetWidth; hit.classList.add("pop"); }
+  }
+  var fb = $("fb");
+  if (fb) { fb.className = "fb on"; fb.innerHTML = explainHtml(q, ok); }
+  loadRelated(q, "relBox");
+}
+
+function resetAnswer() {
+  if (R.sel === null) return;
+  R.sel = null; R.answered = false;
+  paintChoices();
+  var fb = $("fb");
+  if (fb) { fb.className = "fb"; fb.innerHTML = ""; }
+}
+
+function confirmQ() {
+  var q = R.q[R.i];
+  if (q && R.sel !== null) {
+    var ok = String(R.sel) === String(q.a);
+    if (ok) { R.right++; R.combo = (R.combo || 0) + 1; if (R.combo > (R.bestCombo || 0)) R.bestCombo = R.combo; }
+    else R.combo = 0;
+    store("study.solved", String((Number(store("study.solved") || 0) || 0) + 1));
+    if (!ok) saveWrong(q, R.sel);
+    markUnitProgress(ok);
+    paintRunHud(ok);
+    logAttempt(q, ok);
+    if (R.label === "오답 다시 풀기" || R.label === "오답노트") {
+      try {

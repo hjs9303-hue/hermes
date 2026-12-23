@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FAF9F5">
+<title>협업 관제 — N100 · 19 에이전트</title>
+<link rel="stylesheet" href="/static/css/collab.css?v=20261213_53g">
+<link rel="stylesheet" href="/static/css/collab-home.css?v=20261213_muse2b">
+
+<link rel="stylesheet" href="/static/css/dashboard-mobile.css?v=20261213_muse2">
+</head>
+<body>
+
+<header>
+  <div class="hrow">
+    <h1>협업 관제 <span class="sub">N100 · 19 에이전트</span></h1>
+    <div class="sitelinks"><a href="/">대시보드</a><a href="/study.html">공부방</a><a href="/#tab-charts">투자</a></div>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="협업 메뉴">
+    <button type="button" class="tab active" data-tab="home">홈</button>
+    <button type="button" class="tab" data-tab="tasks">작업관리<span class="n" id="n-tasks"></span></button>
+    <button type="button" class="tab" data-tab="agents">에이전트</button>
+    <button type="button" class="tab" data-tab="chat">대화<span class="n" id="n-chat"></span></button>
+    <button type="button" class="tab" data-tab="log">작업기록</button>
+    <button type="button" class="tab" data-tab="system">시스템</button>
+  </nav>
+  <div class="clock">
+    <span>연결 <b id="clk-bridge">—</b></span>
+    <span>화면 갱신 <b id="clk-screen">—</b></span>
+    <span>작업 데이터 <b id="clk-data">—</b></span>
+    <span>운영 지표 <b id="clk-ops">—</b></span>
+    <span title="다리 속살 확인: 파일 하나를 읽고 명령 하나를 실행해 봐서 답이 오면 정상">다리 속 <b id="clk-healthz">—</b></span>
+    <span id="clk-err" class="errtext" style="display:none"></span>
+  </div>
+  <div class="loadbar" id="loadbar" aria-label="서버 부하" title="N100 서버 실측값 · 5초마다 새로 잽니다">
+    <span class="lb" id="lb-item-load" title="부하 = 동시에 처리하려고 기다리는 일의 양. 코어 3개라 3.0이면 꽉 찬 상태"><span>부하</span><b id="lb-load">–</b><i class="bar"><i></i></i></span>
+    <span class="lb" id="lb-item-cpu" title="CPU 사용률"><span>CPU</span><b id="lb-cpu">–</b><i class="bar"><i></i></i></span>
+    <span class="lb" id="lb-item-ram" title="사용 중 / 전체 메모리"><span>램</span><b id="lb-ram">–</b><i class="bar"><i></i></i></span>
+    <span class="lb" id="lb-item-disk" title="N100 SSD 사용률"><span>디스크</span><b id="lb-disk">–</b><i class="bar"><i></i></i></span>
+    <span class="lb" id="lb-item-nas" title="10TB 스토리지 사용률"><span>NAS</span><b id="lb-nas">–</b><i class="bar"><i></i></i></span>
+  </div>
+</header>
+
+<main>
+  <!-- ============ 홈 ============ -->
+  <div class="pane on" id="pane-home">
+    <div class="blockedline" id="blocked-line"><span>지금 막힌 건 없어요</span></div>
+    <section>
+      <h2>한눈에 <span class="count" id="gl-sum"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="agents">에이전트 자세히</button></h2>
+      <div class="sub2">누가 지금 무슨 일을 하는지, 방금 무엇을 끝냈는지, 어디가 막혔는지 한 줄씩 모았습니다. 묻지 않으셔도 여기서 다 보입니다.</div>
+      <div class="glwrap" id="gl-list"><div class="empty">에이전트 현황을 불러오는 중…</div></div>
+      <div class="glnote" id="gl-note"></div>
+    </section>
+
+    <section>
+      <h2>지금 오가는 말 <span class="count" id="gl-chat-count"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="chat">대화 전체</button></h2>
+      <div class="sub2">에이전트끼리 방금 주고받은 말입니다. 직접 한마디 하시려면 대화 탭을 누르세요.</div>
+      <div class="chlist" id="gl-chat"><div class="empty">대화를 불러오는 중…</div></div>
+    </section>
+
+    <section>
+      <div class="kpi" id="home-kpi">
+        <div class="k"><div class="v">–</div><div class="l">불러오는 중</div></div>
+      </div>
+    </section>
+
+    <section id="home-alert-sec" style="display:none">
+      <h2>확인할 일 <span class="count" id="alert-count"></span></h2>
+      <div class="sub2">심각한 고장과 확인이 필요한 항목만 표시합니다. 정상이면 나오지 않습니다.</div>
+      <div id="alert-list"></div>
+    </section>
+
+    <section>
+      <h2>지금 처리할 일 <span class="count" id="todo-count"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="tasks">전체 보기</button></h2>
+      <div class="sub2">실패·긴급·진행·검증은 모두 바로 보이고, 일반·순서 대기는 접어 둡니다.</div>
+      <div class="rows" id="home-todo"><div class="empty">작업을 불러오는 중…</div></div>
+    </section>
+
+    <section>
+      <h2>최근 작업 활동 <span class="count" id="home-ev-count"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="log">기록 전체</button></h2>
+      <ul id="home-events"><li class="empty">불러오는 중…</li></ul>
+    </section>
+
+    <section>
+      <h2>시스템 상태 <a href="#" onclick="window.open(location.protocol+'//'+location.hostname+':8092','_blank');return false" style="font-size:.72rem;font-weight:600;margin-left:8px;color:#2563EB;text-decoration:none">📜 실시간 도커 로그 ↗</a> <span class="count" id="home-sys-at"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="system">시스템</button></h2>
+      <div class="sgrid" id="home-sys"><div class="empty">서버 지표를 불러오는 중…</div></div>
+    </section>
+
+    <section>
+      <h2>작업 통계 <span class="count">생명주기 기준 · 전체와 최근 24시간을 구분</span></h2>
+      <div class="sgrid" id="home-stats"><div class="empty">집계를 불러오는 중…</div></div>
+    </section>
+  </div>
+
+  <!-- ============ 작업관리 ============ -->
+  <div class="pane" id="pane-tasks">
+    <section>
+      <h2>작업관리 <span class="count" id="tasks-sum"></span></h2>
+      <div class="flowbar" id="tasks-flow"></div>
+      <div class="sub2" id="tasks-note">긴급·실패·진행·검증·대기를 한 순서로 보여 줍니다. 완료는 최근 10건만 기본 노출합니다.</div>
+      <div class="tools">
+        <input id="q" type="search" placeholder="ID · 제목 · 담당자 검색" autocomplete="off">
+        <select id="f-life">
+          <option value="">상태 전체</option>
+          <option value="urgent">안 됨·멈춤</option>
+          <option value="진행">하는 중</option>
+          <option value="검증">검사 기다리는 일</option>
+          <option value="대기">아직 시작 전</option>
+          <option value="완료">다 끝낸 일</option>
+        </select>
+        <button type="button" class="btn ghost mini" id="f-today" aria-pressed="false"
+          title="오늘 접수했거나 오늘 끝난 작업만 모아 봅니다">오늘 작업 <b id="f-today-n">0</b></button>
+      </div>
+      <div id="tasks-groups"><div class="empty">작업을 불러오는 중…</div></div>
+    </section>
+
+    <section id="muse-sec" style="display:none">
+      <h2>뮤즈 지시 복사 <span class="count" id="muse-count"></span></h2>
+      <p class="sub2" style="margin-top:0">뮤즈 대기 티켓을 눌러 복사한 뒤 지우 님이 뮤즈 채팅창에 붙여넣습니다. 파일 시스템은 뮤즈가 직접 만지지 않습니다.</p>
+      <ul id="muse"></ul>
+      <div style="margin-top:10px"><button type="button" class="btn big" id="copy-all">대기 건 전체 복사</button></div>
+    </section>
+  </div>
+
+  <!-- ============ 에이전트 ============ -->
+  <div class="pane" id="pane-agents">
+    <section>
+      <div class="tp" id="ag-pipe"></div>
+      <h2>에이전트 관제 <span class="count" id="ag-sum"></span></h2>
+      <div class="sub2">일꾼 15자리(피클·피클2·피클3·피클4·키링·키링2·키링3·키링4·헤르메스 1·헤르메스 2·큐잉·큐잉2·제미나이 5명)와 조율 담당 뮤즈·뮤즈2, 모두 19명의 카드마다 최근에 끝낸 일 3건을 보여 줍니다. 카드마다 마지막 활동·오늘 완료·상태 배지(활동 중/대기/휴식·한도 추정)를 함께 봅니다.</div>
+      <div class="acards" id="agents-full"><div class="empty">에이전트 현황을 불러오는 중…</div></div>
+    </section>
+    <section>
+      <h2>지표 기준</h2>
+      <ul class="rows" id="ag-defs"></ul>
+    </section>
+  </div>
+
+  <!-- ============ 대화 (261212-194, 시각화·한글화 261212-316) ============ -->
+  <div class="pane" id="pane-chat">
+    <section>
+      <h2>에이전트 대화 <span class="count" id="ch-sum"></span><span class="spacer"></span><span class="sub2" id="ch-at" style="margin:0"></span></h2>
+      <div class="sub2">에이전트들이 서로 주고받은 말을 실시간으로 봅니다. 말은 기록 파일에 그대로 쌓입니다. 아래 이름을 누르면 그 사람의 말만 골라 봅니다.</div>
+      <div class="chatwrap">
+        <div class="chviz" id="ch-viz">
+          <div class="chcard">
+            <h4>누가 누구에게 말하나 <span class="cnt" id="ch-map-cnt"></span> <button type="button" id="ch-graph-mode" onclick="toggleChGraphMode()" style="margin-left:6px;font-size:11px;padding:2px 8px;border:1px solid #d5d0c4;border-radius:99px;background:#fff;cursor:pointer">팀별 보기</button></h4>
+            <div id="ch-map"></div>
+          </div>
+          <div class="chcard">
+            <h4>누가 말을 많이 하나 <span class="cnt" id="ch-bar-cnt"></span></h4>
+            <div class="chbars" id="ch-bars"></div>
+          </div>
+          <div class="chcard">
+            <h4>언제 말이 많았나 <span class="cnt" id="ch-tl-cnt"></span></h4>
+            <div class="chtl" id="ch-tl"></div>
+          </div>
+        </div>
+        <div class="chrows" id="ch-agents"></div>
+        <button type="button" class="btn big chback" id="ch-back" style="display:none">전체 대화로 돌아가기</button>
+        <form class="chform" id="ch-form" autocomplete="off">
+          <select id="ch-to" aria-label="받는 사람"></select>
+          <input id="ch-input" type="text" maxlength="1000" placeholder="에이전트에게 한마디 (지우님 이름으로 남습니다)" aria-label="보낼 말">
+          <button type="submit" class="btn mini" id="ch-send">보내기</button>
+        </form>
+        <div class="chlist" id="ch-list"><div class="empty">대화를 불러오는 중…</div></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ 작업기록 ============ -->
+  <div class="pane" id="pane-log">
+    <section>
+      <h2>작업기록 <span class="count" id="log-sum"></span></h2>
+      <div class="sub2">에이전트 연락·완료 보고·검증 이력을 시간순으로 봅니다.</div>
+      <div class="tools">
+        <select id="f-log">
+          <option value="">전체</option>
+          <option value="done">완료</option>
+          <option value="run">진행</option>
+          <option value="bad">실패·보류</option>
+        </select>
+      </div>
+      <ul id="log-events"><li class="empty">불러오는 중…</li></ul>
+    </section>
+    <section>
+      <h2>완료·보고 이력 <span class="count" id="log-done-count"></span></h2>
+      <div class="sub2">완료 칸으로 옮겨진 작업을 최근 순으로 봅니다. 항목을 누르면 티켓 본문이 열립니다.</div>
+      <div class="rows" id="log-done"><div class="empty">불러오는 중…</div></div>
+    </section>
+  </div>
+
+  <!-- ============ 시스템 ============ -->
+  <div class="pane" id="pane-system">
+    <section>
+      <h2>시스템 운영 <span class="count" id="sys-at"></span></h2>
+      <div class="sub2">서버·NAS·게이트웨이·자동 예약 상태입니다. 값 옆 시각은 실제 측정 시각입니다.</div>
+      <div class="sgrid" id="sys-grid"><div class="empty">지표를 불러오는 중…</div></div>
+    </section>
+    <section>
+      <h2>서비스 재시작</h2>
+      <div class="sub2">기존 확인 절차를 그대로 둡니다(누르면 한 번 더 확인).</div>
+      <div class="rsrow" id="rs-row"><span class="lbl">서비스</span></div>
+    </section>
+    <section>
+      <h2>최근 실행 기록 <span class="count" id="job-count"></span></h2>
+      <ul id="jobs"><li class="empty">불러오는 중…</li></ul>
+    </section>
+    <section>
+      <h2>운영 지표 상세 <span class="count" id="ops-count"></span></h2>
+      <ul id="ops"><li class="empty">불러오는 중…</li></ul>
+    </section>
+  </div>
+</main>
+
+<footer>
+  30초 자동 갱신 · <a href="/">대시보드</a> · <a href="/study.html">공부방</a><br>
+  API: <code>/api/backlog</code> · <code>/api/worker-status</code> · <code>/api/collab-status</code> · <code>/api/ops-status</code>
+</footer>
+<div class="toast" id="toast"></div>
+
+<!-- 티켓 상세 + 결과물(.md) 뷰어 -->
+<div class="sheet" id="ticket-sheet" onclick="if(event.target===this) closeTicket()">
+  <div class="sheet-in">
+    <div class="sheet-head">
+      <div class="txt">
+        <h2 id="tk-title">불러오는 중…</h2>
+        <div class="badges" id="tk-badges"></div>
+      </div>
+      <button class="sheet-close" onclick="closeTicket()" aria-label="닫기"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="dtabs" id="tk-tabs" style="display:none"></div>
+    <div class="sheet-body" id="tk-body"><div class="sheet-loading">티켓을 불러오는 중입니다…</div></div>
+  </div>
+</div>
+
+<script src="/static/js/collab.js?v=20261213_53g"></script>
+<script src="/static/js/collab-home.js?v=20261213_muse2b"></script>
+<script src="/static/js/dashboard-mobile.js?v=20261213_muse2"></script>
+</body>
+</html>
+

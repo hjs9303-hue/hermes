@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#faf9f5">
+<link rel="manifest" href="/manifest-deck.json" crossorigin="use-credentials">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="발표자료">
+<link rel="apple-touch-icon" sizes="180x180" href="/deck-icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/deck-icon-192.png">
+<title>발표자료 만들기</title>
+<style>
+/* 발표자료 편집 화면 — 앱 5종과 같은 종이/테라코타 계열. 바깥 링크 없음(자체 완결). */
+:root{
+  --bg:#faf9f5;--bg2:#ffffff;--card:#ffffff;--line:#e7e1d5;--ink:#1b1a17;--muted:#6f6a61;
+  --accent:#d97757;--on-accent:#ffffff;--radius:14px;--stage:#e9e5da;
+  --font:Pretendard,'Apple SD Gothic Neo',system-ui,-apple-system,'Malgun Gothic',sans-serif;
+}
+html[data-theme="dark"]{
+  --bg:#141310;--bg2:#1b1a16;--card:#1f1e19;--line:#332f27;--ink:#f2eee3;--muted:#b3ada0;
+  --accent:#e08a63;--on-accent:#191612;--stage:#20201a;
+}
+*{box-sizing:border-box}
+html,body{max-width:100%;overflow-x:hidden}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);line-height:1.5;-webkit-text-size-adjust:100%}
+h2,h3{margin:0;font-size:13px;letter-spacing:.02em}
+h3{font-size:12px;color:var(--muted);margin:14px 0 6px}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.bar{position:sticky;top:0;z-index:5;display:flex;gap:10px;align-items:center;justify-content:space-between;
+  flex-wrap:wrap;padding:10px 14px;background:var(--bg2);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:8px;min-width:0}
+.brand b{font-size:15px}
+.brand .sub{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none}
+.bar-act{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pick{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+select,input,textarea,button{font:inherit;color:inherit}
+select,input[type=number],textarea{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:6px 8px;max-width:100%}
+select{padding:5px 7px;font-size:12.5px}
+.seg{display:flex;border:1px solid var(--line);border-radius:999px;overflow:hidden;background:var(--card)}
+.seg button{border:0;background:transparent;padding:5px 11px;font-size:12px;cursor:pointer;color:var(--muted)}
+.seg button.on{background:var(--accent);color:var(--on-accent);font-weight:700}
+.ghost,.primary{border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:12.5px;cursor:pointer;background:var(--card)}
+.primary{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:700}
+.ghost:hover{background:var(--bg)}
+.wrap{display:grid;grid-template-columns:248px minmax(0,1fr) 300px;gap:14px;padding:14px;max-width:1640px;margin:0 auto;align-items:start}
+.col{min-width:0;background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:12px}
+.hint{font-size:11.5px;color:var(--muted);margin:6px 0 10px;line-height:1.45}
+.styles{display:flex;flex-direction:column;gap:7px}
+.style{display:flex;gap:9px;align-items:center;width:100%;text-align:left;cursor:pointer;background:var(--card);
+  border:1px solid var(--line);border-radius:10px;padding:7px}
+.style:hover{border-color:var(--accent)}
+.style[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.sw{width:34px;height:34px;border-radius:8px;flex:none;border:1px solid rgba(0,0,0,.12);position:relative;overflow:hidden}
+.sw i{position:absolute;left:0;right:0;bottom:0;height:11px}
+.style .txt{min-width:0}
+.style .txt b{display:block;font-size:12.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.style .txt span{display:block;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n{font-size:11px;color:var(--muted);font-weight:400}
+.ali{margin-top:12px;font-size:11.5px;color:var(--muted)}
+.ali summary{cursor:pointer;padding:4px 0}
+.ali ul{margin:4px 0 0;padding-left:16px}
+.ali li{margin:3px 0;line-height:1.4}
+.stage{display:flex;flex-direction:column;gap:8px}
+.stagehead{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#deckTitle{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badges{display:flex;gap:5px;flex:none}
+.badge{font-size:10.5px;border:1px solid var(--line);border-radius:999px;padding:1px 7px;color:var(--muted);background:var(--card)}
+.badge.on{color:var(--accent);border-color:var(--accent)}
+iframe{width:100%;height:min(72vh,660px);border:1px solid var(--line);border-radius:12px;background:var(--stage);display:block}
+.panel{display:flex;flex-direction:column}
+.empty{font-size:12px;color:var(--muted);padding:14px 0}
+.regkey{display:flex;align-items:center;gap:6px;margin:6px 0}
+.regkey code{font-size:11.5px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 6px}
+.regkey span{font-size:11px;color:var(--muted)}
+.cur{margin:0 0 10px;padding:8px;border:1px dashed var(--line);border-radius:9px;font-size:11.5px;color:var(--muted);
+  white-space:pre-wrap;word-break:break-word;max-height:110px;overflow:auto;line-height:1.45}
+.panel label{display:block;font-size:11.5px;color:var(--muted);margin:0 0 8px}
+.panel label select,.panel label textarea,.panel label input{display:block;width:100%;margin-top:4px;font-size:12.5px;color:var(--ink)}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 6px}
+.req{margin:0 0 8px;padding:8px;background:var(--bg);border:1px solid var(--line);border-radius:9px;font-size:11px;
+  white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto}
+.histh{margin-top:16px}
+.hist{margin:0;padding-left:18px;font-size:11.5px;color:var(--muted);line-height:1.45}
+.hist li{margin:3px 0}
+.hist b{color:var(--ink);font-weight:600}
+@media (max-width:1080px){
+  .wrap{grid-template-columns:minmax(0,1fr) 290px}
+  .side{grid-column:1 / -1;order:3}
+  .styles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+}
+@media (max-width:760px){
+  .wrap{grid-template-columns:minmax(0,1fr);gap:10px;padding:10px}
+  .side,.panel,.stage{order:0}
+  iframe{height:58vh}
+  .brand .sub{display:none}
+  .seg button{padding:5px 9px}
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="dot" aria-hidden="true"></span>
+    <b>발표자료</b>
+    <span class="sub">장 안의 영역을 눌러 그 부분만 고칩니다</span>
+  </div>
+  <div class="bar-act">
+    <label class="pick">덱 <select id="deckSel" aria-label="발표자료 고르기"></select></label>
+    <div class="seg" role="group" aria-label="모드">
+      <button type="button" id="mSlide" class="on" aria-pressed="true">슬라이드</button>
+      <button type="button" id="mCard" aria-pressed="false">카드 1:1</button>
+    </div>
+    <button type="button" class="ghost" id="themeBtn" aria-pressed="false">어둡게</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <aside class="col side" aria-label="스타일 설정">
+    <h2>스타일 <span class="n" id="styleCount"></span></h2>
+    <p class="hint">우리 앱 화면에서 뽑은 값만 있습니다. 누르면 미리보기 색이 바뀝니다.</p>
+    <div id="styleList" class="styles"></div>
+    <details class="ali">
+      <summary id="aliasSum">별칭으로 숨긴 스타일</summary>
+      <ul id="aliasList"></ul>
+    </details>
+    <button type="button" class="primary" id="saveStyle" hidden>이 스타일로 저장 요청</button>
+  </aside>
+
+  <section class="col stage" aria-label="미리보기">
+    <div class="stagehead">
+      <span id="deckTitle">불러오는 중…</span>
+      <span class="badges">
+        <span class="badge" id="verBadge">v0</span>
+        <span class="badge" id="pdfBadge">PDF 잠김</span>
+      </span>
+    </div>
+    <iframe id="frame" title="발표자료 미리보기" src="about:blank"></iframe>
+    <p class="hint" id="frameHint">장 안의 글자나 목록을 누르면 그 영역이 잡힙니다. 눌러 끌어도 같은 방식으로 잡힙니다.</p>
+  </section>
+
+  <aside class="col panel" aria-label="영역 편집">
+    <h2>고른 영역</h2>
+    <div id="regEmpty" class="empty">아직 고른 영역이 없습니다.</div>
+    <div id="regBox" hidden>
+      <div class="regkey"><code id="regKey"></code><span id="regRole"></span></div>
+      <pre class="cur" id="regCur"></pre>
+      <label>무엇을 할까요
+        <select id="op">
+          <option value="set_text">글 바꾸기</option>
+          <option value="set_item">목록 항목 바꾸기</option>
+          <option value="add_item">목록 항목 추가</option>
+          <option value="remove_item">목록 항목 삭제</option>
+          <option value="tone">강조 정도 바꾸기</option>
+          <option value="size">글자 크기 바꾸기</option>
+          <option value="hide">이 영역 숨기기</option>
+          <option value="show">다시 보이기</option>
+        </select>
+      </label>
+      <label id="valWrap">새 내용
+        <textarea id="val" rows="3" placeholder="바꿀 글을 적습니다"></textarea>
+      </label>
+      <label id="idxWrap" hidden>몇 번째 항목
+        <input id="idx" type="number" min="0" step="1" value="0">
+      </label>
+      <label id="toneWrap" hidden>강조 정도
+        <select id="toneSel">
+          <option value="accent">포인트색</option>
+          <option value="strong">굵게</option>
+          <option value="muted">흐리게</option>
+          <option value="plain">보통</option>
+        </select>
+      </label>
+      <label id="sizeWrap" hidden>글자 크기
+        <select id="sizeSel">
+          <option value="md">보통</option>
+          <option value="sm">작게</option>
+          <option value="lg">크게</option>
+        </select>
+      </label>
+      <div class="row">
+        <button type="button" class="ghost" id="previewBtn">미리보기</button>
+        <button type="button" class="primary" id="reqBtn">요청서 만들기</button>
+      </div>
+    </div>
+
+    <div id="reqBox" hidden>
+      <h3>수정 요청서</h3>
+      <pre id="reqJson" class="req"></pre>
+      <div class="row">
+        <button type="button" class="ghost" id="copyBtn">복사</button>
+        <button type="button" class="ghost" id="dlBtn">내려받기</button>
+      </div>
+      <p class="hint">적용은 <code>deck_tool.py apply --request</code> 가 합니다. 적용 뒤 이 화면을 새로 고치면 바뀐 장이 보입니다.</p>
+    </div>
+
+    <h3 class="histh">바뀐 기록</h3>
+    <ol id="hist" class="hist"><li>기록을 불러오는 중…</li></ol>
+  </aside>
+</main>
+
+<script>
+/* 발표자료 편집 화면 — 영역 고르기, 그 영역만 바꾸는 요청서, 스타일 고르기. */
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var S = { catalog: null, decks: [], deck: null, style: null, region: null, mode: 'slide', frameReady: false };
+
+  function qs(name) {
+    var m = new RegExp('[?&]' + name + '=([^&]*)').exec(location.search);
+    return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : '';
+  }
+
+  function fetchJSON(url) {
+    return fetch(url, { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) { throw new Error('불러오기 실패 ' + url + ' (' + r.status + ')'); }
+      return r.json();
+    });
+  }
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* ---------------------------------------------------------------- 테마 */
+  function applyTheme(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    var btn = $('themeBtn');
+    btn.textContent = t === 'dark' ? '밝게' : '어둡게';
+    btn.setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
+    try { localStorage.setItem('deck.theme', t); } catch (e) { /* 저장 못 해도 화면은 바뀐다 */ }
+  }
+
+  function initTheme() {
+    var saved = '';
+    try { saved = localStorage.getItem('deck.theme') || ''; } catch (e) { saved = ''; }
+    var system = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    applyTheme(qs('theme') || saved || system);
+    $('themeBtn').addEventListener('click', function () {
+      applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    });
+  }
+
+  /* ---------------------------------------------------------------- 스타일 목록 */
+  function renderCatalog() {
+    var list = $('styleList');
+    list.innerHTML = '';
+    $('styleCount').textContent = S.catalog.styles.length + '개';
+    S.catalog.styles.forEach(function (st) {
+      var t = st.tokens;
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'style';
+      b.setAttribute('aria-pressed', 'false');
+      b.dataset.style = st.id;
+      b.innerHTML =
+        '<span class="sw" style="background:' + esc(t.bg) + '" aria-hidden="true">' +
+        '<span style="color:' + esc(t.ink) + ';font-size:15px;font-weight:800;line-height:34px;display:block;text-align:center">가</span>' +
+        '<i style="background:' + esc(t.accent) + '"></i></span>' +
+        '<span class="txt"><b>' + esc(st.name) + '</b><span>' + esc(st.app) + ' · ' + esc(st.mode === 'dark' ? '어두움' : '밝음') + '</span></span>';
+      b.addEventListener('click', function () { pickStyle(st); });
+      list.appendChild(b);
+    });
+    var ali = S.catalog.aliases || [];
+    $('aliasSum').textContent = '별칭으로 숨긴 스타일 ' + ali.length + '개';
+    var ul = $('aliasList');
+    ul.innerHTML = '';
+    ali.forEach(function (a) {
+      var li = document.createElement('li');
+      li.innerHTML = '<code>' + esc(a.id) + '</code> → <code>' + esc(a.alias_of) + '</code> · ' + esc(a.name) + ' (' + esc(a.app) + ')';
+      ul.appendChild(li);
+    });
+    markCurrentStyle();
+  }
+
+  function markCurrentStyle() {
+    var cur = S.deck ? S.deck.style : (S.style ? S.style.id : '');
+    Array.prototype.forEach.call(document.querySelectorAll('.style'), function (b) {
+      b.setAttribute('aria-pressed', b.dataset.style === cur ? 'true' : 'false');
+    });
+  }
+
+  function pickStyle(st) {
+    S.style = st;
+    var doc = frameDoc();
+    if (doc) {
+      var r = doc.documentElement.style;
+      r.setProperty('--bg', st.tokens.bg);
+      r.setProperty('--bg2', st.tokens.bg2 || st.tokens.bg);
+      r.setProperty('--card', st.tokens.card || st.tokens.bg2 || st.tokens.bg);
+      r.setProperty('--line', st.tokens.line || 'rgba(0,0,0,.12)');
+      r.setProperty('--ink', st.tokens.ink);
+      r.setProperty('--muted', st.tokens.muted || st.tokens.ink);
+      r.setProperty('--accent', st.tokens.accent);
+      r.setProperty('--radius', st.radius || '14px');
+      r.setProperty('--font', st.font || 'system-ui,sans-serif');
+      r.setProperty('--page', st.tokens.bg2 || st.tokens.bg);
+    }
+    markCurrentStyle();
+    $('saveStyle').hidden = false;
+    $('saveStyle').textContent = '‘' + st.name + '’ 로 저장 요청';
+  }
+
+  /* ---------------------------------------------------------------- 덱 */
+  function fillDeckSelect() {
+    var sel = $('deckSel');
+    sel.innerHTML = '';
+    S.decks.forEach(function (d) {
+      var o = document.createElement('option');
+      o.value = d.id;
+      o.textContent = d.title + ' (v' + d.version + ')';
+      sel.appendChild(o);
+    });
+    sel.addEventListener('change', function () { loadDeck(sel.value); });
+  }
+
+  function loadDeck(id) {
+    return fetchJSON('/deck/data/decks/' + encodeURIComponent(id) + '.json').then(function (deck) {
+      S.deck = deck;
+      S.region = null;
+      S.style = null;
+      $('deckSel').value = deck.id;
+      $('deckTitle').textContent = deck.title;
+      $('verBadge').textContent = 'v' + deck.version;
+      var pdf = $('pdfBadge');
+      pdf.textContent = deck.pdf_ready ? 'PDF 열림' : 'PDF 잠김';
+      pdf.classList.toggle('on', !!deck.pdf_ready);
+      $('regBox').hidden = true;
+      $('regEmpty').hidden = false;
+      $('reqBox').hidden = true;
+      $('saveStyle').hidden = true;
+      markCurrentStyle();
+      loadFrame();
+      loadHistory();
+    }).catch(function (err) {
+      $('deckTitle').textContent = '덱을 불러오지 못했습니다';
+      $('frameHint').textContent = String(err.message || err);
+    });
+  }
+
+  function frameDoc() {
+    var f = $('frame');
+    try { return f.contentDocument; } catch (e) { return null; }
+  }
+
+  function loadFrame() {
+    if (!S.deck) { return; }
+    var base = '/deck/out/' + encodeURIComponent(S.deck.id) + '/';
+    var src = base + (S.mode === 'card' ? 'card/index.html' : 'index.html') + '?v=' + Date.now();
+    S.frameReady = false;
+    $('frame').src = src;
+  }
+
+  function wireFrame() {
+    var doc = frameDoc();
+    if (!doc || !doc.body) { return; }
+    S.frameReady = true;
+    var st = doc.createElement('style');
+    st.textContent = '[data-region]{cursor:pointer}' +
+      '[data-region]:hover{outline:2px dashed var(--accent);outline-offset:2px}' +
+      '[data-region].pick{outline:3px solid var(--accent);outline-offset:2px}' +
+      '.deck .slide{transition:background .18s,color .18s}';
+    doc.head.appendChild(st);
+
+    doc.addEventListener('click', function (ev) {
+      var el = ev.target.closest ? ev.target.closest('[data-region]') : null;
+      if (el) { selectRegion(el.dataset.region); }
+    }, true);
+
+    var down = null;
+    doc.addEventListener('mousedown', function (ev) {
+      down = { x: ev.clientX, y: ev.clientY, el: ev.target.closest ? ev.target.closest('[data-region]') : null };
+    }, true);
+    doc.addEventListener('mouseup', function (ev) {
+      if (!down) { return; }
+      var moved = Math.abs(ev.clientX - down.x) + Math.abs(ev.clientY - down.y);
+      var el = ev.target.closest ? ev.target.closest('[data-region]') : null;
+      if (moved > 10) {
+        var hit = doc.elementFromPoint(ev.clientX, ev.clientY);
+        var boxed = hit && hit.closest ? hit.closest('[data-region]') : null;
+        el = boxed || el || down.el;
+        if (el) { $('frameHint').textContent = '끌어서 고른 영역: ' + el.dataset.region; }
+      }
+      if (el) { selectRegion(el.dataset.region); }
+      down = null;
+    }, true);
+
+    if (S.style) { pickStyle(S.style); }
+  }
+
+  function findRegion(key) {
+    if (!S.deck) { return null; }
+    var parts = key.split(':');
+    for (var i = 0; i < S.deck.slides.length; i++) {
+      var sl = S.deck.slides[i];
+      if (sl.id !== parts[0]) { continue; }
+      for (var j = 0; j < sl.regions.length; j++) {
+        if (sl.regions[j].id === parts[1]) { return { slide: sl, region: sl.regions[j] }; }
+      }
+    }
+    return null;
+  }
+
+  function selectRegion(key) {
+    var doc = frameDoc();
+    if (doc) {
+      Array.prototype.forEach.call(doc.querySelectorAll('[data-region].pick'), function (e) { e.classList.remove('pick'); });
+      var el = doc.querySelector('[data-region="' + key + '"]');
+      if (el) { el.classList.add('pick'); }
+    }
+    var found = findRegion(key);
+    if (!found) { return; }
+    S.region = key;
+    var r = found.region;
+    $('regEmpty').hidden = true;
+    $('regBox').hidden = false;
+    $('reqBox').hidden = true;
+    $('regKey').textContent = key;
+    $('regRole').textContent = roleName(r.role) + (r.hidden ? ' · 숨김' : '');
+    var cur = r.items ? r.items.map(function (x, n) { return (n + 1) + '. ' + x; }).join('\n') : (r.text || '');
+    $('regCur').textContent = cur;
+    var op = $('op');
+    var opts = Array.prototype.slice.call(op.options).map(function (o) { return o.value; });
+    op.value = r.items ? 'set_item' : 'set_text';
+    if (opts.indexOf(op.value) < 0) { op.value = 'set_text'; }
+    $('idx').max = Math.max(0, (r.items ? r.items.length : 0) - 1);
+    $('val').value = r.items ? (r.items[0] || '') : (r.text || '');
+    syncOpFields();
+  }
+
+  function roleName(role) {
+    return { kicker: '머리말', title: '제목', subtitle: '부제', meta: '각주', bullets: '목록',
+      steps: '순서 목록', note: '설명', panel: '상자', quote: '인용' }[role] || role;
+  }
+
+  function syncOpFields() {
+    var op = $('op').value;
+    $('valWrap').hidden = ['tone', 'size', 'hide', 'show', 'remove_item'].indexOf(op) >= 0;
+    $('idxWrap').hidden = ['set_item', 'remove_item'].indexOf(op) < 0;
+    $('toneWrap').hidden = op !== 'tone';
+    $('sizeWrap').hidden = op !== 'size';
+  }
+
+  /* ---------------------------------------------------------------- 미리보기 */
+  function readValue() {
+    var op = $('op').value;
+    if (op === 'tone') { return $('toneSel').value; }
+    if (op === 'size') { return $('sizeSel').value; }
+    if (op === 'hide' || op === 'show') { return true; }
+    return $('val').value.trim();
+  }
+
+  function previewEdit() {
+    if (!S.region) { return; }
+    var doc = frameDoc();
+    var el = doc && doc.querySelector('[data-region="' + S.region + '"]');
+    if (!el) { return; }
+    var op = $('op').value;
+    var val = readValue();
+    var idx = parseInt($('idx').value, 10) || 0;
+    if (op === 'set_text') { el.textContent = val; }
+    else if (op === 'set_item' && el.children[idx]) { el.children[idx].textContent = val; }
+    else if (op === 'add_item') { var li = doc.createElement('li'); li.textContent = val; el.appendChild(li); }
+    else if (op === 'remove_item' && el.children[idx]) { el.removeChild(el.children[idx]); }
+    else if (op === 'tone') { el.dataset.tone = val; }
+    else if (op === 'size') { el.dataset.size = val; }
+    else if (op === 'hide') { el.hidden = true; }
+    else if (op === 'show') { el.hidden = false; }
+    $('frameHint').textContent = '화면에서만 바꿔 봤습니다. 저장은 요청서로 합니다.';
+  }
+
+  function buildRequest() {
+    var op = $('op').value;
+    var req = { deck: S.deck.id, region: S.region, op: op };
+    if (op === 'tone' || op === 'size') { req.value = $('toneSel').value; if (op === 'size') { req.value = $('sizeSel').value; } }
+    else if (op === 'hide' || op === 'show') { req.value = true; }
+    else if (op === 'set_item' || op === 'remove_item') { req.index = parseInt($('idx').value, 10) || 0; req.value = $('val').value.trim(); }
+    else { req.value = $('val').value.trim(); }
+    if (op === 'remove_item') { delete req.value; }
+    return req;
+  }
+
+  function showRequest(req, note) {
+    $('reqJson').textContent = JSON.stringify(req, null, 1);
+    $('reqBox').hidden = false;
+    $('reqBox').dataset.note = note || '';
+    S.lastRequest = req;
+  }
+
+  /* ---------------------------------------------------------------- 기록 */
+  function loadHistory() {
+    var ol = $('hist');
+    fetchJSON('/deck/out/' + encodeURIComponent(S.deck.id) + '/history.json').then(function (h) {
+      ol.innerHTML = '';
+      var vs = (h.versions || []).slice(-6).reverse();
+      if (!vs.length) { ol.innerHTML = '<li>아직 고친 기록이 없습니다.</li>'; return; }
+      vs.forEach(function (v) {
+        var li = document.createElement('li');
+        var tgt = v.target || ('스타일 ' + (v.deck_level ? v.deck_level.style[1] : ''));
+        li.innerHTML = '<b>v' + esc(v.version) + '</b> ' + esc(v.op) + ' · ' + esc(tgt) +
+          ' · 바뀐 영역 ' + esc((v.changed_regions || []).join(', ') || '없음') +
+          '<br><span>' + esc(v.at || '') + (v.note ? ' · ' + esc(v.note) : '') + '</span>';
+        ol.appendChild(li);
+      });
+    }).catch(function () { ol.innerHTML = '<li>기록을 불러오지 못했습니다.</li>'; });
+  }
+
+  /* ---------------------------------------------------------------- 붙이기 */
+  function boot() {
+    initTheme();
+    $('op').addEventListener('change', syncOpFields);
+
+    $('mSlide').addEventListener('click', function () { setMode('slide'); });
+    $('mCard').addEventListener('click', function () { setMode('card'); });
+
+    $('previewBtn').addEventListener('click', previewEdit);
+    $('reqBtn').addEventListener('click', function () {
+      if (!S.region) { return; }
+      showRequest(buildRequest(), '영역');
+    });
+    $('saveStyle').addEventListener('click', function () {
+      if (!S.style) { return; }
+      showRequest({ deck: S.deck.id, op: 'set_style', value: S.style.id }, '스타일');
+    });
+    $('copyBtn').addEventListener('click', function () {
+      var text = $('reqJson').textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { $('copyBtn').textContent = '복사됨'; },
+          function () { $('copyBtn').textContent = '복사 실패'; });
+      }
+    });
+    $('dlBtn').addEventListener('click', function () {
+      var text = $('reqJson').textContent;
+      var blob = new Blob([text], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (S.deck ? S.deck.id : 'deck') + '-request.json';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+    });
+
+    $('frame').addEventListener('load', wireFrame);
+
+    Promise.all([
+      fetchJSON('/deck/data/style_catalog.json'),
+      fetchJSON('/deck/data/decks.json')
+    ]).then(function (res) {
+      S.catalog = res[0];
+      S.decks = (res[1].decks || []);
+      renderCatalog();
+      fillDeckSelect();
+      var want = qs('deck') || (S.decks[0] && S.decks[0].id);
+      if (want) { loadDeck(want); }
+      if (qs('mode') === 'card') { setMode('card'); }
+      if (qs('style')) {
+        var found = S.catalog.styles.filter(function (x) { return x.id === qs('style'); })[0];
+        if (found) { setTimeout(function () { pickStyle(found); }, 600); }
+      }
+    }).catch(function (err) {
+      $('frameHint').textContent = '자료를 불러오지 못했습니다: ' + String(err.message || err);
+    });
+  }
+
+  function setMode(mode) {
+    S.mode = mode;
+    $('mSlide').classList.toggle('on', mode === 'slide');
+    $('mCard').classList.toggle('on', mode === 'card');
+    $('mSlide').setAttribute('aria-pressed', mode === 'slide' ? 'true' : 'false');
+    $('mCard').setAttribute('aria-pressed', mode === 'card' ? 'true' : 'false');
+    S.region = null;
+    $('regBox').hidden = true;
+    $('regEmpty').hidden = false;
+    loadFrame();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+
+</script>
+<script src="/static/shared/pwa-install.js" data-app="deck" data-sw="/deck-sw.js" data-scope="/deck.html" data-name="발표자료" data-color="#B4532A" defer></script>
+</body>
+</html>

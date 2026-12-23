@@ -1,0 +1,447 @@
+/* ===== card-contrast.css (2026-12-13) =====
+   회색 배경에 글자가 묻히는 현상을 한 층에서 고친다.
+   원인: 어두운 화면용 반투명 검정 상자(rgba(15,23,42,.45) 등)가
+   밝은 크림 바탕 위에 얹혀 중간 회색이 됐고, 반대로 밝은 상자가
+   어두운 화면에 남아 밝은 글자와 겹쳤다. 배경과 글자 색을 항상
+   한 쌍으로 맞추고, 카드는 협업 탭처럼 선·상자·점선 도식으로 통일한다.
+   이 파일은 다른 모양 층보다 마지막에 불러야 한다. */
+
+/* ---------- 색 짝: 밝은 화면 ---------- */
+:root,
+html[data-theme="light"],
+html[data-ds-theme="light"] {
+  --cc-paper:#F6F2E9; --cc-card:#FFFFFF; --cc-soft:#FBF8F1;
+  --cc-node:#FBFDFB; --cc-node-line:#9DB8A4;
+  --cc-ink:#1B1913; --cc-muted:#5C574B; --cc-line:#DDD3BE;
+  --cc-accent:#9A3F22; --cc-accent-bg:#9A4A26; --cc-on-accent:#FFFFFF;
+  --cc-green:#2F5D3A; --cc-green-bg:#EDF4EE;
+  --cc-blue:#2F5D8C;  --cc-blue-bg:#EDF2F8;
+  --cc-red:#B3261E;   --cc-red-bg:#FBEDEC;
+  --cc-amber:#8A5A00; --cc-amber-bg:#FBF3DF;
+  --cc-purple:#5B21B6; --cc-purple-bg:#F1EAFD;
+  --cc-shadow:0 2px 10px rgba(90,70,40,.07);
+  --cc-top:#D8C7A8;
+  /* 기존 변수도 함께 맞춘다: 흐린 글자(--faint)가 가장 큰 원인이었다 */
+  --faint:#5C574B; --muted:#5C574B;
+  --text-muted:#5C574B; --text-sub:#4A463C;
+  --rn-muted:#5C574B;
+}
+/* ---------- 색 짝: 어두운 화면 ---------- */
+html[data-theme="dark"],
+html[data-ds-theme="dark"] {
+  --cc-paper:#141210; --cc-card:#211E1A; --cc-soft:#2B2721;
+  --cc-node:#232B24; --cc-node-line:#4A5D4E;
+  --cc-ink:#F2EDE3; --cc-muted:#C9C2B2; --cc-line:#453E33;
+  --cc-accent:#F0A37E; --cc-accent-bg:#E08A63; --cc-on-accent:#1B1913;
+  --cc-green:#8FC49A; --cc-green-bg:#22301F;
+  --cc-blue:#9CC0E8;  --cc-blue-bg:#1F2A38;
+  --cc-red:#FCA5A5;   --cc-red-bg:#38211E;
+  --cc-amber:#F0C36D; --cc-amber-bg:#38301C;
+  --cc-purple:#C4B5FD; --cc-purple-bg:#2C2438;
+  --cc-shadow:0 2px 10px rgba(0,0,0,.22);
+  --cc-top:#4A4438;
+  --faint:#C9C2B2; --muted:#C9C2B2;
+  --text-muted:#C9C2B2; --text-sub:#D8D1BF;
+  --rn-muted:#C9C2B2;
+}
+
+/* ---------- 카드: 협업 탭 도식 모양으로 통일 ---------- */
+.card,.settings-card,.metric-card,.home-shortcuts,.diagram-hero,
+.structure-flow,.morning-summary,.super-app,.collab-dynamic,
+.quality-card,.k,.alert,.tr,.glr,.acard,.chcard,.sc,.pipeline,
+.watchlist-card,.selected-symbol,.chart-panel,.briefing-box,.notice,
+.dyn-hero {
+  background:var(--cc-card) !important;
+  border:1px solid var(--cc-line) !important;
+  border-top:3px solid var(--cc-top) !important;
+  border-radius:16px !important;
+  box-shadow:var(--cc-shadow) !important;
+  color:var(--cc-ink) !important;
+  text-shadow:none !important;
+}
+.card *,.settings-card *,.collab-dynamic *,.quality-card *,
+.k *,.alert *,.tr *,.glr *,.acard *,.chcard *,.sc *,
+header *,#bottom-hub *,#bottom-nav *,.tab-bar * {
+  text-shadow:none !important;
+}
+/* 카드 제목: 도식 노드 점 + 점선 구분선 */
+.card-header,.card-title {
+  color:var(--cc-ink) !important;
+}
+.card-header {
+  border-bottom:1.5px dashed var(--cc-line);
+  padding-bottom:8px;
+}
+.card-header::before {
+  content:""; flex:0 0 auto; width:9px; height:9px; border-radius:50%;
+  border:2px solid var(--cc-accent); background:var(--cc-card);
+  align-self:center;
+}
+h1,h2,h3,h4,#home-clock,.app-name,.app-clock,.hs-name,.hs-title,
+.q-value,.dyn-node b,.dyn-kpi b,.dyn-team-head b,.dyn-person-head b,
+.home-watchlist-chart-head,.home-watchlist-chart-head strong,
+.watchlist-card-symbol,.fact-val,.selected-symbol h2 {
+  color:var(--cc-ink) !important;
+}
+
+/* ---------- 속상자(노드): 회색이 되던 자리 ---------- */
+.card .card,.card .settings-card,.card .metric-card,
+#tab-charts .card .card,#company-profile-box>div,#company-profile-box section,
+.home-watchlist-chart-card,.dyn-node,.dyn-kpi,.dyn-person,.dyn-edge,
+.dyn-team,.q-metric,.hs-box,.diagram-node,.sf-node,.ds-flow-node,
+.subcard,.fact-card,.symbol-results,.ds-search-box,.ds-search-item,
+#ds-collab-panel,.rn-flowline .rn-node,.dyn-empty,.dyn-seq-num {
+  background:var(--cc-node) !important;
+  border:1.5px solid var(--cc-node-line) !important;
+  border-radius:13px !important;
+  box-shadow:none !important;
+  color:var(--cc-ink) !important;
+}
+.home-watchlist-chart-card:hover,.hs-box:hover {
+  border-color:var(--cc-accent) !important;
+}
+.dyn-person.is-rest { opacity:.88 !important; border-style:dashed !important; }
+
+/* ---------- 보조 글자: 흐린 회색 금지 ---------- */
+.sub2,.muted,.text-muted,.dyn-at,.dyn-sub,.dyn-note,.dyn-job,
+.dyn-job.is-none,.dyn-edge-meta,.dyn-edge-task,.dyn-what,.dyn-kpi span,
+.dyn-node span,.dyn-team-head span,.dyn-hero-legend,.q-label,.q-sub,
+.q-note,.q-empty,.q-foot,.hs-sub,.hs-desc,.sitelinks a,.clock,
+.tmeta,.meta,.sum,.empty,.head-summary,.glnote,.lb,.tm,.age,
+.watchlist-asof,.watchlist-level,.home-watchlist-chart-foot,
+.home-watchlist-chart-empty,.home-system-summary-meta,.fact-label,
+.selected-symbol p,.strategy-reading,.ds-note,.intro p,
+#tab-charts .inv-asset p,.k .l,.k .d,.alert .bd,.arw .lb,.arw .ri .tm,
+.rsrow .lbl,footer,.count,.ds-search-group,.ds-search-item span,
+.ds-search-hint,.sf-node span,.structure-flow p,.ds-flow-card p {
+  color:var(--cc-muted) !important;
+}
+a { color:var(--cc-blue); }
+.card a,.collab-dynamic a { color:var(--cc-blue) !important; }
+.sitelinks a,.hs-go { color:var(--cc-blue) !important; }
+
+/* ---------- 상태·배지: 배경과 글자를 한 쌍으로 ---------- */
+.badge,.pill,.pill.neutral,.role,.ds-collab-btn {
+  background:var(--cc-soft) !important; color:var(--cc-ink) !important;
+  border:1px solid var(--cc-line) !important;
+}
+.st { background:var(--cc-soft) !important; color:var(--cc-muted) !important;
+  border-color:var(--cc-line) !important; }
+.st.run { background:var(--cc-blue-bg) !important; color:var(--cc-blue) !important; }
+.st.ok  { background:var(--cc-green-bg) !important; color:var(--cc-green) !important; }
+.st.warn{ background:var(--cc-amber-bg) !important; color:var(--cc-amber) !important; }
+.st.err { background:var(--cc-red-bg) !important; color:var(--cc-red) !important; }
+.lv { color:var(--cc-amber) !important; }
+.id { color:var(--cc-accent) !important; }
+.first { background:var(--cc-accent-bg) !important; color:var(--cc-on-accent) !important; }
+.dyn-state,.dyn-time,.dyn-loop,.dyn-flow-arrow,.sf-num {
+  color:var(--cc-green) !important;
+}
+.dyn-person.is-wait .dyn-state { color:var(--cc-amber) !important; }
+.dyn-person.is-rest .dyn-state { color:var(--cc-muted) !important; }
+.dyn-to em { color:var(--cc-purple) !important; }
+.dh-kicker { color:var(--cc-blue) !important; }
+.q-cmp.good { color:var(--cc-green) !important; }
+.q-cmp.bad { color:var(--cc-red) !important; }
+.q-cmp.same { color:var(--cc-muted) !important; }
+#home-vr-stale-warning {
+  background:var(--cc-amber-bg) !important; color:var(--cc-amber) !important;
+  border:1px solid var(--cc-line) !important; border-radius:12px;
+}
+#chart-stance-badge {
+  background:var(--cc-red-bg) !important; color:var(--cc-red) !important;
+}
+
+/* 팀 색: 어두운 화면에서도 읽히게 */
+.dyn-team-총괄팀 .dyn-icon{color:var(--cc-accent) !important}
+.dyn-team-실행팀 .dyn-icon{color:var(--cc-blue) !important}
+.dyn-team-지원팀 .dyn-icon{color:var(--cc-purple) !important}
+.dyn-team-실행팀 .dyn-icon{color:var(--cc-amber) !important}
+.dyn-avatar{background:var(--cc-soft) !important;color:var(--cc-ink) !important;
+  border-color:var(--cc-line) !important}
+.dyn-avatar-총괄팀{background:var(--cc-amber-bg) !important;color:var(--cc-accent) !important}
+.dyn-avatar-실행팀{background:var(--cc-blue-bg) !important;color:var(--cc-blue) !important}
+.dyn-avatar-지원팀{background:var(--cc-purple-bg) !important;color:var(--cc-purple) !important}
+.dyn-avatar-실행팀{background:var(--cc-amber-bg) !important;color:var(--cc-amber) !important}
+.dyn-svg-box rect{fill:var(--cc-card) !important;stroke:var(--cc-line) !important}
+.dyn-svg-team{fill:var(--cc-ink) !important}
+.dyn-svg-sub,.dyn-svg-sent{fill:var(--cc-muted) !important}
+.dyn-svg-on{fill:var(--cc-accent) !important}
+.dyn-wire{stroke:var(--cc-node-line) !important}
+
+/* ---------- 단추·입력 ---------- */
+.btn-primary,button.btn-primary,.pill-btn.btn-primary {
+  background:var(--cc-accent-bg) !important;
+  border-color:var(--cc-accent-bg) !important;
+  color:var(--cc-on-accent) !important;
+  box-shadow:0 2px 8px rgba(90,70,40,.18) !important;
+}
+.pill-btn,.btn-action,.fold-btn,.rn-fold,.dyn-filter,.tab:not(.active) {
+  background:var(--cc-soft) !important; color:var(--cc-ink) !important;
+  border-color:var(--cc-line) !important;
+}
+.pill-btn.active,.btn-action.active,.dyn-filter.is-on,.tab.active {
+  background:var(--cc-green) !important; border-color:var(--cc-green) !important;
+  color:#FFFFFF !important;
+}
+html[data-theme="dark"] .pill-btn.active,
+html[data-ds-theme="dark"] .pill-btn.active,
+html[data-theme="dark"] .btn-action.active,
+html[data-ds-theme="dark"] .btn-action.active,
+html[data-theme="dark"] .dyn-filter.is-on,
+html[data-ds-theme="dark"] .dyn-filter.is-on,
+html[data-theme="dark"] .tab.active,
+html[data-ds-theme="dark"] .tab.active {
+  background:var(--cc-green-bg) !important; color:var(--cc-green) !important;
+  border-color:var(--cc-green) !important;
+}
+input,select,textarea,.search-input {
+  background:var(--cc-soft) !important; color:var(--cc-ink) !important;
+  border-color:var(--cc-line) !important;
+}
+input::placeholder,textarea::placeholder { color:var(--cc-muted) !important; opacity:1; }
+/* 떠다니는 물어보기 단추: 바탕이 뒤집혀도 글자가 따라간다 */
+#hermes-chat-open.hermes-chat-fab,#ai-fab,.ai-fab,.chat-fab,#chat-fab,.floating-ai {
+  background:var(--cc-ink) !important; color:var(--cc-paper) !important;
+  box-shadow:0 4px 14px rgba(27,25,19,.22) !important;
+}
+button:focus-visible,a:focus-visible,input:focus-visible {
+  outline:2px solid var(--cc-blue) !important; outline-offset:2px;
+}
+
+/* ---------- 차트 속상자 글자·선 ---------- */
+.home-watchlist-chart-foot span:first-child,
+.watchlist-card-change { font-weight:800; }
+.home-watchlist-sparkline polyline { stroke-width:2.5; }
+
+/* ---------- 인라인으로 박힌 옛 색 보정 ----------
+   밝은 화면: 어두운 화면용 연한 글자를 진하게, 검은 반투명 상자를 속상자로 */
+html[data-theme="light"] .card [style*="color:#fde68a" i],
+html[data-theme="light"] .card [style*="color: #fde68a" i],
+html[data-theme="light"] .card [style*="color:#fbbf24" i],
+html[data-theme="light"] .card [style*="color: #fbbf24" i],
+html[data-theme="light"] .card [style*="color:#f59e0b" i],
+html[data-theme="light"] .card [style*="color: #f59e0b" i] { color:var(--cc-amber) !important; }
+html[data-theme="light"] .card [style*="color:#fca5a5" i],
+html[data-theme="light"] .card [style*="color: #fca5a5" i],
+html[data-theme="light"] .card [style*="color:#f87171" i],
+html[data-theme="light"] .card [style*="color: #f87171" i],
+html[data-theme="light"] .card [style*="color:#ef4444" i],
+html[data-theme="light"] .card [style*="color: #ef4444" i] { color:var(--cc-red) !important; }
+html[data-theme="light"] .card [style*="color:#94a3b8" i],
+html[data-theme="light"] .card [style*="color: #94a3b8" i],
+html[data-theme="light"] .card [style*="color:#9ca3af" i],
+html[data-theme="light"] .card [style*="color: #9ca3af" i],
+html[data-theme="light"] .card [style*="color:#64748b" i],
+html[data-theme="light"] .card [style*="color: #64748b" i],
+html[data-theme="light"] .card [style*="color:#cbd5e1" i],
+html[data-theme="light"] .card [style*="color: #cbd5e1" i],
+html[data-theme="light"] .card [style*="color:#e2e8f0" i],
+html[data-theme="light"] .card [style*="color: #e2e8f0" i] { color:var(--cc-muted) !important; }
+html[data-theme="light"] .card [style*="color:#38bdf8" i],
+html[data-theme="light"] .card [style*="color: #38bdf8" i],
+html[data-theme="light"] .card [style*="color:#60a5fa" i],
+html[data-theme="light"] .card [style*="color: #60a5fa" i] { color:var(--cc-blue) !important; }
+html[data-theme="light"] .card [style*="color:#a78bfa" i],
+html[data-theme="light"] .card [style*="color: #a78bfa" i] { color:var(--cc-purple) !important; }
+html[data-theme="light"] .card [style*="color:#34d399" i],
+html[data-theme="light"] .card [style*="color: #34d399" i] { color:var(--cc-green) !important; }
+html[data-theme="light"] .card [style*="background:rgba(15,23,42" i],
+html[data-theme="light"] .card [style*="background: rgba(15, 23, 42" i],
+html[data-theme="light"] .card [style*="background:rgba(30,41,59" i],
+html[data-theme="light"] .card [style*="background: rgba(30, 41, 59" i],
+html[data-theme="light"] .card [style*="background:rgba(0,0,0,0.3" i],
+html[data-theme="light"] .card [style*="background: rgba(0, 0, 0, 0.3" i],
+html[data-theme="light"] .card [style*="background:#0f172a" i],
+html[data-theme="light"] .card [style*="background: #0f172a" i],
+html[data-theme="light"] .card [style*="background:#1e293b" i],
+html[data-theme="light"] .card [style*="background: #1e293b" i] {
+  background:var(--cc-node) !important; color:var(--cc-ink) !important;
+  border-color:var(--cc-node-line) !important;
+}
+/* 어두운 화면: 밝은 화면용 진한 글자를 밝게, 흰 상자를 속상자로 */
+html[data-theme="dark"] [style*="color:#1a1915" i],
+html[data-theme="dark"] [style*="color: #1a1915" i],
+html[data-theme="dark"] [style*="color:#1b1913" i],
+html[data-theme="dark"] [style*="color: #1b1913" i],
+html[data-theme="dark"] [style*="color:#2b2620" i],
+html[data-theme="dark"] [style*="color: #2b2620" i] { color:var(--cc-ink) !important; }
+html[data-theme="dark"] .card [style*="color:#2f5d3a" i],
+html[data-theme="dark"] .card [style*="color: #2f5d3a" i] { color:var(--cc-green) !important; }
+html[data-theme="dark"] .card [style*="color:#1d4ed8" i],
+html[data-theme="dark"] .card [style*="color: #1d4ed8" i],
+html[data-theme="dark"] .card [style*="color:#2563eb" i],
+html[data-theme="dark"] .card [style*="color: #2563eb" i],
+html[data-theme="dark"] .card [style*="color:#2f5d8c" i],
+html[data-theme="dark"] .card [style*="color: #2f5d8c" i] { color:var(--cc-blue) !important; }
+html[data-theme="dark"] .card [style*="color:#6d28d9" i],
+html[data-theme="dark"] .card [style*="color: #6d28d9" i] { color:var(--cc-purple) !important; }
+html[data-theme="dark"] .card [style*="color:#c2410c" i],
+html[data-theme="dark"] .card [style*="color: #c2410c" i] { color:var(--cc-accent) !important; }
+html[data-theme="dark"] .card [style*="color:#b45309" i],
+html[data-theme="dark"] .card [style*="color: #b45309" i] { color:var(--cc-amber) !important; }
+html[data-theme="dark"] .card [style*="background:#fffdf8" i],
+html[data-theme="dark"] .card [style*="background: #fffdf8" i],
+html[data-theme="dark"] .card [style*="background:#faf6ef" i],
+html[data-theme="dark"] .card [style*="background: #faf6ef" i],
+html[data-theme="dark"] .card [style*="background:#f8fafc" i],
+html[data-theme="dark"] .card [style*="background: #f8fafc" i],
+html[data-theme="dark"] .card [style*="background:#fbfdfb" i],
+html[data-theme="dark"] .card [style*="background: #fbfdfb" i] {
+  background:var(--cc-node) !important; color:var(--cc-ink) !important;
+  border-color:var(--cc-node-line) !important;
+}
+
+/* ---------- 남은 자리 보정 (같은 날 재검사 뒤) ---------- */
+:root,html[data-theme="light"],html[data-ds-theme="light"]{
+  --accent:#9A3F22; --accent-ink:#9A3F22; --rn-accent:#9A3F22;
+  --warn:#8A5A00; --ok:#2F5D3A; --err:#B3261E; --run:#2F5D8C;
+  --rd:#2F5D8C; --rd-muted:#5C574B;
+}
+html[data-theme="dark"],html[data-ds-theme="dark"]{
+  --accent:#F0A37E; --accent-ink:#F0A37E; --rn-accent:#F0A37E;
+  --warn:#F0C36D; --ok:#8FC49A; --err:#FCA5A5; --run:#9CC0E8;
+  --rd:#9CC0E8; --rd-muted:#C9C2B2;
+}
+html[data-theme] body .btn-primary,
+html[data-theme] body a.btn-primary,
+html[data-theme] body .card a.btn-primary {
+  background:var(--cc-accent-bg) !important;
+  background-color:var(--cc-accent-bg) !important;
+  color:var(--cc-on-accent) !important;
+}
+a:not(.btn-primary):not(.badge):not(.pill) { color:var(--cc-blue) !important; }
+.hub-tab.active,.nav-item.active,#bottom-hub .hub-tab.active {
+  color:var(--cc-accent) !important;
+}
+.warn{color:var(--cc-amber) !important}
+.ok{color:var(--cc-green) !important}
+.err{color:var(--cc-red) !important}
+#tab-charts .card-header,#tab-investment .card-header,
+#tab-briefing .card-header,#tab-fitness .card-header,
+#tab-settings .card-header,.inv-core .card-header {
+  color:var(--cc-ink) !important;
+}
+.diagram-loop,.diagram-hero p,.dn-sub,.diagram-node .dn-sub {
+  color:var(--cc-muted) !important;
+}
+.diagram-loop{color:var(--cc-green) !important}
+/* 인라인 옛 색: 카드 밖(협업 상자 등)도 같은 짝으로 */
+html[data-theme="dark"] body [style*="color:#c2410c" i],
+html[data-theme="dark"] body [style*="color: #c2410c" i]{color:var(--cc-accent) !important}
+html[data-theme="dark"] body [style*="color:#2563eb" i],
+html[data-theme="dark"] body [style*="color: #2563eb" i],
+html[data-theme="dark"] body [style*="color:#1d4ed8" i],
+html[data-theme="dark"] body [style*="color: #1d4ed8" i]{color:var(--cc-blue) !important}
+html[data-theme="dark"] body [style*="color:#6d28d9" i],
+html[data-theme="dark"] body [style*="color: #6d28d9" i]{color:var(--cc-purple) !important}
+html[data-theme="dark"] body [style*="color:#b45309" i],
+html[data-theme="dark"] body [style*="color: #b45309" i]{color:var(--cc-amber) !important}
+html[data-theme="dark"] body [style*="color:#2f5d3a" i],
+html[data-theme="dark"] body [style*="color: #2f5d3a" i]{color:var(--cc-green) !important}
+html[data-theme="dark"] body [style*="color:#64748b" i],
+html[data-theme="dark"] body [style*="color: #64748b" i],
+html[data-theme="dark"] body [style*="color:#6b6860" i],
+html[data-theme="dark"] body [style*="color: #6b6860" i]{color:var(--cc-muted) !important}
+html[data-theme="light"] body [style*="color:#fbbf24" i],
+html[data-theme="light"] body [style*="color: #fbbf24" i],
+html[data-theme="light"] body [style*="color:#fde68a" i],
+html[data-theme="light"] body [style*="color: #fde68a" i]{color:var(--cc-amber) !important}
+html[data-theme="light"] body [style*="color:#f87171" i],
+html[data-theme="light"] body [style*="color: #f87171" i],
+html[data-theme="light"] body [style*="color:#fca5a5" i],
+html[data-theme="light"] body [style*="color: #fca5a5" i]{color:var(--cc-red) !important}
+html[data-theme] body .view-content .btn-primary,
+html[data-theme] body .card .btn-primary {
+  background:var(--cc-accent-bg) !important;
+  background-color:var(--cc-accent-bg) !important;
+  color:var(--cc-on-accent) !important;
+}
+.dyn-seq-body em{color:var(--cc-accent) !important}
+.chart-history-selector{background:var(--cc-node) !important;
+  border:1.5px solid var(--cc-node-line) !important;color:var(--cc-ink) !important}
+.chart-history-selector label{color:var(--cc-muted) !important}
+.market-chart-change{color:var(--cc-red) !important}
+html[data-theme="light"] body [style*="color:#ffd60a" i],
+html[data-theme="light"] body [style*="color: #ffd60a" i],
+html[data-theme="light"] body [style*="color:#ff9500" i],
+html[data-theme="light"] body [style*="color: #ff9500" i]{color:var(--cc-amber) !important}
+html[data-theme="light"] body [style*="color:#00c7ff" i],
+html[data-theme="light"] body [style*="color: #00c7ff" i]{color:var(--cc-blue) !important}
+html[data-theme="light"] body [style*="color:#22c55e" i],
+html[data-theme="light"] body [style*="color: #22c55e" i]{color:var(--cc-green) !important}
+html[data-theme="light"] body [style*="color:#ef5350" i],
+html[data-theme="light"] body [style*="color: #ef5350" i],
+html[data-theme="light"] body [style*="color:#ff3b30" i],
+html[data-theme="light"] body [style*="color: #ff3b30" i]{color:var(--cc-red) !important}
+
+/* ===== 2026-12-17 가독성 전수: 대시보드·투자·뉴스 (뮤즈2) =====
+   너비 390 밝은/어두운 실측에서 나온 자리만 배경·글자 짝으로 고친다.
+   원인: 탭별 흰 카드 규칙(#tab-briefing .card 등)이 어두운 화면에서도
+   살아 있어 밝은 글자와 겹쳤고, 입력 안내·이름표 연한 색이 남았다. */
+.eyebrow{color:var(--cc-muted) !important}
+html[data-theme] body input::placeholder,
+html[data-theme] body textarea::placeholder{color:var(--cc-muted) !important;opacity:1 !important}
+.result-item{background:var(--cc-node) !important;border-color:var(--cc-node-line) !important;color:var(--cc-ink) !important}
+.result-name{color:var(--cc-ink) !important}
+.result-def,.result-source{color:var(--cc-muted) !important}
+#news-feed-status,.news-label,.news-timestamp,.news-links details,
+.news-links summary,.news-controls label{color:var(--cc-muted) !important}
+.news-summary-badge{background:var(--cc-blue-bg) !important;color:var(--cc-blue) !important}
+.news-feed-card h2,.news-feed-card h2 a,.news-feed-card p,
+.news-summary-list,.news-summary-list li,.news-summary-text,
+.news-counts strong{color:var(--cc-ink) !important}
+.news-counts span{color:var(--cc-muted) !important}
+#ops-backup-proof{color:var(--cc-green) !important}
+#ops-backup-next{color:var(--cc-blue) !important}
+/* 어두운 화면: 탭별 흰 카드·흰 입력칸을 어두운 짝으로 */
+html[data-theme="dark"] #tab-briefing .card,html[data-ds-theme="dark"] #tab-briefing .card,
+html[data-theme="dark"] #tab-investment .card,html[data-ds-theme="dark"] #tab-investment .card,
+html[data-theme="dark"] #tab-fitness .card,html[data-ds-theme="dark"] #tab-fitness .card,
+html[data-theme="dark"] #tab-settings .card,html[data-ds-theme="dark"] #tab-settings .card,
+html[data-theme="dark"] .news-feed-card,html[data-ds-theme="dark"] .news-feed-card,
+html[data-theme="dark"] .news-counts>div,html[data-ds-theme="dark"] .news-counts>div{
+  background:var(--cc-card) !important;color:var(--cc-ink) !important;
+  border-color:var(--cc-line) !important;box-shadow:0 2px 10px rgba(0,0,0,.22) !important}
+html[data-theme="dark"] #tab-briefing input,html[data-theme="dark"] #tab-briefing select,
+html[data-theme="dark"] #tab-briefing textarea,html[data-theme="dark"] #tab-settings input,
+html[data-theme="dark"] #tab-settings select,html[data-theme="dark"] #tab-settings textarea,
+html[data-theme="dark"] #tab-investment input,html[data-theme="dark"] #tab-investment select,
+html[data-theme="dark"] #tab-investment textarea,html[data-theme="dark"] #tab-fitness input,
+html[data-theme="dark"] #tab-fitness select,html[data-theme="dark"] #tab-fitness textarea{
+  background:var(--cc-soft) !important;color:var(--cc-ink) !important;border-color:var(--cc-line) !important}
+/* 어두운 화면: 인라인으로 박힌 진한 빨강·파랑 글자 밝히기 */
+html[data-theme="dark"] body [style*="color:#ef4444" i],
+html[data-theme="dark"] body [style*="color: #ef4444" i],
+html[data-theme="dark"] body [style*="color:#ef5350" i],
+html[data-theme="dark"] body [style*="color: #ef5350" i],
+html[data-theme="dark"] body [style*="color:#ff3b30" i],
+html[data-theme="dark"] body [style*="color: #ff3b30" i]{color:var(--cc-red) !important}
+html[data-theme="dark"] body [style*="color:#3b82f6" i],
+html[data-theme="dark"] body [style*="color: #3b82f6" i]{color:var(--cc-blue) !important}
+html[data-theme="dark"] body [style*="color:#64748b" i],
+html[data-theme="dark"] body [style*="color: #64748b" i]{color:var(--cc-muted) !important}
+/* 밝은 화면: 인라인 연한 글자 진하게 */
+html[data-theme="light"] body [style*="color:#f8fafc" i],
+html[data-theme="light"] body [style*="color: #f8fafc" i],
+html[data-theme="light"] body [style*="color:#cbd5e1" i],
+html[data-theme="light"] body [style*="color: #cbd5e1" i],
+html[data-theme="light"] body [style*="color:#e2e8f0" i],
+html[data-theme="light"] body [style*="color: #e2e8f0" i]{color:var(--cc-ink) !important}
+html[data-theme="light"] body [style*="color:#94a3b8" i],
+html[data-theme="light"] body [style*="color: #94a3b8" i],
+html[data-theme="light"] body [style*="color:#a0aec0" i],
+html[data-theme="light"] body [style*="color: #a0aec0" i]{color:var(--cc-muted) !important}
+/* 2026-12-17 가독성 전수 2차: 투자 밝은 화면 남은 연한 인라인 색 */
+html[data-theme="light"] body [style*="color:#fcd34d" i],
+html[data-theme="light"] body [style*="color: #fcd34d" i],
+html[data-theme="light"] body [style*="color:#fde68a" i],
+html[data-theme="light"] body [style*="color: #fde68a" i]{color:var(--cc-amber) !important}
+html[data-theme="light"] body [style*="color:#7dd3fc" i],
+html[data-theme="light"] body [style*="color: #7dd3fc" i],
+html[data-theme="light"] body [style*="color:#38bdf8" i],
+html[data-theme="light"] body [style*="color: #38bdf8" i],
+html[data-theme="light"] body [style*="color:#3b82f6" i],
+html[data-theme="light"] body [style*="color: #3b82f6" i]{color:var(--cc-blue) !important}
+.pills-label{color:var(--cc-muted) !important}
+html[data-theme] body .news-summary-badge{background:var(--cc-blue-bg) !important;color:var(--cc-blue) !important}

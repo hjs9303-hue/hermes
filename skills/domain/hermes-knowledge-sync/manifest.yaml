@@ -1,0 +1,10 @@
+name: Hermes Knowledge Sync (공용 지식 공유 계층)
+version: '1.0'
+category: jiwoo_investing_bot
+entrypoint: SKILL.md
+read_only: true
+status: active
+max_files: 20
+health_endpoint: ''
+owner: jiwoo_investing_bot
+dependencies: []

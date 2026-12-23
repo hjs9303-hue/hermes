@@ -1,0 +1,218 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .mono { font-family: 'Noto Sans Mono CJK KR', 'DejaVu Sans Mono', monospace; }
+      .title { font-size: 36px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16.5px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; letter-spacing: 0.2px; }
+      .card-title { font-size: 24px; font-weight: 700; fill: #0F172A; }
+      .card-sub { font-size: 13px; font-weight: 500; fill: #64748B; }
+      .formula-label { font-size: 13.5px; font-weight: 600; fill: #334155; }
+      .formula-expr { font-size: 18px; font-weight: 700; fill: #0F172A; }
+      .formula-note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .tbl-head { font-size: 14.5px; font-weight: 700; fill: #FFFFFF; }
+      .tbl-cell { font-size: 13.5px; font-weight: 400; fill: #1E293B; }
+      .tbl-cell-b { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-4%" y="-2%" width="108%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrowNavy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#1E3A5F"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <!-- Header -->
+  <rect x="0" y="0" width="1080" height="8" fill="#0F766E"/>
+  <rect x="44" y="28" width="158" height="28" rx="14" fill="#0F766E"/>
+  <text x="123.0" y="46.5" text-anchor="middle" class="pill-text">NCS 수리 · 문제해결</text>
+  <text x="1036" y="47" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 1차 벡터 도식</text>
+  <text x="44" y="102" class="title">NCS 수리·문제해결 풀이 흐름도</text>
+  <text x="44" y="131" class="subtitle">질문 확인 → 유형별 접근·함정 체크 → 역검산 → 시간 관리 4단계</text>
+  <line x1="44" y1="146" x2="1036" y2="146" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- ================= STEP 1 ================= -->
+  <g transform="translate(84, 172)" filter="url(#cardShadow)">
+    <rect width="912" height="122" rx="18" fill="#1E3A5F"/>
+    <rect x="26" y="24" width="84" height="30" rx="15" fill="#38BDF8"/>
+    <text x="68" y="44" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#0F172A;">1단계</text>
+    <text x="128" y="48" style="font-size:24px;font-weight:700;fill:#FFFFFF;">질문 · 조건 먼저 확인</text>
+    <text x="128" y="76" style="font-size:14.5px;font-weight:400;fill:#CBD5E1;">본문·표를 무작정 읽기 전에, 묻는 대상과 단위를 먼저 표시해요</text>
+    <!-- 3 Check Chips -->
+    <g transform="translate(612, 26)">
+      <rect x="0" y="0" width="88" height="34" rx="8" fill="#0F2942" stroke="#38BDF8" stroke-width="1.2"/>
+      <text x="44" y="22" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#E0F2FE;">단위 체크</text>
+      <rect x="96" y="0" width="90" height="34" rx="8" fill="#0F2942" stroke="#38BDF8" stroke-width="1.2"/>
+      <text x="141" y="22" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#E0F2FE;">기준 연도</text>
+      <rect x="194" y="0" width="86" height="34" rx="8" fill="#0F2942" stroke="#38BDF8" stroke-width="1.2"/>
+      <text x="237" y="22" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#E0F2FE;">구하는 값</text>
+      <rect x="0" y="44" width="280" height="30" rx="8" fill="#2563EB" opacity="0.35"/>
+      <text x="140" y="64" text-anchor="middle" style="font-size:12.5px;font-weight:600;fill:#F0F9FF;">Tip: 옳은 것 / 아닌 것 동그라미 먼저!</text>
+    </g>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="540" y1="296" x2="540" y2="334" stroke="#1E3A5F" stroke-width="4" marker-end="url(#arrowNavy)"/>
+
+  <!-- ================= STEP 2 CONTAINER ================= -->
+  <g transform="translate(44, 344)">
+    <rect width="992" height="632" rx="22" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="8 6"/>
+    <rect x="336" y="-17" width="320" height="34" rx="17" fill="#0F172A"/>
+    <text x="496" y="5" text-anchor="middle" style="font-size:14.5px;font-weight:700;fill:#FFFFFF;">2단계 · 유형별 접근 순서 &amp; 함정 체크</text>
+
+    <!-- Branch 1: 자료해석 -->
+    <g transform="translate(26, 36)" filter="url(#cardShadow)">
+      <rect width="458" height="270" rx="16" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.8"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 442 0 A 16 16 0 0 1 458 16 L 458 54 L 0 54 Z" fill="#2563EB"/>
+      <!-- Icon: Bar chart -->
+      <rect x="20" y="16" width="7" height="22" rx="2" fill="#FFFFFF"/>
+      <rect x="31" y="11" width="7" height="27" rx="2" fill="#BFDBFE"/>
+      <rect x="42" y="21" width="7" height="17" rx="2" fill="#FFFFFF"/>
+      <text x="64" y="34" style="font-size:20px;font-weight:700;fill:#FFFFFF;">자료해석</text>
+      <text x="438" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#DBEAFE;">표 · 그래프 · 증감</text>
+
+      <text x="22" y="84" style="font-size:13.5px;font-weight:700;fill:#1D4ED8;">접근 순서</text>
+      <rect x="22" y="96" width="414" height="72" rx="10" fill="#EFF6FF"/>
+      <text x="36" y="122" class="tbl-cell-b" fill="#1E3A8A">1. 각주·단위 확인 → 2. 선지 대소 비교</text>
+      <text x="36" y="149" class="tbl-cell">3. 정밀 계산 전 <tspan font-weight="700" fill="#1D4ED8">어림산</tspan>으로 확실한 오답 먼저 소거</text>
+
+      <rect x="22" y="182" width="414" height="68" rx="10" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.2"/>
+      <text x="36" y="207" style="font-size:13px;font-weight:700;fill:#B45309;">⚠ 함정 체크</text>
+      <text x="36" y="232" class="tbl-cell" fill="#78350F">단위(천 명 vs 명), 증감률 vs 증감량, 기준값 혼동</text>
+    </g>
+
+    <!-- Branch 2: 비율·농도 -->
+    <g transform="translate(508, 36)" filter="url(#cardShadow)">
+      <rect width="458" height="270" rx="16" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.8"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 442 0 A 16 16 0 0 1 458 16 L 458 54 L 0 54 Z" fill="#059669"/>
+      <!-- Icon: Percent -->
+      <circle cx="24" cy="20" r="4.5" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+      <circle cx="42" cy="34" r="4.5" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+      <line x1="42" y1="15" x2="24" y2="39" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+      <text x="62" y="34" style="font-size:20px;font-weight:700;fill:#FFFFFF;">비율 · 농도</text>
+      <text x="438" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#D1FAE5;">% · %p · 가중평균</text>
+
+      <text x="22" y="84" style="font-size:13.5px;font-weight:700;fill:#047857;">접근 순서</text>
+      <rect x="22" y="96" width="414" height="72" rx="10" fill="#ECFDF5"/>
+      <text x="36" y="122" class="tbl-cell-b" fill="#065F46">1. 전체·부분 구조화 → 2. 비례식·가중평균</text>
+      <text x="36" y="149" class="tbl-cell">3. 농도 = <tspan font-weight="700" fill="#047857">(용질 ÷ 용액) × 100</tspan> 식으로 정리</text>
+
+      <rect x="22" y="182" width="414" height="68" rx="10" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.2"/>
+      <text x="36" y="207" style="font-size:13px;font-weight:700;fill:#B45309;">⚠ 함정 체크</text>
+      <text x="36" y="232" class="tbl-cell" fill="#78350F">증가율(%) vs %p 차이 구분, 전체 분모 변경 여부</text>
+    </g>
+
+    <!-- Branch 3: 속력·거리 -->
+    <g transform="translate(26, 330)" filter="url(#cardShadow)">
+      <rect width="458" height="270" rx="16" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.8"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 442 0 A 16 16 0 0 1 458 16 L 458 54 L 0 54 Z" fill="#D97706"/>
+      <!-- Icon: Speed gauge / arrow -->
+      <path d="M 18 35 A 15 15 0 0 1 48 35" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/>
+      <line x1="33" y1="35" x2="42" y2="23" stroke="#FEF3C7" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="33" cy="35" r="3" fill="#FFFFFF"/>
+      <text x="64" y="34" style="font-size:20px;font-weight:700;fill:#FFFFFF;">속력 · 거리</text>
+      <text x="438" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#FEF3C7;">거·속·시 · 열차통과</text>
+
+      <text x="22" y="84" style="font-size:13.5px;font-weight:700;fill:#B45309;">접근 순서</text>
+      <rect x="22" y="96" width="414" height="72" rx="10" fill="#FFFBEB"/>
+      <text x="36" y="122" class="tbl-cell-b" fill="#92400E">1. 단위 통일: km/h ↔ m/s (÷3.6, ×3.6)</text>
+      <text x="36" y="149" class="tbl-cell">2. 이동 구간별 거리·속력·시간 표로 정렬</text>
+
+      <rect x="22" y="182" width="414" height="68" rx="10" fill="#FEF2F2" stroke="#FECACA" stroke-width="1.2"/>
+      <text x="36" y="207" style="font-size:13px;font-weight:700;fill:#B91C1C;">⚠ 함정 체크</text>
+      <text x="36" y="232" class="tbl-cell" fill="#7F1D1D">왕복 평균속력은 <tspan font-weight="700">조화평균</tspan> 2v₁v₂ / (v₁+v₂) 사용!</text>
+    </g>
+
+    <!-- Branch 4: 일률·문제해결 -->
+    <g transform="translate(508, 330)" filter="url(#cardShadow)">
+      <rect width="458" height="270" rx="16" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.8"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 442 0 A 16 16 0 0 1 458 16 L 458 54 L 0 54 Z" fill="#4F46E5"/>
+      <!-- Icon: Grid/Table -->
+      <rect x="19" y="15" width="26" height="24" rx="3" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+      <line x1="19" y1="24" x2="45" y2="24" stroke="#FFFFFF" stroke-width="1.8"/>
+      <line x1="32" y1="15" x2="32" y2="39" stroke="#FFFFFF" stroke-width="1.8"/>
+      <text x="62" y="34" style="font-size:20px;font-weight:700;fill:#FFFFFF;">일률 · 문제해결</text>
+      <text x="438" y="33" text-anchor="end" style="font-size:12.5px;font-weight:600;fill:#E0E7FF;">작업량 · 조건추리</text>
+
+      <text x="22" y="84" style="font-size:13.5px;font-weight:700;fill:#4338CA;">접근 순서</text>
+      <rect x="22" y="96" width="414" height="72" rx="10" fill="#EEF2FF"/>
+      <text x="36" y="122" class="tbl-cell-b" fill="#312E81">1. 일률 합산: 1/a + 1/b (전체 일 = 1 기준)</text>
+      <text x="36" y="149" class="tbl-cell">2. 조건표 작성 → 확정 조건부터 채워 모순 제거</text>
+
+      <rect x="22" y="182" width="414" height="68" rx="10" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.2"/>
+      <text x="36" y="207" style="font-size:13px;font-weight:700;fill:#B45309;">⚠ 함정 체크</text>
+      <text x="36" y="232" class="tbl-cell" fill="#78350F">교대 작업 시 남은 일량·마지막 순서 마감 시간</text>
+    </g>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="540" y1="978" x2="540" y2="1018" stroke="#0F766E" stroke-width="4" marker-end="url(#arrowTeal)"/>
+
+  <!-- ================= STEP 3 ================= -->
+  <g transform="translate(84, 1028)" filter="url(#cardShadow)">
+    <rect width="912" height="128" rx="18" fill="#ECFDF5" stroke="#0F766E" stroke-width="2"/>
+    <rect x="26" y="26" width="84" height="30" rx="15" fill="#0F766E"/>
+    <text x="68" y="46" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">3단계</text>
+    <text x="128" y="50" style="font-size:24px;font-weight:700;fill:#0F172A;">선지 비교 · 역검산</text>
+    <text x="128" y="79" style="font-size:14.5px;font-weight:400;fill:#334155;">계산 끝난 직후 5초 점검으로 어이없는 실수를 막아요</text>
+    <!-- 3 Verification Pills -->
+    <g transform="translate(546, 30)">
+      <rect x="0" y="0" width="106" height="68" rx="12" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.5"/>
+      <text x="53" y="29" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#0F766E;">끝자리</text>
+      <text x="53" y="50" text-anchor="middle" class="formula-note">일의 자리 확인</text>
+
+      <rect x="118" y="0" width="106" height="68" rx="12" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.5"/>
+      <text x="171" y="29" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#0F766E;">부호·방향</text>
+      <text x="171" y="50" text-anchor="middle" class="formula-note">증가 / 감소 확인</text>
+
+      <rect x="236" y="0" width="106" height="68" rx="12" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.5"/>
+      <text x="289" y="29" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#0F766E;">최대 / 최소</text>
+      <text x="289" y="50" text-anchor="middle" class="formula-note">조건 재확인</text>
+    </g>
+  </g>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="540" y1="1158" x2="540" y2="1198" stroke="#DC2626" stroke-width="4" marker-end="url(#arrowRed)"/>
+
+  <!-- ================= STEP 4 ================= -->
+  <g transform="translate(84, 1208)" filter="url(#cardShadow)">
+    <rect width="912" height="142" rx="18" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
+    <rect x="26" y="26" width="84" height="30" rx="15" fill="#DC2626"/>
+    <text x="68" y="46" text-anchor="middle" style="font-size:14px;font-weight:700;fill:#FFFFFF;">4단계</text>
+    <text x="128" y="50" style="font-size:24px;font-weight:700;fill:#991B1B;">시간 관리 원칙 (손절 기준)</text>
+    <text x="128" y="84" style="font-size:16.5px;font-weight:700;fill:#1E293B;">“1분 안에 풀이 방향이 막히면 ★ 별표 표시 → 즉시 다음 문제로 이동”</text>
+    <text x="128" y="112" style="font-size:14px;font-weight:400;fill:#475569;">남은 시간에 별표 문제 중 계산이 짧은 문항부터 역순으로 회수해요</text>
+    <!-- Stopwatch Icon -->
+    <g transform="translate(806, 28)">
+      <circle cx="40" cy="44" r="34" fill="#FFFFFF" stroke="#DC2626" stroke-width="3"/>
+      <rect x="33" y="4" width="14" height="6" rx="2" fill="#DC2626"/>
+      <line x1="40" y1="44" x2="40" y2="22" stroke="#DC2626" stroke-width="3" stroke-linecap="round"/>
+      <line x1="40" y1="44" x2="56" y2="44" stroke="#991B1B" stroke-width="2.5" stroke-linecap="round"/>
+      <text x="40" y="67" text-anchor="middle" style="font-size:11px;font-weight:700;fill:#DC2626;">60초</text>
+    </g>
+  </g>
+
+  
+  <!-- Footer -->
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ NCS 수리 실전은 ‘정확도 × 속도’ 싸움: 함정 체크 4가지를 먼저 머릿속에 띄워요</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 학습 도식 · Vector Edition</text>
+
+</svg>

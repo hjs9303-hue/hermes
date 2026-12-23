@@ -1,0 +1,32 @@
+<script id="aa015-link-ratio">
+(function(){
+ var _re=null; /* 261221-MD0052B 다시 붙이기 예약은 하나만 둡니다 */
+ function _soon(ms){ if(_re)clearTimeout(_re); _re=setTimeout(function(){_re=null;run();},ms); }
+ function run(){
+  var _old=document.getElementById("aa015-link"); // 261220-MD2024F 실패한 안내만 걷어내고 다시 읽기
+  if(_old){ if(_old.dataset&&_old.dataset.aaState==="failed"&&_old.parentNode){_old.parentNode.removeChild(_old);}else return; }
+  var host=document.getElementById("data-freshness"); if(!host||!host.parentNode)return;
+  var det=document.createElement("details"); det.id="aa015-link";
+  det.style.cssText="margin:8px 0 0;padding:7px 10px;border:1px solid #d8d2c4;border-radius:10px;background:#fbfaf7;color:#4c473c;font-size:12px;line-height:1.5";
+  det.innerHTML="<summary style=\"cursor:pointer;font-weight:700\">결정·티켓 연결 비율</summary><div id=\"aa015-link-body\">읽는 중이에요.</div>";
+  host.parentNode.insertBefore(det,host.nextSibling);
+  var _ctl=null,_tm=null,_p=null; /* 261220-MD2346C 동기 오류여도 읽는 중으로 굳지 않아요 */
+  try{ _ctl=(window.AbortController?new AbortController():null); _tm=_ctl?setTimeout(function(){try{_ctl.abort()}catch(e){}},6000):null; /* 261220-MD2000E 읽는 중 멈춤 방지 */
+  _p=fetch("/static/data/decision_links.json",{cache:"no-store",signal:_ctl?_ctl.signal:undefined}); }catch(e){ _p=Promise.reject(e); }
+  Promise.resolve(_p).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){ if(_tm)clearTimeout(_tm); // 261220-MD2136B 본문 다 읽은 뒤에야 타이머 해제
+   if(!document.contains(det)){ _soon(0); return; } /* 261221-MD0052B 다시 붙이기 예약 하나만 */ // 261220-MD2119D 조회 중 갈렸으면 새 자리에 다시 붙어요
+   var b=document.getElementById("aa015-link-body"); if(!b)return;
+   function _n(v){return (typeof v==="number"&&isFinite(v)&&v>=0)?Math.round(v):null} // 261220-MD2305C 빈 값·참거짓·글자는 개수가 아니에요
+   if(!d||typeof d!=="object"||Array.isArray(d)||_n(d.decision_items)==null||_n(d.linked)==null||_n(d.unlinked)==null||_n(d.linked)+_n(d.unlinked)!==_n(d.decision_items)||typeof d.attach_ratio!=="number"||!isFinite(d.attach_ratio)){if(det.dataset)det.dataset.aaState="failed";b.textContent="연결 비율 자료를 아직 못 읽었어요.";return} // 261220-MD2305C-MD2024F 261221-MD0046D 합이 전체와 같을 때만 보여요
+   if(det.dataset)det.dataset.aaState="done"; // 261220-MD2024F 성공 뒤 중복 조회 방지
+   var _ratio=_n(d.decision_items)>0?Math.round(_n(d.linked)/_n(d.decision_items)*100):0; /* 261221-MD0057B 퍼센트는 건수로 다시 계산해요 */ // 261220-MD2305C
+   var _ga=(typeof d.generated_at==="string")?d.generated_at:""; var _gm=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(_ga); var _gok=false; if(_gm){var _gd=new Date(Date.UTC(+_gm[1],+_gm[2]-1,+_gm[3])); _gok=_gd.getUTCFullYear()===+_gm[1]&&_gd.getUTCMonth()===+_gm[2]-1&&_gd.getUTCDate()===+_gm[3]&&+_gm[4]<=23&&+_gm[5]<=59;} /* 261221-MD0058B 없는 날짜는 기준 시각이 아니에요 */
+   b.textContent="대화록 결정 "+_n(d.decision_items)+"건 중 티켓·증거 붙음 "+_n(d.linked)+"건 ("+_ratio+"%) · 미부착 "+_n(d.unlinked)+"건"+(_gok?" · 기준 "+_ga.slice(0,16).replace("T"," "):""); // 261220-MD2305C
+  }).catch(function(){ if(_tm)clearTimeout(_tm); if(!document.contains(det)) /* 261220-MD2136B */{ _soon(0); return; } /* 261221-MD0052B 다시 붙이기 예약 하나만 */ if(det.dataset)det.dataset.aaState="failed"; /* 261220-MD2119D */var b=document.getElementById("aa015-link-body"); if(b)b.textContent="연결 비율 자료를 아직 못 읽었어요.";}); // 261220-MD2024F
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",run);else run();
+ setTimeout(run,800); setTimeout(run,2500); // 261220-MD2024F 늦게 생긴 자리 재시도
+ window.addEventListener("kr:soft-refresh",function(){_soon(0)}); /* 261221-MD0052B 신호마다 쌓이지 않게 */ /* 261220-MD2000E 사라져도 재부착 */
+})();
+</script>
+<!-- 261220-MD1920C -->

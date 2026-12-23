@@ -1,0 +1,25 @@
+{
+  "goal_id": "P1_SCRIPT_PATH_DRIFT_FIX",
+  "task_id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-004",
+  "type": "verification_report",
+  "created_at": "2026-08-01T11:25:44.187137",
+  "summary": {
+    "patched_python_files": 25,
+    "deferred_files": [
+      "runtime_verify.py",
+      "service_health_checker.py",
+      "llm_proxy.py",
+      "registry_build.py"
+    ],
+    "cron_jobs_validated": 4,
+    "syntax_check": "pass",
+    "failed_systemd_units": 0,
+    "remaining_drift_files": 12
+  },
+  "evidence_files": [
+    "/home/fred9303/.hermes/scripts/task_queue/P1_SCRIPT_PATH_DRIFT_FIX_before_inventory.json",
+    "/home/fred9303/.hermes/scripts/task_queue/P1_SCRIPT_PATH_DRIFT_FIX_change_diff.json",
+    "/home/fred9303/.hermes/scripts/task_queue/P1_SCRIPT_PATH_DRIFT_FIX_cron_path_validation.json"
+  ],
+  "conclusion": "partial_success"
+}

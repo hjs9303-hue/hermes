@@ -1,0 +1,339 @@
+{
+  "schema_version": "1.0.0",
+  "document_id": "invest_app_risk_rules20_briefing_pack_261220",
+  "generated_at_kst": "2026-12-20T19:55:10+09:00",
+  "hard_policy": {
+    "mode": "READ_ONLY_CALC_ALERT",
+    "order_execution_enabled": false,
+    "trade_api_scope_allowed": false,
+    "write_endpoints_allowed": false,
+    "investment_advice_prohibited": true,
+    "auto_tune_thresholds_prohibited": true
+  },
+  "precision_policy": {
+    "currency_amounts": "Decimal string, 2 decimal places",
+    "ratios_and_percentages": "Decimal string, 4 decimal places",
+    "missing_value_rule": "0, NaN, null, '' are treated as MISSING (null), never coerced to 0"
+  },
+  "counts_verified": {
+    "risk_signal_rules_20": 20,
+    "severity_breakdown": {
+      "CRITICAL": 4,
+      "WARN": 10,
+      "INFO": 6
+    }
+  },
+  "risk_signal_rules_20": [
+    {
+      "id": "R01",
+      "category": "데이터신선도",
+      "trigger_condition": "장중 시세 수집 경과시간 초과",
+      "threshold": "> 15분",
+      "severity": "CRITICAL",
+      "evidence_fields": [
+        "quote.fetched_at",
+        "now_kst"
+      ],
+      "response_guidance": "계산치 참고 보류 배지 노출 및 재조회 안내"
+    },
+    {
+      "id": "R02",
+      "category": "데이터신선도",
+      "trigger_condition": "장 마감 종가 수집 경과시간 초과",
+      "threshold": "> 24시간",
+      "severity": "CRITICAL",
+      "evidence_fields": [
+        "close.fetched_at",
+        "market_calendar"
+      ],
+      "response_guidance": "전일 기준 데이터 아님을 상단에 명시"
+    },
+    {
+      "id": "R03",
+      "category": "데이터무결성",
+      "trigger_condition": "시세·환율·배당 응답값이 0/NaN/null/빈값",
+      "threshold": "missing_flag == true",
+      "severity": "WARN",
+      "evidence_fields": [
+        "metric.raw_value",
+        "metric.status"
+      ],
+      "response_guidance": "0으로 치환 금지, MISSING 표시 후 합산 제외"
+    },
+    {
+      "id": "R04",
+      "category": "환율리스크",
+      "trigger_condition": "USD/KRW 전일 대비 절대 변동률 급등·급락",
+      "threshold": ">= 0.0150 (1.50%)",
+      "severity": "WARN",
+      "evidence_fields": [
+        "fx.rate",
+        "fx.prev_close",
+        "fx.daily_change_ratio"
+      ],
+      "response_guidance": "달러 기준·원화 환산 수익률 병기 표시"
+    },
+    {
+      "id": "R05",
+      "category": "환율리스크",
+      "trigger_condition": "USD/KRW 최근 5영업일 누적 변동률 확대",
+      "threshold": ">= 0.0300 (3.00%)",
+      "severity": "WARN",
+      "evidence_fields": [
+        "fx.rate",
+        "fx.close_5d_ago"
+      ],
+      "response_guidance": "환율 기여분 분리 리포트 노출"
+    },
+    {
+      "id": "R06",
+      "category": "가격변동",
+      "trigger_condition": "추적 종목 일중/일간 급등",
+      "threshold": ">= +0.0500 (+5.00%)",
+      "severity": "WARN",
+      "evidence_fields": [
+        "ticker.change_ratio",
+        "ticker.volume_ratio"
+      ],
+      "response_guidance": "급등 원인 뉴스 원문 대조 링크 표시"
+    },
+    {
+      "id": "R07",
+      "category": "가격변동",
+      "trigger_condition": "추적 종목 일중/일간 급락",
+      "threshold": "<= -0.0500 (-5.00%)",
+      "severity": "CRITICAL",
+      "evidence_fields": [
+        "ticker.change_ratio",
+        "ticker.volume_ratio"
+      ],
+      "response_guidance": "하락 원인·공시 확인 배지 노출(매매 지시 없음)"
+    },
+    {
+      "id": "R08",
+      "category": "거래량이상",
+      "trigger_condition": "당일 거래량이 20일 평균 대비 급증",
+      "threshold": ">= 2.5000 (2.5배)",
+      "severity": "INFO",
+      "evidence_fields": [
+        "ticker.volume",
+        "ticker.vol_sma20"
+      ],
+      "response_guidance": "이례 거래량 참고 태그 부여"
+    },
+    {
+      "id": "R09",
+      "category": "낙폭관리",
+      "trigger_condition": "보유 종목 52주 고점 대비 낙폭 심화",
+      "threshold": "<= -0.2000 (-20.00%)",
+      "severity": "WARN",
+      "evidence_fields": [
+        "ticker.price",
+        "ticker.high_52w"
+      ],
+      "response_guidance": "고점 대비 괴리 수치 요약 표시"
+    },
+    {
+      "id": "R10",
+      "category": "비중분산",
+      "trigger_condition": "단일 종목 비중 목표치 이탈",
+      "threshold": "|actual - target| >= 0.0500 (5%p)",
+      "severity": "WARN",
+      "evidence_fields": [
+        "position.weight",
+        "policy.target_weight"
+      ],
+      "response_guidance": "분산 이탈 수치 막대 카드 표시"
+    },
+    {
+      "id": "R11",
+      "category": "비중분산",
+      "trigger_condition": "단일 섹터/자산군 집중도 과다",
+      "threshold": ">= 0.4000 (40.00%)",
+      "severity": "WARN",
+      "evidence_fields": [
+        "sector.weight",
+        "policy.max_sector_weight"
+      ],
+      "response_guidance": "섹터 집중 현황 알림(자동 주문 불가)"
+    },
+    {
+      "id": "R12",
+      "category": "무매법지표",
+      "trigger_condition": "무매법 진행 회차 T 상한 근접",
+      "threshold": "t_value / max_t >= 0.8000",
+      "severity": "INFO",
+      "evidence_fields": [
+        "mumae.t_value",
+        "mumae.max_t",
+        "mumae.avg_cost_usd"
+      ],
+      "response_guidance": "잔여 분할 회차·평단 괴리율 표시"
+    },
+    {
+      "id": "R13",
+      "category": "VR지표",
+      "trigger_condition": "VR 평가액이 하단 밴드 이탈",
+      "threshold": "eval_usd < band_lower_usd",
+      "severity": "INFO",
+      "evidence_fields": [
+        "vr.eval_usd",
+        "vr.band_lower_usd",
+        "vr.pool_usd"
+      ],
+      "response_guidance": "밴드 하단 괴리 금액·비율만 객관 표기"
+    },
+    {
+      "id": "R14",
+      "category": "VR지표",
+      "trigger_condition": "VR 평가액이 상단 밴드 이탈",
+      "threshold": "eval_usd > band_upper_usd",
+      "severity": "INFO",
+      "evidence_fields": [
+        "vr.eval_usd",
+        "vr.band_upper_usd",
+        "vr.pool_usd"
+      ],
+      "response_guidance": "밴드 상단 괴리 금액·비율만 객관 표기"
+    },
+    {
+      "id": "R15",
+      "category": "VR지표",
+      "trigger_condition": "VR 현금 Pool 잔고 비율 하한 접근",
+      "threshold": "pool_ratio < 0.1500 (15.00%)",
+      "severity": "WARN",
+      "evidence_fields": [
+        "vr.pool_usd",
+        "vr.eval_usd"
+      ],
+      "response_guidance": "Pool 여력 축소 경고 표시"
+    },
+    {
+      "id": "R16",
+      "category": "배당지표",
+      "trigger_condition": "보유 종목 배당 삭감/무배당 공시 탐지",
+      "threshold": "div_change_ratio < -0.1000",
+      "severity": "WARN",
+      "evidence_fields": [
+        "dividend.prev_amount",
+        "dividend.new_amount",
+        "news.source_url"
+      ],
+      "response_guidance": "공시 원문 대조 배지 부착"
+    },
+    {
+      "id": "R17",
+      "category": "배당지표",
+      "trigger_condition": "배당락일(Ex-Date) 임박",
+      "threshold": "days_to_ex_date <= 3",
+      "severity": "INFO",
+      "evidence_fields": [
+        "dividend.next_ex_date",
+        "now_kst"
+      ],
+      "response_guidance": "일정 알림 카드 표시"
+    },
+    {
+      "id": "R18",
+      "category": "뉴스검증",
+      "trigger_condition": "텔레그램 단일 채널발 수치 뉴스 미검증",
+      "threshold": "official_corroboration_count == 0",
+      "severity": "INFO",
+      "evidence_fields": [
+        "news.signal_id",
+        "news.verification_status"
+      ],
+      "response_guidance": "'원문 대조 필요' 라벨 강제 유지"
+    },
+    {
+      "id": "R19",
+      "category": "뉴스충돌",
+      "trigger_condition": "뉴스 감성/사실 요약이 공시/가격과 역방향 괴리",
+      "threshold": "conflict_flag == true",
+      "severity": "WARN",
+      "evidence_fields": [
+        "news.published_at_kst",
+        "ticker.change_ratio",
+        "filing.url"
+      ],
+      "response_guidance": "양쪽 출처 병렬 표시, 단정 결론 보류"
+    },
+    {
+      "id": "R20",
+      "category": "보안가드",
+      "trigger_condition": "주문/매매 키워드·쓰기 스코프 감지",
+      "threshold": "order_scope_detected == true",
+      "severity": "CRITICAL",
+      "evidence_fields": [
+        "runtime.allowed_methods",
+        "key.scope_flags"
+      ],
+      "response_guidance": "빌드·알림 파이프라인 즉시 차단(영구 Read-Only)"
+    }
+  ],
+  "morning_30s_briefing_template": {
+    "schema_version": "1.0.0",
+    "mode": "READ_ONLY_CALC_ALERT",
+    "order_execution_enabled": false,
+    "generated_at_kst": "미확인",
+    "stale_data_guard": {
+      "is_stale": true,
+      "intraday_max_age_minutes": 15,
+      "eod_max_age_hours": 24,
+      "guard_action": "참고 보류 배지 노출"
+    },
+    "tier1_conclusion": {
+      "headline": "미확인(실측 수집 전 템플릿)",
+      "read_time_target_sec": 30,
+      "triggered_rule_ids": []
+    },
+    "tier2_reasons": [],
+    "tier3_details": {
+      "fx_usd_krw": {
+        "rate": null,
+        "daily_change_ratio": null,
+        "fetched_at": null,
+        "status": "MISSING"
+      },
+      "mumae_summary": {
+        "t_value": null,
+        "max_t": null,
+        "avg_cost_usd": null,
+        "drawdown_ratio": null,
+        "status": "MISSING"
+      },
+      "vr_summary": {
+        "eval_usd": null,
+        "pool_usd": null,
+        "band_lower_usd": null,
+        "band_upper_usd": null,
+        "status": "MISSING"
+      },
+      "dividend_summary": {
+        "annual_est_usd": null,
+        "yield_on_cost_ratio": null,
+        "next_ex_date": "미확인",
+        "status": "MISSING"
+      },
+      "news_signals": []
+    },
+    "outcome_tracking_slots": {
+      "tracker_module": "decision_outcome_tracker.py",
+      "d_plus_3": {
+        "target_date": "미확인",
+        "status": "PENDING",
+        "actual_change_ratio": null
+      },
+      "d_plus_7": {
+        "target_date": "미확인",
+        "status": "PENDING",
+        "actual_change_ratio": null
+      },
+      "d_plus_30": {
+        "target_date": "미확인",
+        "status": "PENDING",
+        "actual_change_ratio": null
+      }
+    }
+  }
+}

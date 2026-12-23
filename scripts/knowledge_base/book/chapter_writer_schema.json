@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "chapter_index": {"type": "integer", "minimum": 1},
+    "title": {"type": "string"},
+    "problem": {"type": "string"},
+    "reasoning": {"type": "string"},
+    "actual_cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "case": {"type": "string"},
+          "source_cards": {"type": "array", "items": {"type": "string"}}
+        },
+        "required": ["case", "source_cards"],
+        "additionalProperties": false
+      }
+    },
+    "explanation": {"type": "string"},
+    "limitations": {"type": "string"},
+    "application": {"type": "string"},
+    "connection": {"type": "string"},
+    "review_question": {"type": "string"},
+    "source_cards": {"type": "array", "items": {"type": "string"}},
+    "educational_example": {"type": "string"},
+    "educational_example_is_ai": {"type": "boolean"}
+  },
+  "required": ["chapter_index", "title", "problem", "reasoning", "actual_cases", "explanation", "limitations", "application", "connection", "review_question", "source_cards", "educational_example", "educational_example_is_ai"],
+  "additionalProperties": false
+}

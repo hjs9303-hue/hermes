@@ -1,0 +1,170 @@
+<script>
+(function(){
+  // 261221-MD0021D: 이름 칸이 {name:...} 같은 덩어리여도 "[object Object]" 대신 읽을 글자를 고른다
+  function _txt(v){ /* 261221-MD0062B 공백·무한 숫자·참값은 읽을 글자가 아니에요 */
+    if(v===null||v===undefined||typeof v==="boolean") return "";
+    if(typeof v==="number") return isFinite(v) ? String(v) : "";
+    if(typeof v==="object"){
+      var _k=["name","title","label","project","text","id"];
+      for(var _i=0;_i<_k.length;_i++){ var _v=v[_k[_i]]; if(typeof _v==="string"&&_v.trim()) return _v.trim(); if(typeof _v==="number"&&isFinite(_v)) return String(_v); }
+      if(Array.isArray(v)) return v.map(_txt).filter(Boolean).join(" ");
+      return "";
+    }
+    return String(v).trim();
+  }
+  function esc(s){return _txt(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+  function _setHtml(el,html){if(el&&el._lastHtml261220_11!==html){el._lastHtml261220_11=html;el.innerHTML=html;}} /* 261220-11 무변경 재그리기 막기 */
+  function _setText(el,txt){if(el&&el.textContent!==txt)el.textContent=txt;} /* 261220-11 */
+  function _bt(v){return (typeof v==="boolean")?"":_txt(v)} // 261221-MD0041C 참값은 읽을 글자가 아니에요
+  function _grp(p){return _bt(p&&p.app_group)||"기타"} // 261221-MD0021D 261221-MD0041C /* 261221-MD0062B */
+  function _num(v){return (typeof v==="number"&&isFinite(v)&&v>=0)?Math.round(v):0} // 261220-MD2305D 빈 값·참거짓·글자는 개수가 아니에요
+  var APP_ORDER=["전체","뮤직","투자","뉴스","공부","협업","교번","업무메뉴얼","대시보드","기타"];
+  var curApp="전체", curProjIdx=-1, curProjKey="", curStateFilter="전체", allProjects=[], totalCount=0; // 261220-MD2126D 선택은 순번이 아니라 프로젝트로 기억해요
+  function projKey(p){return p?(_grp(p)+"|"+_bt(p.project)):""} // 261221-MD0041C
+
+  function badgeBtn(idx, stKey, label, cnt, bg, fg){
+    var active=(curProjIdx===idx && curStateFilter===stKey);
+    var ring=active?'outline:2px solid '+fg+';outline-offset:1px;font-weight:700;':'';
+    return '<button type="button" class="proj-st-badge" data-proj-idx="'+idx+'" data-proj-st="'+esc(stKey)+'" '
+      +'style="display:inline-flex;align-items:center;gap:3px;padding:3px 8px;border-radius:999px;border:1px solid '+bg+';background:'+bg+';color:'+fg+';font-size:11px;cursor:pointer;line-height:1.3;'+ring+'">'
+      +esc(label)+' <b>'+cnt+'</b></button>';
+  }
+
+  function renderDetail(){
+    var box=document.getElementById("proj-recent");
+    if(!box) return; // 261220-MD1910C
+    if(curProjIdx<0 || !allProjects[curProjIdx]){ _setHtml(box,""); return; }
+    var p=allProjects[curProjIdx];
+    var _rawItems=Array.isArray(p.items)&&p.items.length?p.items:(Array.isArray(p.recent)?p.recent:[]); // 261220-MD1854D
+    var items=_rawItems.filter(function(r){return r&&typeof r==="object";});
+    var filtered=items.filter(function(r){
+      if(curStateFilter==="전체") return true;
+      if(curStateFilter==="막힘") return !!(r.blocked || r.state==="보류");
+      if(curStateFilter==="멈춤") return !!r.stalled;
+      return r.state===curStateFilter;
+    });
+    var _repId=(p.rep&&typeof p.rep==="object"&&typeof p.rep.id!=="boolean")?_txt(p.rep.id).trim():""; // 261221-MD0040B 대표는 읽을 글자가 있을 때만 보여요
+    var repHtml=_repId
+      ? '<span style="display:inline-block;padding:2px 7px;border-radius:999px;background:var(--cc-blue-bg);color:var(--cc-blue);font-size:11px;margin-left:6px">대표 '+esc(_repId)+'</span>' /* 261221-MD0040B */
+      : '<span style="display:inline-block;padding:2px 7px;border-radius:999px;background:var(--cc-soft);color:var(--cc-muted);font-size:11px;margin-left:6px">대표 미지정</span>';
+    var head='<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--cc-line,#ccc);border-radius:10px;background:var(--cc-card,#fff)">'
+      +'<div style="font-size:13px"><b>'+esc(_bt(p.project))+'</b> <!-- 261221-MD0041C --> · <span>'+esc(curStateFilter)+' ('+filtered.length+'건)</span>'+repHtml+'</div>'
+      +'<button type="button" id="proj-detail-close" style="padding:2px 8px;border:1px solid var(--cc-line,#ccc);border-radius:6px;background:transparent;color:inherit;font-size:11px;cursor:pointer">닫기</button>';
+    if(!filtered.length){
+      _setHtml(box,head+'<div style="width:100%;font-size:12px;opacity:.75;margin-top:6px">선택한 상태('+esc(curStateFilter)+') 티켓이 없어요.</div></div>');
+    } else {
+      var rows=filtered.slice(0,20).map(function(r){
+        var tags='';
+        if(r.is_rep) tags+=' <span style="padding:1px 5px;border-radius:4px;background:var(--cc-blue-bg);color:var(--cc-blue);font-size:10px">대표</span>';
+        if(r.stalled) tags+=' <span style="padding:1px 5px;border-radius:4px;background:var(--cc-red-bg);color:var(--cc-red);font-size:10px">멈춤 30분+</span>';
+        var _dep=(typeof r.depends_on==="boolean")?"":_txt(r.depends_on).trim(); if(_dep){ // 261221-MD0040B 선행은 읽을 글자만 배지로 보여요 261221-MD0040B
+          tags+=' <span style="padding:1px 5px;border-radius:4px;background:'+(r.dep_done?'var(--cc-green-bg);color:var(--cc-green)':'var(--cc-amber-bg);color:var(--cc-amber)')+';font-size:10px">선행 '+esc(_dep)+(r.dep_done?' 완료':' 대기')+'</span>';
+        }
+        var _br=(typeof r.blocked_reason==="boolean")?"":_txt(r.blocked_reason).slice(0,24); if(_br) tags+=' <span style="padding:1px 5px;border-radius:4px;background:var(--cc-soft);color:var(--cc-ink);font-size:10px">'+esc(_br)+'</span>'; // 261221-MD0039B 막힘 이유는 읽을 글자만 보여요 261221-MD0039B
+        return '<li style="margin:4px 0;font-size:12px;line-height:1.4;overflow-wrap:anywhere">['+esc(_bt(r.state))+'] <code>'+esc(_bt(r.id))+'</code> '+esc(_bt(r.title))+tags+'</li>'; // 261221-MD0041C
+      }).join("");
+      _setHtml(box,head+'<ul style="width:100%;margin:6px 0 0;padding-left:18px">'+rows+'</ul></div>');
+    }
+    var cb=document.getElementById("proj-detail-close");
+    if(cb&&!cb._bound261220_11){cb._bound261220_11=1; cb.addEventListener("click",function(){curProjIdx=-1;curProjKey="";curStateFilter="전체";renderList();renderDetail();});} // 261220-11 중복 바인딩 막기
+  }
+
+  function renderAppFilter(){
+    var fbox=document.getElementById("proj-app-filter");
+    if(!fbox) return;
+    var present={};
+    (Array.isArray(allProjects)?allProjects:[]).forEach(function(p){if(p&&typeof p==="object")present[_grp(p)]=true;}); // 261220-MD1910C
+    var tabs=APP_ORDER.filter(function(a){return a==="전체" || present[a];});
+    var _fHtml=tabs.map(function(a){
+      var on=(a===curApp);
+      return '<button type="button" class="proj-app-btn" data-app="'+esc(a)+'" style="padding:4px 9px;border-radius:999px;border:1px solid '+(on?'#2563eb':'var(--cc-line,#ccc)')+';background:'+(on?'#2563eb':'var(--cc-card,#fff)')+';color:'+(on?'#fff':'inherit')+';font-size:11px;cursor:pointer">'+esc(a)+'</button>';
+    }).join("");
+    if(fbox._lastHtml261220_11===_fHtml) return; _setHtml(fbox,_fHtml); /* 261220-11 */
+    fbox.querySelectorAll(".proj-app-btn").forEach(function(b){
+      b.addEventListener("click",function(){
+        curApp=b.getAttribute("data-app")||"전체";
+        curProjIdx=-1; curProjKey=""; curStateFilter="전체"; // 261220-MD2126D
+        renderAppFilter(); renderList(); renderDetail();
+      });
+    });
+  }
+
+  function renderList(){
+    var _projects=Array.isArray(allProjects)?allProjects:[]; // 261220-MD1854D
+    var list=_projects.map(function(p,i){return {p:p,i:i};}).filter(function(x){return x.p&&typeof x.p==="object";}).filter(function(x){
+      return curApp==="전체" || _grp(x.p)===curApp;
+    });
+    var seg=function(n,tot,c){var _t=_num(tot);var w=_t?Math.min(100,_num(n)/_t*100):0;return w>0?'<span style="display:block;height:100%;width:'+w+'%;background:'+c+'"></span>':''}; // 261220-MD2305D 막대가 전체를 넘지 않아요
+    var html=list.map(function(x){
+      var p=x.p, i=x.i;
+      var done=(typeof p.progress_pct==="number"&&isFinite(p.progress_pct))?Math.max(0,Math.min(100,Math.round(p.progress_pct))):(_num(p.total)?Math.min(100,Math.round(_num(p["완료"])/_num(p.total)*100)):0); // 261220-MD2305D 진행률은 100을 넘지 않아요
+      var blocked=(typeof p["막힘"]==="number"&&isFinite(p["막힘"]))?_num(p["막힘"]):_num(p["보류"]); // 261220-MD1910C
+      var stalled=_num(p["멈춤"]); // 261220-MD1910C
+      var depCnt=_num(p.dep_count); // 261220-MD1910C
+      var _repId=(p.rep&&typeof p.rep==="object"&&typeof p.rep.id!=="boolean")?_txt(p.rep.id).trim():""; // 261221-MD0040B
+      var repTag=_repId
+        ? '<span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--cc-blue-bg);color:var(--cc-blue)">대표 '+esc(_repId)+'</span>' /* 261221-MD0040B */
+        : '<span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--cc-soft);color:var(--cc-muted)">대표 미지정</span>';
+      var depTag=depCnt>0?'<span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--cc-amber-bg);color:var(--cc-amber)">선행연결 '+depCnt+'</span>':'';
+      var stallBadge=stalled>0?badgeBtn(i,"멈춤","멈춤",stalled,"var(--cc-red-bg)","var(--cc-red)"):'';
+      return '<div style="margin:6px 0;padding:10px;border:1px solid var(--cc-line,#ccc);border-radius:10px;background:var(--cc-card,#fff);box-sizing:border-box">'
+        +'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">'
+        +'<button type="button" data-proj="'+i+'" style="border:0;background:transparent;color:inherit;padding:0;font-size:14px;font-weight:700;cursor:pointer;text-align:left">'+esc(_bt(p.project))+' <!-- 261221-MD0041C --> <span style="font-weight:400;font-size:11px;opacity:.7">('+esc(_grp(p))+')</span></button>'
+        +'<span style="font-size:12px"><b>진행률 '+done+'%</b> · '+_num(p.total)+'건</span></div>'
+        +'<div style="display:flex;gap:5px;flex-wrap:wrap;margin:5px 0">'+repTag+depTag+'</div>'
+        +'<div class="proj-progress-bar" role="progressbar" aria-label="프로젝트 진행 막대" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+done+'" title="완료 '+ _num(p["완료"]) +' · 진행 '+_num(p["진행중"])+' · 대기 '+_num(p["대기"])+' · 보류 '+_num(p["보류"])+'" style="display:flex;height:9px;border-radius:5px;overflow:hidden;background:rgba(127,127,127,.16);margin:6px 0">'
+        +seg(p["완료"],p.total,"#15803d")+seg(p["진행중"],p.total,"#2563eb")+seg(p["대기"],p.total,"#d97706")+seg(p["보류"],p.total,"#6b7280")+'</div>'
+        +'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">'
+        +badgeBtn(i,"대기","대기",_num(p["대기"]),"var(--cc-amber-bg)","var(--cc-amber)")
+        +badgeBtn(i,"진행중","진행",_num(p["진행중"]),"var(--cc-blue-bg)","var(--cc-blue)")
+        +badgeBtn(i,"막힘","막힘",blocked,"var(--cc-soft)","var(--cc-ink)")
+        +stallBadge
+        +badgeBtn(i,"완료","완료",_num(p["완료"]),"var(--cc-green-bg)","var(--cc-green)")
+        +'</div></div>';
+    }).join("");
+    var _pl=document.getElementById("proj-list"); var _plHtml=html||'<div class="empty">표시할 프로젝트가 없어요</div>'; if(_pl&&_pl._lastHtml261220_11===_plHtml) return; _setHtml(_pl,_plHtml); /* 261220-11 무변경이면 목록·리스너 재그리기 생략 */
+    document.querySelectorAll("[data-proj]").forEach(function(btn){
+      btn.addEventListener("click",function(){
+        var _pj=(btn.getAttribute("data-proj")||"").trim(); if(!/^\d+$/.test(_pj)) return; curProjIdx=Number(_pj); /* 261221-MD0068A 빈 프로젝트 순번이 0번으로 둔갑해 첫 프로젝트가 골라지던 것 방지 */
+        curProjKey=projKey(allProjects[curProjIdx]); // 261220-MD2126D
+        curStateFilter="전체";
+        renderList(); renderDetail();
+      });
+    });
+    document.querySelectorAll(".proj-st-badge").forEach(function(btn){
+      btn.addEventListener("click",function(){
+        var _pi=(btn.getAttribute("data-proj-idx")||"").trim(); if(!/^\d+$/.test(_pi)) return; var idx=Number(_pi); /* 261221-MD0068A */
+        var st=btn.getAttribute("data-proj-st")||"전체";
+        if(curProjIdx===idx && curStateFilter===st){ curStateFilter="전체"; }
+        else { curProjIdx=idx; curProjKey=projKey(allProjects[idx]); curStateFilter=st; } // 261220-MD2126D
+        renderList(); renderDetail();
+      });
+    });
+  }
+
+  var _projSeq=0; // 261220-MD2006C 겹친 조회 순서
+  function loadProjects(){
+    var _my=++_projSeq;
+    var _ctl=null,_tm=null,_p=null; /* 261220-MD2366C 동기 오류여도 실패 안내 길로 가요 */
+    try{ _ctl=(window.AbortController?new AbortController():null);
+    _tm=_ctl?setTimeout(function(){try{_ctl.abort()}catch(e){}},8000):null; // 261220-MD2006C 시간 제한
+    _p=fetch("/api/projects",{cache:"no-store",signal:_ctl?_ctl.signal:undefined}); }catch(e){ _p=Promise.reject(e); }
+    Promise.resolve(_p).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){ if(_tm)clearTimeout(_tm); /* 261220-MD2146A 본문 다 읽은 뒤에야 타이머 해제 */ /* 261220-MD2366C */
+      if(_my!==_projSeq)return;
+      allProjects=(d&&Array.isArray(d.projects))?d.projects.filter(function(p){return p&&typeof p==="object";}):[];
+      totalCount=(d&&typeof d.total==="number"&&isFinite(d.total)&&d.total>=0)?Math.round(d.total):allProjects.length;
+      var _pc=document.getElementById("proj-count"); _setText(_pc,"전체 "+totalCount+"건 · "+allProjects.length+"개 프로젝트"); /* 261220-11 */
+      if(curProjKey){ var _found=-1; for(var _i=0;_i<allProjects.length;_i++){ if(projKey(allProjects[_i])===curProjKey){_found=_i;break;} } if(_found>=0){curProjIdx=_found;}else{curProjIdx=-1;curProjKey="";curStateFilter="전체";} } // 261220-MD2126D 순서 바뀌어도 같은 프로젝트 유지
+      else if(curProjIdx>=allProjects.length){curProjIdx=-1;curStateFilter="전체";} // 261220-MD2038F 범위 밖 선택 초기화
+      renderAppFilter();
+      renderList();
+      renderDetail(); // 261220-MD2038F 상세도 새 자료로
+    }).catch(function(){if(_tm)clearTimeout(_tm);if(_my!==_projSeq)return;if(allProjects.length)return;var _pl2=document.getElementById("proj-list"); _setHtml(_pl2,'<div class="empty">프로젝트 현황을 못 불러왔어요</div>')}); // 261220-MD2038F 실패해도 옛 목록 유지
+  }
+  var _projQ=false; /* 261221-MD0053B 다시 읽기 예약은 한 개만 */
+  loadProjects();
+  window.addEventListener('kr:soft-refresh',function(){if(_projQ)return;_projQ=true;setTimeout(function(){_projQ=false;loadProjects();},0);}); // 261220-MD2006C 새로고침 뒤 최신 현황 /* 261221-MD0053B 신호가 몰려도 한 번만 다시 읽어요 */
+})();
+</script>
+<!-- 261220-MD1910C -->
+<!-- 261220-MD2006C -->

@@ -1,0 +1,27 @@
+== news_digest light attr=light scrollW=390/390 weak=2
+  1.02:1 need4.5 #fbf8f2 on #faf6ef 18px [button] . # '★' 
+  2.43:1 need4.5 #94a3b8 on #faf9f5 16px [입력안내] . #home-news-search-input ' 뉴스 검색 (키워드/종목/내용)...' 
+== news_brief light attr=light scrollW=390/390 weak=0
+== news_digest dark attr=dark scrollW=390/390 weak=0
+Traceback (most recent call last):
+  File "/tmp/read_din/audit3.py", line 8, in <module>
+    run(b,theme,view,"http://127.0.0.1:8082/",prep=f"()=>{{if(window.switchTab)switchTab('tab-briefing');if(window.showNewsMode)showNewsMode('{mode}');}}")
+    ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 19, in run
+  File "/home/fred9303/.local/lib/python3.14/site-packages/playwright/sync_api/_generated.py", line 15212, in close
+    return mapping.from_maybe_impl(self._sync(self._impl_obj.close(reason=reason)))
+                                   ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/fred9303/.local/lib/python3.14/site-packages/playwright/_impl/_sync_base.py", line 115, in _sync
+    return task.result()
+           ~~~~~~~~~~~^^
+  File "/home/fred9303/.local/lib/python3.14/site-packages/playwright/_impl/_browser_context.py", line 585, in close
+    await self._channel.send("close", None, {"reason": reason})
+  File "/home/fred9303/.local/lib/python3.14/site-packages/playwright/_impl/_connection.py", line 69, in send
+    return await self._connection.wrap_api_call(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+    )
+    ^
+  File "/home/fred9303/.local/lib/python3.14/site-packages/playwright/_impl/_connection.py", line 563, in wrap_api_call
+    raise rewrite_error(error, f"{parsed_st['apiName']}: {error}") from None
+playwright._impl._errors.Error: BrowserContext.close: Protocol error (Target.disposeBrowserContext): Failed to find context with id F9F3067375D10A65961E51C5B86FAD74

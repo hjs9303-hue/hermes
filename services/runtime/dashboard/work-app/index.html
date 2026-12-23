@@ -1,0 +1,2301 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#faf9f5">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="업무 매뉴얼">
+<title>업무 매뉴얼</title>
+<link rel="manifest" href="/work-app/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/work-app/img/work-icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/work-app/img/work-icon-192.png">
+<link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#faf9f5; --bg-soft:#f2f0e9; --card:#ffffff; --line:#e9e3d7;
+  --ink:#2b2822; --ink-2:#4f4a41; --muted:#655e52;
+  --clay:#9c4f2e; --clay-soft:#f6ece4;
+  --teal:#3d6b5e; --teal-soft:#e7f0ec;
+  --amber:#85600f; --amber-soft:#f8f0da;
+  --red:#a63d3d; --red-soft:#f8e8e8;
+  --blue:#46648f; --blue-soft:#e9eef7;
+  --purple:#6f558a; --purple-soft:#f0ebf6;
+  --nav-bg:rgba(250,249,245,.94);
+  color-scheme:light;
+  --radius:20px;
+  --on-accent:#fff;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg); color:var(--ink);
+  font-family:'Pretendard','Gowun Dodum',-apple-system,system-ui,sans-serif;
+  line-height:1.6; -webkit-font-smoothing:antialiased;
+  padding-bottom:84px;
+}
+.app{max-width:560px;margin:0 auto;padding:0 18px}
+
+/* header */
+.top{padding:26px 4px 10px}
+.top h1{font-family:'Gowun Batang',serif;font-size:25px;margin:0 0 4px;letter-spacing:-.01em}
+.top p{margin:0;color:var(--muted);font-size:13.5px}
+
+/* search */
+.search-wrap{position:sticky;top:0;z-index:20;background:linear-gradient(var(--bg) 70%,transparent);padding:12px 0 14px}
+.search{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 16px;box-shadow:0 1px 2px rgba(0,0,0,.02)}
+.search input{border:0;outline:0;flex:1;font-size:16px;min-width:0;background:transparent;color:var(--ink);font-family:inherit}
+.search input::placeholder{color:var(--muted);opacity:1}
+.lock-in::placeholder{color:var(--muted);opacity:1}
+.search svg{flex:none;color:var(--muted)}
+
+/* tabs */
+.tabs{display:flex;gap:8px;overflow-x:auto;padding:2px 0 18px;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:none;border:1px solid var(--line);background:var(--card);color:var(--ink-2);
+  font-size:13.5px;font-weight:600;padding:9px 16px;border-radius:999px;cursor:pointer;
+  transition:all .15s;font-family:inherit;white-space:nowrap}
+.tab.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+
+/* section title */
+.sec-title{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;margin:6px 4px 12px}
+
+/* day list */
+.list{display:flex;flex-direction:column;gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;cursor:pointer;transition:transform .12s, box-shadow .12s;box-shadow:0 1px 2px rgba(0,0,0,.02)}
+.card:active{transform:scale(.99)}
+.card-row{display:flex;align-items:center;gap:14px}
+.badge{flex:none;width:46px;height:46px;border-radius:14px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;font-family:'Gowun Batang',serif}
+.badge.basic{background:var(--teal-soft);color:var(--teal)}
+.badge.equip{background:var(--blue-soft);color:var(--blue)}
+.badge.fault{background:var(--clay-soft);color:var(--clay)}
+.badge.emg{background:var(--red-soft);color:var(--red)}
+.card-main{flex:1;min-width:0}
+.card-main .t{font-weight:700;font-size:15.5px;margin:0 0 2px}
+.card-main .s{color:var(--muted);font-size:13px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chev{flex:none;color:var(--muted)}
+
+/* detail */
+.detail{display:none}
+.detail.show{display:block}
+.back{display:inline-flex;align-items:center;gap:6px;color:var(--ink-2);font-size:14px;font-weight:600;cursor:pointer;padding:6px 0 14px;border:0;background:none;font-family:inherit}
+.detail-head{padding:6px 4px 18px}
+.detail-head .cat{font-size:12px;font-weight:700;letter-spacing:.04em;margin-bottom:8px}
+.detail-head h2{font-family:'Gowun Batang',serif;font-size:23px;margin:0}
+.pt{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:10px;font-size:14.5px;color:var(--ink-2);display:flex;gap:12px}
+.pt .dot{flex:none;width:7px;height:7px;border-radius:50%;margin-top:8px;background:var(--clay)}
+.pt b{color:var(--ink);font-weight:700}
+
+/* glossary */
+.g-item{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px 17px;margin-bottom:10px}
+.g-term{font-weight:800;font-size:16px;color:var(--clay);margin-bottom:2px}
+.g-full{font-size:12.5px;color:var(--muted);margin-bottom:6px}
+.g-easy{font-size:14.5px;color:var(--ink-2)}
+
+/* fault cards */
+.f-item{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px 17px;margin-bottom:10px}
+.f-top{display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+.f-sys{background:var(--clay);color:var(--on-accent);font-size:12.5px;font-weight:700;padding:4px 11px;border-radius:9px}
+.f-sym{color:var(--muted);font-size:13px}
+.f-act{font-size:14.5px;color:var(--ink-2);line-height:1.62}
+
+/* emergency */
+.e-item{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px 17px;margin-bottom:10px;border-left:4px solid var(--red)}
+.e-item .e-t{font-weight:800;font-size:16px;margin-bottom:6px}
+.e-item .e-f{font-size:14.5px;color:var(--ink-2)}
+
+/* bottom nav */
+.nav{position:fixed;bottom:0;left:0;right:0;z-index:30;background:var(--nav-bg);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
+.nav-in{max-width:560px;margin:0 auto;display:flex;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+.nav button{flex:1;min-width:0;border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 0;color:var(--muted);font-size:10.5px;white-space:nowrap;font-weight:600;cursor:pointer;font-family:inherit;transition:color .15s}
+.nav button.on{color:var(--clay)}
+.nav button svg{width:22px;height:22px}
+
+.empty{text-align:center;color:var(--muted);font-size:14px;padding:40px 0}
+.teach{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px 18px;margin-bottom:12px}
+.teach-lbl{font-size:13px;font-weight:800;letter-spacing:.02em;margin-bottom:8px}
+.teach-body{font-size:15px;color:var(--ink-2);line-height:1.68}
+.teach.how .pt{margin-bottom:8px;background:var(--bg-soft);border:0}
+.teach.how .pt:last-child{margin-bottom:0}
+.sysimg{width:100%;border-radius:12px;display:block;margin:2px 0 8px;border:1px solid var(--line)}
+.imgcap{font-size:12.5px;color:var(--muted);text-align:center}
+.memo-big{font-size:16px;font-weight:800;color:var(--ink);line-height:1.55}
+.teach.memo{background:var(--amber-soft);border-color:var(--line)}
+.mcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px 17px;margin-bottom:10px;cursor:pointer;transition:.15s}
+.mcard-top{display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+.mcat{background:var(--bg-soft);color:var(--muted);font-size:12px;font-weight:700;padding:3px 9px;border-radius:8px}
+.mtitle{font-weight:800;font-size:15.5px}
+.mmn{font-size:17px;font-weight:800;color:var(--clay);letter-spacing:.01em}
+.mbody{display:none;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.mcard.open .mbody{display:block}
+.mtext{font-size:14.5px;color:var(--ink-2);line-height:1.6}
+.mnote{font-size:13px;color:var(--muted);margin-top:6px}
+#zoomLayer{position:fixed;inset:0;background:rgba(20,18,16,.94);display:none;align-items:flex-start;justify-content:center;z-index:999;overflow:auto;padding:14px 8px 40px}
+#zoomLayer.on{display:flex}
+#zoomImg{width:100%;max-width:900px;height:auto;border-radius:12px;display:block}
+.zoom-hint{position:fixed;bottom:16px;left:0;right:0;text-align:center;color:#d9d2c8;font-size:13px}
+.sysimg{cursor:zoom-in}
+.ovwrap{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:18px 16px;margin-bottom:6px}
+.ovhead{font-size:19px;font-weight:800;letter-spacing:-.02em}
+.ovsub{font-size:13.5px;color:var(--muted);margin:3px 0 14px}
+.ovsec{border:1px solid var(--line);border-radius:16px;overflow:hidden;margin-bottom:12px}
+.ovbar{background:var(--c);color:var(--on-accent);display:flex;justify-content:space-between;align-items:center;padding:11px 15px}
+.ovbar b{font-size:17px;font-weight:800}
+.ovbar span{font-size:13px;opacity:.92}
+.ovsec ul{list-style:none;margin:0;padding:12px 15px}
+.ovsec li{position:relative;padding-left:16px;font-size:14.5px;line-height:1.5;color:var(--ink-2);margin-bottom:8px}
+.ovsec li:last-child{margin-bottom:0}
+.ovsec li:before{content:'';position:absolute;left:0;top:7px;width:7px;height:7px;border-radius:50%;background:var(--c)}
+.ovbadge{border:1px solid var(--line);border-left:4px solid var(--c);border-radius:12px;padding:11px 14px;margin-bottom:8px}
+.ovbadge b{display:block;font-size:14.5px;color:var(--c);margin-bottom:3px}
+.ovbadge span{font-size:13.5px;color:var(--muted);line-height:1.45}
+.ovimg{margin-top:10px;width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg-soft);color:var(--ink-2);font-size:14px;font-weight:700;cursor:pointer;font-family:inherit}
+.hint{background:var(--amber-soft);border:1px solid var(--line);border-radius:14px;padding:12px 15px;font-size:13px;color:var(--amber);font-weight:600;margin-bottom:14px;line-height:1.55}
+
+/* library / search improvements */
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 0 14px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;border:1px solid var(--line);background:var(--card);color:var(--ink-2);font-size:13px;font-weight:700;padding:7px 13px;border-radius:999px;cursor:pointer;font-family:inherit;white-space:nowrap}
+.chip.on{background:var(--clay);color:var(--on-accent);border-color:var(--clay)}
+.lib-card{cursor:pointer}
+.lib-prev{font-size:14px;color:var(--muted);line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.lib-full{display:none;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.lib-card.open .lib-full{display:block}
+.lib-card.open .lib-prev{display:none}
+.lib-body{font-size:14.5px;color:var(--ink-2);line-height:1.68;white-space:pre-wrap;word-break:break-word}
+.lib-body .lh{display:block;font-weight:800;color:var(--ink);margin:10px 0 2px}
+.lib-body .lh:first-child{margin-top:0}
+.lib-more{font-size:12.5px;font-weight:700;color:var(--clay);margin-top:8px}
+.src{color:var(--muted);font-size:12px;margin-top:8px}
+.fm-link{margin-top:10px;border:1px solid var(--line);background:var(--clay-soft);color:var(--clay);font-size:13px;font-weight:800;padding:7px 12px;border-radius:999px;cursor:pointer;font-family:inherit}
+mark{background:var(--amber-soft);color:inherit;border-radius:3px;padding:0 1px}
+/* 261215-159: 디자인 종류 5가지 — html[data-design] */
+html[data-design="light"]{--bg:#f2f5fa;--bg-soft:#ebf0f8;--card:#ffffff;--line:#dce3ee;--ink:#101828;--ink-2:#344054;--muted:#475467;--clay:#2f5fe0;--clay-soft:#e8eefc;--teal:#3d6b5e;--teal-soft:#e7f0ec;--amber:#85600f;--amber-soft:#f8f0da;--red:#a63d3d;--red-soft:#f8e8e8;--blue:#46648f;--blue-soft:#e9eef7;--purple:#6f558a;--purple-soft:#f0ebf6;--on-accent:#fff;--nav-bg:rgba(242,245,250,.94);color-scheme:light}
+html[data-design="dark"]{--bg:#111315;--bg-soft:#17191c;--card:#1c1f22;--line:#2c3036;--ink:#eceef0;--ink-2:#c9ced4;--muted:#a7adb6;--clay:#f08a7d;--clay-soft:#3a2422;--teal:#8fc7b4;--teal-soft:#22332d;--amber:#e8c26a;--amber-soft:#38301c;--red:#f0a3a3;--red-soft:#3a2424;--blue:#a9c2e8;--blue-soft:#26314a;--purple:#cbb3e6;--purple-soft:#322a42;--on-accent:#2a130e;--nav-bg:rgba(17,19,21,.94);color-scheme:dark}
+html[data-design="glass"]{--bg:#e9eef7;--bg-soft:rgba(255,255,255,.5);--card:rgba(255,255,255,.62);--line:rgba(255,255,255,.75);--ink:#16202e;--ink-2:#2b3545;--muted:#42506a;--clay:#3d5cc9;--clay-soft:rgba(61,92,201,.14);--teal:#356355;--teal-soft:#e7f0ec;--amber:#7d5a0d;--amber-soft:#f8f0da;--red:#9e3838;--red-soft:#f8e8e8;--blue:#3f5c85;--blue-soft:#e9eef7;--purple:#654e80;--purple-soft:#f0ebf6;--on-accent:#fff;--nav-bg:rgba(233,238,247,.92);color-scheme:light}
+html[data-design="glass"] body{background-image:radial-gradient(1100px 620px at 12% -8%,rgba(124,156,255,.45),transparent 62%),radial-gradient(900px 560px at 92% 4%,rgba(255,190,214,.4),transparent 60%),radial-gradient(800px 700px at 50% 108%,rgba(150,232,214,.4),transparent 62%);background-attachment:fixed}
+html[data-design="glass"] .sys-card,html[data-design="glass"] .mcard,html[data-design="glass"] .iv-card,html[data-design="glass"] .lib-card{-webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%)}
+html[data-design="minimal"]{--bg:#fcfcfc;--bg-soft:#f7f7f7;--card:#ffffff;--line:#e6e6e6;--ink:#111111;--ink-2:#333333;--muted:#595959;--clay:#111111;--clay-soft:#f2f2f2;--teal:#3d6b5e;--teal-soft:#e7f0ec;--amber:#85600f;--amber-soft:#f8f0da;--red:#a63d3d;--red-soft:#f8e8e8;--blue:#46648f;--blue-soft:#e9eef7;--purple:#6f558a;--purple-soft:#f0ebf6;--on-accent:#fff;--nav-bg:rgba(252,252,252,.94);color-scheme:light}
+html[data-design="minimal"] .sys-card,html[data-design="minimal"] .mcard,html[data-design="minimal"] .iv-card,html[data-design="minimal"] .lib-card{box-shadow:none!important}
+.ds-btn{border:1px solid var(--line);background:var(--card);color:var(--ink-2);border-radius:10px;padding:6px 10px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;flex:none}
+#dsSheet{position:fixed;inset:0;z-index:600;background:rgba(0,0,0,.35);display:none;align-items:flex-end;justify-content:center}
+#dsSheet.on{display:flex}
+#dsSheet .ds-box{width:100%;max-width:560px;background:var(--card);border-radius:18px 18px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom,0px));}
+#dsSheet h3{margin:0 0 12px;font-size:16px}
+.ds-opts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ds-opts button{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:12px;padding:12px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;text-align:left}
+.ds-opts button.on{border-color:var(--clay);box-shadow:0 0 0 2px var(--clay-soft) inset}
+.ds-close{width:100%;margin-top:10px;border:0;background:transparent;color:var(--muted);font-size:13px;padding:10px;cursor:pointer;font-family:inherit}
+
+@media (prefers-color-scheme:dark){
+  :root{--bg:#171512;--bg-soft:#221f1a;--card:#211e19;--line:#38322a;--ink:#f2ede3;--ink-2:#d8d0c2;--muted:#a89d8c;
+    --clay:#e08a5f;--clay-soft:#3a2a20;--teal:#7fb8a6;--teal-soft:#22332d;--amber:#e0b45c;--amber-soft:#38301c;
+    --red:#e08a8a;--red-soft:#3a2424;--blue:#93b1d9;--blue-soft:#26314a;--purple:#b79fd1;--purple-soft:#322a42;--on-accent:#1a1512;--nav-bg:rgba(23,21,18,.94);color-scheme:dark}
+  .tab.on{background:var(--clay);border-color:var(--clay)}
+  .search{box-shadow:none}
+}
+
+/* features */
+.feat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.feat{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px 16px;cursor:pointer;text-align:left;font-family:inherit;color:var(--ink)}
+.feat .fi{font-size:22px;margin-bottom:6px}
+.feat .ft{font-weight:800;font-size:15px;margin-bottom:2px}
+.feat .fs{font-size:12.5px;color:var(--muted);line-height:1.45}
+.prog{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px 16px;margin-bottom:14px}
+.prog-bar{height:10px;background:var(--bg-soft);border-radius:999px;overflow:hidden;margin:8px 0 6px}
+.prog-fill{height:100%;background:var(--teal);border-radius:999px;transition:width .3s}
+.star{border:0;background:none;font-size:19px;cursor:pointer;color:var(--muted);padding:2px 4px;font-family:inherit}
+.star.on{color:var(--amber)}
+.quiz-opt{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px 15px;margin-bottom:9px;font-size:14.5px;color:var(--ink-2);cursor:pointer;font-family:inherit;line-height:1.5}
+.quiz-opt.right{border-color:var(--teal);background:var(--teal-soft);color:var(--ink)}
+.quiz-opt.wrong{border-color:var(--red);background:var(--red-soft);color:var(--ink)}
+.big-cast{font-size:21px;line-height:1.75;font-weight:700;color:var(--ink)}
+.done-btn{margin-top:14px;width:100%;padding:13px;border-radius:14px;border:1px solid var(--teal);background:var(--teal-soft);color:var(--teal);font-weight:800;font-size:15px;cursor:pointer;font-family:inherit}
+.done-btn.on{background:var(--teal);color:var(--on-accent)}
+
+/* animated flow diagram */
+.flow{margin:6px 0 2px}
+.fnode{display:flex;align-items:center;gap:11px;width:100%;text-align:left;background:var(--card);border:1.5px solid var(--line);border-radius:15px;padding:11px 14px;cursor:pointer;font-family:inherit;color:var(--ink);transition:border-color .25s,transform .25s,background .25s}
+.fnode .fn-no{flex:0 0 26px;height:26px;border-radius:50%;background:var(--bg-soft);color:var(--muted);font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center;transition:background .25s,color .25s}
+.fnode .fn-t{font-weight:800;font-size:15px;line-height:1.3}
+.fnode .fn-s{font-size:12.5px;color:var(--muted);line-height:1.4}
+.fnode.active{border-color:var(--teal);background:var(--teal-soft);transform:scale(1.015)}
+.fnode.active .fn-no{background:var(--teal);color:var(--on-accent)}
+.farrow{position:relative;height:30px;width:2px;margin:0 auto;background:repeating-linear-gradient(var(--line) 0 5px,transparent 5px 10px)}
+.farrow::after{content:'';position:absolute;left:50%;bottom:-1px;transform:translateX(-50%);border:5px solid transparent;border-top:7px solid var(--muted);border-bottom:0}
+.farrow .fdot{position:absolute;left:50%;top:0;width:8px;height:8px;margin-left:-4px;border-radius:50%;background:var(--teal);animation:fdot 1.5s linear infinite}
+.farrow .fdot.d2{animation-delay:.75s;opacity:.55}
+@keyframes fdot{0%{transform:translateY(-2px);opacity:0}18%{opacity:1}82%{opacity:1}100%{transform:translateY(24px);opacity:0}}
+.flow-cap{margin-top:12px;background:var(--bg-soft);border-radius:14px;padding:12px 14px;font-size:14px;line-height:1.65;color:var(--ink-2);min-height:48px}
+.flow-cap b{color:var(--ink)}
+.flow-btn{margin-top:10px;padding:10px 16px;border-radius:12px;border:1px solid var(--teal);background:var(--teal-soft);color:var(--teal);font-weight:800;font-size:14px;cursor:pointer;font-family:inherit}
+@media (prefers-reduced-motion:reduce){.farrow .fdot{animation:none;opacity:.6}}
+
+/* driver vehicle course */
+.course-banner{width:100%;text-align:left;background:var(--teal-soft);border:1.5px solid var(--teal);border-radius:18px;padding:16px;margin-bottom:12px;cursor:pointer;font-family:inherit;color:var(--ink)}
+.course-banner .ct{font-weight:800;font-size:16.5px;margin-bottom:3px}
+.course-banner .cs{font-size:13px;color:var(--ink-2);line-height:1.55}
+.step-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
+.step-head{display:flex;align-items:center;gap:11px;margin-bottom:8px}
+.step-no{flex:0 0 32px;height:32px;border-radius:50%;background:var(--teal);color:var(--on-accent);font-weight:800;display:flex;align-items:center;justify-content:center}
+.step-card.done .step-no{background:var(--muted)}
+.step-title{font-weight:800;font-size:16px}
+.step-why{font-size:14px;line-height:1.65;color:var(--ink-2);margin-bottom:10px}
+.sys-links{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:10px}
+.sys-link{border:1px solid var(--line);background:var(--bg-soft);color:var(--ink);border-radius:999px;padding:7px 12px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit}
+.qa{background:var(--bg-soft);border-radius:14px;padding:12px 14px;font-size:14px;line-height:1.65;color:var(--ink-2)}
+.qa button{margin-top:8px;border:0;background:none;color:var(--teal);font-weight:800;font-size:13.5px;cursor:pointer;font-family:inherit;padding:0}
+
+/* golden time */
+.golden-clock{font-size:44px;font-weight:800;text-align:center;padding:14px 0 4px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.golden-clock.over{color:var(--red)}
+.check-item{display:flex;gap:11px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:15px;padding:13px 15px;margin-bottom:9px;cursor:pointer;width:100%;text-align:left;font-family:inherit;color:var(--ink)}
+.check-item .box{flex:0 0 24px;height:24px;border-radius:7px;border:2px solid var(--muted);display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--on-accent)}
+.check-item.done .box{background:var(--teal);border-color:var(--teal)}
+.check-item.done .ctext{color:var(--muted);text-decoration:line-through}
+.check-item .when{font-size:12px;font-weight:800;color:var(--red);margin-bottom:2px}
+.ctext{font-size:14.5px;line-height:1.55}
+
+/* keyring1-2 155: 잠금 화면 + 면접 연결 */
+.lock{position:fixed;inset:0;z-index:500;background:var(--bg);display:none;align-items:center;justify-content:center;padding:24px}
+.lock.on{display:flex}
+.lock-card{width:100%;max-width:320px;text-align:center}
+.lock-card h2{font-size:19px;margin:0 0 6px}
+.lock-card p{font-size:13px;color:var(--muted);margin:0 0 16px}
+.lock-in{width:100%;font-size:22px;letter-spacing:8px;text-align:center;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);font-family:inherit}
+.lock-btn{margin-top:12px;width:100%;padding:13px;border:0;border-radius:14px;background:var(--clay);color:var(--on-accent);font-weight:800;font-size:15px;cursor:pointer;font-family:inherit}
+.lock-msg{font-size:13px;color:var(--red);min-height:18px;margin-top:8px}
+.lock-opt{margin-top:10px;background:none;border:0;color:var(--muted);font-size:12.5px;text-decoration:underline;cursor:pointer;font-family:inherit}
+.lkbtn{border:1px solid var(--line);background:var(--card);color:var(--ink-2);border-radius:10px;padding:6px 10px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;flex:none}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.iv-sec{font-size:15px;font-weight:800;margin:16px 2px 8px}
+.iv-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:10px}
+.iv-q{font-size:13px;font-weight:800;color:var(--clay);margin-bottom:5px}
+.iv-a{font-size:14.5px;color:var(--ink-2);line-height:1.62}
+.iv-warn{background:var(--red-soft);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:10px;font-size:14px;color:var(--ink-2);line-height:1.6}
+</style>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<style data-inline="static/shared/design-theme.css">
+/* ============================================================
+   261217-DS01 · 공통 디자인 테마 (토스 스타일)
+   - 기존 디자인은 그대로 두고, html[data-dt="toss"] 일 때만 토큰을 덮어쓴다.
+   - 앱마다 다른 변수 이름(--bg/--card/--ink/--txt/--accent...)을 한 번에 맞춘다.
+   - 라이트/다크: html[data-dt-mode="light|dark"]
+   - 대비: 본문 4.5:1 이상, 제목 3:1 이상 (검수 기록은 DS01 증거 문서)
+   ============================================================ */
+
+/* ---------- 1. 토큰 (라이트) ---------- */
+html[data-dt="toss"][data-dt]{
+  --dt-bg:#F2F4F6;
+  --dt-bg2:#FFFFFF;
+  --dt-card:#FFFFFF;
+  --dt-card2:#F7F8FA;
+  --dt-ink:#191F28;
+  --dt-ink2:#4E5968;
+  --dt-ink3:#5F6B7A;
+  --dt-line:#E5E8EB;
+  --dt-line2:#EEF1F4;
+  --dt-accent:#1B64DA;
+  --dt-accent-ink:#FFFFFF;
+  --dt-accent-soft:#E8F1FE;
+  --dt-up:#D8232A;
+  --dt-down:#1B64DA;
+  --dt-warn:#8A5D1C;
+  --dt-shadow:0 1px 2px rgba(17,24,39,.04), 0 8px 24px rgba(17,24,39,.06);
+  --dt-shadow-sm:0 1px 2px rgba(17,24,39,.05), 0 2px 8px rgba(17,24,39,.04);
+  --dt-radius:20px;
+  --dt-radius-sm:14px;
+  color-scheme:light;
+}
+
+/* ---------- 2. 토큰 (다크) ---------- */
+html[data-dt="toss"][data-dt][data-dt-mode="dark"]{
+  --dt-bg:#17171C;
+  --dt-bg2:#1B1B21;
+  --dt-card:#202027;
+  --dt-card2:#27272F;
+  --dt-ink:#F2F4F6;
+  --dt-ink2:#B6BEC9;
+  --dt-ink3:#9AA4B1;
+  --dt-line:#33333C;
+  --dt-line2:#2B2B33;
+  --dt-accent:#6FA8FF;
+  --dt-accent-ink:#0B1220;
+  --dt-accent-soft:#1E2A3D;
+  --dt-up:#FF6B6B;
+  --dt-down:#6FA8FF;
+  --dt-warn:#FFC46B;
+  --dt-shadow:0 1px 2px rgba(0,0,0,.5), 0 10px 28px rgba(0,0,0,.45);
+  --dt-shadow-sm:0 1px 2px rgba(0,0,0,.45);
+  color-scheme:dark;
+}
+
+/* ---------- 3. 앱 변수에 이어 붙이기 ---------- */
+/* html 쪽(0,2,1)은 앱의 :root / :root:not([data-design]) 보다 세다. */
+html[data-dt="toss"][data-dt]{
+  --bg:var(--dt-bg); --bg2:var(--dt-bg2); --card:var(--dt-card); --card2:var(--dt-card2);
+  --ink:var(--dt-ink); --ink2:var(--dt-ink2); --ink3:var(--dt-ink3);
+  --txt:var(--dt-ink); --text:var(--dt-ink); --fg:var(--dt-ink);
+  --muted:var(--dt-ink2); --dim:var(--dt-ink2); --sub:var(--dt-ink2); --subtext:var(--dt-ink2);
+  --line:var(--dt-line); --border:var(--dt-line); --soft:var(--dt-card2); --chip:var(--dt-card2);
+  --accent:var(--dt-accent); --acc:var(--dt-accent); --point:var(--dt-accent);
+  --accent-bg:var(--dt-accent-soft); --on-accent:var(--dt-accent-ink); --on-ink:var(--dt-accent-ink);
+  --up:var(--dt-up); --down:var(--dt-down); --rise:var(--dt-up); --fall:var(--dt-down);
+  --shadow:var(--dt-shadow); --radius:var(--dt-radius);
+}
+/* body 에 직접 변수를 심는 앱(body[data-design=...])을 이기려면 body 에도 같은 값을 준다. */
+html[data-dt="toss"][data-dt] body{
+  --bg:var(--dt-bg); --bg2:var(--dt-bg2); --card:var(--dt-card); --card2:var(--dt-card2);
+  --ink:var(--dt-ink); --ink2:var(--dt-ink2); --ink3:var(--dt-ink3);
+  --txt:var(--dt-ink); --text:var(--dt-ink); --fg:var(--dt-ink);
+  --muted:var(--dt-ink2); --dim:var(--dt-ink2); --sub:var(--dt-ink2); --subtext:var(--dt-ink2);
+  --line:var(--dt-line); --border:var(--dt-line); --soft:var(--dt-card2); --chip:var(--dt-card2);
+  --accent:var(--dt-accent); --acc:var(--dt-accent); --point:var(--dt-accent);
+  --accent-bg:var(--dt-accent-soft); --on-accent:var(--dt-accent-ink); --on-ink:var(--dt-accent-ink);
+  --up:var(--dt-up); --down:var(--dt-down); --rise:var(--dt-up); --fall:var(--dt-down);
+  --shadow:var(--dt-shadow); --radius:var(--dt-radius);
+  background:var(--dt-bg);
+  color:var(--dt-ink);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+
+/* ---------- 4. 아주 얇은 공통 손질 (레이아웃은 건드리지 않는다) ---------- */
+html[data-dt="toss"][data-dt] h1,
+html[data-dt="toss"][data-dt] h2,
+html[data-dt="toss"][data-dt] h3{
+  letter-spacing:-.022em;
+  font-weight:800;
+  color:var(--dt-ink);
+}
+html[data-dt="toss"][data-dt] ::selection{background:var(--dt-accent-soft);color:var(--dt-ink)}
+html[data-dt="toss"][data-dt] *{scrollbar-color:var(--dt-line) transparent}
+
+/* ---------- 5. 토스형 카드·숫자·버튼 (새 화면·데모에서 쓰는 부품) ---------- */
+.dt-card{background:var(--dt-card,#fff);border-radius:var(--dt-radius,20px);padding:20px;
+  box-shadow:var(--dt-shadow);color:var(--dt-ink,#191F28);box-sizing:border-box}
+.dt-card--flat{box-shadow:none;border:1px solid var(--dt-line)}
+.dt-card--tight{padding:16px}
+.dt-hero{padding:24px 20px}
+.dt-kicker{font-size:12px;font-weight:700;letter-spacing:.02em;color:var(--dt-ink2);margin:0 0 6px}
+.dt-title{font-size:22px;font-weight:800;letter-spacing:-.03em;line-height:1.3;margin:0}
+.dt-sub{font-size:13.5px;line-height:1.55;color:var(--dt-ink2);margin:6px 0 0}
+.dt-amount{font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.2;
+  font-variant-numeric:tabular-nums;margin:0}
+.dt-num{font-variant-numeric:tabular-nums;letter-spacing:-.02em;font-weight:700}
+.dt-up{color:var(--dt-up,#D8232A)}
+.dt-down{color:var(--dt-down,#1B64DA)}
+.dt-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.dt-list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}
+.dt-item{display:flex;align-items:center;gap:12px;background:var(--dt-card,#fff);
+  border-radius:16px;padding:14px 16px;box-shadow:var(--dt-shadow-sm)}
+.dt-item b{font-size:15px;font-weight:700;letter-spacing:-.01em}
+.dt-item .dt-item-sub{font-size:12.5px;color:var(--dt-ink2);margin-top:2px}
+.dt-badge{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:8px;
+  font-size:11.5px;font-weight:800;letter-spacing:-.01em;background:var(--dt-accent-soft);color:var(--dt-accent)}
+.dt-badge--up{background:rgba(216,35,42,.1);color:var(--dt-up)}
+.dt-badge--down{background:rgba(27,100,218,.1);color:var(--dt-down)}
+.dt-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:52px;
+  padding:0 20px;border:0;border-radius:16px;background:var(--dt-accent);color:var(--dt-accent-ink);
+  font-size:16px;font-weight:700;letter-spacing:-.01em;cursor:pointer;
+  -webkit-appearance:none;appearance:none;font-family:inherit}
+.dt-btn--ghost{background:var(--dt-card2);color:var(--dt-ink)}
+.dt-btn--line{background:transparent;color:var(--dt-ink);border:1px solid var(--dt-line)}
+.dt-fields{display:flex;flex-direction:column;gap:8px}
+.dt-divider{height:1px;background:var(--dt-line2);margin:14px 0}
+
+/* ---------- 6. 설정 시트 (모든 앱 공통 진입점) ---------- */
+.dt-fab{position:fixed;left:12px;bottom:calc(92px + env(safe-area-inset-bottom,0px));
+  width:42px;height:42px;border-radius:50%;border:1px solid var(--dt-line,rgba(0,0,0,.08));
+  background:var(--dt-card,#fff);color:var(--dt-ink2,#4E5968);
+  box-shadow:var(--dt-shadow,0 6px 18px rgba(17,24,39,.12));
+  display:flex;align-items:center;justify-content:center;z-index:9000;cursor:pointer;
+  opacity:.72;transition:opacity .15s,-webkit-transform .15s;padding:0;
+  -webkit-appearance:none;appearance:none}
+.dt-fab:hover,.dt-fab:focus-visible{opacity:1}
+.dt-fab:active{-webkit-transform:scale(.94)}
+.dt-fab svg{width:22px;height:22px;display:block}
+.dt-fab[hidden]{display:none}
+.dt-scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9998;
+  opacity:0;pointer-events:none;transition:opacity .2s}
+.dt-scrim.on{opacity:1;pointer-events:auto}
+.dt-sheet{position:fixed;left:0;right:0;bottom:0;z-index:9999;
+  transform:translateY(104%);transition:transform .24s cubic-bezier(.2,.8,.2,1);
+  background:var(--dt-card,#fff);color:var(--dt-ink,#191F28);
+  border-radius:22px 22px 0 0;padding:18px 18px calc(20px + env(safe-area-inset-bottom,0px));
+  box-shadow:0 -8px 40px rgba(0,0,0,.18);max-height:82vh;overflow:auto;
+  font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard',sans-serif}
+.dt-sheet.on{transform:none}
+.dt-sheet-grip{width:40px;height:4px;border-radius:999px;background:var(--dt-line);margin:0 auto 14px}
+.dt-sheet h2{font-size:19px;font-weight:800;letter-spacing:-.03em;margin:0 0 2px;color:var(--dt-ink)}
+.dt-sheet p.dt-sheet-lead{font-size:13px;color:var(--dt-ink2);margin:4px 0 16px;line-height:1.5}
+.dt-sheet .dt-field-label{font-size:12px;font-weight:800;color:var(--dt-ink2);letter-spacing:.01em;margin:16px 0 8px}
+.dt-opts{display:flex;gap:8px}
+.dt-opt{flex:1;min-height:64px;border-radius:16px;border:1.5px solid var(--dt-line);
+  background:var(--dt-card);color:var(--dt-ink);cursor:pointer;padding:10px 12px;text-align:left;
+  font-family:inherit;font-size:14px;font-weight:700;letter-spacing:-.01em;
+  display:flex;flex-direction:column;justify-content:center;gap:3px;
+  -webkit-appearance:none;appearance:none;transition:border-color .15s,background .15s}
+.dt-opt small{display:block;font-size:11.5px;font-weight:600;color:var(--dt-ink2);letter-spacing:0}
+.dt-opt[aria-pressed="true"]{border-color:var(--dt-accent);background:var(--dt-accent-soft);color:var(--dt-accent)}
+.dt-opt[aria-pressed="true"] small{color:var(--dt-accent)}
+.dt-seg{display:flex;gap:6px;background:var(--dt-card2);border-radius:14px;padding:4px}
+.dt-seg button{flex:1;min-height:40px;border:0;border-radius:11px;background:transparent;
+  color:var(--dt-ink2);font-family:inherit;font-size:13.5px;font-weight:700;cursor:pointer;
+  -webkit-appearance:none;appearance:none}
+.dt-seg button[aria-pressed="true"]{background:var(--dt-card);color:var(--dt-ink);
+  box-shadow:0 1px 3px rgba(17,24,39,.12)}
+.dt-sheet-note{font-size:11.5px;color:var(--dt-ink2);margin:14px 0 0;line-height:1.5}
+.dt-sheet-close{margin-top:16px;width:100%}
+
+@media (prefers-reduced-motion:reduce){
+  .dt-scrim,.dt-sheet,.dt-fab,.dt-opt{transition:none}
+}
+/* 밤/낮 어느 쪽이든 시트 안 글자는 항상 읽히게 */
+html[data-dt="toss"][data-dt] .dt-sheet small,
+html[data-dt="toss"][data-dt] .dt-sheet p{color:var(--dt-ink2)}
+
+/* ---------- 9. body 배경 강제 (index·collab 은 body 배경을 직접 박아 둬서 토큰이 안 먹었다, 261217-DS01) ---------- */
+html[data-dt="toss"][data-dt] body { background: var(--dt-bg) !important; color: var(--dt-ink) !important; }
+html[data-dt="toss"][data-dt][data-dt-mode="dark"] body { background: var(--dt-bg) !important; color: var(--dt-ink) !important; }
+/* dt-body-force */
+
+</style>
+<script data-inline="static/shared/design-theme.js">
+/* ============================================================
+   261217-DS01 · 공통 디자인 테마 모듈
+   - 설정: AppShared.design.openSheet() / set('toss'|'default')
+   - 저장: localStorage 'dt_theme', 'dt_mode'  (같은 주소의 모든 앱이 함께 쓴다)
+   - 즉시 전환: html[data-dt], html[data-dt-mode] 만 바꾼다. 새로고침해도 유지.
+   - iframe(투자·뉴스 앱 창) 안쪽까지 storage 이벤트 + 직접 호출로 전파.
+   ============================================================ */
+(function (global) {
+  'use strict';
+  /* 261217-DS03(keyring1)의 app-design.js 와 같은 페이지에 실릴 수 있어,
+     두 번 실려도 한 번만 돌고, 그쪽 AppShared.design 은 건드리지 않는다. */
+  if (global.__dtThemeLoaded) return;
+  global.__dtThemeLoaded = true;
+  var AppShared = global.AppShared = global.AppShared || {};
+  var KEY = 'dt_theme', MODE_KEY = 'dt_mode';
+  var NAME = 'toss', FALLBACK = 'default';
+  var root = document.documentElement;
+
+  function lsGet(k, d) {
+    try { var v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; }
+  }
+  function lsSet(k, v) {
+    try { localStorage.setItem(k, String(v)); return true; } catch (e) { return false; }
+  }
+  function param(name) {
+    try {
+      var m = new RegExp('[?&]' + name + '=([^&#]*)').exec(global.location.search || '');
+      return m ? decodeURIComponent(m[1]) : null;
+    } catch (e) { return null; }
+  }
+
+  /* --- 지금 화면이 어두운지: 앱마다 다르게 표시하므로 아는 표시를 모두 본다 --- */
+  function appSaysDark() {
+    var h = root, b = document.body;
+    if (h.getAttribute('data-theme') === 'dark') return true;
+    if (h.getAttribute('data-ds-theme') === 'dark') return true;
+    if (h.getAttribute('data-design') === 'dark') return true;
+    if (b) {
+      if (b.getAttribute('data-design') === 'dark') return true;
+      if (b.getAttribute('data-theme') === 'dark') return true;
+      if (b.classList.contains('light')) return false;
+      if (b.classList.contains('dark')) return true;
+    }
+    return null;
+  }
+  function systemDark() {
+    try { return !!(global.matchMedia && global.matchMedia('(prefers-color-scheme: dark)').matches); }
+    catch (e) { return false; }
+  }
+  function resolveMode() {
+    var m = lsGet(MODE_KEY, 'auto');
+    if (m === 'light' || m === 'dark') return m;
+    var said = appSaysDark();
+    if (said !== null) return said ? 'dark' : 'light';
+    return systemDark() ? 'dark' : 'light';
+  }
+
+  function current() {
+    var v = lsGet(KEY, FALLBACK);
+    return v === NAME ? NAME : FALLBACK;
+  }
+
+  function apply() {
+    var name = current();
+    var mode = resolveMode();
+    root.setAttribute('data-dt', name);
+    root.setAttribute('data-dt-mode', mode);
+    // 브라우저 UI 색(아이폰 상태바)도 배경에 맞춘다
+    try {
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta && name === NAME) meta.setAttribute('content', mode === 'dark' ? '#17171C' : '#F2F4F6');
+    } catch (e) {}
+    try {
+      global.dispatchEvent(new CustomEvent('dt:change', { detail: { theme: name, mode: mode } }));
+    } catch (e) {}
+    return { theme: name, mode: mode };
+  }
+
+  function syncFrames() {
+    try {
+      for (var i = 0; i < global.frames.length; i++) {
+        var w = global.frames[i];
+        try {
+          if (w.AppShared && w.AppShared.design && w.AppShared.design.apply) w.AppShared.design.apply();
+          else if (w.document && w.document.documentElement) {
+            w.document.documentElement.setAttribute('data-dt', current());
+            w.document.documentElement.setAttribute('data-dt-mode', resolveMode());
+          }
+        } catch (e) { /* 다른 주소 프레임은 건드리지 않는다 */ }
+      }
+    } catch (e) {}
+  }
+
+  function set(name, mode) {
+    var v = (name === NAME) ? NAME : FALLBACK;
+    lsSet(KEY, v);
+    if (mode) lsSet(MODE_KEY, (mode === 'light' || mode === 'dark') ? mode : 'auto');
+    var out = apply();
+    syncFrames();
+    return out;
+  }
+  function setMode(m) { return set(current(), m); }
+
+  /* --- 설정 시트 --- */
+  var ui = { scrim: null, sheet: null, fab: null, lastFocus: null };
+
+  function el(tag, cls, html) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (html != null) n.innerHTML = html;
+    return n;
+  }
+
+  function refreshUI() {
+    if (!ui.sheet) return;
+    var t = current(), m = lsGet(MODE_KEY, 'auto');
+    var btn = ui.sheet.querySelectorAll('[data-dt-theme]');
+    for (var i = 0; i < btn.length; i++) {
+      btn[i].setAttribute('aria-pressed', btn[i].getAttribute('data-dt-theme') === t ? 'true' : 'false');
+    }
+    var mb = ui.sheet.querySelectorAll('[data-dt-mode]');
+    for (var j = 0; j < mb.length; j++) {
+      mb[j].setAttribute('aria-pressed', mb[j].getAttribute('data-dt-mode') === m ? 'true' : 'false');
+    }
+  }
+
+  function buildSheet() {
+    if (ui.sheet) return;
+    var scrim = el('div', 'dt-scrim');
+    var sheet = el('div', 'dt-sheet');
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    sheet.setAttribute('aria-label', '디자인 테마 설정');
+    sheet.innerHTML =
+      '<div class="dt-sheet-grip"></div>' +
+      '<h2>디자인 테마</h2>' +
+      '<p class="dt-sheet-lead">화면 분위기를 고르면 이 기기의 모든 앱에 함께 적용돼요.</p>' +
+      '<div class="dt-field-label">디자인</div>' +
+      '<div class="dt-opts">' +
+      '  <button class="dt-opt" data-dt-theme="default" aria-pressed="false">기본<small>지금까지 쓰던 디자인</small></button>' +
+      '  <button class="dt-opt" data-dt-theme="toss" aria-pressed="false">토스<small>카드·여백·숫자 강조</small></button>' +
+      '</div>' +
+      '<div class="dt-field-label">밝기</div>' +
+      '<div class="dt-seg">' +
+      '  <button data-dt-mode="auto" aria-pressed="false">기기 설정</button>' +
+      '  <button data-dt-mode="light" aria-pressed="false">라이트</button>' +
+      '  <button data-dt-mode="dark" aria-pressed="false">다크</button>' +
+      '</div>' +
+      '<p class="dt-sheet-note">바로 적용되고, 앱을 닫았다 열어도 그대로 남아요. 기본을 고르면 원래 디자인으로 돌아갑니다.</p>' +
+      '<button class="dt-btn dt-btn--ghost dt-sheet-close" data-dt-close="1">닫기</button>';
+
+    sheet.addEventListener('click', function (ev) {
+      var t = ev.target.closest ? ev.target.closest('[data-dt-theme],[data-dt-mode],[data-dt-close]') : null;
+      if (!t) return;
+      if (t.hasAttribute('data-dt-theme')) { set(t.getAttribute('data-dt-theme')); refreshUI(); }
+      else if (t.hasAttribute('data-dt-mode')) { setMode(t.getAttribute('data-dt-mode')); refreshUI(); }
+      else closeSheet();
+    });
+    scrim.addEventListener('click', closeSheet);
+    document.body.appendChild(scrim);
+    document.body.appendChild(sheet);
+    ui.scrim = scrim; ui.sheet = sheet;
+    refreshUI();
+  }
+
+  function openSheet() {
+    buildSheet();
+    ui.lastFocus = document.activeElement;
+    ui.scrim.classList.add('on');
+    ui.sheet.classList.add('on');
+    refreshUI();
+    var first = ui.sheet.querySelector('[data-dt-theme="toss"]');
+    if (first && first.focus) { try { first.focus({ preventScroll: true }); } catch (e) {} }
+    document.addEventListener('keydown', onKey);
+  }
+  function closeSheet() {
+    if (!ui.sheet) return;
+    ui.scrim.classList.remove('on');
+    ui.sheet.classList.remove('on');
+    document.removeEventListener('keydown', onKey);
+    if (ui.lastFocus && ui.lastFocus.focus) { try { ui.lastFocus.focus({ preventScroll: true }); } catch (e) {} }
+  }
+  function onKey(e) { if (e.key === 'Escape' && ui.sheet && ui.sheet.classList.contains('on')) closeSheet(); }
+
+  /* 작은 버튼 하나로 모든 앱에서 같은 자리에서 연다 */
+  function mountFab() {
+    if (AppShared.design && AppShared.design.unified) return;
+    if (ui.fab || root.hasAttribute('data-dt-nofab')) return;
+    var b = el('button', 'dt-fab');
+    b.type = 'button';
+    b.setAttribute('aria-label', '디자인 테마 설정');
+    b.title = '디자인 테마';
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2M12 18.5v2M4.9 7.5l1.7 1M17.4 15.5l1.7 1M4.9 16.5l1.7-1M17.4 8.5l1.7-1"/></svg>';
+    b.addEventListener('click', openSheet);
+    document.body.appendChild(b);
+    ui.fab = b;
+  }
+
+  /* 앱 안의 설정 칸에 직접 한 줄로 넣고 싶을 때: AppShared.design.mount(엘리먼트) */
+  function mount(target, opts) {
+    var host = typeof target === 'string' ? document.querySelector(target) : target;
+    if (!host) return false;
+    var row = el('div', 'dt-card dt-card--tight');
+    row.style.margin = '0 0 12px';
+    row.innerHTML = '<div class="dt-row"><div><b style="font-size:14px;font-weight:800;letter-spacing:-.02em">디자인 테마</b>' +
+      '<div style="font-size:12.5px;color:var(--dt-ink2);margin-top:2px">카드·여백·숫자 강조를 바꿔요</div></div>' +
+      '<button class="dt-btn" style="min-height:40px;padding:0 14px;font-size:13.5px" data-dt-open="1">고르기</button></div>';
+    row.addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('[data-dt-open]')) openSheet();
+    });
+    host.insertBefore(row, host.firstChild);
+    return true;
+  }
+
+  var api = {
+    version: '1.0.0',
+    NAME: NAME, KEY: KEY, MODE_KEY: MODE_KEY,
+    get: current,
+    mode: function () { return lsGet(MODE_KEY, 'auto'); },
+    set: set,
+    setMode: setMode,
+    apply: apply,
+    openSheet: openSheet,
+    closeSheet: closeSheet,
+    mount: mount,
+    mountFab: mountFab,
+    refresh: refreshUI
+  };
+  AppShared.tossTheme = api;
+  /* DS03 모듈이 없을 때만 옛 이름을 쓴다(있으면 그쪽 것을 덮지 않는다). */
+  if (!AppShared.design) AppShared.design = api;
+  global.DesignTheme = api;
+
+  /* --- 화면에 닿기 전에 바로 적용 --- */
+  var qp = param('dt');
+  var qm = param('dtm');
+  if (qp) {
+    // 검수용 주소(?dt=toss&dtm=dark)는 저장하지 않는다. dtsave=1 이면 저장한다.
+    root.setAttribute('data-dt', qp === NAME ? NAME : FALLBACK);
+    root.setAttribute('data-dt-mode', (qm === 'dark' || qm === 'light') ? qm : resolveMode());
+    if (param('dtsave') === '1') { lsSet(KEY, qp); if (qm) lsSet(MODE_KEY, qm); }
+  } else {
+    apply();
+  }
+
+  function boot() {
+    mountFab();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+  /* --- 다른 탭·앱 창에서 바꾸면 따라간다 --- */
+  global.addEventListener('storage', function (e) {
+    if (!e.key || e.key === KEY || e.key === MODE_KEY) { apply(); refreshUI(); }
+  });
+  try {
+    var mq = global.matchMedia('(prefers-color-scheme: dark)');
+    var onMq = function () { if (lsGet(MODE_KEY, 'auto') === 'auto') { apply(); refreshUI(); } };
+    if (mq.addEventListener) mq.addEventListener('change', onMq);
+    else if (mq.addListener) mq.addListener(onMq);
+  } catch (e) {}
+  /* 앱이 스스로 밤/낮을 바꾸면(설정 화면) 따라간다 */
+  try {
+    if (global.MutationObserver) {
+      var mo = new MutationObserver(function () {
+        if (lsGet(MODE_KEY, 'auto') === 'auto') apply();
+      });
+      mo.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-ds-theme', 'data-design', 'class'] });
+    }
+  } catch (e) {}
+})(window);
+
+</script>
+<!-- 261218 CM01 공통 기능 연결 -->
+<style data-inline="static/shared/app-shell.css">
+/* Shared App Shell Tokens (music / study / invest / aptech) */
+:root {
+  --app-font-scale: 1;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+}
+
+</style>
+<script data-inline="static/shared/app-core.js">
+(function(global){
+  'use strict';
+  var AppShared = global.AppShared = global.AppShared || {};
+  AppShared.version = '1.0.0';
+
+  AppShared.esc = function(s){
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  };
+
+  AppShared.clamp = function(v, min, max){
+    var n = Number(v);
+    if (!isFinite(n)) return min;
+    return Math.max(min, Math.min(max, n));
+  };
+
+  AppShared.fmtNum = function(n){
+    var v = Number(n);
+    return isFinite(v) ? v.toLocaleString('ko-KR') : '0';
+  };
+
+  AppShared.fmtKRW = function(n){
+    return AppShared.fmtNum(Math.round(Number(n) || 0)) + '원';
+  };
+
+  AppShared.lsGet = function(key, fallback){
+    try {
+      var v = localStorage.getItem(key);
+      return v == null ? fallback : v;
+    } catch(e){ return fallback; }
+  };
+
+  AppShared.lsSet = function(key, val){
+    try { localStorage.setItem(key, String(val)); return true; }
+    catch(e){ return false; }
+  };
+
+  AppShared.fetchJSON = function(url, opts){
+    return fetch(url, opts || {}).then(function(r){
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  };
+
+  AppShared.toast = function(msg, elId){
+    var el = document.getElementById(elId || 'toast');
+    if (!el) return;
+    el.textContent = String(msg || '');
+    el.classList.add('on');
+    clearTimeout(el._sharedToastT);
+    el._sharedToastT = setTimeout(function(){ el.classList.remove('on'); }, 2200);
+  };
+})(window);
+
+</script>
+<script data-inline="static/shared/app-settings.js">
+(function(global){
+  'use strict';
+  var AppShared = global.AppShared = global.AppShared || {};
+  var FONT_SCALES = { s: 0.88, m: 1, l: 1.14 };
+
+  function clampZoom(v){
+    var n = Math.round(Number(v));
+    if (!isFinite(n)) return 100;
+    return Math.max(80, Math.min(120, n));
+  }
+
+  function applyFontSize(prefix, size){
+    var key = FONT_SCALES[size] ? size : 'm';
+    if (AppShared.lsSet) AppShared.lsSet(prefix + 'fsize', key);
+    document.documentElement.style.setProperty('--app-font-scale', String(FONT_SCALES[key]));
+    return key;
+  }
+
+  function applyZoom(prefix, pct){
+    var z = clampZoom(pct);
+    if (AppShared.lsSet) AppShared.lsSet(prefix + 'zoom', String(z));
+    document.documentElement.style.zoom = z === 100 ? '' : String(z / 100);
+    return z;
+  }
+
+  function applyTheme(prefix, mode){
+    var m = (mode === 'light' || mode === 'dark' || mode === 'auto') ? mode : 'auto';
+    if (AppShared.lsSet) AppShared.lsSet(prefix + 'theme', m);
+    var isLight = m === 'light' || (m === 'auto' && global.matchMedia && !global.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.body && document.body.classList.toggle('light', !!isLight);
+    return m;
+  }
+
+  function applySwipe(on){
+    var v = on === false || on === '0' || on === 0 ? false : true;
+    if (AppShared.lsSet) AppShared.lsSet('app_swipe', v ? '1' : '0');
+    if (AppShared.gesture && AppShared.gesture.setSwipe) AppShared.gesture.setSwipe(v);
+    return v;
+  }
+
+  AppShared.settings = {
+    FONT_SCALES: FONT_SCALES,
+    clampZoom: clampZoom,
+    applyFontSize: applyFontSize,
+    applyZoom: applyZoom,
+    applyTheme: applyTheme,
+    applySwipe: applySwipe,
+    init: function(opts){
+      var prefix = (opts && opts.prefix) ? String(opts.prefix) : 'app_';
+      var fsize = AppShared.lsGet ? AppShared.lsGet(prefix + 'fsize', 'm') : 'm';
+      var zoom = AppShared.lsGet ? AppShared.lsGet(prefix + 'zoom', '100') : '100';
+      applyFontSize(prefix, fsize);
+      applyZoom(prefix, zoom);
+      return { fsize: fsize, zoom: clampZoom(zoom) };
+    }
+  };
+})(window);
+
+</script>
+</head>
+<body>
+<div class="lock" id="lockLayer">
+  <div class="lock-card">
+    <h2 id="lockTitle">🔒 잠금</h2>
+    <p id="lockDesc">비밀번호를 입력해 주세요</p>
+    <input class="lock-in" id="lockIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••">
+    <button class="lock-btn" id="lockBtn" onclick="lockSubmit()">열기</button>
+    <div class="lock-msg" id="lockMsg"></div>
+    <button class="lock-opt" id="lockOpt" onclick="lockCancel()">취소</button>
+  </div>
+</div>
+<div id="dsSheet" onclick="if(event.target===this)closeDesignSheet()">
+  <div class="ds-box">
+    <h3>디자인 종류</h3>
+    <div class="ds-opts" id="dsOpts">
+      <button data-wdesign="claude">클로드형</button>
+      <button data-wdesign="light">밝은형</button>
+      <button data-wdesign="dark">어두운형</button>
+      <button data-wdesign="glass">유리형</button>
+      <button data-wdesign="minimal">최소형</button>
+    </div>
+    <button class="ds-close" onclick="closeDesignSheet()">닫기</button>
+  </div>
+</div>
+<div class="app">
+  <div class="top">
+    <div>
+      <h1>업무 매뉴얼</h1>
+      <p>2호선 표준 업무 35일차 · 교범·기술자료 내용 보강</p>
+    </div>
+    <button class="lkbtn" id="lkBtn" onclick="openLockSettings()">🔒 잠금</button>
+    <button class="ds-btn" id="dsBtn" onclick="openDesignSheet()">🎨 디자인</button>
+  </div>
+
+  <div class="search-wrap">
+    <div class="search">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="q" placeholder="용어·고장·자료 검색 (예: PAN 하강, 제동, 화재)">
+    </div>
+  </div>
+
+  <div id="view"></div>
+</div>
+
+<div class="nav">
+  <div class="nav-in" id="nav"></div>
+</div>
+
+<script>
+const WDESIGNS = ["claude","light","dark","glass","minimal"];
+function wdesignGet(){ try{ var d=String(localStorage.getItem('wm_design')||'claude').trim().toLowerCase(); return WDESIGNS.indexOf(d)>=0?d:'claude'; }catch(e){ return 'claude'; } }
+function _wmEl(id){ try{ return (typeof document!=='undefined'&&document&&typeof document.getElementById==='function')?document.getElementById(id):null; }catch(e){ return null; } } // 261220-1922C
+function applyWdesign(d){ d = (typeof d==='string') ? d.trim().toLowerCase() : d; d = WDESIGNS.indexOf(d)>=0 ? d : 'claude'; /* 261221-0101C 공백·대문자 디자인값도 제 디자인으로, 공식원문 무변경 */ var root=(typeof document!=='undefined'&&document)?document.documentElement:null; if(root){ if(d==='claude'&&typeof root.removeAttribute==='function') root.removeAttribute('data-design'); else if(d!=='claude'&&typeof root.setAttribute==='function') root.setAttribute('data-design', d); } try{ localStorage.setItem('wm_design', d); }catch(e){} var o=_wmEl('dsOpts'); if(o&&typeof o.querySelectorAll==='function'){ Array.prototype.forEach.call(o.querySelectorAll('button'), function(b){ if(b&&b.classList&&typeof b.classList.toggle==='function') b.classList.toggle('on', !!(b.dataset&&b.dataset.wdesign===d)); }); } }
+function openDesignSheet(){ var sh=_wmEl('dsSheet'); if(sh&&sh.classList&&typeof sh.classList.add==='function'){ sh.classList.add('on'); applyWdesign(wdesignGet()); } }
+function closeDesignSheet(){ var sh=_wmEl('dsSheet'); if(sh&&sh.classList&&typeof sh.classList.remove==='function') sh.classList.remove('on'); }
+applyWdesign(wdesignGet());
+if(typeof document!=='undefined'&&document&&typeof document.addEventListener==='function') document.addEventListener('DOMContentLoaded', function(){ // 261220-1922C
+  var o=_wmEl('dsOpts');
+  if(o&&typeof o.addEventListener==='function') o.addEventListener('click', function(e){ var b=(e&&e.target&&typeof e.target.closest==='function')?e.target.closest('button[data-wdesign]'):null; if(!b||!b.dataset) return; applyWdesign(b.dataset.wdesign); });
+});
+let DATA = null;
+let tab = 'home';
+let q = '';
+let libFilter = 'all';
+let symCat = '';
+let quiz = null;
+function store(k,v){ try{ if(v===undefined) return JSON.parse(localStorage.getItem('wm_'+k)||'null'); localStorage.setItem('wm_'+k,JSON.stringify(v)); }catch(e){ return null; } }
+function favs(){ var v=store('favs'); if(!Array.isArray(v)) return []; var out=[]; v.forEach(function(x){ if(typeof x!=='string') return; var k=x.trim(); if(k&&out.indexOf(k)<0) out.push(k); }); return out; } /* 261221-0028C 공백·겹친 즐겨찾기 키 정리, 공식원문 무변경 */ /* 261220-1805C */
+function toggleFav(key,btn){ if(typeof key!=='string'||!key.trim()) return; key=key.trim(); /* 261221-0028C */ /* 261220-2312C 깨진 즐겨찾기 저장 방지 */ let f=favs(); const i=f.indexOf(key); if(i>=0) f.splice(i,1); else f.unshift(key); store('favs',f.slice(0,30)); if(btn&&btn.classList&&typeof btn.classList.toggle==='function') btn.classList.toggle('on',i<0); } // 261220-1922C
+function doneDays(){ var v=store('done'); if(!Array.isArray(v)) return []; var out=[]; v.forEach(function(x){ var n=(typeof x==='number'&&Number.isInteger(x)&&x>=0)?x:((typeof x==='string'&&/^\d+$/.test(x.trim()))?Number(x.trim()):null); if(n!==null&&out.indexOf(n)<0) out.push(n); }); return out; } /* 261221-1503C 16진·지수·소수 완료일차가 엉뚱한 날 완료로 보임 방지, 공식원문 무변경 */ /* 261220-2312C 완료 표시 숫자 정규화·깨진 값 제외 */ /* 261220-1805C */
+function toggleDone(day){ const _day=(typeof day==='number'&&Number.isInteger(day)&&day>=0)?day:((typeof day==='string'&&/^\d+$/.test(day.trim()))?Number(day.trim()):null); /* 261221-1503C */ if(_day===null) return; /* 261220-2312C 참거짓·배열 완료 표시 방지 */ let d=doneDays(); const i=d.indexOf(_day); if(i>=0) d.splice(i,1); else d.push(_day); store('done',d); if(typeof showDay==='function') showDay(_day); } // 261220-1922C
+function speak(text){ if(typeof text==='number'&&isFinite(text)) text=String(text); if(typeof text!=='string'||!text.trim()) return; /* 261220-2312C 빈 읽어주기가 재생을 끊지 않게 */ try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(text); u.lang='ko-KR'; u.rate=0.95; speechSynthesis.speak(u); }catch(e){} }
+function copyText(text,btn){ if(typeof text==='number'&&isFinite(text)) text=String(text); if(typeof text!=='string'||!text.trim()) return; /* 261220-2312C 빈 복사가 클립보드를 지우지 않게 */ const done=()=>{ if(btn&&typeof btn==='object'){ const o=btn.textContent; btn.textContent='복사했어요'; setTimeout(()=>btn.textContent=o,1400); } }; // 261220-1922C
+  var clip=(typeof navigator!=='undefined'&&navigator)?navigator.clipboard:null;
+  if(clip&&typeof clip.writeText==='function'){ try{ var p=clip.writeText(text); if(p&&typeof p.then==='function') p.then(done).catch(()=>{}); else done(); }catch(e){} }
+  else if(typeof document!=='undefined'&&document&&typeof document.createElement==='function'&&document.body&&typeof document.body.appendChild==='function'){ const t=document.createElement('textarea'); t.value=(text==null?'':String(text)); document.body.appendChild(t); if(typeof t.select==='function') t.select(); try{ if(typeof document.execCommand==='function') document.execCommand('copy'); }catch(e){} if(typeof t.remove==='function') t.remove(); done(); } }
+
+
+const CATCOLOR = {basic:'teal',equip:'blue',fault:'clay',emg:'red'};
+const CATNAME = {basic:'기본',equip:'기기·용어',fault:'고장 처치',emg:'비상 대응'};
+function catKey(c){ var _c=(typeof c==='string')?c.replace(/[\s·]/g,''):''; return _c==='기기용어'?'equip':(_c==='고장'||_c==='고장처치')?'fault':(_c==='비상대응'||_c==='비상')?'emg':'basic'; } /* 261221-1602C 빈·알 수 없는 분류가 비상 대응으로 보임 방지, 공식원문 무변경 */ /* 261221-0020C 기기·용어 표기도 제 분류로, 공식원문 무변경 */
+
+async function load(){
+  // 261220-1750C: 자료 실패·깨진 모양이면 빈 화면 대신 안내를 보여준다
+  try{
+    const r = await fetch('/work-app/data.json', {cache:'no-store'});
+    if(!r.ok) throw new Error('자료 응답 '+r.status);
+    const d = await r.json();
+    if(!d || typeof d!=='object' || Array.isArray(d)) throw new Error('자료 모양이 달라요');
+    ['days','glossary','fault_cards','emergency_cards','systems','fault_manual','library'].forEach(k=>{ if(!Array.isArray(d[k])) d[k]=[]; });
+    DATA = d;
+    if(typeof render==='function') render(); // 261220-1922C
+  }catch(e){
+    const v=_wmEl('view');
+    if(v) v.innerHTML='<div class="empty">자료를 불러오지 못했어요. 연결을 확인하고 새로고침해 주세요.</div>';
+  }
+}
+
+function el(h){ if(typeof document==='undefined'||!document||typeof document.createElement!=='function') return null; const t=document.createElement('template'); t.innerHTML=String(h==null?'':h).trim(); return (t.content&&t.content.firstChild)||null; } // 261220-1922C
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); } /* 261221-1700C 따옴표가 alt 속성을 깨는 것 방지, 공식원문 무변경 */
+/* 261220-1922C */
+
+/* 261220-UI3 디자인 3종 경량 토큰·SVG 규격 흡수 (기존 --ink-2·--radius·--accent 는 유지, ds- 접두로 격리) */
+(function(){ try{
+  if(typeof document==='undefined'||!document||typeof document.createElement!=='function') return;
+  if(document.getElementById('dsTokens')) return;
+  var st=document.createElement('style'); st.id='dsTokens';
+  st.textContent=':root{--ds-surface-0:#161616;--ds-surface-1:#1f1f1f;--ds-surface-2:#282828;--ds-surface-3:#333333;--ds-ink-1:#f2f2ef;--ds-ink-2:#b5b5ae;--ds-tap-min:44px;--ds-safe-b:env(safe-area-inset-bottom,0px)}.num,time,td.metric{font-variant-numeric:tabular-nums}.study-svg{width:100%;height:auto;shape-rendering:geometricPrecision}.study-svg path,.study-svg line,.study-svg rect{stroke-width:1px}';
+  (document.head||document.documentElement).appendChild(st);
+}catch(e){} })();
+const TABS = [
+  {id:'home', label:'홈'},
+  {id:'days', label:'일차별'},
+  {id:'system', label:'원리·구조'},
+  {id:'fault', label:'고장 찾기'},
+  {id:'gloss', label:'용어 사전'},
+  {id:'emg', label:'비상 대응'},
+  {id:'library', label:'자료실'},
+  {id:'interview', label:'면접'},
+];
+
+function _harr(v){ return Array.isArray(v)?v:[]; }
+function _hl(v){ return _harr(v).filter(x=>x&&typeof x==='object'); }
+function _hesc(v){ try{ return typeof esc==='function'?esc(v==null?'':v):String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }catch(e){ return ''; } } /* 261221-0534C 깨진 _hesc 정의 복원, 공식원문 무변경 */
+function _hcat(v){ try{ return typeof catKey==='function'?catKey(v):'basic'; }catch(e){ return 'basic'; } }
+function _hget(id){ try{ return (typeof document!=='undefined'&&document&&typeof document.getElementById==='function')?document.getElementById(id):null; }catch(e){ return null; } }
+function _hmk(html){ try{ return typeof el==='function'?el(html):null; }catch(e){ return null; } }
+function _hcall(fn,fb){ try{ return (typeof fn==='function')?fn():fb; }catch(e){ return fb; } } /* 261220-2036C */
+function _hdata(){ try{ return (typeof DATA!=='undefined'&&DATA&&typeof DATA==='object')?DATA:{}; }catch(e){ return {}; } }
+function renderTabs(){
+  const _curTab=(typeof tab==='string')?tab.trim().toLowerCase():''; /* 261221-0033C 공백·대문자 탭값도 현재 표시 제자리로, 공식원문 무변경 */
+  const tb = _hget('tabbar'); if(!tb||typeof tb.appendChild!=='function') return;
+  try{ tb.innerHTML = ''; }catch(e){ return; } /* 261220-2036C */
+  _harr(TABS).forEach(t=>{ try{
+    const b = _hmk(`<button class="tab ${_curTab===t.id?'on':''}" data-tab="${t.id}">${t.label}</button>`); /* 261221-0033C */ if(!b) return;
+    try{ b.onclick = ()=>{ try{ tab=t.id; q=''; const qi=_hget('q'); if(qi) qi.value=''; if(typeof render==='function') render(); if(typeof window!=='undefined'&&window.scrollTo) window.scrollTo(0,0); }catch(e){} }; }catch(e){}
+    tb.appendChild(b);
+  }catch(e){} });
+}
+
+function renderNav(){
+  const _curTab=(typeof tab==='string')?tab.trim().toLowerCase():''; const _hasQ=(typeof q==='string'&&q.trim()!==''); /* 261221-0033C 공백 검색어는 검색 아님 */
+  const nav = _hget('nav'); if(!nav||typeof nav.appendChild!=='function') return;
+  const icons = {
+    home:'<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>',
+    days:'<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/>',
+    memo:'<path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.5 2 4.5V17h8v-3.5c.8-1 2-2.3 2-4.5a6 6 0 0 0-6-6Z"/><path d="M9 21h6M10 17v4M14 17v4"/>',
+    system:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+    fault:'<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
+    gloss:'<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/>',
+    library:'<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/>',
+    emg:'<path d="M12 2 2 20h20L12 2Z"/><path d="M12 9v4M12 16h.01"/>',
+    interview:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>',
+  };
+  try{ nav.innerHTML=''; }catch(e){ return; } /* 261220-2036C */
+  _harr(TABS).forEach(t=>{ try{
+    const b = _hmk(`<button data-tab="${t.id}" class="${((_curTab===t.id && !_hasQ)?'on':'')}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[t.id]||''}</svg><span>${t.label}</span></button>`);
+    if(!b) return;
+    try{ b.onclick=()=>{ try{ tab=t.id; q=''; const qi=_hget('q'); if(qi) qi.value=''; if(typeof render==='function') render(); if(typeof window!=='undefined'&&window.scrollTo) window.scrollTo(0,0); }catch(e){} }; }catch(e){}
+    nav.appendChild(b);
+  }catch(e){} });
+}
+
+function _hdayNum(v){ /* 261221-1510C 저장된 일차값이 16진·지수·뒤글자면 숫자로 읽지 않음, 공식원문 무변경 */
+  if(typeof v==='number') return (Number.isInteger(v)&&v>=1)?v:null;
+  if(typeof v==='string'){ const t=v.trim(); if(!/^[0-9]{1,3}$/.test(t)) return null; const n=Number(t); return n>=1?n:null; }
+  return null;
+}
+function dayCard(d){
+  if(!d||typeof d!=='object'||Array.isArray(d)) return '';
+  const ck = _hcat(d.cat);
+  const _dn = _hdayNum(d.day);
+  return `<div class="card"${_dn===null?'':' data-day="'+_dn+'"'}>
+    <div class="card-row">
+      <div class="badge ${ck}">${_dn===null?_hesc(d.day):_dn}일</div>
+      <div class="card-main"><p class="t">${_hesc(d.title)}</p><p class="s">${_hesc((typeof CATNAME!=='undefined'&&CATNAME)?CATNAME[ck]:'')}</p></div>
+      <svg class="chev" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+    </div>
+  </div>`;
+}
+
+function renderHome(){
+  const v = _hget('view'); if(!v) return; const D=_hdata(); /* 261220-2036C */
+  const emg = _hl(D.emergency_cards).slice(0,3).map(e=>`<div class="e-item"><div class="e-t">${_hesc(e.type)}</div><div class="e-f">${_hesc(e.flow)}</div></div>`).join('');
+  const hint = `<div class="hint">💡 증상이 보이면 <b>고장 찾기</b> 탭에서 계통별 처치를, 처음 배우면 <b>일차별</b> 탭에서 하루씩 보세요. 모든 처치는 <b>안내방송 → 관제 보고 → 조치 → 회송/구원</b> 순서를 지킵니다.</div>`;
+  const done = [...new Set(_harr(_hcall(()=>doneDays(),[])).filter(x=>Number.isInteger(x)&&x>=1&&x<=35))]; const pct = Math.min(100,Math.round(done.length/35*100)); /* 261220-2347C 중복·범위밖 진도 제외 */
+  const lastQuiz = _hcall(()=>store('quiz'),null); const _lqOk=(lastQuiz&&typeof lastQuiz==='object'&&!Array.isArray(lastQuiz)&&typeof lastQuiz.score==='number'&&isFinite(lastQuiz.score)&&lastQuiz.score>=0&&typeof lastQuiz.total==='number'&&isFinite(lastQuiz.total)&&lastQuiz.total>0); /* 261221-1402C 참값·덩어리 점수는 지난 점수로 안 보임, 공식원문 무변경 */
+  const favList = _harr(_hcall(()=>favs(),[])).map(k=>{const _fk=(typeof k==='string')?k.split('|').map(s=>s.trim()).join('|'):k; return _hl(D.fault_cards).find(f=>String(f.system==null?'':f.system).trim()+'|'+String(f.symptom==null?'':f.symptom).trim()===_fk);}).filter(Boolean); /* 261221-0153C 즐겨찾기 저장키 공백 있어도 홈 목록 유지, 공식원문 무변경 */
+  try{ v.innerHTML = `
+    ${hint}
+    <button class="course-banner" onclick="go('course')"><div class="ct">🚆 운전직 차량 공부 코스</div><div class="cs">기관사가 차량을 공부하는 순서로 7단계 · 도식과 확인 질문으로 익혀요 · 진도 ${_harr(_hcall(()=>courseDone(),[])).length}/7단계</div></button>
+    <div class="feat-grid">
+      <button class="feat" onclick="go('symptom')"><div class="fi">🩺</div><div class="ft">증상 찾기</div><div class="fs">지금 보이는 증상을 고르면 처치로 바로 이어져요</div></button>
+      <button class="feat" onclick="go('quiz')"><div class="fi">✏️</div><div class="ft">복습 퀴즈</div><div class="fs">용어·고장 상황 10문제${_lqOk?` · 지난 점수 ${lastQuiz.score}/${lastQuiz.total}`:''}</div></button>
+      <button class="feat" onclick="go('cast')"><div class="fi">📢</div><div class="ft">안내방송 문안</div><div class="fs">상황별 방송문을 큰 글씨로 보고 복사해요</div></button>
+      <button class="feat" onclick="go('golden')"><div class="fi">⏱</div><div class="ft">골든타임</div><div class="fs">비상 상황 체크리스트와 타이머를 함께 봐요</div></button>
+    </div>
+    <div class="prog"><b>학습 진도 ${done.length}/35일</b> <span style="color:var(--muted);font-size:13px">${pct}%</span>
+      <div class="prog-bar"><div class="prog-fill" style="width:${pct}%"></div></div>
+      <div style="font-size:12.5px;color:var(--muted)">일차 화면 아래에서 완료로 표시하면 여기에 쌓여요. 이 휴대전화에만 저장됩니다.</div></div>
+    ${_harr(_hcall(()=>store('recent'),[])).length?`<div class="sec-title">최근 본 계통</div><div class="sys-links">${_harr(_hcall(()=>store('recent'),[])).filter(id=>typeof id==='string'&&id.trim()).map(id=>{const _rid=id.trim(); const x=_hl(D.systems).find(y=>y&&typeof y.id==='string'&&y.id.trim()===_rid); /* 261221-0504C 최근 계통 번호 공백 있어도 링크, 공식원문 무변경 */return x?`<button class="sys-link" onclick="tab='system';showSystem('${_rid.replace(/'/g,'')}')">${_hesc(String(x.name||'').split(' — ')[0])}</button>`:'';}).join('')}</div>`:''}
+    ${favList.length?`<div class="sec-title">즐겨찾은 고장 ${favList.length}</div>`+favList.slice(0,3).map(f=>{try{return faultCardHtml(f);}catch(e){return '';}}).join(''):''}
+    <div class="ovwrap">
+      <div class="ovhead">지도기관사 표준 업무 매뉴얼</div>
+      <div class="ovsub">2호선 · 35일차 한눈에 보기</div>
+      <div class="ovsec" style="--c:var(--teal)">
+        <div class="ovbar"><b>기본</b><span>1~5일차</span></div>
+        <ul><li>출무점호 · 직합검상사</li><li>인수인계 · 운전보고서 · 지정확인</li><li>MCS 표준운전(역간)</li><li>수동운전 · 정지위치수정 · 출입문</li><li>전동차 출입고 절차</li></ul>
+      </div>
+      <div class="ovsec" style="--c:var(--blue)">
+        <div class="ovbar"><b>기기 · 용어</b><span>6~8일차</span></div>
+        <ul><li>운전실 기기 명칭 · 기능</li><li>TC/M차 NFB 목록 · 기능</li><li>용어의 정의 (${_harr(D.glossary).length}개)</li></ul>
+      </div>
+      <div class="ovsec" style="--c:var(--clay)">
+        <div class="ovbar"><b>고장 처치</b><span>9~29일차</span></div>
+        <ul><li>차량고장 유형별 처치</li><li>TIDK 화면 고장처치</li><li>추진 · 보조전원 · 집전 · 제동</li><li>출입문 · PSD · ATC/ATO</li><li>구원연결</li></ul>
+      </div>
+      <div class="ovsec" style="--c:var(--red)">
+        <div class="ovbar"><b>비상 대응</b><span>30~35일차</span></div>
+        <ul><li>열차화재 · 탈선 · 충돌</li><li>태풍 · 선로침수 · 지진</li><li>폭발물 · 독극물 테러</li></ul>
+      </div>
+      <div class="ovsub" style="margin:18px 0 8px;color:var(--ink);font-weight:800;font-size:15px">모든 날에 공통으로 붙는 배대</div>
+      <div class="ovbadge" style="--c:var(--teal)"><b>안전수칙</b><span>본인 재해 · 기기 파손, 신호 · 규정속도 준수</span></div>
+      <div class="ovbadge" style="--c:var(--blue)"><b>기본방침</b><span>확인과 신속한 보고가 안전의 핵심</span></div>
+      <div class="ovbadge" style="--c:var(--clay)"><b>기본 처치요령</b><span>선 보고 후 조치 · 최단시간 본선 개통 · 인명 최우선</span></div>
+      <button class="ovimg" onclick="zoom('/work-app/img/overview_m.png')">🖼 한 장 그림으로 크게 보기</button>
+    </div>
+    <div class="sec-title" style="margin-top:18px">빠른 이동</div>
+    <div class="list">
+      <div class="card" onclick="go('fault')"><div class="card-row"><div class="badge fault">⚠</div><div class="card-main"><p class="t">고장 찾기</p><p class="s">계통별 증상 → 처치 카드 ${_harr(D.fault_cards).length}개</p></div></div></div>
+      <div class="card" onclick="go('system')"><div class="card-row"><div class="badge" style="background:var(--purple-soft);color:var(--purple);font-size:20px">🎓</div><div class="card-main"><p class="t">원리·구조 (교육자 설명)</p><p class="s">계통이 왜 필요하고 어떻게 동작하는지 ${_harr(D.systems).length}가지</p></div></div></div>
+      <div class="card" onclick="go('golden')"><div class="card-row"><div class="badge" style="background:var(--red-soft);color:var(--red);font-size:20px">⏱</div><div class="card-main"><p class="t">골든타임 체크리스트</p><p class="s">비상 상황 1분·5분 순서와 타이머</p></div></div></div>
+      <div class="card" onclick="go('gloss')"><div class="card-row"><div class="badge equip">📖</div><div class="card-main"><p class="t">용어 사전</p><p class="s">MCS·PAN·SIV 등 ${_harr(D.glossary).length}개 쉬운 풀이</p></div></div></div>
+      <div class="card" onclick="go('days')"><div class="card-row"><div class="badge basic">📅</div><div class="card-main"><p class="t">일차별 학습</p><p class="s">1~35일차 하루씩 쉬운 요약</p></div></div></div>
+      <div class="card" onclick="go('library')"><div class="card-row"><div class="badge" style="background:var(--blue-soft);color:var(--blue);font-size:20px">📚</div><div class="card-main"><p class="t">자료실</p><p class="s">운전교범·교육자료 ${_harr(D.library).length}건 · 고장처치 원문 ${_harr(D.fault_manual).length}쪽</p></div></div></div>
+    </div>
+    <div class="sec-title" style="margin-top:22px">비상 대응 (골든타임)</div>
+    ${emg}
+    <div class="card" onclick="go('emg')" style="text-align:center;color:var(--clay);font-weight:700">비상 대응 전체 보기 →</div>
+  `; }catch(e){} /* 261220-2036C */
+}
+
+function renderDays(){
+  const v = document.getElementById('view');
+  const cats = [['basic','기본'],['equip','기기·용어'],['fault','고장 처치'],['emg','비상 대응']];
+  let h = '';
+  cats.forEach(([ck,label])=>{
+    const items = _hl(DATA.days).filter(d=>catKey(d.cat)===ck);
+    if(!items.length) return;
+    h += `<div class="sec-title">${label}</div><div class="list">` + items.map(dayCard).join('') + '</div>';
+  });
+  v.innerHTML = h;
+  v.querySelectorAll('[data-day]').forEach(c=>c.onclick=()=>showDay(c&&c.dataset?c.dataset.day:'')); /* 261221-1806D 일차 원문값을 검사에 그대로 넘겨 16진·지수 우회 방지, 공식원문 무변경 */
+}
+
+function showDay(day){
+  const _day=_hdayNum(day); if(_day===null) return; /* 261221-1510C 16진·지수·뒤글자 일차값은 엉뚱한 날짜 화면으로 안 넘어감 · 261221-0534C 문자열·공백 일차 번호는 이동, 공식원문 무변경 */
+  const d = _hl(_hdata().days).find(x=>_hdayNum(x.day)===_day);
+  if(!d) return;
+  const ck = catKey(d.cat);
+  const v = document.getElementById('view');
+  v.innerHTML = `
+    <button class="back" onclick="render();window.scrollTo(0,0)">← 목록</button>
+    <div class="detail-head"><div class="cat" style="color:var(--${CATCOLOR[ck]})">${_day}일차 · ${CATNAME[ck]}</div><h2>${_hesc(d.title)}</h2></div>
+    ${_harr(d.points).map(p=>`<div class="pt"><span class="dot"></span><span>${fmtBold(p)}</span></div>`).join('')}
+    ${(_harr(d.deep).length)?`<div class="sec-title" style="margin-top:20px">문서로 더 보기</div>`+_harr(d.deep).map(p=>`<div class="pt"><span class="dot" style="background:var(--blue)"></span><span>${fmtBold(p)}</span></div>`).join(''):''}
+    <button class="done-btn ${doneDays().includes(_day)?'on':''}" onclick="toggleDone(${_day})">${doneDays().includes(_day)?'✓ 완료한 일차예요 (눌러서 취소)':'이 일차 완료로 표시'}</button>
+  `;
+}
+
+function fmtBold(s){
+  s = esc(s);
+  s = s.replace(/(증상|조치|확인|방송):/g, '<b>$1</b>:');
+  return s.replace(/^([^:]{1,18}):/, '<b>$1</b>:');
+}
+/* 261220-1842C *//* 261220-2150C 항목getter 던짐 격리, 공식원문 무변경 */
+/* 261220-1810C: 목록 모양·특수문자 방어 */
+function faultItems(v,keys){ return Array.isArray(v)?v.filter(function(x){ try{ return x&&typeof x==='object'&&keys.every(function(k){return typeof x[k]==='string'&&x[k].trim()!=='';}); }catch(e){ return false; } }):[]; } /* 261220-2357C 빈 카드 방지, 공식원문 무변경 */
+function jsArg(s){ try{ return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'\\x22').replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/</g,'\\x3c'); }catch(e){ return ''; } } /* 261220-2248C 따옴표가 버튼 속성을 깨뜨림 방지 */
+const FM_LINK = [
+[/SIV|보조전원/, [1,2]], [/출입문/, [3,4,5,6]], [/PSD|승강장\s*안전문/, [7,8]],
+[/제동\s*불완해/, [9,10]], [/비상\s*제동/, [11]], [/주차\s*제동/, [12]],
+[/VVVF|추진/, [13,14]], [/PIE|통신/, [15]], [/PWM/, [16]],
+[/ATP/, [17]], [/발리스/, [18]], [/ATO|ATC/, [19]],
+[/PAN|집전/, [20,21]], [/CM|공기압축/, [22]], [/MRP|주공기/, [23,24]],
+[/냉방|냉난방/, [25]], [/103선|접지/, [26]], [/역행 불능/, [27]],
+[/정지\s*위치|과주|미달/, [28]], [/구원/, [29,30]],
+];
+function _faultEsc(v){ try{ if(typeof v==='number'&&isFinite(v)) v=String(v); if(typeof v!=='string') return ''; return (typeof esc==='function')?esc(v):v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }catch(e){ return ''; } } /* 261221-1236E 참값·배열 고장 글자 둔갑 방지, 공식원문 무변경 */
+function _faultBold(v){ try{ return (typeof fmtBold==='function')?fmtBold(v):_faultEsc(v); }catch(e){ return _faultEsc(v); } }
+function _faultData(key){ try{ return (typeof DATA!=='undefined'&&DATA&&typeof DATA==='object')?DATA[key]:null; }catch(e){ return null; } } /* 261220-2041C */
+function _faultSet(v,html){ try{ if(v) v.innerHTML=html; }catch(e){} }
+function _faultView(){ if(typeof document==='undefined'||!document||typeof document.getElementById!=='function') return null; try{ return document.getElementById('view')||null; }catch(e){ return null; } }
+function fmPagesFor(f){
+if(!f||typeof f!=='object') return [];
+let _sys='',_sym=''; try{ _sys=typeof f.system==='string'?f.system:''; }catch(e){} try{ _sym=typeof f.symptom==='string'?f.symptom:''; }catch(e){}
+const t = (_sys + ' ' + _sym).toUpperCase(); /* 261221-0400C 증상 띄어쓰기 달라도 원문 쪽 연결, 공식원문 무변경 */ /* 261221-0005C 소문자 고장 코드도 원문 쪽 연결, 공식원문 무변경 */
+for(const [re,pages] of FM_LINK){ if(re.test(t)) return pages; }
+return [];
+}
+function openFaultManual(page){ /* 261220-1955C: 그리기·스크롤 하나 던져도 원문 열기가 죽지 않게 */
+const pg=(typeof page==='number')?page:((typeof page==='string'&&/^[0-9]+$/.test(page.trim()))?Number(page.trim()):NaN); if(!Number.isInteger(pg)||pg<1) return; /* 261221-1505C 16진·지수·소수 쪽번호 표기는 엉뚱한 쪽 방지, 공식원문 무변경 */ /* 261220-2306C 참거짓·배열 쪽번호 방지 */
+try{ tab='library'; }catch(e){} try{ libFilter='fault'; }catch(e){} try{ q=''; }catch(e){}
+if(typeof document!=='undefined'&&document&&typeof document.getElementById==='function'){ try{ const _qEl=document.getElementById('q'); if(_qEl) _qEl.value=''; }catch(e){} }
+try{ if(typeof render==='function') render(); }catch(e){}
+if(typeof document==='undefined'||!document||typeof document.getElementById!=='function') return;
+let elx=null; try{ elx=document.getElementById('fm-'+pg); }catch(e){ return; }
+if(elx){ try{ if(elx.classList&&typeof elx.classList.add==='function') elx.classList.add('open'); }catch(e){} try{ if(typeof elx.scrollIntoView==='function') elx.scrollIntoView({behavior:'smooth',block:'start'}); }catch(e){} }
+}
+function faultCardHtml(f){
+let _fs,_fy,_fa; try{ _fs=f&&f.system; _fy=f&&f.symptom; _fa=f&&f.action; }catch(e){ return ''; } if(!f||typeof f!=='object'||typeof _fs!=='string'||typeof _fy!=='string'||typeof _fa!=='string') return '';
+const pages = fmPagesFor(f);
+const link = pages.length ? `<button class="fm-link" onclick="openFaultManual(${pages[0]})">고장처치 원문 ${pages.join('·')}쪽 보기 →</button>` : '';
+const key = _fs+'|'+_fy;
+let _favs=[]; try{ const _fv=(typeof favs==='function')?favs():null; _favs=Array.isArray(_fv)?_fv:[]; }catch(e){ _favs=[]; }
+const _nk=key.split('|').map(s=>s.trim()).join('|'); const on = _favs.some(x=>typeof x==='string'&&x.split('|').map(s=>s.trim()).join('|')===_nk) ? ' on' : ''; /* 261221-0130C 즐겨찾기 공백 저장값도 별 표시, 공식원문 무변경 */
+return `<div class="f-item">
+<div class="f-top"><span class="f-sys">${_faultEsc(_fs)}</span><span class="f-sym">증상: ${_faultEsc(_fy)}</span>
+<button class="star${on}" aria-label="즐겨찾기" onclick="toggleFav('${jsArg(key)}',this)">★</button></div>
+<div class="f-act">${_faultBold(_fa)}</div>
+<div>${link} <button class="fm-link" onclick="speak('${jsArg(_fs+' '+_fy+'. '+_fa)}')">🔊 읽어주기</button></div></div>`;
+}
+function renderFault(){
+const v = _faultView(); if(!v) return; // 261220-1857C
+let items = faultItems(_faultData('fault_cards'),['system','symptom','action']);
+if(typeof q==='string'&&q.trim()){ const ql=q.trim().toLowerCase(); /* 261220-2306C 공백 검색어 방지 */ items = items.filter(f=>{ try{ return (typeof matchQ==='function')?!!matchQ(f.system+f.symptom+f.action):(f.system+f.symptom+f.action).toLowerCase().includes(ql); }catch(e){ return false; } }); }
+if(!items.length){ _faultSet(v,'<div class="empty">검색 결과가 없어요.</div>'); return; } /* 261220-2041C */
+_faultSet(v, items.map(function(f){ try{ return faultCardHtml(f); }catch(e){ return ''; } }).join('')); /* 261220-2041C */
+}
+
+function renderGloss(){
+const v = _faultView(); if(!v) return; // 261220-1857C
+let items = faultItems(_faultData('glossary'),['term','full','easy']);
+if(typeof q==='string'&&q.trim()){ const ql=q.trim().toLowerCase(); /* 261220-2306C 공백 검색어 방지 */ items = items.filter(g=>{ try{ return (g.term+g.full+g.easy).toLowerCase().includes(ql); }catch(e){ return false; } }); }
+if(!items.length){ _faultSet(v,'<div class="empty">검색 결과가 없어요.</div>'); return; } /* 261220-2041C */
+_faultSet(v, items.map(g=>{ try{ return `<div class="g-item">
+<div class="g-term">${_faultEsc(g.term)}</div>
+<div class="g-full">${_faultEsc(g.full)}</div>
+<div class="g-easy">${_faultEsc(g.easy)}</div></div>`; }catch(e){ return ''; } }).join('')); /* 261220-2041C */
+}
+
+function renderEmg(){
+const v = _faultView(); if(!v) return; // 261220-1857C
+let items = faultItems(_faultData('emergency_cards'),['type','flow']);
+if(typeof q==='string'&&q.trim()){ const ql=q.trim().toLowerCase(); /* 261220-2306C 공백 검색어 방지 */ items = items.filter(e=>{ try{ return (e.type+e.flow).toLowerCase().includes(ql); }catch(err){ return false; } }); }
+if(!items.length){ _faultSet(v,'<div class="empty">검색 결과가 없어요.</div>'); return; } /* 261220-2041C */
+_faultSet(v, `<div class="hint">발생(H) → +1분 보고 → +5분 초동조치 → 이후 대기/대피 → 종료·복귀. 같은 뼈대를 따릅니다.</div>
+<div class="hint" role="list" aria-label="비상대응 네 단계"><b>1 조치</b> 안전 확보·초동조치 · <b>2 보고</b> 상황·위치 알리기 · <b>3 대피</b> 안내 따라 이동 · <b>4 복귀</b> 종료 확인 뒤 원래 자리로</div>` +
+items.map(e=>{ try{ return `<div class="e-item"><div class="e-t">${_faultEsc(e.type)}</div><div class="e-f">${_faultEsc(e.flow)}</div></div>`; }catch(err){ return ''; } }).join('')); /* 261220-2041C */
+}
+
+
+const DIAGRAMS = {
+ power:[['전차선','직류 1500V가 흐르는 가선','전차선에서 직류 1500V를 받아 오는 것이 모든 전기의 시작입니다.'],
+  ['PAN 상승','팬터그래프가 전기를 받음','PAN이 올라가 전차선에 닿아야 103선과 주회로에 전기가 들어갑니다.'],
+  ['103선 가압','제어 전원의 뼈대','103선이 살아야 기동 회로와 표시등, 방송이 동작합니다.'],
+  ['저전압·축전지','직류 100V 충전','SIV가 만든 직류 100V로 축전지를 충전하고 제어 기기를 돌립니다.'],
+  ['기동 완료','운전 준비 끝','전원이 순서대로 살아야 열차가 움직일 준비가 끝납니다.']],
+ traction:[['마스콘 지령','기관사가 노치를 올림','기관사의 역행 지령이 PWM 신호로 바뀌어 각 차량으로 퍼집니다.'],
+  ['VVVF 변환','직류를 교류로 바꿔 세기 조절','VVVF가 전압과 주파수를 조절해 견인전동기 힘을 만듭니다.'],
+  ['견인전동기','바퀴를 돌리는 힘','전동기가 돌면 차축과 바퀴가 돌아 열차가 움직입니다.'],
+  ['회생제동','멈출 때 전기를 되돌림','제동 때는 전동기가 발전기가 되어 전기를 전차선으로 되돌립니다. 가선 전압이 오르면 RBCON으로 차단합니다.']],
+ siv:[['PAN 전기','직류 1500V 입력','전차선 전기를 받아 SIV가 변환을 시작합니다.'],
+  ['SIV 변환','교류 380V와 직류 100V','교류는 냉난방과 공기압축기, 직류는 축전지 충전에 씁니다.'],
+  ['객실 설비','냉난방·객실등·CM','SIV가 죽으면 냉난방과 객실등, 공기압축기가 함께 흔들립니다.'],
+  ['연장급전','옆 차 전기를 넘김','한 대가 죽으면 연장급전으로 옆 차 전기를 넘겨 운행을 이어 갑니다.']],
+ air:[['CM 압축','공기압축기가 공기를 모음','CM이 공기를 압축해 주공기관에 채웁니다.'],
+  ['MR 주공기관','공기 저장과 공급','주공기관 압력이 제동과 출입문, PAN 동작의 바탕입니다.'],
+  ['제동·출입문','공기로 움직이는 장치들','공기압이 있어야 제동 완해와 출입문 개폐가 됩니다.'],
+  ['압력 저하','6.5kg/㎠ 이하 비상제동','주공기압이 6.5kg/㎠ 이하로 떨어지면 비상제동이 걸립니다.']],
+ pan:[['전차선','직류 1500V','가선에 전기가 있어야 PAN을 올려도 전압이 잡힙니다.'],
+  ['PAN 상승','공기압으로 밀어 올림','PAN은 공기압으로 올라가 전차선에 닿습니다.'],
+  ['고전압계 확인','전압이 잡히는지 봄','고전압계로 전차선 전압이 들어오는지 확인합니다.'],
+  ['주회로·SIV 공급','HSCB와 SIV로 전기 분배','받은 전기는 추진 주회로와 보조전원으로 나뉘어 갑니다.'],
+  ['PAN 하강','전원 차단과 재기동','전체 PAN 하강은 정차와 관제 보고 후 재상승을 시도합니다.']],
+ signal:[['지상자·궤도회로','선로에서 정보 전송','선로 설비가 허용속도와 위치 정보를 열차로 보냅니다.'],
+  ['차상 ATP·ATC','정보를 받아 판단','차상 장치가 허용속도를 계산하고 과속이면 제동을 겁니다.'],
+  ['ADU 표시','기관사에게 허용속도 표시','기관사는 표시기를 보고 속도를 맞춥니다.'],
+  ['ATO 자동운전','가속·감속·정위치 정차','ATO가 자동으로 운전하고 기관사는 출발과 감시를 맡습니다.']],
+ door:[['출입문 스위치','기관사가 열고 닫음','출입문 지령이 차상장치로 갑니다.'],
+  ['차상장치 연동','PSD와 신호 주고받음','열차 출입문과 승강장 안전문이 함께 움직이도록 연동합니다.'],
+  ['PSD 개폐','승강장 안전문 동작','PSD가 안 열리면 출입문·PSD 스위치를 재취급합니다.'],
+  ['DILP 점등','전 차량 닫힘 확인','닫힘 표시등이 켜져야 역행할 수 있습니다.']],
+ brake:[['제동 지령','마스콘·자동운전 지령','제동 지령이 회생제동과 공기제동으로 나뉩니다.'],
+  ['회생제동','전기를 되돌리며 감속','먼저 회생제동으로 줄이고 부족하면 공기제동이 보충합니다.'],
+  ['공기제동 보충','MR 공기로 마찰 제동','회생이 끊기면 공기제동만으로 세워 제동력이 줄 수 있습니다.'],
+  ['정차·주차제동','멈춘 뒤 굴러가지 않게','정차제동과 주차제동이 정지 상태를 지킵니다.'],
+  ['비상제동 루프','끊기면 바로 체결','비상 루프가 한 곳이라도 끊기면 비상제동이 걸리고 역행이 안 됩니다.']],
+ tis:[['각 장치 상태','센서와 접점 정보','추진·제동·출입문 같은 장치 상태가 모입니다.'],
+  ['TIS 수집','열차 전체 감시','TIS가 상태를 모아 고장 여부를 판단합니다.'],
+  ['TIDK 표시','화면과 경고음','새 경고가 생기면 빨간 표시와 함께 어느 차량인지 알려 줍니다.'],
+  ['경고장·중고장 구분','가벼운 경고와 큰 고장','경고장은 알림, 중고장은 조치와 운행 판단이 필요합니다.'],
+  ['기관사 조치','현시를 따라 처치','표시 내용을 따라 처치하고, 화면이 죽으면 표시등으로 대신 봅니다.']],
+ control:[['마스콘','역행·제동 지령','기관사 지령이 여기서 시작됩니다.'],
+  ['PWM 엔코더','지령을 신호로 변환','엔코더가 지령을 펄스 신호로 바꿉니다. 둘 다 죽으면 상용제동까지 흔들립니다.'],
+  ['전부차 지정','어느 운전실 지령을 따를지','전부차 지정이 되어야 지령이 닿고 PAN 상승 회로가 이어집니다.'],
+  ['VVVF·제동 동작','지령대로 움직임','각 차량 장치가 지령대로 추진과 제동을 합니다.']],
+ hvac:[['SIV 교류 380V','냉난방 전원','냉난방과 객실등은 SIV 전기로 돕니다.'],
+  ['냉난방 장치','객실 온도 조절','1칸만 죽으면 온도 통신과 커넥터부터 확인합니다.'],
+  ['객실등','조명 공급','객실등이 반으로 줄면 연장급전 상태일 수 있습니다.'],
+  ['전체 정지 신호','SIV 고장 의심','전 차량 냉방이 죽으면 SIV 전체 고장의 첫 신호일 수 있습니다.']],
+ broadcast:[['방송기','안내방송 송출','고장과 비상 때 안내방송이 승객 안전의 첫 조치입니다.'],
+  ['객실 스피커·표시기','차내 안내 전달','행선 표시와 차내 안내가 함께 나갑니다.'],
+  ['비상 인터폰','승객 호출 확인','인터폰이 동작하면 해당 객실 위치를 확인해 관제에 보고합니다.'],
+  ['비상전원·메가폰','전원이 죽어도 안내','103선이 죽으면 비상전원으로 최소 안내를 잇고, 안 되면 메가폰을 씁니다.']],
+};
+
+Object.assign(DIAGRAMS, {
+ inspect:[['일상 점검','출고 전 빠르게','외관과 기능 중심으로 빠르게 확인합니다.'],
+  ['주기 검수','열어 보고 측정','대차와 하부, 전기 장치까지 열어 보고 측정값을 남깁니다.'],
+  ['고장 이력 확인','약한 곳부터','TIS 경고와 반복 고장을 보고 약한 계통부터 파고듭니다.'],
+  ['기능시험','실제 동작 확인','검수 후 기능시험으로 동작을 확인해야 끝납니다.'],
+  ['기록 남기기','다음 검수의 출발점','측정값과 결과를 남기면 다음 검수가 가벼워집니다.']],
+ bogie:[['차체 하중','위에서 눌리는 무게','차체 무게가 공기스프링을 거쳐 대차로 전달됩니다.'],
+  ['공기스프링','높이 유지와 충격 흡수','차체 높이를 일정하게 지키고 요철 충격을 흡수합니다.'],
+  ['대차 프레임','바퀴를 묶는 뼈대','차륜과 축상, 감속기를 한 묶음으로 받칩니다.'],
+  ['차륜·축상','레일 위를 구름','차륜 마모와 축상 과열이 검수의 핵심 확인입니다.']],
+ body:[['차체','승객이 타는 몸통','차체는 대차 위에 얹혀 하중을 나눠 받습니다.'],
+  ['연결기','기계적 연결과 충격 흡수','차량끼리 이어 주고 출발·제동 충격을 흡수합니다.'],
+  ['공기호스','주공기관 공기 연결','차량 사이로 공기가 넘어가야 제동이 한 몸처럼 동작합니다.'],
+  ['잠바선','전기 신호 연결','신호와 전원이 차량 사이로 이어져 편성이 한 열차가 됩니다.']],
+ depot:[['유치선·편성 확인','어느 열차인지부터','유치선과 편성번호, 이동금지 전호기를 확인합니다.'],
+  ['전면·하부 점검','연결기와 호스 확인','연결기와 공기호스, 잠바선, 객실등과 냉난방을 봅니다.'],
+  ['기능시험','무선·출입문·표시 확인','열차무선과 출입문 개폐, TIDK와 DILP를 확인합니다.'],
+  ['가압 확인·통보','출고 준비 완료','전차선 가압 상태를 확인하고 주박 완료를 통보합니다.']],
+ safety:[['단전 확인','전차선 전기 차단','작업 전 단전 상태를 확인하는 것이 첫 순서입니다.'],
+  ['접지','남은 전기 빼기','접지로 잔류 전기를 땅에 흘려 감전을 막습니다.'],
+  ['이동금지 전호기','차량 이동 차단','작업 중 다른 사람이 차량을 움직이지 못하게 표시합니다.'],
+  ['작업·해제 순서','끝나면 순서대로 해제','공구를 치우고 안전 조치를 순서대로 해제합니다.']],
+ history:[['TIS 경고 기록','고장 신호 쌓기','경고장과 중고장 기록이 약한 장치를 알려 줍니다.'],
+  ['반복 찾기','같은 고장 묶기','반복되는 고장은 부품이 아니라 구조 문제일 수 있습니다.'],
+  ['측정값 비교','변화량 보기','지난 측정값과 비교하면 나빠지는 속도가 보입니다.'],
+  ['원인 고치기','구조 개선','원인까지 고쳐야 같은 고장이 다시 오지 않습니다.']],
+});
+
+let flowTimer=null, flowIdx=-1, flowId=null; // 261220-2307C 재생 중인 도식 구분
+function diagramHtml(s){
+  if(!s||typeof s!=='object'||typeof s.id!=='string'||!s.id) return '';
+  const clean=_sysNodes(s.id); /* 261220-2262C 깨진 단계 제외해 버튼 번호·설명 일치 */
+  if(!clean.length) return '';
+  const sid=esc(s.id), scol=esc(typeof s.color==='string'&&s.color?s.color:'ink');
+  return `<div class="teach"><div class="teach-lbl" style="color:var(--${scol})">▶ 움직이는 도식 — 흐름을 따라가 보세요</div>
+  <div class="flow" id="flow-${sid}">`+clean.map((n,i)=>`
+    ${i?'<div class="farrow"><span class="fdot"></span><span class="fdot d2"></span></div>':''}
+    <button class="fnode" data-flow="${sid}" data-i="${i}" onclick="pickNode('${sid}',${i})">
+      <span class="fn-no">${i+1}</span><span><span class="fn-t">${esc(n[0])}</span><br><span class="fn-s">${esc(n[1])}</span></span>
+    </button>`).join('')+`
+  </div>
+  <div class="flow-cap" id="flowcap-${sid}">상자를 누르면 그 단계 설명이 여기에 나옵니다. 아래 버튼으로 순서대로 재생할 수도 있어요.</div>
+  <button class="flow-btn" id="flowbtn-${sid}" onclick="playFlow('${sid}')">▶ 단계 재생</button></div>`;
+}
+function _sysEl(id){ try{ return (typeof document!=='undefined'&&document&&typeof document.getElementById==='function')?document.getElementById(id):null; }catch(e){ return null; } } /* 261220-2051C */
+function _sysHtml(el,h){ try{ if(el) el.innerHTML=h; }catch(e){} }
+function _sysText(el,v){ try{ if(el) el.textContent=v; }catch(e){} }
+function _sysEsc(v){ try{ if(typeof v==='number'&&isFinite(v)) v=String(v); if(typeof v!=='string') return ''; return (typeof esc==='function')?esc(v):v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }catch(e){ return ''; } } /* 261221-1322C 참값·배열 계통값이 true 글자로 둔갑 방지, 공식원문 무변경 */
+function _sysSystems(){ try{ return (typeof DATA!=='undefined'&&DATA&&typeof DATA==='object'&&Array.isArray(DATA.systems))?DATA.systems:[]; }catch(e){ return []; } }
+function _sysNodes(id){ try{ const nodes=(typeof DIAGRAMS==='object'&&DIAGRAMS)?DIAGRAMS[id]:null; return Array.isArray(nodes)?nodes.filter(n=>Array.isArray(n)&&typeof n[0]==='string'&&n[0]&&typeof n[2]==='string'&&n[2]):[]; }catch(e){ return []; } } /* 261220-2262C */
+function _sysDoneN(){ try{ const d=(typeof courseDone==='function')?courseDone():null; return Array.isArray(d)?d.length:0; }catch(e){ return 0; } }
+function pickNode(id,i){
+  if(typeof id!=='string') return; id=id.trim(); if(!id) return; /* 261221-1228C 공백 계통 id도 제 도식으로, 공식원문 무변경 */
+  const nodes=_sysNodes(id); /* 261220-2051C·2262C */
+  const idx=(typeof i==='number'&&Number.isFinite(i))?i:((typeof i==='string'&&/^-?\d+$/.test(i.trim()))?Number(i.trim()):NaN) /* 261221-1532C 16진·지수 단계번호가 엉뚱한 단계를 엶 방지, 공식원문 무변경 */; /* 261221-1228C 참값·배열 단계번호 방지 */
+  if(!Array.isArray(nodes)||!Number.isInteger(idx)||!Array.isArray(nodes[idx])) return;
+  flowIdx=idx;
+  try{ if(typeof document==='undefined'||!document) return; }catch(e){ return; } /* 261220-2051C */
+  try{ if(typeof document.querySelectorAll==='function'){
+    const els=document.querySelectorAll(`[data-flow="${id}"]`);
+    if(els&&typeof els.forEach==='function') els.forEach((el,j)=>{ try{ if(el&&el.classList&&typeof el.classList.toggle==='function') el.classList.toggle('active',j===idx); }catch(e){} });
+  } }catch(e){}
+  try{ _sysHtml(_sysEl('flowcap-'+id),`<b>${idx+1}. ${esc(nodes[idx][0])}</b> — ${esc(nodes[idx][2])}`); }catch(e){}
+}
+function playFlow(id){
+  if(typeof id!=='string') return; id=id.trim(); if(!id) return; /* 261221-1228C */
+  const btn=_sysEl('flowbtn-'+id); /* 261220-2051C */
+  if(flowTimer){ const _same=flowId===id; try{ clearInterval(flowTimer); }catch(e){} flowTimer=null; _sysText(_sysEl('flowbtn-'+flowId),'▶ 단계 재생'); flowId=null; if(_same) return; } /* 261220-2307C 다른 도식이면 멈추지 말고 그 도식 재생 */
+  const nodes=_sysNodes(id); if(!nodes.length) return; let i=0; /* 261220-2262C */
+  try{ pickNode(id,0); }catch(e){} /* 261220-2051C */
+  flowId=id; _sysText(btn,'⏸ 멈춤'); // 261220-2307C
+  try{ flowTimer=setInterval(()=>{
+    i++;
+    if(i>=nodes.length){ try{ clearInterval(flowTimer); }catch(e){} flowTimer=null; flowId=null; _sysText(btn,'▶ 단계 재생'); return; }
+    try{ pickNode(id,i); }catch(e){}
+  },1600); }catch(e){ flowTimer=null; flowId=null; _sysText(btn,'▶ 단계 재생'); }
+}
+
+function renderSystem(){ /* 261220-2051C */
+  const v = _sysEl('view');
+  if(!v) return;
+  const systems=_sysSystems();
+  let items = []; try{ items = systems.filter(s=>{ try{ return s&&typeof s==='object'; }catch(e){ return false; } }); }catch(e){}
+  let qStr=''; try{ qStr=(typeof q==='string')?q.trim():''; }catch(e){} /* 261221-0014C 검색어 앞뒤 공백 정리, 공식원문 무변경 */
+  if(qStr){ const ql=qStr.toLowerCase(); const _st=v=>(typeof v==='string'?v:(typeof v==='number'&&isFinite(v)?String(v):'')); try{ items = items.filter(s=>{ try{ return (_st(s.name)+_st(s.why)+(Array.isArray(s.how)?s.how.map(_st).join(' '):'')+_st(s.tip)).toLowerCase().includes(ql); }catch(e){ return false; } }); }catch(e){} } /* 261221-1322C */
+  if(!items.length){ _sysHtml(v,'<div class="empty">검색 결과가 없어요.</div>'); return; }
+  const intro = `<button class="course-banner" onclick="go('course')"><div class="ct">🚆 운전직 차량 공부 코스</div><div class="cs">순서대로 공부하고 싶으면 여기서 시작하세요. 진도 ${_sysDoneN()}/7단계</div></button><div class="hint">🎓 <b>교육자처럼</b> 풀어 봅니다. 각 계통마다 <b>왜 필요한지 → 어떻게 동작하는지 → 무엇을 조심할지</b> 순서로 읽으면 원리가 잡혀요. 어려운 말은 비유로 바꿔 붙였습니다.</div>`;
+  _sysHtml(v, intro + items.map(s=>{ try{ return `
+    <div class="card" style="cursor:pointer" data-sys="${_sysEsc(s.id)}">
+      <div class="card-row">
+        <div class="badge" style="background:var(--${_sysEsc(s.color)}-soft);color:var(--${_sysEsc(s.color)});font-size:20px">${_sysEsc(s.icon)}</div>
+        <div class="card-main"><p class="t">${_sysEsc(s.name)}</p><p class="s">탭해서 움직이는 도식과 원리 보기</p></div>
+        <svg class="chev" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+      </div>
+    </div>`; }catch(e){ return ''; } }).join('')); /* 261220-2051C */
+  try{ if(typeof v.querySelectorAll==='function'){ const cards=v.querySelectorAll('[data-sys]'); if(cards&&typeof cards.forEach==='function') cards.forEach(c=>{ try{ if(c) c.onclick=()=>{ try{ showSystem(c.dataset&&c.dataset.sys); }catch(e){} }; }catch(e){} }); } }catch(e){} /* 261220-2051C */
+}
+
+function showSystem(id){ /* 261220-2051C */
+  const systems=_sysSystems();
+  const _id=(typeof id==='string')?id.trim():id; let s=null; try{ s = systems.find(x=>{ try{ return x&&typeof x==='object'&&typeof x.id==='string'&&x.id.trim()===_id; }catch(e){ return false; } }); }catch(e){}
+  if(!s) return;
+  if(typeof store==='function'){ try{ const _recent=store('recent'); const _rid=(typeof s.id==='string'&&s.id.trim())?s.id.trim():_id; store('recent',[_rid,...(Array.isArray(_recent)?_recent:[]).filter(x=>!(typeof x==='string'&&x.trim()===_rid))].slice(0,5)); }catch(e){} } /* 261221-0119C 최근 본 계통 공백 번호 중복·끊긴 링크 방지, 공식원문 무변경 */
+  const v = _sysEl('view');
+  if(!v) return;
+  try{ v.innerHTML = `
+    <button class="back" onclick="render();window.scrollTo(0,0)">← 원리·구조</button>
+    <div class="detail-head">
+      <div class="cat" style="color:var(--${s.color})">${s.icon} 계통 원리</div>
+      <h2>${esc(s.name)}</h2>
+    </div>
+    <div class="teach why"><div class="teach-lbl" style="color:var(--${s.color})">① 왜 필요한가</div><div class="teach-body">${esc(s.why)}</div></div>
+    <div class="teach how"><div class="teach-lbl" style="color:var(--${s.color})">② 어떻게 동작하나</div>${(Array.isArray(s.how)?s.how:[]).map(h=>`<div class="pt"><span class="dot" style="background:var(--${s.color})"></span><span>${fmtBold(h)}</span></div>`).join('')}</div>
+    ${DRIVER_POINT[s.id]?`<div class="teach tip"><div class="teach-lbl" style="color:var(--teal)">🚆 기관사 공부 포인트</div><div class="teach-body">${esc(DRIVER_POINT[s.id])}</div></div>`:''}
+    ${diagramHtml(s)}
+    ${s.watch?`<div class="teach watch"><div class="teach-lbl" style="color:var(--red)">⚠ 조심할 점</div><div class="teach-body">${esc(s.watch)}</div></div>`:''}
+    ${s.img?`<div class="teach"><div class="teach-lbl" style="color:var(--ink-2)">🖼 도면 사진으로 보기 (누르면 크게)</div><img class="sysimg" src="/work-app/img/${s.img}" alt="${esc(s.imgcap||'')}" loading="lazy" onclick="zoom(this.src)"><div class="imgcap">${esc(s.imgcap||'')}</div></div>`:''}
+    ${s.memo?`<div class="teach memo"><div class="teach-lbl" style="color:var(--amber)">🔑 핵심 한 줄</div><div class="memo-big">${esc(s.memo)}</div></div>`:''}
+    ${s.tip?`<div class="teach tip"><div class="teach-lbl" style="color:var(--amber)">💡 비유로 한 번 더</div><div class="teach-body">${esc(s.tip)}</div></div>`:''}
+    ${(Array.isArray(s.faults)&&s.faults.length)?`<div class="teach"><div class="teach-lbl" style="color:var(--clay)">🛠 이 계통 고장 조치</div>${s.faults.map(f=>{const c=(Array.isArray(DATA.fault_cards)?DATA.fault_cards:[]).find(x=>x&&typeof x==='object'&&x.system===f); return c?`<div class="pt"><span class="dot" style="background:var(--clay)"></span><span><b>${esc(c.system)}</b> · ${esc(c.symptom)}<br>${fmtBold(c.action)}</span></div>`:''}).join('')}</div>`:''}
+  `; }catch(e){} /* 261220-2051C */
+}
+
+function zoom(src){ const l=_sysEl('zoomLayer'); const im=_sysEl('zoomImg'); try{ if(im&&typeof src==='string') im.src=src; }catch(e){} try{ if(l&&l.classList&&typeof l.classList.add==='function') l.classList.add('on'); }catch(e){} try{ if(document.body&&document.body.style) document.body.style.overflow='hidden'; }catch(e){} } /* 261220-2051C */
+function unzoom(){ const l=_sysEl('zoomLayer'); try{ if(l&&l.classList&&typeof l.classList.remove==='function') l.classList.remove('on'); }catch(e){} try{ if(document.body&&document.body.style) document.body.style.overflow=''; }catch(e){} } /* 261220-2051C */
+
+function go(t){ /* 261220-2012C: 검색칸·그리기 던짐에도 이동이 이어지게 */
+  const _t=(typeof t==='string')?t.trim().toLowerCase():''; if(!['home','days','system','fault','gloss','emg','library','symptom','quiz','cast','course','golden','interview'].includes(_t)) return; /* 261221-1930C 모르는 이동값은 현재 화면·검색 유지, 공식원문 무변경 */
+  try{ tab=_t; }catch(e){}
+  try{ q=''; }catch(e){}
+  try{ var _qe=(typeof document!=='undefined'&&document&&typeof document.getElementById==='function')?document.getElementById('q'):null; if(_qe) _qe.value=''; }catch(e){}
+  if(typeof render==='function'){ try{ render(); }catch(e){} }
+  try{ if(typeof window!=='undefined'&&window&&typeof window.scrollTo==='function') window.scrollTo(0,0); }catch(e){}
+}
+/* 261220-1850C */
+/* 261220-1953C: 검색결과 도움함수·자리 모양 방어, 공식 원문 불변 */
+function _searchEl(id){ try{ return (typeof document!=='undefined'&&document&&typeof document.getElementById==='function')?document.getElementById(id):null; }catch(e){ return null; } } /* 261220-2124C */
+function _searchSetHtml(el,h){ try{ if(el) el.innerHTML=h; }catch(e){} }
+function _searchMap(list,fn){ try{ return (Array.isArray(list)?list:[]).map(x=>{ try{ return fn(x); }catch(e){ return ''; } }).join(''); }catch(e){ return ''; } }
+function _searchData(){ try{ return (typeof DATA==='object'&&DATA)?DATA:{}; }catch(e){ return {}; } }
+function _searchEsc(v){ try{ return (typeof esc==='function')?esc(v):String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }catch(e){ return ''; } }
+function _searchFaultCard(f){ try{ if(typeof faultCardHtml==='function') return faultCardHtml(f); }catch(e){} return '<div class="f-item"><div class="f-top"><span class="f-sys">'+_searchEsc(f&&f.system)+'</span><span class="f-sym">증상: '+_searchEsc(f&&f.symptom)+'</span></div><div class="f-act">'+_searchEsc(f&&f.action)+'</div></div>'; }
+function _searchDayCard(d){ try{ if(typeof dayCard==='function') return dayCard(d); }catch(e){} return '<div class="f-item"><div class="f-sym">'+_searchEsc(d&&d.title)+'</div></div>'; }
+function _searchBind(v,sel,fn){ try{ if(!v||typeof v.querySelectorAll!=='function') return; const els=v.querySelectorAll(sel); if(els&&typeof els.forEach==='function') els.forEach(fn); }catch(e){} }
+/* 261220-1825C: 목록·항목 모양이 깨져도 검색 화면이 죽지 않게 맞는 것만 쓴다 */
+function _q(){ return typeof q==='string'?q:''; }
+function _list(v){ return Array.isArray(v)?v:[]; }
+function _objs(v){ return _list(v).filter(x=>x&&typeof x==='object'); }
+function _str(v){ return typeof v==='string'?v:''; }
+function _join(v){ return _list(v).filter(x=>typeof x==='string').join(' '); }
+function normQ(s){ return (typeof s==='string'?s:(typeof s==='number'&&isFinite(s)?String(s):'')).toLowerCase().replace(/\s+/g,''); } /* 261221-2104A 참값 본문·검색어가 true로 맞는 것 방지 */
+const SYN = {'팬터':'PAN','팬터그래프':'PAN','에어컨':'냉방','스크린도어':'PSD','승강장안전문':'PSD','공기압축기':'CM','보조전원':'SIV','추진장치':'VVVF','문':'출입문','방송':'인터폰','신호':'ATC','자동운전':'ATO','수동운전':'MCS'};
+function matchQ(text){
+  const t = normQ(text);
+  return _q().trim().split(/\s+/).every(w=>{
+    if(t.includes(normQ(w))) return true;
+    const syn = SYN[w];
+    return syn ? t.includes(normQ(syn)) : false;
+  });
+}
+function hl(text){ // 261220-2245C 원문에서 찾고 조각마다 이스케이프해 &amp; 같은 기호를 깨지 않게
+  const raw = (typeof text==='string') ? text : ((typeof text==='number'&&isFinite(text)) ? String(text) : '');
+  const _base=_q().trim().split(/\s+/).filter(Boolean); const words = [...new Set(_base.concat(_base.map(w=>SYN[w]).filter(Boolean)))].sort((a,b)=>b.length-a.length); /* 261220-2256C 동의어도 강조 */
+  if(!words.length) return _searchEsc(raw);
+  const re = new RegExp('(' + words.map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|') + ')','gi');
+  return raw.split(re).map(part=> words.some(w=>part.toLowerCase()===w.toLowerCase()) ? '<mark>'+_searchEsc(part)+'</mark>' : _searchEsc(part)).join('');
+}
+function snippet(text){
+  const t = _str(text);
+  const words = _q().trim().split(/\s+/).filter(Boolean);
+  let idx = -1;
+  const _terms=words.concat(words.map(w=>SYN[w]).filter(Boolean)); for(const w of _terms){ idx = t.toLowerCase().indexOf(w.toLowerCase()); if(idx>=0) break; } /* 261220-2256C 동의어 위치 찾기 */
+  if(idx<0) return hl(t.slice(0,110)) + (t.length>110?'…':'');
+  const a = Math.max(0, idx-40), b = Math.min(t.length, idx+90);
+  return (a>0?'…':'') + hl(t.slice(a,b).replace(/\n/g,' ')) + (b<t.length?'…':'');
+}
+function fmtBody(s){
+  const heads = ['고장발생','안내방송','관제보고','복귀조치','선조치','개방조치','확인','❍ 확 인'];
+  return _searchEsc(_str(s)).split('\n').map(ln=>{
+    const t = ln.trim();
+    if(heads.includes(t) || t.startsWith('☞') || t.startsWith('❍')) return '<span class="lh">'+ln+'</span>';
+    return ln;
+  }).join('\n');
+}
+function libCard(x, badge){ try{
+  return `<div class="f-item lib-card" onclick="this.classList.toggle('open')">
+    <div class="f-top"><span class="f-sys">${_searchEsc(badge)}</span><span class="f-sym">${_searchEsc(x.title)}</span></div>
+    <div class="lib-prev">${_searchEsc(_str(x.body).replace(/\n/g,' '))}</div>
+    <div class="lib-full"><div class="lib-body">${fmtBody(_str(x.body))}</div>${x.source?`<div class="src">출처: ${_searchEsc(x.source)}</div>`:''}</div>
+    <div class="lib-more">눌러서 펼치기·접기</div></div>`;
+  }catch(e){ return ''; }
+}
+function fmCard(x){ try{
+  return `<div class="f-item lib-card" id="fm-${_searchEsc(x.page)}" onclick="this.classList.toggle('open')">
+    <div class="f-top"><span class="f-sys">${_searchEsc(x.page)}쪽</span><span class="f-sym">${_searchEsc(x.title)}</span></div>
+    <div class="lib-prev">${_searchEsc(_str(x.body).replace(/\n/g,' '))}</div>
+    <div class="lib-full"><div class="lib-body">${fmtBody(_str(x.body))}</div><div class="src">출처: ${_searchEsc(x.source||'고장처치 매뉴얼 Ver.2')} ${_searchEsc(x.page)}쪽</div></div>
+    <div class="lib-more">눌러서 원문 펼치기·접기</div></div>`;
+  }catch(e){ return ''; }
+}
+
+function renderSearch(){
+  const v = _searchEl('view');
+  if(!v) return;
+  const DD = _searchData();
+  const days = _objs(DD.days).filter(d=>matchQ(_str(d.title)+_join(d.points)+_join(d.deep)));
+  const gl = _objs(DD.glossary).filter(g=>matchQ(_str(g.term)+_str(g.full)+_str(g.easy)));
+  const fa = _objs(DD.fault_cards).filter(f=>matchQ(_str(f.system)+_str(f.symptom)+_str(f.action)));
+  const em = _objs(DD.emergency_cards).filter(e=>matchQ(_str(e.type)+_str(e.flow)));
+  const sy = _objs(DD.systems).filter(x=>matchQ(_str(x.name)+_str(x.why)+_join(x.how)+_str(x.tip)));
+  const fm = _objs(DD.fault_manual).filter(x=>matchQ(_str(x.title)+_str(x.body))).sort((a,b)=>(matchQ(_str(b.title))?1:0)-(matchQ(_str(a.title))?1:0));
+  const lb = _objs(DD.library).filter(x=>matchQ(_str(x.cat)+_str(x.title)+_str(x.body)));
+  const total = days.length+gl.length+fa.length+em.length+sy.length+fm.length+lb.length;
+  if(!total){ _searchSetHtml(v,'<div class="empty">"'+_searchEsc(_q())+'" 검색 결과가 없어요.<br>띄어쓰기를 빼거나 짧은 단어로 찾아보세요.</div>'); return; }
+  let h = `<div class="hint">“${_searchEsc(_q())}” 결과 ${total}건이에요. 고장 처치와 원문이 먼저 나옵니다.</div>`;
+  if(fa.length){ h += `<div class="sec-title">고장 처치 ${fa.length}</div>` + _searchMap(fa,_searchFaultCard); }
+  if(fm.length){ h += `<div class="sec-title" style="margin-top:16px">고장처치 매뉴얼 원문 ${fm.length}</div>` + fm.map(x=>`
+    <div class="f-item lib-card" onclick="this.classList.toggle('open')">
+      <div class="f-top"><span class="f-sys">${_searchEsc(x.page)}쪽</span><span class="f-sym">${_searchEsc(x.title)}</span></div>
+      <div class="lib-prev" style="-webkit-line-clamp:3">${snippet(x.body)}</div>
+      <div class="lib-full"><div class="lib-body">${fmtBody(_str(x.body))}</div><div class="src">출처: ${_searchEsc(x.source||'고장처치 매뉴얼 Ver.2')} ${_searchEsc(x.page)}쪽</div></div>
+      <div class="lib-more">눌러서 원문 펼치기·접기</div></div>`).join(''); }
+  if(em.length){ h += `<div class="sec-title" style="margin-top:16px">비상 대응 ${em.length}</div>` + em.map(e=>`<div class="e-item"><div class="e-t">${_searchEsc(e.type)}</div><div class="e-f">${snippet(e.flow)}</div></div>`).join(''); }
+  if(lb.length){ h += `<div class="sec-title" style="margin-top:16px">자료실 ${lb.length}</div>` + _searchMap(lb,x=>libCard(x,x.cat)); }
+  if(sy.length){ h += `<div class="sec-title" style="margin-top:16px">원리·구조 ${sy.length}</div><div class="list">` + sy.map(x=>`
+    <div class="card" data-sys="${_searchEsc(x.id)}"><div class="card-row">
+      <div class="badge" style="background:var(--${_searchEsc(x.color)}-soft);color:var(--${_searchEsc(x.color)});font-size:20px">${_searchEsc(x.icon)}</div>
+      <div class="card-main"><p class="t">${_searchEsc(x.name)}</p><p class="s">${snippet(x.why)}</p></div>
+    </div></div>`).join('') + '</div>'; }
+  if(gl.length){ h += `<div class="sec-title" style="margin-top:16px">용어 ${gl.length}</div>` + gl.map(g=>`<div class="g-item"><div class="g-term">${_searchEsc(g.term)}</div><div class="g-full">${_searchEsc(g.full)}</div><div class="g-easy">${snippet(g.easy)}</div></div>`).join(''); }
+  if(days.length){ h += `<div class="sec-title" style="margin-top:16px">일차 ${days.length}</div><div class="list">` + _searchMap(days,_searchDayCard) + '</div>'; }
+  _searchSetHtml(v,h);
+  _searchBind(v,'[data-day]',c=>{ if(c) c.onclick=()=>{ try{ if(typeof showDay==='function') showDay(c.dataset?c.dataset.day:'') /* 261221-1807C 일차 원문값을 검사에 그대로 넘겨 16진·지수 우회 방지, 공식원문 무변경 */; }catch(e){} }; });
+  _searchBind(v,'[data-sys]',c=>{ if(c) c.onclick=()=>{ try{ if(typeof showSystem==='function') showSystem(c.dataset&&c.dataset.sys); }catch(e){} }; });
+  try{ wmServerSearch(v, fm); }catch(e){}
+}
+
+/* 261218-DB05: 매뉴얼 Postgres 전문검색 — 화면이 서버 검색(/api/work-manual/search)을 부른다.
+   로컬 결과에 없던 조항만 덧붙인다(중복 없음). 실패해도 로컬 결과는 그대로. */
+function wmServerSearch(base, fmLocal){
+  try{
+    if(typeof window==='undefined'||!window||typeof fetch!=='function'||!base||typeof base.insertAdjacentHTML!=='function') return;
+    if(/\.pages\.dev$/.test(location.hostname)) return; /* 공개 프록시는 /api/* 401 — 콘솔 오류 없이 로컬 결과만 */
+    const _capQ=_q(); if(!_capQ.trim()) return; /* 261220-2331C 검색 지운 뒤 늦은 결과 방지 */
+    const seq = (window.__wmSeq||0)+1; window.__wmSeq = seq;
+    fetch('/api/work-manual/search?q='+encodeURIComponent(_capQ), {cache:'no-store'})
+      .then(r=>r.ok?r.json():null)
+      .then(d=>{
+        if(!d || window.__wmSeq!==seq || _q()!==_capQ || (base.isConnected===false) || !Array.isArray(d.results)) return; /* 261220-2331C 화면 옮긴 뒤 붙지 않게 */
+        const _pg=x=>String(x==null?'':x).trim(); const seen = new Set((Array.isArray(fmLocal)?fmLocal:[]).filter(x=>x&&typeof x==='object').map(x=>_pg(x.page))); /* 261221-0143C 쪽번호 형식 달라도 중복 방지, 공식원문 무변경 */
+        const extra = d.results.filter(x=>x&&typeof x==='object'&&String(x.kind==null?'':x.kind).trim().toLowerCase()==='fault' && !seen.has(_pg(x.page))); /* 261221-0607C 종류값 공백·대문자도 고장처치로, 공식원문 무변경 */
+        if(!extra.length) return;
+        const all = _objs((typeof DATA==='object'&&DATA)?DATA.fault_manual:null);
+        let eh = `<div class="sec-title" style="margin-top:16px">매뉴얼 원문 더 찾기 (서버, ${extra.length})</div>`;
+        eh += extra.map(x=>{
+          const m = all.find(a=>_pg(a.page)===_pg(x.page)) || {page:x.page, title:x.title, body:''}; /* 261221-0143C 쪽번호 형식 달라도 원문 연결 */
+          return `<div class="f-item lib-card" onclick="this.classList.toggle('open')">
+            <div class="f-top"><span class="f-sys">${_searchEsc(m.page)}쪽</span><span class="f-sym">${_searchEsc(m.title||x.title)}</span></div>
+            <div class="lib-prev">${_searchEsc(_str(m.body).replace(/\n/g,' ').slice(0,110))}</div>
+            <div class="lib-full"><div class="lib-body">${fmtBody(_str(m.body))}</div><div class="src">출처: ${_searchEsc(m.source||'고장처치 매뉴얼 Ver.2')} ${_searchEsc(m.page)}쪽</div></div>
+            <div class="lib-more">눌러서 원문 펼치기·접기</div></div>`;
+        }).join('');
+        base.insertAdjacentHTML('beforeend', eh);
+      }).catch(()=>{});
+  }catch(_e){}
+}
+
+function renderLibrary(){
+  const v=_searchEl('view');
+  if(!v) return;
+  const _lf=(typeof libFilter==='string')?libFilter.trim().toLowerCase():''; const lf=['all','book','edu','fault'].includes(_lf)?_lf:'all'; /* 261220-2361C 공백·대문자 분류값도 제 분류로, 공식원문 무변경 */
+  const DD=_searchData();
+  const lib=_objs(DD.library); const fm=_objs(DD.fault_manual);
+  const _cat=x=>((typeof x.cat==='string')?x.cat.trim():''); const book=lib.filter(x=>_cat(x)==='운전교범'); const edu=lib.filter(x=>_cat(x)!=='운전교범'); /* 261221-0010C 공백 분류값도 운전교범으로, 공식원문 무변경 */
+  const chips=[['all','전체'],['book','운전교범 '+book.length],['edu','교육자료 '+edu.length],['fault','고장처치 원문 '+fm.length]];
+  let h=`<div class="hint">📚 운전교범 2호선과 신규기관사 교육자료, 고장처치 매뉴얼 원문 ${fm.length}쪽을 모았습니다. 카드를 누르면 펼쳐지고, 위 검색창에서 이 자료까지 함께 찾습니다.</div>`;
+  h+=`<div class="chips">`+chips.map(([id,label])=>`<button class="chip ${lf===id?'on':''}" onclick="libFilter='${id}';renderLibrary()">${label}</button>`).join('')+`</div>`;
+  if(lf==='all'||lf==='book') h+=`<div class="sec-title">운전교범 ${book.length}</div>`+_searchMap(book,x=>libCard(x,x.cat));
+  if(lf==='all'||lf==='edu') h+=`<div class="sec-title" style="margin-top:18px">신규기관사 교육자료 ${edu.length}</div>`+_searchMap(edu,x=>libCard(x,x.cat));
+  if(lf==='all'||lf==='fault') h+=`<div class="sec-title" style="margin-top:18px">고장처치 매뉴얼 원문 ${fm.length}쪽</div>`+_searchMap(fm,fmCard);
+  _searchSetHtml(v,h);
+}
+
+const SYMPTOMS = [
+  ['🚫 안 움직여요', /역행|추진|VVVF|PAN|103선|저전압|비상제동/],
+  ['🚪 문이 안 열리거나 안 닫혀요', /출입문|PSD/],
+  ['🛑 제동이 안 풀려요', /제동|주차제동|BRK/],
+  ['💡 불이 꺼지거나 냉난방이 죽었어요', /SIV|냉방|냉난방|103선|저전압/],
+  ['📟 화면 경고·신호 이상', /ATC|ATO|ATP|발리스|TIDK|PIE|PWM/],
+  ['💨 공기압이 떨어져요', /CM|ACM|MR|공기/],
+  ['📢 방송·인터폰이 안 돼요', /방송|인터폰/],
+  ['🆘 구원이 필요해요', /구원/],
+];
+function _quizEl(id){try{return (typeof document!=="undefined"&&document&&typeof document.getElementById==="function")?document.getElementById(id):null;}catch(e){return null;}} /* 261220-2032C */
+function _quizEsc(x){try{if(typeof x==="number"&&isFinite(x))x=String(x); if(typeof x!=="string")return ""; /* 261220-2319C 참값 문제글자 표시 방지 */ return (typeof esc==="function")?esc(x):x;}catch(e){return "";}}
+function _quizStore(k){try{return (typeof store==="function")?store(k):null;}catch(e){return null;}} /* 261220-2102C */
+function _quizData(k){try{return (typeof DATA!=="undefined"&&DATA&&Array.isArray(DATA[k]))?DATA[k]:[];}catch(e){return [];}}
+function renderSymptom(){ try{ _renderSymptomInner(); }catch(e){} }
+function _renderSymptomInner(){
+  const v=_quizEl('view'); if(!v) return; let _sym='';try{const _rawSym=(typeof symCat!=="undefined")?symCat:''; _sym=(typeof _rawSym==='string'&&/^\d+$/.test(_rawSym.trim()))?String(Number(_rawSym.trim())): /* 261221-0635B 앞자리 0 분류번호도 선택 표시, 공식원문 무변경 */((typeof _rawSym==='number'&&Number.isInteger(_rawSym)&&_rawSym>=0)?String(_rawSym):'');}catch(e){} /* 261220-2319C 참값 증상분류 1번으로 열림 방지 */
+  let h=`<button class="back" onclick="go('home')">← 홈</button>
+    <div class="hint">🩺 지금 보이는 증상을 고르세요. 관련 고장 카드와 원문으로 바로 이어집니다. 조치 전에 안내방송과 관제 보고가 먼저인 경우가 많습니다.</div>
+    <div class="chips">`+SYMPTOMS.map(([label],i)=>`<button class="chip ${_sym===String(i)?'on':''}" onclick="symCat='${i}';renderSymptom()">${label}</button>`).join('')+`</div>`;
+  if(_sym!==''&&SYMPTOMS[+_sym]){
+    const [label,re]=SYMPTOMS[+_sym];
+    const items=_quizData('fault_cards').filter(f=>{try{return f&&typeof f.system==='string'&&typeof f.symptom==='string'&&typeof f.action==='string'&&re.test(f.system+' '+f.symptom);}catch(e){return false;}});
+    h+=`<div class="sec-title">${label} · 관련 카드 ${items.length}</div>`+items.map(f=>{try{return (typeof faultCardHtml==="function")?faultCardHtml(f):'';}catch(e){return '';}}).join(''); /* 261220-2032C */
+  }
+  v.innerHTML=h;
+}
+function shuffle(a){ try{return (Array.isArray(a)?a:[]).map(x=>[Math.random(),x]).sort((x,y)=>x[0]-y[0]).map(x=>x[1]);}catch(e){return Array.isArray(a)?a.slice():[];} } // 261220-2102C
+function _quizArr(k){ return _quizData(k); }
+function _quizUniqWrong(vals,ans){ const seen=new Set([typeof ans==="string"?ans.trim():ans]); const out=[]; (Array.isArray(vals)?vals:[]).forEach(v=>{ if(typeof v==="string"){ const k=v.trim(); if(k&&!seen.has(k)){ seen.add(k); out.push(v); } } }); return out; } // 261221-0205C 공백만 다른 정답·보기 중복 방지, 공식원문 무변경
+// 261220-1758C: 깨진 저장기록·빈 문제 방어
+function safeWrong(){ const w=_quizStore('wrong'); return Array.isArray(w)?w.map(x=>{try{ if(!x||typeof x.q!=='string'||!x.q.trim()||!Array.isArray(x.opts)||typeof x.ans!=='string') return null; const opts=[...new Set(x.opts.filter(o=>typeof o==='string').map(o=>o.trim()).filter(Boolean))]; const ans=x.ans.trim(); if(opts.length<2||!opts.includes(ans)) return null; return {...x,q:x.q.trim(),opts:opts,ans:ans}; }catch(e){return null;}}).filter(Boolean):[]; } /* 261221-1248C 공백만 다른 보기 중복·정답 공백 어긋남 방지, 공식원문 무변경 */ /* 261220-2319C 중복 보기가 둘 다 정답 표시 방지 */ /* 261220-2252C 정답이 보기에 없는 틀린문제 다시풀기 깨짐 방지 */
+function safeLast(){ try{const l=_quizStore('quiz'); const _n=function(v){ if(typeof v==='number'&&isFinite(v))return v; if(typeof v!=='string')return NaN; const s=v.trim(); return /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/.test(s)?Number(s.replace(/,/g,'')):NaN; }; /* 261221-1515C 16진·지수 표기 지난 점수 방지, 공식원문 무변경 */ /* 261221-1314C 문자열 점수·문항수도 지난 기록 유지, 참값·배열 제외, 공식원문 무변경 */ if(!l||typeof l!=='object'||Array.isArray(l))return null; const _score=_n(l.score),_total=_n(l.total); if(!Number.isFinite(_score)||!Number.isFinite(_total)||_total<=0)return null; const total=Math.floor(_total); if(total<=0)return null; return {score:Math.max(0,Math.min(total,Math.floor(_score))),total:total,at:l.at};}catch(e){return null;} } /* 261220-2319C 지난 점수 99/5 표시 방지 */
+function makeQuiz(){
+  const qs=[];
+  shuffle(_quizArr('glossary').filter(g=>{try{return g&&typeof g.term==='string'&&g.term.trim()&&typeof g.easy==='string'&&g.easy.trim()&&typeof g.full==='string'&&g.full.trim();}catch(e){return false;}})) /* 261220-2351C 빈 용어·빈 뜻 문제 방지 */ /* 261220-2335C full 없으면 문제에 undefined 찍힘 방지 */.slice(0,5).forEach(g=>{
+    try{
+    const wrong=_quizUniqWrong(shuffle(_quizArr('glossary').filter(x=>{try{return x&&x.term!==g.term&&typeof x.easy==='string'&&x.easy.trim();}catch(e){return false;}})).map(x=>x.easy),g.easy).slice(0,3); // 261220-2230C
+    qs.push({q:`${g.term} (${g.full})의 뜻으로 맞는 것은?`,opts:shuffle([g.easy,...wrong]),ans:g.easy,why:g.term+' · '+g.full});
+    }catch(e){}
+  });
+  shuffle(_quizArr('fault_cards').filter(f=>{try{return f&&typeof f.system==='string'&&f.system.trim()&&typeof f.symptom==='string'&&f.symptom.trim()&&typeof f.action==='string'&&f.action.trim();}catch(e){return false;}})).slice(0,5).forEach(f=>{
+    try{
+    const wrong=_quizUniqWrong(shuffle(_quizArr('fault_cards').filter(x=>{try{return x!==f&&x&&typeof x.action==='string'&&x.action.trim();}catch(e){return false;}})).map(x=>x.action.slice(0,80)),f.action.slice(0,80)).slice(0,3); // 261220-2230C
+    qs.push({q:`${f.system} · ${f.symptom}일 때 조치로 맞는 것은?`,opts:shuffle([f.action.slice(0,80),...wrong]),ans:f.action.slice(0,80),why:f.action});
+    }catch(e){}
+  });
+  return shuffle(qs); // sync dispatch isolated
+  return shuffle(qs);
+}
+function renderQuiz(){ try{ _renderQuizInner(); }catch(e){} }
+function _renderQuizInner(){
+  const v=_quizEl('view'); if(!v) return; /* 261220-1942C */
+  if(typeof quiz==="undefined"||!quiz||typeof quiz!=="object"){
+    const last=safeLast(); const wrongs=safeWrong();
+    v.innerHTML=`<button class="back" onclick="go('home')">← 홈</button>
+      <div class="hint">✏️ 용어 5문제, 고장 상황 5문제로 10문제를 냅니다. 틀린 문제는 저장돼서 다시 풀 수 있어요.${last?` 지난 점수는 ${last.score}/${last.total}이었어요.`:''}</div>
+      <button class="done-btn" onclick="quiz={qs:makeQuiz(),i:0,score:0,wrong:[],picked:null};renderQuiz()">퀴즈 시작</button>
+      ${wrongs.length?`<button class="done-btn" style="margin-top:10px" onclick="quiz={qs:safeWrong().map(w=>({...w,opts:shuffle(w.opts)})),i:0,score:0,wrong:[],picked:null};renderQuiz()">틀린 문제만 다시 풀기 ${wrongs.length}문제</button>`:''}`;
+    return;
+  }
+  quiz.wrong=Array.isArray(quiz.wrong)?quiz.wrong.filter(w=>w&&typeof w==="object"&&!Array.isArray(w)):[]; if(!Number.isFinite(quiz.score)) quiz.score=0; if(!Number.isFinite(quiz.i)||quiz.i<0) quiz.i=0; if(quiz.picked!==null&&(!Number.isInteger(quiz.picked)||quiz.picked<0)) quiz.picked=null; /* 261220-2319C 참값 선택표시 방지 */ /* 261220-1942C */
+  quiz.i=Math.floor(quiz.i); /* 261220-2343C 소수 번호로 빈 화면에 갇힘 방지 */
+  if(!Array.isArray(quiz.qs)||!quiz.qs.length){ quiz=null; v.innerHTML=`<button class="back" onclick="go('home')">← 홈</button><div class="empty">낼 문제가 아직 없어요. 자료가 준비되면 다시 시도해 주세요.</div>`; return; }
+  quiz.score=Math.max(0,Math.min(quiz.qs.length,Math.floor(quiz.score))); /* 261220-2343C 점수가 문제 수를 넘지 않게 */
+  if(quiz.i>=quiz.qs.length){
+    if(typeof store==="function"){try{store('quiz',{score:quiz.score,total:quiz.qs.length,at:Date.now()}); store('wrong',quiz.wrong);}catch(e){}} /* 261220-1942C */
+    v.innerHTML=`<button class="back" onclick="go('home')">← 홈</button>
+      <div class="prog"><b>점수 ${quiz.score}/${quiz.qs.length}</b>
+      <div class="prog-bar"><div class="prog-fill" style="width:${Math.max(0,Math.min(100,quiz.score/quiz.qs.length*100))}%"></div></div>
+      <div style="font-size:13px;color:var(--muted)">${quiz.score>=8?'잘 외웠어요. 틀린 것만 다시 보면 됩니다.':quiz.score>=5?'절반은 잡았어요. 틀린 문제를 복습해 보세요.':'처음엔 다 그래요. 틀린 문제부터 다시 보세요.'}</div></div>
+      ${quiz.wrong.length?`<div class="sec-title">틀린 문제 ${quiz.wrong.length}</div>`+quiz.wrong.map(w=>`<div class="f-item"><div class="f-act"><b>${_quizEsc(w.q)}</b><br>정답: ${_quizEsc(w.ans)}<br><span style="color:var(--muted)">${_quizEsc(w.why)}</span></div></div>`).join(''):''}
+      <button class="done-btn" onclick="quiz={qs:makeQuiz(),i:0,score:0,wrong:[],picked:null};renderQuiz()">새 문제로 다시</button>`;
+    return;
+  }
+  const cur=quiz.qs[quiz.i];
+  if(!cur||typeof cur!=="object"||!Array.isArray(cur.opts)){ v.innerHTML=`<button class="back" onclick="quiz=null;go('home')">← 홈</button><div class="empty">낼 문제가 아직 없어요. 자료가 준비되면 다시 시도해 주세요.</div>`; return; } /* 261220-1942C */
+  v.innerHTML=`<button class="back" onclick="quiz=null;go('home')">← 홈</button>
+    <div class="sec-title">복습 퀴즈 ${quiz.i+1}/${quiz.qs.length} · 맞힌 ${quiz.score}</div>
+    <div class="teach"><div class="teach-body" style="font-weight:800;color:var(--ink)">${_quizEsc(cur.q)}</div></div>
+    ${(()=>{const _seen=new Set();return cur.opts.map((o,idx)=>({o,idx})).filter(x=>{if(typeof x.o!=="string")return false;const k=x.o.trim();if(!k||_seen.has(k))return false;_seen.add(k);return true;});})().map(({o,idx})=>{ /* 261221-1351C 보기 공백·중복·참값 빈 버튼 방지, 원래 번호 유지, 공식원문 무변경 */
+      let cls='quiz-opt';
+      if(quiz.picked!==null){ if(typeof o==="string"&&typeof cur.ans==="string"&&o.trim()===cur.ans.trim()) cls+=' right'; else if(idx===quiz.picked) cls+=' wrong'; } /* 261221-0447C 정답 공백 있어도 맞음 표시, 공식원문 무변경 */
+      return `<button class="${cls}" onclick="pickQuiz(${idx})">${_quizEsc(o)}</button>`;
+    }).join('')}
+    ${quiz.picked!==null?`<div class="hint">${quiz.optsOk?'맞았어요.':'아쉬워요. 정답을 확인하세요.'} ${_quizEsc(cur.why)}</div>
+    <button class="done-btn" onclick="quiz.i++;quiz.picked=null;renderQuiz()">${quiz.i+1>=quiz.qs.length?'결과 보기':'다음 문제'}</button>`:''}`;
+}
+function pickQuiz(idx){
+  try{
+  if(typeof quiz==="undefined"||!quiz||quiz.picked!==null||!Array.isArray(quiz.qs)||!Array.isArray(quiz.wrong)) return;
+  const cur=quiz.qs[quiz.i]; if(!cur||!Array.isArray(cur.opts)) return;
+  if(!Number.isInteger(idx)||idx<0||idx>=cur.opts.length) return; /* 261220-2319C 깨진 보기 번호가 오답 기록 방지 */
+  quiz.picked=idx; quiz.optsOk=(typeof cur.opts[idx]==="string"&&typeof cur.ans==="string"&&cur.opts[idx].trim()===cur.ans.trim()); /* 261221-0447C */
+  if(quiz.optsOk) quiz.score++; else quiz.wrong.push(cur);
+  }catch(e){ return; }
+  try{ renderQuiz(); }catch(e){} // 261220-2032C
+}
+function renderCast(){ try{ _renderCastInner(); }catch(e){} }
+function _renderCastInner(){
+  const v=_quizEl('view'); if(!v) return; /* 261220-1942C */
+  const items=_quizData('broadcasts').filter(b=>{try{return b&&typeof b.title==='string'&&typeof b.text==='string';}catch(e){return false;}});
+  v.innerHTML=`<button class="back" onclick="go('home')">← 홈</button>
+    <div class="hint">📢 상황별 안내방송 문안 ${items.length}가지예요. 카드를 누르면 큰 글씨로 펼쳐지고, 복사하거나 읽어줄 수 있습니다.</div>`
+    +(()=>{try{if(typeof window!=="undefined")window._castTexts=items.map(b=>b.text);}catch(e){}return items;})().map((b,i)=>`<div class="f-item lib-card" onclick="this.classList.toggle('open')">
+      <div class="f-top"><span class="f-sys">방송</span><span class="f-sym">${_quizEsc(b.title)}</span></div>
+      <div class="lib-prev">${_quizEsc(b.text)}</div>
+      <div class="lib-full"><div class="big-cast">${_quizEsc(b.text)}</div>
+      <div style="margin-top:12px"><button class="fm-link" onclick="event.stopPropagation();if(typeof copyText==='function')copyText((window._castTexts||[])[${i}]||'',this)">복사하기</button>
+      <button class="fm-link" onclick="event.stopPropagation();if(typeof speak==='function')speak((window._castTexts||[])[${i}]||'')">🔊 읽어주기</button></div></div>
+      <div class="lib-more">눌러서 큰 글씨로 펼치기·접기</div></div>`).join('');
+}
+/* 261220-1905C *//* 261220-1948C: 코스·골든타임 저장·표시 모양 방어, 공식 내용 불변 */
+/* 261220-2027C: 화면쓰기·타이머 던짐 격리 */
+function _courseEsc(v){ try{ if(typeof v==='number'&&isFinite(v))v=String(v); if(typeof v!=='string')return ''; /* 261220-2326C 참값 글자 표시 방지 */ return (typeof esc==='function')?esc(v):v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }catch(e){ return ''; } }
+function _courseView(){ if(typeof document==='undefined'||!document||typeof document.getElementById!=='function') return null; try{ return document.getElementById('view')||null; }catch(e){ return null; } }
+function _courseStoreGet(){ try{ return (typeof store==='function')?store('course'):null; }catch(e){ return null; } }
+function _courseStoreSet(v){ try{ if(typeof store==='function')store('course',v); }catch(e){} }
+const DRIVER_POINT = {
+ power:'기관사는 기동이 안 될 때 전원이 어디서 끊겼는지 순서대로 짚을 수 있어야 합니다.',
+ traction:'VVVF 대수 기준 운행·회송·구원 판단을 몸에 익히는 것이 기관사 공부 포인트입니다.',
+ siv:'객실등과 냉난방이 함께 흔들리면 SIV부터 의심하는 눈을 기르세요.',
+ air:'주공기압 숫자와 비상제동 체결 기준을 외워 두면 판단이 빨라집니다.',
+ pan:'전체 하강과 1UNIT 하강의 처치 차이를 구분하는 것이 핵심입니다.',
+ signal:'ATP·발리스·ATO 에러마다 전환 방식이 다르다는 것을 구분하세요.',
+ door:'DILP가 꺼지면 역행이 안 되는 이유를 출입문 회로로 설명할 수 있어야 합니다.',
+ brake:'회생제동이 끊길 때 제동력이 줄어드는 감각을 이해하세요.',
+ tis:'경고장과 중고장을 구분해 운행 판단을 내리는 연습입니다.',
+ control:'마스콘 지령이 PWM 신호로 퍼지는 흐름을 그릴 수 있으면 고장 판단이 쉬워집니다.',
+ hvac:'냉방 불능이 SIV 고장의 첫 신호일 수 있다는 연결을 기억하세요.',
+ broadcast:'안내방송이 조치보다 먼저인 상황을 판단하는 것이 기관사 몫입니다.',
+ inspect:'검수 흐름을 알면 기지에서 차량 상태를 묻고 답할 때 말이 통합니다.',
+ bogie:'진동과 소음이 커질 때 대차 쪽 원인을 떠올릴 수 있어야 합니다.',
+ body:'구원 연결 순서를 구조로 이해하면 합병 운전이 막히지 않습니다.',
+ depot:'출입고 점검 순서를 알면 출고 전 확인에서 빠지는 것이 없습니다.',
+ safety:'단전·접지·이동금지는 기관사도 지켜야 할 안전 언어입니다.',
+ history:'반복 고장을 읽는 눈이 있으면 같은 고장에 덜 당황합니다.',
+};
+const COURSE = [
+ {title:'차량 전체 그림 잡기',why:'먼저 편성과 차량 구성, 검수가 어떻게 이뤄지는지 큰 그림을 잡습니다. 전체를 알아야 부분 고장이 어디에 속하는지 보입니다.',systems:['inspect','body'],q:'편성이 한 몸처럼 움직이게 이어 주는 세 가지는?',a:'연결기, 공기호스, 잠바선입니다.'},
+ {title:'전기가 들어오는 길',why:'전차선에서 PAN, 103선, 축전지까지 전원 흐름을 익힙니다. 기동 불능 판단의 바탕입니다.',systems:['power','pan','siv'],q:'SIV가 만드는 두 가지 전기는 각각 어디에 쓰이나요?',a:'교류 380V는 냉난방과 공기압축기, 직류 100V는 축전지 충전에 씁니다.'},
+ {title:'움직이는 원리',why:'마스콘 지령이 PWM 신호로 퍼져 VVVF와 전동기를 돌리는 흐름을 배웁니다.',systems:['control','traction','bogie'],q:'VVVF 1대, 2대, 3대 고장일 때 기준은?',a:'1대는 영업운전, 2대는 회송, 3대는 구원 요청이 기준이고 모두 관제 지시를 따릅니다.'},
+ {title:'세우는 원리',why:'회생제동과 공기제동, 비상제동 루프를 이해하면 제동불완해와 비상제동 체결 판단이 됩니다.',systems:['brake','air'],q:'주공기압이 몇 이하로 떨어지면 비상제동이 걸리나요?',a:'6.5kg/㎠ 이하에서 걸리고 7.5kg/㎠에서 복귀합니다.'},
+ {title:'문과 신호',why:'출입문·PSD 연동과 ATC·ATO·ATP를 배우면 역에서 가장 자주 만나는 고장을 판단할 수 있습니다.',systems:['door','signal'],q:'DILP가 꺼져 있으면 왜 역행이 안 되나요?',a:'전 차량 출입문 닫힘이 확인되지 않아 역행 회로가 만들어지지 않기 때문입니다.'},
+ {title:'정보와 안내',why:'TIS·TIDK로 고장을 읽고, 방송으로 승객을 지키는 법을 배웁니다.',systems:['tis','hvac','broadcast'],q:'경고장과 중고장의 차이는?',a:'경고장은 알림 수준, 중고장은 조치와 운행 판단이 필요한 고장입니다.'},
+ {title:'기지에서 차량 보기',why:'출입고 점검과 안전, 고장 이력을 배우면 검수직과 말이 통하고 차량 상태를 스스로 판단할 수 있습니다.',systems:['depot','safety','history'],q:'작업 전 안전 조치 세 가지는?',a:'단전 확인, 접지, 이동금지 전호기입니다.'},
+];
+function courseDone(){ const c=_courseStoreGet(); return Array.isArray(c)?[...new Set(c.map(n=>(typeof n==='string'&&/^\d+$/.test(n.trim()))?Number(n.trim()):n).filter(n=>Number.isInteger(n)&&n>=0&&n<COURSE.length))]:[]; } /* 261221-1726C 16진·지수 진도값이 공부한 단계로 잘못 표시됨 방지, 공식원문 무변경 */ /* 261221-0047C 문자열 진도 번호도 완료 표시 유지, 공식원문 무변경 */ /* 261220-1840C 깨진 저장진도 방어 · 261220-2200C 중복 제거 */
+function toggleCourse(i){ if(!Number.isInteger(i)||i<0||i>=COURSE.length) return; let c=courseDone(); /* 261220-1929C */ const k=c.indexOf(i); if(k>=0) c.splice(k,1); else c.push(i); _courseStoreSet(c); renderCourse(); }
+function renderCourse(){
+  const v=_courseView(); if(!v) return; const done=courseDone(); /* 261220-1929C 요소 없음 방어 */
+  let _html;
+  try { _html=`<button class="back" onclick="go('home')">← 홈</button>
+  <div class="hint">🚆 <b>운전직 차량 공부 코스</b>예요. 운전교범과 전동차 구조·기술자료를 기관사가 공부하는 순서로 묶었습니다. 단계마다 계통 도식을 보고, 확인 질문에 답해 보고, 완료로 표시하세요. 진도 ${done.length}/${COURSE.length}단계</div>`
+  +COURSE.map((c,i)=>{
+    /* 261221-1236C 계통 id 앞뒤 공백 정규화 비교(도식 버튼 사라짐 방지) */
+    const _normSysId=v=>String(v==null?'':v).trim();
+    let _systems=[]; try { _systems=(typeof DATA!=='undefined'&&DATA&&Array.isArray(DATA.systems))?DATA.systems:[]; } catch(e) { _systems=[]; } const links=(Array.isArray(c.systems)?c.systems:[]).map(id0=>{ const id=_normSysId(id0); const s=_systems.find(x=>x&&typeof x==='object'&&_normSysId(x.id)===id); const realId=s?_normSysId(s.id):id; return s?`<button class="sys-link" onclick="tab='system';showSystem('${_courseEsc(realId).replace(/[^0-9A-Za-z_\-가-힣]/g,'')}')">${_courseEsc(String(s.name||id).split(' — ')[0])} 도식 보기</button>`:''; }).join('');
+    return `<div class="step-card ${done.includes(i)?'done':''}">
+      <div class="step-head"><span class="step-no">${done.includes(i)?'✓':i+1}</span><span class="step-title">${_courseEsc(c.title)}</span></div>
+      <div class="step-why">${_courseEsc(c.why)}</div>
+      <div class="sys-links">${links}</div>
+      <div class="qa"><b>확인 질문.</b> ${_courseEsc(c.q)}<br><button onclick="this.nextElementSibling.style.display='block';this.style.display='none'">답 보기</button><span style="display:none"><b>답.</b> ${_courseEsc(c.a)}</span></div>
+      <button class="done-btn ${done.includes(i)?'on':''}" onclick="toggleCourse(${i})">${done.includes(i)?'✓ 공부한 단계예요 (눌러서 취소)':'이 단계 공부 완료'}</button>
+    </div>`;
+  }).join('')
+  +`<button class="done-btn" onclick="go('quiz')">복습 퀴즈로 확인하기</button>`;
+  } catch(e) { return; }
+  try { v.innerHTML=_html; } catch(e) {}
+}
+
+
+const GOLDEN = {
+ '열차화재':[['즉시','비상정차와 안내방송, 화재 위치 확인'],['1분 안','관제 보고와 대피 방향 협의'],['5분 안','승객 대피 유도, 노약자 협조 요청'],['이후','방호와 현장 상황 보고, 구원·복구 협의']],
+ '사상사고':[['즉시','비상정차, 안내방송'],['1분 안','장소와 사상자 상태 관제 보고'],['5분 안','방호용품·무전기 휴대 현장 확인, 반대선 운행 중단 확인'],['이후','경상은 최근 역 인계, 중상은 119 구호와 감시자 배치 협의']],
+ '정전·103선 쇼트':[['즉시','안내방송, 메가폰 준비'],['1분 안','관제 보고와 대피 협의'],['5분 안','승객 대피 또는 안전한 객실 이동 안내'],['이후','복귀 안 되면 구원 준비, 축전지 전압 보전']],
+ '탈선·충돌':[['즉시','비상정차, 안내방송'],['1분 안','관제 보고, 반대선 운행 중단 확인'],['5분 안','고객 유도대피와 방호'],['이후','현장 상황 보고와 복구 협의']],
+ '차량고장 정차':[['즉시','안내방송 먼저'],['1분 안','관제 보고, 고장 표시와 TIDK 확인'],['5분 안','고장 단위 확인 후 처치, 안 되면 후부 운전실 시도'],['이후','재기동 시도, 안 되면 구원 요청']],
+};
+let goldenType='차량고장 정차', goldenStart=null, goldenTimer=null, goldenChecked=[];
+function _goldenKey(){ const k=(typeof goldenType==='string')?goldenType.trim():''; return Object.prototype.hasOwnProperty.call(GOLDEN,k)?k:'차량고장 정차'; } /* 261220-2326C 공백·깨진 상황명이 빈 화면 방지 */
+function _goldenClean(n){ return Array.isArray(goldenChecked)?[...new Set(goldenChecked.map(i=>(typeof i==='string'&&/^\d+$/.test(i.trim()))?Number(i.trim()):i).filter(i=>Number.isInteger(i)&&i>=0&&i<n))]:[]; } /* 261221-1726C */ /* 261221-0055C 문자열 체크 번호도 완료 표시 유지, 공식원문 무변경 */
+function renderGolden(){
+  const v=_courseView(); if(!v) return; /* 261220-1929C */
+  goldenType=_goldenKey();
+  const items=Array.isArray(GOLDEN[goldenType])?GOLDEN[goldenType]:[];
+  goldenChecked=_goldenClean(items.length);
+  let _html;
+  try { _html=`<button class="back" onclick="go('home')">← 홈</button>
+  <div class="hint">⏱ 비상 상황에서는 <b>선 보고 후 조치, 안내방송 먼저</b>가 원칙입니다. 상황을 고르고 시작을 누르면 타이머와 함께 순서가 나옵니다. 연습용으로도 쓸 수 있어요.</div>
+  <div class="chips">${Object.keys(GOLDEN).map(k=>`<button class="chip ${goldenType===k?'on':''}" onclick="goldenType='${k}';goldenChecked=[];goldenStart=null;if(goldenTimer)clearInterval(goldenTimer);goldenTimer=null;renderGolden()" /* 261220-2320C 상황 바꾸면 타이머 초기화 */>${k}</button>`).join('')}</div>
+  <div class="golden-clock" id="goldenClock">00:00</div>
+  <button class="done-btn" id="goldenBtn" onclick="toggleGolden()">${goldenStart?'멈추고 초기화':'골든타임 시작'}</button>
+  <div style="height:14px"></div>
+  ${items.map((it,i)=>`<button class="check-item ${goldenChecked.includes(i)?'done':''}" onclick="toggleCheck(${i})"><span class="box">${goldenChecked.includes(i)?'✓':''}</span><span><span class="when">${_courseEsc(it[0])}</span><br><span class="ctext">${_courseEsc(it[1])}</span></span></button>`).join('')}
+  <button class="done-btn" onclick="go('cast')">안내방송 문안 보기</button>`;
+  } catch(e) { return; }
+  try { v.innerHTML=_html; } catch(e) {}
+  if(goldenStart) { try { tickGolden(); } catch(e) {} }
+}
+function toggleCheck(i){ goldenType=_goldenKey(); const _items=Array.isArray(GOLDEN[goldenType])?GOLDEN[goldenType]:[]; if(!Number.isInteger(i)||i<0||i>=_items.length) return; goldenChecked=_goldenClean(_items.length); /* 261220-2326C */ const k=goldenChecked.indexOf(i); if(k>=0) goldenChecked.splice(k,1); else goldenChecked.push(i); try { renderGolden(); } catch(e) {} }
+function toggleGolden(){
+  if(goldenStart){ goldenStart=null; goldenChecked=[]; try { if(goldenTimer) clearInterval(goldenTimer); } catch(e) {} goldenTimer=null; try { renderGolden(); } catch(e) {} return; }
+  goldenStart=Date.now(); goldenChecked=[];
+  try { if(goldenTimer) clearInterval(goldenTimer); } catch(e) {}
+  goldenTimer=null;
+  try { goldenTimer=setInterval(tickGolden,500); } catch(e) { goldenTimer=null; }
+  try { renderGolden(); } catch(e) {}
+}
+function tickGolden(){
+  if(typeof document==='undefined'||!document||typeof document.getElementById!=='function') return;
+  let el=null; try{ el=document.getElementById('goldenClock'); }catch(e){ return; }
+  if(!el||!Number.isFinite(goldenStart)||!goldenStart) return;
+  const sec=Math.max(0,Math.floor((Date.now()-goldenStart)/1000));
+  try{ el.textContent=String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0'); }catch(e){}
+  try{ if(el.classList&&typeof el.classList.toggle==='function') el.classList.toggle('over',sec>=60); }catch(e){}
+  try{ const _vk=String(goldenStart); const _ds=(el.dataset&&typeof el.dataset==='object')?el.dataset:null; if(sec>=60&&typeof navigator!=='undefined'&&navigator&&typeof navigator.vibrate==='function'&&(_ds?_ds.gv!==_vk:sec===60)){ if(_ds)_ds.gv=_vk; navigator.vibrate(200); } }catch(e){} /* 261220-2255C 60초를 건너뛰어도 진동 한 번은 울리게 */
+}
+
+
+/* ==== 키링1-2 (261215-155): 면접 연결 ==== */
+const INTERVIEW = {
+  intro: '운전직 면접은 "무엇을 아는가"보다 "어떻게 행동하는가"를 묻습니다. 아래 답은 모두 이 앱의 매뉴얼(35일차)에서 나온 내용이라, 외운 말이 아니라 해 본 일로 말할 수 있습니다.',
+  qa: [
+    {q:'운전직이 하는 일을 한 문장으로 말해 보세요.',
+     a:'열차를 안전하게, 정시에, 승객을 태우고 목적지까지 보내는 일입니다. 이상이 생기면 안내방송 → 관제 보고 → 조치 → 회송/구원 순서로 처리합니다. 선 보고 후 조치가 원칙입니다.'},
+    {q:'가장 중요한 원칙이 무엇이라고 생각하나요?',
+     a:'안전수칙이고, 그 안에서 "확인과 신속한 보고"입니다. 모든 처치의 뼈대는 안내방송 → 관제 보고 → TIDK·현상 확인 → NFB·스위치 조치 → 복귀 불능 시 회송/구원입니다.'},
+    {q:'평소 자동운전인데 고장이 나면 어떻게 하나요?',
+     a:'MCS(수동)로 전환해 직접 모는 것이 만능 열쇠입니다. 고장의 절반은 "MCS로 바꿔 안전하게 운행 또는 회송"으로 풀립니다. 제동은 2~3단으로 시작하고 정차 직전 제동통 압력을 낮춥니다.'},
+    {q:'비상 상황이 나면 무엇을 먼저 하나요?',
+     a:'골든타임 안에 순서대로 합니다. 예를 들어 열차화재는 발생 → 보고 → 초기진화·대피 → 관제 순이고, 선로 침수는 전방 일단정차·보고 뒤 레일면 기준으로 주의운전합니다. 인명 최우선, 최단시간 본선 개통입니다.'},
+    {q:'차량을 공부할 때 어떻게 하나요?',
+     a:'계통을 하나씩 잡고, 왜 배우는지 → 도식 → 확인 질문으로 익힙니다. 이 앱의 "원리·구조" 탭의 7단계 코스와 같은 순서입니다.'},
+    {q:'입사 후 어떤 기관사가 되고 싶나요?',
+     a:'매뉴얼의 기본기를 그대로 지키는 기관사입니다. 출무점호와 인수인계에서 시작해 지적확인환호를 습관으로 만들고, 모르는 것은 바로 관제에 보고합니다.'},
+  ],
+  cautions: [
+    '가족이 회사에 있더라도 면접에서 가족 이름·직책을 꺼내지 않습니다. "아는 사람이 있어서"처럼 들리지 않게, 본인이 알고 준비한 것으로 말합니다.',
+    '회사 안 이야기(특정 사람·내부 사정)는 꺼내지 않습니다. 질문이 나오면 매뉴얼과 본인 경험으로 답합니다.',
+    '모르는 것은 안다고 하지 않고, "확인해서 보고하겠습니다"라고 말합니다.',
+  ],
+};
+function _lkEl(id){try{return (typeof document!=="undefined"&&document&&typeof document.getElementById==="function")?document.getElementById(id):null;}catch(e){return null;}} // 261220-2026C
+function _lkEsc(x){try{ if(typeof x==="number"&&isFinite(x)) x=String(x); if(typeof x!=="string") return ""; /* 261221-0320C 참값·배열 질문 둔갑 방지, 공식원문·잠금 무변경 */ return (typeof esc==="function")?esc(x):x;}catch(e){return "";}}
+function renderInterview(){
+  const v = _lkEl('view');
+  if(!v) return; // 261220-1917C
+  const _qaList=Array.isArray(INTERVIEW.qa)?INTERVIEW.qa:[];
+  const qa = _qaList.map(x=>{try{const o=(x&&typeof x==="object")?x:{};return `<div class="iv-card"><div class="iv-q">Q. ${_lkEsc(o.q)}</div><div class="iv-a">${_lkEsc(o.a)}</div></div>`;}catch(e){return '';}}).join('');
+  const _caList=Array.isArray(INTERVIEW.cautions)?INTERVIEW.cautions:[];
+  const ca = _caList.map(c=>{try{return `<div class="iv-warn">⚠️ ${_lkEsc(c)}</div>`;}catch(e){return '';}}).join('');
+  try { v.innerHTML = `<div class="hint">${_lkEsc(INTERVIEW.intro)}</div>
+    <div class="iv-sec">직무 이해 · 말하는 법</div>${qa}
+    <div class="iv-sec">주의</div>${ca}
+    <div class="hint">면접에서 바로 말할 수 있게, 이 답들은 "원리·구조"·"고장 찾기"·"비상 대응" 탭의 실제 카드와 같은 내용입니다.</div>`; } catch(e) {} /* 261220-2129C */
+}
+
+/* ==== 키링1-2 (261215-155): 잠금 화면 ==== */
+/* 비밀 값은 이 기기에만 저장합니다(localStorage). 서버로 보내지 않고 기록에도 남기지 않습니다. */
+let LOCK_MODE = null;   // 'set' | 'verify' | 'off'
+function pinGet(){ try{ return (typeof store==="function") ? String(store('pin') || '') : ''; }catch(e){ return ''; } } // 261220-1917C
+function _lkText(id,txt){ const e=_lkEl(id); try{ if(e) e.textContent=txt; }catch(err){} }
+function _lkShow(on){ const e=_lkEl('lockLayer'); try{ if(e&&e.classList){ if(on)e.classList.add('on'); else e.classList.remove('on'); } }catch(err){} }
+function _lkVal(e){ try{ return String(e&&e.value!=null?e.value:''); }catch(err){ return ''; } }
+function _lkClearFocus(e){ try{ if(e)e.value=''; }catch(err){} try{ if(e&&typeof e.focus==="function")e.focus(); }catch(err){} }
+function _lkStore(v){ try{ if(typeof store!=="function")return false; store('pin',v); return true; }catch(err){ return false; } }
+function openLockSettings(){
+  if(pinGet()){
+    LOCK_MODE = 'off';
+    _lkText('lockTitle','🔒 잠금');
+    _lkText('lockDesc','지금 비밀번호를 입력하면 잠금을 바꿀 수 있어요');
+    _lkText('lockOpt','닫기');
+  } else {
+    LOCK_MODE = 'set';
+    _lkText('lockTitle','🔒 잠금 설정');
+    _lkText('lockDesc','새 비밀번호를 입력해 주세요 (기기에만 저장돼요)');
+    _lkText('lockOpt','취소');
+  }
+  const _in=_lkEl('lockIn');
+  _lkText('lockMsg','');
+  _lkShow(true);
+  _lkClearFocus(_in);
+}
+function lockCancel(){
+  _lkShow(false);
+  LOCK_MODE = null;
+}
+function lockSubmit(){
+  const _in=_lkEl('lockIn'); if(!_in) return; // 261220-1917C
+  const _val=_lkVal(_in);
+  if(LOCK_MODE === 'verify'){
+    if(_val === pinGet()){
+      _lkShow(false);
+    } else {
+      _lkText('lockMsg','비밀번호가 달라요');
+    }
+    return;
+  }
+  if(LOCK_MODE === 'set'){
+    const v = _val.trim();
+    if(v.length < 4){ _lkText('lockMsg','4자리 이상으로 정해 주세요'); return; }
+    if(!_lkStore(v)){ _lkText('lockMsg','저장하지 못했어요'); return; }
+    LOCK_MODE = null;
+    _lkShow(false);
+    return;
+  }
+  if(LOCK_MODE === 'off'){
+    if(_val === pinGet()){
+      if(!_lkStore('')){ _lkText('lockMsg','저장하지 못했어요'); return; }
+      LOCK_MODE = null;
+      _lkShow(false);
+    } else {
+      _lkText('lockMsg','비밀번호가 달라요');
+    }
+  }
+}
+function lockAtStart(){
+  if(pinGet()){
+    LOCK_MODE = 'verify';
+    _lkText('lockTitle','🔒 잠금');
+    _lkText('lockDesc','비밀번호를 입력해 주세요');
+    _lkText('lockOpt','나가기');
+    _lkShow(true);
+    const _in=_lkEl('lockIn'); try{ if(_in&&typeof _in.focus==="function")_in.focus(); }catch(e){}
+  }
+}
+(function(){ const _b=_lkEl('lockBtn'); try{ if(_b)_b.textContent='열기'; }catch(e){} const _i=_lkEl('lockIn'); try{ if(_i&&typeof _i.addEventListener==="function")_i.addEventListener('keydown', e=>{ try{ if(e&&e.key==='Enter') lockSubmit(); }catch(err){} }); }catch(e){} })(); // 261220-1917C
+try{ lockAtStart(); }catch(e){}
+/* 261220-1917C */
+function render(){
+  if(typeof DATA==='undefined'||!DATA) return; // 261220-1910C
+  if(typeof renderNav==='function'){ try{ renderNav(); }catch(e){} } // 261220-1931C
+  if(typeof q==='string'&&q.trim()){ /* 261220-2259C 공백 검색어 방지 */ if(typeof renderSearch==='function'){ try{ renderSearch(); }catch(e){} } return; } // 261220-1852C·1931C
+  const _tab=(typeof tab==='string'&&tab.trim())?tab.trim().toLowerCase():'home'; /* 261220-2358C 대문자 탭값도 제 화면으로, 공식원문 무변경 */ /* 261220-2314C 공백 낀 탭값도 제 화면으로 */ // 261220-1910C
+  const _renderers={ // 261220-1931C 도움함수 하나 없어도 시작이 죽지 않게
+    home:(typeof renderHome==='function')?renderHome:null,
+    days:(typeof renderDays==='function')?renderDays:null,
+    system:(typeof renderSystem==='function')?renderSystem:null,
+    fault:(typeof renderFault==='function')?renderFault:null,
+    gloss:(typeof renderGloss==='function')?renderGloss:null,
+    emg:(typeof renderEmg==='function')?renderEmg:null,
+    library:(typeof renderLibrary==='function')?renderLibrary:null,
+    symptom:(typeof renderSymptom==='function')?renderSymptom:null,
+    quiz:(typeof renderQuiz==='function')?renderQuiz:null,
+    cast:(typeof renderCast==='function')?renderCast:null,
+    course:(typeof renderCourse==='function')?renderCourse:null,
+    golden:(typeof renderGolden==='function')?renderGolden:null,
+    interview:(typeof renderInterview==='function')?renderInterview:null
+  };
+  const _fn=(Object.prototype.hasOwnProperty.call(_renderers,_tab)?_renderers[_tab]:null)||_renderers.home; /* 261220-2259C 예약어 탭값은 홈으로 */
+  if(_fn){ try{ _fn(); }catch(e){} }
+}
+
+let _qEl=null; try{ _qEl=(typeof document!=='undefined'&&document&&typeof document.getElementById==='function')?document.getElementById('q'):null; }catch(e){ _qEl=null; } // 261220-2015C 검색칸 던져도 시작 계속
+try{ if(_qEl&&typeof _qEl.addEventListener==='function') _qEl.addEventListener('input', e=>{ // 261220-1931C·2155C 등록 던져도 불러오기 계속
+  try{ q = (e&&e.target&&typeof e.target.value==='string')?e.target.value:''; }catch(err){ q=''; } /* 261220-2314C 입력 중 끝 띄어쓰기를 지우지 않아 두 단어 검색 가능 */
+  render();
+}); }catch(e){}
+
+if(typeof load==='function'){ try{ const _lp=load(); if(_lp&&typeof _lp.catch==='function')_lp.catch(()=>{}); }catch(e){} } // 261220-1910C·1931C
+
+if(typeof navigator!=='undefined'&&navigator&&'serviceWorker' in navigator&&navigator.serviceWorker&&typeof navigator.serviceWorker.register==='function'&&typeof window!=='undefined'&&window&&typeof window.addEventListener==='function'){ // 261220-1931C
+  try{ window.addEventListener('load',()=>{ try{ const _rp=navigator.serviceWorker.register('/work-app/sw.js'); if(_rp&&typeof _rp.catch==='function')_rp.catch(()=>{}); }catch(e){} }); }catch(e){} // 261220-2015C
+}
+function offlineBadge(){
+  if(typeof document==='undefined'||!document||typeof document.getElementById!=='function') return; // 261220-1910C
+  let b=null; try{ b=document.getElementById('offlineBadge'); }catch(e){ return; } // 261220-2015C
+  let _online=true; try{ _online=!(typeof navigator!=='undefined'&&navigator&&!navigator.onLine); }catch(e){ _online=true; } // 261220-2155C
+  if(!_online){
+    try{ if(!b&&document.body&&typeof document.createElement==='function'&&typeof document.body.appendChild==='function'){ b=document.createElement('div'); if(!b||typeof b!=='object')return; try{b.id='offlineBadge';}catch(e){} try{b.textContent='오프라인 저장본으로 보고 있어요';}catch(e){} // 261220-1852C·1931C
+      try{ if(b.style&&typeof b.style==='object')b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:92px;z-index:60;background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.25)'; }catch(e){}
+      document.body.appendChild(b); } }catch(e){}
+  } else if(b&&typeof b.remove==='function'){ try{ b.remove(); }catch(e){} } // 261220-1910C·2155C
+}
+if(typeof window!=='undefined'&&window&&typeof window.addEventListener==='function'){ try{ window.addEventListener('online',offlineBadge); window.addEventListener('offline',offlineBadge); }catch(e){} } // 261220-1910C·1931C
+try{ offlineBadge(); }catch(e){}
+/* 261220-1910C */
+</script>
+<div id="zoomLayer" onclick="unzoom()"><img id="zoomImg" alt=""><div class="zoom-hint">눌러서 닫기</div></div>
+<script data-inline="static/shared/pwa-install.js" data-app="work" data-sw="/work-app/sw.js" data-scope="/work-app/" data-name="업무 매뉴얼" data-color="#9C4F2E">
+/* pwa-install.js — 모든 앱 공용 설치 안내 · 버전 안내 · 오프라인 안내 (261216-146)
+ *
+ * 쓰는 법(앱 HTML 끝에 한 줄):
+ *   script 태그로 /static/shared/pwa-install.js 를 data-app="collab" 로 붙인다
+ *           data-sw="/collab-sw.js" data-scope="/collab.html"
+ *           data-name="협업관제" data-color="#2F5D3F" data-offline="lock" defer><\/script>
+ *
+ * 지키는 선:
+ *  - 설치는 첫 방문에 한 번만 안내하고, 닫으면 다시 띄우지 않는다(localStorage).
+ *  - 이미 홈 화면 앱으로 열렸으면(standalone) 안내를 아예 띄우지 않는다.
+ *  - 개인 기록·API 응답은 저장하지 않는다. 서비스워커에는 껍데기만 맡긴다.
+ *  - 오프라인이면 "연결 끊김" 안내만 띄우고, 결정·승인 버튼은 잠근다(앱이 lock을 켠 경우).
+ */
+(function () {
+  var me = document.currentScript;
+  if (!me) return;
+  var cfg = {
+    app: me.getAttribute('data-app') || (location.pathname.replace(/[^a-z0-9]+/gi, '-') || 'app'),
+    sw: me.getAttribute('data-sw') || '',
+    scope: me.getAttribute('data-scope') || '',
+    name: me.getAttribute('data-name') || document.title.split('·')[0].trim(),
+    color: me.getAttribute('data-color') || '#2F5D3F',
+    offline: me.getAttribute('data-offline') || '',
+    snapshot: me.getAttribute('data-snapshot') || '',
+    ui: me.getAttribute('data-ui') || 'auto'
+  };
+  var KEY = 'pwa.install.' + cfg.app;
+  var standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) ||
+                   window.navigator.standalone === true;
+  var isiOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  var isAndroid = /android/i.test(navigator.userAgent);
+  var deferred = null;
+  var ANDROID_UI = false;
+
+  function ls(k, v) {
+    try {
+      if (v === undefined) return localStorage.getItem(k);
+      localStorage.setItem(k, v);
+    } catch (e) {}
+  }
+
+  /* ---------- 모양 ---------- */
+  function css() {
+    if (document.getElementById('pwa-install-css')) return;
+    var s = document.createElement('style');
+    s.id = 'pwa-install-css';
+    s.textContent =
+      '#pwa-card{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));' +
+      'z-index:2147483000;background:#fffdf7;color:#241f18;border:1px solid #e6dfcc;border-radius:16px;' +
+      'padding:13px 14px;box-shadow:0 12px 34px rgba(0,0,0,.22);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard",sans-serif;' +
+      'max-width:520px;margin:0 auto;display:none}' +
+      '#pwa-card.on{display:block}' +
+      '#pwa-card .pwa-h{font-weight:800;font-size:14.5px;margin:0 0 3px;display:flex;align-items:center;gap:7px}' +
+      '#pwa-card .pwa-h .dot{width:9px;height:9px;border-radius:99px;background:' + cfg.color + ';flex:0 0 auto}' +
+      '#pwa-card .pwa-p{margin:0;color:#5c5648;font-size:12.5px}' +
+      '#pwa-card .pwa-steps{display:none;margin:8px 0 0;padding:0;list-style:none;font-size:12.5px;color:#3f3a30}' +
+      '#pwa-card .pwa-steps.on{display:block}' +
+      '#pwa-card .pwa-steps li{margin:5px 0;padding-left:20px;position:relative}' +
+      '#pwa-card .pwa-steps li b{color:#241f18}' +
+      '#pwa-card .pwa-steps li .n{position:absolute;left:0;top:1px;width:16px;height:16px;border-radius:99px;' +
+      'background:' + cfg.color + ';color:#fff;font-size:10.5px;font-weight:800;text-align:center;line-height:16px}' +
+      '#pwa-card .pwa-b{display:flex;gap:8px;margin-top:10px}' +
+      '#pwa-card button{font:inherit;font-weight:800;font-size:13px;border-radius:11px;padding:9px 14px;cursor:pointer;border:1px solid transparent}' +
+      '#pwa-card .pwa-go{background:' + cfg.color + ';color:#fff;flex:1 1 auto;min-height:42px}' +
+      '#pwa-card .pwa-no{background:transparent;border-color:#ded6c4;color:#6b6252;min-height:42px}' +
+      '#pwa-upd{position:fixed;left:10px;right:10px;top:calc(8px + env(safe-area-inset-top,0px));z-index:2147483000;display:none;' +
+      'background:#1f3a2a;color:#eafbf1;border-radius:12px;padding:9px 12px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif;' +
+      'box-shadow:0 8px 22px rgba(0,0,0,.28);max-width:520px;margin:0 auto;align-items:center;gap:10px}' +
+      '#pwa-upd.on{display:flex}' +
+      '#pwa-upd button{margin-left:auto;background:#eafbf1;color:#173322;border:0;border-radius:9px;padding:6px 11px;font:inherit;font-weight:800;cursor:pointer;white-space:nowrap}' +
+      '#pwa-off{position:fixed;left:0;right:0;bottom:0;z-index:2147482999;display:none;background:#3a2f1f;color:#ffeccd;' +
+      'padding:calc(7px + env(safe-area-inset-bottom,0px)) 12px 7px;font:12.5px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif;text-align:center}' +
+      '#pwa-off.on{display:block}' +
+      'body.pwa-offline [data-pwa-lock]{pointer-events:none;opacity:.45}' +
+      'html[data-ds-theme="dark"] #pwa-card,html[data-theme="dark"] #pwa-card,body.dark #pwa-card{background:#22211c;color:#f2ede3;border-color:#3a3833}' +
+      'html[data-ds-theme="dark"] #pwa-card .pwa-p,html[data-theme="dark"] #pwa-card .pwa-p,body.dark #pwa-card .pwa-p{color:#c3bdae}' +
+      'html[data-ds-theme="dark"] #pwa-card .pwa-no,html[data-theme="dark"] #pwa-card .pwa-no,body.dark #pwa-card .pwa-no{color:#c3bdae;border-color:#4a4438}' +
+      'html[data-ds-theme="dark"] #pwa-card .pwa-steps,html[data-theme="dark"] #pwa-card .pwa-steps,body.dark #pwa-card .pwa-steps{color:#d6d0c2}' +
+      'html[data-ds-theme="dark"] #pwa-card .pwa-steps li b,html[data-theme="dark"] #pwa-card .pwa-steps li b,body.dark #pwa-card .pwa-steps li b{color:#f2ede3}' +
+      '@media (prefers-color-scheme:dark){#pwa-card{background:#22211c;color:#f2ede3;border-color:#3a3833}' +
+      '#pwa-card .pwa-p{color:#c3bdae}#pwa-card .pwa-no{color:#c3bdae;border-color:#4a4438}' +
+      '#pwa-card .pwa-steps{color:#d6d0c2}#pwa-card .pwa-steps li b{color:#f2ede3}}';
+    document.head.appendChild(s);
+  }
+
+  function card(html) {
+    var d = document.getElementById('pwa-card');
+    if (!d) {
+      d = document.createElement('div');
+      d.id = 'pwa-card';
+      d.setAttribute('role', 'dialog');
+      d.setAttribute('aria-label', '앱 설치 안내');
+      document.body.appendChild(d);
+    }
+    d.innerHTML = html;
+    return d;
+  }
+
+  /* 앱이 이미 자기 설치 안내를 그리고 있으면(학습지·음악앱) 두 번 띄우지 않는다 */
+  function appHasOwnGuide() {
+    return !!(document.getElementById('installBanner') || document.getElementById('ibBanner') ||
+              document.querySelector('.mw-install-btn'));
+  }
+
+  /* 아래 고정 탭바가 있는 앱에서는 설치 카드가 탭 버튼을 덮지 않게 그만큼 띄운다.
+     업무매뉴얼 겹침 9건·공부방 5건이 전부 이 카드가 탭바를 덮은 것이었다(261219-WSOV1). */
+  function liftAboveBottomBar(d) {
+    function place() {
+      var vh = window.innerHeight, vw = window.innerWidth, lift = 10;
+      var els = document.querySelectorAll('body *');
+      for (var i = 0; i < els.length; i++) {
+        var e = els[i];
+        if (e === d || d.contains(e) || e.id === 'pwa-off' || e.id === 'pwa-upd') continue;
+        var r = e.getBoundingClientRect();
+        if (r.height < 30 || r.height > 160 || r.width < vw * 0.5) continue;
+        if (r.bottom < vh - 2 || r.top < vh * 0.5) continue;
+        var pos = getComputedStyle(e).position;
+        if (pos !== 'fixed' && pos !== 'sticky') continue;
+        if (e.querySelector('button, a[href]')) lift = Math.max(lift, Math.round(vh - r.top) + 10);
+      }
+      /* 탭바 위에 떠 있는 둥근 버튼(dt-fab 등)과도 겹치지 않게 그 위로 띄운다 */
+      var cr = d.getBoundingClientRect();
+      for (var j = 0; j < els.length; j++) {
+        var f = els[j];
+        if (f === d || d.contains(f) || f.id === 'pwa-off' || f.id === 'pwa-upd') continue;
+        if (f.tagName !== 'BUTTON' && f.tagName !== 'A') continue;
+        var fr = f.getBoundingClientRect();
+        if (fr.height < 24 || fr.height > 90 || fr.top < vh * 0.55 || fr.bottom > vh - 20) continue;
+        if (fr.right < cr.left || fr.left > cr.right) continue;
+        var fp = getComputedStyle(f).position, anc = f.parentElement, fixed = (fp === 'fixed' || fp === 'sticky');
+        while (!fixed && anc && anc !== document.body) {
+          var ap = getComputedStyle(anc).position;
+          if (ap === 'fixed' || ap === 'sticky') fixed = true;
+          anc = anc.parentElement;
+        }
+        if (fixed) lift = Math.max(lift, Math.round(vh - fr.top) + 10);
+      }
+      d.style.bottom = 'calc(' + lift + 'px + env(safe-area-inset-bottom,0px))';
+    }
+    place();
+    setTimeout(place, 350);
+    if (!d.dataset.liftBound) {
+      d.dataset.liftBound = '1';
+      window.addEventListener('resize', function () { if (d.classList.contains('on')) place(); });
+    }
+  }
+
+  function showGuide(force) {
+    if (standalone || cfg.ui === 'off') return;
+    if (!force && (ls(KEY) === 'no' || (appHasOwnGuide() && isiOS))) return;
+    css();
+    var steps = isiOS
+      ? '<li><span class="n">1</span>사파리 아래 <b>공유</b> 버튼을 눌러요</li>' +
+        '<li><span class="n">2</span><b>홈 화면에 추가</b>를 골라요</li>' +
+        '<li><span class="n">3</span>오른쪽 위 <b>추가</b>를 누르면 끝나요</li>'
+      : '<li><span class="n">1</span>브라우저 오른쪽 위 <b>⋮ 메뉴</b>를 눌러요</li>' +
+        '<li><span class="n">2</span><b>앱 설치</b>(또는 홈 화면에 추가)를 골라요</li>' +
+        '<li><span class="n">3</span>홈 화면 아이콘으로 주소창 없이 열려요</li>';
+    var d = card(
+      '<div class="pwa-h"><span class="dot"></span>' + cfg.name + ' 앱으로 열기</div>' +
+      '<p class="pwa-p">홈 화면에 두면 주소창 없이 한 번에 열려요.</p>' +
+      '<ul class="pwa-steps" id="pwa-steps">' + steps + '</ul>' +
+      '<div class="pwa-b"><button type="button" class="pwa-go" id="pwa-go">' +
+      (deferred ? '설치하기' : (isiOS ? '방법 보기' : '설치 방법')) + '</button>' +
+      '<button type="button" class="pwa-no" id="pwa-no">닫기</button></div>'
+    );
+    d.classList.add('on');
+    liftAboveBottomBar(d);
+    document.getElementById('pwa-no').addEventListener('click', function () {
+      d.classList.remove('on');
+      ls(KEY, 'no');
+    });
+    document.getElementById('pwa-go').addEventListener('click', function () {
+      if (deferred) {
+        deferred.prompt();
+        deferred.userChoice.then(function (r) {
+          if (r && r.outcome === 'accepted') { ls(KEY, 'no'); d.classList.remove('on'); }
+        });
+        deferred = null;
+        return;
+      }
+      var st = document.getElementById('pwa-steps');
+      if (st) st.classList.toggle('on');
+    });
+  }
+
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    deferred = e;
+    ANDROID_UI = true;
+    var go = document.getElementById('pwa-go');
+    if (go) go.textContent = '설치하기';
+    if (!standalone && (ls(KEY) !== 'no') && !(appHasOwnGuide() && isiOS)) showGuide(true);
+  });
+  window.addEventListener('appinstalled', function () {
+    ls(KEY, 'no');
+    var d = document.getElementById('pwa-card');
+    if (d) d.classList.remove('on');
+  });
+
+  /* ---------- 새 버전 안내 한 줄 ---------- */
+  function updateBar(reg) {
+    if (!reg || !reg.waiting) return;
+    var b = document.getElementById('pwa-upd');
+    if (!b) {
+      b = document.createElement('div');
+      b.id = 'pwa-upd';
+      b.innerHTML = '<span>새 버전이 준비됐어요</span><button type="button">새로고침</button>';
+      document.body.appendChild(b);
+      b.querySelector('button').addEventListener('click', function () {
+        if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        setTimeout(function () { location.reload(); }, 120);
+      });
+    }
+    b.classList.add('on');
+  }
+
+  /* ---------- 서비스워커: 껍데기만 맡긴다 ---------- */
+  function registerSw() {
+    if (!cfg.sw || !('serviceWorker' in navigator)) return;
+    var opts = cfg.scope ? { scope: cfg.scope, updateViaCache: 'none' } : { updateViaCache: 'none' };
+    navigator.serviceWorker.register(cfg.sw, opts).then(function (reg) {
+      updateBar(reg); reg.update().catch(function () {});
+      reg.addEventListener('updatefound', function () {
+        var w = reg.installing;
+        if (!w) return;
+        w.addEventListener('statechange', function () {
+          if (w.state === 'installed' && navigator.serviceWorker.controller) updateBar(reg);
+        });
+      });
+      // 새 서비스워커는 스스로 기다리지 않고 바로 켜진다(다음 방문에 새 껍데기).
+      var hadController = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener("controllerchange", function () { if (hadController && (cfg.app === "study" || cfg.app === "shift") && !sessionStorage.getItem("pwa-reloaded")) { sessionStorage.setItem("pwa-reloaded","1"); location.reload(); } }); document.addEventListener("visibilitychange", function () { if (!document.hidden) reg.update().catch(function () {}); });
+    }).catch(function () {});
+  }
+
+  /* ---------- 마지막으로 본 숫자 ----------
+     오프라인에서도 "마지막 숫자"만 보이게, 화면의 숫자 칸 글자만 저장한다.
+     API 응답이나 개인 기록은 저장하지 않는다(숫자 칸 텍스트만). */
+  function snapSave() {
+    if (!cfg.snapshot || navigator.onLine === false) return;
+    try {
+      var els = document.querySelectorAll(cfg.snapshot);
+      if (!els.length) return;
+      var arr = [];
+      for (var i = 0; i < els.length; i++) arr.push(els[i].innerHTML);
+      localStorage.setItem('pwa.snap.' + cfg.app, JSON.stringify(arr));
+    } catch (e) {}
+  }
+  function snapRestore() {
+    if (!cfg.snapshot) return false;
+    try {
+      var raw = localStorage.getItem('pwa.snap.' + cfg.app);
+      if (!raw) return false;
+      var arr = JSON.parse(raw), els = document.querySelectorAll(cfg.snapshot);
+      if (els.length !== arr.length) return false;
+      for (var i = 0; i < els.length; i++) {
+        els[i].innerHTML = arr[i];
+        els[i].setAttribute('data-pwa-snap', '1');
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* ---------- 오프라인: 안내만, 결정은 잠근다 ---------- */
+  function offlineLock(on) {
+    var el = document.getElementById('pwa-off');
+    if (on) {
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'pwa-off';
+        var snap = snapRestore();
+        el.textContent = (snap ? '연결이 끊겼어요 · 숫자는 마지막으로 본 값이에요' : '연결이 끊겼어요 · 마지막으로 본 화면만 보여요') +
+          (cfg.offline === 'lock' ? ' (결정 버튼은 잠시 꺼 둡니다)' : '');
+        document.body.appendChild(el);
+      }
+      el.classList.add('on');
+      document.body.classList.add('pwa-offline');
+      if (cfg.offline === 'lock') {
+        var btns = document.querySelectorAll('button, a.btn, .btn');
+        for (var i = 0; i < btns.length; i++) {
+          var t = (btns[i].textContent || '').replace(/\s+/g, '');
+          if (/결정|승인|반려|보류|처리|저장/.test(t) && !btns[i].dataset.pwaLocked) {
+            btns[i].dataset.pwaLocked = '1';
+            btns[i].setAttribute('data-pwa-lock', '');
+            if (btns[i].tagName === 'BUTTON') btns[i].disabled = true;
+          }
+        }
+      }
+    } else if (el) {
+      el.classList.remove('on');
+      document.body.classList.remove('pwa-offline');
+      var locked = document.querySelectorAll('[data-pwa-lock]');
+      for (var j = 0; j < locked.length; j++) {
+        locked[j].removeAttribute('data-pwa-lock');
+        if (locked[j].tagName === 'BUTTON') locked[j].disabled = false;
+        delete locked[j].dataset.pwaLocked;
+      }
+    }
+  }
+
+  /* ---------- 바로가기(?tab=, ?view=) ---------- */
+  function deepLink() {
+    var m = /[?&](?:tab|view)=([a-z0-9_-]+)/i.exec(location.search);
+    var key = m ? m[1] : '';
+    if (!key) return;
+    var tries = 0;
+    (function poke() {
+      var el = document.querySelector('[data-tab="' + key + '"],[data-view="' + key + '"],#tab-' + key);
+      if (el) {
+        try { el.click(); } catch (e) {}
+        // 눌러도 화면이 안 바뀌는 앱은 자기 전환 함수를 부른다(음악앱 switchTab).
+        setTimeout(function () {
+          var on = document.querySelector('[data-tab="' + key + '"],[data-view="' + key + '"]');
+          var active = on && /(^|\s)(on|active|sel|selected)(\s|$)/.test(on.className || '');
+          if (!active && typeof window.switchTab === 'function') {
+            try { window.switchTab(key); } catch (e) {}
+          }
+        }, 350);
+        return;
+      }
+      if (++tries < 20) setTimeout(poke, 150);
+    })();
+  }
+
+  function boot() {
+    css();
+    registerSw();
+    deepLink();
+    offlineLock(navigator.onLine === false);
+    window.addEventListener('online', function () { offlineLock(false); });
+    window.addEventListener('offline', function () { offlineLock(true); });
+    if (!standalone && ls(KEY) !== 'no' && !(appHasOwnGuide() && isiOS)) {
+      setTimeout(function () { showGuide(false); }, 1200);
+    }
+    // 숫자 칸 기억(온라인일 때만) — 오프라인에 '마지막 숫자'로 보여 준다
+    if (cfg.snapshot) {
+      snapSave();
+      setTimeout(snapSave, 2500);
+      setTimeout(snapSave, 6000);
+      setInterval(snapSave, 15000);
+    }
+    // navigator.onLine 이 못 믿을 때를 대비해 실제 요청으로 한 번 더 확인한다
+    if (!standalone) {
+      setTimeout(function () {
+        try {
+          fetch((/\.pages\.dev$/.test(location.hostname) && cfg.scope ? cfg.scope : '/health') + '?pwa_ping=' + Date.now(), { cache: 'no-store', credentials: 'omit' })
+            .then(function (r) { if (r && r.ok) offlineLock(false); })
+            .catch(function () { offlineLock(true); });
+        } catch (e) {}
+      }, 800);
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
+
+</script>
+</body>
+</html>

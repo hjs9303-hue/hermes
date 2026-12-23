@@ -1,0 +1,19 @@
+{
+  "policy_name": "unconfirmed_skill_management",
+  "version": "1.0.0",
+  "created_at": "2026-09-01T03:30:00Z",
+  "principle": "사용 증거가 없다고 해서 삭제/정책 전환하지 않음. 별도 목록으로 관리하고 주기적으로 재확인.",
+  "rules": [
+    "T3 미확인 스킬은 자동으로 삭제/이동/변경하지 않음",
+    "월 1회 사용 증거 스캔: 실행 로그, 조회 로그, 호출 기록 확인",
+    "사용 증거 발견 시 T2_viewed로 승격",
+    "1년 이상 사용 증거 없으면 정책 변경 검토 (사용자 결정)",
+    "정책 변경 시에만 T3 → 코드/문서 전환 가능"
+  ],
+  "current_status": {
+    "total_unconfirmed": 568,
+    "management_required": true,
+    "next_review": "1개월 이내"
+  },
+  "unconfirmed_skills": []
+}

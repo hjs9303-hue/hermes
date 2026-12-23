@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">기계공작 함정 7선</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">기계 함정 50선에서 선별 · 암기 문구</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">주조 vs 소성가공 </text>
+<text x="74" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">구분</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">단류선 생기면 소성가공</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">헐거운·억지 끼워맞춤</text>
+<text x="486" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111"> 축 기호</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">g는 갭(헐겁), p는 </text>
+<text x="486" y="336" font-family="sans-serif" font-size="28" fill="#111111">프레스(억지)</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">아베의 원리 충족 측</text>
+<text x="74" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">정기</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">일직선=마이크로미터</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">마이크로미터 0.5m</text>
+<text x="486" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">m 눈금</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">아래 반눈금 꼭 체크</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">다이얼 게이지 성격</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">0점 맞춘 뒤 수직으로</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">TIG vs MIG </text>
+<text x="486" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">전극</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">T=텅스텐(안 녹음)</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">다이캐스팅 vs 원심</text>
+<text x="74" y="1034" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">주조</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">관형은 돌려 붓는 원심</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 암기 문구 먼저 · 함정: 단위·방향 뒤집기</text></svg>

@@ -1,0 +1,57 @@
+/* planner.css — 플래너·통합 카드
+   study.html 인라인 <style> 에서 줄 단위로 그대로 옮김 (261212-75). 코드 동일. */
+  /* 플래너 */
+  .field{width:100%;font:inherit;font-size:.94rem;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 12px}
+  .calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+  .calgrid .dh{text-align:center;font-size:.74rem;color:var(--muted);padding:2px 0}
+  .calgrid .cd{position:relative;padding:10px 0;border-radius:10px;font-size:.9rem;font-weight:500;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .calgrid .cd.today{font-weight:800;color:var(--accent-ink);box-shadow:inset 0 0 0 1.5px var(--accent)}
+  .calgrid .cd.has{background:var(--accent-soft)}
+  .calgrid .cd .dot{position:absolute;top:4px;right:6px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+  .plain{list-style:none;margin:0;padding:0}
+  .addrow{display:flex;gap:8px;margin-top:10px;flex-direction:column}
+  .addrow .field{width:100%;min-width:0}
+  .goalrow{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .goalrow label{font-size:.78rem;color:var(--muted)}
+  .goalrow .field{margin-top:4px}
+  .lrow{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+  .lrow .lmain{flex:1;min-width:0;display:flex;align-items:center;gap:12px;background:var(--card);border-radius:10px;padding:14px 16px;text-align:left;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .lrow .lmain .bd{flex:1;min-width:0}
+  .lrow .lmain .nm{display:block;font-size:.92rem;font-weight:700;line-height:1.45}
+  .lrow .lmain .mt{display:block;font-size:.74rem;color:var(--muted);margin-top:2px;word-break:break-all}
+  .lrow .star{flex:0 0 auto;width:38px;height:38px;border-radius:50%;font-size:1rem;color:var(--muted);background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .lrow .star.on{color:var(--accent)}
+  details.rest{margin-top:16px}
+  details.rest summary{cursor:pointer;font-size:.84rem;font-weight:700;color:var(--muted);padding:10px 2px;list-style:none}
+  details.rest summary::-webkit-details-marker{display:none}
+  details.rest summary:before{content:"▸ ";color:var(--muted)}
+  details.rest[open] summary:before{content:"▾ "}
+  .examrow{display:flex;align-items:center;gap:10px;padding:13px 2px;border-bottom:1px solid var(--line)}
+  .examrow .bd{flex:1;min-width:0}
+  .examrow .nm{display:block;font-size:.94rem;font-weight:700}
+  .examrow .mt{display:block;font-size:.76rem;color:var(--muted)}
+  .examrow .dd{font-weight:800;color:var(--accent-ink);font-size:.9rem}
+  .examrow .x{color:var(--muted);font-size:1rem;padding:4px 8px}
+  .prow{display:flex;align-items:center;padding:14px 2px;border-bottom:1px solid var(--line)}
+  .prow .k{flex:1;font-size:.94rem;font-weight:600}
+  .prow .v{font-size:1rem;font-weight:800;color:var(--accent-ink)}
+
+  /* 플래너 탭 · 통합 카드 */
+  .pltabs{display:flex;gap:6px;margin:12px 0 2px;overflow-x:auto;scrollbar-width:none}
+  .pltabs::-webkit-scrollbar{display:none}
+  .pltab{flex:1;white-space:nowrap;padding:9px 12px;border-radius:11px;border:0;background:var(--soft);color:var(--muted);font-size:.84rem;font-weight:700}
+  .pltab.on{background:var(--accent-btn);color:var(--on-accent)}
+  .plpane{padding-top:2px}
+  .plsave{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:6px}
+  .plsave.err{color:var(--err)}
+  .plsum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+  .plsum-i{background:var(--soft);border-radius:11px;padding:9px 10px}
+  .plsum-i span{display:block;font-size:.7rem;color:var(--muted);margin-bottom:2px}
+  .plsum-i b{font-size:.98rem;font-weight:800;letter-spacing:-.02em}
+  .plbar{height:5px;border-radius:5px;background:var(--soft);overflow:hidden;margin-top:9px}
+  .plbar i{display:block;height:100%;background:var(--accent);width:0;transition:width .25s}
+  .plgoal{margin-top:10px}
+  .plgoal summary{cursor:pointer;font-size:.76rem;font-weight:700;color:var(--muted);padding:6px 0;list-style:none}
+  .plgoal summary::-webkit-details-marker{display:none}
+  .plgoal summary:before{display:none}
+

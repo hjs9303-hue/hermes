@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>건강 — 루틴·검진·식단</title>
+<link rel="stylesheet" href="/static/css/hermes-paper-ui.css">
+<style>
+:root{
+  --bg:#f6f7f5;--card:#ffffff;--ink:#141916;--sub:#5e6861;--line:#e4e8e3;
+  --accent:#2d6a4f;--accent-soft:#eaf2ee;--warn:#a66316;--warn-soft:#fbf3e6;
+  --r:16px;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+  background:#e9ece8;color:var(--ink);display:flex;justify-content:center;min-height:100dvh;
+}
+.phone{
+  width:100%;max-width:412px;min-height:100dvh;background:var(--bg);
+  display:flex;flex-direction:column;position:relative;padding-bottom:78px;
+}
+header{
+  padding:18px 20px 12px;display:flex;justify-content:space-between;align-items:flex-end;
+  background:var(--bg);position:sticky;top:0;z-index:10;
+}
+.eyebrow{font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--sub);margin-bottom:2px}
+header h1{font-size:22px;font-weight:700;letter-spacing:-.02em}
+.date-pill{
+  font-size:12px;color:var(--sub);border:1px solid var(--line);background:var(--card);
+  padding:6px 10px;border-radius:999px;font-weight:500;
+}
+main{padding:4px 16px 24px;display:flex;flex-direction:column;gap:14px}
+.pane{display:none;flex-direction:column;gap:14px}
+.pane.active{display:flex}
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;
+}
+.hero{
+  background:var(--accent);color:#fff;border:none;padding:18px;
+}
+.hero .label{font-size:12px;opacity:.82;font-weight:500}
+.hero .big{font-size:24px;font-weight:700;letter-spacing:-.02em;margin:6px 0 4px}
+.hero .meta{font-size:13px;opacity:.88;line-height:1.45}
+.hero-btn{
+  margin-top:14px;width:100%;border:none;border-radius:12px;background:#fff;color:var(--accent);
+  font-size:14px;font-weight:700;padding:12px;cursor:pointer;
+}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat-k{font-size:12px;color:var(--sub);font-weight:500}
+.stat-v{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums}
+.stat-d{font-size:11px;color:var(--accent);font-weight:600;margin-top:2px}
+.sec-h{font-size:14px;font-weight:700;color:var(--ink);display:flex;justify-content:space-between;align-items:center}
+.sec-s{font-size:12px;color:var(--sub);font-weight:500}
+.list{display:flex;flex-direction:column}
+.item{
+  padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;
+}
+.item:last-child{border-bottom:none;padding-bottom:2px}
+.item:first-child{padding-top:6px}
+.it-t{font-size:14px;font-weight:600}
+.it-s{font-size:12px;color:var(--sub);margin-top:2px}
+.tag{
+  font-size:11px;font-weight:600;padding:4px 8px;border-radius:8px;white-space:nowrap;
+  background:var(--accent-soft);color:var(--accent);
+}
+.tag.warn{background:var(--warn-soft);color:var(--warn)}
+.check{
+  width:22px;height:22px;border-radius:7px;border:1.5px solid #c5cdc7;background:#fff;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 22px;
+}
+.check.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.bar-bg{height:7px;border-radius:99px;background:#edf0ec;overflow:hidden;margin-top:8px}
+.bar-fg{height:100%;border-radius:99px;background:var(--accent)}
+.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.chip{
+  font-size:12px;font-weight:600;padding:7px 12px;border-radius:999px;border:1px solid var(--line);
+  background:var(--card);color:var(--sub);white-space:nowrap;cursor:pointer;
+}
+.chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.svg-wrap{margin-top:10px}
+nav{
+  position:fixed;bottom:0;left:50%;transform:translateX(-50%);
+  width:100%;max-width:412px;height:68px;background:rgba(255,255,255,.94);
+  backdrop-filter:blur(12px);border-top:1px solid var(--line);
+  display:grid;grid-template-columns:repeat(4,1fr);z-index:20;padding-bottom:env(safe-area-inset-bottom);
+}
+nav button{
+  border:none;background:none;color:var(--sub);font-size:11px;font-weight:600;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;
+}
+nav button svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+nav button.active{color:var(--accent)}
+.note{font-size:11px;color:var(--sub);line-height:1.45;text-align:center;padding:2px 8px}
+</style>
+</head>
+<body>
+<div class="phone">
+  <header>
+    <div>
+      <div class="eyebrow">PERSONAL HEALTH</div>
+      <h1 id="hdrTitle">오늘의 컨디션</h1>
+    </div>
+    <div class="date-pill">12.23 수</div>
+  </header>
+
+  <main>
+    <!-- 1. 오늘 -->
+    <section class="pane active" id="pane-today">
+      <div class="card hero">
+        <div class="label">피지컬갤러리 · 출근 전 5분</div>
+        <div class="big">라운드숄더 · 목 이완</div>
+        <div class="meta">흉추 폼롤러 90초 · 턱 당기기 10회 · 승모근 스트레칭</div>
+        <button class="hero-btn" onclick="switchTab('workout')">루틴 시작하기</button>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="stat-k">최근 체중 · 체지방</div>
+          <div class="stat-v">72.4<span style="font-size:13px;font-weight:500"> kg</span></div>
+          <div class="stat-d">예시 수치 · 인바디 연동 대기</div>
+        </div>
+        <div class="card">
+          <div class="stat-k">단백질 목표</div>
+          <div class="stat-v" id="protVal">92<span style="font-size:13px;font-weight:500"> / 130g</span></div>
+          <div class="bar-bg"><div class="bar-fg" id="protBar" style="width:71%"></div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-h">오늘 체크리스트 <span class="sec-s" id="chkStat">1 / 4</span></div>
+        <div class="list" id="todayList">
+          <div class="item" onclick="toggleChk(this)">
+            <div><div class="it-t">아침 물 500ml</div><div class="it-s">기상 직후 수분 보충</div></div>
+            <div class="check on"></div>
+          </div>
+          <div class="item" onclick="toggleChk(this)">
+            <div><div class="it-t">목·어깨 5분 교정</div><div class="it-s">체형교정(물리치료사) PDF</div></div>
+            <div class="check"></div>
+          </div>
+          <div class="item" onclick="toggleChk(this)">
+            <div><div class="it-t">헬스 하체·코어 40분</div><div class="it-s">스쿼트 · 루마니안 데드 · 플랭크</div></div>
+            <div class="check"></div>
+          </div>
+          <div class="item" onclick="toggleChk(this)">
+            <div><div class="it-t">저녁 고단백 식사</div><div class="it-s">닭가슴살 두부 포케 (단백질 42g)</div></div>
+            <div class="check"></div>
+          </div>
+        </div>
+      </div>
+      <div class="note">시안 안내: 체중·검진·인바디 숫자는 레이아웃 확인용 예시입니다. 실데이터 연결 시 자동 교체됩니다.</div>
+    </section>
+
+    <!-- 2. 운동 -->
+    <section class="pane" id="pane-workout">
+      <div class="chips">
+        <button class="chip on">체형교정</button>
+        <button class="chip">마사지</button>
+        <button class="chip">헬스 분할</button>
+        <button class="chip">코어</button>
+      </div>
+
+      <div class="card">
+        <div class="sec-h">피지컬갤러리 부위별 루틴 <span class="sec-s">PDF 3종 기반</span></div>
+        <div class="list">
+          <div class="item">
+            <div><div class="it-t">목 · 거북목 이완</div><div class="it-s">후두하근 마사지 + 턱 당기기 · 5분</div></div>
+            <span class="tag">추천</span>
+          </div>
+          <div class="item">
+            <div><div class="it-t">어깨 · 라운드숄더</div><div class="it-s">소흉근 풀기 + 흉추 신전 · 6분</div></div>
+            <span class="tag">6분</span>
+          </div>
+          <div class="item">
+            <div><div class="it-t">허리 · 골반 전방경사</div><div class="it-s">장요근 스트레칭 + 데드버그 · 8분</div></div>
+            <span class="tag">8분</span>
+          </div>
+          <div class="item">
+            <div><div class="it-t">하체 · 종아리 피로 회복</div><div class="it-s">폼롤러 + 발바닥 아치 마사지 · 5분</div></div>
+            <span class="tag">5분</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-h">주간 헬스 3분할 <span class="sec-s">근비대 · 체력</span></div>
+        <div class="list">
+          <div class="item"><div><div class="it-t">Day A · 미는 운동</div><div class="it-s">벤치 · 숄더프레스 · 딥스 · 45분</div></div><span class="tag">상체</span></div>
+          <div class="item"><div><div class="it-t">Day B · 당기는 운동</div><div class="it-s">랫풀다운 · 시티드로우 · 페이스풀 · 45분</div></div><span class="tag">등</span></div>
+          <div class="item"><div><div class="it-t">Day C · 하체 · 코어</div><div class="it-s">스쿼트 · RDL · 레그프레스 · 플랭크 · 50분</div></div><span class="tag">오늘</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 검진 · 인바디 -->
+    <section class="pane" id="pane-check">
+      <div class="card">
+        <div class="sec-h">인바디 추세 (예시) <span class="sec-s">최근 6주</span></div>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 340 110" width="100%" height="110" role="img" aria-label="골격근량 체지방률 추세">
+            <line x1="20" y1="20" x2="320" y2="20" stroke="#edf0ec" stroke-width="1"/>
+            <line x1="20" y1="55" x2="320" y2="55" stroke="#edf0ec" stroke-width="1"/>
+            <line x1="20" y1="90" x2="320" y2="90" stroke="#edf0ec" stroke-width="1"/>
+            <polyline fill="none" stroke="#2d6a4f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"
+              points="24,78 82,70 140,62 198,55 256,48 314,38"/>
+            <polyline fill="none" stroke="#8a968e" stroke-width="1.8" stroke-dasharray="4 4" stroke-linecap="round"
+              points="24,36 82,42 140,46 198,52 256,58 314,66"/>
+            <circle cx="314" cy="38" r="4" fill="#2d6a4f"/>
+            <circle cx="314" cy="66" r="3.5" fill="#8a968e"/>
+            <text x="24" y="106" font-size="10" fill="#5e6861">11월</text>
+            <text x="160" y="106" font-size="10" fill="#5e6861">12월 초</text>
+            <text x="292" y="106" font-size="10" fill="#5e6861">현재</text>
+          </svg>
+        </div>
+        <div class="row" style="margin-top:6px;font-size:12px;color:var(--sub)">
+          <span>실선: 골격근량 32.8kg (+0.9)</span>
+          <span>점선: 체지방률 17.4% (-1.6)</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-h">건강검진 주요 지표 <span class="sec-s">PDF 업로드 지원 예정</span></div>
+        <div class="list">
+          <div class="item"><div><div class="it-t">혈압</div><div class="it-s">118 / 76 mmHg</div></div><span class="tag">정상</span></div>
+          <div class="item"><div><div class="it-t">공복혈당</div><div class="it-s">91 mg/dL</div></div><span class="tag">정상</span></div>
+          <div class="item"><div><div class="it-t">LDL 콜레스테롤</div><div class="it-s">132 mg/dL · 식단 관리 권장</div></div><span class="tag warn">주의</span></div>
+          <div class="item"><div><div class="it-t">비타민 D</div><div class="it-s">21 ng/mL · 햇빛/보충제 체크</div></div><span class="tag warn">낮음</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 식단 · 레시피 -->
+    <section class="pane" id="pane-food">
+      <div class="chips">
+        <button class="chip on">고단백</button>
+        <button class="chip">15분 완성</button>
+        <button class="chip">저당·야간</button>
+        <button class="chip">장보기</button>
+      </div>
+
+      <div class="card">
+        <div class="sec-h">오늘 추천 레시피 <span class="sec-s">검진 LDL·단백질 맞춤</span></div>
+        <div class="list">
+          <div class="item">
+            <div><div class="it-t">닭가슴살 두부 포케</div><div class="it-s">510 kcal · 단백질 42g · 12분</div></div>
+            <span class="tag">추천</span>
+          </div>
+          <div class="item">
+            <div><div class="it-t">연어 아보카도 현미덮밥</div><div class="it-s">580 kcal · 단백질 34g · 오메가3</div></div>
+            <span class="tag">10분</span>
+          </div>
+          <div class="item">
+            <div><div class="it-t">계란·시금치 오트밀 리조또</div><div class="it-s">430 kcal · 단백질 26g · 교대근무용</div></div>
+            <span class="tag">15분</span>
+          </div>
+          <div class="item">
+            <div><div class="it-t">그릭요거트·견과·베리 볼</div><div class="it-s">290 kcal · 단백질 21g · 간식</div></div>
+            <span class="tag">3분</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-h">간단 조리 노트 · 닭가슴살 두부 포케</div>
+        <div class="it-s" style="margin-top:8px;line-height:1.65;color:var(--ink)">
+          1. 현미밥 150g 위에 물기 뺀 두부 ½모·닭가슴살 100g을 올립니다.<br/>
+          2. 오이·양배추·아보카도를 곁들입니다.<br/>
+          3. 간장 1T · 들기름 0.5T · 레몬즙 1T 소스를 뿌립니다.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav>
+    <button class="active" data-tab="today" onclick="switchTab('today')">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <span>오늘</span>
+    </button>
+    <button data-tab="workout" onclick="switchTab('workout')">
+      <svg viewBox="0 0 24 24"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg>
+      <span>운동</span>
+    </button>
+    <button data-tab="check" onclick="switchTab('check')">
+      <svg viewBox="0 0 24 24"><path d="M4 19h16M6 15l4-5 4 3 4-6"/></svg>
+      <span>검진·인바디</span>
+    </button>
+    <button data-tab="food" onclick="switchTab('food')">
+      <svg viewBox="0 0 24 24"><path d="M4 11h16M6 11a6 6 0 0 0 12 0M9 6h6"/></svg>
+      <span>레시피</span>
+    </button>
+  </nav>
+</div>
+
+<script>
+const TITLES={today:'오늘의 컨디션',workout:'운동 · 체형교정',check:'검진 · 인바디',food:'식단 · 레시피'};
+function switchTab(id){
+  document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('active',p.id==='pane-'+id));
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));
+  document.getElementById('hdrTitle').textContent=TITLES[id]||TITLES.today;
+}
+function toggleChk(el){
+  const c=el.querySelector('.check');
+  c.classList.toggle('on');
+  const all=document.querySelectorAll('#todayList .check');
+  const on=document.querySelectorAll('#todayList .check.on').length;
+  document.getElementById('chkStat').textContent=on+' / '+all.length;
+}
+document.querySelectorAll('.chips').forEach(g=>{
+  g.querySelectorAll('.chip').forEach(ch=>ch.addEventListener('click',()=>{
+    g.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));
+    ch.classList.add('on');
+  }));
+});
+</script>
+
+<script>fetch("./life_rhythm_core.json").then(r=>r.ok?r.json():null).then(d=>{if(d)window.__LIFE_RHYTHM_CORE__=d;}).catch(()=>{});fetch("./app_core.json").then(r=>r.ok?r.json():null).then(d=>{if(d)window.__APP_CORE__=d;}).catch(()=>{});</script>
+
+<section id="life-rhythm-strip" style="margin:12px 16px 20px;padding:12px 14px;border-radius:12px;background:#f4f7f5;border:1px solid #d7e2dc;font-size:13px;color:#1f3b2e">
+  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+    <strong>오늘 근무별 추천 운동 (주주야비휴휴)</strong>
+    <div id="lr-btns" style="display:flex;gap:6px">
+      <button type="button" data-m="주간" style="padding:4px 9px;border-radius:99px;border:1px solid #1f5f46;background:#1f5f46;color:#fff;font-size:12px;cursor:pointer">주간</button>
+      <button type="button" data-m="야간" style="padding:4px 9px;border-radius:99px;border:1px solid #cfd8d3;background:#fff;color:#1f3b2e;font-size:12px;cursor:pointer">야간</button>
+      <button type="button" data-m="비번" style="padding:4px 9px;border-radius:99px;border:1px solid #cfd8d3;background:#fff;color:#1f3b2e;font-size:12px;cursor:pointer">비번</button>
+      <button type="button" data-m="휴일" style="padding:4px 9px;border-radius:99px;border:1px solid #cfd8d3;background:#fff;color:#1f3b2e;font-size:12px;cursor:pointer">휴일</button>
+    </div>
+  </div>
+  <div id="lr-text" style="color:#364940">하체·유산소 중강도 + 핵심 퀘스트 1개</div>
+</section>
+<script>
+(function(){
+  const fallback = {"주간":"하체·유산소 중강도 + 핵심 퀘스트 1개","야간":"가벼운 스트레칭·회복 + 짧은 기록","비번":"휴식 우선·수면 회복","휴일":"상체·근력 본운동 + 주간 회고"};
+  const out = document.getElementById("lr-text");
+  const btns = document.querySelectorAll("#lr-btns button");
+  function show(m){
+    const rules = (window.__LIFE_RHYTHM_CORE__ && window.__LIFE_RHYTHM_CORE__.rules) || fallback;
+    out.textContent = rules[m] || fallback[m] || "";
+    btns.forEach(b=>{
+      const on = b.dataset.m === m;
+      b.style.background = on ? "#1f5f46" : "#fff";
+      b.style.color = on ? "#fff" : "#1f3b2e";
+      b.style.borderColor = on ? "#1f5f46" : "#cfd8d3";
+    });
+  }
+  btns.forEach(b=>b.addEventListener("click", ()=>show(b.dataset.m)));
+  show("주간");
+})();
+</script>
+</body>
+</html>

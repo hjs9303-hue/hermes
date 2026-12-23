@@ -1,0 +1,28 @@
+{
+ "op": "set_style",
+ "target": "",
+ "deck_level": {
+  "style": [
+   "study-paper",
+   "shift-night"
+  ]
+ },
+ "changed_regions": [],
+ "unchanged_regions": 15,
+ "region_changed_detail": {},
+ "before_hash": "9a2b733e31231336",
+ "after_hash": "9a2b733e31231336",
+ "version": 5,
+ "from_version": 4,
+ "deck": "study-plan-12w",
+ "request": {
+  "op": "set_style",
+  "value": "shift-night",
+  "deck": "study-plan-12w"
+ },
+ "who": "pickle_2",
+ "note": "카탈로그에서 근무표 밤 스타일 고름",
+ "at": "2026-12-17T21:24:50+09:00",
+ "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v5/index.html",
+ "ok": true
+}

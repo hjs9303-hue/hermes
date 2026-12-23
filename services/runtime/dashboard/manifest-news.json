@@ -1,0 +1,20 @@
+{
+  "name": "뉴스 피드",
+  "short_name": "뉴스",
+  "description": "규칙 판정을 통과한 기사만 모은 뉴스 피드",
+  "id": "/news.html",
+  "start_url": "/news.html?src=pwa",
+  "scope": "/news.html",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#f6f7fb",
+  "theme_color": "#f6f7fb",
+  "lang": "ko",
+  "categories": ["news"],
+  "icons": [
+    { "src": "/news-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/news-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/news-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

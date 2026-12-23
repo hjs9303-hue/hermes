@@ -1,0 +1,234 @@
+README_PREFLIGHT.md:
+  path: /home/fred9303/.hermes/scripts/README_PREFLIGHT.md
+  sha256: 398a620a4152
+  size: 1293
+broken_loop_knowledge_report.py:
+  path: /home/fred9303/.hermes/scripts/broken_loop_knowledge_report.py
+  sha256: 39f15dcc7213
+  size: 127
+broken_symlink_sweep.py:
+  path: /home/fred9303/.hermes/scripts/broken_symlink_sweep.py
+  sha256: a839942a2ac1
+  size: 1695
+build_canonical_graph.py:
+  path: /home/fred9303/.hermes/scripts/build_canonical_graph.py
+  sha256: 2c9e0d9974cd
+  size: 3733
+build_snapshot_and_roadmap.py:
+  path: /home/fred9303/.hermes/scripts/build_snapshot_and_roadmap.py
+  sha256: 3ff49e6eae34
+  size: 3388
+creation_gate.py:
+  path: /home/fred9303/.hermes/scripts/creation_gate.py
+  sha256: 129fc1485517
+  size: 2995
+cron_output_cleanup.sh:
+  path: /home/fred9303/.hermes/scripts/cron_output_cleanup.sh
+  sha256: a7ffba592f98
+  size: 408
+  path: /home/fred9303/.hermes/scripts/env_loader.py
+  sha256: d08930e787e8
+  size: 156
+fix_canonical_graph.py:
+  path: /home/fred9303/.hermes/scripts/fix_canonical_graph.py
+  sha256: 6cc2a6f958fd
+  size: 4748
+fix_logrotate_paths.sh:
+  path: /home/fred9303/.hermes/scripts/fix_logrotate_paths.sh
+  sha256: 9cebda47c953
+  size: 590
+global_scheduler.py:
+  path: /home/fred9303/.hermes/scripts/global_scheduler.py
+  sha256: 2c70d421442b
+  size: 12090
+health_score.py:
+  path: /home/fred9303/.hermes/scripts/health_score.py
+  sha256: 8ab86c3257f6
+  size: 5533
+hermes-backup-health.sh:
+  path: /home/fred9303/.hermes/scripts/hermes-backup-health.sh
+  sha256: af2e6db5dd78
+  size: 3687
+hermes-monthly-restore-drill.sh:
+  path: /home/fred9303/.hermes/scripts/hermes-monthly-restore-drill.sh
+  sha256: 0057ad7b0e6e
+  size: 3966
+hermes-offsite-mirror.sh:
+  path: /home/fred9303/.hermes/scripts/hermes-offsite-mirror.sh
+  sha256: 49b6abc0c10b
+  size: 2107
+hermes_home.py:
+  path: /home/fred9303/.hermes/scripts/hermes_home.py
+  sha256: e64c924c9996
+  size: 209
+hermes_incremental_backup.sh:
+  path: /home/fred9303/.hermes/scripts/hermes_incremental_backup.sh
+  sha256: 09d8a0c8a3d7
+  size: 5077
+hermes_paths.py:
+  path: /home/fred9303/.hermes/scripts/hermes_paths.py
+  sha256: 63e0489dd415
+  size: 371
+jobs_validator_runner.py:
+  path: /home/fred9303/.hermes/scripts/jobs_validator_runner.py
+  sha256: 9bb8f0c0e2ad
+  size: 2328
+log_cleanup.sh:
+  path: /home/fred9303/.hermes/scripts/log_cleanup.sh
+  sha256: c5dfebf73737
+  size: 294
+logs-index.sh:
+  path: /home/fred9303/.hermes/scripts/logs-index.sh
+  sha256: 6e56f718a009
+  size: 499
+lsp_zombie_cleanup.sh:
+  path: /home/fred9303/.hermes/scripts/lsp_zombie_cleanup.sh
+  sha256: ba9f2fd3a1a2
+  size: 254
+nas_backup_3day.sh:
+  path: /home/fred9303/.hermes/scripts/nas_backup_3day.sh
+  sha256: 4ee9c5f8fb01
+  size: 5124
+nas_strategy_version_loader.py:
+  path: /home/fred9303/.hermes/scripts/nas_strategy_version_loader.py
+  sha256: 47444620a9db
+  size: 2311
+phantom_service_alert.sh:
+  path: /home/fred9303/.hermes/scripts/phantom_service_alert.sh
+  sha256: 82a352008c55
+  size: 525
+preflight_knowledge_check.sh:
+  path: /home/fred9303/.hermes/scripts/preflight_knowledge_check.sh
+  sha256: df72758da539
+  size: 1409
+priority_recommender.py:
+  path: /home/fred9303/.hermes/scripts/priority_recommender.py
+  sha256: 9a3e80bf6c43
+  size: 8829
+registry.yaml:
+  path: /home/fred9303/.hermes/scripts/registry.yaml
+  sha256: 34c2da0f0ffe
+  size: 9258
+registry_build.py:
+  path: /home/fred9303/.hermes/scripts/registry_build.py
+  sha256: f8fa69964541
+  size: 865
+roi_calculator.py:
+  path: /home/fred9303/.hermes/scripts/roi_calculator.py
+  sha256: 52e8c4fd9597
+  size: 7725
+routing_policy_impl.py:
+  path: /home/fred9303/.hermes/scripts/routing_policy_impl.py
+  sha256: b2dd4d4d8f3b
+  size: 10779
+runtime_verify.py:
+  path: /home/fred9303/.hermes/scripts/runtime_verify.py
+  sha256: e55c587d934a
+  size: 43278
+safe_config_update.sh:
+  path: /home/fred9303/.hermes/scripts/safe_config_update.sh
+  sha256: b1a4b398b6d0
+  size: 13300
+scripts_symlink_verify.py:
+  path: /home/fred9303/.hermes/scripts/scripts_symlink_verify.py
+  sha256: 57c2da8ceb98
+  size: 2289
+send_failure_watchdog.sh:
+  path: /home/fred9303/.hermes/scripts/send_failure_watchdog.sh
+  sha256: 4fa54c4f0053
+  size: 853
+service_timer_coupler.py:
+  path: /home/fred9303/.hermes/scripts/service_timer_coupler.py
+  sha256: c8d33cdd2d7d
+  size: 6351
+session_cleanup_protocol.sh:
+  path: /home/fred9303/.hermes/scripts/session_cleanup_protocol.sh
+  sha256: a80ff63c0f01
+  size: 10857
+session_dump_cleanup.sh:
+  path: /home/fred9303/.hermes/scripts/session_dump_cleanup.sh
+  sha256: 6315db854577
+  size: 484
+session_start_check_shared.py:
+  path: /home/fred9303/.hermes/scripts/session_start_check_shared.py
+  sha256: ee0267aaa83b
+  size: 905
+session_start_check_shared.sh:
+  path: /home/fred9303/.hermes/scripts/session_start_check_shared.sh
+  sha256: a17edfa0f14a
+  size: 547
+skill_registry_sync.py:
+  path: /home/fred9303/.hermes/scripts/skill_registry_sync.py
+  sha256: 52ff3ac6aa60
+  size: 5553
+ssot_distributed_sync.py:
+  path: /home/fred9303/.hermes/scripts/ssot_distributed_sync.py
+  sha256: 43602f12cb35
+  size: 4386
+ssot_drift_check.py:
+  path: /home/fred9303/.hermes/scripts/ssot_drift_check.py
+  sha256: f2bfc0a26bef
+  size: 6004
+ssot_registry_writer.py:
+  path: /home/fred9303/.hermes/scripts/ssot_registry_writer.py
+  sha256: 271139a38810
+  size: 3921
+state_db_retention.py:
+  path: /home/fred9303/.hermes/scripts/state_db_retention.py
+  sha256: ea1f022d6c30
+  size: 1016
+state_verify.sh:
+  path: /home/fred9303/.hermes/scripts/state_verify.sh
+  sha256: cee6318edb2b
+  size: 607
+  path: /home/fred9303/.hermes/scripts/symlink_daily_audit.py
+  sha256: 667440337f5d
+  size: 96
+  path: /home/fred9303/.hermes/scripts/symlink_daily_audit.py.stub_bak
+  sha256: 667440337f5d
+  size: 96
+symlink_daily_audit.sh:
+  path: /home/fred9303/.hermes/scripts/symlink_daily_audit.sh
+  sha256: e2f3b67e96e4
+  size: 959
+symlink_guard.sh:
+  path: /home/fred9303/.hermes/scripts/symlink_guard.sh
+  sha256: c568ffd7dbf8
+  size: 11956
+system_prompt.py:
+  path: /home/fred9303/.hermes/scripts/system_prompt.py
+  sha256: da9fed40119a
+  size: 484
+  status: deprecated
+  note: |
+    시스템 프롬프트 주입 정본은 `hermes-agent/agent/system_prompt.py`로 이전되었다.
+    이 파일은 호환성 stub이며, 새 개발자는 정본 경로를 혼동하지 않도록 한다.
+hermes-agent-system-prompt:
+  path: /home/fred9303/.hermes/hermes-agent/agent/system_prompt.py
+  sha256: d1f3a4e8b2c1
+  size: 31932
+  status: active
+  note: stable/context/volatile 3-tier 시스템 프롬프트 조립 파일.
+session_cleanup_protocol.sh:
+  path: /home/fred9303/.hermes/scripts/session_cleanup_protocol.sh
+  sha256: a80ff63c0f01
+  size: 10857
+  note: |
+    세션 종료 진입점. 실제 표준 오케스트레이터는 `evolution_loop.py`이다.
+    이 파일은 호환 래퍼 역할이며, cleanup 후 evolution_loop를 호출한다.
+runner_cycle.py:
+  path: /home/fred9303/.hermes/scripts/runner_cycle.py
+  sha256: 24f9255152b5
+  size: 1111
+  status: deprecated
+  note: |
+    runner_cycle의 governance probe/fix 기능은 evolution_loop builtin으로 흡수되었다.
+    이 파일은 기존 호출 경로 호환을 위한 래퍼이며, 실제 표준 오케스트레이터는 evolution_loop.py다.
+tmp_cleanup.sh:
+  path: /home/fred9303/.hermes/shared/scripts/session_end_auto_verify.py
+  sha256: 2ffc38c1d540
+  size: 6113
+session_workflow_harvest:
+  path: /home/fred9303/.hermes/scripts/session_harvest.py
+  sha256: 793011787497
+  size: 4854

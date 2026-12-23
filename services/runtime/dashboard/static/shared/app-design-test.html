@@ -1,0 +1,48 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>디자인 공통 모듈 시험</title>
+<script src="/static/shared/app-design.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:16px;font-family:Pretendard,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;max-width:720px;margin-inline:auto}
+h1{font-size:22px}.lead{font-size:14px;line-height:1.6}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button{min-height:44px;padding:10px 14px;border:1px solid rgba(127,127,127,.45);border-radius:12px;background:var(--ds-card,#fff);color:var(--ds-ink,#191f28);cursor:pointer;font-size:14px}
+button.on{outline:3px solid var(--ds-point,#1b64da);font-weight:700}
+.sw{width:44px;height:44px;border-radius:50%;padding:0}
+.card{padding:16px;margin:14px 0}
+.muted{color:var(--ds-sub,#4e5968)}
+#state{font-size:13px;line-height:1.6;word-break:keep-all}
+</style></head><body>
+<h1>디자인 공통 모듈 시험</h1>
+<p class="lead">밝기·스타일·강조 색상을 따로 고릅니다. 스타일 9가지와 강조 색상 9가지를 곱하면 81가지, 밝기까지 나누면 162가지입니다. 고른 값은 이 기기의 앱들에 함께 적용됩니다.</p>
+<h2>밝기</h2><div class="row" id="brightness"></div>
+<h2>스타일</h2><div class="row" id="styles"></div>
+<h2>강조 색상</h2><div class="row" id="accents"></div>
+<div class="card ds-card" id="demo"><h2>제목 예시</h2><p>본문 예시입니다. <span class="muted">보조 글씨도 또렷하게 보여야 합니다.</span></p><button class="btn-primary" type="button">주요 버튼</button></div>
+<p id="state" aria-live="polite"></p>
+<script>
+(function(){
+  var d=window.AppShared&&AppShared.design;
+  var stateEl=document.getElementById('state');
+  if(!d){stateEl.textContent='공통 모듈을 불러오지 못했습니다.';return;}
+  function render(){
+    var s=d.getState();
+    stateEl.textContent='지금 선택: 밝기 '+s.brightness+' · 스타일 '+s.style+' · 강조 색상 '+s.accent;
+    document.querySelectorAll('[data-kind]').forEach(function(b){
+      var on=s[b.dataset.kind]===b.dataset.value;
+      b.classList.toggle('on',on);b.setAttribute('aria-pressed',on?'true':'false');
+    });
+  }
+  function add(parent,kind,value,label,bg){
+    var b=document.createElement('button');b.type='button';b.dataset.kind=kind;b.dataset.value=value;
+    b.textContent=label;b.setAttribute('aria-label',label);
+    if(bg){b.className='sw';b.style.background=bg;b.textContent='';}
+    b.onclick=function(){var patch={};patch[kind]=value;d.setState(patch);render();};
+    parent.appendChild(b);
+  }
+  [['auto','기기 설정'],['light','라이트'],['dark','다크']].forEach(function(x){add(document.getElementById('brightness'),'brightness',x[0],x[1]);});
+  d.STYLES.forEach(function(x){add(document.getElementById('styles'),'style',x.id,x.name);});
+  d.ACCENTS.forEach(function(x){add(document.getElementById('accents'),'accent',x.id,x.name,x.pt);});
+  render();
+})();
+</script></body></html>

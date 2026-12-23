@@ -1,0 +1,14 @@
+{
+  "snapshot_date": "2026-08-05",
+  "generated_at": "2026-08-05T13:03:53.082678+00:00",
+  "files": [
+    "duplicate_report.json",
+    "lifecycle.json",
+    "quality_report.md",
+    "quality_report.md",
+    "registry_verify.txt",
+    "routing_report.json",
+    "usage.txt",
+    "v2_migration_evidence.md"
+  ]
+}

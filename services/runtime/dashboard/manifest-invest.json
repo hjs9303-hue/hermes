@@ -1,0 +1,20 @@
+{
+  "name": "투자",
+  "short_name": "투자",
+  "description": "6종목 신호등·일봉 차트·뉴스·무한매수 V4/VR5 계산기",
+  "id": "/invest.html",
+  "start_url": "/invest.html?src=pwa",
+  "scope": "/invest.html",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "lang": "ko",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    { "src": "/invest-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/invest-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/invest-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

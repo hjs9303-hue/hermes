@@ -1,0 +1,1 @@
+<script src="/static/study_modules/js/study_ncs_law.js?v=dd4b3ca3"></script>

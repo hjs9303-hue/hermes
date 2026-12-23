@@ -1,0 +1,335 @@
+{
+  "schema_version": "1.0.0",
+  "document_id": "study_app_auto_extract_rubric_sample20_261220",
+  "pivot_ref": "tb_1797764035194_248805",
+  "generated_at_kst": "2026-12-20T19:55:10+09:00",
+  "target_exam": {
+    "agency": "부산교통공사",
+    "position": "운전직",
+    "included_scope": [
+      "기계의진리 7과목",
+      "철도법령",
+      "2027 NCS"
+    ],
+    "excluded_scope": [
+      "전기기초",
+      "VVVF 깊은 고장조치",
+      "내부업무"
+    ],
+    "unverified_official_items": {
+      "reform_2027_details": "미확인",
+      "busan_metro_2027_application": "미확인",
+      "statute_latest_articles": "미확인"
+    }
+  },
+  "generation_rules": {
+    "mode": "0원 로컬 자동 추출 우선 + 분리 검수(Decoupled Review)",
+    "pipeline_stages": [
+      {
+        "stage": 1,
+        "name": "텍스트/페이지 정규화",
+        "detail": "OCR·PDF 추출 텍스트에서 머리글·꼬리글·페이지번호·깨진 특수문자 제거"
+      },
+      {
+        "stage": 2,
+        "name": "문항/개념 경계 분할",
+        "detail": "lookahead 정규식(\\n##(?=\\s|$))으로 문항·조문·표 경계 분리(하위 제목 조기 절단 방지)"
+      },
+      {
+        "stage": 3,
+        "name": "카드·표·면접 초안 구조화",
+        "detail": "front/back/compare_axes/source_citation 필수 슬롯 매핑"
+      },
+      {
+        "stage": 4,
+        "name": "0원 자동 차단 게이트",
+        "detail": "정규식·해시·중복도 검사로 불량 카드 자동 격리(배치 전체 중단 금지)"
+      },
+      {
+        "stage": 5,
+        "name": "분리 검수(90+ APPROVE)",
+        "detail": "Structure Validator와 Reviewer 분리, 공식 법령은 law.go.kr 원문 대조 표기"
+      }
+    ],
+    "input_schema": {
+      "required": [
+        "doc_id",
+        "subject",
+        "raw_text",
+        "source_label"
+      ],
+      "optional": [
+        "page_no",
+        "ocr_confidence",
+        "law_ref"
+      ]
+    },
+    "output_schema": {
+      "required": [
+        "id",
+        "kind",
+        "subject",
+        "title",
+        "front_or_question",
+        "back_or_guide",
+        "source_citation",
+        "verification_status",
+        "quality_score"
+      ]
+    }
+  },
+  "quality_rubric_and_zero_cost_gates": {
+    "approve_threshold_score": 90,
+    "rubric_weights_100": {
+      "factual_accuracy_and_source": 35,
+      "exam_relevance_and_exclusion_compliance": 25,
+      "clarity_and_mobile_readability": 20,
+      "dedup_and_format_cleanliness": 20
+    },
+    "zero_cost_blocking_gates": [
+      {
+        "gate_id": "G01",
+        "name": "보기 누락 차단",
+        "rule": "객관식 카드의 보기 수가 4지 미만 또는 정답 인덱스 범위 초과 시 격리"
+      },
+      {
+        "gate_id": "G02",
+        "name": "오타·깨진 문자 차단",
+        "rule": "연속 깨진 Unicode(), 영문/한글 오인 OCR 패턴(l/1, O/0 비정상 혼용) 탐지 시 격리"
+      },
+      {
+        "gate_id": "G03",
+        "name": "중복 차단",
+        "rule": "정규화 텍스트 SHA-256 완전 일치 또는 토큰 Jaccard >= 0.85 시 중복 격리"
+      },
+      {
+        "gate_id": "G04",
+        "name": "괄호·페이지숫자 잔재 차단",
+        "rule": "짝 안 맞는 ()/[], 끝에 남은 '- 123 -', 'p.45', '①②③' 잔재 제거 또는 격리"
+      },
+      {
+        "gate_id": "G05",
+        "name": "출처 미확인 차단",
+        "rule": "source_citation 공백 또는 법령 조문에 verification_status 미표기 시 APPROVE 금지"
+      },
+      {
+        "gate_id": "G06",
+        "name": "삭제·무효 오답 필터",
+        "rule": "'복수정답', '출제오류', '삭제된 문항', '전원정답' 마커 감지 시 활성 큐 제외 및 아카이브 보관"
+      },
+      {
+        "gate_id": "G07",
+        "name": "제외 과목 혼입 차단",
+        "rule": "전기기초·VVVF 깊은 고장조치·내부업무 금지 키워드 다수 검출 시 운전직 세트에서 격리"
+      }
+    ],
+    "batch_isolation_rule": "단건 불합격 시 stop_batch=False 유지, 해당 카드만 quarantined 상태로 분리"
+  },
+  "counts_verified": {
+    "samples_total": 20,
+    "flashcards_and_tables": 10,
+    "interview_guides": 10
+  },
+  "samples_20": [
+    {
+      "id": "SC-01",
+      "kind": "flashcard",
+      "subject": "재료역학",
+      "title": "원형 단면 I vs J 및 전단응력 분포",
+      "front": "원형 단면의 굽힘(I), 비틀림(J) 관계와 직사각형·원형 보 최대 전단응력 배수는?",
+      "back": "I=πd⁴/64, J=πd⁴/32 (J=2I). 직사각형 τ_max=1.5τ_avg, 원형 τ_max=(4/3)τ_avg(중립축 최대, 표면 0).",
+      "source_citation": "일반 재료역학 표준 공식",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SC-02",
+      "kind": "comparison_table",
+      "subject": "재료역학",
+      "title": "오일러 좌굴 유효길이계수(K) 비교표",
+      "front": "지지 조건별 K값과 임계좌굴하중 배수는?",
+      "back": "양단 힌지: K=1.0 (1배) | 양단 고정: K=0.5 (4배) | 일단 고정-타단 힌지: K≈0.7 (약 2배) | 외팔(고정-자유): K=2.0 (1/4배).",
+      "source_citation": "일반 재료역학 표준 공식",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SC-03",
+      "kind": "comparison_table",
+      "subject": "열역학",
+      "title": "밀폐계 vs 개방계 일 및 교축·단열 구분",
+      "front": "가역 밀폐계 경계일, 개방계 축일, 교축 과정, 가역 단열의 핵심 식은?",
+      "back": "밀폐계: ∫Pdv | 개방계: -∫vdP | 교축(밸브): h₁=h₂(비가역, Δs>0) | 가역+단열: Δs=0(등엔트로피).",
+      "source_citation": "일반 열역학 표준 개념",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SC-04",
+      "kind": "flashcard",
+      "subject": "열역학",
+      "title": "오토 vs 디젤 효율 비교 & COP 관계",
+      "front": "동일 압축비와 동일 최고압·최고온도에서 오토/디젤 효율 우열과 COP_HP-COP_R 관계는?",
+      "back": "동일 압축비: 오토 > 디젤. 동일 최고압·최고온도: 디젤 > 오토. 히트펌프 COP_HP = COP_R + 1.",
+      "source_citation": "일반 열역학 표준 개념",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SC-05",
+      "kind": "comparison_table",
+      "subject": "유체역학",
+      "title": "무차원수 4종 & 관로 마찰계수 비교",
+      "front": "Re·Fr·Ma·We 물리력 비와 원관 층류 달시/패닝 마찰계수는?",
+      "back": "Re(관성/점성) | Fr(관성/중력) | Ma(관성/탄성) | We(관성/표면장력). 달시 f=64/Re, 패닝 f_F=16/Re (4배 관계).",
+      "source_citation": "일반 유체역학 표준 공식",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SC-06",
+      "kind": "flashcard",
+      "subject": "기계재료",
+      "title": "철 결정격자 & 비철합금·열처리 핵심",
+      "front": "α-철/γ-철 격자, 황동/청동 성분, 담금질 후 뜨임 목적은?",
+      "back": "α=BCC(자성), γ=FCC(비자성·탄소고용↑). 황동=Cu+Zn, 청동=Cu+Sn. 담금질(경도↑취성↑)→뜨임(인성 회복).",
+      "source_citation": "기계재료 표준 이론 (Fe-Fe3C 세부 변태 온도는 원문 대조 필요)",
+      "verification_status": "원문 대조 필요"
+    },
+    {
+      "id": "SC-07",
+      "kind": "comparison_table",
+      "subject": "기계제작법/공작법",
+      "title": "특수가공·연삭숫돌·구성인선 요약",
+      "front": "EDM vs 초음파가공 대상, 경질재료 숫돌 선정, 구성인선 억제 조건은?",
+      "back": "EDM=전도체 전용 | 초음파=비전도체 취성재료 | 경질재료=연질(낮은 결합도) 숫돌 | 구성인선 억제=고속절삭·경사각↑·절삭유.",
+      "source_citation": "기계제작법 표준 개념",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SC-08",
+      "kind": "flashcard",
+      "subject": "기계요소설계",
+      "title": "나사 자립·베어링 수명·축 지름 비례",
+      "front": "나사 자립조건, 볼/롤러 수명 지수 p, 토크-축 지름 비례관계는?",
+      "back": "자립: λ ≤ ρ(효율<50%). 베어링 L₁₀=(C/P)^p 에서 볼 p=3, 롤러 p=10/3. 축 지름 d ∝ T^(1/3).",
+      "source_citation": "기계요소설계 표준 공식",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "SC-09",
+      "kind": "flashcard",
+      "subject": "철도법령",
+      "title": "철도안전법·도시철도법 핵심 체계 점검 카드",
+      "front": "운전직 법령 학습 시 우선 대조해야 할 공식 원문 범위는?",
+      "back": "철도안전법·시행령·시행규칙·도시철도 관련 법령의 최신 조문 원문을 국가법령정보센터(law.go.kr)에서 직접 대조 후 확정한다. (현행 개정 조문 수치·벌칙 세부: \"미확인\")",
+      "source_citation": "미확인 (law.go.kr 원문 대조 필요)",
+      "verification_status": "원문 대조 필요"
+    },
+    {
+      "id": "SC-10",
+      "kind": "comparison_table",
+      "subject": "NCS(수리·문제해결)",
+      "title": "NCS 실전 90초 컷 공식 4종",
+      "front": "+r% 후 -r%, %p vs %, 명제 동치, 엑셀 혼합참조 규칙은?",
+      "back": "+r/-r=-(r²/100)% | 차이=%p, 상대비율=(나중-처음)/처음 | P→Q ≡ ~Q→~P(대우) | $A1=열고정, A$1=행고정.",
+      "source_citation": "NCS 직업기초능력 표준 유형",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-01",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(지원동기)",
+      "title": "부산교통공사 운전직 지원 동기",
+      "question": "부산교통공사 운전직에 지원한 이유와 본인의 강점은 무엇인가요?",
+      "answer_framework": "1) 안전·정시성 공공 가치 공감 → 2) 본인 강점(규정 준수·침착성·교대 체력 등 구체 경험 1개) → 3) 입사 후 직무 기여(기본 수칙·안전 확인 생활화).",
+      "caution": "막연한 열정 대신 실제 반복 점검·위험 예방 사례 1건으로 근거 제시(공사 내부 비공개 수치 언급 금지).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-02",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(안전의식)",
+      "title": "정시성 vs 안전 충돌 상황 대처",
+      "question": "열차 지연으로 민원이 예상되지만 안전 점검이 덜 끝났다면 어떻게 하겠습니까?",
+      "answer_framework": "결론: 안전이 무조건 최우선 → 절차: 공식 보고·안내 절차 준수 및 확인 완료 후 운행 → 마무리: 지연 사유는 투명 안내하고 절대 임의 생략하지 않음.",
+      "caution": "단독 임의 판단·내부 규정 단정 금지('정해진 안전 절차와 관제 보고 체계' 기준 답변).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-03",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(책임감)",
+      "title": "교대·불규칙 근무 적응 계획",
+      "question": "주·야간 교대근무와 불규칙한 휴식을 어떻게 관리할 건가요?",
+      "answer_framework": "수면 위생·일정한 기상 루틴·카페인/식사 조절 + 근무 전 컨디션 자가 점검 + 휴식 시간 확보 실천 경험 제시.",
+      "caution": "개인 교번 세부 일정이나 타인 일정 언급 금지, 일반 건강관리 원칙으로 설명.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-04",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(상황판단)",
+      "title": "이례 상황·돌발 발생 시 기본 태도",
+      "question": "운행 중 예상치 못한 이상 징후를 발견했을 때 가장 먼저 할 일은?",
+      "answer_framework": "1) 침착 유지 및 안전 정차/상태 확인 → 2) 공식 보고 체계 즉시 전파 → 3) 승객 안전 안내 및 표준 매뉴얼 준수.",
+      "caution": "VVVF 깊은 고장조치·내부 비공개 매뉴얼 세부 코드 언급 금지(원칙 중심 답변).",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-05",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(협업)",
+      "title": "타 직렬(역무·관제·차량)과의 소통 방식",
+      "question": "관제·역무·차량 동료와 의견이 다를 때 어떻게 조율하겠습니까?",
+      "answer_framework": "감정 배제 → 확인된 사실·시간·상태 정보 우선 공유 → 안전 기준 중심으로 합의 → 복창 확인으로 오해 방지.",
+      "caution": "상대 탓이나 일방적 고집으로 들리지 않게 '사실 기반 복창' 키워드 강조.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-06",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(윤리)",
+      "title": "사소한 규정 위반 목격 시 대처",
+      "question": "동료나 선배가 관행이라며 작은 확인 절차를 생략하려 한다면?",
+      "answer_framework": "작은 생략이 큰 사고로 이어진다는 원칙 → 존중하는 어조로 즉시 재확인 요청 → 반복 시 공식 절차·보고 체계에 따라 예방.",
+      "caution": "무조건적 갈등 유발이나 묵인 둘 다 오답. 안전+예의 균형 표현 사용.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-07",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(고객응대)",
+      "title": "지연·혼잡 시 승객 안내 원칙",
+      "question": "불만을 가진 승객에게 어떤 태도로 안내해야 할까요?",
+      "answer_framework": "불편 공감 → 확인된 사실과 안전 이유만 간결하게 전달 → 가능한 다음 행동 안내(추측성 완료 시각 약속 금지).",
+      "caution": "확인 안 된 복구 시각을 단정해서 말하지 않는 태도가 핵심.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-08",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(자기관리)",
+      "title": "실수 경험과 재발 방지 습관",
+      "question": "과거에 했던 실수와 그 이후 바뀐 습관을 말해 주세요.",
+      "answer_framework": "솔직한 작은 실수 1건 → 원인(확인 누락/서두름 등) → 바뀐 시스템(체크리스트·이중 확인·기록) → 재발 0건 결과.",
+      "caution": "치명적 안전 불감증 사례는 피하고, 개선 가능한 절차적 실수로 구성.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-09",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(직무이해)",
+      "title": "도시철도 기관사의 핵심 역량 3가지",
+      "question": "본인이 생각하는 기관사의 가장 중요한 역량 3가지는 무엇인가요?",
+      "answer_framework": "1) 기본 수칙·지적확인 준수력 2) 돌발 상황 침착성·보고 신속성 3) 장기간 집중력을 유지하는 체력·컨디션 관리.",
+      "caution": "전기기초 심화·내부 업무 수치 대신 직무 본질 3축으로 일관 유지.",
+      "verification_status": "확정 개념"
+    },
+    {
+      "id": "IV-10",
+      "kind": "interview_guide",
+      "subject": "운전직 면접(입사후포부)",
+      "title": "입사 후 단기·중기 목표",
+      "question": "입사 후 1년, 5년 뒤 어떤 기관사가 되고 싶나요?",
+      "answer_framework": "1년: 표준 절차·선로/역 조건 완벽 숙지와 무결점 운행 습관 정착 / 5년: 동료가 신뢰하는 모범 기관사 및 후배 안전 멘토 역할.",
+      "caution": "과장된 승진/내부 개편 공약보다 기본기·안전 누적 중심 답변 권장.",
+      "verification_status": "확정 개념"
+    }
+  ]
+}

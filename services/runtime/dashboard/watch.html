@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>워치8 클래식</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{width:100%;height:100%;background:#000;color:#f5f5f4;font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo',sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center}
+  .dial{position:relative;width:min(100vw,100vh,480px);height:min(100vw,100vh,480px);border-radius:50%;background:radial-gradient(circle,#14171f 55%,#050608 100%);border:2px solid #262b36;display:flex;align-items:center;justify-content:center;padding:18%}
+  .ring{position:absolute;top:14px;left:50%;transform:translateX(-50%);font-size:11px;color:#9ca3af}
+  .safe{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px}
+  .page{display:none;width:100%}.page.on{display:flex;flex-direction:column;gap:8px;align-items:center}
+  .title{font-size:15px;font-weight:700;color:#60a5fa}
+  .big{font-size:28px;font-weight:800;font-variant-numeric:tabular-nums}
+  .sub{font-size:12px;color:#cbd5e1;line-height:1.35}
+  .row{width:100%;display:flex;justify-content:space-between;font-size:13px;padding:4px 8px;background:rgba(255,255,255,.06);border-radius:8px}
+  .dots{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);display:flex;gap:6px}
+  .dot{width:6px;height:6px;border-radius:50%;background:#3f3f46}.dot.on{background:#60a5fa;width:14px;border-radius:4px}
+  .ro{font-size:10px;color:#fbbf24;background:rgba(251,191,36,.15);padding:2px 7px;border-radius:999px}
+  .tl-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}
+  .tl-box{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);border-radius:10px;padding:6px 4px;display:flex;flex-direction:column;align-items:center}
+  .tl-k{font-size:10px;color:#9ca3af;font-weight:600}
+  .tl-v{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;margin-top:1px}
+  .tl-box.ok{background:rgba(16,185,129,.16);border-color:rgba(16,185,129,.5)}.tl-box.ok .tl-v,.tl-box.ok .tl-k{color:#6ee7b7}
+  .tl-box.bad{background:rgba(239,68,68,.2);border-color:rgba(239,68,68,.65)}.tl-box.bad .tl-v,.tl-box.bad .tl-k{color:#fca5a5}
+  .tl-pill{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tl-pill.ok{background:rgba(16,185,129,.2);color:#6ee7b7}
+  .tl-pill.bad{background:rgba(239,68,68,.25);color:#fca5a5}
+</style>
+</head>
+<body>
+<div class="dial">
+  <div class="ring" id="clk">--:--</div>
+  <div class="safe">
+    <div class="page on">
+      <div class="title">🏠 관제</div>
+      <div class="tl-grid">
+        <div class="tl-box"><span class="tl-k">오늘 완료</span><b class="tl-v" id="w-done">–</b></div>
+        <div class="tl-box"><span class="tl-k">진행중</span><b class="tl-v" id="w-doing">–</b></div>
+        <div class="tl-box"><span class="tl-k">대기</span><b class="tl-v" id="w-wait">–</b></div>
+        <div class="tl-box ok" id="w-crit-box"><span class="tl-k">치명경보</span><b class="tl-v" id="w-crit">–</b></div>
+      </div>
+      <div class="tl-pill ok" id="w-crit-msg">정상 · 치명경보 확인 중</div>
+      <div class="sub" id="watch-eta">예상완료 확인 중</div>
+    </div>
+    <div class="page"><div class="title">🚉 오늘 교번</div><div class="big">확인 중</div><div class="sub">출퇴근 오표시 방지 모드</div></div>
+    <div class="page"><div class="title">📈 투자 신호</div><span class="ro">READ_ONLY · 주문 불가</span><div class="row"><span>테슬라</span><b>-</b></div><div class="row"><span>현대차</span><b>-</b></div><div class="row"><span>TQQQ</span><b>-</b></div><div class="row"><span>구글</span><b>-</b></div><div class="row"><span>삼성전자</span><b>-</b></div></div>
+    <div class="page"><div class="title">📘 30초 암기</div><div class="sub"><b>외팔보 끝단 집중하중 및 처짐</b></div><div class="sub">외팔보 끝단에 집중하중 P가 작용하면 자유단 처짐은 PL³/3EI이고 최대 굽힘모멘트는 고정단에서 PL이 발</div></div>
+    <div class="page"><div class="title">🎵 음악 상태</div><div class="big">대기</div><div class="sub">읽기 전용 상태 배지</div></div>
+  </div>
+  <div class="dots" id="dots"></div>
+</div>
+<script>
+(function(){
+  const pages=[...document.querySelectorAll('.page')];
+  const dots=document.getElementById('dots');
+  let i=0,acc=0,sx=0;
+  function show(n){i=(n+pages.length)%pages.length;pages.forEach((p,idx)=>p.classList.toggle('on',idx===i));dots.innerHTML=pages.map((_,idx)=>'<span class="dot '+(idx===i?'on':'')+'"></span>').join('');}
+  show(0);
+  addEventListener('wheel',e=>{acc+=e.deltaY;if(Math.abs(acc)>=36){show(i+(acc>0?1:-1));acc=0;}},{passive:true});
+  addEventListener('touchstart',e=>sx=e.touches[0].clientX,{passive:true});
+  addEventListener('touchend',e=>{const d=e.changedTouches[0].clientX-sx;if(Math.abs(d)>36)show(i+(d<0?1:-1));},{passive:true});
+  function tick(){const d=new Date();document.getElementById('clk').textContent=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+  function loadEta(){
+    fetch('/api/watch-status',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+      const p=(d&&d.data&&d.data.ts!==undefined)?d.data:d;
+      const set=(id,v)=>{const n=document.getElementById(id);if(n)n.textContent=(v===null||v===undefined||v==='')?'–':String(v);};
+      set('w-done', p&&p.done_today);
+      set('w-doing', p&&p.doing!==undefined?p.doing:(p&&p.working));
+      set('w-wait', p&&p.wait!==undefined?p.wait:(p&&p.waiting));
+      const c=Number((p&&p.critical_count)||0);
+      set('w-crit', c);
+      const cb=document.getElementById('w-crit-box');
+      const cm=document.getElementById('w-crit-msg');
+      if(cb){cb.classList.toggle('bad',c>0);cb.classList.toggle('ok',c===0);}
+      if(cm){
+        cm.classList.toggle('bad',c>0);cm.classList.toggle('ok',c===0);
+        cm.textContent=c>0?('🚨 '+(p&&p.critical_summary?p.critical_summary:('치명경보 '+c+'건'))):'🟢 정상 · 치명경보 0건';
+      }
+      const el=document.getElementById('watch-eta');
+      if(el)el.textContent=(p&&p.eta_line)?('예상완료 '+p.eta_line):'예상완료 측정 중';
+    }).catch(()=>{});
+  }
+  tick();setInterval(tick,15000);
+  loadEta();setInterval(loadEta,60000);
+})();
+</script>
+</body>
+</html>

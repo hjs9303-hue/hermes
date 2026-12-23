@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ko" data-ds-nozoom data-app="invest">
+<head>
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search||"");
+    var off=(q.get("ui_slim")==="0"||q.get("INVEST_UI_SLIM_V1")==="0"||window.INVEST_UI_SLIM_V1===0||window.INVEST_UI_SLIM_V1==="0"||(window.localStorage&&localStorage.getItem("INVEST_UI_SLIM_V1")==="0"));
+    document.documentElement.setAttribute("data-ui-slim", off ? "0" : "1");
+    window.INVEST_UI_SLIM_V1 = off ? 0 : 1;
+    var dtOff=(q.get("data_trust")==="0"||q.get("INVEST_DATA_TRUST_V1")==="0"||window.INVEST_DATA_TRUST_V1===0||window.INVEST_DATA_TRUST_V1==="0"||(window.localStorage&&localStorage.getItem("INVEST_DATA_TRUST_V1")==="0"));
+    document.documentElement.setAttribute("data-data-trust", dtOff ? "0" : "1");
+    window.INVEST_DATA_TRUST_V1 = dtOff ? 0 : 1;
+    var v2Off=(q.get("ui_v2")==="0"||q.get("INVEST_UI_V2")==="0"||window.INVEST_UI_V2===0||window.INVEST_UI_V2==="0"||(window.localStorage&&localStorage.getItem("INVEST_UI_V2")==="0"));
+    document.documentElement.setAttribute("data-invest-v2", v2Off ? "0" : "1");
+    window.INVEST_UI_V2 = v2Off ? 0 : 1;
+  }catch(e){
+    document.documentElement.setAttribute("data-ui-slim","1");
+    window.INVEST_UI_SLIM_V1 = 1;
+    document.documentElement.setAttribute("data-data-trust","1");
+    window.INVEST_DATA_TRUST_V1 = 1;
+    document.documentElement.setAttribute("data-invest-v2","1");
+    window.INVEST_UI_V2 = 1;
+  }
+})();
+</script>
+<link rel="stylesheet" href="/shared_tokens.css?v=261219ui2"><!-- 261219-UI2 공용 디자인 토큰 -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<link rel="manifest" href="/manifest-invest.json">
+<link rel="apple-touch-icon" sizes="180x180" href="/invest-icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/invest-icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="투자">
+<title>투자 · 무한매수 VR5</title>
+<style>
+:root{--bg:#0b1220;--card:#151f33;--line:#243149;--tx:#e6edf7;--dim:#93a4bf;--acc:#38bdf8;--buy:#22c55e;--sell:#ef4444;--warn:#f59e0b;--inp-bg:#0e1728;--ghost-bg:#1d2b45;--hdr-bg:rgba(11,18,32,.96);--nav-bg:rgba(11,18,32,.97)}
+:root{--text:var(--tx);--muted:var(--dim);--border:var(--line)}
+html[data-dt="default"][data-dt-mode="light"]{--bg:#f4f6f9;--card:#ffffff;--line:#dde3ec;--tx:#18202c;--dim:#4b5563;--acc:#0369a1;--buy:#166534;--sell:#b91c1c;--warn:#92400e;--inp-bg:#f8fafc;--ghost-bg:#e9eef5;--hdr-bg:rgba(244,246,249,.96);--nav-bg:rgba(244,246,249,.97);color-scheme:light}
+html[data-dt="toss"][data-dt-mode="light"]{--inp-bg:#f7f8fa;--ghost-bg:#eef1f4;--hdr-bg:rgba(242,244,246,.96);--nav-bg:rgba(242,244,246,.97)}
+html[data-dt="toss"][data-dt-mode="dark"]{--inp-bg:#17171c;--ghost-bg:#27272f;--hdr-bg:rgba(23,23,28,.96);--nav-bg:rgba(23,23,28,.97)}
+html[data-theme='dark']{--bg:#0b1220;--card:#151f33;--line:#243149;--tx:#e6edf7;--dim:#93a4bf;--acc:#38bdf8;--buy:#22c55e;--sell:#ef4444;--warn:#f59e0b;--inp-bg:#0e1728;--ghost-bg:#1d2b45;--hdr-bg:rgba(11,18,32,.96);--nav-bg:rgba(11,18,32,.97);color-scheme:dark}
+html[data-theme='light']:not([data-dt="toss"]){--bg:#f4f6f9;--card:#ffffff;--line:#dde3ec;--tx:#18202c;--dim:#4b5563;--acc:#0369a1;--buy:#166534;--sell:#b91c1c;--warn:#92400e;--inp-bg:#f8fafc;--ghost-bg:#e9eef5;--hdr-bg:rgba(244,246,249,.96);--nav-bg:rgba(244,246,249,.97);color-scheme:light}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-size:15px;line-height:1.45;padding-bottom:74px}
+header{position:sticky;top:0;z-index:20;background:var(--hdr-bg);border-bottom:1px solid var(--line);padding:10px 14px 0}
+h1{margin:0 0 8px;font-size:17px;font-weight:700;display:flex;align-items:baseline;gap:7px}
+h1 small{font-weight:500;font-size:11px;color:var(--dim)}
+.tabs{display:flex;gap:3px;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:0 0 auto;padding:8px 12px;border:0;background:transparent;color:var(--dim);font-size:13.5px;font-weight:600;border-radius:9px 9px 0 0;white-space:nowrap;cursor:pointer;font-family:inherit}
+.tab.on{color:var(--acc);background:var(--card);box-shadow:inset 0 -2px 0 var(--acc)}
+main{padding:12px 14px 20px;max-width:720px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-card,12px);padding:13px;margin-bottom:11px}
+.card h2{margin:0 0 10px;font-size:14px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.card h2 .hint{font-size:11.5px;font-weight:500;color:var(--dim)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.grid.g3{grid-template-columns:1fr 1fr 1fr}
+label{display:block;font-size:11.5px;color:var(--dim);margin-bottom:3px;font-weight:600}
+input,select{width:100%;background:var(--inp-bg);border:1px solid var(--line);color:var(--tx);border-radius:var(--radius-btn,8px);padding:9px 10px;font-size:14.5px;font-family:inherit}
+input:focus,select:focus{outline:0;border-color:var(--acc)}
+.btn{border:0;border-radius:var(--radius-btn,8px);padding:11px 14px;font-size:14px;font-weight:700;background:var(--acc);color:#06202e;cursor:pointer;font-family:inherit}
+.btn.ghost{background:var(--ghost-bg);color:var(--tx)}
+.btn.danger{background:#3a1520;color:#ffb4c0}
+.btn.sm{padding:7px 10px;font-size:12.5px;border-radius:8px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.kpi{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.kpi>div{background:var(--inp-bg);border:1px solid var(--line);border-radius:11px;padding:9px 10px}
+.kpi b{display:block;font-size:16px;font-weight:800;margin-top:2px}
+.kpi small{font-size:11px;color:var(--dim);font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--dim);font-size:11.5px;font-weight:700}
+.buy{color:var(--buy)}.sell{color:var(--sell)}.hold{color:var(--dim)}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700}
+.pill.b{background:rgba(34,197,94,.16);color:#5ee08d}
+.pill.s{background:rgba(239,68,68,.16);color:#ff8f8f}
+.pill.h{background:var(--ghost-bg);color:var(--dim)}
+.note{font-size:11.5px;color:var(--dim);margin-top:8px;line-height:1.55;overflow-wrap:anywhere}
+.warn{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:#ffd48a;border-radius:10px;padding:9px 11px;font-size:12px;margin-bottom:11px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:86px;background:var(--ghost-bg);color:var(--tx);padding:10px 16px;border-radius:999px;font-size:13px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s;z-index:50;box-shadow:0 6px 24px rgba(0,0,0,.4);max-width:88vw;text-align:center}
+.toast.on{opacity:1}
+.empty{color:var(--dim);font-size:13px;text-align:center;padding:18px 0}
+nav.bottom{position:fixed;left:0;right:0;bottom:0;background:var(--nav-bg);border-top:1px solid var(--line);display:flex;padding:5px 4px calc(5px + env(safe-area-inset-bottom));z-index:30}
+nav.bottom button{flex:1;border:0;background:transparent;color:var(--dim);font-size:10.5px;font-weight:700;padding:6px 2px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;font-family:inherit}
+nav.bottom button.on{color:var(--acc)}
+nav.bottom span{font-size:17px;line-height:1}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+details{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+summary{cursor:pointer;font-size:12.5px;color:var(--acc);font-weight:700}
+.tag{display:inline-block;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:5px;background:#1d2b45;color:var(--dim);margin-left:5px;vertical-align:middle}
+.tag.ok{background:rgba(34,197,94,.15);color:#5ee08d}
+.tag.re{background:rgba(56,189,248,.15);color:#7dd3fc}
+
+/* ===== 261217-9969 · 390×844 밝게/어둡게 글자 명암비 보강 (pickle_2, 2026-12-18) =====
+   원인: 밝은 화면에서 연한 초록·하늘·노랑 글자(#5ee08d·#7dd3fc·#ffd48a), 고정 진한 배경
+   .tag(#1d2b45), 인라인 #0e1728이 그대로 남아 4.5:1 아래로 떨어졌고, 토스 테마 밝은 화면에는
+   투자 앱 고유 토큰(--tx·--buy·--sell·--warn)이 없어 흰 카드에 밝은 글자가 나왔습니다. */
+html[data-dt="toss"][data-dt-mode="light"]:root{--tx:#191f28;--buy:#166534;--sell:#b91c1c;--warn:#92400e}
+html[data-dt="toss"][data-dt-mode="dark"]:root{--tx:#e6edf7;--sell:#f87171}
+html[data-dt="default"][data-dt-mode="dark"]:root{--sell:#f87171}
+html[data-dt][data-dt-mode="light"]:root{--dim:#4b5563;--buy:#166534;--sell:#b91c1c;--warn:#92400e}
+html[data-dt] .tag{background:var(--ghost-bg)}
+html[data-dt][data-dt-mode="light"] .btn:not(.ghost):not(.danger){color:#fff}
+html[data-dt][data-dt-mode="light"] .pill.b{color:#166534}
+html[data-dt][data-dt-mode="light"] .pill.s{color:#991b1b}
+html[data-dt][data-dt-mode="light"] .tag.ok{color:#166534}
+html[data-dt][data-dt-mode="light"] .tag.re{color:#075985}
+html[data-dt][data-dt-mode="light"] .warn{color:#92400e;border-color:rgba(146,64,14,.35)}
+html[data-dt][data-dt-mode="light"] .info-i{color:#075985;border-color:rgba(3,105,161,.45);background:rgba(3,105,161,.12)}
+html[data-dt] input::placeholder,html[data-dt] textarea::placeholder{color:var(--dim);opacity:1}
+html[data-dt][data-dt-mode="light"] .btn:not(.ghost) .tag,
+html[data-dt][data-dt-mode="light"] .btn:not(.ghost) .tag.ok,
+html[data-dt][data-dt-mode="light"] .btn:not(.ghost) .tag.re{background:rgba(0,0,0,.28)!important;color:#fff!important;border:0}
+html[data-dt][data-dt-mode="dark"] .btn:not(.ghost) .tag,
+html[data-dt][data-dt-mode="dark"] .btn:not(.ghost) .tag.ok,
+html[data-dt][data-dt-mode="dark"] .btn:not(.ghost) .tag.re{background:rgba(6,32,46,.18)!important;color:#06202e!important;border:0}
+html[data-dt="toss"][data-dt] .inv-modal h3{color:#f8fafc}
+/* 261221-UI-INVEST human-ui-design 감사 보강: 390px 가로스크롤 0, 터치 44px, 토큰 정합 */
+body{overflow-x:clip}
+img,svg,canvas,video{max-width:100%}
+th,td,.kpi b{font-variant-numeric:tabular-nums}
+body .fold-btn{background:var(--ghost-bg)!important;color:var(--tx)!important;border-color:var(--line)!important}
+body summary{min-height:44px!important;padding-top:12px;padding-bottom:12px;box-sizing:border-box}
+#view button,header button,nav.bottom button,body>button,body .inv-modal button,body .card button,body button[class],body button[id]{min-height:44px!important;min-width:44px}
+body input:not([type=checkbox]):not([type=radio]),body select,body textarea{min-height:44px!important}
+body .card{border-radius:var(--radius-card,12px)!important}
+body .btn{border-radius:var(--radius-btn,8px)!important}
+
+/* ===== 261223-INVEST-018: 모바일 5탭 대청소 + 불투명 1줄 헤더 + 팝업 겹침 방지 (INVEST_UI_SLIM_V1=0 롤백) ===== */
+html[data-ui-slim="1"],html[data-ui-slim="1"] body{overflow-x:clip;max-width:100vw}
+html[data-ui-slim="1"] header{background:var(--bg)!important;padding:6px 12px!important;backdrop-filter:none!important}
+html[data-ui-slim="1"] header h1{margin:0!important;font-size:15px!important;line-height:1.25;display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-height:40px}
+html[data-ui-slim="1"] header h1 .hdr-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+@media (max-width:480px){html[data-ui-slim="1"] header h1 small{display:none!important}}
+html[data-ui-slim="1"] header button{min-height:38px!important;height:38px!important;max-height:44px!important;min-width:38px!important;padding:0 9px!important;font-size:12px!important;white-space:nowrap;flex-shrink:0;display:inline-flex;align-items:center;gap:4px}
+@media (max-width:400px){html[data-ui-slim="1"] #invSearchBtn kbd{display:none!important}}
+html[data-ui-slim="1"] #tabs{display:none!important}
+html[data-ui-slim="1"] nav.bottom{background:var(--bg)!important;backdrop-filter:none!important;padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+html[data-ui-slim="1"] nav.bottom button{min-height:44px!important;max-height:52px;font-size:11px;padding:4px 2px;gap:2px}
+html[data-ui-slim="1"] body[data-modal-open="1"] #team-chat-btn,
+html[data-ui-slim="1"] body[data-modal-open="1"] #pwa-card{display:none!important}
+html[data-ui-slim="1"] #team-chat-btn{bottom:70px!important;right:10px!important;min-height:36px!important;height:36px!important;padding:6px 11px!important;font-size:12px!important}
+html[data-ui-slim="1"] .pill.w{background:rgba(245,158,11,.18);color:#f59e0b}
+html[data-ui-slim="1"][data-dt-mode="light"] .pill.w{color:#92400e}
+html[data-ui-slim="1"] .pill.stale{background:rgba(239,68,68,.16);color:#ff8f8f}
+html[data-ui-slim="1"][data-dt-mode="light"] .pill.stale{color:#b91c1c}
+html[data-ui-slim="1"] .slim-summary-list{display:flex;flex-direction:column;gap:6px;margin:8px 0 0;padding:0;list-style:none}
+html[data-ui-slim="1"] .slim-summary-list li{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:6px 9px;background:var(--inp-bg);border:1px solid var(--line);border-radius:9px;font-size:13px;word-break:keep-all}
+html[data-ui-slim="1"] .slim-summary-list li span:first-child{color:var(--dim);font-weight:700;flex-shrink:0}
+html[data-ui-slim="1"] .slim-summary-list li b{text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+html[data-ui-slim="1"] .slim-shadow-line{margin-top:8px;padding:7px 9px;border-radius:8px;background:var(--inp-bg);border:1px dashed var(--line);font-size:12px;color:var(--dim);line-height:1.45;word-break:keep-all}
+html[data-ui-slim="1"] .slim-stock-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media (max-width:340px){html[data-ui-slim="1"] .slim-stock-grid{grid-template-columns:1fr}}
+html[data-ui-slim="1"] .slim-stock-item{background:var(--inp-bg);border:1px solid var(--line);border-radius:10px;padding:9px 10px;min-width:0;min-height:44px;display:flex;flex-direction:column;gap:4px;text-align:left;color:inherit;font:inherit;cursor:pointer;width:100%;transition:border-color .15s,background .15s}
+html[data-ui-slim="1"] .slim-stock-item.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
+.watch-summary-box{margin-top:10px;padding:10px 11px;border-radius:10px;border:1px solid var(--line);background:var(--inp-bg);font-size:12.5px;line-height:1.5;word-break:keep-all}
+.watch-summary-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px}
+.watch-summary-head b{font-size:13px;color:var(--tx)}
+.safety-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+.safety-badge.ok{background:rgba(16,185,129,.16);color:#10b981}
+.safety-badge.warn{background:rgba(245,158,11,.18);color:#f59e0b}
+.safety-badge.muted{background:rgba(148,163,184,.18);color:var(--dim)}
+html[data-dt-mode="light"] .safety-badge.ok{color:#047857}
+html[data-dt-mode="light"] .safety-badge.warn{color:#92400e}
+.watch-3lines{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px;color:var(--tx)}
+.watch-3lines li{overflow-wrap:anywhere}
+.watch-summary-foot{margin-top:7px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:var(--dim)}
+html[data-ui-slim="1"] .slim-stock-top{display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:13px;font-weight:700;word-break:keep-all}
+html[data-ui-slim="1"] .slim-stock-px{font-size:14px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+html[data-ui-slim="1"] .slim-stock-badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+/* ===== 261223-INVEST-019: 데이터 신뢰·중복 제거·390px 정리 (INVEST_DATA_TRUST_V1=0 롤백) ===== */
+html[data-data-trust="1"] #team-chat-btn,
+html[data-data-trust="1"] #team-chat-pop{display:none!important}
+html[data-data-trust="1"] #invest-ax13-root{display:none!important}
+html[data-data-trust="1"] #chartLwcMeta{display:none!important}
+html[data-data-trust="1"] #sh-reload,
+html[data-data-trust="1"] #ax21-reload,
+html[data-data-trust="1"] #ax13-reload,
+html[data-data-trust="1"] #ax15-reload,
+html[data-data-trust="1"] #ax20-reload{display:none!important}
+html[data-data-trust="1"] .trust-fold>summary{list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;font-size:14px;font-weight:700;color:var(--tx);padding:2px 0;min-height:44px}
+html[data-data-trust="1"] .trust-fold>summary::-webkit-details-marker{display:none}
+html[data-data-trust="1"] .trust-fold>summary::after{content:"펼치기 ▾";font-size:11.5px;font-weight:600;color:var(--dim);flex-shrink:0}
+html[data-data-trust="1"] .trust-fold[open]>summary::after{content:"접기 ▴"}
+</style>
+
+<!-- shared modules (261212-201) -->
+<link rel="stylesheet" href="/static/shared/app-shell.css">
+<script src="/static/shared/app-core.js"></script>
+<script src="/static/shared/app-settings.js"></script>
+<script src="/static/shared/app-chart.js"></script>
+<link rel="stylesheet" href="/static/css/dashboard-mobile.css?v=47b0665d">
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/static/shared/design-theme.css?v=780e41da">
+<script src="/static/js/display-settings.js?v=72bf8655"></script>
+<script src="/static/shared/design-theme.js?v=dcb6f9c6"></script>
+<!-- 261223-DESIGN-002 · 공통 디자인 코어 v2 (DESIGN_COMMON_V2=0 롤백 가드) -->
+<link rel="stylesheet" href="/static/shared/common_design_v2.css?v=261223v2">
+<script src="/static/shared/common_ui_v2.js?v=261223v2" defer></script>
+<link rel="stylesheet" href="/static/css/hermes-paper-ui.css?v=20261223u1">
+<script src="/static/js/hermes-paper-ui.js" defer></script>
+<style id="invest-ui-polish-261223">
+/* 261223-APP-001: #plain-4pillar-wrap 경계선 + 폰트 4종(12/13/15/17px) 통일 */
+#plain-4pillar-wrap{border:1px solid rgba(0,0,0,0.06);box-shadow:0 1px 2px rgba(0,0,0,0.03);border-radius:12px}
+nav button,.bottom-nav button,.tab-bar button,.slim-sub,small{font-size:12px!important}
+.card div,.card span,.slim-stock-px,.btn{font-size:13px!important}
+.hdr-title,h3{font-size:15px!important}
+h1,h2{font-size:17px!important}
+</style>
+<style id="invest-editorial-v2">
+/* 261223-UI-V2-INVEST: 에디토리얼 미니멀 (#f6f7f9 / #111318, 1.7px 선형 SVG, 하단 3탭, 바텀시트) */
+html[data-invest-v2="1"],
+html[data-invest-v2="1"][data-design-v2="1"],
+html[data-invest-v2="1"][data-paper-ui="1"]{
+  --bg:#f6f7f9;--card:#ffffff;--line:#e4e7ec;--tx:#111318;--dim:#525866;
+  --dv2-bg:#f6f7f9;--dv2-card:#ffffff;--dv2-ink:#111318;--dv2-line:#e4e7ec;
+  --hp-bg:#f6f7f9;--hp-card:#ffffff;--hp-ink:#111318;--hp-line:#e4e7ec;
+  --acc:#0f766e;--buy:#0f766e;--warn:#b45309;--sell:#be123c;
+  --inp-bg:#f8f9fb;--ghost-bg:#eef0f4;--hdr-bg:#f6f7f9;--nav-bg:#ffffff;
+  --v2-teal:#0f766e;--v2-teal-bg:rgba(15,118,110,.1);
+  --v2-amber:#b45309;--v2-amber-bg:rgba(180,83,9,.1);
+  --v2-rose:#be123c;--v2-rose-bg:rgba(190,18,60,.1);
+  --radius-card:14px;--radius-btn:10px;--radius-modal:20px;
+}
+html[data-invest-v2="1"][data-theme="dark"],
+html[data-invest-v2="1"][data-dt-mode="dark"],
+html[data-invest-v2="1"][data-theme-v2="dark"]{
+  --bg:#0f1115;--card:#171a21;--line:#262b36;--tx:#f1f3f5;--dim:#9aa2b1;
+  --dv2-bg:#0f1115;--dv2-card:#171a21;--dv2-ink:#f1f3f5;--dv2-line:#262b36;
+  --hp-bg:#0f1115;--hp-card:#171a21;--hp-ink:#f1f3f5;--hp-line:#262b36;
+  --acc:#2dd4bf;--buy:#2dd4bf;--warn:#fbbf24;--sell:#fb7185;
+  --inp-bg:#1e222b;--ghost-bg:#242934;--hdr-bg:#0f1115;--nav-bg:#171a21;
+  --v2-teal:#2dd4bf;--v2-teal-bg:rgba(45,212,191,.14);
+  --v2-amber:#fbbf24;--v2-amber-bg:rgba(251,191,36,.14);
+  --v2-rose:#fb7185;--v2-rose-bg:rgba(251,113,133,.14);
+}
+html[data-invest-v2="1"] body{background:#f6f7f9!important;color:#111318!important;padding-bottom:76px;font-variant-numeric:tabular-nums}
+html[data-invest-v2="1"][data-theme="dark"] body,
+html[data-invest-v2="1"][data-dt-mode="dark"] body,
+html[data-invest-v2="1"][data-theme-v2="dark"] body{background:#0f1115!important;color:#f1f3f5!important}
+html[data-invest-v2="1"] #plain-4pillar-wrap,
+html[data-invest-v2="1"] #team-chat-btn,
+html[data-invest-v2="1"] #team-chat-pop{display:none!important}
+html[data-invest-v2="1"] header{background:var(--hdr-bg)!important;border-bottom:1px solid var(--line)!important;padding:8px 14px!important}
+html[data-invest-v2="1"] header h1{margin:0!important;min-height:40px;gap:8px;color:var(--tx)!important}
+html[data-invest-v2="1"] header h1 .hdr-title{display:inline-flex;align-items:center;gap:7px;font-weight:800;letter-spacing:-.02em;color:var(--tx)}
+html[data-invest-v2="1"] header button{background:var(--card)!important;color:var(--tx)!important;border:1px solid var(--line)!important;border-radius:10px!important;min-height:38px!important;height:38px!important;max-height:42px!important;min-width:38px!important;padding:0 10px!important;box-shadow:none!important}
+html[data-invest-v2="1"] main{padding:14px 14px 24px;max-width:720px;margin:0 auto}
+html[data-invest-v2="1"] .card{background:var(--card)!important;border:1px solid var(--line)!important;border-radius:14px!important;padding:16px!important;margin-bottom:12px!important;box-shadow:none!important}
+html[data-invest-v2="1"] .card h2{margin:0 0 12px;font-weight:800;letter-spacing:-.02em;color:var(--tx)}
+html[data-invest-v2="1"] #view button,
+html[data-invest-v2="1"] body .inv-modal button,
+html[data-invest-v2="1"] body .card button{min-height:38px!important;max-height:44px!important;box-shadow:none!important}
+html[data-invest-v2="1"] .btn{background:var(--tx)!important;color:var(--card)!important;border:1px solid var(--tx)!important;border-radius:10px!important;padding:0 14px!important;height:40px!important;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+html[data-invest-v2="1"] .btn.ghost{background:var(--inp-bg)!important;color:var(--tx)!important;border:1px solid var(--line)!important}
+html[data-invest-v2="1"] .btn.sm{height:38px!important;padding:0 11px!important;font-size:12.5px!important}
+html[data-invest-v2="1"] nav.bottom{background:var(--nav-bg)!important;border-top:1px solid var(--line)!important;padding:6px 10px calc(6px + env(safe-area-inset-bottom))!important;box-shadow:none!important}
+html[data-invest-v2="1"] nav.bottom button{min-height:42px!important;max-height:44px!important;height:42px!important;flex-direction:row!important;justify-content:center;gap:6px;border-radius:10px;color:var(--dim)!important;font-weight:700;font-size:13px!important;padding:0 8px!important}
+html[data-invest-v2="1"] nav.bottom button.on{color:var(--tx)!important;background:var(--ghost-bg)!important}
+html[data-invest-v2="1"] nav.bottom svg{width:18px;height:18px;flex-shrink:0}
+html[data-invest-v2="1"] .inv-v2-hero{display:flex;flex-direction:column;gap:10px}
+html[data-invest-v2="1"] .inv-v2-kicker{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px!important;color:var(--dim);font-weight:600}
+html[data-invest-v2="1"] .inv-v2-headline{font-size:17px!important;font-weight:800;letter-spacing:-.02em;line-height:1.35;color:var(--tx);margin:0}
+html[data-invest-v2="1"] .inv-v2-counts{display:flex;flex-wrap:wrap;gap:6px}
+html[data-invest-v2="1"] .inv-v2-list{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+html[data-invest-v2="1"] .inv-v2-row{width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px!important;min-height:44px!important;max-height:68px!important;height:auto!important;background:var(--inp-bg)!important;border:1px solid var(--line)!important;border-radius:12px!important;text-align:left;color:var(--tx);cursor:pointer;font-family:inherit}
+html[data-invest-v2="1"] .inv-v2-row:hover{border-color:var(--dim)!important}
+html[data-invest-v2="1"] .inv-v2-row-l{display:flex;flex-direction:column;gap:2px;min-width:0}
+html[data-invest-v2="1"] .inv-v2-row-nm{font-size:14px!important;font-weight:700;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html[data-invest-v2="1"] .inv-v2-row-sub{font-size:12px!important;color:var(--dim);font-variant-numeric:tabular-nums}
+html[data-invest-v2="1"] .inv-v2-row-r{display:flex;align-items:center;gap:8px;flex-shrink:0}
+html[data-invest-v2="1"] .inv-v2-px{font-size:14px!important;font-weight:800;font-variant-numeric:tabular-nums;color:var(--tx)}
+html[data-invest-v2="1"] .inv-v2-pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;font-size:11.5px!important;font-weight:700;white-space:nowrap}
+html[data-invest-v2="1"] .inv-v2-pill.teal{background:var(--v2-teal-bg);color:var(--v2-teal)}
+html[data-invest-v2="1"] .inv-v2-pill.amber{background:var(--v2-amber-bg);color:var(--v2-amber)}
+html[data-invest-v2="1"] .inv-v2-pill.rose{background:var(--v2-rose-bg);color:var(--v2-rose)}
+html[data-invest-v2="1"] .inv-v2-pill.muted{background:var(--ghost-bg);color:var(--dim)}
+html[data-invest-v2="1"] .inv-subtabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:12px}
+html[data-invest-v2="1"] .inv-subtab{height:40px!important;min-height:38px!important;max-height:42px!important;border-radius:10px!important;border:1px solid var(--line)!important;background:var(--card)!important;color:var(--dim)!important;font-weight:700;font-size:13px!important;cursor:pointer}
+html[data-invest-v2="1"] .inv-subtab.on{background:var(--tx)!important;color:var(--card)!important;border-color:var(--tx)!important}
+html[data-invest-v2="1"] .inv-bs-backdrop{position:fixed;inset:0;background:rgba(17,19,24,.45);z-index:120;display:none;align-items:flex-end;justify-content:center}
+html[data-invest-v2="1"] .inv-bs-backdrop.open{display:flex}
+html[data-invest-v2="1"] .inv-bs-sheet{width:100%;max-width:560px;max-height:84vh;background:var(--card);color:var(--tx);border-top:1px solid var(--line);border-radius:20px 20px 0 0;padding:10px 16px calc(18px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;overflow-y:auto}
+html[data-invest-v2="1"] .inv-bs-handle{width:38px;height:4px;border-radius:999px;background:var(--line);margin:0 auto 2px;flex-shrink:0}
+html[data-invest-v2="1"] .inv-bs-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+html[data-invest-v2="1"] .inv-bs-head h3{margin:0;font-size:16px!important;font-weight:800;color:var(--tx)}
+html[data-invest-v2="1"] .inv-bs-close{width:38px;height:38px!important;min-height:38px!important;max-height:42px!important;border-radius:10px!important;border:1px solid var(--line)!important;background:var(--inp-bg)!important;color:var(--tx)!important;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+html[data-invest-v2="1"] .inv-v2-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+html[data-invest-v2="1"] .inv-v2-m{background:var(--inp-bg);border:1px solid var(--line);border-radius:10px;padding:10px}
+html[data-invest-v2="1"] .inv-v2-m small{display:block;font-size:11.5px;color:var(--dim);font-weight:600}
+html[data-invest-v2="1"] .inv-v2-m b{display:block;margin-top:3px;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--tx)}
+html[data-invest-v2="1"] .inv-v2-actrow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;background:var(--inp-bg);border:1px solid var(--line);border-radius:12px;cursor:pointer;min-height:42px!important;width:100%;text-align:left;color:var(--tx)}
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="hdr-title"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>투자</span> <small>READ ONLY</small><button type="button" class="inv-search-trigger" id="invSearchBtn" title="문서·앱 통합 검색 (Ctrl+K)" style="margin-left:auto" aria-label="검색"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> 검색 <kbd>Ctrl K</kbd></button><button type="button" class="tour-reopen-btn" id="tourReopenBtn" title="사용 안내" style="margin-left:0" aria-label="안내"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></button><button type="button" class="tour-reopen-btn" id="hdrSetBtn" data-tab="set" title="설정" aria-label="설정" style="margin-left:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></h1>
+  <div class="tabs" id="tabs"></div>
+</header>
+<main id="view"></main>
+<nav class="bottom" id="bnav"></nav>
+<div class="toast" id="toast"></div>
+<script>
+/*@@INV_MODULES@@*/
+</script>
+<script src="/static/shared/pwa-install.js" data-app="invest" data-sw="/invest-sw.js" data-scope="/invest.html" data-name="투자" data-color="#0b1220" defer></script>
+<script src="/static/js/dashboard-mobile.js?v=a1a33d72"></script>
+<!-- team-chat-widget v2 -->
+<button id="team-chat-btn" type="button" aria-expanded="false" style="position:fixed;right:12px;bottom:76px;z-index:9998;border:1px solid var(--line);background:var(--card);color:var(--tx);border-radius:999px;padding:9px 14px;font-size:13px;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.16);cursor:pointer">팀 대화</button>
+<div id="team-chat-pop" role="dialog" aria-label="사내연락망 대화" style="display:none;position:fixed;right:12px;bottom:124px;z-index:9999;width:min(360px,92vw);max-height:52vh;overflow:auto;background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:var(--radius-modal,16px);padding:10px 12px;box-shadow:0 8px 30px rgba(0,0,0,.18);font-size:13px;line-height:1.5">
+<div style="display:flex;justify-content:space-between;align-items:center"><b>사내연락망 대화</b><button id="team-chat-close" type="button" aria-label="닫기" style="border:0;background:none;color:inherit;font-size:18px;cursor:pointer;padding:2px 6px">×</button></div>
+<div id="team-chat-list">불러오는 중…</div></div>
+<script>
+(function(){
+var btn=document.getElementById('team-chat-btn'),pop=document.getElementById('team-chat-pop'),list=document.getElementById('team-chat-list'),loaded=false;
+function esc(t){return String(t||'').replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+var NAMES={muse:'뮤즈1',muse_1:'뮤즈1',muse_2:'뮤즈2',muse_3:'뮤즈3',pickle:'피클1',pickle_2:'피클4',pickle_3:'피클3',pickle_4:'피클2',keyring:'키링1',keyring_2:'키링2',keyring_3:'키링3',keyring_4:'키링4',keyring_5:'키링5',gemini:'제미나이',hermes:'헤르메스',hermes_2:'헤르메스2',queing:'큐잉',queing_2:'큐잉2',queuing_3:'큐잉3',any:'전체',all:'전체',nvidia_team:'엔비디아팀',system:'시스템'};
+function name(v){v=String(v||'').trim();if(!v)return'전체';if(NAMES[v])return NAMES[v];var m=v.match(/^(muse|keyring|pickle|hermes|gemini|queuing|queing)_?(\d+)?/);if(m){var base={muse:'뮤즈',keyring:'키링',pickle:'피클',hermes:'헤르메스',gemini:'제미나이',queuing:'큐잉',queing:'큐잉'}[m[1]];return base+(m[2]||'')}return v.replace(/_/g,' ')}
+function kor(s){s=String(s||'');
+s=s.replace(/\(owner=([^,)]+),\s*pri=([^)]*)\)/g,function(_,o,p){return'(담당 '+name(o)+' · 우선순위 '+(p==='?'?'미정':p)+')'});
+s=s.replace(/\bqueue_watcher\b/g,'').replace(/\bteam_bus\b/g,'사내연락망').replace(/\bowner=/g,'담당 ').replace(/\bpri=/g,'우선순위 ');
+s=s.replace(/\bany\b/g,'전체').replace(/\bmech\b/g,'자동').replace(/_/g,' ').replace(/\s{2,}/g,' ').trim();return s}
+function load(){if(loaded)return;loaded=true;
+fetch('/api/team-bus',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+var items=(d.log||[]).filter(function(x){var s=(x.kind||'')+' '+(x.summary||'');return!/mech|선점|회수|반납|가져감|완료 알림/.test(s)}).slice(0,12);
+list.innerHTML=items.length?items.map(function(x){return"<div style='padding:6px 0;border-top:1px solid var(--line)'><b>"+esc(name(x.from))+"</b> → "+esc(name(x.to))+"<br>"+esc(kor(x.summary))+"</div>"}).join(''):'실제 대화가 아직 없어요.';
+}).catch(function(){list.textContent='대화를 불러오지 못했어요.';loaded=false})}
+function toggle(open){pop.style.display=open?'block':'none';btn.setAttribute('aria-expanded',open?'true':'false');if(open)load()}
+btn.addEventListener('click',function(){toggle(pop.style.display==='none')});
+document.getElementById('team-chat-close').addEventListener('click',function(){toggle(false)});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')toggle(false)});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+/* home-today.css — 홈 '오늘 분량' 카드 + 폰 첫 화면 간단 보기 (백로그 261216-84, pickle_2) */
+#homeToday{margin:2px 0 4px}
+.ht-card{border:1px solid var(--line);border-radius:16px;background:var(--card);
+  padding:16px 16px 14px;box-shadow:0 1px 2px rgba(0,0,0,.04);max-width:100%;overflow:hidden}
+.ht-kick{font-size:.78rem;letter-spacing:.03em;color:var(--accent-ink,#B4543A);font-weight:800}
+.ht-title{font-size:1.22rem;font-weight:800;margin:6px 0 3px;letter-spacing:-.01em;line-height:1.35}
+.ht-sub{font-size:.84rem;color:var(--muted);line-height:1.65}
+.ht-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.ht-chip{font-size:.74rem;font-weight:700;padding:4px 9px;border-radius:999px;
+  background:var(--soft);color:var(--ink);border:1px solid var(--line);white-space:nowrap}
+.ht-prog{margin-top:12px}
+.ht-bar{height:7px;border-radius:999px;background:var(--soft);overflow:hidden}
+.ht-bar>i{display:block;height:100%;background:var(--accent);border-radius:999px;transition:width .3s}
+.ht-bar-t{font-size:.75rem;color:var(--muted);margin-top:6px}
+.ht-start{width:100%;margin-top:14px;padding:15px 12px;font-size:1.02rem;font-weight:800;border-radius:12px}
+.ht-alt{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.ht-alt .btn{flex:1 1 0;min-width:0}
+.ht-note{font-size:.75rem;color:var(--muted);line-height:1.6;margin-top:10px}
+#homeMoreToggle{display:none}
+@media (max-width:680px){
+  body.home-simple #homeMore{display:none}
+  body.home-simple #homeMore.open{display:block;margin-top:6px}
+  body.home-simple #homeMoreToggle{display:block;margin:12px 0 6px}
+  body.home-simple #homeMoreToggle .btn{width:100%}
+}
+
+/* 다크 테마: 카드의 주 버튼은 첫 화면 행동 단추라 강조색을 유지한다 */
+body.theme-dark .ht-start{background:var(--accent-btn);color:var(--on-accent)}
+body.theme-dark .ht-chip{background:var(--soft);color:var(--ink);border-color:var(--line)}
+
+/* 261219-919: 오늘의 실무 1퀴즈 카드 */
+.ht-fq{margin-top:12px;padding:12px 13px;border:1px solid var(--line);border-radius:13px;background:var(--soft)}
+.ht-fq-k{font-size:.76rem;font-weight:800;letter-spacing:.02em;color:var(--accent-ink,#B4543A)}
+.ht-fq-s{font-size:.72rem;color:var(--muted);margin-top:3px}
+.ht-fq-q{font-size:.93rem;font-weight:700;line-height:1.55;margin-top:6px;word-break:keep-all}
+.ht-fq-btn{margin-top:9px}

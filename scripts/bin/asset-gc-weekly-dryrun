@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+python3 "$HERMES_HOME/scripts/asset_gc.py" --dry-run >> "$HERMES_HOME/governance/asset_gc_report.jsonl" 2>&1 || true

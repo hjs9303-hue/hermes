@@ -1,0 +1,20 @@
+<style id="kr-people-css">
+/* 261216-311: 폰 주인 숫자 태그 · 같은 파일 보유자/다음 순서 줄 */
+.ph{display:inline-block;margin-left:5px;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:800;
+  line-height:1.5;letter-spacing:-.1px;vertical-align:1px;border:1px solid #d8d2c4;background:#f6f2e8;color:#6b6151;white-space:nowrap}
+.ph.ph1{background:#e8f1fd;border-color:#c3daf5;color:#245c9c}
+.ph.ph2{background:#eaf7ee;border-color:#cdebd6;color:#2f6b40}
+.ph.ph3{background:#fdf4e3;border-color:#f6e0b8;color:#8a5f14}
+.ph.ph4{background:#f3ecfb;border-color:#dcccf2;color:#5f3d99}
+.ph.phm{background:#f4f1ea;border-color:#e2dccd;color:#6b6253}
+html[data-ds-theme="dark"] .ph,html[data-theme="dark"] .ph{background:#2f2f2f;border-color:#404040;color:#c7c1b5}
+html[data-ds-theme="dark"] .ph.ph1,html[data-theme="dark"] .ph.ph1{background:#1e2f47;border-color:#2f4a6b;color:#9cc4f5}
+html[data-ds-theme="dark"] .ph.ph2,html[data-theme="dark"] .ph.ph2{background:#1b3327;border-color:#2a4c39;color:#8fd8a9}
+html[data-ds-theme="dark"] .ph.ph3,html[data-theme="dark"] .ph.ph3{background:#3a2f18;border-color:#5a4a28;color:#f0cc7d}
+html[data-ds-theme="dark"] .ph.ph4,html[data-theme="dark"] .ph.ph4{background:#2e2440;border-color:#49376b;color:#c9aef5}
+.alim.limitcycle{font-size:11px;color:#7d7566}
+html[data-ds-theme="dark"] .alim.limitcycle,html[data-theme="dark"] .alim.limitcycle{color:#a8a294}
+.fline{margin-top:5px;font-size:11px;line-height:1.45;color:#5f6b76;background:#f2f5f8;border:1px solid #e2e8ee;
+  border-radius:8px;padding:4px 8px;word-break:keep-all}
+html[data-ds-theme="dark"] .fline,html[data-theme="dark"] .fline{background:#252a30;border-color:#353d47;color:#a8b4c1}
+</style>

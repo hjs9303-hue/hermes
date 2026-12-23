@@ -1,0 +1,6 @@
+
+<div id="kr2ih" role="dialog" aria-label="앱 설치 안내">
+  <div class="kr2ih-tx" id="kr2ih-tx"></div>
+  <button type="button" class="kr2ih-go" id="kr2ih-go">설치</button>
+  <button type="button" class="kr2ih-x" id="kr2ih-x" aria-label="닫기">✕</button>
+</div>

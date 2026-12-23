@@ -1,0 +1,61 @@
+<section id="settings" aria-hidden="true">
+  <div class="set-head">
+    <div style="flex:1"><div class="kicker">보기 설정</div><b style="font-size:1.06rem">내 눈에 맞게</b></div>
+    <button class="ibtn" data-act="settings-close" aria-label="닫기"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="set-body">
+  <div class="set-row">
+    <div class="set-t">기기 · 배율<span class="sm">아이폰/아이패드 화면 크기 맞춤</span></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn sm soft" onclick="localStorage.setItem('st_dev','iphone');document.documentElement.style.fontSize='15px';document.body.style.maxWidth='';">아이폰</button>
+      <button class="btn sm soft" onclick="localStorage.setItem('st_dev','ipad');document.documentElement.style.fontSize='17px';document.body.style.maxWidth='920px';document.body.style.margin='0 auto';">아이패드</button>
+      <button class="btn sm soft" onclick="var z=(parseFloat(localStorage.getItem('st_zoom')||'1')===1?1.12:1);localStorage.setItem('st_zoom',z);document.documentElement.style.fontSize=(16*z)+'px';">배율전환</button>
+    </div>
+  </div>
+    <div class="set-row"><div class="set-t">디자인 종류<span class="sm">화면 분위기를 골라요</span></div>
+      <div class="set-opts" id="set-design">
+        <button data-act="set-design" data-v="claude">클로드형</button>
+        <button data-act="set-design" data-v="light">밝은형</button>
+        <button data-act="set-design" data-v="dark">어두운형</button>
+        <button data-act="set-design" data-v="glass">유리형</button>
+        <button data-act="set-design" data-v="minimal">최소형</button>
+      </div></div>
+    <div class="set-row"><div class="set-t">화면 테마</div>
+      <div class="set-opts" id="set-theme">
+        <button data-act="set-theme" data-v="white">종이</button>
+        <button data-act="set-theme" data-v="sepia">세피아</button>
+        <button data-act="set-theme" data-v="ivory">아이보리</button>
+        <button data-act="set-theme" data-v="dark">다크</button>
+      </div></div>
+    <div class="set-row"><div class="set-t">블루라이트 차단 <span class="sm">화면을 따뜻하게</span></div>
+      <label class="switch"><input type="checkbox" id="set-blue"><span></span></label></div>
+    <div class="set-row"><div class="set-t">글자 크기</div>
+      <div class="set-opts" id="set-size">
+        <button data-act="set-size" data-v="1">아주 작게</button>
+        <button data-act="set-size" data-v="2">작게</button>
+        <button data-act="set-size" data-v="3">보통</button>
+        <button data-act="set-size" data-v="4">크게</button>
+        <button data-act="set-size" data-v="5">아주 크게</button>
+      </div></div>
+    <div class="set-row"><div class="set-t">글꼴</div>
+      <div class="set-opts" id="set-font">
+        <button data-act="set-font" data-v="sans">기본 고딕</button>
+        <button data-act="set-font" data-v="serif">명조 · 책</button>
+      </div></div>
+    <div class="set-row"><div class="set-t">줄간격</div>
+      <div class="set-opts" id="set-lh">
+        <button data-act="set-lh" data-v="normal">보통</button>
+        <button data-act="set-lh" data-v="wide">넓게</button>
+      </div></div>
+    <div class="set-row"><div class="set-t">여백</div>
+      <div class="set-opts" id="set-pad">
+        <button data-act="set-pad" data-v="narrow">좁게</button>
+        <button data-act="set-pad" data-v="normal">보통</button>
+        <button data-act="set-pad" data-v="wide">넓게</button>
+      </div></div>
+    <p class="sm" style="margin:18px 2px 0">설정은 이 기기에 저장됩니다. 본문·해설·조문에 바로 적용됩니다.</p>
+  </div>
+</section>
+
+<div class="toast" id="toast"></div>
+

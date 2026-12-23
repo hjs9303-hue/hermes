@@ -1,0 +1,12 @@
+{
+  "tier": "T4_duplicate_candidates",
+  "count": 4,
+  "description": "중복 후보. 실제 책임 비교 후 병합 결정.",
+  "skills": [
+    "infinite-buying-v2.2",
+    "infinite-buying-v3.0",
+    "infinite-buying-v4.0",
+    "investment-knowledge-pipeline"
+  ],
+  "created_at": "2026-09-01T12:28:51.196377"
+}

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+export HERMES_HOME="${HERMES_HOME:-$ROOT}"
+exec python3 "$ROOT/scripts/long_term_compounding_audit.py" "$@"

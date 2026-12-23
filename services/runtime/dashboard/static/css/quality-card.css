@@ -1,0 +1,34 @@
+/* muse2 내용 품질 숫자 카드 (2026-12-13) */
+.quality-card .q-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.quality-card .q-metric {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--hatch-widget-border, #e3ddd0);
+  border-radius: 16px;
+  padding: 14px;
+  background: var(--hatch-widget-surface, #fffdf8);
+}
+.quality-card .q-label { font-size: 12.5px; color: var(--hatch-widget-muted, #6b6659); }
+.quality-card .q-value { font-size: 24px; font-weight: 700; line-height: 1.25; margin: 2px 0; }
+.quality-card .q-sub { font-size: 12.5px; color: var(--hatch-widget-muted, #6b6659); }
+.quality-card .q-cmp { font-size: 12.5px; margin-top: 6px; }
+.quality-card .q-cmp.good { color: #1a7f4b; }
+.quality-card .q-cmp.bad { color: #b3261e; }
+.quality-card .q-cmp.same { color: var(--hatch-widget-muted, #6b6659); }
+.quality-card .q-note,
+.quality-card .q-empty,
+.quality-card .q-foot {
+  font-size: 12.5px;
+  color: var(--hatch-widget-muted, #6b6659);
+  margin: 0 0 10px;
+}
+.quality-card .q-foot { margin: 10px 0 0; }
+@media (max-width: 680px) {
+  .quality-card .q-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .quality-card .q-metric { padding: 12px; border-radius: 16px; }
+  .quality-card .q-value { font-size: 20px; }
+}

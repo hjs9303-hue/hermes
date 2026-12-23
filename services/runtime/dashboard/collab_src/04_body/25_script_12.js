@@ -1,0 +1,1 @@
+<script src="/static/js/collab-dynamic.js?v=cf231d00"></script>

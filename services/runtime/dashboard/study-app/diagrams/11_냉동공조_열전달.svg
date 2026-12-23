@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440">
+  
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+      .title { font-size: 35px; font-weight: 700; fill: #0F172A; letter-spacing: -0.6px; }
+      .subtitle { font-size: 16px; font-weight: 400; fill: #475569; }
+      .pill-text { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; }
+      .sec-title { font-size: 19px; font-weight: 700; fill: #0F172A; }
+      .cell { font-size: 13px; font-weight: 400; fill: #1E293B; }
+      .cell-sm { font-size: 12px; font-weight: 400; fill: #334155; }
+      .cell-b { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .formula { font-size: 18px; font-weight: 700; fill: #0F172A; }
+      .note { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+      .footer-text { font-size: 12px; font-weight: 400; fill: #64748B; }
+    </style>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+    <filter id="cardShadow" x="-3%" y="-2%" width="106%" height="106%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+    <marker id="arrDark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#334155"/>
+    </marker>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect width="1080" height="1440" fill="#F8FAFC"/>
+  <rect width="1080" height="1440" fill="url(#dotGrid)"/>
+  
+  <rect x="0" y="0" width="1080" height="8" fill="#0284C7"/>
+  <rect x="44" y="26" width="171" height="28" rx="14" fill="#0284C7"/>
+  <text x="129.5" y="44.5" text-anchor="middle" class="pill-text">기계의진리 · 심화 11</text>
+  <text x="1036" y="45" text-anchor="end" style="font-size:13px;font-weight:700;fill:#64748B;">261219-ST1 · 심화 단원 도식</text>
+  <text x="44" y="99" class="title">냉동공조 &amp; 열전달 핵심 도식</text>
+  <text x="44" y="128" class="subtitle">증기압축식 냉동사이클 4대 기기 · COP 공식 · 전도/대류/복사 총정리</text>
+  <line x1="44" y1="143" x2="1036" y2="143" stroke="#E2E8F0" stroke-width="1.5"/>
+
+
+  <!-- Upper: 증기압축식 냉동사이클 -->
+  <g transform="translate(44, 162)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#0284C7"/>
+    <text x="18" y="22" class="sec-title">1. 증기압축식 냉동사이클 4대 구성품 순환 도식</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <rect width="992" height="394" rx="18" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1.6"/>
+
+      <!-- Cycle Loop Paths -->
+      <path d="M 320 96 L 664 96" fill="none" stroke="#DC2626" stroke-width="4" marker-end="url(#arrRed)"/>
+      <text x="492" y="82" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#B91C1C;">고온·고압 기체 (과열증기)</text>
+
+      <path d="M 804 166 L 804 236" fill="none" stroke="#D97706" stroke-width="4" marker-end="url(#arrDark)"/>
+      <text x="822" y="206" style="font-size:12px;font-weight:700;fill:#B45309;">고압 액체</text>
+
+      <path d="M 664 300 L 320 300" fill="none" stroke="#0284C7" stroke-width="4" marker-end="url(#arrBlue)"/>
+      <text x="492" y="328" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:#0369A1;">저온·저압 습증기 (기액 혼합)</text>
+
+      <path d="M 188 236 L 188 166" fill="none" stroke="#059669" stroke-width="4" marker-end="url(#arrGreen)"/>
+      <text x="172" y="206" text-anchor="end" style="font-size:12px;font-weight:700;fill:#047857;">저압 기체</text>
+
+      <!-- Component 1: 압축기 (Top-Left) -->
+      <g transform="translate(56, 46)">
+        <rect width="260" height="114" rx="14" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.2"/>
+        <rect x="16" y="14" width="66" height="24" rx="12" fill="#DC2626"/>
+        <text x="49" y="30" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#FFFFFF;">① 압축기</text>
+        <text x="94" y="31" class="cell-b" fill="#991B1B">Compressor</text>
+        <text x="16" y="64" class="cell-sm">• 저온·저압 기체 → <tspan font-weight="700">고온·고압 기체</tspan></text>
+        <text x="16" y="88" class="cell-sm">• 외부 <tspan font-weight="700">일(W) 투입</tspan> · 단열 압축</text>
+      </g>
+
+      <!-- Component 2: 응축기 (Top-Right) -->
+      <g transform="translate(672, 46)">
+        <rect width="260" height="114" rx="14" fill="#FFFBEB" stroke="#D97706" stroke-width="2.2"/>
+        <rect x="16" y="14" width="66" height="24" rx="12" fill="#D97706"/>
+        <text x="49" y="30" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#FFFFFF;">② 응축기</text>
+        <text x="94" y="31" class="cell-b" fill="#92400E">Condenser</text>
+        <text x="16" y="64" class="cell-sm">• 기체 → 액체 (<tspan font-weight="700">외부로 열 방출 Q_H</tspan>)</text>
+        <text x="16" y="88" class="cell-sm">• 등압 응축 (실외기 역할)</text>
+      </g>
+
+      <!-- Component 3: 팽창밸브 (Bottom-Right) -->
+      <g transform="translate(672, 240)">
+        <rect width="260" height="114" rx="14" fill="#F0F9FF" stroke="#0284C7" stroke-width="2.2"/>
+        <rect x="16" y="14" width="76" height="24" rx="12" fill="#0284C7"/>
+        <text x="54" y="30" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#FFFFFF;">③ 팽창밸브</text>
+        <text x="102" y="31" class="cell-b" fill="#075985">Expansion</text>
+        <text x="16" y="64" class="cell-sm">• 고압 액체 → <tspan font-weight="700">저온·저압 습증기</tspan></text>
+        <text x="16" y="88" class="cell-sm">• 교축 팽창 (<tspan font-weight="700">등엔탈피 h 일정</tspan>)</text>
+      </g>
+
+      <!-- Component 4: 증발기 (Bottom-Left) -->
+      <g transform="translate(56, 240)">
+        <rect width="260" height="114" rx="14" fill="#ECFDF5" stroke="#059669" stroke-width="2.2"/>
+        <rect x="16" y="14" width="66" height="24" rx="12" fill="#059669"/>
+        <text x="49" y="30" text-anchor="middle" style="font-size:12px;font-weight:700;fill:#FFFFFF;">④ 증발기</text>
+        <text x="94" y="31" class="cell-b" fill="#065F46">Evaporator</text>
+        <text x="16" y="64" class="cell-sm">• 액체 → 기체 (<tspan font-weight="700">실내 열 흡수 Q_L</tspan>)</text>
+        <text x="16" y="88" class="cell-sm">• 등압 증발 (실내기·냉각 효과!)</text>
+      </g>
+
+      <!-- Center Badge -->
+      <rect x="394" y="162" width="204" height="72" rx="14" fill="#1E293B"/>
+      <text x="496" y="191" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#7DD3FC;">에너지 보존 관계</text>
+      <text x="496" y="218" text-anchor="middle" style="font-size:17px;font-weight:700;fill:#FFFFFF;">Q_H = Q_L + W</text>
+    </g>
+
+    <!-- COP Comparison Cards -->
+    <g transform="translate(0, 448)" filter="url(#cardShadow)">
+      <rect x="0" y="0" width="484" height="132" rx="14" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.6"/>
+      <text x="24" y="34" class="cell-b" fill="#0369A1">냉동기 성적계수 (COP_R · 냉각 목적)</text>
+      <text x="24" y="76" style="font-size:25px;font-weight:700;fill:#0F172A;">COP_R = Q_L / W</text>
+      <text x="24" y="108" class="cell-sm">증발기에서 뽑아낸 열(냉동능력) ÷ 압축기 일(W)</text>
+
+      <rect x="508" y="0" width="484" height="132" rx="14" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6"/>
+      <text x="532" y="34" class="cell-b" fill="#B91C1C">히트펌프 성적계수 (COP_HP · 난방 목적)</text>
+      <text x="532" y="76" style="font-size:25px;font-weight:700;fill:#0F172A;">COP_HP = Q_H / W = COP_R + 1</text>
+      <text x="532" y="108" class="cell-sm">항상 냉동기 COP보다 <tspan font-weight="700" fill="#B91C1C">정확히 1만큼 큼!</tspan></text>
+    </g>
+  </g>
+
+  <line x1="44" y1="774" x2="1036" y2="774" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="6 6"/>
+
+  <!-- Lower: 열전달 3방식 -->
+  <g transform="translate(44, 798)">
+    <rect x="0" y="2" width="8" height="24" rx="4" fill="#DC2626"/>
+    <text x="18" y="22" class="sec-title">2. 열전달 3방식 핵심 공식 &amp; 비교표</text>
+
+    <g transform="translate(0, 38)" filter="url(#cardShadow)">
+      <!-- 3 Cards -->
+      <!-- 전도 -->
+      <rect x="0" y="0" width="318" height="252" rx="16" fill="#FFFFFF" stroke="#FECACA" stroke-width="1.6"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 302 0 A 16 16 0 0 1 318 16 L 318 48 L 0 48 Z" fill="#DC2626"/>
+      <text x="159" y="31" text-anchor="middle" style="font-size:17px;font-weight:700;fill:#FFFFFF;">① 전도 (Conduction)</text>
+      <text x="20" y="78" class="cell-b" fill="#991B1B">푸리에의 법칙 (고체·정지 매질)</text>
+      <rect x="20" y="92" width="278" height="58" rx="10" fill="#FEF2F2"/>
+      <text x="159" y="128" text-anchor="middle" style="font-size:20px;font-weight:700;fill:#991B1B;">Q = k · A · (ΔT / Δx)</text>
+      <text x="20" y="176" class="cell-sm">• 열전도율(k): 금속(구리/은)↑, 단열재↓</text>
+      <text x="20" y="200" class="cell-sm">• 두께(Δx)에 <tspan font-weight="700">반비례</tspan>, 면적(A)에 비례</text>
+      <text x="20" y="224" class="note">예: 뜨거운 쇠숟가락 손잡이 가열</text>
+
+      <!-- 대류 -->
+      <rect x="337" y="0" width="318" height="252" rx="16" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1.6"/>
+      <path d="M 337 16 A 16 16 0 0 1 353 0 L 639 0 A 16 16 0 0 1 655 16 L 655 48 L 337 48 Z" fill="#0284C7"/>
+      <text x="496" y="31" text-anchor="middle" style="font-size:17px;font-weight:700;fill:#FFFFFF;">② 대류 (Convection)</text>
+      <text x="357" y="78" class="cell-b" fill="#0369A1">뉴턴의 냉각 법칙 (유체 이동)</text>
+      <rect x="357" y="92" width="278" height="58" rx="10" fill="#F0F9FF"/>
+      <text x="496" y="128" text-anchor="middle" style="font-size:20px;font-weight:700;fill:#075985;">Q = h · A · (T_s − T_∞)</text>
+      <text x="357" y="176" class="cell-sm">• h: 대류 열전달계수 (유속↑ → h↑)</text>
+      <text x="357" y="200" class="cell-sm">• 자연대류(부력) vs 강제대류(팬·펌프)</text>
+      <text x="357" y="224" class="note">예: 라디에이터, 선풍기, 에어컨 바람</text>
+
+      <!-- 복사 -->
+      <rect x="674" y="0" width="318" height="252" rx="16" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.6"/>
+      <path d="M 674 16 A 16 16 0 0 1 690 0 L 976 0 A 16 16 0 0 1 992 16 L 992 48 L 674 48 Z" fill="#D97706"/>
+      <text x="833" y="31" text-anchor="middle" style="font-size:17px;font-weight:700;fill:#FFFFFF;">③ 복사 (Radiation)</text>
+      <text x="694" y="78" class="cell-b" fill="#92400E">스테판-볼츠만 법칙 (전자기파)</text>
+      <rect x="694" y="92" width="278" height="58" rx="10" fill="#FFFBEB"/>
+      <text x="833" y="128" text-anchor="middle" style="font-size:20px;font-weight:700;fill:#92400E;">Q = ε · σ · A · T⁴</text>
+      <text x="694" y="176" class="cell-sm">• <tspan font-weight="700">매질 불필요</tspan> (진공에서도 전달!)</text>
+      <text x="694" y="200" class="cell-sm">• 절대온도(K)의 <tspan font-weight="700">4제곱(T⁴)</tspan>에 비례</text>
+      <text x="694" y="224" class="note">예: 태양열, 화로 온기, 흑체(ε=1)</text>
+    </g>
+
+    <!-- Summary Comparison Strip -->
+    <g transform="translate(0, 314)" filter="url(#cardShadow)">
+      <rect width="992" height="196" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+      <path d="M 0 16 A 16 16 0 0 1 16 0 L 976 0 A 16 16 0 0 1 992 16 L 992 44 L 0 44 Z" fill="#1E293B"/>
+      <text x="120" y="28" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#FFFFFF;">방식</text>
+      <text x="330" y="28" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#FFFFFF;">전달 매질 필요 여부</text>
+      <text x="620" y="28" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#FFFFFF;">온도 의존성</text>
+      <text x="866" y="28" text-anchor="middle" style="font-size:13.5px;font-weight:700;fill:#FFFFFF;">시험 빈출 포인트</text>
+      <line x1="220" y1="0" x2="220" y2="196" stroke="#E2E8F0" stroke-width="1.2"/>
+      <line x1="440" y1="0" x2="440" y2="196" stroke="#E2E8F0" stroke-width="1.2"/>
+      <line x1="756" y1="0" x2="756" y2="196" stroke="#E2E8F0" stroke-width="1.2"/>
+
+      <text x="120" y="76" text-anchor="middle" class="cell-b" fill="#DC2626">전도</text>
+      <text x="330" y="76" text-anchor="middle" class="cell">필요 (고체·정지 유체)</text>
+      <text x="620" y="76" text-anchor="middle" class="cell">온도차(ΔT)에 비례</text>
+      <text x="874" y="76" text-anchor="middle" class="cell-sm">열저항 R = Δx / (kA)</text>
+      <line x1="0" y1="96" x2="992" y2="96" stroke="#F1F5F9" stroke-width="1"/>
+
+      <text x="120" y="126" text-anchor="middle" class="cell-b" fill="#0284C7">대류</text>
+      <text x="330" y="126" text-anchor="middle" class="cell">필요 (이동하는 유체)</text>
+      <text x="620" y="126" text-anchor="middle" class="cell">온도차(ΔT)에 비례</text>
+      <text x="874" y="126" text-anchor="middle" class="cell-sm">강제대류 h &gt; 자연대류 h</text>
+      <line x1="0" y1="146" x2="992" y2="146" stroke="#F1F5F9" stroke-width="1"/>
+
+      <text x="120" y="176" text-anchor="middle" class="cell-b" fill="#D97706">복사</text>
+      <text x="330" y="176" text-anchor="middle" class="cell-b" fill="#059669">불필요 (진공 전달 가능!)</text>
+      <text x="620" y="176" text-anchor="middle" class="cell-b" fill="#B45309">절대온도(K)의 4제곱 (T⁴)</text>
+      <text x="874" y="176" text-anchor="middle" class="cell-sm">방사율 ε (흑체 = 1)</text>
+    </g>
+  </g>
+
+  
+  <line x1="44" y1="1386" x2="1036" y2="1386" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="44" y="1414" class="footer-text">※ 냉동사이클 핵심: 팽창밸브는 등엔탈피(h 일정), 히트펌프 COP는 항상 냉동기 COP + 1</text>
+  <text x="1036" y="1414" text-anchor="end" class="footer-text">부산교통공사 기관사 시험 · 기계의진리 심화</text>
+
+</svg>

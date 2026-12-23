@@ -1,0 +1,1 @@
+<script src="/static/js/card-collapse.js?v=3d5ae99b"></script>

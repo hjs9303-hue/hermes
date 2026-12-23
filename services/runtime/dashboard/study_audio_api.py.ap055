@@ -1,0 +1,3219 @@
+"""공부방 집중 사운드 API — server.py 가 import 해서 쓰는 독립 모듈.
+
+경로
+  GET  /api/study/audio/list                 기본·내음악·NAS·YouTube 트랙 목록
+  GET  /api/study/audio/stream?id=...        Range(206) 지원 오디오 스트리밍
+  POST /api/study/audio/upload?name=...      파일 업로드(원본 바이너리 바디)
+  POST /api/study/audio/delete               {"id": "..."} 삭제(휴지통 이동)
+  GET  /api/study/audio/yt-search?q=...      YouTube 검색 상위 20개
+  GET  /api/study/audio/yt-save?id=...       YouTube 오디오 받기 시작
+  GET  /api/study/audio/yt-status?id=...     받기 진행률
+
+server.py 쪽 연결은 두 줄이면 된다(자세한 내용은 study_patch_note.md).
+"""
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import music_meta as _music_meta_lib  # AP083: 노래 정보(제목·가수·태그·공식) 정리
+
+
+def _yt_meta_rows(rows):
+    """AP083: 검색 결과 목록에도 노래 정보(제목·가수·소속사 태그·공식)를 붙여요."""
+    try:
+        for r in rows or []:
+            if not isinstance(r, dict):
+                continue
+            m = _music_meta_lib.apply_row({"video_id": r.get("id"), "title": r.get("title"),
+                                           "channel": r.get("channel")})
+            if m:
+                # 이미 깨끗해진 줄을 다시 정리해도 태그·공식이 사라지지 않게, 있는 값은 지켜요.
+                r.setdefault("tag", "")
+                r.setdefault("tags", [])
+                r["title"] = m.get("title") or r.get("title")
+                r["channel"] = m.get("artist") or r.get("channel")
+                if m.get("tag"):
+                    r["tag"] = m.get("tag")
+                if m.get("tags"):
+                    r["tags"] = m.get("tags")
+                r["official"] = bool(m.get("official")) or bool(r.get("official"))
+    except Exception:
+        pass
+    return rows
+
+DASHBOARD_DIR = Path(__file__).resolve().parent
+BUILTIN_DIR = DASHBOARD_DIR / "static" / "audio"
+UPLOAD_DIR = DASHBOARD_DIR / "data" / "study_music"
+NAS_DIR = Path("/mnt/nas_10tb/hermes/01_부산교통공사_운전직/공부방_음악")
+BGM_DIR = NAS_DIR / "추천_BGM"
+CHART_DIR = NAS_DIR / "인기곡"
+# AP055: 지우 님이 시놀로지 음악 폴더에 직접 넣은 곡도 목록에 잡아요.
+LOCAL_MUSIC_DIR = Path("/mnt/nas_10tb/music")
+PLAYLIST_FILE = DASHBOARD_DIR / "data" / "study_music" / "playlist.json"
+_LIST_CACHE_FILE = DASHBOARD_DIR / "data" / "study_audio_list_cache.json"
+YT_DIR = DASHBOARD_DIR / "data" / "study_yt"
+INDEX_FILE = DASHBOARD_DIR / "data" / "study_audio_index.json"
+TRASH_DIR = UPLOAD_DIR / "_trash"
+
+AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".oga", ".aac", ".flac", ".opus"}
+MIME = {
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".aac": "audio/aac",
+    ".flac": "audio/flac", ".opus": "audio/ogg", ".webm": "audio/webm",
+}
+YTDLP = "/home/fred9303/.hermes/hermes-agent/.venv/bin/yt-dlp"
+NODE = "/home/fred9303/.local/bin/node"
+
+BUILTIN_META = {
+    "rain": {"title": "빗소리 (30분)", "artist": "잔잔한 창밖 빗소리 ASMR", "icon": "🌧️", "kind": "rain"},
+    "piano": {"title": "고요한 클래식 피아노 (30분)", "artist": "드뷔시 · 쇼팽 피아노", "icon": "🎹", "kind": "classic"},
+    "lofi": {"title": "로파이 공부 음악 (30분)", "artist": "집중용 로파이 비트", "icon": "🎧", "kind": "lofi"},
+    "fire": {"title": "모닥불 · 장작 소리 (30분)", "artist": "따뜻한 벽난로 ASMR", "icon": "🔥", "kind": "fire"},
+}
+
+_LOCK = threading.Lock()
+_DUR_CACHE = {}
+_PENDING = set()
+_DUR_LOCK = threading.Lock()
+_DUR_FILE = DASHBOARD_DIR / "data" / "study_audio_durations.json"
+_JOBS = {}
+_DIRECT_CACHE = {}  # videoId -> (timestamp, direct_url, duration, title)
+_DIRECT_TTL = 18000  # 직접 틀기 주소는 5시간까지 써요
+_SEARCH_CACHE = {}
+_SEARCH_TTL = 3600  # 검색 기억장 15분 -> 60분
+_LIST_CACHE = {"ts": 0.0, "data": None}
+
+# ------------------------------------------------------------------ 시놀로지 캐시 (NAS에 저장, 다시 켜도 남아요)
+# 검색·가사 기억장은 원래 메모리에만 있어서 서버를 다시 켜면 사라졌어요.
+# 이제 시놀로지 음악 폴더 안 캐시 폴더에 파일로 저장해요.
+NAS_CACHE_DIR = Path("/mnt/nas_10tb/music/cache")
+_SEARCH_CACHE_FILE = NAS_CACHE_DIR / "search_cache.json"
+_LYR_CACHE_FILE = NAS_CACHE_DIR / "lyrics_cache.json"
+_LYR_REPORT_FILE = NAS_CACHE_DIR / "lyrics_reports.jsonl"
+QUEUE_DIR = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐")
+_LYR_REPORT_LOCK = threading.Lock()
+
+_SEARCH_SAVE_AT = [0.0]
+_LYR_SAVE_AT = [0.0]
+
+
+def _nas_cache_load_search():
+    try:
+        raw = json.loads(_SEARCH_CACHE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return
+        now = time.time()
+        for k, v in raw.items():
+            if not isinstance(v, list) or len(v) != 2:
+                continue
+            ts, results = v
+            if now - float(ts) < _SEARCH_TTL and isinstance(results, list):
+                _SEARCH_CACHE[str(k)] = (float(ts), results)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _nas_cache_save_search():
+    try:
+        now = time.time()
+        if now - _SEARCH_SAVE_AT[0] < 30:
+            return
+        _SEARCH_SAVE_AT[0] = now
+        NAS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _SEARCH_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_SEARCH_CACHE, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _SEARCH_CACHE_FILE)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _nas_cache_load_lyr():
+    try:
+        raw = json.loads(_LYR_CACHE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return
+        now = time.time()
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            v = row.get("data")
+            if not isinstance(v, dict):
+                continue
+            if v.get("miss") and now - float(v.get("ts", 0)) >= 86400:
+                continue
+            _LYR_CACHE[(str(row.get("artist") or ""), str(row.get("title") or ""))] = v
+            if len(_LYR_CACHE) >= _LYR_CACHE_MAX:
+                break
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _nas_cache_save_lyr():
+    try:
+        now = time.time()
+        if now - _LYR_SAVE_AT[0] < 30:
+            return
+        _LYR_SAVE_AT[0] = now
+        NAS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        out = [{"artist": a, "title": t, "data": v} for (a, t), v in _LYR_CACHE.items()]
+        tmp = _LYR_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _LYR_CACHE_FILE)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+_nas_cache_load_search()
+
+
+# --------------------------------------------------------------------- util
+def _load_dur_cache():
+    global _DUR_CACHE
+    try:
+        _DUR_CACHE = json.loads(_DUR_FILE.read_text(encoding="utf-8"))
+        if not isinstance(_DUR_CACHE, dict):
+            _DUR_CACHE = {}
+    except (OSError, ValueError):
+        _DUR_CACHE = {}
+
+
+def _save_dur_cache():
+    try:
+        _DUR_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _DUR_FILE.write_text(json.dumps(_DUR_CACHE, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _probe_duration(path: Path) -> float:
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-analyzeduration", "500000", "-probesize", "500000",
+             "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, text=True, timeout=6)
+        return round(float((out.stdout or "0").strip() or 0), 1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def duration_of(path: Path):
+    """길이를 지금 바로 알아낸다(업로드·받기처럼 기다릴 수 있는 곳에서만)."""
+    key = "%s|%d" % (path, int(path.stat().st_mtime))
+    with _DUR_LOCK:
+        if key in _DUR_CACHE:
+            return _DUR_CACHE[key]
+    dur = _probe_duration(path)
+    with _DUR_LOCK:
+        _DUR_CACHE[key] = dur
+    return dur
+
+
+def duration_fast(path: Path):
+    """목록 응답은 절대 기다리지 않는다 — 모르면 0을 주고 백그라운드에서 알아낸다."""
+    try:
+        key = "%s|%d" % (path, int(path.stat().st_mtime))
+    except OSError:
+        return 0
+    with _DUR_LOCK:
+        if key in _DUR_CACHE:
+            return _DUR_CACHE[key]
+        if key in _PENDING:
+            return 0
+        _PENDING.add(key)
+    threading.Thread(target=_probe_bg, args=(path, key), daemon=True).start()
+    return 0
+
+
+def _probe_bg(path: Path, key: str):
+    try:
+        dur = _probe_duration(path)
+        with _DUR_LOCK:
+            _DUR_CACHE[key] = dur
+            _save_dur_cache()
+    finally:
+        with _DUR_LOCK:
+            _PENDING.discard(key)
+
+
+def _usable(p: Path) -> bool:
+    n = p.name
+    if n.startswith(".") or ".part" in n or ".cut" in n:
+        return False
+    try:
+        return p.suffix.lower() in AUDIO_EXT and p.stat().st_size > 20000
+    except OSError:
+        return False
+
+
+def _track_id(scope, path: Path):
+    import hashlib
+    h = hashlib.md5(str(path).encode("utf-8")).hexdigest()[:10]
+    return "%s:%s" % (scope, h)
+
+
+def _safe_name(name: str) -> str:
+    name = urllib.parse.unquote(name or "").strip().replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[\x00-\x1f<>:\"|?*]", "", name).strip().lstrip(".")
+    if not name:
+        name = "track-%d.mp3" % int(time.time())
+    if Path(name).suffix.lower() not in AUDIO_EXT:
+        name += ".mp3"
+    return name[:120]
+
+
+def _scan(directory: Path, scope: str, origin: str, deletable: bool, prefix_meta=None):
+    out = []
+    try:
+        entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+    except (OSError, FileNotFoundError):
+        return out
+    for p in entries:
+        if not _usable(p):
+            continue
+        meta = {}
+        stem = p.stem
+        # AP052: 옆에 붙은 .json(유튜브 원본·표지 정보)을 먼저 읽고,
+        # 기본 곡처럼 미리 정한 정보(prefix_meta)는 제목·가수만 덮어써요.
+        # 이렇게 해야 기본 곡도 video_id(앨범 표지)를 잃지 않습니다.
+        side = p.with_suffix(".json")
+        if side.is_file():
+            try:
+                extra = json.loads(side.read_text(encoding="utf-8"))
+                if isinstance(extra, dict):
+                    meta.update(extra)
+            except (OSError, ValueError):
+                pass
+        if prefix_meta and stem in prefix_meta:
+            meta.update(dict(prefix_meta[stem]))
+        title = meta.get("title") or stem.replace("_", " ").strip()
+        row = {
+            "id": _track_id(scope, p),
+            "scope": scope,
+            "kind": meta.get("kind") or ("custom" if scope != "b" else "ambient"),
+            "origin": origin,
+            "title": title[:90],
+            "name": p.name,
+            "artist": (meta.get("artist") or "")[:90],
+            "video_id": meta.get("video_id") or "",
+            "thumb": (meta.get("thumb") or meta.get("thumbnail") or "")[:400],
+            "icon": meta.get("icon") or ("🎧" if scope != "b" else "🎵"),
+            "duration": (meta.get("duration") if meta.get("duration") else duration_fast(p)),
+            "size": p.stat().st_size,
+            "deletable": deletable,
+            "url": "/api/study/audio/stream?id=" + urllib.parse.quote(_track_id(scope, p)),
+        }
+        if scope != "b":
+            # AP083 + 백필 파일: 받은 곡·내 음악·NAS·인기곡도 깨끗한 제목·가수·태그·공식을 붙여요.
+            # 기본 소리(빗소리·피아노)는 노래가 아니라서 그대로 둬요.
+            try:
+                row.update(_music_meta_lib.apply_row(row))
+            except Exception:
+                pass
+        out.append(row)
+    return out
+
+
+
+# --------------------------------------------------------------- AP052: 표지 자동 보충
+# 앨범 표지가 없는 곡(내 음악·NAS 업로드)은 제목+가수로 유튜브를 한 번 찾아
+# video_id를 곡 옆 .json에 남겨 둡니다. 그러면 화면이 표지를 그리고
+# 풀플레이어 다크 글래스 배경도 곡 색으로 물들어요. 실패는 기억해 두고 다시 안 물어봐요.
+_COVER_INDEX_FILE = DASHBOARD_DIR / "data" / "study_cover_index.json"
+_COVER_LOCK = threading.Lock()
+_COVER_BUSY = {"running": False}
+_COVER_INDEX = {}
+_COVER_PER_RUN = 6
+_COVER_MISS_TTL = 7 * 24 * 3600
+_COVER_LAST = {"filled": 0, "at": 0.0}
+
+
+def _cover_index_load():
+    global _COVER_INDEX
+    try:
+        d = json.loads(_COVER_INDEX_FILE.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            _COVER_INDEX = d
+    except (OSError, ValueError):
+        _COVER_INDEX = {}
+
+
+def _cover_index_save():
+    try:
+        _COVER_INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _COVER_INDEX_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_COVER_INDEX, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _COVER_INDEX_FILE)
+    except OSError:
+        pass
+
+
+def _cover_key(scope, path):
+    try:
+        return "%s|%s|%d" % (scope, path.name, int(path.stat().st_mtime))
+    except OSError:
+        return "%s|%s" % (scope, path.name)
+
+
+def _cover_query(title, artist):
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]|\b\d{1,2}\s*분\b|\b\d{1,2}\s*hour\b", " ", title or "")
+    t = re.sub(r"\s+", " ", t).strip()
+    a = re.sub(r"\s+", " ", (artist or "")).strip()
+    q = (a + " " + t).strip() if a and a not in ("", "MuseWave") else t
+    return q[:120]
+
+
+def _cover_search(query):
+    if not query:
+        return ""
+    cmd = [YTDLP] + _yt_base() + ["--flat-playlist", "--dump-single-json", "ytsearch3:%s" % query]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        data = json.loads(out.stdout or "{}")
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return ""
+    best = _pick_best_warmup([
+        {"id": e.get("id"), "title": e.get("title") or "",
+         "channel": e.get("channel") or e.get("uploader") or "",
+         "duration": int(e.get("duration") or 0), "cached": False}
+        for e in (data.get("entries") or []) if e and e.get("id")
+    ])
+    return (best or {}).get("id") or ""
+
+
+def _cover_write_sidecar(path, vid, title):
+    side = path.with_suffix(".json")
+    meta = {}
+    if side.is_file():
+        try:
+            d = json.loads(side.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                meta = d
+        except (OSError, ValueError):
+            meta = {}
+    if meta.get("video_id"):
+        return False
+    meta["video_id"] = vid
+    meta["thumb"] = "https://i.ytimg.com/vi/%s/hqdefault.jpg" % vid
+    meta.setdefault("title", title)
+    meta["cover_source"] = "youtube-search"
+    meta["cover_filled_at"] = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")
+    try:
+        tmp = side.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, side)
+        return True
+    except OSError:
+        return False
+
+
+def cover_backfill(force=False):
+    """표지 없는 내 음악·NAS 곡 몇 곡만 한 번에 채워요 (백그라운드)."""
+    with _COVER_LOCK:
+        if _COVER_BUSY["running"]:
+            return 0
+        _COVER_BUSY["running"] = True
+    filled = 0
+    try:
+        _cover_index_load()
+        now = time.time()
+        jobs = []
+        for directory, scope in ((UPLOAD_DIR, "u"), (NAS_DIR, "n")):
+            try:
+                entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+            except (OSError, FileNotFoundError):
+                continue
+            for p in entries:
+                if not _usable(p):
+                    continue
+                side = p.with_suffix(".json")
+                has = False
+                if side.is_file():
+                    try:
+                        d = json.loads(side.read_text(encoding="utf-8"))
+                        has = bool(isinstance(d, dict) and (d.get("video_id") or d.get("thumb") or d.get("thumbnail")))
+                    except (OSError, ValueError):
+                        has = False
+                if has:
+                    continue
+                key = _cover_key(scope, p)
+                hit = _COVER_INDEX.get(key)
+                if hit and not force and now - float(hit.get("at") or 0) < _COVER_MISS_TTL:
+                    continue
+                meta = {}
+                if side.is_file():
+                    try:
+                        meta = json.loads(side.read_text(encoding="utf-8")) or {}
+                    except (OSError, ValueError):
+                        meta = {}
+                jobs.append((p, scope, key, meta))
+                if len(jobs) >= _COVER_PER_RUN:
+                    break
+            if len(jobs) >= _COVER_PER_RUN:
+                break
+        for p, scope, key, meta in jobs:
+            title = meta.get("title") or p.stem.replace("_", " ")
+            artist = meta.get("artist") or ""
+            try:
+                # 표지 찾을 때도 깨끗한 제목·가수로 물어봐요 (백필 파일 값 우선).
+                _cm = _music_meta_lib.apply_row({"video_id": meta.get("video_id") or "",
+                                                 "title": title, "channel": artist, "name": p.name})
+                title = _cm.get("title") or title
+                artist = _cm.get("artist") or artist
+            except Exception:
+                pass
+            q = _cover_query(title, artist)
+            vid = _cover_search(q)
+            if vid and _cover_write_sidecar(p, vid, title):
+                filled += 1
+                _COVER_INDEX[key] = {"at": now, "video_id": vid, "ok": True}
+            else:
+                _COVER_INDEX[key] = {"at": now, "ok": False}
+        if jobs:
+            _cover_index_save()
+            if filled:
+                _invalidate()
+        _COVER_LAST["filled"] = filled
+        _COVER_LAST["at"] = time.time()
+    finally:
+        with _COVER_LOCK:
+            _COVER_BUSY["running"] = False
+    return filled
+
+def cover_backfill_async(force=False):
+    """화면이 기다리지 않게 보충은 뒤에서 돌려요."""
+    if _COVER_BUSY["running"]:
+        return False
+    try:
+        threading.Thread(target=cover_backfill, kwargs={"force": bool(force)}, daemon=True).start()
+        return True
+    except Exception:
+        return False
+
+
+# ------------------------------------------------------ AP055: 시놀로지 음악 폴더 직접 넣은 곡
+# 지우 님이 /mnt/nas_10tb/music 에 직접 넣은 MP3/M4A/FLAC 도 목록에 잡아요.
+# 유튜브에서 받은 곡은 같은 이름으로 이 폴더에도 복사돼 있어요(_mirror_to_synology_music).
+# 그건 이미 '보관된 유튜브 곡'에 있으니, 이름이 겹치는 파일은 건너뛰어 두 번 보이지 않게 해요.
+_LOCAL_TAG_FILE = DASHBOARD_DIR / "data" / "study_local_tags.json"
+_LOCAL_TAG_CACHE = {}
+_LOCAL_TAG_LOCK = threading.Lock()
+_LOCAL_TAG_PENDING = set()
+_LOCAL_TAG_LOADED = [False]
+_LOCAL_SCAN_CACHE = {"at": 0.0, "key": "", "rows": []}
+_LOCAL_SCAN_TTL = 120
+
+
+def _local_tag_load():
+    if _LOCAL_TAG_LOADED[0]:
+        return
+    _LOCAL_TAG_LOADED[0] = True
+    global _LOCAL_TAG_CACHE
+    try:
+        raw = json.loads(_LOCAL_TAG_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            _LOCAL_TAG_CACHE = raw
+    except (OSError, ValueError):
+        pass
+
+
+def _local_tag_save():
+    try:
+        _LOCAL_TAG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _LOCAL_TAG_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_LOCAL_TAG_CACHE, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _LOCAL_TAG_FILE)
+    except OSError:
+        pass
+
+
+def _probe_tags(path: Path):
+    """파일 안에 박힌 제목·가수·길이를 ffprobe 로 읽어요."""
+    info = {}
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "format=duration:format_tags=title,artist,album",
+             "-of", "default=nw=1", str(path)],
+            capture_output=True, text=True, timeout=8)
+        for line in (out.stdout or "").splitlines():
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip().lower(), v.strip()
+            if not v:
+                continue
+            if k == "duration":
+                try:
+                    info["duration"] = round(float(v), 1)
+                except ValueError:
+                    pass
+            elif k in ("title", "artist", "album"):
+                info[k] = v[:120]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return info
+
+
+def _local_tag_bg(path: Path, key: str):
+    try:
+        info = _probe_tags(path)
+    except Exception:  # noqa: BLE001
+        info = {}
+    with _LOCAL_TAG_LOCK:
+        _LOCAL_TAG_CACHE[key] = info
+        _LOCAL_TAG_PENDING.discard(key)
+        _local_tag_save()
+
+
+def local_tag(path: Path):
+    """목록 응답은 기다리지 않아요 — 모르면 빈 값 주고 뒤에서 읽어 둬요."""
+    _local_tag_load()
+    try:
+        key = "%s|%d" % (path, int(path.stat().st_mtime))
+    except OSError:
+        return {}
+    with _LOCAL_TAG_LOCK:
+        if key in _LOCAL_TAG_CACHE:
+            return _LOCAL_TAG_CACHE[key] or {}
+        if key in _LOCAL_TAG_PENDING:
+            return {}
+        _LOCAL_TAG_PENDING.add(key)
+    threading.Thread(target=_local_tag_bg, args=(path, key), daemon=True).start()
+    return {}
+
+
+def _walk_audio(root: Path, depth: int):
+    """하위 폴더까지 훑되 숨김·캐시 폴더는 건너뛰어요."""
+    stack = [(root, 0)]
+    while stack:
+        d, lv = stack.pop()
+        try:
+            entries = sorted(d.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for p in entries:
+            if p.name.startswith(".") or p.name in ("cache", "_trash"):
+                continue
+            try:
+                if p.is_dir():
+                    if lv < depth:
+                        stack.append((p, lv + 1))
+                    continue
+            except OSError:
+                continue
+            if _usable(p):
+                yield p
+
+
+def _yt_stems():
+    try:
+        return {p.stem for p in YT_DIR.glob("*") if p.suffix.lower() in AUDIO_EXT}
+    except OSError:
+        return set()
+
+
+def _scan_local():
+    """시놀로지 음악 폴더에서 '직접 넣은 곡'만 골라요. (유튜브 받은 곡 사본은 빼요)"""
+    try:
+        st = LOCAL_MUSIC_DIR.stat()
+        key = "%d:%d" % (int(st.st_mtime), int(st.st_size))
+    except OSError:
+        return []
+    now = time.time()
+    with _LOCK:
+        c = _LOCAL_SCAN_CACHE
+        if c["rows"] and c["key"] == key and now - c["at"] < _LOCAL_SCAN_TTL:
+            return list(c["rows"])
+    yt = _yt_stems()
+    out = []
+    for p in _walk_audio(LOCAL_MUSIC_DIR, 3):
+        if p.stem in yt:
+            continue  # 유튜브로 이미 받아 둔 곡 — 같은 파일이 두 번 보이지 않게
+        meta = {}
+        side = p.with_suffix(".json")
+        if side.is_file():
+            try:
+                extra = json.loads(side.read_text(encoding="utf-8"))
+                if isinstance(extra, dict):
+                    meta.update(extra)
+            except (OSError, ValueError):
+                pass
+        title = meta.get("title") or ""
+        artist = meta.get("artist") or ""
+        dur = meta.get("duration") or 0
+        if not title or not artist or not dur:
+            tag = local_tag(p)
+            title = title or tag.get("title") or ""
+            artist = artist or tag.get("artist") or ""
+            dur = dur or tag.get("duration") or 0
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        row = {
+            "id": _track_id("l", p),
+            "scope": "l",
+            "kind": "custom",
+            "origin": "시놀로지",
+            "title": (title or p.stem.replace("_", " ").strip())[:90],
+            "name": p.name,
+            "artist": artist[:90],
+            "video_id": meta.get("video_id") or "",
+            "thumb": (meta.get("thumb") or meta.get("thumbnail") or "")[:400],
+            "icon": "\U0001F3A7",
+            "duration": dur or duration_fast(p),
+            "size": size,
+            "deletable": False,
+            "url": "/api/study/audio/stream?id=" + urllib.parse.quote(_track_id("l", p)),
+        }
+        try:
+            row.update(_music_meta_lib.apply_row(row))
+        except Exception:  # noqa: BLE001
+            pass
+        out.append(row)
+    with _LOCK:
+        _LOCAL_SCAN_CACHE.update({"at": now, "key": key, "rows": list(out)})
+    return out
+
+
+def list_tracks():
+    order = {"rain": 0, "piano": 1, "lofi": 2, "fire": 3}
+    builtin = _scan(BUILTIN_DIR, "b", "기본", False, BUILTIN_META)
+    builtin.sort(key=lambda t: order.get(Path(t.get("name", "")).stem, 9))
+    return (builtin, _scan(UPLOAD_DIR, "u", "내 음악", True),
+            _scan(NAS_DIR, "n", "NAS", True) + _scan_local(),
+            _scan(YT_DIR, "y", "YouTube", True),
+            _scan(BGM_DIR, "g", "추천 BGM", True), _scan(CHART_DIR, "c", "인기곡", True))
+
+
+def list_tracks_cached():
+    now = time.time()
+    with _LOCK:
+        data = _LIST_CACHE["data"]
+        ts = _LIST_CACHE["ts"]
+        refreshing = _LIST_CACHE.get("refreshing")
+    if data is None:
+        data = _load_list_disk()
+        if data is not None:
+            with _LOCK:
+                _LIST_CACHE["data"] = data
+                _LIST_CACHE["ts"] = now - 120  # 곰 바로 새로 고침 유도
+            ts = now - 120
+    if data is not None:
+        if now - ts > 60 and not refreshing:
+            with _LOCK:
+                _LIST_CACHE["refreshing"] = True
+            threading.Thread(target=_refresh_list_bg, daemon=True).start()
+        return data
+    return _refresh_list_bg()
+
+
+def _refresh_list_bg():
+    try:
+        tracks = list_tracks()
+        with _LOCK:
+            _LIST_CACHE["ts"] = time.time()
+            _LIST_CACHE["data"] = tracks
+        try:
+            _LIST_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            _LIST_CACHE_FILE.write_text(json.dumps(list(tracks), ensure_ascii=False), encoding="utf-8")
+        except (OSError, TypeError):
+            pass
+        return tracks
+    finally:
+        with _LOCK:
+            _LIST_CACHE["refreshing"] = False
+        try:
+            threading.Thread(target=cover_backfill, daemon=True).start()
+        except Exception:
+            pass
+
+
+def _load_list_disk():
+    try:
+        raw = json.loads(_LIST_CACHE_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, list) and len(raw) == 6:
+            return tuple(raw)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _invalidate():
+    with _LOCK:
+        _LIST_CACHE["data"] = None
+        _LIST_CACHE["ts"] = 0.0
+
+
+# ------------------------------------------------------------------ warmup (뒤에서 미리 받기)
+# 차트를 열면 100곡을 뒤에서 차례로 받아두고, 검색하면 결과 위 3곡을 받아둬요.
+# 누른 곡은 기다리지 않고 바로 받기 시작해요 (yt-save가 따로 받아요).
+_WARMUP = {"thread": None, "queue": [], "running": False}
+_WARMUP_LOCK = threading.Lock()
+
+
+def _warmup_state_file(date):
+    return DASHBOARD_DIR / "data" / ("music_warmup_%s.json" % date)
+
+
+def _warmup_load(date):
+    try:
+        raw = json.loads(_warmup_state_file(date).read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("items"), list):
+            return raw
+    except (OSError, ValueError):
+        pass
+    return {"date": date, "items": [], "started": "", "updated": ""}
+
+
+def _warmup_save(date, st):
+    try:
+        st["updated"] = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M:%S")
+        _warmup_state_file(date).write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+_BAD_CHANNEL = re.compile(r"news|뉴스|KNN|YTN|연합뉴스|iMBC|MBC연예|KBS뉴스|SBS뉴스|JTBC뉴스|트렌드|예능|스낵|연예|이슈|가십", re.I)
+_BAD_TITLE = re.compile(r"뉴스|그리팅|greeting|인터뷰|interview|속보|기자회견|예고편|티저|teaser|트렌드|리액션|reaction|분석|해설|입장발표|공식입장", re.I)
+
+
+def _is_music_result(title, channel):
+    # 노래가 아닌 것(뉴스·그리팅·인터뷰)은 빼요
+    if _BAD_CHANNEL.search(channel or ""):
+        return False
+    if _BAD_TITLE.search(title or ""):
+        return False
+    return True
+
+
+def _warmup_search_results(q):
+    # _yt_search와 같은 검색을 안쪽에서 바로 써요 (60분 기억장 공유, 실패하면 빈 목록)
+    key = (q or "").strip()[:120].lower()
+    hit = _SEARCH_CACHE.get(key)
+    if hit and time.time() - hit[0] < _SEARCH_TTL:
+        # 기억장에 남은 옛날 제목도 깨끗한 제목·태그로 다시 붙여요 (60분 지나면 새로 받아요).
+        return _yt_meta_rows(hit[1])
+    cmd = [YTDLP] + _yt_base() + ["--flat-playlist", "--dump-single-json", "ytsearch20:%s" % q]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        data = json.loads(out.stdout or "{}")
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return []
+    results = []
+    for e in (data.get("entries") or []):
+        if not e or not e.get("id"):
+            continue
+        dur = int(e.get("duration") or 0)
+        if e.get("live_status") in ("is_live", "is_upcoming"):
+            continue
+        if not _is_music_result(e.get("title") or "", e.get("channel") or e.get("uploader") or ""):
+            continue
+        thumbs = e.get("thumbnails") or []
+        thumb = ""
+        if thumbs:
+            thumb = thumbs[len(thumbs) // 2].get("url") or thumbs[-1].get("url") or ""
+        results.append({
+            "id": e.get("id"),
+            "title": (e.get("title") or "")[:120],
+            "channel": (e.get("channel") or e.get("uploader") or "")[:80],
+            "duration": dur,
+            "thumbnail": thumb,
+            "url": "https://www.youtube.com/watch?v=" + str(e.get("id")),
+            "cached": (YT_DIR / (str(e.get("id")) + ".m4a")).is_file(),
+        })
+        if len(results) >= 20:
+            break
+    if not results:
+        # 거른 뒤 아무것도 안 남으면 원래 목록을 그대로 써요 (검색이 비지 않게)
+        for e in (data.get("entries") or []):
+            if not e or not e.get("id"):
+                continue
+            dur = int(e.get("duration") or 0)
+            if e.get("live_status") in ("is_live", "is_upcoming"):
+                continue
+            thumbs = e.get("thumbnails") or []
+            thumb = ""
+            if thumbs:
+                thumb = thumbs[len(thumbs) // 2].get("url") or thumbs[-1].get("url") or ""
+            results.append({
+                "id": e.get("id"),
+                "title": (e.get("title") or "")[:120],
+                "channel": (e.get("channel") or e.get("uploader") or "")[:80],
+                "duration": dur,
+                "thumbnail": thumb,
+                "url": "https://www.youtube.com/watch?v=" + str(e.get("id")),
+                "cached": (YT_DIR / (str(e.get("id")) + ".m4a")).is_file(),
+            })
+            if len(results) >= 20:
+                break
+    _SEARCH_CACHE[key] = (time.time(), _yt_meta_rows(results))
+    _nas_cache_save_search()
+    return results
+
+
+_MR_RE = re.compile(r"(?:(?<![A-Za-z0-9])MR(?![A-Za-z0-9])|반주|노래방|karaoke|instrumental|인스트루멘탈|off\s*vocal|(?<![A-Za-z0-9])inst\.?(?![A-Za-z0-9]))", re.I)
+
+
+# ------------------------------------------------------------------ 검색 줄 세우기 (공식 먼저)
+# 유튜브가 주는 순서는 방송·모음이 먼저 올 때가 있어요. (박기영 검색 01:14)
+# 공식 음원·공식 영상을 먼저, 방송·모음·가사·커버·반주는 뒤로 다시 줄 세워요.
+_SEARCH_OFFICIAL_LABELS = ("smtown", "hybe labels", "jyp entertainment", "jyp",
+    "official yg", "yg entertainment", "starship", "stone music", "1thek",
+    "illit", "aespa", "newjeans", "ador", "belift lab", "pledis",
+    "source music", "brave entertainment", "brave girls", "cj e&m",
+    "kakao", "genie music", "dreamus", "interpark")
+_SEARCH_OFFICIAL_TITLE_RE = re.compile(r"official\s*(audio|mv|video)|\[MV\]|\(official|공식(\s*(음원|오디오|MV|M/V))?\)?\s*$", re.I)
+_SEARCH_BROADCAST_RE = re.compile(
+    r"열린\s*음악회|불후의명곡|복면가왕|가요무대|쇼\s*음악중심|인기가요|뮤직뱅크|"
+    r"딩고뮤직|딩고\s*뮤직|킬링보이스|미스터리\s*듀엣|비긴어게인|"
+    r"\bMBC\b|\bKBS\b|\bSBS\b|방송|열창|스케치북|sketchbook|페스티벌|festival", re.I)
+_SEARCH_COMPILATION_RE = re.compile(
+    r"모음|메들리|모음집|\.zip|BEST\s*\d|명곡\s*BEST|1시간|1hour|반복|loop|playlist|"
+    r"컴필레이션|compilation", re.I)
+_SEARCH_LYRICS_COVER_RE = re.compile(r"lyrics|가사|커버|cover", re.I)
+
+
+def _channel_is_official(ch):
+    # 가수 본인 채널·공식 레이블 채널인지 봐요. ([MV] 제목 보너스는 이런 채널에만 줘요.)
+    ch = (ch or "").lower()
+    if ch.endswith(" - topic"):
+        return True
+    if "official" in ch:
+        return True
+    return any(o in ch for o in _SEARCH_OFFICIAL_LABELS)
+
+
+def _search_score(r, query=""):
+    t = str(r.get("title") or "")
+    ch = str(r.get("channel") or "").lower()
+    score = 0
+    if r.get("official"):
+        score += 100
+    if _SEARCH_OFFICIAL_TITLE_RE.search(t):
+        # 제목에 [MV]만 달고 채널이 공식이 아니면 팬·리메이크일 수 있어요. 보너스 없음. (빅뱅 빼빼 7080 버전)
+        if "[MV]" in t.upper() and "OFFICIAL" not in t.upper() and not _channel_is_official(ch):
+            pass
+        else:
+            score += 80
+    if any(o in ch for o in _SEARCH_OFFICIAL_LABELS):
+        score += 40
+    if ch.endswith(" - topic"):
+        # 유튜브 공식 가수 채널(Topic)이에요. 공식 음원이에요.
+        score += 100
+    if "official" in ch:
+        score += 40
+    q = (query or "").strip().lower()
+    if q and ch and (ch == q or ch.startswith(q)):
+        # 가수 본인 채널에 올라온 영상이에요. (박기영 채널의 공식 음원)
+        # 방송 영상도 같은 채널에 있을 수 있는데, 방송 감점으로 상쇄돼요.
+        score += 30
+    if r.get("cached"):
+        score += 10
+    if _SEARCH_BROADCAST_RE.search(t):
+        score -= 40
+    if _SEARCH_COMPILATION_RE.search(t):
+        score -= 40
+    if _SEARCH_LYRICS_COVER_RE.search(t):
+        score -= 30
+    if _MR_RE.search(t):
+        score -= 40
+    if t.count("#") >= 2:
+        score -= 40
+    if re.search(r"이유\s*$", t):
+        score -= 30
+    d = int(r.get("duration") or 0)
+    if d > 900 or d <= 0:
+        score -= 40
+    elif d > 600:
+        score -= 20
+    elif d < 90:
+        score -= 20
+    return score
+
+
+def _rank_search_results(rows, query=""):
+    # 공식 먼저로 다시 줄 세워요. 동점이면 유튜브 순서를 그대로 둬요. (안정 정렬)
+    rows = list(rows or [])
+    rows.sort(key=lambda r: _search_score(r, query), reverse=True)
+    return rows
+
+
+def _pick_best_warmup(results):
+    # 반주(MR) 영상은 골라내요 — ASMR은 반주가 아니에요
+    pool = [r for r in (results or []) if not _MR_RE.search(r.get("title") or "")]
+    if not pool:
+        pool = results or []
+    # 이미 받아둔 곡을 가장 먼저, 공식 영상 다음, 가사·라이브·모음은 뒤로
+    bad = re.compile(r"1시간|반복|모음|1 hour|loop|playlist", re.I)
+    _OFFICIAL = ("smtown", "hybe labels", "jyp entertainment", "jyp", "official yg",
+                 "yg entertainment", "starship", "stone music", "1thek", "illit",
+                 "aespa", "newjeans", "ador", "belift lab", "pledis", "source music",
+                 "brave entertainment", "brave girls")
+    best = None
+    best_score = -1e9
+    for r in pool:
+        score = 0
+        if r.get("cached"):
+            score += 50
+        _ch = (r.get("channel") or "").lower()
+        if any(o in _ch for o in _OFFICIAL):
+            score += 40
+        if "official" in _ch:
+            # 공식 채널 이름이에요. (예: officialbigbang)
+            score += 40
+        if _ch.endswith(" - topic"):
+            # 유튜브 공식 가수 채널(Topic)이에요. 공식 음원이에요.
+            score += 40
+        if re.search(r"official\s*(audio|mv|video)", (r.get("title") or ""), re.I):
+            score += 20
+        if re.search(r"\[MV\]", (r.get("title") or ""), re.I):
+            # [MV] 보너스는 공식 채널에만 줘요. (빅뱅 빼빼 7080 버전)
+            if _channel_is_official(_ch):
+                score += 15
+        if re.search(r"lyrics|가사", (r.get("title") or ""), re.I):
+            score -= 10
+        if bad.search(r.get("title") or ""):
+            score -= 30
+        d = int(r.get("duration") or 0)
+        if d > 600 or d <= 0:
+            score -= 20
+        if score > best_score:
+            best_score, best = score, r
+    return best
+
+
+def _warmup_ensure(vid):
+    # 이미 있으면 끝, 없으면 받고 끝날 때까지 기다려요 (최대 5분)
+    f = YT_DIR / (vid + ".m4a")
+    if f.is_file() and f.stat().st_size > 20000:
+        return True, ""
+    job = _JOBS.get(vid)
+    if not job or job.get("state") in ("done", "error"):
+        _JOBS[vid] = {"state": "starting", "pct": 0, "started": time.time()}
+        threading.Thread(target=_yt_worker, args=(vid,), daemon=True).start()
+    t0 = time.time()
+    while time.time() - t0 < 300:
+        j = _JOBS.get(vid) or {}
+        if j.get("state") == "done":
+            return True, ""
+        if j.get("state") == "error":
+            return False, str(j.get("error") or "")[:120]
+        if f.is_file() and f.stat().st_size > 20000:
+            return True, ""
+        time.sleep(1.0)
+    return False, "timeout"
+
+
+def _warmup_enqueue(date, items):
+    st = _warmup_load(date)
+    done_keys = {(date, r.get("rank"), r.get("kind")) for r in st["items"] if r.get("state") == "done"}
+    with _WARMUP_LOCK:
+        queued_keys = {(i.get("date"), i.get("rank"), i.get("kind")) for i in _WARMUP["queue"]}
+        added = 0
+        for it in items:
+            key = (date, it.get("rank"), it.get("kind"))
+            if key in done_keys or key in queued_keys:
+                continue
+            _WARMUP["queue"].append({"date": date, "rank": it.get("rank"), "kind": it.get("kind"),
+                                     "title": it.get("title", ""), "artist": it.get("artist", ""),
+                                     "videoId": it.get("videoId") or ""})
+            added += 1
+        if _WARMUP["queue"] and not _WARMUP["running"]:
+            _WARMUP["running"] = True
+            threading.Thread(target=_warmup_worker, daemon=True).start()
+    return added
+
+
+def _warmup_worker():
+    while True:
+        with _WARMUP_LOCK:
+            if not _WARMUP["queue"]:
+                _WARMUP["running"] = False
+                return
+            item = _WARMUP["queue"].pop(0)
+        date = item["date"]
+        st = _warmup_load(date)
+        rec = None
+        for r in st["items"]:
+            if r.get("rank") == item.get("rank") and r.get("kind") == item.get("kind"):
+                rec = r
+                break
+        if rec is None:
+            rec = {"rank": item.get("rank"), "kind": item.get("kind"), "title": item.get("title", ""),
+                   "artist": item.get("artist", ""), "videoId": item.get("videoId") or "",
+                   "state": "queued", "error": ""}
+            st["items"].append(rec)
+        if rec.get("state") == "done":
+            _warmup_save(date, st)
+            continue
+        rec["state"] = "working"
+        _warmup_save(date, st)
+        vid = item.get("videoId") or rec.get("videoId") or ""
+        if not vid:
+            q = ((item.get("title") or "") + " " + (item.get("artist") or "")).strip()
+            best = _pick_best_warmup(_warmup_search_results(q))
+            vid = (best or {}).get("id") or ""
+            if vid:
+                rec["videoId"] = vid
+        if not vid:
+            rec["state"] = "failed"
+            rec["error"] = "not found"
+            _warmup_save(date, st)
+            continue
+        ok, err = _warmup_ensure(vid)
+        rec["state"] = "done" if ok else "failed"
+        rec["error"] = "" if ok else err
+        _warmup_save(date, st)
+
+
+def _warmup_chart(h, date):
+    date = re.sub(r"[^0-9]", "", date or "")[:8]
+    if not re.fullmatch(r"\d{8}", date):
+        return _send_json(h, {"ok": False, "error": "bad date"}, 400)
+    chart_file = DASHBOARD_DIR / "data" / ("music_chart_%s.json" % date)
+    items = []
+    try:
+        d = json.loads(chart_file.read_text(encoding="utf-8"))
+        for it in (d.get("items") or []):
+            items.append({"rank": it.get("rank"), "kind": "chart",
+                          "title": it.get("title", ""), "artist": it.get("artist", "")})
+    except (OSError, ValueError):
+        return _send_json(h, {"ok": False, "error": "no chart file"}, 404)
+    added = _warmup_enqueue(date, items)
+    try:
+        _warmup_quick()
+    except Exception:  # noqa: BLE001
+        pass
+    return _send_json(h, {"ok": True, "date": date, "queued": added, "total": len(items)})
+
+
+def _warmup_quick():
+    # 빨리 가기 날짜(저번주·저번달·작년) + 내 플리 곡을 뒤에서 미리 받아둬요.
+    # 차트 탭을 열 때마다 같이 돌려서, 저번주·저번달을 눌렀을 때 딜레이가 없어요.
+    import calendar as _cal
+    from datetime import timedelta
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    dates = []
+    dates.append((today - timedelta(days=7)).strftime("%Y%m%d"))
+    try:
+        y, m = today.year, today.month - 1
+        if m < 1:
+            y, m = y - 1, 12
+        d = min(today.day, _cal.monthrange(y, m)[1])
+        dates.append("%04d%02d%02d" % (y, m, d))
+    except (ValueError, OverflowError):
+        pass
+    try:
+        dates.append(today.replace(year=today.year - 1).strftime("%Y%m%d"))
+    except ValueError:
+        pass
+    out = {"dates": {}, "playlist": 0}
+    for dt in dates:
+        chart_file = DASHBOARD_DIR / "data" / ("music_chart_%s.json" % dt)
+        items = []
+        try:
+            d = json.loads(chart_file.read_text(encoding="utf-8"))
+            for it in (d.get("items") or []):
+                items.append({"rank": it.get("rank"), "kind": "chart",
+                              "title": it.get("title", ""), "artist": it.get("artist", "")})
+        except (OSError, ValueError):
+            out["dates"][dt] = {"ok": False, "error": "no chart file"}
+            continue
+        added = _warmup_enqueue(dt, items)
+        out["dates"][dt] = {"ok": True, "queued": added, "total": len(items)}
+    try:
+        vids = []
+        for it in _playlist_load().get("items", []):
+            vid = re.sub(r"[^A-Za-z0-9_-]", "", str(it.get("video_id") or ""))
+            if vid:
+                vids.append(vid)
+        if vids:
+            items = [{"rank": None, "kind": "playlist:" + v, "title": "", "artist": "", "videoId": v} for v in vids]
+            out["playlist"] = _warmup_enqueue(today.strftime("%Y%m%d"), items)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _warmup_search(h, query):
+    ids = [re.sub(r"[^A-Za-z0-9_-]", "", v) for v in (query.get("ids") or [""])[0].split(",")]
+    ids = [v for v in ids if v][:5]
+    if not ids:
+        return _send_json(h, {"ok": False, "error": "no ids"}, 400)
+    today = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
+    items = [{"rank": None, "kind": "search:" + v, "title": "", "artist": "", "videoId": v} for v in ids]
+    added = _warmup_enqueue(today, items)
+    return _send_json(h, {"ok": True, "queued": added})
+
+
+def _warmup_status(h, date):
+    date = re.sub(r"[^0-9]", "", date or "")[:8]
+    if not re.fullmatch(r"\d{8}", date):
+        return _send_json(h, {"ok": False, "error": "bad date"}, 400)
+    st = _warmup_load(date)
+    with _WARMUP_LOCK:
+        queued = len(_WARMUP["queue"])
+        running = _WARMUP["running"]
+    # 차트 탭에 보여주는 숫자예요. 검색으로 받아둔 곡(search:...)은 차트 곡이 아니라서 빼고 세요.
+    _chart_rows = [r for r in st["items"] if r.get("kind") == "chart"]
+    done = sum(1 for r in _chart_rows if r.get("state") == "done")
+    failed = [r for r in _chart_rows if r.get("state") == "failed"]
+    working = [r for r in _chart_rows if r.get("state") == "working"]
+    _resolved = {}
+    for _r in _chart_rows:
+        if _r.get("state") == "done" and _r.get("videoId") and _r.get("rank") is not None:
+            _resolved[str(_r.get("rank"))] = _r.get("videoId")
+    return _send_json(h, {"ok": True, "date": date, "total": len(_chart_rows),
+                          "done": done, "failed": len(failed), "queued": queued,
+                          "running": running, "working": working, "failed_items": failed,
+                          "resolved": _resolved})
+
+
+def _all_tracks():
+    b, u, n, y, g, c = list_tracks_cached()
+    return b + u + n + y + g + c
+
+
+def _find_track(tid: str):
+    for t in _all_tracks():
+        if t["id"] == tid:
+            return t
+    return None
+
+
+def _resolve_in(tracks, tid):
+    for t in tracks:
+        if t["id"] != tid:
+            continue
+        d = {"b": BUILTIN_DIR, "u": UPLOAD_DIR, "n": NAS_DIR, "y": YT_DIR,
+             "g": BGM_DIR, "c": CHART_DIR, "l": LOCAL_MUSIC_DIR}.get(t["scope"])
+        if not d:
+            continue
+        if t["scope"] == "l":
+            for p in _walk_audio(d, 3):
+                if _track_id(t["scope"], p) == tid:
+                    return p, t
+            continue
+        for p in d.glob("*"):
+            if p.is_file() and p.suffix.lower() in AUDIO_EXT and _track_id(t["scope"], p) == tid:
+                return p, t
+    return None, None
+
+
+def _resolve_path(tid: str):
+    found = _resolve_in(_all_tracks(), tid)
+    if found[0] is not None:
+        return found
+    # 목록에 아직 안 오른 따끈한 곡은 그 곡 폴더만 바로 다시 훑어요 (받자마자 틀 수 있게)
+    scope = (tid or "").split(":")[0]
+    sdir = {"b": BUILTIN_DIR, "u": UPLOAD_DIR, "n": NAS_DIR, "y": YT_DIR,
+            "g": BGM_DIR, "c": CHART_DIR, "l": LOCAL_MUSIC_DIR}.get(scope)
+    if not sdir:
+        return None, None
+    try:
+        fresh = _scan_local() if scope == "l" else _scan(sdir, scope, "", True)
+    except Exception:
+        return None, None
+    return _resolve_in(fresh, tid)
+
+
+# ------------------------------------------------------------------ playlist
+def _playlist_load():
+    try:
+        d = json.loads(PLAYLIST_FILE.read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("items"), list):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"items": []}
+
+
+def _playlist_save(d):
+    PLAYLIST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PLAYLIST_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, PLAYLIST_FILE)
+
+
+def playlist_items():
+    d = _playlist_load()
+    out = []
+    for it in d.get("items", []):
+        vid = re.sub(r"[^A-Za-z0-9_-]", "", str(it.get("video_id") or ""))
+        if not vid:
+            continue
+        f = YT_DIR / (vid + ".m4a")
+        cached = f.is_file() and f.stat().st_size > 20000
+        row = {"video_id": vid, "title": (it.get("title") or vid)[:120],
+               "channel": (it.get("channel") or "")[:80],
+               "duration": int(it.get("duration") or 0),
+               "thumbnail": it.get("thumbnail") or "", "cached": cached}
+        try:
+            _mi = _music_meta_lib.apply_row({"video_id": vid, "title": row["title"],
+                                             "channel": row["channel"]})
+            row["title"] = _mi.get("title") or row["title"]
+            row["channel"] = _mi.get("artist") or row["channel"]
+            row["tag"] = _mi.get("tag") or ""
+            row["tags"] = _mi.get("tags") or []
+            row["official"] = bool(_mi.get("official"))
+        except Exception:
+            _mi = {}
+        if cached:
+            row["track"] = {
+                "id": _track_id("y", f), "scope": "y", "origin": "YouTube", "kind": "yt",
+                "title": (_mi.get("title") or it.get("title") or vid)[:90],
+                "artist": (_mi.get("artist") or it.get("channel") or "YouTube")[:90],
+                "tag": _mi.get("tag") or "", "official": bool(_mi.get("official")),
+                "tags": _mi.get("tags") or [],
+                "icon": "▶️", "duration": duration_of(f), "size": f.stat().st_size,
+                "video_id": vid, "deletable": True,
+                "url": "/api/study/audio/stream?id=" + urllib.parse.quote(_track_id("y", f))}
+        out.append(row)
+    return out
+
+
+# ------------------------------------------------------------------- handler
+
+_LYR_CACHE = {}
+_LYR_CACHE_MAX = 300
+_nas_cache_load_lyr()
+
+def _clean_lyr_text(s):
+    s = str(s or "")
+    s = re.sub(r"[\[\(](?:official|mv|m\/v|lyrics?|\uac00\uc0ac|audio|teaser|live|remix|remaster)[^\]\)]*[\]\)]", " ", s, flags=re.I)
+    s = re.sub(r"\s*[|\/]\s*(?:official|mv|m\/v|lyrics?|\uac00\uc0ac|audio|teaser|live)\b.*$", "", s, flags=re.I)
+    s = re.sub(r"\[[^\]]*(?:official|mv|m/v|lyrics?|가사|audio|teaser|live|remix|remaster)[^\]]*\]", " ", s, flags=re.I)
+    s = re.sub(r"\([^()]*\b(?:official|mv|m/v|lyrics?|가사|audio|teaser|live|remix|remaster)\b[^()]*\)", " ", s, flags=re.I)
+    # 따옴표 안이 진짜 제목이에요 ("NewJeans (뉴진스) 'Hype Boy' Official MV" → Hype Boy)
+    m = re.search(r"'([^']{2,})'", s)
+    if m:
+        s = m.group(1).strip()
+    # "(Performance ver.1)" 같은 덧붙임, 맨몸 Official MV 빼기
+    s = re.sub(r"\s*\([^()]*\b(?:ver\.?|version|performance|live|remix|remaster|official)\b[^()]*\)", " ", s, flags=re.I)
+    s = re.sub(r"\s*\bOfficial\s+(MV|Audio|Video)\b", " ", s, flags=re.I)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return s
+
+def _lyr_fetch(url, timeout=10):
+    req = urllib.request.Request(url, headers={"User-Agent": "MuseWave/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _parse_lrc(s):
+    """[분:초.소수] 줄이 있는 가사를 (초, 글자) 목록으로 바꿔요."""
+    out = []
+    for line in (s or "").splitlines():
+        m = re.match(r"\s*\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$", line)
+        if not m:
+            continue
+        try:
+            t = int(m.group(1)) * 60 + float(m.group(2))
+        except ValueError:
+            continue
+        _txt = (m.group(3) or "").strip()
+        if not _txt:
+            continue
+        if _txt.startswith("[") and _txt.endswith("]"):
+            continue
+        if re.match(r"^(verse|chorus|bridge|intro|outro|pre-chorus|hook|interlude)\b", _txt, re.I):
+            continue
+        out.append([round(t, 2), _txt])
+    return sorted(out)
+
+
+def _clean_lyr_lines(s):
+    # 글자만 있는 가사에서 머리말·[Verse 1]·빈 줄을 빼요
+    out = []
+    for line in (s or "").splitlines():
+        t = line.strip()
+        if not t:
+            continue
+        if t.startswith("[") and t.endswith("]"):
+            continue
+        if re.match(r"^(verse|chorus|bridge|intro|outro|pre-chorus|hook|interlude)\b", t, re.I):
+            continue
+        out.append(t)
+    return "\n".join(out)
+
+
+def _lyr_hangul_count(s):
+    # 한글 음절 수 세기
+    return sum(1 for ch in (s or "") if "가" <= ch <= "힣")
+
+
+def _lyr_latin_count(s):
+    # 영어 글자 수 세기
+    return sum(1 for ch in (s or "") if ("A" <= ch <= "Z") or ("a" <= ch <= "z"))
+
+
+def _lyr_is_romanized(s):
+    # 로마자 가사인지: 영어 글자는 많은데 한글이 거의 없으면 로마자로 봐요
+    return _lyr_latin_count(s) >= 30 and _lyr_hangul_count(s) < 10
+
+
+def _lyr_has_hangul(s):
+    # 한글이 충분히 있는지 (한글 가사인지)
+    return _lyr_hangul_count(s) >= 30
+
+
+def _lyr_core_title(title):
+    # 제목에서 괄호 안 말을 빼요 (노래가 한글 노래인지 볼 때 써요)
+    t = re.sub(r"\s*\([^()]*\)", "", title or "").strip()
+    t = re.sub(r"\s*\[[^\]]*\]", "", t).strip()
+    return t
+
+
+def _lyr_variants(artist, title):
+    """가사 곳에 물어볼 이름 여러 가지. 괄호 안 말(영어 이름·부제)을 빼거나, 영어 이름을 따로 써 봐요.
+    '가수 - 제목'처럼 제목 앞에 가수 이름이 붙었으면, 제목만 따로 쓰고 가수 이름도 따로 써 봐요."""
+    arts = []
+    for a in (artist or "").split("|"):
+        a = a.strip()
+        if a and a not in arts:
+            arts.append(a)
+    # 영어·한글 다른 이름도 같이 써 봐요 (샤이니=SHINee, 방탄소년단=BTS)
+    for a in list(arts):
+        for grp in _LYR_ARTIST_ALIAS:
+            if a.lower() in grp:
+                for cand in grp:
+                    if cand and cand not in arts:
+                        arts.append(cand)
+    t0 = (title or "").strip()
+    # 제목이 '가수 - 제목' 꼴이면, 앞부분(가수)에서도 이름을 뽑아요
+    if " - " in t0:
+        head = t0.split(" - ", 1)[0].strip()
+        m0 = re.search(r"\(([^()]*)\)", head)
+        before0 = re.sub(r"\s*\([^()]*\)", "", head).strip()
+        inside0 = m0.group(1).strip() if m0 else ""
+        for cand in (before0, inside0):
+            if cand and cand not in arts:
+                arts.append(cand)
+    base_art = arts[0] if arts else ""
+    m = re.search(r"\(([^()]*)\)", base_art)
+    if m:
+        before = re.sub(r"\s*\([^()]*\)", "", base_art).strip()
+        inside = m.group(1).strip()
+        for cand in (before, inside):
+            if cand and cand not in arts:
+                arts.append(cand)
+    titles = []
+    if t0:
+        titles.append(t0)
+    core = re.sub(r"\s*\([^()]*\)", "", t0).strip()
+    if core and core not in titles:
+        titles.append(core)
+    core2 = re.sub(r"\s*\[[^\]]*\]", "", core).strip()
+    if core2 and core2 not in titles:
+        titles.append(core2)
+    # '가수 - 제목'에서 제목만 따로 써 봐요 (LRCLIB는 제목만으로 찾아요)
+    if " - " in t0:
+        tail = t0.split(" - ", 1)[1].strip()
+        tail = re.sub(r"\s*\([^()]*\)", "", tail).strip()
+        tail = re.sub(r"\s*\[[^\]]*\]", "", tail).strip()
+        if tail and tail not in titles:
+            titles.append(tail)
+    return arts, titles
+
+
+def _lyr_title_match(want, got):
+    """제목이 같은 곡인지 봐요. 괄호·부호를 빼고, 똑같은 제목이면 같은 곡으로 쳐요.
+    'BLUE'와 'Blue Blue'처럼 제목이 다른 곡은 같은 곡으로 치지 않아요
+    (한쪽이 다른 쪽에 들어만 가도 다른 곡이에요).
+    다만 리마스터·어쿠스틱 같은 버전 말만 더 붙은 제목은 같은 곡으로 쳐요."""
+    _VER_WORDS = {"remaster", "remastered", "remix", "acoustic", "live", "ver", "version",
+                  "instrumental", "inst", "mr", "edit", "radio", "album", "single", "deluxe",
+                  "explicit", "clean", "demo", "reprise", "part", "pt"}
+    def norm(x):
+        x = (x or "").lower()
+        x = re.sub(r"\s*\([^()]*\)", "", x)
+        x = re.sub(r"\s*\[[^\]]*\]", "", x)
+        x = re.sub(r"[^0-9a-z가-힣]+", " ", x)
+        return re.sub(r"\s+", " ", x).strip()
+    w, g = norm(want), norm(got)
+    if not w or not g:
+        return False
+    if w == g:
+        return True
+    # 한쪽이 다른 쪽에 버전 말만 더 붙은 제목이면 같은 곡으로 쳐요
+    for short, long_ in ((w, g), (g, w)):
+        if long_.startswith(short + " "):
+            rest = long_[len(short) + 1:].split()
+            if rest and all(tok in _VER_WORDS or tok.isdigit() for tok in rest):
+                return True
+    return False
+
+
+_LYR_ARTIST_ALIAS = (
+    {"방탄소년단", "bts"},
+    {"블랙핑크", "blackpink"},
+    {"아이브", "ive"},
+    {"르세라핌", "lesserafim"},
+    {"세븐틴", "seventeen"},
+    {"트와이스", "twice"},
+    {"뉴진스", "newjeans"},
+    {"에스파", "aespa"},
+    {"엔시티", "nct"},
+    {"스트레이키즈", "straykids"},
+    {"투모로우바이투게더", "txt"},
+    {"엔하이픈", "enhypen"},
+    {"빅뱅", "bigbang"},
+    {"샤이니", "shinee"},
+    {"소녀시대", "girlsgeneration", "snsd"},
+    {"엑소", "exo"},
+    {"레드벨벳", "redvelvet"},
+    {"마마무", "mamamoo"},
+)
+
+def _lyr_artist_match(want, got):
+    """가수가 같은지 봐요. 영어·한글 이름이 달라도 같은 가수면 같은 가수로 쳐요.
+    (방탄소년단=BTS처럼 다른 이름으로 부르는 가수도 있어요.)
+    제목만 같고 가수가 다르면 다른 곡이에요 (다이너마이트: 방탄소년단 말고 샤이니 곡이 있어요)."""
+    _ALIAS = (
+        {"방탄소년단", "bts"},
+        {"블랙핑크", "blackpink"},
+        {"아이브", "ive"},
+        {"르세라핌", "lesserafim"},
+        {"세븐틴", "seventeen"},
+        {"트와이스", "twice"},
+        {"뉴진스", "newjeans"},
+        {"에스파", "aespa"},
+        {"엔시티", "nct"},
+        {"스트레이키즈", "straykids"},
+        {"투모로우바이투게더", "txt"},
+        {"엔하이픈", "enhypen"},
+        {"빅뱅", "bigbang"},
+        {"샤이니", "shinee"},
+        {"소녀시대", "girlsgeneration", "snsd"},
+        {"엑소", "exo"},
+        {"레드벨벳", "redvelvet"},
+        {"마마무", "mamamoo"},
+    )
+
+    def tokens(x):
+        x = (x or "").lower()
+        x = re.sub(r"\s*\([^()]*\)", "", x)
+        x = re.sub(r"[^0-9a-z가-힣]+", " ", x)
+        return [t for t in re.sub(r"\s+", " ", x).split(" ") if t]
+
+    def same(a, b):
+        if a == b or a in b or b in a:
+            return True
+        for grp in _ALIAS:
+            if a in grp and b in grp:
+                return True
+        return False
+
+    wt, gt = tokens(want), tokens(got)
+    if not wt or not gt:
+        return False
+    return any(same(a, b) for a in wt for b in gt)
+
+def _lyr_search_lrclib(artist, title, duration=None):
+    """LRCLIB 넓게 찾기(/api/search). 딱 맞는 이름이 없어도 비슷한 이름을 찾아줘요.
+    한글 가사가 있는 것을 먼저 골라요 (로마자 가사보다 한글 가사가 먼저).
+    duration(틀고 있는 곡 길이, 초)이 있으면 그 길이와 가장 가까운 가사를 먼저 골라요
+    (롤린처럼 원본·새 버전·댄스 버전이 따로 있을 때, 버전 맞는 가사가 와요)."""
+    try:
+        # 길이가 있으면, 괄호 뺀 제목으로도 찾아봐요 (새 버전·댄스 버전이 따로 있을 때)
+        # "롤린 (Rollin')"으로 찾으면 198초짜리만 나오고, "롤린"으로 찾아야 새 버전 202초가 나와요.
+        queries = [(artist, title)]
+        if duration and artist:
+            core = re.sub(r"\s*\([^()]*\)", "", title or "").strip()
+            core = re.sub(r"\s*\[[^\]]*\]", "", core).strip()
+            if core and core != (title or "").strip():
+                queries.append((artist, core))
+        cands = []
+        for (qa, qt) in queries:
+            u = ("https://lrclib.net/api/search?artist_name=" + urllib.parse.quote(qa)
+                 + "&track_name=" + urllib.parse.quote(qt))
+            d = _lyr_fetch(u, timeout=8)
+            if not isinstance(d, list):
+                continue
+            for x in d:
+                plain = (x.get("plainLyrics") or "").strip()
+                if not plain:
+                    continue
+                if not _lyr_title_match(qt, x.get("trackName") or ""):
+                    continue
+                if qa and not _lyr_artist_match(qa, x.get("artistName") or ""):
+                    continue
+                synced = (x.get("syncedLyrics") or "").strip()
+                try:
+                    dur = float(x.get("duration") or 0) or 0
+                except Exception:
+                    dur = 0
+                cands.append((plain, synced, dur))
+        if cands:
+            # 한글 가사 먼저, 시간 정보 있는 것 먼저, 틀고 있는 곡 길이와 가까운 것 먼저
+            def _cands_key(c):
+                hang = 1 if _lyr_has_hangul(c[0]) else 0
+                sync = 1 if c[1] else 0
+                dscore = 0
+                if duration and c[2]:
+                    dscore = -abs(c[2] - duration)
+                return (hang, sync, dscore)
+            cands.sort(key=_cands_key, reverse=True)
+            plain, synced = cands[0][0], cands[0][1]
+            return plain, synced, "lrclib-search"
+        return "", "", ""
+    except Exception:
+        return "", "", ""
+
+
+def _parse_vtt(text):
+    # VTT 자막을 [초, 글자] 목록으로 바꿔요 ([음악]·빈 줄 빼고)
+    out = []
+    cur_t = None
+    buf = []
+
+    def flush():
+        nonlocal cur_t, buf
+        if cur_t is None or not buf:
+            return
+        t = " ".join(buf).strip()
+        t = re.sub(r"<[^>]+>", " ", t)
+        t = re.sub(r"\[\s*(음악|노래|music|song|박수|웃음|applause|laughter)\s*\]", " ", t, flags=re.I)
+        t = re.sub(r"\s+", " ", t).strip()
+        if t:
+            out.append([cur_t, t])
+        cur_t = None
+        buf = []
+
+    for line in (text or "").splitlines():
+        line = line.strip()
+        m = re.match(r"(\d+):(\d+):(\d+(?:\.\d+)?)\s*-->", line)
+        if m:
+            flush()
+            cur_t = round(int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)), 2)
+            continue
+        if not line or line == "WEBVTT" or line.startswith("NOTE") or line.startswith("Kind:") or line.startswith("Language:"):
+            continue
+        if re.match(r"^\d+$", line):
+            continue
+        buf.append(line)
+    flush()
+    return out
+
+
+def _lyr_subs(artist, title):
+    # 두 곳에 가사가 없을 때만: 틀고 있는 영상의 한국어 자동 자막을 가사로 써요
+    try:
+        q = ((artist or "") + " " + (title or "")).strip()
+        if not q:
+            return "", [], ""
+        res = _warmup_search_results(q)
+        best = _pick_best_warmup(res)
+        if not best or not best.get("id"):
+            return "", [], ""
+        vid = str(best["id"])
+        tmp = "/tmp/mw_subs_%s" % re.sub(r"[^A-Za-z0-9_-]", "", vid)
+        os.makedirs(tmp, exist_ok=True)
+        try:
+            cmd = [YTDLP] + _yt_base() + ["--write-auto-sub", "--write-sub",
+                  "--sub-lang", "ko", "--sub-format", "vtt",
+                  "--skip-download", "-o", tmp + "/%(id)s",
+                  "https://www.youtube.com/watch?v=" + vid]
+            subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            vtt = None
+            for f in sorted(Path(tmp).glob("*.ko.vtt")):
+                vtt = f
+                break
+            if vtt is None:
+                return "", [], ""
+            lines = _parse_vtt(vtt.read_text(encoding="utf-8", errors="replace"))
+            if len(lines) < 5:
+                return "", [], ""
+            plain = "\n".join(x[1] for x in lines)
+            lrc = "\n".join("[%02d:%05.2f]%s" % (int(x[0]) // 60, x[0] % 60, x[1]) for x in lines)
+            return plain, lrc, "youtube-subs"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    except Exception:
+        return "", [], ""
+
+
+
+def _lyr_first_real(syn):
+    # 시간 있는 가사에서 진짜 첫 줄 시간 (빈 줄·음표만 있는 줄 빼고)
+    try:
+        for it in (syn or []):
+            t = it[0]
+            tx = str(it[1] if len(it) > 1 else "").strip()
+            tx2 = (tx.replace("♩", "").replace("♪", "").replace("♫", "")
+                     .replace("♬", "").replace("·", "").replace("…", "").strip())
+            if isinstance(t, (int, float)) and t == t and tx2:
+                return float(t)
+    except Exception:
+        pass
+    return None
+
+
+def _lyr_maybe_shift(artist, title, syn, duration, source):
+    # 가사 버전이 음원보다 짧아서(앞에 간주가 길어서) 싱크가 어긋나면,
+    # 유튜브 자막 첫 줄 시간으로 얼마나 밀렸는지 재서 가사 시간을 밀어요.
+    # 밀었으면 (민 목록, 밀린 초)를, 못 밀면 None을 돌려줘요.
+    # (자막 가사는 이미 영상 시간에 맞아서 안 밀어요. 로마자·글자만 가사도 안 밀어요.)
+    try:
+        if not syn or not duration:
+            return None
+        if not (source or "").startswith("lrclib"):
+            return None
+        times = []
+        for it in syn:
+            try:
+                t = float(it[0])
+                if t == t and t >= 0:
+                    times.append(t)
+            except Exception:
+                continue
+        if not times:
+            return None
+        first_lyr = _lyr_first_real(syn)
+        if first_lyr is None:
+            return None
+        last_lyr = max(times)
+        if duration - last_lyr <= 10:
+            return None
+        _plain, lrc, _src = _lyr_subs(artist, title)
+        if not lrc:
+            return None
+        sub = _parse_lrc(lrc)
+        first_sub = _lyr_first_real(sub)
+        if first_sub is None:
+            return None
+        off = round(first_sub - first_lyr, 2)
+        if off < 5 or off > 60:
+            return None
+        if last_lyr + off > duration + 5:
+            return None
+        out = [[round(float(t) + off, 2), tx] for t, tx in syn]
+        return (out, off)
+    except Exception:
+        return None
+
+
+def _lyr_measure_offset(artist, title, duration):
+    """자막 첫 줄과 가사 첫 줄을 비교해서 밀린 초를 재요.
+
+    (밀린 초, 상태)를 돌려줘요. 상태: "ok"(밀림 있음) / "zero"(이미 맞음) / "no"(못 잼).
+    """
+    try:
+        if not artist or not title or not duration:
+            return (None, "no")
+        _plain, _syn_txt, _src = _lyr_search_lrclib(artist, title, duration)
+        if not _syn_txt or not (_src or "").startswith("lrclib"):
+            return (None, "no")
+        _syn = _parse_lrc(_syn_txt)
+        if not _syn:
+            return (None, "no")
+        _times = []
+        for _it in _syn:
+            try:
+                _t = float(_it[0])
+                if _t == _t and _t >= 0:
+                    _times.append(_t)
+            except Exception:
+                continue
+        if not _times:
+            return (None, "no")
+        _first_lyr = _lyr_first_real(_syn)
+        if _first_lyr is None:
+            return (None, "no")
+        _last_lyr = max(_times)
+        if duration - _last_lyr <= 10:
+            return (0, "zero")
+        _plain2, _lrc, _src2 = _lyr_subs(artist, title)
+        if not _lrc:
+            return (None, "no")
+        _sub = _parse_lrc(_lrc)
+        _first_sub = _lyr_first_real(_sub)
+        if _first_sub is None:
+            return (None, "no")
+        _off = round(_first_sub - _first_lyr, 2)
+        if 5 <= _off <= 60 and _last_lyr + _off <= duration + 5:
+            return (_off, "ok")
+        return (None, "no")
+    except Exception:
+        return (None, "no")
+
+
+def _lyr_measure_offset_bg(artist, title, duration):
+    """받은 곡의 가사 밀림을 뒤에서 재서 노래 정보에 저장해요. (받을 때 한 번만.)"""
+    try:
+        if not artist or not title or not duration:
+            return
+        try:
+            _bf = _music_meta_lib.lookup_by_title(title, artist, duration)
+            if _bf:
+                _a = str(_bf.get("artist") or "")
+                _t = str(_bf.get("title") or "")
+                if _a:
+                    artist = _a
+                if _t:
+                    title = _t
+        except Exception:
+            pass
+        _off, _st = _lyr_measure_offset(artist, title, duration)
+        if _st in ("ok", "zero"):
+            try:
+                _music_meta_lib.set_lyrics_offset(artist, title, _off, duration)
+            except Exception:
+                pass
+        else:
+            try:
+                _music_meta_lib.mark_lyrics_offset_unmeasurable(artist, title, duration)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _lyrics(h, artist, title, duration=None):
+    try:
+        duration = float(duration or 0) or None
+    except Exception:
+        duration = None
+    artist = _clean_lyr_text(artist)[:80]
+    title = _clean_lyr_text(title)[:120]
+    if not title:
+        return _send_json(h, {"ok": False, "error": "bad_request"}, 400)
+    # 백필 파일에 있는 깨끗한 가수·제목으로 가사를 가져와요 (롤린처럼 버전이 여러 개면
+    # 틀고 있는 곡 길이와 맞는 쪽을 골라요). 못 찾으면 받은 이름 그대로 써요.
+    try:
+        _bf = _music_meta_lib.lookup_by_title(title, artist, duration)
+        if _bf:
+            _bf_art = str(_bf.get("artist") or "")
+            # 메타데이터에서 찾은 가수가 요청한 가수와 안 맞으면 덮어쓰지 않아요
+            # (샤이니 Dynamite를 물었는데 방탄소년단 곡으로 바뀌는 걸 막아요)
+            if not artist or _lyr_artist_match(artist, _bf_art):
+                title = str(_bf.get("title") or title)[:120]
+                artist = _bf_art[:80] or artist
+    except Exception:
+        pass
+    key = ((artist or "").lower(), title.lower())
+    if key in _LYR_CACHE:
+        d = _LYR_CACHE[key]
+        if d.get("miss"):
+            # "없어요" 기록은 1일만 믿고, 지나면 다시 물어봐요
+            if time.time() - d.get("ts", 0) < 86400:
+                return _send_json(h, {"ok": False, "error": d.get("err", "not_found")})
+            del _LYR_CACHE[key]
+        else:
+            syn0 = d.get("synced") or []
+            if duration:
+                # 노래 정보에 저장된 밀림이 있으면 그걸 먼저 써요 (이미 잰 곡).
+                _stored = None
+                try:
+                    _stored = _music_meta_lib.get_lyrics_offset(artist, title, duration)
+                except Exception:
+                    _stored = None
+                if _stored is not None:
+                    _cur = d.get("shift")
+                    if _cur is None or _cur == 0:
+                        try:
+                            syn0 = [[round(float(t) + _stored, 2), tx] for t, tx in syn0]
+                        except Exception:
+                            syn0 = d.get("synced") or []
+                        d["synced"] = syn0
+                        d["shift"] = _stored
+                        _nas_cache_save_lyr()
+                    elif _stored != _cur:
+                        # 예전에 다른 값으로 밀었어요 — 저장된 값으로 다시 맞춰요
+                        try:
+                            syn0 = [[round(float(t) - _cur + _stored, 2), tx] for t, tx in syn0]
+                        except Exception:
+                            syn0 = d.get("synced") or []
+                        d["synced"] = syn0
+                        d["shift"] = _stored
+                        _nas_cache_save_lyr()
+            if "shift" not in d and duration:
+                _sh = _lyr_maybe_shift(artist, title, syn0, duration, d.get("source", ""))
+                if _sh is not None:
+                    syn0, _off = _sh
+                    d["synced"] = syn0
+                    d["shift"] = _off
+                    try:
+                        _music_meta_lib.set_lyrics_offset(artist, title, _off, duration)
+                    except Exception:
+                        pass
+                else:
+                    d["shift"] = 0
+                _nas_cache_save_lyr()
+            if d.get("shift") and duration:
+                # 이미 가사 저장소에 있는 밀림을 노래 정보에도 적어요 (다음부터 바로 쓰게).
+                try:
+                    if _music_meta_lib.get_lyrics_offset(artist, title, duration) is None:
+                        _music_meta_lib.set_lyrics_offset(artist, title, d["shift"], duration)
+                except Exception:
+                    pass
+            return _send_json(h, {"ok": True, "lyrics": d["lyrics"], "synced": syn0,
+                                   "source": d.get("source"), "cached": True,
+                                   "shift": d.get("shift", 0) or 0})
+    lyrics = ""
+    synced = ""
+    source = ""
+    # 로마자 가사는 바로 쓰지 않고, 한글 가사를 더 찾아봐요.
+    # 어느 곳에도 한글 가사가 없으면, 나중에 따로 알려줘요.
+    roman_fallback = ("", "", "")
+
+    def _take(lyr, syn, src):
+        # 한글 가사면 받고, 로마자면 따로 저장만 해요
+        nonlocal lyrics, synced, source, roman_fallback
+        if not lyr:
+            return False
+        if _lyr_is_romanized(lyr):
+            if not roman_fallback[0]:
+                roman_fallback = (lyr, syn, src)
+            return False
+        lyrics, synced, source = lyr, syn, src
+        return True
+
+    # 1) LRCLIB 딱 맞는 이름으로 먼저 (시간 정보 있는 가사도 같이 와요)
+    exact_fallback = ("", "", "")
+    if artist:
+        try:
+            u = "https://lrclib.net/api/get?artist_name=" + urllib.parse.quote(artist) + "&track_name=" + urllib.parse.quote(title)
+            d = _lyr_fetch(u)
+            lyr1 = (d.get("plainLyrics") or "").strip()
+            syn1 = (d.get("syncedLyrics") or "").strip()
+            try:
+                dur1 = float(d.get("duration") or 0) or 0
+            except Exception:
+                dur1 = 0
+            # 틀고 있는 곡 길이가 있고, 딱 맞는 가사 길이가 5초 넘게 다르면 다른 버전일 수 있어요
+            # (롤린: 딱 맞는 가사는 198초짜리, 틀고 있는 새 버전은 203초)
+            # → 넓게 찾기(2단계)에서 길이 맞는 가사를 먼저 찾아보고, 없으면 이걸 써요
+            if duration and dur1 and abs(dur1 - duration) > 5:
+                if lyr1 and not _lyr_is_romanized(lyr1):
+                    exact_fallback = (lyr1, syn1, "lrclib")
+            else:
+                _take(lyr1, syn1, "lrclib")
+        except Exception:
+            pass
+    # 2) LRCLIB 넓게 찾기 (이름이 조금 달라도 찾아요 — 머무르처럼 저장된 이름이 다를 때)
+    if not lyrics:
+        arts, titles = _lyr_variants(artist, title)
+        tried = set()
+        for a in arts[:3]:
+            for t in titles[:3]:
+                if (a, t) in tried:
+                    continue
+                tried.add((a, t))
+                lyr, syn, src = _lyr_search_lrclib(a, t, duration)
+                if _take(lyr, syn, src):
+                    break
+            if lyrics:
+                break
+        if not lyrics and not artist:
+            # 가수 이름이 없을 때만 제목만으로 찾아요 (가수가 있으면 제목만 찾기는 다른 가수 곡을 가져와요)
+            lyr, syn, src = _lyr_search_lrclib("", title, duration)
+            _take(lyr, syn, src)
+            if not lyrics:
+                for t in titles[1:]:
+                    lyr, syn, src = _lyr_search_lrclib("", t, duration)
+                    if _take(lyr, syn, src):
+                        break
+    if not lyrics and exact_fallback[0]:
+        # 넓게 찾기에서 길이 맞는 한글 가사를 못 찾았으면, 딱 맞는 가사를 써요
+        _take(exact_fallback[0], exact_fallback[1], exact_fallback[2])
+    # 3) lyrics.ovh (글자만 있는 가사)
+    if not lyrics:
+        arts, titles = _lyr_variants(artist, title)
+        for a in arts[:2]:
+            for t in titles[:2]:
+                if not a:
+                    continue
+                try:
+                    u2 = "https://api.lyrics.ovh/v1/" + urllib.parse.quote(a) + "/" + urllib.parse.quote(t)
+                    d2 = _lyr_fetch(u2, timeout=8)
+                    if _take((d2.get("lyrics") or "").strip(), "", "lyrics.ovh"):
+                        break
+                except Exception:
+                    pass
+            if lyrics:
+                break
+    if not lyrics and roman_fallback[0] and not any("가" <= ch <= "힣" for ch in _lyr_core_title(title)):
+        # 진짜 영어 가사가 있어요 — 자동 자막(번역 자막)보다 진짜 가사를 먼저 보여줘요
+        lyrics, synced, source = roman_fallback
+    if not lyrics:
+        # 4) 유튜브 자동 자막 (한국어) — 두 곳에 없을 때만
+        lyr, syn, src = _lyr_subs(artist, title)
+        _take(lyr, syn, src)
+    if not lyrics:
+        # 한글 가사가 어디에도 없고, 로마자 가사만 있어요
+        if roman_fallback[0]:
+            # 노래 제목이 한글이면 한글 노래예요 — 로마자를 보여주지 않아요
+            if any("가" <= ch <= "힣" for ch in _lyr_core_title(title)):
+                if len(_LYR_CACHE) >= _LYR_CACHE_MAX:
+                    _LYR_CACHE.pop(next(iter(_LYR_CACHE)))
+                _LYR_CACHE[key] = {"lyrics": "", "synced": [], "source": "", "miss": True, "err": "hangul_not_found", "ts": time.time()}
+                _nas_cache_save_lyr()
+                return _send_json(h, {"ok": False, "error": "hangul_not_found"})
+            # 제목이 영어면 영어 노래일 수 있어요 — 로마자(영어) 가사를 보여줘요
+            lyrics, synced, source = roman_fallback
+        else:
+            if len(_LYR_CACHE) >= _LYR_CACHE_MAX:
+                _LYR_CACHE.pop(next(iter(_LYR_CACHE)))
+            _LYR_CACHE[key] = {"lyrics": "", "synced": [], "source": "", "miss": True, "err": "not_found", "ts": time.time()}
+            _nas_cache_save_lyr()
+            return _send_json(h, {"ok": False, "error": "not_found"})
+    lyrics = _clean_lyr_lines(lyrics)
+    if not lyrics:
+        if len(_LYR_CACHE) >= _LYR_CACHE_MAX:
+            _LYR_CACHE.pop(next(iter(_LYR_CACHE)))
+        _LYR_CACHE[key] = {"lyrics": "", "synced": [], "source": "", "miss": True, "err": "not_found", "ts": time.time()}
+        _nas_cache_save_lyr()
+        return _send_json(h, {"ok": False, "error": "not_found"})
+    syn = _parse_lrc(synced) if synced else []
+    _shift = 0
+    _stored = None
+    try:
+        _stored = _music_meta_lib.get_lyrics_offset(artist, title, duration)
+    except Exception:
+        _stored = None
+    if _stored is not None:
+        try:
+            syn = [[round(float(t) + _stored, 2), tx] for t, tx in syn]
+        except Exception:
+            pass
+        _shift = _stored
+    else:
+        _sh = _lyr_maybe_shift(artist, title, syn, duration, source)
+        if _sh is not None:
+            syn, _shift = _sh[0], _sh[1]
+            try:
+                _music_meta_lib.set_lyrics_offset(artist, title, _shift, duration)
+            except Exception:
+                pass
+    if len(_LYR_CACHE) >= _LYR_CACHE_MAX:
+        _LYR_CACHE.pop(next(iter(_LYR_CACHE)))
+    _LYR_CACHE[key] = {"lyrics": lyrics, "synced": syn, "source": source, "shift": _shift}
+    _nas_cache_save_lyr()
+    return _send_json(h, {"ok": True, "lyrics": lyrics, "synced": syn, "source": source, "cached": False, "shift": _shift})
+
+
+def _send_json(h, obj, code=200):
+    data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    h.send_response(code)
+    h.send_header("Content-Type", "application/json; charset=utf-8")
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    try:
+        h.wfile.write(data)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+
+def _same_origin(h):
+    try:
+        origin = urllib.parse.urlparse(h.headers.get("Origin", ""))
+        return bool(origin.netloc) and origin.netloc == h.headers.get("Host") and origin.scheme in {"http", "https"}
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _authed(h):
+    """공부방 세션(sa 쿠키) 또는 같은 출처 요청만 쓰기 허용."""
+    try:
+        if h._study_app_session_ok():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return _same_origin(h)
+
+
+
+def _mirror_to_synology_music(src_path):
+    try:
+        dst_dir = Path("/mnt/nas_10tb/music")
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_path, dst_dir / Path(src_path).name)
+    except Exception:
+        pass
+
+# ------------------------------------------------------------------ 가수 (YouTube Music)
+# 유튜브 뮤직에서 가수 정보·앨범·대표곡을 가져와요. (지우님 01:26, 01:29)
+# 가수탭은 따로 안 만들고, 검색 결과 위에 가수 카드를 띄우고, 누르면 가수 페이지로 가요.
+# 앨범 곡은 유튜브 뮤직에서 영상 주소가 안 와요. (videoId 없음.) 그래서 제목·길이만 보여주고,
+# 틀을 때 유튜브 검색으로 공식 영상을 찾아서 틀어요. (앱이 원래 쓰던 방식이에요.)
+_ARTIST_CACHE_DIR = NAS_CACHE_DIR / "artist"
+_ARTIST_TTL = 7 * 24 * 3600
+
+
+def _artist_cache_get(key):
+    try:
+        p = _ARTIST_CACHE_DIR / (key + ".json")
+        if not p.is_file():
+            return None
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if time.time() - float(raw.get("at") or 0) > _ARTIST_TTL:
+            return None
+        return raw.get("data")
+    except Exception:
+        return None
+
+
+def _artist_cache_put(key, data):
+    try:
+        _ARTIST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _ARTIST_CACHE_DIR / (key + ".tmp")
+        tmp.write_text(json.dumps({"at": time.time(), "data": data}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _ARTIST_CACHE_DIR / (key + ".json"))
+    except Exception:
+        pass
+
+
+def _ytm_client():
+    from ytmusicapi import YTMusic
+    return YTMusic()
+
+
+def _thumb_pick(thumbs):
+    best = ""
+    best_w = -1
+    for t in (thumbs or []):
+        u = t.get("url") or ""
+        w = int(t.get("width") or 0)
+        if u and w >= best_w:
+            best, best_w = u, w
+    return best
+
+
+def _is_generic_avatar(url):
+    return "artist_avatar" in (url or "")
+
+
+def _artist_search_impl(q):
+    yt = _ytm_client()
+    res = yt.search(q, filter="artists", limit=5) or []
+    best = None
+    best_score = -1
+    qn = (q or "").strip().lower()
+    for r in res:
+        name = str(r.get("artist") or "")
+        th = _thumb_pick(r.get("thumbnails") or [])
+        score = 0
+        if name.lower() == qn:
+            score += 30
+        elif qn and (qn in name.lower() or name.lower() in qn):
+            score += 15
+        if th and not _is_generic_avatar(th):
+            score += 20
+        if r.get("shuffleId") or r.get("radioId"):
+            score += 10
+        if score > best_score:
+            best_score, best = score, r
+    if not best or not best.get("browseId") or best_score < 30:
+        return None
+    return {"browseId": best.get("browseId") or "",
+            "name": best.get("artist") or "",
+            "thumb": _thumb_pick(best.get("thumbnails") or [])}
+
+
+def _artist_search(h, q):
+    q = (q or "").strip()[:80]
+    if not q:
+        return _send_json(h, {"ok": False, "error": "empty_query"}, 400)
+    key = "search_" + re.sub(r"[^A-Za-z0-9가-힣]+", "_", q.lower()).strip("_")
+    hit = _artist_cache_get(key)
+    if hit is not None:
+        return _send_json(h, {"ok": True, "query": q, "artist": hit, "cached": True})
+    try:
+        found = _artist_search_impl(q)
+    except Exception as exc:
+        return _send_json(h, {"ok": False, "error": "artist_failed: %s" % str(exc)[:90]}, 502)
+    if not found:
+        return _send_json(h, {"ok": False, "error": "no_artist", "code": "no_artist"})
+    _artist_cache_put(key, found)
+    return _send_json(h, {"ok": True, "query": q, "artist": found, "cached": False})
+
+
+# 대표곡에서 빼는 것: 영상 종류예요. (공연·뮤직비디오·브이로그·리액션·방송·모음·라이브·커버·가사)
+_ARTIST_TOP_NOAUDIO_RE = re.compile(
+    r"performance|dance\s*practice|"
+    r"vlog|브이로그|reaction|리액션|fancam|직캠|shorts|쇼츠|"
+    r"playlist|모음|메들리|compilation|컴필레이션|"
+    r"\(live\)|\blive\s+(?:ver\.?|version|clip|in\s|at\s)|콘서트|concert|무대|쇼케이스|tour|"
+    r"behind|비하인드|making|메이킹|interview|인터뷰|teaser|티저|"
+    r"cover|커버|lyrics|가사|karaoke|노래방|반주|instrumental|"
+    r"방송|\d*mama\b|\d*mma\b|가요대전|가요대축제|음악회|"
+    r"인기가요|뮤직뱅크|쇼\s*음악중심|음악중심|가요무대|열린\s*음악회|불후의명곡|복면가왕|스케치북|딩고|킬링보이스|"
+    r"\bfilm\b|시즌\s*\d|\bep\s*\d|회차|가이드|guide|setlist|타임라인|"
+    r"트로트|trot|리메이크|remake|패러디|parody",
+    re.I)
+
+
+def _artist_is_official_audio(title, channel, artist_name):
+    # 공식 음원인지 봐요. (공식 오디오 제목, 가수 본인 채널, 공식 레이블 채널)
+    t = title or ""
+    ch = (channel or "").lower()
+    if re.search(r"official\s*audio", t, re.I):
+        return True
+    q = (artist_name or "").strip().lower()
+    if q and ch and (ch == q or ch.startswith(q)):
+        return True
+    if any(o in ch for o in _SEARCH_OFFICIAL_LABELS):
+        return True
+    return False
+
+
+def _artist_top_songs(name):
+    # 대표곡: 공식 음원만. (공연·뮤직비디오·브이로그·리액션·방송·모음은 빼요.)
+    # 조회수·날짜·길이도 같이 줘서, 화면에서 인기순·최신순·제목순·길이순으로 바꿀 수 있어요.
+    q = (name or "").strip()
+    if not q:
+        return []
+    cmd = [YTDLP] + _yt_base() + ["--flat-playlist", "--dump-single-json", "ytsearch40:%s" % q]
+    data = {}
+    for _try in range(3):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            data = json.loads(out.stdout or "{}")
+        except Exception:
+            data = {}
+        if (data.get("entries") or []):
+            break
+        time.sleep(1.5)
+    if not (data.get("entries") or []):
+        return []
+    rows = []
+    for e in (data.get("entries") or []):
+        if not e or not e.get("id"):
+            continue
+        dur = int(e.get("duration") or 0)
+        if e.get("live_status") in ("is_live", "is_upcoming"):
+            continue
+        title = e.get("title") or ""
+        channel = e.get("channel") or e.get("uploader") or ""
+        if not _is_music_result(title, channel):
+            continue
+        if dur > 600 or (0 < dur < 60):
+            continue
+        if _ARTIST_TOP_NOAUDIO_RE.search(title):
+            continue
+        thumbs = e.get("thumbnails") or []
+        thumb = ""
+        if thumbs:
+            thumb = thumbs[len(thumbs) // 2].get("url") or thumbs[-1].get("url") or ""
+        ts = e.get("release_timestamp") or e.get("timestamp") or 0
+        date = ""
+        try:
+            if ts:
+                date = time.strftime("%Y-%m-%d", time.gmtime(int(ts)))
+        except Exception:
+            date = ""
+        rows.append({
+            "id": e.get("id"),
+            "title": (e.get("title") or "")[:120],
+            "channel": (channel or "")[:80],
+            "duration": dur,
+            "views": int(e.get("view_count") or 0),
+            "date": date,
+            "thumbnail": thumb,
+            "url": "https://www.youtube.com/watch?v=" + str(e.get("id")),
+            "cached": (YT_DIR / (str(e.get("id")) + ".m4a")).is_file(),
+            "official": _artist_is_official_audio(title, channel, q),
+        })
+    rows = _rank_search_results(rows, q)
+    # 공식 음원 먼저. 공식이 20곡이 안 되면, 영상 종류가 아닌 깨끗한 곡 제목으로 채워요. (공식 딱지는 안 붙여요.)
+    strict = [r for r in rows if r.get("official")]
+    _nm = (name or "").strip().lower()
+    rest = [r for r in rows if not r.get("official") and (r.get("views") or 0) >= 1000
+            and _nm and (_nm in (r.get("title") or "").lower()[:60]
+                         or _nm in (r.get("channel") or "").lower())]
+    out_rows = []
+    for r in (strict + rest)[:20]:
+        sc = _search_score(r, q)
+        out_rows.append({
+            "id": r.get("id"), "videoId": r.get("id"),
+            "title": r.get("title"), "artist": name,
+            "channel": r.get("channel"), "duration": r.get("duration"),
+            "views": r.get("views") or 0, "date": r.get("date") or "",
+            "thumbnail": r.get("thumbnail") or "",
+            "official": bool(r.get("official") or sc >= 40),
+        })
+    # 마지막 수단: 공식도 채우기도 0곡이면, 음악 결과 중 조회수 순으로 10곡을 채워요. (0곡은 안 돼요.)
+    if not out_rows and rows:
+        for r in sorted(rows, key=lambda x: (x.get("views") or 0), reverse=True)[:10]:
+            out_rows.append({
+                "id": r.get("id"), "videoId": r.get("id"),
+                "title": r.get("title"), "artist": name,
+                "channel": r.get("channel"), "duration": r.get("duration"),
+                "views": r.get("views") or 0, "date": r.get("date") or "",
+                "thumbnail": r.get("thumbnail") or "",
+                "official": False,
+            })
+    return out_rows
+
+_WIKI_MUSIC_WORDS = ("가수", "그룹", "음악", "밴드", "싱어송라이터", "래퍼",
+                      "보컬", "아이돌", "뮤지션", "작곡가", "프로듀서")
+_WIKI_UA = {"User-Agent": "MuseWave/1.0 (music-app artist bio)"}
+
+
+def _has_hangul(s):
+    return bool(re.search(r"[가-힣]", s or ""))
+
+
+def _norm_name(s):
+    try:
+        s = "".join(c for c in unicodedata.normalize("NFKD", str(s or ""))
+                    if not unicodedata.combining(c))
+        s = unicodedata.normalize("NFC", s)  # 한글 자모를 다시 합쳐요.
+    except Exception:
+        s = str(s or "")
+    return re.sub(r"[^0-9a-z가-힣]+", "", s.lower())
+
+
+def _wiki_get_json(url):
+    req = urllib.request.Request(url, headers=_WIKI_UA)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _short_ko(text):
+    # 소개를 350자 안으로 줄여요. (문장 끝에서 끊어요.)
+    text = (text or "").strip()
+    if len(text) <= 350:
+        return text
+    cut = text[:350]
+    for mark in ("다. ", "요. ", ". ", "。"):
+        idx = cut.rfind(mark)
+        if idx > 120:
+            return cut[:idx + len(mark)].strip()
+    return cut.strip() + "…"
+
+
+def _wiki_summary_ko(title):
+    # 한글 위키백과 글 요약을 가져와요. (가수 글일 때만 써요.)
+    u = ("https://ko.wikipedia.org/api/rest_v1/page/summary/"
+         + urllib.parse.quote(title))
+    d = _wiki_get_json(u)
+    if d.get("type") != "standard":
+        return ""
+    ex = (d.get("extract") or "").strip()
+    if not ex or not any(w in ex[:200] for w in _WIKI_MUSIC_WORDS):
+        return ""
+    return _short_ko(ex)
+
+
+def _wiki_bio_ko(name, q):
+    # 한글 위키백과에서 가수 소개를 찾아요. (진짜 한글 글이에요.)
+    queries = []
+    for cand in (name, q):
+        cand = (cand or "").strip()
+        if cand and cand not in queries:
+            queries.append(cand)
+    nnames = {x for x in (_norm_name(name), _norm_name(q)) if x}
+    for query in queries:
+        try:
+            u = ("https://ko.wikipedia.org/w/api.php?action=query&list=search"
+                 "&srsearch=" + urllib.parse.quote(query) + "&format=json&srlimit=3")
+            data = _wiki_get_json(u)
+            titles = [r.get("title", "") for r in
+                      (data.get("query", {}).get("search", []) or [])]
+        except Exception:
+            continue
+        for title in titles:
+            if not title:
+                continue
+            try:
+                time.sleep(0.3)
+                ex = _wiki_summary_ko(title)
+                if not ex:
+                    continue
+                nex = _norm_name(ex[:300])
+                ntitle = _norm_name(title)
+                if nnames and any(n in nex or n in ntitle for n in nnames):
+                    return ex
+            except Exception:
+                continue
+    # 영어 위키백과에서 한글 문서로 넘어가요. (한국 가수를 영어로 찾을 때 써요.)
+    for query in queries:
+        try:
+            u = ("https://en.wikipedia.org/w/api.php?action=query&list=search"
+                 "&srsearch=" + urllib.parse.quote(query) + "&format=json&srlimit=3")
+            data = _wiki_get_json(u)
+            results = (data.get("query", {}).get("search", []) or [])
+        except Exception:
+            continue
+        for r in results:
+            en_title = r.get("title", "")
+            if not en_title or _norm_name(en_title) != _norm_name(query):
+                continue
+            try:
+                time.sleep(0.3)
+                u = ("https://en.wikipedia.org/w/api.php?action=query&prop=langlinks"
+                     "&titles=" + urllib.parse.quote(en_title)
+                     + "&lllang=ko&format=json")
+                d2 = _wiki_get_json(u)
+                ko_title = ""
+                for page in (d2.get("query", {}).get("pages", {}) or {}).values():
+                    for ll in page.get("langlinks", []) or []:
+                        if ll.get("lang") == "ko":
+                            ko_title = ll.get("*") or ""
+                if not ko_title:
+                    continue
+                time.sleep(0.3)
+                ex = _wiki_summary_ko(ko_title)
+                if ex:
+                    return ex
+            except Exception:
+                continue
+    return ""
+
+
+def _gtrans_en_ko(text):
+    # 영어 소개를 한글로 바꿔요. (위키백과에 없을 때만 써요.)
+    text = (text or "").strip()
+    if not text:
+        return ""
+    try:
+        u = ("https://translate.googleapis.com/translate_a/single?client=gtx"
+             "&sl=en&tl=ko&dt=t&q=" + urllib.parse.quote(text[:500]))
+        req = urllib.request.Request(u, headers=_WIKI_UA)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return "".join(x[0] for x in (d[0] if d else []) if x and x[0]).strip()
+    except Exception:
+        return ""
+
+
+def _artist_bio_ko(name, q, desc_en):
+    # 가수 소개를 한글로 구해요. 위키백과가 먼저, 없으면 영어 소개를 번역해요.
+    if desc_en and _has_hangul(desc_en):
+        return _short_ko(desc_en)
+    try:
+        ko = _wiki_bio_ko(name, q)
+    except Exception:
+        ko = ""
+    if ko:
+        return ko
+    try:
+        ko = _gtrans_en_ko(desc_en)
+    except Exception:
+        ko = ""
+    return ko
+
+
+def _artist_page_impl(browse_id, q):
+    yt = _ytm_client()
+    a = yt.get_artist(browse_id)
+    name = a.get("name") or ""
+    albums = {}
+    for sec in ("albums", "singles"):
+        for r in ((a.get(sec) or {}).get("results") or []):
+            bid = r.get("browseId") or ""
+            if not bid or bid in albums:
+                continue
+            albums[bid] = {
+                "id": bid, "title": r.get("title") or "",
+                "type": r.get("type") or ("Single" if sec == "singles" else "Album"),
+                "year": str(r.get("year") or ""),
+                "thumb": _thumb_pick(r.get("thumbnails") or []),
+            }
+    try:
+        for r in (yt.search(q or name, filter="albums", limit=20) or []):
+            bid = r.get("browseId") or ""
+            if not bid or bid in albums:
+                continue
+            arts = r.get("artists") or []
+            if not any((x.get("id") or "") == browse_id for x in arts):
+                continue
+            albums[bid] = {
+                "id": bid, "title": r.get("title") or "",
+                "type": r.get("type") or "Album",
+                "year": str(r.get("year") or ""),
+                "thumb": _thumb_pick(r.get("thumbnails") or []),
+            }
+    except Exception:
+        pass
+    album_list = sorted(albums.values(), key=lambda x: (x.get("year") or "9999", x.get("title") or ""))
+    desc = ""
+    try:
+        runs = a.get("descriptionRuns") or []
+        desc = "".join(str(x.get("text") or "") for x in runs)[:500]
+    except Exception:
+        desc = ""
+    thumbs = a.get("thumbnails") or []
+    banner = ""
+    for t in thumbs:
+        if int(t.get("width") or 0) >= 1000:
+            banner = t.get("url") or ""
+    desc_ko = _artist_bio_ko(name, q, desc)
+    return {
+        "browseId": browse_id, "name": name,
+        "thumb": _thumb_pick(thumbs),
+        "banner": banner or _thumb_pick(thumbs),
+        "subscribers": a.get("subscribers"),
+        "monthlyListeners": a.get("monthlyListeners"),
+        "views": a.get("views"),
+        "description": desc_ko or desc,
+        "description_en": desc,
+        "description_ko": desc_ko,
+        "albums": album_list,
+        "songs": _artist_top_songs(name or q),
+    }
+
+
+def _artist_page(h, browse_id, q):
+    browse_id = re.sub(r"[^A-Za-z0-9_-]", "", browse_id or "")
+    if not browse_id:
+        return _send_json(h, {"ok": False, "error": "bad_id"}, 400)
+    key = "artist_" + browse_id
+    hit = _artist_cache_get(key)
+    if hit is not None:
+        if isinstance(hit, dict) and not hit.get("description_ko"):
+            try:
+                _ko = _artist_bio_ko(hit.get("name") or q or "", q,
+                                     hit.get("description") or "")
+            except Exception:
+                _ko = ""
+            if _ko:
+                hit["description_ko"] = _ko
+                hit["description"] = _ko
+                _artist_cache_put(key, hit)
+        if isinstance(hit, dict) and not (hit.get("songs") or []):
+            try:
+                fresh = _artist_top_songs(hit.get("name") or q or "")
+            except Exception:
+                fresh = []
+            if fresh:
+                hit["songs"] = fresh
+                _artist_cache_put(key, hit)
+        return _send_json(h, {"ok": True, "artist": hit, "cached": True})
+    try:
+        data = _artist_page_impl(browse_id, q)
+    except Exception as exc:
+        return _send_json(h, {"ok": False, "error": "artist_failed: %s" % str(exc)[:90]}, 502)
+    if (data.get("songs") or []):
+        _artist_cache_put(key, data)
+    return _send_json(h, {"ok": True, "artist": data, "cached": False})
+
+
+def _album_impl(browse_id):
+    yt = _ytm_client()
+    al = yt.get_album(browse_id)
+    if len(al.get("tracks") or []) < int(al.get("trackCount") or 0):
+        try:
+            al2 = yt.get_album(browse_id)
+            if len(al2.get("tracks") or []) > len(al.get("tracks") or []):
+                al = al2
+        except Exception:
+            pass
+    tracks = []
+    for t in (al.get("tracks") or []):
+        tracks.append({
+            "title": t.get("title") or "",
+            "duration": t.get("duration") or "",
+            "duration_seconds": int(t.get("duration_seconds") or 0),
+            "artists": [str(x.get("name") or "") for x in (t.get("artists") or []) if x.get("name")],
+        })
+    return {
+        "id": browse_id, "title": al.get("title") or "",
+        "year": str(al.get("year") or ""), "type": al.get("type") or "",
+        "artists": [str(x.get("name") or "") for x in (al.get("artists") or []) if x.get("name")],
+        "trackCount": int(al.get("trackCount") or len(tracks)),
+        "duration": al.get("duration") or "",
+        "thumb": _thumb_pick(al.get("thumbnails") or []),
+        "tracks": tracks,
+    }
+
+
+def _album(h, browse_id):
+    browse_id = re.sub(r"[^A-Za-z0-9_-]", "", browse_id or "")
+    if not browse_id:
+        return _send_json(h, {"ok": False, "error": "bad_id"}, 400)
+    key = "album_" + browse_id
+    hit = _artist_cache_get(key)
+    if hit is not None:
+        return _send_json(h, {"ok": True, "album": hit, "cached": True})
+    try:
+        data = _album_impl(browse_id)
+    except Exception as exc:
+        return _send_json(h, {"ok": False, "error": "album_failed: %s" % str(exc)[:90]}, 502)
+    _artist_cache_put(key, data)
+    return _send_json(h, {"ok": True, "album": data, "cached": False})
+
+
+def handle_get(h, path, query):
+    _load_dur_cache()
+    if path in ("/api/study/audio/list", "/api/study/audio/list/"):
+        b, u, n, y, g, c = list_tracks_cached()
+        return _send_json(h, {
+            "ok": True,
+            "builtin": b, "upload": u, "nas": n, "youtube": y,
+            "bgm": g, "chart": c, "playlist": playlist_items(),
+            "tracks": b + u + n + y + g + c,
+            "count": len(b) + len(u) + len(n) + len(y) + len(g) + len(c),
+        })
+    if path.startswith("/api/study/audio/playlist"):
+        return _send_json(h, {"ok": True, "items": playlist_items()})
+    if path.startswith("/api/study/audio/stream"):
+        return _stream(h, (query.get("id") or [""])[0])
+    if path.startswith("/api/study/audio/yt-search"):
+        return _yt_search(h, (query.get("q") or [""])[0])
+    if path.startswith("/api/study/audio/yt-save"):
+        return _yt_save(h, (query.get("id") or [""])[0])
+    if path.startswith("/api/study/audio/yt-status"):
+        return _yt_status(h, (query.get("id") or [""])[0])
+    if path.startswith("/api/study/audio/warmup-chart"):
+        return _warmup_chart(h, (query.get("date") or [""])[0])
+    if path.startswith("/api/study/audio/warmup-quick"):
+        try:
+            return _send_json(h, {"ok": True, "quick": _warmup_quick()})
+        except Exception as exc:  # noqa: BLE001
+            return _send_json(h, {"ok": False, "error": str(exc)[:120]}, 500)
+    if path.startswith("/api/study/audio/warmup-search"):
+        return _warmup_search(h, query)
+    if path.startswith("/api/study/audio/warmup-status"):
+        return _warmup_status(h, (query.get("date") or [""])[0])
+    if path.startswith("/api/study/audio/cover-backfill"):
+        raw_path = h.path or ""
+        if "status=1" in raw_path:
+            return _send_json(h, {"ok": True, "running": bool(_COVER_BUSY["running"]),
+                                  "filled": _COVER_LAST["filled"], "at": _COVER_LAST["at"]})
+        started = cover_backfill_async(force=("force=1" in raw_path))
+        return _send_json(h, {"ok": True, "started": bool(started), "running": True})
+    if path.startswith("/api/study/audio/lyrics"):
+        return _lyrics(h, (query.get("artist") or [""])[0], (query.get("title") or [""])[0], (query.get("duration") or [""])[0])
+    if path.startswith("/api/study/audio/artist-search"):
+        return _artist_search(h, (query.get("q") or [""])[0])
+    if path.startswith("/api/study/audio/artist"):
+        return _artist_page(h, (query.get("id") or [""])[0], (query.get("q") or [""])[0])
+    if path.startswith("/api/study/audio/album"):
+        return _album(h, (query.get("id") or [""])[0])
+    return _send_json(h, {"ok": False, "error": "not found"}, 404)
+
+
+def _lyrics_report(h):
+    """가사 화면 "가사가 이상해요" 신고를 받아서 대기열 티켓을 만들어요.
+
+    가사가 없으면 "가사가 없어요" 티켓, 가사가 있으면 "싱크가 안맞아요" 티켓으로
+    만들어요. 같은 노래·같은 종류로 이미 대기 중인 티켓이 있으면 새로 안 만들고
+    신고만 덧붙여요. (헤르메스가 부하 10 아래일 때 가져가서 고쳐요.)
+    고친 뒤에는 검수해서 정상일 때만 완료로 보내고, 아니면 다시 고쳐요.
+    """
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+        body = json.loads(h.rfile.read(n).decode("utf-8")) if n else {}
+    except (ValueError, OSError):
+        return _send_json(h, {"ok": False, "error": "invalid body"}, 400)
+    if not isinstance(body, dict):
+        return _send_json(h, {"ok": False, "error": "invalid body"}, 400)
+    title = str(body.get("title") or "").strip()[:120]
+    artist = str(body.get("artist") or "").strip()[:80]
+    if not title:
+        return _send_json(h, {"ok": False, "error": "bad_request"}, 400)
+    try:
+        duration = int(float(body.get("duration") or 0))
+    except (TypeError, ValueError):
+        duration = 0
+    try:
+        pos = int(float(body.get("pos") or 0))
+    except (TypeError, ValueError):
+        pos = 0
+    try:
+        offset = round(float(body.get("offset") or 0), 1)
+    except (TypeError, ValueError):
+        offset = 0
+    has_lyrics = bool(body.get("has_lyrics"))
+    kind = "sync" if has_lyrics else "nolyrics"
+    now = datetime.now(ZoneInfo("Asia/Seoul"))
+    now_s = now.strftime("%Y-%m-%d %H:%M")
+    rec = {"ts": now_s, "artist": artist, "title": title, "duration": duration,
+           "pos": pos, "offset": offset, "has_lyrics": has_lyrics, "kind": kind}
+    try:
+        _LYR_REPORT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_LYR_REPORT_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    safe = re.sub(r"[^A-Za-z0-9가-힣]+", "_", (artist + "_" + title if artist else title)).strip("_")[:40] or "song"
+    ticket_name = None
+    dup = False
+    try:
+        with _LYR_REPORT_LOCK:
+            wait_dir = QUEUE_DIR / "대기"
+            prog_dirs = list((QUEUE_DIR / "진행중").glob("*")) if (QUEUE_DIR / "진행중").is_dir() else []
+            existing = None
+            for d in [wait_dir] + prog_dirs:
+                try:
+                    for p in d.glob("auto_lyr_*_%s.md" % safe):
+                        if ("_%s_" % kind) in p.name:
+                            existing = p
+                            break
+                except OSError:
+                    continue
+                if existing is not None:
+                    break
+            if existing is not None:
+                ticket_name = existing.name
+                dup = True
+                try:
+                    txt = existing.read_text(encoding="utf-8")
+                    line = "- %s: %s, 위치 %s초, 싱크 %s초" % (now_s, "가사 있음" if has_lyrics else "가사 없음", pos, offset)
+                    if "## 신고 기록" in txt:
+                        txt = txt.rstrip() + "\n" + line + "\n"
+                    else:
+                        txt = txt.rstrip() + "\n\n## 신고 기록\n" + line + "\n"
+                    existing.write_text(txt, encoding="utf-8")
+                except OSError:
+                    pass
+            else:
+                stamp = now.strftime("%Y%m%d_%H%M")
+                ticket_name = "auto_lyr_%s_%s_%s.md" % (stamp, kind, safe)
+                ttitle = ("가사가 없어요: %s - %s" % (artist, title)) if artist else ("가사가 없어요: %s" % title)
+                if kind == "sync":
+                    ttitle = ("싱크가 안맞아요: %s - %s" % (artist, title)) if artist else ("싱크가 안맞아요: %s" % title)
+                todo = ("가사는 있는데 싱크가 안 맞아요. 자막이랑 가사 첫 줄을 비교해서 밀린 초를 재고, "
+                        "노래 정보에 저장해 주세요.")
+                if kind == "nolyrics":
+                    todo = ("가사가 아예 없어요. 진짜 가사를 찾아서 넣어주세요. "
+                            "(가사를 지어내지 말 것. 못 찾으면 못 찾았다고 적어요.)")
+                ttitle_q = '"' + ttitle.replace('"', "'") + '"'
+                body_md = (
+                    "---\n"
+                    "id: %s\n"
+                    "owner: hermes\n"
+                    "prio: 2\n"
+                    "status: 대기\n"
+                    "title: %s\n"
+                    "---\n\n"
+                    "## 신고\n"
+                    "- 노래: %s - %s\n"
+                    "- 길이: %s초, 신고한 위치: %s초, 지금 싱크: %s초\n"
+                    "- 가사 있음: %s\n"
+                    "- 신고 시간: %s\n\n"
+                    "## 할 일\n"
+                    "- %s\n"
+                    "- 고친 뒤에는 다음에 틀 때 맞는지 확인해 주세요.\n"
+                    "- 부하 10 아래일 때 가져가세요.\n\n"
+                    "## 검수 (고친 뒤에 꼭 해요)\n"
+                    "- 가사 API로 이 노래를 불러서 확인해요. (가사가 있으면 첫 줄 시간, 없으면 \"없어요\".)\n"
+                    "- 밀린 초를 재서 노래 정보에 저장했는지 확인해요.\n"
+                    "- 가사가 노래랑 맞으면 완료로 보내요. 안 맞으면 다시 고치고 또 확인해요.\n"
+                    "- 정상이 아니면 완료로 보내지 말 것.\n\n"
+                    "## 진행 기록\n"
+                    "- %s: 신고로 티켓 자동 생성\n"
+                ) % (ticket_name[:-3], ttitle_q, artist, title, duration, pos, offset,
+                     "예" if has_lyrics else "아니요", now_s, todo, now_s)
+                wait_dir.mkdir(parents=True, exist_ok=True)
+                (wait_dir / ticket_name).write_text(body_md, encoding="utf-8")
+    except Exception:
+        ticket_name = None
+    if ticket_name is None:
+        return _send_json(h, {"ok": False, "error": "ticket_failed"}, 500)
+    return _send_json(h, {"ok": True, "ticket": ticket_name, "dup": dup, "kind": kind})
+
+
+def handle_post(h, path, query):
+    _load_dur_cache()
+    if path.startswith("/api/study/audio/upload"):
+        return _upload(h, query)
+    if path.startswith("/api/study/audio/delete"):
+        return _delete(h)
+    if path.startswith("/api/study/audio/lyrics-report"):
+        return _lyrics_report(h)
+    if path.startswith("/api/study/audio/playlist"):
+        return _playlist_post(h)
+    return _send_json(h, {"ok": False, "error": "not found"}, 404)
+
+
+def _playlist_post(h):
+    if not _authed(h):
+        return _send_json(h, {"ok": False, "error": "auth_required"}, 401)
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+        body = json.loads(h.rfile.read(n).decode("utf-8")) if n else {}
+    except (ValueError, OSError):
+        return _send_json(h, {"ok": False, "error": "invalid body"}, 400)
+    action = str((body or {}).get("action") or "add").lower()
+    d = _playlist_load()
+    items = d.setdefault("items", [])
+    if action == "add":
+        vid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("video_id") or ""))
+        if not vid:
+            return _send_json(h, {"ok": False, "error": "bad_id"}, 400)
+        if not any(str(i.get("video_id")) == vid for i in items):
+            items.append({"video_id": vid,
+                          "title": str(body.get("title") or vid)[:120],
+                          "channel": str(body.get("channel") or "")[:80],
+                          "duration": int(body.get("duration") or 0),
+                          "thumbnail": str(body.get("thumbnail") or "")[:400],
+                          "added": datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")})
+            _playlist_save(d)
+            YT_DIR.mkdir(parents=True, exist_ok=True)
+            f = YT_DIR / (vid + ".m4a")
+            if not (f.is_file() and f.stat().st_size > 20000):
+                _JOBS[vid] = {"state": "starting", "pct": 0, "started": time.time()}
+                threading.Thread(target=_yt_worker, args=(vid,), daemon=True).start()
+    elif action == "remove":
+        vid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("video_id") or ""))
+        d["items"] = [i for i in items if str(i.get("video_id")) != vid]
+        _playlist_save(d)
+    elif action == "clear":
+        d["items"] = []
+        _playlist_save(d)
+    elif action == "move":
+        vid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("video_id") or ""))
+        try:
+            to = max(0, int(body.get("to") or 0))
+        except (TypeError, ValueError):
+            to = 0
+        cur = [i for i in items if str(i.get("video_id")) == vid]
+        if cur:
+            rest = [i for i in items if str(i.get("video_id")) != vid]
+            rest.insert(min(to, len(rest)), cur[0])
+            d["items"] = rest
+            _playlist_save(d)
+    _invalidate()
+    return _send_json(h, {"ok": True, "items": playlist_items()})
+
+
+# ------------------------------------------------------------------ streaming
+def _stream(h, tid):
+    fp, _track = _resolve_path(tid)
+    if not fp:
+        return _send_json(h, {"ok": False, "error": "track not found"}, 404)
+    try:
+        size = fp.stat().st_size
+        mtime = int(fp.stat().st_mtime)
+    except OSError:
+        return _send_json(h, {"ok": False, "error": "gone"}, 404)
+    etag = '"%x-%x"' % (mtime, size)
+    ctype = MIME.get(fp.suffix.lower()) or mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+    start, end = 0, size - 1
+    rng = h.headers.get("Range", "") if hasattr(h, "headers") else ""
+    partial = False
+    m = re.match(r"bytes=(\d*)-(\d*)", rng or "")
+    if m and (m.group(1) or m.group(2)):
+        partial = True
+        if m.group(1):
+            start = int(m.group(1))
+            if m.group(2):
+                end = min(int(m.group(2)), size - 1)
+        else:  # suffix range: bytes=-5000
+            n = int(m.group(2) or 0)
+            start = max(0, size - n)
+        if start > end or start >= size:
+            h.send_response(416)
+            h.send_header("Content-Range", "bytes */%d" % size)
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+            return
+    length = end - start + 1
+    h.send_response(206 if partial else 200)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Accept-Ranges", "bytes")
+    h.send_header("Content-Length", str(length))
+    if partial:
+        h.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+    h.send_header("ETag", etag)
+    h.send_header("Last-Modified", time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(mtime)))
+    h.send_header("Cache-Control", "private, max-age=86400")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    if getattr(h.command, "upper", lambda: "")() == "HEAD":
+        return
+    try:
+        with fp.open("rb") as f:
+            f.seek(start)
+            left = length
+            while left > 0:
+                chunk = f.read(min(262144, left))
+                if not chunk:
+                    break
+                h.wfile.write(chunk)
+                left -= len(chunk)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+
+# -------------------------------------------------------------------- upload
+def _upload(h, query):
+    if not _authed(h):
+        return _send_json(h, {"ok": False, "error": "auth_required"}, 401)
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        n = 0
+    if n <= 0:
+        return _send_json(h, {"ok": False, "error": "empty_body"}, 400)
+    if n > 220 * 1024 * 1024:
+        return _send_json(h, {"ok": False, "error": "too_large"}, 413)
+    name = _safe_name((query.get("name") or [h.headers.get("X-File-Name") or "upload.mp3"])[0])
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    target = UPLOAD_DIR / name
+    if target.exists():
+        target = UPLOAD_DIR / ("%s-%s%s" % (target.stem, time.strftime("%H%M%S"), target.suffix))
+    tmp = target.with_suffix(target.suffix + ".part")
+    read = 0
+    try:
+        with tmp.open("wb") as f:
+            while read < n:
+                chunk = h.rfile.read(min(262144, n - read))
+                if not chunk:
+                    break
+                f.write(chunk)
+                read += len(chunk)
+        os.replace(tmp, target)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return _send_json(h, {"ok": False, "error": str(exc)[:120]}, 500)
+    dur = duration_of(target)
+    meta = {"title": target.stem.replace("_", " "), "artist": "내가 올린 음악", "icon": "🎵", "kind": "custom",
+            "duration": dur}
+    try:
+        target.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        # 올린 곡도 백필 파일에 한 줄 적어요.
+        _music_meta_lib.record_song(video_id="", title=meta["title"], artist=meta["artist"],
+                                    channel=meta["artist"], duration_sec=dur,
+                                    file_path=str(target), source="올림")
+    except Exception:
+        pass
+    _invalidate()
+    return _send_json(h, {"ok": True, "name": target.name, "size": target.stat().st_size,
+                          "duration": dur,
+                          "track": {"id": _track_id("u", target), "scope": "u", "origin": "내 음악",
+                                    "title": meta["title"], "artist": meta["artist"], "icon": "🎵",
+                                    "kind": "custom", "duration": dur, "size": target.stat().st_size,
+                                    "deletable": True,
+                                    "url": "/api/study/audio/stream?id=" + urllib.parse.quote(_track_id("u", target))}})
+
+
+# -------------------------------------------------------------------- delete
+def _delete(h):
+    if not _authed(h):
+        return _send_json(h, {"ok": False, "error": "auth_required"}, 401)
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+        body = json.loads(h.rfile.read(n).decode("utf-8")) if n else {}
+    except (ValueError, OSError):
+        return _send_json(h, {"ok": False, "error": "invalid body"}, 400)
+    tid = str((body or {}).get("id") or "")
+    fp, track = _resolve_path(tid)
+    if not fp or not track:
+        return _send_json(h, {"ok": False, "error": "not found"}, 404)
+    if fp.parent == BUILTIN_DIR or fp.parent.resolve() == BUILTIN_DIR.resolve():
+        return _send_json(h, {"ok": False, "error": "기본 음악은 삭제할 수 없어요."}, 400)
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    dest = TRASH_DIR / ("%s-%s" % (time.strftime("%Y%m%d%H%M%S"), fp.name))
+    try:
+        shutil.move(str(fp), str(dest))
+        side = fp.with_suffix(".json")
+        if side.is_file():
+            try:
+                shutil.move(str(side), str(TRASH_DIR / (dest.stem + ".json")))
+            except OSError:
+                pass
+    except OSError as exc:
+        return _send_json(h, {"ok": False, "error": str(exc)[:120]}, 500)
+    return _send_json(h, {"ok": True, "id": tid, "trash": dest.name})
+
+# ------------------------------------------------------------------ youtube
+def _yt_base():
+    args = ["--no-warnings", "--no-playlist"]
+    if Path(NODE).exists():
+        args += ["--js-runtimes", "node:%s" % NODE]
+    args += ["--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"]
+    return args
+
+
+def _yt_search(h, q):
+    q = (q or "").strip()[:120]
+    if not q:
+        return _send_json(h, {"ok": False, "error": "empty_query"}, 400)
+    key = q.lower()
+    hit = _SEARCH_CACHE.get(key)
+    if hit and time.time() - hit[0] < _SEARCH_TTL:
+        # 기억장에 남은 옛날 제목도 깨끗한 제목·태그로 다시 붙여요 (60분 지나면 새로 받아요).
+        return _send_json(h, {"ok": True, "query": q, "results": _rank_search_results(_yt_meta_rows(hit[1]), q)[:20], "cached": True})
+    cmd = [YTDLP] + _yt_base() + ["--flat-playlist", "--dump-single-json",
+                                  "ytsearch30:%s" % q]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        data = json.loads(out.stdout or "{}")
+    except (subprocess.SubprocessError, ValueError, OSError) as exc:
+        return _send_json(h, {"ok": False, "error": "search_failed: %s" % str(exc)[:90]}, 502)
+    results = []
+    for e in (data.get("entries") or []):
+        if not e or not e.get("id"):
+            continue
+        dur = int(e.get("duration") or 0)
+        if e.get("live_status") in ("is_live", "is_upcoming"):
+            continue
+        if not _is_music_result(e.get("title") or "", e.get("channel") or e.get("uploader") or ""):
+            continue
+        thumbs = e.get("thumbnails") or []
+        thumb = ""
+        if thumbs:
+            thumb = thumbs[len(thumbs) // 2].get("url") or thumbs[-1].get("url") or ""
+        results.append({
+            "id": e.get("id"),
+            "title": (e.get("title") or "")[:120],
+            "channel": (e.get("channel") or e.get("uploader") or "")[:80],
+            "duration": dur,
+            "thumbnail": thumb,
+            "url": "https://www.youtube.com/watch?v=" + str(e.get("id")),
+            "cached": (YT_DIR / (str(e.get("id")) + ".m4a")).is_file(),
+        })
+        if len(results) >= 20:
+            break
+    if not results:
+        for e in (data.get("entries") or []):
+            if not e or not e.get("id"):
+                continue
+            dur = int(e.get("duration") or 0)
+            if e.get("live_status") in ("is_live", "is_upcoming"):
+                continue
+            thumbs = e.get("thumbnails") or []
+            thumb = ""
+            if thumbs:
+                thumb = thumbs[len(thumbs) // 2].get("url") or thumbs[-1].get("url") or ""
+            results.append({
+                "id": e.get("id"),
+                "title": (e.get("title") or "")[:120],
+                "channel": (e.get("channel") or e.get("uploader") or "")[:80],
+                "duration": dur,
+                "thumbnail": thumb,
+                "url": "https://www.youtube.com/watch?v=" + str(e.get("id")),
+                "cached": (YT_DIR / (str(e.get("id")) + ".m4a")).is_file(),
+            })
+            if len(results) >= 20:
+                break
+    for r in results:
+        try:
+            m = _music_meta_lib.apply_row({"video_id": r.get("id"), "title": r.get("title"), "channel": r.get("channel")})
+            if m and m.get("official"):
+                r["official"] = True
+        except Exception:
+            pass
+    results = _rank_search_results(results, q)[:20]
+    _SEARCH_CACHE[key] = (time.time(), _yt_meta_rows(results))
+    _nas_cache_save_search()
+    return _send_json(h, {"ok": True, "query": q, "results": results})
+
+
+def _yt_status(h, vid):
+    vid = re.sub(r"[^A-Za-z0-9_-]", "", vid or "")
+    if not vid:
+        return _send_json(h, {"ok": False, "error": "bad_id"}, 400)
+    job = _JOBS.get(vid)
+    side = YT_DIR / (vid + ".json")
+    meta = {}
+    if side.is_file():
+        try:
+            meta = json.loads(side.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+    f = YT_DIR / (vid + ".m4a")
+    done = f.is_file() and f.stat().st_size > 20000
+    pct = 100 if done else (job or {}).get("pct", 0)
+    state = "done" if done else (job or {}).get("state", "idle")
+    resp = {"ok": True, "id": vid, "state": state, "pct": pct,
+            "title": meta.get("title", ""), "error": (job or {}).get("error", "")}
+    _dc = _DIRECT_CACHE.get(vid)
+    _dc_fresh = bool(_dc and time.time() - _dc[0] < _DIRECT_TTL)
+    _direct = (job or {}).get("direct") or (_dc[1] if _dc_fresh else "")
+    _dur = (job or {}).get("duration") or (_dc[2] if _dc_fresh else 0)
+    resp["direct"] = _direct
+    resp["duration"] = _dur
+    resp["playable"] = bool(done or _direct)
+    if done:
+        _mi = {}
+        try:
+            _mi = _music_meta_lib.apply_row({"video_id": vid, "title": meta.get("title") or vid,
+                                             "channel": meta.get("artist") or "YouTube"})
+        except Exception:
+            _mi = {}
+        resp["track"] = {
+            "id": _track_id("y", f), "scope": "y", "origin": "YouTube", "kind": "yt",
+            "title": (_mi.get("title") or meta.get("title") or vid)[:90],
+            "artist": (_mi.get("artist") or meta.get("artist") or "YouTube")[:90],
+            "tag": _mi.get("tag") or "", "official": bool(_mi.get("official")),
+            "tags": _mi.get("tags") or [],
+            "icon": "▶️", "duration": duration_of(f), "size": f.stat().st_size,
+            "video_id": vid, "deletable": True,
+            "url": "/api/study/audio/stream?id=" + urllib.parse.quote(_track_id("y", f)),
+        }
+    return _send_json(h, resp)
+
+
+def _yt_save(h, vid):
+    vid = re.sub(r"[^A-Za-z0-9_-]", "", vid or "")
+    if not vid:
+        return _send_json(h, {"ok": False, "error": "bad_id"}, 400)
+    YT_DIR.mkdir(parents=True, exist_ok=True)
+    f = YT_DIR / (vid + ".m4a")
+    if f.is_file() and f.stat().st_size > 20000:
+        return _yt_status(h, vid)
+    job = _JOBS.get(vid)
+    if not job or job.get("state") in ("done", "error"):
+        _JOBS[vid] = {"state": "starting", "pct": 0, "started": time.time()}
+        threading.Thread(target=_yt_worker, args=(vid,), daemon=True).start()
+    _dc2 = _DIRECT_CACHE.get(vid)
+    _direct2 = _dc2[1] if _dc2 and time.time() - _dc2[0] < _DIRECT_TTL else ""
+    _dur2 = _dc2[2] if _dc2 and time.time() - _dc2[0] < _DIRECT_TTL else 0
+    return _send_json(h, {"ok": True, "id": vid, "state": "downloading",
+                          "pct": (_JOBS.get(vid) or {}).get("pct", 0),
+                          "direct": _direct2, "duration": _dur2})
+
+
+def _yt_worker(vid):
+    """YouTube 오디오를 Range 요청으로 빠르게 받아 15분짜리 루프 파일로 만든다.
+
+    googlevideo 는 Range 없는 요청을 30KB/s 로 조이지만 Range 요청은 30MB/s 로 준다.
+    그래서 앞부분만 Range 로 받고 ffmpeg 으로 15분에서 자른다(공부용 반복 재생에 충분).
+    Range 로 안 되면 yt-dlp 가 직접 받게 해요 (자체 재시도가 있어요).
+    """
+    job = _JOBS.setdefault(vid, {})
+    tmp = YT_DIR / (vid + ".part")
+    try:
+        url = "https://www.youtube.com/watch?v=" + vid
+        meta_cmd = [YTDLP] + _yt_base() + ["-j", "-f",
+                                           "ba[acodec^=mp4a][abr<=144]/ba[acodec^=mp4a]/ba/bestaudio", url]
+        out = subprocess.run(meta_cmd, capture_output=True, text=True, timeout=90)
+        info = json.loads((out.stdout or "{}").strip().splitlines()[-1] if out.stdout.strip() else "{}")
+        direct = info.get("url") or ""
+        if not direct:
+            raise RuntimeError((out.stderr or "no stream url")[-160:])
+        title = info.get("title") or vid
+        dur = float(info.get("duration") or 0)
+        cap = 900 if (dur <= 0 or dur > 900) else int(dur)
+        job.update({"direct": direct, "duration": dur, "title": title})
+        _DIRECT_CACHE[vid] = (time.time(), direct, dur, title)
+        want = int(cap * 18000) + 262144  # 128k 기준 여유 있게
+        job.update({"state": "downloading", "pct": 1, "title": title})
+        got = 0
+        CH = 4 * 1024 * 1024  # googlevideo 는 4MB 씩 나눠 Range 로 받으면 30MB/s 로 준다
+        refreshed = False
+        range_ok = False
+        try:
+            with tmp.open("wb") as f:
+                pos = 0
+                while pos < want:
+                    end = min(pos + CH, want) - 1
+                    try:
+                        req = urllib.request.Request(direct, headers={
+                            "User-Agent": "Mozilla/5.0", "Range": "bytes=%d-%d" % (pos, end)})
+                        with urllib.request.urlopen(req, timeout=45) as r:
+                            got_chunk = 0
+                            while True:
+                                chunk = r.read(262144)
+                                if not chunk:
+                                    break
+                                f.write(chunk)
+                                got_chunk += len(chunk)
+                    except Exception as herr:
+                        code = getattr(herr, "code", None)
+                        if code == 416:
+                            break  # 파일 끝에 도달했어요
+                        if code == 403 and not refreshed:
+                            refreshed = True
+                            out2 = subprocess.run(meta_cmd, capture_output=True, text=True, timeout=90)
+                            info2 = json.loads((out2.stdout or "{}").strip().splitlines()[-1] if out2.stdout.strip() else "{}")
+                            direct = info2.get("url") or ""
+                            if not direct:
+                                raise
+                            continue
+                        raise
+                    got += got_chunk
+                    pos += got_chunk  # 실제로 받은 만큼만 앞으로 가요
+                    job["pct"] = max(1, min(90, int(got * 90 / want)))
+                    if got_chunk < CH // 2:  # 파일 끝
+                        break
+                    if time.time() - job.get("started", time.time()) > 240:
+                        raise RuntimeError("download timeout")
+            range_ok = got >= 20000
+        except Exception:
+            range_ok = False
+        if not range_ok:
+            # Range 로 안 되면 yt-dlp 가 직접 받게 해요 (자체 재시도가 있어요)
+            if tmp.is_file():
+                tmp.unlink()
+            dl = [YTDLP] + _yt_base() + ["-f", "ba[acodec^=mp4a][abr<=144]/ba[acodec^=mp4a]/ba/bestaudio",
+                  "-o", str(tmp), "--no-part", url]
+            subprocess.run(dl, capture_output=True, text=True, timeout=300)
+            got = tmp.stat().st_size if tmp.is_file() else 0
+        if got < 20000:
+            raise RuntimeError("empty audio")
+        job["pct"] = 93
+        final = YT_DIR / (vid + ".m4a")
+        ff = ["ffmpeg", "-y", "-v", "error", "-i", str(tmp), "-t", str(cap),
+              "-vn", "-c:a", "copy", "-movflags", "+faststart", str(final) + ".cut.m4a"]
+        cut = subprocess.run(ff, capture_output=True, text=True, timeout=180)
+        cutf = Path(str(final) + ".cut.m4a")
+        if cut.returncode != 0 or not cutf.is_file() or cutf.stat().st_size < 20000:
+            ff2 = ["ffmpeg", "-y", "-v", "error", "-i", str(tmp), "-t", str(cap),
+                   "-vn", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(final) + ".cut.m4a"]
+            subprocess.run(ff2, capture_output=True, text=True, timeout=300)
+        job["pct"] = 97
+        if not cutf.is_file() or cutf.stat().st_size < 20000:
+            raise RuntimeError("audio convert failed")
+        side = YT_DIR / (vid + ".json")
+        side.write_text(json.dumps({
+            "title": title,
+            "artist": info.get("uploader") or info.get("channel") or "YouTube",
+            "video_id": vid, "source": url, "clip_sec": cap, "duration": cap,
+            "kind": "yt", "icon": "▶️",
+        }, ensure_ascii=False), encoding="utf-8")
+        os.replace(str(cutf), str(final))
+        _mirror_to_synology_music(final)  # 받은 곡을 시놀로지 음악 폴더에도 저장해요
+        try:
+            # 새로 받은 곡은 백필 파일에도 한 줄 적어요 (제목·가수 깨끗하게 정리해서).
+            _music_meta_lib.record_song(video_id=vid, title=title,
+                                        artist=info.get("uploader") or info.get("channel") or "",
+                                        channel=info.get("uploader") or info.get("channel") or "",
+                                        duration_sec=cap, file_path=str(final), source=url)
+        except Exception:
+            pass
+        try:
+            # 받은 곡의 가사 밀림을 뒤에서 재서 저장해요 (틀 때 저절로 맞게).
+            threading.Thread(target=_lyr_measure_offset_bg,
+                             args=(title, info.get("uploader") or info.get("channel") or "", cap),
+                             daemon=True).start()
+        except Exception:
+            pass
+        job.update({"state": "done", "pct": 100})
+        _invalidate()
+    except Exception as exc:  # noqa: BLE001
+        job.update({"state": "error", "error": str(exc)[:200]})
+    finally:
+        for p in (tmp, Path(str(YT_DIR / (vid + ".m4a")) + ".cut.m4a")):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+def ensure_dirs():
+    for d in (BUILTIN_DIR, UPLOAD_DIR, YT_DIR, TRASH_DIR, PLAYLIST_FILE.parent):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    for d in (NAS_DIR, BGM_DIR, CHART_DIR):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+

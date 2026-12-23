@@ -1,0 +1,106 @@
+{
+ "ok": false,
+ "status": "INCOMPLETE",
+ "coverage": "11/11",
+ "passed": [
+  "aptech",
+  "collab",
+  "deck",
+  "index",
+  "invest",
+  "life",
+  "music",
+  "news",
+  "shift",
+  "study",
+  "work"
+ ],
+ "blocked": [],
+ "unchecked": [],
+ "weak_pass_live_or_stale": [
+  "music",
+  "shift"
+ ],
+ "updated_at": "2026-12-23 13:45:25",
+ "last": {
+  "app": "music",
+  "status": "PASS",
+  "ts": 1798001125.473595,
+  "ts_str": "2026-12-23 13:45:25",
+  "target": "dist_local_port:/home/fred9303/.hermes/services/runtime/dashboard/music_src/dist/music.html staging_stale:true"
+ },
+ "apps": {
+  "shift": {
+   "status": "PASS",
+   "ts": 1798001083.4766393,
+   "ts_str": "2026-12-23 13:44:43",
+   "target": "dist_local_port:/home/fred9303/.hermes/services/runtime/dashboard/shift_src/dist/shift.html staging_stale:true"
+  },
+  "music": {
+   "status": "PASS",
+   "ts": 1798001125.4735932,
+   "ts_str": "2026-12-23 13:45:25",
+   "target": "dist_local_port:/home/fred9303/.hermes/services/runtime/dashboard/music_src/dist/music.html staging_stale:true"
+  },
+  "study": {
+   "status": "PASS",
+   "ts": 1797995277.8030536,
+   "ts_str": "2026-12-23 12:07:57",
+   "target": "staging_local_port:/home/fred9303/work_staging/release/study.html"
+  },
+  "collab": {
+   "status": "PASS",
+   "ts": 1797955178.0493891,
+   "ts_str": "2026-12-23 00:59:38",
+   "target": "staging_local_port:/home/fred9303/work_staging/release/collab.html"
+  },
+  "life_modules": {
+   "status": "BLOCK",
+   "ts": 1797771260.1968267,
+   "ts_str": "2026-12-20 21:54:20",
+   "target": "live_fallback:http://127.0.0.1:8082/collab"
+  },
+  "life": {
+   "status": "PASS",
+   "ts": 1797887488.9368138,
+   "ts_str": "2026-12-22 06:11:28",
+   "target": "staging_local_port:/home/fred9303/work_staging/release/life.html"
+  },
+  "aptech": {
+   "status": "PASS",
+   "ts": 1797887472.8658972,
+   "ts_str": "2026-12-22 06:11:12",
+   "target": "staging_local_port:/home/fred9303/work_staging/release/aptech.html"
+  },
+  "deck": {
+   "status": "PASS",
+   "ts": 1797887483.9201703,
+   "ts_str": "2026-12-22 06:11:23",
+   "target": "staging_local_port:/home/fred9303/work_staging/release/deck.html"
+  },
+  "index": {
+   "status": "PASS",
+   "ts": 1797979736.2150283,
+   "ts_str": "2026-12-23 07:48:56",
+   "target": "live:http://127.0.0.1:8082/"
+  },
+  "invest": {
+   "status": "PASS",
+   "ts": 1797957920.1307297,
+   "ts_str": "2026-12-23 01:45:20",
+   "target": "live:http://127.0.0.1:8082/invest-app/"
+  },
+  "news": {
+   "status": "PASS",
+   "ts": 1797887494.0216675,
+   "ts_str": "2026-12-22 06:11:34",
+   "target": "staging_local_port:/home/fred9303/work_staging/release/news.html"
+  },
+  "work": {
+   "status": "PASS",
+   "ts": 1797887501.5508897,
+   "ts_str": "2026-12-22 06:11:41",
+   "target": "staging_local_port:/home/fred9303/work_staging/release/work.html"
+  }
+ }
+}

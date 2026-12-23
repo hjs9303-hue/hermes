@@ -1,0 +1,1 @@
+<script src="/static/js/collab_note_ack.js?v=478a6dff"></script>

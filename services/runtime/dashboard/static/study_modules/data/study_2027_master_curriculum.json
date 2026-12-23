@@ -1,0 +1,233 @@
+{
+  "meta": {
+    "title": "2027 부산교통공사 운전직 전 과목 마스터 커리큘럼",
+    "start_date": "2026-12-19",
+    "exam_target_date": "2027-05-15",
+    "total_days": 147,
+    "total_weeks": 21,
+    "law_note": "세부 법령 수치·처벌·개정 사항은 국가법령정보센터 최신 원문으로 최종 확인"
+  },
+  "weeks": [
+    {
+      "week": 1,
+      "start": "2026-12-19",
+      "end": "2026-12-25",
+      "track": "기계의진리",
+      "focus_unit": "열역학 기본·법칙",
+      "primary_asset": "04_열역학_사이클법칙.svg",
+      "secondary_asset": "study_cheat_1.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 2,
+      "start": "2026-12-26",
+      "end": "2027-01-01",
+      "track": "기계의진리",
+      "focus_unit": "유체역학·베르누이·손실",
+      "primary_asset": "05_유체_베르누이손실.svg",
+      "secondary_asset": "study_cheat_2.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 3,
+      "start": "2027-01-02",
+      "end": "2027-01-08",
+      "track": "기계의진리",
+      "focus_unit": "재료역학·응력선도·열처리",
+      "primary_asset": "06_재료_응력열처리.svg",
+      "secondary_asset": "study_cheat_3.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 4,
+      "start": "2027-01-09",
+      "end": "2027-01-15",
+      "track": "기계의진리",
+      "focus_unit": "기계요소(나사·기어·베어링)",
+      "primary_asset": "07_기계요소_핵심비교.svg",
+      "secondary_asset": "study_cheat_4.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 5,
+      "start": "2027-01-16",
+      "end": "2027-01-22",
+      "track": "기계의진리",
+      "focus_unit": "기계공작·끼워맞춤·측정기",
+      "primary_asset": "08_기계공작_가공측정.svg",
+      "secondary_asset": "study_cheat_5.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 6,
+      "start": "2027-01-23",
+      "end": "2027-01-29",
+      "track": "복습·휴식",
+      "focus_unit": "1~5주차 중간 복습 + 오답 정리",
+      "primary_asset": "study_machine_traps_50.json",
+      "secondary_asset": "study_ox_100.json",
+      "mode": "회복 주간"
+    },
+    {
+      "week": 7,
+      "start": "2027-01-30",
+      "end": "2027-02-05",
+      "track": "기계의진리",
+      "focus_unit": "내연기관·유압/공압",
+      "primary_asset": "09_내연기관_유압공압.svg",
+      "secondary_asset": "study_cheat_6.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 8,
+      "start": "2027-02-06",
+      "end": "2027-02-12",
+      "track": "기계의진리",
+      "focus_unit": "기계진동·PID·냉동·열전달",
+      "primary_asset": "10_기계진동_자동제어.svg",
+      "secondary_asset": "study_cheat_7.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 9,
+      "start": "2027-02-13",
+      "end": "2027-02-19",
+      "track": "철도차량·전기",
+      "focus_unit": "VVVF·제동·대차·팬터그래프·시퀀스",
+      "primary_asset": "study_diag_11_01.svg",
+      "secondary_asset": "study_diag_index_11.json",
+      "mode": "보충 학습"
+    },
+    {
+      "week": 10,
+      "start": "2027-02-20",
+      "end": "2027-02-26",
+      "track": "NCS",
+      "focus_unit": "수리·자료해석(증감률·비중·가중평균)",
+      "primary_asset": "02_NCS_풀이흐름.svg",
+      "secondary_asset": "study_ncs_svg_01.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 11,
+      "start": "2027-02-27",
+      "end": "2027-03-05",
+      "track": "NCS",
+      "focus_unit": "응용수리(농도·원가·속력·열차통과)",
+      "primary_asset": "study_diag_12_01.svg",
+      "secondary_asset": "study_ncs_svg_03.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 12,
+      "start": "2027-03-06",
+      "end": "2027-03-12",
+      "track": "복습·휴식",
+      "focus_unit": "7~11주차 복습 + 계산 80문항 1회독",
+      "primary_asset": "study_machine_calc_80q.json",
+      "secondary_asset": "study_2027_quick_traps_60.json",
+      "mode": "회복 주간"
+    },
+    {
+      "week": 13,
+      "start": "2027-03-13",
+      "end": "2027-03-19",
+      "track": "NCS",
+      "focus_unit": "문제해결·의사소통",
+      "primary_asset": "study_ncs_svg_05.svg",
+      "secondary_asset": "study_ncs_svg_06.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 14,
+      "start": "2027-03-20",
+      "end": "2027-03-26",
+      "track": "NCS",
+      "focus_unit": "자원관리·조직이해",
+      "primary_asset": "study_ncs_svg_07.svg",
+      "secondary_asset": "study_ncs_svg_09.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 15,
+      "start": "2027-03-27",
+      "end": "2027-04-02",
+      "track": "법령",
+      "focus_unit": "철도안전법 핵심 원칙(최신 원문 대조)",
+      "primary_asset": "03_법령_면접구조.svg",
+      "secondary_asset": "study_diag_12_09.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 16,
+      "start": "2027-04-03",
+      "end": "2027-04-09",
+      "track": "법령",
+      "focus_unit": "도시철도법 핵심 원칙(최신 원문 대조)",
+      "primary_asset": "study_gap_svg_08.svg",
+      "secondary_asset": "study_gap_svg_09.svg",
+      "mode": "정상 학습"
+    },
+    {
+      "week": 17,
+      "start": "2027-04-10",
+      "end": "2027-04-16",
+      "track": "복습·실전",
+      "focus_unit": "모의고사 1세트(EX1) 실전 시간 측정",
+      "primary_asset": "study_mock_exam_2sets_80q.json",
+      "secondary_asset": "study_2027_ncs_100q.json",
+      "mode": "모의고사"
+    },
+    {
+      "week": 18,
+      "start": "2027-04-17",
+      "end": "2027-04-23",
+      "track": "복습·실전",
+      "focus_unit": "모의고사 2세트(EX2) + 오답 정밀 분석",
+      "primary_asset": "study_mock_exam_2sets_80q.json",
+      "secondary_asset": "study_2027_machine_law_gap_100q.json",
+      "mode": "모의고사"
+    },
+    {
+      "week": 19,
+      "start": "2027-04-24",
+      "end": "2027-04-30",
+      "track": "면접 병행",
+      "focus_unit": "부교공 면접 3단 구조 + 예상질문 40선",
+      "primary_asset": "study_interview_40.json",
+      "secondary_asset": "study_gap_svg_10.svg",
+      "mode": "병행 학습"
+    },
+    {
+      "week": 20,
+      "start": "2027-05-01",
+      "end": "2027-05-07",
+      "track": "최종 회독",
+      "focus_unit": "오디오 30편 + 치트시트 7장 + 함정 60카드",
+      "primary_asset": "study_audio_scripts_30.json",
+      "secondary_asset": "study_2027_quick_traps_60.json",
+      "mode": "마무리"
+    },
+    {
+      "week": 21,
+      "start": "2027-05-08",
+      "end": "2027-05-14",
+      "track": "시험 직전",
+      "focus_unit": "컨디션 조절 · 최신 법령 원문 최종 점검",
+      "primary_asset": "study_badges_10.svg",
+      "secondary_asset": "study_ox_100.json",
+      "mode": "컨디션 관리"
+    }
+  ],
+  "gap_fill_checklist": [
+    "기계의진리 7과목 공식 단위 환산(K, MPa, m, kW, rpm) 자동화",
+    "철도차량(VVVF·회생제동·대차·팬터그래프) 기본 계통 숙지",
+    "NCS 5영역(수리·문제해결·의사소통·자원관리·조직이해) 시간 배분 고정",
+    "철도안전법·도시철도법 최신 원문 개정 여부 최종 대조"
+  ],
+  "title": "[표준 메타] study 2027 master curriculum",
+  "category": "study",
+  "date": "2026-12-19",
+  "schema_version": "1.0",
+  "source_type": "창작 정리/템플릿"
+}

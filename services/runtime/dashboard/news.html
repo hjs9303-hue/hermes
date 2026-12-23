@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f7fb">
+<title>뉴스 피드</title>
+<link rel="manifest" href="/manifest-news.json" crossorigin="use-credentials">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="뉴스">
+<link rel="apple-touch-icon" sizes="180x180" href="/news-icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/news-icon-192.png">
+<style id="news-app-window">
+/* 261216-146 — 뉴스 앱 창. 홈 화면 아이콘으로 열면 주소창 없이 뉴스 피드가 꽉 찬다.
+   기존 /news.html 은 대시보드로 넘기기만 해서 설치해도 앱처럼 열리지 않았다. */
+html,body{margin:0;height:100%;background:#f6f7fb;color:#111827;
+  font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard",sans-serif;
+  overscroll-behavior:none;-webkit-text-size-adjust:100%}
+@media (prefers-color-scheme:dark){html,body{background:#141210;color:#f2ede3}}
+#news-frame{display:block;width:100%;height:100%;border:0;background:transparent}
+#news-fallback{position:fixed;inset:0;display:none;place-items:center;text-align:center;padding:24px}
+#news-fallback p{margin:8px 0 0;color:#6f6b62;font-size:14px;line-height:1.6}
+@media (prefers-color-scheme:dark){#news-fallback p{color:#c9c2b2}}
+#news-fallback a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;margin-top:16px;
+  padding:0 18px;border-radius:12px;background:#2f6b4f;color:#fff;font-weight:800;text-decoration:none}
+body.offline #news-fallback{display:grid}
+body.offline #news-frame{display:none}
+</style>
+<script src="/static/shared/app-design.js"></script>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/static/shared/design-theme.css?v=ds01d">
+<script src="/static/shared/design-theme.js?v=ds01d"></script>
+<!-- 261218 CM01 공통 기능 연결: app-core → app-settings (localStorage 접두사 공통) -->
+<link rel="stylesheet" href="/static/shared/app-shell.css">
+<script src="/static/shared/app-core.js"></script>
+<script src="/static/shared/app-settings.js"></script>
+</head>
+<body>
+<iframe id="news-frame" src="/news2.html" title="뉴스 피드"></iframe>
+<div id="news-fallback" role="status">
+  <div><b>연결이 끊겼어요</b><p>인터넷이 돌아오면 기사가 다시 채워져요.<br>기사 내용은 이 화면에 저장하지 않습니다.</p>
+  <a href="/news2.html">뉴스 피드 열기</a></div>
+</div>
+<script>
+(function(){
+  function sync(){ document.body.classList.toggle('offline', navigator.onLine === false); }
+  window.addEventListener('online', sync); window.addEventListener('offline', sync); sync();
+})();
+</script>
+<script src="/static/shared/pwa-install.js" data-app="news" data-sw="/news-sw.js"
+        data-scope="/news.html" data-name="뉴스" data-color="#46648F" defer></script>
+</body>
+</html>

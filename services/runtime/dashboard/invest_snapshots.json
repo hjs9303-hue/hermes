@@ -1,0 +1,79 @@
+{
+ "schema": 1,
+ "note": "매일 08:00 창 invest_brief.py 훅이 하루 1건 누적(같은 날짜는 건너뜀). 값은 invest_state.json summary 기준이며 state_updated에 그 기준 시각을 남긴다.",
+ "updated": "2026-12-22T08:01:58+09:00",
+ "snapshots": [
+  {
+   "date": "2026-12-18",
+   "captured_at": "2026-12-18T22:21:59+09:00",
+   "state_updated": "2026-12-18T13:43:21+09:00",
+   "total_value": 13602517.0,
+   "total_buy": 13984488.0,
+   "pl": -381971.0,
+   "pl_pct": -2.73
+  },
+  {
+   "date": "2026-12-19",
+   "captured_at": "2026-12-19T08:01:38+09:00",
+   "state_updated": "2026-12-18T13:43:21+09:00",
+   "total_value": 13602517.0,
+   "total_buy": 13984488.0,
+   "pl": -381971.0,
+   "pl_pct": -2.73
+  },
+  {
+   "date": "2026-12-20",
+   "captured_at": "2026-12-20T08:00:13+09:00",
+   "state_updated": "2026-12-18T13:43:21+09:00",
+   "total_value": 13602517.0,
+   "total_buy": 13984488.0,
+   "pl": -381971.0,
+   "pl_pct": -2.73,
+   "context": {
+    "date": "2026-12-20",
+    "drawdown_pct": 0.0,
+    "vix": null,
+    "usdkrw": 1342.98,
+    "fx_source": "yahoo",
+    "state_updated": "2026-12-18T13:43:21+09:00",
+    "line": "낙폭 0.00% · VIX - · 환율 1,342.98"
+   }
+  },
+  {
+   "date": "2026-12-21",
+   "captured_at": "2026-12-21T08:00:36+09:00",
+   "state_updated": "2026-12-18T13:43:21+09:00",
+   "total_value": 13602517.0,
+   "total_buy": 13984488.0,
+   "pl": -381971.0,
+   "pl_pct": -2.73,
+   "context": {
+    "date": "2026-12-21",
+    "drawdown_pct": 0.0,
+    "vix": null,
+    "usdkrw": 1342.98,
+    "fx_source": "yahoo",
+    "state_updated": "2026-12-18T13:43:21+09:00",
+    "line": "낙폭 0.00% · VIX - · 환율 1,342.98"
+   }
+  },
+  {
+   "date": "2026-12-22",
+   "captured_at": "2026-12-22T08:01:58+09:00",
+   "state_updated": "2026-12-22T07:50:03+09:00",
+   "total_value": 14265491.0,
+   "total_buy": 14072767.0,
+   "pl": 192724.0,
+   "pl_pct": 1.37,
+   "context": {
+    "date": "2026-12-22",
+    "drawdown_pct": 0.0,
+    "vix": null,
+    "usdkrw": 1332.37,
+    "fx_source": "yahoo",
+    "state_updated": "2026-12-22T07:50:03+09:00",
+    "line": "낙폭 0.00% · VIX - · 환율 1,332.37"
+   }
+  }
+ ]
+}

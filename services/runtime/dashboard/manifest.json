@@ -1,0 +1,86 @@
+{
+  "name": "HERMES 2.0 개인 AI 연구소",
+  "short_name": "HERMES",
+  "description": "개인 AI 연구소 및 통합 인텔리전스 대시보드 - 투자, 학습, 건강, 시스템 관리",
+  "start_url": "/?src=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0b0f19",
+  "theme_color": "#0b0f19",
+  "icons": [
+    {
+      "src": "/index-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/index-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/index-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "categories": [
+    "finance",
+    "productivity",
+    "utilities"
+  ],
+  "shortcuts": [
+    {
+      "name": "투자 브리핑",
+      "short_name": "브리핑",
+      "description": "오늘의 투자 타점 및 시장 분석",
+      "url": "/?tab=investment&webapp=true",
+      "icons": [
+        {
+          "src": "/index-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "차트 분석",
+      "short_name": "차트",
+      "description": "종목별 기술적 분석 차트",
+      "url": "/?tab=charts&webapp=true",
+      "icons": [
+        {
+          "src": "/index-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "모닝 브리핑",
+      "short_name": "모닝",
+      "description": "출근길 1분 시장 요약",
+      "url": "/?tab=briefing&webapp=true",
+      "icons": [
+        {
+          "src": "/index-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "screenshots": [],
+  "prefer_related_applications": false,
+  "related_applications": [],
+  "id": "/",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "lang": "ko"
+}

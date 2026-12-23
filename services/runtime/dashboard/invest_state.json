@@ -1,0 +1,89 @@
+{
+ "updated": "2026-12-23T07:50:02+09:00",
+ "fx": {
+  "usdkrw": 1336.63,
+  "source": "yahoo"
+ },
+ "summary": {
+  "total_buy": 2871850,
+  "total_value": 4627693,
+  "pl": 1755843,
+  "pl_pct": 61.14,
+  "by_market": {
+   "메리츠": {
+    "buy": 2871850,
+    "value": 4627693,
+    "ok": true,
+    "errors": []
+   },
+   "토스": {
+    "buy": 0,
+    "value": 0,
+    "ok": false,
+    "errors": [
+     "보유 조회 실패: HTTP 400"
+    ]
+   }
+  }
+ },
+ "holdings": [
+  {
+   "market": "메리츠",
+   "symbol": "TQQQ.OQ",
+   "name": "PROSHARES QQQ 3X",
+   "currency": "USD",
+   "quantity": 34.0,
+   "last_price": 52.3098,
+   "avg_price": 63.17,
+   "purchase_krw": 2912226.0,
+   "value_krw": 2378250.0,
+   "pl_krw": -533976.0,
+   "rate": -0.1834
+  }
+ ],
+ "watch": [
+  {
+   "symbol": "TQQQ",
+   "name": "TQQQ",
+   "price": null,
+   "change_pct": null,
+   "currency": null,
+   "candles": []
+  },
+  {
+   "symbol": "NVDA",
+   "name": "NVDA",
+   "price": null,
+   "change_pct": null,
+   "currency": null,
+   "candles": []
+  },
+  {
+   "symbol": "MSFT",
+   "name": "MSFT",
+   "price": null,
+   "change_pct": null,
+   "currency": null,
+   "candles": []
+  },
+  {
+   "symbol": "QLD",
+   "name": "QLD",
+   "price": null,
+   "change_pct": null,
+   "currency": null,
+   "candles": []
+  },
+  {
+   "symbol": "SOXL",
+   "name": "SOXL",
+   "price": null,
+   "change_pct": null,
+   "currency": null,
+   "candles": []
+  }
+ ],
+ "errors": [
+  "보유 조회 실패: HTTP 400"
+ ]
+}

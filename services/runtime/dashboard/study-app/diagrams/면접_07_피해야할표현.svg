@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200" viewBox="0 0 900 1200">
+<rect width="900" height="1200" fill="#FAF9F5"/>
+<text x="48" y="84" font-family="sans-serif" font-size="46" font-weight="700" fill="#111111">면접 피해야 할 표현</text>
+<text x="48" y="132" font-family="sans-serif" font-size="28" fill="#333333">답변 전 마지막 점검</text>
+<rect x="48" y="176" width="388" height="268" rx="24" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="76" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">추측 단정</text>
+<text x="76" y="300" font-family="sans-serif" font-size="30" fill="#111111">모르면 확인하겠다고</text>
+<rect x="460" y="176" width="388" height="268" rx="24" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="488" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">과도한 장황함</text>
+<text x="488" y="300" font-family="sans-serif" font-size="30" fill="#111111">결론 먼저 짧게</text>
+<rect x="48" y="476" width="388" height="268" rx="24" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="76" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">안전 양보</text>
+<text x="76" y="600" font-family="sans-serif" font-size="30" fill="#111111">원칙은 지키겠다고</text>
+<rect x="460" y="476" width="388" height="268" rx="24" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="488" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">개인 신상</text>
+<text x="488" y="600" font-family="sans-serif" font-size="30" fill="#111111">블라인드 금기 확인</text>
+<rect x="48" y="776" width="388" height="268" rx="24" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="76" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">남 탓</text>
+<text x="76" y="900" font-family="sans-serif" font-size="30" fill="#111111">내 역할 중심으로</text>
+<rect x="460" y="776" width="388" height="268" rx="24" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="488" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">빈말</text>
+<text x="488" y="900" font-family="sans-serif" font-size="30" fill="#111111">근거 경험 붙이기</text>
+<text x="48" y="1148" font-family="sans-serif" font-size="26" fill="#333333">예시: 결론 10초 · 함정: 근거 없는 자신감</text>
+</svg>

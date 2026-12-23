@@ -1,0 +1,16 @@
+
+<script src="/static/js/collab-life.js?v=6be3d95c"></script>
+<script src="/static/js/collab-live3.js?v=261221ux1"></script>
+<script src="/static/shared/pwa-install.js?v=8b779ed3" data-app="collab" data-sw="/collab-sw.js" data-scope="/collab.html" data-name="협업관제" data-color="#2F5D3F" data-offline="lock" data-snapshot=".kpi" defer></script>
+<script src="/static/js/jiwoo_command.js?v=364fce44"></script>
+<style id="scroll-fix-261220-11b">
+/* 261220-11 후속: 폰 터치 스크롤 보장 — 뒤에 붙는 공용 CSS보다 우선 */
+html,body{overflow-y:auto!important;height:auto!important;touch-action:pan-y!important;overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch}
+main,.pane,section,article,textarea{touch-action:pan-y}
+#tabs,#bottom-hub,.segbar,.app-tabs{touch-action:pan-x pan-y}
+.sheet:not(.on):not(.open),[hidden]{pointer-events:none!important}
+</style>
+</body>
+</html>
+
+

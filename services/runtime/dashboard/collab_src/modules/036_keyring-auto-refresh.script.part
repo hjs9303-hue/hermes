@@ -1,0 +1,22 @@
+<script id="keyring-auto-refresh">
+/* [keyring-fix 2026-12-14] 예전엔 30초마다 location.reload() 로 화면 전체를 다시 그렸다.
+   그래서 제안함·결재함 버튼을 누르면 보던 내용이 사라지고 늦게 다시 떴다.
+   이제는 화면을 갈아엎지 않고 '자료만' 다시 읽으라고 알린다(각 화면이 부드럽게 갱신). */
+(function () {
+  var SEC = 20;
+  if (window.__krAutoRefresh) return;
+  window.__krAutoRefresh = true;
+  var _pending = false; // 261220-MD2119F 건너뛴 차례 기억
+  function _editing(){ var a = document.activeElement; return !!(a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable || (a.getAttribute && a.getAttribute('role') === 'textbox'))); } // 261220-MD2006A 편집칸 입력 중 새로고침 금지
+  function _fire(){ _pending = false; try { window.dispatchEvent(new CustomEvent("kr:soft-refresh")); } catch (e) {} }
+  setInterval(function () {
+    if (window.__sseUiAlive) return; // 261222-UI-LIVE-BOARD1: SSE 살아있으면 폴링 건너뜀(끊기면 즉시 재개)
+    if (document.hidden || _editing()) { _pending = true; return; } // 261220-MD2119F
+    _fire();
+  }, SEC * 1000);
+  function _catchUp(){ if (_pending && !document.hidden && !_editing()) _fire(); } // 261220-MD2119F 돌아오거나 입력 마치면 따라잡아요
+  document.addEventListener("visibilitychange", _catchUp);
+  var _catchT = null; /* 261221-MD0048C 따라잡기 예약은 한 개만 */
+  document.addEventListener("focusout", function(){ if (_catchT) return; _catchT = setTimeout(function(){ _catchT = null; _catchUp(); }, 200); }); /* 261221-MD0048C */
+})();
+</script>

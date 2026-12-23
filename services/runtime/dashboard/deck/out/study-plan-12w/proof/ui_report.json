@@ -1,0 +1,251 @@
+{
+ "ok": true,
+ "checks": [
+  {
+   "check": "편집화면 pc light: 장이 그려짐",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "편집화면 pc light: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 1280,
+    "innerW": 1280,
+    "bad": []
+   }
+  },
+  {
+   "check": "장 화면 pc light: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 648,
+    "innerW": 648,
+    "bad": []
+   }
+  },
+  {
+   "check": "영역 클릭 → 고른 영역 표시",
+   "ok": true,
+   "detail": "s2:bullets"
+  },
+  {
+   "check": "끌어서 영역 지정",
+   "ok": true,
+   "detail": "s3:steps"
+  },
+  {
+   "check": "영역 요청서에 영역 이름이 실림",
+   "ok": true,
+   "detail": "{  \"deck\": \"study-plan-12w\",  \"region\": \"s2:bullets\",  \"op\": \"set_item\",  \"index\": 2,  \"va"
+  },
+  {
+   "check": "스타일 고르면 미리보기 색이 바뀜",
+   "ok": true,
+   "detail": "#2e2a24"
+  },
+  {
+   "check": "스타일 저장 요청 버튼이 열림",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "스타일 요청서",
+   "ok": true,
+   "detail": "{  \"deck\": \"study-plan-12w\",  \"op\": \"set_style\",  \"value\": \"shift-night\" }"
+  },
+  {
+   "check": "카드 1:1 모드가 열림",
+   "ok": true,
+   "detail": "http://127.0.0.1:8082/deck/out/study-plan-12w/card/index.html?v=1797510507278"
+  },
+  {
+   "check": "카드 모드 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 1280,
+    "innerW": 1280,
+    "bad": []
+   }
+  },
+  {
+   "check": "편집화면 pc light: 콘솔 오류 0",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "편집화면 pc dark: 장이 그려짐",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "편집화면 pc dark: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 1280,
+    "innerW": 1280,
+    "bad": []
+   }
+  },
+  {
+   "check": "장 화면 pc dark: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 648,
+    "innerW": 648,
+    "bad": []
+   }
+  },
+  {
+   "check": "편집화면 pc dark: 콘솔 오류 0",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "편집화면 mobile light: 장이 그려짐",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "편집화면 mobile light: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 390,
+    "innerW": 390,
+    "bad": []
+   }
+  },
+  {
+   "check": "장 화면 mobile light: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 342,
+    "innerW": 342,
+    "bad": []
+   }
+  },
+  {
+   "check": "편집화면 mobile light: 콘솔 오류 0",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "편집화면 mobile dark: 장이 그려짐",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "편집화면 mobile dark: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 390,
+    "innerW": 390,
+    "bad": []
+   }
+  },
+  {
+   "check": "장 화면 mobile dark: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 342,
+    "innerW": 342,
+    "bad": []
+   }
+  },
+  {
+   "check": "편집화면 mobile dark: 콘솔 오류 0",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "장 결과물 pc: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 1280,
+    "innerW": 1280,
+    "bad": []
+   }
+  },
+  {
+   "check": "장 결과물 pc: 콘솔 오류 0",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "장 결과물 mobile: 가로 넘침 0",
+   "ok": true,
+   "detail": {
+    "scrollW": 390,
+    "innerW": 390,
+    "bad": []
+   }
+  },
+  {
+   "check": "장 결과물 mobile: 콘솔 오류 0",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "검증 전 PDF 잠김",
+   "ok": true,
+   "detail": "blocked"
+  },
+  {
+   "check": "잠김 상태에서 인쇄 버튼 비활성",
+   "ok": true,
+   "detail": ""
+  }
+ ],
+ "shots": [
+  {
+   "name": "editor_pc_light",
+   "path": "/home/fred9303/deck_shots/editor_pc_light.png",
+   "bytes": 135121
+  },
+  {
+   "name": "editor_region_click",
+   "path": "/home/fred9303/deck_shots/editor_region_click.png",
+   "bytes": 167586
+  },
+  {
+   "name": "editor_request",
+   "path": "/home/fred9303/deck_shots/editor_request.png",
+   "bytes": 177689
+  },
+  {
+   "name": "editor_style_pick",
+   "path": "/home/fred9303/deck_shots/editor_style_pick.png",
+   "bytes": 180732
+  },
+  {
+   "name": "editor_card_mode",
+   "path": "/home/fred9303/deck_shots/editor_card_mode.png",
+   "bytes": 141382
+  },
+  {
+   "name": "editor_pc_dark",
+   "path": "/home/fred9303/deck_shots/editor_pc_dark.png",
+   "bytes": 135298
+  },
+  {
+   "name": "editor_mobile_light",
+   "path": "/home/fred9303/deck_shots/editor_mobile_light.png",
+   "bytes": 118707
+  },
+  {
+   "name": "editor_mobile_dark",
+   "path": "/home/fred9303/deck_shots/editor_mobile_dark.png",
+   "bytes": 119767
+  },
+  {
+   "name": "deck_pc",
+   "path": "/home/fred9303/deck_shots/deck_pc.png",
+   "bytes": 150016
+  },
+  {
+   "name": "deck_mobile",
+   "path": "/home/fred9303/deck_shots/deck_mobile.png",
+   "bytes": 93287
+  }
+ ]
+}

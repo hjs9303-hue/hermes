@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">NCS 문제해결 함정 선별</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">연습 20제 중 앞 8개 함정 · 전체 20제</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">역·이는 원명제와 동</text>
+<text x="74" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">치 아님</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">NC021 · 기초</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">역은 성립하지 않음</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">NC022 · 표준</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">표면 증상만 덮지 않</text>
+<text x="74" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">기</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">NC023 · 표준</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">모순 쌍 우선 식별</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">NC024 · 심화</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">확정→묶음→부정 순</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">NC025 · 기초</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">역·이는 원명제와 동</text>
+<text x="486" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">치 아님</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">NC026 · 표준</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">역은 성립하지 않음</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">NC027 · 표준</text>
+<rect x="460" y="944" width="388" height="238" rx="22" fill="#E9D5FF" stroke="#111111" stroke-width="2"/>
+<text x="486" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">표면 증상만 덮지 않</text>
+<text x="486" y="1034" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">기</text>
+<text x="486" y="1084" font-family="sans-serif" font-size="28" fill="#111111">NC028 · 심화</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 함정 먼저 읽기 · 함정: 조건 놓치기</text></svg>

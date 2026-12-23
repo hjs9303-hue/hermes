@@ -1,0 +1,2591 @@
+<!DOCTYPE html>
+<html lang="ko" data-app="shift">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<link rel="stylesheet" href="/shared_tokens.css?v=261219ui2"><!-- 261219-UI2 공용 디자인 토큰 -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#faf9f5">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<script>window.__shiftVer='261216-212';window.addEventListener('pageshow',function(e){if(e.persisted)location.reload();});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState!=='visible')return;
+  fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
+    var m=t.match(/__shiftVer='([^']+)'/);if(m&&m[1]!==window.__shiftVer)location.reload();
+  }).catch(function(){});});</script>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="교번표">
+<link rel="manifest" href="/shift-app/manifest.json">
+<link rel="apple-touch-icon" href="/shift-app/img/icon-192.png">
+<title>교번표</title>
+<link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&family=Noto+Sans+KR:wght@100..900&family=Noto+Serif+KR:wght@200..900&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#fbf6ea;
+  --bg-soft:#f5edd9;
+  --card:#fffdf6;
+  --line:#eadfc8;
+  --line-soft:#f3ead6;
+  --ink:#1f1e1c;
+  --ink-2:#5c5852;
+  --ink-3:#918b81;
+  --accent:#c96442;
+  --accent-soft:#f5e9e3;
+  --day:#5c7c4a;      --day-bg:#eef2e8;
+  --night:#4a5d8a;    --night-bg:#e9ecf4;
+  --rest:#a08040;     --rest-bg:#f7f1e2;
+  --off:#a8a29a;      --off-bg:#f0efec;
+  --standby:#b57a52;  --standby-bg:#f7ede5;
+  --radius:14px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100%;overflow:hidden}
+body{
+  font-family:var(--sh-app-font,'Pretendard',-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Malgun Gothic',sans-serif);
+  background:var(--bg);color:var(--ink);
+  font-size:15px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+}
+#app{height:100%;display:flex;flex-direction:column;max-width:560px;margin:0 auto;background:var(--bg);position:relative}
+
+/* ── 헤더 ── */
+header{
+  padding:calc(14px + env(safe-area-inset-top)) 20px 10px;
+  display:flex;align-items:center;gap:10px;flex:none;background:var(--bg);
+}
+header .ttl{flex:1}
+header h1{
+  font-family:var(--sh-app-font,'Pretendard',-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Malgun Gothic',sans-serif);
+  font-size:21px;margin:0;font-weight:700;letter-spacing:-.3px;line-height:1.2;
+}
+header .sub{font-size:12px;color:var(--ink-3);margin-top:2px;letter-spacing:-.1px}
+.iconbtn{
+  width:36px;height:36px;border-radius:10px;border:1px solid var(--line);
+  background:var(--card);color:var(--ink-2);font-size:15px;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;
+  transition:background .15s,border-color .15s;
+}
+.iconbtn:active{background:var(--bg-soft);transform:scale(.94)}
+.iconbtn{transition:background .15s,border-color .15s,transform .12s;text-decoration:none}
+.hbtns{display:flex;gap:7px;align-items:center;flex:none}
+
+/* ── 탭 ── */
+nav{
+  display:flex;gap:2px;padding:0 10px;background:var(--bg);flex:none;
+  border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;
+}
+nav::-webkit-scrollbar{display:none}
+nav button{
+  flex:1 0 auto;border:0;background:none;padding:11px 9px 10px;
+  font-size:12.5px;color:var(--ink-3);font-weight:500;cursor:pointer;white-space:nowrap;
+  position:relative;font-family:inherit;letter-spacing:-.2px;
+  transition:color .15s;
+}
+nav button.on{color:var(--accent);font-weight:600}
+nav button.on::after{
+  content:'';position:absolute;left:20%;right:20%;bottom:-1px;height:2px;
+  background:var(--accent);border-radius:2px 2px 0 0;
+}
+
+main{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;
+  padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+.pane{display:none}.pane.on{display:block}
+
+/* ── 월 이동 ── */
+.monbar{display:flex;align-items:center;justify-content:space-between;padding:18px 20px 12px}
+.monbar .m{
+  font-family:var(--sh-app-font,'Pretendard',-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Malgun Gothic',sans-serif);
+  font-size:19px;font-weight:700;letter-spacing:-.3px;
+}
+.monbar .m span{color:var(--ink-3);font-weight:400;font-size:16px;margin-left:2px}
+.monbar .nav2{display:flex;gap:6px}
+.monbar .nav2 button{
+  width:32px;height:32px;border-radius:9px;border:1px solid var(--line);
+  background:var(--card);font-size:13px;color:var(--ink-2);cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+}
+.monbar .nav2 button:active{background:var(--bg-soft)}
+
+/* ── 달력 ── */
+.cal{padding:0 2px 8px}
+.wk{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;margin-bottom:6px}
+.wk span{text-align:center;font-size:11px;color:var(--ink-3);font-weight:500;padding:2px 0;letter-spacing:.2px}
+.wk span.sun{color:#b8695a}
+.wk span.sat{color:#5c7596}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.day{
+  border-radius:9px;padding:3px 1px 4px;text-align:center;min-height:136px;
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
+  display:flex;flex-direction:column;align-items:center;
+  cursor:pointer;border:1px solid transparent;position:relative;
+  transition:transform .1s ease,box-shadow .15s;
+}
+.day:active{transform:scale(.95)}
+.day.empty{visibility:hidden}
+.day .dn{font-size:11px;font-weight:600;color:var(--ink-3);line-height:1;margin-bottom:4px;font-variant-numeric:tabular-nums;align-self:flex-start;padding-left:3px}
+.day.sun .dn{color:#b8695a}
+.day.sat .dn{color:#5c7596}
+.day .sc{font-size:11px;font-weight:700;line-height:1.2;letter-spacing:-.3px;white-space:nowrap;color:var(--ink-3);opacity:.8;margin-top:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.day .tm{font-size:15.5px;font-weight:800;color:var(--ink);line-height:1.1;margin-top:4px;letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.day:has(.memo2){min-height:150px}
+.day.today{border-color:var(--accent);box-shadow:0 0 0 2px rgba(201,100,66,.1)}
+.day.today .dn{color:var(--accent);font-weight:700}
+
+.k-day{background:var(--day-bg)}.k-day .sc{color:var(--day)}
+.k-night{background:var(--night-bg)}.k-night .sc{color:var(--night)}
+.k-rest{background:var(--rest-bg)}.k-rest .sc{color:var(--rest)}
+.k-off{background:var(--off-bg)}.k-off .sc{color:var(--off)}
+.k-standby{background:var(--standby-bg)}.k-standby .sc{color:var(--standby)}
+.k-d1,.k-d2{background:#f3eef7}.k-d1 .sc,.k-d2 .sc{color:#7a5f92}
+.k-ov::after{
+  content:'';position:absolute;top:4px;right:4px;width:4px;height:4px;
+  border-radius:50%;background:var(--accent);
+}
+
+/* ── 범례 ── */
+.legend{display:flex;flex-wrap:wrap;gap:10px;padding:4px 20px 16px;font-size:11px;color:var(--ink-3)}
+.legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px;vertical-align:-.5px}
+
+/* ── 상세 시트 ── */
+.sheet{position:fixed;inset:0;background:rgba(31,30,28,.34);display:none;align-items:flex-end;z-index:100;
+  backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px)}
+.sheet.on{display:flex}
+.sheetbox{
+  background:var(--bg);width:100%;max-width:560px;margin:0 auto;
+  border-radius:20px 20px 0 0;max-height:90vh;display:flex;flex-direction:column;
+  animation:up .26s cubic-bezier(.32,.72,0,1);
+  box-shadow:0 -8px 32px rgba(31,30,28,.1);
+}
+@keyframes up{from{transform:translateY(48px)}to{transform:none}}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:none}}
+100%{background-position:240% 0}}
+.day{animation:fadeUp .26s cubic-bezier(.32,.72,0,1) both}
+.pane.on .card{animation:fadeUp .3s cubic-bezier(.32,.72,0,1) both}
+.pane.on .card:nth-child(2){animation-delay:.04s}
+.pane.on .card:nth-child(3){animation-delay:.08s}
+.pane.on .card:nth-child(4){animation-delay:.12s}
+.sheetbox{animation:up .28s cubic-bezier(.32,.72,0,1)}
+.sheet{transition:opacity .2s}
+.sheet.on{animation:sheetIn .2s ease}
+@keyframes sheetIn{from{opacity:0}to{opacity:1}}
+.toast.on{animation:pop .22s cubic-bezier(.32,.72,0,1)}
+.chip{transition:transform .12s,background .15s,border-color .15s,color .15s}
+.chip:active{transform:scale(.94)}
+.chip.on{animation:pop .18s ease}
+.btn{transition:transform .12s,background .15s,box-shadow .15s}
+.btn:active{transform:scale(.97)}
+nav button{transition:color .15s,transform .12s}
+nav button:active{transform:scale(.96)}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
+}
+.shhead{
+  padding:16px 20px 12px;border-bottom:1px solid var(--line);
+  display:flex;align-items:flex-start;gap:12px;flex:none;
+}
+.shhead .info{flex:1;min-width:0}
+.shhead .d{font-size:12px;color:var(--ink-3);font-weight:500;letter-spacing:.2px}
+.shhead .s{
+  font-family:var(--sh-app-font,'Pretendard',-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Malgun Gothic',sans-serif);
+  font-size:22px;font-weight:700;letter-spacing:-.3px;margin-top:2px;line-height:1.2;
+}
+.shhead .t{font-size:12.5px;color:var(--ink-2);margin-top:3px;font-variant-numeric:tabular-nums}
+.shclose{
+  border:1px solid var(--line);background:var(--card);width:30px;height:30px;
+  border-radius:50%;font-size:13px;color:var(--ink-2);cursor:pointer;flex:none;
+  display:flex;align-items:center;justify-content:center;
+}
+.shbody{overflow-y:auto;padding:16px 20px calc(22px + env(safe-area-inset-bottom));-webkit-overflow-scrolling:touch}
+.shbody img{width:100%;border-radius:12px;border:1px solid var(--line);display:block;background:#fff}
+.shbody .noimg{
+  padding:32px 20px;text-align:center;color:var(--ink-3);font-size:13px;
+  background:var(--bg-soft);border-radius:12px;border:1px solid var(--line-soft);
+}
+
+/* ── 버튼 ── */
+.btnrow{display:flex;gap:8px;margin-top:14px}
+.btn{
+  flex:1;padding:12px;border-radius:11px;border:1px solid var(--line);
+  background:var(--card);font-size:13.5px;font-weight:500;color:var(--ink-2);
+  cursor:pointer;font-family:inherit;transition:background .15s,border-color .15s;
+}
+.btn:active{background:var(--bg-soft)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fff);font-weight:600}
+.btn.pri:active{background:#b3563a}
+.btn.dan{color:#b8544a;border-color:#eed6d1}
+.btn.dan:active{background:#fdf1ef}
+
+/* ── 카드 ── */
+.card{
+  margin:12px 16px;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--radius);overflow:hidden;
+}
+.card h3{
+  margin:0;padding:13px 18px 11px;font-size:12.5px;color:var(--ink-3);
+  font-weight:600;letter-spacing:.3px;text-transform:none;
+  border-bottom:1px solid var(--line-soft);background:var(--bg);
+}
+.card .in{padding:16px 18px}
+.card .in.tight{padding:6px 18px}
+
+/* ── 폼 ── */
+.pickrow{display:flex;gap:8px;margin:0 0 10px}
+select,input[type=text]{
+  flex:1;padding:11px 12px;border:1px solid var(--line);border-radius:10px;
+  font-size:14px;font-family:inherit;background:var(--card);color:var(--ink);
+  -webkit-appearance:none;appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23918b81' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center;padding-right:32px;
+}
+select:focus,input:focus{outline:none;border-color:var(--accent)}
+.hint{font-size:12.5px;color:var(--ink-3);line-height:1.6;margin:8px 0 0}
+.hint b{color:var(--ink-2);font-weight:600}
+.piclab{font-size:11.5px;font-weight:700;color:var(--ink-3);margin:0 0 7px;letter-spacing:.02em}
+.chipbox{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 10px}
+.grp{margin:0 0 12px}
+.grp-t{display:block;font-size:11px;font-weight:700;color:var(--ink-3);letter-spacing:.04em;margin:0 0 6px}
+#pane-change .chipbox{margin-bottom:0}
+.chip{
+  padding:8px 13px;border-radius:9px;border:1px solid var(--line);
+  background:var(--card);font-size:13px;font-weight:500;color:var(--ink-2);
+  cursor:pointer;font-family:inherit;transition:all .15s;
+}
+.chip:active{background:var(--bg-soft)}
+.chip.on{background:var(--accent);color:var(--on-accent,#fff);border-color:var(--accent);font-weight:600}
+
+/* ── 목록 행 ── */
+.row{
+  display:flex;align-items:center;padding:11px 0;font-size:13.5px;
+  border-bottom:1px solid var(--line-soft);
+}
+.row:last-child{border-bottom:0}
+.row .lbl{flex:1;min-width:0}
+.row .lbl small{display:block;color:var(--ink-3);font-size:11.5px;margin-top:1px}
+.row .val{font-weight:600;color:var(--accent);margin-right:10px;font-size:13px}
+
+/* ── 글꼴 선택 ── */
+.fontopts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:2px}
+.fontopt{
+  appearance:none;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;
+  min-width:0;min-height:80px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;
+  background:var(--card);color:var(--ink);text-align:left;cursor:pointer;
+  transition:border-color .15s,box-shadow .15s,transform .12s,background .15s;
+}
+.fontopt:active{transform:scale(.97)}
+.fontopt.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:#fdf6f2}
+.fontopt .fs{font-size:15px;font-weight:600;line-height:1.45;white-space:nowrap;letter-spacing:0}
+.fontopt .fl{margin-top:5px;font-size:12px;font-weight:700;color:var(--ink-3);line-height:1.3}
+@media (max-width:360px){.fontopts{gap:6px}.fontopt{padding:9px 10px}.fontopt .fs{font-size:14px}}
+
+/* 261220-HQ661: 날짜 입력 글씨·형식 읽기 쉽게 */
+#profileCard input[type="date"],#patCard input[type="date"]{font-family:inherit;font-size:14px;letter-spacing:-.2px;min-height:42px;line-height:1.3}
+#profileCard input[type="date"]::-webkit-calendar-picker-indicator,#patCard input[type="date"]::-webkit-calendar-picker-indicator{opacity:.75;cursor:pointer}
+#patCard label>input[type="checkbox"]{width:20px;height:20px;min-width:20px;flex:none;margin:0;accent-color:var(--accent,#b85432)}
+
+/* ── 설정 행 ── */
+.setrow{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:14px 18px;border-bottom:1px solid var(--line-soft);font-size:14px;gap:12px;
+}
+.setrow:last-child{border-bottom:0}
+.setrow .nm{flex:1;min-width:0}
+.setrow b{font-weight:500;display:block;letter-spacing:-.2px}
+.setrow small{display:block;color:var(--ink-3);font-size:11.5px;font-weight:400;margin-top:2px;line-height:1.4}
+.seg{display:flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;flex:none}
+.seg button{
+  border:0;background:var(--card);padding:7px 12px;font-size:12.5px;
+  color:var(--ink-2);font-weight:500;cursor:pointer;font-family:inherit;
+  transition:background .15s;
+}
+.seg button.on{background:var(--accent);color:var(--on-accent,#fff);font-weight:600}
+
+/* ── 토스트 ── */
+.toast{
+  position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));
+  transform:translateX(-50%) translateY(8px);
+  background:var(--ink);color:#fff;padding:11px 20px;border-radius:22px;
+  font-size:13px;z-index:300;opacity:0;transition:opacity .2s,transform .2s;
+  pointer-events:none;white-space:nowrap;max-width:88vw;overflow:hidden;
+  text-overflow:ellipsis;box-shadow:0 4px 16px rgba(31,30,28,.2);
+}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* ── 빈 상태 ── */
+.empty-state{padding:36px 20px;text-align:center;color:var(--ink-3);font-size:13px}
+
+/* ── 알람 팝업 ── */
+.alarmpop{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;padding:20px}
+.alarmpop.on{display:flex}
+.alarmpop .dim{position:absolute;inset:0;background:rgba(20,18,16,.45);backdrop-filter:blur(2px)}
+.alarmpop .box{position:relative;width:100%;max-width:360px;background:var(--card);border-radius:20px;
+  box-shadow:0 18px 50px rgba(0,0,0,.22);overflow:hidden;animation:pop .22s cubic-bezier(.2,.9,.3,1.1)}
+.alarmpop .hd{padding:20px 20px 14px;text-align:center;border-bottom:1px solid var(--line-soft)}
+.alarmpop .hd b{font-size:17px;font-weight:700;letter-spacing:-.3px}
+.alarmpop .hd small{display:block;margin-top:5px;font-size:12px;color:var(--ink-3)}
+.alarmpop .bd{padding:14px 16px}
+.alrmrow{display:flex;align-items:center;justify-content:space-between;
+  background:var(--bg-soft);border-radius:13px;padding:14px 16px;margin-bottom:8px}
+.alrmrow:last-child{margin-bottom:0}
+.alrmrow .tm{font-size:21px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;letter-spacing:-.4px}
+.alrmrow .lb{font-size:12.5px;color:var(--ink-2);text-align:right;line-height:1.35}
+.alarmpop .ft{display:flex;gap:8px;padding:8px 16px 18px}
+.alarmpop .ft .btn{flex:1;padding:14px}
+.alarmpop .noalrm{padding:26px 12px;text-align:center;color:var(--ink-3);font-size:13px;line-height:1.6}
+
+/* ── 공용 팝업(도구) ── */
+.toolpop{position:fixed;inset:0;z-index:65;display:none;align-items:flex-end;justify-content:center}
+.toolpop.on{display:flex}
+.toolpop .dim{position:absolute;inset:0;background:rgba(20,18,16,.42)}
+.toolpop .box{position:relative;width:100%;max-width:520px;max-height:82vh;background:var(--card);
+  border-radius:20px 20px 0 0;box-shadow:0 -10px 40px rgba(0,0,0,.2);display:flex;flex-direction:column;
+  animation:sheetIn .24s cubic-bezier(.2,.9,.3,1)}
+.toolpop .hd{display:flex;align-items:center;gap:10px;padding:16px 18px 12px;border-bottom:1px solid var(--line-soft);flex:none}
+.toolpop .hd b{flex:1;font-size:16px;font-weight:700;letter-spacing:-.3px}
+.toolpop .bd{padding:14px 18px 22px;overflow:auto;-webkit-overflow-scrolling:touch}
+.dsearch{display:flex;gap:8px;margin-bottom:12px}
+.dsearch input{flex:1;padding:12px 14px;font-size:15px;border-radius:12px;text-align:center;font-weight:700}
+.dsearch button{padding:0 18px;border-radius:12px;border:0;background:var(--accent);color:var(--on-accent,#fff);font-weight:700;font-size:14px}
+.dres .r{display:flex;justify-content:space-between;align-items:center;padding:11px 13px;background:var(--bg-soft);
+  border-radius:11px;margin-bottom:7px;font-size:13.5px}
+.dres .r b{font-weight:700}
+.dres .r span{color:var(--ink-3);font-size:12px}
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+.tbl th,.tbl td{padding:8px 6px;border-bottom:1px solid var(--line-soft);text-align:center}
+.tbl th{color:var(--ink-3);font-weight:600;font-size:11.5px}
+.tbl td:first-child{font-weight:700;color:var(--accent)}
+
+.toolrow{display:flex;gap:7px;padding:0 20px 4px}
+.toolrow button{flex:1;padding:10px 4px;border-radius:11px;border:1px solid var(--line);
+  background:var(--card);color:var(--ink-2);font-size:12.5px;font-weight:600;cursor:pointer;
+  transition:background .15s,border-color .15s,transform .1s}
+.toolrow button:active{transform:scale(.97);background:var(--bg-soft)}
+
+/* ── 조 카드 · 메모 ── */
+.jocard{display:flex;gap:8px;margin-top:12px}
+.jocard .jc{flex:1;background:var(--bg-soft);border-radius:12px;padding:11px 13px}
+.jocard .jt{font-size:11.5px;font-weight:700;letter-spacing:-.2px}
+.jocard .jb{display:inline-block;margin-left:5px;font-size:11.5px;font-weight:700;color:var(--ink-2);
+  border:1px solid var(--line);border-radius:6px;padding:0 5px;vertical-align:1px}
+.jocard .jn{margin-top:5px;font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.4}
+.memowrap{margin-top:16px;padding-top:14px;border-top:1px dashed var(--line)}
+.memowrap .mlab{font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:8px}
+.memowrap textarea{width:100%;padding:12px 13px;border-radius:12px;font-size:13.5px;
+  resize:none;line-height:1.55;font-family:inherit;background:var(--bg-soft);border:1px solid var(--line)}
+.mcolors{display:flex;gap:8px;align-items:center;margin-top:9px}
+.mcolors .mc{width:30px;height:30px;border-radius:50%;border:2px solid transparent;background:none;
+  font-size:20px;line-height:1;cursor:pointer;color:#1f1e1c;transition:border-color .15s,transform .1s}
+.mcolors .mc:nth-child(2){color:#c94a3d}
+.mcolors .mc:nth-child(3){color:#4a5d8a}
+.mcolors .mc.on{border-color:var(--accent)}
+.mcolors .mc:active{transform:scale(.92)}
+.day .memo{font-size:11px;color:var(--accent);font-weight:700;margin-top:1px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+
+/* ── 이번 주 요약 ── */
+.weekstrip{margin:16px 16px 0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 12px 12px}
+.weekstrip .wsh{display:flex;align-items:center;gap:6px;padding:0 4px 10px}
+.weekstrip .wsh b{flex:1;text-align:center}
+.weekstrip .wknav{border:0;background:var(--bg-soft);color:var(--ink-2);font-size:17px;font-weight:700;
+  width:32px;height:32px;border-radius:9px;line-height:1;cursor:pointer;flex:none;padding:0}
+.weekstrip .wknav:active{transform:scale(.94)}
+.wkhint{text-align:center;font-size:11px;color:var(--ink-3);padding-top:8px}
+.weekstrip{touch-action:pan-y;overflow:hidden}
+.weekstrip .wsh b{font-size:15px;font-weight:700;letter-spacing:-.3px}
+.weekstrip .wsh button{border:0;background:var(--accent);color:var(--on-accent,#fff);font-size:12px;font-weight:700;
+  padding:7px 14px;border-radius:9px;cursor:pointer}
+.weekstrip .wsh button:active{transform:scale(.96)}
+.wsd{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.wsd .wd{text-align:center;padding:5px 0 0;border-radius:10px}
+.wsd .wd .wn{font-size:11px;font-weight:600;color:var(--ink-3);margin-bottom:4px}
+.wsd .wd.sun .wn{color:#c94a3d}
+.wsd .wd.sat .wn{color:#4a5d8a}
+.wsd .wd .dd{font-size:14px;font-weight:700;letter-spacing:-.3px;margin-bottom:5px}
+.wsd .wd.sun .dd{color:#c94a3d}
+.wsd .wd.sat .dd{color:#4a5d8a}
+.wsd .wd .sc2{display:block;font-size:11px;font-weight:700;padding:5px 0;border-radius:8px;
+  letter-spacing:-.4px;white-space:nowrap;overflow:hidden}
+.wsd .wd.today{border:2px solid var(--accent);padding-top:3px}
+.wsd .wd.k-day .sc2{background:#eef2e8;color:#5c7c4a}
+.wsd .wd.k-night .sc2{background:#e9ecf4;color:#4a5d8a}
+.wsd .wd.k-rest .sc2{background:#f7f1e2;color:#a08040}
+.wsd .wd.k-off .sc2{background:#f0efec;color:#a8a29a}
+.wsd .wd.k-standby .sc2{background:#f7ede5;color:#b57a52}
+.wsd .wd.k-d1 .sc2,.wsd .wd.k-d2 .sc2{background:#f3eef7;color:#7a5f92}
+
+/* ── 동료 교번 ── */
+.mrow{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line-soft)}
+.mrow:last-child{border-bottom:0}
+.mrow .lbl{flex:1;font-size:14px;font-weight:600;line-height:1.35}
+.mrow .lbl small{display:block;font-size:11.5px;color:var(--ink-3);font-weight:500;margin-top:2px}
+.mrow .mr{display:flex;align-items:center;gap:8px;flex:none}
+.mchip{font-size:12px;font-weight:700;padding:5px 10px;border-radius:8px;letter-spacing:-.3px}
+.mchip.k-day{background:#eef2e8;color:#5c7c4a}
+.mchip.k-night{background:#e9ecf4;color:#4a5d8a}
+.mchip.k-rest{background:#f7f1e2;color:#a08040}
+.mchip.k-off{background:#f0efec;color:#a8a29a}
+.mchip.k-standby{background:#f7ede5;color:#b57a52}
+.mchip.k-d1,.mchip.k-d2{background:#f3eef7;color:#7a5f92}
+.mdel{border:0;background:none;color:var(--ink-3);font-size:13px;cursor:pointer;padding:4px 6px}
+.matepick{display:flex;flex-wrap:wrap;gap:6px}
+.matepick .btn{flex:none;width:auto;white-space:nowrap}
+.mpdia{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.mpdia button{flex:none;min-width:52px;padding:10px 8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:14px;font-weight:700;cursor:pointer;font-family:inherit}
+.mpdia button:active{background:var(--accent-soft)}
+.mpgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin:10px 0}
+.mpgrid button{padding:8px 2px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;font-family:inherit;line-height:1.25}
+.mpgrid button small{display:block;font-size:11px;color:var(--ink-3);font-weight:600}
+.mpgrid button b{font-size:14px}
+.mpgrid button:active{background:var(--accent-soft)}
+.mpcand{display:block;width:100%;text-align:left;padding:12px 14px;margin:0 0 8px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:13.5px;cursor:pointer;font-family:inherit;line-height:1.5}
+.mpcand b{font-size:15px}
+.mpform label{display:block;font-size:12px;color:var(--ink-3);margin:12px 0 5px;font-weight:600}
+.mpform input,.mpform select{width:100%;padding:11px 13px;font-size:14px;border-radius:11px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-family:inherit;box-sizing:border-box}
+.guide{font-size:13.5px;line-height:1.75;color:var(--ink-2)}
+.guide b{color:var(--ink)}
+
+/* ── 동료 카드(동료 찾기) ── */
+.mcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:13px 12px 11px;margin:10px 16px}
+.mcard.me{border-color:var(--accent);border-width:1.5px}
+.mch{display:flex;align-items:center;gap:7px;padding:0 3px 9px}
+.mch b{font-size:15px;font-weight:700;letter-spacing:-.3px}
+.mtag{font-size:11px;font-weight:700;background:var(--bg-soft);color:var(--ink-2);
+  padding:3px 7px;border-radius:6px;border:1px solid var(--line)}
+.macts{margin-left:auto;display:flex;align-items:center;gap:2px}
+.macts button{border:1px solid var(--line);background:var(--card);color:var(--ink-2);
+  font-size:11px;padding:4px 6px;border-radius:6px;cursor:pointer;line-height:1}
+.macts .mdel{border:0;background:none;font-size:11px;color:var(--ink-3);padding:4px 2px 4px 6px}
+.mstrip{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.mstrip .md{text-align:center;padding:4px 0 5px;border-radius:9px}
+.mstrip .md.today{box-shadow:inset 0 0 0 2px var(--accent)}
+.mstrip .mdn{display:block;font-size:11px;font-weight:600;color:var(--ink-3);margin-bottom:3px}
+.mstrip .md.sun .mdn{color:#c94a3d}
+.mstrip .md.sat .mdn{color:#4a5d8a}
+.mc2{display:block;font-size:11px;font-weight:700;padding:5px 0;border-radius:7px;
+  letter-spacing:-.5px;white-space:nowrap;overflow:hidden;position:relative}
+.mc2.k-day{background:#e3efdc;color:#3f6b2c}
+.mc2.k-night{background:#e4e9f6;color:#3a4f8a}
+.mc2.k-rest{background:#e6edf7;color:#3f5f9e}
+.mc2.k-off{background:#eceae6;color:#8a857c}
+.mc2.k-standby{background:#f7ede5;color:#b57a52}
+.mc2.k-d1,.mc2.k-d2{background:#f3eef7;color:#7a5f92}
+.mc2.chg{background:#fdece5;color:#c96442}
+.mbase{display:block;font-size:11px;color:var(--ink-3);margin-top:1px;letter-spacing:-.3px}
+.mdot{display:block;width:4px;height:4px;border-radius:50%;background:var(--accent);margin:2px auto 0}
+
+/* ── 집계 ── */
+.statnav{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.statnav button{border:1px solid var(--line);background:var(--card);border-radius:9px;
+  width:32px;height:32px;font-size:16px;color:var(--ink-2);cursor:pointer;line-height:1}
+.statnav b{flex:1;text-align:center;font-size:15px;font-weight:700;letter-spacing:-.3px}
+.statnav .sty{width:auto;padding:0 12px;font-size:12px;font-weight:600;color:var(--accent);border-color:var(--accent-soft);background:var(--accent-soft)}
+.statnav .sty.on{background:var(--accent);color:var(--on-accent,#fff);border-color:var(--accent)}
+.statgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;grid-auto-rows:1fr}
+.statgrid .sb{background:var(--bg-soft);border-radius:12px;padding:11px 6px 10px;text-align:center;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:74px}
+.statgrid .sb .sv{font-size:21px;font-weight:700;letter-spacing:-.6px;font-variant-numeric:tabular-nums;line-height:1.15}
+.statgrid .sb .sl{font-size:11px;color:var(--ink-3);font-weight:600;margin-top:3px;line-height:1.2;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.statgrid .sb.day .sv{color:var(--day)}
+.statgrid .sb.night .sv{color:var(--night)}
+.statgrid .sb.rest .sv{color:var(--rest)}
+.statgrid .sb.off .sv{color:var(--off)}
+.statgrid .sb.hol .sv{color:var(--accent)}
+.statgrid .sb.work .sv{color:var(--ink)}
+.paybox{margin-top:14px;padding:14px;background:var(--bg-soft);border-radius:13px}
+.paybox .pr{display:flex;justify-content:space-between;font-size:13px;padding:4px 0;color:var(--ink-2)}
+.paybox .pr.tot{border-top:1px solid var(--line);margin-top:8px;padding-top:10px;
+  font-size:15px;font-weight:700;color:var(--ink)}
+/* ── 기념일 ── */
+.ddlist .ddr{display:flex;align-items:center;gap:9px;padding:10px 2px;border-bottom:1px solid var(--line-soft)}
+.ddlist .ddr:last-child{border-bottom:0}
+.ddlist .ddn{flex:1;font-size:13.5px;font-weight:600}
+.ddlist .ddc{font-size:12px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums}
+.ddlist .ddc.past{color:var(--ink-3)}
+.ddlist .ddx{border:0;background:none;color:var(--ink-3);font-size:12px;cursor:pointer;padding:3px 5px}
+/* ── 약속 잡기 ── */
+.meetres{margin-top:12px}
+.meetres .mr2{display:flex;align-items:center;gap:9px;padding:11px 12px;background:var(--bg-soft);
+  border-radius:11px;margin-bottom:6px;font-size:13px}
+.meetres .mr2 b{font-size:13.5px;font-weight:700;min-width:78px}
+.meetres .mr2 span{color:var(--ink-2);font-size:12.5px}
+/* ── 다크 모드 ── */
+html[data-theme="dark"]{
+  --bg:#2e2a24; --bg-soft:#38332b; --card:#3d382f;
+  --line:#524b3f; --line-soft:#453f34;
+  --ink:#f5efe2; --ink-2:#d8cfbc; --ink-3:#a99f8a;
+  --accent:#e08a63; --accent-soft:#4a382c;
+  --day:#8fbb74; --day-bg:#33402a;
+  --night:#8ba3d6; --night-bg:#2e3850;
+  --rest:#d4b070; --rest-bg:#443a26;
+  --off:#a8a29a; --off-bg:#3a362e;
+  --standby:#dba57d; --standby-bg:#463528;
+}
+/* 261223-DESIGN-001: 세피아 테마 (종이 빛) */
+html[data-theme="sepia"]{
+  --bg:#efe5d1; --bg-soft:#e7dbc1; --card:#f8f1e3;
+  --line:#d9cbb0; --line-soft:#e3d6bc;
+  --ink:#2e2418; --ink-2:#5b4c37; --ink-3:#7d6d56;
+  --accent:#6b4423; --accent-soft:#eadac4;
+  --day:#5c7c4a; --day-bg:#e6ecd9;
+  --night:#4a5d8a; --night-bg:#e2e6f0;
+  --rest:#a08040; --rest-bg:#f0e6cc;
+  --off:#a8a29a; --off-bg:#eae5d8;
+  --standby:#b57a52; --standby-bg:#f0e0d2;
+}
+html[data-theme="dark"] .mc2.k-day{background:#2b3823;color:#9ecb83}
+html[data-theme="dark"] .mc2.k-night{background:#252e40;color:#9db3e0}
+html[data-theme="dark"] .mc2.k-rest{background:#362e1e;color:#dcbb7d}
+html[data-theme="dark"] .mc2.k-off{background:#2d2b26;color:#9a948a}
+html[data-theme="dark"] .mc2.k-standby{background:#382a20;color:#dba57d}
+html[data-theme="dark"] .mc2.k-d1,html[data-theme="dark"] .mc2.k-d2{background:#332b3d;color:#b49ad0}
+html[data-theme="dark"] .mc2.chg{background:#3d2620;color:#ec9c7c}
+html[data-theme="dark"] .mchip.k-day{background:#2b3823;color:#9ecb83}
+html[data-theme="dark"] .mchip.k-night{background:#252e40;color:#9db3e0}
+html[data-theme="dark"] .mchip.k-rest{background:#362e1e;color:#dcbb7d}
+html[data-theme="dark"] .mchip.k-off{background:#2d2b26;color:#9a948a}
+html[data-theme="dark"] .mchip.k-standby{background:#382a20;color:#dba57d}
+html[data-theme="dark"] .wsd .wd.k-day .sc2{background:#2b3823;color:#9ecb83}
+html[data-theme="dark"] .wsd .wd.k-night .sc2{background:#252e40;color:#9db3e0}
+html[data-theme="dark"] .wsd .wd.k-rest .sc2{background:#362e1e;color:#dcbb7d}
+html[data-theme="dark"] .wsd .wd.k-off .sc2{background:#2d2b26;color:#9a948a}
+html[data-theme="dark"] .wsd .wd.k-standby .sc2{background:#382a20;color:#dba57d}
+html[data-theme="dark"] .wsd .wd.k-d1 .sc2,html[data-theme="dark"] .wsd .wd.k-d2 .sc2{background:#332b3d;color:#b49ad0}
+
+.dres{max-height:46vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:2px}
+.dlab{font-size:11.5px;font-weight:700;color:var(--ink-3);padding:8px 4px 5px;letter-spacing:-.2px}
+.dres .r.now{background:var(--accent-soft);border:1px solid var(--accent)}
+.dres .r.past{opacity:.62}
+.nowtag{display:inline-block;background:var(--accent);color:var(--on-accent,#fff);font-size:11px;font-weight:700;
+  padding:2px 6px;border-radius:5px;margin-right:6px;vertical-align:1px}
+
+/* ── 261215-157: 다이아 시간표 SVG (shift_dia.json) ── */
+.dsv{margin-top:14px;border:1px solid var(--line);border-radius:16px;background:var(--card);overflow:hidden}
+.dsv-band{background:var(--accent-soft);color:var(--accent);font-size:11.5px;font-weight:700;
+  letter-spacing:-.2px;padding:6px 12px;text-align:center;font-variant-numeric:tabular-nums}
+.dsv-svg{display:block;width:100%;height:auto;padding:8px 6px 4px}
+.dsv-svg text{font-family:inherit}
+.dsv-svg .big{font-size:58px;font-weight:800;fill:var(--accent);fill-opacity:.22;letter-spacing:-3px}
+.dsv-svg .stn{font-size:11px;font-weight:700;fill:var(--ink-2)}
+.dsv-svg .axis{stroke:var(--line);stroke-width:1}
+.dsv-svg .srow{stroke:var(--line);stroke-width:1}
+.dsv-svg .tm{font-size:11px;font-weight:700;fill:var(--ink-2);font-variant-numeric:tabular-nums}
+.dsv-svg .tm2{font-size:11px;font-weight:700;fill:var(--ink-3);font-variant-numeric:tabular-nums}
+.dsv-svg .tnum{font-size:11px;font-weight:700;fill:var(--ink-2);font-variant-numeric:tabular-nums}
+.dsv-svg .path{stroke:var(--ink-3);stroke-width:1;fill:none;stroke-linejoin:round}
+.dsv-svg .bxt{font-size:11px;font-weight:700;fill:#4a4a42}
+.dsv-svg .bx-day{fill:#dcebcb;stroke:#9dbb80;stroke-width:.8}
+.dsv-svg .bx-next{fill:#f6ecc0;stroke:#d7c179;stroke-width:.8}
+.dsv-svg .bx-hol{fill:#f6dcdc;stroke:#d99a9a;stroke-width:.8}
+.dsv-svg .lg{font-size:11px;font-weight:600;fill:var(--ink-3)}
+.dsv-svg .mk{font-size:11px;fill:var(--ink-3)}
+.dsv-svg .sl{font-size:11px;font-weight:700;fill:var(--ink-3)}
+.dsv-svg .sv{font-size:11px;font-weight:700;fill:var(--ink-2);font-variant-numeric:tabular-nums}
+html[data-theme="dark"] .dsv-svg .bxt{fill:#20201c}
+html[data-theme="dark"] .dsv-svg .bx-day{fill:#3d5230;stroke:#5f7d4a}
+html[data-theme="dark"] .dsv-svg .bx-next{fill:#4a4023;stroke:#7d6a35}
+html[data-theme="dark"] .dsv-svg .bx-hol{fill:#4a2f2f;stroke:#7d5252}
+
+/* ── 다이아 시간표 그림 ── */
+.diabox{margin-top:14px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:13px 12px 10px}
+.diah{display:flex;align-items:center;gap:7px;margin-bottom:4px;flex-wrap:wrap}
+.diah b{font-size:14.5px;font-weight:700;letter-spacing:-.3px}
+.diacv{font-size:11px;font-weight:700;background:var(--accent-soft);color:var(--accent);
+  padding:3px 8px;border-radius:6px}
+.diak{font-size:11px;font-weight:600;color:var(--ink-3);margin-left:auto;
+  background:var(--bg-soft);padding:3px 8px;border-radius:6px}
+.diasvg{width:100%;height:auto;display:block}
+.dfix{display:inline-block;font-size:11px;font-weight:700;background:var(--accent-soft);
+  color:var(--accent);padding:2px 6px;border-radius:5px;margin-left:6px;vertical-align:1px}
+
+/* ── 승무사업 그림 ── */
+.picwrap{position:relative;margin-top:14px;border:1px solid var(--line);border-radius:16px;
+  overflow:hidden;background:#fff}
+.picwrap .tband{position:absolute;top:0;left:0;right:0;z-index:2;background:rgba(201,100,66,.94);
+  color:#fff;font-size:11.5px;font-weight:700;letter-spacing:-.2px;padding:6px 12px;text-align:center}
+.picimg{display:block;width:100%;height:auto;margin-top:26px}
+.picwrap .diabox{margin:0;border:0;border-radius:0}
+
+.jocard .jc.mine{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
+.jocard .jtime{margin-top:6px;font-size:11px;font-weight:600;color:var(--ink-3);
+  font-variant-numeric:tabular-nums}
+
+/* ── 카드 접기 토글 ── */
+.card>h3{display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+.card>h3 .fdt{margin-left:auto;flex:none;width:22px;height:22px;border-radius:7px;border:1px solid var(--line);
+  background:var(--bg);color:var(--ink-3);font-size:11px;line-height:1;display:flex;align-items:center;
+  justify-content:center;transition:transform .18s ease,background .18s ease}
+.card>h3 .fdt:before{content:'▲'}
+.card.folded>h3 .fdt{transform:none}
+.card.folded>h3 .fdt:before{content:'▼'}
+.card.folded>:not(h3){display:none !important}
+.card.folded>h3{margin-bottom:0}
+/* 펼침/접기 전체 버튼 */
+.foldall{display:flex;gap:8px;margin:12px 16px 0}
+.foldall button{flex:1;padding:9px 0;font-size:12.5px;font-weight:600;border-radius:11px;
+  border:1px solid var(--line);background:var(--card);color:var(--ink-2)}
+
+/* ── 위험포인트 ── */
+.warnacc{margin-top:14px;border:1px solid #ecd8ca;border-radius:13px;background:#fdf6f2;
+  overflow:hidden}
+.warnacc .wach{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;
+  padding:13px 15px;cursor:pointer;font:inherit;text-align:left;color:#a8503f;
+  font-size:12.5px;font-weight:700;letter-spacing:-.2px}
+.warnacc .wcnt{display:inline-block;min-width:17px;padding:1px 5px;border-radius:9px;
+  background:#f0d5c6;color:#a8503f;font-size:11px;font-weight:700;text-align:center}
+.warnacc .wspot{font-size:11px;font-weight:600;background:#f6e3d8;color:#a8503f;
+  padding:2.5px 8px;border-radius:6px;margin-left:auto}
+.warnacc .wchev{font-size:11px;color:#c08a76;margin-left:2px}
+.warnacc .wabody{display:none;padding:0 15px 14px}
+.warnacc.open .wabody{display:block}
+.warnacc .wabody ul{margin:0;padding-left:15px}
+.warnacc li{font-size:12.5px;line-height:1.62;color:var(--ink-2);letter-spacing:-.15px}
+.warnacc li+li{margin-top:3px}
+html[data-theme="dark"] .warnacc{background:#2a211d;border-color:#4a3830}
+html[data-theme="dark"] .warnacc .wach{color:#e09080}
+html[data-theme="dark"] .warnacc .wcnt{background:#3d2e26;color:#e09080}
+html[data-theme="dark"] .warnacc .wspot{background:#3d2e26;color:#e09080}
+html[data-theme="dark"] .warnacc li{color:#c9c3bb}
+
+/* ── 명세서 보정 ── */
+.calbox{margin-top:14px;padding:14px;border:1px dashed var(--line);border-radius:13px;background:var(--bg-soft)}
+.calbox .cbh{font-size:12.5px;font-weight:700;color:var(--ink-2);margin-bottom:8px;letter-spacing:-.2px}
+
+/* ── kr2: 메모·알람·스와이프·교환 편의 ── */
+.day .memo2{font-size:11px;line-height:1.25;font-weight:700;margin-top:4px;padding:0 1px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  max-width:100%;word-break:break-all;letter-spacing:-.3px;text-align:center}
+.srow{display:flex;align-items:center;gap:8px;min-width:0}
+.srow .s{flex:0 1 auto;min-width:0}
+.alicon{flex:none;width:30px;height:30px;border-radius:10px;border:1px solid var(--line);
+  background:var(--card);font-size:14px;line-height:1;display:grid;place-items:center;cursor:pointer;
+  padding:0;color:inherit}
+.alicon:active{transform:scale(.94)}
+.qstrip{display:flex;gap:7px;overflow-x:auto;padding:2px 0 10px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.qstrip::-webkit-scrollbar{display:none}
+.qday{flex:none;min-width:56px;padding:8px 6px;border-radius:12px;border:1px solid var(--line);
+  background:var(--card);text-align:center;cursor:pointer;font-size:11px;line-height:1.3;color:var(--ink-2);font-family:inherit}
+.qday b{display:block;font-size:14.5px;color:var(--ink);font-weight:700;margin:1px 0}
+.qday .qs{font-size:11px;font-weight:700;display:block;color:var(--ink-2)}
+.qday.on{border-color:var(--accent);box-shadow:0 0 0 1.5px var(--accent) inset}
+.applybar{position:sticky;bottom:0;z-index:2;margin-top:12px;padding:10px 0 6px;
+  background:linear-gradient(to top,var(--card) 72%,rgba(0,0,0,0))}
+.applybar .btn{width:100%}
+.nearchips{display:flex;gap:7px;overflow-x:auto;padding:4px 0 8px;scrollbar-width:none;align-items:center}
+.nearchips::-webkit-scrollbar{display:none}
+.nearchips .chip{flex:none}
+.nearchips .ntag{flex:none;font-size:11px;color:var(--ink-3);padding-right:1px}
+.sheetbox,.toolpop .box,.alarmpop .box{will-change:transform}
+
+/* ── kr2: 퇴근·막차 카드 ── */
+.cmc{margin-top:14px;border:1px solid var(--line);border-radius:14px;background:var(--card);overflow:hidden}
+.cmc-h{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px 10px;
+  border-bottom:1px solid var(--line-soft)}
+.cmc-h b{font-size:13.5px;font-weight:700}
+.cmc-t{font-size:11px;font-weight:700;color:var(--ink-3);background:var(--bg-2,#f3f1ec);
+  padding:3px 8px;border-radius:999px;flex:none}
+.cmc-b{padding:11px 14px 13px}
+.cmc-b ul{margin:0;padding-left:16px;font-size:12.5px;line-height:1.85;color:var(--ink-2)}
+.cmc-b ul b{color:var(--ink);font-weight:700}
+.cmc-s{margin-top:9px;padding:8px 11px;border-radius:9px;background:#eef6ff;color:#3a5b80;
+  font-size:11.5px;font-weight:600;line-height:1.5}
+html[data-theme="dark"] .cmc-s{background:#243447;color:#a9c8e8}
+html[data-theme="dark"] .cmc-t{background:#2c2a26}
+
+/* ── kr2: 날씨·리포트 ── */
+.wxbar{display:flex;align-items:center;gap:9px;margin-top:12px;padding:10px 13px;border-radius:12px;
+  border:1px solid var(--line);background:var(--card);font-size:12.5px;line-height:1.5;color:var(--ink-2)}
+.wxbar .wxi{font-size:17px;flex:none}
+.wxbar b{color:var(--ink);font-weight:700}
+.wxbar.warn{border-color:#e0b48a;background:#fdf5e9;color:#8a6a30}
+html[data-theme="dark"] .wxbar.warn{background:#3a2f22;color:#e0c090;border-color:#5a4a35}
+.rp{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:12px}
+.rp .rc{padding:12px 13px;border-radius:13px;border:1px solid var(--line);background:var(--card)}
+.rp .rc .rv{font-size:19px;font-weight:800;letter-spacing:-.4px;color:var(--ink);line-height:1.15}
+.rp .rc .rl{font-size:11px;color:var(--ink-3);font-weight:600;margin-top:3px}
+.rp .rc.wide{grid-column:1/-1}
+.rp .rc .rsub{font-size:11.5px;color:var(--ink-2);margin-top:5px;line-height:1.5}
+
+/* ── kr2: 근무 배지 (주1·주2·야간·비번·휴1·휴2·S·대기1) ── */
+.bdg{display:inline-block;font-size:11px;font-weight:800;line-height:1.35;letter-spacing:-.3px;
+  padding:1px 5px;border-radius:6px;margin-top:2px;white-space:nowrap;max-width:100%;
+  border:1px solid transparent}
+.bdg.k-day{background:#e3efdc;color:#3f6b2c;border-color:#cfe2c2}
+.bdg.k-night{background:#e4e9f6;color:#3a4f8a;border-color:#ccd5ec}
+.bdg.k-rest{background:#e6edf7;color:#3f5f9e;border-color:#cfdaee}
+.bdg.k-off{background:#eceae6;color:#7d786f;border-color:#dedbd5}
+.bdg.k-standby{background:#fbeedd;color:#a8622f;border-color:#f0dcc2}
+.bdg.k-d1{background:#f3eef7;color:#7a5f92;border-color:#e3d8ef}
+.bdg.k-d2{background:#eceae6;color:#7d786f;border-color:#dedbd5}
+html[data-theme="dark"] .bdg.k-day{background:#2b3823;color:#9ecb83;border-color:#3a4c30}
+html[data-theme="dark"] .bdg.k-night{background:#28303f;color:#9db2e0;border-color:#3a4459}
+html[data-theme="dark"] .bdg.k-rest{background:#28323f;color:#9dbad8;border-color:#3a4659}
+html[data-theme="dark"] .bdg.k-off{background:#2d2b26;color:#9a948a;border-color:#3a3833}
+html[data-theme="dark"] .bdg.k-standby{background:#3a2e22;color:#e0b98a;border-color:#4d3d2c}
+html[data-theme="dark"] .bdg.k-d1{background:#332b3d;color:#b49ad0;border-color:#443a50}
+html[data-theme="dark"] .bdg.k-d2{background:#2d2b26;color:#9a948a;border-color:#3a3833}
+/* 월 달력 칸: 배지 + DIA 두 줄 */
+.day .bdg{margin:0 auto;font-size:13px;font-weight:800;letter-spacing:-1.2px;
+  padding:9px 1px;border-radius:9px;width:96%;text-align:center;line-height:1;
+  display:flex;align-items:center;justify-content:center;box-sizing:border-box;
+  min-height:23px;white-space:nowrap;overflow:hidden}
+.day .bdg[data-len="3"]{font-size:11.5px;letter-spacing:-1.4px}
+.day .bdg[data-len="4"]{font-size:11px;letter-spacing:-1.5px}
+.day.hasb{min-height:74px}
+.day.hasb:has(.memo2){min-height:96px}
+/* 출근 시각 — 크게 */
+.day .tm{font-size:12px;font-weight:800;color:var(--ink);line-height:1.1;margin-top:4px;
+  letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.day.k-off .tm,.day.k-d2 .tm{color:var(--ink-3);font-weight:600;font-size:11px}
+.day.k-off .bdg,.day.k-d2 .bdg{font-size:12px}
+/* DIA 번호 — 작게 */
+.day .sc{font-size:11px;font-weight:700;line-height:1.2;margin-top:2px;color:var(--ink-3);opacity:.8;
+  white-space:nowrap;letter-spacing:-.3px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+/* 범례 */
+.legend .bdg{margin-top:0;font-size:11px;padding:1.5px 6px}
+
+/* ── kr2: 도구 6종 ── */
+.emg{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}
+.emg .ec{padding:12px;border-radius:13px;border:1px solid #ecd8ca;background:#fdf7f2;cursor:pointer;
+  font-family:inherit;text-align:left;color:inherit;line-height:1.35}
+.emg .ec b{display:block;font-size:13px;font-weight:800;color:#a8503f;margin-bottom:3px}
+.emg .ec span{font-size:11px;color:#8a6a5a}
+html[data-theme="dark"] .emg .ec{background:#3a2a24;border-color:#52372c}
+html[data-theme="dark"] .emg .ec b{color:#e8a08c}
+html[data-theme="dark"] .emg .ec span{color:#b09a8e}
+.emgbody{margin-top:12px;padding:13px;border-radius:13px;border:1px solid var(--line);background:var(--card);
+  font-size:12.5px;line-height:1.7;color:var(--ink-2);white-space:pre-wrap;word-break:keep-all}
+.emgbody b{color:var(--ink);font-weight:700}
+.fchips{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none}
+.fchips::-webkit-scrollbar{display:none}
+.fchips .chip{flex:none;font-size:11.5px}
+.fcard{padding:11px 13px;border-radius:12px;border:1px solid var(--line);background:var(--card);margin-bottom:7px}
+.fcard .fs{font-size:11px;font-weight:700;color:#a8622f;margin-bottom:3px}
+.fcard .fy{font-size:13px;font-weight:700;color:var(--ink);line-height:1.35}
+.fcard .fa{font-size:11.5px;color:var(--ink-2);line-height:1.6;margin-top:4px}
+.meal{display:flex;flex-direction:column;gap:6px;margin-top:9px}
+.meal .mrow{display:flex;align-items:center;gap:9px;padding:9px 12px;border-radius:11px;
+  border:1px solid var(--line);background:var(--card);font-size:12.5px}
+.meal .mrow.good{border-color:#cfe2c2;background:#f3f9ee}
+html[data-theme="dark"] .meal .mrow.good{background:#2b3823;border-color:#3a4c30}
+.meal .mt{font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;flex:none;min-width:96px}
+.meal .md{flex:1;color:var(--ink-2);font-size:11.5px}
+.meal .mn{font-weight:800;color:#5c7c4a;flex:none;font-size:12px}
+.sleepbox{margin-top:10px;padding:13px;border-radius:13px;border:1px solid #cfd6e6;background:#f4f6fb;
+  font-size:12.5px;line-height:1.75;color:#3a4a68}
+.sleepbox b{color:#2c3a58;font-weight:800}
+html[data-theme="dark"] .sleepbox{background:#28303f;border-color:#3a4459;color:#a9bade}
+html[data-theme="dark"] .sleepbox b{color:#cfdcf5}
+.rp2{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:12px}
+.rp2 .rc2{padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+.rp2 .rc2 .rv2{font-size:17px;font-weight:800;color:var(--ink);letter-spacing:-.4px;line-height:1.2}
+.rp2 .rc2 .rl2{font-size:11px;color:var(--ink-3);font-weight:600;margin-top:2px}
+.rp2 .rc2 .rd2{font-size:11px;font-weight:700;margin-top:4px}
+.rp2 .rc2 .rd2.up{color:#b8695a}
+.rp2 .rc2 .rd2.dn{color:#5c7c4a}
+.rp2 .rc2 .rd2.same{color:var(--ink-3)}
+
+.lvsum{display:flex;align-items:center;gap:14px;padding:13px 14px;border-radius:13px;
+  border:1px solid #e3d3c4;background:#fdf8f2;margin-bottom:9px}
+html[data-theme="dark"] .lvsum{background:#372a22;border-color:#4e3a2e}
+.lvbig{font-size:31px;font-weight:800;color:#a8503f;letter-spacing:-1.6px;line-height:1;flex:none}
+.lvbig span{font-size:12px;font-weight:700;margin-left:3px;letter-spacing:0;color:#b98a76}
+html[data-theme="dark"] .lvbig{color:#e8a08c}
+html[data-theme="dark"] .lvbig span{color:#c09a88}
+.lvside{font-size:12px;line-height:1.6;color:var(--ink-2)}
+.lvside b{font-size:13px;color:var(--ink);font-weight:800}
+.lvwarn{color:#b8452f;font-weight:800}
+html[data-theme="dark"] .lvwarn{color:#f0a08a}
+.lvmuted{color:var(--ink-3);font-size:11px}
+.lvchain{padding:12px 14px;border-radius:13px;border:1px solid #cfe2c2;background:#f3f9ee;margin-bottom:9px}
+html[data-theme="dark"] .lvchain{background:#2b3823;border-color:#3a4c30}
+.lvchainh{font-size:13px;color:var(--ink);margin-bottom:2px}
+.lvchainh b{font-size:16px;font-weight:800;color:#3f6b2c;letter-spacing:-.5px}
+html[data-theme="dark"] .lvchainh b{color:#a8d48a}
+.lvcosts{border-top:1px dashed var(--line);padding-top:8px}
+.lvrow{display:flex;align-items:center;gap:8px;font-size:12.5px;padding:5px 0}
+.lvd{color:var(--ink-3);font-variant-numeric:tabular-nums;flex:none;min-width:56px;font-size:11.5px}
+.lvb{font-weight:800;color:var(--ink);flex:1}
+.lvc{font-weight:800;color:#5c7c4a;flex:none;font-size:12px}
+.lvc.two{color:#b8452f}
+.lvc.zero{color:var(--ink-3);font-weight:600;font-size:11px}
+.lvwhy{font-size:11px;color:var(--ink-3);padding:0 0 4px 64px;line-height:1.4;margin-top:-3px}
+.lvyear{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;
+  border:1px solid var(--line);background:var(--card);margin-bottom:7px;flex-wrap:wrap}
+.lvyh{flex:1;min-width:110px;font-size:12.5px}
+.lvyh b{font-size:13px;font-weight:800;color:var(--ink);margin-right:6px}
+.lvyb{font-size:11px;color:var(--ink-3);flex:none}
+.lvynum{font-size:19px;font-weight:800;color:var(--ink);letter-spacing:-.6px;margin-right:2px}
+
+/* ── kr2: 실무 6기능 ── */
+.calc2{display:flex;flex-direction:column;gap:7px;margin-top:10px}
+.calc2 .cr{display:flex;align-items:center;gap:9px;padding:10px 12px;border-radius:11px;
+  border:1px solid var(--line);background:var(--card);font-size:12.5px}
+.calc2 .cr .cl{font-weight:800;color:var(--ink);flex:none;min-width:74px}
+.calc2 .cr .cv{color:var(--ink-2);flex:1;font-variant-numeric:tabular-nums}
+.calc2 .cr.hot{border-color:#e7c9a8;background:#fdf6ee}
+html[data-theme="dark"] .calc2 .cr.hot{background:#37291c;border-color:#4e3a28}
+.calc2 .cr .cn{font-weight:800;color:#b8695a;flex:none;font-size:12px}
+html[data-theme="dark"] .calc2 .cr .cn{color:#f0a08a}
+.bigres{padding:14px;border-radius:13px;border:1px solid #cfe2c2;background:#f3f9ee;margin-top:10px}
+html[data-theme="dark"] .bigres{background:#2b3823;border-color:#3a4c30}
+.bigres b{font-size:19px;font-weight:800;color:#3f6b2c;letter-spacing:-.5px}
+html[data-theme="dark"] .bigres b{color:#a8d48a}
+.bigres .bs{font-size:12px;color:var(--ink-2);margin-top:3px;line-height:1.6}
+.edu{display:grid;grid-template-columns:repeat(2,1fr);gap:7px;margin-top:9px}
+.edu .ec2{padding:10px 11px;border-radius:11px;border:1px solid var(--line);background:var(--card);font-size:12px}
+.edu .ec2 b{display:block;font-size:11px;font-weight:800;color:var(--accent);margin-bottom:3px}
+.edu .ec2 span{color:var(--ink-2);line-height:1.45;word-break:keep-all;display:block}
+.edu .ec2 span i{font-style:normal;display:block;white-space:nowrap}
+.edu .ec2.today{border:2px solid var(--accent);background:var(--accent-soft,#f7e3d8);box-shadow:0 0 0 2px var(--accent-soft,#f7e3d8)}
+.edu .ec2 .todaybadge{display:inline-block;background:var(--accent);color:var(--on-accent,#fff);font-size:11px;font-weight:800;border-radius:999px;padding:2px 7px;margin-left:6px;vertical-align:1px}
+.pdfbtn{width:100%;margin-top:10px}
+.mrowm{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:11px;
+  border:1px solid var(--line);background:var(--card);margin-bottom:6px;font-size:12.5px}
+.mrowm .mn2{font-weight:800;color:var(--ink);flex:none;min-width:56px}
+.mrowm .ms2{color:var(--ink-2);flex:1}
+.mrowm .mt2{font-weight:800;font-size:12px;flex:none}
+.ntk{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:9px}
+.ntk button{padding:11px 2px;border-radius:11px;border:1px solid var(--line);background:var(--card);
+  font-size:11.5px;font-weight:700;font-family:inherit;color:inherit}
+.ntk button.on{background:var(--accent);color:var(--on-accent,#fff);border-color:var(--accent)}
+.rest11box{margin-top:8px;display:flex;flex-direction:column;gap:4px}
+.rest11box .r11{font-size:11.5px;padding:6px 9px;border-radius:9px;line-height:1.4}
+.rest11box .r11.ok{background:#f3f9ee;color:#3f6b2c;border:1px solid #cfe2c2}
+.rest11box .r11.bad{background:#fdf0ec;color:#a53f2c;border:1px solid #eccdc2;font-weight:700}
+html[data-theme="dark"] .rest11box .r11.ok{background:#2b3823;color:#a8d48a;border-color:#3a4c30}
+html[data-theme="dark"] .rest11box .r11.bad{background:#3d2420;color:#f0a08a;border-color:#5a332a}
+.rest11box .r11 span{float:right;font-size:11px;opacity:.85}
+
+/* ── kr2: 오늘 근무 히어로 · 애니메이션 ── */
+@keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes popIn{0%{opacity:0;transform:scale(.94)}60%{transform:scale(1.015)}100%{opacity:1;transform:scale(1)}}
+@keyframes livePulse{0%,100%{box-shadow:0 0 0 0 rgba(63,191,143,.5)}50%{box-shadow:0 0 0 7px rgba(63,191,143,0)}}
+@keyframes sheen{0%{transform:translateX(-120%)}100%{transform:translateX(220%)}}
+
+.hero{margin:12px 16px 0;border-radius:20px;overflow:hidden;position:relative;
+  background:var(--card);border:1px solid var(--line);
+  color:var(--ink);box-shadow:0 6px 22px -14px rgba(60,50,30,.35);
+  animation:fadeUp .42s cubic-bezier(.22,.9,.3,1) both;touch-action:pan-y}
+.hero.d-day{background:var(--card)}
+.hero.d-night{background:var(--card)}
+.hero.d-off,.hero.d-rest,.hero.d-d2{background:var(--card)}
+.hero.d-standby{background:var(--card)}
+.hero.d-d1{background:var(--card)}
+.hero .hin{padding:16px 17px 15px;position:relative;z-index:1}
+.hero .htop{display:flex;align-items:center;gap:8px;font-size:11.5px;opacity:.88;font-weight:600}
+.hero .htop .hdot{width:6px;height:6px;border-radius:50%;background:#8ee0b4;flex:none}
+.hero .htop .hdot.live{animation:livePulse 1.9s ease-out infinite}
+.hero .hmain{display:flex;align-items:flex-end;gap:10px;margin-top:6px}
+.hero .hbig{font-size:31px;font-weight:800;letter-spacing:-1.2px;line-height:1.06}
+.hero .hsub{font-size:13px;opacity:.9;font-weight:600;margin-top:2px}
+.hero .hbadge{margin-left:auto;background:var(--bg-soft);border:1px solid var(--line);
+  border-radius:9px;padding:4px 10px;font-size:12px;font-weight:800;letter-spacing:-.2px;flex:none}
+.hero .htime{display:flex;align-items:center;gap:7px;margin-top:12px;font-size:14.5px;font-weight:700;
+  font-variant-numeric:tabular-nums}
+.hero .htime .arw{opacity:.65;font-weight:400}
+.hero .hgap{font-size:11.5px;opacity:.8;margin-top:5px}
+.hero .hbar{margin-top:12px;height:6px;border-radius:99px;background:var(--line-soft);overflow:hidden}
+.hero .hbar i{display:block;height:100%;border-radius:99px;background:var(--accent);
+  width:0;transition:width 1.05s cubic-bezier(.25,.9,.3,1)}
+.hero .hnext{display:flex;align-items:center;gap:7px;padding:10px 17px;
+  background:var(--bg-soft);font-size:11.5px;opacity:.94;border-top:1px solid var(--line-soft)}
+.hero .hnext b{font-weight:800}
+.hero .hnext .nx{margin-left:auto;opacity:.8;font-variant-numeric:tabular-nums}
+.hero .hswipe{position:absolute;top:50%;transform:translateY(-50%);z-index:2;
+  width:27px;height:44px;border:0;background:var(--bg-soft);color:var(--ink-2);
+  font-size:15px;font-weight:700;cursor:pointer;line-height:1;padding:0}
+.hero .hswipe.l{left:0;border-radius:0 11px 11px 0}
+.hero .hswipe.r{right:0;border-radius:11px 0 0 11px}
+.hero .hswipe:active{background:var(--line-soft)}
+.hero.slid-l{animation:heroL .34s cubic-bezier(.22,.9,.3,1) both}
+.hero.slid-r{animation:heroR .34s cubic-bezier(.22,.9,.3,1) both}
+@keyframes findPulse{0%,100%{box-shadow:0 0 0 0 rgba(201,100,66,0)}
+  35%{box-shadow:0 0 0 4px rgba(201,100,66,.55)}}
+.day.findme{animation:findPulse .7s ease-in-out 3;z-index:2;position:relative}
+@keyframes heroL{from{opacity:.35;transform:translateX(-26px)}to{opacity:1;transform:none}}
+@keyframes heroR{from{opacity:.35;transform:translateX(26px)}to{opacity:1;transform:none}}
+
+/* 탭 전환·카드 등장 애니메이션 */
+.pane.on{animation:fadeIn .26s ease both}
+.pane.on.slide-l{animation:paneL .32s cubic-bezier(.22,.9,.3,1) both}
+.pane.on.slide-r{animation:paneR .32s cubic-bezier(.22,.9,.3,1) both}
+@keyframes paneL{from{opacity:.25;transform:translateX(34px)}to{opacity:1;transform:none}}
+@keyframes paneR{from{opacity:.25;transform:translateX(-34px)}to{opacity:1;transform:none}}
+.pane.on > .card,.pane.on > .weekstrip{animation:fadeUp .34s cubic-bezier(.22,.9,.3,1) both}
+.pane.on > .card:nth-of-type(2){animation-delay:.045s}
+.pane.on > .card:nth-of-type(3){animation-delay:.08s}
+.pane.on > .card:nth-of-type(4){animation-delay:.11s}
+.calc2 .cr,.mrowm,.lvyear,.edu .ec2{animation:fadeUp .34s cubic-bezier(.22,.9,.3,1) both}
+.calc2 .cr:nth-child(2),.mrowm:nth-child(2),.edu .ec2:nth-child(2){animation-delay:.04s}
+.calc2 .cr:nth-child(3),.mrowm:nth-child(3),.edu .ec2:nth-child(3){animation-delay:.08s}
+.calc2 .cr:nth-child(4),.mrowm:nth-child(4),.edu .ec2:nth-child(4){animation-delay:.12s}
+.bigres,.statgrid .sb{animation:popIn .4s cubic-bezier(.22,.9,.3,1) both}
+.statgrid .sb:nth-child(2){animation-delay:.05s}
+.statgrid .sb:nth-child(3){animation-delay:.1s}
+.statgrid .sb:nth-child(4){animation-delay:.15s}
+.statgrid .sb:nth-child(5){animation-delay:.2s}
+.statgrid .sb:nth-child(6){animation-delay:.25s}
+.wsd .wd{animation:popIn .3s cubic-bezier(.22,.9,.3,1) both}
+.wsd .wd:nth-child(2){animation-delay:.03s}.wsd .wd:nth-child(3){animation-delay:.06s}
+.wsd .wd:nth-child(4){animation-delay:.09s}.wsd .wd:nth-child(5){animation-delay:.12s}
+.wsd .wd:nth-child(6){animation-delay:.15s}.wsd .wd:nth-child(7){animation-delay:.18s}
+@media (prefers-reduced-motion:reduce){
+  .hero,.pane.on,.pane.on > .card,.pane.on > .weekstrip,.calc2 .cr,.mrowm,.lvyear,
+  .edu .ec2,.bigres,.statgrid .sb,.wsd .wd,.rest11box .r11{animation:none!important}
+  .hero::after{display:none}
+  .hero .hbar i{transition:none}
+}
+nav button{padding:11px 4px;font-size:12.5px}
+
+/* ── kr2: 배지 색을 원본 앱처럼 진하게 (셀 배경은 옅게 유지) ── */
+.day .bdg.k-day{background:#257a5a;color:#ffffff;box-shadow:0 1px 2px rgba(40,120,90,.18)}
+.day .bdg.k-night{background:#4c5fa8;color:#ffffff;box-shadow:0 1px 2px rgba(60,80,160,.18)}
+.day .bdg.k-rest{background:#4c5fa8;color:#ffffff;box-shadow:0 1px 2px rgba(60,80,160,.18)}
+.day .bdg.k-off{background:#666159;color:#ffffff;box-shadow:0 1px 2px rgba(120,116,110,.15)}
+.day .bdg.k-d2{background:#666159;color:#ffffff;box-shadow:0 1px 2px rgba(120,116,110,.15)}
+.day .bdg.k-standby{background:#a85527;color:#ffffff;box-shadow:0 1px 2px rgba(190,110,60,.18)}
+.day .bdg.k-d1{background:#6e5394;color:#ffffff;box-shadow:0 1px 2px rgba(120,90,160,.18)}
+
+/* 야간 근무일은 배지 숫자를 주황으로 (원본처럼 눈에 띄게) */
+.day .bdg.k-night[data-len="2"]{color:#ffd9c4}
+
+/* 출근 시각 — 원본보다 크게 */
+.day .tm{font-size:16px;font-weight:800;letter-spacing:-.7px}
+.day.k-off .tm,.day.k-d2 .tm{font-size:12px}
+
+/* 날짜 숫자도 조금 키워 가독성 */
+.day .dn{font-size:11px;font-weight:700}
+
+/* muse2: 대시보드처럼 촘촘하게 2026-12-15 */
+body{font-size:13.5px}
+header{padding:calc(10px + env(safe-area-inset-top)) 16px 6px}
+header h1{font-size:19px}
+header .sub{font-size:11px}
+.iconbtn{width:32px;height:32px;border-radius:9px}
+nav{padding:0 8px} nav button{padding:8px 7px 7px;font-size:12px}
+.monbar{padding:12px 16px 8px} .monbar .m{font-size:17px}
+.cal{padding:0 8px 6px}
+.wk{gap:4px;margin-bottom:4px} .wk span{font-size:11px}
+.days{gap:4px}
+.day,.day.hasb{min-height:136px;border-radius:12px;padding:5px 2px 6px;background:var(--card);border:1px solid var(--line-soft)}
+.day:has(.memo2),.day.hasb:has(.memo2){min-height:150px}
+.day .dn{font-size:11px;margin-bottom:5px}
+.day .bdg{font-size:13px;padding:5px 1px;min-height:26px;border-radius:8px;width:94%;letter-spacing:-.6px}
+.day .bdg[data-len="3"]{font-size:12px} .day .bdg[data-len="4"]{font-size:11px}
+.day.k-off .bdg,.day.k-d2 .bdg{font-size:12.5px}
+.day .tm{font-size:15.5px;margin-top:5px;font-weight:700}
+.day .sc{font-size:11px;margin-top:1px;opacity:.65}
+.day .memo2{font-size:11px;margin-top:3px}
+.k-day,.k-night,.k-rest,.k-off,.k-standby{background:var(--card)}
+.card{margin:10px 12px;border-radius:14px}
+.btn{padding:9px;font-size:13px;border-radius:10px}
+html[data-theme="dark"]{--bg:#171614;--card:#201e1b;--line:#33302b;--line-soft:#2a2823}
+html[data-theme="dark"] .day{background:#201e1b}
+
+/* muse2 검수 수정 2026-12-15: 작은 글자·작은 버튼·배지 대비 */
+.day .sc{font-size:11px;opacity:.85}
+.day .memo2,.day .memo{font-size:11px}
+.day .bdg.k-day{background:#2e9e74}.day .bdg.k-standby{background:#d97f45}
+.day .bdg.k-off,.day .bdg.k-d2{background:#8f8a81}
+.day .bdg.k-d1{background:#8f72b5}
+.seg button,.chip,.foldall button,.toolrow button{min-height:34px}
+.foldall button{padding:7px 12px}
+input,select,textarea{font-size:16px}
+.card{margin:10px 12px}
+main .card:first-child{margin-top:12px}
+
+/* ── 식단 탭 ── */
+.mealhead{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.mealhead b{flex:1;text-align:center;font-size:14px;letter-spacing:-.2px}
+.mealhead button{border:1px solid var(--line);background:var(--bg-soft);border-radius:10px;
+  width:34px;height:34px;font-size:16px;color:var(--ink-2);cursor:pointer}
+.mealseg{display:flex;gap:6px;margin-bottom:10px}
+.mealseg button{flex:1;padding:8px 0;border:1px solid var(--line);border-radius:10px;
+  background:var(--bg-soft);font-size:12.5px;font-family:inherit;color:var(--ink-2);cursor:pointer}
+.mealseg button.on{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:700}
+.mlday{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:8px}
+.mlday.today{border-color:#c96442;background:#fdf6f2}
+html[data-theme="dark"] .mlday.today{background:#2a211d;border-color:#7a4632}
+.mlday .mdh{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:800;
+  color:var(--ink);margin-bottom:6px}
+.mlday .mdh .mtod{font-size:11px;font-weight:700;background:#c96442;color:#fff;
+  padding:1.5px 6px;border-radius:6px}
+.mlday .mrow2{display:flex;gap:9px;padding:5px 0;font-size:11.5px;line-height:1.55}
+.mlday .mtt{flex:none;width:34px;font-weight:700;color:var(--ink-3)}
+.mlday .mmm{flex:1;color:var(--ink-2);letter-spacing:-.15px}
+.mlday .none{font-size:11.5px;color:var(--ink-3)}
+/* ── 261217-9933: 지난 식단 접기 ── */
+.mlfold{margin-top:10px}
+.mlfold>button{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;
+  border:1px dashed var(--line);border-radius:12px;background:var(--bg-soft);color:var(--ink-3);
+  padding:10px 12px;font-size:12px;font-family:inherit;font-weight:700;cursor:pointer}
+.mlfold>button .arw{display:inline-block;font-size:11px;line-height:1;transition:transform .18s}
+.mlfold.open>button .arw{transform:rotate(180deg)}
+.mlfold .mlpast[hidden]{display:none}
+.mlfold .mlpast{margin-top:6px}
+.mlday.past{opacity:.9}
+/* ── 261216-03: 집에서 나가는 시간 카드 ── */
+.gocard{margin:0 0 14px;border-radius:20px;background:var(--card);border:1px solid var(--line);color:var(--ink);overflow:hidden;padding-bottom:14px}
+.goc-h{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:16px 16px 6px}
+.goc-h b{font-size:16px;font-weight:800;letter-spacing:-.3px}
+.goc-t{font-size:11px;font-weight:700;color:var(--ink-3);background:var(--bg-soft);padding:3px 8px;border-radius:999px;flex:none}
+.goc-main{padding:2px 14px 12px}
+.goc-lbl{font-size:11.5px;color:var(--ink-3);font-weight:600}
+.goc-big{font-size:38px;font-weight:800;line-height:1.08;letter-spacing:-1px;color:var(--ink)}
+.goc-sub{font-size:11.5px;color:var(--ink-3);margin-top:2px;line-height:1.5}
+.goc-row{display:flex;gap:8px;padding:0 14px 12px}
+.goc-row>div{flex:1;border:1px solid var(--line-soft);border-radius:10px;padding:8px 9px;background:var(--bg-soft,#faf9f5)}
+.goc-row span{display:block;font-size:11px;color:var(--ink-3);font-weight:600}
+.goc-row b{display:block;font-size:16px;font-weight:800;color:var(--ink);margin-top:1px}
+.goc-row b small{font-size:11px;font-weight:600;color:var(--ink-3);margin-left:2px}
+.goc-steps{border-top:1px solid var(--line-soft);padding:9px 14px 12px}
+.goc-steps .gt{font-size:11px;color:var(--ink-3);font-weight:700;margin-bottom:5px}
+.goc-step{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;padding:4px 0;color:var(--ink-2)}
+.goc-step b{font-size:14px;font-weight:800;color:var(--ink)}
+.goc-step.rec b{color:#c96442}
+.goc-step .rq{font-size:11px;color:var(--ink-3)}
+.goc-off{font-size:12.5px;color:var(--ink-2);line-height:1.7;padding:0 14px 12px}
+.goc-off b{color:var(--ink)}
+html[data-theme="dark"] .goc-row>div{background:var(--bg-2,#23211d)}
+
+
+/* 261216-20 (keyring1-2): 달력 칸 폭 51→54px, 출근시각 12.5→14px — 뒤쪽 규칙을 이기는 맨 끝 덮어쓰기 */
+/* 261217-07 (pickle_2): 12-16 07:00 '대시보드처럼 다듬기'가 되돌린 칸 높이·출근시각을 복구.
+   이 앱은 applyCustom() 이 body zoom=0.9 로 그리므로 화면 118px·14px 이 되도록 CSS 136px·15.5px 로 적는다. */
+.cal{padding:0 0 6px}
+.wk{gap:2px}
+.days{gap:2px}
+.day,.day.hasb{min-height:136px;padding:3px 1px 4px}
+.day:has(.memo2),.day.hasb:has(.memo2){min-height:150px}
+.day .tm{font-size:15.5px;font-weight:800;letter-spacing:-.7px}
+.day.k-off .tm,.day.k-d2 .tm{font-size:14.5px;font-weight:600}
+.day .bdg{width:98%;padding:3px 1px;min-height:21px;font-size:12px}
+.day .bdg[data-len="3"]{font-size:11px}
+.day .bdg[data-len="4"]{font-size:11px}
+.day .sc{font-size:11px}
+.day .dn{font-size:11px}
+/* 261216-203: 달력 칸이 화면 높이를 채우게 (글자·배지 크기 유지) */
+#pane-cal.on{display:flex;flex-direction:column;height:100%;box-sizing:border-box;overflow-y:auto;overflow-x:hidden}
+#pane-cal .days{position:relative;z-index:1}
+#pane-cal .cal{flex:1;display:flex;flex-direction:column;min-height:0}
+#pane-cal .days{flex:1;grid-auto-rows:minmax(136px,1fr);min-height:0}
+/* 261217-07: 6주 달에서도 칸이 화면 118px 밑으로 내려가지 않게 항목에 바닥을 준다 */
+#pane-cal .day,#pane-cal .day.hasb,#pane-cal .day:has(.memo2){min-height:136px;overflow:hidden;isolation:isolate;background:var(--card)}
+#pane-cal .legend{flex:none;padding-bottom:10px;position:relative;z-index:2;background:var(--bg)}
+/* 261213-1055 달력 겹침: 칸 밖 비침·상단 잘림 방지 */
+.day{overflow:hidden}
+#pane-cal.on{padding-top:2px}
+.day .bdg{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rttoggle{display:flex;gap:6px;margin:2px 0 8px}
+.rttoggle button{flex:1;padding:9px 0;border-radius:11px;border:1px solid var(--line);background:var(--bg-soft);color:var(--ink-2);font-size:13.5px;font-weight:700;cursor:pointer;font-family:inherit}
+.rttoggle button.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fff)}
+#homeGo details{background:var(--card) !important}
+
+.sumcard{border-radius:20px;background:var(--card);border:1px solid var(--line);border-top:6px solid var(--accent);color:var(--ink);padding:14px 16px 12px}
+.sumcard.k-day{border-top-color:#257a5a}.sumcard.k-night{border-top-color:#3a4f8a}
+.sumcard.k-rest{border-top-color:#8a6d2f}.sumcard.k-off,.sumcard.k-d2{border-top-color:#8a857c}
+.sumcard.k-standby{border-top-color:#a85a28}.sumcard.k-d1{border-top-color:#6d4c8a}
+.sumh{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px}
+.sumh b{font-size:16px;font-weight:800;letter-spacing:-.3px}
+.sumt{font-size:11px;color:var(--ink-3);font-weight:700}
+.sumrow{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-top:1px solid var(--line-soft)}
+.sumrow .sl{flex:none;width:74px;font-size:12px;color:var(--ink-3);font-weight:700}
+.sumrow .sv{font-size:16px;font-weight:800;color:var(--ink)}
+.sumrow .ss{font-size:11.5px;color:var(--ink-3);line-height:1.4}
+.sumbtns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.sumbtns .btn{flex:1;min-width:96px;padding:9px 8px;font-size:12.5px}
+.sumnote{padding:6px 0 0}
+.subnav{display:flex;gap:6px;padding:10px 14px 2px}.subnav button{flex:1;padding:8px 4px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink-2);font-weight:800;font-size:12.5px}.subnav button.on{background:var(--accent);color:var(--on-accent,#fff);border-color:var(--accent)}nav{display:flex}nav button{flex:1}</style>
+
+<style id="darkFix">
+/* 261222-SHIFT-DIA1: 폰이 어두운 모드여도 앱이 밝은 화면이면 입력칸까지 어둡게 만들지 않는다.
+   어두운 입력칸은 앱 테마가 어두울 때만 아래 규칙으로 적용한다. */
+.shclose{width:36px;height:36px;min-width:36px !important;min-height:36px !important;padding:0;aspect-ratio:1}
+.shbody .btn{min-height:40px !important;padding:8px 10px}
+.subnav button{min-height:34px !important;padding:6px 4px}
+.memowrap textarea{background:var(--card);color:var(--ink)}
+.memowrap textarea::placeholder{color:var(--ink-3);opacity:1}
+/* 261222-SHIFT-DIA1: 오늘 메모는 하얀 바탕에 또렷한 글자, 버튼은 낮고 촘촘하게 */
+.home-memo textarea,html[data-theme="dark"] .home-memo textarea{background:#fff !important;color:#1f1e1c !important;border:1px solid var(--line)}
+.home-memo textarea::placeholder{color:#6b6558;opacity:1}
+.home-memo .btn{min-height:34px !important;padding:6px 14px}
+#wkPrev,#wkNext{min-width:36px !important;min-height:36px !important;padding:4px 8px}
+#btnToday2{min-height:36px !important;padding:6px 12px}
+.goc-wake{padding:8px 10px;gap:8px}
+.goc-wake .wake-time{font-size:21px}
+.goc-wake .wake-btns{gap:5px}
+.goc-wake .wake-btns .btn{min-width:34px;min-height:34px !important;padding:5px 8px;font-size:12px}
+.goc-wake .wake-macro{white-space:nowrap}
+.gocard .goc-h .btn{min-height:34px !important;padding:5px 10px}
+.restwins{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.restwins .rw-h{font-size:12.5px;font-weight:800;color:var(--ink-2);margin-bottom:4px}
+.restwins .rw-row{display:flex;gap:8px;align-items:baseline;font-size:12.5px;padding:3px 0;color:var(--ink)}
+.restwins .rw-t{font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.restwins .rw-p{color:var(--ink-3);flex:1;min-width:0}
+.restwins .rw-m{white-space:nowrap;font-weight:700}
+/* 261222-SHIFT-DIA1: 오늘 메모는 하얀 바탕에 또렷한 글자, 버튼은 낮고 촘촘하게 */
+.home-memo textarea{background:#fff !important;color:#1f1e1c !important;border:1px solid var(--line)}
+.home-memo textarea::placeholder{color:#6b6558;opacity:1}
+.home-memo .btn{min-height:34px !important;padding:6px 14px}
+.weekstrip .wknav{min-width:36px !important;min-height:36px !important;padding:4px 8px}
+#btnToday2{min-height:36px !important;padding:6px 12px}
+.goc-wake{padding:8px 10px;gap:8px}
+.goc-wake .wake-time{font-size:21px}
+.goc-wake .wake-btns{gap:5px}
+.goc-wake .wake-btns .btn{min-width:34px;min-height:34px !important;padding:5px 8px;font-size:12px}
+.goc-wake .wake-macro{white-space:nowrap}
+.gocard .goc-h .btn{min-height:34px !important;padding:5px 10px}
+.restwins{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.restwins .rw-h{font-size:12.5px;font-weight:800;color:var(--ink-2);margin-bottom:4px}
+.restwins .rw-row{display:flex;gap:8px;align-items:baseline;font-size:12.5px;padding:3px 0;color:var(--ink)}
+.restwins .rw-t{font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.restwins .rw-p{color:var(--ink-3);flex:1;min-width:0}
+.restwins .rw-m{white-space:nowrap;font-weight:700}
+/* 261222-SHIFT-DIA1 달력: 칸 높이 줄이고 배지 가운데, 범례 맨 아래, 펼치기·접기 맨 밑 */
+#pane-cal.on{height:auto;overflow:visible}
+#pane-cal .cal{flex:none;display:block}
+#pane-cal .days{flex:none;grid-auto-rows:auto}
+#pane-cal .day,#pane-cal .day.hasb,#pane-cal .day:has(.memo2){min-height:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;position:relative;padding:15px 1px 4px}
+#pane-cal .day .dn{position:absolute;top:3px;left:5px}
+#pane-cal .legend{padding:8px 16px 14px;gap:6px}
+.monbar{padding:8px 16px 4px}
+.nav2 button{width:34px;height:34px;min-height:34px;padding:0;font-size:17px}
+.subnav button{min-height:34px;padding:6px 4px}
+.pane.on{display:flex;flex-direction:column}
+.pane.on>*{min-width:0}
+.pane.on>.foldall{order:99;margin:10px 16px 18px}
+.foldall button{min-height:34px !important;height:34px;padding:6px 0}
+#pane-cal .monbar .nav2 button{min-width:36px !important;min-height:34px !important;width:36px;height:34px}
+html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea{background:#2a241d !important;color:#f3ead9 !important;border:1px solid #4a3f30 !important}
+html[data-theme="dark"] .toast{background:#3d3225 !important;color:#fff7e8 !important}
+</style>
+
+<style id="readFix">
+body{opacity:1 !important}
+h1,.title{color:#2e2619 !important;opacity:1 !important}
+#homeGo .foldsec,#homeGo>div{opacity:1 !important}
+#homeGo{color:#3d3225}
+#themeBtn{color:#3d3225 !important;background:#fffdf8 !important;opacity:1 !important}
+*{animation-duration:.01ms !important;transition-duration:.01ms !important}
+.pane,.card,.hero,#homeGo *{opacity:1 !important}
+#homeGo div,#homeGo span,#homeGo b{color:#2e2619 !important}
+#homeGo .foldsec button{color:#2e2619 !important}
+.pane .card,.pane .card div,.pane .card span,.pane .card b,.pane .card button{color:#2e2619}
+.pane .card .hint{color:#6b5a43 !important}
+html[data-theme="dark"] body,html[data-theme="dark"] .pane .card,html[data-theme="dark"] .pane .card div,html[data-theme="dark"] .pane .card span,html[data-theme="dark"] .pane .card b{color:#fff7e8 !important}
+html[data-theme="dark"] #homeGo div,html[data-theme="dark"] #homeGo span,html[data-theme="dark"] #homeGo b{color:#fff7e8 !important}
+
+</style>
+
+<style id="kr2Home">
+/* 261216-105 홈 화면 구성 · 달력 탭 분리 (keyring_2) */
+#quickCard{margin-top:12px}
+.qgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.qbtn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
+  min-height:74px;padding:12px 4px;border:1px solid var(--line);border-radius:14px;
+  background:var(--bg-soft);cursor:pointer;font-family:inherit;
+  transition:transform .12s,border-color .15s}
+.qbtn b{font-size:22px;line-height:1;font-weight:400}
+.qbtn span{font-size:12.5px;font-weight:700;letter-spacing:-.3px;color:var(--ink)}
+.qbtn:active{transform:scale(.95);border-color:var(--accent)}
+html[data-theme="dark"] .qbtn{background:#2a241d;border-color:#4a3f30}
+html[data-theme="dark"] .qbtn span{color:#fff7e8}
+#ddCard .in{padding:12px 16px 14px}
+#ddCard .ddlist .ddr{padding:9px 2px}
+</style>
+<style id="contrast203">
+/* 261216-203 가독성: readFix의 .pane .card button 어두운 글자가 선택 버튼 흰 글자를 덮던 문제 복구 */
+.pane .card button.on,.pane .card .btn.pri,.mealseg button.on,.seg button.on,.chip.on,
+.statnav .sty.on,.ntk button.on{color:#fff !important}
+.mealseg button.on{background:var(--ink) !important;border-color:var(--ink) !important}
+/* 대비 3.0 미만이던 배지·칩 진하게 (전수점검 86곳 중 9곳) */
+.day .bdg.k-day{background:#257a5a}
+.day .bdg.k-standby{background:#b85f2e}
+.day .bdg.k-off,.day .bdg.k-d2{background:#767168}
+.day .bdg.k-d1{background:#7a5fa0}
+.mchip.k-off,.wsd .wd.k-off .sc2{color:#6f6a61}
+.diak,.shbody .noimg{color:var(--ink-2)}
+html[data-theme="dark"] .pane .card button.on,html[data-theme="dark"] .pane .card .btn.pri{color:#fff !important}
+html[data-theme="dark"] .mealseg button.on{background:var(--accent) !important;border-color:var(--accent) !important;color:#fff !important}
+
+/* 261216-252/254: 상태 색상 복원·출근 강조·히어로 배지 (카드 바탕 크림 유지) */
+.go-time{color:var(--accent);font-weight:900}
+.stn-hl{color:var(--accent);font-weight:800;background:rgba(201,100,66,.12);padding:0 5px;border-radius:6px;white-space:nowrap}
+.set-flash{outline:2.5px solid var(--accent);outline-offset:3px;transition:outline-color .3s}
+.hero{border-top:6px solid var(--accent)}
+.hero.d-day{border-top-color:#257a5a}.hero.d-night{border-top-color:#3a4f8a}
+.hero.d-rest{border-top-color:#8a6d2f}.hero.d-off,.hero.d-d2{border-top-color:#8a857c}
+.hero.d-standby{border-top-color:#a85a28}.hero.d-d1{border-top-color:#6d4c8a}
+.hero .hbadges{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.hero .hst{display:inline-block;padding:3px 10px;border-radius:99px;color:#fff;font-size:11.5px;font-weight:800;letter-spacing:-.2px}
+.hero .hst.st-day{background:#257a5a}.hero .hst.st-night{background:#3a4f8a}
+.hero .hst.st-rest{background:#8a6d2f}.hero .hst.st-off,.hero .hst.st-d2{background:#6f6a61}
+.hero .hst.st-standby{background:#a85a28}.hero .hst.st-d1{background:#6d4c8a}
+.hero .hst.ph-live{background:#1e7a4c}.hero .hst.ph-before{background:var(--accent)}
+.hero .hst.ph-after{background:#6f6a61}.hero .hst.ph-off{background:#8a6d2f}
+.hero .hswipe{display:none !important}
+.hero .hswhint{text-align:center;font-size:11px;color:var(--ink-3);padding:0 0 7px;letter-spacing:2px}
+.gocard{border-top:6px solid var(--accent)}
+.gocard.k-day{border-top-color:#257a5a}.gocard.k-night{border-top-color:#3a4f8a}
+.gocard.k-rest{border-top-color:#8a6d2f}.gocard.k-off,.gocard.k-d2{border-top-color:#8a857c}
+.gocard.k-standby{border-top-color:#a85a28}.gocard.k-d1{border-top-color:#6d4c8a}
+.bdg.k-day{background:#257a5a;color:#fff;border-color:#257a5a}
+.bdg.k-night{background:#3a4f8a;color:#fff;border-color:#3a4f8a}
+.bdg.k-rest{background:#8a6d2f;color:#fff;border-color:#8a6d2f}
+.bdg.k-off,.bdg.k-d2{background:#6f6a61;color:#fff;border-color:#6f6a61}
+.bdg.k-standby{background:#a85a28;color:#fff;border-color:#a85a28}
+.bdg.k-d1{background:#6d4c8a;color:#fff;border-color:#6d4c8a}
+.day.k-day{box-shadow:inset 0 3px 0 #257a5a}.day.k-night{box-shadow:inset 0 3px 0 #3a4f8a}
+.day.k-rest{box-shadow:inset 0 3px 0 #8a6d2f}.day.k-standby{box-shadow:inset 0 3px 0 #a85a28}
+.day.k-d1{box-shadow:inset 0 3px 0 #6d4c8a}.day.k-off,.day.k-d2{box-shadow:inset 0 3px 0 #b8b2a6}
+.wsd .wd.k-day .sc2,.mchip.k-day,.mc2.k-day{background:#257a5a;color:#fff}
+.wsd .wd.k-night .sc2,.mchip.k-night,.mc2.k-night{background:#3a4f8a;color:#fff}
+.wsd .wd.k-rest .sc2,.mchip.k-rest,.mc2.k-rest{background:#8a6d2f;color:#fff}
+.wsd .wd.k-standby .sc2,.mchip.k-standby,.mc2.k-standby{background:#a85a28;color:#fff}
+.wsd .wd.k-d1 .sc2,.wsd .wd.k-d2 .sc2,.mchip.k-d1,.mchip.k-d2,.mc2.k-d1,.mc2.k-d2{background:#6d4c8a;color:#fff}
+.wsd .wd.k-off .sc2,.mchip.k-off,.mc2.k-off{background:#6f6a61;color:#fff}
+.foldot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;vertical-align:1px}
+.meal .mrow.warn{border-color:#ecd9ae;background:#fdf6e0}
+.meal .mrow.bad{border-color:#efc9bb;background:#fdf0ea}
+.meal .mrow.warn .mn{color:#8a6d2f}.meal .mrow.bad .mn{color:#b04a2a}
+html[data-theme="dark"] .meal .mrow.warn{background:#38301c;border-color:#55482a}
+html[data-theme="dark"] .meal .mrow.bad{background:#3a2822;border-color:#5c3a2e}
+html[data-theme="dark"] .meal .mrow.warn .mn{color:#e0c078}
+html[data-theme="dark"] .meal .mrow.bad .mn{color:#eda583}
+/* 261216-253: 동료 등록 팝업 */
+.mpcal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:10px}
+.mpcal .wdh{text-align:center;font-size:11px;color:var(--ink-3);font-weight:700;padding:2px 0}
+.mpcal button{padding:9px 0;border:1px solid var(--line-soft);border-radius:10px;background:var(--card);color:var(--ink);font-size:13px;cursor:pointer;font-family:inherit}
+.mpcal button.sel{background:var(--accent);color:var(--on-accent,#fff);border-color:var(--accent);font-weight:800}
+.mpcal button.today{border-color:var(--accent);font-weight:800}
+.mpcal .empty{border:0;background:none}
+</style>
+<style id="alignFix">
+/* 261216-260 정렬 전수점검: 같은 줄 칸 높이·이름표 밀림·폰트 체계 통일 (달력 글자·히어로 숫자 유지) */
+input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea{box-sizing:border-box;min-height:44px;padding:10px 12px;border-radius:11px;line-height:1.35;vertical-align:middle}
+textarea{min-height:72px}
+.btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;line-height:1.35}
+.seg button,.chip,.foldall button,.toolrow button,.mealseg button,.rttoggle button{min-height:40px;box-sizing:border-box}
+label{display:flex;flex-direction:column;gap:6px;line-height:1.4}
+label>input,label>select,label>textarea{margin-top:auto;width:100%}
+.pane .card h3,.sheet h3{font-size:15px;font-weight:800;line-height:1.4}
+.hint{font-size:12px;line-height:1.55}
+.pane .card{border-radius:16px}
+.btnrow{display:flex;gap:8px;align-items:stretch}
+.btnrow .btn{flex:1}
+.pickrow{display:flex;gap:8px;align-items:stretch}
+.pickrow select,.pickrow input{flex:1;min-width:0}
+.seg{display:flex;align-items:stretch}
+.seg button{display:inline-flex;align-items:center;justify-content:center}
+</style>
+<style id="uiStyleFix">
+/* 261216-262/263 스타일 옵션 */
+html[data-uiband="on"] .pane .card{border-top:4px solid var(--accent)}
+html[data-uibadge="off"] .bdg,html[data-uibadge="off"] .todaybadge,html[data-uibadge="off"] .ntag{display:none!important}
+html[data-uigap="s"] .pane .card{margin-bottom:8px}
+html[data-uigap="l"] .pane .card{margin-bottom:20px}
+html[data-uifont="s"] .pane:not(#pane-cal) .card{font-size:13px}
+html[data-uifont="l"] .pane:not(#pane-cal) .card{font-size:15.5px}
+html[data-uistyle="color"] .pane .card:nth-of-type(4n+1){background:#f3e2d3}
+html[data-uistyle="color"] .pane .card:nth-of-type(4n+2){background:#dcead9}
+html[data-uistyle="color"] .pane .card:nth-of-type(4n+3){background:#dbe4f2}
+html[data-uistyle="color"] .pane .card:nth-of-type(4n+4){background:#f2e3ec}
+html[data-uistyle="bright"] .pane .card{background:#ffffff;border-color:#e8e2d6}
+html[data-uistyle="dark"] .pane .card{background:#2a241d;border-color:#4a3f30;color:#f3ead9}
+html[data-uistyle="dark"] .pane .card h3,html[data-uistyle="dark"] .pane .card b{color:#f3ead9}
+html[data-uistyle="dark"] .pane .card .hint{color:#c9bda6}
+/* 어두운형 카드 안쪽 글자·선 색을 카드 범위에서만 밝게 바꿔 대비를 지킨다 */
+html[data-uistyle="dark"] .pane .card{--card:#2a241d;--bg-soft:#3a332a;--line:#4a3f30;--line-soft:#443c30;--ink:#f3ead9;--ink-2:#ded3bd;--ink-3:#c2b6a0}
+html[data-uistyle="dark"] .pane .card input,html[data-uistyle="dark"] .pane .card select,html[data-uistyle="dark"] .pane .card textarea{background:#3a332a;color:#f3ead9;border-color:#4a3f30}
+html[data-uistyle="dark"] .pane .card .seg button{color:#e6dcc8;border-color:#4a3f30}
+html[data-uistyle="glass"] .pane .card{background:rgba(255,255,255,.55);backdrop-filter:blur(8px);border-color:rgba(255,255,255,.7)}
+html[data-uistyle="minimal"] .pane .card{background:transparent;border:0;box-shadow:none;border-radius:0}
+html[data-uistyle="minimal"][data-uiband="on"] .pane .card{border-top:2px solid var(--accent)}
+.styleopts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.styleopts button{flex:1 1 30%;min-height:64px;padding:7px 8px 6px;border-radius:12px;border:2px solid var(--line);cursor:pointer;font-family:inherit;font-weight:800;font-size:12.5px;color:#2e2619;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;line-height:1.15}
+.styleopts .pv{display:block;width:100%;height:26px;border-radius:7px;border:1px solid rgba(0,0,0,.14);box-shadow:0 1px 2px rgba(0,0,0,.06);position:relative;overflow:hidden}
+.styleopts .pv::before{content:"";position:absolute;left:6px;right:26px;top:6px;height:4px;border-radius:2px;background:rgba(0,0,0,.22)}
+.styleopts .pv::after{content:"";position:absolute;left:6px;right:10px;top:14px;height:3px;border-radius:2px;background:rgba(0,0,0,.13)}
+.styleopts button[data-uistyle="cream"] .pv{background:#f7efe2}
+.styleopts button[data-uistyle="color"] .pv{background:linear-gradient(135deg,#f3e2d3,#dcead9,#dbe4f2)}
+.styleopts button[data-uistyle="dark"] .pv{background:#2a241d;border-color:#4a3f30}
+.styleopts button[data-uistyle="dark"] .pv::before{background:rgba(243,234,217,.5)}
+.styleopts button[data-uistyle="dark"] .pv::after{background:rgba(243,234,217,.28)}
+.styleopts button[data-uistyle="bright"] .pv{background:#ffffff}
+.styleopts button[data-uistyle="glass"] .pv{background:linear-gradient(135deg,rgba(255,255,255,.92),rgba(210,224,238,.62))}
+.styleopts button[data-uistyle="minimal"] .pv{background:transparent;border-color:transparent;border-top:2px solid var(--accent);border-radius:0;box-shadow:none}
+.styleopts button[data-uistyle="minimal"] .pv::before,.styleopts button[data-uistyle="minimal"] .pv::after{display:none}
+.styleopts button.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft,#f7e3d8)}
+</style>
+<style id="calFlat">
+/* 261216-264 달력 칸 평평하게 (keyring_5 재작업)
+   칸마다 두르던 그림자·테두리와 위쪽 색 띠를 걷어내고 원래처럼 평평하게.
+   배지 상태 색, 글자 크기, 칸 높이, 칸 배경색은 그대로 둔다.
+   263 스타일 옵션의 카드 상단 띠는 .card 에만 걸리므로 달력 칸과 겹치지 않는다. */
+.day,.day.hasb{box-shadow:none;border:1px solid transparent}
+.day.k-day,.day.k-night,.day.k-rest,.day.k-standby,.day.k-d1,.day.k-off,.day.k-d2{box-shadow:none}
+.day.today{border:1.5px solid var(--accent);box-shadow:none}
+.day.today .dn{color:var(--accent);font-weight:700}
+#days .day .bdg{box-shadow:none}
+</style>
+<style id="recentFix">
+/* 261217-111 최근 선택 기억·휴가 조합 프리셋 (390px 가로 넘침 0 유지) */
+.recbadge{flex:none;font-size:11px;font-weight:700;color:var(--on-accent,#fff);background:var(--accent);border-radius:7px;padding:2px 7px;line-height:1.3}
+.mpdia button.rec{border-color:var(--accent);box-shadow:0 0 0 1.5px var(--accent) inset}
+.lvpresets{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0}
+.lvpreset{display:inline-flex;align-items:center;gap:3px;flex:none;max-width:100%}
+.lvpreset .chip{white-space:nowrap}
+.lvpx{flex:none;border:1px solid var(--line);background:var(--card);color:var(--ink-3);border-radius:9px;min-width:36px;min-height:40px;font-size:13px;cursor:pointer;font-family:inherit;line-height:1;padding:0 8px}
+.lvpx:active{background:var(--accent-soft)}
+.pane .card button:disabled{cursor:default}
+</style>
+<style id="onbContrast">
+/* muse2 2026-12-17: 내 교번 등록 창 전용 색 짝. 휴대전화 어두운 설정이 입력칸만 짙게 강제해
+   밝은 창과 어긋나던 것을, 창 안에서 배경·글자를 한 짝으로 고정해 막는다. */
+#onboardOv{--onb-bg:#fffdf6;--onb-ink:#211a12;--onb-sub:#4a4033;--onb-lab:#5c4a33;--onb-inp:#ffffff;--onb-line:#c9b995}
+#onboardOv input,#onboardOv select{background:var(--onb-inp) !important;color:var(--onb-ink) !important;border:1px solid var(--onb-line) !important}
+#onboardOv input::placeholder{color:#7a6a52 !important;opacity:1}
+#onboardOv .btn.pri{background:var(--accent) !important;border-color:var(--accent) !important;color:var(--on-accent) !important}
+html[data-theme="dark"] #onboardOv{--onb-bg:#2a241d;--onb-ink:#fff7e8;--onb-sub:#e0d4bd;--onb-lab:#e6dcc8;--onb-inp:#3a332a;--onb-line:#6b5a43}
+html[data-theme="dark"] #onboardOv input::placeholder{color:#c9bda6 !important}
+</style>
+<style id="readability9959">
+/* muse2 2026-12-17 가독성: 연한 이름표·배지·버튼 글자를 배경과 짝으로 진하게.
+   어두운 화면에서는 주황 버튼 글자를 어두운 색으로 바꿔 짝을 맞춘다. */
+:root{--ink-3:#6b6558;--accent:#a34728;--accent-soft:#f5e6dc;--day:#4c6b3c;--night:#42548a;--rest:#7d5f27;--off:#6f6a61;--standby:#96522a;--on-accent:#ffffff;color-scheme:light}
+html[data-theme="dark"]{--ink-3:#c0b49c;--accent:#eda27c;--accent-soft:#4a382c;--on-accent:#331a0e;color-scheme:dark}
+.pane .card button.on,.pane .card .btn.pri,.mealseg button.on,.seg button.on,.chip.on,.statnav .sty.on,.ntk button.on,.btn.pri{color:var(--on-accent) !important}
+html[data-theme="dark"] .pane .card button.on,html[data-theme="dark"] .pane .card .btn.pri,html[data-theme="dark"] .mealseg button.on{color:var(--on-accent) !important}
+/* 고른 표시만 있고 배경은 밝은 버튼들: 흰 글자 강제를 풀어 원래 짝으로 */
+.pane .card .styleopts button.on{color:#2e2619 !important}
+.pane .card .styleopts button[data-uistyle="dark"].on{color:#f3ead9 !important}
+.pane .card .fontopt.on{color:var(--ink) !important;background:var(--accent-soft)}
+.pane .card .qday.on{color:var(--ink) !important}
+.day .bdg.k-night,.day .bdg.k-rest{background:#4c5fa8;color:#ffffff}
+.day .bdg.k-night[data-len="2"]{color:#ffdfc9}
+.day .bdg.k-standby{background:#a85527;color:#ffffff}
+.wk span.sun,.day.sun .dn{color:#a34a3a}
+.wk span.sat,.day.sat .dn{color:#47648c}
+html[data-theme="dark"] .wk span.sun,html[data-theme="dark"] .day.sun .dn{color:#eda08e}
+html[data-theme="dark"] .wk span.sat,html[data-theme="dark"] .day.sat .dn{color:#a9c2e8}
+/* 입력칸은 휴대전화 설정이 따로 강제하지 않게 배경·글자·안내를 짝으로 */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),select,textarea{background:var(--card);color:var(--ink);border-color:var(--line)}
+input::placeholder,textarea::placeholder{color:var(--ink-3);opacity:1}
+button:disabled{opacity:.78}
+/* 어두운 화면에서 밝은 카드 스타일이 흰 글자와 겹치지 않게 */
+html[data-theme="dark"][data-uistyle="color"] .pane .card{background:#33302a}
+html[data-theme="dark"][data-uistyle="bright"] .pane .card{background:var(--card);border-color:var(--line)}
+html[data-theme="dark"][data-uistyle="glass"] .pane .card{background:rgba(61,56,47,.72);border-color:rgba(255,255,255,.16)}
+/* 2차: 어두운 화면에서 버튼·제목 글자가 어둡게 강제되던 것, 강조 배경 위 흰 글자 짝 */
+html[data-theme="dark"] .pane button{color:var(--ink)}
+html[data-theme="dark"] h1,html[data-theme="dark"] .title{color:var(--ink) !important}
+html[data-theme="dark"] #themeBtn{color:var(--ink) !important;background:var(--card) !important}
+.dsearch button,.weekstrip .wsh button,.nowtag,.edu .ec2 .todaybadge,.rttoggle button.on,.mpcal button.sel,.recbadge{color:var(--on-accent) !important}
+.mlday .mdh .mtod{background:var(--accent);color:var(--on-accent) !important}
+html[data-theme="dark"] .pane .card .mtod{color:var(--on-accent) !important}
+.pane .card .styleopts button[data-uistyle="color"]{background-color:#e8eef0 !important}
+.pane .card .styleopts button[data-uistyle="glass"]{background-color:#dbe6f0 !important}
+.pane .card .styleopts button[data-uistyle="minimal"]{background-color:var(--bg-soft) !important;color:var(--ink) !important}
+.pane .card .styleopts button{color:#2e2619 !important}
+.pane .card .styleopts button[data-uistyle="dark"]{color:#f3ead9 !important}
+#homeGo .gobadge{color:#ffffff !important}
+#homeGo .hst{color:#ffffff !important}
+html[data-theme="dark"] #homeGo .hst.ph-before{color:var(--on-accent) !important}
+.day .sc{opacity:1}
+button:disabled{opacity:.88}
+.wsd .wd.sun .wn,.wsd .wd.sun .dd,.mstrip .md.sun .mdn{color:#b03a2e}
+.wsd .wd.sat .wn,.wsd .wd.sat .dd,.mstrip .md.sat .mdn{color:#42548a}
+html[data-theme="dark"] .wsd .wd.sun .wn,html[data-theme="dark"] .wsd .wd.sun .dd,html[data-theme="dark"] .mstrip .md.sun .mdn{color:#eda08e}
+html[data-theme="dark"] .wsd .wd.sat .wn,html[data-theme="dark"] .wsd .wd.sat .dd,html[data-theme="dark"] .mstrip .md.sat .mdn{color:#a9c2e8}
+</style>
+
+<style id="trainbar9924">
+/* 261217-9924: 출근 시각표 위 실시간 열차 위치 바 */
+.cbar{margin:2px 0 4px;padding:9px 11px 8px;border:1px solid var(--line);border-radius:12px;background:var(--bg-soft);position:relative;overflow:hidden}
+.cbar-h{display:flex;align-items:baseline;gap:6px;font-size:12.5px;line-height:1.45;min-width:0}
+.cbar-h .cb-basis{flex:none;font-size:11px;font-weight:700;color:var(--ink-3);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:1px 6px;white-space:nowrap}
+.cbar-h .cb-now{flex:1 1 auto;min-width:0;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cbar-h .cb-eta{flex:none;font-size:11px;font-weight:700;color:var(--accent);white-space:nowrap;font-variant-numeric:tabular-nums}
+.cbar-track{position:relative;height:24px;margin:8px 7px 0}
+.cbar-track:before{content:"";position:absolute;left:0;right:0;top:10px;height:4px;border-radius:2px;background:var(--line)}
+.cbar-fill{position:absolute;left:0;top:10px;height:4px;max-width:100%;border-radius:2px;background:var(--accent);width:var(--p,0%);transition:width 1s linear}
+.cbar-tk{position:absolute;top:8px;left:var(--tp,0%);width:8px;height:8px;margin-left:-4px;border-radius:50%;background:var(--card);border:1.5px solid var(--line);display:block}
+.cbar-tk.pass{border-color:var(--accent)}
+.cbar-dot{position:absolute;top:12px;left:var(--p,0%);width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px rgba(201,100,66,.16);display:block;transition:left 1s linear}
+.cbar-dot:after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid rgba(201,100,66,.35);opacity:0}
+.cbar.run .cbar-dot:after{animation:cbPulse 2.6s ease-out infinite}
+@keyframes cbPulse{0%{transform:scale(.55);opacity:.85}70%{transform:scale(1.35);opacity:0}100%{opacity:0}}
+.cbar-lbl{display:flex;justify-content:space-between;gap:8px;margin-top:4px;font-size:11px;color:var(--ink-3);line-height:1.4}
+.cbar-lbl span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cbar-lbl .cb-l{flex:0 1 auto}
+.cbar-lbl .cb-r{flex:0 1 auto;text-align:right}
+.cbar-lbl b{color:var(--ink-2);font-weight:700;font-variant-numeric:tabular-nums}
+.cbar-ft{display:flex;justify-content:space-between;gap:8px;margin-top:2px;font-size:11px;color:var(--ink-3);line-height:1.4}
+.cbar-ft .cb-x{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cbar-ft .cbar-sub{flex:0 0 auto;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+/* readFix 가 모든 전환·애니메이션을 0.01ms 로 눌러 두므로 이 바만 되살린다 */
+html body .cbar-fill{transition-duration:1s !important;transition-property:width !important;transition-timing-function:linear !important}
+html body .cbar-dot{transition-duration:1s !important;transition-property:left !important;transition-timing-function:linear !important}
+html body .cbar-tk{transition-duration:.6s !important;transition-property:border-color,background !important}
+html body .cbar.run .cbar-dot:after{animation-duration:2.6s !important;animation-iteration-count:infinite !important}
+/* 홈 카드의 글자색 강제(#homeGo span 등)보다 이 바의 짝을 살린다 */
+#homeGo .cbar .cb-now{color:var(--ink) !important}
+#homeGo .cbar .cb-basis,#homeGo .cbar .cbar-lbl,#homeGo .cbar .cbar-ft,#homeGo .cbar .cb-x,#homeGo .cbar .cbar-sub{color:var(--ink-3) !important}
+#homeGo .cbar .cb-eta{color:var(--accent) !important}
+#homeGo .cbar .cbar-lbl b{color:var(--ink-2) !important}
+html[data-theme="dark"] .cbar{background:rgba(255,255,255,.05)}
+html[data-theme="dark"] #homeGo .cbar .cb-now,html[data-theme="dark"] #homeGo .cbar .cbar-lbl b{color:#fff7e8 !important}
+html[data-theme="dark"] #homeGo .cbar .cb-basis,html[data-theme="dark"] #homeGo .cbar .cbar-lbl,html[data-theme="dark"] #homeGo .cbar .cbar-ft,html[data-theme="dark"] #homeGo .cbar .cb-x,html[data-theme="dark"] #homeGo .cbar .cbar-sub{color:#c0b49c !important}
+html[data-theme="dark"] #homeGo .cbar .cb-eta{color:#eda27c !important}
+@media (prefers-reduced-motion: reduce){
+  html body .cbar-fill,html body .cbar-dot,html body .cbar-tk{transition:none !important}
+  html body .cbar.run .cbar-dot:after{animation:none !important;display:none !important}
+}
+
+/* ── 261217-123: 근무 생활 카드 · 5종 디자인 · 관리자 모드 · 다크모드 대비 확정 블록 ── */
+html[data-admin="0"] .admin-only{display:none !important}
+nav button[data-p="home"]{position:relative}
+.wl-nav-dot{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-left:4px;border-radius:999px;font-size:11px;font-weight:700;line-height:1;vertical-align:middle}
+.wl-nav-dot.wl-nd-missed{background:#b91c1c;color:#ffffff}
+.wl-nav-dot.wl-nd-todo{background:#9a4a00;color:#ffffff}
+html[data-theme="dark"] .wl-nav-dot.wl-nd-missed{background:#f87171;color:#141311}
+html[data-theme="dark"] .wl-nav-dot.wl-nd-todo{background:#fbbf24;color:#141311}
+
+.wl-card{background:var(--card,#fffdf8);border:1px solid var(--line,#e7dcc8);border-radius:16px;padding:14px 15px;box-sizing:border-box;color:var(--ink,#1f1e1c)}
+.wl-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.wl-ttl{display:flex;flex-direction:column;gap:2px;min-width:0}
+.wl-ttl b{font-size:15px;font-weight:700;color:var(--ink,#1f1e1c);line-height:1.3}
+.wl-sub{font-size:12px;color:var(--ink-2,#4e4a44);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.wl-bdg,.wl-ibdg{display:inline-flex;align-items:center;justify-content:center;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.25;white-space:nowrap;flex-shrink:0}
+.wl-b-done{background:#e3f3e8;color:#135d30}
+.wl-b-todo{background:#fff0db;color:#8a4500}
+.wl-b-missed{background:#fde8e8;color:#9b1c1c}
+
+.wl-prog{display:flex;width:100%;height:10px;border-radius:999px;overflow:hidden;background:var(--bg-soft,#f3ecdd);gap:1px}
+.wl-prog span{display:block;height:100%;transition:width .25s ease}
+.wl-seg-done{background:#1e8e4e}
+.wl-seg-todo{background:#d97706}
+.wl-seg-missed{background:#dc2626}
+
+.wl-stats{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:12px;color:var(--ink-2,#4e4a44)}
+.wl-st{display:inline-flex;align-items:center;gap:4px}
+.wl-st i{display:inline-block;width:8px;height:8px;border-radius:50%}
+.wl-s-done i{background:#1e8e4e}
+.wl-s-todo i{background:#d97706}
+.wl-s-missed i{background:#dc2626}
+.wl-st b{font-weight:700;color:var(--ink,#1f1e1c)}
+.wl-s-tot{margin-left:auto}
+
+.wl-lanes{margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#e7dcc8);display:flex;flex-direction:column;gap:8px}
+.wl-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--ink-3,#59544c);padding:0 1px}
+.wl-lane{display:flex;flex-direction:column;gap:3px}
+.wl-lh{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+.wl-lk{font-weight:700;padding:1px 7px;border-radius:6px;font-size:11px;white-space:nowrap}
+.wl-lk.wl-k-work{background:#dbeafe;color:#1e40af}
+.wl-lk.wl-k-sleep{background:#ede9fe;color:#5b21b6}
+.wl-lk.wl-k-meal{background:#fef3c7;color:#92400e}
+.wl-lk.wl-k-exercise{background:#dcfce7;color:#166534}
+.wl-lt{font-size:12px;font-weight:600;color:var(--ink,#1f1e1c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wl-track{position:relative;height:14px;border-radius:7px;background:var(--bg-soft,#f3ecdd);overflow:hidden}
+.wl-bar{position:absolute;top:2px;bottom:2px;border-radius:5px;display:block;min-width:6px}
+.wl-bar.wl-k-work{background:#2563eb}
+.wl-bar.wl-k-sleep{background:#7c3aed}
+.wl-bar.wl-k-meal{background:#d97706}
+.wl-bar.wl-k-exercise{background:#16a34a}
+.wl-track-empty{display:flex;align-items:center;height:100%;padding:0 8px;font-size:11px;color:var(--ink-3,#59544c)}
+.wl-lnote{font-size:11.5px;color:var(--ink-2,#4e4a44);line-height:1.35}
+
+.wl-det{margin-top:12px;border-top:1px solid var(--line,#e7dcc8);padding-top:10px}
+.wl-sum{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;list-style:none;font-size:13px;font-weight:700;color:var(--ink,#1f1e1c);user-select:none}
+.wl-sum::-webkit-details-marker{display:none}
+.wl-chev{font-size:12px;font-weight:600;color:var(--accent,#9a4224);white-space:nowrap;flex-shrink:0}
+.wl-det-body{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+
+.wl-list{display:flex;flex-direction:column;gap:6px}
+label.wl-item{display:flex !important;flex-direction:row !important;align-items:center !important;justify-content:flex-start !important;text-align:left !important;gap:10px;padding:9px 11px;border-radius:11px;border:1px solid var(--line,#e7dcc8);background:var(--bg-soft,#f7f2e8);cursor:pointer;margin:0 !important}
+label.wl-item.wl-st-missed{border-color:#e5a3a3;background:#fff5f5}
+label.wl-item.wl-st-done{opacity:.88}
+.wl-chk{width:18px !important;height:18px !important;margin:0 !important;flex:0 0 18px !important;accent-color:#1e8e4e;cursor:pointer}
+.wl-ibody{display:flex !important;flex-direction:column !important;align-items:flex-start !important;text-align:left !important;gap:2px;min-width:0;flex:1}
+.wl-iname{font-size:13px;font-weight:600;color:var(--ink,#1f1e1c);line-height:1.3;word-break:keep-all}
+label.wl-item.wl-st-done .wl-iname{text-decoration:line-through;color:var(--ink-2,#4e4a44)}
+.wl-itime{font-size:11.5px;color:var(--ink-2,#4e4a44);line-height:1.3}
+#adminCard label.setrow{display:flex !important;flex-direction:row !important;align-items:center !important;justify-content:space-between !important;text-align:left !important;gap:12px !important;margin:0 !important}
+
+.wl-addrow{display:flex;gap:6px;margin-top:2px}
+.wl-add-in{flex:1;min-width:0;padding:9px 11px;border-radius:10px;border:1px solid var(--line,#d8cdb9);background:var(--card,#ffffff);color:var(--ink,#1f1e1c);font-size:13px;box-sizing:border-box}
+.wl-add-btn{flex:none;padding:9px 14px;font-size:13px;white-space:nowrap}
+
+.wl-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:4px;padding-top:8px;border-top:1px dashed var(--line,#e7dcc8)}
+.wl-fresh{font-size:11.5px;color:var(--ink-2,#4e4a44)}
+.wl-fbtns{display:flex;gap:6px;flex-shrink:0}
+.wl-mini-btn{padding:6px 10px;border-radius:8px;border:1px solid var(--line,#d8cdb9);background:var(--card,#ffffff);color:var(--ink,#1f1e1c);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+.wl-mini-dan{border-color:#dc2626;color:#9b1c1c;background:#fff5f5}
+
+.wl-design-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:10px}
+.wl-design-grid .btn{min-width:0;padding:9px 4px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.wl-design-grid .btn.on{border-color:var(--accent,#b85432);background:var(--accent,#b85432);color:#ffffff;font-weight:700}
+
+/* 다크모드 대비 확정(본문 4.5:1+, 제목 3:1+) */
+html[data-theme="dark"] .wl-card{background:#22201d !important;border-color:#3a3630 !important;color:#f5f2ea !important}
+html[data-theme="dark"] .wl-ttl b,html[data-theme="dark"] .wl-lt,html[data-theme="dark"] .wl-sum,html[data-theme="dark"] .wl-iname,html[data-theme="dark"] .wl-st b{color:#f5f2ea !important}
+html[data-theme="dark"] .wl-sub,html[data-theme="dark"] .wl-stats,html[data-theme="dark"] .wl-lnote,html[data-theme="dark"] .wl-itime,html[data-theme="dark"] .wl-fresh{color:#d4cfc5 !important}
+html[data-theme="dark"] .wl-axis,html[data-theme="dark"] .wl-track-empty{color:#bdb7ac !important}
+html[data-theme="dark"] .wl-prog,html[data-theme="dark"] .wl-track{background:#171614 !important}
+html[data-theme="dark"] .wl-lanes,html[data-theme="dark"] .wl-det,html[data-theme="dark"] .wl-foot{border-color:#3a3630 !important}
+html[data-theme="dark"] .wl-b-done{background:#173824 !important;color:#86efac !important}
+html[data-theme="dark"] .wl-b-todo{background:#3d2810 !important;color:#fdba74 !important}
+html[data-theme="dark"] .wl-b-missed{background:#421818 !important;color:#fca5a5 !important}
+html[data-theme="dark"] .wl-lk.wl-k-work{background:#1e3a5f !important;color:#93c5fd !important}
+html[data-theme="dark"] .wl-lk.wl-k-sleep{background:#2e1f4d !important;color:#c4b5fd !important}
+html[data-theme="dark"] .wl-lk.wl-k-meal{background:#422c10 !important;color:#fcd34d !important}
+html[data-theme="dark"] .wl-lk.wl-k-exercise{background:#163824 !important;color:#86efac !important}
+html[data-theme="dark"] .wl-bar.wl-k-work{background:#60a5fa !important}
+html[data-theme="dark"] .wl-bar.wl-k-sleep{background:#a78bfa !important}
+html[data-theme="dark"] .wl-bar.wl-k-meal{background:#fbbf24 !important}
+html[data-theme="dark"] .wl-bar.wl-k-exercise{background:#4ade80 !important}
+html[data-theme="dark"] .wl-chev{color:#f0a07c !important}
+html[data-theme="dark"] .wl-item{background:#2a2723 !important;border-color:#3f3a34 !important}
+html[data-theme="dark"] .wl-item.wl-st-missed{background:#341c1c !important;border-color:#7f3232 !important}
+html[data-theme="dark"] .wl-add-in,html[data-theme="dark"] .wl-mini-btn{background:#1a1816 !important;border-color:#4a443c !important;color:#f5f2ea !important}
+html[data-theme="dark"] .wl-mini-dan{background:#3a1919 !important;border-color:#9b3535 !important;color:#fca5a5 !important}
+html[data-theme="dark"] .wl-design-grid .btn.on{background:#c8643c !important;border-color:#c8643c !important;color:#ffffff !important}
+</style>
+<script src="/static/shared/app-design.js"></script>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/static/shared/design-theme.css?v=ds01d">
+<script src="/static/shared/design-theme.js?v=ds01d"></script>
+<!-- 261218 CM01 공통 기능 연결: app-core → app-settings (localStorage 접두사 공통) -->
+<link rel="stylesheet" href="/static/shared/app-shell.css">
+<script src="/static/shared/app-core.js"></script>
+<script src="/static/shared/app-settings.js"></script>
+<link rel="stylesheet" href="/static/shared/shared_app_core.css?v=1">
+<script src="/static/shared/shared_app_core.js?v=1"></script>
+<!-- 261221-UI-COMMON1 웜아이보리 공통 디자인 모듈 (PAPER_UI_V1=0 으로 끔) -->
+<link rel="stylesheet" href="/static/css/hermes-paper-ui.css?v=261221hp1">
+<script src="/static/js/hermes-paper-ui.js?v=261221hp1"></script>
+<style id="badge-memo-261219">
+.day{position:relative}.memo-dot{position:absolute;top:5px;right:6px;width:7px;height:7px;border-radius:50%;background:#c94a3d;z-index:2}
+.home-memo{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;color:var(--ink)}
+.home-memo b{font-size:14px}.home-memo textarea{width:100%;box-sizing:border-box;margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+.home-memo .hm-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.home-memo small{color:var(--ink-3)}
+.goc-wake{margin:10px 14px 0;padding:12px 14px;border-radius:14px;background:var(--bg);border:1px solid var(--line);color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:nowrap}
+.goc-wake .wake-left{display:flex;align-items:baseline;gap:8px;min-width:0;white-space:nowrap}
+.goc-wake .wake-lbl{font-size:12px;color:var(--ink-3);font-weight:700}
+.goc-wake .wake-time{font-size:27px;font-weight:900;letter-spacing:-.8px;line-height:1;font-variant-numeric:tabular-nums}
+.goc-wake .wake-gap-lbl{font-size:11.5px;color:var(--ink-3);white-space:nowrap}
+.goc-wake .wake-btns{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin-left:auto}
+.goc-wake .wake-btns .btn{width:auto;min-width:42px;padding:8px 10px;font-size:12.5px;font-weight:800;white-space:nowrap}
+@media(max-width:380px){.goc-wake{gap:6px;padding:11px 10px}.goc-wake .wake-time{font-size:23px}.goc-wake .wake-gap-lbl{display:none}.goc-wake .wake-btns .btn{min-width:38px;padding:8px 7px}}
+</style><style id="humanUi261221">
+/* 261221-UI-SHIFT human-ui-design 최소 보강 (390px 실측 근거).
+   1) 토큰 정합: --text/--muted/--border 가 없어 공용 토큰과 어긋났고,
+      --bg-2 는 정의 없이 쓰여(폴백 없는 3곳) 배경이 투명해졌다. 기존 토큰 별칭으로 연결.
+   2) 터치 44px: 기본 배율 body zoom=0.9 라 CSS 44px 이 화면 39.6px 로 측정됐다.
+      화면 기준 44px 을 맞추려면 CSS 최소 49px(44/0.9=48.9)이 필요하다.
+      접기 표시(.fdt)는 실제 터치 대상이 카드 제목 전체라 제외하고 제목 높이를 확보한다. */
+:root{--text:var(--ink);--muted:var(--ink-3);--border:var(--line);--bg-2:var(--bg-soft)}
+/* .btn/.seg button(40~44px)·공용 주입 스타일이 특이도로 이겨서, 터치 하한만 !important 로 확정 */
+button,[role="button"]:not(.fdt),select,textarea,
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]):not([type="file"]){min-height:49px !important}
+.iconbtn,.weekstrip .wknav,.monbar .nav2 button,.statnav button,.mealhead button,.bwx-ref,.bwx-pbtn,.ds-fab{min-width:49px !important;min-height:49px !important}
+/* 토글 알약(.seg 등)은 원래 얇은 크기 유지 — 44px 일괄 규칙이 고정 크기 토글을 부풀리면 안 된다(지우님) */
+.seg button,.mealseg button,.rttoggle button{min-height:34px !important;min-width:0 !important}
+.card>h3{min-height:49px}
+<style id="statCalFix261222">
+/* 261222-SHIFT-STAT1 색 기준: 강조는 갈색(--accent) 한 계열만 쓴다.
+   근무 종류 배지 색(주·야간·비번·휴·S)만 달력 범례와 같은 색으로 유지한다. */
+.hero,.gocard,.sumcard{border-top:4px solid var(--accent) !important}
+.hero[class*="d-"],.gocard[class*="k-"],.sumcard[class*="k-"]{border-top-color:var(--accent) !important}
+html[data-uiband="on"] .pane .card{border-top:4px solid var(--accent) !important}
+.btn.pri,.subnav button.on,.seg button.on,.chip.on,.rttoggle button.on,.mealseg button.on,.statnav .sty.on,.ntk button.on,.mpcal button.sel{background:var(--accent) !important;border-color:var(--accent) !important;color:var(--on-accent,#fff) !important}
+nav button.on{color:var(--accent) !important}
+nav button.on::after{background:var(--accent) !important}
+.qbtn:active{border-color:var(--accent) !important}
+.day.today{border-color:var(--accent) !important}
+.go-time,.stn-hl{color:var(--accent) !important}
+/* 상단 버튼: 집 그림·달 그림, 낮고 촘촘하게 */
+.iconbtn{min-width:36px !important;min-height:36px !important;width:36px;height:36px;padding:0;color:var(--ink-2)}
+.iconbtn svg{display:block}
+/* 달력 칸: 모든 칸 같은 높이, 배지·시각·다이아 번호는 칸마다 같은 자리.
+   내용 높이에 따라 가운데 정렬이 달라져 배지가 들쭉날쭉하던 것을 고정 자리로 바꾼다. */
+#pane-cal .days{grid-auto-rows:92px}
+#pane-cal .day,#pane-cal .day.hasb,#pane-cal .day:has(.memo2),#pane-cal .day.empty{height:92px;min-height:92px;max-height:92px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:0;padding:17px 1px 3px;position:relative;overflow:hidden}
+#pane-cal .day .dn{position:absolute;top:3px;left:5px;margin:0}
+#pane-cal .day .bdg{height:24px;min-height:24px;max-height:24px;width:96%;padding:0 1px;display:flex;align-items:center;justify-content:center;flex:none}
+#pane-cal .day .tm{height:20px;line-height:20px;margin-top:3px;flex:none}
+#pane-cal .day .sc{height:14px;line-height:14px;margin-top:1px;flex:none}
+#pane-cal .day .memo2{margin-top:1px;max-height:24px;overflow:hidden}
+/* 한글 단어 중간 깨짐 금지: 단어는 통째로 다음 줄로 */
+body,body *{word-break:keep-all;overflow-wrap:break-word}
+.meal .mt{min-width:0 !important;font-size:13px;white-space:nowrap}
+.meal .md{min-width:76px;line-height:1.45}
+.meal .mn{max-width:96px;text-align:right;line-height:1.4}
+.restwins .rw-row{display:flex;gap:8px;align-items:center}
+.restwins .rw-t{white-space:nowrap;flex:none}
+.restwins .rw-p{flex:1;min-width:70px}
+.restwins .rw-m{flex:none;text-align:right;max-width:104px}
+/* 261222 muse4 정렬: 카드 좌우 여백 12px 통일(홈 16px 카드·foldall이 .card와 비뚤어짐, 390px 실측) + 식사 글자 잘림 해소 */
+.hero,.weekstrip{margin-left:12px;margin-right:12px}
+#homeSummary,#homeGo,#homeMemo{margin-left:12px !important;margin-right:12px !important}
+#pane-home .bwx-card{margin-left:12px;margin-right:12px}
+.pane.on>.foldall{margin-left:12px;margin-right:12px}
+.restwins .rw-p{min-width:0}
+.restwins .rw-m{max-width:none}
+<style id="allDia261222">
+/* 전체 근무표: 사진처럼 광안/호포·평일/토/공휴일 골라 다이아 카드 3열로 한눈에 */
+#pane-alldia .ad-wrap{padding:12px 12px 20px;box-sizing:border-box;max-width:100%;overflow-x:hidden}
+#pane-alldia .ad-title{font-size:20px;font-weight:900;letter-spacing:-.4px;margin:2px 0 4px}
+#pane-alldia .ad-sub{font-size:12.5px;color:var(--ink-3);margin-bottom:12px;line-height:1.5}
+#pane-alldia .ad-seg{display:flex;gap:6px;margin-bottom:8px}
+#pane-alldia .ad-seg button{flex:1;min-width:0;min-height:42px;padding:8px 4px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink-2);font-weight:800;font-size:14px;cursor:pointer}
+#pane-alldia .ad-seg button.on{background:var(--accent);color:var(--on-accent,#fff);border-color:var(--accent)}
+#pane-alldia .ad-count{font-size:12.5px;font-weight:700;color:var(--ink-2);margin:10px 2px 8px}
+#pane-alldia .ad-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#pane-alldia .ad-card{min-width:0;overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:7px 5px 6px;cursor:pointer;text-align:center;content-visibility:auto;contain-intrinsic-size:auto 230px}
+#pane-alldia .ad-card:active{transform:scale(.97);border-color:var(--accent)}
+#pane-alldia .ad-num{font-size:26px;font-weight:900;line-height:1.1;color:#2e7d32;letter-spacing:-.5px}
+html[data-theme="dark"] #pane-alldia .ad-num{color:#8fd694}
+#pane-alldia .ad-pic{pointer-events:none}
+#pane-alldia .ad-pic .dsv{margin:2px 0 0;border:0;border-radius:8px}
+#pane-alldia .ad-pic .dsv-band{display:none}
+#pane-alldia .ad-pic .dsv-svg{padding:0;width:100%;height:auto}
+#pane-alldia .ad-sum{width:100%;border-collapse:collapse;margin-top:5px;font-size:11px}
+#pane-alldia .ad-sum th{color:var(--ink-3);font-weight:700;padding:2px 0;border-top:1px solid var(--line)}
+#pane-alldia .ad-sum td{color:var(--ink);font-weight:800;padding:1px 0 0;font-variant-numeric:tabular-nums;white-space:nowrap}
+#pane-alldia .ad-empty{padding:36px 16px;text-align:center;color:var(--ink-3);font-size:14px;line-height:1.7;background:var(--card);border:1px solid var(--line);border-radius:14px}
+#pane-alldia .ad-empty button{margin-top:12px}
+.ad-ov{position:fixed;inset:0;z-index:10000;background:rgba(20,16,10,.62);display:none;align-items:flex-start;justify-content:center;padding:14px 10px;box-sizing:border-box;overflow-y:auto}
+.ad-ov.on{display:flex}
+.ad-ov-card{background:var(--card);color:var(--ink);border-radius:18px;width:100%;max-width:460px;padding:14px 12px 16px;box-sizing:border-box;max-height:calc(100vh - 28px);overflow-y:auto;overflow-x:hidden}
+.ad-ov-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.ad-ov-head b{flex:1;min-width:0;font-size:19px;font-weight:900;color:#2e7d32}
+html[data-theme="dark"] .ad-ov-head b{color:#8fd694}
+.ad-ov-head span{font-size:12.5px;font-weight:700;color:var(--ink-3)}
+.ad-ov-close{flex:none;width:42px;height:42px;border-radius:999px;border:1px solid var(--line);background:var(--bg-soft,var(--card));color:var(--ink);font-size:18px;font-weight:800;cursor:pointer}
+.ad-ov .dsv{margin-top:4px}
+.ad-ov .dsv-band{display:none}
+.ad-ov-nav{display:flex;gap:8px;margin-top:12px}
+.ad-ov-nav button{flex:1;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-weight:800;font-size:14px;cursor:pointer}
+/* 261223-APP-001: #quickCard 여백·경계 보강 + 폰트 4종(12/13/15/18px) 통일 */
+#quickCard.card{padding:12px!important;border:1px solid var(--line,rgba(0,0,0,0.08))!important;box-shadow:0 1px 3px rgba(0,0,0,0.04)!important;border-radius:14px}
+header .ttl .sub,small,nav button,.bottom-nav button,.wn,.sc2{font-size:12px!important}
+main div,main b,main span,main button,.card,.card div,.card button,.card span,.card b,.dd,.btn{font-size:13px!important}
+h1,h2,h3,.ttl h1,.card h3,.empty-title{font-size:15px!important}
+#quickCard b{font-size:18px!important}
+</style></head>
+<body>
+<div id="app">
+  <header>
+    <div class="ttl">
+      <h1>교번표</h1>
+      <div class="sub" id="hSub">광안 · 4교대</div>
+    </div>
+    <div class="hbtns">
+      <button class="iconbtn" id="btnToday" aria-label="홈" title="홈"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg></button>
+      <button class="iconbtn" id="themeBtn" aria-label="화면 모드" title="화면 모드"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z"/></svg></button>
+    </div>
+  </header>
+  <nav>
+    <button class="on" data-p="home">홈</button>
+    <button data-p="cal">달력</button>
+    <button data-p="line2">2호선</button>
+    <button data-p="meal">식사</button>
+    <button data-p="stat">집계</button>
+    <button data-p="set">더보기</button>
+  </nav>
+  <main>
+    <div class="pane on" id="pane-home">
+      <div id="homeSummary" style="margin:12px 16px 0"></div>
+      <div class="hero" id="heroCard" aria-live="polite"></div>
+      <div id="homeGo" style="margin:14px 16px 0"></div>
+      <div id="homeMemo" style="margin:14px 16px 0"></div>
+      <div class="weekstrip">
+        <div class="wsh">
+          <button class="wknav" id="wkPrev" aria-label="이전 주">‹</button>
+          <b id="wkLabel">이번 주</b>
+          <button class="wknav" id="wkNext" aria-label="다음 주">›</button>
+          <button id="btnToday2">오늘</button>
+        </div>
+        <div class="wsd" id="weekDays"></div>
+        <div class="wkhint">좌우로 밀면 다른 주를 볼 수 있어요</div>
+      </div>
+      <div class="card" id="quickCard">
+        <h3>바로가기</h3>
+        <div class="in">
+          <div class="qgrid" id="quickGrid">
+            <button class="qbtn" data-q="alldia"><b>🗂️</b><span>전체 근무표</span></button>
+            <button class="qbtn" data-q="meal"><b>🍚</b><span>식사</span></button>
+            <button class="qbtn" data-q="change"><b>🔁</b><span>변경·교환</span></button>
+            <button class="qbtn" data-q="mate"><b>👥</b><span>동료 교번</span></button>
+            <button class="qbtn" data-q="stat"><b>📊</b><span>집계</span></button>
+            <button class="qbtn" data-q="emg"><b>🚨</b><span>비상</span></button>
+            <button class="qbtn" data-q="set"><b>⚙️</b><span>설정</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-cal"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="monbar">
+        <div class="m" id="monLabel">2026 <span>12월</span></div>
+        <div class="nav2">
+          <button id="prevM" aria-label="이전 달">‹</button>
+          <button id="nextM" aria-label="다음 달">›</button>
+        </div>
+      </div>
+      <div id="calDataNote"></div>
+      <div class="cal">
+        <div class="wk"><span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span></div>
+        <div class="days" id="days"></div>
+      </div>
+      <div class="legend">
+        <span class="bdg k-day">주1·주2</span>
+        <span class="bdg k-night">야간</span>
+        <span class="bdg k-rest">비번</span>
+        <span class="bdg k-off">휴·휴1·휴2·퐁당휴</span>
+        <span class="bdg k-standby">S</span>
+        <span class="bdg k-d1">대기1</span>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-change"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>근무 바꾸기</h3>
+        <div class="in">
+          <div class="qstrip" id="ovQuick"></div>
+          <div class="pickrow"><select id="ovDate" aria-label="다른 날짜 고르기"></select></div>
+          <div class="hint" id="ovNow"></div>
+          <div class="nearchips" id="ovNear"></div>
+          <div class="grp" id="grpRecent" style="display:none"><span class="grp-t">최근 고른 다이아</span><div class="chipbox" id="chRecent"></div></div>
+          <div class="grp"><span class="grp-t">야간 01~18DIA</span><div class="chipbox" id="chNight"></div></div>
+          <div class="grp"><span class="grp-t">주간 19~54DIA</span><div class="chipbox" id="chDay"></div></div>
+          <div class="grp"><span class="grp-t">그 외</span><div class="chipbox" id="chEtc"></div></div>
+          <div class="hint" id="ovPreview">바꿀 근무를 고르세요.</div>
+          <div class="applybar"><button class="btn pri" id="btnSet">이 근무로 바꾸기</button></div>
+          <div class="btnrow"><button class="btn" id="btnReset">이 날 되돌리기</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>바꾼 기록 <span id="ovCount"></span></h3>
+        <div class="in tight" id="ovList"></div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-mate"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>동료 등록</h3>
+        <div class="in">
+          <div class="hint">버튼을 누르면 팝업에서 이름을 고르고, 달력 날짜와 그날 다이아를 설정하면 자동으로 등록돼요.</div>
+          <div class="btnrow" style="margin-top:12px"><button class="btn pri" id="btnMateReg" style="width:100%">동료 등록</button></div>
+          <div class="btnrow" style="margin-top:8px"><button class="btn" id="btnRecentClear2" style="width:100%;font-size:12.5px">최근 선택 지우기</button></div>
+        </div>
+      </div>
+      <div id="mateCards"></div>
+      <div class="card">
+        <h3>동료 근무 바꾸기</h3>
+        <div class="in">
+          <div class="hint">패턴과 다르게 실제로 바뀐 날만 넣어 주세요. 안 넣은 날은 패턴 그대로 계산해요. 최근에 고른 동료가 맨 위에 있어요.</div>
+          <div class="setrow" style="border:0;padding:12px 0 0">
+            <div class="nm"><b>동료</b></div>
+            <select id="ovMate" style="width:130px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>날짜</b></div>
+            <input type="date" id="mateOvDate" style="width:140px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>바뀐 근무</b></div>
+            <select id="ovShift" style="width:130px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="btnrow" style="margin-top:12px;gap:8px">
+            <button class="btn" id="btnOvClear" style="flex:1">되돌리기</button>
+            <button class="btn pri" id="btnOvSave" style="flex:1">변경 저장</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>약속 잡기</h3>
+        <div class="in">
+          <div class="hint">동료와 <b>둘 다 쉬는 날</b>을 찾아 줘요. 앞으로 60일 안에서 골라요.</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>같이 볼 동료</b></div>
+            <div class="seg" id="meetSeg" style="flex-wrap:wrap"></div>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnMeet" style="width:100%">같이 쉬는 날 찾기</button></div>
+          <div class="meetres" id="meetRes"></div>
+        </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-alldia"><div class="subnav"><button data-sub="cal" onclick="goPane('cal')">달력</button><button data-sub="change" onclick="goPane('change')">변경·교환</button><button data-sub="mate" onclick="goPane('mate')">동료 교번</button><button data-sub="alldia" onclick="goPane('alldia')">전체 근무표</button></div>
+      <div class="ad-wrap">
+        <div class="ad-title">전체 근무표</div>
+        <div class="ad-sub">사업소와 요일 종류를 고르면 다이아를 카드로 한눈에 볼 수 있어요. 카드를 누르면 크게 보여요.</div>
+        <div class="ad-seg" id="adOffice" role="group" aria-label="사업소 선택">
+          <button type="button" data-ad-office="gwangan">광안</button>
+          <button type="button" data-ad-office="hopo">호포</button>
+        </div>
+        <div class="ad-seg" id="adKind" role="group" aria-label="요일 종류 선택">
+          <button type="button" data-ad-kind="weekday">평일</button>
+          <button type="button" data-ad-kind="saturday">토요일</button>
+          <button type="button" data-ad-kind="holiday">공휴일</button>
+        </div>
+        <div class="ad-count" id="adCount"></div>
+        <div class="ad-grid" id="adGrid"></div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-team">
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card"><h3 data-stn-label="gwangan">광안</h3><div class="in tight" id="teamGw"></div></div>
+      <div class="card"><h3 data-stn-label="hopo">호포</h3><div class="in tight" id="teamHp"></div></div>
+    </div>
+
+    <div class="pane" id="pane-stat">
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>근무 집계 · 연차 · 통계</h3>
+        <div class="in">
+          <div class="statnav">
+            <button id="stPrev" aria-label="이전 달">‹</button>
+            <b id="stMon"></b>
+            <button id="stNext" aria-label="다음 달">›</button>
+            <button class="sty" id="stYear">연간</button>
+          </div>
+          <div class="statgrid" id="statGrid"></div>
+          <div class="hint" style="margin-top:10px" id="statNote"></div>
+          <div class="rp" id="rpGrid"></div>
+          <div class="hint" id="rpNote" style="margin-top:10px"></div>
+          <h3 style="margin-top:22px;font-size:14px">작년과 비교</h3>
+          <div class="rp2" id="yrGrid"></div>
+          <div class="hint" id="yrNote" style="margin-top:9px"></div>
+
+          <h3 style="margin-top:22px;font-size:14px">휴가 계산기</h3>
+          <div class="hint" style="margin-top:4px">쉬고 싶은 날을 고르면 <b>휴가를 며칠 써야 하는지</b>, 앞뒤로 원래 쉬는 날까지 합쳐 <b>며칠 연속 쉬는지</b> 알려 줘요.</div>
+          <div class="hint" style="margin-top:8px;line-height:1.7">
+            <b>촉진</b> — 1년에 6개예요. 1월부터 12월 사이에 써야 하고, 안 쓰면 사라져요.<br>
+            <b>연차</b> — 1년에 6개예요. 1월부터 12월 사이에 써요. 안 쓰면 돈(수당)으로 돌려받아요.<br>
+            <b>보상</b> — 1년에 6개예요. 3월부터 다음 해 2월 사이에 써요. 다음 해로 넘길 수 없어요.
+          </div>
+          <div class="hint" style="margin-top:8px;line-height:1.7;background:#f6f8fa;border-radius:8px;padding:8px 10px"><b>예를 들어</b><br>· 비번 날에 <b>촉진 1일</b>을 내면 촉진 1개만 써요.<br>· 야간·주간 근무 날에 <b>연차 1일</b>을 내면 연차 1개만 써요.<br>· S 근무인데 다음 날이 야간이면 주간·주간으로 처리돼서 <b>휴가 2개</b>가 들어요.<br>· 3일을 내는데 앞뒤가 원래 쉬는 날이면, 휴가는 3개만 쓰고 <b>5일 연속</b>으로 쉬어요.</div>
+          <div class="hint" id="lvProfLine" style="margin-top:6px"></div>
+          <div class="pickrow" style="margin-top:9px"><select id="lvDate" aria-label="휴가 쓸 날"></select></div>
+          <div class="setrow" style="border:0;padding:6px 0 0">
+            <div class="nm"><b>어떤 휴가를 쓸까요?</b></div>
+            <div class="seg" id="lvKind">
+              <button data-k="promo">촉진</button><button data-k="annual">연차</button><button data-k="comp">보상</button>
+            </div>
+          </div>
+          <div class="setrow" style="border:0;padding:6px 0 0">
+            <div class="nm"><b>며칠 연속으로 낼까요?</b></div>
+            <div class="seg" id="lvN"><button data-n="1">1일</button><button data-n="2">2일</button><button data-n="3">3일</button><button data-n="4">4일</button></div>
+          </div>
+          <div style="margin-top:14px">
+            <div style="font-size:12.5px;font-weight:600;color:var(--ink-3)">자주 쓰는 조합</div>
+            <div class="lvpresets" id="lvPresets" style="margin-top:7px;justify-content:flex-start"></div>
+            <div class="btnrow" style="margin-top:8px;gap:8px">
+              <button class="btn" id="btnLvPresetSave" style="flex:1;font-size:12.5px">지금 조합 저장</button>
+            </div>
+            <div class="hint" id="lvPresetNote" style="margin-top:6px"></div>
+          </div>
+          <div id="lvResult" style="margin-top:12px"></div>
+
+          <h3 style="margin-top:24px;font-size:14px">연차 사용 현황 <span id="lvYearLbl"></span></h3>
+          <div class="hint" id="lvYearHint" style="margin-top:4px">촉진과 연차는 1월부터 12월 사이에, 보상은 3월부터 다음 해 2월 사이에 써요. 촉진은 안 쓰면 사라지고, 연차는 안 쓰면 돈으로 돌려받아요.</div>
+          <div id="lvYear" style="margin-top:10px"></div>
+
+          <h3 style="margin-top:24px;font-size:14px">교번표 저장</h3>
+          <div class="hint" style="margin-top:4px">이번 달 교번표를 그림 한 장으로 만들어 저장해요. 가족에게 보내기 좋아요.</div>
+          <div class="btnrow" style="margin-top:9px"><button class="btn" id="btnImg">이번 달 교번표 그림으로 저장</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>실무 도구</h3>
+        <div class="in">
+          <div class="hint">S 뒤 야간 확률 · 교육 가능일 · 지금 같이 근무하는 동료 · 이번 달 PDF를 한자리에서 봐요.</div>
+
+          <div class="setrow" style="border:0;padding:12px 0 0">
+            <div class="nm"><b>S·S 야간 확률</b><small>내 패턴에서 S 다음 날이 야간인 비율</small></div>
+          </div>
+          <div id="ssProb"></div>
+
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>광안·호포대기 다이아</b><small>광안·호포에서 사업 종료하고 다음 사업까지 그곳에 있는 다이아</small></div>
+          </div>
+          <div id="eduList"></div>
+
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>지금 같이 근무하는 동료</b><small>오늘 같은 사업소에서 근무 중인 사람</small></div>
+          </div>
+          <div id="nowMate"></div>
+
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>이번 달 교번표 PDF</b><small>인쇄·보관용</small></div>
+          </div>
+          <button class="btn pdfbtn" id="btnPdf">이번 달 교번표 PDF로 저장</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>수당 계산</h3>
+        <div class="in">
+          <div class="hint">호봉을 넣으면 급여표에서 기본급을 찾아 <b>야간·휴일 수당</b>을 계산해요.
+            실제 지급액과는 다를 수 있어요(수당·복리후생 제외).</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>직급</b></div>
+            <select id="payGrade" style="width:110px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>올해 호봉</b><small>매년 5월에 자동으로 올라가요</small></div>
+            <select id="payStep" style="width:110px;flex:none;padding:9px 11px;font-size:13px"></select>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>호봉 기준</b><small>그 해 5월에 이 호봉이 돼요</small></div>
+            <span style="display:flex;gap:6px;flex:none">
+              <select id="payBaseYear" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="payBaseStep" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+            </span>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>기본급</b><small id="payBaseNote">표에서 자동으로 가져와요</small></div>
+            <input type="number" id="payBase" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>월 소정근로</b><small>통상시급 계산 기준</small></div>
+            <input type="number" id="payHours" value="209" style="width:90px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>통상 고정수당</b><small>기술·운전·급식 등 시급 포함 수당 합계</small></div>
+            <input type="number" id="payOrdAllow" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="paybox" id="payBox"></div>
+          <details class="calbox" id="calBox">
+            <summary class="cbh" style="cursor:pointer">명세서 금액으로 맞추기 (필요할 때만 펼쳐요)</summary>
+            <div class="hint" style="padding:0 0 10px">실제 명세서의 야간·휴일 수당을 넣으면 회당 단가를 역산해요.
+              휴충당·시간외수당이 섞여 있어도 실제 금액 그대로 맞춰져요. 비워 두면 위 계산식으로 계산해요.</div>
+            <div class="setrow" style="border:0;padding:0 0 8px">
+              <div class="nm"><b>기준 월</b></div>
+              <select id="calMonth" style="width:110px;flex:none;padding:9px 11px;font-size:13px"></select>
+            </div>
+            <div class="setrow" style="border:0;padding:0 0 8px">
+              <div class="nm"><b>야간수당 총액</b><small id="calNightN">이 달 야간 0회</small></div>
+              <input type="number" id="calNight" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+            </div>
+            <div class="setrow" style="border:0;padding:0 0 10px">
+              <div class="nm"><b>휴일·시간외 총액</b><small id="calHolN">이 달 휴일 0회</small></div>
+              <input type="number" id="calHol" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+            </div>
+            <div class="btnrow"><button class="btn pri" id="btnCal" style="width:100%">이 금액으로 단가 맞추기</button>
+              <button class="btn" id="btnCalReset" style="width:100%;margin-top:6px">기본 계산식으로 초기화</button></div>
+            <div class="hint" id="calNow" style="padding:10px 0 0"></div>
+          </details>
+        </div>
+      </div>
+      <div class="card" id="payCalcCard">
+        <h3>연봉 · 미래 월급 계산기</h3>
+        <div class="in">
+          <div class="hint">급여표의 기본급과 아래에 직접 넣은 수당으로 계산해요. 재미로 보는 값이에요.</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>내 직급·호봉 기준</b><small>그 해 5월에 이 호봉이 된다</small></div>
+            <span style="display:flex;gap:6px;flex:none">
+              <select id="pcGrade" style="width:72px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="pcBaseYear" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="pcBaseStep" style="width:86px;flex:none;padding:9px 8px;font-size:13px"></select>
+            </span>
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>월 소득 합계</b><small>명세서 소득합계 기준</small></div>
+            <input type="number" id="pcGross" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>고정·변동수당 평균</b><small>월 평균, 모르면 0</small></div>
+            <input type="number" id="pcFixed" placeholder="0" style="width:120px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>연봉 인상률</b><small>%</small></div>
+            <input type="number" id="pcRaise" value="3" style="width:90px;flex:none;text-align:right;padding:9px 11px;font-size:13px">
+          </div>
+          <div class="paybox" id="pcAnnual"></div>
+          <div class="setrow" style="border:0;padding:14px 0 0">
+            <div class="nm"><b>미래의 월급</b><small>설정한 5월 호봉에서 매년 한 칸</small></div>
+            <span style="display:flex;gap:6px;flex:none">
+              <select id="pcYear" style="width:88px;flex:none;padding:9px 8px;font-size:13px"></select>
+              <select id="pcMonth" style="width:74px;flex:none;padding:9px 8px;font-size:13px"></select>
+            </span>
+          </div>
+          <div class="paybox" id="pcFuture"></div>
+        </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-emg"><div class="subnav"><button data-sub="set" onclick="goPane('set')">설정</button><button data-sub="emg" onclick="goPane('emg')">비상 대응</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>비상 대응</h3>
+        <div class="in">
+          <div class="hint">업무 매뉴얼의 비상 6종이에요. 누르면 조치 순서가 펼쳐져요.</div>
+          <div class="emg" id="emgGrid"></div>
+          <div class="emgbody" id="emgBody" style="display:none"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>고장 조치 <span id="faultCnt"></span></h3>
+        <div class="in">
+          <div class="fchips" id="faultSys"></div>
+          <input type="text" id="faultQ" placeholder="증상으로 찾기 (예: 추진, 출입문, 제동)"
+                 style="width:100%;padding:10px 12px;border-radius:11px;border:1px solid var(--line);
+                        background:var(--card);font-size:13px;margin-bottom:9px;font-family:inherit">
+          <div id="faultList"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>안내방송 20선</h3>
+        <div class="in">
+          <div class="hint">상황별 방송 문구예요. 눌러서 펼쳐 봐요. 실제 문구·절차는 소속 공사 최신 매뉴얼이 기준이에요(창작 정리 자료).</div>
+          <details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출근 러시아워 혼잡 분산</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“열차가 혼잡합니다. 승차하신 승객께서는 객실 안쪽으로 이동해 주시고, 출입문 부근 안전사고에 유의해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 무리한 승차 자제 방송을 정시에 짧고 명확하게 송출</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출입문 재개폐 및 끼임 방지</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“출입문을 다시 닫습니다. 옷자락이나 소지품이 끼이지 않도록 한 걸음 물러나 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 문 닫힘 경고음 후 조작, 승객 끼임 해제 확인 필수</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>환승역 사전 안내</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“이번 역은 [역명]역입니다. [환승노선]으로 갈아타실 승객께서는 미리 준비해 주시고, 내리실 문은 [좌/우측]입니다.”<br><span style="color:var(--ink-3)">확인: 승강장 진입 전 여유 있게 송출해 혼선 최소화</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>배차 간격 조정 일시 정차</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“앞 열차와의 간격 조정을 위해 [역명]역에서 잠시 대기 후 출발하겠습니다. 이용에 불편을 드려 죄송합니다.”<br><span style="color:var(--ink-3)">확인: 막연한 침묵 대신 대기 사유와 재개 예고 안내</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>퇴근 시간대 냉난방 조절</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“현재 객실 내 적정 온도를 유지 중입니다. 온도 변화가 불편하신 승객께서는 [약냉방/일반] 칸을 이용해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 객실 상태 확인 후 정중하게 안내</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>막차·종착역 잔류 승객 확인</b> <span style="color:var(--ink-3)">평일</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“이번 역은 이 열차의 마지막 역인 [역명]역입니다. 놓고 내리시는 물건이 없는지 확인하신 후 모두 내려 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 차고지 입고 전 객실 내 잔류 승객 여부 철저 확인</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>지역 행사·인파 집중역 안내</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“[행사명] 이용으로 [역명]역 승강장이 혼잡합니다. 역무원의 안내에 따라 천천히 이동해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 급한 뛰기·역주행 방지, 계단/에스컬레이터 안전 강조</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>유모차·휠체어 교통약자 승하차</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“교통약자 승객께서 승하차 중입니다. 잠시 기다려 주시고, 승강장 사이 발 빠짐에 주의해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 출입문 폐쇄 전 승하차 완료 여부 재확인</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>관광·나들이 대형 수하물 주의</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“큰 가방이나 유모차를 이용하시는 승객께서는 출입문에서 떨어져 손잡이를 꼭 잡아 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 휴대품 통로 적치 및 급제동 시 전도 예방</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>악천후(우천) 미끄럼 주의</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“비로 인해 승강장과 객실 바닥이 미끄럽습니다. 내리실 때 발밑을 잘 살피고 서둘러 이동하지 마시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 우산 빗물 및 승강장 단차 안전 동시 안내</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>임시 열차·시간표 변경 안내</b> <span style="color:var(--ink-3)">주말</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“오늘 열차는 [운행구간/행사] 일정으로 [변경내용] 운행합니다. 이용 전 행선지를 확인해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 행선표시기와 방송 내용 일치 여부 사전 점검</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>신호·선로 장애 정차</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“현재 [역간/역명] 부근 신호 확인을 위해 잠시 정차 중입니다. 확인이 끝나는 대로 출발하겠습니다.”<br><span style="color:var(--ink-3)">확인: 승객 불안 완화 위해 정기적으로 상황 업데이트</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>차량 고장 및 구원/대체 안내</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“열차 점검이 필요하여 [역명]역에서 운행을 잠시 중단합니다. 안전한 대피와 이용을 위해 다음 열차를 이용해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 임의 이동 금지, 역무원 유도 시까지 차분한 질서 유지</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>터널 내 정차 (선로 하차 금지)</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“열차가 터널 내에 정차했습니다. 선로는 매우 위험하오니 안내가 있을 때까지 절대 출입문을 열거나 내리지 마시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 가장 중요한 초기 안전 수칙 — 임의 탈출 차단</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>객실 내 응급환자 발생</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“[호차]번 칸에서 응급환자가 발생했습니다. 다음 [역명]역에 구급대원이 대기 중이오니 주변 승객께서는 통로를 확보해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 정차역 정확 전달 및 구급 인계 동선 확보</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>화재·연기 감지 초기 대응</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“[호차]번 칸에서 연기가 감지되었습니다. 코와 입을 가리고 낮은 자세로 반대편 칸으로 이동하며 역무원 안내를 따라 주십시오.”<br><span style="color:var(--ink-3)">확인: 역 진입 가능 여부 판단·관제 협의 최우선</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>지진·외부 재해 감지 정차</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“지진 등 안전 점검을 위해 열차를 정차했습니다. 손잡이를 잡고 차분히 대기하시며 추가 안내 방송을 들어 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 선로·시설물 안전 확인 전 임의 재출발 금지</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>승객 간 다툼·치안 신고</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“안전한 열차 이용을 위해 소란을 멈춰 주시기 바랍니다. 도움이 필요하시면 출입문 옆 비상통화장치로 알려 주십시오.”<br><span style="color:var(--ink-3)">확인: 기관사 직접 개입보다 관제·지상 인력 즉시 출동 요청</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>비상통화장치 오조작·확인</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“비상통화장치가 눌렸습니다. 응급 상황이나 이상이 있으시면 말씀해 주시고, 괜찮으시면 안전하게 이용해 주시기 바랍니다.”<br><span style="color:var(--ink-3)">확인: 무응답 시에도 실제 위급 가능성을 고려해 역 확인 요청</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>운행 지연 후 복구·감사 안내</b> <span style="color:var(--ink-3)">비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">“점검이 완료되어 열차가 다시 출발합니다. 현재 [소요시간] 가량 지연 운행 중입니다. 기다려 주셔서 대단히 감사합니다.”<br><span style="color:var(--ink-3)">확인: 운행 정상화 시점에도 정중하게 마무리 방송 송출</span></div></details>
+        </div>
+      </div>
+      <div class="card">
+        <h3>비상대응 20선</h3>
+        <div class="in">
+          <div class="hint">상황과 바른 조치를 눌러서 확인해요. 실제 조치는 소속 공사 최신 매뉴얼이 기준이에요(창작 정리 자료).</div>
+          <details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출입문 개폐 장애(닫힘 불량)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">역 승강장에서 승하차 후 출입문을 닫았으나 특정 출입문 표시등이 계속 점등되지 않고 출발 조건이 성립되지 않는다.<br><b>바른 조치:</b> ② 정차 유지 후 해당 출입문 장애 확인, 관제 보고, 역무 지원 요청 및 안내방송을 한다.<br><span style="color:var(--ink-3)">정확해요! 안전 조건이 확보되지 않은 상태에서는 정차 유지·확인·보고·협업이 원칙이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>팬터그래프·전차선 이상(아크·단전)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">주행 중 상부에서 큰 스파크(아크)와 함께 가선 전압이 급락하고 동력이 상실되었다.<br><b>바른 조치:</b> ① 즉시 안전한 정차·방호 조치를 취하고 관제에 단전·이상 상황을 긴급 보고하며 안내방송한다.<br><span style="color:var(--ink-3)">정확해요! 전차선 이상은 감전·2차 아크 위험이 커 즉시 정차·방호·관제 보고가 최우선이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>제동 불완해(완해 불량)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">정차 후 출발 조작을 시도했으나 특정 객차의 제동이 풀리지 않는 표시가 뜨고 열차가 원활히 움직이지 않는다.<br><b>바른 조치:</b> ③ 즉시 정차 유지 후 제동 계통 이상을 확인하고 관제 보고 및 승객 안내 후 매뉴얼 절차를 따른다.<br><span style="color:var(--ink-3)">정확해요! 정차 확보 후 계통 확인과 관제 보고를 통해 안전 조치 여부를 판단해야 해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>추진제어장치(인버터) 고장</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">역 간 주행 중 추진제어장치 고장 경고가 점등되며 가속력이 크게 떨어졌다.<br><b>바른 조치:</b> ④ 고장 내용을 확인하고 관제에 즉시 보고한 뒤, 승인된 절차에 따라 안전하게 운전·안내방송한다.<br><span style="color:var(--ink-3)">정확해요! 고장 범위 확인 → 관제 보고 → 승인된 처치·운행이 표준 대응이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>보조전원장치 정전(조명·냉난방 꺼짐)</b> <span style="color:var(--ink-3)">차량고장·제동·동력 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">정차 직후 객실 조명 일부와 냉난방이 꺼지고 비상등만 켜지며 보조전원 이상 표시가 떴다.<br><b>바른 조치:</b> ① 즉시 정차 유지·상황 확인 후 관제 보고와 침착한 안심 안내방송을 실시한다.<br><span style="color:var(--ink-3)">정확해요! 어둠과 정전은 승객 불안을 크게 키우므로 안전 정차·보고·즉시 방송이 핵심이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>신호기 현시 불능·소등</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">전방 진행 신호기가 갑자기 소등되어 현시 상태를 확인할 수 없다.<br><b>바른 조치:</b> ③ 신호기 외방에 즉시 정차하고 관제에 보고한 뒤 지시·승인에 따라 조치한다.<br><span style="color:var(--ink-3)">정확해요! 현시 불능·소등은 정지 신호로 취급해 즉시 정차·보고·승인 후 행동해야 해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>열차무선 통신 두절</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 관제 호출에 응답이 없고 주 무선장치가 먹통이 되어 통신이 끊겼다.<br><b>바른 조치:</b> ② 예비 통신수단을 확인하고 안전 정차 또는 규정 절차에 따라 관제와 연락을 회복한 뒤 지시를 받는다.<br><span style="color:var(--ink-3)">정확해요! 예비 통신망 전환·안전 확보·연락 복구가 우선이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>ATP/ATC(신호제어장치) 이상</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 ATP/ATC 장치에 이상 경고가 뜨고 정상적인 속도 코드가 표시되지 않는다.<br><b>바른 조치:</b> ④ 즉시 안전 정차·이상 확인 후 관제에 보고하고, 승인된 매뉴얼 절차와 제한 속도 지시를 따른다.<br><span style="color:var(--ink-3)">정확해요! 보안장치 이상은 정차·보고·승인 후 운전 원칙이 핵심이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>진로 미개통(분기기·진로 표시 이상)</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">역 출발 또는 분기기 진입 전 전방 진로 표시가 개통되지 않은 상태로 확인되었다.<br><b>바른 조치:</b> ① 분기기 외방에 정차 유지 후 관제에 진로 미개통을 보고하고 확인·승인을 기다린다.<br><span style="color:var(--ink-3)">정확해요! 진로가 열리지 않은 상태에서 진입하면 탈선·측면충돌 위험이 매우 커요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>궤도회로 단락 이상(선행 점유 오표시 등)</b> <span style="color:var(--ink-3)">신호·진로·통신장애 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">전방 구간에 실제 열차가 보이지 않는데 신호·제어 화면상 점유 이상이 표시되었다.<br><b>바른 조치:</b> ② 즉시 안전 정차·보고 후 관제와 확인하고, 승인된 주의운전 절차에 따라 전방 주시를 강화한다.<br><span style="color:var(--ink-3)">정확해요! 이상 표시는 실제 위험으로 간주하고 확인·승인 후 조심스럽게 대응해야 해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>승객 쓰러짐·응급환자 발생</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 비상인터폰으로 &#x27;객실 내 승객이 갑자기 쓰러져 의식이 없다&#x27;는 신고가 접수되었다.<br><b>바른 조치:</b> ③ 비상인터폰으로 상태·위치를 즉시 파악해 관제·다음 역 역무·구급 연계를 요청하고 승객 협조 방송을 한다.<br><span style="color:var(--ink-3)">정확해요! 상황 파악 + 관제/역무/119 연계 + 협조 방송이 가장 빠르고 안전한 대응이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>출입문 끼임 사고 우려</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">승강장 혼잡 중 승객의 가방 끈이나 옷자락이 출입문에 낀 정황이 확인되었다.<br><b>바른 조치:</b> ② 즉시 정차 유지(출발 중지) 후 출입문을 안전하게 재개폐하고 승객 안전·관제 보고를 확인한다.<br><span style="color:var(--ink-3)">정확해요! 끼임이 조금이라도 의심되면 무조건 정지·확인·재개폐가 원칙이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>객실 내 소란·위협 상황</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">취객 또는 승객 간 다툼으로 고성과 위협 행동이 벌어지고 있다는 비상호출이 들어왔다.<br><b>바른 조치:</b> ④ 운전실을 지키며 관제·역무·보안(철도경찰 등) 출동을 즉시 요청하고, 주변 승객에게 안전 이동을 안내한다.<br><span style="color:var(--ink-3)">정확해요! 운전실 사수 + 공권력/역무 연계 + 주변 승객 보호 방송이 가장 안전해요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>만차 승강장 과혼잡</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">출퇴근·행사 인파로 승강장과 출입문 주변이 극심하게 혼잡해 승하차가 지연되고 있다.<br><b>바른 조치:</b> ④ 무리한 탑승이 줄도록 단호·차분한 분산 안내방송을 하고 역무·관제와 혼잡 정보를 공유하며 확인 후 출발한다.<br><span style="color:var(--ink-3)">정확해요! 혼잡 상황의 핵심은 끼임·전도 예방을 위한 &#x27;여유 있는 확인 + 분산 안내 + 공조&#x27;예요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>교통약자 비상호출</b> <span style="color:var(--ink-3)">승객응급·혼잡·질서 · 주의</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">휠체어 이용 승객 또는 어르신이 비상호출로 승하차 도움이나 이동 불안을 호소했다.<br><b>바른 조치:</b> ③ 호출 내용을 친절히 확인한 뒤 관제·역무에 지원을 요청하고, 여유 있는 정차·부드러운 운전과 안내로 안전을 확보한다.<br><span style="color:var(--ink-3)">정확해요! 친절한 응대 + 역무 연계 + 여유 있는 승하차/부드러운 제동이 모범 대응이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>객실·하부 연기·화재 감지</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">화재경보가 울리고 객실 또는 하부에서 매운 냄새와 연기가 난다는 신고가 접수되었다.<br><b>바른 조치:</b> ① 즉시 관제 긴급 보고와 함께 안전한 장소(가능 시 역 승강장) 정차·통제 대피 원칙을 시행하고 안내방송한다.<br><span style="color:var(--ink-3)">정확해요! 화재는 초기 보고·연기 차단·안전 구역 정차·통제 대피가 생사를 갈라요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>터널 내 불가피 정차·대피</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">돌발 장애로 역에 닿지 못하고 터널 안에 장시간 정차하게 되어 대피 검토가 필요한 상황이다.<br><b>바른 조치:</b> ④ 관제의 인접선 통제·단전 확인 등 승인 후에 정해진 대피 방향·유도 절차에 따라 질서 있게 대피시킨다.<br><span style="color:var(--ink-3)">정확해요! 터널 대피는 &#x27;관제 승인(인접선·전력 안전 확인) → 유도 대피&#x27;가 철칙이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>선로 지장물·추락 발견</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">전방 선로에 큰 지장물(또는 선로 추락자)이 있음을 육안 또는 경보로 발견했다.<br><b>바른 조치:</b> ② 즉시 비상제동으로 최대한 정차·방호하고 관제에 긴급 보고하며 인접선 주의·안내방송을 한다.<br><span style="color:var(--ink-3)">정확해요! 선로 위 사람·지장물은 망설임 없이 즉시 비상제동·방호·긴급 보고가 정답이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>집중호우·침수 우려</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 경계</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">폭우가 이어지며 지하·지상 연결 구간과 배수 취약 지점에 침수 우려가 커지고 있다.<br><b>바른 조치:</b> ③ 기상·관제 지시와 선로 상태를 예의주시하고 이상·침수 징후 발견 시 즉시 감속·정차 후 보고한다.<br><span style="color:var(--ink-3)">정확해요! 침수 우려 시에는 사전 감속·전방 주시 강화·즉시 정차 및 보고가 핵심이에요.</span></div></details><details style="border-bottom:1px solid var(--line);padding:8px 0"><summary style="cursor:pointer;font-size:13px"><b>지진 감지 시 서행·정차</b> <span style="color:var(--ink-3)">화재·선로·재난대응 · 비상</span></summary><div style="font-size:13px;line-height:1.7;padding:8px 2px 2px">운행 중 강한 진동이 느껴지거나 지진 경보가 전파되었다.<br><b>바른 조치:</b> ① 지진 흔들림 정도에 맞춰 즉시 안전하게 감속·정차하고 관제 보고 및 승객 안전 안내방송을 실시한다.<br><span style="color:var(--ink-3)">정확해요! 지진 시에는 즉시 감속·정차로 탈선을 막고, 구조물·신호 안전 확인 후 관제 지시에 따라야 해요.</span></div></details>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-meal">
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+      <div class="card">
+        <h3>구내식당 식단</h3>
+        <div class="in">
+          <div class="mealhead">
+            <button id="mlPrev" aria-label="이전 주">‹</button>
+            <b id="mlWeek"></b>
+            <button id="mlNext" aria-label="다음 주">›</button>
+          </div>
+          <div class="mealseg" id="mlOffice">
+            <button data-o="gwangan" data-stn-label="gwangan">광안</button><button data-o="hopo" data-stn-label="hopo">호포</button>
+          </div>
+          <div class="hint" id="mlTime"></div>
+          <div id="mlList"></div>
+        </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-line2">
+      <div id="line2Body"><div class="hint" style="padding:16px">2호선 자료를 불러오는 중…</div></div>
+      <div class="hint" style="margin:12px 14px 0">열번 위치는 교번표 시각표로 계산한 예상 위치예요. 실제 운행과 다를 수 있어요.</div>
+    </div>
+
+    <div class="pane" id="pane-set"><div class="subnav"><button data-sub="set" onclick="goPane('set')">설정</button><button data-sub="emg" onclick="goPane('emg')">비상 대응</button></div>
+      <div class="foldall"><button data-fold="0">모두 펼치기</button><button data-fold="1">모두 접기</button></div>
+
+      <div class="card" id="profileCard">
+        <h3>내 정보 등록</h3>
+        <div class="in">
+          <div class="hint">사번과 이름은 이 기기와 다른 기기에서도 같은 교번을 받도록 서버에 저장돼요. 공개 앱에서는 사번으로 본인 근무를 구분합니다.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">사번
+              <input type="text" id="profEmp" placeholder="사번" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">이름
+              <input type="text" id="profName" placeholder="이름" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">입사일자
+              <input type="date" id="profHire" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">단독근무 시작일
+              <input type="date" id="profSolo" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="setrow" style="border:0;padding:10px 0 0"><div class="nm"><b>사업소</b><small>광안·호포를 고르면 상단 표시와 달력이 함께 바뀌어요</small></div><div class="seg"><button type="button" data-off="gwangan" data-stn-label="gwangan">광안</button><button type="button" data-off="hopo" data-stn-label="hopo">호포</button></div></div>
+          <div class="hint" id="profDateNote" style="padding:8px 0 0">입사일자와 단독근무 시작일을 넣으면 근속·단독근무 경과가 집계와 연차 화면에 연동돼요.</div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnProfSave" style="width:100%">등록 저장</button></div>
+          <div class="hint" id="profNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+
+      <div class="card" id="patCard">
+        <h3>내 교번 설정</h3>
+        <div class="in">
+          <div class="hint">기준 날짜에 본인이 몇 번 근무였는지 고르면 패턴을 파악해서 달력 전체에 넣어 줘요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">기준 날짜
+              <input type="date" id="patDate" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:130px;font-size:11.5px;color:var(--ink-3)">그날 근무
+              <select id="patKind" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="day">주간 다이아</option><option value="night">야간 다이아</option>
+                <option value="rest">비번</option><option value="off">휴무</option>
+                <option value="d1">대기1</option><option value="standby">스탠바이</option>
+              </select></label>
+            <label style="flex:1;min-width:100px;font-size:11.5px;color:var(--ink-3)">다이아 번호
+              <input type="number" id="patNum" min="1" max="60" placeholder="번호" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnPatApply" style="width:100%">패턴 계산해서 달력에 넣기</button></div>
+          <div class="hint" id="patNote" style="padding:8px 0 0"></div>
+          <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">달력 출근시간 표시 <input type="checkbox" id="uiCalTime" checked></label>
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">달력 메모 표시 <input type="checkbox" id="uiCalMemo" checked></label>
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">첫 화면 달력으로 시작 <input type="checkbox" id="uiFirstCal"></label>
+            <label style="display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:8px 0;font-size:14px">탭 순서 뒤집기 <input type="checkbox" id="uiFlipTabs"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px;gap:8px"><button class="btn" id="btnGuide" style="flex:1">이용 가이드</button><button class="btn" style="flex:1" onclick="showDiaGuide()">다이아 그림 안내 다시 보기</button></div>
+          <div class="hint" id="guideBox" style="display:none;padding:10px 0 0;line-height:1.9">
+            1. 설정에서 사번·이름을 등록해요.<br>
+            2. 소속 사업소를 고르고, 내 교번 설정에서 기준 날짜와 그날 근무를 넣어 패턴을 맞춰요.<br>
+            3. 출퇴근 관리 설정에서 집 근처 출발역을 고르면 집에서 나갈 시간이 계산돼요.<br>
+            4. 달력에서 날짜를 누르면 다이아 그림과 출퇴근이 펼쳐져요.<br>
+            5. 식사 탭에서 광안·호포 식단을 보고, 홈에서 날씨와 알람을 확인해요.
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="linkCard">
+        <h3>연동</h3>
+        <div class="in">
+          <div class="hint">달력 내보내기, 알람, 위젯 주소를 한곳에서 쓸 수 있어요.</div>
+          <div class="btnrow" style="margin-top:10px;gap:8px">
+            <button class="btn pri" id="btnIcs" style="flex:1">달력 파일 내려받기</button>
+            <button class="btn" id="btnWidget" style="flex:1">히어로보드 주소 복사</button>
+          </div>
+          <div class="btnrow" style="margin-top:8px;gap:8px">
+            <button class="btn" id="btnAlarmCopy" style="flex:1">알람 시각 복사</button>
+            <button class="btn" id="btnNotify" style="flex:1">알림 허용하기</button>
+          </div>
+          <div class="hint" id="linkNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+
+      <div class="card" id="themeCard">
+        <h3>디자인과 글자</h3>
+        <div class="in">
+          <div class="hint">디자인 다섯 가지와 글씨체, 배율을 고를 수 있어요.</div>
+          <div class="wl-design-grid">
+            <button class="btn" data-theme-preset="claude">클로드형</button>
+            <button class="btn" data-theme-preset="light">밝은형</button>
+            <button class="btn" data-theme-preset="dark">어두운형</button>
+            <button class="btn" data-theme-preset="glass">유리형</button>
+            <button class="btn" data-theme-preset="minimal">최소형</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">글씨체
+              <select id="fontSel" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="">기본</option>
+                <option value="Pretendard">프리텐다드</option>
+                <option value="Noto Sans KR">노토산스</option>
+                <option value="Gowun Dodum">고운돋움</option>
+                <option value="Gowun Batang">고운바탕</option>
+              </select></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">배율
+              <select id="scaleSel" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="0.8">80%</option><option value="0.9">90%</option>
+                <option value="1">100%</option><option value="1.1">110%</option>
+              </select></label>
+          </div>
+        </div>
+      </div>
+      <div class="card"><h3>도구</h3><div class="in">      <div class="toolrow">
+        <button id="btnDiaSearch">다이아 검색</button>
+        <button id="btnTimeTable">출근 시간표</button>
+        <button id="btnBackup" class="admin-only">백업·복원</button>
+      </div>
+</div></div>
+      <div class="card" id="adminCard">
+        <h3>관리자 모드</h3>
+        <div class="in">
+          <label class="setrow" style="border:0;padding:0;cursor:pointer">
+            <div class="nm"><b>관리자 전용 메뉴 보기</b><small id="adminModeNote">기본은 꺼짐이에요. 켜면 백업·복원, 엑셀 가져오기, 초기화 메뉴가 나타나요.</small></div>
+            <input type="checkbox" id="uiAdminMode" style="width:20px;height:20px;flex:none;accent-color:var(--accent,#b85432)">
+          </label>
+        </div>
+      </div>
+      <div class="card">
+        <h3>최근 선택 기억</h3>
+        <div class="in">
+          <div class="hint" id="recentInfo"></div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn" id="btnRecentClear" style="width:100%">최근 선택·저장한 조합 지우기</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>기본 설정</h3>
+        <div class="setrow">
+          <div class="nm"><b>사업소</b><small>선택한 사업소 패턴으로 계산합니다</small></div>
+          <div class="seg"><button data-off="gwangan" data-stn-label="gwangan">광안</button><button data-off="hopo" data-stn-label="hopo">호포</button></div>
+        </div>
+        <div class="setrow">
+          <div class="nm"><b>내 이름</b><small>조 편성에서 찾기 쉽게</small></div>
+          <input type="text" id="myName" style="width:112px;flex:none;text-align:right;padding:8px 10px;font-size:13px">
+        </div>
+      </div>
+      <div class="card admin-only" id="planImportCard">
+        <h3>교번계획 가져오기</h3>
+        <div class="in">
+          <div class="hint">사내 교번계획 엑셀을 그대로 올리면 그 달 계획을 실제 값으로 바꿔요.
+            계산값보다 실제 계획이 우선해요.</div>
+          <div class="setrow" style="border:0;padding:12px 0 0">
+            <div class="nm"><b>엑셀 파일</b><small id="upNote">연간·월별 계획 모두 돼요</small></div>
+            <label class="btn" style="flex:none;padding:9px 14px;font-size:12.5px;cursor:pointer">
+              파일 고르기<input type="file" id="planFile" accept=".xlsx,.xls" style="display:none">
+            </label>
+          </div>
+          <div class="btnrow" style="margin-top:10px">
+            <button class="btn pri" id="btnPlanUp" style="width:100%" disabled>계획 반영하기</button>
+          </div>
+          <div class="hint" id="upResult" style="padding:10px 0 0"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>화면 테마</h3>
+        <div class="in">
+          <div class="hint">야간 근무 끝나고 새벽에 볼 때 눈이 편해요. <b>자동</b>은 폰 설정을 따라가요.</div>
+          <div class="seg" id="thmSeg" style="margin-top:10px">
+            <button data-thm="auto">자동</button><button data-thm="light">밝게</button><button data-thm="sepia">세피아</button><button data-thm="dark">어둡게</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>글꼴</h3>
+        <div class="in">
+          <div class="hint">미리보기를 누르면 앱 전체 글꼴이 바로 바뀌고 이 기기에 저장돼요.</div>
+          <div class="fontopts" id="fontOpts"></div>
+        </div>
+      </div>
+
+
+      <div class="card">
+        <h3>화면 스타일</h3>
+        <div class="in">
+          <div class="hint">스타일을 고르면 바로 바뀌고 이 기기에 저장돼요. 백업에도 포함돼요.</div>
+          <div class="styleopts" id="styleSeg">
+            <button data-uistyle="cream" style="background:#f7efe2"><span class="pv"></span>크림형</button>
+            <button data-uistyle="color" style="background:linear-gradient(135deg,#f3e2d3,#dcead9,#dbe4f2)"><span class="pv"></span>색상 카드형</button>
+            <button data-uistyle="dark" style="background:#2a241d;color:#f3ead9"><span class="pv"></span>어두운형</button>
+            <button data-uistyle="bright" style="background:#ffffff"><span class="pv"></span>밝은형</button>
+            <button data-uistyle="glass" style="background:rgba(220,230,240,.7)"><span class="pv"></span>유리형</button>
+            <button data-uistyle="minimal" style="background:transparent"><span class="pv"></span>최소형</button>
+          </div>
+          <div class="nm" style="margin-top:14px"><b>강조 배지</b></div>
+          <div class="seg" id="uiBadgeSeg"><button data-v="1">켜기</button><button data-v="0">끄기</button></div>
+          <div class="nm" style="margin-top:12px"><b>카드 상단 띠</b></div>
+          <div class="seg" id="uiBandSeg"><button data-v="1">켜기</button><button data-v="0">끄기</button></div>
+          <div class="nm" style="margin-top:12px"><b>글자 크기</b></div>
+          <div class="seg" id="uiFontSeg"><button data-v="s">작게</button><button data-v="m">보통</button><button data-v="l">크게</button></div>
+          <div class="nm" style="margin-top:12px"><b>카드 간격</b></div>
+          <div class="seg" id="uiGapSeg"><button data-v="s">좁게</button><button data-v="m">보통</button><button data-v="l">넓게</button></div>
+          <div class="nm" style="margin-top:12px"><b>탭 스와이프</b></div>
+          <div class="seg" id="uiTabSwipeSeg"><button data-v="1">켜기</button><button data-v="0">끄기</button></div>
+          <div class="hint" style="margin-top:6px">길게 밀 때만 탭이 넘어가요. 작은 달력·날짜 줄 안에서는 넘어가지 않아요.</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>조 편성</h3>
+        <div class="in">
+          <button class="btn pri" id="btnTeamSet" style="width:100%" onclick="goPane('team')">조 편성 보기</button>
+        </div>
+      </div>
+      <div class="card" id="patchCard">
+        <h3>변경된 다이아 바뀐점</h3>
+        <div class="in">
+          <button class="btn" id="btnPatchNote" style="width:100%" onclick="openPop('patchPop')">오피셜 대조 결과 보기</button>
+          <div class="hint" style="padding:8px 0 0">오피셜 사진과 지금 교번표를 맞춰 본 결과를 모아 둡니다.</div>
+        </div>
+      </div>
+      <div class="card" id="prefCard">
+        <h3>편의기능</h3>
+        <div class="in">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">알람 몇 분 전
+              <select id="prefAlarm" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="10">10분 전</option><option value="20">20분 전</option>
+                <option value="30">30분 전</option><option value="45">45분 전</option><option value="60">60분 전</option>
+              </select></label>
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">밥 가능 기준 대기(분)
+              <select id="prefMeal" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="20">20분</option><option value="30">30분</option>
+                <option value="40">40분</option><option value="50">50분</option>
+              </select></label>
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">여유 시각표 추가 여유(분)
+              <select id="prefExtra" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="10">10분</option><option value="15">15분</option>
+                <option value="20">20분</option><option value="30">30분</option>
+              </select></label>
+            <label style="flex:1;min-width:140px;font-size:11.5px;color:var(--ink-3)">글자 배율
+              <select id="prefScale" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px">
+                <option value="80">80%</option><option value="90">90%</option>
+                <option value="100">100%</option><option value="110">110%</option>
+              </select></label>
+          </div>
+          <div class="hint" style="padding:10px 0 0">홈 카드 접힌 상태는 기억해요. 소속 사업소는 설정에서 확인 창을 거쳐 바꿔요.</div>
+        </div>
+      </div>
+      <div class="card" id="placeCfgCard">
+        <h3>역·장소 기준 설정</h3>
+        <div class="in">
+          <div class="hint">역 표시명(광안·호포·장산·양산중앙역 방향)과 기본 출발역, 날씨 좌표를 여기서 바꿔요. 바꾸지 않으면 기본값을 써요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">광안 표시명
+              <input type="text" id="stnLabGwangan" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">호포 표시명
+              <input type="text" id="stnLabHopo" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">장산 표시명
+              <input type="text" id="stnLabJangsan" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">양산 종착 표시명
+              <input type="text" id="stnLabYangsan" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">기본 출발역
+              <select id="placeDefFrom" style="width:100%;padding:10px;font-size:13px;border-radius:10px;margin-top:4px"></select></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">날씨 좌표(위도)
+              <input type="number" step="0.0001" id="placeWxLat" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">날씨 좌표(경도)
+              <input type="number" step="0.0001" id="placeWxLon" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnPlaceCfgSave" style="width:100%">저장</button>
+          <button class="btn" id="btnPlaceCfgReset" style="width:100%;margin-top:6px">기본값으로</button></div>
+          <div class="hint" id="placeCfgNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card" id="timeCfgCard">
+        <h3>시간 기준 설정</h3>
+        <div class="in">
+          <div class="hint">환승 여유·퇴근 준비처럼 사람마다 다른 분 수예요. 바꾸지 않으면 지금 값(5분·15분)을 써요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">환승 여유(분)
+              <input type="number" min="0" max="30" id="cfgTransferMin" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">퇴근 준비(분)
+              <input type="number" min="0" max="60" id="cfgEndEarly" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:120px;font-size:11.5px;color:var(--ink-3)">식사 짧은 창 기준(분)
+              <input type="number" min="0" max="120" id="cfgMealGapShort" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnTimeCfgSave" style="width:100%">저장</button></div>
+          <div class="hint" id="timeCfgNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card" id="holCfgCard">
+        <h3>공휴일 자료</h3>
+        <div class="in">
+          <div class="hint">연도별 자료가 있는 해: <b id="holYears"></b>. 없는 해는 달력에 확인 필요로 표시돼요. 아래에 그 해 공휴일을 날짜별로 넣어 추가할 수 있어요.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="flex:1;min-width:100px;font-size:11.5px;color:var(--ink-3)">연도
+              <input type="number" id="holYearIn" placeholder="2028" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;min-width:200px;font-size:11.5px;color:var(--ink-3)">날짜 목록(YYYY-MM-DD, 쉼표로 구분)
+              <input type="text" id="holDatesIn" placeholder="2028-01-01, 2028-03-01" style="width:100%;padding:9px 10px;font-size:13px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn" id="btnHolSave" style="width:100%">이 해 공휴일 저장</button></div>
+          <div class="hint" id="holCfgNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card" id="commuteSetCard">
+        <h3>출퇴근 관리 설정</h3>
+        <div class="in">
+          <div class="hint">지하철이면 집 근처 역을 지정해 환승까지 계산하고, 자차면 집에서 광안·호포까지 걸리는 시간을 직접 넣어 계산해요. 근무지가 광안인지 호포인지에 따라 맞는 시간을 써요.</div>
+          <div class="setrow" style="border:0;padding:10px 0 0">
+            <div class="nm"><b>이동 방법</b><small>지하철 역 기준 또는 자차 시간 기준</small></div>
+            <div class="seg" id="commuteModeSeg"><button type="button" data-cm="subway">지하철</button><button type="button" data-cm="car">자차</button></div>
+          </div>
+          <div id="commuteCarBox" style="display:none">
+            <div style="display:flex;gap:8px;margin-top:10px">
+              <label style="flex:1;font-size:11.5px;color:var(--ink-3)">집 → 광안 운전(분)
+                <input type="number" id="carGwangan" min="0" max="300" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+              <label style="flex:1;font-size:11.5px;color:var(--ink-3)">집 → 호포 운전(분)
+                <input type="number" id="carHopo" min="0" max="300" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+              <label style="flex:1;font-size:11.5px;color:var(--ink-3)">주차·도보 여유(분)
+                <input type="number" id="carPark" min="0" max="60" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            </div>
+            <div class="hint" style="padding:8px 0 0">평소 걸리는 시간으로 넣어 주세요. 집에서 나가는 시간은 운전 + 주차·도보 + 여유를 빼서 계산해요.</div>
+          </div>
+          <div id="commuteSubwayRow" style="display:flex;gap:8px;margin-top:10px;align-items:end">
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">출발역 (집 근처 역)
+              <select id="commuteFrom" style="width:100%;padding:11px 10px;font-size:13px;border-radius:11px;margin-top:4px"></select></label>
+            <div style="padding-bottom:12px;color:var(--ink-3)">→</div>
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">도착역 (근무지)
+              <select id="commuteTo" style="width:100%;padding:11px 10px;font-size:13px;border-radius:11px;margin-top:4px"></select></label>
+          </div>
+          <div class="hint" id="commuteRouteNote" style="padding:10px 0 0"></div>
+          <div id="commuteSubwayRow2" style="display:flex;gap:8px;margin-top:10px">
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">집에서 역까지 도보(분)
+              <input type="number" id="commuteWalk" min="0" max="60" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">이동 시간 직접 고치기(분, 비우면 자동)
+              <input type="number" id="commuteRide" min="0" max="180" placeholder="자동" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+            <label style="flex:1;font-size:11.5px;color:var(--ink-3)">여유(분)
+              <input type="number" id="commuteBuf" min="0" max="60" style="width:100%;padding:10px;font-size:14px;border-radius:10px;margin-top:4px"></label>
+          </div>
+          <div class="btnrow" style="margin-top:10px"><button class="btn pri" id="btnCommuteSave" style="width:100%">경로 저장</button></div>
+          <div class="hint" id="commuteSaveNote" style="padding:8px 0 0"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>날씨 · 출근 조정</h3>
+        <div class="in">
+          <div class="hint">비나 눈이 오면 출발역까지 도보 시간을 늘려 출발 시각을 앞당겨요. 기상청이 아니라 무료 세계기상 API(Open-Meteo)를 써요.</div>
+          <div class="setrow" style="border:0;padding:8px 0 0">
+            <div class="nm"><b>날씨 반영</b><small>비·눈이면 도보 +5~10분</small></div>
+            <div class="seg" id="wxSeg"><button data-wx="1">켜기</button><button data-wx="0">끄기</button></div>
+          </div>
+          <div class="wxbar" id="wxNow" style="margin-top:10px"><span class="wxi">⏳</span><span>날씨를 확인하는 중…</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>출근 알람</h3>
+        <div class="in">
+          <div class="hint">캘린더에 넣을 때 <b>출근 몇 분 전</b>에 울릴지 정합니다. 폰 기본 캘린더 앱이 그 시각에 알려 줘요.</div>
+          <div class="setrow" style="border:0;padding:6px 0 0">
+            <div class="nm"><b>알람 규칙</b><small id="alarmNow">출고 60분 전 · 승차 10분 전</small></div>
+          </div>
+          <div style="margin-top:14px">
+            <div class="nm" style="margin-bottom:6px"><b>매크로드로이드 웹훅 주소</b><small style="display:block;color:var(--ink-3);font-size:11.5px;margin-top:3px">아래 순서대로 매크로를 만들면 나오는 웹훅 주소를 붙여 넣어 주세요. 다른 앱은 필요 없어요.</small></div>
+            <input type="url" id="macroUrl" placeholder="https://trigger.macrodroid.com/.../근무알람세팅"
+              style="width:100%;padding:11px 13px;font-size:12.5px;border-radius:11px">
+            <div class="btnrow" style="margin-top:8px"><button class="btn" id="btnMacroSave">주소 저장</button><button class="btn" id="btnMacroTest">테스트 발송</button></div>
+            <div class="btnrow" style="margin-top:8px;gap:8px">
+              <a class="btn" href="https://play.google.com/store/apps/details?id=com.arlosoft.macrodroid" target="_blank" rel="noopener" style="flex:1;text-align:center;text-decoration:none">MacroDroid 설치</a>
+              <button class="btn" id="btnMacroGuide" style="flex:1">매크로 만들기 순서</button>
+            </div>
+            <div class="btnrow" style="margin-top:8px"><button class="btn" id="btnMacroFile" style="width:100%">매크로 설정 순서 파일 받기</button></div>
+            <div class="hint" style="margin-top:10px">순서: ① MacroDroid 설치 → ② 매크로 만들기 순서대로 웹훅 매크로 생성 → ③ 웹훅 URL 복사 → ④ 위에 붙여넣고 주소 저장 → ⑤ 테스트 발송으로 확인</div>
+          </div>
+          <div class="hint" style="margin-top:12px">승차 시각 <b>N분 전</b>에 웹훅을 부릅니다. 앱을 켜 둔 동안 자동으로 나가고, 날짜 상세의 <b>알람 설정</b>에서 그날 알람을 한 번에 등록할 수도 있어요.</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>홈 화면 위젯</h3>
+        <div class="in">
+          <div class="hint">안드로이드 홈 화면 위젯(WebsiteWidget 같은 웹 위젯 앱)에 붙여 넣는 주소예요. 위젯 앱에서 위젯을 추가하고 아래 주소를 붙여 넣으면 돼요. 아이폰은 <b>공유 → 홈 화면에 추가</b>를 쓰면 앱처럼 열려요.</div>
+          <div class="btnrow" style="flex-wrap:wrap;gap:8px">
+            <button class="btn" id="btnCopyWidget" style="flex:1">히어로보드 주소 복사</button>
+            <button class="btn" id="btnCopyCalWidget" style="flex:1">달력 주소 복사</button>
+          </div>
+          <div class="btnrow" style="flex-wrap:wrap;gap:8px;margin-top:8px">
+            <a class="btn" href="https://play.google.com/store/search?q=WebsiteWidget&c=apps" target="_blank" rel="noopener" style="flex:1;text-align:center;text-decoration:none">WebsiteWidget 설치</a>
+            <button class="btn" id="btnCopyCal" style="flex:1">오늘 근무 요약 복사</button>
+          </div>
+          <div class="hint" style="margin-top:10px">히어로보드는 오늘 근무만 크게, 달력은 이번 달 근무를 한눈에 보여 줘요. 주소에는 개인 정보가 들어가지 않아요.</div>
+          <div class="hint" id="widgetInfo" style="margin-top:10px"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>캘린더로 내보내기</h3>
+        <div class="in">
+          <div class="hint">지금 교번표를 폰 캘린더에 넣을 수 있는 파일로 내려받습니다. 바꾼 날짜도 그대로 반영되고, 2년치가 들어갑니다. 위에서 고른 알람도 함께 들어가요.</div>
+          <div class="btnrow" style="gap:8px">
+            <button class="btn pri" id="btnIcs2" style="flex:1">캘린더 파일 내려받기 (알람 포함)</button>
+            <a class="btn" href="https://calendar.google.com/" target="_blank" rel="noopener" style="flex:1;text-align:center;text-decoration:none">구글 캘린더 열기</a>
+          </div>
+          <div class="hint" style="margin-top:10px">구글 캘린더 등록 순서: ① 위 파일 내려받기 → ② 구글 캘린더 열기 → ③ 설정 → 가져오기/내보내기 → ④ 내려받은 파일 선택해 가져오기. 근무가 바뀌면 파일을 다시 받아 가져오면 돼요. 구독 링크 방식은 개인 근무표가 서버에 없어서 지금은 파일 방식만 돼요.</div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>데이터</h3>
+        <div class="in">
+          <div class="hint" id="dataInfo"></div>
+          <div class="btnrow"><button class="btn dan" id="btnClear">바꾼 기록 모두 지우기</button></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="sheet" id="sheet">
+  <div class="sheetbox">
+    <div class="shhead">
+      <div class="info">
+        <div class="d" id="shDate"></div>
+        <div class="srow"><div class="s" id="shShift"></div><button class="alicon" id="shAlarmIcon" aria-label="이 날 알람 연동" title="이 날 알람 연동">🔔</button></div>
+        <div class="t" id="shTime"></div>
+      </div>
+      <button class="shclose" id="shClose" aria-label="닫기">✕</button>
+    </div>
+    <div class="shbody" id="shBody"></div>
+  </div>
+</div>
+
+<div class="sheet" id="mateSheet">
+  <div class="sheetbox">
+    <div class="shhead">
+      <div class="info"><div class="s" id="mateSheetTitle" style="font-size:19px">오늘 다이아 선택</div>
+      <div class="t" id="mateSheetSub"></div></div>
+      <button class="shclose" id="mateSheetClose" aria-label="닫기">✕</button>
+    </div>
+    <div class="shbody" id="mateSheetBody"></div>
+  </div>
+</div>
+
+<div class="alarmpop" id="alarmPop">
+  <div class="dim" id="alarmDim"></div>
+  <div class="box">
+    <div class="hd"><b id="alarmTitle">근무 상세 알람</b><small id="alarmSub"></small></div>
+    <div class="bd" id="alarmBody"></div>
+    <div class="ft">
+      <button class="btn" id="alarmCancel">취소</button>
+      <button class="btn pri" id="alarmOk">등록</button>
+    </div>
+  </div>
+</div>
+
+<div class="toolpop" id="diaPop">
+  <div class="dim" data-close="diaPop"></div>
+  <div class="box">
+    <div class="hd"><b>다이아 검색</b><button class="shclose" data-close="diaPop" aria-label="닫기">✕</button></div>
+    <div class="bd">
+      <div class="btnrow" style="margin-bottom:10px"><button class="btn pri" id="diaToday" style="width:100%">오늘 근무 먼저 찾기</button></div>
+      <div class="dsearch"><input type="number" id="diaNum" min="1" max="57" placeholder="번호"><button id="diaGo">찾기</button></div>
+      <div class="hint" style="margin-bottom:10px">1~18은 야간, 19~54는 주간이에요. 번호를 넣으면 올해 안에 그 근무가 언제인지 보여 줘요.</div>
+      <div class="dres" id="diaRes"></div>
+    </div>
+  </div>
+</div>
+<div class="toolpop" id="timePop">
+  <div class="dim" data-close="timePop"></div>
+  <div class="box">
+    <div class="hd"><b>출근 시간표</b><button class="shclose" data-close="timePop" aria-label="닫기">✕</button></div>
+    <div class="bd"><div id="timeBody"></div></div>
+  </div>
+</div>
+<div class="toolpop" id="backupPop">
+  <div class="dim" data-close="backupPop"></div>
+  <div class="box">
+    <div class="hd"><b>데이터 백업·복원</b><button class="shclose" data-close="backupPop" aria-label="닫기">✕</button></div>
+    <div class="bd">
+      <div class="hint" style="margin-bottom:12px">바꾼 근무 기록과 설정을 파일로 저장하거나 다시 불러옵니다.</div>
+      <div class="btnrow" style="flex-direction:column;gap:8px">
+        <button class="btn pri" id="btnBackupFile" style="width:100%">데이터 백업 (파일로 저장)</button>
+        <button class="btn" id="btnRestore" style="width:100%">데이터 복원 (파일 불러오기)</button>
+      </div>
+      <input type="file" id="restoreFile" accept="application/json,.json" style="display:none">
+    </div>
+  </div>
+</div>
+
+<div class="toolpop" id="patchPop">
+  <div class="dim" data-close="patchPop"></div>
+  <div class="box">
+    <div class="hd"><b>변경된 다이아 바뀐점</b><button class="shclose" data-close="patchPop" aria-label="닫기">✕</button></div>
+    <div class="bd">
+      <div style="font-size:13px;line-height:1.7;color:var(--ink-2)">오피셜 사진 133장을 지금 교번표와 맞춰 봤어요.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px">
+        <div style="flex:1;min-width:80px;text-align:center;padding:10px 4px;border-radius:10px;background:var(--bg-2)">
+          <div style="font-size:18px;font-weight:800">133</div><div style="font-size:11.5px;color:var(--ink-3)">사진</div></div>
+        <div style="flex:1;min-width:80px;text-align:center;padding:10px 4px;border-radius:10px;background:var(--bg-2)">
+          <div style="font-size:18px;font-weight:800">7</div><div style="font-size:11.5px;color:var(--ink-3)">대조한 다이아</div></div>
+        <div style="flex:1;min-width:80px;text-align:center;padding:10px 4px;border-radius:10px;background:var(--bg-2)">
+          <div style="font-size:18px;font-weight:800">0</div><div style="font-size:11.5px;color:var(--ink-3)">바뀐 구간</div></div>
+      </div>
+      <div style="font-size:13.5px;font-weight:700;margin-bottom:4px">바뀐 곳</div>
+      <div style="font-size:13px;color:var(--ink-2);margin-bottom:10px">없어요. 수정된 7개 다이아의 구간·시각·승하차 장소·대기 시간 모두 지금 교번표와 같아요.</div>
+      <div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">9번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">18:49:00 · 20:00:45 · 21:14:30 · 출고 06:36:35</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">13번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">20:43:05 · 21:47:05 · 출고 07:17:30</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">20번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">07:18:00 · 09:05:25 · 10:26:25 · 11:25:25</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">29번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:06:05 · 10:35:25 · 14:47:55</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">31번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:28:35 · 10:45:15 · 13:27:00 · 출고 16:34:05</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">34번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:43:00 · 14:13:35 · 출고 17:11:35</div></div><div style="padding:8px 0;border-bottom:1px solid var(--line-soft)"><div style="font-size:14px;font-weight:700">35번 다이아 <span style="font-weight:400;color:var(--ink-3);font-size:12px">바뀜 없음</span></div><div style="font-size:12.5px;color:var(--ink-3);margin-top:2px">08:56:30 · 14:19:30 · 17:25:05</div></div>
+      <div class="hint" style="padding-top:12px">번호를 읽은 사진 111장(평일 31 · 토요일 40 · 공휴일 38)이고, 제목을 못 읽어 확인하지 못한 사진이 21장 있어요. 토요일 44번과 공휴일 1번은 사진이 두 장씩 있어요.</div>
+      <div class="hint" style="padding-top:6px">같은 내용 문서: 공유 폴더 <b>2026-12-16_오피셜_다이아_사진_전수조사.md</b></div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>/* @@SH-MODULE-BODY@@ */</script>
+<script src="/static/shared/pwa-install.js" data-app="shift" data-sw="/shift-app/sw.js" data-scope="/shift-app/" data-name="교번표" data-color="#1F7A3D" defer></script>
+</body>
+</html>

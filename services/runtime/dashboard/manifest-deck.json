@@ -1,0 +1,41 @@
+{
+  "name": "발표자료 만들기",
+  "short_name": "발표자료",
+  "description": "슬라이드·카드 발표자료를 만들고 다듬는 화면",
+  "id": "/deck.html",
+  "start_url": "/deck.html?src=pwa",
+  "scope": "/deck.html",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "portrait-primary",
+  "background_color": "#faf9f5",
+  "theme_color": "#faf9f5",
+  "lang": "ko",
+  "categories": [
+    "productivity",
+    "utilities"
+  ],
+  "icons": [
+    {
+      "src": "/deck-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/deck-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/deck-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+/* 생활앱 탭 카드 모양 (티켓 261217-9932)
+   라이트/다크 모두 WCAG AA 대비(4.5:1 이상)를 지킨다.
+   모바일 390px에서 카드 한 줄 폭을 넘지 않게 하고, 긴 낱말은 잘라 넘치지 않게 한다. */
+#pane-life{max-width:1100px;margin:0 auto;padding:0 10px 24px;box-sizing:border-box}
+.life-head{display:flex;align-items:center;gap:8px;margin:12px 0 8px;flex-wrap:wrap}
+.life-head b{font-size:15px;color:#332f28}
+#life-sum{font-size:12px;color:#5f6b76}
+#life-refresh{margin-left:auto;border:1px solid #d8d2c4;background:#fffdf6;color:#4c473c;
+  font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;cursor:pointer;
+  font-family:inherit;min-height:38px}
+#life-refresh:hover{background:#f7f1e2}
+#life-refresh:focus-visible{outline:2px solid #2d7a4f;outline-offset:2px}
+#life-mods{display:grid;grid-template-columns:1fr;gap:12px}
+@media (min-width:760px){#life-mods{grid-template-columns:1fr 1fr}}
+
+.life-card{background:#fffdf7;border:1px solid #e6e2d8;border-left:4px solid #b8b2a2;
+  border-radius:14px;padding:12px 13px;box-sizing:border-box;max-width:100%;overflow-wrap:anywhere}
+.life-card.st-ok{border-left-color:#2d7a4f}
+.life-card.st-warn{border-left-color:#b7791f}
+.life-card.st-unknown{border-left-color:#8a8578}
+.life-card.st-error{border-left-color:#b3261e}
+.life-card-head{display:flex;align-items:center;gap:7px;margin-bottom:6px}
+.life-ico{font-size:15px;line-height:1}
+.life-title{font-size:13.5px;color:#2f2b24;letter-spacing:-.2px}
+.life-state{margin-left:auto;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;
+  border:1px solid #d8d2c4;color:#5f6b76;background:#f4f1e9;white-space:nowrap}
+.life-state.st-ok{color:#1d6b3a;background:#e9f6ee;border-color:#cfe3d4}
+.life-state.st-warn{color:#8a5a00;background:#fff6e2;border-color:#ecd9ae}
+.life-state.st-error{color:#b3261e;background:#fdecea;border-color:#efc4bd}
+.life-headline{margin:0 0 8px;font-size:13px;font-weight:700;color:#3a352c;line-height:1.45;
+  word-break:keep-all;overflow-wrap:anywhere}
+
+.life-facts{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0 0 8px}
+@media (max-width:359px){.life-facts{grid-template-columns:1fr}}
+.life-fact{border:1px solid #ece7db;border-radius:10px;padding:6px 8px;background:#fbfaf5;
+  display:flex;flex-direction:column;gap:1px;min-width:0}
+.lf-label{font-size:10.5px;color:#5f6b76;letter-spacing:-.1px}
+.lf-value{font-size:13px;color:#24221c;line-height:1.3;overflow-wrap:anywhere}
+.lf-hint{font-size:10.5px;color:#5f6b76;overflow-wrap:anywhere}
+.life-fact.st-ok .lf-value{color:#1d6b3a}
+.life-fact.st-warn .lf-value{color:#8a5a00}
+.life-fact.st-error .lf-value{color:#b3261e}
+.life-fact.st-unknown .lf-value{color:#4c473c}
+
+.life-items{list-style:none;margin:0 0 8px;padding:0;display:flex;flex-direction:column;gap:5px}
+.life-item{display:flex;align-items:flex-start;gap:6px;font-size:12.2px;line-height:1.5;
+  color:#3a352c;word-break:keep-all;overflow-wrap:anywhere}
+.li-dot{flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:#8a8578;margin-top:5px}
+.life-item.st-ok .li-dot{background:#2d7a4f}
+.life-item.st-warn .li-dot{background:#b7791f}
+.life-item.st-error .li-dot{background:#b3261e}
+.li-text{flex:1 1 auto;min-width:0}
+.li-meta{display:block;font-style:normal;font-size:10.5px;color:#5f6b76;margin-top:1px}
+.li-go{flex:0 0 auto;font-size:11px;color:#1d5b8a;text-decoration:underline;padding:2px 4px}
+
+.life-links{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 0}
+.life-link{font-size:12px;font-weight:700;color:#24221c;text-decoration:none;background:#f4f1e9;
+  border:1px solid #ded7c7;border-radius:999px;padding:8px 12px;min-height:38px;
+  display:inline-flex;align-items:center;box-sizing:border-box}
+.life-link:hover{background:#efe9db}
+.life-link:focus-visible{outline:2px solid #2d7a4f;outline-offset:2px}
+
+.life-note{margin:8px 0 0;font-size:10.5px;line-height:1.5;color:#5f6b76;word-break:keep-all;overflow-wrap:anywhere}
+.life-empty{margin:10px 0;padding:14px;border:1px dashed #d8d2c4;border-radius:12px;
+  font-size:12.5px;color:#4c473c;line-height:1.55;background:#fbfaf5}
+
+html[data-ds-theme="dark"] #pane-life .life-head b,
+html[data-theme="dark"] #pane-life .life-head b{color:#e8e4d8}
+html[data-ds-theme="dark"] #life-sum,html[data-theme="dark"] #life-sum,
+html[data-ds-theme="dark"] .lf-label,html[data-theme="dark"] .lf-label,
+html[data-ds-theme="dark"] .lf-hint,html[data-theme="dark"] .lf-hint,
+html[data-ds-theme="dark"] .li-meta,html[data-theme="dark"] .li-meta,
+html[data-ds-theme="dark"] .life-note,html[data-theme="dark"] .life-note{color:#b8b2a2}
+html[data-ds-theme="dark"] #life-refresh,html[data-theme="dark"] #life-refresh{
+  background:#24231f;border-color:#3a3833;color:#e8e4d8}
+html[data-ds-theme="dark"] .life-card,html[data-theme="dark"] .life-card{
+  background:#23221e;border-color:#3a3833;border-left-color:#6a655a}
+html[data-ds-theme="dark"] .life-card.st-ok,html[data-theme="dark"] .life-card.st-ok{border-left-color:#4ea472}
+html[data-ds-theme="dark"] .life-card.st-warn,html[data-theme="dark"] .life-card.st-warn{border-left-color:#d8a545}
+html[data-ds-theme="dark"] .life-card.st-error,html[data-theme="dark"] .life-card.st-error{border-left-color:#d9635a}
+html[data-ds-theme="dark"] .life-title,html[data-theme="dark"] .life-title{color:#f1ece0}
+html[data-ds-theme="dark"] .life-headline,html[data-theme="dark"] .life-headline{color:#e8e4d8}
+html[data-ds-theme="dark"] .life-item,html[data-theme="dark"] .life-item{color:#e0dbcd}
+html[data-ds-theme="dark"] .life-fact,html[data-theme="dark"] .life-fact{
+  background:#20201d;border-color:#3a3833}
+html[data-ds-theme="dark"] .lf-value,html[data-theme="dark"] .lf-value{color:#f1ece0}
+html[data-ds-theme="dark"] .life-fact.st-ok .lf-value,html[data-theme="dark"] .life-fact.st-ok .lf-value{color:#9fd8b4}
+html[data-ds-theme="dark"] .life-fact.st-warn .lf-value,html[data-theme="dark"] .life-fact.st-warn .lf-value{color:#f0cf8f}
+html[data-ds-theme="dark"] .life-fact.st-error .lf-value,html[data-theme="dark"] .life-fact.st-error .lf-value{color:#f0b3aa}
+html[data-ds-theme="dark"] .life-fact.st-unknown .lf-value,html[data-theme="dark"] .life-fact.st-unknown .lf-value{color:#cfc9bb}
+html[data-ds-theme="dark"] .life-state,html[data-theme="dark"] .life-state{
+  background:#2a2823;border-color:#3a3833;color:#cfc9bb}
+html[data-ds-theme="dark"] .life-state.st-ok,html[data-theme="dark"] .life-state.st-ok{background:#1b3327;border-color:#2a4c39;color:#9fd8b4}
+html[data-ds-theme="dark"] .life-state.st-warn,html[data-theme="dark"] .life-state.st-warn{background:#352f1d;border-color:#4a4126;color:#f0cf8f}
+html[data-ds-theme="dark"] .life-state.st-error,html[data-theme="dark"] .life-state.st-error{background:#3d2320;border-color:#5a332e;color:#f0b3aa}
+html[data-ds-theme="dark"] .life-link,html[data-theme="dark"] .life-link{
+  background:#2a2823;border-color:#4a463c;color:#f1ece0}
+html[data-ds-theme="dark"] .life-link:hover,html[data-theme="dark"] .life-link:hover{background:#332f28}
+html[data-ds-theme="dark"] .li-go,html[data-theme="dark"] .li-go{color:#9dc4e8}
+html[data-ds-theme="dark"] .life-empty,html[data-theme="dark"] .life-empty{
+  background:#20201d;border-color:#3a3833;color:#cfc9bb}
+
+@media (max-width:560px){
+  #pane-life{padding:0 8px 20px}
+  .life-card{padding:11px 11px}
+  .life-title{font-size:13px}
+  .lf-value{font-size:12.5px}
+  .life-link{font-size:11.5px;padding:7px 10px}
+}

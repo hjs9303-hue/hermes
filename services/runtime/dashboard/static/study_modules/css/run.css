@@ -1,0 +1,87 @@
+/* run.css — 문제 풀이·해설 카드
+   study.html 인라인 <style> 에서 줄 단위로 그대로 옮김 (261212-75). 코드 동일. */
+  /* 문제 풀이 */
+  #run{position:fixed;inset:0;z-index:80;background:var(--bg);display:none;flex-direction:column;height:100dvh;max-height:100dvh}
+  #run.on{display:flex;overflow:hidden;overscroll-behavior:contain}
+  .run-top{flex:0 0 auto;padding:calc(10px + var(--sat)) 16px 10px;display:flex;align-items:center;gap:10px}
+  .run-top .lb{flex:1;min-width:0;font-size:.84rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .run-top .ct{font-size:.8rem;color:var(--muted);white-space:nowrap}
+  .run-prog{height:2px;background:var(--line)}
+  .run-prog i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
+  .run-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:30px 18px 150px}
+  .run-wrap{max-width:680px;margin:0 auto}
+  .qk{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+  .qtype{display:inline-flex;align-items:center;gap:6px;font-size:.74rem;font-weight:800;color:var(--on-accent);
+    background:var(--accent-btn);border-radius:8px;padding:4px 10px;letter-spacing:0}
+  .stem{font-size:1.06rem;font-weight:800;color:var(--ink);line-height:1.6;margin:2px 0 4px;letter-spacing:-0.02em}
+  .passage{background:var(--soft);border-left:3px solid var(--accent);padding:12px 14px;border-radius:10px;
+    margin:12px 0;font-size:.92rem;line-height:1.72;color:var(--ink)}
+  .passage .md{font-size:.92rem}
+  .passage table{font-size:.82em}
+  .qbody{font-size:1.12rem;font-weight:700;line-height:1.72}
+  .qbody .md{font-size:1.02rem;font-weight:500;line-height:1.8}
+  .qbody .md table{font-size:.86em}
+  .qbody .md p:first-child{margin-top:0}
+  .choices{display:flex;flex-direction:column;gap:8px;margin-top:18px}
+  .choice{display:flex;gap:12px;align-items:flex-start;width:100%;text-align:left;padding:14px 16px;
+    background:var(--card);border-radius:14px;box-shadow:0 1px 2px rgba(0,0,0,.06);
+    font-size:.98rem;line-height:1.65;color:var(--ink);transition:background .12s,box-shadow .12s}
+  .choice .mk{flex:0 0 22px;font-weight:800;color:var(--muted)}
+  .choice.sel{color:var(--accent-ink)} .choice.sel .mk{color:var(--accent-ink)}
+  .choice.right{color:var(--ok);font-weight:600;box-shadow:inset 0 0 0 1.5px #9CC8AC} .choice.right .mk{color:var(--ok)}
+  .choice.wrong{color:var(--err);box-shadow:inset 0 0 0 1.5px #E2B6A8} .choice.wrong .mk{color:var(--err)}
+  .choice.sel{box-shadow:inset 0 0 0 1.5px var(--accent)}
+  .choice:active{background:rgba(24,24,27,.02)}
+  .oxrow{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:24px}
+  .oxrow button{padding:28px 0;border-radius:16px;background:var(--card);color:var(--ink);font-size:1.5rem;font-weight:800;box-shadow:var(--shadow)}
+  .oxrow button.sel-o{background:var(--ok-bg);color:var(--ok)}
+  .oxrow button.sel-x{background:var(--err-bg);color:var(--err)}
+
+  /* 해설 카드 */
+  .fb{margin-top:24px;border-radius:16px;padding:18px;display:none;background:var(--card);box-shadow:var(--shadow)}
+  .fb.on{display:block}
+  .fbhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .badge{font-size:.74rem;font-weight:800;border-radius:999px;padding:4px 10px}
+  .badge.ok{background:var(--ok-bg);color:var(--ok)}
+  .badge.no{background:var(--err-bg);color:var(--err)}
+  .ansline{font-size:.9rem;font-weight:700;color:var(--ink)}
+  .fbhead .grow{flex:1}
+  .reset{font-size:.78rem;font-weight:700;color:var(--muted);text-decoration:underline;text-underline-offset:2px;padding:4px 2px}
+  .why{margin-top:12px;font-size:.96rem;line-height:1.78;color:var(--ink)}
+  .why p{margin:8px 0}
+  .why p:first-child{margin-top:0}
+  .why .clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+  .more{font-size:.8rem;font-weight:700;color:var(--accent-ink);padding:6px 0}
+  .tipbox{margin-top:12px;background:var(--soft);border-radius:10px;padding:12px 14px;font-size:.9rem;line-height:1.7;color:var(--ink)}
+  .tipbox .tl{display:inline-block;font-size:.7rem;font-weight:800;color:var(--accent-ink);background:var(--accent-soft);border-radius:999px;padding:2px 8px;margin-right:6px}
+  .tipbox p{margin:4px 0}
+  .srcline{margin-top:10px;font-size:.72rem;color:var(--muted)}
+  .relwrap{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+  .relwrap .rh{font-size:.76rem;font-weight:800;color:var(--muted);margin-bottom:8px}
+  .ucard{display:flex;flex-direction:column;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:10px;
+    padding:14px;margin-bottom:10px;text-align:left;width:100%;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .ucard .u1{display:inline-block;align-self:flex-start;font-size:.7rem;font-weight:800;color:var(--accent-ink);
+    background:var(--accent-soft);border-radius:999px;padding:3px 9px}
+  .ucard .u2{font-size:15px;font-weight:800;line-height:1.45;letter-spacing:-0.02em}
+  .ucard .u3{font-size:14px;color:var(--muted);line-height:1.65}
+  .ucard .u4{align-self:flex-start;margin-top:2px;font-size:.8rem;font-weight:800;color:var(--accent-ink)}
+  .run-bottom{position:fixed;left:0;right:0;bottom:0;z-index:82;display:flex;gap:10px;
+    padding:10px 16px calc(10px + var(--sab));background:var(--bg);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
+  .run-bottom .btn{flex:1}
+  .run-bottom .btn.primary{flex:1.6}
+  .result{text-align:center;padding:30px 8px}
+  .result .big{font-size:2.2rem}
+  .result .sc{font-size:1.4rem;font-weight:800;margin-top:8px}
+  /* 261217-9925: 정답 콤보 · 단원 숙련도 게이지 피드백 모션 */
+  .run-combo{font-size:.76rem;font-weight:800;color:var(--accent-ink);background:var(--accent-soft);border-radius:999px;padding:2px 9px;white-space:nowrap}
+  .run-combo.pop{animation:comboPop .38s cubic-bezier(.2,1.4,.4,1)}
+  @keyframes comboPop{0%{transform:scale(.6)}60%{transform:scale(1.18)}100%{transform:scale(1)}}
+  .run-mastery{display:flex;align-items:center;gap:8px;padding:6px 16px 4px}
+  .run-mastery[hidden]{display:none}
+  .run-mastery .rm-lb{font-size:.72rem;font-weight:800;color:var(--muted);white-space:nowrap}
+  .run-mastery .rm-bar{flex:1;height:5px;border-radius:99px;background:var(--line);overflow:hidden}
+  .run-mastery .rm-bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .55s cubic-bezier(.22,.9,.25,1)}
+  .run-mastery .rm-pc{font-size:.72rem;font-weight:800;color:var(--accent-ink);min-width:34px;text-align:right}
+  .choice.pop,.oxrow button.pop{animation:pickPop .3s cubic-bezier(.2,1.3,.4,1)}
+  @keyframes pickPop{0%{transform:scale(.97)}55%{transform:scale(1.03)}100%{transform:scale(1)}}
+  @media (prefers-reduced-motion: reduce){.run-combo.pop,.choice.pop,.oxrow button.pop{animation:none}.run-mastery .rm-bar i{transition:none}}

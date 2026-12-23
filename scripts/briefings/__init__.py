@@ -1,0 +1,1 @@
+"""Hermes investment briefings package."""

@@ -1,0 +1,376 @@
+{
+ "generated_for": "2026-12-19",
+ "window_days": 14,
+ "done_total": 637,
+ "daily": [
+  {
+   "date": "2026-12-06",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-07",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-08",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-09",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-10",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-11",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-12",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-13",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-14",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-15",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-16",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-17",
+   "total": 0,
+   "releases": 0,
+   "by_agent": {},
+   "release_rate": null
+  },
+  {
+   "date": "2026-12-18",
+   "total": 375,
+   "releases": 251,
+   "by_agent": {
+    "gemini_auto": 55,
+    "gemini_auto_2": 64,
+    "gemini_lane_c": 1,
+    "hermes": 2,
+    "hermes_21": 1,
+    "hermes_22": 1,
+    "keyring": 1,
+    "keyring1": 5,
+    "keyring1-1": 4,
+    "keyring1-2": 6,
+    "keyring1-3": 2,
+    "keyring1-4": 8,
+    "keyring1-5": 12,
+    "keyring_2": 9,
+    "keyring_2_2": 1,
+    "keyring_2_4": 1,
+    "keyring_2_5": 5,
+    "keyring_2_6": 2,
+    "keyring_3": 18,
+    "keyring_3_1": 6,
+    "keyring_3_2": 9,
+    "keyring_3_3": 16,
+    "keyring_3_4": 2,
+    "keyring_5": 11,
+    "muse_1": 1,
+    "muse_1-1": 1,
+    "muse_2": 9,
+    "muse_2_2": 4,
+    "muse_3": 15,
+    "muse_3_2": 3,
+    "pickle": 1,
+    "pickle_2": 42,
+    "pickle_2_2": 1,
+    "unknown": 49,
+    "미정": 3,
+    "키링1-1": 4
+   },
+   "release_rate": 0.669
+  },
+  {
+   "date": "2026-12-19",
+   "total": 262,
+   "releases": 171,
+   "by_agent": {
+    "gemini_auto": 2,
+    "gemini_auto_2": 2,
+    "hermes": 5,
+    "hermes_2": 1,
+    "hermes_21": 1,
+    "hermes_23": 1,
+    "hermes_3": 2,
+    "hermes_4": 1,
+    "keyring": 1,
+    "keyring1": 1,
+    "keyring1-1": 7,
+    "keyring1-2": 8,
+    "keyring1-3": 5,
+    "keyring1-4": 6,
+    "keyring1-5": 4,
+    "keyring_2": 39,
+    "keyring_2_2": 2,
+    "keyring_2_4": 2,
+    "keyring_2_6": 1,
+    "keyring_3": 14,
+    "keyring_3_1": 2,
+    "keyring_3_2": 1,
+    "keyring_3_4": 1,
+    "keyring_3_5": 1,
+    "keyring_4": 1,
+    "keyring_5": 34,
+    "keyring_5_2": 2,
+    "muse": 1,
+    "muse_1": 2,
+    "muse_1-1": 1,
+    "muse_1_2": 1,
+    "muse_2": 10,
+    "muse_2_2": 5,
+    "muse_3": 17,
+    "muse_3_2": 3,
+    "muse_3_3": 1,
+    "pickle_2": 50,
+    "queing": 1,
+    "queing_2": 1,
+    "reaped_from: pickle_3": 1,
+    "unknown": 16,
+    "키링1-1": 3,
+    "키링1-3": 2
+   },
+   "release_rate": 0.653
+  }
+ ],
+ "agents": [
+  {
+   "agent": "pickle_2",
+   "done": 92,
+   "releases": 120,
+   "release_rate": 1.304
+  },
+  {
+   "agent": "gemini_auto_2",
+   "done": 66,
+   "releases": 32,
+   "release_rate": 0.485
+  },
+  {
+   "agent": "unknown",
+   "done": 65,
+   "releases": 43,
+   "release_rate": 0.662
+  },
+  {
+   "agent": "gemini_auto",
+   "done": 57,
+   "releases": 19,
+   "release_rate": 0.333
+  },
+  {
+   "agent": "keyring_2",
+   "done": 48,
+   "releases": 39,
+   "release_rate": 0.812
+  },
+  {
+   "agent": "keyring_5",
+   "done": 45,
+   "releases": 18,
+   "release_rate": 0.4
+  },
+  {
+   "agent": "keyring_3",
+   "done": 32,
+   "releases": 18,
+   "release_rate": 0.562
+  },
+  {
+   "agent": "muse_3",
+   "done": 32,
+   "releases": 27,
+   "release_rate": 0.844
+  },
+  {
+   "agent": "muse_2",
+   "done": 19,
+   "releases": 7,
+   "release_rate": 0.368
+  },
+  {
+   "agent": "keyring1-5",
+   "done": 16,
+   "releases": 13,
+   "release_rate": 0.812
+  },
+  {
+   "agent": "keyring_3_3",
+   "done": 16,
+   "releases": 9,
+   "release_rate": 0.562
+  },
+  {
+   "agent": "keyring1-4",
+   "done": 14,
+   "releases": 9,
+   "release_rate": 0.643
+  },
+  {
+   "agent": "keyring1-2",
+   "done": 14,
+   "releases": 6,
+   "release_rate": 0.429
+  },
+  {
+   "agent": "keyring1-1",
+   "done": 11,
+   "releases": 9,
+   "release_rate": 0.818
+  },
+  {
+   "agent": "keyring_3_2",
+   "done": 10,
+   "releases": 5,
+   "release_rate": 0.5
+  },
+  {
+   "agent": "muse_2_2",
+   "done": 9,
+   "releases": 2,
+   "release_rate": 0.222
+  },
+  {
+   "agent": "keyring_3_1",
+   "done": 8,
+   "releases": 2,
+   "release_rate": 0.25
+  },
+  {
+   "agent": "키링1-1",
+   "done": 7,
+   "releases": 4,
+   "release_rate": 0.571
+  },
+  {
+   "agent": "hermes",
+   "done": 7,
+   "releases": 5,
+   "release_rate": 0.714
+  },
+  {
+   "agent": "keyring1-3",
+   "done": 7,
+   "releases": 6,
+   "release_rate": 0.857
+  },
+  {
+   "agent": "keyring1",
+   "done": 6,
+   "releases": 0,
+   "release_rate": 0.0
+  },
+  {
+   "agent": "muse_3_2",
+   "done": 6,
+   "releases": 1,
+   "release_rate": 0.167
+  },
+  {
+   "agent": "keyring_2_5",
+   "done": 5,
+   "releases": 3,
+   "release_rate": 0.6
+  },
+  {
+   "agent": "keyring_2_4",
+   "done": 3,
+   "releases": 1,
+   "release_rate": 0.333
+  },
+  {
+   "agent": "미정",
+   "done": 3,
+   "releases": 0,
+   "release_rate": 0.0
+  },
+  {
+   "agent": "keyring_3_4",
+   "done": 3,
+   "releases": 0,
+   "release_rate": 0.0
+  },
+  {
+   "agent": "muse_1",
+   "done": 3,
+   "releases": 1,
+   "release_rate": 0.333
+  },
+  {
+   "agent": "keyring_2_2",
+   "done": 3,
+   "releases": 2,
+   "release_rate": 0.667
+  },
+  {
+   "agent": "keyring_2_6",
+   "done": 3,
+   "releases": 0,
+   "release_rate": 0.0
+  },
+  {
+   "agent": "키링1-3",
+   "done": 2,
+   "releases": 2,
+   "release_rate": 1.0
+  }
+ ],
+ "queue_now": {
+  "대기": 98,
+  "보류": 100,
+  "제안함": 208,
+  "진행중": 12,
+  "완료": 637
+ },
+ "note": "완료일=파일 수정일, 오류율 대용=반납 횟수/완료 건수"
+}

@@ -1,0 +1,47 @@
+<script id="collab-sse-push">
+/* 261217-60: 20초 폴링을 기다리지 않고 상태·큐가 바뀌면 1초 안에 다시 읽는다.
+   서버 /api/collab-stream 이 보내는 refresh 이벤트를 받아 기존 kr:soft-refresh 신호를 쏜다.
+   EventSource 가 없거나 끊기면 기존 20초 타이머가 그대로 동작한다. */
+(function(){
+  if (!window.EventSource || window.__krSsePush) return;
+  window.__krSsePush = true;
+  var deb = null, pending = false; // 261220-MD2059E 버려진 신호 기억
+  function editing(){
+    var a = document.activeElement;
+    return !!(a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable || (a.getAttribute && a.getAttribute('role') === 'textbox')));
+  }
+  function fire(){
+    if (document.hidden){ pending = true; clearTimeout(deb); deb = null; return; } // 261220-MD2059E 숨긴 동안 온 신호는 돌아올 때 따라잡아요
+    clearTimeout(deb);
+    deb = setTimeout(function(){
+      deb = null;
+      if (document.hidden || editing()){ pending = true; return; } // 261220-MD2059E 입력 중 신호도 마친 뒤 따라잡아요
+      pending = false;
+      try { window.dispatchEvent(new CustomEvent("kr:soft-refresh")); } catch(e) {}
+    }, 150);
+  }
+  function catchUp(){ if (pending && !document.hidden && !editing()) fire(); } // 261220-MD2059E
+  document.addEventListener("visibilitychange", catchUp);
+  var _catchUpT = null; /* 261221-MD0049C 따라잡기 예약은 한 개만 */
+  document.addEventListener("focusout", function(){ if (_catchUpT) return; _catchUpT = setTimeout(function(){ _catchUpT = null; catchUp(); }, 200); }); /* 261221-MD0049C */
+  var es = null, _retryMs = 3000, _retryT = null; // 261220-MD2126G 완전히 닫히면 쉬었다 다시 붙어요
+  function connect(){
+    try { // 261220-MD2329D 연결 만들기·붙이기가 동기 오류여도 쉬었다 다시 시도해요
+      es = new EventSource("/api/collab-stream");
+      var cur = es;
+      cur.addEventListener("refresh", function(){ _retryMs = 3000; fire(); });
+      cur.onopen = function(){ _retryMs = 3000; };
+      cur.onerror = function(){
+        if (es === cur && cur.readyState === 2) schedule(); // 261220-MD2126G 닫힌 연결만 다시 만들어요 // 261220-MD2329D 옛 연결 오류는 무시
+      };
+    } catch(e) { schedule(); }
+  }
+  function schedule(){
+    if (_retryT) return;
+    _retryT = setTimeout(function(){ _retryT = null; connect(); }, _retryMs);
+    _retryMs = Math.min(_retryMs * 2, 60000);
+  }
+  connect();
+})();
+</script>
+<!-- 261220-MD1941E -->

@@ -1,0 +1,31 @@
+{
+ "theme": "light",
+ "scrollW": 390,
+ "innerW": 390,
+ "items": [
+  {
+   "kind": "button",
+   "text": "★",
+   "cls": "",
+   "id": "",
+   "color": "#fbf8f2",
+   "bg": "#faf6ef",
+   "ratio": 1.02,
+   "need": 4.5,
+   "size": 18,
+   "shadow": ""
+  },
+  {
+   "kind": "입력안내",
+   "text": " 뉴스 검색 (키워드/종목/내용)...",
+   "cls": "",
+   "id": "home-news-search-input",
+   "color": "#94a3b8",
+   "bg": "#faf9f5",
+   "ratio": 2.43,
+   "need": 4.5,
+   "size": 16
+  }
+ ],
+ "total": 2
+}

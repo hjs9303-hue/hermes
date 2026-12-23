@@ -1,0 +1,54 @@
+{
+  "skill_id": "skill_ict_sweep_fvg",
+  "version": "1.0.0",
+  "status": "active",
+  "read_only": true,
+  "display_name": "ICT 유동성 스윕 + MSS + FVG 되돌림 타점",
+  "horizon": "swing_short",
+  "compatible_strategies": ["SWING_ICT"],
+  "incompatible_strategies": ["DIV_LONG", "VR_CORE", "MUMMAE_CORE"],
+  "supported_timeframes": ["4h", "1d"],
+  "kill_switch_env": "SKILL_ICT_SWEEP_FVG_V1",
+  "engine_kill_switch_env": "SKILL_ENGINE_V1",
+  "inputs": {
+    "ohlc_source": "prices.db (auto_adjust=True, min_bars=60)",
+    "required_fields": ["time", "open", "high", "low", "close", "volume"],
+    "params": {
+      "swing_left": 3,
+      "swing_right": 3,
+      "fvg_min_gap_pct": 0.003,
+      "sl_buffer_pct": 0.003,
+      "min_rr": 2.0,
+      "max_signal_age_bars": 8
+    }
+  },
+  "invalidation_rules": [
+    "스윕 꼬리 극값(SL)을 종가 또는 장중 터치 시 즉시 EXPIRED_INVALID",
+    "신호 발생 후 8봉 이내에 FVG 구간 미도달 시 자동 만료(EXPIRED_TIMEOUT)",
+    "실적 발표 D-1 ~ D-0 구간이면 HARD_VETO로 진입 금지"
+  ],
+  "chart_overlay_contract": {
+    "preset": "ICT_TACTICAL",
+    "emits": ["fvg_box", "sweep_marker", "mss_line", "entry_sl_tp_lines"],
+    "max_objects": 6
+  },
+  "confluence_scoring": {
+    "max_weight": 35,
+    "direction_output": ["bull", "bear", "neutral"],
+    "veto_power": false,
+    "conflict_penalty_if_weekly_opposite": -15
+  },
+  "backtest_gate": {
+    "no_lookahead_enforced": true,
+    "min_sample_size": 20,
+    "target_min_winrate": 0.42,
+    "target_min_expectancy_r": 0.25,
+    "max_allowed_mdd_pct": 15.0,
+    "eval_horizons_days": [3, 7, 30]
+  },
+  "provenance": {
+    "sources": ["@ict_circle:0SDKlnBcZjY", "@ict_circle:8ow2OlLV-c4"],
+    "approved_by": "jiwoo",
+    "approved_at": "2026-12-21"
+  }
+}

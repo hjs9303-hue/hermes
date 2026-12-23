@@ -1,0 +1,32 @@
+대상 파일: /home/fred9303/.hermes/services/runtime/dashboard/server.py
+발견된 파일 경로 개수: 29
+파일 경로 리스트:
+  /home/fred9303/work_staging/musewave_v2
+  /home/fred9303/.hermes/runtime/execution/jobs.jsonl
+  /home/fred9303/pickle_bridge.py
+  /home/fred9303
+  /home/fred9303/.hermes/worker_status
+  /home/snapshot
+  /home/fred9303/.hermes/runtime/state/chabun_radar_last.json
+  /home/fred9303/.hermes/runtime/config/services/study_app_pin.env
+  /home/fred9303/.hermes/runtime/config/services/study_app_secret
+  /home/fred9303/.hermes/runtime/config/services/dash_auth_secret
+  /home/fred9303/.hermes/runtime/config/services/dash_auth_pin
+  /home/fred9303/.hermes/runtime/state/dash_auth_probe.log
+  /home/fred9303/.hermes/services/bot/alerts/alert_history.jsonl
+  /home/fred9303/.gemini/antigravity-cli/brain
+  /home/fred9303/.antigravity2_home/.gemini/antigravity-cli/brain
+  /home/fred9303/.antigravity3_home/.gemini/antigravity-cli/brain
+  /home/fred9303/.antigravity4_home/.gemini/antigravity-cli/brain
+  /home/fred9303/.hermes/profiles/jiwoo_investing_bot/data/user_settings.json
+  /home/fred9303/.hermes/scripts/hermes-monthly-restore-drill.sh
+  /home/fred9303/.hermes/scripts/google_news_collector.py
+  /home/fred9303/.hermes/scripts/test_bot_direct_dialogue.py
+  /home/fred9303/.hermes/scripts/investment/auto_executor.py
+  /home/fred9303/.hermes/scripts/investment/pattern_miner.py
+  /home/fred9303/.hermes/charts
+  /home/fred9303/.hermes/logs
+  /home/fred9303/db_backup/operating_os
+  /home/fred9303/.hermes/logs
+  /home/fred9303/.hermes/logs
+  /home/fred9303/db_backup/operating_os

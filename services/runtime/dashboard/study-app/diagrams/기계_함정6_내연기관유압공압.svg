@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">내연기관·유압공압 함정 7선</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">기계 함정 50선에서 선별 · 암기 문구</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">4행정 크랭크 회전수</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">4행정 2회전 1폭발</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">압축비 간극체적 누락</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">간극체적 꼭 더한다</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">옥탄가 vs 세탄가</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">가-옥 / 디-세</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">가솔린 vs 디젤 노</text>
+<text x="486" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">킹 대책</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">디젤은 빨리 붙어야 조용</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">파스칼 지름 배율</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">원형은 지름 제곱비</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">유압 vs 공압 정밀</text>
+<text x="486" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">도</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">정밀은 유압, 청정은 공</text>
+<text x="486" y="860" font-family="sans-serif" font-size="28" fill="#111111">압</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">유압 펌프 vs 모터</text>
+<text x="74" y="1034" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111"> 기호</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">밖으로 밀면 펌프</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 암기 문구 먼저 · 함정: 단위·방향 뒤집기</text></svg>

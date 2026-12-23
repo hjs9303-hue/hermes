@@ -1,0 +1,187 @@
+{
+  "version": 2,
+  "generated_at": "2026-12-23T07:14:19+09:00",
+  "rollback_env": "QA_PATTERN_GATE_V1=0 / AUTO_PATTERNS_V1=0",
+  "promote_threshold": 2,
+  "promoted_count": 5,
+  "token_leak_signals": {
+    "consecutive_reclaims": [],
+    "dup_pings_10m": [],
+    "complaint_repeats_2plus": []
+  },
+  "patterns": [
+    {
+      "id": "fake_done_401",
+      "label": "가짜완료/401/빈화면",
+      "count": 2,
+      "promoted": true,
+      "gate_level": "hard",
+      "keywords": [
+        "401",
+        "빈 화면",
+        "빈 본문",
+        "가짜 완료",
+        "무응답",
+        "더미"
+      ],
+      "sample_sources": [
+        "불만함/2026-12-22_keyring_4_브리지502_재시도낭비.md",
+        "qa_miss_log:L14"
+      ]
+    },
+    {
+      "id": "jinri_1493_contamination",
+      "label": "진리 1493제 과목 오염",
+      "count": 0,
+      "promoted": false,
+      "gate_level": "watch",
+      "keywords": [
+        "1493",
+        "1,493",
+        "산안산기",
+        "산업안전",
+        "플랜",
+        "오염",
+        "혼입"
+      ],
+      "sample_sources": []
+    },
+    {
+      "id": "invest_data_contradiction",
+      "label": "종목 동일 수치 모순/0.00 오표시",
+      "count": 0,
+      "promoted": false,
+      "gate_level": "watch",
+      "keywords": [
+        "SOXL",
+        "XLK",
+        "동일 수치",
+        "0.00",
+        "모순"
+      ],
+      "sample_sources": []
+    },
+    {
+      "id": "inline_style_dup",
+      "label": "인라인 스타일 중복/모듈 우회",
+      "count": 0,
+      "promoted": false,
+      "gate_level": "watch",
+      "keywords": [
+        "인라인",
+        "<style>",
+        "common_design_v2",
+        "zr_modules",
+        "복붙"
+      ],
+      "sample_sources": []
+    },
+    {
+      "id": "mobile_390_touch_kbd",
+      "label": "모바일 390px/터치/키보드 깨짐",
+      "count": 15,
+      "promoted": true,
+      "gate_level": "hard",
+      "keywords": [
+        "390px",
+        "가로스크롤",
+        "badge_wrap",
+        "dup_num",
+        "long_list",
+        "버튼 클릭 실패",
+        "단축키",
+        "탭 없음"
+      ],
+      "sample_sources": [
+        "qa_miss_log:L6",
+        "qa_miss_log:L7",
+        "qa_miss_log:L8",
+        "qa_miss_log:L10",
+        "qa_miss_log:L11",
+        "qa_miss_log:L13",
+        "qa_miss_log:L15",
+        "qa_miss_log:L16"
+      ]
+    },
+    {
+      "id": "silent_except_pass",
+      "label": "침묵 예외(except: pass)/오탐/과잠금",
+      "count": 3,
+      "promoted": true,
+      "gate_level": "hard",
+      "keywords": [
+        "except",
+        "오탐",
+        "게이트",
+        "반려",
+        "과잠금",
+        "화이트리스트",
+        "구조 축소"
+      ],
+      "sample_sources": [
+        "불만함/2026-12-22_keyring_4_브리지502_재시도낭비.md",
+        "불만함/2026-12-22_keyring_4_화이트리스트_보수반복.md",
+        "불만함/2026-12-23_keyring_1_2_정본제목_구조축소게이트오탐.md"
+      ]
+    },
+    {
+      "id": "missing_rollback_flag",
+      "label": "롤백 플래그 누락/세션·메타 반복",
+      "count": 3,
+      "promoted": true,
+      "gate_level": "hard",
+      "keywords": [
+        "롤백",
+        "_V1=0",
+        "선점",
+        "FILES_META_MISSING",
+        "세션",
+        "502",
+        "timeout"
+      ],
+      "sample_sources": [
+        "불만함/2026-12-22_keyring_4_같은이름_세션공유.md",
+        "불만함/2026-12-22_keyring_4_머리말빈칸_선점차단.md",
+        "불만함/2026-12-22_keyring_4_브리지502_재시도낭비.md"
+      ]
+    },
+    {
+      "id": "ui_script_or_http_err",
+      "label": "화면 스크립트/요청 4xx·5xx/404",
+      "count": 8,
+      "promoted": true,
+      "gate_level": "hard",
+      "keywords": [
+        "화면 스크립트 오류",
+        "요청 4xx/5xx",
+        "img_404",
+        "이미지404",
+        "404"
+      ],
+      "sample_sources": [
+        "qa_miss_log:L1",
+        "qa_miss_log:L2",
+        "qa_miss_log:L3",
+        "qa_miss_log:L5",
+        "qa_miss_log:L9",
+        "qa_miss_log:L12",
+        "qa_miss_log:L19",
+        "qa_miss_log:L24"
+      ]
+    },
+    {
+      "id": "token_leak_reclaim_ping",
+      "label": "2연속 재선점/10분 내 중복 핑",
+      "count": 0,
+      "promoted": false,
+      "gate_level": "watch",
+      "keywords": [
+        "재선점",
+        "중복 핑",
+        "dup_ping",
+        "reclaim"
+      ],
+      "sample_sources": []
+    }
+  ]
+}

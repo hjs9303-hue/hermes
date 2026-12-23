@@ -1,0 +1,8 @@
+
+<script src="/static/js/collab-numbers.js?v=eed1ca26"></script>
+<script src="/static/js/collab-dynamic.js?v=cf231d00"></script>
+<!-- card-collapse 는 협업 화면에서 끈다: 카드마다 접기 버튼이 붙어 버튼이 넘친다 -->
+<script src="/static/js/dashboard-renewal.js?v=d976caee"></script>
+<script src="/static/js/collab-office.js?v=261220ui2"></script>
+<script src="/static/js/collab_agent_action.js?v=db2e08ef"></script>
+

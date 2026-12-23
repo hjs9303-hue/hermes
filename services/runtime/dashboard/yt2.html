@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>유튜브 교재</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden}
+body{background:#f4f6f9;color:#1f2937;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif;font-size:15px;line-height:1.45;-webkit-text-size-adjust:100%}
+[hidden]{display:none!important}
+.wrap{max-width:1080px;margin:0 auto;padding:16px 14px 40px;width:100%}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1{font-size:1.3rem;margin:0;letter-spacing:-.02em}
+.home{font-size:.82rem;color:#1d4ed8;text-decoration:none;font-weight:600;white-space:nowrap}
+.sub{color:#6b7280;font-size:.82rem;margin:4px 0 12px;word-break:keep-all}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.card{background:#fff;border-radius:12px;padding:12px;box-shadow:0 1px 4px rgba(0,0,0,.07);min-width:0}
+.card .l{font-size:.8rem;color:#4b5563;font-weight:600}
+.card .v{font-size:1.75rem;font-weight:700;line-height:1.2;margin:4px 0 0;font-variant-numeric:tabular-nums}
+.card.ok .v{color:#15803d}
+.card.bad .v{color:#b91c1c}
+.card.warn .v{color:#b45309}
+h2{font-size:1rem;margin:22px 0 8px;letter-spacing:-.01em}
+.list{display:flex;flex-direction:column;gap:8px}
+.item{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;background:#fff;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.06);min-width:0}
+.item .main{min-width:0;flex:1 1 auto}
+.it-title{color:#111827;font-weight:600;font-size:.92rem;text-decoration:none;word-break:break-word;overflow-wrap:anywhere;display:block}
+.it-title:hover{text-decoration:underline;color:#1d4ed8}
+.it-meta{display:flex;flex-wrap:wrap;gap:2px 10px;color:#6b7280;font-size:.76rem;margin-top:3px;min-width:0}
+.it-meta span{overflow-wrap:anywhere;min-width:0}
+.badges{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;flex:0 0 auto}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+.b-ok{background:#dcfce7;color:#166534}
+.b-bad{background:#fee2e2;color:#991b1b}
+.b-dim{background:#e5e7eb;color:#4b5563}
+.b-live{background:#dbeafe;color:#1e40af}
+.b-arch{background:#fef3c7;color:#92400e}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 8px}
+.search{flex:1 1 220px;min-width:0;width:100%;padding:9px 12px;border:1px solid #d1d5db;border-radius:10px;font-size:.95rem;font-family:inherit;background:#fff;color:#111827}
+.search:focus{outline:2px solid #93c5fd;outline-offset:1px}
+.filters{display:flex;gap:6px;flex-wrap:wrap}
+.fbtn{border:1px solid #d1d5db;background:#fff;color:#374151;border-radius:999px;padding:6px 12px;font-size:.82rem;font-weight:600;font-family:inherit;cursor:pointer}
+.fbtn.on{background:#1f2937;border-color:#1f2937;color:#fff}
+#list-count{margin:0 0 8px}
+.empty{background:#fff;border-radius:12px;padding:22px 16px;box-shadow:0 1px 4px rgba(0,0,0,.07);text-align:center;margin-top:14px}
+.empty-title{font-size:1.1rem;font-weight:700;margin-bottom:6px}
+.empty p{color:#6b7280;font-size:.88rem;margin:0 0 12px;word-break:keep-all}
+.foot{margin-top:22px;color:#6b7280;font-size:.76rem;word-break:keep-all}
+.none-row{color:#6b7280;font-size:.84rem;padding:10px 2px}
+@media(max-width:520px){
+  .item{flex-direction:column}
+  .badges{justify-content:flex-start}
+  .cards{grid-template-columns:repeat(auto-fit,minmax(104px,1fr))}
+  .card{padding:10px}
+  .card .v{font-size:1.45rem}
+}
+@media (prefers-color-scheme:dark){
+  body{background:#11161c;color:#e6edf3}
+  .card,.item,.empty{background:#1b232d;box-shadow:none;border:1px solid #2c3844}
+  .card .l,.sub,.it-meta,.empty p,.foot,.none-row{color:#a9b8c6}
+  .card .v,.it-title,.empty-title{color:#e6edf3}
+  .card.ok .v{color:#7ee2a8}
+  .card.bad .v{color:#fca5a5}
+  .card.warn .v{color:#fcd34d}
+  .search{background:#1b232d;color:#e6edf3;border-color:#3a4756}
+  .fbtn{background:#1b232d;color:#cbd5e1;border-color:#3a4756}
+  .fbtn.on{background:#e6edf3;color:#11161c;border-color:#e6edf3}
+  .b-ok{background:#143a24;color:#7ee2a8}
+  .b-bad{background:#3b1919;color:#fca5a5}
+  .b-dim{background:#2a3440;color:#cbd5e1}
+  .b-live{background:#17304f;color:#93c5fd}
+  .b-arch{background:#3a2f12;color:#fcd34d}
+  .home,.it-title:hover{color:#7aa7ff}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>유튜브 교재</h1>
+    <a class="home" href="/">홈 →</a>
+  </header>
+  <p class="sub" id="sub">교재 색인을 읽는 중…</p>
+
+  <div id="empty-state" class="empty" hidden>
+    <div class="empty-title">아직 색인 없음</div>
+    <p>유튜브 교재 목록이 아직 만들어지지 않았어요.<br>잠시 뒤에 다시 열어 보세요.</p>
+    <button type="button" class="fbtn" onclick="location.reload()">다시 확인</button>
+  </div>
+
+  <div id="content" hidden>
+    <div class="cards">
+      <div class="card"><div class="l">전체 교재</div><div class="v" id="stat-total">0</div></div>
+      <div class="card ok"><div class="l">현행</div><div class="v" id="stat-live">0</div></div>
+      <div class="card"><div class="l">보관</div><div class="v" id="stat-archived">0</div></div>
+      <div class="card ok"><div class="l">검증완료</div><div class="v" id="stat-ok">0</div></div>
+      <div class="card bad"><div class="l">실패</div><div class="v" id="stat-fail">0</div></div>
+      <div class="card warn"><div class="l">상태기록없음</div><div class="v" id="stat-unknown">0</div></div>
+    </div>
+
+    <h2>최근 생성</h2>
+    <div class="list" id="recent"></div>
+
+    <h2>실패 목록</h2>
+    <div class="list" id="failed"></div>
+
+    <h2>전체 교재</h2>
+    <div class="toolbar">
+      <input class="search" id="search" type="search" placeholder="제목·채널·영상 ID로 찾아봐요" aria-label="교재 검색" autocomplete="off">
+      <div class="filters" id="filters" role="group" aria-label="교재 거르기">
+        <button type="button" class="fbtn on" data-filter="all">전체</button>
+        <button type="button" class="fbtn" data-filter="live">현행</button>
+        <button type="button" class="fbtn" data-filter="archived">보관</button>
+        <button type="button" class="fbtn" data-filter="fail">실패만</button>
+      </div>
+    </div>
+    <p class="sub" id="list-count"></p>
+    <div class="list" id="list"></div>
+  </div>
+
+  <p class="foot">영상 제목을 누르면 유튜브에서 열려요. 교재 색인은 만들어질 때마다 새로 반영돼요.</p>
+</div>
+
+<script src="yt_index.js" onerror="window.YT_INDEX=null"></script>
+<script>
+(function(){
+"use strict";
+var D = (typeof window !== "undefined" && window.YT_INDEX) ? window.YT_INDEX : null;
+var items = (D && Object.prototype.toString.call(D.items) === "[object Array]") ? D.items.slice() : [];
+if (!D || !items.length) { showEmpty(); return; }
+
+var q = "";
+var filter = "all";
+
+function esc(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+  });
+}
+function ts(v){ var t = Date.parse(v); return isNaN(t) ? 0 : t; }
+function byNewest(a, b){ return ts(b.created_at) - ts(a.created_at); }
+function fmtDate(v){ var s = String(v || ""); return s.length >= 10 ? s.slice(0, 10) : s; }
+function fmtDateMin(v){ var s = String(v || ""); return s.length >= 16 ? s.slice(0, 10) + " " + s.slice(11, 16) : fmtDate(v); }
+function fmtDur(v){
+  var n = Number(v);
+  if (!isFinite(n) || n <= 0) return "–";
+  n = Math.floor(n);
+  var h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60), s = n % 60;
+  var mm = (h > 0 && m < 10 ? "0" + m : String(m));
+  var ss = (s < 10 ? "0" : "") + s;
+  return h > 0 ? (h + ":" + mm + ":" + ss) : (m + ":" + ss);
+}
+function isFail(s){ return String(s || "").indexOf("실패") === 0; }
+function watchUrl(id){ return "https://www.youtube.com/watch?v=" + encodeURIComponent(String(id || "")); }
+function verifyCls(s){ s = String(s || ""); if (isFail(s)) return "b-bad"; if (s === "생성완료") return "b-ok"; return "b-dim"; }
+
+function itemHtml(it){
+  var st = String(it.verify_status || "상태기록없음");
+  var badges = '<span class="badge ' + verifyCls(st) + '">' + esc(st) + '</span>';
+  badges += it.archived ? '<span class="badge b-arch">보관</span>' : '<span class="badge b-live">현행</span>';
+  var meta = "";
+  if (it.channel) meta += '<span>' + esc(it.channel) + '</span>';
+  meta += '<span>' + esc(fmtDate(it.created_at)) + '</span>';
+  if (it.duration) meta += '<span>' + esc(fmtDur(it.duration)) + '</span>';
+  return '<div class="item"><div class="main">'
+    + '<a class="it-title" href="' + esc(watchUrl(it.video_id)) + '" target="_blank" rel="noopener">' + esc(it.title || "(제목 없음)") + '</a>'
+    + '<div class="it-meta">' + meta + '</div></div>'
+    + '<div class="badges">' + badges + '</div></div>';
+}
+
+function setText(id, txt){ var el = document.getElementById(id); if (el) el.textContent = String(txt); }
+
+var total = items.length;
+var live = 0, ok = 0, fail = 0;
+items.forEach(function(it){
+  if (!it.archived) live++;
+  if (it.verify_status === "생성완료") ok++;
+  if (isFail(it.verify_status)) fail++;
+});
+setText("stat-total", total);
+setText("stat-live", live);
+setText("stat-archived", total - live);
+setText("stat-ok", ok);
+setText("stat-fail", fail);
+setText("stat-unknown", total - ok - fail);
+setText("sub", "색인 생성 " + fmtDateMin(D.generated_at) + " · 교재 " + total + "편");
+
+var sorted = items.slice().sort(byNewest);
+
+var recent = sorted.slice(0, 10);
+document.getElementById("recent").innerHTML = recent.length
+  ? recent.map(itemHtml).join("")
+  : '<div class="none-row">아직 만든 교재가 없어요.</div>';
+
+var failed = sorted.filter(function(it){ return isFail(it.verify_status); });
+document.getElementById("failed").innerHTML = failed.length
+  ? failed.map(itemHtml).join("")
+  : '<div class="none-row">실패한 교재가 없어요.</div>';
+
+function renderList(){
+  var kw = q.replace(/^\s+|\s+$/g, "").toLowerCase();
+  var rows = sorted.filter(function(it){
+    if (filter === "live" && it.archived) return false;
+    if (filter === "archived" && !it.archived) return false;
+    if (filter === "fail" && !isFail(it.verify_status)) return false;
+    if (!kw) return true;
+    var t = String(it.title || "").toLowerCase();
+    var c = String(it.channel || "").toLowerCase();
+    var v = String(it.video_id || "").toLowerCase();
+    return t.indexOf(kw) >= 0 || c.indexOf(kw) >= 0 || v.indexOf(kw) >= 0;
+  });
+  setText("list-count", "전체 " + total + "편 중 " + rows.length + "편" + (kw ? ' · "' + kw + '" 찾은 결과' : ""));
+  document.getElementById("list").innerHTML = rows.length
+    ? rows.map(itemHtml).join("")
+    : '<div class="none-row">찾은 교재가 없어요. 다른 말로 찾아보세요.</div>';
+}
+
+var searchEl = document.getElementById("search");
+if (searchEl) searchEl.addEventListener("input", function(){ q = this.value || ""; renderList(); });
+
+var filterEl = document.getElementById("filters");
+if (filterEl) {
+  filterEl.addEventListener("click", function(ev){
+    var b = ev.target;
+    if (!b || !b.getAttribute || !b.getAttribute("data-filter")) return;
+    filter = b.getAttribute("data-filter");
+    var all = filterEl.querySelectorAll(".fbtn");
+    for (var i = 0; i < all.length; i++) all[i].className = "fbtn" + (all[i] === b ? " on" : "");
+    renderList();
+  });
+}
+
+document.getElementById("content").hidden = false;
+document.getElementById("empty-state").hidden = true;
+renderList();
+
+function showEmpty(){
+  var e = document.getElementById("empty-state"); if (e) e.hidden = false;
+  var c = document.getElementById("content"); if (c) c.hidden = true;
+  var s = document.getElementById("sub"); if (s) s.textContent = "아직 색인 없음";
+}
+})();
+</script>
+</body>
+</html>

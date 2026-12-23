@@ -1,0 +1,94 @@
+{
+  "source_path": "knowledge/objects/bitcoin_run2_parsed.json",
+  "document_id": "DOC-0aa4685baaef",
+  "results": [
+    {
+      "stage": "chunk",
+      "success": true,
+      "output_count": 6,
+      "message": "",
+      "error": ""
+    },
+    {
+      "stage": "extract",
+      "success": true,
+      "output_count": 6,
+      "message": "",
+      "error": ""
+    },
+    {
+      "stage": "link",
+      "success": true,
+      "output_count": 2,
+      "message": "",
+      "error": ""
+    },
+    {
+      "stage": "rank",
+      "success": true,
+      "output_count": 2,
+      "message": "",
+      "error": ""
+    },
+    {
+      "stage": "merge",
+      "success": true,
+      "output_count": 6,
+      "message": "",
+      "error": ""
+    }
+  ],
+  "stage_results": [
+    {
+      "stage": "PARSE",
+      "success": true,
+      "error": ""
+    },
+    {
+      "stage": "CHUNK",
+      "success": true,
+      "error": ""
+    },
+    {
+      "stage": "EXTRACT",
+      "success": true,
+      "error": ""
+    },
+    {
+      "stage": "LINK",
+      "success": true,
+      "error": ""
+    },
+    {
+      "stage": "RANK",
+      "success": true,
+      "error": ""
+    },
+    {
+      "stage": "MERGE",
+      "success": true,
+      "error": ""
+    },
+    {
+      "stage": "SAVE",
+      "success": true,
+      "error": ""
+    },
+    {
+      "stage": "INDEX",
+      "success": true,
+      "error": ""
+    }
+  ],
+  "errors": [
+    "chunk_conflict:6:same_id_with_different_content",
+    "concept_conflict:6:same_id_with_different_content",
+    "relation_conflict:2:same_id_with_different_content",
+    "object_conflict:6:same_id_with_different_content"
+  ],
+  "doc_count": 1,
+  "chunk_count": 6,
+  "concept_count": 6,
+  "relation_count": 2,
+  "object_count": 6
+}

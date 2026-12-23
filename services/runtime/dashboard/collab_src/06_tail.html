@@ -1,0 +1,12 @@
+</script>
+<script>/* 261216-146 협업관제 설치형 앱: 전용 서비스워커는 꾸데기만 저장 */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('/collab-sw.js', { scope: '/collab.html' }).catch(function () {});
+  });
+}
+</script>
+<script src="/static/shared/pwa-install.js" data-app="collab" data-sw="/collab-sw.js" data-scope="/collab.html" data-name="협업관제" data-color="#2F5D3F" data-offline="lock" data-snapshot=".kpi" defer></script>
+</body>
+</html>
+

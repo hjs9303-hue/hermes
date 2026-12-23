@@ -1,0 +1,15 @@
+{
+ "decks": [
+  {
+   "id": "study-plan-12w",
+   "title": "부산교통공사 운전직 필기 12주 계획",
+   "style": "shift-night",
+   "style_name": "근무표 밤",
+   "mode": "slide",
+   "slides": 5,
+   "version": 5,
+   "pdf_ready": true,
+   "updated_at": "2026-12-17T21:24:50+09:00"
+  }
+ ]
+}

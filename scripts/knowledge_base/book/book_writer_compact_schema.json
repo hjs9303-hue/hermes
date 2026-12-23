@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hermes compact book report",
+  "type": "object",
+  "required": [
+    "title",
+    "summary",
+    "summary_detail",
+    "material_assessment",
+    "bibliography",
+    "three_minute_brief",
+    "logic_map",
+    "chapter_units",
+    "claims",
+    "learning_context",
+    "coverage_gaps",
+    "caveats",
+    "author",
+    "publisher",
+    "year",
+    "insufficient_evidence",
+    "takeaways",
+    "actions",
+    "tags"
+  ],
+  "properties": {
+    "title": {"type": "string", "minLength": 1},
+    "author": {"type": "string"},
+    "publisher": {"type": "string"},
+    "year": {"type": "string"},
+    "insufficient_evidence": {"type": "boolean"},
+    "summary": {"type": "string", "minLength": 1},
+    "summary_detail": {"type": "string", "minLength": 400},
+    "material_assessment": {
+      "type": "object",
+      "required": ["level", "basis", "confirmed_scope", "missing_scope"],
+      "properties": {
+        "level": {"type": "string", "enum": ["A", "B", "C", "D"]},
+        "basis": {"type": "string"},
+        "confirmed_scope": {"type": "string"},
+        "missing_scope": {"type": "string"}
+      },
+      "required": ["level", "basis", "confirmed_scope", "missing_scope"],
+      "additionalProperties": false
+    },
+    "bibliography": {
+      "type": "object",
+      "properties": {"title": {"type": "string"}, "author": {"type": "string"}, "publisher": {"type": "string"}, "year": {"type": "string"}},
+      "required": ["title", "author", "publisher", "year"],
+      "additionalProperties": false
+    },
+    "three_minute_brief": {
+      "type": "object",
+      "properties": {"problem": {"type": "string"}, "answer": {"type": "string"}, "why": {"type": "string"}, "reader_move": {"type": "string"}},
+      "required": ["problem", "answer", "why", "reader_move"],
+      "additionalProperties": false
+    },
+    "logic_map": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {"step": {"type": "string"}, "what": {"type": "string"}, "why_now": {"type": "string"}, "connects_from": {"type": "string"}, "connects_to": {"type": "string"}, "takeaway": {"type": "string"}},
+        "required": ["step", "what", "why_now", "connects_from", "connects_to", "takeaway"],
+        "additionalProperties": false
+      }
+    },
+    "chapter_units": {
+      "type": "array",
+      "maxItems": 0,
+      "items": {
+        "type": "object",
+        "properties": {
+          "chapter_index": {"type": "integer", "minimum": 1},
+          "title": {"type": "string"},
+          "problem": {"type": "string"},
+          "reasoning": {"type": "string"},
+          "actual_cases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "case": {"type": "string"},
+                "source_cards": {"type": "array", "items": {"type": "string"}}
+              },
+              "required": ["case", "source_cards"],
+              "additionalProperties": false
+            }
+          },
+          "explanation": {"type": "string"},
+          "limitations": {"type": "string"},
+          "application": {"type": "string"},
+          "review_question": {"type": "string"},
+          "source_cards": {"type": "array", "items": {"type": "string"}},
+          "educational_example": {"type": "string"},
+          "educational_example_is_ai": {"type": "boolean"}
+        },
+        "required": ["chapter_index", "title", "problem", "reasoning", "actual_cases", "explanation", "limitations", "application", "review_question", "source_cards", "educational_example", "educational_example_is_ai"],
+        "additionalProperties": false
+      }
+    },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["claim", "sources", "reason", "evidence", "assumption", "scope", "exception", "counterargument", "hermes_judgement"],
+        "properties": {
+          "claim": {"type": "string", "minLength": 1},
+          "sources": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+          "reason": {"type": "string"}, "evidence": {"type": "string"}, "assumption": {"type": "string"}, "scope": {"type": "string"}, "exception": {"type": "string"}, "counterargument": {"type": "string"}, "hermes_judgement": {"type": "string"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "learning_context": {
+      "type": "array", "minItems": 2, "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string", "enum": ["book_evidence", "educational_explanation", "hypothetical_example"]},
+          "title": {"type": "string", "minLength": 1},
+          "explanation": {"type": "string", "minLength": 40},
+          "source_cards": {"type": "array", "items": {"type": "string"}},
+          "hypothetical": {"type": "boolean"}
+        },
+        "required": ["kind", "title", "explanation", "source_cards", "hypothetical"],
+        "additionalProperties": false
+      }
+    },
+    "coverage_gaps": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "caveats": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "takeaways": {"type": "array", "items": {"type": "string"}},
+    "actions": {"type": "array", "items": {"type": "string"}},
+    "tags": {"type": "array", "items": {"type": "string"}}
+  },
+  "additionalProperties": false
+}

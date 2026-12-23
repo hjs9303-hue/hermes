@@ -1,0 +1,6 @@
+static/study_modules/js/study_run.js:78:    var rc = document.getElementById("runCount");
+static/study_modules/js/study_run.js:117:  $("runProg").style.width = Math.round(R.i / R.q.length * 100) + "%";
+static/study_modules/js/study_run.js:118:  $("runCount").textContent = (R.i + 1) + " / " + R.q.length + " · 정답 " + R.right;
+static/study_modules/js/study_run.js:264:    $("runCount").textContent = (R.i + 1) + " / " + R.q.length + " · 정답 " + R.right;
+static/study_modules/js/study_run.js:274:  $("runProg").style.width = "100%";
+static/study_modules/js/study_run.js:275:  $("runCount").textContent = total + "문항 완료";

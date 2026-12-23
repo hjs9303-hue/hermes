@@ -1,0 +1,1 @@
+Skills 4-Tree migration 실증 레시피: 12개 중복 top-level 카테고리 병합. DESCRIPTION.md 비교 후 merge, 유니크 서브디렉터리 이동, 빈 디렉터리 제거. runtime_verify.py로 확인. gitignore된 skills/ 삭제 전 git ls-files 확인. structure_5y.py symlink 패치 포함.

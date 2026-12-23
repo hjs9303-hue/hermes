@@ -1,0 +1,200 @@
+{
+ "ok": true,
+ "failed_sides": [],
+ "generated_at": "2026-12-23T15:06:05+09:00",
+ "notices": {
+  "ok": true,
+  "items": [
+   {
+    "id": "2612HCVUD7",
+    "title": "부산교통공사 노동이사후보 선거 입후보자 확정 및 투표 공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2612HCVUD7&conf_no=149&menu_no=1001060803",
+    "date": "2026-12-16"
+   },
+   {
+    "id": "2612EHB90I",
+    "title": "부산교통공사 노동이사후보 선거 재공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2612EHB90I&conf_no=149&menu_no=1001060803",
+    "date": "2026-12-08"
+   },
+   {
+    "id": "2612H7TDC8",
+    "title": "부산교통공사 임원(노동이사) 모집 재공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2612H7TDC8&conf_no=149&menu_no=1001060803",
+    "date": "2026-12-08"
+   },
+   {
+    "id": "2612F9L1FS",
+    "title": "2026년 도시철도 보안관 공개채용 최종합격자 공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2612F9L1FS&conf_no=149&menu_no=1001060803",
+    "date": "2026-12-04"
+   },
+   {
+    "id": "26114S44W3",
+    "title": "2026년 하반기 신입사원(공무직) 공개채용 최종합격자 공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=26114S44W3&conf_no=149&menu_no=1001060803",
+    "date": "2026-11-27"
+   },
+   {
+    "id": "2611LLYCMC",
+    "title": "부산교통공사 노동이사후보 선거 공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2611LLYCMC&conf_no=149&menu_no=1001060803",
+    "date": "2026-11-18"
+   },
+   {
+    "id": "26117WN397",
+    "title": "부산교통공사 임원(비상임이사) 모집 공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=26117WN397&conf_no=149&menu_no=1001060803",
+    "date": "2026-11-18"
+   },
+   {
+    "id": "2611OUG5HN",
+    "title": "2026년 도시철도 보안관 공개채용 체력검정 합격자 및 면접시험 공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2611OUG5HN&conf_no=149&menu_no=1001060803",
+    "date": "2026-11-17"
+   },
+   {
+    "id": "2611J3BI3U",
+    "title": "2026년 하반기 신입사원(공무직) 공개채용 면접시험 공고",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2611J3BI3U&conf_no=149&menu_no=1001060803",
+    "date": "2026-11-11"
+   },
+   {
+    "id": "2611B8KKWO",
+    "title": "2026년 하반기 신입사원(공무직) 공개채용 필기시험 합격선 안내",
+    "url": "https://www.humetro.busan.kr/homepage/default/board/view.do?board_no=2611B8KKWO&conf_no=149&menu_no=1001060803",
+    "date": "2026-11-04"
+   }
+  ],
+  "source": "https://www.humetro.busan.kr/homepage/default/board/list.do?board_no=&category_cd=&conf_no=149&menu_no=1001060803",
+  "fetched_at": "2026-12-23T15:06:05+09:00"
+ },
+ "law": {
+  "ok": true,
+  "items": [
+   {
+    "id": "rail-2027-39-3",
+    "law": "철도안전법",
+    "article": "제39조의3",
+    "title": "선로 영상기록장치 — 시험 뒤 시행",
+    "kind": "개정",
+    "enforced": "2027-06-17",
+    "days_to_enforce": 176,
+    "status_by_exam": "2027-05 시험 뒤 시행(미시행)",
+    "exam_tip": "2027년 5월 시험 기준으로 '시행 중'이라고 하면 틀린다. 시험 뒤 시행 항목은 '아직 아니다'만 알면 된다.",
+    "state": "시행 전"
+   },
+   {
+    "id": "rail-2026-79-2",
+    "law": "철도안전법",
+    "article": "제79조의2",
+    "title": "벌칙 — 음주·약물 처벌 신설",
+    "kind": "신설",
+    "enforced": "2026-12-17",
+    "days_to_enforce": -6,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "옛 기출의 '3년 이하 징역 또는 3천만원 이하 벌금'은 음주에 대해서는 오답. 단 제79조②의 다른 호(안전관리체계 미승인 등)는 여전히 3년/3천만원이므로 주체가 '음주'인지만 본다.",
+    "state": "시행"
+   },
+   {
+    "id": "rail-2026-41",
+    "law": "철도안전법",
+    "article": "제41조",
+    "title": "철도종사자의 음주 제한 등",
+    "kind": "개정",
+    "enforced": "2026-12-17",
+    "days_to_enforce": -6,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "'운전·관제만 0.02%, 나머지 다섯 직군은 0.03%'. 교재 PDF 조문에 옛 괄호(4~6호)가 남아 있어도 새 기준이 정답.",
+    "state": "시행"
+   },
+   {
+    "id": "rail-2026-80",
+    "law": "철도안전법",
+    "article": "제80조",
+    "title": "형의 가중 — 10년 내 재범",
+    "kind": "신설",
+    "enforced": "2026-12-17",
+    "days_to_enforce": -6,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "적용례(부칙 제3조) — 시행 전에 형이 확정된 사람이 시행 후 다시 위반해도 가중. '시행 후 첫 위반은 가중 대상 아님'은 오답.",
+    "state": "시행"
+   },
+   {
+    "id": "rail-2026-81",
+    "law": "철도안전법",
+    "article": "제81조",
+    "title": "양벌규정 — 제79조의2 추가",
+    "kind": "개정",
+    "enforced": "2026-12-17",
+    "days_to_enforce": -6,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "'음주가 양벌에 포함됐다'가 맞는 선지. 양벌은 '적용되지 않는 경우'를 묻는 형태로 매년 출제.",
+    "state": "시행"
+   },
+   {
+    "id": "rail-2026-misc",
+    "law": "철도안전법",
+    "article": "제5조·제11조·제45조의2·제46조·제82조",
+    "title": "기후변화·약물 정의·보호지구·과태료",
+    "kind": "개정",
+    "enforced": "2026-12-17",
+    "days_to_enforce": -6,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "'기후변화가 종합계획에 들어왔다', '신고의무 위반은 500만원 과태료' 둘 다 맞는 선지.",
+    "state": "시행"
+   },
+   {
+    "id": "lpa-2026-49",
+    "law": "지방공기업법",
+    "article": "제49조제1항",
+    "title": "통합특별시·통합특별시장 추가",
+    "kind": "개정",
+    "enforced": "2026-10-20",
+    "days_to_enforce": -64,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "시·도지사 정의에 '통합특별시장'이 들어간 것이 정답 포인트.",
+    "state": "지난 개정"
+   },
+   {
+    "id": "lpa-2026-63-7",
+    "law": "지방공기업법",
+    "article": "제63조의7",
+    "title": "중대범죄수사청 · 채용비위 취소 소급",
+    "kind": "개정",
+    "enforced": "2026-10-02",
+    "days_to_enforce": -82,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "'검찰'이 아니라 '중대범죄수사청', 취소는 '당시로 소급'(장래효 아님), 명단 공개는 제7항. 제63조의7에 2026.10.20 시행은 없다(통합특별시는 다른 조문).",
+    "state": "지난 개정"
+   },
+   {
+    "id": "lpa-2026-80-2",
+    "law": "지방공기업법",
+    "article": "제80조의2",
+    "title": "공소청 신설 반영",
+    "kind": "개정",
+    "enforced": "2026-10-02",
+    "days_to_enforce": -82,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "공소청의 '수사 종료' 시점 = 공소제기 여부 결정 시점. 통보 기한 10일, 받는 사람은 공사의 사장·공단의 이사장.",
+    "state": "지난 개정"
+   },
+   {
+    "id": "metro-2026-28",
+    "law": "도시철도법",
+    "article": "시행령 제28조제1항",
+    "title": "위임 권한에 도시철도망계획 승인·고시 추가",
+    "kind": "개정",
+    "enforced": "2026-07-07",
+    "days_to_enforce": -169,
+    "status_by_exam": "2027 시험 시행 중",
+    "exam_tip": "'망(網)이 1호, 기본이 1의2호'. 순서를 뒤집은 선지가 가장 흔한 함정. 지역 범위 '대도시권 안에 있는 경우에 한정'은 그대로.",
+    "state": "지난 개정"
+   }
+  ],
+  "source": "/home/fred9303/hot_cache/nas_mirror/study/study_law_3acts.json",
+  "generated_at": "2026-12-11T16:05:00+09:00"
+ },
+ "law_api": false
+}

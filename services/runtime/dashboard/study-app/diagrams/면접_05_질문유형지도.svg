@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200" viewBox="0 0 900 1200">
+<rect width="900" height="1200" fill="#FAF9F5"/>
+<text x="48" y="84" font-family="sans-serif" font-size="46" font-weight="700" fill="#111111">면접 질문 유형 지도</text>
+<text x="48" y="132" font-family="sans-serif" font-size="28" fill="#333333">연습 40제 · 5유형 각 8제</text>
+<rect x="48" y="176" width="388" height="268" rx="24" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="76" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">지원동기·직무</text>
+<text x="76" y="300" font-family="sans-serif" font-size="30" fill="#111111">8제</text>
+<rect x="460" y="176" width="388" height="268" rx="24" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="488" y="240" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">안전·비상</text>
+<text x="488" y="300" font-family="sans-serif" font-size="30" fill="#111111">8제</text>
+<rect x="48" y="476" width="388" height="268" rx="24" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="76" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">인성·갈등</text>
+<text x="76" y="600" font-family="sans-serif" font-size="30" fill="#111111">8제</text>
+<rect x="460" y="476" width="388" height="268" rx="24" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="488" y="540" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">고객응대</text>
+<text x="488" y="600" font-family="sans-serif" font-size="30" fill="#111111">8제</text>
+<rect x="48" y="776" width="388" height="268" rx="24" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="76" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">조직가치·시사</text>
+<text x="76" y="900" font-family="sans-serif" font-size="30" fill="#111111">8제</text>
+<rect x="460" y="776" width="388" height="268" rx="24" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="488" y="840" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">준비법</text>
+<text x="488" y="900" font-family="sans-serif" font-size="30" fill="#111111">유형마다 3단 답변</text>
+<text x="48" y="1148" font-family="sans-serif" font-size="26" fill="#333333">예시: 약한 유형부터 · 함정: 한 유형만 파기</text>
+</svg>

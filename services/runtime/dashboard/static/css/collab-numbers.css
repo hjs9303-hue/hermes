@@ -1,0 +1,39 @@
+/* muse2 숫자 중복 합치기 (2026-12-13) */
+.num-note{font-size:.72rem;color:var(--muted);margin:10px 0 0}
+.num-detail{margin-top:10px;border-top:1px solid var(--border);padding-top:10px}
+.num-detail>summary{
+  display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;
+  font-size:.8rem;font-weight:700;color:var(--text);min-height:32px}
+.num-detail>summary::-webkit-details-marker{display:none}
+.num-detail-state{
+  margin-left:auto;border:1px solid var(--border);background:var(--panel2);
+  color:var(--muted);border-radius:999px;padding:3px 10px;font-size:.66rem;font-weight:700}
+.num-detail #home-stats{margin-top:10px}
+
+.tasks-first{
+  border:1px solid var(--border);border-radius:14px;background:var(--panel);
+  padding:13px 14px;margin:0 0 14px;box-shadow:0 1px 3px rgba(26,25,21,.04)}
+.first-top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.first-top b{font-size:.95rem}
+.first-top span{font-size:.74rem;color:var(--text);opacity:.8}
+.first-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.first-group{border:1px solid var(--border);border-radius:12px;padding:10px 11px;min-width:0;background:var(--panel2)}
+.first-group.is-old{border-left:3px solid var(--err)}
+.first-group.is-unclaimed{border-left:3px solid var(--warn)}
+.first-group.is-decision{border-left:3px solid var(--accent)}
+.first-head{display:flex;align-items:baseline;gap:7px}
+.first-head b{font-size:.82rem}
+.first-count{font-size:.78rem;font-weight:800;color:var(--text)}
+.first-desc{font-size:.72rem;color:var(--text);opacity:.8;margin:2px 0 8px}
+.first-item{
+  display:block;width:100%;text-align:left;border:1px solid var(--border);
+  background:var(--panel);border-radius:10px;padding:8px 10px;margin:0 0 6px;
+  cursor:pointer;font-family:inherit;color:var(--text);min-height:38px}
+.first-item:hover{border-color:#CFC9BC}
+.first-title{display:block;font-size:.78rem;font-weight:600;line-height:1.4;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.first-meta{display:block;font-size:.72rem;color:var(--text);opacity:.82;margin-top:2px}
+.first-more,.first-empty{font-size:.72rem;color:var(--text);opacity:.8;padding:2px 0}
+#tasks-groups .tr.first-flash{outline:2px solid rgba(217,119,87,.55);outline-offset:2px}
+@media (max-width:900px){.first-grid{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){#tasks-groups .tr.first-flash{outline-offset:0}}

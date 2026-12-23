@@ -1,0 +1,20 @@
+{
+ "theme": "dark",
+ "scrollW": 390,
+ "innerW": 390,
+ "items": [
+  {
+   "kind": "div",
+   "text": "매일 04:00",
+   "cls": "metric-num",
+   "id": "ops-backup-next",
+   "color": "#5288c1",
+   "bg": "#211e1a",
+   "ratio": 4.47,
+   "need": 4.5,
+   "size": 15,
+   "shadow": ""
+  }
+ ],
+ "total": 1
+}

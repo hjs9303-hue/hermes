@@ -1,0 +1,124 @@
+/* 2026-12-14 웹/앱 구별 설정 (뮤즈2)
+   한곳에서 따로 고치는 자리입니다. 값만 바꾸면 모든 화면에 같이 적용돼요.
+   - 웹 브라우저: 주소창이 있어 보이는 높이가 적으니 버튼·간격을 조금 촘촘하게
+   - 앱(홈 화면 설치·전체화면): 손가락으로 누르는 자리라 조금 여유 있게, 당겨 새로고침·튕김 막기
+   판별은 static/js/surface-mode.js 가 <html data-surface="web|app"> 로 표시합니다.
+   시험용 강제: 주소 뒤에 ?surface=app 또는 ?surface=web
+   저장 강제: setSurfaceMode('app'|'web') / 해제: setSurfaceMode(null) */
+
+html[data-surface="web"]{
+  --surface-btn-h:36px;
+  --surface-chip-h:34px;
+  --surface-big-btn-h:38px;
+  --surface-btn-pad-y:6px;
+  --surface-gap:6px;
+  --surface-input-h:40px;
+  --surface-overscroll-y:auto;
+}
+html[data-surface="app"]{
+  --surface-btn-h:38px;
+  --surface-chip-h:36px;
+  --surface-big-btn-h:40px;
+  --surface-btn-pad-y:7px;
+  --surface-gap:8px;
+  --surface-input-h:42px;
+  --surface-overscroll-y:none;
+  --surface-safe-top:env(safe-area-inset-top,0px);
+  --surface-safe-bottom:env(safe-area-inset-bottom,0px);
+}
+
+/* 공통: 가로 확대·밀림 방지 (웹·앱 모두, 값은 위에서 따로) */
+html[data-surface],html[data-surface] body{
+  max-width:100%!important;
+  overflow-x:clip!important;
+  overscroll-behavior-x:none!important;
+  -webkit-text-size-adjust:100%;
+}
+@supports not (overflow:clip){
+  html[data-surface],html[data-surface] body{overflow-x:hidden!important}
+}
+html[data-surface] body{
+  touch-action:manipulation;
+  overscroll-behavior-y:var(--surface-overscroll-y);
+}
+html[data-surface] img,html[data-surface] video,
+html[data-surface] iframe,html[data-surface] canvas{max-width:100%!important}
+
+/* 앱에서만: 화면 끝 당김·튕김까지 막아 앱처럼 고정 */
+html[data-surface="app"] body{overscroll-behavior:none!important}
+/* 앱으로 이미 열었으면 설치 안내는 숨김 (음악 앱 설치 배너) */
+html[data-surface="app"] .ib{display:none!important}
+
+@media (max-width:900px){
+  /* 입력칸 글자 16px: 아이폰 사파리가 눌렀을 때 저절로 확대하지 않게 */
+  html[data-surface] body input:not([type=checkbox]):not([type=radio]):not([type=range]),
+  html[data-surface] body select,
+  html[data-surface] body textarea{
+    font-size:16px!important;
+    min-height:var(--surface-input-h);
+  }
+
+  /* 일반 버튼: 플레이어 주 버튼 배열(.pbtn/.cbtn)과 도식·하단 탭은 건드리지 않음 */
+  html[data-surface] body :where(button:not(.pbtn):not(.cbtn):not(.rail-nav):not(.diagram-node):not(.hs-box):not(.fold-btn)),
+  html[data-surface] body .btn,
+  html[data-surface] body .btn-action,
+  html[data-surface] body .tab,
+  html[data-surface] body .app-tab,
+  html[data-surface] body .seg{
+    min-height:var(--surface-btn-h)!important;
+    padding-top:var(--surface-btn-pad-y)!important;
+    padding-bottom:var(--surface-btn-pad-y)!important;
+    line-height:1.25!important;
+  }
+
+  /* 칩·알약 버튼은 일반 버튼보다 한 단계 낮게 */
+  html[data-surface] body .chip,
+  html[data-surface] body .pill-btn,
+  html[data-surface] body .vid-chips button,
+  html[data-surface] body .vid-kindtabs button,
+  html[data-surface] body .seg button{
+    min-height:var(--surface-chip-h)!important;
+    height:var(--surface-chip-h)!important;
+    padding-top:0!important;
+    padding-bottom:0!important;
+    line-height:1!important;
+  }
+
+  /* 큰 버튼(지금 듣기·차트 셔플 등) */
+  html[data-surface] body .big-btn,
+  html[data-surface] body .hero-btns .big-btn,
+  html[data-surface] body .btn.big,
+  html[data-surface] body .vid-seg button{
+    min-height:var(--surface-big-btn-h)!important;
+    height:var(--surface-big-btn-h)!important;
+    padding-top:0!important;
+    padding-bottom:0!important;
+    line-height:1!important;
+  }
+
+  /* 접기 같은 작은 버튼은 그대로 낮게 */
+  html[data-surface] body .fold-btn,
+  html[data-surface] body .btn.mini{
+    min-height:30px!important;
+    padding-top:4px!important;
+    padding-bottom:4px!important;
+  }
+
+  /* 버튼 사이 간격도 웹/앱 따로 */
+  html[data-surface] body .hero-btns,
+  html[data-surface] body .chips,
+  html[data-surface] body .vid-chips,
+  html[data-surface] body .tabs,
+  html[data-surface] body .segbar,
+  html[data-surface] body .ds-seg{
+    gap:var(--surface-gap)!important;
+  }
+
+  /* 하단 탭은 높이 강제에서 빼고 간격만 맞춤 (배열 유지) */
+  html[data-surface] body .tabbar button,
+  html[data-surface] body .bottom-nav button,
+  html[data-surface] body #bottom-hub .hub-tab{
+    min-height:0!important;
+    height:auto!important;
+  }
+}

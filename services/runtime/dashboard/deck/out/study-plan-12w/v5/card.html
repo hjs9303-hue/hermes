@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>부산교통공사 운전직 필기 12주 계획</title>
+<style>:root{--bg:#2e2a24;--bg2:#2e2a24;--card:#3d382f;--line:#524b3f;--ink:#f5efe2;--muted:#f5efe2;--accent:#e08a63;--on-accent:#ffffff;--radius:14px;--font:Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif;--page:#2e2a24}
+
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--page,#e9e5da);color:var(--ink);font-family:var(--font);-webkit-text-size-adjust:100%}
+.deck{display:flex;flex-direction:column;align-items:center;gap:20px;padding:20px 14px 90px;max-width:100%}
+.slide{position:relative;width:min(1120px,100%);aspect-ratio:16/9;background:var(--bg);color:var(--ink);
+  border-radius:var(--radius);padding:clamp(18px,3.6vw,52px);display:flex;flex-direction:column;justify-content:center;
+  gap:clamp(6px,1.2vw,14px);overflow:hidden;border:1px solid var(--line);box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.slide[data-layout="cover"]{justify-content:center;gap:clamp(8px,1.4vw,16px)}
+.slide[data-layout="quote"]{justify-content:center;text-align:center;align-items:center}
+.slide[data-layout="compare"] .cols{display:grid;grid-template-columns:1fr 1fr;gap:clamp(10px,2vw,26px)}
+.deck[data-mode="card"] .slide{aspect-ratio:1/1;width:min(560px,100%);justify-content:flex-start}
+.reg{margin:0}
+.kicker{font-size:clamp(11px,1.1vw,13px);letter-spacing:.14em;font-weight:700;color:var(--accent);text-transform:uppercase}
+.title{font-size:clamp(22px,3.4vw,42px);line-height:1.24;letter-spacing:-.01em;font-weight:800;color:var(--ink)}
+.deck[data-mode="card"] .title{font-size:clamp(22px,6vw,34px)}
+.subtitle{font-size:clamp(13px,1.5vw,18px);color:var(--muted);line-height:1.5}
+.meta{font-size:clamp(11px,1.05vw,13px);color:var(--muted);letter-spacing:.02em}
+.bullets,.steps{display:flex;flex-direction:column;gap:clamp(5px,.9vw,11px);padding-left:1.1em;font-size:clamp(13px,1.45vw,18px);line-height:1.5}
+.steps{list-style:decimal}
+.bullets li::marker{color:var(--accent)}
+.steps li::marker{color:var(--accent);font-weight:700}
+.note{font-size:clamp(12px,1.2vw,15px);color:var(--muted);border-left:3px solid var(--accent);padding-left:10px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:calc(var(--radius) - 4px);padding:clamp(10px,1.6vw,18px);
+  font-size:clamp(12px,1.3vw,16px);line-height:1.55}
+.quote{font-size:clamp(17px,2.4vw,28px);font-weight:700;line-height:1.4;max-width:22ch}
+.reg[data-tone="accent"]{color:var(--accent)}
+.reg[data-tone="muted"]{color:var(--muted)}
+.reg[data-tone="strong"]{font-weight:800;color:var(--ink)}
+.reg[data-size="sm"]{font-size:clamp(11px,1.1vw,14px)}
+.reg[data-size="lg"]{font-size:clamp(16px,2.1vw,26px);line-height:1.35}
+.reg[hidden]{display:none!important}
+.pg{position:fixed;right:12px;bottom:12px;display:flex;gap:6px;align-items:center;background:var(--card);
+  border:1px solid var(--line);border-radius:999px;padding:6px 9px;font-size:11.5px;color:var(--muted);
+  z-index:9;white-space:nowrap;max-width:calc(100% - 24px)}
+.pg span{white-space:nowrap}
+.pg button{font:inherit;font-weight:700;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:999px;
+  width:28px;height:28px;cursor:pointer;flex:none;padding:0}
+.pg button:disabled{opacity:.4;cursor:default}
+.pg button.pdfbtn{width:auto;height:auto;min-height:28px;padding:6px 11px}
+.pdfbtn{font:inherit;font-weight:700;border:1px solid var(--line);background:var(--accent);color:var(--on-accent,#fff);
+  border-radius:999px;padding:6px 11px;cursor:pointer;white-space:nowrap;flex:none}
+.pdfbtn[aria-disabled="true"]{background:transparent;color:var(--muted);cursor:not-allowed}
+.deck.present .slide{display:none}
+.deck.present .slide.on{display:flex}
+@media print{
+  :root{--page:#fff}
+  @page{size:1120px 630px;margin:0}
+  body{background:#fff}
+  .deck{gap:0;padding:0}
+  .deck.present .slide{display:flex!important}
+  .slide{width:1120px;height:630px;aspect-ratio:auto;border:0;border-radius:0;box-shadow:none;break-after:page;page-break-after:always}
+  .pg{display:none}
+}
+@media (max-width:680px){
+  .slide{aspect-ratio:auto;min-height:62vh;padding:16px}
+  .deck[data-mode="card"] .slide{aspect-ratio:1/1;min-height:0;padding:16px}
+  .slide[data-layout="compare"] .cols{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body data-pdf="ready" data-deck="study-plan-12w" data-version="5">
+<div class="deck" data-mode="card" data-deck="study-plan-12w">
+<section class="slide" data-slide="s1" data-layout="cover"><div class="reg kicker" data-region="s1:kicker" data-role="kicker" data-tone="plain" data-size="md">부산교통공사 운전직 9급 · 필기</div><h1 class="reg title" data-region="s1:title" data-role="title" data-tone="plain" data-size="md">12주 안에 필기 한 번에 끝내기</h1><p class="reg subtitle" data-region="s1:sub" data-role="subtitle" data-tone="plain" data-size="md">NCS·전공·법령 세 과목을 주 6일, 하루 8시간으로 나눈 계획</p><p class="reg meta" data-region="s1:meta" data-role="meta" data-tone="plain" data-size="md">2026년 12월 · 유경</p></section>
+<section class="slide" data-slide="s2" data-layout="body"><h1 class="reg title" data-region="s2:title" data-role="title" data-tone="plain" data-size="md">세 과목을 12주에 나누는 비율</h1><ul class="reg bullets" data-region="s2:bullets" data-role="bullets" data-tone="plain" data-size="md"><li>NCS 의사소통·수리·문제해결 — 5주</li><li>전공(철도차량·신호·운전이론) — 5주</li><li>법령(도시철도법·철도안전법) — 2주</li><li>매주 일요일 오답 50제만 다시 풀기</li></ul><p class="reg note" data-region="s2:note" data-role="note" data-tone="muted" data-size="sm">배점 NCS 40 · 전공 40 · 법령 20을 기준으로 시간을 나눴습니다.</p></section>
+<section class="slide" data-slide="s3" data-layout="body"><h1 class="reg title" data-region="s3:title" data-role="title" data-tone="plain" data-size="md">한 주의 흐름</h1><ol class="reg steps" data-region="s3:steps" data-role="steps" data-tone="plain" data-size="md"><li>월~목 새벽 1시간 — 전공 인강 한 강</li><li>평일 낮 6시간 — 기출 40제</li><li>금요일 — 틀린 문제만 다시</li><li>토요일 — 모의고사 1회</li><li>일요일 — 오답 정리, 오후는 쉼</li></ol><p class="reg note" data-region="s3:note" data-role="note" data-tone="accent" data-size="md">새벽 블록은 체력이 남는 날만 채웁니다. 못 채운 날은 낮 블록에서 30분으로 메웁니다.</p></section>
+<section class="slide" data-slide="s4" data-layout="quote"><blockquote class="reg quote" data-region="s4:quote" data-role="quote" data-tone="plain" data-size="md">틀린 문제를 그날 지우면, 시험장에서 같은 문제를 두 번 틀리지 않는다.</blockquote><p class="reg meta" data-region="s4:meta" data-role="meta" data-tone="muted" data-size="sm">12주 계획 첫 장에 붙여 둔 문장</p></section>
+<section class="slide" data-slide="s5" data-layout="body"><h1 class="reg title" data-region="s5:title" data-role="title" data-tone="plain" data-size="md">이번 주에 할 세 가지</h1><ul class="reg bullets" data-region="s5:bullets" data-role="bullets" data-tone="plain" data-size="md"><li>기출 3년치를 과목별로 나눠 파일에 담기</li><li>전공 인강 1회독 끝낸 단원 표시하기</li><li>오답 노트에 다시 풀 문제 30개만 남기기</li></ul><p class="reg note" data-region="s5:note" data-role="note" data-tone="accent" data-size="sm">다음 장은 이 세 가지를 마친 뒤에 엽니다.</p></section>
+</div>
+<div class="pg">
+  <button type="button" id="prev" aria-label="이전 장">‹</button>
+  <span id="pos">1 / 5</span>
+  <button type="button" id="next" aria-label="다음 장">›</button>
+  <button type="button" class="pdfbtn" id="pdf" aria-disabled="false" title="검증을 통과해 인쇄가 열렸습니다">PDF 인쇄</button>
+</div>
+<script>
+(function(){
+  var deck=document.querySelector('.deck'),slides=[].slice.call(deck.querySelectorAll('.slide')),i=0,on=false;
+  var pos=document.getElementById('pos'),prev=document.getElementById('prev'),next=document.getElementById('next');
+  function paint(){slides.forEach(function(s,n){s.classList.toggle('on',n===i)});pos.textContent=(i+1)+' / '+slides.length;}
+  function go(d){i=Math.max(0,Math.min(slides.length-1,i+d));paint();}
+  prev.addEventListener('click',function(){go(-1)});
+  next.addEventListener('click',function(){go(1)});
+  document.addEventListener('keydown',function(e){
+    if(e.key==='ArrowRight'||e.key==='PageDown')go(1);
+    if(e.key==='ArrowLeft'||e.key==='PageUp')go(-1);
+    if(e.key==='f'||e.key==='F'){on=!on;deck.classList.toggle('present',on);paint();}
+  });
+  var pdf=document.getElementById('pdf');
+  pdf.addEventListener('click',function(){if(pdf.getAttribute('aria-disabled')==='true')return;window.print();});
+  paint();
+})();
+</script>
+</body>
+</html>

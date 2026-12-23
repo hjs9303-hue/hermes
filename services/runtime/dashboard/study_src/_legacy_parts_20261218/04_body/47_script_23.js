@@ -1,0 +1,1 @@
+<script src="/static/study_modules/js/study_thumb.js?v=6dd11cac"></script>

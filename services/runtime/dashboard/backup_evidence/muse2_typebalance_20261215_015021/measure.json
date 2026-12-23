@@ -1,0 +1,166 @@
+{
+ "light": {
+  "zoom": "0.9",
+  "inner": 390,
+  "scrollW": 390,
+  "overflow": [
+   "alb 446",
+   "art 446",
+   " 446",
+   "t 446",
+   "a 446",
+   "an 446",
+   "alb 549",
+   "art 549"
+  ],
+  "placeholder": "12.5px",
+  "searchBtn": {
+   "font": "12.5px",
+   "h": 28.8,
+   "w": 61.6
+  },
+  "resumeTitle": {
+   "font": "13.5px",
+   "h": 15.8,
+   "w": 263.9
+  },
+  "resumeBtn": {
+   "font": "12.5px",
+   "h": 29.7,
+   "w": 72.8
+  },
+  "heroTitle": {
+   "font": "16.5px",
+   "h": 18.5,
+   "w": 250.3
+  },
+  "heroBtn": {
+   "font": "12.5px",
+   "h": 29.7,
+   "w": 122.5
+  },
+  "hero": {
+   "font": "13px",
+   "h": 122.2,
+   "w": 368.4
+  },
+  "secT": {
+   "font": "14.5px",
+   "h": 27,
+   "w": 364.8
+  },
+  "albT": {
+   "font": "12.5px",
+   "h": 29.3,
+   "w": 93.6
+  },
+  "rowTitle": {
+   "font": "13.5px",
+   "h": 32.1,
+   "w": 222.7
+  },
+  "rowSub": {
+   "font": "11.5px",
+   "h": 13.4,
+   "w": 222.7
+  },
+  "mini": {
+   "font": "13px",
+   "h": 48.6,
+   "w": 375.6
+  },
+  "miniTitle": {
+   "font": "13px",
+   "h": 14.6,
+   "w": 200.8
+  },
+  "tab": {
+   "font": "10.5px",
+   "h": 36.5,
+   "w": 65
+  },
+  "errors": []
+ },
+ "dark": {
+  "zoom": "0.9",
+  "inner": 390,
+  "scrollW": 390,
+  "overflow": [
+   "alb 446",
+   "art 446",
+   " 446",
+   "t 446",
+   "a 446",
+   "an 446",
+   "alb 549",
+   "art 549"
+  ],
+  "placeholder": "12.5px",
+  "searchBtn": {
+   "font": "12.5px",
+   "h": 28.8,
+   "w": 61.6
+  },
+  "resumeTitle": {
+   "font": "13.5px",
+   "h": 15.8,
+   "w": 263.9
+  },
+  "resumeBtn": {
+   "font": "12.5px",
+   "h": 29.7,
+   "w": 72.8
+  },
+  "heroTitle": {
+   "font": "16.5px",
+   "h": 18.5,
+   "w": 250.3
+  },
+  "heroBtn": {
+   "font": "12.5px",
+   "h": 29.7,
+   "w": 122.5
+  },
+  "hero": {
+   "font": "13px",
+   "h": 122.2,
+   "w": 368.4
+  },
+  "secT": {
+   "font": "14.5px",
+   "h": 27,
+   "w": 364.8
+  },
+  "albT": {
+   "font": "12.5px",
+   "h": 29.3,
+   "w": 93.6
+  },
+  "rowTitle": {
+   "font": "13.5px",
+   "h": 16,
+   "w": 222.7
+  },
+  "rowSub": {
+   "font": "11.5px",
+   "h": 13.4,
+   "w": 222.7
+  },
+  "mini": {
+   "font": "13px",
+   "h": 48.6,
+   "w": 375.6
+  },
+  "miniTitle": {
+   "font": "13px",
+   "h": 14.6,
+   "w": 200.8
+  },
+  "tab": {
+   "font": "10.5px",
+   "h": 36.5,
+   "w": 65
+  },
+  "errors": []
+ }
+}

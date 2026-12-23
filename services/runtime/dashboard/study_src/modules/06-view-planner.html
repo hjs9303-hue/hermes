@@ -1,0 +1,86 @@
+  <section class="view" id="view-planner" hidden>
+    <div class="uishbar" style="margin-top:2px">
+      <div class="tt"><b>플래너</b><span id="planner-save-state" class="plsave" hidden></span></div>
+    </div>
+
+    <div class="pltabs" id="pl-tabs" role="tablist" aria-label="플래너 구역">
+      <button class="pltab on" data-pltab="timer" role="tab" aria-selected="true">타이머</button>
+      <button class="pltab" data-pltab="cal" role="tab" aria-selected="false">달력</button>
+      <button class="pltab" data-pltab="note" role="tab" aria-selected="false">메모·D-day</button>
+    </div>
+
+    <div class="plpane" id="pl-pane-timer">
+      <div id="pl-sound"></div>
+
+      <div class="today">
+        <div class="d">순공 타이머</div>
+        <div style="display:flex;align-items:center;gap:12px;margin-top:6px;flex-wrap:wrap">
+          <div id="pt-clock" style="font-size:2.2rem;font-weight:800;letter-spacing:-.02em;min-width:118px">00:00</div>
+          <select id="pt-subject" aria-label="과목" class="field" style="width:auto;flex:1;min-width:130px">
+            <option value="">과목 선택 없음</option>
+            <option>기계일반</option><option>관계법령</option><option>NCS</option><option>복습/오답</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn primary" id="pt-start">시작</button>
+          <button class="btn soft" id="pt-pause" disabled>일시정지</button>
+          <button class="btn soft" id="pt-stop" disabled>종료하고 저장</button>
+        </div>
+        <div class="plsum">
+          <div class="plsum-i"><span>오늘 순공</span><b id="pt-today">0분</b></div>
+          <div class="plsum-i"><span>누적 순공</span><b id="pt-total">0분</b></div>
+          <div class="plsum-i"><span>오늘 목표</span><b id="pt-goal">180분</b></div>
+        </div>
+        <div class="plbar" aria-hidden="true"><i id="pt-bar"></i></div>
+        <p class="sm" id="pt-state" style="margin-top:8px"></p>
+
+        <details class="plgoal" id="pt-goalbox">
+          <summary>목표 바꾸기</summary>
+          <div class="goalrow">
+            <label>하루 목표(분)<input type="number" id="goal-daily" min="10" step="10" class="field"></label>
+            <label>주간 목표(분)<input type="number" id="goal-weekly" min="30" step="30" class="field"></label>
+            <label>목표 점수<input type="number" id="goal-score" min="0" max="100" class="field"></label>
+          </div>
+          <button class="btn primary wide" id="goal-save" style="margin-top:8px">목표 저장</button>
+        </details>
+      </div>
+    </div>
+
+    <div class="plpane" id="pl-pane-cal" hidden>
+      <div class="sect" style="margin-top:12px"><span class="t">이번 달 계획</span><span class="grow"></span>
+        <button class="btn sm soft" id="cal-prev" aria-label="이전 달">‹</button>
+        <span id="cal-title" class="sm" style="min-width:86px;text-align:center">—</span>
+        <button class="btn sm soft" id="cal-next" aria-label="다음 달">›</button>
+      </div>
+      <div id="cal-grid" class="calgrid"></div>
+      <div id="cal-editor" hidden style="margin-top:10px">
+        <div id="cal-editor-date" style="font-weight:700;font-size:.9rem;margin-bottom:6px"></div>
+        <textarea id="cal-editor-text" rows="2" class="field" placeholder="이 날 할 공부 (예: 기계재료 1권 1~3단원 + 확인문제)"></textarea>
+        <div id="cal-editor-hint" class="sm" style="margin-top:6px" hidden>아직 계획이 없어요. 여기에 적어 보세요.</div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn primary" id="cal-save" style="flex:1">이 날짜 저장</button>
+          <button class="btn soft" id="cal-close">닫기</button>
+        </div>
+      </div>
+      <p class="sm" style="margin:8px 2px 0">날짜를 누르면 그날 계획을 직접 적을 수 있어요.</p>
+    </div>
+
+    <div class="plpane" id="pl-pane-note" hidden>
+      <div class="sect" style="margin-top:12px"><span class="t">시험 · D-day</span></div>
+      <ul id="exam-list" class="plain"></ul>
+      <div class="addrow">
+        <input type="date" id="exam-date" class="field" aria-label="시험 날짜">
+        <input type="text" id="exam-name" class="field" placeholder="시험 이름 (예: 2027 필기)">
+        <button class="btn primary sm" id="exam-add">추가</button>
+      </div>
+      <div id="exam-empty" class="empty">아직 등록된 시험이 없어요. 필기 날짜를 넣으면 D-day가 셉니다.</div>
+
+      <div class="sect"><span class="t">자유 메모</span></div>
+      <textarea id="note-text" rows="4" class="field" placeholder="오늘 헷갈린 것, 내일 볼 것…"></textarea>
+      <button class="btn primary wide" id="note-save" style="margin-top:8px">메모 저장</button>
+
+      <div class="sect"><span class="t">부교공 채용 소식</span></div>
+      <p class="sm" id="humetro-state">채용 페이지 변동 감시가 켜져 있어요. 새 소식이 잡히면 여기에 표시됩니다.</p>
+    </div>
+  </section>
+

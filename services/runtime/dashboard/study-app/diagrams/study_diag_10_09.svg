@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_10_09" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#4F46E5"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#4F46E5"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">기계·열유체 09/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_10_09</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">유성기어 전달 구조</text>
+  <text x="28" y="102" font-size="13" fill="#475569">태양(Sun) · 유성(Planet) · 링(Ring) 기어의 동축 감속 구조</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <circle cx="240" cy="274" r="118" fill="none" stroke="#1E3A5F" stroke-width="10"/>
+        <circle cx="240" cy="274" r="42" fill="#FA2D48"/>
+        <circle cx="240" cy="196" r="30" fill="#2563EB"/>
+        <circle cx="172" cy="313" r="30" fill="#2563EB"/>
+        <circle cx="308" cy="313" r="30" fill="#2563EB"/>
+        <text x="240" y="279" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">태양</text>
+        <text x="240" y="201" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">유성</text>
+        <text x="172" y="318" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">유성</text>
+        <text x="308" y="318" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">유성</text>
+        <rect x="424" y="156" width="340" height="224" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="448" y="190" font-size="13.5" font-weight="700" fill="#0F172A">구성 요소 역할</text>
+        <text x="448" y="226" font-size="12.5" fill="#FA2D48" font-weight="700">태양기어 (Sun): 중심 구동/입력</text>
+        <text x="448" y="258" font-size="12.5" fill="#2563EB" font-weight="700">유성기어 (Planet): 자전+공전 하중분산</text>
+        <text x="448" y="290" font-size="12.5" fill="#1E3A5F" font-weight="700">링기어 (Ring): 외곽 내접기어 (고정 가능)</text>
+        <text x="448" y="324" font-size="12" fill="#334155">장점: 동축 구조·소형·고감속비·정숙</text>
+        <text x="448" y="352" font-size="12" fill="#64748B">적용: 자동변속기, 감속기, 전동 구동계</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 링기어 고정·태양 입력·캐리어 출력 시 감속비 = 1 + Z_R / Z_S</text>
+</svg>

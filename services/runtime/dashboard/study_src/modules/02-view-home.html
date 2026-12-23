@@ -1,0 +1,200 @@
+  <section class="view" id="view-home">
+    <!-- 261220-SHOME1: 홈 과밀 해소 — 홈에는 오늘 학습·진도만 남기고, 나머지는 개념 / 문제풀기 / 2027 실전 3탭으로 옮겼다 -->
+    <div id="homeToday"></div>
+    <div class="hi">
+      <div class="kicker" id="homeKicker">오늘</div>
+      <h1 class="h1" id="homeTitle">무엇을 볼까요</h1>
+      <p class="lead" id="homeLead">권에서 단원을 고르면 핵심·본문·확인문제·핵심 개념이 한 화면에서 이어집니다.</p>
+    </div>
+
+    <!-- 261221-STUDY-HOME-V2: 3단 압축 홈 1단(적응형 CTA+과목 1탭 전환). 기존 13자산·탭 패널은 아래 그대로 보존.
+         STUDY_HOME_V2=0 (localStorage 또는 ?home_v2=0) 이면 이 블록만 숨고 기존 홈으로 즉시 복귀.
+         시간대는 부드러운 추천 배지만, 강제 분기 없음. 법령 일정 문구 없음. -->
+    <div id="homeV2" hidden>
+      <div class="hv2-subjects" role="tablist" aria-label="과목 전환"></div>
+      <button type="button" class="hv2-cta" id="homeV2Cta"></button>
+      <div class="hv2-recent" aria-label="최근 도구"></div>
+      <div class="hv2-groups" aria-label="더보기 서랍"></div>
+    </div>
+    <style id="study-home-v2-css">
+    #homeV2{margin:10px 0 4px;display:grid;gap:8px}
+    #homeV2[hidden]{display:none}
+    .hv2-subjects{display:flex;gap:6px;flex-wrap:wrap}
+    .hv2-sub{flex:1 1 70px;min-height:44px;border:1px solid var(--line,#e5e2da);border-radius:12px;background:var(--card,#fff);color:var(--muted,#6b675e);font:inherit;font-size:.85rem;font-weight:800;cursor:pointer;padding:6px 4px}
+    .hv2-sub.on{background:var(--accent,#2563eb);color:#fff;border-color:transparent}
+    .hv2-sub .rec{display:block;font-size:.7rem;font-weight:700;opacity:.85}
+    .hv2-cta{min-height:52px;border:0;border-radius:14px;background:var(--accent,#2563eb);color:#fff;font:inherit;font-size:1rem;font-weight:900;cursor:pointer;padding:10px 14px;text-align:left}
+    .hv2-recent,.hv2-groups{display:flex;gap:6px;flex-wrap:wrap}
+    .hv2-tool{flex:1 1 100px;min-height:44px;border:1px solid var(--line,#e5e2da);border-radius:12px;background:var(--soft,#f1efe9);color:inherit;font:inherit;font-size:.82rem;font-weight:800;cursor:pointer;padding:6px 8px}
+    @media (min-width:700px){#homeV2{grid-template-columns:1fr 1fr}.hv2-subjects,.hv2-cta{grid-column:1/-1}.hv2-cta{font-size:1.08rem}}
+    </style>
+    <script id="study-home-v2-js">
+    (function(){
+      function off(){try{return localStorage.getItem("STUDY_HOME_V2")==="0"||/[?&]home_v2=0/.test(location.search);}catch(e){return false;}}
+      var SUBJECTS=[{k:"mech",label:"기계",tab:"concept",cta:"기계 본풀이 바로 시작"},{k:"ncs",label:"NCS",tab:"quiz",cta:"NCS 문제 바로 시작"},{k:"mech2",label:"기계 보강",tab:"quiz",cta:"오늘 틀린 것·취약 개념 보강"},{k:"law",label:"법령",tab:"concept",cta:"법령 조문 바로 보기"}];
+      var GROUPS=[{k:"concept",label:"개념·검색"},{k:"quiz",label:"문제·복습"},{k:"exam2027",label:"2027 실전"}];
+      function recommended(){var h=new Date().getHours();if(h>=9&&h<12)return "ncs";if(h>=13&&h<18)return "mech";if(h>=22||h<1)return "mech2";return "mech";}
+      function saved(){try{return localStorage.getItem("study_home_subject")||"";}catch(e){return "";}}
+      function recent(){try{var a=JSON.parse(localStorage.getItem("study_home_recent")||"[]");return Array.isArray(a)?a.slice(0,2):[];}catch(e){return [];}}
+      function pushRecent(k){try{var a=recent().filter(function(x){return x!==k;});a.unshift(k);localStorage.setItem("study_home_recent",JSON.stringify(a.slice(0,2)));}catch(e){}}
+      var cur=saved()||recommended();
+      if(!SUBJECTS.some(function(s){return s.k===cur;}))cur=recommended();
+      function render(){
+        var root=document.getElementById("homeV2");if(!root)return;
+        if(off()){root.hidden=true;return;}
+        root.hidden=false;
+        var rec=recommended();
+        root.querySelector(".hv2-subjects").innerHTML=SUBJECTS.map(function(s){
+          return '<button type="button" class="hv2-sub'+(s.k===cur?" on":"")+'" data-hv2-sub="'+s.k+'" aria-selected="'+(s.k===cur)+'">'+s.label+(s.k===rec?'<span class="rec">지금 추천</span>':"")+"</button>";
+        }).join("");
+        var s=SUBJECTS.filter(function(x){return x.k===cur;})[0];
+        document.getElementById("homeV2Cta").textContent=s.cta+" →";
+        var recTools=recent().length?recent():["concept","quiz"];
+        root.querySelector(".hv2-recent").innerHTML=recTools.map(function(k){
+          var g=GROUPS.filter(function(x){return x.k===k;})[0]||GROUPS[0];
+          return '<button type="button" class="hv2-tool" data-hv2-tab="'+g.k+'">최근 · '+g.label+"</button>";
+        }).join("");
+        root.querySelector(".hv2-groups").innerHTML=GROUPS.map(function(g){
+          return '<button type="button" class="hv2-tool" data-hv2-tab="'+g.k+'">더보기 · '+g.label+"</button>";
+        }).join("");
+      }
+      function goTab(k){pushRecent(k);if(window.homeTab)window.homeTab(k);render();}
+      function wire(){
+        var root=document.getElementById("homeV2");if(!root||root.getAttribute("data-wired")==="1")return;
+        root.setAttribute("data-wired","1");
+        root.addEventListener("click",function(e){
+          var b=e.target&&e.target.closest?e.target.closest("button"):null;if(!b)return;
+          if(b.hasAttribute("data-hv2-sub")){cur=b.getAttribute("data-hv2-sub");try{localStorage.setItem("study_home_subject",cur);}catch(err){}render();return;}
+          if(b.hasAttribute("data-hv2-tab")){goTab(b.getAttribute("data-hv2-tab"));return;}
+          if(b.id==="homeV2Cta"){var s=SUBJECTS.filter(function(x){return x.k===cur;})[0];goTab(s.tab);}
+        });
+        document.addEventListener("keydown",function(e){
+          var home=document.getElementById("view-home");
+          if(!home||home.hidden||off())return;
+          var tag=(e.target&&e.target.tagName)||"";
+          if(tag==="INPUT"||tag==="TEXTAREA"||e.metaKey||e.ctrlKey||e.altKey)return;
+          var i=["1","2","3","4"].indexOf(e.key);
+          if(i>=0){cur=SUBJECTS[i].k;try{localStorage.setItem("study_home_subject",cur);}catch(err){}render();}
+        });
+        render();
+      }
+      window.STUDY_HOME_V2={render:render,recommended:recommended,subjects:SUBJECTS};
+      if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",wire);else wire();
+    })();
+    </script>
+    <!-- 261222-STUDY-UX-1SCR1: 1화면 약점 확인. 단일 버튼, 명료체, 압박 문구 없음.
+         STUDY_WEAK_1SCR_V1=0 (localStorage 또는 ?weak_1scr=0) 이면 이 카드만 숨는다. -->
+    <div id="homeWeak1Scr">
+      <button type="button" id="homeWeak1ScrBtn">
+        <b>오늘의 약점 확인 5~10문제</b>
+        <span>약점 개념 2줄을 본다. 확인 문제를 푼다. 오답 이유 1줄을 읽는다.</span>
+      </button>
+    </div>
+    <style id="study-weak-1scr-css">
+    #homeWeak1Scr{margin:12px 0 4px;box-sizing:border-box;max-width:100%}
+    #homeWeak1Scr[hidden]{display:none}
+    #homeWeak1ScrBtn{box-sizing:border-box;width:100%;max-width:100%;min-height:56px;border:1px solid var(--line,#e5e2da);border-radius:14px;background:var(--card,#fff);color:inherit;font:inherit;text-align:left;cursor:pointer;padding:12px 14px;display:grid;gap:3px}
+    #homeWeak1ScrBtn b{font-size:1rem;font-weight:900;overflow-wrap:anywhere}
+    #homeWeak1ScrBtn span{font-size:.85rem;color:var(--muted,#6b675e);line-height:1.45;overflow-wrap:anywhere}
+    </style>
+    <script id="study-weak-1scr-js">
+    (function(){
+      function off(){try{return localStorage.getItem("STUDY_WEAK_1SCR_V1")==="0"||/[?&]weak_1scr=0/.test(location.search);}catch(e){return false;}}
+      function wire(){
+        var root=document.getElementById("homeWeak1Scr");if(!root)return;
+        if(off()){root.hidden=true;return;}
+        var btn=document.getElementById("homeWeak1ScrBtn");if(!btn||btn.getAttribute("data-wired")==="1")return;
+        btn.setAttribute("data-wired","1");
+        btn.addEventListener("click",function(){
+          if(window.homeTab)window.homeTab("quiz");
+          var host=document.getElementById("homeWeakTop3");
+          if(host&&host.scrollIntoView){try{host.scrollIntoView({block:"start",behavior:"auto"});}catch(e){}}
+        });
+      }
+      if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",wire);else wire();
+    })();
+    </script>
+    <div id="homeStudyProgress" style="margin-top:14px"></div>
+    <div class="sect"><span class="t">오늘의 진도</span><span class="grow"></span><span class="n" id="homePlanMeta"></span></div>
+    <div id="homePlan"></div>
+
+    <div id="homeTabs" role="tablist" aria-label="홈 메뉴">
+      <button type="button" class="htab on" role="tab" aria-selected="true" data-htab="home">홈</button>
+      <button type="button" class="htab" role="tab" aria-selected="false" data-htab="concept">개념</button>
+      <button type="button" class="htab" role="tab" aria-selected="false" data-htab="quiz">문제풀기</button>
+      <button type="button" class="htab" role="tab" aria-selected="false" data-htab="exam2027">2027 실전</button>
+    </div>
+
+    <div class="home-pane" id="homePaneConcept" data-pane="concept" hidden>
+      <div class="continue" style="padding:9px 12px;box-shadow:none;background:var(--soft);margin-top:4px">
+        <input id="uniQ" placeholder="단원·개념·조문·면접을 한 번에 찾아요" style="flex:1;border:0;background:transparent;font:inherit;outline:none;min-width:0" enterkeyhint="search">
+        <button class="btn sm primary" data-act="uni-search" style="border-radius:6px">찾기</button></div>
+      <div id="uniRes" style="margin-top:10px"></div>
+      <div class="quick" id="homeQuick"></div>
+      <div id="homeLive"></div>
+      <div id="homeYesterday"></div>
+      <div class="sect"><span class="t">이어서 보기</span><span class="grow"></span><span class="n" id="homeLastMeta"></span></div>
+      <div id="homeLast"></div>
+    </div>
+
+    <div class="home-pane" id="homePaneQuiz" data-pane="quiz" hidden>
+      <div id="homeFsrsBadge" style="margin-top:4px"></div>
+      <div id="homeReview"></div>
+      <div id="homeWeakTop3" style="margin-top:14px"></div>
+      <div id="homeQbankCard" style="margin-top:14px"></div>
+      <div id="homePilot"></div>
+      <div class="sect"><span class="t">내 실력</span><span class="grow"></span><span class="n" id="homeStatsMeta"></span></div>
+      <div id="homeStats"></div>
+    </div>
+
+    <div class="home-pane" id="homePane2027" data-pane="exam2027" hidden>
+      <div id="homeTraps2027" style="margin-top:4px"></div>
+    </div>
+  </section>
+
+  <style id="study-home-tabs-261220">
+  #homeTabs{display:flex;gap:6px;margin:18px 0 10px;padding:4px;border-radius:14px;background:var(--soft,#f1efe9);border:1px solid var(--line,#e5e2da)}
+  #homeTabs .htab{flex:1;border:0;background:transparent;font:inherit;font-size:.8rem;font-weight:800;color:var(--muted,#6b675e);padding:8px 3px;border-radius:11px;cursor:pointer;min-height:44px;line-height:1.2;max-width:100%;white-space:nowrap}
+  #homeTabs .htab.on{background:var(--card,#fff);color:var(--accent-ink,#1a1915);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+  .home-pane[hidden]{display:none}
+  </style>
+  <script id="study-home-tabs-js-261220">
+  /* 261220-SHOME1: 홈 3탭 — 화면만 나눌 뿐 각 카드의 렌더 함수는 그대로 쓴다. */
+  (function () {
+    function homeTab(k) {
+      var map = { concept: "homePaneConcept", quiz: "homePaneQuiz", exam2027: "homePane2027" };
+      /* 261221-STUDY-UI1: 홈 탭은 오늘 학습·진도·D-day 카드만 보여 주고 아래 패널을 모두 접는다 */
+      if (k !== "home" && !map[k]) k = "home";
+      Object.keys(map).forEach(function (x) {
+        var p = document.getElementById(map[x]);
+        if (p) p.hidden = (x !== k);
+      });
+      var bar = document.getElementById("homeTabs");
+      if (bar) Array.prototype.forEach.call(bar.querySelectorAll(".htab"), function (b) {
+        var on = b.getAttribute("data-htab") === k;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      window.HOME_TAB = k;
+      /* 탭을 누르면 그 탭 내용 첫머리가 화면 위로 오게 — 긴 홈에서도 바뀐 게 바로 보이게 */
+      if (bar && bar.scrollIntoView) {
+        try { bar.scrollIntoView({ block: "start", behavior: "auto" }); } catch (e) {}
+      }
+      return k;
+    }
+    window.homeTab = homeTab;
+    function wire() {
+      var bar = document.getElementById("homeTabs");
+      if (!bar || bar.getAttribute("data-wired") === "1") return;
+      bar.setAttribute("data-wired", "1");
+      bar.addEventListener("click", function (e) {
+        var b = e.target && e.target.closest ? e.target.closest(".htab") : null;
+        if (!b) return;
+        e.preventDefault();
+        homeTab(b.getAttribute("data-htab"));
+      });
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wire);
+    else wire();
+  })();
+  </script>

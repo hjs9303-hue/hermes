@@ -1,0 +1,137 @@
+{
+ "deck": "study-plan-12w",
+ "versions": [
+  {
+   "op": "set_text",
+   "target": "s1:title",
+   "deck_level": null,
+   "changed_regions": [
+    "s1:title"
+   ],
+   "unchanged_regions": 14,
+   "region_changed_detail": {
+    "text": [
+     "12주 안에 필기 끝내기",
+     "12주 안에 필기 한 번에 끝내기"
+    ]
+   },
+   "before_hash": "ef6587e3e667500f",
+   "after_hash": "c4fc5d28545c6b7c",
+   "version": 2,
+   "from_version": 1,
+   "deck": "study-plan-12w",
+   "request": {
+    "op": "set_text",
+    "region": "s1:title",
+    "value": "12주 안에 필기 한 번에 끝내기",
+    "deck": "study-plan-12w"
+   },
+   "who": "pickle_2",
+   "note": "표지 제목을 실제 계획서 말투로 바꿈",
+   "at": "2026-12-17T21:24:49+09:00",
+   "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v2/index.html",
+   "ok": true
+  },
+  {
+   "op": "set_item",
+   "target": "s2:bullets",
+   "deck_level": null,
+   "changed_regions": [
+    "s2:bullets"
+   ],
+   "unchanged_regions": 14,
+   "region_changed_detail": {
+    "items": [
+     [
+      "NCS 의사소통·수리·문제해결 — 5주",
+      "전공(철도차량·신호·운전이론) — 5주",
+      "법령(도시철도법·철도안전법) — 2주",
+      "매주 일요일 오답 100제 다시 풀기"
+     ],
+     [
+      "NCS 의사소통·수리·문제해결 — 5주",
+      "전공(철도차량·신호·운전이론) — 5주",
+      "법령(도시철도법·철도안전법) — 2주",
+      "매주 일요일 오답 50제만 다시 풀기"
+     ]
+    ]
+   },
+   "before_hash": "c4fc5d28545c6b7c",
+   "after_hash": "921e173e587c0783",
+   "version": 3,
+   "from_version": 2,
+   "deck": "study-plan-12w",
+   "request": {
+    "op": "set_item",
+    "region": "s2:bullets",
+    "index": 3,
+    "value": "매주 일요일 오답 50제만 다시 풀기",
+    "deck": "study-plan-12w"
+   },
+   "who": "pickle_2",
+   "note": "복습 분량을 100제에서 50제로 줄임",
+   "at": "2026-12-17T21:24:50+09:00",
+   "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v3/index.html",
+   "ok": true
+  },
+  {
+   "op": "tone",
+   "target": "s3:note",
+   "deck_level": null,
+   "changed_regions": [
+    "s3:note"
+   ],
+   "unchanged_regions": 14,
+   "region_changed_detail": {
+    "tone": [
+     "plain",
+     "accent"
+    ]
+   },
+   "before_hash": "921e173e587c0783",
+   "after_hash": "9a2b733e31231336",
+   "version": 4,
+   "from_version": 3,
+   "deck": "study-plan-12w",
+   "request": {
+    "op": "tone",
+    "region": "s3:note",
+    "value": "accent",
+    "deck": "study-plan-12w"
+   },
+   "who": "pickle_2",
+   "note": "새벽 블록 설명을 포인트색으로 올림",
+   "at": "2026-12-17T21:24:50+09:00",
+   "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v4/index.html",
+   "ok": true
+  },
+  {
+   "op": "set_style",
+   "target": "",
+   "deck_level": {
+    "style": [
+     "study-paper",
+     "shift-night"
+    ]
+   },
+   "changed_regions": [],
+   "unchanged_regions": 15,
+   "region_changed_detail": {},
+   "before_hash": "9a2b733e31231336",
+   "after_hash": "9a2b733e31231336",
+   "version": 5,
+   "from_version": 4,
+   "deck": "study-plan-12w",
+   "request": {
+    "op": "set_style",
+    "value": "shift-night",
+    "deck": "study-plan-12w"
+   },
+   "who": "pickle_2",
+   "note": "카탈로그에서 근무표 밤 스타일 고름",
+   "at": "2026-12-17T21:24:50+09:00",
+   "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v5/index.html",
+   "ok": true
+  }
+ ]
+}

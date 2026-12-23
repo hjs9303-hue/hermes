@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_10_06" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#DC2626"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#DC2626"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">기계·열유체 06/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_10_06</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">카르노·오토 P-V / T-s</text>
+  <text x="28" y="102" font-size="13" fill="#475569">카르노(이상 최대효율)와 오토(가솔린·정적) 사이클 선도 비교</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <rect x="44" y="144" width="340" height="252" rx="12" fill="#F8FAFC" stroke="#FECACA" stroke-width="1.5"/>
+        <text x="214" y="174" text-anchor="middle" font-size="14" font-weight="700" fill="#B91C1C">카르노 (T-s 선도)</text>
+        <line x1="94" y1="354" x2="344" y2="354" stroke="#334155" stroke-width="1.8"/>
+        <line x1="94" y1="354" x2="94" y2="194" stroke="#334155" stroke-width="1.8"/>
+        <rect x="148" y="220" width="140" height="96" fill="#FEE2E2" stroke="#DC2626" stroke-width="2.5"/>
+        <text x="218" y="212" text-anchor="middle" font-size="11" fill="#991B1B">등온 흡열(T₁)</text>
+        <text x="218" y="334" text-anchor="middle" font-size="11" fill="#991B1B">등온 방열(T₂)</text>
+        <text x="214" y="382" text-anchor="middle" font-size="11.5" fill="#475569">직사각형 = 이론상 최대효율</text>
+
+        <rect x="416" y="144" width="340" height="252" rx="12" fill="#F8FAFC" stroke="#BFDBFE" stroke-width="1.5"/>
+        <text x="586" y="174" text-anchor="middle" font-size="14" font-weight="700" fill="#1D4ED8">오토 (P-V 선도)</text>
+        <line x1="466" y1="354" x2="716" y2="354" stroke="#334155" stroke-width="1.8"/>
+        <line x1="466" y1="354" x2="466" y2="194" stroke="#334155" stroke-width="1.8"/>
+        <path d="M 526 292 L 526 212 Q 600 264 676 300 L 676 336 Q 596 322 526 292 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="2.5"/>
+        <text x="518" y="254" text-anchor="end" font-size="11" font-weight="700" fill="#1E40AF">정적</text>
+        <text x="684" y="324" font-size="11" font-weight="700" fill="#1E40AF">정적</text>
+        <text x="586" y="382" text-anchor="middle" font-size="11.5" fill="#475569">불꽃점화(가솔린) · 압축비(ε)↑</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 동일 압축비에서는 오토 > 사바테 > 디젤 순으로 효율이 높음</text>
+</svg>

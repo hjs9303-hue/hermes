@@ -1,0 +1,30 @@
+<script id="df-toggle-js">
+(function(){
+  var KEY = 'dfNoticeOpenV1'; var _tries = 0; var _open = null; var _bindT = null, _bindQ = false; /* 261221-MD0047C 재시도는 한 사슬만 */ // 261220-MD2320D 지금 접기펴기 상태 기억 // 261220-MD2119E 늦은 버튼 재시도
+  function bind(){ /* 261220-MD2000C 새로고침으로 요소가 갈려도 다시 붙어요 */
+    var wrap = document.getElementById('df-wrap'), btn = document.getElementById('df-toggle');
+    if (!wrap || !btn) { if (_bindT) return; if (_tries++ < 20) _bindT = setTimeout(function(){ _bindT = null; bind(); }, 500); return; } _tries = 0; if (_bindT) { clearTimeout(_bindT); _bindT = null; } /* 261221-MD0047C */ // 261220-MD2119E
+    function paint(open){ // 261220-MD2136D 상태 입히기를 먼저 정의해 갈린 줄도 붙여요
+      var w = document.getElementById('df-wrap') || wrap, b = document.getElementById('df-toggle') || btn; // 261220-MD2024E 쓸 때마다 새 요소
+      w.setAttribute('data-df-open', open ? '1' : '0');
+      b.setAttribute('aria-expanded', open ? 'true' : 'false');
+      b.textContent = open ? '접기' : '펴기';
+    }
+    if (_open === null) { var saved = '0'; try { saved = localStorage.getItem(KEY) || '0'; } catch(e) {} _open = saved === '1'; } // 261220-MD2320D 저장 실패해도 새로고침마다 접지 않아요
+    paint(_open);            /* 기본은 접힘, 펼친 상태를 기억한 경우에만 편다 */
+    function toggle(open){
+      _open = open; // 261220-MD2320D
+      paint(open);
+      try { localStorage.setItem(KEY, open ? '1' : '0'); } catch(e) {}
+    }
+    function bindEl(){ var el = document.getElementById('data-freshness'); if (el && !el.dataset.dfBound) { el.dataset.dfBound = '1'; el.addEventListener('click', function(){ var w = document.getElementById('df-wrap'); if (w && w.getAttribute('data-df-open') !== '1') toggle(true); }); } } // 261220-MD2136D 갈린 신선도 줄에도 다시 붙어요
+    if (btn.dataset.dfBound) { paint(_open); bindEl(); return; } // 261220-MD2320D 버튼이 그대로여도 지금 상태로 다시 입혀요
+    btn.dataset.dfBound = '1';
+    btn.addEventListener('click', function(){ toggle((document.getElementById('df-wrap') || wrap).getAttribute('data-df-open') !== '1'); }); // 261220-MD2024E
+    bindEl();
+  }
+  bind();
+  window.addEventListener('kr:soft-refresh', function(){ if (_bindQ) return; _bindQ = true; setTimeout(function(){ _bindQ = false; _tries = 0; bind(); }, 0); }); /* 261221-MD0047C */ /* 261220-MD2000C */ /* 261221-MD0012A 재시도를 다 써도 늦게 나타난 접기 버튼에 다시 붙어요 */
+})();
+</script>
+<!-- 261220-MD2000C -->

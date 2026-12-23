@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>성장 · 만다라트 & 목실감</title>
+<link rel="stylesheet" href="/static/css/hermes-paper-ui.css">
+<style>
+  :root{
+    --bg:#faf9f6; --surface:#ffffff; --line:#e7e5de; --ink:#1c1d1a; --muted:#6f7069;
+    --accent:#1f5f46; --accent-soft:#ebf3ef; --warn:#9a5b13; --radius:14px;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  body{
+    margin:0; background:#ecebe5; color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+    display:flex; justify-content:center; padding:16px 0 32px;
+  }
+  .phone{
+    width:390px; min-height:844px; background:var(--bg);
+    border-radius:28px; box-shadow:0 16px 48px rgba(0,0,0,.10);
+    overflow:hidden; display:flex; flex-direction:column; position:relative;
+    border:1px solid rgba(0,0,0,.06);
+  }
+  header{
+    padding:20px 20px 12px; display:flex; align-items:flex-end; justify-content:space-between;
+    border-bottom:1px solid var(--line); background:var(--bg);
+  }
+  header .title{font-size:20px; font-weight:700; letter-spacing:-0.4px;}
+  header .sub{font-size:12px; color:var(--muted); margin-top:2px;}
+  .streak{
+    font-size:12px; font-weight:600; color:var(--accent);
+    background:var(--accent-soft); padding:5px 10px; border-radius:99px;
+    display:flex; align-items:center; gap:5px;
+  }
+  main{flex:1; padding:16px 18px 88px; overflow-y:auto;}
+  .panel{display:none;}
+  .panel.active{display:block;}
+  .card{
+    background:var(--surface); border:1px solid var(--line);
+    border-radius:var(--radius); padding:16px 18px; margin-bottom:12px;
+  }
+  .card-label{
+    font-size:11px; font-weight:600; color:var(--muted);
+    letter-spacing:0.4px; margin-bottom:6px; display:flex; justify-content:space-between;
+  }
+  textarea{
+    width:100%; border:none; resize:none; background:transparent;
+    font:inherit; font-size:14.5px; line-height:1.5; color:var(--ink);
+    outline:none; min-height:42px;
+  }
+  textarea::placeholder{color:#a8a9a1;}
+  .cta{
+    width:100%; min-height:46px; border:none; border-radius:12px; padding:13px;
+    background:var(--accent); color:#fff; font-size:14.5px; font-weight:600;
+    cursor:pointer; margin-top:4px;
+  }
+  .cta:active{opacity:.9;}
+  .saved-note{font-size:12px; color:var(--accent); text-align:center; margin-top:8px; min-height:16px;}
+
+  /* Quick links row */
+  .chips{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;}
+  .chip{
+    font-size:12px; color:var(--ink); background:#f2f1ec;
+    border:1px solid var(--line); border-radius:99px; padding:5px 10px;
+    text-decoration:none; font-weight:500;
+  }
+
+  /* Mandalart 3x3 overview */
+  .mandala-grid{
+    display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:6px;
+  }
+  .mcell{
+    aspect-ratio:1/1; background:var(--surface); border:1px solid var(--line);
+    border-radius:12px; padding:10px 8px; display:flex; flex-direction:column;
+    justify-content:space-between; cursor:pointer; text-align:left;
+  }
+  .mcell.center{
+    background:var(--accent); color:#fff; border-color:var(--accent); cursor:default;
+  }
+  .mcell .mtitle{font-size:13px; font-weight:700; letter-spacing:-0.2px;}
+  .mcell .mmeta{font-size:10.5px; color:var(--muted);}
+  .mcell.center .mmeta{color:rgba(255,255,255,.78);}
+  .mbar{height:3px; background:#eceae3; border-radius:99px; overflow:hidden; margin-top:6px;}
+  .mbar span{display:block; height:100%; background:var(--accent); border-radius:99px;}
+
+  /* Detail sheet inside mandalart */
+  .sheet{
+    margin-top:12px; background:var(--surface); border:1px solid var(--line);
+    border-radius:var(--radius); padding:14px 16px;
+  }
+  .sheet-head{display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;}
+  .sheet-head h3{margin:0; font-size:15px;}
+  .action-item{
+    display:flex; align-items:center; gap:9px; padding:8px 0;
+    border-bottom:1px solid #f0efe9; font-size:13.5px; cursor:pointer;
+  }
+  .action-item:last-child{border-bottom:none;}
+  .chk{
+    width:17px; height:17px; border-radius:5px; border:1.5px solid #b9bab1;
+    display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;
+  }
+  .chk.done{background:var(--accent); border-color:var(--accent); color:#fff;}
+  .done-text{color:var(--muted); text-decoration:line-through;}
+
+  /* Weekly bars */
+  .week-row{display:flex; align-items:flex-end; gap:10px; height:96px; padding:12px 4px 4px;}
+  .wcol{flex:1; display:flex; flex-direction:column; align-items:center; gap:5px; font-size:11px; color:var(--muted);}
+  .wbar-bg{width:100%; max-width:28px; height:64px; background:#efeee8; border-radius:6px; display:flex; align-items:flex-end; overflow:hidden;}
+  .wbar-fill{width:100%; background:var(--accent); border-radius:6px;}
+
+  /* Bottom tab bar */
+  nav{
+    position:absolute; left:0; right:0; bottom:0; height:66px;
+    background:rgba(250,249,246,.96); border-top:1px solid var(--line);
+    display:flex; align-items:center; justify-content:space-around; padding-bottom:6px;
+    backdrop-filter:blur(8px);
+  }
+  nav button{
+    background:none; border:none; color:var(--muted); font:inherit; font-size:11px; font-weight:600;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; cursor:pointer; min-height:44px; min-width:44px; padding:6px 14px;
+  }
+  nav button.active{color:var(--accent);}
+  nav svg{width:20px; height:20px; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round;}
+</style>
+</head>
+<body>
+<div class="phone">
+  <header>
+    <div>
+      <div class="title">성장 노트</div>
+      <div class="sub">2026년 12월 23일 (수) · 목실감 · 만다라트</div>
+    </div>
+    <div class="streak" id="streakBadge">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+      <span>연속 12일</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: 목실감 -->
+    <section class="panel active" id="tab-today">
+      <div class="card">
+        <div class="card-label"><span>목표 · 오늘 단 하나</span><span>01</span></div>
+        <textarea id="inGoal" placeholder="오늘 꼭 해낼 한 줄을 적어 주세요.">주주야비휴휴 패턴 확인하고 운동 1세션 마치기</textarea>
+      </div>
+      <div class="card">
+        <div class="card-label"><span>실천 · 실제로 한 일</span><span>02</span></div>
+        <textarea id="inAction" placeholder="결과가 남는 행동을 간단히 기록해요.">GitHub OSS 알짜 흡수 정리 + 중복 티켓 0건 달성</textarea>
+      </div>
+      <div class="card">
+        <div class="card-label"><span>감사 · 오늘의 한 줄</span><span>03</span></div>
+        <textarea id="inGrat" placeholder="작게라도 고마웠던 순간을 남겨요.">바쁜 와중에도 방향이 또렷하게 잡힌 하루</textarea>
+      </div>
+      <button class="cta" id="saveBtn">오늘 목실감 저장</button>
+      <div class="saved-note" id="savedNote"></div>
+
+      <div class="card" style="margin-top:12px;">
+        <div class="card-label"><span>연결된 내 앱</span><span>바로가기</span></div>
+        <div class="chips">
+          <a class="chip" href="/health.html">건강</a>
+          <a class="chip" href="/invest.html">투자</a>
+          <a class="chip" href="/study.html">공부</a>
+          <a class="chip" href="/shift.html">교번</a>
+          <a class="chip" href="/music.html">음악</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: 만다라트 -->
+    <section class="panel" id="tab-mandala">
+      <div class="card-label" style="padding:0 2px;"><span>9×9 핵심 목표표 (칸을 눌러 실천 항목 체크)</span><span>8영역</span></div>
+      <div class="mandala-grid" id="mandalaGrid"></div>
+      <div class="sheet" id="detailSheet"></div>
+    </section>
+
+    <!-- TAB 3: 주간 회고 -->
+    <section class="panel" id="tab-review">
+      <div class="card">
+        <div class="card-label"><span>이번 주 목실감 기록</span><span>5 / 7일</span></div>
+        <div class="week-row">
+          <div class="wcol"><div class="wbar-bg"><div class="wbar-fill" style="height:100%"></div></div>월</div>
+          <div class="wcol"><div class="wbar-bg"><div class="wbar-fill" style="height:100%"></div></div>화</div>
+          <div class="wcol"><div class="wbar-bg"><div class="wbar-fill" style="height:70%"></div></div>수</div>
+          <div class="wcol"><div class="wbar-bg"><div class="wbar-fill" style="height:0%"></div></div>목</div>
+          <div class="wcol"><div class="wbar-bg"><div class="wbar-fill" style="height:0%"></div></div>금</div>
+          <div class="wcol"><div class="wbar-bg"><div class="wbar-fill" style="height:0%"></div></div>토</div>
+          <div class="wcol"><div class="wbar-bg"><div class="wbar-fill" style="height:0%"></div></div>일</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-label"><span>이번 주 3줄 회고 (자동 초안)</span><span>월요일 갱신</span></div>
+        <div style="font-size:13.5px; line-height:1.65; color:var(--ink);">
+          · 유지한 것: OSS 흡수·중복 통합으로 시스템 복잡도가 낮아짐<br>
+          · 집중할 것: 교대근무(`주주야비휴휴`)에 맞춘 운동·수면 리듬<br>
+          · 다음 주 한 줄: 가족 공부 목표(`2027-05-15`) FSRS 복습 루틴 안착
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav>
+    <button class="active" data-tab="today">
+      <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      <span>목실감</span>
+    </button>
+    <button data-tab="mandala">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      <span>만다라트</span>
+    </button>
+    <button data-tab="review">
+      <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg>
+      <span>회고</span>
+    </button>
+  </nav>
+</div>
+
+<script>
+const PILLARS = [
+  { id:'health', name:'건강·운동', link:'/health.html', items:['openGym 주 4회 로테이션','검진·인바디 분기 기록','고단백 식단 주 5회','스트레칭 10분'] },
+  { id:'invest', name:'투자·자산', link:'/invest.html', items:['5/20/40/200선 점검','READ_ONLY 원칙 유지','월별 MDD·배당 확인','충동매매 0건'] },
+  { id:'study',  name:'가족·공부', link:'/study.html',  items:['2027-05-15 일정 관리','FSRS 오답 매일 15분','기계의 진리 단원 마무리','부산교통공사 자료 집중'] },
+  { id:'shift',  name:'교대·리듬', link:'/shift.html',  items:['주주야비휴휴 수면 고정','야간 전 낮잠 90분','비번 날 가벼운 회복','출퇴근 오류 0건'] },
+  { id:'CENTER', name:'5년형\n단단한 삶', isCenter:true },
+  { id:'n100',   name:'N100·자동화', link:'/', items:['0토큰 감지기 상시 유지','중복 통합·빼기 우선','restic 증분 백업 검증','복잡도 상한 유지'] },
+  { id:'music',  name:'음악·휴식', link:'/music.html', items:['퇴근길 플레이리스트','Navidrome NAS 연동','주말 무스크린 2시간','독서 20분'] },
+  { id:'family', name:'가정·관계', link:'/', items:['감사 한 줄 매일 표현','주말 데이트 1회','집안일 루틴 자동화','부모님 안부'] },
+  { id:'habit',  name:'절제·습관', link:'/', items:['목실감 저녁 10초 기록','불필요 구독 0건','아침 물 1잔','수면 전 30분 휴대폰 내려놓기'] },
+];
+
+const state = JSON.parse(localStorage.getItem('growth_state_v1') || '{"done":{}}');
+let selected = 'health';
+
+function renderMandala(){
+  const grid = document.getElementById('mandalaGrid');
+  grid.innerHTML = '';
+  PILLARS.forEach(p => {
+    const btn = document.createElement('button');
+    btn.className = 'mcell' + (p.isCenter ? ' center' : '');
+    if(p.isCenter){
+      btn.innerHTML = `<div class="mtitle" style="white-space:pre-line">${p.name}</div><div class="mmeta">2026~2031</div>`;
+    } else {
+      const doneN = p.items.filter((_,i) => state.done[`${p.id}_${i}`]).length;
+      const pct = Math.round((doneN / p.items.length) * 100);
+      btn.style.borderColor = (p.id === selected) ? 'var(--accent)' : 'var(--line)';
+      btn.innerHTML = `
+        <div class="mtitle">${p.name}</div>
+        <div>
+          <div class="mmeta">${doneN}/${p.items.length} 완료</div>
+          <div class="mbar"><span style="width:${pct}%"></span></div>
+        </div>`;
+      btn.onclick = () => { selected = p.id; renderMandala(); renderDetail(); };
+    }
+    grid.appendChild(btn);
+  });
+}
+
+function renderDetail(){
+  const p = PILLARS.find(x => x.id === selected);
+  const el = document.getElementById('detailSheet');
+  if(!p || p.isCenter) return;
+  el.innerHTML = `
+    <div class="sheet-head">
+      <h3>${p.name} 실천 항목</h3>
+      <a class="chip" href="${p.link}">앱 열기</a>
+    </div>
+    ${p.items.map((txt, i) => {
+      const key = `${p.id}_${i}`;
+      const d = !!state.done[key];
+      return `<div class="action-item" data-k="${key}">
+        <span class="chk ${d?'done':''}">${d?'✓':''}</span>
+        <span class="${d?'done-text':''}">${txt}</span>
+      </div>`;
+    }).join('')}
+  `;
+  el.querySelectorAll('.action-item').forEach(row => {
+    row.onclick = () => {
+      const k = row.dataset.k;
+      state.done[k] = !state.done[k];
+      localStorage.setItem('growth_state_v1', JSON.stringify(state));
+      renderMandala(); renderDetail();
+    };
+  });
+}
+
+document.querySelectorAll('nav button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('nav button').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    document.getElementById('tab-' + b.dataset.tab).classList.add('active');
+  };
+});
+
+document.getElementById('saveBtn').onclick = () => {
+  localStorage.setItem('growth_today_v1', JSON.stringify({
+    g: document.getElementById('inGoal').value,
+    a: document.getElementById('inAction').value,
+    gr: document.getElementById('inGrat').value,
+  }));
+  const note = document.getElementById('savedNote');
+  note.textContent = '저장했어요 (로컬 시안)';
+  setTimeout(() => note.textContent = '', 2000);
+};
+
+renderMandala();
+renderDetail();
+</script>
+
+<script>fetch("./life_rhythm_core.json").then(r=>r.ok?r.json():null).then(d=>{if(d)window.__LIFE_RHYTHM_CORE__=d;}).catch(()=>{});fetch("./app_core.json").then(r=>r.ok?r.json():null).then(d=>{if(d)window.__APP_CORE__=d;}).catch(()=>{});</script>
+</body>
+</html>

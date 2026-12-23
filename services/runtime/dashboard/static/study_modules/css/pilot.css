@@ -1,0 +1,24 @@
+/* pilot.css — 공부앱 합격 효율 5선 카드 (261219-907) */
+#homePilot{margin:8px 0 4px}
+.hp-card{border:1px solid var(--line);border-radius:16px;background:var(--card);padding:14px 14px 12px;max-width:100%;overflow:hidden}
+.hp-kick{font-size:.78rem;letter-spacing:.02em;color:var(--accent-ink,#B4543A);font-weight:800;margin-bottom:8px}
+.hp-tasks{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.hp-task{flex:1 1 0;min-width:88px;border:1px solid var(--line);background:var(--soft);border-radius:10px;
+  padding:8px 6px;font:inherit;font-size:.84rem;font-weight:700;color:var(--ink);cursor:pointer}
+.hp-task b{display:block;font-size:1.05rem;margin-top:2px}
+.hp-go{width:100%;padding:11px 10px;font-weight:800;border-radius:10px}
+.hp-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.hp-lab{font-size:.78rem;font-weight:800;color:var(--muted);flex:0 0 auto;min-width:64px}
+.hp-val{font-size:.84rem;font-weight:700;color:var(--ink);flex:1 1 120px;min-width:0;word-break:keep-all}
+.hp-val.sm{font-weight:500;color:var(--muted);font-size:.8rem}
+.hp-row .btn{flex:0 0 auto}
+.hp-trap{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.hp-trap summary{font-size:.82rem;font-weight:800;color:var(--ink);cursor:pointer}
+.hp-trap-list{margin-top:8px;max-height:320px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.hp-trap-it{padding:8px 2px;border-bottom:1px dashed var(--line);font-size:.82rem;line-height:1.5}
+.hp-trap-it b{display:block;font-size:.8rem;color:var(--accent-ink,#B4543A)}
+.hp-trap-it em{display:inline-block;margin-left:4px;font-style:normal;font-weight:800;font-size:.78rem;padding:1px 7px;border-radius:999px}
+.hp-o{background:#e7f4ea;color:#1f6b33}
+.hp-x{background:#fdecea;color:#b3261e}
+.hp-why{font-size:.78rem;color:var(--muted);margin-top:2px}
+@media (max-width:390px){.hp-task{min-width:78px}}

@@ -1,0 +1,89 @@
+/* muse2 투자·성장·뉴스·설정 탭 디자인 갈아엎기 (2026-12-13)
+   그림 도식화를 좋아하는 지우님 취향 반영: 탭마다 흐름 그림을 맨 위에 둔다. */
+:root{
+  --rd-ink:#1A1915;--rd-muted:#6B6860;--rd-line:#E6E2D8;--rd-paper:#FAF9F5;
+  --rd-invest:#2F5D8C;--rd-growth:#2D6A4F;--rd-news:#B95F3F;--rd-settings:#5B4A8A;
+}
+#tab-charts,#tab-investment{--rd:var(--rd-invest);--rd-soft:#EEF3F9}
+#tab-fitness{--rd:var(--rd-growth);--rd-soft:#EDF4EF}
+#tab-briefing{--rd:var(--rd-news);--rd-soft:#FBF1EC}
+#tab-settings{--rd:var(--rd-settings);--rd-soft:#F1EEF8}
+#tab-charts,#tab-investment,#tab-briefing,#tab-fitness,#tab-settings{
+  color:var(--rd-ink)}
+#tab-charts .card,#tab-investment .card,#tab-briefing .card,
+#tab-fitness .card,#tab-settings .card,
+#tab-charts .settings-card,#tab-settings .settings-card,
+#tab-fitness .metric-card,#tab-charts .metric-card{
+  background:#fff!important;border:1px solid var(--rd-line)!important;
+  border-radius:18px!important;box-shadow:0 2px 10px rgba(26,25,21,.05)!important;
+  padding:18px!important;margin-bottom:14px!important}
+#tab-charts .card-header,#tab-investment .card-header,#tab-briefing .card-header,
+#tab-fitness .card-header,#tab-settings .card-header{
+  font-size:1.02rem!important;font-weight:800!important;letter-spacing:-.02em;
+  color:var(--rd-ink)!important;margin-bottom:12px!important}
+#tab-charts button,#tab-investment button,#tab-briefing button,
+#tab-fitness button,#tab-settings button{
+  border-radius:999px!important;font-family:inherit}
+#tab-charts .btn-action,#tab-investment .btn-action,#tab-briefing .btn-action,
+#tab-fitness .btn-action,#tab-settings .btn-action,
+#tab-charts .pill-btn,#tab-briefing .pill-btn,#tab-settings .pill-btn{
+  border:1px solid var(--rd-line)!important;background:#fff!important;color:var(--rd-ink)!important;
+  padding:8px 14px!important;font-weight:700!important;min-height:38px}
+#tab-charts .btn-action:active,#tab-briefing .btn-action:active,
+#tab-fitness .btn-action:active,#tab-settings .btn-action:active{
+  background:var(--rd-soft)!important;border-color:var(--rd)!important}
+#tab-charts input,#tab-investment input,#tab-briefing input,
+#tab-fitness input,#tab-settings input,
+#tab-charts select,#tab-investment select,#tab-settings select,
+#tab-settings textarea{
+  border:1px solid var(--rd-line)!important;border-radius:12px!important;
+  background:var(--rd-paper)!important;color:var(--rd-ink)!important;
+  padding:10px 12px!important;font-family:inherit}
+#tab-charts table,#tab-investment table,#tab-settings table{
+  width:100%;border-collapse:collapse;font-size:.86rem}
+#tab-charts th,#tab-investment th,#tab-settings th{
+  text-align:left;color:var(--rd-muted);font-weight:700;padding:8px;
+  border-bottom:2px solid var(--rd-line)}
+#tab-charts td,#tab-investment td,#tab-settings td{
+  padding:8px;border-bottom:1px solid var(--rd-line)}
+.diagram-hero{
+  background:linear-gradient(135deg,var(--rd-soft),#fff 72%);
+  border:1px solid var(--rd-line);border-radius:20px;padding:20px 18px 14px;
+  margin-bottom:16px;box-shadow:0 2px 12px rgba(26,25,21,.05)}
+.diagram-hero .dh-kicker{font-size:.68rem;font-weight:800;letter-spacing:.08em;color:var(--rd)}
+.diagram-hero h2{font-size:1.35rem;line-height:1.25;margin:4px 0 4px;letter-spacing:-.03em;color:var(--rd-ink)}
+.diagram-hero p{font-size:.84rem;color:var(--rd-muted);line-height:1.55;margin:0 0 14px}
+.diagram-flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;align-items:stretch}
+.diagram-node{
+  position:relative;border:1.5px solid var(--rd)!important;background:#fff!important;
+  border-radius:16px!important;padding:14px 8px 11px!important;cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;gap:3px;min-height:104px;
+  color:var(--rd-ink)!important;text-align:center}
+.diagram-node+.diagram-node{margin-left:22px}
+.diagram-node+.diagram-node::before{
+  content:"→";position:absolute;left:-21px;top:50%;transform:translateY(-50%);
+  color:var(--rd);font-weight:800;font-size:1rem}
+.diagram-node .dn-icon{font-size:1.55rem;line-height:1}
+.diagram-node .dn-title{font-size:.86rem;font-weight:800;letter-spacing:-.02em}
+.diagram-node .dn-sub{font-size:.66rem;color:var(--rd-muted);line-height:1.4}
+.diagram-node:active{background:var(--rd-soft)!important}
+.diagram-node:focus-visible{outline:3px solid var(--rd-soft);outline-offset:2px}
+.diagram-loop{
+  display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--rd);
+  font-size:.72rem;font-weight:700}
+.diagram-loop::before,.diagram-loop::after{
+  content:"";flex:1;border-top:2px dashed var(--rd);opacity:.45}
+.rd-flash{outline:3px solid var(--rd)!important;outline-offset:3px;transition:outline-color .3s}
+@media (max-width:640px){
+  .diagram-flow{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .diagram-node+.diagram-node{margin-left:0}
+  .diagram-node+.diagram-node::before{display:none}
+  .diagram-hero h2{font-size:1.18rem}
+  #tab-charts .card,#tab-investment .card,#tab-briefing .card,
+  #tab-fitness .card,#tab-settings .card{padding:15px!important;border-radius:16px!important}
+}
+@media (prefers-reduced-motion:reduce){.rd-flash{transition:none}}
+.diagram-node .dn-icon{display:flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:50%;background:var(--rd-soft);color:var(--rd)}
+.diagram-node .dn-icon svg{width:26px;height:26px}
+.diagram-flow{position:relative}
+.diagram-node{box-shadow:0 1px 4px rgba(26,25,21,.05)}

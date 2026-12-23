@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 384" width="800" height="384">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="384" rx="16" fill="#1A1A1E"/>
+  <rect x="0" y="0" width="800" height="5" fill="#D97706"/>
+  <text x="28" y="48" font-size="23" font-weight="700" fill="#F4F4F5">치트시트 5/7 · 기계공작</text>
+  <text x="772" y="46" text-anchor="end" font-size="12" fill="#A1A1AA">시험 직전 10분 총정리</text>
+  <line x1="28" y1="72" x2="772" y2="72" stroke="#2A2A31" stroke-width="1.2"/>
+  <text x="28" y="96" font-size="12" fill="#A1A1AA">study_7subjects_140q.json 연계 핵심 압축</text>
+  <rect x="28" y="112" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="143" font-size="13" font-weight="700" fill="#D97706">4대가공</text><text x="150" y="143" font-size="14" font-weight="500" fill="#F4F4F5">절삭(선반·밀링·연삭) · 주조 · 소성(단조·압연·인발) · 용접</text><rect x="28" y="174" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="205" font-size="13" font-weight="700" fill="#D97706">주조</text><text x="150" y="205" font-size="14" font-weight="500" fill="#F4F4F5">대량정밀=다이캐스팅 · 관/파이프=원심주조</text><rect x="28" y="236" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="267" font-size="13" font-weight="700" fill="#D97706">끼워맞춤</text><text x="150" y="267" font-size="14" font-weight="500" fill="#F4F4F5">H7/g6(헐거움) · H7/k6(중간) · H7/p6(억지)</text><rect x="28" y="298" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="329" font-size="13" font-weight="700" fill="#D97706">측정</text><text x="150" y="329" font-size="14" font-weight="500" fill="#F4F4F5">아베 원리: 마이크로미터(충족) vs 버니어(미충족)</text>
+</svg>

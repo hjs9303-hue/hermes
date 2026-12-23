@@ -1,0 +1,69 @@
+/* exam.css — 실전 CBT 모의고사
+   study.html 인라인 <style> 에서 줄 단위로 그대로 옮김 (261212-75). 코드 동일. */
+  /* 실전 CBT 모의고사 */
+  #exam{position:fixed;inset:0;z-index:86;background:var(--bg);display:none;flex-direction:column;height:100dvh;max-height:100dvh}
+  #exam.on{display:flex;overflow:hidden;overscroll-behavior:contain}
+  .exm-card{background:var(--card);border-radius:12px;padding:16px 16px 14px;box-shadow:0 0 0 1px #E8E4DC,var(--shadow);margin-top:12px}
+  .exm-card h3{font-size:1rem;font-weight:800}
+  .exm-card p{font-size:.86rem;color:var(--muted);margin:6px 0 0;line-height:1.7}
+  .exm-modes{display:grid;gap:10px;margin-top:12px}
+  .exm-mode{display:block;width:100%;text-align:left;background:var(--card);border-radius:12px;padding:15px 16px;box-shadow:0 0 0 1px #E8E4DC,var(--shadow)}
+  .exm-mode:active{transform:scale(.99)}
+  .exm-mode .t{font-size:.98rem;font-weight:800;display:flex;align-items:center;gap:8px}
+  .exm-mode .d{font-size:.8rem;color:var(--muted);margin-top:4px;line-height:1.65}
+  .exm-mode.strong{background:var(--accent-soft);box-shadow:0 0 0 1.5px var(--accent),var(--shadow)}
+  .exm-mode .go{font-size:.78rem;font-weight:800;color:var(--accent-ink);margin-top:8px;display:block}
+  .exm-tbl{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:8px;font-size:.84rem}
+  .exm-tbl th,.exm-tbl td{word-break:keep-all;overflow-wrap:anywhere}
+  .exm-tbl th,.exm-tbl td{padding:7px 2px;border-bottom:1px solid var(--line);text-align:left}
+  .exm-tbl th{font-size:.74rem;color:var(--muted);font-weight:700}
+  .exm-tbl td.n{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
+  .exm-srow{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .exm-srow:last-child{border-bottom:0}
+  .exm-srow .nm{flex:1;font-size:.9rem;font-weight:700;line-height:1.5}
+  .exm-srow .nm span{display:block;font-size:.74rem;color:var(--muted);font-weight:500}
+  .exm-srow .sc{font-size:.86rem;font-weight:800;font-variant-numeric:tabular-nums}
+  .exm-badge{font-size:.68rem;font-weight:800;border-radius:999px;padding:3px 8px;white-space:nowrap}
+  .exm-badge.ok{background:var(--ok-bg);color:var(--ok)}
+  .exm-badge.no{background:var(--err-bg);color:var(--err)}
+  .exm-verdict{text-align:center;padding:16px 6px 4px}
+  .exm-verdict .big{font-size:1.7rem;font-weight:800;letter-spacing:-0.03em}
+  .exm-verdict .big.pass{color:var(--ok)} .exm-verdict .big.fail{color:var(--err)}
+  .exm-verdict .sc{font-size:1.05rem;font-weight:800;margin-top:6px;font-variant-numeric:tabular-nums}
+  .exm-verdict .sub{font-size:.82rem;color:var(--muted);margin-top:6px;line-height:1.65}
+  .exm-omr{position:fixed;left:0;right:0;bottom:0;z-index:88;background:var(--card);border-top:1px solid var(--line);border-radius:16px 16px 0 0;box-shadow:0 -8px 24px rgba(0,0,0,.14);max-height:64dvh;overflow-y:auto;padding:14px 16px calc(80px + var(--sab));display:none}
+  .exm-omr.on{display:block}
+  .exm-omr .oh{display:flex;align-items:center;gap:8px}
+  .exm-omr .oh b{font-size:.94rem}
+  .exm-omr .og{font-size:.74rem;font-weight:800;color:var(--muted);margin:12px 0 6px}
+  .exm-grid{display:grid;grid-template-columns:repeat(10,1fr);gap:6px}
+  .exm-grid button{position:relative;height:34px;border-radius:8px;background:var(--soft);font-size:.8rem;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
+  .exm-grid button.done{background:var(--accent-soft);color:var(--accent-ink)}
+  .exm-grid button.cur{box-shadow:inset 0 0 0 1.6px var(--accent)}
+  .exm-grid button.flag:after{content:"";position:absolute;top:3px;right:4px;width:5px;height:5px;border-radius:50%;background:var(--err)}
+  .exm-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:.72rem;color:var(--muted);margin-top:10px}
+  .exm-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+  details.exm-wrong{border-bottom:1px solid var(--line);padding:11px 0}
+  details.exm-wrong summary{list-style:none;cursor:pointer;font-size:.88rem;font-weight:700;line-height:1.6;padding-right:14px;position:relative}
+  details.exm-wrong summary::-webkit-details-marker{display:none}
+  details.exm-wrong summary:after{content:"▾";position:absolute;right:0;color:var(--muted);font-size:.8rem}
+  details.exm-wrong .wb{font-size:.84rem;line-height:1.75;margin-top:8px;color:var(--ink)}
+  details.exm-wrong .wb .row{display:flex;gap:8px;margin:3px 0}
+  details.exm-wrong .wb .lbl{flex:0 0 34px;font-weight:800;color:var(--muted);font-size:.76rem}
+  .exm-hist{display:flex;align-items:center;gap:8px;font-size:.82rem;padding:9px 0;border-bottom:1px solid var(--line)}
+  .exm-hist:last-child{border-bottom:0}
+  .exm-hist .d{color:var(--muted);flex:0 0 74px;font-size:.76rem;font-variant-numeric:tabular-nums}
+  .exm-hist .m{flex:1;font-weight:700}
+  .exm-hist .p{font-weight:800;font-variant-numeric:tabular-nums}
+  .exm-note{font-size:.78rem;color:var(--muted);line-height:1.7;margin-top:10px}
+  .exm-dim{font-size:.74rem;color:var(--muted)}
+
+
+
+  /* 261217-114: 3칸 표는 가로로 밀지 않고 카드 안에 맞춘다 */
+  .table-scroll .exm-tbl{min-width:0;width:100%}
+
+/* exm-clickfix 261219-1084 */
+#view-exam{padding-bottom:calc(var(--navh) + 96px + var(--sab))}
+.exm-mode{position:relative;z-index:1;touch-action:manipulation;cursor:pointer}
+.exm-mode *{pointer-events:none}

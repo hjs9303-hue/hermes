@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+python3 "$HERMES_HOME/scripts/hermes_verify.py" full --target governance/RULE/HERMES_LANGUAGE_RULES.md || true

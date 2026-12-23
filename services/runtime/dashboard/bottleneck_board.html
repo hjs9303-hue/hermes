@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>협업관제 병목 숫자판 (261217-DB10)</title>
+<style>
+*{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic",sans-serif}
+body{margin:0;padding:14px;background:#f4f6f9;color:#1f2937;font-size:15px}
+h1{font-size:1.15rem;margin:0 0 2px}
+.sub{color:#6b7280;margin:0 0 12px;font-size:.82rem}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card{background:#fff;border-radius:12px;padding:12px;box-shadow:0 1px 4px rgba(0,0,0,.07)}
+.card .l{font-size:.85rem;color:#4b5563;font-weight:600}
+.card .v{font-size:1.9rem;font-weight:700;line-height:1.2;margin:4px 0 2px;font-variant-numeric:tabular-nums}
+.card .u{font-size:.8rem;color:#6b7280;font-weight:500;margin-left:3px}
+.card .d{font-size:.78rem;color:#4b5563;margin-top:4px;line-height:1.35}
+.card .s{font-size:.7rem;color:#6b7280;margin-top:6px;border-top:1px solid #eef1f5;padding-top:5px;word-break:break-all}
+.card.warn .v{color:#b45309}
+.card.bad .v{color:#b91c1c}
+.foot{margin-top:12px;font-size:.75rem;color:#6b7280}
+a{color:#1d4ed8}
+
+.ba-mini{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:12px}
+.ba-mini .c{background:#fff;border-radius:10px;padding:10px;box-shadow:0 1px 4px rgba(0,0,0,.07);min-width:0}
+.ba-mini .k{font-size:.78rem;color:#4b5b6b;font-weight:600}
+.ba-mini .v{font-size:1.35rem;font-weight:700;color:#1f2d3a;font-variant-numeric:tabular-nums}
+.ba-mini .d{font-size:.72rem;color:#4b5b6b;overflow-wrap:anywhere}
+@media (prefers-color-scheme:dark){
+ body{background:#11161c;color:#e6edf3}
+ .card,.ba-mini .c{background:#1b232d;box-shadow:none;border:1px solid #2c3844}
+ .card .l,.card .d,.card .s,.ba-mini .k,.ba-mini .d,.sub,.foot{color:#a9b8c6}
+ .card .v,.card .u,.ba-mini .v{color:#e6edf3}
+ a{color:#7aa7ff}
+}
+</style>
+</head>
+<body>
+<h1>협업관제 · 병목 숫자판</h1>
+<p class="sub" id="sub">숫자를 읽는 중…</p>
+<div class="cards" id="cards"></div>
+<div class="foot" id="foot"></div>
+<h2 style="font-size:1rem;margin:16px 0 0">지금 vs 그때</h2>
+<div class="ba-mini" id="ba-mini"><div class="c"><div class="k">읽는 중…</div></div></div>
+<div class="foot" id="ba-mini-foot"></div>
+
+
+<script>
+"use strict";
+var DATA_URL = "/api/bottleneck-board";
+var REFRESH_MS = 15000;
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function fmt(v){return (v==null||v==="")?"–":(typeof v==="number"? (Math.round(v*10)/10).toString():String(v))}
+
+function render(d){
+  var el=document.getElementById("cards"); el.innerHTML="";
+  (d.cards||[]).forEach(function(c){
+    var div=document.createElement("div");
+    var cls="card";
+    if(c.key==="receive" && c.value!=null && c.value===0) cls+=" warn";
+    if(c.key==="alive" && c.value!=null && c.value===0) cls+=" bad";
+    div.className=cls;
+    div.innerHTML='<div class="l">'+esc(c.label)+'</div>'
+      +'<div class="v">'+fmt(c.value)+'<span class="u">'+esc(c.unit)+'</span></div>'
+      +'<div class="d">'+esc(c.detail||"")+'</div>'
+      +'<div class="s">출처: '+esc(c.source||"")+'</div>';
+    el.appendChild(div);
+  });
+  document.getElementById("sub").textContent = "기준 시각 " + esc(d.updated_at||"–") + " · 15초마다 다시 읽습니다";
+  document.getElementById("foot").innerHTML = '단계별 체류·흐름 전체는 <a href="bottleneck.html">병목 대시보드</a> 에 있습니다.';
+}
+
+function load(){
+  fetch(DATA_URL+"?t="+Date.now(),{cache:"no-store"})
+    .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json()})
+    .then(render)
+    .catch(function(e){
+      document.getElementById("sub").textContent="숫자를 읽지 못했어요 ("+e.message+")";
+    });
+}
+
+
+/* 261217-9921: 숫자 4개 아래에 '지금 vs 그때' 3줄 */
+(function(){
+  fetch("before_after_data.json?t="+Date.now(),{cache:"no-store"})
+    .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
+    .then(function(d){
+      var want={wait:1,token:1,fail:1}, el=document.getElementById("ba-mini");
+      el.innerHTML="";
+      (d.cards||[]).filter(function(c){return want[c.key];}).forEach(function(c){
+        var div=document.createElement("div"); div.className="c";
+        div.innerHTML='<div class="k">'+esc(c.label)+'</div><div class="v">'+(c.value==null?"–":Math.round(c.value*10)/10)+'<span style="font-size:.8rem"> '+esc(c.unit||"")+'</span></div><div class="d">'+esc(c.detail||"")+'</div>';
+        el.appendChild(div);
+      });
+      document.getElementById("ba-mini-foot").innerHTML="갱신 "+esc(d.updated_at||"–")+" · 토큰 0원 실측 · 자세한 전후 그래프와 패치노트 타임라인은 <a href=\"bottleneck.html\">병목 대시보드</a>";
+    })
+    .catch(function(e){
+      document.getElementById("ba-mini").innerHTML='<div class="c"><div class="k">전후 통계를 읽지 못했습니다</div><div class="d">'+esc(e.message)+'</div></div>';
+    });
+})();
+
+load();
+setInterval(load, REFRESH_MS);
+</script>
+</body>
+</html>

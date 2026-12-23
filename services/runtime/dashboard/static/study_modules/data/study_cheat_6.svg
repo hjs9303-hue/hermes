@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 384" width="800" height="384">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="384" rx="16" fill="#1A1A1E"/>
+  <rect x="0" y="0" width="800" height="5" fill="#B91C1C"/>
+  <text x="28" y="48" font-size="23" font-weight="700" fill="#F4F4F5">치트시트 6/7 · 내연기관·유공압</text>
+  <text x="772" y="46" text-anchor="end" font-size="12" fill="#A1A1AA">시험 직전 10분 총정리</text>
+  <line x1="28" y1="72" x2="772" y2="72" stroke="#2A2A31" stroke-width="1.2"/>
+  <text x="28" y="96" font-size="12" fill="#A1A1AA">study_7subjects_140q.json 연계 핵심 압축</text>
+  <rect x="28" y="112" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="143" font-size="13" font-weight="700" fill="#B91C1C">4행정</text><text x="150" y="143" font-size="14" font-weight="500" fill="#F4F4F5">크랭크 2회전(720°) = 1사이클 · 폭발만 동력 생성</text><rect x="28" y="174" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="205" font-size="13" font-weight="700" fill="#B91C1C">연료</text><text x="150" y="205" font-size="14" font-weight="500" fill="#F4F4F5">가솔린=옥탄가(불꽃점화) · 디젤=세탄가(압축착화)</text><rect x="28" y="236" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="267" font-size="13" font-weight="700" fill="#B91C1C">압축비</text><text x="150" y="267" font-size="14" font-weight="500" fill="#F4F4F5">ε = (Vₛ + V_c) / V_c (간극체적 누락 주의)</text><rect x="28" y="298" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="329" font-size="13" font-weight="700" fill="#B91C1C">파스칼</text><text x="150" y="329" font-size="14" font-weight="500" fill="#F4F4F5">F₁/A₁=F₂/A₂ (원형 F∝D²) · 유압=정밀 / 공압=청정</text>
+</svg>

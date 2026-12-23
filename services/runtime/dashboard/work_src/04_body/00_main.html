@@ -1,0 +1,47 @@
+<div class="lock" id="lockLayer">
+  <div class="lock-card">
+    <h2 id="lockTitle">🔒 잠금</h2>
+    <p id="lockDesc">비밀번호를 입력해 주세요</p>
+    <input class="lock-in" id="lockIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••">
+    <button class="lock-btn" id="lockBtn" onclick="lockSubmit()">열기</button>
+    <div class="lock-msg" id="lockMsg"></div>
+    <button class="lock-opt" id="lockOpt" onclick="lockCancel()">취소</button>
+  </div>
+</div>
+<div id="dsSheet" onclick="if(event.target===this)closeDesignSheet()">
+  <div class="ds-box">
+    <h3>디자인 종류</h3>
+    <div class="ds-opts" id="dsOpts">
+      <button data-wdesign="claude">클로드형</button>
+      <button data-wdesign="light">밝은형</button>
+      <button data-wdesign="dark">어두운형</button>
+      <button data-wdesign="glass">유리형</button>
+      <button data-wdesign="minimal">최소형</button>
+    </div>
+    <button class="ds-close" onclick="closeDesignSheet()">닫기</button>
+  </div>
+</div>
+<div class="app">
+  <div class="top">
+    <div>
+      <h1>업무 매뉴얼</h1>
+      <p>2호선 표준 업무 35일차 · 교범·기술자료 내용 보강</p>
+    </div>
+    <button class="lkbtn" id="lkBtn" onclick="openLockSettings()">🔒 잠금</button>
+    <button class="ds-btn" id="dsBtn" onclick="openDesignSheet()">🎨 디자인</button>
+  </div>
+
+  <div class="search-wrap">
+    <div class="search">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="q" placeholder="용어·고장·자료 검색 (예: PAN 하강, 제동, 화재)">
+    </div>
+  </div>
+
+  <div id="view"></div>
+</div>
+
+<div class="nav">
+  <div class="nav-in" id="nav"></div>
+</div>
+

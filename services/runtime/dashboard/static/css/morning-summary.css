@@ -1,0 +1,28 @@
+.morning-summary{box-sizing:border-box;width:100%;background:#fffdf8;border:1px solid #e7dfcf;border-radius:18px;padding:16px;margin:0 0 14px;box-shadow:0 8px 24px rgba(60,50,30,.07);color:#24221d}
+.morning-summary *{box-sizing:border-box}
+.ms-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.ms-kicker{font-size:12.5px;font-weight:700;color:#9a6a2f;letter-spacing:.04em}
+.ms-title{font-size:20px;line-height:1.25;font-weight:800;margin:2px 0}
+.ms-sub{font-size:12.5px;color:#777064}
+.ms-fold{flex:0 0 auto;min-height:36px;padding:7px 12px;border:1px solid #ddd2bd;border-radius:12px;background:#fff;color:#4c463b;font-size:12.5px;font-weight:700;cursor:pointer}
+.ms-flow{display:flex;align-items:center;gap:6px;margin:0 0 12px;overflow-x:auto;padding-bottom:2px}
+.ms-node{flex:1 0 auto;display:flex;align-items:center;gap:7px;border:1px solid #e3d9c6;border-radius:12px;padding:8px 10px;background:#fff;font-size:12.5px;font-weight:700;color:#4c463b}
+.ms-node svg{width:18px;height:18px;flex:0 0 auto}
+.ms-arrow{color:#b49b6d;font-weight:800}
+.ms-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.ms-card{display:block;width:100%;text-align:left;border:1px solid #e7dfcf;border-top:4px solid #c9a86a;border-radius:16px;background:#fff;padding:14px;cursor:pointer;color:#24221d;font:inherit}
+.ms-card:hover{border-color:#cdbb96}
+.ms-card h3{font-size:15px;margin:0 0 7px;display:flex;align-items:center;gap:7px}
+.ms-card h3 svg{width:19px;height:19px}
+.ms-main{font-size:14px;line-height:1.5;font-weight:700;word-break:keep-all}
+.ms-detail{font-size:12.5px;line-height:1.55;color:#6f695d;margin-top:6px;word-break:keep-all}
+.ms-age{font-size:12.5px;color:#9a6a2f;font-weight:700;margin-top:8px}
+.ms-card.news{border-top-color:#c96f2e}.ms-card.invest{border-top-color:#3b6ea5}.ms-card.todo{border-top-color:#7a5aa6}.ms-card.health{border-top-color:#3d8a5a}.ms-card.blocked{border-top-color:#b94a48}
+.morning-summary.folded .ms-body{display:none}
+@media(max-width:680px){
+ .morning-summary{border-radius:16px;padding:14px;margin-bottom:12px}
+ .ms-title{font-size:20px}.ms-grid{grid-template-columns:1fr 1fr;gap:10px}
+ .ms-card{padding:14px;border-radius:16px;min-height:132px}
+ .ms-flow{gap:4px}.ms-node{padding:7px 8px}
+}
+@media(max-width:430px){.ms-grid{grid-template-columns:1fr}.ms-card{min-height:0}}

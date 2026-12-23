@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>협업관제 통합대시보드</title>
+<link rel="manifest" href="/manifest-team.json">
+<meta name="theme-color" content="#0f766e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="팀 보드">
+<link rel="apple-touch-icon" sizes="180x180" href="/team-icon-180.png">
+<link rel="stylesheet" href="/parts/team_v2.css">
+</head>
+<body data-tab="summary" data-drawer="1">
+<div class="shell">
+  <aside class="pc-nav" aria-label="주 메뉴">
+    <div class="pc-nav-brand">협업관제 보드</div>
+    <button type="button" class="pc-nav-btn active" data-tab-target="summary">
+      <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      <span>요약</span>
+    </button>
+    <button type="button" class="pc-nav-btn" data-tab-target="control">
+      <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="4"/></svg>
+      <span>관제</span>
+    </button>
+    <button type="button" class="pc-nav-btn" data-tab-target="queue">
+      <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      <span>큐</span>
+    </button>
+    <a class="btn" href="/" style="margin-top:auto">홈</a>
+    <a class="btn" href="/collab.html">협업 상세</a>
+  </aside>
+
+  <div>
+    <header class="topbar">
+      <div>
+        <h1 class="topbar-title">
+          <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          <span>협업관제 보드</span>
+        </h1>
+        <div class="topbar-meta" id="top-meta">불러오는 중...</div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="btn" id="btn-refresh" aria-label="새로고침">
+          <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span>새로고침</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="tab-panel active" id="panel-summary" data-panel="summary">
+        <div class="card card-warn" id="approval-bar" hidden>
+          <div class="card-head">
+            <h2 class="card-title">승인 대기 (<span id="approval-count">0</span>건)</h2>
+          </div>
+          <div id="approval-list"></div>
+        </div>
+
+        <div class="card card-err" id="exception-bar" hidden>
+          <div class="card-head">
+            <h2 class="card-title">자동 승격 경보</h2>
+          </div>
+          <div id="exception-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="metrics-row">
+            <div class="metric-cell"><span class="metric-label">경보</span><span class="metric-val" id="m-alerts">-</span></div>
+            <div class="metric-cell"><span class="metric-label">부하</span><span class="metric-val" id="m-load">-</span></div>
+            <div class="metric-cell"><span class="metric-label">RAM</span><span class="metric-val" id="m-ram">-</span></div>
+            <div class="metric-cell"><span class="metric-label">NVMe</span><span class="metric-val" id="m-nvme">-</span></div>
+          </div>
+          <details class="summary-details" id="summary-details">
+            <summary>세부 경보 및 처리 속도 보기</summary>
+            <div id="summary-details-body" class="topbar-meta">정상 가동 중입니다.</div>
+          </details>
+        </div>
+
+        <div class="q-strip" aria-label="큐 요약">
+          <div class="q-box"><span>대기</span><strong id="q-wait">-</strong></div>
+          <div class="q-box"><span>진행</span><strong id="q-doing">-</strong></div>
+          <div class="q-box"><span>보류</span><strong id="q-held">-</strong></div>
+          <div class="q-box"><span>완료</span><strong id="q-done">-</strong></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">현역 4축 가동 현황</h2>
+          </div>
+          <div class="grid" id="axes-grid"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-control" data-panel="control">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">11종 검사 코어</h2>
+            <span class="pill" id="complaint-badge">고충처리함 0건</span>
+          </div>
+          <div class="core-grid" id="cores-grid"></div>
+        </div>
+        <div class="card" id="mobile-core-detail" hidden>
+          <div class="card-head">
+            <h2 class="card-title" id="mobile-detail-title">상세 정보</h2>
+          </div>
+          <div id="mobile-detail-body" class="topbar-meta"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-queue" data-panel="queue">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">기다리는 일</h2>
+            <span class="pill" id="wait-pill">0건</span>
+          </div>
+          <div id="wait-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">보류 목록</h2>
+            <span class="pill" id="held-pill">0건</span>
+          </div>
+          <div id="held-list"></div>
+        </div>
+
+        <details class="card" id="advisor-details">
+          <summary style="cursor:pointer;font-weight:700;font-size:13px">제미나이 자문 파이프라인 (#47~#53)</summary>
+          <div id="advisor-list" style="margin-top:8px"></div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <aside class="pc-drawer" aria-label="상세 드로어">
+    <div class="card-head">
+      <h2 class="card-title" id="drawer-title">상세 보기</h2>
+    </div>
+    <div id="drawer-body" class="topbar-meta">왼쪽 항목이나 검사 코어를 선택하면 세부 내용이 표시됩니다.</div>
+  </aside>
+</div>
+
+<nav class="bottom-tabs" aria-label="하단 탭">
+  <button type="button" class="tab-btn active" data-tab-target="summary">
+    <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+    <span>요약</span>
+  </button>
+  <button type="button" class="tab-btn" data-tab-target="control">
+    <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="4"/></svg>
+    <span>관제</span>
+  </button>
+  <button type="button" class="tab-btn" data-tab-target="queue">
+    <svg class="svg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+    <span>큐</span>
+  </button>
+</nav>
+
+<script src="/parts/team_v2.js" defer></script>
+<script src="/static/shared/pwa-install.js" data-app="team" data-sw="/team-sw.js" data-scope="/team.html" data-name="팀 보드" data-color="#0f766e" defer></script>
+</body>
+</html>

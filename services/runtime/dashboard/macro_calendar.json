@@ -1,0 +1,224 @@
+{
+ "ok": true,
+ "generated_at": "2026-12-13T17:20:46+09:00",
+ "today": "2026-12-13",
+ "total": 25,
+ "upcoming_count": 5,
+ "past_count": 20,
+ "upcoming": [
+  {
+   "date": "2026-12-16",
+   "time": "",
+   "kinds": [
+    "성장"
+   ],
+   "text": "한 주 최대 이벤트 – 12월 16일(수) 미국 소매판매·PMI 발표",
+   "source": "insidertracking",
+   "msg_id": 71541,
+   "d_day": 3,
+   "bucket": "near"
+  },
+  {
+   "date": "2026-12-23",
+   "time": "",
+   "kinds": [
+    "유동성"
+   ],
+   "text": "홍콩금융관리국(HKMA)은 역외 위안화 시장의 유동성 공급을 위해 7일 만기 위안화 유동성 지원제도를 도입한다고 발표. 총 100억 위안 규모로 오는 12월 23일부터 매주 입찰을 진행할 예정.",
+   "source": "insidertracking",
+   "msg_id": 71150,
+   "d_day": 10,
+   "bucket": "near"
+  },
+  {
+   "date": "2027-01-12",
+   "time": "",
+   "kinds": [
+    "연준발언"
+   ],
+   "text": "일본은행은 우치다 신이치 부총재가 2027년 1월 12일 연설과 기자회견을 진행할 예정이라고 발표.",
+   "source": "insidertracking",
+   "msg_id": 71150,
+   "d_day": 30,
+   "bucket": "near"
+  },
+  {
+   "date": "2027-03-19",
+   "time": "",
+   "kinds": [
+    "국채"
+   ],
+   "text": "이런 가운데 미 하원 공화당이 오는 12월 11일 만료되는 연방정부 운영 예산을 내년 3월 19일까지 연장하는 임시예산안을 공개. 존슨 하원의장이 국방정책 등 쟁점 법안과 별도로 임시예산안을 처리하겠다고 발표한…",
+   "source": "tazastock",
+   "msg_id": 82904,
+   "d_day": 96,
+   "bucket": "near"
+  },
+  {
+   "date": "2028-01-01",
+   "time": "",
+   "kinds": [
+    "유동성"
+   ],
+   "text": "하지만 시장이 기대하던 시중 유동성 폭발 시기가 크게 뒤로 밀렸다는 점은 부정적이다. 공식 발효일이 2028년 1월 1일로 잡히면서 당장 내년 유동성 공급 효과를 기대하기 어렵게 됐고, 연준 자체 추산으로도 기업…",
+   "source": "Ten_level",
+   "msg_id": 95526,
+   "d_day": 384,
+   "bucket": "far"
+  }
+ ],
+ "past": [
+  {
+   "date": "2026-12-11",
+   "time": "",
+   "kinds": [
+    "국채"
+   ],
+   "text": "이런 가운데 미 하원 공화당이 오는 12월 11일 만료되는 연방정부 운영 예산을 내년 3월 19일까지 연장하는 임시예산안을 공개. 존슨 하원의장이 국방정책 등 쟁점 법안과 별도로 임시예산안을 처리하겠다고 발표한…",
+   "source": "tazastock",
+   "msg_id": 82904,
+   "d_day": -2,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-11",
+   "time": "",
+   "kinds": [
+    "금리결정"
+   ],
+   "text": "호주 재무장관은 중앙은행의 금리 인상 효과가 향후 12~24개월 동안 더욱 뚜렷하게 나타날 것으로 전망. 오는 12월 11일 발표할 중간 예산안에 각각 10억 호주달러를 초과하는 복수의 재정지출 절감 방안을 포함…",
+   "source": "insidertracking",
+   "msg_id": 71201,
+   "d_day": -2,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "FOMC"
+   ],
+   "text": "연준 FOMC 결과는 한국시간 12월 10일 새벽 4시에 나와요.",
+   "source": "Clare_PerpDEX",
+   "msg_id": 1200,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "FOMC"
+   ],
+   "text": "케빈 워시 발언 및 FOMC 관련 정리 - 2026년 12월 10일",
+   "source": "insidertracking",
+   "msg_id": 71325,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "FOMC"
+   ],
+   "text": "한편, 한국시간 12월 10일 새벽 12월 FOMC와 브로드컴 실적 발표에 이어 엔비디아 10-Q 제출 마감 예정. 11일 새벽에는 젠슨 황의 하원 정보위원회 비공개 청문회가 대기하고 있어 통화정책 경로와 AI…",
+   "source": "tazastock",
+   "msg_id": 82965,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "FOMC",
+    "금리결정",
+    "물가"
+   ],
+   "text": "한 주 최대 이벤트 – 12월 10일(목) FOMC 금리결정·미국 CPI 발표",
+   "source": "insidertracking",
+   "msg_id": 71245,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "FOMC",
+    "금리결정",
+    "물가"
+   ],
+   "text": "한국시간 12월 10일 FOMC 기준금리 결정, 경제전망, 점도표 및 소비자물가지수(CPI) 발표 예정",
+   "source": "insidertracking",
+   "msg_id": 71119,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "FOMC",
+    "물가",
+    "국채"
+   ],
+   "text": "한국시간 12월 10일 FOMC와 CPI 발표가 집중되면서 미국 증시·국채금리·달러 등 금융시장의 변동성 확대 가능성",
+   "source": "insidertracking",
+   "msg_id": 71076,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "금리결정"
+   ],
+   "text": "스위스 중앙은행(SNB)은 오는 12월 10일 통화정책회의에서 기준금리를 0%로 동결할 것으로 전망. 설문에 참여한 경제학자 29명 중 28명이 금리 동결을 예상했으며 과반수는 2027년까지 현행 금리가 유지될…",
+   "source": "insidertracking",
+   "msg_id": 71150,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-10",
+   "time": "",
+   "kinds": [
+    "물가"
+   ],
+   "text": "한 주 최대 이벤트 – 12월 10일(목) 미국 CPI 발표",
+   "source": "insidertracking",
+   "msg_id": 71341,
+   "d_day": -3,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-09",
+   "time": "",
+   "kinds": [
+    "FOMC"
+   ],
+   "text": "12/09 미 증시, 매파적인 FOMC에 하락 후 워시 발언에 낙폭 축소된 가운데 엔비디아 주목",
+   "source": "tazastock",
+   "msg_id": 82997,
+   "d_day": -4,
+   "bucket": "past"
+  },
+  {
+   "date": "2026-12-09",
+   "time": "",
+   "kinds": [
+    "FOMC",
+    "물가"
+   ],
+   "text": "12월 9일 FOMC·10일 CPI, 비트코인 체크포인트",
+   "source": "Clare_PerpDEX",
+   "msg_id": 1187,
+   "d_day": -4,
+   "bucket": "past"
+  }
+ ],
+ "note": "수집 원문에서 날짜가 확인된 일정만 모았습니다. 투자 판단이 아닙니다."
+}

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hermes 독서 - 웹 채팅</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; height: 100vh; display: flex; flex-direction: column; }
+        .header { background: #fff; border-bottom: 1px solid #e0e0e0; padding: 16px; text-align: center; }
+        .header h1 { font-size: 18px; color: #333; }
+        .chat-container { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+        .message { max-width: 85%; padding: 12px 16px; border-radius: 16px; animation: fadeIn 0.3s ease; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .message.user { align-self: flex-end; background: #007aff; color: #fff; border-bottom-right-radius: 4px; }
+        .message.bot { align-self: flex-start; background: #fff; color: #333; border: 1px solid #e0e0e0; border-bottom-left-radius: 4px; }
+        .message.system { align-self: center; background: #fff3cd; color: #856404; border: 1px solid #ffeeba; font-size: 13px; }
+        .input-area { background: #fff; border-top: 1px solid #e0e0e0; padding: 12px 16px; display: flex; gap: 8px; }
+        .input-area input { flex: 1; padding: 12px 16px; border: 1px solid #ddd; border-radius: 24px; font-size: 16px; outline: none; }
+        .input-area input:focus { border-color: #007aff; }
+        .input-area button { width: 44px; height: 44px; border-radius: 50%; background: #007aff; color: #fff; border: none; font-size: 18px; cursor: pointer; }
+        .input-area button:disabled { background: #ccc; cursor: not-allowed; }
+        .quick-buttons { display: flex; gap: 8px; padding: 0 16px 12px; flex-wrap: wrap; }
+        .quick-btn { padding: 8px 16px; background: #f0f0f0; border: 1px solid #ddd; border-radius: 20px; font-size: 13px; cursor: pointer; transition: all 0.2s; }
+        .quick-btn:hover { background: #007aff; color: #fff; border-color: #007aff; }
+        .book-card { background: #fff; border: 1px solid #e0e0e0; border-radius: 12px; padding: 16px; margin-top: 8px; }
+        .book-card h4 { color: #333; margin-bottom: 8px; }
+        .book-card .meta { color: #666; font-size: 13px; margin-bottom: 12px; }
+        .book-card .actions { display: flex; gap: 8px; }
+        .book-card .btn { padding: 8px 16px; border-radius: 8px; font-size: 13px; cursor: pointer; border: none; }
+        .book-card .btn-primary { background: #007aff; color: #fff; }
+        .book-card .btn-secondary { background: #f0f0f0; color: #333; }
+        .typing-indicator { display: flex; gap: 4px; padding: 12px 16px; }
+        .typing-indicator span { width: 8px; height: 8px; background: #999; border-radius: 50%; animation: bounce 1.4s infinite ease-in-out; }
+        .typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
+        .typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+        @keyframes bounce { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-6px); } }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>📚 Hermes 독서</h1>
+    </div>
+    <div class="chat-container" id="chatContainer"></div>
+    <div class="quick-buttons" id="quickButtons"></div>
+    <div class="input-area">
+        <input type="text" id="messageInput" placeholder="/book 책 제목 또는 질문 입력..." autocomplete="off">
+        <button id="sendBtn" disabled>➤</button>
+    </div>
+
+    <script>
+        const API_BASE = '/api';
+        let sessionId = localStorage.getItem('hermes_session_id') || crypto.randomUUID();
+        localStorage.setItem('hermes_session_id', sessionId);
+
+        const chatContainer = document.getElementById('chatContainer');
+        const messageInput = document.getElementById('messageInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const quickButtons = document.getElementById('quickButtons');
+
+        function addMessage(text, type, data = null) {
+            const div = document.createElement('div');
+            div.className = `message ${type}`;
+            if (type === 'bot' && data?.book_card) {
+                div.innerHTML = `
+                    <div class="book-card">
+                        <h4>${data.book_card.title}</h4>
+                        <div class="meta">${data.book_card.author || ''} ${data.book_card.publisher ? '· ' + data.book_card.publisher : ''}</div>
+                        <div class="actions">
+                            <button class="btn btn-primary" onclick="downloadBook('${data.book_card.id}', 'pdf')">PDF 다운로드</button>
+                            <button class="btn btn-secondary" onclick="downloadBook('${data.book_card.id}', 'md')">MD 다운로드</button>
+                            <button class="btn btn-secondary" onclick="viewBook('${data.book_card.id}')">상세 보기</button>
+                        </div>
+                    </div>
+                `;
+            } else {
+                div.textContent = text;
+            }
+            chatContainer.appendChild(div);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            return div;
+        }
+
+        function showTyping() {
+            const div = document.createElement('div');
+            div.className = 'message bot typing-indicator';
+            div.id = 'typing-indicator';
+            div.innerHTML = '<span></span><span></span><span></span>';
+            chatContainer.appendChild(div);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function hideTyping() {
+            const typing = document.getElementById('typing-indicator');
+            if (typing) typing.remove();
+        }
+
+        function setQuickButtons(buttons) {
+            quickButtons.innerHTML = '';
+            buttons.forEach(btn => {
+                const b = document.createElement('button');
+                b.className = 'quick-btn';
+                b.textContent = btn.label;
+                b.onclick = () => sendMessage(btn.action);
+                quickButtons.appendChild(b);
+            });
+        }
+
+        async function sendMessage(text) {
+            if (!text.trim()) return;
+            messageInput.value = '';
+            sendBtn.disabled = true;
+            addMessage(text, 'user');
+            hideTyping();
+            setQuickButtons([]);
+
+            showTyping();
+            try {
+                const res = await fetch(`${API_BASE}/chat`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ session_id: sessionId, message: text })
+                });
+                const data = await res.json();
+                hideTyping();
+                
+                if (data.reply) {
+                    addMessage(data.reply, 'bot', data);
+                }
+                if (data.quick_replies) {
+                    setQuickButtons(data.quick_replies);
+                }
+                if (data.error) {
+                    addMessage(data.error, 'system');
+                }
+            } catch (e) {
+                hideTyping();
+                addMessage('오류가 발생했습니다: ' + e.message, 'system');
+            }
+            sendBtn.disabled = false;
+        }
+
+        function downloadBook(id, format) {
+            window.open(`${API_BASE}/books/${id}/download?format=${format}`, '_blank');
+        }
+
+        function viewBook(id) {
+            window.open(`${API_BASE}/books/${id}`, '_blank');
+        }
+
+        messageInput.addEventListener('input', () => {
+            sendBtn.disabled = !messageInput.value.trim();
+        });
+
+        messageInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage(messageInput.value);
+            }
+        });
+
+        sendBtn.onclick = () => sendMessage(messageInput.value);
+
+        // 초기 환영 메시지
+        addMessage('📚 Hermes 독서에 오신 것을 환영합니다!', 'bot');
+        addMessage('책 제목을 입력하거나 `/book 데미안` 형태로 입력하세요.', 'bot');
+        setQuickButtons([
+            { label: '📚 추천 도서', action: '/book 추천' },
+            { label: '📖 내 서재', action: '/library' },
+            { label: '🔍 검색', action: '/search' }
+        ]);
+
+        // 웹 라이브러리에서 책 목록 불러오기
+        async function loadLibrary() {
+            try {
+                const res = await fetch(`${API_BASE}/books?limit=5`);
+                const data = await res.json();
+                if (data.books?.length) {
+                    addMessage('최근 교재:', 'bot');
+                    data.books.forEach(book => {
+                        addMessage('', 'bot', { book_card: {
+                            id: book.material_id,
+                            title: book.title,
+                            author: book.core_topic || '',
+                            publisher: book.material_type || ''
+                        }});
+                    });
+                }
+            } catch (e) { console.error(e); }
+        }
+        loadLibrary();
+    </script>
+</body>
+</html>

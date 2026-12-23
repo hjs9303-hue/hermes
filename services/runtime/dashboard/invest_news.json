@@ -1,0 +1,551 @@
+{
+ "updated": "2026-12-23T07:50:03+09:00",
+ "counts": {
+  "symbols_total": 20,
+  "held_unique": 1,
+  "held_watch_unique": 5,
+  "feed_today_send": 148,
+  "judge_today_total": 1110,
+  "judge_today_send": 148,
+  "matched_today": 67,
+  "my_news_shown": 30,
+  "tap_today": 16,
+  "signal_cards": 2
+ },
+ "symbols": [
+  {
+   "code": "TQQQ",
+   "name": "TQQQ (나스닥100 3배)",
+   "kind": "보유·관심"
+  },
+  {
+   "code": "NASA",
+   "name": "NASA (우주산업 ETF)",
+   "kind": "보유"
+  },
+  {
+   "code": "ABCL",
+   "name": "앱셀레라 바이오로직스",
+   "kind": "보유"
+  },
+  {
+   "code": "NVDA",
+   "name": "엔비디아",
+   "kind": "보유·관심"
+  },
+  {
+   "code": "MSFT",
+   "name": "마이크로소프트",
+   "kind": "보유·관심"
+  },
+  {
+   "code": "035420",
+   "name": "NAVER",
+   "kind": "보유"
+  },
+  {
+   "code": "IREN",
+   "name": "아이렌",
+   "kind": "보유"
+  },
+  {
+   "code": "GLD",
+   "name": "GLD (금 ETF)",
+   "kind": "보유"
+  },
+  {
+   "code": "SMH",
+   "name": "SMH (반도체 ETF)",
+   "kind": "보유"
+  },
+  {
+   "code": "MAGS",
+   "name": "MAGS (빅테크 ETF)",
+   "kind": "보유"
+  },
+  {
+   "code": "237350",
+   "name": "KODEX 코스피100",
+   "kind": "보유"
+  },
+  {
+   "code": "NFLX",
+   "name": "넷플릭스",
+   "kind": "보유"
+  },
+  {
+   "code": "LULU",
+   "name": "룰루레몬",
+   "kind": "보유"
+  },
+  {
+   "code": "HIMS",
+   "name": "힘스 앤 허스 헬스",
+   "kind": "보유"
+  },
+  {
+   "code": "QLD",
+   "name": "QLD (나스닥100 2배)",
+   "kind": "보유·관심"
+  },
+  {
+   "code": "ORCL",
+   "name": "오라클",
+   "kind": "보유"
+  },
+  {
+   "code": "PLTR",
+   "name": "팔란티어",
+   "kind": "보유"
+  },
+  {
+   "code": "BITX",
+   "name": "BITX (비트코인 2배)",
+   "kind": "보유"
+  },
+  {
+   "code": "ETHU",
+   "name": "ETHU (이더리움 2배)",
+   "kind": "보유"
+  },
+  {
+   "code": "SOXL",
+   "name": "SOXL (반도체 3배)",
+   "kind": "관심"
+  }
+ ],
+ "my_news": [
+  {
+   "when": "12-23 07:39",
+   "title": "디인포메이션, 엔비디아 AI 서버를 한국에서 중국으로 밀반출하기 위해 데이터센터 화재로 장비가 소실된 것처럼 위장하려 했다는 의혹 보도",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 07:04",
+   "title": "*특징 종목: 엔비디아, 마이크론, 브로드컴, AMD 하락 Vs. 메타, 아마존, 희토류, 비트코인 상승",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "send",
+   "tap": false
+  },
+  {
+   "when": "12-23 07:04",
+   "title": ">>S&P, NVIDIA의 장기 발행자 신용등급을 AA-로 하향 조정하고 전망을 부정적으로 제시, 경영진 감독 부재 지적",
+   "url": "https://wallstreetcn.com/articles/3788704#from=ios",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "send",
+   "tap": false
+  },
+  {
+   "when": "12-23 06:54",
+   "title": "美 반도체지수 4.6% 급락…대중 수출 규제·엔비디아 신용등급 강등",
+   "url": "https://naver.me/GAr2hZCi",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 06:54",
+   "title": "뉴욕타임스에 따르면 미국 정보당국이 최근 중동 지역의 미군 시설을 공격한 이란제 드론 내부에서 수출이 금지된 엔비디아 젯슨(Jetson) 반도체를 발견.",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 06:44",
+   "title": "S&P, 엔비디아 신용등급 'AA-'로 강등…\"경영진 감독 실패\"",
+   "url": "https://naver.me/xm0MhtKg",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 06:14",
+   "title": "Oracle, 2630억달러 데이터센터 임대 약정 재무 리스크 부각",
+   "url": "https://finance.yahoo.com/markets/stocks/articles/oracles-263-billion-data-center-201241697.html?.tsrc=rss",
+   "symbols": [
+    {
+     "code": "ORCL",
+     "name": "오라클"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 04:34",
+   "title": "젠슨 황 “AI 장비 소유권 유지해 임대”⋯수출 통제·수익성 동시 포석",
+   "url": "https://www.blockmedia.co.kr/archives/1182491?utm_source=telegram&utm_medium=social",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 04:24",
+   "title": "S&P, 엔비디아 신용등급 ‘AA-’로 강등",
+   "url": "https://www.blockmedia.co.kr/archives/1182487?utm_source=telegram&utm_medium=social",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 03:43",
+   "title": "국제신평사 슨피, 수출통제 위반 및 거버넌스 문제 등을 이유로 NVDA 신용등급 강등",
+   "url": "https://www.cnbc.com/2026/12/22/nvidia-nvda-downgrade.html",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 03:23",
+   "title": "미 의회 AI 칩 수출 규제 강화에 Nvidia·AMD 동반 하락",
+   "url": "https://finance.yahoo.com/technology/ai/articles/nvidia-amd-slide-congress-tightens-174533321.html?.tsrc=rss",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-23 00:53",
+   "title": "엔비디아 공백 노린 인텔⋯중국 AI 칩 200만개 약정 확보-로이터",
+   "url": "https://www.blockmedia.co.kr/archives/1182428?utm_source=telegram&utm_medium=social",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 22:42",
+   "title": "젠슨 황 CEO 사임 및 중국 첨단 칩 유출 의혹으로 NVIDIA 회사 리스크 부각",
+   "url": "https://www.nasdaq.com/articles/ranking-best-magnificent-seven-stocks-buy-2027-heres-my-no-6",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 21:22",
+   "title": "네비우스(Nebius·NBIS)가 이스라엘에 엔비디아(NVIDIA·NVDA) GPU 기반의 연산 자원을 제공하는 6년간 약 7억 8,000만 달러 규모의 계약을 체결했습니다.",
+   "url": "https://x.com/StockSavvyShay/status/2135337132642439639?a=HMc5jxAkt7vzV5vo_mo&s=20",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 21:12",
+   "title": "» 미국 주요 네오클라우드, AI 인프라 기업들의 크레딧 스프레드 추이. NVIDIA, Anthropic 등 대형 기업들의 지원 더해지면서 반락 시도 진행",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 20:42",
+   "title": "오픈AI와 앤트로픽이 같은 날 신모델을 2종씩 공개하며 최첨단 인공지능(AI)의 문턱을 동시에 높이고 나섰다. 고액을 내는 일부 기업에만 미공개 모델을 열어주거나, 외부 개발자가 자사 모델로 경쟁 AI를 만드는 길을 막는 방식이다. 두 회사의 시장 지",
+   "url": "https://naver.me/GDQhilCD]",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 20:42",
+   "title": ">>GPT-Ada, CUDA 우회해 NVIDIA의 가장 강력한 해자를 흔들까?",
+   "url": "https://wallstreetcn.com/articles/3788672#from=ios",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 20:32",
+   "title": "마이크로소프트, 팔란티어, 애플 등이 요크빌 아이브스가 선정한 2027년 유망주에 포함되었습니다.",
+   "url": "",
+   "symbols": [
+    {
+     "code": "MSFT",
+     "name": "마이크로소프트"
+    },
+    {
+     "code": "PLTR",
+     "name": "팔란티어"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 18:52",
+   "title": "수출통제 & 자금조달 압박 겹치면서 엔비디아 2027년 프리미엄 GPU 출하 전망 50만개 하향 조정(트렌드포스)",
+   "url": "https://wallstreetcn.com/articles/3788658#from=android",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "send",
+   "tap": false
+  },
+  {
+   "when": "12-22 18:32",
+   "title": "브로드컴의 새로운 AI 반도체 ‘할라피뇨’와 엔비디아 루빈의 성능 비교, 향후 사업 확대 가능성까지 정리했습니다.",
+   "url": "https://youtu.be/DGyjajqcCk4",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 17:11",
+   "title": "[로이터 단독] 엔비디아가 주춤한 사이 인텔, 중국서 AI 반도체 200만 개 이상 구매 확약 확보",
+   "url": "https://www.reuters.com/world/china/intel-wins-major-china-ai-chip-commitments-nvidia-falters-2026-12-22/",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 16:41",
+   "title": "📝. 마이클 버리, 엔비디아 콜옵션 전량 매도…현재 포지션",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "send",
+   "tap": false
+  },
+  {
+   "when": "12-22 16:31",
+   "title": "엔비디아 막고 인텔..?",
+   "url": "https://www.calcalistech.com/ctechnews/article/h0ltj8pr1",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 14:34",
+   "title": "2025년 말부터 11월 30일까지 알파벳, 아마존, 앤트로픽, 브로드컴, 메타 플랫폼, 마이크로소프트, 엔비디아, 오라클의 부채는 50% 이상 증가하여 약 2조 달러에 달했습니다.",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    },
+    {
+     "code": "MSFT",
+     "name": "마이크로소프트"
+    },
+    {
+     "code": "ORCL",
+     "name": "오라클"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 13:42",
+   "title": "#엔비디아 #카이버갤럭시",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 13:42",
+   "title": "Frank Bunger - Head of Orbital Data Centers Nvidia",
+   "url": "https://x.com/frankbunger/status/2135041205306360205?a=20OOTR0ovpgQxKyLJ7o&s=20",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 10:49",
+   "title": "성장주만 담으면 놓치는 게 있다 #코카콜라 #엔비디아 #성장주 #가치주 #밸류 #성상현",
+   "url": "https://www.youtube.com/shorts/RLLFU9ntvYA",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 10:49",
+   "title": "엔비디아 젠슨 황 CEO 연말 임직원 서한",
+   "url": "",
+   "symbols": [
+    {
+     "code": "NVDA",
+     "name": "엔비디아"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 10:15",
+   "title": "SOXL 음의 복리로 -20% 녹았습니다 반등해도 본절은 어렵습니다",
+   "url": "https://www.youtube.com/watch?v=o6DWj64HTxY",
+   "symbols": [
+    {
+     "code": "SOXL",
+     "name": "SOXL (반도체 3배)"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  },
+  {
+   "when": "12-22 10:15",
+   "title": "SOXL 20달러까지 하락할 수 있습니다",
+   "url": "https://www.youtube.com/watch?v=g2X9Y0zJCDg",
+   "symbols": [
+    {
+     "code": "SOXL",
+     "name": "SOXL (반도체 3배)"
+    }
+   ],
+   "verdict": "skip",
+   "tap": false
+  }
+ ],
+ "signals": [
+  {
+   "when": "12-23 07:04",
+   "code": "BITX",
+   "name": "BITX (비트코인 2배)",
+   "related_only": true,
+   "title": "비트코인, 4만8000달러 돌파… 24시간 새 7% 급등",
+   "url": "https://www.blockmedia.co.kr/archives/1182550?utm_source=telegram&utm_medium=social",
+   "why": "판정 당시 본문 타점 태그",
+   "direction": "숏/매도",
+   "entry": "",
+   "tp": "",
+   "sl": ""
+  },
+  {
+   "when": "12-22 19:32",
+   "code": "ETHU",
+   "name": "ETHU (이더리움 2배)",
+   "related_only": true,
+   "title": "코봉단 저녁 타점 예정 30분 내",
+   "url": "",
+   "why": "판정 당시 본문 타점 태그",
+   "direction": "",
+   "entry": "",
+   "tp": "",
+   "sl": ""
+  }
+ ],
+ "note": "판정 이력에는 본문이 없어 진입가·목표·손절 숫자가 제목에 있을 때만 표시합니다. 없는 숫자는 만들지 않습니다.",
+ "db_error": ""
+}

@@ -1,0 +1,97 @@
+{
+ "background_color": "#0e0e12",
+ "categories": [
+  "music",
+  "entertainment"
+ ],
+ "description": "광고 없는 무료 음악 웹앱 — 일간 차트, 검색, 내 플레이리스트",
+ "display": "standalone",
+ "display_override": [
+  "standalone",
+  "minimal-ui"
+ ],
+ "icons": [
+  {
+   "purpose": "any",
+   "sizes": "192x192",
+   "src": "/music-app/icon-192.png",
+   "type": "image/png"
+  },
+  {
+   "purpose": "any",
+   "sizes": "512x512",
+   "src": "/music-app/icon-512.png",
+   "type": "image/png"
+  },
+  {
+   "purpose": "maskable",
+   "sizes": "512x512",
+   "src": "/music-app/icon-maskable-512.png?v=261221pwa",
+   "type": "image/png"
+  },
+  {
+   "purpose": "any",
+   "sizes": "any",
+   "src": "/music-app/icon.svg",
+   "type": "image/svg+xml"
+  }
+ ],
+ "id": "/music-app",
+ "lang": "ko",
+ "name": "MuseWave",
+ "orientation": "portrait",
+ "scope": "/music-app/",
+ "short_name": "MuseWave",
+ "shortcuts": [
+  {
+   "name": "차트",
+   "short_name": "차트",
+   "description": "오늘의 차트",
+   "url": "/music-app/?tab=chart",
+   "icons": [
+    {
+     "src": "/music-app/icon-192.png",
+     "sizes": "192x192",
+     "type": "image/png"
+    }
+   ]
+  },
+  {
+   "name": "내 플레이리스트",
+   "short_name": "내 음악",
+   "description": "저장한 곡",
+   "url": "/music-app/?tab=mymusic",
+   "icons": [
+    {
+     "src": "/music-app/icon-192.png",
+     "sizes": "192x192",
+     "type": "image/png"
+    }
+   ]
+  },
+  {
+   "name": "검색",
+   "short_name": "검색",
+   "description": "곡·가수 찾기",
+   "url": "/music-app/?tab=explore",
+   "icons": [
+    {
+     "src": "/music-app/icon-192.png",
+     "sizes": "192x192",
+     "type": "image/png"
+    }
+   ]
+  }
+ ],
+ "start_url": "/music-app/?src=pwa",
+ "theme_color": "#0e0e12",
+ "screenshots": [
+  {
+   "src": "/music-app/music-pwa-home.png",
+   "sizes": "780x1688",
+   "type": "image/png",
+   "form_factor": "narrow",
+   "label": "MuseWave 차트 화면"
+  }
+ ]
+}

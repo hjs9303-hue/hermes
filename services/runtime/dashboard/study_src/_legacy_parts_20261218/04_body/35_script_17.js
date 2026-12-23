@@ -1,0 +1,1 @@
+<script src="/static/study_modules/js/study_law.js?v=f0245593"></script>

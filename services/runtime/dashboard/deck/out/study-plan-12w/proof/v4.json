@@ -1,0 +1,31 @@
+{
+ "op": "tone",
+ "target": "s3:note",
+ "deck_level": null,
+ "changed_regions": [
+  "s3:note"
+ ],
+ "unchanged_regions": 14,
+ "region_changed_detail": {
+  "tone": [
+   "plain",
+   "accent"
+  ]
+ },
+ "before_hash": "921e173e587c0783",
+ "after_hash": "9a2b733e31231336",
+ "version": 4,
+ "from_version": 3,
+ "deck": "study-plan-12w",
+ "request": {
+  "op": "tone",
+  "region": "s3:note",
+  "value": "accent",
+  "deck": "study-plan-12w"
+ },
+ "who": "pickle_2",
+ "note": "새벽 블록 설명을 포인트색으로 올림",
+ "at": "2026-12-17T21:24:50+09:00",
+ "rendered": "/home/fred9303/.hermes/services/runtime/dashboard/deck/out/study-plan-12w/v4/index.html",
+ "ok": true
+}

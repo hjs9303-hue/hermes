@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+python3 "$HERMES_HOME/scripts/cleanup_ttl_enforcer.py" --policy "$HERMES_HOME/governance/cleanup_policy.yaml" --dry-run --report "$HERMES_HOME/logs/cleanup_ttl_report.jsonl" 2>&1 || true

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 384" width="800" height="384">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="384" rx="16" fill="#1A1A1E"/>
+  <rect x="0" y="0" width="800" height="5" fill="#4F46E5"/>
+  <text x="28" y="48" font-size="23" font-weight="700" fill="#F4F4F5">치트시트 4/7 · 기계요소</text>
+  <text x="772" y="46" text-anchor="end" font-size="12" fill="#A1A1AA">시험 직전 10분 총정리</text>
+  <line x1="28" y1="72" x2="772" y2="72" stroke="#2A2A31" stroke-width="1.2"/>
+  <text x="28" y="96" font-size="12" fill="#A1A1AA">study_7subjects_140q.json 연계 핵심 압축</text>
+  <rect x="28" y="112" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="143" font-size="13" font-weight="700" fill="#4F46E5">나사</text><text x="150" y="143" font-size="14" font-weight="500" fill="#F4F4F5">리드 L=n·p · 자립 tan λ ≤ μ · 삼각=체결 / 사각=효율</text><rect x="28" y="174" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="205" font-size="13" font-weight="700" fill="#4F46E5">기어</text><text x="150" y="205" font-size="14" font-weight="500" fill="#F4F4F5">m=D/Z · a=m(Z₁+Z₂)/2 · N₁Z₁=N₂Z₂</text><rect x="28" y="236" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="267" font-size="13" font-weight="700" fill="#4F46E5">베어링</text><text x="150" y="267" font-size="14" font-weight="500" fill="#F4F4F5">L₁₀=(C/P)ᵖ×10⁶ (볼 p=3 · 롤러 p=10/3)</text><rect x="28" y="298" width="744" height="52" rx="10" fill="#232329"/><text x="46" y="329" font-size="13" font-weight="700" fill="#4F46E5">축·전동</text><text x="150" y="329" font-size="14" font-weight="500" fill="#F4F4F5">T=9550P/N (kW,rpm) · v=πDN/60 (D는 m)</text>
+</svg>

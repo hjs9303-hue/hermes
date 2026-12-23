@@ -1,0 +1,20 @@
+{
+  "schema": "study_wife_core.v1",
+  "updated": "2026-12-23",
+  "owner": "wife_only",
+  "isolated_from": [
+    "life_rhythm_core",
+    "/shift.html",
+    "/health.html",
+    "/growth.html"
+  ],
+  "app": "/study.html",
+  "exam": "부산교통공사 운전직 (2027-05-15)",
+  "subjects": [
+    "기계의 진리 7과목",
+    "NCS",
+    "법령",
+    "부교공 면접"
+  ],
+  "guard": "코레일 문구 노출 0건 (선별 활용만)"
+}

@@ -1,0 +1,139 @@
+{
+ "id": "study-plan-12w",
+ "title": "부산교통공사 운전직 필기 12주 계획",
+ "author": "pickle_2",
+ "style": "shift-night",
+ "mode": "slide",
+ "pdf_ready": false,
+ "version": 5,
+ "updated_at": "2026-12-17T21:24:50+09:00",
+ "slides": [
+  {
+   "id": "s1",
+   "layout": "cover",
+   "regions": [
+    {
+     "id": "kicker",
+     "role": "kicker",
+     "text": "부산교통공사 운전직 9급 · 필기"
+    },
+    {
+     "id": "title",
+     "role": "title",
+     "text": "12주 안에 필기 한 번에 끝내기"
+    },
+    {
+     "id": "sub",
+     "role": "subtitle",
+     "text": "NCS·전공·법령 세 과목을 주 6일, 하루 8시간으로 나눈 계획"
+    },
+    {
+     "id": "meta",
+     "role": "meta",
+     "text": "2026년 12월 · 유경"
+    }
+   ]
+  },
+  {
+   "id": "s2",
+   "layout": "body",
+   "regions": [
+    {
+     "id": "title",
+     "role": "title",
+     "text": "세 과목을 12주에 나누는 비율"
+    },
+    {
+     "id": "bullets",
+     "role": "bullets",
+     "items": [
+      "NCS 의사소통·수리·문제해결 — 5주",
+      "전공(철도차량·신호·운전이론) — 5주",
+      "법령(도시철도법·철도안전법) — 2주",
+      "매주 일요일 오답 50제만 다시 풀기"
+     ]
+    },
+    {
+     "id": "note",
+     "role": "note",
+     "text": "배점 NCS 40 · 전공 40 · 법령 20을 기준으로 시간을 나눴습니다.",
+     "tone": "muted",
+     "size": "sm"
+    }
+   ]
+  },
+  {
+   "id": "s3",
+   "layout": "body",
+   "regions": [
+    {
+     "id": "title",
+     "role": "title",
+     "text": "한 주의 흐름"
+    },
+    {
+     "id": "steps",
+     "role": "steps",
+     "items": [
+      "월~목 새벽 1시간 — 전공 인강 한 강",
+      "평일 낮 6시간 — 기출 40제",
+      "금요일 — 틀린 문제만 다시",
+      "토요일 — 모의고사 1회",
+      "일요일 — 오답 정리, 오후는 쉼"
+     ]
+    },
+    {
+     "id": "note",
+     "role": "note",
+     "text": "새벽 블록은 체력이 남는 날만 채웁니다. 못 채운 날은 낮 블록에서 30분으로 메웁니다.",
+     "tone": "accent"
+    }
+   ]
+  },
+  {
+   "id": "s4",
+   "layout": "quote",
+   "regions": [
+    {
+     "id": "quote",
+     "role": "quote",
+     "text": "틀린 문제를 그날 지우면, 시험장에서 같은 문제를 두 번 틀리지 않는다."
+    },
+    {
+     "id": "meta",
+     "role": "meta",
+     "text": "12주 계획 첫 장에 붙여 둔 문장",
+     "tone": "muted",
+     "size": "sm"
+    }
+   ]
+  },
+  {
+   "id": "s5",
+   "layout": "body",
+   "regions": [
+    {
+     "id": "title",
+     "role": "title",
+     "text": "이번 주에 할 세 가지"
+    },
+    {
+     "id": "bullets",
+     "role": "bullets",
+     "items": [
+      "기출 3년치를 과목별로 나눠 파일에 담기",
+      "전공 인강 1회독 끝낸 단원 표시하기",
+      "오답 노트에 다시 풀 문제 30개만 남기기"
+     ]
+    },
+    {
+     "id": "note",
+     "role": "note",
+     "text": "다음 장은 이 세 가지를 마친 뒤에 엽니다.",
+     "tone": "accent",
+     "size": "sm"
+    }
+   ]
+  }
+ ]
+}

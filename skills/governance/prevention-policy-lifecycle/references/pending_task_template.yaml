@@ -1,0 +1,29 @@
+# PENDING Task Template
+
+## 필수 필드
+
+```yaml
+id: TASK-PREV-001
+title: 작업 제목
+status: OBSERVATION_PENDING
+reason: 보류 이유
+trigger_conditions:
+  - observation_count >= 20
+  - false_positive_rate < 0.10
+priority: HIGH
+integration_plan:
+  target: change_gate.py
+  hook: decide() 시작 전
+  behavior:
+    BLOCK: 즉시 중단
+    WARN: 경고만 기록
+lifecycle:
+  current_phase: Phase 2 — Observation
+  next_phase: Phase 3 — Integration
+review_interval: 2_weeks
+current_observation:
+  count: 0
+  false_positive_rate: 0.00
+  tuning_completed: false
+  next_review: YYYY-MM-DD
+```

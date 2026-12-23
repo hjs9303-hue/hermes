@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>병목 대시보드 (261216-196)</title>
+<style>
+*{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic",sans-serif}
+body{margin:0;padding:16px;background:#f4f6f9;color:#26313f;font-size:14px}
+h1{font-size:1.25rem;margin:0 0 2px}
+h2{font-size:1rem;margin:0 0 8px}
+.sub{color:#7a8796;margin:0 0 14px;font-size:.85rem}
+.card{background:#fff;border-radius:10px;padding:14px;margin-bottom:14px;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.bar-row{display:flex;align-items:center;gap:8px;margin:6px 0}
+.bar-label{width:96px;flex:none;font-weight:600}
+.bar-track{flex:1;height:20px;background:#eef1f5;border-radius:5px;position:relative;overflow:hidden}
+.bar-fill{position:absolute;inset:0 auto 0 0;border-radius:5px;transition:width .6s ease}
+.bar-val{width:150px;flex:none;font-variant-numeric:tabular-nums;color:#5b6b7b;font-size:.82rem;text-align:right}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:.75rem;margin-right:6px}
+.badge.up{background:#fdecea;color:#c0392b}
+.badge.down{background:#e8f8f5;color:#1e8449}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.flow-step{background:#f4f7fb;border:1px solid #dde5ee;border-radius:8px;padding:8px 12px;text-align:center;min-width:90px}
+.flow-step b{display:block;font-size:1.1rem}
+.flow-arrow{color:#94a3b3;font-size:1.2rem}
+.flow-net{width:100%;height:260px;border:1px solid #e5eaf0;border-radius:8px;background:#fbfcfe}
+.memo-item{border-left:3px solid #3d7ea6;background:#f7fafd;padding:6px 10px;border-radius:0 6px 6px 0;margin:6px 0}
+.memo-item .t{font-size:.75rem;color:#8496a6}
+.pending{font-size:.85rem}
+.pending li{margin:3px 0}
+.mut{color:#8496a6;font-size:.8rem}
+.method{white-space:pre-wrap;color:#5b6b7b;font-size:.8rem;background:#f7fafd;padding:8px 10px;border-radius:6px}
+.err{background:#fdecea;color:#c0392b;padding:10px;border-radius:8px;display:none}
+
+/* ---- 261217-9921 전후 체감 · 패치노트 타임라인 ---- */
+.sub,.mut{color:#5b6b7b}
+/* 261217-9921: 소통메모·대기 목록·측정방법의 긴 낱자가 폰 화면을 밀어내던 것(기존 결함)을 함께 고정 */
+.memo-item,.memo-item div,.memo-item .t,.pending li,.method,#sources,.flow-step,.flow-net{overflow-wrap:anywhere;min-width:0}
+.flow-arrow{color:#5b6b7b}
+.memo-item .t{color:#5b6b7b}
+.ba-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px}
+.ba-card{background:#f7fafd;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;min-width:0}
+.ba-card .k{font-size:.8rem;color:#4b5b6b;font-weight:600}
+.ba-card .v{font-size:1.5rem;font-weight:700;line-height:1.2;margin:2px 0;font-variant-numeric:tabular-nums;color:#1f2d3a}
+.ba-card .d{font-size:.76rem;color:#4b5b6b;line-height:1.4;overflow-wrap:anywhere}
+.ba-card .s{font-size:.7rem;color:#4b5b6b;margin-top:5px;border-top:1px solid #e6ecf3;padding-top:4px;overflow-wrap:anywhere}
+.ba-cnt{font-size:.72rem;color:#4b5b6b;margin-left:3px}
+.ba-delta{font-size:.75rem;font-weight:700;margin-left:4px;white-space:nowrap}
+.ba-delta.good{color:#12703f}
+.ba-delta.bad{color:#a8261b}
+.ba-delta.none{color:#4b5b6b;font-weight:600;white-space:normal}
+.ba-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.78rem;color:#4b5b6b;margin:0 0 8px}
+.ba-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+.ba-row{display:flex;align-items:center;gap:8px;margin:6px 0}
+.ba-row .n{width:78px;flex:none;font-weight:600;font-size:.85rem}
+.ba-row .t{flex:1;min-width:0;height:30px;background:#f2f5f9;border-radius:4px;position:relative;overflow:hidden}
+.ba-row .b{position:absolute;left:0;top:0;height:12px;border-radius:3px;background:#b9c6d4}
+.ba-row .c{position:absolute;left:0;top:16px;height:12px;border-radius:3px;background:#3d7ea6}
+.ba-row .v{width:158px;flex:none;text-align:right;font-size:.78rem;color:#4b5b6b;font-variant-numeric:tabular-nums}
+.ba-spark{width:100%;height:72px;display:block;margin-top:2px}
+.tl2{position:relative;margin:4px 0 0;padding-left:14px}
+.tl2:before{content:"";position:absolute;left:4px;top:6px;bottom:6px;width:2px;background:#dde5ee}
+.tl2 .it{position:relative;margin:0 0 12px;min-width:0}
+.tl2 .dot{position:absolute;left:-13px;top:6px;width:9px;height:9px;border-radius:50%;background:#3d7ea6;box-shadow:0 0 0 3px #fff}
+.tl2 .w{font-size:.75rem;color:#4b5b6b}
+.tl2 .p{font-weight:700;overflow-wrap:anywhere}
+.tl2 ul{margin:3px 0;padding-left:16px;font-size:.82rem}
+.tl2 li{overflow-wrap:anywhere}
+.tl2 .num{font-size:.78rem;color:#4b5b6b;overflow-wrap:anywhere}
+@media (max-width:520px){.ba-row .v{width:104px}.ba-row .n{width:64px}.bar-label{width:66px}.bar-val{width:132px}}
+@media (prefers-color-scheme:dark){
+ body{background:#11161c;color:#e6edf3}
+ .card{background:#1b232d;border:1px solid #2c3844;box-shadow:none}
+ .sub,.mut{color:#a9b8c6}
+ .bar-track{background:#263039}
+ .bar-val{color:#a9b8c6}
+ .flow-step{background:#1f2831;border-color:#2c3844}
+ .flow-arrow{color:#8a9aa9}
+ .memo-item{background:#1a232b;border-left-color:#5b9fd6}
+ .memo-item .t{color:#a9b8c6}
+ .method{background:#1a232b;color:#a9b8c6}
+ .flow-net{background:#161d25;border-color:#2c3844}
+ .ba-card{background:#1f2831;border-color:#2c3844}
+ .ba-card .k,.ba-card .d,.ba-card .s,.ba-cnt,.ba-row .v,.ba-legend,.tl2 .w,.tl2 .num{color:#a9b8c6}
+ .ba-card .v{color:#e6edf3}
+ .ba-delta.good{color:#6ee7a8}
+ .ba-delta.bad{color:#ff9d94}
+ .ba-delta.none{color:#a9b8c6}
+ .ba-row .t{background:#263039}
+ .ba-row .b{background:#3a4753}
+ .ba-row .c{background:#5b9fd6}
+ .tl2:before{background:#2c3844}
+ .tl2 .dot{background:#5b9fd6;box-shadow:0 0 0 3px #1b232d}
+ a{color:#7aa7ff}
+ .err{background:#3a1f22;color:#ffb4ae}
+}
+</style>
+</head>
+<body>
+<h1>병목 대시보드 · 단계별 체류 · 연결망 · 흐름</h1>
+<p class="sub" id="sub">데이터를 읽는 중…</p>
+<div class="err" id="err"></div>
+
+<div class="grid">
+  <div class="card" style="grid-column:1/-1">
+    <h2>단계별 체류(분) — 지시 시 기준 대비</h2>
+    <div id="bars"></div>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>그때와 지금 — 전후 실측 체감 (토큰 0원)</h2>
+    <div class="ba-grid" id="ba"></div>
+    <div class="mut" id="ba-sub" style="margin-top:8px">읽는 중…</div>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>단계별 대기 — 그때(기준) vs 지금</h2>
+    <div class="ba-legend"><span><i style="background:#b9c6d4"></i>그때(기준)</span><span><i style="background:#3d7ea6"></i>지금</span></div>
+    <div id="ba-bars"><div class="mut">읽는 중…</div></div>
+    <h2 style="margin-top:14px">최근 24시간 선점 대기(분)</h2>
+    <svg class="ba-spark" id="ba-spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="최근 24시간 선점 대기 추세"></svg>
+    <div class="mut" id="ba-spark-sub">읽는 중…</div>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>닫은 프로젝트 패치노트 타임라인</h2>
+    <div class="tl2" id="ba-tl"><div class="mut">읽는 중…</div></div>
+    <div class="mut" style="margin-top:6px"><a href="patchnote.html">전체 패치노트(일별 점수) →</a></div>
+  </div>
+
+  <div class="card">
+    <h2>큐 흐름(24시간)</h2>
+    <div class="flow" id="flow"></div>
+  </div>
+
+  <div class="card">
+    <h2>폴더 현황</h2>
+    <div class="flow" id="counts"></div>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>에이전트 연결망</h2>
+    <svg class="flow-net" id="net" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+    <div class="mut" id="agents"></div>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>소통메모 흐름(최근)</h2>
+    <div id="memo"></div>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>가장 오래 대기 중인 티켓</h2>
+    <ul class="pending" id="pending"></ul>
+  </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>측정 방법 · 데이터 출처</h2>
+    <div class="method" id="method"></div>
+    <div class="mut" id="sources" style="margin-top:6px"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const DATA_URL = "bottleneck_data.json";
+const REFRESH_MS = 30000;
+
+function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+
+function fmtMin(v){return v>=60? (v/60).toFixed(1)+"시간" : v.toFixed(1)+"분"}
+
+function renderBars(stages){
+  const el=document.getElementById("bars"); el.innerHTML="";
+  const maxV=Math.max(...stages.map(s=>Math.max(s.avg,s.baseline)),1);
+  stages.forEach(s=>{
+    const diff=s.baseline>0? (1-s.avg/s.baseline):0;
+    const badge = diff>=0.05? `<span class="badge down">▼ ${(diff*100).toFixed(0)}%</span>`
+                : diff<=-0.05? `<span class="badge up">▲ ${(-diff*100).toFixed(0)}%</span>` : "";
+    const row=document.createElement("div"); row.className="bar-row";
+    row.innerHTML=`<span class="bar-label">${esc(s.stage)}</span>
+      <span class="bar-track"><span class="bar-fill" style="width:${Math.max(2,(s.avg/maxV)*100).toFixed(1)}%;background:${s.color}"></span></span>
+      <span class="bar-val">지금 ${s.avg.toFixed(1)}분 · 기준 ${s.baseline.toFixed(1)}분 ${badge}</span>`;
+    el.appendChild(row);
+    const sub=document.createElement("div"); sub.className="mut";
+    sub.style.marginLeft="104px";
+    sub.textContent=`n=${s.n} · 중앙 ${s.median}분 · 최대 ${s.max}분` + (s.n_no_record?` · 승인 기록 없는 옛 티켓 ${s.n_no_record}건은 승인 대기 통계에서 뺌`:"") + (s.active_n?` · 진행중 ${s.active_n}건(평균 ${s.active_avg}분)`:"");
+    el.appendChild(sub);
+  });
+}
+
+function renderFlow(flow){
+  const el=document.getElementById("flow"); el.innerHTML="";
+  flow.forEach((f,i)=>{
+    const d=document.createElement("div"); d.className="flow-step";
+    d.innerHTML=`<b>${f.n}</b>${esc(f.step)} <span class="mut">(${esc(f.unit)})</span>`;
+    el.appendChild(d);
+    if(i<flow.length-1){const a=document.createElement("span");a.className="flow-arrow";a.textContent="→";el.appendChild(a);}
+  });
+}
+
+function renderCounts(c){
+  const el=document.getElementById("counts"); el.innerHTML="";
+  [["대기",c["대기"]],["진행중",c["진행중"]],["보류",c["보류"]],["완료",c["완료"]],["취소",c["취소"]]].forEach(([k,v])=>{
+    const d=document.createElement("div"); d.className="flow-step";
+    d.innerHTML=`<b>${v}</b>${k}`;
+    el.appendChild(d);
+  });
+}
+
+function renderNet(net){
+  const svg=document.getElementById("net");
+  const edges=net.edges.map(e=>{
+    const a=net.nodes.find(n=>n.id===e.from), b=net.nodes.find(n=>n.id===e.to);
+    if(!a||!b) return "";
+    return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#b9c6d4" stroke-width="0.35"/>` +
+      `<text x="${(a.x+b.x)/2}" y="${(a.y+b.y)/2-1.2}" font-size="2.2" fill="#8496a6" text-anchor="middle">→</text>`;
+  }).join("");
+  const nodes=net.nodes.map(n=>
+    `<circle cx="${n.x}" cy="${n.y}" r="3.4" fill="#3d7ea6"/>` +
+    `<text x="${n.x}" y="${n.y+6.4}" font-size="3.1" fill="#26313f" text-anchor="middle">${esc(n.label)}</text>`
+  ).join("");
+  // 에이전트: 상태별 색으로 맨 아래 한 줄
+  const agents=net.agents;
+  const cols=agents.length? Math.ceil(Math.sqrt(agents.length*4)) : 0;
+  const ag=agents.map((a,i)=>{
+    const x=6+ (i%cols)*(88/Math.max(cols,1));
+    const y=94;
+    const col=a.status==="working"?"#27ae60":a.status==="quiet"?"#f39c12":a.status==="idle"?"#3498db":"#c0392b";
+    return `<circle cx="${x}" cy="${y}" r="1.7" fill="${col}"/>`+
+           `<text x="${x}" y="${y+4.6}" font-size="2.4" fill="#26313f" text-anchor="middle">${esc(a.who)}</text>`;
+  }).join("");
+  svg.innerHTML=edges+nodes+ag;
+  const working=agents.filter(a=>a.status==="working").length;
+  const quiet=agents.filter(a=>a.status==="quiet").length;
+  const idle=agents.filter(a=>a.status==="idle").length;
+  const human=agents.filter(a=>a.status==="human").length;
+  document.getElementById("agents").textContent=
+    `일꾼 ${agents.length}명 · 작업중 ${working} · 한가함(quiet) ${quiet} · 유휴(idle) ${idle} · 사람(human) ${human} — 초록=작업중, 주황=한가함, 파랑=유휴, 빨강=사람 확인`;
+}
+
+function renderMemo(memo){
+  const el=document.getElementById("memo"); el.innerHTML="";
+  if(!memo.length){el.innerHTML=`<div class="mut">메모 비어 있음</div>`;return;}
+  memo.slice().reverse().forEach(m=>{
+    const d=document.createElement("div"); d.className="memo-item";
+    d.innerHTML=`<div class="t">${esc(m.time)} · ${esc(m.who)}</div><div>${esc(m.text)}</div>`;
+    el.appendChild(d);
+  });
+}
+
+function renderPending(rows){
+  const el=document.getElementById("pending"); el.innerHTML="";
+  if(!rows.length){el.innerHTML=`<li>대기 0건</li>`;return;}
+  rows.slice(0,10).forEach(p=>{
+    const li=document.createElement("li");
+    li.innerHTML=`<b>${esc(p.id)}</b> ${esc(p.title)} — ${fmtMin(p.wait_min)} 대기 · 사유: ${esc(p.reason)}`;
+    el.appendChild(li);
+  });
+}
+
+async function load(){
+  const errEl=document.getElementById("err"), subEl=document.getElementById("sub");
+  try{
+    const r=await fetch(DATA_URL+"?t="+Date.now(),{cache:"no-store"});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    const d=await r.json();
+    errEl.style.display="none";
+    subEl.textContent=`갱신 ${d.updated_at} · 30초마다 다시 읽음 · LLM 토큰 0원 · 데이터: 백로그 큐 파일 + 소통메모 + 일꾼 상태`;
+    renderBars(d.stages); renderFlow(d.flow); renderCounts(d.counts);
+    renderNet(d.network); renderMemo(d.memo); renderPending(d.pending_top);
+    document.getElementById("method").textContent=d.method;
+    document.getElementById("sources").textContent="출처: "+d.sources.join("  ·  ");
+  }catch(e){
+    errEl.style.display="block";
+    errEl.textContent="데이터를 못 읽었습니다: "+e.message+" — 병목 데이터 생성기를 확인하세요: python3 ~/.hermes/services/runtime/dashboard/bottleneck_data.py";
+    subEl.textContent="갱신 실패";
+  }
+}
+
+
+/* ---- 261217-9921 전후 체감 · 패치노트 타임라인 (기존 화면은 그대로 두고 아래만 덧붙인다) ---- */
+var BA_URL = "before_after_data.json", TL_URL = "patchnote_timeline.json";
+function baNum(v, u){ return (v==null||v===""||isNaN(v)) ? "–" : ((Math.round(v*10)/10) + (u||"")); }
+function baDelta(c, better){
+  if(c==null||c===""||isNaN(c)) return '<span class="ba-delta none">그때 기록 없음</span>';
+  if(Math.abs(c)<0.05) return '<span class="ba-delta none">■ 그대로</span>';
+  var good=c>0, dir=(better==="lower"?"lower":"higher");
+  var arrow = dir==="lower" ? (good?"↓":"↑") : (good?"↑":"↓");
+  var word  = dir==="lower" ? (good?"줄었다":"늘었다") : (good?"늘었다":"줄었다");
+  var cls = (better==="none") ? "none" : (good?"good":"bad");
+  return '<span class="ba-delta '+cls+'">'+arrow+' '+baNum(Math.abs(c))+'% '+word+'</span>';
+}
+function renderBA(d){
+  var el=document.getElementById("ba"); el.innerHTML="";
+  (d.cards||[]).forEach(function(c){
+    var div=document.createElement("div"); div.className="ba-card";
+    var better=c.better || ({load:"lower",wait:"lower",speed:"lower",token:"higher",fail:"lower"})[c.key] || "none";
+    div.innerHTML='<div class="k">'+esc(c.label)+'</div>'
+      +'<div class="v">'+baNum(c.value)+'<span class="ba-cnt">'+esc(c.unit||"")+'</span>'+baDelta(c.change_pct, better)+'</div>'
+      +'<div class="d">'+esc(c.detail||"")+'</div>'
+      +'<div class="s">출처: '+esc(c.source||"")+'</div>';
+    el.appendChild(div);
+  });
+  var sc=(d.reuse||{}).self_check||{};
+  document.getElementById("ba-sub").textContent =
+    "갱신 " + (d.updated_at||"–") + " · LLM 호출 0회(토큰 0원) · 3초 자가검문 "
+    + (sc.hit_rate==null ? "기록 없음" : sc.pass+"/"+sc.total+" 통과("+sc.hit_rate+"%)")
+    + " · 전(前) 값: 지시서 기준값 → 어제 → 첫 기록 순";
+}
+function renderBABars(g){
+  var el=document.getElementById("ba-bars"); el.innerHTML="";
+  if(!g||!g.length){ el.innerHTML='<div class="mut">아직 단계 기록이 없습니다.</div>'; return; }
+  var maxV=Math.max.apply(null, g.map(function(s){return Math.max(s.now||0, s.before||0);}).concat([1]));
+  g.forEach(function(s){
+    var row=document.createElement("div"); row.className="ba-row";
+    var bw=Math.max(1,((s.before||0)/maxV)*100), cw=Math.max(1,((s.now||0)/maxV)*100);
+    row.innerHTML='<span class="n">'+esc(s.stage)+'</span>'
+      +'<span class="t"><span class="b" style="width:'+bw.toFixed(1)+'%"></span>'
+      +'<span class="c" style="width:'+cw.toFixed(1)+'%"></span></span>'
+      +'<span class="v">'+baNum(s.before)+'분 → '+baNum(s.now)+'분</span>';
+    el.appendChild(row);
+  });
+}
+function renderBASpark(d){
+  var svg=document.getElementById("ba-spark"), sub=document.getElementById("ba-spark-sub");
+  var vals=(d.spark&&d.spark.length) ? d.spark.map(function(p){return p.v;}) : (((d.series||{}).wait)||[]);
+  var pts=[], nums=[];
+  vals.forEach(function(v,i){ if(v!=null && !isNaN(v)){ pts.push([i,v]); nums.push(v);} });
+  if(pts.length<2){
+    svg.innerHTML=""; sub.textContent="아직 24시간 추세를 그릴 만큼 기록이 쌓이지 않았습니다(5분마다 자동 갱신).";
+    return;
+  }
+  var n=vals.length, lo=Math.min.apply(null,nums), hi=Math.max.apply(null,nums);
+  var span=(hi-lo)||1;
+  var d=pts.map(function(p,i){
+    var x=(p[0]/(n-1))*100, y=28-((p[1]-lo)/span)*24;
+    return (i?"L":"M")+x.toFixed(2)+" "+y.toFixed(2);
+  }).join(" ");
+  svg.innerHTML='<path d="'+d+'" fill="none" stroke="#3d7ea6" stroke-width="1.2" vector-effect="non-scaling-stroke"/>';
+  var last=nums[nums.length-1];
+  sub.textContent="최근 표본 "+pts.length+"개(5분 간격) · 지금 "+baNum(last)+"분 · 가장 짧음 "+baNum(lo)+"분 · 가장 김 "+baNum(hi)+"분";
+}
+function renderBATimeline(tl){
+  var el=document.getElementById("ba-tl"); el.innerHTML="";
+  var es=(tl&&tl.entries)||[];
+  if(!es.length){ el.innerHTML='<div class="mut">아직 닫은 프로젝트 기록이 없습니다.</div>'; return; }
+  es.slice(0,4).forEach(function(e){
+    var nums=e.numbers||null, line="그날 마감 실측 기록 없음";
+    if(nums){
+      var p=[];
+      if(nums.claim_wait!=null) p.push("선점까지 "+baNum(nums.claim_wait)+"분(기준 107.5분)");
+      if(nums.files!=null) p.push("파일 "+nums.files+"개");
+      if(nums.token_rate!=null) p.push("토큰 캐시 "+baNum(nums.token_rate)+"%");
+      line=p.join(" · ")||line;
+    }
+    var fixed=(e.fixed||[]).slice(0,2).map(function(t){return "<li>"+esc(t)+"</li>";}).join("")||"<li>기록 없음</li>";
+    var links=(e.links||[]).slice(0,2).map(function(t){return "<li>"+esc(t)+"</li>";}).join("")||"<li>연계 설정 기록 없음</li>";
+    var it=document.createElement("div"); it.className="it";
+    it.innerHTML='<span class="dot"></span>'
+      +'<div class="w">'+esc(e.date)+' · 완료 '+esc(e.count)+'건 · '+esc(e.version)+'</div>'
+      +'<div class="p">'+esc(e.project)+'</div>'
+      +'<ul>'+fixed+'</ul>'
+      +'<div class="num">이어진 곳:</div><ul>'+links+'</ul>'
+      +'<div class="num">그날 마감 실측: '+esc(line)+'</div>';
+    el.appendChild(it);
+  });
+}
+function loadBA(){
+  Promise.all([
+    fetch(BA_URL+"?t="+Date.now(),{cache:"no-store"}).then(function(r){if(!r.ok)throw new Error("전후 통계 HTTP "+r.status);return r.json();}),
+    fetch(TL_URL+"?t="+Date.now(),{cache:"no-store"}).then(function(r){if(!r.ok)throw new Error("패치노트 HTTP "+r.status);return r.json();}).catch(function(){return {entries:[]};})
+  ]).then(function(res){
+    renderBA(res[0]); renderBABars(res[0].graph); renderBASpark(res[0]); renderBATimeline(res[1]);
+  }).catch(function(e){
+    document.getElementById("ba-sub").textContent="전후 통계를 읽지 못했습니다: "+e.message
+      +" — 생성기: python3 ~/.hermes/scripts/before_after_stats.py";
+  });
+}
+loadBA();
+setInterval(loadBA, 60000);
+/* BA_TTL_NUDGE: 열 때 한 번 숫자판 API를 불러 전후 통계 갱신 신호를 준다(값은 쓰지 않는다) */
+fetch("/api/bottleneck-board?t="+Date.now(),{cache:"no-store"}).catch(function(){});
+
+
+load();
+setInterval(load, REFRESH_MS);
+</script>
+<script src="/static/js/dismiss-notice.js?v=261217-9934" defer></script>
+<script src="/static/js/collapse-all-bar.js?v=261217-9934" defer></script>
+</body>
+</html>

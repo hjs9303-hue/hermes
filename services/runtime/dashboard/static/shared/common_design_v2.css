@@ -1,0 +1,461 @@
+/* common_design_v2.css — 261223-DESIGN-002 [디자인·29탄]
+   4대 앱(study·invest·music·collab) 단일 공통 디자인 코어 + 외부 5대 디자인 시스템 통합
+   - 롤백 가드: common_ui_v2.js 가 html[data-design-v2="1"] 을 붙일 때만 적용.
+     DESIGN_COMMON_V2=0 이면 속성이 붙지 않아 기존 화면 그대로 유지된다.
+   - 3종 테마: warm-ivory | sepia | dark (data-theme-v2)
+   - 5대 스타일 프리셋: hig | notion | toss | linear | spotify (data-style-v2)
+   - 앱별 고유 레이아웃 스코프: html[data-app="study|invest|music|collab"] */
+
+/* ---------- 1. Apple HIG · 공통 여백/터치/타이포 토큰 ---------- */
+html[data-design-v2="1"]{
+  --dv2-touch:44px;
+  --dv2-space-1:4px;
+  --dv2-space-2:8px;
+  --dv2-space-3:12px;
+  --dv2-space-4:16px;
+  --dv2-space-5:24px;
+  --dv2-radius-card:16px;
+  --dv2-radius-btn:12px;
+  --dv2-radius-badge:999px;
+  --dv2-radius-modal:20px;
+  --dv2-font:-apple-system,BlinkMacSystemFont,"Pretendard","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;
+  --dv2-motion-fast:140ms;
+}
+
+/* ---------- 2. 3종 기본 테마 (Notion/GoodNotes · Sepia · Dark) ---------- */
+html[data-design-v2="1"],
+html[data-design-v2="1"][data-theme-v2="warm-ivory"],
+html[data-design-v2="1"][data-theme-v2="ivory"],
+html[data-design-v2="1"][data-theme-v2="white"],
+html[data-design-v2="1"][data-theme="ivory"],
+html[data-design-v2="1"][data-theme="warm-ivory"],
+html[data-design-v2="1"][data-theme="white"]{
+  --dv2-bg:#FAF7F0;
+  --dv2-bg2:#F3EDE0;
+  --dv2-card:#FFFDF9;
+  --dv2-card2:#F7F2E7;
+  --dv2-ink:#1B1913;
+  --dv2-ink2:#5C574B;
+  --dv2-ink3:#8B8475;
+  --dv2-line:#E5DEC9;
+  --dv2-accent:#B4652A;
+  --dv2-accent-ink:#FFFFFF;
+  --dv2-accent-soft:#F7E9DC;
+  --dv2-up:#D8232A;
+  --dv2-down:#1B64DA;
+  --dv2-safe:#166534;
+  --dv2-safe-bg:#E8F5EC;
+  --dv2-warn:#8A5A00;
+  --dv2-warn-bg:#FBF3DF;
+  --dv2-danger:#B3261E;
+  --dv2-danger-bg:#FBEDEC;
+  --dv2-glass:rgba(250,247,240,.82);
+  --dv2-shadow:0 1px 2px rgba(27,25,19,.05),0 8px 24px rgba(27,25,19,.06);
+  --dv2-lined-rule:rgba(180,101,42,.08);
+  color-scheme:light;
+}
+
+html[data-design-v2="1"][data-theme-v2="sepia"],
+html[data-design-v2="1"][data-theme="sepia"]{
+  --dv2-bg:#F4ECD8;
+  --dv2-bg2:#EAE0C8;
+  --dv2-card:#FAF4E4;
+  --dv2-card2:#EFE5CE;
+  --dv2-ink:#3B2F23;
+  --dv2-ink2:#6E5D4B;
+  --dv2-ink3:#93816D;
+  --dv2-line:#DDD0B4;
+  --dv2-accent:#8C4A1F;
+  --dv2-accent-ink:#FFFFFF;
+  --dv2-accent-soft:#EADAC4;
+  --dv2-up:#B82820;
+  --dv2-down:#1F5C9E;
+  --dv2-safe:#265C38;
+  --dv2-safe-bg:#E1EDE4;
+  --dv2-warn:#8A5800;
+  --dv2-warn-bg:#F3E7C6;
+  --dv2-danger:#A3241D;
+  --dv2-danger-bg:#F5DFDC;
+  --dv2-glass:rgba(244,236,216,.84);
+  --dv2-shadow:0 1px 2px rgba(59,47,35,.06),0 8px 20px rgba(59,47,35,.07);
+  --dv2-lined-rule:rgba(140,74,31,.09);
+  color-scheme:light;
+}
+
+html[data-design-v2="1"][data-theme-v2="dark"],
+html[data-design-v2="1"][data-theme="dark"]{
+  --dv2-bg:#141210;
+  --dv2-bg2:#1A1714;
+  --dv2-card:#201C18;
+  --dv2-card2:#282320;
+  --dv2-ink:#F3EDE4;
+  --dv2-ink2:#BEB4A7;
+  --dv2-ink3:#8E857A;
+  --dv2-line:#352F29;
+  --dv2-accent:#E0915A;
+  --dv2-accent-ink:#1B1410;
+  --dv2-accent-soft:#35281F;
+  --dv2-up:#FF7B6B;
+  --dv2-down:#77B4EA;
+  --dv2-safe:#6FC48D;
+  --dv2-safe-bg:#1E3024;
+  --dv2-warn:#E8B75E;
+  --dv2-warn-bg:#332A19;
+  --dv2-danger:#FCA5A5;
+  --dv2-danger-bg:#38211E;
+  --dv2-glass:rgba(20,18,16,.82);
+  --dv2-shadow:0 1px 2px rgba(0,0,0,.45),0 10px 28px rgba(0,0,0,.42);
+  --dv2-lined-rule:rgba(224,145,90,.09);
+  color-scheme:dark;
+}
+
+/* ---------- 3. 외부 5대 디자인 시스템 프리셋 토큰 ---------- */
+/* Apple HIG (iPadOS) */
+html[data-design-v2="1"][data-style-v2="hig"]{
+  --dv2-radius-card:18px;
+  --dv2-radius-btn:12px;
+  --dv2-accent:#007AFF;
+  --dv2-accent-soft:rgba(0,122,255,.12);
+}
+/* Notion / GoodNotes */
+html[data-design-v2="1"][data-style-v2="notion"]{
+  --dv2-radius-card:12px;
+  --dv2-radius-btn:8px;
+  --dv2-shadow:0 1px 3px rgba(27,25,19,.05);
+}
+/* Toss Finance */
+html[data-design-v2="1"][data-style-v2="toss"]{
+  --dv2-radius-card:20px;
+  --dv2-radius-btn:14px;
+  --dv2-accent:#1B64DA;
+  --dv2-accent-soft:#E8F1FE;
+}
+html[data-design-v2="1"][data-theme-v2="dark"][data-style-v2="toss"]{
+  --dv2-accent:#6FA8FF;
+  --dv2-accent-ink:#0B1220;
+  --dv2-accent-soft:#1E2A3D;
+}
+/* Linear / Vercel */
+html[data-design-v2="1"][data-style-v2="linear"]{
+  --dv2-radius-card:10px;
+  --dv2-radius-btn:8px;
+  --dv2-accent:#5E6AD2;
+  --dv2-accent-soft:rgba(94,106,210,.14);
+  --dv2-shadow:0 0 0 1px var(--dv2-line);
+}
+/* Spotify / Apple Music */
+html[data-design-v2="1"][data-style-v2="spotify"]{
+  --dv2-radius-card:16px;
+  --dv2-radius-btn:999px;
+  --dv2-accent:#1DB954;
+  --dv2-accent-ink:#0A140D;
+  --dv2-accent-soft:rgba(29,185,84,.16);
+}
+
+/* ---------- 4. 기존 4대 앱 변수와 단일 매핑 (인라인 중복 대체) ---------- */
+html[data-design-v2="1"][data-design-v2],
+html[data-design-v2="1"][data-design-v2] body{
+  --bg:var(--dv2-bg);
+  --bg2:var(--dv2-bg2);
+  --bg-canvas:var(--dv2-bg);
+  --bg-s1:var(--dv2-card);
+  --bg-s2:var(--dv2-bg2);
+  --bg-s3:var(--dv2-card2);
+  --card:var(--dv2-card);
+  --card2:var(--dv2-card2);
+  --ink:var(--dv2-ink);
+  --ink2:var(--dv2-ink2);
+  --ink3:var(--dv2-ink3);
+  --tx:var(--dv2-ink);
+  --txt:var(--dv2-ink);
+  --text:var(--dv2-ink);
+  --fg:var(--dv2-ink);
+  --dim:var(--dv2-ink2);
+  --muted:var(--dv2-ink2);
+  --sub:var(--dv2-ink2);
+  --line:var(--dv2-line);
+  --border:var(--dv2-line);
+  --hairline:var(--dv2-line);
+  --soft:var(--dv2-card2);
+  --chip:var(--dv2-card2);
+  --accent:var(--dv2-accent);
+  --acc:var(--dv2-accent);
+  --point:var(--dv2-accent);
+  --accent-bg:var(--dv2-accent-soft);
+  --on-accent:var(--dv2-accent-ink);
+  --up:var(--dv2-up);
+  --down:var(--dv2-down);
+  --warn:var(--dv2-warn);
+  --radius-card:var(--dv2-radius-card);
+  --radius-btn:var(--dv2-radius-btn);
+  --radius-modal:var(--dv2-radius-modal);
+  --touch-min:var(--dv2-touch);
+  --shadow:var(--dv2-shadow);
+  font-family:var(--dv2-font);
+}
+
+/* ---------- 5. 통합 공통 컴포넌트 (카드 · 버튼 · 배지 · 모달 · 5대 시스템) ---------- */
+/* 카드 (Apple HIG 여백 + Notion 종이 + Toss 곡률) */
+html[data-design-v2="1"] .dv2-card{
+  background:var(--dv2-card);
+  color:var(--dv2-ink);
+  border:1px solid var(--dv2-line);
+  border-radius:var(--dv2-radius-card);
+  padding:var(--dv2-space-4);
+  box-shadow:var(--dv2-shadow);
+  box-sizing:border-box;
+}
+html[data-design-v2="1"] .dv2-card--lined{
+  background-image:repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 27px,
+    var(--dv2-lined-rule) 27px,
+    var(--dv2-lined-rule) 28px
+  );
+  line-height:28px;
+}
+
+/* 버튼 (Apple HIG 44px 이상 터치 타깃) */
+html[data-design-v2="1"] .dv2-btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:var(--dv2-space-2);
+  min-height:var(--dv2-touch);
+  min-width:var(--dv2-touch);
+  padding:0 var(--dv2-space-4);
+  border:1px solid transparent;
+  border-radius:var(--dv2-radius-btn);
+  background:var(--dv2-accent);
+  color:var(--dv2-accent-ink);
+  font:inherit;
+  font-weight:700;
+  cursor:pointer;
+  transition:filter var(--dv2-motion-fast) ease,transform var(--dv2-motion-fast) ease;
+}
+html[data-design-v2="1"] .dv2-btn--ghost{
+  background:var(--dv2-card2);
+  color:var(--dv2-ink);
+  border-color:var(--dv2-line);
+}
+
+/* 배지 · 상태 칩 (Toss 1초 시인성 + Linear 칩) */
+html[data-design-v2="1"] .dv2-badge,
+html[data-design-v2="1"] .dv2-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  min-height:24px;
+  padding:2px 9px;
+  border-radius:var(--dv2-radius-badge);
+  font-size:11.5px;
+  font-weight:700;
+  background:var(--dv2-accent-soft);
+  color:var(--dv2-accent);
+  border:1px solid var(--dv2-line);
+  white-space:nowrap;
+}
+html[data-design-v2="1"] .dv2-badge--safe,
+html[data-design-v2="1"] .dv2-badge--readonly{
+  background:var(--dv2-safe-bg);
+  color:var(--dv2-safe);
+  border-color:var(--dv2-safe);
+}
+html[data-design-v2="1"] .dv2-badge--warn,
+html[data-design-v2="1"] .dv2-badge--brake{
+  background:var(--dv2-warn-bg);
+  color:var(--dv2-warn);
+  border-color:var(--dv2-warn);
+}
+html[data-design-v2="1"] .dv2-badge--danger{
+  background:var(--dv2-danger-bg);
+  color:var(--dv2-danger);
+  border-color:var(--dv2-danger);
+}
+
+/* Toss 숫자 정렬 & Linear 단축키 힌트 & 1줄 요약 바 */
+html[data-design-v2="1"] .dv2-num,
+html[data-design-v2="1"] .num,
+html[data-design-v2="1"] time,
+html[data-design-v2="1"] .tabular{
+  font-variant-numeric:tabular-nums;
+}
+html[data-design-v2="1"] .dv2-kbd{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:20px;
+  height:20px;
+  padding:0 5px;
+  border-radius:5px;
+  font-size:11px;
+  font-weight:700;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  background:var(--dv2-card2);
+  color:var(--dv2-ink2);
+  border:1px solid var(--dv2-line);
+}
+html[data-design-v2="1"] .dv2-summary-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:var(--dv2-space-3);
+  padding:var(--dv2-space-2) var(--dv2-space-3);
+  background:var(--dv2-card2);
+  border:1px solid var(--dv2-line);
+  border-radius:var(--dv2-radius-btn);
+  font-size:13px;
+  color:var(--dv2-ink);
+}
+
+/* Apple HIG 글래스 바 & Spotify 커버 블러 · 1탭 미니플레이어 바 */
+html[data-design-v2="1"] .dv2-glass-bar{
+  background:var(--dv2-glass);
+  backdrop-filter:blur(14px) saturate(160%);
+  -webkit-backdrop-filter:blur(14px) saturate(160%);
+  border-top:1px solid var(--dv2-line);
+}
+html[data-design-v2="1"] .dv2-cover-blur{
+  position:relative;
+  overflow:hidden;
+}
+html[data-design-v2="1"] .dv2-cover-blur::before{
+  content:"";
+  position:absolute;
+  inset:-24px;
+  background:inherit;
+  filter:blur(22px) saturate(1.1);
+  opacity:.32;
+  pointer-events:none;
+}
+html[data-design-v2="1"] .dv2-mini-player{
+  display:flex;
+  align-items:center;
+  gap:var(--dv2-space-3);
+  min-height:56px;
+  padding:var(--dv2-space-2) var(--dv2-space-3);
+  border-radius:var(--dv2-radius-card);
+  background:var(--dv2-glass);
+  border:1px solid var(--dv2-line);
+}
+
+/* 공통 모달 (4대 앱 단일 기준) */
+html[data-design-v2="1"] .dv2-modal-backdrop{
+  position:fixed;
+  inset:0;
+  z-index:10050;
+  background:rgba(0,0,0,.46);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:var(--dv2-space-4);
+}
+html[data-design-v2="1"] .dv2-modal-backdrop[hidden]{display:none}
+html[data-design-v2="1"] .dv2-modal{
+  width:min(440px,100%);
+  max-height:86vh;
+  overflow:auto;
+  background:var(--dv2-card);
+  color:var(--dv2-ink);
+  border:1px solid var(--dv2-line);
+  border-radius:var(--dv2-radius-modal);
+  padding:var(--dv2-space-5);
+  box-shadow:var(--dv2-shadow);
+}
+
+/* ---------- 6. 기존 4대 앱 중복 클래스 점진 통합 ---------- */
+html[data-design-v2="1"] .card{
+  border-radius:var(--dv2-radius-card);
+  border-color:var(--dv2-line);
+}
+html[data-design-v2="1"] .btn,
+html[data-design-v2="1"] button.dv2-touch{
+  min-height:var(--dv2-touch);
+  border-radius:var(--dv2-radius-btn);
+}
+html[data-design-v2="1"] .pill,
+html[data-design-v2="1"] .badge,
+html[data-design-v2="1"] .tag{
+  border-radius:var(--dv2-radius-badge);
+}
+
+/* ---------- 7. 앱별 최소 격리 스코프 (충돌 0건) ---------- */
+html[data-design-v2="1"][data-app="study"] .dv2-study-paper{
+  background:var(--dv2-bg);
+  color:var(--dv2-ink);
+}
+html[data-design-v2="1"][data-app="invest"] .kpi b,
+html[data-design-v2="1"][data-app="invest"] td{
+  font-variant-numeric:tabular-nums;
+}
+html[data-design-v2="1"][data-app="music"] .mini{
+  backdrop-filter:blur(12px);
+}
+html[data-design-v2="1"][data-app="collab"] .card{
+  background:var(--dv2-card);
+  color:var(--dv2-ink);
+}
+
+/* ---------- 8. 저모션 절제 규칙 (과한 60fps 모션 방지) ---------- */
+@media (prefers-reduced-motion:reduce){
+  html[data-design-v2="1"] *,
+  html[data-design-v2="1"] *::before,
+  html[data-design-v2="1"] *::after{
+    animation-duration:.01ms!important;
+    animation-iteration-count:1!important;
+    transition-duration:.01ms!important;
+    scroll-behavior:auto!important;
+  }
+}
+html[data-design-v2="1"][data-motion="reduced"] *,
+html[data-design-v2="1"][data-motion="reduced"] *::before,
+html[data-design-v2="1"][data-motion="reduced"] *::after{
+  animation:none!important;
+  transition:none!important;
+}
+
+/* ---------- 9. 261223-DESIGN-001: 저사양 절제 + 상단 미니카드 정돈 ---------- */
+/* 과한 backdrop-filter 는 좁은 화면(폰·아이패드)에서 끈다 — 스크롤 랙·배터리 절약 */
+@media (max-width:820px){
+  html[data-design-v2="1"] *,
+  html[data-design-v2="1"] *::before,
+  html[data-design-v2="1"] *::after{
+    backdrop-filter:none!important;
+    -webkit-backdrop-filter:none!important;
+  }
+}
+/* 상단 미니카드: 44px 이상 터치 영역 + 줄간격 */
+html[data-design-v2="1"] .dv2-mini-card,
+html[data-design-v2="1"] .dv2-summary-bar,
+html[data-design-v2="1"] .dv2-mini-player{
+  min-height:44px;
+}
+html[data-design-v2="1"] .dv2-mini-card{
+  background:var(--dv2-card);
+  color:var(--dv2-ink);
+  border:1px solid var(--dv2-line);
+  border-radius:var(--dv2-radius-card);
+  padding:10px 14px;
+  line-height:1.45;
+}
+html[data-design-v2="1"] .dv2-mini-card b,
+html[data-design-v2="1"] .dv2-mini-card strong{color:var(--dv2-ink)}
+html[data-design-v2="1"] .dv2-mini-card .dv2-mini-sub{color:var(--dv2-ink2);font-size:12.5px}
+html[data-design-v2="1"] button.dv2-touch,
+html[data-design-v2="1"] .dv2-touch{min-height:44px;min-width:44px}
+
+/* ---------- 10. 261223-DESIGN-001: 상단 미니카드·헤더 버튼 터치 영역 ---------- */
+html[data-design-v2="1"] header button,
+html[data-design-v2="1"] header a[role="button"],
+html[data-design-v2="1"] .topbar button{
+  min-height:44px; min-width:44px;
+}
+html[data-design-v2="1"] header .ibtn,
+html[data-design-v2="1"] header .iconbtn{ min-height:44px; min-width:44px; }
+
+/* ---------- 11. 261223-DESIGN-001: 닫히는 디자인 시트가 뒤 터치를 가로채지 않게 ---------- */
+html[data-design-v2="1"] .ds-sheet{pointer-events:none}
+html[data-design-v2="1"] .ds-sheet.on{pointer-events:auto}
+html[data-design-v2="1"] .ds-scrim{pointer-events:none}
+html[data-design-v2="1"] .ds-scrim.on{pointer-events:auto}

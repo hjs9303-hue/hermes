@@ -1,0 +1,151 @@
+{
+  "patched": 25,
+  "skipped": 4,
+  "details": [
+    {
+      "file": "boot_report_crosscheck.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "collect_evidence.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "contextual_recall.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "contextual_recall_weekly_report.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "cron_health_preflight_wrapper.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "cron_health_scan.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "cron_schema_audit.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "decision_registry_sync.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "governance_propagation_verify.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "health_score_calc.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "learning_spine_refresh.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "llm_proxy.py",
+      "action": "skip",
+      "reason": "risky/canonical checker"
+    },
+    {
+      "file": "meta_loop_1000_matrix.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "meta_loop_check.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "preflight_runner.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "registry_build.py",
+      "action": "skip",
+      "reason": "risky/canonical checker"
+    },
+    {
+      "file": "rule_enforcement_log.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "runtime_resilience.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "runtime_verify.py",
+      "action": "skip",
+      "reason": "risky/canonical checker"
+    },
+    {
+      "file": "runtime_verify_report.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "self_audit_scan.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "service_health_checker.py",
+      "action": "skip",
+      "reason": "risky/canonical checker"
+    },
+    {
+      "file": "skill_drift_scan.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "ssot_auto_register.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "task_queue_audit.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "unified_observation_parser.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "validate_cron_models.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "verify.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    },
+    {
+      "file": "verify_and_audit.py",
+      "action": "patch",
+      "reason": "standardized root path"
+    }
+  ]
+}

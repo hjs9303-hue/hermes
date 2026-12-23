@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1280" viewBox="0 0 900 1280">
+<rect width="900" height="1280" fill="#FAF9F5"/>
+<text x="48" y="80" font-family="sans-serif" font-size="44" font-weight="700" fill="#111111">유체역학 함정 7선</text>
+<text x="48" y="126" font-family="sans-serif" font-size="27" fill="#333333">기계 함정 50선에서 선별 · 암기 문구</text>
+<rect x="48" y="158" width="388" height="238" rx="22" fill="#DBEAFE" stroke="#111111" stroke-width="2"/>
+<text x="74" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">단면 축소 시 정압 </text>
+<text x="74" y="248" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">변화</text>
+<text x="74" y="298" font-family="sans-serif" font-size="28" fill="#111111">빨라지면 압력은 뚝↓</text>
+<rect x="460" y="158" width="388" height="238" rx="22" fill="#DCFCE7" stroke="#111111" stroke-width="2"/>
+<text x="486" y="210" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">연속방정식 관경 비례</text>
+<text x="486" y="298" font-family="sans-serif" font-size="28" fill="#111111">관경은 제곱으로 작용</text>
+<rect x="48" y="420" width="388" height="238" rx="22" fill="#FEF3C7" stroke="#111111" stroke-width="2"/>
+<text x="74" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">층류/난류 레이놀즈 </text>
+<text x="74" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">임계치</text>
+<text x="74" y="560" font-family="sans-serif" font-size="28" fill="#111111">2,100 층류 / 4,</text>
+<text x="74" y="598" font-family="sans-serif" font-size="28" fill="#111111">000 난류</text>
+<rect x="460" y="420" width="388" height="238" rx="22" fill="#FCE7F3" stroke="#111111" stroke-width="2"/>
+<text x="486" y="472" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">달시-바이스바흐 유속</text>
+<text x="486" y="510" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111"> 비례</text>
+<text x="486" y="560" font-family="sans-serif" font-size="28" fill="#111111">마찰손실은 속도 제곱</text>
+<rect x="48" y="682" width="388" height="238" rx="22" fill="#E0E7FF" stroke="#111111" stroke-width="2"/>
+<text x="74" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">유량 일정 시 관경 </text>
+<text x="74" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">영향</text>
+<text x="74" y="822" font-family="sans-serif" font-size="28" fill="#111111">유량 고정이면 D 다섯제</text>
+<text x="74" y="860" font-family="sans-serif" font-size="28" fill="#111111">곱</text>
+<rect x="460" y="682" width="388" height="238" rx="22" fill="#CCFBF1" stroke="#111111" stroke-width="2"/>
+<text x="486" y="734" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">캐비테이션 방지 회전</text>
+<text x="486" y="772" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">수</text>
+<text x="486" y="822" font-family="sans-serif" font-size="28" fill="#111111">공동현상엔 천천히·낮게</text>
+<rect x="48" y="944" width="388" height="238" rx="22" fill="#FDE68A" stroke="#111111" stroke-width="2"/>
+<text x="74" y="996" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">펌프 축동력 효율 적</text>
+<text x="74" y="1034" font-family="sans-serif" font-size="31" font-weight="700" fill="#111111">용</text>
+<text x="74" y="1084" font-family="sans-serif" font-size="28" fill="#111111">실제 입력은 항상 더 크</text>
+<text x="74" y="1122" font-family="sans-serif" font-size="28" fill="#111111">다</text>
+<text x="48" y="1240" font-family="sans-serif" font-size="25" fill="#333333">예시: 암기 문구 먼저 · 함정: 단위·방향 뒤집기</text></svg>

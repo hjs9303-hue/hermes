@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""
+youtube_pipeline.py — 유튜브 교재 파이프라인 통합 진입점
+
+하나의 CLI로 단건 처리, 배치 생성, 지식화 브리지를 관리합니다.
+
+사용법:
+    python youtube_pipeline.py single <video_id_or_url> [--deliver]
+    python youtube_pipeline.py batch [--limit N] [--status READY_FOR_GENERATION]
+    python youtube_pipeline.py bridge [--limit N] [--dry-run]
+    python youtube_pipeline.py status [--video-id YT:xxx]
+
+설계 원칙:
+- 공통 인프라 사용: libs.core.db_config, libs.core.llm_endpoint.dispatcher
+- 실행 원장 등록: execution_ledger (claim_job/retry_terminal_job)
+- 상태 공유: textbook_state (파일 잠금) + bridge_status JSON
+- 안전장치: 사전 확인(preflight), 하드 상한, 타임아웃, 에러 폴백
+- 교재 정본은 textbook_builder.py를 경유하며, 이 파일은 오케스트레이터만 담당
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+from scripts.hermes_home import get_hermes_home
+
+_HERMES_HOME = get_hermes_home()
+if str(_HERMES_HOME) not in sys.path:
+    sys.path.insert(0, str(_HERMES_HOME))
+
+# === 공통 인프라 import ===
+from libs.core.db_config import get_knowledge_db_config  # noqa: E402
+from libs.core.pipeline_status import PipelineStatus  # noqa: E402
+from scripts.execution_ledger import (  # noqa: E402
+    claim_job, create_job, latest_job, retry_terminal_job, source_hash, transition
+)
+from scripts.knowledge_base.textbook_builder import build_textbook_experimental  # noqa: E402
+from scripts.knowledge_base.textbook_state import load_state, update_record, stage_failed  # noqa: E402
+from scripts.knowledge_base.youtube_knowledge_bridge import save_youtube_asset_to_knowledge  # noqa: E402
+from scripts.knowledge_base.youtube_textbook_service import (  # noqa: E402
+    extract_video_id, fetch_youtube_metadata, fetch_and_save_transcript, classify_video,
+    build_learning_report, _is_pid_alive,
+)
+
+# === 상수 ===
+_MAX_BATCH_PER_RUN = 50
+_MAX_TRANSCRIPT_CHARS = 180_000
+_LLM_REQUEST_DEADLINE = int(os.environ.get("TEXTBOOK_LLM_REQUEST_DEADLINE_SECONDS", "210"))
+_LLM_TIMEOUT = int(os.environ.get("TEXTBOOK_LLM_TIMEOUT_SECONDS", "240"))
+_YOUTUBE_DIR = _HERMES_HOME / "governance" / "knowledge" / "YOUTUBE"
+# Knowledge DB and its completion receipts are shared across bot profiles.
+_BRIDGE_STATUS_DIR = Path(__file__).resolve().parents[2] / "governance" / "knowledge" / "YOUTUBE" / "bridge_status"
+_LEDER_PATH = _HERMES_HOME / "runtime" / "execution" / "jobs.jsonl"
+
+# === 동시 실행 1개 제한 (2026-12-11) ===
+# 12/10 Load 17 사고: worker/bridge 타이머 + 수동·에이전트 호출이 겹치면
+# 같은 배치를 여러 프로세스가 동시에 돌려 LLM·CPU가 곱절로 든다.
+# 프로세스 단위 flock으로 "동시에 1개"만 허용한다(영상 단위 중복은 원장이 따로 막는다).
+_LOCK_PATH = _HERMES_HOME / "runtime" / "locks" / "youtube_pipeline.lock"
+_LOCK_HANDLE = None
+_RUN_BUDGET_SECONDS = int(os.environ.get("YOUTUBE_PIPELINE_BUDGET_SECONDS", "540"))
+
+# === 반복 실패·거대 자막 안전장치 (2026-12-11) ===
+# 12/10: 큐 1번(가장 긴 자막)이 브리지/교재 생성에서 계속 실패하는데도 매 실행마다
+# 다시 1번으로 잡혀 배치 예산을 다 먹었다(원장 retry 3,000회+). 세 가지로 막는다.
+# ① 지식브리지에 넘기는 자막 상한  ② 연속 실패 영상 격리  ③ 브리지 실패 반복 시 건너뛰기
+_BRIDGE_MAX_TRANSCRIPT_CHARS = int(os.environ.get("YOUTUBE_BRIDGE_MAX_TRANSCRIPT_CHARS", "60000"))
+_MAX_ATTEMPTS_BEFORE_QUARANTINE = int(os.environ.get("YOUTUBE_MAX_ATTEMPTS_BEFORE_QUARANTINE", "5"))
+_MAX_BRIDGE_ATTEMPTS = int(os.environ.get("YOUTUBE_MAX_BRIDGE_ATTEMPTS", "3"))
+_QUARANTINE_DIR = _YOUTUBE_DIR / "quarantine"
+_ATTEMPTS_PATH = _HERMES_HOME / "runtime" / "execution" / "youtube_attempts.json"
+
+
+def acquire_single_instance() -> bool:
+    """flock(LOCK_EX|LOCK_NB). 이미 다른 실행이 있으면 False."""
+    global _LOCK_HANDLE
+    import fcntl
+    _LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(_LOCK_PATH, "w")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return False
+    fh.write(str(os.getpid()))
+    fh.flush()
+    _LOCK_HANDLE = fh  # 프로세스가 살아 있는 동안 유지
+    return True
+
+# === 유틸리티 ===
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _cap_transcript(text: str, video_id: str = "") -> str:
+    """지식브리지에 넘길 자막을 상한 길이로 자른다."""
+    if not text:
+        return text or ""
+    limit = _BRIDGE_MAX_TRANSCRIPT_CHARS
+    if limit <= 0 or len(text) <= limit:
+        return text
+    print(f"[transcript_capped] video={video_id} {len(text)} -> {limit} chars", file=sys.stderr)
+    return text[:limit]
+
+
+def _quarantine_path(video_id: str) -> Path:
+    return _QUARANTINE_DIR / f"{video_id}.json"
+
+
+def _is_quarantined(video_id: str) -> bool:
+    return _quarantine_path(video_id).is_file()
+
+
+def _quarantine_video(video_id: str, reason: str, failures: int = 0, detail: str = "") -> None:
+    _QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "video_id": video_id,
+        "reason": reason,
+        "failures": failures,
+        "detail": (detail or "")[:400],
+        "quarantined_at": _now_iso(),
+        "how_to_release": f"python youtube_pipeline.py quarantine --clear {video_id}",
+    }
+    _quarantine_path(video_id).write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[quarantined] video={video_id} reason={reason}", file=sys.stderr)
+
+
+def _load_attempts() -> dict:
+    try:
+        return json.loads(_ATTEMPTS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_attempts(data: dict) -> None:
+    _ATTEMPTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _ATTEMPTS_PATH.with_name(_ATTEMPTS_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(_ATTEMPTS_PATH)
+
+
+def _note_attempt(video_id: str, ok: bool, detail: str | None = None) -> int:
+    """영상별 연속 실패 횟수 기록. 성공하면 0으로 리셋."""
+    data = _load_attempts()
+    if ok:
+        if data.pop(video_id, None) is not None:
+            _save_attempts(data)
+        return 0
+    rec = data.get(video_id) or {}
+    rec["count"] = int(rec.get("count") or 0) + 1
+    rec["last_error"] = (detail or "")[:300]
+    rec["updated_at"] = _now_iso()
+    data[video_id] = rec
+    _save_attempts(data)
+    return rec["count"]
+
+
+def _preflight() -> Tuple[bool, str]:
+    """실행 전 필수 조건 확인."""
+    # 1. textbooks 디렉터리
+    textbooks_dir = _HERMES_HOME / "knowledge" / "textbooks"
+    if not textbooks_dir.is_dir():
+        return False, f"textbooks 디렉터리 없음: {textbooks_dir}"
+
+    # 2. YOUTUBE 디렉터리
+    if not _YOUTUBE_DIR.is_dir():
+        return False, f"YOUTUBE 디렉터리 없음: {_YOUTUBE_DIR}"
+
+    # 3. bridge_status 디렉터리
+    _BRIDGE_STATUS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 4. DB 연결 테스트 (5435 knowledge DB)
+    try:
+        cfg = get_knowledge_db_config()
+        import psycopg2
+        conn = psycopg2.connect(
+            host=cfg["host"], port=int(cfg["port"]),
+            dbname=cfg["dbname"], user=cfg["user"],
+            password=cfg["password"], connect_timeout=5,
+        )
+        conn.close()
+    except Exception as e:
+        return False, f"DB 연결 실패: {e}"
+
+    return True, "ok"
+
+
+def _require_bridge_success(result: dict) -> None:
+    if (not isinstance(result, dict)
+            or result.get("status") != PipelineStatus.SUCCESS
+            or result.get("error")):
+        error = result.get("error") if isinstance(result, dict) else "invalid bridge result"
+        raise RuntimeError(error or "knowledge bridge did not succeed")
+
+
+def _write_bridge_status(video_id: str, result: dict) -> None:
+    _BRIDGE_STATUS_DIR.mkdir(parents=True, exist_ok=True)
+    path = _BRIDGE_STATUS_DIR / f"{video_id}.json"
+    # 브리지도 같은 영상이 매 실행 1번으로 잡히면 큐가 막힌다 → 실패 시도 횟수를 남긴다.
+    previous_attempts = 0
+    try:
+        if path.is_file():
+            previous_attempts = int(json.loads(path.read_text(encoding="utf-8")).get("attempts") or 0)
+    except Exception:
+        previous_attempts = 0
+    succeeded = str(result.get("status") or "").lower() in {"ok", "success"}
+    payload = {
+        "video_id": video_id,
+        "status": result.get("status"),
+        "error": result.get("error"),
+        "attempts": 0 if succeeded else previous_attempts + 1,
+        "updated_at": _now_iso(),
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _register_job(video_id: str, kind: str = "youtube_pipeline") -> Tuple[dict, bool]:
+    """실행 원장에 등록하고 claim한다. 이미 RUNNING이면 중복 방지 및 좀비 복구."""
+    idempotency_key = f"{kind}:{video_id}"
+    existing = latest_job(idempotency_key, path=_LEDER_PATH)
+    if existing:
+        state = existing.get("state")
+        if state in {"FAILED_FINAL", "SUCCEEDED", "CANCELLED"}:
+            rjob, _ = retry_terminal_job(existing["job_id"], path=_LEDER_PATH)
+            rjob, claimed = claim_job(rjob["job_id"], path=_LEDER_PATH)
+            if claimed:
+                return rjob, True
+            return rjob, False
+        if state == "RUNNING":
+            job_pid = existing.get("pid")
+            pid_dead = bool(job_pid and not _is_pid_alive(job_pid))
+            try:
+                occurred = datetime.fromisoformat(existing.get("occurred_at", "").replace("Z", "+00:00"))
+                elapsed = (datetime.now(timezone.utc) - occurred).total_seconds()
+            except Exception:
+                elapsed = 0
+            if pid_dead or (not job_pid and elapsed > 240):
+                transition(existing["job_id"], "RETRYABLE", failure_class="stale_job_timeout", detail="stale_running_job_recovered", path=_LEDER_PATH)
+                rjob, claimed = claim_job(existing["job_id"], path=_LEDER_PATH)
+                if claimed:
+                    return rjob, True
+            return existing, False
+        if state in {"RECEIVED", "RETRYABLE"}:
+            rjob, claimed = claim_job(existing["job_id"], path=_LEDER_PATH)
+            if claimed:
+                return rjob, True
+            return rjob, False
+
+    job = create_job(
+        kind=kind,
+        idempotency_key=idempotency_key,
+        owner="youtube_pipeline",
+        source_hash=source_hash(f"youtube:{video_id}"),
+        path=_LEDER_PATH,
+    )
+    job, claimed = claim_job(job["job_id"], path=_LEDER_PATH)
+    return job, claimed
+
+
+def _complete_job(job_id: str, success: bool, failure_class: str | None = None,
+                  detail: str | None = None) -> None:
+    """실행 원장 상태 전환. 실패는 사유를 남긴다(2026-12-11: 원장에 사유가 없어 원인 추적 불가였음)."""
+    try:
+        if success:
+            transition(job_id, "SUCCEEDED", path=_LEDER_PATH)
+        else:
+            transition(job_id, "FAILED_FINAL", failure_class=failure_class or "textbook_failed",
+                       detail=(detail or "")[:400] or None, path=_LEDER_PATH)
+    except Exception:
+        pass
+
+
+# === 하위명령 ===
+
+def cmd_single(video_id: str, deliver: bool = False) -> dict:
+    """단건 교재 생성 (youtube_textbook_service 위임)."""
+    vid = extract_video_id(video_id)
+    if not vid:
+        return {"ok": False, "stage": "input_error", "error": "올바른 유튜브 URL 또는 11자리 video_id를 입력하세요."}
+
+    job, claimed = _register_job(vid, "youtube_single")
+    if not claimed:
+        state = str(job.get("state", "UNKNOWN"))
+        if state == "RUNNING":
+            return {"ok": False, "stage": "duplicate", "error": "같은 영상의 생성이 이미 진행 중입니다."}
+        return {"ok": False, "stage": "duplicate", "error": f"ledger_{state.lower()}"}
+
+    # 자막 확보
+    raw_md = _YOUTUBE_DIR / f"{vid}.md"
+    if not raw_md.is_file():
+        title, channel = fetch_youtube_metadata(vid)
+        saved = fetch_and_save_transcript(vid)
+        if not saved or not Path(saved).is_file():
+            _complete_job(job["job_id"], False, failure_class="transcript_missing")
+            return {"ok": False, "stage": "transcript_missing", "video_id": vid}
+        raw_md = Path(saved)
+
+    # 지식화 (선택)
+    try:
+        # 실제 transcript 내용을 전달하여 지식 추출이 가능하게 함
+        transcript_content = raw_md.read_text(errors='ignore') if raw_md.is_file() else ""
+        bridge_result = save_youtube_asset_to_knowledge(
+            video_id=vid, url=vid, title=vid,
+            transcript_text=_cap_transcript(transcript_content, vid),
+            summary="", tags=[]
+        )
+        _require_bridge_success(bridge_result)
+        _write_bridge_status(vid, {"status": "ok", "error": ""})
+    except Exception as e:
+        _write_bridge_status(vid, {"status": "bridge_failed", "error": str(e)})
+
+    # 교재 생성 (textbook_builder 정본 경유)
+    try:
+        result = build_textbook_experimental(vid)
+    except Exception as e:
+        _complete_job(job["job_id"], False, failure_class="builder_error", detail=str(e))
+        return {"ok": False, "stage": "builder_error", "error": str(e), "video_id": vid}
+
+    _complete_job(job["job_id"], result.get("stage") == "completed",
+                  failure_class=str(result.get("stage") or "not_completed"),
+                  detail=str(result.get("error") or result.get("bridge_status") or ""))
+    result["bridge_status"] = _read_bridge_status(vid)
+    return result
+
+
+def cmd_batch(limit: int = 50, status: str = "READY_FOR_GENERATION", max_retries: int = 2) -> dict:
+    """배치 교재 생성 — v_educational_assets_linkage에서 대기열 추출. 실패 시 재시도."""
+    ok, msg = _preflight()
+    if not ok:
+        return {"ok": False, "stage": "preflight", "error": msg}
+
+    conn = None
+    try:
+        cfg = get_knowledge_db_config()
+        import psycopg2
+        conn = psycopg2.connect(
+            host=cfg["host"], port=int(cfg["port"]),
+            dbname=cfg["dbname"], user=cfg["user"],
+            password=cfg["password"], connect_timeout=5,
+        )
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT v.video_id, y.title, y.transcript
+            FROM v_educational_assets_linkage v
+            JOIN youtube_assets y ON v.video_id = y.video_id
+            WHERE v.lifecycle_status = %s
+              AND length(y.transcript) >= 2000
+            ORDER BY length(y.transcript) DESC
+            LIMIT %s;
+            """,
+            (status, min(max(limit * 3, limit + 5), _MAX_BATCH_PER_RUN)),
+        )
+        rows = cur.fetchall()
+        cur.close()
+    except Exception as e:
+        return {"ok": False, "stage": "db_query", "error": str(e)}
+    finally:
+        if conn:
+            conn.close()
+
+    if not rows:
+        return {"ok": True, "stage": "no_work", "message": f"대기열 항목 없음 (status={status})"}
+
+    # 격리된 영상은 큐 선두에서 건너뛴다(무한 재시도로 배치 예산을 독점하지 않게).
+    quarantined_skipped = []
+    queue = []
+    for row in rows:
+        if _is_quarantined(row[0]):
+            quarantined_skipped.append(row[0])
+            continue
+        queue.append(row)
+        if len(queue) >= limit:
+            break
+    if not queue:
+        return {"ok": True, "stage": "no_work",
+                "message": f"대기열 항목 없음(격리 제외) status={status}",
+                "quarantined_skipped": quarantined_skipped}
+    rows = queue
+
+    results = []
+    deadline = time.monotonic() + _RUN_BUDGET_SECONDS
+    for video_id, title, transcript in rows:
+        if time.monotonic() > deadline:
+            results.append({"stage": "budget_exhausted", "note": "실행 예산 초과로 남은 항목은 다음 실행으로"})
+            break
+        # 재시도 로직
+        last_error = None
+        for attempt in range(max_retries + 1):
+            if attempt and time.monotonic() > deadline:
+                last_error = "budget_exhausted_before_retry"
+                break
+            r = cmd_single(video_id)
+            if r.get("stage") == "completed":
+                break
+            last_error = r.get("error")
+            if attempt < max_retries:
+                time.sleep(5 * (attempt + 1))  # 지수 백오프: 5s, 10s
+        results.append(r)
+        if r.get("stage") == "completed":
+            _note_attempt(video_id, True)
+        else:
+            attempts = _note_attempt(video_id, False, str(r.get("error") or r.get("stage") or ""))
+            if attempts >= _MAX_ATTEMPTS_BEFORE_QUARANTINE:
+                _quarantine_video(
+                    video_id,
+                    reason=f"연속 실패 {attempts}회 (자동 격리, 상한 {_MAX_ATTEMPTS_BEFORE_QUARANTINE})",
+                    failures=attempts,
+                    detail=str(r.get("error") or r.get("stage") or ""),
+                )
+
+    processed = [r for r in results if r.get("stage") != "budget_exhausted"]
+    ok_count = sum(1 for r in processed if r.get("stage") == "completed")
+    failed_items = [r for r in processed if r.get("stage") != "completed"]
+    
+    # 실패 시 텔레그램 알림 (간단 로그로 대체)
+    if failed_items:
+        failed_vids = [r.get("video_id") for r in failed_items]
+        _log_batch_failure(failed_vids, failed_items[0].get("error") if failed_items else "unknown")
+
+    return {
+        "ok": ok_count == len(processed),
+        "stage": "batch_completed",
+        "total": len(processed),
+        "succeeded": ok_count,
+        "failed": len(processed) - ok_count,
+        "budget_exhausted": len(results) - len(processed),
+        "quarantined_skipped": quarantined_skipped,
+        "retried": max_retries,
+        "results": results,
+    }
+
+
+def _log_batch_failure(video_ids: list, error: str) -> None:
+    """배치 실패 로그 기록 (향후 텔레그램 알림 연동 가능)"""
+    import logging
+    logger = logging.getLogger("youtube_pipeline.batch")
+    logger.error(f"Batch failed: {len(video_ids)} items - {video_ids[:5]}... Error: {error}")
+
+
+def cmd_bridge(limit: int = 50, dry_run: bool = False) -> dict:
+    """지식화 브리지 — youtube_assets → 5435 knowledge_objects/concepts/relations."""
+    ok, msg = _preflight()
+    if not ok:
+        return {"ok": False, "stage": "preflight", "error": msg}
+
+    # Read already-bridged video_ids from bridge_status directory.
+    # 반복 실패(attempts >= 상한)한 영상도 제외해야 큐 선두에서 계속 재시도하지 않는다.
+    bridged_ids = set()
+    exhausted_ids = set()
+    if _BRIDGE_STATUS_DIR.is_dir():
+        for f in _BRIDGE_STATUS_DIR.iterdir():
+            if f.suffix == ".json":
+                try:
+                    data = json.loads(f.read_text(encoding="utf-8"))
+                    if data.get("status") in ("ok", "SUCCESS"):
+                        bridged_ids.add(f.stem)
+                    elif int(data.get("attempts") or 0) >= _MAX_BRIDGE_ATTEMPTS:
+                        exhausted_ids.add(f.stem)
+                except Exception:
+                    pass
+
+    cfg = get_knowledge_db_config()
+    import psycopg2
+    conn = psycopg2.connect(
+        host=cfg["host"], port=int(cfg["port"]),
+        dbname=cfg["dbname"], user=cfg["user"],
+        password=cfg["password"], connect_timeout=5,
+    )
+    cur = conn.cursor()
+
+    # Legacy success receipts may predate failure propagation. Do not silently
+    # replay them (potentially hundreds of model calls), or report full success.
+    review_required = 0
+    if bridged_ids:
+        cur.execute("""
+            SELECT count(*) FROM unnest(%s::text[]) AS receipts(video_id)
+            LEFT JOIN youtube_assets y ON y.video_id = receipts.video_id
+            WHERE y.video_id IS NULL OR y.concept_ids IS NULL
+               OR y.concept_ids = '[]'::jsonb
+        """, (list(bridged_ids),))
+        review_required = int(cur.fetchone()[0])
+
+    # Build query with exclusion of already-bridged / bridge-exhausted videos
+    exclude_ids = bridged_ids | exhausted_ids
+    if exclude_ids:
+        placeholders = ", ".join(["%s"] * len(exclude_ids))
+        query = f"""
+        SELECT video_id, url, title, transcript, summary, tags
+        FROM youtube_assets
+        WHERE transcript IS NOT NULL AND length(transcript) >= 200
+          AND video_id NOT IN ({placeholders})
+        ORDER BY length(transcript) DESC
+        LIMIT %s;
+        """
+        params = list(exclude_ids) + [min(limit, _MAX_BATCH_PER_RUN)]
+    else:
+        query = """
+        SELECT video_id, url, title, transcript, summary, tags
+        FROM youtube_assets
+        WHERE transcript IS NOT NULL AND length(transcript) >= 200
+        ORDER BY length(transcript) DESC
+        LIMIT %s;
+        """
+        params = [min(limit, _MAX_BATCH_PER_RUN)]
+
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+
+    if not rows:
+        return {"ok": review_required == 0,
+                "stage": "reconciliation_required" if review_required else "no_work",
+                "review_required": review_required,
+                "message": "기존 성공 기록의 저장 연결 확인 필요" if review_required else "브리지 대상 없음"}
+
+    results = []
+    deadline = time.monotonic() + _RUN_BUDGET_SECONDS
+    for vid, url, title, transcript, summary, tags in rows:
+        if time.monotonic() > deadline:
+            results.append({"stage": "budget_exhausted", "note": "실행 예산 초과로 남은 항목은 다음 실행으로"})
+            break
+        if dry_run:
+            results.append({"video_id": vid, "status": "dry_run"})
+            continue
+        try:
+            bridge_result = save_youtube_asset_to_knowledge(
+                video_id=vid, url=url, title=title,
+                transcript_text=_cap_transcript(transcript or "", vid),
+                summary=summary or "", tags=tags or [],
+            )
+            _require_bridge_success(bridge_result)
+            _write_bridge_status(vid, {"status": "ok", "error": ""})
+            results.append({"video_id": vid, "status": "ok"})
+        except Exception as e:
+            _write_bridge_status(vid, {"status": "failed", "error": str(e)})
+            results.append({"video_id": vid, "status": "failed", "error": str(e)})
+        time.sleep(0.5)
+
+    processed = [r for r in results if r.get("stage") != "budget_exhausted"]
+    ok_count = sum(1 for r in processed if r.get("status") == "ok")
+    failed = sum(r.get("status") == "failed" for r in processed)
+    return {"ok": failed == 0 and review_required == 0, "review_required": review_required,
+            "stage": "bridge_dry_run" if dry_run else "bridge_completed",
+            "bridge_exhausted_skipped": sorted(exhausted_ids),
+            "total": len(processed), "succeeded": ok_count, "failed": failed,
+            "budget_exhausted": len(results) - len(processed), "results": results}
+
+
+def cmd_status(video_id: Optional[str] = None) -> dict:
+    """상태 조회."""
+    if video_id:
+        vid = extract_video_id(video_id)
+        # textbook_state 확인
+        state = load_state()
+        rec = state.get("records", {}).get(vid, {})
+        bridge_path = _BRIDGE_STATUS_DIR / f"{vid}.json"
+        bridge = {}
+        if bridge_path.is_file():
+            bridge = json.loads(bridge_path.read_text(encoding="utf-8"))
+        return {"video_id": vid, "textbook_state": rec, "bridge_status": bridge}
+
+    # 전체 요약
+    state = load_state()
+    records = state.get("records", {})
+    summary = {"total_videos": len(records)}
+    for vid, rec in records.items():
+        stage = rec.get("stage", "unknown")
+        summary.setdefault(stage, 0)
+        summary[stage] += 1
+    return summary
+
+
+def _read_bridge_status(video_id: str) -> dict:
+    path = _BRIDGE_STATUS_DIR / f"{video_id}.json"
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {}
+
+
+# === CLI ===
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="유튜브 교재 파이프라인 통합 진입점")
+    sub = parser.add_subparsers(dest="command")
+
+    p_single = sub.add_parser("single", help="단건 교재 생성")
+    p_single.add_argument("video_id", help="유튜브 URL 또는 11자리 video_id")
+    p_single.add_argument("--deliver", action="store_true", help="생성 후 Telegram 전달")
+
+    p_batch = sub.add_parser("batch", help="배치 교재 생성")
+    p_batch.add_argument("--limit", type=int, default=20, help="최대 처리 수 (기본 20, 상한 50)")
+    p_batch.add_argument("--status", default="READY_FOR_GENERATION", help="조회 lifecycle_status")
+
+    p_bridge = sub.add_parser("bridge", help="지식화 브리지 실행")
+    p_bridge.add_argument("--limit", type=int, default=50, help="최대 처리 수")
+    p_bridge.add_argument("--dry-run", action="store_true", help="실행 없이 대상만 나열")
+
+    p_quar = sub.add_parser("quarantine", help="격리 목록/해제")
+    p_quar.add_argument("--list", action="store_true", help="격리된 영상 목록")
+    p_quar.add_argument("--clear", default=None, help="지정한 영상 격리 해제")
+
+    p_status = sub.add_parser("status", help="상태 조회")
+    p_status.add_argument("--video-id", default=None, help="특정 영상 조회")
+
+    args = parser.parse_args()
+    if not args.command:
+        parser.print_help()
+        return 1
+
+    if args.command in ("single", "batch", "bridge"):
+        if not acquire_single_instance():
+            print(json.dumps({
+                "ok": True, "stage": "already_running", "skipped": True,
+                "message": "다른 youtube_pipeline 실행이 진행 중이라 이번 실행은 건너뜁니다 (동시 1개 제한).",
+                "lock": str(_LOCK_PATH),
+            }, ensure_ascii=False, indent=2))
+            return 0
+
+    if args.command == "single":
+        result = cmd_single(args.video_id, deliver=args.deliver)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("stage") == "completed" else 1
+
+    if args.command == "batch":
+        result = cmd_batch(limit=args.limit, status=args.status)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("ok") else 1
+
+    if args.command == "bridge":
+        result = cmd_bridge(limit=args.limit, dry_run=args.dry_run)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("ok") else 1
+
+    if args.command == "quarantine":
+        _QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
+        if args.clear:
+            path = _quarantine_path(args.clear)
+            if path.is_file():
+                path.unlink()
+                print(json.dumps({"ok": True, "cleared": args.clear}, ensure_ascii=False, indent=2))
+            else:
+                print(json.dumps({"ok": False, "error": "quarantined 아님", "video_id": args.clear},
+                                 ensure_ascii=False, indent=2))
+            return 0
+        items = []
+        for f in sorted(_QUARANTINE_DIR.glob("*.json")):
+            try:
+                items.append(json.loads(f.read_text(encoding="utf-8")))
+            except Exception:
+                items.append({"video_id": f.stem, "error": "unreadable"})
+        print(json.dumps({"ok": True, "count": len(items), "quarantined": items}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "status":
+        result = cmd_status(args.video_id)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

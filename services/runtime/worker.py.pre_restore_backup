@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""
+Hermes Investment OS Real-time Background Worker
+Fetches TQQQ price every 30 seconds and updates Portfolio and VRState.
+Shadow Mode: Parallel Selector execution for Shadow validation.
+"""
+
+import asyncio
+import logging
+import os
+import sys
+from datetime import datetime
+from decimal import Decimal
+
+# Ensure project root is on PYTHONPATH for imports
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+if PROJECT_ROOT not in sys.path:
+    sys.path.append(PROJECT_ROOT)
+
+from libs.core.database import db_session
+from libs.models.portfolio import Portfolio
+from libs.models.vr_state import VRState
+from bot.utils import get_historical
+from sqlalchemy import select, text
+
+# Shadow Mode imports
+from governance.builders.runtime_builder import RuntimeBuilder
+from governance.builders.routing_builder import RoutingBuilder
+from governance.builders.shadow_mode import init_shadow_mode, run_shadow_mode, get_shadow_stats
+from governance.models.runtime_models import RuntimeConfig
+
+# Logging configuration
+log_file = "/home/fred9303/.hermes/logs/worker.log"
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    handlers=[
+        logging.FileHandler(log_file),
+        logging.StreamHandler(),
+    ],
+)
+logger = logging.getLogger("worker")
+
+# Shadow Mode 로거
+shadow_logger = logging.getLogger("worker.shadow")
+shadow_fh = logging.FileHandler("/home/fred9303/.hermes/shadow_logs/worker_shadow.log")
+shadow_fh.setLevel(logging.INFO)
+shadow_fh.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+shadow_logger.addHandler(shadow_fh)
+shadow_logger.setLevel(logging.INFO)
+
+# Shadow Mode 전역 상태
+_shadow_initialized = False
+
+
+def _fetch_and_update_sync():
+    """Synchronous function to fetch TQQQ price and update database."""
+    # Fetch price (synchronous)
+    df = get_historical("TQQQ", "1d", "1m")
+    if df.empty:
+        raise RuntimeError("Historical data returned empty DataFrame")
+    price = Decimal(str(df["Close"].iloc[-1]))
+
+    # Determine timestamp
+    if "Date" in df.columns:
+        ts_raw = df["Date"].iloc[-1]
+    else:
+        try:
+            import pandas as pd
+            if isinstance(df.index, pd.DatetimeIndex):
+                ts_raw = df.index[-1]
+            else:
+                ts_raw = datetime.utcnow()
+        except Exception:
+            ts_raw = datetime.utcnow()
+    if isinstance(ts_raw, (int, float, str)):
+        ts = datetime.utcfromtimestamp(float(ts_raw))
+    else:
+        ts = ts_raw.to_pydatetime() if hasattr(ts_raw, "to_pydatetime") else ts_raw
+    if ts.tzinfo is not None:
+        ts = ts.replace(tzinfo=None)
+    ts = ts.replace(second=0, microsecond=0)
+
+    # Update database synchronously
+    with db_session() as session:
+        # Ensure default Portfolio exists
+        result = session.execute(
+            select(Portfolio).where(Portfolio.user_id == "default")
+        )
+        portfolio = result.scalar_one_or_none()
+        if portfolio is None:
+            logger.info("No default Portfolio – creating one")
+            portfolio = Portfolio(user_id="default", cash=Decimal(0))
+            session.add(portfolio)
+            session.flush()
+
+        # Ensure VRState exists for the portfolio
+        vr_state = portfolio.vr_state
+        if vr_state is None:
+            logger.info("No VRState for portfolio – creating one")
+            vr_state = VRState(portfolio_id=portfolio.id)
+            session.add(vr_state)
+            session.flush()
+
+        # Update updated_at timestamps
+        now = datetime.utcnow()
+        portfolio.updated_at = now
+        vr_state.updated_at = now
+
+        session.commit()
+        logger.info(
+            f"Updated Portfolio(id={portfolio.id}) and VRState(id={vr_state.id}) "
+            f"timestamp to {now.isoformat()} (TQQQ price={price})"
+        )
+    return price, ts
+
+
+async def worker_loop():
+    """Main asynchronous worker loop."""
+    global _shadow_initialized
+
+    # Shadow Mode 초기화 (첫 루프에서 1회)
+    if not _shadow_initialized:
+        try:
+            ok = init_shadow_mode()
+            if ok:
+                _shadow_initialized = True
+                logger.info("Shadow Mode 초기화 완료")
+            else:
+                logger.warning("Shadow Mode 초기화 실패 - Shadow 비활성화")
+        except Exception as e:
+            logger.error(f"Shadow Mode 초기화 예외: {e}")
+
+    while True:
+        try:
+            # Fetch price and update database (run in thread to avoid blocking)
+            price, ts = await asyncio.to_thread(_fetch_and_update_sync)
+            logger.info(f"Fetched latest TQQQ price: {price} at {ts.isoformat()}")
+
+        except Exception as e:
+            logger.exception(f"Worker iteration error: {e}")
+        await asyncio.sleep(30)
+
+
+if __name__ == "__main__":
+    try:
+        logger.info("Starting real-time background worker")
+        asyncio.run(worker_loop())
+    except KeyboardInterrupt:
+        logger.info("Worker stopped by KeyboardInterrupt")
+    except Exception as e:
+        logger.exception(f"Worker crashed: {e}")

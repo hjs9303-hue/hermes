@@ -1,0 +1,23 @@
+service_migration_plan:
+  <service-name>:
+    old:
+      env_source: []
+    new:
+      env_source: []
+    systemd_change: ""
+    restart_required: false
+    rollback:
+      env_source: []
+    recommended_first: false
+    note: ""
+
+migration_order:
+  batch_1: []
+  batch_2: []
+  skip: []
+
+migration_evidence_required:
+  - systemctl cat before/after
+  - service status after restart
+  - secret hash match
+  - old source preserved

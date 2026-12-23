@@ -1,0 +1,101 @@
+<style id="collab-simple-css">
+/* COLLAB1 단순화: 핵심만 보이고 나머지는 접기, 부드러운 움직임 */
+html{scroll-behavior:smooth;overflow-y:auto!important;height:auto!important}
+body{overflow-y:auto!important;overflow-x:clip;height:auto!important;min-height:100%;touch-action:pan-y;-webkit-overflow-scrolling:touch}
+.pane{overflow:visible!important;height:auto!important;max-height:none!important}
+.sheet:not(.on):not(.open){pointer-events:none}
+.pane{animation:simpleFade .22s ease-out}
+@keyframes simpleFade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+button,.tab,.seg{transition:background .18s ease,color .18s ease,transform .12s ease}
+button:active,.tab:active,.seg:active{transform:scale(.98)}
+#df-wrap{display:none!important}
+/* 261220-315: 접힌 details 안 .rows/.tr의 display:flex가 UA 숨김을 이겨 다음 칸과 겹치던 것 차단 */
+details:not([open])>*:not(summary){display:none!important}
+#df-wrap.simple-show{display:flex!important}
+#data-freshness{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sitelinks,.ds-collab-btn{display:none!important}
+#n-tasks{display:none!important}
+#simple-more{margin:14px 0;border:1px solid var(--border,#e6e2d8);border-radius:14px;padding:10px 12px;background:var(--panel,#fff)}
+#simple-more>summary{cursor:pointer;font-weight:700;font-size:13px;padding:4px 0}
+.db-btn{pointer-events:auto!important;position:relative;z-index:2;min-height:40px}
+@media (prefers-reduced-motion:reduce){.pane{animation:none}html{scroll-behavior:auto}}
+</style>
+<script id="collab-simple">
+(function(){
+function hide(el){if(el)el.style.display='none'}
+var _runTries=0,_retryTimer=null,_runQ=false; /* 261221-MD0050C 새로고침 예약은 한 개만 */ // 261220-MD2038E · 261221-MD0049B 재시도 사슬은 하나만
+function run(){
+  var tabs=document.getElementById('tabs');
+  if(!tabs){ // 261221-MD0049B 탭 없을 때: 사슬 하나만 돌리고, 이미 예약된 타이머가 있으면 겹쳐 걸지 않아요
+    if(_retryTimer===null&&_runTries<20){_runTries++;var _t=setTimeout(function(){_retryTimer=null;run();},500);_retryTimer=_t;}
+    return;
+  }
+  _runTries=0; // 261221-MD0049B 탭을 찾으면 시도 횟수를 풀어요
+  if(_retryTimer!==null){clearTimeout(_retryTimer);_retryTimer=null;} // 261221-MD0049B 남아 있던 사슬 정리
+  var _tabsDone=!!(tabs.dataset.simple&&document.getElementById('simple-settings-tab')); // 261220-MD2059G 주석에 묻혔던 멈춤을 살려 탭 부분만 다시 안 돌려요
+  tabs.dataset.simple='1';
+  // 탭 다섯 개만: 홈·작업·에이전트·소통·설정 (생활앱·시스템 버튼 제거)
+  var order={home:1,tasks:2,agents:3,comm:4};
+  if(!_tabsDone)tabs.querySelectorAll('.tab').forEach(function(b){ // 261220-MD2059G
+    var t=b.dataset.tab;
+    if(t==='life'||t==='system'){b.remove();return}
+    b.style.order=order[t]||9;
+  });
+  tabs.style.display='flex';
+  var set=document.getElementById('simple-settings-tab'); /* 261220-MD2048E 이미 있으면 눌린 표시까지 그대로 둬요 */
+  if(!set){set=document.createElement('button');set.type='button';set.className='tab';set.textContent='설정';set.style.order=5;set.id='simple-settings-tab';tabs.appendChild(set);}
+  set.onclick=function(){
+    tabs.querySelectorAll('.tab').forEach(function(b){b.classList.remove('active')});set.classList.add('active');
+    document.querySelectorAll('.pane').forEach(function(p){p.classList.remove('on')});
+    var p=document.getElementById('ds-collab-panel'); if(p){p.hidden=false;p.scrollIntoView({behavior:'smooth',block:'start'})}
+  };
+  if(set.parentNode!==tabs)tabs.appendChild(set); /* 261220-MD2048E 탭 줄이 갈렸을 때만 옮겨요 */
+  if(!tabs.dataset.simpleBound){tabs.dataset.simpleBound='1'; // 261220-MD2038E 리스너 중복 방지
+  tabs.addEventListener('click',function(e){var _t=(e.target&&e.target.closest)?e.target.closest('.tab'):null; // 261220-MD1931C
+    if(_t&&_t.id!=='simple-settings-tab'){var p=document.getElementById('ds-collab-panel');if(p)p.hidden=true;var _s=document.getElementById('simple-settings-tab');if(_s)_s.classList.remove('active');} // 261220-MD2059G 지금 설정 탭으로 판단해요
+  });} // 261220-MD2038E
+  // 지시 상자·검색 제거 (중복 버튼 통합)
+  hide(document.getElementById('home-dirbox-head'));
+  hide(document.getElementById('home-actions'));
+  var q=document.getElementById('q'); if(q)hide(q.closest('section'));
+  // 홈: 핵심(막힌 이유·핵심 숫자·지금 일하는 사람·최근 완료)만 남기고 나머지 접기
+  var home=document.getElementById('pane-home');
+  if(home){
+    var more=document.getElementById('simple-more');
+    if(!more||more.parentNode!==home){more=document.createElement('details');more.id='simple-more';more.innerHTML='<summary>더 보기 (프로젝트·통계·시스템 등)</summary>';home.appendChild(more);} // 261220-MD2126F 새로고침 뒤 새 구역도 접어요
+    var secs=[].slice.call(home.querySelectorAll(':scope > section'));
+    secs.forEach(function(s){
+      var txt=(s.querySelector('h2')||{}).textContent||'';
+      var keep=/한눈에|최근 작업 활동/.test(txt)||s.querySelector('#home-kpi')||s.querySelector('#home-todo');
+      if(!keep)more.appendChild(s);
+    });
+    if(more.parentNode!==home)home.appendChild(more);
+  }
+  // 실패·옛 숫자 경고: 정상이면 숨기고, 문제일 때만 한 줄로
+  var df=document.getElementById('data-freshness'),wrap=document.getElementById('df-wrap'),_simpleObs=null; // 261221-MD0046B 관찰자는 하나만 둬요
+  if(df&&wrap){
+    var sync=function(){ // 261220-MD2232A 갈린 새 요소 기준으로 다시 보고 관찰자도 다시 붙여요
+      var cur=document.getElementById('data-freshness')||df;
+      var curWrap=document.getElementById('df-wrap')||wrap;
+      var st=cur.dataset.state;
+      if(st==='fresh'||st==='loading'){curWrap.classList.remove('simple-show')}
+      else{curWrap.classList.add('simple-show');
+        var _msg=st==='failed'?'연결이 잠깐 끊겼어요. 마지막 숫자를 보여줘요.':'숫자가 조금 늦어요. 곧 새로 읽어요.'; if(cur.textContent!==_msg)cur.textContent=_msg;}
+      if(cur!==df||!cur.dataset.simpleObs){cur.dataset.simpleObs='1';if(_simpleObs)_simpleObs.disconnect();_simpleObs=new MutationObserver(sync);_simpleObs.observe(cur,{attributes:true,childList:true,characterData:true,subtree:true});df=cur;wrap=curWrap;} // 261221-MD0046B 옛 관찰자는 끊어요
+    };
+    sync();
+  }
+  // 승인 버튼이 다른 요소에 가리지 않게
+  document.querySelectorAll('.db-btn').forEach(function(b){b.style.pointerEvents='auto'});
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();
+setTimeout(run,600);
+window.addEventListener('kr:soft-refresh',function(){if(_runQ)return;_runQ=true;setTimeout(function(){_runQ=false;run();},0)}); /* 261221-MD0050C */ /* 261220-MD2000D 다섯 탭 유지 */
+})();
+</script>
+
+<script>
+(function(){if(window.__krPresetBound)return;window.__krPresetBound=true; // 261220-MD2038E 교체된 프리셋 버튼도 위임으로
+document.addEventListener('click',function(e){var b=e.target&&e.target.closest?e.target.closest('[data-ch-preset]'):null;if(!b)return;var el=document.getElementById('ch-input');if(el){el.value=b.getAttribute('data-ch-preset');el.focus();}});})();
+</script>
+<!-- 261220-MD1931C -->

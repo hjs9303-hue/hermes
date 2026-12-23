@@ -1,0 +1,74 @@
+[
+  {
+    "trace_id": "TQQQ-MKT-20260806-0010",
+    "datetime": "2026-08-06 00:10",
+    "date": "2026-08-06",
+    "judgment": "관망",
+    "reason": "- SMA20 < SMA60 하락 / + MACD 상승 방향 / - 손익비 1 미만",
+    "scores": {
+      "total": 45,
+      "trend": 45,
+      "momentum": 60,
+      "risk": 4
+    },
+    "extra": {
+      "direction": "SELL",
+      "rsi": 56.44,
+      "close": 74.81
+    }
+  },
+  {
+    "trace_id": "TQQQ-MKT-20260806-0013",
+    "datetime": "2026-08-06 00:13",
+    "date": "2026-08-06",
+    "judgment": "관망",
+    "reason": "- SMA20 < SMA60 하락 / + MACD 상승 방향 / - 손익비 1 미만",
+    "scores": {
+      "total": 45,
+      "trend": 45,
+      "momentum": 60,
+      "risk": 4
+    },
+    "extra": {
+      "direction": "SELL",
+      "rsi": 56.14,
+      "close": 74.6
+    }
+  },
+  {
+    "trace_id": "TQQQ-MKT-20260806-0016",
+    "datetime": "2026-08-06 00:16",
+    "date": "2026-08-06",
+    "judgment": "관망",
+    "reason": "- SMA20 < SMA60 하락 / + MACD 상승 방향 / - 손익비 1 미만",
+    "scores": {
+      "total": 45,
+      "trend": 45,
+      "momentum": 60,
+      "risk": 4
+    },
+    "extra": {
+      "direction": "SELL",
+      "rsi": 55.92,
+      "close": 74.44
+    }
+  },
+  {
+    "trace_id": "TQQQ-MKT-20260806-0016",
+    "datetime": "2026-08-06 00:16",
+    "date": "2026-08-06",
+    "judgment": "관망",
+    "reason": "- SMA20 < SMA60 하락 / + MACD 상승 방향 / - 손익비 1 미만",
+    "scores": {
+      "total": 45,
+      "trend": 45,
+      "momentum": 60,
+      "risk": 4
+    },
+    "extra": {
+      "direction": "SELL",
+      "rsi": 55.92,
+      "close": 74.44
+    }
+  }
+]

@@ -1,0 +1,68 @@
+{
+  "policy_name": "single_path_maintenance_design",
+  "version": "1.0.0",
+  "created_at": "2026-09-01T03:30:00Z",
+  "principle": "단일 진실원(SSOT). 같은 능력에 여러 경로 금지.",
+  "canonical_paths": {
+    "skills": {
+      "pattern": "skills/<business-area>/<skill-name>/SKILL.md",
+      "examples": [
+        "skills/analysis/judgment-quality/SKILL.md",
+        "skills/knowledge/nas-knowledge-compounding/SKILL.md",
+        "skills/investment/infinite-buying/SKILL.md"
+      ],
+      "note": "비즈니스 영역별로 디렉터리 분류. 스킬 이름은 동사-명사 형식."
+    },
+    "libs": {
+      "pattern": "libs/<layer>/<module>.py",
+      "layers": [
+        "core",
+        "workflows",
+        "policies",
+        "mappers",
+        "engines",
+        "providers",
+        "models",
+        "repositories",
+        "analysis",
+        "news",
+        "youtube",
+        "jobs",
+        "services"
+      ],
+      "note": "기능별 레이어 분류. core는 공통 유틸, workflows는 비즈니스 프로세스."
+    },
+    "config": {
+      "pattern": "resources/config/bots/<profile>.yaml",
+      "note": "프로필별 설정. EnvironmentFile로 .env 참조."
+    },
+    "state": {
+      "pattern": "state/<profile>/",
+      "note": "프로필별 상태 DB. 교차 프로필 침투 금지."
+    },
+    "logs": {
+      "pattern": "logs/<service>.log",
+      "note": "서비스별 로그. 로테이션 정책 준수."
+    }
+  },
+  "migration_rules": [
+    "스킬 이동 시 기존 경로에서 새 경로로 심링크 생성",
+    "모든 import는 canonical 경로만 사용",
+    "config 변경 시 기존값 주석으로 보존",
+    "state DB는 프로필별 분리 유지",
+    "경로 변경은 반드시 capability_skill_index.json 업데이트와 함께"
+  ],
+  "5year_guidelines": [
+    "다음 세션이 와도 10분 안에 구조 이해 가능해야 함",
+    "같은 능력에 여러 구현 금지. 정본 1개만 유지",
+    "모든 변경은 실행 경로 검증 후 적용",
+    "스킬 이름은 책임 중심으로 명명. verification, ops 등 모호한 이름 금지",
+    "분기별 구조 감사: drift 감지 → 복구"
+  ],
+  "current_issues": [
+    "현재 skills/는 카테고리/도메인 혼재",
+    "일부 스킬은 _tiered/ 인덱스와 실제 경로가 분리",
+    "498개 미확인 스킬의 용도 불명",
+    "libs/와 skills/의 경계가 모호한 스킬 존재"
+  ]
+}

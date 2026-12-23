@@ -1,0 +1,297 @@
+{
+ "ticket": "261212-75",
+ "created": "2026-12-13T05:57:38",
+ "note": "study.html 인라인 CSS/JS를 줄 단위로 옮긴 조각들. load 순서가 곧 아래 순서.",
+ "css": [
+  {
+   "file": "base.css",
+   "src_lines": [
+    16,
+    92
+   ],
+   "desc": "기본 변수·헤더·공통"
+  },
+  {
+   "file": "home.css",
+   "src_lines": [
+    93,
+    208
+   ],
+   "desc": "홈·권 카드·단원 목록·단원 집중·하단 탭"
+  },
+  {
+   "file": "reader.css",
+   "src_lines": [
+    209,
+    251
+   ],
+   "desc": "리더·PDF 화면"
+  },
+  {
+   "file": "run.css",
+   "src_lines": [
+    252,
+    323
+   ],
+   "desc": "문제 풀이·해설 카드"
+  },
+  {
+   "file": "exam.css",
+   "src_lines": [
+    324,
+    381
+   ],
+   "desc": "실전 CBT 모의고사"
+  },
+  {
+   "file": "wrong.css",
+   "src_lines": [
+    382,
+    405
+   ],
+   "desc": "오답노트"
+  },
+  {
+   "file": "planner.css",
+   "src_lines": [
+    406,
+    460
+   ],
+   "desc": "플래너·통합 카드"
+  },
+  {
+   "file": "settings.css",
+   "src_lines": [
+    461,
+    554
+   ],
+   "desc": "보기 설정·글자 크기·테마"
+  },
+  {
+   "file": "corp.css",
+   "src_lines": [
+    555,
+    617
+   ],
+   "desc": "부교공 기업정보 카드형"
+  },
+  {
+   "file": "thumb.css",
+   "src_lines": [
+    4201,
+    4202
+   ],
+   "desc": "PDF 썸네일 뒤로가기 버튼 스타일"
+  },
+  {
+   "file": "install.css",
+   "src_lines": [
+    4258,
+    4284
+   ],
+   "desc": "홈 화면 설치 배너 스타일"
+  }
+ ],
+ "js": [
+  {
+   "file": "study_fsrs_boot.js",
+   "src_lines": [
+    902,
+    909
+   ],
+   "desc": "study_fsrs.js 싱글턴 초기화(DOMContentLoaded)"
+  },
+  {
+   "file": "study_thumb.js",
+   "src_lines": [
+    4206,
+    4255
+   ],
+   "desc": "PDF 썸네일 뒤로가기 버튼"
+  },
+  {
+   "file": "study_install.js",
+   "src_lines": [
+    4292,
+    4301
+   ],
+   "desc": "홈 화면 설치 배너(iOS)"
+  },
+  {
+   "file": "study_devzoom.js",
+   "src_lines": [
+    4304,
+    4304
+   ],
+   "desc": "기기별 글자 크기·확대 기억"
+  },
+  {
+   "file": "study_qbank.js",
+   "src_lines": [
+    4307,
+    4424
+   ],
+   "desc": "홈 문제은행 요약 카드"
+  },
+  {
+   "file": "study_core.js",
+   "src_lines": [
+    914,
+    1084
+   ],
+   "desc": "공통 바닥: BASE·api·$·esc·store·toast·getJSON·SWR·mdRender·날짜유틸"
+  },
+  {
+   "file": "study_state.js",
+   "src_lines": [
+    1085,
+    1136
+   ],
+   "desc": "앱 상태(S)·과목표·화면 전환(setView)·레이어·하단 탭"
+  },
+  {
+   "file": "study_home.js",
+   "src_lines": [
+    1137,
+    1403
+   ],
+   "desc": "홈 화면: 인사·통계·어제·검색·약점 Top3·FSRS 배지·복습·계획 카드"
+  },
+  {
+   "file": "study_library.js",
+   "src_lines": [
+    1404,
+    1574
+   ],
+   "desc": "자료실: 목록 불러오기·정리·렌더·허브·단원 목록"
+  },
+  {
+   "file": "study_machine.js",
+   "src_lines": [
+    1575,
+    1665
+   ],
+   "desc": "기계 허브: 단원 집중 화면·도해 그림·본문·확인문제 시작"
+  },
+  {
+   "file": "study_ncs_law.js",
+   "src_lines": [
+    1666,
+    1875
+   ],
+   "desc": "NCS 허브·법령 허브·복습 카드·법령 비교 카드·법령 학습"
+  },
+  {
+   "file": "study_corp.js",
+   "src_lines": [
+    1876,
+    2140
+   ],
+   "desc": "부교공 기업정보 허브: 카드형 문서 렌더·섹션 열기"
+  },
+  {
+   "file": "study_textbook.js",
+   "src_lines": [
+    2141,
+    2243
+   ],
+   "desc": "교재 본문(NCS·면접)·면접 허브·키워드·목록"
+  },
+  {
+   "file": "study_run.js",
+   "src_lines": [
+    2244,
+    2499
+   ],
+   "desc": "문제 풀이: 문제 세팅·채점·해설·결과·오답 저장"
+  },
+  {
+   "file": "study_exam_data.js",
+   "src_lines": [
+    2500,
+    2535
+   ],
+   "desc": "실전 CBT 자료: 저장 키·상태·법령 문제은행·모드·과목·영역"
+  },
+  {
+   "file": "study_exam.js",
+   "src_lines": [
+    2536,
+    2992
+   ],
+   "desc": "실전 CBT 진행: 시험지 만들기·타이머·OMR·제출·결과"
+  },
+  {
+   "file": "study_wrong.js",
+   "src_lines": [
+    2993,
+    3135
+   ],
+   "desc": "오답노트: 목록·문항 변환·관련 개념·개념 열기"
+  },
+  {
+   "file": "study_planner.js",
+   "src_lines": [
+    3136,
+    3324
+   ],
+   "desc": "플래너: 순공 타이머·달력·D-day·메모"
+  },
+  {
+   "file": "study_reader.js",
+   "src_lines": [
+    3325,
+    3531
+   ],
+   "desc": "리더: 마크다운·PDF·테마·글꼴·페이지 이동"
+  },
+  {
+   "file": "study_law.js",
+   "src_lines": [
+    3532,
+    3699
+   ],
+   "desc": "법령: 조문·목록·검색·즐겨찾기·시행 예정"
+  },
+  {
+   "file": "study_launch.js",
+   "src_lines": [
+    3700,
+    3885
+   ],
+   "desc": "시작점: 면접 카드·모의고사·기출 라운드·NCS 문제·OX·이론"
+  },
+  {
+   "file": "study_handle.js",
+   "src_lines": [
+    3886,
+    4075
+   ],
+   "desc": "액션 디스패처(handle): data-act → 기능 연결"
+  },
+  {
+   "file": "study_concept.js",
+   "src_lines": [
+    4076,
+    4154
+   ],
+   "desc": "개념 찾기·전역 이벤트(클릭·변경·키보드)·PDF 스와이프"
+  },
+  {
+   "file": "study_view.js",
+   "src_lines": [
+    4155,
+    4185
+   ],
+   "desc": "보기 설정: 테마·글자 크기·글꼴·줄간격·여백 저장/복원"
+  },
+  {
+   "file": "study_boot.js",
+   "src_lines": [
+    4186,
+    4196
+   ],
+   "desc": "부팅: 보기 불러오기 → 탭·홈·자료실 첫 렌더"
+  }
+ ]
+}

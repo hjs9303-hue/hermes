@@ -1,0 +1,14 @@
+{
+ "schema": "study_compound_metrics/v1",
+ "generated_at": "2026-12-21T21:50:42+09:00",
+ "오답_재발률": 0.0,
+ "오답_건수": 0,
+ "재발_건수": 0,
+ "1단계_활성": 744,
+ "auto_explain_복구수": 0,
+ "diagram_id_매칭수": 0,
+ "tts_청취수": 0,
+ "용어_탭수": 0,
+ "events_total": 0,
+ "events_by_type": {}
+}

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 716" width="800" height="716">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="716" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="800" height="7" fill="#2563EB"/>
+  <rect x="32" y="24" width="126" height="26" rx="13" fill="#2563EB"/>
+  <text x="95" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">공식 요약 13</text>
+  <text x="768" y="42" text-anchor="end" font-size="12" font-weight="700" fill="#64748B">study_machine_calc_80q 연계</text>
+  <text x="32" y="92" font-size="30" font-weight="700" fill="#0F172A">유체역학 핵심 공식 시트</text>
+  <text x="32" y="118" font-size="14" fill="#475569">시험 직전 1분 스캔 · 핵심 방정식 &amp; 단위 체크</text>
+  <line x1="32" y1="132" x2="768" y2="132" stroke="#E2E8F0" stroke-width="1.5"/>
+  
+  <g transform="translate(32, 148)">
+    <rect width="736" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#2563EB"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">연속방정식 (질량 보존)</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">Q = A₁v₁ = A₂v₂</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">비압축성 정상류, A ∝ D²</text>
+  </g>
+  <g transform="translate(32, 232)">
+    <rect width="736" height="72" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#2563EB"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">베르누이 방정식 (수두형)</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">P/γ + v²/2g + z = 일정</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">수평관에서 유속↑ → 정압↓</text>
+  </g>
+  <g transform="translate(32, 316)">
+    <rect width="736" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#2563EB"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">레이놀즈 수</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">Re = ρvd / μ = vd / ν</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">원관 ≈2,100 이하 층류 / 4,000+ 난류</text>
+  </g>
+  <g transform="translate(32, 400)">
+    <rect width="736" height="72" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#2563EB"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">관마찰 손실 (달시-바이스바흐)</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">h_f = f · (L/D) · (v²/2g)</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">유속 2배 → 손실 4배 (Q고정 시 D⁻⁵)</text>
+  </g>
+  <g transform="translate(32, 484)">
+    <rect width="736" height="72" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#2563EB"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">부손실 수두</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">h_L = K · (v²/2g)</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">급확대: (v₁−v₂)²/2g</text>
+  </g>
+  <g transform="translate(32, 568)">
+    <rect width="736" height="72" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="0" y="0" width="7" height="72" rx="3.5" fill="#2563EB"/>
+    <text x="22" y="29" font-size="14" font-weight="700" fill="#334155">펌프 축동력 &amp; 상사법칙</text>
+    <text x="22" y="56" font-size="21" font-weight="700" fill="#0F172A">P = γQH / (1000η) [kW]</text>
+    <text x="716" y="42" text-anchor="end" font-size="12.5" fill="#64748B">Q∝N, H∝N², P∝N³</text>
+  </g>
+  <line x1="32" y1="670" x2="768" y2="670" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="32" y="696" font-size="12" fill="#64748B">※ 캐비테이션 방지: 흡입양정↓ · 회전수↓ · 흡입관경↑ · NPSH 확보</text>
+</svg>

@@ -1,0 +1,310 @@
+{
+ "app": "shift",
+ "modules": [
+  {
+   "name": "core",
+   "file": "modules/00-core.js",
+   "range": [
+    1,
+    356
+   ],
+   "title": "상태·저장·근무 판정(entry/label/span)·상수",
+   "lines": 356
+  },
+  {
+   "name": "lazy-loader",
+   "file": "modules/01-lazy-loader.js",
+   "range": [
+    0,
+    0
+   ],
+   "title": "탭별 지연 로딩 로더",
+   "lines": 68
+  },
+  {
+   "name": "commute-engine",
+   "file": "modules/05-commute-engine.js",
+   "range": [
+    357,
+    357
+   ],
+   "title": "출퇴근 단일 계산 엔진(정본 규칙)",
+   "lines": 28
+  },
+  {
+   "name": "hero",
+   "file": "modules/10-hero.js",
+   "range": [
+    357,
+    624
+   ],
+   "title": "오늘 근무 히어로·좌우 스와이프·오늘 찾기",
+   "lines": 268
+  },
+  {
+   "name": "calendar",
+   "file": "modules/20-calendar.js",
+   "range": [
+    625,
+    848
+   ],
+   "title": "달력·주간 띠·날짜 상세 시트",
+   "lines": 224
+  },
+  {
+   "name": "change",
+   "file": "modules/30-change.js",
+   "range": [
+    849,
+    1070
+   ],
+   "title": "근무 교환·되돌리기·빠른 선택",
+   "lines": 222
+  },
+  {
+   "name": "team",
+   "file": "modules/40-team.js",
+   "range": [
+    1071,
+    1100
+   ],
+   "title": "조 편성·설정 화면",
+   "lines": 30
+  },
+  {
+   "name": "alarm",
+   "file": "modules/50-alarm.js",
+   "range": [
+    1101,
+    1242
+   ],
+   "title": "매크로드로이드 알람·발화 기록",
+   "lines": 142
+  },
+  {
+   "name": "tools",
+   "file": "modules/60-tools.js",
+   "range": [
+    1243,
+    1338
+   ],
+   "title": "다이아 검색·출근 시간표·백업/복원",
+   "lines": 96
+  },
+  {
+   "name": "commute",
+   "file": "modules/65-commute.js",
+   "range": [
+    1339,
+    1833
+   ],
+   "title": "퇴근·막차·경로",
+   "lines": 495
+  },
+  {
+   "name": "dia",
+   "file": "modules/66-dia.js",
+   "range": [
+    1834,
+    2267
+   ],
+   "title": "다이아 조각·교대",
+   "lines": 434
+  },
+  {
+   "name": "link",
+   "file": "modules/67-link.js",
+   "range": [
+    2268,
+    2741
+   ],
+   "title": "연동·알람·교대자료",
+   "lines": 474
+  },
+  {
+   "name": "mate",
+   "file": "modules/68-mate.js",
+   "range": [
+    2742,
+    3232
+   ],
+   "title": "동료·요약",
+   "lines": 491
+  },
+  {
+   "name": "weather",
+   "file": "modules/70-weather.js",
+   "range": [
+    3234,
+    3390
+   ],
+   "title": "날씨(Open-Meteo)·출근 조정·월간 리포트",
+   "lines": 157
+  },
+  {
+   "name": "busanweather",
+   "file": "modules/72-busan-weather.js",
+   "range": [
+    3391,
+    3747
+   ],
+   "title": "부산 실시간 바람·기상·근무 주의 카드(Open-Meteo)",
+   "lines": 357
+  },
+  {
+   "name": "worktools",
+   "file": "modules/75-worktools.js",
+   "range": [
+    3748,
+    3947
+   ],
+   "title": "실무 도구(S야간확률·교육가능일·동료·PDF·11시간)",
+   "lines": 200
+  },
+  {
+   "name": "sixtools",
+   "file": "modules/80-sixtools.js",
+   "range": [
+    3948,
+    4517
+   ],
+   "title": "비상·고장·식사창·수면·연차·연간통계·교번표그림",
+   "lines": 570
+  },
+  {
+   "name": "worklife",
+   "file": "modules/82-worklife.js",
+   "range": [
+    4518,
+    5022
+   ],
+   "title": "근무 생활(출근 준비물·야간 수면·식사·운동 막대)",
+   "lines": 505
+  },
+  {
+   "name": "diasvg",
+   "file": "modules/85-diasvg.js",
+   "range": [
+    5023,
+    5354
+   ],
+   "title": "다이아 시간표 그림·SVG·근무 시간대",
+   "lines": 332
+  },
+  {
+   "name": "line2",
+   "file": "modules/86-line2.js",
+   "range": [
+    5355,
+    5491
+   ],
+   "title": "부산 2호선 노선도·열번 위치",
+   "lines": 137
+  },
+  {
+   "name": "stat",
+   "file": "modules/90-stat.js",
+   "range": [
+    5492,
+    5547
+   ],
+   "title": "근무 집계",
+   "lines": 56
+  },
+  {
+   "name": "pay",
+   "file": "modules/92-pay.js",
+   "range": [
+    5548,
+    5718
+   ],
+   "title": "급여표·호봉 승급·명세서 보정",
+   "lines": 171
+  },
+  {
+   "name": "paycalc",
+   "file": "modules/93-paycalc.js",
+   "range": [
+    5719,
+    5865
+   ],
+   "title": "연봉·미래 월급 계산기",
+   "lines": 147
+  },
+  {
+   "name": "theme",
+   "file": "modules/95-theme.js",
+   "range": [
+    5866,
+    6295
+   ],
+   "title": "다크 모드·동료 교번",
+   "lines": 430
+  },
+  {
+   "name": "common",
+   "file": "modules/96-common.js",
+   "range": [
+    6296,
+    6588
+   ],
+   "title": "공용 유틸·ICS 내보내기·식단·탭 전환",
+   "lines": 293
+  },
+  {
+   "name": "boot",
+   "file": "modules/97-boot.js",
+   "range": [
+    6589,
+    7030
+   ],
+   "title": "달력 슬라이드·토스트·엑셀 업로드·부트",
+   "lines": 442
+  },
+  {
+   "name": "onboard",
+   "file": "modules/88-onboard.js",
+   "range": [
+    7031,
+    7192
+   ],
+   "title": "첫 진입 본인 등록 온보딩",
+   "lines": 162
+  }
+ ],
+ "source_md5": "33d7f682d95ac0782a46d1936690e55b",
+ "source_lines": 4521,
+ "built_at": "2026-12-23T13:58:15",
+ "resplit_at": "2026-12-20T00:40:10",
+ "module_md5": {
+  "core": "20f94c7408f15f521c415a2e44eafcc0",
+  "commute-engine": "42cae1e270f4457601a96039b989d7d8",
+  "hero": "b491bae27384e5ca70688ee4aadfd964",
+  "calendar": "cacea9a46a2bc6aa6d4fcd8675b9dd40",
+  "change": "015067d69f133eb61104d5616941cffe",
+  "team": "3665e1188b5c19ba7847513aa22f4b28",
+  "alarm": "4fe873aa0f04aaffed07b5d44ba257bf",
+  "tools": "93a328cfefeea4d8ea296a5baf221928",
+  "commute": "e87502a6da81dad8736f8044a520e76d",
+  "dia": "c3535eb68fc7bec1e8c94f42e5c5b3a3",
+  "link": "ad98c8e9603af65371d22ae3a1acbd76",
+  "mate": "3c0c6ac688bdeedbfd327c74826a813e",
+  "weather": "73bc73f95e0b554e2631d749bb1bbe04",
+  "busanweather": "c31d1a5bac75a00aedc6adb004503fa9",
+  "worktools": "4143e9b952bc102a069bb38bf847ba66",
+  "sixtools": "70d63e18f79c364c515ffc9d6065f320",
+  "worklife": "d33398fdc6eefd8478dddaec53a24577",
+  "diasvg": "9e406551482d1c0080cc7c2c6dd43058",
+  "line2": "2dce31a614ddc5384f3f24228fede1b2",
+  "stat": "cefdba5659cb19967b8ca7ecb7b4cc3a",
+  "pay": "883229046291b2cf6f706b8b815d0cf2",
+  "paycalc": "bb701f238a462c27e82a8c3ac6f52a12",
+  "theme": "f851ac73018663d91a18fd1970bbed8e",
+  "common": "97072251fc5f5fa03711a642c411ce54",
+  "boot": "92f605c5f2671edaa667f225af96cb64",
+  "onboard": "fe558cbbdb6ad9cf3aba054c533b508a"
+ },
+ "baseline_at": "2026-12-18T20:05:43",
+ "promoted_at": "2026-12-22T19:01:13",
+ "promoted_by": "muse_4"
+}

@@ -1,0 +1,106 @@
+{
+  "policy_name": "duplicate_determination_policy",
+  "version": "1.0.0",
+  "created_at": "2026-09-01T12:32:18.667296",
+  "principle": "이름 유사도만으로 중복 판단하지 않음. 실제 책임·입력·출력·실행 경로가 동일한 경우에만 중복으로 판단.",
+  "criteria": {
+    "must_match": [
+      "동일한 업무 책임",
+      "동일한 입력 데이터",
+      "동일한 출력 결과",
+      "동일한 실행 경로 또는 호출자"
+    ],
+    "not_sufficient": [
+      "이름 유사도",
+      "카테고리 분류",
+      "키워드 일부",
+      "파일 위치 근처"
+    ]
+  },
+  "decision_tree": [
+    "1. 두 스킬의 실제 실행 코드 경로 확인",
+    "2. 입력 데이터 비교: 같은 파일/DB/API를 읽는가?",
+    "3. 출력 결과 비교: 같은 파일/DB/API에 쓰는가?",
+    "4. 호출자 비교: 같은 곳에서 호출되는가?",
+    "5. 위 4개가 모두 동일하면 중복, 하나라도 다르면 별도 스킬"
+  ],
+  "current_assessment": {
+    "total_candidates": 133,
+    "confirmed_duplicates": 0,
+    "status": "모든 후보는 실제 책임 비교 필요. 자동 병합 금지."
+  },
+  "groups": [
+    {
+      "name": "youtube-knowledge-pipeline",
+      "canonical": "youtube-knowledge-pipeline",
+      "skill_count": 21,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    },
+    {
+      "name": "nas-knowledge-pipeline",
+      "canonical": "nas-knowledge-pipeline",
+      "skill_count": 34,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    },
+    {
+      "name": "infinite-buying",
+      "canonical": "infinite-buying",
+      "skill_count": 6,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    },
+    {
+      "name": "investment-knowledge-pipeline",
+      "canonical": "investment-knowledge-pipeline",
+      "skill_count": 23,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    },
+    {
+      "name": "knowledge-pipeline",
+      "canonical": "knowledge-pipeline",
+      "skill_count": 17,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    },
+    {
+      "name": "concept-network",
+      "canonical": "concept-network",
+      "skill_count": 11,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    },
+    {
+      "name": "telegram-pipeline",
+      "canonical": "telegram-knowledge-pipeline",
+      "skill_count": 17,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    },
+    {
+      "name": "v2-migration",
+      "canonical": "v2-migration",
+      "skill_count": 13,
+      "actual_duplicate": false,
+      "reason": "각 스킬은 고유한 입력·출력·책임을 가짐. 이름 유사도만으로 중복 판단하면 오탐.",
+      "recommendation": "실제 책임 비교 후 개별 유지/통합 결정",
+      "status": "후보"
+    }
+  ]
+}

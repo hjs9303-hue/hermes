@@ -1,0 +1,106 @@
+/* 261215-183 협업관제 직접 검수 다듬기 (2026-12-15 뮤즈2)
+   기존 탭·기능 유지. 누르는 자리, 작은 글자, 순서, 카드 여백만 바로잡는다. */
+header{padding:8px 12px 6px !important}
+header h1{font-size:20px !important;line-height:1.2}
+@media (max-width:560px){header h1 .sub{display:none}}
+.sitelinks{display:flex;gap:2px;flex-wrap:wrap}
+.sitelinks a{display:inline-flex;align-items:center;min-height:32px;padding:5px 7px;font-size:12.5px;border-radius:9px}
+.ds-collab-btn{min-height:32px !important;padding:6px 12px !important;font-size:12.5px !important}
+.tabs{gap:6px !important;padding-top:4px !important}
+.tabs .tab{min-height:36px !important;font-size:13.5px !important;padding:7px 4px !important}
+[class*="subtab"] button,.subtabs button{min-height:34px !important;font-size:13px !important;padding:6px 12px !important}
+main{padding:10px 12px 28px !important}
+input,select,textarea{font-size:16px !important}
+.fold-card{padding:12px 14px !important;margin-bottom:12px !important}
+.fold-card h2{font-size:16px !important;line-height:1.35}
+.fold-btn,.btn.mini,button.mini{min-height:32px !important;padding:6px 12px !important;font-size:12.5px !important}
+.fold-caret{display:inline-flex !important;align-items:center;justify-content:center;min-width:32px;min-height:32px;font-size:14px;cursor:pointer}
+.sub2,.count,.meta,.dyn-at{font-size:11.5px !important;line-height:1.5}
+#data-freshness{font-size:12.5px !important;line-height:1.55;padding:10px 12px !important}
+/* 홈 순서: 막힌 이유 -> 확인할 일 -> 한눈에 -> 처리할 일 -> 동적배치 -> 내용품질 */
+#pane-home.on{display:flex;flex-direction:column;gap:0}
+#pane-home>#blocked-line{order:1}
+#pane-home>#home-alert-sec{order:2}
+#pane-home>section:has(#gl-list){order:3}
+#pane-home>section:has(#home-todo){order:4}
+#pane-home>#collab-dynamic{order:5}
+#pane-home>#quality-sec{order:6}
+#pane-home>section:has(#home-kpi){order:7}
+#pane-home>section:has(#gl-chat){order:8}
+.blockedline{padding:12px 14px !important;margin-bottom:12px !important}
+.bkchip{min-height:32px !important;padding:6px 11px !important;font-size:12px !important}
+.bkchip.zero{opacity:.78 !important}
+.bkchip.nobasis{opacity:.85 !important}
+html[data-theme="dark"] .bkchip.zero{opacity:.82 !important}
+.glr{padding:10px 12px !important;margin-bottom:8px !important}
+.glr .hg{font-size:13.5px !important;gap:6px;flex-wrap:wrap}
+.glr .hg .role,.glr .hg .mode,.acard .role{font-size:11px !important;padding:2px 7px !important;line-height:1.35}
+.st,.lv,.age,.lb,.tt{font-size:11.5px !important;line-height:1.45}
+.rs-card{padding:12px 14px !important;margin-bottom:10px !important}
+.rs-card h3{font-size:15px !important;line-height:1.4;word-break:keep-all}
+.rs-body{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;font-size:13px !important;line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
+.rs-file{font-size:10.5px !important;opacity:.68;word-break:break-all}
+.rs-who{font-size:11.5px !important;padding:3px 9px !important}
+.rs-summary{border:1px solid var(--border,#ddd6c6);border-radius:14px;padding:12px 14px;margin-bottom:10px;font-size:13px;line-height:1.65}
+.rs-summary b{font-size:14px}
+.nt-card h3{word-break:keep-all}
+@media (max-width:560px){.fold-card{border-radius:16px !important}}
+/* 순서 기본값과 머리줄 줄바꿈 바로잡기 */
+#pane-home.on>*{order:9}
+.hrow{display:flex !important;flex-wrap:wrap;align-items:center;gap:4px 6px}
+.hrow h1{order:1;margin:0 !important}
+.hrow .ds-collab-btn{order:2;margin-left:auto}
+.hrow .head-fold-btn{order:3}
+.hrow .sitelinks{order:4;flex-basis:100%}
+.segbar button{min-height:34px !important;font-size:13px !important;padding:6px 12px !important}
+
+/* 261215-185 카드 높이와 양방향 소통 */
+#home-todo .tr{padding:7px 10px !important}
+#home-todo .ttl{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.35}
+#home-todo .tmeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch-compose{margin-top:10px;padding:10px;border:1px solid var(--line,#ddd);border-radius:12px}
+.ch-compose-h{font-weight:700;margin-bottom:8px}
+.ch-compose .chform{display:flex;flex-wrap:wrap;gap:6px}
+.ch-compose select,.ch-compose input{min-height:36px}
+.ch-compose #ch-input{flex:1 1 180px}
+.ch-compose-note{margin-top:7px;font-size:12px;opacity:.75}
+.ch-receipt{margin-top:6px;font-size:12px;opacity:.8}
+
+/* 2026-12-15 홈 바로 실행 버튼 */
+#pane-home>#home-actions{order:2}
+#pane-home>#home-act-result{order:2}
+.home-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 4px}
+.home-act{min-height:40px;font-size:13px;font-weight:800;border-radius:12px;background:#f7efdc;border:1.5px solid #8a7a5a;color:#2b2519}
+html[data-theme="dark"] .home-act,html[data-ds-theme="dark"] .home-act{background:#2e2a20;border-color:#a08c5f;color:#f3ead2}
+.home-act:disabled{opacity:.55}
+.home-act-result{font-size:12.5px;line-height:1.5;margin:4px 0 8px;min-height:0}
+.home-act-result:empty{display:none}
+
+/* 261220-COLLABUI1 사용자 사진 지적: 다크 가독성·뚱뚱한 버튼·흰 상자·이름표 잘림 */
+#live3{padding:8px 10px 2px !important;margin:0 !important;background:var(--bg) !important;color:var(--text) !important}
+#live3 .l3-bar{color:var(--text) !important;font-size:12px !important;line-height:1.45}
+#live3 .l3-conn{color:var(--muted) !important;font-weight:600}
+#live3 .l3-conn[data-state="ok"]{color:var(--ok) !important}
+#live3 .l3-conn[data-state="bad"]{color:var(--err) !important}
+#live3 .l3-banner,#live3 .l3-light,#live3 .l3-chip{background:var(--panel) !important;border-color:var(--border) !important;color:var(--text) !important}
+#live3 .l3-chip b{color:var(--text) !important}
+#live3 .l3-more,#live3 .l3-detail{color:var(--muted) !important}
+#live3 .l3-detail{background:var(--panel) !important;border-color:var(--border) !important}
+#live3 .l3-link{overflow-x:visible !important;flex-wrap:wrap !important;white-space:normal !important}
+#live3 .l3-chip{flex:0 1 auto !important;max-width:100%}
+#live3 .l3-chip[data-state="쉼"],#live3 .l3-chip[data-state="없음"]{opacity:1 !important;color:var(--muted) !important}
+.blockedline .sub{color:var(--muted) !important;font-size:12px !important;font-weight:600}
+.bkchip{min-height:28px !important;padding:4px 10px !important}
+.bkchip.zero,.bkchip.nobasis{opacity:1 !important;color:var(--muted) !important}
+.tabs .tab{min-height:32px !important;padding:5px 4px !important}
+.sitelinks{flex-wrap:wrap !important;overflow:visible !important}
+.sitelinks a{color:var(--muted) !important;min-height:28px !important;padding:4px 6px !important}
+.clock,.loadbar,.sub2{color:var(--muted) !important}
+.toast{background:#26231d !important;color:#fff !important;visibility:hidden}
+.toast.show{visibility:visible}
+.toast:empty{display:none !important}
+html[data-theme="dark"] .toast,html[data-ds-theme="dark"] .toast{background:#ece7db !important;color:#1b1913 !important}
+@media (max-width:560px){.tabs{gap:4px !important}.tabs .tab{font-size:13px !important}}
+
+body .blockedline .bkchip{min-height:28px !important;height:auto !important;padding:4px 10px !important;line-height:1.35 !important}
+body .tabs .tab{min-height:32px !important;height:auto !important;padding:5px 4px !important;line-height:1.35 !important}

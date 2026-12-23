@@ -1,0 +1,21 @@
+
+    <section>
+      <h2>한눈에 <span class="count" id="gl-sum"></span><span class="spacer"></span>
+        <button type="button" class="btn ghost mini" data-goto="agents">에이전트 자세히</button></h2>
+      <div class="sub2">누가 지금 무슨 일을 하는지, 방금 무엇을 끝냈는지, 어디가 막혔는지 한 줄씩 모았습니다. 묻지 않으셔도 여기서 다 보입니다.</div>
+      <div class="glwrap" id="gl-list"><div class="empty">에이전트 현황을 불러오는 중…</div></div>
+      <div class="glnote" id="gl-note"></div>
+    </section>
+
+
+    <section id="proj-sec">
+      <h2>프로젝트별 현황 <span class="count" id="proj-count"></span></h2>
+      <div id="proj-app-filter" style="display:flex;gap:4px;flex-wrap:wrap;margin:4px 0 8px"></div>
+      <div id="proj-list"><div class="empty">프로젝트 현황을 불러오는 중…</div></div>
+      <div id="proj-recent" style="margin-top:8px"></div>
+    </section>
+    <section id="meta-loop-sec">
+      <h2>메타루프 자동검사 <span class="count" id="ml-count"></span></h2>
+      <div id="ml-body"><div class="empty">검사 결과를 불러오는 중…</div></div>
+      <div id="ad-line" style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(127,127,127,.2);font-size:12.5px;opacity:.9"></div>
+    </section>

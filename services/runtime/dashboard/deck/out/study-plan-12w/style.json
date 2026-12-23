@@ -1,0 +1,24 @@
+{
+ "id": "shift-night",
+ "name": "근무표 밤",
+ "app": "근무표앱",
+ "note": "갈색 기운이 남은 어두운 바탕. 근무표 야간 화면과 같은 값.",
+ "source": {
+  "file": "shift_src/template.html",
+  "selector": "html[data-theme=\"dark\"]",
+  "occurrence": 0
+ },
+ "tokens": {
+  "bg": "#2e2a24",
+  "bg2": "",
+  "card": "#3d382f",
+  "line": "#524b3f",
+  "ink": "#f5efe2",
+  "muted": "",
+  "accent": "#e08a63"
+ },
+ "raw_count": 20,
+ "radius": "14px",
+ "font": "Pretendard,'Apple SD Gothic Neo',system-ui,sans-serif",
+ "mode": "dark"
+}

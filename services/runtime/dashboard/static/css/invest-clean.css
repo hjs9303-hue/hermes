@@ -1,0 +1,164 @@
+/* ===== invest-clean.css (2026-12-13) =====
+   투자 탭 전면 개선: 협업 탭 같은 선·상자·화살표 도식, 깔끔한 카드.
+   문제였던 것: 카드 속 카드가 또 베이지 상자로 겹치고, 왼쪽 굵은 선과
+   큰 여백·큰 줄간격 때문에 화면이 길고 답답했다. 속상자는 선만 남기고
+   채움을 없애 한 겹으로 보이게 한다. 배경과 글자 색은 항상 한 쌍.
+   이 파일은 card-contrast.css 뒤에 불러야 한다. */
+
+#tab-charts{
+  --iv-card:#FFFFFF; --iv-soft:#FBF8F1; --iv-node:#FBFDFB;
+  --iv-ink:#1B1913; --iv-muted:#5C574B; --iv-line:#DDD3BE;
+  --iv-node-line:#9DB8A4; --iv-accent:#9A3F22; --iv-blue:#2F5D8C;
+  --iv-blue-bg:#EDF2F8; --iv-green:#2F5D3A; --iv-green-bg:#EDF4EE;
+  --iv-red:#B3261E; --iv-red-bg:#FBEDEC; --iv-amber:#8A5A00; --iv-amber-bg:#FBF3DF;
+  flex-direction:column;gap:12px;
+  padding:12px 12px 88px;max-width:760px;margin:0 auto;width:100%;box-sizing:border-box;
+}
+#tab-charts.active{display:flex}
+html[data-theme="dark"] #tab-charts,html[data-ds-theme="dark"] #tab-charts{
+  --iv-card:#211E1A; --iv-soft:#2B2721; --iv-node:#232B24;
+  --iv-ink:#F2EDE3; --iv-muted:#C9C2B2; --iv-line:#453E33;
+  --iv-node-line:#4A5D4E; --iv-accent:#F0A37E; --iv-blue:#9CC0E8;
+  --iv-blue-bg:#1F2A38; --iv-green:#8FC49A; --iv-green-bg:#22301F;
+  --iv-red:#FCA5A5; --iv-red-bg:#38211E; --iv-amber:#F0C36D; --iv-amber-bg:#38301C;
+}
+#tab-charts *,#tab-charts *::before,#tab-charts *::after{box-sizing:border-box}
+#tab-charts .card{
+  background:var(--iv-card)!important;color:var(--iv-ink)!important;
+  border:1px solid var(--iv-line)!important;border-top:3px solid var(--iv-node-line)!important;
+  border-radius:16px!important;box-shadow:0 2px 10px rgba(90,70,40,.07)!important;
+  padding:14px!important;margin:0!important;text-shadow:none!important;
+}
+html[data-theme="dark"] #tab-charts .card{box-shadow:0 2px 10px rgba(0,0,0,.22)!important}
+#tab-charts .card-header{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  font-size:16px!important;font-weight:800;line-height:1.35;
+  color:var(--iv-ink)!important;margin:0 0 10px!important;
+  padding-bottom:8px;border-bottom:1.5px dashed var(--iv-line);
+}
+#tab-charts .card-header::before{
+  content:"";flex:0 0 auto;width:9px;height:9px;border-radius:50%;
+  border:2px solid var(--iv-accent);background:var(--iv-card);
+}
+#tab-charts .card-header .fold-btn{margin-left:auto}
+#tab-charts p,#tab-charts li{font-size:14.5px;line-height:1.6;color:var(--iv-ink)}
+#tab-charts p{margin:6px 0}
+#tab-charts ul,#tab-charts ol{margin:6px 0;padding-left:18px}
+#tab-charts li{margin:4px 0}
+#tab-charts h2,#tab-charts h3,#tab-charts h4{color:var(--iv-ink)!important;line-height:1.4;margin:12px 0 6px}
+#tab-charts h3{font-size:15.5px}
+#tab-charts h4{font-size:14.5px}
+
+/* 속상자: 베이지 채움·왼쪽 굵은 선 제거, 선 상자 하나로 */
+#tab-charts .card .card,#tab-charts #company-profile-box>div,
+#tab-charts #company-profile-box section,#tab-charts .subcard,
+#tab-charts .fact-card,#tab-charts .selected-symbol,
+#tab-charts .watchlist-card,#tab-charts .chart-panel{
+  background:var(--iv-node)!important;color:var(--iv-ink)!important;
+  border:1.5px solid var(--iv-node-line)!important;border-left:1.5px solid var(--iv-node-line)!important;
+  border-radius:13px!important;box-shadow:none!important;
+  padding:12px!important;margin:10px 0!important;
+}
+#tab-charts #company-profile-box>div>div,#tab-charts #company-profile-box section>div{
+  background:transparent!important;border:none!important;border-left:none!important;
+  box-shadow:none!important;padding:0!important;margin:6px 0!important;
+}
+/* 설명 문단 상자: 채움 없이 점선 구분만 */
+#tab-charts #company-profile-box p{
+  background:transparent!important;border:none!important;border-left:none!important;
+  padding:0!important;margin:6px 0!important;
+}
+
+/* 배지·칩: 한 줄 가로 넘김, 색 짝 고정 */
+#tab-charts .badge,#tab-charts .pill,#tab-charts .role{
+  background:var(--iv-blue-bg)!important;color:var(--iv-blue)!important;
+  border:1px solid var(--iv-node-line)!important;border-radius:999px!important;
+  font-size:12.5px;font-weight:700;padding:3px 10px;white-space:nowrap;
+}
+#tab-charts .inv-verdict{
+  display:inline-block;padding:3px 12px;border-radius:999px;font-weight:800;font-size:13.5px;
+  background:var(--iv-red-bg)!important;color:var(--iv-red)!important;border:1px solid var(--iv-red);
+}
+#tab-charts .inv-verdict.ok{background:var(--iv-green-bg)!important;color:var(--iv-green)!important;border-color:var(--iv-green)}
+
+/* 단추·입력: 크기 통일 */
+#tab-charts button,#tab-charts .pill-btn,#tab-charts .btn-action,#tab-charts .fold-btn{
+  min-height:40px;border-radius:12px!important;font-size:14px;font-weight:700;
+  background:var(--iv-soft)!important;color:var(--iv-ink)!important;
+  border:1px solid var(--iv-line)!important;padding:8px 14px;cursor:pointer;
+}
+#tab-charts .pill-btn.active,#tab-charts .btn-action.active{
+  background:var(--iv-green-bg)!important;color:var(--iv-green)!important;border-color:var(--iv-green)!important;
+}
+#tab-charts input,#tab-charts select,#tab-charts textarea{
+  background:var(--iv-soft)!important;color:var(--iv-ink)!important;
+  border:1px solid var(--iv-line)!important;border-radius:12px!important;
+  min-height:44px;font-size:15px;padding:10px 12px;width:100%;
+}
+#tab-charts input::placeholder{color:var(--iv-muted)!important;opacity:1}
+#tab-charts .muted,#tab-charts .sub2,#tab-charts .meta,#tab-charts .empty,
+#tab-charts .fact-label,#tab-charts .watchlist-asof,#tab-charts .watchlist-level{
+  color:var(--iv-muted)!important;
+}
+#tab-charts a{color:var(--iv-blue)!important}
+#tab-charts img,#tab-charts canvas,#tab-charts svg{max-width:100%;height:auto}
+#tab-charts table{width:100%;border-collapse:collapse;font-size:14px}
+#tab-charts th,#tab-charts td{padding:8px 6px;border-bottom:1px dashed var(--iv-line);text-align:left;color:var(--iv-ink)}
+
+/* 흐름 도식: 시장 → 종목 → 판단 → 복기 */
+#tab-charts .iv-flow{
+  order:-1;background:var(--iv-card);border:1px solid var(--iv-line);
+  border-top:3px solid var(--iv-node-line);border-radius:16px;padding:14px;
+  box-shadow:0 2px 10px rgba(90,70,40,.07);
+}
+#tab-charts .iv-flow h2{font-size:18px;margin:0 0 4px}
+#tab-charts .iv-flow p{font-size:13.5px;color:var(--iv-muted);margin:0 0 12px}
+#tab-charts .iv-flow-row{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding-bottom:4px}
+#tab-charts .iv-node{
+  flex:1 0 76px;background:var(--iv-node);border:1.5px solid var(--iv-node-line);
+  border-radius:13px;padding:10px 6px;text-align:center;
+}
+#tab-charts .iv-node b{display:block;font-size:14px;color:var(--iv-ink)}
+#tab-charts .iv-node span{display:block;font-size:11.5px;color:var(--iv-muted);margin-top:2px;line-height:1.4}
+#tab-charts .iv-arrow{
+  flex:0 0 22px;display:flex;align-items:center;justify-content:center;
+  color:var(--iv-green);font-weight:800;font-size:15px;
+}
+#tab-charts .iv-loop{
+  margin-top:10px;font-size:12.5px;color:var(--iv-green);font-weight:700;
+  border-top:1.5px dashed var(--iv-node-line);padding-top:8px;
+}
+@media (max-width:680px){
+  #tab-charts{padding:10px 10px 88px;gap:10px}
+  #tab-charts .card{padding:13px!important}
+  #tab-charts .card-header{font-size:15.5px!important}
+}
+
+/* ===== 2026-12-17 가독성 전수: 투자 (뮤즈2) =====
+   리포트 열기 단추 글자가 링크 파랑으로 덮여 갈색 바탕과 겹치던 것,
+   차트 범례·기준 글자가 연하던 것을 배경·글자 짝으로 고친다. */
+#tab-charts a.btn-primary{background:var(--cc-accent-bg) !important;
+  color:var(--cc-on-accent) !important;text-decoration:none}
+#tab-charts .market-chart-meta{color:var(--iv-muted) !important}
+html[data-theme="dark"] #tab-charts .market-chart-legend span[style*="ef4444" i],
+html[data-theme="dark"] #tab-charts .market-chart-legend span[style*="ff3b30" i]{color:#FCA5A5 !important}
+#tab-investment .result-item{background:var(--cc-node) !important;
+  border-color:var(--cc-node-line) !important;color:var(--cc-ink) !important}
+#tab-investment .result-name{color:var(--cc-ink) !important}
+#tab-investment .result-def,#tab-investment .result-source{color:var(--cc-muted) !important}
+
+/* ===== 261217-9969 · 대시보드 차트 탭(국내 낙폭·VR 리포트) 밝은 화면 대비 (pickle_2, 2026-12-18) =====
+   원인: app.css의 [class*="card"]{background-image:none!important}가 두 카드의 어두운 그라디언트를
+   지워, 밝은 화면에서 밝은 글자(#f8fafc·#e2e8f0·#94a3b8)가 흰 페이지 배경 위에 놓였습니다.
+   카드 배경을 되살리고, app.css가 strong을 #0f172a로 바꾸는 것을 카드 안에서만 되돌립니다. */
+html[data-dt-mode="light"] .vcr-card,html[data-theme="light"] .vcr-card{
+  background:linear-gradient(180deg,rgba(15,23,42,.92),rgba(17,24,39,.94)) !important;
+  border-color:rgba(148,163,184,.18) !important;color:#e2e8f0 !important}
+html[data-dt-mode="light"] .vcr-card strong,html[data-theme="light"] .vcr-card strong{color:inherit !important}
+
+/* muse4 2026-12-21 kd contrast+spark */
+/* kd-card는 밝은 카드(#fffdf7+어두운 글자)다. 어두운 배경 강제에서 제외해 제목 대비를 지킨다.
+   스파크라인 svg는 전역 svg{height:auto}에 밀려 타일 밖으로 넘치지 않게 높이를 고정한다. */
+.kd-tile{overflow:hidden}
+.kd-spark{overflow:hidden}
+.kd-spark svg{width:100% !important;height:44px !important;max-height:44px !important;display:block}

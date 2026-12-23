@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="study_diag_10_01" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480">
+  <style>text{font-family:'Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif;}</style>
+  <rect width="800" height="480" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="800" height="6" fill="#059669"/>
+  <rect x="28" y="22" width="128" height="24" rx="12" fill="#059669"/>
+  <text x="92" y="38" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">기계·열유체 01/10</text>
+  <text x="772" y="38" text-anchor="end" font-size="11.5" font-weight="600" fill="#64748B">study_diag_10_01</text>
+  <text x="28" y="80" font-size="24" font-weight="700" fill="#0F172A">응력-변형률(σ-ε) 선도</text>
+  <text x="28" y="102" font-size="13" fill="#475569">연성재료(연강) 인장시험 대표 곡선 · 기울기 = 탄성계수 E</text>
+  <line x1="28" y1="116" x2="772" y2="116" stroke="#E2E8F0" stroke-width="1.2"/>
+  <rect x="44" y="138" width="90" height="248" fill="#ECFDF5"/>
+        <line x1="44" y1="386" x2="490" y2="386" stroke="#334155" stroke-width="2"/>
+        <line x1="44" y1="386" x2="44" y2="138" stroke="#334155" stroke-width="2"/>
+        <path d="M 44 386 L 104 236 Q 116 208 134 218 Q 160 228 190 216 Q 270 148 340 154 Q 400 162 456 218" fill="none" stroke="#059669" stroke-width="3.5"/>
+        <circle cx="104" cy="236" r="4.5" fill="#059669"/><circle cx="134" cy="218" r="4.5" fill="#D97706"/>
+        <circle cx="340" cy="154" r="5" fill="#DC2626"/><circle cx="456" cy="218" r="4.5" fill="#0F172A"/>
+        <text x="89" y="372" text-anchor="middle" font-size="10.5" font-weight="700" fill="#047857">탄성영역</text>
+        <text x="300" y="372" text-anchor="middle" font-size="10.5" fill="#64748B">소성영역 (영구변형)</text>
+        <text x="150" y="200" font-size="11" font-weight="700" fill="#B45309">항복점(설계기준)</text>
+        <text x="340" y="142" text-anchor="middle" font-size="11" font-weight="700" fill="#B91C1C">극한강도(σᵤ)</text>
+        <text x="456" y="204" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A">파단점</text>
+        <rect x="518" y="146" width="250" height="236" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+        <text x="536" y="178" font-size="13" font-weight="700" fill="#065F46">핵심 지점 요약</text>
+        <text x="536" y="210" font-size="12" fill="#334155">1. 비례한도: σ = E·ε 선형 성립</text>
+        <text x="536" y="242" font-size="12" fill="#334155">2. 탄성한도: 제거 시 원상 복귀</text>
+        <text x="536" y="274" font-size="12" fill="#334155">3. 항복점: 변형 급증 시작</text>
+        <text x="536" y="306" font-size="12" fill="#334155">4. 극한강도: 최대 응력·네킹</text>
+        <text x="536" y="338" font-size="12" fill="#334155">5. 파단점: 완전 파단</text>
+  <line x1="28" y1="432" x2="772" y2="432" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="28" y="456" font-size="11.5" fill="#64748B">※ 1 N/mm² = 1 MPa · 기울기가 클수록 강성(E)이 큼</text>
+</svg>

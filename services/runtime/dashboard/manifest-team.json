@@ -1,0 +1,19 @@
+{
+  "name": "팀 보드 — 키링 팀 현황",
+  "short_name": "팀 보드",
+  "description": "일하는 사람과 기다리는 일을 한눈에 보는 팀 현황판",
+  "id": "/team.html",
+  "start_url": "/team.html?src=pwa",
+  "scope": "/team.html",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#f6f3ec",
+  "theme_color": "#1f6f43",
+  "icons": [
+    { "src": "/team-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/team-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/team-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/team-icon-180.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}

@@ -1,0 +1,13 @@
+<script>/* 261216-146 협업관제 설치형 앱: 전용 서비스워커는 꾸데기만 저장 */
+if ('serviceWorker' in navigator && !window.__krSwReg) {
+  window.__krSwReg = true; // 261220-MD2006F 중복 등록 방지
+  var _krSwRetried = false; // 261220-MD2119G 한 번 실패해도 다시 시도
+  var _krSwFail = function () { if (_krSwRetried) { window.__krSwReg = false; return; } _krSwRetried = true; setTimeout(_krRegSw, 5000); }; // 261220-MD2320C
+  var _krRegSw = function () {
+    try { Promise.resolve(navigator.serviceWorker.register('/collab-sw.js', { scope: '/collab.html' })).catch(_krSwFail); } catch (e) { _krSwFail(); } // 261220-MD2320C 동기 오류·약속 아닌 반환도 재시도해요
+  };
+  if (document.readyState === 'complete') _krRegSw(); // 261220-MD2006F load가 이미 지난 뒤에도 등록
+  else window.addEventListener('load', _krRegSw);
+}
+</script>
+<!-- 261220-MD2006F -->

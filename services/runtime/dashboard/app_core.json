@@ -1,0 +1,43 @@
+{
+  "schema": "app_core.v1",
+  "updated": "2026-12-23",
+  "base_url": "http://127.0.0.1:8082",
+  "shared_css": "hermes-paper-ui.css",
+  "apps": {
+    "study": {
+      "path": "/study.html",
+      "css": true,
+      "guard": "korail_visible_0"
+    },
+    "invest": {
+      "path": "/invest.html",
+      "css": true,
+      "guard": "READ_ONLY_no_order"
+    },
+    "music": {
+      "path": "/music.html",
+      "css": false,
+      "note": "inline_html_wait_v3_layer"
+    },
+    "shift": {
+      "path": "/shift.html",
+      "css": true,
+      "guard": "주주야비휴휴_no_4교대"
+    },
+    "health": {
+      "path": "/health.html",
+      "css": true,
+      "guard": "HEALTH_APP_V1_0o600"
+    },
+    "growth": {
+      "path": "/growth.html",
+      "css": true,
+      "guard": "merge_fitness_rpg"
+    },
+    "core_map": {
+      "path": "/core-map.html",
+      "css": false,
+      "guard": "ui_bug_scan_rc0"
+    }
+  }
+}

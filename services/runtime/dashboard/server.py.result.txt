@@ -1,0 +1,4 @@
+결과: 총 9910줄, 가사 관련 1줄, 오류 0개
+확인 방법: 파일 열어서 '가사' 키워드로 검색 후 비어 있는 라인 확인
+증거 자리: /home/fred9303/.hermes/services/runtime/dashboard/server.py
+없음

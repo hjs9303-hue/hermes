@@ -1,0 +1,64 @@
+{
+ "dashboard_light": {
+  "innerW": 390,
+  "scrollW": 390,
+  "zoom": "0.9",
+  "inlineZoom": "0.9",
+  "dsScale": "90",
+  "appZoom": null,
+  "theme": "light",
+  "bodyFont": "14px",
+  "storedDs": "{\"theme\":\"light\",\"scale\":90,\"scale90Default\":true}",
+  "storedMw": null,
+  "errors": []
+ },
+ "dashboard_dark": {
+  "innerW": 390,
+  "scrollW": 390,
+  "zoom": "0.9",
+  "inlineZoom": "0.9",
+  "dsScale": "90",
+  "appZoom": null,
+  "theme": "dark",
+  "bodyFont": "14px",
+  "storedDs": "{\"theme\":\"dark\",\"scale\":90,\"scale90Default\":true}",
+  "storedMw": null,
+  "errors": []
+ },
+ "music_light": {
+  "innerW": 390,
+  "scrollW": 390,
+  "zoom": "0.9",
+  "inlineZoom": "0.9",
+  "dsScale": null,
+  "appZoom": "90",
+  "theme": null,
+  "bodyFont": "14px",
+  "storedDs": null,
+  "storedMw": "90",
+  "errors": []
+ },
+ "music_dark": {
+  "innerW": 390,
+  "scrollW": 390,
+  "zoom": "0.9",
+  "inlineZoom": "0.9",
+  "dsScale": null,
+  "appZoom": "90",
+  "theme": null,
+  "bodyFont": "14px",
+  "storedDs": null,
+  "storedMw": "90",
+  "errors": []
+ },
+ "migration_dashboard": {
+  "dsScale": "90",
+  "stored": "{\"scale\":90,\"theme\":\"light\",\"scale90Default\":true}"
+ },
+ "migration_music": {
+  "appZoom": "90",
+  "stored": "90"
+ },
+ "user100_music": "100",
+ "user100_dashboard": "100"
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "life_rhythm_core.v1",
+  "updated": "2026-12-23",
+  "owner": "jiwoo_only",
+  "shift_pattern": "주주야비휴휴 (6일 순환)",
+  "linked_apps": [
+    "/shift.html",
+    "/health.html",
+    "/growth.html"
+  ],
+  "forbidden_links": [
+    "study_wife_core",
+    "/study.html"
+  ],
+  "rules": {
+    "주간": "하체·유산소 중강도 + 핵심 퀘스트 1개",
+    "야간": "가벼운 스트레칭·회복 + 짧은 기록",
+    "비번": "휴식 우선·수면 회복",
+    "휴일": "상체·근력 본운동 + 주간 회고"
+  }
+}

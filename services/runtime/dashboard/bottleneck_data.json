@@ -1,0 +1,436 @@
+{
+ "updated_at": "2026-12-23T14:59:19+09:00",
+ "root": "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐",
+ "counts": {
+  "대기": 79,
+  "진행중": 14,
+  "보류": 39,
+  "완료": 3251,
+  "취소": 270
+ },
+ "stages": [
+  {
+   "stage": "승인 대기",
+   "color": "#f39c12",
+   "avg": 0.0,
+   "median": 0.0,
+   "min": 0.0,
+   "max": 0.0,
+   "n": 0,
+   "n_no_record": 279,
+   "n_total": 279,
+   "baseline": 226.7
+  },
+  {
+   "stage": "선점 대기",
+   "color": "#e67e22",
+   "avg": 243.4,
+   "median": 36.0,
+   "min": 0.1,
+   "max": 10634.5,
+   "n": 225,
+   "n_no_record": 279,
+   "baseline": 107.5
+  },
+  {
+   "stage": "보류",
+   "color": "#9b59b6",
+   "avg": 1502.3,
+   "median": 1409.2,
+   "min": 165.3,
+   "max": 5747.4,
+   "n": 29,
+   "baseline": 73.5
+  },
+  {
+   "stage": "실행",
+   "color": "#27ae60",
+   "avg": 5.9,
+   "median": 2.1,
+   "min": 0.1,
+   "max": 61.3,
+   "n": 200,
+   "active_avg": 10.5,
+   "active_n": 14,
+   "baseline": 2.1
+  }
+ ],
+ "flow": [
+  {
+   "step": "발행",
+   "n": 67,
+   "unit": "24h"
+  },
+  {
+   "step": "승인",
+   "n": 0,
+   "unit": "24h"
+  },
+  {
+   "step": "선점",
+   "n": 14,
+   "unit": "현재"
+  },
+  {
+   "step": "완료",
+   "n": 275,
+   "unit": "24h"
+  }
+ ],
+ "network": {
+  "nodes": [
+   {
+    "id": "create",
+    "label": "발행",
+    "x": 8,
+    "y": 50
+   },
+   {
+    "id": "approve",
+    "label": "승인",
+    "x": 28,
+    "y": 24
+   },
+   {
+    "id": "queue",
+    "label": "대기",
+    "x": 28,
+    "y": 50
+   },
+   {
+    "id": "hold",
+    "label": "보류",
+    "x": 28,
+    "y": 78
+   },
+   {
+    "id": "claim",
+    "label": "선점",
+    "x": 50,
+    "y": 50
+   },
+   {
+    "id": "exec",
+    "label": "실행",
+    "x": 72,
+    "y": 50
+   },
+   {
+    "id": "done",
+    "label": "완료",
+    "x": 92,
+    "y": 24
+   },
+   {
+    "id": "retry",
+    "label": "반납",
+    "x": 72,
+    "y": 78
+   }
+  ],
+  "edges": [
+   {
+    "from": "create",
+    "to": "approve"
+   },
+   {
+    "from": "approve",
+    "to": "queue"
+   },
+   {
+    "from": "create",
+    "to": "hold"
+   },
+   {
+    "from": "hold",
+    "to": "queue"
+   },
+   {
+    "from": "queue",
+    "to": "claim"
+   },
+   {
+    "from": "claim",
+    "to": "exec"
+   },
+   {
+    "from": "exec",
+    "to": "done"
+   },
+   {
+    "from": "exec",
+    "to": "retry"
+   },
+   {
+    "from": "retry",
+    "to": "queue"
+   }
+  ],
+  "agents": [
+   {
+    "who": "gemini_web",
+    "status": "idle",
+    "ticket": "auto_qa-miss-20261223072237_QA_놓친_버그_프리셋_체크_추가_study_화면_스크립트_오류_요청_4xx_5xx_투명_오버레이_클릭_가로채",
+    "last_seen": "2026-12-23T08:03"
+   },
+   {
+    "who": "pickle_2",
+    "status": "human",
+    "ticket": "",
+    "last_seen": "2026-12-23T12:50"
+   },
+   {
+    "who": "gemini_auto",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:52"
+   },
+   {
+    "who": "pickle_4",
+    "status": "resting",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:26"
+   },
+   {
+    "who": "coord_duty",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-23T08:04"
+   },
+   {
+    "who": "stale_ticket_watch",
+    "status": "working",
+    "ticket": "261223-CORE-077_결재보류오탐_수동일꾼오배정_근본차단",
+    "last_seen": "2026-12-23T14:50"
+   },
+   {
+    "who": "muse_2",
+    "status": "quiet",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:36"
+   },
+   {
+    "who": "queuing_3",
+    "status": "quiet",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:26"
+   },
+   {
+    "who": "muse",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:52"
+   },
+   {
+    "who": "keyring",
+    "status": "quiet",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:42"
+   },
+   {
+    "who": "pickle",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:51"
+   },
+   {
+    "who": "hermes_21",
+    "status": "cooldown",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:56"
+   },
+   {
+    "who": "keyring_2",
+    "status": "quiet",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:26"
+   },
+   {
+    "who": "gemini_auto_2",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:42"
+   },
+   {
+    "who": "muse_4",
+    "status": "idle",
+    "ticket": "261223-MUSIC-007_잠금화면_백그라운드재생_MediaSession_적용",
+    "last_seen": "2026-12-23T14:35"
+   },
+   {
+    "who": "pickle_3",
+    "status": "resting",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:36"
+   },
+   {
+    "who": "openrouter_team",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:51"
+   },
+   {
+    "who": "queing",
+    "status": "human",
+    "ticket": "",
+    "last_seen": "2026-12-23T13:35"
+   },
+   {
+    "who": "pickle_3_app",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-21T08:13"
+   },
+   {
+    "who": "keyring_3",
+    "status": "working",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:51"
+   },
+   {
+    "who": "hermes",
+    "status": "human",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:51"
+   },
+   {
+    "who": "hermes_2",
+    "status": "limit_waiting",
+    "ticket": "",
+    "last_seen": "2026-12-23T02:15"
+   },
+   {
+    "who": "queing_2",
+    "status": "human",
+    "ticket": "",
+    "last_seen": "2026-12-23T13:35"
+   },
+   {
+    "who": "muse_3",
+    "status": "human",
+    "ticket": "",
+    "last_seen": "2026-12-23T13:35"
+   },
+   {
+    "who": "keyring_5",
+    "status": "quiet",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:51"
+   },
+   {
+    "who": "hermes_23",
+    "status": "cooldown",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:56"
+   },
+   {
+    "who": "nvidia_team",
+    "status": "idle",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:51"
+   },
+   {
+    "who": "gemini_agent",
+    "status": "quiet",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:42"
+   },
+   {
+    "who": "keyring_4",
+    "status": "quiet",
+    "ticket": "",
+    "last_seen": "2026-12-23T14:26"
+   }
+  ]
+ },
+ "memo": [],
+ "pending_top": [
+  {
+   "id": "261216-57",
+   "title": "5개 분야별 exec 0토큰 자동화(교번파싱·뮤직복구·공부10문제·투자타점·NAS다이어트)",
+   "owner": "any",
+   "wait_min": 10634.5,
+   "approved": false,
+   "reason": "결정 대기: =총괄팀·다시 시작할 날짜=2026-12-17)으로 채워 보류에 그대로 두었습니다(261216-09 고리 끊기)"
+  },
+  {
+   "id": "261221-BATON-QB1",
+   "title": "queue_board.py 바통터치(role_stage 전이·support SHA256 무",
+   "owner": "muse_2",
+   "wait_min": 3107.3,
+   "approved": false,
+   "reason": "결정 대기: 총괄팀"
+  },
+  {
+   "id": "261222-STUDY-001",
+   "title": "[공부] 기계1~4_OCR·열역학/재료역학·부교공 합격선·직무기술서 공부앱 보강",
+   "owner": "any",
+   "wait_min": 1566.0,
+   "approved": false,
+   "reason": "결정 대기: 총괄팀"
+  },
+  {
+   "id": "261222-QA2141-ISSUE",
+   "title": "[전앱검수] 자동발행 합침으로 티켓 사라지는 길 수리",
+   "owner": "any",
+   "wait_min": 1030.7,
+   "approved": false,
+   "reason": "결정 대기: 총괄팀"
+  },
+  {
+   "id": "261223-23",
+   "title": "[후속] 협업관제-8 queue_board_verify done 가짜완료 차단 0파일·빈 ",
+   "owner": "any",
+   "wait_min": 704.8,
+   "approved": false,
+   "reason": "결정 대기: 총괄팀"
+  },
+  {
+   "id": "261223-56",
+   "title": "제미나이 설계 검토·적용: REPLY_2026-12-23_대기함_39_교훈실패폐루프_wak",
+   "owner": "any",
+   "wait_min": 334.3,
+   "approved": false,
+   "reason": "차단: 차단 사유 잔존: gate_reason"
+  },
+  {
+   "id": "261223-57",
+   "title": "제미나이 설계 검토·적용: REPLY_2026-12-23_전체구조평가_블라인드스팟_연결누락",
+   "owner": "any",
+   "wait_min": 334.2,
+   "approved": false,
+   "reason": "차단: 차단 사유 잔존: gate_reason"
+  },
+  {
+   "id": "261223-58",
+   "title": "제미나이 설계 검토·적용: REPLY_2026-12-23_대기함_42_N100_CPU병목해",
+   "owner": "any",
+   "wait_min": 334.2,
+   "approved": false,
+   "reason": "차단: 차단 사유 잔존: gate_reason"
+  },
+  {
+   "id": "261223-59",
+   "title": "[후속] [후속 제안800] 기처리 제안 다시 승격 막기 코드 변경 영향도 조사(관계망)",
+   "owner": "any",
+   "wait_min": 311.7,
+   "approved": false,
+   "reason": "결정 대기: 총괄팀"
+  },
+  {
+   "id": "261223-62",
+   "title": "제미나이 설계 검토·적용: 2026-12-23_0806_제미나이_PROP-869_요청실패패",
+   "owner": "any",
+   "wait_min": 272.8,
+   "approved": false,
+   "reason": "차단: 차단 사유 잔존: gate_reason"
+  }
+ ],
+ "method": "승인 대기=approved_at-created, 선점 대기=claimed_at-approved_at(기록 없으면 claimed_at-created 상한), 보류=지금-진입(하한), 실행=completed_at-claimed_at. 승인 기록이 없는 옛 티켓은 '기록 없음'으로 센다.",
+ "token_cost": 0,
+ "sources": [
+  "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐",
+  "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/소통메모.md",
+  "/home/fred9303/.hermes/worker_status"
+ ]
+}

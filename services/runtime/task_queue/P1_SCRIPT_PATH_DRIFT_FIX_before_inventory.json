@@ -1,0 +1,603 @@
+{
+  "goal_id": "P1_SCRIPT_PATH_DRIFT_FIX",
+  "task_id": "TASK-P1_SCRIPT_PATH_DRIFT_FIX-001",
+  "type": "before_inventory",
+  "created_at": "2026-08-01T11:17:02.296367",
+  "total_candidates": 83,
+  "files": [
+    {
+      "file": "README.md",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 2588
+    },
+    {
+      "file": "archive_ttl_enforcer.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 756
+    },
+    {
+      "file": "backlog_self_audit.py",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 14946
+    },
+    {
+      "file": "boot_report_crosscheck.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 7362
+    },
+    {
+      "file": "collect_evidence.py",
+      "patterns": [
+        "Path.home()",
+        "/home/fred9303"
+      ],
+      "size": 3276
+    },
+    {
+      "file": "contextual_recall.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 7229
+    },
+    {
+      "file": "contextual_recall_weekly_report.py",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 3531
+    },
+    {
+      "file": "coordinator_kpi.py",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 1494
+    },
+    {
+      "file": "cron_health_preflight_wrapper.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 5520
+    },
+    {
+      "file": "cron_health_scan.py",
+      "patterns": [
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 19608
+    },
+    {
+      "file": "cron_health_scan.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 2162
+    },
+    {
+      "file": "cron_schema_audit.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 4149
+    },
+    {
+      "file": "decision_registry_sync.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1007
+    },
+    {
+      "file": "drift_watch.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 8931
+    },
+    {
+      "file": "evidence_store.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 693
+    },
+    {
+      "file": "executor_autopilot.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 4331
+    },
+    {
+      "file": "fire_drill_runner.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 6120
+    },
+    {
+      "file": "ghost_skill_guard.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1037
+    },
+    {
+      "file": "governance_archive_retention.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 613
+    },
+    {
+      "file": "governance_propagation_verify.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 2517
+    },
+    {
+      "file": "health_score_calc.py",
+      "patterns": [
+        "Path.home()",
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 8841
+    },
+    {
+      "file": "hermes-llm-proxy.service",
+      "patterns": [
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 593
+    },
+    {
+      "file": "hermes-sync-ssot.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 2419
+    },
+    {
+      "file": "hermes_observatory.py",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 28271
+    },
+    {
+      "file": "hermes_paths.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1397
+    },
+    {
+      "file": "hermes_tmp_cleanup.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 1642
+    },
+    {
+      "file": "jobs_evidence_backfill.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 778
+    },
+    {
+      "file": "jobs_evidence_consumer.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1255
+    },
+    {
+      "file": "knowledge_guard_schedule.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 442
+    },
+    {
+      "file": "learning_spine_refresh.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 3709
+    },
+    {
+      "file": "llm_proxy.py",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 26023
+    },
+    {
+      "file": "meta_loop_1000_matrix.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 22575
+    },
+    {
+      "file": "meta_loop_check.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 13598
+    },
+    {
+      "file": "meta_loop_techdebt_100.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 2556
+    },
+    {
+      "file": "meta_loop_weekly.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 1851
+    },
+    {
+      "file": "nas_backup_3day.sh",
+      "patterns": [
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 4495
+    },
+    {
+      "file": "policy_index_drift_check.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 618
+    },
+    {
+      "file": "policy_index_drift_phase8_hook.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 584
+    },
+    {
+      "file": "preflight_runner.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 9082
+    },
+    {
+      "file": "profile-sync.sh",
+      "patterns": [
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 1868
+    },
+    {
+      "file": "registry.yaml",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 15719
+    },
+    {
+      "file": "registry_build.py",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 6274
+    },
+    {
+      "file": "retention-snapshot-cron.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 290
+    },
+    {
+      "file": "retention_snapshot_consumer.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 501
+    },
+    {
+      "file": "rule_enforcement_log.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1410
+    },
+    {
+      "file": "runner_cycle.py",
+      "patterns": [
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 33799
+    },
+    {
+      "file": "runtime_inventory_aggregate.py",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 10977
+    },
+    {
+      "file": "runtime_jsonl_rotation.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 460
+    },
+    {
+      "file": "runtime_resilience.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 13370
+    },
+    {
+      "file": "runtime_verify.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 17224
+    },
+    {
+      "file": "runtime_verify_report.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 990
+    },
+    {
+      "file": "safe_config_update.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 13404
+    },
+    {
+      "file": "self_audit_scan.py",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 1425
+    },
+    {
+      "file": "service_health_checker.py",
+      "patterns": [
+        "Path.home()",
+        "/home/fred9303"
+      ],
+      "size": 13243
+    },
+    {
+      "file": "session_cleanup.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 3717
+    },
+    {
+      "file": "session_cycle.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 722
+    },
+    {
+      "file": "session_harvest_protocol.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 2556
+    },
+    {
+      "file": "session_health_report.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 3017
+    },
+    {
+      "file": "session_protocol.sh",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 2717
+    },
+    {
+      "file": "session_start_check.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 2337
+    },
+    {
+      "file": "session_sync.sh",
+      "patterns": [
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 1446
+    },
+    {
+      "file": "skill_connection_optimizer.py",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 6112
+    },
+    {
+      "file": "skill_drift_scan.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 8959
+    },
+    {
+      "file": "skill_propagation_verify.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 5839
+    },
+    {
+      "file": "skill_quarantine_auto_sync.py",
+      "patterns": [
+        "Path.home()",
+        "cross-profile path"
+      ],
+      "size": 712
+    },
+    {
+      "file": "ssot_auto_register.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1354
+    },
+    {
+      "file": "state_db_retention_cron.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 676
+    },
+    {
+      "file": "sync-bots.sh",
+      "patterns": [
+        "/home/fred9303",
+        "cross-profile path"
+      ],
+      "size": 14284
+    },
+    {
+      "file": "task_queue_audit.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 808
+    },
+    {
+      "file": "task_verify_gate.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 5344
+    },
+    {
+      "file": "tmp_auto_classify.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1404
+    },
+    {
+      "file": "tmp_clone_detector.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 972
+    },
+    {
+      "file": "tmp_usage_scan.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1306
+    },
+    {
+      "file": "trust_layer.py",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 4398
+    },
+    {
+      "file": "unified_observation_parser.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 19913
+    },
+    {
+      "file": "unified_scanner.py",
+      "patterns": [
+        "cross-profile path"
+      ],
+      "size": 3441
+    },
+    {
+      "file": "validate_cron_models.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 12061
+    },
+    {
+      "file": "verify.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 18105
+    },
+    {
+      "file": "verify_and_audit.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 6849
+    },
+    {
+      "file": "verify_config.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 1862
+    },
+    {
+      "file": "verify_restore.sh",
+      "patterns": [
+        "/home/fred9303"
+      ],
+      "size": 2918
+    },
+    {
+      "file": "write_session_cleanup_protocol.py",
+      "patterns": [
+        "Path.home()",
+        "cross-profile path"
+      ],
+      "size": 1515
+    },
+    {
+      "file": "zero_byte_cleanup.py",
+      "patterns": [
+        "Path.home()"
+      ],
+      "size": 1498
+    }
+  ]
+}
