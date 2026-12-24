@@ -61,7 +61,28 @@ STATUS_DIR = HOME / ".hermes" / "worker_status"
 LOG_PATH = HOME / ".hermes" / "logs" / "worker_status_watcher.log"
 QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 COMPLETED_DIR = QUEUE_ROOT / "완료"
-EVENTS_PATH = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
+EVENTS_PATH = Path("/home/fred9303/.hermes/state/events.jsonl")
+
+
+def _resolve_events_path():
+    """261224 AI협업 점검: 로컬 events.jsonl 이 빈 파일이면 SSOT(NAS) events_file 을 읽는다."""
+    loc = Path("/home/fred9303/.hermes/state/events.jsonl")
+    try:
+        if loc.exists() and loc.stat().st_size > 0:
+            return loc
+    except OSError:
+        pass
+    try:
+        import json as _j
+        _p = _j.loads((HOME / ".hermes/config/system_ssot.json").read_text(encoding="utf-8")).get("events_file")
+        if _p and Path(_p).exists():
+            return Path(_p)
+    except Exception:
+        pass
+    return Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
+
+
+EVENTS_PATH = _resolve_events_path()
 KST = timezone(timedelta(hours=9))
 
 STALE_MIN = 30        # 상태 파일·활동이 이보다 오래되면 "오래됨"으로 봄

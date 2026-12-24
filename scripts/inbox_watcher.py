@@ -16,7 +16,7 @@ if __name__ == "__main__":
 import json, os, pathlib, shutil, subprocess, urllib.request
 from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 
-INBOX = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/01_입력_지시서/자동처리")
+INBOX = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐/대기/자동처리")
 DONE = INBOX / "완료"
 DONE.mkdir(parents=True, exist_ok=True)
 H = {"Authorization": "Bearer " + _hs_read("factory_supervisor"), "Content-Type": "application/json"}

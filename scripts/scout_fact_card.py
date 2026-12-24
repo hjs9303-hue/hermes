@@ -49,7 +49,9 @@ def check_path(raw, store_con=None, store_mod=None, days=7):
         return {"target": cand, "exists": False, "unresolved": True, "reason": "날짜 자리표시자"}
     p = pathlib.Path(os.path.expanduser(cand))
     if not p.is_absolute():
-        for base in (DASH, pathlib.Path.home() / ".hermes/scripts"):
+        for base in (DASH, pathlib.Path.home() / ".hermes/scripts",
+                     pathlib.Path.home() / ".hermes/local_rules/조사지도",
+                     pathlib.Path.home() / ".hermes/local_rules"):
             q = base / cand
             if q.exists():
                 p = q

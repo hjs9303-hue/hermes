@@ -325,7 +325,7 @@ def filter_gh_candidates(items: list, seen_repos: set, cutoff_iso: str,
 
 def _read_loadavg1() -> float:
     try:
-        return float(pathlib.Path("/proc/loadavg").read_text().split()[0])
+        return float(pathlib.Path("/proc/loadavg").read_text().split()[1])  # 261224 GATEFIX: load5
     except Exception:
         return 0.0
 

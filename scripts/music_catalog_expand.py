@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 DATA = os.path.expanduser("~/.hermes/services/runtime/dashboard/data")
 YTDLP = os.path.expanduser("~/.hermes/hermes-agent/.venv/bin/yt-dlp")
+# 261224-DOCKER-BRIDGE: bgutil-provider(도커 :4416) POT 제공자 직결
+BGUTIL_EXTRACTOR = "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"
 STATE = os.path.join(DATA, "music_catalog_expand_state.json")
 
 BROADCAST = ["Mnet TV","M2","Mnet K-POP","KBS Kpop","KBS WORLD TV","SBSKPOP X INKIGAYO",
@@ -59,6 +61,7 @@ def seed_artists():
 def search(query, n=15):
     try:
         r = subprocess.run([YTDLP, "--flat-playlist", "--dump-json", "--no-warnings",
+                            "--extractor-args", BGUTIL_EXTRACTOR,
                             f"ytsearch{n}:{query}"], capture_output=True, text=True, timeout=90)
         if r.returncode != 0:
             # 261220-1744C: 검색 실패와 정상 빈결과를 가른다

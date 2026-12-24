@@ -161,6 +161,26 @@ def _index_files(folder):
     return folder_files(folder)
 
 
+# 2026-12-25 keyring_4: 아카이브로 내려간 티켓(통합·정리)도 완료로 센다.
+#   안 그러면 그 티켓을 선행으로 건 대기 티켓이 '선행 미완료'로 영구 잠긴다(대기 16건 실측).
+ARCHIVE_DIRS = ("아카이브_통합됨", "_archive_261225_cleanup", "아카이브", "아카이브_보류정리", "완료_아카이브")
+
+
+def _archived_ids():
+    out = {}
+    for name in ARCHIVE_DIRS:
+        d = ROOT / name
+        if not d.is_dir():
+            continue
+        for p in d.glob("*.md"):
+            if not is_ticket(p):
+                continue
+            tid = meta(p).get("id", "")
+            if tid:
+                out.setdefault(tid.upper(), set()).add(name)
+    return out
+
+
 def build_index():
     index = {}
     for folder in ("대기", "진행중", "보류", "제안함", "완료", "취소"):
@@ -168,6 +188,8 @@ def build_index():
             tid = meta(p).get("id", "")
             if tid:
                 index.setdefault(tid.upper(), set()).add(folder)
+    for tid, dirs in _archived_ids().items():
+        index.setdefault(tid, set()).add("완료")
     return index
 
 

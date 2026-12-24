@@ -53,11 +53,6 @@ def ingest(tool, ticket, title, facts, source=""):
     return f"saved {out} {out.stat().st_size}B"
 
 if __name__ == "__main__":
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     ap = argparse.ArgumentParser()
     ap.add_argument("--tool", required=True); ap.add_argument("--ticket", required=True)
     ap.add_argument("--title", required=True); ap.add_argument("--fact", action="append", default=[])

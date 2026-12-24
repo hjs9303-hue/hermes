@@ -112,7 +112,16 @@ footer{padding:0 16px 20px;color:#8b8375;font-size:10.5px}
 <script src="/static/shared/pwa-install.js" data-app="team" data-sw="/team-sw.js" data-scope="/team.html" data-name="팀 보드" data-color="#1f6f43" defer></script>
 </body></html>''' % (time.strftime('%H:%M'), len(people), blocks, wait_html)
 
-    open(OUT, 'w', encoding='utf-8').write(page)
+    import tempfile as _tf
+    _d = os.path.dirname(OUT)
+    _fd, _tmp = _tf.mkstemp(prefix='.team_', suffix='.html', dir=_d)
+    with os.fdopen(_fd, 'w', encoding='utf-8') as _f:
+        _f.write(page)
+    os.replace(_tmp, OUT)   # 444 잠금이어도 원자적으로 교체(디렉터리 쓰기 권한만 필요)
+    try:
+        os.chmod(OUT, 0o444)
+    except Exception:
+        pass
     print(json.dumps({'ok': True, '사람': len(people), '대기': len(wait), 'out': OUT}, ensure_ascii=False))
 
 

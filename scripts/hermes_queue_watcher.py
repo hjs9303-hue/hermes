@@ -250,7 +250,7 @@ def main():
             seen = announce_new(cur, seen, baseline)
             baseline = True
             save_seen(seen)
-            load1 = os.getloadavg()[0]
+            load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5 기준
             now = time.time()
             if (now >= _next_wake[0] and load1 < MAX_LOAD1
                     and has_eligible_ticket(cur) and not worker_active()):

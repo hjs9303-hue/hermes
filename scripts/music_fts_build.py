@@ -153,11 +153,6 @@ def check():
 USAGE = "사용법: music_fts_build.py [--check | --search 질의]  (인자 없음: 색인 다시 쓰기)"
 
 if __name__ == "__main__":
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     args = sys.argv[1:]
     if args in (["-h"], ["--help"]):
         print(USAGE); sys.exit(0)

@@ -2,11 +2,6 @@
 import sys
 import argparse, glob, random, re
 def main():
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     ap = argparse.ArgumentParser(description="Pick random review questions from restored markdown")
     ap.add_argument("--dir", default="/mnt/nas_10tb/hermes/04_에이전트_협업/01_입력_지시서/ocr_검수/610제")
     ap.add_argument("--n", type=int, default=5)

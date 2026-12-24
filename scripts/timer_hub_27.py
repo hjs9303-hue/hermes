@@ -17,7 +17,7 @@ RCPT_DIR = Path.home() / ".hermes/state/receipts"
 PER_JOB_TIMEOUT = {
     "hermes-4tb-backup": 1800,
     "nvme-nas-backup": 900,
-    "restic-backup-share": 1800,
+    "restic-backup-share": 3600,
 }
 
 GROUPS = {

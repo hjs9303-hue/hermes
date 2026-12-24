@@ -142,17 +142,13 @@ def main() -> int:
     out["ssot_core_sha_mismatch"] = bool(_core_sha and _pc_sha and _core_sha != _pc_sha)
 
     _pl_bad = False
-    try:
-        import sys as _sys_uc
-        _td_uc = str(H / "scripts/tools")
-        if _td_uc not in _sys_uc.path:
-            _sys_uc.path.insert(0, _td_uc)
-        from unified_config import get_config as _uc_get
-        _pl, _pl_src = _uc_get("pool_config")
-        if isinstance(_pl, dict) and _pl:
+    _pl_p = H / "state/pool_config.json"
+    if _pl_p.exists():
+        try:
+            _pl = json.loads(_pl_p.read_text(encoding="utf-8"))
             _pl_bad = (float(_pl.get("load_hard_limit", 0)) != 15.0)
-    except Exception:
-        _pl_bad = True
+        except Exception:
+            _pl_bad = True
     out["ssot_pool_load_drift"] = _pl_bad
 
     print(json.dumps(out, ensure_ascii=False))

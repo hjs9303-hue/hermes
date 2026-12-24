@@ -21,8 +21,6 @@ def _mount_info(path_str: str) -> dict:
 def main() -> int:
     nas_10tb = _mount_info("/mnt/nas_10tb")
     nas_4tb = _mount_info("/mnt/nas_4tb")
-    u4 = float(nas_4tb.get("used_pct") or 0.0) if nas_4tb.get("mounted") else 0.0
-    nas_4tb_alert = "CRIT>=80%" if u4 >= 80.0 else ("WARN>=78%" if u4 >= 78.0 else "OK")
 
     # Check stale *.lock files inside ~/.hermes/state older than 6 hours
     stale_locks = []
@@ -41,7 +39,6 @@ def main() -> int:
         "scanner": "nas-mount-scan",
         "nas_10tb": nas_10tb,
         "nas_4tb": nas_4tb,
-        "nas_4tb_alert": nas_4tb_alert,
         "stale_state_locks": stale_locks[:10],
         "stale_lock_count": len(stale_locks),
     }

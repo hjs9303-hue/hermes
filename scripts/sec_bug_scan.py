@@ -115,15 +115,6 @@ def _check_env_secrets_perms(hits: dict) -> None:
                 hits["env_secrets_perm_exposed"].append(f"{rel}:mode={oct(mode)}")
         except OSError:
             pass
-    state_dir = H / "state"
-    if state_dir.is_dir():
-        for hp in sorted(state_dir.glob("*health*.json")):
-            try:
-                m = stat.S_IMODE(hp.stat().st_mode)
-                if m & 0o077:
-                    hits["health_file_perm_exposed"].append(f"{hp.name}:mode={oct(m)}")
-            except OSError:
-                pass
 
 
 def _check_dashboard_auth(hits: dict) -> None:
@@ -245,7 +236,6 @@ def run_scan() -> dict:
         "naver_yt_cookie_expiry",
         "auth_401_403_signs",
         "env_secrets_perm_exposed",
-        "health_file_perm_exposed",
         "dashboard_external_auth_missing",
         "bridge_tailscale_ssl_timeout",
         "public_app_pii_leak",

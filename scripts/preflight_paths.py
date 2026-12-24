@@ -30,11 +30,6 @@ def registry_paths():
    out.append((name,v))
  return out
 def main(argv):
- import sys as _nas_sys
- if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-     _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
- from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
- _ensure_nas_mounted("/mnt/nas_10tb")
  args=[a for a in argv if not a.startswith('--')]
  use_registry='--no-registry' not in argv
  bad=[]; total=0

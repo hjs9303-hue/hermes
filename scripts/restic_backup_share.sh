@@ -40,9 +40,9 @@ if [ ${#VALID_SOURCES[@]} -eq 0 ]; then
   log "SKIP: no valid sources (성공 아님, exit 75)"; exit 75
 fi
 
-LOAD1=$(cut -d' ' -f1 /proc/loadavg)
+LOAD1=$(cut -d' ' -f2 /proc/loadavg)  # 261224 GATEFIX: load5
 if awk -v l="$LOAD1" -v m="$MAX_LOAD" 'BEGIN{exit !(l>m)}'; then
-  log "SKIP: load ${LOAD1} > ${MAX_LOAD} (성공 아님, exit 75)"; exit 75
+  log "SKIP: load5 ${LOAD1} > ${MAX_LOAD} (성공 아님, exit 75)"; exit 75
 fi
 
 log "START backup sources=${#VALID_SOURCES[@]} load=$LOAD1"

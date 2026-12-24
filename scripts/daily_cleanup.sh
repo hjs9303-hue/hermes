@@ -74,85 +74,45 @@ if [ -d "$H/logs" ]; then
   say "logs: gz_removed_14d=$gz_removed gz_left=$gz_left $(du -sh "$H/logs" 2>/dev/null | cut -f1)"
 fi
 
-# ----------------------------------------------------------- 3. MEMORY.md size
-mem_chars="-"; mem_state="ok"; mem_msg="MEMORY.md 없음"
-if [ -f "$MEM" ]; then
-  mem_chars=$(python3 -c 'import sys;print(len(open(sys.argv[1],encoding="utf-8",errors="replace").read()))' "$MEM" 2>/dev/null || echo "?")
-  if [ "$mem_chars" != "?" ] && [ "$mem_chars" -gt "$MEM_LIMIT" ]; then
-    mem_state="warn_over_limit"
-    mem_msg="MEMORY.md ${mem_chars}자 — 한도 ${MEM_LIMIT}자 초과. 자동 삭제하지 않음(사람이 정리 판단)"
-  else
-    mem_msg="MEMORY.md ${mem_chars}자 (한도 ${MEM_LIMIT}자 이내)"
-  fi
-  say "$mem_msg"
-fi
 
-# ------------------------------------------------- 3.5 contract check (261216-79)
-# 발행(add) -> 선점(claim) -> 완료(done) 한 바퀴를 임시 보드에서 돌려
-# 작업판이 살아 있는지 하루 한 번 스스로 증명한다. 실제 큐는 건드리지 않는다.
-# 정상이면 조용하고, 막히면 그 스크립트가 지우님께 한 줄 알린다.
-contract_state="ok"
-if [ "$DRY" = "1" ]; then
-  contract_state="dry-run"
-  say "contract check: SKIP (dry-run)"
-elif [ -f "$H/scripts/contract_check.py" ]; then
-  cout=$(python3 "$H/scripts/contract_check.py" --notify 2>&1); crc=$?
-  contract_state=$([ "$crc" = "0" ] && echo ok || echo blocked)
-  say "contract check: $contract_state - $(printf '%s' "$cout" | tail -1 | cut -c1-200)"
-else
-  contract_state="missing"
-  say "contract check: SKIP (contract_check.py 없음)"
-fi
-
-# ------------------------------------------------------- 4. summary event POST
-SUMMARY="도커: dangling ${dangling}개 정리 ${img_reclaimed} / 빌드캐시(168h+) ${bld_reclaimed} / bridge_jobs 7일+ ${jobs_removed}개 삭제(남음 ${jobs_left}) / 로그 .gz 14일+ ${gz_removed}개 삭제 / ${mem_msg}"
-SUMMARY="$SUMMARY / 계약검사 ${contract_state:-ok}"
-if [ "$DRY" = "1" ]; then SUMMARY="[DRY-RUN] $SUMMARY"; fi
-
-TOKEN=$(python3 - <<'PY' 2>/dev/null
-import re
-s = open('/home/fred9303/pickle_bridge.py', encoding='utf-8').read()
-m = re.search(r'PICKLE_BRIDGE_TOKEN"\)\s*or\s*"([^"]+)"', s) or re.search(r'TOKEN\s*=\s*"([^"]+)"', s)
-print(m.group(1) if m else '')
-PY
-)
-
-EVENT=$(python3 - "$SUMMARY" "$mem_state" "$mem_chars" "$DRY" <<'PY'
-import json, sys
-summary, mem_state, mem_chars, dry = sys.argv[1:5]
-print(json.dumps({
-    "source": "hermes",
-    "task": "일일 자동 청소",
-    "status": "done",
-    "summary": summary,
-    "detail": {"dry_run": dry == "1", "memory_state": mem_state, "memory_chars": mem_chars,
-               "host": "jiwoo-server", "unit": "hermes-daily-cleanup.service"},
-    "files": ["/home/fred9303/.hermes/logs/daily_cleanup.log"],
-}, ensure_ascii=False))
-PY
-)
-
-# 2026-12-15 키링2: 아무것도 안 지웠으면(전부 0) 대화창에 올리지 않는다.
-#   "0B 회수"를 4분마다 알리던 것이 대화 알림의 큰 부분이었다.
-_nothing=0
-case "$img_reclaimed" in *0B*) _nothing=$((_nothing+1));; esac
-case "$bld_reclaimed" in *0B*) _nothing=$((_nothing+1));; esac
-[ "${jobs_removed:-0}" = "0" ] && _nothing=$((_nothing+1))
-[ "${gz_removed:-0}" = "0" ] && _nothing=$((_nothing+1))
-if [ "$DRY" = "1" ] || [ "$_nothing" -ge 4 ]; then
-  say "event post: SKIP (정리한 것 없음 — 조용히 넘어감)"
-  say "=== daily cleanup done ==="
-  exit 0
-fi
-
-if [ -n "$TOKEN" ]; then
-  code=$(curl -s -m 10 -o /tmp/dc_event_resp.$$ -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    --data-binary "$EVENT" "$BRIDGE/events" 2>/dev/null)
-  say "event post: HTTP $code $(cat /tmp/dc_event_resp.$$ 2>/dev/null | head -c 200)"
-  rm -f /tmp/dc_event_resp.$$
-else
-  say "event post: SKIP (토큰 추출 실패)"
-fi
-
-say "=== daily cleanup done ==="
+# 261225-LOG-ROTATE-GZIP: 7일 초과 회전 로그 gzip + 30일 초과 아카이브 (열린 파일 제외, 새 크론 없음)
+python3 - "$H/logs" "$DRY" <<'PYROT' 2>&1 | tail -1
+import gzip, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+LOGS = Path(sys.argv[1]); dry = sys.argv[2] == "1"; ARCHIVE = LOGS / "archive"
+ROT = re.compile(r"\.\d+$"); GZ = re.compile(r"\.gz$")
+def is_open(p):
+    try:
+        return bool(subprocess.run(["lsof", "--", str(p)], capture_output=True, text=True, timeout=10).stdout.strip())
+    except Exception:
+        return True
+if LOGS.is_dir():
+    now = time.time(); gz_done = skipped_open = archived = 0
+    for p in sorted(LOGS.iterdir()):
+        if not p.is_file() or not ROT.search(p.name): continue
+        try: age = (now - p.stat().st_mtime) / 86400
+        except OSError: continue
+        if age < 7: continue
+        if is_open(p): skipped_open += 1; continue
+        if dry: gz_done += 1; continue
+        tmp = p.with_name(p.name + ".gz.tmp")
+        try:
+            with p.open("rb") as fi, gzip.open(tmp, "wb", compresslevel=6) as fo: shutil.copyfileobj(fi, fo)
+            with gzip.open(tmp, "rb") as gz:
+                while gz.read(1 << 20): pass
+            os.replace(tmp, p.with_name(p.name + ".gz")); p.unlink(); gz_done += 1
+        except Exception:
+            if tmp.exists():
+                try: tmp.unlink()
+                except OSError: pass
+    for p in sorted(LOGS.iterdir()):
+        if not p.is_file() or not GZ.search(p.name): continue
+        try: age = (now - p.stat().st_mtime) / 86400
+        except OSError: continue
+        if age < 30: continue
+        if dry: archived += 1; continue
+        ARCHIVE.mkdir(parents=True, exist_ok=True)
+        try: shutil.move(str(p), str(ARCHIVE / p.name)); archived += 1
+        except OSError: pass
+    print(f"log_rotate_gzip: gzipped={gz_done} skipped_open={skipped_open} archived={archived} dry={dry}")
+PYROT

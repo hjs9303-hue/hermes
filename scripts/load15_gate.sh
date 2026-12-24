@@ -3,5 +3,5 @@
 # ExecCondition 으로 쓰인다: /bin/bash load15_gate.sh [임계값]
 L=$1
 [ -z "$L" ] && L=15
-read -r l _ < /proc/loadavg
+read -r _ l _ < /proc/loadavg  # 261224 GATEFIX: load5
 awk -v l="$l" -v t="$L" 'BEGIN{exit !(l<=t)}'

@@ -3,6 +3,14 @@
 <!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
 <link rel="stylesheet" href="/static/shared/shared_app_core.css?v=32f5a585">
 <script src="/static/shared/shared_app_core.js?v=4e006436"></script>
+<link rel="stylesheet" href="/shared/multi-style-tokens.css?v=lp4"><link rel="stylesheet" href="/shared/layout-presets.css?v=lp4"><script src="/shared/design-studio.js?v=lp4"></script><script src="/shared/layout-presets.js?v=lp4"></script>
+<style id="noaudio-261224-css">
+/* 261224-NOAUDIO: 지우 님 지시 "음악빼고 모든앱에서 오디오는 빼" — 대시보드 오디오/TTS UI 숨김. 롤백: index.html.bak_noaudio_261224 */
+#btn-home-briefing-audio, #btn-reader-tts, #hermes-chat-tts-rate, .hermes-chat-tts-btn,
+#fitness-timer-sound-btn, #tts-float, #study-tts-wrap, audio,
+[data-tts], #btnTts, .tts-btn, .re-tts,
+button[onclick*="speechSynthesis"], button[onclick*="speakVisibleCard"] { display: none !important; }
+</style>
 </head>
 <body>
 

@@ -252,6 +252,7 @@ def to_prom(d):
 
 
 def main():
+    _wire_docker_ops()
     d = collect()
     payload = to_prom(d)
     status = None
@@ -276,6 +277,18 @@ def main():
                       "backup": (d["backup"] or {}).get("name"), "error": err}, ensure_ascii=False))
     return 0 if status == 200 else 1
 
+
+
+def _wire_docker_ops(max_age_s=300):
+    """261223-WIRE-B1-DOCKER-OPS: 도커 부품 3종 실측을 5분마다 새로 만든다(무거우니 오래됐을 때만)."""
+    try:
+        st = HOME / ".hermes/state/docker_ops_wire.json"
+        if st.exists() and (time.time() - st.stat().st_mtime) < max_age_s:
+            return
+        subprocess.run(["/usr/bin/python3", str(HOME / ".hermes/scripts/docker_ops_wire.py")],
+                       capture_output=True, text=True, timeout=45)
+    except Exception:
+        pass
 
 if __name__ == "__main__":
     raise SystemExit(main())

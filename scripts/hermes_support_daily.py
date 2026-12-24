@@ -39,6 +39,19 @@ def _pref_refresh():
     except Exception as e:
         return "fail(%s)" % type(e).__name__
 
+def _free_helper():
+    """support261224: 무료 경로 라우터(free_llm_helper)를 지연 import. 없으면 None."""
+    try:
+        import sys as _s
+        _hd = str(Path(__file__).resolve().parent)
+        if _hd not in _s.path:
+            _s.path.insert(0, _hd)
+        import free_llm_helper as _fh
+        return _fh
+    except Exception:
+        return None
+
+
 def ask_free_llm(prompt, max_tokens=600):
     for model in MODELS:
         body = {
@@ -80,8 +93,21 @@ def run_proposal_top5():
     clean = [it for it in items if "[취향필터 걸림:" not in it]
     picked = (clean or items)[:5]
     ans = "\n".join(f"{idx}. {line[2:]}" for idx, line in enumerate(picked, 1))
-    TOP5_OUT.write_text(f"# 제안함 요약 TOP 5 (자동 갱신·0원: {datetime.now():%Y-%m-%d %H:%M})\n\n{ans}\n", encoding="utf-8")
-    return f"top5_0token({len(picked)})"
+    # 261224-SUPPORT: 무료 AI 3줄 요약 보조 연결(실패해도 0원 결과는 그대로) — free_llm_helper 자동 우회
+    _sum = ""
+    if os.environ.get("SUPPORT_FREE_HELPER", "1") != "0":
+        _fh = _free_helper()
+        if _fh is not None:
+            try:
+                _seed = "제안함 상위 제안 목록:\n" + "\n".join(line[2:][:200] for line in picked)
+                _sum = (_fh.summarize_3lines(_seed) or "").strip()
+            except Exception:
+                _sum = ""
+    _body = f"# 제안함 요약 TOP 5 (자동 갱신·0원: {datetime.now():%Y-%m-%d %H:%M})\n\n{ans}\n"
+    if _sum:
+        _body += f"\n## 무료 AI 3줄 요약(보조)\n{_sum}\n"
+    TOP5_OUT.write_text(_body, encoding="utf-8")
+    return f"top5_0token({len(picked)})" + ("+ai" if _sum else "")
 
 def run_study_tips_batch(limit=10):
     if not BANK_PATH.exists():
@@ -112,16 +138,32 @@ def run_study_tips_batch(limit=10):
                 "반드시 '~이다/~한다' 명료체로만 쓰고, 인사말/감탄사 없이 핵심 구분 포인트만 적는다.\n"
                 f"문제: {qtext}\n정답: {ans_txt}"
             )
-            # [0-TOKEN-261221] 해설이 있으면 0원 추출, 없으면 기본 0원(LLM 생략)
+            # [0-TOKEN-261221] 해설이 있으면 0원 추출, 없으면 무료 보조(free_llm_helper)로 오답 해설 1~2줄
+            # 261224-SUPPORT: explain_wrong_item_github → explain_wrong_item 체인(GitHub Models→Cerebras→Groq→OpenRouter)
             _exp = str(q.get("explanation") or q.get("commentary") or "").strip()
+            _src = ""
             if _exp:
                 tip = _exp[:180]
+                _src = "bank"
             elif "--with-llm" in sys.argv:
                 tip = ask_free_llm(prompt, 220)
+                _src = "proxy" if tip else ""
+            elif os.environ.get("SUPPORT_FREE_HELPER", "1") != "0":
+                _fh = _free_helper()
+                tip = ""
+                if _fh is not None:
+                    try:
+                        tip = _fh.explain_wrong_item(qtext, ans_txt) or ""
+                    except Exception:
+                        tip = ""
+                _src = "free-helper" if tip else ""
             else:
                 tip = ""
             if tip:
-                out.write(json.dumps({"id": qid, "tip": tip, "ts": datetime.now().isoformat()}, ensure_ascii=False) + "\n")
+                _row = {"id": qid, "tip": tip, "ts": datetime.now().isoformat()}
+                if _src:
+                    _row["src"] = _src
+                out.write(json.dumps(_row, ensure_ascii=False) + "\n")
                 added += 1
     return f"tips_added({added})"
 
@@ -211,6 +253,48 @@ def _t3_age_h(path):
         return 0.0
 
 
+def _t3_stale_inprogress(hours=3, paths=None):
+    """261224-QUEUE-STALE-LOCK-WATCH: 진행중/ 에서 hours 시간 넘게 손 안 댄 티켓 목록 (경보만, 이동·삭제 없음).
+
+    기준 시각: claimed_at → assigned_at → 파일 mtime 순. 0원, 읽기 전용.
+    """
+    from datetime import datetime as _sdt
+    now_a = _sdt.now().astimezone()
+    if paths is None:
+        paths = list((_T3_Q / "진행중").rglob("*.md"))
+    stale = []
+    for f in paths:
+        if ".bak" in f.name:
+            continue
+        try:
+            head = f.read_text(encoding="utf-8", errors="replace")[:2000]
+            m = _t3_meta(head)
+            st = f.stat()
+        except OSError:
+            continue
+        ts = None
+        for key in ("claimed_at", "assigned_at"):
+            v = m.get(key)
+            if v:
+                try:
+                    ts = _sdt.fromisoformat(v)
+                    break
+                except ValueError:
+                    ts = None
+        if ts is None:
+            ts = _sdt.fromtimestamp(st.st_mtime).astimezone()
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=now_a.tzinfo)
+        age_h = (now_a - ts).total_seconds() / 3600.0
+        if age_h > hours:
+            stale.append({"age_h": round(age_h, 1), "id": m.get("id") or f.stem,
+                          "owner": m.get("owner") or "-",
+                          "title": (m.get("title") or f.stem)[:70],
+                          "folder": f.parent.name})
+    stale.sort(key=lambda x: -x["age_h"])
+    return stale
+
+
 def _t3_recent_fails(hours=24):
     """팀 기록에서 최근 실패·반납·보류 낱말이 나온 티켓을 센다."""
     import json as _j
@@ -287,7 +371,22 @@ def run_top3():
                       "risk": risk, "hits": hits, "fail": fails.get(tid, 0),
                       "score": round(score, 1), "extra": extra})
 
-    for f in list((_T3_Q / "대기").rglob("*.md")):
+    # 261224-META-R2: 후보 목록도 queue.db 정본(filename)을 먼저 쓴다. DB가 비면 폴더를 직접 훑는다.
+    def _t3_paths(status):
+        try:
+            import sys as _s
+            _sd = "/home/fred9303/.hermes/scripts"
+            if _sd not in _s.path:
+                _s.path.insert(0, _sd)
+            import qdb_query as _qdb
+            ps = _qdb.list_paths(_T3_Q, status)
+            if ps:
+                return ps
+        except Exception:
+            pass
+        return list((_T3_Q / status).rglob("*.md"))
+
+    for f in _t3_paths("대기"):
         if ".bak" in f.name:
             continue
         try:
@@ -297,7 +396,7 @@ def run_top3():
         m = _t3_meta(head)
         add("대기", f, m.get("id") or f.stem.split("_")[0],
             m.get("title") or f.stem, m.get("prio") or "2", m.get("owner") or "any")
-    for f in list((_T3_Q / "보류").rglob("*.md")):
+    for f in _t3_paths("보류"):
         if ".bak" in f.name:
             continue
         try:
@@ -308,7 +407,7 @@ def run_top3():
         add("보류", f, m.get("id") or f.stem.split("_")[0],
             m.get("title") or f.stem, m.get("prio") or "2", m.get("owner") or "any",
             extra=m.get("blocked_reason") or "")
-    for f in list((_T3_Q / "제안함").glob("*.md")):
+    for f in _t3_paths("제안함"):
         if ".bak" in f.name:
             continue
         try:
@@ -332,18 +431,37 @@ def run_top3():
             break
 
     now = _dt.now()
-    wait_n = len([f for f in (_T3_Q / "대기").rglob("*.md") if ".bak" not in f.name])
-    hold_n = len([f for f in (_T3_Q / "보류").rglob("*.md") if ".bak" not in f.name])
-    prop_n = len([f for f in (_T3_Q / "제안함").rglob("*.md") if ".bak" not in f.name])
-    doing_n = len([f for f in (_T3_Q / "진행중").rglob("*.md") if ".bak" not in f.name])
+    # 261224-META-R2: 숫자 정본은 queue.db(/api/queue-stats 와 같은 출처). 못 읽을 때만 폴더를 직접 센다.
+    wait_n = doing_n = hold_n = prop_n = None
+    count_src = "폴더 직접 세기"
+    try:
+        import sys as _s
+        _sd = "/home/fred9303/.hermes/scripts"
+        if _sd not in _s.path:
+            _s.path.insert(0, _sd)
+        import qdb_query as _qdb
+        _c = _qdb.counts_all()
+        if _c:
+            wait_n = int(_c.get("대기", 0))
+            doing_n = int(_c.get("진행중", 0))
+            hold_n = int(_c.get("보류", 0))
+            prop_n = int(_c.get("제안함", 0))
+            count_src = "queue.db 정본"
+    except Exception:
+        pass
+    if wait_n is None:
+        wait_n = len([f for f in (_T3_Q / "대기").rglob("*.md") if ".bak" not in f.name])
+        doing_n = len([f for f in (_T3_Q / "진행중").rglob("*.md") if ".bak" not in f.name])
+        hold_n = len([f for f in (_T3_Q / "보류").rglob("*.md") if ".bak" not in f.name])
+        prop_n = len([f for f in (_T3_Q / "제안함").rglob("*.md") if ".bak" not in f.name])
     lines = [
         "# 오늘의 추천 TOP 3 (자동 갱신: %s)" % now.strftime("%Y-%m-%d %H:%M"),
         "",
         "> 대기·보류·제안함·최근 실패를 리스크×효과로 줄 세운 결과입니다. 사람이 읽고 고르면 됩니다.",
         "> 이 파일은 `hermes_support_daily.py` 가 매일 자동으로 다시 씁니다(0원, LLM 미사용).",
         "",
-        "[실측] 대기 %d건 · 진행중 %d건 · 보류 %d건 · 제안함 %d건 (폴더 직접 세기, %s)"
-        % (wait_n, doing_n, hold_n, prop_n, now.strftime("%H:%M")),
+        "[실측] 대기 %d건 · 진행중 %d건 · 보류 %d건 · 제안함 %d건 (%s, %s)"
+        % (wait_n, doing_n, hold_n, prop_n, count_src, now.strftime("%H:%M")),
         "",
     ]
     if not picked:
@@ -375,6 +493,13 @@ def run_top3():
             lines.append("- 다음 한 걸음: %s 티켓을 먼저 끝내고 결과 네 줄을 남깁니다." % label)
             lines.append("- prompt: \"%s %s부터 진행해줘\"" % (label, it["title"][:50]))
         lines.append("")
+    stale_rows = _t3_stale_inprogress(3, _t3_paths("진행중"))
+    if stale_rows:
+        lines.append("## ⚠️ 진행중 3시간 초과 정체 %d건 (경보만 — 자동 이동·삭제 안 함)" % len(stale_rows))
+        for _sr in stale_rows:
+            lines.append("- %s · %s · %.1f시간 · 담당 %s · %s" % (
+                _sr["id"], _sr["folder"], _sr["age_h"], _sr["owner"], _sr["title"]))
+        lines.append("")
     lines += [
         "---",
         "## 읽는 사람에게",
@@ -391,6 +516,110 @@ def run_top3():
 # ===== LOOP3_TOP3_END =====
 
 
+# ===== FREE_LANE_STATUS_BEGIN (2026-12-24 support261224: 지원팀 무료망 상태 리포트) =====
+# 하는 일: free_fallback_endpoints.json 의 무료망에 작은 공개 질문 1개씩 직접 보내
+#           실제 HTTP 상태·지연을 재어 공유/지원팀_무료망_상태.md 로 남긴다.
+#           프록시 /health(0원)와 agent_team_recipes.json 7역할 매핑도 같이 적는다.
+#           LLM 토큰은 쓰지 않는다(무료 망 자체를 직접 호출할 뿐).
+_FREE_REPORT_OUT = SHARE / "지원팀_무료망_상태.md"
+_FREE_REPORT_RECIPES = Path("/home/fred9303/.hermes/config/agent_team_recipes.json")
+
+
+def _proxy_health_summary():
+    """로컬 LLM 프록시 /health 를 3초 안에 읽어 제공자별 요약(없으면 빈 목록)."""
+    rows = []
+    try:
+        import urllib.request as _u
+        with _u.urlopen("http://127.0.0.1:18081/health", timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        for name in ("nvidia", "groq", "fireworks", "cerebras", "github_models"):
+            info = data.get(name) if isinstance(data, dict) else None
+            if not isinstance(info, dict):
+                continue
+            rows.append({"provider": name, "enabled": bool(info.get("enabled")),
+                         "healthy": bool(info.get("healthy")), "keys": info.get("keys"),
+                         "reason": info.get("disabled_reason")})
+    except Exception:
+        pass
+    return rows
+
+
+def run_free_lane_report():
+    """지원팀 무료망 상태 리포트를 NAS 공유/지원팀_무료망_상태.md 로 갱신한다."""
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+    lines = ["# 지원팀 무료망 상태 (자동 갱신: %s)" % now_s, "",
+             "> `free_llm_helper.probe_free_endpoints()` 가 공개 질문 1개로 실제 호출 상태를 잰 결과입니다(0토큰, 무료 경로만).",
+             "> 200이지만 본문이 비면 실패로 봅니다. `/models` 목록만 200 인 곳은 대화 가능으로 보지 않습니다.", ""]
+    fh = _free_helper()
+    probed = []
+    if fh is not None:
+        try:
+            probed = fh.probe_free_endpoints() or []
+        except Exception:
+            probed = []
+    active_ok = 0
+    active_n = 0
+    if probed:
+        lines += ["## 1. 무료 엔드포인트 실측", "",
+                  "| 엔드포인트 | 상태 | 지연 | 모델 | 비고 |", "|---|---|---|---|---|"]
+        for p in probed:
+            eid = str(p.get("id") or "")
+            if p.get("disabled"):
+                lines.append("| %s | 비활성 | - | - | %s |" % (eid, str(p.get("detail") or "")[:110].replace("|", "/")))
+                continue
+            active_n += 1
+            if p.get("ok"):
+                active_ok += 1
+                st = "정상"
+            else:
+                st = "실패(%s)" % (p.get("status") or "-")
+            ms = p.get("ms") or 0
+            md = str(p.get("model") or "")[:60]
+            note = str(p.get("detail") or "")[:90].replace("\n", " ").replace("|", "/")
+            if p.get("public_data_only"):
+                note = (note + " (공개데이터 전용)").strip()
+            lines.append("| %s | %s | %sms | %s | %s |" % (eid, st, ms, md, note))
+        lines.append("")
+    lines += ["[실측] 무료 엔드포인트 정상 %d/%d (기준 시각 %s)" % (active_ok, active_n, now_s), ""]
+
+    ph = _proxy_health_summary()
+    if ph:
+        lines += ["## 2. LLM 프록시 제공자 상태 (127.0.0.1:18081/health, 0토큰)", "",
+                  "| 제공자 | 사용 | 정상 | 키 | 비고 |", "|---|---|---|---|---|"]
+        for row in ph:
+            lines.append("| %s | %s | %s | %s | %s |" % (
+                row["provider"], "켜짐" if row["enabled"] else "꺼짐", "예" if row["healthy"] else "아니오",
+                row.get("keys"), str(row.get("reason") or "")[:80].replace("|", "/")))
+        lines.append("")
+
+    try:
+        recipes = json.loads(_FREE_REPORT_RECIPES.read_text(encoding="utf-8"))
+        roles = recipes.get("roles") or []
+        if roles:
+            lines += ["## 3. 지원팀 7역할 실제 호출 경로 (agent_team_recipes.json)", "",
+                      "| 역할 | primary | fallback |", "|---|---|---|"]
+            for it in roles:
+                route = it.get("n100_route") or {}
+                pri = route.get("primary") or {}
+                fb = route.get("fallback") or []
+                fb_s = ", ".join("%s:%s" % (x.get("endpoint"), x.get("model")) for x in fb[:3] if isinstance(x, dict))
+                lines.append("| %s | %s:%s | %s |" % (
+                    str(it.get("role") or "").replace("|", "/"), pri.get("endpoint"),
+                    str(pri.get("model") or "").replace("|", "/"), fb_s.replace("|", "/")))
+            lines.append("")
+    except Exception:
+        pass
+
+    lines += ["---", "- 부르는 곳: `hermes_support_daily.py`(timer-hub daily `support-daily`)",
+              "- 함께 보기: `공유/제안함_요약_TOP5.md`, `공유/오늘의_추천_TOP3.md`, `scripts/free_llm_helper.py --probe`", ""]
+    try:
+        _FREE_REPORT_OUT.write_text("\n".join(lines), encoding="utf-8")
+    except OSError as e:
+        return "freelane_write_fail(%s)" % type(e).__name__
+    return "freelane_ok(%d/%d)" % (active_ok, active_n)
+# ===== FREE_LANE_STATUS_END =====
+
+
 if __name__ == "__main__":
     import sys as _nas_sys
     if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
@@ -401,3 +630,4 @@ if __name__ == "__main__":
     print('TIPS_MILESTONE:', check_tips_milestone())
     print("TOP3:", run_top3())
     print("PREFERENCE:", _pref_refresh())
+    print("FREELANE:", run_free_lane_report())

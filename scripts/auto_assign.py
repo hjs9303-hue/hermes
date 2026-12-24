@@ -114,7 +114,7 @@ def gate_block(s,d,now,who=None):
 
 # SINGLE_LANE 2026-12-22 사용자 승인으로 해제(enabled=false). 담당당 진행중 1건(빈 폴더만)·전체 상한 병렬.
 try:
- _load1=os.getloadavg()[0]
+ _load1=os.getloadavg()[1]
 except Exception:
  _load1=0
 if _load1>10:

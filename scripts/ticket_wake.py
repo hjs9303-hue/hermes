@@ -102,7 +102,7 @@ def _dynamic_max_wake():
         import json, time, pathlib
         st_p = pathlib.Path.home() / ".hermes/data/wake_hysteresis.json"
         st = json.loads(st_p.read_text(encoding="utf-8")) if st_p.is_file() else {"gate": "OPEN", "cool_ok": 0, "last_wake_ts": 0}
-        quota, st = _surge_decide(st, os.getloadavg()[0], time.time())
+        quota, st = _surge_decide(st, os.getloadavg()[1], time.time())  # 261224 GATEFIX: load5
         st_p.parent.mkdir(parents=True, exist_ok=True)
         st_p.write_text(json.dumps(st), encoding="utf-8")
         return quota
@@ -163,7 +163,7 @@ def aimd_boost_tick(load1=None, dry=False):
     if boosted_to is not None and cur != int(boosted_to) and cur != base:
         st, base, boosted_to = {}, cur, None
     if load1 is None:
-        load1 = float(os.getloadavg()[0])
+        load1 = float(os.getloadavg()[1])  # 261224 GATEFIX: load5
     free_gb = _free_ram_gb()
     target, why = aimd_decide(base, float(load1), free_gb)
     applied = False

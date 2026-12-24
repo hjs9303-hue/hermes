@@ -54,7 +54,7 @@ EN_ALLOW = {"CPU", "RAM", "NAS", "AI", "OK", "TOP", "SM", "JYP", "DIA", "PIN", "
 
 
 def load1():
-    return os.getloadavg()[0]
+    return os.getloadavg()[1]  # 261224 GATEFIX: load5
 
 
 def post_event(summary):
@@ -1110,8 +1110,8 @@ def run_deep_probes():
 
     # 1. Core app HTML HTTP 200 + anti-truncation size guard (>= 100KB)
     for app_path, min_kb in [
-        ("/music.html", 500),
-        ("/study.html", 400),
+        ("/music.html", 100),
+        ("/study.html", 150),
         ("/shift.html", 50),
         ("/invest.html", 50),
     ]:

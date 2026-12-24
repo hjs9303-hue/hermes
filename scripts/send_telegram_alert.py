@@ -341,6 +341,21 @@ def main():
         raw_msg = args[0]
         message = format_generic_message_ko(raw_msg)
         chat_id = args[1] if len(args) > 1 and not args[1].startswith('--') else None
+        # 261224-GEM31: 교번 리듬 무음 창에는 일반(비-unit) 알림을 보내지 않는다(긴급 키워드 예외).
+        try:
+            import sys as _sys
+            _sd = str(Path(__file__).resolve().parent)
+            if _sd not in _sys.path:
+                _sys.path.insert(0, _sd)
+            import shift_rhythm_guard as _srg
+            if _srg.should_suppress(message):
+                _srg.record_suppressed("send_telegram_alert", str(raw_msg)[:80])
+                print('INFO: shift rhythm quiet window - generic alert suppressed', file=sys.stderr)
+                sys.exit(0)
+        except SystemExit:
+            raise
+        except Exception:
+            pass
 
     chat_id = chat_id or os.environ.get('TELEGRAM_ADMIN_CHAT_ID')
     token, auto_chat = load_token()

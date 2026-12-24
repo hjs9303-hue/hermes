@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501  # 레거시 장문 한글 주석·문자열 줄길이(E501)만 제외 — F/E 치명 오류는 0건 유지
 """투자 일간 가격 새로고침 + prices.db(ohlc) 동시 갱신 (PRICES_DB_SYNC_V1=0 시 DB 갱신 OFF).
 실패 방어: 성공 0건이면 옛 파일을 건드리지 않고 종료 1.
 일부 실패면 실패 종목의 옛 가격을 보존해 병합하고 종료 1로 알린다."""
-import argparse, datetime, json, os, pathlib, sqlite3, sys, urllib.parse, urllib.request
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import sqlite3
+import sys
+import urllib.parse
+import urllib.request
 
 SYMS = ["TQQQ", "NVDA", "TSLA", "GOOGL", "BTC-USD", "005380.KS", "005930.KS", "^KS11", "^KQ11"]
 DB_SYMS = {"TQQQ", "NVDA", "TSLA", "GOOGL", "BTC-USD", "005380.KS", "005930.KS"}
@@ -277,8 +286,8 @@ def main(fetch_fn=fetch, path=None):
     if path is None:
         try:
             refresh_4pillar_and_shadow_grade()
-        except Exception:
-            pass
+        except Exception as exc:
+            print("REFRESH_4PILLAR_WARN", str(exc)[:160], file=sys.stderr)
     print(json.dumps({"ok": not errors, "prices": out, "errors": errors}, ensure_ascii=False))
     return 1 if errors else 0
 
@@ -287,7 +296,9 @@ def main(fetch_fn=fetch, path=None):
 
 # INVEST_SHADOW_DAILY_V1 (READ_ONLY daily snapshot, 롤백: INVEST_SHADOW_DAILY_V1=0)
 def _append_invest_shadow_daily():
-    import json as _j, os as _o, pathlib as _p, time as _t
+    import json as _j
+    import os as _o
+    import time as _t
     if _o.environ.get("INVEST_SHADOW_DAILY_V1", "1") == "0":
         return
     _h = _hermes_home()
@@ -310,8 +321,72 @@ def _append_invest_shadow_daily():
         _f.write(_j.dumps(_rec, ensure_ascii=False) + "\n")
 try:
     _append_invest_shadow_daily()
-except Exception:
-    pass
+except Exception as _exc:
+    print("SHADOW_DAILY_WARN", str(_exc)[:160], file=sys.stderr)
+
+
+
+
+def refresh_coin_signals_ccxt():
+    try:
+        import ccxt
+        import json
+        ex = ccxt.binance({'enableRateLimit': True})
+        coins = []
+        for sym in ('BTC/USDT', 'ETH/USDT'):
+            t = ex.fetch_ticker(sym)
+            ohlcv = ex.fetch_ohlcv(sym, timeframe='1d', limit=20)
+            closes = [c[4] for c in ohlcv]
+            deltas = [closes[i]-closes[i-1] for i in range(1, len(closes))]
+            avg_g = sum(max(d,0) for d in deltas[-14:])/14.0
+            avg_l = sum(max(-d,0) for d in deltas[-14:])/14.0 or 1e-9
+            rsi = round(100.0 - (100.0 / (1.0 + avg_g/avg_l)), 1)
+            coins.append({'symbol': sym, 'last': t['last'], 'pct_24h': round(t.get('percentage') or 0, 2), 'rsi14': rsi})
+        pathlib.Path('/home/fred9303/.hermes/state/coin_signals.json').write_text(json.dumps({'coins': coins}, ensure_ascii=False, indent=2), encoding='utf-8')
+        return len(coins)
+    except Exception as exc:
+        print("CCXT_WARN", str(exc)[:160], file=sys.stderr)
+        return 0
+
+
+def compute_fast_stats_polars():
+    try:
+        import json
+        import pathlib
+        import polars as pl
+        p = pathlib.Path('/home/fred9303/.hermes/state/coin_signals.json')
+        if not p.exists():
+            return False
+        coins = json.loads(p.read_text(encoding='utf-8')).get('coins', [])
+        if not coins:
+            return False
+        df = pl.DataFrame(coins)
+        summary = {'count': df.height, 'avg_rsi': round(float(df['rsi14'].mean()), 1)}
+        pathlib.Path('/home/fred9303/.hermes/state/polars_stats.json').write_text(json.dumps(summary, ensure_ascii=False), encoding='utf-8')
+        return True
+    except Exception as exc:
+        print("POLARS_WARN", str(exc)[:160], file=sys.stderr)
+        return False
+
+
+def warm_invest_redis_cache():
+    import pathlib
+    import redis
+    r = redis.Redis(host='127.0.0.1', port=6379, decode_responses=True)
+    p = pathlib.Path('/home/fred9303/.hermes/services/runtime/dashboard/static/invest_entry_board.json')
+    if not p.exists():
+        p = pathlib.Path('/home/fred9303/.hermes/state/invest_entry_board.json')
+    if p.exists():
+        raw = p.read_text(encoding='utf-8')
+        r.set('hermes:cache:invest_entry_board', raw, ex=300)
+        return len(raw)
+    return 0
 
 if __name__ == "__main__":
+    try:
+        print("REDIS_WARM", warm_invest_redis_cache(), file=sys.stderr)
+    except Exception as exc:
+        print("REDIS_WARN", str(exc)[:160], file=sys.stderr)
+    print("CCXT_COINS", refresh_coin_signals_ccxt(), file=sys.stderr)
+    print("POLARS_STATS", compute_fast_stats_polars(), file=sys.stderr)
     raise SystemExit(main())

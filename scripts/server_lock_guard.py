@@ -34,7 +34,7 @@ except Exception:
 def should_defer_heavy_job(job_name: str, threshold: float = HEAVY_LOAD_THRESHOLD) -> tuple[bool, float]:
     """부하 1분 평균이 threshold(기본 10.0) 이상이면 True와 현재 부하를 돌려준다."""
     try:
-        l1 = os.getloadavg()[0]
+        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
     except OSError:
         return True, -1.0  # fail-open 금지: 못 읽으면 연기 (20261221 갈래D)
     if l1 >= threshold:

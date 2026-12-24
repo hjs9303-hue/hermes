@@ -11,15 +11,6 @@
         <header class="hermes-chat-header">
             <div><strong>HERMES AI</strong><small>기존 Hermes 연결 · 읽기 전용</small></div>
             <div style="display: flex; align-items: center; gap: 8px;">
-                <label style="font-size:0.72rem; color:#5b6672; display: flex; align-items: center; gap: 3px;">
-                    속도
-                    <select id="hermes-chat-tts-rate" style="background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 4px; font-size: 0.7rem; padding: 1px 4px;" onchange="localStorage.setItem('hermes_tts_rate', this.value)">
-                        <option value="1.0">1.0x</option>
-                        <option value="1.1" selected>1.1x</option>
-                        <option value="1.25">1.25x</option>
-                        <option value="1.5">1.5x</option>
-                    </select>
-                </label>
                 <button type="button" id="hermes-chat-close" aria-label="채팅 닫기">×</button>
             </div>
         </header>

@@ -62,5 +62,16 @@ setInterval(unlock,2000);
 })();
 </script>
 <script src="/static/shared/pwa-install.js" data-app="index" data-sw="/sw.js" data-scope="/" data-name="HERMES" data-color="#0b0f19" defer></script>
+<script id="noaudio-261224-js">
+(function(){
+  function noAudio(){
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch(e) {}
+    document.querySelectorAll("audio").forEach(function(a){ try { a.pause(); } catch(e) {} });
+    document.querySelectorAll("#btn-home-briefing-audio,#btn-reader-tts,.hermes-chat-tts-btn,#fitness-timer-sound-btn,#tts-float,audio,.tts-btn,.re-tts").forEach(function(el){ try { el.style.setProperty("display","none","important"); } catch(e){} });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", noAudio); else noAudio();
+  setTimeout(noAudio, 700); setTimeout(noAudio, 1600);
+})();
+</script>
 </body>
 </html>

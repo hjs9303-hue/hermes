@@ -68,7 +68,7 @@ def run_15m() -> dict:
     ticket_res = _run_json_cmd([sys.executable, str(SCRIPTS / "ticket_bug_scan.py"), "--apply", "--json"], timeout_s=30)
     ticket_saved = _save_scan_result(STATE / "ticket_bug_scan_latest.json", ticket_res, ts)
 
-    ast_res = _run_json_cmd([sys.executable, str(SCRIPTS / "ast_bug_scan.py"), "--json"], timeout_s=60)
+    ast_res = _run_json_cmd([sys.executable, str(SCRIPTS / "ast_bug_scan.py"), "--json", "--ledger-apply"], timeout_s=60)
     if isinstance(ast_res, dict) and isinstance(ast_res.get("counts"), dict) and ast_res["counts"]:
         ast_res["ts"] = ts
         _atomic_write_json(STATE / "ast_bug_scan_latest.json", ast_res)

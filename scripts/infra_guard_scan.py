@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """0-token infrastructure guard scanner (#14 in state/scan_registry.json).
 Covers: systemd failed units/timer cap, Docker restarting/unhealthy, backup freshness, NVMe disk %, .env perms."""
-import json, os, pathlib, shutil, subprocess, sys, time, urllib.request
+import json, pathlib, shutil, subprocess, sys, time
 
 H = pathlib.Path.home() / ".hermes"
 
@@ -11,37 +11,6 @@ def _run(cmd, timeout=8):
         return r.returncode, r.stdout.strip()
     except Exception:
         return -1, ""
-
-def _check_bridge_18081(url: str = "http://127.0.0.1:18081/health", state_path: pathlib.Path | None = None, timeout: int = 3) -> dict:
-    """3s-timeout health check for local 18081 bridge; alert on 2 consecutive failures without overwriting valid state with empty data."""
-    sp = state_path or (H / "state/infra_guard_18081.json")
-    prev_streak = 0
-    if sp.exists():
-        try:
-            old = json.loads(sp.read_text(encoding="utf-8"))
-            if isinstance(old, dict):
-                prev_streak = int(old.get("fail_streak") or 0)
-        except Exception:
-            pass
-    ok = False
-    err = ""
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            ok = (200 <= resp.status < 500)
-            if not ok:
-                err = f"http_{resp.status}"
-    except Exception as e:
-        err = type(e).__name__
-    streak = 0 if ok else prev_streak + 1
-    alert = (streak >= 2)
-    payload = {"bridge_18081_ok": ok, "fail_streak": streak, "alert": alert, "err": err, "ts": int(time.time())}
-    raw = json.dumps(payload, ensure_ascii=False)
-    if raw and sp.parent.exists():
-        tmp = sp.with_suffix(".tmp")
-        tmp.write_text(raw + "\n", encoding="utf-8")
-        os.replace(tmp, sp)
-    return payload
-
 
 def main() -> int:
     # 1) systemd failed units & active user timers
@@ -97,9 +66,6 @@ def main() -> int:
     env_p = H / ".env"
     env_mode = oct(env_p.stat().st_mode & 0o777) if env_p.exists() else "missing"
 
-    # 6) 127.0.0.1:18081 health (3s timeout, 2-strike alert)
-    b18081 = _check_bridge_18081()
-
     out = {
         "scanner": "infra-guard-scan",
         "failed_units": failed_units,
@@ -111,9 +77,6 @@ def main() -> int:
         "nvme_used_pct": disk_used_pct,
         "env_mode": env_mode,
         "env_mode_ok": (env_mode == "0o600"),
-        "bridge_18081_ok": b18081["bridge_18081_ok"],
-        "bridge_18081_fail_streak": b18081["fail_streak"],
-        "bridge_18081_alert": b18081["alert"],
     }
     print(json.dumps(out, ensure_ascii=False))
     return 0

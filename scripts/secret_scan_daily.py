@@ -30,7 +30,7 @@ QUEUE_INPROG = QUEUE_DIR / "진행중"
 
 SCAN_TARGETS = [
     "/mnt/nas_10tb/hermes/04_에이전트_협업/공유",
-    "/mnt/nas_10tb/hermes/04_에이전트_협업/01_입력_지시서",
+    "/home/fred9303/.hermes/local_queue/백로그_큐/대기",
     "/mnt/nas_10tb/hermes/04_에이전트_협업/02_산출물_공부자료",
     "/mnt/nas_10tb/hermes/04_에이전트_협업/03_보고서_리서치",
     "/mnt/nas_10tb/hermes/04_에이전트_협업/04_패치_스크립트",

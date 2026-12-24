@@ -154,9 +154,149 @@ def run_ruff(files, hits):
             hits["ruff_undefined_name"].append("%s:L%s" % (fn, loc))
     return len(rows)
 
+
+# ---------------------------------------------------------------------------
+# 조용한 실패 장부 (261224-5YR-SILENT1)
+# - 종류마다 주인(owner) · 재시도(retries/retry_interval_h) · 만료일(expire_days)을 붙인다.
+# - 만료일이 지나도 남아 있는 종류만 티켓으로 올린다(--ledger-apply 일 때만 실제 발행).
+# - 같은 종류의 티켓은 silent_kind 표식으로 대기·진행중을 훑어 중복을 막는다.
+# - ruff 3종은 lint(코드 품질)라 조용한 실패에서 뺀다(근거를 excluded 에 남긴다).
+# ---------------------------------------------------------------------------
+SILENT_KINDS = {
+    "silent_except_io": {"owner": "실행팀", "retries": 2, "retry_interval_h": 24, "expire_days": 3},
+    "sqlite_no_timeout": {"owner": "실행팀", "retries": 2, "retry_interval_h": 24, "expire_days": 7},
+    "dead_nas_glob_board": {"owner": "실행팀", "retries": 1, "retry_interval_h": 24, "expire_days": 3},
+    "linear_seen_values": {"owner": "실행팀", "retries": 1, "retry_interval_h": 24, "expire_days": 7},
+    "root_new_py": {"owner": "총괄팀", "retries": 1, "retry_interval_h": 72, "expire_days": 7},
+}
+SILENT_EXCLUDED = {
+    "ruff_unused_import": "코드 품질(lint) — 조용한 실패 아님",
+    "ruff_unused_var": "코드 품질(lint) — 조용한 실패 아님",
+    "ruff_undefined_name": "코드 품질(lint, F821) — 실행 시 NameError 로 드러남",
+}
+LEDGER = H / "state/silent_failure_ledger.json"
+_QROOT_CANDIDATES = [H / "local_queue/백로그_큐"]
+
+
+def _silent_ticket_exists(kind):
+    """대기·진행중 티켓에 silent_kind 표식이 이미 있는지(중복 발행 방지)."""
+    mark = "silent_kind: %s" % kind
+    for q in _QROOT_CANDIDATES:
+        if not q.exists():
+            continue
+        for d in (q / "대기",):
+            if d.is_dir():
+                for f in d.glob("*.md"):
+                    try:
+                        if mark in f.read_text(encoding="utf-8", errors="ignore"):
+                            return True
+                    except OSError:
+                        pass
+        pdir = q / "진행중"
+        if pdir.is_dir():
+            for f in pdir.rglob("*.md"):
+                try:
+                    if mark in f.read_text(encoding="utf-8", errors="ignore"):
+                        return True
+                except OSError:
+                    pass
+    return False
+
+
+def _raise_silent_ticket(kind, e):
+    """만료 뒤에도 남은 조용한 실패 종류를 queue_board add 로 티켓으로 올린다."""
+    import subprocess
+    qb = H / "scripts/queue_board.py"
+    n = int(e.get("count") or 0)
+    title = "[조용한실패] %s %d건 — 만료 %s 넘김 (주인 %s)" % (kind, n, str(e.get("expires_at") or "")[:10], e.get("owner") or "")
+    content = (
+        "## 조용한 실패 자동 티켓\n"
+        "- silent_kind: %s\n"
+        "- 건수: %d (first_seen %s, last_seen %s)\n"
+        "- 주인: %s · 재시도 %s회/%s시간 · 만료일 %s\n"
+        "- 만료일이 지나도 남아 있어 자동으로 올렸습니다. 같은 종류는 표식으로 중복을 막습니다.\n"
+        "- 확인: python3 ~/.hermes/scripts/ast_bug_scan.py --json\n"
+        % (kind, n, e.get("first_seen"), e.get("last_seen"), e.get("owner"), e.get("retries"),
+           e.get("retry_interval_h"), str(e.get("expires_at") or "")[:10])
+    )
+    try:
+        r = subprocess.run([sys.executable, str(qb), "add", "--title", title, "--content", content,
+                            "--approved", "--source", "ast_bug_scan_silent", "--priority", "2",
+                            "--size", "작음", "--recipe", "custom"],
+                           capture_output=True, text=True, timeout=60)
+    except Exception as _e:
+        print("[ast_bug_scan ledger] ticket add ERR: %s" % _e, file=sys.stderr)
+        return ""
+    out = (r.stdout or "") + (r.stderr or "")
+    import re as _re
+    m = _re.search(r"\b(\d{6}-[A-Za-z0-9][A-Za-z0-9_-]*)\b", out)
+    return m.group(1) if m else ""
+
+
+def ledger_update(counts, create_tickets=False, now=None):
+    """조용한 실패 장부 갱신. 만료 지난 종류만(create_tickets=True) 티켓으로 올린다."""
+    import datetime
+    now = now or datetime.datetime.now().astimezone()
+    try:
+        led = json.loads(LEDGER.read_text(encoding="utf-8"))
+    except Exception:
+        led = {}
+    kinds = led.get("kinds") or {}
+    for k, spec in SILENT_KINDS.items():
+        n = int(counts.get(k, 0) or 0)
+        e = dict(kinds.get(k) or {})
+        if n > 0:
+            if not e.get("first_seen"):
+                e["first_seen"] = now.isoformat(timespec="seconds")
+                e["expires_at"] = (now + datetime.timedelta(days=spec["expire_days"])).isoformat(timespec="seconds")
+                e["ticket_id"] = ""
+            e["last_seen"] = now.isoformat(timespec="seconds")
+            e["count"] = n
+            e["resolved_at"] = ""
+        else:
+            e["last_seen"] = now.isoformat(timespec="seconds")
+            e["count"] = 0
+            if not e.get("resolved_at"):
+                e["resolved_at"] = now.isoformat(timespec="seconds")
+        e["owner"] = spec["owner"]
+        e["retries"] = spec["retries"]
+        e["retry_interval_h"] = spec["retry_interval_h"]
+        e["expire_days"] = spec["expire_days"]
+        kinds[k] = e
+    created = []
+    if create_tickets:
+        for k, e in kinds.items():
+            if int(e.get("count") or 0) <= 0:
+                continue
+            try:
+                exp = datetime.datetime.fromisoformat(e["expires_at"])
+            except Exception:
+                continue
+            if now < exp:
+                continue
+            if _silent_ticket_exists(k):
+                continue
+            tid = _raise_silent_ticket(k, e)
+            e["ticketed_at"] = now.isoformat(timespec="seconds")
+            if tid:
+                e["ticket_id"] = tid
+                created.append(tid)
+    led["kinds"] = kinds
+    led["excluded"] = dict(SILENT_EXCLUDED)
+    led["total_silent"] = sum(int(counts.get(k, 0) or 0) for k in SILENT_KINDS)
+    led["updated_at"] = now.isoformat(timespec="seconds")
+    try:
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        LEDGER.write_text(json.dumps(led, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as _e:
+        print("[ast_bug_scan ledger] write ERR: %s" % _e, file=sys.stderr)
+    return {"total_silent": led["total_silent"], "created": created}
+
+
 def main():
-    args = [a for a in sys.argv[1:] if a != "--json"]
+    args = [a for a in sys.argv[1:] if a not in ("--json", "--ledger-apply")]
     as_json = "--json" in sys.argv[1:]
+    ledger_apply = "--ledger-apply" in sys.argv[1:]
     hits = collections.defaultdict(list)
     if args:
         files = [pathlib.Path(a).resolve() for a in args if pathlib.Path(a).is_file()]
@@ -189,6 +329,12 @@ def main():
         "quota_lock_over_4h", "empty_agent_unhandled", "hardcoded_data_queue_db", "hold_shallow_glob",
         "root_new_py", "ruff_unused_import", "ruff_unused_var", "ruff_undefined_name",
     )
+    counts_now = {k: len(hits[k]) for k in keys}
+    if not args:  # 전체 스캔일 때만 장부 갱신(단일 파일 게이트는 건수를 덮지 않는다)
+        try:
+            ledger_update(counts_now, create_tickets=ledger_apply)
+        except Exception as _le:
+            print("[ast_bug_scan ledger ERR] %s" % _le, file=sys.stderr)
     if as_json:
         print(json.dumps({"scanned": scanned, "pattern_count": len(keys), "counts": {k: len(hits[k]) for k in keys}, "samples": {k: hits[k][:8] for k in keys}}, ensure_ascii=False))
         return

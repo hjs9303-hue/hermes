@@ -2,7 +2,7 @@
 # 다리 감시 (261212-162): /ping 뿐 아니라 중심 기능(/events)까지 본다.
 # 17:26 사고 원인: /ping은 살아 있었고 /events·/exec·/get-file만 500이었다.
 # 토큰은 쓰지 않는다. 인증이 필요한 엔드포인트는 401이어도 '응답한다'는 뜻이므로 정상으로 본다.
-import subprocess, urllib.request, urllib.error, os, time
+import subprocess, urllib.request, urllib.error, os, time, sys  # 261224 GATEFIX: 누락 import sys
 
 LOG = "/home/fred9303/.hermes/bridge_healthcheck.log"
 STATE = "/home/fred9303/.hermes/bridge_healthcheck.state"

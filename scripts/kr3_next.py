@@ -8,8 +8,7 @@ BAD = ["비밀번호", "삭제", "구매", "결제", "키 발급", "키발급"]
 KEYS = ("id", "owner", "ready", "priority", "prio", "status", "title", "tags", "kind",
         "decision_owner", "blocked_reason", "hold_reason", "gate_reason", "hq_hold",
         "blocked_by", "no_reclaim", "wait_human", "resume_after", "returned_at",
-        "released_at", "stage", "tier", "files", "target_file", "target_files",
-        "role_stage", "baton_at")
+        "released_at", "stage", "tier", "files", "target_file", "target_files")
 
 def clean(v):
     return v.strip().strip('"').strip("'").strip()
@@ -93,15 +92,6 @@ def _norm_files(d):
             out.add(os.path.basename(part).lower())
     return out
 
-def role_ok(role_stage, role):
-    """261221-BATON-QB1: kr3_next.py --role 필터 (support|exec|supervise). 한글 표기도 받는다."""
-    if not role:
-        return True
-    r = (role_stage or "").strip().strip('"').lower()
-    r = {"지원": "support", "실행": "exec", "총괄": "supervise"}.get(r, r)
-    return r == str(role).strip().lower()
-
-
 def active_inprog_files():
     used = set()
     for f in glob.glob(os.path.join(Q, "진행중", "*", "*.md")):
@@ -117,7 +107,6 @@ def main():
     ap = argparse.ArgumentParser(description="잡을 수 있는 후보 최대 5줄")
     ap.add_argument("--who", default="")
     ap.add_argument("--limit", type=int, default=5)
-    ap.add_argument("--role", default="", help="역할 단계 필터: support|exec|supervise (role_stage 필드)")
     a = ap.parse_args()
     limit = max(1, min(a.limit, 10))
     now = datetime.datetime.now()
@@ -132,13 +121,11 @@ def main():
         d = meta(head)
         if blocked(head, d, now, a.who) or not owner_ok(d.get("owner"), a.who):
             continue
-        if not role_ok(d.get("role_stage"), a.role):
-            continue
         if busy_files & _norm_files(d):
             continue
         m = re.search(r"\d+", d.get("priority") or d.get("prio") or "9")
         pr = int(m.group(0)) if m else 9
-        pw = 0 if ("선작업 결과" in head or "free_prework_" in head or d.get("baton_at")) else 1
+        pw = 0 if ("선작업 결과" in head or "free_prework_" in head) else 1
         tid = d.get("id") or os.path.basename(f).split("_")[0]
         items.append((pr, pw, os.path.getmtime(f), tid, d.get("owner", "any"), d.get("title", "")[:60]))
     items.sort()

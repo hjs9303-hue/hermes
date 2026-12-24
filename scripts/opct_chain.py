@@ -177,7 +177,7 @@ def _local_summarize(model, text):
         "temperature": 0.2,
     }).encode()
     req = urllib.request.Request(FREE_MODEL + "/v1/chat/completions", data=body,
-                                 headers={"Content-Type": "application/json", "x-hermes-agent": "opct_chain"})
+                                 headers={"Content-Type": "application/json", "X-Hermes-Agent": "opct_chain"})
     with urllib.request.urlopen(req, timeout=25) as r:
         d = json.loads(r.read().decode("utf-8", "replace"))
     ch = (d.get("choices") or [{}])[0]

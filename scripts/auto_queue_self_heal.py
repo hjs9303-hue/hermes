@@ -1335,8 +1335,19 @@ print("BUDGET_DONE secs=%.1f skipped=%s" % (time.time() - (_T_HARD - BUDGET_TOTA
 
 
 # === 14. LOAD_CAUSE_AUTO_RECOVER (pickle_2 2026-12-20) ===
+def _load_policy_cfg():
+    """config/load_policy.json 정본 (metric=load5, load5_max, heavy_only, exempt_workers)."""
+    from pathlib import Path
+    try:
+        p = Path.home() / ".hermes/config/load_policy.json"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
 def _auto_recover_load_and_silent_failures():
-    import os, subprocess
+    import os, re, subprocess
     from collections import defaultdict
     from pathlib import Path
     actions = []
@@ -1351,28 +1362,69 @@ def _auto_recover_load_and_silent_failures():
                 actions.append(f"revived:{unit}")
     except Exception:
         pass
-    # B) if load1 >= 5.0 -> kill duplicate .hermes/scripts/*.py (keep oldest)
+    # B) 261224 GATEFIX: 부하 정책(load5 + config/load_policy.json)을 넘을 때만,
+    #    '완전히 같은 명령(스크립트+인자)'의 중복 중 자체 flock 락이 없는 무거운 스크립트만
+    #    가장 오래된 1개를 남기고 종료한다.
+    #    기존 버그: load1 순간값>=5.0 에서 스크립트 경로만으로 묶어 kill →
+    #    agent-wake@coord_duty·keyring_5(같은 agent_wake_run.py, 다른 에이전트),
+    #    full_app_qa 크론 검수, muse4-worker 등 정상 병렬 작업을 21:41:17 처럼 중도종료시켰다.
     try:
-        load1 = float(Path("/proc/loadavg").read_text().split()[0])
-        if load1 >= 5.0:
-            ps = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True, timeout=5).stdout.splitlines()
-            by_script = defaultdict(list)
-            for row in ps:
-                parts = row.strip().split(None, 1)
-                if len(parts) == 2 and parts[0].isdigit():
-                    pid, cmd = int(parts[0]), parts[1]
-                    if pid == os.getpid():
+        pol = _load_policy_cfg()
+        metric = str(pol.get("metric") or "load5")
+        try:
+            vals = os.getloadavg()
+            cur_load = float({"load1": vals[0], "load5": vals[1], "load15": vals[2]}.get(metric, vals[1]))
+        except Exception:
+            cur_load = 0.0
+        load_max = float(os.environ.get("LOAD_GUARD_5MAX", pol.get("load5_max") or 8.0))
+        heavy_only = bool(pol.get("heavy_only", True))
+        exempt = set(pol.get("exempt_workers") or []) | {"keyring", "keyring_2", "keyring_3", "keyring_4", "keyring_5"}
+        min_free_mb = int(pol.get("min_free_mem_mb") or 400)
+        free_mb = 999999
+        try:
+            for _ln in Path("/proc/meminfo").read_text().splitlines():
+                if _ln.startswith("MemAvailable:"):
+                    free_mb = int(_ln.split()[1]) // 1024
+                    break
+        except Exception:
+            pass
+        if os.environ.get("AUTO_DEDUP_LOAD_GUARD", "1") != "0" and cur_load >= load_max and free_mb >= min_free_mb:
+            ps = subprocess.run(["ps", "-eo", "pid,etimes,args"], capture_output=True, text=True, timeout=5).stdout.splitlines()
+            by_cmd = defaultdict(list)
+            heavy_kw = ("qa", "gate", "audit", "scan", "backfill", "bulk", "render", "harvest", "crawl", "digest")
+            for row in ps[1:]:
+                parts = row.strip().split(None, 2)
+                if len(parts) != 3 or not parts[0].isdigit():
+                    continue
+                pid, etimes, cmd = int(parts[0]), parts[1], parts[2]
+                if pid == os.getpid():
+                    continue
+                toks = cmd.split()
+                # 자체 flock 락으로 단일 실행이 보장된 프로세스(크론 검수·agent-wake@·워커)는 제외
+                if any(t == "flock" or t.endswith("/flock") for t in toks):
+                    continue
+                if any(t in exempt for t in toks):
+                    continue
+                sp = next((t for t in toks if "/.hermes/scripts/" in t and t.endswith(".py")), None)
+                if not sp:
+                    continue
+                if heavy_only:
+                    nm = Path(sp).stem.lower()
+                    if not any(k in nm for k in heavy_kw):
                         continue
-                    for tok in cmd.split():
-                        if "/.hermes/scripts/" in tok and tok.endswith(".py"):
-                            by_script[tok].append(pid)
-                            break
-            for script, pids in by_script.items():
-                if len(pids) > 1:
-                    pids.sort()
-                    for kp in pids[1:]:
-                        subprocess.run(["kill", str(kp)], capture_output=True, timeout=3)
-                    actions.append(f"dedup:{Path(script).name}x{len(pids)-1}")
+                script_args = tuple(toks[toks.index(sp):])
+                by_cmd[(sp, script_args)].append((int(etimes or 0), pid))
+            killed = 0
+            for (script, _argv), procs in by_cmd.items():
+                if len(procs) < 2:
+                    continue
+                procs.sort(reverse=True)  # etimes 큰 것(가장 오래된) 1개 유지
+                for _et, kp in procs[1:]:
+                    subprocess.run(["kill", str(kp)], capture_output=True, timeout=3)
+                    killed += 1
+                    actions.append(f"dedup:{Path(script).name}x{len(procs)-1}")
+                if killed >= 5:
+                    break
     except Exception:
         pass
     if actions:
@@ -1440,7 +1492,19 @@ def _guard_long_temp_procs():
         except Exception:
             continue
         if pid == os.getpid() or et < 900 or cpu < 30.0: continue
-        if 'python' in args and any(k in args for k in ('/tmp/', ' -c ', 'check', 'audit', 'inspect')) and 'hermes-wake' not in args:
+        # 261224 GATEFIX: 15분+ CPU 30%+ 라도 '이름 있는' hermes/scripts 정규 스크립트는
+        #   끄지 않는다(검수·게이트·감사가 중간에 죽던 원인). /tmp 임시 스크립트·인라인 -c 만 종료.
+        if 'python' not in args: continue
+        if 'hermes-wake' in args or '/.hermes/scripts/' in args: continue
+        if '/tmp/' in args or ' -c ' in args:
+            allowed = False
+            try:
+                for line in open(os.path.expanduser('~/.hermes/bottleneck_allow.txt'), encoding='utf-8'):
+                    f = line.split()
+                    if len(f) >= 2 and f[0] == str(pid) and float(f[1]) > time.time(): allowed = True
+            except Exception:
+                pass
+            if allowed: continue
             try: os.kill(pid, signal.SIGTERM)
             except Exception: pass
 try:

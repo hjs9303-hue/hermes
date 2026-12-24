@@ -551,3 +551,38 @@ if __name__ == "__main__":
     from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
     _ensure_nas_mounted("/mnt/nas_10tb")
     sys.exit(main())
+
+def schedule_wrong_card_fsrs(card_id, rating=1):
+    import json, pathlib
+    from fsrs import Scheduler, Card, Rating
+    s = Scheduler()
+    rmap = {1: Rating.Again, 2: Rating.Hard, 3: Rating.Good, 4: Rating.Easy}
+    card, _ = s.review_card(Card(), rmap.get(rating, Rating.Again))
+    out_p = pathlib.Path('/home/fred9303/.hermes/state/study_fsrs_schedule.json')
+    cur = json.loads(out_p.read_text(encoding='utf-8')) if out_p.exists() else {}
+    cur[str(card_id)] = {'due': str(card.due)[:19], 'state': str(card.state)}
+    out_p.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding='utf-8')
+    return cur[str(card_id)]
+
+
+def get_due_fsrs_count():
+    import datetime, json, pathlib
+    p = pathlib.Path('/home/fred9303/.hermes/state/study_fsrs_schedule.json')
+    if not p.exists():
+        return 0
+    d = json.loads(p.read_text(encoding='utf-8'))
+    now = datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+    return sum(1 for v in d.values() if v.get('due','') <= now)
+
+
+def publish_fsrs_status_json():
+    import json, pathlib
+    due = get_due_fsrs_count()
+    out = {'due_count': due}
+    pathlib.Path('/home/fred9303/.hermes/services/runtime/dashboard/static/study_fsrs_status.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+    return out
+
+
+def generate_wrong_note_hint_github(question: str, wrong_ans: str = "") -> str:
+    from free_llm_helper import explain_wrong_item_github
+    return explain_wrong_item_github(question, wrong_ans)

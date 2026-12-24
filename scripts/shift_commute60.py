@@ -18,21 +18,6 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-def _shift_core():
-    """261221-SHIFT-P3: 단일 계산 정본. SHIFT_SSOT_ENGINE=0 이면 None(기존 로컬 폴백)."""
-    if os.getenv("SHIFT_SSOT_ENGINE", "1") == "0":
-        return None
-    try:
-        import sys as _sys
-        _p = os.path.join(os.environ.get("SHIFT_REAL_HOME", "/home/fred9303"), ".hermes/shared/lib")
-        if _p not in _sys.path:
-            _sys.path.insert(0, _p)
-        import shift_commute_core as _core
-        return _core
-    except Exception:
-        return None
-
-
 HOME = os.path.expanduser("~")
 DASH = HOME + "/.hermes/services/runtime/dashboard"
 MORNING = DASH + "/data/shift_morning.json"
@@ -174,12 +159,6 @@ def parse_leave_home(value):
     ss = int(parts[2]) if len(parts) == 3 else 0
     if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
         return None
-    _c = _shift_core()
-    if _c is not None:
-        try:
-            _c.to_min("%02d:%02d" % (hh, mm))
-        except Exception:
-            return None
     return hh, mm
 
 def night_one_line(now):

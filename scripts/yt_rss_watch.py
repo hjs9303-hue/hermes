@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -31,7 +32,14 @@ NS = {
 }
 
 
+def _safe_url(u):
+    sp = urllib.parse.urlsplit(u)
+    path = urllib.parse.quote(urllib.parse.unquote(sp.path), safe='/@:%._-')
+    query = urllib.parse.quote(urllib.parse.unquote(sp.query), safe='=&+%._-')
+    return urllib.parse.urlunsplit((sp.scheme, sp.netloc, path, query, sp.fragment))
+
 def fetch(url, timeout=20):
+    url = _safe_url(url)
     last = None
     for attempt in range(4):
         req = urllib.request.Request(url, headers=UA)

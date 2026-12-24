@@ -23,7 +23,7 @@ for w in ('hermes','hermes_2'):
  for f in list((DOING/w).glob('*.md')):
   t=txt(f)
   if field(t,'prework') in ('1','true','yes') or field(t,'lane')=='prework' or '[선작업]' in field(t,'title'):continue
-  t=setf(t,'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w)
+  t=setf(t,'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w);t=setf(t,'claimed_by','');t=setf(t,'claimed_at','')
   dst=WAIT/f.name
   if not dst.exists():f.write_text(t,encoding='utf-8');__import__('queue_transition').move_and_mirror(f,dst);print('hermes_nonprework_released',tid(f.name),w)
 # 0-1) 헤르메스가 일반 티켓을 완료로 옮겨도 대기로 되돌린다
@@ -69,7 +69,7 @@ for p in DOING.glob('*/*.md'):by.setdefault(p.parent.name,[]).append(p)
 for w,files in by.items():
  if len(files)<=1:continue
  for f in sorted(files,key=lambda x:x.stat().st_mtime)[:-1]:
-  t=setf(txt(f),'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w)
+  t=setf(txt(f),'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w);t=setf(t,'claimed_by','');t=setf(t,'claimed_at','')
   dst=WAIT/f.name
   if not dst.exists():f.write_text(t,encoding='utf-8');__import__('queue_transition').move_and_mirror(f,dst);print('excess_released',tid(f.name),w)
 # 4) 무기록 진행중 회수 (2026-12-16 keyring_3_2 수리: 10분 맹목 회수 → 활동 기준 30분)
@@ -143,7 +143,7 @@ for f in list(DOING.glob('*/*.md')):
   print('reclaim_asked',tid(f.name),w)
   continue
  _rf=_qgh.reclaim_working_files()
- t=setf(t,'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w);t=setf(t,'reclaim_asked_at','');t=setf(t,'lease_until','')
+ t=setf(t,'owner','any');t=setf(t,'status','대기');t=setf(t,'no_reclaim',w);t=setf(t,'reclaim_asked_at','');t=setf(t,'lease_until','');t=setf(t,'claimed_by','');t=setf(t,'claimed_at','')
  dst=WAIT/f.name
  if not dst.exists():
   with open(f,'a',encoding='utf-8') as _ap:
@@ -209,7 +209,7 @@ try:
    continue
   if _verdict!='human' and _age_min<20: continue
   _why='휴먼 판정인데 티켓 보유' if _verdict=='human' else '확정 뒤 %d분 첫 기록 없음'%int(_age_min)
-  t2=setf(t,'owner','any');t2=setf(t2,'status','대기');t2=setf(t2,'no_reclaim',w);t2=setf(t2,'lease_until','')
+  t2=setf(t,'owner','any');t2=setf(t2,'status','대기');t2=setf(t2,'no_reclaim',w);t2=setf(t2,'lease_until','');t2=setf(t2,'claimed_by','');t2=setf(t2,'claimed_at','')
   from datetime import datetime as _dt5
   t2=setf(t2,'start_no_record_at',_dt5.now().astimezone().replace(microsecond=0).isoformat())
   t2+='\n- 개선3 시작 확인: %s → 재배정 후보로 대기로 돌림 (담당 %s)\n'%(_why,w)

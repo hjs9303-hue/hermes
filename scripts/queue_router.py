@@ -25,7 +25,7 @@ def main() -> int:
         return 0
     in_flight = len([p for p in QING.rglob("*.md") if p.name != "index.md"]) if QING.exists() else 0
     try:
-        load1 = os.getloadavg()[0]
+        load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
     except Exception:
         load1 = 0.0
     backpressure = (load1 >= 10.0 or in_flight >= 12)
@@ -205,3 +205,18 @@ def mark_ticket_completed_by(md_path, worker: str):
             _os.replace(tmp, p)
             return True
     return False
+
+
+# 261223-ABSORB20A (#12): 삭제·발송·결제 앞 사람 승인 게이트 — 원장 승인 없으면 차단
+def enforce_human_approval(action_text: str):
+    """되돌릴 수 없는 행동(삭제·발송·결제)을 실행하기 전에 부른다.
+    승인 원장(~/.hermes/state/human_approval_ledger.jsonl)에 사람 승인이 있으면 (True, APPROVED_BY:..),
+    없으면 (False, HUMAN_APPROVAL_REQUIRED:..). 롤백: HUMAN_APPROVAL_GATE_ENABLE=0."""
+    try:
+        import sys as _sys, os as _os
+        _td = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "tools")
+        if _td not in _sys.path: _sys.path.insert(0, _td)
+        import human_approval_gate as _hag
+    except Exception:
+        return (False, "GATE_UNAVAILABLE")
+    return _hag.check(action_text)

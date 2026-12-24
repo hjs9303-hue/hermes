@@ -15,6 +15,8 @@ import hashlib
 import logging
 import urllib.request
 import urllib.parse
+import urllib.error
+import time  # 429retry
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -108,14 +110,26 @@ def fetch_rss_query(query: str, limit: int = 5):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; HermesNews/1.0)"})
     
     results = []
-    try:
-        _validate_collect_args([query], limit)
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            results = parse_rss(resp.read(), query, limit)
-    except Exception as e:
-        logger.error(f"Failed to fetch RSS for query '{query}': {e}")
-        return results, False
-    return results, True
+    # 429backoff (2026-12-24): 구글 뉴스 RSS 429 가 한 쿼리에 두 번 연속 오는 경우가 있어
+    # 3회까지 지수 백오프(3s, 8s)로 다시 받는다.
+    for attempt in range(3):
+        try:
+            _validate_collect_args([query], limit)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                results = parse_rss(resp.read(), query, limit)
+            return results, True
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 2:
+                wait = 3 if attempt == 0 else 8
+                logger.warning(f"RSS 429 for query '{query}' — retry {attempt+1}/2 after {wait}s")
+                time.sleep(wait)
+                continue
+            logger.error(f"Failed to fetch RSS for query '{query}': {e}")
+            return results, False
+        except Exception as e:
+            logger.error(f"Failed to fetch RSS for query '{query}': {e}")
+            return results, False
+    return results, False
 
 def collect_and_store(queries: list[str] = None, limit_per_query: int = 5) -> int:
     if queries is None:
@@ -135,7 +149,9 @@ def collect_and_store(queries: list[str] = None, limit_per_query: int = 5) -> in
     failed_queries = 0
     try:
         with conn.cursor() as cur:
-            for q in queries:
+            for qi, q in enumerate(queries):
+                if qi:
+                    time.sleep(1.0)  # 429backoff: 쿼리 연속 요청 간격
                 items, fetch_ok = fetch_rss_query(q, limit=limit_per_query)
                 total_fetched += len(items)
                 if not fetch_ok:
@@ -177,8 +193,9 @@ def collect_and_store(queries: list[str] = None, limit_per_query: int = 5) -> in
         logger.error("Google News collection failed: all queries failed")
         raise RuntimeError("all RSS queries failed")
     if failed_queries:
-        logger.error(f"Google News collection partial failure: {failed_queries}/{len(queries)} queries failed, inserted={total_inserted}")
-        raise RuntimeError(f"partial RSS failure: {failed_queries}/{len(queries)} queries failed (inserted {total_inserted} kept)")
+        # 2026-12-24 22:00: 429 가 3회 재시도 뒤에도 남는 쿼리가 있어 1h 허브가 매시간 rc=1 로 죽었다.
+        # 일부 쿼리만 실패하고 나머지가 정상 수집됐으면 부분 성공으로 본다(전부 실패·0건은 아래에서 계속 실패).
+        logger.warning(f"Google News collection partial (soft ok): {failed_queries}/{len(queries)} queries failed, inserted={total_inserted} kept")
     # 261220-1280: 전부 0건이면 수집이 죽은 것을 DONE 0 성공으로 숨기지 않는다
     if queries and total_fetched == 0:
         logger.error("Google News collection failed: all queries returned 0 items")

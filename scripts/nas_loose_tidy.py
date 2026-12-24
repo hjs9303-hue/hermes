@@ -7,11 +7,6 @@ ROOT="/mnt/nas_10tb/hermes/04_에이전트_협업"
 DST=os.path.join(ROOT,"03_보고서_리서치")
 KEEP={"00_README_에이전트_필독.md","README.md","_폴더지시.md","events.jsonl","다리_접근기록.jsonl","쪽지_확인.json"}
 def main():
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     _args=sys.argv[1:]
     _usage="사용법: nas_loose_tidy.py [--apply]  (무인자=미리보기, --apply 단독=보고서 파일 이동)"
     if _args in (["-h"],["--help"]):

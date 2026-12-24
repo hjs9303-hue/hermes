@@ -337,8 +337,8 @@ def index_tickets():
 def sweep(dry_run=False, event_fn=None):
     ts = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
     today = datetime.date.today().isoformat()
-    if os.getloadavg()[0] > 15:
-        return {"ts": ts, "skipped": f"부하 {os.getloadavg()[0]:.1f} > 15"}
+    if os.getloadavg()[1] > 15:
+        return {"ts": ts, "skipped": f"부하(load5) {os.getloadavg()[1]:.1f} > 15"}
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     by_id, by_title = index_tickets()
     _wait_files = qdb_query.list_paths(QUEUE, "대기")

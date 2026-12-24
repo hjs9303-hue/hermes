@@ -6,9 +6,10 @@
 set -u
 LOAD1=$(awk '{print $1}' /proc/loadavg)
 LOAD5=$(awk '{print $2}' /proc/loadavg)
-if awk -v l="$LOAD1" 'BEGIN { exit !(l < 10) }'; then
+# 261224 GATEFIX: 순간값 load1 대신 load5(5분 평균)로 길을 정한다.
+if awk -v l="$LOAD5" 'BEGIN { exit !(l < 10) }'; then
   ROUTE="HERMES_OK"; MSG="부하가 낮아요. 헤르메스한테 맡겨요."; CODE=0
-elif awk -v l="$LOAD1" 'BEGIN { exit !(l < 15) }'; then
+elif awk -v l="$LOAD5" 'BEGIN { exit !(l < 15) }'; then
   ROUTE="HERMES_LIGHT"; MSG="부하가 조금 높아요. 헤르메스는 가벼운 일만, 무거운 일은 클라우드 일꾼이 해요."; CODE=1
 else
   ROUTE="CLOUD_ONLY"; MSG="부하가 너무 높아요. N100에서는 무거운 일을 시작하지 말아요. 클라우드 일꾼이 해요."; CODE=2

@@ -28,7 +28,7 @@ import pathlib, re, os, json, time, urllib.request, urllib.parse
 from datetime import datetime
 from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 
-if os.getloadavg()[0] >= _dyn_load_limit(15.0):
+if os.getloadavg()[1] >= _dyn_load_limit(15.0):  # 261224 GATEFIX: load5
     print("SCOUT_SKIP_HIGH_LOAD")
     raise SystemExit(0)
 
@@ -336,8 +336,8 @@ def _append_llm_design_note(ticket_path_str, ticket_text):
                     "http://127.0.0.1:18081/v1/chat/completions",
                     data=_j.dumps(body, ensure_ascii=False).encode("utf-8"),
                     headers={"Content-Type": "application/json",
-                             **({"x-hermes-agent": _os.environ["HERMES_AGENT_NAME"]}
-                                if _os.environ.get("HERMES_AGENT_NAME") else {})},
+                             **({"x-hermes-agent": os.environ["HERMES_AGENT_NAME"]}
+                                if os.environ.get("HERMES_AGENT_NAME") else {})},
                 )
                 with _ur.urlopen(req, timeout=tmo) as r:
                     res = _j.loads(r.read().decode("utf-8", "replace"))

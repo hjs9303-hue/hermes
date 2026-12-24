@@ -15,7 +15,7 @@ MAX_BYTES = 2 * 1024 * 1024  # 2MB 상한
 
 def _load1():
     try:
-        return os.getloadavg()[0]
+        return os.getloadavg()[1]  # 261224 GATEFIX: load5
     except OSError:
         return 0.0
 
@@ -73,7 +73,7 @@ def index_text(source: str, content: str, mtime: float = 0.0, size: int = 0):
 
 
 def index_file(path_str: str):
-    if _load1() >= 6.0:
+    if _load1() >= 8.0:  # 261224 GATEFIX: load5 + policy load5_max
         return 0, 0
     p = Path(path_str)
     if not p.is_file():

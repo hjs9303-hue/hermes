@@ -147,9 +147,16 @@ def decide_band(load1, d_count, iowait_pct=0.0, prev_band="NORMAL", hhmm=None, s
 
 
 def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhmm=None, swap_rate_per_s=None, mem_available_mb=None, swap_pressure_since=None, now_ts=None):
+    load_metric = "load5"  # 261224 GATEFIX: load1 순간값 대신 policy(load5) 기준
     if load1 is None or d_count is None:
         try:
-            _l = float(os.getloadavg()[0])
+            _vals = os.getloadavg()
+            try:
+                _pol = json.loads(open(os.path.expanduser("~/.hermes/config/load_policy.json"), encoding="utf-8").read())
+            except Exception:
+                _pol = {}
+            load_metric = str((_pol or {}).get("metric") or "load5")
+            _l = float(_vals[1] if load_metric == "load5" else _vals[0])
         except Exception:
             _l = 10.5
             if _lt:
@@ -209,6 +216,7 @@ def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhm
         "allowed": not blocked,
         "blocked": blocked,
         "load1": round(float(load1), 2),
+        "load_metric": load_metric,
         "d_state": int(d_count),
         "iowait_pct": round(float(iowait_pct), 2),
         "mem_available_mb": (round(float(mem_available_mb), 1) if mem_available_mb is not None else None),

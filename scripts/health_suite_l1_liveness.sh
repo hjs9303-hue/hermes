@@ -9,24 +9,23 @@
 set -uo pipefail
 FAIL=0
 
-unit_file_listing(){ systemctl --user list-unit-files "$1" 2>/dev/null || true; }
+unit_file_listing(){
+ systemctl --user list-unit-files \"$1\" 2>/dev/null || true;
+}
 
 check_unit_if_present(){
-  local unit="$1" listing active enabled
-  listing="$(unit_file_listing "$unit")"
-
-  # mask된 유닛은 "검사 대상 아님"이 의도된 상태(레거시 정리 결과)
-  case "$listing" in
+  local unit=\"$1\" listing active enabled
+  listing=\"$(unit_file_listing \"$unit\")\"
+  # mask된 유닛은 \"검사 대상 아님\"이 의도된 상태(레거시 정리 결과)
+  case \"$listing\" in
     *masked*) return 0 ;;
   esac
-
   # 존재하지 않는 유닛은 검사하지 않는다
-  printf '%s\n' "$listing" | grep -q -- "$unit" || return 0
-
-  active=$(systemctl --user is-active "$unit" 2>/dev/null || true)
-  enabled=$(systemctl --user is-enabled "$unit" 2>/dev/null || true)
-  if [ "$active" != "active" ] || [ "$enabled" != "enabled" ]; then
-    echo "FAIL liveness $unit active=$active enabled=$enabled"
+  printf '%s\n' \"$listing\" | grep -q -- \"$unit\" || return 0
+  active=$(systemctl --user is-active \"$unit\" 2>/dev/null || true)
+  enabled=$(systemctl --user is-enabled \"$unit\" 2>/dev/null || true)
+  if [ \"$active\" != \"active\" ] || [ \"$enabled\" != \"enabled\" ]; then
+    echo \"FAIL liveness $unit active=$active enabled=$enabled\"
     FAIL=1
   fi
 }
@@ -38,7 +37,8 @@ check_unit_if_present hermes-telegram-dispatcher.service
 # 실제 게이트웨이(공유 멀티플렉스) — 실제로 살아 있어야 한다
 check_unit_if_present hermes-gateway.service
 
+set -x
 if [ "$FAIL" -eq 0 ]; then
-  echo "OK liveness"
+  echo \"OK liveness\"
 fi
 exit "$FAIL"

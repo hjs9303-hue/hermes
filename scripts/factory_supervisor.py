@@ -1,3 +1,4 @@
+import sys
 
 # === SINGLE_INSTANCE_FLOCK (pickle_2 2026-12-20) ===
 import fcntl as _fcntl, sys as _sys
@@ -369,14 +370,14 @@ def _prep_gate_block(txt):
         if key == "gate_reason" and _gv.startswith("파일 잠금 중"):
             try:
                 import queue_gate_helpers as _qgh
-                if _qgh.file_gate_is_stale(_gv, root):
+                if _qgh.file_gate_is_stale(_gv, __import__("pathlib").Path("/home/fred9303/.hermes/local_queue/백로그_큐")):
                     continue
             except Exception:
                 pass
         if key == "blocked_reason" and _gv.startswith("동일 파일 충돌"):
             try:
                 import queue_gate_helpers as _qgh
-                if _qgh.conflict_block_is_stale(_gv, root):
+                if _qgh.conflict_block_is_stale(_gv, __import__("pathlib").Path("/home/fred9303/.hermes/local_queue/백로그_큐")):
                     continue
             except Exception:
                 pass
@@ -822,7 +823,8 @@ def reclaim_stale_doing(base=None, now=None, notify=True):
                     pass
                 _READ_CACHE.pop(str(f), None)
                 if notify and base == BACKLOG:
-                    post_event("all", "아직 하고 있어요? — " + f.name,
+                    # 261224-5YR-TOKEN-WASTE1: 확인 핑은 담당 한 명에게만(전체 20명 방송 -> 1명).
+                    post_event(prev or "all", "아직 하고 있어요? — " + f.name,
                                "%s 일의 진행 기록이 오래 끊겨 확인을 보냅니다. 10분 안에 진행 기록(touch)을 남기면 그대로 이어서 하세요. 답이 없으면 대기로 돌립니다." % f.name)
                 continue
             if now - _asked < 600:
@@ -1968,7 +1970,7 @@ def _hand_off(w, f, txt, own):
     except Exception:
         pass
     try:  # 261217-113: 부하 10 초과면 무거운 일 배정 중단(기존 규칙 유지)
-        if w not in SUPPORT_WORKERS and os.getloadavg()[0] > min(_dyn_load_limit(15.0),10.0):
+        if w not in SUPPORT_WORKERS and os.getloadavg()[1] > min(_dyn_load_limit(15.0),10.0):  # 261224 GATEFIX: load5
             actions.append("skip_load_high:%s" % w)
             return False
     except Exception:
@@ -2581,7 +2583,7 @@ if MAP_FILE.exists():
             actions.append("mapped:" + ",".join(added))
 
 # 7. Wake hermes-worker if any waiting & load < 10.0
-load1 = os.getloadavg()[0]
+load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
 if False and load1 < 10.0 and ready_light:
     st = subprocess.run(["systemctl", "--user", "is-active", "hermes-worker.service"], capture_output=True, text=True, timeout=60)
     if st.stdout.strip() != "active":

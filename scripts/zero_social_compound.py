@@ -4,7 +4,7 @@
 - 02_소화_텍스트/ (교과서 OCR·비PDF 변환·외부피드) 0토큰 대조
 - 03_실전_지식팩/daily_cards/00_신규글_교과서_합의충돌_요약.md 생성
 """
-import datetime, html as html_lib, json, os, random, re, time, urllib.request
+import datetime, html as html_lib, json, os, random, re, sys, time, urllib.request  # 261224 GATEFIX: 누락 import sys
 from pathlib import Path
 
 HOME = Path.home()
@@ -410,7 +410,7 @@ NAVER_CAFE_IDS = {              # targets_watchlist.json 의 cafe 이름 → caf
 
 def _naver_load_ok():
     try:
-        return float(open("/proc/loadavg").read().split()[0]) < NAVER_LOAD_LIMIT
+        return float(open("/proc/loadavg").read().split()[1]) < NAVER_LOAD_LIMIT  # 261224 GATEFIX: load5
     except Exception:
         return True
 

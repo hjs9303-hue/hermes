@@ -34,7 +34,7 @@ def _load1(load1=None):
     if load1 is not None:
         return float(load1)
     try:
-        return float(os.getloadavg()[0])
+        return float(os.getloadavg()[1])  # 261224 GATEFIX: load5
     except Exception:
         return HALF_MAX + 1  # fail-open 금지: 못 읽으면 off 구간 (20261221 갈래D)
 

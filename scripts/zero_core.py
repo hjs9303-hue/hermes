@@ -57,9 +57,4 @@ def main() -> int:
     return 0 if all(pillar_ok.values()) else 1
 
 if __name__ == "__main__":
-    import atexit as _zr_atexit, sys as _zr_sys
-    if "/home/fred9303/.hermes/scripts" not in _zr_sys.path:
-        _zr_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import record_collector_run as _record_collector_run
-    _zr_atexit.register(_record_collector_run, 'zero_core', 1, True)
     sys.exit(main())

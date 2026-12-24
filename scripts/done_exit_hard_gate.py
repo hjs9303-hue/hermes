@@ -676,6 +676,9 @@ def _is_app_file(p: Path) -> bool:
     # JSON 유효성은 별도 json_parse 게이트가 검사한다.
     if p.suffix.lower() == ".json":
         return False
+    # 2026-12-24 keyring_4: /dashboard/ 아래 .md/.txt/.csv/.log 문서는 앱 파일이 아니다
+    if p.suffix.lower() in (".md", ".txt", ".csv", ".log"):
+        return False
     return any(k in sp for k in ("/dashboard/", "server.py", "/routes/", "music_src", "study_src", "invest_src"))
 
 
@@ -956,6 +959,47 @@ def check_ui_behavior_numbers(text: str) -> tuple[bool, list[str]]:
     return (not errs), errs
 
 
+# ---------- 261224-GATE-REPORT1: 보고서 존재 확인만으로 완료되는 길 차단 ----------
+REPORT_ONLY_EXT = (".md", ".txt", ".rst", ".csv", ".json")
+_REPORT_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*(?:건|개|줄|%|점|명|회|바이트|bytes|ms|초|통과|실패)")
+
+
+def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[bool, list[str]]:
+    """보고서 파일 존재 확인만 있는 완료를 입구에서 막는다(261224-GATE-REPORT1).
+
+    통과 조건: (a) 보고서가 아닌 실제 수정 파일이 있거나 (b) verify_cmd 가 있거나
+    (c) 티켓 본문/요약에 검사 결과 숫자가 적혀 있으면 통과.
+    """
+    meta = meta or {}
+    report_files = [fp for fp in files if fp.exists() and fp.suffix.lower() in REPORT_ONLY_EXT]
+    code_files = [fp for fp in files if fp.exists() and fp.suffix.lower() not in REPORT_ONLY_EXT]
+    if code_files:
+        return True, []
+    if not report_files:
+        return True, []
+    vcmd = str(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "").strip()
+    has_vcmd = bool(vcmd) and vcmd.lower() not in ("none", "\uc5c6\uc74c", "-")
+    parts = [str(getattr(args, "summary", "") or ""), str(getattr(args, "note", "") or ""),
+             str(meta.get("summary") or "")]
+    if ticket_path and Path(ticket_path).exists():
+        try:
+            parts.append(Path(ticket_path).read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            pass
+    has_number = bool(_REPORT_NUMBER_RE.search("\n".join(parts)))
+    if has_vcmd and has_number:
+        return True, []
+    why = []
+    if not has_vcmd:
+        why.append("verify_cmd 없음")
+    if not has_number:
+        why.append("검사 결과 숫자 없음")
+    return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V1] 보고서 파일 존재만으로는 완료할 수 없습니다 ("
+                   + ", ".join(why) + ") — 실제 수정 파일·verify_cmd·결과 숫자가 필요합니다: "
+                   + ", ".join(fp.name for fp in report_files[:3])]
+
+
+
 def check_exit_hard_gate(
     args,
     ticket_path: Path | None,
@@ -1227,7 +1271,7 @@ def check_exit_hard_gate(
     # [261223-CORE-092] 웹앱 수정 시 ui_dynamic_gate.py Playwright 실스크롤·버튼클릭·가림·JS에러 0건 강제
     app_files = [fp for fp in files if _is_app_file(fp)]
     if app_files and not failed:
-        route_map = {'music': '/music', 'shift': '/shift', 'study': '/study', 'invest': '/invest', 'watch': '/watch'}
+        route_map = {'music': '/music', 'shift': '/shift', 'study': '/study', 'invest': '/invest', 'watch': '/watch', 'health': '/health', 'growth': '/growth', 'brief': '/brief', 'collab': '/collab.html', 'invest_library': '/invest_library.html'}
         routes = []
         for fp in app_files:
             s = str(fp).lower()
@@ -1272,6 +1316,15 @@ def check_exit_hard_gate(
                 failed = True
                 _record_gate_event("ui_dynamic_gate", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
                 msgs.append('[GATE1 차단] ui_dynamic_gate 20초 타임아웃')
+
+    # 261224-GATE-REPORT1: 보고서 파일 존재 확인만으로 완료되는 길 차단
+    if _flag_enabled("REPORT_ONLY_GATE_V1"):
+        _rep_ok, _rep_msgs = check_report_only_completion(files, meta, args, ticket_path)
+        if not _rep_ok:
+            failed = True
+            _record_gate_event("report_only_completion", True, state_path=state_path,
+                               bypass_log=bypass_log, ticket_path=ticket_path)
+        msgs.extend(_rep_msgs)
 
     return (not failed), msgs
 

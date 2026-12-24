@@ -1,6 +1,47 @@
 #!/usr/bin/env python3
-"""Dynamic load limit centered on base=15.0 using MemAvailable & CPU iowait."""
-import os, time
+"""Dynamic load limit centered on base=15.0 using MemAvailable & CPU iowait.
+
+261224 GATEFIX: 부하 지표를 load1 순간값 대신 load5(5분 평균) + config/load_policy.json
+(heavy_only·exempt_workers) 기준으로 판정하는 helper 를 추가했다.
+경량 API/문서 일꾼(keyring*)은 부하가 높아도 면제되고, 무거운 일꾼만 load5 로 멈춘다.
+"""
+import json, os, time
+
+POLICY_PATH = os.path.join(os.path.expanduser("~"), ".hermes", "config", "load_policy.json")
+
+
+def policy():
+    """config/load_policy.json 정본 (metric=load5, load5_max, heavy_only, exempt_workers)."""
+    try:
+        with open(POLICY_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def load5():
+    try:
+        return float(os.getloadavg()[1])
+    except Exception:
+        return 999.0
+
+
+def is_exempt_worker(name):
+    """경량 일꾼(keyring* 등)은 부하 게이트에서 면제한다(policy.exempt_workers)."""
+    pol = policy()
+    if pol.get("heavy_only") is False:
+        return True
+    exempt = set(pol.get("exempt_workers") or []) | {"keyring", "keyring_2", "keyring_3", "keyring_5"}
+    return str(name or "").strip() in exempt
+
+
+def worker_busy(worker=None, base=15.0):
+    """워커가 이번 주기를 건너뛰어야 하나 — load5 기준. 면제 일꾼은 항상 False."""
+    if worker and is_exempt_worker(worker):
+        return False
+    return load5() > get_load_limit(base)
+
 
 def _mem_avail_gb():
     try:
@@ -42,5 +83,5 @@ def get_load_limit(base=15.0):
         return float(base)
 
 if __name__ == "__main__":
-    l1 = os.getloadavg()[0]
-    print(f"load1={l1:.2f} mem_avail_gb={_mem_avail_gb():.2f} iowait_pct={_iowait_pct():.1f} dynamic_limit={get_load_limit(15.0)}")
+    l1, l5, l15 = os.getloadavg()
+    print(f"load1={l1:.2f} load5={l5:.2f} mem_avail_gb={_mem_avail_gb():.2f} iowait_pct={_iowait_pct():.1f} dynamic_limit={get_load_limit(15.0)} keyring_exempt={is_exempt_worker('keyring_3')}")

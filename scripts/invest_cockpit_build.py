@@ -54,7 +54,7 @@ def q(v, nd=2):
 
 def loadavg1():
     try:
-        return float(Path("/proc/loadavg").read_text().split()[0])
+        return float(Path("/proc/loadavg").read_text().split()[1])  # 261224 GATEFIX: load5
     except Exception:
         return 0.0
 

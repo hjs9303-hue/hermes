@@ -15,7 +15,18 @@ fail-open 금지: 부하를 못 읽으면 통과가 아니라 차단 쪽으로 �
 import json, os, time
 from pathlib import Path
 
-WAKE_HIGH = float(os.environ.get("LOAD_GATE_HIGH", "6.5"))
+def _policy_high():
+    """config/load_policy.json 이 load5 정본이면 그 상한(load5_max)을 쓴다."""
+    try:
+        p = json.loads((Path.home() / ".hermes/config/load_policy.json").read_text(encoding="utf-8"))
+        if isinstance(p, dict) and str(p.get("metric") or "load5") == "load5" and p.get("load5_max"):
+            return float(p["load5_max"])
+    except Exception:
+        pass
+    return None
+
+_POLICY_HIGH = _policy_high()
+WAKE_HIGH = float(os.environ.get("LOAD_GATE_HIGH", str(_POLICY_HIGH if _POLICY_HIGH is not None else "6.5")))
 WAKE_LOW = float(os.environ.get("LOAD_GATE_LOW", "5.0"))
 D_HIGH = int(os.environ.get("LOAD_GATE_D_HIGH", "3"))
 D_LOW = int(os.environ.get("LOAD_GATE_D_LOW", "1"))
@@ -30,9 +41,38 @@ EVENTS = Path.home() / ".hermes/state/load_gate_events.jsonl"
 def load1():
     """(값, 오류). 못 읽으면 (None, 사유) — 호출부는 차단 쪽으로 판정한다."""
     try:
-        return float(os.getloadavg()[0]), ""
+        return float(os.getloadavg()[1]), ""
     except Exception as e:
         return None, f"{type(e).__name__}:{e}"
+
+
+def policy():
+    """config/load_policy.json 정본 (metric=load5, load5_max, heavy_only, exempt_workers)."""
+    try:
+        p = Path.home() / ".hermes/config/load_policy.json"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def load_value():
+    """policy.metric(기본 load5)에 따른 현재 부하값. 못 읽으면 None."""
+    metric = str(policy().get("metric") or "load5")
+    try:
+        vals = os.getloadavg()
+    except Exception:
+        return None
+    return float({"load1": vals[0], "load5": vals[1], "load15": vals[2]}.get(metric, vals[1]))
+
+
+def is_exempt_worker(name):
+    """경량 API/문서 일꾼(keyring* 등)은 부하 게이트에서 면제(policy.exempt_workers)."""
+    pol = policy()
+    if pol.get("heavy_only") is False:
+        return True
+    exempt = set(pol.get("exempt_workers") or []) | {"keyring", "keyring_2", "keyring_3", "keyring_5"}
+    return str(name or "").strip() in exempt
 
 def log_event(gate, action, load=None, detail=""):
     try:

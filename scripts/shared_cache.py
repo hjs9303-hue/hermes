@@ -4,11 +4,6 @@ DIR = pathlib.Path("/mnt/nas_10tb/hermes/shared_cache/summaries")
 DIR.mkdir(parents=True, exist_ok=True)
 def key_path(k): return DIR / (hashlib.sha256(k.encode()).hexdigest()[:24] + ".json")
 def main():
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["get", "set"])
     ap.add_argument("key")

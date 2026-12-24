@@ -11,15 +11,16 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import team_bus as tb
 
 
 def report(ticket, reason, who=""):
+    import importlib; team_bus = importlib.import_module("team_bus")
     msg = "[막힘보고] %s %s" % (ticket or "-", (reason or "").strip()[:400])
-    return tb.ask("#총괄", msg, source=who or "미상", ticket=ticket or "")
+    return team_bus.ask("#총괄", msg, source=who or "미상", ticket=ticket or "")
 
 
 def main():
+    import importlib; team_bus = importlib.import_module("team_bus")
     a = sys.argv[1:]
     who = ""
     if "--from" in a:

@@ -35,6 +35,19 @@ UI_PROBE20_V1 = os.environ.get("UI_PROBE20_V1", "1") != "0"
 
 DESTRUCTIVE_BTN_RE = re.compile(r"(삭제|초기화|로그아웃|탈퇴|리셋|delete|reset|logout|remove)", re.I)
 IGNORED_API_RE = re.compile(r"(favicon\.|apple-touch-icon|google-analytics|googletagmanager|gtag/js|sentry\.io|clarity\.ms)", re.I)
+# 261224 GATEFIX: 숨김 누수(모달·시트가 닫히지 않고 화면에 남음) + 명도대비 2.2 미만 결함을
+#   실제 검사에 연결한다(예전에는 훅 상수만 있고 evaluate 에 쓰이지 않았다).
+LEAKED_SHEET_SELECTOR = ".modal,.sheet,.drawer,[role=dialog],#study-settings-sheet"
+LEAKED_SHEETS_JS = """(sel) => {
+    const out = [];
+    for (const el of document.querySelectorAll(sel)) {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width >= 40 && r.height >= 40) out.push(((el.id || el.className || el.tagName) + '').trim().slice(0, 32));
+    }
+    return out.slice(0, 5);
+}"""
 
 JS_CHECK = """async (args) => {
     const dbg = args[0], priv = args[1], checkPriv = args[2], weird = args[3], probe20 = !!args[4];
@@ -119,7 +132,7 @@ JS_CHECK = """async (args) => {
     }).length;
 
     let badLiterals = [];
-    let smallTouchTargets = 0, lowContrastCount = 0, fixedOverlaps = 0, domBloatUnlazy = false, mediaErrors = 0;
+    let smallTouchTargets = 0, lowContrastCount = 0, lowContrastSevere = 0, fixedOverlaps = 0, domBloatUnlazy = false, mediaErrors = 0;
     const domNodes = document.querySelectorAll('*').length;
 
     if (probe20) {
@@ -181,6 +194,7 @@ JS_CHECK = """async (args) => {
             const fw = parseInt(st.fontWeight, 10) || 400;
             const threshold = (fs >= 24 || (fs >= 18.66 && fw >= 700)) ? 3.0 : 4.5;
             if (ratio < threshold) lowContrastCount++;
+            if (ratio < 2.2) lowContrastSevere++;  // 261224: 대비 결함(심각)
         }
 
         // #16 fixed_bar_overlap
@@ -217,7 +231,7 @@ JS_CHECK = """async (args) => {
         foundDbg, foundPriv, foundWeird, blankScreen, scrollLockedCss, innerScrollOk, hScroll, canVScroll,
         coveredBtns: coveredBtns.slice(0, 8), muts2s: muts,
         cls: Math.round(cls * 10000) / 10000, shifts, brokenImgs, smallFonts, textWalls,
-        badLiterals, smallTouchTargets, lowContrastCount, fixedOverlaps, domBloatUnlazy, mediaErrors,
+        badLiterals, smallTouchTargets, lowContrastCount, lowContrastSevere, fixedOverlaps, domBloatUnlazy, mediaErrors,
         domNodes,
         auditMs: Math.round(performance.now() - t0)
     };
@@ -416,6 +430,7 @@ def evaluate_issues_and_improvements(
     modal_stuck: list[str] | None = None,
     theme_noop: list[str] | None = None,
     api_errors: list[str] | None = None,
+    leaked_sheets: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     issues, imps = [], []
     if not ext.get("ok"):
@@ -445,6 +460,10 @@ def evaluate_issues_and_improvements(
         issues.append(f"테마전환무반응({','.join(theme_noop[:2])})")
     if api_errors:
         issues.append(f"API오류({len(api_errors)}건:{api_errors[0]})")
+    if leaked_sheets:
+        issues.append(f"숨김시트누수({','.join(leaked_sheets[:3])})")
+    if data.get("lowContrastSevere", 0) > 0:
+        issues.append(f"대비결함(2.2미만 {data['lowContrastSevere']}곳)")
     if data.get("badLiterals"):
         issues.append(f"불량데이터노출({','.join(data['badLiterals'][:3])})")
     if data.get("muts2s", 0) > 10:
@@ -499,33 +518,49 @@ def _attach_error_listeners(page, errs: list[str], api_errs: list[str] | None = 
 
 
 def canary_self_test(browser) -> bool:
-    """카나리아 Self-Test: NaN 리터럴·미반응 버튼·250자 줄글벽 포함 8종 이상 검출 시만 통과."""
+    """카나리아 Self-Test: NaN·반응없는 버튼·줄글벽·API오류·숨김시트누수·대비결함 포함 10종 이상 검출 시만 통과."""
     page = browser.new_page(viewport={"width": 390, "height": 844})
     errs: list[str] = []
-    _attach_error_listeners(page, errs)
+    api_errs: list[str] = []
+    _attach_error_listeners(page, errs, api_errs)
     prose_250 = "이 문장은 카나리아 테스트를 위한 250자 이상의 연속 줄글벽 샘플입니다. " * 7
     html = f"""<!doctype html><html style="overflow-y:hidden"><body style="height:1500px">
     <button id="b1" style="position:fixed;top:10px;left:10px;width:100px;height:40px">클릭</button>
     <div id="ov" style="position:fixed;inset:0;height:52px;z-index:999"></div>
     <button id="deadBtn" type="button" style="position:fixed;top:70px;left:10px;width:120px;height:44px">죽은버튼</button>
-    <img src="http://127.0.0.1:8082/__nonexistent_canary__.png">
+    <img src="/__nonexistent_canary__.png">
+    <img src="/api/__canary_error__">
     <div style="margin-top:130px">부분 수정 적용됨 N100 Bad Gateway</div>
     <div id="nanBox">값: NaN</div>
+    <div id="leakSheet" class="sheet" style="position:fixed;left:10px;top:200px;width:200px;height:120px;background:#fff;z-index:5">시트</div>
+    <div style="background:#fff"><span id="lowC" style="color:#fcfcfc">저대비글자</span></div>
     <p style="width:320px">{prose_250}</p>
     <script>console.error("canary_console_err"); throw new Error("canary_page_err");</script>
     </body></html>"""
-    page.set_content(html)
-    page.wait_for_timeout(150)
+    # 261224 GATEFIX: set_content(about:blank) 페이지에서는 외부 자원 요청/응답 이벤트가
+    #   발생하지 않아 API 오류를 잡지 못했다. 같은 출처의 가상 주소를 route 로 응답해
+    #   실제 페이지처럼 로드하게 한다.
+    canary_url = "http://127.0.0.1:8082/__ui_canary__.html"
+    page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+               if route.request.url == canary_url else route.continue_())
+    try:
+        page.goto(canary_url, wait_until="domcontentloaded", timeout=7000)
+    except Exception:
+        page.set_content(html)
+    page.wait_for_timeout(500)
     d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, True, WEIRD_SCREEN_WORDS, True])
+    leaked_sheets = page.evaluate(LEAKED_SHEETS_JS, LEAKED_SHEET_SELECTOR)
     click_errs, dead_clicks = test_clickable_buttons(page, probe20=True)
     iss, _ = evaluate_issues_and_improvements(
         "/music", d, errs, {"ok": False, "http": 502, "err": "canary"},
         click_errors=click_errs, dead_clicks=dead_clicks,
+        api_errors=api_errs, leaked_sheets=leaked_sheets,
     )
     page.close()
     joined = " | ".join(iss)
-    required = ["세로스크롤잠금", "버튼가림", "JS에러", "불량데이터노출", "무반응버튼", "줄글벽노출"]
-    return len(iss) >= 8 and all(k in joined for k in required)
+    required = ["세로스크롤잠금", "버튼가림", "JS에러", "불량데이터노출", "무반응버튼", "줄글벽노출",
+                "API오류", "숨김시트누수", "대비결함"]
+    return len(iss) >= 10 and all(k in joined for k in required)
 
 
 def _compute_scan_hash(routes: list[str]) -> str:
@@ -625,8 +660,9 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                         resp = page.goto(f"http://127.0.0.1:8082{route}", wait_until="domcontentloaded", timeout=7000)
                         page.wait_for_timeout(500)
                         data = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, route in PUBLIC_ROUTES, WEIRD_SCREEN_WORDS, UI_PROBE20_V1])
-                        click_errs, dead_clicks = test_clickable_buttons(page, probe20=UI_PROBE20_V1)
                         modal_stuck = test_modal_close(page) if UI_PROBE20_V1 else []
+                        leaked_sheets = page.evaluate(LEAKED_SHEETS_JS, LEAKED_SHEET_SELECTOR) if UI_PROBE20_V1 else []
+                        click_errs, dead_clicks = test_clickable_buttons(page, probe20=UI_PROBE20_V1)
                         theme_noop = test_theme_switch(page) if UI_PROBE20_V1 else []
                         issues, imps = evaluate_issues_and_improvements(
                             route, data, errs, ext,
@@ -635,6 +671,7 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                             modal_stuck=modal_stuck,
                             theme_noop=theme_noop,
                             api_errors=api_errs,
+                            leaked_sheets=leaked_sheets,
                         )
                         results[route] = {
                             "http": resp.status if resp else 0,

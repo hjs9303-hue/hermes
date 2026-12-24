@@ -30,7 +30,7 @@ html[data-ds-theme="dark"] #top5card,html[data-theme="dark"] #top5card{backgroun
 html[data-ds-theme="dark"] #top5card .t5-row,html[data-theme="dark"] #top5card .t5-row{background:rgba(255,255,255,.03);border-color:#3a3833}
 html[data-ds-theme="dark"] #top5card .t5-ttl,html[data-theme="dark"] #top5card .t5-ttl,html[data-ds-theme="dark"] #top5card .t5-title,html[data-theme="dark"] #top5card .t5-title{color:#e8e4d8}
 /* teamflow-20261219 muse2 compact redesign */
-:root{--tf-blue:#3182f6;--tf-ink:#191f28;--tf-sub:#4e5968;--tf-line:#e5e8eb;--tf-card:#fff;--tf-bg:#f2f4f6}
+:root{--tf-blue:#2563eb;--tf-ink:#191f28;--tf-sub:#4e5968;--tf-line:#e5e8eb;--tf-card:#fff;--tf-bg:#f2f4f6}
 html[data-ds-theme="dark"],html[data-theme="dark"]{--tf-ink:#f2f4f6;--tf-sub:#c9d1d9;--tf-line:#333d4d;--tf-card:#1c2430;--tf-bg:#11161f}
 body{background:var(--tf-bg)!important;color:var(--tf-ink)}
 .container{max-width:880px!important;padding:10px 12px 84px!important}
@@ -242,3 +242,72 @@ html[data-theme="light"] #quick-strategy-modal > div > div:first-child span#quic
 
 html body #home-data-basis{pointer-events:none}
 html body .oq-btn{position:relative;z-index:2}
+
+/* ======================================================================
+   261224-P0-DARK (slot1) — 기본 홈 다크 대비 수리
+   ① 레이아웃 프리셋 카드색(--lp-card-bg)이 다크에서 흰색으로 남아 '확인 필요' 카드가
+      흰 배경 + 밝은 글씨(1.18:1)로 사라지던 문제 → 다크 카드색으로.
+   ② .oq-btn 인라인 흰 배경 / nav-kg-chip / 하이브 실시간 칩 / 뉴스(브리핑) 탭
+      카드·제목·라벨·필터 박스가 라이트 고정색이던 것을 다크 토큰으로.
+   ====================================================================== */
+html[data-ds-theme="dark"], html[data-theme="dark"] {
+  --lp-card-bg: var(--bg-card, #211e1a);
+  --lp-card-border: 1px solid var(--border, #3d382f);
+}
+html[data-ds-theme="dark"] #ops-quick .oq-btn, html[data-theme="dark"] #ops-quick .oq-btn,
+html[data-ds-theme="dark"] #ops-moved .oq-btn, html[data-theme="dark"] #ops-moved .oq-btn,
+html[data-ds-theme="dark"] #morning-10s-card .oq-btn, html[data-theme="dark"] #morning-10s-card .oq-btn,
+html[data-ds-theme="dark"] #ops-quick .oq-btn:hover, html[data-ds-theme="dark"] #ops-quick .oq-btn:active,
+html[data-theme="dark"] #ops-quick .oq-btn:hover, html[data-theme="dark"] #ops-quick .oq-btn:active {
+  background: #2b2721 !important; color: #ece7db !important; border-color: #4a4438 !important;
+}
+html[data-ds-theme="dark"] #ops-quick .oq-btn.oq-busy, html[data-theme="dark"] #ops-quick .oq-btn.oq-busy {
+  background: #24344d !important; border-color: #3f5f8f !important;
+}
+html[data-ds-theme="dark"] #nav-kg-chip, html[data-theme="dark"] #nav-kg-chip {
+  background: #2b2721 !important; color: #ece7db !important; border-color: #4a4438 !important;
+}
+html[data-ds-theme="dark"] #hive-live-body span[style*="color:#059669"], html[data-theme="dark"] #hive-live-body span[style*="color:#059669"] {
+  color: #4ade80 !important;
+}
+html[data-ds-theme="dark"] #hive-live-body span[style*="color:#b91c1c"], html[data-theme="dark"] #hive-live-body span[style*="color:#b91c1c"] {
+  color: #fca5a5 !important;
+}
+/* 뉴스(브리핑) 탭 — 261219 밝은 개편 규칙(흰 카드·#17202a 제목)의 다크 짝 */
+html[data-ds-theme="dark"] #tab-briefing .card, html[data-theme="dark"] #tab-briefing .card,
+html[data-ds-theme="dark"] #tab-ops .card, html[data-theme="dark"] #tab-ops .card,
+html[data-ds-theme="dark"] #jobs-history-modal .card, html[data-theme="dark"] #jobs-history-modal .card {
+  background: #211e1a !important; color: var(--text-body, #ece7db) !important; border-color: #3d382f !important;
+}
+html[data-ds-theme="dark"] #tab-briefing .card-title, html[data-theme="dark"] #tab-briefing .card-title,
+html[data-ds-theme="dark"] #tab-ops .card-title, html[data-theme="dark"] #tab-ops .card-title {
+  color: #f2ede3 !important;
+}
+html[data-ds-theme="dark"] #tab-briefing select, html[data-theme="dark"] #tab-briefing select,
+html[data-ds-theme="dark"] #tab-ops select, html[data-theme="dark"] #tab-ops select {
+  background: #2b2721 !important; color: #ece7db !important; border-color: #4a4438 !important;
+}
+html[data-ds-theme="dark"] #tab-briefing .briefing-box, html[data-theme="dark"] #tab-briefing .briefing-box {
+  background: #2b2721 !important; color: #ece7db !important;
+}
+html[data-ds-theme="dark"] #tab-briefing .news-controls, html[data-theme="dark"] #tab-briefing .news-controls {
+  background: #26231f; border-color: #3d382f;
+}
+html[data-ds-theme="dark"] #tab-briefing .news-controls label, html[data-theme="dark"] #tab-briefing .news-controls label {
+  color: var(--text-body, #ece7db) !important;
+}
+html[data-ds-theme="dark"] #tab-briefing .card [style*="color:#3d4754"], html[data-theme="dark"] #tab-briefing .card [style*="color:#3d4754"],
+html[data-ds-theme="dark"] #tab-briefing .card [style*="color: #3d4754"], html[data-theme="dark"] #tab-briefing .card [style*="color: #3d4754"] {
+  color: var(--text-body, #ece7db) !important;
+}
+
+/* 261224-P0-DARK slot1: 라이트 초록 계약 칩(#059669 on white 3.77) → 4.5 이상 */
+html[data-theme="light"] #hive-live-body span[style*="color:#059669"],
+html[data-ds-theme="light"] #hive-live-body span[style*="color:#059669"] { color: #047857 !important; }
+
+/* 261224-P0-DARK slot1: 다크 전환 직후 색 전환이 멈춰 링크가 옛 파랑(#2F5D8C)에 머물던 것 → 전환 제거 */
+html[data-ds-theme="dark"] #morning-10s-card .mc10-qlink,
+html[data-theme="dark"] #morning-10s-card .mc10-qlink { transition: none !important; }
+
+/* 261224-P0-DARK slot1: 설정 저장 안내(.ds-saved #2d6a4f)가 다크 배경에서 묻히던 것 */
+html[data-ds-theme="dark"] .ds-saved, html[data-theme="dark"] .ds-saved { color: #7ee2b8 !important; }

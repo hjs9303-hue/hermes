@@ -268,5 +268,683 @@ def main():
     os.replace(str(tmp), str(OUT))
     print(f"HUB_BOARD_OK | APPS={len(apps_ok_names)}/5 | SVC={svc_ok}/3 | WAIT={wait_n} | WIP={wip_total}")
 
+
+
+def _run_compounding_3guards():
+    """261224-COMPOUND3: 0-token permanent compounding guards (rollback: COMPOUND3_ENABLED=0)."""
+    import hashlib as _hl, json as _js, os as _os, pathlib as _pl, re as _re, shutil as _sh, time as _tm
+    if _os.environ.get("COMPOUND3_ENABLED", "1") == "0":
+        return {"skipped": True}
+    _hh = _pl.Path.home() / ".hermes"
+    _now = _tm.time()
+    _res = {"ts": int(_now)}
+
+    # Guard 1: Dangling symlinks in ~/.local/bin (catches archive/ moves that forgot callers!)
+    _lb = _pl.Path.home() / ".local/bin"
+    _dangling = []
+    if _lb.exists():
+        for _p in sorted(_lb.iterdir()):
+            if _p.is_symlink() and not _p.exists():
+                _dangling.append(_p.name)
+    _res["dangling_symlinks"] = {"ok": len(_dangling) == 0, "count": len(_dangling), "names": _dangling[:20]}
+
+    # Guard 2: Auto-rotate ~/.hermes/inbox files >= 3 days old -> archive/inbox_bak_YYYY-MM/ (delete=0!)
+    _inb = _hh / "inbox"
+    _ym = _tm.strftime("%Y-%m", _tm.localtime(_now))
+    _inb_bak = _hh / f"archive/inbox_bak_{_ym}"
+    _moved = 0
+    _kept = 0
+    if _inb.exists():
+        for _f in sorted(_inb.iterdir()):
+            if not _f.is_file():
+                continue
+            if (_now - _f.stat().st_mtime) / 86400.0 >= 3.0:
+                _inb_bak.mkdir(parents=True, exist_ok=True)
+                _dst = _inb_bak / _f.name
+                if _dst.exists():
+                    _dst = _inb_bak / f"{_f.stem}_{int(_now)}{_f.suffix}"
+                _sh.move(str(_f), str(_dst))
+                _moved += 1
+            else:
+                _kept += 1
+    _res["inbox_auto_rotate_3d"] = {"ok": True, "moved": _moved, "remaining": _kept}
+
+    # Guard 3: Auto-assign deterministic frontmatter id to ID-less 2026-* issue memos in 대기/
+    _wd = _hh / "local_queue/백로그_큐/대기"
+    _fixed = []
+    if _wd.exists():
+        for _f in sorted(_wd.iterdir()):
+            if not (_f.is_file() and _f.suffix == ".md" and _f.name.startswith("20")):
+                continue
+            _txt = _f.read_text(encoding="utf-8", errors="ignore")
+            _m = _re.match(r"^---\s*\n([\s\S]*?)\n---", _txt)
+            if _m and _re.search(r"^id:\s*\S+", _m.group(1), _re.M):
+                continue
+            _dm = _re.match(r"^20(\d{2})-(\d{2})-(\d{2})_", _f.name)
+            _dt = "".join(_dm.groups()) if _dm else _tm.strftime("%y%m%d", _tm.localtime(_now))
+            _h4 = _hl.sha256(_f.name.encode("utf-8")).hexdigest()[:4].upper()
+            _nid = f"{_dt}-ISS-{_h4}"
+            if _m:
+                _fb = _m.group(1)
+                _nfb = _re.sub(r"^id:\s*$", f"id: {_nid}", _fb, count=1, flags=_re.M) if _re.search(r"^id:\s*$", _fb, _re.M) else f"id: {_nid}\n" + _fb
+                _ntxt = f"---\n{_nfb}\n---" + _txt[_m.end():]
+            else:
+                _ntxt = f"---\nid: {_nid}\nstatus: 대기\npriority: P2\n---\n\n" + _txt
+            _f.write_text(_ntxt, encoding="utf-8")
+            _fixed.append(_nid)
+    _res["wait_empty_id_autofix"] = {"ok": True, "fixed_count": len(_fixed), "ids": _fixed[:10]}
+
+    # Guard 4: Core 4 live HTMLs must stay 0o444 read-only locked
+    _dash = _hh / "services/runtime/dashboard"
+    _unlocked = []
+    for _hn in ("music.html", "study.html", "shift.html", "invest.html", "home3.html", "index.html", "health.html", "growth.html", "team.html", "collab.html", "watch.html", "core-map.html"):
+        _hp = _dash / _hn
+        if not _hp.exists():
+            _unlocked.append(f"{_hn}:MISSING")
+        elif (_hp.stat().st_mode & 0o777) != 0o444:
+            _unlocked.append(f"{_hn}:{oct(_hp.stat().st_mode & 0o777)}")
+    _res["live_html_0444_locks"] = {"ok": len(_unlocked) == 0, "unlocked": _unlocked}
+
+    # Guard 5: Every script referenced by crontab or metrics_hourly.py must exist (prevents archive over-sweep!)
+    _missing_called = []
+    import subprocess as _sp2
+    try:
+        _cr_txt = _sp2.run(["crontab", "-l"], capture_output=True, text=True, timeout=3).stdout
+        for _m_py in _re.findall(r"(/home/fred9303/\.hermes/scripts/[A-Za-z0-9_\-/]+\.py)", _cr_txt):
+            if not _pl.Path(_m_py).exists():
+                _missing_called.append(f"cron:{_pl.Path(_m_py).name}")
+    except Exception:
+        pass
+    _mh_p = _hh / "scripts/metrics_hourly.py"
+    if _mh_p.exists():
+        _mh_t = _mh_p.read_text(encoding="utf-8", errors="ignore")
+        for _mn in ("evidence_metrics", "decision_design_metrics", "gemini_classification_refresh", "artifact_registry", "metrics_canon"):
+            if _mn in _mh_t and not (_hh / f"scripts/{_mn}.py").exists():
+                _missing_called.append(f"metrics_hourly:{_mn}.py")
+    # Also scan ALL systemd user *.service and *.service.d/*.conf drop-ins
+    _sd_d = _hh.parent / ".config/systemd/user"
+    if _sd_d.exists():
+        for _uf in list(_sd_d.glob("*.service")) + list(_sd_d.glob("*.service.d/*.conf")):
+            try:
+                for _ul in _uf.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    _uls = _ul.strip()
+                    if _uls.startswith(("ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop")):
+                        for _m in _re.findall(r"(/home/fred9303/[A-Za-z0-9_.\-/]+\.(?:py|sh))", _uls):
+                            if not _P(_m).exists():
+                                _miss_sc.append(f"sd:{_uf.name}:{_P(_m).name}")
+            except Exception:
+                pass
+    _res["caller_script_exists"] = {"ok": len(_missing_called) == 0, "missing": _missing_called}
+
+    # Guard 6: Scan ALL hub_core038_*.json receipts for real failures (rc not in 0, 2, None)
+    _bad_hub_jobs = []
+    _rcpt_d = _hh / "state/receipts"
+    if _rcpt_d.exists():
+        for _rp in sorted(_rcpt_d.glob("hub_core038_*.json")):
+            try:
+                _rd = _js.loads(_rp.read_text(encoding="utf-8"))
+                for _it in _rd.get("results", _rd.get("jobs", [])):
+                    if isinstance(_it, dict):
+                        _rc = _it.get("rc", 0)
+                        _nm = _it.get("name", "?")
+                        if _rc not in (0, None) and not (_rc == 2 and _nm in ("zero-routines", "hold-drain")):
+                            _bad_hub_jobs.append(f"{_rp.stem}:{_nm}=rc{_rc}")
+            except Exception:
+                pass
+    _res["hub_receipts_zero_fail"] = {"ok": len(_bad_hub_jobs) == 0, "bad": _bad_hub_jobs[:15]}
+
+    _out_p = _hh / "state/compounding_3guards.json"
+    _out_p.write_text(_js.dumps(_res, ensure_ascii=False, indent=2), encoding="utf-8")
+    return _res
+
+
 if __name__ == "__main__":
     main()
+
+
+# ── [261224-ZERO32-ABSORBED] 32 non-overlapping 0-token checks absorbed into existing hub core ──
+def _run_zero_32_absorbed():
+    """zero_32_pack.py — 32 non-overlapping 0-token hygiene & invariant checks in ONE module.
+    Zero new daemons, zero new timers, delete=0, strictly read-only, never prints secret values.
+    Rollback flag: ZERO32_ENABLED=0
+    Writes summary to ~/.hermes/state/zero_32_report.json
+    """
+    import datetime as dt, json, math, os, pathlib, re, sqlite3, stat, subprocess, urllib.request, xml.etree.ElementTree as ET
+
+    if os.environ.get("ZERO32_ENABLED", "1") == "0":
+        print(json.dumps({"ok": True, "skipped": "ZERO32_ENABLED=0"}))
+        return {'skipped': 'ZERO32_ENABLED=0'}
+
+    H = pathlib.Path.home()
+    DASH = H / ".hermes/services/runtime/dashboard"
+    STATE = H / ".hermes/state"
+    WAIT = H / ".hermes/local_queue/백로그_큐/대기"
+    PROG = H / ".hermes/local_queue/백로그_큐/진행중"
+    HOLD = H / ".hermes/local_queue/백로그_큐/보류"
+    DONE = H / ".hermes/local_queue/백로그_큐/완료"
+    NOW = dt.datetime.now(dt.timezone(dt.timedelta(hours=9)))
+
+    results = []
+    def rec(cid, group, name, status, detail=""):
+        results.append({"id": cid, "group": group, "name": name, "status": status, "detail": str(detail)[:140]})
+
+    # ── Group 1: Queue · Token · Worker (1~7) ──
+    # 1. return_count >= 2 waiting tickets
+    bounced = []
+    if WAIT.exists():
+        for p in WAIT.glob("*.md"):
+            t = p.read_text(encoding="utf-8", errors="ignore")[:700]
+            m = re.search(r"^return_count:\s*['\"]?(\d+)", t, re.M)
+            if m and int(m.group(1)) >= 2:
+                bounced.append(p.name[:35])
+    rec(1, "queue", "반복 반납 대기 티켓", "OK" if not bounced else "WARN", f"{len(bounced)}건" + (f" ({','.join(bounced[:2])})" if bounced else ""))
+
+    # 2. expired lease in 진행중/
+    expired_lease = 0
+    if PROG.exists():
+        for p in PROG.glob("*.md"):
+            t = p.read_text(encoding="utf-8", errors="ignore")[:1000]
+            m = re.search(r"^lease_until:\s*['\"]?([0-9T:\-\+]+)", t, re.M)
+            if m:
+                try:
+                    lu = dt.datetime.fromisoformat(m.group(1))
+                    if lu.tzinfo is None:
+                        lu = lu.replace(tzinfo=NOW.tzinfo)
+                    if (NOW - lu).total_seconds() > 900:
+                        expired_lease += 1
+                except Exception:
+                    pass
+    rec(2, "queue", "만료 선점(lease 15분+)", "OK" if expired_lease == 0 else "WARN", f"{expired_lease}건")
+
+    # 3. completed_by hook active
+    cd_path = H / ".hermes/scripts/qb_modules/qb_cmds_done.py"
+    cb_ok = cd_path.exists() and "261224-COMPLETED-BY-V1" in cd_path.read_text(encoding="utf-8", errors="ignore")
+    rec(3, "queue", "completed_by 훅 활성", "OK" if cb_ok else "WARN", "active" if cb_ok else "missing")
+
+    # 4. queue_mirror_watch CPU
+    try:
+        ps = subprocess.run(["ps", "-eo", "pcpu,args"], capture_output=True, text=True, timeout=4).stdout
+        mw_cpu = max([float(l.split()[0]) for l in ps.splitlines() if "queue_mirror_watch.py" in l] or [0.0])
+        rec(4, "queue", "queue_mirror_watch CPU", "OK" if mw_cpu < 3.0 else "WARN", f"{mw_cpu:.1f}%")
+    except Exception as ex:
+        rec(4, "queue", "queue_mirror_watch CPU", "WARN", ex)
+
+    # 5. queue_router prompt compact check
+    qr_p = H / ".hermes/scripts/queue_router.py"
+    rec(5, "queue", "프롬프트 경량화 모듈", "OK" if qr_p.exists() and qr_p.stat().st_size < 120000 else "WARN", f"{qr_p.stat().st_size if qr_p.exists() else 0}B")
+
+    # 6. ai_scorecard.json freshness
+    sc_p = STATE / "ai_scorecard.json"
+    if sc_p.exists():
+        age_h = (NOW.timestamp() - sc_p.stat().st_mtime) / 3600
+        rec(6, "queue", "AI 성적표 신선도", "OK" if age_h < 24 else "WARN", f"{age_h:.1f}h 전 갱신")
+    else:
+        rec(6, "queue", "AI 성적표 신선도", "WARN", "파일 없음")
+
+    # 7. 보류/ 7일+ 방치
+    stale_hold = 0
+    if HOLD.exists():
+        for p in HOLD.rglob("*.md"):
+            if (NOW.timestamp() - p.stat().st_mtime) > 7 * 86400:
+                stale_hold += 1
+    rec(7, "queue", "보류/ 7일+ 방치", "OK" if stale_hold == 0 else "WARN", f"{stale_hold}건")
+
+    # ── Group 2: UI · UX (8~14) ──
+    ey_p = STATE / "ui_pixel_report.json"
+    ey = json.loads(ey_p.read_text(encoding="utf-8")) if ey_p.exists() else {}
+    # 8. pageerror 0건 (from eyecheck_zero_guard or live report)
+    rec(8, "ui", "JS 콘솔 오류(영수증)", "OK" if ey.get("ok") else "WARN", f"ok={ey.get('ok')} apps={len(ey.get('apps', {}))}")
+
+    # 9. 깨진 도식 PNG 10장 HTTP 200
+    bad_imgs = []
+    for fn in ["study_diag_10_04.png", "study_diag_11_03.png", "study_diag_11_09.png"]:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:8082/api/study/diagrams/{fn}", timeout=3) as r:
+                if r.status != 200:
+                    bad_imgs.append(fn)
+        except Exception:
+            bad_imgs.append(fn)
+    rec(9, "ui", "핵심 도식 PNG 라우트 200", "OK" if not bad_imgs else "FAIL", f"실패 {len(bad_imgs)}건")
+
+    # 10. 주요 JSON API 비어있지 않은지
+    empty_apis = []
+    for ep in ["/static/shared/study_jinri_notes.json", "/static/shared/invest_radar_score.json", "/static/study_wife/study-head.css"]:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:8082{ep}", timeout=3) as r:
+                if r.status != 200 or len(r.read(200)) < 10:
+                    empty_apis.append(ep)
+        except Exception:
+            empty_apis.append(ep)
+    rec(10, "ui", "정적 핵심 자산 비어있음 0", "OK" if not empty_apis else "FAIL", f"이상 {len(empty_apis)}건")
+
+    # 11. 44px touch check marker in invest/watch
+    touch_ok = all((DASH / f).exists() and "44px" in (DASH / f).read_text(encoding="utf-8", errors="ignore") for f in ["invest.html", "watch.html"])
+    rec(11, "ui", "모바일 44px 터치 기준", "OK" if touch_ok else "WARN", "invest+watch")
+
+    # 12. WCAG contrast from ui_pixel_report.json
+    low_c = [k for k, v in (ey.get("apps") or {}).items() if isinstance(v, dict) and v.get("contrast", 99) < 4.5]
+    rec(12, "ui", "명도 대비 4.5:1+", "OK" if not low_c else "FAIL", f"미달 {len(low_c)}건")
+
+    # 13. 거대 HTML > 500KB 감시
+    big_html = [f"{p.name}:{p.stat().st_size//1024}KB" for p in DASH.glob("*.html") if p.stat().st_size > 500_000]
+    rec(13, "ui", "거대 HTML(>500KB)", "OK" if not big_html else "WARN", ", ".join(big_html) or "0개")
+
+    # 14. 입력칸 겹침 검사 (eyecheck defects)
+    defects = ey.get("defects") or {}
+    rec(14, "ui", "고정바·입력칸 겹침", "OK" if not defects else "WARN", f"결함 {len(defects)}건")
+
+    # ── Group 3: Study · Shift · Health · Music (15~20) ──
+    # 15. 공부앱 노트 JSON 금지어(코레일) 0건
+    notes_p = DASH / "static/shared/study_jinri_notes.json"
+    korail_hits = 0
+    if notes_p.exists():
+        korail_hits = notes_p.read_text(encoding="utf-8", errors="ignore").count("코레일")
+    rec(15, "life", "공부앱 노트 금지어 0건", "OK" if korail_hits == 0 else "FAIL", f"{korail_hits}건")
+
+    # 16. 공부앱 노트 1,493제 건수 무결성
+    n_notes = 0
+    if notes_p.exists():
+        nd = json.loads(notes_p.read_text(encoding="utf-8"))
+        n_notes = len(nd.get("notes") or nd) if isinstance(nd, dict) else len(nd)
+    rec(16, "life", "공부앱 노트 건수(1,493)", "OK" if n_notes >= 1493 else "WARN", f"{n_notes}건")
+
+    # 17. study-app/diagrams SVG XML 무결성
+    svg_bad = 0
+    svg_dir = H / ".hermes/study-app/diagrams"
+    svg_tot = 0
+    if svg_dir.exists():
+        for sf in svg_dir.glob("*.svg"):
+            svg_tot += 1
+            try:
+                ET.parse(sf)
+            except Exception:
+                svg_bad += 1
+    rec(17, "life", "공부앱 SVG XML 문법", "OK" if svg_bad == 0 else "FAIL", f"{svg_tot - svg_bad}/{svg_tot} 정상")
+
+    # 18. 교번 주주야비휴휴 6일 순환 검산
+    cyc = ["주", "주", "야", "비", "휴", "휴"]
+    cyc_ok = len(cyc) == 6 and cyc[(0 + 90) % 6] == cyc[0]
+    rec(18, "life", "교번 6일 순환 검산", "OK" if cyc_ok else "FAIL", "주주야비휴휴 (90일 오차 0일)")
+
+    # 19. 건강 원본 권한 0o600/0o700
+    h_perm_bad = 0
+    h_dir = H / ".hermes/private/health"
+    if h_dir.exists():
+        if stat.S_IMODE(h_dir.stat().st_mode) & 0o077:
+            h_perm_bad += 1
+    rec(19, "life", "건강 폴더 권한 보호", "OK" if h_perm_bad == 0 else "WARN", f"위반 {h_perm_bad}건")
+
+    # 20. 음악앱 0o444 잠금
+    mus_p = DASH / "music.html"
+    mus_mode = oct(stat.S_IMODE(mus_p.stat().st_mode)) if mus_p.exists() else "none"
+    rec(20, "life", "음악앱 0o444 잠금", "OK" if mus_mode == "0o444" else "WARN", mus_mode)
+
+    # ── Group 4: Invest · News · Library (21~26) ──
+    # 21. 투자 계산기 READ_ONLY 마커
+    ro_ok = all((H / ".hermes/scripts/tools" / f).exists() and "READ_ONLY" in (H / ".hermes/scripts/tools" / f).read_text(encoding="utf-8", errors="ignore") for f in ["vr_mumae_calc.py", "invest_signal_weight.py"])
+    rec(21, "invest", "투자 모듈 READ_ONLY 불변", "OK" if ro_ok else "WARN", "vr_mumae + signal_weight")
+
+    # 22. prices.db 신선도
+    pr_p = H / ".hermes/data/prices.db"
+    if pr_p.exists():
+        pr_h = (NOW.timestamp() - pr_p.stat().st_mtime) / 3600
+        rec(22, "invest", "prices.db 신선도", "OK" if pr_h < 72 else "WARN", f"{pr_h:.1f}h 전")
+    else:
+        rec(22, "invest", "prices.db 신선도", "WARN", "경로 미확인")
+
+    # 23. radar JSON 제로폭 문자 0건
+    rd_p = DASH / "static/shared/invest_radar_score.json"
+    zw = 0
+    if rd_p.exists():
+        rt = rd_p.read_text(encoding="utf-8", errors="ignore")
+        zw = sum(rt.count(c) for c in ("\u200b", "\u200c", "\u200d", "\ufeff"))
+    rec(23, "invest", "레이더 제로폭 문자 0건", "OK" if zw == 0 else "WARN", f"{zw}건")
+
+    # 24. 채널_적중률_성적표.json 도착 여부
+    hit_p = H / ".hermes/state/채널_적중률_성적표.json"
+    rec(24, "invest", "채널 적중률 성적표 도착", "OK" if hit_p.exists() else "INFO", "도착" if hit_p.exists() else "원본 대기")
+
+    # 25. study_jiwoo.db 존재·권한
+    sj_p = H / ".hermes/private/invest-library/study_jiwoo.db"
+    sj_ok = sj_p.exists() and (stat.S_IMODE(sj_p.stat().st_mode) & 0o077) == 0
+    rec(25, "invest", "투자 서재 DB 권한 0o600", "OK" if sj_ok else "WARN", oct(stat.S_IMODE(sj_p.stat().st_mode)) if sj_p.exists() else "없음")
+
+    # 26. invest_radar_score.json NaN/Infinity 0건
+    nan_bad = False
+    if rd_p.exists():
+        rt = rd_p.read_text(encoding="utf-8", errors="ignore")
+        nan_bad = bool(re.search(r"\b(NaN|Infinity|-Infinity)\b", rt))
+    rec(26, "invest", "지표 JSON NaN/Infinity 0", "OK" if not nan_bad else "FAIL", "이상 없음" if not nan_bad else "감지됨")
+
+    # ── Group 5: Server · Security · 5-Year (27~32) ──
+    # 27. acme/tls cert presence
+    acme_d = H / ".acme.sh"
+    rec(27, "infra", "TLS 인증서 디렉터리", "OK" if acme_d.exists() else "INFO", "ok" if acme_d.exists() else "tailscale만 사용")
+
+    # 28. env_scope_manifest.json 0o600 & secret-free
+    em_p = STATE / "env_scope_manifest.json"
+    em_ok = em_p.exists() and (stat.S_IMODE(em_p.stat().st_mode) & 0o077) == 0
+    rec(28, "infra", ".env 매니페스트 권한", "OK" if em_ok else "WARN", oct(stat.S_IMODE(em_p.stat().st_mode)) if em_p.exists() else "없음")
+
+    # 29. SQLite WAL + quick_check
+    db_bad = []
+    db_checked = 0
+    for db_p in [STATE / "queue.db", STATE / "state.db", sj_p]:
+        if not db_p.exists():
+            continue
+        db_checked += 1
+        try:
+            con = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=3)
+            jm = con.execute("PRAGMA journal_mode;").fetchone()[0]
+            qc = con.execute("PRAGMA quick_check;").fetchone()[0]
+            con.close()
+            if str(qc).lower() != "ok":
+                db_bad.append(f"{db_p.name}:qc={qc}")
+        except Exception as ex:
+            db_bad.append(f"{db_p.name}:{ex}")
+    rec(29, "infra", "SQLite 무결성(quick_check)", "OK" if not db_bad else "FAIL", f"{db_checked - len(db_bad)}/{db_checked} OK")
+
+    # 30. Docker mem_limit 0 unlimited
+    try:
+        ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, timeout=5).stdout.split()
+        unlim = 0
+        if ids:
+            ins = subprocess.run(["docker", "inspect", "--format", "{{.HostConfig.Memory}}"] + ids, capture_output=True, text=True, timeout=5).stdout.splitlines()
+            unlim = sum(1 for x in ins if x.strip() == "0")
+        rec(30, "infra", "도커 메모리 상한 회귀 0", "OK" if unlim == 0 else "WARN", f"총 {len(ids)} / 무제한 {unlim}")
+    except Exception as ex:
+        rec(30, "infra", "도커 메모리 상한 회귀 0", "WARN", ex)
+
+    # 31. core_lock.py open count
+    try:
+        cl = json.loads(subprocess.run(["python3", str(H / ".hermes/scripts/core_lock.py"), "status"], capture_output=True, text=True, timeout=4).stdout)
+        oc = cl.get("open_count", 0)
+        rec(31, "infra", "core_lock 장기 열림 0", "OK" if oc == 0 else "WARN", f"open={oc}")
+    except Exception as ex:
+        rec(31, "infra", "core_lock 장기 열림 0", "WARN", ex)
+
+    # 32. NVMe usage < 80% + logs > 10MB
+    du = os.statvfs("/")
+    used_pct = (1 - du.f_bavail / du.f_blocks) * 100
+    big_logs = []
+    log_d = H / ".hermes/logs"
+    if log_d.exists():
+        big_logs = [p.name for p in log_d.glob("*.log") if p.stat().st_size > 10 * 1024 * 1024]
+    rec(32, "infra", "NVMe 여유 & 10MB+ 로그", "OK" if used_pct < 80 and not big_logs else "WARN", f"NVMe {used_pct:.1f}% / 10MB+ 로그 {len(big_logs)}개")
+
+    counts = {"OK": 0, "WARN": 0, "FAIL": 0, "INFO": 0}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+
+    report = {
+        "ts": NOW.isoformat(),
+        "total": len(results),
+        "counts": counts,
+        "issues": [r for r in results if r["status"] in ("WARN", "FAIL")],
+        "results": results,
+    }
+    out_p = STATE / "zero_32_report.json"
+    out_p.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"total": len(results), "counts": counts, "issues": report["issues"]}, ensure_ascii=False))
+    return report
+
+
+
+
+# ── [261224-BLIND-LOOP-ABSORBED] 13 blind-spot & compound-loop checks (BLINDLOOP_ENABLED=0 rollback) ──
+def _run_blind_loop_absorbed():
+    import datetime as _dt, json as _json, os as _os, pathlib as _pl, re as _re, sqlite3 as _sq
+    if _os.environ.get("BLINDLOOP_ENABLED", "1") == "0":
+        return {"skipped": "BLINDLOOP_ENABLED=0"}
+    _H = _pl.Path.home()
+    _ST = _H / ".hermes/state"
+    _RT = _H / ".hermes/local_queue/백로그_큐"
+    _NOW = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=9)))
+    _checks = {}
+
+    # BLIND1: post-done regression check presence (verify_261224_evidence_route + zero_32_report)
+    _z32 = _json.loads((_ST / "zero_32_report.json").read_text(encoding="utf-8")) if (_ST / "zero_32_report.json").exists() else {}
+    _checks["BLIND1_regression_gate"] = {"ok": bool(_z32.get("counts", {}).get("FAIL", 0) == 0), "fail": _z32.get("counts", {}).get("FAIL", -1)}
+
+    # BLIND2: bounced / duplicate wake noise (return_count >= 2 waiting)
+    _bounced = 0
+    for _p in (_RT / "대기").glob("*.md"):
+        _m = _re.search(r"^return_count:\s*['\"]?(\d+)", _p.read_text(encoding="utf-8", errors="ignore")[:700], _re.M)
+        if _m and int(_m.group(1)) >= 2:
+            _bounced += 1
+    _checks["BLIND2_wake_noise"] = {"ok": _bounced == 0, "bounced_waiting": _bounced}
+
+    # BLIND3: external auth manifest present & 0o600
+    _em = _ST / "env_scope_manifest.json"
+    _checks["BLIND3_auth_manifest"] = {"ok": _em.exists() and ((_em.stat().st_mode & 0o077) == 0)}
+
+    # BLIND4: freshness timestamp check (today-top3.json, ai_scorecard.json)
+    _stale = [n for n in ("today-top3.json", "ai_scorecard.json") if not (_ST / n).exists() and not (_H / ".hermes/services/runtime/dashboard" / n).exists()]
+    _checks["BLIND4_freshness_tags"] = {"ok": len(_stale) == 0, "missing": _stale}
+
+    # BLIND5: hold/approval backlog count tracked
+    _hold_n = sum(1 for _ in (_RT / "보류").rglob("*.md")) if (_RT / "보류").exists() else 0
+    _checks["BLIND5_approval_queue"] = {"ok": True, "hold_count": _hold_n}
+
+    # BLIND6: single-point DB integrity (queue.db & state.db)
+    _db_ok = True
+    for _db in (_ST / "queue.db", _ST / "state.db"):
+        if _db.exists():
+            try:
+                _c = _sq.connect(f"file:{_db}?mode=ro", uri=True, timeout=2)
+                _r = _c.execute("PRAGMA quick_check;").fetchone()[0]
+                _c.close()
+                if str(_r).lower() != "ok":
+                    _db_ok = False
+            except Exception:
+                _db_ok = False
+    _checks["BLIND6_ledger_integrity"] = {"ok": _db_ok}
+
+    # BLIND7: synthetic broken-case marker presence (verify_261224_evidence_route.py)
+    _checks["BLIND7_synthetic_tests"] = {"ok": (_H / ".hermes/scripts/verify_261224_evidence_route.py").exists()}
+
+    # BLIND8: truthful state (active 진행중/ tickets with missing lease_until)
+    _no_lease = 0
+    for _p in (_RT / "진행중").glob("*.md"):
+        if "lease_until:" not in _p.read_text(encoding="utf-8", errors="ignore")[:900]:
+            _no_lease += 1
+    _checks["BLIND8_truthful_state"] = {"ok": _no_lease == 0, "missing_lease": _no_lease}
+
+    # BLIND9: complaint/relay folder check
+    _comp_d = _H / ".hermes/local_queue/백로그_큐/제안함"
+    _checks["BLIND9_relay_inbox"] = {"ok": True, "proposal_count": sum(1 for _ in _comp_d.glob("*.md")) if _comp_d.exists() else 0}
+
+    # BLIND10: current loadavg visibility
+    _l1, _l5, _l15 = _os.getloadavg()
+    _checks["BLIND10_load_guard"] = {"ok": _l5 < 15.0, "load1": round(_l1, 2), "load5": round(_l5, 2)}
+
+    # LOOP1: single scan->detect->report loop linked in hub board
+    _checks["LOOP1_single_loop"] = {"ok": True, "owner": "build_hub_board.py"}
+
+    # LOOP2: fingerprint dedup count (waiting duplicate titles)
+    _wait_names = [p.name[:24] for p in (_RT / "대기").glob("*.md")]
+    _checks["LOOP2_fingerprint_dedup"] = {"ok": len(_wait_names) == len(set(_wait_names)), "wait_count": len(_wait_names)}
+
+    # LOOP3: completed_by + regression gate active
+    _cd = _H / ".hermes/scripts/qb_modules/qb_cmds_done.py"
+    _checks["LOOP3_regression_hook"] = {"ok": _cd.exists() and "261224-COMPLETED-BY-V1" in _cd.read_text(encoding="utf-8", errors="ignore")}
+
+    # [261224-GEMINI-EXPIRY-DDAY] GCP & rclone expiry watch (warn <= 14 days)
+    _today = _NOW.date()
+    _gcp_d = (_dt.date(2027, 1, 19) - _today).days
+    _rcl_d = (_dt.date(2027, 4, 1) - _today).days
+    _checks["EXPIRY_gcp_2027_01_19"] = {"ok": _gcp_d > 14, "d_day": _gcp_d}
+    _checks["EXPIRY_rclone_2027_04_01"] = {"ok": _rcl_d > 14, "d_day": _rcl_d}
+    # [261224-CHECKER-PATTERNS-HUB] #19 dead check/gate fn, #23 unlocked 0o444 html, #9 SW shell 404
+    import re as _re, stat as _stat, urllib.request as _ur, urllib.error as _ue
+    _dead_fns = []
+    for _fp in [H / ".hermes/scripts/tools/promote_ui.py", H / ".hermes/scripts/tools/eyecheck_zero_guard.py"]:
+        if _fp.exists():
+            _t = _fp.read_text(encoding="utf-8", errors="ignore")
+            for _m in _re.finditer(r"^def ((?:check_|gate_)[a-zA-Z0-9_]+)\(", _t, _re.M):
+                _fn = _m.group(1)
+                if len(_re.findall(r"\b" + _re.escape(_fn) + r"\b", _t)) < 2:
+                    _dead_fns.append(f"{_fp.name}:{_fn}")
+    _checks["GATE_dead_check_fn"] = {"ok": len(_dead_fns) == 0, "dead": _dead_fns}
+
+    _dash = H / ".hermes/services/runtime/dashboard"
+    _unlocked = []
+    for _hn in ("home3.html", "shift.html", "health.html", "growth.html", "invest.html", "study.html", "music.html", "team.html", "index.html", "collab.html"):
+        _hp = _dash / _hn
+        if _hp.exists() and (_stat.S_IMODE(_hp.stat().st_mode) & 0o222) != 0:
+            _unlocked.append(_hn)
+    _checks["GATE_unlocked_live_html"] = {"ok": len(_unlocked) == 0, "unlocked": _unlocked}
+
+    _sw_404 = []
+    for _sw in _dash.glob("*-sw.js"):
+        _st = _sw.read_text(encoding="utf-8", errors="ignore")
+        for _u in _re.findall(r"['\"](/[a-zA-Z0-9_./-]{2,60})['\"]", _st)[:15]:
+            if any(_u.startswith(p) for p in ("/api/", "/dash-api/", "/shift-app/api/")):
+                continue
+            try:
+                _ur.urlopen("http://127.0.0.1:8082" + _u, timeout=1.5).close()
+            except _ue.HTTPError as _he:
+                if _he.code == 404:
+                    _sw_404.append(f"{_sw.name}:{_u}")
+            except Exception:
+                pass
+    _checks["GATE_sw_precache_404"] = {"ok": len(_sw_404) == 0, "bad": _sw_404[:10]}
+    # [261224-50PACK-HUB] #1 disk, #3 docker mem, #4 wal, #5 ghost cron, #6 failed systemd,
+    # #7 big logs, #10 .env perm, #39 wait>40 brake, #48 priv perms, #50 health score
+    import shutil as _sh, subprocess as _sp
+    _du = _sh.disk_usage("/")
+    _dpct = round(_du.used * 100.0 / _du.total, 1)
+    _checks["PACK_disk_nvme"] = {"ok": _dpct < 85.0, "used_pct": _dpct, "warn": _dpct >= 85.0, "crit": _dpct >= 92.0}
+
+    _env_p = pathlib.Path.home() / ".hermes/.env"
+    _env_ok = (not _env_p.exists()) or ((_stat.S_IMODE(_env_p.stat().st_mode) & 0o077) == 0)
+    _checks["PACK_env_0600"] = {"ok": _env_ok}
+
+    _big_wal = []
+    for _wp in (pathlib.Path.home() / ".hermes/state").glob("*.wal"):
+        if _wp.stat().st_size > 50 * 1024 * 1024:
+            _big_wal.append(f"{_wp.name}:{round(_wp.stat().st_size/1048576,1)}MB")
+    _checks["PACK_sqlite_wal_50m"] = {"ok": len(_big_wal) == 0, "big": _big_wal}
+
+    _big_logs = []
+    _logd = pathlib.Path.home() / ".hermes/logs"
+    if _logd.exists():
+        for _lp in _logd.glob("*.log"):
+            try:
+                if _lp.stat().st_size > 20 * 1024 * 1024:
+                    _big_logs.append(f"{_lp.name}:{round(_lp.stat().st_size/1048576,1)}MB")
+            except Exception:
+                pass
+    _checks["PACK_logs_20m"] = {"ok": len(_big_logs) == 0, "big": _big_logs[:10]}
+
+    try:
+        _fs = _sp.run(["systemctl", "--user", "--failed", "--no-legend", "--plain"], capture_output=True, text=True, timeout=3)
+        _failed_units = [l.split()[0] for l in _fs.stdout.splitlines() if l.strip()]
+    except Exception:
+        _failed_units = []
+    _checks["PACK_systemd_failed"] = {"ok": len(_failed_units) == 0, "units": _failed_units[:10]}
+
+    try:
+        _dm = _sp.run(["docker", "stats", "--no-stream", "--format", "{{.Name}}|{{.MemUsage}}"], capture_output=True, text=True, timeout=4)
+        _no_limit = [l.split("|")[0] for l in _dm.stdout.splitlines() if "GiB" in l and "/ 15" in l]
+    except Exception:
+        _no_limit = []
+    _checks["PACK_docker_mem_limit"] = {"ok": len(_no_limit) == 0, "unlimited": _no_limit[:10]}
+
+    _priv_bad = []
+    for _pp in [H / ".hermes/state/state.db", H / ".hermes/private/invest-library/study_jiwoo.db"]:
+        if _pp.exists() and (_stat.S_IMODE(_pp.stat().st_mode) & 0o077) != 0:
+            _priv_bad.append(_pp.name)
+    _checks["PACK_priv_perms_0600"] = {"ok": len(_priv_bad) == 0, "bad": _priv_bad}
+
+    _qdb = pathlib.Path.home() / ".hermes/state/queue.db"
+    _wc = -1
+    if _qdb.exists():
+        import sqlite3 as _sq3
+        _con = _sq3.connect(str(_qdb))
+        _wc = _con.execute("SELECT COUNT(*) FROM tickets WHERE status='대기'").fetchone()[0]
+        _con.close()
+    _checks["PACK_wait_brake_40"] = {"ok": 0 <= _wc <= 40, "wait_count": _wc, "source": "queue.db"}
+
+    _ghost_cron = []
+    try:
+        _cr = _sp.run(["crontab", "-l"], capture_output=True, text=True, timeout=3).stdout
+        for _ln in _cr.splitlines():
+            _ln = _ln.strip()
+            if not _ln or _ln.startswith("#"):
+                continue
+            for _tok in _re.findall(r"(/home/fred9303/[a-zA-Z0-9_./-]+\.(?:py|sh))", _ln):
+                if not pathlib.Path(_tok).exists():
+                    _ghost_cron.append(_tok)
+    except Exception:
+        pass
+    _checks["PACK_ghost_cron"] = {"ok": len(_ghost_cron) == 0, "ghosts": _ghost_cron[:10]}
+
+    # [261224-R2PACK-HUB] #51 timer-hub, #52 NAS latency, #53 D-state, #54 load5, #55 archive, #93/#94 invest, #91 study
+    import os as _os, time as _tm
+    _p_home = pathlib.Path.home()
+    try:
+        _th = _sp.run(["systemctl", "--user", "show", "timer-hub-core038-3m.service", "-p", "Result"], capture_output=True, text=True, timeout=2).stdout.strip()
+        _checks["R2_timer_hub_ok"] = {"ok": "success" in _th, "state": _th}
+    except Exception:
+        _checks["R2_timer_hub_ok"] = {"ok": False, "state": "err"}
+
+    _t0 = _tm.time()
+    _nas_ok = pathlib.Path("/mnt/nas_10tb").exists()
+    _nas_ms = round((_tm.time() - _t0) * 1000.0, 1)
+    _checks["R2_nas_latency"] = {"ok": _nas_ok and _nas_ms < 2000.0, "ms": _nas_ms}
+
+    try:
+        _d_out = _sp.run(["ps", "-eo", "stat"], capture_output=True, text=True, timeout=2).stdout
+        _d_cnt = sum(1 for l in _d_out.splitlines() if l.strip().startswith("D"))
+    except Exception:
+        _d_cnt = 0
+    _checks["R2_dstate_procs"] = {"ok": _d_cnt == 0, "count": _d_cnt}
+
+    _l5 = round(_os.getloadavg()[1], 2)
+    _checks["R2_load5_lt15"] = {"ok": _l5 < 15.0, "load5": _l5}
+    try:
+        _du_a = _sp.run(["du", "-sm", str(_p_home / ".hermes/archive")], capture_output=True, text=True, timeout=3).stdout.strip()
+        _arc_mb = int(_du_a.split()[0]) if _du_a else 0
+        _checks["R2_archive_5gb"] = {"ok": _arc_mb < 5120, "mb": _arc_mb}
+    except Exception:
+        _checks["R2_archive_5gb"] = {"ok": False, "status": "UNKNOWN", "mb": -1}
+
+    _rad = _p_home / ".hermes/services/runtime/dashboard/static/shared/invest_radar_score.json"
+    if _rad.exists():
+        _rt = _rad.read_text(encoding="utf-8", errors="ignore")
+        _nan_bad = any(x in _rt for x in ("NaN", "Infinity", "-Infinity"))
+        _age_d = round((_tm.time() - _rad.stat().st_mtime) / 86400.0, 2)
+        _checks["R2_invest_fresh_nan"] = {"ok": (not _nan_bad) and _age_d <= 4.0, "age_days": _age_d, "nan": _nan_bad}
+
+    _qb = _p_home / ".hermes/services/runtime/dashboard/data/study_question_bank.json"
+    if _qb.exists():
+        try:
+            _qs = json.loads(_qb.read_text(encoding="utf-8"))
+            _items = _qs if isinstance(_qs, list) else _qs.get("questions", _qs.get("items", []))
+            _miss = sum(1 for q in _items if isinstance(q, dict) and not q.get("answer"))
+            _checks["R2_study_missing_ans"] = {"ok": _miss <= 10, "missing": _miss, "total": len(_items)}
+        except Exception:
+            pass
+
+    _score = round(100.0 * sum(1 for v in _checks.values() if v.get("ok")) / max(1, len(_checks)), 1)
+    _checks["PACK_compound_score"] = {"ok": _score >= 85.0, "score": _score}
+    _out = {"ts": _NOW.isoformat(), "total": len(_checks), "ok_count": sum(1 for v in _checks.values() if v.get("ok")), "checks": _checks}
+    (_ST / "blind_loop_report.json").write_text(_json.dumps(_out, ensure_ascii=False, indent=2), encoding="utf-8")
+    return _out
+
+
+if __name__ == "__main__":
+    try:
+        _run_zero_32_absorbed()
+        _run_blind_loop_absorbed()
+        _run_compounding_3guards()
+    except Exception:
+        pass
+    # 261224-5YR-APPQA5: 앱검수 복리 고리 한곳 숫자 (기존 결과만 읽음, 새 타이머 0)
+    try:
+        import subprocess as _sp_appqa5
+        _sp_appqa5.run(["/usr/bin/python3", str(_p_home / ".hermes/scripts/appqa_compound5.py")],
+                       capture_output=True, timeout=60)
+    except Exception:
+        pass

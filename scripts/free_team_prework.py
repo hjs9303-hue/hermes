@@ -864,14 +864,14 @@ def main():
     limit_o = int(os.environ["FREE_TEAM_LIMIT_OPENROUTER"]) if os.environ.get("FREE_TEAM_LIMIT_OPENROUTER") else None
     keys, h, loop = load_env_keys(), load_health(), load_loop()
     new_late = scan_started(loop)
-    if os.getloadavg()[0] > LOAD_MAX and not dry:
+    if os.getloadavg()[1] > LOAD_MAX and not dry:  # 261224 GATEFIX: load5
         # 부하가 높아도 늦음 숫자는 남긴다. 호출만 쉬고 다음 주기에 앞줄부터 붙인다.
         cands_n = front_tickets("nvidia_team", loop)
-        rec={"at":now().isoformat(timespec="seconds"),"skipped_load":round(os.getloadavg()[0],2),
+        rec={"at":now().isoformat(timespec="seconds"),"skipped_load":round(os.getloadavg()[1],2),
              "candidates_nvidia":len(cands_n),"new_late_missed":new_late, **loop_summary(loop)}
         with METRICS_F.open("a",encoding="utf-8") as fh: fh.write(json.dumps(rec,ensure_ascii=False)+"\n")
         save_loop(loop)
-        print(f"free-team-skip: load {os.getloadavg()[0]:.2f} > {LOAD_MAX} 후보 {len(cands_n)} 늦음신규 {new_late}")
+        print(f"free-team-skip: load5 {os.getloadavg()[1]:.2f} > {LOAD_MAX} 후보 {len(cands_n)} 늦음신규 {new_late}")
         print(json.dumps(rec,ensure_ascii=False))
         return 0
     out = [run_team("nvidia_team", keys, h, limit_n, dry, loop),
@@ -883,7 +883,7 @@ def main():
             loop["totals"]["attempted"]+=r.get("attempted",0)
             loop["totals"]["attached"]+=r.get("attached",0)
             loop["totals"]["rate_limited"]+=r.get("rate_limited",0)
-        rec={"at":now().isoformat(timespec="seconds"),"load":round(os.getloadavg()[0],2),
+        rec={"at":now().isoformat(timespec="seconds"),"load":round(os.getloadavg()[1],2),
              "new_late_missed":new_late,"teams":[{k:v for k,v in r.items() if k!="results"} for r in out],
              **loop_summary(loop)}
         with METRICS_F.open("a",encoding="utf-8") as fh: fh.write(json.dumps(rec,ensure_ascii=False)+"\n")

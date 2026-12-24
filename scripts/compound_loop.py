@@ -458,7 +458,8 @@ def agent_scorecard(days: int = 14, verbose=True) -> str:
     last_seen = {}
     for p in _tickets(("완료",), max_age_days=days):
         meta, body = parse(p)
-        who = meta.get("claimed_by") or meta.get("owner") or "?"
+        # 261224-GEMINI-P1-3: 완료 실경로 completed_by 우선(성적표 루프 연결)
+        who = meta.get("completed_by") or meta.get("claimed_by") or meta.get("owner") or "?"
         if who in SYSTEM_ACTORS:
             who = "(이름 없음)"
         done[who] += 1

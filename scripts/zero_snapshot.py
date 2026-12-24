@@ -31,11 +31,6 @@ def restore(snap_path, dest):
     shutil.copy2(snap_path, dest)
     print(json.dumps({"ok": True, "restored": str(dest), "sha256": sha(dest)}, ensure_ascii=False)); return 0
 def main():
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     if len(sys.argv) >= 3 and sys.argv[1] == "snap": return snap(sys.argv[2])
     if len(sys.argv) >= 4 and sys.argv[1] == "restore": return restore(sys.argv[2], sys.argv[3])
     print("사용법: zero_snapshot.py snap <파일> | restore <스냅샷> <대상>"); return 2

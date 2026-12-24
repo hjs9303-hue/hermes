@@ -444,9 +444,34 @@ def publish(to, summary, source="muse"):
     try:
         if any(k in str(to).lower() for k in ("gemini", "all", "모두", "전체", "bridge")):
             _evf = _SSOT.get("events_file") or "/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl"
-            _ev_rec = {"id": msg_id, "ts": now, "source": source, "to": str(to), "summary": summary, "_from_team_bus": True}
-            with open(_evf, "a", encoding="utf-8") as _f:
-                _f.write(json.dumps(_ev_rec, ensure_ascii=False) + "\n")
+            # 261224-5YR-TOKEN-WASTE1: /events -> team_bus 미러 -> 여기서 다시 events 로 되쓰는 echo 가
+            # 같은 요약을 두 번 남겼다(20:15~21:15 원문+echo 같은요약 41쌍). 최근 180초 안에 같은
+            # 요약(공백·숫자 정규화)이 이미 있으면 echo 를 건너뛴다. 지문이 다르면 그대로 쓴다.
+            _dup = False
+            try:
+                import re as _re, time as _t
+                _norm = _re.sub(r"\s+", " ", _re.sub(r"\d+", "#", str(summary or ""))).strip()
+                _cut = _t.time() - 180
+                with open(_evf, encoding="utf-8", errors="ignore") as _rf:
+                    _rf.seek(0, 2)
+                    _sz = _rf.tell()
+                    _rf.seek(max(0, _sz - 120000))
+                    _lines = _rf.read().splitlines()
+                for _ln in reversed(_lines[-400:]):
+                    try:
+                        _o = json.loads(_ln)
+                    except Exception:
+                        continue
+                    _on = _re.sub(r"\s+", " ", _re.sub(r"\d+", "#", str(_o.get("summary") or ""))).strip()
+                    if _norm and _on and (_on == _norm or (len(_norm) >= 30 and (_on.startswith(_norm[:200]) or _norm.startswith(_on[:200])))):
+                        _dup = True
+                        break
+            except Exception:
+                _dup = False
+            if not _dup:
+                _ev_rec = {"id": msg_id, "ts": now, "source": source, "to": str(to), "summary": summary, "_from_team_bus": True}
+                with open(_evf, "a", encoding="utf-8") as _f:
+                    _f.write(json.dumps(_ev_rec, ensure_ascii=False) + "\n")
     except Exception:
         pass
     _pout = {"ok": True, "id": msg_id, "to": targets}
@@ -646,6 +671,7 @@ def escalate_stale_asks(min_age=ASK_UNANSWERED_SEC, limit=50):
     반환: 에스컬레이션한 질문 id 목록.
     """
     out = []
+    _st_cache = {}   # 261224 AI협업 점검: 질문마다 구독자 14명 judge 를 다시 돌려 46초 걸리던 것 → 1회만
     raw = redis("LRANGE", "team:ask:open", "0", str(int(limit) - 1))
     for qid in (raw.splitlines() if raw else []):
         if not qid.strip():
@@ -664,7 +690,11 @@ def escalate_stale_asks(min_age=ASK_UNANSWERED_SEC, limit=50):
         subs, t = subscribers(d.get("topic") or "")
         if not subs:
             continue
-        states = {w: _worker_state(w) for w in subs}
+        states = {}
+        for _w in subs:
+            if _w not in _st_cache:
+                _st_cache[_w] = _worker_state(_w)
+            states[_w] = _st_cache[_w]
         # 누구 하나라도 받을 수 있으면 그대로 둔다. 전원 휴먼/미확인일 때만 넘긴다.
         if any(st not in ("human", "unknown") for st in states.values()):
             continue
@@ -775,6 +805,41 @@ def auto_ack_stale_human(min_age=3600, limit=500):
     return out
 
 
+ASK_EXPIRE_HOURS = 24  # 261224 AI협업 점검: 24시간 넘게 답 없는 열린 질문 만료(적체 해소)
+
+
+def expire_stale_asks(max_age_hours=ASK_EXPIRE_HOURS):
+    """team:ask:open 목록을 훑어 닫힌 항목은 빼고, 오래(기본 24시간) 방치된 열린 질문은
+    status=expired 로 닫아 목록에서 뺀다. (261224 AI협업 점검: 목록 200칸 상한에 답변분·
+    오래된 질문이 쌓여 586건이 open 으로 적체되던 것 정리. 키 삭제 없음·0원)"""
+    out = []
+    now = time.time()
+    now_s = time.strftime("%F %T")
+    raw = redis("LRANGE", "team:ask:open", "0", "-1")
+    for qid in (raw.splitlines() if raw else []):
+        qid = qid.strip()
+        if not qid:
+            continue
+        d = _hgetall_dict("team:ask:" + qid)
+        if not d:
+            redis("LREM", "team:ask:open", "0", qid)
+            continue
+        st = d.get("status") or "open"
+        if st != "open":
+            redis("LREM", "team:ask:open", "0", qid)   # 답변·만료 등 닫힌 항목은 목록에서 정리
+            continue
+        try:
+            age = now - time.mktime(time.strptime(d.get("ts") or "", "%Y-%m-%d %H:%M:%S"))
+        except Exception:
+            continue
+        if age < float(max_age_hours) * 3600:
+            continue
+        redis("HSET", "team:ask:" + qid, "status", "expired", "expired_at", now_s)
+        redis("LREM", "team:ask:open", "0", qid)
+        out.append(qid)
+    return out
+
+
 def ask(topic, question, source="", ticket="", max_hops=ASK_MAX_HOPS):
     """토픽 구독자에게 질문하고 답장을 기다린다. 티켓당 max_hops 왕복 상한, 10분 중복 금지."""
     if _blocked(source):
@@ -877,6 +942,8 @@ def reply(qid, text, source=""):
     redis("LTRIM", "team:reply:" + qid, "0", "49")
     redis("HSET", "team:ask:" + qid, "status", "answered", "answered_at", now,
           "answered_by", source or "", "answer", txt[:500])
+    # 261224 AI협업 점검: 답변된 질문은 열린 목록에서 즉시 뺀다(200칸 상한을 답변분이 차지하던 문제)
+    redis("LREM", "team:ask:open", "0", qid)
     woken = []
     if asker:
         redis("PUBLISH", "q:team:wake:" + asker, json.dumps(rpayload, ensure_ascii=False))
@@ -1008,11 +1075,13 @@ def main():
         _auto = auto_ack_stale_human()
         r = {"ok": True, "auto_acked_human_stale": _auto, "auto_ack_count": len(_auto)}
     elif cmd in ("escalate-stale", "escalate_stale"):
+        _expired = expire_stale_asks()
         _recalled = recall_stale_asks()
         _ids = escalate_stale_asks()
         _acks = escalate_stale_acks()
         _auto = auto_ack_stale_human()
-        r = {"ok": True, "recalled": _recalled, "recalled_count": len(_recalled),
+        r = {"ok": True, "expired_count": len(_expired), "expired": _expired[:20],
+             "recalled": _recalled, "recalled_count": len(_recalled),
              "escalated": _ids, "count": len(_ids), "escalated_acks": _acks, "ack_count": len(_acks),
              "auto_acked_human_stale": _auto, "auto_ack_count": len(_auto)}
     else:

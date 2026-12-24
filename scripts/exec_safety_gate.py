@@ -18,6 +18,7 @@ cli:
 """
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -95,6 +96,19 @@ def check_command(cmd):
         m = re.search(pat, text, re.M)
         if m:
             reasons.append({"kind": "outbound", "why": why, "match": m.group(0)[:80]})
+    # 261223-ABSORB20A (#12): 삭제·발송·결제 앞 사람 승인 게이트(읽기 전용 명령은 면제)
+    # 롤백: HUMAN_APPROVAL_GATE_ENABLE=0 이면 이 사람 승인 관문만 끈다(기존 판정은 그대로)
+    if os.environ.get("HUMAN_APPROVAL_GATE_ENABLE", "1") != "0":
+        try:
+            import sys as _sys, os as _os
+            _td = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "tools")
+            if _td not in _sys.path: _sys.path.insert(0, _td)
+            import human_approval_gate as _hag
+            _h_ok, _h_why = _hag.check_command_approval(text)
+            if not _h_ok:
+                reasons.append({"kind": "human_approval", "why": _h_why, "match": ""})
+        except Exception:
+            pass
     return (len(reasons) == 0), reasons
 
 

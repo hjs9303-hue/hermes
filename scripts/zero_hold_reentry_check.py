@@ -16,7 +16,10 @@ def fm(t):
         while pos<len(t) and t[pos] in '\r\n': pos+=1
     return d
 def check(root):
-    hold=glob.glob(os.path.join(root,'보류','**','*.md'), recursive=True)
+    # 2026-12-24 구조개선1: 아카이브 보관함(_*, archive, 아카이브*)은 재유입이 아니다
+    hold=[x for x in glob.glob(os.path.join(root,'보류','**','*.md'), recursive=True)
+          if not any(seg.startswith('_') or seg in ('archive',) or seg.startswith('아카이브')
+                     for seg in os.path.relpath(x, os.path.join(root,'보류')).split(os.sep)[:-1])]
     bad_status=[]; no_reason=[]; ready_true_blocked=0; blocked=0; ready=0
     for p in glob.glob(os.path.join(root,'대기','*.md')):
         d=fm(open(p,encoding='utf-8',errors='ignore').read(8000))

@@ -125,6 +125,19 @@ def build():
         if _lost:
             print("FAIL 부분 원본이라 기존 DB를 지켰어요(%s)" % ", ".join("%s %d->%d" % (tb, _old_extra[tb], _new_extra[tb]) for tb in _lost))
             return -1
+    # 261224-SHIFTDB1: 재빌드가 users(사번·pat_offset) 표를 지우지 않게 기존 DB 에서 먼저 읽어 둔다
+    _users_old = []
+    if os.path.exists(DB):
+        try:
+            _uc = sqlite3.connect("file:%s?mode=ro" % DB, uri=True, timeout=15)
+            try:
+                _users_old = _uc.execute(
+                    "SELECT emp, name, office, jo, pat_offset, kind, num, pat_set, updated FROM users").fetchall()
+            except sqlite3.Error:
+                _users_old = []
+            _uc.close()
+        except sqlite3.Error:
+            _users_old = []
     con = sqlite3.connect(DB + ".tmp", timeout=15)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript("""
@@ -133,6 +146,8 @@ def build():
     DROP TABLE IF EXISTS pattern;
     DROP TABLE IF EXISTS overrides;
     DROP TABLE IF EXISTS plan2027;
+    CREATE TABLE IF NOT EXISTS users(emp TEXT PRIMARY KEY, name TEXT, office TEXT, jo TEXT,
+                     pat_offset INTEGER, kind TEXT, num INTEGER, pat_set INTEGER, updated REAL);
     CREATE TABLE dia(office TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL,
                      json TEXT NOT NULL, PRIMARY KEY(office, kind, n));
     CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -141,6 +156,9 @@ def build():
     CREATE TABLE overrides(date TEXT PRIMARY KEY, json TEXT NOT NULL);
     CREATE TABLE plan2027(date TEXT PRIMARY KEY, t TEXT, n INTEGER);
     """)
+    for _u in _users_old:
+        con.execute("INSERT OR REPLACE INTO users(emp,name,office,jo,pat_offset,kind,num,pat_set,updated)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)", _u)
     nd = 0
     for office, kinds in dia.items():
         if not isinstance(kinds, dict):

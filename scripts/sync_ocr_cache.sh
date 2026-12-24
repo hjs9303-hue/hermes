@@ -8,7 +8,7 @@ SRC="/home/fred9303/.hermes/ocr_extraction/unified_output"
 DST="/mnt/nas_10tb/hermes/01_부산교통공사_운전직/처리자료/OCR_캐시/unified_output"
 LOG="/home/fred9303/.hermes/logs/sync_ocr_cache.log"
 mkdir -p "$(dirname "$LOG")"
-LOAD1=$(awk '{print $1}' /proc/loadavg)
+LOAD1=$(awk '{print $2}' /proc/loadavg)  # 261224 GATEFIX: load5
 if awk -v l="$LOAD1" 'BEGIN { exit !(l >= 15) }'; then
   echo "$(date '+%F %T') 부하 $LOAD1 — 너무 높아서 미뤄요." >> "$LOG"
   exit 0

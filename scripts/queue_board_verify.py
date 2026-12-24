@@ -836,7 +836,7 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
 
     # 음악앱 단일 원본: 모듈·템플릿·라이브를 고쳤다고 보고하면 조립본=라이브여야 완료된다.
     _mf = str(files or "").strip() or str(meta.get("files", "") or "")
-    if any(x in _mf for x in ("music.html", "music_src/", "template.html")):
+    if any(x in _mf for x in ("music.html", "music_src/", "music_src/template.html")):
         try:
             _r = subprocess.run([sys.executable, os.path.expanduser("~/.hermes/scripts/music_sync_ok.py")],
                                 capture_output=True, text=True, timeout=120)
@@ -1322,7 +1322,7 @@ def derive_verify_cmd(title, body):
         if "stream" in low_u or "sse" in low_u:
             return ('python3 -c "import urllib.request; r=urllib.request.urlopen(%r, timeout=5); '
                     'assert r.status==200; r.close()"' % url)
-        return "curl -sf --retry 2 --retry-delay 2 --max-time 10 -o /dev/null " + url
+        return "curl -sf --retry 2 --max-time 10 -o /dev/null " + url
 
     def _is_get_route(route):
         """조회 길에 실제로 있는 주소인가. 261218-9972(제안 335): 보내기 전용
@@ -1918,19 +1918,25 @@ def pre_deploy_ui_gate_check(meta, files, body=""):
     except Exception:
         return True, ""
     missing = []
+    _rerun = []
+    _PY = "/home/fred9303/.hermes/venvs/ui-check/bin/python"
+    _GATE = "/home/fred9303/.hermes/scripts/pre_deploy_ui_gate.py"
+    _QA = "/home/fred9303/.hermes/scripts/app_deep_qa.py"
     for app_key, label in targets:
         ok, why, _ = _pdug.verify_receipt(app_key)
         if not ok:
-            missing.append(f"{label}({app_key}): {why}")
+            _why_short = str(why or "").split(" | 재실행:")[0]
+            missing.append(f"{label}({app_key}): {_why_short}")
+            if "게이트 통과 후 앱 정본 파일이 수정됨" in str(why or ""):
+                _rerun.append(f"{_PY} {_GATE} --app {app_key}")
+            else:
+                _rerun.append(f"{_PY} {_QA} {app_key} --force && {_PY} {_GATE} --app {app_key}")
     if not missing:
         return True, ""
     return False, ("배포 전 0원 UI 게이트 통과 영수증이 없습니다: "
                    + "; ".join(missing)
-                   + " — `/home/fred9303/.hermes/venvs/ui-check/bin/python "
-                   "/home/fred9303/.hermes/scripts/app_deep_qa.py <music|study|shift|collab|invest> --force && "
-                   "/home/fred9303/.hermes/venvs/ui-check/bin/python "
-                   "/home/fred9303/.hermes/scripts/pre_deploy_ui_gate.py --app <music|study|shift|collab|index>` "
-                   "두 검수를 순서대로 실행해 PASS 를 받으세요(261218-9932·제안714).")
+                   + " — 두 검수를 순서대로 실행해 PASS 를 받으세요(261218-9932·제안714)."
+                   + " | 재실행: " + " ; ".join(_rerun))
 
 
 # ---------- 스트림 무결성 게이트 (261217-78, connect-ai v0.5.7 '생성 멈춤 6원인' 흡수) ----------

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """실행팀(키링 1~5) 부스터 모드 관리 — 공용 규칙 `부스트모드_운영규칙.md` 연동 (2026-12-20).
 
-상태 파일: 공유/지표/부스터상태.json (키링 가족별 병렬 슬롯 상한 1~3)
+상태 파일: 공유/지표/부스터상태.json (키링 가족별 병렬 슬롯 상한 1~5)
 지시 형식(사내연락망 team_bus 메시지 본문):
   [부스트모드] keyring_4:3 지금
   [부스트모드] keyring_4:2 30분
@@ -10,7 +10,7 @@
   [부스트모드 상태]
 
 원칙
-- 1인 최대 3슬롯(본체 1 + 사이드 2), 전체 사이드 최대 10 — 하드 상한.
+- 1인 최대 5슬롯(본체 1 + 사이드 4), 전체 사이드 최대 20 — 하드 상한.
 - load_gate 가 차단(load>=6.5 또는 D>=3) 중이면 실제 유효 상한은 1로 내려간다(확장 보류).
 - 부스터 OFF/차단이면 유효 상한 1 — 1인 1티켓 복귀.
 - 261220 조건부 자동 부스터(auto_tick):
@@ -27,13 +27,13 @@ import json, os, re, sys, datetime, pathlib, time
 SHARED = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
 STATE = pathlib.Path(os.environ.get("BOOSTER_STATE_FILE") or (SHARED / "지표" / "부스터상태.json"))
 WINDOW = "21:00-24:00"
-MAX_PER_WORKER = 3          # 1인 하드 상한(본체+사이드)
-MAX_TOTAL_SIDES = 10        # 키링1~5 전체 사이드 상한(각 2개 × 5)
+MAX_PER_WORKER = 5          # 1인 하드 상한(본체+사이드) — 2026-12-24 지우님 지시 5병렬
+MAX_TOTAL_SIDES = 20        # 키링1~5 전체 사이드 상한(각 4개 × 5)
 BASES = ["keyring", "keyring_2", "keyring_3", "keyring_4", "keyring_5"]
 # 261221-N100-SVC-BOOSTER: 3슬롯 밴드 감속 + 45초 시차 (0 이면 즉시 OFF)
 BOOSTER_3SLOT_V1 = int(os.environ.get("BOOSTER_3SLOT_V1", "1") or 1)
 STAGGER_SEC = 45
-BAND_SLOTS = {"NORMAL": 3, "HIGH": 2, "SURGE": 1, "NIGHT_IO": 2}
+BAND_SLOTS = {"NORMAL": 5, "HIGH": 3, "SURGE": 1, "NIGHT_IO": 2}
 STAGGER_FILE = pathlib.Path(os.path.expanduser("~/.hermes/state/booster_stagger.json"))
 # 261220 조건부 자동 부스터 문턱값
 AUTO_ON_GROUPS = 20
@@ -48,7 +48,7 @@ _ALIAS = {"keyring_1": "keyring", "keyring1": "keyring", "keyring2": "keyring_2"
           "keyring3": "keyring_3", "keyring4": "keyring_4", "keyring5": "keyring_5",
           "키링": "keyring", "키링1": "keyring", "키링2": "keyring_2", "키링3": "keyring_3",
           "키링4": "keyring_4", "키링5": "keyring_5"}
-_SIDE_RE = re.compile(r"^(keyring(?:_[1-5])?)[_-]([1-3])$")
+_SIDE_RE = re.compile(r"^(keyring(?:_[1-5])?)[_-]([1-5])$")
 
 
 def _now():
@@ -167,8 +167,8 @@ def slot_folders(who):
     if not base:
         return [str(who)]
     if base == "keyring":
-        return ["keyring", "keyring_1_1", "keyring_1_2"]
-    return [base] + [f"{base}_{i}" for i in (1, 2)]
+        return ["keyring"] + [f"keyring_1_{i}" for i in (1, 2, 3, 4)]
+    return [base] + [f"{base}_{i}" for i in (1, 2, 3, 4)]
 
 
 def free_slot_name(who):
@@ -203,7 +203,7 @@ def _load_info():
     load1 = g.get("load1")
     if load1 is None:
         try:
-            load1 = float(os.getloadavg()[0])
+            load1 = float(os.getloadavg()[1])  # 261224 GATEFIX: load5
         except Exception:
             load1 = 0.0
     d_state = g.get("d_state")
@@ -261,7 +261,7 @@ def stagger_mark(who, now_ts=None):
 
 
 def effective_slot_limit(who=None, force=None):
-    """지금 이 일꾼의 실제 병렬 슬롯 상한(1~3).
+    """지금 이 일꾼의 실제 병렬 슬롯 상한(1~5).
     부스터 OFF · 키링 가족 아님 · load_gate 차단 → 1."""
     s = load()
     if who is None:

@@ -107,7 +107,7 @@ def etime_sec(s):
     if "-" in s: d, s = s.split("-",1); d=int(d)*86400
     p=[int(x) for x in s.split(":")]
     return d + (p[0]*3600+p[1]*60+p[2] if len(p)==3 else p[0]*60+p[1])
-load=os.getloadavg()[0]
+load=os.getloadavg()[1]  # 261224 GATEFIX: load5
 if load>_dyn_load_limit(15.0): warnings.append(f"부하 {load:.1f} (10 초과)")
 out=subprocess.run(["ps","-eo","pid,%cpu,etime,args","--sort=-%cpu"],capture_output=True,text=True, timeout=60).stdout.splitlines()[1:15]
 for line in out:

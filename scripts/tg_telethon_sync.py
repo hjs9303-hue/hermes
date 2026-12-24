@@ -10,9 +10,9 @@ NAS_RECENT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/tg_recent_93ch.
 
 def check_load():
     try:
-        l1 = os.getloadavg()[0]
-        if l1 >= 6.0:
-            print(f"LOAD_GUARD_SKIP: load1={l1:.2f} >= 6.0")
+        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+        if l1 >= 8.0:
+            print(f"LOAD_GUARD_SKIP: load5={l1:.2f} >= 8.0")
             sys.exit(0)
     except Exception:
         pass
@@ -101,9 +101,25 @@ async def run(args):
                     _rds.Redis(db=0, decode_responses=True, socket_connect_timeout=1).publish("tg:events", line.strip())
                 except Exception:
                     pass
+                try:
+                    if "/home/fred9303/.hermes/scripts" not in sys.path:
+                        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+                    from kv_state import record_collector_heartbeat
+                    record_collector_heartbeat("telegram", 1)
+                except Exception:
+                    pass
             except Exception:
                 pass
         print("TG_LISTEN_STARTED", flush=True)
+        try:
+            if "/home/fred9303/.hermes/scripts" not in sys.path:
+                sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+            from kv_state import record_collector_heartbeat
+            _fresh = os.path.exists(rt_local) and (time.time() - os.path.getmtime(rt_local)) < 26 * 3600
+            record_collector_heartbeat("telegram", 1 if _fresh else 0,
+                                       error=None if _fresh else "tg_realtime_stale")
+        except Exception:
+            pass
         await client.run_until_disconnected()
         return
 

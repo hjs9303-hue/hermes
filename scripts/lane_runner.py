@@ -37,7 +37,7 @@ for ln in open(ENV, encoding="utf-8", errors="replace"):
         keys[m.group(1)] = m.group(2).strip()
 lanes = [k for k in sorted(keys) if k != "NVIDIA_API_KEY"]
 
-load1 = os.getloadavg()[0]
+load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
 # 261221-49: 레인 상한을 부하 구간에 연동한다(lane_cap.py).
 #   <=6 전원(코어3 기준 적정 동시성 6) / 6~10 절반(3) / >10 0개(긴급 prio 0/1 은 선점 게이트가 통과)
 try:

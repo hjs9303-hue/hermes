@@ -32,7 +32,18 @@ if _SCRIPTS_DIR not in sys.path:
 
 
 def is_night_quiet(now_dt: datetime | None = None) -> bool:
-    """22:00~08:00 KST 야간 무음 구간 여부를 반환한다."""
+    """22:00~08:00 KST 야간 무음 구간 여부를 반환한다.
+
+    261224-GEM31: 교번 리듬 가드(state/shift_rhythm_guard.json)가 판단 가능하면
+    그 결과를 우선한다. SHIFT_RHYTHM_GUARD_V1=0 또는 교번 데이터 없음이면 기존 22~08 규칙.
+    """
+    try:
+        import shift_rhythm_guard as _srg
+        _res = _srg.is_quiet_now(now_dt)
+        if _res.get("decided"):
+            return bool(_res.get("in_quiet"))
+    except Exception:
+        pass
     dt = now_dt or datetime.now(KST)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=KST)

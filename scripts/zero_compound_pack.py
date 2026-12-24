@@ -5,7 +5,7 @@ import sys as _qdb_sys
 if "/home/fred9303/.hermes/scripts" not in _qdb_sys.path:
     _qdb_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
 import qdb_query
-import datetime, hashlib, json, os, re, time
+import datetime, hashlib, json, os, re, subprocess, time  # 261224 GATEFIX: 누락 import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -297,7 +297,7 @@ def auto_dynamic_dispatch() -> str:
     """0토큰 동적배치: 부하 여유 시 노는 자율 일꾼에게 대기(owner=any) 티켓을 충돌 없이 최대 6건 사전 배정"""
     try:
         import dynamic_load_limit as _dll
-        l1 = os.getloadavg()[0]
+        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
         lim = _dll.get_load_limit(15.0)
         if l1 >= lim * 0.85:
             return f"dyn=skip_load({l1:.1f}/{lim:.1f})"
@@ -581,7 +581,7 @@ def build_five_why_auto_diagnosis(apply_draft=True) -> str:
     """보류·취소 티켓을 0토큰으로 훑어 (패턴, 파일, 사유) 3회+ 반복 클러스터를 뽑고
     5-Why 진단 문서와 제안함 초안을 만든다. 외부 호출 0건."""
     try:
-        l1 = os.getloadavg()[0]
+        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
     except Exception:
         l1 = 0.0
     if l1 >= DIAG_LOAD_HARD:
@@ -806,7 +806,7 @@ if __name__ == "__main__":
     r_apps = check_family_apps_common_qa()
     r_live = measure_all_live_zero_token()
     try:
-        if os.getloadavg()[0] < 10.0:
+        if os.getloadavg()[1] < 10.0:  # 261224 GATEFIX: load5
             subprocess.run(["python3", str(HOME / ".hermes/scripts/zero_invest_ocr_batch.py")], timeout=12, capture_output=True)
     except Exception:
         pass
@@ -839,7 +839,7 @@ if __name__ == "__main__":
     # 261221-TB-ISO1: 공부/투자 4중 격리 검증 (load1<=12, rc7 이면 failures 기록)
     r_iso = "iso=skip"
     try:
-        if os.getloadavg()[0] <= 12.0:
+        if os.getloadavg()[1] <= 12.0:  # 261224 GATEFIX: load5
             import subprocess as _sp2
             _iso = _sp2.run(["python3", str(HOME / ".hermes/scripts/textbook_isolation_check.py")], timeout=20, capture_output=True, text=True)
             r_iso = "iso_rc=%d" % _iso.returncode

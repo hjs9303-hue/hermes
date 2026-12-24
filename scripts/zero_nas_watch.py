@@ -86,14 +86,4 @@ def main():
     return 0 if r["ok"] else 1
 
 if __name__ == "__main__":
-    import atexit as _zr_atexit, sys as _zr_sys
-    if "/home/fred9303/.hermes/scripts" not in _zr_sys.path:
-        _zr_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import record_collector_run as _record_collector_run
-    _zr_atexit.register(_record_collector_run, 'zero_nas_watch', 1, True)
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     sys.exit(main())

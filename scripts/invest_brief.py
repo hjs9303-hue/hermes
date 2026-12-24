@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ruff: noqa: E501  # 레거시 장문 한글 주석·문자열 줄길이(E501)만 제외 — F/E 치명 오류는 0건 유지
 """invest_brief.py — 투자앱 2/5: 아침 자산 브리핑 + 리스크 경보 (읽기 전용).
 
 - 시각 창: 매일 08:00~08:59 KST 에만 돈다(그 밖은 조용히 종료). --force 로 창 무시(시험용).
@@ -20,12 +21,14 @@ import math
 import os
 import subprocess
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 
 STATE_IN = os.path.expanduser("~/invest/invest_state.json")
 STATE_DIR = os.path.expanduser("~/.hermes/runtime/state")
 STATE_OUT = os.path.join(STATE_DIR, "invest_brief_state.json")
+HERMES_STATE_DIR = os.path.expanduser("~/.hermes/state")
+AI_BRIEF_JSON = os.path.join(HERMES_STATE_DIR, "invest_brief_ai.json")
+TODAY_FREE_AI_JSON = os.path.join(HERMES_STATE_DIR, "today_free_ai_brief.json")
 DASH_DIR = os.path.expanduser("~/.hermes/services/runtime/dashboard")
 MARKET_JSON = os.path.join(DASH_DIR, "invest_market.json")
 NEWS_JSON = os.path.join(DASH_DIR, "invest_news.json")
@@ -206,6 +209,59 @@ def build_lines(state, day, test_tag):
     return lines, alerts
 
 
+def _fallback_ai_3lines(lines, alerts):
+    """무료 API가 실패해도 브리핑이 비지 않도록 브리핑 원문에서 3줄을 결정적으로 고른다."""
+    out = []
+    for ln in lines:
+        s = str(ln).strip()
+        if not s or s.startswith("※") or s.startswith("🤖"):
+            continue
+        out.append(s)
+        if len(out) >= 3:
+            break
+    if alerts and len(out) < 3:
+        out.append("⚠️ 리스크 경보: " + alerts[0][2])
+    return "\n".join(out[:3])
+
+
+def build_ai_3lines(lines, alerts):
+    """Cerebras(gpt-oss-120b) 무료 3줄 요약. 실패하면 결정적 폴백. 반환: (문구, 출처)."""
+    fallback = _fallback_ai_3lines(lines, alerts)
+    src = "\n".join(str(x) for x in lines if isinstance(x, str) and not x.startswith("※") and not x.startswith("🤖"))
+    if alerts:
+        src += "\n리스크: " + " / ".join(a[2] for a in alerts[:3])
+    try:
+        from free_llm_helper import summarize_3lines_cerebras
+        out = summarize_3lines_cerebras(src[:1800])
+    except Exception as exc:
+        _ = str(exc)
+        out = ""
+    if isinstance(out, str) and out.strip():
+        return out.strip(), "cerebras"
+    return fallback, "fallback"
+
+
+def publish_ai_brief(ai_text, source, day):
+    """AI 3줄 요약을 state/invest_brief_ai.json에 쓰고, today_free_ai_brief.json에는 기존 summary를 보존한 채 합쳐 저장."""
+    now_iso = datetime.now(KST).isoformat(timespec="seconds")
+    rec = {"date": day, "ai_3lines": ai_text, "source": source, "generated_at": now_iso}
+    try:
+        save_json(AI_BRIEF_JSON, rec)
+    except Exception as exc:
+        print("AI_STATE_ERR", str(exc)[:120])
+    try:
+        cur = load_json(TODAY_FREE_AI_JSON, {})
+        if not isinstance(cur, dict):
+            cur = {}
+        cur["invest_brief_ai"] = ai_text
+        cur["invest_brief_ai_source"] = source
+        cur["invest_brief_ai_at"] = now_iso
+        save_json(TODAY_FREE_AI_JSON, cur)
+    except Exception as exc:
+        print("AI_MERGE_ERR", str(exc)[:120])
+    return rec
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="시각 창 무시(시험 발송, [시험] 표시)")
@@ -246,6 +302,7 @@ def main():
         return 0
 
     lines, alerts = build_lines(state, day, a.force)
+    ai_text, ai_source = build_ai_3lines(lines, alerts)
 
     # 리스크 알림: 하루 최대 5건, 심볼+사유 하루 1회
     sent_risks = st.get("risks") if st.get("risk_date") == day else {}
@@ -263,7 +320,16 @@ def main():
         sent_risks[key] = now.isoformat(timespec="seconds")
         count += 1
 
-    body = "\n".join(lines)
+    body_lines = list(lines)
+    footer = body_lines.pop() if body_lines and body_lines[-1].startswith("※") else ""
+    if footer:
+        body_lines.append("")
+        body_lines.append("🤖 AI 3줄 요약 (" + ai_source + "):")
+        for s in ai_text.splitlines()[:3]:
+            if s.strip():
+                body_lines.append("- " + s.strip().lstrip("-• ").strip())
+        body_lines.append(footer)
+    body = "\n".join(body_lines)
     if risk_lines:
         body += "\n\n⚠️ 리스크 경보 " + str(len(risk_lines)) + "건\n" + "\n".join("- " + r for r in risk_lines)
 
@@ -286,13 +352,161 @@ def main():
         return 1
 
     if not a.force:
+        publish_ai_brief(ai_text, ai_source, day)
+
+    # 08시 창에서만: 투자서재 1분 오디오·삼성전자 차트·요약북 PDF를 새로 만든다. 실패해도 브리핑은 계속.
+    audio_size = 0
+    try:
+        audio_size = make_invest_audio_edgetts()
+        print("AUDIO", audio_size)
+    except Exception as exc:
+        print("AUDIO_ERR", str(exc)[:120])
+    try:
+        print("CHART", render_candle_png_mplfinance())
+    except Exception as exc:
+        print("CHART_ERR", str(exc)[:120])
+    try:
+        print("PDF", build_fast_pdf_weasyprint())
+    except Exception as exc:
+        print("PDF_ERR", str(exc)[:120])
+
+    if not a.force:
         save_json(STATE_OUT, {
             "brief_date": day,
             "brief_at": now.isoformat(timespec="seconds"),
             "risk_date": day if risk_lines else st.get("risk_date", ""),
             "risks": sent_risks,
+            "ai_source": ai_source,
+            "audio_date": day if audio_size else st.get("audio_date", ""),
         })
     return 0
+
+
+def render_candle_png_mplfinance(ticker="005930.KS", out_path="/home/fred9303/.hermes/state/chart_005930.png"):
+    try:
+        import pathlib
+        import mplfinance as mpf
+        import yfinance as yf
+        df = yf.download(ticker, period="1mo", progress=False, auto_adjust=True)
+        if df is None or df.empty:
+            return False
+        if hasattr(df.columns, "levels"):
+            df.columns = df.columns.get_level_values(0)
+        mpf.plot(df, type="candle", volume=True, mav=(5, 20), style="yahoo", savefig=dict(fname=out_path, dpi=110))
+        out = pathlib.Path(out_path)
+        return out.exists() and out.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def build_fast_pdf_weasyprint(out_pdf="/home/fred9303/.hermes/state/invest_library_fast.pdf"):
+    try:
+        import json
+        import pathlib
+        import weasyprint
+        chs = json.loads(pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard/static/invest_library_chapters.json").read_text(encoding="utf-8"))
+        if isinstance(chs, dict):
+            chs = chs.get("chapters", [])
+        body = "".join(
+            f"<section style='page-break-inside:avoid;margin-bottom:14px;padding:10px;border:1px solid #e6decb;border-radius:8px;'><h3 style='margin:0 0 6px 0;'>{c.get('title','')}</h3><p style='margin:0;font-size:12px;color:#444;'>{' · '.join(c.get('core',[])[:3]) if isinstance(c.get('core'),list) else ''}</p></section>"
+            for c in chs
+        )
+        html = f"<html><head><meta charset='utf-8'><style>@page{{size:108mm 192mm;margin:8mm;}}body{{font-family:sans-serif;background:#faf7f0;color:#222;}}</style></head><body><h2>투자서재 78단원 요약북</h2>{body}</body></html>"
+        weasyprint.HTML(string=html).write_pdf(out_pdf)
+        try:
+            import pymupdf as fitz
+        except Exception:
+            import fitz
+        doc = fitz.open(out_pdf)
+        toc = []
+        for idx, c in enumerate(chs[:78]):
+            title = str(c.get("title", f"단원 {idx+1}"))[:50]
+            pg_num = min(idx // 5 + 1, len(doc))
+            toc.append([1, title, pg_num])
+        if toc:
+            doc.set_toc(toc)
+            doc.save(out_pdf + ".tmp")
+            doc.close()
+            pathlib.Path(out_pdf + ".tmp").replace(out_pdf)
+        else:
+            doc.close()
+        return pathlib.Path(out_pdf).stat().st_size
+    except Exception:
+        return 0
+
+
+def make_invest_audio_edgetts(text=None, out_mp3="/home/fred9303/.hermes/services/runtime/dashboard/static/audio/invest_today_brief.mp3"):
+    try:
+        import asyncio
+        import json
+        import pathlib
+        import edge_tts
+        out = pathlib.Path(out_mp3)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if not text:
+            chs = json.loads(pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard/static/invest_library_chapters.json").read_text(encoding="utf-8"))
+            if isinstance(chs, dict):
+                chs = chs.get("chapters", [])
+            c0 = chs[0] if chs else {"title": "투자서재", "core": ["오늘의 핵심 원칙을 복습해 보세요."]}
+            core = " ".join(c0.get("core", [])[:2]) if isinstance(c0.get("core"), list) else ""
+            text = f"오늘의 투자서재 1분 브리핑입니다. {c0.get('title','')}. {core}"
+        try:
+            asyncio.run(edge_tts.Communicate(text, "ko-KR-SunHiNeural").save(out_mp3))
+        except Exception:
+            pass
+        if out.exists() and out.stat().st_size > 0:
+            return out.stat().st_size
+        # edge-tts가 실패하거나 0바이트면 gTTS 폴백
+        try:
+            from gtts import gTTS
+            gTTS(text=text, lang="ko").save(out_mp3)
+        except Exception as exc:
+            _ = str(exc)
+        if out.exists() and out.stat().st_size > 0:
+            return out.stat().st_size
+        return 0
+    except Exception:
+        return 0
+
+
+def run_quant_backtest_numba():
+    try:
+        import json
+        import pathlib
+        import numpy as np
+        from scipy import stats
+
+        def _fast_mdd(prices):
+            peaks = np.maximum.accumulate(prices)
+            dds = (peaks - prices) / np.where(peaks > 0, peaks, 1.0)
+            return float(np.max(dds))
+
+        # 샘플 및 보유 지표 기반 검증 (numba는 NumPy 2.5 미지원이라 numpy2.5 벡터화로 대체)
+        arr1 = np.array([100.0, 105.0, 98.0, 110.0, 102.0, 118.0], dtype=np.float64)
+        arr2 = np.array([100.0, 104.0, 97.0, 109.0, 101.0, 116.0], dtype=np.float64)
+        mdd = float(_fast_mdd(arr1))
+        corr, _ = stats.pearsonr(arr1, arr2)
+        out = {"mdd_sample_pct": round(mdd * 100, 2), "sector_corr": round(float(corr), 4), "engine": "numpy2.5+scipy"}
+        pathlib.Path("/home/fred9303/.hermes/state/backtest_summary.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        return out
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def run_hypothesis_fuzz_check():
+    try:
+        from hypothesis import given, strategies as st, settings
+
+        @settings(max_examples=20)
+        @given(st.lists(st.floats(min_value=0.0, max_value=1e6, allow_nan=False, allow_infinity=False), min_size=1, max_size=20))
+        def _check_safe_avg(xs):
+            avg = sum(xs) / len(xs) if xs else 0.0
+            assert avg >= 0.0
+
+        _check_safe_avg()
+        return True
+    except Exception:
+        return False
 
 
 if __name__ == "__main__":

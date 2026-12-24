@@ -77,6 +77,31 @@ def parse_meta(p):
     return meta
 
 
+_ID_RE = re.compile(r'(\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)')
+
+
+def _stem(filename):
+    b = os.path.basename(str(filename))
+    return b[:-3] if b.endswith(".md") else b
+
+
+def _derive_id(filename):
+    """빈 id 를 파일명 키로 채운다 (261224-QDB-ID-BACKFILL)."""
+    m = _ID_RE.search(_stem(filename))
+    return m.group(1) if m else _stem(filename)
+
+
+def resolve_ids(rels):
+    """rel 목록 → {rel: id}. 파일명에서 뽑고, 겹치면 stem(파일명 전체)으로 구분."""
+    from collections import Counter
+    ids = {r: _derive_id(r) for r in rels}
+    cnt = Counter(ids.values())
+    for r, i in list(ids.items()):
+        if cnt[i] > 1:
+            ids[r] = _stem(r)
+    return ids
+
+
 def _is_ticket_file(p):
     return p.is_file() and ".bak" not in p.name and not p.name.startswith(".")
 
@@ -115,13 +140,15 @@ def iter_tickets(root):
                     yield "진행중", "진행중", sub.name, p
 
 
-def _row(folder, status, holder, p, m):
+def _row(folder, status, holder, p, m, id_override=""):
     try:
         mt = p.stat().st_mtime
     except Exception:
         mt = 0
-    return (f"{folder}/{holder + '/' if holder else ''}{p.name}",
-            m.get("id", ""), folder, status,
+    rel = f"{folder}/{holder + '/' if holder else ''}{p.name}"
+    _id = (m.get("id") or "").strip() or id_override or _derive_id(rel)
+    return (rel,
+            _id, folder, status,
             m.get("owner", ""),
             m.get("claimed_by", "") or (holder if folder == "진행중" else ""),
             m.get("priority", "") or m.get("prio", ""),
@@ -285,7 +312,11 @@ def autodep(root=DEFAULT_ROOT, dry_run=False):
 
 def sync(root=DEFAULT_ROOT, db=DB_PATH):
     sync_start = time.time()
-    rows = [_row(f, s, h, p, parse_meta(p)) for f, s, h, p in iter_tickets(root)]
+    _ents = list(iter_tickets(root))
+    _rels = [f"{f}/{h + '/' if h else ''}{p.name}" for f, s, h, p in _ents]
+    _ids = resolve_ids(_rels)
+    rows = [_row(f, s, h, p, parse_meta(p), id_override=_ids.get(f"{f}/{h + '/' if h else ''}{p.name}", ""))
+            for f, s, h, p in _ents]
     con = connect(db)
     try:
         old = {r[0]: r for r in con.execute(
@@ -333,8 +364,8 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
         con = connect(db)
         try:
             rel = str(rel_path)
-            tid = str(meta.get("id") or "").strip()
-            new = (rel, meta.get("id", ""), folder, folder,
+            tid = str(meta.get("id") or "").strip() or _derive_id(rel_path)
+            new = (rel, tid, folder, folder,
                    meta.get("owner", ""), meta.get("claimed_by", "") or holder,
                    meta.get("priority", "") or meta.get("prio", ""),
                    meta.get("title", ""), meta.get("stage", ""), meta.get("tier", ""),
@@ -429,10 +460,13 @@ def dedupe_events(db=DB_PATH, window=2.0):
 
 def folder_rows(root=DEFAULT_ROOT):
     rows = {}
-    for folder, status, holder, p in iter_tickets(Path(root)):
+    _ents = list(iter_tickets(Path(root)))
+    _rels = [f"{f}/{h + '/' if h else ''}{p.name}" for f, s, h, p in _ents]
+    _ids = resolve_ids(_rels)
+    for folder, status, holder, p in _ents:
         m = parse_meta(p)
         rel = f"{folder}/{holder + '/' if holder else ''}{p.name}"
-        rows[rel] = {"filename": rel, "id": m.get("id", ""), "folder": folder,
+        rows[rel] = {"filename": rel, "id": (m.get("id") or "").strip() or _ids.get(rel, ""), "folder": folder,
                      "status": status, "owner": m.get("owner", ""),
                      "claimed_by": m.get("claimed_by", "")
                      or (holder if folder == "진행중" else ""),

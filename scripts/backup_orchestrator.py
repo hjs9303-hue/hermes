@@ -29,9 +29,9 @@ def main():
         if ok_today(unit):
             log(f"ok {unit}"); continue
         waited = 0
-        while os.getloadavg()[0] > 15 and waited < 1200:
+        while os.getloadavg()[1] > 15 and waited < 1200:  # 261224 GATEFIX: load5
             time.sleep(60); waited += 60
-        log(f"retry {unit} load={os.getloadavg()[0]:.2f} prev={show(unit)}")
+        log(f"retry {unit} load5={os.getloadavg()[1]:.2f} prev={show(unit)}")
         r = subprocess.run(["systemctl","--user","start",unit+".service"],
                            capture_output=True, text=True, timeout=7500)
         d = show(unit)
@@ -53,8 +53,6 @@ def main():
         return 1
     log("orchestrator done all ok")
     return 0
-if __name__ == "__main__":
-    sys.exit(main())
 
 # === BACKUP_FLOCK_V1 (롤백: BACKUP_FLOCK_V1=0) ===
 def _acquire_backup_flock():
@@ -71,3 +69,6 @@ def _acquire_backup_flock():
         f.close()
         print('[flock] another backup_orchestrator is already running; exit 75')
         raise SystemExit(75)
+
+if __name__ == "__main__":
+    sys.exit(main())

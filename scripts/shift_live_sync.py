@@ -35,21 +35,6 @@ RAIN_MM = 10.0       # 시간당 10mm 이상 -> 호우 주의
 SNOW_CM = 1.0
 
 
-def _shift_core():
-    """261221-SHIFT-P3: 출퇴근 계산 단일 정본. SHIFT_SSOT_ENGINE=0 이면 None(기존 로컬 폴백)."""
-    if os.getenv("SHIFT_SSOT_ENGINE", "1") == "0":
-        return None
-    try:
-        import sys as _sys
-        _p = os.path.join(os.environ.get("SHIFT_REAL_HOME", "/home/fred9303"), ".hermes/shared/lib")
-        if _p not in _sys.path:
-            _sys.path.insert(0, _p)
-        import shift_commute_core as _core
-        return _core
-    except Exception:
-        return None
-
-
 def fetch(lat, lon):
     u = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
          "&hourly=temperature_2m,precipitation,weather_code,visibility,"
@@ -111,8 +96,7 @@ def verdict(now_idx, h):
 
 
 def main():
-    _c = _shift_core()
-    now = dt.datetime.now(_c.KST) if _c is not None else dt.datetime.now()
+    now = dt.datetime.now()
     now_key = now.strftime("%Y-%m-%dT%H:00")
     places, alerts = {}, []
     ok_count = 0

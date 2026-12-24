@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 import json, os, shutil, subprocess, sys, urllib.request
 def main():
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     load = os.getloadavg()
     mem = subprocess.check_output(["free", "-m"], text=True, timeout=60).splitlines()[1].split()
     disks = {p: {k: getattr(shutil.disk_usage(p), k)//(1024**3) for k in ("total","used","free")} for p in ("/", "/mnt/nas_10tb", "/mnt/nas_4tb") if os.path.exists(p)}

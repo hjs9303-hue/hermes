@@ -990,8 +990,15 @@ def verify_receipt(app: str, max_age_h: int = 24) -> tuple[bool, str, dict | Non
     if age > max_age_h * 3600:
         return False, f"배포 전 UI 게이트 영수증 만료({int(age // 3600)}시간 전)", rec
     cur_mt = app_src_mtime(app)
-    if cur_mt and float(rec.get("ts") or 0) < cur_mt - 1:
-        return False, "게이트 통과 후 앱 정본 파일이 수정됨 — pre_deploy_ui_gate.py 재실행 필요", rec
+    _stale = bool(cur_mt and float(rec.get("ts") or 0) < cur_mt - 1)
+    try:
+        rec["stale"] = _stale   # 제안795: 영수증 자체는 그대로 두고 판정만 표시(부작용 0)
+    except Exception:
+        pass
+    if _stale:
+        return False, ("게이트 통과 후 앱 정본 파일이 수정됨 — pre_deploy_ui_gate.py 재실행 필요"
+                       " | 재실행: /home/fred9303/.hermes/venvs/ui-check/bin/python "
+                       "/home/fred9303/.hermes/scripts/pre_deploy_ui_gate.py --app " + str(app)), rec
     return True, f"배포 전 UI 게이트 통과({rec.get('ts_str')})", rec
 
 
@@ -1058,6 +1065,10 @@ def _core_count():
 try:  # 20261221 갈래D: 임계값 정본 load_thresholds (6.0 = 코어3x2)
     import load_thresholds as _lt
     LOAD_GATE_MAX = float(_lt.RENDER_MAX)
+    try:  # 261224 GATEFIX: load5 기준이므로 정책 상한(load5_max, 기본 8.0)을 함께 본다
+        LOAD_GATE_MAX = max(LOAD_GATE_MAX, float((_lt.policy() or {}).get("load5_max") or 0))
+    except Exception:
+        pass
 except Exception:
     LOAD_GATE_MAX = float(_core_count() * 2)
 _GATE_LOCK_FP = None
@@ -1067,11 +1078,11 @@ def _gate_load_guard(wait_sec: float = 180.0) -> tuple[bool, str]:
     """(ok, why). 부하가 코어수 x2 를 넘으면 시작하지 않고, 동시 실행은 1개로 제한한다."""
     global _GATE_LOCK_FP
     try:
-        l1 = os.getloadavg()[0]
+        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
     except Exception:
         l1 = 0.0
     if l1 > LOAD_GATE_MAX:
-        return False, f"부하 높음: load1 {l1:.2f} > 상한 {LOAD_GATE_MAX:.1f} (코어수 x2) — 검수를 시작하지 않음"
+        return False, f"부하 높음: load5 {l1:.2f} > 상한 {LOAD_GATE_MAX:.1f} (정책 상한) — 검수를 시작하지 않음"
     try:
         import fcntl
         _GATE_LOCK_FP = open("/tmp/pre_deploy_ui_gate.flock", "w")

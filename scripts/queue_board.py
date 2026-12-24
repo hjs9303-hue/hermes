@@ -169,354 +169,10 @@ QUEUE_ADAPT_ABS_DAILY_PER_SOURCE = int(os.environ.get("QUEUE_ADAPT_ABS_DAILY_PER
 QUEUE_ADAPT_BURST_PER_HOUR = int(os.environ.get("QUEUE_ADAPT_BURST_PER_HOUR", "10"))
 ADAPT_GATE_LOG = Path.home() / ".hermes" / "state" / "adaptive_gate.jsonl"
 
-# 문자열 우선순위 → 숫자 (2026-12-11 수정: high/normal이 int() 실패로 99가 되던 버그)
-PRIORITY_MAP = {"urgent": 0, "highest": 0, "critical": 0, "긴급": 0, "최우선": 0, "p0": 0,
-                "high": 1, "상": 1, "p1": 1,
-                "중": 2, "p2": 2, "p3": 3,
-                "normal": 5, "medium": 5, "보통": 5,
-                "low": 9, "하": 9}  # 2026-12-22 C: P0/긴급=0 최우선, P1/상=1, P2/중=2 (옛 표기가 50으로 떨어지던 버그)
-
-
-def prio_value(raw, default=50):
-    """'high' → 1, 'normal' → 5, 'low' → 9, 숫자면 그대로. 모르는 값은 default."""
-    if raw is None:
-        return default
-    s = str(raw).strip().strip('"').strip("'").lower()
-    if not s:
-        return default
-    try:
-        return int(float(s))
-    except ValueError:
-        if re.match(r"^p\d+$", s):
-            return int(s[1:])
-        return PRIORITY_MAP.get(s, default)
-
-
-
-PRIO3 = (1, 2, 5)  # 상/중/하 (261221-CLS3-P1)
-
-
-def fold_priority(raw):
-    """기존 priority 표기 → 상/중/하 1/2/5. ticket_class_check.fold_priority와 같은 규칙.
-
-    상=1: 0/P0/1/P1/urgent/critical/highest/high/상
-    중=2: 2/3/P2/빈값/모르는 값 (신규 기본값)
-    하=5: 4/5/7/9/50/99/normal/medium/보통/low/하
-    값 1/2/5를 유지해 기존 게이트 문턱(prio>1 차단 등)은 바꾸지 않는다.
-    """
-    s = str(raw or "").strip().strip('"').strip("'").lower()
-    if s in ("", "2", "3", "p2", "중"):
-        return 2
-    if s in ("0", "p0", "1", "p1", "urgent", "critical", "highest", "high", "상", "긴급", "최우선"):
-        return 1
-    if s in ("4", "5", "7", "9", "50", "99", "normal", "medium", "보통", "low", "하"):
-        return 5
-    m = re.match(r"^p(\d)$", s)
-    if m:
-        return 1 if int(m.group(1)) <= 1 else 2
-    try:
-        n = int(float(s))
-    except ValueError:
-        return 2
-    return 1 if n <= 1 else (2 if n <= 3 else 5)
-
-
-def meta_prio(meta, default=50):
-    """티켓 머리말의 우선순위 — `priority` 가 없으면 `prio` 도 본다.
-
-    티켓마다 적는 이름이 달라서(priority / prio), 한쪽만 읽으면 전부 기본값(50)이 되어
-    '우선순위 높은 1건' 선택이 무력해진다 (261212-206 작업 중 발견).
-    """
-    base = None
-    for k in ("priority", "prio"):
-        v = meta.get(k)
-        if v is not None and str(v).strip() != "":
-            base = prio_value(v, default)
-            break
-    if base is None:
-        base = default
-    # 2026-12-22 C: 상(1)으로 접힌 티켓 안에서 옛 P0/긴급 원표기는 최우선(0)으로
-    # 살린다. 중/하로 내린 티켓(priority 2/5)은 원표기로 되살리지 않는다.
-    if base <= 1:
-        raw = str((meta or {}).get("priority_raw") or "").strip().strip('"').strip("'").lower()
-        if raw in ("0", "p0", "긴급", "최우선", "urgent", "critical", "highest"):
-            return 0
-    return base
-
-# ---------- 규모 태그 (2026-12-12 지우님 결정: 일 크기별 협업 규칙) ----------
-SIZE_WORDS = {"작음": "작음", "중간": "중간", "큼": "큼",
-              "small": "작음", "medium": "중간", "large": "큼"}
-
-
-def size_value(raw):
-    """'작음/중간/큼'(또는 small/medium/large) → 한글 규모. 모르면 ''(미지정)."""
-    return SIZE_WORDS.get(str(raw or "").strip().lower(), "")
-
-
-# ---------- 일의 4분면 동적 우선순위 (261216-51, 2026-12-18 pickle_2) ----------
-# 왜: 대기 정렬이 `priority` 숫자 하나뿐이라 "왜 지금 이것부터인가"(마감·재개 임박·
-#     반복 실패 복구·장애)가 순서에 드러나지 않았다. 일의 4분면(아이젠하워)으로
-#     긴급과 중요를 따로 재고, 같은 분면 안에서는 나이(aging)·규모로 동적 점수를 매긴다.
-#     · 기존 priority/prio 정수는 그대로 읽는다(호환). 모르는 값은 50(맨 뒤).
-#     · 안전장치(ready=false, resume_after, decision_owner, blocked_reason, wait_human,
-#       보류/취소 표시, 중복 사본·파일 잠금)는 이 계산에 섞지 않는다 — pick_next 의
-#       기존 거름망과 _claim_gate_block 이 그대로 거른다. 여기서는 '순서'만 정한다.
-#     · QUEUE_SORT=legacy 로 예전 정렬(우선순위 숫자·이름)을 그대로 재현한다(전후 비교용).
-QUAD_LABELS = {1: "긴급중요", 2: "중요여유", 3: "긴급단순", 4: "나중에"}
-QUAD_DEADLINE_SOON_H = 24.0    # 마감이 이 안쪽이면 긴급
-QUAD_RESUME_SOON_H = 3.0       # 다시 시작할 시각이 이 안쪽이면 긴급
-QUAD_ESCALATE_SOON_H = 12.0    # 에스컬레이션이 이 안쪽이면 긴급
-QUAD_AGING_FULL_H = 48.0       # 나이 보너스가 최대치로 차는 시간
-QUAD_URGENT_AT = 6             # 긴급 문턱 — 이 위여야 1분면(중요한 것) 또는 3분면(단순한 것)
-QUAD_IMPORTANT_AT = 3          # 중요 문턱
-QUAD_TROUBLE_RE = re.compile(
-    r"(장애|오류|에러|복구|긴급|차단|먹통|중단|깨짐|깨졌|안\s*됨|실패|누락|터짐|멈춤|불안정|위험|다운|죽었|손실)")
-QUAD_CORE_RE = re.compile(
-    r"(설계|구조|아키텍처|중장기|로드맵|체계|규칙화|파이프라인|엔진|통합|전략|기반)")
-QUAD_QUICK_RE = re.compile(
-    r"(정리|한\s*줄|1줄|빠른|간단|묶기|오타|문구|라벨|색|정렬|표시)")
-QUAD_BOSS_RE = re.compile(r"(지우님|승인|결재|지시)")
-QUAD_SIZE_PENALTY = {"작음": 0.0, "small": 0.0, "light": 0.0,
-                     "중간": 0.8, "medium": 0.8,
-                     "큼": 1.6, "large": 1.6, "xl": 1.6}
-
-
-def quad_sort_mode():
-    """대기 정렬 방식.
-
-    기본 quadrant(4분면) · QUEUE_SORT=legacy 면 예전 정렬 ·
-    QUEUE_SORT=score 면 0원 정수 스코어(simple_score) 정렬(261220-V3A).
-    """
-    m = str(os.environ.get("QUEUE_SORT") or "").strip().lower()
-    if m == "score":
-        return "score"
-    return "legacy" if m in ("legacy", "old", "prio", "priority", "off", "0", "false") else "quadrant"
-
-
-QSCORE_SIZE_BONUS = {"작음": 15, "small": 15, "light": 15,
-                     "중간": 5, "medium": 5, "보통": 5,
-                     "큼": -999, "large": -999, "xl": -999, "우산": -999}
-
-
-def simple_score(meta):
-    """261220-V3A: 0원 정수 스코어. 클수록 먼저 집는다.
-
-    score = impact*30 + unblocks*20 + size_bonus - retry_penalty*25
-      impact       P0/긴급=4 · P1/상=3 · P2/중=2 · 그 밖=1
-      unblocks     후속·자식 수(chain 의 '|any|' 꼬리 수, 상한 3)
-      size_bonus   light +15 · medium +5 · 큼·우산 -999(실행팀 선점 차단)
-      retry_penalty return_count + release_count
-    """
-    meta = meta or {}
-    prio = meta_prio(meta)
-    impact = 4 if prio <= 0 else (3 if prio <= 1 else (2 if prio <= 2 else 1))
-    unblocks = 0
-    raw = str(meta.get("unblocks") or "").strip()
-    if raw.isdigit():
-        unblocks = int(raw)
-    else:
-        chain = str(meta.get("chain") or "")
-        unblocks = len([x for x in chain.split("\n") if x.strip()])
-        kids = str(meta.get("children") or "")
-        if kids:
-            unblocks = max(unblocks, len([x for x in kids.split(",") if x.strip()]))
-    unblocks = min(3, max(0, unblocks))
-    size = str(meta.get("size") or meta.get("tier") or "").strip().lower()
-    bonus = QSCORE_SIZE_BONUS.get(size, 0)
-    penalty = _q_int(meta.get("return_count")) + _q_int(meta.get("release_count"))
-    return impact * 30 + unblocks * 20 + bonus - penalty * 25
-
-
-def _q_int(v, default=0):
-    try:
-        return int(float(str(v).strip()))
-    except Exception:
-        return default
-
-
-def _q_ts(raw):
-    """티켓 머리의 시각('2026-12-18', '2026-12-18 09:00', ISO+오프셋) → naive 현지 datetime."""
-    if raw is None:
-        return None
-    s = str(raw).strip().strip('"').strip("'")
-    if not s:
-        return None
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
-                "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt)
-        except ValueError:
-            continue
-    try:
-        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return d.astimezone().replace(tzinfo=None) if d.tzinfo else d
-
-
-def _q_id_date(tid):
-    """'261217-114' 처럼 번호 앞 여섯 자리에 만들어진 날짜가 있으면 그 날."""
-    m = re.match(r"^(\d{2})(\d{2})(\d{2})-", str(tid or ""))
-    if not m:
-        return None
-    try:
-        return datetime(2000 + int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    except ValueError:
-        return None
-
-
-def quad_age_hours(meta, mtime_h=None, now=None):
-    """티켓이 얼마나 묵었나(시간). 만든 시각 → 반납/배정/선점 시각 → 번호 날짜 → 파일 시각."""
-    now = now or datetime.now()
-    cands = []
-    for k in ("created", "returned_at", "assigned_at", "claimed_at"):
-        d = _q_ts((meta or {}).get(k))
-        if d:
-            cands.append(d)
-    d = _q_id_date((meta or {}).get("id"))
-    if d:
-        cands.append(d)
-    if cands:
-        return max(0.0, (now - min(cands)).total_seconds() / 3600.0)
-    if mtime_h is not None:
-        return max(0.0, float(mtime_h))
-    return 0.0
-
-
-def _q_est_minutes(meta):
-    """est('30분', '1시간 30분') → 분. 못 읽으면 0."""
-    try:
-        return int(_est_seconds(meta or {}) // 60)
-    except Exception:
-        return 0
-
-
-def quad_info(meta, body="", mtime_h=None, now=None):
-    """대기 티켓 1건을 4분면으로 분류하고 동적 점수를 낸다(읽기 전용, 부작용 없음).
-
-    반환: {q, label, urgent, important, age_h, dyn, score, why}
-      q        1 긴급중요 / 2 중요여유 / 3 긴급단순 / 4 나중에
-      score    작을수록 먼저 집는다 = q*100 + dyn
-      why      그 판정에 쓰인 근거(사람이 읽는 말)
-
-    판정 규칙(숫자는 위 상수)
-      긴급도 u = 우선순위 + 마감 임박 + 재개 임박 + 반복 반납/실패 + 에스컬레이션 + 제목의 장애 낱말
-      중요도 i = 우선순위 + 프로젝트 소속 + 지우님 지시 + 제목의 구조/설계 낱말
-      단순함 quick = 규모 '작음' 또는 est 30분 이내 또는 제목의 빠른손질 낱말
-      1 긴급중요: u>=6 이고 i>=3        (마감·재개 임박, 장애, 반복 실패 복구 + 중요한 일)
-      2 중요여유: i>=3                  (중요하지만 급하지 않다 — 구조·설계·중장기)
-      3 긴급단순: u>=6 또는 quick       (작고 빨리 끝나는 일, 급한 단순 건)
-      4 나중에  : 나머지 + 보류성(사람이 멈춰 둔 일)
-    낱말은 제목만 본다 — 본문에는 완료 양식('실패 모양' 등)이 늘 들어 있어 신호가 아니라 잡음이다.
-    """
-    meta = meta or {}
-    now = now or datetime.now()
-    prio = meta_prio(meta)
-    size = str(meta.get("size") or meta.get("tier") or "").strip().lower()
-    title = str(meta.get("title") or "")
-    est_min = _q_est_minutes(meta)
-    quick = (size in ("작음", "small", "light")) or (0 < est_min <= 30) or bool(QUAD_QUICK_RE.search(title))
-    why_u, why_i = [], []
-
-    u = 0                                    # 긴급도 — 지금 해야 하는 이유
-    if prio <= 0:
-        u += 8; why_u.append("prio0긴급")
-    elif prio <= 1:
-        u += 5; why_u.append("prio1")
-    elif prio <= 2:
-        u += 3; why_u.append("prio2")
-    elif prio <= 3:
-        u += 2; why_u.append("prio3")
-    elif prio <= 5:
-        u += 1
-    dl = _q_ts(meta.get("deadline") or meta.get("due") or meta.get("deadline_at") or meta.get("마감"))
-    if dl:
-        h = (dl - now).total_seconds() / 3600.0
-        if h <= 0:
-            u += 6; why_u.append("마감지남")
-        elif h <= QUAD_DEADLINE_SOON_H:
-            u += 4; why_u.append("마감%d시간전" % round(h))
-        elif h <= 72:
-            u += 2; why_u.append("마감%d일전" % round(h / 24.0))
-    rs = _q_ts(meta.get("resume_after"))
-    if rs:
-        h = (rs - now).total_seconds() / 3600.0
-        if 0 <= h <= QUAD_RESUME_SOON_H:
-            u += 3; why_u.append("재개%.0f시간후" % h)
-        elif h > 24:
-            u -= 1; why_u.append("재개%d일후" % round(h / 24.0))
-    rc = _q_int(meta.get("return_count")) + _q_int(meta.get("retry_count"))
-    if rc >= 2:
-        u += 3; why_u.append("반납%d회" % rc)
-    esc = _q_ts(meta.get("escalated_at"))
-    if esc and 0 <= (now - esc).total_seconds() / 3600.0 <= QUAD_ESCALATE_SOON_H:
-        u += 3; why_u.append("에스컬레이션")
-    if QUAD_TROUBLE_RE.search(title):
-        u += 3; why_u.append("장애낱말")
-
-    i = 0                                    # 중요도 — 해 두면 남는 것
-    if prio <= 0:
-        i += 5; why_i.append("prio0긴급")
-    elif prio <= 1:
-        i += 4; why_i.append("prio1")
-    elif prio <= 2:
-        i += 3; why_i.append("prio2")
-    elif prio <= 3:
-        i += 2; why_i.append("prio3")
-    elif prio <= 5:
-        i += 1
-    # 규모는 중요도가 아니라 '쓰는 시간'이다 — 중요도에 넣지 않고 점수(규모벌점)로만 쓴다.
-    if str(meta.get("parent") or "").strip() or str(meta.get("project") or "").strip():
-        i += 1
-    if str(meta.get("project_order") or "").strip():
-        i += 1
-    if QUAD_BOSS_RE.search(str(meta.get("source") or "")):
-        i += 2; why_i.append("지우님지시")
-    if QUAD_CORE_RE.search(title):
-        i += 2; why_i.append("핵심낱말")
-
-    # 보류성(사람이 멈춰 둔 것)은 순서상 '나중에'로 내린다 — 사유는 why 에 남긴다.
-    st = str(meta.get("status") or "").strip()
-    paused = ""
-    if st in ("보류", "취소"):
-        paused = "보류 표시(status: %s)" % st
-    elif str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes", "y"):
-        paused = "사람 답 대기(wait_human)"
-    elif str(meta.get("hq_hold") or "").strip():
-        paused = "보류(hq_hold)"
-
-    if paused:
-        q = 4; why = ["보류성: " + paused] + why_u
-    elif u >= QUAD_URGENT_AT and i >= QUAD_IMPORTANT_AT:
-        q = 1; why = why_u + why_i
-    elif i >= QUAD_IMPORTANT_AT:
-        q = 2; why = why_i + why_u
-    elif u >= QUAD_URGENT_AT or quick:
-        q = 3; why = why_u + ["빠른건" if quick else ""]
-    else:
-        q = 4; why = why_u + why_i
-    why = list(dict.fromkeys([w for w in why if w]))[:6]
-
-    age = quad_age_hours(meta, mtime_h, now)
-    size_pen = QUAD_SIZE_PENALTY.get(size, 0.4)
-    aging = min(age, QUAD_AGING_FULL_H) / QUAD_AGING_FULL_H * 2.5
-    dyn = -(u * 2.0 + i * 1.0) + size_pen - aging
-    return {"q": q, "label": QUAD_LABELS[q], "urgent": u, "important": i,
-            "age_h": round(age, 2), "dyn": round(dyn, 3),
-            "score": round(q * 100.0 + dyn, 3),
-            "simple_score": simple_score(meta),  # 261220-V3A: 0원 정수 스코어
-            "why": "·".join(why)}
-
-
-def order_key(meta, body="", mtime_h=None, name="", bias=0, mode=None):
-    """대기 티켓 정렬 키(작을수록 먼저). mode legacy 면 예전 그대로(우선순위 숫자·이름)."""
-    _m = mode or quad_sort_mode()
-    if _m == "legacy":
-        return (meta_prio(meta), bias, name)
-    if _m == "score":
-        # 스코어는 클수록 먼저 → 음수로 뒤집는다.
-        return (-simple_score(meta), bias, name)
-    return (quad_info(meta, body, mtime_h)["score"], bias, name)
+# 구조개선 4번 첫 분리(2026-12-24): 우선순위/4분면 계산군 -> qb_modules/qb_priority.py
+from qb_modules.qb_priority import (
+    PRIORITY_MAP, prio_value, PRIO3, fold_priority, meta_prio, SIZE_WORDS, size_value, QUAD_LABELS, QUAD_DEADLINE_SOON_H, QUAD_RESUME_SOON_H, QUAD_ESCALATE_SOON_H, QUAD_AGING_FULL_H, QUAD_URGENT_AT, QUAD_IMPORTANT_AT, QUAD_TROUBLE_RE, QUAD_CORE_RE, QUAD_QUICK_RE, QUAD_BOSS_RE, QUAD_SIZE_PENALTY, quad_sort_mode, QSCORE_SIZE_BONUS, simple_score, _q_int, _q_ts, _q_id_date, quad_age_hours, _est_seconds, _q_est_minutes, quad_info, order_key,
+)
 
 
 def cmd_dbself(a):
@@ -1518,18 +1174,7 @@ def done_files(root):
 
 
 
-def _est_seconds(meta):
-    """티켓 est(예: '30분', '1시간 30분')를 초로. 못 읽으면 0."""
-    est = (meta.get("est") or "").strip()
-    if not est:
-        return 0
-    h = 0
-    m = re.search(r"(\d+)\s*시간", est)
-    if m:
-        h = int(m.group(1))
-    m2 = re.search(r"(\d+)\s*분", est)
-    mins = int(m2.group(1)) if m2 else 0
-    return h * 3600 + mins * 60
+# _est_seconds: qb_modules/qb_priority.py 로 이동(위에서 재수출)
 
 
 
@@ -2726,11 +2371,52 @@ def _resolve_target_name(name):
     return ""
 
 
+def _is_new_file_ticket(meta):
+    """261224 제안862: 아직 없는 파일을 만드는 티켓이면 실재 확인을 건너뛴다."""
+    m = meta or {}
+    for k in ("new_file", "creates_file"):
+        v = str(m.get(k) or "").strip().strip('"').lower()
+        if v in ("true", "1", "yes", "y"):
+            return True
+    return False
+
+
+def _target_shorthand_candidates(x):
+    """261224 제안862: 줄임 경로 후보 — `.hermes/...` → `~/.hermes/...`, `~` → 홈."""
+    s = str(x or "").strip().strip('"').strip("'")
+    out = []
+    if not s:
+        return out
+    out.append(s)
+    if s.startswith(".hermes/") or s.startswith(".hermes\\"):
+        out.append(os.path.join(os.path.expanduser("~"), s))
+    if s.startswith("~"):
+        out.append(os.path.expanduser(s))
+    return out
+
+
+def _target_exists_any(x):
+    """줄임 경로 후보까지 포함해 실재 여부를 본다(261224 제안862)."""
+    for c in _target_shorthand_candidates(x):
+        try:
+            if os.path.exists(os.path.expanduser(c)) or os.path.exists(c):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _fix_target_files(dst, meta, body=None):
     """261218-개선2: claim 시 target_file 이 실재하는지 보고, 이름만 맞는 파일은 실제 경로로 보정한다.
-    못 찾으면 막지 않고 티켓에 한 줄 남긴다(grep -rl 로 찾으라는 안내)."""
+    못 찾으면 막지 않고 티켓에 한 줄 남긴다(grep -rl 로 찾으라는 안내).
+
+    261224 제안862: (a) 새 파일을 만드는 티켓(new_file/creates_file)은 실재 확인을 건너뛴다.
+                   (b) `.hermes/...`·`~/...` 줄임 경로를 홈 기준으로 풀어 본다.
+                   (c) 같은 실패 문구는 한 번만 남긴다(중복 로그 방지).
+    """
     fixed = {}
     missing = []
+    new_file_ticket = _is_new_file_ticket(meta)
     # 261223-FIX-GATE-ERR1: files/target_file 이 비어 있으면 본문 경로 또는 "auto"로 자동 보정.
     if not str((meta or {}).get("files") or "").strip() and not str((meta or {}).get("target_file") or "").strip():
         if not _is_readonly(meta or {}) and str((meta or {}).get("stage") or "").strip() not in ("검수", "선작업") \
@@ -2745,12 +2431,22 @@ def _fix_target_files(dst, meta, body=None):
         changed = False
         for x in parts:
             got = _resolve_target_name(x)
+            if not got:
+                # 261224 제안862: 줄임 경로(.hermes/..., ~/...)을 홈 기준으로 풀어 본다.
+                for c in _target_shorthand_candidates(x)[1:]:
+                    try:
+                        ce = os.path.expanduser(c)
+                    except OSError:
+                        continue
+                    if os.path.exists(ce):
+                        got = ce
+                        break
             if got and got != x:
                 new.append(got)
                 changed = True
             else:
                 new.append(x)
-                if not got and not os.path.exists(os.path.expanduser(x)) and not os.path.exists(x):
+                if not got and not _target_exists_any(x):
                     missing.append(x)
         if changed:
             fixed[key] = ", ".join(new)
@@ -2771,10 +2467,13 @@ def _fix_target_files(dst, meta, body=None):
             append_log(dst, "target_file 보정 — " + ", ".join("%s: %s" % (k, v) for k, v in fixed.items()))
         except Exception:
             pass
-    if missing:
+    if missing and not new_file_ticket:
         try:
-            append_log(dst, "target_file 실재 확인 실패: %s — grep -rl 로 실제 파일을 찾아 고치세요"
-                       % ", ".join(sorted(set(missing))[:5]))
+            _mline = "target_file 실재 확인 실패: %s — grep -rl 로 실제 파일을 찾아 고치세요" \
+                     % ", ".join(sorted(set(missing))[:5])
+            _cur_m, _cur_b = parse(dst)
+            if _mline not in (_cur_b or ""):
+                append_log(dst, _mline)
         except Exception:
             pass
     return fixed
@@ -3057,6 +2756,8 @@ def _clash_files(mine, busy):
     """261217-9908: _files_clash 와 같은 판정으로 겹치는 '내 쪽 파일' 목록을 돌려준다(안내용)."""
     hit = []
     for f in mine:
+        if str(f or "").strip().lower() == "auto":
+            continue
         nf = (f or "").replace("\\", "/")
         live = (nf == _LIVE_MUSIC or nf.endswith("/" + _LIVE_MUSIC))
         if live:
@@ -5111,17 +4812,21 @@ def _worker_available(who):
 def _return_lock_reason(meta, who=""):
     """AA025 반납잠금 판정 한 곳. claim 과 list 가 같은 함수를 쓴다.
 
-    반납 3회 이상 + owner any/빈값 → 담당 지정 전 선점 불가(RETURN_LOOP_LOCK).
-    gemini_auto 계열은 반납 1회 이상 티켓 재선점 금지(AUTO_RETURN_BLOCK).
-    빈 문자열이면 잠금 없음.
+    제안 799(1) 261224: 판정 본체는 qb_modules.qb_core 한 곳만 두고 여기서는 위임한다.
+    (전에는 이 파일이 rc>=2, qb_core 가 rc>=3+15분 쿨다운이라 목록과 선점 판정이 서로 달랐다.)
     """
+    try:
+        from qb_modules.qb_core import _return_lock_reason as _one
+        return _one(meta, who)
+    except Exception:
+        pass
     try:
         rc = int((meta or {}).get("return_count") or 0)
     except Exception:
         rc = 0
     own = str((meta or {}).get("owner") or "any").strip().lower()
     w = str(who or "").strip().lower()
-    if rc >= 2 and own in ("", "any"):
+    if rc >= 3 and own in ("", "any"):
         return f"RETURN_LOOP_LOCK: 반납 {rc}회 티켓은 담당자 지정(owner) 전에는 선점할 수 없습니다"
     if w in ("gemini_auto", "gemini_auto_2", "gemini_auto1", "gemini_auto2") and rc >= 1 and own != w:
         return f"AUTO_RETURN_BLOCK:{w}: 반납 {rc}회 티켓은 AUTO 재선점 금지입니다"
@@ -5360,6 +5065,16 @@ def _claim_gate_block(meta, root, body=None, who=None):
         if (not _own_explicit or _own_explicit in ("any", "미정", "none", "null")) and meta_prio(meta) > 0:
             return (f"LIGHT_TO_NVIDIA:{meta.get('id') or ''}: 가벼운 일(size/tier=light)은 엔비디아(nvidia/지원팀)로 배정합니다 — "
                     "키링은 우선순위 0·무겁거나 보통인 핵심만 맡습니다.")
+    # 261224-P0-STRUCT-NAS-QUEUE: pick_next 만 heavy 를 건너뛰고 claim --id 입구에는 게이트가 없어 우회됐다.
+    #   무료·저비용 실행 일꾼(keyring_3/4/5 파생 · gemini_auto · hermes · 무료팀)은 claim 입구에서도 tier=heavy 를 자동 스킵한다.
+    _heavy_skip = os.environ.get("QUEUE_HEAVY_AUTO_SKIP", "1") != "0"
+    _heavy_hit = (_w_norm.startswith(("keyring_3", "keyring_4", "keyring_5", "gemini_auto"))
+                  or _w_base in ("hermes", "nvidia_team", "openrouter_team"))
+    if _heavy_skip and _heavy_hit and str(meta.get("tier") or "").strip().lower() == "heavy":
+        _own_hv = str(meta.get("owner") or "").strip().lower()
+        if _own_hv != _w_norm and _own_hv != _w_base:
+            return (f"HEAVY_AUTO_SKIP:{meta.get('id') or ''}: tier=heavy 는 상위 담당(keyring_1/2·pickle·muse) 우선 — "
+                    "무료 일꾼 자동 스킵(고치는 법: 상위 담당이 잡거나 tier 를 낮추세요)")
     if _w_base == "keyring" and os.environ.get("QUEUE_SIX_PACK_GATE", "1") != "0" \
             and not _is_readonly(meta) \
             and str(meta.get("stage") or "").strip() not in ("검수", "선작업") \
@@ -6523,11 +6238,77 @@ def _done_dry_run(a):
                 bad.append("verify")
     except Exception as _e:
         say(f"  ⚠ 검증 오류: {_e}")
-    say(f"[미리보기 결과] {'완료 가능' if not bad else '고칠 것: ' + ', '.join(bad)} — 아무것도 옮기지 않았습니다(실제 완료는 --dry-run 없이)")
+    # 261224 제안794: 실제 done 이 추가로 거는 게이트 — 미리보기에서 건너뛴 것을 밝힌다.
+    _skipped_gates = ["run_all_gates(전역 품질 게이트)", "patch_verify_gate(대상 파일 실존·API 검증)",
+                      "done_exit_hard_gate(출구 하드 게이트)", "인용 증거 경로 실물 검증", "교훈 품질 검문"]
+    if getattr(a, "with_gates", False):
+        _skipped_gates = []
+        try:
+            _r = __import__("subprocess").run(["/usr/bin/python3", "/home/fred9303/.hermes/scripts/run_all_gates.py"],
+                                              capture_output=True, text=True, timeout=30)
+            say("  ✓ run_all_gates 통과" if _r.returncode == 0
+                else f"  ✗ run_all_gates 실패(rc={_r.returncode}): {(_r.stdout or _r.stderr).strip()[-200:]}")
+            if _r.returncode != 0:
+                bad.append("all_gates")
+        except Exception as _e:
+            say(f"  ⚠ run_all_gates 오류: {_e}")
+            bad.append("all_gates")
+        try:
+            import patch_verify_gate as _pvg
+            _okp, _rsp = _pvg.check_before_done(p, meta)
+            if _okp:
+                say("  ✓ patch_verify_gate 통과")
+            else:
+                say("  ✗ patch_verify_gate: " + "; ".join(str(x) for x in (_rsp or [])[:3]))
+                bad.append("patch_verify_gate")
+        except Exception as _e:
+            say(f"  ⚠ patch_verify_gate 오류: {_e}")
+        try:
+            import done_exit_hard_gate as _dehg
+            _okg, _msgs = _dehg.check_exit_hard_gate(a, p, meta)
+            if _okg:
+                say("  ✓ done_exit_hard_gate 통과")
+            else:
+                say("  ✗ done_exit_hard_gate: " + "; ".join(str(x) for x in (_msgs or [])[:3]))
+                bad.append("done_exit_hard_gate")
+        except Exception as _e:
+            say(f"  ⚠ done_exit_hard_gate 오류: {_e}")
+        try:
+            import qb_modules.qb_close as _qc
+            _lok, _lmiss, _llen = _qc._check_lesson_quality(body, a.summary or "")
+            if _lok:
+                say("  ✓ 교훈 품질 검문 통과")
+            else:
+                say(f"  ✗ 교훈 품질 검문: {', '.join(_lmiss or [])} (현재={_llen}자)")
+                bad.append("lesson")
+        except Exception as _e:
+            say(f"  ⚠ 교훈 품질 검문 오류: {_e}")
+        try:
+            import qb_modules.qb_close as _qc2
+            _ev_ok, _ev_bad = _qc2._check_cited_evidence_paths(_qc2, meta, body, summary=a.summary or "")
+            if _ev_ok:
+                say("  ✓ 인용 증거 경로 실물 검증 통과")
+            else:
+                say("  ✗ 인용 증거 경로 실물 검증: " + ", ".join(str(x) for x in (_ev_bad or [])[:3]))
+                bad.append("evidence_path")
+        except Exception as _e:
+            say(f"  ⚠ 인용 증거 경로 검증 오류: {_e}")
+    else:
+        say(f"  · 미리보기에서 건너뛴 게이트 {len(_skipped_gates)}종: " + ", ".join(_skipped_gates)
+            + " — 실제 완료 때는 이 게이트들이 추가로 막을 수 있습니다. (--with-gates 로 함께 검사)")
+    _tail_msg = ('완료 가능' if not bad else '고칠 것: ' + ', '.join(bad))
+    if not bad and _skipped_gates:
+        _tail_msg += f'(단, 건너뛴 게이트 {len(_skipped_gates)}종 미검사)'
+    say(f"[미리보기 결과] {_tail_msg} — 아무것도 옮기지 않았습니다(실제 완료는 --dry-run 없이)")
     return 0 if not bad else 1
 
 
 def cmd_done(a):
+    import subprocess as _sp
+    _g = _sp.run(['/usr/bin/python3', '/home/fred9303/.hermes/scripts/run_all_gates.py'], capture_output=True, text=True, timeout=20)
+    if _g.returncode != 0:
+        print(f"BLOCKED_BY_ALL_GATES: {_g.stdout} {_g.stderr}")
+        return 1
     # 261218 2번: 대시보드 화면/서버 티켓 완료 전 1초 HTTP 200 스모크 체크
     try:
         import urllib.request
@@ -6708,6 +6489,61 @@ def _report_block_to_team_bus(ticket_id, reason, who=""):
             pass
 
 
+
+def _id_from_filename(name):
+    """261224-제안791: 파일명에서 티켓 id 를 유도한다(티켓 id 꼴일 때만). 아니면 ''."""
+    stem = Path(str(name)).stem
+    if stem.startswith("auto_"):
+        stem = stem[5:]
+    if stem.startswith("."):
+        return ""
+    head = stem.split("_")[0].strip()
+    if re.match(r"^[0-9]{6,8}-[0-9A-Za-z]", head) or re.match(r"^제안승인-[0-9]+$", head) \
+            or re.match(r"^[0-9]{6,8}$", head):
+        return head
+    return ""
+
+
+def _repair_missing_id(p, root, dry=False):
+    """머리말에 id: 가 없으면 파일명에서 유도해 첫 머리말 블록에 넣는다. 넣은 id 또는 ''."""
+    try:
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+    if not txt.startswith("---"):
+        return ""
+    end = txt.find("\n---", 3)
+    if end < 0:
+        return ""
+    first = txt[3:end]
+    if re.search(r"(?m)^id:\s*\S", first):
+        return ""
+    guess = _id_from_filename(p.name)
+    if not guess:
+        return ""
+    if dry:
+        return guess
+    try:
+        bdir = Path(root) / "_backups" / ("normalize_id_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+        bdir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, bdir / p.name)
+    except Exception:
+        pass
+    _rest0 = txt[3:]
+    if _rest0.startswith("\n"):
+        _rest0 = _rest0[1:]
+    new_txt = "---\nid: " + guess + "\n" + _rest0
+    try:
+        p.write_text(new_txt, encoding="utf-8")
+        try:
+            _PARSE_CACHE.pop(str(p), None)
+        except Exception:
+            pass
+    except OSError:
+        return ""
+    return guess
+
+
 def cmd_normalize(a):
     """priority 3단계 정규화 (261221-CLS3-P1).
 
@@ -6723,6 +6559,7 @@ def cmd_normalize(a):
     _hold = [p for p in (root / "보류").rglob("*.md") if ".bak" not in p.name] if (root / "보류").is_dir() else []
     targets = pending_files(root) + active_files(root) + _hold
     changed, skipped_no_fm, transitions = [], [], {}
+    repaired_id = []
     backup_dir = None
     for p in targets:
         try:
@@ -6731,40 +6568,50 @@ def cmd_normalize(a):
             skipped_no_fm.append(p.name)
             continue
         if not meta.get("id"):
-            # id가 뒤쪽 머리말에만 있는 파일: 첫 머리말 priority만 제자리에서 접는다.
-            # (머리말 전체를 다시 쓰면 id·제목이 사라질 수 있어 건드리지 않는다)
-            try:
+            # 261224-제안791: 머리말에 id 가 없으면 파일명 stem 에서 유도해 넣는다(백업 후).
+            _rep = _repair_missing_id(p, root, dry)
+            if _rep:
+                say(f"[정리] {p.parent.name}/{p.name}: id 누락 -> {_rep} 복구")
+                repaired_id.append((p, _rep))
+                try:
+                    meta, body = parse(p)
+                except Exception:
+                    pass
+            if not meta.get("id"):
+              # id가 뒤쪽 머리말에만 있는 파일: 첫 머리말 priority만 제자리에서 접는다.
+              # (머리말 전체를 다시 쓰면 id·제목이 사라질 수 있어 건드리지 않는다)
+              try:
                 _txt = p.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+              except OSError:
                 skipped_no_fm.append(p.name)
                 continue
-            if not _txt.startswith("---") or _txt.find("\n---", 3) < 0:
+              if not _txt.startswith("---") or _txt.find("\n---", 3) < 0:
                 skipped_no_fm.append(p.name)
                 continue
-            _end0 = _txt.find("\n---", 3)
-            _first0 = _txt[3:_end0]
-            _m = re.search(r"^priority:\s*(.*)$", _first0, re.M)
-            if _m and _m.group(1).strip().strip('"').strip("'") in ("1", "2", "5"):
+              _end0 = _txt.find("\n---", 3)
+              _first0 = _txt[3:_end0]
+              _m = re.search(r"^priority:\s*(.*)$", _first0, re.M)
+              if _m and _m.group(1).strip().strip('"').strip("'") in ("1", "2", "5"):
                 skipped_no_fm.append(p.name)
                 continue
-            if _m:
+              if _m:
                 _raw0 = _m.group(1).strip().strip('"').strip("'")
                 _fold0 = fold_priority(_raw0)
                 _new_first = re.sub(r"^priority:\s*.*$",
                                     f'priority: {_fold0}\npriority_raw: "{_raw0}"',
                                     _first0, count=1, flags=re.M)
                 _new_txt = "---" + _new_first + _txt[_end0:]
-            else:
+              else:
                 _mp = re.search(r"^prio:\s*(.*)$", _first0, re.M) or \
                     re.search(r"^prio:\s*(.*)$", _txt[:8000], re.M) or \
                     re.search(r"^priority:\s*(.*)$", _txt[:8000], re.M)
                 _raw0 = _mp.group(1).strip().strip('"').strip("'") if _mp else ""
                 _fold0 = fold_priority(_raw0)
                 _new_txt = "---" + _first0.rstrip("\n") + f"\npriority: {_fold0}" + _txt[_end0:]
-            transitions[f"{_raw0 or '<빈값>'}->{_fold0}"] = \
+              transitions[f"{_raw0 or '<빈값>'}->{_fold0}"] = \
                 transitions.get(f"{_raw0 or '<빈값>'}->{_fold0}", 0) + 1
-            changed.append((p, _raw0 or None, _fold0))
-            if not dry:
+              changed.append((p, _raw0 or None, _fold0))
+              if not dry:
                 if backup_dir is None:
                     backup_dir = root / "_backups" / ("normalize_priority_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
                     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -6775,7 +6622,7 @@ def cmd_normalize(a):
                 if not _dest.exists():
                     shutil.copy2(p, _dest)
                 p.write_text(_new_txt, encoding="utf-8")
-            continue
+              continue
         raw = meta.get("priority")
         if raw is None or str(raw).strip() == "":
             raw = meta.get("prio")
@@ -7220,8 +7067,6 @@ def cmd_release(a):
         _report_block_to_team_bus(meta.get("id") or a.id,
                                   f"2회 연속 실패/반납 자동격리 — {(a.summary or '')[:200]}", who=who)
         _baton_exec_unlock(meta.get("id") or a.id)
-    if p.parent.parent.name == "진행중":
-        _quarantine_waiting_copies_of_id(root, str(meta.get("id") or a.id), "인수인계 후 대기 사본 정리")
         return 0
     prev = meta.get("claimed_by") or p.parent.name
     meta2 = {k: v for k, v in meta.items() if k != "resume_after"}
@@ -7260,8 +7105,8 @@ def cmd_release(a):
     _report_block_to_team_bus(meta.get("id") or a.id,
                               f"반납 — {(a.summary or _reason or '')[:200]}", who=who)
     _baton_exec_unlock(meta.get("id") or a.id)
-    if p.parent.parent.name == "진행중":
-        _quarantine_waiting_copies_of_id(root, str(meta.get("id") or a.id), "인수인계 후 대기 사본 정리")
+    # 2026-12-24: 반납은 티켓을 대기/ 로 옮기는 것이라 여기서 사본정리를 부르면
+    #   방금 반납한 정본을 보류_중복정리/ 로 격리해버린다(p 가 옛 진행중 경로라 조건도 참).
     return 0
 
 
@@ -7551,6 +7396,8 @@ def main():
                             help="완료 전에 검사(증거·문법·게이트·verify·다섯줄)만 미리 돌려 본다. 아무것도 옮기지 않는다.")
             sp.add_argument("--verify-baseline", dest="verify_baseline", default="",
                             help="전부터 있던 아는 실패 문구(; 구분). 실패가 이것뿐이면 경고로 낮춤(PROP-625)")
+            sp.add_argument("--with-gates", dest="with_gates", action="store_true",
+                            help="미리보기에서 느린 게이트(run_all_gates·patch_verify_gate·done_exit_hard_gate·교훈·증거경로)까지 실제처럼 평가한다(제안 794)")
         if name == "block":
             sp.add_argument("--reason", default="",
                             help="보류 이유 (세 칸 중 하나, --summary 로 대신해도 됨)")

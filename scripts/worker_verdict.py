@@ -31,7 +31,32 @@ STATUS_DIR = HERMES / "worker_status"
 STATE_DIR = HERMES / "state"
 DIRECTIVES = STATE_DIR / "worker_directives.json"
 QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
-EVENTS_PATH = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
+EVENTS_PATH = Path("/home/fred9303/.hermes/state/events.jsonl")
+
+
+def _resolve_events_path():
+    """261224 AI협업 점검: 10:50 로컬 경로 전환 뒤 state/events.jsonl 이 0바이트라
+    '알림 기록' 활동 근거가 사라졌다. 로컬에 내용이 있으면 로컬, 없으면 SSOT(NAS)로 돌린다."""
+    loc = Path("/home/fred9303/.hermes/state/events.jsonl")
+    try:
+        if loc.exists() and loc.stat().st_size > 0:
+            return loc
+    except OSError:
+        pass
+    try:
+        import json as _j
+        _cand = HERMES / "config/system_ssot.json"
+        if not _cand.exists():
+            _cand = Path("/home/fred9303/.hermes/config/system_ssot.json")
+        _p = _j.loads(_cand.read_text(encoding="utf-8")).get("events_file")
+        if _p and Path(_p).exists():
+            return Path(_p)
+    except Exception:
+        pass
+    return Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
+
+
+EVENTS_PATH = _resolve_events_path()
 KST = timezone(timedelta(hours=9))
 
 ACTIVE_MIN = 30      # 이 안이면 최근 활동

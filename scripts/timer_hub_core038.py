@@ -39,6 +39,7 @@ ITEMS = {
         "throttle": 240,
         "timeout": 180,
         "log_file": "modular_zero_auto_cron.log",
+        "ok_rcs": [0, 1],
     },
     "wait-cap-guard": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "wait_cap_guard.py")],
@@ -107,6 +108,13 @@ ITEMS = {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "task_failure_watch.py")],
         "throttle": 0,
         "timeout": 180,
+    },
+    "hold-drain": {  # 2026-12-24 구조개선1: 보류 재유입 자동 배수+검수
+        "cmd": ["/bin/bash", "-c", "/usr/bin/python3 " + str(SCRIPTS / "hold_to_two_state.py") + " --apply; /usr/bin/python3 " + str(SCRIPTS / "zero_hold_reentry_check.py")],
+        "throttle": 0,
+        "timeout": 180,
+        "log_file": "hold_drain.log",
+        "ok_rcs": [0, 1],
     },
     "folder-view-ready-watch": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "folder_view_ready_watch.py")],
@@ -185,6 +193,42 @@ ITEMS = {
         "throttle": 0,
         "timeout": 180,
     },
+    # 261224-HUBREG: 당일 구축 0토큰 파이프라인 상시 자동화 (DuckDB 허브 → Redis 1ms 요약)
+    "duckdb-polars-hub": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "duckdb_polars_hub.py")],
+        "throttle": 0,
+        "timeout": 180,
+        "log_file": "duckdb_polars_hub.log",
+    },
+    "redis-duckdb-sync": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "redis_duckdb_sync.py")],
+        "throttle": 0,
+        "timeout": 60,
+        "log_file": "redis_duckdb_sync.log",
+    },
+    # 261225 외부 파이프라인: 외부 유입(텔레그램/카페·스레드/메일) 3줄 요약 → pgvector·Meili 색인
+    "external-ingest-15m": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "external_ingest_pipeline.py"), "--mode=ingest"],
+        "throttle": 0,
+        "timeout": 180,
+        "log_file": "external_ingest_15m.log",
+        "ok_rcs": [0, 1],
+    },
+    # 261225 외부 파이프라인: Apprise 긴급 푸시(부교공 운전직·도커 Down·관심종목 급변/RSI)
+    "apprise-alert-pipe": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "apprise_alert_pipe.py")],
+        "throttle": 0,
+        "timeout": 120,
+        "log_file": "apprise_alert_pipe.log",
+    },
+    # 261225 외부 파이프라인: 제미나이_함 REPLY_* 회신 → 지원팀 핵심3선·티켓 초안(gemini_reply_triage.json)
+    "gemini-reply-triage": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "external_ingest_pipeline.py"), "--mode=gemini"],
+        "throttle": 3000,
+        "timeout": 240,
+        "log_file": "gemini_reply_triage.log",
+        "ok_rcs": [0, 1],
+    },
     # 1h bucket
     "hermes-compound-learning": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "investment/compound_learning_loop.py"), "run", "--limit", "500"],
@@ -226,6 +270,19 @@ ITEMS = {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "news_summary_daily.py"), "--today", "--force"],
         "throttle": 0,
         "timeout": 300,
+    },
+    # 261224-HUBREG: 도커 브리지 실측(매시간) · 도커 관제(스크립트 존재 시 실행)
+    "docker-bridge-sync": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "docker_bridge_sync.py")],
+        "throttle": 0,
+        "timeout": 300,
+        "log_file": "docker_bridge_sync.log",
+    },
+    "docker-ops-bridge": {
+        "cmd": ["/bin/bash", "-c", "f=" + str(SCRIPTS / "docker_ops_bridge.py") + "; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 \"$f\""],
+        "throttle": 0,
+        "timeout": 300,
+        "log_file": "docker_ops_bridge.log",
     },
     # daily bucket (once per day after min_hour)
     "hermes-dr-backup": {
@@ -300,6 +357,12 @@ ITEMS = {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "commute_audio_brief.py"), "--limit", "5"],
         "min_hour": 6,
         "timeout": 300,
+    },
+    "evid-gate-selftest": {  # 2026-12-24 구조개선3: 완료 게이트 합성시험 일일 회귀
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "evid_gate_selftest.py")],
+        "min_hour": 6,
+        "timeout": 180,
+        "log_file": "evid_gate_selftest.log",
     },
     "queue-board-recheck": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "queue_board.py"), "recheck", "--limit", "20"],
@@ -381,32 +444,86 @@ ITEMS = {
         "timeout": 180,
         "log_file": "session_precheck.log",
     },
+    # 261224-MERGE-CORE009: Absorbed from retired timer_hub_core009.py
+    "bridge-watchdog": {
+        "cmd": [str(HOME / ".local/bin/bridge_watchdog")],
+        "timeout": 120,
+    },
+    "service_watchdog": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "service_watchdog.py")],
+        "timeout": 120,
+    },
+    "hq-checks": {
+        "cmd": ["/usr/bin/flock", "-n", "-E", "0", "/tmp/hermes_heavy_cpu.flock", "/usr/bin/python3", str(SCRIPTS / "hq_check_all.py")],
+        "throttle": 900,
+        "timeout": 600,
+    },
+    "nightly-full-qa": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "nightly_full_qa.py"), "--label", "nightly"],
+        "timeout": 600,
+    },
+    "support-daily": {  # 261224-META-R2: zero-token-ops.timer 퇴역 뒤 고아가 된 hermes_support_daily(TOP3·제안함TOP5)를 기존 daily 허브로 회수
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "hermes_support_daily.py")],
+        "timeout": 180,
+        "log_file": "support_daily.log",
+    },
+    # 261224-HUBREG: 당일 신규 daily 파이프라인 4종
+    "invest-shadow-log": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "investment/invest_shadow_log.py")],
+        "min_hour": 7,
+        "timeout": 180,
+        "log_file": "invest_shadow_log.log",
+    },
+    "shift-3day-snapshot": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "shift_3day_snapshot.py")],
+        "min_hour": 5,
+        "timeout": 120,
+        "log_file": "shift_3day_snapshot.log",
+    },
+    "review-pack-pipeline": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "review_pack_pipeline.py")],
+        "min_hour": 19,
+        "timeout": 600,
+        "log_file": "review_pack_pipeline.log",
+    },
+    "restic-auto-drill": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "restic_auto_drill.py")],
+        "min_hour": 4,
+        "timeout": 600,
+        "log_file": "restic_auto_drill.log",
+    },
 }
 
 GROUPS = {
-    "3m": ["ticket-wake", "newspipe-tick", "inbox-watcher", "modular-zero-auto", "wait-cap-guard", "queue-bypass-guard", "funnel-watchdog"],
+    "3m": ["ticket-wake", "newspipe-tick", "inbox-watcher", "modular-zero-auto", "wait-cap-guard", "queue-bypass-guard", "funnel-watchdog", "bridge-watchdog", "service_watchdog"],
     "15m": [
         "zero-routines", "state-heal", "hermes-signal-generator", "hermes-news-repair",
         "support-lane", "zero-token-hub-15m",
-        "muse2-hot-index", "task-failure-watch", "folder-view-ready-watch", "core-mesh-check",
+        "muse2-hot-index", "task-failure-watch", "hold-drain", "folder-view-ready-watch", "core-mesh-check",
         "sync-ocr-cache", "queue-doc-journal", "model-health-watch", "idea-collect",
         "hermes-zero-token-runner", "workpack-attach", "app-health-api", "skill-usage-recorder",
-        "error-sentinel", "gemini-box-sync", "export-core-map-data", "queue-priority-norm", "build-hub-board",
+        "error-sentinel", "gemini-box-sync", "export-core-map-data", "queue-priority-norm", "build-hub-board", "hq-checks",
+        "duckdb-polars-hub", "redis-duckdb-sync",
+        "external-ingest-15m", "apprise-alert-pipe",
     ],
     "1h": [
         "hermes-compound-learning", "zero-token-hub-1h", "music-auto-meta-zero",
         "google-news-collector", "rss-knowledge-harvester", "gemini-design-to-tickets",
         "metrics-hourly", "news-summary-daily-hourly",
+        "docker-bridge-sync", "docker-ops-bridge",
+        "gemini-reply-triage",
     ],
     "daily": [
         "hermes-dr-backup", "nas-indexer", "autorun-zombie-cleanup", "cron-and-config-linter",
         "log-rotate-zero", "research-usage-rollup", "night-digest", "gitbap-zero-fetch", "shift-morning-brief",
-        "nightly-6app-qa", "commute-audio-brief", "queue-board-recheck", "staging-pipeline",
+        "nightly-6app-qa", "nightly-full-qa", "commute-audio-brief", "queue-board-recheck", "staging-pipeline",
         "inv-vr-band-alert", "inv-ipo-catalyst-calendar", "backup-protection-map",
         "invest-price-daily-refresh", "news-quality-check", "github-daily-watch",
         "backup-health-check", "backup-daily-report", "automation-failure-digest",
         "backup-visibility-qa", "evidence-sample-audit", "boot-ack-followup",
-        "daily-attendance-sessions",
+        "daily-attendance-sessions", "evid-gate-selftest",
+        "support-daily",
+        "invest-shadow-log", "shift-3day-snapshot", "review-pack-pipeline", "restic-auto-drill",
     ],
 }
 

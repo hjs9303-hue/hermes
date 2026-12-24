@@ -21,14 +21,22 @@ def mirror_path(p):
 
 def move_and_mirror(src, dst):
     src, dst = Path(src), Path(dst)
-    # 2026-12-22 보류 폐지 가드: 보류/ 행 이동은 대기/로 돌리고 막힘 사유를 남긴다.
-    if dst.parent.name == "보류":
-        dst = dst.parent.parent / "대기" / dst.name
+    # 2026-12-22 보류 폐지 가드 + 2026-12-24 구조개선1: 보류 하위폴더(선행대기·입구우회 등)
+    # 행 이동까지 대기/로 돌리고 ready=false+막힘 사유를 강제한다(하위폴더 우회 차단).
+    if "보류" in dst.parts:
+        _i = len(dst.parts) - 1 - dst.parts[::-1].index("보류")
+        dst = Path(*dst.parts[:_i]) / "대기" / dst.name
         try:
+            import re as _re
             _t = src.read_text(encoding="utf-8", errors="ignore")
-            _t2 = _t.replace('status: "보류"', 'status: "대기"').replace("status: 보류", 'status: "대기"')
-            if "blocked_reason:" not in _t2[:2000]:
-                _t2 = _t2.replace("---\n", '---\nblocked_reason: "보류 폐지 정책으로 대기 전환(2026-12-22)"\nready: "false"\n', 1)
+            _t2 = _t
+            for _k, _v in (("status", "대기"), ("ready", "false")):
+                if _re.search(rf"(?m)^{_k}:", _t2[:3000]):
+                    _t2 = _re.sub(rf"(?m)^{_k}:.*$", f'{_k}: "{_v}"', _t2, count=1)
+                elif _t2.startswith("---\n"):
+                    _t2 = _t2.replace("---\n", f'---\n{_k}: "{_v}"\n', 1)
+            if not _re.search(r'(?m)^blocked_reason:\s*"?[^"\s]', _t2[:3000]):
+                _t2 = _t2.replace("---\n", '---\nblocked_reason: "보류 폐지 정책으로 대기 전환(2026-12-24 구조개선1)"\n', 1)
             if _t2 != _t:
                 src.write_text(_t2, encoding="utf-8")
         except Exception:

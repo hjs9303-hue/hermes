@@ -4,7 +4,7 @@
 - 같은 앱 진행중이면 그 앱 티켓은 건너뛴다(한 파일 한 명)
 - 부하 10 초과면 무거운 신규 배치 중단, 1순위만 배치
 - 결과는 공유/lane_plan.json 에 기록"""
-import glob, json, os, re, time
+import glob, json, os, re, sys, time  # 261224 GATEFIX: 누락 import sys
 try:
     from dynamic_load_limit import get_load_limit as _dyn_load_limit
 except Exception:
@@ -85,7 +85,7 @@ if len(_waiting_now)<25:
         dst=os.path.join(Q,"대기",os.path.basename(p))
         if not os.path.exists(dst):
             open(dst,"w",encoding="utf-8").write(t); os.remove(p); promoted.append(os.path.basename(p))
-load=os.getloadavg()[0]
+load=os.getloadavg()[1]  # 261224 GATEFIX: load5
 cap=16 if load<5 else (8 if load<=15 else 0)
 prog=glob.glob(Q+"/진행중/**/*.md",recursive=True)
 busy_apps={app_of(os.path.basename(p)) for p in prog}-{None}
@@ -274,6 +274,15 @@ def _intentional_stop(p):
             _miss = [t for t in _toks if t.upper() not in _DU]
             if _miss:
                 return "선행 미완료 " + ",".join(_miss)[:60]
+    # 261224 배정게이트-1 (제안 846 승인): 대상 파일(선행 산출물)이 아직 없으면 배정을 미룬다.
+    # 새 파일을 만드는 티켓(creates_file=true)은 예외, 파일이 생기면 다음 스캔에서 자동 해제.
+    try:
+        import queue_gate_helpers as _qgh_art
+        _art_why = _qgh_art.target_artifact_missing(t)
+        if _art_why:
+            return _art_why
+    except Exception:
+        pass
     return ""
 
 

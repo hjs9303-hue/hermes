@@ -357,13 +357,14 @@ def reap_stale(root, ttl_sec=None):
                 nth = int(meta.get("return_count") or 0) + (0 if _blocked else 1)
                 # 2026-12-22 보류 폐지(구 261213-35 격리 유지): 보류/가 아니라
                 # 대기/에서 ready=false+blocked_reason으로 격리한다.
-                if nth >= 3:
+                _iso_n = int(os.environ.get("QUEUE_REAP_ISOLATE_N", "2") or 2)
+                if nth >= _iso_n:
                     dst = _prework_dst(root, meta, p.name)
                     _hv = _hold.values("", decision_owner=meta.get("decision_owner") or "총괄팀",
                                        resume_after=meta.get("resume_after") or _hold.default_resume()) if _hold else {}
                     upd = {"status": "대기", "ready": "false", "claimed_by": "", "reaped_from": prev,
                            "reclaim_asked_at": "",
-                           "blocked_reason": _blocked or "3회 반납 초과 — 선행 일 확인 필요",
+                           "blocked_reason": _blocked or ("2회 반복 회수 — 분해 필요(261224-P0-STRUCT-NAS-QUEUE)" if nth < 3 else "3회 반납 초과 — 선행 일 확인 필요"),
                            "decision_owner": _hv.get("decision_owner") or "총괄팀",
                            "resume_after": _hv.get("resume_after") or "", 
                            "return_count": str(nth), "returned_at": now_iso(),
@@ -1205,3 +1206,72 @@ def refresh_app_project_counts(root=None, app_root=None):
             updated.append("00_입구.md")
 
     return {"updated": updated, "totals": totals}
+
+
+# --- 261224 배정게이트-1 (제안 846 승인): 선행 산출물(대상 파일)이 아직 없을 때만 배정을 미룬다 ---
+# 규칙: target_file 이 있고 그 파일이 실재하지 않으면 배정 보류(사유 반환).
+#   예외 1) 새 파일을 만드는 티켓(creates_file/new_file = true/1/yes) → 미루지 않는다.
+#   예외 2) 파일이 생기면 다음 스캔에서 저절로 통과(자동 해제 — 티켓을 고치지 않는다).
+#   target_file 이 비어 있으면 이 검사는 아무것도 하지 않는다(과한 가드 금지).
+_ART_BASES = (
+    os.path.expanduser("~/.hermes"),
+    os.path.expanduser("~/.hermes/scripts"),
+    os.path.expanduser("~/.hermes/services/runtime/dashboard"),
+)
+
+def _art_head(txt):
+    t = txt or ""
+    m = re.match(r"(?s)^---\n(.*?)\n---", t)
+    return m.group(1) if m else t[:3000]
+
+def _art_exists(tf):
+    """경로 하나가 실재하는지 — 절대/상대 경로 후보 + 대시보드·스크립트에서 파일명 탐색(깊이 2)."""
+    tf = str(tf or "").strip().strip('"\'').strip('`')
+    if not tf:
+        return True
+    cands = [tf] if os.path.isabs(tf) else [os.path.join(b, tf) for b in _ART_BASES]
+    for c in cands:
+        try:
+            if os.path.exists(os.path.expanduser(c)):
+                return True
+        except OSError:
+            continue
+    base = os.path.basename(tf.rstrip("/"))
+    if not base or "/" in tf.rstrip("/"):
+        return False
+    roots = (os.path.expanduser("~/.hermes/services/runtime/dashboard"),
+             os.path.expanduser("~/.hermes/scripts"))
+    for r in roots:
+        try:
+            for dp, dn, fn in os.walk(r):
+                dn[:] = [x for x in dn if x not in (".git", "__pycache__", "node_modules", "backups", "_archive", "legacy_unused")]
+                if dp.count(os.sep) - r.count(os.sep) > 2:
+                    dn[:] = []
+                    continue
+                if base in fn:
+                    return True
+        except OSError:
+            continue
+    return False
+
+def target_artifact_missing(txt):
+    """target_file 미실재 → 미룸 사유 문자열. 배정 가능하면 "".
+    target_file 이 쉼표 목록이면 하나라도 실재하면 통과. 파일명만 적힌 경우 이름으로 찾는다."""
+    head = _art_head(txt)
+    mt = re.search(r'(?m)^target_file:[ \t]*"?([^"\n]*)"?[ \t]*$', head)
+    if not mt:
+        return ""
+    raw = mt.group(1).strip().strip('"\'')
+    if not raw or raw.lower() in ("none", "null", "-", "auto", "미정", "없음"):
+        return ""
+    mc = re.search(r'(?m)^(creates_file|new_file):[ \t]*"?(true|1|yes|y)"?[ \t]*$', head, re.I)
+    if mc:
+        return ""
+    toks = [x.strip().strip('"\'').strip('`') for x in raw.split(",") if x.strip()]
+    toks = [x for x in toks if x and x.lower() not in ("none", "null", "-", "auto", "미정", "없음")]
+    if not toks:
+        return ""
+    for tk in toks:
+        if _art_exists(tk):
+            return ""
+    return "대상 파일 미생성 " + os.path.basename(toks[0].rstrip("/"))[:60]

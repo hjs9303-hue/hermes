@@ -271,7 +271,7 @@ except Exception as _e:
 
 # ---------- 7) 부하 10 초과면 새 선작업 0건 ----------
 LOAD_MAX = float(os.environ.get('QUEUE_PREWORK_LOAD_MAX', '10'))
-load1 = os.getloadavg()[0]
+load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
 if load1 > LOAD_MAX:
     print('prework-load-skip: load %.2f > %.1f — 선작업 생성 0건' % (load1, LOAD_MAX))
     raise SystemExit

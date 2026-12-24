@@ -1,3 +1,4 @@
+import subprocess
 #!/usr/bin/env python3
 """N100 상시 관제 창구 데몬 v2 (0토큰 3종 팩트 + 가짜 working 분리 + 무료 Gemini Flash 1~2초 대화)."""
 import json

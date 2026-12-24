@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 DATA = os.path.expanduser("~/.hermes/services/runtime/dashboard/data")
 YTDLP = os.path.expanduser("~/.hermes/hermes-agent/.venv/bin/yt-dlp")
+# 261224-DOCKER-BRIDGE: bgutil-provider(도커 :4416) POT 제공자 직결
+BGUTIL_EXTRACTOR = "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"
 ALLOWED = {"Mnet TV", "Mnet K-POP", "M2"}
 BAD = re.compile(r"예고|티저|teaser|하이라이트|highlight|몰아보기|모아보기|인터뷰|비하인드|메이킹|리액션|reaction|직캠|fancam|가사|lyrics|audio only|official audio|뮤직비디오|official mv|음원 공개|스포일러|shorts|#shorts|1시간|선공개|첫만남|피처링군단|binge|focus|모음|미공개|탈락자|심사|평가전|예선|오디션|지원자", re.I)
 STAGE_HINT = re.compile(r"무대|공연|본선|세미|파이널|final|결승|미션|배틀|싸이퍼|cypher|디스|풀버전|full ver|♬|@|ep\.?\s*\d+|\d+회", re.I)
@@ -64,6 +66,7 @@ def parse_artist_song(title):
 def search(query, n=40):
     try:
         r = subprocess.run([YTDLP, "--flat-playlist", "--dump-json", "--no-warnings",
+                            "--extractor-args", BGUTIL_EXTRACTOR,
                             f"ytsearch{n}:{query}"], capture_output=True, text=True, timeout=55)
         # 261220-1751A: 검색 실패와 빈 결과를 가른다 (실패=None)
         if r.returncode != 0:

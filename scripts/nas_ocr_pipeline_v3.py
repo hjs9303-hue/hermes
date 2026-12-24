@@ -631,11 +631,6 @@ def get_stats() -> dict:
 
 
 if __name__ == '__main__':
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     mode = sys.argv[1] if len(sys.argv) > 1 else 'all'
     if mode == 'all':
         res = run_batch()
