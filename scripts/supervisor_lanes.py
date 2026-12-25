@@ -86,7 +86,12 @@ if len(_waiting_now)<25:
         if not os.path.exists(dst):
             open(dst,"w",encoding="utf-8").write(t); os.remove(p); promoted.append(os.path.basename(p))
 load=os.getloadavg()[1]  # 261224 GATEFIX: load5
-cap=16 if load<5 else (8 if load<=15 else 0)
+try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
+    import load_thresholds as _LT_RELIC
+except Exception:
+    class _LT_RELIC:
+        LANE_FULL_MAX, LANE_HALF_MAX = 22.0, 28.0
+cap=16 if load<_LT_RELIC.LANE_FULL_MAX else (8 if load<=_LT_RELIC.LANE_HALF_MAX else 0)
 prog=glob.glob(Q+"/진행중/**/*.md",recursive=True)
 busy_apps={app_of(os.path.basename(p)) for p in prog}-{None}
 holders={os.path.basename(os.path.dirname(p)) for p in prog}
@@ -168,6 +173,22 @@ def _done_ids_big():
                     ids.add(mm.group(1).strip().upper())
             except OSError as _io_exc:
                 print(f"[io_warn] {_io_exc}", file=sys.stderr)
+    # 2026-12-25 keyring_4: 아카이브로 내려간 티켓도 완료로 센다(선행 미완료 오판 방지)
+    for _an in ("아카이브_통합됨", "_archive_261225_cleanup", "_archive_dup_261225", "_archive_stale_261225", "아카이브", "아카이브_보류정리", "완료_아카이브", "_아카이브"):
+        for _f in glob.glob(Q + "/" + _an + "/**/*.md", recursive=True):
+            _n = os.path.basename(_f)
+            if ".bak" in _n or _n.startswith("."):
+                continue
+            _m = re.match(r"^(?:auto_)?([0-9]{6}-[0-9A-Za-z]+(?:_[0-9A-Za-z]+)?)_", _n)
+            if _m:
+                ids.add(_m.group(1).upper()); continue
+            try:
+                _head = open(_f, encoding="utf-8", errors="replace").read(600)
+                _mm = re.search(r'(?m)^id:\s*"?([^"\n]+)"?', _head)
+                if _mm:
+                    ids.add(_mm.group(1).strip().upper())
+            except OSError:
+                pass
     _DONE_IDS_CACHE = ids
     return ids
 
@@ -226,6 +247,23 @@ def _active_file_targets():
     return used
 
 
+def _ready_false_legit(head):
+    """261225: ready:false라도 not_ready_reason·depends_on·status:split 등 차단 사유가 있어야 '진짜 의도 멈춤'.
+    사유가 전혀 없는 고아 ready:false는 차단으로 오인하지 않는다(auto_queue_self_heal 정교화 기준).
+    """
+    if re.search(r'^not_ready_reason:\s*"?\S', head, re.M): return True
+    md = re.search(r'^depends_on:\s*(.+)$', head, re.M)
+    if md and md.group(1).strip().strip('"') not in ('', '[]', 'none', 'null'): return True
+    if re.search(r'^status:\s*"?split"?\s*$', head, re.M | re.I): return True
+    for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by", "decision_owner", "resume_after", "fail_reason"):
+        mk = re.search(r'^%s:\s*(.+)$' % k, head, re.M)
+        if mk and mk.group(1).strip().strip('"') not in ('', 'none', 'null'): return True
+    if re.search(r'^wait_human:\s*"?(yes|true|1|y)', head, re.M | re.I): return True
+    mn = re.search(r'^no_reclaim:\s*"?(.+)$', head, re.M)
+    if mn and mn.group(1).strip().strip('"') not in ('', '0', 'false', 'no', 'n'): return True
+    return False
+
+
 def _intentional_stop(p):
     """261217-142: 의도 멈춤 티켓은 배정하지 않는다(ready=false·resume_after 미래·
     wait_human·결정권자가 사람·status 보류/취소·게이트 사유). 18:05:38 에 resume_after
@@ -233,7 +271,7 @@ def _intentional_stop(p):
     t=open(p,encoding="utf-8",errors="replace").read(3000)
     m=re.match(r"(?s)^---\n(.*?)\n---",t)
     head=m.group(1) if m else t
-    if re.search(r'^ready:\s*"?false',head,re.M|re.I): return "ready=false"
+    if re.search(r'^ready:\s*"?false',head,re.M|re.I) and _ready_false_legit(head): return "ready=false"
     if re.search(r'^wait_human:\s*"?(yes|true|1|y)',head,re.M|re.I): return "wait_human"
     if re.search(r'^status:\s*"?(보류|취소)',head,re.M): return "status"
     if _resume_future(head): return "resume_after "+str(re.search(r'^resume_after:\s*"?([^"\n]+)',head,re.M).group(1)).strip()[:16]

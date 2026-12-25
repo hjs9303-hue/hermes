@@ -1,0 +1,16 @@
+<script>
+(function(){ /* 261220-MD2006G */
+  var _tries=0; // 261220-MD2038G
+  var _livesRem=3; // 261220-MD2136G 실제 남은 목숨을 기억해 늦게 붙어도 덮지 않아요
+  function _paintLives(){ var el=document.getElementById('lives'); if(el){ var _txt='💔'.repeat(_livesRem)+'🖤'.repeat(3-_livesRem); if(el.textContent!==_txt)el.textContent=_txt; } } // 261220-MD2136G 갈린 표시에도 그려요
+  window.updateLives = function(rem) { _livesRem = (typeof rem === "number" && isFinite(rem)) ? Math.max(0, Math.min(3, Math.round(rem))) : 0; _paintLives(); }; // 261220-MD2313B 참거짓·글자·덩어리는 목숨 개수가 아니에요
+  function _bindLives(){
+    const livesEl = document.getElementById('lives');
+    if(!livesEl){if(_tries++<20)setTimeout(_bindLives,500);return;} _tries=0; // 261220-MD2038G 늦은 목숨 표시 재시도
+    _paintLives(); // 261220-MD2136G 무조건 3개로 덮지 않아요
+  }
+  try { var _lvT=null; new MutationObserver(function(){ clearTimeout(_lvT); _lvT=setTimeout(_paintLives,300); }).observe(document.documentElement,{childList:true,subtree:true}); } catch(e) {} // 261220-MD2136G 표시가 갈리면 다시 그려요
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bindLives);
+  else _bindLives();
+})();
+</script>

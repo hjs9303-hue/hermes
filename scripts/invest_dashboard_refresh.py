@@ -56,6 +56,25 @@ def run_organize(timeout=180):
         return False
 
 
+def run_precalc(timeout=90):
+    """261225-P1-INVEST-PRECALC-SWITCHER: 시세 갱신 직후 장전 사전계산 스냅샷 생성(새 타이머 0개).
+    실패해도 다른 갱신 결과를 막지 않는다. INVEST_PRECALC_V1=0 이면 OFF(1초 롤백)."""
+    if os.getenv("INVEST_PRECALC_V1", "1") == "0":
+        print("STEP invest_precalc OFF (INVEST_PRECALC_V1=0)")
+        return True
+    sync = os.path.join(HOME, ".hermes/scripts/investment/invest_market_db_sync.py")
+    try:
+        r = subprocess.run([sys.executable, sync, "--precalc-only"],
+                           capture_output=True, text=True, timeout=timeout)
+        lines = (r.stdout or "").strip().splitlines()
+        tail = lines[-1][:200] if lines else ""
+        print(f"STEP invest_precalc rc={r.returncode} {tail}")
+        return r.returncode == 0
+    except Exception as e:  # noqa
+        print(f"STEP invest_precalc ERROR {str(e)[:160]}")
+        return False
+
+
 EARNINGS_SRC = os.path.join(HOME, ".hermes/data/earnings_db.json")
 EARNINGS_DASH = os.path.join(DASH, "earnings_db.json")
 
@@ -153,6 +172,7 @@ def main():
         results.append(run_organize())
         for name, cmd, timeout, out_path, field in INVEST_STEPS:
             results.append(run_step(name, cmd, timeout, out_path, field))
+        results.append(run_precalc())
     if a.only in ("earnings", "all"):
         ok = run_step(
             "earnings_src",

@@ -126,7 +126,7 @@ def _notices_load():
 def _notices_save(d):
     try:
         os.makedirs(os.path.dirname(NOTICES_FILE), exist_ok=True)
-        tmp = NOTICES_FILE + ".tmp"
+        tmp = f"{NOTICES_FILE}.tmp.{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
         os.replace(tmp, NOTICES_FILE)
@@ -135,15 +135,16 @@ def _notices_save(d):
 
 
 def _notice_create(msg_id, topic, source, summary, subs, ticket=""):
-    d = _notices_load()
-    d[msg_id] = {"notice_id": msg_id, "topic": topic, "from": source,
-                 "summary": summary[:300], "ticket": ticket,
-                 "ts": time.strftime("%F %T"),
-                 "pending": list(subs), "acks": {}}
-    if len(d) > NOTICES_MAX:  # 오래된 것부터 정리
-        for k in sorted(d, key=lambda x: d[x].get("ts", ""))[:len(d) - NOTICES_MAX]:
-            del d[k]
-    _notices_save(d)
+    with _file_lock(NOTICES_FILE):  # 261225-87탄: auto_ack 와 동시 쓰기 직렬화
+        d = _notices_load()
+        d[msg_id] = {"notice_id": msg_id, "topic": topic, "from": source,
+                     "summary": summary[:300], "ticket": ticket,
+                     "ts": time.strftime("%F %T"),
+                     "pending": list(subs), "acks": {}}
+        if len(d) > NOTICES_MAX:  # 오래된 것부터 정리
+            for k in sorted(d, key=lambda x: d[x].get("ts", ""))[:len(d) - NOTICES_MAX]:
+                del d[k]
+        _notices_save(d)
     return msg_id
 
 
@@ -155,12 +156,336 @@ def notices(limit=10):
     for n in rows:
         acks = n.get("acks", {}) or {}
         pending = [w for w in n.get("pending", []) if w not in acks]
+        auto_acks = sum(1 for v in acks.values() if isinstance(v, dict) and v.get("auto"))
         out.append({"notice_id": n.get("notice_id"), "topic": n.get("topic"),
                     "from": n.get("from"), "ts": n.get("ts"),
                     "summary": n.get("summary"), "ticket": n.get("ticket", ""),
-                    "acked": len(acks), "total": len(n.get("pending", [])),
+                    "acked": len(acks), "auto_acked": auto_acks,
+                    "total": len(n.get("pending", [])),
                     "pending": pending, "acks": acks})
     return out
+
+
+# ---------- 261225-87탄: 양방향 자동 ack + 지연 재시도 DLQ (TEAM_BUS_AUTO_ACK=0 즉시 롤백) ----------
+# - auto_ack(): 수신(배달) 확인을 0원으로 기록 — 공지 수신표(team_notices.json) + ack_wait→acked + DLQ 완료.
+# - enqueue_retry(): 쿨다운·부하게이트·잠금·기동오류로 못 깨운 wake 를 state/team_bus_retry_dlq.jsonl 에 적재.
+# - process_retry_dlq(): 백오프(기본 60/300/900초) 지난 항목을 최대 3회 재발행, 24h TTL·초과 시 dead.
+AUTO_ACK_DEFAULT = "1"
+RETRY_DLQ_FILE = os.environ.get(
+    "TEAM_BUS_RETRY_DLQ_FILE",
+    os.path.join(HOME, ".hermes", "state", "team_bus_retry_dlq.jsonl"))
+RETRY_LOCK_FILE = os.environ.get(
+    "TEAM_BUS_RETRY_LOCK_FILE",
+    os.path.join(HOME, ".hermes", "state", "team_bus_retry_dlq.lock"))
+RETRY_MAX = int(os.environ.get("TEAM_BUS_RETRY_MAX", "3"))
+RETRY_TTL_SEC = int(os.environ.get("TEAM_BUS_RETRY_TTL_SEC", str(24 * 3600)))
+RETRY_BACKOFF = tuple(
+    int(x) for x in os.environ.get("TEAM_BUS_RETRY_BACKOFF", "60,300,900").split(",") if x.strip())
+RETRY_DLQ_MAX_PENDING = int(os.environ.get("TEAM_BUS_RETRY_DLQ_MAX", "400"))
+_AUTO_ACK_SKIP = {"미정", "총괄팀", "실행팀", "지원팀", "any", "all", "전체", "모두", "unknown",
+                  "nvidia_team", "openrouter_team"}
+
+
+def auto_ack_enabled():
+    """TEAM_BUS_AUTO_ACK=0 이면 자동 ack·DLQ 모두 OFF (1초 롤백)."""
+    return os.environ.get("TEAM_BUS_AUTO_ACK", AUTO_ACK_DEFAULT) != "0"
+
+
+def _file_lock(path, timeout=2.0):
+    """state 파일 동시 쓰기 직렬화용 짧은 flock 컨텍스트 (실패해도 호출 흐름은 계속)."""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _cm():
+        fd = None
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            fd = os.open(path + ".flock", os.O_CREAT | os.O_RDWR, 0o664)
+            end = time.time() + float(timeout)
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() >= end:
+                        break
+                    time.sleep(0.02)
+        except OSError:
+            pass
+        try:
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    return _cm()
+
+
+def _dlq_load():
+    out = {}
+    try:
+        with open(RETRY_DLQ_FILE, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                k = e.get("key") if isinstance(e, dict) else None
+                if k:
+                    out[k] = e
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    return out
+
+
+def _dlq_save(d):
+    """원자적 재작성. done 은 통계로 옮겨 지우고, dead 는 1h·최근 200건만 남긴다(파일 비대 방지)."""
+    try:
+        os.makedirs(os.path.dirname(RETRY_DLQ_FILE) or ".", exist_ok=True)
+        tmp = f"{RETRY_DLQ_FILE}.tmp.{os.getpid()}"
+        cutoff = time.time() - 3600
+        rows = []
+        for e in d.values():
+            st = e.get("status")
+            if st == "done":
+                continue
+            if st == "dead" and float(e.get("updated_epoch") or 0) < cutoff:
+                continue
+            rows.append(e)
+        rows.sort(key=lambda x: float(x.get("updated_epoch") or 0))
+        dead_over = sum(1 for x in rows if x.get("status") == "dead") - 200
+        out_rows = []
+        for x in rows:
+            if dead_over > 0 and x.get("status") == "dead":
+                dead_over -= 1
+                continue
+            out_rows.append(x)
+        with open(tmp, "w", encoding="utf-8") as f:
+            for e in out_rows:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        os.replace(tmp, RETRY_DLQ_FILE)
+    except OSError:
+        pass
+
+
+def auto_ack(who, msg_id, note="auto_ack", source="wake_subscriber"):
+    """261225-87탄: 수신 확인을 기계가 자동 기록 (0원·0토큰·idempotent).
+    q:team:auto_ack/acked 갱신 + team_notices.json acks[who] auto 표시 + 대기 중 DLQ 완료."""
+    w = (who or "").strip().lstrip("@")
+    mid = str(msg_id or "").strip()
+    if not auto_ack_enabled():
+        return {"ok": False, "disabled": True, "who": w, "msg_id": mid}
+    if not w or not mid or w in _AUTO_ACK_SKIP:
+        return {"ok": False, "detail": "skip_target", "who": w, "msg_id": mid}
+    key = f"{w}|{mid}"
+    now_ts = time.time()
+    now_s = time.strftime("%F %T")
+    already = False
+    moved = 0
+    try:
+        already = redis("HEXISTS", "q:team:auto_ack", key) == "1"
+        wait_raw = redis("HGET", "q:team:ack_wait", key)
+        if wait_raw:
+            if redis("HDEL", "q:team:ack_wait", key) == "1":
+                redis("HSET", "q:team:acked", key, str(now_ts))
+                redis("HINCRBY", "q:team:ack_stats", "by_auto_ack", "1")
+                moved = 1
+            try:
+                lat_ms = max(0.0, (now_ts - float(wait_raw)) * 1000.0)
+                redis("RPUSH", "q:team:auto_ack_lat_ms", f"{lat_ms:.3f}")
+                redis("LTRIM", "q:team:auto_ack_lat_ms", "-500", "-1")
+            except ValueError:
+                pass
+        redis("HSET", "q:team:auto_ack", key, str(now_ts))
+        redis("EXPIRE", "q:team:auto_ack", str(3 * 24 * 3600))
+    except Exception:  # noqa: BLE001 - Redis 장애가 본 흐름을 막지 않는다
+        pass
+    notice_hit = 0
+    try:
+        with _file_lock(NOTICES_FILE):
+            d = _notices_load()
+            n = d.get(mid)
+            if isinstance(n, dict):
+                acks = n.setdefault("acks", {})
+                if w in (n.get("pending") or []) or w in acks:
+                    if w not in acks or acks[w].get("auto"):
+                        acks[w] = {"note": note, "auto": True, "ts": now_s, "via": source}
+                        notice_hit = 1
+                        d[mid] = n
+                        _notices_save(d)
+    except Exception:  # noqa: BLE001 - 공지표 실패가 ack 자체를 막지 않는다
+        pass
+    try:
+        _dlq_mark_done(w, mid, "auto_ack")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True, "who": w, "msg_id": mid, "moved": moved, "notice_acked": notice_hit,
+            "duplicate": already, "ts": now_s}
+
+
+def _dlq_mark_done(who, msg_id, reason=""):
+    key = f"{who}|{msg_id}"
+    with _file_lock(RETRY_LOCK_FILE):
+        d = _dlq_load()
+        e = d.get(key)
+        if not e or e.get("status") != "pending":
+            return False
+        e["status"] = "done"
+        e["last_reason"] = str(reason or "delivered")[:120]
+        e["updated_epoch"] = time.time()
+        e["updated_at"] = time.strftime("%F %T")
+        d[key] = e
+        _dlq_save(d)
+    try:
+        redis("HINCRBY", "q:team:dlq_stats", "done", "1")
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
+def enqueue_retry(who, payload, reason):
+    """배달 실패(cooldown/load_gate/lock_held/spawn_error) wake 를 DLQ에 적재한다."""
+    w = (who or "").strip().lstrip("@")
+    if not auto_ack_enabled():
+        return {"ok": False, "disabled": True}
+    if not w or w in _AUTO_ACK_SKIP:
+        return {"ok": False, "skipped": True, "detail": "skip_target"}
+    rs = str(reason or "")
+    if rs.startswith("gate:") or rs.startswith("skip:"):
+        return {"ok": False, "skipped": True, "detail": "policy_gate"}
+    payload = payload if isinstance(payload, dict) else {}
+    mid = str(payload.get("id") or "")
+    if not mid:
+        return {"ok": False, "detail": "no_msg_id"}
+    key = f"{w}|{mid}"
+    now = time.time()
+    with _file_lock(RETRY_LOCK_FILE):
+        d = _dlq_load()
+        old = d.get(key)
+        if old and old.get("status") == "pending":
+            old["last_reason"] = rs[:120]
+            old["seen_count"] = int(old.get("seen_count") or 1) + 1
+            d[key] = old
+            _dlq_save(d)
+            return {"ok": True, "duplicate": True, "key": key, "attempts": old.get("attempts", 0)}
+        if old and old.get("status") in ("done", "dead"):
+            return {"ok": False, "skipped": True, "detail": f"already_{old['status']}"}
+        if sum(1 for x in d.values() if x.get("status") == "pending") >= RETRY_DLQ_MAX_PENDING:
+            return {"ok": False, "skipped": True, "detail": "dlq_full"}
+        backoff0 = RETRY_BACKOFF[0] if RETRY_BACKOFF else 60
+        slim = {k: payload.get(k) for k in (
+            "id", "topic", "kind", "from", "summary", "ticket", "ts", "to",
+            "reply_to", "thread_id", "ask", "reply") if k in payload}
+        slim["retry"] = True
+        e = {"key": key, "who": w, "msg_id": mid, "reason": rs[:120],
+             "attempts": 0, "first_at": now, "next_at": now + backoff0,
+             "expires_at": now + RETRY_TTL_SEC, "status": "pending",
+             "last_reason": rs[:120], "updated_epoch": now,
+             "updated_at": time.strftime("%F %T"), "payload": slim}
+        d[key] = e
+        _dlq_save(d)
+    try:
+        redis("HINCRBY", "q:team:dlq_stats", "enqueued", "1")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True, "key": key, "next_at": e["next_at"], "expires_at": e["expires_at"]}
+
+
+def process_retry_dlq(now=None, limit=30):
+    """기한이 된 DLQ 항목을 다시 q:team:wake:<who> 로 재발행. 최대 3회 백오프, 24h TTL."""
+    if not auto_ack_enabled():
+        return {"ok": True, "disabled": True, "retried": [], "retried_count": 0,
+                "dead": [], "dead_count": 0, "done_skip": []}
+    now = time.time() if now is None else float(now)
+    retried, dead, done_skip = [], [], []
+    with _file_lock(RETRY_LOCK_FILE):
+        d = _dlq_load()
+        due = sorted(
+            (float(e.get("next_at") or 0), k) for k, e in d.items()
+            if e.get("status") == "pending" and float(e.get("next_at") or 0) <= now)
+        for _, key in due[:int(limit)]:
+            e = d[key]
+            who = e.get("who") or ""
+            mid = e.get("msg_id") or ""
+            if now > float(e.get("expires_at") or 0):
+                e["status"] = "dead"
+                e["last_reason"] = "ttl_expired"
+                e["updated_epoch"] = now
+                e["updated_at"] = time.strftime("%F %T", time.localtime(now))
+                d[key] = e
+                dead.append(key)
+                continue
+            try:
+                if redis("HEXISTS", "q:team:acked", f"{who}|{mid}") == "1":
+                    e["status"] = "done"
+                    e["last_reason"] = "already_acked"
+                    e["updated_epoch"] = now
+                    d[key] = e
+                    done_skip.append(key)
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            if int(e.get("attempts") or 0) >= RETRY_MAX:
+                e["status"] = "dead"
+                e["last_reason"] = "max_attempts"
+                e["updated_epoch"] = now
+                e["updated_at"] = time.strftime("%F %T", time.localtime(now))
+                d[key] = e
+                dead.append(key)
+                continue
+            attempts = int(e.get("attempts") or 0) + 1
+            e["attempts"] = attempts
+            bo = RETRY_BACKOFF[min(attempts, len(RETRY_BACKOFF) - 1)] if RETRY_BACKOFF else 60
+            e["next_at"] = now + bo
+            e["updated_epoch"] = now
+            e["updated_at"] = time.strftime("%F %T", time.localtime(now))
+            payload = dict(e.get("payload") or {})
+            payload["id"] = mid
+            payload["retry_attempt"] = attempts
+            e["payload"] = payload
+            d[key] = e
+            try:
+                redis("PUBLISH", f"q:team:wake:{who}", json.dumps(payload, ensure_ascii=False))
+                redis("HINCRBY", "q:team:dlq_stats", "republished", "1")
+                retried.append(key)
+            except Exception as exc:  # noqa: BLE001
+                e["last_reason"] = f"republish_err:{str(exc)[:80]}"
+        _dlq_save(d)
+    if dead:
+        try:
+            redis("HINCRBY", "q:team:dlq_stats", "dead", str(len(dead)))
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True, "disabled": False, "retried": retried, "retried_count": len(retried),
+            "dead": dead, "dead_count": len(dead), "done_skip": done_skip}
+
+
+def dlq_status():
+    d = _dlq_load()
+    now = time.time()
+    pend = [e for e in d.values() if e.get("status") == "pending"]
+    dead = [e for e in d.values() if e.get("status") == "dead"]
+    by_reason = {}
+    for e in pend:
+        r = str(e.get("reason") or "-").split(":")[0]
+        by_reason[r] = by_reason.get(r, 0) + 1
+    return {"ok": True, "enabled": auto_ack_enabled(), "pending": len(pend),
+            "due_now": sum(1 for e in pend if float(e.get("next_at") or 0) <= now),
+            "dead": len(dead), "max_attempts": RETRY_MAX, "ttl_sec": RETRY_TTL_SEC,
+            "backoff": list(RETRY_BACKOFF), "by_reason": by_reason, "file": RETRY_DLQ_FILE}
 
 
 # 261220-SYS1: 고정 공지판(--pin) 10건 유지 + 월별 jsonl 아카이브 + 기상 델타(최대 3건)
@@ -402,9 +727,10 @@ def send(topic, summary, source="", kind="info", ticket=""):
     if kind == "wake":
         now_ts = str(time.time())
         for w in subs:
+            # 261225-87탄: 수신 자동 ack 보다 먼저 대기표를 등록해야 레이스가 없다
+            redis("HSET", "q:team:ack_wait", f"{w}|{msg_id}", now_ts)
             redis("PUBLISH", "q:team:wake:" + w, json.dumps(payload, ensure_ascii=False))
             _jsonl("team:inbox:" + w, payload, 100)
-            redis("HSET", "q:team:ack_wait", f"{w}|{msg_id}", now_ts)
             woken.append(w)
     _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t, "kind": kind, "subscribers": subs, "woken": woken}
     if booster_res:
@@ -499,13 +825,14 @@ def ack(who, note="받았어요", notice_id=""):
         return {"ok": False, "detail": "퇴역 이름 차단: %s" % who}
     notice = None
     if notice_id:
-        d = _notices_load()
-        if notice_id not in d:
-            return {"ok": False, "detail": "모르는 공지 %s (notices 로 목록 확인)" % notice_id}
-        d[notice_id].setdefault("acks", {})[who] = {
-            "note": note, "ts": time.strftime("%F %T")}
-        _notices_save(d)
-        n = d[notice_id]
+        with _file_lock(NOTICES_FILE):
+            d = _notices_load()
+            if notice_id not in d:
+                return {"ok": False, "detail": "모르는 공지 %s (notices 로 목록 확인)" % notice_id}
+            d[notice_id].setdefault("acks", {})[who] = {
+                "note": note, "ts": time.strftime("%F %T")}
+            _notices_save(d)
+            n = d[notice_id]
         notice = {"notice_id": notice_id, "acked": len(n["acks"]),
                   "total": len(n.get("pending", [])),
                   "pending": [w for w in n.get("pending", []) if w not in n["acks"]]}
@@ -899,9 +1226,9 @@ def ask(topic, question, source="", ticket="", max_hops=ASK_MAX_HOPS):
     redis("PUBLISH", "team:topic:" + t, json.dumps(payload, ensure_ascii=False))
     now_ts = str(time.time())
     for w in wake_to:
+        redis("HSET", "q:team:ack_wait", "%s|%s" % (w, qid), now_ts)  # 261225-87탄: publish 보다 먼저
         redis("PUBLISH", "q:team:wake:" + w, json.dumps(payload, ensure_ascii=False))
         _jsonl("team:inbox:" + w, payload, 100)
-        redis("HSET", "q:team:ack_wait", "%s|%s" % (w, qid), now_ts)
     redis("HSET", "team:ask:" + qid,
           "id", qid, "topic", t, "from", source, "ticket", ticket or "",
           "summary", q, "ts", now, "hops", str(hops + 1), "status", "open",
@@ -946,9 +1273,9 @@ def reply(qid, text, source=""):
     redis("LREM", "team:ask:open", "0", qid)
     woken = []
     if asker:
+        redis("HSET", "q:team:ack_wait", "%s|%s" % (asker, qid), str(time.time()))  # 261225-87탄: publish 보다 먼저
         redis("PUBLISH", "q:team:wake:" + asker, json.dumps(rpayload, ensure_ascii=False))
         _jsonl("team:inbox:" + asker, rpayload, 100)
-        redis("HSET", "q:team:ack_wait", "%s|%s" % (asker, qid), str(time.time()))
         woken.append(asker)
     _conversation_log("reply", qid, t, ticket, source, txt)
     _ticket_append(ticket, qid, "reply", source, txt)
@@ -1074,16 +1401,28 @@ def main():
     elif cmd in ("auto-ack-stale", "auto_ack_stale"):
         _auto = auto_ack_stale_human()
         r = {"ok": True, "auto_acked_human_stale": _auto, "auto_ack_count": len(_auto)}
+    elif cmd in ("retry-dlq", "retry_dlq"):
+        r = process_retry_dlq()
+    elif cmd in ("dlq-status", "dlq_status"):
+        r = dlq_status()
+    elif cmd in ("auto-ack", "auto_ack"):
+        if len(args) < 2:
+            print("쓰기: auto-ack <워커이름> <메시지id>")
+            return 2
+        r = auto_ack(args[0], args[1])
     elif cmd in ("escalate-stale", "escalate_stale"):
         _expired = expire_stale_asks()
         _recalled = recall_stale_asks()
         _ids = escalate_stale_asks()
         _acks = escalate_stale_acks()
         _auto = auto_ack_stale_human()
+        _dlq = process_retry_dlq()
         r = {"ok": True, "expired_count": len(_expired), "expired": _expired[:20],
              "recalled": _recalled, "recalled_count": len(_recalled),
              "escalated": _ids, "count": len(_ids), "escalated_acks": _acks, "ack_count": len(_acks),
-             "auto_acked_human_stale": _auto, "auto_ack_count": len(_auto)}
+             "auto_acked_human_stale": _auto, "auto_ack_count": len(_auto),
+             "retry_dlq": {"retried": _dlq.get("retried_count", 0), "dead": _dlq.get("dead_count", 0),
+                           "disabled": _dlq.get("disabled", False)}}
     else:
         print(__doc__)
         return 0

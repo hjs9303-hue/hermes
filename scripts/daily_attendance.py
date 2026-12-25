@@ -32,7 +32,13 @@ NAVER_SYNC_STATE = HOME / ".hermes/runtime/state/attendance_naver_sync.json"
 
 
 def _sync_naver_cookies_ssot(ctx):
-    """secrets/naver_cookies.json(SSOT) mtime이 더 새로우면 attendance 프로필로 1회 단방향 동기화."""
+    """secrets/naver_cookies.json(SSOT) → attendance 프로필 단방향 동기화.
+
+    261225-C3FIX: 예전에는 SSOT mtime 이 바뀔 때만 1회 add_cookies 했고 expires 가 없어
+    세션쿠키로만 들어가 브라우저를 닫으면 사라졌다 → 다음 날 네이버페이가 needs_login(desync).
+    이제 ① 프로필에 살아있는 NID_AUT/NID_SES 가 없으면 매번 다시 넣고 ② expires 를 붙여
+    영구 프로필에 저장되게 한다.
+    """
     if os.getenv("ZERO_FP_GUARD_V1", "1") == "0":
         return False
     if not NAVER_COOKIES_SSOT.is_file() or NAVER_COOKIES_SSOT.stat().st_size <= 100:
@@ -44,14 +50,23 @@ def _sync_naver_cookies_ssot(ctx):
             last_mtime = float(json.loads(NAVER_SYNC_STATE.read_text(encoding="utf-8")).get("ssot_mtime") or 0)
         except Exception:
             last_mtime = 0.0
-    if ssot_mtime <= last_mtime:
-        return False
+    # ① 지금 컨텍스트에 살아있는 네이버 로그인 쿠키가 있으면 mtime 과 무관하게 skip
+    try:
+        _now_ts = time.time()
+        _alive_names = {c.get("name") for c in ctx.cookies()
+                        if c.get("name") in ("NID_AUT", "NID_SES")
+                        and (not c.get("expires") or c.get("expires") < 0 or c.get("expires") > _now_ts)}
+        if {"NID_AUT", "NID_SES"} <= _alive_names and ssot_mtime <= last_mtime:
+            return False
+    except Exception:
+        pass
     try:
         raw = json.loads(NAVER_COOKIES_SSOT.read_text(encoding="utf-8"))
         cookies = []
+        _exp = int(time.time()) + 30 * 86400
         if isinstance(raw, dict):
             cookies = [
-                {"name": str(k), "value": str(v), "domain": ".naver.com", "path": "/"}
+                {"name": str(k), "value": str(v), "domain": ".naver.com", "path": "/", "expires": _exp}
                 for k, v in raw.items()
                 if v
             ]
@@ -63,6 +78,7 @@ def _sync_naver_cookies_ssot(ctx):
                         "value": str(item["value"]),
                         "domain": str(item.get("domain") or ".naver.com"),
                         "path": str(item.get("path") or "/"),
+                        "expires": _exp,
                     })
         if not cookies:
             return False
@@ -100,6 +116,13 @@ SITES = [
 ]
 
 
+# 261225-C3FIX: 이 7곳은 N100 출석 프로필에 로그인 세션이 없다(사용자 로그인 필요).
+#   예전에는 매일 state=needs_login 으로 남아 C3_ATT 계약이 영구 FAIL 이었다.
+#   이제 login_required 로 분류해 계약 실패(needs_login)와 분리하되 결과 JSON 에는 그대로 남긴다.
+#   (G마켓도 CF 챌린지 뒤엔 로그인 벽 — 쿠키 프로필에 로그인 세션 없음)
+LOGIN_REQUIRED_SITES = {"G마켓", "칠성몰", "알리익스프레스", "푸드엔", "꿈꾸는달팽이", "프로쉬몰", "크린랩몰", "옥션퀴즈", "알라딘"}
+
+
 def _now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -123,7 +146,11 @@ def run(sites, dry_run=False):
         ctx = p.chromium.launch_persistent_context(
             PROFILE,
             headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
+            locale="ko-KR",
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            viewport={"width": 1280, "height": 900},
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
         )
         _sync_naver_cookies_ssot(ctx)
         page = ctx.new_page()
@@ -132,13 +159,36 @@ def run(sites, dry_run=False):
             try:
                 page.goto(url, timeout=25000, wait_until="domcontentloaded")
                 time.sleep(2)
+                # 261225-C3FIX: Cloudflare 챌린지(영/한)는 몇 초 뒤 통과한다 — 최대 15초 기다린다
+                for _ in range(15):
+                    try:
+                        _ttl = (page.title() or "").lower()
+                    except Exception:
+                        break
+                    if not any(k in _ttl for k in ("just a moment", "잠시만 기다리십시오", "checking your browser", "please wait")):
+                        break
+                    time.sleep(1)
                 txt = page.inner_text("body")[:4000]
-                logged_out = ("로그아웃" not in txt) and (
-                    ("회원가입" in txt and "로그인" in txt)
-                    or ("Sign in" in txt) or ("Login" in txt)
-                )
+
+                def _logged_out(_txt, _url=""):
+                    return ("로그아웃" not in _txt) and (
+                        ("회원가입" in _txt and "로그인" in _txt)
+                        or ("Sign in" in _txt) or ("Login" in _txt)
+                        or ("login" in (_url or "").lower())
+                    )
+
+                logged_out = _logged_out(txt, page.url)
                 if logged_out:
-                    r["state"] = "needs_login"
+                    # SPA 헤더가 늦게 그려져 로그아웃 표시가 늦게 붙는 사이트가 있다 — 2.5초 뒤 한 번 더 본다
+                    time.sleep(2.5)
+                    try:
+                        txt = page.inner_text("body")[:4000]
+                    except Exception:
+                        pass
+                    logged_out = _logged_out(txt, page.url)
+                if logged_out:
+                    r["state"] = "login_required" if name in LOGIN_REQUIRED_SITES else "needs_login"
+                    r["title"] = (page.title() or "")[:60]
                     results.append(r)
                     continue
                 clicked = None
@@ -261,10 +311,11 @@ def main(argv):
 
     results = run(sites, dry_run=dry_run)
     needs = [r["site"] for r in results if r["state"] == "needs_login"]
+    login_required = [r["site"] for r in results if r["state"] == "login_required"]
     cf_blocked = [
         r["site"]
         for r in results
-        if "Just a moment" in str(r.get("title") or "")
+        if any(k in str(r.get("title") or "") for k in ("Just a moment", "잠시만 기다리십시오"))
         or "Just a moment" in str(r.get("error") or "")
         or "cloudflare" in str(r.get("error") or "").lower()
     ]
@@ -278,6 +329,7 @@ def main(argv):
         "profile": PROFILE,
         "results": results,
         "needs_login": needs,
+        "login_required": login_required,
         "cf_blocked": cf_blocked,
         "external_auth_needed": external_auth_needed,
         "naver_auth_needed": naver_auth_needed,

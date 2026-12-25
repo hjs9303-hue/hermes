@@ -1,0 +1,52 @@
+<script>
+/* muse2 animation v23: 룰렛 카드 교체, 월드컵 뒤집기, 인공지능 생각 중 점 */
+(function(){
+  function flip(el){
+    if(!el)return;
+    el.classList.remove('mw-flip');void el.offsetWidth;el.classList.add('mw-flip');
+  }
+  function setup(){
+    var view=document.getElementById('view');
+    if(!view||view.dataset.mwAnim23)return;
+    view.dataset.mwAnim23='1';
+
+    /* 룰렛 결과가 바뀔 때마다 카드가 아래에서 들어와요 */
+    var roulSeen=new WeakSet();
+    function watchRoul(){
+      view.querySelectorAll('.ex-roul').forEach(function(el){
+        if(roulSeen.has(el))return;
+        roulSeen.add(el);
+        new MutationObserver(function(){
+          el.classList.remove('mw-roul-in');void el.offsetWidth;
+          el.classList.add('mw-roul-in');
+        }).observe(el,{childList:true,subtree:true,characterData:true});
+      });
+    }
+    watchRoul();
+    new MutationObserver(function(){setTimeout(watchRoul,60)})
+      .observe(view,{childList:true,subtree:true});
+
+    /* 월드컵 선택과 인공지능 버튼 */
+    view.addEventListener('click',function(e){
+      var btn=e.target.closest&&e.target.closest('button');
+      if(!btn)return;
+      var act=btn.getAttribute('data-act')||'';
+      if(act.indexOf('ex-wc')===0||/월드컵/.test(btn.textContent)){
+        flip(btn.closest('.ex-card'));
+      }
+      if(btn.closest('.ai-card')&&!/접기|펼치기/.test(btn.textContent)){
+        if(!btn.querySelector('.mw-typing')){
+          var dots=document.createElement('span');
+          dots.className='mw-typing';
+          dots.innerHTML='<i></i><i></i><i></i>';
+          btn.appendChild(dots);
+          setTimeout(function(){dots.remove()},9000);
+        }
+      }
+    },true);
+  }
+  var _mwTries=0;function _mwRetry(){setup();if(_mwTries++<20)setTimeout(_mwRetry,500);} // 261220-MD2048B 늦은 요소 재시도, 중복은 표시로 막아요
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_mwRetry);
+  else _mwRetry();
+})();
+</script>

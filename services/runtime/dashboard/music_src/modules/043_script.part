@@ -1,0 +1,18 @@
+<script>
+/* muse2 animation v22: 좋아요 하트 튀기와 인공지능 생각 중 점 */
+(function(){
+  function setup(){
+    var like=document.getElementById('fLike');
+    if(like&&!like.dataset.mwAnim){
+      like.dataset.mwAnim='1';
+      like.addEventListener('click',function(){
+        like.classList.remove('mw-liked');void like.offsetWidth;
+        like.classList.add('mw-liked');
+      });
+    }
+  }
+  var _mwTries=0;function _mwRetry(){setup();if(_mwTries++<20)setTimeout(_mwRetry,500);} // 261220-MD2048B 늦은 요소 재시도, 중복은 표시로 막아요
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_mwRetry);
+  else _mwRetry();
+})();
+</script>

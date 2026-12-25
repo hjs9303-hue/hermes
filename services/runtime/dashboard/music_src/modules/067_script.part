@@ -1,0 +1,33 @@
+<script>
+/* muse2 video first v42: 영상 탭에서 누르면 영상 모드로 먼저 열려요 */
+(function(){
+  var _tries=0,_vidTimer=false; // 261220-MD2038C // 261220-MD2211A 안내 타이머 하나만
+  function setup(){
+    var view=document.getElementById('view');
+    if(!view){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 늦은 화면 재시도
+    if(view.dataset.mwVidFirst)return;
+    view.dataset.mwVidFirst='1';
+    view.addEventListener('click',function(e){
+      if(!view.querySelector('.vid-chips'))return;
+      var row=e.target.closest&&e.target.closest('.row');
+      if(!row)return;
+      setTimeout(function(){
+        var btn=document.getElementById('fVideoBtn');
+        var full=document.querySelector('.full');
+        if(btn&&full&&!full.classList.contains('vid-on'))btn.click();
+      },350);
+    },true);
+    if(!_vidTimer){_vidTimer=true;setInterval(function(){ // 261220-MD2211A
+      if(document.hidden)return; // 261220-MD2048C 숨긴 화면 타이머 쉼, 자동 건너뛰기는 그대로
+      document.querySelectorAll('.vid-load').forEach(function(el){
+        if(el.dataset.mwSeen)return;
+        el.dataset.mwSeen='1';
+        setTimeout(function(){el.classList.add('mw-fade')},2600);
+      });
+    },700);}
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+  try{var _rebT=null;new MutationObserver(function(){clearTimeout(_rebT);_rebT=setTimeout(setup,500);}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){} // 261220-MD2211A 갈린 화면 영상먼저 다시 붙여요
+})();
+</script>

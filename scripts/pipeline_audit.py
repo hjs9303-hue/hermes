@@ -30,13 +30,16 @@ def send_telegram_alert(message: str) -> bool:
     """텔레그램 봇으로 알림 전송"""
     try:
         # hermes-telegram-gateway가 떠있으면 로컬 API 사용
-        import httpx
-        resp = httpx.post(
-            "http://127.0.0.1:8080/api/send",
-            json={"chat_id": "5579592681", "text": message},
-            timeout=5
+        # 261225 LEGACY-RELIC: 폐기된 8080 포트 게이트웨이 → 정본 알림 8093(jiwoo-alert, ntfy)
+        import urllib.request
+        req = urllib.request.Request(
+            "http://127.0.0.1:8093/jiwoo-alert",
+            data=message.encode("utf-8"),
+            headers={"Title": "pipeline-audit".encode("utf-8")},
+            method="POST",
         )
-        return resp.status_code == 200
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status == 200
     except Exception:
         # 폴백: journal에 기록
         subprocess.run(["logger", "-t", "pipeline-audit", message], capture_output=True, timeout=60)

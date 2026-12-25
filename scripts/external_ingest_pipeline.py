@@ -8,6 +8,9 @@
      - 텔레그램: ~/.hermes/data/tg_realtime.jsonl (새 줄만, chat 별 묶음) → 3줄 요약 → 색인
      - 카페·스레드: ~/.hermes/data/zero_reports/social_compound/raw/*.md (새 파일만) → 3줄 요약 → 색인
      - 중요메일: ~/.hermes/state/mail.json 의 pending / ~/.hermes/data/mail_ingest.jsonl (있을 때만)
+     - 웹 변경감지: ~/.hermes/state/changedetection_brief.json 의 바뀐 항목(261225 확장)
+     - 유튜브 대본: ~/.hermes/data/youtube_archive/**/transcripts 최신 파일(261225 확장)
+     - 카라킵 북마크: ~/.hermes/services/karakeep/data/db.db 읽기 전용(261225 확장)
      → free_llm_helper.summarize_3lines (실패 시 로컬 발췌 폴백, 0토큰)
      → auto_digest_pipeline Meili(auto_digest) + pgvector_hybrid_search doc_embeddings(source=external_ingest)
      → state/external_ingest_state.json 에 처리 위치·본 해시 멱등 저장.
@@ -34,6 +37,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import html as _html
 import json
 import os
 import pathlib
@@ -46,6 +50,11 @@ SCRIPTS = pathlib.Path("/home/fred9303/.hermes/scripts")
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+try:  # 261225-P1-TOOLS-ENGINE-WIRE: trafilatura·kiwipiepy 공용 지연 파사드(TOOLS_ENGINE_WIRE_V1=0 롤백)
+    from zr_modules import tools_engine as _tools_engine
+except Exception:
+    _tools_engine = None
+
 HOME = pathlib.Path("/home/fred9303")
 HERMES = HOME / ".hermes"
 STATE_PATH = HERMES / "state" / "external_ingest_state.json"
@@ -56,6 +65,10 @@ TG_REALTIME_NAS = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공�
 SOCIAL_RAW = HERMES / "data" / "zero_reports" / "social_compound" / "raw"
 MAIL_JSON = HERMES / "state" / "mail.json"
 MAIL_JSONL = HERMES / "data" / "mail_ingest.jsonl"
+CHANGEDETECTION_BRIEF = HERMES / "state" / "changedetection_brief.json"
+CHANGEDETECTION_BRIEF_DASH = HERMES / "services" / "runtime" / "dashboard" / "changedetection_brief.json"
+YOUTUBE_ARCHIVE = HERMES / "data" / "youtube_archive"
+KARAKEEP_DB = HERMES / "services" / "karakeep" / "data" / "db.db"
 GEMINI_BOX = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함")
 
 SOURCE_TAG = "external_ingest"
@@ -66,10 +79,16 @@ SCHEMA_TRIAGE = "gemini_reply_triage.v1"
 DEFAULT_LIMIT_TG = 3
 DEFAULT_LIMIT_SOCIAL = 4
 DEFAULT_LIMIT_MAIL = 2
+DEFAULT_LIMIT_CD = 5
+DEFAULT_LIMIT_YT = 2
+DEFAULT_LIMIT_KK = 3
 DEFAULT_LIMIT_GEMINI = 3
 MAX_LLM_CALLS = 8
 TG_MIN_CHARS = 60
 SOCIAL_MIN_CHARS = 60
+CD_MIN_CHARS = 40
+YT_MIN_CHARS = 80
+KK_MIN_CHARS = 30
 
 
 def _now() -> str:
@@ -158,6 +177,9 @@ def load_state() -> dict:
     st.setdefault("telegram", {"offset": 0})
     st.setdefault("social", {"seen": {}})
     st.setdefault("mail", {"seen": {}})
+    st.setdefault("changedetection", {"seen": {}})
+    st.setdefault("youtube", {"seen": {}})
+    st.setdefault("karakeep", {"seen": {}})
     st.setdefault("stats", {})
     return st
 
@@ -411,10 +433,295 @@ def collect_mail(state: dict, limit: int, budget: _Budget, dry_run: bool) -> lis
     return docs
 
 
+# ───────────────────────── 수집: 웹 변경감지(changedetection) ─────────────────────────
+def _cd_items() -> tuple[pathlib.Path | None, list[dict]]:
+    for p in (CHANGEDETECTION_BRIEF, CHANGEDETECTION_BRIEF_DASH):
+        d = _read_json(p, None)
+        if isinstance(d, dict) and isinstance(d.get("items"), list):
+            return p, [x for x in d["items"] if isinstance(x, dict)]
+    return None, []
+
+
+def collect_changedetection(state: dict, limit: int, budget: _Budget, dry_run: bool) -> list[dict]:
+    """changedetection_brief.json 의 바뀐 항목을 변경 시그니처(시각·줄수·바뀐줄)마다 1건으로 색인."""
+    cd = state.setdefault("changedetection", {"seen": {}})
+    seen: dict = cd.setdefault("seen", {})
+    path, items = _cd_items()
+    if path is None:
+        cd["missing"] = True
+        return []
+    cd.pop("missing", None)
+    items.sort(key=lambda x: str(x.get("last_change_at") or ""), reverse=True)
+    docs: list[dict] = []
+    for it in items:
+        if len(docs) >= limit:
+            break
+        uuid = str(it.get("uuid") or "").strip()
+        if not uuid:
+            continue
+        try:
+            added = int(it.get("added_lines") or 0)
+            removed = int(it.get("removed_lines") or 0)
+        except (TypeError, ValueError):
+            added = removed = 0
+        top_added = [str(x).strip() for x in (it.get("top_added") or []) if str(x).strip()]
+        sig = "%s:%s:%s:%s" % (it.get("last_change_at") or "", added, removed, _sha("|".join(top_added))[:12])
+        if seen.get(uuid) == sig:
+            continue
+        if added == 0 and removed == 0:
+            seen[uuid] = sig
+            continue
+        title = str(it.get("title") or "(제목 없음)").strip()[:90]
+        url = str(it.get("url") or "").strip()
+        changed_at = str(it.get("last_change_at") or "").strip()
+        parts = [f"제목: {title}", (f"URL: {url}" if url else ""),
+                 (f"변경시각: {changed_at}" if changed_at else ""), f"변경: +{added} / -{removed}줄"]
+        if it.get("summary"):
+            parts.append(f"감지요약: {str(it.get('summary')).strip()}")
+        if top_added:
+            parts.append("바뀐 줄:\n" + "\n".join("- " + x[:200] for x in top_added[:8]))
+        body = "\n".join(x for x in parts if x).strip()
+        if len(body) < CD_MIN_CHARS:
+            seen[uuid] = sig
+            continue
+        if dry_run:
+            summary, src = _local_3lines(body), "dry_run_local"
+        else:
+            summary, src = summarize_text(body[:2000], budget)
+        docs.append({
+            "kind": "changedetection",
+            "doc_id": f"ext-cd-{_sha(uuid)[:10]}-{_sha(sig)[:8]}",
+            "ref_id": f"cd:{uuid}:{changed_at}",
+            "title": f"변경감지 · {title}",
+            "text": body[:4000],
+            "summary": summary,
+            "summary_src": src,
+            "meta": {"source_kind": "changedetection", "uuid": uuid, "url": url,
+                     "last_change_at": changed_at, "added_lines": added, "removed_lines": removed},
+        })
+        seen[uuid] = sig
+    cd["initialized_at"] = cd.get("initialized_at") or _now()
+    if len(seen) > 5000:
+        for k in list(seen.keys())[: len(seen) - 5000]:
+            seen.pop(k, None)
+    return docs
+
+
+# ───────────────────────── 수집: 유튜브 대본 ─────────────────────────
+_YT_VID_RE = re.compile(r"^([A-Za-z0-9_-]{11})_(.+)$")
+
+
+def _yt_paths() -> list[pathlib.Path]:
+    """youtube_archive 어느 깊이의 transcripts/*.txt 든 모은다(분류/채널, 채널 바로 아래 둘 다)."""
+    if not YOUTUBE_ARCHIVE.exists():
+        return []
+    out: list[pathlib.Path] = []
+    try:
+        for cur, _dirs, _files in os.walk(YOUTUBE_ARCHIVE):
+            d = pathlib.Path(cur)
+            if d.name == "transcripts":
+                out.extend(x for x in d.glob("*.txt") if x.is_file())
+    except OSError:
+        return out
+    return out
+
+
+def collect_youtube(state: dict, limit: int, budget: _Budget, dry_run: bool) -> list[dict]:
+    """youtube_archive 의 최신 대본(transcripts/*.txt)을 새 파일(크기·해시)마다 1건으로 색인.
+    첫 실행은 최신 limit 건만 시험 색인하고 기존 적체는 요약하지 않고 본 것만 기준선으로 기록한다.
+    """
+    yt = state.setdefault("youtube", {"seen": {}})
+    seen: dict = yt.setdefault("seen", {})
+    if not YOUTUBE_ARCHIVE.exists():
+        yt["missing"] = True
+        return []
+    yt.pop("missing", None)
+    first_run = not yt.get("initialized_at") and not seen
+    files = _yt_paths()
+    try:
+        files.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    except OSError:
+        pass
+    docs: list[dict] = []
+    for p in files:
+        try:
+            st = p.stat()
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        rel = p.relative_to(YOUTUBE_ARCHIVE).as_posix()
+        text = raw.decode("utf-8", errors="replace")
+        sig = f"{st.st_size}:{_sha(text)[:16]}"
+        if seen.get(rel) == sig:
+            continue
+        body = re.sub(r"\n{3,}", "\n\n", text).strip()
+        if len(body) < YT_MIN_CHARS:
+            seen[rel] = sig
+            continue
+        if first_run and len(docs) >= limit:
+            seen[rel] = sig
+            continue
+        if len(docs) >= limit:
+            continue
+        parts = rel.split("/")
+        # <분류>/<채널>/transcripts/x.txt 또는 <채널>/transcripts/x.txt
+        if len(parts) >= 4:
+            category, channel = parts[0], parts[1]
+        else:
+            category, channel = "", (parts[0] if parts else "youtube")
+        m = _YT_VID_RE.match(p.stem)
+        vid = m.group(1) if m else ""
+        vtitle = m.group(2) if m else p.stem
+        title = f"유튜브 · {channel} · {vtitle}".strip()[:120]
+        if dry_run:
+            summary, src = _local_3lines(body[:2000]), "dry_run_local"
+        else:
+            summary, src = summarize_text(body[:2000], budget)
+        docs.append({
+            "kind": "youtube",
+            "doc_id": f"ext-yt-{_sha(rel)[:10]}-{_sha(sig)[:8]}",
+            "ref_id": rel,
+            "title": title,
+            "text": body[:6000],
+            "summary": summary,
+            "summary_src": src,
+            "meta": {"source_kind": "youtube", "channel": channel, "category": category,
+                     "file": rel, "video_id": vid, "kind_label": "대본", "mtime": int(st.st_mtime)},
+        })
+        seen[rel] = sig
+    yt["initialized_at"] = yt.get("initialized_at") or _now()
+    if len(seen) > 8000:
+        for k in list(seen.keys())[: len(seen) - 8000]:
+            seen.pop(k, None)
+    return docs
+
+
+# ───────────────────────── 수집: karakeep 북마크(읽기 전용 SQLite) ─────────────────────────
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _kk_rows(db_path: pathlib.Path) -> list[tuple]:
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{str(db_path)}?mode=ro", uri=True, timeout=2.0)
+    except Exception:
+        conn = sqlite3.connect(f"file:{str(db_path)}?mode=ro&immutable=1", uri=True, timeout=2.0)
+    try:
+        try:
+            cur = conn.execute(
+                "SELECT b.id, b.createdAt, b.modifiedAt, b.title, b.type, b.note, b.summary, "
+                "l.url, l.description, l.htmlContent, t.text, t.sourceUrl "
+                "FROM bookmarks b "
+                "LEFT JOIN bookmarkLinks l ON l.id = b.id "
+                "LEFT JOIN bookmarkTexts t ON t.id = b.id "
+                "ORDER BY b.createdAt DESC"
+            )
+            return cur.fetchall()
+        except Exception:
+            cur = conn.execute(
+                "SELECT id, createdAt, modifiedAt, title, type, note, summary, "
+                "NULL, NULL, NULL, NULL, NULL FROM bookmarks ORDER BY createdAt DESC"
+            )
+            return cur.fetchall()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def collect_karakeep(state: dict, limit: int, budget: _Budget, dry_run: bool) -> list[dict]:
+    """karakeep 북마크 SQLite(db.db)를 읽기 전용으로 읽어 새 북마크를 3줄 요약·색인한다.
+    북마크 0건·DB 없음·잠김은 모두 조용한 빈 목록(graceful empty)으로 처리한다.
+    첫 실행은 최신 limit 건만 시험 색인하고 나머지 기존 북마크는 본 것만 기준선으로 기록한다.
+    """
+    kk = state.setdefault("karakeep", {"seen": {}})
+    seen: dict = kk.setdefault("seen", {})
+    if not KARAKEEP_DB.exists():
+        kk["missing"] = True
+        return []
+    kk.pop("missing", None)
+    try:
+        rows = _kk_rows(KARAKEEP_DB)
+    except Exception as e:
+        kk["last_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+        return []
+    kk.pop("last_error", None)
+    kk["total_rows"] = len(rows)
+    first_run = not kk.get("initialized_at") and not seen
+    docs: list[dict] = []
+    for row in rows:
+        (bid, created, modified, title, btype, note, bsummary,
+         url, desc, htmlc, text_body, source_url) = (tuple(row) + (None,) * 12)[:12]
+        bid_s = str(bid or "")
+        if not bid_s:
+            continue
+        title_s = str(title or "").strip()
+        url_s = str(url or source_url or "").strip()
+        txt = str(text_body or "").strip()
+        if not txt:
+            for cand in (note, desc, bsummary):
+                if cand and len(str(cand).strip()) > len(txt):
+                    txt = str(cand).strip()
+        if not txt and htmlc:
+            # 261225-P1-TOOLS-ENGINE-WIRE: trafilatura 본문 추출 1순위, 실패 시 기존 정규식 폴백
+            ext = ""
+            if _tools_engine is not None:
+                try:
+                    ext = _tools_engine.extract_main_text(str(htmlc), url=url_s)
+                except Exception:
+                    ext = ""
+            if ext and len(ext) >= 20:
+                txt = re.sub(r"\s+", " ", ext)[:20000].strip()
+            else:
+                clean = _html.unescape(_TAG_RE.sub(" ", str(htmlc)))[:20000]
+                txt = re.sub(r"\s+", " ", clean).strip()
+        body = "\n".join(x for x in [
+            (f"제목: {title_s}" if title_s else ""),
+            (f"URL: {url_s}" if url_s else ""),
+            (f"메모: {str(note).strip()}" if note and str(note).strip() != txt else ""),
+            txt,
+        ] if x).strip()
+        if len(body) < KK_MIN_CHARS:
+            seen[bid_s] = f"{modified or created}:{len(body)}"
+            continue
+        sig = f"{modified or created}:{len(body)}:{_sha(body[:4000])[:12]}"
+        if seen.get(bid_s) == sig:
+            continue
+        if first_run and len(docs) >= limit:
+            seen[bid_s] = sig
+            continue
+        if len(docs) >= limit:
+            continue
+        title_out = (f"북마크 · {title_s}" if title_s else (f"북마크 · {url_s}" if url_s else f"북마크 · {bid_s}"))
+        if dry_run:
+            summary, src = _local_3lines(body[:2000]), "dry_run_local"
+        else:
+            summary, src = summarize_text(body[:2000], budget)
+        docs.append({
+            "kind": "karakeep",
+            "doc_id": f"ext-kk-{_sha(bid_s)[:10]}-{_sha(sig)[:8]}",
+            "ref_id": f"karakeep:{bid_s}",
+            "title": title_out[:120],
+            "text": body[:6000],
+            "summary": summary,
+            "summary_src": src,
+            "meta": {"source_kind": "karakeep", "bookmark_id": bid_s, "url": url_s,
+                     "type": str(btype or ""), "created_at": str(created or "")},
+        })
+        seen[bid_s] = sig
+    kk["initialized_at"] = kk.get("initialized_at") or _now()
+    if len(seen) > 5000:
+        for k in list(seen.keys())[: len(seen) - 5000]:
+            seen.pop(k, None)
+    return docs
+
+
 # ───────────────────────── 색인(pgvector + Meili) ─────────────────────────
 def index_docs(docs: list[dict]) -> dict:
     """문서들을 Meili(auto_digest) + pgvector(doc_embeddings, source=external_ingest)에 넣는다."""
-    out = {"indexed": 0, "meili_ok": 0, "meili_fail": 0, "errors": []}
+    out = {"indexed": 0, "meili_ok": 0, "meili_fail": 0, "keywords": 0, "errors": []}
     if not docs:
         return out
     import auto_digest_pipeline as adp
@@ -431,6 +738,15 @@ def index_docs(docs: list[dict]) -> dict:
         pgs.ensure_schema(conn)
         for d in docs:
             ts = _now()
+            # 261225-P1-TOOLS-ENGINE-WIRE: Kiwi 명사 키워드 → Meili 검색 필드 + pgvector meta
+            kws: list[str] = []
+            if _tools_engine is not None:
+                try:
+                    kws = _tools_engine.kiwi_keywords(f"{d['title']}\n{d['summary']}\n{d['text'][:1200]}", top_n=8)
+                except Exception:
+                    kws = []
+            if kws:
+                out["keywords"] += 1
             if meili_ready:
                 try:
                     adp.meili_add_document({
@@ -443,6 +759,7 @@ def index_docs(docs: list[dict]) -> dict:
                         "chars": len(d["text"]),
                         "method": d["kind"],
                         "ts": ts,
+                        **({"keywords": " ".join(kws)} if kws else {}),
                     })
                     out["meili_ok"] += 1
                 except Exception as e:
@@ -452,6 +769,8 @@ def index_docs(docs: list[dict]) -> dict:
             meta = dict(d.get("meta") or {})
             meta.update({"summary": d["summary"], "summary_source": d["summary_src"],
                          "kind": d["kind"], "ts": ts})
+            if kws:
+                meta["keywords"] = kws
             pgs.upsert_document(
                 conn,
                 doc_id=d["doc_id"],
@@ -501,6 +820,24 @@ def run_ingest(args, state: dict) -> dict:
         docs.extend(ml)
     except Exception as e:
         per["mail_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+    try:
+        cd = collect_changedetection(state, args.limit_cd, budget, args.dry_run)
+        per["changedetection"] = len(cd)
+        docs.extend(cd)
+    except Exception as e:
+        per["changedetection_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+    try:
+        yt = collect_youtube(state, args.limit_yt, budget, args.dry_run)
+        per["youtube"] = len(yt)
+        docs.extend(yt)
+    except Exception as e:
+        per["youtube_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+    try:
+        kk = collect_karakeep(state, args.limit_kk, budget, args.dry_run)
+        per["karakeep"] = len(kk)
+        docs.extend(kk)
+    except Exception as e:
+        per["karakeep_error"] = f"{type(e).__name__}: {str(e)[:120]}"
 
     res: dict[str, Any] = {"ok": True, "dry_run": bool(args.dry_run), "collected": per, "docs": len(docs)}
     if args.dry_run:
@@ -746,6 +1083,9 @@ def main(argv=None) -> int:
     ap.add_argument("--limit-tg", type=int, default=DEFAULT_LIMIT_TG)
     ap.add_argument("--limit-social", type=int, default=DEFAULT_LIMIT_SOCIAL)
     ap.add_argument("--limit-mail", type=int, default=DEFAULT_LIMIT_MAIL)
+    ap.add_argument("--limit-cd", type=int, default=DEFAULT_LIMIT_CD)
+    ap.add_argument("--limit-yt", type=int, default=DEFAULT_LIMIT_YT)
+    ap.add_argument("--limit-kk", type=int, default=DEFAULT_LIMIT_KK)
     ap.add_argument("--limit-gemini", type=int, default=DEFAULT_LIMIT_GEMINI)
     ap.add_argument("--force-file", default=None, help="제미나이_함 회신 1건 강제 재분석(파일명)")
     ap.add_argument("--no-bootstrap", action="store_true", help="첫 실행 기준선 채우기 생략")
@@ -773,6 +1113,17 @@ def main(argv=None) -> int:
             except Exception as e:
                 has_error = True
                 result["state_save_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+            # 261225-P1-INVEST-FULL-LOOP: 외부 유입 → 투자 신호등 갱신·알림·복습 추천 훅 (INVEST_LOOP_V1=0 롤백)
+            try:
+                _inv_dir = str(pathlib.Path(__file__).resolve().parent / "investment")
+                if _inv_dir not in sys.path:
+                    sys.path.insert(0, _inv_dir)
+                import invest_full_loop as _ifl
+                if _ifl.enabled():
+                    _ing = result.get("ingest") or {}
+                    _ifl.record_ingest(int(_ing.get("docs") or 0), _ing.get("collected") or {})
+            except Exception:
+                pass
 
     if args.mode in ("gemini", "all"):
         triage = load_triage()
@@ -795,8 +1146,9 @@ def main(argv=None) -> int:
             c = ing.get("collected") or {}
             ix = ing.get("index") or {}
             parts.append(
-                "ingest: 새 유입 tg=%s social=%s mail=%s → 색인 %s건(Meili %s/%s)%s"
-                % (c.get("telegram"), c.get("social"), c.get("mail"), ix.get("indexed", 0),
+                "ingest: 새 유입 tg=%s social=%s mail=%s cd=%s yt=%s kk=%s → 색인 %s건(Meili %s/%s)%s"
+                % (c.get("telegram"), c.get("social"), c.get("mail"), c.get("changedetection"),
+                   c.get("youtube"), c.get("karakeep"), ix.get("indexed", 0),
                    ix.get("meili_ok", 0), ix.get("meili_ok", 0) + ix.get("meili_fail", 0),
                    " [DRY]" if args.dry_run else "")
             )

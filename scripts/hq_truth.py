@@ -19,7 +19,8 @@ def _newest_struct_doc():
     그래서 있는 것 중 가장 새 파일을 정본으로 삼는다."""
     cands = sorted(glob.glob(os.path.join(SHARE, '구조_현행_*.md')))
     if not cands:
-        return os.path.join(SHARE, '구조_현행_2026-12-14.md')
+        # 261225: 구조_현행_*.md 가 12-24 대청소 뒤 없다 → 실제 입구 문서 BOOT.md 를 정본으로 쓴다
+        return '~/.hermes/local_rules/BOOT.md'
     return cands[-1]
 
 
@@ -27,27 +28,33 @@ CANON = {
     '텔레그램 열쇠': {
         'canonical': '~/.hermes/resources/secrets/telegram/bots/',
         'kind': '저장소',
+        'desc': '봇별 텔레그램 열쇠 파일(*.secret)',
         'copies': ['~/.hermes/registry/secrets/'],
     },
     '큐 상태': {
-        'canonical': '~/.hermes/hq/queue.db',
+        # 261225: ~/.hermes/hq/queue.db 는 없는 옛 자리 → queue_board.py 가 읽고 쓰는 실제 정본
+        'canonical': '~/.hermes/state/queue.db',
         'kind': 'db',
+        'desc': '도구 /home/fred9303/.hermes/scripts/queue_board.py · 폴더가 상태 정본, 이 db 는 조회 거울',
         'copies': ['/home/fred9303/.hermes/local_queue/백로그_큐/대기/'],
     },
     '완료 색인': {
         'canonical': os.path.join(SHARE, '완료색인/', '완료색인.json'),
         'kind': 'json',
+        'desc': '완료 티켓 검색 색인',
         'copies': [],  # 옛 중복은 2026-12-13 격리됨
     },
     '구조 문서': {
         'canonical': _newest_struct_doc(),
         'kind': '문서',
+        'desc': '입구 ~/.hermes/local_rules/BOOT.md · 조사지도 ~/.hermes/local_rules/조사지도/INDEX.md · 규칙 게이트 ~/.hermes/scripts/policy_gate.py',
         'copies': [os.path.join(SHARE, '팀구조_새설계.md'),
                    os.path.join(SHARE, '팀체제_안정운영_설계.md')],
     },
     '봇 설정': {
         'canonical': '~/.hermes/resources/config/bots/',
         'kind': '설정',
+        'desc': '봇별 설정 파일',
         'copies': [],
     },
 }
@@ -211,6 +218,10 @@ def main():
         rows.append((topic, spec['kind'], c, exists))
         if not exists:
             issues.append(f"정본 없음: {topic} → {c}")
+        # 261225: 설명(desc)에 적은 도구·문서 경로도 실제 존재하는지 함께 확인한다
+        for _p in re.findall(r'(?:/|~/)[^\s`·]+?\.(?:py|md|db|sh)', spec.get('desc') or ''):
+            if not os.path.exists(expand(_p)):
+                issues.append(f"안내 경로 없음: {topic} → {_p}")
 
     # 1) 열쇠: 같은 이름이 두 보관함에 있으면 두 벌
     a = {os.path.basename(f) for f in glob.glob(os.path.expanduser('~/.hermes/resources/secrets/telegram/bots/*.secret'))}
@@ -254,11 +265,12 @@ def main():
     L = ['# 정본 지도 (2026-12-13)\n',
          f'> 정본은 하나, 나머지는 생성물이나 사본입니다. 두 벌이 생기면 진실이 둘이 됩니다. '
          f'이 표는 `hq_truth.py`가 검사하고, 마지막 확인 {now}\n',
-         '| 주제 | 종류 | 정본 | 있음 | 사본·생성물 |',
-         '| --- | --- | --- | --- | --- |']
+         '| 주제 | 종류 | 정본 | 있음 | 설명 | 사본·생성물 |',
+         '| --- | --- | --- | --- | --- | --- |']
     for topic, kind, path, exists in rows:
         copies = ', '.join(os.path.basename(c.rstrip('/')) or c for c in CANON[topic]['copies']) or '—'
-        L.append(f"| {topic} | {kind} | {path} | {'있음' if exists else '**없음**'} | {copies} |")
+        desc = CANON[topic].get('desc') or '—'
+        L.append(f"| {topic} | {kind} | {path} | {'있음' if exists else '**없음**'} | {desc} | {copies} |")
     L.append('\n## 지금 걸린 것\n')
     if issues:
         L += [f'- {i}' for i in issues]

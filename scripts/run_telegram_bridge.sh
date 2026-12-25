@@ -1,2 +1,1 @@
-#!/bin/bash
-exec /home/fred9303/.hermes/hermes-agent/.venv/bin/python /home/fred9303/.hermes/profiles/jiwoo_hermes_bot/scripts/telegram_knowledge_bridge_runner.py "$@"
+/home/fred9303/.hermes/scripts/_archive/2026-12/consol77_2nd/run_telegram_bridge.sh

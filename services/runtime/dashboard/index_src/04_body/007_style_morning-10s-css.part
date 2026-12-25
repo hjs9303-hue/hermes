@@ -1,0 +1,33 @@
+<style id="morning-10s-css">
+      #morning-10s-card{box-sizing:border-box;max-width:100%;margin:0 0 12px;padding:12px;border:1px solid var(--border,#e6e2d8);border-radius:14px;background:var(--bg-subcard,#fffdf8);color:var(--text-body,#1a1915);min-height:520px}
+      #morning-10s-card .mc10-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+      #morning-10s-card .mc10-badge{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:800;line-height:1.2;background:#e7f2ea;color:#14532d;border:1px solid #cfe3d4}
+      #morning-10s-card .mc10-badge[data-level="warn"]{background:#fffaf0;color:#7a5410;border-color:#ecd9ae}
+      #morning-10s-card .mc10-badge[data-level="error"]{background:#fdf5f3;color:#7a2e20;border-color:#efc4bd}
+      #morning-10s-card .mc10-detail{font-size:12px;color:var(--text-muted,#6b6860);font-weight:600;flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+      #morning-10s-card .mc10-ref{padding:4px 9px;border-radius:8px;border:1px solid var(--border,#d8d2c4);background:#fff;color:var(--text-body,#1a1915);font-size:11.5px;font-weight:700;cursor:pointer;min-height:30px}
+      #morning-10s-card .mc10-sec{margin-top:8px;padding-top:8px;border-top:1px dashed var(--border,#e6e2d8)}
+      /* 261223-UI-003: 내용이 늦게 채워지며 아래가 170px 밀리던 CLS 제거 — 두 칸 자리 미리 잡기 */
+      #morning-10s-card > .mc10-sec{min-height:112px}
+      #morning-10s-card > .mc10-sec + .mc10-sec{min-height:221px}
+      #morning-10s-card .mc10-stitle{font-size:12.5px;font-weight:800;color:var(--text-body,#1a1915);margin-bottom:5px}
+      #morning-10s-card .mc10-list{margin:0;padding-left:18px;font-size:13px;line-height:1.5;color:var(--text-body,#1a1915)}
+      #morning-10s-card .mc10-list li{margin:2px 0;overflow-wrap:anywhere}
+      #morning-10s-card .mc10-list li.mc10-empty-li{list-style:none;margin-left:-18px;color:var(--text-muted,#6b6860)}
+      #morning-10s-card .mc10-app-list{display:flex;flex-direction:column;gap:6px}
+      #morning-10s-card .mc10-app-row{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border,#e6e2d8);border-radius:10px;background:#fff}
+      #morning-10s-card .mc10-app-txt{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:600;line-height:1.35;overflow-wrap:anywhere;word-break:keep-all}
+      #morning-10s-card .mc10-app-sc{display:block;font-size:11px;font-weight:600;color:var(--text-muted,#6b6860);margin-top:2px}
+      #morning-10s-card .mc10-btn{flex:0 0 auto;min-height:38px;padding:6px 12px;border-radius:9px;border:1px solid #2d7a4f;background:#2d7a4f;color:#fff;font-size:12.5px;font-weight:800;cursor:pointer;white-space:nowrap;touch-action:manipulation}
+      #morning-10s-card .mc10-btn[disabled]{opacity:.55;cursor:default}
+      #morning-10s-card .mc10-empty,#morning-10s-card .mc10-msg{font-size:12.5px;color:var(--text-muted,#6b6860);margin-top:4px}
+      #morning-10s-card .mc10-qwrap{padding:0 14px 12px;font-size:12.5px;line-height:1.55}
+      #morning-10s-card .mc10-qcounts{margin-bottom:8px;color:var(--text-body,#1a1915);font-weight:600}
+      #morning-10s-card .mc10-qlinks{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+      #morning-10s-card .mc10-qlink{font-size:12.5px;font-weight:700;color:var(--rn-blue,#2F5D8C);text-decoration:none}
+      html[data-ds-theme="dark"] #morning-10s-card,html[data-theme="dark"] #morning-10s-card{background:#22211c;border-color:#3a3833;color:#e8e4d8}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-app-row,html[data-theme="dark"] #morning-10s-card .mc10-app-row,html[data-ds-theme="dark"] #morning-10s-card .mc10-ref,html[data-theme="dark"] #morning-10s-card .mc10-ref{background:#2b2923;border-color:#3f3c34;color:#e8e4d8}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-badge,html[data-theme="dark"] #morning-10s-card .mc10-badge{background:#1b3327;border-color:#2a4c39;color:#9fd8b4}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-badge[data-level="warn"],html[data-theme="dark"] #morning-10s-card .mc10-badge[data-level="warn"]{background:#352f1d;border-color:#4a4126;color:#e8cf8f}
+      html[data-ds-theme="dark"] #morning-10s-card .mc10-badge[data-level="error"],html[data-theme="dark"] #morning-10s-card .mc10-badge[data-level="error"]{background:#3d2320;border-color:#5a332e;color:#f0b3aa}
+      </style>

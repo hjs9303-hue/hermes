@@ -1,0 +1,2036 @@
+
+                <!-- 261218-9961: 세계은행·거시경제 지표 카드 (invest_src/modules/12-macro.js 가 여기에 직접 그린다) -->
+                <div id="invest-macro-card-root"></div>
+                <!-- 261217-AX14: 코스피·코스닥·삼성전자 낙폭 + 국내 비중 자리 (invest_src/modules/13-kr-drawdown.js) -->
+                <div id="invest-kr-drawdown-root"></div>
+                <!-- 261217-AX25: VR 2주 사이클 리포트 (invest_src/modules/14-vr-cycle-report.js) -->
+                <div id="invest-vr-cycle-report-root"></div>
+
+                <!-- 261213-150 (keyring_2): 오늘 투자 브리프 — 아침(08:30)·장전(22:30) 6종목 1분 브리프. 정보만 보여 주고 매매 판단은 넣지 않는다. -->
+                <div class="card" id="home-invest-brief-card" style="margin-bottom: 16px; border-left: 3px solid #38bdf8; overflow: hidden; box-sizing: border-box;">
+                    <div class="card-header">
+                        <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+                            <span class="card-title" style="font-size: 0.96rem; font-weight: 700;">오늘 투자 브리프</span>
+                            <span class="badge" id="home-invest-brief-badge">확인 중</span>
+                        </div>
+                    </div>
+                    <div id="home-invest-brief-body" style="font-size: 0.84rem; color: var(--text-sub); line-height: 1.5;">브리프를 불러오는 중…</div>
+                </div>
+
+                <!-- 261213-158 (keyring_3): 가격 데이터 신선도 경고. 2일 넘게 안 바뀐 종목이 있으면 여기서 먼저 알린다. -->
+                <div class="card" id="home-price-stale-card" style="display:none; margin-bottom: 16px; border-left: 4px solid #fbbf24; background: rgba(245,158,11,0.10);">
+                    <div style="display:flex; align-items:flex-start; gap:8px;">
+                        <span style="font-size:1rem; line-height:1.3;">⚠️</span>
+                        <div style="min-width:0;">
+                            <div style="font-size:0.86rem; font-weight:700; color:#fbbf24;" id="home-price-stale-title">가격이 오래됐어요</div>
+                            <div style="font-size:0.78rem; color:var(--text-sub); line-height:1.45; margin-top:4px; word-break:keep-all;" id="home-price-stale-detail"></div>
+                        </div>
+                    </div>
+                </div>
+
+
+
+                <!-- 261213-152 (keyring_3): 라오어 VR5 계산기. 계산만 하고 매매 판단은 넣지 않는다. -->
+                <div class="card" id="home-vr-calc-card" style="margin-bottom: 16px;">
+                    <div class="card-header">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">VR 계산기</span>
+                        <span class="badge" id="vrc-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">라오어 VR5</span>
+                    </div>
+                    <div style="display:flex; gap:6px; margin-bottom:10px;">
+                        <button type="button" class="pill-btn vrc-ticker" data-ticker="TQQQ" onclick="vrcPickTicker('TQQQ', this)">TQQQ</button>
+                        <button type="button" class="pill-btn vrc-ticker" data-ticker="SOXL" onclick="vrcPickTicker('SOXL', this)">SOXL</button>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                        <label style="font-size:0.76rem; color:var(--text-muted);">평가금액 ($)
+                            <input id="vrc-eval" type="number" inputmode="decimal" step="0.01" placeholder="0" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--bg-subcard); color:inherit; font-size:0.9rem;">
+                        </label>
+                        <label style="font-size:0.76rem; color:var(--text-muted);">Pool 현금 ($)
+                            <input id="vrc-pool" type="number" inputmode="decimal" step="0.01" placeholder="0" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--bg-subcard); color:inherit; font-size:0.9rem;">
+                        </label>
+                        <label style="font-size:0.76rem; color:var(--text-muted);">2주 목표 G (%)
+                            <input id="vrc-g" type="number" inputmode="decimal" step="0.1" value="10" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--bg-subcard); color:inherit; font-size:0.9rem;">
+                        </label>
+                        <label style="font-size:0.76rem; color:var(--text-muted);">밴드 ± (%)
+                            <input id="vrc-band" type="number" inputmode="decimal" step="1" value="15" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--bg-subcard); color:inherit; font-size:0.9rem;">
+                        </label>
+                    </div>
+                    <div id="vrc-result" style="margin-top:10px; font-size:0.84rem; color:var(--text-sub); line-height:1.6;">평가금액과 Pool을 넣으면 V와 밴드가 나옵니다.</div>
+                    <div style="display:flex; gap:8px; margin-top:10px;">
+                        <button type="button" class="btn-action" data-action="vrcCalc" style="flex:1;">계산</button>
+                        <button type="button" class="btn-action" data-action="vrcSave" style="flex:1;">결과 저장</button>
+                    </div>
+                    <div id="vrc-saved" style="margin-top:8px; font-size:0.74rem; color:var(--text-muted);"></div>
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.72rem; color: var(--text-muted); line-height: 1.5;">
+                        V = 평가금액 + Pool · 밴드 = V ± 밴드% · 2주 목표 = V × (1+G). 라오어 규칙대로 TQQQ·SOXL에만 씁니다. 계산만 보여 주고 매매 판단은 하지 않습니다.
+                    </div>
+                </div>
+
+                <!-- 261213-155 (keyring_3): 거시 이벤트 매크로 일정. 일정만 보여 주고 매매 판단은 넣지 않는다. -->
+                <div class="card" id="home-macro-calendar-card" style="margin-bottom: 16px; display:none;">
+                    <div class="card-header">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">매크로 일정</span>
+                        <span class="badge" id="macro-cal-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">확인 중</span>
+                    </div>
+                    <div id="macro-cal-body" style="font-size: 0.82rem; color: var(--text-sub); line-height: 1.5;">일정을 불러오는 중입니다…</div>
+                    <details id="macro-cal-past-wrap" style="display:none; margin-top:10px;">
+                        <summary style="font-size:0.78rem; color:var(--text-muted); cursor:pointer;">지난 일정 보기</summary>
+                        <div id="macro-cal-past" style="margin-top:8px;"></div>
+                    </details>
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.72rem; color: var(--text-muted); line-height: 1.5;">
+                        수집한 원문에서 <b>날짜가 확인된</b> 연준·금리·물가·유동성 일정만 모았습니다. 매매 판단은 넣지 않습니다.
+                    </div>
+                </div>
+<!-- 261213-156 (keyring_2): 빅테크·반도체 실적DB. 실적 일정·기록만, 매매 판단 없음. -->
+                <div class="card" id="home-earnings-card" style="display:none; margin-bottom: 16px; border-left: 3px solid #a78bfa; overflow: hidden; box-sizing: border-box;">
+                    <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">빅테크·반도체 실적</span>
+                        <span class="badge" id="home-earnings-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">확인 중</span>
+                    </div>
+                    <div id="home-earnings-upcoming" style="font-size: 0.82rem; color: var(--text-sub); line-height: 1.5;">실적 일정을 불러오는 중…</div>
+                    <details id="home-earnings-recent-wrap" style="display:none; margin-top:10px;">
+                        <summary style="font-size:0.78rem; color:var(--text-muted); cursor:pointer;">최근 실적 기록 보기</summary>
+                        <div id="home-earnings-recent" style="margin-top:8px;"></div>
+                    </details>
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.72rem; color: var(--text-muted); line-height: 1.5; word-break: keep-all;">
+                        시놀로지 실적DB에서 확인된 발표 일정과 최근 기록만 옮겼습니다. 컨센서스가 원장에 없으면 '미확인'으로 둡니다. 매수·매도 판단은 넣지 않습니다.
+                    </div>
+                </div>
+
+                <!-- 261213-151 (keyring_3): 6종목 1페이지 핵심요약 카드. 정보만 표시, 매매 판단 없음. -->
+                <div class="card" id="home-stock-cards" style="margin-bottom: 16px; overflow: hidden; box-sizing: border-box; max-width: 100%;">
+                    <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">종목 카드</span>
+                        <span class="badge" id="home-stock-cards-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">기준일 2026-12-12</span>
+                    </div>
+                    <div id="home-stock-cards-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px;"></div>
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.72rem; color: var(--text-muted); line-height: 1.5; word-break: keep-all;">
+                        6종목 1페이지 핵심요약(2026-12-12)에 적힌 확인된 수치와 일정만 옮겼습니다. 카드를 누르면 지지·저항·일정이 펼쳐집니다. 매수·매도 판단은 넣지 않습니다.
+                    </div>
+                </div>
+
+                <!-- 3-1. 무한매수 VR 3종 미니 차트 (xlsx raw data) -->
+                <div class="card" id="home-vr-chart-card" style="margin-bottom: 16px;">
+                    <div class="card-header">
+                        <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">무한매수 VR 종목</span>
+                        <span class="badge" id="home-vr-chart-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">자료 확인 중</span>
+                    </div>
+                    <div id="home-vr-stale-warning" style="display:none; margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: rgba(245,158,11,0.12); border-left: 3px solid #fbbf24; color: #fbbf24; font-size: 0.78rem; line-height: 1.4;"></div>
+                    <div id="home-vr-chart-grid" class="home-watchlist-chart-grid" aria-live="polite">
+                        <div class="muted">차트 자료를 불러오는 중…</div>
+                    </div>
+                    <div style="font-size: 0.7rem; color: var(--text-muted); line-height: 1.35; margin-top: 8px; word-break: keep-all;">
+                        시놀로지 <code>라오어_무한매수_VR</code> xlsx 원본의 종가만 그립니다. 매수·매도 판단은 넣지 않았습니다.
+                    </div>
+                </div>
+
+                <!-- 4. 내 관심 종목 현황 (접기/펼치기 적용으로 홈 화면 컴팩트화) -->
+                <div class="card" style="margin-bottom: 16px;">
+                    <details class="home-mobile-details" id="home-watchlist-details">
+                        <summary style="cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center;">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">관심 종목</span>
+                                <span class="badge" id="home-watchlist-time-badge" style="font-size: 0.72rem; background: rgba(255,255,255,0.06); color: var(--text-muted);">기준일 확인 중</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 6px;">
+                                <span style="font-size: 0.76rem; color: var(--text-muted);">펼치기 ▾</span>
+                            </div>
+                        </summary>
+                        <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
+                            <div class="home-watchlist-tabs" role="tablist" aria-label="관심 종목 보기 방식" style="margin-bottom: 10px;">
+                                <button id="home-watchlist-tab-cards" class="pill-btn active" type="button" role="tab" aria-selected="true" data-action="setHomeWatchlistView" data-arg="cards">가격·타점</button>
+                                <button id="home-watchlist-tab-charts" class="pill-btn" type="button" role="tab" aria-selected="false" data-action="setHomeWatchlistView" data-arg="charts">미니 차트</button>
+                            </div>
+                            <div id="home-watchlist-cards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px;">
+                                <div class="muted">저장된 관심 종목 불러오는 중…</div>
+                            </div>
+                            <div id="home-watchlist-charts" class="home-watchlist-chart-grid" hidden aria-live="polite"></div>
+                        </div>
+                    </details>
+                </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">종목 분석</span>
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        <span id="chart-stance-badge" class="badge" style="display: none; font-size: 0.78rem; font-weight: 700; padding: 3px 8px; border-radius: 6px;"></span>
+                        <span id="chart-stance-reason" style="display: none; font-size: 0.72rem; color: var(--text-muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></span>
+                        <button type="button" class="btn-action" style="padding: 2px 8px; font-size: 0.78rem; font-weight: 700;" onclick="navigateFavoriteTicker(-1)" title="이전 즐겨찾기 종목">◀</button>
+                        <span class="badge" id="chart-target-badge" data-ticker="BTC-USD">BTC-USD</span>
+                        <button type="button" class="btn-action" style="padding: 2px 8px; font-size: 0.78rem; font-weight: 700;" onclick="navigateFavoriteTicker(1)" title="다음 즐겨찾기 종목">▶</button>
+                    </div>
+                </div>
+
+                <!-- 즐겨찾기 / 최근조회 세그먼트 토글 탭 -->
+                <div style="display: flex; gap: 6px; margin-bottom: 10px; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; gap: 6px;">
+                        <button type="button" id="chart-tab-toggle-fav" class="btn-action" style="padding: 4px 12px; font-size: 0.78rem; font-weight: 700; border-radius: 6px; background: var(--accent); color: #fff; border: 1px solid rgba(255,255,255,0.2);" data-action="switchChartTickerTab" data-arg="favorites">즐겨찾기 <small id="chart-favorites-count"></small></button>
+                        <button type="button" id="chart-tab-toggle-hist" class="btn-action" style="padding: 4px 12px; font-size: 0.78rem; font-weight: 600; border-radius: 6px; background:#fff; color:#3d4754; border:1px solid #cfd4da;" data-action="switchChartTickerTab" data-arg="history"> 최근 조회 <small id="chart-history-count"></small></button>
+                    </div>
+                    <button type="button" id="chart-history-clear-btn" class="btn-action" style="display: none; padding: 3px 8px; font-size:0.72rem; color:#5b6672;" data-action="clearTickerHistory">기록 지우기</button>
+                </div>
+
+                <div id="chart-favorites-container" class="pills-container ticker-list-panel" style="margin-bottom: 12px;">
+                    <div class="pills ticker-list-body" id="chart-quick-pills"></div>
+                </div>
+
+                <!-- 최근 조회 종목 히스토리 바 -->
+                <div id="chart-history-container" class="pills-container ticker-list-panel" style="display: none; margin-bottom: 12px;">
+                    <div class="pills ticker-list-body" id="chart-history-pills"></div>
+                </div>
+
+                <div class="search-bar">
+                    <input type="text" id="chart-ticker-input" class="search-input" placeholder="회사명 또는 티커 · 삼성전자, 엔비디아, TSLA" autocomplete="off" aria-label="종목 검색" oninput="searchSymbols(this.value)" onkeydown="symbolSearchKey(event)">
+                    <button class="btn-primary" data-action="loadCustomTickerChart">조회</button>
+                </div>
+                <div style="margin-bottom: 14px;">
+                    <button class="btn-action" style="width: 100%; justify-content: center; padding: 12px 16px; font-size: 0.95rem; font-weight: 600;" data-action="triggerChartAction">리포트 즉시 생성</button>
+                </div>
+                <div id="chart-tab-job-banner" style="display: none; margin-bottom: 14px;"></div>
+
+                <div id="symbol-results" class="symbol-results" aria-live="polite"></div>
+                <div id="selected-symbol" class="selected-symbol">
+                    <div class="symbol-monogram" style="overflow:hidden;position:relative;background:#1e293b;display:flex;align-items:center;justify-content:center;"><svg role="img" aria-label="BTC-USD" viewBox="0 0 48 48" width="100%" height="100%" style="display:block;width:100%;height:100%;border-radius:12px" preserveAspectRatio="xMidYMid slice">
+                            <defs><linearGradient id="btcLogoG261225" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f7931a"/><stop offset="1" stop-color="#b45309"/></linearGradient></defs>
+                            <rect width="48" height="48" rx="12" fill="url(#btcLogoG261225)"/>
+                            <text x="24" y="25" text-anchor="middle" dominant-baseline="central" font-family="-apple-system,Apple SD Gothic Neo,Malgun Gothic,sans-serif" font-weight="800" font-size="12.5" fill="#ffffff">BTC</text>
+                        </svg></div>
+                    <div>
+                        <h2>비트코인</h2>
+                        <p>BTC-USD · 가상자산</p>
+                    </div>
+                </div>
+
+                <!-- 종목 분석 뷰 전환 탭: 기업 공부 vs 차트/기술분석 리포트 -->
+                <div class="pills" style="margin-top: 14px; margin-bottom: 6px; gap: 8px;">
+                    <button type="button" id="stock-view-company" class="pill-btn active" style="flex: 1; padding: 10px; font-weight: 700; font-size: 0.9rem;" data-action="switchStockAnalysisView" data-arg="company"> 기업 공부</button>
+                    <button type="button" id="stock-view-technical" class="pill-btn" style="flex: 1; padding: 10px; font-weight: 700; font-size: 0.9rem;" data-action="switchStockAnalysisView" data-arg="technical"> 차트 · 리포트</button>
+                </div>
+
+                <section id="company-analysis-panel">
+                    <div class="card" style="background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                        <div class="card-header" style="margin-bottom: 10px;">
+                            <span class="card-title" id="company-profile-title">이 기업은 어떤 회사일까요?</span>
+                            <span class="badge" id="company-profile-status">기업 공부</span>
+                        </div>
+                        <div id="company-profile-box" class="briefing-box" style="margin-bottom: 0;">기업 정보를 불러오는 중...</div>
+                    </div>
+                </section>
+
+                <div class="card technical-study-card market-chart-card" style="display: none; background: #0b1220; margin-top: 12px; padding: 14px; border: 1px solid #25324a;">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title">주기별 캔들차트</span>
+                        <span class="badge" id="daily-candle-status">일봉 · 조회 대기</span>
+                    </div>
+                    <div id="chart-timeframe-tabs" class="pills" style="margin: 0 0 10px; gap: 6px;">
+                        <button class="pill-btn" data-market-timeframe="1h" onclick="loadChartTimeframe('1h', this)">1시간</button>
+                        <button class="pill-btn" data-market-timeframe="4h" onclick="loadChartTimeframe('4h', this)">4시간</button>
+                        <button class="pill-btn active" data-market-timeframe="1d" onclick="loadChartTimeframe('1d', this)">일봉</button>
+                        <button class="pill-btn" data-market-timeframe="1w" onclick="loadChartTimeframe('1w', this)">주봉</button>
+                        <button class="pill-btn" data-market-timeframe="1M" onclick="loadChartTimeframe('1M', this)">월봉</button>
+                    </div>
+                    <div id="daily-candlestick-chart" style="min-height: 300px; display: flex; align-items: center; justify-content: center; color: var(--text-muted);">일봉 시세를 불러오는 중...</div>
+                </div>
+
+                <!-- 차트 갤러리 (가격 차트) -->
+                <div class="card technical-study-card" id="judgment-history-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 12px;">
+                        <span class="card-title">저장된 차트</span>
+                        <span class="badge">주봉·일봉·4시간</span>
+                    </div>
+                    <div id="chart-images-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;">
+                        <div style="color: var(--text-muted); font-size: 0.9rem;">차트 이미지를 불러오는 중입니다...</div>
+                    </div>
+                </div>
+
+                <!-- 현재 기술판단: 방향·근거·무효화. 아래 매매 타점과 역할을 분리한다. -->
+                <div class="card technical-study-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title">현재 기술판단</span>
+                        <span class="badge" id="technical-judgment-status">대기</span>
+                    </div>
+                    <div id="technical-judgment-box" class="briefing-box" style="margin-bottom: 0;">현재 판단을 불러오는 중...</div>
+                </div>
+
+                <!-- 타점 브리핑 -->
+                <div class="card technical-study-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px;">
+                    <div class="card-header" style="flex-wrap: nowrap; gap: 8px;">
+                        <span class="card-title" style="white-space: nowrap; flex-shrink: 0;">매매 타점</span>
+                        <div style="display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: nowrap; min-width: 0;">
+                            <button id="btn-copy-strategy" class="btn-action" style="padding: 4px 8px; font-size: 0.75rem; white-space: nowrap; flex-shrink: 0;" data-action="copyStrategyBriefing">복사</button>
+                            <span class="badge" id="strategy-status-badge" style="white-space: nowrap; flex-shrink: 0; font-size: 0.72rem; padding: 2px 8px;">대기</span>
+                        </div>
+                    </div>
+                    <div id="strategy-briefing-box" class="briefing-box" style="margin-bottom: 0;">타점 분석을 불러오는 중...</div>
+                </div>
+
+                <!-- 종목 관련 실시간 5434 시황 속보 영역 -->
+                <div class="card" style="background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 8px; padding-bottom: 6px;">
+                        <span class="card-title" style="font-size: 0.95rem;">관련 뉴스</span>
+                        <span class="badge" id="stock-news-badge">실시간</span>
+                    </div>
+                    <div id="stock-news-box" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div style="color: var(--text-muted); font-size: 0.85rem;">시황 뉴스를 확인하는 중...</div>
+                    </div>
+                </div>
+
+                <!-- 관련 교재 및 강의 연동 블록 -->
+                <div class="card" style="background: var(--bg-subcard); margin-top: 12px; padding: 14px;">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem;">관련 교재</span>
+                        <span class="badge" id="stock-textbook-badge">연동</span>
+                    </div>
+                    <div id="stock-textbook-box" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div style="color: var(--text-muted); font-size: 0.85rem;">관련 교재를 확인하는 중...</div>
+                    </div>
+                </div>
+
+                <!-- 저장된 판단의 1·7·30일 복기 -->
+                <div class="card technical-study-card" style="display: none; background: var(--bg-subcard); margin-top: 12px; padding: 16px; border: 1px solid var(--border);">
+                    <div class="card-header" style="margin-bottom: 8px;">
+                        <span class="card-title" style="font-size: 0.95rem;">과거 판단 복기</span>
+                        <span class="badge" id="judgment-history-status">저장 기록</span>
+                    </div>
+                    <div id="judgment-history-box">과거 판단과 결과를 불러오는 중...</div>
+                </div>
+
+                            </div>
+
+            <!-- 홈 배너: 무한매수 & VR 전략 도구 바로가기 -->
+            <div class="card" style="margin-top: 14px; border: 1px solid rgba(56, 189, 248, 0.25); background: linear-gradient(135deg, rgba(15, 23, 42, 0.6) 0%, rgba(30, 41, 59, 0.4) 100%);">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                    <div>
+                        <div style="font-weight: 700; font-size: 0.98rem; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+                            <span> 무한매수 & VR 전략 도구</span>
+                            <span class="badge" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; font-size: 0.72rem;">공식 8종 도우미</span>
+                        </div>
+                        <div style="font-size: 0.82rem; color: #94a3b8; margin-top: 4px; line-height: 1.4;">
+                            TQQQ·SOXL 40분할 계산기, VR 5.0 밴드 리밸런싱 및 외부 검증 도구 바로가기
+                        </div>
+                    </div>
+                    <div class="investment-tool-actions" style="display: flex; gap: 8px;">
+                        <button class="btn-primary" style="padding: 7px 14px; font-size: 0.82rem;" data-act="openInvestment" data-arg="infinite">무한매수</button>
+                        <button class="btn-primary" style="padding: 7px 14px; font-size: 0.82rem; background: #059669;" data-act="openInvestment" data-arg="vr">VR 계산</button>
+                        
+                    </div>
+                </div>
+            </div>
+            <!-- 최근 저장 판단의 실제 결과: 홈에서는 한 종목만 짧게 보여 준다. -->
+            <div class="card" id="home-judgment-review-card" hidden style="margin-bottom: 16px;">
+                <div class="card-header">
+                    <span class="card-title">최근 판단 복기</span>
+                    <span class="badge" id="home-judgment-review-badge">확인 중</span>
+                </div>
+                <div id="home-judgment-review" class="muted">저장된 판단 결과를 확인하고 있습니다…</div>
+            </div>
+
+        
+            <!-- 투자 체크리스트 (261213-159, 뮤즈2) -->
+            <div class="card" id="invest-checklist-card" style="margin-bottom:16px">
+                <div class="card-header">
+                    <span class="card-title">투자 체크리스트</span>
+                    <span class="badge" id="invest-checklist-badge">이 기기에 저장</span>
+                </div>
+                <div style="font-size:0.82rem;color:var(--text-muted);line-height:1.5;margin-bottom:8px">매매 판단이 아니라 점검 목록이에요. 체크하면 이 기기에 저장돼요.</div>
+                <details open>
+                    <summary style="cursor:pointer;font-weight:700;padding:6px 0">실전매매 흔한 실수 점검</summary>
+                    <div><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-0" style="margin-top:3px;flex:0 0 auto"><span>밴드 안에서 조급하게 거래하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-1" style="margin-top:3px;flex:0 0 auto"><span>적립금을 0으로 만들거나 마이너스로 쓰기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-2" style="margin-top:3px;flex:0 0 auto"><span>손절 기준 없이 버티기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-3" style="margin-top:3px;flex:0 0 auto"><span>목표가 평균만 보고 사기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-4" style="margin-top:3px;flex:0 0 auto"><span>T값·V값 계산 없이 감으로 하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-5" style="margin-top:3px;flex:0 0 auto"><span>거래량 없는 돌파를 믿고 추격하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-6" style="margin-top:3px;flex:0 0 auto"><span>RSI 다이버전스만 보고 반등 매수하기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-7" style="margin-top:3px;flex:0 0 auto"><span>타점만 받아서 그대로 따라가기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-8" style="margin-top:3px;flex:0 0 auto"><span>&quot;손절 한 번 없이 순항&quot; 같은 말을 손절 불필요로 읽기</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="trade-9" style="margin-top:3px;flex:0 0 auto"><span>단기 계좌에서 무한매수식 물타기 하기</span></label></div>
+                </details>
+                <details>
+                    <summary style="cursor:pointer;font-weight:700;padding:6px 0">수수료·환전·세금 절감 점검</summary>
+                    <div><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-0" style="margin-top:3px;flex:0 0 auto"><span>규칙 외 단타 억제 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-1" style="margin-top:3px;flex:0 0 auto"><span>미국주식(NVDA·TSLA·GOOGL·TQQQ 등) 수수료 이벤트 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-2" style="margin-top:3px;flex:0 0 auto"><span>국내주식(현대차·삼성전자) 매매 비용</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-3" style="margin-top:3px;flex:0 0 auto"><span>가상자산(BTC) 거래소 수수료</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-4" style="margin-top:3px;flex:0 0 auto"><span>환전 우대율 적용 시간 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-5" style="margin-top:3px;flex:0 0 auto"><span>원화 주문(통합증거금) 자동환전 점검</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-6" style="margin-top:3px;flex:0 0 auto"><span>달러 예수금 재투자 순환</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-7" style="margin-top:3px;flex:0 0 auto"><span>국내·미국 배당 원천징수 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-8" style="margin-top:3px;flex:0 0 auto"><span>연간 금융소득(이자+배당) 2,000만 원 기준선 점검</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-9" style="margin-top:3px;flex:0 0 auto"><span>절세 계좌 우선 배분 검토</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-10" style="margin-top:3px;flex:0 0 auto"><span>연간 실현 손익 누적 확인</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-11" style="margin-top:3px;flex:0 0 auto"><span>연말 손익통산(Tax-Loss Harvesting) 검토</span></label><label style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;line-height:1.45;word-break:keep-all"><input type="checkbox" data-invest-check="fee-12" style="margin-top:3px;flex:0 0 auto"><span>결제일(T+1) 착오 방지</span></label></div>
+                </details>
+                <button class="btn-action" id="invest-checklist-reset" style="padding:7px 14px;font-size:0.82rem;margin-top:10px">체크 모두 지우기</button>
+            </div>
+</div>
+
+        <!-- 2-1. AI 사진진단 전용 독립 화면 -->
+        <div id="tab-vision" class="view-content">
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button class="pill-btn" data-act="switchTab" data-arg="tab-charts"> 차트 & 타점</button>
+                    <button class="pill-btn active" data-act="switchTab" data-arg="tab-vision"> AI 사진진단</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header" style="margin-bottom: 10px;">
+                    <span class="card-title" style="font-size: 0.95rem;">차트 사진 AI 정밀 진단</span>
+                    <span class="badge" style="background: rgba(139, 92, 246, 0.2); color: #c084fc;">독립 비전 분석실</span>
+                </div>
+                <div style="font-size: 0.85rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.4;">
+                    차트 캡처 사진을 올리면 AI가 추세, 지지·저항, 대응 타점을 단독 진단합니다.
+                </div>
+                <div id="vision-dropzone" style="border:1px dashed var(--border); border-radius: 10px; padding: 24px 16px; text-align: center; cursor: pointer; transition: all 0.2s ease; background: rgba(0,0,0,0.15);" onclick="document.getElementById('vision-file-input').click()">
+                    <input type="file" id="vision-file-input" accept="image/*" style="display: none;" onchange="handleVisionImageSelected(event)">
+                    <div id="vision-dropzone-prompt">
+                        <span style="font-size: 2rem;"></span>
+                        <div style="font-size: 0.92rem; font-weight: 600; color: #ffffff; margin-top: 6px;">차트 이미지 선택 또는 드래그 앤 드롭</div>
+                        <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">스마트폰 캡처, TradingView 사진 (PNG, JPG, WEBP) 지원</div>
+                    </div>
+                    <div id="vision-preview-box" style="display: none; align-items: center; justify-content: center; gap: 12px;">
+                        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" id="vision-preview-img" alt="업로드 차트" style="max-height: 140px; max-width: 200px; border-radius: 6px; border: 1px solid var(--border); object-fit: contain;">
+                        <div style="text-align: left;">
+                            <div id="vision-preview-name" style="font-size: 0.85rem; font-weight: 600; color: #fff;"></div>
+                            <div id="vision-preview-size" style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 8px;"></div>
+                            <button type="button" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" onclick="event.stopPropagation(); resetVisionUpload();">사진 취소</button>
+                        </div>
+                    </div>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px;">
+                    <button type="button" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem; border-color: rgba(148, 163, 184, 0.3);" data-action="setVisionPresetQuestion" data-arg="진입 타점과 절대 손절가, 목표가는 어떻게 되나요?"> 추천 진입·손절 타점</button>
+                    <button type="button" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem; border-color: rgba(148, 163, 184, 0.3);" data-action="setVisionPresetQuestion" data-arg="현재 구간 주요 지지선과 저항선 분석해줘"> 주요 지지·저항</button>
+                    <button type="button" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem; border-color: rgba(148, 163, 184, 0.3);" data-action="setVisionPresetQuestion" data-arg="추세선 이탈 여부와 단기 반등 가능성은?"> 추세 및 반등 가능성</button>
+                </div>
+                <div class="vision-question-form" style="display: flex; gap: 8px; margin-top: 10px;">
+                    <input type="text" id="vision-question-input" class="search-input" style="padding: 10px 14px; font-size: 0.88rem; flex: 1;" placeholder="추가 질문 (예: 진입 타점과 손절가는?)">
+                    <button id="btn-run-vision" class="btn-primary" style="padding: 10px 18px; font-size: 0.88rem;" data-action="runVisionDiagnosis" disabled>진단 실행</button>
+                </div>
+                <div id="vision-result-container" style="display: none; margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                        <span style="font-size: 0.92rem; font-weight: 700; color: #93c5fd;">진단 결과</span>
+                        <div style="display: flex; gap: 6px;">
+                            <button id="btn-copy-vision" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="copyVisionResult"> 결과 복사</button>
+                            <button id="btn-tg-vision" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="sendVisionToTelegram">텔레그램 전송</button>
+                        </div>
+                    </div>
+                    <div id="vision-ticker-link-container" style="display: none; margin-bottom: 10px; padding: 10px 14px; background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <div>
+                            <span style="font-size: 0.86rem; color: #93c5fd; font-weight: 700;"> 감지된 종목: <strong id="vision-detected-ticker-label" style="color: #fff; font-size: 0.95rem;"></strong></span>
+                            <div style="font-size: 0.74rem; color: #cbd5e1; margin-top: 2px;">헤르메스 정밀 시세 캔들차트와 오버레이 타점으로 즉시 다시 그립니다.</div>
+                        </div>
+                        <button type="button" id="btn-vision-goto-chart" class="btn-primary" style="padding: 6px 14px; font-size: 0.82rem; font-weight: 700; box-shadow:0 1px 2px rgba(0,0,0,.06);" data-action="jumpToDetectedTicker"> 정밀 차트로 다시 그리기 →</button>
+                    </div>
+                    <!-- 새로 재해석해 그린 차트 이미지 미리보기 영역 -->
+                    <div id="vision-reinterpreted-chart-box" style="display: none; margin-bottom: 12px; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 12px; text-align: center;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                            <span style="font-size: 0.82rem; font-weight: 700; color: #38bdf8;"> 헤르메스 정본 캔들차트 재해석</span>
+                            <span id="vision-reinterpreted-badge" class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-size: 0.72rem;">실시간 시세 반영</span>
+                        </div>
+                        <div id="vision-reinterpreted-img-wrap" style="position: relative; overflow: hidden; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: #0b1120;">
+                            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" id="vision-reinterpreted-img" alt="재해석된 정밀 차트" style="width: 100%; height: auto; display: block; max-height: 380px; object-fit: contain;">
+                        </div>
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                            <a id="vision-reinterpreted-link" href="#" target="_blank" rel="noopener" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; text-decoration: none;">원본 차트 크게 열기 </a>
+                        </div>
+                    </div>
+                    <div id="vision-result-content" class="briefing-box" style="margin-bottom: 0; font-size: 0.9rem; line-height: 1.6; max-height: 400px; overflow-y: auto;"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 3. 유튜브 & 교재관 화면 -->
+        <div id="tab-textbooks" class="view-content">
+                <!-- 5. 이어서 공부하기 -->
+                <div class="card" id="home-continue-study-card" hidden style="margin-bottom: 16px;">
+                    <div class="card-header">
+                        <span class="card-title">이어서 공부하기</span>
+                        <div style="display: flex; gap: 6px;">
+                            <a href="https://full-mollusk-eb3.notion.site/37c3da44942f80b9b430f6bbe9b77bde" target="_blank" rel="noopener noreferrer" class="btn-action" style="padding: 4px 8px; font-size: 0.76rem; text-decoration: none; color: #38bdf8; border-color: rgba(56,189,248,0.3);">노션 원본 </a>
+                            <button class="btn-action" style="padding: 4px 10px; font-size: 0.78rem;" data-act="openLearning" data-arg="textbooks">교재관 전체 보기 →</button>
+                        </div>
+                    </div>
+                    <div id="home-continue-study" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;">
+                        <div class="muted">교재를 확인하고 있습니다…</div>
+                    </div>
+                </div>
+
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button id="learning-shortcut-textbooks" class="pill-btn active" data-act="openLearning" data-arg="textbooks">유튜브 공부 교재</button>
+                    <button id="learning-shortcut-research" class="pill-btn" data-act="openLearning" data-arg="research"> 투자연구소</button>
+                    <button id="learning-shortcut-nas" class="pill-btn" data-act="openLearning" data-arg="nas">NAS 자료실</button>
+                    <a href="https://full-mollusk-eb3.notion.site/37c3da44942f80b9b430f6bbe9b77bde" target="_blank" rel="noopener noreferrer" class="pill-btn" style="text-decoration: none; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);">노션 원본 </a>
+                </div>
+            </div>
+            <div class="card" style="padding: 16px 14px;">
+                <div class="card-header" style="margin-bottom: 12px;">
+                    <div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                            <span class="card-title">▶ 유튜브로 공부하기</span>
+                            <button type="button" class="btn-action" style="padding: 2px 8px; font-size: 0.72rem; border-radius: 12px; background: rgba(59, 130, 246, 0.15); border-color: rgba(59, 130, 246, 0.4); color: #93c5fd; font-weight: 700; cursor: pointer;" data-action="toggleTextbookGuideModal" data-arg-special="true" title="영상 공부 노트 안내">가이드</button>
+                        </div>
+                        <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">유튜브 주소를 넣으면 9단계 요약 교재로 자동 정리됩니다</div>
+                    </div>
+                    <span class="badge" id="textbook-count-badge" style="background:#e7f2ea; color:#14532d; border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.78rem;">공부 교재 232권</span>
+                </div>
+                <!-- YouTube 주소 입력 → 공부 교재 자동 생성 위젯 (확장 및 실시간 정보 프리뷰) -->
+                <div class="youtube-builder-widget" style="background: var(--bg-card, #131929); border:1px solid var(--border, rgba(148, 163, 184, 0.2)); border-radius: 16px; padding: 20px 22px; margin-bottom: 20px; box-sizing: border-box; width: 100%; box-shadow:0 1px 2px rgba(0,0,0,.06); transition: all 0.2s ease;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 1.25rem;"></span>
+                            <span style="font-size: 1rem; font-weight: 700; color: var(--text-title, #0f172a); letter-spacing: -0.3px;">유튜브 영상 원클릭 9단계 교재화</span>
+                        </div>
+                        <span style="font-size: 0.74rem; color: #2563eb; font-weight: 700; background: rgba(37, 99, 235, 0.1); border: 1px solid rgba(37, 99, 235, 0.2); padding: 3px 10px; border-radius: 9999px;">정본 9섹션 · PDF 즉시 발행</span>
+                    </div>
+
+                    <!-- 실시간 유튜브 영상 정보 대형 프리뷰 카드 (입력창 위 배치) -->
+                    <div id="youtube-url-preview" style="display: none; margin-bottom: 16px; background: rgba(15, 23, 42, 0.95); border:1px solid rgba(56, 189, 248, 0.5); border-radius: 12px; overflow: hidden; box-shadow:0 1px 2px rgba(0,0,0,.06);">
+                        <div style="position: relative; width: 100%; padding-top: 52%; background: #000; overflow: hidden;">
+                            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" id="youtube-preview-thumb" alt="영상 썸네일" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover;">
+                            <div style="position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0.1) 40%, rgba(15, 23, 42, 0.95) 100%);"></div>
+                            <div style="position: absolute; bottom: 12px; left: 14px; right: 14px; display: flex; flex-direction: column; gap: 4px;">
+                                <div id="youtube-preview-channel" style="font-size: 0.82rem; font-weight: 700; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+                                    <span style="font-size: 1rem;"></span> <span id="youtube-preview-channel-name"></span>
+                                </div>
+                                <div id="youtube-preview-title" style="font-size: 1rem; font-weight: 700; color: #ffffff; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-shadow: 0 1px 4px rgba(0,0,0,0.8);"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 넉넉한 높이와 세련된 입력폼 배치 -->
+                    <form autocomplete="off" onsubmit="return false;" style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; margin: 0; padding: 0;">
+                        <input type="text" style="display:none !important;" aria-hidden="true">
+                        <input type="password" style="display:none !important;" aria-hidden="true">
+                        <div style="position: relative; flex: 1; min-width: 240px; display: flex; align-items: center;">
+                            <span style="position: absolute; left: 14px; font-size: 0.95rem; color: #ef4444; pointer-events: none; opacity: 0.9;">▶</span>
+                            <input type="search" id="youtube-url-input" name="yt_search_query_nocache" class="search-input" autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" data-form-type="other" data-lpignore="true" data-1p-ignore="true" style="padding: 13px 38px 13px 40px; font-size: 0.92rem; border-radius: 12px; width: 100%; box-sizing: border-box; transition: all 0.2s;" placeholder="유튜브 영상 주소 붙여넣기 (https://youtu.be/...)" oninput="onYoutubeUrlInput(this)" onkeydown="if(event.key===Enter) { event.preventDefault(); triggerYoutubeAction(); }">
+                            <button type="button" id="btn-clear-youtube-url" style="display: none; position: absolute; right: 12px; width: 22px; height: 22px; border-radius: 50%; border: none; background: rgba(148, 163, 184, 0.25); color: #cbd5e1; font-size: 0.8rem; font-weight: 700; align-items: center; justify-content: center; cursor: pointer; padding: 0;" data-action="clearYoutubeInput" title="주소 비우기"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+                        </div>
+                        <button type="button" id="btn-create-youtube-textbook" class="btn-primary" style="padding: 13px 22px; font-size: 0.92rem; font-weight: 700; border-radius: 12px; min-width: 125px; box-shadow:0 1px 2px rgba(0,0,0,.06); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;" data-action="triggerYoutubeAction">
+                            <span>교재 제작 시작 →</span>
+                        </button>
+                    </form>
+                </div>
+                <div class="search-bar" style="margin-bottom: 8px; position: relative; display: flex; align-items: center;">
+                    <input type="text" id="textbook-search-input" class="search-input" style="padding-right: 36px;" placeholder="공부할 교재 제목 또는 강사명 검색..." oninput="onTextbookSearchInput(this)">
+                    <button type="button" id="btn-clear-textbook-search" class="btn-action" style="position: absolute; right: 8px; padding: 2px 8px; font-size: 0.85rem; border: none; background: transparent; color: var(--text-muted); display: none;" data-action="clearTextbookSearch"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+                </div>
+                <!-- 유튜브 교재 실시간 생성 진행 상태 배너 -->
+                <div id="youtube-job-status-banner" style="display: none; background: rgba(30, 41, 59, 0.85); border:1px solid rgba(59, 130, 246, 0.5); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; align-items: center; justify-content: space-between; gap: 12px; box-shadow:0 1px 2px rgba(0,0,0,.06);">
+                    <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
+                        <span style="font-size: 1.2rem; animation: spin 1.2s linear infinite;"></span>
+                        <div style="min-width: 0; flex: 1;">
+                            <div style="font-size: 0.76rem; color: #93c5fd; font-weight: 700;">유튜브 교재 생성 진행 중</div>
+                            <div id="youtube-job-status-text" style="font-size: 0.9rem; font-weight: 600; color: #f8fafc; margin-top: 2px;">자막 추출 및 9단계 완결형 교재 정리 중...</div>
+                        </div>
+                    </div>
+                    <span class="badge" style="background:#e7f2ea; color:#14532d; border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.78rem; font-weight: 700;">AI 집필 중</span>
+                </div>
+
+                <!-- 최근 열람 교재 이어보기 배너 -->
+                <div id="textbook-resume-banner" style="display: none; background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(59, 130, 246, 0.4); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; align-items: center; justify-content: space-between; gap: 10px;">
+                    <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
+                        <span style="font-size: 1.1rem;"></span>
+                        <div style="min-width: 0; flex: 1;">
+                            <div style="font-size: 0.75rem; color: #93c5fd; font-weight: 600;">최근 읽던 교재 이어보기</div>
+                            <div id="textbook-resume-title" style="font-size: 0.88rem; font-weight: 700; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></div>
+                        </div>
+                    </div>
+                    <button type="button" id="btn-resume-textbook" class="btn-action" style="flex-shrink: 0; padding: 6px 12px; font-size: 0.8rem; background: rgba(59, 130, 246, 0.2); border-color: #3b82f6; color: #93c5fd; font-weight: 700;" data-action="resumeLastReadTextbook">이어읽기 ▶</button>
+                </div>
+
+                <!-- 교재 카테고리 빠른 필터 버튼 -->
+                <div class="pills-container" style="margin-bottom: 12px;">
+                    <div class="pills">
+                        <button class="pill-btn active" onclick="filterTextbookCategory('', this)">전체</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('favorite', this)">즐겨찾기</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('notion_study', this)">노션 스터디</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('nas_study', this)">학습자료</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('chabun_study', this)">기술적 분석</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('investment', this)">투자·경제</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('bitcoin', this)">비트코인</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('realestate', this)">부동산</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('general', this)">생활·교양</button>
+                        <button class="pill-btn" onclick="filterTextbookCategory('pdf', this)">PDF</button>
+                    </div>
+                </div>
+                <div id="textbook-reader-view" style="display: none; margin-bottom: 20px;">
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--accent); padding: 18px;">
+                        <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+                            <span class="card-title" id="reader-title" style="flex: 1 1 200px; min-width: 0; word-break: keep-all; line-height: 1.4;">교재 열람</span>
+                            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                                <a id="reader-yt-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-action" style="display: none; padding: 4px 10px; font-size: 0.75rem; color: #ef4444; border-color: rgba(239, 68, 68, 0.4); text-decoration: none;">▶ 원본 영상</a>
+                                <button type="button" id="btn-copy-summary" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4); font-weight: 600;" data-action="copyReaderSummaryClip" title="노트용 4대 핵심 요약만 클립보드에 복사"> 요약 복사</button>
+                                <button type="button" id="btn-copy-reader" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="copyReaderContent">전체 복사</button>
+                                <button type="button" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="scrollReaderTop"> 위로</button>
+                                <button class="btn-action" style="padding: 4px 8px; font-size: 0.75rem;" onclick="changeFontSize(-1)">가-</button>
+                                <button class="btn-action" style="padding: 4px 8px; font-size: 0.75rem;" onclick="changeFontSize(1)">가+</button>
+                                <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="closeTextbookReader">닫기</button>
+                            </div>
+                        </div>
+                        <!-- 본문 실시간 읽기 진행률(%) 프로그레스 바 -->
+                        <div style="background: rgba(255,255,255,0.06); border-radius: 4px; height: 4px; width: 100%; overflow: hidden; margin-bottom: 8px;">
+                            <div id="reader-progress-bar" style="height: 100%; width: 0%; background: linear-gradient(90deg, #3b82f6, #38bdf8); transition: width 0.15s ease;"></div>
+                        </div>
+                        <!-- 9개 섹션 목차 빠른 점프 바 -->
+                        <div id="reader-toc-bar" style="display: flex; gap: 6px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.08); scrollbar-width: none;"></div>
+                        <div id="reader-content" class="briefing-box" style="max-height: 72vh; overflow-y: auto; font-size: 1rem; line-height: 1.85; max-width: 760px; margin: 0 auto; padding: 20px 24px; color: #e2e8f0; word-break: keep-all; overflow-wrap: break-word;"></div>
+                    </div>
+                </div>
+                <div id="textbooks-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">교재 목록을 불러오는 중입니다...</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4. 공부 · 투자연구소 (과거 지텐/차분남 논리) 화면 -->
+        <div id="tab-investment" class="view-content">
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button class="pill-btn" data-act="openLearning" data-arg="textbooks">유튜브 공부 교재</button>
+                    <button class="pill-btn active" data-act="openLearning" data-arg="research"> 투자연구소</button>
+                    <button class="pill-btn" data-act="openLearning" data-arg="nas">NAS 자료실</button>
+                </div>
+            </div>
+            <!-- 내재화된 실시간 시장 온도계 위젯 -->
+            <div id="market-thermometer-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(59, 130, 246, 0.3); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 1.2rem;"></span>
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">헤르메스 시장 온도계</span>
+                        <span id="thermo-badge" class="badge" style="background: #10b981; color: #fff;">측정 중...</span>
+                    </div>
+                    <div style="font-size: 0.8rem; color: var(--text-muted);" id="thermo-metrics">
+                        공포탐욕: -- · VIX: --
+                    </div>
+                </div>
+                <div style="background: rgba(0,0,0,0.3); border-radius: 8px; height: 10px; width: 100%; overflow: hidden; margin-bottom: 10px;">
+                    <div id="thermo-bar" style="height: 100%; width: 50%; background: #10b981; transition: width 0.6s ease, background 0.6s ease;"></div>
+                </div>
+                <div id="thermo-guide" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.45;">
+                    실시간 시장 온도를 불러오는 중입니다...
+                </div>
+                <div id="thermo-external-reference" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.76rem; color: var(--text-sub); line-height: 1.55;"></div>
+                <div id="thermo-rsi-reference" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.76rem; color: var(--text-sub); line-height: 1.55;"></div>
+            </div>
+
+            <!-- 261212-96: 오늘의 무한매수·VR 매수/매도 가이드 -->
+            <div id="invest-daily-guide-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(56, 189, 248, 0.3); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">오늘 걸어둘 단가</span>
+                        <span id="dg-badge" class="badge" style="background: rgba(255,255,255,0.08); color: #94a3b8;">불러오는 중</span>
+                    </div>
+                    <div style="font-size: 0.8rem; color: var(--text-muted);" id="dg-symbol">TQQQ</div>
+                </div>
+                <div id="dg-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">단가를 계산하는 중입니다…</div>
+                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.74rem; color: var(--text-sub); line-height: 1.5;">
+                    보유 상태(투입액·평단·VR V/P/수량)는 제 투자 기록 파일에 적어 두면 금액·수량까지 채워집니다. 값은 마지막 일봉 종가 기준이며 기준일을 함께 표시합니다.
+                </div>
+            </div>
+
+            <!-- 261212-116: 가용 현금 분할매수 래더 -->
+            <div id="cash-ladder-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(16, 185, 129, 0.3); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">현금 분할매수 래더</span>
+                        <span id="cl-badge" class="badge" style="background: rgba(255,255,255,0.08); color: #94a3b8;">불러오는 중</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <input id="cl-cash" type="number" inputmode="decimal" placeholder="가용 현금" style="width: 130px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.3); color: #e2e8f0; font-size: 0.82rem;">
+                        <button type="button" id="cl-save" style="padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(16,185,129,0.4); background: rgba(16,185,129,0.16); color: #6ee7b7; font-size: 0.82rem; cursor: pointer;">저장</button>
+                    </div>
+                </div>
+                <div id="cl-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">래더를 계산하는 중입니다…</div>
+            </div>
+
+            <!-- 261212-113: 공포탐욕 × 채널 심리 역발상 지표 -->
+            <div id="contrarian-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(56, 189, 248, 0.3); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">역발상 지표</span>
+                        <span id="ci-zone" class="badge" style="background: rgba(255,255,255,0.08); color: #94a3b8;">불러오는 중</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <span id="ci-score" style="font-size: 1.5rem; font-weight: 800; color: #e2e8f0;">--</span>
+                        <button type="button" id="ci-refresh" style="padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(56,189,248,0.4); background: rgba(56,189,248,0.14); color: #7dd3fc; font-size: 0.82rem; cursor: pointer;">다시 계산</button>
+                    </div>
+                </div>
+                <div style="background: rgba(0,0,0,0.3); border-radius: 8px; height: 10px; width: 100%; overflow: hidden; margin-bottom: 10px;">
+                    <div id="ci-bar" style="height: 100%; width: 50%; background: #38bdf8; transition: width .6s ease, background .6s ease;"></div>
+                </div>
+                <div id="ci-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">역발상 지표를 불러오는 중입니다…</div>
+                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.74rem; color: var(--text-sub); line-height: 1.5;">
+                    공포탐욕 역점수(40%) + VIX 공포점수(30%) + 채널 톤 공포점수(30%). 점수가 높을수록 공포 쪽이라 역발상 분할매수를 검토하는 구간입니다. 수집 못 한 지표는 중립으로 채우지 않고 빼고 계산합니다. 참고용이며 매매 지시가 아닙니다.
+                </div>
+            </div>
+
+            <!-- 261212-120: 매매 판단 근거 스냅샷 -->
+            <div id="decision-snap-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(148, 163, 184, 0.35); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">판단 근거 스냅샷</span>
+                        <span id="ds-badge" class="badge" style="background: rgba(255,255,255,0.08); color: #94a3b8;">불러오는 중</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <input id="ds-note" type="text" maxlength="120" placeholder="메모 (예: TQQQ 1차 분할매수)" style="width: 190px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.3); color: #e2e8f0; font-size: 0.82rem;">
+                        <button type="button" id="ds-capture" style="padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.45); background: rgba(148,163,184,0.16); color: #cbd5e1; font-size: 0.82rem; cursor: pointer;">지금 기록</button>
+                    </div>
+                </div>
+                <div id="ds-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">스냅샷을 불러오는 중입니다…</div>
+                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.74rem; color: var(--text-sub); line-height: 1.5;">
+                    판단을 내린 그 순간의 시장온도·공포탐욕·VIX·채널 톤·관심종목 차트를 그대로 남깁니다. 나중에 복기할 때 그때 근거를 되살리는 용도이고, 매매 지시가 아닙니다. 수집 못 한 값은 비워 둡니다.
+                </div>
+            </div>
+
+            <!-- 261212-111: 4대 채널 사후 적중률 -->
+            <div id="channel-accuracy-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(251, 191, 36, 0.3); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">채널 사후 적중률</span>
+                        <span id="ca-badge" class="badge" style="background: rgba(255,255,255,0.08); color: #94a3b8;">불러오는 중</span>
+                    </div>
+                    <button type="button" data-action="refreshChannelAccuracy" id="ca-refresh" style="padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(251,191,36,0.4); background: rgba(251,191,36,0.14); color: #fcd34d; font-size: 0.82rem; cursor: pointer;">다시 계산</button>
+                </div>
+                <div id="ca-channel-pills" style="display:flex; gap:6px; overflow-x:auto; padding:2px 0 10px; scrollbar-width:none;"></div>
+                <div id="ca-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">적중률을 불러오는 중입니다…</div>
+                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.74rem; color: var(--text-sub); line-height: 1.5;">
+                    채널이 종목을 언급한 날 종가 대비 7일·30일 뒤 종가를 대조한 실제 집계입니다. 방향(매수/매도)이 없는 언급과 가격을 못 구한 건은 적중률 분모에서 뺍니다.
+                </div>
+            </div>
+
+            <!-- 261212-107: 자산제곱 채널 일정 D-Day -->
+            <div id="assetsx2-calendar-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(168, 85, 247, 0.3); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">자산제곱 일정 D-Day</span>
+                        <span id="ax2-badge" class="badge" style="background: rgba(255,255,255,0.08); color: #94a3b8;">불러오는 중</span>
+                    </div>
+                    <div style="font-size: 0.8rem; color: var(--text-muted);" id="ax2-count"></div>
+                </div>
+                <div id="ax2-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">일정을 모으는 중입니다…</div>
+                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 0.74rem; color: var(--text-sub); line-height: 1.5;">
+                    자산제곱 채널 원문에서 <b>날짜가 명시된</b> 실적·매크로·행사 일정만 뽑습니다. 날짜가 없는 전망은 넣지 않습니다.
+                </div>
+            </div>
+
+            <!-- 261212-112: 보유·관심종목 4대 채널 즉시 매칭 -->
+            <div id="holding-match-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(16, 185, 129, 0.3); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">보유·관심종목 채널 하이라이트</span>
+                        <span id="hm-badge" class="badge" style="background: rgba(255,255,255,0.08); color: #94a3b8;">불러오는 중</span>
+                    </div>
+                    <div style="font-size: 0.8rem; color: var(--text-muted);" id="hm-count"></div>
+                </div>
+                <div id="hm-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">종목 언급을 불러오는 중입니다…</div>
+            </div>
+
+            <!-- 261212-119: 다중채널 교차검증 신뢰도 상단 고정 -->
+            <div id="cross-verify-card" class="card" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(245, 158, 11, 0.35); padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 1rem; color: #fff;">다중채널 교차검증 이슈</span>
+                        <span id="cv-badge" class="badge" style="background: rgba(245, 158, 11, 0.2); color: #fcd34d;">불러오는 중</span>
+                    </div>
+                    <div style="font-size: 0.8rem; color: var(--text-muted);" id="cv-count"></div>
+                </div>
+                <div id="cv-body" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.5;">교차 이슈를 확인하는 중입니다…</div>
+            </div>
+
+            <!-- 투자연구소 전용 서브 탭 바 -->
+            <div style="display: flex; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; gap: 8px; margin-bottom: 16px; background: var(--bg-card); padding: 8px; border-radius: 12px; border: 1px solid var(--border); scrollbar-width: thin;">
+                <button id="subtab-btn-chabun" class="pill-btn active" style="flex: 0 0 auto; min-width: 90px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="chabun" data-pass="this">차분남 타점</button>
+                <button id="subtab-btn-channels" class="pill-btn" style="flex: 0 0 auto; min-width: 95px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="channels" data-pass="this">텔레그램 37채널</button>
+                <button id="subtab-btn-gten" class="pill-btn" style="flex: 0 0 auto; min-width: 95px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="gten" data-pass="this">지텐 거시경제</button>
+                <button id="subtab-btn-jasan" class="pill-btn" style="flex: 0 0 auto; min-width: 90px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="jasan" data-pass="this">자산제곱</button>
+                <button id="subtab-btn-search" class="pill-btn" style="flex: 0 0 auto; min-width: 80px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="search" data-pass="this">지식 검색</button>
+                <button id="subtab-btn-infinite" class="pill-btn" style="flex: 0 0 auto; min-width: 80px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="infinite" data-pass="this">무한매수</button>
+                <button id="subtab-btn-vr" class="pill-btn" style="flex: 0 0 auto; min-width: 60px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="vr" data-pass="this">VR</button>
+                <button id="subtab-btn-backtest" class="pill-btn" style="flex: 0 0 auto; min-width: 90px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="backtest" data-pass="this">시뮬레이터</button>
+                <button id="subtab-btn-portfolio" class="pill-btn" style="flex: 0 0 auto; min-width: 110px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="portfolio" data-pass="this">포트폴리오 비중</button>
+                <button id="subtab-btn-tools" class="pill-btn" style="flex: 0 0 auto; min-width: 110px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="tools" data-pass="this">제휴·도우미 10종</button>
+                <button id="subtab-btn-compound" class="pill-btn" style="flex: 0 0 auto; min-width: 120px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="compound" data-pass="this"> 복리 시각화</button>
+                <button id="subtab-btn-knowledge" class="pill-btn" style="flex: 0 0 auto; min-width: 110px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="knowledge" data-pass="this"> 지식 베이스</button>
+                <button id="subtab-btn-alerts" class="pill-btn" style="flex: 0 0 auto; min-width: 110px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="alerts" data-pass="this"> 내 타점 알림</button>
+                <button id="subtab-btn-validation" class="pill-btn" style="flex: 0 0 auto; min-width: 120px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="validation" data-pass="this"> 검증 루프</button>
+                <button id="subtab-btn-workflow" class="pill-btn" style="flex: 0 0 auto; min-width: 140px; text-align: center; padding: 8px 12px; font-weight: 700; white-space: nowrap;" data-act="switchInvestSubTab" data-arg="workflow" data-pass="this"> 통합 워크플로</button>
+            </div>
+
+            <!-- 4-1. 차분남 실전 매매 논리 섹션 -->
+            <div id="invest-subview-chabun" class="card">
+                <div class="card-header">
+                    <span class="card-title">차분남 관점 아카이브</span>
+                    <span class="badge" style="background:#374151; color:#9ca3af;">187건</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    텔레그램에 기록된 진입·대응 원문 기록입니다.
+                </div>
+                
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="chabun-search-input" class="search-input" placeholder="차분남 관점 검색 (예: 숏, 롱, 넥라인, 0.618, 손절, 1시간봉)..." oninput="filterChabunInPage()">
+                </div>
+
+                <div class="pills-container">
+                    <div class="pills-label">핵심 전략 필터</div>
+                    <div class="pills">
+                        <button class="pill-btn active" onclick="loadChabunCycles('', this)">전체 사이클 (187)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('support_resistance', this)">지지·저항 (144)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('breakout_retest', this)">돌파·리테스트 (115)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('ema', this)">이동평균선 (73)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('trendline_channel', this)">추세선·채널 (60)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('bollinger', this)">볼린저밴드 (12)</button>
+                        <button class="pill-btn" onclick="loadChabunCycles('fibonacci', this)">피보나치 (12)</button>
+                    </div>
+                </div>
+
+                <div id="chabun-cycles-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">차분남 실전 사이클을 불러오는 중...</div>
+                </div>
+            </div>
+
+            <!-- 4-1B. 텔레그램 37채널 투자공부 아카이브 -->
+            <div id="invest-subview-channels" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">텔레그램 37채널 투자공부</span>
+                    <span id="channels-total-badge" class="badge" style="background:#374151; color:#9ca3af;">37개 채널</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    기술적 분석, 거시 시황, 수급·공시, 온체인 전문 텔레그램 채널의 정본 색인과 핵심 관점입니다.
+                </div>
+
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="channels-search-input" class="search-input" placeholder="채널명 또는 핵심 관점 검색 (예: 비트코인, 유동성, 숏, 신고가, 나스닥)..." oninput="loadInvestmentChannels()">
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 14px;">
+                    <div class="pills-label">분야별 필터</div>
+                    <div id="channels-cat-pills" class="pills">
+                        <button class="pill-btn active" onclick="filterChannelsCategory('', this)">전체 (37)</button>
+                    </div>
+                </div>
+
+                <div id="channels-archive-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">채널 목록을 불러오는 중...</div>
+                </div>
+            </div>
+
+            <!-- 4-2. 지텐 거시경제·온체인 연구관 -->
+            <div id="invest-subview-gten" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">지텐 온체인 & 리포트</span>
+                    <span id="gten-badge-count" class="badge" style="background:#064e3b; color:#34d399;">114종 리포트</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    거시경제, 유동성, 온체인 지표 PDF 리포트와 87대 핵심 투자 개념입니다.
+                </div>
+
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="gten-search-input" class="search-input" placeholder="지텐 리포트 및 개념 검색 (예: 금리, 유가, 온체인, 01, BPS, RSI)..." oninput="filterGtenMaterials()">
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 14px;">
+                    <div class="pills-label">자료 유형</div>
+                    <div class="pills">
+                        <button id="gten-filter-all" class="pill-btn active" onclick="switchGtenViewMode('all', this)">전체</button>
+                        <button id="gten-filter-pdf" class="pill-btn" onclick="switchGtenViewMode('pdf', this)">정본 리포트 (19)</button>
+                        <button id="gten-filter-concept" class="pill-btn" onclick="switchGtenViewMode('concept', this)">핵심 개념 (87)</button>
+                    </div>
+                </div>
+
+                <div id="gten-materials-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">지텐 아카이브를 불러오는 중...</div>
+                </div>
+            </div>
+
+            <!-- 4-2B. 자산제곱 실전 포트폴리오 연구관 -->
+            <div id="invest-subview-jasan" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">자산제곱 리포트 & 포트폴리오</span>
+                    <span id="jasan-badge-count" class="badge" style="background:#7c2d12; color:#fdba74;">102종 리포트</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    글로벌 자산배분, 주차별 마스터 커리큘럼, 알트코인/소형주/테마주 분석 원본 PDF입니다.
+                </div>
+
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="jasan-search-input" class="search-input" placeholder="자산제곱 리포트 검색 (예: 1주차, 2025, 트럼프, 알트코인, 팔란티어, 버핏)..." oninput="loadJasanjegopMaterials()">
+                </div>
+
+                <!-- 4단계 입문 추천 로드맵 -->
+                <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(249, 115, 22, 0.25); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+                    <div style="font-size: 0.82rem; font-weight: 700; color: #fdba74; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
+                        <span></span> <span>어디서부터 읽어야 할지 모를 때 (4단계 추천 학습 로드맵)</span>
+                    </div>
+                    <div class="pills" style="display: flex; flex-wrap: wrap; gap: 6px;">
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(1, this)">1단계: 자산설계 & 멘탈</button>
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(2, this)">2단계: 종목선정 & 버핏</button>
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(3, this)">3단계: 거시경제 & 시나리오</button>
+                        <button class="pill-btn" style="font-size: 0.78rem; padding: 4px 8px; border-color: rgba(249, 115, 22, 0.3);" onclick="selectJasanRoadmap(4, this)">4단계: 알트코인 & 혁신주</button>
+                    </div>
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 10px;">
+                    <div class="pills-label">커리큘럼 / 주차별 필터</div>
+                    <div id="jasan-cat-pills" class="pills">
+                        <button class="pill-btn active" onclick="filterJasanCategory('', this)">전체</button>
+                    </div>
+                </div>
+
+                <div class="pills-container" style="margin-bottom: 14px;">
+                    <div class="pills-label">실전 투자 테마 큐레이션</div>
+                    <div class="pills">
+                        <button class="pill-btn" onclick="quickJasanSearch('알트 코인', this)"> 알트코인/크립토</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('트럼프', this)"> 트럼프/지정학</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('시나리오', this)"> 시나리오/심리분석</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('종목 선정', this)"> 종목선정/버핏</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('포트폴리오', this)"> 실전 포트폴리오</button>
+                        <button class="pill-btn" onclick="quickJasanSearch('', this)"> 전체 초기화</button>
+                    </div>
+                </div>
+
+                <div id="jasan-materials-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">자산제곱 자료를 불러오는 중...</div>
+                </div>
+            </div>
+
+            <!-- 4-3. 5435 정본 지식 통합 검색 -->
+            <div id="invest-subview-search" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">투자 개념 검색</span>
+                    <span class="badge">지식 검색</span>
+                </div>
+                
+                <div class="search-bar">
+                    <input type="text" id="invest-search-input" class="search-input" placeholder="투자 개념 검색 (예: 볼린저밴드, RSI, 피보나치, 상승 삼각형)..." onkeypress="if(event.key==='Enter') doInvestSearch()">
+                    <button class="btn-primary" data-action="doInvestSearch">검색</button>
+                </div>
+
+                <div id="invest-results">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">투자 개념이나 지표명을 검색해 보세요.</div>
+                </div>
+            </div>
+
+            <div id="invest-subview-infinite" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">무한매수 4.0 실전 플래너</span>
+                    <span class="badge" style="background:rgba(59,130,246,0.15); color:#60a5fa;">실시간 시세 연동</span>
+                </div>
+                <!-- 261213-153 (pickle_2, 2026-12-13): 무한매수법 V4.0 도움말. 방법 설명만 담고 매매 판단(사라·팔라·목표가)은 넣지 않는다. 원문 = 라오어 네이버 카페 V4.0 방법론 1·2. -->
+                <details id="infinite-help" data-ticket="261213-153" style="margin:0 0 12px; background:rgba(15,23,42,0.88); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:10px 12px;">
+                    <summary style="cursor:pointer; font-weight:800; font-size:0.9rem; color:#3b82f6; line-height:1.45;">무한매수법 V4.0 도움말 — 처음이면 여기부터 (눌러서 펼치기)</summary>
+                    <div style="margin-top:10px; font-size:0.82rem; line-height:1.65; color:#cbd5e1; word-break:keep-all;">
+                        <p style="margin:0 0 10px; color:#e2e8f0;">라오어가 네이버 카페에 공개한 <b>TQQQ·SOXL 3배 레버리지 분할매수 방법</b>입니다. 원금을 20·30·40칸으로 나눠 매일 정해진 가격에 주문을 걸고, 오르면 조금씩 팔아 현금을 쌓습니다. 원금을 다 쓰면(소진) <b>리버스모드</b>로 바꿔 손절 구간을 지나 다시 일반모드로 돌아옵니다. 아래는 <b>V4.0 방법론</b>(일반모드 → 소진 후 리버스모드) 기준입니다.</p>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">1. 준비 — 원금과 분할</div>
+                            <div>· 원금을 먼저 정하고, 매수하고 남은 잔금도 다른 투자에 쓰지 않습니다. TQQQ와 SOXL을 같이 하면 원금은 각각 따로 잡습니다.</div>
+                            <div>· 분할 수는 20·30·40 중에서 고릅니다. 적을수록 공격적이고 위험하며, 많을수록 방어적입니다. 예) 2만 달러를 40분할하면 1회 매수금이 500달러.</div>
+                            <div>· 처음 하는 사람은 TQQQ부터. 공식 추천 종목은 TQQQ와 SOXL 둘뿐입니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">2. T값 — 지금 몇 회차인지</div>
+                            <div>· 일반모드에서 T는 1회 매수 <b>+1</b>, 절반 매수 <b>+0.5</b>, 쿼터매도(보유 1/4 매도) <b>직전 T×0.75</b>로 계산합니다. 소수점 제한은 없습니다(T=7.5, T=5.25처럼).</div>
+                            <div>· 지정가매도 뒤 LOC 매수가 잡히는 경우는 원문 표기대로 <b>직전 T×0.25+1</b> 또는 <b>직전 T×0.25+0.5</b>로 계산합니다.</div>
+                            <div>· 40분할이면 T=0~19.99가 전반전, T=20~39가 후반전, T가 40에 닿으면 소진입니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">3. 별지점 — 매수와 매도를 가르는 기준</div>
+                            <div>· 별% 공식: 20분할 TQQQ (15−1.5T)%, 40분할 TQQQ (15−0.75T)%, 20분할 SOXL (20−2T)%, 40분할 SOXL (20−T)%.</div>
+                            <div>· 별지점 = 평균단가 × (1 + 별%). 예) 평단 38.30달러, T=8.6인 20분할 SOXL이면 별% 2.8% → 별지점 39.37달러.</div>
+                            <div>· 매수점은 별지점에서 0.01을 뺀 값, 매도점은 별지점 그대로 씁니다.</div>
+                            <div>· T가 분할 수의 절반을 넘으면 별%가 마이너스가 됩니다(후반전). 이때부터는 별지점이 평단 아래라, 사실상 손절을 시작하는 구간입니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">4. 1회 매수금</div>
+                            <div>· 첫 매수는 원금÷분할 수, 두 번째부터는 <b>잔금÷(분할 수−T)</b>입니다. 20분할은 잔금÷(20−T), 40분할은 잔금÷(40−T). 매일 금액이 조금씩 달라집니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">5. 매수 — 하루 전에 미리 걸어 둡니다</div>
+                            <div>· 첫 매수: 보유 0, T=0에서 1회 매수금으로 전날 종가보다 10~15% 높은 값에 LOC 매수.</div>
+                            <div>· 전반전: 1회 매수금의 절반은 별지점 LOC, 나머지 절반은 평단 LOC. 크게 빠질 때를 대비해 그 아래로 LOC를 더 걸어 둡니다.</div>
+                            <div>· 후반전: 1회 매수금 전액을 별지점 LOC로, 역시 아래쪽에 추가 LOC를 걸어 둡니다.</div>
+                            <div>· 매수는 모두 LOC 주문만 씁니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">6. 매도 — 전반전·후반전 공통</div>
+                            <div>· 보유 수량의 1/4을 별지점에 LOC 매도(쿼터매도)합니다.</div>
+                            <div>· 나머지는 TQQQ +15%, SOXL +20%에 지정가매도로 걸어 둡니다. 지정가매도는 프리장이 열리는 때(서머타임 17시, 비서머타임 18시)에 걸어 프리장~본장~애프터장까지 씁니다. 주간장은 쓰지 않습니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">7. 끝나면 다시 처음으로</div>
+                            <div>· 보유 수량이 0이 되면 한 바퀴가 끝난 것입니다. 지정가매도 뒤 급락으로 LOC 매수가 잡혔다면 끝난 것이 아니므로 그대로 이어서 합니다.</div>
+                            <div>· 다시 시작할 때 수익금을 원금에 넣을지(복리), 빼고 할지(단리)는 본인 선택입니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px; padding:8px 10px; background:rgba(239,68,68,0.10); border-left:3px solid #f87171; border-radius:6px;">
+                            <div style="font-weight:800; color:#fca5a5; margin-bottom:3px;">8. 소진 후 리버스모드</div>
+                            <div>· 발동: 20분할은 T&gt;19, 40분할은 T&gt;39가 되면 시작합니다. 남은 잔금도 여기서 함께 씁니다.</div>
+                            <div>· 첫날: 보유 수량을 10등분(20분할) 또는 20등분(40분할)한 만큼 MOC 매도(무조건 종가 매도). 나누어떨어지지 않으면 내림합니다.</div>
+                            <div>· 둘째 날부터: 별지점 위에서 매도하고, 수량은 항상 직전 보유 수량의 1/10 또는 1/20입니다. 예) 200주 소진 → 10주, 9주, 9주, 8주…</div>
+                            <div>· 매수(쿼터매수): 첫날은 매수 없음. 둘째 날부터 잔금(매도금 포함)÷4를 별지점 아래에서 매수합니다.</div>
+                            <div>· 리버스모드의 별지점 = 직전 5거래일 종가 평균.</div>
+                            <div>· 리버스모드의 T: 매도하면 직전 T×0.9(20분할)·×0.95(40분할), 매수하면 직전 T+(분할 수−직전 T)×0.25.</div>
+                            <div>· 끝나는 때: 종가가 평단보다 TQQQ −15%, SOXL −20%보다 덜 빠진 상태가 되면 그날부터 일반모드로 돌아갑니다. T는 이어서 쓰고, 1회 매수금도 일반모드 방식(잔금÷(분할 수−T))으로 다시 잡습니다. 리버스모드 구간은 전부 손절 구간입니다.</div>
+                        </div>
+
+                        <div style="margin:0 0 10px;">
+                            <div style="font-weight:800; color:#93c5fd; margin-bottom:3px;">9. 자주 헷갈리는 것</div>
+                            <div>· <b>파파스법은 라오어 무한매수법이 아닙니다.</b> 이름만 비슷한 다른 방법이니 섞지 마세요.</div>
+                            <div>· <b>큰수 매수</b>: 증권사가 현재가와 20% 넘게 차이 나는 주문을 막을 때를 대비한 보조 개념입니다. 무한매수법 본체 규칙과는 별개입니다.</div>
+                            <div>· <b>버전</b>: 이 도움말과 앱 계산기는 <b>V4.0</b> 기준입니다. 책도 V4.0이지만 카페 최신은 V5.0이라 숫자나 모드가 다를 수 있으니, 실제 주문 전에 카페 원문에서 한 번 더 확인하세요.</div>
+                            <div>· 이 글은 라오어 카페 원문(재배포 금지 표시)을 개인용으로 쉽게 줄인 요약입니다. 밖으로 공유하지 마세요.</div>
+                        </div>
+
+                        <div style="font-size:0.75rem; color:#94a3b8; border-top:1px solid rgba(255,255,255,0.08); padding-top:8px;">출처: 라오어 무한매수법&amp;VR 카페 「무한매수법 V4.0 방법론 _ 1.일반모드」(2026-03-14), 「_ 2.소진후 리버스모드」. 여기에는 방법 설명만 있고, 오늘 사고팔 판단은 넣지 않았습니다.</div>
+                    </div>
+                </details>
+                <!-- V2.2 스타일 핵심 4대 지표 요약 패널 -->
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-bottom:12px;">
+                    <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                        <div style="font-size:0.75rem; color:var(--text-muted);">평균단가</div>
+                        <div id="ib-stat-avg" style="font-size:1.15rem; font-weight:700; color:#f8fafc; margin-top:2px;">--</div>
+                        <div id="ib-stat-close" style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">종가: --</div>
+                    </div>
+                    <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                        <div style="font-size:0.75rem; color:var(--text-muted);">평가 손익 / 수익률</div>
+                        <div id="ib-stat-pnl" style="font-size:1.15rem; font-weight:700; color:#94a3b8; margin-top:2px;">--</div>
+                        <div id="ib-stat-return" style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">수익률: --</div>
+                    </div>
+                    <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                        <div style="font-size:0.75rem; color:var(--text-muted);">보유 수량 / 매수금</div>
+                        <div id="ib-stat-shares" style="font-size:1.15rem; font-weight:700; color:#38bdf8; margin-top:2px;">--주</div>
+                        <div id="ib-stat-invested" style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">누적: $--</div>
+                    </div>
+                    <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                        <div style="font-size:0.75rem; color:var(--text-muted);">진행도 (T값)</div>
+                        <div id="ib-stat-t" style="font-size:1.15rem; font-weight:700; color:#34d399; margin-top:2px;">T 0 / 40</div>
+                        <div id="ib-stat-phase" style="font-size:0.72rem; color:#34d399; margin-top:2px;">전반전 (1회 LOC)</div>
+                    </div>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button class="pill-btn active" style="padding:4px 10px; font-size:0.8rem;" onclick="setIbTicker('TQQQ', this)">TQQQ</button>
+                        <button class="pill-btn" style="padding:4px 10px; font-size:0.8rem;" onclick="setIbTicker('SOXL', this)">SOXL</button>
+                        <button class="pill-btn" style="padding:4px 10px; font-size:0.8rem;" onclick="setIbTicker('QLD', this)">QLD</button>
+                        <button class="pill-btn" style="padding:4px 10px; font-size:0.8rem;" onclick="setIbTicker('UPRO', this)">UPRO</button>
+                    </div>
+                    <div id="infinite-quick-actions" style="display:flex; gap:6px;">
+                        <button class="btn-action" style="font-size:0.75rem; padding:3px 8px;" onclick="loadLatestClose('ib-ticker', 'ib-price', 'infinite-price-asof')">최신 시세</button>
+                        <button class="btn-action" style="font-size:0.75rem; padding:3px 8px; background:rgba(59,130,246,0.15); border-color:#3b82f6; color:#93c5fd;" data-action="syncAccountHoldingsToInputs" data-arg="infinite">내 잔고 채우기</button>
+                        <button class="btn-action" style="font-size:0.75rem; padding:3px 8px; background:rgba(168,85,247,0.15); border-color:#c084fc; color:#c084fc;" data-action="jumpToBacktestFromInfinite"> 백테스터 검증</button>
+                        <button class="btn-action" style="font-size:0.75rem; padding:3px 8px;" data-action="resetInfiniteInputs">초기화</button>
+                    </div>
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px;">
+                    <div>
+                        <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">종목 코드</label>
+                        <input id="ib-ticker" class="search-input" value="TQQQ" aria-label="종목 코드">
+                    </div>
+                    <div>
+                        <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">분할 수</label>
+                        <select id="ib-divisions" class="search-input" aria-label="분할 수"><option value="40">40분할</option><option value="20">20분할</option></select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">남은 현금 ($)</label>
+                        <input id="ib-cash" class="search-input" type="number" min="0" step="0.01" placeholder="남은 현금" oninput="updateIbSummaryCards()">
+                    </div>
+                    <div>
+                        <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">보유 수량 (주)</label>
+                        <input id="ib-shares" class="search-input" type="number" min="0" step="1" value="0" placeholder="보유 수량" oninput="updateIbSummaryCards()">
+                    </div>
+                    <div>
+                        <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">내 평단가 ($)</label>
+                        <input id="ib-avg-price" class="search-input" type="number" min="0" step="0.01" value="0" placeholder="평단가" oninput="updateIbSummaryCards()">
+                    </div>
+                    <div>
+                        <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">기준 종가 ($)</label>
+                        <input id="ib-price" class="search-input" type="number" min="0.01" step="0.01" placeholder="기준 가격" oninput="updateIbSummaryCards()">
+                        <span id="infinite-price-asof" style="font-size:.72rem; color:var(--text-muted); display:block; margin-top:2px;">가격 직접 입력 또는 최근 일봉 종가 사용</span>
+                    </div>
+                    <div>
+                        <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">현재 T 값</label>
+                        <input id="ib-t" class="search-input" type="number" min="0" step="0.01" value="0" placeholder="현재 T" oninput="updateIbSummaryCards()">
+                    </div>
+                </div>
+                <div id="infinite-data-check" style="margin-top:12px; padding:10px 12px; border-radius:8px; background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.08); font-size:0.8rem; line-height:1.55; color:var(--text-sub);">
+                    오늘 데이터 상태를 확인하는 중입니다...
+                </div>
+                <button class="btn-primary" style="width:100%; margin-top:12px;" data-action="calculateInfiniteBuy">참고 계산하기</button>
+                <div id="infinite-buy-result" class="briefing-box" style="margin-top:12px; display:none;"></div>
+
+                <!-- 최근 체결 일지 아코디언 카드 -->
+                <div style="margin-top:14px; background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; overflow:hidden;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px; cursor:pointer; background:rgba(30,41,59,0.4);" data-action="toggleTradeLogSection">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span style="font-weight:700; color:#cbd5e1; font-size:0.84rem;"> 최근 실전/모의 체결 일지</span>
+                            <span id="trade-log-count-badge" class="badge" style="background:rgba(56,189,248,0.15); color:#38bdf8; font-size:0.7rem;">확인 중</span>
+                        </div>
+                        <span id="trade-log-toggle-arrow" style="font-size:0.8rem; color:var(--text-muted);">▼</span>
+                    </div>
+                    <div id="trade-log-container" style="display:none; padding:10px 12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                            <div id="trade-log-filter-chips" style="display:inline-flex; gap:4px;">
+                                <button class="pill-btn active" style="padding:2px 8px; font-size:0.72rem;" onclick="filterTradeLogTicker('ALL', this)">전체</button>
+                                <button class="pill-btn" style="padding:2px 8px; font-size:0.72rem;" onclick="filterTradeLogTicker('TQQQ', this)">TQQQ</button>
+                                <button class="pill-btn" style="padding:2px 8px; font-size:0.72rem;" onclick="filterTradeLogTicker('SOXL', this)">SOXL</button>
+                            </div>
+                            <span style="font-size:0.72rem; color:var(--text-muted);">최신 체결 순</span>
+                        </div>
+                        <div id="trade-log-list" style="font-size:0.8rem; line-height:1.6; color:#94a3b8;">
+                            체결 기록을 불러오는 중...
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="invest-subview-vr" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">VR 5.0 리밸런싱 시스템</span>
+                    <div style="display: flex; gap: 6px;">
+                        <button id="vr-mode-visual-btn" class="pill-btn" hidden style="padding: 4px 10px; font-size: 0.78rem;" data-action="switchVrMode" data-arg="visual"> 시각화 차트</button>
+                        <button id="vr-mode-calc-btn" class="pill-btn" style="padding: 4px 10px; font-size: 0.78rem;" data-action="switchVrMode" data-arg="calc">연동 계산기</button>
+                        <button id="vr-mode-embed-btn" class="pill-btn active" style="padding: 4px 10px; font-size: 0.78rem;" data-action="switchVrMode" data-arg="embed">공식 VR 5.0</button>
+                    </div>
+                </div>
+
+                <!-- 1. TQQQ·SOXL VR 5.0 인터랙티브 시각화 차트 및 종합 정보 패널 -->
+                <div id="vr-container-visual" hidden style="margin-top: 4px; display: none;">
+                    <!-- 인라인 실시간 수치 조절 컨트롤러 바 -->
+                    <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(56,189,248,0.25); border-radius:8px; padding:10px 12px; margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <span style="font-size:0.82rem; font-weight:700; color:#38bdf8;"> 풀(Pool) 설정</span>
+                                <div style="display:flex; gap:4px;">
+                                    <button id="vr-ticker-tqqq-btn" type="button" class="pill-btn active" style="padding:2px 8px; font-size:0.75rem;" data-action="switchVrVisualTicker" data-arg="TQQQ">TQQQ</button>
+                                    <button id="vr-ticker-soxl-btn" type="button" class="pill-btn" style="padding:2px 8px; font-size:0.75rem;" data-action="switchVrVisualTicker" data-arg="SOXL">SOXL</button>
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:6px;">
+                                <button type="button" class="btn-action" style="font-size:0.75rem; padding:3px 8px;" onclick="syncAccountHoldingsToInputs('vr'); setTimeout(loadVrVisualDashboard, 400);">내 잔고 불러오기</button>
+                                <button type="button" class="btn-action" style="font-size:0.75rem; padding:3px 8px;" onclick="setVrQuickPreset(150, 10000, 8000)">기본 150주</button>
+                                <button type="button" class="btn-action" style="font-size:0.75rem; padding:3px 8px;" onclick="setVrQuickPreset(250, 15000, 12000)">중형 250주</button>
+                            </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px;">
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">보유 수량 (주)</label>
+                                <input id="vr-ctrl-shares" class="search-input" type="number" min="0" step="1" value="150" oninput="debounceVrVisualUpdate()">
+                            </div>
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">기준 V 값 ($)</label>
+                                <input id="vr-ctrl-vval" class="search-input" type="number" min="100" step="100" value="10000" oninput="debounceVrVisualUpdate()">
+                            </div>
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">풀 대기 현금 ($)</label>
+                                <input id="vr-ctrl-cash" class="search-input" type="number" min="0" step="100" value="8000" oninput="debounceVrVisualUpdate()">
+                            </div>
+                            <div>
+                                <label style="font-size:0.72rem; color:var(--text-muted); display:block; margin-bottom:2px;">사이클 주기 (G값)</label>
+                                <select id="vr-ctrl-gcycles" class="search-input" onchange="loadVrVisualDashboard()">
+                                    <option value="10" selected>G = 10 (표준)</option>
+                                    <option value="15">G = 15</option>
+                                    <option value="20">G = 20 (보수적)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 상단 요약 카드 그리드 -->
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:8px; margin-bottom:12px;">
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div id="vr-vis-price-label" style="font-size:0.75rem; color:var(--text-muted);">TQQQ 현재가</div>
+                            <div id="vr-vis-price" style="font-size:1.15rem; font-weight:700; color:#38bdf8; margin-top:2px;">--</div>
+                            <div id="vr-vis-stance" style="font-size:0.72rem; color:#94a3b8; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">--</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div id="vr-vis-eval-label" style="font-size:0.75rem; color:var(--text-muted);">현재 평가액</div>
+                            <div id="vr-vis-eval" style="font-size:1.15rem; font-weight:700; color:#f8fafc; margin-top:2px;">--</div>
+                            <div id="vr-vis-eval-diff" style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">기준 V 대비 --</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div style="font-size:0.75rem; color:var(--text-muted);">현재 V 기준값</div>
+                            <div id="vr-vis-vval" style="font-size:1.15rem; font-weight:700; color:#60a5fa; margin-top:2px;">--</div>
+                            <div id="vr-vis-bands" style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">밴드: -- ~ --</div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px;">
+                            <div style="font-size:0.75rem; color:var(--text-muted);">2주 뒤 목표 V (G=10)</div>
+                            <div id="vr-vis-nextv" style="font-size:1.15rem; font-weight:700; color:#34d399; margin-top:2px;">--</div>
+                            <div id="vr-vis-vincrement" style="font-size:0.72rem; color:#34d399; margin-top:2px;">+P/G: $--</div>
+                        </div>
+                    </div>
+
+                    <!-- VR 밴드 위치 실시간 게이지 바 -->
+                    <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                            <span style="font-size:0.8rem; font-weight:600; color:#cbd5e1;">현재 평가액 밴드 위치 (±15%)</span>
+                            <span id="vr-vis-gauge-label" style="font-size:0.8rem; font-weight:700; color:#38bdf8;">--</span>
+                        </div>
+                        <div style="position:relative; background:rgba(255,255,255,0.06); height:16px; border-radius:8px; overflow:hidden;">
+                            <!-- 밴드 안전구역 (중앙 60%) -->
+                            <div style="position:absolute; left:20%; width:60%; height:100%; background:rgba(56,189,248,0.18); border-left:1px dashed #38bdf8; border-right:1px dashed #38bdf8;"></div>
+                            <!-- V 중심선 (중앙 50%) -->
+                            <div style="position:absolute; left:50%; width:2px; height:100%; background:rgba(255,255,255,0.4); transform:translateX(-50%);"></div>
+                            <!-- 현재 평가액 포인터 바 -->
+                            <div id="vr-vis-gauge-pointer" style="position:absolute; left:50%; width:10px; height:100%; background:#38bdf8; border-radius:4px; transform:translateX(-50%); transition:left 0.4s ease; box-shadow:0 1px 2px rgba(0,0,0,.06);"></div>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; font-size:0.72rem; color:#64748b; margin-top:4px;">
+                            <span id="vr-vis-gauge-min">하단 매수선: $--</span>
+                            <span id="vr-vis-gauge-v">중심선 V: $--</span>
+                            <span id="vr-vis-gauge-max">상단 매도선: $--</span>
+                        </div>
+                    </div>
+
+                    <!-- 인터랙티브 SVG VR 밴드 차트 영역 -->
+                    <div style="background:rgba(15,23,42,0.8); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <div style="display:inline-flex; gap:2px; background:rgba(255,255,255,0.06); padding:2px; border-radius:6px;">
+                                    <button id="vr-chart-tab-tqqq" class="pill-btn active" style="padding:2px 8px; font-size:0.72rem; font-weight:700;" data-action="switchVrVisualTicker" data-arg="TQQQ">TQQQ</button>
+                                    <button id="vr-chart-tab-soxl" class="pill-btn" style="padding:2px 8px; font-size:0.72rem; font-weight:700;" data-action="switchVrVisualTicker" data-arg="SOXL">SOXL</button>
+                                </div>
+                                <div id="vr-chart-title" style="font-size:0.84rem; font-weight:700; color:#cbd5e1;">
+                                     평가금 흐름 vs VR 밴드
+                                </div>
+                                <div id="vr-chart-days-btns" style="display:inline-flex; gap:4px;">
+                                    <button class="pill-btn" style="padding:2px 6px; font-size:0.7rem;" onclick="changeVrChartDays(20, this)">1개월</button>
+                                    <button class="pill-btn active" style="padding:2px 6px; font-size:0.7rem;" onclick="changeVrChartDays(45, this)">45일</button>
+                                    <button class="pill-btn" style="padding:2px 6px; font-size:0.7rem;" onclick="changeVrChartDays(60, this)">3개월</button>
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:10px; font-size:0.72rem; align-items:center;">
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#f87171; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="band" title="밴드 음영 켜기/끄기"><span style="display:inline-block; width:8px; height:8px; background:#f87171; border-radius:2px;"></span>상단(+15%)</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#60a5fa; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="v" title="계획 V선 켜기/끄기"><span style="display:inline-block; width:8px; height:2px; background:#60a5fa;"></span>계획 V곡선</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#94a3b8; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="principal" title="원금 기준선 켜기/끄기"><span style="display:inline-block; width:8px; height:2px; background:#94a3b8; border-top:1px dashed #94a3b8;"></span>원금기준</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#34d399; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="band" title="밴드 음영 켜기/끄기"><span style="display:inline-block; width:8px; height:8px; background:#34d399; border-radius:2px;"></span>하단(-15%)</span>
+                                <span style="display:inline-flex; align-items:center; gap:4px; color:#38bdf8; cursor:pointer;" data-action="toggleVrChartLayer" data-arg="eval" title="평가액 실선 켜기/끄기"><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#38bdf8;"></span>평가액</span>
+                            </div>
+                        </div>
+                        <div id="vr-chart-svg-container" style="width:100%; height:200px; position:relative;">
+                            <div style="display:flex; height:100%; justify-content:center; align-items:center; color:#64748b; font-size:0.84rem;">
+                                차트 시각화 데이터를 불러오는 중...
+                            </div>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; padding-top:6px; border-top:1px dashed rgba(255,255,255,0.08); flex-wrap:wrap; gap:6px;">
+                            <div id="vr-chart-summary-badge" style="display:flex; gap:6px; align-items:center;">
+                                <span id="vr-vis-rate-badge" class="badge" style="background:rgba(56,189,248,0.15); color:#38bdf8; font-size:0.73rem;">계획 대비 달성률: --</span>
+                                <span id="vr-vis-net-badge" class="badge" style="background:rgba(148,163,184,0.15); color:#cbd5e1; font-size:0.73rem;">원금 대비 손익: --</span>
+                            </div>
+                            <div id="vr-chart-hover-info" style="font-size:0.75rem; color:#94a3b8; min-height:16px; text-align:right;">
+                                포인트에 마우스나 손가락을 대면 해당 일자 평가액과 밴드가 표시됩니다
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 실전 2주 리밸런싱 주문 & TQQQ 분석 연계 카드 -->
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px; margin-bottom:8px;">
+                        <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(56,189,248,0.25); border-radius:8px; padding:12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+                                <div style="font-weight:700; color:#38bdf8; font-size:0.86rem;"> 이번 사이클 권장 주문</div>
+                                <div style="display:flex; gap:6px;">
+                                    <button id="btn-copy-vis-order" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(56,189,248,0.15); border-color:#38bdf8; color:#38bdf8;" data-action="copyVrVisualCurrentOrder"> 복사</button>
+                                    <button id="btn-apply-next-v" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(16,185,129,0.15); border-color:#34d399; color:#34d399;" data-action="applyNextVToCurrentPool">다음 V 반영</button>
+                                    <button id="btn-portfolio-vis-order" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(168,85,247,0.15); border-color:#c084fc; color:#c084fc;" data-action="jumpToPortfolioFromVisual"> 비중 보기</button>
+                                    <button id="btn-tg-vis-order" class="btn-action" style="padding:3px 8px; font-size:0.75rem; background:rgba(59,130,246,0.15); border-color:rgba(96,165,250,0.4); color:#60a5fa;" data-action="sendVrVisualOrderToTelegram">텔레그램 전송</button>
+                                </div>
+                            </div>
+                            <div id="vr-vis-order-content" style="font-size:0.82rem; line-height:1.6; color:#cbd5e1;">
+                                계산 중...
+                            </div>
+                        </div>
+                        <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px;">
+                            <div id="vr-vis-tech-title" style="font-weight:700; color:#a78bfa; font-size:0.86rem; margin-bottom:8px;"> TQQQ 실전 기술분석 타점</div>
+                            <div id="vr-vis-tech-content" style="font-size:0.82rem; line-height:1.6; color:#cbd5e1;">
+                                로딩 중...
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. 공식 VR 5.0 웹앱 인앱 임베드 프레임 -->
+                <div id="vr-container-embed" style="margin-top: 4px;">
+                    <!-- 제휴형 실시간 잔고 & 빠른 액션 바 -->
+                    <div style="background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <div style="font-weight: 700; font-size: 0.88rem; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+                                <span> 라오어 공식 VR 5.0</span>
+                                <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 0.72rem; padding: 1px 6px;">실시간 PWA 연동</span>
+                            </div>
+                            <div id="vr-embed-balance-chip" style="font-size: 0.76rem; color: #cbd5e1; background: rgba(255, 255, 255, 0.05); padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08);">
+                                내 증권 잔고: <span id="vr-embed-balance-text" style="color:#14532d; font-weight: 600;">불러오는 중...</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                            <button type="button" class="btn-action" style="font-size: 0.74rem; padding: 3px 8px; background: rgba(59, 130, 246, 0.15); border-color: #3b82f6; color: #93c5fd;" data-action="refreshVrEmbedBalance"> 잔고 갱신</button>
+                            <button type="button" class="btn-action" style="font-size: 0.74rem; padding: 3px 8px;" data-action="toggleVrFullscreen"> 전체화면</button>
+                            <a href="https://vr5.pages.dev/" target="_blank" rel="noopener noreferrer" class="btn-action" style="font-size: 0.74rem; padding: 3px 8px; text-decoration: none; color: #60a5fa;">새 창 </a>
+                        </div>
+                    </div>
+
+                    <!-- 관련 제휴 웹앱 원클릭 연결 퀵 링크 바 -->
+                    <div style="display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: none;">
+                        <button type="button" class="pill-btn active" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap; border-color: #38bdf8;" onclick="loadVrEmbedApp('https://vr5.pages.dev/', this)"> VR 5.0 (공식)</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="loadVrEmbedApp('https://woongdeongi-book-9080.web.app/?build=38', this)"> 웅덩이 매매법(QLD)</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="loadVrEmbedApp('https://infinite-buying-helper.vercel.app/', this)"> 시장 온도계</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="loadVrEmbedApp('https://mks.nexuslogic.cloud/', this)"> MKS 백테스팅</button>
+                        <button type="button" class="pill-btn" style="font-size: 0.75rem; padding: 3px 10px; white-space: nowrap;" onclick="switchInvestSubTab('tools', document.getElementById('subtab-btn-tools'))"> 제휴 도구 10종 전체 </button>
+                    </div>
+
+                    <div style="font-size: 0.78rem; color: var(--text-sub); line-height: 1.45; margin-bottom: 8px;">
+                         공식 VR 5.0 웹앱 및 제휴 도구를 인앱 화면에서 바로 전환하며 활용할 수 있습니다. 상단에서 실시간 내 잔고를 대조하며 입력하세요.
+                    </div>
+                    <div id="vr-iframe-wrapper" style="width: 100%; height: min(780px, calc(100vh - 200px)); min-height: 540px; border-radius: 12px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.2); background: #0f172a; transition: all 0.3s ease;">
+                        <iframe id="vr-official-iframe" src="https://vr5.pages.dev/" style="width: 100%; height: 100%; border: none;" title="공식 VR 5.0 계산기" loading="lazy"></iframe>
+                    </div>
+                </div>
+
+                <!-- 3. 헤르메스 계좌 연동 자체 계산기 -->
+                <div id="vr-container-calc" style="display: none;">
+                    <div style="font-size: 0.86rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.55;">
+                        TQQQ·SOXL의 최신 일봉 가격과 내 풀(Pool)의 설정 VR 값을 넣어 밴드(±15%) 및 리밸런싱 주문을 계산합니다.
+                    </div>
+                    <div style="display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap;">
+                        <span style="font-size:0.8rem; color:var(--text-muted); align-self:center; margin-right:4px;">기본 포트폴리오:</span>
+                        <button class="pill-btn active" style="padding:4px 10px; font-size:0.8rem;" onclick="applyVrSample('default', this)">TQQQ + SOXL 듀얼 풀</button>
+                        <button class="pill-btn" style="padding:4px 10px; font-size:0.8rem;" onclick="applyVrSample('tqqq_only', this)">TQQQ 단독 풀</button>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:8px;">
+                        <input id="vr-tqqq-price" class="search-input" type="number" min="0.01" step="0.01" placeholder="TQQQ 가격">
+                        <input id="vr-soxl-price" class="search-input" type="number" min="0.01" step="0.01" placeholder="SOXL 가격">
+                        <input id="vr-tqqq-shares" class="search-input" type="number" min="0" step="1" value="0" placeholder="TQQQ 보유 수량">
+                        <input id="vr-soxl-shares" class="search-input" type="number" min="0" step="1" value="0" placeholder="SOXL 보유 수량">
+                        <input id="vr-cash" class="search-input" type="number" min="0" step="0.01" value="0" placeholder="대기 현금">
+                        <input id="vr-tqqq-value" class="search-input" type="number" min="0" step="0.01" placeholder="TQQQ VR 값">
+                        <input id="vr-soxl-value" class="search-input" type="number" min="0" step="0.01" placeholder="SOXL VR 값">
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px; margin-top:10px; flex-wrap:wrap;">
+                        <button class="btn-action" data-action="loadVrLatestCloses">최근 일봉 종가 불러오기</button>
+                        <button class="btn-action" data-action="syncAccountHoldingsToInputs" data-arg="vr" style="background:rgba(59,130,246,0.15); border-color:#3b82f6; color:#93c5fd;">내 계좌 잔고 채우기</button>
+                        <button class="btn-action" data-action="resetVrInputs" style="color:var(--text-muted);">입력 초기화</button>
+                        <span id="vr-price-asof" style="font-size:.78rem; color:var(--text-muted);">가격 직접 입력 또는 최근 일봉 종가 사용</span>
+                    </div>
+                    <button class="btn-primary" style="width:100%; margin-top:12px;" data-action="calculateVr">참고 계산하기</button>
+                    <div id="vr-result" class="briefing-box" style="margin-top:12px; display:none;"></div>
+                </div>
+            </div>
+
+            <!-- 4-6. 무한매수 실전 시뮬레이터 (MKS 백테스팅 내재화) -->
+            <div id="invest-subview-backtest" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">무한매수 시뮬레이터</span>
+                    <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24;">실제 일봉 검증</span>
+                </div>
+                <div style="font-size: 0.86rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.55;">
+                    실제 시세 데이터를 기반으로 무한매수법 분할 매수를 실행했을 때의 수익률, 익절 횟수, 최대 낙폭(MDD)을 시뮬레이션합니다.
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px;">
+                    <input id="bt-ticker" class="search-input" value="TQQQ" placeholder="종목 (TQQQ, SOXL)">
+                    <input id="bt-cash" class="search-input" type="number" value="20000" placeholder="시작 원금 ($)">
+                    <select id="bt-divisions" class="search-input"><option value="40">40분할</option><option value="20">20분할</option></select>
+                    <select id="bt-period" class="search-input"><option value="1y">최근 1년</option><option value="6m">최근 6개월</option><option value="2y">최근 2년</option></select>
+                    <select id="bt-target-profit" class="search-input"><option value="0.10">목표 10%</option><option value="0.05">목표 5%</option><option value="0.15">목표 15%</option></select>
+                </div>
+                <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;">
+                    <button type="button" class="badge" style="background:rgba(255,255,255,0.08); color:#cbd5e1; border:1px solid rgba(255,255,255,0.15); cursor:pointer; padding:4px 8px;" onclick="document.getElementById('bt-ticker').value='TQQQ'; runBacktestSimulation();">TQQQ</button>
+                    <button type="button" class="badge" style="background:rgba(255,255,255,0.08); color:#cbd5e1; border:1px solid rgba(255,255,255,0.15); cursor:pointer; padding:4px 8px;" onclick="document.getElementById('bt-ticker').value='SOXL'; runBacktestSimulation();">SOXL</button>
+                    <button type="button" class="badge" style="background:rgba(255,255,255,0.08); color:#cbd5e1; border:1px solid rgba(255,255,255,0.15); cursor:pointer; padding:4px 8px;" onclick="document.getElementById('bt-ticker').value='QLD'; runBacktestSimulation();">QLD</button>
+                    <button type="button" class="badge" style="background:rgba(255,255,255,0.08); color:#cbd5e1; border:1px solid rgba(255,255,255,0.15); cursor:pointer; padding:4px 8px;" onclick="document.getElementById('bt-ticker').value='UPRO'; runBacktestSimulation();">UPRO</button>
+                </div>
+                <button class="btn-primary" style="width:100%; margin-top:12px;" data-action="runBacktestSimulation">시뮬레이션 실행하기</button>
+                <div id="backtest-result" class="briefing-box" style="margin-top:12px; display:none;"></div>
+            </div>
+
+            <!-- 4-6-2. 포트폴리오 자산 배분 비중 도넛 차트 -->
+            <div id="invest-subview-portfolio" class="card" style="display: none;">
+                <div class="card-header">
+                    <span class="card-title">포트폴리오 자산 비중 분석</span>
+                    <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399;">실시간 시각화</span>
+                </div>
+                <div style="font-size: 0.86rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.55;">
+                    보유 주식(TQQQ, SOXL 등)과 현금의 자산 비중을 SVG 도넛 차트로 정밀 시각화합니다. 직접 수량을 조정하거나 계좌 잔고를 불러와 분석할 수 있습니다.
+                </div>
+                <div id="pf-sim-banner" style="display:none; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.3); border-radius:8px; padding:10px 12px; margin-bottom:12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <span style="font-size:0.84rem; color:#93c5fd; font-weight:600;"> VR 리밸런싱 권고 주문 비중 시뮬레이션</span>
+                        <div style="display:flex; gap:6px;">
+                            <button type="button" class="btn-action" style="font-size:0.75rem; padding:4px 8px; background:rgba(255,255,255,0.08);" data-action="applyVrPlanToPortfolio" data-arg-special="false">실행 전</button>
+                            <button type="button" class="btn-action" style="font-size:0.75rem; padding:4px 8px; background:rgba(59,130,246,0.25); border-color:#60a5fa; color:#93c5fd;" data-action="applyVrPlanToPortfolio" data-arg-special="true">실행 후 예상</button>
+                        </div>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+                    <button class="btn-action" data-action="syncAccountToPortfolio" style="background:rgba(59,130,246,0.15); border-color:#3b82f6; color:#93c5fd;">내 계좌 잔고 채우기</button>
+                    <button class="btn-action" data-action="fetchPortfolioCloses">최신 일봉 종가 갱신</button>
+                    <button class="btn-action" data-action="resetPortfolioInputs" style="color: var(--text-muted);">기본 예시 채우기</button>
+                    <span id="pf-status-asof" style="font-size: 0.8rem; color: var(--text-muted); align-self: center;"></span>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 14px;">
+                    <div>
+                        <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 2px;">현금 ($ USD)</label>
+                        <input id="pf-cash" class="search-input" type="number" min="0" step="0.01" value="10000" placeholder="보유 현금 ($)" oninput="renderPortfolioAllocation()">
+                    </div>
+                    <div>
+                        <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 2px;">TQQQ (수량 / 매수가 / 현재가)</label>
+                        <div class="portfolio-price-row" style="display: flex; gap: 4px;">
+                            <input id="pf-tqqq-shares" class="search-input" type="number" min="0" step="1" value="150" placeholder="수량" style="flex: 1;" oninput="renderPortfolioAllocation()">
+                            <input id="pf-tqqq-buy-price" class="search-input" type="number" min="0.01" step="0.01" value="70.00" placeholder="매수가" style="flex: 1;" oninput="renderPortfolioAllocation()">
+                            <input id="pf-tqqq-price" class="search-input" type="number" min="0.01" step="0.01" value="75.00" placeholder="현재가" style="flex: 1;" oninput="renderPortfolioAllocation()">
+                        </div>
+                    </div>
+                    <div>
+                        <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 2px;">SOXL (수량 / 매수가 / 현재가)</label>
+                        <div class="portfolio-price-row" style="display: flex; gap: 4px;">
+                            <input id="pf-soxl-shares" class="search-input" type="number" min="0" step="1" value="200" placeholder="수량" style="flex: 1;" oninput="renderPortfolioAllocation()">
+                            <input id="pf-soxl-buy-price" class="search-input" type="number" min="0.01" step="0.01" value="35.00" placeholder="매수가" style="flex: 1;" oninput="renderPortfolioAllocation()">
+                            <input id="pf-soxl-price" class="search-input" type="number" min="0.01" step="0.01" value="38.00" placeholder="현재가" style="flex: 1;" oninput="renderPortfolioAllocation()">
+                        </div>
+                    </div>
+                    <div>
+                        <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 2px;">기타 자산 ($ USD)</label>
+                        <input id="pf-other" class="search-input" type="number" min="0" step="0.01" value="0" placeholder="기타 평가액 ($)" oninput="renderPortfolioAllocation()">
+                    </div>
+                </div>
+
+                <div id="pf-custom-rows" style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px;"></div>
+                <div style="display:flex; justify-content:flex-end; margin-bottom:12px;">
+                    <button type="button" class="btn-action" style="font-size:0.75rem; padding:4px 10px; background:rgba(255,255,255,0.06); border-color:rgba(255,255,255,0.15);" data-action="addCustomPortfolioRow">+ 종목 추가 (QLD, UPRO 등)</button>
+                </div>
+
+                <button class="btn-primary" style="width: 100%; margin-bottom: 14px;" data-action="renderPortfolioAllocation">비중 차트 새로고침</button>
+
+                <div id="portfolio-chart-container" class="briefing-box" style="margin-top: 6px;"></div>
+            </div>
+
+            <!-- 4-7. 무한매수 & VR 외부 보조 도구 모음 -->
+            <div id="invest-subview-tools" class="card" style="display: none; border: 1px solid rgba(56, 189, 248, 0.2); background: rgba(15, 23, 42, 0.4);">
+                <div class="card-header">
+                    <span class="card-title">노션 투자 스터디 & 제휴·보조 도구</span>
+                    <span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8;">외부 연동 10종</span>
+                </div>
+                <div style="font-size: 0.85rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+                    노션 공식 스터디 원본 및 무한매수·VR·웅덩이 매매법 전용 웹앱 링크입니다. 새 창으로 안전하게 연결됩니다.
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
+                    <a href="https://woongdeongi-book-9080.web.app/?build=38" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #34d499; display: flex; justify-content: space-between; align-items: center;">
+                            <span> 웅덩이 매매법 (QLD)</span>
+                            <span style="font-size: 0.72rem; color: #34d499;">제휴 전자책 </span>
+                        </div>
+                        <div style="font-size: 0.8rem; color: #e2e8f0; line-height: 1.45;">
+                            가재붕어개구리 · 감정 지음. QLD 웅덩이 매매법과 미국주식 투자 심리, 시장의 역사, 핵심·매크로 시장지표 (총 12부 80장 완결판)
+                        </div>
+                        <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px;">
+                            <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d499; font-size: 0.72rem; padding: 1px 6px;">12부 80장</span>
+                            <span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-size: 0.72rem; padding: 1px 6px;">QLD 분할적립</span>
+                            <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; font-size: 0.72rem; padding: 1px 6px;">투자 멘탈 관리</span>
+                        </div>
+                    </a>
+                    <a href="https://full-mollusk-eb3.notion.site/37c3da44942f80b9b430f6bbe9b77bde" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #38bdf8; display: flex; justify-content: space-between; align-items: center;">
+                            <span> 노션 트레이딩 스터디</span>
+                            <span style="font-size: 0.72rem; color: #38bdf8;">노션 원본 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #cbd5e1; line-height: 1.4;">무한매수·VR·ICT·일목균형표 노션 공식 스터디 원본</div>
+                    </a>
+                    <a href="https://lupe.guide/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #93c5fd; display: flex; justify-content: space-between; align-items: center;">
+                            <span>루프 (Lupe)</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">매매 기록 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">무한매수 매수·매도 가격 자동 계산 및 간편 관리</div>
+                    </a>
+                    <a href="https://vr5.pages.dev/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #34d399; display: flex; justify-content: space-between; align-items: center;">
+                            <span>VR 5.0 계산기</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">공식 앱 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">라오어 밸류리밸런싱 VR 5.0 공식 웹앱 및 APK</div>
+                    </a>
+                    <a href="https://mks.nexuslogic.cloud/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #fbbf24; display: flex; justify-content: space-between; align-items: center;">
+                            <span>MKS 백테스팅</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">시뮬레이터 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">무한매수법 과거 장세별 데이터 백테스트 검증</div>
+                    </a>
+                    <a href="https://infinite-buying-helper.vercel.app/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #38bdf8; display: flex; justify-content: space-between; align-items: center;">
+                            <span>시장 온도계</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">시장 환경 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">무한매수법 관점에서 시장 환경을 한눈에 파악</div>
+                    </a>
+                    <a href="https://fire-gate.app/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #f43f5e; display: flex; justify-content: space-between; align-items: center;">
+                            <span>Fire Gate</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">투자 관리 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">복잡한 무한매수법 데이터 관리 및 리포트</div>
+                    </a>
+                    <a href="https://muhan-maesoo.pages.dev/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #a78bfa; display: flex; justify-content: space-between; align-items: center;">
+                            <span>무한매수 (QLD)</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">QLD 모으기 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">QLD 2배수 모아가기 기능 특화 도우미</div>
+                    </a>
+                    <a href="https://muhan4.pages.dev/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #38bdf8; display: flex; justify-content: space-between; align-items: center;">
+                            <span>무한매수 4.0</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">V4 계산기 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">무한매수법 4.0 전용 계산 웹앱</div>
+                    </a>
+                    <a href="https://quantstack.app/infinite/" target="_blank" rel="noopener noreferrer" style="text-decoration: none; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.2s;">
+                        <div style="font-weight: 700; font-size: 0.95rem; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
+                            <span>QuantStack</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">버전 인덱스 </span>
+                        </div>
+                        <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.4;">V2.0부터 V4.0까지의 전략 히스토리 및 비교</div>
+                    </a>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4-8. 투자 복리 시각화 (NEW) -->
+        <div id="invest-subview-compound" class="card" style="display: none; border: 1px solid rgba(59, 130, 246, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">투자 복리 시각화 & 시뮬레이터</span>
+                <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #93c5fd;">포트폴리오·전략·시나리오·지식 루프</span>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                판단→실행→결과→지식 복리 구조를 시각화하고, 전략별 기여도와 시나리오를 시뮬레이션합니다.
+            </div>
+
+            <!-- 기간 선택 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;">
+                <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 6px;">
+                    기간:
+                    <select id="compound-period" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                        <option value="1w">1주</option>
+                        <option value="1m" selected>1개월</option>
+                        <option value="3m">3개월</option>
+                        <option value="6m">6개월</option>
+                        <option value="1y">1년</option>
+                    </select>
+                </label>
+                <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem;" data-action="loadCompoundData"> 새로고침</button>
+            </div>
+
+            <!-- 4개 탭 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; background: var(--bg-subcard); padding: 6px; border-radius: 10px; border: 1px solid var(--border); overflow-x: auto;">
+                <button id="compound-tab-timeline" class="pill-btn active" data-act="switchCompoundTab" data-arg="timeline"> 포트폴리오 타임라인</button>
+                <button id="compound-tab-contribution" class="pill-btn" data-act="switchCompoundTab" data-arg="contribution"> 전략 기여도</button>
+                <button id="compound-tab-simulator" class="pill-btn" data-act="switchCompoundTab" data-arg="simulator"> 시나리오 시뮬레이터</button>
+                <button id="compound-tab-compound" class="pill-btn" data-act="switchCompoundTab" data-arg="compound"> 지식 복리 루프</button>
+                <button id="compound-tab-validation" class="pill-btn" data-act="switchCompoundTab" data-arg="validation"> 검증 루프</button>
+            </div>
+
+            <!-- 타임라인 뷰 -->
+            <div id="compound-view-timeline" class="compound-view">
+                <div id="portfolio-summary-cards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px;"></div>
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-height: 300px;">
+                    <canvas id="portfolio-timeline-chart" style="width: 100%; height: 280px;"></canvas>
+                </div>
+                <div style="margin-top: 12px; font-size: 0.8rem; color: var(--text-sub);">
+                    <strong>해석:</strong> 포트폴리오 총 가치와 현금 비중의 시계열 변화입니다. 상승 구간에서 전략이 어떻게 작동했는지 확인하세요.
+                </div>
+            </div>
+
+            <!-- 전략 기여도 뷰 -->
+            <div id="compound-view-contribution" class="compound-view" style="display: none;">
+                <div id="contribution-chart-container" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-height: 300px;">
+                    <canvas id="contribution-chart" style="width: 100%; height: 280px;"></canvas>
+                </div>
+                <div id="contribution-table" style="margin-top: 16px; font-size: 0.8rem;"></div>
+            </div>
+
+            <!-- 시나리오 시뮬레이터 뷰 -->
+            <div id="compound-view-simulator" class="compound-view" style="display: none;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 시뮬레이션 설정</div>
+                        <div style="display: flex; flex-direction: column; gap: 10px;">
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">전략</label>
+                                <select id="sim-strategy" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                                    <option value="infinite_buy">무한매수 (분할매수)</option>
+                                    <option value="ict">ICT (오더블록 + FVG)</option>
+                                    <option value="fvg">FVG (페어 밸류 갭)</option>
+                                    <option value="elliott">엘리어트 파동</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">종목</label>
+                                <input type="text" id="sim-ticker" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);" value="TQQQ">
+                            </div>
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">초기 자금 (원)</label>
+                                <input type="number" id="sim-cash" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);" value="10000000" step="1000000">
+                            </div>
+                            <div>
+                                <label style="font-size: 0.8rem; color: var(--text-sub);">기간</label>
+                                <select id="sim-period" class="pill-btn" style="padding: 6px 10px; font-size: 0.8rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                                    <option value="1m">1개월</option>
+                                    <option value="3m">3개월</option>
+                                    <option value="6m" selected>6개월</option>
+                                    <option value="1y">1년</option>
+                                </select>
+                            </div>
+                            <button class="btn-action" style="padding: 8px 16px; font-size: 0.85rem; margin-top: 8px;" data-action="runScenarioSimulation"> 시뮬레이션 실행</button>
+                        </div>
+                    </div>
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 시뮬레이션 결과</div>
+                        <div id="sim-result" style="font-size: 0.85rem; color: var(--text-sub); line-height: 1.6;">
+                            설정을 조정하고 <strong>시뮬레이션 실행</strong>을 눌러보세요.
+                        </div>
+                        <div id="sim-chart-container" style="margin-top: 16px; min-height: 200px;">
+                            <canvas id="sim-equity-chart" style="width: 100%; height: 200px;"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 지식 복리 루프 뷰 -->
+            <div id="compound-view-compound" class="compound-view" style="display: none;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px;">
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="compound-execution-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #38bdf8;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">실행률 (판단→주문)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="compound-completion-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #22c55e;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">완료률 (주문→체결)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="compound-validation-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #fbbf24;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">검증률 (체결→검증)</div>
+                    </div>
+                </div>
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                    <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 지식 복리 루프 프로세스</div>
+                    <div style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(56, 189, 248, 0.08); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #38bdf8; margin: 6px 0;">1. 판단</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">분석·타점·근거 기록</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(34, 197, 94, 0.08); border-radius: 8px; border: 1px solid rgba(34, 197, 94, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #22c55e; margin: 6px 0;">2. 실행</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">모의/실전 주문 체결</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(251, 191, 36, 0.08); border-radius: 8px; border: 1px solid rgba(251, 191, 36, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #fbbf24; margin: 6px 0;">3. 결과</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">수익/손실·원인 분석</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 180px; padding: 12px; background: rgba(139, 92, 246, 0.08); border-radius: 8px; border: 1px solid rgba(139, 92, 246, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #a78bfa; margin: 6px 0;">4. 지식</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);">패턴 축적·전략 개선</div>
+                        </div>
+                    </div>
+                </div>
+                <div id="compound-recent-decisions" style="margin-top: 16px; font-size: 0.8rem; color: var(--text-sub);"></div>
+            </div>
+
+            <!-- 검증 루프 뷰 (NEW) -->
+            <div id="compound-view-validation" class="compound-view" style="display: none;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px;">
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-total-opportunities" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #38bdf8;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">감지된 기회</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-total-trades" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #22c55e;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">실행된 주문</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-execution-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #fbbf24;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">실행률 (%)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-completion-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #a78bfa;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">완료률 (%)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-validation-rate" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #f43f5e;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">검증률 (%)</div>
+                    </div>
+                    <div class="metric-card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center;">
+                        <div id="validation-pending-count" class="metric-num" style="font-size: 2rem; font-weight: 700; color: #64748b;">-</div>
+                        <div class="metric-label" style="font-size: 0.8rem; color: var(--text-sub); margin-top: 4px;">미검증 대기</div>
+                    </div>
+                </div>
+
+                <!-- 검증 루프 흐름 시각화 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px;">
+                    <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 투자 검증 루프: 판단 → 실행 → 결과 → 검증 → 지식</div>
+                    <div style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(56, 189, 248, 0.08); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #38bdf8; margin: 6px 0;">1. 기회 감지</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step1-desc">투자 기회 포착</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(34, 197, 94, 0.08); border-radius: 8px; border: 1px solid rgba(34, 197, 94, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #22c55e; margin: 6px 0;">2. 판단</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step2-desc">분석·타점·근거 기록</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(251, 191, 36, 0.08); border-radius: 8px; border: 1px solid rgba(251, 191, 36, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #fbbf24; margin: 6px 0;">3. 실행</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step3-desc">모의/실전 주문 체결</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(244, 63, 94, 0.08); border-radius: 8px; border: 1px solid rgba(244, 63, 94, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #f43f5e; margin: 6px 0;">4. 결과</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step4-desc">수익/손실·원인 분석</div>
+                        </div>
+                        <div style="font-size: 1.5rem; color: var(--accent); display: flex; align-items: center;">→</div>
+                        <div style="flex: 1; min-width: 150px; padding: 12px; background: rgba(139, 92, 246, 0.08); border-radius: 8px; border: 1px solid rgba(139, 92, 246, 0.2); text-align: center;">
+                            <div style="font-size: 1.5rem;"></div>
+                            <div style="font-weight: 600; color: #a78bfa; margin: 6px 0;">5. 검증·지식</div>
+                            <div style="font-size: 0.8rem; color: var(--text-sub);" id="v-step5-desc">패턴 축적·전략 개선</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 최근 기회/주문/검증 목록 -->
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                            <div style="font-weight: 600; color: #fff;"> 최근 감지된 기회 (상위 10)</div>
+                            <button class="pill-btn" style="padding: 4px 8px; font-size: 0.7rem;" data-action="loadValidationLoop">새로고침</button>
+                        </div>
+                        <div id="validation-opportunity-list" style="font-size: 0.75rem; color: var(--text-sub); max-height: 300px; overflow-y: auto;">로딩 중...</div>
+                    </div>
+                    <div class="card" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px;">
+                        <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 최근 체결 및 검증 현황</div>
+                        <div id="validation-trade-list" style="font-size: 0.75rem; color: var(--text-sub); max-height: 300px; overflow-y: auto;">로딩 중...</div>
+                    </div>
+                </div>
+
+                <!-- 검증 완료된 학습 내용 -->
+                <div style="margin-top: 16px;">
+                    <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 최근 검증 완료 및 학습 내용 (상위 10)</div>
+                    <div id="validation-lesson-list" style="font-size: 0.75rem; color: var(--text-sub); max-height: 250px; overflow-y: auto;">로딩 중...</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4-9. 지식 베이스 검색·연결 탐색기 (NEW) -->
+        <div id="invest-subview-knowledge" class="card" style="display: none; border: 1px solid rgba(139, 92, 246, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">지식 베이스 통합 검색 & 연결 탐색기</span>
+                <span class="badge" style="background: rgba(139, 92, 246, 0.15); color: #a78bfa;">5435 + Telegram + YouTube + 교재</span>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                개념·채널·교재·유튜브를 한 번에 검색하고, 지식 간 연결 그래프를 탐색합니다.
+            </div>
+
+            <!-- 검색 바 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;">
+                <div style="flex: 1; min-width: 200px;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: block; margin-bottom: 4px;">검색어</label>
+                    <input type="text" id="knowledge-search-input" class="search-input" placeholder="검색어 입력 (예: 볼린저, RSI, 엘리어트, 거시경제)..." onkeypress="if(event.key==='Enter') runUnifiedSearch()">
+                </div>
+                <div style="display: flex; gap: 4px; align-items: flex-end;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-concepts" checked> 개념
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-telegram" checked> 텔레그램
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-youtube"> 유튜브
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        <input type="checkbox" id="kb-source-textbooks"> 교재
+                    </label>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: flex-end;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        한도:
+                        <select id="knowledge-limit" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="10">10</option>
+                            <option value="20" selected>20</option>
+                            <option value="50">50</option>
+                            <option value="100">100</option>
+                        </select>
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="runUnifiedSearch"> 검색</button>
+                </div>
+            </div>
+
+            <!-- 탭: 검색 결과 / 연결 그래프 -->
+            <div style="display: flex; gap: 8px; margin-bottom: 16px; background: var(--bg-subcard); padding: 6px; border-radius: 10px; border: 1px solid var(--border); overflow-x: auto;">
+                <button id="kb-tab-search" class="pill-btn active" data-action="switchKbTab" data-arg="search"> 검색 결과</button>
+                <button id="kb-tab-graph" class="pill-btn" data-action="switchKbTab" data-arg="graph"> 연결 그래프</button>
+            </div>
+
+            <!-- 검색 결과 뷰 -->
+            <div id="kb-view-search" class="kb-view">
+                <div id="knowledge-search-results" style="display: flex; flex-direction: column; gap: 8px;">
+                    <div class="muted" style="text-align: center; padding: 20px;">검색어를 입력하고  검색을 눌러보세요.</div>
+                </div>
+            </div>
+
+            <!-- 연결 그래프 뷰 -->
+            <div id="kb-view-graph" class="kb-view" style="display: none;">
+                <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        중심 노드:
+                        <input type="text" id="graph-center-input" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-main); border: 1px solid var(--border); border-radius: 6px; color: var(--text);" value="볼린저" placeholder="예: 볼린저, RSI, 엘리어트">
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        깊이:
+                        <select id="graph-depth" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="1">1단계</option>
+                            <option value="2" selected>2단계</option>
+                            <option value="3">3단계</option>
+                        </select>
+                    </label>
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        최대 노드:
+                        <select id="graph-limit" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="20">20</option>
+                            <option value="50" selected>50</option>
+                            <option value="100">100</option>
+                        </select>
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="loadKnowledgeGraph"> 그래프 로드</button>
+                </div>
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-height: 400px;">
+                    <canvas id="knowledge-graph-canvas" style="width: 100%; height: 380px;"></canvas>
+                </div>
+                <div style="margin-top: 12px; font-size: 0.8rem; color: var(--text-sub);">
+                    <strong>그래프 범례:</strong> 
+                    <span style="color: #38bdf8;">●</span> 중심 
+                    <span style="color: #22c55e;">●</span> 투자 
+                    <span style="color: #38bdf8;">●</span> 기술 
+                    <span style="color: #a78bfa;">●</span> 개념 
+                    <span style="color: #fbbf24;">●</span> 채널 
+                    <span style="color: #f87171;">●</span> 유튜브 
+                    <span style="color: #fbbf24;">●</span> 교재 
+                    <span style="color: #a78bfa;">●</span> 클러스터
+                </div>
+            </div>
+        </div>
+
+        <!-- 4-10. 검증 루프: 판단 → 실행 → 결과 → 지식 (NEW) -->
+        <div id="invest-subview-validation" class="card" style="display: none; border: 1px solid rgba(245, 158, 11, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">투자 검증 루프 — Judgment  Execution  Outcome  Knowledge</span>
+                <div style="display:flex; gap:8px; align-items:center;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        기간:
+                        <select id="validation-period" class="pill-btn" style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text);">
+                            <option value="1w">1주일</option>
+                            <option value="1m" selected>1개월</option>
+                            <option value="3m">3개월</option>
+                            <option value="6m">6개월</option>
+                            <option value="1y">1년</option>
+                        </select>
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="loadValidationLoop"> 새로고침</button>
+                </div>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                판단(기회 탐지) → 실행(모의 주문) → 결과(체결/청산) → 지식(검증/학습) 4단계 파이프라인의 통과율과 병목을 한눈에 봅니다.
+            </div>
+
+            <!-- 요약 카드 4개 -->
+            <div id="validation-summary" class="metrics-grid" style="margin-bottom: 16px;"></div>
+
+            <!-- 단계별 상세 -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px;">
+                <!-- 1단계: 판단 - 기회 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #38bdf8; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>1⃣</span> 판단 — 탐지된 투자 기회
+                    </div>
+                    <div id="validation-opportunities" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+
+                <!-- 2단계: 실행 - 주문 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #fbbf24; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>2⃣</span> 실행 — 모의 주문 체결
+                    </div>
+                    <div id="validation-trades" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+
+                <!-- 3단계: 결과 - 검증 상태 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #22c55e; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>3⃣</span> 결과 — 검증 대기 / 완료
+                    </div>
+                    <div id="validation-pending" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+
+                <!-- 4단계: 지식 - 학습 내용 -->
+                <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 10px; padding: 14px;">
+                    <div style="font-weight: 700; color: #a78bfa; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
+                        <span>4⃣</span> 지식 — 검증에서 얻은 교훈
+                    </div>
+                    <div id="validation-lessons" style="max-height: 280px; overflow-y: auto; font-size: 0.8rem;">
+                        <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4-11. 통합 투자 워크플로: 차트 + 전략 + 교재 원클릭 (NEW) -->
+        <div id="invest-subview-workflow" class="card" style="display: none; border: 1px solid rgba(59, 130, 246, 0.2); background: rgba(15, 23, 42, 0.4);">
+            <div class="card-header">
+                <span class="card-title">통합 투자 워크플로 — 종목 하나로 차트·전략·교재 한 번에</span>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap: wrap;">
+                    <label style="font-size: 0.8rem; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+                        종목:
+                        <input id="workflow-ticker" type="text" placeholder="BTC-USD, 005930, AAPL..." style="padding: 4px 8px; font-size: 0.75rem; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 6px; color: var(--text); width: 140px;" value="BTC-USD">
+                    </label>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content;" data-action="loadInvestmentWorkflow"> 실행</button>
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.75rem; height: fit-content; background: #3b82f6; color: #fff;" data-action="generateChartAndStrategy"> 차트+전략 생성</button>
+                </div>
+            </div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 16px; line-height: 1.5;">
+                종목 티커 입력 → [실행]으로 기존 데이터 조회, [차트+전략 생성]으로 실시간 차트 4종 + 전략 브리핑 + 교재 링크까지 원클릭 생성.
+            </div>
+
+            <!-- 차트 4종 프리뷰 -->
+            <div style="margin-bottom: 16px;">
+                <div style="font-weight: 600; color: #38bdf8; margin-bottom: 10px;"> 차트 4종 (사전 생성 시 즉시 확인 가능)</div>
+                <div id="workflow-charts-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px;">
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">주봉 차트</div>
+                        <div id="workflow-chart-weekly" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">일봉 차트</div>
+                        <div id="workflow-chart-daily" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">4시간봉 차트</div>
+                        <div id="workflow-chart-4h" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                    <div class="card" style="border: 1px dashed var(--border); padding: 12px; text-align: center; min-height: 120px; display: flex; flex-direction: column; justify-content: center;">
+                        <div style="color: #64748b; font-size: 0.85rem;">기술분석 리포트 PDF</div>
+                        <div id="workflow-chart-pdf" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">대기 중</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 전략 브리핑 -->
+            <div style="margin-bottom: 16px;">
+                <div style="font-weight: 600; color: #fbbf24; margin-bottom: 10px;"> 전략 브리핑 (실전 타점)</div>
+                <div id="workflow-strategy" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 14px; max-height: 350px; overflow-y: auto; font-size: 0.8rem; font-family: monospace; white-space: pre-wrap;">
+                    종목을 입력하고 [실행] 또는 [차트+전략 생성]을 누르세요.
+                </div>
+            </div>
+
+            <!-- 교재 링크 -->
+            <div>
+                <div style="font-weight: 600; color: #a78bfa; margin-bottom: 10px;"> 관련 교재 (지식 베이스)</div>
+                <div id="workflow-textbooks" style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 14px; max-height: 200px; overflow-y: auto; font-size: 0.8rem;">
+                    <div class="muted" style="text-align: center; padding: 20px;">데이터 로드 중...</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4-1. NAS 10TB 파일 탐색기 화면 -->
+        <div id="tab-nas" class="view-content">
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button id="learning-shortcut-textbooks-nas" class="pill-btn" data-act="openLearning" data-arg="textbooks">교재관</button>
+                    <button id="learning-shortcut-research-nas" class="pill-btn" data-act="openLearning" data-arg="research"> 투자연구소</button>
+                    <button id="learning-shortcut-nas-nas" class="pill-btn active" data-act="openLearning" data-arg="nas">NAS 자료실</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">NAS 자료실</span>
+                    <span class="badge" id="nas-current-path-badge">공유 자료실 (최상위)</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    보관된 PDF 교재, 강의록, 리포트를 확인하고 다운로드할 수 있습니다.
+                </div>
+
+                <!-- 탐색기 상단 내비게이션 바 및 검색창 -->
+                <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap;">
+                    <button class="btn-action" style="padding: 6px 12px; font-size: 0.82rem;" data-action="loadNasDir" data-arg=""> 최상위</button>
+                    <button id="nas-parent-btn" class="btn-action" style="padding: 6px 12px; font-size: 0.82rem; display: none;" data-action="loadNasParent"> 상위 폴더</button>
+                    <span id="nas-breadcrumb" style="font-size: 0.85rem; color: #93c5fd; font-weight: 600; word-break: break-all;">/</span>
+                </div>
+                <div class="search-bar" style="margin-bottom: 12px;">
+                    <input type="text" id="nas-search-input" class="search-input" placeholder="현재 폴더 내 자료 이름 검색 (예: 부자보고서, 기술적분석)..." oninput="filterNasEntries()">
+                </div>
+
+                <!-- 폴더 및 파일 목록 -->
+                <div id="nas-entry-list" style="display: flex; flex-direction: column; gap: 8px;">
+                    <div class="muted">NAS 자료를 불러오는 중…</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 5. 운영관리 화면 -->
+        <div id="tab-ops" class="view-content">
+<section id="ops-moved" aria-label="운영 숫자 · 점검 · 홈에서 옮긴 카드">
+  <div class="card" style="margin-bottom:12px">
+    <div class="card-header"><span class="card-title">운영 숫자</span></div>
+    <div id="ops6-extra" style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline">
+      <span class="o6"><span class="o6-k">load</span><b class="o6-v" id="o6-load">–</b></span>
+      <span class="o6"><span class="o6-k">RAM</span><b class="o6-v" id="o6-ram">–</b></span>
+      <span class="o6"><span class="o6-k">시간당완료</span><b class="o6-v" id="o6-done1h">–</b></span>
+    </div>
+    <div style="margin-top:10px;font-weight:700">점검</div>
+    <div class="oq-btnbar-ops" role="group" aria-label="점검 버튼">
+      <button type="button" class="oq-btn" data-oq-sub="clean-all">청소 점검</button>
+      <button type="button" class="oq-btn" data-oq-sub="deploy-check">모듈 점검</button>
+      <button type="button" class="oq-btn" data-oq-sub="queue-health">큐 진단</button>
+      <button type="button" class="oq-btn" data-oq-sub="news-check">뉴스 점검</button>
+    </div>
+    <div id="oq-result-ops" class="oq-result" aria-live="polite"></div>
+  </div>
+    <section id="teamflow" aria-label="오늘 팀 구조">
+        <div class="tf-head"><h2>오늘 팀이 움직이는 방식</h2><span class="tf-live">사내연락망 연결됨</span></div>
+        <div class="tf-flow">
+            <div class="tf-node"><b>제미나이</b><span>도식·문제·초안 생산</span></div><div class="tf-arrow">→</div>
+            <div class="tf-node"><b>총괄팀</b><span>방향 조율·화면 검수</span></div><div class="tf-arrow">→</div>
+            <div class="tf-node"><b>실행팀</b><span>핵심 코드만 구현</span></div><div class="tf-arrow">→</div>
+            <div class="tf-node"><b>지원팀</b><span>선작업·가벼운 검수·마감</span></div>
+        </div>
+        <div class="tf-grid">
+            <a class="tf-mini" href="/collab.html"><b>양방향으로 바로 조율</b><span>막힘·보류·순서는 팀끼리 먼저 풀고, 결정은 작업판에 남겨요.</span></a>
+            <a class="tf-mini" href="/study.html"><b>공부 자료가 바로 들어와요</b><span>도식 11조각과 문제은행이 공부방으로 이어져요.</span></a>
+            <a class="tf-mini" href="/team.html"><b>조립식으로 나눠 맡아요</b><span>각자 자기 구간만 맡아 중복과 반납을 줄여요.</span></a>
+            <a class="tf-mini" href="/collab.html"><b>평소 감시는 가볍게</b><span>이상할 때만 깨우고, 평소에는 비용 없이 지켜봐요.</span></a>
+        </div>
+    </section>
+
+    <!-- 261219-484 (pickle_2): 제안함 큰 안건 TOP 5 · 원탭 승인(대기 티켓 이관) -->
+    <section id="top5card" aria-label="제안함 큰 안건 TOP 5">
+        <div class="t5-head">
+            <div>
+                <div class="t5-title">제안함 큰 안건 TOP 5</div>
+                <div class="t5-sub">규모·분량으로 고른 큰 안건 · 승인 버튼 한 번이면 대기 티켓으로 넘어가요</div>
+            </div>
+            <button class="btn-action" type="button" id="t5-refresh" title="목록 새로고침">새로고침</button>
+        </div>
+        <div class="t5-list" id="t5-list"><div class="t5-msg">불러오는 중…</div></div>
+        <div class="t5-msg" id="t5-msg"></div>
+    </section>
+
+<!-- 261219-908: 지식그물망 미니 뷰어 (파일 클릭 시 영향범위) -->
+        <details id="kg-mini" style="margin:8px 0;border:1px solid var(--border,#cbd5e1);border-radius:10px;padding:8px 12px;">
+            <summary style="cursor:pointer;font-weight:700;">지식그물망 미니 뷰어 <span id="kg-count" style="font-weight:400;font-size:0.82rem;">불러오는 중…</span></summary>
+            <input id="kg-q" type="search" placeholder="파일 이름으로 찾기 (예: queue_board)" style="width:100%;margin:8px 0;padding:8px;border-radius:8px;border:1px solid var(--border,#cbd5e1);box-sizing:border-box;">
+            <div id="kg-list" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+            <div id="kg-detail" style="margin-top:8px;font-size:0.86rem;line-height:1.55;"></div>
+        </details>
+    <div id="tl-stale-banner" role="status" aria-live="polite" style="display:none; margin-top:12px; padding:11px 14px; border:1px solid #E7C9BE; border-left:3px solid #B3261E; border-radius:14px; background:#FDFAF8; font-size:13px; color:#7A2E20; font-weight:600;">오늘 배운 것 내용이 오래됐어요 — <span id="tl-stale-age">10분 넘게</span> 그대로예요. <span style="font-weight:500; color:#8A6A60;">자동 정리가 멈췄는지 확인해 주세요.</span></div>
+    <details class="home-fold" id="fold-today-learned"><summary class="hf-sum">오늘 배운 것 <span class="hf-hint"></span></summary>
+    <div class="card" id="today-learned-card" role="region" aria-label="오늘 배운 것" style="display:none; margin-top:12px;">
+        

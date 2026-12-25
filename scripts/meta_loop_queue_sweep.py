@@ -524,6 +524,14 @@ def sweep(dry_run=False, event_fn=None):
                 out["hold"]["decision"].append(f.name)
             continue
         ready = d.get("ready") == "true"
+        if not ready and str(d.get("ready") or "").strip().lower() == "false":
+            # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 해제 가능
+            _deps_o = [x.strip() for x in str(d.get("depends_on", "") or "").split(",") if x.strip() and x.strip().lower() not in ("[]", "none", "null")]
+            _other = any(str(d.get(k, "") or "").strip() not in ("", "none", "null")
+                         for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by", "decision_owner", "resume_after", "fail_reason", "no_reclaim"))
+            if not (str(d.get("not_ready_reason", "") or "").strip() or _deps_o or str(d.get("status", "") or "").strip().lower() == "split" or _other
+                    or str(d.get("wait_human", "") or "").strip().lower() in ("yes", "true", "1", "y")):
+                ready = True
         resume_due = bool(resume) and resume <= today
         if ready or resume_due or deps_done:
             try:

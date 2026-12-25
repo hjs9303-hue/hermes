@@ -10,12 +10,38 @@
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 
 SCRIPTS = os.path.expanduser("~/.hermes/scripts")
 LOG = os.path.expanduser("~/.hermes/state/agent_wake_result.log")
+
+
+def _graceful_term(signum, frame):
+    """261225-P1-QUEUE-TRANSITION-LOOP-FIX: system_resource_monitor 회로차단기의
+    pkill(SIGTERM)에 정상 종료(exit 0)로 답한다. 예전에는 signal 로 죽어
+    agent-wake@<agent>.service 가 'Failed with result signal' 로 쌓였다.
+    WAKE_TERM_GRACE_V1=0 이면 롤백(기본 동작)."""
+    try:
+        _log(os.environ.get("HERMES_AGENT_NAME") or "?", "종료요청",
+             "signal=%s — 정상 종료" % signum)
+    except Exception:
+        pass
+    print("종료신호 수신 — 정상 종료", flush=True)
+    raise SystemExit(0)
+
+
+def _install_term_handler():
+    if os.environ.get("WAKE_TERM_GRACE_V1", "1") == "0":
+        return False
+    try:
+        signal.signal(signal.SIGTERM, _graceful_term)
+        signal.signal(signal.SIGINT, _graceful_term)
+        return True
+    except Exception:
+        return False
 
 
 def _status_of(agent):
@@ -49,6 +75,8 @@ def main():
         print("사용법: agent_wake_run.py <에이전트이름>")
         return 2
     agent = sys.argv[1]
+    os.environ.setdefault("HERMES_AGENT_NAME", agent)
+    _install_term_handler()
     # 261221-N100-SVC-BOOSTER: 부스터 가족 3슬롯 45초 시차 (BOOSTER_3SLOT_V1=0 이면 OFF)
     try:
         sys.path.insert(0, SCRIPTS)
@@ -80,13 +108,42 @@ def main():
     bstat = (before.get("status") or "").lower()
     bnote = before.get("note") or ""
 
-    r = subprocess.run(
-        [sys.executable, os.path.join(SCRIPTS, "auto_work.py"),
-         "--agent", agent, "--apply", "--json"],
-        capture_output=True, text=True, timeout=1100,
-        env=dict(os.environ, HERMES_AGENT_NAME=agent),
-    )
-    raw = (r.stdout or "").strip()
+    # 261225-P1-QUEUE-TRANSITION-LOOP-FIX: subprocess.run 대신 Popen+communicate 로
+    # 타임아웃(1100초)을 정상 종료로 처리하고, SIGTERM 정상 종료 때는 자식도 정리한다.
+    _cmd = [sys.executable, os.path.join(SCRIPTS, "auto_work.py"),
+            "--agent", agent, "--apply", "--json"]
+    _env = dict(os.environ, HERMES_AGENT_NAME=agent)
+    _p = subprocess.Popen(_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, env=_env)
+    try:
+        _out, _err = _p.communicate(timeout=1100)
+    except subprocess.TimeoutExpired:
+        try:
+            _p.terminate()
+            _p.wait(timeout=10)
+        except Exception:
+            try:
+                _p.kill()
+            except Exception:
+                pass
+        _log(agent, "타임아웃", "auto_work 1100초 초과 — 정상 종료")
+        print("타임아웃")
+        return 0
+    except SystemExit:
+        # 회로차단기 SIGTERM 등: 자식도 같이 정리하고 정상 종료(0)로 넘긴다
+        try:
+            _p.terminate()
+            _p.wait(timeout=10)
+        except Exception:
+            try:
+                _p.kill()
+            except Exception:
+                pass
+        raise
+    r_rc = _p.returncode
+    r_stdout = _out or ""
+    r_stderr = _err or ""
+    raw = r_stdout.strip()
     data = None
     for line in reversed(raw.splitlines()):
         line = line.strip()
@@ -102,7 +159,7 @@ def main():
     anote = after.get("note") or ""
 
     if data is None:
-        _log(agent, "판정불가", "auto_work 출력 파싱 실패 rc=%d %s" % (r.returncode, (r.stderr or "")[:120]))
+        _log(agent, "판정불가", "auto_work 출력 파싱 실패 rc=%d %s" % (r_rc, r_stderr[:120]))
         print("판정불가")
         return 0
 

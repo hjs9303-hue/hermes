@@ -132,17 +132,24 @@ def template(miss):
     ])
 
 
-def apply_fields(text, reason="", decision_owner="", resume_after=""):
-    """세 칸을 머리말에 적는다. 이미 있는 값은 준 값이 없을 때 그대로 둔다."""
+def apply_fields(text, reason="", decision_owner="", resume_after="", escalated_to=""):
+    """세 칸을 머리말에 적는다. 이미 있는 값은 준 값이 없을 때 그대로 둔다.
+
+    261225-STAGE3: escalated_to 를 주면 머리말에 함께 적는다(자동 부착 decision_owner="총괄팀" 금지).
+    """
     v = values(text, reason, decision_owner, resume_after)
     if not text.startswith("---") or text.count("---") < 2:
         text = "---\n---\n" + text
     head, fm, body = text.split("---", 2)
     lines = fm.strip("\n").splitlines() if fm.strip() else []
-    for key in ("blocked_reason", "decision_owner", "resume_after"):
-        if not v[key]:
+    _pairs = [("blocked_reason", v["blocked_reason"]), ("decision_owner", v["decision_owner"]),
+              ("resume_after", v["resume_after"])]
+    if clean(escalated_to):
+        _pairs.append(("escalated_to", clean(escalated_to)))
+    for key, _val in _pairs:
+        if not _val:
             continue
-        val = v[key].replace('"', "'").replace("\n", " ")
+        val = _val.replace('"', "'").replace("\n", " ")
         new = '%s: "%s"' % (key, val)
         for i, line in enumerate(lines):
             if re.match(r"^%s\s*:" % key, line):
@@ -234,14 +241,16 @@ def audit_and_return(root, state_path):
         _reason = (_v.get("blocked_reason")
                    or _fm(text).get("hold_reason")
                    or derive_reason(text))
-        _owner = _v.get("decision_owner") or "총괄팀"
+        _owner = _v.get("decision_owner") or ""
+        # 261225-STAGE3: decision_owner="총괄팀"(독약 딱지) 자동 부착 금지 → escalated_to="총괄팀"
+        _esc = "" if _owner else AUTO_DECIDER
         _resume = _v.get("resume_after") or default_resume()
-        text2 = apply_fields(text, _reason, _owner, _resume)
+        text2 = apply_fields(text, _reason, _owner, _resume, escalated_to=_esc)
         text2 = re.sub(r"(?m)^status:.*$", 'status: "대기"', text2, count=1)  # 2026-12-22 보류 폐지
         if "status:" not in text2[:800]:
             text2 = text2.replace("---\n", '---\nstatus: "대기"\nready: "false"\n', 1)
         note = ("\n> 보류 세 칸 중 " + ", ".join(miss) + "이(가) 비어 있어 "
-                "아는 값(사유·결정할 사람=총괄팀·다시 시작할 날짜=" + _resume
+                "아는 값(사유·에스컬레이션=총괄팀(escalated_to)·다시 시작할 날짜=" + _resume
                 + ")으로 채워 대기(막힘)에 두었습니다(2026-12-22 보류 폐지).\n")
         try:
             dst = root / "대기" / p.name
@@ -321,8 +330,9 @@ def autofill(ticket_text, reason="", decision_owner="", resume_after="",
             vals["blocked_reason"] = "사유가 적히지 않아 자동 기록 (티켓 본문 확인 필요)"
         filled.append("이유")
     if not clean(vals.get("decision_owner")):
-        vals["decision_owner"] = AUTO_DECIDER
-        filled.append("결정할 사람")
+        # 261225-STAGE3: decision_owner="총괄팀"(독약 딱지) 자동 부착 금지 → escalated_to="총괄팀"
+        vals["escalated_to"] = AUTO_DECIDER
+        filled.append("결정할 사람(총괄팀 에스컬레이션)")
     if not valid_date(vals.get("resume_after")):
         vals["resume_after"] = (datetime.date.today()
                                 + datetime.timedelta(days=days_ahead)).isoformat()

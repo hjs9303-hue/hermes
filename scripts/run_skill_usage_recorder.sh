@@ -1,2 +1,1 @@
-#!/bin/bash
-exec /home/fred9303/.hermes/hermes-agent/.venv/bin/python "/home/fred9303/.hermes/scripts/skill_usage_recorder_cron.py" "$@"
+/home/fred9303/.hermes/scripts/_archive/2026-12/consol77_2nd/run_skill_usage_recorder.sh

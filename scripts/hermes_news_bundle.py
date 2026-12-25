@@ -68,7 +68,8 @@ def unit_anomalies(snapshot):
         en = str(u.get("timer_enabled") or "").strip()
         ac = str(u.get("timer_active") or "").strip()
         # 261222 news-1: NY-P3 intentionally disabled+inactive = retired, not anomaly
-        if en == "disabled" and ac == "inactive" and u.get("svc_result") in ("success", "exec-condition", ""):
+        # 261225-P1-TIMER-CRON-UNIFY: 통합으로 유닛 파일을 backup 으로 옮긴 타이머는 not-found(또는 빈값) + inactive = retired.
+        if en in ("disabled", "not-found", "") and ac == "inactive" and u.get("svc_result") in ("success", "exec-condition", ""):
             continue
         if (ac != "active"
                 or u.get("svc_result") not in ("success", "exec-condition", "")

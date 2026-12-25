@@ -1,0 +1,16 @@
+<script>/* MW-V2 부트: ?MWV2=0 즉시 롤백 · 기본 라이트(퓨어 화이트 모노) · ?MWP2=0 풀플레이어 v2 롤백 */
+(function(){try{
+  var q=new URLSearchParams(location.search), pv=q.get('MWV2');
+  if(pv==='0') localStorage.setItem('mw_v2','0');
+  else if(pv==='1') localStorage.setItem('mw_v2','1');
+  var r=document.documentElement;
+  if(localStorage.getItem('mw_v2')==='0'){ r.removeAttribute('data-mw-v2'); r.removeAttribute('data-mw-theme'); r.removeAttribute('data-mw-p2'); return; }
+  r.setAttribute('data-mw-v2','1');
+  var p2=q.get('MWP2');
+  if(p2==='0') localStorage.setItem('mw_p2','0');
+  else if(p2==='1') localStorage.setItem('mw_p2','1');
+  if(localStorage.getItem('mw_p2')!=='0') r.setAttribute('data-mw-p2','1');
+  var t=localStorage.getItem('mw_theme'); t=(t==='dark')?'dark':'light';
+  r.setAttribute('data-mw-theme',t); r.setAttribute('data-theme',t);
+  localStorage.setItem('mw_theme',t);
+}catch(e){}})();</script>

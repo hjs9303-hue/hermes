@@ -1,0 +1,1 @@
+<script>if ("serviceWorker" in navigator) { navigator.serviceWorker.register("/music-app/sw.js").then(reg => console.log("SW registered:", reg)); }</script>

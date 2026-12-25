@@ -4,8 +4,36 @@ from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일
 STATE = pathlib.Path.home() / ".hermes/runtime/state/humetro_watch.json"
 URL = "https://www.humetro.busan.kr/homepage/default/board/list.do?board_no=&category_cd=&conf_no=149&menu_no=1001060803"
 
+def _guard_slot():
+    """261225 (keyring_1_6): 동적 3트랙 가드 light 트랙 판정 + 슬롯 예약.
+    가드가 꺼져 있거나 판정 불가면 (True, None, None) → 옛 동작 그대로."""
+    try:
+        import load_thresholds as _lt
+        r = _lt.can_run("light", ticket="humetro_watch", reserve=True)
+    except Exception:
+        return True, None, None
+    return bool(r.get("allowed")), r, r.get("slot")
+
+
 def main():
     _watch_rc = 0
+    _ok_g, _g, _slot = _guard_slot()
+    if not _ok_g:
+        print(json.dumps({"ok": True, "skipped": "adaptive_guard",
+                          "reason": (_g or {}).get("reason") or ""}))
+        return 0
+    try:
+        return _main_body(_watch_rc)
+    finally:
+        if _slot:
+            try:
+                import load_thresholds as _lt
+                _lt.release_slot("light", slot_path=_slot)
+            except Exception:
+                pass
+
+
+def _main_body(_watch_rc=0):
     try:
         html = urllib.request.urlopen(urllib.request.Request(URL, headers={"User-Agent":"Mozilla/5.0"}), timeout=15).read().decode("utf-8", "ignore")
         # 261220-1118: 빈 응답을 정상 해시로 저장하지 않는다

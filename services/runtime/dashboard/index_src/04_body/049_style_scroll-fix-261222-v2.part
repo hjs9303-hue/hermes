@@ -1,0 +1,20 @@
+<style id="scroll-fix-261222-v2">
+/* 261222 스크롤 재발 수리 (사용자 신고: 매번 스크롤 안 됨)
+   실측(390px): 크로미엄 스와이프는 됐으나 ① html overflow-y:scroll+overflow-x
+   hidden/clip 조합은 iOS 사파리/PWA에서 루트 스크롤을 죽이는 알려진 조합이고
+   ② 설치 안내 카드(#pwa-card 372x118px, z 최대)가 화면 하단 569~687px를
+   매번 덮어 그 자리 스와이프를 가로챘고 ③ surface=app의 overscroll-behavior:
+   none이 뒤늦게 이겼다. 루트는 평범하게(auto/visible), 가로 넘침은 본문
+   상자(.container)에서만 막고, 고정 카드는 버튼만 터치를 받게 한다. */
+html{overflow-y:auto!important;overflow-x:visible!important;height:auto!important;touch-action:pan-y!important;overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch}
+body{overflow-y:visible!important;overflow-x:visible!important;height:auto!important;position:static!important;touch-action:pan-y!important;overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch}
+html[data-surface] body,html[data-surface="app"] body{overscroll-behavior-y:auto!important;touch-action:pan-y!important}
+.container{overflow-x:clip;touch-action:pan-y}
+main,.pane,section,article,.view-content,.card{touch-action:pan-y}
+#tabs,#bottom-hub,.segbar,.app-tabs,.hub-tab{touch-action:pan-x pan-y!important}
+#pwa-card{pointer-events:none!important;touch-action:pan-y!important}
+#pwa-card button{pointer-events:auto!important;touch-action:manipulation}
+#team-chat-btn{touch-action:manipulation}
+.dt-fab{touch-action:pan-y}
+.sheet:not(.on):not(.open),[hidden]{pointer-events:none!important}
+</style>

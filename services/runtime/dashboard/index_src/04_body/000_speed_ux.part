@@ -1,0 +1,70 @@
+<script id="ux-speed-261225">
+/* 261225-P1-UX-SPEED-3PACK: 홈 첫 로딩 가속 — 고비용 API·데이터를 첫 렌더 뒤로 미루는 지연 큐.
+   되돌리기: ?UX_SPEED_V1=0 / localStorage UX_SPEED_V1=0 / window.UX_SPEED_V1=0 */
+(function(){
+  var OFF = false;
+  try{
+    if (typeof window.UX_SPEED_V1 !== 'undefined' && String(window.UX_SPEED_V1) === '0') OFF = true;
+    if (/[?&]UX_SPEED_V1=0(?:&|$)/.test(location.search || '')) OFF = true;
+    if (localStorage.getItem('UX_SPEED_V1') === '0') OFF = true;
+  }catch(e){}
+  window.__UX_SPEED_ON__ = !OFF;
+  if (OFF || typeof window.fetch !== 'function') return;
+
+  var origFetch = window.fetch.bind(window);
+  var QUEUE = [], released = false;
+  var PATH_PREFIX = [
+    '/api/investment/market-temperature', '/api/investment/macro', '/api/investment/kr-drawdown',
+    '/api/investment/vr-cycle-report', '/api/investment/channel-accuracy', '/api/investment/decision-snapshot',
+    '/api/investment/cash-ladder', '/api/investment/contrarian-index', '/api/investment/cockpit',
+    '/api/investment/today-brief', '/api/investment/price-sources',
+    '/api/morning-card', '/api/summary/10sec', '/api/knowledge/pipeline-status', '/api/ops/impact-top3',
+    '/api/ops-status', '/api/ops/cron', '/api/news/', '/api/fitness/dashboard', '/api/bots/status', '/api/backlog'
+  ];
+  var FILE_DEFER = [
+    '/earnings_db.json', '/macro_calendar.json', '/today-learned.json',
+    '/data/cross_verify.json', '/data/holding_matches.json', '/data/invest_daily_guide.json',
+    '/data/assetsx2_calendar.json', '/static/data/hive_live_view.json', '/file_graph.json'
+  ];
+  function deferPath(path){
+    var i;
+    for (i = 0; i < PATH_PREFIX.length; i++) if (path.indexOf(PATH_PREFIX[i]) === 0) return true;
+    for (i = 0; i < FILE_DEFER.length; i++) if (path === FILE_DEFER[i]) return true;
+    return false;
+  }
+  window.fetch = function(input, init){
+    var path = '';
+    try{
+      var raw = (typeof input === 'string') ? input : ((input && input.url) || '');
+      if (raw) {
+        var u = new URL(raw, location.href);
+        if (u.origin === location.origin) path = u.pathname;
+      }
+    }catch(e){}
+    if (!released && path && deferPath(path)) {
+      return new Promise(function(resolve, reject){ QUEUE.push({input: input, init: init, resolve: resolve, reject: reject}); });
+    }
+    return origFetch(input, init);
+  };
+  function release(){
+    if (released) return;
+    released = true;
+    var q = QUEUE.splice(0);
+    for (var i = 0; i < q.length; i++) {
+      (function(it, k){
+        setTimeout(function(){
+          try { origFetch(it.input, it.init).then(it.resolve, it.reject); }
+          catch(e){ it.reject(e); }
+        }, k * 60);
+      })(q[i], i);
+    }
+  }
+  function schedule(){
+    var go = function(){ setTimeout(release, 600); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, {once: true});
+    else go();
+    setTimeout(function(){ if (!released) release(); }, 10000);
+  }
+  schedule();
+})();
+</script>

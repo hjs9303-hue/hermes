@@ -66,3 +66,12 @@ python3 ~/.hermes/scripts/app_boundary_lint.py                # 앱 전체(shift
 
 앱 안에서 다른 화면으로 가는 링크는 앱 자기 경로(`/shift-app/...`)만 쓴다.
 대시보드 바로가기(`index_src/…`)는 그대로 둔다 — 방향은 대시보드 → 앱 하나뿐이다.
+
+## 정본 방향과 라이브 덮어쓰기 가드 (261225-BUILDER-DRIFT-LOCK)
+
+- 정본 방향은 한쪽이다: `*_src/`(template.html + modules/*) → `*_src/dist/<앱>.html` 합본 → 시험 페이지 → `release.py promote` → 라이브.
+  라이브 파일을 직접 고치지 않는다(라이브가 정본과 어긋나 있으면 `release.py check <앱>` 이 알려 준다).
+- `shift_src/build.py --write` 와 `collab_src/build.py` 는 라이브가 정본과 어긋나 있으면(드리프트) **쓰지 않고 rc 6 으로 멈춘다**.
+  정말 덮어야 하면 `--force-overwrite` 를 붙인다(백업은 그대로 뜬다).
+- `music_src/build.py --write` 는 원래 라이브 직접 수정을 rc 3 으로 막았다. 이제 같은 뜻의 `--force-overwrite` 로만 뚫는다.
+- 라이브를 정본으로 다시 쪼개는 판단은 사람이 한다(`shift_src/resplit.py --write`, music 은 reslice).

@@ -30,7 +30,7 @@ def category(d, now):
     if br.startswith('사유 미기록'): return '사유미기록'
     if '결정 필요' in br or '반납' in br or '자동 격리' in br or 'quota' in br: return '사람결정/반납'
     if '선작업' in br: return '선작업대기'
-    if '선행' in br or '선행' in hr or d.get('waiting_for') or d.get('depends_on'): return '선행미완'
+    if '선행' in br or '선행' in hr or (str(d.get('waiting_for') or '').strip().strip('"') not in ('', '[]', 'null', 'None')) or (str(d.get('depends_on') or '').strip().strip('"') not in ('', '[]', 'null', 'None')): return '선행미완'
     ra=d.get('resume_after','')
     if ra and ra[:10]>now.date().isoformat(): return '기한대기(미래)'
     if not br and not hr: return '사유없음'

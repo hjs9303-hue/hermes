@@ -76,22 +76,37 @@ def _calc_eta(wait, doing, done_1h):
 
 
 def _queue():
-    """큐 건수 — 폴더별 .md 개수(가볍게 listdir)."""
+    """큐 건수 — 정본 queue.db 우선, 불가 시 폴더 listdir 폴백 (261224-5YR-NUM1)."""
     out = {"wait": None, "doing": None, "held": None, "done": None, "ok": False}
     try:
-        def _n(sub):
-            p = os.path.join(QUEUE_ROOT, sub)
-            return sum(1 for n in os.listdir(p) if n.endswith(".md"))
-        out["wait"] = _n("대기")
-        out["held"] = _n("보류")
-        out["done"] = _n("완료")
-        d = 0
-        base = os.path.join(QUEUE_ROOT, "진행중")
-        for n in os.listdir(base):
-            dp = os.path.join(base, n)
-            if os.path.isdir(dp):
-                d += sum(1 for f in os.listdir(dp) if f.endswith(".md"))
-        out["doing"] = d
+        qdb_counts = {}
+        try:
+            _scripts_dir = os.path.dirname(os.path.abspath(__file__))
+            if _scripts_dir not in sys.path:
+                sys.path.insert(0, _scripts_dir)
+            import qdb_query  # type: ignore
+            qdb_counts = qdb_query.counts_all()
+        except Exception:
+            qdb_counts = {}
+        if qdb_counts:
+            out["wait"] = int(qdb_counts.get("대기", 0))
+            out["held"] = int(qdb_counts.get("보류", 0))
+            out["done"] = int(qdb_counts.get("완료", 0))
+            out["doing"] = int(qdb_counts.get("진행중", 0))
+        else:
+            def _n(sub):
+                p = os.path.join(QUEUE_ROOT, sub)
+                return sum(1 for n in os.listdir(p) if n.endswith(".md"))
+            out["wait"] = _n("대기")
+            out["held"] = _n("보류")
+            out["done"] = _n("완료")
+            d = 0
+            base = os.path.join(QUEUE_ROOT, "진행중")
+            for n in os.listdir(base):
+                dp = os.path.join(base, n)
+                if os.path.isdir(dp):
+                    d += sum(1 for f in os.listdir(dp) if f.endswith(".md"))
+            out["doing"] = d
         if _eta_enabled():
             cutoff = time.time() - 3600
             done_1h = None

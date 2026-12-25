@@ -1,0 +1,10 @@
+<style>
+        #daily-news-summary-card .dns-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+        #daily-news-summary-card .dns-meta{font-size:12px; font-weight:600; color:var(--rn-muted,#736E60)}
+        #daily-news-summary-card .dns-sel{margin-left:auto; font-size:12px; padding:4px 8px; border-radius:8px; border:1px solid var(--border,rgba(128,128,128,.25)); background:var(--bg-subcard,transparent); color:var(--rn-ink,inherit)}
+        #daily-news-summary-card .dns-list{list-style:none; margin:10px 0 0; padding:0; display:flex; flex-direction:column; gap:7px}
+        #daily-news-summary-card .dns-row{display:flex; gap:8px; align-items:flex-start; font-size:13.5px; line-height:1.45; color:var(--rn-ink,inherit); overflow-wrap:anywhere}
+        #daily-news-summary-card .dns-num{flex:0 0 18px; font-weight:800; color:var(--rn-blue,#2F5D8C)}
+        #daily-news-summary-card .dns-foot{margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap}
+        #daily-news-summary-card .dns-link{background:none; border:0; padding:0; font-size:13px; font-weight:700; color:var(--rn-blue,#2F5D8C); cursor:pointer}
+        </style>

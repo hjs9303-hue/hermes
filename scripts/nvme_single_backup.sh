@@ -12,7 +12,7 @@ fi
 OUT="$LOCAL_DIR/hermes_core_$DAY.tar.zst"
 TMP_OUT="$OUT.tmp"
 
-tar -I 'zstd -T2 -3' -cf "$TMP_OUT"   --exclude='*/__pycache__' --exclude='*/pw_profile*' --exclude='*/node_modules'   -C /home/fred9303   .hermes/memories .hermes/scripts .hermes/skills .hermes/config.yaml   hot_cache/study_index.db hot_cache/knowledge.db hot_cache/prices.db nvme_backups/pg_dump_latest.sql.zst nvme_backups/pg_dump_latest.meta.json 2>/dev/null || true
+tar -I 'zstd -T2 -3' -cf "$TMP_OUT"   --exclude='*/__pycache__' --exclude='*/pw_profile*' --exclude='*/node_modules' --exclude='*/.git' --exclude='*/.curator_backups'   -C /home/fred9303   .hermes/memories .hermes/scripts .hermes/skills .hermes/config.yaml   hot_cache/study_index.db hot_cache/knowledge.db hot_cache/prices.db nvme_backups/pg_dump_latest.sql.zst nvme_backups/pg_dump_latest.meta.json 2>/dev/null || true
 
 zstd -t "$TMP_OUT"
 mv -f "$TMP_OUT" "$OUT"

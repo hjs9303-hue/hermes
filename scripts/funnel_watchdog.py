@@ -29,6 +29,14 @@ FUNNEL_HOST_PORT = "musewave.tail62e386.ts.net:8443"
 FUNNEL_TARGET = "http://127.0.0.1:8082"
 FAIL_THRESHOLD = 2
 COOLDOWN_SEC = 900
+# 84탄-B #8: 로컬 :8082 은 200 인데 외부 Funnel 만 실패하면 1회 자동 재기동(재바인딩) 후 재확인.
+# ENABLE_FUNNEL_SELFHEAL=0 으로 1초 롤백(기존 2회 임계·재바인딩 경로 그대로).
+RECHECK_SEC = float(os.getenv("FUNNEL_RECHECK_SEC", "2"))
+_RECHECK_SLEEP = time.sleep
+
+
+def _selfheal_enabled() -> bool:
+    return os.getenv("ENABLE_FUNNEL_SELFHEAL", "1") != "0"
 
 
 def log(msg: str) -> None:
@@ -142,6 +150,49 @@ def run_check(state_path: Path = STATE_FILE, dry_run: bool = False, now: int | N
     fails = int(state.get("consecutive_failures", 0)) + 1
     state["consecutive_failures"] = fails
     state["last_status"] = f"ext_fail:{ext_code}"
+
+    # ── 84탄 #8: 로컬 정상(200)·외부만 실패 → 쿨다운당 1회 자동 재기동 → 재확인 ──
+    if _selfheal_enabled():
+        last_rebind = int(state.get("last_rebind_ts", 0))
+        if ts - last_rebind < COOLDOWN_SEC:
+            remain = COOLDOWN_SEC - (ts - last_rebind)
+            save_state(state_path, state)
+            log(f"SELFHEAL COOLDOWN active remain={remain}s consecutive={fails}")
+            return {"action": "cooldown_blocked", "remain_sec": remain, "local_code": local_code,
+                    "ext_code": ext_code, "state": state}
+        diag = diagnose_tailscale()
+        ok, detail = rebind_funnel_8443(dry_run=dry_run)
+        state["last_rebind_ts"] = ts
+        if ok:
+            ext_after = ext_code
+            if not dry_run:
+                try:
+                    _RECHECK_SLEEP(max(0.0, RECHECK_SEC))
+                except Exception:
+                    pass
+                ext_after = probe_http(EXTERNAL_URL)
+            if dry_run or ext_after == 200:
+                state["consecutive_failures"] = 0
+                state["last_status"] = "rebound_ok" if not dry_run else "rebound_dry_run"
+                save_state(state_path, state)
+                log(f"SELFHEAL REBIND ok detail={detail} ext_after={ext_after} diag={diag}")
+                if not dry_run:
+                    notify("Funnel 워치독 복구", f"로컬 200·외부 실패({ext_code}) → 1회 재기동 복구: {detail}")
+                return {"action": "rebound", "ok": True, "detail": detail, "ext_after": ext_after,
+                        "diag": diag, "state": state}
+            state["last_status"] = f"rebound_no_effect:{ext_after}"
+            save_state(state_path, state)
+            log(f"SELFHEAL REBIND no_effect detail={detail} ext_after={ext_after} diag={diag}")
+            if not dry_run:
+                notify("Funnel 워치독 재기동 후 실패", f":8443 1회 재기동 했으나 외부 응답 {ext_after}: {detail}")
+            return {"action": "rebound", "ok": False, "detail": detail, "ext_after": ext_after,
+                    "diag": diag, "state": state}
+        state["last_status"] = f"rebind_fail:{detail}"
+        save_state(state_path, state)
+        log(f"SELFHEAL REBIND fail detail={detail} diag={diag}")
+        if not dry_run:
+            notify("Funnel 워치독 실패", f":8443 재기동 실패: {detail}")
+        return {"action": "rebound", "ok": False, "detail": detail, "diag": diag, "state": state}
 
     if fails < FAIL_THRESHOLD:
         save_state(state_path, state)

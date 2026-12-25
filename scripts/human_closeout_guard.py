@@ -36,7 +36,7 @@ NAMES = {
     "keyring": "키링1", "keyring_1": "키링1", "keyring_2": "키링2",
     "keyring_3": "키링3", "keyring_4": "키링4", "keyring_5": "키링5",
     "pickle": "피클1", "pickle_2": "피클4", "pickle_3": "피클3", "pickle_4": "피클2",
-    "muse": "뮤즈1", "muse_1": "뮤즈1", "muse_2": "뮤즈2", "muse_3": "총괄팀",
+    "muse": "뮤즈1", "muse_1": "뮤즈1", "muse_2": "뮤즈2", "muse_3": "뮤즈3",
     "gemini_agent": "제미나이", "gemini_auto": "제미나이AUTO1",
     "gemini_auto1": "제미나이AUTO1", "gemini_auto_2": "제미나이AUTO2",
     "gemini_auto2": "제미나이AUTO2",
@@ -47,7 +47,7 @@ NAMES = {
     "조율팀": "총괄팀",
 }
 # 261220-910: 퇴역 이름(muse_3·조율팀) 레인은 총괄팀 파일로 모으고 출처 표시를 붙인다(dialogue_autolog 261220-412와 같은 규칙).
-SOURCE_TAGS = {"muse_3": "#뮤즈3", "조율팀": "#조율팀"}
+SOURCE_TAGS = {"조율팀": "#조율팀"}
 # PROP-510: 퇴역 이름 표시이름은 teams.json retired_display_names 한 곳에서 파생한다.
 try:
     _rdn = json.loads((HOME / ".hermes/registry/teams.json").read_text(encoding="utf-8")).get("retired_display_names") or {}

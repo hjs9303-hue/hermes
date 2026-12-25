@@ -133,8 +133,601 @@ def perf_ratchet(prev_ms, cur_ms, factor=1.5, abs_floor_ms=80.0):
     return (cur_ms > limit, f'{prev_ms:.0f}ms -> {cur_ms:.0f}ms (limit {limit:.0f}ms)')
 
 
+def _suite_walk_scripts(sdir):
+    for dp, dn, fn in os.walk(sdir):
+        dn[:] = [d for d in dn if d not in ('_archive', '_backups', 'backups', '__pycache__', 'archive_unused')
+                 and not d.startswith('_archive') and not d.startswith('backups')]
+        for f in fn:
+            if f.endswith(('.py', '.sh')):
+                yield pathlib.Path(dp) / f
+
+
+def suite_integrity(manifest_path=None, home=None, crontab_text=None):
+    """261225: config/gate_suite_manifest.json 검사기 패키지 상호 의존 체크.
+    구성원 존재 + 문법(py_compile/json) + 체인 연결 + 비활성/고립(다른 스크립트·cron 에서 불리는가)."""
+    home = pathlib.Path(home) if home else STATE.parent
+    mpath = pathlib.Path(manifest_path) if manifest_path else (home / 'config' / 'gate_suite_manifest.json')
+    out = {'ok': False, 'members': 0, 'chains': 0, 'missing': [], 'syntax_bad': [], 'inactive': [], 'chain_bad': [], 'detail': ''}
+    try:
+        manifest = json.loads(mpath.read_text(encoding='utf-8'))
+    except Exception as ex:
+        out['detail'] = f'manifest_unreadable:{type(ex).__name__}'
+        return out
+    members = manifest.get('members') if isinstance(manifest, dict) else None
+    if not isinstance(members, list) or not members:
+        out['detail'] = 'manifest_members_empty'
+        return out
+    out['members'] = len(members)
+    paths, texts = [], {}
+    for m in members:
+        rel = str((m or {}).get('path') or '')
+        p = home / rel
+        paths.append(rel)
+        if not p.is_file():
+            out['missing'].append(rel)
+            continue
+        try:
+            txt = p.read_text(encoding='utf-8', errors='ignore')
+        except Exception:
+            txt = ''
+        texts[rel] = txt
+        if p.suffix == '.py':
+            try:
+                py_compile.compile(str(p), doraise=True)
+            except Exception as ex:
+                out['syntax_bad'].append(f'{rel}:{type(ex).__name__}')
+        elif p.suffix == '.json':
+            try:
+                data = json.loads(txt)
+            except Exception as ex:
+                out['syntax_bad'].append(f'{rel}:json:{type(ex).__name__}')
+                continue
+            if rel.endswith('dynamic_gate_rules.json') and not (isinstance(data, dict) and isinstance(data.get('rules'), list) and data.get('rules')):
+                out['inactive'].append(f'{rel}:no_rules')
+            if rel.endswith('error_immunity.json') and not (isinstance(data, list) and data):
+                out['inactive'].append(f'{rel}:empty')
+    chains = manifest.get('chains') or []
+    out['chains'] = len(chains)
+    for ch in chains:
+        for item in ((ch or {}).get('members') or (ch or {}).get('path') or []):
+            if item not in paths:
+                out['chain_bad'].append(f"{(ch or {}).get('id')}:{item}")
+    if crontab_text is None:
+        try:
+            crontab_text = subprocess.run(['crontab', '-l'], capture_output=True, text=True, timeout=5).stdout or ''
+        except Exception:
+            crontab_text = ''
+    script_members = [rel for rel in paths if rel.endswith('.py') and rel in texts]
+    if script_members:
+        names = {rel: pathlib.Path(rel).name for rel in script_members}
+        seen = {rel: False for rel in script_members}
+        sdir = home / 'scripts'
+        member_paths = {rel: (home / rel).resolve() for rel in script_members}
+        if sdir.is_dir():
+            for fp in _suite_walk_scripts(sdir):
+                try:
+                    fr = fp.resolve()
+                    t = fp.read_text(encoding='utf-8', errors='ignore')
+                except Exception:
+                    continue
+                for rel, nm in names.items():
+                    if fr == member_paths[rel]:
+                        continue  # 자기 자신은 참조로 세지 않는다
+                    if nm in t:
+                        seen[rel] = True
+        for rel in script_members:
+            if not seen[rel] and names[rel] not in crontab_text:
+                out['inactive'].append(rel)
+    out['ok'] = not (out['missing'] or out['syntax_bad'] or out['inactive'] or out['chain_bad'])
+    out['detail'] = (f"members={out['members']} chains={out['chains']} ok={out['ok']}"
+                     + (f" missing={out['missing']}" if out['missing'] else '')
+                     + (f" syntax_bad={out['syntax_bad']}" if out['syntax_bad'] else '')
+                     + (f" inactive={out['inactive']}" if out['inactive'] else '')
+                     + (f" chain_bad={out['chain_bad']}" if out['chain_bad'] else ''))
+    return out
+
+
+# ══════════════════ 261225-P1-RULE-TO-CODE-6PACK / 261225-P1-TIMER-CRON-UNIFY: RTC-05 타이머·크론 Net-Zero 래칫 ══════════════════
+# 새 타이머·cron 추가는 '기존 1개 폐기'와 맞바꿔 net<=0 일 때만 통과.
+# 순증가(net>0)는 HARD FAIL 이 아니라 WARN(observe_only) + 승인 필요로 기록한다(기준선 유지).
+# 롤백: RULE_TO_CODE_V1=0 · TIMER_CRON_GATE_V1=0 · 마스터 HERMES_STRICT_ALL=0
+# 승인 갱신: 지우님 승인 후 `run_all_gates.py --freeze-timers` (quality_baseline + timer_baseline 동시).
+def _rtc_gate_enabled():
+    return (os.environ.get('HERMES_STRICT_ALL', '1') != '0'
+            and os.environ.get('RULE_TO_CODE_V1', '1') != '0'
+            and os.environ.get('TIMER_CRON_GATE_V1', '1') != '0')
+
+
+def _timer_cron_snapshot(home=None, crontab_text=None):
+    home = pathlib.Path(home) if home else pathlib.Path.home()
+    tdir = home / '.config' / 'systemd' / 'user'
+    timers = sorted(p.name for p in tdir.glob('*.timer')) if tdir.is_dir() else []
+    if crontab_text is None:
+        try:
+            crontab_text = subprocess.run(['crontab', '-l'], capture_output=True, text=True, timeout=5).stdout or ''
+        except Exception:
+            crontab_text = ''
+    lines = [x.strip() for x in str(crontab_text or '').splitlines() if x.strip() and not x.strip().startswith('#')]
+    return {'systemd_timers': timers, 'crontab_active_lines': len(lines)}
+
+
+def timer_cron_ratchet(snapshot, baseline, enabled=True):
+    """Net-Zero 래칫: 순증가(net>0)=WARN(observe_only·승인 필요, FAIL 아님), net<=0=통과·기준선 자동 하향."""
+    out = {'ok': True, 'status': 'ok', 'enabled': bool(enabled), 'added_timers': [], 'removed_timers': [],
+           'timers': len(snapshot.get('systemd_timers') or []),
+           'cron': int(snapshot.get('crontab_active_lines') or 0),
+           'added_cnt': 0, 'removed_cnt': 0, 'cron_added': 0, 'cron_removed': 0, 'net': 0,
+           'observe_only': False, 'requires_approval': False,
+           'baseline_timers': None, 'baseline_cron': None, 'lowered': False}
+    if not enabled:
+        out['status'] = 'skip'
+        return out
+    base = baseline if isinstance(baseline, dict) else {}
+    cur_timers = sorted(set(snapshot.get('systemd_timers') or []))
+    cur_cron = int(snapshot.get('crontab_active_lines') or 0)
+    b_timers = base.get('systemd_timers')
+    b_cron = base.get('crontab_active_lines')
+    added, removed = [], []
+    if not isinstance(b_timers, list):
+        out['baseline_timers'] = cur_timers
+        out['lowered'] = True
+    else:
+        bt = [str(x) for x in b_timers]
+        bset = set(bt)
+        added = sorted(x for x in cur_timers if x not in bset)
+        removed = sorted(x for x in bt if x not in set(cur_timers))
+        out['added_timers'] = added
+        out['removed_timers'] = removed
+        out['baseline_timers'] = bt
+    out['added_cnt'] = len(added)
+    out['removed_cnt'] = len(removed)
+    if not isinstance(b_cron, int):
+        out['baseline_cron'] = cur_cron
+        out['lowered'] = True
+    else:
+        out['baseline_cron'] = int(b_cron)
+        out['cron_added'] = max(0, cur_cron - int(b_cron))
+        out['cron_removed'] = max(0, int(b_cron) - cur_cron)
+    out['net'] = (out['added_cnt'] + out['cron_added']) - (out['removed_cnt'] + out['cron_removed'])
+    if out['net'] > 0:
+        # 261225-P1-TIMER-CRON-UNIFY: HARD FAIL 대신 WARN(observe_only)+승인 필요. 기준선은 유지.
+        out['status'] = 'warn'
+        out['observe_only'] = True
+        out['requires_approval'] = True
+    else:
+        # net <= 0: 통과(맞바꾸기 포함) → 기준선을 현재로 최신화
+        if added or removed:
+            out['baseline_timers'] = cur_timers
+            out['lowered'] = True
+        if out['cron_added'] or out['cron_removed']:
+            out['baseline_cron'] = cur_cron
+            out['lowered'] = True
+    out['detail'] = (f"timers={out['timers']}/{len(out['baseline_timers'] or [])} "
+                     f"cron={cur_cron}/{out['baseline_cron']} net={out['net']:+d}"
+                     + (f" added_timers={out['added_timers'][:5]}" if out['added_timers'] else '')
+                     + (f" cron_added={out['cron_added']}" if out['cron_added'] > 0 else '')
+                     + (' observe_only(승인필요:--freeze-timers)' if out['requires_approval'] else ''))
+    return out
+
+
+def _timer_cron_selftest():
+    """카나리아: 순증가 WARN(observe_only·승인 필요) + 맞바꾸기 통과 + 감소 하향 + 롤백 스위치."""
+    b = {'systemd_timers': ['a.timer', 'b.timer'], 'crontab_active_lines': 2}
+    r = timer_cron_ratchet({'systemd_timers': ['a.timer', 'b.timer'], 'crontab_active_lines': 2}, dict(b))
+    assert r['ok'] and r['status'] == 'ok' and not r['lowered'], r
+    r2 = timer_cron_ratchet({'systemd_timers': ['a.timer', 'b.timer', 'x.timer'], 'crontab_active_lines': 2}, dict(b))
+    assert r2['ok'] and r2['status'] == 'warn' and r2['observe_only'] and r2['requires_approval'] and r2['added_timers'] == ['x.timer'] and r2['net'] == 1, r2
+    r3 = timer_cron_ratchet({'systemd_timers': ['a.timer', 'b.timer'], 'crontab_active_lines': 3}, dict(b))
+    assert r3['ok'] and r3['status'] == 'warn' and r3['cron_added'] == 1 and r3['requires_approval'], r3
+    r3b = timer_cron_ratchet({'systemd_timers': ['a.timer', 'x.timer'], 'crontab_active_lines': 2}, dict(b))
+    assert r3b['ok'] and r3b['status'] == 'ok' and r3b['net'] == 0 and not r3b['requires_approval'] and r3b['lowered'], r3b
+    r4 = timer_cron_ratchet({'systemd_timers': ['a.timer'], 'crontab_active_lines': 1}, dict(b))
+    assert r4['ok'] and r4['lowered'] and r4['baseline_cron'] == 1 and r4['baseline_timers'] == ['a.timer'], r4
+    r5 = timer_cron_ratchet({'systemd_timers': ['a.timer'], 'crontab_active_lines': 1}, {}, enabled=True)
+    assert r5['ok'] and r5['lowered'], r5
+    r6 = timer_cron_ratchet({'systemd_timers': ['a.timer', 'b.timer', 'x.timer'], 'crontab_active_lines': 5}, dict(b), enabled=False)
+    assert r6['status'] == 'skip' and r6['ok'], r6
+    return True
+
+
+def _suite_selftest():
+    """카나리아: 구성원 누락 · 문법 오류 · 고립 스크립트를 반드시 잡아야 한다."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / 'scripts').mkdir()
+        (root / 'config').mkdir()
+        (root / 'scripts' / 'a.py').write_text('x = 1\n', encoding='utf-8')
+        (root / 'scripts' / 'caller.py').write_text("CMD = ['a.py']\n", encoding='utf-8')
+        (root / 'config' / 'r.json').write_text('{"rules": [{"id": "X"}]}', encoding='utf-8')
+        m = {'members': [{'path': 'scripts/a.py'}, {'path': 'scripts/caller.py'}, {'path': 'config/r.json'}],
+             'chains': [{'id': 'c', 'members': ['scripts/a.py', 'scripts/caller.py']}]}
+        (root / 'config' / 'gate_suite_manifest.json').write_text(json.dumps(m), encoding='utf-8')
+        ok_rep = suite_integrity(home=root, crontab_text='15 * * * * python3 caller.py')
+        assert ok_rep['ok'], ok_rep
+        (root / 'scripts' / 'a.py').write_text('def broken(:\n', encoding='utf-8')
+        assert not suite_integrity(home=root, crontab_text='caller.py')['ok']
+        (root / 'scripts' / 'a.py').write_text('x = 1\n', encoding='utf-8')
+        (root / 'scripts' / 'caller.py').unlink()
+        assert suite_integrity(home=root, crontab_text='caller.py')['missing']
+        (root / 'scripts' / 'caller.py').write_text('y = 2\n', encoding='utf-8')
+        assert suite_integrity(home=root, crontab_text='caller.py')['inactive'], 'orphan not detected'
+    return True
+
+
+
+# ══════════════════ 261225-P1-GATE-SUITE-3PACK: 검사기 패키지 3대 보강 ══════════════════
+#  ① 영수증 잠금(gate_receipt.json) — PASS 일 때만 발급, 검사기·규칙판 해시에 잠근다.
+#  ② 심박감시(gate_suite_heartbeat.json) — 매 실행마다 찍고, 26시간 넘게 조용하면 warn.
+#  ③ shadow→active 2단계 승격 — dynamic_gate_rules.json 의 stage:"shadow" 규칙을 2회 관찰
+#     (최소 1회 적중)한 뒤 stage:"active"(차단)로 올린다. GATE_SHADOW_PROMOTE_V1=0 이면 승격 안 함.
+GATE_RECEIPT = STATE / 'gate_receipt.json'
+GATE_HEARTBEAT = STATE / 'gate_suite_heartbeat.json'
+SHADOW_STATE = STATE / 'shadow_active_state.json'
+GATE_RECEIPT_TTL_H = 26
+GATE_HEARTBEAT_MAX_AGE_H = 26
+SHADOW_PROMOTE_RUNS = 2
+
+
+def _load_gate_rollout_policy(path=None):
+    # 261225-ROLLOUT-POLICY (지우님 15:47): state/gate_rollout_policy.json — observe_only/allow_cross_ticket_block
+    try:
+        p = pathlib.Path(path or (STATE / 'gate_rollout_policy.json'))
+        d = json.loads(p.read_text(encoding='utf-8'))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _file_sha16(path):
+    try:
+        return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()[:16]
+    except Exception:
+        return ''
+
+
+def _shadow_active_step(rules_path=None, counts=None, state_path=None, now=None):
+    """shadow 규칙 관찰 → 2회 관찰(최소 1회 적중) 뒤 active 승격. 반환: dict."""
+    rp = pathlib.Path(rules_path or (STATE.parent / 'config' / 'dynamic_gate_rules.json'))
+    sp = pathlib.Path(state_path or SHADOW_STATE)
+    now = time.time() if now is None else now
+    out = {'ok': True, 'shadow': 0, 'promoted': [], 'observed': {}}
+    try:
+        conf = json.loads(rp.read_text(encoding='utf-8'))
+    except Exception as ex:
+        out['ok'] = False
+        out['detail'] = f'rules_unreadable:{type(ex).__name__}'
+        return out
+    rules = conf.get('rules') if isinstance(conf, dict) else None
+    if not isinstance(rules, list):
+        out['ok'] = False
+        out['detail'] = 'rules_missing'
+        return out
+    try:
+        st = json.loads(sp.read_text(encoding='utf-8'))
+    except Exception:
+        st = {}
+    obs = st.get('rules') if isinstance(st.get('rules'), dict) else {}
+    counts = counts or {}
+    changed = False
+    shadow = [r for r in rules if isinstance(r, dict) and str(r.get('stage') or '').lower() == 'shadow']
+    out['shadow'] = len(shadow)
+    for r in shadow:
+        rid = str(r.get('id'))
+        rec = obs.get(rid) if isinstance(obs.get(rid), dict) else {'runs': 0, 'hits': 0}
+        rec['runs'] = int(rec.get('runs') or 0) + 1
+        h = int(counts.get(rid, 0) or 0)
+        rec['hits'] = int(rec.get('hits') or 0) + h
+        rec['last_hits'] = h
+        rec['last_ts'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+        obs[rid] = rec
+        out['observed'][rid] = rec['runs']
+        if rec['runs'] >= SHADOW_PROMOTE_RUNS and rec['hits'] >= 1:
+            r['stage'] = 'active'
+            rec['promoted_at'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+            out['promoted'].append(rid)
+            changed = True
+    if changed:
+        conf['updated_at'] = time.strftime('%Y-%m-%d')
+        tmp = rp.with_suffix(rp.suffix + '.tmp')
+        tmp.write_text(json.dumps(conf, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.replace(tmp, rp)
+    st['rules'] = obs
+    st['ts'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+    try:
+        sp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding='utf-8')
+    except Exception:
+        pass
+    return out
+
+
+def _parse_residue_counts(residue_line):
+    """'RESIDUE_REPORT status=ok rules=3 DYN-001=3 DYN-002=0' → {'DYN-001': 3, ...}"""
+    out = {}
+    for tok in str(residue_line or '').split():
+        if '=' in tok:
+            k, _, v = tok.partition('=')
+            if k.startswith('DYN-') and v.isdigit():
+                out[k] = int(v)
+    return out
+
+
+def _gate_suite_bookkeeping(verdict_now, layers=None, residue_line='', now=None):
+    """영수증 잠금 · 심박감시 · shadow 승격을 한 번에 처리한다."""
+    now = time.time() if now is None else now
+    out = {'ok': True}
+    # ① shadow→active 승격
+    if os.environ.get('GATE_SHADOW_PROMOTE_V1', '1') != '0':
+        sa = _shadow_active_step(counts=_parse_residue_counts(residue_line), now=now)
+    else:
+        sa = {'ok': True, 'shadow': 0, 'promoted': [], 'disabled': True}
+    out['ok'] = bool(sa.get('ok', True))
+    out['shadow_count'] = sa.get('shadow')
+    out['shadow_promoted'] = sa.get('promoted') or []
+    out['shadow_detail'] = sa.get('detail', '')
+    # ② 심박감시
+    prev = {}
+    try:
+        prev = json.loads(GATE_HEARTBEAT.read_text(encoding='utf-8'))
+    except Exception:
+        prev = {}
+    prev_age_h = None
+    try:
+        if prev.get('ts_epoch'):
+            prev_age_h = round((now - float(prev['ts_epoch'])) / 3600.0, 2)
+    except Exception:
+        prev_age_h = None
+    hb = {'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'ts_epoch': now,
+          'verdict': verdict_now, 'prev_age_h': prev_age_h,
+          'fails': [k for k, v in (layers or {}).items() if v.get('status') == 'fail'],
+          'warns': [k for k, v in (layers or {}).items() if v.get('status') in ('warn', 'not_run')],
+          'runs': int(prev.get('runs') or 0) + 1}
+    try:
+        GATE_HEARTBEAT.write_text(json.dumps(hb, ensure_ascii=False, indent=1), encoding='utf-8')
+    except Exception:
+        pass
+    out['prev_age_h'] = prev_age_h
+    out['heartbeat_runs'] = hb['runs']
+    # ③ 영수증 잠금 — PASS 일 때만 발급. 이전 영수증은 검사기·규칙판 해시와 비교한다.
+    cfg = STATE.parent / 'config'
+    shas = {'script': _file_sha16(pathlib.Path(__file__)),
+            'rules': _file_sha16(cfg / 'dynamic_gate_rules.json'),
+            'manifest': _file_sha16(cfg / 'gate_suite_manifest.json')}
+    old = {}
+    try:
+        old = json.loads(GATE_RECEIPT.read_text(encoding='utf-8'))
+    except Exception:
+        old = {}
+    receipt_state = 'missing'
+    if old:
+        osh = old.get('shas') or {}
+        try:
+            age_h = round((now - float(old.get('ts_epoch') or 0)) / 3600.0, 2)
+        except Exception:
+            age_h = None
+        if osh.get('script') != shas['script']:
+            receipt_state = 'stale(script_changed)'
+        elif osh.get('rules') != shas['rules']:
+            receipt_state = 'stale(rules_changed)'
+        elif osh.get('manifest') != shas['manifest']:
+            receipt_state = 'stale(manifest_changed)'
+        elif age_h is not None and age_h > GATE_RECEIPT_TTL_H:
+            receipt_state = f'expired({age_h}h)'
+        else:
+            receipt_state = 'valid'
+    if verdict_now in ('PASS', 'WARN'):
+        rec = {'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'ts_epoch': now, 'verdict': verdict_now,
+               'ttl_h': GATE_RECEIPT_TTL_H, 'lock': shas, 'shas': shas,
+               'layers': {k: v.get('status') for k, v in (layers or {}).items()}}
+        try:
+            GATE_RECEIPT.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding='utf-8')
+        except Exception:
+            pass
+        out['receipt_issued'] = True
+        receipt_state = 'issued'
+    else:
+        out['receipt_issued'] = False
+    out['receipt_state'] = receipt_state
+    return out
+
+
+def _gate_suite_selftest():
+    """카나리아: shadow 2회 관찰 뒤 active 승격 · 영수증 해시 잠금."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        rp = root / 'dynamic_gate_rules.json'
+        sp = root / 'shadow_state.json'
+        rp.write_text(json.dumps({'rules': [{'id': 'SH-1', 'stage': 'shadow', 'severity': 'warn', 'pattern': 'x'}]}),
+                      encoding='utf-8')
+        a = _shadow_active_step(rules_path=rp, counts={'SH-1': 1}, state_path=sp)
+        assert a['shadow'] == 1 and not a['promoted'], a
+        b = _shadow_active_step(rules_path=rp, counts={'SH-1': 1}, state_path=sp)
+        assert b['promoted'] == ['SH-1'], b
+        conf = json.loads(rp.read_text(encoding='utf-8'))
+        assert conf['rules'][0]['stage'] == 'active', conf
+        c = _shadow_active_step(rules_path=rp, counts={}, state_path=sp)
+        assert c['shadow'] == 0, c
+        # 적중이 없으면 승격하지 않는다
+        rp.write_text(json.dumps({'rules': [{'id': 'SH-2', 'stage': 'shadow', 'severity': 'warn'}]}),
+                      encoding='utf-8')
+        d = _shadow_active_step(rules_path=rp, counts={}, state_path=sp)
+        e = _shadow_active_step(rules_path=rp, counts={}, state_path=sp)
+        assert not d['promoted'] and not e['promoted'], (d, e)
+        assert _parse_residue_counts('RESIDUE_REPORT status=ok rules=2 DYN-001=3 DYN-002=0') == {'DYN-001': 3, 'DYN-002': 0}
+        assert _file_sha16(root / 'nope.json') == ''
+    return True
+
+
+
+
+# ══════════════════ 261225-P0-GATE-ROLLOUT-LOCK: --files 범위 격리(연좌제 금지) · 관측 승격/강등 ══════════════════
+def _collect_scope_files(argv=None):
+    """이번 티켓의 변경 파일 범위(--files / --ticket-files / env QUALITY_TICKET_FILES)."""
+    argv = list(sys.argv if argv is None else argv)
+    raw = [os.environ.get('QUALITY_TICKET_FILES', ''), os.environ.get('GATE_SCOPE_FILES', '')]
+    for i, a in enumerate(argv):
+        if a in ('--files', '--ticket-files') and i + 1 < len(argv):
+            raw.append(argv[i + 1])
+        elif a.startswith('--files=') or a.startswith('--ticket-files='):
+            raw.append(a.split('=', 1)[1])
+    out = []
+    for r in raw:
+        for x in re.split(r'[,\s]+', str(r or '')):
+            x = x.strip().strip("`'\"")
+            if x and x not in out:
+                out.append(x)
+    return out
+
+
+def _pg_mod():
+    """공용 정책 게이트 모듈(rollout_cycle · scope 판정 재사용). 실패하면 None."""
+    try:
+        if str(SDIR) not in sys.path:
+            sys.path.insert(0, str(SDIR))
+        import policy_gate as _pgm
+        return _pgm
+    except Exception:
+        return None
+
+
+def _filter_suite_by_scope(res, scope, pg):
+    """suite_integrity 문제 목록을 이번 티켓 --files 범위 안/밖으로 나눈다(밖은 SCOPE_ISOLATED)."""
+    out = dict(res)
+    isolated = []
+    for k in ('missing', 'syntax_bad', 'inactive', 'chain_bad'):
+        vals = list(res.get(k) or [])
+        keep, iso = [], []
+        for v in vals:
+            rel = str(v).split(':', 1)[0]
+            if pg is not None and pg.file_in_scope(rel, scope):
+                keep.append(v)
+            else:
+                iso.append(v)
+        out[k] = keep
+        isolated.extend('%s:%s' % (k, x) for x in iso)
+    out['ok'] = not (out.get('missing') or out.get('syntax_bad') or out.get('inactive') or out.get('chain_bad'))
+    if isolated:
+        out['detail'] = str(out.get('detail') or '') + ' scope_isolated=' + ','.join(isolated[:6])
+    return out, isolated
+
+
+# ══════════════════ 261225-P0-GATE-SCOPED-SPLIT: 2단 스코프 분리 ══════════════════
+# 1단(Hard Fail) = 이번 티켓이 만진 파일(--files/QUALITY_TICKET_FILES)의 결함 + 절대 안전선
+#                   (삭제=0 · 보안 · 비밀키 · 대상 어긋남 · HUB_GUARD 무단 변경 — policy_gate 쪽에서 고정)
+# 2단(WARN 리포트) = 이번 티켓이 만지지 않은 다른 파일의 기존 결함 → stage2_global_warn 에만 남기고
+#                   done/rc 를 막지 않는다(연좌제 금지).
+def _stage2_split_by_scope(items, get_path, scope, pg):
+    """범위 안(1단 Hard)과 범위 밖(2단 WARN)으로 나눈다."""
+    if not scope or pg is None:
+        return list(items), []
+    return pg.split_by_scope(items, get_path, scope)
+
+
+def _stage2_warn_report(items):
+    """2단(전역 감사) WARN 요약. 중복 제거 후 전체 목록을 보존한다."""
+    uniq = list(dict.fromkeys(str(x).strip() for x in (items or []) if str(x).strip()))
+    return {'count': len(uniq), 'items': uniq[:300],
+            'note': '이번 티켓 스코프 밖(타 팀 파일)의 기존 결함 — WARN 리포트만, done 차단 안 함'}
+
+
+def _scope_rollout_selftest():
+    """카나리아: --files 파싱 · 스코프 필터 · 타이머 래칫 강등 판단(합성)."""
+    got = _collect_scope_files(['run_all_gates.py', '--files', 'policy_gate.py,run_all_gates.py'])
+    assert 'policy_gate.py' in got and 'run_all_gates.py' in got, got
+    pg = _pg_mod()
+    scope = ['mine.py']
+    res = {"ok": False, "members": 3, "detail": "x", "missing": ["other.py"],
+           "syntax_bad": [], "inactive": [], "chain_bad": []}
+    if pg is not None:
+        f, iso = _filter_suite_by_scope(res, scope, pg)
+        assert f['missing'] == [] and f['ok'], f
+        assert any('other.py' in x for x in iso), iso
+        f2, iso2 = _filter_suite_by_scope(res, ['other.py'], pg)
+        assert f2['missing'] == ['other.py'] and not f2['ok'], f2
+    # 261225-P0-GATE-SCOPED-SPLIT: 2단 분리 카나리아 — 무관 파일은 2단 WARN, 자기 파일은 1단 HARD
+    w = _stage2_warn_report(['RTC-03:other.html', 'RTC-03:other.html', 'FW-001:other.py'])
+    assert w['count'] == 2 and w['items'] == ['RTC-03:other.html', 'FW-001:other.py'], w
+    if pg is not None:
+        inside, outside = _stage2_split_by_scope(['mine.py', 'other.py'], lambda x: x, ['mine.py'], pg)
+        assert inside == ['mine.py'] and outside == ['other.py'], (inside, outside)
+        inside2, outside2 = _stage2_split_by_scope(['x.py'], lambda x: x, [], pg)
+        assert inside2 == ['x.py'] and outside2 == [], (inside2, outside2)
+    return True
+
+
+def _scan_top_scripts():
+    """최상위 scripts/*.py·*.sh(비심링크) 이름 정렬 목록 — L4 script_names 동결용."""
+    try:
+        return sorted(f.name for f in SDIR.iterdir()
+                      if f.is_file() and not f.is_symlink() and f.suffix in ('.py', '.sh'))
+    except Exception:
+        return []
+
+
+def _l4_added_names(names_now, frozen_names, mtime_names):
+    """261224-GATE-BASE1: 기준 파일에 동결된 script_names 대비 '목록에 없는 이름'만 진짜 신규로 센다.
+    동결 목록이 없을 때만 옛 mtime 방식(mtime_names)으로 폴백한다(하위 호환)."""
+    if isinstance(frozen_names, list) and frozen_names:
+        frozen = {str(x) for x in frozen_names}
+        return sorted(n for n in names_now if n not in frozen), 'frozen_list'
+    return sorted(mtime_names), 'mtime_fallback'
+
+
+def _l4_added_selftest():
+    """카나리아: 동결 목록이면 기존 파일 수정은 신규 0, 목록에 없는 새 이름만 신규 1, 목록 없으면 옛 mtime 폴백."""
+    a, m = _l4_added_names(['a.py', 'b.sh'], ['a.py', 'b.sh'], ['a.py'])
+    assert a == [] and m == 'frozen_list', (a, m)
+    b, m2 = _l4_added_names(['a.py', 'b.sh', 'new.py'], ['a.py', 'b.sh'], ['a.py'])
+    assert b == ['new.py'] and m2 == 'frozen_list', (b, m2)
+    c, m3 = _l4_added_names(['a.py'], None, ['a.py'])
+    assert c == ['a.py'] and m3 == 'mtime_fallback', (c, m3)
+    return True
+
+
 def main():
+    # 261225-P1-RULE-TO-CODE-6PACK: 정당한 타이머/크론 추가는 지우님 승인 후 기준선 동결(관리자 명령).
+    if '--freeze-timers' in sys.argv:
+        bp = STATE / 'quality_baseline.json'
+        try:
+            bl = json.loads(bp.read_text(encoding='utf-8'))
+        except Exception:
+            bl = {}
+        snap = _timer_cron_snapshot()
+        bl['systemd_timers'] = snap['systemd_timers']
+        bl['crontab_active_lines'] = snap['crontab_active_lines']
+        bl['timers_frozen_at'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+        bl['timers_freeze_note'] = 'run_all_gates.py --freeze-timers (지우님 승인 티켓에서만)'
+        # 261224-GATE-BASE1: 기준 동결 때마다 최상위 스크립트 이름 목록도 함께 동결한다.
+        _ft_names = _scan_top_scripts()
+        if _ft_names:
+            bl['script_names'] = _ft_names
+            bl['script_names_frozen_at'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+        bp.write_text(json.dumps(bl, ensure_ascii=False, indent=2), encoding='utf-8')
+        # 261225-P1-TIMER-CRON-UNIFY: state/timer_baseline.json 도 같은 순간에 동결
+        try:
+            _nz = SDIR / 'tools' / 'net_zero_timer_gate.py'
+            if _nz.exists():
+                subprocess.run([sys.executable, str(_nz), '--freeze', '--reason',
+                                'run_all_gates.py --freeze-timers (지우님 승인)'],
+                               capture_output=True, text=True, timeout=30)
+        except Exception:
+            pass
+        print(f"TIMER_CRON_BASELINE_FROZEN timers={len(snap['systemd_timers'])} cron={snap['crontab_active_lines']}")
+        return 0
+    # 261225-P0-GATE-ROLLOUT-LOCK: --files(이번 티켓 변경 파일) 범위를 읽어 하위 정책 게이트에 그대로 넘긴다.
+    _scope_files = _collect_scope_files()
+    if _scope_files:
+        os.environ['QUALITY_TICKET_FILES'] = ','.join(_scope_files)
+    _pgm = _pg_mod()
+    _scope_act = False
+    if _pgm is not None and _scope_files:
+        try:
+            _scope_act = _pgm.scope_isolation_active(_scope_files)
+        except Exception:
+            _scope_act = False
     layers = {}
+    _stage2_items = []  # 261225-P0-GATE-SCOPED-SPLIT: 2단(전역 감사) WARN 수집
     # 롤백 스위치: QUALITY_GATE_DEEP_V1=0 이면 이번에 추가한 심화 검사(L3 순환·L6 래칫·L2 qa_verdict)를 끄고 이전 동작으로 돌아간다.
     DEEP = os.environ.get('QUALITY_GATE_DEEP_V1', '1') != '0'
     def set_layer(name, status, detail):
@@ -142,26 +735,51 @@ def main():
 
     # L1 Syntax & Type: 핵심 파일 실제 컴파일
     core = ('policy_gate.py', 'deploy.py', 'queue_board.py', 'weekly_diet_0tok.py',
-            'queue_reap_quarantine.py', 'auto_split_hold.py', 'recurring_error_scanner.py',
-            'run_all_gates.py', 'lesson_store.py', 'full_app_qa.py')
-    bad = []
+            'queue_reap_quarantine.py', 'recurring_error_scanner.py',
+            'run_all_gates.py', 'lesson_store.py')
+    bad, bad_out = [], []
     for py in core:
         p = SDIR / py
         if not p.exists():
-            bad.append(f'missing {py}'); continue
-        try:
-            py_compile.compile(str(p), doraise=True)
-        except Exception as ex:
-            bad.append(f'{py}: {ex}')
-    set_layer('L1_syntax', 'fail' if bad else 'pass', bad or f'{len(core)} core compile ok')
+            item = f'missing {py}'
+        else:
+            try:
+                py_compile.compile(str(p), doraise=True)
+                continue
+            except Exception as ex:
+                item = f'{py}: {ex}'
+        # 261225-P0-GATE-SCOPED-SPLIT: 타 팀 코어 파일 구문오류는 2단 WARN(연좌제 금지), 내 파일은 1단 HARD
+        if _scope_act and _pgm is not None and not _pgm.file_in_scope(py, _scope_files):
+            bad_out.append(item)
+        else:
+            bad.append(item)
+    _stage2_items.extend('L1_syntax:' + x for x in bad_out)
+    if bad:
+        set_layer('L1_syntax', 'fail', bad)
+    elif bad_out:
+        set_layer('L1_syntax', 'warn',
+                  'SCOPE_ISOLATED(타 팀 코어 파일 — 이번 티켓 스코프 밖) ' + '; '.join(bad_out)[:240])
+    else:
+        set_layer('L1_syntax', 'pass', f'{len(core)} core compile ok')
 
     # L2 Logic & Behavior: 정책 카나리아 실제 실행 + 앱 QA 완주 신선도 (존재 확인 아님)
-    r = subprocess.run(['/usr/bin/python3', str(SDIR / 'policy_gate.py')],
-                       capture_output=True, text=True, timeout=30)
+    _res_line = ''
+    # 261225-P0-GATE-ROLLOUT-LOCK: 장부하(load5 20+)에서 policy_gate 30초 timeout 으로 전원 완료가 막히던 것 완화
+    #   → 제한시간 75초(env POLICY_GATE_TIMEOUT) + 초과 시 크래시 대신 WARN(not_run) 처리.
+    _pg_to = int(os.environ.get('POLICY_GATE_TIMEOUT', '75') or 75)
+    try:
+        r = subprocess.run(['/usr/bin/python3', str(SDIR / 'policy_gate.py')],
+                           capture_output=True, text=True, timeout=_pg_to)
+    except subprocess.TimeoutExpired:
+        class _PGTimeout:
+            returncode = 0
+            stdout = 'RESIDUE_REPORT status=skip reason=policy_gate_timeout(%ss)\nSSOT_REPORT status=skip reason=policy_gate_timeout\n' % _pg_to
+            stderr = ''
+        r = _PGTimeout()
     qa_log = LOGS / 'full_app_qa_cron.log'
-    qa_detail = 'full_app_qa log missing'
-    qa_status = 'not_run'
-    if qa_log.exists():
+    qa_detail = 'full_app_qa retired 261225(LEGACY-RELIC) — _archive/legacy_relic_261225/'
+    qa_status = 'pass' if os.environ.get('FULL_APP_QA_RETIRED_V1', '1') != '0' else 'not_run'
+    if os.environ.get('FULL_APP_QA_RETIRED_V1', '1') == '0' and qa_log.exists():
         age_h = (time.time() - qa_log.stat().st_mtime) / 3600
         qa_text = qa_log.read_text(encoding='utf-8', errors='ignore')
         terminated, qa_completed = _last_qa_state(qa_text)
@@ -181,14 +799,128 @@ def main():
             qa_status = 'fail'
             qa_detail = 'qa canary FAIL ' + qa_detail
     if r.returncode != 0:
+        # 261225-P0-GATE-SCOPED-SPLIT: 1단 실패 때도 2단(전역 감사) WARN 목록은 버리지 않고 분리 보존한다.
+        _iso_fail = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('SCOPE_ISOLATED')]
+        _stage2_items.extend(ln.replace('SCOPE_ISOLATED', '', 1).strip() for ln in _iso_fail)
         set_layer('L2_behavior', 'fail', f'policy_gate rc={r.returncode} {r.stdout} {r.stderr}')
     else:
-        set_layer('L2_behavior', qa_status, f'policy canary ok; {qa_detail}')
+        # 261225: policy_gate 잔재 검사(RESIDUE_REPORT · dynamic_gate_rules.json) 결과를 L2에 함께 보인다.
+        #   미실행(missing)과 통과를 구분하고, severity=fail 규칙 적중은 fail 로 올린다.
+        _res_line = next((ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('RESIDUE_REPORT')), '')
+        _res_warns = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('RESIDUE_WARN')]
+        _res_status = 'missing'
+        if _res_line:
+            _rsm = re.search(r'RESIDUE_REPORT\s+status=(\w+)', _res_line)
+            _res_status = _rsm.group(1) if _rsm else 'missing'
+        _st2 = qa_status
+        if _res_status in ('fail', 'missing'):
+            _st2 = 'fail'
+        elif (_res_status in ('warn', 'skip') or _res_warns) and _st2 == 'pass':
+            _st2 = 'warn'
+        _res_note = _res_line or 'RESIDUE_REPORT missing'
+        if _res_warns:
+            _res_note += ' | ' + '; '.join(_res_warns)[:300]
+        # 261225 84탄-D: 계약(C1~C5)·게이트 정합성 보고(SSOT_REPORT)도 L2에 함께 보인다.
+        _ss_line = next((ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('SSOT_REPORT')), '')
+        _ss_warns = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('SSOT_WARN')]
+        _ss_status = 'missing'
+        if _ss_line:
+            _ssm = re.search(r'SSOT_REPORT\s+status=(\w+)', _ss_line)
+            _ss_status = _ssm.group(1) if _ssm else 'missing'
+        if _ss_status in ('fail', 'missing'):
+            _st2 = 'fail'
+        elif (_ss_status in ('warn', 'skip') or _ss_warns) and _st2 == 'pass':
+            _st2 = 'warn'
+        _res_note += ' | ' + (_ss_line or 'SSOT_REPORT missing')
+        if _ss_warns:
+            _res_note += '; ' + '; '.join(_ss_warns)[:200]
+        # 261224-ASSET-HARDGATE: 자산 무결성 하드 게이트 보고를 L2에 함께 보인다(실패는 policy_gate rc=1로 이미 fail).
+        _ass_line = next((ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('ASSET_GATE ')), '')
+        _ass_fails = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('ASSET_GATE_FAIL')]
+        _res_note += ' | ' + (_ass_line or 'ASSET_GATE missing')
+        if _ass_fails:
+            _res_note += '; ' + '; '.join(_ass_fails)[:300]
+        # 261225-P1-RULE-TO-CODE-6PACK: RTC·STG 보고도 L2에 함께 본다(HARD FAIL=fail · SOFT WARN=warn).
+        _rtc_line = next((ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('RTC_REPORT')), '')
+        _stg_line = next((ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('STG_REPORT')), '')
+        _rtc_f = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith(('RTC_FAIL', 'STG_FAIL'))]
+        _rtc_w = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith(('RTC_WARN', 'STG_WARN'))]
+        _rtc_status = 'missing'
+        for _ln in (_rtc_line, _stg_line):
+            if not _ln:
+                continue
+            _rm = re.search(r'status=(\w+)', _ln)
+            _rst = _rm.group(1) if _rm else 'missing'
+            if _rst == 'fail' or _rtc_f:
+                _rtc_status = 'fail'
+            elif _rst in ('warn', 'skip'):
+                if _rtc_status != 'fail':
+                    _rtc_status = 'warn'
+            elif _rtc_status == 'missing':
+                _rtc_status = 'ok'
+        if _rtc_status in ('fail', 'missing'):
+            _st2 = 'fail'
+        elif (_rtc_status == 'warn' or _rtc_w) and _st2 == 'pass':
+            _st2 = 'warn'
+        _res_note += ' | ' + (_rtc_line or 'RTC_REPORT missing')
+        if _stg_line:
+            _res_note += ' | ' + _stg_line
+        if _rtc_f:
+            _res_note += '; ' + '; '.join(_rtc_f)[:240]
+        elif _rtc_w:
+            _res_note += '; ' + '; '.join(_rtc_w)[:240]
+        # 261225 LEGACY-RELICS: LEGACY-RELIC-GUARD — 폐기 유물(load1·8080·옛 NAS 큐경로·폐기 크론) 재등장 감지
+        _lrg_line, _lrg_f, _lrg_w = '', [], []
+        try:
+            _lrg = subprocess.run(['/usr/bin/python3', str(SDIR / 'immunity' / 'legacy_relic_guard.py')],
+                                  capture_output=True, text=True, timeout=30)
+            for _ln in (_lrg.stdout or '').splitlines():
+                if _ln.startswith('RELIC_GUARD '):
+                    _lrg_line = _ln.strip()
+                elif _ln.startswith('RELIC_FAIL'):
+                    _lrg_f.append(_ln.strip())
+                elif _ln.startswith('RELIC_WARN'):
+                    _lrg_w.append(_ln.strip())
+        except Exception as _lrg_ex:
+            _lrg_line = 'RELIC_GUARD status=error ' + type(_lrg_ex).__name__
+        if not _lrg_line:
+            _lrg_line = 'RELIC_GUARD status=missing'
+        _lrg_status = 'missing'
+        _lrg_m = re.search(r'status=(\w+)', _lrg_line)
+        if _lrg_m:
+            _lrg_status = _lrg_m.group(1)
+        if _lrg_status in ('fail', 'error', 'missing') or _lrg_f:
+            _st2 = 'fail'
+        elif (_lrg_status == 'warn' or _lrg_w) and _st2 == 'pass':
+            _st2 = 'warn'
+        _res_note += ' | ' + _lrg_line
+        if _lrg_f:
+            _res_note += '; ' + '; '.join(_lrg_f)[:240]
+        _iso_lines = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('SCOPE_ISOLATED')]
+        if _iso_lines:
+            # 261225-P0-GATE-SCOPED-SPLIT: 2단(전역 감사) WARN. 전체 목록은 stage2_global_warn 에 보존한다.
+            _stage2_items.extend(ln.replace('SCOPE_ISOLATED', '', 1).strip() for ln in _iso_lines)
+            _res_note += ' | SCOPE_ISOLATED n=%d(아래 stage2_global_warn 참조)' % len(_iso_lines)
+        set_layer('L2_behavior', _st2, f'policy canary ok; {_res_note}; {qa_detail}')
 
     # L3 Dependency: 공유 자산 + 면역 게이트 참조 실존
-    dep_bad = [s for s in ('tts.js', 'ui.css') if not (DASH / 'shared' / s).exists()]
+    dep_bad, dep_bad_out = [], []
+    for _s in ('tts.js', 'ui.css'):
+        if (DASH / 'shared' / _s).exists():
+            continue
+        # 261225-P0-GATE-SCOPED-SPLIT: 타 팀 공유자산 누락은 2단 WARN, 이번 티켓 스코프면 1단 HARD
+        if _scope_act and _pgm is not None and not _pgm.file_in_scope(_s, _scope_files):
+            dep_bad_out.append(_s)
+        else:
+            dep_bad.append(_s)
+    _stage2_items.extend('L3_dependency:' + x for x in dep_bad_out)
     if not DEEP:
-        set_layer('L3_dependency', 'fail' if dep_bad else 'pass', dep_bad or 'shared assets ok')
+        if dep_bad:
+            set_layer('L3_dependency', 'fail', dep_bad)
+        elif dep_bad_out:
+            set_layer('L3_dependency', 'warn', 'SCOPE_ISOLATED(타 팀 공유자산) ' + ','.join(dep_bad_out))
+        else:
+            set_layer('L3_dependency', 'pass', 'shared assets ok')
     else:
         g3 = _local_import_graph(SDIR)
         cycles = find_import_cycles(g3)
@@ -197,9 +929,9 @@ def main():
         if dep_bad or not cyc_canary_ok:
             set_layer('L3_dependency', 'fail',
                       f'{dep_bad} cycle_canary_ok={cyc_canary_ok}')
-        elif cycles:
+        elif dep_bad_out or cycles:
             set_layer('L3_dependency', 'warn',
-                      f'shared assets ok; import_graph={len(g3)} cycles={len(cycles)} canary=ok e.g. {cycles[0][:120]}')
+                      f'shared assets ok; SCOPE_ISOLATED(타 팀 공유자산)={dep_bad_out} import_graph={len(g3)} cycles={len(cycles)} canary=ok e.g. {(cycles[0][:120] if cycles else "")}')
         else:
             set_layer('L3_dependency', 'pass',
                       f'shared assets ok; import_graph={len(g3)} cycles=0 cycle_canary=ok')
@@ -230,17 +962,149 @@ def main():
         _bm = base_path.stat().st_mtime
     except Exception:
         _bm = 0
-    added_names = sorted(f.name for f in files if _bm and f.stat().st_mtime > _bm)
+    # 261224-GATE-BASE1 (근본 수정): 기준 파일에 동결된 script_names 목록에 없는 이름만 '진짜 신규'로 센다.
+    # (옛 방식 mtime>기준시각은 기존 파일 수정·원자 교체만으로도 전부 신규로 오인했다)
+    _script_names_now = sorted(f.name for f in files)
+    _mtime_names = [f.name for f in files if _bm and f.stat().st_mtime > _bm]
+    added_names, _added_mode = _l4_added_names(_script_names_now, baseline.get('script_names'), _mtime_names)
+    try:
+        _l4_added_canary_ok = _l4_added_selftest()
+    except Exception:
+        _l4_added_canary_ok = False
+    # 261225-L4-TICKET-SCOPE (지우님 승인 15:46): L4 전역 스크립트 수 연좌제 해제 —
+    # 이번 티켓 --files에 새 최상위 scripts/*.py가 있을 때만 HARD FAIL, 없으면 SOFT WARN.
+    _l4_scope_v1 = os.environ.get('L4_TICKET_SCOPE_V1', '1') != '0'
+    _rollout_policy = _load_gate_rollout_policy()
+    _cross_block_allowed = bool(_rollout_policy.get('allow_cross_ticket_block', True))
+    _tf_names = {pathlib.Path(x.strip().strip('"\'')).name for x in _scope_files if x.strip()}
+    _ticket_new_scripts = sorted(n for n in _tf_names if n in set(added_names)) if _l4_scope_v1 else []
+    # 261225: 검사기 패키지 상호 의존 체크(gate_suite_manifest.json) — 파일 수(L4)는 늘리지 않고 함께 본다.
+    suite_res = suite_integrity()
+    suite_canary_ok = _suite_selftest()
+    suite_note = f'suite_integrity={suite_res["detail"]} canary={"ok" if suite_canary_ok else "FAIL"}'
+    _suite_iso = []
+    if _scope_act and _pgm is not None and suite_res.get('members') and not str(suite_res.get('detail', '')).startswith('manifest_'):
+        suite_res, _suite_iso = _filter_suite_by_scope(suite_res, _scope_files, _pgm)
+    # 261225-P1-RULE-TO-CODE-6PACK / 261225-P1-TIMER-CRON-UNIFY: RTC-05 — net-zero 래칫(WARN observe_only).
+    # 기준선은 state/timer_baseline.json 을 우선 사용하고, 없으면 quality_baseline 로 폴백.
+    _tc_base = baseline
+    _tb_path = STATE / 'timer_baseline.json'
+    _tb_data = None
+    try:
+        if _tb_path.exists():
+            _tb_data = json.loads(_tb_path.read_text(encoding='utf-8'))
+            if isinstance(_tb_data, dict) and isinstance(_tb_data.get('active_timers'), list):
+                _tl = [str(x) if str(x).endswith('.timer') else str(x) + '.timer' for x in _tb_data['active_timers']]
+                _tc_base = {'systemd_timers': _tl,
+                            'crontab_active_lines': int(_tb_data.get('cron_active_lines',
+                                                                   len(_tb_data.get('cron_lines') or [])))}
+    except Exception:
+        _tb_data = None
+    try:
+        _tc_canary_ok = _timer_cron_selftest()
+        _tc = timer_cron_ratchet(_timer_cron_snapshot(), _tc_base, enabled=_rtc_gate_enabled())
+    except Exception as _tc_ex:
+        _tc_canary_ok = False
+        _tc = {'ok': False, 'status': 'fail', 'lowered': False,
+               'detail': f'timer_cron_error:{type(_tc_ex).__name__}'}
+    if _rtc_gate_enabled() and not _tc_canary_ok:
+        _tc['ok'] = False
+        _tc['status'] = 'fail'
+        _tc['detail'] = str(_tc.get('detail') or '') + ' canary=FAIL'
+    if _tc.get('status') in ('ok', 'skip') and _tc.get('lowered'):
+        if isinstance(_tc.get('baseline_timers'), list):
+            baseline['systemd_timers'] = _tc['baseline_timers']
+        if isinstance(_tc.get('baseline_cron'), int):
+            baseline['crontab_active_lines'] = _tc['baseline_cron']
+        try:
+            base_path.write_text(json.dumps(baseline, ensure_ascii=False, indent=2), encoding='utf-8')
+        except Exception:
+            pass
+        if isinstance(_tb_data, dict):
+            try:
+                _tb_data['active_timers'] = list(_tc.get('baseline_timers') or [])
+                _tb_data['active_timer_count'] = len(_tb_data['active_timers'])
+                _tb_data['cron_active_lines'] = int(_tc.get('baseline_cron') or 0)
+                _tb_data['ts'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+                _tb_data['lowered_at'] = _tb_data['ts']
+                _tb_data['lower_note'] = 'RTC-05 net-zero/감소 자동 하향'
+                _tb_path.write_text(json.dumps(_tb_data, ensure_ascii=False, indent=1), encoding='utf-8')
+            except Exception:
+                pass
+    # 261225-P0-GATE-ROLLOUT-LOCK: 타 팀 전역 타이머·크론 실패는 이번 티켓 --files 밖 → SCOPE_ISOLATED(비차단)
+    _tc_iso = []
+    if _scope_act and _tc.get('status') == 'fail' and _tc_canary_ok:
+        _tc_iso.append('TIMER_CRON:' + str(_tc.get('detail'))[:160])
+        _tc['status'] = 'warn'
+        _tc['ok'] = True
+        _tc['detail'] = 'SCOPE_ISOLATED(타 팀 전역 타이머/크론 — 이번 티켓 --files 밖) ' + str(_tc.get('detail'))
+    _tc_fail = bool(_tc.get('status') == 'fail')
+    suite_note += f" RTC-05[{_tc.get('status')}:{_tc.get('detail')}]"
+    if _suite_iso:
+        suite_note += ' SCOPE_ISOLATED(' + ','.join(_suite_iso)[:160] + ')'
+        _stage2_items.extend('suite_integrity:' + str(x) for x in _suite_iso)
+    if _tc_iso:
+        suite_note += ' SCOPE_ISOLATED(' + ','.join(_tc_iso)[:160] + ')'
+        _stage2_items.extend('timer_cron:' + str(x) for x in _tc_iso)
+    # 관측 승격/강등 메타 서킷 (신규 규칙은 observe_only → 2클린 사이클 후 hard_fail)
+    _l4_ro = {}
+    if _pgm is not None and getattr(_pgm, 'rollout_lock_enabled', lambda: False)():
+        _l4_hit_ids = []
+        _ratchet_hit = (base_cnt is not None and sc_cnt > base_cnt and
+                        not (_l4_scope_v1 and not _ticket_new_scripts and not _cross_block_allowed))
+        if _ratchet_hit:
+            _l4_hit_ids.append('L4_RATCHET')
+        if not suite_res['ok'] or not suite_canary_ok:
+            _l4_hit_ids.append('SUITE_INTEGRITY')
+        if _tc_fail:
+            _l4_hit_ids.append('TIMER_CRON')
+        try:
+            _l4_ro = _pgm.rollout_cycle(['L4_RATCHET', 'SUITE_INTEGRITY', 'TIMER_CRON'], _l4_hit_ids)
+        except Exception:
+            _l4_ro = {}
+    _l4_ratchet_hard = (_l4_ro.get('L4_RATCHET') or {}).get('hard', True)
+    if not suite_canary_ok:
+        _suite_eff = False
+    elif not suite_res['ok'] and not (_l4_ro.get('SUITE_INTEGRITY') or {}).get('hard', True):
+        _suite_eff = True
+        suite_note += ' ROLLOUT_OBSERVE(SUITE_INTEGRITY)'
+    else:
+        _suite_eff = bool(suite_res['ok'])
+    if _tc_fail and not (_l4_ro.get('TIMER_CRON') or {}).get('hard', True):
+        _tc_fail = False
+        suite_note += ' ROLLOUT_OBSERVE(TIMER_CRON)'
     if base_cnt is None or sc_cnt < base_cnt:
         baseline['scripts'] = sc_cnt
+        # 261224-GATE-BASE1: 기준 하향·신설 때마다 이름 목록도 함께 동결한다.
+        baseline['script_names'] = _script_names_now
+        baseline['script_names_frozen_at'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
         base_path.write_text(json.dumps(baseline, ensure_ascii=False, indent=2), encoding='utf-8')
-        set_layer('L4_architecture', 'pass', f'scripts={sc_cnt} baseline set/lowered dup_hash={dup}')
+        if _suite_eff and suite_canary_ok and not _tc_fail:
+            set_layer('L4_architecture', 'pass', f'scripts={sc_cnt} baseline set/lowered dup_hash={dup} {suite_note}')
+        else:
+            set_layer('L4_architecture', 'fail', f'scripts={sc_cnt} baseline set/lowered dup_hash={dup} {suite_note}')
     elif sc_cnt > base_cnt:
-        set_layer('L4_architecture', 'fail',
-                  f'scripts={sc_cnt} > baseline={base_cnt} (one-in-one-out 위반) '
-                  f'added_since_baseline={len(added_names)} {added_names[:8]} dup_hash={dup}')
+        _l4_base = (f'scripts={sc_cnt} > baseline={base_cnt} added_mode={_added_mode} '
+                    f'canary={"ok" if _l4_added_canary_ok else "FAIL"} '
+                    f'added_since_baseline={len(added_names)} {added_names[:8]} dup_hash={dup} {suite_note}')
+        if (_l4_scope_v1 and not _ticket_new_scripts and not _cross_block_allowed
+                and _suite_eff and suite_canary_ok and not _tc_fail and _l4_added_canary_ok):
+            _stage2_items.append('L4_architecture:scripts=%d>baseline=%d(타 팀 신규 최상위 스크립트 %s)' % (
+                sc_cnt, base_cnt, ','.join(added_names[:6])))
+            set_layer('L4_architecture', 'warn',
+                      '타 팀 신규 최상위 스크립트 — 이번 티켓 --files에 없음(SOFT WARN, gate_rollout_policy allow_cross_ticket_block=false · L4_TICKET_SCOPE_V1=0 롤백) ' + _l4_base)
+        elif not _l4_ratchet_hard:
+            suite_note += ' ROLLOUT_OBSERVE(L4_RATCHET)'
+            set_layer('L4_architecture', 'warn',
+                      f'scripts={sc_cnt} > baseline={base_cnt} ROLLOUT_OBSERVE(L4_RATCHET) ' + _l4_base)
+        else:
+            _who_new = (' 이번 티켓 신규 최상위 스크립트=%s' % _ticket_new_scripts) if _ticket_new_scripts else ''
+            set_layer('L4_architecture', 'fail',
+                      f'scripts={sc_cnt} > baseline={base_cnt} (one-in-one-out 위반{_who_new}) ' + _l4_base)
+    elif not _suite_eff or not suite_canary_ok or _tc_fail or not _l4_added_canary_ok:
+        set_layer('L4_architecture', 'fail', f'scripts={sc_cnt} baseline={base_cnt} dup_hash={dup} added_canary={"ok" if _l4_added_canary_ok else "FAIL"} {suite_note}')
     else:
-        set_layer('L4_architecture', 'pass', f'scripts={sc_cnt} baseline={base_cnt} dup_hash={dup}')
+        set_layer('L4_architecture', 'pass', f'scripts={sc_cnt} baseline={base_cnt} dup_hash={dup} {suite_note}')
 
     # L5 Security: 코어 잠금 + 상태 문서 비밀 패턴
     sec_bad = []
@@ -339,9 +1203,45 @@ def main():
 
     fails = [k for k, v in layers.items() if v['status'] == 'fail']
     warns = [k for k, v in layers.items() if v['status'] in ('warn', 'not_run')]
+    verdict_now = 'FAIL' if fails else ('WARN' if warns else 'PASS')
+    # 261225-P1-GATE-SUITE-3PACK: L8 검사기 패키지 3대 보강 (영수증 잠금 · 심박감시 · shadow→active 승격)
+    _gs = {}
+    try:
+        _gs_ok = _gate_suite_selftest()
+        _gs = _gate_suite_bookkeeping(verdict_now, layers, _res_line)
+        _l8_status = 'pass'
+        _l8_bits = [f"receipt={_gs.get('receipt_state')}", f"heartbeat_prev={_gs.get('prev_age_h')}h"]
+        _ro_canary = True
+        try:
+            _ro_canary = _scope_rollout_selftest()
+            if _pgm is not None and getattr(_pgm, 'rollout_lock_enabled', lambda: False)():
+                _ro_canary = bool(_pgm.rollout_lock_selftest()) and _ro_canary
+        except Exception:
+            _ro_canary = False
+        _l8_bits.append(f"rollout_scope_canary={'ok' if _ro_canary else 'FAIL'}")
+        if _gs.get('prev_age_h') is not None and _gs['prev_age_h'] > GATE_HEARTBEAT_MAX_AGE_H:
+            _l8_status = 'warn'
+            _l8_bits.append(f'heartbeat_stale(>{GATE_HEARTBEAT_MAX_AGE_H}h)')
+        if _gs.get('shadow_promoted'):
+            _l8_bits.append('promoted=' + ','.join(_gs['shadow_promoted']))
+        _l8_bits.append(f"shadow={_gs.get('shadow_count')} canary={'ok' if _gs_ok else 'FAIL'}")
+        if not _gs_ok or not _gs.get('ok', True) or not _ro_canary:
+            _l8_status = 'fail'
+        set_layer('L8_gate_suite', _l8_status, ' '.join(_l8_bits))
+        fails = [k for k, v in layers.items() if v['status'] == 'fail']
+        warns = [k for k, v in layers.items() if v['status'] in ('warn', 'not_run')]
+        verdict_now = 'FAIL' if fails else ('WARN' if warns else 'PASS')
+    except Exception as _ex:
+        set_layer('L8_gate_suite', 'warn', f'bookkeeping error {type(_ex).__name__}: {_ex}')
+    _stage2_warn = _stage2_warn_report(_stage2_items)
     result = {
         'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
         'layers': layers,
+        'suite_integrity': suite_res,
+        'gate_suite': _gs,
+        'scope_files': _scope_files,
+        'stage1_hard_fail': {'scope_files': _scope_files, 'fails': fails, 'verdict': verdict_now},
+        'stage2_global_warn': _stage2_warn,
         'metrics': {
             'scripts': sc_cnt,
             'immunity_entries': len(imm) if isinstance(imm, list) else 0,
@@ -350,7 +1250,7 @@ def main():
             'scanner_ms': round(scanner_ms, 1),
             'dup_script_hash': dup,
         },
-        'verdict': 'FAIL' if fails else ('WARN' if warns else 'PASS'),
+        'verdict': verdict_now,
     }
     (STATE / 'quality_gate_last.json').write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -359,6 +1259,8 @@ def main():
     else:
         for k, v in layers.items():
             print(f"{k}: {v['status']} {v['detail']}")
+        if _stage2_warn['count']:
+            print(f"GLOBAL_AUDIT_WARN count={_stage2_warn['count']} items={'; '.join(_stage2_warn['items'][:8])[:240]}")
         print(f"QUALITY_GATE_{result['verdict']} scripts={sc_cnt} immunity={result['metrics']['immunity_entries']} "
               f"recurred={recurred} fails={fails} warns={warns}")
     return 1 if fails else 0

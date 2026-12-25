@@ -1,0 +1,9 @@
+
+
+    <section id="home-mode-cards" aria-label="모드별 먼저 보기">
+      <div class="hmc-head"><b id="hmc-title">지우님 모드</b><span id="hmc-sub">투자·투자서재·시스템 카드를 먼저 보여요</span></div>
+      <div class="hmc-grid" id="hmc-grid"><button type="button" class="hmc-card" data-hm-card="투자" onclick="openInvestment(&#39;charts&#39;)"><span class="hmc-ic" aria-hidden="true">📈</span><span class="hmc-n">투자</span><span class="hmc-d">차트·타점·보유 점검</span></button><a class="hmc-card" href="/invest_library.html" data-hm-card="투자서재"><span class="hmc-ic" aria-hidden="true">📚</span><span class="hmc-n">투자서재</span><span class="hmc-d">30일 투자교재</span></a><a class="hmc-card" href="/ai_spoonfeed" data-hm-card="AI 떠먹여"><span class="hmc-ic" aria-hidden="true">🥄</span><span class="hmc-n">AI 떠먹여</span><span class="hmc-d">오늘 3분 AI 한 입</span></a><button type="button" class="hmc-card" data-hm-card="시스템" onclick="switchTab(&#39;tab-ops&#39;)"><span class="hmc-ic" aria-hidden="true">🛠️</span><span class="hmc-n">시스템</span><span class="hmc-d">운영·작업 상태 한눈에</span></button></div>
+    </section>
+    <script>/* 261225-UX-SPEED: 모드 카드를 첫 페인트 전에 정적으로 그려 CLS 제거(롤백 HOME_MODE_V1=0이면 숨김) */(function(){try{if(/[?&]HOME_MODE_V1=0(?:&|$)/.test(location.search||'')||localStorage.getItem('HOME_MODE_V1')==='0'){var s=document.getElementById('home-mode-cards');if(s)s.hidden=true;var b=document.getElementById('home-mode-bar');if(b)b.hidden=true;}}catch(e){}})();</script>
+    <section id="morning-10s-card" aria-label="10초 아침 성적표">
+      

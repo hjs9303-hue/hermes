@@ -1,0 +1,220 @@
+</div>
+</div>
+
+<div class="mini" id="mini">
+  <div class="mbar"><i id="mProg"></i></div>
+  <div class="thumb" id="mThumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+  <div class="meta" id="mOpen">
+    <div class="title" id="mTitle">재생 중인 곡 없음</div>
+    <div class="sub" id="mSub">터치해서 열기</div>
+  </div>
+  <div class="acts">
+    <button class="pbtn" id="mPrev" title="이전 곡"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5.5" y="5" width="2.4" height="14" rx="1"/><path d="M19.5 6.1v11.8c0 .8-.9 1.3-1.6.9L8.6 12.9c-.6-.4-.6-1.4 0-1.8l9.3-5.9c.7-.4 1.6.1 1.6.9z"/></svg></button>
+    <button class="pbtn play" id="mPlay" title="재생/멈춤"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13c0 .8.9 1.3 1.6.9l10.2-6.5c.6-.4.6-1.4 0-1.8L9.6 4.6c-.7-.4-1.6.1-1.6.9z"/></svg></button>
+    <button class="pbtn" id="mNext" title="다음 곡"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="16.1" y="5" width="2.4" height="14" rx="1"/><path d="M4.5 6.1v11.8c0 .8.9 1.3 1.6.9l9.3-5.9c.6-.4.6-1.4 0-1.8l-9.3-5.9c-.7-.4-1.6.1-1.6.9z"/></svg></button>
+    <button class="pbtn" id="mQueue" title="큐"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1" fill="currentColor" stroke="none"/></svg></button>
+  </div>
+</div>
+
+<div class="qsheet" id="qsheet">
+  <div class="q-head">
+    <span class="q-ttl"><b id="qTitle">다음에 들을 곡</b><span class="q-cnt" id="qCount"></span></span>
+    <span class="q-tools">
+      <button class="q-tool" id="qShuffle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>셔플</button>
+      <button class="q-tool" id="qClear">비우기</button>
+      <button class="q-tool icon" id="qClose" aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </span>
+  </div>
+  <div class="q-list" id="qList"></div>
+</div>
+
+<div class="set-sheet" id="setSheet">
+  <div class="set-title">설정</div>
+  <div class="set-row"><span>가사 보기<span class="sub">켜져 있으면 앨범을 눌렀을 때 가사가 나와요</span></span><button class="set-toggle on" id="setLyrToggle" aria-label="가사 보기 켜기/끄기"></button></div>
+  <div class="set-row"><span>전주 자동 건너뛰기<span class="sub">전주가 긴 곡은 첫 가사 1초 전부터 틀어요</span></span><button class="set-toggle" id="setIntroToggle" aria-label="전주 자동 건너뛰기 켜기/끄기"></button></div>
+  <div class="set-row" style="display:block"><span>저장 공간</span><div class="cache-box" id="cacheBox" style="margin:8px 0 0">저장 공간을 확인하는 중이에요…</div><div style="margin-top:8px;text-align:right"><button class="chip" id="setClearCache">저장 정리하기</button></div></div>
+  <div class="set-row"><span>닫기</span><button class="chip" id="setClose">닫기</button></div>
+</div>
+
+
+<div class="ib" id="ibBanner" role="region" aria-label="앱으로 설치하기 안내">
+  <div class="ib-txt"><b>앱으로 설치하기</b><span id="ibHint">홈 화면에 추가하면 앱처럼 바로 열려요</span></div>
+  <button class="ib-go" id="ibGo" type="button">설치</button>
+  <button class="ib-x" id="ibClose" type="button" aria-label="설치 안내 닫기">✕</button>
+</div>
+
+<nav class="tabbar" id="tabbar">
+  <button data-tab="home" class="on"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true" style="--ink:currentColor"><use href="/static/shared/design_149_ui/149_sprite.svg#ui_nav_home_line"/></svg>홈</button>
+  <button data-tab="explore"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1z"/></svg>탐색</button>
+  <button data-tab="chart"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="5" y1="20" x2="5" y2="12"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="19" y1="20" x2="19" y2="9"/></svg>차트</button>
+  <button data-tab="video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor" stroke="none"/></svg>영상</button>
+  <button data-tab="ai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.3l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg>인공지능</button>
+  <button data-tab="mymusic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>내 음악</button>
+</nav>
+
+<div class="full" id="full">
+  <div class="f-bg" id="fBg"></div>
+  <div class="f-aurora" id="fAurora" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="f-top">
+    <span style="display:flex;gap:8px"><button class="icon-btn" id="fBack" title="뒤로가기" aria-label="뒤로가기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M11 18l-6-6 6-6"/></svg>뒤로</button><button class="icon-btn" id="fClose"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>홈</button></span>
+    <span style="display:flex;gap:8px"><button class="icon-btn" id="fSettings" title="설정" aria-label="설정 열기"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true" style="--ink:currentColor"><use href="/static/shared/design_149_ui/149_sprite.svg#ui_nav_settings_line"/></svg></button><button class="icon-btn" id="fLike" title="좋아요"></button><button class="icon-btn" id="fSave" title="다운로드"></button><button class="icon-btn" id="fAdd" title="내 플리에 담기" aria-label="내 플리에 담기"></button></span>
+  </div>
+  <div class="f-art" id="fArt"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+  <div class="vid-wrap" id="vidWrap" style="display:none">
+    <div class="vid-box"><div id="ytBox"></div><div class="vid-load" id="vidLoad">영상 준비 중이에요…</div></div>
+    <button class="vid-more" id="vidMore" type="button" aria-label="영상 메뉴">⋯</button>
+    <div class="vid-menu" id="vidMenu" style="display:none">
+      <button class="vid-btn" id="vidOff" type="button">영상 끄기</button>
+      <button class="vid-btn" id="vidFull" type="button">전체 화면</button>
+      <button class="vid-btn" id="vidPip" type="button">작은 화면</button>
+    </div>
+  </div>
+  <div class="f-lyr" id="fLyr"><div class="f-lyr-top"><button class="f-lyr-art" id="fLyrArt" type="button" aria-label="앨범아트로 돌아가기" title="앨범아트로 돌아가기"></button><div class="f-lyr-meta"><div class="f-lyr-tt" id="fLyrTitle">-</div><div class="f-lyr-ss" id="fLyrSub">-</div></div><div class="lyr-sync" id="lyrSync"><button class="lyr-sync-toggle" id="lyrSyncToggle" type="button" aria-expanded="false" aria-label="가사 싱크 맞추기">싱크 맞추기 ▾</button><div class="lyr-sync-body" id="lyrSyncBody" style="display:none"><button data-off="-0.5">−0.5초</button><span id="lyrOffVal">0.0초</span><button data-off="0.5">+0.5초</button><button type="button" id="lyrJumpBack" title="2초 뒤로">−2초</button><button type="button" id="lyrJumpFwd" title="2초 앞으로">+2초</button><button class="lyr-report-btn" type="button">가사가 이상해요</button><button class="lyr-sync-close" id="lyrSyncClose" type="button" aria-label="싱크 조절 판 접기">▴</button></div></div><button class="lyr-focus-btn" id="fLyrFocusBtn" type="button" aria-pressed="false" aria-label="가사만 보기, 버튼 숨기기" title="가사만 보기">가사만 보기</button></div><div class="f-lyr-body" id="fLyrBody"></div><div class="f-lyr-hint">앨범 보기를 누르면 앨범으로 돌아가요</div><button id="lyrIntroBtn" type="button" style="display:none" aria-label="전주 건너뛰기">전주 건너뛰기 ▸</button></div>
+  <div class="f-title" id="fTitle">-</div>
+  <div class="f-sub" id="fSub">-</div>
+  <div class="f-jump-row" id="fJumpRow"><button class="f-jump-btn" id="fArtistJumpBtn" type="button" data-act="player-artist-go">가수 페이지 ›</button><button class="f-jump-btn" id="fAlbumJumpBtn" type="button" data-act="player-album-go">앨범 찾기 ›</button><button class="f-jump-btn" id="fRecoBtn" type="button" data-act="player-reco-go">같이 보면 좋은 무대 ›</button></div>
+  <div class="f-tags" id="fTags"></div>
+  <div class="f-sub2"><button class="lyr-btn on" id="fAlbumBtn" type="button">앨범 보기</button><button class="lyr-btn" id="fLyricsBtn" type="button">가사 보기</button><button class="lyr-btn" id="fVideoBtn" type="button" aria-pressed="false" title="가사 없이 영상만 크게 보기">영상만 보기</button><button class="lyr-btn mute-btn" id="fMuteBtn" type="button" title="음소거" aria-label="음소거 켜기/끄기"><svg class="ic-on" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><svg class="ic-off" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path d="M16 9.5l5.5 5.5M21.5 9.5L16 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+  <div class="pstatus" id="pStatus"></div>
+  <div class="seek">
+    <input type="range" id="fSeek" min="0" max="100" step="0.01" value="0">
+    <div class="times"><span id="fCur">0:00</span><span id="fDur">0:00</span></div>
+  </div>
+  <div class="ctrls">
+    <button class="cbtn" id="fShuf" title="셔플"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg></button>
+    <button class="cbtn" id="fPrev" title="이전 곡"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5.5" y="5" width="2.4" height="14" rx="1"/><path d="M19.5 6.1v11.8c0 .8-.9 1.3-1.6.9L8.6 12.9c-.6-.4-.6-1.4 0-1.8l9.3-5.9c.7-.4 1.6.1 1.6.9z"/></svg></button>
+    <button class="cbtn big" id="fPlay" title="재생/멈춤"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13c0 .8.9 1.3 1.6.9l10.2-6.5c.6-.4.6-1.4 0-1.8L9.6 4.6c-.7-.4-1.6.1-1.6.9z"/></svg></button>
+    <button class="cbtn" id="fNext" title="다음 곡"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="16.1" y="5" width="2.4" height="14" rx="1"/><path d="M4.5 6.1v11.8c0 .8.9 1.3 1.6.9l9.3-5.9c.6-.4.6-1.4 0-1.8l-9.3-5.9c-.7-.4-1.6.1-1.6.9z"/></svg></button>
+    <button class="cbtn" id="fRep" title="반복"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
+  </div>
+  <div class="pl-row"><button class="cbtn pl-btn" id="fPl" type="button" title="지금 재생 목록" aria-label="지금 재생 목록 열기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 11h10"/><path d="M4 16h7"/><circle cx="18" cy="15" r="3"/><path d="M21 15V8l-3 1"/></svg></button></div>
+  <button class="tray-btn" id="fTray" type="button" aria-expanded="false">▾ 버튼 더 보기</button>
+  <div class="f-traybox" id="fTrayBox">
+  <div class="ctrls2">
+    <span class="ctl-grp">
+      <button class="cbtn sm" id="fBack15" title="15초 뒤로">−15초</button>
+      <button class="cbtn sm" id="fFwd15" title="15초 앞으로">+15초</button>
+    </span>
+    <span class="ctl-grp">
+      <button class="cbtn rate" id="fRate" title="재생 속도">1.0x</button>
+      <button class="cbtn rate" id="fXfade" title="곡이 바뀔 때 정한 시간만큼 겹쳐서 이어 들어요">크로스페이드 켜짐</button>
+    </span>
+  </div>
+  <div class="f-tools">
+    <span class="ctl-grp">
+      <button class="tool" id="fShare"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4"/><path d="M15.4 6.5l-6.8 4"/></svg>공유</button>
+      <button class="tool" id="fDownload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4 19h16"/></svg>저장</button>
+    </span>
+    <span class="ctl-grp">
+      <button class="tool" id="fQueue2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1" fill="currentColor" stroke="none"/></svg>큐</button>
+      <button class="tool" id="fNext2">다음에 듣기</button>
+    </span>
+    <span class="ctl-grp">
+      <button class="tool" id="fSleep">수면</button>
+    </span>
+  </div>
+  </div>
+  <div class="mvol" id="mVolRow">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a9 9 0 0 1 0 12"/></svg>
+    <input type="range" id="mVolSlider" min="0" max="100" value="90" aria-label="소리 크기">
+  </div>
+  <div class="vol-row" id="volRow">
+    <button class="vbtn" id="volMute" title="음소거"><svg class="ic-on" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><svg class="ic-off" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path d="M16 9.5l5.5 5.5M21.5 9.5L16 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <input type="range" id="volSlider" min="0" max="100" value="90" aria-label="볼륨">
+  </div>
+  <div class="pn-panel" id="pnPanel" style="display:none;min-width:34px;min-height:34px">
+    <button class="pn-btn" id="pnPrev" type="button">
+      <span class="pn-label">‹ 이전 곡</span>
+      <span class="pn-title" id="pnPrevTitle"></span>
+      <span class="pn-artist" id="pnPrevArtist"></span>
+    </button>
+    <button class="pn-btn" id="pnNext" type="button">
+      <span class="pn-label">다음 곡 ›</span>
+      <span class="pn-title" id="pnNextTitle"></span>
+      <span class="pn-artist" id="pnNextArtist"></span>
+    </button>
+  </div>
+  <div class="vol-vert" id="volVert" title="볼륨">
+    <div class="vol-vert-track" id="volVertTrack">
+      <div class="vol-vert-fill" id="volVertFill"></div>
+      <div class="vol-vert-thumb" id="volVertThumb"></div>
+    </div>
+    <button class="vol-vert-mute" id="volVertMute" title="음소거"><svg class="ic-on" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><svg class="ic-off" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4z"/><path d="M16 9.5l5.5 5.5M21.5 9.5L16 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+  </div>
+</div>
+
+<div class="tmenu-back" id="tmenuBack"></div>
+<div class="tmenu" id="tmenu">
+  <div class="tmenu-title" id="tmenuTitle"></div>
+  <button data-mact="play">지금 듣기</button>
+  <button data-mact="dl">파일로 저장</button>
+  <button data-mact="qnext">다음에 듣기</button>
+  <button data-mact="pl" id="tmenuPl">내 플리에 담기</button>
+  <button data-mact="mypl" id="tmenuMypl" style="display:none">내 목록에 담기</button>
+  <button data-mact="like" id="tmenuLike">좋아요</button>
+  <button data-mact="ai-artist" id="tmenuAiArtist" style="display:none">가수 정보 찾기 (AI 검수)</button>
+  <button data-mact="report" id="tmenuReport">이상 신고</button>
+  <button data-mact="trk-del" id="tmenuDel" style="display:none;color:var(--accent)">라이브러리에서 지우기</button>
+  <button data-mact="close">닫기</button>
+</div>
+
+
+<div class="lyrlab-sheet" id="lyrFindSheet">
+  <div class="lyrlab-top">
+    <span class="t">가사로 노래 찾기</span>
+    <button class="icon-btn" data-act="lyr-find-close">닫기</button>
+  </div>
+  <div class="lyrlab-in">
+    <input id="lyrFindInput" type="search" enterkeyhint="search" placeholder="가사 한 줄을 적어 주세요" autocomplete="off">
+    <button type="button" id="lyrFindGo">찾기</button>
+  </div>
+  <div class="lyrlab-hint">기억나는 가사 한 줄만 적으면 그 노래를 찾아 드려요. 찾은 곡은 바로 틀 수 있어요.</div>
+  <div id="lyrFindRes"></div>
+</div>
+<div class="lyrlab-sheet" id="lyrInfoSheet">
+  <div class="lyrlab-top">
+    <span class="t">가사 표현</span>
+    <button class="icon-btn" data-act="lyr-info-close">닫기</button>
+  </div>
+  <div class="lyrlab-info" id="lyrInfoBody"></div>
+</div>
+<div class="lyrlab-sheet" id="myplNameSheet">
+  <div class="lyrlab-top">
+    <span class="t" id="myplSheetTitle">새 목록 만들기</span>
+    <button class="icon-btn" data-sheetact="close">닫기</button>
+  </div>
+  <div class="lyrlab-in">
+    <input id="myplNameInput" type="text" placeholder="목록 이름을 적어 주세요" autocomplete="off" maxlength="30">
+    <button type="button" data-sheetact="ok">확인</button>
+  </div>
+  <div class="lyrlab-hint">예: 운동할 때, 출근길, 밤에 듣기</div>
+</div>
+<div class="lyrlab-sheet" id="txtAskSheet">
+  <div class="lyrlab-top">
+    <span class="t" id="txtAskTitle">이름</span>
+    <button class="icon-btn" data-txtask="close">닫기</button>
+  </div>
+  <div class="lyrlab-in">
+    <input id="txtAskInput" type="text" placeholder="" autocomplete="off" maxlength="30">
+    <button type="button" data-txtask="ok">확인</button>
+  </div>
+  <div class="lyrlab-hint" id="txtAskHint"></div>
+</div>
+<div class="lyrlab-sheet" id="changelogSheet">
+  <div class="lyrlab-top">
+    <span class="t">업데이트 내역</span>
+    <button class="icon-btn" data-clog="close">닫기</button>
+  </div>
+  <div id="changelogBody" style="padding:4px 2px 10px"></div>
+</div>
+<div class="toast" id="toast"></div>
+<div id="voiceHelp" class="voice-help" hidden><div class="vh-box"><div class="vh-t">마이크를 켜야 음성 검색이 돼요</div><div id="voiceHelpMsg" class="vh-m">마이크를 켜야 음성 검색이 돼요.</div><div class="vh-how">켜는 법: 브라우저 주소창 왼쪽 자물쇠(또는 설정) → 사이트 설정 → 마이크 → 허용으로 바꾸고, 이 페이지로 돌아와 다시 시도 버튼을 눌러 주세요.</div><div class="vh-btns"><button type="button" id="voiceRetryBtn" class="vh-retry">다시 시도</button><button type="button" id="voiceHelpCloseBtn" class="vh-close">닫기</button></div></div></div>
+<audio id="aud" playsinline preload="auto"></audio>
+<audio id="audB" playsinline preload="auto"></audio>
+
+<script src="/static/shared/music-app-main.js?v=261225u1"></script>
+<script src="/static/shared/mw_theme_v2.js?v=261225u1"></script>
+<script src="/static/shared/mw_ui_shell.js?v=261225"></script>
+<script src="/static/shared/mw_ui_rows.js?v=261225"></script>
+<script src="/static/shared/mw_ui_filters.js?v=261227"></script>
+<script src="/static/shared/mw_player_v2.js?v=261227"></script>

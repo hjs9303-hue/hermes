@@ -54,6 +54,29 @@ SCREEN_ALIASES = {
 }
 
 
+def _ready_false_blocked_text(t: str) -> bool:
+    """261225: ready:false라도 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 있을 때만 진짜 차단.
+    사유가 전혀 없는 고아 ready:false는 차단으로 보지 않는다.
+    """
+    def _f(k):
+        m = re.search(rf'(?m)^{k}:\s*"?([^"\n]*)"?\s*$', t)
+        return (m.group(1).strip().strip('"') if m else "")
+    if _f("not_ready_reason"):
+        return True
+    if _f("depends_on").strip().lower() not in ("", "[]", "none", "null"):
+        return True
+    if _f("status").lower() == "split":
+        return True
+    for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by", "decision_owner", "resume_after", "fail_reason"):
+        if _f(k):
+            return True
+    if _f("wait_human").lower() in ("1", "true", "yes", "y"):
+        return True
+    if _f("no_reclaim").lower() not in ("", "0", "false", "no", "n"):
+        return True
+    return False
+
+
 def risk_hits(text: str) -> list[str]:
     """위험 낱말 찾기. 한글 낱말은 그대로, 영문 낱말(rm)은 낱말 경계로 본다.
 
@@ -315,7 +338,7 @@ def main() -> int:
             _wt = _wf.read_text(encoding="utf-8", errors="ignore")[:1200]
         except OSError:
             continue
-        if re.search(r'(?m)^ready:\s*"?false"?\s*$', _wt, re.I):
+        if re.search(r'(?m)^ready:\s*"?false"?\s*$', _wt, re.I) and _ready_false_blocked_text(_wt):
             continue
         if "wait_human" in _wt or re.search(r'decision_owner:\s*"?(지우|사람|사장님)', _wt):
             continue
@@ -342,6 +365,7 @@ def main() -> int:
     docs = sorted(p for p in prop.glob("*.md") if p.is_file() and not p.name.startswith("."))
     out["total"] = len(docs)
     eligible, held = [], []
+    skipped_missing: list[str] = []  # 261225 F821: 미정의 이름 초기화(읽기 실패 건 기록)
     reasons_count: dict[str, int] = {}
     word_count: dict[str, int] = {}
 

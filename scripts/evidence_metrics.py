@@ -120,7 +120,8 @@ def main():
          "ts": now.isoformat(timespec="seconds"),
          "완료24h기준": "completed_at|verified_at (mtime 폴백 없음)",
          "시각없는완료": no_ts_done, "공용스킬참조24h": skill_ref_24h,
-         "load1": round(os.getloadavg()[0], 2), "대기": len(wait), "진행중": len(prog),
+         "load1": round(os.getloadavg()[1], 2),  # 261225 LEGACY-RELIC: load5 정본
+         "대기": len(wait), "진행중": len(prog),
          "보류": len(hold), "제안함": len(prop),
          "완료24h": len(recent), "증거없는완료24h": len(no_evid),
          "증거없는비율": round(len(no_evid)/len(recent), 3) if recent else 0,

@@ -12,7 +12,7 @@ if len(_sys.argv)>1:
 import os,re,glob,shutil,datetime,json
 Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 wait,prog=Q+"/대기",Q+"/진행중"
-agents=["keyring","keyring_2","keyring_3","keyring_4","keyring_5","pickle_3","pickle_2","queuing_3"]
+agents=["keyring","keyring_2","keyring_3","keyring_4","keyring_5","pickle_3","pickle_2","queuing_3","muse_3"]  # 2026-12-25 자동화 티켓처리모드 재개: muse_3 자동배정 복귀
 # 큐잉3 실행팀: 본티켓도 배정받아 완료까지 닫는다 (2026-12-19 지우님 지시)
 assist_only=set()
 COOLDOWN_MIN=30  # 반납 직후 재선점 차단 시간: 10분 크론 3회 동안 그대로 두어 반납한 사람·감독관이 다시 볼 여유를 준다
@@ -39,7 +39,7 @@ def meta_of(s):
  d={}
  for k in ("id","owner","fallback_owner","files","target_file","depends_on","waiting_for","claimed_by","ready","priority","prio","status","title","tags","kind","decision_owner",
            "blocked_reason","hold_reason","gate_reason","hq_hold","blocked_by","no_reclaim","wait_human",
-           "resume_after","returned_at","released_at","stage","tier"):
+           "resume_after","returned_at","released_at","stage","tier","not_ready_reason"):
   m=re.search(r"^"+k+r":[ \t]*(.*)$", s[:2500], re.M)
   if m: d[k]=_clean(m.group(1))
  return d
@@ -87,7 +87,18 @@ def _no_reclaim_block(d,who=None):
 def gate_block(s,d,now,who=None):
  head=s[:2500]
  if any(x in (d.get("title","")+d.get("tags","")) for x in bad): return "금지어"  # AA064 본문 금지문구 제외, 제목·태그만 판정
- if d.get("ready","").strip().lower() not in ("true","1","yes","y"): return "준비 미달(ready)"
+ _rv=d.get("ready","").strip().lower()
+ if _rv not in ("true","1","yes","y"):
+  # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 차단 사유로 보지 않는다
+  _legit=True
+  if _rv in ("false","0","no","n"):
+   _deps=d.get("depends_on","").strip().strip('"')
+   _legit=(bool(d.get("not_ready_reason","").strip()) or _deps not in ("","[]","none","null")
+    or d.get("status","").strip().lower()=="split"
+    or any(d.get(k,"").strip().strip('"') not in ("","[]","none","null") for k in ("blocked_reason","hold_reason","gate_reason","hq_hold","blocked_by","decision_owner","resume_after","fail_reason"))
+    or d.get("wait_human","").strip().strip('"').lower() in ("1","true","yes","y")
+    or d.get("no_reclaim","").strip().strip('"').lower() not in ("","0","false","no","n"))
+  if _legit: return "준비 미달(ready)"
  tid=d.get("id","").strip().upper()
  if (d.get("kind","").strip().lower() in ("parent","coordinator","총괄","부모")
    or ("-PJ" in tid and ("총괄" in d.get("title","") or "총괄" in d.get("tags","")))
@@ -117,7 +128,11 @@ try:
  _load1=os.getloadavg()[1]
 except Exception:
  _load1=0
-if _load1>10:
+try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
+ _LT_RELIC_HIGH = __import__("load_thresholds").WAKE_HIGH
+except Exception:
+ _LT_RELIC_HIGH = 22.0
+if _load1 > _LT_RELIC_HIGH:
  note(f'load_hold load={_load1:.2f}'); print(0,['load_hold',round(_load1,2)]); raise SystemExit(0)
 try:
  _sl=json.load(open(os.path.expanduser("~/.hermes/state/single_lane.json")))

@@ -38,8 +38,14 @@ STAGGER_FILE = pathlib.Path(os.path.expanduser("~/.hermes/state/booster_stagger.
 # 261220 조건부 자동 부스터 문턱값
 AUTO_ON_GROUPS = 20
 AUTO_OFF_GROUPS = 10
-AUTO_LOAD_ON = 2.0
-AUTO_LOAD_OFF = 3.5
+# 261225 LEGACY-RELIC: 부하 임계값 정본(load5) — 구 load1 눈금(2.0/3.5) 폐기
+try:
+    import load_thresholds as _LT_RELIC
+except Exception:
+    class _LT_RELIC:
+        WAKE_HIGH, WAKE_LOW = 22.0, 5.0
+AUTO_LOAD_ON = _LT_RELIC.WAKE_LOW
+AUTO_LOAD_OFF = _LT_RELIC.WAKE_HIGH
 AUTO_D_ON = 1
 AUTO_D_OFF = 2
 AUTO_ON_SLOTS = 2
@@ -186,9 +192,16 @@ def free_slot_name(who):
     return None
 
 
-def _load_gate_allowed():
+def _load_gate_allowed(who=None):
     try:
         sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        if who:
+            try:
+                import load_thresholds as _lt
+                if _lt.is_exempt_worker(who):
+                    return True, {"exempt": True, "worker": who}
+            except Exception:
+                pass
         import load_gate as _lg
         g = _lg.check(persist=False)
         return bool(g.get("allowed", True)), g
@@ -274,7 +287,7 @@ def effective_slot_limit(who=None, force=None):
         return 1
     allowed = True
     if force is None:
-        allowed, _g = _load_gate_allowed()
+        allowed, _g = _load_gate_allowed(base)
     else:
         allowed = bool(force)
     if not allowed:

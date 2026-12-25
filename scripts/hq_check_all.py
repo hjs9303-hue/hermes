@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """hq_check_all — 토큰 0으로 도는 결정적 점검 묶음.
-타이머가 부르고, 결과를 한 파일에 남긴다. 판단이 필요한 것만 사람(비서)이 읽는다."""
+타이머가 부르고, 결과를 한 파일에 남긴다. 판단이 필요한 것만 사람(비서)이 읽는다.
+
+게이트 단일 입구 (261225-GATE-REGISTRY + 261225-GATE-HUB-ROUTER, 새 파일 0개):
+  python3 hq_check_all.py --list                    범주별 정본 매핑 + WARN 전용 정리 후보
+  python3 hq_check_all.py --stage asset|wire|done|sync|all
+인자 없이 부르면 기존 5분 점검 묶음 그대로 돈다."""
 import json
 import sys, os, subprocess, sys, datetime, time, urllib.request
 from pathlib import Path
@@ -94,6 +99,98 @@ def run(args):
     except Exception as e:
         return {'error': type(e).__name__}
 
+
+# ── 261225-GATE-REGISTRY + 261225-GATE-HUB-ROUTER: 게이트 정본 매핑·단일 입구 ──
+# 지우 님 지시(2026-12-25 12:58): 새 파일(GATE_REGISTRY.json / gate_hub.py)을 만들지 말고
+# 기존 hq_check_all.py 안에 흡수한다. 범주별 정본 1개만 두고, 중복·호출자 0건 안내는
+# 경고 전용(WARN, rc=0) — 어떤 작업도 막지 않는다.
+GATE_STAGES = {
+    'asset': {'canonical': 'policy_gate.py', 'cmd': ['policy_gate.py'],
+              'desc': '자산·정책 게이트 (ASSET/RTC/모듈성/잔재)'},
+    'wire': {'canonical': 'core_real_consumer_gate.py', 'cmd': ['core_real_consumer_gate.py'],
+             'desc': '핵심 6코어 실소비 AST 결속 게이트'},
+    'done': {'canonical': 'done_exit_hard_gate.py', 'cmd': ['done_exit_hard_gate.py', '--smoke-test'],
+             'desc': '완료 출구 하드 게이트 스모크(실제 완료 심사는 queue_board.py done 이 호출)'},
+    'sync': {'canonical': 'gemini_box_sync.sh', 'cmd': ['gemini_box_sync.sh'],
+             'desc': '제미나이_함 드라이브→NAS 동기화'},
+    'all': {'canonical': 'run_all_gates.py', 'cmd': ['run_all_gates.py'],
+            'desc': '중앙 품질 관문 8계층'},
+}
+
+# 다음 정리 후보 — 2026-12-25 실측(스크립트·systemd·crontab·대시보드 901파일 참조 스캔).
+# 호출자 0건이지만 지우지 않는다. WARN 전용 안내(rc=0).
+GATE_ORPHAN_CANDIDATES = [
+    ('error_immunity_gate.py', '오류 면역 표준 모듈 — run_all_gates L7·state error_immunity 와 겹침 후보'),
+    ('load15_gate.sh', 'load5 부하 게이트 — load_gate.sh 와 중복 후보'),
+    ('prework_gate.py', '선작업 대기 시에만 워커 깨우기 — hermes_prework_guard.py 와 중복 후보'),
+    ('ssot_symlink_audit.py', 'SSOT 심링크 드리프트 검증 — 호출자 0'),
+    ('state_db_health_check.py', 'state.db 건강 검사 — 호출자 0'),
+]
+# 기능이 겹치는 쌍/묶음 — 정리 전 사람이 판단한다(WARN 전용).
+GATE_DUPLICATE_NOTES = [
+    'load_gate.py ↔ load_gate.sh: 부하 4밴드 모델을 두 벌로 관리(둘 다 호출자 있음)',
+    'core_mesh_check.py ↔ core_real_consumer_gate.py: 전자는 후자 JSON을 읽는 상위 점검(중복 아님, 키 불일치 주의)',
+    'timer_guard.py ↔ timer_override_check.py: 전자는 타이머 꺼짐, 후자는 override.conf 깨짐(역할 다름)',
+    'backup_gate.py ↔ backup_window_gate.sh: 전자는 백업 존재 확인, 후자는 실행 시간창(역할 다름)',
+]
+
+
+def _gate_list():
+    print('GATE_STAGES (정본 매핑 — 새 파일 0개, hq_check_all.py 내부 딕셔너리)')
+    print('%-6s %-28s %-5s %s' % ('stage', 'canonical', 'exists', 'desc'))
+    for st, info in GATE_STAGES.items():
+        p = os.path.join(S, info['canonical'])
+        print('%-6s %-28s %-5s %s' % (st, info['canonical'], 'Y' if os.path.exists(p) else 'N', info['desc']))
+    print('')
+    print('[WARN·경고 전용 rc=0] 호출자 0건 정리 후보 %d개 (삭제 아님, 다음 정리 때 판단):' % len(GATE_ORPHAN_CANDIDATES))
+    for name, why in GATE_ORPHAN_CANDIDATES:
+        print('  WARN orphan_candidate %-28s %s' % (name, why))
+    print('')
+    print('[WARN·경고 전용 rc=0] 중복·역할 구분 메모:')
+    for n in GATE_DUPLICATE_NOTES:
+        print('  WARN dup_note %s' % n)
+    return 0
+
+
+def _gate_stage(stage):
+    if stage not in GATE_STAGES:
+        print('알 수 없는 stage=%r — 사용 가능: %s' % (stage, ', '.join(GATE_STAGES)))
+        return 2
+    info = GATE_STAGES[stage]
+    path = os.path.join(S, info['canonical'])
+    if not os.path.exists(path):
+        print('WARN GATE_STAGE_MISSING stage=%s canonical=%s' % (stage, info['canonical']))
+        return 1
+    cmd = ([path] if path.endswith('.sh') else [sys.executable, path]) + info['cmd'][1:]
+    try:
+        r = subprocess.run(cmd, cwd=S, capture_output=True, text=True, timeout=600)
+        if r.stdout:
+            print(r.stdout.rstrip())
+        if r.stderr:
+            print(r.stderr.rstrip(), file=sys.stderr)
+        rc = r.returncode
+    except Exception as e:
+        print('WARN GATE_STAGE_ERROR stage=%s %s: %s' % (stage, type(e).__name__, e))
+        rc = 1
+    print(json.dumps({'gate_stage': stage, 'canonical': info['canonical'], 'rc': rc}, ensure_ascii=False))
+    return rc
+
+
+def _gate_cli(argv):
+    """--list / --stage <asset|wire|done|sync|all> 단일 입구. 해당 없으면 None."""
+    if '--list' in argv:
+        return _gate_list()
+    if '--stage' in argv:
+        i = argv.index('--stage')
+        stage = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith('--') else 'all'
+        return _gate_stage(stage)
+    return None
+
+
+# --list/--stage 가 있을 때만 단일 입구로 분기한다(평소 무인자 5분 묶음은 그대로).
+# hq_guard_lint 의 `if __name__ == '__main__':` 가드 탐지에 걸리지 않게 조건을 한 줄에 붙인다.
+if __name__ == '__main__' and ('--list' in sys.argv[1:] or '--stage' in sys.argv[1:]):
+    sys.exit(_gate_cli(sys.argv[1:]) or 0)
 
 
 def check_pending_debates_ntfy():

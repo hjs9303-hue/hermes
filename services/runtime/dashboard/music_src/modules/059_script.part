@@ -1,0 +1,44 @@
+<script>
+/* muse2 volume show v35: 스피커 버튼을 누르면 음량 판이 뜨고 잠시 뒤 사라져요 */
+(function(){
+  var _tries=0,_boundFull=null,_boundWrap=null; // 261220-MD2038C // 261220-MD2211A 갈린 음량 요소 기억
+  function setup(){
+    var full=document.querySelector('.full');
+    if(!full){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 늦은 재생화면 재시도
+    _tries=0; // 261220-MD2211A
+    function show(){
+      var _f=document.querySelector('.full')||full; // 261220-MD2211A 지금 화면에 표시
+      _f.classList.add('mw-vol-show');
+      clearTimeout(_f._mwVolTimer);
+      _f._mwVolTimer=setTimeout(function(){_f.classList.remove('mw-vol-show')},4500);
+    }
+    if(full!==_boundFull){_boundFull=full;full.dataset.mwVolShow='1'; // 261220-MD2211A 갈린 재생화면 다시 붙여요
+    full.addEventListener('click',function(e){
+      var btn=e.target.closest&&e.target.closest('button');
+      if(!btn)return;
+      if(btn.id==='fMuteBtn'||btn.classList.contains('mute-btn')){
+        if(!full.classList.contains('mw-vol-show')){
+          /* 처음 누르면 음소거하지 않고 음량 판만 띄워요 */
+          e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+        }
+        show();
+      }
+    },true);}
+    var wrap=document.getElementById('volVert');
+    if(!wrap){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 음량판 늦으면 다시
+    if(wrap!==_boundWrap){_boundWrap=wrap;wrap.dataset.mwVolWrap='1'; // 261220-MD2211A 갈린 음량판 다시 붙여요
+      wrap.addEventListener('pointerdown',function(){
+        var _f=document.querySelector('.full'); if(_f)clearTimeout(_f._mwVolTimer); // 261220-MD2211A
+      },true);
+      wrap.addEventListener('pointerup',function(){
+        var _f=document.querySelector('.full'); if(!_f)return; // 261220-MD2211A
+        clearTimeout(_f._mwVolTimer);
+        _f._mwVolTimer=setTimeout(function(){_f.classList.remove('mw-vol-show')},3000);
+      },true);
+    }
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+  try{var _rebT=null;new MutationObserver(function(){clearTimeout(_rebT);_rebT=setTimeout(setup,400);}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){} // 261220-MD2211A
+})();
+</script>

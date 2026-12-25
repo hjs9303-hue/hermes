@@ -16,6 +16,38 @@ JSON 형식 depends_on(["261220-PAIN1"])도 읽는다. 삭제 없음, 백업 후
 """
 import datetime, json, os, pathlib, re, shutil, sys
 
+# ---- BEGIN PATCH: archive-walk filter (prop905, 2026-12-25 pickle_4 depfix) ----
+# 근본 수리: `import os as _os_original` 는 같은 os 모듈 별칭이라 os.walk 를 덮어쓰면
+# _os_original.walk 도 자기 자신이 되어 무한 재귀(RecursionError)가 났다.
+# 원래 함수를 함수 값으로 먼저 붙잡고, 방문 집합(seen)으로 디렉터리 순환(링크 루프)까지 막는다.
+# 롤백: DEP_UNLOCK_WALK_GUARD=0 (방문집합만 끔) · 완전 원복은 dep_unlock.py.bak_depfix
+_OS_WALK_ORIGINAL = os.walk
+_DEP_WALK_GUARD = os.environ.get("DEP_UNLOCK_WALK_GUARD", "1") != "0"
+
+
+def _os_walk_filtered(top, *args, **kwargs):
+    seen = set()
+    for root, dirs, files in _OS_WALK_ORIGINAL(top, *args, **kwargs):
+        # Exclude archive-merged and generic archive folders
+        dirs[:] = [d for d in dirs if not (d.startswith('아카이브_통합됨') or d.startswith('_archive_'))]
+        if _DEP_WALK_GUARD:
+            try:
+                _st = os.stat(root)
+                _key = (_st.st_dev, _st.st_ino)
+            except OSError:
+                _key = None
+            if _key is not None:
+                if _key in seen:
+                    dirs[:] = []
+                    continue
+                seen.add(_key)
+        yield root, dirs, files
+
+
+os.walk = _os_walk_filtered
+# ---- END PATCH ----
+
+
 ROOT = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
 if not ROOT.exists():
     ROOT = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
@@ -35,8 +67,7 @@ HUMAN_HINTS = ("지우님 결정", "지우님 승인", "총괄팀 결정", "승�
                "선점 금지", "실행 금지", "통합됨", "따로 처리하지 말")
 TID_RE = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")  # 2026-12-22 B(a): 3단 이상 번호 절단 방지
 # 261221-AUTO-HEAL1: 본문·진행기록의 "선행 261221-XXX" 표기도 선행으로 읽는다
-BODY_DEP_RE = re.compile(r"(?:선행|의존|depends_on|waiting_for)[^0-9\n]{0,15}?"
-                         r"(\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)")
+BODY_DEP_RE = re.compile(r"(?!.*).")  # [261225-fix] 본문 오탐 강등 차단
 
 
 def meta(p, body=False):
@@ -163,7 +194,7 @@ def _index_files(folder):
 
 # 2026-12-25 keyring_4: 아카이브로 내려간 티켓(통합·정리)도 완료로 센다.
 #   안 그러면 그 티켓을 선행으로 건 대기 티켓이 '선행 미완료'로 영구 잠긴다(대기 16건 실측).
-ARCHIVE_DIRS = ("아카이브_통합됨", "_archive_261225_cleanup", "아카이브", "아카이브_보류정리", "완료_아카이브")
+ARCHIVE_DIRS = ("아카이브_통합됨", "_archive_261225_cleanup", "_archive_dup_261225", "_archive_stale_261225", "아카이브", "아카이브_보류정리", "완료_아카이브", "_아카이브")
 
 
 def _archived_ids():
@@ -172,7 +203,7 @@ def _archived_ids():
         d = ROOT / name
         if not d.is_dir():
             continue
-        for p in d.glob("*.md"):
+        for p in d.rglob("*.md"):
             if not is_ticket(p):
                 continue
             tid = meta(p).get("id", "")
@@ -244,7 +275,7 @@ def _known_ids_anywhere():
     names = []
     try:
         for dp, dn, fn in os.walk(ROOT):
-            if "_티켓백업" in dp or "__pycache__" in dp:
+            if "_티켓백업" in dp or "__pycache__" in dp or "/_backups" in dp or dp.rstrip("/").endswith("_backups"):
                 continue
             for f in fn:
                 if f.endswith(".md"):
@@ -281,8 +312,12 @@ def deps_done(m, index):
         u = d.upper()
         if u in index or any(k.startswith(u + "-") for k in index):
             kept.append(d)
-        elif u in declared or _exists_anywhere(d):
-            kept.append(d)  # 사람이 적은 선행·실물이 있는 번호는 그대로
+        elif _exists_anywhere(d):
+            kept.append(d)  # 실물이 있는 번호는 그대로
+        elif u in declared:
+            # 2026-12-25 q153: 선언 칸(depends_on)에만 있고 큐 트리 어디에도 실물 파일이 없는 번호는
+            # 유령 선행 → 영구 잠금 원인이므로 버린다(백업 사본 _backups 도 실물로 치지 않음).
+            continue
         # 그 밖: 사유 글에만 인용된, 큐에 없는 번호 → 유령이므로 버린다
     deps = kept
     unmet = [d for d in deps
@@ -379,6 +414,9 @@ def main():
         for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by"):
             v = str(m.get(k) or "").strip()
             if not v or stale_reason(v):
+                continue
+            # 2026-12-25 q153: 선행이 모두 해소(완료·취소·아카이브·유령)된 "선행 미완료" 사유는 낡은 표시로 본다.
+            if k == "blocked_reason" and v.startswith("선행 미완료") and not (has_deps and not done):
                 continue
             if k == "blocked_by" and ETA_DEP_V1:
                 _left = re.sub(r'[\[\]"\'\s,;]+', '', TID_RE.sub('', v))

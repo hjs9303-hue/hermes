@@ -130,20 +130,40 @@ def violations(per_file):
     return out
 
 
+def _waiter_claimable(row, conflict_blocked):
+    """앞선 대기 티켓이 지금 실제로 잡힐 수 있는가 (작업판순서차단-1).
+
+    ready=false·담당 지정(owner가 any/빈값이 아님)·다른 파일 점유 충돌이면
+    지금은 못 잡는 머리라 뒤 티켓을 묶지 않는다. 잡을 수 있는 앞 티켓이
+    하나라도 있으면 공정 순서를 그대로 지킨다.
+    """
+    owner = str(row.get("owner") or "").strip().lower()
+    return (bool(row.get("ready"))
+            and owner in ("", "any", "미정", "none", "null")
+            and row["id"] not in conflict_blocked)
+
+
 def check_ticket(per_file, ticket_id):
     """티켓의 파일별 대기 위치와 선점 가능 여부."""
+    # 어느 파일에서든 점유자와 겹치는 대기 티켓은 지금 선점 불가다.
+    conflict_blocked = set()
+    for info in per_file.values():
+        if info["holders"]:
+            conflict_blocked |= {w["id"] for w in info["waiters"]}
     results = []
     for base, info in sorted(per_file.items()):
         ids = [w["id"] for w in info["waiters"]]
         if ticket_id in ids:
             pos = ids.index(ticket_id)
+            ahead_claimable = [w["id"] for w in info["waiters"][:pos]
+                               if _waiter_claimable(w, conflict_blocked)]
             results.append({
                 "file": base, "position": pos,
                 "waiters": ids,
                 "holders": [h["id"] for h in info["holders"]],
-                "can_claim": pos == 0 and not info["holders"],
+                "can_claim": not info["holders"] and not ahead_claimable,
                 "blocked_by": ([h["id"] for h in info["holders"]]
-                               or ids[:pos]),
+                               or ahead_claimable),
             })
         elif ticket_id in [h["id"] for h in info["holders"]]:
             results.append({"file": base, "position": -1, "holding": True,
@@ -211,7 +231,31 @@ def selftest():
         assert "동시점유" in kinds, kinds
         assert "새치기 의심" in kinds, kinds
         assert check_ticket(pf, "T-EARLY")[0]["can_claim"] is False
-    print("selftest OK: 공정순서·선점판정·동시점유/새치기 탐지 3건 통과")
+    # 작업판순서차단-1 합성 3건: 막힌 머리 뒤 통과 / 잡을수있는 앞 차단 / 점유 차단
+    def _row(tid, ready=True, owner="any"):
+        return {"id": tid, "owner": owner, "claimed_by": "", "claimed_at": "",
+                "prio": 1, "ready": ready, "created": "2026-12-25", "stage": "",
+                "folder": "대기"}
+    pf = {"queue_board.py": {"holders": [], "waiters": [
+        _row("T-HEAD-BLOCKED", ready=False), _row("T-BEHIND")]}}
+    assert check_ticket(pf, "T-BEHIND")[0]["can_claim"] is True
+    pf = {"queue_board.py": {"holders": [], "waiters": [
+        _row("T-HEAD-OWNER", owner="keyring_4"), _row("T-BEHIND")]}}
+    assert check_ticket(pf, "T-BEHIND")[0]["can_claim"] is True
+    pf = {"queue_board.py": {"holders": [], "waiters": [
+        _row("T-HEAD-READY"), _row("T-BEHIND")]}}
+    r = check_ticket(pf, "T-BEHIND")[0]
+    assert r["can_claim"] is False and r["blocked_by"] == ["T-HEAD-READY"], r
+    pf = {"queue_board.py": {"holders": [_row("T-HOLDER")],
+                             "waiters": [_row("T-BEHIND")]}}
+    assert check_ticket(pf, "T-BEHIND")[0]["can_claim"] is False
+    # 다른 파일 점유로 막힌 머리는 뒤를 묶지 않는다
+    pf = {"queue_board.py": {"holders": [], "waiters": [
+              _row("T-HEAD-CONFLICT"), _row("T-BEHIND")]},
+          "policy_gate.py": {"holders": [_row("T-HOLDER")],
+                             "waiters": [_row("T-HEAD-CONFLICT")]}}
+    assert check_ticket(pf, "T-BEHIND")[0]["can_claim"] is True
+    print("selftest OK: 공정순서·선점판정·동시점유/새치기 탐지 3건 + 순서차단 합성 5건 통과")
     return 0
 
 

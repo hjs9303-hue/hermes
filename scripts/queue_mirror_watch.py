@@ -55,6 +55,11 @@ def main():
     # 큐에 쌓인 이벤트마다 전량 check 를 다시 돌렸다. 버리지 말고
     # 디바운스: 0.3초 조용해질 때까지(최대 2초) 모아 한 번만 대조한다.
     import os, select
+    # 261225 rx261225: 이벤트 폭주 때 1초 체크(3,765티켓)를 2~3초 간격으로 연달아 돌던 것 완화 — 최소 10초 간격.
+    #   (inotify 이벤트는 파이프에 버퍼링되고 다음 대조가 전체 상태를 다시 보므로 10초 늦어도 결과는 같다)
+    #   롤백: QUEUE_MIRROR_COOLDOWN=0 또는 파일 복원 + 서비스 재시작
+    _cooldown = float(os.environ.get("QUEUE_MIRROR_COOLDOWN", "10") or 0)
+    _last_reconcile = 0.0
     fd = proc.stdout.fileno()
     while True:
         r, _, _ = select.select([fd], [], [], 30)
@@ -68,7 +73,12 @@ def main():
             if not r or not os.read(fd, 65536):
                 break
         try:
+            if _cooldown > 0:
+                _wait = _cooldown - (time.time() - _last_reconcile)
+                if _wait > 0:
+                    time.sleep(_wait)
             n = reconcile_once()
+            _last_reconcile = time.time()
             if n:
                 with open(LOG, "a", encoding="utf-8") as fh:
                     fh.write(f"{time.strftime('%F %T')} fixed={n}\n")

@@ -1,0 +1,62 @@
+<script>
+/* muse2 volume snap v21: 0·25·50·75·100에 자석처럼 붙고 진동으로 알려요 */
+(function(){
+  function setup(){
+    var track=document.getElementById('volVertTrack');
+    var wrap=document.getElementById('volVert');
+    if(!track||track.dataset.mwSnap)return;
+    track.dataset.mwSnap='1';
+    var dragging=false,lastSnap=-1;
+    function setVol(ratio,snapped){
+      ratio=Math.max(0,Math.min(1,ratio));
+      var fill=document.getElementById('volVertFill');
+      var thumb=document.getElementById('volVertThumb');
+      if(fill)fill.style.height=(ratio*100)+'%';
+      if(thumb)thumb.style.bottom=(ratio*100)+'%';
+      ['aud','audB'].forEach(function(id){
+        var a=document.getElementById(id);
+        if(a){a.volume=ratio;if(ratio>0)a.muted=false;}
+      });
+      var slider=document.getElementById('mVolSlider');
+      if(slider)slider.value=Math.round(ratio*100);
+      try{localStorage.setItem('mw_vol',String(ratio))}catch(e){}
+      if(wrap)wrap.classList.toggle('mw-vol-snap',snapped);
+      if(snapped&&lastSnap!==ratio){
+        lastSnap=ratio;
+        if(navigator.vibrate)navigator.vibrate(12);
+      }
+      if(!snapped)lastSnap=-1;
+    }
+    function fromEvent(e){
+      var r=track.getBoundingClientRect();
+      var ratio=1-(e.clientY-r.top)/r.height;
+      var steps=[0,.25,.5,.75,1];
+      var snapped=false;
+      for(var i=0;i<steps.length;i++){
+        if(Math.abs(ratio-steps[i])<.045){ratio=steps[i];snapped=true;break;}
+      }
+      setVol(ratio,snapped);
+    }
+    track.addEventListener('pointerdown',function(e){
+      dragging=true;
+      try{track.setPointerCapture(e.pointerId)}catch(err){}
+      fromEvent(e);
+      e.preventDefault();e.stopPropagation();
+    },true);
+    track.addEventListener('pointermove',function(e){
+      if(!dragging)return;
+      fromEvent(e);
+      e.preventDefault();e.stopPropagation();
+    },true);
+    ['pointerup','pointercancel'].forEach(function(type){
+      track.addEventListener(type,function(){
+        dragging=false;
+        if(wrap)wrap.classList.remove('mw-vol-snap');
+      },true);
+    });
+  }
+  var _mwTries=0;function _mwRetry(){setup();if(_mwTries++<20)setTimeout(_mwRetry,500);} // 261220-MD2048B 늦은 요소 재시도, 중복은 표시로 막아요
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_mwRetry);
+  else _mwRetry();
+})();
+</script>

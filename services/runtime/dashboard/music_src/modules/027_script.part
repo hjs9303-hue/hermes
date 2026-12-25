@@ -1,0 +1,5 @@
+<script>
+if (typeof likes !== 'undefined' && Array.isArray(likes) && likes.length > 60) { // 261220-MD2038G 모양 깨져도 안 죽어요
+    likes = likes.slice(0, 60);
+}
+</script>

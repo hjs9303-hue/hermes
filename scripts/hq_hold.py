@@ -162,12 +162,14 @@ def main():
     t = open(p, encoding='utf-8').read()
     _miss = _hold.missing(t, reason=a.reason, decision_owner=a.decision_owner,
                           resume_after=a.resume_after)
+    _esc_auto = ''  # 261225-STAGE3: 자동 채움은 decision_owner 대신 escalated_to 로 분리
     if _miss:
         # 2026-12-14 지우님: "조건때문에 일이 ... 종료되지 못하게 해줘"
         # 세 칸이 비었다고 보류를 막지 않는다. 아는 값으로 채우고 넘긴다.
         _av, _filled = _hold.autofill(t, reason=a.reason,
                                       decision_owner=a.decision_owner,
                                       resume_after=a.resume_after)
+        _esc_auto = _av.get('escalated_to') or ''
         if not a.decision_owner:
             a.decision_owner = _av.get('decision_owner') or ''
         if not a.resume_after:
@@ -202,7 +204,8 @@ def main():
         t2 = re.sub(r'^---\n', '---\n' + _cond, t2, count=1, flags=re.M)
     t2 = _hold.apply_fields(t2, reason=_hv['blocked_reason'],
                             decision_owner=_hv['decision_owner'],
-                            resume_after=_hv['resume_after'])
+                            resume_after=_hv['resume_after'],
+                            escalated_to=_esc_auto)
     _conds = []
     if a.depends_on:
         _conds.append('선행 티켓 완료: %s' % a.depends_on)
@@ -213,8 +216,10 @@ def main():
     t2 += ('\n## ⛔ 막힘·대기 (hq_hold · %s)\n- 이유: %s\n- 결정할 사람: %s\n- 다시 시작할 날짜: %s\n'
            '- 재개 조건: %s\n'
            '- 재개 조건이 풀리면 감독관이 자동으로 `대기/` 로 되돌린다(상태 기반).\n'
-           % (now, _hv['blocked_reason'], _hv['decision_owner'], _hv['resume_after'],
+           % (now, _hv['blocked_reason'], _hv['decision_owner'] or '-', _hv['resume_after'],
               (' · '.join(_conds) if _conds else '시간(안전망)만 — 원인을 적어 두면 더 정확히 풀린다')))
+    if _esc_auto:
+        t2 += '- 에스컬레이션: %s\n' % _esc_auto
 
     shutil.copy2(p, p + '.bak_hold')
     _dst = os.path.join(Q, '대기', os.path.basename(p))  # 보류 폐지

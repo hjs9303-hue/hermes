@@ -1,2 +1,1 @@
-#!/bin/bash
-exec /home/fred9303/.hermes/hermes-agent/.venv/bin/python /home/fred9303/.hermes/profiles/jiwoo_hermes_bot/scripts/investment/investment_replay_runner.py "$@"
+_archive/2026-12/spoonfeed_261225/run_replay.sh

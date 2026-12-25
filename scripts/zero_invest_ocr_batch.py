@@ -489,7 +489,7 @@ def run():
 
     elapsed = time.monotonic() - t0
     try:
-        load1 = os.getloadavg()[0]
+        load1 = os.getloadavg()[1]  # 261225 LEGACY-RELIC: load5 정본
     except Exception:
         load1 = -1
     print("OCR_BATCH_V2 | " + " ".join(f"{k}={v}" for k, v in stats.items()) +

@@ -37,13 +37,25 @@ def summarize_folder(target):
     return sum(len(v) for v in groups.values()), groups
 
 
+def _qdb_counts():
+    try:
+        _sdir = str(Path(__file__).resolve().parent)
+        if _sdir not in sys.path:
+            sys.path.insert(0, _sdir)
+        import qdb_query
+        return qdb_query.counts_all()
+    except Exception:
+        return {}
+
+
 def sync_status_doc():
     now = datetime.now().strftime("%Y-%m-%d %H:%M KST")
     counts = {}
     all_groups = {}
+    qdb_c = _qdb_counts()
     for fo in ("대기", "진행중", "보류", "제안함"):
         cnt, gr = summarize_folder(fo)
-        counts[fo] = cnt
+        counts[fo] = int(qdb_c.get(fo, 0)) if qdb_c else cnt
         all_groups[fo] = gr
     lines = [
         "# 01. 프로젝트별 작업 현황 (0토큰 자동 갱신)",
@@ -198,8 +210,10 @@ def integrated_morning_brief():
     """07:59 훅 진입점: 프로젝트·유튜브·교훈을 0토큰 1파일로 합쳐 최신_작업현황_구조에 갱신한다."""
     now=datetime.now().strftime("%Y-%m-%d %H:%M KST")
     counts={}; groups={}
+    qdb_c = _qdb_counts()
     for fo in ("대기","진행중","보류","제안함"):
-        counts[fo],groups[fo]=summarize_folder(fo)
+        cnt, groups[fo] = summarize_folder(fo)
+        counts[fo] = int(qdb_c.get(fo, 0)) if qdb_c else cnt
     lines=["# 04. 아침 브리핑 통합 집계 (0토큰 자동 갱신)","",f"- 갱신 시각: {now}",f"- 프로젝트: 대기 {counts['대기']}건 · 진행중 {counts['진행중']}건 · 보류 {counts['보류']}건 · 제안함 {counts['제안함']}건",f"- {morning_brief()}",""]
     if brief_v2_enabled():
         try:

@@ -14,17 +14,35 @@ for u in ["restic-backup-share","important-data-backup","hermes-weekly-backup","
     conf = UNIT/f"{u}.service.d/dawn-only.conf"
     t = conf.read_text() if conf.exists() else ""
     check(f"재시도창 {u}", "backup_window_gate.sh 2-11" in t)
-# 2) Persistent
+# 2) Persistent (261225-P1-TIMER-CRON-UNIFY: 허브 흡수로 타이머 유닛을 backups 로 옮긴 경우 hub 등록으로 대체 확인)
+_hub_txt = ""
+for _hp in ("timer_hub_core038.py", "timer_hub_27.py", "timer_hub_37.py"):
+    try:
+        _hub_txt += (HOME / ".hermes/scripts" / _hp).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        pass
 for u in ["restic-backup-share","important-data-backup","hermes-weekly-backup","capacity-guard"]:
-    t = (UNIT/f"{u}.timer").read_text() if (UNIT/f"{u}.timer").exists() else ""
-    check(f"Persistent {u}", "Persistent=true" in t)
+    _tp = UNIT/f"{u}.timer"
+    if _tp.exists():
+        t = _tp.read_text()
+        check(f"Persistent {u}", "Persistent=true" in t)
+    else:
+        _absorbed = f'"{u}"' in _hub_txt
+        check(f"Persistent {u}", _absorbed, "timer→hub" if _absorbed else "timer missing & not in hub")
 # 3) 죽은 cron 없음
 cron = subprocess.run(["crontab","-l"], capture_output=True, text=True, timeout=60).stdout
 check("죽은 cron news_impact 없음", "news_impact_alerter.py >>" not in cron.replace("#","",0) or
       all(l.strip().startswith("#") for l in cron.splitlines() if "news_impact_alerter" in l))
 check("auto_coord 09:30 경합 없음", "*/30 * * * * /usr/bin/python3 /home/fred9303/.hermes/scripts/auto_coord.py" not in cron)
-# 4) cron 백업 알림 래퍼 연결
-check("cron 백업 알림 래퍼", cron.count("run_with_alert.sh") >= 5, f"count={cron.count('run_with_alert.sh')}")
+# 4) cron 백업 알림 래퍼 연결 (261225 TIMER-CRON-UNIFY: 크론→timer_hub_core038 daily 로 이관된 몫도 합산)
+_wrap_cnt = cron.count("run_with_alert.sh")
+try:
+    _h38_txt = (HOME / ".hermes/scripts/timer_hub_core038.py").read_text(encoding="utf-8", errors="ignore")
+    if "261225-P1-TIMER-CRON-UNIFY" in _h38_txt:
+        _wrap_cnt += _h38_txt.count("run_with_alert.sh")
+except OSError:
+    pass
+check("cron 백업 알림 래퍼", _wrap_cnt >= 5, f"count={_wrap_cnt}(cron+hub)")
 # 5) Kuma 상태 신선도 (10분 이내 갱신)
 st = HOME/".hermes/state/kuma_team_alert.json"
 age = time.time() - st.stat().st_mtime if st.exists() else 99999
@@ -32,15 +50,35 @@ check("Kuma 감시 생존", age < 600, f"age={int(age)}s")
 # 6) restic 공유 최근 스냅샷 48시간 이내 (로그 BACKUP OK 기준)
 def log_age_days(log, pat):
     p = HOME/".hermes/logs"/log
-    try: lines = p.read_text(errors="ignore").splitlines()
-    except OSError: return None
-    for l in reversed(lines):
+    # 261225-P1-QUEUE-TRANSITION-LOOP-FIX: 일일 로그회전으로 현재 로그가 비거나 지워졌을 때
+    # 회전본(.1, .1.gz, .2.gz...)까지 뒤져 마지막 성공 기록을 찾는다.
+    import gzip
+    def _read(cand):
+        try:
+            if str(cand).endswith(".gz"):
+                with gzip.open(cand, "rt", errors="ignore") as fh:
+                    return fh.read().splitlines()
+            return cand.read_text(errors="ignore").splitlines()
+        except OSError:
+            return []
+    lines = []
+    try:
+        lines = p.read_text(errors="ignore").splitlines()
+    except OSError:
+        lines = []
+    if not any(re.search(pat, l) for l in lines):
+        cands = sorted((HOME/".hermes/logs").glob(p.name+".*"), key=lambda x: x.name)
+        for c in cands:
+            lines += _read(c)
+    best = None
+    for l in lines:
         if re.search(pat, l):
             m = re.match(r"(\d{4}-\d{2}-\d{2})", l)
             if m:
                 d = datetime.date.fromisoformat(m.group(1))
-                return (datetime.date.today() - d).days
-    return None
+                if best is None or d > best:
+                    best = d
+    return (datetime.date.today() - best).days if best else None
 d = log_age_days("restic_backup_share.log", r"BACKUP OK")
 check("restic 공유 2일 이내 성공", d is not None and d <= 2, f"days={d}")
 d = log_age_days("offsite_backup.log", r"offsite ok")
@@ -60,7 +98,9 @@ _hub_ok = False
 try:
     _hub = (HOME/".hermes/scripts/timer_hub_27.py").read_text(encoding="utf-8", errors="ignore")
     _zr = subprocess.run(["systemctl","--user","is-enabled","zero-routines.timer"], capture_output=True, text=True, timeout=60).stdout.strip()
-    _hub_ok = ('"auth-backup-encrypted"' in _hub) and (_zr == "enabled")
+    # 261225-P1-TIMER-CRON-UNIFY: zero-routines 는 timer-hub-core038-15m 이 실행한다(state-heal 흡수).
+    _h38 = subprocess.run(["systemctl","--user","is-enabled","timer-hub-core038-15m.timer"], capture_output=True, text=True, timeout=60).stdout.strip()
+    _hub_ok = ('"auth-backup-encrypted"' in _hub) and (_zr == "enabled" or _h38 == "enabled")
 except OSError:
     pass
 check("인증 암호화 타이머", _state == "enabled" or _hub_ok, _state + (" +hub27(흡수)" if _hub_ok and _state != "enabled" else ""))

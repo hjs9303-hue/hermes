@@ -38,7 +38,7 @@ def _wait_file_reservations(root=None):
     둘이 선언한 묶음을 찾는다 (AA063 같은 파일 충돌 사전 예약 — 합치기 제안).
     머리말만 본다(본문 언급은 세지 않는다). 읽기 전용."""
     groups = collections.defaultdict(list)
-    _root = root or R
+    _root = root or '/home/fred9303/.hermes/local_queue/백로그_큐'
     for p in glob.glob(os.path.join(_root, '대기', '*.md')):
         name = os.path.basename(p)
         if '.bak' in name or name.startswith('.'):
@@ -187,9 +187,22 @@ def write_one_page_summary(R, rep, out_path=None):
             ah_exp = _ahs.get('expired_accounts') or []
             ah_cd = _ahs.get('cooldown_accounts') or []
         except Exception: pass
+        # 261223-85 큐 3원 SSOT: 상태요약_1장 숫자도 read_counts() 한 함수 출력만 적는다
+        _qc_ssot = None
+        if os.getenv("QUEUE_SSOT_VIEW_V1", "1") != "0":
+            try:
+                _qs = os.path.dirname(os.path.abspath(__file__))
+                if _qs not in sys.path:
+                    sys.path.insert(0, _qs)
+                from zr_modules import queue_ssot_view as _qsv
+                _rc = _qsv.read_counts(R)
+                _qc_ssot = {'대기': _rc['대기'], '진행중': _rc['진행중'],
+                            '보류': _rc['보류'], '제안함': _rc['제안함']}
+            except Exception:
+                _qc_ssot = None
         out = {'ts': now.isoformat(timespec='seconds'),
-               'load_1m': round(os.getloadavg()[0], 2),
-               'queue_counts': {'대기': rep['대기']['count'], '진행중': rep['진행중']['count'],
+               'load5': round(os.getloadavg()[1], 2),  # 261225 LEGACY-RELIC: load1->load5 정본
+               'queue_counts': _qc_ssot or {'대기': rep['대기']['count'], '진행중': rep['진행중']['count'],
                                 '보류': rep['보류']['count'], '제안함': len(rep['제안함'])},
                'active_workers': workers[:8], 'recent_done_1h': recent, 'nvidia_health': nv,
                'expired_accounts': ah_exp, 'cooldown_accounts': ah_cd}

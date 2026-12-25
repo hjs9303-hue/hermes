@@ -134,7 +134,10 @@ def _run(conn, args):
             continue
         text = build_summary(cur, day)
         if not text:
-            empty += 1
+            if day == date.today():
+                skipped += 1  # 261226: 00시대 --today 는 아직 수집 전(0건) — 실패로 보지 않는다
+            else:
+                empty += 1
             continue
         stamp = datetime.combine(day, datetime.min.time()).replace(hour=23) if day < date.today() else datetime.now()
         if args.force:

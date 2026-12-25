@@ -670,6 +670,10 @@ def _resolve_files(raw_list: list[str]) -> list[Path]:
 def _is_app_file(p: Path) -> bool:
     sp = str(p)
     if p.suffix.lower() in (".html", ".js", ".css"):
+        # 261225(완료게이트-1): *_src/template.html 은 빌드 전 원본 템플릿(인라인 <style> 다수)이라
+        # 앱 화면 파일이 아니다 — 음악앱 검사(인라인 style 과다)가 교번앱 완료를 막던 오탐 제거
+        if p.suffix.lower() == ".html" and p.name.lower() == "template.html" and "_src/" in sp.replace("\\", "/"):
+            return False
         return True
     # 261223-FIX-GATE-ERR1: 순수 데이터 JSON(/dashboard/data/*.json, static/data/*.json 등)은
     # ui_dynamic_gate.py 브라우저 차단 대상에서 제외(.html/.js/.css 변경 시에만 실행).
@@ -1000,6 +1004,111 @@ def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[b
 
 
 
+
+# ---------- 261225-자기개선-1: 오류수정(bugfix) 완료 시 오류면역 등록 강제 ----------
+IMMUNITY_JSON_PATH = HERMES / "state" / "error_immunity.json"
+_BUGFIX_INTENTS = ("bugfix", "bug_fix", "bug-fix", "bugfixes")
+_BUGFIX_TITLE_WORDS = ("버그 수정", "버그수정", "오류 수정", "오류수정", "버그 픽스", "bugfix")
+
+
+def _ticket_is_bugfix(meta):
+    """intent_type 우선(있으면 그것만 신뢰). 없을 때만 제목 단어로 좁게 추정."""
+    intent = str((meta or {}).get("intent_type") or "").strip().lower()
+    if intent:
+        return intent in _BUGFIX_INTENTS
+    title = str((meta or {}).get("title") or "")
+    return any(w in title for w in _BUGFIX_TITLE_WORDS)
+
+
+def _immunity_entries():
+    p = Path(os.environ.get("ERROR_IMMUNITY_JSON") or IMMUNITY_JSON_PATH)
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _immunity_entry_matches(e, tid, files, meta=None):
+    """항목이 이 티켓의 면역 등록인지: id 지목(ticket_id/immunity_id) 또는 modules=파일명."""
+    if not isinstance(e, dict):
+        return False
+    if not all(str(e.get(k) or "").strip() for k in ("root_cause", "gate", "test")):
+        return False
+    if meta:
+        want = str(meta.get("immunity_id") or "").strip()
+        if want and str(e.get("id") or "") == want:
+            return True
+    if tid:
+        if str(e.get("ticket_id") or e.get("ticket") or "") == tid:
+            return True
+        try:
+            if tid in json.dumps(e, ensure_ascii=False):
+                return True
+        except Exception:
+            pass
+    names = set()
+    for f in files or []:
+        try:
+            names.add(f.name.lower())
+        except Exception:
+            pass
+    mods = e.get("modules") or []
+    return any(str(m).strip().lower() in names for m in mods if str(m).strip())
+
+
+def check_immunity_for_bugfix(tid, meta, files, args=None):
+    """(ok, msgs). 오류수정 티켓은 error_immunity.json 에 근본원인·게이트·테스트가 등록돼야 닫힌다.
+    예외: 티켓 머리말 immunity_exempt: <사유> (기록 남김). 롤백: IMMUNITY_DONE_GATE_V1=0."""
+    if not _ticket_is_bugfix(meta):
+        return True, []
+    exempt = str((meta or {}).get("immunity_exempt") or "").strip()
+    if exempt and exempt.lower() not in ("none", "-", "없음"):
+        return True, [f"[GATE1 정보 · IMMUNITY_DONE_GATE_V1] 면역 예외(사유): {exempt[:160]}"]
+    entries = _immunity_entries()
+    for e in entries:
+        if _immunity_entry_matches(e, tid, files, meta):
+            return True, [f"[GATE1 통과 · IMMUNITY_DONE_GATE_V1] 오류면역 등록 확인: {e.get('id')}"]
+    return False, [
+        "[GATE1 차단 · IMMUNITY_DONE_GATE_V1] 오류 수정(bugfix) 티켓인데 error_immunity.json 에 "
+        "등록(근본원인·게이트·테스트)이 없습니다 — error_immunity_gate.py --record-json <5단계 JSON> "
+        "로 등록(항목에 ticket_id=<id> 또는 modules=<고친 파일명>) 후 다시 done 하세요. "
+        "면역 등록이 정말 필요 없으면 티켓 머리말에 immunity_exempt: <사유> 를 적으세요."
+    ]
+
+
+def run_immunity_selftest():
+    """합성시험: 등록 없음 거부 · 등록 있음 통과 · bugfix 아님 통과 · gate 빈 항목 거부."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        old = os.environ.get("ERROR_IMMUNITY_JSON")
+        try:
+            ip = Path(td) / "error_immunity.json"
+            os.environ["ERROR_IMMUNITY_JSON"] = str(ip)
+            fake = Path(td) / "some_script.py"
+            meta = {"id": "SYN-1", "title": "오류 수정 합성", "intent_type": "bugfix"}
+            ip.write_text("[]", encoding="utf-8")
+            no_reg_ok, _ = check_immunity_for_bugfix("SYN-1", meta, [fake])
+            ip.write_text(json.dumps([{"id": "ERR-SYN-01", "root_cause": "r", "gate": "g", "test": "t",
+                                       "modules": ["some_script.py"]}], ensure_ascii=False), encoding="utf-8")
+            reg_ok, _ = check_immunity_for_bugfix("SYN-1", meta, [fake])
+            notbug_ok, _ = check_immunity_for_bugfix("SYN-2", {"id": "SYN-2", "title": "기능 추가",
+                                                               "intent_type": "feature"}, [fake])
+            ip.write_text(json.dumps([{"id": "ERR-SYN-02", "root_cause": "r", "gate": "", "test": "t",
+                                       "modules": ["some_script.py"]}], ensure_ascii=False), encoding="utf-8")
+            empty_gate_ok, _ = check_immunity_for_bugfix("SYN-1", meta, [fake])
+            return {"no_reg_rejected": (not no_reg_ok), "registered_passes": bool(reg_ok),
+                    "non_bugfix_passes": bool(notbug_ok), "empty_gate_rejected": (not empty_gate_ok),
+                    "ok": (not no_reg_ok) and bool(reg_ok) and bool(notbug_ok) and (not empty_gate_ok)}
+        finally:
+            if old is None:
+                os.environ.pop("ERROR_IMMUNITY_JSON", None)
+            else:
+                os.environ["ERROR_IMMUNITY_JSON"] = old
+
+
 def check_exit_hard_gate(
     args,
     ticket_path: Path | None,
@@ -1082,6 +1191,31 @@ def check_exit_hard_gate(
                 failed = True
                 _record_gate_event("json_parse", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
                 msgs.append(f"[GATE1 차단] JSON 파싱 실패({fp.name}): {e}")
+
+    # 261224-ASSET-HARDGATE: 완료 출구에서 화면 HTML 자산 무결성(직전 정상본 대비 20%↓·필수 셀렉터·숨김 모달·문법) 차단
+    #   실제 훼손에만 차단 · 롤백(1초): ASSET_GATE_ENFORCE=0 · 정상 축소는 `policy_gate.py --asset-baseline-accept <파일>` 로 수용
+    if _flag_enabled("ASSET_GATE_ENFORCE"):
+        _asset_targets = [fp for fp in files
+                          if fp.suffix.lower() == ".html" and fp.exists()
+                          and fp.parent.resolve() == DASH.resolve()]
+        if _asset_targets:
+            try:
+                import policy_gate as _pg_asset
+                for _afp in _asset_targets:
+                    _ares = _pg_asset.asset_integrity_check_live_file(_afp.name)
+                    if _ares.get("status") == "fail":
+                        failed = True
+                        _record_gate_event("asset_integrity_gate", True, state_path=state_path,
+                                           bypass_log=bypass_log, ticket_path=ticket_path)
+                        msgs.append("[GATE1 차단 · ASSET_GATE] " + "; ".join(_ares.get("failures", [])[:4])
+                                    + " | 정상 축소면 `python3 policy_gate.py --asset-baseline-accept "
+                                    + _afp.name + "` 후 재시도 (롤백: ASSET_GATE_ENFORCE=0)")
+                    elif _ares.get("status") == "ok":
+                        _record_gate_event("asset_integrity_gate", False, state_path=state_path,
+                                           bypass_log=bypass_log, ticket_path=ticket_path)
+                        msgs.append(f"[GATE1 통과 · ASSET_GATE] {_afp.name}")
+            except Exception as _aex:
+                msgs.append(f"[GATE1 경고 · ASSET_GATE] 검사 오류({type(_aex).__name__}) — 차단하지 않음")
 
     # 안전밸브 1: 앱 코드 수정 시에만 8082 5대 앱 HTTP 200 확인 (5초 제한)
     if any(_is_app_file(fp) for fp in files):
@@ -1276,12 +1410,20 @@ def check_exit_hard_gate(
         for fp in app_files:
             s = str(fp).lower()
             matched = [rt for k, rt in route_map.items() if k in s]
-            routes.extend(matched or ['/'])
+            if not matched and s.endswith('.html'):
+                # 261225: 라우트 맵에 없는 대시보드 단독 HTML 페이지(예: monimo_modules_demo.html)는 자기 경로로 검사한다.
+                _bn = Path(str(fp)).name
+                if _bn and (DASH / _bn).is_file():
+                    matched = ['/' + _bn]
+            routes.extend(matched)
+        if not routes and app_files:
+            routes = ['/']  # 공통 css/js 만 바뀐 경우 기존처럼 홈으로 대체 검사
         routes = sorted(set(routes))[:3]
         dyn_py = Path(__file__).resolve().parent / 'ui_dynamic_gate.py'
         if dyn_py.exists():
             try:
-                dr = subprocess.run([sys.executable, str(dyn_py), *routes], capture_output=True, text=True, timeout=20)
+                _dyn_timeout = int(os.environ.get("UI_DYNAMIC_GATE_TIMEOUT", "90") or 90)
+                dr = subprocess.run([sys.executable, str(dyn_py), *routes], capture_output=True, text=True, timeout=_dyn_timeout)
                 r_str = ','.join(routes)
                 scan_out = None
                 try:
@@ -1315,7 +1457,7 @@ def check_exit_hard_gate(
             except subprocess.TimeoutExpired:
                 failed = True
                 _record_gate_event("ui_dynamic_gate", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
-                msgs.append('[GATE1 차단] ui_dynamic_gate 20초 타임아웃')
+                msgs.append(f'[GATE1 차단] ui_dynamic_gate {_dyn_timeout}초 타임아웃')
 
     # 261224-GATE-REPORT1: 보고서 파일 존재 확인만으로 완료되는 길 차단
     if _flag_enabled("REPORT_ONLY_GATE_V1"):
@@ -1325,6 +1467,22 @@ def check_exit_hard_gate(
             _record_gate_event("report_only_completion", True, state_path=state_path,
                                bypass_log=bypass_log, ticket_path=ticket_path)
         msgs.extend(_rep_msgs)
+
+    # 261225-자기개선-1: 오류수정(bugfix) 티켓은 오류면역 등록 없이 완료 불가
+    #   (기존 done 게이트·lesson_store 와 중복 아님 — error_immunity.json 기록 여부만 본다. 롤백 IMMUNITY_DONE_GATE_V1=0)
+    if _flag_enabled("IMMUNITY_DONE_GATE_V1"):
+        try:
+            _im_ok, _im_msgs = check_immunity_for_bugfix(tid, meta, files, args)
+            if not _im_ok:
+                failed = True
+                _record_gate_event("immunity_done_gate", True, state_path=state_path,
+                                   bypass_log=bypass_log, ticket_path=ticket_path)
+            else:
+                _record_gate_event("immunity_done_gate", False, state_path=state_path,
+                                   bypass_log=bypass_log, ticket_path=ticket_path)
+            msgs.extend(_im_msgs)
+        except Exception as _im_e:
+            msgs.append(f"[GATE1 경고] immunity_done_gate 예외: {_im_e}")
 
     return (not failed), msgs
 
@@ -1345,7 +1503,11 @@ def run_smoke_test() -> dict:
             args, tpath, {"id": "SMOKE-TEST", "claimed_by": "smoke"},
             bypass_log=tmp / "bypass.jsonl", state_path=tmp / "state.json",
         )
-        return {"ok": bool(ok), "msgs": msgs}
+        try:
+            _ims = run_immunity_selftest()
+        except Exception as _ime:
+            _ims = {"ok": False, "err": str(_ime)}
+        return {"ok": bool(ok) and bool(_ims.get("ok")), "msgs": msgs, "immunity_selftest": _ims}
 
 
 if __name__ == "__main__":
@@ -1356,6 +1518,10 @@ if __name__ == "__main__":
     _ensure_nas_mounted("/mnt/nas_10tb")
     import argparse
     import sys
+    if "--immunity-selftest" in sys.argv:
+        res = run_immunity_selftest()
+        print(json.dumps(res, ensure_ascii=False))
+        raise SystemExit(0 if res.get("ok") else 1)
     if "--smoke-test" in sys.argv:
         res = run_smoke_test()
         print(json.dumps(res, ensure_ascii=False, indent=2))

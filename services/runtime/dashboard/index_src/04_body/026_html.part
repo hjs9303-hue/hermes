@@ -1,0 +1,1087 @@
+
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">일하는 팀 현황</span>
+                    <div class="bots-actions" style="display:flex; gap:8px; align-items:center;">
+                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="loadTeamStatus">새로고침</button>
+                        <a href="/collab.html" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; text-decoration:none;">협업판</a>
+                        <span class="badge status-ok" id="bots-overall-badge">확인 중</span>
+                    </div>
+                </div>
+                <div style="font-size: 0.85rem; color: var(--text-sub); margin-bottom: 8px; line-height: 1.5;">
+                    지금 실제로 도는 피클·키링·뮤즈·헤르메스가 어느 백로그를 잡고 있는지 보여 줍니다. 게이트웨이는 하나로 묶어 한 줄로만 적습니다.
+                </div>
+                <div id="team-alert-strip" style="display:none; margin-bottom:10px; padding:9px 12px; border-radius:8px; background: rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); font-size:0.82rem; color:var(--text-body); line-height:1.5;"></div>
+                <div id="team-gateway-row" style="margin-bottom:10px; padding:9px 12px; border-radius:8px; background: rgba(56,189,248,0.07); border:1px solid rgba(56,189,248,0.22); font-size:0.8rem; color:var(--text-body); line-height:1.6;">
+                    공유 게이트웨이 상태를 확인하는 중…
+                </div>
+                <div id="team-grid" class="team-grid"><div class="muted">팀 상태를 불러오는 중…</div></div>
+            </div>
+
+            <!-- 백업 및 복원 상태 카드 -->
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">백업 및 복원 검증</span>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; background: var(--accent); color: #fff;" data-action="triggerAction" data-arg="backup_restore_drill"> 검증 실행</button>
+                        <span class="badge status-ok" id="ops-backup-status-badge-2">-</span>
+                    </div>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                    매일 새벽 자동 생성되는 운영(5434)·지식(5435) DB 덤프 및 NAS 거울 아카이브의 무결성을 실시간 점검합니다.
+                </div>
+                <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));">
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-time" style="font-size: 0.95rem;">-</div>
+                        <div class="metric-label">최근 덤프 시각</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-next" style="font-size: 0.95rem; color: var(--accent);">-</div>
+                        <div class="metric-label">다음 덤프 예정</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-5434">-</div>
+                        <div class="metric-label">5434 운영 DB</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-5435">-</div>
+                        <div class="metric-label">5435 지식 DB</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-num" id="ops-backup-drill" style="font-size: 0.95rem;">-</div>
+                        <div class="metric-label">모의훈련 결과</div>
+                    </div>
+                </div>
+                <div style="margin-top: 10px; padding: 10px 12px; background: rgba(255,255,255,0.03); border-radius: 8px; border: 1px solid var(--border); font-size: 0.8rem; line-height: 1.6; color: var(--text-sub);">
+                    <div>• <b>격리 실측 복원 검증:</b> <span id="ops-backup-proof" style="color: #10b981;">-</span></div>
+                    <div>• <b>자동 백업 주기:</b> 일일 DB 덤프(매일 04:00) | 전체 압축본(매주 일 03:00) | 정기 복구 모의훈련(매월 1일 02:00)</div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">브리핑 설정</span>
+                    <span class="badge">설정</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+                    모닝 브리핑 및 관심 종목, 발송 시각을 설정합니다.
+                </div>
+                <div>
+                    <button class="btn-action" style="padding: 8px 16px; font-size: 0.85rem;" data-act="switchTab" data-arg="tab-settings">설정 이동 →</button>
+                </div>
+            </div>
+
+            <!-- 파이프라인 가동 현황 (운영관리 이전) -->
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">파이프라인 현황</span>
+                    <span class="badge" id="pipeline-overall-badge">확인 중</span>
+                </div>
+                <div id="pipeline-grid" class="pipeline-grid team-grid"></div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">운영 로그 (최근 실제 기록)</span>
+                    <span class="badge">상태</span>
+                </div>
+                <div id="ops-alerts-list">
+                    <div style="color: var(--text-muted); font-size: 0.9rem;">기록을 확인하는 중...</div>
+                </div>
+            </div>
+            </div> <!-- End of ops-subtab-system -->
+
+                        <!-- 헬스체크 & 복구 탭 -->
+                        <div id="ops-subtab-health" style="display:none;">
+                            <div class="card">
+                                <div class="card-header">
+                                    <span class="card-title">헬스체크 현황</span>
+                                    <div style="display:flex; gap:8px; align-items:center;">
+                                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="loadHealthCheck"> 새로고침</button>
+                                        <button class="btn-action" style="padding: 4px 10px; font-size: 0.75rem; background: var(--accent); color: #fff;" data-action="triggerAutoHeal"> 자동 복구 실행</button>
+                                        <span class="badge" id="health-overall-badge">확인 중</span>
+                                    </div>
+                                </div>
+                                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">
+                                    게이트웨이·독립 브리지 프로세스 생존·리소스·임계치 상세 점검입니다. 메모리 > 2GB / CPU > 80% 지속 시 경고.
+                                </div>
+                                <div id="health-gateway" style="margin-bottom: 16px;"></div>
+                                <div id="health-bridges" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px;"></div>
+                                <div id="health-warnings" style="margin-top: 16px; padding: 12px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 8px; display: none;">
+                                    <div style="font-weight: 600; color: #fbbf24; margin-bottom: 8px;"> 경고 항목</div>
+                                    <div id="health-warnings-list" style="font-size: 0.85rem; color: var(--text-sub);"></div>
+                                </div>
+                                <div id="health-healed" style="margin-top: 16px; padding: 12px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; display: none;">
+                                    <div style="font-weight: 600; color: #10b981; margin-bottom: 8px;"> 자동 복구 완료</div>
+                                    <div id="health-healed-list" style="font-size: 0.85rem; color: var(--text-sub);"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 계좌 정보는 홈의 판단 카드와 분리한다. 읽기 전용 원본만 표시한다. -->
+        <div id="tab-account" class="view-content">
+            <div class="intro">
+                <div>
+                    <span class="eyebrow">READ-ONLY ACCOUNT</span>
+                    <h1>계좌 현황</h1>
+                    <p>증권사 연결 결과와 보유 내역을 확인합니다. 주문은 실행하지 않습니다.</p>
+                </div>
+                <button class="btn-action" data-action="loadAccountOverview">새로고침</button>
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">연결 계좌</span>
+                    <span class="badge" id="account-overview-badge">확인 중</span>
+                </div>
+                <div id="account-overview-content" class="muted">계좌 연결 상태를 확인하는 중입니다.</div>
+            </div>
+            <div class="card" style="padding:14px 16px;">
+                <div style="font-size:.84rem;color:var(--text-muted);line-height:1.55;">보유 수량과 주문 가능 금액은 계산기의 입력 근거입니다. 자동 주문이나 자동매매는 제공하지 않습니다.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                    <button class="btn-action" data-act="openInvestment" data-arg="infinite">무한매수 계산 열기 →</button>
+                    <button class="btn-action" data-act="openInvestment" data-arg="vr">VR 계산 열기 →</button>
+                    <button class="btn-action" data-act="openInvestment" data-arg="portfolio">비중 분석 열기 →</button>
+                </div>
+            </div>
+        </div>
+
+        <div id="tab-fitness" class="view-content">
+            <div class="intro"><div><span class="eyebrow">HERMES LIFE 1.0</span><h1> 나의 성장</h1><p>목표 설정 · 실행 퀘스트 · 행동 보상 · 건강과 신체 변화를 통합 관리합니다.</p></div><button class="btn-action" data-action="loadFitness">새로고침</button></div>
+                <!-- 0-3. 나의 복리 성장 대시보드 (Lv, XP, 4대 목표 진척도) -->
+                <div class="card" id="home-growth-widget" style="margin-bottom: 16px; background: rgba(15, 23, 42, 0.5); border: 1px solid rgba(255,255,255,0.08);">
+                    <div class="card-header" style="padding-bottom: 8px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span class="card-title" style="font-size: 0.95rem; font-weight: 700;">나의 복리 성장</span>
+                            <span id="home-growth-level-badge" class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-weight: 700;">Lv. 1</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                            <span id="home-growth-xp-info" class="muted" style="font-size: 0.72rem;">다음 레벨까지 계산 중</span>
+                            <button type="button" class="btn-action" style="padding: 2px 7px; font-size: 0.7rem; border-color: rgba(148, 163, 184, 0.4); color: #cbd5e1;" data-act="switchTab" data-arg="tab-fitness">목표 관리 / 수정 </button>
+                            <button type="button" class="btn-action" style="padding: 2px 7px; font-size: 0.7rem; border-color: rgba(56, 189, 248, 0.4); color: #38bdf8;" onclick="if(typeof openCreateGoalModal==='function')openCreateGoalModal();else switchTab('tab-fitness');">+ 추가</button>
+                        </div>
+                    </div>
+                    <!-- XP 게이지 바 -->
+                    <div style="margin-bottom: 12px; padding: 0 2px;">
+                        <div style="width: 100%; height: 6px; background: rgba(255,255,255,0.06); border-radius: 3px; overflow: hidden;">
+                            <div id="home-growth-xp-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #8b5cf6, #38bdf8); border-radius: 3px; transition: width 0.3s ease;"></div>
+                        </div>
+                    </div>
+                    <!-- 4대 성장 핵심 지표 그리드 -->
+                    <div id="home-growth-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px;">
+                        <div class="muted">성장 데이터를 불러오는 중입니다…</div>
+                    </div>
+                </div>
+
+            <div id="fitness-root" class="fitness-root"><div class="muted">운동 기록을 불러오는 중입니다…</div></div>
+        </div>
+
+        <!-- 전체 메뉴 (More Tab) -->
+        <div id="tab-more" class="view-content">
+            <div class="intro">
+                <div>
+                    <span class="eyebrow">HERMES · ALL SERVICES</span>
+                    <h1>전체 메뉴</h1>
+                    <p>개인 설정과 운영 상태를 확인하는 공간</p>
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 24px;">
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" data-act="switchTab" data-arg="tab-account">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">계좌 현황</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">증권사 연결, 현금, 보유 종목을 읽기 전용으로 확인</div>
+                </button>
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" data-act="switchTab" data-arg="tab-ops">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">운영관리 (시스템·자동화·보안)</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">시스템 리소스, 봇 상태, 백업, 크론, 무결성 점검</div>
+                </button>
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" onclick="window.open('/collab.html','_blank')">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">협업 현황 (피클·키링·N100)</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">최근 이벤트, N100 작업·타이머, 브리지 응답 상태</div>
+                </button>
+                <button class="card" style="text-align: left; padding: 18px; cursor: pointer; border: 1px solid var(--border);" data-act="switchTab" data-arg="tab-settings">
+                    <div style="font-size: 1.5rem; margin-bottom: 8px;"></div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #fff; margin-bottom: 4px;">환경설정 & 보안 볼트</div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">API 키 볼트, 게이트웨이, 감사 로그, 알림 규칙, 레이아웃 설정</div>
+                </button>
+            </div>
+        </div>
+        <!-- 7. 개인화 설정 및 시스템 운영 설정 화면 -->
+        <div id="tab-settings" class="view-content">
+            <div class="intro" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                <div>
+                    <h1 style="font-size: 1.4rem; font-weight: 700; color: #fff; margin: 0 0 4px;"> 운영 관리 & 시스템 설정</h1>
+                    <p style="margin: 0; font-size: 0.85rem; color: var(--text-muted);">API 키 볼트, 게이트웨이, 감사 로그, 백업, 알림, 크론 상세 설정</p>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <button class="btn-action" type="button" data-action="toggleDashboardTheme" style="display: flex; align-items: center; gap: 6px; padding: 7px 12px; font-weight: 600;">
+                        <span id="settings-header-theme-icon"></span>
+                        <span id="settings-header-theme-label">다크/라이트 모드</span>
+                    </button>
+                    <button class="btn-action" data-act="switchTab" data-arg="tab-more">← 전체 메뉴</button>
+                </div>
+            </div>
+            <!-- 설정 하위 탭 바 -->
+            <div class="settings-subtab-bar" style="display: flex; gap: 8px; margin: 16px 0 14px; background: rgba(30,41,59,0.6); padding: 4px; border-radius: 10px; border: 1px solid var(--border); overflow-x: auto;">
+                <button id="settings-subtab-btn-alerts" class="pill-btn active" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="alerts"> 알림 & 백업</button>
+                <button id="settings-subtab-btn-personal" class="pill-btn" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="personal"> 개인화 & 마스터</button>
+                <button id="settings-subtab-btn-security" class="pill-btn" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="security"> 보안 & 볼트</button>
+                <button id="settings-subtab-btn-system" class="pill-btn" style="flex: 1; min-width: 110px; padding: 8px 12px; font-size: 0.85rem; font-weight: 600;" data-act="switchSettingsSubTab" data-arg="system"> 시스템 & 인프라</button>
+            </div>
+            <!-- 1. 알림 & 백업 서브탭 -->
+            <div id="settings-subtab-alerts">
+    <!-- 알림 채널/규칙 설정 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">알림 채널/규칙 설정</span>
+            <span class="badge" id="alert-config-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            텔레그램, 슬랙, 이메일, 웹훅 등 알림 채널을 등록하고, 장애/임계치/크론실패 등에 대한 발송 규칙을 관리합니다.
+        </div>
+
+        <!-- 채널 목록 -->
+        <div style="margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 등록된 채널</div>
+            <div id="alert-channel-list" style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="muted">채널을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 채널 추가/수정 폼 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 채널 추가 / 수정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <select id="alert-channel-type" class="search-input" style="padding: 8px 12px;">
+                    <option value="">채널 유형 선택</option>
+                    <option value="telegram"> 텔레그램</option>
+                    <option value="slack"> 슬랙</option>
+                    <option value="email"> 이메일</option>
+                    <option value="webhook"> 웹훅</option>
+                    <option value="custom">기타</option>
+                </select>
+                <input type="text" id="alert-channel-id" class="search-input" placeholder="채널 ID (예: telegram_main, slack_ops)" style="padding: 8px 12px;">
+                <button class="btn-primary" data-action="saveAlertChannel" style="padding: 8px 16px;"> 저장</button>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                <textarea id="alert-channel-config" class="search-input" placeholder="채널 설정 YAML (예: chat_id, bot_token, webhook_url 등)" style="padding: 8px 12px; min-height: 80px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                <div style="display: flex; flex-direction: column; justify-content: center; gap: 4px;">
+                    <label style="display: flex; align-items: center; gap: 4px; font-size: 0.85rem;">
+                        <input type="checkbox" id="alert-channel-enabled" checked> 활성화
+                    </label>
+                    <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="deleteAlertChannel"> 삭제</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 규칙 목록 -->
+        <div style="margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 발송 규칙</div>
+            <div id="alert-rule-list" style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="muted">규칙을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 규칙 추가/수정 폼 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 규칙 추가 / 수정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="alert-rule-id" class="search-input" placeholder="규칙 ID (예: bot_down, disk_full, cron_fail)" style="padding: 8px 12px;">
+                <input type="text" id="alert-rule-name" class="search-input" placeholder="규칙 이름 (예: 봇 다운 감지)" style="padding: 8px 12px;">
+            </div>
+            <div style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="alert-rule-condition" class="search-input" placeholder="조건 (예: bot_status != active, disk_usage > 90, cron_status == failed)" style="padding: 8px 12px;">
+                <select id="alert-rule-severity" class="search-input" style="padding: 8px 12px;">
+                    <option value="info">ℹ 정보</option>
+                    <option value="warning" selected> 경고</option>
+                    <option value="critical"> 긴급</option>
+                </select>
+                <select id="alert-rule-channels" class="search-input" style="padding: 8px 12px;" multiple>
+                    <option value="">대상 채널 선택 (Ctrl+클릭으로 다중 선택)</option>
+                </select>
+            </div>
+            <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+                <label style="display: flex; align-items: center; gap: 4px; font-size: 0.85rem;">
+                    <input type="checkbox" id="alert-rule-enabled" checked> 활성화
+                </label>
+                <button class="btn-primary" data-action="saveAlertRule" style="padding: 8px 16px;"> 저장</button>
+                <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="deleteAlertRule"> 삭제</button>
+            </div>
+        </div>
+
+        <!-- 테스트 발송 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 테스트 알림 발송</div>
+            <div style="display: grid; grid-template-columns: 1fr auto; gap: 8px;">
+                <select id="alert-test-channel" class="search-input" style="padding: 8px 12px;">
+                    <option value="">테스트할 채널 선택</option>
+                </select>
+                <button class="btn-primary" data-action="testAlertChannel" style="padding: 8px 16px;"> 테스트 발송</button>
+            </div>
+            <input type="text" id="alert-test-message" class="search-input" placeholder="테스트 메시지 내용" style="padding: 8px 12px; margin-top: 8px;">
+            <div id="alert-test-result" style="margin-top: 12px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+                <div style="font-weight: 600; color: #fff; margin-bottom: 8px;">테스트 결과</div>
+                <div id="alert-test-result-content"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- DB 백업/복원 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">DB 백업/복원</span>
+            <span class="badge" id="backup-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            학습 DB(knowledge_*.db) 백업 관리. 자동 일일 백업 + 수동 백업/복원/무결성 검증/오래된 백업 정리.
+        </div>
+
+        <!-- 백업 목록 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 백업 목록</div>
+                <button class="btn-action" data-action="loadBackupList"> 새로고침</button>
+            </div>
+            <div id="backup-list" style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="muted">백업 목록을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 액션 버튼 -->
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
+            <button class="btn-primary" data-action="createBackup"> 수동 백업 생성</button>
+            <button class="btn-action" data-action="verifyLatestBackup"> 최신 백업 무결성 검사</button>
+            <button class="btn-action" data-action="testRestoreLatest"> 복원 테스트 (임시)</button>
+            <button class="btn-action" style="background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.3); color: #fbbf24;" data-action="pruneBackups"> 30일 이전 정리</button>
+        </div>
+
+        <!-- 복원 영역 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 백업에서 복원</div>
+            <div style="display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <select id="backup-restore-select" class="search-input" style="padding: 8px 12px;">
+                    <option value="">복원할 백업 선택 (먼저 새로고침)</option>
+                </select>
+                <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="restoreBackup"> 복원 실행</button>
+            </div>
+            <div class="muted" style="font-size: 0.75rem;"> 복원은 현재 DB를 덮어씁니다. 신중하게 실행하세요.</div>
+        </div>
+
+        <!-- 매니페스트/로그 -->
+        <div id="backup-manifest" style="margin-top: 16px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 8px;"> 마지막 백업 매니페스트</div>
+            <pre id="backup-manifest-content" style="font-size: 0.75rem; color: var(--text-sub); max-height: 200px; overflow: auto;"></pre>
+        </div>
+    </div>
+
+            </div>
+
+            <!-- 2. 개인화 & 마스터 서브탭 -->
+            <div id="settings-subtab-personal" style="display: none;">
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">서버 인프라 상태</span>
+                    <span class="badge">N100 런타임</span>
+                </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            관심 종목 등 개인화 값을 저장합니다. 발송 시간을 저장하면 다음 자동 브리핑 일정에도 반영됩니다.
+        </div>
+
+        <button id="settings-theme-toggle" class="settings-theme-control" type="button" data-action="toggleDashboardTheme" aria-pressed="false">
+            <span class="settings-theme-icon" aria-hidden="true"></span>
+            <span class="settings-theme-copy">
+                <strong id="settings-theme-label">밝은 테마 사용</strong>
+                <small id="settings-theme-hint">눈이 편한 밝은 화면으로 바꿉니다.</small>
+            </span>
+            <span class="settings-theme-arrow" aria-hidden="true">›</span>
+        </button>
+
+        <!-- 화면 보기 설정 (글씨·배율·밝기·글꼴·간격 + 조용한 시간) -->
+        <div style="background: var(--bg-subcard); padding: 14px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 14px;">
+            <div style="font-weight: 700; font-size: 1rem; margin-bottom: 4px;">화면 보기</div>
+            <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">글씨 크기, 화면 배율, 밝기, 글꼴, 카드 간격을 바꿔요. 바꾼 값은 이 폰에 저장돼서 다음에 열어도 그대로예요.</div>
+            <div id="ds-controls"></div>
+            <div id="ds-saved-note" class="ds-saved" style="margin-top: 8px;"></div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+            <div>
+                <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">관심 종목 (쉼표로 구분)</label>
+                <input type="text" id="setting-watchlist" class="search-input" style="width: 100%;" placeholder="예: NVDA, SPY, QQQ, BTC">
+            </div>
+
+            <div style="display: flex; gap: 10px;">
+                <div style="flex: 1;">
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">브리핑 발송 시간</label>
+                    <input type="time" id="setting-briefing-time" class="search-input" style="width: 100%;" value="08:00">
+                    <div id="settings-schedule-note" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 5px; line-height: 1.35;">저장 후 다음 자동 브리핑부터 적용됩니다.</div>
+                </div>
+                <div style="flex: 1;">
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">차트 스타일</label>
+                    <input type="text" id="setting-chart-style" class="search-input" style="width: 100%;" value="candle_ma_v3" readonly>
+                </div>
+            </div>
+
+            <div style="background: var(--bg-subcard); padding: 12px; border-radius: 12px; border: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px;">
+                <label style="display: flex; align-items: center; justify-content: space-between; font-size: 0.9rem; cursor: pointer;">
+                    <span> 리스크 경보 알림</span>
+                    <input type="checkbox" id="setting-risk-alert" style="width: 18px; height: 18px; accent-color: var(--accent);">
+                </label>
+                <label style="display: flex; align-items: center; justify-content: space-between; font-size: 0.9rem; cursor: pointer;">
+                    <span> 리포트 PDF 동시 생성</span>
+                    <input type="checkbox" id="setting-pdf-enabled" style="width: 18px; height: 18px; accent-color: var(--accent);">
+                </label>
+            </div>
+
+            <button id="btn-save-settings" class="btn-primary" style="width: 100%; padding: 14px;" data-action="saveUserSettings"> 설정 저장하기</button>
+        </div>
+    </div>
+
+    <!-- 종목 마스터 관리 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">종목 마스터 관리</span>
+            <span class="badge" id="stock-master-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            티커, 한글명, 섹터, 거래소, 카테고리 매핑을 일괄 관리. CSV/JSON 일괄 임포트/익스포트 지원.
+        </div>
+
+        <!-- 종목 목록 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 등록된 종목</div>
+                <div style="display: flex; gap: 8px;">
+                    <input type="text" id="stock-search" class="search-input" placeholder="검색 (티커/한글명)" style="width: 200px; padding: 8px 12px;">
+                    <button class="btn-action" data-action="loadStockMaster"> 새로고침</button>
+                </div>
+            </div>
+            <div id="stock-master-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto;">
+                <div class="muted">종목 목록을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 종목 추가/수정 폼 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 종목 추가 / 수정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="stock-ticker" class="search-input" placeholder="티커 (예: 005930.KS, AAPL)" style="padding: 8px 12px;">
+                <input type="text" id="stock-name" class="search-input" placeholder="한글명 (예: 삼성전자)" style="padding: 8px 12px;">
+                <input type="text" id="stock-sector" class="search-input" placeholder="섹터 (예: 반도체, 기술)" style="padding: 8px 12px;">
+                <input type="text" id="stock-exchange" class="search-input" placeholder="거래소 (예: KRX, NASDAQ)" style="padding: 8px 12px;">
+                <button class="btn-primary" data-action="saveStock" style="padding: 8px 16px;"> 저장</button>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="stock-category" class="search-input" placeholder="카테고리 (예: 한국주식, 미국주식, 코인)" style="padding: 8px 12px;">
+                <div style="display: flex; align-items: center; gap: 4px;">
+                    <input type="checkbox" id="stock-enabled" checked>
+                    <label style="font-size: 0.85rem;">활성화</label>
+                </div>
+                <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="deleteStock"> 삭제</button>
+            </div>
+        </div>
+
+        <!-- 임포트/익스포트 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 일괄 임포트 /  익스포트</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; margin-bottom: 8px;">
+                <select id="stock-import-format" class="search-input" style="padding: 8px 12px;">
+                    <option value="json">JSON</option>
+                    <option value="csv">CSV</option>
+                </select>
+                <textarea id="stock-import-data" class="search-input" placeholder="JSON 배열 또는 CSV 데이터 붙여넣기 (헤더: ticker,name,sector,exchange,category,enabled)" style="padding: 8px 12px; min-height: 80px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                <button class="btn-primary" data-action="importStocks" style="padding: 8px 16px;"> 임포트</button>
+            </div>
+            <div style="display: flex; gap: 8px;">
+                <select id="stock-export-format" class="search-input" style="padding: 8px 12px; width: 150px;">
+                    <option value="json">JSON</option>
+                    <option value="csv">CSV</option>
+                </select>
+                <button class="btn-action" data-action="exportStocks"> 익스포트</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 대시보드 레이아웃 커스터마이징 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">대시보드 레이아웃 커스터마이징</span>
+            <span class="badge" id="layout-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            카드 순서 드래그앤드롭, 위젯 표시/숨김, 테마/컴팩트 모드 설정. 사용자별 레이아웃 자동 저장.
+        </div>
+
+        <!-- 드래그앤드롭 카드 정렬 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 카드 순서 (드래그앤드롭)</div>
+                <button class="btn-action" data-action="loadLayout"> 새로고침</button>
+            </div>
+            <div id="layout-card-list" style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="muted">레이아웃을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 위젯 표시/숨김 -->
+        <div style="margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 위젯 표시/숨김</div>
+            <div id="layout-widget-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px;">
+                <div class="muted">위젯 목록을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 전역 설정 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 전역 설정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <select id="layout-theme" class="search-input" style="padding: 8px 12px;">
+                    <option value="dark"> 다크 모드</option>
+                    <option value="light"> 라이트 모드</option>
+                    <option value="system"> 시스템 설정 따름</option>
+                </select>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                    <input type="checkbox" id="layout-compact">
+                    <label style="font-size: 0.85rem;">컴팩트 모드 (여백 최소화)</label>
+                </div>
+                <button class="btn-primary" data-action="saveGlobalLayout" style="padding: 8px 16px;"> 저장</button>
+            </div>
+        </div>
+
+        <!-- 액션 버튼 -->
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="btn-primary" data-action="saveLayout"> 전체 레이아웃 저장</button>
+            <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="resetLayout"> 기본값으로 리셋</button>
+        </div>
+    </div>
+
+            </div>
+
+            <!-- 3. 보안 & 볼트 서브탭 -->
+            <div id="settings-subtab-security" style="display: none;">
+    <!-- API 키 볼트 (보안) -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">API 키 볼트 (보안 저장소)</span>
+            <span class="badge" id="vault-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            NVIDIA, NOUS, OpenAI 등 프로바이더별 API 키를 암호화하여 안전하게 저장/관리합니다. 
+            키는 Fernet(AES-128)로 암호화되어 디스크에 저장되며, 메모리에서만 복호화됩니다.
+        </div>
+        
+        <!-- 프로바이더별 키 목록 -->
+        <div id="vault-provider-list" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px;">
+            <div class="muted">볼트를 불러오는 중...</div>
+        </div>
+        
+        <!-- 새 키 추가 폼 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 12px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 새 키 추가 / 수정</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 8px; margin-bottom: 8px;">
+                <select id="vault-provider" class="search-input" style="padding: 8px 12px;">
+                    <option value="">프로바이더 선택</option>
+                    <option value="nvidia">NVIDIA (Nemotron 등)</option>
+                    <option value="nous">NOUS Research</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic</option>
+                    <option value="google">Google/Gemini</option>
+                    <option value="xai">xAI/Grok</option>
+                    <option value="custom">기타 (직접 입력)</option>
+                </select>
+                <input type="text" id="vault-key-name" class="search-input" placeholder="키 이름 (예: API_KEY, SECRET_KEY)" style="padding: 8px 12px;">
+                <input type="password" id="vault-key-value" class="search-input" placeholder="API 키 값" style="padding: 8px 12px;">
+                <button class="btn-primary" data-action="saveVaultKey" style="padding: 8px 16px;"> 저장</button>
+            </div>
+            <div style="display: flex; gap: 8px;">
+                <button class="btn-action" data-action="testVaultKey"> 선택된 키 테스트</button>
+                <button class="btn-action" style="background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.3); color: #f87171;" data-action="deleteVaultKey"> 삭제</button>
+                <span class="muted" style="align-self: center; font-size: 0.75rem;">테스트는 저장된 키로만 가능</span>
+            </div>
+        </div>
+        
+        <div id="vault-test-result" style="margin-top: 12px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 8px;">테스트 결과</div>
+            <div id="vault-test-result-content"></div>
+        </div>
+    </div>
+
+    <!-- 게이트웨이 설정 편집기 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">게이트웨이 설정 편집기 (routing_preference.yaml)</span>
+            <span class="badge" id="gateway-config-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            모델 라우팅, 폴백 체인, 풀 설정, 프록시 튜닝을 실시간으로 편집/검증/적용합니다. 저장 시 백업이 자동 생성되며, 리로드 버튼으로 게이트웨이에 즉시 반영할 수 있습니다.
+        </div>
+        <div style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+            <button class="btn-action" data-action="loadGatewayConfig"> 새로고침</button>
+            <button class="btn-action" data-action="validateGatewayConfig"> 검증만</button>
+            <button class="btn-primary" data-action="saveGatewayConfig"> 저장</button>
+            <button class="btn-action" style="background: rgba(139, 92, 246, 0.2); border-color: rgba(139, 92, 246, 0.3); color: #a78bfa;" data-action="reloadGatewayConfig"> 게이트웨이 리로드</button>
+        </div>
+        <div style="background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 8px; min-height: 400px;">
+            <textarea id="gateway-config-editor" style="width: 100%; min-height: 400px; background: transparent; border: none; outline: none; color: #e2e8f0; font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 0.8rem; line-height: 1.6; padding: 12px; resize: vertical;" placeholder="설정을 불러오는 중..."></textarea>
+        </div>
+        <div id="gateway-config-validation" style="margin-top: 12px; padding: 12px; background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; display: none;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 8px;">검증 결과</div>
+            <div id="gateway-config-validation-content"></div>
+        </div>
+    </div>
+
+    <!-- 감사 로그/접근 제어 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">감사 로그/접근 제어</span>
+            <span class="badge" id="audit-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            변경 이력 추적, IP 화이트리스트/블랙리스트, 2FA 설정, 접근 테스트. 모든 관리 작업 자동 기록.
+        </div>
+
+        <!-- 감사 로그 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 감사 로그 (최근 100개)</div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <select id="audit-filter-type" class="search-input" style="padding: 8px 12px; width: 180px;" onchange="loadAuditLog()">
+                        <option value="">전체 유형</option>
+                        <option value="config_change">설정 변경</option>
+                        <option value="login">로그인</option>
+                        <option value="api_access">API 접근</option>
+                        <option value="data_export">데이터 내보내기</option>
+                        <option value="backup_restore">백업/복원</option>
+                        <option value="user_mgmt">사용자 관리</option>
+                    </select>
+                    <input type="text" id="audit-filter-user" class="search-input" placeholder="사용자 필터" style="padding: 8px 12px; width: 150px;" onchange="loadAuditLog()">
+                    <button class="btn-action" data-action="loadAuditLog"> 새로고침</button>
+                </div>
+            </div>
+            <div id="audit-log-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto;">
+                <div class="muted">감사 로그를 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 접근 제어 설정 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 접근 제어 설정</div>
+            
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">IP 화이트리스트 (쉼표 구분, 비우면 전체 허용)</label>
+                    <textarea id="access-ip-whitelist" class="search-input" placeholder="192.168.1.0/24, 10.0.0.1" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">IP 블랙리스트 (차단할 IP/대역)</label>
+                    <textarea id="access-ip-blacklist" class="search-input" placeholder="192.168.1.100, 203.0.113.0/24" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+            </div>
+            
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">허용 사용자 (쉼표 구분)</label>
+                    <textarea id="access-allowed-users" class="search-input" placeholder="admin, operator" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">차단 사용자</label>
+                    <textarea id="access-blocked-users" class="search-input" placeholder="blocked_user" style="width: 100%; min-height: 60px; font-family: monospace; font-size: 0.75rem;"></textarea>
+                </div>
+            </div>
+            
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; margin-bottom: 12px; align-items: end;">
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">세션 타임아웃 (분)</label>
+                    <input type="number" id="access-session-timeout" class="search-input" value="60" style="width: 100%; padding: 8px 12px;">
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">최대 실패 횟수</label>
+                    <input type="number" id="access-max-failed" class="search-input" value="5" style="width: 100%; padding: 8px 12px;">
+                </div>
+                <div>
+                    <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 6px;">잠금 시간 (분)</label>
+                    <input type="number" id="access-lockout-minutes" class="search-input" value="15" style="width: 100%; padding: 8px 12px;">
+                </div>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                    <input type="checkbox" id="access-require-2fa">
+                    <label style="font-size: 0.85rem;">2FA 필수</label>
+                </div>
+            </div>
+            
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button class="btn-primary" data-action="saveAccessControl"> 저장</button>
+                <button class="btn-action" data-action="loadAccessControl"> 새로고침</button>
+            </div>
+        </div>
+
+        <!-- 접근 테스트 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+            <div style="font-weight: 600; color: #fff; margin-bottom: 12px;"> 접근 테스트</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; margin-bottom: 8px;">
+                <input type="text" id="test-ip" class="search-input" placeholder="테스트할 IP (예: 192.168.1.50)" style="padding: 8px 12px;">
+                <input type="text" id="test-user" class="search-input" placeholder="테스트할 사용자 (예: admin)" style="padding: 8px 12px;">
+                <button class="btn-primary" data-action="testAccess"> 테스트 실행</button>
+            </div>
+            <div id="access-test-result" style="min-height: 40px; padding: 8px; background: var(--bg-card); border-radius: 4px; font-family: monospace; font-size: 0.8rem;">
+                <span class="muted">테스트 결과를 여기에 표시합니다.</span>
+            </div>
+        </div>
+    </div>
+
+            </div>
+
+            <!-- 4. 시스템 & 인프라 서브탭 -->
+            <div id="settings-subtab-system" style="display: none;">
+            <!-- 앱 환경 설정 (전역 기능 토글) -->
+            <div class="card" style="margin-top: 16px;">
+                <div class="card-header">
+                    <span class="card-title">앱 환경 설정</span>
+                    <span class="badge" id="app-env-status">로드 중</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+                    전역 편의 기능의 켜기/끄기를 제어합니다. 끄면 해당 기능이 앱 전체에서 비활성화됩니다.
+                </div>
+
+                <!-- WebSocket 실시간 푸시 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border);">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> WebSocket 실시간 푸시</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">메트릭, 봇 상태, 투자 알림을 실시간으로 받습니다.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-websocket" checked onchange="toggleWebSocket(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <!-- PWA 오프라인 지원 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border);">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> PWA 오프라인 지원</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Service Worker로 정적 자산/API 캐시, 오프라인 시 마지막 데이터 표시.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-pwa" checked onchange="togglePWA(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <!-- Telegram WebApp 네이티브 모드 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border);">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> Telegram WebApp 네이티브 모드</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">텔레그램 내에서 풀스크린, 햅틱, 생체인증, 메인버튼 자동 활성화.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-webapp" checked onchange="toggleWebApp(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <!-- Service Worker 자동 등록 -->
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 0;">
+                    <div>
+                        <div style="font-weight: 600; color: #fff;"> Service Worker 자동 등록</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">페이지 로드 시 sw.js 자동 등록, 주기적 백그라운드 동기화.</div>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="toggle-sw" checked onchange="toggleSW(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- 실시간 메트릭/트레이싱 -->
+            <div class="card" style="margin-top: 16px;">
+                <div class="card-header">
+                    <span class="card-title">실시간 메트릭/트레이싱</span>
+                    <span class="badge" id="metrics-status">로드 중</span>
+                </div>
+                <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+                    CPU, 메모리, 디스크, 네트워크, GPU 실시간 그래프. LLM 요청 지연시간, 프록시 상태, 요청 트레이싱.
+                </div>
+
+                <!-- 시스템 메트릭 -->
+                <div style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <div style="font-weight: 600; color: #fff;"> 시스템 리소스 (실시간)</div>
+                        <button class="btn-action" data-action="loadSystemMetrics"> 새로고침</button>
+                    </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;">
+                        <div class="metric-card" id="metric-cpu">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">CPU 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-memory">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">메모리 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-disk">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">디스크 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-network">
+                            <div class="metric-num">-- MB/s</div>
+                            <div class="metric-label">네트워크 I/O</div>
+                        </div>
+                        <div class="metric-card" id="metric-gpu">
+                            <div class="metric-num">--%</div>
+                            <div class="metric-label">GPU 사용률</div>
+                        </div>
+                        <div class="metric-card" id="metric-processes">
+                            <div class="metric-num">--</div>
+                            <div class="metric-label">프로세스 수</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- LLM 프록시 메트릭 -->
+                <div style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <div style="font-weight: 600; color: #fff;"> LLM 프록시 메트릭</div>
+                        <button class="btn-action" data-action="loadLLMProxyMetrics"> 새로고침</button>
+                    </div>
+                    <div id="llm-proxy-metrics" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div class="muted">메트릭을 불러오는 중...</div>
+                    </div>
+                </div>
+
+                <!-- 요청 트레이싱 -->
+                <div style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <div style="font-weight: 600; color: #fff;"> 요청 트레이싱 (최근 50개)</div>
+                        <div style="display: flex; gap: 8px;">
+                            <select id="trace-filter" class="search-input" style="padding: 8px 12px; width: 150px;" onchange="loadTraceData()">
+                                <option value="all">전체</option>
+                                <option value="success">성공</option>
+                                <option value="error">에러</option>
+                                <option value="slow">느림 (>5s)</option>
+                            </select>
+                            <button class="btn-action" data-action="loadTraceData"> 새로고침</button>
+                        </div>
+                    </div>
+                    <div id="trace-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto;">
+                        <div class="muted">트레이스 데이터를 불러오는 중...</div>
+                    </div>
+                </div>
+            </div>
+
+    <!-- 크론 이력 캘린더 뷰 -->
+    <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+            <span class="card-title">크론 이력 캘린더 뷰</span>
+            <span class="badge" id="cron-history-status">로드 중</span>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 14px; line-height: 1.5;">
+            크론 작업 실행 이력을 달력 형태로 조회. 일자별 성공/실패/실행 중 시각화, 기간 필터, 상세 로그 확인.
+        </div>
+
+        <!-- 통계 요약 -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px;">
+            <div class="metric-card" id="cron-stat-total">
+                <div class="metric-num">--</div>
+                <div class="metric-label">총 실행</div>
+            </div>
+            <div class="metric-card" id="cron-stat-success">
+                <div class="metric-num">--%</div>
+                <div class="metric-label">성공률</div>
+            </div>
+            <div class="metric-card" id="cron-stat-avg">
+                <div class="metric-num">--ms</div>
+                <div class="metric-label">평균 소요시간</div>
+            </div>
+            <div class="metric-card" id="cron-stat-crons">
+                <div class="metric-num">--</div>
+                <div class="metric-label">크론 종류</div>
+            </div>
+        </div>
+
+        <!-- 캘린더 뷰 -->
+        <div style="margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+                <div style="font-weight: 600; color: #fff;"> 실행 달력 (최근 30일)</div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <select id="cron-period" class="search-input" style="padding: 8px 12px;" onchange="loadCronHistory()">
+                        <option value="7">최근 7일</option>
+                        <option value="30" selected>최근 30일</option>
+                        <option value="90">최근 90일</option>
+                    </select>
+                    <select id="cron-filter-id" class="search-input" style="padding: 8px 12px; width: 200px;" onchange="loadCronHistory()">
+                        <option value="">전체 크론</option>
+                    </select>
+                    <button class="btn-action" data-action="loadCronHistory"> 새로고침</button>
+                </div>
+            </div>
+            <div id="cron-calendar" style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; font-size: 0.75rem;">
+                <!-- 캘린더 헤더 -->
+                <div style="grid-column: 1 / -1; display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; font-weight: 600; color: var(--text-sub); text-align: center; padding: 4px 0; border-bottom: 1px solid var(--border);">
+                    <div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div>
+                </div>
+                <div class="muted" style="grid-column: 1 / -1; text-align: center; padding: 20px;">달력을 불러오는 중...</div>
+            </div>
+        </div>
+
+        <!-- 상세 로그 -->
+        <div style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 8px; padding: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                <div style="font-weight: 600; color: #fff;"> 최근 실행 상세 (최대 200개)</div>
+                <button class="btn-action" data-action="loadCronHistory"> 새로고침</button>
+            </div>
+            <div id="cron-log-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto;">
+                <div class="muted">로그를 불러오는 중...</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <span class="card-title">서버 인프라 상태</span>
+            <span class="badge">N100 런타임</span>
+        </div>
+        <div class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-num">8082</div>
+                <div class="metric-label">대시보드 웹 포트</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-num">5434 / 5435</div>
+                <div class="metric-label">뉴스 / 지식 데이터베이스</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-num">18081</div>
+                <div class="metric-label">LLM 프록시 게이트웨이</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-num">정상</div>
+                <div class="metric-label">NAS 10TB 마운트</div>
+            </div>
+        </div>
+    </div>
+            </div>
+</div>
+
+    <!-- 5시 방향 플로팅 뒤로가기 버튼 (어느 탭에서나 작동) -->
+    <button class="fab-back" id="app-btn-back" data-action="navigateBack" aria-label="뒤로가기">
+        <svg viewBox="0 0 24 24">
+            <line x1="19" y1="12" x2="5" y2="12"></line>
+            <polyline points="12 19 5 12 12 5"></polyline>
+        </svg>
+    </button>
+
+    <button class="hermes-chat-fab" id="hermes-chat-open" type="button" aria-label="Hermes AI 열기"><span>AI</span></button>
+    <section class="hermes-chat" id="hermes-chat" aria-label="Hermes AI 채팅" hidden>
+        <header class="hermes-chat-header">
+            <div><strong>HERMES AI</strong><small>기존 Hermes 연결 · 읽기 전용</small></div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <button type="button" id="hermes-chat-close" aria-label="채팅 닫기">×</button>
+            </div>
+        </header>
+        <div class="hermes-chat-messages" id="hermes-chat-messages" aria-live="polite"></div>
+        <div class="hermes-chat-suggestions">
+            <button type="button" data-chat-prompt="오늘 엔비디아 관련 뉴스와 투자 시사점을 정리해 줘.">엔비디아 뉴스</button>
+            <button type="button" data-chat-prompt="엔비디아랑 테슬라 주가 전략과 타점을 비교해 줘.">엔비디아·테슬라 비교</button>
+            <button type="button" data-chat-prompt="저장된 교재에서 장기 투자에 도움이 될 자료를 찾아줘.">저장 교재 찾기</button>
+            <button type="button" data-chat-prompt="현재 Hermes 봇과 서버 운영 상태를 알려줘.">운영 상태</button>
+        </div>
+        <form class="hermes-chat-form" id="hermes-chat-form">
+            <textarea id="hermes-chat-input" rows="1" maxlength="4000" placeholder="헤르메스에게 메시지 보내기…" aria-label="메시지"></textarea>
+            <button type="button" class="hermes-chat-cancel" id="hermes-chat-cancel" hidden aria-label="응답 취소">×</button>
+            <button type="submit" id="hermes-chat-send" aria-label="보내기">↑</button>
+        </form>
+    </section>
+
+    <!-- 하단 네비바는 2026-12-11 상단 통합 메뉴(app-tabs)로 합쳤다. 중복 방지를 위해 삭제. -->
+
+    <!-- 하단 고정 6탭 허브 (2026-12-12 2단계 · 홈/투자/뉴스·유튜브/성장·생활/운영) -->
+    <nav id="bottom-hub" class="bottom-hub" aria-label="빠른 이동">
+        <button type="button" class="hub-tab active" data-hub="home" data-act="switchTab" data-arg="tab-home" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5"/><path d="M6.5 9.5V20h11V9.5"/></svg>
+            <span>홈</span>
+        </button>
+        <button type="button" class="hub-tab" data-hub="invest" data-act="openInvestment" data-arg="charts">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 20h17"/><path d="M7 20v-7"/><path d="M12 20V6"/><path d="M17 20v-4.5"/></svg>
+            <span>투자</span>
+        </button>
+        <!-- 2026-12-21 muse_4: 작업 탭만 인라인 onclick 이동이라 폰에서 안 눌리는 것처럼 보였다.
+             다른 탭과 달리 페이지 이동이므로 JS 없이도 되는 진짜 링크로 바꾼다. -->
+        <a class="hub-tab" data-hub="work" href="/collab.html">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M8 9.5h8"/><path d="M8 13h5"/><path d="M8 16.5h3"/></svg>
+            <span>작업</span>
+        </a>
+        <button type="button" class="hub-tab" data-hub="news" data-act="switchTab" data-arg="tab-briefing">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M7 9h6"/><path d="M7 12.5h10"/><path d="M7 16h7"/></svg>
+            <span>뉴스</span>
+        </button>
+        <button type="button" class="hub-tab" data-hub="growth" data-act="switchTab" data-arg="tab-fitness">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12h4l2.5-5.5 4 11L16.5 12h4"/></svg>
+            <span>생활</span>
+        </button>
+        <button type="button" class="hub-tab" data-hub="ops" data-act="switchTab" data-arg="tab-ops">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v3"/><path d="M12 17.5v3"/><path d="M3.5 12h3"/><path d="M17.5 12h3"/></svg>
+            <span>운영</span>
+        </button>
+    </nav>
+
+    <!-- Media Modal -->
+    <div id="media-modal" class="modal" data-action="closeModal">
+        <span class="modal-close">&times;</span>
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" class="modal-content" id="modal-img" alt="크게 본 이미지">
+    </div>
+
+    <!-- 261212-74 (keyring_3, 2026-12-13): app-main.js(9,832줄)를 기능별 15개 모듈로 분리. 아래 순서는 원본 파일 안의 순서 그대로입니다(순서를 바꾸면 같은 이름 함수 우선순위가 달라집니다). -->
+<script defer data-ux-speed-defer="1" src="/shared/layout-presets.js?v=lp4"></script>
+<script defer data-ux-speed-defer="1" src="/static/shared/shared_app_core.js?v=4e006436"></script>
+<script defer data-ux-speed-defer="1" src="/static/shared/design-theme.js?v=dcb6f9c6"></script>
+<script defer data-ux-speed-defer="1" src="/static/shared/theme-switcher.js?v=pt1"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-chat.js?v=c26b44f0"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-invest-portfolio.js?v=f893f772"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-invest-alerts.js?v=3a4316fd"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-invest-vr.js?v=6635fe18"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-nav-home.js?v=9f4bf0b5"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-books.js?v=7d0bfa3e"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-invest-search.js?v=b2b168b2"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-ops.js?v=932e0d3"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-ops-status.js?v=6f4f3322"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-ops-admin.js?v=d8af585e"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-common.js?v=7993f883"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-settings.js?v=c9c9734d"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-jobs.js?v=c4c5e0ce"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-bootstrap.js?v=c93e2b2f"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/app-knowledge.js?v=fb63b177"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/action-delegate.js?v=46099545"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/theme-toggle.js?v=89dd3754"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/display-settings.js?v=72bf8655"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/charts-ws-utils.js?v=a3bc1028"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/charts-ws-series.js?v=b5bb710f"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/charts-ws-vision.js?v=2e4f5ef6"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/ws-home-core.js?v=2c0fd3ae"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/ws-overview-books.js?v=100f7d20"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/ws-modals-widgets.js?v=994be2fc"></script>
+<script defer data-ux-speed-defer="1" src="/news-feed.js?v=20261213_t132b"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/fitness-core.js?v=ed7afebd"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/fitness-health-api.js?v=3f5d0c48"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/modules/fitness-rpg-goals.js?v=3fd01172"></script>
+<script defer data-ux-speed-defer="1" src="/static/js/home-core.js?v=a806fa66"></script>
+
+    
+    
+
+    
+    
+    
+    
+    
+
+    
+    
+
+<!-- 오늘의 핵심 4개 · 최근 소식 · 하단 5탭 허브 (2026-12-12 2단계) — /api/summary/10sec 하나로 네 칸과 소식 3건을 센다 -->
+
+<div id="operating-tab" style="display:none;">
+    <h3>운영 상세</h3>
+    <p>운영 점검이 필요한 작업이 2건 있습니다</p>
+    <p>운영 확인 필요 · 2건의 실행 결과를 확인하세요</p>
+</div>

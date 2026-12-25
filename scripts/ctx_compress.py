@@ -111,6 +111,52 @@ def search_text(query: str, source: str = "", limit: int = 5, max_chars: int = 1
     return out
 
 
+# ---------- 261225-TOKEN-QUALITY-3X: rtk식 명령 출력 압축 필터 ----------
+# 긴 ls/git status/pytest/JSON 로그에서 AI에 넘길 핵심 10%(실패·경고·전후 숫자)만 남긴다.
+SQUEEZE_RE = __import__("re").compile(
+    r"FAIL|ERROR|ERR\b|WARN|Traceback|Exception|fatal|denied|timeout|passed|failed|"
+    r"\b\d+\s*(?:passed|failed|skipped|errors?|warnings?)\b|->|→|\bsummary\b|\bTOTAL\b|^\s*\{.*\}\s*$",
+    __import__("re").IGNORECASE,
+)
+
+
+def squeeze_text(text: str, max_lines: int = 40):
+    """핵심 줄만 남긴다. 반환: (압축문, 통계dict)."""
+    lines = text.splitlines()
+    total_chars = len(text)
+    if len(lines) <= max_lines and total_chars <= 4000:
+        return text, {"lines_in": len(lines), "lines_out": len(lines), "chars_in": total_chars,
+                      "chars_out": total_chars, "ratio": 0.0}
+    picked = []
+    for i, ln in enumerate(lines):
+        if SQUEEZE_RE.search(ln):
+            picked.append(ln)
+    # 머리 3줄 + 꼬리 3줄은 맥락용으로 보존
+    head = lines[:3]
+    tail = lines[-3:]
+    seen = set()
+    out = []
+    for ln in head + picked + tail:
+        if ln not in seen:
+            seen.add(ln)
+            out.append(ln)
+    if len(out) > max_lines:
+        out = out[: max_lines - 1] + ["... [squeeze: %d줄 생략]" % (len(out) - max_lines)]
+    squeezed = "\n".join(out)
+    chars_out = len(squeezed)
+    return squeezed, {"lines_in": len(lines), "lines_out": len(out), "chars_in": total_chars,
+                      "chars_out": chars_out,
+                      "ratio": round(100.0 * (1 - chars_out / max(total_chars, 1)), 1)}
+
+
+def squeeze_selftest():
+    sample = "\n".join(["line %d: normal ok" % i for i in range(1, 200)]
+                       + ["FAIL test_x", "Traceback (most recent call last)", "3 passed, 1 failed"])
+    out, st = squeeze_text(sample)
+    assert "FAIL test_x" in out and st["ratio"] > 40, st
+    print("CTX_SQUEEZE_SELFTEST_OK ratio=%.1f%% lines %d->%d" % (st["ratio"], st["lines_in"], st["lines_out"]))
+
+
 def selftest():
     sample = "\n".join(
         [f"line {i}: normal log ok" for i in range(1, 50)]
@@ -132,8 +178,19 @@ if __name__ == "__main__":
     ap.add_argument("--query", help="search query")
     ap.add_argument("--source", default="")
     ap.add_argument("--limit", type=int, default=5)
+    ap.add_argument("--squeeze", action="store_true", help="stdin 출력을 핵심 10퍼센트로 압축")
+    ap.add_argument("--squeeze-max", type=int, default=40)
+    ap.add_argument("--squeeze-selftest", action="store_true")
     args = ap.parse_args()
-    if args.selftest:
+    if args.squeeze_selftest:
+        squeeze_selftest()
+    elif args.squeeze:
+        raw = sys.stdin.read()
+        out, st = squeeze_text(raw, args.squeeze_max)
+        print(out)
+        print("CTX_SQUEEZE lines %d->%d chars %d->%d (%.1f%% 절감)" % (
+            st["lines_in"], st["lines_out"], st["chars_in"], st["chars_out"], st["ratio"]), file=sys.stderr)
+    elif args.selftest:
         selftest()
     elif args.index:
         if args.file:

@@ -13,7 +13,9 @@ import datetime
 import glob
 import json
 import os
+import re
 import shutil
+import unicodedata
 
 HOME = "/home/fred9303"
 DASH = HOME + "/.hermes/services/runtime/dashboard"
@@ -65,11 +67,25 @@ def fix_warmup(apply=False):
             vid = it.get("videoId") or ""
             m = _yt_meta(vid)
             t = str(m.get("title") or "").strip()
+            src = "study_yt"
+            artist_new = str(m.get("artist") or "").strip()
+            if not t:
+                # beets fromfilename 패턴: ytTitle("아티스트 - 제목")에서 뽑는다
+                cand = str(it.get("ytTitle") or "").strip()
+                pf = parse_filename(cand) if cand else {}
+                if pf.get("title"):
+                    t = pf["title"]
+                    src = "ytTitle_pattern"
+                    if not artist_new:
+                        artist_new = pf.get("artist", "")
+                elif cand:
+                    t = cand
+                    src = "ytTitle"
             if t:
                 it["title"] = t
-                if not str(it.get("artist") or "").strip():
-                    it["artist"] = str(m.get("artist") or "").strip()
-                it["meta_filled"] = "study_yt"
+                if not str(it.get("artist") or "").strip() and artist_new:
+                    it["artist"] = normalize_artist(artist_new)
+                it["meta_filled"] = src
                 stats["filled"] += 1
                 changed = True
                 keep.append(it)
@@ -90,6 +106,65 @@ def fix_warmup(apply=False):
     return stats
 
 
+# --- beets 패턴 흡수 (261223-OSS-005) ---
+# 참고: external_oss/beets beetsplug/fromfilename.py PATTERNS · beets/util CHAR_REPLACE ·
+#       beetsplug/fetchart.py 소스 우선순위(로컬 → 외부). 보고 전용, 자동 기입 없음.
+FILENAME_PATTERNS = [
+    r"^(?P<track>\d+)\.?\s*-\s*(?P<artist>.+?)\s*-\s*(?P<title>.+?)(\s*-\s*(?P<tag>.*))?$",
+    r"^(?P<artist>.+?)\s*-\s*(?P<title>.+?)(\s*-\s*(?P<tag>.*))?$",
+    r"^(?P<track>\d+)\.?[\s_-]+(?P<title>.+)$",
+    r"^(?P<title>.+) by (?P<artist>.+)$",
+    r"^(?P<title>.+)$",
+]
+CHANNEL_SUFFIX_RE = re.compile(r"\s*-\s*Topic\s*$", re.I)
+CHANNEL_NAME_RE = re.compile(r"(Official|1theK|Mnet|원더케이|Jellyfish|STARSHIP|MBC|SBS|KBS)", re.I)
+
+
+def parse_filename(name):
+    """파일명(또는 ytTitle)에서 artist/title 후보를 뽑는다(beets fromfilename PATTERNS)."""
+    stem = os.path.splitext(os.path.basename(str(name or "")))[0].strip()
+    if not stem:
+        return {}
+    for pat in FILENAME_PATTERNS:
+        m = re.match(pat, stem, re.I)
+        if m and m.groupdict().get("title"):
+            return {k: v.strip() for k, v in m.groupdict().items() if v}
+    return {}
+
+
+def normalize_artist(a):
+    """'아티스트 - Topic' 같은 채널 꼬리를 떼고 공백을 정리한다."""
+    a = str(a or "").strip()
+    a = CHANNEL_SUFFIX_RE.sub("", a)
+    return " ".join(a.split())
+
+
+def is_channel_artist(a):
+    """아티스트 칸이 채널명으로 보이는지(자동 기입 금지 후보)."""
+    a = str(a or "").strip()
+    return bool(a) and (bool(CHANNEL_SUFFIX_RE.search(a)) or bool(CHANNEL_NAME_RE.search(a)))
+
+
+def norm_key(s):
+    s = unicodedata.normalize("NFKC", str(s or "")).casefold()
+    s = re.sub(r"[^\w가-힣]+", " ", s)
+    return " ".join(s.split())
+
+
+def cover_candidates(song):
+    """커버 후보 우선순위(보고용): 로컬 곁파일 → youtube 썸네일."""
+    cands = []
+    fp = str(song.get("file_path") or "")
+    if fp:
+        side = os.path.splitext(fp)[0] + ".jpg"
+        if os.path.exists(side):
+            cands.append({"source": "local_sidecar", "url": side})
+    vid = str(song.get("youtube_id") or song.get("id") or "").strip()
+    if vid:
+        cands.append({"source": "youtube_thumb", "url": "https://i.ytimg.com/vi/%s/hqdefault.jpg" % vid})
+    return cands
+
+
 def report_metadata():
     try:
         songs = _read(NAS_META).get("songs", [])
@@ -101,9 +176,23 @@ def report_metadata():
     no_cover_src = sum(1 for s in songs if not str(s.get("youtube_id") or s.get("id") or "").strip())
     c = Counter((str(s.get("title", "")).strip().lower(), str(s.get("artist", "")).strip().lower()) for s in songs)
     dups = [k for k, v in c.items() if v > 1]
+    cn = Counter((norm_key(s.get("title")), norm_key(s.get("artist"))) for s in songs)
+    ndups = [k for k, v in cn.items() if v > 1]
+    channel_artists = sum(1 for s in songs if is_channel_artist(s.get("artist")))
+    tag_artist_cand = sum(1 for s in songs
+                          if not str(s.get("artist") or "").strip()
+                          and any(t for t in (s.get("tags") or [])
+                                  if str(t).strip() and "가수확인필요" not in str(t)))
+    local_cover = sum(1 for s in songs
+                      if str(s.get("file_path") or "") and
+                      os.path.exists(os.path.splitext(str(s.get("file_path")))[0] + ".jpg"))
+    cand_total = sum(len(cover_candidates(s)) for s in songs)
     return {"songs": len(songs), "no_title": no_title, "no_artist": no_artist,
             "no_cover_source": no_cover_src, "dup_title_artist_groups": len(dups),
-            "dup_samples": dups[:5]}
+            "dup_samples": dups[:5],
+            "norm_dup_groups": len(ndups), "norm_dup_samples": ndups[:5],
+            "channel_name_artists": channel_artists, "tag_artist_candidates": tag_artist_cand,
+            "local_cover_sidecar": local_cover, "cover_candidates": cand_total}
 
 
 def main():

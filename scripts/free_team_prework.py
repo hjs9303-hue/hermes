@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import os, sys
+if os.environ.get("PREWORK_LEGACY_ENABLE") != "1": sys.exit(0)
 """무료팀(엔비디아팀 10명·오픈라우터팀 6명) 선작업 자동 운용.
 
 규칙 (2026-12-17 지우님 확정):
@@ -108,6 +110,8 @@ CPU_CORES = _core_count()
 LOAD_HARD_MAX = float(CPU_CORES * 2) if os.environ.get("FREE_PREWORK_LOAD15_V1", "1") == "0" else 15.0  # 15.0 통일 (롤백 FREE_PREWORK_LOAD15_V1=0)
 LOAD_MAX = min(_dyn_load_limit(15.0), LOAD_HARD_MAX)
 REST_429_MIN, REST_FAIL_MIN, REST_SLOW_MIN, SLOW_SEC = 30, 10, 10, 25
+# 261225-P1-STORAGE: 최근 창 성공률 서킷브레이커 — 누적 70% 실패 레인 자동 격리
+LANE_WIN, LANE_QUAR_MIN, LANE_MIN_OK_RATE, LANE_QUAR_MINUTES = 10, 5, 0.35, 60
 DAILY_ATTACH_CAP = {"nvidia_team": 2000, "openrouter_team": 36}
 
 TEAMS = {
@@ -159,8 +163,18 @@ def save_health(h):
 
 
 def lane_state(h, team, idx):
-    return h["lanes"].setdefault(f"{team}:{idx}",
-        {"ok": 0, "fail": 0, "rate_limited": 0, "avg_sec": 0.0, "rest_until": None, "last": None})
+    st = h["lanes"].setdefault(f"{team}:{idx}",
+        {"ok": 0, "fail": 0, "rate_limited": 0, "avg_sec": 0.0, "rest_until": None, "last": None,
+         "recent": []})
+    if not isinstance(st.get("recent"), list):
+        # 261225-P1-STORAGE: 개통 이래 누적 카운터는 legacy 로 보존, 최근 창을 새로 잰다.
+        if (st.get("ok") or 0) + (st.get("fail") or 0) > 0 and "legacy" not in st:
+            st["legacy"] = {"ok": st.get("ok", 0), "fail": st.get("fail", 0),
+                            "rate_limited": st.get("rate_limited", 0),
+                            "length_cut": st.get("length_cut", 0)}
+            st["ok"] = 0; st["fail"] = 0; st["rate_limited"] = 0; st["length_cut"] = 0
+        st["recent"] = []
+    return st
 
 
 def pick_lanes(h, team, count, available):
@@ -178,6 +192,11 @@ def pick_lanes(h, team, count, available):
         if st.get("rest_until") and st["rest_until"] > now().isoformat():
             skipped_rest += 1
             continue
+        _rec = st.get("recent") or []
+        if len(_rec) >= LANE_QUAR_MIN and (sum(_rec) / len(_rec)) < LANE_MIN_OK_RATE:
+            st["rest_until"] = (now() + datetime.timedelta(minutes=LANE_QUAR_MINUTES)).isoformat(timespec="seconds")
+            skipped_rest += 1
+            continue
         picked.append(idx)
         if len(picked) >= count:
             break
@@ -186,6 +205,9 @@ def pick_lanes(h, team, count, available):
         resting = []
         for idx in available:
             st = lane_state(h, team, idx)
+            _rec = st.get("recent") or []
+            if len(_rec) >= LANE_QUAR_MIN and (sum(_rec) / len(_rec)) < LANE_MIN_OK_RATE:
+                continue
             if st.get("rest_until"):
                 resting.append((st["rest_until"], idx))
         for _, idx in sorted(resting)[:min(3, count)]:
@@ -253,6 +275,26 @@ def field(t, k):
     return m.group(1).strip() if m else ""
 
 
+def _ready_false_orphan(t):
+    """261225: ready:false인데 not_ready_reason·depends_on·status:split 등 차단 사유가 전혀 없으면 고아(차단 아님)."""
+    if (field(t, "ready") or "").strip().lower() != "false":
+        return False
+    if field(t, "not_ready_reason"):
+        return False
+    if field(t, "depends_on").strip().strip('"') not in ("", "[]", "none", "null"):
+        return False
+    if (field(t, "status") or "").strip().lower() == "split":
+        return False
+    for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by", "decision_owner", "resume_after", "fail_reason"):
+        if (field(t, k) or "").strip().strip('"') not in ("", "none", "null"):
+            return False
+    if (field(t, "wait_human") or "").strip().lower() in ("1", "true", "yes", "y"):
+        return False
+    if (field(t, "no_reclaim") or "").strip().strip('"').lower() not in ("", "0", "false", "no", "n"):
+        return False
+    return True
+
+
 def tid(name):
     m = re.match(r"(?:auto_)?(\d{6}-[\w-]+?)(?:_|\.md$)", name)
     return m.group(1) if m else ""
@@ -269,6 +311,8 @@ def front_tickets(team, loop=None):
         if not pid or field(t, "prework") or field(t, "wait_human") == "yes":
             continue
         ready_val = (field(t, "ready") or "").strip().lower()
+        if _ready_false_orphan(t):
+            ready_val = "true"  # 261225: 고아 ready:false는 차단으로 보지 않는다
         if ready_val == "false" or "status: 보류" in t:
             continue
         if jit_on and ready_val != "true":
@@ -320,7 +364,7 @@ def _wait_pool():
         pid = tid(f.name)
         if not pid or field(t, "prework") or field(t, "wait_human") == "yes":
             continue
-        if field(t, "ready") == "false" or "status: 보류" in t:
+        if (field(t, "ready") == "false" and not _ready_false_orphan(t)) or "status: 보류" in t:
             continue
         pool.append((f, t, pid))
     return pool
@@ -627,6 +671,17 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
     prompt = (build_lite_prompt(team, pid, title, body, task_kind) if NEMO_SAFE_PARSE_V1
               else prompt_for(team, pid, title, body, task_kind))
     t0 = time.time()
+    # 261225: 503 잦은 NVIDIA 단독 1순위 → 무료 라운드로빈 우선, 실패 시 기존 NVIDIA 직접 호출로 폴백
+    if team == "nvidia_team" and os.environ.get("FREE_PREWORK_RR_V1", "1") != "0":
+        try:
+            import free_llm_helper as _flh
+            _rr = _flh.free_round_robin(prompt, max_tokens=mt, timeout=20, agent="free_team_prework", max_tries=2)
+            if _rr and _rr.strip():
+                return {"team": team, "lane": idx, "pid": pid, "ok": True, "status": 200,
+                        "sec": round(time.time() - t0, 2), "max_tokens": mt, "error": "",
+                        "task_kind": task_kind, "text": _rr.strip()[:4000], "via": "free_round_robin"}
+        except Exception:
+            pass
     for attempt in range(2):
         payload = json.dumps({
             "model": cfg["model"],
@@ -675,6 +730,9 @@ def record_health(h, r):
     total = st["ok"] + st["fail"]
     st["avg_sec"] = round((st["avg_sec"] * total + r["sec"]) / (total + 1), 2)
     st["last"] = now().isoformat(timespec="seconds")
+    rec = st.get("recent") or []
+    rec.append(1 if r["ok"] else 0)
+    st["recent"] = rec[-LANE_WIN:]
     rest = 0
     if r["status"] == 429:
         st["rate_limited"] += 1; st["fail"] += 1; rest = REST_429_MIN
@@ -689,6 +747,10 @@ def record_health(h, r):
         st["fail"] += 1; rest = REST_FAIL_MIN
     if rest:
         st["rest_until"] = (now() + datetime.timedelta(minutes=rest)).isoformat(timespec="seconds")
+    rec = st.get("recent") or []
+    if (not r["ok"]) and len(rec) >= LANE_QUAR_MIN and (sum(rec) / len(rec)) < LANE_MIN_OK_RATE:
+        st["rest_until"] = (now() + datetime.timedelta(minutes=LANE_QUAR_MINUTES)).isoformat(timespec="seconds")
+        st["quarantined_at"] = now().isoformat(timespec="seconds")
 
 
 def attach(team, f, pid, r):

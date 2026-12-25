@@ -474,6 +474,37 @@ def run_unified_scan(only: list[str] = None, skip_ui: bool = False, apply: bool 
     return payload
 
 
+ALERT_DEDUP_STATE = STATE / "unified_zero_scan_alert_dedup.json"
+
+
+def _alert_fingerprint(res):
+    alerts = res.get("alerts") or []
+    key = sorted(json.dumps([a.get("scanner"), a.get("kind"), a.get("count", a.get("detail", ""))], ensure_ascii=False) for a in alerts)
+    return hashlib.sha1("|".join(key).encode("utf-8")).hexdigest()[:16]
+
+
+def _alert_should_emit(res, gap_hours=24):
+    """24h 지문 디듀프: 같은 경보 지문이면 24시간 안에는 사람용 요약을 출력하지 않는다(변동 시에만 1회)."""
+    fp = _alert_fingerprint(res)
+    now = time.time()
+    try:
+        st = json.loads(ALERT_DEDUP_STATE.read_text(encoding="utf-8"))
+    except Exception:
+        st = {}
+    same = st.get("fp") == fp and (now - float(st.get("ts") or 0)) < gap_hours * 3600
+    if same:
+        st["suppressed"] = int(st.get("suppressed") or 0) + 1
+        st["note"] = "24h fingerprint dedupe state (261224-QDB-ID-BACKFILL 2, keyring_4 2026-12-25)"
+        st["gap_hours"] = gap_hours
+        try:
+            _atomic_write_json(ALERT_DEDUP_STATE, st)
+        except Exception:
+            pass
+        return False
+    _atomic_write_json(ALERT_DEDUP_STATE, {"fp": fp, "ts": now, "suppressed": 0, "alerts": len(res.get("alerts") or []), "note": "24h fingerprint dedupe state (261224-QDB-ID-BACKFILL 2, keyring_4 2026-12-25)", "gap_hours": gap_hours})
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="10대 0토큰 검사기 1회 스냅샷 통합 허브")
     ap.add_argument("--json", action="store_true")
@@ -483,6 +514,8 @@ def main() -> int:
     args = ap.parse_args()
     only = [x.strip() for x in args.only.split(",") if x.strip()] if args.only else None
     res = run_unified_scan(only=only, skip_ui=args.skip_ui, apply=args.apply)
+    if not args.json and not _alert_should_emit(res):
+        return 0
     if args.json:
         print(json.dumps(res, ensure_ascii=False))
     else:

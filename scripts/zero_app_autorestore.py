@@ -35,7 +35,7 @@ SCRIPTS = "/home/fred9303/.hermes/scripts"
 # (이름, URL, 라이브 파일명, 최소 합산 바이트(HTML+로컬번들), 필수 DOM 마커)
 TARGETS = [
     ("index", "http://127.0.0.1:8082/", "index.html", 200000, ("topbar-jobs-btn", "server-time")),
-    ("study", "http://127.0.0.1:8082/study-app", "study.html", 12000, ("studySkeleton", "studyDesignBtn")),
+    ("study", "http://127.0.0.1:8082/study-app", "study.html", 12000, ("studySkeleton", "heroDday")),  # 261226-CANON: 상단 ⊞(studyDesignBtn) 제거 정본 반영
     ("shift", "http://127.0.0.1:8082/shift-app", "shift.html", 60000, ("pane-home", "heroCard")),
     ("music", "http://127.0.0.1:8082/music-app", "music.html", 35000, ("searchForm", "qInput")),
     # 261223-CORE-062: 지연로딩 경량화 앱(invest.html + invest-lazy.js 등) 오탐 방지 — 본체+로컬번들 합산 + DOM 마커 기준

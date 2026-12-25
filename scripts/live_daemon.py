@@ -155,6 +155,12 @@ def handle_query(q: str) -> dict:
         _ares = _h7_handle_ask(ql)
         if _ares is not None:
             return _ares
+    if any(k in ql for k in ("하이브 링", "하이브링", "교차감사", "링 상태")):
+        try:
+            from zr_modules import hive_peer_watchdog as _hpw_ring
+            return {"ok": True, "mode": "0-token", "reply": _hpw_ring.ring_status().get("brief_line") or "하이브 링 상태 없음"}
+        except Exception:
+            pass
     if any(k in ql for k in ("출석", "일꾼", "키링", "뮤즈", "상태", "누구", "가짜")):
         reply, facts = _attendance_summary()
         return {"ok": True, "mode": "0-token", "reply": reply, "facts": facts}
@@ -185,11 +191,22 @@ def handle_query(q: str) -> dict:
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code: int, obj: dict):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        # 261225-P1-QUEUE-TRANSITION-LOOP-FIX: 클라이언트가 응답 전에 끊으면
+        # wfile.write 가 BrokenPipeError 를 내 socketserver 스레드에 Traceback 을 쏟았다
+        # (immunity_journal_digest #ca6642356b821425). 조용히 닫고 끝낸다.
+        # LIVE_DAEMON_BP_V1=0 이면 예전 동작(예외 전파).
+        _bp_guard = os.environ.get("LIVE_DAEMON_BP_V1", "1") != "0"
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            if not _bp_guard:
+                raise
+            self.close_connection = True
+            return
 
     def log_message(self, format, *args):
         return
@@ -198,6 +215,13 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/ping":
             self._send(200, {"ok": True, "service": "hermes-live-daemon-v2"})
+            return
+        if u.path == "/hive_ring":
+            try:
+                from zr_modules import hive_peer_watchdog as _hpw_ring
+                self._send(200, _hpw_ring.ring_status())
+            except Exception as _e:
+                self._send(200, {"ok": False, "error": type(_e).__name__})
             return
         q = parse_qs(u.query).get("q", [""])[0]
         self._send(200, handle_query(q))
@@ -209,10 +233,36 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(raw)
         except Exception:
             d = {"q": raw}
+        if urlparse(self.path).path == "/hive/signal":
+            try:
+                from zr_modules import hive_peer_watchdog as _hpw_ring
+                self._send(200, _hpw_ring.signal_from_n8n(d if isinstance(d, dict) else {"text": raw}))
+            except Exception as _e:
+                self._send(200, {"ok": False, "error": type(_e).__name__})
+            return
         self._send(200, handle_query(d.get("q") or d.get("message") or ""))
 
 
+def _hive_spoke_loop(interval: int = 180) -> None:
+    """중앙 스포크 백업: live_daemon 기존 프로세스 안에서 2홉 링을 동일 모듈로 주기 점검(새 데몬 0)."""
+    if os.getenv("HIVE_RING_V1", "1") == "0" or os.getenv("HIVE_SPOKE_V1", "1") == "0":
+        return
+    import time as _t
+    while True:
+        try:
+            from zr_modules import hive_peer_watchdog as _hpw_spoke
+            _hpw_spoke.tick()
+        except Exception:
+            pass
+        _t.sleep(max(60, int(interval)))
+
+
 if __name__ == "__main__":
+    try:
+        import threading as _hth
+        _hth.Thread(target=_hive_spoke_loop, args=(int(os.getenv("HIVE_SPOKE_INTERVAL", "180")),), daemon=True).start()
+    except Exception:
+        pass
     srv = ThreadingHTTPServer(("127.0.0.1", 8088), Handler)
     srv.serve_forever()
 

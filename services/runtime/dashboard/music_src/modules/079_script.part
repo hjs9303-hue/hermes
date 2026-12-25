@@ -1,0 +1,8 @@
+<script>/* 261219-MQA2: 본문이 비면 빈 화면으로 두지 않고 한 번 새로 받고, 그래도 비면 다시 시도 버튼 */
+(function(){setTimeout(function(){var v=document.getElementById('view');var tb=document.getElementById('themeBtn');
+var empty=!v||(v.innerText||'').trim().length<20;var notBooted=tb&&(tb.innerText||'').trim()==='밝기';
+if(!empty&&!notBooted)return;
+try{if(!sessionStorage.getItem('mw_boot_retry')){sessionStorage.setItem('mw_boot_retry','1');
+location.replace(location.pathname+'?mwfresh='+Date.now());return;}}catch(e){}
+if(v)v.innerHTML='<div class="mw-boot-fallback">화면을 불러오지 못했어요.<br><button type="button" onclick="location.reload()">다시 시도</button></div>';
+},7000);})();</script>

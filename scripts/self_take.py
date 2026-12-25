@@ -98,6 +98,45 @@ def _assignment_blocked(meta, who, busy):
     return False
 
 
+
+
+def _unblock_counts(root):
+    """이 티켓이 끝나면 풀리는 후속 대기 티켓 수(261225-ADVICE19 · 읽기 전용).
+
+    depends_on · '선행 미완료' 사유에 이 티켓 id 를 적은 대기 티켓을 센다.
+    정렬의 '같은 우선순위 안 동률 보조'로만 쓴다 — 기존 prio 순서는 그대로."""
+    counts = {}
+    _tid_re = re.compile(r"\d{6}-[A-Za-z0-9]+(?:[-_][A-Za-z0-9가-힣]+)*")
+    try:
+        _pfs = list(qb.pending_files(root))
+    except Exception:
+        return counts
+    for _p in _pfs:
+        if ".bak" in _p.name:
+            continue
+        try:
+            _m, _ = qb.parse(_p)
+        except Exception:
+            continue
+        _ids = set()
+        _raw = _m.get("depends_on")
+        if _raw:
+            _dep_fn = getattr(qb, "_dep_ids", None)
+            try:
+                _got = _dep_fn(_raw) if _dep_fn else _tid_re.findall(str(_raw))
+                _ids |= {str(x).strip().upper() for x in _got if str(x).strip()}
+            except Exception:
+                _ids |= {x.upper() for x in _tid_re.findall(str(_raw))}
+        _br = str(_m.get("blocked_reason") or "")
+        if "선행" in _br:
+            _ids |= {x.upper() for x in _tid_re.findall(_br)}
+        _me = str(_m.get("id") or "").strip().upper()
+        for _d in _ids:
+            if _d and _d != _me:
+                counts[_d] = counts.get(_d, 0) + 1
+    return counts
+
+
 def candidates(root, who, size=None, max_est=None):
     """내가 지금 가져갈 수 있는 대기 티켓 — 우선순위 숫자 오름차순."""
     out = []
@@ -144,7 +183,12 @@ def candidates(root, who, size=None, max_est=None):
             if sec and sec > max_est * 60:
                 continue
         out.append((qb.meta_prio(meta), p.name, p, meta))
-    out.sort(key=lambda t: (t[0], t[1]))
+    # 261225-ADVICE19: 같은 우선순위 안에서만 '풀리는 후속 대기 티켓 수'가 많은 순(동률 보조).
+    try:
+        _ub = _unblock_counts(root)
+    except Exception:
+        _ub = {}
+    out.sort(key=lambda t: (t[0], -int(_ub.get(str(t[3].get("id") or "").strip().upper(), 0)), t[1]))
     return out
 
 
@@ -203,6 +247,12 @@ def do_take(a):
         print(f"[빈 큐] {who} 가 지금 가져갈 수 있는 대기 티켓이 없습니다.")
         if blocked:
             print(f"  다시 시작을 기다리는 티켓 {len(blocked)}건 (가장 빠른 {blocked[0][0].strftime('%Y-%m-%d %H:%M')})")
+        try:
+            _top = _block_reason_top3(root, who)
+            if _top:
+                print(_top)
+        except Exception:
+            pass
         print("  → 할 일이 없으면 뮤즈/피클에게 '내 큐 비었어요' 한 줄만 보내고 쉽니다.")
         return 1
 
@@ -250,10 +300,76 @@ def do_take(a):
             return 0
         first = (out or "").splitlines()[0] if out else "(이유 없음)"
         print(f"  [건너뜀] [{tid}] {first}")
+        _pool_line = next((l.strip() for l in (out or "").splitlines() if "POOL_FULL:" in l), "")
+        if _pool_line:
+            # 2026-12-25 keyring_2: 풀 포화/부하 게이트(POOL_FULL)를 '남이 잡았다'로 오보하지 않는다.
+            print(f"  [풀 포화] {_pool_line}")
+            print("[못 가져감] 풀 슬롯이 없어 아무도 잡지 않았습니다 — 남이 가져간 게 아닙니다. 진행중·부하가 줄면 다시 잡으세요.")
+            return 1
         if first.startswith(("RESUME_AFTER", "TARGET_LOCKED")):
             continue
     print("[못 가져감] 앞 후보 3건이 모두 그 사이에 잡혔습니다. 조금 뒤 다시 실행하세요.")
     return 1
+
+
+
+def _block_reason_top3(root, who):
+    """빈 큐일 때 막힘 사유 TOP3 1줄 (2026-12-25 q153, 출력 전용 · 상태 변경 없음)."""
+    from collections import Counter
+    c = Counter()
+    try:
+        for p in qb.pending_files(root):
+            if ".bak" in p.name:
+                continue
+            meta, body = qb.parse(p)
+            if not qb.usable(p, meta, who):
+                ow = str(meta.get("owner") or "any").strip()
+                c[("담당 지정(owner=%s)" % ow) if ow and ow.lower() != "any" else "선점 불가(벌칙·중복 등)"] += 1
+                continue
+            gate = qb._claim_gate_block(meta, root, body) or ""
+            if not gate:
+                c["기타 사유"] += 1
+                continue
+            if gate.startswith("준비 미달"):
+                br = str(meta.get("blocked_reason") or "")
+                if br.startswith("선행 미완료"):
+                    k = "선행 미완료"
+                elif br.startswith("반송 격리"):
+                    k = "반송 격리(총괄팀 결정)"
+                elif br.startswith("2회 반복 회수"):
+                    k = "2회 반복 회수(분해 필요)"
+                elif br.startswith("재개시각 대기"):
+                    k = "재개시각 대기"
+                elif br.startswith("입구우회"):
+                    k = "입구우회 격리"
+                elif br:
+                    k = "기타 blocked_reason"
+                elif meta.get("hold_reason"):
+                    k = "hold_reason"
+                elif meta.get("gate_reason"):
+                    k = "gate_reason"
+                elif meta.get("decision_owner"):
+                    k = "결정 대기(decision_owner)"
+                else:
+                    k = "ready=false(사유 없음)"
+            elif gate.startswith("동일 파일 충돌"):
+                k = "파일 충돌(진행중)"
+            elif gate.startswith("OWNER_MISMATCH") or gate.startswith("담당 지정"):
+                k = "담당 지정(owner)"
+            elif "재개" in gate or "재시작" in gate:
+                k = "재개시각 대기"
+            elif gate.startswith("선행"):
+                k = "선행 미완료"
+            elif "결정" in gate:
+                k = "결정 대기(decision_owner)"
+            else:
+                k = (gate.split(":")[0].split("(")[0] or "기타")[:24]
+            c[k] += 1
+    except Exception:
+        return ""
+    if not c:
+        return ""
+    return "  막힘 TOP3: " + ", ".join("%s %d" % (k, v) for k, v in c.most_common(3)) + f" (대기 {sum(c.values())}건 막힘)"
 
 
 def do_check(a):

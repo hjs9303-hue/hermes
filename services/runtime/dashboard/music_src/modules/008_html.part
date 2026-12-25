@@ -1,0 +1,88 @@
+
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e0e12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MuseWave">
+<link rel="apple-touch-icon" href="/music-app/apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="/music-app/icon.svg">
+<link rel="manifest" href="/music-app/manifest.json">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&family=Hahmlet:wght@400;600;700&family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=Nanum+Gothic:wght@400;700;800&family=Nanum+Myeongjo:wght@400;700;800&family=Noto+Sans+KR:wght@100..900&family=Noto+Serif+KR:wght@200..900&family=Song+Myung&display=swap" rel="stylesheet">
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<title>MuseWave · 광고 없는 무료 음악</title>
+
+
+
+
+
+<!-- shared modules (261212-201) -->
+
+
+<script src="/static/shared/app-core.js"></script>
+<script src="/static/shared/app-settings.js"></script>
+<script src="/static/shared/app-chart.js"></script>
+
+<script src="/static/shared/shared_app_core.js"></script>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<script src="/static/js/surface-mode.js"></script>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<script src="/static/shared/app-design.js"></script>
+<script src="/static/shared/app-gesture.js"></script>
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+
+<script src="/static/shared/design-theme.js"></script>
+
+
+<!-- 261223-DESIGN-002 · 공통 디자인 코어 v2 (DESIGN_COMMON_V2=0 롤백 가드) -->
+
+<script src="/static/shared/common_ui_v2.js"></script>
+
+
+
+
+
+<link rel="stylesheet" href="/static/shared/music-head.css?v=261224">
+<link rel="stylesheet" href="/static/shared/mw_design_v2.css?v=261225u1">
+<link rel="stylesheet" href="/shared/multi-style-tokens.css"><script src="/shared/design-studio.js"></script>
+<!-- REDESIGN_R2_MUSIC -->

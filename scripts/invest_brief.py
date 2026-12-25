@@ -361,6 +361,14 @@ def main():
         print("AUDIO", audio_size)
     except Exception as exc:
         print("AUDIO_ERR", str(exc)[:120])
+    # 261225-P1-BRIEF-1MIN-TTS-AUDIO: 아침 브리핑 JSON → 1분 음성(0토큰, 새 타이머 없음)
+    morning_tts_bytes = 0
+    if not a.force:
+        try:
+            morning_tts_bytes = make_morning_tts_brief()
+            print("MORNING_TTS", morning_tts_bytes)
+        except Exception as exc:
+            print("MORNING_TTS_ERR", str(exc)[:120])
     try:
         print("CHART", render_candle_png_mplfinance())
     except Exception as exc:
@@ -378,6 +386,7 @@ def main():
             "risks": sent_risks,
             "ai_source": ai_source,
             "audio_date": day if audio_size else st.get("audio_date", ""),
+            "morning_tts_date": day if morning_tts_bytes else st.get("morning_tts_date", ""),
         })
     return 0
 
@@ -466,6 +475,30 @@ def make_invest_audio_edgetts(text=None, out_mp3="/home/fred9303/.hermes/service
             return out.stat().st_size
         return 0
     except Exception:
+        return 0
+
+
+def make_morning_tts_brief(force=False):
+    """261225-P1-BRIEF-1MIN-TTS-AUDIO: today_free_ai_brief.json·dday_board.json → 1분 MP3(0토큰).
+
+    새 타이머·데몬 없이 이 08:00 창 실행(invest_brief)에 얹는다. 실패해도 브리핑은 계속.
+    꺼두기: MORNING_TTS_BRIEF_V1=0
+    """
+    if os.getenv("MORNING_TTS_BRIEF_V1", "1") == "0":
+        return 0
+    try:
+        import sys as _sys
+        _sd = os.path.expanduser("~/.hermes/scripts")
+        if _sd not in _sys.path:
+            _sys.path.insert(0, _sd)
+        from zr_modules import morning_tts_brief as _mtb
+        res = _mtb.generate(force=force)
+        if res.get("ok"):
+            return int(res.get("bytes") or 0)
+        print("MORNING_TTS_WHY", str(res.get("why") or "")[:120])
+        return 0
+    except Exception as exc:
+        print("MORNING_TTS_ERR", str(exc)[:160])
         return 0
 
 

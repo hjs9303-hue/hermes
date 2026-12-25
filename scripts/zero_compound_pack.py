@@ -428,7 +428,7 @@ def measure_all_live_zero_token() -> str:
     )
     tm_state = " ".join(r_tm.stdout.strip().splitlines())
 
-    l1 = os.getloadavg()[0]
+    l1 = os.getloadavg()[1]  # 261225 LEGACY-RELIC: load5 정본
     report = {
         "time": now,
         "load1": round(l1, 2),

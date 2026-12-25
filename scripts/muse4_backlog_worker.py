@@ -131,12 +131,11 @@ def main() -> int:
     log(f"주기 시작 · load={l1:.2f}/{l5:.2f}/{l15:.2f} · 예산 {args.budget_sec}s · 티켓 {args.max_tickets}건"
         + (" [dry-run]" if args.dry_run else ""))
     # 바쁠 때는 주기를 통째로 건너뛰지 않고 가벼운 일 1건만 한다(코드 일은 다음 주기로).
-    # 261224 GATEFIX: load1 순간값 대신 load5(5분 평균)로 판단한다
-    busy = (not args.ignore_load) and l5 > args.load_limit
+    busy = (not args.ignore_load) and l1 > args.load_limit
     if busy:
         log(f"부하 {l1:.2f} > {args.load_limit} — 바쁨 모드: 가벼운 일 1건만, 코드 일은 다음 주기로", "warn")
         if not args.dry_run:
-            st["last_result"] = {"busy": True, "load": round(l5, 2), "ts": iso()}
+            st["last_result"] = {"busy": True, "load": round(l1, 2), "ts": iso()}
 
     # 3) 후보
     cands = pick_candidates(qb, args)
@@ -182,7 +181,7 @@ def main() -> int:
         tid = meta.get("id", "?")
         outpath = find_output(meta, body)
         if outpath is None and (meta.get("owner") or "").strip().lower() in (WHO, "any"):
-            outpath = Path(f"/home/fred9303/.hermes/state/워커_패치결과/{tid}_패치결과.md")
+            outpath = Path(f"/mnt/nas_10tb/hermes/04_에이전트_협업/공유/워커_패치결과/{tid}_패치결과.md")
         if outpath is None:
             log(f"[{tid}] 산출물 경로 미확인 → 보류 처리", "warn")
             dest = claim(qb, path, meta, body)
@@ -263,9 +262,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     sys.exit(main())

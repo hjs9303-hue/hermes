@@ -1,0 +1,48 @@
+<script>
+/* muse2 touch v24: 음량 판 전체를 잡을 수 있게 하고 앨범 두 번 누르기는 꺼요 */
+(function(){
+  function setup(){
+    var wrap=document.getElementById('volVert');
+    var track=document.getElementById('volVertTrack');
+    if(!wrap||!track||wrap.dataset.mwTouch)return;
+    wrap.dataset.mwTouch='1';
+    /* 판 어디를 눌러도 막대로 전달돼요 */
+    ['pointerdown','pointermove'].forEach(function(type){
+      wrap.addEventListener(type,function(e){
+        if(e.target===track||e.target.closest('.vol-vert-mute'))return;
+        var ev=new PointerEvent(type,{
+          clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId,
+          bubbles:true,cancelable:true,pointerType:e.pointerType
+        });
+        track.dispatchEvent(ev);
+        e.preventDefault();e.stopPropagation();
+      },true);
+    });
+    /* 앨범 사진에서 시작하는 쓸기는 곡 넘김으로 치지 않아요 */
+    var full=document.querySelector('.full');
+    if(full){
+      var sx=0,sy=0;
+      full.addEventListener('touchstart',function(e){
+        var t=e.touches[0];sx=t.clientX;sy=t.clientY;
+        if(e.target.closest&&e.target.closest('#fArt')){
+          full.dataset.mwArtTouch='1';
+        }else{
+          delete full.dataset.mwArtTouch;
+        }
+      },true);
+      full.addEventListener('touchend',function(e){
+        var t=e.changedTouches[0];
+        var dx=t.clientX-sx,dy=t.clientY-sy;
+        /* 앨범에서 시작한 손길과 짧은 쓸기는 곡 넘김으로 치지 않아요 */
+        if(full.dataset.mwArtTouch){e.stopPropagation();return;}
+        if(Math.abs(dx)>30&&Math.abs(dx)<110&&Math.abs(dx)>Math.abs(dy)){
+          e.stopPropagation();
+        }
+      },true);
+    }
+  }
+  var _mwTries=0;function _mwRetry(){setup();if(_mwTries++<20)setTimeout(_mwRetry,500);} // 261220-MD2048B 늦은 요소 재시도, 중복은 표시로 막아요
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_mwRetry);
+  else _mwRetry();
+})();
+</script>

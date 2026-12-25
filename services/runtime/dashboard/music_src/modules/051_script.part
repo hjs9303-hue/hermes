@@ -1,0 +1,62 @@
+<script>
+/* muse2 title clean v29: 영상 원제목이 곡 제목으로 뜨지 않게 다듬어요 */
+(function(){
+  function clean(raw){
+    if(!raw)return raw;
+    var t=raw.trim();
+    if(t.length<=42&&t.indexOf('[')<0&&t.indexOf('/')<0)return t;
+    t=t.replace(/\[[^\]]*\]/g,' ').replace(/\([^)]*\)/g,' ');
+    var parts=t.split('/').map(function(s){return s.trim()}).filter(Boolean);
+    t=parts[0]||t;
+    if(t.indexOf(' - ')>0){
+      var seg=t.split(' - ');
+      t=seg[seg.length-1].trim();
+    }
+    t=t.replace(/['"“”‘’]/g,' ')
+       .replace(/(엠카|뮤직뱅크|인기가요|쇼!?\s*음악중심|레전드\s*퍼포먼스|무대|공연\s*영상|공식\s*영상|뮤직비디오|MV|M\/V|Official\s*(Video|Audio|MV)|Performance|Stage|Live)/gi,' ')
+       .replace(/\s+/g,' ').trim();
+    return t||raw;
+  }
+  function fix(el){ // 261220-MD2059A 새 곡 제목을 옛 원제목으로 되돌리지 않아요
+    if(!el)return;
+    var cur=el.textContent.trim();
+    var raw=el.dataset.mwRawTitle||'';
+    if(raw&&cur!==raw&&cur!==clean(raw))raw=''; // 261220-MD2059A 지금 글자가 옛 곡과 다르면 새 곡이에요
+    raw=raw||cur;
+    var cleaned=clean(raw);
+    el.dataset.mwRawTitle=raw;
+    var _tip=(cleaned&&cleaned!==raw)?raw:''; // 261220-MD2305A 곡이 바뀌면 옛 곡 설명을 지워요
+    if(el.title!==_tip)el.title=_tip;
+    if(cleaned!==cur){
+      el.textContent=cleaned;
+    }
+  }
+  var _tries=0,_interval=false,_boundTitle=null; // 261220-MD2024B 늦은 요소 재시도·중복 타이머 방지 // 261220-MD2146D 갈린 제목 기억
+  function setup(){
+    var title=document.getElementById('fTitle');
+    if(!title&&_tries++<20)setTimeout(setup,500); // 261220-MD2024B
+    if(title&&title!==_boundTitle){ _boundTitle=title; // 261220-MD2146D 갈린 제목에 관찰자 다시 붙여요
+      if(!title.dataset.mwClean){ title.dataset.mwClean='1';
+      new MutationObserver(function(){
+        if(title.dataset.mwFixing)return;
+        title.dataset.mwFixing='1';
+        delete title.dataset.mwRawTitle;
+        fix(title);
+        setTimeout(function(){delete title.dataset.mwFixing},0);
+      }).observe(title,{childList:true,characterData:true,subtree:true}); }
+      fix(title);
+    }
+    if(_interval)return; _interval=true; // 261220-MD2024B
+    setInterval(function(){
+      if(document.hidden)return; // 261220-MD1950B 숨긴 화면 타이머 쉼
+      setup(); // 261220-MD2146D 갈린 제목 다시 확인
+      fix(document.getElementById('pnPrevTitle'));
+      fix(document.getElementById('pnNextTitle'));
+      var mini=document.querySelector('.mini .title');
+      fix(mini);
+    },1500);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

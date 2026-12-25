@@ -1,0 +1,13 @@
+
+        <div class="card-header">
+            <span class="card-title">오늘 배운 것</span>
+            <span id="tl-made" style="margin-left:auto; font-size:12px; font-weight:600; color:var(--rn-muted);"></span>
+        </div>
+        <ul id="tl-body" class="tl-list"></ul>
+        <div style="margin-top:10px;">
+            <a href="/collab.html" style="font-size:13px; font-weight:700; color:var(--rn-blue); text-decoration:none;">작업 기록 전체 보기 →</a>
+        </div>
+    </div>
+    </details>
+    <details class="home-fold" id="fold-materials"><summary class="hf-sum">자료 연결 · 투자 규칙 · 런북 <span class="hf-hint"></span></summary>
+    <div class="card" id="gm8-materials-card" role="region" aria-label="제미나이 자료 연결" style="margin-top:12px; max-width:100%; box-sizing:border-box;">

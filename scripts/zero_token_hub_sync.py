@@ -35,7 +35,10 @@ def _atomic_write_json(path: pathlib.Path, data: dict) -> None:
 def _run_json_cmd(cmd: list[str], timeout_s: int = 60) -> dict:
     env = dict(os.environ)
     env["HOME"] = str(H.parent)
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "err": f"timeout after {timeout_s}s"}
     out = (r.stdout or "").strip()
     if r.returncode != 0 and not out:
         return {"ok": False, "rc": r.returncode, "err": (r.stderr or "")[-200:]}

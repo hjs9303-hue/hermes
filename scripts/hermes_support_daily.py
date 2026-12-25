@@ -421,11 +421,16 @@ def run_top3():
             m.get("prio") or "3", "결재", extra=f.name)
 
     items.sort(key=lambda x: -x["score"])
-    picked, seen_kind = [], {}
+    picked, seen_kind, seen_ids = [], {}, set()
     for it in items:
+        _tid = (it.get("tid") or "").strip()
+        if _tid and _tid in seen_ids:
+            continue  # 261225-TOP3-DEDUPE: 같은 ticket_id 가 한 목록에 두 번 추천되지 않게
         if seen_kind.get(it["kind"], 0) >= 2:
             continue
         picked.append(it)
+        if _tid:
+            seen_ids.add(_tid)
         seen_kind[it["kind"]] = seen_kind.get(it["kind"], 0) + 1
         if len(picked) == 3:
             break

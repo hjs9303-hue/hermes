@@ -14,6 +14,7 @@
   · services/.../dashboard/data/study_review.db (study_events·wrong·fsrs_cards)
   · state/invest_shadow_log.json         (투자 그림자 신호 기록)
   · state/shift_3day_brief.json          (교번 3일 브리프)
+  · logs/llm-usage.jsonl                 (LLM 사용량 JSONL → Polars scan_ndjson 최근 14일 집계 · 261225-P1-TOOLS-ENGINE-WIRE)
 
 실행
   python3 scripts/duckdb_polars_hub.py            # 1회 적재(실측치 출력)
@@ -51,6 +52,7 @@ SRC = {
     "shadow": STATE / "invest_shadow_log.json",
     "shift": STATE / "shift_3day_brief.json",
 }
+USAGE_JSONL = HERMES / "logs/llm-usage.jsonl"
 OUT_DUCK = STATE / "n100_fast_hub.duckdb"
 OUT_JSON = STATE / "fast_hub_summary.json"
 TMP_SHARED = pathlib.Path("/dev/shm")
@@ -234,6 +236,62 @@ def agg_shadow() -> dict[str, pl.DataFrame]:
     return out
 
 
+def agg_llm_usage() -> dict[str, pl.DataFrame]:
+    """llm-usage.jsonl(수만 행)을 Polars LazyFrame(scan_ndjson)으로 최근 14일 집계.
+    261225-P1-TOOLS-ENGINE-WIRE: TOOLS_ENGINE_WIRE_V1=0 이면 빈 결과(기존 경로 1초 롤백).
+    """
+    out: dict[str, pl.DataFrame] = {}
+    if os.getenv("TOOLS_ENGINE_WIRE_V1", "1") == "0" or not USAGE_JSONL.exists():
+        return out
+    try:
+        lf = pl.scan_ndjson(str(USAGE_JSONL), ignore_errors=True)
+        base = lf.select(
+            pl.col("ts").cast(pl.Utf8).str.slice(0, 10).alias("day"),
+            pl.col("model").cast(pl.Utf8).fill_null("").alias("model"),
+            pl.col("provider").cast(pl.Utf8).fill_null("").alias("provider"),
+            pl.col("in").cast(pl.Int64, strict=False).fill_null(0).alias("tok_in"),
+            pl.col("out").cast(pl.Int64, strict=False).fill_null(0).alias("tok_out"),
+            pl.col("cached").cast(pl.Int64, strict=False).fill_null(0).alias("tok_cached"),
+        )
+        cutoff = (_dt.datetime.now().astimezone() - _dt.timedelta(days=13)).strftime("%Y-%m-%d")
+        lazy = base.filter(pl.col("day") >= cutoff)
+        daily = (
+            lazy.group_by("day")
+            .agg(
+                pl.len().alias("calls"),
+                pl.col("tok_in").sum().alias("tok_in"),
+                pl.col("tok_cached").sum().alias("tok_cached"),
+                pl.col("tok_out").sum().alias("tok_out"),
+            )
+            .with_columns(
+                pl.when(pl.col("tok_in") > 0)
+                .then((pl.col("tok_cached") * 100.0 / pl.col("tok_in")).round(1))
+                .otherwise(0.0)
+                .alias("cached_rate")
+            )
+            .sort("day")
+            .collect()
+        )
+        by_model = (
+            lazy.group_by(["provider", "model"])
+            .agg(
+                pl.len().alias("calls"),
+                pl.col("tok_in").sum().alias("tok_in"),
+                pl.col("tok_out").sum().alias("tok_out"),
+            )
+            .sort("tok_in", descending=True)
+            .head(15)
+            .collect()
+        )
+        if not daily.is_empty():
+            out["llm_usage_daily"] = daily
+        if not by_model.is_empty():
+            out["llm_usage_by_model"] = by_model
+    except Exception:
+        return {}
+    return out
+
+
 def agg_shift() -> dict[str, pl.DataFrame]:
     raw = _load_json(SRC["shift"]) or {}
     out: dict[str, pl.DataFrame] = {}
@@ -302,6 +360,8 @@ def build_hub() -> dict:
     frames.update(agg_shadow())
     frames.update(agg_shift())
     _tap("study_json")
+    frames.update(agg_llm_usage())
+    _tap("llm_usage")
 
     tmp_db = TMP_SHARED / f".n100_fast_hub.tmp.{os.getpid()}.duckdb"
     if not TMP_SHARED.exists() or not os.access(TMP_SHARED, os.W_OK):
@@ -387,6 +447,16 @@ def build_hub() -> dict:
                     [{"horizon": r["horizon"], "pending": r["pending"], "done": r["done"]}
                      for r in q["shadow_horizon"].to_dicts()]
                     if "shadow_horizon" in q else []
+                ),
+            },
+            "llm_usage": {
+                "days": int(q["llm_usage_daily"].height) if "llm_usage_daily" in q else 0,
+                "today": (
+                    q["llm_usage_daily"].to_dicts()[-1]
+                    if "llm_usage_daily" in q and not q["llm_usage_daily"].is_empty() else {}
+                ),
+                "top_models": (
+                    q["llm_usage_by_model"].head(5).to_dicts() if "llm_usage_by_model" in q else []
                 ),
             },
             "shift": {

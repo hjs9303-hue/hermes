@@ -1,0 +1,57 @@
+<script>
+/* muse2 fold v11: 구역과 카드를 접고 펼치며 접은 상태를 기억해요 */
+(function(){
+  if (window.MW_FOLD_V1 === 0) return; /* MW-V2: 접기 버튼 제거 */
+  var KEY='mw_fold_v1';
+  function load(){try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return{}}}
+  function save(s){try{localStorage.setItem(KEY,JSON.stringify(s))}catch(e){}}
+  function titleOf(el){
+    var t=(el.textContent||'').replace(/\s+/g,' ').trim();
+    return t.slice(0,40);
+  }
+  function makeBtn(key,targets){
+    var btn=document.createElement('button');
+    btn.type='button';btn.className='mw-fold-btn';
+    var state=load();
+    function apply(folded){
+      targets.forEach(function(t){t.classList.toggle('mw-fold-hide',folded)});
+      btn.textContent=folded?'펼치기 ▾':'접기 ▴';
+      btn.setAttribute('aria-expanded',String(!folded));
+    }
+    apply(!!state[key]);
+    btn.addEventListener('click',function(ev){
+      ev.preventDefault();ev.stopPropagation();
+      var s=load();s[key]=!s[key];save(s);apply(!!s[key]);
+    });
+    return btn;
+  }
+  function setup(){
+    var view=document.getElementById('view');if(!view)return;
+    view.querySelectorAll('.sec-t').forEach(function(head){
+      if(head.dataset.mwFold)return;
+      var targets=[];var n=head.nextElementSibling;
+      while(n&&!n.classList.contains('sec-t')){targets.push(n);n=n.nextElementSibling}
+      if(!targets.length)return;
+      head.dataset.mwFold='1';
+      head.appendChild(makeBtn('sec:'+titleOf(head),targets));
+    });
+    view.querySelectorAll('.ex-card,.ai-card').forEach(function(card){
+      if(card.dataset.mwFold||card.children.length<2)return;
+      card.dataset.mwFold='1';
+      var targets=[].slice.call(card.children,1);
+      card.appendChild(makeBtn('card:'+titleOf(card.children[0]),targets));
+    });
+  }
+  var timer=null;
+  function queue(){clearTimeout(timer);timer=setTimeout(setup,120)}
+  var _foldTries=0,_foldObs=false; // 261220-MD2048A 늦은 화면 재시도
+  function _foldInit(){
+    setup();
+    var view=document.getElementById('view');
+    if(view&&!_foldObs){_foldObs=true;new MutationObserver(queue).observe(view,{childList:true,subtree:false});}
+    if(!view&&_foldTries++<20)setTimeout(_foldInit,500); // 261220-MD2048A
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_foldInit);
+  else _foldInit(); // 261220-MD2048A
+})();
+</script>

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -90,6 +91,63 @@ def _pdftotext(pdf_path: pathlib.Path, first_pages: int | None = None) -> str:
     if res.returncode != 0:
         return ""
     return _nfc(res.stdout or "")
+
+
+OCR_CACHE_ROOT = pathlib.Path(
+    "/home/fred9303/.hermes/ocr_extraction/unified_output"
+)
+
+
+def _ocr_pdf(pdf_path: pathlib.Path, max_pages: int | None = None) -> str:
+    """261223-STUDY-013: 스캔 PDF 0토큰 OCR 폴백 (pdftoppm -> tesseract kor+eng).
+
+    GOODNOTES_OCR_V1=0 이면 빈 문자열. 결과는 sha256 캐시에 남겨 다음 회차 재사용.
+    """
+    if os.getenv("GOODNOTES_OCR_V1", "1") == "0":
+        return ""
+    try:
+        sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+    except Exception:
+        sha = ""
+    cache_file = None
+    if sha:
+        cache_file = OCR_CACHE_ROOT / sha[:2] / (sha + ".txt")
+        try:
+            if cache_file.exists() and cache_file.stat().st_size > 0:
+                return _nfc(cache_file.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            pass
+    mp = int(max_pages or os.getenv("GOODNOTES_OCR_MAX_PAGES", "3"))
+    dpi = int(os.getenv("GOODNOTES_OCR_DPI", "150"))
+    chunks: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="gn_ocr_") as td:
+            prefix = str(pathlib.Path(td) / "pg")
+            cmd = ["pdftoppm", "-f", "1", "-l", str(mp), "-r", str(dpi), "-png",
+                   str(pdf_path), prefix]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                return ""
+            imgs = sorted(pathlib.Path(td).glob("pg*.png"))
+            for img in imgs[:mp]:
+                try:
+                    t = subprocess.run(["tesseract", str(img), "stdout", "-l", "kor+eng",
+                                        "--psm", "6"], capture_output=True, text=True,
+                                       timeout=60)
+                    if t.returncode == 0 and t.stdout:
+                        chunks.append(t.stdout)
+                except Exception:
+                    continue
+    except Exception:
+        return ""
+    out = _nfc("\n".join(chunks)).strip()
+    if out and cache_file is not None:
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(out, encoding="utf-8")
+        except Exception:
+            pass
+    return out
 
 
 def classify_pdf(rel_path: str, head_text: str) -> tuple[str, list[str]]:
@@ -355,6 +413,10 @@ def run_sync(apply: bool = False, local_dir: str | None = None) -> dict:
 
             processed_count += 1
             head_txt = _pdftotext(pdf_fp, first_pages=2)
+            if len("".join(head_txt.split())) < int(os.getenv("GOODNOTES_OCR_MIN_CHARS", "50")):
+                _head_ocr = _ocr_pdf(pdf_fp)
+                if len("".join(_head_ocr.split())) > len("".join(head_txt.split())):
+                    head_txt = _head_ocr
             status, kws = classify_pdf(rel, head_txt)
             if status == "blocked":
                 seen_files[fid] = {
@@ -383,6 +445,12 @@ def run_sync(apply: bool = False, local_dir: str | None = None) -> dict:
                 continue
 
             full_txt = _pdftotext(pdf_fp, first_pages=None)
+            # 261223-STUDY-013: 스캔 PDF(pdftotext 0자) → tesseract OCR 폴백
+            _ocr_min = int(os.getenv("GOODNOTES_OCR_MIN_CHARS", "50"))
+            if len("".join(full_txt.split())) < _ocr_min:
+                _ocr_txt = _ocr_pdf(pdf_fp)
+                if len("".join(_ocr_txt.split())) > len("".join(full_txt.split())):
+                    full_txt = _ocr_txt
             entry = summarize_text(rel, full_txt, kws)
             entry["id"] = fid
             entry["size"] = fsize
@@ -429,6 +497,7 @@ USAGE = """사용법:
   study_goodnotes_sync.py --dry-run         원격 GoodNotes 신규/변경 PDF만 조회
   study_goodnotes_sync.py --apply           선별 수거 후 study_goodnotes_summary.json 반영
   study_goodnotes_sync.py --local-dir DIR   로컬 폴더 대상 필터·추출 검증 (상태파일 미기록)
+  (스캔 PDF 는 pdftotext 결과 50자 미만이면 tesseract kor+eng OCR 폴백 · GOODNOTES_OCR_V1=0 으로 끔)
 """
 
 

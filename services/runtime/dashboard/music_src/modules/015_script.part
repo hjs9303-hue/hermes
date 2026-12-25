@@ -1,0 +1,1 @@
+<script>(function(){try{var r=JSON.parse(localStorage.getItem("mw_recent_tracks")||"[]");var th=r&&r[0]&&r[0].thumb;if(th)document.getElementById("mwSplashBg").style.backgroundImage="url("+String.fromCharCode(34)+th+String.fromCharCode(34)+")";}catch(e){}})();</script>

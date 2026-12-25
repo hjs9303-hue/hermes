@@ -42,6 +42,11 @@ def run_group(group: str, dry_run: bool = False) -> int:
     if os.getenv("TIMER_HUB_37_V1", "1") == "0":
         return 0
     names = GROUPS.get(group, [])
+    # 84탄-B P0-1: state-wake 는 90초 허브 타임아웃에 걸려 서킷이 플래핑(rc=124)했으므로
+    #   hub37 상시 실행에서 빼고, 설계 원래대로 30분 safety 안전망 타이머(state-wake.timer)에 맡긴다.
+    #   HUB37_DROP_STATEWAKE=0 으로 1초 롤백.
+    if os.getenv("HUB37_DROP_STATEWAKE", "1") != "0":
+        names = [n for n in names if n != "state-wake"]
     if not names:
         return 1
     cmds = load_cmds()

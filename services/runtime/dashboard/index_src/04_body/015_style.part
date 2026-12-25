@@ -1,0 +1,11 @@
+<style>
+        #today-learned-card .tl-list{list-style:none; margin:0; padding:0}
+        #today-learned-card .tl-row{margin:0 0 6px; padding-left:42px; text-indent:-42px; font-size:14px; line-height:1.45}
+        #today-learned-card .tl-row:last-child{margin-bottom:0}
+        #today-learned-card .tl-lab{display:inline-block; width:34px; margin-right:8px; text-indent:0; font-size:12px; font-weight:800; letter-spacing:-.01em; white-space:nowrap}
+        #today-learned-card .tl-lab.done{color:var(--rn-green,#2D6A4F)}
+        #today-learned-card .tl-lab.block{color:var(--rn-red,#B3261E)}
+        #today-learned-card .tl-lab.rule{color:var(--rn-blue,#2F5D8C)}
+        #today-learned-card .tl-lab.next{color:var(--rn-muted,#736E60)}
+        #today-learned-card .tl-txt{color:var(--rn-ink,#1B1913); overflow-wrap:anywhere}
+        </style>

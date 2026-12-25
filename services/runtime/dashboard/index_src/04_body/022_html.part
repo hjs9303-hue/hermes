@@ -1,0 +1,15 @@
+
+        <div class="card-header dns-head">
+            <span class="card-title">일별 뉴스 요약</span>
+            <span id="dns-meta" class="dns-meta">불러오는 중…</span>
+            <select id="dns-day-select" class="dns-sel" aria-label="뉴스 요약 날짜 선택" style="display:none;"></select>
+        </div>
+        <ol id="dns-list" class="dns-list">
+            <li class="dns-meta">오늘 수집된 뉴스 요약을 불러오고 있어요.</li>
+        </ol>
+        <div class="dns-foot">
+            <button type="button" class="dns-link" onclick="if(typeof switchTab==='function')switchTab('tab-briefing');">뉴스 피드 보기 →</button>
+            <span id="dns-updated" class="dns-meta"></span>
+        </div>
+    </div>
+    

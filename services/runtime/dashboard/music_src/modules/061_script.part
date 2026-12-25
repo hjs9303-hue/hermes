@@ -1,0 +1,84 @@
+<script>
+/* muse2 install+volume v39: 설치 버튼과 음량 막대 연동 */
+(function(){
+  var deferred=null;var _mwInstalled=false; /* 261220-MD2000A */
+  window.addEventListener('beforeinstallprompt',function(e){
+    e.preventDefault();if(_mwInstalled)return;deferred=e;
+    var b=document.querySelector('.mw-install-btn');
+    if(b)b.classList.add('show');
+  });
+  window.addEventListener('appinstalled',function(){ /* 261220-MD2000A 설치 뒤 잔류 방지 */
+    _mwInstalled=true;deferred=null;
+    var b=document.querySelector('.mw-install-btn');
+    if(b)b.classList.remove('show');
+  });
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    if(!document.body){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C
+    if(document.getElementById('ibBanner')){ /* MUSIC-012 중복 설치버튼 금지 */ }
+    else if(!document.querySelector('.mw-install-btn')){
+      var btn=document.createElement('button');
+      btn.type='button';btn.className='mw-install-btn';
+      btn.textContent='앱으로 설치하기';
+      document.body.appendChild(btn);
+      btn.addEventListener('click',function(){ /* 261220-MD2000A 거절·실패 방어 */
+        if(!deferred){if(window.toast)toast('브라우저 메뉴에서 홈 화면에 추가를 눌러 주세요');return;}
+        var ev=deferred;deferred=null;btn.classList.remove('show');
+        try{
+          var pr=ev.prompt();
+          if(pr&&pr.catch)pr.catch(function(){if(window.toast)toast('브라우저 메뉴에서 홈 화면에 추가를 눌러 주세요');});
+          if(ev.userChoice&&ev.userChoice.then)ev.userChoice.then(function(c){
+            if(c&&c.outcome==='accepted'){_mwInstalled=true;}
+            /* 거절은 기억하지 않아요: 다음 beforeinstallprompt에 다시 안내해요 */
+          }).catch(function(){});
+        }catch(e){if(window.toast)toast('브라우저 메뉴에서 홈 화면에 추가를 눌러 주세요');}
+      });
+      if(deferred)btn.classList.add('show');
+    }
+    /* 소리 크기가 밖에서 바뀌면 음량 막대도 따라가요 */
+    ['aud','audB'].forEach(function(id){
+      var a=document.getElementById(id);
+      if(!a||a.dataset.mwVolSync)return;
+      a.dataset.mwVolSync='1';
+      a.addEventListener('volumechange',function(){
+        var fill=document.getElementById('volVertFill');
+        var thumb=document.getElementById('volVertThumb');
+        var v=a.muted?0:a.volume;
+        if(fill)fill.style.height=(v*100)+'%';
+        if(thumb)thumb.style.bottom=(v*100)+'%';
+      });
+    });
+    /* 잠금 화면·알림에서 곡 정보와 버튼이 보이게 */
+    if('mediaSession' in navigator){
+      var title=document.getElementById('fTitle');
+      var sub=document.getElementById('fSub');
+      var _syncMs=function(){ // 261220-MD2305B 앨범 그림은 지키고 가수만 바뀌어도 따라가요
+        try{
+          var _t=document.getElementById('fTitle'), _s=document.getElementById('fSub');
+          if(!_t||!_t.textContent.trim())return;
+          var _old=navigator.mediaSession.metadata||{};
+          navigator.mediaSession.metadata=new MediaMetadata({
+            title:_t.textContent.trim(),
+            artist:(_s?_s.textContent.trim():'')||_old.artist||'',
+            album:_old.album||'MuseWave',
+            artwork:(_old.artwork&&_old.artwork.length)?_old.artwork:[]
+          });
+        }catch(e){}
+      };
+      if(title&&!title.dataset.mwMs){
+        title.dataset.mwMs='1';
+        new MutationObserver(_syncMs).observe(title,{childList:true,characterData:true,subtree:true});
+      }
+      if(sub&&!sub.dataset.mwMs){
+        sub.dataset.mwMs='1';
+        new MutationObserver(_syncMs).observe(sub,{childList:true,characterData:true,subtree:true});
+      }
+      _syncMs();
+    }
+    if((!document.getElementById('aud')||!document.getElementById('fTitle'))&&_tries++<20)setTimeout(setup,500); // 261220-MD2038C 늦은 재생 요소·제목 재시도
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+  try{var _rebT=null;new MutationObserver(function(){clearTimeout(_rebT);_rebT=setTimeout(setup,500);}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){} // 261220-MD2211A 갈린 설치버튼·소리·제목 다시 붙여요
+})();
+</script>

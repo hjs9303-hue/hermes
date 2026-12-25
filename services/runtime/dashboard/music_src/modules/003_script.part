@@ -1,0 +1,7 @@
+<script>/* 261219-MQA2: 공통 설정 파일이 안 닿는 공개 주소에서도 저장된 밝기를 먼저 적용 */
+(function(){try{var t=localStorage.getItem('mw_theme');var ds={};try{ds=JSON.parse(localStorage.getItem('hermes-display-settings')||'{}')}catch(e){}
+if(ds.design==='dark')t='dark';else if(ds.design&&ds.design!=='claude')t='light';
+else if(t!=='light'&&t!=='dark')t=ds.theme;
+if(t!=='light'&&t!=='dark')t=localStorage.getItem('hermes-dashboard-theme');
+if(t!=='light'&&t!=='dark')t='dark'; /* 261221-MW-P0-04: 라이트 기본 진입 금지 — 저장값 없으면 다크 */
+document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>

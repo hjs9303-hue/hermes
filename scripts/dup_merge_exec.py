@@ -45,6 +45,9 @@ def main():
             new = re.sub(r'(?m)^---\n', '---\nready: "false"\n', new, count=1)
         if "merged_into:" not in new:
             new = re.sub(r'(?m)^---\n', f'---\nmerged_into: "{rep_id}"\n', new, count=1)
+        if "not_ready_reason:" not in new[:2000] and new.startswith("---\n"):
+            # 261225: ready:false에는 사유를 함께 남겨 고아 ready:false가 되지 않게 한다
+            new = new.replace("---\n", f'---\nnot_ready_reason: "중복 병합 → {rep_id}"\n', 1)
         if "[중복병합실행]" not in new:
             new += f"\n- {stamp} 자동조율 [중복병합실행]: 대표 {rep_id} 에 병합, ready=false (취소 아님)\n"
         p.write_text(new, encoding="utf-8")

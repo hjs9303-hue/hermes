@@ -1,0 +1,11 @@
+<style id="home-fold-css">
+details.home-fold{margin-top:12px;border:1px solid var(--border,#e6e2d8);border-radius:12px;background:var(--bg-subcard,#fffdf8);max-width:100%;box-sizing:border-box}
+details.home-fold>summary.hf-sum{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:11px 14px;font-size:14px;font-weight:800;color:var(--text-body,#1a1915);touch-action:manipulation;min-height:44px;box-sizing:border-box}
+details.home-fold>summary.hf-sum::-webkit-details-marker{display:none}
+details.home-fold>summary.hf-sum::before{content:"\25B8";flex:0 0 auto;font-size:12px;color:var(--text-muted,#6b6860);transition:transform .15s ease}
+details.home-fold[open]>summary.hf-sum::before{transform:rotate(90deg)}
+details.home-fold>summary.hf-sum .hf-hint{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--text-muted,#6b6860)}
+details.home-fold[open]>summary.hf-sum .hf-hint::after{content:"접기"}
+details.home-fold:not([open])>summary.hf-sum .hf-hint::after{content:"펼치기"}
+details.home-fold>.card{margin-top:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+</style>

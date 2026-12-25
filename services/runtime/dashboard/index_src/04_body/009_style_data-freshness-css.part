@@ -1,0 +1,28 @@
+<style id="data-freshness-css">
+#data-freshness{box-sizing:border-box;max-width:100%;margin:8px 0 0;padding:7px 10px;border:1px solid #d8d2c4;border-left:3px solid #8a8578;border-radius:10px;background:#fbfaf7;color:#4c473c;font-size:12px;line-height:1.45;font-weight:600;overflow-wrap:anywhere;word-break:keep-all}
+#data-freshness[data-state="fresh"]{border-color:#cfe3d4;border-left-color:#2d7a4f;background:#f4faf5;color:#245c3d}
+#data-freshness[data-state="stale"]{border-color:#ecd9ae;border-left-color:#b7791f;background:#fffaf0;color:#7a5410}
+#data-freshness[data-state="failed"]{border-color:#efc4bd;border-left-color:#b3261e;background:#fdf5f3;color:#7a2e20}
+html[data-ds-theme="dark"] #data-freshness,html[data-theme="dark"] #data-freshness{background:#26251f;border-color:#3a3833;color:#cfc9bb}
+html[data-ds-theme="dark"] #data-freshness[data-state="fresh"],html[data-theme="dark"] #data-freshness[data-state="fresh"]{background:#1b3327;border-color:#2a4c39;color:#9fd8b4}
+html[data-ds-theme="dark"] #data-freshness[data-state="stale"],html[data-theme="dark"] #data-freshness[data-state="stale"]{background:#352f1d;border-color:#4a4126;color:#e8cf8f}
+html[data-ds-theme="dark"] #data-freshness[data-state="failed"],html[data-theme="dark"] #data-freshness[data-state="failed"]{background:#3d2320;border-color:#5a332e;color:#f0b3aa}
+/* 261216-201 (keyring_5): 정상 알림은 아래에서 올라오는 팝업으로 잠깐 보이고 스스로 닫힌다. */
+#kr-status-pop{position:fixed;left:0;right:0;bottom:0;z-index:80;display:none;justify-content:center;
+  padding:0 10px calc(118px + var(--sab,0px));pointer-events:none}
+#kr-status-pop.show{display:flex}
+#kr-status-pop .kr-pop-in{pointer-events:auto;width:100%;max-width:520px;display:flex;align-items:center;gap:10px;
+  background:#1f2937;color:#f1f5f9;border:1px solid rgba(148,163,184,.35);border-radius:14px;
+  padding:11px 12px;font-size:12.5px;line-height:1.45;font-weight:600;
+  box-shadow:0 8px 24px rgba(0,0,0,.22);animation:krPopUp .22s ease-out}
+#kr-status-pop .kr-pop-txt{flex:1 1 auto;min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+#kr-status-pop .kr-pop-x{flex:0 0 auto;background:transparent;border:1px solid rgba(148,163,184,.45);
+  color:#e2e8f0;border-radius:8px;font-size:11.5px;padding:4px 9px;cursor:pointer;font-family:inherit;min-height:30px}
+#kr-status-pop .kr-pop-x:hover{background:rgba(148,163,184,.18)}
+@keyframes krPopUp{from{transform:translateY(18px);opacity:0}to{transform:translateY(0);opacity:1}}
+@media (prefers-reduced-motion:reduce){#kr-status-pop .kr-pop-in{animation:none}}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-in,html[data-theme="dark"] #kr-status-pop .kr-pop-in{
+  background:#e8e4d8;color:#24221c;border-color:#b8b2a2;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+html[data-ds-theme="dark"] #kr-status-pop .kr-pop-x,html[data-theme="dark"] #kr-status-pop .kr-pop-x{
+  color:#24221c;border-color:rgba(36,34,28,.35)}
+</style>

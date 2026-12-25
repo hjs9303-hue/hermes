@@ -1,0 +1,24 @@
+<script>
+/* muse2 volume fade v28: 만지는 동안 또렷하고 놓으면 서서히 반투명해져요 */
+(function(){
+  function setup(){
+    var wrap=document.getElementById('volVert');
+    if(!wrap||wrap.dataset.mwFade)return;
+    wrap.dataset.mwFade='1';
+    var timer=null;
+    wrap.addEventListener('pointerdown',function(){
+      clearTimeout(timer);
+      wrap.classList.add('mw-vol-touch');
+    },true);
+    ['pointerup','pointercancel','pointerleave'].forEach(function(type){
+      wrap.addEventListener(type,function(){
+        clearTimeout(timer);
+        timer=setTimeout(function(){wrap.classList.remove('mw-vol-touch')},900);
+      },true);
+    });
+  }
+  var _mwTries=0;function _mwRetry(){setup();if(_mwTries++<20)setTimeout(_mwRetry,500);} // 261220-MD2048B 늦은 요소 재시도, 중복은 표시로 막아요
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_mwRetry);
+  else _mwRetry();
+})();
+</script>

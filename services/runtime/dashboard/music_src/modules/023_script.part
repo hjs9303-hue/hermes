@@ -1,0 +1,25 @@
+<script>
+function toggleQueue() {
+    // 261220-1184: 화면에 없는 큐 패널을 검사 없이 읽어 예외가 나지 않게 막는다
+    const panel = document.getElementById('queuePanel');
+    if (!panel || !panel.classList) return;
+    if (panel.classList.contains('expanded')) {
+        panel.classList.remove('expanded');
+    } else {
+        panel.classList.add('expanded');
+    }
+}
+(function(){ /* 261220-MD2006G 화면 다 뜬 뒤 실행돼도 붙어요 */
+    var _tries=0; // 261220-MD2038G
+    function _bindQueue(){
+        const playlistBtn = document.querySelector('#playlistBtn');
+        if((!playlistBtn||!document.querySelector('#closeQueueBtn'))&&_tries++<20)setTimeout(_bindQueue,500); // 261220-MD2038G 늦은 큐 버튼 재시도
+        if (playlistBtn && !playlistBtn.dataset.mwQueueBound) { playlistBtn.dataset.mwQueueBound='1'; playlistBtn.addEventListener('click', toggleQueue); }
+        const closeBtn = document.querySelector('#closeQueueBtn');
+        if (closeBtn && !closeBtn.dataset.mwQueueBound) { closeBtn.dataset.mwQueueBound='1'; closeBtn.addEventListener('click', toggleQueue); }
+    }
+    try { var _qT=null; new MutationObserver(function(){ clearTimeout(_qT); _qT=setTimeout(_bindQueue,300); }).observe(document.documentElement,{childList:true,subtree:true}); } catch(e) {} // 261220-MD2313B 늦게 생긴 큐 버튼도 붙여요
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bindQueue);
+    else _bindQueue();
+})();
+</script>

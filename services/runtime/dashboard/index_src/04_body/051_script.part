@@ -1,0 +1,18 @@
+<script>
+/* 스크롤 잠금 잔재 청소: 검색/차트 오버레이가 닫혔는데 body 인라인
+   overflow:hidden이 남으면(닫기 경로가 여럿) 그 세션 내내 못 내린다.
+   열린 오버레이가 없을 때만 잠금을 푼다. 텔레그램 세로 스와이프도 재확인. */
+(function(){
+function unlock(){
+  try{
+    var open=document.querySelector('#ds-search-overlay:not([hidden]),#ds-chart-modal:not([hidden]),.dt-scrim.on,.sheet.on,.sheet.open');
+    if(!open&&document.body&&document.body.style.overflow==='hidden')document.body.style.overflow='';
+    var tg=window.Telegram&&window.Telegram.WebApp;
+    if(tg&&typeof tg.disableVerticalSwipes==='function')tg.disableVerticalSwipes();
+  }catch(e){}
+}
+unlock();
+document.addEventListener('touchstart',unlock,{passive:true,capture:true});
+setInterval(unlock,2000);
+})();
+</script>

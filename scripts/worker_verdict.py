@@ -59,6 +59,70 @@ def _resolve_events_path():
 EVENTS_PATH = _resolve_events_path()
 KST = timezone(timedelta(hours=9))
 
+# 261225-P1-SERVER-CPU-SLIM: 일꾼 상태 판정이 일꾼마다 같은 JSON(agent_state·events 꼬리·wake_fail)을
+#   다시 읽고 파싱하던 것을 (mtime_ns,size) 서명 캐시로 줄인다. SERVER_CPU_SLIM_V1=0 이면 예전 그대로.
+_WV_SLIM_ON = os.getenv("SERVER_CPU_SLIM_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+_WV_JSON_CACHE = {}
+_WV_EVENTS_CACHE = {"sig": None, "map": None}
+_WV_WAKE_CACHE = {}
+
+
+def _wv_json_file(path):
+    """(mtime_ns,size)가 같으면 파싱 결과를 재사용. 없으면 None."""
+    try:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        ck = str(path)
+        hit = _WV_JSON_CACHE.get(ck)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        if len(_WV_JSON_CACHE) > 64:
+            _WV_JSON_CACHE.clear()
+        _WV_JSON_CACHE[ck] = (sig, obj)
+        return obj
+    except Exception:
+        return None
+
+
+def _wv_events_last_map():
+    """events.jsonl 끝 600KB에서 일꾼별 마지막 유효 알림 시각 맵을 한 번만 만든다."""
+    try:
+        st = EVENTS_PATH.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    if _WV_EVENTS_CACHE["sig"] == sig and _WV_EVENTS_CACHE["map"] is not None:
+        return _WV_EVENTS_CACHE["map"]
+    m = {}
+    try:
+        with EVENTS_PATH.open("rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 600_000))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+        for line in reversed(tail):
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            src = ev.get("source")
+            if not src or src in m:
+                continue
+            # 선점·착수 알림은 자동화가 찍는 것이라 본인 진행으로 세지 않는다
+            # (휴먼인 제미나이가 타이머로 다시 선점해 '일하는 중'이 되던 고리 차단).
+            _txt = str(ev.get("task") or "") + " " + str(ev.get("summary") or "")
+            if any(k in _txt for k in ("선점:", "스스로 가져감", "이동 완료")):
+                continue
+            if str(ev.get("status") or "").lower() in ("queued", "notice", "alert"):
+                continue
+            m[src] = parse_ts(ev.get("ts"))
+    except Exception:
+        m = {}
+    _WV_EVENTS_CACHE["sig"] = sig
+    _WV_EVENTS_CACHE["map"] = m
+    return m
+
 ACTIVE_MIN = 30      # 이 안이면 최근 활동
 SUSPECT_MIN = 60     # 이 넘게 조용하면 조용함 의심
 # 261220-P542: 생존확인 핑 무응답(ticket_wake)이 쓴 human 은 지우님 휴먼 지시가 아니다.
@@ -457,6 +521,9 @@ def _fmt(dt: datetime | None) -> str:
 
 def read_status(worker: str) -> dict:
     try:
+        if _WV_SLIM_ON:
+            d = _wv_json_file(STATUS_DIR / f"{worker}.json")
+            return d if isinstance(d, dict) else {}
         return json.loads((STATUS_DIR / f"{worker}.json").read_text(encoding="utf-8"))
     except Exception:
         return {}
@@ -465,7 +532,10 @@ def read_status(worker: str) -> dict:
 # ---------- 지시 입력 ----------
 def load_directives() -> dict:
     try:
-        d = json.loads(DIRECTIVES.read_text(encoding="utf-8"))
+        if _WV_SLIM_ON:
+            d = _wv_json_file(DIRECTIVES)
+        else:
+            d = json.loads(DIRECTIVES.read_text(encoding="utf-8"))
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
@@ -636,7 +706,11 @@ def last_activity(worker: str, ref: datetime | None = None) -> tuple[datetime | 
     except Exception:
         pass
     try:
-        if EVENTS_PATH.exists():
+        if _WV_SLIM_ON:
+            _evts = _wv_events_last_map()
+            if worker in _evts:
+                bump(_evts.get(worker), "알림 기록")
+        elif EVENTS_PATH.exists():
             with EVENTS_PATH.open("rb") as f:
                 f.seek(0, 2)
                 size = f.tell()
@@ -666,7 +740,10 @@ def last_activity(worker: str, ref: datetime | None = None) -> tuple[datetime | 
     if str(st.get("source") or "") in ("agent", "self", "wrapper", worker):
         bump(parse_ts(st.get("last_seen") or st.get("updated_at")), "상태 파일")
     try:
-        a = json.loads((STATE_DIR / "agent_state.json").read_text(encoding="utf-8"))
+        if _WV_SLIM_ON:
+            a = _wv_json_file(STATE_DIR / "agent_state.json") or {}
+        else:
+            a = json.loads((STATE_DIR / "agent_state.json").read_text(encoding="utf-8"))
         rec = (a.get("agents") or {}).get(worker) or {}
         # 261217-137: 'reaped'(회수)로 찍힌 last_seen 은 본인 활동이 아니라 회수 사건이다.
         # 이걸 활동으로 세면 죽은 일꾼이 '방금 활동함 = 빈손'이 되어 배정 후보로 올라온다.
@@ -693,10 +770,25 @@ def wake_fail_recent(worker, ref=None, ttl_min=30):
         if not p.is_file():
             return None
         last = None
-        for line in p.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]:
-            parts = line.split("\t")
-            if len(parts) >= 3 and parts[1] == worker:
-                last = parts
+        _sig = None
+        if _WV_SLIM_ON:
+            try:
+                _st = p.stat()
+                _sig = (_st.st_mtime_ns, _st.st_size)
+                _hit = _WV_WAKE_CACHE.get(worker)
+                if _hit is not None and _hit[0] == _sig:
+                    last = _hit[1]
+            except OSError:
+                return None
+        if _sig is None or _WV_WAKE_CACHE.get(worker, (None,))[0] != _sig:
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]:
+                parts = line.split("\t")
+                if len(parts) >= 3 and parts[1] == worker:
+                    last = parts
+            if _WV_SLIM_ON and _sig is not None:
+                if len(_WV_WAKE_CACHE) > 128:
+                    _WV_WAKE_CACHE.clear()
+                _WV_WAKE_CACHE[worker] = (_sig, last)
         if not last:
             return None
         at = parse_ts(last[0])

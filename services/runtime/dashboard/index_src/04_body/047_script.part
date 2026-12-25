@@ -1,0 +1,21 @@
+<script>
+(function(){
+var btn=document.getElementById('team-chat-btn'),pop=document.getElementById('team-chat-pop'),list=document.getElementById('team-chat-list'),loaded=false;
+function esc(t){return String(t||'').replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+var NAMES={muse:'뮤즈1',muse_1:'뮤즈1',muse_2:'뮤즈2',muse_3:'뮤즈3',pickle:'피클1',pickle_2:'피클4',pickle_3:'피클3',pickle_4:'피클2',keyring:'키링1',keyring_2:'키링2',keyring_3:'키링3',keyring_4:'키링4',keyring_5:'키링5',gemini:'제미나이',hermes:'헤르메스',hermes_2:'헤르메스2',queing:'큐잉',queing_2:'큐잉2',queuing_3:'큐잉3',any:'전체',all:'전체',nvidia_team:'엔비디아팀',system:'시스템'};
+function name(v){v=String(v||'').trim();if(!v)return'전체';if(NAMES[v])return NAMES[v];var m=v.match(/^(muse|keyring|pickle|hermes|gemini|queuing|queing)_?(\d+)?/);if(m){var base={muse:'뮤즈',keyring:'키링',pickle:'피클',hermes:'헤르메스',gemini:'제미나이',queuing:'큐잉',queing:'큐잉'}[m[1]];return base+(m[2]||'')}return v.replace(/_/g,' ')}
+function kor(s){s=String(s||'');
+s=s.replace(/\(owner=([^,)]+),\s*pri=([^)]*)\)/g,function(_,o,p){return'(담당 '+name(o)+' · 우선순위 '+(p==='?'?'미정':p)+')'});
+s=s.replace(/\bqueue_watcher\b/g,'').replace(/\bteam_bus\b/g,'사내연락망').replace(/\bowner=/g,'담당 ').replace(/\bpri=/g,'우선순위 ');
+s=s.replace(/\bany\b/g,'전체').replace(/\bmech\b/g,'자동').replace(/_/g,' ').replace(/\s{2,}/g,' ').trim();return s}
+function load(){if(loaded)return;loaded=true;
+fetch('/api/team-bus',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+var items=(d.log||[]).filter(function(x){var s=(x.kind||'')+' '+(x.summary||'');return!/mech|선점|회수|반납|가져감|완료 알림/.test(s)}).slice(0,12);
+list.innerHTML=items.length?items.map(function(x){return"<div style='padding:6px 0;border-top:1px solid var(--border,#eee)'><b>"+esc(name(x.from))+"</b> → "+esc(name(x.to))+"<br>"+esc(kor(x.summary))+"</div>"}).join(''):'실제 대화가 아직 없어요.';
+}).catch(function(){list.textContent='대화를 불러오지 못했어요.';loaded=false})}
+function toggle(open){pop.style.display=open?'block':'none';btn.setAttribute('aria-expanded',open?'true':'false');if(open)load()}
+btn.addEventListener('click',function(){toggle(pop.style.display==='none')});
+document.getElementById('team-chat-close').addEventListener('click',function(){toggle(false)});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')toggle(false)});
+})();
+</script>

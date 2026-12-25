@@ -16,7 +16,18 @@ def can_claim(meta,folder,who,now=None,done_ids=(),busy_files=(),active_ids=(),b
  who=str(who or ""); reasons=[]
  if folder in BLOCKED_FOLDERS: reasons.append("blocked_folder")
  if folder!="대기": reasons.append("not_waiting")
- if not _truth(meta.get("ready","true")): reasons.append("not_ready")
+ if not _truth(meta.get("ready","true")):
+  # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 차단 사유로 보지 않는다
+  _rv=str(meta.get("ready","") or "").strip().lower()
+  _legit=_rv not in ("false","0","no","n")
+  if _rv in ("false","0","no","n"):
+   _deps=_items(meta.get("depends_on",""))
+   _other=any(str(meta.get(k,"") or "").strip().strip('"') not in ("","[]","none","null") for k in ("blocked_reason","hold_reason","gate_reason","hq_hold","blocked_by","decision_owner","resume_after","fail_reason"))
+   _legit=(bool(str(meta.get("not_ready_reason","") or "").strip()) or bool(_deps)
+    or str(meta.get("status","") or "").strip().lower()=="split" or _other
+    or str(meta.get("wait_human","")).strip().lower() in ("1","true","yes","y")
+    or str(meta.get("no_reclaim","")).strip().strip('"').lower() not in ("","0","false","no","n"))
+  if _legit: reasons.append("not_ready")
  deps=_items(meta.get("depends_on",""))
  if any(d not in set(_items(done_ids)) for d in deps): reasons.append("dependency_unmet")
  if _truth(meta.get("is_parent","")) or str(meta.get("stage","")) in {"총괄","부모","대표"}: reasons.append("parent_ticket")
@@ -90,7 +101,10 @@ def selftest():
  (can_claim({**base,"target_file":"a.py,b.py,c.py"},"대기","muse_3")["reasons"],["too_many_targets"]),
  (can_claim(base,"대기","muse_3",body="")["reasons"],["spec_missing"]),
  (can_claim(base,"대기","muse_3",body="목적과 완료 기준이 적힌 본문 명세입니다")["ok"],True),
- (can_claim({**base,"resume_after":"2999-01-01 13:10"},"대기","muse_3")["reasons"],["resume_future"])]
+ (can_claim({**base,"resume_after":"2999-01-01 13:10"},"대기","muse_3")["reasons"],["resume_future"]),
+ (can_claim({**base,"ready":"false"},"대기","muse_3")["ok"],True),
+ (can_claim({**base,"ready":"false","not_ready_reason":"선행 필요"},"대기","muse_3")["reasons"],["not_ready"]),
+ (can_claim({**base,"ready":"false","status":"split"},"대기","muse_3")["reasons"],["not_ready"])]
  assert all(a==b for a,b in cases),cases; print("can_claim selftest %d/%d"%(len(cases),len(cases)))
 if __name__=="__main__":
  import sys,json,argparse

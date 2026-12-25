@@ -1,0 +1,77 @@
+</script><!-- team-chat-widget v2 -->
+<div id="team-chat-pop" role="dialog" aria-label="사내연락망 대화" style="display:none;position:fixed;right:12px;top:64px;z-index:9999;width:min(360px,92vw);max-height:52vh;overflow:auto;background:var(--card,#fff);color:var(--text,#111);border:1px solid var(--border,#ddd);border-radius:14px;padding:10px 12px;box-shadow:0 8px 30px rgba(0,0,0,.18);font-size:13px;line-height:1.5">
+<div style="display:flex;justify-content:space-between;align-items:center"><b>사내연락망 대화</b><button id="team-chat-close" type="button" aria-label="닫기" style="border:0;background:none;color:inherit;font-size:18px;cursor:pointer;padding:2px 6px">×</button></div>
+<div id="team-chat-list">불러오는 중…</div></div>
+<script>
+(function(){
+var btn=document.getElementById('team-chat-btn'),pop=document.getElementById('team-chat-pop'),list=document.getElementById('team-chat-list'),loaded=false;
+function esc(t){return String(t||'').replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+var NAMES={muse:'뮤즈1',muse_1:'뮤즈1',muse_2:'뮤즈2',muse_3:'뮤즈3',pickle:'피클1',pickle_2:'피클4',pickle_3:'피클3',pickle_4:'피클2',keyring:'키링1',keyring_2:'키링2',keyring_3:'키링3',keyring_4:'키링4',keyring_5:'키링5',gemini:'제미나이',hermes:'헤르메스',hermes_2:'헤르메스2',queing:'큐잉',queing_2:'큐잉2',queuing_3:'큐잉3',any:'전체',all:'전체',nvidia_team:'엔비디아팀',system:'시스템'};
+function name(v){v=String(v||'').trim();if(!v)return'전체';if(NAMES[v])return NAMES[v];var m=v.match(/^(muse|keyring|pickle|hermes|gemini|queuing|queing)_?(\d+)?/);if(m){var base={muse:'뮤즈',keyring:'키링',pickle:'피클',hermes:'헤르메스',gemini:'제미나이',queuing:'큐잉',queing:'큐잉'}[m[1]];return base+(m[2]||'')}return v.replace(/_/g,' ')}
+function kor(s){s=String(s||'');
+s=s.replace(/\(owner=([^,)]+),\s*pri=([^)]*)\)/g,function(_,o,p){return'(담당 '+name(o)+' · 우선순위 '+(p==='?'?'미정':p)+')'});
+s=s.replace(/\bqueue_watcher\b/g,'').replace(/\bteam_bus\b/g,'사내연락망').replace(/\bowner=/g,'담당 ').replace(/\bpri=/g,'우선순위 ');
+s=s.replace(/\bany\b/g,'전체').replace(/\bmech\b/g,'자동').replace(/_/g,' ').replace(/\s{2,}/g,' ').trim();return s}
+function load(){if(loaded)return;loaded=true;
+fetch('/api/team-bus',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+var items=(d.log||[]).filter(function(x){var s=(x.kind||'')+' '+(x.summary||'');return!/mech|선점|회수|반납|가져감|완료 알림/.test(s)}).slice(0,12);
+list.innerHTML=items.length?items.map(function(x){return"<div style='padding:6px 0;border-top:1px solid var(--border,#eee)'><b>"+esc(name(x.from))+"</b> → "+esc(name(x.to))+"<br>"+esc(kor(x.summary))+"</div>"}).join(''):'실제 대화가 아직 없어요.';
+}).catch(function(){list.textContent='대화를 불러오지 못했어요.';loaded=false})}
+function toggle(open){pop.style.display=open?'block':'none';btn.setAttribute('aria-expanded',open?'true':'false');if(open)load()}
+btn.addEventListener('click',function(){toggle(pop.style.display==='none')});
+document.getElementById('team-chat-close').addEventListener('click',function(){toggle(false)});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')toggle(false)});
+})();
+</script>
+<style id="scroll-fix-261222-v2">
+/* 261222 스크롤 재발 수리 (사용자 신고: 매번 스크롤 안 됨)
+   실측(390px): 크로미엄 스와이프는 됐으나 ① html overflow-y:scroll+overflow-x
+   hidden/clip 조합은 iOS 사파리/PWA에서 루트 스크롤을 죽이는 알려진 조합이고
+   ② 설치 안내 카드(#pwa-card 372x118px, z 최대)가 화면 하단 569~687px를
+   매번 덮어 그 자리 스와이프를 가로챘고 ③ surface=app의 overscroll-behavior:
+   none이 뒤늦게 이겼다. 루트는 평범하게(auto/visible), 가로 넘침은 본문
+   상자(.container)에서만 막고, 고정 카드는 버튼만 터치를 받게 한다. */
+html{overflow-y:auto!important;overflow-x:visible!important;height:auto!important;touch-action:pan-y!important;overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch}
+body{overflow-y:visible!important;overflow-x:visible!important;height:auto!important;position:static!important;touch-action:pan-y!important;overscroll-behavior-y:auto!important;-webkit-overflow-scrolling:touch}
+html[data-surface] body,html[data-surface="app"] body{overscroll-behavior-y:auto!important;touch-action:pan-y!important}
+.container{overflow-x:clip;touch-action:pan-y}
+main,.pane,section,article,.view-content,.card{touch-action:pan-y}
+#tabs,#bottom-hub,.segbar,.app-tabs,.hub-tab{touch-action:pan-x pan-y!important}
+#pwa-card{pointer-events:none!important;touch-action:pan-y!important}
+#pwa-card button{pointer-events:auto!important;touch-action:manipulation}
+#team-chat-btn{touch-action:manipulation}
+.dt-fab{touch-action:pan-y}
+.sheet:not(.on):not(.open),[hidden]{pointer-events:none!important}
+</style>
+<script>
+/* 스크롤 잠금 잔재 청소: 검색/차트 오버레이가 닫혔는데 body 인라인
+   overflow:hidden이 남으면(닫기 경로가 여럿) 그 세션 내내 못 내린다.
+   열린 오버레이가 없을 때만 잠금을 푼다. 텔레그램 세로 스와이프도 재확인. */
+(function(){
+function unlock(){
+  try{
+    var open=document.querySelector('#ds-search-overlay:not([hidden]),#ds-chart-modal:not([hidden]),.dt-scrim.on,.sheet.on,.sheet.open');
+    if(!open&&document.body&&document.body.style.overflow==='hidden')document.body.style.overflow='';
+    var tg=window.Telegram&&window.Telegram.WebApp;
+    if(tg&&typeof tg.disableVerticalSwipes==='function')tg.disableVerticalSwipes();
+  }catch(e){}
+}
+unlock();
+document.addEventListener('touchstart',unlock,{passive:true,capture:true});
+setInterval(unlock,2000);
+})();
+</script>
+<script src="/static/shared/pwa-install.js" data-app="index" data-sw="/sw.js" data-scope="/" data-name="HERMES" data-color="#0b0f19" defer></script>
+<script id="noaudio-261224-js">
+(function(){
+  function noAudio(){
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch(e) {}
+    document.querySelectorAll("audio").forEach(function(a){ try { a.pause(); } catch(e) {} });
+    document.querySelectorAll("#btn-home-briefing-audio,#btn-reader-tts,.hermes-chat-tts-btn,#fitness-timer-sound-btn,#tts-float,audio,.tts-btn,.re-tts").forEach(function(el){ try { el.style.setProperty("display","none","important"); } catch(e){} });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", noAudio); else noAudio();
+  setTimeout(noAudio, 700); setTimeout(noAudio, 1600);
+})();
+</script>
+</body>
+</html>

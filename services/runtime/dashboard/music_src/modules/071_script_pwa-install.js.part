@@ -1,0 +1,1 @@
+<script src="/static/shared/pwa-install.js?v=261225" data-app="music" data-sw="/music-app/sw.js" data-scope="/music-app/" data-name="MuseWave" data-color="#0e0e12" data-ui="off" defer></script>

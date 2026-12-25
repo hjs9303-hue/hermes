@@ -1,0 +1,7 @@
+<style id="music-paper-override">
+html[data-paper-shell="1"][data-accent="inkblue"] { --accent: #2B4C7E !important; }
+html[data-paper-shell="1"][data-accent="deepgreen"] { --accent: #244032 !important; }
+html[data-paper-shell="1"][data-accent="terracotta"] { --accent: #A8553A !important; }
+html[data-paper-shell="1"][data-accent="espresso"] { --accent: #5C4033 !important; }
+html[data-paper-shell="1"][data-accent="burgundy"] { --accent: #7D3849 !important; }
+</style>

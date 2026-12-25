@@ -1,0 +1,22 @@
+
+<div id="data-freshness" data-state="loading" role="status" aria-live="polite">작업 자료를 읽는 중이에요. 아직 숫자를 확정하지 않았어요.</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+            <span id="home-clock" style="font-size: 0.95rem; font-weight: 700; color: #1A1915; letter-spacing: -0.2px;">--:--</span>
+            <button class="btn-action" data-action="refreshOverview">새로고침</button>
+            <button class="btn-action" id="ds-home-edit-btn" type="button">홈 꾸미기</button>
+        </div>
+    </div>
+
+    <div id="ds-home-edit-panel" hidden style="background: var(--bg-subcard); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px;">
+        <div style="font-weight: 700; margin-bottom: 4px;">홈 꾸미기</div>
+    </div>
+
+
+
+    <section class="home-shortcuts" aria-label="홈 바로가기">
+        <div class="hs-head">
+            <h2 class="hs-title">바로가기</h2>
+            <span class="hs-sub">상자를 누르면 그 자리로 바로 가요</span>
+        </div>
+        

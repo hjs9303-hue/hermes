@@ -60,7 +60,7 @@ DEFAULT_CONFIG = {
     "rsi_hot": 70.0,
     "rsi_cold": 30.0,
     "night_quiet": True,
-    "cooldown_sec": {"humetro": 6 * 3600, "docker": 30 * 60, "watchlist": 6 * 3600},
+    "cooldown_sec": {"humetro": 6 * 3600, "docker": 30 * 60, "watchlist": 6 * 3600, "masters": 3600},
 }
 
 
@@ -541,13 +541,63 @@ def detect_watchlist(state: dict, cfg: dict) -> tuple[list[dict], dict]:
     return events, info
 
 
+# ───────────────────────── 이벤트 감지 ④ 10대 대가 신호등 전환(outbox) ─────────────────────────
+def detect_masters(state: dict, cfg: dict) -> tuple[list[dict], dict]:
+    """261225-P1-INVEST-FULL-LOOP: invest_full_loop outbox 의 '대기' 신호등 알림을 꺼낸다."""
+    events: list[dict] = []
+    info: dict = {}
+    if os.environ.get("INVEST_LOOP_V1", "1") == "0":
+        info["skipped"] = "INVEST_LOOP_V1=0"
+        return events, info
+    try:
+        _inv = str(HERMES / "scripts" / "investment")
+        if _inv not in sys.path:
+            sys.path.insert(0, _inv)
+        import invest_full_loop as _ifl
+        pending = _ifl.pending_alerts()
+    except Exception as e:  # noqa: BLE001
+        info["error"] = f"{type(e).__name__}: {str(e)[:120]}"
+        return events, info
+    for it in pending:
+        aid = str(it.get("id") or "")
+        if not aid:
+            continue
+        events.append({
+            "kind": "masters",
+            "key": f"masters:{aid}",
+            "title": it.get("title") or "📈 10대 대가 신호등 알림",
+            "body": it.get("body") or "",
+        })
+    info["pending"] = len(events)
+    return events, info
+
+
+def ack_master_alerts(results: list[dict]) -> int:
+    """실제 발송된 masters 이벤트를 outbox 에서 sent 로 표시한다."""
+    ids = []
+    for r in results or []:
+        k = str(r.get("key") or "")
+        if k.startswith("masters:") and r.get("sent"):
+            ids.append(k.split("masters:", 1)[1])
+    if not ids:
+        return 0
+    try:
+        _inv = str(HERMES / "scripts" / "investment")
+        if _inv not in sys.path:
+            sys.path.insert(0, _inv)
+        import invest_full_loop as _ifl
+        return int(_ifl.ack_alerts(ids) or 0)
+    except Exception:
+        return 0
+
+
 # ───────────────────────── 발송(Apprise) ─────────────────────────
 def _notify_type(kind: str):
     import apprise
 
     if kind == "docker":
         return apprise.NotifyType.FAILURE
-    if kind == "watchlist":
+    if kind in ("watchlist", "masters"):
         return apprise.NotifyType.WARNING
     return apprise.NotifyType.INFO
 
@@ -623,6 +673,10 @@ def simulate_events(which: str) -> list[dict]:
         evs.append({"kind": "watchlist", "key": "sim:watchlist:1",
                     "title": "▲ 관심종목 급등 5.4%: 현대차(005380.KS)(시뮬레이션)",
                     "body": "직전 309500.0 → 현재 326250.0 (+5.42%) · RSI 83.1 (RSI과열)"})
+    if which in ("all", "masters"):
+        evs.append({"kind": "masters", "key": "sim:masters:1",
+                    "title": "🟢 [시뮬레이션] 10대 대가 신호등 '매수 참고' 전환: 엔비디아(NVDA)",
+                    "body": "신호등 YELLOW → GREEN 전환 · 점수 43.18pt\n📖 복습 단원: 03. 이동평균선(20·50·200선) 지지와 저항\n참고용 신호등입니다. 주문·매매가 아닙니다(READ_ONLY)."})
     return evs
 
 
@@ -672,7 +726,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="탐색 채널·감지 이벤트만 출력(발송·상태저장 없음)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--no-fetch", action="store_true", help="부교공 게시판 HTTP 조회 생략")
-    ap.add_argument("--simulate", choices=["humetro", "docker", "watchlist", "all"], default=None,
+    ap.add_argument("--simulate", choices=["humetro", "docker", "watchlist", "masters", "all"], default=None,
                     help="이벤트 감지 시뮬레이션(dry-run 전용)")
     ap.add_argument("--force", action="store_true", help="야간 무음 무시하고 발송")
     ap.add_argument("--selftest", action="store_true", help="로컬 싱크로 Apprise 전달 경로 자가시험")
@@ -718,6 +772,12 @@ def main(argv=None) -> int:
             info["watchlist"] = i3
         except Exception as e:
             info["watchlist"] = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+        try:
+            e4, i4 = detect_masters(work, cfg)
+            events.extend(e4)
+            info["masters"] = i4
+        except Exception as e:
+            info["masters"] = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
 
     night = _is_night_quiet()
     if not chans:
@@ -730,6 +790,7 @@ def main(argv=None) -> int:
         results = dispatch(events, chans, work, cfg, dry_run=args.dry_run)
 
     if not args.dry_run:
+        ack_master_alerts(results)
         work["channels"] = channels_public(chans)
         _atomic_json(STATE_PATH, work)
 

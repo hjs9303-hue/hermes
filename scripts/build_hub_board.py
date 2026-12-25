@@ -270,6 +270,228 @@ def main():
 
 
 
+# ── [261225-DESIGN-HYGIENE-GUARD] Guard 8: 0-token design hygiene (rollback: DESIGN_HYGIENE_GUARD_V1=0) ──
+def check_design_hygiene(dash=None, banned_path=None, rules_path=None):
+    """0-token 정적 디자인 위생 검사 (Guard 8 / design_hygiene).
+
+    - banned_asset_refs: banned_assets.json 패턴을 HTML/CSS/JS에서 찾으면 경고/차단 리포트 (기본 fail)
+    - gif_forbidden: .gif 이미지 참조 건수 집계 (기본 warn)
+    - os_dark_leak_check: 밝은 스킨 앱 HTML의 color-scheme / data-theme 동기화 누락 경고 (기본 warn)
+    - design_qa_rules.json 이 있으면 동적으로 읽고, 없으면 내장 기본 규칙 3종으로 동작.
+    """
+    import json as _j, os as _o, pathlib as _pl, re as _re, time as _t
+    if _o.environ.get("DESIGN_HYGIENE_GUARD_V1", "1") == "0":
+        return {"skipped": "DESIGN_HYGIENE_GUARD_V1=0", "ok": True}
+    _dash = _pl.Path(dash) if dash is not None else (_pl.Path.home() / ".hermes/services/runtime/dashboard")
+    _shared = _dash / "static/shared"
+    _home = _pl.Path.home() / ".hermes"
+
+    # 1) 규칙 로드 (design_qa_rules.json 있으면 동적, 없으면 기본 3종)
+    _rules = {
+        "gif_forbidden": {"enabled": True, "severity": "warn"},
+        "banned_asset_refs": {"enabled": True, "severity": "fail"},
+        "os_dark_leak_check": {"enabled": True, "severity": "warn"},
+    }
+    _rules_src = "builtin_default"
+    _rq_cands = ([_pl.Path(rules_path)] if rules_path else []) + [
+        _shared / "design_qa_rules.json",
+        _home / "state/design_qa_rules.json",
+        _home / "config/design_qa_rules.json",
+    ]
+    for _rq in _rq_cands:
+        if _rq.is_file():
+            try:
+                _rd = _j.loads(_rq.read_text(encoding="utf-8"))
+                _rr = _rd.get("rules", _rd) if isinstance(_rd, dict) else _rd
+                if isinstance(_rr, dict):
+                    for _k, _v in _rr.items():
+                        if isinstance(_v, dict):
+                            _rules[_k] = {**_rules.get(_k, {}), **_v}
+                        elif isinstance(_v, bool):
+                            _rules.setdefault(_k, {})["enabled"] = _v
+                elif isinstance(_rr, list):
+                    for _k in _rr:
+                        if isinstance(_k, str):
+                            _rules.setdefault(_k, {})["enabled"] = True
+                _rules_src = str(_rq)
+                break
+            except Exception:
+                continue
+
+    # 2) banned_assets.json 로드 (없으면 내장 기본 패턴)
+    _banned_src = "builtin_fallback"
+    _banned = []
+    _bp_cands = ([_pl.Path(banned_path)] if banned_path else []) + [
+        _shared / "banned_assets.json",
+        _home / "state/banned_assets.json",
+    ]
+    for _bp in _bp_cands:
+        if _bp.is_file():
+            try:
+                _bd = _j.loads(_bp.read_text(encoding="utf-8"))
+                _items = _bd if isinstance(_bd, list) else (_bd.get("items") or _bd.get("rules") or _bd.get("banned_assets") or _bd.get("banned") or [])
+                _banned = [x for x in _items if isinstance(x, dict) and x.get("pattern")]
+                _banned_src = str(_bp)
+                break
+            except Exception:
+                continue
+    if not _banned:
+        _banned = [
+            {"id": "retired_144_invest_chart", "kind": "asset_ref",
+             "pattern": r"(?:144\s*탄|design[_-]?144|design144|invest[_-]?144|investment[_-]?144)"},
+            {"id": "retired_141_study_diagram", "kind": "asset_ref",
+             "pattern": r"(?:141\s*탄|design[_-]?141|design141|study[_-]?141|study_diag_141)"},
+            {"id": "gif_forbidden", "kind": "extension",
+             "pattern": r"(?i)\.gif(?=[?#\"'\s)\]]|$)"},
+        ]
+
+    # 3) 스캔 대상: 대시보드 최상위 HTML + static/·shared/ 의 HTML/CSS/JS (백업·vendor 제외, 1.5MB 상한)
+    _skip_dirs = {"__pycache__", ".git", "node_modules", "backups", "_bak_archive", "_bak_archive_shift",
+                  "_modular_bak_20261220", "_src", "_staging", "archive", "backup_evidence",
+                  "comparison_screenshots", "samples", "tests", "vendor"}
+    _max_bytes = 1_500_000
+    _files = []
+    _seen = set()
+
+    def _add(_p):
+        try:
+            _rp = _p.resolve()
+        except Exception:
+            _rp = _p
+        if _rp in _seen:
+            return
+        _seen.add(_rp)
+        try:
+            if _p.is_file() and _p.stat().st_size <= _max_bytes:
+                _files.append(_p)
+        except Exception:
+            pass
+
+    for _p in sorted(_dash.glob("*.html")):
+        _add(_p)
+    for _rn in ("static", "shared"):
+        _r0 = _dash / _rn
+        if not _r0.exists():
+            continue
+        for _r, _ds, _fs in _o.walk(_r0):
+            _ds[:] = [d for d in _ds if d not in _skip_dirs]
+            for _fx in _fs:
+                if _fx.lower().endswith((".html", ".css", ".js")):
+                    _add(_pl.Path(_r) / _fx)
+
+    _gif_rx = _re.compile(r"(?i)\.gif(?=[?#\"'\s)\]]|$)")
+    _gif_on = bool(_rules.get("gif_forbidden", {}).get("enabled", True))
+    _gif_ign = tuple(_rules.get("gif_forbidden", {}).get("ignore_paths", []) or [])
+    _banned_rxs = []
+    if _rules.get("banned_asset_refs", {}).get("enabled", True):
+        for _it in _banned:
+            if _it.get("kind") == "extension" or _it.get("id") == "gif_forbidden":
+                continue
+            try:
+                _banned_rxs.append((str(_it.get("id") or _it.get("pattern"))[:40], _re.compile(_it["pattern"], _re.I)))
+            except Exception:
+                continue
+    _b_ign = tuple(_rules.get("banned_asset_refs", {}).get("ignore_paths", []) or [])
+
+    _banned_hits = []
+    _banned_count = 0
+    _gif_files = []
+    _gif_count = 0
+    for _fp in _files:
+        try:
+            _txt = _fp.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        _rel = str(_fp.relative_to(_dash))
+        if _banned_rxs and not (_b_ign and _rel.startswith(_b_ign)):
+            for _bid, _brx in _banned_rxs:
+                _ms = list(_brx.finditer(_txt))
+                if _ms:
+                    _banned_count += len(_ms)
+                    _ln = _txt.count("\n", 0, _ms[0].start()) + 1
+                    _banned_hits.append(f"{_rel}:{_ln}:{_bid}x{len(_ms)}")
+        if _gif_on and not (_gif_ign and _rel.startswith(_gif_ign)):
+            _gm = list(_gif_rx.finditer(_txt))
+            if _gm:
+                _gif_count += len(_gm)
+                _gif_files.append(f"{_rel}:{len(_gm)}")
+
+    # 4) os_dark_leak_check: 밝은 스킨 앱 HTML의 color-scheme / data-theme 동기화 누락
+    _apps = ("home3.html", "shift.html", "health.html", "growth.html", "invest.html", "study.html",
+             "music.html", "team.html", "index.html", "collab.html", "watch.html", "core-map.html")
+    _leak = []
+    _leak_checked = 0
+    if _rules.get("os_dark_leak_check", {}).get("enabled", True):
+        for _an in _apps:
+            _ap = _dash / _an
+            if not _ap.is_file():
+                continue
+            _leak_checked += 1
+            try:
+                _t2 = _ap.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            _miss = []
+            if "color-scheme" not in _t2:
+                _miss.append("color-scheme")
+            if "data-theme" not in _t2:
+                _miss.append("data-theme")
+            if _miss:
+                _leak.append(f"{_an}:{'+'.join(_miss)}")
+
+    def _sev(_name):
+        return str(_rules.get(_name, {}).get("severity", "warn")).lower()
+
+    _enabled = {_k: bool(_rules.get(_k, {}).get("enabled", True)) for _k in ("gif_forbidden", "banned_asset_refs", "os_dark_leak_check")}
+    _ok = True
+    if _enabled["banned_asset_refs"] and _banned_count > 0 and _sev("banned_asset_refs") == "fail":
+        _ok = False
+    if _enabled["gif_forbidden"] and _gif_count > 0 and _sev("gif_forbidden") == "fail":
+        _ok = False
+    if _enabled["os_dark_leak_check"] and _leak and _sev("os_dark_leak_check") == "fail":
+        _ok = False
+
+    return {
+        "ok": _ok,
+        "ts": _t.strftime("%Y-%m-%d %H:%M:%S"),
+        "rules_source": _rules_src,
+        "banned_assets_source": _banned_src,
+        "rules": {_k: {"enabled": _enabled[_k], "severity": _sev(_k)} for _k in _enabled},
+        "files_scanned": len(_files),
+        "banned_asset_refs": {"count": _banned_count, "hits": _banned_hits[:20], "patterns": [_b for _b, _ in _banned_rxs]},
+        "gif_refs": {"count": _gif_count, "files": _gif_files[:20]},
+        "os_dark_leak_check": {"checked": _leak_checked, "warning_count": len(_leak), "warnings": _leak[:20]},
+    }
+
+
+# ── [261226-GUARDS-12] Guard 12 helper: policy_gate.log 마지막 런의 RTC_REPORT / RTC_FAIL 추출 ──
+def _parse_policy_gate_rtc(lines):
+    """policy_gate.log 줄 목록에서 마지막 RTC 블록의 RTC_REPORT·RTC_FAIL(유형·파일·사유)을 꺼낸다."""
+    report, fails, warns = "", [], []
+    start = -1
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("RTC_REPORT"):
+            start = i
+            break
+    if start < 0:
+        return {"report": report, "fails": fails, "warns": warns}
+    report = lines[start].strip()
+    for ln in lines[start + 1:]:
+        s = ln.strip()
+        if s.startswith("RTC_FAIL "):
+            parts = s[len("RTC_FAIL "):].split(":", 2)
+            fails.append({
+                "type": parts[0] if parts else "",
+                "file": parts[1] if len(parts) > 1 else "",
+                "reason": (parts[2].strip()[:120] if len(parts) > 2 else ""),
+            })
+        elif s.startswith("RTC_WARN "):
+            warns.append(s[len("RTC_WARN "):][:160])
+        elif s.startswith(("STG_REPORT", "HUB_GUARD", "POLICY_GATE_CANARY_PASS")):
+            break
+    return {"report": report, "fails": fails, "warns": warns}
+
+
 def _run_compounding_3guards():
     """261224-COMPOUND3: 0-token permanent compounding guards (rollback: COMPOUND3_ENABLED=0)."""
     import hashlib as _hl, json as _js, os as _os, pathlib as _pl, re as _re, shutil as _sh, time as _tm
@@ -370,8 +592,8 @@ def _run_compounding_3guards():
                     _uls = _ul.strip()
                     if _uls.startswith(("ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop")):
                         for _m in _re.findall(r"(/home/fred9303/[A-Za-z0-9_.\-/]+\.(?:py|sh))", _uls):
-                            if not _P(_m).exists():
-                                _miss_sc.append(f"sd:{_uf.name}:{_P(_m).name}")
+                            if not _pl.Path(_m).exists():
+                                _missing_called.append(f"sd:{_uf.name}:{_pl.Path(_m).name}")
             except Exception:
                 pass
     _res["caller_script_exists"] = {"ok": len(_missing_called) == 0, "missing": _missing_called}
@@ -392,6 +614,254 @@ def _run_compounding_3guards():
             except Exception:
                 pass
     _res["hub_receipts_zero_fail"] = {"ok": len(_bad_hub_jobs) == 0, "bad": _bad_hub_jobs[:15]}
+
+    # Guard 7: stale_path_refs — old pre-move paths must not reappear in active docs/skills/guides/tickets/scripts
+    # (2026-12-25 doc/skill/notice path cleanup; rollback: STALE_PATH_GUARD_V1=0)
+    _stale_hits = []
+    if _os.environ.get("STALE_PATH_GUARD_V1", "1") != "0":
+        _stale_rxs = [
+            ("old_dashboard", _re.compile(r"(?:(?:~|\$HOME|/home/fred9303)/)?\.hermes/dashboard(?![A-Za-z0-9_-])")),
+            ("old_work_daegi", _re.compile(r"\.hermes/work/대기")),
+            ("old_hermes_gongyu", _re.compile(r"\.hermes/공유(?:/|(?![A-Za-z0-9_가-힣]))")),
+            ("gongyu_backlog", _re.compile(r"(?<![\w./])공유/백로그_큐")),
+            (r"jiwoo:제미나이_함", _re.compile(r"jiwoo:제미나이_함")),
+        ]
+        _stale_skip = ("queue.db 미등록", "잘못된 경로", "잘못 풀린", "고스트", "상대경로", "_re.compile(")
+        _stale_targets = []
+        for _nm in ("AGENTS.md", "SOUL.md", "CORE.md", "SOUL_COMMON.md", "DESIGN_LAW_JIWOO.md", "GIT_POLICY.md", "MEMORY.md", "N100_MAP.md", "SESSION_RESUME.md"):
+            _p = _hh / _nm
+            if _p.is_file():
+                _stale_targets.append((_p, _nm, True))
+        _hp2 = _pl.Path.home() / "AGENTS.md"
+        if _hp2.is_file():
+            _stale_targets.append((_hp2, "~/AGENTS.md", True))
+        for _root_nm in ("docs", "skills"):
+            _rd0 = _hh / _root_nm
+            if not _rd0.exists():
+                continue
+            for _r, _ds, _fs in _os.walk(_rd0):
+                _ds[:] = [x for x in _ds if x not in ("repos", "archive", ".archive", ".curator_backups", "node_modules", ".git", "__pycache__", ".hub") and not x.startswith("스킬_원본보관_")]
+                for _fx in _fs:
+                    if _fx.endswith(".md"):
+                        _fp = _pl.Path(_r) / _fx
+                        _stale_targets.append((_fp, str(_fp.relative_to(_hh)), True))
+        _qreadme = _hh / "local_queue/백로그_큐/QUEUE_README.md"
+        if _qreadme.is_file():
+            _stale_targets.append((_qreadme, "local_queue/백로그_큐/QUEUE_README.md", True))
+        _wd7 = _hh / "local_queue/백로그_큐/대기"
+        if _wd7.exists():
+            for _f in sorted(_wd7.glob("*.md")):
+                _stale_targets.append((_f, str(_f.relative_to(_hh)), True))
+        for _sroot in (_hh / "scripts", _hh / "services/runtime/dashboard"):
+            if not _sroot.exists():
+                continue
+            for _r, _ds, _fs in _os.walk(_sroot):
+                _ds[:] = [x for x in _ds if x not in ("__pycache__", ".git", "node_modules", "archive", "archive_unused", "backups", "_bak_archive", "_bak_archive_shift", "_modular_bak_20261220", "_src", "_staging")]
+                for _fx in _fs:
+                    if _fx.endswith((".py", ".sh")):
+                        _fp = _pl.Path(_r) / _fx
+                        _stale_targets.append((_fp, str(_fp.relative_to(_hh)), False))
+        for _fp, _rel, _is_md in _stale_targets:
+            try:
+                _txt = _fp.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            if not any(_k in _txt for _k, _ in _stale_rxs):
+                continue
+            for _ln, _line in enumerate(_txt.splitlines(), 1):
+                if any(_tok in _line for _tok in _stale_skip):
+                    continue
+                if _rel == "local_queue/백로그_큐/QUEUE_README.md" and "운영규칙_v1.md" in _line:
+                    continue
+                for _k, _rx in _stale_rxs:
+                    if not _is_md and _k == "gongyu_backlog":
+                        continue
+                    if _rx.search(_line):
+                        _stale_hits.append(f"{_rel}:{_ln}:{_k}")
+                        break
+    _res["stale_path_refs"] = {"ok": len(_stale_hits) == 0, "count": len(_stale_hits), "hits": _stale_hits[:20]}
+
+    # Guard 8: design_hygiene — banned design assets·GIF·light-skin sync (2026-12-25; rollback: DESIGN_HYGIENE_GUARD_V1=0)
+    if _os.environ.get("DESIGN_HYGIENE_GUARD_V1", "1") == "0":
+        _res["design_hygiene"] = {"skipped": "DESIGN_HYGIENE_GUARD_V1=0", "ok": True}
+    else:
+        try:
+            _res["design_hygiene"] = check_design_hygiene()
+        except Exception as _dhe:
+            _res["design_hygiene"] = {"ok": False, "error": str(_dhe)[:120]}
+
+    # Guard 9: retired_timer_orphan_dropins — 대응 .timer 가 retired/disabled/없고 서비스도 active 가 아닌데 남은 *.service.d/*.conf "죽은 훅 후보" (2026-12-26; rollback: RETIRED_DROPIN_GUARD_V1=0)
+    if _os.environ.get("RETIRED_DROPIN_GUARD_V1", "1") == "0":
+        _res["retired_timer_orphan_dropins"] = {"skipped": "RETIRED_DROPIN_GUARD_V1=0", "ok": True}
+    else:
+        try:
+            import subprocess as _sp9
+            _g9_sd = _pl.Path.home() / ".config/systemd/user"
+            _g9_dirs = sorted([d for d in _g9_sd.glob("*.service.d") if d.is_dir()]) if _g9_sd.exists() else []
+            _g9_act = {}
+            try:
+                _g9_r = _sp9.run(["systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", "--no-pager"],
+                                 capture_output=True, text=True, timeout=8)
+                for _g9_ln in _g9_r.stdout.splitlines():
+                    _g9_p = _g9_ln.split()
+                    if len(_g9_p) >= 3 and _g9_p[0].endswith((".service", ".path", ".timer")):
+                        _g9_act[_g9_p[0]] = _g9_p[2]
+            except Exception:
+                pass
+            _g9_etim = set()
+            for _g9_wt in ("timers.target.wants", "default.target.wants"):
+                _g9_wd = _g9_sd / _g9_wt
+                if _g9_wd.exists():
+                    _g9_etim.update(p.name for p in _g9_wd.iterdir() if p.name.endswith(".timer"))
+            _g9_wants = set()
+            for _g9_wt2 in ("default.target.wants", "hermes.target.wants", "multi-user.target.wants"):
+                _g9_wd2 = _g9_sd / _g9_wt2
+                if _g9_wd2.exists():
+                    _g9_wants.update(p.name for p in _g9_wd2.iterdir())
+            _g9_sysd = (_pl.Path("/usr/lib/systemd/user"), _pl.Path("/lib/systemd/user"), _pl.Path("/etc/systemd/user"))
+            _g9_names, _g9_samples = [], []
+            for _g9_d in _g9_dirs:
+                _g9_s = _g9_d.name[:-len(".service.d")]
+                _g9_confs = sorted(c.name for c in _g9_d.glob("*.conf") if c.is_file())
+                if not _g9_confs:
+                    continue
+                _g9_svc = f"{_g9_s}.service"
+                if _g9_act.get(_g9_svc) == "active":
+                    continue
+                if f"{_g9_s}.timer" in _g9_etim:
+                    continue
+                if _g9_act.get(f"{_g9_s}.path") == "active" or (_g9_sd / f"{_g9_s}.path").exists():
+                    continue
+                if "@" in _g9_s:
+                    continue
+                if _g9_svc in _g9_wants:
+                    continue
+                if any((_g9_sd2 / _g9_svc).exists() for _g9_sd2 in _g9_sysd):
+                    continue
+                _g9_names.append(_g9_s)
+                if len(_g9_samples) < 12:
+                    _g9_samples.append({"name": _g9_s, "unit": "exists" if (_g9_sd / _g9_svc).exists() else "missing",
+                                        "dropins": _g9_confs[:6], "state": _g9_act.get(_g9_svc, "inactive")})
+            _res["retired_timer_orphan_dropins"] = {
+                "ok": len(_g9_names) == 0, "count": len(_g9_names), "names": _g9_names[:30],
+                "samples": _g9_samples, "dropin_dirs_scanned": len(_g9_dirs),
+            }
+        except Exception as _g9_e:
+            _res["retired_timer_orphan_dropins"] = {"ok": False, "error": str(_g9_e)[:120]}
+
+    # Guard 10: unlocked_html_without_active_owner — 0o444 잠금이 풀린 라이브 핵심 HTML 인데 진행중/ 티켓 점유가 없는 "방치된 잠금 해제" (2026-12-26; rollback: UNLOCKED_OWNER_GUARD_V1=0)
+    if _os.environ.get("UNLOCKED_OWNER_GUARD_V1", "1") == "0":
+        _res["unlocked_html_without_active_owner"] = {"skipped": "UNLOCKED_OWNER_GUARD_V1=0", "ok": True}
+    else:
+        try:
+            _g10_dash = _hh / "services/runtime/dashboard"
+            _g10_prog = _hh / "local_queue/백로그_큐/진행중"
+            _g10_tks = []
+            if _g10_prog.exists():
+                for _g10_tp in sorted(_g10_prog.rglob("*.md")):
+                    try:
+                        _g10_tt = _g10_tp.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                    _g10_id, _g10_st = _g10_tp.stem, ""
+                    _g10_fm = _re.match(r"^---\s*\n([\s\S]*?)\n---", _g10_tt)
+                    if _g10_fm:
+                        _g10_mi = _re.search(r"^id:\s*\"?([^\"\n]+)", _g10_fm.group(1), _re.M)
+                        _g10_ms = _re.search(r"^status:\s*\"?([^\"\n]+)", _g10_fm.group(1), _re.M)
+                        if _g10_mi:
+                            _g10_id = _g10_mi.group(1).strip()
+                        if _g10_ms:
+                            _g10_st = _g10_ms.group(1).strip()
+                    if _g10_st and _g10_st != "진행중":
+                        continue
+                    _g10_tks.append((_g10_id, _g10_tt))
+            _g10_unlocked, _g10_owned, _g10_neg = [], [], []
+            for _g10_hn in ("music.html", "study.html", "shift.html", "invest.html", "home3.html", "index.html",
+                            "health.html", "growth.html", "team.html", "collab.html", "watch.html", "core-map.html"):
+                _g10_hp = _g10_dash / _g10_hn
+                if not _g10_hp.exists():
+                    continue
+                _g10_mode = _g10_hp.stat().st_mode & 0o777
+                if _g10_mode == 0o444:
+                    continue
+                _g10_rx = _re.compile(r"(?<![A-Za-z0-9_\-])" + _re.escape(_g10_hn) + r"(?![A-Za-z0-9_.\-])")
+                _g10_own = [_tid for _tid, _tt in _g10_tks if _g10_rx.search(_tt)]
+                _g10_unlocked.append({"file": _g10_hn, "mode": oct(_g10_mode), "owned": bool(_g10_own), "tickets": _g10_own[:5]})
+                if _g10_own:
+                    _g10_owned.append(_g10_hn)
+                else:
+                    _g10_neg.append(_g10_hn)
+            _res["unlocked_html_without_active_owner"] = {
+                "ok": len(_g10_neg) == 0, "neglected_count": len(_g10_neg), "neglected": _g10_neg,
+                "owned_count": len(_g10_owned), "owned": _g10_owned, "unlocked": _g10_unlocked,
+            }
+        except Exception as _g10_e:
+            _res["unlocked_html_without_active_owner"] = {"ok": False, "error": str(_g10_e)[:120]}
+
+    # Guard 11: hub_skip_raw_rc_pattern — timer_hub_*.py 안 change_guard.py ... || exit <비0> 처럼 정상 SKIP(rc=1)을 원시 비0 rc 로 바꾸는 오탐 패턴 정적 검사 (2026-12-26; rollback: HUB_SKIP_RC_GUARD_V1=0)
+    if _os.environ.get("HUB_SKIP_RC_GUARD_V1", "1") == "0":
+        _res["hub_skip_raw_rc_pattern"] = {"skipped": "HUB_SKIP_RC_GUARD_V1=0", "ok": True}
+    else:
+        try:
+            import ast as _ast11
+            _g11_files = sorted((_hh / "scripts").glob("timer_hub_*.py"))
+            _g11_hits, _g11_refs, _g11_scanned = [], 0, 0
+            for _g11_fp in _g11_files:
+                _g11_scanned += 1
+                try:
+                    _g11_src = _g11_fp.read_text(encoding="utf-8", errors="ignore")
+                    _g11_tree = _ast11.parse(_g11_src)
+                except Exception as _g11_pe:
+                    _g11_hits.append(f"{_g11_fp.name}:parse_error:{str(_g11_pe)[:60]}")
+                    continue
+                for _g11_nd in _ast11.walk(_g11_tree):
+                    if isinstance(_g11_nd, _ast11.Constant) and isinstance(_g11_nd.value, str) and "change_guard.py" in _g11_nd.value:
+                        _g11_s = _g11_nd.value
+                        _g11_refs += 1
+                        _g11_m = _re.search(r"\|\|\s*exit\s+([1-9]\d*)", _g11_s)
+                        if not _g11_m:
+                            continue
+                        _g11_guarded = bool(_re.search(r"-eq\s+1\s*\][^;]*;\s*then\s+exit\s+0", _g11_s))
+                        if not _g11_guarded:
+                            _g11_hits.append(f"{_g11_fp.name}:L{getattr(_g11_nd, 'lineno', '?')}:|| exit {_g11_m.group(1)}")
+            _res["hub_skip_raw_rc_pattern"] = {
+                "ok": len(_g11_hits) == 0, "count": len(_g11_hits), "hits": _g11_hits[:20],
+                "files_scanned": _g11_scanned, "change_guard_refs": _g11_refs,
+            }
+        except Exception as _g11_e:
+            _res["hub_skip_raw_rc_pattern"] = {"ok": False, "error": str(_g11_e)[:120]}
+
+    # Guard 12: policy_gate_rtc_detail — hub_core038_1h:policy-gate rc!=0 일 때 마지막 policy_gate.log 의 RTC_REPORT/RTC_FAIL 상위 5건 detail (2026-12-26; rollback: POLICY_RTC_DETAIL_GUARD_V1=0)
+    if _os.environ.get("POLICY_RTC_DETAIL_GUARD_V1", "1") == "0":
+        _res["policy_gate_rtc_detail"] = {"skipped": "POLICY_RTC_DETAIL_GUARD_V1=0", "ok": True}
+    else:
+        try:
+            _g12_pg = []
+            _g12_rcpt = _hh / "state/receipts"
+            if _g12_rcpt.exists():
+                for _g12_rp in sorted(_g12_rcpt.glob("hub_core038_*.json")):
+                    try:
+                        _g12_rd = _js.loads(_g12_rp.read_text(encoding="utf-8"))
+                        for _g12_it in _g12_rd.get("results", _g12_rd.get("jobs", [])):
+                            if isinstance(_g12_it, dict) and _g12_it.get("name") == "policy-gate" and _g12_it.get("rc") not in (0, None):
+                                _g12_pg.append({"receipt": _g12_rp.stem, "rc": _g12_it.get("rc")})
+                    except Exception:
+                        pass
+            if not _g12_pg:
+                _res["policy_gate_rtc_detail"] = {"ok": True, "rc_ok": True, "detail": []}
+            else:
+                _g12_log = _hh / "logs/policy_gate.log"
+                _g12_rtc = {"report": "", "fails": [], "warns": []}
+                if _g12_log.exists():
+                    _g12_rtc = _parse_policy_gate_rtc(_g12_log.read_text(encoding="utf-8", errors="ignore").splitlines())
+                _res["policy_gate_rtc_detail"] = {
+                    "ok": False, "rc_ok": False, "rc": _g12_pg[-1].get("rc"),
+                    "receipts": _g12_pg[:5], "report": _g12_rtc.get("report", ""),
+                    "detail": _g12_rtc.get("fails", [])[:5], "fail_total": len(_g12_rtc.get("fails", [])),
+                    "warn_top": _g12_rtc.get("warns", [])[:3],
+                }
+        except Exception as _g12_e:
+            _res["policy_gate_rtc_detail"] = {"ok": False, "error": str(_g12_e)[:120]}
 
     _out_p = _hh / "state/compounding_3guards.json"
     _out_p.write_text(_js.dumps(_res, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -745,7 +1215,7 @@ def _run_blind_loop_absorbed():
 
     # BLIND8: truthful state (active 진행중/ tickets with missing lease_until)
     _no_lease = 0
-    for _p in (_RT / "진행중").glob("*.md"):
+    for _p in (_RT / "진행중").rglob("*.md"):
         if "lease_until:" not in _p.read_text(encoding="utf-8", errors="ignore")[:900]:
             _no_lease += 1
     _checks["BLIND8_truthful_state"] = {"ok": _no_lease == 0, "missing_lease": _no_lease}
@@ -944,7 +1414,7 @@ if __name__ == "__main__":
     # 261224-5YR-APPQA5: 앱검수 복리 고리 한곳 숫자 (기존 결과만 읽음, 새 타이머 0)
     try:
         import subprocess as _sp_appqa5
-        _sp_appqa5.run(["/usr/bin/python3", str(_p_home / ".hermes/scripts/appqa_compound5.py")],
+        _sp_appqa5.run(["/usr/bin/python3", str(pathlib.Path.home() / ".hermes/scripts/appqa_compound5.py")],
                        capture_output=True, timeout=60)
     except Exception:
         pass

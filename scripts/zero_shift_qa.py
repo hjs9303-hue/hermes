@@ -19,6 +19,7 @@ html_all=html+extcss+extjs
 pwa=(D/'static/shared/pwa-install.js').read_text()
 src=''.join(f.read_text(errors='ignore') for f in (D/'shift_src/modules').glob('*.js') if '.bak' not in f.name)
 tpl=(D/'shift_src/template.html').read_text()
+_hero=(D/'shift_src/modules/10-hero.js').read_text(errors='ignore')
 checks=[
  ('급호봉: 기본값 상수 한곳(PAY_DEF_*)', src.count('PAY_DEF_GRADE=')==1 and src.count(chr(39)+'7급'+chr(39))==1),
  ('급호봉: 직급 선택 payGrade+pcGrade 존재', 'id="payGrade"' in tpl and 'id="pcGrade"' in tpl),
@@ -26,14 +27,14 @@ checks=[
  ('급호봉: 선택 저장 S.pay.grade', 'S.pay.grade' in src or '_st.pay.grade' in src),
 
  ('노선도 max-width:none (눌림 차단)','max-width:none' in line2),
- ('노선도 가로 스크롤','overflow-x:auto' in line2),
+ ('노선도 세로 스크롤','overflow-y:auto' in line2),
  ('노선도 탭 확대 line2Zoom','function line2Zoom' in line2),
- ('노선도 역 간격 46 이상', bool(re.search(r'LINE2_STN\.length\*4[6-9]',line2))),
- ('노선도 역이름 13px 이상','font-size="13"' in line2),
+ ('노선도 역 간격 46 이상', bool(re.search(r'LINE2_STN\.length\*4[6-9]',line2)) or 'ROW=46' in line2),
+ ('노선도 역이름 13px 이상', bool(re.search(r'font-size="1[3-9]"', line2)) or 'end?15:14' in line2),
  ('사파리: SW 자산(css/js) 캐시','isAsset' in sw and 'shared_tokens.css' in sw),
  ('사파리: SW 캐시 폴백 ignoreSearch','ignoreSearch' in sw),
  ('사파리: SW 캐시 버전 명시', bool(re.search(r"cache: 'shift-shell-v\d+",sw))),
- ('사파리: 핵심 CSS 인라인(외부 shift-inline.css 참조 없음)','shift-inline.css' not in html and '--card:' in html_all),
+ ('사파리: 핵심 CSS 인라인(외부 shift-inline.css 참조 없음)',('shift-inline'+'.css') not in html and '--card:' in html_all),
  ('사파리: SW 자산 프리캐시(shift-app.js)','/static/shift/shift-app.js' in sw),
  ('사파리: SW 강제 갱신 updateViaCache none','updateViaCache' in pwa),
  ('터치: 핵심 JS 인라인(외부 shift-app.js 참조 없음)','shift-app.js?v=' not in html and ('shift-core.js?v=' in html or len(html)>500000)),
@@ -52,13 +53,18 @@ checks=[
  ('defFrom: 저장 시 출퇴근 출발역 연동(commute.from)', 'from:PLACE_CFG.defFrom' in src and 'from:PLACE_DEFAULTS.defFrom' in src),
  # 전체 근무표 그리드 (2026-12-22 사용자 사진 요청: 광안/호포·평일/토/공휴일·카드 3열·탭 크게보기)
  ('전체근무표: 화면 pane-alldia+선택버튼(광안/호포·평일/토/공휴일)', 'id="pane-alldia"' in tpl and 'data-ad-office="gwangan"' in tpl and 'data-ad-office="hopo"' in tpl and 'data-ad-kind="weekday"' in tpl and 'data-ad-kind="saturday"' in tpl and 'data-ad-kind="holiday"' in tpl),
- ('전체근무표: 진입(홈 바로가기+달력 하위탭+goPane 연결)', 'data-q="alldia"' in tpl and 'data-sub="alldia"' in tpl and "alldia:'cal'" in src and 'renderAllDia()' in src and "'alldia'" in src),
+ ('전체근무표: 진입(홈 바로가기+상단 탭+goPane 연결)', 'data-q="alldia"' in tpl and 'data-p="alldia"' in tpl and "alldia:'cal'" in src and 'renderAllDia()' in src and "'alldia'" in src),
  ('전체근무표: 3열 그리드+큰 초록 번호+영업/회송/계 표', 'grid-template-columns:repeat(3,minmax(0,1fr))' in tpl and '.ad-num{' in tpl and '#2e7d32' in tpl and "'영업'" in src and "'회송'" in src and "'계'" in src),
- ('전체근무표: 실데이터 DIA_D 사용+없는 조합 정직 표시(가짜 금지)', 'DIA_D[_adOffice]' in src and '근무표 자료가 없어요' in src and 'diaSvgHTML(rec,_adKind,n,null)' in src),
+ ('전체근무표: 실데이터 DIA_D 사용+없는 조합 정직 표시(가짜 금지)', 'DIA_D[_adOffice]' in src and '근무표 자료가 없어요' in src and 'diaSvgHTML(by[String(n)],_adKind,n,null)' in src),
  ('전체근무표: 카드 탭 크게보기+닫기/이전/다음', 'function openAllDiaCard' in src and 'function closeAllDiaCard' in src and 'adOvClose' in src and 'adOvPrev' in src and 'adOvNext' in src),
  ('전체근무표: 보기 전용 선택(소속 S.office 미변경)+선택 기억', 'shiftApp.allDia' in src and 'S.office=_adOffice' not in src),
- ('노선도 열차점 선색과 구분(검은점+흰테두리+후광)', '#111827' in line2 and 'fill-opacity="0.18"' in line2 and 'stroke-width="2.5"' in line2),
- ('노선도 하선제목-열번 간격(yDown-44, H276)', 'yDown-44' in line2 and 'H=276' in line2 and 'yDown=166' in line2),
+ ('노선도 세로 정본(201 장산~244 양산중앙·열번 배지)', 'function line2MapSVG' in line2 and '201 장산부터 244 양산중앙까지' in line2),
+ ('노선도 세로 간격(ROW 46)', 'ROW=46' in line2 and 'line2IsDropStn' in line2),
+ ('사진8: 호포 출근 STK 오용 차단(첫승차-40)', "(_adOffice==='gwangan')?adSt" in src and 'firstMin-40' in src),
+ ('사진8: 합계 표기 통일(실근로 합계/근무시간)', '실근로 합계' in src and '근무시간 ' in src),
+ ('사진8: 대기 목록 1시간 이상만', 'wait>=60&&wait<360' in src),
+ ('사진8: 기상 밤 아이콘', '_night' in src and '🌙' in src),
+ ('사진8: 필터 버튼 원형 부풀림 차단', 'photo8-fix' in tpl and '#pane-alldia .ad-seg button{width:auto!important' in tpl),
 ]
 
 # 261221-SHIFT-P1: 출퇴근 단일 정본 108건(54다이아x평일/휴일) py/js 교차검증
@@ -97,6 +103,38 @@ if "--strict" in sys.argv:
     # 261221-SHIFT-P3: --strict 는 108건 교차검증(_qa108) 단독 배포 게이트
     print(("PASS " if _ok108 else "FAIL ")+"출퇴근 정본 108건 py/js 일치(strict 게이트)")
     sys.exit(0 if _ok108 else 1)
+
+# 261225 사진 지적 검수: 야간 출근 전 오판·다음근무 비번·종 버튼 늘림·다이아 크기·제스처·화살표
+checks += [
+ ('야간: 낮 시간 근무끝남 오판 금지(nowPhase +1440 없음)', 'c+=1440' not in src),
+ ('다음 근무: 3칸 D-day(다음 비번·근무·휴무)+히어로 중복 1줄 제거', 'sf-dday' in src and '다음 비번' in src and 'nextHtml' not in _hero),
+ ('종·닫기 정사각 44px(49px 일괄 늘림 차단)', '.alicon,.shclose{width:44px !important;height:44px !important' in tpl),
+ ('다이아 크게: 히어로 46px·시트 34px', '.hero .hbig{font-size:46px' in tpl and '.shhead .s{font-size:34px' in tpl),
+ ('제스처: 시트 밀어 닫기+히어로 밀어 열기', 'sheetSwipe' in src and 'swipeClose' in src),
+ ('노선 조각 진행 방향 화살표', '_ad=tx>fx?1:-1' in src and '<polygon points=' in src),
+]
+
+# 261225 시트 닫기 사망: closeSheet가 지연청크에만 있어 부트 ReferenceError로 X·배경 바인딩 전멸
+_cal=(D/'shift_src/modules/20-calendar.js').read_text(errors='ignore')
+_boot=(D/'shift_src/modules/97-boot.js').read_text(errors='ignore')
+_hero=(D/'shift_src/modules/10-hero.js').read_text(errors='ignore')
+_chg=(D/'shift_src/modules/30-change.js').read_text(errors='ignore')
+checks += [
+ ('시트 닫기: closeSheet 코어 정의(지연청크 단독 금지)', 'function closeSheet' in _cal and 'function closeSheet' not in _chg),
+ ('시트 닫기: 부트 bare 바인딩 금지', "_bind('shClose','onclick',closeSheet)" not in _boot and "_bind('shClose'" in _boot),
+ ('시트 닫기: 배경 탭 바인딩 존재', "_bind('sheet','onclick'" in _boot),
+ ('시트 닫기: 안내 오버레이보다 위 z-index', '#sheet.sheet{z-index:10001' in tpl),
+ ('시트 닫기: 스와이프 중복 부착 방지', 'box.dataset.swipeClose' in _chg),
+]
+
+checks += [
+ ('홈: 상태표시 fresh 숨김 훅(지연·오류만 노출)', 'hmp-fresh-bar' in tpl and "st==='fresh'" in tpl and 'shift-freshbar-261225' in tpl),
+ ('홈: 바로가기 밝은 4열 아이콘 그리드', 'repeat(4,minmax(0,1fr))' in tpl and '#quickGrid .qbtn' in tpl),
+ ('홈: 부산 기상 접이식 아코디언(한 줄 요약+탭 상세)', 'bwx-sum' in src and '.bwx-card.open .bwx-body' in src and 'bwxShortAdvice' in src),
+ ('옛 uistyle dark 잔재 차단(흰 글씨·검정 버튼)', 'html[data-uistyle="dark"] .pane .card' not in tpl and "h.dataset.uistyle='cream'" in src),
+ ('2호선 세로 노선도 복구(가로 회전 제거)', 'function line2MapSVG' in line2 and 'rotate(-55' not in line2),
+]
+
 bad=[n for n,ok in checks if not ok]
 for n,ok in checks: print(('PASS ' if ok else 'FAIL ')+n)
 print(f'통과 {len(checks)-len(bad)} · 실패 {len(bad)}')

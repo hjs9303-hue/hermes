@@ -25,7 +25,7 @@ NUMMAP = BASE / "번호매핑.md"
 NAMES = {
     "keyring": "키링1", "keyring_2": "키링2", "keyring_3": "키링3", "keyring_4": "키링4", "keyring_5": "키링5",
     "pickle": "피클1", "pickle_2": "피클2", "pickle_3": "피클3", "pickle_4": "피클4",
-    "muse": "뮤즈1", "muse_2": "뮤즈2", "muse_3": "총괄팀", "muse_4": "뮤즈4",
+    "muse": "뮤즈1", "muse_2": "뮤즈2", "muse_3": "뮤즈3", "muse_4": "뮤즈4",
     "gemini_agent": "제미나이", "gemini_auto": "제미나이AUTO1", "gemini_auto_2": "제미나이AUTO2",
     # 261219-283: 이름 오타 보정 — 실제 표기는 queuing_1/2/3, gemini_auto1/2
     "queuing": "큐잉1", "queuing_1": "큐잉1", "queuing_2": "큐잉2", "queuing_3": "큐잉3",
@@ -37,7 +37,7 @@ NAMES = {
 }
 ALIASES = {"keyring1": "keyring"}
 # 261220-412: 퇴역 이름(muse_3·조율팀)은 총괄팀 파일로 모으고 줄머리에 출처 표시를 붙인다.
-SOURCE_TAGS = {"muse_3": "#뮤즈3", "조율팀": "#조율팀"}
+SOURCE_TAGS = {"조율팀": "#조율팀"}
 # PROP-510: 퇴역 이름 표시이름은 teams.json retired_display_names 한 곳에서 파생한다.
 # 조율팀이 NAMES에 없어 조율팀_<날짜>.md가 되살아나던 것 방지. 읽기 실패 시 내장 표 유지.
 NAMES.setdefault("조율팀", "총괄팀")

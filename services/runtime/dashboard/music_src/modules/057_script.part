@@ -1,0 +1,25 @@
+<script>
+/* muse2 tab transition v32: 탭을 누를 때만 화면이 부드럽게 바뀌어요 */
+(function(){
+  var _tries=0,_boundBar=null,_watch=false; // 261220-MD2024B // 261220-MD2146D 갈린 탭줄 기억
+  function setup(){
+    if(!_watch){_watch=true;setInterval(setup,3000);} // 261220-MD2146D 갈린 탭줄 다시 확인
+    var view=document.getElementById('view');
+    var bar=document.querySelector('.tabbar');
+    if(!view||!bar){ if(_tries++<20)setTimeout(setup,500); return; } // 261220-MD2024B 늦은 탭 재시도
+    if(bar===_boundBar)return; _boundBar=bar; // 261220-MD2146D
+    if(bar.dataset.mwTab)return;
+    bar.dataset.mwTab='1';
+    bar.addEventListener('click',function(e){
+      if(!e.target.closest('button'))return;
+      var v=document.getElementById('view')||view; // 261220-MD2146D 지금 화면에 전환을 걸어요
+      v.classList.remove('mw-tab-in');
+      void v.offsetWidth;
+      v.classList.add('mw-tab-in');
+      setTimeout(function(){v.classList.remove('mw-tab-in')},280);
+    });
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

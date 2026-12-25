@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import os, sys
+if os.environ.get("PREWORK_LEGACY_ENABLE") != "1": sys.exit(0)
 """선작업 공급 (261217-120 개선판 · keyring_3_2)
 
 7가지 입구 좁히기를 이 한 파일에 합쳤다(새 문지기 없음).

@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 DEFAULT_DB = Path("/home/fred9303/.hermes/data/research.db")
@@ -45,7 +46,7 @@ def online_backup(src_db: Path, backup_dir: Path) -> tuple[Path, str]:
 def ensure_summary_table(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA busy_timeout = 60000;")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS usage_daily_summary (
@@ -116,7 +117,15 @@ def run_rollup(db_path: Path, days: int, backup_dir: Path, apply: bool) -> dict:
 
     with sqlite3.connect(str(db_path), timeout=10.0) as conn:
         ensure_summary_table(conn)
-        conn.execute("BEGIN IMMEDIATE;")
+        for _attempt in range(6):
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                break
+            except sqlite3.OperationalError as _e:
+                if "locked" in str(_e).lower() and _attempt < 5:
+                    time.sleep(5)
+                    continue
+                raise
         try:
             # Roll up all days currently present in usage idempotently
             conn.execute(

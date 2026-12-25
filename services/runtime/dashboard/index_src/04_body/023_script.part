@@ -1,0 +1,76 @@
+<script>
+    (function(){
+        var card = document.getElementById('daily-news-summary-card');
+        if (!card) return;
+        var metaEl = document.getElementById('dns-meta');
+        var listEl = document.getElementById('dns-list');
+        var selEl = document.getElementById('dns-day-select');
+        var updEl = document.getElementById('dns-updated');
+        var lastSig = null, lastDays = null;
+        async function loadDailyNewsSummary(day) {
+            try {
+                var url = '/api/news/daily-summary' + (day ? ('?date=' + encodeURIComponent(day)) : '');
+                var res = await fetch(url, { credentials: 'same-origin' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                var data = await res.json();
+                if (!data || !data.ok) throw new Error((data && data.error) || '조회 실패');
+                var cntTxt = (typeof data.count === 'number') ? ('수집 ' + data.count + '건') : '수집 건수 미확인';
+                var items = Array.isArray(data.items) ? data.items : [];
+                /* 261223-UI-003: 같은 내용이면 다시 그리지 않는다 (무조작 DOM 변이 7+6회 제거) */
+                var sig = JSON.stringify([data.day || '', cntTxt, data.total_rows || 0, items]);
+                if (sig === lastSig) return;
+                lastSig = sig;
+                metaEl.textContent = (data.day ? (data.day + ' · ') : '') + cntTxt + ' · 주요 ' + items.length + '건';
+                if (Array.isArray(data.available_days) && data.available_days.length > 1) {
+                    var daysSig = data.available_days.join(',');
+                    if (lastDays !== daysSig) {
+                        lastDays = daysSig;
+                        selEl.innerHTML = '';
+                        data.available_days.forEach(function(d){
+                            var opt = document.createElement('option');
+                            opt.value = d;
+                            opt.textContent = d;
+                            selEl.appendChild(opt);
+                        });
+                    }
+                    selEl.value = data.day || data.available_days[0];
+                    if (selEl.style.display !== 'inline-block') selEl.style.display = 'inline-block';
+                }
+                listEl.innerHTML = '';
+                if (!items.length) {
+                    var emptyLi = document.createElement('li');
+                    emptyLi.className = 'dns-meta';
+                    emptyLi.textContent = '이 날짜에 정리된 주요 뉴스가 아직 없어요.';
+                    listEl.appendChild(emptyLi);
+                } else {
+                    items.forEach(function(title, idx){
+                        var li = document.createElement('li');
+                        li.className = 'dns-row';
+                        var num = document.createElement('span');
+                        num.className = 'dns-num';
+                        num.textContent = (idx + 1) + '.';
+                        var txt = document.createElement('span');
+                        txt.textContent = title;
+                        li.appendChild(num);
+                        li.appendChild(txt);
+                        listEl.appendChild(li);
+                    });
+                }
+                updEl.textContent = data.total_rows ? ('누적 ' + data.total_rows + '일 기록') : '';
+            } catch (err) {
+                metaEl.textContent = '불러오기 실패';
+                listEl.innerHTML = '';
+                var errLi = document.createElement('li');
+                errLi.className = 'dns-meta';
+                errLi.textContent = '일별 뉴스 요약을 잠시 불러오지 못했어요.';
+                listEl.appendChild(errLi);
+            }
+        }
+        selEl.addEventListener('change', function(){ loadDailyNewsSummary(selEl.value); });
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function(){ loadDailyNewsSummary(''); });
+        } else {
+            loadDailyNewsSummary('');
+        }
+    })();
+    </script>

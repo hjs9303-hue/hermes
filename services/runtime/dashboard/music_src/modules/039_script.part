@@ -1,0 +1,32 @@
+<script>
+/* muse2 animation v20: 곡이 바뀔 때 커버가 부드럽게, 미니 플레이어에 재생 막대 */
+(function(){
+  function setup(){
+    var title=document.getElementById('fTitle');
+    var art=document.getElementById('fArt');
+    if(title&&art&&!title.dataset.mwAnim){
+      title.dataset.mwAnim='1';
+      new MutationObserver(function(){
+        art.classList.remove('mw-art-in');
+        void art.offsetWidth;
+        art.classList.add('mw-art-in');
+      }).observe(title,{childList:true,characterData:true,subtree:true});
+    }
+    var miniTitle=document.querySelector('.mini .title');
+    if(miniTitle&&!miniTitle.parentNode.querySelector('.mw-eq')){
+      var eq=document.createElement('span');
+      eq.className='mw-eq mw-eq-paused';
+      eq.innerHTML='<i></i><i></i><i></i>';
+      miniTitle.parentNode.appendChild(eq);
+      setInterval(function(){
+        if(document.hidden)return; // 261220-MD2048B 숨긴 화면 타이머 쉼
+        var aud=document.getElementById('aud');
+        eq.classList.toggle('mw-eq-paused',!aud||aud.paused);
+      },600);
+    }
+  }
+  var _mwTries=0;function _mwRetry(){setup();if(_mwTries++<20)setTimeout(_mwRetry,500);} // 261220-MD2048B 늦은 요소 재시도, 중복은 표시로 막아요
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',_mwRetry);
+  else _mwRetry();
+})();
+</script>

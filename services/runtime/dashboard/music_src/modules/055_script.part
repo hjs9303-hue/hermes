@@ -1,0 +1,28 @@
+<script>
+/* muse2 rail v31: 앨범 레일이 천천히 옆으로 움직이고 만지면 멈춰요 */
+(function(){
+  var _tries=0,_boundView=null,_watch=false,pausedUntil=0; // 261220-MD2024B // 261220-MD2146D 갈린 화면 기억
+  function setup(){
+    if(!_watch){_watch=true;setInterval(setup,3000);} // 261220-MD2146D 갈린 화면 다시 확인
+    var view=document.getElementById('view');
+    if(!view){ if(_tries++<20)setTimeout(setup,500); return; } // 261220-MD2024B 늦은 화면 재시도
+    if(view===_boundView)return; _boundView=view; // 261220-MD2146D
+    if(view.dataset.mwRail)return;
+    view.dataset.mwRail='1';
+    view.addEventListener('touchstart',function(){pausedUntil=Date.now()+6000},{passive:true});
+    view.addEventListener('pointerdown',function(){pausedUntil=Date.now()+6000});
+    setInterval(function(){
+      if(view!==_boundView||Date.now()<pausedUntil||document.hidden)return; // 261220-MD2146D 옛 화면 레일은 쉬어요
+      if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return; // 261220-MD2305A 움직임 줄이기 설정이면 저절로 안 움직여요
+      view.querySelectorAll('.rail').forEach(function(rail){
+        if(rail.scrollWidth<=rail.clientWidth+8)return;
+        var next=rail.scrollLeft+rail.clientWidth*0.72;
+        if(next>=rail.scrollWidth-rail.clientWidth-4)next=0;
+        rail.scrollTo({left:next,behavior:'smooth'});
+      });
+    },4200);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

@@ -12,10 +12,12 @@ STATE=HOME/".hermes/modular_zero_state.json"; STATUS=HOME/".hermes/modular_zero_
 LOG=HOME/".hermes/logs/modular_zero_auto.log"; LOCK=HOME/".hermes/modular_zero.lock"
 CLAIMS=HOME/".hermes/modular_fragment_claims.json"
 ROLLBACK=HOME/".hermes/modular_rollback"
+DEDUP_STATE=HOME/".hermes/state/modular_zero_auto_alert_dedup.json"
 APPS={
  "study":("study.html","build.py"),"music":("music.html","build.py"),
  "collab":("collab.html","build.py"),"index":("index.html","build.py"),
  "shift":("shift.html","build.py"),"invest":("invest.html","build.py"),
+ "invest_library":("invest_library.html","build.py"),"health":("health.html","build.py"),
  "news":("news-feed.js","build.py"),"work":("work-app/index.html","build.py"),
  "aptech":("aptech.html","build.py"),"life":("life.html","build_life.py"),
  "deck":("deck.html","build.py"),
@@ -125,6 +127,7 @@ def main():
     apps=[a.app] if a.app else list(APPS)
     claims=load_claims()
     results={}; bad=[]
+    _out=[]
     for app in apps:
         src=D/f"{app}_src"; live=D/APPS[app][0]
         fp=fingerprints(src); live_sha=sha(live.read_bytes()) if live.exists() else ""
@@ -178,7 +181,7 @@ def main():
         owners=owners_for(app,claims)
         unclaimed=[c for c in changed if c not in owners]
         results[app]={"ok":bool(ok),"action":action,"files":len(fp),"changed":changed[:20],"changed_count":len(changed),"detail":detail,"owners":owners,"unclaimed_changed":unclaimed[:20]}
-        print(f"{app}: {'OK' if ok else 'FAIL'} {action} 파일{len(fp)} 변경{len(changed)} {detail}")
+        _out.append(f"{app}: {'OK' if ok else 'FAIL'} {action} 파일{len(fp)} 변경{len(changed)} {detail}")
     if not a.check_only:
         STATE.write_text(json.dumps(state,ensure_ascii=False,indent=1))
     merged={}
@@ -189,7 +192,21 @@ def main():
     allbad=sorted([k for k,v in merged.items() if not v.get("ok")])
     STATUS.write_text(json.dumps({"at":time.strftime("%F %T"),"ok":not allbad,"bad":allbad,"apps":merged,"claims":claims},ensure_ascii=False,indent=1))
     line=f"{time.strftime('%F %T')} {'통과' if not bad else '실패:'+','.join(bad)} "+" ".join(f"{k}:{v['action']}" for k,v in results.items())
-    with LOG.open("a") as f: f.write(line+"\n")
+    _fp=sha(json.dumps([[k,v.get('ok'),v.get('action'),v.get('changed_count')] for k,v in sorted(results.items())],ensure_ascii=False).encode())[:16]
+    _now=time.time()
+    try: _dst=json.loads(DEDUP_STATE.read_text(encoding='utf-8'))
+    except Exception: _dst={}
+    if _dst.get('fp')==_fp and (_now-float(_dst.get('ts') or 0))<24*3600 and not a.check_only:
+        _dst['suppressed']=int(_dst.get('suppressed') or 0)+1
+        _dst['note']='24h fingerprint dedupe state (261224-QDB-ID-BACKFILL 2, keyring_4 2026-12-25)'; _dst['gap_hours']=24
+        try: DEDUP_STATE.write_text(json.dumps(_dst,ensure_ascii=False),encoding='utf-8')
+        except Exception: pass
+    else:
+        if not a.check_only:
+            try: DEDUP_STATE.write_text(json.dumps({'fp':_fp,'ts':_now,'suppressed':0,'note':'24h fingerprint dedupe state (261224-QDB-ID-BACKFILL 2, keyring_4 2026-12-25)','gap_hours':24},ensure_ascii=False),encoding='utf-8')
+            except Exception: pass
+        for _l in _out: print(_l)
+        with LOG.open("a") as f: f.write(line+"\n")
     return 1 if bad else 0
 if __name__=="__main__":
     raise SystemExit(main())

@@ -30,14 +30,38 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-WHO = "gemini_auto"
+def _worker_profile() -> tuple[str, str, str]:
+    """--who 로 워커 프로필 선택 (2026-12-25 consol77 쌍둥이 병합: gemini_worker_auto2.py 흡수).
+
+    - 기본(gemini_auto): LOCK /tmp/gemini_worker_2.lock · 로그 이름표 gemini2-worker
+    - --who gemini_auto_2: LOCK /tmp/gemini_worker_auto2.lock · 로그 이름표 gemini-auto2
+      (gemini_wake_gate.py LOG_NAMES 의 이름표·경로와 동일하게 유지)
+    """
+    who = ""
+    _args = sys.argv[1:]
+    for _i, _a in enumerate(_args):
+        if _a == "--who" and _i + 1 < len(_args):
+            who = _args[_i + 1]
+            break
+        if _a.startswith("--who="):
+            who = _a.split("=", 1)[1]
+            break
+    if not who:
+        who = os.environ.get("GEMINI_WORKER_WHO", "")
+    who = (who or "gemini_auto").strip()
+    if who == "gemini_auto_2":
+        return who, "/tmp/gemini_worker_auto2.lock", "gemini-auto2"
+    return "gemini_auto", "/tmp/gemini_worker_2.lock", "gemini2-worker"
+
+
+WHO, _LOCK_FILE, _LOG_TAG = _worker_profile()
 QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS = Path("/home/fred9303/.hermes/state/events.jsonl")
 AGY = "/home/fred9303/.local/bin/agy"
 AGY_HOME = "/home/fred9303/.gemini-homes/gemini_2"
 WORK = Path("/home/fred9303/work_staging/gemini_2")
 LOG_PATH = Path("/home/fred9303/.hermes/logs/gemini_worker_2.log")
-LOCK_PATH = Path("/tmp/gemini_worker_2.lock")
+LOCK_PATH = Path(_LOCK_FILE)
 LOAD_LIMIT = _dyn_load_limit(15.0)
 AGY_TIMEOUT = 600
 MAX_TICKETS = 1
@@ -48,7 +72,7 @@ def now_iso() -> str:
 
 
 def log(msg: str) -> None:
-    line = f"{now_iso()} gemini2-worker {msg}"
+    line = f"{now_iso()} {_LOG_TAG} {msg}"
     print(line, flush=True)
     try:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +200,16 @@ def _gate_blocked(meta: dict) -> str:
     if (meta.get("wait_human") or "").strip().lower() in ("yes", "true", "1", "y"):
         return "wait_human"
     if (meta.get("ready") or "").strip().lower() == "false":
-        return "ready=false"
+        # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 통과
+        _deps = str(meta.get("depends_on") or "").strip().strip('"')
+        if _deps in ("[]", "[ ]", "null", "None"): _deps = ""
+        _other = any(str(meta.get(k) or "").strip().strip('"') not in ("", "none", "null")
+                     for k in ("blocked_by", "resume_after", "fail_reason", "no_reclaim"))
+        if (bool(str(meta.get("not_ready_reason") or "").strip())
+                or _deps not in ("", "[]", "none", "null")
+                or str(meta.get("status") or "").strip().lower() == "split"
+                or _other):
+            return "ready=false"
     who = (meta.get("decision_owner") or "").split("(")[0].strip()
     if who and who not in ("총괄팀", "실행팀", "지원팀", "조율팀", "개발팀", "기동팀", "any", "없음"):
         return "decision_owner(사람) " + who

@@ -12,7 +12,11 @@ for a, b in mesh.get("isolation_rules", []):
         if {x, y} == {a, b}:
             forbidden_hits.append([x, y, lbl])
 
-rg = subprocess.run(["python3", str(h / "scripts/core_real_consumer_gate.py")], capture_output=True, text=True, timeout=20)
+try:
+    rg = subprocess.run(["python3", str(h / "scripts/core_real_consumer_gate.py")], capture_output=True, text=True, timeout=100)
+except subprocess.TimeoutExpired:
+    print(json.dumps({"mesh_all_ok": False, "error": "core_real_consumer_gate timeout after 100s"}, ensure_ascii=False))
+    raise SystemExit(1)
 gate = json.loads(rg.stdout.strip()) if rg.returncode == 0 and rg.stdout.strip().startswith("{") else {}
 
 ok = (not missing_nodes) and (not forbidden_hits) and rg.returncode == 0
@@ -23,8 +27,9 @@ print(json.dumps({
     "edges": len(mesh["edges"]),
     "missing_nodes": missing_nodes,
     "isolation_ok": len(forbidden_hits) == 0,
-    "real_consumed": gate.get("real_consumed"),
+    # 261225: core_real_consumer_gate v2 키(live_consumed/live_rate_pct) 우선, 옛 키는 폴백
+    "real_consumed": gate.get("live_consumed", gate.get("real_consumed")),
     "active_cores": gate.get("active_cores"),
-    "rate_pct": gate.get("rate_pct"),
+    "rate_pct": gate.get("live_rate_pct", gate.get("rate_pct")),
 }, ensure_ascii=False))
 raise SystemExit(0 if ok else 1)

@@ -31,6 +31,8 @@ PASS_CACHE_TTL = 60
 DASHBOARD_DIR = Path("/home/fred9303/.hermes/services/runtime/dashboard")
 
 UI_GATE_FAST_V1 = os.environ.get("UI_GATE_FAST_V1", "1") != "0"
+# 261225: 부하가 높을 때 페이지 로딩 타임아웃을 환경변수로 늘릴 수 있다(기본 7000ms 유지 — 검사 항목은 그대로).
+GOTO_TIMEOUT_MS = int(os.environ.get("UI_DYNAMIC_GATE_GOTO_MS", "7000") or 7000)
 UI_PROBE20_V1 = os.environ.get("UI_PROBE20_V1", "1") != "0"
 
 DESTRUCTIVE_BTN_RE = re.compile(r"(삭제|초기화|로그아웃|탈퇴|리셋|delete|reset|logout|remove)", re.I)
@@ -119,6 +121,10 @@ JS_CHECK = """async (args) => {
     const textWalls = [...document.querySelectorAll('p, div, li, article, section')].filter(el => {
         if (el.closest('[data-prose-allowed], code, pre')) return false;
         if (el.children.length > 3) return false;
+        if (el.querySelector('button, a, input, select, textarea, nav')) return false;
+        /* 261223-UI-005: 칩·미니카드로 이미 분할된 구조(결정 패턴 pill 등)는 줄글벽이 아니다.
+           진짜 산문은 칩이 없어 계속 잡힌다(카나리아 prose_250). */
+        if (el.querySelectorAll('.pill, .chip, .badge, [data-card]').length >= 3) return false;
         const st = getComputedStyle(el);
         if (st.display === 'none' || st.visibility === 'hidden') return false;
         const r = el.getBoundingClientRect();
@@ -133,6 +139,7 @@ JS_CHECK = """async (args) => {
 
     let badLiterals = [];
     let smallTouchTargets = 0, lowContrastCount = 0, lowContrastSevere = 0, fixedOverlaps = 0, domBloatUnlazy = false, mediaErrors = 0;
+    let smallTouchSamples = [];
     const domNodes = document.querySelectorAll('*').length;
 
     if (probe20) {
@@ -153,11 +160,15 @@ JS_CHECK = """async (args) => {
             }
         }
 
-        // #14 touch_target_small (<44x44px)
+        // #14 touch_target_small (<44x44px) — 261225: 어느 버튼이 작은지 sample 수집까지 보강
         for (const el of btns) {
             const r = el.getBoundingClientRect();
             if (r.width > 0 && r.height > 0 && (r.width < 43.5 || r.height < 43.5)) {
                 smallTouchTargets++;
+                if (smallTouchSamples.length < 5) {
+                    const lbl = ((el.innerText || el.getAttribute('aria-label') || el.id || el.className || 'btn') + '').trim().replace(/\\s+/g, ' ').slice(0, 16);
+                    smallTouchSamples.push(lbl + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+                }
             }
         }
 
@@ -227,15 +238,199 @@ JS_CHECK = """async (args) => {
         ).length;
     }
 
+    /* #21 visual density probe (261225-P1-INVEST-UI-SLIM · OBSERVE_ONLY — issues 아님, improvements 관측만) */
+    let density = { topChips: 0, emojiRows: 0, emojiRowSample: [], topBands: [] };
+    try {
+        const _vis = (el) => { const st = getComputedStyle(el); if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const _limY = Math.min(500, window.innerHeight);
+        const _topChips = [];
+        for (const el of document.querySelectorAll('button, a, [role="button"], [role="tab"], li')) {
+            if (!_vis(el)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.top > _limY || r.bottom < 0) continue;
+            if (r.right < 4 || r.left > window.innerWidth - 4) continue;
+            const txt = (el.innerText || '').trim();
+            if (!txt || txt.length > 24) continue;
+            const rad = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+            const cls = String(el.className || '');
+            if (rad >= 12 || /chip|pill|tag|tab/i.test(cls)) _topChips.push(el);
+        }
+        density.topChips = _topChips.length;
+        const _emoRe = /[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{1F000}-\\u{1F2FF}]/gu;
+        for (const el of document.querySelectorAll('li, tr, [class*="row"], [class*="item"], [class*="card-head"], button')) {
+            if (!_vis(el)) continue;
+            const t = (el.innerText || '');
+            if (t.length > 400) continue;
+            const c = (t.match(_emoRe) || []).length;
+            if (c >= 4) { density.emojiRows++; if (density.emojiRowSample.length < 3) density.emojiRowSample.push(t.replace(/\\s+/g, ' ').trim().slice(0, 32) + ' ×' + c); }
+        }
+        const _bands = [];
+        for (const el of document.querySelectorAll('header, [role="navigation"], nav, [role="tablist"], [class*="switch"], [id*="Switch"], [id*="switch"]')) {
+            if (!_vis(el)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.top > _limY || r.height < 20 || r.height > 160 || r.width < 140) continue;
+            _bands.push({ top: Math.round(r.top), h: Math.round(r.height), id: ((el.id || el.className || el.tagName) + '').trim().slice(0, 20) });
+        }
+        for (const hdr of [...document.querySelectorAll('header')].filter(_vis)) {
+            for (const ch of [...hdr.children].filter(_vis)) {
+                const r = ch.getBoundingClientRect();
+                if (r.top > _limY || r.height < 24 || r.height > 120 || r.width < 140) continue;
+                _bands.push({ top: Math.round(r.top), h: Math.round(r.height), id: ((ch.id || ch.className || ch.tagName) + '').trim().slice(0, 20) });
+            }
+        }
+        _bands.sort((a, b) => a.top - b.top);
+        const _uniq = [];
+        for (const b of _bands) { if (_uniq.some(u => Math.abs(u.top - b.top) < 14)) continue; _uniq.push(b); }
+        density.topBands = _uniq.slice(0, 5).map(b => b.id + '@' + b.top + 'h' + b.h);
+    } catch (e) {}
+
+    /* #22 261225-P0-BAMTI-KILL-ALL-APPS: 밤티 금지 + 레고 4원칙 관측 (observe_only — issues 아님, improvements 만) */
+    let bamti = {sideStripes: 0, gradientText: 0, neonGlow: 0, hardShadow: 0, nestedCards: 0, decorNumbers: 0,
+        emojiButtons: 0, radius20: 0, tightTouchGaps: 0, bottomBarNoScrollPad: false, tp: 0, sh: 0, font: 0, m: 0};
+    try {
+        const _bvis = (el) => { const st = getComputedStyle(el); if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const _shell = String(document.documentElement.getAttribute('data-shell') || document.documentElement.getAttribute('data-tp-shell') || '').toLowerCase();
+        const _brutal = _shell === 'brutal';
+        const _isEmojiCp = (ch) => { const cp = ch.codePointAt(0); return (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF) || cp === 0xFE0F || cp === 0x200D; };
+        const _bscope = document.body ? [...document.body.querySelectorAll('*')].slice(0, 1200) : [];
+        const _btnBoxes = [];
+        for (const el of _bscope) {
+            if (!_bvis(el)) continue;
+            const s2 = getComputedStyle(el);
+            const bs = s2.boxShadow || '';
+            if (bs && bs !== 'none') {
+                const _bsRe = /(-?[0-9.]+)px[ ]+(-?[0-9.]+)px[ ]+(-?[0-9.]+)px(?:[ ]+(-?[0-9.]+)px)?/g;
+                let bm;
+                while ((bm = _bsRe.exec(bs)) !== null) {
+                    const ox = Math.abs(parseFloat(bm[1])), oy = Math.abs(parseFloat(bm[2])), bl = parseFloat(bm[3]), sp = bm[4] ? parseFloat(bm[4]) : 0;
+                    if (ox < 0.5 && oy < 0.5 && bl > 0 && sp <= 0) { bamti.neonGlow++; break; }
+                    if (!_brutal && bl === 0 && (ox > 0 || oy > 0)) { bamti.hardShadow++; break; }
+                }
+            }
+            if (String(s2.backgroundImage || '').indexOf('gradient') >= 0 && String(s2.backgroundClip || s2.webkitBackgroundClip || '') === 'text') bamti.gradientText++;
+            const blw = parseFloat(s2.borderLeftWidth) || 0, brw = parseFloat(s2.borderRightWidth) || 0, btw = parseFloat(s2.borderTopWidth) || 0, bbw = parseFloat(s2.borderBottomWidth) || 0;
+            const rad = parseFloat(s2.borderTopLeftRadius) || 0;
+            if (((blw >= 3 && brw <= 0.5) || (brw >= 3 && blw <= 0.5)) && btw <= 0.5 && bbw <= 0.5 && rad > 0) bamti.sideStripes++;
+            if (rad >= 20 && rad < 999) bamti.radius20++;
+            if (el.matches && el.matches('.card') && el.parentElement && el.parentElement.closest('.card')) bamti.nestedCards++;
+            if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') {
+                const bt = (el.innerText || '').trim();
+                const chars = [...bt];
+                if (bt && chars.length > 0 && chars.length <= 4 && !el.getAttribute('aria-label') && chars.every(c => _isEmojiCp(c) || c === ' ') && !/[가-힣A-Za-z0-9]/.test(bt)) bamti.emojiButtons++;
+                const rb = el.getBoundingClientRect();
+                if (rb.width > 0 && rb.height > 0) _btnBoxes.push(rb);
+            }
+            const _cls = String(el.className || '');
+            if ((' ' + _cls + ' ').indexOf(' eyebrow ') >= 0) bamti.decorNumbers++;
+            else if (el.children.length === 0 && /^0[1-9]$/.test((el.textContent || '').trim())) bamti.decorNumbers++;
+        }
+        for (let i = 0; i < _btnBoxes.length && i < 60; i++) {
+            for (let j = i + 1; j < _btnBoxes.length && j < 60; j++) {
+                const a = _btnBoxes[i], b = _btnBoxes[j];
+                const dx = Math.max(0, Math.max(a.left, b.left) - Math.min(a.right, b.right));
+                const dy = Math.max(0, Math.max(a.top, b.top) - Math.min(a.bottom, b.bottom));
+                if (dx === 0 && dy === 0) continue;
+                if (dx > 0 && dy > 0) continue;
+                if (dx + dy < 8) bamti.tightTouchGaps++;
+            }
+        }
+        const _fbar = [...document.querySelectorAll('body *')].filter(el => {
+            const st = getComputedStyle(el);
+            if (st.position !== 'fixed' && st.position !== 'sticky') return false;
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+            const r = el.getBoundingClientRect();
+            return r.height >= 40 && r.height <= 120 && r.width >= window.innerWidth * 0.7 && r.top >= window.innerHeight - r.height - 4;
+        });
+        if (_fbar.length) {
+            const spp = parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0;
+            const bh = Math.max(..._fbar.map(el => el.getBoundingClientRect().height));
+            bamti.bottomBarNoScrollPad = spp < bh + 8;
+        }
+        const _tokKeys = [['tp', 'var(--tp-'], ['sh', 'var(--sh-'], ['font', 'var(--font-'], ['m', 'var(--m-']];
+        for (const ss of document.styleSheets) {
+            let rules2 = null;
+            try { rules2 = ss.cssRules; } catch (e) { continue; }
+            if (!rules2) continue;
+            for (const r2 of rules2) {
+                const ct = r2.cssText || '';
+                for (const kv of _tokKeys) {
+                    const parts2 = ct.split(kv[1]);
+                    if (parts2.length > 1) bamti[kv[0]] += parts2.length - 1;
+                }
+            }
+        }
+    } catch (e) {}
+
     return {
         foundDbg, foundPriv, foundWeird, blankScreen, scrollLockedCss, innerScrollOk, hScroll, canVScroll,
         coveredBtns: coveredBtns.slice(0, 8), muts2s: muts,
         cls: Math.round(cls * 10000) / 10000, shifts, brokenImgs, smallFonts, textWalls,
-        badLiterals, smallTouchTargets, lowContrastCount, lowContrastSevere, fixedOverlaps, domBloatUnlazy, mediaErrors,
-        domNodes,
+        badLiterals, smallTouchTargets, smallTouchSamples, lowContrastCount, lowContrastSevere, fixedOverlaps, domBloatUnlazy, mediaErrors,
+        domNodes, density, bamti,
         auditMs: Math.round(performance.now() - t0)
     };
 }"""
+
+
+
+# 261225-LAYOUTPRESET: 디자인 스튜디오 갤러리 미리보기(.lp-mock) 명암비 · 홈 모바일 프리셋 내비 높이 · 미리보기 내비 누수 감지기
+LAYOUT_PRESET_JS = r"""async () => {
+  const out = {mock: {}, navLeak: [], mobileNavH: null};
+  const lum = c => {const m = (c || '').match(/[\d.]+/g).map(Number);
+    const f = v => {v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);};
+    return 0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]);};
+  const ratio = (a, b) => {const x = lum(a), y = lum(b); return +(((Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05))).toFixed(2);};
+  const effBg = el => {let n = el; while (n) {const b = getComputedStyle(n).backgroundColor;
+    if (b && b !== 'transparent' && !b.endsWith(', 0)')) return b; n = n.parentElement;} return 'rgb(255,255,255)';};
+  const mocks = [...document.querySelectorAll('.lp-mock')];
+  for (const d of mocks) {
+    const pid = d.getAttribute('data-layout') || 'x';
+    let min = 99;
+    for (const e of d.querySelectorAll('*')) {
+      if (!e.textContent || e.children.length) continue;
+      const cs = getComputedStyle(e);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      min = Math.min(min, ratio(cs.color, effBg(e)));
+    }
+    out.mock[pid] = out.mock[pid] === undefined ? min : Math.min(out.mock[pid], min);
+    const nav = d.querySelector('.lp-nav, .main-nav');
+    if (nav) {
+      const nr = nav.getBoundingClientRect(), dr = d.getBoundingClientRect();
+      if (getComputedStyle(nav).position === 'fixed' || nr.top < dr.top - 1 || nr.bottom > dr.bottom + 1) out.navLeak.push(pid);
+    }
+  }
+  if (window.LayoutPresets && document.querySelector('.main-nav')) {
+    let orig = null;
+    try { orig = localStorage.getItem(LayoutPresets.KEY || 'hermes-layout-preset'); } catch (e) {}
+    try { LayoutPresets.set('mobile'); } catch (e) { document.documentElement.setAttribute('data-layout', 'mobile'); }
+    await new Promise(r => setTimeout(r, 150));
+    const nav = document.querySelector('.main-nav');
+    out.mobileNavH = nav ? Math.round(nav.getBoundingClientRect().height) : null;
+    try { LayoutPresets.set(orig || 'dashboard'); } catch (e) {}
+  }
+  return out;
+}"""
+
+def layout_preset_issues(m: dict) -> list[str]:
+    """순수 판정(합성 카나리아 대상): 갤러리 미리보기 대비 4.5 미만·미리보기 내비 누수·모바일 프리셋 내비 120px 초과."""
+    issues: list[str] = []
+    if not m:
+        return issues
+    navh = m.get("mobileNavH")
+    if navh is not None and navh > 120:
+        issues.append(f"모바일프리셋내비높이({navh}px>120)")
+    for pid, r in (m.get("mock") or {}).items():
+        if r is None or r < 4.5:
+            issues.append(f"갤러리미리보기대비부족({pid}:{r}<4.5)")
+    if m.get("navLeak"):
+        issues.append(f"미리보기내비누수({','.join(list(m['navLeak'])[:3])})")
+    return issues
+
+def layout_preset_canary() -> bool:
+    """나쁜 입력(대비 1.01·내비 770px·내비 누수)은 실패, 좋은 입력은 통과해야 한다."""
+    bad = layout_preset_issues({"mock": {"dark-pro": 1.01}, "navLeak": ["editorial", "mobile"], "mobileNavH": 770})
+    good = layout_preset_issues({"mock": {"editorial": 7.83, "dark-pro": 8.27}, "navLeak": [], "mobileNavH": 48})
+    return bool(bad) and len(bad) >= 3 and not good
 
 
 def check_external(route: str) -> dict:
@@ -431,6 +626,7 @@ def evaluate_issues_and_improvements(
     theme_noop: list[str] | None = None,
     api_errors: list[str] | None = None,
     leaked_sheets: list[str] | None = None,
+    layout_issues: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     issues, imps = [], []
     if not ext.get("ok"):
@@ -462,6 +658,8 @@ def evaluate_issues_and_improvements(
         issues.append(f"API오류({len(api_errors)}건:{api_errors[0]})")
     if leaked_sheets:
         issues.append(f"숨김시트누수({','.join(leaked_sheets[:3])})")
+    if layout_issues:
+        issues.extend(layout_issues)
     if data.get("lowContrastSevere", 0) > 0:
         issues.append(f"대비결함(2.2미만 {data['lowContrastSevere']}곳)")
     if data.get("badLiterals"):
@@ -483,7 +681,8 @@ def evaluate_issues_and_improvements(
 
     # P2 잔여 5종 프로브 (초기 WARN -> 검증 후 FAIL 승격)
     if data.get("smallTouchTargets", 0) > 0:
-        imps.append(f"[WARN #14 touch_target_small] 44px 미만 터치영역 {data['smallTouchTargets']}곳")
+        _sts = data.get("smallTouchSamples") or []
+        imps.append(f"[WARN #14 touch_target_small] 44px 미만 터치영역 {data['smallTouchTargets']}곳" + (f" ({', '.join(_sts[:3])})" if _sts else ""))
     if data.get("lowContrastCount", 0) > 0:
         imps.append(f"[WARN #15 wcag_contrast_low] 명도대비 미달 {data['lowContrastCount']}곳")
     if data.get("fixedOverlaps", 0) > 0:
@@ -497,6 +696,40 @@ def evaluate_issues_and_improvements(
 
     if data.get("smallFonts", 0) > 5:
         imps.append(f"11px 미만 작은 글씨 {data['smallFonts']}곳 가독성 상향 권장")
+    # 261225-P1-INVEST-UI-SLIM: 시각 과밀 관측 3종 (observe_only — FAIL 아님, 기존 정책 연좌제 원칙대로 improvements 로만 노출)
+    _dens = data.get("density") or {}
+    if _dens.get("topChips", 0) >= 15:
+        imps.append(f"[OBSERVE density_first_screen_chips] 첫 화면(y<500) 칩·태그 {_dens['topChips']}개 과밀 — 1줄 스크롤+더보기로 축소 권장")
+    if _dens.get("emojiRows", 0) > 0:
+        _es = "; ".join(_dens.get("emojiRowSample") or [])
+        imps.append(f"[OBSERVE density_row_emoji] 행당 이모지 4개+ {_dens['emojiRows']}줄 ({_es}) — 핵심 신호 1~2개만 남기고 상세는 시트로 권장")
+    if len(_dens.get("topBands") or []) >= 2:
+        imps.append(f"[OBSERVE density_stacked_header] 상단 스위처·헤더 2층 ({', '.join(_dens['topBands'][:3])}) — 슬림 1줄 헤더 권장")
+    # 261225-P0-BAMTI-KILL-ALL-APPS: 밤티 디자인 금지 + 레고 4원칙 관측 (observe_only — FAIL 아님, improvements 만)
+    _bm = data.get("bamti") or {}
+    if _bm:
+        if _bm.get("sideStripes", 0) > 0:
+            imps.append(f"[OBSERVE bamti_side_stripe] 옆 색띠(한쪽 accent bar) {_bm['sideStripes']}곳 — 금지")
+        if _bm.get("gradientText", 0) > 0:
+            imps.append(f"[OBSERVE bamti_gradient_text] 그라데이션 글자 {_bm['gradientText']}곳 — 금지")
+        if _bm.get("neonGlow", 0) > 0:
+            imps.append(f"[OBSERVE bamti_neon_glow] 0-offset 네온 글로우 {_bm['neonGlow']}곳 — 금지")
+        if _bm.get("hardShadow", 0) > 0:
+            imps.append(f"[OBSERVE bamti_hard_shadow] 하드 오프셋 그림자 {_bm['hardShadow']}곳(brutal 제외) — 금지")
+        if _bm.get("nestedCards", 0) > 0:
+            imps.append(f"[OBSERVE bamti_nested_card] 카드 속 카드 {_bm['nestedCards']}곳 — 3중 중첩 금지")
+        if _bm.get("decorNumbers", 0) > 0:
+            imps.append(f"[OBSERVE bamti_decor_number] 뜻 없는 01/02·eyebrow {_bm['decorNumbers']}곳 — 금지")
+        if _bm.get("emojiButtons", 0) > 0:
+            imps.append(f"[OBSERVE bamti_emoji_button] 이모지만 있는 핵심 버튼 {_bm['emojiButtons']}곳 — aria-label/텍스트 권장")
+        if _bm.get("radius20", 0) > 0:
+            imps.append(f"[OBSERVE bamti_radius_20plus] 20px+ 부드러운 라운드 {_bm['radius20']}곳 — 라운드 20+ 금지")
+        if _bm.get("tightTouchGaps", 0) > 0:
+            imps.append(f"[OBSERVE bamti_touch_gap] 터치 타깃 간격 8px 미만 {_bm['tightTouchGaps']}쌍")
+        if _bm.get("bottomBarNoScrollPad"):
+            imps.append("[OBSERVE bamti_focus_clip] 하단 고정 탭바 + scroll-padding-bottom 부족 — 포커스 가림 위험")
+        if (_bm.get("tp", 0) + _bm.get("sh", 0) + _bm.get("font", 0) + _bm.get("m", 0)) == 0:
+            imps.append("[OBSERVE lego_tokens] 공용 4묶음 변수(--tp/--sh/--font/--m) 사용 0 — 하드코딩 색·모션")
     if not issues and not imps:
         imps.append("현재 무결 — 다음 복리 과제로 첫 화면 로딩·접근성/키보드 단축키 정밀 검사 권장")
     return issues, imps
@@ -525,6 +758,10 @@ def canary_self_test(browser) -> bool:
     _attach_error_listeners(page, errs, api_errs)
     prose_250 = "이 문장은 카나리아 테스트를 위한 250자 이상의 연속 줄글벽 샘플입니다. " * 7
     html = f"""<!doctype html><html style="overflow-y:hidden"><body style="height:1500px">
+        <div id="densTopChips" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">{"".join(f'<li style="display:inline-block;border-radius:999px;padding:4px 8px">태그{i}</li>' for i in range(16))}</div>
+    <ul><li id="densEmojiRow">카나리아 종목 📈🟡🎈🟡🌦️🟢📚⚪ ★</li></ul>
+    <div role="navigation" style="width:300px;height:44px;display:flex;gap:4px"><a href="#x" style="border-radius:999px;padding:4px 8px">투자</a><a href="#y" style="border-radius:999px;padding:4px 8px">투자서재</a></div>
+    <header style="width:300px;height:44px"><h1 style="margin:0">헤더2층</h1></header>
     <button id="b1" style="position:fixed;top:10px;left:10px;width:100px;height:40px">클릭</button>
     <div id="ov" style="position:fixed;inset:0;height:52px;z-index:999"></div>
     <button id="deadBtn" type="button" style="position:fixed;top:70px;left:10px;width:120px;height:44px">죽은버튼</button>
@@ -535,6 +772,8 @@ def canary_self_test(browser) -> bool:
     <div id="leakSheet" class="sheet" style="position:fixed;left:10px;top:200px;width:200px;height:120px;background:#fff;z-index:5">시트</div>
     <div style="background:#fff"><span id="lowC" style="color:#fcfcfc">저대비글자</span></div>
     <p style="width:320px">{prose_250}</p>
+    <div style="width:320px"><b>결정 패턴</b><span>승인 69건</span><div><span class="pill">긴급 12</span> <span class="pill">보안 9</span> <span class="pill">화면 8</span></div><span>최근: {"최근 결정 제목이 길게 이어지는 칩 카드 요약 문장입니다. " * 6}</span></div>
+
     <script>console.error("canary_console_err"); throw new Error("canary_page_err");</script>
     </body></html>"""
     # 261224 GATEFIX: set_content(about:blank) 페이지에서는 외부 자원 요청/응답 이벤트가
@@ -560,7 +799,10 @@ def canary_self_test(browser) -> bool:
     joined = " | ".join(iss)
     required = ["세로스크롤잠금", "버튼가림", "JS에러", "불량데이터노출", "무반응버튼", "줄글벽노출",
                 "API오류", "숨김시트누수", "대비결함"]
-    return len(iss) >= 10 and all(k in joined for k in required)
+    _dc = d.get("density") or {}
+    dens_ok = (_dc.get("topChips", 0) >= 15 and _dc.get("emojiRows", 0) >= 1 and len(_dc.get("topBands") or []) >= 2)
+    # 칩 카드 div 는 줄글벽으로 세지 않고, 진짜 산문 p 1곳만 잡혀야 한다 (261223-UI-005)
+    return len(iss) >= 10 and all(k in joined for k in required) and len(d.get("textWalls") or []) == 1 and dens_ok
 
 
 def _compute_scan_hash(routes: list[str]) -> str:
@@ -657,9 +899,16 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                     _attach_error_listeners(page, errs, api_errs if UI_PROBE20_V1 else None)
                     ext = check_external(route)
                     try:
-                        resp = page.goto(f"http://127.0.0.1:8082{route}", wait_until="domcontentloaded", timeout=7000)
+                        resp = page.goto(f"http://127.0.0.1:8082{route}", wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
                         page.wait_for_timeout(500)
                         data = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, route in PUBLIC_ROUTES, WEIRD_SCREEN_WORDS, UI_PROBE20_V1])
+                        layout_issues: list[str] = []
+                        if route in ("/", "/design_studio.html"):
+                            try:
+                                _lm = page.evaluate(LAYOUT_PRESET_JS)
+                                layout_issues = layout_preset_issues(_lm if route == "/design_studio.html" else {"mobileNavH": (_lm or {}).get("mobileNavH")})
+                            except Exception:
+                                layout_issues = []
                         modal_stuck = test_modal_close(page) if UI_PROBE20_V1 else []
                         leaked_sheets = page.evaluate(LEAKED_SHEETS_JS, LEAKED_SHEET_SELECTOR) if UI_PROBE20_V1 else []
                         click_errs, dead_clicks = test_clickable_buttons(page, probe20=UI_PROBE20_V1)
@@ -672,6 +921,7 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                             theme_noop=theme_noop,
                             api_errors=api_errs,
                             leaked_sheets=leaked_sheets,
+                            layout_issues=layout_issues,
                         )
                         results[route] = {
                             "http": resp.status if resp else 0,
@@ -686,7 +936,7 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                         page.close()
             b.close()
 
-    out = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"), "canary_ok": canary_ok, "routes": results}
+    out = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"), "canary_ok": canary_ok, "layout_canary_ok": layout_preset_canary(), "routes": results}
     if not canary_only:
         if UI_GATE_FAST_V1 and scan_hash:
             _save_pass_cache(scan_hash, out)
@@ -705,4 +955,4 @@ if __name__ == "__main__":
     out = run_scan(routes, canary_only=canary_only)
     print(json.dumps(out, ensure_ascii=False, indent=2))
     total_issues = sum(len(v["issues"]) for v in out["routes"].values())
-    sys.exit(0 if (out["canary_ok"] and total_issues == 0) else 1)
+    sys.exit(0 if (out["canary_ok"] and out.get("layout_canary_ok", True) and total_issues == 0) else 1)

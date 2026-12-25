@@ -1,0 +1,26 @@
+<script>
+/* muse2 scroll keep v41: 블라인드·월드컵 버튼을 눌러도 화면 자리 고정 */
+(function(){
+  var _tries=0; // 261220-MD2038C
+  function setup(){
+    var view=document.getElementById('view');
+    if(!view){if(_tries++<20)setTimeout(setup,500);return;} // 261220-MD2038C 늦은 화면 재시도
+    if(view.dataset.mwScrollKeep)return;
+    view.dataset.mwScrollKeep='1';
+    view.addEventListener('click',function(e){
+      var btn=e.target.closest&&e.target.closest(
+        '[data-act^="ex-blind"],[data-act^="ex-wc"],[data-act="ex-roulette"]');
+      if(!btn)return;
+      var y=window.scrollY;
+      [30,120,300,600,1000].forEach(function(ms){
+        setTimeout(function(){
+          if(Math.abs(window.scrollY-y)>4)window.scrollTo(0,y);
+        },ms);
+      });
+    },true);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+  try{var _rebT=null;new MutationObserver(function(){clearTimeout(_rebT);_rebT=setTimeout(setup,500);}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){} // 261220-MD2211A 갈린 화면 자리 고정 다시 붙여요
+})();
+</script>

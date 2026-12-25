@@ -15,7 +15,7 @@
      실패·모호하면 queue_board.py block (대기/ 로 반환, status 보류).
 
 부하 가드
-  os.getloadavg()[0] > _dyn_load_limit(15.0) 이면 이번 주기를 건너뛴다(--load-limit 로 조정).
+  os.getloadavg()[1] (load5) > _dyn_load_limit(15.0) 이면 이번 주기를 건너뛴다(--load-limit 로 조정).
 
 단일 실행
   systemd 유닛이 flock 으로 감싸고, 스크립트도 자체 flock 을 잡는다(이중 보장).
@@ -38,6 +38,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -57,21 +58,71 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from backlog_worker_modules.common import *
-from backlog_worker_modules.queue_ops import *
-from backlog_worker_modules.gate_ops import *
-from backlog_worker_modules.exec_lanes import *
+def _parse_profile() -> str:
+    """2026-12-25 consol77 쌍둥이 병합: muse4_backlog_worker.py 를 --profile muse4 로 흡수."""
+    _args = sys.argv[1:]
+    for _i, _a in enumerate(_args):
+        if _a == "--profile" and _i + 1 < len(_args):
+            return _args[_i + 1].strip().lower()
+        if _a.startswith("--profile="):
+            return _a.split("=", 1)[1].strip().lower()
+    return (os.environ.get("BACKLOG_WORKER_PROFILE") or "hermes").strip().lower()
+
+
+PROFILE = _parse_profile()
+
+if PROFILE == "muse4":
+    # 기존 muse4_backlog_worker.py 와 같은 k5 모듈·프로필 값(worker_status 포함 동작 그대로 보존).
+    from backlog_worker_modules_k5.common import *  # noqa: F401,F403
+    from backlog_worker_modules_k5.queue_ops import *  # noqa: F401,F403
+    from backlog_worker_modules_k5.gate_ops import *  # noqa: F401,F403
+    from backlog_worker_modules_k5.exec_lanes import *  # noqa: F401,F403
+    from backlog_worker_modules_k5 import common as _k5_common
+    from backlog_worker_modules_k5 import queue_ops as _k5_qops
+    from backlog_worker_modules_k5 import gate_ops as _k5_gops
+    from backlog_worker_modules_k5 import exec_lanes as _k5_elanes
+
+    for _m in (_k5_common, _k5_qops, _k5_gops, _k5_elanes):
+        _m.WHO = "muse_4"
+        _m.STATE_PATH = Path.home() / ".hermes" / "state" / "muse4_backlog_worker.json"
+        _m.LOG_PATH = Path.home() / ".hermes" / "logs" / "muse4_backlog_worker.log"
+        _m.LOCK_PATH = Path("/tmp/muse4_backlog_worker.lock")
+
+    WHO = "muse_4"
+    STATE_PATH = _k5_common.STATE_PATH
+    LOG_PATH = _k5_common.LOG_PATH
+    LOCK_PATH = _k5_common.LOCK_PATH
+else:
+    from backlog_worker_modules.common import *  # noqa: F401,F403
+    from backlog_worker_modules.queue_ops import *  # noqa: F401,F403
+    from backlog_worker_modules.gate_ops import *  # noqa: F401,F403
+    from backlog_worker_modules.exec_lanes import *  # noqa: F401,F403
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="N100 hermes 자율 백로그 워커")
+    ap = argparse.ArgumentParser(
+        description=("N100 muse_4 실행팀 자율 백로그 워커" if PROFILE == "muse4"
+                     else "N100 hermes 자율 백로그 워커"))
+    ap.add_argument("--profile", default=PROFILE, choices=("hermes", "muse4"),
+                    help="워커 프로필 (기본 hermes · muse4 = muse_4 실행팀)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ticket", default="")
     ap.add_argument("--max-tickets", type=int, default=DEFAULT_MAX_TICKETS)
     ap.add_argument("--budget-sec", type=int, default=DEFAULT_BUDGET)
     ap.add_argument("--load-limit", type=float, default=LOAD_LIMIT)
     ap.add_argument("--ignore-load", action="store_true")
+    ap.add_argument("--no-jitter", action="store_true", help="시작 지터 생략")
     args = ap.parse_args()
+
+    # 261225-P1-LOAD-DISTRIBUTE-0TOK: 워커들이 같은 초에 몰려 기동하지 않도록 시작 2~8초 랜덤 지터
+    # (롤백: WORKER_JITTER_V1=0 또는 --no-jitter)
+    if not args.dry_run and not args.no_jitter and os.getenv("WORKER_JITTER_V1", "1") != "0":
+        try:
+            _jitter_s = random.uniform(2.0, 8.0)
+            log(f"시작 지터 {_jitter_s:.1f}s 대기(동시 기동 분산)")
+            time.sleep(_jitter_s)
+        except Exception:
+            pass
 
     t0 = time.monotonic()
     deadline = t0 + args.budget_sec
@@ -89,6 +140,17 @@ def main() -> int:
         except OSError:
             log("이미 다른 주기가 실행 중(flock) → 이번 주기 건너뜀")
             return 0
+
+    # 261225-P1-HIVE-PEER-WATCHDOG: 주기 시작 훅 — inbox 미응답 ask 0토큰 응답 + 메트릭 참조
+    if not args.dry_run:
+        try:
+            _sd = str(Path(__file__).resolve().parent)
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            from zr_modules import hive_peer_watchdog as _hpw
+            _hpw.worker_cycle_hook(WHO)
+        except Exception:
+            pass
 
     try:
         qb = qb_module()
@@ -182,6 +244,16 @@ def main() -> int:
         matched_skills = select_skills_for_ticket(lane, path.stem + " " + body)
         log(f"[{tid}] lane={lane} → {outpath}" + (f" · skills={matched_skills}" if matched_skills else ""))
         write_status("working", ticket=tid, note=f"lane={lane}")
+        # 261225-P1-ALL-WORKERS-RAIL: claim 직후 입구 처방(find_part 상위 3개 + 완료 5줄 템플릿)
+        try:
+            from zr_modules import workers_rail as _wr_hb
+            _presc_hb = _wr_hb.claim_prescription(body, ticket_id=tid, who=WHO, path=str(dest))
+            if _presc_hb:
+                _brief_hb = _wr_hb.prescription_brief(_presc_hb)
+                log(f"[{tid}] {_brief_hb}")
+                qb.append_log(dest, f"{WHO}: 입구 처방(자동) — {_brief_hb}")
+        except Exception as _hb_e:
+            log(f"[{tid}] 입구 처방 훅 오류: {_hb_e}", "warn")
         ctx = {"qb": qb, "dest": dest, "meta": meta, "body": body, "outpath": outpath,
                "inputs": inputs, "deadline": deadline, "skills": matched_skills,
                "id": tid, "title": (meta.get("title") or path.stem)}
@@ -217,7 +289,9 @@ def main() -> int:
                 save_state(st)
                 break
             log(f"[{tid}] 처리 예외: {type(exc).__name__}: {exc}", "error")
-            log(f"[{tid}] 트레이스백:\n{__import__('err_squeeze').tb3(traceback.format_exc())}", "error")
+            _tb_txt = (traceback.format_exc() if PROFILE == "muse4"
+                       else __import__('err_squeeze').tb3(traceback.format_exc()))
+            log(f"[{tid}] 트레이스백:\n{_tb_txt}", "error")
             record_failure(qb, dest, meta, f"처리 예외: {type(exc).__name__}: {exc}")
             run_qb(["block", "--id", tid, "--who", WHO,
                     "--summary", f"[자율 워커] 처리 예외: {type(exc).__name__}: {exc}"[:600]], timeout=120)

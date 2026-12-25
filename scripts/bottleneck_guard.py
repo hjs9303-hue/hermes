@@ -22,10 +22,26 @@ def find_ticket(tid):
     return None,None
 moved=[]; warnings=[]
 # 0) 과도한 차단 완화: 대기에 있는데 ready가 없거나 특정인에게 잠긴 티켓은 바로 잡을 수 있게 푼다
+def _ready_false_legit(head):
+    # 261225: ready:false라도 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 있어야 의도 멈춤
+    if re.search(r'^not_ready_reason:\s*"?\S', head, re.M): return True
+    md = re.search(r'^depends_on:\s*(.+)$', head, re.M)
+    if md and md.group(1).strip().strip('"') not in ('', '[]', 'none', 'null'): return True
+    if re.search(r'^status:\s*"?split"?\s*$', head, re.M | re.I): return True
+    for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by", "decision_owner", "resume_after", "fail_reason"):
+        mk = re.search(r'^%s:\s*(.+)$' % k, head, re.M)
+        if mk and mk.group(1).strip().strip('"') not in ('', 'none', 'null'): return True
+    if re.search(r'^wait_human:\s*"?(yes|true|1|y)', head, re.M | re.I): return True
+    mn = re.search(r'^no_reclaim:\s*"?(.+)$', head, re.M)
+    if mn and mn.group(1).strip().strip('"') not in ('', '0', 'false', 'no', 'n'): return True
+    return False
+
 def _intentional_stop(t):
     # 261217-142: 의도한 멈춤은 자동화가 되돌리지 않는다.
     head=t[:3000]
-    if re.search(r'^ready:\s*"?false"?',head,re.M): return True
+    if re.search(r'^ready:\s*"?false"?',head,re.M):
+        # 261225: 사유가 전혀 없는 고아 ready:false는 되돌릴 수 있는 가짜 잠금
+        if _ready_false_legit(head): return True
     if re.search(r'^wait_human:\s*"?(yes|true|1)',head,re.M|re.I): return True
     if re.search(r'^status:\s*"?(보류|취소)"?',head,re.M): return True
     for k in ("decision_owner","gate_reason","blocked_reason","hold_reason","blocked_by"):
@@ -40,6 +56,8 @@ for p in glob.glob(Q+"/대기/*.md"):
     if _intentional_stop(t): continue
     if not re.search(r'^ready:',t,re.M):
         t=re.sub(r'^(---\n)',r'\1ready: true\n',t,count=1)
+    elif re.search(r'^ready:\s*"?false"?\s*$', t, re.M | re.I):
+        t=re.sub(r'^ready:.*$','ready: true',t,count=1,flags=re.M)  # 261225: 고아 ready:false 해제
     m=re.search(r'^owner:\s*"?([\w-]+)"?',t,re.M)
     if m and m.group(1) not in ("any","미정",""):
         t=re.sub(r'^owner:.*$','owner: "any"',t,count=1,flags=re.M)
@@ -135,7 +153,12 @@ for line in out:
             warnings.append(f"kill failed pid={pid}: {e}")
     else:
         warnings.append(f"CPU {cpu}% 이름 있는 작업 pid {pid} 경과 {etime} {args[:60]}")
-cap=12 if load<5 else (8 if load<=10 else 0)
+try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
+    import load_thresholds as _LT_RELIC
+except Exception:
+    class _LT_RELIC:
+        LANE_FULL_MAX, LANE_HALF_MAX = 22.0, 28.0
+cap=12 if load<_LT_RELIC.LANE_FULL_MAX else (8 if load<=_LT_RELIC.LANE_HALF_MAX else 0)
 if cap and len(prog)>cap: warnings.append(f"동시 실행 {len(prog)}건이 부하 기준 상한 {cap}건 초과")
 if not cap: warnings.append(f"부하 {load:.1f} 초과로 무거운 일 신규 시작 중단 구간 (진행중 {len(prog)}건)")
 print("lanes",lane_counts,"promoted",promoted,"concurrency_cap",cap)

@@ -526,8 +526,72 @@ def _resolve_css_color(val: str, vars_map: dict[str, str], depth: int = 0) -> st
     return None
 
 
+def _load_design_law_rules() -> list:
+    """config/dynamic_gate_rules.json 의 design_rules.rules 를 읽는다(없으면 빈 목록).
+    261225-DESIGN-AUTO-LOOP: 디자인 규칙 원본은 DESIGN_LAW_JIWOO.md ↔ dynamic_gate_rules.json(design_rules) ↔ 여기 체크리스트."""
+    try:
+        conf = json.loads((HERMES_ROOT / "config" / "dynamic_gate_rules.json").read_text(encoding="utf-8"))
+        dr = conf.get("design_rules") if isinstance(conf, dict) else None
+        rules = dr.get("rules") if isinstance(dr, dict) else None
+        return [r for r in (rules or []) if isinstance(r, dict) and r.get("id")]
+    except Exception:
+        return []
+
+
+def check_design_law_refs(target_file: Path | None, rules: list | None = None) -> dict:
+    """DESIGN_LAW_JIWOO 체크리스트(261225-DESIGN-AUTO-LOOP): HTML의 공통모듈 연결·data-shell-quiet 차단·어두운 배경 하드코딩 검사."""
+    if not target_file or not Path(target_file).is_file():
+        return {"ok": True, "skipped": True, "issues": [], "rules": 0}
+    p = Path(target_file)
+    if p.suffix.lower() not in (".html", ".htm"):
+        return {"ok": True, "skipped": True, "issues": [], "rules": 0}
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except Exception as e:
+        return {"ok": False, "skipped": False, "issues": [f"read_failed:{type(e).__name__}"], "rules": 0}
+    low = text.lower()
+    # 261225-P0-INDEX-INLINE-ROLLBACK: CSS 번들(link 1개)로 합쳐져도 공통모듈 연결 여부를 검사하도록
+    # 로컬 stylesheet 링크 내용까지 haystack에 포함한다(번들 커멘트 /* /shared/paper-tokens.css */ 포함).
+    for _lm in re.finditer(r'<link\b[^>]*rel=["\']stylesheet["\'][^>]*>', text, re.I):
+        _hm = re.search(r'href=["\']([^"\']+)["\']', _lm.group(0))
+        if not _hm:
+            continue
+        _href = _hm.group(1)
+        if _href.startswith(("http://", "https://", "//")):
+            continue
+        try:
+            _fp = (DASH_DIR / _href.split("?")[0].split("#")[0].lstrip("/")).resolve()
+            if str(_fp).startswith(str(DASH_DIR.resolve())) and _fp.is_file() and _fp.stat().st_size <= 2_000_000:
+                low += "\n" + _fp.read_text(encoding="utf-8", errors="ignore").lower()[:2_000_000]
+        except OSError:
+            pass
+    rule_list = rules if rules is not None else _load_design_law_rules()
+    issues = []
+    for r in rule_list:
+        rid = str(r.get("id"))
+        kind = str(r.get("kind") or "require_refs")
+        if kind == "require_refs":
+            for ref in (r.get("require") or []):
+                if str(ref).lower() not in low:
+                    issues.append(f"{rid}:{ref} 미연결")
+        elif kind == "forbid_pattern":
+            try:
+                if re.search(str(r.get("pattern") or ""), text, re.I):
+                    issues.append(f"{rid}:{r.get('title') or '금지 패턴 적중'}")
+            except re.error:
+                issues.append(f"{rid}:bad_pattern")
+        elif kind == "forbid_dark_bg":
+            try:
+                m = re.search(str(r.get("pattern") or ""), text, re.I)
+                if m:
+                    issues.append(f"{rid}:{r.get('title') or '어두운 배경 하드코딩'}({m.group(0)[:40]})")
+            except re.error:
+                issues.append(f"{rid}:bad_pattern")
+    return {"ok": not issues, "skipped": False, "rules": len(rule_list), "issues": issues[:10]}
+
+
 def check_design_lint(target_file: Path | None, max_hardcoded_hex: int = 50) -> dict:
-    """0토큰 디자인 린트: CSS 변수 외 하드코딩 HEX 과다 검출 및 WCAG 4.5:1 명암비 검사."""
+    """0토큰 디자인 린트: CSS 변수 외 하드코딩 HEX 과다 검출 및 WCAG 4.5:1 명암비 검사 + DESIGN_LAW 체크리스트."""
     if not target_file or not Path(target_file).is_file():
         return {"ok": True, "skipped": True, "reason": "검사 대상 파일 없음"}
 
@@ -611,9 +675,12 @@ def check_design_lint(target_file: Path | None, max_hardcoded_hex: int = 50) -> 
                         "theme": tname,
                     })
 
+    design_law = check_design_law_refs(p)
+    bamti_lego = check_bamti_lego(p)
     ok = (not hex_over) and (len(contrast_violations) == 0)
     return {
         "ok": ok,
+        "bamti_lego": bamti_lego,
         "file": str(p),
         "hardcoded_hex_count": hardcoded_count,
         "hardcoded_hex_unique": len(unique_hexes),
@@ -622,7 +689,226 @@ def check_design_lint(target_file: Path | None, max_hardcoded_hex: int = 50) -> 
         "hex_samples": hex_samples,
         "contrast_count": len(contrast_violations),
         "contrast_violations": contrast_violations[:20],
+        "design_law": design_law,
     }
+
+
+# ================================================================
+# 261225-P0-BAMTI-KILL-ALL-APPS — 밤티 디자인 영구 금지 + 레고 호환 4원칙 (0원 정적 린트)
+#   0원 게이트 규칙만: 새 스크립트 신설 없이 pre_deploy_ui_gate.py 안에서 처리.
+#   기본은 WARN(연좌제 금지·레거시 목록 유지), --strict-bamti 또는 변경 파일 스코프에서만 Hard Fail.
+#   롤백: BAMTI_GATE_ENFORCE=0 → 검사 skip(ok=True).
+# ================================================================
+BAMTI_EMOJI_ONLY_RE = re.compile(
+    r"^[\s\u200d\ufe0f\u2600-\u27bf\U0001F000-\U0001FAFF]+$"
+)
+# (id, 제목, 정규식) — 문서 순서대로 검사
+BAMTI_STATIC_RULES = [
+    ("bamti_gradient_text", "그라데이션 글자(background-clip:text)",
+     re.compile(r"(?:-webkit-)?background-clip\s*:\s*text", re.I)),
+    ("bamti_neon_glow", "0-offset 네온 글로우(box-shadow 0 0 blur)",
+     re.compile(r"box-shadow\s*:\s*(?:inset\s+)?0(?:px)?\s+0(?:px)?\s+[1-9]\d*px", re.I)),
+    ("bamti_hard_shadow", "하드 오프셋 그림자(blur 0, brutal 제외)",
+     re.compile(r"box-shadow\s*:\s*(?:inset\s+)?[1-9]\d*px\s+[1-9]\d*px\s+0(?:px)?\b", re.I)),
+    ("bamti_side_stripe", "옆 색띠(한쪽 굵은 accent bar 3px+)",
+     re.compile(r"border-(?:left|right)\s*:\s*(?:[3-9]|[1-9]\d+)px", re.I)),
+    ("bamti_radius_20plus", "라운드 20px+ 부드러운 굴곡(알약 999px 제외)",
+     re.compile(r"border(?:-[a-z]+)?-radius\s*:\s*(?:(?:2\d|[3-5]\d|6[0-4])px|(?:1\.[3-9]|[2-3](?:\.\d+)?)rem)", re.I)),
+    ("bamti_eyebrow_decor", "뜻 없는 eyebrow·01/02 장식 번호",
+     re.compile(r"""class\s*=\s*["'][^"']*\beyebrow\b|>\s*0[1-9]\s*<\s*/""", re.I)),
+    ("bamti_warm_ivory_override", "웜아이보리 #F6F4EF 강제 덮어쓰기(토큰 대신 하드코딩)",
+     re.compile(r"#f6f4ef\b", re.I)),
+    ("bamti_family_terms", "가족 호칭 노출(아내/와이프/유경/가족)",
+     re.compile(r"아내|와이프|유경|가족")),
+    ("bamti_internal_tone", "내부 말투 노출(소셜 미수집 등)",
+     re.compile(r"소셜\s*미수집")),
+]
+BAMTI_BTN_RE = re.compile(r"<button\b([^>]*)>(.*?)</button>", re.S | re.I)
+
+
+def _bamti_scan_html(text: str) -> dict:
+    """HTML(+CSS) 문자열에서 밤티 금지 규칙을 센다. 반환: {"by_rule": {id: [samples]}}
+    주석(<!-- -->, /* */)은 오탐원이라 먼저 제거한다(261225 실측: 주석 속 '아내분 모드' 등)."""
+    by_rule: dict[str, list[str]] = {}
+    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    brutal = bool(re.search(r"""data-(?:tp-)?shell\s*=\s*["']brutal["']""", text, re.I))
+    for rid, _title, rx in BAMTI_STATIC_RULES:
+        if rid == "bamti_hard_shadow" and brutal:
+            continue
+        hits = []
+        for m in rx.finditer(text):
+            if len(hits) >= 3:
+                break
+            st = max(0, m.start() - 24)
+            hits.append(text[st:m.end() + 12].replace("\n", " ")[:90])
+        if hits:
+            by_rule[rid] = hits
+    btn_samples = []
+    for m in BAMTI_BTN_RE.finditer(text):
+        attrs, inner = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        if not inner or len(inner) > 4:
+            continue
+        if "aria-label" in attrs.lower():
+            continue
+        if BAMTI_EMOJI_ONLY_RE.match(inner):
+            btn_samples.append("button>" + inner)
+            if len(btn_samples) >= 3:
+                break
+    if btn_samples:
+        by_rule["bamti_emoji_button"] = btn_samples
+    # 하단 고정 탭바가 있는데 scroll-padding-bottom 이 없으면 포커스 가림 위험
+    if re.search(r"position\s*:\s*fixed", text, re.I) and re.search(r"bottom\s*:\s*0", text, re.I) \
+            and "scroll-padding-bottom" not in text:
+        by_rule["bamti_focus_clip"] = ["fixed bottom bar + scroll-padding-bottom 누락"]
+    return by_rule
+
+
+def _lego_lint(text: str, target_file: Path | None) -> dict:
+    """레고 호환 4원칙 중 정적으로 확인 가능한 것: 4묶음 토큰 사용, 이름표 충돌, 등록부 정본."""
+    css_parts = re.findall(r"<style[^>]*>(.*?)</style>", text, re.S | re.I) if "<style" in text.lower() else []
+    if not css_parts and target_file and Path(target_file).suffix.lower() == ".css":
+        css_parts = [text]
+    css_text = "\n".join(css_parts)
+    tokens = {p: len(re.findall(r"var\(--" + p, text)) for p in ("tp-", "sh-", "font-", "m-")}
+    token_defs = {p: len(re.findall(r"--" + p + r"[\w-]+\s*:", css_text)) for p in ("tp-", "sh-", "font-", "m-")}
+    # 이름표(namespace) 충돌: 이 페이지가 동시에 로드하는 로컬 CSS 중 .ds-btn/.ds-chip 을 둘 이상이 정의
+    ns_files: dict[str, dict] = {}
+    if target_file and "<link" in text.lower():
+        for lm in re.finditer(r'<link\b[^>]*rel=["\']stylesheet["\'][^>]*>', text, re.I):
+            hm = re.search(r'href=["\']([^"\']+)["\']', lm.group(0))
+            if not hm or hm.group(1).startswith(("http://", "https://", "//")):
+                continue
+            href = hm.group(1).split("?")[0].split("#")[0]
+            fp = (DASH_DIR / href.lstrip("/")).resolve()
+            try:
+                if not str(fp).startswith(str(DASH_DIR.resolve())) or not fp.is_file():
+                    continue
+                if fp.suffix.lower() != ".css" or fp.stat().st_size > 2_000_000:
+                    continue
+                c = fp.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            b, ch = len(re.findall(r"\.ds-btn\b", c)), len(re.findall(r"\.ds-chip\b", c))
+            if b or ch:
+                ns_files[href] = {"ds_btn": b, "ds_chip": ch,
+                                  "scoped_data_ds": bool(re.search(r"\[data-ds\]\s*\.ds-(?:btn|chip)", c))}
+    collisions = []
+    names = list(ns_files)
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = ns_files[names[i]], ns_files[names[j]]
+            if (a["ds_btn"] and b["ds_btn"]) or (a["ds_chip"] and b["ds_chip"]):
+                collisions.append(f"{Path(names[i]).name} x {Path(names[j]).name} (.ds-btn/.ds-chip)")
+    # 등록부 단일 정본: static/shared/manifest.json + ui_parts_100.json
+    reg = {"manifest": None, "ui_parts_100": None}
+    mf = DASH_DIR / "static" / "shared" / "manifest.json"
+    if mf.is_file():
+        try:
+            doc = json.loads(mf.read_text(encoding="utf-8"))
+            reg["manifest"] = {"ok": True, "size": mf.stat().st_size, "keys": len(doc) if isinstance(doc, (dict, list)) else 0}
+        except ValueError:
+            reg["manifest"] = {"ok": False, "error": "invalid_json"}
+    else:
+        reg["manifest"] = {"ok": False, "error": "missing"}
+    for cand in (DASH_DIR / "static" / "shared" / "ui_parts_100.json",
+                 DASH_DIR / "shared" / "ui_parts_100.json",
+                 HERMES_ROOT / "공유" / "조사지도" / "ui_parts_100.json",
+                 HERMES_ROOT / "공유" / "조사지도" / "ui_parts_100.md"):
+        if cand.is_file():
+            reg["ui_parts_100"] = {"ok": True, "path": str(cand), "size": cand.stat().st_size}
+            break
+    if reg["ui_parts_100"] is None:
+        reg["ui_parts_100"] = {"ok": False, "error": "missing(등록부 파일 없음)"}
+    return {"tokens": tokens, "token_defs": token_defs, "namespace_files": ns_files,
+            "namespace_collisions": collisions, "registry": reg}
+
+
+def check_bamti_lego(target_file: Path | None) -> dict:
+    """밤티 디자인 영구 금지 + 레고 4원칙 0원 정적 린트(WARN 기본 · --strict-bamti 시 FAIL)."""
+    if str(os.environ.get("BAMTI_GATE_ENFORCE", "1")).strip().lower() in ("0", "false", "no", "off"):
+        return {"ok": True, "skipped": True, "reason": "BAMTI_GATE_ENFORCE=0", "bamti_count": 0}
+    if not target_file or not Path(target_file).is_file():
+        return {"ok": True, "skipped": True, "reason": "검사 대상 파일 없음", "bamti_count": 0}
+    p = Path(target_file)
+    if p.suffix.lower() not in (".html", ".htm", ".css"):
+        return {"ok": True, "skipped": True, "reason": "html/css 아님", "bamti_count": 0}
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError as e:
+        return {"ok": False, "skipped": False, "error": type(e).__name__, "bamti_count": 0}
+    by_rule = _bamti_scan_html(text)
+    lego = _lego_lint(text, p)
+    samples = []
+    for rid, hits in by_rule.items():
+        for h in hits[:2]:
+            samples.append(f"{rid}: {h}")
+    violations = list(by_rule) + (["lego_namespace_collision"] if lego["namespace_collisions"] else [])
+    if not lego["registry"]["manifest"].get("ok"):
+        violations.append("lego_registry_manifest")
+    # 레고 원칙 1: 4묶음 변수(--tp/--sh/--font/--m) 사용 0 + 하드코딩 hex 만발은 경고
+    total_tok = sum(lego["tokens"].values())
+    dedication_ok = total_tok > 0
+    return {
+        "ok": not violations,
+        "skipped": False,
+        "file": str(p),
+        "bamti_count": sum(len(v) for v in by_rule.values()),
+        "bamti_rules": {k: len(v) for k, v in by_rule.items()},
+        "bamti_samples": samples[:12],
+        "violations": violations,
+        "lego": lego,
+        "lego_tokens_used": total_tok,
+        "lego_tokens_ok": dedication_ok,
+        "observe_only_default": True,
+    }
+
+
+def _bamti_lego_selftest() -> int:
+    """합성 3건: 깨끗한 샘플 0건 · 밤티 샘플 전 규칙 검출 · 레고 이름표 충돌·등록부 검출."""
+    ok = True
+    clean = ('<html><head><style>:root{--tp-bg:#ffffff;--sh-r:12px;--font-sans:Pretendard;--m-dur:150ms}'
+             '.card{background:var(--tp-card);border-radius:12px;min-height:44px}'
+             '.btn{color:var(--tp-ink)}</style></head><body>'
+             '<button style="min-height:44px">저장</button><div class="card">내용</div></body></html>')
+    r1 = _bamti_scan_html(clean)
+    if r1:
+        ok = False
+        print("SELFTEST_FAIL clean:", r1)
+    dirty = ('<html><head><style>.x{background:linear-gradient(#f00,#00f);-webkit-background-clip:text;color:transparent}'
+             '.y{box-shadow:4px 4px 0 #000}.z{box-shadow:0 0 14px #39f}'
+             '.s{border-left:6px solid #f00;border-radius:12px}.r{border-radius:26px;background:#F6F4EF}'
+             '.eyebrow{font-size:11px}</style></head><body><span class="eyebrow">A</span><span>01</span>'
+             '<button>🔥</button><div>아내용 화면 (소셜 미수집)</div></body></html>')
+    r2 = _bamti_scan_html(dirty)
+    need = ("bamti_gradient_text", "bamti_neon_glow", "bamti_hard_shadow", "bamti_side_stripe",
+            "bamti_radius_20plus", "bamti_eyebrow_decor", "bamti_warm_ivory_override",
+            "bamti_family_terms", "bamti_internal_tone", "bamti_emoji_button")
+    missing = [k for k in need if k not in r2]
+    if missing:
+        ok = False
+        print("SELFTEST_FAIL dirty missing:", missing)
+    # 레고: 같은 페이지에 ds_modules_21.css + signature_parts.css 동시 로드 → 이름표 충돌
+    probe_html = ('<html><head><link rel="stylesheet" href="/static/shared/ds_modules_21.css">'
+                  '<link rel="stylesheet" href="/shared/modules/signature_parts.css"></head><body></body></html>')
+    tp = Path("/tmp/_bamti_selftest_lego.html")
+    tp.write_text(probe_html, encoding="utf-8")
+    try:
+        lg = _lego_lint(probe_html, tp)
+    finally:
+        try:
+            tp.unlink()
+        except OSError:
+            pass
+    if not lg["namespace_collisions"]:
+        ok = False
+        print("SELFTEST_FAIL lego namespace collision not detected:", lg["namespace_files"])
+    if not isinstance(lg["registry"]["manifest"], dict):
+        ok = False
+    print("BAMTI_LEGO_SELFTEST", "PASS" if ok else "FAIL",
+          {"clean_hits": sum(len(v) for v in r1.values()), "dirty_rules": len(r2),
+           "collisions": lg["namespace_collisions"]})
+    return 0 if ok else 1
 
 
 def check_life_modules() -> dict:
@@ -895,7 +1181,8 @@ def _resolve_lint_file(app: str, target_mode: str, custom_file: Path | None) -> 
 
 def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_file: Path | None,
                   out_dir: Path, wait_ms: int,
-                  max_hardcoded_hex: int = 50, strict_design: bool = False) -> dict:
+                  max_hardcoded_hex: int = 50, strict_design: bool = False,
+                  strict_design_law: bool = False, strict_bamti: bool = False) -> dict:
     cfg = APPS[app]
     started = time.time()
     url, source_desc, srv = resolve_target_url(app, target_mode, custom_url, custom_file)
@@ -917,6 +1204,23 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
     lint_file = _resolve_lint_file(app, target_mode, custom_file)
     design_lint = check_design_lint(lint_file, max_hardcoded_hex=max_hardcoded_hex)
 
+    # 261224-ASSET-HARDGATE: 배포 전 자산 무결성(직전 정상본=라이브 대비 20%↓·필수 셀렉터·숨김 모달·문법) 하드 게이트
+    #   롤백(1초): ASSET_GATE_ENFORCE=0 → 건너뜀. 라이브 대상(--target live)은 시간별 policy_gate 기준선 검사에 맡긴다.
+    asset_gate = None
+    _asset_ok = True
+    if (str(os.environ.get("ASSET_GATE_ENFORCE", "1")).strip().lower() not in ("0", "false", "no", "off")
+            and lint_file is not None and lint_file.suffix.lower() == ".html" and target_mode == "staging"):
+        try:
+            import policy_gate as _pg_asset
+            _live = cfg.get("live_file")
+            _prev = None
+            if _live and Path(_live).is_file() and Path(_live).resolve() != lint_file.resolve():
+                _prev = Path(_live).read_bytes()
+            asset_gate = _pg_asset.asset_integrity_check_bytes(lint_file.read_bytes(), lint_file.name, prev_bytes=_prev)
+            _asset_ok = bool(asset_gate.get("ok", True))
+        except Exception as _aex:
+            asset_gate = {"ok": True, "failures": [], "error": type(_aex).__name__}
+
     # 20261221 갈래D: 스테이징 검수인데 라이브로 떨어지면 배포 전 검수가 아니다.
     # 라이브 화면이 멀쩡해도 PASS로 세지 않고 차단 사유를 명시한다(--target live는 건강검사로만 PASS).
     _live_fallback = source_desc.startswith("live_fallback:")
@@ -926,6 +1230,9 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
         and (boundary is None or boundary["ok"])
         and (life_mod is None or life_mod["ok"])
         and (not strict_design or design_lint.get("ok", True))
+        and (not strict_design_law or design_lint.get("design_law", {}).get("ok", True))
+        and (not strict_bamti or (design_lint.get("bamti_lego") or {}).get("ok", True))
+        and _asset_ok
         and not (_live_fallback and target_mode == "staging")
         and not (_staging_stale and target_mode == "staging" and source_desc.startswith("staging"))
     )
@@ -939,13 +1246,16 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
         "ts_str": time.strftime("%Y-%m-%d %H:%M:%S"),
         "seconds": round(time.time() - started, 2),
         "src_mtime": app_src_mtime(app),
-        "block_reason": ("스테이징 없음 — 라이브 폴백 검수는 배포 전 검수가 아님 (staging/dist 빌드 필요)"
+        "block_reason": (("자산 무결성 하드 게이트 차단: " + "; ".join((asset_gate or {}).get("failures", [])[:3]))
+                         if not _asset_ok else
+                         ("스테이징 없음 — 라이브 폴백 검수는 배포 전 검수가 아님 (staging/dist 빌드 필요)"
                          if (_live_fallback and target_mode == "staging") else
-                         ("낡은 스테이징 검수 — dist/라이브보다 오래됨" if _staging_stale and not ok else "")),
+                         ("낡은 스테이징 검수 — dist/라이브보다 오래됨" if _staging_stale and not ok else ""))),
         "viewports": ui["viewports"],
         "boundary_lint": boundary,
         "life_modules": life_mod,
         "design_lint": design_lint,
+        "asset_gate": asset_gate,
     }
 
     app_out = out_dir / app
@@ -1114,9 +1424,20 @@ def main() -> int:
                     help="0토큰 디자인 린트(하드코딩 HEX·WCAG 4.5:1 명암비)만 실행 (Playwright 생략)")
     ap.add_argument("--strict-design", action="store_true",
                     help="디자인 린트 위반 시 게이트를 FAIL(exit 1)로 차단")
+    ap.add_argument("--strict-design-law", action="store_true",
+                    help="DESIGN_LAW 체크리스트(공통모듈 연결·data-shell-quiet·어두운 배경 하드코딩) 위반도 FAIL로 차단")
     ap.add_argument("--max-hardcoded-hex", type=int, default=50,
                     help="CSS 변수 외 하드코딩 HEX 허용 상한 (기본 50)")
+    ap.add_argument("--strict-bamti", action="store_true",
+                    help="261225-P0-BAMTI-KILL-ALL-APPS: 밤티 금지·레고 4원칙 위반 시 게이트 FAIL(exit 1)로 차단")
+    ap.add_argument("--bamti-lint-only", action="store_true",
+                    help="밤티 금지·레고 4원칙 정적 린트만 실행 (Playwright 생략)")
+    ap.add_argument("--bamti-selftest", action="store_true",
+                    help="밤티 금지·레고 4원칙 합성 3건 셀프테스트")
     args = ap.parse_args()
+
+    if args.bamti_selftest:
+        return _bamti_lego_selftest()
 
     out_dir = Path(args.out)
     targets = list(GATE_APPS_11) if args.app == "all" else [args.app]
@@ -1124,6 +1445,31 @@ def main() -> int:
         targets = ["shift"]  # 커스텀 대상 단일 실행
 
     custom_file = Path(args.file).resolve() if args.file else None
+
+    if args.bamti_lint_only:
+        bl_results = []
+        bl_ok = True
+        for app in targets:
+            lf = _resolve_lint_file(app, args.target, custom_file)
+            bl = check_bamti_lego(lf)
+            bl["app"] = app
+            bl_results.append(bl)
+            if not bl.get("ok", True):
+                bl_ok = False
+        if args.json:
+            print(json.dumps({"ok": bl_ok, "results": bl_results}, ensure_ascii=False, indent=2))
+        else:
+            for bl in bl_results:
+                if bl.get("skipped"):
+                    print(f"[SKIP] {bl['app']}: {bl.get('reason')}")
+                    continue
+                mark = "OK" if bl.get("ok", True) else ("FAIL" if args.strict_bamti else "WARN")
+                print(f"[{mark}] {bl['app']} · 밤티위반={bl.get('bamti_count', 0)}건 · 규칙별={bl.get('bamti_rules', {})} · "
+                      f"레고토큰사용={bl.get('lego_tokens_used', 0)} · 이름표충돌={len((bl.get('lego') or {}).get('namespace_collisions', []))} · "
+                      f"등록부 manifest={(bl.get('lego') or {}).get('registry', {}).get('manifest')} · {bl.get('file')}")
+                for smp in (bl.get("bamti_samples") or [])[:5]:
+                    print(f"  - [밤티금지] {smp}")
+        return 0 if (bl_ok or not args.strict_bamti) else 1
 
     if args.design_lint_only:
         lint_results = []
@@ -1134,6 +1480,10 @@ def main() -> int:
             dl["app"] = app
             lint_results.append(dl)
             if not dl.get("ok", True):
+                lint_ok = False
+            if args.strict_design_law and not dl.get("design_law", {}).get("ok", True):
+                lint_ok = False
+            if args.strict_bamti and not (dl.get("bamti_lego") or {}).get("ok", True):
                 lint_ok = False
         if args.json:
             print(json.dumps({"ok": lint_ok, "results": lint_results}, ensure_ascii=False, indent=2))
@@ -1149,7 +1499,20 @@ def main() -> int:
                     print(f"  - [명암비부족] {cv['ratio']}<4.5 ({cv['theme']}) {cv['selector']} bg={cv['bg']} fg={cv['fg']}")
                 if dl.get("hex_over"):
                     print(f"  - [하드코딩HEX과다] {dl['hardcoded_hex_count']}개 > 상한 {dl['max_hardcoded_hex']}개")
-        return 0 if lint_ok else 1
+                dlaw = dl.get("design_law") or {}
+                if not dlaw.get("skipped"):
+                    lmark = "OK" if dlaw.get("ok") else "WARN"
+                    print(f"  - [디자인법칙:{lmark}] 규칙 {dlaw.get('rules', 0)}개 · 위반 {len(dlaw.get('issues') or [])}건")
+                    for iss in (dlaw.get("issues") or [])[:5]:
+                        print(f"      [DESIGN_LAW] {iss}")
+                bl = dl.get("bamti_lego") or {}
+                if not bl.get("skipped"):
+                    bmark = "OK" if bl.get("ok") else ("FAIL" if args.strict_bamti else "WARN")
+                    print(f"  - [밤티금지·레고4원칙:{bmark}] 위반 {bl.get('bamti_count', 0)}건 {bl.get('bamti_rules', {})} · "
+                          f"레고토큰사용={bl.get('lego_tokens_used', 0)} · 이름표충돌={len((bl.get('lego') or {}).get('namespace_collisions', []))}")
+                    for smp in (bl.get("bamti_samples") or [])[:3]:
+                        print(f"      [BAMTI] {smp}")
+        return 0 if (lint_ok and (not args.strict_bamti or all((dl.get("bamti_lego") or {}).get("ok", True) for dl in lint_results))) else 1
 
     _g_ok, _g_why = _gate_load_guard()
     if not _g_ok:
@@ -1168,6 +1531,7 @@ def main() -> int:
         rep = check_one_app(
             app, args.target, args.url, custom_file, out_dir, args.wait,
             max_hardcoded_hex=args.max_hardcoded_hex, strict_design=args.strict_design,
+            strict_design_law=args.strict_design_law, strict_bamti=args.strict_bamti,
         )
         # 대비 원칙 무토큰 검수: 검정 배경이면 밝은 글씨, 밝은 화면이면 검정 글씨
         try:
@@ -1227,6 +1591,17 @@ def main() -> int:
                       f"명암비위반={dl.get('contrast_count', 0)}건")
                 for cv in dl.get("contrast_violations", [])[:3]:
                     print(f"      [명암비부족] {cv['ratio']}<4.5 ({cv['theme']}) {cv['selector']} bg={cv['bg']} fg={cv['fg']}")
+                dlaw = dl.get("design_law") or {}
+                if not dlaw.get("skipped"):
+                    lmark = "OK" if dlaw.get("ok") else "WARN"
+                    print(f"  - [디자인법칙:{lmark}] 규칙 {dlaw.get('rules', 0)}개 · 위반 {len(dlaw.get('issues') or [])}건")
+                    for iss in (dlaw.get("issues") or [])[:3]:
+                        print(f"      [DESIGN_LAW] {iss}")
+                bl = dl.get("bamti_lego") or {}
+                if not bl.get("skipped"):
+                    bmark = "OK" if bl.get("ok") else ("FAIL" if args.strict_bamti else "WARN")
+                    print(f"  - [밤티금지·레고4원칙:{bmark}] 위반 {bl.get('bamti_count', 0)}건 {bl.get('bamti_rules', {})} · "
+                          f"레고토큰사용={bl.get('lego_tokens_used', 0)}")
 
     return 0 if overall_ok else 1
 

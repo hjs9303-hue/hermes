@@ -1,15 +1,96 @@
-</style><link rel="stylesheet" href="/static/css/web-polish.css?v=892e335c"><script src="/static/js/surface-mode.js?v=cb84e547"></script><script>/* muse4-zoom-unlock 2026-12-22: surface-mode.js가 viewport를 maximum-scale=1,user-scalable=no로 덮어 확대를 잠갔다. 대시보드에서는 잠금을 풀고 다시 덮어써도 되돌린다. */(function(){var V="width=device-width,initial-scale=1,viewport-fit=cover";function fix(){var m=document.querySelector('meta[name="viewport"]');if(m&&m.getAttribute("content")!==V)m.setAttribute("content",V);}fix();try{var m=document.querySelector('meta[name="viewport"]');if(m&&window.MutationObserver)new MutationObserver(fix).observe(m,{attributes:true,attributeFilter:["content"]});}catch(e){}})();</script><link rel="stylesheet" href="/static/css/surface-mode.css?v=fe6fe251"><link rel="stylesheet" href="/static/shared/design-theme.css?v=780e41da">
-<script src="/static/shared/design-theme.js?v=dcb6f9c6"></script>
-<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
-<link rel="stylesheet" href="/static/shared/shared_app_core.css?v=32f5a585">
-<script src="/static/shared/shared_app_core.js?v=4e006436"></script>
-<link rel="stylesheet" href="/shared/multi-style-tokens.css?v=lp4"><link rel="stylesheet" href="/shared/layout-presets.css?v=lp4"><script src="/shared/design-studio.js?v=lp4"></script><script src="/shared/layout-presets.js?v=lp4"></script>
+<link rel="stylesheet" href="/shared/multi-style-tokens.css?v=lp4"><link rel="stylesheet" href="/shared/layout-presets.css?v=lp5"><script src="/shared/design-studio.js?v=lp4"></script>
 <style id="noaudio-261224-css">
 /* 261224-NOAUDIO: 지우 님 지시 "음악빼고 모든앱에서 오디오는 빼" — 대시보드 오디오/TTS UI 숨김. 롤백: index.html.bak_noaudio_261224 */
 #btn-home-briefing-audio, #btn-reader-tts, #hermes-chat-tts-rate, .hermes-chat-tts-btn,
 #fitness-timer-sound-btn, #tts-float, #study-tts-wrap, audio,
 [data-tts], #btnTts, .tts-btn, .re-tts,
 button[onclick*="speechSynthesis"], button[onclick*="speakVisibleCard"] { display: none !important; }
+</style>
+<link rel="stylesheet" href="/shared/paper-tokens.css">
+<!-- 261224 라이브 A: 기본 홈 퓨어 화이트 모노(라이트 기본) + 인디고 프리시전(다크) · 롤백 /?MONO=0 -->
+<link id="mono-home-css" rel="stylesheet" href="/static/shared/mono_home.css?v=261224mono2">
+<!-- 261224-DESIGN-LAW: 기본은 웜아이보리 종이(법칙 1). 퓨어화이트 모노는 ?MONO=1 일 때만 --><script id="mono-home-boot">(function(){try{window.MONO_HOME_V1="0";if(/[?&]MONO=1(&|$)/.test(location.search||"")){window.MONO_HOME_V1="1";document.documentElement.classList.add("mono-home");}}catch(e){}})();</script>
+<!-- 261224-SCALE80: 전 앱 배율 80%(폰) · 되돌리기 ?SCALE=100 -->
+<script src="/static/shared/ui_scale_80.js?v=261224a"></script><link id="ui-scale-80-css" rel="stylesheet" href="/static/shared/ui_scale_80.css?v=261224a">
+
+<style id="design-law-accent-261224">
+/* DESIGN_LAW 2: 5종 포인트 컬러만 사용(app-shell.js data-accent) — data-pt #9a6238 무시 */
+html[data-app="dashboard"][data-accent="inkblue"]{--accent:#2B4C7E!important;--accent-soft:#E9EFF7!important}
+html[data-app="dashboard"][data-accent="deepgreen"]{--accent:#244032!important;--accent-soft:#E7EFE9!important}
+html[data-app="dashboard"][data-accent="terracotta"]{--accent:#A8553A!important;--accent-soft:#F9ECE7!important}
+html[data-app="dashboard"][data-accent="espresso"]{--accent:#5C4033!important;--accent-soft:#F2ECE9!important}
+html[data-app="dashboard"][data-accent="burgundy"]{--accent:#7D3849!important;--accent-soft:#F6EAED!important}
+</style>
+
+<style id="home-mode-261224-css">
+/* 261224-GEM23: 홈 1탭 모드 전환 — 웜아이보리 종이톤. HOME_MODE_V1=0 또는 localStorage HOME_MODE_V1=0 이면 숨김 */
+#home-mode-bar{order:1!important;box-sizing:border-box;max-width:100%;margin:8px 0 10px;padding:6px;border:1px solid #DFD9CE;border-radius:14px;background:#FCFBF8;display:flex;flex-direction:column;gap:5px;box-shadow:0 2px 8px -6px rgba(60,50,30,.35)}
+#home-mode-bar[hidden]{display:none!important}
+#home-mode-bar .hmb-seg{display:grid;grid-template-columns:1fr 1fr;align-items:stretch;gap:4px;background:#F6F4EF;border:1px solid #E7E1D6;border-radius:11px;padding:4px}
+#home-mode-bar .hmb-btn{min-height:56px!important;border:1px solid transparent;border-radius:9px;background:transparent;color:#5c574c;font-size:14px;font-weight:800;font-family:inherit;line-height:1.2;cursor:pointer;touch-action:manipulation;word-break:keep-all;padding:6px 8px}
+#home-mode-bar .hmb-btn[aria-selected="true"]{background:#FFFDF9;border-color:#DFD9CE;color:#1a1915;box-shadow:0 1px 3px rgba(60,50,30,.14)}
+#home-mode-bar .hmb-btn:active{transform:translateY(1px)}
+#home-mode-bar .hmb-hint{font-size:12px;font-weight:600;color:#6b6860;text-align:center;word-break:keep-all;padding:0 4px 2px}
+html[data-ds-theme="dark"] #home-mode-bar,html[data-theme="dark"] #home-mode-bar{background:#26251f;border-color:#3a3833}
+html[data-ds-theme="dark"] #home-mode-bar .hmb-seg,html[data-theme="dark"] #home-mode-bar .hmb-seg{background:#1e1d18;border-color:#3a3833}
+html[data-ds-theme="dark"] #home-mode-bar .hmb-btn,html[data-theme="dark"] #home-mode-bar .hmb-btn{color:#b9b2a4}
+html[data-ds-theme="dark"] #home-mode-bar .hmb-btn[aria-selected="true"],html[data-theme="dark"] #home-mode-bar .hmb-btn[aria-selected="true"]{background:#35332c;border-color:#4a463c;color:#f1ede2}
+html[data-ds-theme="dark"] #home-mode-bar .hmb-hint,html[data-theme="dark"] #home-mode-bar .hmb-hint{color:#b9b2a4}
+
+#home-mode-cards{order:0!important;box-sizing:border-box;max-width:100%;margin:0 0 12px;padding:10px 10px 12px;border:1px solid #DFD9CE;border-radius:14px;background:#FCFBF8}
+#home-mode-cards[hidden]{display:none!important}
+#home-mode-cards .hmc-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:0 2px 8px}
+#home-mode-cards .hmc-head b{font-size:13.5px;font-weight:800;color:#1a1915;letter-spacing:-.01em}
+#home-mode-cards .hmc-head span{font-size:11.5px;font-weight:600;color:#6b6860;word-break:keep-all}
+#home-mode-cards .hmc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+#home-mode-cards .hmc-card{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-height:110px;padding:11px 12px;border:1px solid #DFD9CE;border-radius:12px;background:#FFFDF9;color:#1a1915;text-decoration:none;font-family:inherit;text-align:left;cursor:pointer;touch-action:manipulation;box-sizing:border-box;width:100%}
+#home-mode-cards .hmc-card:active{transform:translateY(1px);background:#F6F4EF}
+#home-mode-cards .hmc-ic{font-size:18px;line-height:1}
+#home-mode-cards .hmc-n{font-size:14.5px;font-weight:800;letter-spacing:-.01em}
+#home-mode-cards .hmc-d{font-size:11.5px;font-weight:600;color:#6b6860;line-height:1.35;word-break:keep-all}
+html[data-ds-theme="dark"] #home-mode-cards,html[data-theme="dark"] #home-mode-cards{background:#26251f;border-color:#3a3833}
+html[data-ds-theme="dark"] #home-mode-cards .hmc-head b,html[data-theme="dark"] #home-mode-cards .hmc-head b{color:#ece7db}
+html[data-ds-theme="dark"] #home-mode-cards .hmc-head span,html[data-theme="dark"] #home-mode-cards .hmc-head span{color:#b9b2a4}
+html[data-ds-theme="dark"] #home-mode-cards .hmc-card,html[data-theme="dark"] #home-mode-cards .hmc-card{background:#2b2923;border-color:#3f3c34;color:#ece7db}
+html[data-ds-theme="dark"] #home-mode-cards .hmc-d,html[data-theme="dark"] #home-mode-cards .hmc-d{color:#b9b2a4}
+
+/* 아내분 모드: 시스템·운영·투자 카드 숨기고 교번표·공부방·식사·일정 먼저 */
+html[data-home-mode="wife"] #ops6bar,
+html[data-home-mode="wife"] #ops-quick,
+html[data-home-mode="wife"] #morning-10s-card,
+html[data-home-mode="wife"] #hive-live-card,
+html[data-home-mode="wife"] #today-learned-card,
+html[data-home-mode="wife"] .home-shortcuts .hs-box[data-act="openInvestment"],
+html[data-home-mode="wife"] .home-shortcuts .hs-subhead,
+html[data-home-mode="wife"] .home-shortcuts .hs-ext{display:none!important}
+/* 지우님 모드: 아내분 우선 카드 숨김 없음(투자·투자서재·시스템이 맨 위) */
+</style>
+
+<style id="ux-fab-dedup-261225">
+/* 261225-UX-SPEED: 홈 우하단 테마 FAB(#mwTpFab)이 AI 채팅 버튼(#hermes-chat-open)을 덮던 겹침 해소.
+   theme-tokens-ssot.css 와 같은 @layer tp-top 안에서 더 높은 선택자로 이긴다. */
+@layer tp-top {
+  html[data-app="dashboard"] #mwTpFab { right: 74px !important; }
+}
+/* 261226-APP6-HOME: 다크 모드 카드 대비 보정 및 모션 10종 기본값(linear/notion) 연결 */
+html[data-app="dashboard"] {
+  --m-dur: 120ms;
+  --m-ease: linear;
+  --m-scale: 0.985;
+  --m-shift: 4px;
+}
+html[data-theme="dark"] #hive-live-card,
+html[data-ds-theme="dark"] #hive-live-card {
+  background: var(--cc-card, #141517) !important;
+  color: var(--cc-ink, #F7F8F8) !important;
+  border-color: var(--cc-line, #23252A) !important;
+}
+html[data-theme="dark"] #hive-live-card .card-title,
+html[data-ds-theme="dark"] #hive-live-card .card-title,
+html[data-theme="dark"] #hive-live-card .fold-caret,
+html[data-ds-theme="dark"] #hive-live-card .fold-caret {
+  color: var(--cc-ink, #F7F8F8) !important;
+}
 </style>
 </head>
 <body>

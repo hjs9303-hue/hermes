@@ -1,0 +1,22 @@
+<style>
+        /* 261217-RR-L4 (pickle_2): 자료·연구 도구 바로가기 — 바깥 사이트는 새 창으로 연다 */
+        .hs-subhead{grid-column:1/-1;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+          margin:4px 0 0;padding-top:11px;border-top:1px dashed var(--border,#e6e2d8)}
+        .hs-subhead b{font-size:13px;font-weight:800;letter-spacing:-.01em;color:var(--text-body,#1a1915)}
+        .hs-subhead span{font-size:11.5px;line-height:1.4;color:var(--text-muted,#6b6860);word-break:keep-all}
+        .hs-box.hs-ext{position:relative}
+        .hs-badge{position:absolute;top:9px;right:9px;font-size:11px;line-height:1;font-weight:800;
+          padding:4px 6px;border-radius:7px;background:#F6E7DC;color:#8A3F1D;border:1px solid #E7CDBC}
+        .hs-ext .hs-go{color:#8A3F1D}
+        html[data-ds-theme="dark"] .hs-badge,html[data-theme="dark"] .hs-badge{
+          background:#3A2A20;color:#F4C7A8;border-color:#5A4132}
+        html[data-ds-theme="dark"] .hs-ext .hs-go,html[data-theme="dark"] .hs-ext .hs-go{color:#F4C7A8!important}
+        html[data-ds-theme="dark"] .hs-subhead,html[data-theme="dark"] .hs-subhead{border-top-color:#4a4438}
+        html[data-ds-theme="dark"] .hs-subhead b,html[data-theme="dark"] .hs-subhead b{color:#ece7db}
+        html[data-ds-theme="dark"] .hs-subhead span,html[data-theme="dark"] .hs-subhead span{color:#b9b2a4}
+        @media(min-width:681px){ .hs-box.hs-ext{padding-right:38px} }
+        @media(max-width:680px){
+          .hs-subhead{justify-content:center;text-align:center;padding-top:9px}
+          .hs-badge{top:6px;right:6px;font-size:11px;padding:3px 4px;border-radius:6px}
+        }
+        </style>

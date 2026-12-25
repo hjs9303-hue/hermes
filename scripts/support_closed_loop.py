@@ -1,46 +1,272 @@
 #!/usr/bin/env python3
-"""3-stage closed-loop for free support LLM pool:
-P0: new complaints / stuck tickets
-P1: new external summaries (youtube / changedetection)
-P2: endless self-improvement well (1: script bug/smell scan, 2: error/log anomaly detect, 3: architecture/part improvement ideas)
-"""
-import json, glob, os, shutil, sys
+"""3-stage closed-loop for free support LLM pool (P0 complaints / P1 external summaries / P2 self-improvement well).
+[261225 P2 v2 gate] P2_V2_ENABLED=1일 때만 자원보호·NO_EVIDENCE_NO_TICKET·중복억제·자기반문·동적규칙 게이트를 켠다. P2_V2_ENABLED=0(기본)이면 기존 읽기 전용 경로 그대로 1초 롤백."""
+import ast, glob, hashlib, json, os, py_compile, re, shutil, sys, tempfile, time
 from datetime import datetime
 sys.path.insert(0, "/home/fred9303/.hermes/scripts")
 import free_llm_helper as flh
-
 BASE_COLLAB = "/mnt/nas_10tb/hermes/04_에이전트_협업"
-SCRIPTS_DIR = "/home/fred9303/.hermes/scripts"
-IDEAS_PATH = "/home/fred9303/.hermes/state/support_improvement_ideas.json"
-STATE_PATH = "/home/fred9303/.hermes/state/support_closed_loop_state.json"
-
+SCRIPTS_DIR, STATE_DIR = "/home/fred9303/.hermes/scripts", "/home/fred9303/.hermes/state"
+YOUTUBE_GLOB = "/home/fred9303/.hermes/data/youtube_archive/**/*.txt"
+IDEAS_PATH, STATE_PATH = f"{STATE_DIR}/support_improvement_ideas.json", f"{STATE_DIR}/support_closed_loop_state.json"
+SUPPRESSED_PATH = f"{STATE_DIR}/p2_suppressed.json"  # p2_suppressed.json (TTL 30일 · 5MB/1000건 상한)
+DYNAMIC_RULES_PATH = "/home/fred9303/.hermes/config/dynamic_gate_rules.json"
+IMMUNITY_PATH = f"{STATE_DIR}/error_immunity.json"
+P2_LOAD5_MAX, P2_MIN_MEM_KB = 999.0, 819200  # 무료 API 호출은 CPU load5 면제, MemAvailable<800MB만 스킵
+P2_TTL_DAYS, P2_SUPPRESS_MAX, P2_SUPPRESS_MAX_BYTES = 30, 1000, 5 * 1024 * 1024
+P2_YIELD_WINDOWS = ((7 * 60, 9 * 60 + 30), (22 * 60, 23 * 60))  # 07:00~09:30 · 22:00~23:00 양보
+QUEUE_WAIT_DIR = "/home/fred9303/.hermes/local_queue/백로그_큐/대기"
+P2_IDEAS_MAX = int(os.getenv("P2_IDEAS_MAX", "25") or 25)  # 제안함 미처리 과포화 시 P2 스로틀
+DEVIL_CITE_KEYS = ("free_llm_helper", "redis", "duckdb", "policy_gate", "run_all_gates", "queue_board", "timer_hub_core038",
+                   "dynamic_gate_rules", "error_immunity", "support_closed_loop", "hermes_support_daily", "p2_suppressed", "zero_token_hub_sync", "unified_zero_scan")
+def _now(): return datetime.now()
 def _load_json(p, default):
+    try: return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else default
+    except Exception: return default
+def _atomic_save(path, obj):
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp_", suffix=".json")
     try:
-        return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else default
+        with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
     except Exception:
-        return default
-
-def _valid(txt):
-    return isinstance(txt, str) and len(txt.strip()) >= 15
-
-
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+def _valid(txt): return isinstance(txt, str) and len(txt.strip()) >= 15
+def p2_enabled(): return os.getenv("P2_V2_ENABLED", "0") == "1"
+def p2_skip_reason():
+    if not p2_enabled(): return ""
+    try: load5 = os.getloadavg()[1]
+    except Exception: load5 = 0.0
+    if load5 > P2_LOAD5_MAX: return f"load5={load5:.2f}>{P2_LOAD5_MAX}"
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for ln in f:
+                if ln.startswith("MemAvailable:"):
+                    kb = int(ln.split()[1])
+                    if kb < P2_MIN_MEM_KB: return f"MemAvailable={kb}kB<{P2_MIN_MEM_KB}kB"
+                    break
+    except OSError: pass
+    t = _now(); m = t.hour * 60 + t.minute
+    for a, b in P2_YIELD_WINDOWS:
+        if a <= m < b: return f"yield_window={a // 60:02d}:{a % 60:02d}~{b // 60:02d}:{b % 60:02d}"
+    return ""
 def sync_nas_to_digest(limit=2):
-    inbox = "/home/fred9303/.hermes/data/auto_digest_inbox"
-    os.makedirs(inbox, exist_ok=True)
+    inbox = "/home/fred9303/.hermes/data/auto_digest_inbox"; os.makedirs(inbox, exist_ok=True)
     files = []
     for d in ["/mnt/nas_10tb/hermes/02_투자_자산/브리프", "/mnt/nas_10tb/hermes/02_투자_자산/리서치"]:
         files.extend(glob.glob(f"{d}/*.md"))
     for f in sorted(files, key=os.path.getmtime, reverse=True)[:limit]:
         dst = os.path.join(inbox, "nas_" + os.path.basename(f))
-        if not os.path.exists(dst):
-            shutil.copy2(f, dst)
-
+        if not os.path.exists(dst): shutil.copy2(f, dst)
+# ---------- P2 v2 게이트: 엄격 라인 프로토콜 · 0토큰 2단 검증 · 중복 억제 · 자기반문 · 동적규칙 ----------
+P2_KEYS = ("STATUS", "TAG", "LOCATION", "CONFIDENCE", "IMPACT", "EVIDENCE", "CHANGE_DIFF", "EFFECT_1LINE")
+P2_TAGS = ("버그", "낭비", "중복", "체감개선")
+P2_AUDIT_RULE = ("[엄격 필터] 주석/네이밍/포맷 지적 금지. 1) 런타임 크래시·무한대기·파일충돌 버그 2) 유료/불필요 토큰 낭비 "
+                 "3) 공용허브(free_llm_helper/Redis/DuckDB) 미사용 중복 4) 속도·안정성 2배 개선 중 명확한 증거가 있을 때만 ISSUE.\n")
+P2_PROTOCOL = ("[출력 프로토콜] 설명·마크다운·코드펜스 없이 아래 라인만 출력하라.\n"
+               "문제 없으면 정확히 1줄: STATUS: NO_ISSUE\n"
+               "문제 있으면 정확히 8줄: STATUS: ISSUE / TAG: 버그|낭비|중복|체감개선 / LOCATION: 파일명:줄번호 / "
+               "CONFIDENCE: 1~5 / IMPACT: 1~5 / EVIDENCE: 문제 코드 1줄 | 재현 시나리오 / CHANGE_DIFF: 1줄 수정안 / EFFECT_1LINE: 좋아지는 점 1줄\n")
+P2_DEVIL_PROMPT = ("[2단 자기반문 Devil's Advocate] 아래 1차 지적을 3문항으로 반박 검증하라.\n"
+                   "1) 5-Why: 표면증상→근본원인이 맞는가?\n"
+                   "2) 보유부품 결속: 기존 공용허브/스크립트/0토큰감시와 100% 결속해 복리로 만들 방법은?\n"
+                   "3) 5년 감시·롤백: 5년 자동감시와 1초 롤백 장치는 무엇인가?\n"
+                   "마지막 줄에 정확히 'DEVIL_1LINE: <더 나은 구조 1줄>' 출력.\n")
+def parse_p2_output(ans):
+    """엄격 라인 프로토콜만 허용. ('NO_ISSUE',None) / ('ISSUE',item) / ('INVALID',None)."""
+    if not isinstance(ans, str): return "INVALID", None
+    lines = [ln.strip() for ln in ans.replace("```", "").splitlines() if ln.strip()]
+    if len(lines) == 1 and re.fullmatch(r"STATUS\s*:\s*NO_ISSUE", lines[0]): return "NO_ISSUE", None
+    vals = {}
+    for ln in lines:
+        m = re.match(r"^(" + "|".join(P2_KEYS) + r")\s*:\s*(.+)$", ln)
+        if not m or m.group(1) in vals: return "INVALID", None
+        vals[m.group(1)] = m.group(2).strip()
+    if vals.get("STATUS", "").upper() != "ISSUE" or any(not vals.get(k) for k in P2_KEYS[1:]): return "INVALID", None
+    tag = vals["TAG"].split()[0]
+    if tag not in P2_TAGS: return "INVALID", None
+    try: conf, imp = int(vals["CONFIDENCE"][0]), int(vals["IMPACT"][0])
+    except (IndexError, ValueError): return "INVALID", None
+    if not (1 <= conf <= 5 and 1 <= imp <= 5) or not re.fullmatch(r"[^\s:]+:\d+", vals["LOCATION"]): return "INVALID", None
+    if len(vals["EVIDENCE"]) < 8 or len(vals["EFFECT_1LINE"]) < 5: return "INVALID", None
+    return "ISSUE", {**vals, "TAG": tag, "confidence": conf, "impact": imp}
+def verify_finding(item, base=None):
+    """0토큰 2단 검증 ① 파일:줄 실재 ② py_compile 통과 + CONF+IMPACT>=8 + EFFECT_1LINE."""
+    fname, _, lno_s = item["LOCATION"].rpartition(":")
+    path = fname if os.path.isabs(fname) else os.path.join(base or SCRIPTS_DIR, fname)
+    if not os.path.isfile(path): return False, "LOCATION_FILE_MISSING"
+    try: n, lno = len(open(path, encoding="utf-8", errors="ignore").read().splitlines()), int(lno_s)
+    except (OSError, ValueError): return False, "LOCATION_BAD"
+    if not (1 <= lno <= n): return False, "LOCATION_LINE_OUT_OF_RANGE"
+    cdir = tempfile.mkdtemp(prefix="p2gate_")
+    try: py_compile.compile(path, cfile=os.path.join(cdir, "c.pyc"), doraise=True)
+    except Exception: return False, "PY_COMPILE_FAIL"
+    finally: shutil.rmtree(cdir, ignore_errors=True)
+    if item["confidence"] + item["impact"] < 8: return False, "LOW_SCORE"
+    if not str(item.get("EFFECT_1LINE", "")).strip(): return False, "NO_EFFECT_1LINE"
+    return True, "OK"
+def _file_hashes(path):
+    raw = open(path, "rb").read(); sha = hashlib.sha256(raw).hexdigest()
+    try: ah = hashlib.sha256(ast.dump(ast.parse(raw.decode("utf-8", "ignore")), include_attributes=False).encode()).hexdigest()[:16]
+    except Exception: ah = sha[:16]
+    return sha, ah
+def _sig(sha, tag, ah): return hashlib.sha1(f"{sha}|{tag}|{ah}".encode()).hexdigest()[:20]
+def load_suppressed():
+    d = _load_json(SUPPRESSED_PATH, {"version": 1, "items": []})
+    if not isinstance(d, dict) or not isinstance(d.get("items"), list): d = {"version": 1, "items": []}
+    now = time.time()
+    d["items"] = [e for e in d["items"] if isinstance(e, dict) and (e.get("permanent") or float(e.get("expires_at", 0)) > now)]
+    return d
+def suppressed_hit(sup, sha, ah, tag=None):
+    return any(e.get("sha256") == sha and e.get("ast_hash") == ah and e.get("sig") and (tag is None or e.get("tag") == tag)
+               for e in sup.get("items", []))
+def save_suppressed(sup):
+    sup = {**sup, "items": sup.get("items", [])[-P2_SUPPRESS_MAX:], "updated_at": _now().strftime("%Y-%m-%d %H:%M:%S")}
+    blob = json.dumps(sup, ensure_ascii=False).encode()
+    while len(blob) > P2_SUPPRESS_MAX_BYTES and sup["items"]:
+        sup["items"] = sup["items"][1:]; blob = json.dumps(sup, ensure_ascii=False).encode()
+    _atomic_save(SUPPRESSED_PATH, sup)
+def add_suppressed(sup, path, tag, reason, permanent=False):
+    try: sha, ah = _file_hashes(path)
+    except OSError: return None
+    sig = _sig(sha, tag, ah)
+    if any(e.get("sig") == sig for e in sup.get("items", [])): return sig
+    sup.setdefault("items", []).append({"sig": sig, "sha256": sha, "tag": tag, "ast_hash": ah, "target": os.path.basename(path),
+        "reason": str(reason)[:200], "at": _now().strftime("%Y-%m-%d %H:%M:%S"),
+        "expires_at": time.time() + P2_TTL_DAYS * 86400, "permanent": bool(permanent), "ttl_days": P2_TTL_DAYS})
+    return sig
+def add_dynamic_rule(pattern, title, source="p2_audit"):
+    if not pattern or len(pattern) > 200: return None
+    data = _load_json(DYNAMIC_RULES_PATH, {"version": 1, "updated_at": "", "owner": "policy_gate.py", "rules": []})
+    rules = data.get("rules") if isinstance(data, dict) else None
+    if not isinstance(rules, list) or any(r.get("pattern") == pattern for r in rules if isinstance(r, dict)): return None
+    ids = {str(r.get("id")) for r in rules if isinstance(r, dict)}; n = 1
+    while f"DYN-{n:03d}" in ids: n += 1
+    rid = f"DYN-{n:03d}"
+    rules.append({"id": rid, "title": str(title or "P2 자동 규칙")[:120], "kind": "text_pattern", "pattern": pattern,
+                  "scope": "scripts/**/*.py", "exclude": ["_archive", "_archive_261222", "_archive_261224_slim", "_backups",
+                  "backups", "__pycache__", "archive_unused", "_staging", "_restore_bak_20261224"],
+                  "severity": "warn", "added_at": _now().strftime("%Y-%m-%d"), "added_by": source})
+    data["updated_at"] = _now().strftime("%Y-%m-%d")
+    _atomic_save(DYNAMIC_RULES_PATH, data)
+    return rid
+def sync_immunity_rules(state):
+    """error_immunity.json 신규 교훈(정규식 pattern 보유분)을 동적 규칙으로 편입."""
+    learned, seen, added = _load_json(IMMUNITY_PATH, []), set(state.get("immunity_seen_ids", [])), []
+    if isinstance(learned, list):
+        for e in learned:
+            if not isinstance(e, dict) or not e.get("id") or e["id"] in seen: continue
+            seen.add(e["id"]); pat = str(e.get("pattern") or "").strip()
+            if pat:
+                rid = add_dynamic_rule(pat, e.get("root_cause") or e.get("fix") or e["id"], "error_immunity")
+                if rid: added.append(rid)
+    state["immunity_seen_ids"] = sorted(seen)[-500:]
+    return added
+def queue_ready_depth():
+    n, fs = 0, glob.glob(f"{QUEUE_WAIT_DIR}/*.md")
+    for f in fs:
+        try: head = open(f, encoding="utf-8", errors="ignore").read(1200)
+        except OSError: continue
+        if re.search(r'^ready:\s*"?true"?\s*$', head, re.M): n += 1
+    return n
+def devil_has_citation(text, scripts_dir=None):
+    """80탄: 실제 N100 부품명/파일명 인용이 없는 공허한 일반론은 폐기."""
+    t, sd = str(text or "").lower(), scripts_dir or SCRIPTS_DIR
+    if any(k in t for k in DEVIL_CITE_KEYS): return True
+    for m in re.findall(r"[a-z0-9_\-]+\.(?:py|sh|json|service|timer)", t):
+        if os.path.exists(os.path.join(sd, m)) or os.path.exists(f"/home/fred9303/.hermes/config/{m}") or os.path.exists(f"{STATE_DIR}/{m}"): return True
+    return False
+def devil_advocate(item, code):
+    prompt = (P2_DEVIL_PROMPT + f"파일: {item['LOCATION']} · TAG: {item['TAG']}\n지적: {item['EVIDENCE']}\n"
+              f"수정안: {item['CHANGE_DIFF']}\n코드:\n{code[:900]}")
+    try: ans = flh.summarize_3lines(prompt)
+    except Exception: ans = ""
+    if not isinstance(ans, str) or not ans.strip(): return item["EFFECT_1LINE"]
+    m = re.search(r"DEVIL_1LINE\s*:\s*(.+)", ans)
+    return m.group(1).strip()[:200] if m else ans.strip().splitlines()[-1][:200]
+def _evidence_pattern(item):
+    code = str(item.get("EVIDENCE", "")).split("|", 1)[0].strip().strip("`").strip()
+    return re.escape(code) if 10 <= len(code) <= 120 else ""
+def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts):
+    ideas_cnt = len(ideas)
+    if ideas_cnt > P2_IDEAS_MAX:  # 제안함 미처리 과포화 시만 P2 스로틀
+        state["p2_last_skip"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "reason": f"ideas={ideas_cnt}>{P2_IDEAS_MAX}"}
+        state["p2_llm_calls"] = 0; print(f"P2_THROTTLE ideas={ideas_cnt}>{P2_IDEAS_MAX}")
+        return
+    sup = load_suppressed(); scanned = set(state.get("scanned_scripts", []))
+    if len(scanned) >= len(scripts): scanned = set()
+    llm_calls = 0
+    for sp in scripts:
+        bn = os.path.basename(sp)
+        if bn in scanned: continue
+        if len(done_this_tick) >= batch_limit: break
+        try:
+            sha, ah = _file_hashes(sp); code = open(sp, encoding="utf-8", errors="ignore").read()[:1400]
+        except OSError: continue
+        if suppressed_hit(sup, sha, ah):  # 중복 서명: LLM 호출 전 0토큰 스킵
+            state["suppressed_skips"] = state.get("suppressed_skips", 0) + 1; scanned.add(bn); continue
+        ans = flh.summarize_3lines(f"파일: {bn}\n{P2_AUDIT_RULE}{P2_PROTOCOL}코드:\n{code}")
+        llm_calls += 1; scanned.add(bn); kind, item = parse_p2_output(ans)
+        if kind == "NO_ISSUE":
+            done_this_tick.append({"tier": "P2_CLEAN", "id": bn, "summary": "NO_ISSUE"}); continue
+        if kind == "INVALID":
+            state["dropped_invalid_format"] = state.get("dropped_invalid_format", 0) + 1
+            state["dropped"] = (state.get("dropped", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "gate": "DROPPED_INVALID_FORMAT"}])[-100:]
+            print(f"NO_EVIDENCE_NO_TICKET DROPPED_INVALID_FORMAT {bn}"); continue
+        ok, why = verify_finding(item, os.path.dirname(sp))
+        if not ok:
+            state["no_evidence_blocks"] = state.get("no_evidence_blocks", 0) + 1
+            state["gate_log"] = (state.get("gate_log", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "gate": "NO_EVIDENCE_NO_TICKET", "reason": why}])[-100:]
+            print(f"NO_EVIDENCE_NO_TICKET BLOCK {bn} {why}"); continue
+        devil = devil_advocate(item, code); llm_calls += 1
+        if not devil_has_citation(devil, os.path.dirname(sp)):  # 80탄: 공허한 일반론 Devil 답 폐기
+            state["devil_rejections"] = state.get("devil_rejections", 0) + 1
+            state["gate_log"] = (state.get("gate_log", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "gate": "DEVIL_NO_CITATION", "reason": devil[:120]}])[-100:]
+            print(f"NO_EVIDENCE_NO_TICKET DEVIL_NO_CITATION {bn}"); continue
+        ideas.append({"at": _now().strftime("%Y-%m-%d %H:%M"), "target": bn, "finding": ans, "tag": item["TAG"],
+                      "location": item["LOCATION"], "confidence": item["confidence"], "impact": item["impact"],
+                      "evidence": item["EVIDENCE"], "change_diff": item["CHANGE_DIFF"],
+                      "effect_1line": item["EFFECT_1LINE"], "devil_1line": devil, "sig": _sig(sha, item["TAG"], ah)})
+        add_suppressed(sup, sp, item["TAG"], item["EFFECT_1LINE"])
+        done_this_tick.append({"tier": "P2_AUDIT", "id": bn, "summary": item["EFFECT_1LINE"][:90]})
+        rid = add_dynamic_rule(_evidence_pattern(item), item["EFFECT_1LINE"], "p2_audit")
+        if rid: state["dynamic_rules_added"] = (state.get("dynamic_rules_added", []) + [rid])[-100:]
+    state["scanned_scripts"] = list(scanned)[-600:]; state["p2_llm_calls"] = llm_calls
+    save_suppressed(sup)
+def _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts):
+    scanned = set(state.get("scanned_scripts", []))
+    if len(scanned) >= len(scripts): scanned = set()  # 한 바퀴 다 돌면 처음부터 재탐지 순환
+    for sp in scripts:
+        bn = os.path.basename(sp)
+        if bn in scanned: continue
+        if len(done_this_tick) >= batch_limit: break
+        code = open(sp, encoding="utf-8", errors="ignore").read()[:1400]
+        prompt = (f"파일: {bn}\n"
+                  "[엄격 필터] 주석/네이밍/포맷 같은 사소한 지적은 절대 금지. 아래 4가지 중 명확한 증거가 있을 때만 [버그/낭비/중복/체감개선] 태그를 붙여 2줄로 답하고, 없으면 정확히 NO_ISSUE 만 출력하라.\n"
+                  "1) 실제 런타임 크래시·무한대기·파일충돌 버그 2) 유료/불필요 토큰 낭비 3) 이미 있는 공용허브(free_llm_helper/Redis/DuckDB) 미사용 중복 4) 속도·안정성 2배 이상 개선\n"
+                  f"코드:\n{code}")
+        ans = flh.summarize_3lines(prompt); scanned.add(bn)
+        if _valid(ans) and "NO_ISSUE" not in ans.upper():
+            ideas.append({"at": _now().strftime("%Y-%m-%d %H:%M"), "target": bn, "finding": ans})
+            done_this_tick.append({"tier": "P2_AUDIT", "id": bn, "summary": ans[:90]})
+        elif _valid(ans): done_this_tick.append({"tier": "P2_CLEAN", "id": bn, "summary": "NO_ISSUE"})
+        else: state["rejected"] += 1
+    state["scanned_scripts"] = list(scanned)[-600:]
 def run_tick(batch_limit=3):
-    sync_nas_to_digest()
-    ideas = _load_json(IDEAS_PATH, [])
+    sync_nas_to_digest(); ideas = _load_json(IDEAS_PATH, [])
     state = _load_json(STATE_PATH, {"processed_p0": [], "processed_p1": [], "scanned_scripts": [], "total_done": 0, "rejected": 0})
     done_this_tick = []
-
+    if p2_enabled():
+        reason = p2_skip_reason()
+        if reason:  # 자원 보호 스킵: 무료 LLM 호출 0회 · 사유 기록 후 정상 종료
+            state["p2_last_skip"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "reason": reason}
+            state["last_tick"] = state["p2_last_skip"]["at"]; _atomic_save(STATE_PATH, state)
+            print(json.dumps({"skipped": reason, "llm_calls": 0}, ensure_ascii=False)); return
+        added_rules = sync_immunity_rules(state)
+        if added_rules: state["dynamic_rules_added"] = (state.get("dynamic_rules_added", []) + added_rules)[-100:]
     # P0: 현장 불만함
     for f in sorted(glob.glob(f"{BASE_COLLAB}/공유/불만함/*.md"))[-5:]:
         bn = os.path.basename(f)
@@ -48,66 +274,27 @@ def run_tick(batch_limit=3):
         if len(done_this_tick) >= batch_limit: break
         txt = open(f, encoding="utf-8", errors="ignore").read()[:400]
         ans = flh.summarize_3lines("불만함 핵심 원인 및 해결책 1~2줄:\n" + txt)
-        if _valid(ans):
-            state["processed_p0"].append(bn)
-            done_this_tick.append({"tier": "P0", "id": bn, "summary": ans[:80]})
-        else:
-            state["rejected"] += 1
-
+        if _valid(ans): state["processed_p0"].append(bn); done_this_tick.append({"tier": "P0", "id": bn, "summary": ans[:80]})
+        else: state["rejected"] += 1
     # P1: 최신 유튜브 대본
-    for f in sorted(glob.glob("/home/fred9303/.hermes/data/youtube_archive/**/*.txt", recursive=True), key=os.path.getmtime, reverse=True)[:10]:
+    for f in sorted(glob.glob(YOUTUBE_GLOB, recursive=True), key=os.path.getmtime, reverse=True)[:10]:
         bn = os.path.basename(f)
         if bn in state["processed_p1"]: continue
         if len(done_this_tick) >= batch_limit: break
         txt = open(f, encoding="utf-8", errors="ignore").read()[:600]
         ans = flh.summarize_3lines("유튜브 대본에서 시스템/투자에 써먹을 아이디어 2줄:\n" + txt, public_data=True)
-        if _valid(ans):
-            state["processed_p1"].append(bn)
-            done_this_tick.append({"tier": "P1", "id": bn, "summary": ans[:80]})
-        else:
-            state["rejected"] += 1
-
+        if _valid(ans): state["processed_p1"].append(bn); done_this_tick.append({"tier": "P1", "id": bn, "summary": ans[:80]})
+        else: state["rejected"] += 1
     # P2: 마르지 않는 우물 — 스크립트 정적 검사·잠재 버그 탐지·개선안 발굴
     if len(done_this_tick) < batch_limit:
         scripts = sorted(glob.glob(f"{SCRIPTS_DIR}/*.py"))
-        scanned = set(state.get("scanned_scripts", []))
-        if len(scanned) >= len(scripts):
-            scanned = set()  # 한 바퀴 다 돌면 처음부터 재탐지 순환
-        for sp in scripts:
-            bn = os.path.basename(sp)
-            if bn in scanned: continue
-            if len(done_this_tick) >= batch_limit: break
-            code = open(sp, encoding="utf-8", errors="ignore").read()[:1400]
-            prompt = (
-                f"파일: {bn}\n"
-                "[엄격 필터] 주석/네이밍/포맷 같은 사소한 지적은 절대 금지. 아래 4가지 중 명확한 증거가 있을 때만 [버그/낭비/중복/체감개선] 태그를 붙여 2줄로 답하고, 없으면 정확히 NO_ISSUE 만 출력하라.\n"
-                "1) 실제 런타임 크래시·무한대기·파일충돌 버그 2) 유료/불필요 토큰 낭비 3) 이미 있는 공용허브(free_llm_helper/Redis/DuckDB) 미사용 중복 4) 속도·안정성 2배 이상 개선\n"
-                f"코드:\n{code}"
-            )
-            ans = flh.summarize_3lines(prompt)
-            scanned.add(bn)
-            if _valid(ans) and "NO_ISSUE" not in ans.upper():
-                ideas.append({"at": datetime.now().strftime("%Y-%m-%d %H:%M"), "target": bn, "finding": ans})
-                done_this_tick.append({"tier": "P2_AUDIT", "id": bn, "summary": ans[:90]})
-            elif _valid(ans):
-                done_this_tick.append({"tier": "P2_CLEAN", "id": bn, "summary": "NO_ISSUE"})
-            else:
-                state["rejected"] += 1
-        state["scanned_scripts"] = list(scanned)[-600:]
-
+        if p2_enabled(): _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts)
+        else: _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts)
     state["total_done"] = state.get("total_done", 0) + len(done_this_tick)
-    state["last_tick"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    state["last_batch"] = done_this_tick
-    state["ideas_count"] = len(ideas)
-    state["processed_p0"] = state["processed_p0"][-200:]
-    state["processed_p1"] = state["processed_p1"][-500:]
-    ideas = ideas[-200:]
-
-    with open(IDEAS_PATH, "w", encoding="utf-8") as f:
-        json.dump(ideas, f, ensure_ascii=False, indent=2)
-    with open(STATE_PATH, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
+    state["last_tick"] = _now().strftime("%Y-%m-%d %H:%M:%S"); state["last_batch"] = done_this_tick
+    state["ideas_count"] = len(ideas); state["processed_p0"] = state["processed_p0"][-200:]
+    state["processed_p1"] = state["processed_p1"][-500:]; ideas = ideas[-200:]
+    _atomic_save(IDEAS_PATH, ideas); _atomic_save(STATE_PATH, state)
     print(json.dumps({"tick_done": len(done_this_tick), "ideas_count": len(ideas), "batch": done_this_tick}, ensure_ascii=False))
-
 if __name__ == "__main__":
     run_tick()

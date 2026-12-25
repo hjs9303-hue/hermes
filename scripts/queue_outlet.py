@@ -44,7 +44,7 @@ if not isinstance(plan,dict): plan={}
 metrics={"ts":time.strftime("%F %T"),"waiting":len(glob.glob(Q+"/대기/*.md")),
  "inprogress":len(glob.glob(Q+"/진행중/**/*.md",recursive=True)),
  "hold":len(glob.glob(Q+"/보류/**/*.md", recursive=True)),"proposal":len(glob.glob(Q+"/제안함/*.md")),
- "done":len(glob.glob(Q+"/완료/**/*.md",recursive=True)),"load":round(os.getloadavg()[0],2),
+ "done":len(glob.glob(Q+"/완료/**/*.md",recursive=True)),"load":round(os.getloadavg()[1],2),
  "ack_rate":plan.get("ack_rate_prev"),"hold_discard_candidates":len(cand),
  "prework_waiting":len(glob.glob(Q+"/대기/*선작업*")),"prework_done":len(glob.glob(Q+"/완료/**/*선작업*",recursive=True)),
  "proposal_candidates":len(prop)}

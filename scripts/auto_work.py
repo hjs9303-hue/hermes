@@ -136,6 +136,16 @@ def main():
     a = ap.parse_args()
     me = a.agent
 
+    # 261225-P1-HIVE-PEER-WATCHDOG: 주기 시작 훅 — team_bus inbox 미응답 ask 0토큰 응답 + 메트릭 참조
+    if a.apply:
+        try:
+            if SCRIPTS not in sys.path:
+                sys.path.insert(0, SCRIPTS)
+            from zr_modules import hive_peer_watchdog as _hpw
+            _hpw.worker_cycle_hook(me)
+        except Exception:
+            pass
+
     result = {"agent": me, "at": now_iso(), "applied": a.apply}
     result["heal"] = heal_own_status(me, a.apply)
     held = held_tickets(me)
@@ -159,6 +169,21 @@ def main():
 
     result["queue_after"] = queue_counts()
 
+    # 261225-P1-ALL-WORKERS-RAIL: claim 직후 입구 처방(find_part 상위 3개 + 완료 5줄 템플릿)
+    try:
+        _h_now = held or result.get("held_after") or []
+        _p_file = os.path.join(Q, "진행중", me, _h_now[0]["file"]) if _h_now else None
+        if _p_file and os.path.exists(_p_file):
+            if SCRIPTS not in sys.path:
+                sys.path.insert(0, SCRIPTS)
+            from zr_modules import workers_rail as _wr_aw
+            _txt_aw = open(_p_file, encoding="utf-8", errors="replace").read()
+            _presc_aw = _wr_aw.claim_prescription(_txt_aw, ticket_id=_h_now[0].get("id", ""), who=me, path=_p_file)
+            if _presc_aw:
+                result["prescription"] = _presc_aw
+    except Exception:
+        pass
+
     if a.json:
         print(json.dumps(result, ensure_ascii=False))
     else:
@@ -175,6 +200,8 @@ def main():
         q = result["queue_after"]
         print("  큐: 대기 %d · 진행중 %d · 보류 %d" % (q["대기"], q["진행중"], q["보류"]))
         print("  → %s" % result["action"])
+        if result.get("prescription"):
+            print("  " + str(result["prescription"]).replace("\n", "\n  "))
     return 0
 
 

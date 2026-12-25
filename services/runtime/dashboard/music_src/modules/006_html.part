@@ -1,0 +1,6 @@
+
+<script src="/static/js/display-settings.js"></script>
+<script src="/static/js/music-profile.js"></script>
+<meta charset="utf-8">
+<!-- 261224-76탄-PAPER: 공통모듈(paper-tokens.css·app-shell.js) · data-shell-quiet=MuseWave 고유 다크/라이트·플레이어 보존 · 되돌리기 ?PAPER_SHELL_V1=0 -->
+<link rel="stylesheet" href="/shared/paper-tokens.css" id="music-paper-tokens">

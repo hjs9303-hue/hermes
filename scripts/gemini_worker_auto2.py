@@ -32,7 +32,7 @@ from pathlib import Path
 
 WHO = "gemini_auto_2"
 QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
-EVENTS = Path("/home/fred9303/.hermes/state/events.jsonl")
+EVENTS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 AGY = "/home/fred9303/.local/bin/agy"
 AGY_HOME = "/home/fred9303/.gemini-homes/gemini_2"
 WORK = Path("/home/fred9303/work_staging/gemini_2")
@@ -355,9 +355,8 @@ def main() -> int:
     if _q > 0:
         log(f"쿼터 소진 대기 {_q/3600:.1f}시간 남음, 건너뜀")
         return 0
-    _l5 = os.getloadavg()[1]  # 261224 GATEFIX: load5 기준
-    if _l5 > LOAD_LIMIT:
-        log(f"부하 높음(load5 {_l5:.2f}), 건너뜀")
+    if os.getloadavg()[0] > LOAD_LIMIT:
+        log(f"부하 높음({os.getloadavg()[0]:.2f}), 건너뜀")
         return 0
     lockf = open(LOCK_PATH, "w")
     try:
@@ -389,9 +388,4 @@ except Exception:
     pass
 
 if __name__ == "__main__":
-    import sys as _nas_sys
-    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
-        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
     sys.exit(main())

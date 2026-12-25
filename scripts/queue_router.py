@@ -4,6 +4,12 @@ Classifies 대기/*.md into exec_pool vs support_pool + 3:4:3 priority mix + bac
 Dry-run by default. Rollback: CONVEYOR_AUTO_ASSIGN=0."""
 import json, os, pathlib, re, sys
 
+try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
+    import load_thresholds as _LT_RELIC
+except Exception:
+    class _LT_RELIC:
+        WAKE_HIGH = 22.0
+
 H = pathlib.Path.home() / ".hermes"
 QWAIT = H / "local_queue/백로그_큐/대기"
 QING = H / "local_queue/백로그_큐/진행중"
@@ -28,7 +34,7 @@ def main() -> int:
         load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
     except Exception:
         load1 = 0.0
-    backpressure = (load1 >= 10.0 or in_flight >= 12)
+    backpressure = (load1 >= _LT_RELIC.WAKE_HIGH or in_flight >= 12)  # 261225 LEGACY-RELIC: 정본
     buckets = {"P0": [], "P1": [], "P2+": []}
     pools = {"exec_pool": 0, "support_pool": 0}
     missing_verify = 0

@@ -27,6 +27,21 @@ def _headers() -> dict:
     return hdr
 
 
+def _kiwi_tokens(q: str) -> str:
+    """Kiwi 형태소 분석으로 검색어를 어절 단위 키워드로 넓힌다.
+    261225-P1-TOOLS-ENGINE-WIRE: 호출마다 Kiwi() 새로 만들지 않고 zr_modules.tools_engine 싱글턴(lazy)을 쓴다.
+    """
+    try:
+        import pathlib
+        _s = str(pathlib.Path(__file__).resolve().parent)
+        if _s not in sys.path:
+            sys.path.insert(0, _s)
+        from zr_modules import tools_engine
+        return tools_engine.kiwi_expand_query(q) or q
+    except Exception:
+        return q
+
+
 def search(query: str, limit: int = 10, index: str = "tickets") -> dict:
     hdr = _headers()
     if index == "all":
@@ -46,7 +61,19 @@ def search(query: str, limit: int = 10, index: str = "tickets") -> dict:
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=5) as r:
-        return json.loads(r.read().decode("utf-8"))
+        res = json.loads(r.read().decode("utf-8"))
+    if not res.get("hits"):
+        expanded = _kiwi_tokens(query)
+        if expanded != query:
+            data2 = json.dumps({"q": expanded, "limit": limit}, ensure_ascii=False).encode("utf-8")
+            req2 = urllib.request.Request(
+                f"{MEILI_URL}/indexes/{index}/search", data=data2, headers=hdr, method="POST"
+            )
+            with urllib.request.urlopen(req2, timeout=5) as r2:
+                res2 = json.loads(r2.read().decode("utf-8"))
+            res2["kiwi_expanded"] = expanded
+            return res2
+    return res
 
 
 def main() -> None:

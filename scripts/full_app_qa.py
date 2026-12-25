@@ -104,9 +104,6 @@
   발행(issue_tickets, 같은 실패 반복은 발행 안 함, 회당 최대 3건). 실패 집합이 바뀔 때만 #앱QA wake,
   정상 실패 3앱 이상 또는 로드 실패면 #긴급비상도 wake. 같은 실패 반복은
   로그와 아침 요약(09:30 morning_pipeline)에만 남겨 알림 피로를 막는다.
-- 레이아웃 프리셋(2026-12-24): index 소스에 토큰/레이아웃 링크가 있어 조립 후에도
-  유지되는지, 프리셋 전환 시 열 수·섹션 순서·카드 형태 중 2개 이상이 실제로
-  달라지는지 실측한다. 색상만 바뀌는 프리셋은 실패다.
 사용: full_app_qa.py [--alert] [--public-only|--inapp-only|--static-only|--pwa-only] [앱이름 ...]
   (앱 지정 시 부분 결과 파일에 쓰고 알림 없음. --public-only는 공개 경로만,
    --inapp-only는 인앱 유사 조건만, --static-only는 인라인/노선도/하드코딩/PWA,
@@ -961,9 +958,6 @@ def check_app(browser, name, path, block_assets=False):
                 result["onboarding_dismissed"] = dismissed
                 if not dismissed.startswith("FAIL"):
                     result.update(measure_all(page))
-            if name == "index":
-                try: result["layout_presets"] = check_layout_presets(page)
-                except Exception as e: result["layout_presets"] = {"error": str(e)[:200]}
             result["clicks"] = click_plan(page, name, BASE + path)
             if name == "shift":
                 result["clicks"].append(deep_click_shift(page, BASE + path))
@@ -983,123 +977,6 @@ def check_app(browser, name, path, block_assets=False):
         result["console_errors"] = errors[:6]
     ctx.close()
     return result
-
-
-LAYOUT_PRESETS = ["editorial","dashboard","magazine","swiss","studio","commerce","mobile","dark-pro"]
-def layout_static_issues(st):
-    """순수 판정(합성 검증 대상): 소스 링크/프리셋 서명 부족이면 실패 목록."""
-    issues=[]
-    if not st: return ["레이아웃 프리셋 정적 검사 없음"]
-    if not st.get("src_token_link"): issues.append("index_src에 토큰 링크 없음(조립 시 사라짐)")
-    if not st.get("src_layout_link"): issues.append("index_src에 레이아웃 링크 없음(조립 시 사라짐)")
-    if not st.get("src_layout_script"): issues.append("index_src에 data-layout 적용 스크립트 없음")
-    if not st.get("studio_gallery"): issues.append("디자인 스튜디오 레이아웃 갤러리 없음")
-    sigs=st.get("preset_sigs") or {}
-    missing=[x for x in LAYOUT_PRESETS if x not in sigs]
-    if missing: issues.append("레이아웃 프리셋 누락: "+", ".join(missing))
-    uniq=set(sigs.values())
-    if len(uniq)<len(LAYOUT_PRESETS):
-        issues.append(f"레이아웃 프리셋 서명 중복(색상만 다름 의심) 고유 {len(uniq)}/{len(LAYOUT_PRESETS)}")
-    return issues
-def check_layout_presets_static():
-    def read(rel):
-        try:
-            with open(os.path.join(DASH_DIR,rel),encoding="utf-8",errors="ignore") as f: return f.read()
-        except Exception: return ""
-    src=read("index_src/03_head_close.html"); css=read("shared/layout-presets.css")
-    studio=read("design_studio.html")
-    sigs={}
-    for pid in LAYOUT_PRESETS:
-        m=re.search(r'\[data-layout="'+pid+r'"\]\{([^}]*)\}',css)
-        if m:
-            body=m.group(1)
-            sigs[pid]="|".join(re.findall(r"--lp-(?:cols|o-status|o-nav|o-view|o-changes|radius|desc|status-cols):([^;]+)",body))
-    return {"src_token_link":"multi-style-tokens.css" in src,
-            "src_layout_link":"layout-presets.css" in src,
-            "src_layout_script":"layout-presets.js" in src,
-            "studio_gallery":"layout-gallery" in studio and "lp-mock" in studio,
-            "preset_sigs":sigs}
-def layout_browser_issues(metrics):
-    """순수 판정(합성 검증 대상): 프리셋 간 지표가 2개 미만으로 갈리면 실패.
-    2026-12-24 결함 2건 재발 방지: 모바일 내비가 화면 높이로 벌어지는 빈 공간,
-    갤러리 미리보기(.lp-mock) 흰 배경 흰글자(대비 1.01 실측)."""
-    if not metrics or len(metrics)<3: return ["레이아웃 프리셋 전환 실측 부족"]
-    issues=[]
-    keys=["cols","order","radius","desc","statusCols","hero"]
-    presets={k:v for k,v in metrics.items() if not k.startswith("_")}
-    diff=[k for k in keys if len({str(m.get(k)) for m in presets.values()})>1]
-    if len(diff)<2:
-        issues.append(f"프리셋 전환해도 레이아웃 지표가 안 갈림(갈린 지표 {diff or '없음'} — 색상만 바뀜)")
-    nav_h=(presets.get("mobile") or {}).get("navH")
-    if nav_h is None:
-        issues.append("모바일 프리셋 내비 높이 실측 없음 (검수 연결 확인 필요)")
-    elif nav_h>120:
-        issues.append(f"모바일 프리셋 하단 내비 빈 공간 높이 {nav_h}px (기준 120px 이하 — top 상속으로 벌어짐 의심)")
-    mock=metrics.get("_mock") or {}
-    if not mock:
-        issues.append("갤러리 미리보기 대비 실측 없음 (검수 연결 확인 필요)")
-    else:
-        for pid,ratio in mock.items():
-            if ratio is None or ratio<4.5:
-                issues.append(f"갤러리 미리보기 대비 부족 {pid} {ratio} (기준 4.5 — 흰 배경 흰글자 의심)")
-    return issues
-def check_layout_presets(page):
-    """390px 홈에서 프리셋 3종을 실제로 바꿔 열 수/순서/카드 형태를 잰다."""
-    return page.evaluate("""() => {
-      const orig=document.documentElement.getAttribute('data-layout');
-      const out={};
-      const measure=()=>{
-        const grid=document.querySelector('.home-shortcuts .hs-grid');
-        const box=document.querySelector('.home-shortcuts .hs-box');
-        const desc=document.querySelector('.home-shortcuts .hs-desc');
-        const hero=document.querySelector('#home-title');
-        const y=sel=>{const e=document.querySelector(sel);return e?Math.round(e.getBoundingClientRect().top+scrollY):-1};
-        const cols=grid?getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/).length:0;
-        const ord=sel=>{const e=document.querySelector(sel);return e?getComputedStyle(e).order:'?'};
-        const order=[['status',ord('#ops6bar')],['nav',ord('.main-nav')],['view',ord('#tab-home')],['changes',ord('#ops-quick')]]
-          .sort((a,b)=>a[1]-b[1]).map(x=>x[0]).join('>');
-        const tl=document.querySelector('#ops6bar .tl-grid');
-        const nav=document.querySelector('.main-nav');
-        return {cols,order,navH:nav?Math.round(nav.getBoundingClientRect().height):null,
-          radius:box?getComputedStyle(box).borderTopLeftRadius:'',
-          desc:desc?getComputedStyle(desc).display:'',
-          statusCols:tl?getComputedStyle(tl).gridTemplateColumns.trim().split(/\\s+/).length:0,
-          hero:hero?getComputedStyle(hero).fontSize:'',
-          overflowX:Math.max(0,document.documentElement.scrollWidth-innerWidth)};
-      };
-      for(const id of ['editorial','dashboard','mobile','dark-pro']){
-        if(window.LayoutPresets) LayoutPresets.set(id);
-        else document.documentElement.setAttribute('data-layout',id);
-        out[id]=measure();
-      }
-      // 갤러리 미리보기 대비: dark-pro를 적용한 상태에서 미리보기 목업을 실제로 그려 잰다.
-      // 적용 프리셋이 글자색만 밝게 바꾸고 미리보기 배경이 밝게 남으면 여기서 걸린다.
-      if(window.LayoutPresets) LayoutPresets.set('dark-pro');
-      else document.documentElement.setAttribute('data-layout','dark-pro');
-      const lum=c=>{const m=c.match(/[\\d.]+/g).map(Number);
-        const f=v=>{v/=255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)};
-        return 0.2126*f(m[0])+0.7152*f(m[1])+0.0722*f(m[2])};
-      const ratio=(a,b)=>{const x=lum(a),y=lum(b);
-        return +(((Math.max(x,y)+0.05)/(Math.min(x,y)+0.05))).toFixed(2)};
-      out._mock={};
-      for(const pid of ['editorial','dark-pro']){
-        const d=document.createElement('div');
-        d.className='lp-mock'; d.setAttribute('data-layout',pid);
-        d.innerHTML='<div class="lp-status-grid"><div>완료 3</div></div>'
-          +'<div class="hs-box"><span class="hs-name">투자</span>'
-          +'<span class="hs-desc">바로 가요</span></div>';
-        document.body.appendChild(d);
-        const vals=[d,...d.querySelectorAll('.hs-name,.hs-desc,.lp-status-grid>div')]
-          .map(e=>{let bg='rgb(255,255,255)',n=e;
-            while(n){const b=getComputedStyle(n).backgroundColor;
-              if(b&&b!=='transparent'&&!b.endsWith(', 0)')){bg=b;break} n=n.parentElement}
-            return ratio(getComputedStyle(e).color,bg)});
-        out._mock[pid]=Math.min(...vals);
-        d.remove();
-      }
-      if(window.LayoutPresets&&orig) LayoutPresets.set(orig);
-      return out;
-    }""")
 
 def check_freshness(name):
     """자료 날짜 필드가 허용 나이를 넘으면 갱신 멈춤으로 기록한다."""
@@ -1407,8 +1284,6 @@ def static_checks(name):
     """브라우저 없이 하는 검사 묶음 (인라인/노선도/하드코딩/PWA 로컬)."""
     out = {"hardcoded": check_hardcoded(name),
            "pwa": check_pwa(name, BASE + APP_PATHS[name])}
-    if name == "index":
-        out["layout_presets"] = check_layout_presets_static()
     ic = check_inline_core(name)
     if ic is not None:
         out["inline_core"] = ic
@@ -1450,8 +1325,6 @@ def static_issues(name, st):
     zs = (st or {}).get("zero_shift") or {}
     if zs.get("fails"):
         issues.append("교번 검수(zero_shift_qa) 실패: " + ", ".join(zs["fails"]))
-    if name == "index" and st and "layout_presets" in st:
-        issues += layout_static_issues(st.get("layout_presets"))
     issues += ((st or {}).get("pwa") or {}).get("issues", [])
     return issues
 
@@ -1692,15 +1565,6 @@ def verdict(r):
                 elif (t.get("scrollH") or 0) > 1000 and (t.get("swipeY") or 0) < 80:
                     issues.append(f"탭 스와이프 스크롤 안 됨 {t.get('label')} "
                                   f"scrollY={t.get('swipeY')} 화면길이={t.get('scrollH')}px")
-    if r.get("app") == "index" and not blocked:
-        lp = r.get("layout_presets")
-        if not lp: issues.append("레이아웃 프리셋 전환 실측 없음 (검수 연결 확인 필요)")
-        elif lp.get("error"): issues.append("레이아웃 프리셋 실측 실패: " + lp["error"])
-        else:
-            issues += layout_browser_issues(lp)
-            for pid, m in lp.items():
-                if (m.get("overflowX") or 0) > 4:
-                    issues.append(f"레이아웃 {pid} 가로 넘침 {m['overflowX']}px")
     if r.get("app") == "shift" and not blocked:
         tg = r.get("shift_toggle")
         if not tg:

@@ -9,8 +9,12 @@ Features:
 4. Emits structured report to ~/.hermes/runtime/reports/error_sentinel_latest.json.
 5. If recurring errors (>= 3 occurrences) or failed units exist:
    Dispatches alert via send_telegram_alert.py if configured.
+6. 261225-P1-IMMUNITY-3PARTS: ~/.hermes/state/journal_error_digest.json (journalctl 오류 0토큰 수거,
+   scripts/immunity/journal_error_digest.py)을 보고·알림에 결속한다. 2시간 넘게 낡았으면 서브프로세스로
+   갱신한다. 새 패턴 지문은 24시간에 한 번만 알린다. JOURNAL_SENTINEL_HOOK_V1=0 1초 롤백.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -32,6 +36,12 @@ ALERT_COOLDOWN_SEC = 600  # 10분 동일 알림 쿨다운
 # sentinel 30분 주기 × 10분 쿨다운 = 매번 알람 폭주 방지용.
 UNIT_ALERT_COOLDOWN_SEC = 7200  # 2시간: 같은 unit의 unhealed 알람 간격
 ALERT_HISTORY_FILE = HERMES_HOME / "runtime" / "state" / "error_sentinel_alerts.json"
+# 261225-P1-IMMUNITY-3PARTS: journalctl 오류 0토큰 수거 결속
+JOURNAL_DIGEST_SCRIPT = HERMES_HOME / "scripts" / "immunity" / "journal_error_digest.py"
+JOURNAL_DIGEST_STATE = HERMES_HOME / "state" / "journal_error_digest.json"
+JOURNAL_ACTIONS_STATE = HERMES_HOME / "state" / "journal_error_actions.json"
+JOURNAL_DIGEST_MAX_AGE_SEC = 2 * 3600
+JOURNAL_ALERT_DEDUP_SEC = 24 * 3600
 
 
 def refresh_runtime_manifest() -> dict:
@@ -605,6 +615,406 @@ NON_ACTIONABLE_PATTERNS = [
 ]
 
 
+# =====================================================================
+# 261225-P1-CHRONIC-5PACK-FIX: 반복 Traceback 지문 중복 제거 (trace_hash + chronic_key)
+#   - errors.log / gateway.log 의 Traceback 체인(원인 -> 결과)을 한 사건으로 묶는다.
+#   - trace_hash = sha1(예외타입 + 상위 3프레임)[:12]  (타임스탬프·라인번호·PID·0x주소 제거)
+#   - chronic_key = sha1("hermes-log|" + 예외타입 + "|" + trace_hash)[:12]
+#   - 24시간 안에 3회 이상이면 대표 샘플 1건만 담은 P1 티켓을 딱 1건 만든다.
+#     이미 같은 chronic_key 티켓이 열려 있으면 새로 만들지 않고 count/last_seen 만 갱신.
+#   - TRACE_CHRONIC_ENABLED=0 으로 1초 롤백.
+# =====================================================================
+TRACE_CHRONIC_ENABLED = os.environ.get("TRACE_CHRONIC_ENABLED", "1") != "0"
+TRACE_STATE_FILE = HERMES_HOME / "state" / "traceback_chronic.json"
+TRACE_LOG_PATHS = [HERMES_HOME / "logs" / "errors.log", HERMES_HOME / "logs" / "gateway.log"]
+TRACE_WINDOW_S = 24 * 3600
+TRACE_PROMOTE_COUNT = 3
+QUEUE_DIR = HERMES_HOME / "local_queue" / "백로그_큐"
+QUEUE_OPEN_DIRS = [QUEUE_DIR / "대기", QUEUE_DIR / "진행중", QUEUE_DIR / "보류"]
+
+
+def _tb_read_block(lines, start):
+    j = start + 1
+    while j < len(lines):
+        l = lines[j]
+        if l.strip() and not l[0].isspace() and not l.startswith(("Traceback", "The above exception", "During handling")):
+            j += 1
+            break
+        j += 1
+    return lines[start:j], j
+
+
+def _tb_extract_events(text):
+    lines = text.splitlines()
+    events = []
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("Traceback (most recent call last)"):
+            hdr = ""
+            k = i - 1
+            while k >= 0 and not lines[k].strip():
+                k -= 1
+            if k >= 0 and re.match(r"\d{4}-\d{2}-\d{2} ", lines[k]):
+                hdr = lines[k]
+            block, j = _tb_read_block(lines, i)
+            chain = [block]
+            while True:
+                k2 = j
+                while k2 < len(lines) and not lines[k2].strip():
+                    k2 += 1
+                if k2 < len(lines) and (lines[k2].startswith("The above exception") or lines[k2].startswith("During handling")):
+                    k2 += 1
+                    while k2 < len(lines) and not lines[k2].strip():
+                        k2 += 1
+                    if k2 < len(lines) and lines[k2].startswith("Traceback (most recent call last)"):
+                        b2, j2 = _tb_read_block(lines, k2)
+                        chain.append(b2)
+                        j = j2
+                        continue
+                break
+            events.append({"header": hdr, "chain": chain})
+            i = j
+        else:
+            i += 1
+    return events
+
+
+def _tb_event_sig(block_lines):
+    frames = []
+    for l in block_lines:
+        if l.strip().startswith("File "):
+            m = re.search(r'File "([^"]+)", line \d+, in (.+)$', l.strip())
+            if m:
+                frames.append("%s:%s" % (os.path.basename(m.group(1)), m.group(2).strip()))
+    exc_line = ""
+    for l in reversed(block_lines):
+        s = l.strip()
+        if l and not l[0].isspace() and not s.startswith(("Traceback", "The above exception", "During handling")):
+            exc_line = s
+            break
+    exc_type = re.split(r"[:(]", exc_line)[0].strip() if exc_line else "UnknownError"
+    msg = exc_line.split(":", 1)[1].strip() if ":" in exc_line else ""
+    msg_n = re.sub(r"0x[0-9a-fA-F]+", "0x<addr>", msg)
+    msg_n = re.sub(r"\b\d+\b", "N", msg_n)[:160]
+    top3 = frames[:3]
+    trace_hash = hashlib.sha1((exc_type + "|" + "|".join(top3)).encode("utf-8")).hexdigest()[:12]
+    return trace_hash, exc_type, top3, msg_n
+
+
+def _tb_header_ts(hdr):
+    m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", hdr or "")
+    if not m:
+        return None
+    try:
+        return time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+    except Exception:
+        return None
+
+
+def _find_trace_ticket(chronic_key):
+    """열린 큐(대기/진행중/보류)와 최근 72시간 완료분에서 같은 chronic_key 티켓을 찾는다."""
+    needle = "chronic_key: \"%s\"" % chronic_key
+    candidates = []
+    for base in QUEUE_OPEN_DIRS:
+        if base.is_dir():
+            try:
+                candidates.extend(base.rglob("*.md"))
+            except OSError:
+                pass
+    done = QUEUE_DIR / "완료"
+    if done.is_dir():
+        cutoff = time.time() - 72 * 3600
+        try:
+            for p in done.rglob("*.md"):
+                try:
+                    if p.stat().st_mtime >= cutoff:
+                        candidates.append(p)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    for p in candidates:
+        try:
+            if p.stat().st_size > 200000:
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if needle in txt or ("chronic_key: %s" % chronic_key) in txt:
+            return p
+    return None
+
+
+def _write_trace_ticket(chronic_key, trace_hash, rec, count):
+    day = time.strftime("%y%m%d")
+    tid = "%s-P1-TRACE-%s" % (day, chronic_key)
+    wait = QUEUE_DIR / "대기"
+    wait.mkdir(parents=True, exist_ok=True)
+    path = wait / (tid + ".md")
+    if path.exists():
+        return path
+    iso = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
+    exc_type = rec.get("exc_type") or "Error"
+    frames = rec.get("frames") or []
+    msg = (rec.get("msg") or "").replace("\n", " ")[:200]
+    first_seen = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rec.get("first_seen") or time.time()))
+    last_seen = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rec.get("last_seen") or time.time()))
+    body = [
+        "---",
+        'id: "%s"' % tid,
+        'title: "반복 Traceback 자동 승격: %s (%d회/24h) [%s]"' % (exc_type, count, chronic_key),
+        'status: "대기"',
+        'priority: 1',
+        "prio: 2",
+        'priority_raw: "P1"',
+        'owner: "any"',
+        'ready: "true"',
+        'size: "작음"',
+        'created: "%s"' % iso,
+        'source: "error-sentinel"',
+        'chronic_key: "%s"' % chronic_key,
+        'trace_hash: "%s"' % trace_hash,
+        "---",
+        "",
+        "# 반복 Traceback 자동 승격 (%s)" % exc_type,
+        "",
+        "- chronic_key: `%s` · trace_hash: `%s`" % (chronic_key, trace_hash),
+        "- 24시간 내 발생: %d회 · 최초 %s · 최종 %s" % (count, first_seen, last_seen),
+        "- 대표 메시지: %s" % msg,
+        "",
+        "## 대표 스택 (상위 3프레임)",
+    ]
+    for f in frames:
+        body.append("- `%s`" % f)
+    body.extend([
+        "",
+        "## 할 일",
+        "1. 원인 코드를 근본 수리하고 같은 trace_hash 가 다시 쌓이지 않는지 확인한다.",
+        "2. 같은 chronic_key 티켓이 이미 열려 있으면 새로 만들지 않고 이 티켓의 count/last_seen 에 합산한다.",
+        "3. 수리 후 errors.log · gateway.log 에서 해당 trace_hash 24시간 0건을 확인한다.",
+        "",
+        "## 완료 기록 양식",
+        "- 원인: / 과정: / 결과: / 검증(방법·증거 자리): / 교훈·실패 모양:",
+        "",
+    ])
+    path.write_text("\n".join(body), encoding="utf-8")
+    return path
+
+
+def chronic_traceback_digest():
+    """errors.log·gateway.log 의 반복 Traceback 을 trace_hash+chronic_key 로 묶어 P1 단일 티켓으로 승격."""
+    if not TRACE_CHRONIC_ENABLED:
+        return {"enabled": False}
+    try:
+        state = json.loads(TRACE_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            state = {}
+    except Exception:
+        state = {}
+    seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
+    offsets = state.get("offsets") if isinstance(state.get("offsets"), dict) else {}
+    tickets = state.get("tickets") if isinstance(state.get("tickets"), dict) else {}
+    now = time.time()
+    new_events = 0
+    for lp in TRACE_LOG_PATHS:
+        if not lp.exists():
+            continue
+        try:
+            size = lp.stat().st_size
+            off = int((offsets.get(lp.name) or {}).get("offset") or 0)
+            if size < off:
+                off = 0
+            with open(lp, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(off)
+                chunk = f.read()
+                new_off = f.tell()
+        except OSError:
+            continue
+        offsets[lp.name] = {"offset": new_off}
+        for ev in _tb_extract_events(chunk):
+            th, exc_type, top3, msg = _tb_event_sig(ev["chain"][-1])
+            ts = _tb_header_ts(ev["header"]) or now
+            if ts < now - TRACE_WINDOW_S:
+                continue
+            rec = seen.get(th) if isinstance(seen.get(th), dict) else {}
+            times = [t for t in (rec.get("times") or []) if isinstance(t, (int, float)) and now - t < TRACE_WINDOW_S]
+            times.append(ts)
+            rec.update({
+                "exc_type": exc_type, "frames": top3, "msg": msg,
+                "first_seen": min([t for t in [rec.get("first_seen"), ts] if isinstance(t, (int, float))] or [ts]),
+                "last_seen": max([t for t in [rec.get("last_seen"), ts] if isinstance(t, (int, float))] or [ts]),
+                "times": times[-500:],
+            })
+            seen[th] = rec
+            new_events += 1
+    promotions = []
+    open_count = 0
+    for th, rec in list(seen.items()):
+        times = [t for t in (rec.get("times") or []) if isinstance(t, (int, float)) and now - t < TRACE_WINDOW_S]
+        rec["times"] = times
+        cnt = len(times)
+        if cnt < TRACE_PROMOTE_COUNT:
+            continue
+        exc_type = rec.get("exc_type") or "Error"
+        ck = hashlib.sha1(("hermes-log|%s|%s" % (exc_type, th)).encode("utf-8")).hexdigest()[:12]
+        tk = tickets.get(ck) if isinstance(tickets.get(ck), dict) else None
+        tpath = None
+        if tk and tk.get("path"):
+            p = Path(tk["path"])
+            if p.exists():
+                tpath = p
+        if tpath is None:
+            tpath = _find_trace_ticket(ck)
+        if tpath is None:
+            tpath = _write_trace_ticket(ck, th, rec, cnt)
+            promotions.append({"chronic_key": ck, "trace_hash": th, "count": cnt, "ticket": tpath.name})
+            tickets[ck] = {"ticket_id": tpath.stem, "path": str(tpath), "trace_hash": th,
+                           "count": cnt, "created": now}
+        else:
+            tickets[ck] = {"ticket_id": tpath.stem, "path": str(tpath), "trace_hash": th,
+                           "count": cnt, "created": (tk or {}).get("created", now)}
+        tickets[ck]["last_seen"] = rec.get("last_seen") or now
+        open_count += 1
+    state = {"seen": seen, "offsets": offsets, "tickets": tickets, "updated_at": now}
+    try:
+        TRACE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = TRACE_STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, TRACE_STATE_FILE)
+    except OSError:
+        pass
+    return {"enabled": True, "new_events": new_events, "active_trace_hashes": open_count,
+            "promoted": promotions}
+
+
+
+def collect_journal_digest() -> dict:
+    """journalctl 오류 0토큰 수거(digest)를 sentinel 보고에 결속한다(LLM 0회).
+
+    - digest 가 없거나 2시간 넘게 낡았으면 script 를 서브프로세스로 1회 갱신한다.
+    - 어떤 실패도 sentinel 본체를 죽이지 않는다(상태만 남김).
+    """
+    if os.environ.get("JOURNAL_SENTINEL_HOOK_V1") == "0":
+        return {"enabled": False}
+    out = {"enabled": True, "ok": False}
+    try:
+        st = JOURNAL_DIGEST_STATE
+        age = (time.time() - st.stat().st_mtime) if st.exists() else None
+        refreshed = False
+        if (age is None or age > JOURNAL_DIGEST_MAX_AGE_SEC) and JOURNAL_DIGEST_SCRIPT.exists():
+            try:
+                r = subprocess.run([sys.executable, str(JOURNAL_DIGEST_SCRIPT), "--json", "--top", "5"],
+                                   capture_output=True, text=True, timeout=150)
+                refreshed = (r.returncode == 0)
+            except Exception:
+                refreshed = False
+        if not st.exists():
+            out["error"] = "digest_missing"
+            return out
+        d = json.loads(st.read_text(encoding="utf-8"))
+        if not isinstance(d, dict) or d.get("ok") is False:
+            out["error"] = str((d or {}).get("error") or "digest_error")[:200]
+            return out
+        pats = d.get("patterns") if isinstance(d.get("patterns"), list) else []
+        out.update({
+            "ok": True, "refreshed": refreshed,
+            "generated_at": d.get("generated_at"), "window": d.get("window"),
+            "whitelist_total": d.get("whitelist_total", 0),
+            "by_signature": d.get("whitelist_by_signature") or {},
+            "transient_total": d.get("transient_total", 0),
+            "transient_by_kind": d.get("transient_by_kind") or {},
+            "unique_patterns": d.get("unique_patterns", 0),
+            "top": [{"hash": p.get("hash"), "signature": p.get("signature"), "count": p.get("count"),
+                     "last_seen": p.get("last_seen"), "masked": (p.get("masked") or "")[:160]}
+                    for p in pats[:5] if isinstance(p, dict)],
+        })
+    except Exception as exc:
+        out["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    return out
+
+
+def journal_new_action_patterns(max_age_sec: float = JOURNAL_ALERT_DEDUP_SEC) -> list[dict]:
+    """journal_error_actions.json 의 최근 24h 조치 후보 중 아직 알리지 않은 지문만 돌려준다."""
+    import datetime as _dt
+    try:
+        if not JOURNAL_ACTIONS_STATE.exists():
+            return []
+        data = json.loads(JOURNAL_ACTIONS_STATE.read_text(encoding="utf-8"))
+        actions = data.get("actions") if isinstance(data, dict) else []
+        if not isinstance(actions, list):
+            return []
+        hist = load_alert_history()
+        now = time.time()
+        fresh = []
+        dirty = False
+        for a in actions:
+            if not isinstance(a, dict):
+                continue
+            fp = str(a.get("fingerprint") or "")
+            if not fp:
+                continue
+            try:
+                created = _dt.datetime.fromisoformat(str(a.get("created_at"))).timestamp()
+            except Exception:
+                continue
+            if now - created > max_age_sec:
+                continue
+            key = "journal:" + fp
+            if now - float(hist.get(key, 0) or 0) < JOURNAL_ALERT_DEDUP_SEC:
+                continue
+            hist[key] = now
+            dirty = True
+            fresh.append(a)
+        if dirty:
+            save_alert_history(hist)
+        return fresh
+    except Exception:
+        return []
+
+
+def _journal_selftest() -> int:
+    """journal 결속 자가검증: 임시 폴더에서 digest 소비 · 새 패턴 24h 중복 알림 차단 확인."""
+    import tempfile
+    global JOURNAL_DIGEST_STATE, JOURNAL_ACTIONS_STATE, ALERT_HISTORY_FILE
+    old = (JOURNAL_DIGEST_STATE, JOURNAL_ACTIONS_STATE, ALERT_HISTORY_FILE)
+    ok = True
+    with tempfile.TemporaryDirectory(prefix="sentinel_journal_") as td:
+        tdp = Path(td)
+        JOURNAL_DIGEST_STATE = tdp / "journal_error_digest.json"
+        JOURNAL_ACTIONS_STATE = tdp / "journal_error_actions.json"
+        ALERT_HISTORY_FILE = tdp / "alerts.json"
+        try:
+            JOURNAL_DIGEST_STATE.write_text(json.dumps({
+                "ok": True, "generated_at": "2026-12-25T20:00:00", "window": "24 hours ago",
+                "whitelist_total": 3, "whitelist_by_signature": {"Traceback": 3},
+                "transient_total": 2, "transient_by_kind": {"429": 2},
+                "unique_patterns": 1,
+                "patterns": [{"hash": "abc123", "signature": "Traceback", "count": 3,
+                              "masked": "Traceback (most recent call last):"}],
+            }), encoding="utf-8")
+            JOURNAL_ACTIONS_STATE.write_text(json.dumps({"actions": [
+                {"fingerprint": "abc123", "signature": "Traceback", "count": 3,
+                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())}
+            ]}), encoding="utf-8")
+            d = collect_journal_digest()
+            a1 = journal_new_action_patterns()
+            a2 = journal_new_action_patterns()
+            checks = [
+                ("digest_read", d.get("ok") is True and d.get("whitelist_total") == 3 and len(d.get("top") or []) == 1),
+                ("new_pattern_once", len(a1) == 1),
+                ("dedup_24h", len(a2) == 0),
+            ]
+        except Exception as exc:
+            checks = [("exception:" + type(exc).__name__, False)]
+        finally:
+            JOURNAL_DIGEST_STATE, JOURNAL_ACTIONS_STATE, ALERT_HISTORY_FILE = old
+    for n, c in checks:
+        print(("PASS " if c else "FAIL ") + n)
+        ok = ok and c
+    print("SENTINEL_JOURNAL_SELFTEST_" + ("OK" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
 def main() -> int:
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Running Hermes Error Sentinel...")
 
@@ -631,6 +1041,14 @@ def main() -> int:
 
     # 5. Log patterns
     patterns, lines_scanned = scan_error_log()
+    try:
+        traceback_digest = chronic_traceback_digest()
+    except Exception as _tbe:
+        traceback_digest = {"enabled": True, "error": type(_tbe).__name__}
+
+    # 5b. journalctl 오류 0토큰 수거(면역 digest) 결속
+    journal_digest = collect_journal_digest()
+    journal_new = journal_new_action_patterns() if journal_digest.get("ok") else []
 
     # The existing sentinel cron is the observation owner.  Refresh the
     # read-only manifest here rather than introducing a second dashboard timer.
@@ -668,10 +1086,17 @@ def main() -> int:
         "informational_errors": informational_issues,
         "total_distinct_patterns": len(patterns),
         "runtime_manifest": manifest_refresh,
+        "traceback_chronic": traceback_digest,
+        "journal_digest": journal_digest,
+        "journal_new_patterns": [
+            {"hash": a.get("fingerprint"), "signature": a.get("signature"),
+             "count": a.get("count"), "masked": str(a.get("masked") or "")[:160]}
+            for a in journal_new
+        ],
     }
     REPORT_FILE.write_text(json.dumps(report, indent=2, ensure_ascii=False))
 
-    has_issue = bool(all_unhealed or actionable_issues or all_healed or storage_anomalies)
+    has_issue = bool(all_unhealed or actionable_issues or all_healed or storage_anomalies or journal_new)
 
     if all_healed:
         print(f"🔄 AUTO-HEALED UNITS: {', '.join(all_healed)}")
@@ -683,6 +1108,14 @@ def main() -> int:
         print(f"⚠️  RECURRING ERRORS DETECTED (>= {RECURRING_THRESHOLD} times):")
         for item in actionable_issues[:5]:
             print(f"   [{item['count']}x] {item['pattern'][:120]}")
+    if journal_digest.get("enabled"):
+        if journal_digest.get("ok"):
+            _jsig = ", ".join("%s=%s" % kv for kv in (journal_digest.get("by_signature") or {}).items()) or "none"
+            print(f"🧾 JOURNAL DIGEST: whitelist={journal_digest.get('whitelist_total')} ({_jsig}) "
+                  f"transient={journal_digest.get('transient_total')} patterns={journal_digest.get('unique_patterns')} "
+                  f"new={len(journal_new)}")
+        else:
+            print(f"🧾 JOURNAL DIGEST unavailable: {journal_digest.get('error')}")
 
     if not has_issue:
         print(f"✅ Healthy: 0 failed units, 0 storage issues, 0 recurring error bursts (scanned {lines_scanned} new lines).")
@@ -708,6 +1141,11 @@ def main() -> int:
             for item in actionable_issues[:3]:
                 snip = item['pattern'].replace('\n', ' ')[:100]
                 alert_lines.append(f"  - ({item['count']}회) {snip}")
+        if journal_new:
+            alert_lines.append("• <b>journal 새 오류 패턴(24h 최초):</b>")
+            for a in journal_new[:3]:
+                jsnip = str(a.get('masked') or '').replace(chr(10), ' ')[:100]
+                alert_lines.append(f"  - ({a.get('signature')} x{a.get('count')}) {jsnip}")
 
     alert_lines.append("\n상세: <code>runtime/reports/error_sentinel_latest.json</code>")
     alert_msg = "\n".join(alert_lines)
@@ -720,6 +1158,8 @@ def main() -> int:
         alert_dimensions.extend("storage:" + item for item in sorted(storage_anomalies))
     if actionable_issues:
         alert_dimensions.extend("error:" + item["pattern"][:120] for item in actionable_issues[:3])
+    if journal_new:
+        alert_dimensions.extend("journal:" + str(a.get("fingerprint")) for a in journal_new[:3])
     alert_key = "|".join(alert_dimensions)
     if alert_key and not should_alert(alert_key, 1):
         print(f"Alert suppressed (cooldown): {alert_key[:160]}")
@@ -737,4 +1177,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        sys.exit(_journal_selftest())
     sys.exit(main())

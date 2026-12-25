@@ -212,6 +212,9 @@ def clean_prework_holds(dry=False):
                 if os.path.exists(dst):
                     continue
                 nt = re.sub(r'ready:\s*"?true"?', 'ready: false', txt, count=1)
+                if "not_ready_reason:" not in nt[:2000] and nt.startswith("---\n"):
+                    # 261225: ready:false에는 사유를 함께 남겨 고아 ready:false가 되지 않게 한다
+                    nt = nt.replace("---\n", '---\nnot_ready_reason: "선행 부모 %s %s — 병목 가드"\n' % (parent, pfolder), 1)
                 nt += ("\n\n## 병목 가드 자동 정리 (261217-113)\n"
                        "- 부모 티켓 %s가 %s 상태라 선작업을 보류로 옮겼다. 부모가 대기로 돌아오면 다시 켠다.\n"
                        % (parent, pfolder))

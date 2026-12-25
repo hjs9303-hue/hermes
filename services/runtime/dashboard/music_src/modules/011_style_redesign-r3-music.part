@@ -1,0 +1,8 @@
+<style id="redesign-r3-music">
+div:has(> .taste-chips), div:has(> div > .taste-chips),
+div[style*="backdrop-filter"] {
+  background: #141720 !important;
+  background-color: #141720 !important;
+  opacity: 1 !important;
+}
+</style>

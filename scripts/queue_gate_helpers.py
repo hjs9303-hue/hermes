@@ -362,10 +362,13 @@ def reap_stale(root, ttl_sec=None):
                     dst = _prework_dst(root, meta, p.name)
                     _hv = _hold.values("", decision_owner=meta.get("decision_owner") or "총괄팀",
                                        resume_after=meta.get("resume_after") or _hold.default_resume()) if _hold else {}
+                    # 261225-STAGE3: 자동 격리에서 decision_owner="총괄팀"(독약 딱지)을 다시 붙이지 않는다 → escalated_to
+                    _do_keep = str(meta.get("decision_owner") or "").strip().strip('"').strip("'")
                     upd = {"status": "대기", "ready": "false", "claimed_by": "", "reaped_from": prev,
                            "reclaim_asked_at": "",
                            "blocked_reason": _blocked or ("2회 반복 회수 — 분해 필요(261224-P0-STRUCT-NAS-QUEUE)" if nth < 3 else "3회 반납 초과 — 선행 일 확인 필요"),
-                           "decision_owner": _hv.get("decision_owner") or "총괄팀",
+                           "decision_owner": _do_keep if _do_keep != "총괄팀" else "",
+                           "escalated_to": "총괄팀",
                            "resume_after": _hv.get("resume_after") or "", 
                            "return_count": str(nth), "returned_at": now_iso(),
                            "escalated_at": now_iso(),
@@ -432,9 +435,12 @@ def reap_stale(root, ttl_sec=None):
                     dst = p
                     _hv = _hold.values("", decision_owner=meta.get("decision_owner") or "총괄팀",
                                        resume_after=meta.get("resume_after") or _hold.default_resume()) if _hold else {}
+                    # 261225-STAGE3: 자동 격리에서 decision_owner="총괄팀"(독약 딱지)을 다시 붙이지 않는다 → escalated_to
+                    _do_keep = str(meta.get("decision_owner") or "").strip().strip('"').strip("'")
                     write_fm(p, meta, body, {"status": "대기", "ready": "false", "escalated_at": now_iso(),
                                              "blocked_reason": str(meta.get("blocked_reason") or f"보류 재시도 {rc}회 초과 — 선행 일 확인 필요"),
-                                             "decision_owner": _hv.get("decision_owner") or "총괄팀",
+                                             "decision_owner": _do_keep if _do_keep != "총괄팀" else "",
+                                             "escalated_to": "총괄팀",
                                              "resume_after": _hv.get("resume_after") or "",
                                              "escalated_reason": f"보류 재시도 {rc}회 초과 — 대기 차단 격리(보류 폐지)"})
                     try:
@@ -748,7 +754,8 @@ def _status_based_approval(meta, root, who=None, gate=None):
     for key, label in (("gate_reason", "게이트 미해제"), ("blocked_reason", "파일 잠금/차단"),
                       ("hold_reason", "보류"), ("hq_hold", "보류(hq_hold)")):
         v = str(meta.get(key) or "").strip()
-        if not v:
+        _v_clean = v.strip('"').strip("'").strip()
+        if not _v_clean or _v_clean.startswith("사유 미기록"):
             continue
         # 261218-? 교착 수리: 만들 때 적힌 '부하 비정상' gate_reason 은 그 시점 부하의
         # 스냅샷이다. 부하는 위 gate 로 지금 다시 재므로, 옛 스냅샷 때문에 영영

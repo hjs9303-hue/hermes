@@ -684,7 +684,20 @@ def cmd_conveyor(a):
         meta = _conveyor_meta(p)
         if not meta.get("id") or str(meta.get("status") or "") != "대기":
             continue
-        if meta.get("ready") == "false" or meta.get("decision_owner") or meta.get("blocked_reason"):
+        if meta.get("ready") == "false":
+            # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 차단으로 보지 않는다
+            _rv_false_blocked = (bool(str(meta.get("not_ready_reason") or "").strip())
+                                 or str(meta.get("depends_on") or "").strip() not in ("", "[]", "none", "null")
+                                 or str(meta.get("status") or "").strip().lower() == "split"
+                                 or any(str(meta.get(k) or "").strip() not in ("", "[]", "none", "null")
+                                        for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by",
+                                                  "decision_owner", "resume_after", "fail_reason"))
+                                 or str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes", "y")
+                                 or str(meta.get("no_reclaim") or "").strip().lower() not in ("", "0", "false", "no", "n"))
+            if _rv_false_blocked:
+                stats["skipped"] += 1
+                continue
+        if meta.get("decision_owner") or meta.get("blocked_reason"):
             stats["skipped"] += 1
             continue
         std, why = _conveyor_is_standard(meta)

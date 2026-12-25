@@ -4,12 +4,14 @@
 systemd: music-chart-daily.timer (매일 09:00 KST)
 실패하면 종료 코드 1로 알린다 (2026-12-13 muse2: 조용한 실패 제거). 앱은 열릴 때 스스로 차트를 다시 받는다.
 """
-import json, sys, time, urllib.request
+import json, os, subprocess, sys, time, urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 BASE = "http://127.0.0.1:8082"
 LOG = "/home/fred9303/.hermes/logs/music_chart_daily.log"
+DATA = "/home/fred9303/.hermes/services/runtime/dashboard/data"
+STATE_PATH = os.path.join(DATA, "music_chart_daily_state.json")
 
 
 def get(url, timeout=60):
@@ -54,10 +56,18 @@ def _fresh_hard_fail(fr):
     return False
 
 def main():
+    t_start = time.monotonic()
     day = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
+    today_iso = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d")
+    try:
+        c_state = json.loads(open(STATE_PATH, encoding="utf-8").read())
+        if not isinstance(c_state, dict):
+            c_state = {}
+    except Exception:
+        c_state = {}
     lines = ["%s %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), day)]
     try:
-        chart = get(BASE + "/music-app/api/chart?date=" + day)
+        chart = get(BASE + "/music-app/api/chart?date=" + day, timeout=15)
         lines.append("chart ok=%s source=%s count=%s" % (
             chart.get("ok"), chart.get("source"), chart.get("count")))
         if not _chart_ok(chart):
@@ -69,7 +79,7 @@ def main():
         _write(lines)
         return 1
     try:
-        w = get(BASE + "/music-app/api/audio/warmup-chart?date=" + day, timeout=120)
+        w = get(BASE + "/music-app/api/audio/warmup-chart?date=" + day, timeout=15)
         lines.append("warmup queued=%s total=%s" % (w.get("queued"), w.get("total")))
         if not _warmup_ok(w):
             lines.append("warmup fail: ok/queued/total check failed"); _write(lines); return 1
@@ -82,7 +92,7 @@ def main():
     # 예전에는 멜론만 받고 벅스는 새벽에 받아 둔 저장본으로 신선도를 재서,
     # 벅스 차트가 낮에 바뀌어도 09:00 검사가 어제와 똑같다며 실패했다.
     try:
-        bugs = get(BASE + "/music-app/api/chart?src=bugs&date=" + day + "&refresh=1", timeout=120)
+        bugs = get(BASE + "/music-app/api/chart?src=bugs&date=" + day + "&refresh=1", timeout=15)
         lines.append("bugs-chart ok=%s source=%s count=%s" % (
             bugs.get("ok"), bugs.get("source"), bugs.get("count")))
         if not _chart_ok(bugs):
@@ -116,27 +126,50 @@ def main():
                 lines.append("freshness warn: 목록만 어제와 같음 — 경고만 남김")
     except Exception as exc:
         lines.append("freshness fail: %s" % str(exc)[:120]); failures.append("freshness")
-    # 261213 새 앨범 알림: 내 음악 가수들의 새 앨범을 확인해요. 실패해도 동기화는 끝내요.
+    # 261213 새 앨범 알림: 내 음악 가수들의 새 앨범을 확인해요.
+    # 261225-P1-CHRONIC-5PACK-FIX: iTunes 조회가 느려지면 25초 예산만 쓰고 다음으로 넘어간다(경고만).
+    #   오늘 이미 확인된 결과(music_new_albums.json checked_at == 오늘)가 있으면 다시 조회하지 않는다(증분 캐시).
     try:
-        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-        import music_new_album_check as _nac
-        _nr = _nac.check()
-        lines.append("new-albums checked=%s artists=%s new=%s" % (
-            _nr.get("checked_at"), _nr.get("artists_checked"), _nr.get("count")))
-        if not isinstance(_nr, dict) or _nr.get("ok") is not True:
-            failures.append("new-albums")
+        _na_out = os.path.join(DATA, "music_new_albums.json")
+        _na_checked = ""
+        try:
+            _na_checked = str(json.loads(open(_na_out, encoding="utf-8").read()).get("checked_at") or "")
+        except Exception:
+            pass
+        if _na_checked[:10] == today_iso:
+            lines.append("new-albums cached(오늘 확인됨 %s)" % _na_checked[:19])
+        else:
+            try:
+                _r_na = subprocess.run([sys.executable, "/home/fred9303/.hermes/scripts/music_new_album_check.py"],
+                                       capture_output=True, text=True, timeout=15)
+                lines.append("new-albums " + ((_r_na.stdout or _r_na.stderr).strip().splitlines() or [""])[0][:200])
+                if _r_na.returncode != 0:
+                    lines.append("new-albums warn rc=%s (다음 회차 재시도)" % _r_na.returncode)
+            except subprocess.TimeoutExpired:
+                lines.append("new-albums skip: timeout 15s (다음 회차 재시도)")
     except Exception as exc:
         lines.append("new-albums fail: %s" % str(exc)[:120]); failures.append("new-albums")
-    # 261219-YTALL: 유튜브 전체 확장 수집 (새 타이머 없이 이 일정에 얹음)
+    # 261219-YTALL: 유튜브 전체 확장 수집 — 하루 1회 백그라운드로 떼어 둔다.
+    # 261225-P1-CHRONIC-5PACK-FIX: 이 단계가 180초를 넘겨 이 잡 전체가 타임아웃될 수 있어,
+    #   본 잡은 chart 동기화만 마치고 rc=0 으로 빨리 끝낸다(확장 수집은 분리 실행, 파일을 따로 씀).
     try:
-        import subprocess as _sp
-        _r = _sp.run([sys.executable, "/home/fred9303/.hermes/scripts/music_catalog_expand.py", "12"],
-                     capture_output=True, text=True, timeout=600)
-        lines.append("ytall " + (_r.stdout or _r.stderr).strip()[:300])
-        if _r.returncode != 0:
-            failures.append("ytall")
+        if c_state.get("ytall_date") == day:
+            lines.append("ytall already spawned today")
+        else:
+            _yt_log = open("/home/fred9303/.hermes/logs/music_catalog_expand.log", "a", encoding="utf-8")
+            _p = subprocess.Popen([sys.executable, "/home/fred9303/.hermes/scripts/music_catalog_expand.py", "12"],
+                                  stdout=_yt_log, stderr=_yt_log, start_new_session=True, cwd="/home/fred9303")
+            _yt_log.close()
+            c_state["ytall_date"] = day
+            try:
+                os.makedirs(DATA, exist_ok=True)
+                open(STATE_PATH, "w", encoding="utf-8").write(json.dumps(c_state, ensure_ascii=False, indent=1))
+            except OSError:
+                pass
+            lines.append("ytall spawned background pid=%d" % _p.pid)
     except Exception as exc:
-        lines.append("ytall fail: %s" % str(exc)[:120]); failures.append("ytall")
+        lines.append("ytall spawn warn: %s" % str(exc)[:120])
+    lines.append("elapsed %.2fs" % (time.monotonic() - t_start))
     if failures:
         lines.append("뒷단계 실패: " + ",".join(failures))
     _write(lines)

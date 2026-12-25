@@ -1,6 +1,9 @@
 <!DOCTYPE html>
 <html lang="ko" data-app="dashboard">
 <head>
+<script id="ux-layout-boot-261225">/* 261225-UX-SPEED: layout-presets.js가 데이터레이아웃을 늦게 세팅해 첫 페인트 뒤 재배치(CLS 0.26)가 나던 것 — 파싱 전에 미리 세팅 */
+(function(){try{var v=localStorage.getItem("hermes-layout-preset")||"dashboard";document.documentElement.setAttribute("data-layout",v);}catch(e){document.documentElement.setAttribute("data-layout","dashboard");}})();</script>
+<script>window.__UXS_Q=window.__UXS_Q||[];</script>
 <script>/* 261223-UI-003: 같은 값 다시 쓰기 무시 (무조작 DOM 깜빡임 140회 -> 5회 이하) */
 (function(){try{
   var d=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML');
@@ -9,7 +12,7 @@
   if(t&&t.set){Object.defineProperty(Node.prototype,'textContent',{get:t.get,set:function(v){try{if(this.textContent===String(v))return;}catch(e){}t.set.call(this,v);},configurable:true});}
 }catch(e){}})();
 </script>
-<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1"><script src="/static/shared/theme-switcher.js?v=pt1" defer></script>
+<link rel="stylesheet" href="/static/shared/common_design_tokens.css?v=pt1">
 <link rel="stylesheet" href="/shared_tokens.css?v=261219ui2"><!-- 261219-UI2 공용 디자인 토큰 -->
     <script src="/static/js/boot-fetch.js?v=04aebfff"></script>
     <meta charset="UTF-8">
@@ -25,10 +28,10 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/index-icon-180.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/index-icon-192.png">
     <meta name="mobile-web-app-capable" content="yes">
-    <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Gowun+Batang&display=swap">
+    <link rel="stylesheet" media="print" onload="this.media=&quot;all&quot;" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+    <link rel="stylesheet" media="print" onload="this.media=&quot;all&quot;" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Gowun+Batang&display=swap">
     <!-- Telegram WebApp SDK -->
-    <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script>/* 261225-UX-SPEED: telegram SDK는 텔레그램 안에서만 필요 — DCL을 막지 않게 비동기로 */ (function(){var s=document.createElement("script");s.src="https://telegram.org/js/telegram-web-app.js";s.async=true;document.head.appendChild(s);})();</script>
     <link rel="stylesheet" href="/fitness.css?v=20261117_light_v1" />
     <link rel="stylesheet" href="/fitness-growth.css?v=20261117_light_v1" />
     <link rel="stylesheet" href="/fitness-sheet.css?v=20261114_6" />
@@ -52,4 +55,8 @@
 <link rel="stylesheet" href="/static/css/flow-redesign.css?v=8e1c08dd">
 <link rel="stylesheet" href="/static/css/card-contrast.css?v=d4c3d4aa">
 <link rel="stylesheet" href="/static/css/invest-clean.css?v=e99086f7">
-<style id="muse2-ios-no-hscroll">/* 2026-12-14 아이폰 사파리 가로 확대·스크롤 막기 */
+<link rel="stylesheet" href="/shared/home-core.css"/><link rel="stylesheet" href="/static/css/web-polish.css?v=892e335c"><script src="/static/js/surface-mode.js?v=cb84e547"></script><script>/* muse4-zoom-unlock 2026-12-22: surface-mode.js가 viewport를 maximum-scale=1,user-scalable=no로 덮어 확대를 잠갔다. 대시보드에서는 잠금을 풀고 다시 덮어써도 되돌린다. */(function(){var V="width=device-width,initial-scale=1,viewport-fit=cover";function fix(){var m=document.querySelector('meta[name="viewport"]');if(m&&m.getAttribute("content")!==V)m.setAttribute("content",V);}fix();try{var m=document.querySelector('meta[name="viewport"]');if(m&&window.MutationObserver)new MutationObserver(fix).observe(m,{attributes:true,attributeFilter:["content"]});}catch(e){}})();</script><link rel="stylesheet" href="/static/css/surface-mode.css?v=fe6fe251"><link rel="stylesheet" href="/static/shared/design-theme.css?v=780e41da">
+
+<!-- 261217-DS01 · 공통 디자인 테마(토스 스타일). 설정에서 켜고 끈다. -->
+<link rel="stylesheet" href="/static/shared/shared_app_core.css?v=32f5a585">
+

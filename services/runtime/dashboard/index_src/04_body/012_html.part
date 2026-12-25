@@ -1,0 +1,362 @@
+
+        <div class="hs-grid">
+            <button type="button" class="hs-box" onclick="switchTab('tab-briefing'); if (typeof showNewsMode === 'function') showNewsMode('brief');">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg>
+                <span class="hs-name">아침 요약</span>
+                <span class="hs-desc">오늘 핵심을 한 번에 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <button type="button" class="hs-box" data-act="openInvestment" data-arg="charts">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 20h17"/><path d="M7 20v-7M12 20V6M17 20v-4.5"/></svg>
+                <span class="hs-name">투자</span>
+                <span class="hs-desc">투자 판단과 자산을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <a class="hs-box" href="/study.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H20v17.5H7.5A2.5 2.5 0 0 0 5 22z"/><path d="M5 19.5V4.5M9 7h7M9 11h5"/></svg>
+                <span class="hs-name">공부</span>
+                <span class="hs-desc">공부방과 교재로 가요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <button type="button" class="hs-box" data-act="switchTab" data-arg="tab-fitness">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12h4l2.5-5.5 4 11L16.5 12h4"/></svg>
+                <span class="hs-name">건강</span>
+                <span class="hs-desc">몸 기록과 오늘 실행을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </button>
+            <a class="hs-box" href="/shift-app">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M7.5 13h3M13.5 13h3M7.5 17h3"/></svg>
+                <span class="hs-name">교번표</span>
+                <span class="hs-desc">교대 근무와 시간표를 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/work-app/">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="M6 10v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/><path d="M21 7.5v5"/></svg>
+                <span class="hs-name">업무 매뉴얼</span>
+                <span class="hs-desc">2호선 35일차·원리·고장 찾기</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/music-app/" data-app6="music">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+                <span class="hs-name">음악</span>
+                <span class="hs-desc">차트와 내 목록을 들어요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/collab.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M8 9.5h8M8 13h5M8 16.5h3"/></svg>
+                <span class="hs-name">협업</span>
+                <span class="hs-desc">작업 중·대기·막힌 일을 봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+            <a class="hs-box" href="/yt2.html">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M10.2 9.3v5.4l4.8-2.7z"/></svg>
+                <span class="hs-name">유튜브 교재</span>
+                <span class="hs-desc">영상으로 만든 교재를 찾아봐요</span>
+                <span class="hs-go">열기 →</span>
+            </a>
+
+            <div class="hs-subhead"><b>자료·연구 도구</b><span>바깥 사이트라 새 창에서 열려요</span></div>
+            <a class="hs-box hs-ext" href="https://notebooklm.google/" target="_blank" rel="noopener noreferrer" aria-label="NotebookLM — 새 창에서 열기" title="PDF·유튜브·문서를 넣으면 그 자료 안에서만 답하고 요약·카드·퀴즈를 만들어줘요. — 공부 자료 한 묶음을 넣고 질문·요약을 화면에서 볼 때. 답변을 NAS로 자동 저장하는 연동은 아직 없어요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h9A2.5 2.5 0 0 1 18 6v14H9a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M6.5 17.5V3.5"/><path d="M10 8h4M10 11.5h4"/></svg>
+                <span class="hs-name">NotebookLM</span>
+                <span class="hs-desc">넣은 자료 안에서만 답해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://elicit.com" target="_blank" rel="noopener noreferrer" aria-label="Elicit — 새 창에서 열기" title="논문을 찾아 표로 정리하고 보고서·문헌검토를 만들어주는 연구 도구예요. — 논문 여러 편을 표로 비교할 때. API 연동은 유료(Pro 이상)라 무료 화면과 CSV 내보내기로 먼저 써요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9.5 9.5v10"/></svg>
+                <span class="hs-name">Elicit</span>
+                <span class="hs-desc">논문을 찾아 표로 정리해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://www.scholarcy.com" target="_blank" rel="noopener noreferrer" aria-label="Scholarcy — 새 창에서 열기" title="긴 논문·문서를 요약 카드로 바꾸고 여러 자료를 비교표로 합쳐줘요. — 긴 자료를 빠르게 훑을 때. 결과는 마크다운으로 내보내 NAS에 넣어요. 무료는 하루 1회 수준이에요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8.5h8M8 12h8M8 15.5h5"/></svg>
+                <span class="hs-name">Scholarcy</span>
+                <span class="hs-desc">긴 논문을 요약 카드로 바꿔요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+            <a class="hs-box hs-ext" href="https://clovanote.naver.com/" target="_blank" rel="noopener noreferrer" aria-label="클로바노트 — 새 창에서 열기" title="한국어 회의·강의 녹음을 글로 받아 적고 요약해줘요. 네이버 계정 로그인이 필요해요. — 한국어 녹음을 회의록으로 만들 때. 개인용은 연동 API가 없어 다운로드해서 NAS에 넣어요.">
+                <span class="hs-badge" aria-hidden="true">외부</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+                <span class="hs-name">클로바노트</span>
+                <span class="hs-desc">한국어 녹음을 글로 적고 요약해요</span>
+                <span class="hs-go">새 창 ↗</span>
+            </a>
+        </div>
+    </section>
+</div>
+<div id="tab-youtube" class="view-content">
+    <div class="pills-container" style="margin-bottom: 10px;">
+        <div class="pills">
+            <button class="pill-btn" data-act="switchTab" data-arg="tab-briefing">← 뉴스</button>
+            <button class="pill-btn active" data-act="switchTab" data-arg="tab-youtube">유튜브 요약</button>
+        </div>
+    </div>
+
+    <div class="intro">
+        <div>
+            <h1>유튜브 파이프라인</h1>
+            <p>지식 저장과 교재 제작을 구분해 확인합니다.</p>
+        </div>
+    </div>
+    <div id="youtube-detail" class="card">자료 확인 중</div>
+    <button class="btn-action" data-act="switchTab" data-arg="tab-textbooks">저장된 교재 보기 →</button>
+</div>
+<div id="tab-books" class="view-content">
+    <div class="intro" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+        <div>
+            <h1 style="font-size:1.4rem; font-weight:700; color:#fff; margin:0 0 4px;"> 독서 파이프라인</h1>
+            <p style="margin:0; font-size:0.85rem; color:var(--text-muted);">요청된 도서의 자료조사 → 집필 → 검증 → 저장 → 전달 실시간 진행률</p>
+        </div>
+        <div style="display:flex; gap:8px;">
+            <button class="btn-action" style="padding:6px 12px; font-size:0.8rem;" data-action="loadBooksPipeline"> 새로고침</button>
+            <button class="btn-action" style="padding:6px 12px; font-size:0.8rem;" data-act="switchTab" data-arg="tab-textbooks">교재관 가기 →</button>
+        </div>
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+        <div class="card-header" style="margin-bottom:12px;">
+            <span class="card-title">도서 집필 진행 및 상태 목록</span>
+            <span class="badge" id="books-pipeline-badge" style="background:rgba(59,130,246,0.2); color:#93c5fd;">조회 대기</span>
+        </div>
+        <div id="books-pipeline-list" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="muted">도서 파이프라인 상태를 불러오는 중…</div>
+        </div>
+    </div>
+</div>
+        <!-- 1. 오늘의 뉴스 & 브리핑 화면 -->
+        <div id="tab-briefing" class="view-content">
+            <!-- 뉴스 · 유튜브 허브 전환 (하단 5탭) -->
+            <div class="pills-container" style="margin-bottom: 10px;">
+                <div class="pills">
+                    <button class="pill-btn active" data-act="switchTab" data-arg="tab-briefing">뉴스</button>
+                    <button class="pill-btn" data-act="switchTab" data-arg="tab-youtube">유튜브 요약</button>
+                </div>
+            </div>
+
+            <!-- 헤르메스 투자비서 AI 우선 알림 (뉴스 파이프라인 내장) -->
+            <div class="card" style="background:#fff; border: 1px solid var(--accent); box-shadow:0 1px 2px rgba(0,0,0,.06); margin-bottom: 16px;">
+                <div class="card-header" style="border-bottom: 1px solid rgba(255, 255, 255, 0.1);">
+                    <span class="card-title" style="color:#14532d; font-size: 1.05rem;">
+                        <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3b82f6; margin-right: 6px; box-shadow:0 1px 2px rgba(0,0,0,.06);"></span>
+                        오늘의 핵심 뉴스
+                    </span>
+                    <span class="badge" style="background:#e7f2ea; color:#14532d;">AI 추천</span>
+                </div>
+                <div style="font-size: 0.92rem; color:#3d4754; line-height:1.6; margin-bottom: 14px;">
+                    보유·관심 종목과 시장에서 꼭 챙겨볼 실적·일정입니다.
+                </div>
+                <div id="jarvis-priority-news" style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px;">
+                    <div style="color: var(--text-muted); font-size: 0.88rem;">핵심 뉴스를 정리하고 있습니다…</div>
+                </div>
+                <div style="display: flex; gap: 8px;">
+                    <button class="btn-primary" style="flex: 1; padding: 10px 14px; font-size: 0.85rem;" onclick="showNewsMode('feed'); const el=document.getElementById('news-feed'); if(el){ el.scrollIntoView({behavior:'smooth'}); }">
+                        피드로 이동 ↓
+                    </button>
+                    <button class="btn-action" style="padding: 10px 14px; font-size: 0.85rem;" data-act="switchTab" data-arg="tab-charts">
+                        차트·타점 보기
+                    </button>
+                </div>
+            </div>
+
+<div class="news-mode-switch" id="news-subnav">
+    <button class="pill-btn active" id="btn-mode-feed" data-act="showNewsMode" data-arg="feed" data-pass="this"> 실시간 뉴스</button>
+    <button class="pill-btn" id="btn-mode-digest" data-act="showNewsMode" data-arg="digest" data-pass="this"> 채널별 요약</button>
+    <button class="pill-btn" id="btn-mode-brief" data-act="showNewsMode" data-arg="brief" data-pass="this"> 모닝 브리핑</button>
+</div>
+<section id="news-feed"><div class="intro"><div><span class="eyebrow">HERMES NEWS</span><h1>실시간 뉴스 피드</h1><p id="news-day">한국시간 오늘 수집된 뉴스</p></div><div style="display:flex;gap:6px;"><button class="btn-action" data-action="triggerNewsPipeline" data-arg-special="this"> 외신 뉴스 수집</button><button class="btn-action" data-action="resetNewsFeed">새 뉴스 확인</button></div></div>
+<div id="news-counts" class="news-counts" aria-live="polite"></div>
+<div class="news-controls"><label>범위 <select id="news-scope" onchange="resetNewsFeed()"><option value="all">오늘 수집 전체</option><option value="key">주요 뉴스 후보</option></select></label><label>분야 <select id="news-sector" onchange="updateSectorPills(); resetNewsFeed()"><option value="all">전체 분야</option><option value="us">미국 주식</option><option value="kr">국내 증시</option><option value="crypto">코인</option><option value="macro">거시경제</option><option value="ai">AI·반도체</option><option value="other">미분류·기타</option></select></label><label>채널 <select id="news-channel" onchange="resetNewsFeed()"><option value="all">전체 채널</option></select></label><label>정렬 <select id="news-sort" onchange="resetNewsFeed()"><option value="latest">최신순</option><option value="importance">중요순</option></select></label></div>
+<div class="news-sector-quick-bar" style="display: flex; gap: 6px; overflow-x: auto; padding: 6px 0 10px; margin-bottom: 8px; scrollbar-width: none;">
+    <button type="button" class="pill-btn active" data-sector-pill="all" data-action="selectNewsSector" data-arg="all" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 전체</button>
+    <button type="button" class="pill-btn" data-sector-pill="ai" data-action="selectNewsSector" data-arg="ai" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> AI·반도체</button>
+    <button type="button" class="pill-btn" data-sector-pill="crypto" data-action="selectNewsSector" data-arg="crypto" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 코인</button>
+    <button type="button" class="pill-btn" data-sector-pill="us" data-action="selectNewsSector" data-arg="us" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 미국주식</button>
+    <button type="button" class="pill-btn" data-sector-pill="kr" data-action="selectNewsSector" data-arg="kr" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 국내증시</button>
+    <button type="button" class="pill-btn" data-sector-pill="macro" data-action="selectNewsSector" data-arg="macro" style="padding: 5px 12px; font-size: 0.8rem; white-space: nowrap;"> 거시경제</button>
+</div>
+<p class="muted">발표 시각과 수집 시각은 다릅니다. 주요 뉴스는 저장된 분류와 규칙으로 추린 후보이며, 확인되지 않은 해석은 추가하지 않습니다.</p>
+<div id="news-feed-list"></div><div id="news-feed-status" role="status"></div><button id="news-more" class="btn-action" data-action="loadMoreNews">뉴스 더 보기</button><div id="news-sentinel" aria-hidden="true"></div></section>
+<div id="channel-digest-panel" hidden>
+    <div class="card" style="margin-bottom: 16px;">
+        <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 1.3rem;"></span>
+                <span class="card-title" style="font-size: 1.05rem;">채널별 일일 핵심 요약</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <label style="font-size: 0.82rem; color: var(--text-muted);">날짜:
+                    <select id="digest-date-select" onchange="triggerChannelDigest()" style="background:#fff; color:#17202a; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem; margin-left: 4px;">
+                        <option value="">불러오는 중…</option>
+                    </select>
+                </label>
+                <label style="font-size: 0.82rem; color: var(--text-muted);">채널:
+                    <select id="digest-channel-select" onchange="triggerChannelDigest()" style="background:#fff; color:#17202a; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem; margin-left: 4px;">
+                        <option value="all">전체 채널 보기</option>
+                    </select>
+                </label>
+            </div>
+        </div>
+        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 14px;">
+            각 텔레그램 채널에서 하루 동안 공유된 메시지를 분석하여 주요 관심사와 시황 해석을 종합 정리했습니다. (글이 없는 채널은 미발행 안내 표기)
+        </p>
+        <div id="channel-digest-list" style="display: flex; flex-direction: column; gap: 14px;">
+            <div class="muted">채널별 요약을 불러오는 중…</div>
+        </div>
+    </div>
+</div>
+
+<div id="daily-briefing-panel" hidden>
+
+            <!-- 1분 모닝 브리핑 카드 -->
+            <div class="card" style="border: 1px solid var(--accent); margin-bottom: 16px;">
+                <div class="card-header">
+                    <span class="card-title">출근길 1분 모닝 브리핑</span>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                        <button id="btn-morning-refresh" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="loadMorningBriefing"> 새로고침</button>
+                        <button id="btn-morning-tg" class="btn-action" style="padding: 4px 10px; font-size: 0.75rem;" data-action="sendMorningToTelegram">텔레그램 전송</button>
+                        <span class="badge" id="morning-mode-badge" style="background:#e7f2ea; color:#14532d;">당일 발행본</span>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; justify-content: space-between; align-items: center;">
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button id="morning-tab-easy" class="pill-btn active" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="easy"> 쉬운 모닝 브리핑</button>
+                        <button id="morning-tab-alert" class="pill-btn" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="alert"> 1분 핵심 알람</button>
+                        <button id="morning-tab-edu" class="pill-btn" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="education"> 아침 투자 교재</button>
+                        <button id="morning-tab-archive" class="pill-btn" style="padding: 6px 14px; font-size: 0.8rem;" data-act="switchMorningMode" data-arg="archive"> 일자별 보관함</button>
+                    </div>
+                    <div id="morning-archive-selector-wrap" style="display: none; align-items: center; gap: 6px;">
+                        <label for="morning-archive-select" style="font-size: 0.78rem; color: var(--text-muted);">발행일:</label>
+                        <select id="morning-archive-select" onchange="loadMorningArchiveItem(this.value)" style="background:#fff; color:#17202a; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; padding: 4px 8px; font-size: 0.8rem; outline: none; cursor: pointer;">
+                            <option value="">불러오는 중…</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="briefing-box" id="morning-report-content" style="max-height: 480px; overflow-y: auto; font-size: 0.92rem; line-height: 1.7; color:#17202a;">
+                    모닝 브리핑을 불러오는 중입니다...
+                </div>
+            </div>
+        </div>
+            <!-- 3. 오늘의 중요 뉴스 (포털형 피드) -->
+            <div class="card" style="margin-bottom: 16px; overflow: hidden; max-width: 100%; box-sizing: border-box;">
+                <div class="card-header home-news-header" style="flex-direction: column; align-items: stretch; gap: 8px; max-width: 100%; box-sizing: border-box;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; min-width: 0;">
+                        <span class="card-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 1rem;">오늘의 주요 뉴스</span>
+                        <button class="btn-action" style="padding: 4px 8px; font-size: 0.76rem; flex-shrink: 0; white-space: nowrap;" data-act="switchTab" data-arg="tab-briefing" aria-label="오늘 뉴스 전체 보기">전체 피드 →</button>
+                    </div>
+                    <!-- 뉴스 검색 및 북마크 토글 바 -->
+                    <div style="display: flex; gap: 6px; align-items: center; width: 100%; box-sizing: border-box;">
+                        <input type="text" id="home-news-search-input" placeholder=" 뉴스 검색 (키워드/종목/내용)..." style="flex: 1; background:#fff; border:1px solid #cfd4da; border-radius: 6px; padding: 4px 8px; color:#17202a; font-size:0.76rem;" oninput="onHomeNewsSearchInput(this.value)">
+                        <button type="button" id="btn-home-news-bookmark-toggle" class="btn-action" style="padding: 4px 8px; font-size: 0.74rem; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px;" data-action="toggleHomeNewsBookmarkView" data-arg-special="this" title="보관한 뉴스 모아보기">보관함</button>
+                    </div>
+                    <!-- 분야별 퀵 필터 바 (모바일 가로 넘침 방지 및 부드러운 가로 스크롤) -->
+                    <div id="home-news-sector-bar" style="display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 4px; max-width: 100%; width: 100%; box-sizing: border-box; scrollbar-width: none;">
+                        <button type="button" class="pill-btn active" data-home-sector="all" onclick="filterHomeNewsSector('all', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 전체</button>
+                        <button type="button" class="pill-btn" data-home-sector="kr" onclick="filterHomeNewsSector('kr', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 국내증시</button>
+                        <button type="button" class="pill-btn" data-home-sector="us" onclick="filterHomeNewsSector('us', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 미국주식</button>
+                        <button type="button" class="pill-btn" data-home-sector="ai" onclick="filterHomeNewsSector('ai', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> AI·반도체</button>
+                        <button type="button" class="pill-btn" data-home-sector="crypto" onclick="filterHomeNewsSector('crypto', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 코인</button>
+                        <button type="button" class="pill-btn" data-home-sector="macro" onclick="filterHomeNewsSector('macro', this)" style="padding: 3px 9px; font-size: 0.74rem; white-space: nowrap; flex-shrink: 0;"> 거시경제</button>
+                    </div>
+                </div>
+                <div id="home-news-list" style="display: flex; flex-direction: column; gap: 4px; max-height: 480px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.2) transparent; width: 100%; max-width: 100%; box-sizing: border-box;">
+                    <div class="muted">저장된 주요 뉴스 피드 불러오는 중…</div>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- 2. 차트 & 타점 화면 -->
+        <div id="tab-charts" class="view-content">
+            <div class="pills-container" style="margin-bottom: 12px;">
+                <div class="pills">
+                    <button id="investment-shortcut-charts" class="pill-btn active" data-act="openInvestment" data-arg="charts">차트·타점</button>
+                    <button class="pill-btn" data-act="switchTab" data-arg="tab-vision"> AI 사진진단</button>
+                    <button id="investment-shortcut-infinite" class="pill-btn" data-act="openInvestment" data-arg="infinite">무한매수</button>
+                    <button id="investment-shortcut-vr" class="pill-btn" data-act="openInvestment" data-arg="vr">VR</button>
+                </div>
+            </div>
+                <!-- 0-1. 오늘의 AI 종합 브리핑 (투자·공부·건강·생활 통합 브리핑) -->
+                <div class="card home-investment-action" id="home-investment-action-card" style="margin-bottom: 16px; border-left: 3px solid #38bdf8; overflow: hidden; box-sizing: border-box; max-width: 100%;">
+                    <div class="card-header">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span class="card-title" style="font-size: 1rem; font-weight: 700;">오늘의 AI 브리핑</span>
+                            <span class="badge status-ok" id="home-briefing-time">실시간</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                            <span class="badge" id="home-investment-temperature-badge">시장 확인 중</span>
+                            <span class="badge" id="home-investment-time-badge" style="display:none;"></span>
+                        </div>
+                    </div>
+                    <div class="investment-temperature-panel">
+                        <div class="investment-temperature-reading">
+                            <small>시장 온도</small>
+                            <strong id="home-investment-temperature-value" style="white-space:nowrap;">--°C</strong>
+                            <span class="investment-temperature-metrics" id="home-investment-temperature-metrics">공포탐욕 -- · VIX --</span>
+                        </div>
+                        <div>
+                            <div class="investment-temperature-meter" aria-label="시장 온도 범위">
+                                <span></span><span></span><span></span><span></span>
+                                <i class="investment-temperature-marker" id="home-investment-temperature-marker" aria-hidden="true"></i>
+                            </div>
+                            <div class="investment-temperature-scale"><span>공포</span><span>중립</span><span>과열</span></div>
+                        </div>
+                    </div>
+                    <div id="home-investment-action-summary" style="display: none;"></div>
+        
+                    <!-- 4대 영역 통합 AI 아침 브리핑 (투자·공부·건강·생활) -->
+                    <div id="home-integrated-briefing-pillars" style="margin-top: 12px; display: flex; flex-direction: column; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #38bdf8; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="openInvestment" data-arg="charts">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #38bdf8;">투자 ·</strong> <span id="home-briefing-pillar-invest">시장 지표 및 오늘 밤 개장 일정 확인 중…</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(245, 158, 11, 0.08); border-left: 3px solid #fbbf24; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="openLearning" data-arg="textbooks">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #fbbf24;">공부 ·</strong> <span id="home-briefing-pillar-study">오늘의 학습 과제 확인 중…</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(52, 211, 153, 0.08); border-left: 3px solid #34d399; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="switchTab" data-arg="tab-fitness">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #34d399;">건강 ·</strong> <span id="home-briefing-pillar-health">운동 및 단식 컨디션 확인 중…</span>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(168, 85, 247, 0.08); border-left: 3px solid #c084fc; border-radius: 6px; padding: 8px 10px; cursor: pointer;" data-act="switchTab" data-arg="tab-fitness">
+                            <span style="font-size: 1.1rem; flex-shrink: 0;"></span>
+                            <div style="flex: 1; min-width: 0; font-size: 0.85rem; color:#17202a; line-height: 1.4;">
+                                <strong style="color: #c084fc;">생활 ·</strong> <span id="home-briefing-pillar-life">근무 패턴 및 당일 일과 확인 중…</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <details class="home-mobile-details" id="home-investment-details" style="margin-top: 10px;">
+                        <summary style="font-size: 0.82rem; color: #94a3b8; cursor: pointer; padding: 4px 0;"> 시장 심층 브리핑 원문 펼치기</summary>
+                    <!-- 당일 3대 핵심 브리핑 요약 -->
+                    <div id="home-market-summary" style="font-size: 0.95rem; line-height: 1.6; color: var(--text-sub); margin-top: 10px;">
+                        자료를 확인하는 중…
+                    </div>
+
+                    <!-- 1번 기능: 오늘의 통합 루틴 배너 (운동 루틴 & 단식 연계) -->
+                    <div id="home-routine-banner" style="margin-top: 14px; display: none;"></div>
+
+                    <!-- 하단 투자 바로가기 및 안내문 (컴팩트 카드 인라인 래핑) -->
+                    <div style="margin-top: 14px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px; width: 100%; box-sizing: border-box;">
+                        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box; margin-bottom: 6px;">
+                            <button type="button" class="btn-action" style="padding: 8px 10px; font-size: 0.8rem; font-weight: 600; text-align: center; border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; width: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; background: rgba(16, 185, 129, 0.08); margin: 0;" data-act="openLearning" data-arg="research">
+                                <span></span> <span>공부 · 투자연구소 바로가기 →</span>
+                            </button>
+                            <button type="button" class="btn-action" style="padding: 8px 10px; font-size: 0.8rem; font-weight: 600; text-align: center; border: 1px solid rgba(59, 130, 246, 0.35); color: #93c5fd; width: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; background: rgba(59, 130, 246, 0.08); margin: 0;" data-act="openInvestment" data-arg="charts">
+                                <span></span> <span>종목 차트 & 타점 분석 보기 →</span>
+                            </button>
+                        </div>
+                        <div style="font-size: 0.7rem; color: var(--text-muted); line-height: 1.35; word-break: keep-all;">
+                            참고용 진단입니다. 주문이나 계좌 잔고는 변경하지 않습니다.
+                        </div>
+                    </div>
+                    </details>
+                </div>
+                

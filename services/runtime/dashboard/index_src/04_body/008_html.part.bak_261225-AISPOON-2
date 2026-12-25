@@ -1,0 +1,33 @@
+
+      <div class="mc10-head">
+        <span id="mc10-badge" class="mc10-badge">집계 대기</span>
+        <span id="mc10-detail" class="mc10-detail">아침 성적표 불러오는 중…</span>
+        <button type="button" id="mc10-refresh" class="mc10-ref" aria-label="새로고침">새로고침</button>
+      </div>
+      <div class="mc10-sec">
+        <div class="mc10-stitle">어제 달라진 것</div>
+        <ol id="mc10-changes" class="mc10-list"><li class="mc10-empty-li">집계 대기</li></ol>
+      </div>
+      <div class="mc10-sec">
+        <div class="mc10-stitle">오늘 결재할 것</div>
+        <div id="mc10-approvals" class="mc10-app-list"><div class="mc10-empty">집계 대기</div></div>
+        <div id="mc10-msg" class="mc10-msg" aria-live="polite"></div>
+      </div>
+      <details class="home-fold" id="fold-all-queue">
+        <summary class="hf-sum">전체 큐 보기 <span class="hf-hint"></span></summary>
+        <div class="mc10-qwrap">
+          <div id="mc10-qcounts" class="mc10-qcounts">집계 대기</div>
+          <div class="mc10-qlinks">
+            <a href="/collab.html" class="mc10-qlink">전체 큐 목록·차트 보기 →</a>
+            <button type="button" class="oq-btn" data-oq-sub="qa-all" style="min-height:34px;padding:4px 10px;border-radius:8px;border:1px solid var(--border,#d8d2c4);background:#fff;font-size:12px;font-weight:700;cursor:pointer;">앱 검진</button>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <div class="intro home-hero">
+        <div>
+            <h1 id="home-title">오늘 한눈에</h1><a id="nav-kg-chip" href="/knowledge_graph.html" style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;border:1px solid #d6d3d1;background:#fafaf9;color:#44403c;font-size:11px;font-weight:700;text-decoration:none;margin-left:6px;">🧩 부품맵</a>
+            <p id="home-subtitle" style="color: #6B6860; font-weight: 500; font-size: 0.84rem; margin: 2px 0 0;">중요한 것만 모았어요</p>
+            <p id="home-data-basis" style="color: var(--text-muted); font-size: 0.72rem; margin: 2px 0 0;">오늘 자료를 조회하는 중입니다.</p>
+            

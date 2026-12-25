@@ -91,9 +91,11 @@ def main():
             try:
                 import hold_three as _h3
                 _r = (meta.get("hold_reason") or "2회 연속 실패/반납 자동 격리").strip()
-                _o = (meta.get("decision_owner") or "총괄팀").strip()
+                # 261225-STAGE3: decision_owner="총괄팀"(독약 딱지) 자동 부착 금지 → escalated_to="총괄팀"
+                _o = (meta.get("decision_owner") or "").strip()
+                _esc = "" if _o else _h3.AUTO_DECIDER
                 _d = (meta.get("resume_after") or "").strip() or _h3.default_resume()
-                txt = _h3.apply_fields(txt, _r, _o, _d)
+                txt = _h3.apply_fields(txt, _r, _o, _d, escalated_to=_esc)
             except Exception:
                 pass
             txt = re.sub(r"(?m)^status:.*$", 'status: "대기"', txt, count=1)  # 2026-12-22 보류 폐지

@@ -79,6 +79,17 @@ try:
     link_line=f"- 결정·티켓 연결 비율: {_dl.get('linked')}/{_dl.get('decision_items')}건 ({_dl.get('attach_ratio')}%) · 미부착 {_dl.get('unlinked')}건"
 except Exception:
     link_line="- 결정·티켓 연결 비율: 자료 없음 (미확인)"
+try:
+    import sys as _sys
+    _sdir = str(Path(__file__).resolve().parent)
+    if _sdir not in _sys.path:
+        _sys.path.insert(0, _sdir)
+    import qdb_query as _qdb
+    _qc = _qdb.counts_all()
+except Exception:
+    _qc = {}
+_wait_cnt = int(_qc.get("대기", 0)) if _qc else count_dir(QB/'대기')
+_doing_cnt = int(_qc.get("진행중", 0)) if _qc else (len(list((QB/'진행중').rglob('*.md'))) if (QB/'진행중').exists() else 0)
 speed_block = "\n".join(calc_ticket_speed_lines())
 content = f"""# 일일 성적표 — {today} (자동 생성, Q15)
 
@@ -87,7 +98,7 @@ content = f"""# 일일 성적표 — {today} (자동 생성, Q15)
 - 텔레그램 변환 PDF 누적: {tg}개
 - 최신 백업: {bk or "확인 안 됨"}
 - N100 로드 평균: {load}
-- 대기 큐: {count_dir(QB/'대기')}건 · 진행중: {len(list((QB/'진행중').rglob('*.md'))) if (QB/'진행중').exists() else 0}건
+- 대기 큐: {_wait_cnt}건 · 진행중: {_doing_cnt}건
 {link_line}\n{speed_block}
 
 공유 규칙: 작성자·날짜·시간 표시 필수. 이 파일은 매일 23:00 자동 갱신됩니다.

@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""index_src build: parts + 04_body/ chunks -> index.html
+
+정본(single source of truth)은 index_src/ 의 조각이다(2026-12-25 ssot3, 라이브 역분리).
+- 01_head_open.html 03_head_close.html 05_app.js 06_tail.html : 그대로
+- 04_body/ : 본문 HTML 과 최상위 <style>·인라인 <script> 블록. 파일 이름 순서대로 잇는다.
+  (05_app.js 는 04_body/ 마지막에 열린 <script> 의 본문이고 06_tail.html 이 닫는다.)
+- 02_styles.css 는 CSS 외부화(/shared/home-core.css 등)로 은퇴했다 — 조립에 쓰지 않는다.
+- 조각은 라이브 index.html 을 resplit.py 로 역분리한 것이라 조립 결과가 라이브와 바이트 단위로 같다.
+
+쓰는 법
+  python3 build.py --check   라이브와 같은지 크기·지문 검사만
+  python3 build.py --write   조립해서 index.html 로 쓴다(먼저 라이브를 백업)
+  python3 build.py --write --force-overwrite   라이브가 기준선과 달라도 덮는다(261225-BUILDER-DRIFT-LOCK)
+"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SRC_DIR = os.path.dirname(os.path.abspath(__file__))
+OUT_PATH = os.path.join(os.path.dirname(SRC_DIR), "index.html")
+MAN_PATH = os.path.join(SRC_DIR, "manifest.json")
+PARTS = ["01_head_open.html", "03_head_close.html", "04_body",
+         "05_app.js", "06_tail.html"]
+
+
+def _chunk_files(d):
+    names = sorted(n for n in os.listdir(d)
+                   if not n.startswith(".") and ".bak" not in n
+                   and os.path.isfile(os.path.join(d, n)))  # 261220-913: 백업 조각이 본문에 섞여 홈이 두 벌 그려지던 것 방지
+    return [os.path.join(d, n) for n in names]
+
+
+LINK_RE = re.compile(r'<link\b[^>]*?>')
+
+
+def _inline_css(html: str) -> str:
+    """261225-P1-UX-SPEED-3PACK: 홈 같은출처 CSS 31종(365KB)을 <style> 로 인라인해
+    31개 요청(HTTP/1.1 6연결 대기)을 없앤다. 롤백: UX_SPEED_CSS_INLINE_V1=0 으로 build.
+    순서 보존을 위해 각 <link> 자리를 그대로 <style> 로 바꾼다. 외부 CDN·상대경로 파일은 건드리지 않는다."""
+    dash = os.path.dirname(SRC_DIR)
+
+    def repl(m):
+        tag = m.group(0)
+        if ('rel="stylesheet"' not in tag) and ("rel='stylesheet'" not in tag):
+            return tag
+        hm = re.search(r'href="([^"]+)"', tag)
+        if not hm:
+            return tag
+        href = hm.group(1)
+        if href.startswith(("http://", "https://", "//")):
+            return tag
+        path = href.split("?")[0].split("#")[0]
+        fp = os.path.normpath(os.path.join(dash, path.lstrip("/")))
+        if not fp.startswith(dash) or not os.path.isfile(fp):
+            return tag
+        try:
+            with open(fp, encoding="utf-8", errors="replace") as f:
+                css = f.read()
+        except OSError:
+            return tag
+        if "</style" in css.lower():
+            css = re.sub(r"(?i)</style", "<\\/style", css)
+        im = re.search(r'\sid="([^"]+)"', tag)
+        idattr = (' id="%s"' % im.group(1)) if im else ""
+        return '<style%s data-ux-inline-css="%s">\n%s\n</style>' % (idattr, path, css)
+
+    return LINK_RE.sub(repl, html)
+
+
+DEFER_TAG_RE = re.compile(r'<script defer data-ux-speed-defer="1" src="([^"]+)"></script>\s*')
+
+
+def _bundle_deferred_js(html: str) -> str:
+    """261225-P1-UX-SPEED-3PACK: 본문 defer 스크립트 47종을 순서 그대로 1개 번들로 합쳐
+    HTTP/1.1 6연결 대기(요청 47개)를 1개로 줄인다. node --check 실패·외부 CDN·누락 파일이면 기존 태그를 그대로 둔다.
+    번들은 내용 해시 파일명(ux_home_bundle_<sha>.js)이라 배포/원본 변경 때 자동으로 새 파일을 가리킨다."""
+    all_urls = DEFER_TAG_RE.findall(html)
+    EXCLUDE = ("app-shell.js", "pwa-install.js")  # document.currentScript 기준 경로(shared/modules, sw) 해석 — 단독 defer 유지
+    urls = [u for u in all_urls if os.path.basename(u.split("?")[0]) not in EXCLUDE]
+    if not urls:
+        return html
+    dash = os.path.dirname(SRC_DIR)
+    parts = []
+    for u in urls:
+        path = u.split("?")[0].split("#")[0]
+        if path.startswith(("http://", "https://", "//")):
+            return html
+        fp = os.path.normpath(os.path.join(dash, path.lstrip("/")))
+        if not fp.startswith(dash) or not os.path.isfile(fp):
+            return html
+        with open(fp, encoding="utf-8", errors="replace") as f:
+            parts.append(f.read())
+    blob = "\n;\n".join(parts) + "\n"
+    sha = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:10]
+    out_name = "ux_home_bundle_%s.js" % sha
+    out_dir = os.path.join(dash, "static", "js")
+    out_path = os.path.join(out_dir, out_name)
+    node = shutil.which("node")
+    if node:
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+            f.write(blob)
+            tmp = f.name
+        try:
+            r = subprocess.run([node, "--check", tmp], capture_output=True, text=True, timeout=60)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if r.returncode != 0:
+            return html
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        if not os.path.exists(out_path):
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(blob)
+    except OSError:
+        return html
+    tag = '<script defer src="/static/js/%s"></script>' % out_name
+    done = [False]
+
+    def repl(m):
+        if os.path.basename(m.group(1).split("?")[0]) in EXCLUDE:
+            return m.group(0) + "\n"
+        if done[0]:
+            return ""
+        done[0] = True
+        return tag + "\n"
+
+    return DEFER_TAG_RE.sub(repl, html)
+
+
+def assemble():
+    chunks, names = [], []
+    for p in PARTS:
+        fp = os.path.join(SRC_DIR, p)
+        if os.path.isdir(fp):
+            for c in _chunk_files(fp):
+                with open(c, "rb") as f:
+                    chunks.append(f.read())
+                names.append("04_body/" + os.path.basename(c))
+        else:
+            with open(fp, "rb") as f:
+                chunks.append(f.read())
+            names.append(p)
+    data = b"".join(chunks)
+    html = data.decode("utf-8")
+    if os.environ.get("UX_SPEED_CSS_INLINE_V1", "1").strip() != "0":
+        html = _inline_css(html)
+    if os.environ.get("UX_SPEED_JS_BUNDLE_V1", "1").strip() != "0":
+        html = _bundle_deferred_js(html)
+    return names, html.encode("utf-8")
+
+
+def _manifest():
+    try:
+        with open(MAN_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _manifest_set(sha, size, names):
+    doc = _manifest()
+    doc.update({"target": "../index.html", "source_sha256": sha, "size": size,
+                "parts": names,
+                "built_at": datetime.datetime.now().isoformat(timespec="seconds")})
+    with open(MAN_PATH, "w", encoding="utf-8") as f:
+        f.write(json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+
+
+def build(check_only=False, force_overwrite=False):
+    names, data = assemble()
+    sha = hashlib.sha256(data).hexdigest()
+    if check_only:
+        with open(OUT_PATH, "rb") as f:
+            live = f.read()
+        ok = (data == live)
+        print("check %s: match=%s, identical_to_live=%s, parts=%d, build_size=%d, live_size=%d, sha256=%s"
+              % (OUT_PATH, ok, ok, len(names), len(data), len(live), sha))
+        return 0 if ok else 1
+    if os.path.exists(OUT_PATH):
+        with open(OUT_PATH, "rb") as f:
+            _live = f.read()
+        _live_sha = hashlib.sha256(_live).hexdigest()
+        _base = _manifest().get("source_sha256")
+        if not _base:
+            _manifest_set(_live_sha, len(_live), names)  # 기준선 없음 → 지금 라이브를 기준선으로
+        elif _live_sha != _base and not force_overwrite:
+            print("라이브 덮어쓰기 차단: index.html 이 기준선과 어긋납니다(live=%s base=%s). "
+                  "정본으로 다시 쪼개려면 index_src/resplit.py, 정말 덮으려면 --force-overwrite"
+                  % (_live_sha[:12], _base[:12]), file=sys.stderr)
+            return 6
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        shutil.copy2(OUT_PATH, OUT_PATH + ".bak_build_" + stamp)
+    with open(OUT_PATH, "wb") as f:
+        f.write(data)
+    _manifest_set(sha, len(data), names)
+    print("built %s: parts=%d, size=%d, sha256=%s" % (OUT_PATH, len(names), len(data), sha))
+    return 0
+
+
+USAGE = ("사용법: build.py [--check|--write] [--force-overwrite]  "
+         "(인자 없음/--write=조립해서 index.html 쓰기, --check=검사만, "
+         "--force-overwrite=라이브가 기준선과 어긋나도 덮기, -h/--help=이 도움말)")
+if __name__ == "__main__":
+    _args = sys.argv[1:]
+    if _args in (["-h"], ["--help"]):
+        print(USAGE)
+        sys.exit(0)
+    _fo = "--force-overwrite" in _args
+    _rest = [a for a in _args if a != "--force-overwrite"]
+    if _rest not in ([], ["--check"], ["--write"]):
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(build(check_only=_rest == ["--check"], force_overwrite=_fo))

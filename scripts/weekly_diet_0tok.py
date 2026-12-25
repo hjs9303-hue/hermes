@@ -585,11 +585,10 @@ WATCH_CONTAINERS = {
     'watchtower': {'service': 'auto_update'},
     'redis_exporter': {'docker': 'hermes-redis-exporter', 'service': 'metrics',
                        'probe': 'http://127.0.0.1:9121/metrics', 'expect': 'redis_up 1'},
-    'postgres_db': {'docker': 'postgres-db', 'service': 'database'},
-    'fred9303_db_1': {'docker': 'fred9303-db-1', 'service': 'database'},
+    # 261225-P1-DOCKER-DB-CLEAN: 미사용으로 안전 중지(restart=no, 필요 시 rollback.sh로 1초 복구)
+    # postgres-db / fred9303-db-1 / immich 스택은 감시 목록에서 제외(의도된 중지라 'down' 오탐 방지)
     'paperless_postgres': {'service': 'paperless_db'},
     'paperless_redis': {'service': 'paperless_cache'},
-    'immich_redis': {'service': 'immich_cache'},
     'karakeep_chrome': {'docker': 'karakeep-chrome', 'service': 'karakeep_browser'},
     'opengym_api': {'docker': 'opengym-api', 'service': 'opengym_api'},
     'opengym_web': {'docker': 'opengym-web', 'service': 'opengym_web',
@@ -686,6 +685,68 @@ def write_weekly_report_ods(rows, stamp, out_path='/home/fred9303/.hermes/state/
     return out_path
 
 
+def shim_expiry_report(today=None):
+    """기한 초과 # SHIM: 메타와 policy_baseline.json 만료 건수를 0토큰으로 센다.
+
+    - scripts/ 최상위 *.py/*.sh 머리(앞 4KB)에서 `# SHIM: ... review=YYYY-MM-DD` 를 찾는다.
+    - review < 오늘 이면 기한 초과 1건.
+    - policy_baseline.json 은 expires_at/review_until/valid_until 이 있으면 그 날짜,
+      없으면 updated_at(또는 set_at) + POLICY_BASELINE_TTL_DAYS(기본 30일)를 만료일로 본다.
+    """
+    import datetime, re, json, os
+    sd = pathlib.Path('/home/fred9303/.hermes/scripts')
+    st = pathlib.Path('/home/fred9303/.hermes/state')
+    if today is None:
+        today = datetime.date.today()
+    rx = re.compile(r'#\s*SHIM:\s*(.+)$', re.M)
+    rv = re.compile(r'review\s*=\s*(\d{4}-\d{2}-\d{2})')
+    overdue, active, bad = [], [], []
+    files = [p for p in list(sd.glob('*.py')) + list(sd.glob('*.sh')) if not p.is_symlink()]
+    for p in sorted(files):
+        try:
+            head = p.read_text(encoding='utf-8', errors='ignore')[:4096]
+        except OSError:
+            continue
+        m = rx.search(head)
+        if not m:
+            continue
+        rm = rv.search(m.group(1))
+        if not rm:
+            bad.append(p.name)
+            continue
+        try:
+            d = datetime.date.fromisoformat(rm.group(1))
+        except ValueError:
+            bad.append(p.name)
+            continue
+        if d < today:
+            overdue.append('%s(review=%s)' % (p.name, d.isoformat()))
+        else:
+            active.append(p.name)
+    pol_expired, pol_until = 0, ''
+    try:
+        pb = json.loads((st / 'policy_baseline.json').read_text(encoding='utf-8'))
+        exp = pb.get('expires_at') or pb.get('review_until') or pb.get('valid_until')
+        if exp:
+            until = datetime.date.fromisoformat(str(exp)[:10])
+        else:
+            base = str(pb.get('updated_at') or pb.get('set_at') or '')[:10]
+            if base:
+                ttl = int(os.environ.get('POLICY_BASELINE_TTL_DAYS', '30'))
+                until = datetime.date.fromisoformat(base) + datetime.timedelta(days=ttl)
+            else:
+                until = today
+        pol_until = until.isoformat()
+        pol_expired = 1 if until < today else 0
+    except Exception as _e:
+        pol_until = 'read_err:%s' % type(_e).__name__
+    line = 'SHIM 만료 점검: 기한초과 %d건/전체 %d건 · policy_baseline.json 만료 %d건(만료일 %s)' % (
+        len(overdue), len(overdue) + len(active), pol_expired, pol_until or '-')
+    return {'overdue': overdue, 'active': active, 'bad_meta': bad,
+            'overdue_count': len(overdue), 'total_shims': len(overdue) + len(active),
+            'policy_expired': pol_expired, 'policy_until': pol_until, 'line': line}
+
+
 def write_weekly_summary(report_pdf=True):
     """주간 점검 결과를 tabulate 표·rich 콘솔·reportlab PDF·ODS로 남긴다(0토큰)."""
     import datetime
@@ -711,6 +772,11 @@ def write_weekly_summary(report_pdf=True):
         ['컨테이너 다운', ','.join(cont.get('down', [])) or '없음'],
         ['부품 그래프 연결', '%s/%s' % (graph.get('connected'), graph.get('total'))],
     ]
+    try:
+        _shim = shim_expiry_report()
+        rows.append(['SHIM·정책기준선 만료', _shim['line']])
+    except Exception as _e:
+        rows.append(['SHIM·정책기준선 만료', '점검실패:%s' % type(_e).__name__])
     stamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
     try:
         from tabulate import tabulate
@@ -816,6 +882,10 @@ if __name__ == '__main__':
         print('GIT_SNAPSHOT=%s' % git_snapshot_commit())
     except Exception as e:
         print('GIT_SNAPSHOT_ERR=%s' % type(e).__name__)
+    try:
+        print(shim_expiry_report()['line'])
+    except Exception as e:
+        print('SHIM_EXPIRY_ERR=%s' % type(e).__name__)
     try:
         ws = write_weekly_summary()
         print('WEEKLY_SUMMARY_ROWS=%d' % len(ws.get('rows', [])))

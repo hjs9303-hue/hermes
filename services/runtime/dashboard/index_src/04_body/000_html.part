@@ -1,0 +1,56 @@
+
+    <div class="container">
+        <!-- App Top Bar -->
+        <header class="app-topbar">
+            <div class="app-brand">
+                <div class="app-icon">H</div>
+                <div class="app-name">HERMES 2.0</div>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+                <button id="topbar-jobs-btn" class="badge" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; white-space: nowrap; flex-shrink: 0; transition: all 0.2s ease;" data-action="toggleJobsHistoryModal" title="최근 작업 알림판 열기" aria-label="작업 게시판 열기">
+                    <span id="topbar-jobs-label">작업 게시판</span>
+                    <span id="topbar-jobs-count" style="display: none; background: #2563eb; color: #fff; font-size: 0.72rem; padding: 1px 5px; border-radius: 9999px; font-weight: 700;">0</span>
+                </button>
+                <button id="topbar-bots-badge" class="badge status-ok" style="cursor: pointer; border: none; font-size: 0.75rem; padding: 4px 10px;" data-act="switchTab" data-arg="tab-ops" title="시스템 상태 · 자세한 내용은 운영 탭" aria-label="시스템 상태, 운영 탭 열기">시스템 정상</button>
+                <button id="ds-search-btn" class="badge" aria-label="검색" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; border-radius: 6px;" title="티켓·뉴스·투자 검색">검색</button>
+                <button id="theme-toggle-btn" class="badge" style="cursor: pointer; border: 1px solid rgba(255,255,255,0.15); background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 0.75rem; padding: 4px 8px; border-radius: 6px; transition: all 0.2s ease;" data-action="toggleTheme" title="화이트/다크 모드 전환">모드</button>
+                <div class="app-clock" id="server-time">연결 확인 중...</div>
+            </div>
+        </header>
+
+<!-- 261224-GEM23: 홈 1탭 모드 전환 (지우님 모드 | 아내분 모드) -->
+<section id="home-mode-bar" aria-label="홈 모드 전환">
+  <div class="hmb-seg" role="tablist" aria-label="홈 화면 모드">
+    <button type="button" class="hmb-btn" id="hmb-jiwoo" role="tab" aria-selected="true" data-home-mode="jiwoo">지우님 모드</button>
+    <button type="button" class="hmb-btn" id="hmb-wife" role="tab" aria-selected="false" data-home-mode="wife">아내분 모드</button>
+  </div>
+  <div class="hmb-hint" id="hmb-hint" aria-live="polite">투자·투자서재·시스템 카드부터</div>
+</section>
+
+        <!-- 261223-APP-006: 상단 1초 건강 신호등 (오늘 완료·진행중·대기·치명경보 4칸) -->
+        <div id="ops6bar" role="status" aria-label="1초 건강 신호등: 오늘 완료·진행중·대기·치명경보">
+            <div class="tl-grid">
+                <div class="tl-cell"><span class="tl-k">오늘 완료</span><b class="tl-v" id="o6-done-today">–</b></div>
+                <div class="tl-cell"><span class="tl-k">진행중</span><b class="tl-v" id="o6-doing">–</b></div>
+                <div class="tl-cell"><span class="tl-k">대기</span><b class="tl-v" id="o6-wait">–</b></div>
+                <div class="tl-cell tl-crit is-ok" id="o6-crit-cell"><span class="tl-k">치명경보</span><b class="tl-v" id="o6-crit">–</b></div>
+            </div>
+            <div class="tl-subbar">
+                <span class="tl-badge is-ok" id="o6-crit-badge">정상 · 치명경보 0건</span>
+                <span class="o6" id="o6-eta-wrap"><span class="o6-k">예상완료</span><b class="o6-v" id="o6-eta">–</b></span>
+                <span class="o6-conn" id="o6-conn">연결 중…</span>
+                <button id="team-chat-btn" type="button" aria-expanded="false" aria-label="팀 대화 열기" style="flex:0 0 auto;border:1px solid var(--border,#ddd);background:var(--card,#fff);color:var(--text,#111);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer">팀 대화</button>
+            </div>
+        </div>
+
+<!-- 261220-912 (keyring_4): 오늘 체감 변화 Top 3 + 원클릭 운영 5종 -->
+<section id="ops-quick" aria-label="오늘 체감 변화 Top 3 · 앱 검진">
+  <div id="impact-top3" class="oq-card">
+    <div class="oq-head"><b>오늘 체감 변화 Top 3</b><span id="oq-sub" class="oq-sub">최근 24시간 · 불러오는 중…</span></div>
+    <ol id="oq-top3-list" class="oq-list"><li class="oq-empty">불러오는 중…</li></ol>
+  </div>
+  <div class="oq-btnbar" role="group" aria-label="앱 검진">
+    <button type="button" class="oq-btn" data-oq-sub="qa-all">앱 검진</button>
+  </div>
+  <div id="oq-result" class="oq-result" aria-live="polite"></div>
+</section>

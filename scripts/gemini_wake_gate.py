@@ -97,6 +97,24 @@ def parse_frontmatter(text: str) -> dict:
     return meta
 
 
+def ready_blocked(meta: dict) -> bool:
+    """261225: ready:false라도 not_ready_reason·depends_on·status:split 등 진짜 차단 사유가 있으면 건너뛴다.
+    사유가 전혀 없는 고아 ready:false는 차단으로 오인하지 않는다(auto_queue_self_heal 정교화 기준).
+    """
+    if str(meta.get("ready") or "").strip().lower() not in ("false", "0", "no", "n"):
+        return False
+    deps = str(meta.get("depends_on") or "").strip()
+    other = any(str(meta.get(k) or "").strip() not in ("", "[]", "none", "null")
+                for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by",
+                          "decision_owner", "resume_after", "fail_reason"))
+    return (bool(str(meta.get("not_ready_reason") or "").strip())
+            or deps not in ("", "[]", "none", "null")
+            or str(meta.get("status") or "").strip().lower() == "split"
+            or other
+            or str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes", "y")
+            or str(meta.get("no_reclaim") or "").strip().lower() not in ("", "0", "false", "no", "n"))
+
+
 def parse_iso(value: str) -> float | None:
     raw = (value or "").strip().strip("\"'")
     if not raw:
@@ -181,8 +199,8 @@ def tickets_for(who: str, cache: dict) -> int:
             continue
         if meta.get("status", "대기") != "대기":
             continue
-        if str(meta.get("ready") or "").strip().lower() in ("false", "0", "no"):
-            continue  # 261217-142: ready=false 결정 존중
+        if ready_blocked(meta):
+            continue  # 261217-142: ready=false 결정 존중(261225: 고아 ready:false는 예외)
         resume = parse_iso(meta.get("resume_after", ""))
         if resume is not None and resume > now_ts:
             continue
@@ -324,8 +342,8 @@ def tickets_detail(who: str, cache: dict) -> list[dict]:
             cache[pth.name] = meta
         if meta.get("owner", "") not in (who, "any", "") or (meta.get("claimed_by") or "").strip() or meta.get("status", "대기") != "대기":
             continue
-        if str(meta.get("ready") or "").strip().lower() in ("false", "0", "no"):
-            continue  # 261217-142: ready=false 결정 존중
+        if ready_blocked(meta):
+            continue  # 261217-142: ready=false 결정 존중(261225: 고아 ready:false는 예외)
         resume = parse_iso(meta.get("resume_after", ""))
         if resume is not None and resume > now_ts:
             continue

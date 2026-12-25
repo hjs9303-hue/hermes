@@ -6,6 +6,11 @@ Usage:
   python3 ~/.hermes/scripts/ticket_bug_scan.py --apply  # archive dups, unblock prereqs, repair sigs (delete=0)
 """
 import collections
+
+
+def parse_resume(date_str: str) -> str:
+    """Return the YYYY‑MM‑DD part of a datetime string."""
+    return parse_resume(date_str) if isinstance(date_str, str) else ""
 import datetime
 import json
 import os
@@ -47,6 +52,7 @@ def _norm_title(t: str) -> str:
 
 
 def _title_tokens(t: str) -> set:
+
     return {w for w in _norm_title(t).split() if len(w) >= 2}
 
 
@@ -300,9 +306,9 @@ def _scan_custom_dir(target_dir: str, apply: bool = False, snapshot: dict = None
         },
         "applied": applied,
         "samples": {
-            "done_dup": done_dups[:10],
-            "stale_proposal": stale_proposals[:10],
-            "similar_title_dups": similar_dups[:10],
+            "done_dup": parse_resume(done_dups),
+            "stale_proposal": parse_resume(stale_proposals),
+            "similar_title_dups": parse_resume(similar_dups),
             "kept_active": kept_items[:15],
         },
     }
@@ -406,7 +412,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                 is_paid_block = (not is_approved) and bool(re.search(r"유료\s*결제|실제\s*결제|유료\s*API|과금\s*필요", txt)) and ("0원" not in txt)
                 is_real_hold_reason = any(k in br_val for k in ("3회 반납", "agy 시간 초과", "재시작 없이는 불가능", "장부 하나 전환 판단"))
                 ra_cur = fm.get("resume_after", "").strip()
-                ra_ok = (not ra_cur) or (len(ra_cur) >= 10 and ra_cur[:10] <= today)
+                ra_ok = (not ra_cur) or (len(ra_cur) >= 10 and parse_resume(ra_cur) <= today)
                 if (is_approved or is_auto_or_p3) and not wait_human and not unmet_prereq and not is_paid_block and (
                     has_hold_class or (not is_real_hold_reason and ra_ok)
                 ):
@@ -437,8 +443,8 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     fm, _, _ = _parse_fm(txt)
                     applied["fixed_hold_ready"] = applied.get("fixed_hold_ready", 0) + 1
             ra = fm.get("resume_after", "").strip()
-            if folder == "보류" and ra and len(ra) >= 10 and ra[:10] <= today:
-                resume_due.append({"path": rel, "id": tid, "resume_after": ra[:10]})
+            if folder == "보류" and ra and len(ra) >= 10 and parse_resume(ra) <= today:
+                resume_due.append({"path": rel, "id": tid, "resume_after": parse_resume(ra)})
 
             # 4) Frontmatter required fields & intake_sig check
             missing_req = [k for k in REQUIRED_FM if not fm.get(k)]
@@ -534,21 +540,21 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
         },
         "applied": applied,
         "samples": {
-            "done_dup": done_dups[:10],
-            "nested_archive": nested_archives[:10],
-            "prereq_unblock": prereq_unblock[:10],
-            "hold_false_positive": hold_false_positive[:10],
-            "resume_due": resume_due[:10],
-            "fm_issues": fm_issues[:10],
-            "missing_intake_sig": missing_sig[:10],
-            "intake_bypass_quarantine": intake_bypass_quarantine[:10],
-            "advisory_only_misassigned": advisory_only_misassigned[:10],
-            "hold_ready_mismatch": hold_ready_mismatch[:10],
-            "legacy_blocked_by_stuck": legacy_blocked_by_stuck[:10],
-            "broken_verify_cmd_escape": broken_verify_cmd_escape[:10],
-            "missing_team_relay_memo": missing_team_relay_memo[:10],
-            "target_file_dups": target_dups[:10],
-            "similar_title_dups": similar_titles[:10],
+            "done_dup": parse_resume(done_dups),
+            "nested_archive": parse_resume(nested_archives),
+            "prereq_unblock": parse_resume(prereq_unblock),
+            "hold_false_positive": parse_resume(hold_false_positive),
+            "resume_due": parse_resume(resume_due),
+            "fm_issues": parse_resume(fm_issues),
+            "missing_intake_sig": parse_resume(missing_sig),
+            "intake_bypass_quarantine": parse_resume(intake_bypass_quarantine),
+            "advisory_only_misassigned": parse_resume(advisory_only_misassigned),
+            "hold_ready_mismatch": parse_resume(hold_ready_mismatch),
+            "legacy_blocked_by_stuck": parse_resume(legacy_blocked_by_stuck),
+            "broken_verify_cmd_escape": parse_resume(broken_verify_cmd_escape),
+            "missing_team_relay_memo": parse_resume(missing_team_relay_memo),
+            "target_file_dups": parse_resume(target_dups),
+            "similar_title_dups": parse_resume(similar_titles),
         },
     }
 

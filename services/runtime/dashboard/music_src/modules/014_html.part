@@ -1,0 +1,21 @@
+
+</head>
+
+<body>
+<div class="app">
+  <div class="hdr">
+    <div class="brand">
+      <svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a3a44"/><stop offset="1" stop-color="#1b1b24"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#lg)"/><g fill="#fff"><ellipse cx="200" cy="356" rx="54" ry="40" transform="rotate(-18 200 356)"/><rect x="234" y="128" width="26" height="236" rx="13"/><path d="M260 128c62 6 98 34 110 86-34-30-68-46-110-48z"/><rect x="330" y="252" width="18" height="94" rx="9" opacity=".85"/><rect x="360" y="222" width="18" height="124" rx="9" opacity=".7"/><rect x="390" y="252" width="18" height="94" rx="9" opacity=".55"/></g></svg>
+      MuseWave
+    </div>
+    <span class="date-pill" id="todayPill"></span>
+    <button class="icon-btn" id="themeBtn">밝기</button>
+    <button class="icon-btn" id="setBtn">설정</button>
+  </div>
+  <form class="search-box" id="searchForm">
+    <input id="qInput" type="search" enterkeyhint="search" placeholder="노래·가수·영상 검색" autocomplete="off">
+    <button type="button" id="micBtn" class="mic-btn" data-act="voice-search" data-target="qInput" aria-label="음성 검색"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
+    <button type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>검색</button>
+  </form>
+  <div class="search-sugg" id="qSugg" hidden></div>
+  <div id="view"><div class="mw-splash" role="status" aria-label="Musewave"><div class="mw-splash-bg" id="mwSplashBg"></div><div class="mw-splash-in"><svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#191922"/><g fill="#fff"><ellipse cx="200" cy="356" rx="54" ry="40" transform="rotate(-18 200 356)"/><rect x="234" y="128" width="26" height="236" rx="13"/><path d="M260 128c62 6 98 34 110 86-34-30-68-46-110-48z"/></g></svg><strong>Musewave</strong></div></div>

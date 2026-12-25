@@ -1,0 +1,76 @@
+<script>
+/* muse2 player v15: 빈칸 접기 버튼, 다음 곡 표시 유지, 스와이프와 두 번 누르기 */
+(function(){
+  var _v15Tries=0; // 261220-MD2048A
+  function setup(){
+    var full=document.querySelector('.full');
+    if(!full){if(_v15Tries++<20)setTimeout(setup,500);return;} // 261220-MD2048A 늦은 재생판 재시도
+    if(full.dataset.mwV15)return;
+    full.dataset.mwV15='1';
+
+    /* 버튼 더 보기 빈칸에 접기 버튼 */
+    var box=document.getElementById('fTrayBox');
+    var tray=document.getElementById('fTray');
+    if(box&&tray&&!box.querySelector('.mw-tray-close')){
+      var close=document.createElement('button');
+      close.type='button';close.className='mw-tray-close';close.textContent='▴ 접기';
+      close.addEventListener('click',function(){tray.click()});
+      box.appendChild(close);
+    }
+
+    /* 이전·다음 곡 판: 내용이 있으면 정리 모드에서도 보이게 */
+    function pnSync(){
+      if(document.hidden)return; // 261220-MD2048A 숨긴 화면 타이머 쉼
+      var _box=document.getElementById('fTrayBox'),_tray=document.getElementById('fTray');
+      if(_box&&_tray&&!_box.querySelector('.mw-tray-close')){var _c=document.createElement('button');_c.type='button';_c.className='mw-tray-close';_c.textContent='▴ 접기';_c.addEventListener('click',function(){_tray.click()});_box.appendChild(_c);} // 261220-MD2048A 늦은 접기 버튼
+      var pn=document.getElementById('pnPanel'); // 261220-MD2048A 늦게 생긴 판도 다시 봐요
+      if(!pn)return;
+      var has=(document.getElementById('pnPrevTitle')||{}).textContent||
+              (document.getElementById('pnNextTitle')||{}).textContent;
+      if(pn.classList.contains('mw-pn-empty')===!!has)pn.classList.toggle('mw-pn-empty',!has); /* MUSIC-012 */
+      if(has&&pn.style.display!=='flex')pn.style.display='flex';
+    }
+    pnSync();setInterval(pnSync,1000);
+
+    /* 스와이프: 좌우 이전·다음 곡, 아래로 닫기, 위로 버튼 더 보기 */
+    var sx=0,sy=0,st=0,lastTap=0,lastX=0;
+    full.addEventListener('touchstart',function(e){
+      var t=e.touches[0];sx=t.clientX;sy=t.clientY;st=Date.now();
+    },{passive:true});
+    full.addEventListener('touchend',function(e){
+      if(!full.classList.contains('open'))return;
+      var t=e.changedTouches[0];
+      var dx=t.clientX-sx,dy=t.clientY-sy,dt=Date.now()-st;
+      var target=e.target;
+      var onControl=target.closest&&target.closest('button,input,.vol-vert,.f-traybox,.f-lyr-body');
+      if(dt<600&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.4){
+        var btn=document.getElementById(dx<0?'fNext':'fPrev');
+        if(btn)btn.click();
+        return;
+      }
+      if(!onControl&&dt<600&&Math.abs(dy)>80&&Math.abs(dy)>Math.abs(dx)*1.4){
+        if(dy>0){
+          if(full.classList.contains('tray-open')&&tray)tray.click();
+          else{var back=document.getElementById('fBack');if(back)back.click();}
+        }else if(tray&&!full.classList.contains('tray-open')){
+          tray.click();
+        }
+        return;
+      }
+      /* 앨범 사진 두 번 누르기: 왼쪽 15초 뒤로, 오른쪽 15초 앞으로 */
+      var art=document.getElementById('fArt');
+      if(art&&target.closest&&target.closest('#fArt')){
+        var now=Date.now();
+        if(now-lastTap<320&&Math.abs(t.clientX-lastX)<60){
+          var r=art.getBoundingClientRect();
+          var seek=document.getElementById(t.clientX<r.left+r.width/2?'fBack15':'fFwd15');
+          if(seek)seek.click();
+          lastTap=0;
+        }else{lastTap=now;lastX=t.clientX;}
+      }
+    },{passive:true});
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

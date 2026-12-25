@@ -118,8 +118,23 @@ def role_of(meta, fname=""):
 
 
 def gate_block(meta, now):
-    if str(meta.get("ready", "")).strip().lower() not in ("true", "1", "yes"):
-        return "ready 아님"
+    _rv = str(meta.get("ready", "")).strip().lower()
+    if _rv not in ("true", "1", "yes"):
+        # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 차단 사유로 보지 않는다
+        _legit = _rv not in ("false", "0", "no", "n")
+        if _rv in ("false", "0", "no", "n"):
+            _deps = str(meta.get("depends_on", "") or "").strip().strip('"')
+            _other = any(str(meta.get(k, "") or "").strip().strip('"') not in ("", "[]", "none", "null")
+                         for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by",
+                                   "decision_owner", "resume_after", "fail_reason"))
+            _legit = (bool(str(meta.get("not_ready_reason", "") or "").strip())
+                      or _deps not in ("", "[]", "none", "null")
+                      or str(meta.get("status", "") or "").strip().lower() == "split"
+                      or _other
+                      or str(meta.get("wait_human", "") or "").strip().lower() in ("1", "true", "yes", "y")
+                      or str(meta.get("no_reclaim", "") or "").strip().strip('"').lower() not in ("", "0", "false", "no", "n"))
+        if _legit:
+            return "ready 아님"
     if str(meta.get("status", "")).strip() in ("보류", "취소"):
         return "보류/취소 표시"
     for k in ("decision_owner", "blocked_by", "gate_reason",
@@ -364,7 +379,8 @@ def selftest():
     assert role_of({"title": "[음악앱] 가사 싱크"})[0] == "keyring"
     assert role_of({"title": "교번 메모 저장"})[0] == ""
     now = datetime.datetime.now()
-    assert gate_block({"ready": "false"}, now)
+    assert gate_block({"ready": "false", "not_ready_reason": "선행 대기"}, now)
+    assert not gate_block({"ready": "false"}, now)  # 261225: 사유 없는 고아 ready:false는 차단으로 보지 않는다
     assert gate_block({"ready": "true", "decision_owner": "총괄팀"}, now)
     assert not gate_block({"ready": "true"}, now)
     txt = fm_set('---\nowner: "any"\n---\n본문', "owner", "muse_4")

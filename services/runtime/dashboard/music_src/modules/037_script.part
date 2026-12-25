@@ -1,0 +1,51 @@
+<script>
+/* muse2 speed v16: 공유 버튼 무반응 고치기, 그림 늦게 불러오기, 다음 곡 미리 받기 */
+(function(){
+  function toastMsg(msg){
+    if(typeof window.toast==='function'){window.toast(msg);return;}
+    var t=document.createElement('div');
+    t.textContent=msg;
+    t.style.cssText='position:fixed;left:50%;bottom:110px;transform:translateX(-50%);'+
+      'background:rgba(20,20,24,.92);color:#fff;padding:10px 16px;border-radius:999px;'+
+      'font-size:13.5px;z-index:999;max-width:88vw;text-align:center';
+    document.body.appendChild(t);
+    setTimeout(function(){t.remove()},2200);
+  }
+  var _shareTries=0; // 261220-MD2048A
+  function setup(){
+    /* 공유: 공유 창이 안 뜨는 기기에서는 링크 복사로 답해요 */
+    var share=document.getElementById('fShare');
+    if(share&&!share.dataset.mwShare){
+      share.dataset.mwShare='1';
+      share.addEventListener('click',function(){
+        setTimeout(function(){
+          if(navigator.share)return;
+          var title=(document.getElementById('fTitle')||{}).textContent||'';
+          var text=title?title+' 듣는 중':'';
+          if(navigator.clipboard&&navigator.clipboard.writeText){
+            navigator.clipboard.writeText(text+' '+location.href).then(
+              function(){toastMsg('링크를 복사했어요')},
+              function(){toastMsg('공유를 열 수 없어요')});
+          }else toastMsg('공유를 열 수 없어요');
+        },60);
+      },true);
+    }
+    /* 목록 그림은 화면에 가까워질 때 불러와 버튼 반응을 가볍게 해요 */
+    var view=document.getElementById('view');
+    if(view&&!view.dataset.mwLazy){
+      view.dataset.mwLazy='1';
+      var mark=function(){
+        view.querySelectorAll('img:not([loading])').forEach(function(img){
+          img.loading='lazy';img.decoding='async';
+        });
+      };
+      mark();
+      new MutationObserver(function(){setTimeout(mark,80)})
+        .observe(view,{childList:true,subtree:true});
+    }
+    if((!share||!view)&&_shareTries++<20)setTimeout(setup,500); // 261220-MD2048A 늦은 공유·목록 재시도, 중복은 표시로 막아요
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

@@ -39,6 +39,9 @@ def _ensure(con):
         archived_at REAL)""")
     con.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_tickets_id ON tickets(id)")
+    # 261225-P1-QUEUE-TRANSITION-LOOP-FIX: transition 중복 검색용
+    con.execute("CREATE INDEX IF NOT EXISTS idx_events_kind_tid_detail "
+                "ON events(kind,ticket_id,detail)")
 
 
 def connect(db=DB_PATH):
@@ -52,6 +55,15 @@ def connect(db=DB_PATH):
     return con
 
 
+_FM_KNOWN = ("id", "title", "status", "owner", "priority", "prio", "created", "stage")
+
+
+def _h1_title(text):
+    """머리말에 title 이 없을 때 본문 첫 '# 제목' 을 쓴다."""
+    m = re.search(r'^#\s+(.+?)\s*$', text, re.M)
+    return m.group(1).strip() if m else ""
+
+
 def parse_meta(p):
     """앞머리 블록(최대 4개)을 합쳐 읽는다. 먼저 나온 값이 이긴다."""
     meta = {}
@@ -60,6 +72,14 @@ def parse_meta(p):
     except Exception:
         return meta
     pos = 0
+    # 261225-QDB-PROP-META: '제안 번호:' 안내 줄 뒤에 시작하는 머리말도 읽는다.
+    if not head.startswith("---"):
+        for mm in re.finditer(r'^---\s*$', head, re.M):
+            _e = head.find("\n---", mm.start() + 3)
+            _blk = head[mm.start() + 3:_e] if _e > 0 else ""
+            if any(re.match(r'^' + k + r'\s*:', _blk, re.M) for k in _FM_KNOWN):
+                pos = mm.start()
+                break
     for _ in range(4):
         if not head[pos:].startswith("---"):
             break
@@ -74,6 +94,9 @@ def parse_meta(p):
         pos = end + 4
         while pos < len(head) and head[pos] in "\r\n":
             pos += 1
+    if not (meta.get("title") or "").strip():
+        # 261225-QDB-PROP-META: 제안함 문서는 머리말 없이 '# 제목' 만 있다.
+        meta["title"] = _h1_title(head) or _stem(str(p))
     return meta
 
 
@@ -317,6 +340,8 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
     _ids = resolve_ids(_rels)
     rows = [_row(f, s, h, p, parse_meta(p), id_override=_ids.get(f"{f}/{h + '/' if h else ''}{p.name}", ""))
             for f, s, h, p in _ents]
+    # 261225-QDB-PROP-META 0원 검증: 제안함은 제목 없는 행이 0건이어야 한다.
+    assert not [r[0] for r in rows if r[2] == "제안함" and not (r[7] or "").strip()], "제안함 title 누락"
     con = connect(db)
     try:
         old = {r[0]: r for r in con.execute(
@@ -343,10 +368,11 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
             con.executemany(
                 "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             if changed:
-                con.execute(
-                    "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
-                    (time.time(), "sync", "",
-                     f"{len(rows)}건 적재 root={root} 유령아카이브={len(ghosts)}"))
+                _ev_d = f"{len(rows)}건 적재 root={root} 유령아카이브={len(ghosts)}"
+                if not _event_idem_dup(con, "sync", "", _ev_d):
+                    con.execute(
+                        "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
+                        (time.time(), "sync", "", _ev_d))
         try:
             _ad = autodep(root)
         except Exception:
@@ -354,6 +380,127 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
         return len(rows)
     finally:
         con.close()
+
+
+# 261225-P1-QUEUE-TRANSITION-LOOP-FIX: transition 이벤트 멱등 가드.
+# 같은 (ticket_id, kind='transition', detail) 이 반복 기록되면 1,596회 폭주 루프가 된다.
+# TRANS_LOOP_FIX_V1=0 이면 1초 롤백(예전처럼 모두 기록).
+def _trans_loop_fix_on():
+    return os.environ.get("TRANS_LOOP_FIX_V1", "1") != "0"
+
+
+def _is_dup_transition(con, tid, detail, folder=""):
+    """이미 같은 전이가 기록돼 있으면 True.
+    - 빈 ticket_id: 같은 detail 의 transition 이 한 번이라도 있으면 중복
+    - ticket_id 있음: 이 티켓의 직전 transition 이 같은 detail 이거나,
+      같은 id 가 이미 같은 폴더(상태)로 거울에 있으면 중복(중복 사본 파일이
+      번갈아 mirror 되는 A/B 루프까지 차단)
+    """
+    if not _trans_loop_fix_on():
+        return False
+    tid = (tid or "").strip()
+    if not tid:
+        return con.execute(
+            "SELECT 1 FROM events WHERE kind='transition' "
+            "AND (ticket_id='' OR ticket_id IS NULL) AND detail=? LIMIT 1",
+            (detail,)).fetchone() is not None
+    last = con.execute(
+        "SELECT detail FROM events WHERE kind='transition' AND ticket_id=? "
+        "ORDER BY seq DESC LIMIT 1", (tid,)).fetchone()
+    if last is not None and last[0] == detail:
+        return True
+    if folder:
+        row = con.execute(
+            "SELECT 1 FROM tickets WHERE id=? AND folder=? LIMIT 1",
+            (tid, folder)).fetchone()
+        if row is not None:
+            return True
+    # 같은 detail 이 이미 2번 이상 기록됐으면 A↔B 로 번갈아 되돌아오는 루프
+    # (예: 같은 id 의 중복 사본이 취소/와 완료/에 동시에 있어 번갈아 mirror).
+    # 정상적인 첫 전이·첫 반납은 기록되고, 3번째 반복부터 멈춘다.
+    cnt = con.execute(
+        "SELECT COUNT(*) FROM events WHERE kind='transition' "
+        "AND ticket_id=? AND detail=?", (tid, detail)).fetchone()[0]
+    if cnt >= 2:
+        return True
+    return False
+
+
+def _seen_transition(con, tid, detail):
+    """같은 (kind='transition', ticket_id, detail) 이 이미 한 번이라도 있었는지."""
+    if not _trans_loop_fix_on():
+        return False
+    if (tid or "").strip():
+        row = con.execute(
+            "SELECT 1 FROM events WHERE kind='transition' AND ticket_id=? AND detail=? LIMIT 1",
+            (tid, detail)).fetchone()
+    else:
+        row = con.execute(
+            "SELECT 1 FROM events WHERE kind='transition' "
+            "AND (ticket_id='' OR ticket_id IS NULL) AND detail=? LIMIT 1",
+            (detail,)).fetchone()
+    return row is not None
+
+
+
+
+# 261225-ADVICE17: 이벤트 멱등키 (ticket_id, stage, minute_bucket)
+# 같은 분(minute bucket) 안에 같은 (kind, ticket_id, detail) 이벤트가 또 들어오면 버린다.
+# 1초 롤백: EVENT_IDEM_V1=0.
+def _event_idem_on():
+    return os.environ.get("EVENT_IDEM_V1", "1") != "0"
+
+
+def event_idem_key(ticket_id, stage, ts=None, bucket_sec=60):
+    """이벤트 멱등키 — (ticket_id, stage, minute_bucket)."""
+    b = int(float(ts if ts is not None else time.time()) // bucket_sec)
+    return (str(ticket_id or "").strip(), str(stage or "").strip(), b)
+
+
+def _event_idem_dup(con, kind, ticket_id, detail, ts=None, bucket_sec=60):
+    """같은 분 버킷에 같은 (kind, ticket_id, detail) 이벤트가 이미 있으면 True."""
+    if not _event_idem_on():
+        return False
+    ts = float(ts if ts is not None else time.time())
+    lo = (int(ts // bucket_sec)) * bucket_sec
+    try:
+        row = con.execute(
+            "SELECT 1 FROM events WHERE kind=? AND ticket_id=? AND detail=? "
+            "AND ts>=? AND ts<? LIMIT 1",
+            (str(kind or ""), str(ticket_id or ""), str(detail or ""),
+             lo, lo + bucket_sec)).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+def selftest_event_idem():
+    """단위 체크: 같은 분 중복=True, 다음 분=False, 다른 티켓=False."""
+    import tempfile
+    fd, sp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    os.remove(sp)
+    con = connect(sp)
+    try:
+        t0 = 1798200000.0
+        pre = _event_idem_dup(con, "transition", "T1", "대기 → 진행중", t0)
+        con.execute("INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
+                    (t0, "transition", "T1", "대기 → 진행중"))
+        r1 = _event_idem_dup(con, "transition", "T1", "대기 → 진행중", t0 + 20)
+        r2 = _event_idem_dup(con, "transition", "T1", "대기 → 진행중", t0 + 61)
+        r3 = _event_idem_dup(con, "transition", "T2", "대기 → 진행중", t0 + 20)
+        kb = event_idem_key("T1", "transition", t0)[2] == int(t0 // 60)
+        ok = (pre is False and r1 is True and r2 is False and r3 is False and kb)
+        print(json.dumps({"same_minute_dup": r1, "next_minute": r2,
+                          "other_ticket": r3, "key_bucket_ok": kb, "ok": ok},
+                         ensure_ascii=False))
+        return ok
+    finally:
+        con.close()
+        try:
+            os.remove(sp)
+        except OSError:
+            pass
 
 
 def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
@@ -376,6 +523,10 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                 "FROM tickets WHERE filename=?", (rel,)).fetchone()
             same = bool(cur) and tuple(cur) == (new[0], new[1], new[2], new[3],
                                                 new[4], new[5], new[7])
+            detail = f"{folder} {rel}"
+            dup_evt = False
+            if not same:
+                dup_evt = _is_dup_transition(con, new[1], detail, folder)
             with con:
                 con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
                 if tid:
@@ -384,15 +535,15 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                 con.execute(
                     "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     new)
-                if not same:
+                if not same and not dup_evt:
                     # 직전 이벤트와 같은 내용·2초 이내면 중복으로 보고 남기지 않는다
                     last = con.execute(
                         "SELECT ts,kind,ticket_id,detail FROM events "
                         "ORDER BY seq DESC LIMIT 1").fetchone()
-                    detail = f"{folder} {rel}"
                     if not (last and last[1] == "transition"
                             and last[2] == new[1] and last[3] == detail
-                            and time.time() - float(last[0] or 0) <= 2):
+                            and time.time() - float(last[0] or 0) <= 2
+                            and not _event_idem_dup(con, "transition", new[1], detail)):
                         con.execute(
                             "INSERT INTO events(ts,kind,ticket_id,detail) "
                             "VALUES (?,?,?,?)",
@@ -419,13 +570,15 @@ def remove(rel_path, db=DB_PATH):
                 (rel,)).fetchone()
             if not cur:
                 return False
+            detail = f"제외 {rel}"
             with con:
                 con.execute("INSERT INTO ghost_archive VALUES (?,?,?,?,?)",
                             (time.time(), cur[0], cur[1], cur[2], cur[3]))
                 con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
-                con.execute(
-                    "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
-                    (time.time(), "transition", cur[1], f"제외 {rel}"))
+                if not _seen_transition(con, cur[1], detail) and not _event_idem_dup(con, "transition", cur[1], detail):
+                    con.execute(
+                        "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
+                        (time.time(), "transition", cur[1], detail))
             return True
         finally:
             con.close()
@@ -650,7 +803,7 @@ def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events", "guard", "autodep"])
+    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events", "guard", "autodep", "selftest-event-idem"])
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
     ap.add_argument("--db", default=str(DB_PATH))
     ap.add_argument("--apply", action="store_true",
@@ -666,6 +819,8 @@ def main():
         if a.cmd == "autodep":
             print(json.dumps(autodep(Path(a.root), dry_run=a.dry_run), ensure_ascii=False))
             return 0
+        if a.cmd == "selftest-event-idem":
+            return 0 if selftest_event_idem() else 1
         if a.cmd == "sync":
             n = sync(Path(a.root), Path(a.db))
             print(json.dumps({"synced": n, "counts": counts(Path(a.db))},

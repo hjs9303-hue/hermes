@@ -41,8 +41,8 @@ def counts_all(db_path: pathlib.Path | None = None) -> dict[str, int]:
 
 def count_status(status: str, root: pathlib.Path | None = None, db_path: pathlib.Path | None = None) -> int:
     c = counts_all(db_path)
-    if status in c:
-        return c[status]
+    if c:
+        return int(c.get(status, 0))
     r = pathlib.Path(root) if root else _default_root()
     sub = r / status
     if not sub.is_dir():

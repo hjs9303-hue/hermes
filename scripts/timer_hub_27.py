@@ -18,6 +18,10 @@ PER_JOB_TIMEOUT = {
     "hermes-4tb-backup": 1800,
     "nvme-nas-backup": 900,
     "restic-backup-share": 3600,
+    # 261225-DECISION-STALE2: 종목 1개 183초 실측(4종목 12분) → 60초로는 첫 종목 뒤 잘림
+    "invest-decision-refresh": 1200,
+    # 261225-P1-CHRONIC-5PACK-FIX: nas_index 증분 캐시(평소 <1초, 하루 첫 동기화 5~10초)
+    "study-index-build": 120,
 }
 
 GROUPS = {
@@ -33,6 +37,10 @@ GROUPS = {
     ],
     "invest_intraday": [
         "invest-1min-brief", "invest-decision-refresh", "inv-watchlist-sync",
+    ],
+    # 261225-DECISION-STALE2: 저녁·밤(15:50~08:30)에도 판단 파일이 새로워지게 시간대별 단독 실행
+    "invest_decision_night": [
+        "invest-decision-refresh",
     ],
     "invest_daily": [
         "invest-earnings-refresh", "inv-daily-guide", "inv-assetsx2-calendar",

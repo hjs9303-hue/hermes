@@ -41,6 +41,17 @@ THROTTLE_SERVICES = [
     "hermes-news-repair.timer",
 ]
 
+# 2026-12-25 pickle_4: core038/hub37 허브가 이미 같은 작업을 직접 돌리는 타이머와
+# intentional_stops.json 에 등록된 의도적 정지 타이머는 스로틀 stop/restore 토글에서 뺀다.
+# (허브 항목과 겹치는 타이머를 껐다 켜면 같은 일이 두 번 돌거나 복구가 되살린다)
+# 롤백: RESOURCE_MONITOR_DEDUP_FILTER=0
+INTENTIONAL_STOPS_FILE = Path("/home/fred9303/.hermes/intentional_stops.json")
+HUB_SCRIPT_PATHS = (
+    Path("/home/fred9303/.hermes/scripts/timer_hub_core038.py"),
+    Path("/home/fred9303/.hermes/scripts/timer_hub_37.py"),
+)
+HUB_COVERED_DEFAULT = ("hermes-news-repair", "hermes-compound-learning")
+
 # 스로틀 상태 파일
 THROTTLE_STATE_FILE = Path("/tmp/hermes_resource_throttle_state.json")
 
@@ -255,6 +266,52 @@ def save_throttle_state(state):
         pass
 
 
+def _hub_item_names():
+    """core038 ITEMS 키 · hub37 GROUPS 작업 이름을 AST로 읽어 모은다(부작용 없음)."""
+    import ast
+    names = set(HUB_COVERED_DEFAULT)
+    for fp in HUB_SCRIPT_PATHS:
+        try:
+            tree = ast.parse(fp.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
+                continue
+            tgts = [getattr(t, "id", "") for t in node.targets]
+            if "ITEMS" in tgts:
+                for k in node.value.keys:
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                        names.add(k.value)
+            elif "GROUPS" in tgts:
+                for v in node.value.values:
+                    if isinstance(v, (ast.List, ast.Tuple)):
+                        for el in v.elts:
+                            if isinstance(el, ast.Constant) and isinstance(el.value, str):
+                                names.add(el.value)
+    return names
+
+
+def excluded_throttle_services():
+    """스로틀(중지·복구)에서 빼야 할 타이머 → 사유. RESOURCE_MONITOR_DEDUP_FILTER=0 이면 빈 집합."""
+    if os.environ.get("RESOURCE_MONITOR_DEDUP_FILTER", "1").strip().lower() in ("0", "false", "off", "no"):
+        return {}
+    out = {}
+    try:
+        data = json.loads(INTENTIONAL_STOPS_FILE.read_text(encoding="utf-8"))
+        for t in (data.get("timers") or {}):
+            unit = t if str(t).endswith(".timer") else f"{t}.timer"
+            out[unit] = "intentional_stops"
+    except Exception:
+        pass
+    try:
+        for n in _hub_item_names():
+            out[n if n.endswith(".timer") else n + ".timer"] = "hub_covered"
+    except Exception:
+        pass
+    return out
+
+
 def throttle_services(reasons):
     """
     임계치 초과 시 비중요 크론 서비스를 일시중지.
@@ -296,8 +353,12 @@ def throttle_services(reasons):
         except Exception:
             pass
 
+    skipped = excluded_throttle_services()
     stopped = []
     for service in THROTTLE_SERVICES:
+        if service in skipped:
+            logger.info(f"스로틀 제외({skipped[service]}): {service}")
+            continue
         try:
             # 서비스 존재 여부 확인
             check = subprocess.run(
@@ -339,7 +400,13 @@ def unthrottle_services():
         return False
 
     restarted = []
+    skipped_any = []
+    excluded = excluded_throttle_services()
     for service in stopped:
+        if service in excluded:
+            skipped_any.append(service)
+            logger.info(f"스로틀 복구 제외({excluded[service]}): {service}")
+            continue
         try:
             subprocess.run(
                 ["systemctl", "--user", "start", service],
@@ -350,7 +417,7 @@ def unthrottle_services():
         except Exception as e:
             logger.error(f"스로틀 복구 실패 {service}: {e}")
 
-    if restarted:
+    if restarted or skipped_any:
         save_throttle_state({
             "throttled_services": [],
             "throttled_at": None,

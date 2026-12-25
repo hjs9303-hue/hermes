@@ -1,13 +1,24 @@
 #!/usr/bin/env python3
 # 261221 갈래C: 백업 실제 결과(성공/실패/건너뜀)를 읽어 보고, 용량 경고 포함, rc 확인
-import datetime, pathlib, re, shutil, subprocess, sys
+import datetime, gzip, pathlib, re, shutil, subprocess, sys
 HOME = pathlib.Path.home()
 def last_match(log, patterns):
     p = HOME / ".hermes/logs" / log
     lines = []
-    for cand in (pathlib.Path(str(p)+".1"), p):  # 261222 muse_4: 일일 회전으로 주간 잡 결과가 사라지지 않게
-        try: lines += cand.read_text(errors="ignore").splitlines()
-        except OSError: pass
+    # 261222 muse_4: 일일 회전으로 주간 잡 결과가 사라지지 않게
+    # 261225: .1.gz 로 압축된 회전본도 읽는다(offsite 주간 로그가 gz 로만 남아 '기록없음'이었다)
+    cands = sorted((HOME / ".hermes/logs").glob(p.name + ".*"),
+                   key=lambda x: x.name, reverse=True)  # 오래된 회전본(.2.gz) → .1 순
+    cands.append(p)  # 현재 로그가 가장 마지막
+    for cand in cands:
+        try:
+            if str(cand).endswith(".gz"):
+                with gzip.open(cand, "rt", errors="ignore") as fh:
+                    lines += fh.read().splitlines()
+            else:
+                lines += cand.read_text(errors="ignore").splitlines()
+        except OSError:
+            pass
     if not lines: return "기록없음"
     for l in reversed(lines):
         for pat, label in patterns:

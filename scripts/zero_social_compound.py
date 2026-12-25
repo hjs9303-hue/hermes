@@ -447,10 +447,21 @@ def _clean_naver_body(text: str) -> str:
 
 def _naver_html_to_text(html_text):
     import html as _h
-    txt = re.sub(r"<br\s*/?>", "\n", str(html_text or ""))
+    raw = str(html_text or "")
+    # 261225-P1-TOOLS-ENGINE-WIRE: trafilatura 본문 추출 1순위, 실패·과소 시 기존 정규식 폴백
+    try:
+        from zr_modules import tools_engine as _te
+        ext = _te.extract_main_text(raw)
+    except Exception:
+        ext = ""
+    txt = re.sub(r"<br\s*/?>", "\n", raw)
     txt = re.sub(r"</(p|div|li|tr)>", "\n", txt)
     txt = re.sub(r"<[^>]+>", "", txt)
-    return _clean_naver_body(_h.unescape(txt))
+    fallback = _clean_naver_body(_h.unescape(txt))
+    ext_clean = _clean_naver_body(ext) if ext else ""
+    if ext_clean and len(re.sub(r"\s+", "", ext_clean)) >= max(30, int(len(re.sub(r"\s+", "", fallback)) * 0.5)):
+        return ext_clean
+    return fallback
 
 
 def naver_crawl_collect():
@@ -649,9 +660,23 @@ def naver_crawl_collect():
     # 둘 다 실패한 카페 또는 전체 0건 실패 시 5-Why 1줄 기록 + 401 반복 카페 6시간 쿨다운
     failed_cids = [cid for cid, cnt in cafe_got.items() if cnt == 0 and cafe_errs.get(cid)]
     cooldown_sec = int(os.environ.get("NAVER_AUTH_COOLDOWN_SEC", "21600") or 21600)
+    _auth401_cids = []
     for fcid in failed_cids:
         if any("401" in e or "403" in e or "인증 실패" in e for e in cafe_errs.get(fcid, [])):
             cur.setdefault(fcid, {"page": 1, "seen": [], "backfill_done": False})["auth_blocked_until"] = time.time() + cooldown_sec
+            _auth401_cids.append(fcid)
+    if _auth401_cids:
+        # SKILL-TO-GATE STG-05: 401/403 만료 → 헛도는 재시도 대신 1회 중단(쿨다운) + 서킷브레이커 + Apprise 즉시 경보
+        try:
+            if "/home/fred9303/.hermes/scripts" not in sys.path:
+                sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+            from zr_modules import zr_apps as _za_auth
+            _za_auth.auth_circuit_alert(
+                "🔐 네이버 카페 세션 만료(401/403) — 수집 6시간 중단",
+                "카페 %s 수집이 인증 실패(401/403)로 %d분 중단됐어요. 쿠키를 갱신해 주세요." % (",".join(_auth401_cids[:3]), cooldown_sec // 60),
+                key="auth:naver_cookie_401", blocked_until=time.time() + cooldown_sec)
+        except Exception:
+            pass
     if failed_cids:
         try:
             NAVER_CURSOR.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")

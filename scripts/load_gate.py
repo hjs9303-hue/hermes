@@ -3,7 +3,18 @@
 import json
 import os
 import random
+import sys
 import time
+
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+try:
+    from kv_state import kv_get as _kv_get, kv_set as _kv_set
+except Exception:
+    _kv_get = None
+    _kv_set = None
 
 STATE = os.path.expanduser("~/.hermes/state/load_gate.json")
 LOAD_STATE_PATH = os.path.expanduser("~/.hermes/state/load_state.json")
@@ -85,18 +96,27 @@ def read_swap_total_pages():
 def _is_night_io_window(hhmm=None):
     if hhmm is None:
         hhmm = time.strftime("%H:%M")
-    return ("01:55" <= hhmm <= "04:10") or ("08:00" <= hhmm <= "09:55")
+    return ("01:55" <= hhmm <= "04:10")
+
+
+def _is_valid_load_payload(d):
+    return isinstance(d, dict) and bool(d) and "band" in d and "blocked" in d
 
 
 def _atomic_write(path, d):
+    if not _is_valid_load_payload(d):
+        sys.stderr.write(f"[load_gate] empty_or_invalid_payload_blocked: {path}\n")
+        return False
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = "%s.tmp.%d" % (path, os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
-    except Exception:
-        pass
+        return True
+    except Exception as exc:
+        sys.stderr.write(f"[load_gate] write_failed({path}): {exc}\n")
+        return False
 
 
 def _read_json(path):
@@ -106,6 +126,31 @@ def _read_json(path):
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
+
+
+def _read_state_compat(kv_key, json_path):
+    if _kv_get is not None:
+        try:
+            val = _kv_get(kv_key, default=None, fallback_json_path=json_path)
+            if isinstance(val, dict):
+                return val
+        except Exception as exc:
+            sys.stderr.write(f"[load_gate] kv_get_failed({kv_key}): {exc}\n")
+    return _read_json(json_path)
+
+
+def _write_state_compat(kv_key, json_path, payload):
+    if not _is_valid_load_payload(payload):
+        sys.stderr.write(f"[load_gate] empty_or_invalid_payload_blocked: {kv_key}\n")
+        return False
+    kv_ok = False
+    if _kv_set is not None:
+        try:
+            kv_ok = bool(_kv_set(kv_key, payload))
+        except Exception as exc:
+            sys.stderr.write(f"[load_gate] kv_set_failed({kv_key}): {exc}\n")
+    json_ok = _atomic_write(json_path, payload)
+    return kv_ok or json_ok
 
 
 def decide(load1, d_count, blocked):
@@ -124,7 +169,7 @@ def decide_band(load1, d_count, iowait_pct=0.0, prev_band="NORMAL", hhmm=None, s
     mem_low = mem_available_mb is not None and float(mem_available_mb) < MEM_AVAILABLE_LOW_MB
     swap_high = float(swap_rate_per_s or 0.0) > SWAP_RATE_HIGH
     pressure = mem_low and swap_high
-    _nio_hit = (d_count >= 2) if os.environ.get('LOAD_GATE_RELAX_V1', '1') == '0' else ((d_count >= 4) or (d_count >= 2 and load1 >= 6.0))
+    _nio_hit = (d_count >= 2) if os.environ.get('LOAD_GATE_RELAX_V1', '1') == '0' else ((d_count >= 4) or (d_count >= 2 and load1 >= LOAD_HIGH))  # 261225 LEGACY-RELIC: 정본
     if _is_night_io_window(hhmm) and _nio_hit:
         return "NIGHT_IO", True, "night_io_window"
     if (load1 >= 10.5 or d_count >= 5) if os.environ.get('LOAD_GATE_RELAX_V1', '1') == '0' else (load1 >= 15.0 or d_count >= 6):
@@ -169,9 +214,9 @@ def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhm
         iowait_pct = read_iowait_pct()
 
     now_ts = float(now_ts) if now_ts is not None else time.time()
-    prev_ls = _read_json(LOAD_STATE_PATH)
+    prev_ls = _read_state_compat("load:state", LOAD_STATE_PATH)
     prev_band = str(prev_ls.get("band") or "NORMAL")
-    prev_blocked = bool(_read_json(STATE).get("blocked"))
+    prev_blocked = bool(_read_state_compat("load:gate", STATE).get("blocked"))
     if mem_available_mb is None:
         mem_available_mb = read_mem_available_mb()
     swap_total = read_swap_total_pages()
@@ -234,8 +279,8 @@ def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhm
         "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now_ts)),
     }
     if persist:
-        _atomic_write(LOAD_STATE_PATH, out)
-        _atomic_write(STATE, out)
+        _write_state_compat("load:state", LOAD_STATE_PATH, out)
+        _write_state_compat("load:gate", STATE, out)
     return out
 
 

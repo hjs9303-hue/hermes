@@ -15,10 +15,34 @@ def show(unit):
         capture_output=True, text=True, timeout=60).stdout
     d = dict(l.split("=",1) for l in out.splitlines() if "=" in l)
     return d
+STAMP_DIR = pathlib.Path.home() / ".hermes/state/backup_orchestrator_done"
+
+def _stamp_path(unit):
+    return STAMP_DIR / (unit + ".date")
+
 def ok_today(unit):
-    d = show(unit)
+    # 261225 keyring1: 이 유닛들은 InactiveEnterTimestamp 가 빈 문자열이라
+    # systemd 시각으로는 "오늘 성공"을 영영 못 알아봤다 → 같은 날 8개 유닛을
+    # 재실행(05:30·07:00 cron)해 51GB 적체. 성공하면 날짜 스탬프를 남기고,
+    # 스탬프가 오늘이면 이미 끝난 것으로 본다.
     today = time.strftime("%a %Y-%m-%d")
-    return d.get("Result") == "success" and today in d.get("InactiveEnterTimestamp","")
+    sp = _stamp_path(unit)
+    try:
+        if sp.exists() and sp.read_text(encoding="utf-8").strip() == today:
+            return True
+    except Exception:
+        pass
+    d = show(unit)
+    if d.get("Result") == "success" and today in d.get("InactiveEnterTimestamp",""):
+        return True
+    return False
+
+def mark_done_today(unit):
+    try:
+        STAMP_DIR.mkdir(parents=True, exist_ok=True)
+        _stamp_path(unit).write_text(time.strftime("%a %Y-%m-%d"), encoding="utf-8")
+    except Exception:
+        pass
 def main():
     _bk_lf = _acquire_backup_flock()
     units = list(UNITS)
@@ -36,6 +60,7 @@ def main():
                            capture_output=True, text=True, timeout=7500)
         d = show(unit)
         if d.get("Result") == "success":
+            mark_done_today(unit)
             log(f"done {unit} rc={r.returncode} Result=success")
         elif str(d.get("ExecMainStatus", "")) == "75" and os.environ.get("BACKUP_MOD9_V1", "1") != "0":
             log(f"skip_lock(75) {unit} rc={r.returncode} Result={d.get('Result')} (잠금 대기 초과 — 오탐 경보 제외)")

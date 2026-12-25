@@ -221,6 +221,393 @@ def run_merge(folder_name: str, apply: bool) -> int:
     return merged_cnt
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# 84탄-A (2026-12-25): depends_on 자동 해제(10) · 7일 P2 소묶음 압축(5)
+#   롤백: ADAPTIVE_GUARD_V1=0 (1초 즉시 레거시)
+# ══════════════════════════════════════════════════════════════════════════════
+def _aa_on():
+    import os
+    return os.environ.get("ADAPTIVE_GUARD_V1", os.environ.get("ENABLE_DYNAMIC_3TRACK", "1")) != "0"
+
+
+def _dep_id_list(raw):
+    return re.findall(r"\d{6}(?:-[A-Za-z0-9]+)+", str(raw or ""))
+
+
+def _closed_ids(root=None):
+    """완료/·취소/·아카이브에 있는 티켓 id 집합."""
+    root = Path(root or Q_ROOT)
+    ids = set()
+    for sub in ("완료", "취소", "아카이브", "아카이브_통합됨", "_archive_261225_cleanup", "_archive_dup_261225", "_archive_stale_261225", "아카이브_보류정리", "완료_아카이브", "_아카이브"):
+        d = root / sub
+        if not d.is_dir():
+            continue
+        for p in d.rglob("*.md"):
+            if ".bak" in p.name or p.name.startswith("."):
+                continue
+            m = re.match(r"^(?:auto_)?([0-9]{6}(?:-[0-9A-Za-z]+)+)_", p.name)
+            if m:
+                ids.add(m.group(1).upper())
+            else:
+                mm = re.search(r'^id:\s*"?([0-9A-Za-z_\-]+)"?\s*$', p.read_text(encoding="utf-8", errors="ignore")[:600], re.MULTILINE)
+                if mm:
+                    ids.add(mm.group(1).upper())
+    return ids
+
+
+def release_ready_depends_on(root=None, dry=False):
+    """depends_on 해제(10): 선행이 완료/·아카이브에 있으면 자동 해제 + ready: true."""
+    root = Path(root or Q_ROOT)
+    if not _aa_on():
+        return []
+    done = _closed_ids(root)
+    out = []
+    wd = root / "대기"
+    if not wd.is_dir():
+        return out
+    for p in sorted(wd.glob("*.md")):
+        if ".bak" in p.name or p.name.startswith("."):
+            continue
+        try:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        m = re.search(r'^depends_on:\s*(.*)$', txt[:8000], re.MULTILINE)
+        if not m:
+            continue
+        deps = _dep_id_list(m.group(1))
+        if not deps:
+            continue
+        remain = [d for d in deps if d.upper() not in done]
+        if len(remain) == len(deps):
+            continue
+        tid = (re.search(r'^id:\s*"?([^"\n]+)"?', txt[:8000], re.MULTILINE) or [None, p.stem])[1]
+        out.append(str(tid))
+        if dry:
+            continue
+        new_val = '"' + ", ".join(remain) + '"' if remain else '""'
+        new_txt = re.sub(r'^depends_on:.*$', 'depends_on: ' + new_val, txt, count=1, flags=re.MULTILINE)
+        if re.search(r'^ready:', new_txt[:8000], re.MULTILINE):
+            new_txt = re.sub(r'^ready:.*$', 'ready: "true"', new_txt, count=1, flags=re.MULTILINE)
+        else:
+            new_txt = new_txt.replace("\n---", '\nready: "true"\n---', 1)
+        gone = [d for d in deps if d not in remain]
+        new_txt = new_txt.rstrip() + f"\n- {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')} ticket_dedup_merge: 선행 완료({', '.join(gone)}) → depends_on 자동 해제 + ready: true\n"
+        try:
+            p.write_text(new_txt, encoding="utf-8")
+        except OSError:
+            pass
+    return out
+
+
+def _reverse_dep_ids(root):
+    """대기·진행중·보조·보류 티켓이 depends_on/waiting_for 로 가리키는 id 집합(압축 제외 판정)."""
+    root = Path(root or Q_ROOT)
+    refs = set()
+    for sub in ("대기", "보조", "보류", "제안함"):
+        d = root / sub
+        if not d.is_dir():
+            continue
+        for p in d.glob("*.md"):
+            if ".bak" in p.name or p.name.startswith("."):
+                continue
+            try:
+                head = p.read_text(encoding="utf-8", errors="ignore")[:8000]
+            except OSError:
+                continue
+            for ln in head.splitlines()[:80]:
+                if ln.startswith(("depends_on:", "waiting_for:")):
+                    refs.update(x.upper() for x in _dep_id_list(ln))
+    pd = root / "진행중"
+    if pd.is_dir():
+        for p in pd.rglob("*.md"):
+            if ".bak" in p.name:
+                continue
+            try:
+                head = p.read_text(encoding="utf-8", errors="ignore")[:8000]
+            except OSError:
+                continue
+            for ln in head.splitlines()[:80]:
+                if ln.startswith(("depends_on:", "waiting_for:")):
+                    refs.update(x.upper() for x in _dep_id_list(ln))
+    return refs
+
+
+def _ticket_age_days(p, meta):
+    """created(KST ISO) 기준 경과일. 파싱 실패/미래/비정상은 mtime 으로 보수 보정."""
+    now = datetime.now().astimezone()
+    raw = str(meta.get("created") or "").strip()
+    dt = None
+    if raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=now.tzinfo)
+        except Exception:
+            dt = None
+    if dt is None or dt > now or (now - dt).days > 3650:
+        dt = datetime.fromtimestamp(p.stat().st_mtime).astimezone()
+    return max(0, (now - dt).days)
+
+
+def compress_old_p2(root=None, dry=False, days=7, limit=20):
+    """7일 P2 압축(5): 역방향 depends_on 참조 0건인 7일 묵은 P2만 소묶음 1장으로 압축(무삭제 이동)."""
+    root = Path(root or Q_ROOT)
+    out = {"candidates": [], "bundle": "", "moved": 0}
+    if not _aa_on():
+        return out
+    wd = root / "대기"
+    if not wd.is_dir():
+        return out
+    rev = _reverse_dep_ids(root)
+    cands = []
+    for p in sorted(wd.glob("*.md")):
+        if ".bak" in p.name or p.name.startswith("."):
+            continue
+        try:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        meta = _meta(txt)
+        tid = str(meta.get("id") or p.stem.split("_", 1)[0])
+        prio_raw = str(meta.get("priority") or meta.get("prio") or "2").strip()
+        try:
+            prio = int(re.sub(r"\D", "", prio_raw) or "2")
+        except ValueError:
+            prio = 2
+        if prio != 2:
+            continue
+        if tid.upper() in rev:
+            continue
+        if _ticket_age_days(p, meta) < int(days):
+            continue
+        if str(meta.get("resume_after") or "").strip()[:10] > datetime.now().strftime("%Y-%m-%d"):
+            continue
+        cands.append((p, tid, meta.get("title") or p.stem))
+        if len(cands) >= int(limit):
+            break
+    out["candidates"] = [c[1] for c in cands]
+    if len(cands) < 2:
+        return out
+    stamp = datetime.now().strftime("%Y%m%d")
+    adir = root / "_아카이브" / ("P2_소묶음_" + stamp)
+    seq = 1
+    while (wd / ("%s-P2-BUNDLE-%d.md" % (datetime.now().strftime("%y%m%d"), seq))).exists():
+        seq += 1
+    bid = "%s-P2-BUNDLE-%d" % (datetime.now().strftime("%y%m%d"), seq)
+    out["bundle"] = bid
+    if dry:
+        return out
+    adir.mkdir(parents=True, exist_ok=True)
+    lines = ["---", f'id: "{bid}"', f'title: "[P2 소묶음] 7일 묵은 P2 {len(cands)}건 압축"',
+             'owner: "any"', "priority: 2", 'priority_raw: "P2"', 'status: "대기"',
+             f'created: "{datetime.now().astimezone().isoformat(timespec="seconds")}"', 'ready: "true"',
+             'stage: "선작업"', 'recipe: "custom"', 'verify_cmd: "true"', "verify_level: 1",
+             'tier: "normal"', 'source: "p2_compress"',
+             'dod: "묶인 7일 P2 항목 처리/폐기 판정"', "---", "",
+             f"# [P2 소묶음] 7일 묵은 P2 {len(cands)}건 압축", "",
+             "## 압축된 항목 (원본은 _아카이브에 무삭제 보관)", ""]
+    for p, tid, title in cands:
+        lines.append(f"- [ ] `{tid}` {title}")
+    lines += ["", "## 완료 기록 양식", "- 원인: ", "- 과정: ", "- 결과: ", "- 검증(방법·증거 자리): ", "- 교훈/실패 모양: ",
+              "", "## 진행 기록", f"- {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')} ticket_dedup_merge: 7일 P2 소묶음 압축({len(cands)}건)", ""]
+    try:
+        (wd / (bid + ".md")).write_text("\n".join(lines), encoding="utf-8")
+        for p, _tid, _t in cands:
+            dst = adir / p.name
+            if dst.exists():
+                dst = adir / (p.stem + ".dup" + p.suffix)
+            p.rename(dst)
+            out["moved"] += 1
+    except OSError:
+        pass
+    return out
+
+
+
+# ==== 261225-P1-DEDUP-BATCH-MERGE: 같은 target_file P2 자동 소묶음(2~3건) 병합 ====
+import os
+
+BATCH_ON = os.getenv("DEDUP_BATCH_MERGE", "1") == "1"  # ENV=0 1초 롤백
+ADD_RE = re.compile(r"(추가|신규|생성|도입|\badd\b|\bcreate\b)", re.IGNORECASE)
+DEL_RE = re.compile(r"(제거|삭제|폐기|정리|\bremove\b|\bdelete\b|\bdrop\b)", re.IGNORECASE)
+ARCHIVE_MERGED_DIR = Q_ROOT / "_archive" / "merged"
+LOCK_LIST = Path.home() / ".hermes/protected_core_hashes.json"
+
+
+def _locked_names():
+    try:
+        d = json.loads(LOCK_LIST.read_text(encoding="utf-8"))
+        return {Path(str(k)).name for k in d}
+    except Exception:
+        return set()
+
+
+def _domain_of(path_str):
+    s2 = (path_str or "").lower()
+    for dom in ("study", "shift", "music", "invest", "mealie", "health", "collab", "work", "chart"):
+        if dom in s2:
+            return dom
+    return "infra"
+
+
+def _layer_of(path_str):
+    s2 = (path_str or "").lower()
+    if s2.endswith(".css"):
+        return "ui_css"
+    if s2.endswith(".html"):
+        return "ui_html"
+    if s2.endswith(".js"):
+        return "ui_js"
+    if s2.endswith((".sql", ".db")):
+        return "db"
+    if s2.endswith(".md"):
+        return "docs"
+    if "test" in s2 or "qa" in s2 or "scan" in s2:
+        return "test"
+    if s2.endswith(".py"):
+        return "api"
+    return "other"
+
+
+def can_merge_group(items, locked):
+    """Q2 안전 경계: P2·ready·대기·단일 target_file·같은 도메인/레이어·상반동사 0·verify_cmd 있음."""
+    if not BATCH_ON:
+        return False, "disabled_by_env"
+    if not (2 <= len(items) <= 3):
+        return False, "group_size_out_of_bounds"
+    targets = {(it["meta"].get("target_file") or "").strip() for it in items}
+    if "" in targets or len(targets) != 1:
+        return False, "missing_or_mismatch_target"
+    target = next(iter(targets))
+    if "," in target or " " in target:
+        return False, "multi_target"
+    if Path(target).name in locked:
+        return False, "core_locked"
+    for it in items:
+        m = it["meta"]
+        if str(m.get("priority", "")).upper() != "P2":
+            return False, "priority_mismatch"
+        if str(m.get("ready", "")).lower() != "true":
+            return False, "ready_mismatch"
+        if str(m.get("status", "")) not in ("대기", "wait"):
+            return False, "status_mismatch"
+        if str(m.get("no_remerge", "")).lower() == "true":
+            return False, "no_remerge"
+        if not (m.get("verify_cmd") or "").strip():
+            return False, "verify_cmd_missing"
+    if len({it["domain"] for it in items}) != 1:
+        return False, "domain_mismatch"
+    if len({it["layer"] for it in items}) != 1:
+        return False, "layer_mismatch"
+    blob = "\n".join((it["title"] or "") + " " + (it["body_head"] or "") for it in items)
+    if ADD_RE.search(blob) and DEL_RE.search(blob):
+        return False, "conflicting_verb_add_vs_del"
+    return True, "safe_to_merge"
+
+
+def synthesize_verify_cmd(items, batch_id):
+    parts = [f'FAIL=0; LOG=/tmp/verify_{batch_id}.log; : > "$LOG"']
+    for it in items:
+        cmd = (it["meta"].get("verify_cmd") or "").strip()
+        parts.append(f'( {cmd} ) >>"$LOG" 2>&1; rc=$?; echo "[{it["id"]}] rc=$rc" >>"$LOG"; [ $rc -eq 0 ] || FAIL=1')
+    parts.append('cat "$LOG"; exit $FAIL')
+    return " ; ".join(parts)
+
+
+def find_target_groups(target_dir):
+    buckets = {}
+    if not target_dir.is_dir():
+        return []
+    for p in sorted(target_dir.glob("*.md")):
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        m = _meta(txt)
+        tf = (m.get("target_file") or "").strip()
+        if not tf:
+            continue
+        body = txt.split("---", 2)[-1] if txt.startswith("---") else txt
+        buckets.setdefault(tf, []).append({
+            "path": p, "id": m.get("id") or p.stem, "title": m.get("title") or p.stem,
+            "meta": m, "text": txt, "body_head": body[:1200],
+            "domain": _domain_of(tf), "layer": _layer_of(tf),
+        })
+    return [v for v in buckets.values() if len(v) >= 2]
+
+
+def run_batch_merge(folder_name, apply):
+    if not BATCH_ON:
+        print("BATCH_MERGE_DISABLED (DEDUP_BATCH_MERGE=0)")
+        return 0
+    tdir = Q_ROOT / folder_name
+    locked = _locked_names()
+    groups = find_target_groups(tdir)
+    print(f"[BATCH {folder_name}] TARGET_GROUPS: {len(groups)}")
+    merged_groups = 0
+    now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+09:00")
+    day = datetime.now().strftime("%Y%m%d")
+    for grp in groups:
+        grp = sorted(grp, key=lambda x: x["id"])[:3]
+        ok, why = can_merge_group(grp, locked)
+        tf = grp[0]["meta"].get("target_file", "")
+        ids = ",".join(x["id"] for x in grp)
+        if not ok:
+            print(f"  - 차단 {why}: target={tf} ids={ids}")
+            continue
+        batch_id = f"{day}-BATCH-{abs(hash(ids)) % 1000000:06d}"
+        print(f"  * 병합가능 target={tf} ids={ids} -> {batch_id}")
+        if not apply:
+            continue
+        bdir = ARCHIVE_MERGED_DIR / batch_id
+        bdir.mkdir(parents=True, exist_ok=True)
+        for it in grp:
+            (bdir / it["path"].name).write_text(
+                it["text"].rstrip() + f"\n\n<!-- merged_into: {batch_id} ({now}) ticket_dedup_merge batch -->\n",
+                encoding="utf-8")
+            it["path"].unlink()
+        vcmd = synthesize_verify_cmd(grp, batch_id).replace('"', "'")
+        dod = " / ".join(f"[{it['id']}] {it['meta'].get('dod', '')}".strip() for it in grp)
+        checklist = "\n".join(f"- [ ] `{it['id']}`: {it['title']}" for it in grp)
+        dod_s = dod.replace('"', "'")
+        batch_txt = (
+            "---\nprio: 2\n"
+            f'id: "{batch_id}"\nowner: "any"\npriority: P2\nstatus: "대기"\n'
+            f'title: "[자동소묶음] {Path(tf).name} P2 {len(grp)}건 병합"\n'
+            'source: "ticket_dedup_merge_batch"\nintake_sig: queue_board_add\nsource_entry: queue_board\n'
+            f'ready: "true"\ntarget_file: "{tf}"\nfiles: "{tf}"\nverify_cmd: "{vcmd}"\n'
+            'verify_source: "합성"\nverify_level: 2\n'
+            f'dod: "{dod_s}"\nbatch_of: "{ids}"\ndomain: "{grp[0]["domain"]}"\n'
+            f'layer: "{grp[0]["layer"]}"\ncreated: "{now}"\n---\n'
+            f"# [자동소묶음] {Path(tf).name} P2 {len(grp)}건 병합\n\n"
+            f"같은 target_file(`{tf}`)의 P2 티켓 {len(grp)}건을 ticket_dedup_merge 가 한 묶음으로 합쳤습니다. "
+            f"원본은 `_archive/merged/{batch_id}/` 에 무삭제 보관(merged_into 기록).\n\n"
+            f"## 합친 항목\n{checklist}\n\n## 합성 verify_cmd\n`{vcmd}`\n"
+        )
+        (tdir / f"{batch_id}.md").write_text(batch_txt, encoding="utf-8")
+        try:
+            import queue_db as _qdb
+            _qdb.sync()
+        except Exception as _e:  # noqa: BLE001
+            print("  (queue_db sync skip:", type(_e).__name__, ")")
+        merged_groups += 1
+    print(f"[BATCH {folder_name}] MERGED_GROUPS: {merged_groups}")
+    return merged_groups
+
+
+def batch_selftest():
+    assert can_merge_group([], set()) == (False, "group_size_out_of_bounds")
+    a = {"id": "A", "title": "추가 테스트", "meta": {"priority": "P2", "ready": "true", "status": "대기",
+         "target_file": "x.py", "verify_cmd": "true"}, "domain": "infra", "layer": "api", "body_head": ""}
+    b = dict(a, id="B", title="추가 테스트2")
+    assert can_merge_group([a, b], set()) == (True, "safe_to_merge")
+    assert can_merge_group([a, dict(b, title="제거 테스트")], set())[1] == "conflicting_verb_add_vs_del"
+    assert can_merge_group([a, dict(b, meta=dict(b["meta"], verify_cmd=""))], set())[1] == "verify_cmd_missing"
+    assert can_merge_group([a, dict(b, layer="ui_css")], set())[1] == "layer_mismatch"
+    assert can_merge_group([a, dict(b, meta=dict(b["meta"], no_remerge="true"))], set())[1] == "no_remerge"
+    vc = synthesize_verify_cmd([a, b], "T1")
+    assert "rc=$?" in vc and "exit $FAIL" in vc
+    print("BATCH_SELFTEST_OK")
+
+
 def selftest():
     r1 = gate_or_append("없는테스트파일제목XYZ", files="__nonexistent__.py", cluster_key="__selftest_ck__")
     assert r1["merged"] is False
@@ -238,9 +625,25 @@ if __name__ == "__main__":
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--release-deps", action="store_true", dest="release_deps")
+    ap.add_argument("--compress-p2", action="store_true", dest="compress_p2")
+    ap.add_argument("--dry-run", action="store_true", dest="dry_run")
+    ap.add_argument("--batch-merge", action="store_true", dest="batch_merge")
+    ap.add_argument("--batch-selftest", action="store_true", dest="batch_selftest")
     args = ap.parse_args()
-    if args.selftest:
+    if getattr(args, 'batch_selftest', False):
+        batch_selftest()
+    elif getattr(args, 'batch_merge', False):
+        run_batch_merge(args.dir, apply=bool(args.apply))
+    elif args.selftest:
         selftest()
+    elif args.release_deps or args.compress_p2:
+        if args.release_deps:
+            _rel = release_ready_depends_on(dry=args.dry_run)
+            print("RELEASED_DEPS:", len(_rel), _rel[:10])
+        if args.compress_p2:
+            _cmp = compress_old_p2(dry=args.dry_run)
+            print("COMPRESS_P2:", json.dumps(_cmp, ensure_ascii=False)[:400])
     elif args.all:
         tot = sum(run_merge(d, args.apply) for d in ("대기", "제안함", "보류"))
         print(f"ALL_MERGED: {tot}")

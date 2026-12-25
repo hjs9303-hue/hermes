@@ -66,6 +66,22 @@ def parse_meta(txt):
     return meta
 
 
+def _ready_false_legit(meta):
+    """261225: ready:false라도 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 있어야 진짜 차단.
+    사유가 전혀 없는 고아 ready:false는 차단으로 보지 않는다.
+    """
+    deps = str(meta.get("depends_on") or "").strip()
+    other = any(str(meta.get(k) or "").strip() not in ("", "[]", "none", "null")
+                for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by",
+                          "decision_owner", "resume_after", "fail_reason"))
+    return (bool(str(meta.get("not_ready_reason") or "").strip())
+            or deps not in ("", "[]", "none", "null")
+            or str(meta.get("status") or "").strip().lower() == "split"
+            or other
+            or str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes", "y")
+            or str(meta.get("no_reclaim") or "").strip().lower() not in ("", "0", "false", "no", "n"))
+
+
 def norm_title(title):
     """제목 정규화. 예전 48자 절단은 앞부분만 같은 QA 티켓을 중복으로
     오탐해서, 전체 제목을 쓴다."""
@@ -95,7 +111,7 @@ def quadrant(meta, title, today):
     resume = meta.get("resume_after", "")[:10]
     future = bool(re.match(r"\d{4}-\d{2}-\d{2}", resume)) and resume > today
     blocked = bool(meta.get("blocked_by") or meta.get("waiting_for")) or \
-        meta.get("ready", "").lower() == "false"
+        (meta.get("ready", "").lower() == "false" and _ready_false_legit(meta))
     urgent = pri == 0 or any(w in title for w in URGENT_WORDS)
     important = pri <= 1 or meta.get("size") in ("중간", "큼")
     if urgent and important and not future:

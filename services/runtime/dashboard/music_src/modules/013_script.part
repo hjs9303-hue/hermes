@@ -1,0 +1,14 @@
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  setTimeout(() => {
+    const h = Array.from(document.querySelectorAll('*')).find(e => e.textContent && e.textContent.includes('좋아하는 분위기나 아티스트') && e.children.length <= 2);
+    if (h) {
+      let box = h.parentElement;
+      for (let i = 0; i < 3 && box && box !== document.body; i++) {
+        if (box.offsetWidth > 260 && box.offsetHeight > 200) { box.style.background = '#141720'; box.style.opacity = '1'; break; }
+        box = box.parentElement;
+      }
+    }
+  }, 150);
+});
+</script>

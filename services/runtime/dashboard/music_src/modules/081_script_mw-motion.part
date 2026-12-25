@@ -1,0 +1,395 @@
+<script id="mw-motion">
+/* music_src/parts/02-motion.js — MUSIC-003
+   4대 프리셋 선택 카드 + 5대 결함 수정(중복 제목·언더바 정리 / 커버 매칭 / 접기 겹침 / 배지 정리 / 하단 여백).
+   ■ 롤백: window.MUSIC_PRO_UI_V1 = 0 이면 아무것도 하지 않는다(속성도 안 붙임). */
+(function(){
+  "use strict";
+  if (window.MUSIC_PRO_UI_V1 === 0) return;
+  var KEY = "mw_music_preset";
+  var DEF = "studio-dark";
+  var PRESETS = [
+    { id:"apple-glass", name:"애플 글래스", desc:"앰비언트 유리 블러 · 둥근 카드", sw:"linear-gradient(160deg,#1b2430,#0f1115 60%,#ff4f6e)" },
+    { id:"warm-ivory", name:"웜 아이보리", desc:"종이 질감 에디토리얼 · 차분한 페이드", sw:"linear-gradient(160deg,#fbfaf7,#e9e2d2 70%,#a04a22)" },
+    { id:"studio-dark", name:"스튜디오 다크", desc:"고대비 다크 · 네온 포인트 · 날렵한 스냅", sw:"linear-gradient(160deg,#0c0d10,#14161b 60%,#22c55e)" },
+    { id:"retro-vinyl", name:"레트로 바이닐", desc:"크림·월넛 · 회전 LP · 묵직한 관성", sw:"linear-gradient(160deg,#1c1815,#28221d 60%,#d98b3c)" }
+  ];
+  function cur(){ try{ var v=localStorage.getItem(KEY); if(v && PRESETS.some(function(p){return p.id===v;})) return v; }catch(e){} return DEF; }
+  function apply(id, user){
+    try{ document.documentElement.setAttribute("data-music-theme", id); }catch(e){}
+    try{ if(user) document.documentElement.setAttribute("data-music-theme-user","1"); }catch(e){}
+    try{ localStorage.setItem(KEY, id); }catch(e){}
+    presetStyle();
+  }
+  function presetStyle(){ /* MUSIC-012 프리셋 실제 반영 */
+    if(document.getElementById("mw-preset012")) return;
+    var st=document.createElement("style"); st.id="mw-preset012";
+    st.textContent=
+      'html[data-music-theme-user="1"][data-music-theme="warm-ivory"] body{background:#f7f2e7!important;color:#2b2118!important;--accent:#a04a22}'+
+      'html[data-music-theme-user="1"][data-music-theme="apple-glass"] body{background:#141a22!important;color:#f2f5f9!important;--accent:#ff4f6e}'+
+      'html[data-music-theme-user="1"][data-music-theme="studio-dark"] body{background:#0c0d10!important;color:#f4f6f5!important;--accent:#22c55e}'+
+      'html[data-music-theme-user="1"][data-music-theme="retro-vinyl"] body{background:#211a14!important;color:#f5ead9!important;--accent:#d98b3c}'+
+      '.mini{background-color:rgba(255,255,255,.97)}#view{padding-bottom:132px}';
+    document.head.appendChild(st);
+  }
+  apply(cur(), !!localStorage.getItem(KEY));
+
+  /* ── 앰비언트 글로우 레이어 ───────────────────────────── */
+  function ambient(){
+    if (document.querySelector(".mw-ambient-bg")) return;
+    var d = document.createElement("div");
+    d.className = "mw-ambient-bg"; d.setAttribute("aria-hidden","true");
+    document.body.insertBefore(d, document.body.firstChild);
+  }
+
+  /* ── 미니플레이어 이퀄라이저 막대 ─────────────────────── */
+  function eqBars(){
+    var mini = document.querySelector(".mini");
+    if (!mini || mini.querySelector(".mw-eq")) return;
+    var w = document.createElement("span");
+    w.className = "mw-eq"; w.setAttribute("aria-hidden","true");
+    w.innerHTML = "<span></span><span></span><span></span>";
+    mini.insertBefore(w, mini.firstChild);
+    var aud = document.querySelector("audio");
+    if (aud && !aud.__mwEqBound){
+      aud.__mwEqBound = true;
+      var sync = function(){ mini.classList.toggle("mw-paused", aud.paused); };
+      aud.addEventListener("play", sync); aud.addEventListener("pause", sync);
+      sync();
+    }
+  }
+
+  /* ── 결함1: 목록 안 같은 곡 중복 제거 + 언더바 날것 파일명 정리 ── */
+  function normKey(s){
+    return String(s||"").toLowerCase().replace(/[^a-z0-9가-힣]+/g," ").replace(/\s+/g," ").replace(/^\s+|\s+$/g,"");
+  }
+  function cleanUnderscore(el){
+    var t = el.textContent || "";
+    if (t.indexOf("_") < 0 || t.length > 90) return;
+    if (/^[A-Za-z0-9_-]{11}\.m4a$/.test(t)) return; /* 파일 이름 자체는 건드리지 않음 */
+    var parts = t.split("_").map(function(x){ return x.trim(); }).filter(Boolean);
+    if (parts.length < 2 || parts.length > 3) return;
+    var out = parts.length === 2 ? (parts[0] + " - " + parts[1]) : (parts[0] + " - " + parts.slice(1).join(" "));
+    el.textContent = out;
+  }
+  function dedupeLists(){
+    var lists = document.querySelectorAll("#view .list");
+    for (var i=0;i<lists.length;i++){
+      var rows = lists[i].querySelectorAll(":scope > .row");
+      var seen = {};
+      for (var j=0;j<rows.length;j++){
+        var row = rows[j];
+        var ti = row.querySelector(".title"), su = row.querySelector(".sub");
+        if (ti) cleanUnderscore(ti);
+        var k = normKey(ti ? ti.textContent : "") + "|" + normKey(su ? su.textContent.split("·")[0] : "");
+        if (!ti || !k || k === "|") continue;
+        if (seen[k]){ row.parentNode.removeChild(row); continue; }
+        seen[k] = 1;
+      }
+    }
+  }
+
+  /* ── 결함2: 차트·추천 1위 커버 매칭(회색 음표 폴백 제거) ──
+     화면에 이미 있는 같은 곡의 앨범 사진을 모아 두고, 사진이 없는 행에 채운다. */
+  function coverMap(){
+    var map = {};
+    var rows = document.querySelectorAll("#view .row");
+    for (var i=0;i<rows.length;i++){
+      var img = rows[i].querySelector(".thumb img");
+      if (!img || !img.getAttribute("src")) continue;
+      var ti = rows[i].querySelector(".title"), su = rows[i].querySelector(".sub");
+      var k = normKey(ti ? ti.textContent : "");
+      if (k && !map[k]) map[k] = img.getAttribute("src");
+    }
+    return map;
+  }
+  function fillCovers(){
+    var map = coverMap();
+    var rows = document.querySelectorAll("#view .row");
+    for (var i=0;i<rows.length;i++){
+      var th = rows[i].querySelector(".thumb");
+      if (!th || th.querySelector("img")) continue;
+      var ti = rows[i].querySelector(".title");
+      var k = normKey(ti ? ti.textContent : "");
+      if (!k || !map[k]) continue;
+      var im = document.createElement("img");
+      im.loading = "lazy"; im.alt = ""; im.src = map[k];
+      th.innerHTML = ""; th.appendChild(im);
+    }
+  }
+
+  /* ── 결함4/5: 행마다 등장 순번(--i) 부여 → Staggered ──────── */
+  function stagger(){
+    var rows = document.querySelectorAll("#view .list > .row");
+    for (var i=0;i<rows.length && i<18;i++){
+      if (rows[i].classList.contains("mw-stagger")) continue;
+      rows[i].style.setProperty("--i", String(i % 10));
+      rows[i].classList.add("mw-stagger");
+    }
+  }
+
+  /* ── 디자인 스튜디오 카드(설정 화면) — 공용 스튜디오 단일 진입 (261225 MUSIC-DESIGN-UNIFY) ── */
+  function presetSection(){
+    var page = document.querySelector(".set-page");
+    if (!page || page.querySelector("#mwDesignCard")) return;
+    var sec = document.createElement("div");
+    sec.className = "set-sec"; sec.textContent = "디자인";
+    var card = document.createElement("div");
+    card.className = "set-card"; card.id = "mwDesignCard";
+    var head = document.createElement("div");
+    head.className = "set-prow";
+    head.innerHTML = '<span>디자인 스튜디오<span class="sub">공용 테마 30종 · 모드 · 포인트 색 · 글꼴 · 뼈대를 한 곳에서</span></span>' +
+      '<button class="chip" id="mwDesignStudioOpen" type="button" aria-label="디자인 스튜디오 열기">🎨 디자인 스튜디오 열기</button>';
+    var now = document.createElement("div");
+    now.className = "set-prow mw-design-nowrow";
+    now.innerHTML = '<span>지금 테마<span class="sub">공용 디자인 스튜디오에서 고른 값</span></span><span class="ctl"><b id="mwDesignNow" class="mw-design-now">불러오는 중…</b></span>';
+    card.appendChild(head); card.appendChild(now);
+    var anchor = page.querySelector(".set-sec");
+    if (anchor) page.insertBefore(card, anchor), page.insertBefore(sec, card);
+    else { page.appendChild(sec); page.appendChild(card); }
+    var btn = card.querySelector("#mwDesignStudioOpen");
+    if (btn) btn.addEventListener("click", function(ev){
+      ev.preventDefault(); ev.stopPropagation();
+      try { if (window.openThemePicker) window.openThemePicker(); else if (window.MWThemePicker && window.MWThemePicker.open) window.MWThemePicker.open(); } catch(e){}
+    });
+    try { if (typeof window.__mwUnifyPaint === "function") window.__mwUnifyPaint(); } catch(e){}
+  }
+
+  /* ── MUSIC-002: 커버 색 앰비언트 동기화 + 가사 포커스 + 스프링 시트 ── */
+  function motionStyle(){
+    if (document.getElementById("mw-motion002")) return;
+    var st = document.createElement("style"); st.id = "mw-motion002";
+    st.textContent =
+      ".f-lyr-body .lyr-line{transition:opacity .3s ease,transform .38s cubic-bezier(.22,1,.36,1);transform-origin:left center;}" +
+      "html body #full .f-lyr-body .lyr-line.on{transform:scale(1.06)!important;}" +
+      "@keyframes mwSheetIn{from{opacity:.4;transform:translate3d(0,26px,0) scale(.985);}to{opacity:1;transform:translate3d(0,0,0) scale(1);}}" +
+      "#full.mw-sheet-in{animation:mwSheetIn .42s cubic-bezier(.34,1.3,.64,1) both;}" +
+      "@media (prefers-reduced-motion: reduce){.f-lyr-body .lyr-line{transition:none;}#full.mw-sheet-in{animation:none;}}";
+    document.head.appendChild(st);
+  }
+  var lastAmbient = "";
+  function coverAmbient(){
+    /* 01-player 오로라가 뽑은 커버 색(--ft1)을 앰비언트 글로우에 동기화.
+       없으면 인라인 값을 지워 프리셋 색으로 폴백한다(CORS 실패 포함). */
+    var full = document.getElementById("full");
+    var c = full ? (full.style.getPropertyValue("--ft1") || "").trim() : "";
+    if (c === lastAmbient) return;
+    lastAmbient = c;
+    if (c) document.documentElement.style.setProperty("--m-ambient", c);
+    else document.documentElement.style.removeProperty("--m-ambient");
+  }
+  function sheetSpring(){
+    var full = document.getElementById("full");
+    if (!full || full.__mwSheetObs) return;
+    full.__mwSheetObs = true;
+    var wasOpen = false;
+    new MutationObserver(function(){
+      var open = full.style.display !== "none" && full.offsetParent !== null;
+      if (open && !wasOpen){
+        full.classList.remove("mw-sheet-in");
+        void full.offsetWidth;
+        full.classList.add("mw-sheet-in");
+      }
+      wasOpen = open;
+    }).observe(full, { attributes:true, attributeFilter:["style","class"] });
+  }
+
+  var t = null;
+  function pass(){
+    ambient(); motionStyle(); coverAmbient(); sheetSpring(); eqBars(); dedupeLists(); fillCovers(); stagger(); presetSection();
+  }
+  function queue(){ clearTimeout(t); t = setTimeout(pass, 150); }
+  function boot(){
+    pass();
+    var view = document.getElementById("view");
+    if (view && !view.__mwMotionObs){
+      view.__mwMotionObs = true;
+      new MutationObserver(queue).observe(view, { childList:true, subtree:true });
+    }
+    document.addEventListener("click", function(){ setTimeout(queue, 60); }, true);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+
+
+/* === 261225-MUSIC-DESIGN-UNIFY ============================================
+   공용 디자인 스튜디오(theme-switcher.js · MWThemePicker) ↔ 음악앱 설정 단일화.
+   · 설정의 중복 디자인 토글(디자인 종류 · 밝기 · 음악 앱 디자인 카드) 제거,
+     대신 [🎨 디자인 스튜디오 열기] 버튼 하나 + 지금 테마 이름 표시
+   · 🎨 플로팅 FAB 완전 숨김(설정 탭 버튼으로만 진입)
+   · 플레이어 스타일 프리셋 4종(html[data-mw-player-style], localStorage mw_player_style)
+   · 탐색 · 인공지능 칩 → 공용 smartthings 모듈 .st-chip-row 가로 스와이프 1줄
+   · 재생바 진행 채움(--mw-seek-pct) 동기화
+   롤백: ?MUSIC_DESIGN_UNIFY_V1=0 / localStorage MUSIC_DESIGN_UNIFY_V1='0' / window.MUSIC_DESIGN_UNIFY_V1=0
+   ========================================================================== */
+(function(){
+  "use strict";
+  var root = document.documentElement;
+  try {
+    if (window.MUSIC_DESIGN_UNIFY_V1 === 0 || window.MUSIC_DESIGN_UNIFY_V1 === "0") { root.setAttribute("data-music-unify", "0"); return; }
+    if (/[?&]MUSIC_DESIGN_UNIFY_V1=0(?:&|$)/i.test(location.search || "")) { root.setAttribute("data-music-unify", "0"); return; }
+    if (localStorage.getItem("MUSIC_DESIGN_UNIFY_V1") === "0") { root.setAttribute("data-music-unify", "0"); return; }
+  } catch(e){}
+  root.setAttribute("data-music-unify", "1");
+
+  /* 공용 스튜디오 테마 30종 이름(표시용) */
+  var THEME_NAMES = {
+    "pure-white-mono":"퓨어 화이트 모노","indigo-precision":"인디고 프리시전","high-contrast-black":"하이콘트라스트 블랙",
+    "aurora-payment":"오로라 페이먼트","botanical-roast-green":"보태니컬 로스트 그린","teal-serif-archive":"틸 세리프 아카이브",
+    "tomato-checklist":"토마토 체크리스트","dark-emerald-console":"다크 에메랄드 콘솔","warm-cream-editor":"웜 크림 에디터",
+    "warm-paper-editorial":"웜 페이퍼 에디토리얼","cream-masonry-gallery":"크림 메이슨리 갤러리","obsidian-serif-glow":"옵시디언 세리프 글로우",
+    "grid-engineering-paper":"그리드 엔지니어링 페이퍼","neon-mint-magazine":"네온 민트 매거진","ink-calendar-scheduler":"잉크 캘린더 스케줄러",
+    "visual-canvas-builder":"비주얼 캔버스 빌더","noir-boutique":"누아르 부티크","black-command-palette":"블랙 커맨드 팔레트",
+    "bold-mono-sport":"볼드 모노 스포츠","cinematic-artboard":"시네마틱 아트보드","clay-wellness-journal":"클레이 웰니스 저널",
+    "cobalt-soft-card":"코발트 소프트 카드","cozy-host-cream":"코지 호스트 크림","dark-sound-lime":"다크 사운드 라임",
+    "ivory-aura-studio":"아이보리 오라 스튜디오","ivory-research-journal":"아이보리 리서치 저널","modular-document":"모듈러 도큐먼트",
+    "monochrome-canvas":"모노크롬 캔버스","pastel-block-studio":"파스텔 블록 스튜디오","pink-shot-gallery":"핑크 샷 갤러리"
+  };
+  var ACCENT_NAMES = { blue:"블루", purple:"퍼플", black:"블랙", emerald:"에메랄드", coral:"코랄", tomato:"토마토", teal:"틸", orange:"오렌지" };
+  var MODE_NAMES = { light:"라이트", dark:"다크", paper:"아이보리", auto:"자동" };
+
+  function studio(){ try { return window.MWThemePicker || null; } catch(e){ return null; } }
+  function themeLabel(){
+    var st = null;
+    try { st = studio() && studio().getState ? studio().getState() : null; } catch(e){}
+    if (!st) return "기본(퓨어 화이트 모노)";
+    var nm = THEME_NAMES[st.preset] || st.preset || "기본";
+    var ac = ACCENT_NAMES[st.accent] || st.accent || "";
+    var md = MODE_NAMES[st.mode] || st.mode || "";
+    return nm + (ac ? " · " + ac : "") + (md ? " · " + md : "");
+  }
+  function paintNow(){
+    var el = document.getElementById("mwDesignNow");
+    if (el){ var t = themeLabel(); if (el.textContent !== t) el.textContent = t; }
+  }
+  window.__mwUnifyPaint = paintNow;
+  window.addEventListener("mw-theme-v3-change", function(){ setTimeout(paintNow, 0); });
+  /* 기본값 복원(reset)처럼 이벤트 없이 속성만 바뀌는 경우도 이름을 다시 그린다 */
+  try {
+    new MutationObserver(function(){ setTimeout(paintNow, 0); })
+      .observe(root, { attributes: true, attributeFilter: ["data-tp-active", "data-tp-theme", "data-tp-accent", "data-tp-mode", "data-theme"] });
+  } catch(e){}
+
+  /* 1) FAB 완전 숨김 — 공용 플로팅 🎨 는 이 앱에서 렌더하지 않는다 */
+  try { root.removeAttribute("data-tp-fab"); } catch(e){}
+  try {
+    new MutationObserver(function(){
+      if (root.hasAttribute("data-tp-fab")) root.removeAttribute("data-tp-fab");
+    }).observe(root, { attributes: true, attributeFilter: ["data-tp-fab"] });
+  } catch(e){}
+
+  /* 2) 옛 음악 디자인 토글 정리(중복 제거) — 공용 스튜디오가 유일한 테마 주인 */
+  try { localStorage.removeItem("mw_design"); } catch(e){}
+  try { localStorage.removeItem("mw_music_preset"); } catch(e){}
+  try { root.removeAttribute("data-music-theme-user"); } catch(e){}
+  function cleanOldDesign(){
+    try { if (document.body && document.body.hasAttribute("data-design")) document.body.removeAttribute("data-design"); } catch(e){}
+    var dg = document.getElementById("pgDesign");
+    if (dg){ var r1 = dg.closest ? dg.closest(".set-prow") : null; if (r1 && r1.parentNode) r1.parentNode.removeChild(r1); }
+    var th = document.getElementById("pgTheme");
+    if (th){ var r2 = th.closest ? th.closest(".set-prow") : null; if (r2 && r2.parentNode) r2.parentNode.removeChild(r2); }
+    var g = document.querySelector(".mw-preset-grid");
+    if (g){ var c = g.closest ? g.closest(".set-card") : null; if (c) c.style.display = "none"; g.style.display = "none"; }
+  }
+
+  /* 3) 플레이어 스타일 프리셋 4종 (재생바 · 재생 버튼 · 토글 모양) */
+  var PSTYLES = [ ["slim","미니멀 슬림"], ["glass","애플 글래스"], ["capsule","라운드 캡슐"], ["pulse","스튜디오 펄스"] ];
+  function hasPStyle(id){ for (var i=0;i<PSTYLES.length;i++) if (PSTYLES[i][0] === id) return true; return false; }
+  function curPStyle(){ try { var v = localStorage.getItem("mw_player_style"); if (v && hasPStyle(v)) return v; } catch(e){} return "slim"; }
+  function applyPStyle(id, save){
+    if (!hasPStyle(id)) id = "slim";
+    root.setAttribute("data-mw-player-style", id);
+    if (save !== false){ try { localStorage.setItem("mw_player_style", id); } catch(e){} }
+    var seg = document.getElementById("pgPlayerStyle");
+    if (seg){
+      var bs = seg.querySelectorAll("button");
+      for (var i=0;i<bs.length;i++){ var on = bs[i].getAttribute("data-player-style") === id; bs[i].classList.toggle("on", on); bs[i].setAttribute("aria-pressed", on ? "true" : "false"); }
+    }
+  }
+  applyPStyle(curPStyle(), false);
+
+  function ensurePlayerStyleRow(){
+    if (document.getElementById("pgPlayerStyle")) { applyPStyle(curPStyle(), false); return; }
+    var pg = document.getElementById("pgPlayerTheme");
+    if (!pg) return;
+    var row = pg.closest ? pg.closest(".set-prow") : null;
+    if (!row || !row.parentNode) return;
+    var d = document.createElement("div");
+    d.className = "set-prow";
+    var lab = document.createElement("span");
+    lab.innerHTML = '플레이어 스타일<span class="sub">재생바·재생 버튼·토글 모양을 골라요</span>';
+    var seg = document.createElement("span");
+    seg.className = "ctl seg"; seg.id = "pgPlayerStyle";
+    seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "플레이어 스타일");
+    for (var i=0;i<PSTYLES.length;i++){
+      (function(p){
+        var b = document.createElement("button");
+        b.type = "button"; b.textContent = p[1]; b.setAttribute("data-player-style", p[0]);
+        b.addEventListener("click", function(ev){
+          ev.preventDefault(); ev.stopPropagation();
+          applyPStyle(p[0], true);
+          try { if (typeof toast === "function") toast("플레이어 스타일: " + p[1]); } catch(e){}
+        });
+        seg.appendChild(b);
+      })(PSTYLES[i]);
+    }
+    d.appendChild(lab); d.appendChild(seg);
+    row.parentNode.insertBefore(d, row.nextSibling);
+    applyPStyle(curPStyle(), false);
+  }
+
+  /* 4) 탐색 · 인공지능 칩 → 공용 smartthings 모듈 가로 스와이프 1줄 */
+  function markChips(){
+    var view = document.getElementById("view");
+    if (!view) return;
+    var tab = document.body.getAttribute("data-tab") || "";
+    if (tab === "explore"){
+      var rows = view.querySelectorAll(":scope > .chips, :scope > .nl-chips");
+      for (var i=0;i<rows.length;i++){ rows[i].classList.add("st-chip-row", "mw-xrow"); }
+    } else if (tab === "ai"){
+      var gs = view.querySelectorAll(".ai-chips");
+      for (var j=0;j<gs.length;j++){
+        gs[j].classList.add("st-chip-row", "mw-xrow");
+        var more = gs[j].querySelector(".mw-ai-more"); if (more && more.parentNode) more.parentNode.removeChild(more);
+        var ex = gs[j].querySelectorAll(".mw-ai-extra");
+        for (var k=0;k<ex.length;k++) ex[k].classList.remove("mw-ai-extra");
+      }
+    }
+  }
+
+  /* 5) 재생바 진행 채움 — fSeek.value(0~100) → --mw-seek-pct */
+  function syncSeek(){
+    var full = document.getElementById("full");
+    if (!full || !full.classList.contains("open")) return;
+    var s = document.getElementById("fSeek");
+    if (!s) return;
+    var v = Math.max(0, Math.min(100, +s.value || 0));
+    if (s.__mwPct !== v){ s.__mwPct = v; s.style.setProperty("--mw-seek-pct", v + "%"); }
+  }
+  document.addEventListener("input", function(e){ if (e.target && e.target.id === "fSeek") syncSeek(); }, true);
+  setInterval(syncSeek, 350);
+
+  /* 6) 설정 페이지 보정 · 칩 표시 · 테마 이름 갱신 */
+  var tmr = null;
+  function pass(){
+    cleanOldDesign();
+    ensurePlayerStyleRow();
+    markChips();
+    paintNow();
+    syncSeek();
+  }
+  function queue(){ clearTimeout(tmr); tmr = setTimeout(pass, 80); }
+  function boot(){
+    pass();
+    var view = document.getElementById("view");
+    if (view && !view.__mwUnifyObs){
+      view.__mwUnifyObs = true;
+      try { new MutationObserver(queue).observe(view, { childList:true, subtree:true }); } catch(e){}
+    }
+    document.addEventListener("click", function(){ setTimeout(queue, 80); }, true);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+
+</script>

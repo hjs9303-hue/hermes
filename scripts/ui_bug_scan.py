@@ -455,7 +455,143 @@ APP_CHECKS = {
     }""",
 }
 
+SHAPE_JS = r"""() => {
+  const vw = window.innerWidth, de = document.documentElement;
+  const parse = c => { const m = (c||'').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/); if(!m) return null; return [+m[1],+m[2],+m[3], m[4]===undefined?1:+m[4]]; };
+  const lum = rgb => { const f=v=>{v/=255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);}; return 0.2126*f(rgb[0])+0.7152*f(rgb[1])+0.0722*f(rgb[2]); };
+  const bgOf = el => { let c=el; while(c&&c.nodeType===1){ const p=parse(getComputedStyle(c).backgroundColor); if(p&&p[3]>0.1) return p; c=c.parentElement;} return [255,255,255,1]; };
+  let contrastLow=0, contrastSevere=0, contrastChecked=0;
+  const els=[...document.querySelectorAll('p,span,button,h1,h2,h3,a,label,li,td,th')].slice(0,120);
+  for (const el of els){
+    const st=getComputedStyle(el);
+    if (st.display==='none'||st.visibility==='hidden') continue;
+    const t=(el.innerText||'').trim(); if(t.length<2) continue;
+    const fg=parse(st.color); if(!fg) continue;
+    const a=lum(fg), b=lum(bgOf(el));
+    const ratio=(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+    contrastChecked++;
+    const fs=parseFloat(st.fontSize)||14, fw=parseInt(st.fontWeight,10)||400;
+    const th=(fs>=24||(fs>=18.66&&fw>=700))?3.0:4.5;
+    if(ratio<th) contrastLow++;
+    if(ratio<2.2) contrastSevere++;
+  }
+  let btnRatioBad=0, btnChecked=0;
+  document.querySelectorAll('button,[role="button"],a.btn,.btn').forEach(b=>{
+    const r=b.getBoundingClientRect(); if(!r.width||!r.height) return;
+    const fs=parseFloat(getComputedStyle(b).fontSize)||14;
+    btnChecked++;
+    const ratio=r.height/fs;
+    if (ratio<1.6 || ratio>4.5) btnRatioBad++;
+  });
+  const groups={};
+  document.querySelectorAll('.badge,.chip,.rank,.trend-badge').forEach(el=>{
+    const r=el.getBoundingClientRect(); if(!r.width||!r.height) return;
+    const key=(el.className||'')+'|'+((el.parentElement&&el.parentElement.className)||'');
+    (groups[key]=groups[key]||[]).push(Math.round(r.top));
+  });
+  let badgeInconsistent=0;
+  Object.values(groups).forEach(arr=>{ if(arr.length>=3 && (Math.max(...arr)-Math.min(...arr))>24) badgeInconsistent++; });
+  return {
+    shape_contrast_checked: contrastChecked,
+    shape_contrast_low: contrastLow,
+    shape_contrast_severe: contrastSevere,
+    shape_btn_checked: btnChecked,
+    shape_btn_ratio_bad: btnRatioBad,
+    shape_badge_groups: Object.keys(groups).length,
+    shape_badge_inconsistent: badgeInconsistent,
+    shape_hscroll: de.scrollWidth > vw + 1,
+    shape_vw: vw,
+    shape_dark: matchMedia('(prefers-color-scheme: dark)').matches,
+  };
+}"""
+
+
+def _shape_pass(br, key, pg=None):
+    """261224-5YR-APPQA1: 360·390 두 폭 + 라이트/다크에서 화면 모양 수치를 잰다.
+
+    새 context 를 열지 않고 기존 페이지의 뷰포트·색재현 모드를 바꿔 잰다(빠르고 메모리 적게).
+    """
+    out = {}
+    if pg is None:
+        return out
+    try:
+        cur_vp = pg.viewport_size
+    except Exception:
+        cur_vp = None
+    try:
+        out["w390_light"] = pg.evaluate(SHAPE_JS)
+        pg.set_viewport_size({"width": 360, "height": 844})
+        pg.wait_for_timeout(120)
+        out["w360_light"] = pg.evaluate(SHAPE_JS)
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.emulate_media(color_scheme="dark")
+        pg.wait_for_timeout(120)
+        out["w390_dark"] = pg.evaluate(SHAPE_JS)
+        pg.emulate_media(color_scheme="light")
+        if cur_vp:
+            pg.set_viewport_size(cur_vp)
+    except Exception as e:
+        out["err"] = str(e)[:80]
+    return out
+
+
+def _write_appqa1_state(res, ts):
+    """261224-5YR-APPQA1: 화면 모양 탐지 결과를 지문과 함께 한 파일로 남긴다."""
+    try:
+        old = json.loads(APPQA1_STATE.read_text(encoding="utf-8")) if APPQA1_STATE.exists() else {}
+    except Exception:
+        old = {}
+    fps = dict(old.get("fingerprints") or {})
+    apps_out = {}
+    detected = 0
+    for app, d in (res or {}).items():
+        s = d.get("shape") if isinstance(d, dict) else None
+        if not isinstance(s, dict) or not s:
+            continue
+        agg = {}
+        for name, v in s.items():
+            if not isinstance(v, dict) or "err" in v:
+                continue
+            agg[name] = {k: v.get(k) for k in (
+                "shape_contrast_checked", "shape_contrast_low", "shape_contrast_severe",
+                "shape_btn_checked", "shape_btn_ratio_bad", "shape_badge_groups",
+                "shape_badge_inconsistent", "shape_hscroll", "shape_dark")}
+        apps_out[app] = agg
+        cats = {
+            "contrast_severe": sum(v.get("shape_contrast_severe") or 0 for v in agg.values()),
+            "contrast_low": sum(v.get("shape_contrast_low") or 0 for v in agg.values()),
+            "btn_ratio_bad": sum(v.get("shape_btn_ratio_bad") or 0 for v in agg.values()),
+            "badge_inconsistent": sum(v.get("shape_badge_inconsistent") or 0 for v in agg.values()),
+            "hscroll": sum(1 for v in agg.values() if v.get("shape_hscroll")),
+        }
+        for cat, n in cats.items():
+            if n:
+                detected += 1
+                fp = f"{app}|{cat}"
+                prev = fps.get(fp) or {}
+                fps[fp] = {"app": app, "category": cat, "count": n,
+                           "seen_at": ts, "hits": (prev.get("hits") or 0) + 1}
+    payload = {
+        "ts": ts,
+        "kind": "appqa_appqa1_shape",
+        "counts": {"detected": detected, "apps_scanned": len(apps_out),
+                   "fingerprints": len(fps)},
+        "apps": apps_out,
+        "fingerprints": fps,
+    }
+    try:
+        APPQA1_STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = APPQA1_STATE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(APPQA1_STATE)
+    except Exception:
+        pass
+    return payload
+
+
 FAIL_SHOT_DIR = Path("/tmp/ui_bug_scan_fail")
+
+
 PROTECTED_APP_RE = re.compile(r"(?:^|/)(?:health|auth|login|secret|env)(?:\b|\.html|$)", re.I)
 
 def _is_protected_app(app_key):
@@ -636,6 +772,36 @@ def _scan_page(pg, app_key, with_idle=False):
         d["app_checks"] = pg.evaluate(APP_CHECKS[app_key])
     return d
 
+def run_shape_canary_self_test():
+    """261224-5YR-APPQA1: 깨진 사례(저대비·버튼비율·가로넘침)에서 shape 탐지가 실제로 잡히는지 시험한다."""
+    bad_html = """<!doctype html><html><body style="margin:0;background:#fff">
+      <p style="color:#f2f2f2;font-size:14px">아주 옅은 글자 샘플입니다</p>
+      <button style="height:12px;font-size:14px">작은 버튼</button>
+      <div style="width:900px;height:10px;background:#eee"></div>
+    </body></html>"""
+    good_html = """<!doctype html><html><body style="margin:0;background:#fff">
+      <p style="color:#111;font-size:16px">진한 글자 샘플입니다</p>
+      <button style="height:40px;font-size:16px">정상 버튼</button>
+    </body></html>"""
+    out = {}
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(headless=True)
+        ctx = br.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page()
+        pg.set_content(bad_html)
+        bad = pg.evaluate(SHAPE_JS)
+        pg.set_content(good_html)
+        good = pg.evaluate(SHAPE_JS)
+        br.close()
+    caught = (bad.get("shape_contrast_low", 0) > 0 or bad.get("shape_contrast_severe", 0) > 0
+              or bad.get("shape_btn_ratio_bad", 0) > 0 or bad.get("shape_hscroll"))
+    clean = not (good.get("shape_contrast_low") or good.get("shape_btn_ratio_bad") or good.get("shape_hscroll"))
+    out = {"shape_canary_ok": bool(caught and clean), "bad": {k: bad.get(k) for k in
+           ("shape_contrast_low", "shape_contrast_severe", "shape_btn_ratio_bad", "shape_hscroll")},
+           "good_clean": clean}
+    return out
+
+
 def run_canary_self_test():
     """0건 의심 절차(카나리아 Self-Test): 고의 불량 1건+정상 1건을 주입해 검수기 검출력을 검증한다."""
     bad_html = """<!doctype html><html><body style="margin:0">
@@ -671,8 +837,12 @@ def run_canary_self_test():
 def main():
     if "--self-test" in sys.argv:
         out = run_canary_self_test()
+        try:
+            out["shape_canary"] = run_shape_canary_self_test()
+        except Exception as e:
+            out["shape_canary"] = {"shape_canary_ok": False, "err": str(e)[:80]}
         print(json.dumps(out, ensure_ascii=False))
-        sys.exit(0 if out.get("canary_ok") else 1)
+        sys.exit(0 if out.get("canary_ok") and out["shape_canary"].get("shape_canary_ok") else 1)
     args = [a for a in sys.argv[1:] if a != "--json"]
     apps = args if args else list(DEFAULT_APPS)
     res = {}
@@ -721,6 +891,10 @@ def main():
                         });
                     }""")
                 d = _scan_page(pg, app_key, with_idle=True)
+                try:
+                    d["shape"] = _shape_pass(br, key or "", pg)
+                except Exception as e:
+                    d["shape"] = {"err": str(e)[:80]}
                 if app_key == "music.html":
                     tabs_out = {}
                     for tab_id, tab_label in [("home", "홈"), ("explore", "탐색"), ("chart", "차트"), ("video", "영상"), ("mymusic", "내 음악")]:
@@ -746,6 +920,11 @@ def main():
             finally:
                 pg.close()
         br.close()
+    try:
+        import time as _t
+        _write_appqa1_state(res, _t.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    except Exception:
+        pass
     print(json.dumps(res, ensure_ascii=False))
 
 if __name__ == "__main__":

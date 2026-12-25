@@ -1,0 +1,26 @@
+<script>
+/* muse2 player row v12: 재생 목록·버튼 더 보기·음량을 한 줄로 모아요 */
+(function(){
+  var _prowTries=0; // 261220-MD2048A
+  function setup(){
+    var full=document.querySelector('.full');
+    if(full&&full.querySelector('.mw-prow'))return;
+    if(!full){if(_prowTries++<20)setTimeout(setup,500);return;} // 261220-MD2048A 늦은 재생판 재시도
+    var pl=full.querySelector('.pl-row');
+    var tray=document.getElementById('fTray');
+    var mvol=document.getElementById('mVolRow');
+    var vol=document.getElementById('volRow');
+    var pn=document.getElementById('pnPanel');
+    if(!pl||!tray||!pn){if(_prowTries++<20)setTimeout(setup,500);return;} // 261220-MD2048A 늦은 버튼 재시도
+    var row=document.createElement('div');
+    row.className='mw-prow';
+    pn.parentNode.insertBefore(row,pn);
+    row.appendChild(pl);
+    row.appendChild(tray);
+    if(mvol)row.appendChild(mvol);
+    if(vol)row.appendChild(vol);
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

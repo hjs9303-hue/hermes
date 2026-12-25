@@ -1,0 +1,29 @@
+<script>
+/* muse2 video filter v30: 영상 탭에서 음원·가사 영상은 숨겨요 */
+(function(){
+  var BAD=/official\s*audio|audio\s*only|lyric\s*video|가사\s*영상|음원\s*영상|visualizer|topic\s*채널|1시간\s*(연속|반복)|연속\s*재생/i;
+  function sweep(){
+    var view=document.getElementById('view');
+    if(!view||!view.querySelector('.vid-chips'))return;
+    view.querySelectorAll('.row').forEach(function(row){
+      if(BAD.test(row.innerText||'')){ if(!row.dataset.mwVidHidden)row.dataset.mwVidHidden='1'; if(row.style.display!=='none')row.style.display='none'; } // 261220-MD2126B 같은 값 다시 쓰지 않아 관찰자가 스스로 안 깨요
+      else if(row.dataset.mwVidHidden){ delete row.dataset.mwVidHidden; row.style.display=''; } // 261220-MD1950B 재사용된 행 복원
+    });
+  }
+  var _tries=0,_boundView=null,_watch=false; // 261220-MD2024B // 261220-MD2146D 갈린 화면 기억
+  function setup(){
+    if(!_watch){_watch=true;setInterval(setup,3000);} // 261220-MD2146D 갈린 화면 다시 확인
+    var view=document.getElementById('view');
+    if(!view){ if(_tries++<20)setTimeout(setup,500); return; } // 261220-MD2024B 늦은 화면 재시도
+    if(view===_boundView)return; _boundView=view; // 261220-MD2146D
+    if(view.dataset.mwVidFilter){sweep();return;}
+    view.dataset.mwVidFilter='1';
+    var _sweepPend=false; // 261220-MD1950B 검사 예약 합치기
+    new MutationObserver(function(){ if(_sweepPend)return; _sweepPend=true; setTimeout(function(){_sweepPend=false;sweep();},80); })
+      .observe(view,{childList:true,subtree:true});
+    sweep();
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);
+  else setup();
+})();
+</script>

@@ -16,7 +16,7 @@ def meta(head):
     d = {}
     for k in ("id","ready","decision_owner","blocked_reason","hold_reason","gate_reason","hq_hold",
               "blocked_by","no_reclaim","wait_human","resume_after","depends_on","returned_at",
-              "released_at","status","kind","title","tags"):
+              "released_at","status","kind","title","tags","not_ready_reason"):
         m = re.search(r"^" + k + r":[ \t]*(.*)$", head, re.M)
         if m:
             d[k] = m.group(1).strip().strip(chr(34)).strip()
@@ -61,7 +61,20 @@ def classify(base, now):
         if any(k in sens_hay for k in SENS):
             reasons.append("민감")
         if d.get("ready", "").lower() not in ("true", "1", "yes", "y"):
-            reasons.append("ready미달")
+            # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 차단 사유로 보지 않는다
+            _rv = d.get("ready", "").lower()
+            _legit = _rv not in ("false", "0", "no")
+            if _rv in ("false", "0", "no"):
+                _deps = d.get("depends_on", "").strip()
+                _other = any(d.get(k, "").strip() not in ("", "[]", "none", "null")
+                             for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by",
+                                       "decision_owner", "resume_after", "fail_reason"))
+                _legit = (bool(d.get("not_ready_reason", "")) or _deps not in ("", "[]", "none", "null")
+                          or d.get("status", "").lower() == "split" or _other
+                          or d.get("wait_human", "").lower() in ("1", "true", "yes", "y")
+                          or d.get("no_reclaim", "").lower() not in ("", "0", "false", "no", "n"))
+            if _legit:
+                reasons.append("ready미달")
         if d.get("decision_owner"):
             reasons.append("결정대기")
         for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by"):
