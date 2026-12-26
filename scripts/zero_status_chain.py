@@ -123,8 +123,10 @@ def collect_snapshot() -> dict:
         if m.get("ready", "").lower() == "false":
             ready_false += 1
         ra = m.get("resume_after", "")
-        if ra and ra[:10] <= today:
-            resume_due += 1
+        if str(ra or "").strip():
+            from ticket_bug_scan import resume_due_now
+            if resume_due_now(ra, datetime.datetime.now()):
+                resume_due += 1
         tkey = re.sub(r"\s+", "", m.get("title", ""))[:18]
         if tkey:
             titles[tkey].append(p.name)

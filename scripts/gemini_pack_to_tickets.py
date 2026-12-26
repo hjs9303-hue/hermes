@@ -119,10 +119,24 @@ def pack_items(path):
         print("  [skip] %s 읽기 실패: %s" % (path.name, e))
         return []
     if isinstance(data, dict):
-        for key in ("items", "tasks", "과제", "설계팩"):
+        for key in ("items", "assets", "tasks", "과제", "설계팩"):
             v = data.get(key)
             if isinstance(v, list):
-                return v
+                # 261226-P1-STATIC-SHARED-MERGE: 카탈로그마다 이름 키가 달라(title_ko/component_name_ko/label_ko)
+                # items·assets 어느 쪽이든 title·action_summary 를 채워 같은 모양으로 읽는다.
+                out = []
+                for it in v:
+                    if not isinstance(it, dict):
+                        continue
+                    it = dict(it)
+                    if not str(it.get("title") or "").strip():
+                        it["title"] = str(it.get("title_ko") or it.get("component_name_ko")
+                                          or it.get("label_ko") or it.get("id") or "").strip()
+                    if not str(it.get("action_summary") or "").strip():
+                        it["action_summary"] = str(it.get("category_ko") or it.get("context_key")
+                                                   or it.get("style_name_ko") or "").strip()
+                    out.append(it)
+                return out
             if isinstance(v, dict):  # tasks: {id: {...}} 꼴
                 out = []
                 for k, it in v.items():

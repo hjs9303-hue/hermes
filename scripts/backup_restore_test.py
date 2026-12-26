@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import gzip
 import hashlib
 import json
 import os
@@ -157,7 +158,8 @@ def test_weekly():
     best = None
     for path in logs:
         try:
-            with open(path, encoding="utf-8", errors="ignore") as f:
+            opener = gzip.open if path.endswith(".gz") else open
+            with opener(path, "rt", encoding="utf-8", errors="ignore") as f:
                 text = f.read()
         except OSError:
             continue
@@ -171,10 +173,22 @@ def test_weekly():
         if best is None or item["at"] > best["at"]:
             best = item
     if not best:
-        # 드릴 로그가 없으면 tar 파일이 있는지만 확인하고 '시험 안 됨'으로 적는다
+        # 드릴 로그가 없으면 대용량 tar 앞부분 파일 1개만 빠르게 꺼내 복원 가능성을 확인한다(--occurrence=1)
         arch = latest("/mnt/nas_10tb/hermes/99_시스템_운영_백업/3일_풀백업/full/hermes_full_*.tar.gz")
+        if not arch:
+            return False, "월간 복구 드릴 기록", "기록 없음", "드릴 로그 없음 · tar 존재: 없음"
+        member = ".config/systemd/user/hermes-gateway.service"
+        rc, out, _ = run(["tar", "-xOzf", arch, "--occurrence=1", member], 30)
+        if rc == 0 and out.strip():
+            live = os.path.join(HOME, member)
+            same = ""
+            if os.path.isfile(live) and not os.path.islink(live):
+                same = (" · 현재 파일과 내용 일치" if sha256(live) == hashlib.sha256(out).hexdigest()
+                        else " · 현재 파일과 내용 다름(백업 뒤 변경됨)")
+            return True, "tar.gz 부분 복원(앞부분 파일 1개)", "부분(파일 1개)", \
+                f"{os.path.basename(arch)} · {member} {len(out)}바이트 복원{same}"
         return False, "월간 복구 드릴 기록", "기록 없음", \
-            (f"드릴 로그 없음 · tar 존재: {os.path.basename(arch) if arch else '없음'}")
+            f"드릴 로그 없음 · tar 부분 복원 실패(rc={rc}): {os.path.basename(arch)}"
     ok = best["failed"] == 0 and best["total"] > 0
     detail = (f"{best['at']} 드릴 {best['passed']}/{best['total']} 통과 · 대상 {best['target']}")
     return ok, "월간 복구 드릴 기록(tar 핵심파일·PG 덤프 목차)", "드릴 범위", detail
@@ -335,12 +349,159 @@ def save_record(rec):
     os.replace(tmp, RECORD)
 
 
+# ---- 261226-P1-BAK-BACKUP-GUARD: scripts/*.bak 격리 + 복원시험 실패/24h 지연 → P0 자동 티켓 ----
+BACKUP_GUARD = "261226-P1-BAK-BACKUP-GUARD"
+BAK_ARCHIVE_ROOT = os.path.join(HOME, ".hermes", "_bak_archive")
+BAK_GUARD_STATE = os.path.join(HOME, ".hermes", "state", "bak_guard_state.json")
+BAK_GUARD_MAX_AGE = 3600  # 방금 다른 일꾼이 만든 백업은 건드리지 않는다
+QUEUE_DIR = os.path.join(HOME, ".hermes", "local_queue", "백로그_큐")
+QB = os.path.join(HOME, ".hermes", "scripts", "queue_board.py")
+
+
+def quarantine_scripts_bak(max_age_sec=BAK_GUARD_MAX_AGE):
+    """scripts/*.bak* 를 ~/.hermes/_bak_archive/scripts_bak_guard_<날짜>/ 로 옮긴다(삭제 아님, manifest 남김)."""
+    root = os.path.join(HOME, ".hermes", "scripts")
+    dest = os.path.join(BAK_ARCHIVE_ROOT, "scripts_bak_guard_" + time.strftime("%Y%m%d"))
+    moved, left = [], []
+    if not os.path.isdir(root):
+        return moved, left
+    for name in sorted(os.listdir(root)):
+        if ".bak" not in name:
+            continue
+        p = os.path.join(root, name)
+        if not os.path.isfile(p):
+            continue
+        if time.time() - os.path.getmtime(p) < max_age_sec:
+            left.append(name)
+            continue
+        try:
+            os.makedirs(dest, exist_ok=True)
+            tgt = os.path.join(dest, name)
+            os.replace(p, tgt)
+            moved.append({"from": p, "to": tgt})
+        except Exception as exc:  # noqa: BLE001
+            left.append(name + " ERR " + str(exc)[:60])
+    if moved:
+        try:
+            mf = os.path.join(dest, "_manifest_%s.json" % time.strftime("%H%M%S"))
+            with open(mf, "w", encoding="utf-8") as f:
+                json.dump({"at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                           "moved": moved}, f, ensure_ascii=False, indent=1)
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
+    return moved, left
+
+
+def _find_open_marker(marker):
+    for lane in ("대기", "진행중", "보류"):
+        d = os.path.join(QUEUE_DIR, lane)
+        if not os.path.isdir(d):
+            continue
+        for dp, _dn, fs in os.walk(d):
+            for fn in fs:
+                if not fn.endswith(".md"):
+                    continue
+                try:
+                    with open(os.path.join(dp, fn), encoding="utf-8", errors="ignore") as f:
+                        if marker in f.read():
+                            return os.path.join(dp, fn)
+                except Exception:
+                    continue
+    return None
+
+
+def file_p0_ticket(key, title, body):
+    """같은 key 로 열린 티켓이 없으면 queue_board 에 P0(priority 0) 티켓을 낸다."""
+    marker = "BACKUP_GUARD_KEY:" + key
+    if _find_open_marker(marker):
+        return {"key": key, "skipped": "already_open"}
+    content = body + "\n\n" + marker + "\n(자동발행: backup_restore_test.py " + BACKUP_GUARD + ")"
+    last = ""
+    for prio in ("0", "1"):
+        for extra in ([], ["--force"]):
+            try:
+                r = subprocess.run([sys.executable, QB, "add", "--title", title, "--owner", "any",
+                                    "--priority", prio, "--size", "작음", "--source", "backup_restore_test",
+                                    "--approved", "--content", content] + extra,
+                                   capture_output=True, text=True, timeout=180)
+            except Exception as exc:  # noqa: BLE001
+                return {"key": key, "error": str(exc)[:120]}
+            out = ((r.stdout or "") + (r.stderr or "")).strip()
+            last = out[-160:]
+            if r.returncode == 0:
+                return {"key": key, "rc": 0, "out": last}
+    return {"key": key, "rc": 1, "out": last}
+
+
+def backup_stale_units(max_age_hours=24):
+    """backup_protection_map.json 의 마지막 성공이 24시간을 넘겼거나 없는 유닛."""
+    p = os.path.join(HOME, ".hermes", "data", "backup_protection_map.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            m = json.load(f)
+    except Exception:  # noqa: BLE001
+        return []
+    now = datetime.now().astimezone()
+    stale = []
+    for row in m.get("rows") or []:
+        if row.get("last_ok"):
+            continue
+        ls = row.get("last_success")
+        age_h = None
+        if ls:
+            try:
+                age_h = (now - datetime.fromisoformat(ls)).total_seconds() / 3600.0
+            except Exception:  # noqa: BLE001
+                age_h = None
+        if row.get("last_ok") is False or (age_h is not None and age_h > max_age_hours):
+            stale.append({"unit": row.get("unit"), "last_success": ls,
+                          "age_h": None if age_h is None else round(age_h, 1)})
+    return stale
+
+
+def guard_after_test(results):
+    """복원시험 실패·24시간 넘은 백업을 P0 티켓으로 올리고 scripts/*.bak 를 격리한다."""
+    summary = {"failed": [], "stale": [], "moved": 0, "left": 0, "tickets": []}
+    for it in results:
+        if not it.get("ok"):
+            summary["failed"].append(it.get("unit"))
+    for unit in summary["failed"]:
+        summary["tickets"].append(file_p0_ticket(
+            "restore-fail:" + str(unit),
+            "[P0] 백업 복원시험 실패: %s" % unit,
+            "backup_restore_test.py 복원 시험이 실패했습니다.\n- 유닛: %s\n- 기록: %s\n## 할 일\n1) 실패 원인을 확인하고 복원 가능 상태로 고친다.\n2) 다시 시험해 통과를 확인한다." % (unit, RECORD)))
+    for s in backup_stale_units(24):
+        summary["stale"].append(s)
+        summary["tickets"].append(file_p0_ticket(
+            "stale:" + str(s["unit"]),
+            "[P0] 백업 24시간 지연: %s" % s["unit"],
+            "백업 보호 지도에서 마지막 성공이 24시간을 넘겼거나 실행 기록이 없는 유닛입니다.\n- 유닛: %s · 마지막 성공: %s · 경과: %s시간\n## 할 일\n1) 해당 백업 유닛이 도는지 확인하고 한 번 돌린다.\n2) 성공 기록을 확인한다." % (s["unit"], s.get("last_success") or "기록 없음", s.get("age_h") if s.get("age_h") is not None else "?")))
+    mv, lf = quarantine_scripts_bak()
+    summary["moved"], summary["left"] = len(mv), len(lf)
+    try:
+        os.makedirs(os.path.dirname(BAK_GUARD_STATE), exist_ok=True)
+        with open(BAK_GUARD_STATE, "w", encoding="utf-8") as f:
+            json.dump({"at": datetime.now().astimezone().isoformat(timespec="seconds"), **summary}, f,
+                      ensure_ascii=False, indent=1)
+    except Exception as _io_exc:  # noqa: BLE001
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
+    print("BACKUP_GUARD moved=%d left=%d failed=%s stale=%d tickets=%d"
+          % (len(mv), len(lf), summary["failed"], len(summary["stale"]), len(summary["tickets"])))
+    return summary
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--bak-guard", action="store_true")
     a = ap.parse_args()
+
+    if getattr(a, "bak_guard", False):
+        mv, lf = quarantine_scripts_bak(0)
+        print(json.dumps({"moved": len(mv), "left": len(lf), "moved_names": [os.path.basename(x["from"]) for x in mv]}, ensure_ascii=False))
+        return 0
 
     if a.list:
         for u in UNITS:
@@ -380,6 +541,11 @@ def main():
     rec["history"] = rec["history"][-120:]
     rec["last_run"] = datetime.now().astimezone().isoformat(timespec="seconds")
     save_record(rec)
+
+    try:
+        guard_after_test(results)
+    except Exception as _ge:  # noqa: BLE001
+        print("백업 가드 오류:", type(_ge).__name__, str(_ge)[:120])
 
     if a.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

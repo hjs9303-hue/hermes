@@ -60,6 +60,9 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=15.0)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=5000;")
+    if os.environ.get("HERMES_SQLITE_TUNE", "1") != "0":  # 261226 133탄 심화2탄: 연결당 PRAGMA (HERMES_SQLITE_TUNE=0 1초 롤백)
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA cache_size=-4096;")
     conn.execute(_SCHEMA_SQL)
     conn.commit()
     return conn

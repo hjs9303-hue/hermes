@@ -93,6 +93,59 @@ def parse_p2_output(ans):
     if not (1 <= conf <= 5 and 1 <= imp <= 5) or not re.fullmatch(r"[^\s:]+:\d+", vals["LOCATION"]): return "INVALID", None
     if len(vals["EVIDENCE"]) < 8 or len(vals["EFFECT_1LINE"]) < 5: return "INVALID", None
     return "ISSUE", {**vals, "TAG": tag, "confidence": conf, "impact": imp}
+# ── 261226-Z27-WIRE: Z27(LLM JSON 유효성·코드펜스 제거기)을 P2 응답 파싱 입구에 비파괴 보강 ──
+#   parse_p2_output 이 이미 성공한 응답은 그대로 두고, INVALID(DROPPED_INVALID_FORMAT)로 버려지던
+#   코드펜스/앞뒤 잡음 낀 JSON 응답만 Z27 PASS 확인 뒤 기존 라인 프로토콜로 되돌려 같은 검증을 재적용한다.
+#   1초 롤백: Z27_WIRE_V1=0 (Z27 자체 롤백 LLM_JSON_GUARD=0 / ZERO_GUARDS_TOP10_V1=0 도 그대로 유효).
+Z27_WIRE_KEYS = ("STATUS", "TAG", "LOCATION", "CONFIDENCE", "IMPACT", "EVIDENCE", "CHANGE_DIFF", "EFFECT_1LINE")
+Z27_WIRE_STATS = {"checked": 0, "salvaged": 0, "rejected": 0, "errors": 0}
+def _z27_load_json(ans):
+    """Z27 이 PASS 판정한 원문에서 JSON 값 추출(Z27 과 같은 순서: 직접 → 코드펜스 → 바깥 괄호)."""
+    import zero_guards_top10 as zgt
+    cleaned = str(ans or "").strip()
+    try: return json.loads(cleaned)
+    except Exception: pass
+    fenc = getattr(zgt, "_CODE_FENCE_RE", None)
+    if fenc is not None:
+        fm = fenc.search(cleaned)
+        if fm:
+            try: return json.loads(fm.group(1).strip())
+            except Exception: pass
+    cands = []
+    os_, oe = cleaned.find("{"), cleaned.rfind("}")
+    as_, ae = cleaned.find("["), cleaned.rfind("]")
+    if os_ != -1 and oe > os_: cands.append(cleaned[os_:oe + 1])
+    if as_ != -1 and ae > as_: cands.append(cleaned[as_:ae + 1])
+    for c in cands:
+        try: return json.loads(c)
+        except Exception: pass
+    return None
+def z27_salvage_p2(ans):
+    """parse_p2_output 이 INVALID 로 버린 LLM 응답만 Z27 으로 살려 본다. -> (kind, item, via)."""
+    if os.getenv("Z27_WIRE_V1", "1") == "0": return "INVALID", None, ""
+    Z27_WIRE_STATS["checked"] += 1
+    try:
+        import zero_guards_top10 as zgt
+        res = zgt.check_z27_llm_json(ans, expected_format="json")
+    except Exception:
+        Z27_WIRE_STATS["errors"] += 1; return "INVALID", None, ""
+    via = "Z27:" + str((res.get("metrics") or {}).get("extracted_via", ""))
+    parsed = _z27_load_json(ans) if res.get("status") == "PASS" else None
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict): parsed = parsed[0]
+    vals = {}
+    if isinstance(parsed, dict):
+        for k, v in parsed.items():
+            kk = str(k).strip().upper()
+            if kk in Z27_WIRE_KEYS and v is not None and not isinstance(v, (dict, list)):
+                vals[kk] = str(v).replace("\r", " ").replace("\n", " ").strip()
+    if vals.get("STATUS", "").upper() in ("ISSUE", "NO_ISSUE"): vals["STATUS"] = vals["STATUS"].upper()
+    kind, item = ("INVALID", None)
+    if vals.get("STATUS"):
+        kind, item = parse_p2_output("\n".join(f"{k}: {vals[k]}" for k in Z27_WIRE_KEYS if vals.get(k)))
+    if kind == "INVALID":
+        Z27_WIRE_STATS["rejected"] += 1; return "INVALID", None, ""
+    Z27_WIRE_STATS["salvaged"] += 1
+    return kind, item, via
 def verify_finding(item, base=None):
     """0토큰 2단 검증 ① 파일:줄 실재 ② py_compile 통과 + CONF+IMPACT>=8 + EFFECT_1LINE."""
     fname, _, lno_s = item["LOCATION"].rpartition(":")
@@ -190,7 +243,10 @@ def devil_advocate(item, code):
 def _evidence_pattern(item):
     code = str(item.get("EVIDENCE", "")).split("|", 1)[0].strip().strip("`").strip()
     return re.escape(code) if 10 <= len(code) <= 120 else ""
-def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts):
+def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline=None):
+    budget_v1 = os.getenv("SUPPORT_LOOP_BUDGET_V1", "1") != "0"  # 0이면 예산·연속 INVALID 차단 모두 끄고 기존 동작 그대로
+    try: max_invalid = int(os.getenv("SUPPORT_LOOP_MAX_INVALID", "4") or 4) if budget_v1 else None
+    except ValueError: max_invalid = 4 if budget_v1 else None
     ideas_cnt = len(ideas)
     if ideas_cnt > P2_IDEAS_MAX:  # 제안함 미처리 과포화 시만 P2 스로틀
         state["p2_last_skip"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "reason": f"ideas={ideas_cnt}>{P2_IDEAS_MAX}"}
@@ -198,8 +254,10 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts):
         return
     sup = load_suppressed(); scanned = set(state.get("scanned_scripts", []))
     if len(scanned) >= len(scripts): scanned = set()
-    llm_calls = 0
+    llm_calls = 0; consec_invalid = 0
     for sp in scripts:
+        if deadline is not None and time.monotonic() >= deadline:  # SUPPORT_LOOP_BUDGET_V1: 틱 벽시계 예산 소진
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": "deadline"}; break
         bn = os.path.basename(sp)
         if bn in scanned: continue
         if len(done_this_tick) >= batch_limit: break
@@ -210,12 +268,24 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts):
             state["suppressed_skips"] = state.get("suppressed_skips", 0) + 1; scanned.add(bn); continue
         ans = flh.summarize_3lines(f"파일: {bn}\n{P2_AUDIT_RULE}{P2_PROTOCOL}코드:\n{code}")
         llm_calls += 1; scanned.add(bn); kind, item = parse_p2_output(ans)
+        if kind == "INVALID":  # 261226-Z27-WIRE: 코드펜스·앞뒤 잡음 JSON 응답만 Z27 으로 구제(기존 성공 경로 무변경)
+            kind, item, _z27via = z27_salvage_p2(ans)
+            if kind != "INVALID":
+                state["z27_salvaged"] = state.get("z27_salvaged", 0) + 1
+                state["z27_log"] = (state.get("z27_log", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "via": _z27via}])[-100:]
         if kind == "NO_ISSUE":
+            consec_invalid = 0
             done_this_tick.append({"tier": "P2_CLEAN", "id": bn, "summary": "NO_ISSUE"}); continue
         if kind == "INVALID":
             state["dropped_invalid_format"] = state.get("dropped_invalid_format", 0) + 1
             state["dropped"] = (state.get("dropped", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "gate": "DROPPED_INVALID_FORMAT"}])[-100:]
-            print(f"NO_EVIDENCE_NO_TICKET DROPPED_INVALID_FORMAT {bn}"); continue
+            print(f"NO_EVIDENCE_NO_TICKET DROPPED_INVALID_FORMAT {bn}")
+            consec_invalid += 1
+            if max_invalid is not None and consec_invalid >= max_invalid:  # SUPPORT_LOOP_BUDGET_V1: 연속 INVALID/빈 응답 상한
+                state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": f"invalid_streak={consec_invalid}"}
+                print(f"SUPPORT_LOOP_INVALID_STREAK {consec_invalid} break"); break
+            continue
+        consec_invalid = 0
         ok, why = verify_finding(item, os.path.dirname(sp))
         if not ok:
             state["no_evidence_blocks"] = state.get("no_evidence_blocks", 0) + 1
@@ -236,10 +306,12 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts):
         if rid: state["dynamic_rules_added"] = (state.get("dynamic_rules_added", []) + [rid])[-100:]
     state["scanned_scripts"] = list(scanned)[-600:]; state["p2_llm_calls"] = llm_calls
     save_suppressed(sup)
-def _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts):
+def _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts, deadline=None):
     scanned = set(state.get("scanned_scripts", []))
     if len(scanned) >= len(scripts): scanned = set()  # 한 바퀴 다 돌면 처음부터 재탐지 순환
     for sp in scripts:
+        if deadline is not None and time.monotonic() >= deadline:  # SUPPORT_LOOP_BUDGET_V1: 틱 벽시계 예산 소진
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": "deadline"}; break
         bn = os.path.basename(sp)
         if bn in scanned: continue
         if len(done_this_tick) >= batch_limit: break
@@ -256,8 +328,16 @@ def _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts):
         else: state["rejected"] += 1
     state["scanned_scripts"] = list(scanned)[-600:]
 def run_tick(batch_limit=3):
+    # SUPPORT_LOOP_BUDGET_V1: 허브 120s 타임아웃 안쪽 벽시계 예산(기본 80s). 0이면 예산 없음 = 기존 동작 그대로.
+    budget_v1 = os.getenv("SUPPORT_LOOP_BUDGET_V1", "1") != "0"
+    deadline = None
+    if budget_v1:
+        try: budget_sec = int(os.getenv("SUPPORT_LOOP_BUDGET_SEC", "80") or 80)
+        except ValueError: budget_sec = 80
+        deadline = time.monotonic() + budget_sec
     sync_nas_to_digest(); ideas = _load_json(IDEAS_PATH, [])
     state = _load_json(STATE_PATH, {"processed_p0": [], "processed_p1": [], "scanned_scripts": [], "total_done": 0, "rejected": 0})
+    if budget_v1: state.pop("budget_stop", None)
     done_this_tick = []
     if p2_enabled():
         reason = p2_skip_reason()
@@ -269,6 +349,8 @@ def run_tick(batch_limit=3):
         if added_rules: state["dynamic_rules_added"] = (state.get("dynamic_rules_added", []) + added_rules)[-100:]
     # P0: 현장 불만함
     for f in sorted(glob.glob(f"{BASE_COLLAB}/공유/불만함/*.md"))[-5:]:
+        if deadline is not None and time.monotonic() >= deadline:
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P0", "reason": "deadline"}; break
         bn = os.path.basename(f)
         if bn in state["processed_p0"]: continue
         if len(done_this_tick) >= batch_limit: break
@@ -278,6 +360,8 @@ def run_tick(batch_limit=3):
         else: state["rejected"] += 1
     # P1: 최신 유튜브 대본
     for f in sorted(glob.glob(YOUTUBE_GLOB, recursive=True), key=os.path.getmtime, reverse=True)[:10]:
+        if deadline is not None and time.monotonic() >= deadline:
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P1", "reason": "deadline"}; break
         bn = os.path.basename(f)
         if bn in state["processed_p1"]: continue
         if len(done_this_tick) >= batch_limit: break
@@ -287,9 +371,12 @@ def run_tick(batch_limit=3):
         else: state["rejected"] += 1
     # P2: 마르지 않는 우물 — 스크립트 정적 검사·잠재 버그 탐지·개선안 발굴
     if len(done_this_tick) < batch_limit:
-        scripts = sorted(glob.glob(f"{SCRIPTS_DIR}/*.py"))
-        if p2_enabled(): _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts)
-        else: _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts)
+        if deadline is not None and time.monotonic() >= deadline:
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": "deadline"}
+        else:
+            scripts = sorted(glob.glob(f"{SCRIPTS_DIR}/*.py"))
+            if p2_enabled(): _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline=deadline)
+            else: _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts, deadline=deadline)
     state["total_done"] = state.get("total_done", 0) + len(done_this_tick)
     state["last_tick"] = _now().strftime("%Y-%m-%d %H:%M:%S"); state["last_batch"] = done_this_tick
     state["ideas_count"] = len(ideas); state["processed_p0"] = state["processed_p0"][-200:]

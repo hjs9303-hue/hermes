@@ -53,6 +53,31 @@ def _status_of(agent):
         return {}
 
 
+def _confirm_real_ack(agent, verdict, pid=0):
+    """261226-224: 실제 입력 주입/실행 증거(auto_work 실행 결과)가 있을 때만 ACK를 갱신한다."""
+    eid = os.environ.get("HERMES_WAKE_EID", "").strip()
+    if not eid or os.environ.get("WAKE_REAL_ACK_V1", "1") == "0":
+        return
+    try:
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0, SCRIPTS)
+        import team_bus as _tb
+        _tb.auto_ack(agent, eid, note="real_exec:%s:pid=%s" % (verdict, pid), source="agent_wake_run")
+        try:
+            _tb.set_msg_state(agent, eid, "실행", verdict=verdict, pid=pid, real_ack=True)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    try:
+        from zr_modules import nerve_bus as _nb
+        if _nb.enabled():
+            _nb.emit("WAKE_REAL_ACK", source="agent_wake_run", target=agent, worker=agent,
+                     payload={"eid": eid, "verdict": verdict, "pid": pid}, dedupe=False)
+    except Exception:
+        pass
+
+
 def _log(agent, verdict, detail):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
@@ -60,8 +85,8 @@ def _log(agent, verdict, detail):
             f.write("%s\t%s\t%s\t%s\n" % (
                 time.strftime("%Y-%m-%dT%H:%M:%S%z"), agent, verdict,
                 str(detail).replace("\t", " ").replace("\n", " ")[:220]))
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def main():
@@ -100,8 +125,8 @@ def main():
                 _log(agent, "쿼터소진", "gemini 쿼터 기록이 미래라 본티켓 선점 건너뜀")
                 print("쿼터소진")
                 return 0
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     # 1) 실행 전 상태 — 휴먼(하드락)인지 먼저 본다
     before = _status_of(agent)
@@ -169,12 +194,14 @@ def main():
 
     if bstat in ("human", "limit", "dead", "blocked") and not heal.get("healed"):
         _log(agent, "휴먼", "실행 전 상태=%s / %s" % (bstat, bnote[:90]))
+        _confirm_real_ack(agent, "휴먼", pid=_p.pid)
         print("휴먼")
         return 0
 
     if held:
         _log(agent, "일함", "쥔 티켓 이어서: %s" % ", ".join(
             "%s(%s)" % (x.get("id"), (x.get("title") or "")[:30]) for x in held))
+        _confirm_real_ack(agent, "일함", pid=_p.pid)
         print("일함")
         return 0
 
@@ -182,19 +209,23 @@ def main():
     if held_after:
         _log(agent, "일함", "새로 잡음: %s" % ", ".join(
             "%s(%s)" % (x.get("id"), (x.get("title") or "")[:30]) for x in held_after))
+        _confirm_real_ack(agent, "일함", pid=_p.pid)
         print("일함")
         return 0
 
     if heal.get("healed"):
         _log(agent, "일함", "%s → idle 고침 뒤 재개" % heal.get("was"))
+        _confirm_real_ack(agent, "일함", pid=_p.pid)
         print("일함")
         return 0
 
     # 아무것도 못 잡음 — 왜인지 남긴다
     if astat == "human" or "한도" in anote:
         _log(agent, "휴먼", "상태=%s / %s" % (astat, anote[:90]))
+        _confirm_real_ack(agent, "휴먼", pid=_p.pid)
     else:
         _log(agent, "빈손", "잡을 티켓 없음 (상태=%s)" % (astat or "?"))
+        _confirm_real_ack(agent, "빈손", pid=_p.pid)
     print("빈손")
     return 0
 

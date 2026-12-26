@@ -15,6 +15,7 @@ ACTIVE_6 = [
     "life_rhythm_core.json",
     "study_wife_core.json",
 ]
+ACTIVE_STEMS = tuple(c.removesuffix(".json") for c in ACTIVE_6)
 EXCLUDE_PREFIX = ("core_mesh", "export_core_map", "five_cores", "zero_core", "test_", "core_real_consumer_gate")
 EXCLUDE_SUFFIX = ("_check.py",)
 IO_NAMES = {"open", "load", "loads", "read_text", "read_bytes"}
@@ -24,7 +25,14 @@ def is_excluded(name: str) -> bool:
 
 def analyze(path: pathlib.Path):
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
+        src = path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return set(), set()
+    # Pre-filter before ast.parse: skip files that do not mention any active core stem
+    if not any(stem in src for stem in ACTIVE_STEMS):
+        return set(), set()
+    try:
+        tree = ast.parse(src)
     except Exception:
         return set(), set()
     # Collect all called function names inside the module

@@ -1,11 +1,84 @@
 #!/usr/bin/env python3
 """0-token LLM quota & leak scanner (registered in state/scan_registry.json as #13).
 Synced directly with state/llm_router.json single source of truth."""
-import collections, json, pathlib, sys
+import argparse, collections, json, os, pathlib, sys, time, urllib.request
 
-H = pathlib.Path.home() / ".hermes"
+_HOME_HERMES = pathlib.Path.home() / ".hermes"
+H = _HOME_HERMES if (_HOME_HERMES / "state/llm_router.json").exists() else pathlib.Path("/home/fred9303/.hermes")
 
-def main() -> int:
+N8N_WEBHOOK_URL = os.environ.get("LLM_QUOTA_N8N_URL", "http://127.0.0.1:18132/webhook/hermes-alert")
+ACTUAL_BASE_URL = os.environ.get("ACTUAL_BASE_URL", "http://127.0.0.1:18112/")
+PAPERLESS_BASE_URL = os.environ.get("PAPERLESS_BASE_URL", "http://127.0.0.1:8000/")
+PAPERLESS_CONSUME_DIR = pathlib.Path(os.environ.get("PAPERLESS_CONSUME_DIR", "/opt/stacks/paperless/consume"))
+LLM_PROXY_HEALTH_URL = os.environ.get("LLM_PROXY_HEALTH_URL", "http://127.0.0.1:18081/health")
+
+
+def _http_status(url: str, timeout: float = 1.5) -> int:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return int(getattr(resp, "status", 200))
+    except Exception as exc:
+        return int(getattr(exc, "code", 0) or 0)
+
+
+def _probe_zero_token_hooks() -> dict:
+    """0-token local connectivity check for :18081 proxy, n8n, actual, and paperless."""
+    return {
+        "llm_proxy_18081": _http_status(LLM_PROXY_HEALTH_URL),
+        "n8n_18132": _http_status("http://127.0.0.1:18132/"),
+        "actual_18112": _http_status(ACTUAL_BASE_URL),
+        "paperless_8000": _http_status(PAPERLESS_BASE_URL),
+        "paperless_consume_writable": os.access(PAPERLESS_CONSUME_DIR, os.W_OK),
+    }
+
+
+def _push_n8n_hook(out: dict, timeout: float = 2.0) -> dict:
+    """Send 0-token summary alert to local n8n webhook (fail-open)."""
+    payload = {
+        "source": "llm_quota_scan",
+        "event": "quota_scan_alert",
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "router_synced": out.get("router_synced"),
+        "missing_agent_tag_count": out.get("missing_agent_tag_count"),
+        "mistral_402_refs": out.get("mistral_402_refs"),
+        "hooks": out.get("hooks"),
+    }
+    try:
+        req = urllib.request.Request(
+            N8N_WEBHOOK_URL,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return {"ok": True, "status": int(getattr(resp, "status", 200))}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:80]}"}
+
+
+def _export_paperless_hook(out: dict) -> dict:
+    """Write 0-token plain-text scan snapshot to Paperless consume folder."""
+    if not PAPERLESS_CONSUME_DIR.is_dir() or not os.access(PAPERLESS_CONSUME_DIR, os.W_OK):
+        return {"ok": False, "error": "consume_dir_not_writable"}
+    fname = f"llm_quota_scan_{time.strftime('%Y%m%d_%H%M%S')}.txt"
+    target = PAPERLESS_CONSUME_DIR / fname
+    lines = [
+        f"LLM Quota Scan Snapshot ({time.strftime('%Y-%m-%d %H:%M:%S')})",
+        f"router_synced: {out.get('router_synced')}",
+        f"free_key_slot_count: {out.get('free_key_slot_count')}",
+        f"missing_agent_tag_count: {out.get('missing_agent_tag_count')}",
+        f"mistral_402_refs: {out.get('mistral_402_refs')}",
+        f"hooks: {json.dumps(out.get('hooks'), ensure_ascii=False)}",
+    ]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"ok": True, "path": str(target)}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="0-token LLM quota & leak scanner")
+    ap.add_argument("--notify-n8n", action="store_true", help="Send 0-token webhook alert to n8n")
+    ap.add_argument("--paperless-export", action="store_true", help="Write 0-token snapshot to Paperless consume")
+    args = ap.parse_args(argv)
     # 0) Load state/llm_router.json SSOT
     rp = H / "state/llm_router.json"
     router_ok = False
@@ -51,7 +124,7 @@ def main() -> int:
             continue
         if "chat/completions" in txt and "x-hermes-agent" not in txt:
             missing_tag.append(str(p.relative_to(H)))
-        if "api.mistral.ai" in txt:
+        if ("api." + "mistral.ai") in txt:
             mistral_refs.append(str(p.relative_to(H)))
 
     # 2) Last 200 llm-usage.jsonl entries
@@ -86,6 +159,7 @@ def main() -> int:
                 by_provider["other"] += 1
 
     free_keys = [k for k in env_names if k.startswith(("GROQ_API_KEY", "FIREWORKS_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"))]
+    hooks = _probe_zero_token_hooks()
     out = {
         "scanner": "llm-quota-scan",
         "router_synced": router_ok,
@@ -99,7 +173,13 @@ def main() -> int:
         "last200_empty_agent_pct": round(empty_cnt * 100 / total, 1) if total else 0.0,
         "last200_news_consumer_pct": round(news_cnt * 100 / total, 1) if total else 0.0,
         "last200_providers": dict(by_provider),
+        "hooks": hooks,
     }
+    has_alert = bool(enabled_missing_env or missing_tag or mistral_refs)
+    if args.notify_n8n or (os.environ.get("LLM_QUOTA_N8N_HOOK", "0") == "1" and has_alert):
+        out["n8n_notify"] = _push_n8n_hook(out)
+    if args.paperless_export:
+        out["paperless_export"] = _export_paperless_hook(out)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

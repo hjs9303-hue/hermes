@@ -155,8 +155,8 @@ if _MASTER_MAP_PATH.exists():
                     _base = _tk[:6]
                     if _base not in KOREAN_ALIASES and _name not in KOREAN_ALIASES:
                         KOREAN_ALIASES[_base] = _tk
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def resolve_ticker(query: str) -> str:
@@ -192,8 +192,8 @@ def resolve_ticker(query: str) -> str:
                     sym = q.get("symbol")
                     if sym and not sym.endswith("$") and not sym.startswith("^"):
                         return sym
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     return upper
 

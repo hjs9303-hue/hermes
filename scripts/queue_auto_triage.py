@@ -108,8 +108,9 @@ def quadrant(meta, title, today):
         pri = int(meta.get("priority", meta.get("prio", "50")))
     except ValueError:
         pri = 50
-    resume = meta.get("resume_after", "")[:10]
-    future = bool(re.match(r"\d{4}-\d{2}-\d{2}", resume)) and resume > today
+    from ticket_bug_scan import parse_resume, resume_due_now
+    raw_ra = meta.get("resume_after", "")
+    future = bool(str(raw_ra or "").strip()) and (parse_resume(raw_ra) is not None) and (not resume_due_now(raw_ra, datetime.now()))
     blocked = bool(meta.get("blocked_by") or meta.get("waiting_for")) or \
         (meta.get("ready", "").lower() == "false" and _ready_false_legit(meta))
     urgent = pri == 0 or any(w in title for w in URGENT_WORDS)
@@ -416,8 +417,9 @@ def apply_changes(qroot, tickets, report, today):
             else:
                 skipped += 1
             continue
-        r = t["resume_after"][:10]
-        if re.match(r"\d{4}-\d{2}-\d{2}", r or "") and r <= today:
+        from ticket_bug_scan import parse_resume, resume_due_now
+        raw_r = str(t.get("resume_after") or "").strip()
+        if raw_r and parse_resume(raw_r) is not None and resume_due_now(raw_r, datetime.now()):
             txt = open(t["path"], encoding="utf-8", errors="ignore").read()
             nt = re.sub(r"^resume_after:.*\n", "", txt, flags=re.M)
             nt = re.sub(r"^ready:\s*false", "ready: true", nt, flags=re.M)

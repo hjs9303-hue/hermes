@@ -48,3 +48,33 @@ if issues:
     sys.exit(1)
 
 print(f"PASS|{PROFILE}|state.db|size={size} bytes|no deleted-open fds")
+
+# 261226-ZG-V1-3WIRE: Z03 WAL 비대 감시(경고 전용, 종료코드 불변)
+if os.getenv("Z03_WIRE_V1", "1") != "0":
+    try:
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        import json as _json
+        import zero_guards_top10 as _zgt
+        _sp = Path("/home/fred9303/.hermes/state/z03_wal_streak.json")
+        try:
+            _st = _json.loads(_sp.read_text(encoding="utf-8"))
+        except Exception:
+            _st = {}
+        _key = f"{PROFILE}:{STATE_DB}"
+        _prev = int((_st.get(_key) or {}).get("consecutive_hits", 0))
+        _w = _zgt.check_z03_sqlite_wal(STATE_DB, consecutive_hits=_prev)
+        _now_hits = int((_w.get("metrics") or {}).get("consecutive_hits", 0))
+        _st[_key] = {"consecutive_hits": _now_hits, "checked_at": _w.get("checked_at")}
+        try:
+            _sp.parent.mkdir(parents=True, exist_ok=True)
+            _tmp = _sp.with_suffix(".tmp")
+            _tmp.write_text(_json.dumps(_st, ensure_ascii=False), encoding="utf-8")
+            os.replace(_tmp, _sp)
+        except Exception:
+            pass
+        if _w.get("status") == "WARN":
+            print(f"WARN|{PROFILE}|state.db|Z03_WAL: {_w.get('summary')}", file=sys.stderr)
+    except Exception:
+        pass
+

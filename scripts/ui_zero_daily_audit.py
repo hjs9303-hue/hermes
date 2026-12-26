@@ -47,6 +47,8 @@ META_SCORECARD_JSON = Path("/home/fred9303/.hermes/services/runtime/dashboard/st
 QUEUE_DB = Path("/home/fred9303/.hermes/state/queue.db")
 QUEUE_STATS_URL = "http://127.0.0.1:8082/api/queue-stats"
 META_KST = datetime.timezone(datetime.timedelta(hours=9))
+# 261226-UI4PREF: 지우님 4대 UI 취향(①신호등 ②출처 문구 ③사진 위 설정버튼 ④검정 버튼 톤) WARN 전용. 되돌리기: UI4_PREF_V1=0
+UI4_PREF_V1 = os.environ.get("UI4_PREF_V1", "1") != "0"
 
 ROUTES = [
     ("/", "대시보드 홈", 5.0),
@@ -350,6 +352,76 @@ JS_POLISH_WARN = r"""() => {
     }
   } catch (e) {}
 
+  // 261226-UI4PREF: 지우님 4대 UI 취향(①신호등 ②출처 ③사진 위 설정버튼 ④검정 버튼 톤) — WARN 전용(FAIL 아님 · rc=0)
+  try {
+    const bodyText = (document.body ? document.body.innerText : '') || '';
+    const tlRe = /[\u{1F534}\u{1F7E0}-\u{1F7E2}\u{26AB}\u{26AA}\u{1F6A6}]/gu;
+    const tlm = bodyText.match(tlRe) || [];
+    let sigEls = 0, sigSample = '';
+    for (const el of document.querySelectorAll('[class*="signal" i],[class*="traffic" i],[aria-label*="신호등"],[data-signal]')) {
+      if (!vis(el)) continue;
+      sigEls++;
+      if (!sigSample) sigSample = ((el.getAttribute('aria-label') || el.className || el.tagName) + '').trim().slice(0, 24);
+    }
+    add('ui4_traffic_light', tlm.length + sigEls, (tlm.slice(0, 3).join(' ') + ' ' + sigSample).trim());
+
+    const srcRe = /(?:출처\s*[:：]|출처\s+[A-Za-z가-힣]|Source\s*[:：]|자료\s*[:：])/g;
+    const sm = bodyText.match(srcRe) || [];
+    if (sm.length) {
+      const si = bodyText.search(srcRe);
+      add('ui4_source_text', sm.length, bodyText.slice(Math.max(0, si - 6), si + 26).replace(/\s+/g, ' ').trim());
+    }
+
+    const photos = [];
+    const pushPhoto = (el) => { if (!vis(el)) return; const r = el.getBoundingClientRect(); if (r.width < 80 || r.height < 60) return; photos.push(r); };
+    for (const el of document.querySelectorAll('img,picture,video')) pushPhoto(el);
+    if (photos.length < 40 && document.body) {
+      let scanned = 0;
+      for (const el of document.body.querySelectorAll('*')) {
+        if (++scanned > 1200) break;
+        const bgimg = cs(el).backgroundImage || '';
+        if (bgimg.indexOf('url(') >= 0) pushPhoto(el);
+      }
+    }
+    let gearN = 0, gearSample = '';
+    for (const b of document.querySelectorAll('button,a,[role="button"],label')) {
+      if (!vis(b)) continue;
+      const lbl = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).trim();
+      if (!/(설정|⚙|gear|setting)/i.test(lbl)) continue;
+      const r = b.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      if (photos.some(p => cx >= p.left && cx <= p.right && cy >= p.top && cy <= p.bottom)) {
+        gearN++; if (!gearSample) gearSample = lbl.replace(/\s+/g, ' ').slice(0, 20);
+      }
+    }
+    add('ui4_gear_over_photo', gearN, gearSample);
+
+    const de2 = document.documentElement, bd2 = document.body;
+    const dtAttr = ((de2.getAttribute('data-theme') || (bd2 && bd2.getAttribute('data-theme')) || '') + '').toLowerCase();
+    const resolved = (de2.getAttribute('data-tp-resolved') || '').toLowerCase();
+    const darkOn = dtAttr === 'dark' || resolved === 'dark' || (bd2 && bd2.classList.contains('dark'));
+    if (!darkOn) {
+      let blackN = 0, blackSample = '';
+      const bRe = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/;
+      const seenB = new Set();
+      for (const el of document.querySelectorAll('button,a,[role="button"],input[type="button"],input[type="submit"],.btn,[class*="btn"]')) {
+        if (seenB.has(el)) continue; seenB.add(el);
+        if (!vis(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 24 || r.height < 18) continue;
+        const m = (cs(el).backgroundColor || '').match(bRe);
+        if (!m) continue;
+        const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+        if (a < 0.6) continue;
+        if (Math.max(+m[1], +m[2], +m[3]) <= 40) {
+          blackN++;
+          if (!blackSample) blackSample = ((el.innerText || el.getAttribute('aria-label') || el.className || 'btn') + '').replace(/\s+/g, ' ').trim().slice(0, 18);
+        }
+      }
+      add('ui4_black_button', blackN, blackSample);
+    }
+  } catch (e) {}
+
   out.count = out.warn.length;
   return out;
 }"""
@@ -403,7 +475,7 @@ def run_polish_dry(routes=None):
                         try:
                             page.goto(BASE + path, wait_until="domcontentloaded", timeout=20000)
                             page.wait_for_timeout(600)
-                            pw = page.evaluate(JS_POLISH_WARN)
+                            pw = _ui4_filter(page.evaluate(JS_POLISH_WARN))
                             rec["warn"] += (pw.get("warn") or [])
                         except Exception as e:
                             rec.setdefault("errs", []).append(str(e)[:60])
@@ -453,6 +525,18 @@ def force_dark(page):
     except Exception:
         return False
 
+def _ui4_filter(pw: dict) -> dict:
+    """261226-UI4PREF: UI4_PREF_V1=0 이면 ui4_* WARN 만 걸러 기존 동작으로 1초 원복."""
+    if UI4_PREF_V1 or not isinstance(pw, dict):
+        return pw
+    w = pw.get("warn")
+    if isinstance(w, list):
+        pw = dict(pw)
+        pw["warn"] = [x for x in w if not str((x or {}).get("id", "")).startswith("ui4_")]
+        pw["count"] = len(pw["warn"])
+    return pw
+
+
 def audit_route(browser, path, name, max_screens):
     url = BASE + path
     out = {"route": path, "name": name, "status": 0, "errors": [], "light_m": {}, "dark_m": {}, "light_d": {}, "polish_m": {}, "polish_d": {}, "fails": []}
@@ -472,7 +556,7 @@ def audit_route(browser, path, name, max_screens):
             m = page.evaluate(JS_AUDIT)
             m["jsErrs"] = len(js_errs)
             try:
-                pw = page.evaluate(JS_POLISH_WARN)
+                pw = _ui4_filter(page.evaluate(JS_POLISH_WARN))
             except Exception as _pwe:
                 pw = {"schema": "polish_warn_v2", "warn": [], "err": str(_pwe)[:80]}
             if vp_key == "m":
@@ -688,7 +772,7 @@ CLOSED_LOOP_META = {
     "reg_shift_dark": {
         "sig": "ui_cl_reg_shift_dark", "regression": True,
         "title": "[자동검수·회귀] 교번표 '어두운형' 카드 스타일 깨짐 재발 — 흰 카드·저대비",
-        "dod": "data-uistyle=dark 일 때 .pane .card 배경 명도 < 0.2 (짙은 카드) 이고 카드 글자 대비 >= 4.5",
+        "dod": "data-uistyle=dark 일 때 .pane .card 배경 명도 < 0.2 (짙은 카드) 이고 교번표 안쪽 6탭(홈·달력·2호선·식사·집계·더보기) 글자 대비 >= 4.5",
         "files": "shift.html,shift-app/assets/shift-styles.css",
         "guide": "html[data-uistyle=\"dark\"] .pane .card 규칙이 테마 CSS(라이트 강제)에 덮였는지 확인. 어두운형 깨짐 회귀 테스트.",
     },
@@ -1215,6 +1299,58 @@ JS_SHIFT_DARK_PROBE = r"""() => {
   return out;
 }"""
 
+SHIFT_6TABS = ("home", "cal", "line2", "meal", "stat", "set")
+
+JS_SHIFT_6TAB_DARK_PROBE = r"""(tab) => {
+  const parse = c => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(c || ''); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
+  const lum = (r, g, b) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  const contrast = (a, b) => { const l1 = lum(a[0], a[1], a[2]), l2 = lum(b[0], b[1], b[2]); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+  const pane = document.getElementById('pane-' + tab);
+  if (!pane) return {tab, err: 'no pane-' + tab};
+  const bodyBg = parse(getComputedStyle(document.body).backgroundColor) || [15, 23, 42, 1];
+  let cards = [...pane.querySelectorAll('.card, .hero, .cal, .weekstrip, .sf-card, .l2-card, .ml-card')].filter(el => {
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const b = el.getBoundingClientRect();
+    return b.width > 80 && b.height > 24;
+  });
+  if (!cards.length) cards = [pane];
+  let maxCardLum = 0, low = 0, checked = 0;
+  const lowSamples = [];
+  for (const card of cards.slice(0, 8)) {
+    const cbg = parse(getComputedStyle(card).backgroundColor);
+    const effCard = (cbg && cbg[3] > 0.2) ? cbg : bodyBg;
+    const l = +lum(effCard[0], effCard[1], effCard[2]).toFixed(3);
+    if (l > maxCardLum) maxCardLum = l;
+    for (const el of [card, ...card.querySelectorAll('h1,h2,h3,h4,p,span,b,strong,small,td,th,a,button,label,div')]) {
+      if (checked > 120) break;
+      const own = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join('');
+      if (!own || own.length < 2) continue;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) continue;
+      const f = parse(st.color); if (!f) continue;
+      let cur = el, bg = null;
+      while (cur && cur.nodeType === 1) {
+        const b = parse(getComputedStyle(cur).backgroundColor);
+        if (b && b[3] > 0.8) { bg = b; break; }
+        cur = cur.parentElement;
+      }
+      if (!bg) bg = effCard;
+      checked++;
+      const fs = parseFloat(st.fontSize) || 14;
+      const need = fs >= 18 ? 3 : 4.5;
+      const ratio = contrast(f, bg);
+      if (ratio < need) {
+        low++;
+        if (lowSamples.length < 3) lowSamples.push(own.slice(0, 16) + '(' + ratio.toFixed(1) + ')');
+      }
+    }
+  }
+  return {tab, cards: cards.length, maxCardLum, checked, low, lowSamples};
+}"""
+
 JS_MUSIC_OPEN = r"""() => {
   const full = document.getElementById('full');
   if (!full) return {err: 'no #full'};
@@ -1395,15 +1531,42 @@ def _cl_browser_checks(browser):
     except Exception as e:
         out.append(_cl_check_result("app_sheet_music_tab", "skip", "측정 오류 %s: %s" % (type(e).__name__, str(e)[:120])))
 
-    # ③ 교번표 '어두운형' (data-uistyle=dark) 카드 — 흰 카드/저대비 깨짐 (평생 회귀)
+    # ③ 교번표 '어두운형' (data-uistyle=dark) 카드 + 안쪽 6탭 다크 대비 — 흰 카드/저대비 깨짐 (평생 회귀)
     try:
-        ctx = browser.new_context(viewport={"width": 390, "height": 844})
+        ctx = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark")
         page = ctx.new_page()
         _cl_goto(page, BASE + "/shift-app/", timeout_ms=45000, tries=2)
         page.wait_for_timeout(1200)
         d = page.evaluate(JS_SHIFT_DARK_PROBE) or {}
         # 가능하면 홈/달력/상세 시각 일치도 이 페이지에서 (앱 스크립트가 살아 있을 때만)
         td = page.evaluate(JS_TIME_DOM) or {}
+        page.evaluate("""() => {
+          document.documentElement.setAttribute('data-uistyle', 'dark');
+          document.documentElement.setAttribute('data-theme', 'dark');
+          document.documentElement.setAttribute('data-ds-theme', 'dark');
+          document.documentElement.setAttribute('data-pt', 'dark');
+          try { if (typeof DS5 !== 'undefined' && DS5.setTheme) DS5.setTheme('dark'); } catch (e) {}
+        }""")
+        page.wait_for_timeout(250)
+        tab_fails = []
+        tab_checked = 0
+        for _tab in SHIFT_6TABS:
+            page.evaluate("""(tab) => {
+              if (typeof goPane === 'function') goPane(tab);
+              else {
+                const btn = document.querySelector('nav button[data-p="' + tab + '"]');
+                if (btn) btn.click();
+              }
+            }""", _tab)
+            page.wait_for_timeout(350)
+            tr = page.evaluate(JS_SHIFT_6TAB_DARK_PROBE, _tab) or {}
+            tab_checked += int(tr.get("checked") or 0)
+            if tr.get("err"):
+                tab_fails.append("%s(%s)" % (_tab, tr.get("err")))
+            elif (tr.get("maxCardLum") or 0) >= 0.2:
+                tab_fails.append("%s(명도 %s)" % (_tab, tr.get("maxCardLum")))
+            elif (tr.get("low") or 0) > 0:
+                tab_fails.append("%s(저대비 %s/%s: %s)" % (_tab, tr.get("low"), tr.get("checked"), ",".join(tr.get("lowSamples") or [])))
         _cl_close_ctx(ctx)
         if d.get("err"):
             out.append(_cl_check_result("reg_shift_dark", "skip", "측정 불가: %s" % d.get("err")))
@@ -1414,9 +1577,13 @@ def _cl_browser_checks(browser):
         elif (d.get("lowContrast") or 0) > 0:
             out.append(_cl_check_result("reg_shift_dark", "fail",
                                         "어두운형 카드 글자 대비 미달 %s/%s건 (명도 %s)" % (d.get("lowContrast"), d.get("checked"), d.get("bgLum"))))
+        elif tab_fails:
+            out.append(_cl_check_result("reg_shift_dark", "fail",
+                                        "교번표 6탭 다크 대비/명도 실패 — " + " | ".join(tab_fails[:4])))
         else:
             out.append(_cl_check_result("reg_shift_dark", "pass",
-                                        "어두운형 카드 배경 명도 %s · 저대비 0/%s건" % (d.get("bgLum"), d.get("checked"))))
+                                        "어두운형 카드 배경 명도 %s · 저대비 0/%s건 · 6탭(%s) 다크 대비 통과(총 %d건)" % (
+                                            d.get("bgLum"), d.get("checked"), ",".join(SHIFT_6TABS), tab_checked)))
         if td.get("alive"):
             issues = []
             for dd in td.get("dates") or []:
@@ -1907,6 +2074,134 @@ def run_decay_smoke_audit(results, queue_db: Path = QUEUE_DB, state_path: Path =
     }
 
 
+PREV_SPECS_JSON = Path("/home/fred9303/.hermes/scripts/prev_specs.json")
+
+
+def _eval_prev_spec_rule(rule, dash, now, read_fn):
+    """prev_specs.json 단일 규칙을 평가해 (id, msg) 목록을 반환한다."""
+    import json as _json, pathlib as _pl, subprocess as _sp
+    rid = rule.get("id") or "prev_spec:unknown"
+    rtype = rule.get("type") or ""
+    out = []
+
+    if rtype == "systemctl_failed":
+        r = _sp.run(["systemctl", "--user", "--failed", "--no-legend", "--plain"],
+                    capture_output=True, text=True, timeout=3)
+        fails = [ln.split()[0] for ln in r.stdout.splitlines() if ln.strip()]
+        if fails:
+            out.append((rid, f"systemctl failed {len(fails)}건: {','.join(fails[:5])}"))
+    elif rtype == "json_max_age_hours":
+        jdir = _pl.Path(rule.get("dir") or str(dash / "data"))
+        fname = rule.get("file") or ""
+        max_h = float(rule.get("max_age_hours") or 72)
+        if jdir.exists():
+            for jf in jdir.glob("*.json"):
+                if fname and jf.name != fname:
+                    continue
+                age_h = (now - jf.stat().st_mtime) / 3600.0
+                if age_h >= max_h:
+                    out.append((rid, f"{jf.name} {int(age_h)}시간째 미갱신"))
+    elif rtype == "circuit_breakers_open":
+        cb = _pl.Path(rule.get("file") or "/home/fred9303/.hermes/state/hub_circuit_breakers.json")
+        if cb.exists():
+            cbd = _json.loads(cb.read_text(encoding="utf-8", errors="ignore"))
+            opens = [k for k, v in cbd.items() if isinstance(v, dict) and v.get("state") == "open"]
+            if opens:
+                out.append((rid, f"서킷 open {len(opens)}건: {','.join(opens[:5])}"))
+    elif rtype == "json_field_min":
+        fp = _pl.Path(rule["file"])
+        if fp.exists():
+            data = _json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+            val = str(data.get(rule["field"], ""))
+            if val and val < str(rule["min_value"]):
+                msg = (rule.get("msg") or "{field}={val}").format(field=rule["field"], val=val)
+                out.append((rid, msg))
+    elif rtype == "grep_min_refs":
+        r2 = _sp.run(["grep", "-rl", rule["pattern"], rule["root"]],
+                     capture_output=True, text=True, timeout=5)
+        excludes = tuple(rule.get("exclude_substrings") or [])
+        refs = [x for x in r2.stdout.splitlines() if not any(ex in x for ex in excludes)]
+        if len(refs) < int(rule.get("min_refs", 1)):
+            out.append((rid, rule.get("msg") or f"{rule['pattern']} refs={len(refs)}"))
+    elif rtype == "dir_max_files":
+        dp = _pl.Path(rule["dir"])
+        if dp.exists():
+            cnt = sum(1 for x in dp.iterdir() if x.is_file())
+            if cnt > int(rule["max_files"]):
+                msg = (rule.get("msg") or "파일 {count}개").format(count=cnt)
+                out.append((rid, msg))
+    elif rtype == "file_exists":
+        fp = _pl.Path(rule["file"])
+        if not fp.exists():
+            out.append((rid, rule.get("msg") or f"{fp.name} 없음"))
+    elif rtype == "require_any":
+        joined = "\n".join(read_fn(rel) for rel in (rule.get("files") or []))
+        if not any(k in joined for k in (rule.get("patterns") or [])):
+            out.append((rid, rule.get("msg") or "필수 패턴 없음"))
+    elif rtype == "forbid_any":
+        joined = "\n".join(read_fn(rel) for rel in (rule.get("files") or []))
+        matched = [w for w in (rule.get("patterns") or []) if w in joined]
+        if matched:
+            msg = (rule.get("msg") or "금지 문구 잔존: {matched}").format(matched=",".join(matched))
+            out.append((rid, msg))
+    elif rtype == "forbid_count":
+        joined = "\n".join(read_fn(rel) for rel in (rule.get("files") or []))
+        cnt = joined.count(rule["pattern"])
+        if cnt > 0:
+            msg = (rule.get("msg") or "{count}건 노출").format(count=cnt)
+            out.append((rid, msg))
+    elif rtype == "forbid_any_per_file":
+        patterns = rule.get("patterns") or []
+        for rel in (rule.get("files") or []):
+            txt = read_fn(rel)
+            if txt and any(k in txt for k in patterns):
+                msg = (rule.get("msg") or "{file} 금지 패턴").format(file=rel)
+                out.append((rid, msg))
+    return out
+
+
+def check_prev_spec_drift():
+    """지우 님 [버그]·[정리]·[체감] 3갈래 0원·경고 전용(WARN rc=0) 점검.
+    규칙 정본: ~/.hermes/scripts/prev_specs.json
+    롤백: PREV_SPEC_V1=0 환경변수."""
+    import os as _os, pathlib as _pl, json as _json, time as _time
+    if _os.environ.get("PREV_SPEC_V1", "1") == "0":
+        return []
+    if not PREV_SPECS_JSON.exists():
+        return [("버그:prev_specs_missing", f"{PREV_SPECS_JSON} 없음")]
+    try:
+        spec = _json.loads(PREV_SPECS_JSON.read_text(encoding="utf-8", errors="ignore"))
+    except Exception as _e:
+        return [("버그:prev_specs_parse", f"prev_specs.json 파싱 실패: {type(_e).__name__}")]
+
+    dash = _pl.Path(spec.get("dash_root") or "/home/fred9303/.hermes/services/runtime/dashboard")
+    checks = []
+    now = _time.time()
+    cache = {}
+
+    def _read(rel):
+        if rel not in cache:
+            f = dash / rel
+            cache[rel] = f.read_text(encoding="utf-8", errors="ignore") if f.exists() else ""
+        return cache[rel]
+
+    for rule in (spec.get("rules") or []):
+        if not isinstance(rule, dict) or not rule.get("enabled", True):
+            continue
+        try:
+            checks.extend(_eval_prev_spec_rule(rule, dash, now, _read))
+        except Exception:
+            pass
+
+    # 규칙 id 중복 검사(261226 keyring_3): 같은 id 두 규칙이면 경고 구분이 안 된다
+    _ids = [r.get("id") for r in (spec.get("rules") or []) if isinstance(r, dict)]
+    _dups = sorted({x for x in _ids if x and _ids.count(x) > 1})
+    if _dups:
+        checks.append(("버그:prev_specs_dup_id", "prev_specs.json 규칙 id 중복: " + ",".join(_dups)))
+
+    return checks
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--alert", action="store_true", help="신규 FAIL 발생 시에만 #총괄 알림")
@@ -1916,7 +2211,14 @@ def main():
     ap.add_argument("--closed-loop-only", action="store_true", help="--dry-run 과 같음")
     ap.add_argument("--polish-dry", action="store_true",
                     help="261225-GH8 v2 폴리시 WARN(비차단) 전용 자가 점검 — 상태·기준선 안 씀, 항상 rc=0")
+    ap.add_argument("--prev-spec", action="store_true", help="버그·정리·체감 3갈래 경고 전용 점검 (0원, WARN rc=0)")
     args = ap.parse_args()
+    if getattr(args, "prev_spec", False):
+        _ps = check_prev_spec_drift()
+        for _cid, _msg in _ps:
+            print(f"PREV_SPEC_WARN {_cid}: {_msg}")
+        print(f"PREV_SPEC_DONE warns={len(_ps)} (WARN-only rc=0)")
+        return 0
 
     if args.polish_dry:
         return run_polish_dry(args.routes)
@@ -2072,6 +2374,19 @@ def main():
             else:
                 lines.append("- 오늘 신규 반감기 재감사 대상 없음")
 
+    prev_spec_warns = []
+    try:
+        prev_spec_warns = check_prev_spec_drift()
+    except Exception as _e:
+        print("PREV_SPEC_ERR %s: %s" % (type(_e).__name__, str(_e)[:160]))
+    lines.append("")
+    lines.append("## 이전 지시 회귀 감시 (--prev-spec · WARN rc=0)")
+    if prev_spec_warns:
+        for _cid, _msg in prev_spec_warns:
+            lines.append("- [WARN] `%s`: %s" % (_cid, _msg))
+    else:
+        lines.append("- 이상 없음")
+
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
     if not args.routes:
@@ -2119,6 +2434,9 @@ def main():
         )
         for _di in decay_summary["items"]:
             print("DECAY_SMOKE_ITEM %s %dd %s %s" % (_di["ticket_id"], _di["milestone_days"], _di["verdict"], _di["detail"]))
+    for _cid, _msg in prev_spec_warns:
+        print(f"PREV_SPEC_WARN {_cid}: {_msg}")
+    print(f"PREV_SPEC_DONE warns={len(prev_spec_warns)} (WARN-only rc=0)")
     return 0
 
 

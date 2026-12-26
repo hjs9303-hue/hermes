@@ -51,6 +51,12 @@ def _worker_profile() -> tuple[str, str, str]:
     who = (who or "gemini_auto").strip()
     if who == "gemini_auto_2":
         return who, "/tmp/gemini_worker_auto2.lock", "gemini-auto2"
+    if who == "codex_auto":
+        return who, "/tmp/codex_auto_worker.lock", "codex-auto"
+    if who == "codex_auto_2":
+        return who, "/tmp/codex_auto_2_worker.lock", "codex-auto2"
+    if who == "codex_auto_3":
+        return who, "/tmp/codex_auto_3_worker.lock", "codex-auto3"
     return "gemini_auto", "/tmp/gemini_worker_2.lock", "gemini2-worker"
 
 
@@ -65,6 +71,8 @@ LOCK_PATH = Path(_LOCK_FILE)
 LOAD_LIMIT = _dyn_load_limit(15.0)
 AGY_TIMEOUT = 600
 MAX_TICKETS = 1
+# 261226: 실행팀 Codex Auto 3슬롯(codex_auto·codex_auto_2·codex_auto_3) 자동 큐 연결
+CODEX_AUTO_WORKERS = ("codex_auto", "codex_auto_2", "codex_auto_3")
 
 
 def now_iso() -> str:
@@ -78,8 +86,8 @@ def log(msg: str) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(line + "\n")
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 
 
 def post_event(ev: dict) -> None:
@@ -139,7 +147,7 @@ def find_tickets() -> list[Path]:
                 if _rdt.tzinfo is None: _rdt = _rdt.replace(tzinfo=_dt.now().astimezone().tzinfo)
                 if _rdt.timestamp() > _dt.now(_tz.utc).timestamp(): continue
             except Exception: pass
-        if _gate_blocked(meta):
+        if _gate_blocked(meta, path_mtime=p.stat().st_mtime):
             continue
         if meta.get("owner", "") in (WHO, "any", "") and not (meta.get("claimed_by") or "").strip() and meta.get("status", "대기") == "대기":
             try:
@@ -151,18 +159,24 @@ def find_tickets() -> list[Path]:
     return out
 
 
-def _with_five(meta, body, report, failure="없었음, 보고서가 만들어져 완료로 옮겼습니다"):
-    """완료 다섯 줄을 티켓에 채운다. 검사 일은 보고서가 증거다."""
+def _extract_five_line(out: str, label: str, default: str) -> str:
+    m = re.search(rf"(?m)^-\s*{re.escape(label)}\s*:\s*(.+)$", out or "")
+    return m.group(1).strip() if m else default
+
+
+def _with_five(meta, body, report, failure="없었음, 보고서가 만들어져 완료로 옮겼습니다", out=""):
+    """완료 다섯 줄을 티켓에 채운다. agy 출력에 5줄이 있으면 우선 사용한다."""
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import completion_five as _five
+        tid = str(meta.get("id") or "").strip()
         return _five.ensure_five_block(
             meta, body,
-            result=f"보고서에 정리했습니다. {report}",
-            check="보고서 파일이 있고 내용이 비어 있지 않은지 확인했습니다",
-            reuse="다음 일은 이 보고서 자리부터 읽고 이어서 하세요",
-            failure=failure,
-            evidence=f"보고서 {report}")
+            result=_extract_five_line(out, "결과", f"보고서에 정리했습니다. {report}"),
+            check=_extract_five_line(out, "확인 방법", "보고서 파일이 있고 내용이 비어 있지 않은지 확인했습니다"),
+            reuse=_extract_five_line(out, "다시 쓸 것", f"{tid} 결과는 {report} 및 실제 수정·검증 기록을 확인해 이어간다"),
+            failure=_extract_five_line(out, "실패 모양", failure),
+            evidence=_extract_five_line(out, "증거 자리", f"보고서 {report}"))
     except Exception:
         return body
 
@@ -187,16 +201,73 @@ def build_prompt(meta: dict, body: str) -> str:
     )
 
 
-def _gate_blocked(meta: dict) -> str:
+def _pingpong_block(meta: dict, who: str | None = None, path_mtime: float | None = None) -> str:
+    """261226 PINGPONG_COOLDOWN_V1: 같은 일꾼이 done 차단/실패로 돌려보낸 티켓은 retry_after 전까지 다시 잡지 않는다.
+    다른 일꾼은 그대로 잡을 수 있고, retry_after 가 지나면 자동으로 풀린다(단방향 잠금 아님)."""
+    try:
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        from zr_modules import pingpong_cooldown as _ppc
+        return _ppc.active_block_reason(meta, WHO if who is None else who, path_mtime=path_mtime)
+    except Exception:
+        return ""
+
+
+def _apply_pingpong_cooldown(meta: dict, nrr_prefix: str | None = None) -> None:
+    """반납 직후 meta 에 같은 일꾼 재시도 대기(retry_after·지수 백오프 120s→900s)를 기록한다."""
+    try:
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        from zr_modules import pingpong_cooldown as _ppc
+        info = _ppc.record_return(meta, WHO)
+        if info and nrr_prefix is not None:
+            _base = str(nrr_prefix).split(" · 같은 일꾼 재시도 대기")[0][:200]
+            meta["not_ready_reason"] = (
+                f"{_base} · 같은 일꾼 재시도 대기 {info.get('delay_sec')}초"
+                f"(retry_after {info.get('retry_after')}까지 · 그 뒤 자동 해제)")
+    except Exception as _e:
+        print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
+
+
+def _gate_blocked(meta: dict, who: str | None = None, path_mtime: float | None = None) -> str:
     """선점 문지기(queue_board._claim_gate_block)와 같은 규칙. 막힌 티켓은 집지 않는다.
 
     2026-12-17 공장점검: 예전엔 이 검사가 없어 지우님이 '급하지 않아 보류'로 미뤄 둔
     티켓을 워커가 그대로 끌어갔고, queue_board 가 blocked_reason 으로 반려해
     대기 <-> 진행중 핑퐁이 돌았다(261217-86 등).
     """
+    _pp = _pingpong_block(meta, who, path_mtime)
+    if _pp:
+        return _pp
     for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold"):
         if (meta.get(k) or "").strip().strip('"'):
             return k
+    _nr = str(meta.get("no_reclaim") or "").strip().strip('"')
+    if os.environ.get("GATE_REPORT3_V1", "1") != "0":
+        if _nr and _nr.lower() not in ("0", "false", "no", "n", "none", "null"):
+            _nr_toks = [x.strip().strip('"').strip("'").lower() for x in re.split(r"[,\s]+", _nr) if x.strip()]
+            _nr_whole = any(x in ("1", "true", "yes", "y") for x in _nr_toks)
+            # 261226 NO_RECLAIM_NAME_ONLY_V1: 이름 목록 no_reclaim 은 그 이름의 일꾼만 막는다(auto_assign AA058).
+            _scope_v1 = (os.environ.get("NO_RECLAIM_NAME_ONLY_V1", "1") != "0"
+                         and os.environ.get("NO_RECLAIM_SCOPE_V1", "1") != "0")
+            if _nr_whole or not _scope_v1:
+                return f"no_reclaim({_nr})"
+            _who_nr = str(WHO if who is None else who).strip().lower()
+            if _who_nr and _who_nr in _nr_toks:
+                return f"no_reclaim({_nr})"
+        _st = str(meta.get("status") or "").strip().strip('"')
+        if _st and _st != "대기":
+            return f"status_mismatch({_st})"
+        _cb = str(meta.get("claimed_by") or "").strip().strip('"')
+        if _cb:
+            return f"claimed_by({_cb})"
+        try:
+            if int(meta.get("fake_bounce_count") or 0) >= 2 and str(meta.get("verify_status") or "").strip() == "검증실패":
+                return "fake_bounce_lock"
+        except Exception:
+            pass
     if (meta.get("wait_human") or "").strip().lower() in ("yes", "true", "1", "y"):
         return "wait_human"
     if (meta.get("ready") or "").strip().lower() == "false":
@@ -271,6 +342,7 @@ def process_one(ticket: Path) -> bool:
             meta["return_count"] = str(int(meta.get("return_count") or 0) + 1)
         except Exception:
             meta["return_count"] = "1"
+        _apply_pingpong_cooldown(meta)  # 261226 PINGPONG_COOLDOWN_V1
         _mark_quota(reason)
         back = QUEUE / "대기" / dest.name
         back.write_text(dump_frontmatter(meta, body), encoding="utf-8")
@@ -287,15 +359,35 @@ def process_one(ticket: Path) -> bool:
         f"- 시각: {now_iso()}\n- 티켓: {tid}\n\n{out}\n",
         encoding="utf-8",
     )
-    log(f"완료: {tid} 보고서 {report}")
-    body = _with_five(meta, body, report)
-    meta["status"] = "완료"
-    meta["completed_at"] = now_iso()
-    done_dir = QUEUE / "완료"
-    done_dir.mkdir(parents=True, exist_ok=True)
-    done = done_dir / dest.name
-    done.write_text(dump_frontmatter(meta, body), encoding="utf-8")
-    dest.unlink()
+    log(f"완료 시도(입구검사 경유): {tid} 보고서 {report}")
+    body = _with_five(meta, body, report, out=out)
+    dest.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    tok = str(meta.get("lease_token") or "").strip()
+    tok_args = ["--lease-token", tok] if tok else []
+    _res_line = _extract_five_line(out, "결과", f"{WHO} 완료 · 보고서 {report}")
+    dr = _qb_cmd(["done", "--id", tid, "--who", WHO, "--files", str(report), "--summary", _res_line[:300], *tok_args])
+    if dr.returncode != 0:
+        _lines = [ln.strip() for ln in (dr.stderr or dr.stdout or "").splitlines() if ln.strip()]
+        _gate_lines = [ln for ln in _lines if ("차단" in ln or "FAIL" in ln or "거절" in ln)]
+        err_msg = (_gate_lines[0] if _gate_lines else (_lines[-1] if _lines else "입구검사 거절"))[:200]
+        log(f"완료 차단(대기 복귀): {tid} rc={dr.returncode} {err_msg}")
+        meta["status"] = "대기"
+        meta["ready"] = "false"
+        meta["not_ready_reason"] = f"입구검사 차단: {err_msg[:120]}"
+        meta["fail_reason"] = f"done_gate_blocked(rc={dr.returncode}): {err_msg[:120]}"
+        meta["claimed_by"] = ""
+        meta["claimed_at"] = ""
+        try:
+            meta["return_count"] = str(int(meta.get("return_count") or 0) + 1)
+        except Exception:
+            meta["return_count"] = "1"
+        _apply_pingpong_cooldown(meta, nrr_prefix=meta.get("not_ready_reason") or "")  # 261226 PINGPONG_COOLDOWN_V1
+        back = QUEUE / "대기" / dest.name
+        back.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+        if dest.exists():
+            dest.unlink()
+        post_event({"status": "blocked", "task": f"{tid} 완료 차단: 대기로 반환", "summary": f"{WHO}: {tid} 완료 입구검사 차단(rc={dr.returncode}) → 대기 복귀"})
+        return False
     _clear_quota()
     post_event({"status": "done", "task": f"{tid} 완료: {title}", "summary": f"제미나이2 -> 피클2: {tid} {title} 끝냈어요. 보고서: {report}"})
     return True
@@ -309,13 +401,13 @@ def _clear_quota() -> None:
     try:
         if QUOTA_STATE.exists():
             QUOTA_STATE.unlink()
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
     try:
         import account_health as _ah
         _ah.mark_active_if_tracked(WHO, source=WHO)
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 
 
 def _quota_reason(raw: str) -> str:
@@ -358,8 +450,8 @@ def _mark_quota(reason: str) -> None:
     try:
         import account_health as _ah
         _ah.record_account_event(WHO, status_code=429, state="cooldown", retry_after_sec=raw_sec, reason=(reason or "")[:120], source=WHO)
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
     try:
         QUOTA_STATE.parent.mkdir(parents=True, exist_ok=True)
         QUOTA_STATE.write_text(json.dumps({
@@ -370,8 +462,8 @@ def _mark_quota(reason: str) -> None:
             "why": reason[:200],
             "at": now_iso(),
         }, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 
 
 def _quota_wait_left() -> float:
@@ -383,7 +475,338 @@ def _quota_wait_left() -> float:
         return 0.0
 
 
+_CODEX_AUTO_REPORT_PREFIX = {
+    "codex_auto": "261226-codex-auto",
+    "codex_auto_2": "261226-codex-auto-2",
+    "codex_auto_3": "261226-codex-auto-3",
+}
+_CODEX_AUTO_ENABLED_ENV = {
+    "codex_auto": "CODEX_AUTO_ENABLED",
+    "codex_auto_2": "CODEX_AUTO_2_ENABLED",
+    "codex_auto_3": "CODEX_AUTO_3_ENABLED",
+}
+
+
+def _write_codex_auto_status(status: str, ticket: str | None = None, reset_at: str | None = None, note: str = "", worker_id: str = "codex_auto") -> None:
+    p = Path(f"/home/fred9303/.hermes/worker_status/{worker_id}.json")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "worker": worker_id,
+            "status": status,
+            "ticket": ticket,
+            "reset_at": reset_at,
+            "updated_at": now_iso(),
+            "last_seen": now_iso(),
+            "source": "codex_auto_worker" if worker_id == "codex_auto" else f"{worker_id}_worker",
+            "note": note,
+        }
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as _e:
+        print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
+
+
+def _find_codex_auto_ticket(worker_id: str = "codex_auto") -> Path | None:
+    waiting = QUEUE / "대기"
+    if not waiting.is_dir():
+        return None
+    for p in sorted(waiting.glob("*.md")):
+        try:
+            text = p.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        meta, _ = parse_frontmatter(text)
+        if (meta.get("owner") or "").strip() != worker_id:
+            continue
+        if (meta.get("claimed_by") or "").strip() or meta.get("status", "대기") != "대기":
+            continue
+        ra = (meta.get("resume_after") or "").strip().strip("\"'")
+        if ra:
+            try:
+                from datetime import datetime as _dt, timezone as _tz
+                _rdt = _dt.fromisoformat(ra.replace("Z", "+00:00"))
+                if _rdt.tzinfo is None:
+                    _rdt = _rdt.replace(tzinfo=_dt.now().astimezone().tzinfo)
+                if _rdt.timestamp() > _dt.now(_tz.utc).timestamp():
+                    continue
+            except Exception:
+                pass
+        if _gate_blocked(meta, who=worker_id, path_mtime=p.stat().st_mtime):
+            continue
+        return p
+    return None
+
+
+def _qb_cmd(args_list: list[str]) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env["HOME"] = "/home/fred9303"
+    return subprocess.run(
+        [sys.executable, "/home/fred9303/.hermes/scripts/queue_board.py", *args_list],
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+
+
+# 261226 버그 2 수리: WP40 풀 선점은 진행중/ 루트에 파일을 놓는다.
+# 1초 롤백: CODEX_CLAIM_ROOT_FALLBACK_V1=0 이면 예전처럼 진행중/{worker_id}/ 만 본다.
+CODEX_CLAIM_ROOT_FALLBACK_ENV = "CODEX_CLAIM_ROOT_FALLBACK_V1"
+
+
+def _locate_claimed_ticket(worker_id: str, ticket_name: str, tid: str, queue_root: Path | None = None) -> Path:
+    """claim 뒤 진행중에 놓인 티켓 파일 경로를 찾는다.
+
+    1순위 진행중/{worker_id}/{ticket_name} (기존 구조)
+    2순위 진행중/{ticket_name} (WP40 풀 선점 — 진행중/ 루트)
+    CODEX_CLAIM_ROOT_FALLBACK_V1=0 이면 루트 확인을 끄고 기존 탐색만 한다.
+    """
+    q = queue_root if queue_root is not None else QUEUE
+    wdir = q / "진행중" / worker_id
+    claimed_path = wdir / ticket_name
+    if not claimed_path.is_file():
+        cands = list(wdir.glob(f"*{tid}*.md"))
+        if cands:
+            claimed_path = cands[0]
+    if claimed_path.is_file():
+        return claimed_path
+    if os.environ.get(CODEX_CLAIM_ROOT_FALLBACK_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return claimed_path
+    rdir = q / "진행중"
+    direct = rdir / ticket_name
+    if direct.is_file():
+        return direct
+    for cand in sorted(rdir.glob(f"*{tid}*.md")):
+        if not cand.is_file():
+            continue
+        try:
+            _cm, _ = parse_frontmatter(cand.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            _cm = {}
+        if str(_cm.get("id") or "").strip() == str(tid).strip():
+            return cand
+    for cand in sorted(rdir.glob(f"*{tid}*.md")):
+        if cand.is_file():
+            return cand
+    return claimed_path
+
+
+# done 반려(rc!=0)는 설정값과 관계없이 완료로 세지 않는다.
+
+
+def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
+    """Codex Auto 1슬롯 공식 큐 연결 실행기 (261226-293 / 261226 2·3호 슬롯 확장).
+
+    worker_id: codex_auto · codex_auto_2 · codex_auto_3. 슬롯마다 계정(CODEX_HOME)·
+    잠금·작업폴더·롤백 ENV·영수증·상태파일이 따로다(codex_guard_wrapper 가 처리).
+    """
+    if worker_id not in CODEX_AUTO_WORKERS:
+        worker_id = "codex_auto"
+    sdir = "/home/fred9303/.hermes/scripts"
+    if sdir not in sys.path:
+        sys.path.insert(0, sdir)
+    import codex_guard_wrapper as _cgw
+
+    guard = _cgw.evaluate_guard(worker_id=worker_id)
+    if guard.get("action") != "ready":
+        _write_codex_auto_status(
+            "disabled" if not guard.get("expired") else "expired",
+            note=str(guard.get("reason") or "guard_not_ready"),
+            worker_id=worker_id,
+        )
+        return 0
+
+    ws_path = Path(f"/home/fred9303/.hermes/worker_status/{worker_id}.json")
+    if ws_path.is_file():
+        try:
+            ws = json.loads(ws_path.read_text(encoding="utf-8"))
+            if ws.get("status") == "limit_waiting":
+                ra = (ws.get("reset_at") or "").strip()
+                if not ra:
+                    return 0
+                from datetime import datetime as _dt, timezone as _tz
+                _rdt = _dt.fromisoformat(ra.replace("Z", "+00:00"))
+                if _rdt.timestamp() > _dt.now(_tz.utc).timestamp():
+                    return 0
+        except Exception:
+            pass
+
+    ticket = _find_codex_auto_ticket(worker_id)
+    if not ticket:
+        return 0
+
+    tmeta, tbody = parse_frontmatter(ticket.read_text(encoding="utf-8"))
+    tid = tmeta.get("id", ticket.stem)
+    title = tmeta.get("title", "")
+
+    claim_r = _qb_cmd(["claim", "--id", tid, "--who", worker_id])
+    if claim_r.returncode != 0:
+        log(f"{worker_id} claim 실패: {tid} rc={claim_r.returncode} {(claim_r.stderr or claim_r.stdout)[-200:]}")
+        return 0
+
+    claimed_path = _locate_claimed_ticket(worker_id, ticket.name, tid)
+    issued_tokens = [line.partition("LEASE_TOKEN:")[2].strip()
+                     for line in (claim_r.stdout or "").splitlines()
+                     if line.startswith("LEASE_TOKEN:")]
+    try:
+        cmeta, cbody = parse_frontmatter(claimed_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        cmeta, cbody = {}, ""
+    lease_token = str(cmeta.get("lease_token") or "").strip()
+    try:
+        lease_until = datetime.fromisoformat(str(cmeta.get("lease_until") or "").replace("Z", "+00:00"))
+        lease_fresh = lease_until.tzinfo is not None and lease_until > datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        lease_fresh = False
+    claim_verified = (
+        claimed_path.is_file()
+        and str(cmeta.get("id") or "").strip() == str(tid).strip()
+        and str(cmeta.get("status") or "").strip() == "진행중"
+        and str(cmeta.get("claimed_by") or "").strip() == worker_id
+        and str(cmeta.get("leased_by") or "").strip() == worker_id
+        and len(issued_tokens) == 1 and bool(issued_tokens[0])
+        and lease_token == issued_tokens[0]
+        and lease_fresh
+    )
+    if not claim_verified:
+        log(f"{worker_id} claim 확인 실패: {tid} · 모델 실행 중단")
+        _write_codex_auto_status("blocked", ticket=tid, note="공식 claim 파일·소유자·임대 영수증 불일치", worker_id=worker_id)
+        post_event({"status": "blocked", "task": f"{tid} {worker_id} claim 확인 실패",
+                    "summary": "임대 영수증 불일치 · 모델 미실행 · 공식 작업권 재확인 필요"})
+        return 0
+
+    _write_codex_auto_status("working", ticket=tid, note=f"공식 claim 완료 · 실행 중 ({tid})", worker_id=worker_id)
+    sandbox = str(cmeta.get("sandbox") or "read-only").strip()
+    if sandbox not in ("read-only", "workspace-write"):
+        sandbox = "read-only"
+    work_dir = f"/home/fred9303/work_staging/{worker_id}"
+    cwd = str(cmeta.get("cwd") or work_dir).strip()
+    Path(work_dir).mkdir(parents=True, exist_ok=True)
+
+    prompt = (
+        f"티켓 {tid}: {title}\n"
+        f"규칙: 비밀 파일(.env, auth.json, *.key) 읽기 금지, /mnt/nas_10tb/인우/ 접근 금지, 유료 결제/API키 사용 금지.\n\n"
+        f"{cbody[:3000]}"
+    )
+    res = _cgw.run_codex_exec(
+        prompt=prompt,
+        sandbox=sandbox,
+        cwd=cwd,
+        timeout=300,
+        worker_id=worker_id,
+        ticket_id=tid,
+        lease_token=lease_token,
+    )
+
+    tok_args = ["--lease-token", lease_token] if lease_token else []
+
+    if res.get("limit_reached") or res.get("action") == "limit_waiting":
+        from datetime import timedelta as _td
+        reset_iso = (datetime.now(timezone.utc).astimezone() + _td(minutes=30)).isoformat(timespec="seconds")
+        _write_codex_auto_status("limit_waiting", ticket=tid, reset_at=reset_iso, note="한도 오류 감지 → limit_waiting · 정상 인계", worker_id=worker_id)
+        try:
+            ll_path = Path("/home/fred9303/.hermes/state/limit_locks.json")
+            ll = json.loads(ll_path.read_text(encoding="utf-8")) if ll_path.is_file() else {}
+            ll[worker_id] = {"until_ts": int(time.time() + 1800), "since": now_iso(), "strikes": 1, "why": "limit_waiting"}
+            ll_path.write_text(json.dumps(ll, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+        checklist = (
+            f"- [ ] {worker_id} 한도 도달(limit_waiting)로 gemini_auto에 정상 인계\n"
+            f"- 확인 방법: python3 /home/fred9303/.hermes/scripts/codex_guard_wrapper.py --worker-id {worker_id} --status\n"
+            f"- 되돌리기: {_CODEX_AUTO_ENABLED_ENV[worker_id]}=0"
+        )
+        hr = _qb_cmd(["handoff", "--id", tid, "--to", "gemini_auto", "--who", worker_id, "--checklist", checklist, "--summary", f"{worker_id} 한도 도달(limit_waiting) 정상 인계", *tok_args])
+        if hr.returncode != 0:
+            _qb_cmd(["release", "--id", tid, "--who", worker_id, "--reason", "한도", "--no-strike", *tok_args])
+        post_event({"status": "blocked", "task": f"{tid} {worker_id} 한도 인계", "summary": f"{worker_id} 한도 도달(limit_waiting) → gemini_auto 정상 인계"})
+        return 0
+
+    if not res.get("ok"):
+        reason = str(res.get("reason") or "exec_failed")
+        _write_codex_auto_status("idle", ticket=None, note=f"실행 실패 반환: {reason}", worker_id=worker_id)
+        _qb_cmd(["release", "--id", tid, "--who", worker_id, "--reason", reason[:80], "--no-strike", *tok_args])
+        return 0
+
+    report_dir = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/03_보고서_리서치/2026-12")
+    report_dir.mkdir(parents=True, exist_ok=True)
+    report = report_dir / f"{_CODEX_AUTO_REPORT_PREFIX[worker_id]}-{tid}.md"
+    receipt_p = str(res.get("receipt_path") or f"/home/fred9303/.hermes/state/receipts/{worker_id}_last.json")
+    out_txt = (res.get("stdout") or "").strip()
+    report.write_text(
+        f"# Codex Auto 작업 결과 {tid} {title}\n\n"
+        f"- 시각: {now_iso()}\n- 워커: {worker_id}\n- 샌드박스: {sandbox}\n- 영수증: {receipt_p}\n\n"
+        f"{out_txt}\n\n"
+        f"- 결과: {tid} {title} 실행 완료\n"
+        f"- 확인 방법: 영수증 {receipt_p} 및 codex_guard_wrapper --worker-id {worker_id} --status 확인\n"
+        f"- 다시 쓸 것: {receipt_p}\n"
+        f"- 실패 모양: 없음 (paid_fallback=false, api_key_isolated=true)\n"
+        f"- 증거 자리: {report} · {receipt_p}\n",
+        encoding="utf-8",
+    )
+    if claimed_path.is_file():
+        cm2, cb2 = parse_frontmatter(claimed_path.read_text(encoding="utf-8"))
+        cb2 = _with_five(cm2, cb2, report)
+        claimed_path.write_text(dump_frontmatter(cm2, cb2), encoding="utf-8")
+
+    dr = _qb_cmd(["done", "--id", tid, "--who", worker_id, "--files", str(report), "--summary", f"{worker_id} 완료 · 영수증 {receipt_p}", *tok_args])
+    if dr.returncode != 0:
+        log(f"{worker_id} done 실패: {tid} rc={dr.returncode} {(dr.stderr or dr.stdout)[-200:]}")
+        err_tail = (dr.stderr or dr.stdout or "").strip()[-300:]
+        _write_codex_auto_status("idle", ticket=None, note=f"done 실패 반환: {tid} rc={dr.returncode}", worker_id=worker_id)
+        post_event({
+            "status": "blocked",
+            "task": f"{tid} {worker_id} done 실패",
+            "summary": f"{worker_id} done 반려 rc={dr.returncode} · {tid} 완료 아님 · {err_tail}",
+            "rc": dr.returncode,
+            "stderr_tail": err_tail,
+        })
+        return 0
+    _write_codex_auto_status("idle", ticket=None, note=f"완료: {tid}", worker_id=worker_id)
+    post_event({"status": "done", "task": f"{tid} {worker_id} 완료", "summary": f"{worker_id} -> 총괄팀: {tid} 완료. 보고서 {report}"})
+    return 1
+
+
+def _run_codex_auto_parallel() -> None:
+    """gemini_auto 주기에서 Codex Auto 3슬롯을 병렬로 한 바퀴 돈다 (261226 연결).
+
+    1번(codex_auto)은 기존처럼 이 프로세스에서 돌리고, 2·3번은 같은 스크립트를
+    --who 로 띄운 자식 프로세스로 동시에 돌린다(슬롯마다 계정·잠금·작업폴더 분리).
+    """
+    procs = []
+    try:
+        script = os.path.abspath(__file__)
+    except Exception:
+        script = "/home/fred9303/.hermes/scripts/gemini_worker_2.py"
+    for wid in ("codex_auto_2", "codex_auto_3"):
+        try:
+            procs.append((wid, subprocess.Popen([sys.executable, script, "--who", wid])))
+        except Exception as exc:
+            log(f"{wid} 자식 기동 실패: {exc}")
+    try:
+        run_codex_auto_cycle("codex_auto")
+    except Exception as exc:
+        log(f"codex_auto 예외: {exc}")
+    for wid, p in procs:
+        try:
+            rc = p.wait(timeout=360)
+            log(f"{wid} 자식 주기 끝 rc={rc}")
+        except subprocess.TimeoutExpired:
+            log(f"{wid} 자식 시간 초과 → 종료")
+            try:
+                p.kill()
+            except Exception:
+                pass
+        except Exception as exc:
+            log(f"{wid} 자식 대기 예외: {exc}")
+
+
 def main() -> int:
+    if WHO in CODEX_AUTO_WORKERS:
+        run_codex_auto_cycle(WHO)
+        return 0
+    if WHO == "gemini_auto":
+        try:
+            _run_codex_auto_parallel()
+        except Exception as exc:
+            log(f"codex_auto 예외: {exc}")
     _q = _quota_wait_left()
     if _q > 0:
         log(f"쿼터 소진 대기 {_q/3600:.1f}시간 남음, 건너뜀")

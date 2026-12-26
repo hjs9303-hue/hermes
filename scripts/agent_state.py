@@ -37,8 +37,8 @@ def _read(path=None):
             d = json.load(f)
         if isinstance(d, dict) and isinstance(d.get("agents"), dict):
             return d
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return {"agents": {}}
 
 
@@ -81,8 +81,8 @@ def pid_alive(pid):
             st = f.read().decode("utf-8", "replace")
         if ") Z " in st:
             return False
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return True
 
 

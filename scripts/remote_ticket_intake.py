@@ -76,7 +76,7 @@ def run():
         Q_WAIT.mkdir(parents=True, exist_ok=True)
         out = Q_WAIT / f"{tid}_{safe}.md"
         out.write_text(
-            f"---\nid: {tid}\ntitle: {title}\nowner: any\nprio: {prio}\ntier: light\nstage: 실행\ntarget_file: {target}\n---\n\n{body}\n",
+            f"---\nid: {tid}\ntitle: {title}\nowner: any\nprio: {prio}\ntier: light\nstage: 실행\ntarget_file: {target}\nsource: remote_ticket_intake\nintake_sig: remote_ticket_intake\nsource_entry: remote_ticket_intake\n---\n\n{body}\n",
             encoding="utf-8",
         )
         created += 1

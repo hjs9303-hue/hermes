@@ -500,6 +500,18 @@ def rebuild_invest_typst_pdf_0tok():
     tp = pathlib.Path('/tmp/invest_auto.typ'); tp.write_text('\n'.join(lines), encoding='utf-8')
     out = dash/'static/invest_library_typst.pdf'
     r = subprocess.run([str(pathlib.Path.home()/'.local/bin/typst'),'compile',str(tp),str(out)], capture_output=True, timeout=20)
+    if r.returncode == 0 and out.is_file() and out.stat().st_size > 0:
+        try:
+            import os, shutil
+            sync_root = pathlib.Path('/home/fred9303/syncthing-test')
+            if sync_root.is_dir():
+                dst_dir = sync_root / '투자서재'
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                tmp = dst_dir / '.invest_library_typst.pdf.tmp'
+                shutil.copyfile(out, tmp)
+                os.replace(tmp, dst_dir / 'invest_library_typst.pdf')
+        except Exception:
+            pass
     return r.returncode == 0
 
 def redis_ttl_sweep(default_ttl=7 * 86400):

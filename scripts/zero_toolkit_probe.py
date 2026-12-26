@@ -45,8 +45,8 @@ def main():
     try:
         rss_hits = [os.path.basename(p) for p in glob.glob(os.path.join(S, "*.py"))
                     if "rss" in open(p, encoding="utf-8", errors="ignore").read(4000).lower()][:6]
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     items.append({
         "item": "RSS·사이트맵 변경 감지(새 글만)",
         "tools": gn + rss_hits,
@@ -62,8 +62,8 @@ def main():
             t = open(u, encoding="utf-8", errors="ignore").read()
             if "change_guard" in t or "ExecCondition" in t:
                 units_using_cg.append(os.path.basename(u))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     items.append({
         "item": "파일 지문 비교(바뀐 것만 처리)",
         "tools": cg,
@@ -81,8 +81,8 @@ def main():
         try:
             if "inotifywait" in open(p, encoding="utf-8", errors="ignore").read():
                 ino_scripts.append(os.path.basename(p))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     items.append({
         "item": "폴더 변경 이벤트(주기 대신 바뀔 때)",
         "tools": ["inotifywait"] if ino else [],

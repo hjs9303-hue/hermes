@@ -14,7 +14,7 @@
 JSON 형식 depends_on(["261220-PAIN1"])도 읽는다. 삭제 없음, 백업 후 수정.
 사용법: dep_unlock.py [--dry-run]
 """
-import datetime, json, os, pathlib, re, shutil, sys
+import datetime, hashlib, json, os, pathlib, re, shutil, sys
 
 # ---- BEGIN PATCH: archive-walk filter (prop905, 2026-12-25 pickle_4 depfix) ----
 # 근본 수리: `import os as _os_original` 는 같은 os 모듈 별칭이라 os.walk 를 덮어쓰면
@@ -57,6 +57,14 @@ WAIT_CAP = 45  # 기록용 상한값. 2026-12-22 C 잠금 폐지로 해제/승�
 AUTO_HEAL_V1 = int(os.environ.get("AUTO_HEAL_V1", "1") or 1)
 # 261223-CORE-045: blocked_by 선행대기 자동 해제 (0 이면 OFF)
 ETA_DEP_V1 = int(os.environ.get("ETA_DEP_V1", "1") or 1)
+# 261226-241 keyring_4: 선행 의존성(depends_on)과 파일 충돌 예약(file_lease) 분리.
+#   기본 1 = 분리 적용 · 환경변수 DEP_SCOPE_SPLIT_V1=0 이면 예전 동작(롤백).
+#   롤백: DEP_SCOPE_SPLIT_V1=0 (임시) 또는 cp dep_unlock.py.bak_kr4_depscope_<stamp> dep_unlock.py
+DEP_SCOPE_SPLIT_V1 = int(os.environ.get("DEP_SCOPE_SPLIT_V1", "1") or 1)
+# 261226-376: 보류→대기 전환 무삭제·원자성 복구.
+#   기본 1 = 원자적 무삭제 전환 적용 · ENV=0 이면 위험 삭제 fallback 없이 변경 중단.
+HOLD_PROMOTE_ATOMIC_V1 = 0 if os.environ.get("HOLD_PROMOTE_ATOMIC_V1", "1").strip() == "0" else 1
+PLACEHOLDER_FILES = ("auto", "placeholder", "tbd", "none", "null", "-", "?", "미정", "없음")
 OVERLAP_HINTS = ("파일 겹침", "동일 파일 충돌", "파일 잠금")
 OVERLAP_RE = re.compile(r"겹침|동일 파일 충돌|파일 잠금|파일 충돌")
 OVERLAP_EXCLUDE = ("기능 겹침", "중복", "같은 일", "이미 진행")
@@ -70,12 +78,8 @@ TID_RE = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")  # 2026-12-22 B(a):
 BODY_DEP_RE = re.compile(r"(?!.*).")  # [261225-fix] 본문 오탐 강등 차단
 
 
-def meta(p, body=False):
-    try:
-        raw = p.read_text(encoding="utf-8", errors="ignore")[:30000 if body else 8000]
-        t = raw[:8000]
-    except OSError:
-        return {}
+def _meta_from_text(raw, body=False):
+    t = raw[:8000]
     m, pos = {}, 0
     for _ in range(4):
         if not t[pos:].startswith("---"):
@@ -96,6 +100,14 @@ def meta(p, body=False):
     return m
 
 
+def meta(p, body=False):
+    try:
+        raw = p.read_text(encoding="utf-8", errors="ignore")[:30000 if body else 8000]
+    except OSError:
+        return {}
+    return _meta_from_text(raw, body=body)
+
+
 def dep_ids(raw):
     return [x for x in TID_RE.findall(str(raw or ""))
             if x.lower() not in ("none", "null")]
@@ -111,9 +123,12 @@ def folder_files(folder):
     if not d.exists():
         return []
     if folder == "진행중":
-        return sorted(p for sub in d.iterdir()
-                      if sub.is_dir() and not sub.name.startswith("_")
-                      for p in sub.glob("*.md") if is_ticket(p))
+        legacy = [p for sub in d.iterdir()
+                  if sub.is_dir() and not sub.name.startswith("_")
+                  for p in sub.glob("*.md") if is_ticket(p)]
+        # 261226-271: WORKER_POOL_40 supports flat and legacy nested active tickets.
+        flat = [p for p in d.glob("*.md") if is_ticket(p)] if os.environ.get("DEP_UNLOCK_FLAT_ACTIVE_V1", "1") != "0" else []
+        return sorted(set(legacy + flat))
     if folder == "완료":
         return sorted(p for p in d.rglob("*.md") if is_ticket(p))
     if folder == "보류" and ETA_DEP_V1:
@@ -127,9 +142,13 @@ def folder_files(folder):
 
 def files_of(m):
     raw = str(m.get("files") or "").strip().strip("[]")
+    if os.environ.get("DEP_UNLOCK_FLAT_ACTIVE_V1", "1") != "0":
+        raw = ",".join(v for v in (raw, str(m.get("target_file") or "").strip().strip("[]")) if v)
     out = []
     for x in re.split(r"[,\n]", raw):
         x = x.strip().strip("\"'")
+        if DEP_SCOPE_SPLIT_V1 and x.lower() in PLACEHOLDER_FILES:
+            continue  # 자리표시 파일명은 잠금 대상이 아니다(가짜 파일 충돌 차단)
         if x and x not in out:
             out.append(x)
     return out
@@ -242,12 +261,25 @@ def _drop_prefix_ghosts(ids):
     return out
 
 
+def _is_lease_reason(m):
+    """사유가 '파일 겹침/파일 충돌 예약' 인가 — 선행 의존이 아니라 파일 임대 예약이다."""
+    reason = " ".join(str(m.get(k) or "") for k in
+                      ("blocked_reason", "hold_reason", "gate_reason"))
+    if not OVERLAP_RE.search(reason):
+        return False
+    return not any(x in reason for x in OVERLAP_EXCLUDE)
+
+
 def deps_of(m):
     deps = dep_ids(m.get("depends_on")) + dep_ids(m.get("waiting_for"))
     if ETA_DEP_V1:
         deps += dep_ids(m.get("blocked_by"))
     mentioned = (dep_ids(m.get("blocked_reason")) + dep_ids(m.get("hold_reason"))
                  + dep_ids(m.get("_body_deps")))
+    if DEP_SCOPE_SPLIT_V1 and _is_lease_reason(m):
+        # 파일 임대 예약 사유에 인용된 번호는 선행 의존이 아니다 → 선언 칸만 센다
+        declared = _declared_dep_ids(m)
+        mentioned = [d for d in mentioned if d.upper() in declared]
     own = str(m.get("id") or "").upper()
     return _drop_prefix_ghosts([d for d in dict.fromkeys(deps + mentioned) if d.upper() != own])
 
@@ -326,19 +358,13 @@ def deps_done(m, index):
 
 
 def resume_passed(m, now):
-    raw = str(m.get("resume_after") or "").strip()
-    if not raw:
+    # 261226 kr2 RESUME_IGNORE_V1=1: 시간 대기(resume_after)를 한 회차 무시하고 바로 풀 때 쓴다.
+    # 자동 보류가 '내일 10분 슬롯'으로 흩뿌려 둔 시각이라 실제 결정이 아닌 경우가 대부분이다.
+    # 부르는 쪽 환경에만 켠다(기본은 원래대로).
+    if os.environ.get("RESUME_IGNORE_V1", "0") == "1":
         return True
-    s = raw.replace(" ", "T", 1) if re.match(r"^\d{4}-\d{2}-\d{2} \d", raw) else raw
-    try:
-        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except ValueError:
-        return raw[:10] <= now.date().isoformat()
-    if dt.tzinfo is not None:
-        dt = dt.astimezone().replace(tzinfo=None)
-    if len(raw) <= 10:
-        return dt.date() <= now.date()
-    return dt <= now
+    from ticket_bug_scan import resume_due_now
+    return resume_due_now(m.get("resume_after"), now)
 
 
 def truthy(v):
@@ -355,8 +381,62 @@ def human_blocked(m):
     return any(h in reason for h in HUMAN_HINTS)
 
 
+def locked_ticket_reason(m):
+    """261226-GATE-REPORT3: 가짜 완료 잠금·재선점 금지·폴더/상태 불일치 티켓은 dep_unlock이 풀지 못한다."""
+    if os.environ.get("GATE_REPORT3_V1", "1") == "0":
+        return ""
+    nr = str(m.get("no_reclaim") or "").strip()
+    if nr and nr.lower() not in ("0", "false", "no", "n", "none", "null"):
+        # 261226 NO_RECLAIM_NAME_ONLY_V1: 이름 목록 no_reclaim 은 전체 잠금이 아니다(auto_assign AA058).
+        # kr2 의 NO_RECLAIM_SCOPE_V1 도 같은 스위치 — 둘 중 하나라도 0이면 옛 전체 잠금.
+        _scope_v1 = (os.environ.get("NO_RECLAIM_NAME_ONLY_V1", "1") != "0"
+                     and os.environ.get("NO_RECLAIM_SCOPE_V1", "1") != "0")
+        if not (_scope_v1 and _no_reclaim_name_list_only(nr)):
+            return f"no_reclaim={nr}"
+    nrr = str(m.get("not_ready_reason") or "").strip()
+    if nrr and not stale_reason(nrr):
+        if (os.environ.get("NOT_READY_INTAKE_NOT_LOCK_V1", "1") != "0"
+                and nrr.startswith("입구검사 차단")):
+            pass  # 2026-12-26 kr2: done 게이트 반송 문구는 선점 금지 잠금이 아니다
+        else:
+            return f"not_ready_reason={nrr[:60]}"
+    try:
+        if int(m.get("fake_bounce_count") or 0) >= 2 and (
+            str(m.get("verify_status") or "").strip() == "검증실패"
+            or str(m.get("ready") or "").strip().lower() == "false"
+        ):
+            return f"fake_bounce_count={m.get('fake_bounce_count')}"
+    except Exception:
+        pass
+    st = str(m.get("status") or "").strip()
+    if st in ("완료", "최종완료", "진행중", "보류", "취소"):
+        return f"status_mismatch={st}"
+    return ""
+
+
+def _no_reclaim_name_list_only(v):
+    """261226 NO_RECLAIM_NAME_ONLY_V1: no_reclaim 값이 '이름 목록'이면 전체 잠금이 아니다.
+    불리언(1/true/yes/y)·빈값·거짓값이면 False(전체 잠금이거나 잠금 아님)."""
+    s = str(v or "").strip().strip('"').strip("'")
+    if not s or s.lower() in ("0", "false", "no", "n", "none", "null"):
+        return False
+    toks = [x.strip().strip('"').strip("'").lower() for x in re.split(r"[,\s]+", s) if x.strip()]
+    if not toks or any(x in ("1", "true", "yes", "y") for x in toks):
+        return False
+    return True
+
+
 def stale_reason(v):
     v = str(v or "").strip()
+    _scope_v1 = (os.environ.get("NO_RECLAIM_NAME_ONLY_V1", "1") != "0"
+                 and os.environ.get("NO_RECLAIM_SCOPE_V1", "1") != "0")
+    if _scope_v1 and v.startswith("잠금/상태불일치"):
+        _mm = re.search(r"no_reclaim=([^;]+)", v)
+        if _mm and _no_reclaim_name_list_only(_mm.group(1)):
+            return True
+    if (os.environ.get("REVIVE_ONCE_V1", "1") != "0"
+            and (v.startswith("2회 반복 회수") or v.startswith("3회 반납"))):
+        return True
     return (not v or v.startswith("대기상한_자동") or v.startswith("자동 격리")
             or v.startswith("동일 파일 충돌") or v.startswith("파일 잠금")
             or v.startswith("부하 비정상") or v.lower().startswith("approved"))
@@ -380,13 +460,336 @@ def backup(p, stamp):
     shutil.copy2(p, dst)
 
 
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_bytes_fsync(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            n = os.write(fd, view)
+            view = view[n:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unique_path(directory, filename):
+    directory.mkdir(parents=True, exist_ok=True)
+    cand = directory / filename
+    if not cand.exists():
+        return cand
+    p = pathlib.Path(filename)
+    ts = datetime.datetime.now().strftime("%H%M%S%f")
+    idx = 0
+    while True:
+        suffix_tag = f".{ts}" if idx == 0 else f".{ts}_{idx}"
+        cand = directory / f"{p.stem}{suffix_tag}{p.suffix}"
+        if not cand.exists():
+            return cand
+        idx += 1
+
+
+def _write_journal(jpath, payload):
+    jpath.parent.mkdir(parents=True, exist_ok=True)
+    tmp = jpath.parent / f".{jpath.name}.{os.getpid()}.tmp"
+    _write_bytes_fsync(tmp, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+    os.replace(str(tmp), str(jpath))
+
+
+def _read_journal(jpath):
+    try:
+        return json.loads(jpath.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _mirror_via_transition(dst):
+    """정본 전환 도구(queue_transition.mirror_path) 계약을 경유해 DB 미러를 반영한다."""
+    try:
+        scripts_dir = str(pathlib.Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import queue_transition as _qt
+        rel = _qt._rel(dst)
+        ok = bool(_qt.mirror_path(dst))
+        if rel is None:
+            # 격리 fixture 등 DEFAULT_ROOT 바깥 경로는 미러 대상 아님(예외 시에만 실패)
+            return True if ok else None
+        return ok
+    except Exception:
+        return False
+
+
+def _hold_locked_reason(m):
+    if os.environ.get("GATE_REPORT3_V1", "1") == "0":
+        return ""
+    nr = str(m.get("no_reclaim") or "").strip()
+    if nr and nr.lower() not in ("0", "false", "no", "n", "none", "null"):
+        # 261226 NO_RECLAIM_NAME_ONLY_V1: 이름 목록 no_reclaim 은 전체 잠금이 아니다.
+        _scope_v1 = (os.environ.get("NO_RECLAIM_NAME_ONLY_V1", "1") != "0"
+                     and os.environ.get("NO_RECLAIM_SCOPE_V1", "1") != "0")
+        if not (_scope_v1 and _no_reclaim_name_list_only(nr)):
+            return f"no_reclaim={nr}"
+    nrr = str(m.get("not_ready_reason") or "").strip()
+    if nrr and not stale_reason(nrr):
+        if (os.environ.get("NOT_READY_INTAKE_NOT_LOCK_V1", "1") != "0"
+                and nrr.startswith("입구검사 차단")):
+            pass  # 2026-12-26 kr2: done 게이트 반송 문구는 선점 금지 잠금이 아니다
+        else:
+            return f"not_ready_reason={nrr[:60]}"
+    try:
+        if int(m.get("fake_bounce_count") or 0) >= 2 and (
+            str(m.get("verify_status") or "").strip() == "검증실패"
+            or str(m.get("ready") or "").strip().lower() == "false"
+        ):
+            return f"fake_bounce_count={m.get('fake_bounce_count')}"
+    except Exception:
+        pass
+    st = str(m.get("status") or "").strip()
+    if st in ("완료", "최종완료", "진행중", "취소"):
+        return f"status_mismatch={st}"
+    return ""
+
+
+def _hold_promotable(m, index, busy, now):
+    if not m.get("id"):
+        return False, False, "missing_id"
+    if _hold_locked_reason(m):
+        return False, False, "locked"
+    if human_blocked(m):
+        return False, False, "human_blocked"
+    has_deps, done, _ = deps_done(m, index)
+    reasons = " ".join(str(m.get(k) or "") for k in
+                       ("blocked_reason", "hold_reason", "gate_reason"))
+    cap_auto = "대기상한_자동" in reasons or "자동 격리" in reasons
+    ov = (AUTO_HEAL_V1 and _overlap_free(m, busy)
+          and (not has_deps or done))
+    if not resume_passed(m, now) and not cap_auto:
+        return False, False, "resume_not_due"
+    if (has_deps and done) or cap_auto or (ov and not _strong_human(m)):
+        return True, bool(ov and not _strong_human(m)), ""
+    return False, False, "deps_unmet"
+
+
+def _link_exclusive(stage_path, dst):
+    """목적지 충돌 덮어쓰기 없이 원자적으로 배타 생성한다."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(str(stage_path), str(dst))
+        return True
+    except FileExistsError:
+        return False
+    except OSError as e:
+        # 다른 파일시스템(EXDEV)인 경우 O_EXCL 로 원자적 배타 생성
+        if getattr(e, "errno", None) != 18:
+            raise
+        data = stage_path.read_bytes()
+        try:
+            fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            return False
+        try:
+            view = memoryview(data)
+            while view:
+                n = os.write(fd, view)
+                view = view[n:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return True
+
+
+def _owned_promotion_link(journal, dst):
+    """Recover only a destination proved to be our staged hard link, never a same-content collision."""
+    try:
+        stage = pathlib.Path(journal["stage_path"])
+        return (stage.exists() and dst.exists()
+                and _sha256_bytes(dst.read_bytes()) == journal.get("target_sha")
+                and os.path.samefile(str(stage), str(dst)))
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+
+
+def _recoverable_mirror(journal, dst):
+    """After archive, retry both unknown and failed mirror only for the exact owned version."""
+    try:
+        if journal.get("state") not in ("prepared", "linked", "archived", "completed"):
+            return False
+        if journal.get("mirror_ok") is True or pathlib.Path(journal["src"]).exists():
+            return False
+        archive = pathlib.Path(journal["archive_path"])
+        return (archive.exists()
+                and _sha256_bytes(archive.read_bytes()) == journal.get("source_sha")
+                and _owned_promotion_link(journal, dst))
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+
+
+def _promote_hold_ticket(p, now, stamp, index, busy, dry, stage_hook=None):
+    """보류→대기 무삭제·원자적 전환.
+
+    반환: (status, tid, ov_flag, mirror_ok)
+      status: "promoted" | "recovered" | "kept" | "skipped" | "source_changed"
+    """
+    dst = ROOT / "대기" / p.name
+    if not p.exists():
+        return "skipped", "", False, None
+    try:
+        raw_bytes = p.read_bytes()
+    except OSError:
+        return "skipped", "", False, None
+    source_sha = _sha256_bytes(raw_bytes)
+    raw_text = raw_bytes.decode("utf-8", errors="ignore")
+    m_cur = _meta_from_text(raw_text, body=True)
+    tid = str(m_cur.get("id") or "")
+    ok, ov_flag, _why = _hold_promotable(m_cur, index, busy, now)
+    if not ok:
+        return "skipped", tid, False, None
+
+    t = clear_blockers(raw_text, m_cur)
+    t = set_fm(t, "status", "대기")
+    t = set_fm(t, "ready", "true")
+    t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 선행 완료/기한 경과로 "
+          f"보류→대기 승격 (deps={deps_of(m_cur)})\n")
+    target_bytes = t.encode("utf-8")
+    target_sha = _sha256_bytes(target_bytes)
+
+    jkey = hashlib.sha256(f"{tid}:{p.name}".encode("utf-8")).hexdigest()[:16]
+    journal_path = BAK / "journal" / f"{jkey}.json"
+    prev = _read_journal(journal_path)
+
+    if dst.exists():
+        try:
+            dst_sha = _sha256_bytes(dst.read_bytes())
+        except OSError:
+            return "kept", tid, False, None
+        # 직전 전환이 link 이후(archive/mirror 전)에 중단된 경우만 멱등 복구
+        if (prev and prev.get("source_sha") == source_sha
+                and prev.get("target_sha") == dst_sha
+                and prev.get("state") in ("prepared", "linked", "archived")
+                and _owned_promotion_link(prev, dst)):
+            if dry:
+                return "recovered", tid, ov_flag, None
+            archive_path = pathlib.Path(prev["archive_path"]) if prev.get("archive_path") else _unique_path(BAK / stamp / "promoted_src", p.name)
+            if p.exists():
+                archive_path.parent.mkdir(parents=True, exist_ok=True)
+                if archive_path.exists():
+                    archive_path = _unique_path(archive_path.parent, p.name)
+                prev["archive_path"] = str(archive_path)
+                _write_journal(journal_path, prev)
+                try:
+                    if _sha256_bytes(p.read_bytes()) != source_sha or not _owned_promotion_link(prev, dst):
+                        return "source_changed", tid, False, None
+                except OSError:
+                    return "source_changed", tid, False, None
+                os.replace(str(p), str(archive_path))
+            prev["state"] = "archived"
+            prev["archive_path"] = str(archive_path)
+            _write_journal(journal_path, prev)
+            m_ok = _mirror_via_transition(dst)
+            prev["state"] = "archived" if m_ok is False else "completed"
+            prev["mirror_ok"] = m_ok
+            _write_journal(journal_path, prev)
+            return "recovered", tid, ov_flag, m_ok
+        return "kept", tid, False, None
+
+    if dry:
+        return "promoted", tid, ov_flag, None
+
+    bak_dir = BAK / stamp
+    bak_path = _unique_path(bak_dir, p.name)
+    _write_bytes_fsync(bak_path, raw_bytes)
+    if _sha256_bytes(bak_path.read_bytes()) != source_sha:
+        return "kept", tid, False, None
+
+    stage_path = _unique_path(bak_dir, f".stage_{p.stem}_{os.getpid()}{p.suffix}")
+    _write_bytes_fsync(stage_path, target_bytes)
+    archive_path = _unique_path(bak_dir / "promoted_src", p.name)
+
+    journal = {
+        "tid": tid,
+        "src": str(p),
+        "dst": str(dst),
+        "source_sha": source_sha,
+        "target_sha": target_sha,
+        "bak_path": str(bak_path),
+        "stage_path": str(stage_path),
+        "archive_path": str(archive_path),
+        "state": "prepared",
+        "mirror_ok": None,
+    }
+    _write_journal(journal_path, journal)
+    if stage_hook is not None:
+        stage_hook("prepared", journal)
+
+    # 커밋 직전 소스 무결성·상태 재검증 (TOCTOU 방지)
+    if not p.exists():
+        return "skipped", tid, False, None
+    try:
+        cur_bytes = p.read_bytes()
+    except OSError:
+        return "skipped", tid, False, None
+    if _sha256_bytes(cur_bytes) != source_sha:
+        journal["state"] = "aborted_source_changed"
+        _write_journal(journal_path, journal)
+        return "source_changed", tid, False, None
+
+    if not _link_exclusive(stage_path, dst):
+        journal["state"] = "aborted_dst_exists"
+        _write_journal(journal_path, journal)
+        return "kept", tid, False, None
+
+    journal["state"] = "linked"
+    _write_journal(journal_path, journal)
+    if stage_hook is not None:
+        stage_hook("linked", journal)
+
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    if archive_path.exists():
+        archive_path = _unique_path(archive_path.parent, p.name)
+    journal["archive_path"] = str(archive_path)
+    _write_journal(journal_path, journal)
+    try:
+        if _sha256_bytes(p.read_bytes()) != source_sha or not _owned_promotion_link(journal, dst):
+            return "source_changed", tid, False, None
+    except OSError:
+        return "source_changed", tid, False, None
+    os.replace(str(p), str(archive_path))
+    journal["state"] = "archived"
+    journal["archive_path"] = str(archive_path)
+    _write_journal(journal_path, journal)
+    if stage_hook is not None:
+        stage_hook("archived", journal)
+
+    m_ok = _mirror_via_transition(dst)
+    journal["state"] = "archived" if m_ok is False else "completed"
+    journal["mirror_ok"] = m_ok
+    _write_journal(journal_path, journal)
+    return "promoted", tid, ov_flag, m_ok
+
+
 def clear_blockers(t, m):
     for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold",
               "blocked_by", "claimed_by", "claimed_at", "resume_after",
               "decision_owner", "hold_decider", "wait_human",
-              "cap_hold_count", "cap_held_at"):
+              "cap_hold_count", "cap_held_at",
+              # 2026-12-26 muse_4: 해제해도 escalated_reason 이 남으면
+              # self_take 가 영구 차단한다. 해제와 함께 지운다.
+              "escalated_reason", "escalated_to", "escalated_at"):
         if str(m.get(k) or "").strip():
             t = set_fm(t, k, "")
+    # 2026-12-26 kr2: 해제한 티켓의 반납 횟수를 0으로 되돌린다.
+    # 안 그러면 다음 회수(1회)에 nth=3 -> 반송 격리로 곧장 돌아간다(고리).
+    if os.environ.get("DEP_UNLOCK_RETURN_RESET_V1", "1") != "0":
+        try:
+            if int(m.get("return_count") or 0) > 0:
+                t = set_fm(t, "return_count", "0")
+        except Exception:
+            pass
     return t
 
 
@@ -397,7 +800,11 @@ def main():
     index = build_index()
     busy = _busy_files() if AUTO_HEAL_V1 else []
     unlocked, demoted, promoted, kept = [], [], [], []
+    intake_loop_held = []
+    escalated_reclaim_held = []
+    recovered, aborted_hold, mirror_failed, source_changed = [], [], [], []
     overlap_unblocked = []
+    atomic_hold = bool(HOLD_PROMOTE_ATOMIC_V1) and os.environ.get("HOLD_PROMOTE_ATOMIC_V1", "1").strip() != "0"
 
     # 1·2) 대기 ready 정합 (해제는 할 일 상한 안에서만)
     ready_n = sum(1 for p in folder_files("대기")
@@ -448,10 +855,62 @@ def main():
                 and ((has_deps and done)
                      or (_has_resume and passed
                          and not (has_deps and not done))))
+            _locked = locked_ticket_reason(m)
             # 사유 칸이 전부 빈 ready=false(옛 상한잠금 잔재)도 해제한다.
-            if (passed and not human_blocked(m)
+            if (passed and not human_blocked(m) and not _locked
                     and ((not blockers and not (has_deps and not done))
                          or _dep_time_released)):
+                # 261226 keyring_4 INTAKE_BOUNCE_LOOP_GUARD_V1: 입구검사(REPORT_ONLY_GATE_V2 등)
+                # 반송으로 ready=false 가 된 티켓을 매번 자동 해제하면 같은 일꾼이 다시 잡아
+                # 또 반송되는 무한 핑퐁이 돈다. 해제 이력이 2회 이상이면 자동 해제를 멈춘다.
+                # 261226 keyring_4 ESCALATED_RECLAIM_HOLD_V1: 2회 반복 회수·3회 반납 초과로
+                # 자동 복귀가 중단(escalated)된 티켓은 resume_after 만료만으로 ready=true 로
+                # 되살리지 않는다(같은 일꾼 재선점→또 회수→재escalate 고리). 총괄팀/사람이 사유를 정리해야 풀린다.
+                if os.environ.get("ESCALATED_RECLAIM_HOLD_V1", "1") != "0":
+                    _esc_r = str(m.get("escalated_reason") or "").strip()
+                    _br_r = str(m.get("blocked_reason") or "").strip()
+                    if ((_esc_r and ("반납 초과" in _esc_r or "회수" in _esc_r))
+                            or _br_r.startswith(("2회 반복 회수", "3회 반납"))):
+                        # 261226 kr2 REVIVE_ONCE_V1: '2회 반복 회수 — 분해 필요' 는 쪼개기를 기다리지만
+                        # hold_loop 은 폐지된 보류 폴더만 읽어 실행 경로가 죽었다(32건 영구 잠금).
+                        # 한 번만 되살려 다시 시도하게 한다(revive_count 기록 → 다음 격리 때는 안 풀림).
+                        _rv_ok = False
+                        _rv_reason = (_br_r.startswith("2회 반복 회수")
+                                      or (_esc_r and ("반납 초과" in _esc_r or "회수" in _esc_r)))
+                        if (os.environ.get("REVIVE_ONCE_V1", "1") != "0"
+                                and _rv_reason
+                                and not str(m.get("revive_count") or "").strip()):
+                            _rv_ok = True
+                        if not _rv_ok:
+                            escalated_reclaim_held.append(m.get("id") or p.stem)
+                            continue
+                        if not dry:
+                            try:
+                                _rv_t = p.read_text(encoding="utf-8", errors="ignore")
+                                if "revive_count:" not in _rv_t:
+                                    _rv_t = set_fm(_rv_t, "revive_count", "1")
+                                    p.write_text(_rv_t, encoding="utf-8")
+                            except OSError:
+                                pass
+                _nrr_u = str(m.get("not_ready_reason") or "").strip()
+                _intake_u = (os.environ.get("INTAKE_BOUNCE_LOOP_GUARD_V1", "1") != "0"
+                             and _nrr_u.startswith("입구검사 차단"))
+                _unlock_n_u = 0
+                if _intake_u:
+                    try:
+                        _unlock_n_u = p.read_text(encoding="utf-8", errors="ignore").count(
+                            "dep_unlock: 선행 완료/낡은 차단 확인해 ready 해제")
+                    except OSError:
+                        _unlock_n_u = 0
+                if _intake_u and _unlock_n_u >= 2:
+                    intake_loop_held.append(m["id"])
+                    if not dry:
+                        _t = p.read_text(encoding="utf-8", errors="ignore")
+                        if "입구검사 반복 차단" not in _t[-1200:]:
+                            _t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 입구검사 반복 차단"
+                                   f"(해제 {_unlock_n_u}회) — 자동 해제 보류(같은 입구 게이트 반송 루프 차단, 총괄 확인)")
+                            p.write_text(_t, encoding="utf-8")
+                    continue
                 # 상한 초과여도 잠그지 않는다(C). 순서는 점수로만 정한다.
                 ready_n += 1
                 unlocked.append(m["id"])
@@ -460,6 +919,10 @@ def main():
                     t = clear_blockers(p.read_text(encoding="utf-8", errors="ignore"), m)
                     t = set_fm(t, "ready", "true")
                     t = set_fm(t, "status", "대기")
+                    # 261226 keyring_4 INTAKE_NRR_CLEAR_V1: 입구검사 반송 사유는 해제 시 지운다
+                    # (return_count 는 그대로 — 반복 차단 누적을 루프 가드가 센다).
+                    if _intake_u:
+                        t = set_fm(t, "not_ready_reason", "")
                     t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 선행 완료/낡은 차단 "
                           f"확인해 ready 해제 (deps={deps_of(m)})\n")
                     p.write_text(t, encoding="utf-8")
@@ -484,13 +947,16 @@ def main():
                 p.write_text(t, encoding="utf-8")
             continue
         if ready == "true":
-            real_block = bool(blockers) or human_blocked(m) or not passed \
+            _locked = locked_ticket_reason(m)
+            real_block = bool(blockers) or human_blocked(m) or bool(_locked) or not passed \
                 or (has_deps and not done)
             if real_block:
                 demoted.append(m["id"])
                 # 2026-12-22 B(b): 강등 사유를 blocked_reason에 남긴다.
                 # 기존 의미 있는 사유는 보존하고, 비었거나 낡은 표시만 교체.
                 _why = []
+                if _locked:
+                    _why.append("잠금/상태불일치: " + _locked)
                 if has_deps and not done:
                     _why.append("선행 미완료: " + ",".join(unmet))
                 if not passed:
@@ -522,63 +988,152 @@ def main():
                     p.write_text(t, encoding="utf-8")
                 unlocked.append(m["id"] + "(표시정리)")
 
-    # 3) 보류 승격 (대기 상한 여유만큼)
+    # 2b) 261226 kr25: 대기 폴더에 남은 유령 점유(claimed_by 잔류) 청소.
+    #   claim 입구(_claim_gate_block)는 status 가 진행중이 아니면
+    #   "점유 표시 잔류(claimed_by: X)" 로 아무도 못 잡게 막는다. 그런데 회수·반납이
+    #   claimed_by 를 못 비운 채 대기로 돌아오면 그 티켓은 영영 죽는다(ready=true 인데도).
+    residue_cleared = []
+    if os.environ.get("WAIT_CLAIM_RESIDUE_CLEAN_V1", "1") != "0":
+        for p in folder_files("대기"):
+            try:
+                m = meta(p)
+            except Exception:
+                continue
+            _cb = str(m.get("claimed_by") or "").strip()
+            _st = str(m.get("status") or "").strip()
+            if not _cb or _st == "진행중":
+                continue
+            residue_cleared.append(m.get("id") or p.stem)
+            if dry:
+                continue
+            try:
+                backup(p, stamp)
+                t = p.read_text(encoding="utf-8", errors="ignore")
+                for k in ("claimed_by", "claimed_at", "lease_until", "reclaim_asked_at"):
+                    if str(m.get(k) or "").strip():
+                        t = set_fm(t, k, "")
+                t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 대기 폴더 유령 점유 청소 "
+                      f"(claimed_by={_cb}, status={_st or ''})\n")
+                p.write_text(t, encoding="utf-8")
+            except Exception:
+                pass
+
+    # 2c) 261226 kr25: 진행중인데 ready=false 로 얼어붙은 티켓.
+    #   dep_unlock 은 대기·보류만 봤다. 그래서 진행중 티켓이 "재개시각 대기" 같은
+    #   낡은 사유를 단 채 ready=false 로 남으면 아무도 못 잡고(진행중이라 대기 아님),
+    #   그 파일을 쥔 채 다른 티켓을 전부 막았다(261226-215 · queue_board.py).
+    doing_unblocked = []
+    if os.environ.get("DOING_STALE_UNBLOCK_V1", "1") != "0":
+        for p in folder_files("진행중"):
+            try:
+                m = meta(p, body=True)
+            except Exception:
+                continue
+            if str(m.get("ready") or "").strip().lower() != "false":
+                continue
+            _br = str(m.get("blocked_reason") or "").strip()
+            if not _br:
+                continue
+            # 낡은 사유만 푼다: 재개시각이 지났거나, stale_reason 이 인정하는 표시.
+            # 사람 지시·파일 순서 대기처럼 지금도 유효한 사유는 건드리지 않는다.
+            if not (_br.startswith("재개시각 대기") or stale_reason(_br)):
+                continue
+            has_deps, done, unmet = deps_done(m, index)
+            passed = resume_passed(m, now)
+            if not passed or unmet:
+                continue
+            _lk = locked_ticket_reason(m)
+            if _lk and not _lk.startswith("status_mismatch"):
+                continue
+            if human_blocked(m):
+                continue
+            doing_unblocked.append(m.get("id") or p.stem)
+            if dry:
+                continue
+            try:
+                backup(p, stamp)
+                t = p.read_text(encoding="utf-8", errors="ignore")
+                t = clear_blockers(t, m)
+                t = set_fm(t, "ready", "true")
+                t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 진행중 티켓의 낡은 차단 해제 "
+                      f"(ready=true, 사유={_br[:60]})\n")
+                p.write_text(t, encoding="utf-8")
+            except Exception:
+                pass
+
+    # 3) 보류 승격 (무삭제·원자적 전환; ENV=0 시 위험 삭제 fallback 없이 변경 중단)
     wait_n = ready_n  # 막힘(ready=false)은 상한에 안 센다
     cands = []
     for p in folder_files("보류"):
         m = meta(p, body=True)
-        if not m.get("id"):
+        ok, _ov_flag, _why = _hold_promotable(m, index, busy, now)
+        if not ok:
             continue
-        has_deps, done, _ = deps_done(m, index)
-        reasons = " ".join(str(m.get(k) or "") for k in
-                           ("blocked_reason", "hold_reason", "gate_reason"))
-        cap_auto = "대기상한_자동" in reasons or "자동 격리" in reasons
-        auto = cap_auto
-        ov = (AUTO_HEAL_V1 and _overlap_free(m, busy)
-              and (not has_deps or done))
-        if ov and not _strong_human(m):
-            auto = True
-        elif human_blocked(m):
-            continue
-        # 대기상한 가드가 건 resume_after 는 상한 여유가 생기면 기다릴 이유가 없다
-        # 겹침 해제만으로 다시 볼 날짜를 건너뛰지 않는다(대기상한 자동만 예외)
-        if not resume_passed(m, now) and not cap_auto:
-            continue
-        if ov and not _strong_human(m):
-            overlap_unblocked.append(m["id"])
-        if (has_deps and done) or auto:
-            try:
-                prio = int(float(str(m.get("priority") or m.get("prio") or 9)))
-            except ValueError:
-                prio = 9
-            cands.append((prio, p.stat().st_mtime, p, m))
+        try:
+            prio = int(float(str(m.get("priority") or m.get("prio") or 9)))
+        except ValueError:
+            prio = 9
+        cands.append((prio, p.stat().st_mtime, p, m))
     cands.sort(key=lambda x: (x[0], x[1]))
     for prio, _mt, p, m in cands:
-        # 상한 초과여도 보류에 가두지 않는다(C).
-        dst = ROOT / "대기" / p.name
-        if dst.exists():
+        if not atomic_hold:
+            aborted_hold.append(m["id"])
             kept.append(m["id"])
             continue
-        promoted.append(m["id"])
-        wait_n += 1
-        if dry:
-            continue
-        backup(p, stamp)
-        t = clear_blockers(p.read_text(encoding="utf-8", errors="ignore"), m)
-        t = set_fm(t, "status", "대기")
-        t = set_fm(t, "ready", "true")
-        t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 선행 완료/기한 경과로 "
-              f"보류→대기 승격 (deps={deps_of(m)})\n")
-        tmp = ROOT / "대기" / (".dep_unlock_" + p.name)
-        tmp.write_text(t, encoding="utf-8")
-        tmp.rename(dst)
-        p.unlink()
+        cur_busy = _busy_files() if AUTO_HEAL_V1 else []
+        st_res, tid, ov_flag, m_ok = _promote_hold_ticket(
+            p, now, stamp, index, cur_busy, dry)
+        if st_res == "promoted":
+            promoted.append(tid)
+            wait_n += 1
+            if ov_flag:
+                overlap_unblocked.append(tid)
+            if m_ok is False:
+                mirror_failed.append(tid)
+        elif st_res == "recovered":
+            recovered.append(tid)
+            promoted.append(tid)
+            wait_n += 1
+            if ov_flag:
+                overlap_unblocked.append(tid)
+            if m_ok is False:
+                mirror_failed.append(tid)
+        elif st_res == "kept":
+            kept.append(tid or m["id"])
+        elif st_res == "source_changed":
+            source_changed.append(tid or m["id"])
+            kept.append(tid or m["id"])
 
-    print(json.dumps({"unlocked": unlocked, "demoted_ready_false": demoted,
+    # 직전 실행에서 archive 후 미러만 실패/중단된 저널 건 멱등 재시도
+    if atomic_hold and not dry and (BAK / "journal").is_dir():
+        for jp in sorted((BAK / "journal").glob("*.json")):
+            jdata = _read_journal(jp)
+            if not jdata:
+                continue
+            jdst = pathlib.Path(jdata.get("dst", ""))
+            if _recoverable_mirror(jdata, jdst):
+                if jdst.exists():
+                    m_ok = _mirror_via_transition(jdst)
+                    jdata["state"] = "archived" if m_ok is False else "completed"
+                    jdata["mirror_ok"] = m_ok
+                    _write_journal(jp, jdata)
+                    if m_ok is False and jdata.get("tid") not in mirror_failed:
+                        mirror_failed.append(jdata.get("tid", ""))
+
+    print(json.dumps({"intake_loop_held": intake_loop_held,
+                      "escalated_reclaim_held": escalated_reclaim_held,
+                      "doing_unblocked": doing_unblocked,
+                      "residue_cleared": residue_cleared,
+                      "unlocked": unlocked, "demoted_ready_false": demoted,
                       "promoted_from_hold": promoted,
+                      "recovered_from_hold": recovered,
                       "promotable_kept_cap": kept,
+                      "aborted_hold_promote": aborted_hold,
+                      "source_changed_hold": source_changed,
+                      "mirror_failed": mirror_failed,
                       "overlap_unblocked": overlap_unblocked,
                       "auto_heal_v1": AUTO_HEAL_V1,
+                      "hold_promote_atomic_v1": 1 if atomic_hold else 0,
                       "count": len(unlocked) + len(promoted), "dry_run": dry},
                      ensure_ascii=False))
     return 0

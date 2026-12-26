@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """보류 중 resume_after 도래 건을 대기로 복귀 (0원). 기본 미리보기."""
 import os, re, sys
-from datetime import date
+from datetime import date, datetime
 ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 SENS = ("비밀번호", "삭제", "구매", "결제", "키 발급", "키발급", "지우님 결정", "지우님 승인", "locked: true", "decision_owner:")
 def main():
@@ -22,8 +22,12 @@ def main():
             t = open(p, encoding="utf-8", errors="ignore").read()
         except OSError:
             continue
-        m = re.search(r'resume_after:\s*"?(\d{4}-\d{2}-\d{2})', t)
-        if not m or m.group(1) > today:
+        m = re.search(r'(?m)^resume_after:\s*"?([^"\n]+?)"?\s*$', t)
+        if not m:
+            continue
+        _raw = m.group(1).strip().strip('"').strip("'")
+        from ticket_bug_scan import parse_resume, resume_due_now
+        if parse_resume(_raw) is None or not resume_due_now(_raw, datetime.now()):
             continue
         if any(s in t[:2000] for s in SENS) or os.path.exists(os.path.join(wait, fn)):
             skipped += 1

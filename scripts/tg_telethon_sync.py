@@ -94,8 +94,8 @@ async def run(args):
                 try:
                     with open(rt_nas, "a", encoding="utf-8") as f:
                         f.write(line)
-                except Exception:
-                    pass
+                except Exception as _io_exc:
+                    print(f"[io_warn] {_io_exc}", file=sys.stderr)
                 try:
                     import redis as _rds
                     _rds.Redis(db=0, decode_responses=True, socket_connect_timeout=1).publish("tg:events", line.strip())
@@ -108,8 +108,8 @@ async def run(args):
                     record_collector_heartbeat("telegram", 1)
                 except Exception:
                     pass
-            except Exception:
-                pass
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
         print("TG_LISTEN_STARTED", flush=True)
         try:
             if "/home/fred9303/.hermes/scripts" not in sys.path:

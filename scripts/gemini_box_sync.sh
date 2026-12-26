@@ -48,25 +48,44 @@ if [ "$RC" -ne 0 ]; then
 fi
 # .md.md 복제 정리 (상위 폴더만; 하위 반영완료/ 등은 동기화 원본 명명이라 건드리지 않음)
 /usr/bin/python3 - "$DST" >> "$LOG" 2>&1 <<'PY'
-import pathlib, shutil, sys, time
+import os, pathlib, subprocess, sys, time
 D = pathlib.Path(sys.argv[1])
 arch = D / "_복제아카이브_20261221"
-moved = renamed = kept = 0
+# MDMD_CLEANUP_V1=0: stop this archive mutator; never restore destructive cleanup.
+if os.environ.get("MDMD_CLEANUP_V1", "1") == "0":
+    print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} mdmd_cleanup skipped MDMD_CLEANUP_V1=0")
+    sys.exit(0)
+moved = renamed = kept = collision = 0
+
+def no_clobber_move(src, dst):
+    # Same-volume archive only; mv -n protects a destination racing this check.
+    if os.path.lexists(dst):
+        return False
+    run = subprocess.run(["mv", "-n", "--", str(src), str(dst)], check=False)
+    if run.returncode != 0:
+        raise OSError(f"archive move failed rc={run.returncode}: {src.name}")
+    return not os.path.lexists(src) and dst.is_file()
+
 for p in sorted(D.glob("*.md.md")):
     sib = D / p.name[:-3]
-    if sib.exists() and sib.read_bytes() == p.read_bytes():
+    if p.is_symlink() or not p.is_file() or sib.is_symlink():
+        kept += 1
+        continue
+    if sib.exists() and sib.is_file() and sib.read_bytes() == p.read_bytes():
         arch.mkdir(exist_ok=True)
         dst = arch / p.name
-        if dst.exists() and dst.read_bytes() == p.read_bytes():
-            p.unlink()  # 아카이브에 동일본 이미 있음(반복 동기화 재다운로드분)
+        if no_clobber_move(p, dst):
+            moved += 1
         else:
-            shutil.move(str(p), str(dst))
-        moved += 1
-    elif not sib.exists():
-        p.rename(sib); renamed += 1
+            collision += 1  # even byte-identical destination: preserve source; delete=0
+    elif not os.path.lexists(sib):
+        if no_clobber_move(p, sib):
+            renamed += 1
+        else:
+            collision += 1
     else:
         kept += 1  # 내용 다른 짝은 임의로 지우지 않고 남겨 경고로 드러낸다
-print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} mdmd_cleanup archived={moved} renamed={renamed} kept_diff={kept}")
+print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} mdmd_cleanup archived={moved} renamed={renamed} kept_diff={kept} skipped_collision={collision} delete=0")
 PY
 PRC=$?
 echo "$(date -Is) mdmd_cleanup rc=$PRC" >> "$LOG"
@@ -74,180 +93,51 @@ if [ "$PRC" -ne 0 ]; then
   [ "$(decide fail "$PRC")" = "alert" ] && alert "#긴급비상" "[제미나이_함 복제 정리 실패] rc=$PRC. 로그: gemini_box_sync.log" wake
   exit "$PRC"
 fi
-# 261224-ASK-GC-AUTO: 검증된 REPLY_가 있는 완료 ASK_ → 반영완료/ 자동 이관 GC (delete=0)
+# 261224-ASK-GC-AUTO: 실제 독립 review receipt 없으므로 안전 관측 전용 (delete=0)
 # - 별도 타이머·데몬·스크립트 없이 이 동기화 주기에 인라인으로 붙는다 (L4 스크립트 수 증가 0)
-# - 오프 스위치: ARTIFACT_GC_AUTO=0 → 1초 no-op (롤백). 미리보기: ASK_GC_DRY=1, 회당 상한: ASK_GC_LIMIT(기본 20)
+# - 오프 스위치: ARTIFACT_GC_AUTO=0 → 1초 안전 no-op. 현재 관측만; 이관/재시도 0건.
 # - 이관 로그(JSONL, 원위치 복구용): ~/.hermes/state/gemini_ask_gc/moves.jsonl
 #   복구(1건): rclone moveto "gemini_box:<to_path>" "gemini_box:<from_path>"
-# - 검증 기준: 같은 이름의 REPLY_ 존재 + NAS 미러 내용 >3B(0B·3B BOM 빈 문서 제외) + 반영완료/에 같은 이름 없음
+# - 독립 review receipt/Drive revision+request/reply hash 결속 미확인: observe-only, 실제 이관 0건. ARTIFACT_GC_AUTO=0은 안전 no-op.
 if [ "${ARTIFACT_GC_AUTO:-1}" = "0" ]; then
   echo "$(date -Is) ask_gc skipped ARTIFACT_GC_AUTO=0" >> "$LOG"
 else
   /usr/bin/python3 - >> "$LOG" 2>&1 <<'PYASKGC'
+import json, pathlib, time
 
-import json, os, subprocess, time
+STATE_DIR = pathlib.Path.home() / ".hermes/state"
 
-REMOTE = "gemini_box:"
-NAS = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함"
-DONE_DIR = "반영완료"
-INBOX_DIRS = ("", "사내연락망_질문답변/")
-LOG_DIR = os.path.expanduser("~/.hermes/state/gemini_ask_gc")
-LOG = os.path.join(LOG_DIR, "moves.jsonl")
-STATE = os.path.join(LOG_DIR, "last_run.json")
-MIN_REPLY_BYTES = 4
-LIMIT = int(os.environ.get("ASK_GC_LIMIT", "20") or 20)
-DRY = os.environ.get("ASK_GC_DRY", "0") == "1"
-
-
-def now_iso():
-    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
-
-
-def norm(name):
-    n = name
-    while True:
-        if n.endswith(".md"):
-            n = n[:-3]
-        elif n.endswith(".docx"):
-            n = n[:-5]
-        else:
-            return n
-
-
-def rclone(args, timeout=120):
-    return subprocess.run(["rclone"] + args, capture_output=True, text=True, timeout=timeout)
-
-
-def list_drive():
-    p = rclone(["lsjson", "-R", "--files-only", "--drive-export-formats", "md", REMOTE], timeout=120)
-    if p.returncode != 0:
-        raise RuntimeError("rclone lsjson rc=%d %s" % (p.returncode, (p.stderr or p.stdout or "")[:200]))
-    return json.loads(p.stdout or "[]")
-
-
-def reply_bytes(rel):
-    fp = os.path.join(NAS, rel)
+def read_existing(path):
     try:
-        return os.path.getsize(fp)
-    except OSError:
-        pass
-    try:
-        p = subprocess.run(["rclone", "cat", "--drive-export-formats", "md", REMOTE + rel],
-                           capture_output=True, timeout=30)
-        if p.returncode == 0:
-            return len(p.stdout)
-    except Exception:
-        pass
-    return None
+        with path.open("rb") as fp:
+            data = fp.read(2_000_001)
+        if len(data) > 2_000_000:
+            return {}
+        item = json.loads(data)
+        return item if isinstance(item, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
 
+def observe(state_dir=STATE_DIR):
+    # Existing advice/triage records contain no independently authenticated
+    # Drive revision + request/reply hash receipt. No move may be authorized.
+    # Keep all existing state/manifest bytes intact, including prior failures.
+    # Avoid repeating the recursive Drive listing and path-mode move entirely.
+    advice = read_existing(state_dir / "gemini_advice_state.json").get("requests", {})
+    triage = read_existing(state_dir / "gemini_reply_triage.json").get("processed", {})
+    previous = read_existing(state_dir / "gemini_ask_gc/last_run.json")
+    advice = advice if isinstance(advice, dict) else {}
+    triage = triage if isinstance(triage, dict) else {}
+    claimed = sum(isinstance(r, dict) and r.get("status") == "verified" for r in advice.values())
+    print("[ask_gc] OBSERVE_ONLY independent_receipt_source_unavailable "
+          f"advice_records={len(advice)} claimed_verified={claimed} triage_records={len(triage)} "
+          f"previous_apply_errors={previous.get('errors', 'unknown')} "
+          "verified=0 moved=0 drive_list=0 rclone_move=0 delete=0")
+    return {"mode": "observe_only", "verified": 0, "moved": 0, "drive_list_calls": 0,
+            "rclone_move_calls": 0, "delete_count": 0, "claimed_verified": claimed}
 
-def main():
-    t0 = time.time()
-    files = list_drive()
-    reply_by_key = {}
-    for f in files:
-        bn = f.get("Name", "")
-        if bn.startswith("REPLY_"):
-            reply_by_key.setdefault(norm(bn), []).append(f)
-    done_paths = set(f["Path"] for f in files if f.get("Path", "").startswith(DONE_DIR + "/"))
-    inbox = []
-    seen = set()
-    for f in files:
-        p = f.get("Path", "")
-        for d in INBOX_DIRS:
-            if p.startswith(d + "ASK_") and "/" not in p[len(d):]:
-                fid = f.get("ID") or p
-                if fid not in seen:
-                    seen.add(fid)
-                    inbox.append(f)
-                break
-    verified, no_reply, empty_reply, dest_exists = [], 0, 0, 0
-    for a in inbox:
-        base = norm(a["Name"])
-        cands = reply_by_key.get("REPLY_" + base, []) + reply_by_key.get("REPLY_" + base[4:], [])
-        if not cands:
-            no_reply += 1
-            continue
-        best = None
-        for r in cands:
-            n = reply_bytes(r["Path"])
-            if n is not None and n > MIN_REPLY_BYTES and (best is None or n > best[0]):
-                best = (n, r)
-        if best is None:
-            empty_reply += 1
-            continue
-        dn = os.path.basename(a["Path"])
-        if (DONE_DIR + "/" + dn) in done_paths:
-            dest_exists += 1
-            continue
-        verified.append({"ask": a, "reply": best[1], "n": best[0], "dest": dn})
-    used = set(done_paths)
-    for v in verified:
-        if (DONE_DIR + "/" + v["dest"]) in used:
-            d = v["ask"]["Path"].rsplit("/", 1)[0] if "/" in v["ask"]["Path"] else "root"
-            stem, ext = os.path.splitext(v["dest"])
-            v["dest"] = "%s__중복_%s%s" % (stem, d.replace("/", "_"), ext)
-            v["renamed"] = True
-        used.add(DONE_DIR + "/" + v["dest"])
-    todo = verified[:LIMIT] if LIMIT else verified
-    moved = errors = 0
-    total_before = len(files)
-    for v in todo:
-        a = v["ask"]
-        if DRY:
-            print("  DRY MOVE %s -> %s/%s (reply %s %dB)" % (a["Path"], DONE_DIR, v["dest"], v["reply"].get("ID"), v["n"]))
-            continue
-        p = rclone(["moveto", REMOTE + a["Path"], REMOTE + DONE_DIR + "/" + v["dest"], "--timeout", "60s"], timeout=120)
-        if p.returncode != 0:
-            errors += 1
-            print("  ERR %s %s" % (a["Path"], (p.stderr or p.stdout or "").strip()[:120]))
-            continue
-        r = v["reply"]
-        ms = "no_nas_src"
-        src = os.path.join(NAS, a["Path"])
-        dst = os.path.join(NAS, DONE_DIR, v["dest"])
-        if os.path.isfile(src):
-            if os.path.exists(dst):
-                ms = "nas_dest_exists"
-            else:
-                try:
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    os.replace(src, dst)
-                    ms = "ok"
-                except OSError as e:
-                    ms = "err:%s" % e
-        os.makedirs(LOG_DIR, exist_ok=True)
-        with open(LOG, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": now_iso(), "ask_id": a.get("ID"), "ask_name": a["Name"],
-                                 "from_path": a["Path"], "to_path": DONE_DIR + "/" + v["dest"],
-                                 "renamed": bool(v.get("renamed")), "reply_id": r.get("ID"),
-                                 "reply_name": r.get("Name"), "reply_md_bytes": v["n"],
-                                 "nas_mirror": ms}, ensure_ascii=False) + "\n")
-        moved += 1
-    total_after = None
-    if moved and not DRY:
-        try:
-            total_after = len(list_drive())
-        except Exception as e:
-            total_after = "ERR:%s" % e
-    os.makedirs(LOG_DIR, exist_ok=True)
-    st = {"ts": now_iso(), "apply": not DRY, "limit": LIMIT, "inbox_asks": len(inbox), "verified": len(verified),
-          "moved": moved, "skipped_limit": len(verified) - len(todo), "excluded_no_reply": no_reply,
-          "excluded_empty_reply": empty_reply, "excluded_dest_exists": dest_exists, "errors": errors,
-          "total_files_before": total_before, "total_files_after": total_after, "delete_count": 0,
-          "secs": round(time.time() - t0, 1)}
-    tmp = STATE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(st, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, STATE)
-    print("[ask_gc] %s inbox_asks=%d verified=%d moved=%d skipped_limit=%d no_reply=%d empty_reply=%d "
-          "dest_exists=%d errors=%d files %d->%s delete=0 (%.1fs)" % (
-              "DRY" if DRY else "APPLY", len(inbox), len(verified), moved, len(verified) - len(todo),
-              no_reply, empty_reply, dest_exists, errors, total_before, total_after, round(time.time() - t0, 1)))
-    return 0 if not errors else 1
-
-
-raise SystemExit(main())
+if __name__ == "__main__":
+    observe()
 PYASKGC
   GCR=$?
   echo "$(date -Is) ask_gc rc=$GCR" >> "$LOG"

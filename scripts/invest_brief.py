@@ -377,6 +377,10 @@ def main():
         print("PDF", build_fast_pdf_weasyprint())
     except Exception as exc:
         print("PDF_ERR", str(exc)[:120])
+    try:
+        _sync_to_syncthing("/home/fred9303/.hermes/services/runtime/dashboard/static/invest_library_typst.pdf", "invest_library_typst.pdf")
+    except Exception:
+        pass
 
     if not a.force:
         save_json(STATE_OUT, {
@@ -404,6 +408,27 @@ def render_candle_png_mplfinance(ticker="005930.KS", out_path="/home/fred9303/.h
         mpf.plot(df, type="candle", volume=True, mav=(5, 20), style="yahoo", savefig=dict(fname=out_path, dpi=110))
         out = pathlib.Path(out_path)
         return out.exists() and out.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _sync_to_syncthing(src_path, dest_name=None, sync_dir="/home/fred9303/syncthing-test/투자서재"):
+    """261223-LIB-WIRE-4PARTS-s1: 투자서재 PDF·TTS 산출물을 Syncthing 동기화 폴더로 원자적 복사."""
+    try:
+        import pathlib
+        import shutil
+        src = pathlib.Path(src_path)
+        if not src.is_file() or src.stat().st_size <= 0:
+            return False
+        dst_dir = pathlib.Path(sync_dir)
+        if not dst_dir.parent.is_dir():
+            return False
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst = dst_dir / (dest_name or src.name)
+        tmp = dst_dir / f".{dst.name}.tmp"
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+        return True
     except Exception:
         return False
 
@@ -439,6 +464,7 @@ def build_fast_pdf_weasyprint(out_pdf="/home/fred9303/.hermes/state/invest_libra
             pathlib.Path(out_pdf + ".tmp").replace(out_pdf)
         else:
             doc.close()
+        _sync_to_syncthing(out_pdf, "invest_library_fast.pdf")
         return pathlib.Path(out_pdf).stat().st_size
     except Exception:
         return 0
@@ -464,6 +490,7 @@ def make_invest_audio_edgetts(text=None, out_mp3="/home/fred9303/.hermes/service
         except Exception:
             pass
         if out.exists() and out.stat().st_size > 0:
+            _sync_to_syncthing(out_mp3, out.name)
             return out.stat().st_size
         # edge-tts가 실패하거나 0바이트면 gTTS 폴백
         try:
@@ -472,6 +499,7 @@ def make_invest_audio_edgetts(text=None, out_mp3="/home/fred9303/.hermes/service
         except Exception as exc:
             _ = str(exc)
         if out.exists() and out.stat().st_size > 0:
+            _sync_to_syncthing(out_mp3, out.name)
             return out.stat().st_size
         return 0
     except Exception:

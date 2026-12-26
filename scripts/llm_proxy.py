@@ -469,6 +469,15 @@ async def chat_completions(request: Request):
         _guard_max_tok = int(_raw_max_tok) if _raw_max_tok is not None else 2048
     except (TypeError, ValueError):
         _guard_max_tok = 0
+    # 261226-ZG-V1-3WIRE: Z26 프롬프트 팽창 경고(차단 안 함)
+    if os.getenv("Z26_WIRE_V1", "1") != "0":
+        try:
+            _z26_txt = _extract_prompt_text(body) or ""
+            _z26_lim = int(os.getenv("Z26_PROMPT_CHARS_WARN", "120000"))
+            if len(_z26_txt) > _z26_lim:
+                logging.getLogger("llm_proxy").warning("Z26 prompt bloat: caller=%s chars=%d limit=%d", _caller_name, len(_z26_txt), _z26_lim)
+        except Exception:
+            pass
     _guard_ok, _guard_sig = preflight_llm_guard(_extract_prompt_text(body), _caller_name, _guard_max_tok)
     if not _guard_ok:
         if str(_guard_sig).startswith("circuit_open:"):
@@ -481,6 +490,14 @@ async def chat_completions(request: Request):
         _hdr = dict(_hdr or {})
         _hdr["X-Hermes-Cache"] = "hit"
         return Response(content=_content, media_type="application/json", headers=_hdr)
+    # 261226-214: audit_tier2 전용 최후 폴백 유료 레인(일/월 하드캡). OPENAI_CREDIT_ENABLED=0 이면 no-op.
+    try:
+        from llm_proxy_modules import openai_credit_guard as _ocg
+        _ocg_resp = _ocg.attempt(body, request.headers.get("x-hermes-tier", ""))
+        if _ocg_resp is not None:
+            return _ocg_resp
+    except Exception as _ocg_exc:
+        logging.getLogger("llm_proxy").warning("openai_credit_guard skipped: %s", _ocg_exc)
     model = body.get("model", "") or None  # "" → None으로 정규화
     task = body.get("task")
     if not model and not task:

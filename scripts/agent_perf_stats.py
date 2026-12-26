@@ -60,9 +60,58 @@ def _pct(a: int, b: int):
     return round(100.0 * a / b, 1) if b else None
 
 
+
+def _kpi_observe(fm, counters):
+    """Metadata coverage only, not proof of successful real-world work."""
+    def inc(k):
+        counters[k] = counters.get(k, 0) + 1
+    result = str(fm.get("verify_result") or "").strip()
+    legacy = str(fm.get("verify_status") or "").strip()
+    if result:
+        inc("official_result_present_n")
+        if legacy and legacy != result:
+            inc("verification_conflict_n")
+        elif result == "통과":
+            inc("official_result_pass_n")
+        else:
+            inc("official_result_nonpass_n")
+    elif legacy:
+        inc("legacy_status_only_n")
+    else:
+        inc("verification_unknown_n")
+    def stamp(k):
+        s = str(fm.get(k) or "").strip()
+        if not s or "T" not in s: return None
+        try:
+            x = datetime.fromisoformat(s.replace("Z","+00:00"))
+            return x.timestamp() if x.tzinfo is not None else None
+        except ValueError:
+            return None
+    created = stamp("created") or stamp("created_at")
+    claimed, started, done = (stamp(k) for k in ("claimed_at","started_at","completed_at"))
+    verified=stamp("verified_at")
+    if created is not None and claimed is not None and created<=claimed:
+        inc("request_claim_ordered_n")
+    if claimed is not None and done is not None and claimed<=done:
+        inc("claim_completed_ordered_n")
+    if done is not None: inc("completed_stamp_n")
+    if started is not None and claimed is not None and done is not None:
+        if started==claimed: inc("start_equals_claim_n")
+        elif claimed<started<=done: inc("distinct_start_stamp_n")
+        else: inc("start_clock_invalid_n")
+    if verified is not None and done is not None and verified==done:
+        inc("verify_equals_completed_n")
+    for kind in ("model","handler","verify"):
+        a=stamp(kind+"_started_at")
+        b=stamp("verified_at" if kind=="verify" else kind+"_completed_at")
+        if None not in (a,b,claimed,done) and claimed<=a<b<=done:
+            inc(kind+"_ordered_stage_stamps_n")
+
+
 def collect(q: str = Q) -> dict:
     files = glob.glob(os.path.join(q, "완료", "**", "*.md"), recursive=True)
     ag = {}
+    observe = os.environ.get("AGENT_PERF_METADATA_V1", "1") != "0"
     for f in files:
         try:
             with open(f, encoding="utf-8", errors="ignore") as fh:
@@ -78,6 +127,8 @@ def collect(q: str = Q) -> dict:
             "verified": 0, "verify_pass": 0, "returns": 0,
         })
         d["done"] += 1
+        if observe:
+            _kpi_observe(fm, d.setdefault("metadata_observation", {}))
         t0, t1 = _dt(fm.get("claimed_at", "")), _dt(fm.get("completed_at", "") or fm.get("verified_at", ""))
         if t0 and t1 and t1 >= t0:
             d["durs"].append(t1 - t0)
@@ -115,12 +166,24 @@ def collect(q: str = Q) -> dict:
         row["first_ok_pct"] = _pct(d["first_ok"], d["done"])
         row["rework_pct"] = _pct(d["rework"], d["done"])
         row["verify_pass_pct"] = _pct(d["verify_pass"], d["verified"]) if d["verified"] else None
+        if observe:
+            obs=d.get("metadata_observation", {})
+            keys=("official_result_present_n","official_result_pass_n","official_result_nonpass_n",
+                  "verification_conflict_n","legacy_status_only_n","verification_unknown_n",
+                  "request_claim_ordered_n","claim_completed_ordered_n","completed_stamp_n",
+                  "start_equals_claim_n","distinct_start_stamp_n","start_clock_invalid_n",
+                  "verify_equals_completed_n","model_ordered_stage_stamps_n",
+                  "handler_ordered_stage_stamps_n","verify_ordered_stage_stamps_n")
+            row["metadata_observation"]={k:int(obs.get(k,0)) for k in keys}
+            row["metadata_observation"]["official_result_coverage_pct"]=_pct(obs.get("official_result_present_n",0),d["done"])
+            row["metadata_observation"]["nonconflicting_result_pass_pct_all"]=_pct(obs.get("official_result_pass_n",0),d["done"])
         workers.append(row)
     workers.sort(key=lambda r: (-r["done"], r["who"]))
     return {
         "at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "tickets_scanned": len(files),
         "workers": workers,
+        **({"metadata_semantics": "official verify_result metadata coverage; conflicts excluded from pass; not independent evidence; legacy ranking fields unchanged; same start/claim or verify/completed stamps are not separate runtime evidence"} if observe else {}),
     }
 
 
@@ -142,6 +205,8 @@ def main():
     if as_json:
         print(json.dumps(data, ensure_ascii=False))
         return
+    if data.get("metadata_semantics"):
+        print("검증통과 열=구형 verify_status 기준(배정 호환 유지). 정본 verify_result/충돌/누락·시간 근거는 JSON metadata_observation; 독립 실증이 아닙니다.")
     rows = [r for r in data["workers"] if r["done"] >= min_n]
     print(f"담당자별 성과 통계 · {data['at']} · 완료티켓 {data['tickets_scanned']}건 · {len(data['workers'])}명 중 {len(rows)}명(≥{min_n}건)")
     print(f"{'담당자':<14}{'완료':>5}{'최초성공':>9}{'재작업':>8}{'검증통과':>9}{'평균분':>8}{'P50':>7}{'P95':>7}{'반납':>6}")

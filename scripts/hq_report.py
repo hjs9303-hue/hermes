@@ -150,8 +150,8 @@ def main_debt():
         mm = re.search(r'반복해서 막힌 모양.*?\(많이 나온 순\)', t)
         m['실패모양_종류'] = len(re.findall(r'^- \*\*', t.split('## 2.')[1].split('## 3.')[0], re.M)) if '## 2.' in t else None
         m['재사용_종류'] = len(re.findall(r'^- \*\*', t.split('## 1.')[1].split('## 2.')[0], re.M)) if '## 1.' in t else None
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     os.makedirs(os.path.dirname(HIST), exist_ok=True)
     prev = {}
@@ -160,8 +160,8 @@ def main_debt():
             lines = [json.loads(l) for l in open(HIST, encoding='utf-8') if l.strip()]
             if lines:
                 prev = lines[-1]
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     with open(HIST, 'a', encoding='utf-8') as f:
         f.write(json.dumps(m, ensure_ascii=False) + '\n')
 

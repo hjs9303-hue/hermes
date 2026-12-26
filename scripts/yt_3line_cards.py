@@ -39,7 +39,7 @@ def transcript_text(it):
     p = Path(it.get("dir") or "") / (str(it.get("video_id") or "") + ".transcript.json")
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
-        segs = d.get("segments") or []
+        segs = d.get("segments") or d.get("rows") or []
         txt = " ".join(str(s.get("text") or "").strip() for s in segs if s.get("text"))
         if txt.strip():
             return re.sub(r"\s+", " ", txt).strip()
@@ -80,10 +80,13 @@ def pick_3lines(text, kw):
     top = sorted(range(len(uniq)), key=lambda i: -sc(uniq[i]))[:3]
     top = sorted(top)
     lines = [uniq[i][:150] for i in top]
-    while len(lines) < 3 and uniq:
-        for i in range(len(uniq)):
-            if i not in top and len(lines) < 3:
-                lines.append(uniq[i][:150])
+    # 261226 keyring_4: uniq 가 3개 미만이면(짧은 자막) while 이 영원히 돌아 60초 타임아웃.
+    # 남은 문장을 한 바퀴만 돌고 빠진다.
+    for i in range(len(uniq)):
+        if len(lines) >= 3:
+            break
+        if i not in top:
+            lines.append(uniq[i][:150])
     return lines[:3]
 
 

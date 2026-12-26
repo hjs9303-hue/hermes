@@ -154,6 +154,10 @@ def connect(db_path=None):
     p.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(p), timeout=15)
     con.row_factory = sqlite3.Row
+    if os.environ.get("HERMES_SQLITE_TUNE", "1") != "0":  # 261226 133탄 심화2탄 (HERMES_SQLITE_TUNE=0 롤백)
+        con.execute("PRAGMA busy_timeout=5000")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA cache_size=-4096")
     con.executescript(SCHEMA)
     try:
         cols = [r[1] for r in con.execute("PRAGMA table_info(observation)")]
@@ -602,11 +606,88 @@ def sync_survey_index(share_root=None):
     }
 
 
+_RDB_AUTOFILL_MARKERS = ("〔자동 채움〕", "[자동 채움]", "(자동 기록", "(자동추출)", "가짜 완료")
+_RDB_STATE_DB_NAMES = {"queue.db", "research.db", "lessons.db"}
+
+
+def _is_quarantined_fact(summary="", files=None, evidence_path=None):
+    """261224-5YR-WHY2: 자동 채움·증거 없는 완료는 조사기록·자동적재에서 제외하고 격리한다."""
+    if os.environ.get("RESEARCH_QUARANTINE_V1", "1") == "0":
+        return False, ""
+    raw_sum = str(summary or "").strip()
+    if any(m in raw_sum for m in _RDB_AUTOFILL_MARKERS):
+        return True, "요약에 자동 채움·가짜 완료 표식 포함"
+    real_files = []
+    for raw in (files or []):
+        s = str(raw or "").strip()
+        if not s or ".bak" in s:
+            continue
+        p = pathlib.Path(os.path.expanduser(s))
+        if p.name in _RDB_STATE_DB_NAMES or p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+            continue
+        if p.exists():
+            real_files.append(str(p))
+    has_ev_path = False
+    if evidence_path:
+        ep = pathlib.Path(os.path.expanduser(str(evidence_path).strip()))
+        if ep.exists() and ep.name not in _RDB_STATE_DB_NAMES:
+            has_ev_path = True
+    if not real_files and not has_ev_path:
+        clean_sum = _clean(raw_sum)
+        if not clean_sum or clean_sum in ("완료 기록(요약 미기재)", "없음", "미확인", "-"):
+            return True, "실증거 파일·요약 모두 없음"
+        if not re.search(r"(\d+|/|\\.py|\\.md|\\.html|\\.js|\\.json|통과|PASS|OK)", clean_sum, re.I):
+            return True, "실증거 파일과 결과 숫자·경로가 모두 없음"
+    return False, ""
+
+
+def append_quarantine_fact_3lines(ticket_id, reason, summary="", files=None,
+                                  evidence_path=None, agent=None, share_root=None):
+    """261224-5YR-WHY2: 격리된 완료를 자동적재 정본이 아닌 격리 문서에 별도 기록한다(삭제 0건)."""
+    tid = _clean(str(ticket_id or "").strip())
+    if not tid:
+        return None
+    sroot = pathlib.Path(share_root) if share_root else SHARE_ROOT
+    survey_dir = sroot / "조사지도"
+    survey_dir.mkdir(parents=True, exist_ok=True)
+    now_dt = datetime.datetime.now().astimezone()
+    today = now_dt.strftime("%Y-%m-%d")
+    ts_str = now_dt.strftime("%Y-%m-%d %H:%M")
+    out_path = survey_dir / f"격리_완료추출_{today}.md"
+    existing = out_path.read_text(encoding="utf-8", errors="ignore") if out_path.exists() else ""
+    marker = f"### [격리: {tid}]"
+    if marker in existing:
+        return str(out_path)
+    clean_sum = _clean((summary or "").replace("\n", " ").strip()) or "요약 없음"
+    clean_agent = _clean(str(agent or "unknown").strip()) or "unknown"
+    block = (
+        f"{marker}\n"
+        f"- 격리 사유: {_clean(reason)}\n"
+        f"- 원 요약: {clean_sum[:200]}\n"
+        f"- 확인: {ts_str} · 담당 {clean_agent} · 자동적재 제외\n\n"
+    )
+    if not existing:
+        header = f"# 격리된 완료 기록 (자동 적재 제외, {today})\n\n"
+        out_path.write_text(header + block, encoding="utf-8")
+    else:
+        with out_path.open("a", encoding="utf-8") as f:
+            if not existing.endswith("\n"):
+                f.write("\n")
+            f.write(block)
+    return str(out_path)
+
+
 def append_survey_fact_3lines(ticket_id, summary="", files=None,
                               evidence_path=None, agent=None, share_root=None):
     """261216-189 2단계: 티켓 완료 시 핵심 사실 3줄을 공유/조사지도/자동적재_YYYY-MM-DD.md에 저장."""
     tid = _clean(str(ticket_id or "").strip())
     if not tid:
+        return None
+    q_flag, q_reason = _is_quarantined_fact(summary=summary, files=files, evidence_path=evidence_path)
+    if q_flag:
+        append_quarantine_fact_3lines(
+            tid, q_reason, summary=summary, files=files,
+            evidence_path=evidence_path, agent=agent, share_root=share_root)
         return None
     sroot = pathlib.Path(share_root) if share_root else SHARE_ROOT
     survey_dir = sroot / "조사지도"
@@ -675,7 +756,11 @@ def search_survey_map(text, share_root=None, limit=4):
         if p.name == "INDEX.md" or ".bak" in p.name:
             continue
         try:
-            body = p.read_text(encoding="utf-8", errors="ignore")[:4000]
+            if os.environ.get("RESEARCH_MAP_BOUNDED_READ_V1", "1") != "0":
+                with p.open("r", encoding="utf-8", errors="ignore") as fp:
+                    body = fp.read(4000)
+            else:
+                body = p.read_text(encoding="utf-8", errors="ignore")[:4000]
         except OSError:
             continue
         doc_ko = set(re.findall(r"[가-힣]{2,}", p.name + " " + body)) - _KO_STOPWORDS
@@ -793,6 +878,19 @@ def record_completion_fact(con, ticket_id, summary="", files=None,
     added = 0
     ts = now_iso()
     try:
+        q_flag, q_reason = _is_quarantined_fact(
+            summary=summary, files=files, evidence_path=evidence_path)
+        if q_flag:
+            if ticket_id:
+                record_observation(
+                    con, "file", f"quarantine:{ticket_id}",
+                    f"격리 제외: {q_reason}", "unconfirmed", ticket_id,
+                    agent or "keyring", ts, "completion_quarantined", evidence_path)
+                append_quarantine_fact_3lines(
+                    ticket_id, q_reason, summary=summary, files=files,
+                    evidence_path=evidence_path, agent=agent, share_root=share_root)
+                con.commit()
+            return 0
         for raw in (files or []):
             if not raw or ".bak" in str(raw):
                 continue

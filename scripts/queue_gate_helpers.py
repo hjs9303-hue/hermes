@@ -12,6 +12,10 @@ from pathlib import Path
 #  - 만료가 지나면 바로 뺏지 않고 "아직 하고 있어요?"를 한 번 묻는다.
 #  - 묻고 _ASK_GRACE 안에 진행 기록이 없을 때만 회수한다.
 _ASK_GRACE = int(os.environ.get("QUEUE_RECLAIM_ASK_GRACE_SEC", "600"))
+# 2026-12-26 RECLAIM_TIMEOUT_1800_V1: 조기 회수 15~20분(900/1200s) → 정본 30분(1800s). =0 이면 이전 값 롤백.
+_RECLAIM_TIMEOUT_1800_V1 = os.environ.get("RECLAIM_TIMEOUT_1800_V1", "1").strip() != "0"
+_RECLAIM_MIN_QUIET_FLOOR = 1800 if _RECLAIM_TIMEOUT_1800_V1 else 1200
+_RECLAIM_LEGACY_FLOOR = 1800 if _RECLAIM_TIMEOUT_1800_V1 else 900
 
 
 DEAD_WORKER_MIN = int(os.environ.get("QUEUE_DEAD_WORKER_MIN", "15"))  # 2026-12-23: 일꾼 프로세스/하트비트 15분 죽음 선제 복구
@@ -22,7 +26,13 @@ QUEUE_ADAPT_ABS_DAILY_PER_SOURCE = int(os.environ.get("QUEUE_ADAPT_ABS_DAILY_PER
 QUEUE_ADAPT_ABS_WAIT = int(os.environ.get("QUEUE_ADAPT_ABS_WAIT", "200"))
 QUEUE_ADAPT_BURST_PER_HOUR = int(os.environ.get("QUEUE_ADAPT_BURST_PER_HOUR", "10"))
 QUEUE_ADAPT_TARGET_WAIT_H = float(os.environ.get("QUEUE_ADAPT_TARGET_WAIT_H", "24"))
-QUEUE_FLOW_WAIT_CAP = int(os.environ.get("QUEUE_FLOW_WAIT_CAP", "45"))
+# FLOW_CAP_RELAX_V1=0 롤백: 흐름상한 45건. 기본은 120건(_flow_wait_cap() 이 실행 시점에 읽는다).
+QUEUE_FLOW_WAIT_CAP = (120 if os.environ.get("FLOW_CAP_RELAX_V1", "1").strip() != "0" else 45)
+if os.environ.get("QUEUE_FLOW_WAIT_CAP") not in (None, ""):
+    try:
+        QUEUE_FLOW_WAIT_CAP = int(os.environ["QUEUE_FLOW_WAIT_CAP"])
+    except ValueError:
+        pass
 
 def _adapt_ts(raw):
     try:
@@ -91,6 +101,38 @@ def reclaim_decision(meta, last_act, ttl_sec, now=None, dead=False):
     if now - asked < _ASK_GRACE:
         return "wait", expires, asked
     return "reclaim", expires, asked
+
+
+def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_record, min_quiet):
+    """Only a current-ticket execution PID is early-death evidence.
+    Claim CLI PID is not worker liveness. Old/unbound state falls back to lease+ask.
+    Return (decision, expiry, asked, proven_dead, matching_state).
+    """
+    m = dict(meta or {})
+    rec = state_record if isinstance(state_record, dict) else {}
+    tid = str(m.get("id") or "").strip()
+    claimed = _iso_ts(m.get("claimed_at"))
+    seen = _iso_ts(rec.get("last_seen") or rec.get("updated_at"))
+    last_act = max(float(last_act or 0), claimed)
+    matching = bool(tid and str(rec.get("ticket") or "").strip() == tid and
+                    claimed and claimed <= seen <= now + 5)
+    # pid_kind must be emitted by the execution wrapper, never the short claim CLI.
+    trusted = matching and rec.get("pid_kind") == "execution" and bool(rec.get("pid"))
+    if trusted:
+        last_act = max(last_act, seen)
+    if last_act > now + 5:
+        return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
+    if trusted and state_verdict == "alive" and now - seen < min_quiet:
+        return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
+    dead = bool(trusted and state_verdict == "dead" and now - last_act >= min_quiet)
+    lease = _iso_ts(m.get("lease_until"))
+    # A lease from a previous attempt is not authority to reclaim a new attempt.
+    if claimed and lease and lease <= claimed:
+        m["lease_until"] = ""
+    if claimed and now - claimed < min_quiet and not dead:
+        return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
+    state, expires, asked = reclaim_decision(m, last_act, ttl_sec, now, dead)
+    return state, expires, asked, dead, matching
 
 
 def reclaim_working_files(limit=5, hours=6):
@@ -234,6 +276,21 @@ def _trigger_ticket_wake_no_block():
         pass
 
 
+def _invalidate_caches():
+    """reap/주기 해제 직후 파일 목록·파일락 캐시(_ACTIVE_TARGET_MEMO)를 즉시 비운다."""
+    fn = globals().get("_invalidate_file_cache")
+    if callable(fn):
+        try:
+            fn()
+        except Exception:
+            pass
+    try:
+        from zr_modules import qb_split_store as _qbs
+        _qbs._invalidate_file_cache()
+    except Exception:
+        pass
+
+
 def reap_stale(root, ttl_sec=None):
     if ttl_sec is None: ttl_sec = REAP_TTL_SEC
     now = time.time()
@@ -291,22 +348,29 @@ def reap_stale(root, ttl_sec=None):
                 except Exception:
                     pass
             _st_v, _st_rec = _agent_state_check(_owner)
-            if _st_v == "alive":
-                # 261217-9903: 상태 파일이 '일하는 중'이고 PID 도 살아 있다 → 회수하지 않는다.
-                continue
-            _dead = _worker_is_dead(_owner)
-            if _st_v == "dead":
-                _dead = True
-            # 261223-AUTO-HEAL-PACK: 프로세스/하트비트가 죽은 채 15분(900초) 이상 멈춘 티켓은 선제 복구
-            _min_quiet = min(int(globals().get("MIN_QUIET_RECLAIM_SEC") or 900), 900)
-            if _dead is True and (now - last_act) < _min_quiet:
-                _dead = False
-            if _recent_claim and not (_dead is True and (now - last_act) >= 900):
-                continue
-            # 2026-12-17: 선점 때 박아 둔 임대 만료(lease_until)를 먼저 본다.
-            # 활동이 있으면 만료가 연장되므로, 만료가 지났으면 정말 조용한 티켓이다.
-            # 261217-65: 판정은 reclaim_decision 한 함수가 한다(임대 lease_until 우선).
-            _state, _expires, _asked_pre = reclaim_decision(meta, last_act, eff_ttl, now, _dead is True)
+            _evidence_v1 = os.environ.get("QUEUE_RECLAIM_EVIDENCE_V1", "1").strip() != "0"
+            _matching_state = False
+            if _evidence_v1:
+                # Claim subprocess PID exits immediately; do not infer worker death from it.
+                _min_quiet = max(_RECLAIM_MIN_QUIET_FLOOR, int(globals().get("MIN_QUIET_RECLAIM_SEC") or _RECLAIM_MIN_QUIET_FLOOR))
+                _state, _expires, _asked_pre, _dead, _matching_state = _reclaim_evidence_v1(
+                    meta, last_act, eff_ttl, now, _st_v, _st_rec, _min_quiet)
+            else:
+                if _st_v == "alive":
+                    continue
+                _dead = _worker_is_dead(_owner)
+                if _st_v == "dead":
+                    _dead = True
+                if _RECLAIM_TIMEOUT_1800_V1:
+                    # 261226: 900 상한 캡 제거 — 정본 30분(1800s)을 15분으로 깎지 않는다.
+                    _min_quiet = int(globals().get("MIN_QUIET_RECLAIM_SEC") or 1800)
+                else:
+                    _min_quiet = min(int(globals().get("MIN_QUIET_RECLAIM_SEC") or 900), 900)
+                if _dead is True and (now - last_act) < _min_quiet:
+                    _dead = False
+                if _recent_claim and not (_dead is True and (now - last_act) >= _RECLAIM_LEGACY_FLOOR):
+                    continue
+                _state, _expires, _asked_pre = reclaim_decision(meta, last_act, eff_ttl, now, _dead is True)
             _stale = _state in ("ask", "wait", "reclaim")
             # 261222-108 N4: 고정값 대신 claimed_at 경과분을 실제로 센다(없으면 마지막 기록 기준).
             if os.environ.get("QUEUE_ROLLBACK_108", "") == "1":
@@ -342,8 +406,9 @@ def reap_stale(root, ttl_sec=None):
                         post_event({"source": "queue_board", "to": _owner or meta.get("owner") or "any",
                                     "task": f"[{meta.get('id') or p.stem}] 아직 하고 있어요?",
                                     "status": "notice",
-                                    "summary": f"진행 기록이 {int(eff_ttl // 60)}분 넘게 없어 확인을 보냅니다. "
-                                               f"{int(_ASK_GRACE // 60)}분 안에 touch 로 진행 기록을 남기면 그대로 이어서 하세요. "
+                                    "summary": (f"진행 기록이 {max(0,int((now-last_act)//60))}분 없어 확인을 보냅니다. "
+                                                if _evidence_v1 else f"진행 기록이 {int(eff_ttl // 60)}분 넘게 없어 확인을 보냅니다. ")
+                                               + f"{int(_ASK_GRACE // 60)}분 안에 touch 로 진행 기록을 남기면 그대로 이어서 하세요. "
                                                f"답이 없으면 대기로 돌려 다른 사람이 가져갈 수 있게 합니다."})
                     except Exception:
                         pass
@@ -355,6 +420,21 @@ def reap_stale(root, ttl_sec=None):
                 # 일꾼의 무응답이 아니다. 반납 횟수를 올리지 않아 3회 격리로 흘러가지 않게 한다.
                 _blocked = str(meta.get("blocked_reason") or "").strip()
                 nth = int(meta.get("return_count") or 0) + (0 if _blocked else 1)
+                _quiet_min = max(0, int((now - last_act) // 60))
+                _return_evidence = {}
+                if _evidence_v1:
+                    try:
+                        _reclaim_n = max(0, int(meta.get("reclaim_count_v1") or 0))
+                    except (TypeError, ValueError):
+                        _reclaim_n = 0
+                    _return_evidence = {
+                        "reclaim_count_v1": str(_reclaim_n + (0 if _blocked else 1)),
+                        "reclaim_evidence_kind": "blocked_dependency" if _blocked else
+                            ("execution_pid_dead" if _dead is True else "lease_expired_unanswered"),
+                        "reclaim_elapsed_min": str(_mins),
+                        "reclaim_quiet_min": str(_quiet_min),
+                    }
+
                 # 2026-12-22 보류 폐지(구 261213-35 격리 유지): 보류/가 아니라
                 # 대기/에서 ready=false+blocked_reason으로 격리한다.
                 _iso_n = int(os.environ.get("QUEUE_REAP_ISOLATE_N", "2") or 2)
@@ -373,11 +453,19 @@ def reap_stale(root, ttl_sec=None):
                            "return_count": str(nth), "returned_at": now_iso(),
                            "escalated_at": now_iso(),
                            "escalated_reason": f"{nth}회 반납 초과 — 대기열 자동 복귀 중단(261213-35)"}
+                    if _evidence_v1:
+                        upd.update(_return_evidence)
+                        upd["lease_until"] = ""
                     write_fm(p, meta, body, upd)
                     os.rename(p, dst)
-                    _agent_state_idle(prev, "held")
+                    if not _evidence_v1 or _matching_state:
+                        _agent_state_idle(prev, "held")
                     try:
-                        append_log(dst, f"queue_board: {prev or '?'} {int(ttl_sec // 60)}분 무응답 {nth}회 누적 → 대기 차단(ready=false) 격리(보류 폐지)")
+                        if _evidence_v1:
+                            append_log(dst, f"queue_board: {prev or '?'} 경과 {_mins}분/무진행 {_quiet_min}분; "
+                                            f"{_return_evidence.get('reclaim_evidence_kind')} / 총반납 {nth}회 → 대기 차단(ready=false) 격리")
+                        else:
+                            append_log(dst, f"queue_board: {prev or '?'} {int(ttl_sec // 60)}분 무응답 {nth}회 누적 → 대기 차단(ready=false) 격리(보류 폐지)")
                     except Exception:
                         pass
                     reaped.append(meta.get("id") or p.stem)
@@ -385,7 +473,10 @@ def reap_stale(root, ttl_sec=None):
                     post_event({"source": "queue_board", "to": "pickle",
                                 "task": f"[{meta.get('id') or p.stem}] {nth}회 반납 초과 — 대기 차단 격리",
                                 "status": "blocked",
-                                "summary": f"{nth}회 이상 30분 무응답 반납되어 대기에서 ready=false+blocked_reason으로 격리했습니다(보류 폐지). 피클 확인 후 재개·취소를 결정해 주세요."})
+                                "summary": (f"경과 {_mins}분/무진행 {_quiet_min}분, 총반납 {nth}회; "
+                                            f"대기에서 ready=false로 격리. 총괄 확인 후 재개 결정."
+                                            if _evidence_v1 else
+                                            f"{nth}회 이상 30분 무응답 반납되어 대기에서 ready=false+blocked_reason으로 격리했습니다(보류 폐지). 피클 확인 후 재개·취소를 결정해 주세요.")})
                 else:
                     dst = _prework_dst(root, meta, p.name)     # 261217-9910
                     upd = {"status": "대기", "claimed_by": "", "reaped_from": prev,
@@ -395,9 +486,12 @@ def reap_stale(root, ttl_sec=None):
                         upd["blocked_reason"] = _blocked
                     if nth >= 2 or _dead is True:
                         upd["owner"] = "any"   # 2회 반납 또는 죽은 PID: 같은 사람에게 다시 주지 않는다
+                    if _evidence_v1:
+                        upd.update(_return_evidence)
                     write_fm(p, meta, body, upd)
                     os.rename(p, dst)
-                    _agent_state_idle(prev, "reaped")
+                    if not _evidence_v1 or _matching_state:
+                        _agent_state_idle(prev, "reaped")
                     try:
                         _rf = reclaim_working_files()
                         append_log(dst, ((f"queue_board: {prev or '?'} 일꾼이 {_mins}분 조용(죽은 것으로 판단) → 즉시 회수({nth}회)" if _dead is True else f"queue_board: {prev or '?'} 진행 기록 {_mins}분 없음 → 대기로 반납({nth}회)")
@@ -417,6 +511,9 @@ def reap_stale(root, ttl_sec=None):
                                                f"규칙(#165): 같은 사람에게 다시 주지 않고 owner를 any로 풀었습니다."})
         except Exception:
             pass
+
+    if reaped:
+        _invalidate_caches()
 
     # 261213-1000: 대기 만료(기본 7일)도 같은 청소 주기에 함께 돈다.
     try:
@@ -568,9 +665,10 @@ def _adaptive_gate(root, source, now=None):
     }
     _idle = _idle_workers(root)
     result["idle_workers"] = len(_idle)
-    if wait >= QUEUE_FLOW_WAIT_CAP:
+    _flow_cap = _flow_wait_cap()
+    if wait >= _flow_cap:
         result.update(open=False, kind="흐름상한",
-                      reason=f"대기 {wait}건이 흐름상한 {QUEUE_FLOW_WAIT_CAP}건 이상이라 새 발행은 제안함으로 보냅니다 (긴급·승인 건 제외)")
+                      reason=f"대기 {wait}건이 흐름상한 {_flow_cap}건 이상이라 새 발행은 제안함으로 보냅니다 (긴급·승인 건 제외)")
     elif wait >= QUEUE_ADAPT_ABS_WAIT:
         result.update(open=False, kind="사고차단기",
                       reason=f"대기 {wait}건이 절대 상한 {QUEUE_ADAPT_ABS_WAIT}건에 닿았습니다")
@@ -719,6 +817,38 @@ def conflict_block_is_stale(v, root):
         return False
 
 
+def _flow_cap_relax_on():
+    """FLOW_CAP_RELAX_V1=0 이면 흐름상한 완화(45→120)·P0/P1 면제를 즉시 끈다."""
+    return os.environ.get("FLOW_CAP_RELAX_V1", "1").strip() != "0"
+
+
+def _flow_wait_cap():
+    """흐름상한 기준값: FLOW_CAP_RELAX_V1(기본 켜짐) 120건, =0 이면 옛 45건.
+
+    QUEUE_FLOW_WAIT_CAP 환경값이 있으면 그 값을 우선한다(기존 동작 보존).
+    """
+    env_v = os.environ.get("QUEUE_FLOW_WAIT_CAP")
+    if env_v not in (None, ""):
+        try:
+            return int(env_v)
+        except ValueError:
+            pass
+    return 120 if _flow_cap_relax_on() else 45
+
+
+def _flow_cap_exempt(meta):
+    """P0/P1 티켓은 흐름상한 승인 대기에서 면제한다(FLOW_CAP_RELAX_V1=0 이면 면제 없음)."""
+    if not _flow_cap_relax_on():
+        return False
+    raw = str((meta or {}).get("priority") or "").strip().strip('"').strip("'").lower()
+    if raw in ("0", "p0", "1", "p1", "urgent", "critical", "highest", "high", "상", "긴급", "최우선"):
+        return True
+    try:
+        return int(float(raw)) <= 1
+    except Exception:
+        return False
+
+
 def _status_based_approval(meta, root, who=None, gate=None):
     """상태 기반 승인 판정 (2026-12-16 병목 개선, 실측 기준).
 
@@ -737,10 +867,12 @@ def _status_based_approval(meta, root, who=None, gate=None):
             gate = {"open": True, "kind": "확인 불가"}
 
     # 5. 부하 정상 — 숫자가 아니라 큐 전체의 소화율로 본다.
-    if not gate.get("open"):
+    # FLOW_CAP_RELAX_V1: 흐름상한(kind=흐름상한)으로 닫힌 경우만 P0/P1 승인 대기를 면제한다(=0 이면 면제 없음).
+    _flow_exempt = bool(gate.get("kind") == "흐름상한" and _flow_cap_exempt(meta))
+    if not gate.get("open") and not _flow_exempt:
         return False, f"부하 비정상(적응형 문 닫힘: {gate.get('reason', '사유 미기록')})"
     try:
-        if (float(gate.get("expected_wait_h") or 0) > float(QUEUE_ADAPT_TARGET_WAIT_H)
+        if (not _flow_exempt) and (float(gate.get("expected_wait_h") or 0) > float(QUEUE_ADAPT_TARGET_WAIT_H)
                 and not gate.get("idle_workers")):
             return False, (f"부하 비정상(예상 대기 {float(gate.get('expected_wait_h') or 0):.1f}h > "
                            f"목표 {float(QUEUE_ADAPT_TARGET_WAIT_H):.0f}h)")
@@ -748,9 +880,20 @@ def _status_based_approval(meta, root, who=None, gate=None):
         pass
 
     # 1. 준비 완료 — ready=false/0/no/n만 막고, 표시가 없는 옛 티켓은 준비된 것으로 본다.
+    # 2026-12-26 APPROVE_READY_LOOP_V1: ready=false 자체를 거절 사유로 쓰면
+    # "승인돼야 ready=true가 서는데 승인은 ready=false라서 거절"하는 순환 자물쇠가 된다.
+    # 플래그 켜짐(기본)이면 ready=false만으로 거절하지 않고 아래의 진짜 차단 사유
+    # (not_ready_reason·게이트·보류·결정대기·재개시각·파일잠금·담당·부하)로 판정한다.
+    # 단 not_ready_reason 이 있는 티켓은 보고서만·가짜 완료 반송 티켓이므로 반드시 거절한다.
+    # APPROVE_READY_LOOP_V1=0 이면 옛 동작(ready=false 즉시 거절)으로 되돌린다.
     ready = str(meta.get("ready") or "").strip().lower()
-    if ready in ("false", "0", "no", "n"):
+    _approve_ready_loop = os.environ.get("APPROVE_READY_LOOP_V1", "1").strip() != "0"
+    if not _approve_ready_loop and ready in ("false", "0", "no", "n"):
         return False, "준비 미달 (ready=false)"
+    if _approve_ready_loop:
+        _nrr = str(meta.get("not_ready_reason") or "").strip().strip('"').strip("'").strip()
+        if _nrr and not _nrr.startswith("사유 미기록"):
+            return False, f"준비 미달 사유(not_ready_reason): {_nrr[:160]}"
     for key, label in (("gate_reason", "게이트 미해제"), ("blocked_reason", "파일 잠금/차단"),
                       ("hold_reason", "보류"), ("hq_hold", "보류(hq_hold)")):
         v = str(meta.get(key) or "").strip()
@@ -868,6 +1011,7 @@ def _periodic_lock_resume_release(root, max_age_hours=24, do_release=False, do_w
             nth = int(meta.get("return_count") or 0) + 1
             dst = _prework_dst(root, meta, p.name)         # 261217-9910
             upd = {"status": "대기", "claimed_by": "", "reaped_from": prev,
+                   "reclaim_asked_at": "", "lease_until": "",
                    "return_count": str(nth), "returned_at": now_iso(),
                    "blocked_reason": "3시간 무진행 — 주기적 잠금 해제(261216-196)"}
             if nth >= 2:
@@ -881,6 +1025,7 @@ def _periodic_lock_resume_release(root, max_age_hours=24, do_release=False, do_w
                             "status": "released",
                             "summary": f"{prev or '?'} 담당이 3시간 넘게 진행을 남기지 않아 잠금을 풀고 대기로 되돌렸습니다({nth}회)."})
                 released.append(f"{tid}: 3시간 무진행 — {prev or '?'} 잠금 해제/대기 반납({nth}회)")
+                _invalidate_caches()
             except Exception as exc:
                 released.append(f"{tid}: 해제 실패({exc})")
         else:

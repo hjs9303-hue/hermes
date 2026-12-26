@@ -367,8 +367,8 @@ def _record_heal_audit(unit: str, result: str, source: str = "systemd") -> None:
         audit_file = audit_dir / "auto_heal_log.jsonl"
         with open(audit_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(audit_entry, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def check_and_heal_telegram_conflicts(env: dict) -> tuple[list[str], list[str]]:
@@ -445,8 +445,8 @@ def _get_webhook_info(token: str) -> dict | None:
             data = json.loads(resp.read().decode())
             if data.get("ok"):
                 return data.get("result", {})
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return None
 
 
@@ -488,9 +488,25 @@ def scan_error_log() -> tuple[Counter, int]:
     if not ERRORS_LOG.exists():
         return Counter(), 0
 
-    # If current log is empty (rotated), scan the rotated .1 file instead
+    # If current log is empty (rotated), scan the rotated .1 file instead.
+    # Idempotent: scan the rotated file once per (size, mtime) signature, so a
+    # midnight rotation does not re-report the same lines on every run.
     if ERRORS_LOG.stat().st_size == 0 and (HERMES_HOME / "logs" / "errors.log.1").exists():
         rotated = HERMES_HOME / "logs" / "errors.log.1"
+        sig_file = HERMES_HOME / "runtime" / "state" / "error_sentinel_rotated_sig.json"
+        try:
+            rst = rotated.stat()
+            rsig = f"{rst.st_size}:{int(rst.st_mtime)}"
+        except OSError:
+            rsig = ""
+        prev_sig = ""
+        try:
+            if sig_file.exists():
+                prev_sig = json.loads(sig_file.read_text()).get("sig", "")
+        except Exception:
+            prev_sig = ""
+        if rsig and rsig == prev_sig:
+            return Counter(), 0
         patterns = Counter()
         line_count = 0
         with open(rotated, "r", encoding="utf-8", errors="replace") as f:
@@ -500,6 +516,11 @@ def scan_error_log() -> tuple[Counter, int]:
                     norm = normalize_error_line(line)
                     if norm:
                         patterns[norm] += 1
+        try:
+            sig_file.parent.mkdir(parents=True, exist_ok=True)
+            sig_file.write_text(json.dumps({"sig": rsig, "at": time.time()}))
+        except Exception:
+            pass
         STATE_FILE.write_text(json.dumps({
             "offset": 0,
             "last_checked_at": time.time(),
@@ -625,7 +646,12 @@ NON_ACTIONABLE_PATTERNS = [
 #   - TRACE_CHRONIC_ENABLED=0 으로 1초 롤백.
 # =====================================================================
 TRACE_CHRONIC_ENABLED = os.environ.get("TRACE_CHRONIC_ENABLED", "1") != "0"
+ERROR_TO_GATE_LOOP_V1 = os.environ.get("ERROR_TO_GATE_LOOP_V1", "1") != "0"
 TRACE_STATE_FILE = HERMES_HOME / "state" / "traceback_chronic.json"
+GATE_ROLLOUT_POLICY_FILE = HERMES_HOME / "state" / "gate_rollout_policy.json"
+GATE_ROLLOUT_STATE_FILE = HERMES_HOME / "state" / "gate_rollout_state.json"
+UI_DYNAMIC_GATE_FILE = HERMES_HOME / "policy_gate" / "ui_dynamic_gate.json"
+N100_BIBLE_FILE = HERMES_HOME / "docs" / "N100_BIBLE.md"
 TRACE_LOG_PATHS = [HERMES_HOME / "logs" / "errors.log", HERMES_HOME / "logs" / "gateway.log"]
 TRACE_WINDOW_S = 24 * 3600
 TRACE_PROMOTE_COUNT = 3
@@ -743,6 +769,223 @@ def _find_trace_ticket(chronic_key):
         if needle in txt or ("chronic_key: %s" % chronic_key) in txt:
             return p
     return None
+
+
+def _atomic_write_json(path: Path, data) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _ensure_gate_policy(chronic_key: str | None = None,
+                        policy_path: Path | None = None,
+                        state_path: Path | None = None) -> dict:
+    """state/gate_rollout_policy.json(observe_only 2사이클) 및 gate_rollout_state.json 후보 규칙 보장."""
+    pol_p = policy_path or GATE_ROLLOUT_POLICY_FILE
+    st_p = state_path or GATE_ROLLOUT_STATE_FILE
+    now_s = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
+    try:
+        pol = json.loads(pol_p.read_text(encoding="utf-8"))
+        if not isinstance(pol, dict):
+            pol = {}
+    except Exception:
+        pol = {}
+    changed = False
+    defaults = {
+        "default_mode": "observe_only",
+        "min_clean_cycles_before_hard_fail": 2,
+        "allow_cross_ticket_block": False,
+        "demote_pass_rate_floor": 0.2,
+        "rollout_history_window": 20,
+        "demote_min_samples": 10,
+    }
+    for k, v in defaults.items():
+        if k not in pol:
+            pol[k] = v
+            changed = True
+    if not isinstance(pol.get("observe_only"), dict):
+        pol["observe_only"] = {"cycles": int(pol.get("min_clean_cycles_before_hard_fail") or 2), "status": "pending"}
+        changed = True
+    if changed or not pol_p.exists():
+        pol["updated_at"] = now_s
+        _atomic_write_json(pol_p, pol)
+
+    rule_id = f"SENTINEL-{chronic_key}" if chronic_key else None
+    rule_added = False
+    if rule_id:
+        try:
+            st = json.loads(st_p.read_text(encoding="utf-8"))
+            if not isinstance(st, dict):
+                st = {}
+        except Exception:
+            st = {}
+        rules = st.setdefault("rules", {})
+        if rule_id not in rules:
+            rules[rule_id] = {
+                "mode": str(pol.get("default_mode") or "observe_only"),
+                "legacy": False,
+                "clean_cycles": 0,
+                "cycles": 0,
+                "hits": 0,
+                "history": [],
+                "introduced_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "source": "error_sentinel",
+                "chronic_key": chronic_key,
+            }
+            st["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            _atomic_write_json(st_p, st)
+            rule_added = True
+    return {"ok": True, "policy_updated": changed, "rule_id": rule_id, "rule_added": rule_added}
+
+
+def _register_ui_dynamic_gate(chronic_key: str | None = None,
+                              rec: dict | None = None,
+                              gate_path: Path | None = None) -> dict:
+    """policy_gate/ui_dynamic_gate.json 에 chronic_key observe_only 후보 규칙을 중복 없이 등록."""
+    gp = gate_path or UI_DYNAMIC_GATE_FILE
+    try:
+        items = json.loads(gp.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            items = []
+    except Exception:
+        items = []
+    rule_id = f"SENTINEL-{chronic_key}" if chronic_key else "SENTINEL-AUTO"
+    for it in items:
+        if isinstance(it, dict) and (
+            it.get("id") == rule_id or (chronic_key and it.get("chronic_key") == chronic_key)
+        ):
+            return {"ok": True, "registered": False, "rule_id": rule_id, "reason": "exists"}
+    r = rec if isinstance(rec, dict) else {}
+    exc_type = str(r.get("exc_type") or "UnknownError")
+    frames = r.get("frames") if isinstance(r.get("frames"), list) else []
+    entry = {
+        "id": rule_id,
+        "chronic_key": chronic_key or "",
+        "type": "observe_only",
+        "min_clean_cycles": 2,
+        "condition": "chronic_key_detected",
+        "exc_type": exc_type,
+        "frames": [str(f) for f in frames[:3]],
+        "action": "monitor",
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"),
+    }
+    items.append(entry)
+    wrote = _atomic_write_json(gp, items)
+    return {"ok": wrote, "registered": wrote, "rule_id": rule_id}
+
+
+def _append_pgvector_prescription(chronic_key: str,
+                                  rec: dict | None = None,
+                                  count: int = 0,
+                                  bible_path: Path | None = None,
+                                  enable_pgvector: bool = True) -> dict:
+    """해결된/감지된 chronic_key 원인과 처방전을 N100_BIBLE.md 및 pgvector 색인에 반영한다."""
+    r = rec if isinstance(rec, dict) else {}
+    exc_type = str(r.get("exc_type") or "Error")
+    frames = r.get("frames") if isinstance(r.get("frames"), list) else []
+    msg = str(r.get("msg") or "").replace("\n", " ")[:160]
+    bp = bible_path or N100_BIBLE_FILE
+    bible_updated = False
+    try:
+        txt = bp.read_text(encoding="utf-8") if bp.exists() else ""
+        if chronic_key not in txt:
+            hdr = "## 11. error_sentinel 자동 처방전 색인"
+            stamp = time.strftime("%Y-%m-%d %H:%M")
+            line = (
+                f"- `{chronic_key}` ({exc_type}, {count}회, {stamp}): "
+                f"스택 `{', '.join(str(f) for f in frames[:2]) or '-'}` · "
+                f"게이트 `SENTINEL-{chronic_key}` (observe_only 2사이클 → hard_fail 승격)"
+            )
+            if hdr not in txt:
+                addition = f"\n\n{hdr}\n\n{line}\n"
+            else:
+                addition = f"\n{line}\n"
+            bp.parent.mkdir(parents=True, exist_ok=True)
+            bp.write_text(txt.rstrip() + addition, encoding="utf-8")
+            bible_updated = True
+    except OSError:
+        bible_updated = False
+
+    pg_ok = False
+    if enable_pgvector:
+        title = f"반복 오류 처방전 [{chronic_key}] {exc_type}"
+        content = (
+            f"chronic_key: {chronic_key}\n"
+            f"exc_type: {exc_type}\n"
+            f"count_24h: {count}\n"
+            f"frames: {', '.join(str(f) for f in frames[:3])}\n"
+            f"message: {msg}\n"
+            f"gate_rule: SENTINEL-{chronic_key} (observe_only 2사이클 -> hard_fail)"
+        )
+        meta = {
+            "chronic_key": chronic_key,
+            "exc_type": exc_type,
+            "rule_id": f"SENTINEL-{chronic_key}",
+            "mode": "observe_only",
+            "count": int(count or 0),
+        }
+        try:
+            scripts_dir = str(HERMES_HOME / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import pgvector_hybrid_search as _pg  # type: ignore
+            conn = _pg.db_connect()
+            try:
+                _pg.upsert_document(
+                    conn,
+                    doc_id=f"sentinel-prescription:{chronic_key}",
+                    source="error_sentinel_prescription",
+                    ref_id=chronic_key,
+                    title=title,
+                    content=content,
+                    meta=meta,
+                )
+                pg_ok = True
+            finally:
+                conn.close()
+        except Exception:
+            venv_py = HERMES_HOME / "venv" / "bin" / "python"
+            if venv_py.exists():
+                payload = json.dumps({
+                    "doc_id": f"sentinel-prescription:{chronic_key}",
+                    "source": "error_sentinel_prescription",
+                    "ref_id": chronic_key,
+                    "title": title,
+                    "content": content,
+                    "meta": meta,
+                }, ensure_ascii=False)
+                code = (
+                    "import json, sys; sys.path.insert(0, sys.argv[1]); "
+                    "import pgvector_hybrid_search as p; d = json.loads(sys.argv[2]); "
+                    "c = p.db_connect(); "
+                    "p.upsert_document(c, doc_id=d['doc_id'], source=d['source'], "
+                    "ref_id=d['ref_id'], title=d['title'], content=d['content'], meta=d['meta']); "
+                    "c.close()"
+                )
+                try:
+                    res = subprocess.run(
+                        [str(venv_py), "-c", code, str(HERMES_HOME / "scripts"), payload],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    pg_ok = (res.returncode == 0)
+                except Exception:
+                    pg_ok = False
+    return {"ok": bible_updated or pg_ok, "bible_updated": bible_updated, "pgvector_ok": pg_ok}
+
+
+def _link_chronic_to_gate_loop(chronic_key: str, rec: dict | None = None, count: int = 0) -> dict:
+    """chronic_key 감지 시 observe_only 게이트 후보 등록 + N100_BIBLE/pgvector 처방 반영 폐루프."""
+    if not ERROR_TO_GATE_LOOP_V1:
+        return {"enabled": False}
+    pol_res = _ensure_gate_policy(chronic_key=chronic_key)
+    dyn_res = _register_ui_dynamic_gate(chronic_key=chronic_key, rec=rec)
+    rx_res = _append_pgvector_prescription(chronic_key, rec=rec, count=count)
+    return {"enabled": True, "policy": pol_res, "dynamic_gate": dyn_res, "prescription": rx_res}
 
 
 def _write_trace_ticket(chronic_key, trace_hash, rec, count):
@@ -872,7 +1115,16 @@ def chronic_traceback_digest():
                            "count": cnt, "created": now}
         else:
             tickets[ck] = {"ticket_id": tpath.stem, "path": str(tpath), "trace_hash": th,
-                           "count": cnt, "created": (tk or {}).get("created", now)}
+                           "count": cnt, "created": (tk or {}).get("created", now),
+                           "gate_linked": bool((tk or {}).get("gate_linked"))}
+        if ERROR_TO_GATE_LOOP_V1 and not tickets[ck].get("gate_linked"):
+            try:
+                link_res = _link_chronic_to_gate_loop(ck, rec=rec, count=cnt)
+                tickets[ck]["gate_linked"] = bool(
+                    link_res.get("policy", {}).get("ok") and link_res.get("dynamic_gate", {}).get("ok")
+                )
+            except Exception as _gle:
+                tickets[ck]["gate_link_error"] = type(_gle).__name__
         tickets[ck]["last_seen"] = rec.get("last_seen") or now
         open_count += 1
     state = {"seen": seen, "offsets": offsets, "tickets": tickets, "updated_at": now}
@@ -1015,6 +1267,53 @@ def _journal_selftest() -> int:
     return 0 if ok else 1
 
 
+
+# ---- 261226-P1-BAK-BACKUP-GUARD: 복원시험 실패·24h 백업 지연 → P0 티켓 (15분 점검) ----
+def backup_p0_guard():
+    """backup_restore_tests.json 최신 결과 + backup_protection_map.json 을 보고 P0 티켓을 낸다.
+
+    backup_restore_test.py 가 분기(1·4·7·10월)에만 돌기 때문에 그 사이 실패가 묻히지 않도록
+    15분 error_sentinel 이 대신 본다. 티켓 발행은 backup_restore_test.py 의 file_p0_ticket 재사용.
+    """
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "backup_restore_test_mod", os.path.join(str(HERMES_HOME), "scripts", "backup_restore_test.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as _e:  # noqa: BLE001
+        return {"error": type(_e).__name__}
+    rec_path = os.path.join(str(HERMES_HOME), "data", "backup_restore_tests.json")
+    latest = {}
+    try:
+        with open(rec_path, encoding="utf-8") as f:
+            data = json.load(f)
+        for it in data.get("history", []):
+            u = it.get("unit")
+            if u not in latest or (it.get("at") or "") > (latest[u].get("at") or ""):
+                latest[u] = it
+    except Exception:  # noqa: BLE001
+        data = {}
+    out = {"failed": [], "stale": [], "tickets": []}
+    for u, it in sorted(latest.items()):
+        if not it.get("ok"):
+            out["failed"].append(u)
+            out["tickets"].append(mod.file_p0_ticket(
+                "restore-fail:" + str(u),
+                "[P0] 백업 복원시험 실패: %s" % u,
+                "backup_restore_test.py 최신 복원 시험이 실패했습니다.\n- 유닛: %s\n- 기록: %s\n## 할 일\n1) 실패 원인을 확인하고 복원 가능 상태로 고친다.\n2) 다시 시험해 통과를 확인한다."
+                % (u, rec_path)))
+    for s in mod.backup_stale_units(24):
+        out["stale"].append(s.get("unit"))
+        out["tickets"].append(mod.file_p0_ticket(
+            "stale:" + str(s.get("unit")),
+            "[P0] 백업 24시간 지연: %s" % s.get("unit"),
+            "백업 보호 지도에서 마지막 성공이 24시간을 넘긴 유닛입니다.\n- 유닛: %s · 마지막 성공: %s · 경과: %s시간\n## 할 일\n1) 해당 백업 유닛이 도는지 확인하고 한 번 돌린다.\n2) 성공 기록을 확인한다."
+            % (s.get("unit"), s.get("last_success"), s.get("age_h"))))
+    out["moved"], out["left"] = [len(x) for x in mod.quarantine_scripts_bak()]
+    return out
+
+
 def main() -> int:
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Running Hermes Error Sentinel...")
 
@@ -1045,6 +1344,12 @@ def main() -> int:
         traceback_digest = chronic_traceback_digest()
     except Exception as _tbe:
         traceback_digest = {"enabled": True, "error": type(_tbe).__name__}
+
+    # 5a. 백업 복원시험 실패·24h 지연 → P0 티켓 (261226-P1-BAK-BACKUP-GUARD)
+    try:
+        backup_p0 = backup_p0_guard()
+    except Exception as _bge:  # noqa: BLE001
+        backup_p0 = {'error': type(_bge).__name__}
 
     # 5b. journalctl 오류 0토큰 수거(면역 digest) 결속
     journal_digest = collect_journal_digest()
@@ -1088,6 +1393,7 @@ def main() -> int:
         "runtime_manifest": manifest_refresh,
         "traceback_chronic": traceback_digest,
         "journal_digest": journal_digest,
+        "backup_p0_guard": backup_p0,
         "journal_new_patterns": [
             {"hash": a.get("fingerprint"), "signature": a.get("signature"),
              "count": a.get("count"), "masked": str(a.get("masked") or "")[:160]}

@@ -94,11 +94,11 @@ def proposal_titles():
                 m = re.search(r'^title:\s*"?([^"\n]+)', head, re.M)
                 if m:
                     title = m.group(1)
-            except OSError:
-                pass
+            except OSError as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
             out.append((n[:-3], toks(title)))
-    except OSError:
-        pass
+    except OSError as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return out
 
 
@@ -320,8 +320,8 @@ def main():
                             _f.write("\n- **겹치는 자율발굴 덧붙임 (%s)**: %s / 왜: %s\n"
                                      % (now_str(), c["title"][:120], c.get("why", "")[:200]))
                         merged.append(n0)
-                except OSError:
-                    pass
+                except OSError as _io_exc:
+                    print(f"[io_warn] {_io_exc}", file=sys.stderr)
             continue
         c["danger"] = bool(DANGER.search(c["title"] + " " + c["why"] + " " + c["act"]))
         fresh.append(c)
@@ -380,8 +380,8 @@ def save_state(obj):
             json.dump({"ts": obj.get("ts") or now_str(), "line": obj.get("line") or "",
                        "auto_tickets": obj.get("auto_tickets", 0),
                        "candidates": obj.get("candidates", 0)}, f, ensure_ascii=False)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

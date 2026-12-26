@@ -1,5 +1,282 @@
-import json, os, random, re, subprocess, time
+import json, os, random, re, subprocess, sys, time
 from pathlib import Path
+
+# 261226-321: 신규 FREE/NVIDIA 모델 레인 진입을 최신 정본 load_state(load_gate)의
+# allowed·band·max_lanes 와 일치시킨다. (롤백: LANE_LOAD_ADMISSION_V1=0)
+#   - fresh(기본 180초) load_state.json 만 신뢰. stale/missing/invalid → 0 (fail-closed)
+#   - NORMAL → 정본 상한(lane_cap) 이내 / HIGH → 2 이내 / SURGE·NIGHT_IO → 0
+#   - 긴급 무토큰 P0 는 별도 경로 그대로 — 여기서 우회를 새로 만들지 않는다.
+LANE_LOAD_ADMISSION_V1 = os.environ.get("LANE_LOAD_ADMISSION_V1", "1") != "0"
+LANE_LOAD_ADMISSION_FILE = Path(os.environ.get(
+    "LANE_LOAD_ADMISSION_FILE", str(Path.home() / ".hermes" / "state" / "load_state.json")))
+LANE_LOAD_ADMISSION_FRESH_SEC = int(os.environ.get("LANE_LOAD_ADMISSION_FRESH_SEC", "180"))
+
+
+def _verified_adaptive_high(d, now):
+    """Only an applied canonical healthy-HIGH receipt can authorize the bounded third lane."""
+    if os.environ.get("LANE_ADAPTIVE_HIGH_V1", "1") != "1":
+        return False
+    import math
+    a = d.get("adaptive_lane_v1")
+    if not isinstance(a, dict) or type(a.get("version")) is not int or a["version"] != 1:
+        return False
+    if a.get("policy") != "healthy_high_step_v1" or a.get("applied") is not True or a.get("swap_sample_valid") is not True:
+        return False
+    if type(a.get("desired_max_lanes")) is not int or a["desired_max_lanes"] != 3:
+        return False
+    if type(d.get("max_lanes")) is not int or d["max_lanes"] != 3:
+        return False
+    if d.get("allowed") is not True or d.get("blocked") is not False or d.get("band") != "HIGH":
+        return False
+    if type(a.get("healthy_samples")) is not int or a["healthy_samples"] < 2:
+        return False
+    if not isinstance(a.get("reason"), str) or not a["reason"].strip():
+        return False
+    def number(x):
+        return type(x) in (int, float) and math.isfinite(x) and x >= 0
+    age = a.get("sample_ts")
+    if not number(age) or not 0 <= now - age <= 15:
+        return False
+    for key, upper in (("cpu_some_avg10",15),("memory_full_avg10",1),("io_full_avg10",3),("cpu_busy_pct",70),("iowait_interval_pct",10)):
+        value = a.get(key)
+        if not number(value) or value >= upper:
+            return False
+    mem, ds, swap = d.get("mem_available_mb"), d.get("d_state"), d.get("swap_rate_per_s")
+    return (number(mem) and mem >= 3000 and type(ds) is int and 0 <= ds <= 1
+            and number(swap) and swap <= 200)
+
+
+def _lane_ssot_v1():
+    """롤백 스위치: 미설정/1 이면 ON, 0 이면 예전 이중 캡(min(ml, 2)) 그대로."""
+    return os.environ.get("LANE_SSOT_V1", "1") != "0"
+
+
+def _ssot_high_mem_healthy(d):
+    """band HIGH 에서 정본 max_lanes 를 그대로 쓸 만큼 메모리가 건강한가. 모르면 False(안전)."""
+    import math
+    mem = d.get("mem_available_mb")
+    if type(mem) not in (int, float) or isinstance(mem, bool) or not math.isfinite(mem):
+        return False
+    try:
+        mem_floor = float(os.environ.get("LANE_SSOT_MEM_HEALTHY_MB", "3000"))
+        swap_ceil = float(os.environ.get("LANE_SSOT_SWAP_HEALTHY_RATE", "200"))
+    except (TypeError, ValueError):
+        mem_floor, swap_ceil = 3000.0, 200.0
+    if float(mem) < mem_floor:
+        return False
+    ds = d.get("d_state")
+    if ds is not None and (type(ds) is not int or not 0 <= ds <= 1):
+        return False
+    sw = d.get("swap_rate_per_s")
+    if sw is not None and (type(sw) not in (int, float) or not math.isfinite(sw) or float(sw) > swap_ceil):
+        return False
+    return True
+
+
+_LANE_SSOT_PRESSURE_REASONS = ("mem_available_low", "memory_swap_pressure_pending", "memory_swap_pressure")
+
+
+def _high_band_cap(d, ml, now):
+    """band HIGH 의 레인 상한. LANE_SSOT_V1=0 이면 예전 그대로(adaptive 3 아니면 min(ml, 2))."""
+    if not _lane_ssot_v1():
+        return 3 if _verified_adaptive_high(d, now) else min(ml, 2)
+    # 261226 LANE_SSOT_V1: 정본 load_gate max_lanes 가 유일한 상한. min(ml, 2) 이중 캡은 뺀다.
+    # 실제 메모리 압박(낮은 MemAvailable·압박 사유·d_state·스왑률)일 때만 <=2 로 조이고,
+    # 모르는 값은 안전하게 <=2.
+    if os.environ.get("LANE_ADAPTIVE_HIGH_V1", "1") != "1":
+        return min(ml, 2)
+    reason = str(d.get("reason") or "")
+    if reason in _LANE_SSOT_PRESSURE_REASONS or not _ssot_high_mem_healthy(d):
+        return min(ml, 2)
+    try:
+        max_sanity = int(os.environ.get("LANE_SSOT_MAX_LANES", "16"))
+    except (TypeError, ValueError):
+        max_sanity = 16
+    if max_sanity < 1:
+        max_sanity = 16
+    return min(ml, max_sanity)
+
+
+def _load_admission(path=None, now=None, fresh_sec=None, band_cap=None):
+    """(cap:int, why:str) — 지금 신규 모델 레인을 몇 개까지 띄울 수 있나."""
+    p = Path(path) if path is not None else LANE_LOAD_ADMISSION_FILE
+    now = time.time() if now is None else float(now)
+    fs = LANE_LOAD_ADMISSION_FRESH_SEC if fresh_sec is None else float(fresh_sec)
+    try:
+        st = p.stat()
+    except OSError:
+        return 0, "missing"
+    age = now - float(st.st_mtime)
+    if age > fs or age < -5.0:
+        return 0, "stale(age=%.0fs)" % age
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return 0, "invalid_json"
+    if not isinstance(d, dict):
+        return 0, "invalid_type"
+    band = str(d.get("band") or "").upper()
+    if band not in ("NORMAL", "HIGH", "SURGE", "NIGHT_IO"):
+        return 0, "invalid_band"
+    if band in ("SURGE", "NIGHT_IO"):
+        return 0, band
+    if type(d.get("allowed")) is not bool:
+        return 0, "invalid_allowed"
+    if d.get("blocked") is True or d.get("allowed") is False:
+        return 0, band + ":blocked"
+    try:
+        ml = int(d.get("max_lanes"))
+    except Exception:
+        return 0, "invalid_max_lanes"
+    if ml < 0:
+        return 0, "invalid_max_lanes"
+    cap = _high_band_cap(d, ml, now) if band == "HIGH" else ml
+    if band_cap is not None:
+        try:
+            cap = min(cap, int(band_cap))
+        except Exception:
+            return 0, "invalid_band_cap"
+    return max(0, cap), band
+
+
+def _admitted_target(base_target, adm_cap, on=None):
+    """진입 상한을 적용한 실제 레인 수. on=False(롤백)면 옛 target 그대로."""
+    if on is None:
+        on = LANE_LOAD_ADMISSION_V1
+    base = max(0, int(base_target))
+    if not on:
+        return base
+    try:
+        return max(0, min(base, int(adm_cap)))
+    except Exception:
+        return 0
+
+
+def _selftest_load_admission():
+    """격리 selftest — dotenv·지터·Popen 전에 돈다. 0=PASS, 1=FAIL."""
+    import tempfile
+    real_popen = subprocess.Popen
+
+    def _no_popen(*a, **k):
+        raise AssertionError("selftest 에서 Popen 호출 금지")
+
+    subprocess.Popen = _no_popen
+    try:
+        try:
+            import lane_cap
+            _bc = int(lane_cap.cap(total=6, load1=0.1)["cap"])   # NORMAL 정본상한
+        except Exception:
+            _bc = 6
+        d = Path(tempfile.mkdtemp(prefix="lane_adm_selftest_"))
+        now = time.time()
+
+        def _w(name, payload, age=0.0):
+            fp = d / name
+            if payload is None:
+                return fp
+            fp.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+            if age:
+                os.utime(fp, (now - age, now - age))
+            return fp
+
+        cases = []
+        f = _w("normal.json", {"band": "NORMAL", "allowed": True, "blocked": False, "max_lanes": 6})
+        cases.append(("NORMAL<=정본상한", _load_admission(f, now, 180, _bc)[0], min(6, _bc)))
+        f = _w("normal_capped.json", {"band": "NORMAL", "allowed": True, "blocked": False, "max_lanes": 6})
+        cases.append(("NORMAL<=band_cap", _load_admission(f, now, 180, 2)[0], 2))
+        f = _w("high.json", {"band": "HIGH", "allowed": True, "blocked": False, "max_lanes": 6})
+        cases.append(("HIGH<=2", _load_admission(f, now, 180, _bc)[0], 2))
+        # New contract cases: toggle only inside selftest; no worker/Popen allowed.
+        prev_flag = os.environ.get("LANE_ADAPTIVE_HIGH_V1")
+        _ssot = _lane_ssot_v1()
+        _bad_receipt_cap = 3 if _ssot else 2
+        _bad_maxlanes_cap = 6 if _ssot else 2
+        a = {"version":1,"policy":"healthy_high_step_v1","applied":True,"desired_max_lanes":3,
+             "sample_ts":now,"healthy_samples":2,"reason":"healthy_high_step","swap_sample_valid":True,
+             "cpu_some_avg10":2,"memory_full_avg10":0.1,"io_full_avg10":1,
+             "cpu_busy_pct":30,"iowait_interval_pct":2}
+        high = {"band":"HIGH","allowed":True,"blocked":False,"max_lanes":3,
+                "mem_available_mb":8000,"d_state":0,"swap_rate_per_s":100,"adaptive_lane_v1":a}
+        try:
+            os.environ["LANE_ADAPTIVE_HIGH_V1"]="1"
+            cases.append(("adaptive_valid=3", _load_admission(_w("adaptive_ok.json",high),now,180,6)[0],3))
+            cases.append(("adaptive_band_cap=2", _load_admission(_w("adaptive_cap.json",high),now,180,2)[0],2))
+            for k,v in (("applied",False),("swap_sample_valid",False),("swap_sample_valid",1),("version",True),("desired_max_lanes",6),("sample_ts",now-16),
+                        ("healthy_samples",1),("cpu_some_avg10",15),("memory_full_avg10",1),
+                        ("io_full_avg10",3),("cpu_busy_pct",70),("iowait_interval_pct",10),
+                        ("cpu_busy_pct","30")):
+                bad=dict(high,adaptive_lane_v1=dict(a,**{k:v}))
+                cases.append(("adaptive_bad_"+k, _load_admission(_w("adaptive_bad_"+k+".json",bad),now,180,6)[0],_bad_receipt_cap))
+            for k,v in (("mem_available_mb",2999),("d_state",2),("swap_rate_per_s",201),("max_lanes",6)):
+                bad=dict(high,**{k:v})
+                _want = _bad_maxlanes_cap if k == "max_lanes" else 2
+                cases.append(("adaptive_bad_"+k,_load_admission(_w("adaptive_bad_"+k+".json",bad),now,180,6)[0],_want))
+            cases.append(("adaptive_surge=0",_load_admission(_w("adaptive_surge.json",dict(high,band="SURGE")),now,180,6)[0],0))
+            os.environ["LANE_ADAPTIVE_HIGH_V1"]="0"
+            cases.append(("adaptive_rollback=2",_load_admission(_w("adaptive_off.json",high),now,180,6)[0],2))
+        finally:
+            if prev_flag is None:
+                os.environ.pop("LANE_ADAPTIVE_HIGH_V1",None)
+            else:
+                os.environ["LANE_ADAPTIVE_HIGH_V1"]=prev_flag
+        # 261226 LANE_SSOT_V1: band HIGH 는 정본 max_lanes 를 따르고 실제 메모리 압박일 때만 <=2.
+        prev_ssot = os.environ.get("LANE_SSOT_V1")
+        try:
+            ssot_high = {"band":"HIGH","allowed":True,"blocked":False,"max_lanes":4,
+                         "mem_available_mb":6000,"d_state":0,"swap_rate_per_s":50,"reason":"high_band"}
+            os.environ["LANE_SSOT_V1"] = "1"
+            cases.append(("ssot_high_canonical=4", _load_admission(_w("ssot_high_ok.json", ssot_high), now, 180, 6)[0], 4))
+            cases.append(("ssot_high_lowmem=2", _load_admission(_w("ssot_high_lowmem.json", dict(ssot_high, mem_available_mb=800)), now, 180, 6)[0], 2))
+            cases.append(("ssot_high_pressure_reason=2", _load_admission(_w("ssot_high_reason.json", dict(ssot_high, reason="mem_available_low")), now, 180, 6)[0], 2))
+            cases.append(("ssot_high_unknown_mem=2", _load_admission(_w("ssot_high_nomem.json", {k:v for k,v in ssot_high.items() if k != "mem_available_mb"}), now, 180, 6)[0], 2))
+            cases.append(("ssot_high_swap=2", _load_admission(_w("ssot_high_swap.json", dict(ssot_high, swap_rate_per_s=500)), now, 180, 6)[0], 2))
+            cases.append(("ssot_high_dstate=2", _load_admission(_w("ssot_high_dstate.json", dict(ssot_high, d_state=2)), now, 180, 6)[0], 2))
+            cases.append(("ssot_high_bandcap=3", _load_admission(_w("ssot_high_bandcap.json", ssot_high), now, 180, 3)[0], 3))
+            os.environ["LANE_SSOT_V1"] = "0"
+            cases.append(("ssot_off_high=2", _load_admission(_w("ssot_off_high.json", ssot_high), now, 180, 6)[0], 2))
+        finally:
+            if prev_ssot is None:
+                os.environ.pop("LANE_SSOT_V1", None)
+            else:
+                os.environ["LANE_SSOT_V1"] = prev_ssot
+        f = _w("surge.json", {"band": "SURGE", "allowed": False, "blocked": True, "max_lanes": 1})
+        cases.append(("SURGE=0", _load_admission(f, now, 180, _bc)[0], 0))
+        f = _w("night.json", {"band": "NIGHT_IO", "allowed": False, "blocked": True, "max_lanes": 1})
+        cases.append(("NIGHT_IO=0", _load_admission(f, now, 180, _bc)[0], 0))
+        f = _w("bad.json", "{not json")
+        cases.append(("invalid_json=0", _load_admission(f, now, 180, _bc)[0], 0))
+        f = _w("badband.json", {"band": "WEIRD", "allowed": True, "max_lanes": 6})
+        cases.append(("invalid_band=0", _load_admission(f, now, 180, _bc)[0], 0))
+        f = _w("nofield.json", {"band": "NORMAL", "allowed": True})
+        cases.append(("no_max_lanes=0", _load_admission(f, now, 180, _bc)[0], 0))
+        f = _w("neg.json", {"band": "NORMAL", "allowed": True, "max_lanes": -1})
+        cases.append(("neg_max_lanes=0", _load_admission(f, now, 180, _bc)[0], 0))
+        f = _w("blocked.json", {"band": "NORMAL", "allowed": False, "blocked": True, "max_lanes": 6})
+        cases.append(("blocked=0", _load_admission(f, now, 180, _bc)[0], 0))
+        for _label, _payload in (("allowed_missing", {}), ("allowed_string_false", {"allowed": "false"}), ("allowed_string_true", {"allowed": "true"}), ("allowed_int", {"allowed": 1}), ("allowed_null", {"allowed": None}), ("allowed_false_without_blocked", {"allowed": False})):
+            f = _w(_label + ".json", {"band": "NORMAL", "blocked": False, "max_lanes": 6, **_payload})
+            cases.append((_label + "=0", _load_admission(f, now, 180, _bc)[0], 0))
+        f = _w("stale.json", {"band": "NORMAL", "allowed": True, "blocked": False, "max_lanes": 6}, age=3600)
+        cases.append(("stale=0", _load_admission(f, now, 180, _bc)[0], 0))
+        cases.append(("missing=0", _load_admission(d / "nope.json", now, 180, _bc)[0], 0))
+        cases.append(("rollback0=원래target", _admitted_target(4, 0, False), 4))
+        cases.append(("applied=min", _admitted_target(4, 2, True), 2))
+        cases.append(("applied0=0", _admitted_target(4, 0, True), 0))
+        ok = True
+        for name, got, want in cases:
+            if int(got) != int(want):
+                ok = False
+                print("FAIL", name, "got", got, "want", want)
+            else:
+                print("ok", name, "=", got)
+        print("selftest-load-admission", "PASS" if ok else "FAIL", "band_cap=%d" % _bc)
+        return 0 if ok else 1
+    finally:
+        subprocess.Popen = real_popen
+
+
+if "--selftest-load-admission" in sys.argv:
+    sys.exit(_selftest_load_admission())
 
 # 261225-P1-LOAD-DISTRIBUTE-0TOK: 레인 일괄 기동이 같은 순간에 몰리지 않도록 시작 2~8초 랜덤 지터
 # (롤백: LANE_JITTER_V1=0)
@@ -58,12 +335,13 @@ def _env_key_names():
     """~/.hermes/.env 에 값이 있는 키 이름만 모은다(값은 읽지 않는다)."""
     names = set()
     try:
-        for ln in open(ENV, encoding="utf-8", errors="replace"):
-            m = re.match(r"^([A-Z0-9_]+)=(.*)$", ln.strip())
-            if m and m.group(2).strip():
-                names.add(m.group(1))
-    except OSError:
-        pass
+        with open(ENV, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                m = re.match(r"^([A-Z0-9_]+)=(.*)$", ln.strip())
+                if m and m.group(2).strip():
+                    names.add(m.group(1))
+    except OSError as e:
+        print(f"[lane_runner] _env_key_names skip: {e}", file=sys.stderr)
     return names
 
 
@@ -129,9 +407,14 @@ except Exception:
 _base_total = min(6, len(lanes))
 _c = lane_cap.cap(total=_base_total, load1=load1)
 target = min(_c["cap"], len(lanes))
+# 261226-321: 신규 FREE/NVIDIA 모델 레인만 최신 정본 load_state 로 제한한다(위 전역 임계값은 그대로).
+_adm_cap, _adm_why = (None, "rollback")
+if LANE_LOAD_ADMISSION_V1:
+    _adm_cap, _adm_why = _load_admission(band_cap=_c["cap"])
+    target = _admitted_target(target, _adm_cap, True)
 limit = "20" if _c["band"] == "full" else ("28" if _c["band"] == "half" else "12")
 
-print(f"현재 부하={load1:.2f} {_c['band']} -> 동적 레인={target}개 (상한 {limit}) · 모드={'무료라운드로빈' if free_lanes else 'NVIDIA키'}")
+print(f"현재 부하={load1:.2f} {_c['band']} -> 동적 레인={target}개 (상한 {limit}) · 모드={'무료라운드로빈' if free_lanes else 'NVIDIA키'} · 진입상한={_adm_cap if _adm_cap is not None else 'off'}({_adm_why})")
 try:
     from zr_modules import workers_rail as _wr_lr0
     if _wr_lr0.rail_on():
@@ -145,6 +428,7 @@ try:
     _sf49.write_text(_j49.dumps({"ts": _t49.strftime("%Y-%m-%dT%H:%M:%S%z"), "load1": _c["load1"],
                                  "band": _c["band"], "cap": _c["cap"], "target": target,
                                  "total": _c["total"],
+                                 "load_admission": {"v1": LANE_LOAD_ADMISSION_V1, "cap": _adm_cap, "why": _adm_why},
                                  "mode": "free_round_robin" if free_lanes else "nvidia_keys",
                                  "providers": free_lanes[:target]}, ensure_ascii=False), encoding="utf-8")
 except Exception:

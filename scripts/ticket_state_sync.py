@@ -42,7 +42,7 @@ def sync():
             if p.name.startswith(".") or ".bak" in p.name:
                 continue
             try:
-                fm = parse_fm(p.read_text(encoding="utf-8", errors="replace")[:1500])
+                fm = parse_fm(p.read_text(encoding="utf-8", errors="replace") if os.getenv("TSYNC_FULL_FM_V1", "1") != "0" else p.read_text(encoding="utf-8", errors="replace")[:1500])
             except Exception:
                 fm = {}
             try:

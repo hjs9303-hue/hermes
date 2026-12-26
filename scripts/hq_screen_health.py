@@ -235,8 +235,8 @@ def open_tickets():
                 if f.endswith('.md'):
                     try:
                         texts.append(open(os.path.join(d, f), encoding='utf-8', errors='replace').read())
-                    except OSError:
-                        pass
+                    except OSError as _io_exc:
+                        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     prog = os.path.join(QUEUE, '진행중')
     if os.path.isdir(prog):
         for who in os.listdir(prog):
@@ -247,8 +247,8 @@ def open_tickets():
                 if f.endswith('.md'):
                     try:
                         texts.append(open(os.path.join(d, f), encoding='utf-8', errors='replace').read())
-                    except OSError:
-                        pass
+                    except OSError as _io_exc:
+                        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return texts
 
 
@@ -298,7 +298,14 @@ def file_ticket(screen, symptom, owner, names, detail):
     cmd = [sys.executable, BOARD, 'add', '--title', title, '--owner', who,
            '--priority', '4', '--size', '작음', '--source', 'screen_health',
            '--content', content]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    # 261226-T4: 보드락 경합 중엔 add가 60초를 기다리다 BoardBusy로 실패한다 → 화면건강은 25초만 기다리고
+    #  다음 회차에 다시 본다(허브가 15분을 통째로 쓰지 않게). 타임아웃 예외도 삼켜서 전체 점검이 죽지 않게.
+    _env = dict(os.environ)
+    _env.setdefault('QUEUE_BOARD_LOCK_TIMEOUT', '25')
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=_env)
+    except subprocess.TimeoutExpired:
+        return {'rc': 124, 'out': 'timeout:queue_board add 60s'}
     return {'rc': r.returncode, 'out': ((r.stdout or '') + (r.stderr or '')).strip()[-300:]}
 
 

@@ -31,6 +31,7 @@ import os
 import re
 import sys
 import time
+from zr_modules.noreclaim_hybrid import block_decision, parse_no_reclaim
 
 ROOT = os.path.expanduser("~/.hermes/local_queue/백로그_큐")
 LOG = os.path.expanduser("~/.hermes/role_assign.log")
@@ -117,7 +118,16 @@ def role_of(meta, fname=""):
     return "", ""
 
 
+def _scoped_no_reclaim():
+    return (os.getenv("C2_LEGACY_NORECLAIM_V1", "1") != "0"
+                 and os.getenv("NO_RECLAIM_NAME_ONLY_V1", "1") != "0"
+                 and os.getenv("NO_RECLAIM_SCOPE_V1", "1") != "0")
+
+
 def gate_block(meta, now):
+    no_reclaim = meta.get("no_reclaim")
+    nr_mode = parse_no_reclaim(no_reclaim)["mode"] if _scoped_no_reclaim() else None
+    nr_global = nr_mode in ("global", "ambiguous")
     _rv = str(meta.get("ready", "")).strip().lower()
     if _rv not in ("true", "1", "yes"):
         # 261225: 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 전혀 없는 고아 ready:false는 차단 사유로 보지 않는다
@@ -132,7 +142,7 @@ def gate_block(meta, now):
                       or str(meta.get("status", "") or "").strip().lower() == "split"
                       or _other
                       or str(meta.get("wait_human", "") or "").strip().lower() in ("1", "true", "yes", "y")
-                      or str(meta.get("no_reclaim", "") or "").strip().strip('"').lower() not in ("", "0", "false", "no", "n"))
+                      or (nr_global if nr_mode is not None else str(no_reclaim or "").strip().strip('"').lower() not in ("", "0", "false", "no", "n")))
         if _legit:
             return "ready 아님"
     if str(meta.get("status", "")).strip() in ("보류", "취소"):
@@ -147,7 +157,7 @@ def gate_block(meta, now):
     if str(meta.get("kind", "")).strip().lower() in ("parent", "coordinator", "총괄", "부모"):
         return "부모 총괄"
     nr = str(meta.get("no_reclaim", "")).strip().lower()
-    if nr in ("1", "true", "yes"):
+    if (nr_global if nr_mode is not None else nr in ("1", "true", "yes")):
         return "no_reclaim"
     for k in ("resume_after",):
         dt = _parse_dt(meta.get(k))
@@ -247,6 +257,10 @@ def plan(root=ROOT, now=None):
         if not who:
             skipped["역할 안 맞음(supervisor 몫)"] += 1
             continue
+        no_reclaim = m.get("no_reclaim")
+        if _scoped_no_reclaim() and parse_no_reclaim(no_reclaim)["mode"] == "actors" and block_decision(no_reclaim, who)[0]:
+            skipped["게이트:담당자 재선점잠금"] += 1
+            continue
         cands.append((fold_priority(m.get("priority", m.get("prio", ""))),
                       os.path.getmtime(p), p, m.get("id", "?"), who, why))
     cands.sort()
@@ -296,8 +310,8 @@ def apply(root=ROOT):
     try:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(msg + "\n")
-    except OSError:
-        pass
+    except OSError as _e:
+        print(f"[role_assign] log write failed: {_e}", file=sys.stderr)
     print(msg)
     return 0
 

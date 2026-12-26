@@ -16,8 +16,8 @@ if __name__ == "__main__" and len(sys.argv) > 1:
     if sys.argv[1] in ("-h", "--help"):
         print("사용법: wake_subscriber.py  (인자 없이 상시 실행) / --stats (시간당 깨우기 통계)")
         raise SystemExit(0)
-    if sys.argv[1] != "--stats":
-        print("사용법: wake_subscriber.py  (인자 없이 상시 실행)", file=sys.stderr)
+    if sys.argv[1] not in ("--stats", "--selftest"):
+        print("사용법: wake_subscriber.py  (인자 없이 상시 실행) / --stats / --selftest", file=sys.stderr)
         raise SystemExit(2)
 r = redis.Redis(db=0, decode_responses=True, socket_connect_timeout=3, socket_timeout=None)
 COOLDOWN = 300
@@ -25,6 +25,129 @@ PICKLE1_COOLDOWN = 1800  # 261217-59: 피클1 협업 감시 30분 주기
 SKIP_WHO = {"nvidia_team", "openrouter_team", "any", "all", "전체", "모두",
             "총괄팀", "실행팀", "지원팀", "미정", "unknown"}
 last = {}
+
+# ---------- 261226-141: workers_registry 정본 보장 + 별칭→정본 ID + 2단 필터 (WAKE_REGISTRY_V1=0 / HIVE_FILTER_V1=0 즉시 롤백) ----------
+import re as _re
+_REGISTRY_CANON = os.path.expanduser("~/.hermes/registry/workers_registry.json")
+HIVE_FILTER_LOG = os.path.expanduser("~/.hermes/state/hive_filter.jsonl")
+WAKE_EVENT_LOG = os.path.expanduser("~/.hermes/state/wake_subscriber.log")
+
+
+def _wlog(msg):
+    """journald --user 가 꿠져 있어도 남는 파일 로그(state/wake_subscriber.log, 2MB 롤오버)."""
+    try:
+        line = "%s %s\n" % (time.strftime("%F %T"), msg)
+        try:
+            if os.path.getsize(WAKE_EVENT_LOG) > 2 * 1024 * 1024:
+                os.replace(WAKE_EVENT_LOG, WAKE_EVENT_LOG + ".1")
+        except OSError:
+            pass
+        with open(WAKE_EVENT_LOG, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
+_HIVE_SIMPLE_RE = _re.compile(
+    r"선행\s*티켓|선행\s*미완료|선행\s*대기|선행\s*완료\s*대기|depends_on|blocked_by|의존\s*티켓|"
+    r"임대\s*만료|임대\s*회수|lease\s*expired|자동\s*반납|반납\s*#|반납\s*\d+\s*회|무응답\s*\d+\s*회|"
+    r"유령\s*선점|회수\s*됨|reaped|단순\s*잠금|flock|락\s*점유|lock\s*held|파일\s*락|파일\s*잠금|FILE_HELD|"
+    r"타임\s*아웃|timeout|샌드박스\s*예외|부하\s*게이트|load_gate|쿨다운|대기\s*복귀|QUEUE_ORDER_BLOCK|BOARD_BUSY|중복|이미\s*완료|이미\s*처리", _re.I)
+_HIVE_JUDGMENT_RE = _re.compile(
+    r"코드\s*충돌|충돌|설계|판단|결정|합의|방향|우선순위|어떻게|선택|문법|SyntaxError|Traceback|승인\s*사안|결재", _re.I)
+
+
+def get_workers_registry():
+    """정본 일꾼 레지스트리(registry/workers_registry.json, 444)를 읽어 dict 로 돌려준다."""
+    try:
+        with open(_REGISTRY_CANON, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) and d.get("workers") else {}
+    except Exception:
+        return {}
+
+
+def _ensure_registry(force=False):
+    """registry/workers_registry.json(정본·444)이 비었거나 깨졌으면 zr_modules.workers_registry 로 재생성해 채운다.
+    WORKERS_REGISTRY_ENSURE=0 이면 아무것도 하지 않는다(1초 롤백)."""
+    if os.environ.get("WORKERS_REGISTRY_ENSURE", "1") == "0":
+        return {"ok": True, "skipped": True}
+    try:
+        cur = get_workers_registry()
+        if cur and not force:
+            return {"ok": True, "rebuilt": False, "workers": len(cur.get("workers") or {})}
+        sd = os.path.dirname(os.path.abspath(__file__))
+        if sd not in sys.path:
+            sys.path.insert(0, sd)
+        from zr_modules import workers_registry as _wr
+        reg = _wr.build_registry(write=True)   # state/workers_registry.json (모듈 정본 경로)
+        os.makedirs(os.path.dirname(_REGISTRY_CANON), exist_ok=True)
+        try:
+            os.chmod(_REGISTRY_CANON, 0o644)
+        except OSError:
+            pass
+        tmp = _REGISTRY_CANON + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(reg, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, _REGISTRY_CANON)
+        os.chmod(_REGISTRY_CANON, 0o444)
+        return {"ok": True, "rebuilt": True, "workers": len(reg.get("workers") or {})}
+    except Exception as e:  # noqa: BLE001 - 레지스트리 보장 실패가 깨우기를 막지 않는다
+        print("registry_ensure_error", str(e)[:120], flush=True)
+        return {"ok": False, "error": str(e)[:120]}
+
+
+def _resolve_who(who):
+    """별칭·표시명(피클3·뮤즈4·keyring_21)을 정본 ID(pickle_3·muse_4·keyring_2_1)로 번역. WORKERS_REGISTRY_V1=0 이면 원문 그대로."""
+    if os.environ.get("WORKERS_REGISTRY_V1", "1") == "0" or not who:
+        return who
+    try:
+        sd = os.path.dirname(os.path.abspath(__file__))
+        if sd not in sys.path:
+            sys.path.insert(0, sd)
+        from zr_modules import workers_registry as _wr
+        return _wr.resolve_worker_id(who) or who
+    except Exception:
+        return who
+
+
+def _is_block_signal(payload):
+    """2단 필터 대상: 막힘보고/ask/handoff 신호만. 일반 공지 wake 는 건드리지 않는다."""
+    p = payload or {}
+    if p.get("ask") or p.get("handoff_request") or p.get("block"):
+        return True
+    return "[막힘보고]" in str(p.get("summary") or "")
+
+
+def hive_stage2(payload):
+    """2단 필터 2단(0토큰): 1단 info 표시와 단순 막힘은 'info' 로 내려 LLM 깨우기를 막는다.
+    반환: ('wake'|'info', 이유). HIVE_FILTER_V1=0 이면 항상 wake."""
+    if os.environ.get("HIVE_FILTER_V1", "1") == "0":
+        return "wake", "filter_off"
+    p = payload or {}
+    if str(p.get("stage") or "") == "info":
+        return "info", "stage_info"
+    if not _is_block_signal(p):
+        return "wake", "not_block"
+    txt = " ".join(str(p.get(k) or "") for k in ("summary", "topic"))
+    if _HIVE_JUDGMENT_RE.search(txt):
+        return "wake", "judgment"
+    if _HIVE_SIMPLE_RE.search(txt):
+        return "info", "simple_block"
+    return "wake", "judgment"
+
+
+def _hive_filter_record(who, payload, why):
+    try:
+        os.makedirs(os.path.dirname(HIVE_FILTER_LOG), exist_ok=True)
+        rec = {"ts": time.strftime("%F %T"), "stage": "info", "why": why, "who": who,
+               "id": str((payload or {}).get("id") or ""),
+               "ticket": str((payload or {}).get("ticket") or ""),
+               "summary": str((payload or {}).get("summary") or "")[:200]}
+        with open(HIVE_FILTER_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
+    print("hive_filter_info", who, why, flush=True)
+    _wlog("hive_filter_info %s %s %s" % (who, why, str((payload or {}).get("id") or "")))
 
 # 261220-WAKE2: 깨우지 못한 쪽지는 조용히 버리지 않고 실패 기록을 남긴다.
 # (쿨다운/부하게이트 스킵, flock 잠금으로 실제 기동 못 한 경우 포함)
@@ -34,8 +157,8 @@ def record_wake_fail(who, reason):
         os.makedirs(os.path.dirname(WAKE_FAIL_LOG), exist_ok=True)
         with open(WAKE_FAIL_LOG, "a", encoding="utf-8") as f:
             f.write("%s\t%s\t%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), who, reason))
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
         r.hset("q:team:wake_fail", who, json.dumps(
             {"ts": time.time(), "reason": reason}, ensure_ascii=False))
@@ -45,6 +168,37 @@ def record_wake_fail(who, reason):
     print("wake_fail", who, reason, flush=True)
 
 # ---------- 261225-87탄: 자동 ack + 지연 재시도 DLQ (TEAM_BUS_AUTO_ACK=0 즉시 롤백) ----------
+# ---------- 261226-224: 가짜 ACK 중단 + 상태 분리 (WAKE_REAL_ACK_V1=0 즉시 롤백) ----------
+def _real_ack_v1():
+    return os.environ.get("WAKE_REAL_ACK_V1", "1") != "0"
+
+
+def _set_msg_state(who, eid, state, **extra):
+    """발송/수신/실행/답장/해결 5단계를 q:team:msg_state 에 분리 기록한다(가짜 ACK 대체)."""
+    if not who or not eid:
+        return
+    try:
+        rec = {"state": state, "ts": time.time(), "who": who, "eid": str(eid)}
+        if extra:
+            rec.update(extra)
+        r.hset("q:team:msg_state", "%s|%s" % (who, eid), json.dumps(rec, ensure_ascii=False))
+        r.expire("q:team:msg_state", 3 * 24 * 3600)
+    except Exception:
+        pass
+
+
+def _nb_observe(event_type, target="", ticket="", payload=None):
+    """nerve_bus가 켜져 있으면(observe_only/shadow 포함) 이벤트를 적재한다."""
+    try:
+        from zr_modules import nerve_bus as nb
+        if nb.enabled():
+            nb.emit(event_type, source="wake_subscriber", target=target,
+                    ticket=str(ticket or ""), worker=target,
+                    payload=payload or {}, dedupe=False)
+    except Exception:
+        pass
+
+
 def _auto_ack_enabled():
     return os.environ.get("TEAM_BUS_AUTO_ACK", "1") != "0"
 
@@ -117,6 +271,7 @@ def _lock_held(who):
 
 def route(who, payload):
     """채널 대상 + payload -> (깨울 대상 또는 None, 이유). 피클1 게이트 포함(261217-59)."""
+    who = _resolve_who(who)   # 261226-141: 별칭·표시명 → 정본 ID
     if who in SKIP_WHO:
         return None, "skip:" + str(who)
     if is_pickle1(who):
@@ -155,8 +310,8 @@ def _h7_write_open_asks(who: str):
             open(dst, "w", encoding="utf-8").write(chr(10).join(lines) + chr(10))
         elif os.path.exists(dst):
             open(dst, "w", encoding="utf-8").write("")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 # ===== 261224-5YR-TOKEN-WASTE2 (2026-12-25): 깨우기 시간당 상한 + 비긴급 묶음 =====
 # 롤백: WAKE_HOURLY_CAP=0 (상한 끄기)
@@ -177,8 +332,8 @@ def _wk_load():
                    "count": int(d.get("count") or 0),
                    "by_cause": dict(d.get("by_cause") or {}),
                    "deferred": dict(d.get("deferred") or {})}
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 def _wk_save():
     try:
@@ -187,8 +342,8 @@ def _wk_save():
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_wk, f, ensure_ascii=False)
         os.replace(tmp, WAKE_HOURLY_STATE)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 def _wk_roll(now_ts=None):
     now_ts = now_ts if now_ts is not None else time.time()
@@ -335,7 +490,10 @@ def main():
     ps.psubscribe("q:team:wake:*")
     _wk_load()
     _wk_roll(); _wk_save()
-    print("wake subscriber start", flush=True)
+    _reg = _ensure_registry()
+    _start_msg = "wake subscriber start registry=%s" % json.dumps(_reg, ensure_ascii=False)
+    print(_start_msg, flush=True)
+    _wlog(_start_msg)
     _last_retry_tick = 0.0
     while True:
         msg = ps.get_message(timeout=1.0)
@@ -351,31 +509,51 @@ def main():
             payload = json.loads(msg.get("data") or "{}")
         except Exception:
             payload = {}
-        # 261219 AA008: 기계 자동 받았음 — 받는 순간(사람 판단 전) 바로 기록
+        # 261226-224: WAKE_REAL_ACK_V1=1 이면 pubsub 수신 시 가짜 auto_ack 대신 '수신' 상태만 기록한다.
         _eid = str((payload or {}).get("id") or "")
         if _eid:
-            try:
-                _now = time.time()
-                _k = "%s|%s" % (who, _eid)
-                r.hset("q:team:auto_ack", _k, _now)
+            if _real_ack_v1():
+                _set_msg_state(who, _eid, "수신", topic=str((payload or {}).get("topic") or ""))
+                _nb_observe("WAKE_RECEIVED", target=who,
+                            ticket=(payload or {}).get("ticket") or "",
+                            payload={"eid": _eid, "topic": (payload or {}).get("topic") or ""})
+            else:
                 try:
-                    r.expire("q:team:auto_ack", 3 * 24 * 3600)
-                except Exception:
-                    pass
-                _w = r.hget("q:team:ack_wait", _k)
-                if _w:
-                    _lat = max(0.0, (_now - float(_w)) * 1000.0)
-                    r.rpush("q:team:auto_ack_lat_ms", "%.3f" % _lat)
-                    r.ltrim("q:team:auto_ack_lat_ms", -500, -1)
-            except Exception as _e:
-                print("auto_ack error", _e, flush=True)
+                    _now = time.time()
+                    _k = "%s|%s" % (who, _eid)
+                    r.hset("q:team:auto_ack", _k, _now)
+                    try:
+                        r.expire("q:team:auto_ack", 3 * 24 * 3600)
+                    except Exception:
+                        pass
+                    _w = r.hget("q:team:ack_wait", _k)
+                    if _w:
+                        _lat = max(0.0, (_now - float(_w)) * 1000.0)
+                        r.rpush("q:team:auto_ack_lat_ms", "%.3f" % _lat)
+                        r.ltrim("q:team:auto_ack_lat_ms", -500, -1)
+                except Exception as _e:
+                    print("auto_ack error", _e, flush=True)
         if who.startswith("__test"):
-            _auto_ack_delivered(who, _eid)
+            if _real_ack_v1():
+                _set_msg_state(who, _eid, "수신", test=True)
+            else:
+                _auto_ack_delivered(who, _eid)
             print("auto_ack test", who, _eid, flush=True)
+            _wlog("auto_ack test %s %s" % (who, _eid))
+            continue
+        # 261226-141: 2단 필터 — 단순 막힘/1단 info 표시는 LLM을 깨우지 않고 0토큰 기록만 남긴다
+        _stage2, _fwhy = hive_stage2(payload)
+        if _stage2 == "info":
+            _hive_filter_record(who, payload, _fwhy)
+            if _real_ack_v1():
+                _set_msg_state(who, _eid, "해결", detail="info_filtered", reason=_fwhy)
+            else:
+                _auto_ack_delivered(who, _eid)   # 깨우지 않고 info 로 선처리 완료
             continue
         who, _why = route(who, payload)
         if not who:
             print("skip:", _why, flush=True)
+            _wlog("skip %s" % _why)
             continue
         if _why.startswith("gate->muse"):
             print("pickle1 gate -> 총괄팀(muse)에게 넘김:", _why, flush=True)
@@ -421,23 +599,43 @@ def main():
             print("wk gate error", e, flush=True)
         last[who] = now
         print("wake", who, "held", held, flush=True)
+        _wlog("wake %s held %s id=%s" % (who, held, _eid))
         _h7_write_open_asks(who)
         try:
-            subprocess.Popen(
+            _spawn_env = dict(os.environ, HERMES_WAKE_EID=_eid, HERMES_WAKE_WHO=who)
+            _proc = subprocess.Popen(
                 ["/usr/bin/flock", "-n", "-E", "0", "/tmp/agent-wake-%s.lock" % who,
                  "/usr/bin/python3", "/home/fred9303/.hermes/scripts/agent_wake_run.py", who],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=_spawn_env)
             r.hset("q:team:woken", who, now)
             try:
                 r.hdel("q:team:wake_fail", who)
             except Exception:
                 pass
-            _auto_ack_delivered(who, _eid)  # 261225-87탄: 배달 성공 = 자동 ack
+            if _real_ack_v1():
+                # 261226-224: Popen 직후 가짜 ACK 중단 — '실행' 상태만 남기고 실제 입력/실행 증거는 agent_wake_run.py가 갱신
+                _set_msg_state(who, _eid, "실행", pid=_proc.pid)
+                _nb_observe("WAKE_SPAWNED", target=who,
+                            ticket=(payload or {}).get("ticket") or "",
+                            payload={"eid": _eid, "pid": _proc.pid})
+            else:
+                _auto_ack_delivered(who, _eid)  # 261225-87탄: 배달 성공 = 자동 ack
         except Exception as e:
             record_wake_fail(who, "spawn_error:" + str(e)[:80])
             _enqueue_retry(who, payload, "spawn_error:" + str(e)[:80])
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+        _st = []
+        _st.append(("judgment", hive_stage2({"kind": "wake", "ask": True, "summary": "[막힘보고] 코드 충돌 — 판단 필요"})[0]))
+        _st.append(("simple", hive_stage2({"kind": "wake", "ask": True, "summary": "[막힘보고] 선행 티켓 대기"})[0]))
+        _st.append(("stage_info", hive_stage2({"kind": "info", "stage": "info", "summary": "단순"})[0]))
+        _st.append(("plain_wake", hive_stage2({"kind": "wake", "summary": "📢 배포 공지"})[0]))
+        _st.append(("resolve", _resolve_who("피클3")))
+        _st.append(("registry_workers", len(get_workers_registry().get("workers") or {})))
+        _ok = _st[0][1] == "wake" and _st[1][1] == "info" and _st[2][1] == "info" and _st[3][1] == "wake" and _st[4][1] == "pickle_3" and _st[5][1] > 0
+        print(json.dumps({"ok": _ok, "checks": _st}, ensure_ascii=False))
+        raise SystemExit(0 if _ok else 1)
     if len(sys.argv) > 1 and sys.argv[1] == "--stats":
         _wk_load(); _wk_roll()
         print(json.dumps({"cap": WAKE_HOURLY_CAP, "count": _wk.get("count"), "by_cause": _wk.get("by_cause"),

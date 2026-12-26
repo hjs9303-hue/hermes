@@ -75,8 +75,8 @@ def _log(msg):
         os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {msg}\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def _ensure():
@@ -218,8 +218,8 @@ def drain_safety():
             try:
                 with open(os.path.join(DIRTY_DIR, name), "w") as f:
                     f.write(f"{time.time():.0f}\tsafety\t\t\n")
-            except Exception:
-                pass
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
     _log("safety 안전망 실행")
     return drain(force=True)
 

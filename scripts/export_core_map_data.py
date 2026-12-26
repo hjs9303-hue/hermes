@@ -27,7 +27,10 @@ if qdb.exists():
     con.close()
 
 import subprocess as _sp
-_ast_raw = _sp.run(["python3", str(h / "scripts/core_real_consumer_gate.py")], capture_output=True, text=True, timeout=20).stdout.strip()
+# 261226-G06-FIX: 부하 시 core_real_consumer_gate(AST 679파일) 20s 초과 → TimeoutExpired rc=1.
+# 롤백(1초): EXPORT_CORE_MAP_TIMEOUT_V1=0 이면 기존 20s 그대로.
+_gate_to = 20 if os.environ.get("EXPORT_CORE_MAP_TIMEOUT_V1", "1") == "0" else int(os.environ.get("EXPORT_CORE_MAP_GATE_TIMEOUT", "90") or 90)
+_ast_raw = _sp.run(["python3", str(h / "scripts/core_real_consumer_gate.py")], capture_output=True, text=True, timeout=_gate_to).stdout.strip()
 _ast_info = json.loads(_ast_raw) if _ast_raw.startswith("{") else {}
 mesh["ast_gate"] = _ast_info
 mesh["telemetry"] = {

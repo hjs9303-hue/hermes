@@ -27,8 +27,8 @@ def main():
         with sqlite3.connect(qb.STORE_DB, timeout=5) as _con:
             for _tid, _st in _con.execute("SELECT id, state FROM tickets").fetchall():
                 existing_states[_tid] = _st
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     done = fail = skipped = 0
     for folder, state in FOLDERS:
         d = ROOT / folder
@@ -70,8 +70,8 @@ def main():
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open('a', encoding='utf-8') as h:
             h.write(line + '\n')
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     print(line)
     return 0
 

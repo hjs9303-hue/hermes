@@ -49,8 +49,8 @@ def busy_pages():
                             tok = tok.strip().strip('"\'')
                             if tok.endswith(".html"):
                                 out.add(os.path.basename(tok))
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return out
 
 # /static/...?v=...  — 앞에 https://... 가 붙은 외부 주소는 /static/ 이 아니라서 걸리지 않는다.
@@ -64,8 +64,8 @@ def log(msg):
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         with io.open(LOG, "a", encoding="utf-8") as f:
             f.write(line + "\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def asset_hash(rel):

@@ -452,8 +452,8 @@ def run_top3():
             hold_n = int(_c.get("보류", 0))
             prop_n = int(_c.get("제안함", 0))
             count_src = "queue.db 정본"
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     if wait_n is None:
         wait_n = len([f for f in (_T3_Q / "대기").rglob("*.md") if ".bak" not in f.name])
         doing_n = len([f for f in (_T3_Q / "진행중").rglob("*.md") if ".bak" not in f.name])
@@ -544,8 +544,8 @@ def _proxy_health_summary():
             rows.append({"provider": name, "enabled": bool(info.get("enabled")),
                          "healthy": bool(info.get("healthy")), "keys": info.get("keys"),
                          "reason": info.get("disabled_reason")})
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return rows
 
 

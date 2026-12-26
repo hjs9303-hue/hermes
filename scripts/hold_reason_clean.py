@@ -42,9 +42,8 @@ def classify(meta):
         ra = (meta.get("resume_after") or "").strip().strip('"').strip("'")
         if ra:
             try:
-                import datetime as _dt
-                d = _dt.date.fromisoformat(ra[:10])
-                if d >= _dt.date.today():
+                from ticket_bug_scan import resume_due_now
+                if not resume_due_now(ra, datetime.now()):
                     return "quarantine"   # 아직 격리 기간 -> 보류 유지
                 return "clean"            # 기간 지남 -> 정상 해제(새 시도 허용)
             except Exception:

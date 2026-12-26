@@ -132,8 +132,8 @@ def notify(text):
             tok = f.read().strip()
         if tok:
             headers["Authorization"] = "Bearer " + tok
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _io_exc:  # noqa: BLE001
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
         req = urllib.request.Request(EVENTS, data=data, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=8) as r:
@@ -224,16 +224,16 @@ def intentional_stop_timers():
             if str(st.get("status") or "").lower() in ("human", "resting", "quota") and _until_future(str(st.get("reset_at") or "")):
                 for unit in WORKER_TIMERS[who]:
                     out[unit] = "%s %s reset=%s" % (who, st.get("status"), st.get("reset_at"))
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
         with open(INTENTIONAL_STOPS, encoding="utf-8") as f:
             stops = json.load(f)
         for unit, until in (stops.get("timers") or {}).items():
             if _until_future(str(until or "")):
                 out[unit] = "intentional_stops until=%s" % until
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return out
 
 def heal_bad_overrides(dry=False):

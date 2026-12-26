@@ -237,8 +237,10 @@ def classify_hold_reason(d, blocked, resume, deps, deps_done, today):
         return "결정"
     if (deps and not deps_done) or HOLD_DEPENDS_RE.search(blocked):
         return "선행"
-    if resume and resume > today:
-        return "날짜"
+    if str(resume or "").strip():
+        from ticket_bug_scan import resume_due_now
+        if not resume_due_now(resume, datetime.datetime.now()):
+            return "날짜"
     return "기타"
 
 
@@ -498,7 +500,9 @@ def sweep(dry_run=False, event_fn=None):
         if "PJ" in tid or "부모 총괄" in blocked:
             out["hold"]["parent"] += 1
             continue
-        resume = d.get("resume_after", "")[:10]
+        from ticket_bug_scan import resume_due_now
+        resume = str(d.get("resume_after", "") or "").strip()
+        resume_is_future = bool(resume) and not resume_due_now(resume, datetime.datetime.now())
         deps = [x.strip() for x in d.get("depends_on", "").split(",") if x.strip()]
         deps_done = bool(deps) and all(
             by_id.get(x, (None,))[0] == "완료" for x in deps)
@@ -511,7 +515,7 @@ def sweep(dry_run=False, event_fn=None):
             if d.get("hq_judgment", "").strip().lower() == "decision" or decision_triple(d, text):
                 out["hold"]["decision"].append(f.name)
             continue
-        if resume and resume > today:
+        if resume_is_future:
             out["hold"]["future"] += 1
             if std_reason == "기타":
                 out["hold"]["unblock_candidates"].append(f"{f.name} [사유:{blocked[:35] or '없음'}]")
@@ -532,7 +536,7 @@ def sweep(dry_run=False, event_fn=None):
             if not (str(d.get("not_ready_reason", "") or "").strip() or _deps_o or str(d.get("status", "") or "").strip().lower() == "split" or _other
                     or str(d.get("wait_human", "") or "").strip().lower() in ("yes", "true", "1", "y")):
                 ready = True
-        resume_due = bool(resume) and resume <= today
+        resume_due = bool(resume) and not resume_is_future
         if ready or resume_due or deps_done:
             try:
                 prio = int(d.get("prio") or d.get("priority") or 9)

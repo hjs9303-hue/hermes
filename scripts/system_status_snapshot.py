@@ -52,8 +52,8 @@ def get_system_metrics() -> dict:
         mem_total_gb = round(total_kb / (1024 * 1024), 1)
         mem_used_gb = round(used_kb / (1024 * 1024), 1)
         mem_pct = round((used_kb / total_kb) * 100, 1) if total_kb else 0
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     # Disk /
     disk = shutil.disk_usage("/")
@@ -100,26 +100,36 @@ def get_service_status() -> dict:
     active_bots = []
     inactive_bots = []
 
-    # 1. 공유 게이트웨이 서비스 확인 -> 정상 가동 시 MULTIPLEX_PROFILES(7개) 활성 처리
-    try:
-        res = subprocess.run(["systemctl", "--user", "is-active", CANONICAL_GATEWAY_UNIT], capture_output=True, text=True, env=env, timeout=60)
-        if res.stdout.strip() == "active":
-            active_bots.extend(MULTIPLEX_PROFILES)
-        else:
-            inactive_bots.extend(MULTIPLEX_PROFILES)
-    except Exception:
-        inactive_bots.extend(MULTIPLEX_PROFILES)
-
-    # 2. 독립 브리지 서비스(5개) 확인
-    for prof, unit in DIRECT_BOT_UNITS.items():
+    service_states = {}
+    if os.getenv("HERMES_STATUS_BATCH_SYSTEMD", "1") != "0":
+        units = list(dict.fromkeys([CANONICAL_GATEWAY_UNIT, *DIRECT_BOT_UNITS.values()]))
         try:
-            res = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, env=env, timeout=60)
-            if res.stdout.strip() == "active":
-                active_bots.append(prof)
-            else:
-                inactive_bots.append(prof)
+            result = subprocess.run(
+                ["systemctl", "--user", "show", "-p", "Id", "-p", "ActiveState", *units],
+                capture_output=True, text=True, env=env, timeout=60,
+            )
+            for block in result.stdout.strip().split("\n\n"):
+                properties = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+                if properties.get("Id") in units and properties.get("ActiveState"):
+                    service_states[properties["Id"]] = properties["ActiveState"] == "active"
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def is_active(unit):
+        if unit in service_states:
+            return service_states[unit]
+        try:
+            result = subprocess.run(
+                ["systemctl", "--user", "is-active", unit],
+                capture_output=True, text=True, env=env, timeout=60,
+            )
+            return result.stdout.strip() == "active"
         except Exception:
-            inactive_bots.append(prof)
+            return False
+
+    (active_bots if is_active(CANONICAL_GATEWAY_UNIT) else inactive_bots).extend(MULTIPLEX_PROFILES)
+    for profile, unit in DIRECT_BOT_UNITS.items():
+        (active_bots if is_active(unit) else inactive_bots).append(profile)
 
     total_bots_count = len(ALL_BOT_PROFILES)
 
@@ -147,8 +157,8 @@ def get_service_status() -> dict:
                 data = json.loads(r.read())
                 proxy_ok = data.get("nvidia", {}).get("healthy", False)
                 nvidia_healthy = data.get("nvidia", {}).get("keys", 0)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     return {
         "active_bots_count": len(active_bots),

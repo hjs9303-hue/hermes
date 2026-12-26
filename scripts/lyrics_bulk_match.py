@@ -99,8 +99,8 @@ def main():
         st.update({"last_check": time.strftime("%Y-%m-%d %H:%M:%S"), "decision": "defer_to_nightly_02_05"})
         try:
             json.dump(st, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         print(json.dumps({"ok": True, "decision": "defer_to_nightly_02_05"}, ensure_ascii=False))
         return 0
 
@@ -165,8 +165,8 @@ def main():
     })
     try:
         json.dump(st, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     _success = not (miss and done == 0) and not (done > 0 and ok == 0)  # 261220-1738D 시도0·전부실패 성공위장 방어
     print(json.dumps({"ok": _success, "total": total, "missing_before": len(miss), "tried": done, "ok_count": ok, "fail": fail,
                       "elapsed_sec": round(time.time() - t0, 1)}, ensure_ascii=False))

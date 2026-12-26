@@ -12,7 +12,7 @@ argparse.ArgumentParser(description="대기 상한 가드: 잠금 없이 옛 상
 Q = os.environ.get("QUEUE_ROOT") or "/home/fred9303/.hermes/local_queue/백로그_큐"
 WAIT = Q + "/대기"
 HOLD = Q + "/보류"
-CAP = 45
+CAP = 120 if os.environ.get("FLOW_CAP_RELAX_V1", "1").strip() != "0" else 45  # FLOW_CAP_RELAX_V1=0 롤백: 45
 log = os.environ.get("WAIT_CAP_LOG") or os.path.expanduser("~/.hermes/wait_cap_guard.log")
 
 def note(m):

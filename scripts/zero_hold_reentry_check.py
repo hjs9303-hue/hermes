@@ -16,6 +16,8 @@ def fm(t):
         while pos<len(t) and t[pos] in '\r\n': pos+=1
     return d
 def check(root):
+    # HOLD_REENTRY_NOT_READY_V1: 12-25 다른 큐 검사기 7종과 같이 not_ready_reason 도 차단 사유로 인정. 0이면 기존 동작 그대로.
+    _not_ready_v1 = os.getenv('HOLD_REENTRY_NOT_READY_V1', '1') != '0'
     # 2026-12-24 구조개선1: 아카이브 보관함(_*, archive, 아카이브*)은 재유입이 아니다
     hold=[x for x in glob.glob(os.path.join(root,'보류','**','*.md'), recursive=True)
           if not any(seg.startswith('_') or seg in ('archive',) or seg.startswith('아카이브')
@@ -26,7 +28,7 @@ def check(root):
         if d.get('status')=='보류': bad_status.append(os.path.basename(p))
         if str(d.get('ready','')).lower()=='false':
             blocked+=1
-            if not (d.get('blocked_reason') or d.get('hold_reason')): no_reason.append(os.path.basename(p))
+            if not (d.get('blocked_reason') or d.get('hold_reason') or (_not_ready_v1 and str(d.get('not_ready_reason') or '').strip())): no_reason.append(os.path.basename(p))
         else:
             ready+=1
             br=d.get('blocked_reason','')

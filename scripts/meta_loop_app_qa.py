@@ -110,10 +110,19 @@ def ticket_location(sig):
     return None, None
 
 
+def _app_file(app):
+    """261224-PROP885-QAGATE: 앱 이름 -> 실제 파일. files 선언이 비면 아무도 선점 못 한다."""
+    for name, _route, fname, _proj, _hours in APPS:
+        if name == app:
+            return fname
+    return "index.html"
+
+
 def make_ticket(app, project, defects, sig, shot, prio=2):
     tid = f"QA-{time.strftime('%y%m%d')}-{sig[:6]}"
     fname = f"auto_{tid}_메타루프자동검사_{app}.md"
     lines = "\n".join(f"- {d['kind']}: {d['detail']}" for d in defects)
+    app_file = _app_file(app)
     body = f"""---
 id: {tid}
 owner: "any"
@@ -122,6 +131,11 @@ status: 대기
 ready: true
 project: {project}
 title: [자동검사] {app} 고장 발견
+files: "{app_file}"
+target_file: "{app_file}"
+source: "meta_loop_app_qa"
+intake_sig: "meta_loop_app_qa"
+source_entry: meta_loop_app_qa
 ---
 
 # [자동검사] {app} 고장 발견
@@ -129,19 +143,53 @@ title: [자동검사] {app} 고장 발견
 메타루프 자동 앱 검사가 찾은 고장이에요. 같은 고장은 해시로 한 번만 발행돼요.
 meta-loop-qa:{sig}
 
+## 대상 파일
+- {app_file} (원본 조각 폴더가 있으면 그쪽에서 고쳐 빌드·배포)
+
+## 이미 조사된 경로
+- 자동검사 캡처: {shot or '없음'}
+
 ## 발견 내용
 {lines}
 
-## 고치는 규칙
+## 패치 자리
+- 위 발견 내용을 {app_file} 화면에서 재현한 뒤 해당 조각만 고친다.
+
+## 확인 명령
+- 고친 뒤 자동검사 재실행 결과 고장 0건과 캡처 경로를 증거로 남긴다.
+
+## 금지 경계
+- 다른 앱 파일과 공부앱은 건드리지 않는다. 기존 티켓 물리 삭제 금지(delete=0).
 - 작은 건 총괄팀이 바로 고치고 재캡처로 확인, 비용 크면 이 티켓으로 처리.
 - 모듈화 → 테스트페이지 → 검수 → 라이브. 눈검수 스킬 기준, 다크모드 대비 확인.
-- 완료 증거: 고친 뒤 자동검사 재실행 결과(고장 0건)와 캡처 경로.
-
-캡처: {shot or '없음'}
 """
     dest = QUEUE / "대기" / fname
     dest.write_text(body, encoding="utf-8")
     return tid
+
+
+def ticket_template_selftest():
+    """합성 티켓에 files·금지 경계·여섯 칸이 기본으로 들어가는지 시험한다(실제 큐 안 건드림)."""
+    import tempfile
+    global QUEUE
+    orig = QUEUE
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            QUEUE = Path(td)
+            (QUEUE / "대기").mkdir()
+            tid = make_ticket("교번앱", "교번앱", [{"kind": "합성", "detail": "시험"}], "selftest885", None)
+            made = list((QUEUE / "대기").glob("*.md"))
+            text = made[0].read_text(encoding="utf-8") if made else ""
+            checks = {
+                "files_shift": 'files: "shift.html"' in text,
+                "forbidden_section": "## 금지 경계" in text,
+                "six_sections": all(s in text for s in
+                    ("## 대상 파일", "## 이미 조사된 경로", "## 패치 자리", "## 확인 명령", "## 금지 경계")),
+                "unknown_app_fallback": _app_file("없는앱") == "index.html",
+            }
+            return {"ok": all(checks.values()), "tid": tid, **checks}
+    finally:
+        QUEUE = orig
 
 
 TASTE_DEFAULT = {
@@ -784,8 +832,8 @@ def write_status_json(rec, state, queue_only=False):
         if qsum:
             payload["queue"] = qsum
         STATUS_JSON.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-    except OSError:
-        pass
+    except OSError as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def main():
@@ -803,7 +851,12 @@ def main():
     ap.add_argument("--overall-budget", type=float, default=210.0, help="전체 실행 시간 예산(초, 기본 210)")
     ap.add_argument("--ignore-load", action="store_true", help="수동 시험용 부하 게이트 무시")
     ap.add_argument("--queue-only", action="store_true", help="제안함·보류 자동훑기만 실행")
+    ap.add_argument("--ticket-template-selftest", action="store_true", help="QA 티켓 양식 합성 시험")
     args = ap.parse_args()
+    if args.ticket_template_selftest:
+        res = ticket_template_selftest()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
     if args.auto and time.localtime().tm_hour == 23:
         args.full = True
     mode = "full" if args.full else "light"
@@ -1159,8 +1212,8 @@ def run_deep_probes():
             try:
                 if json.loads(p.read_text(encoding="utf-8")).get("open_until", 0) > _t.time():
                     cb_open.append(p.stem)
-            except Exception:
-                pass
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
     if cb_open:
         defects.append(f"hub_cb_open:{cb_open[:3]}")
     checks["hub_cb_open"] = len(cb_open)
@@ -1270,6 +1323,8 @@ def run_ui6_runtime_qa(base_url="http://127.0.0.1:8082", apps=("invest.html", "m
 # === /QA_UI6_V1 ===
 
 if __name__ == "__main__":
+    if "--ticket-template-selftest" in sys.argv:
+        sys.exit(main())
     sys.path.insert(0, os.path.expanduser("~/.hermes/shared/lib"))
     import receipt as _rcpt
     with _rcpt.receipt_guard("meta-loop-qa") as _st:

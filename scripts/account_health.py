@@ -64,8 +64,8 @@ def _load_unlocked(path: str = HEALTH_PATH) -> dict:
             d = json.load(f)
         if isinstance(d, dict) and isinstance(d.get("accounts"), dict):
             return d
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return {"updated_at": _now_iso(), "accounts": {}}
 
 
@@ -105,8 +105,8 @@ def _send_alert(line: str, account: str, state: str, source: str, dry_run: bool 
         )
         with urllib.request.urlopen(req, timeout=3) as resp:
             res["pickle_bridge"] = (200 <= resp.status < 300)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
         req2 = urllib.request.Request(
             NOTIFY_URL, data=line.encode("utf-8"),
@@ -114,8 +114,8 @@ def _send_alert(line: str, account: str, state: str, source: str, dry_run: bool 
         )
         with urllib.request.urlopen(req2, timeout=3) as resp2:
             res["jiwoo_alert"] = (200 <= resp2.status < 300)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return res
 
 

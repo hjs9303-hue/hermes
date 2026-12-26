@@ -197,6 +197,12 @@ def main():
                     help="1줄 합격 기준(DoD). 없으면 본문 추출·자동 부착(261220-COLLAB3)")
     sp.add_argument("--intent-type", dest="intent_type", default="",
                     help="티켓 의도 계약(refactor_shrink|bugfix|feature|infra|ops|docs|research)")
+    # 261226-티켓정찰딱지-1: add 정찰 딱지 5줄 선택 옵션 (롤백: TICKET_CTX5_V1=0)
+    sp.add_argument("--why", default="", help="배경 (왜 만드는지)")
+    sp.add_argument("--obsolete-when", dest="obsolete_when", default="", help="폐기조건")
+    sp.add_argument("--ttl-days", dest="ttl_days", default="14", help="유효기한(일, 기본 14)")
+    sp.add_argument("--tier", dest="ctx_tier", default="auto", choices=["fast", "bulk", "smart", "auto"], help="티어(fast|bulk|smart, 기본 auto)")
+    sp.add_argument("--rollback", dest="rollback", default="bak_2026-12 백업 복구", help="롤백 방법")
     sp = sub.add_parser("approve", help="대기 티켓을 상태 기반 승인으로 정리")
     sp.add_argument("--dry-run", action="store_true", dest="dry_run",
                     help="아무 파일도 고치지 않고 승인/차단 목록만 출력")
@@ -285,6 +291,26 @@ def main():
         say("[안내] 알 수 없는 옵션: --verify-level (CLI 옵션이 아니라 티켓 머리말 verify_level 필드로 적으세요)")
         return 2
     a = p.parse_args()
+    # 261226-P1-WORKERS-REGISTRY-SSOT: 일꾼 이름표 단일 정본(workers_registry.json) 별칭 번역기
+    #   --who/--to 의 옛 별칭·한글 표시명(keyring_20·피클3·뮤즈4)을 정본 일꾼 ID로 번역한다.
+    #   롤백: WORKERS_REGISTRY_V1=0
+    if os.environ.get("WORKERS_REGISTRY_V1", "1") != "0":
+        try:
+            from zr_modules.workers_registry import is_registered as _wreg, resolve_worker_id as _rwi
+            _who_raw = getattr(a, "who", None)
+            if _who_raw:
+                a.who = _rwi(_who_raw) or _who_raw
+                if not _wreg(a.who):
+                    # 미등록 일꾼 이름(폴더·임대가 이름을 새로 만들지 않게) — 기본은 경고, WORKERS_REGISTRY_STRICT=1 이면 차단
+                    say(f"[workers_registry] 미등록 일꾼 이름 '{_who_raw}' → '{a.who}' — state/workers_registry.json 에 없다")
+                    if os.environ.get("WORKERS_REGISTRY_STRICT", "0") == "1" and getattr(a, "cmd", "") in ("claim", "next"):
+                        say("WORKERS_REGISTRY_UNKNOWN: 미등록 일꾼 이름은 잡을 수 없습니다(WORKERS_REGISTRY_STRICT=1).")
+                        return 2
+            _to_raw = getattr(a, "to", None)
+            if _to_raw and _to_raw not in ("총괄팀", "실행팀", "지원팀"):
+                a.to = _rwi(_to_raw) or _to_raw
+        except Exception:
+            pass
     _fn = {"list": cmd_list, "next": cmd_next, "done": cmd_done,
            "block": cmd_block, "sync": cmd_sync, "add": cmd_add,
            "normalize": cmd_normalize, "cancel": cmd_cancel,
@@ -296,13 +322,37 @@ def main():
            "maint": cmd_maint, "quadrant": cmd_quadrant, "context": cmd_context,
            "pmerge": cmd_pmerge, "dbself": cmd_dbself,
            "autoheal": cmd_autoheal, "counts": cmd_counts}[a.cmd]
+    # 133탄 P0-4: 0토큰 지연 계측(200ms 이상·실패만 /dev/shm/hermes_latency.jsonl, HERMES_FAST_LATENCY_AUDIT=0 롤백)
+    try:
+        if _SCRIPT_DIR not in sys.path:
+            sys.path.insert(0, _SCRIPT_DIR)
+        from zr_modules import latency_meter as _lm
+    except Exception:
+        _lm = None
+    _board_opt = os.environ.get("BOARD_OPT_V1", "1") != "0"
+    _fine_locked_cmds = {"done", "claim", "next", "add", "recheck"}
     # 보드 락: 상태 변경이 겹치지 않게 디스패치 전체를 감싼다(개선안 1, 2026-12-14).
     # 261220-907: 읽기 전용(list)은 락 없이 즉시 반환한다.
+    # 261226-215 (BOARD_OPT_V1): done/claim/next/add/recheck 는 파일탐색·구문검사·완료게이트를
+    # 락 밖에서 수행하고 마지막 상태전환만 내부에서 짧게 잠근다(롤백: BOARD_OPT_V1=0).
     if a.cmd in _READ_ONLY_CMDS or (a.cmd == "context" and not getattr(a, "inject", False)):
-        return _fn(a)
-    try:
-        with _board_lock(a.cmd):
+        if _lm is None:
             return _fn(a)
+        with _lm.measure("queue_board", a.cmd):
+            return _fn(a)
+    try:
+        if _board_opt and a.cmd in _fine_locked_cmds:
+            if _lm is None:
+                return _fn(a)
+            with _lm.measure("queue_board", a.cmd):
+                return _fn(a)
+        if _lm is None:
+            with _board_lock(a.cmd):
+                return _fn(a)
+        with _lm.measure("queue_board_lock", a.cmd):
+            with _board_lock(a.cmd):
+                with _lm.measure("queue_board", a.cmd):
+                    return _fn(a)
     except BoardBusy:
         if a.cmd == "done":
             try:

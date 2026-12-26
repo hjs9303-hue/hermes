@@ -30,6 +30,14 @@ HERMES_HOME = (
 TELEGRAM_ALERT = HERMES_HOME / "scripts" / "send_telegram_alert.py"
 LANGUAGE_FILTER = HERMES_HOME / "governance/scripts/language_output_filter.py"
 
+# 261226-1445: scripts.* 절대 import 안전 부트스트랩
+# 호출자 cwd/sys.path에 따라 `from scripts.delivery_contract import ...`(222행),
+# `from scripts.execution_ledger import ...`(277행), `from scripts.send_telegram_alert import ...`(35행)가
+# ModuleNotFoundError: No module named 'scripts' 로 실패하던 문제의 근본 복구.
+# HERMES_HOME(= scripts 패키지의 부모, scripts/__init__.py 존재)을 sys.path에 보장한다.
+if str(HERMES_HOME) not in sys.path:
+    sys.path.insert(0, str(HERMES_HOME))
+
 # 정본 발송기 직접 사용
 try:
     from scripts.send_telegram_alert import load_token, direct_send, direct_send_file  # type: ignore

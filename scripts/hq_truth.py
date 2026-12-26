@@ -7,9 +7,19 @@ import sys
 import time
 import re, glob, json, subprocess, datetime
 
-HOME = os.path.expanduser('~')
+import pathlib
+
+def _resolve_home() -> pathlib.Path:
+    h = pathlib.Path.home()
+    if (h / '.hermes/resources/secrets/telegram/bots').exists() and (h / '.hermes/state/queue.db').exists():
+        return h
+    fb = pathlib.Path('/home/fred9303')
+    return fb if (fb / '.hermes/state/queue.db').exists() else h
+
+HOME = str(_resolve_home())
 SHARE = '/mnt/nas_10tb/hermes/04_에이전트_협업/공유'
-Q = os.path.join(SHARE, '백로그_큐')
+Q = os.path.join(HOME, '.hermes/local_queue/백로그_큐')
+QUEUE_DB = os.path.join(HOME, '.hermes/state/queue.db')
 MAP_OUT = os.path.join(SHARE, '00_시스템_지도_마스터.md')
 
 # 주제: 정본 하나 + 생성물/사본들 (사람이 채우는 표는 이 다섯 줄이 전부다)
@@ -32,11 +42,10 @@ CANON = {
         'copies': ['~/.hermes/registry/secrets/'],
     },
     '큐 상태': {
-        # 261225: ~/.hermes/hq/queue.db 는 없는 옛 자리 → queue_board.py 가 읽고 쓰는 실제 정본
-        'canonical': '~/.hermes/state/queue.db',
-        'kind': 'db',
-        'desc': '도구 /home/fred9303/.hermes/scripts/queue_board.py · 폴더가 상태 정본, 이 db 는 조회 거울',
-        'copies': ['/home/fred9303/.hermes/local_queue/백로그_큐/대기/'],
+        'canonical': '~/.hermes/local_queue/백로그_큐/',
+        'kind': '폴더+거울',
+        'desc': '정본=작업판 폴더 · 조회거울=~/.hermes/state/queue.db (집계는 qdb_query.counts_all() 한곳, 어긋나면 폴더 믿고 거울 재동기화)',
+        'copies': ['~/.hermes/state/queue.db'],
     },
     '완료 색인': {
         'canonical': os.path.join(SHARE, '완료색인/', '완료색인.json'),
@@ -61,6 +70,10 @@ CANON = {
 
 
 def expand(p):
+    if p.startswith('~/'):
+        return os.path.join(HOME, p[2:])
+    if p == '~':
+        return HOME
     return os.path.expanduser(p) if p.startswith('~') else p
 
 
@@ -76,16 +89,25 @@ def fmt(ts):
 
 
 def count_md(folder):
-    return len([f for f in glob.glob(os.path.join(folder, '*.md')) if '.bak' not in f])
+    total = 0
+    skip = {'_아카이브', '아카이브', '_백업', '.claim_locks', '__pycache__'}
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in skip and not d.startswith('.')]
+        total += sum(1 for f in files if f.endswith('.md') and '.bak' not in f and not f.startswith('.'))
+    return total
 
 
 def db_count():
     try:
-        out = subprocess.run(['python3', os.path.join(HOME, '.hermes/scripts/hq.py'), 'health'],
-                             capture_output=True, text=True, timeout=40).stdout
-        import re
-        m = re.search(r'대기\s*(\d+)', out)
-        return int(m.group(1)) if m else None
+        import sqlite3
+        if not os.path.exists(QUEUE_DB):
+            return None
+        con = sqlite3.connect(f'file:{QUEUE_DB}?mode=ro', uri=True, timeout=3)
+        try:
+            row = con.execute("SELECT count(*) FROM tickets WHERE status='대기'").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            con.close()
     except Exception:
         return None
 
@@ -93,120 +115,47 @@ def db_count():
 
 
 def _store_drift_once():
-    """저장소(state.db)와 md 폴더의 상태가 어긋난 티켓을 센다. 2026-12-13 파일럿."""
-    Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
-    SRC = Q + '/제안함/복리구조-시제품'
+    """정본 폴더(대기·진행중·보류)와 조회 거울(queue.db)의 상태가 어긋난 티켓을 센다."""
+    import sqlite3
+    qroot = pathlib.Path(Q)
+    if not os.path.exists(QUEUE_DB):
+        return ['거울 DB 없음: %s' % QUEUE_DB], 0
+    skip = {'_아카이브', '아카이브', '_백업', '.claim_locks', '__pycache__'}
+    md_map = {}
+    for folder in ('대기', '진행중', '보류'):
+        sub = qroot / folder
+        if not sub.exists():
+            continue
+        for root, dirs, files in os.walk(sub):
+            dirs[:] = [d for d in dirs if d not in skip and not d.startswith('.')]
+            for fn in files:
+                if fn.endswith('.md') and '.bak' not in fn and not fn.startswith('.'):
+                    rel = str((pathlib.Path(root) / fn).relative_to(qroot))
+                    md_map[rel] = folder
     try:
-        import sys
-        if SRC not in sys.path:
-            sys.path.insert(0, SRC)
-        from state_store import StateStore
-        st = StateStore(os.path.expanduser('~/.hermes/hq/state.db'))
+        con = sqlite3.connect(f'file:{QUEUE_DB}?mode=ro', uri=True, timeout=3)
+        try:
+            db_map = {
+                str(r[0]): str(r[1])
+                for r in con.execute("SELECT filename, status FROM tickets WHERE status IN ('대기','진행중','보류')")
+            }
+        finally:
+            con.close()
     except Exception as e:
-        return ['저장소를 열 수 없음: %s' % str(e)[:60]], 0
-    MAP = {'대기': '대기', '진행중': '진행', '보류': '보류'}
-    md = {}
-    for folder, state in MAP.items():
-        for f in glob.glob(os.path.join(Q, folder, '**', '*.md'), recursive=True):
-            b = os.path.basename(f)
-            if '.bak' in b:
-                continue
-            # 2026-12-13 피클4: 파일 이름을 잘라 id 를 만들면 auto_lyr_…·auto_chain_… 이
-            # 'auto_lyr'·'auto_chain' 으로 뭉개져 저장소에 없는 것처럼 보였다(어긋남 4건의 정체).
-            # 티켓이 스스로 적은 id 를 먼저 믿는다.
-            tid = ''
-            try:
-                head = open(f, encoding='utf-8', errors='replace').read(600)
-                m = re.search(r'^id:\s*"?([A-Za-z0-9_\-]+)"?\s*$', head, re.M)
-                if m:
-                    tid = m.group(1)
-            except Exception:
-                tid = ''
-            if not tid:
-                # 파일 이름에서 뽑을 때도 한 번에: auto_lyr_·auto_chain_ 접두어를 붙여 자르지 않는다.
-                if b.startswith(('auto_lyr_', 'auto_chain_')):
-                    # 2026-12-13 피클4: 가사·연쇄 티켓은 id 줄에 한글 제목이 섞여 정규식이 못 읽는다.
-                    # 이때만 이름 전체(stem)를 id 로 쓴다 — 저장소 기록도 같은 규칙을 쓴다.
-                    tid = b[:-3]
-                m2 = None if tid else re.match(r'^(auto_\d{6}-\d+|\d{6}-\d+)', b)
-                if m2:
-                    tid = m2.group(1)
-                elif not tid:
-                    tid = b.split('_')[0]
-                    if tid == 'auto':
-                        tid = 'auto_' + b.split('_')[1]
-            md[tid] = state
-    bad = []
-    # 2026-12-15 피클4: 가짜 완료로 되돌아온 재작업 티켓은 md 가 열려 있어도
-    # 저장소는 '완료'로 닫혀 있다(저장소가 완료→대기 되돌림을 허용하지 않는다).
-    # 이건 어긋남이 아니라 설계된 예외라 따로 세고 issues 에는 넣지 않는다.
-    rework_ids = set()
-    try:
-        for _sub in ('대기', '진행중'):
-            for _f in glob.glob(os.path.join(Q, _sub, '*.md')):
-                if '.bak' in _f:
-                    continue
-                _head = open(_f, encoding='utf-8', errors='ignore').read(1200)
-                if 'rework_from:' in _head or 'rework_count:' in _head:
-                    _m = re.search(r'(\d{6}-\d+)', os.path.basename(_f))
-                    rework_ids.add(_m.group(1) if _m else os.path.basename(_f)[:-3])
-    except Exception:
-        rework_ids = set()
-    rework_skipped = []
-    # 2026-12-15: 같은 id 의 md 가 완료/취소 폴더에도 있으면, 열린 폴더의 것은
-    # '옮기다 남은 사본'이다. 상태 어긋남과 섞으면 진짜 문제를 가리므로 따로 센다.
-    dup_ids = set()
-    try:
-        for _sub in ('완료', '취소'):
-            for _f in glob.glob(os.path.join(Q, _sub, '*.md')):
-                if '.bak' in _f:
-                    continue
-                _m = re.search(r'(\d{6}-\d+)', os.path.basename(_f))
-                if _m:
-                    dup_ids.add(_m.group(1))
-    except Exception:
-        dup_ids = set()
-    dup_skipped = []
-    # 2026-12-13 피클4: 저장소 행의 id 도 같은 규칙으로 정규화해 맞춘다.
-    # 'auto_261213-132' 와 '261213-132' 를 다른 티켓으로 세면 없는 문제가 생긴다.
-    def _norm(x):
-        m = re.search(r'(\d{6}-\d+)', str(x or ''))
-        return m.group(1) if m else str(x or '').strip()
+        return ['거울 DB를 열 수 없음: %s' % str(e)[:60]], len(md_map)
 
-    by_norm = {}
-    try:
-        for _row in st.list_all() if hasattr(st, 'list_all') else []:
-            by_norm[_norm(_row.get('id'))] = _row
-    except Exception:
-        by_norm = {}
-    for tid, state in md.items():
-        row = None
-        cand_norm = _norm(tid)
-        if by_norm:
-            row = by_norm.get(cand_norm) or by_norm.get(_norm(tid.replace('auto_', '')))
-        if row is None:
-            for cand in (tid, tid.replace('auto_', ''), tid.replace('auto_261213-', ''), tid.replace('auto_261212-', '')):
-                try:
-                    row = st.get(cand)
-                except Exception:
-                    row = None
-                if row is not None:
-                    break
-        if row is None:
-            bad.append('%s: md=%s, 저장소에 없음' % (tid, state))
-            continue
-        if _norm(tid) in dup_ids:
-            dup_skipped.append(tid)
-            continue
-        if row.get('state') != state:
-            if row.get('state') in ('완료', '반납') and _norm(tid) in rework_ids:
-                rework_skipped.append(tid)
-                continue
-            bad.append('%s: md=%s vs 저장소=%s' % (tid, state, row.get('state')))
+    bad = []
+    for rel in sorted(set(md_map) - set(db_map)):
+        bad.append(f'{rel}: 폴더={md_map[rel]}, 거울(queue.db)에 없음')
+    for rel in sorted(set(db_map) - set(md_map)):
+        bad.append(f'{rel}: 거울={db_map[rel]}, 폴더에 없음')
+    for rel in sorted(set(md_map) & set(db_map)):
+        if md_map[rel] != db_map[rel]:
+            bad.append(f'{rel}: 폴더={md_map[rel]} vs 거울={db_map[rel]}')
     global _REWORK_SKIPPED, _DUP_SKIPPED
-    _REWORK_SKIPPED = rework_skipped
-    _DUP_SKIPPED = dup_skipped
-    return bad, len(md)
+    _REWORK_SKIPPED = []
+    _DUP_SKIPPED = []
+    return bad, len(md_map)
 
 
 def main():
@@ -263,6 +212,8 @@ def main():
 
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
     L = ['# 정본 지도 (2026-12-13)\n',
+         '> 단일 판정: 상태 정본은 작업판 폴더(`~/.hermes/local_queue/백로그_큐`), 조회 거울은 `queue.db`(`~/.hermes/state/queue.db`). '
+         '공지·대시보드 숫자는 `qdb_query.counts_all()` 한곳만 읽고, 폴더와 거울이 어긋나면 폴더를 믿고 거울을 다시 맞춘다.\n',
          f'> 정본은 하나, 나머지는 생성물이나 사본입니다. 두 벌이 생기면 진실이 둘이 됩니다. '
          f'이 표는 `hq_truth.py`가 검사하고, 마지막 확인 {now}\n',
          '| 주제 | 종류 | 정본 | 있음 | 설명 | 사본·생성물 |',

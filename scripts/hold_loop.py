@@ -427,8 +427,8 @@ def main():
                 if open(DAILY_STAMP, encoding='utf-8').read().strip() == iso():
                     print(json.dumps(dict(m, skipped='오늘 이미 돌았음'), ensure_ascii=False))
                     return 0
-            except OSError:
-                pass
+            except OSError as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
         apply_ = True
 
     plan = []
@@ -481,21 +481,21 @@ def main():
             with open(HIST, 'a', encoding='utf-8') as f:
                 f.write(json.dumps({'at': datetime.datetime.now().isoformat(timespec='seconds'),
                                     'metrics': m, 'done': done}, ensure_ascii=False) + '\n')
-        except OSError:
-            pass
+        except OSError as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         if a.daily:
             try:
                 os.makedirs(os.path.dirname(DAILY_STAMP), exist_ok=True)
                 open(DAILY_STAMP, 'w', encoding='utf-8').write(iso())
-            except OSError:
-                pass
+            except OSError as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     out = dict(m, dry_run=not apply_, planned=len(plan), done=done)
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         json.dump(out, open(STATE, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
-    except OSError:
-        pass
+    except OSError as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

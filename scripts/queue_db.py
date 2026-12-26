@@ -12,18 +12,117 @@
 - dedupe-events: 2초 이내 동일 (kind,ticket_id,detail) 중복을
   events_dup_archive 로 옮기고 원본에서 지운다(삭제 아님, 아카이브).
 """
-import argparse, json, os, re, sqlite3, sys, time
+import argparse, datetime, json, os, re, sqlite3, sys, time
 from pathlib import Path
 
+# 261226-5YR-WORKER-DAEMON-STATE-TTL: queue.db 날짜 포맷 단일 해석기
+#   updated_at=REAL(epoch 초) · lease_until/resume_after=혼재('YYYY-MM-DD' · 'YYYY-MM-DD HH:MM' · ISO-8601)
+#   → parse_db_ts() 하나로 초 통일, to_iso() 로 ISO-8601(+09:00) 표기 통일.
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def parse_db_ts(v):
+    """queue.db 날짜 칸(REAL epoch·ISO-8601·'YYYY-MM-DD HH:MM'·'YYYY-MM-DD') → epoch 초(실패 None)."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        f = float(v)
+        return f / 1000.0 if f > 1e12 else f
+    s = str(v).strip().strip('"').strip("'")
+    if not s:
+        return None
+    try:
+        f = float(s)
+        return f / 1000.0 if f > 1e12 else f
+    except ValueError:
+        pass
+    s2 = s.replace("Z", "+00:00")
+    if len(s2) == 10:
+        s2 = s2 + "T00:00:00"
+    elif len(s2) >= 16 and s2[10] == " ":
+        s2 = s2[:10] + "T" + s2[11:]
+    try:
+        dt = datetime.datetime.fromisoformat(s2)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=KST)
+    return dt.timestamp()
+
+
+def to_iso(v):
+    """queue.db 날짜 값을 ISO-8601(+09:00) 문자열로. 빈값/해석불가는 ''."""
+    ts = parse_db_ts(v)
+    if ts is None:
+        return ""
+    return datetime.datetime.fromtimestamp(ts, KST).isoformat(timespec="seconds")
+
+
+def normalize_ticket_dates(db=None, apply=False):
+    """tickets 날짜 칸 포맷 정리: updated_at(REAL 보장) · lease_until·resume_after → ISO-8601(+09:00)."""
+    con = connect(db or DB_PATH)
+    fixed = {"updated_at": 0, "resume_after": 0, "lease_until": 0, "unparsable": 0, "rows": 0}
+    try:
+        rows = con.execute("SELECT filename, updated_at, lease_until, resume_after FROM tickets").fetchall()
+        fixed["rows"] = len(rows)
+        for fn, upd, lu, ra in rows:
+            new_upd = parse_db_ts(upd)
+            if new_upd is not None and not isinstance(upd, (int, float)):
+                fixed["updated_at"] += 1
+            new_lu = lu
+            if str(lu or "").strip():
+                t = to_iso(lu)
+                if not t:
+                    fixed["unparsable"] += 1
+                elif t != lu:
+                    new_lu = t
+                    fixed["lease_until"] += 1
+            new_ra = ra
+            if str(ra or "").strip():
+                t = to_iso(ra)
+                if not t:
+                    fixed["unparsable"] += 1
+                elif t != ra:
+                    new_ra = t
+                    fixed["resume_after"] += 1
+            changed = new_lu != lu or new_ra != ra or (new_upd is not None and new_upd != upd)
+            if apply and changed:
+                con.execute("UPDATE tickets SET updated_at=?, lease_until=?, resume_after=? WHERE filename=?",
+                            (new_upd if new_upd is not None else upd, new_lu, new_ra, fn))
+        if apply:
+            con.commit()
+    finally:
+        con.close()
+    return fixed
+
+
 HOME = Path.home()
-DB_PATH = Path(os.environ.get("QUEUE_DB_PATH") or (HOME / ".hermes/state/queue.db"))
-_LOCAL = HOME / ".hermes/local_queue/백로그_큐"
+HERMES_HOME = Path(os.environ.get("HERMES_HOME") or (HOME / ".hermes"))  # 261224-FOLDERVIEW1 1단계: 격리 HOME 워커 경로 이탈 방지
+DB_PATH = Path(os.environ.get("QUEUE_DB_PATH") or (HERMES_HOME / "state/queue.db"))
+_LOCAL = HERMES_HOME / "local_queue/백로그_큐"
 _NAS = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 DEFAULT_ROOT = _LOCAL if _LOCAL.exists() else _NAS
 FOLDERS = ["대기", "보조", "보류", "완료", "제안함", "취소"]  # 261219-270: 보조(선작업 레인)도 원장에
 
 
+def sqlite_tune_on():
+    """261226 133탄 심화2탄: SQLite PRAGMA 딥튜닝 스위치 (HERMES_SQLITE_TUNE=0 → 1초 롤백)."""
+    return os.environ.get("HERMES_SQLITE_TUNE", "1") != "0"
+
+
 def _ensure(con):
+    # 261226 133탄 심화2탄: 스키마가 이미 있는 DB 는 DDL 9개를 건너뛴다(O(1) connect).
+    try:
+        tbl = con.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
+            "('tickets','events','ghost_archive','events_dup_archive')").fetchone()[0]
+        idx = con.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN "
+            "('idx_tickets_status','idx_tickets_id','idx_events_kind_tid_detail')").fetchone()[0]
+        if tbl == 4 and idx == 3:
+            return
+    except Exception:
+        pass
     con.execute("""CREATE TABLE IF NOT EXISTS tickets(
         filename TEXT PRIMARY KEY, id TEXT, folder TEXT, status TEXT,
         owner TEXT, claimed_by TEXT, priority TEXT, title TEXT,
@@ -50,9 +149,64 @@ def connect(db=DB_PATH):
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA busy_timeout=15000")
+    if sqlite_tune_on():  # 261226 133탄 심화2탄: 연결당 PRAGMA 딥튜닝 (HERMES_SQLITE_TUNE=0 1초 롤백)
+        try:
+            con.execute("PRAGMA cache_size=-32768")
+            con.execute("PRAGMA temp_store=MEMORY")
+            con.execute("PRAGMA mmap_size=134217728")
+            con.execute("PRAGMA wal_autocheckpoint=1000")
+        except Exception:
+            pass
     _ensure(con)
     con.commit()
     return con
+
+
+def batch_write_tickets(rows, db=DB_PATH, chunk_size=500):
+    """261226 133탄 심화2탄: tickets 행 목록을 배치 트랜잭션(executemany)으로 반영.
+    HERMES_SQLITE_TUNE=0 이면 예전처럼 행마다 단건 commit 경로."""
+    con = connect(db)
+    try:
+        rows = list(rows)
+        if not sqlite_tune_on():
+            for r in rows:
+                con.execute("INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", r)
+                con.commit()
+            return len(rows)
+        total = 0
+        for i in range(0, len(rows), chunk_size):
+            chunk = rows[i:i + chunk_size]
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                con.executemany(
+                    "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", chunk)
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+            total += len(chunk)
+        return total
+    finally:
+        con.close()
+
+
+def safe_wal_checkpoint(db=DB_PATH, threshold_bytes=16 * 1024 * 1024, force=False):
+    """261226 133탄 심화2탄: WAL 이 16MB 이상일 때만 PASSIVE 체크포인트(15분 유휴 훅에서 호출)."""
+    wal = Path(str(db) + "-wal")
+    before = wal.stat().st_size if wal.exists() else 0
+    if not force and before < threshold_bytes:
+        return {"ran": False, "reason": "below_threshold", "wal_bytes": before}
+    con = sqlite3.connect(str(db), timeout=15)
+    try:
+        mode = "TRUNCATE" if force else "PASSIVE"
+        row = con.execute("PRAGMA wal_checkpoint(%s)" % mode).fetchone()
+        busy, log_frames, checkpointed = (row[0], row[1], row[2]) if row else (-1, -1, -1)
+    finally:
+        con.close()
+    after = wal.stat().st_size if wal.exists() else 0
+    return {"ran": True, "mode": "TRUNCATE" if force else "PASSIVE", "busy": busy,
+            "log_frames": log_frames, "checkpointed": checkpointed,
+            "wal_bytes_before": before, "wal_bytes_after": after}
 
 
 _FM_KNOWN = ("id", "title", "status", "owner", "priority", "prio", "created", "stage")
@@ -176,7 +330,8 @@ def _row(folder, status, holder, p, m, id_override=""):
             m.get("claimed_by", "") or (holder if folder == "진행중" else ""),
             m.get("priority", "") or m.get("prio", ""),
             m.get("title", ""), m.get("stage", ""), m.get("tier", ""),
-            m.get("lease_until", ""), m.get("resume_after", ""), mt)
+            to_iso(m.get("lease_until", "")) or m.get("lease_until", ""),
+            to_iso(m.get("resume_after", "")) or m.get("resume_after", ""), mt)
 
 
 
@@ -516,7 +671,8 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                    meta.get("owner", ""), meta.get("claimed_by", "") or holder,
                    meta.get("priority", "") or meta.get("prio", ""),
                    meta.get("title", ""), meta.get("stage", ""), meta.get("tier", ""),
-                   meta.get("lease_until", ""), meta.get("resume_after", ""),
+                   to_iso(meta.get("lease_until", "")) or meta.get("lease_until", ""),
+                   to_iso(meta.get("resume_after", "")) or meta.get("resume_after", ""),
                    time.time())
             cur = con.execute(
                 "SELECT filename,id,folder,status,owner,claimed_by,title "
@@ -686,7 +842,7 @@ def counts(db=DB_PATH):
 # 불일치가 수십 건 쌓여 폴더 보기 전환 조건(연속 0)을 영원히 못 채운다.
 # guard 는 2분 cron 으로: 감지 → 행 단위 자동 대조(전량 sync 아님) →
 # 이력 jsonl 적재. before==0 연속 횟수가 폴더 보기 전환의 판정 근거다.
-GUARD_HISTORY = HOME / ".hermes/state/queue_bypass_history.jsonl"
+GUARD_HISTORY = HERMES_HOME / "state/queue_bypass_history.jsonl"
 GUARD_RECENT_SEC = 10.0  # 전이 진행 중(_transition_move 중간) 행은 건드리지 않음
 GUARD_SETTLE_SEC = float(os.environ.get("QUEUE_GUARD_SETTLE_SEC", "3.0"))
 
@@ -743,8 +899,8 @@ def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
                 "SELECT filename FROM tickets WHERE updated_at>=?",
                 (now - GUARD_RECENT_SEC,))}
             con.close()
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         for rel in missing + changed:
             fp = root / rel
             try:
@@ -795,15 +951,15 @@ def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
             Path(history).parent.mkdir(parents=True, exist_ok=True)
             with open(history, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(out, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return out
 
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events", "guard", "autodep", "selftest-event-idem"])
+    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events", "guard", "autodep", "normalize-dates", "selftest-event-idem"])
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
     ap.add_argument("--db", default=str(DB_PATH))
     ap.add_argument("--apply", action="store_true",
@@ -818,6 +974,9 @@ def main():
             return 0 if result["after"] == 0 else 1
         if a.cmd == "autodep":
             print(json.dumps(autodep(Path(a.root), dry_run=a.dry_run), ensure_ascii=False))
+            return 0
+        if a.cmd == "normalize-dates":
+            print(json.dumps(normalize_ticket_dates(Path(a.db), apply=bool(a.apply)), ensure_ascii=False))
             return 0
         if a.cmd == "selftest-event-idem":
             return 0 if selftest_event_idem() else 1

@@ -21,6 +21,7 @@ import sqlite3
 import sys
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -157,6 +158,31 @@ def _meili_search(index: str, q: str, limit: int = 8) -> list[dict]:
         return []
 
 
+def _meili_search_batch(queries: list[tuple[str, str, int]]) -> list[list[dict]]:
+    if os.getenv("HERMES_NAS_SEARCH_MULTI", "1") != "0":
+        body = {"queries": [
+            {"indexUid": index, "q": query, "limit": limit}
+            for index, query, limit in queries
+        ]}
+        request = urllib.request.Request(
+            f"{MEILI_URL}/multi-search",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=_meili_headers(),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=1.0) as response:
+                results = json.load(response)["results"]
+            if len(results) == len(queries) and all(
+                result.get("indexUid") == index and isinstance(result.get("hits"), list)
+                for result, (index, _, _) in zip(results, queries)
+            ):
+                return [result["hits"] for result in results]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return [_meili_search(index, query, limit) for index, query, limit in queries]
+
+
 def tokenize(text: str) -> list[str]:
     tokens = re.findall(r"[가-힣]{2,}|[A-Za-z0-9][A-Za-z0-9_\-]{1,}", text or "")
     out: list[str] = []
@@ -197,6 +223,40 @@ def _bigrams(text: str) -> set[str]:
     return {clean[i : i + 2] for i in range(len(clean) - 1)}
 
 
+
+def resolve_ticket_ref(hit: dict) -> dict | None:
+    """Resolve only indexed ticket metadata against local canonical queue mirror.
+    Does not grant generic file-reading permission or read ticket contents.
+    """
+    import os, sqlite3, datetime
+    if os.getenv("NAS_LIB_TICKET_REF_V1", "0") != "1":
+        return None
+    tid=str(hit.get("id") or "").strip()
+    raw=str(hit.get("path") or "").strip()
+    rel=Path(raw)
+    lanes={"대기","진행중","완료","보류"}
+    if not tid or len(tid)>128 or not raw or rel.is_absolute() or ".." in rel.parts or "\\" in raw or rel.suffix.lower()!=".md" or not rel.parts or rel.parts[0] not in lanes:
+        return None
+    root=HERMES_ROOT/"local_queue/백로그_큐"
+    db=HERMES_ROOT/"state/queue.db"
+    try:
+        con=sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=0.05)
+        try:
+            con.execute("PRAGMA query_only=ON")
+            row=con.execute("SELECT filename,folder,status,updated_at FROM tickets WHERE id=? LIMIT 1",(tid,)).fetchone()
+        finally:con.close()
+        if not row or row[0]!=rel.as_posix() or row[1]!=rel.parts[0] or row[2] not in lanes or row[2]!=row[1]:
+            return None
+        cand=root/rel
+        fp=cand.resolve()
+        fp.relative_to(root.resolve())
+        if cand.is_symlink() or not fp.is_file():return None
+        at=datetime.datetime.fromtimestamp(fp.stat().st_mtime,datetime.timezone.utc).isoformat()
+        return {"id":tid,"path":str(rel),"status":row[2],"source":"state/queue.db + local canonical file metadata",
+                "mtime":at,"passage_available":False,"verified_completion":False}
+    except (OSError,ValueError,sqlite3.Error):
+        return None
+
 def _resolve_hit_path(index: str, hit: dict) -> Path | None:
     raw = str(hit.get("path") or "").strip()
     if not raw:
@@ -219,18 +279,34 @@ def _sqlite_candidates(tokens: list[str], limit: int = 8) -> list[tuple[str, Pat
         return []
     out: list[tuple[str, Path]] = []
     try:
-        con = sqlite3.connect(f"file:{NAS_INDEX_DB}?mode=ro", uri=True, timeout=2.0)
-        clauses = " OR ".join(["name LIKE ?"] * min(len(tokens), 4))
-        params = [f"%{t}%" for t in tokens[:4]] + [limit * 2]
-        cur = con.execute(
-            f"SELECT path, name FROM files WHERE ({clauses}) AND (name LIKE '%.md' OR name LIKE '%.txt') ORDER BY mtime DESC LIMIT ?",
-            params,
-        )
-        for p_str, _name in cur.fetchall():
+        with closing(sqlite3.connect(f"file:{NAS_INDEX_DB}?mode=ro", uri=True, timeout=2.0)) as con:
+            clauses = " OR ".join(["name LIKE ?"] * min(len(tokens), 4))
+            where = f"({clauses}) AND (name LIKE '%.md' OR name LIKE '%.txt')"
+            params = [f"%{t}%" for t in tokens[:4]] + [limit * 2]
+            if os.getenv("HERMES_NAS_SEARCH_BOUNDED_LOOKUP", "1") == "0":
+                rows = con.execute(
+                    f"SELECT path, name FROM files WHERE {where} ORDER BY mtime DESC LIMIT ?", params
+                ).fetchall()
+            else:
+                # Keep both reads on one snapshot while the indexer is updating the database.
+                con.execute("BEGIN")
+                rows = con.execute(
+                    "SELECT path, name FROM files WHERE mtime >= "
+                    "(SELECT mtime FROM files ORDER BY mtime DESC LIMIT 1 OFFSET 4095) "
+                    f"AND {where} ORDER BY mtime DESC, rowid DESC LIMIT ?",
+                    params,
+                ).fetchall()
+                if len(rows) < limit * 2:
+                    # For sparse matches, a sequential scan avoids random reads across the mtime index.
+                    rows = con.execute(
+                        f"SELECT path, name FROM files NOT INDEXED WHERE {where} "
+                        "ORDER BY mtime DESC, rowid DESC LIMIT ?",
+                        params,
+                    ).fetchall()
+        for p_str, _ in rows:
             fp = resolve_safe_read_path(p_str)
             if fp:
                 out.append(("nas_files", fp))
-        con.close()
     except Exception:
         pass
     return out[:limit]
@@ -345,12 +421,20 @@ def hybrid_search(query: str, limit: int = 8, include_tickets: bool = True) -> d
         indexes.append("tickets")
 
     candidates: dict[str, tuple[str, Path, str]] = {}
+    ticket_refs = {}
 
-    for idx in indexes:
-        hits = _meili_search(idx, q, limit=6)
-        if sem_q and sem_q != q:
-            hits.extend(_meili_search(idx, sem_q, limit=5))
-        for h in hits:
+    variants = [(q, 6)]
+    if sem_q and sem_q != q:
+        variants.append((sem_q, 5))
+    queries = [(idx, term, size) for idx in indexes for term, size in variants]
+    batch_hits = _meili_search_batch(queries)
+    for idx, offset in zip(indexes, range(0, len(queries), len(variants))):
+        hits = batch_hits[offset:offset + len(variants)]
+        for h in (hit for group in hits for hit in group):
+            if idx == "tickets" and os.getenv("NAS_LIB_TICKET_REF_V1", "0") == "1":
+                ref=resolve_ticket_ref(h)
+                if ref and len(ticket_refs)<limit:ticket_refs[ref["id"]]=ref
+                continue
             fp = _resolve_hit_path(idx, h)
             if not fp:
                 continue
@@ -422,6 +506,7 @@ def hybrid_search(query: str, limit: int = 8, include_tickets: bool = True) -> d
         "expanded_terms": exp_tokens[:8],
         "count": len(final_results),
         "results": final_results,
+        **({"ticket_refs":list(ticket_refs.values())} if os.getenv("NAS_LIB_TICKET_REF_V1", "0")=="1" else {}),
     }
 
 

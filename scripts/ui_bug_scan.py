@@ -16,6 +16,11 @@ from playwright.sync_api import sync_playwright
 BASE = "http://127.0.0.1:8082"
 DEFAULT_APPS = ("/", "collab", "invest.html", "music.html", "study.html", "shift.html", "watch")
 PUBLIC_APPS = ("music.html", "shift.html", "study.html", "watch")
+_HERMES_HOME = Path(os.environ.get("HOME", "/home/fred9303")) / ".hermes"
+if not (_HERMES_HOME / "state").exists():
+    _HERMES_HOME = Path("/home/fred9303/.hermes")
+APPQA1_STATE = _HERMES_HOME / "state" / "appqa_appqa1.json"
+APPQA4_STATE = _HERMES_HOME / "state" / "appqa_appqa4.json"
 
 COMMON_JS = r"""() => {
   const vw = window.innerWidth, vh = window.innerHeight, sw = document.documentElement.scrollWidth;
@@ -296,11 +301,24 @@ APP_CHECKS = {
         });
       });
 
+      const dirtyTagRe = /(?:official\s*(?:music\s*)?video|가수확인필요|수트댄스|suit\s*dance|performance|퍼포먼스|예매\s*관심|관심\s*속|케이팝\s*트렌드|kpop\s*trend|하이라이트|한도초과|직캠|fancam|티저|teaser|속보|화제|근황|실시간\s*검색|검색어\s*순위|모아보기|몰아보기|됐다며|비주얼\s*쇼크|관심도)/i;
+      let dirtyTitleTags = 0;
+      document.querySelectorAll('#view .row .title, #view .rk-row .title, #view .row .sub, #fTitle, .mini-title').forEach(el => {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        if (dirtyTagRe.test(el.innerText || '')) dirtyTitleTags++;
+      });
+      const activeTitleEl = document.querySelector('#fTitle, .mini-title');
+      const activeTitle = activeTitleEl ? (activeTitleEl.innerText || '').trim() : '';
+      const playerSyncOk = (!activeTitle || activeTitle === '-') ? !badLyrics : (!badLyrics && !/undefined|null/i.test(activeTitle));
+
       return {
         total_imgs: imgs.length,
         broken_album_imgs: brokenImgs,
         bad_img_src: missingAltSrc,
         bad_lyrics_err: badLyrics,
+        dirty_title_tags_cnt: dirtyTitleTags,
+        player_sync_ok: playerSyncOk,
         cover_total: checkThumbs.length,
         missing_cover_cnt: missingCovers,
         missing_cover_ratio: coverRatio,
@@ -314,7 +332,18 @@ APP_CHECKS = {
       const hasPlainCard = !!document.querySelector('#plain-4pillar-card, .plain-4pillar, [id*="plain"]');
       const zeroBuy = /0\.00\s*[→\-]\s*매수/.test(txt);
       const nanCount = (txt.match(/\bNaN\b/g) || []).length;
-      return { has_top_card: hasPlainCard || txt.includes('오늘 10초 요약'), zero_buy_bug: zeroBuy, nan_count: nanCount };
+      const mCnt = txt.match(/오늘 10초 요약[^\n]*?(\d+)\s*종목/);
+      const mDate = txt.match(/오늘 10초 요약[^\n]*?\((\d{4}-\d{2}-\d{2})\)/);
+      const summaryTickerCnt = mCnt ? parseInt(mCnt[1], 10) : 0;
+      const freshnessDate = mDate ? mDate[1] : '';
+      return {
+        has_top_card: hasPlainCard || txt.includes('오늘 10초 요약'),
+        zero_buy_bug: zeroBuy,
+        nan_count: nanCount,
+        summary_ticker_count: summaryTickerCnt,
+        freshness_date: freshnessDate,
+        summary_match_ok: summaryTickerCnt > 0 && Boolean(freshnessDate),
+      };
     }""",
     "study.html": r"""() => {
       const svgs = [...document.querySelectorAll('svg')];
@@ -326,7 +355,42 @@ APP_CHECKS = {
       };
       const zeroSvgs = svgs.filter(s => s.getBoundingClientRect().height === 0 && !isHidden(s) && !s.closest('details:not([open])')).length;
       const txt = document.body ? (document.body.innerText || '') : '';
-      return { total_svgs: svgs.length, broken_zero_svgs: zeroSvgs, nan_count: (txt.match(/\bNaN\b/g) || []).length };
+      const diffSourceBadges = [...document.querySelectorAll('.g50-diff, .g50-diff-l, [class*="source"], [data-diff]')].filter(el => {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+      }).length;
+      let designToggleOverlap = 0;
+      const toggles = [...document.querySelectorAll('.ds-fab, .ds-panel, #g50ThemeOpen0, [data-act="design-open"], [class*="slot-picker"]')].filter(el => {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0 && r.width > 0 && r.height > 0;
+      });
+      if (toggles.length) {
+        const textEls = [...document.querySelectorAll('p, h1, h2, h3, span, a, label')].filter(el => {
+          const cs = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0 && (el.innerText || '').trim().length >= 2;
+        }).slice(0, 120);
+        for (const tg of toggles) {
+          const a = tg.getBoundingClientRect();
+          for (const te of textEls) {
+            if (tg.contains(te) || te.contains(tg)) continue;
+            const b = te.getBoundingClientRect();
+            if (a.left < b.right - 2 && a.right > b.left + 2 && a.top < b.bottom - 2 && a.bottom > b.top + 2) {
+              designToggleOverlap++;
+              break;
+            }
+          }
+        }
+      }
+      return {
+        total_svgs: svgs.length,
+        broken_zero_svgs: zeroSvgs,
+        nan_count: (txt.match(/\bNaN\b/g) || []).length,
+        diff_source_badge_cnt: diffSourceBadges,
+        design_toggle_overlap: designToggleOverlap,
+      };
     }""",
     "shift.html": r"""async () => {
       const txt = document.body ? (document.body.innerText || '') : '';
@@ -342,13 +406,14 @@ APP_CHECKS = {
       if (!dia) {
         try { const r = await fetch('/shift-app/dia.json', { cache: 'no-cache' }); if (r.ok) dia = await r.json(); } catch (e) {}
       }
-      let diaLongWait = 0, diaDupTime = 0, diaBadTerminal = 0;
+      let diaLongWait = 0, diaDupTime = 0, diaBadTerminal = 0, diaSourceChecked = 0;
       if (dia && typeof dia === 'object') {
         for (const off of Object.keys(dia)) {
           for (const kind of Object.keys(dia[off] || {})) {
             for (const num of Object.keys(dia[off][kind] || {})) {
               const rec = dia[off][kind][num];
               if (!rec || !Array.isArray(rec.legs) || !rec.legs.length) continue;
+              diaSourceChecked++;
               const base = toMin(rec.legs[0].dep) || 0;
               const legs = [];
               for (const l of rec.legs) {
@@ -411,10 +476,24 @@ APP_CHECKS = {
           }
         }
       }
+      const noimgEl = document.querySelector('.noimg');
+      const isOffDayView = !!(noimgEl && /휴무일이에요|비번이에요/.test(noimgEl.innerText || ''));
+      let offDayWorkCardLeak = 0;
+      if (isOffDayView) {
+        document.querySelectorAll('.wcard').forEach(w => {
+          const cs = getComputedStyle(w);
+          const r = w.getBoundingClientRect();
+          if (cs.display !== 'none' && cs.visibility !== 'hidden' && r.height > 0 && !w.closest('details:not([open])')) {
+            offDayWorkCardLeak++;
+          }
+        });
+      }
       return {
         invalid_date: invalidDate,
         nan_count: nanCount,
         has_shift_words: /출근|퇴근|교번|다이아/.test(txt),
+        dia_source_checked: diaSourceChecked,
+        off_day_work_card_leak: offDayWorkCardLeak,
         dia_long_wait_count: diaLongWait,
         dia_dup_time_count: diaDupTime,
         dia_bad_terminal_count: diaBadTerminal,
@@ -422,7 +501,7 @@ APP_CHECKS = {
         line2_label_overlap: line2Overlap,
       };
     }""",
-    "/": r"""() => {
+    "/": r"""async () => {
       const se = document.scrollingElement || document.documentElement;
       let scrollBlocked = false;
       if (se.scrollHeight > se.clientHeight + 20) {
@@ -433,7 +512,46 @@ APP_CHECKS = {
       }
       const hdr = document.querySelector('header, .hdr, .top-bar');
       const header2RowBloat = hdr ? (hdr.getBoundingClientRect().height > 150) : false;
-      return { scroll_blocked: scrollBlocked, header_2row_bloat: header2RowBloat };
+      const tabs = [...document.querySelectorAll('[role="tab"]')].filter(el => {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return !el.disabled && cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+      }).slice(0, 4);
+      let tabDistinctOk = true;
+      if (tabs.length >= 2) {
+        const snaps = new Set();
+        const orig = tabs.find(t => t.getAttribute('aria-selected') === 'true') || tabs[0];
+        for (const t of tabs) {
+          t.click();
+          await new Promise(r => setTimeout(r, 80));
+          snaps.add((document.body ? document.body.innerText : '').slice(0, 400));
+        }
+        if (orig) orig.click();
+        tabDistinctOk = snaps.size >= 2;
+      }
+      let installableOk = false;
+      const mf = document.querySelector('link[rel="manifest"]');
+      if (mf && mf.getAttribute('href')) {
+        try {
+          const mr = await fetch(mf.getAttribute('href'), { cache: 'no-cache' });
+          if (mr.ok) {
+            const mj = await mr.json();
+            installableOk = Boolean(mj && (mj.name || mj.short_name));
+          }
+        } catch (e) {}
+      }
+      let devAddrOk = false;
+      try {
+        const dr = await fetch('/', { cache: 'no-cache' });
+        devAddrOk = dr.ok;
+      } catch (e) {}
+      return {
+        scroll_blocked: scrollBlocked,
+        header_2row_bloat: header2RowBloat,
+        tab_distinct_ok: tabDistinctOk,
+        installable_ok: installableOk,
+        dev_addr_ok: devAddrOk,
+      };
     }""",
     "collab": r"""() => {
       const se = document.scrollingElement || document.documentElement;
@@ -589,6 +707,124 @@ def _write_appqa1_state(res, ts):
     return payload
 
 
+def _write_appqa4_state(res, ts):
+    """261224-5YR-APPQA4: 5개 앱 핵심 내용 자동 탐지 결과를 지문과 함께 한 파일로 남긴다."""
+    try:
+        old = json.loads(APPQA4_STATE.read_text(encoding="utf-8")) if APPQA4_STATE.exists() else {}
+    except Exception:
+        old = {}
+    fps = dict(old.get("fingerprints") or {})
+    apps_out = {}
+    detected = 0
+    blocked = 0
+    skipped = 0
+    for app, d in (res or {}).items():
+        if not isinstance(d, dict):
+            continue
+        if d.get("skipped"):
+            skipped += 1
+            continue
+        ac = d.get("app_checks") if isinstance(d.get("app_checks"), dict) else {}
+        if not ac:
+            continue
+        apps_out[app] = ac
+        cats = {}
+        if "music" in app:
+            if ac.get("dirty_title_tags_cnt"):
+                cats["dirty_title_tags"] = int(ac["dirty_title_tags_cnt"])
+            if ac.get("player_sync_ok") is False:
+                cats["player_sync_fail"] = 1
+            if ac.get("bad_lyrics_err"):
+                cats["bad_lyrics_err"] = 1
+            if ac.get("missing_cover_fail"):
+                cats["missing_cover_fail"] = int(ac.get("missing_cover_cnt") or 1)
+        elif "shift" in app:
+            if ac.get("off_day_work_card_leak"):
+                cats["off_day_work_card_leak"] = int(ac["off_day_work_card_leak"])
+            if ac.get("dia_long_wait_count"):
+                cats["dia_long_wait"] = int(ac["dia_long_wait_count"])
+            if ac.get("dia_dup_time_count"):
+                cats["dia_dup_time"] = int(ac["dia_dup_time_count"])
+            if ac.get("invalid_date") or ac.get("nan_count"):
+                cats["shift_invalid_or_nan"] = int(ac.get("nan_count") or 1)
+        elif "study" in app:
+            if ac.get("design_toggle_overlap"):
+                cats["design_toggle_overlap"] = int(ac["design_toggle_overlap"])
+            if ac.get("broken_zero_svgs"):
+                cats["broken_zero_svgs"] = int(ac["broken_zero_svgs"])
+        elif "invest" in app:
+            if ac.get("zero_buy_bug"):
+                cats["zero_buy_bug"] = 1
+            if ac.get("summary_match_ok") is False:
+                cats["summary_mismatch"] = 1
+            if ac.get("nan_count"):
+                cats["invest_nan"] = int(ac["nan_count"])
+        elif app == "/":
+            if ac.get("tab_distinct_ok") is False:
+                cats["tab_not_distinct"] = 1
+            if ac.get("installable_ok") is False:
+                cats["installable_fail"] = 1
+            if ac.get("dev_addr_ok") is False:
+                cats["dev_addr_fail"] = 1
+            if ac.get("scroll_blocked"):
+                cats["scroll_blocked"] = 1
+        for cat, n in cats.items():
+            detected += 1
+            fp = f"{app}|{cat}"
+            prev = fps.get(fp) or {}
+            if prev:
+                skipped += 1
+            fps[fp] = {
+                "app": app,
+                "category": cat,
+                "count": n,
+                "seen_at": ts,
+                "hits": (prev.get("hits") or 0) + 1,
+            }
+        if d.get("fail_screenshot") or d.get("err"):
+            blocked += 1
+
+    z32_counts = {}
+    try:
+        z32 = json.loads((_HERMES_HOME / "state" / "zero_32_report.json").read_text(encoding="utf-8"))
+        z32_counts = z32.get("counts") or {}
+    except Exception:
+        pass
+
+    payload = {
+        "ts": ts,
+        "kind": "appqa_appqa4_content",
+        "counts": {
+            "detected": detected,
+            "blocked": blocked,
+            "skipped": skipped,
+            "apps_scanned": len(apps_out),
+            "fingerprints": len(fps),
+        },
+        "apps": apps_out,
+        "fingerprints": fps,
+        "existing_links": {
+            "music": "zero_music_qa.py",
+            "shift": "zero_shift_qa.py",
+            "invest": "261223-QA-INVEST-01~05",
+            "dashboard": "261224-5YR-ZERO10",
+            "zero_32_counts": z32_counts,
+        },
+        "phone_eye_check": {
+            "done": False,
+            "reason": "폰 눈확인 미실시 (Playwright 390x844 자동 검수만 수행)",
+        },
+    }
+    try:
+        APPQA4_STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = APPQA4_STATE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(APPQA4_STATE)
+    except Exception:
+        pass
+    return payload
+
+
 FAIL_SHOT_DIR = Path("/tmp/ui_bug_scan_fail")
 
 
@@ -601,7 +837,7 @@ def _extract_text_tree(pg, max_lines=40, max_chars=1200):
     """#8: 이미지 캡처 전 접근성 텍스트 트리를 우선 추출한다."""
     raw = ""
     try:
-        raw = pg.locator("body").aria_snapshot(timeout=2500) or ""
+        raw = pg.locator("body").aria_snapshot(timeout=800) or ""
     except Exception:
         raw = ""
     if not raw.strip():
@@ -760,8 +996,11 @@ def _capture_fail_shot(pg, app_key):
     except Exception:
         return None
 
-def _scan_page(pg, app_key, with_idle=False):
-    text_tree, text_lines = _extract_text_tree(pg)
+def _scan_page(pg, app_key, with_idle=False, with_text_tree=True):
+    if with_text_tree:
+        text_tree, text_lines = _extract_text_tree(pg)
+    else:
+        text_tree, text_lines = "", 0
     d = pg.evaluate(COMMON_JS)
     d["text_tree"] = text_tree
     d["text_tree_lines"] = text_lines
@@ -834,6 +1073,35 @@ def run_canary_self_test():
         "bad_signals": {k: bad_d.get(k) for k in ("debug_text_leak", "giant_numbers", "broken_zero_svgs", "dead_interaction")},
     }
 
+def run_appqa4_canary_self_test():
+    """261224-5YR-APPQA4: 깨진 사례(음악 지저분한 태그·공부 디자인토글 겹침·교번 휴무 근무카드 노출) 검출 시험."""
+    bad_music = '<!doctype html><html><body><div id="view"><div class="row"><div class="title">테스트곡 (Official Video)</div></div></div></body></html>'
+    bad_study = '<!doctype html><html><body style="margin:0"><p style="position:fixed;top:10px;left:10px;width:100px;height:30px">본문 글자입니다</p><button id="g50ThemeOpen0" style="position:fixed;top:10px;left:10px;width:100px;height:30px">테마</button></body></html>'
+    bad_shift = '<!doctype html><html><body><div class="noimg">휴무일이에요</div><div class="wcard" style="height:40px">식사·휴식</div></body></html>'
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(headless=True)
+        ctx = br.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page()
+        pg.set_content(bad_music)
+        m_bad = pg.evaluate(APP_CHECKS["music.html"])
+        pg.set_content(bad_study)
+        st_bad = pg.evaluate(APP_CHECKS["study.html"])
+        pg.set_content(bad_shift)
+        sh_bad = pg.evaluate(APP_CHECKS["shift.html"])
+        br.close()
+    ok = bool(
+        m_bad.get("dirty_title_tags_cnt", 0) > 0
+        and st_bad.get("design_toggle_overlap", 0) > 0
+        and sh_bad.get("off_day_work_card_leak", 0) > 0
+    )
+    return {
+        "appqa4_canary_ok": ok,
+        "music_dirty": m_bad.get("dirty_title_tags_cnt"),
+        "study_overlap": st_bad.get("design_toggle_overlap"),
+        "shift_off_leak": sh_bad.get("off_day_work_card_leak"),
+    }
+
+
 def main():
     if "--self-test" in sys.argv:
         out = run_canary_self_test()
@@ -841,8 +1109,12 @@ def main():
             out["shape_canary"] = run_shape_canary_self_test()
         except Exception as e:
             out["shape_canary"] = {"shape_canary_ok": False, "err": str(e)[:80]}
+        try:
+            out["appqa4_canary"] = run_appqa4_canary_self_test()
+        except Exception as e:
+            out["appqa4_canary"] = {"appqa4_canary_ok": False, "err": str(e)[:80]}
         print(json.dumps(out, ensure_ascii=False))
-        sys.exit(0 if out.get("canary_ok") and out["shape_canary"].get("shape_canary_ok") else 1)
+        sys.exit(0 if out.get("canary_ok") and out["shape_canary"].get("shape_canary_ok") and out["appqa4_canary"].get("appqa4_canary_ok") else 1)
     args = [a for a in sys.argv[1:] if a != "--json"]
     apps = args if args else list(DEFAULT_APPS)
     res = {}
@@ -881,8 +1153,7 @@ def main():
             pg.on("pageerror", lambda e: errs.append(str(e)[:80]))
             pg.on("response", lambda r: http_fails.append(f"{r.status}:{r.url.split('/')[-1][:28]}") if r.status >= 400 else None)
             try:
-                pg.goto(f"{BASE}/{key}", wait_until="domcontentloaded", timeout=10000)
-                pg.wait_for_load_state("domcontentloaded", timeout=3000)
+                pg.goto(f"{BASE}/{key}", wait_until="domcontentloaded", timeout=20000)
                 pg.locator("body").wait_for(state="attached", timeout=5000)
                 if app_key == "music.html":
                     pg.evaluate("""() => {
@@ -899,8 +1170,8 @@ def main():
                     tabs_out = {}
                     for tab_id, tab_label in [("home", "홈"), ("explore", "탐색"), ("chart", "차트"), ("video", "영상"), ("mymusic", "내 음악")]:
                         pg.evaluate(f"() => document.querySelector('.tabbar button[data-tab=\"{tab_id}\"]')?.click()")
-                        pg.wait_for_load_state("domcontentloaded", timeout=3000)
-                        tabs_out[tab_label] = _scan_page(pg, app_key, with_idle=False)
+                        pg.wait_for_timeout(150)
+                        tabs_out[tab_label] = _scan_page(pg, app_key, with_idle=False, with_text_tree=False)
                     d["tabs"] = tabs_out
                     d["overlap_fixed_bar"] = sum(t.get("overlap_fixed_bar", 0) for t in tabs_out.values())
                     d["clipped_text"] = sum(t.get("clipped_text", 0) for t in tabs_out.values())
@@ -922,7 +1193,9 @@ def main():
         br.close()
     try:
         import time as _t
-        _write_appqa1_state(res, _t.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        _ts_now = _t.strftime("%Y-%m-%dT%H:%M:%S%z")
+        _write_appqa1_state(res, _ts_now)
+        _write_appqa4_state(res, _ts_now)
     except Exception:
         pass
     print(json.dumps(res, ensure_ascii=False))

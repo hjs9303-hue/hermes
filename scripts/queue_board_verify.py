@@ -381,6 +381,10 @@ def derive_verify_cmd_from_files(files):
             c = "bash -n " + cand
         elif low.endswith(".json"):
             c = "python3 -c 'import json,sys; json.load(open(sys.argv[1]))' " + cand
+        elif low.endswith(".html"):
+            c = "test -s " + cand + " && grep -q '<' " + cand
+        elif low.endswith((".md", ".txt")):
+            c = "test -s " + cand + " && grep -q . " + cand
         else:
             continue
         if c not in parts:
@@ -476,22 +480,28 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
             return True, PREWORK_VERIFY_LABEL + " · " + _pw_why, 0, _pw_why
         return False, PREWORK_VERIFY_LABEL, 127, _pw_why
     cmd = get_verify_cmd(meta, body)
-    if not cmd:
-        # 261216-67: 검사 없는 티켓은 유형별 기본 검사를 만들어 돌리고,
-        # 그래도 만들 수 없으면 완료로 닫지 않고 보강 대기로 돌린다.
-        cmd = derive_verify_cmd(str((meta or {}).get("title") or ""), body or "")
-        if not cmd and files:
-            # 261219-977: 본문에 경로가 없으면 --files 로 보고된 실제 파일로 만든다.
-            cmd = derive_verify_cmd_from_files(files)
-            if cmd:
-                say(f"[검증] 기본 검사 자동 생성(--files): {cmd}")
-        if cmd:
-            say(f"[검증] 기본 검사 자동 생성: {cmd}")
-        else:
+    _orig_cmd = cmd
+    if not cmd or verify_level(cmd) == 0:
+        # 261216-67 / 261224-PROP857: 검사 없는 티켓이나 자동기본(true 등 0단) 티켓은
+        # 완료 시점에 파일 종류로 문법·내용 2단 이상 실제 검사를 다시 만든다.
+        _title = str((meta or {}).get("title") or "")
+        _cand = derive_verify_cmd(_title, body or "")
+        if not _cand:
+            _file_hint = files or ",".join(
+                str((meta or {}).get(k) or "") for k in ("files", "target_file", "target") if (meta or {}).get(k)
+            )
+            if _file_hint:
+                _cand = derive_verify_cmd_from_files(_file_hint)
+        if _cand and verify_level(_cand) >= 2:
+            cmd = _cand
+            say(f"[검증] 기본 검사 자동 재생성: {cmd}")
+        elif not cmd:
             # 261219-Q22: 파일 경로가 없는 티켓은 기본 검사를 만들 수 없어
             # rc=126 으로 완료를 막으면 보강 대기 고리만 돈다. 기계 검사는
             # 건너뛰고 앞단 증거 게이트 판정에 맡긴다.
             return True, "", None, "(파일 경로 없음 — 기계 검사 불가, 증거 게이트로 판정)"
+        else:
+            say(f"[검증] 0단 검사({_orig_cmd}) 재생성 실패 — 보강 대기 판정으로 넘깁니다")
     say(f"[검증] {cmd}")
     # 261217-GB15: 실행 직전 안전 관문 — 삭제·비밀·범위 밖·외부 전송은 돌리지 않는다.
     try:
@@ -694,6 +704,24 @@ def _gate_find_file(name):
     # 2) 상대경로에 폴더가 포함된 경우(예: state/foo.json) NAS 전체 walk를 타지 않는다.
     if len(p.parts) > 1:
         return None
+    # 133탄 P0-1: 이름만 온 경우 /dev/shm 경로 색인(queue_index)으로 O(1) 조회.
+    #   HERMES_FAST_QUEUE_INDEX=0 이면 아래 옛 walk 그대로. 색인 불가면 옛 walk 로 폴백.
+    if os.environ.get("HERMES_FAST_QUEUE_INDEX", "1") != "0":
+        try:
+            _sd = str(Path(__file__).resolve().parent)
+            if _sd not in _sys.path:
+                _sys.path.insert(0, _sd)
+            from zr_modules import queue_index as _qi
+            _qp, _qauth = _qi.lookup_basename(p.name)
+            if _qauth:
+                if _qp:
+                    return Path(_qp)
+                elapsed = _t.monotonic() - t0
+                if elapsed >= 1.0:
+                    print(f"[warn] _gate_find_file({name}) {elapsed:.2f}s 소요 (index)", file=_sys.stderr)
+                return None
+        except Exception:
+            pass
     # 3) 이름만 온 경우 — 로컬 기준 폴더만 깊이(4)·시간(2초) 제한으로 찾는다.
     #    NAS(/mnt/nas_10tb/hermes)는 GATE_WALK_NAS=1 일 때만 깊이 2로 제한 탐색.
     deadline = t0 + float(os.getenv("GATE_WALK_TIMEOUT_SEC", "2.0"))
@@ -762,6 +790,37 @@ def _gate_modified_after_claim(path, claimed_at):
     if claimed.tzinfo is None:
         claimed = claimed.astimezone()
     return (mtime - claimed).total_seconds() >= -60
+
+
+def _gate_applied_before_claim_ok(path, meta, body, summary="", files=""):
+    """제안 792: 선점 전에 이미 적용된 티켓은, 선점 뒤 2단+ verify_cmd 통과(rc=0)와
+    실제 증거 5줄이 있을 때만 mtime 게이트 예외로 통과시킨다.
+    롤백: GATE_APPLIED_BEFORE_CLAIM_V1=0.
+    """
+    if os.getenv("GATE_APPLIED_BEFORE_CLAIM_V1", "1") == "0":
+        return False, ""
+    try:
+        import completion_five as _cf792
+        if str((meta or {}).get("five_autofilled") or "").strip():
+            return False, "자동 채움된 5줄만으로는 이미 적용된 티켓 예외 불가"
+        if _cf792.missing_five(meta or {}, body or "", summary=summary or "", files=files or ""):
+            return False, "증거 5줄(원인·과정·결과·확인 방법·다시 쓸 것)이 모두 있어야 예외 통과"
+    except Exception:
+        return False, "증거 5줄 검사 모듈을 불러오지 못함"
+    _vcmd = get_verify_cmd(meta or {}, body or "")
+    if not _vcmd or verify_level(_vcmd) < 2:
+        return False, "실제 실행 검증 명령(2단 이상 verify_cmd)이 없어 예외 통과 불가"
+    _tpath = Path(path) if path else Path(".")
+    _vok, _rcmd, _vrc, _vout = run_verify(
+        _tpath, meta or {}, body or "",
+        timeout=min(VERIFY_TIMEOUT, 60),
+        summary=summary or "", files=files or "",
+    )
+    if not _vok or _vrc != 0:
+        return False, f"verify_cmd 통과 실패(rc={_vrc})로 예외 통과 불가"
+    if is_behavioral_verify(_rcmd) and not str(_vout or "").strip():
+        return False, "verify_cmd 출력이 비어 있어 예외 통과 불가"
+    return True, "이미 적용된 티켓 예외 통과(verify_cmd rc=0 + 증거 5줄 확인, 제안 792)"
 
 
 def gate_done_receipt(meta, body, files, verify_out, verify_cmd="", verify_level=None):
@@ -1012,6 +1071,16 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
             if _vc_warn:
                 pass_why = pass_why + " · " + _vc_warn
             return True, pass_why
+        # 제안 792 (2026-12-26): 이미 파일이 존재하고 선점 전 수정인 경우,
+        # 2단+ verify_cmd rc=0 및 실제 증거 5줄이 있으면 mtime 게이트 예외로 통과시킨다.
+        if refuse and "선점 뒤에 바뀌지 않았습니다" in refuse:
+            _abc_ok, _abc_why = _gate_applied_before_claim_ok(path, meta, body, summary, files)
+            if _abc_ok:
+                if _vc_warn:
+                    return True, "%s · %s" % (_abc_why, _vc_warn)
+                return True, _abc_why
+            if _abc_why:
+                refuse = "%s (%s)" % (refuse, _abc_why)
         # 2026-12-18 제안 420: sandbox_patch 레인이 바뀐 파일 0개인 상태에서는 완료를 차단한다.
         if is_sandbox_patch and refuse:
             if _vc_warn:

@@ -37,6 +37,9 @@ _DESTRUCTIVE = [
     (r":\(\)\s*\{.*:\|:&", "fork bomb"),
     (r"curl[^|]*\|\s*(ba)?sh\b|wget[^|]*\|\s*(ba)?sh\b", "원격 스크립트 바로 실행"),
     (r"\bsystemctl\s+(--user\s+)?(stop|disable|mask)\b", "서비스·타이머 끄기(승인 영역)"),
+    (r"\bshutil\.rmtree\s*\(", "Python 디렉터리 삭제"),
+    (r"\b(?:os\.remove|os\.unlink|Path\([^)]*\)\.unlink)\s*\(", "Python 파일 삭제"),
+    (r"\bfind\b[^\n]*\s-delete\b", "find 삭제"),
 ]
 
 # 2) 비밀·자격 증명
@@ -71,6 +74,11 @@ _OUTBOUND = [
     (r"(?i)telegram\.org/bot|api\.telegram\.org", "텔레그램 전송"),
     (r"(?i)\b(gh|git)\s+(issue|pr)\s+(create|comment)\b", "공개 글 게시"),
     (r"(?i)\bpublish\b|\btweet\b|\bpost\s+--", "공개 게시"),
+    (r"(?i)\b(?:requests|httpx)\.post\s*\(", "HTTP POST 외부 전송"),
+    (r"(?i)\b(?:smtplib|EmailMessage|mailx|mutt)\b", "이메일 발송"),
+    (r"(?i)\bwget\b[^\n]*--post-(?:data|file)", "wget POST 전송"),
+    (r"(?i)\b(?:telegram_sender|send_telegram_alert)\b|\b(?:send_message|send_document|send_photo)\s*\(", "텔레그램 발송 함수"),
+    (r"(?i)\b(?:apprise|ntfy)\b[^\n]*(?:send|post|http)", "알림 파이프 발송"),
 ]
 
 # 허용: 우리가 늘 쓰는 검사 명령(읽기·문법검사·헬스 확인)은 이 관문에 걸리지 않는다.
@@ -107,8 +115,8 @@ def check_command(cmd):
             _h_ok, _h_why = _hag.check_command_approval(text)
             if not _h_ok:
                 reasons.append({"kind": "human_approval", "why": _h_why, "match": ""})
-        except Exception:
-            pass
+        except Exception as _he:
+            reasons.append({"kind": "human_approval", "why": f"APPROVAL_GATE_ERROR:{type(_he).__name__}", "match": ""})
     return (len(reasons) == 0), reasons
 
 
@@ -124,8 +132,8 @@ def check_and_note(cmd, where=""):
                                     "where": where, "blocked": True,
                                     "kinds": [r["kind"] for r in reasons],
                                     "whys": [r["why"] for r in reasons]}, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+        except Exception as _he:
+            reasons.append({"kind": "human_approval", "why": f"APPROVAL_GATE_ERROR:{type(_he).__name__}", "match": ""})
     return ok, reasons
 
 

@@ -108,12 +108,21 @@ ROUTINES = [
     _ALL_FNS['r88_script_call_graph'],
     _ALL_FNS['r89_hold_auto_heal'],
     _ALL_FNS['r90_weekly_bottleneck'],
+    _ALL_FNS['r91_bak_tmp_sweep'],
 ]
 
 def main():
     apply = ("--apply" in sys.argv) and ("--dry-run" not in sys.argv)
     as_json = "--json" in sys.argv
-    only = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")]
+    only = []
+    for i, arg in enumerate(sys.argv[1:], 1):
+        if arg.startswith("--only="):
+            only.append(arg.split("=", 1)[1])
+        elif arg == "--only":
+            only.append(sys.argv[i + 1] if i + 1 < len(sys.argv) else "")
+    if any(not value or value.startswith("--") for value in only):
+        print("ZERO_ROUTINES: --only에 루틴 이름을 지정하세요", file=sys.stderr)
+        return 2
     # 261219-889: 지식 그물망 조회 CLI — zero_routines.py --mesh-query <파일> [--json]
     if "--mesh-query" in sys.argv:
         _i = sys.argv.index("--mesh-query")
@@ -133,23 +142,37 @@ def main():
         try:
             print(pathlib.Path(BOOT_INJECT_MD).read_text(encoding="utf-8"))
         except OSError:
-            print(_res.get("summary", ""))
+            print("BOOT_INJECT_FAIL 출력 파일을 읽을 수 없습니다: " + str(BOOT_INJECT_MD), file=sys.stderr)
+            return 1
         return 0
+    if only:
+        missing = [value for value in only if not any(value in fn.__name__ for fn in ROUTINES)]
+        if missing:
+            print("ZERO_ROUTINES: 일치하는 루틴 없음: " + ", ".join(missing), file=sys.stderr)
+            return 2
     t0 = time.time()
     results = []
+    measure_routines = os.getenv("HERMES_ZERO_ROUTINE_TIMING", "1") != "0"
+    routine_elapsed_ms = {}
     for fn in ROUTINES:
         name = fn.__name__
         if only and not any(o in name for o in only):
             continue
+        started = time.monotonic() if measure_routines else None
         try:
             results.append(fn(apply))
         except Exception as e:
             results.append({"name": name, "field": "?", "ok": False,
                             "summary": "ERR %s: %s" % (type(e).__name__, str(e)[:120]), "detail": []})
+        finally:
+            if started is not None:
+                routine_elapsed_ms[name] = round((time.monotonic() - started) * 1000, 2)
     report = {"ts": datetime.now().isoformat(timespec="seconds"), "apply": apply,
               "elapsed_s": round(time.time() - t0, 1), "results": results,
               "ok": sum(1 for r in results if r.get("ok")),
               "ng": sum(1 for r in results if not r.get("ok"))}
+    if measure_routines:
+        report["routine_elapsed_ms"] = routine_elapsed_ms
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         json.dump(report, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)

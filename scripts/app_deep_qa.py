@@ -61,3 +61,22 @@ if __name__ == "__main__":
         _c = _core()
         _c._ENTRY_FILE = Path(__file__).resolve()
         _c.main()
+
+
+# === QA-MISS-20261226131033: 화면 스크립트 오류 · 요청 4xx/5xx 체크 시작 ===
+def _qa_miss_check_4xx_5xx(response):
+    """Detect HTTP 4xx/5xx responses in Playwright page requests.
+
+    Args:
+        response (playwright.async_api.Response): The response object.
+
+    Returns:
+        bool: True if the status is 4xx or 5xx, False otherwise.
+    """
+    return 400 <= response.status < 600
+
+# Register the check for the *study* preset (if the preset dict exists)
+if globals().get("PRESETS", {}).get("study") is not None:
+    PRESETS["study"]["checks"].append(_qa_miss_check_4xx_5xx)
+# === QA-MISS-20261226131033: 체크 종료 ===
+

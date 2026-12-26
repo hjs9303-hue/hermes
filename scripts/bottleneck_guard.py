@@ -47,8 +47,12 @@ def _intentional_stop(t):
     for k in ("decision_owner","gate_reason","blocked_reason","hold_reason","blocked_by"):
         m=re.search(r'^%s:\s*"?([^"\n]+)'%k,head,re.M)
         if m and m.group(1).strip() not in ("","없음"): return True
-    m=re.search(r'^resume_after:\s*"?(\d{4}-\d{2}-\d{2})',head,re.M)
-    if m and m.group(1)>time.strftime("%F"): return True
+    m=re.search(r'(?m)^resume_after:\s*"?([^"\n]+?)"?\s*$',head)
+    if m:
+        import datetime as _dt
+        from ticket_bug_scan import parse_resume as _pr, resume_due_now as _rd
+        _raw=m.group(1).strip().strip('"').strip("'")
+        if _pr(_raw) is not None and not _rd(_raw,_dt.datetime.now()): return True
     return False
 for p in glob.glob(Q+"/대기/*.md"):
     if os.path.basename(p).startswith("261217-118"): continue

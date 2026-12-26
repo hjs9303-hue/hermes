@@ -3,16 +3,33 @@
 TIMER_MERGE_CORE038_V1=0 disables hub (rollback: re-enable backed-up timers).
 """
 import fcntl
-import gzip
 import json
 import os
-import shutil
+import random
 import signal
 import subprocess
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+# 261226 133탄 심화2탄(레버2): gzip·shutil 은 일부 훅에서만 써서 지연 import.
+# HERMES_LAZY_IMPORT=0 → 예전처럼 상단 즉시 import 로 1초 롤백.
+if os.environ.get("HERMES_LAZY_IMPORT", "1") == "0":
+    import gzip
+    import shutil
+
+
+def timer_jitter_on() -> bool:
+    """261226 133탄 심화2탄: 타이머 내부 대기 지터 스위치 (HERMES_TIMER_JITTER=0 → 1초 롤백)."""
+    return os.environ.get("HERMES_TIMER_JITTER", "1") != "0"
+
+
+def jittered_interval(base: float, jitter: float = 0.1) -> float:
+    """base 간격에 0~jitter초 난수를 더해 같은 시각 깨어남(thundering herd)을 분산한다."""
+    if not timer_jitter_on() or jitter <= 0:
+        return base
+    return base + random.uniform(0, jitter)
 
 HOME = Path("/home/fred9303")
 SCRIPTS = HOME / ".hermes/scripts"
@@ -160,6 +177,13 @@ ITEMS = {
         "throttle": 1700,
         "timeout": 300,
     },
+    # 261226-233: 200개 레시피 실실행 엔진 주기 배선 (RECIPE_EXEC_WIRE_V1=0 1초 롤백)
+    "recipe-exec-wire": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "support_recipes/recipe_exec_engine.py"), "--stage", "timer_hub"],
+        "throttle": 0,
+        "timeout": 60,
+        "log_file": "recipe_exec_wire.log",
+    },
     "workpack-attach": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "workpack_attach.py")],
         "throttle": 1700,
@@ -184,13 +208,14 @@ ITEMS = {
     },
     "gemini-box-sync": {
         "cmd": ["/bin/bash", str(SCRIPTS / "gemini_box_sync.sh")],
+        "post_cmd": ["/usr/bin/python3", str(SCRIPTS / "zr_modules/app_builder.py"), "--sync-design-registry"],
         "throttle": 0,
         "timeout": 180,
     },
     "export-core-map-data": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "export_core_map_data.py")],
         "throttle": 0,
-        "timeout": 120,
+        "timeout": 240,  # 261226-G06-FIX: 게이트 90s + 여유 (롤백: 파일 .bak 복원)
     },
     "queue-priority-norm": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "queue_priority_norm.py")],
@@ -485,6 +510,12 @@ ITEMS = {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "nightly_full_qa.py"), "--label", "nightly"],
         "timeout": 600,
     },
+    "queue-hygiene": {  # 261226: G09 잔여 회수 (queue_hygiene_daily.sh 하루 1회)
+        "cmd": ["/bin/bash", str(SCRIPTS / "queue_hygiene_daily.sh")],
+        "min_hour": 4,
+        "timeout": 180,
+        "log_file": "queue_hygiene_daily.log",
+    },
     "support-daily": {  # 261224-META-R2: zero-token-ops.timer 퇴역 뒤 고아가 된 hermes_support_daily(TOP3·제안함TOP5)를 기존 daily 허브로 회수
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "hermes_support_daily.py")],
         "timeout": 180,
@@ -634,12 +665,12 @@ ITEMS = {
     "backup-orchestrator-am": {
         "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "백업재시도", "--", "/bin/bash", "-c", "/usr/bin/python3 /home/fred9303/.hermes/scripts/backup_orchestrator.py"],
         "min_hour": 5,
-        "timeout": 1200,
+        "timeout": 2400,
     },
     "backup-orchestrator-pm": {
         "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "백업재시도", "--", "/bin/bash", "-c", "/usr/bin/python3 /home/fred9303/.hermes/scripts/backup_orchestrator.py"],
         "min_hour": 7,
-        "timeout": 1200,
+        "timeout": 2400,
     },
     "ui-zero-daily-audit": {
         "cmd": ["/usr/bin/flock", "-n", "/tmp/ui_zero_daily_audit.flock", "/usr/bin/python3", str(SCRIPTS / "ui_zero_daily_audit.py"), "--alert"],
@@ -727,6 +758,26 @@ ITEMS = {
         "min_hour": 2,
         "timeout": 3600,
     },
+    # 261226-UX-HOME-CARDS-AND-REVIVE5: 잠든 알짜 부품 Top 5 중 안전·0토큰 3종 배선
+    "worker-trust-score": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "worker_trust_score.py")],
+        "min_hour": 5,
+        "timeout": 60,
+        "log_file": "worker_trust_score.log",
+    },
+    "trivy-weekly-scan": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "security/trivy_weekly_scan.py"), "--scope", "all", "--workers", "2"],
+        "weekday": [6],
+        "min_hour": 4,
+        "timeout": 300,
+        "log_file": "trivy_weekly_scan.log",
+    },
+    "design-registry-verify": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "zr_modules/app_builder_design_registry.py"), "verify"],
+        "min_hour": 5,
+        "timeout": 60,
+        "log_file": "design_registry_verify.log",
+    },
 }
 
 # 261225-P1-TIMER-CRON-UNIFY: TIMER_CRON_UNIFY_V1=0 이면 아래 신규 흡수분만 건너뜀(롤백 1단계).
@@ -754,7 +805,7 @@ GROUPS = {
         "hermes-zero-token-runner", "workpack-attach", "app-health-api", "skill-usage-recorder",
         "error-sentinel", "gemini-box-sync", "export-core-map-data", "queue-priority-norm", "build-hub-board", "hq-checks",
         "duckdb-polars-hub", "redis-duckdb-sync",
-        "external-ingest-15m", "apprise-alert-pipe",
+        "external-ingest-15m", "apprise-alert-pipe", "recipe-exec-wire",
         # 261225 TIMER-CRON-UNIFY 흡수
         "signal-watch", "opportunity-radar",
     ],
@@ -778,7 +829,7 @@ GROUPS = {
         "backup-health-check", "backup-daily-report", "automation-failure-digest",
         "backup-visibility-qa", "evidence-sample-audit", "boot-ack-followup",
         "daily-attendance-sessions", "evid-gate-selftest",
-        "support-daily",
+        "support-daily", "queue-hygiene",
         "invest-shadow-log", "shift-3day-snapshot", "review-pack-pipeline", "restic-auto-drill",
         "immunity-ast-grep",
         # 261225 TIMER-CRON-UNIFY 흡수
@@ -787,6 +838,7 @@ GROUPS = {
         "yt-daily-0token", "morning-pipeline", "morning-tts-brief", "weekly-rpg-report", "weekly-diet",
         "offsite-backup", "offsite-restore-test", "backup-restore-test",
         "hermes-weekly-backup", "hermes-weekly-restore-drill", "hermes-monthly-restore-drill",
+        "worker-trust-score", "trivy-weekly-scan", "design-registry-verify",
     ],
 }
 
@@ -892,8 +944,8 @@ def _sh_log(msg: str) -> None:
         SELFHEAL_LOG.parent.mkdir(parents=True, exist_ok=True)
         with SELFHEAL_LOG.open("a", encoding="utf-8") as f:
             f.write(f"{datetime.now().isoformat(timespec='seconds')} {msg}\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 
@@ -1068,6 +1120,7 @@ def _hook_boot_check(now: float | None = None) -> list:
     checks["hermes-worker.timer"] = "active" if _unit_active("hermes-worker.timer") else "inactive"
     checks["factory-supervisor.timer"] = "active" if _unit_active("factory-supervisor.timer") else "inactive"
     try:
+        import shutil
         checks["root_free_gb"] = round(shutil.disk_usage(str(HOME)).free / 1e9, 1)
     except Exception:
         checks["root_free_gb"] = None
@@ -1328,7 +1381,7 @@ def _kill_pid(pid: int) -> None:
     while time.time() < deadline:
         if not (PROC / str(pid)).exists():
             break
-        time.sleep(0.2)
+        time.sleep(jittered_interval(0.2))
     if (PROC / str(pid)).exists():
         try:
             os.kill(pid, signal.SIGKILL)
@@ -1386,6 +1439,8 @@ def _chrome_orphan_kill(now: float | None = None, dry_run: bool = False) -> list
 def _hook_log_tmp_gc(now: float | None = None) -> list:
     if not _selfheal_on("LOG_GC"):
         return []
+    import gzip
+    import shutil
     now = time.time() if now is None else now
     compressed, moved, errors = [], [], 0
     logs_dir = HOME / ".hermes/logs"
@@ -1485,10 +1540,11 @@ def _hook_weekly_audit(now: float | None = None) -> list:
                 d = _read_json(p, {})
                 if float(d.get("open_until", 0) or 0) > now:
                     open_cb.append(p.stem)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     metrics["hub"] = {"receipt_age_min": hub, "cb_open": open_cb}
     try:
+        import shutil
         du = shutil.disk_usage(str(HOME))
         metrics["disk"] = {"root_free_gb": round(du.free / 1e9, 1),
                            "root_used_pct": round(du.used * 100.0 / du.total, 1)}
@@ -1640,6 +1696,124 @@ def _hook_high_load_probe(now: float | None = None) -> list:
         return [{"name": "load:probe", "rc": 1, "tail": f"{type(exc).__name__}: {str(exc)[:160]}"}]
 
 
+def _hook_metrics_push_15m(now: float | None = None) -> list:
+    """261226-144 0토큰 부품부활 2: 15분 버킷에서 부하(load1/5)·가용 RAM·큐 대기/진행중/완료 건수·
+    실패 서비스 수를 hermes-pushgateway(:9091)로 0토큰 푸시하고, uptime-kuma·redis-exporter 헬스체크를
+    같은 지표에 실어 보낸다. 롤백: HERMES_METRICS_PUSH=0 (1초)."""
+    if os.getenv("HERMES_METRICS_PUSH", "1") == "0":
+        return []
+    try:
+        import sqlite3
+        import urllib.request
+        now = time.time() if now is None else now
+        la = os.getloadavg()
+        mem_mb = None
+        try:
+            for ln in (PROC / "meminfo").read_text(encoding="utf-8").splitlines():
+                if ln.startswith("MemAvailable:"):
+                    mem_mb = round(int(ln.split()[1]) / 1024.0, 1)
+                    break
+        except Exception:
+            pass
+        qc = {}
+        try:
+            _qdb = HOME / ".hermes/state/queue.db"
+            _con = sqlite3.connect("file:%s?mode=ro" % _qdb, uri=True, timeout=5)
+            try:
+                qc = {str(s): int(n) for s, n in _con.execute(
+                    "SELECT status, count(*) FROM tickets GROUP BY status")}
+            finally:
+                _con.close()
+        except Exception:
+            qc = {}
+        failed = 0
+        failed_names = []
+        for _args in (["systemctl", "--failed", "--no-legend", "--plain", "--no-pager"],
+                      ["systemctl", "--user", "--failed", "--no-legend", "--plain", "--no-pager"]):
+            try:
+                _r = subprocess.run(_args, capture_output=True, text=True, timeout=8)
+                for _ln in (_r.stdout or "").splitlines():
+                    _p = _ln.split()
+                    if _p and (_p[0].endswith(".service") or _p[0].endswith(".timer")):
+                        failed += 1
+                        failed_names.append(_p[0])
+            except Exception:
+                pass
+        kuma_http = 0
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:3001/", timeout=4) as _kr:
+                kuma_http = 1 if _kr.status < 400 else 0
+        except Exception:
+            kuma_http = 0
+        kuma_up = kuma_down = -1
+        try:
+            _kdb = HOME / "uptime-kuma-data/kuma.db"
+            if _kdb.exists():
+                _kc = sqlite3.connect("file:%s?mode=ro" % _kdb, uri=True, timeout=5)
+                try:
+                    _rows = _kc.execute(
+                        "SELECT monitor_id, status FROM heartbeat WHERE id IN "
+                        "(SELECT max(id) FROM heartbeat GROUP BY monitor_id)").fetchall()
+                    kuma_up = sum(1 for _, s in _rows if s == 1)
+                    kuma_down = sum(1 for _, s in _rows if s == 0)
+                finally:
+                    _kc.close()
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
+        redis_exp = 0
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:9121/metrics", timeout=4) as _rr:
+                redis_exp = 1 if _rr.status == 200 else 0
+        except Exception:
+            redis_exp = 0
+        lines = [
+            "# TYPE hermes_hub15m_load1 gauge", "hermes_hub15m_load1 %.2f" % la[0],
+            "# TYPE hermes_hub15m_load5 gauge", "hermes_hub15m_load5 %.2f" % la[1],
+            "# TYPE hermes_hub15m_mem_available_mb gauge",
+            "hermes_hub15m_mem_available_mb %.1f" % (0 if mem_mb is None else mem_mb),
+            "# TYPE hermes_hub15m_queue_wait gauge", "hermes_hub15m_queue_wait %d" % qc.get("대기", 0),
+            "# TYPE hermes_hub15m_queue_doing gauge", "hermes_hub15m_queue_doing %d" % qc.get("진행중", 0),
+            "# TYPE hermes_hub15m_queue_done gauge", "hermes_hub15m_queue_done %d" % qc.get("완료", 0),
+            "# TYPE hermes_hub15m_failed_services gauge", "hermes_hub15m_failed_services %d" % failed,
+            "# TYPE hermes_hub15m_uptime_kuma_http gauge", "hermes_hub15m_uptime_kuma_http %d" % kuma_http,
+            "# TYPE hermes_hub15m_uptime_kuma_up gauge", "hermes_hub15m_uptime_kuma_up %d" % kuma_up,
+            "# TYPE hermes_hub15m_uptime_kuma_down gauge", "hermes_hub15m_uptime_kuma_down %d" % kuma_down,
+            "# TYPE hermes_hub15m_redis_exporter_up gauge", "hermes_hub15m_redis_exporter_up %d" % redis_exp,
+        ]
+        payload = "\n".join(lines) + "\n"
+        url = "http://127.0.0.1:9091/metrics/job/hermes_timer_hub_15m"
+        status = None
+        err = ""
+        try:
+            req = urllib.request.Request(url, data=payload.encode("utf-8"), method="POST")
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                status = resp.status
+        except Exception as exc:  # noqa: BLE001
+            err = type(exc).__name__ + ":" + str(exc)[:120]
+        rec = {"ts": datetime.now().isoformat(timespec="seconds"), "ts_epoch": now,
+               "push_status": status, "url": url, "error": err,
+               "load1": round(la[0], 2), "load5": round(la[1], 2), "mem_available_mb": mem_mb,
+               "queue": {"wait": qc.get("대기", 0), "doing": qc.get("진행중", 0), "done": qc.get("완료", 0)},
+               "failed_services": failed, "failed_names": failed_names[:10],
+               "uptime_kuma": {"http": kuma_http, "up": kuma_up, "down": kuma_down},
+               "redis_exporter_up": redis_exp}
+        try:
+            _write_json(STAMP_DIR / "metrics_push_15m.json", rec)
+        except Exception:
+            pass
+        _sh_log("METRICS_PUSH_15M http=%s load1=%s wait=%s doing=%s done=%s failed=%s kuma=%s/%s redis_exp=%s" % (
+            status, rec["load1"], rec["queue"]["wait"], rec["queue"]["doing"], rec["queue"]["done"],
+            failed, kuma_up, kuma_down, redis_exp))
+        tail = ("http=%s load1=%s mem=%sMB wait=%s doing=%s done=%s failed=%s kuma=%s/%s" % (
+            status, rec["load1"], mem_mb, rec["queue"]["wait"], rec["queue"]["doing"],
+            rec["queue"]["done"], failed, kuma_up, kuma_down))
+        return [{"name": "metrics:pushgateway-15m", "rc": 0 if status == 200 else 1, "tail": tail[:240]}]
+    except Exception as exc:  # noqa: BLE001
+        _sh_log("METRICS_PUSH_15M_ERR %s: %s" % (type(exc).__name__, exc))
+        return [{"name": "metrics:pushgateway-15m", "rc": 1,
+                 "tail": "%s: %s" % (type(exc).__name__, str(exc)[:160])}]
+
+
 def _hook_state_db_rotate(now: float | None = None) -> list:
     """261225-P1-STORAGE: 봇 state.db 7일 회전(주간, 0토큰). STATE_DB_ROTATE_V1=0 롤백."""
     if os.getenv("STATE_DB_ROTATE_V1", "1") == "0":
@@ -1656,6 +1830,716 @@ def _hook_state_db_rotate(now: float | None = None) -> list:
         return [{"name": "selfheal:state-db-rotate", "rc": 1, "tail": f"{type(exc).__name__}: {str(exc)[:160]}"}]
 
 
+def _prebrief_slot_from_dt(now_dt: datetime) -> str | None:
+    """KST 정시 5분 전 사전 조립 슬롯 판정(아침·국장장전·미장장전)."""
+    hhmm = now_dt.hour * 60 + now_dt.minute
+    if 7 * 60 + 55 <= hhmm <= 8 * 60 + 29:
+        return "morning"
+    if 8 * 60 + 55 <= hhmm <= 9 * 60 + 5:
+        return "krx_pre"
+    if (22 * 60 + 25 <= hhmm <= 22 * 60 + 35) or (23 * 60 + 25 <= hhmm <= 23 * 60 + 35):
+        return "us_pre"
+    return None
+
+
+def _prebrief_clean_tts(text: str) -> str:
+    import re
+    s = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+", "", str(text or ""))
+    s = s.replace("|", ", ").replace("**", "")
+    s = re.sub(r"\(([A-Za-z0-9 ._]{2,10})\)", "", s)
+    s = re.sub(r"\s*\(([^()]+)\)", r", \1", s)
+    s = re.sub(r"\+\s*(\d+(?:\.\d+)?)\s*%", r"\1퍼센트 상승", s)
+    s = re.sub(r"-\s*(\d+(?:\.\d+)?)\s*%", r"\1퍼센트 하락", s)
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"\1퍼센트", s)
+    for src, dst in (("RSI", "알에스아이"), ("BTC", "비트코인"), ("NVDA", "엔비디아"), ("TSLA", "테슬라"), ("GOOGL", "구글"), ("TQQQ", "티큐큐큐")):
+        s = s.replace(src, dst)
+    s = re.sub(r"\s+", " ", s)
+    return s.strip(" ,.")
+
+
+def _collect_prebrief_payload(slot: str, now_dt: datetime) -> dict:
+    """0토큰 로컬 파일·DB 기반 시세·RSI·신규글·활력 사전 조립."""
+    slot_labels = {"morning": "아침", "krx_pre": "국장 장전", "us_pre": "미장 장전"}
+    radar_path = HOME / ".hermes/runtime/state/chabun_radar_last.json"
+    hub_path = HOME / ".hermes/state/fast_hub_summary.json"
+    social_path = HOME / ".hermes/data/zero_reports/social_compound/00_신규글_교과서_합의충돌_요약.md"
+    yt_path = HOME / "news-pipe/yt_index.json"
+    life_path = HOME / ".hermes/data/zero_reports/00_아침_생활합본_최신.md"
+    shift_path = HOME / ".hermes/services/runtime/dashboard/data/shift_morning.json"
+
+    radar_raw = _read_json(radar_path, {})
+    prices_rsi = []
+    for r in (radar_raw.get("results") or []):
+        if not isinstance(r, dict) or not r.get("sym"):
+            continue
+        prices_rsi.append({
+            "sym": r.get("sym"),
+            "name": r.get("name") or r.get("sym"),
+            "price": r.get("price"),
+            "rsi": r.get("rsi"),
+            "weekly_trend": r.get("weekly_trend"),
+            "signals": list(r.get("signals") or [])[:3],
+        })
+    if not prices_rsi:
+        hub_raw = _read_json(hub_path, {})
+        for r in (hub_raw.get("highlights", {}).get("prices") or []):
+            if isinstance(r, dict) and r.get("symbol"):
+                prices_rsi.append({
+                    "sym": r.get("symbol"),
+                    "name": r.get("symbol"),
+                    "price": r.get("last_close"),
+                    "rsi": None,
+                    "weekly_trend": None,
+                    "signals": [],
+                })
+
+    posts = []
+    if social_path.is_file():
+        try:
+            for ln in social_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = ln.strip()
+                if s.startswith("|") and not s.startswith("| 키워드") and not set(s.replace("|", "").strip()) <= set("-: "):
+                    cols = [c.strip() for c in s.strip("|").split("|")]
+                    if len(cols) >= 6:
+                        posts.append({"keyword": cols[0], "count": cols[2].split("·")[0].strip(), "verdict": cols[5]})
+        except Exception:
+            pass
+    yt_raw = _read_json(yt_path, {})
+    yt_live = [i for i in (yt_raw.get("items") or []) if isinstance(i, dict) and not i.get("archived")]
+
+    load1 = round(os.getloadavg()[1], 2)  # 261226-78b: 정본 지표 load5 (정책: load1 직접 사용 금지)
+    shift_raw = _read_json(shift_path, {})
+    gw = ((shift_raw.get("offices") or {}).get("gwangan") or {}).get("today") or {}
+    life_lines = []
+    if life_path.is_file():
+        try:
+            for ln in life_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = ln.strip()
+                if s.startswith("- "):
+                    life_lines.append(s[2:].replace("**", ""))
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "schema": "prebrief_tts.v1",
+        "slot": slot,
+        "slot_label": slot_labels.get(slot, slot),
+        "date": now_dt.strftime("%Y-%m-%d"),
+        "generated_at": now_dt.isoformat(timespec="seconds"),
+        "radar_ts": radar_raw.get("ts") or "미확인",
+        "prices_rsi": prices_rsi,
+        "posts": {
+            "social_keywords": posts[:5],
+            "youtube_live_count": len(yt_live),
+            "youtube_latest": [str(i.get("title") or "")[:45] for i in yt_live[:2]],
+        },
+        "vitality": {
+            "load1": load1,
+            "shift_gwangan": gw.get("text") or "미확인",
+            "life_lines": life_lines[:3],
+        },
+    }
+
+
+def _build_prebrief_script(payload: dict, now_dt: datetime) -> str:
+    import re
+    weekday = "월화수목금토일"[now_dt.weekday()]
+    intro = f"{now_dt.month}월 {now_dt.day}일 {weekday}요일 {payload.get('slot_label', '장전')} 1분 브리핑입니다."
+    outro = "오늘도 차분하게 대응하세요."
+
+    # 1) 시세·RSI
+    market_parts = []
+    sig_parts = []
+    for item in (payload.get("prices_rsi") or [])[:4]:
+        nm = _prebrief_clean_tts(item.get("name") or item.get("sym"))
+        pr = item.get("price")
+        rsi = item.get("rsi")
+        if pr is not None:
+            pr_txt = f"{int(round(pr)):,}원" if str(item.get("sym", "")).endswith(".KS") else f"{pr:g}달러"
+            rsi_txt = f" 알에스아이 {rsi}" if rsi is not None else ""
+            market_parts.append(f"{nm} {pr_txt}{rsi_txt}")
+        for sg in item.get("signals") or []:
+            sig_parts.append(f"{nm} {_prebrief_clean_tts(sg)}")
+    market_s = ("시세와 알에스아이입니다. " + ", ".join(market_parts) + ".") if market_parts else ""
+    if sig_parts:
+        market_s += " 특이신호 " + _prebrief_clean_tts(sig_parts[0]) + "."
+
+    # 2) 신규글
+    posts = payload.get("posts") or {}
+    kws = posts.get("social_keywords") or []
+    yt_cnt = posts.get("youtube_live_count") or 0
+    post_s = ""
+    if kws:
+        top_kw = ", ".join(_prebrief_clean_tts(k.get("keyword")) for k in kws[:2] if k.get("keyword"))
+        post_s = f"신규글 핵심은 {top_kw}이며 유튜브 {yt_cnt}건이 집계됐습니다."
+    elif yt_cnt:
+        post_s = f"신규글 유튜브 요약 {yt_cnt}건이 준비됐습니다."
+
+    # 3) 활력
+    vit = payload.get("vitality") or {}
+    load1 = vit.get("load1")
+    shift_txt = _prebrief_clean_tts(vit.get("shift_gwangan") or "")
+    vit_s = f"활력 지표는 서버 부하 {load1}" + (f", {shift_txt[:42]}" if shift_txt and shift_txt != "미확인" else "") + "입니다."
+
+    budget = 340 - len(intro) - len(outro) - 2
+    chosen = []
+    for seg in (market_s, post_s, vit_s):
+        seg = seg.strip()
+        if not seg:
+            continue
+        if len(seg) + 1 <= budget:
+            chosen.append(seg)
+            budget -= len(seg) + 1
+        elif budget > 25:
+            chosen.append(seg[: budget - 1].rstrip(" ,.") + ".")
+            budget = 0
+    return re.sub(r"\s+", " ", " ".join([intro] + chosen + [outro])).strip()
+
+
+def _synth_prebrief_mp3(script: str, out_mp3: Path) -> dict:
+    """0토큰 edge-tts(CLI/venv) -> gTTS 폴백으로 60초 이하 MP3 생성."""
+    import shutil
+    edge_cli = shutil.which("edge-tts") or str(HOME / ".local/bin/edge-tts")
+    venv_py = str(HOME / ".hermes/hermes-agent/.venv/bin/python3")
+    errs = []
+
+    def _probe_dur(p: Path) -> float:
+        try:
+            r = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)],
+                capture_output=True, text=True, timeout=15,
+            )
+            return float((r.stdout or "0").strip() or 0)
+        except Exception:
+            return 0.0
+
+    for rate_pct in (12, 20):
+        tmp = out_mp3.with_name(out_mp3.name + ".tmp")
+        try:
+            if tmp.exists():
+                tmp.unlink()
+            if Path(venv_py).is_file():
+                code = (
+                    "import asyncio,sys,edge_tts;"
+                    "asyncio.run(edge_tts.Communicate(sys.argv[1],'ko-KR-SunHiNeural',rate=sys.argv[2]).save(sys.argv[3]))"
+                )
+                subprocess.run([venv_py, "-c", code, script, f"{rate_pct:+d}%", str(tmp)],
+                               capture_output=True, text=True, timeout=30, check=True)
+            elif Path(edge_cli).is_file():
+                subprocess.run(
+                    [edge_cli, "--voice", "ko-KR-SunHiNeural", f"--rate={rate_pct:+d}%",
+                     "--text", script, "--write-media", str(tmp)],
+                    capture_output=True, text=True, timeout=30, check=True,
+                )
+            else:
+                raise FileNotFoundError("edge-tts missing")
+            size = tmp.stat().st_size if tmp.exists() else 0
+            dur = _probe_dur(tmp) if size else 0.0
+            if size >= 10240 and 0 < dur <= 60.0:
+                os.replace(tmp, out_mp3)
+                return {"engine": "edge-tts", "voice": "ko-KR-SunHiNeural", "rate": f"{rate_pct:+d}%",
+                        "bytes": size, "seconds": round(dur, 2)}
+            errs.append(f"edge rate={rate_pct} size={size} dur={dur}")
+        except Exception as exc:
+            errs.append(f"edge:{type(exc).__name__}:{str(exc)[:60]}")
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            break
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+    tmp = out_mp3.with_name(out_mp3.name + ".tmp")
+    try:
+        if tmp.exists():
+            tmp.unlink()
+        if Path(venv_py).is_file():
+            gcode = "import sys; from gtts import gTTS; gTTS(text=sys.argv[1], lang='ko').save(sys.argv[2])"
+            subprocess.run([venv_py, "-c", gcode, script, str(tmp)],
+                           capture_output=True, text=True, timeout=30, check=True)
+        else:
+            from gtts import gTTS
+            gTTS(text=script, lang="ko").save(str(tmp))
+        size = tmp.stat().st_size if tmp.exists() else 0
+        dur = _probe_dur(tmp) if size else 0.0
+        if dur > 60.0 and shutil.which("ffmpeg"):
+            fast_tmp = out_mp3.with_name(out_mp3.name + ".fast.mp3")
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(tmp), "-filter:a", "atempo=1.18", str(fast_tmp)],
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            os.replace(fast_tmp, tmp)
+            size = tmp.stat().st_size if tmp.exists() else 0
+            dur = _probe_dur(tmp) if size else 0.0
+        if size >= 10240 and 0 < dur <= 60.0:
+            os.replace(tmp, out_mp3)
+            return {"engine": "gtts", "voice": "ko", "rate": "", "bytes": size, "seconds": round(dur, 2)}
+        errs.append(f"gtts size={size} dur={dur}")
+    except Exception as exc:
+        errs.append(f"gtts:{type(exc).__name__}:{str(exc)[:60]}")
+    try:
+        if tmp.exists():
+            tmp.unlink()
+    except OSError:
+        pass
+    raise RuntimeError("TTS 실패: " + " | ".join(errs)[:240])
+
+
+def _hook_prebrief_tts(now: float | None = None, force_slot: str | None = None, force: bool = False) -> list:
+    """261226-78: 정시 5분 전 국장·미장 장전 및 아침 브리핑 JSON + 1분 edge-tts MP3 0토큰 사전 조립."""
+    if os.getenv("PREMARKET_BRIEF_TTS_V1", "1") == "0":
+        return []
+    from datetime import timedelta, timezone
+    tz_kst = timezone(timedelta(hours=9))
+    now_dt = datetime.fromtimestamp(now, tz=tz_kst) if now is not None else datetime.now(tz_kst)
+    slot = force_slot or _prebrief_slot_from_dt(now_dt)
+    if not slot:
+        return []
+
+    ymd = now_dt.strftime("%Y%m%d")
+    stamp = STAMP_DIR / f"prebrief_tts_{ymd}_{slot}.stamp"
+    if not force and stamp.is_file():
+        return []
+
+    try:
+        payload = _collect_prebrief_payload(slot, now_dt)
+        script = _build_prebrief_script(payload, now_dt)
+
+        out_dir = HOME / ".hermes/runtime/briefing_audio"
+        dash_dir = HOME / ".hermes/services/runtime/dashboard/static"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (dash_dir / "audio").mkdir(parents=True, exist_ok=True)
+        (dash_dir / "data").mkdir(parents=True, exist_ok=True)
+
+        mp3_name = f"brief_{slot}_{ymd}.mp3"
+        out_mp3 = out_dir / mp3_name
+        tts_info = _synth_prebrief_mp3(script, out_mp3)
+
+        audio_meta = {
+            "ok": True,
+            "slot": slot,
+            "slot_label": payload["slot_label"],
+            "date": payload["date"],
+            "title": f"{now_dt.month}월 {now_dt.day}일 {payload['slot_label']} 1분 브리핑",
+            "generated_at": payload["generated_at"],
+            "url": f"/static/audio/{mp3_name}",
+            "mp3": str(out_mp3),
+            "bytes": tts_info["bytes"],
+            "seconds": tts_info["seconds"],
+            "chars": len(script),
+            "engine": tts_info["engine"],
+            "voice": tts_info["voice"],
+            "rate": tts_info["rate"],
+            "script": script,
+        }
+        payload["audio"] = audio_meta
+
+        def _atomic(p: Path, raw_bytes: bytes) -> None:
+            t = p.with_name(p.name + ".tmp")
+            t.write_bytes(raw_bytes)
+            os.replace(t, p)
+
+        json_bytes = json.dumps(payload, ensure_ascii=False, indent=1).encode("utf-8")
+        audio_bytes = json.dumps(audio_meta, ensure_ascii=False, indent=1).encode("utf-8")
+        _atomic(out_dir / f"brief_{slot}_{ymd}.json", json_bytes)
+        _atomic(out_dir / "preassembled_latest.json", json_bytes)
+        _atomic(dash_dir / "audio" / mp3_name, out_mp3.read_bytes())
+        _atomic(dash_dir / "data" / "brief_preassembled.json", json_bytes)
+        _atomic(dash_dir / "data" / "brief_audio.json", audio_bytes)
+
+        STAMP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(payload["generated_at"], encoding="utf-8")
+        _sh_log(f"PREBRIEF_TTS_OK slot={slot} bytes={tts_info['bytes']} sec={tts_info['seconds']}")
+        return [{"name": f"prebrief:tts-{slot}", "rc": 0,
+                 "tail": f"slot={slot} bytes={tts_info['bytes']} sec={tts_info['seconds']} engine={tts_info['engine']}"}]
+    except Exception as exc:  # noqa: BLE001
+        _sh_log(f"PREBRIEF_TTS_ERR slot={slot} {type(exc).__name__}: {exc}")
+        return [{"name": f"prebrief:tts-{slot}", "rc": 1, "tail": f"{type(exc).__name__}:{str(exc)[:160]}"}]
+
+
+ZERO_GUARDS_STATE = STAMP_DIR / "zero_guards_hook_last.json"
+ZERO_GUARDS_THROTTLE_SEC = 6 * 3600
+
+EXTERNAL_WATCH_4_STATE = STAMP_DIR / "external_watch_4_state.json"
+EXTERNAL_WATCH_4_ALERTS = STAMP_DIR / "external_watch_4_alerts.json"
+
+
+def _sha256_text(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def _collect_external_watch_4_status(
+    *,
+    parcel_path: Path | None = None,
+    goodnotes_seen_path: Path | None = None,
+    goodnotes_summary_path: Path | None = None,
+    threads_summary_path: Path | None = None,
+    threads_authors_dir: Path | None = None,
+    invest_entry_path: Path | None = None,
+    invest_cross_path: Path | None = None,
+    signal_watch_path: Path | None = None,
+) -> dict:
+    """261226-83: 외부 감시 4종(택배·굿노트·스레드·투자신호) N100 로컬 0토큰 상태 수집."""
+    out: dict[str, dict] = {}
+
+    # 1) 택배 (parcel)
+    p_cands = []
+    if parcel_path is not None:
+        p_cands.append(parcel_path)
+    else:
+        env_p = os.getenv("PARCEL_WATCH_PATH", "").strip()
+        if env_p:
+            p_cands.append(Path(env_p))
+        p_cands.extend([
+            STAMP_DIR / "parcel_watch.json",
+            HOME / ".hermes/data/parcel_watch.json",
+            HOME / ".hermes/data/zero_reports/02_소화_텍스트/external_feeds/parcel_latest.json",
+        ])
+    p_found = next((p for p in p_cands if p and p.is_file()), None)
+    if p_found is None:
+        out["parcel"] = {"status": "unconfigured", "sig": "", "summary": "로컬 택배 원천 미연동"}
+    else:
+        try:
+            raw = p_found.read_text(encoding="utf-8", errors="replace")
+            data = json.loads(raw)
+            items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            norm = json.dumps(items, ensure_ascii=False, sort_keys=True)
+            out["parcel"] = {
+                "status": "ok",
+                "sig": _sha256_text(norm),
+                "summary": f"택배 {len(items) if isinstance(items, list) else 1}건",
+            }
+        except Exception as exc:
+            out["parcel"] = {"status": "error", "sig": "", "summary": f"읽기 오류:{type(exc).__name__}"}
+
+    # 2) 굿노트 (goodnotes)
+    gn_seen = goodnotes_seen_path or (RECEIPT_DIR / "goodnotes_seen.json")
+    gn_sum = goodnotes_summary_path or (
+        HOME / ".hermes/services/runtime/dashboard/static/study_modules/data/study_goodnotes_summary.json"
+    )
+    if not gn_seen.is_file() and not gn_sum.is_file():
+        out["goodnotes"] = {"status": "unconfigured", "sig": "", "summary": "굿노트 상태 파일 없음"}
+    else:
+        seen_data = _read_json(gn_seen, {}) if gn_seen.is_file() else {}
+        files_map = seen_data.get("files") if isinstance(seen_data, dict) else {}
+        extracted_paths = sorted(
+            str(v.get("path") or k)
+            for k, v in (files_map or {}).items()
+            if isinstance(v, dict) and v.get("status") == "extracted"
+        )
+        sum_data = _read_json(gn_sum, {}) if gn_sum.is_file() else {}
+        items_cnt = len(sum_data.get("items") or []) if isinstance(sum_data, dict) else 0
+        norm = json.dumps({"extracted": extracted_paths, "items_cnt": items_cnt}, ensure_ascii=False, sort_keys=True)
+        out["goodnotes"] = {
+            "status": "ok",
+            "sig": _sha256_text(norm),
+            "summary": f"추출 {len(extracted_paths)}건 · 요약 {items_cnt}건",
+        }
+
+    # 3) 스레드 (threads)
+    import re as _re
+    th_sum = threads_summary_path or (HOME / ".hermes/data/zero_reports/social_compound/00_복리수집_최신.md")
+    th_dir = threads_authors_dir or (HOME / ".hermes/data/zero_reports/social_compound/authors")
+    th_files = sorted(th_dir.glob("threads_*.md")) if th_dir.is_dir() else []
+    if not th_files and not th_sum.is_file():
+        out["threads"] = {"status": "unconfigured", "sig": "", "summary": "스레드 수집 파일 없음"}
+    else:
+        parts = []
+        for fp in th_files:
+            txt = fp.read_text(encoding="utf-8", errors="replace")
+            txt = _re.sub(r"\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}[^)]*\)", "", txt)
+            parts.append(f"{fp.name}:{txt.strip()}")
+        if not parts and th_sum.is_file():
+            txt = th_sum.read_text(encoding="utf-8", errors="replace")
+            txt = _re.sub(r"\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}[^)]*\)", "", txt)
+            parts.append(txt.strip())
+        norm = "\n".join(parts)
+        out["threads"] = {
+            "status": "ok",
+            "sig": _sha256_text(norm) if norm else "",
+            "summary": f"스레드 문서 {len(th_files)}건",
+        }
+
+    # 4) 투자신호 (invest_signal)
+    inv_entry = invest_entry_path or (STAMP_DIR / "invest_entry_alert.json")
+    inv_cross = invest_cross_path or (STAMP_DIR / "signal_cross_inference.json")
+    sig_watch = signal_watch_path or Path("/tmp/signal_watch_state.json")
+    if not inv_entry.is_file() and not inv_cross.is_file() and not sig_watch.is_file():
+        out["invest_signal"] = {"status": "unconfigured", "sig": "", "summary": "투자신호 상태 파일 없음"}
+    else:
+        entry_d = _read_json(inv_entry, {}) if inv_entry.is_file() else {}
+        sent_keys = sorted((entry_d.get("sent") or {}).keys()) if isinstance(entry_d, dict) else []
+        sw_d = _read_json(sig_watch, {}) if sig_watch.is_file() else {}
+        sw_cnt = int(sw_d.get("cnt") or 0) if isinstance(sw_d, dict) else 0
+        cross_d = _read_json(inv_cross, {}) if inv_cross.is_file() else {}
+        cross_top = []
+        if isinstance(cross_d, dict):
+            for r in (cross_d.get("top") or cross_d.get("items") or [])[:5]:
+                if isinstance(r, dict):
+                    cross_top.append((r.get("symbol") or r.get("sym") or "", r.get("decision") or r.get("signal") or ""))
+        norm = json.dumps({"sent": sent_keys, "sw_cnt": sw_cnt, "cross": cross_top}, ensure_ascii=False, sort_keys=True)
+        out["invest_signal"] = {
+            "status": "ok",
+            "sig": _sha256_text(norm),
+            "summary": f"신호 {len(sent_keys)}건 · 대기 {sw_cnt}건",
+        }
+
+    return out
+
+
+def _notify_external_watch_4(kind: str, title: str, body: str) -> bool:
+    """변동 발생 시에만 ntfy/Apprise 발송 (0토큰, 야간 무음 가드 존중)."""
+    if kind in ("parcel", "invest_signal"):
+        try:
+            if str(SCRIPTS) not in sys.path:
+                sys.path.insert(0, str(SCRIPTS))
+            import ntfy_core_push
+            core_kind = "parcel" if kind == "parcel" else "invest"
+            res = ntfy_core_push.push_core(core_kind, title, body, dedup_key=f"extwatch4:{kind}:{title[:30]}")
+            if res.get("sent") or res.get("reason") in ("night_quiet", "dedup"):
+                return bool(res.get("ok", True))
+        except Exception:
+            pass
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import ntfy_core_push
+        if ntfy_core_push.is_night_quiet():
+            return False
+    except Exception:
+        pass
+    return _apprise_send(title, body)
+
+
+def _hook_external_watch_4_15m(
+    now: float | None = None,
+    *,
+    dry_run: bool = False,
+    notify_fn=None,
+    collect_kwargs: dict | None = None,
+) -> list:
+    """261226-83: 외부 감시 4종(택배·굿노트·스레드·투자신호) N100 로컬 0토큰 점검 및 변동 시 알림 훅.
+    롤백: EXTERNAL_WATCH_4_V1=0 → 훅 전체 즉시 건너뜀."""
+    if os.getenv("EXTERNAL_WATCH_4_V1", "1") == "0":
+        return []
+    now = time.time() if now is None else float(now)
+    ts_str = datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
+    prev = _read_json(EXTERNAL_WATCH_4_STATE, {})
+    prev_watchers = prev.get("watchers") if isinstance(prev.get("watchers"), dict) else {}
+
+    cur = _collect_external_watch_4_status(**(collect_kwargs or {}))
+    labels = {
+        "parcel": "택배 변동 감지",
+        "goodnotes": "굿노트 신규 추출",
+        "threads": "스레드 새 글 감지",
+        "invest_signal": "투자신호 변동 감지",
+    }
+    alerts_doc = _read_json(EXTERNAL_WATCH_4_ALERTS, {"alerts": []})
+    alerts_list = list(alerts_doc.get("alerts") or []) if isinstance(alerts_doc, dict) else []
+    new_alerts = []
+    out = []
+    next_watchers = {}
+
+    for kind in ("parcel", "goodnotes", "threads", "invest_signal"):
+        info = cur.get(kind) or {"status": "error", "sig": "", "summary": "missing"}
+        cur_sig = str(info.get("sig") or "")
+        prev_sig = str((prev_watchers.get(kind) or {}).get("sig") or "")
+        changed = bool(cur_sig and prev_sig and cur_sig != prev_sig)
+        next_watchers[kind] = {
+            "status": info["status"],
+            "sig": cur_sig,
+            "summary": info["summary"],
+            "changed": changed,
+        }
+        if changed:
+            title = labels[kind]
+            body = f"{info['summary']} ({ts_str})"
+            ev = {"kind": kind, "title": title, "body": body, "sig": cur_sig, "ts": ts_str}
+            new_alerts.append(ev)
+            if notify_fn is not None:
+                notify_fn(kind, title, body)
+            elif not dry_run:
+                _notify_external_watch_4(kind, title, body)
+        out.append({
+            "name": f"ext-watch:{kind}",
+            "rc": 0 if info["status"] in ("ok", "unconfigured") else 1,
+            "tail": f"status={info['status']} changed={changed} {info['summary']}"[:160],
+        })
+
+    _write_json(EXTERNAL_WATCH_4_STATE, {
+        "schema": "external_watch_4.v1",
+        "ts": ts_str,
+        "ts_epoch": now,
+        "watchers": next_watchers,
+    })
+    if new_alerts:
+        alerts_list.extend(new_alerts)
+        _write_json(EXTERNAL_WATCH_4_ALERTS, {
+            "ts": ts_str,
+            "count": len(alerts_list[-50:]),
+            "alerts": alerts_list[-50:],
+        })
+    return out
+
+
+def selftest_external_watch_4() -> int:
+    """261226-83: 외부 감시 4종 0토큰 훅 셀프테스트 — 미연동 안전·초기화 무알림·변동 시에만 알림·ENV=0 롤백."""
+    import tempfile
+    global STAMP_DIR, RECEIPT_DIR, EXTERNAL_WATCH_4_STATE, EXTERNAL_WATCH_4_ALERTS
+    orig_stamp, orig_rcpt = STAMP_DIR, RECEIPT_DIR
+    orig_st, orig_al = EXTERNAL_WATCH_4_STATE, EXTERNAL_WATCH_4_ALERTS
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        STAMP_DIR = root / "state"
+        RECEIPT_DIR = STAMP_DIR / "receipts"
+        RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
+        EXTERNAL_WATCH_4_STATE = STAMP_DIR / "external_watch_4_state.json"
+        EXTERNAL_WATCH_4_ALERTS = STAMP_DIR / "external_watch_4_alerts.json"
+
+        parcel_p = root / "parcel_watch.json"
+        gn_seen_p = RECEIPT_DIR / "goodnotes_seen.json"
+        gn_sum_p = root / "study_goodnotes_summary.json"
+        th_sum_p = root / "00_복리수집_최신.md"
+        th_dir_p = root / "authors"
+        th_dir_p.mkdir(parents=True, exist_ok=True)
+        inv_e_p = STAMP_DIR / "invest_entry_alert.json"
+        inv_c_p = STAMP_DIR / "signal_cross_inference.json"
+        sw_p = root / "signal_watch_state.json"
+
+        kw = {
+            "parcel_path": parcel_p,
+            "goodnotes_seen_path": gn_seen_p,
+            "goodnotes_summary_path": gn_sum_p,
+            "threads_summary_path": th_sum_p,
+            "threads_authors_dir": th_dir_p,
+            "invest_entry_path": inv_e_p,
+            "invest_cross_path": inv_c_p,
+            "signal_watch_path": sw_p,
+        }
+        sent = []
+        def _fake_notify(kind, title, body):
+            sent.append((kind, title, body))
+
+        try:
+            os.environ["EXTERNAL_WATCH_4_V1"] = "0"
+            assert _hook_external_watch_4_15m(now=1000.0, notify_fn=_fake_notify, collect_kwargs=kw) == []
+            os.environ.pop("EXTERNAL_WATCH_4_V1", None)
+
+            # 1) 초기 실행: 미연동/빈 상태에서도 rc=0, 알림 0건
+            parcel_p.write_text(json.dumps({"items": [{"no": "111", "status": "배송중"}]}), encoding="utf-8")
+            gn_seen_p.write_text(json.dumps({"files": {"a": {"path": "a.pdf", "status": "extracted"}}}), encoding="utf-8")
+            gn_sum_p.write_text(json.dumps({"items": [{"id": "a"}]}), encoding="utf-8")
+            (th_dir_p / "threads_test.md").write_text("# Threads @test (2026-12-26 21:00 · urllib)\nhello\n", encoding="utf-8")
+            inv_e_p.write_text(json.dumps({"sent": {"NVDA:RSI": 1}}), encoding="utf-8")
+            sw_p.write_text(json.dumps({"cnt": 1}), encoding="utf-8")
+
+            r1 = _hook_external_watch_4_15m(now=1000.0, notify_fn=_fake_notify, collect_kwargs=kw)
+            assert len(r1) == 4 and all(x["rc"] == 0 for x in r1), r1
+            assert len(sent) == 0, f"초기 기준선 기록 시 알림 발생: {sent}"
+
+            # 2) 무변동 재실행(타임스탬프만 바뀜): 알림 0건
+            (th_dir_p / "threads_test.md").write_text("# Threads @test (2026-12-26 21:15 · urllib)\nhello\n", encoding="utf-8")
+            r2 = _hook_external_watch_4_15m(now=1900.0, notify_fn=_fake_notify, collect_kwargs=kw)
+            assert len(sent) == 0, f"무변동 시 알림 발생: {sent}"
+
+            # 3) 4종 모두 실제 변동 발생: 알림 4건 + alerts JSON 기록
+            parcel_p.write_text(json.dumps({"items": [{"no": "111", "status": "배송완료"}]}), encoding="utf-8")
+            gn_seen_p.write_text(json.dumps({"files": {"a": {"path": "a.pdf", "status": "extracted"}, "b": {"path": "b.pdf", "status": "extracted"}}}), encoding="utf-8")
+            (th_dir_p / "threads_test.md").write_text("# Threads @test (2026-12-26 21:30 · urllib)\nnew post!\n", encoding="utf-8")
+            inv_e_p.write_text(json.dumps({"sent": {"NVDA:RSI": 1, "TSLA:NEW": 2}}), encoding="utf-8")
+
+            r3 = _hook_external_watch_4_15m(now=2800.0, notify_fn=_fake_notify, collect_kwargs=kw)
+            assert len(r3) == 4 and all("changed=True" in x["tail"] for x in r3), r3
+            assert [k for k, _, _ in sent] == ["parcel", "goodnotes", "threads", "invest_signal"], sent
+            al = json.loads(EXTERNAL_WATCH_4_ALERTS.read_text(encoding="utf-8"))
+            assert al["count"] == 4, al
+        finally:
+            os.environ.pop("EXTERNAL_WATCH_4_V1", None)
+            STAMP_DIR, RECEIPT_DIR = orig_stamp, orig_rcpt
+            EXTERNAL_WATCH_4_STATE, EXTERNAL_WATCH_4_ALERTS = orig_st, orig_al
+    print("TIMER_HUB_CORE038_EXTWATCH4_SELFTEST PASS: 4종 0토큰 감시 · 무변동 0알림 · 변동 4알림 · ENV=0 롤백")
+    return 0
+
+
+def _hook_zero_guards_15m(now: float | None = None) -> list:
+    """261226-138: 0토큰 가드 2팩(zero_guards_top10 · zero_guards_top10_b2) 셀프테스트를 15m 버킷에 배선.
+    LLM 호출 0(표준 라이브러리만). 롤백: ZERO_GUARDS_TOP10_V1=0 → top10 팩 건너뜀,
+    ZERO_GUARDS_TOP10_B2_V1=0 → b2 팩 건너뜀(둘 다 0 이면 훅 전체 skip). 6시간 스로틀."""
+    on_a = os.getenv("ZERO_GUARDS_TOP10_V1", "1") != "0"
+    on_b = os.getenv("ZERO_GUARDS_TOP10_B2_V1", "1") != "0"
+    if not (on_a or on_b):
+        return []
+    now = time.time() if now is None else float(now)
+    st = _read_json(ZERO_GUARDS_STATE, {})
+    if now - float(st.get("ts_epoch") or 0) < ZERO_GUARDS_THROTTLE_SEC:
+        return []
+    _write_json(ZERO_GUARDS_STATE, {"ts_epoch": now,
+                                    "ts": datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")})
+    out = []
+    packs = (("zero_guards_top10", SCRIPTS / "zero_guards_top10.py", on_a),
+             ("zero_guards_top10_b2", SCRIPTS / "zero_guards_b2" / "zero_guards_top10_b2.py", on_b))
+    for name, path, on in packs:
+        if not on:
+            out.append({"name": f"zero-guards:{name}", "rc": 0, "tail": "rollback_off"})
+            continue
+        try:
+            p = subprocess.run(["/usr/bin/python3", str(path), "--selftest"],
+                               capture_output=True, text=True, timeout=60)
+            ok = p.returncode == 0
+            tail = ((p.stdout or "") + (p.stderr or ""))[-160:].replace("\n", " ")
+            out.append({"name": f"zero-guards:{name}", "rc": 0 if ok else 1, "tail": tail})
+        except Exception as exc:  # noqa: BLE001
+            out.append({"name": f"zero-guards:{name}", "rc": 1,
+                        "tail": f"{type(exc).__name__}: {str(exc)[:120]}"})
+    return out
+
+
+def selftest_zero_guards() -> int:
+    """261226-138: zero_guards 배선 셀프테스트 — 정상 2팩 rc0 · ENV=0 롤백 · 6시간 스로틀."""
+    import tempfile
+    global STAMP_DIR, ZERO_GUARDS_STATE
+    orig_stamp = STAMP_DIR
+    orig_state = ZERO_GUARDS_STATE
+    with tempfile.TemporaryDirectory() as td:
+        STAMP_DIR = Path(td) / "state"
+        STAMP_DIR.mkdir(parents=True, exist_ok=True)
+        ZERO_GUARDS_STATE = STAMP_DIR / "zero_guards_hook_last.json"
+        now = time.time()
+        try:
+            os.environ["ZERO_GUARDS_TOP10_V1"] = "0"
+            os.environ["ZERO_GUARDS_TOP10_B2_V1"] = "0"
+            assert _hook_zero_guards_15m(now=now) == [], "ENV=0 롤백 실패"
+            os.environ.pop("ZERO_GUARDS_TOP10_V1")
+            os.environ.pop("ZERO_GUARDS_TOP10_B2_V1")
+
+            out = _hook_zero_guards_15m(now=now)
+            assert len(out) == 2, out
+            assert all(o["name"].startswith("zero-guards:") for o in out), out
+            assert out[0]["rc"] == 0 and out[1]["rc"] == 0, out
+            assert _hook_zero_guards_15m(now=now + 60) == [], "6시간 스로틀 실패"
+            st = _read_json(ZERO_GUARDS_STATE, {})
+            assert abs(float(st.get("ts_epoch") or 0) - now) < 2, st
+
+            os.environ["ZERO_GUARDS_TOP10_V1"] = "0"
+            out2 = _hook_zero_guards_15m(now=now + ZERO_GUARDS_THROTTLE_SEC + 10)
+            assert len(out2) == 2 and out2[0]["tail"] == "rollback_off" and out2[1]["rc"] == 0, out2
+            os.environ.pop("ZERO_GUARDS_TOP10_V1")
+        finally:
+            os.environ.pop("ZERO_GUARDS_TOP10_V1", None)
+            os.environ.pop("ZERO_GUARDS_TOP10_B2_V1", None)
+            STAMP_DIR = orig_stamp
+            ZERO_GUARDS_STATE = orig_state
+    print("TIMER_HUB_CORE038_ZEROGUARDS_SELFTEST PASS: 2팩 rc0 · ENV=0 롤백 2종 · 6h 스로틀")
+    return 0
+
+
 def _run_selfheal_hooks(group: str) -> list:
     if not _selfheal_on("MASTER"):
         return []
@@ -1664,11 +2548,15 @@ def _run_selfheal_hooks(group: str) -> list:
         out += _hook_worker_timers()
         out += _hook_boot_check()
         out += _hook_hive_watchdog()
+        out += _hook_prebrief_tts()
     elif group == "15m":
         out += _hook_anomaly_15m()
+        out += _hook_zero_guards_15m()
+        out += _hook_external_watch_4_15m()
         out += _hook_ttl_watch()
         out += _hook_auth_401()
         out += _hook_high_load_probe()
+        out += _hook_metrics_push_15m()
         killed = _chrome_orphan_kill()
         if killed:
             out.append({"name": "selfheal:chrome-kill", "rc": 0,
@@ -1682,6 +2570,26 @@ def _run_selfheal_hooks(group: str) -> list:
         out += _hook_restic_monthly()
     return out
 
+
+
+def _run_capture(cmd, timeout, env):
+    """261226-T4: 자식+손자까지 프로세스 그룹 하나로 묶어 타임아웃 때 통째로 SIGKILL.
+    subprocess.run(timeout) 은 직계 자식만 죽여 queue_board.py add 같은 손자가 보드락을 쥔 채 남았다."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         env=env, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, (out or "") + (err or "")
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        try:
+            p.wait(timeout=5)
+        except Exception:
+            pass
+        raise
 
 
 def run_group(group: str, dry_run: bool = False) -> int:
@@ -1753,16 +2661,14 @@ def run_group(group: str, dry_run: bool = False) -> int:
             (STAMP_DIR / f"hub_core038_{name}.ts").write_text(str(time.time()), encoding="utf-8")
 
         child_env = {**os.environ, "HOME": str(HOME), "HERMES_HOME": str(HOME / ".hermes")}
+        _t_item = time.monotonic()  # 261226-T4: 항목별 소요(ms) 실측
         try:
-            r = subprocess.run(cfg["cmd"], capture_output=True, text=True, timeout=cfg.get("timeout", 300), env=child_env)
-            rc = r.returncode
-            combined = r.stdout + r.stderr
+            rc, combined = _run_capture(cfg["cmd"], cfg.get("timeout", 300), child_env)
             tail = combined[-300:]
             if rc == 0 and "post_cmd" in cfg:
-                r2 = subprocess.run(cfg["post_cmd"], capture_output=True, text=True, timeout=cfg.get("timeout", 300), env=child_env)
-                rc = r2.returncode
-                combined += r2.stdout + r2.stderr
-                tail = (r2.stdout + r2.stderr)[-300:]
+                rc, _combined2 = _run_capture(cfg["post_cmd"], cfg.get("timeout", 300), child_env)
+                combined += _combined2
+                tail = _combined2[-300:]
             if "log_file" in cfg and combined:
                 log_p = HOME / ".hermes/logs" / cfg["log_file"]
                 log_p.parent.mkdir(parents=True, exist_ok=True)
@@ -1771,6 +2677,7 @@ def run_group(group: str, dry_run: bool = False) -> int:
         except Exception as e:
             rc = 1
             tail = type(e).__name__
+        _ms = int((time.monotonic() - _t_item) * 1000)
 
         ok_rcs = set(cfg.get("ok_rcs", [0]))
         norm = 0 if rc in ok_rcs else (2 if rc == 2 else 1)
@@ -1785,8 +2692,8 @@ def run_group(group: str, dry_run: bool = False) -> int:
             worst = 1
         elif norm == 2 and worst == 0:
             worst = 2
-        results.append({"name": name, "rc": rc, "tail": tail})
-        print(f"{name}: rc={rc}")
+        results.append({"name": name, "rc": rc, "tail": tail, "ms": _ms})
+        print(f"{name}: rc={rc} {_ms}ms")
 
     receipt = {
         "ts": datetime.now().isoformat(timespec="seconds"),
@@ -1798,6 +2705,16 @@ def run_group(group: str, dry_run: bool = False) -> int:
     (RECEIPT_DIR / f"hub_core038_{group}.json").write_text(
         json.dumps(receipt, ensure_ascii=False, indent=1), encoding="utf-8"
     )
+    # 261226-80: 앱 콘텐츠 0토큰 통합 검색 색인 — daily 1회만(30분 스로틀)
+    if group == "daily" and not dry_run:
+        try:
+            if str(SCRIPTS) not in sys.path:
+                sys.path.insert(0, str(SCRIPTS))
+            from zr_modules import app_content_meili as _acm
+            _acm.sync_all(with_nas=True)
+            print("app_content_meili: synced")
+        except Exception as _e:  # noqa: BLE001
+            print("app_content_meili skipped:", type(_e).__name__)
     return worst
 
 
@@ -1875,6 +2792,16 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if "--selftest" in sys.argv:
         raise SystemExit(selftest())
+    if "--selftest-zeroguards" in sys.argv:
+        raise SystemExit(selftest_zero_guards())
+    if "--selftest-extwatch4" in sys.argv:
+        raise SystemExit(selftest_external_watch_4())
+    if "--prebrief-tts" in sys.argv:
+        slot_arg = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--slot=")]
+        slot_val = slot_arg[0] if slot_arg else "krx_pre"
+        res = _hook_prebrief_tts(force_slot=slot_val, force="--force" in sys.argv)
+        print(json.dumps(res, ensure_ascii=False))
+        raise SystemExit(0 if (res and res[0].get("rc") == 0) else 1)
     dry = "--dry-run" in sys.argv
     grp = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--group=")]
     if grp and grp[0] == "5m":
@@ -1883,3 +2810,4 @@ if __name__ == "__main__":
         print("usage: --group=3m|15m|1h|daily [--dry-run] [--list]")
         raise SystemExit(1)
     raise SystemExit(run_group(grp[0], dry_run=dry))
+

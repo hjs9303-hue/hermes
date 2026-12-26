@@ -178,8 +178,8 @@ if alerts:
             _body = "\n".join(_send)
             try:
                 _ur.urlopen(_ur.Request("http://127.0.0.1:8093/jiwoo-alert", data=_body.encode("utf-8"), headers={"Title": "투자 15분 레이더 타점 알림".encode("utf-8")}, method="POST"), timeout=3).read()
-            except Exception:
-                pass
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
             # 261211-11: 텔레그램으로도 같은 내용을 보낸다(같은 6시간 쿨다운을 공유)
             try:
                 sys.path.insert(0, str(pathlib.Path.home() / ".hermes" / "scripts"))
@@ -190,8 +190,24 @@ if alerts:
             except Exception:
                 pass
             _cd_p.write_text(json.dumps({k: v for k, v in _cd.items() if _now - v < 86400}))
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
+
+# 261223-LIB-WIRE-4PARTS-s3: changedetection 관심종목 공시·배당 변화 → 합의 레이더 표시 신호
+# alerts(밖으로 보내는 알림) 판정이 끝난 뒤 표시 전용으로만 합친다. 알림은 만들지 않는다.
+try:
+    _sdir = str(pathlib.Path.home() / ".hermes" / "scripts")
+    if _sdir not in sys.path:
+        sys.path.insert(0, _sdir)
+    import invest_disclosure_watch as _idw
+    try:
+        _idw.sync()  # changedetection 관심종목 공시·배당 상태 갱신(없으면 조용히 통과)
     except Exception:
         pass
+    _idw.merge_into_radar_results(results)
+except Exception:
+    pass
+
 
 out = {"ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "results": results, "alerts": alerts}
 last_p.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

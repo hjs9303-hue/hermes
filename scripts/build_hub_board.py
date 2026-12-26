@@ -492,6 +492,8 @@ def _parse_policy_gate_rtc(lines):
     return {"report": report, "fails": fails, "warns": warns}
 
 
+# 261226-GUARD-15: Guard 15 + G06 ok_rcs (2026-12-26)
+# 261226-GUARD-16: Guard 16 blindspot top5 + G15 qb window fix
 def _run_compounding_3guards():
     """261224-COMPOUND3: 0-token permanent compounding guards (rollback: COMPOUND3_ENABLED=0)."""
     import hashlib as _hl, json as _js, os as _os, pathlib as _pl, re as _re, shutil as _sh, time as _tm
@@ -599,6 +601,22 @@ def _run_compounding_3guards():
     _res["caller_script_exists"] = {"ok": len(_missing_called) == 0, "missing": _missing_called}
 
     # Guard 6: Scan ALL hub_core038_*.json receipts for real failures (rc not in 0, 2, None)
+    # HUB_RECEIPTS_OK_RCS_V1: timer_hub_core038 ITEMS 의 ok_rcs([0,1]/[0,100] 등)를 정상 rc 로 인정 (=0 롤백)
+    _hub_ok_map = {}
+    if _os.environ.get("HUB_RECEIPTS_OK_RCS_V1", "1") != "0":
+        try:
+            _hub_src = (_hh / "scripts/timer_hub_core038.py").read_text(encoding="utf-8", errors="ignore")
+            _hub_i0 = _hub_src.find("ITEMS = {")
+            _hub_i1 = _hub_src.find("\nTIMER_CRON_UNIFY_ITEMS", _hub_i0) if _hub_i0 >= 0 else -1
+            _hub_blk = _hub_src[_hub_i0:(_hub_i1 if _hub_i1 > 0 else len(_hub_src))] if _hub_i0 >= 0 else ""
+            _hub_ks = list(_re.finditer(r'^    "([A-Za-z0-9_\-]+)":\s*\{', _hub_blk, _re.M))
+            for _hi, _hm in enumerate(_hub_ks):
+                _hpart = _hub_blk[_hm.start():(_hub_ks[_hi + 1].start() if _hi + 1 < len(_hub_ks) else len(_hub_blk))]
+                _hok = _re.search(r'"ok_rcs"\s*:\s*\[([^\]]*)\]', _hpart)
+                if _hok:
+                    _hub_ok_map[_hm.group(1)] = {int(_x) for _x in _re.findall(r"-?\d+", _hok.group(1))}
+        except Exception:
+            _hub_ok_map = {}
     _bad_hub_jobs = []
     _rcpt_d = _hh / "state/receipts"
     if _rcpt_d.exists():
@@ -609,7 +627,9 @@ def _run_compounding_3guards():
                     if isinstance(_it, dict):
                         _rc = _it.get("rc", 0)
                         _nm = _it.get("name", "?")
-                        if _rc not in (0, None) and not (_rc == 2 and _nm in ("zero-routines", "hold-drain")):
+                        if (_rc not in (0, None)
+                                and not (_rc == 2 and _nm in ("zero-routines", "hold-drain"))
+                                and _rc not in _hub_ok_map.get(_nm, set())):
                             _bad_hub_jobs.append(f"{_rp.stem}:{_nm}=rc{_rc}")
             except Exception:
                 pass
@@ -862,6 +882,361 @@ def _run_compounding_3guards():
                 }
         except Exception as _g12_e:
             _res["policy_gate_rtc_detail"] = {"ok": False, "error": str(_g12_e)[:120]}
+
+    # Guard 13: public_pii_defaults_warn — warn-only check before public release (rollback: PUBLIC_PII_GUARD_V1=0)
+    if _os.environ.get("PUBLIC_PII_GUARD_V1", "1") == "0":
+        _res["public_pii_defaults_warn"] = {"skipped": "PUBLIC_PII_GUARD_V1=0", "ok": True}
+    else:
+        try:
+            _g13_pats = [
+                ("name_jiwoo", "이지우"),
+                ("name_inwoo", "이인우"),
+                ("email_local", "hjs9303"),
+                ("pay_grade_def", "PAY_DEF_GRADE='7급'"),
+                ("pay_step_def", "PAY_DEF_STEP=10"),
+                ("office_def", "office:'gwangan'"),
+                ("station_def", "defFrom:'부전'"),
+            ]
+            _g13_dash = _hh / "services/runtime/dashboard"
+            _g13_targets = list(_g13_dash.glob("*.html")) + [_g13_dash / "shift-app/assets/shift-core.js"]
+            _g13_hits = []
+            for _tp in _g13_targets:
+                if not _tp.exists() or not _tp.is_file():
+                    continue
+                _tx = _tp.read_text(encoding="utf-8", errors="ignore")
+                for _pk, _pv in _g13_pats:
+                    if _pv in _tx:
+                        _g13_hits.append(f"{_tp.name}:{_pk}")
+            _res["public_pii_defaults_warn"] = {
+                "ok": True,
+                "warn": len(_g13_hits) > 0,
+                "count": len(_g13_hits),
+                "hits": _g13_hits[:20],
+            }
+        except Exception as _g13_e:
+            _res["public_pii_defaults_warn"] = {"ok": False, "error": str(_g13_e)[:120]}
+
+    # Guard 14: SS_REBUILD_V1 master index & deprecated 148 progress tracker (warn-only)
+    if os.environ.get("SS_PROGRESS_GUARD_V1", "1") != "0":
+        try:
+            _idx_p = pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard/static/shared/ss_rebuild_v1_master_index.json")
+            _ba_p = pathlib.Path("/home/fred9303/.hermes/services/runtime/dashboard/static/shared/banned_assets.json")
+            if _idx_p.exists() and _ba_p.exists():
+                _idx = json.loads(_idx_p.read_text(encoding="utf-8"))
+                _ba = json.loads(_ba_p.read_text(encoding="utf-8"))
+                _bs = _idx.get("batches", [])
+                _dd = sum(1 for b in _bs if b.get("verificationStatus", {}).get("design_done"))
+                _ad = sum(1 for b in _bs if b.get("verificationStatus", {}).get("app_done"))
+                _dep_n = _ba.get("ss_rebuild_v1_deprecation_ref", {}).get("deprecated_count", 0)
+                _res["ss_rebuild_progress_warn"] = {
+                    "ok": True,
+                    "warn": _ad < len(_bs),
+                    "total_batches": len(_bs),
+                    "total_assets": _idx.get("summary", {}).get("totalCatalogAssets", 0),
+                    "design_done": _dd,
+                    "app_done": _ad,
+                    "deprecated_blocked": _dep_n,
+                }
+            else:
+                _res["ss_rebuild_progress_warn"] = {"ok": True, "warn": True, "reason": "registry_missing"}
+        except Exception as _e:
+            _res["ss_rebuild_progress_warn"] = {"ok": True, "warn": True, "error": str(_e)[:120]}
+
+    # Guard 15: today_regress_1226_warn — 2026-12-26 수리·오탐·장애 5종 영구 패턴 (warn-only; rollback: TODAY_REGRESS_GUARD_V1=0)
+    if _os.environ.get("TODAY_REGRESS_GUARD_V1", "1") == "0":
+        _res["today_regress_1226_warn"] = {"skipped": "TODAY_REGRESS_GUARD_V1=0", "ok": True, "warn": False, "warn_count": 0}
+    else:
+        _g15 = {}
+        _g15_warns = []
+        try:
+            _g15_dash = _hh / "services/runtime/dashboard"
+            # 15-1 html_leading_junk: 라이브 정본 HTML 첫 비공백 텍스트가 <!doctype html 인지
+            _g15_bad_html = []
+            for _g15_hn in ("music.html", "study.html", "shift.html", "invest.html", "index.html"):
+                _g15_hp = _g15_dash / _g15_hn
+                if not _g15_hp.exists():
+                    _g15_bad_html.append({"file": _g15_hn, "reason": "missing"})
+                    continue
+                try:
+                    _g15_first = _g15_hp.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff \t\r\n")
+                    if not _g15_first.lower().startswith("<!doctype html"):
+                        _g15_bad_html.append({"file": _g15_hn, "first": _g15_first[:80].replace("\n", "\\n")})
+                except Exception as _g15_he:
+                    _g15_bad_html.append({"file": _g15_hn, "error": str(_g15_he)[:80]})
+            _g15["html_leading_junk"] = {
+                "ok": len(_g15_bad_html) == 0, "warn": len(_g15_bad_html) > 0,
+                "checked": 5, "bad": _g15_bad_html[:10],
+            }
+
+            # 15-2 guide_public_forbidden_terms: 공개 가이드앱 JSON 금칙어 스캔(존재 파일만)
+            _g15_forbid = _re.compile(r"부교공|교번|열차|운전직|부산교통공사|호포|광안|부전|서면|7급|10호봉")
+            _g15_gscanned, _g15_ghits, _g15_gcount = [], [], 0
+            for _g15_gn in ("guide_app_30_content.json", "guide_public_ss_assets.json"):
+                _g15_gp = _g15_dash / "static/shared" / _g15_gn
+                if not _g15_gp.exists():
+                    continue
+                _g15_gscanned.append(_g15_gn)
+                try:
+                    _g15_gt = _g15_gp.read_text(encoding="utf-8", errors="ignore")
+                    for _g15_gm in _g15_forbid.finditer(_g15_gt):
+                        _g15_gcount += 1
+                        if len(_g15_ghits) < 30:
+                            _g15_ghits.append({
+                                "file": _g15_gn, "term": _g15_gm.group(0),
+                                "context": _g15_gt[max(0, _g15_gm.start() - 30):_g15_gm.end() + 30].replace("\n", " "),
+                            })
+                except Exception as _g15_ge:
+                    _g15_ghits.append({"file": _g15_gn, "error": str(_g15_ge)[:80]})
+                    _g15_gcount += 1
+            _g15["guide_public_forbidden_terms"] = {
+                "ok": _g15_gcount == 0, "warn": _g15_gcount > 0,
+                "files_scanned": _g15_gscanned, "count": _g15_gcount, "hits": _g15_ghits[:10],
+            }
+
+            # 15-3 qb_add_body_first: MAP_TARGET_BODY_FIRST_V1 + _body_target_files 선행 호출
+            _g15_qp = _hh / "scripts/qb_modules/qb_add.py"
+            _g15_qinfo = {"exists": _g15_qp.exists()}
+            if _g15_qp.exists():
+                _g15_qt = _g15_qp.read_text(encoding="utf-8", errors="ignore")
+                _g15_em = _re.search(r"environ\.get\(['\"]MAP_TARGET_BODY_FIRST_V1", _g15_qt)
+                _g15_epos = _g15_em.start() if _g15_em else -1
+                # 조건식이 _body_target_files(...) if environ.get(...) 순서라 env 위치 앞도 본다
+                _g15_win = _g15_qt[max(0, _g15_epos - 400):_g15_epos + 500] if _g15_epos >= 0 else ""
+                _g15_brel = _g15_win.find("_body_target_files(")
+                _g15_mrel = _g15_win.find("_map_app_targets(")
+                _g15_qok = _g15_epos >= 0 and _g15_brel >= 0 and (_g15_mrel < 0 or _g15_brel < _g15_mrel)
+                _g15_qinfo.update({
+                    "ok": _g15_qok, "warn": not _g15_qok,
+                    "flag_env_call": _g15_epos >= 0, "body_call": _g15_brel >= 0,
+                    "body_before_map": (_g15_brel >= 0 and (_g15_mrel < 0 or _g15_brel < _g15_mrel)),
+                })
+            else:
+                _g15_qinfo.update({"ok": False, "warn": True, "reason": "missing"})
+            _g15["qb_add_body_first"] = _g15_qinfo
+
+            # 15-4 scripts_bak_pileup: scripts/ 맨 위 *.bak* 파일 5개 초과 경고
+            _g15_baks = sorted(p.name for p in (_hh / "scripts").glob("*.bak*") if p.is_file())
+            _g15["scripts_bak_pileup"] = {
+                "ok": len(_g15_baks) <= 5, "warn": len(_g15_baks) > 5,
+                "count": len(_g15_baks), "threshold": 5, "names": _g15_baks[:20],
+            }
+
+            # 15-5 recipes100_intact: support_recipes_100.json 실존 + recipes 100개
+            _g15_rp = _hh / "skills/core-queue-ops/references/support_recipes_100.json"
+            _g15_rinfo = {"exists": _g15_rp.exists()}
+            if _g15_rp.exists():
+                try:
+                    _g15_rd = _js.loads(_g15_rp.read_text(encoding="utf-8"))
+                    _g15_recipes = _g15_rd.get("recipes") if isinstance(_g15_rd, dict) else _g15_rd
+                    _g15_rn = len(_g15_recipes) if isinstance(_g15_recipes, (list, dict)) else -1
+                    _g15_rinfo.update({"type": type(_g15_rd).__name__, "len": _g15_rn,
+                                       "ok": _g15_rn == 100, "warn": _g15_rn != 100})
+                except Exception as _g15_re:
+                    _g15_rinfo.update({"ok": False, "warn": True, "error": str(_g15_re)[:100]})
+            else:
+                _g15_rinfo.update({"ok": False, "warn": True, "reason": "missing"})
+            _g15["recipes100_intact"] = _g15_rinfo
+
+            for _g15_k in ("html_leading_junk", "guide_public_forbidden_terms", "qb_add_body_first",
+                           "scripts_bak_pileup", "recipes100_intact"):
+                if _g15.get(_g15_k, {}).get("warn"):
+                    _g15_warns.append(_g15_k)
+            _res["today_regress_1226_warn"] = {
+                "ok": True, "warn": len(_g15_warns) > 0, "warn_count": len(_g15_warns),
+                "all_ok": len(_g15_warns) == 0, "checks": _g15, "warns": _g15_warns,
+            }
+        except Exception as _g15_e:
+            _res["today_regress_1226_warn"] = {
+                "ok": True, "warn": True, "warn_count": 1,
+                "all_ok": False, "error": str(_g15_e)[:120],
+            }
+
+    # Guard 16: g16_blindspot_top5_warn — ZERO_TOKEN_GAPS_50 침묵 사각지대 5종 (warn-only; rollback: G16_BLINDSPOT_V1=0)
+    if _os.environ.get("G16_BLINDSPOT_V1", "1") == "0":
+        _res["g16_blindspot_top5_warn"] = {"skipped": "G16_BLINDSPOT_V1=0", "ok": True, "warn": False, "warn_count": 0}
+    else:
+        _g16 = {}
+        _g16_warns = []
+        try:
+            import subprocess as _sp16
+            # Z04: 좀비(Z) 또는 ppid==1 & 10분+ 된 고아 chrome-headless-shell/playwright
+            try:
+                _g16_ps = _sp16.run(["ps", "-eo", "pid,ppid,stat,etimes,comm,args"],
+                                    capture_output=True, text=True, timeout=2).stdout
+                _g16_z, _g16_ob = [], []
+                for _g16_ln in _g16_ps.splitlines()[1:]:
+                    _g16_p = _g16_ln.split(None, 5)
+                    if len(_g16_p) < 6:
+                        continue
+                    _g16_pid, _g16_ppid, _g16_stat, _g16_et, _g16_comm, _g16_args = _g16_p
+                    if _g16_stat.startswith("Z"):
+                        _g16_z.append({"pid": _g16_pid, "ppid": _g16_ppid, "comm": _g16_comm})
+                        continue
+                    try:
+                        _g16_ppi, _g16_eti = int(_g16_ppid), int(_g16_et)
+                    except Exception:
+                        continue
+                    if _g16_ppi == 1 and _g16_eti > 600 and ("chrome-headless-shell" in _g16_args or "playwright" in _g16_args):
+                        _g16_ob.append({"pid": _g16_pid, "comm": _g16_comm, "age_s": _g16_eti, "args": _g16_args[:100]})
+                _g16_zok = len(_g16_z) <= 5
+                _g16_ook = len(_g16_ob) <= 3
+                _g16["z04_zombie_orphan_processes"] = {
+                    "ok": _g16_zok and _g16_ook, "warn": not (_g16_zok and _g16_ook),
+                    "zombie_count": len(_g16_z), "zombie_threshold": 5, "zombies": _g16_z[:10],
+                    "old_orphan_browser_count": len(_g16_ob), "orphan_threshold": 3, "orphan_age_s": 600,
+                    "old_orphan_browsers": _g16_ob[:10],
+                }
+            except Exception as _g16_e4:
+                _g16["z04_zombie_orphan_processes"] = {"ok": False, "warn": True, "error": str(_g16_e4)[:100]}
+
+            # Z03: SQLite WAL 100MB 초과
+            try:
+                _g16_wals = []
+                _g16_wpaths = list((_hh / "state").glob("*.db-wal")) + list((_hh / "local_queue/백로그_큐").glob("*.db-wal"))
+                for _g16_wp in _g16_wpaths:
+                    if _g16_wp.is_file():
+                        _g16_sz = _g16_wp.stat().st_size
+                        _g16_wals.append({
+                            "file": str(_g16_wp.relative_to(_hh)),
+                            "size_mb": round(_g16_sz / 1048576.0, 2),
+                            "over": _g16_sz > 100 * 1024 * 1024,
+                        })
+                _g16_wover = [x for x in _g16_wals if x.get("over")]
+                _g16["z03_sqlite_wal_bloat"] = {
+                    "ok": len(_g16_wover) == 0, "warn": len(_g16_wover) > 0,
+                    "threshold_mb": 100, "wals": _g16_wals[:20], "over": _g16_wover[:10],
+                }
+            except Exception as _g16_e3:
+                _g16["z03_sqlite_wal_bloat"] = {"ok": False, "warn": True, "error": str(_g16_e3)[:100]}
+
+            # Z02: / 및 /home 아이노드 사용률 >= 80%
+            try:
+                _g16_df = _sp16.run(["df", "-Pi", "/", "/home"], capture_output=True, text=True, timeout=2).stdout
+                _g16_inodes = []
+                for _g16_dl in _g16_df.splitlines()[1:]:
+                    _g16_dp = _g16_dl.split()
+                    if len(_g16_dp) < 6:
+                        continue
+                    try:
+                        _g16_pct = float(_g16_dp[4].rstrip("%"))
+                    except Exception:
+                        continue
+                    _g16_inodes.append({
+                        "fs": _g16_dp[0], "mount": _g16_dp[5],
+                        "inodes": _g16_dp[1], "iused": _g16_dp[2], "ifree": _g16_dp[3],
+                        "use_pct": _g16_pct, "over": _g16_pct >= 80.0,
+                    })
+                _g16_iover = [x for x in _g16_inodes if x.get("over")]
+                _g16["z02_inode_exhaustion"] = {
+                    "ok": len(_g16_inodes) > 0 and len(_g16_iover) == 0,
+                    "warn": len(_g16_iover) > 0 or len(_g16_inodes) == 0,
+                    "threshold_pct": 80, "entries": _g16_inodes[:10], "over": _g16_iover[:10],
+                }
+            except Exception as _g16_e2:
+                _g16["z02_inode_exhaustion"] = {"ok": False, "warn": True, "error": str(_g16_e2)[:100]}
+
+            # Z17: 핵심 데이터 행 수/크기 급감(Silent Truncation)
+            try:
+                _g16_items = []
+                _g16_rp = _hh / "skills/core-queue-ops/references/support_recipes_100.json"
+                _g16_rn, _g16_rsz, _g16_rerr = -1, 0, ""
+                try:
+                    if _g16_rp.exists():
+                        _g16_rsz = _g16_rp.stat().st_size
+                        _g16_rd = _js.loads(_g16_rp.read_text(encoding="utf-8"))
+                        _g16_rec = _g16_rd.get("recipes") if isinstance(_g16_rd, dict) else _g16_rd
+                        _g16_rn = len(_g16_rec) if isinstance(_g16_rec, (list, dict)) else -1
+                    else:
+                        _g16_rerr = "missing"
+                except Exception as _g16_re:
+                    _g16_rerr = str(_g16_re)[:80]
+                _g16_items.append({"name": "support_recipes_100.json", "count": _g16_rn, "min_count": 100,
+                                   "size": _g16_rsz, "ok": _g16_rn == 100 and not _g16_rerr, "error": _g16_rerr})
+
+                _g16_zp = _hh / "scripts/zero_script_map.json"
+                _g16_zn, _g16_zsz, _g16_zerr = -1, 0, ""
+                try:
+                    if _g16_zp.exists():
+                        _g16_zsz = _g16_zp.stat().st_size
+                        _g16_zd = _js.loads(_g16_zp.read_text(encoding="utf-8"))
+                        _g16_zn = 0
+                        if isinstance(_g16_zd, dict):
+                            if isinstance(_g16_zd.get("common"), list):
+                                _g16_zn += len(_g16_zd.get("common"))
+                            if isinstance(_g16_zd.get("teams"), dict):
+                                for _g16_tv in _g16_zd.get("teams").values():
+                                    if isinstance(_g16_tv, list):
+                                        _g16_zn += len(_g16_tv)
+                    else:
+                        _g16_zerr = "missing"
+                except Exception as _g16_ze:
+                    _g16_zerr = str(_g16_ze)[:80]
+                _g16_items.append({"name": "zero_script_map.json", "count": _g16_zn, "min_count": 100,
+                                   "size": _g16_zsz, "ok": _g16_zn >= 100 and not _g16_zerr, "error": _g16_zerr})
+
+                _g16_ev = _hh / "state/events.jsonl"
+                _g16_esz = _g16_ev.stat().st_size if _g16_ev.exists() else -1
+                _g16_items.append({"name": "state/events.jsonl", "size": _g16_esz, "min_size": 10240,
+                                   "ok": _g16_esz > 10240})
+                _g16_bad = [x for x in _g16_items if not x.get("ok")]
+                _g16["z17_core_data_truncation"] = {
+                    "ok": len(_g16_bad) == 0, "warn": len(_g16_bad) > 0,
+                    "items": _g16_items, "bad": _g16_bad[:10],
+                }
+            except Exception as _g16_e17:
+                _g16["z17_core_data_truncation"] = {"ok": False, "warn": True, "error": str(_g16_e17)[:100]}
+
+            # Z09: 핵심 JSON + 최근 7일 scripts/*.sh 의 UTF-8 BOM / CRLF
+            try:
+                _g16_bom_hits, _g16_bom_scanned = [], 0
+                _g16_core = [
+                    _hh / "skills/core-queue-ops/references/support_recipes_100.json",
+                    _hh / "scripts/zero_script_map.json",
+                    _hh / "services/runtime/dashboard/static/shared/banned_assets.json",
+                ]
+                for _g16_cp in _g16_core:
+                    if not _g16_cp.exists():
+                        continue
+                    _g16_bom_scanned += 1
+                    _g16_cb = _g16_cp.read_bytes()
+                    _g16_cbom, _g16_ccrlf = _g16_cb.startswith(b"\xef\xbb\xbf"), _g16_cb.count(b"\r\n")
+                    if _g16_cbom or _g16_ccrlf:
+                        _g16_bom_hits.append({"file": _g16_cp.name, "bom": _g16_cbom, "crlf": _g16_ccrlf})
+                _g16_shn = 0
+                _g16_now = _tm.time()
+                for _g16_sh in sorted((_hh / "scripts").glob("*.sh")):
+                    try:
+                        if not _g16_sh.is_file() or (_g16_now - _g16_sh.stat().st_mtime) > 7 * 86400:
+                            continue
+                        _g16_shn += 1
+                        _g16_bom_scanned += 1
+                        _g16_sb = _g16_sh.read_bytes()
+                        _g16_sbom, _g16_scrlf = _g16_sb.startswith(b"\xef\xbb\xbf"), _g16_sb.count(b"\r\n")
+                        if _g16_sbom or _g16_scrlf:
+                            _g16_bom_hits.append({"file": "scripts/" + _g16_sh.name, "bom": _g16_sbom, "crlf": _g16_scrlf})
+                    except Exception:
+                        pass
+                _g16["z09_bom_crlf_hidden_bytes"] = {
+                    "ok": len(_g16_bom_hits) == 0, "warn": len(_g16_bom_hits) > 0,
+                    "scanned": _g16_bom_scanned, "recent_sh_scanned": _g16_shn, "recent_sh_days": 7,
+                    "hits": _g16_bom_hits[:20],
+                }
+            except Exception as _g16_e9:
+                _g16["z09_bom_crlf_hidden_bytes"] = {"ok": False, "warn": True, "error": str(_g16_e9)[:100]}
+
+            for _g16_k in ("z04_zombie_orphan_processes", "z03_sqlite_wal_bloat", "z02_inode_exhaustion",
+                           "z17_core_data_truncation", "z09_bom_crlf_hidden_bytes"):
+                if _g16.get(_g16_k, {}).get("warn"):
+                    _g16_warns.append(_g16_k)
+            _res["g16_blindspot_top5_warn"] = {
+                "ok": True, "warn": len(_g16_warns) > 0, "warn_count": len(_g16_warns),
+                "all_ok": len(_g16_warns) == 0, "checks": _g16, "warns": _g16_warns,
+            }
+        except Exception as _g16_e:
+            _res["g16_blindspot_top5_warn"] = {
+                "ok": True, "warn": True, "warn_count": 1,
+                "all_ok": False, "error": str(_g16_e)[:120],
+            }
 
     _out_p = _hh / "state/compounding_3guards.json"
     _out_p.write_text(_js.dumps(_res, ensure_ascii=False, indent=2), encoding="utf-8")

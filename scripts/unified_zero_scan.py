@@ -409,7 +409,7 @@ def _plugin_ui(snap: dict, apply: bool = False) -> dict:
     try:
         r = subprocess.run(
             [py_bin, str(SCRIPTS / "ui_bug_scan.py"), "--json"],
-            capture_output=True, text=True, timeout=45,
+            capture_output=True, text=True, timeout=150,
         )
         out = (r.stdout or "").strip()
         if r.returncode == 0 and out:

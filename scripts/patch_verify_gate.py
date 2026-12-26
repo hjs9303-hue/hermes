@@ -342,6 +342,11 @@ def audit_recent_done(apply: bool = False, hours: int = 24) -> dict:
                     f"owner: \"any\"\n"
                     f"status: \"대기\"\n"
                     f"created_at: \"{now_iso}\"\n"
+                    # 2026-12-26 kr2_1: 입구 가드(INTAKE_GUARD_V1)가 '서명 없는 직접 파일'로 격리하지 않게
+                    # 생성기 서명을 남긴다. 없으면 만든 티켓이 스스로 격리돼 아무도 못 잡는다.
+                    f"source: \"patch_verify_gate\"\n"
+                    f"intake_sig: \"patch_verify_gate\"\n"
+                    f"source_entry: patch_verify_gate\n"
                     f"---\n\n"
                     f"원본티켓: {tid} ({title})\n\n"
                     f"## 탐지된 누락\n" + "\n".join(f"- {m}" for m in misses) + "\n"

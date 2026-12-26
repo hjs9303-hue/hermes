@@ -198,6 +198,7 @@ run_shared_step() {
       --exclude='.__smb*' \
       --exclude='인우' \
       --exclude='flag' \
+      --exclude='아카이브/*/원본/' \
       --exclude='__pycache__/' \
       --exclude='*.pyc' \
       --exclude='*.tmp' \

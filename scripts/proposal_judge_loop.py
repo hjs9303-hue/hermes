@@ -2,11 +2,12 @@
 """제안함 자동 판정 루프 (무토큰, muse_3 2026-12-19)
 채택->대기, 보류->보류, 내림->취소, 민감(결정·키발급·삭제·구매·비밀번호·보안결정)은 제안함에 남긴다.
 대기 상한을 넘으면 채택만 멈추고 내림·보류는 계속한다."""
+import os as _os
 import pathlib, re, shutil, sys, datetime
 Q = pathlib.Path('/home/fred9303/.hermes/local_queue/백로그_큐')
 BOX, WAIT, HOLD, CANCEL = Q/'제안함', Q/'대기', Q/'보류', Q/'취소'
 LOG = pathlib.Path.home()/'.hermes/logs/proposal_judge_loop.log'
-WAIT_CAP = 50  # 2026-12-20 muse_3 흐름상한 통일
+WAIT_CAP = 120 if _os.environ.get("FLOW_CAP_RELAX_V1", "1").strip() != "0" else 50  # 2026-12-20 muse_3 흐름상한 통일 (FLOW_CAP_RELAX_V1=0 롤백: 50)
 ADOPT_PER_RUN = 8
 
 SENSITIVE = ['지우님 결정','결정 필요','결정필요','키 발급','키발급','구매','결제 승인','비밀번호 변경','비밀번호 통일','비밀 열쇠 교체','토큰 교체','토큰 재발급']
@@ -40,8 +41,16 @@ def _existing_titles():
             if m: seen[_norm_title(m.group(1))] = f'진행중/{p.parent.name}/{p.name}'
     return seen
 
+def _is_proposal_only(text: str) -> bool:
+    """수동 검토 전용 표식(proposal_only:true) 검사. 롤백: PROPOSAL_ONLY_GUARD=0."""
+    if _os.environ.get("PROPOSAL_ONLY_GUARD", "1").strip() == "0":
+        return False
+    return bool(re.search(r'(?mi)^proposal_only:\s*["\']?true["\']?\s*(?:#.*)?$', (text or "")[:2000]))
+
 def judge(f):
     t = f.read_text(errors='ignore')
+    if _is_proposal_only(t):
+        return '남김', '제안 전용 표식(proposal_only:true)'
     head = t[:1500]
     if any(s in head for s in SENSITIVE) or 'sec01' in f.name:
         return '남김', '민감·결정 건'
@@ -89,13 +98,59 @@ def _ensure_id(txt, f):
 def counts():
     return {d.name: len(list(d.glob('*.md'))) for d in (BOX, WAIT, HOLD, CANCEL)}
 
+def _selftest():
+    import tempfile
+    global Q, BOX, WAIT, HOLD, CANCEL, LOG
+    orig = (Q, BOX, WAIT, HOLD, CANCEL, LOG)
+    orig_env = _os.environ.get("PROPOSAL_ONLY_GUARD")
+    orig_argv = sys.argv[:]
+    try:
+        with tempfile.TemporaryDirectory(prefix="pjl_selftest_") as td:
+            tq = pathlib.Path(td)
+            Q, BOX, WAIT, HOLD, CANCEL, LOG = tq, tq/'제안함', tq/'대기', tq/'보류', tq/'취소', tq/'selftest.log'
+            for d in (BOX, WAIT, HOLD, CANCEL, tq/'진행중'):
+                d.mkdir(parents=True, exist_ok=True)
+            (WAIT/'existing_dup.md').write_text('---\nid: "261226-900"\ntitle: "이미 있는 제목"\nready: true\n---\n기존 대기\n', encoding='utf-8')
+            (BOX/'p_only_true.md').write_text('---\nid: "261226-901"\ntitle: "제안 전용1"\nready: false\nproposal_only: true\n---\n본문\n', encoding='utf-8')
+            (BOX/'p_only_nospace.md').write_text('---\nid: "261226-902"\ntitle: "제안 전용2"\nready: true\nproposal_only:true\n---\n본문\n', encoding='utf-8')
+            (BOX/'p_only_false.md').write_text('---\nid: "261226-903"\ntitle: "잘못된 표식"\nready: true\nproposal_only: false\n---\n본문\n', encoding='utf-8')
+            (BOX/'p_normal.md').write_text('---\nid: "261226-904"\ntitle: "무표식 정상"\nready: true\n---\n본문\n', encoding='utf-8')
+            (BOX/'p_dup.md').write_text('---\nid: "261226-905"\ntitle: "이미 있는 제목"\nready: true\n---\n중복 본문\n', encoding='utf-8')
+
+            _os.environ.pop("PROPOSAL_ONLY_GUARD", None)
+            sys.argv = ['proposal_judge_loop.py']
+            rc = main()
+            assert rc in (0, None), f"main rc={rc}"
+            assert (BOX/'p_only_true.md').is_file(), "proposal_only:true moved"
+            assert (BOX/'p_only_nospace.md').is_file(), "proposal_only:true(nospace) moved"
+            assert not (WAIT/'p_only_true.md').exists(), "proposal_only:true in WAIT"
+            assert (WAIT/'p_only_false.md').is_file(), "proposal_only:false not adopted"
+            assert (WAIT/'p_normal.md').is_file(), "normal not adopted"
+            assert (BOX/'p_dup.md').is_file(), "dup not blocked"
+
+            _os.environ["PROPOSAL_ONLY_GUARD"] = "0"
+            v_off, _ = judge(BOX/'p_only_true.md')
+            assert v_off == '채택', f"ENV=0 rollback failed: {v_off}"
+        print("SELFTEST_OK proposal_judge_loop")
+        return 0
+    finally:
+        Q, BOX, WAIT, HOLD, CANCEL, LOG = orig
+        sys.argv = orig_argv
+        if orig_env is None:
+            _os.environ.pop("PROPOSAL_ONLY_GUARD", None)
+        else:
+            _os.environ["PROPOSAL_ONLY_GUARD"] = orig_env
+
+
 def main():
     args = sys.argv[1:]
     if args in (['-h'], ['--help']):
-        print('usage: proposal_judge_loop.py [--dry-run]')
+        print('usage: proposal_judge_loop.py [--dry-run | --selftest]')
         return 0
+    if args == ['--selftest']:
+        return _selftest()
     if args not in ([], ['--dry-run']):
-        print('usage: proposal_judge_loop.py [--dry-run]')
+        print('usage: proposal_judge_loop.py [--dry-run | --selftest]')
         return 2
     dry = args == ['--dry-run']
     before = counts(); moved = {'채택':0,'보류':0,'내림':0,'남김':0}

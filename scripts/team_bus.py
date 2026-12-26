@@ -281,6 +281,59 @@ def _dlq_save(d):
         pass
 
 
+def _real_ack_v1():
+    return os.environ.get("WAKE_REAL_ACK_V1", "1") != "0"
+
+
+ASK_REASSIGN_TIMEOUT_SEC = int(os.environ.get("TEAM_BUS_REASSIGN_SEC", "180"))
+_COORD_PRIORITY = ("muse_4", "pickle_2", "keyring_2", "muse_2", "pickle_3", "keyring_3", "muse", "pickle")
+
+
+def set_msg_state(who, eid, state, **extra):
+    """261226-224: 발송/수신/실행/답장/해결 5단계를 q:team:msg_state 에 분리 기록한다."""
+    w = (who or "").strip().lstrip("@")
+    mid = str(eid or "").strip()
+    if not w or not mid:
+        return
+    try:
+        rec = {"state": state, "ts": time.time(), "who": w, "eid": mid}
+        if extra:
+            rec.update(extra)
+        redis("HSET", "q:team:msg_state", f"{w}|{mid}", json.dumps(rec, ensure_ascii=False))
+        redis("EXPIRE", "q:team:msg_state", str(3 * 24 * 3600))
+    except Exception:
+        pass
+
+
+def _nb_observe(event_type, target="", ticket="", payload=None):
+    """nerve_bus가 켜져 있으면(observe_only/shadow 포함) 이벤트를 적재한다."""
+    try:
+        scripts_dir = os.path.dirname(os.path.abspath(__file__))
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from zr_modules import nerve_bus as _nb
+        if _nb.enabled():
+            _nb.emit(event_type, source="team_bus", target=target,
+                     ticket=str(ticket or ""), worker=target,
+                     payload=payload or {}, dedupe=False)
+    except Exception:
+        pass
+
+
+def _pick_ask_owners(subs, source=""):
+    """261226-224: #총괄 14명 전체 wake 대신 단일 책임자 1명 + 대체자 1명을 고른다."""
+    src = (source or "").strip().lstrip("@")
+    pool = [w for w in (subs or []) if w and w != src]
+    if not pool:
+        pool = list(subs or [])
+    ordered = [w for w in _COORD_PRIORITY if w in pool] + [w for w in pool if w not in _COORD_PRIORITY]
+    healthy = [w for w in ordered if _worker_state(w) not in ("human", "dead", "limit", "blocked")]
+    cands = healthy if len(healthy) >= 2 else (healthy + [w for w in ordered if w not in healthy])
+    owner = cands[0] if cands else ""
+    backup = cands[1] if len(cands) > 1 else ""
+    return owner, backup
+
+
 def auto_ack(who, msg_id, note="auto_ack", source="wake_subscriber"):
     """261225-87탄: 수신 확인을 기계가 자동 기록 (0원·0토큰·idempotent).
     q:team:auto_ack/acked 갱신 + team_notices.json acks[who] auto 표시 + 대기 중 DLQ 완료."""
@@ -576,9 +629,109 @@ def ack_pin(worker_status_file: Path, ack_seq: int) -> None:
 RETIRED_EXTRA = {"조율팀", "gemini_2", "gemini_3", "gemini_4", "gemini_5"}
 
 
-def redis(*args):
+def _pipe_v1_enabled():
+    """TEAM_BUS_PIPE_V1=0 이면 기존 redis-cli 서브프로세스 경로 그대로(즉시 롤백)."""
+    return os.environ.get("TEAM_BUS_PIPE_V1", "1").strip() != "0"
+
+
+_REDIS_HOST = os.environ.get("TEAM_BUS_REDIS_HOST", "127.0.0.1")
+_REDIS_PORT = int(os.environ.get("TEAM_BUS_REDIS_PORT", "6379"))
+
+
+class _RedisConnError(OSError):
+    """소켓 연결 자체 실패 — 아직 아무 명령도 보내지 않았을 때만 올린다."""
+
+
+def _resp_encode(cmd):
+    out = [b"*%d\r\n" % len(cmd)]
+    for a in cmd:
+        b = a if isinstance(a, bytes) else str(a).encode("utf-8")
+        out.append(b"$%d\r\n%s\r\n" % (len(b), b))
+    return b"".join(out)
+
+
+def _resp_read(f):
+    """RESP2 응답 1개 → redis-cli --raw stdout.strip() 과 같은 문자열."""
+    line = f.readline()
+    if not line:
+        raise OSError("redis eof")
+    t, body = line[:1], line[1:-2]
+    if t == b"+":
+        return body.decode("utf-8", "replace")
+    if t == b"-":  # redis-cli --raw 8.x 는 오류 본문을 stdout 으로 낸다 — 같은 문자열로 맞춘다
+        return body.decode("utf-8", "replace")
+    if t == b":":
+        return body.decode("ascii", "replace")
+    if t == b"$":
+        n = int(body)
+        if n < 0:
+            return ""
+        data = f.read(n + 2)
+        if len(data) < n + 2:
+            raise OSError("redis short read")
+        return data[:n].decode("utf-8", "replace")
+    if t == b"*":
+        n = int(body)
+        if n < 0:
+            return ""
+        return "\n".join(_resp_read(f) for _ in range(n))
+    raise OSError("redis bad reply type %r" % (t,))
+
+
+def _resp_call(cmds, timeout=10.0):
+    """RESP2 소켓 1연결로 명령 목록을 파이프라인 실행하고 redis-cli --raw 와 같은 문자열 목록을 돌려준다."""
+    import socket
+    payload = b"".join(_resp_encode(c) for c in cmds)
+    try:
+        s = socket.create_connection((_REDIS_HOST, _REDIS_PORT), timeout=timeout)
+    except OSError as e:
+        raise _RedisConnError(str(e))
+    out = []
+    try:
+        s.settimeout(timeout)
+        s.sendall(payload)
+        f = s.makefile("rb")
+        try:
+            for _ in cmds:
+                try:
+                    out.append(_resp_read(f).strip())
+                except Exception:
+                    break  # 응답이 끊기면 남은 칸은 빈 값(redis-cli 실패와 같은 결과)
+        finally:
+            f.close()
+    except Exception:
+        pass
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+    out.extend([""] * (len(cmds) - len(out)))
+    return out
+
+
+def _redis_cli(*args):
     return subprocess.run(["redis-cli", "--raw"] + list(args),
                           capture_output=True, text=True, timeout=10).stdout.strip()
+
+
+def redis(*args):
+    if _pipe_v1_enabled():
+        try:
+            return _resp_call([args])[0]
+        except Exception:
+            pass  # 소켓 연결 실패 → 기존 redis-cli 경로 그대로
+    return _redis_cli(*args)
+
+
+def redis_pipe(*cmds):
+    """여러 Redis 명령을 소켓 1연결로 파이프라인 실행. TEAM_BUS_PIPE_V1=0·연결 실패면 redis-cli 순차 경로."""
+    if _pipe_v1_enabled() and cmds:
+        try:
+            return _resp_call(list(cmds))
+        except Exception:
+            pass
+    return [_redis_cli(*c) for c in cmds]
 
 
 def _load(path, default):
@@ -610,8 +763,9 @@ def subscribers(topic):
 
 
 def _jsonl(key, payload, cap):
-    redis("LPUSH", key, json.dumps(payload, ensure_ascii=False))
-    redis("LTRIM", key, "0", str(cap - 1))
+    # 261226 PIPE_V1: LPUSH+LTRIM 2회 호출을 소켓 1연결로 묶는다
+    redis_pipe(("LPUSH", key, json.dumps(payload, ensure_ascii=False)),
+               ("LTRIM", key, "0", str(cap - 1)))
 
 
 def _mark_redis_ack(who, note="받았어요"):
@@ -717,9 +871,18 @@ def send(topic, summary, source="", kind="info", ticket=""):
                "ticket": ticket, "ts": now, "to": subs}
     if kg_brief:
         payload["kg_brief"] = kg_brief
-    _jsonl(LOG_ALL, payload, LOG_MAX)
-    _jsonl("team:topic:" + t, payload, TOPIC_MAX)
-    redis("PUBLISH", "team:topic:" + t, json.dumps(payload, ensure_ascii=False))
+    _pj = json.dumps(payload, ensure_ascii=False)
+    if _pipe_v1_enabled():
+        # 261226 PIPE_V1: LPUSH/LTRIM×2 + PUBLISH 5명령을 소켓 1연결로 묶는다 (5→1)
+        redis_pipe(
+            ("LPUSH", LOG_ALL, _pj), ("LTRIM", LOG_ALL, "0", str(LOG_MAX - 1)),
+            ("LPUSH", "team:topic:" + t, _pj), ("LTRIM", "team:topic:" + t, "0", str(TOPIC_MAX - 1)),
+            ("PUBLISH", "team:topic:" + t, _pj),
+        )
+    else:
+        _jsonl(LOG_ALL, payload, LOG_MAX)
+        _jsonl("team:topic:" + t, payload, TOPIC_MAX)
+        redis("PUBLISH", "team:topic:" + t, _pj)
     woken = []
     notice_id = ""
     if kind == "wake" or "📢" in summary:
@@ -735,6 +898,12 @@ def send(topic, summary, source="", kind="info", ticket=""):
     _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t, "kind": kind, "subscribers": subs, "woken": woken}
     if booster_res:
         _out["booster"] = booster_res
+    try:
+        _hub = team_bus_hub_push(payload, reason="send_" + kind)   # 261226-142: ntfy + n8n
+        if _hub.get("ok"):
+            _out["hub"] = _hub
+    except Exception:
+        pass
     return _out
 
 
@@ -761,12 +930,22 @@ def publish(to, summary, source="muse"):
     now = time.strftime("%F %T")
     msg_id = "tb_%d_%d" % (int(time.time() * 1000), os.getpid())
     payload = {"id": msg_id, "to": targets, "from": source, "summary": summary, "ts": now, "kind": "info"}
-    _jsonl(LOG_ALL, payload, LOG_MAX)
     now_ts = str(time.time())
-    for t in targets:
-        _jsonl("team:inbox:" + t, payload, 100)
-        if t not in ("any", "all"):
-            redis("HSET", "q:team:ack_wait", f"{t}|{msg_id}", now_ts)
+    _pj = json.dumps(payload, ensure_ascii=False)
+    if _pipe_v1_enabled():
+        # 261226 PIPE_V1: LOG_ALL 적재 + 대상 인박스 + ack_wait 등록을 소켓 1연결로 묶는다 (5→1)
+        _cmds = [("LPUSH", LOG_ALL, _pj), ("LTRIM", LOG_ALL, "0", str(LOG_MAX - 1))]
+        for t in targets:
+            _cmds += [("LPUSH", "team:inbox:" + t, _pj), ("LTRIM", "team:inbox:" + t, "0", "99")]
+            if t not in ("any", "all"):
+                _cmds.append(("HSET", "q:team:ack_wait", f"{t}|{msg_id}", now_ts))
+        redis_pipe(*_cmds)
+    else:
+        _jsonl(LOG_ALL, payload, LOG_MAX)
+        for t in targets:
+            _jsonl("team:inbox:" + t, payload, 100)
+            if t not in ("any", "all"):
+                redis("HSET", "q:team:ack_wait", f"{t}|{msg_id}", now_ts)
     try:
         if any(k in str(to).lower() for k in ("gemini", "all", "모두", "전체", "bridge")):
             _evf = _SSOT.get("events_file") or "/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl"
@@ -1167,6 +1346,277 @@ def expire_stale_asks(max_age_hours=ASK_EXPIRE_HOURS):
     return out
 
 
+# ---------- 261226-141: 하이브마인드 2단 필터 + ask→reply→auto-close (HIVE_FILTER_V1=0 / HIVE_ASK_AUTOCLOSE_V1=0 즉시 롤백) ----------
+# 1단(team_bus, 0토큰): 단순 막힘(선행 티켓 대기·임대 만료 회수·단순 잠금·일시 타임아웃)은
+#   LLM을 깨우지 않고 info 로 선처리한다(자동 안내문 + closed).
+# 2단(wake): 0토큰으로 풀 수 없는 실제 코드 충돌/판단만 쿨다운(15분)을 거쳐 kind=wake 발사.
+HIVE_WAKE_COOLDOWN_SEC = int(os.environ.get("HIVE_WAKE_COOLDOWN_SEC", "900"))
+HIVE_FILTER_LOG = os.path.join(HOME, ".hermes", "state", "hive_filter.jsonl")
+HIVE_ASK_STALE_MIN = int(os.environ.get("HIVE_ASK_STALE_MIN", "120"))
+_HIVE_SIMPLE_PATTERNS = (
+    ("dep_wait", r"선행\s*티켓|선행\s*미완료|선행\s*대기|선행\s*완료\s*대기|선행\s*미해제|depends_on|blocked_by|의존\s*티켓|의존\s*대기"),
+    ("lease_reclaim", r"임대\s*만료|임대\s*회수|lease\s*expired|자동\s*반납|반납\s*#|반납\s*\d+\s*회|무응답\s*\d+\s*회|유령\s*선점|회수\s*됨|reaped"),
+    ("simple_lock", r"단순\s*잠금|flock|락\s*점유|lock\s*held|파일\s*락|파일\s*잠금|FILE_HELD"),
+    ("transient", r"타임\s*아웃|timeout|샌드박스\s*예외|부하\s*게이트|load_gate|쿨다운|대기\s*복귀|QUEUE_ORDER_BLOCK|BOARD_BUSY|재시도"),
+    ("duplicate", r"중복|이미\s*완료|이미\s*처리"),
+)
+_HIVE_JUDGMENT_RE = re.compile(r"코드\s*충돌|충돌|설계|판단|결정|합의|방향|우선순위|어떻게|선택|문법|SyntaxError|Traceback|승인\s*사안|결재", re.I)
+_HIVE_BLOCK_HINT = re.compile(r"\[막힘보고\]|\[막힘\]|막힘|차단|blocked|반납|실패", re.I)
+_HIVE_GUIDES = {
+    "dep_wait": "선행 티켓 대기 — 선행이 끝나면 dep_unlock 이 자동 해제합니다. 재질문 불필요(0토큰 info 처리).",
+    "lease_reclaim": "임대 만료/자동 반납 — 대기열로 돌아간 티켓은 다음 주기에 자동 재선점됩니다. 재질문 불필요(0토큰 info 처리).",
+    "simple_lock": "단순 파일 잠금 — 진행중 티켓이 끝나면 자동 해제됩니다. 재질문 불필요(0토큰 info 처리).",
+    "transient": "일시적 타임아웃/부하/재시도 — 자동 재시도·롤백으로 처리됩니다. 재질문 불필요(0토큰 info 처리).",
+    "duplicate": "중복/이미 처리된 건 — 추가 동작 없음(0토큰 info 처리).",
+}
+
+
+def hive_classify(text):
+    """2단 필터 1단(0토큰): (stage, category, guide).
+    stage='info' → 0토큰 선처리(깨우지 않음) · stage='wake' → 쿨다운을 거쳐 LLM 깨움."""
+    if os.environ.get("HIVE_FILTER_V1", "1") == "0":
+        return "wake", "filter_off", ""
+    t = str(text or "")
+    if not _HIVE_BLOCK_HINT.search(t):
+        return "wake", "not_block", ""
+    judgment = bool(_HIVE_JUDGMENT_RE.search(t))
+    cat = ""
+    for c, pat in _HIVE_SIMPLE_PATTERNS:
+        if re.search(pat, t, re.I):
+            cat = c
+            break
+    if judgment:
+        return ("wake", "judgment" + (("+" + cat) if cat else ""),
+                "0토큰으로 풀 수 없는 코드 충돌/판단 → 쿨다운 %d분 뒤 wake" % (HIVE_WAKE_COOLDOWN_SEC // 60))
+    if cat:
+        return "info", cat, _HIVE_GUIDES.get(cat, "0토큰 info 처리")
+    return "wake", "judgment", "분류 불가 막힘 — 사람/총괄 판단 필요"
+
+
+def _hive_filter_log(stage, category, who, ticket, qid, text):
+    try:
+        os.makedirs(os.path.dirname(HIVE_FILTER_LOG), exist_ok=True)
+        rec = {"ts": time.strftime("%F %T"), "stage": stage, "category": category,
+               "who": who, "ticket": ticket, "qid": qid,
+               "text": re.sub(r"\s+", " ", str(text or ""))[:200]}
+        with open(HIVE_FILTER_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def auto_close_ask(qid, reason="reply", closed_by=""):
+    """답변된 질문을 closed 로 마감하고 team:ask:closed 에 남긴다(ask→reply→auto-close)."""
+    if os.environ.get("HIVE_ASK_AUTOCLOSE_V1", "1") == "0":
+        return None
+    try:
+        d = _hgetall_dict("team:ask:" + qid)
+        if not d or d.get("closed_at") or (d.get("status") or "") == "closed":
+            return None
+        now = time.strftime("%F %T")
+        redis("HSET", "team:ask:" + qid, "status", "closed", "closed_at", now,
+              "close_reason", reason, "closed_by", closed_by or "")
+        redis("LREM", "team:ask:open", "0", qid)
+        redis("LPUSH", "team:ask:closed", qid)
+        redis("LTRIM", "team:ask:closed", "0", "199")
+        set_msg_state(closed_by or "team_bus", qid, "해결", reason=reason)
+        return {"id": qid, "status": "closed", "close_reason": reason, "closed_by": closed_by or ""}
+    except Exception:
+        return None
+
+
+def reassign_unanswered_asks(timeout_sec=ASK_REASSIGN_TIMEOUT_SEC, limit=50):
+    """261226-224: 단일 책임자 무응답 타임아웃 시 대체자 1명에게 재배정한다."""
+    if not _real_ack_v1():
+        return {"ok": True, "disabled": True, "reassigned": [], "count": 0}
+    out = []
+    now = time.time()
+    now_s = time.strftime("%F %T")
+    try:
+        raw = redis("LRANGE", "team:ask:open", "0", str(int(limit) - 1))
+        for qid in (raw.splitlines() if raw else []):
+            qid = qid.strip()
+            if not qid:
+                continue
+            d = _hgetall_dict("team:ask:" + qid)
+            if not d or (d.get("status") or "open") != "open":
+                continue
+            if d.get("reassigned") == "1":
+                continue
+            owner = (d.get("owner") or "").strip()
+            backup = (d.get("backup") or "").strip()
+            if not owner or not backup or owner == backup:
+                continue
+            try:
+                assigned_at = float(d.get("assigned_at") or 0)
+            except Exception:
+                assigned_at = 0.0
+            if assigned_at <= 0:
+                try:
+                    assigned_at = time.mktime(time.strptime(d.get("ts") or "", "%Y-%m-%d %H:%M:%S"))
+                except Exception:
+                    continue
+            if now - assigned_at < float(timeout_sec):
+                continue
+            if redis("HEXISTS", "q:team:acked", f"{owner}|{qid}") == "1":
+                continue
+            try:
+                if int(redis("LLEN", "team:reply:" + qid) or "0") > 0:
+                    continue
+            except Exception:
+                pass
+            topic = d.get("topic") or "#총괄"
+            ticket = d.get("ticket") or ""
+            summary = d.get("summary") or ""
+            thread_id = d.get("thread_id") or ""
+            rpayload = {
+                "id": qid, "topic": topic, "kind": "wake", "from": "team_bus",
+                "summary": f"[무응답 재배정·{owner}→{backup}] {summary}",
+                "ticket": ticket, "ts": now_s, "to": [backup], "ask": True,
+                "reassigned": True, "reassigned_from": owner, "thread_id": thread_id,
+            }
+            redis("HSET", "team:ask:" + qid,
+                  "owner", backup, "reassigned", "1", "reassigned_at", now_s,
+                  "reassigned_from", owner, "reassigned_to", backup, "assigned_at", str(now))
+            redis("HSET", "q:team:ack_wait", f"{backup}|{qid}", str(now))
+            redis("PUBLISH", "q:team:wake:" + backup, json.dumps(rpayload, ensure_ascii=False))
+            _jsonl("team:inbox:" + backup, rpayload, 100)
+            set_msg_state(backup, qid, "발송", reassigned_from=owner, topic=topic)
+            _conversation_log("reassign", qid, topic, ticket, "team_bus",
+                              f"무응답({int(now - assigned_at)}s) 재배정: {owner} → {backup}")
+            _ticket_append(ticket, qid, "reassign", "team_bus",
+                           f"무응답 재배정: {owner} → {backup}")
+            _nb_observe("ASK_REASSIGN", target=backup, ticket=ticket,
+                        payload={"qid": qid, "from_owner": owner, "to_backup": backup})
+            out.append({"qid": qid, "from": owner, "to": backup, "ticket": ticket})
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120], "reassigned": out, "count": len(out)}
+    return {"ok": True, "reassigned": out, "count": len(out)}
+
+
+def cleanup_open_asks(max_age_min=HIVE_ASK_STALE_MIN, limit=100):
+    """방치된 open 질문을 0토큰으로 분류·정리한다(261226-141).
+    - 단순 막힘(info) → 안내문을 남기고 auto_info 로 closed
+    - 판단 필요(wake) → max_age_min 넘게 무응답이면 안내 1줄 남기고 stale_judgment 로 closed
+    반환: {"info_closed": [...], "stale_closed": [...], "kept": [...]}"""
+    if os.environ.get("HIVE_FILTER_V1", "1") == "0":
+        return {"disabled": True, "info_closed": [], "stale_closed": [], "kept": []}
+    res = {"info_closed": [], "stale_closed": [], "kept": []}
+    try:
+        raw = redis("LRANGE", "team:ask:open", "0", str(int(limit) - 1))
+        now = time.time()
+        for qid in (raw.splitlines() if raw else []):
+            qid = qid.strip()
+            if not qid:
+                continue
+            d = _hgetall_dict("team:ask:" + qid)
+            if not d or (d.get("status") or "open") != "open":
+                continue
+            summary = d.get("summary") or ""
+            stage, cat, guide = hive_classify(summary)
+            try:
+                age = now - time.mktime(time.strptime(d.get("ts") or "", "%Y-%m-%d %H:%M:%S"))
+            except Exception:
+                age = 0.0
+            ticket = d.get("ticket") or ""
+            topic = d.get("topic") or "#총괄"
+            if stage == "info":
+                now_s = time.strftime("%F %T")
+                redis("HSET", "team:ask:" + qid, "status", "auto_closed", "closed_at", now_s,
+                      "close_reason", "2stage_info", "auto_category", cat, "auto_guide", guide)
+                redis("LREM", "team:ask:open", "0", qid)
+                redis("LPUSH", "team:ask:closed", qid)
+                redis("LTRIM", "team:ask:closed", "0", "199")
+                _hive_filter_log("info_cleanup", cat, d.get("from") or "", ticket, qid, summary)
+                _conversation_log("info", qid, topic, ticket, "team_bus", "[2단필터·정리 %s] %s" % (cat, guide))
+                _ticket_append(ticket, qid, "info", "team_bus", "[2단필터·정리 %s] %s" % (cat, guide))
+                res["info_closed"].append(qid)
+            elif age >= float(max_age_min) * 60:
+                now_s = time.strftime("%F %T")
+                msg = "[2단필터·%d분 무응답 정리] 판단 필요(총괄 확인) — %s" % (int(age // 60), guide)
+                redis("HSET", "team:ask:" + qid, "status", "closed", "closed_at", now_s,
+                      "close_reason", "stale_judgment", "auto_category", cat)
+                redis("LREM", "team:ask:open", "0", qid)
+                redis("LPUSH", "team:ask:closed", qid)
+                redis("LTRIM", "team:ask:closed", "0", "199")
+                _hive_filter_log("stale_cleanup", cat, d.get("from") or "", ticket, qid, summary)
+                _conversation_log("closed", qid, topic, ticket, "team_bus", msg)
+                _ticket_append(ticket, qid, "closed", "team_bus", msg)
+                res["stale_closed"].append(qid)
+            else:
+                res["kept"].append(qid)
+    except Exception as e:  # noqa: BLE001
+        res["error"] = str(e)[:100]
+    return res
+
+
+# ---------- 261226-142: ntfy 로컬 푸시 + hermes-n8n 웹훅 직결 (0토큰, TEAM_BUS_HUB_V1=0 즉시 롤백) ----------
+TEAM_BUS_NTFY_URL = os.environ.get("TEAM_BUS_NTFY_URL", "http://127.0.0.1:8093/jiwoo-alert")
+TEAM_BUS_N8N_URL = os.environ.get("TEAM_BUS_N8N_URL", "http://127.0.0.1:18132/webhook/hermes-alert")
+TEAM_BUS_HUB_LOG = os.path.join(HOME, ".hermes", "state", "team_bus_hub.jsonl")
+_HUB_URGENT_RE = re.compile(r"긴급|비상|장애|다운|차단|결정|중단|복구|실패|urgent|blocked|decision", re.I)
+
+
+def team_bus_hub_push(payload, reason="wake"):
+    """kind=wake 또는 긴급 이벤트를 ntfy 로컬 API(8093) 와 hermes-n8n 웹훅(18132/webhook/hermes-alert)으로 0토큰 발사.
+    같은 요약 120초 중복 금지 · 시간당 20건 상한 · TEAM_BUS_HUB_V1=0 이면 OFF · 실패해도 본 흐름은 계속."""
+    if os.environ.get("TEAM_BUS_HUB_V1", "1") == "0":
+        return {"ok": False, "disabled": True}
+    try:
+        p = payload or {}
+        summary = str(p.get("summary") or "")[:300]
+        topic = str(p.get("topic") or p.get("to") or "team_bus")
+        kind = str(p.get("kind") or "info")
+        urgent = bool(_HUB_URGENT_RE.search(summary + " " + topic)) or topic == "#긴급비상"
+        if kind != "wake" and not urgent:
+            return {"ok": False, "skipped": "not_wake_or_urgent"}
+        sig = hashlib.sha1((topic + "|" + re.sub(r"\d+", "#", summary)).encode("utf-8")).hexdigest()[:16]
+        if redis("SET", "team:hub:dedupe:" + sig, "1", "NX", "EX", "120") != "OK":
+            return {"ok": False, "skipped": "dedupe"}
+        try:
+            _cnt = int(redis("INCR", "team:hub:hourly") or 0)
+            if _cnt == 1:
+                redis("EXPIRE", "team:hub:hourly", "3600")
+            if _cnt > 20:
+                return {"ok": False, "skipped": "hourly_cap"}
+        except Exception:
+            pass
+        import urllib.request
+        out = {"ok": True, "ts": time.strftime("%F %T"), "topic": topic, "kind": kind,
+               "urgent": urgent, "reason": reason, "id": str(p.get("id") or ""),
+               "summary": summary[:160], "ntfy": None, "n8n": None}
+        try:
+            _title = "[%s] %s" % (topic, "긴급" if urgent else "wake")
+            req = urllib.request.Request(
+                TEAM_BUS_NTFY_URL, data=summary.encode("utf-8"), method="POST",
+                headers={"Title": _title.encode("utf-8"), "Priority": "high" if urgent else "default",
+                         "Tags": "honeybee"})
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                out["ntfy"] = int(resp.status)
+        except Exception as e:  # noqa: BLE001
+            out["ntfy"] = "err:%s" % str(e)[:60]
+        try:
+            _body = json.dumps({"source": "team_bus", "event": "wake" if kind == "wake" else "urgent",
+                                "id": str(p.get("id") or ""), "topic": topic, "from": p.get("from") or "",
+                                "ticket": p.get("ticket") or "", "summary": summary,
+                                "urgent": urgent, "ts": out["ts"]}, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(TEAM_BUS_N8N_URL, data=_body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                out["n8n"] = int(resp.status)
+        except Exception as e:  # noqa: BLE001
+            out["n8n"] = "err:%s" % str(e)[:60]
+        try:
+            with _file_lock(TEAM_BUS_HUB_LOG):
+                with open(TEAM_BUS_HUB_LOG, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(out, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+        return out
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:80]}
+
+
 def ask(topic, question, source="", ticket="", max_hops=ASK_MAX_HOPS):
     """토픽 구독자에게 질문하고 답장을 기다린다. 티켓당 max_hops 왕복 상한, 10분 중복 금지."""
     if _blocked(source):
@@ -1210,13 +1660,64 @@ def ask(topic, question, source="", ticket="", max_hops=ASK_MAX_HOPS):
         thread_id = ""
     # 261219-S04: 막힘 보고는 10분 무응답을 기다리지 않고 총괄에게 바로
     # 답장(reply)과 인수인계 정리를 요청한다. 중복 금지·왕복 상한은 그대로.
+    # 261226-141: 2단 필터 — 막힘보고는 0토큰으로 먼저 분류한다.
+    #   단순 막힘(info)은 깨우지 않고 자동 안내문 + closed, 코드 충돌/판단(wake)만 쿨다운 후 wake.
+    _stage, _cat, _guide = "wake", "not_block", ""
+    if "[막힘보고]" in q or "[막힘]" in q:
+        _stage, _cat, _guide = hive_classify(q)
+    if _stage == "info":
+        _inow = time.strftime("%F %T")
+        redis("HSET", "team:ask:" + qid,
+              "id", qid, "topic", t, "from", source, "ticket", ticket or "",
+              "summary", q, "ts", _inow, "hops", str(hops), "status", "auto_closed",
+              "auto_category", _cat, "auto_guide", _guide, "closed_at", _inow,
+              "close_reason", "2stage_info", "thread_id", thread_id)
+        redis("LPUSH", "team:ask:closed", qid)
+        redis("LTRIM", "team:ask:closed", "0", "199")
+        redis("SET", dedupe_key, qid, "EX", str(ASK_DEDUPE_SEC))
+        _ipayload = {"id": qid, "topic": t, "kind": "info", "from": "team_bus",
+                     "summary": "[2단필터 info·%s] %s → %s" % (_cat, q[:150], _guide),
+                     "ticket": ticket, "ts": _inow, "to": [], "ask": True, "stage": "info"}
+        _jsonl(LOG_ALL, _ipayload, LOG_MAX)
+        _jsonl("team:topic:" + t, _ipayload, TOPIC_MAX)
+        redis("PUBLISH", "team:topic:" + t, json.dumps(_ipayload, ensure_ascii=False))
+        _hive_filter_log("info", _cat, source, ticket, qid, q)
+        _conversation_log("info", qid, t, ticket, "team_bus", "[2단필터·%s] %s" % (_cat, _guide))
+        _ticket_append(ticket, qid, "info", "team_bus", "[2단필터·%s] %s" % (_cat, _guide))
+        return {"ok": True, "id": qid, "topic": t, "from": source, "ticket": ticket,
+                "stage": "info", "category": _cat, "guide": _guide, "auto_handled": True,
+                "subscribers": subs, "woken": [], "thread_id": thread_id}
+    if _cat.startswith("judgment") and (ticket or t):
+        _ck = "team:ask:wake_cooldown:" + str(ticket or t)
+        if redis("SET", _ck, "1", "NX", "EX", str(HIVE_WAKE_COOLDOWN_SEC)) != "OK":
+            _inow = time.strftime("%F %T")
+            redis("HSET", "team:ask:" + qid,
+                  "id", qid, "topic", t, "from", source, "ticket", ticket or "",
+                  "summary", q, "ts", _inow, "hops", str(hops), "status", "cooldown_deferred",
+                  "auto_category", _cat, "closed_at", _inow, "close_reason", "wake_cooldown",
+                  "thread_id", thread_id)
+            redis("LPUSH", "team:ask:closed", qid)
+            redis("LTRIM", "team:ask:closed", "0", "199")
+            redis("SET", dedupe_key, qid, "EX", str(ASK_DEDUPE_SEC))
+            _hive_filter_log("cooldown", _cat, source, ticket, qid, q)
+            _conversation_log("info", qid, t, ticket, "team_bus",
+                              "[2단필터·쿨다운] %d분 내 재보고라 깨우지 않고 기록만" % (HIVE_WAKE_COOLDOWN_SEC // 60))
+            return {"ok": True, "deferred": True, "stage": "cooldown", "category": _cat, "id": qid,
+                    "ticket": ticket, "detail": "wake 쿨다운(%d분) 중 — 0토큰 기록만" % (HIVE_WAKE_COOLDOWN_SEC // 60)}
+        _hive_filter_log("wake", _cat, source, ticket, qid, q)
     handoff_to = []
-    if "[막힘보고]" in q:
-        handoff_to = [w for w in ("pickle_2", "muse") if w not in subs and w != source]
-    wake_to = list(subs) + handoff_to
+    owner, backup = "", ""
+    if _real_ack_v1() and (t == "#총괄" or len(subs) > 2):
+        owner, backup = _pick_ask_owners(subs, source=source)
+        wake_to = [owner] if owner else list(subs)
+    else:
+        if "[막힘보고]" in q:
+            handoff_to = [w for w in ("pickle_2", "muse") if w not in subs and w != source]
+        wake_to = list(subs) + handoff_to
     q_out, kg_brief = _inject_kg_brief(q, ticket=ticket)
     payload = {"id": qid, "topic": t, "kind": "wake", "from": source, "summary": q_out,
                "ticket": ticket, "ts": now, "to": wake_to, "ask": True,
+               "owner": owner, "backup": backup,
                "handoff_request": bool(handoff_to), "handoff_to": handoff_to,
                "thread_id": thread_id}
     if kg_brief:
@@ -1227,12 +1728,16 @@ def ask(topic, question, source="", ticket="", max_hops=ASK_MAX_HOPS):
     now_ts = str(time.time())
     for w in wake_to:
         redis("HSET", "q:team:ack_wait", "%s|%s" % (w, qid), now_ts)  # 261225-87탄: publish 보다 먼저
+        set_msg_state(w, qid, "발송", topic=t, owner=owner, backup=backup)
         redis("PUBLISH", "q:team:wake:" + w, json.dumps(payload, ensure_ascii=False))
         _jsonl("team:inbox:" + w, payload, 100)
     redis("HSET", "team:ask:" + qid,
           "id", qid, "topic", t, "from", source, "ticket", ticket or "",
           "summary", q, "ts", now, "hops", str(hops + 1), "status", "open",
+          "owner", owner, "backup", backup, "assigned_at", now_ts, "reassigned", "0",
           "thread_id", thread_id)
+    _nb_observe("ASK_DISPATCH", target=owner or t, ticket=ticket,
+                payload={"qid": qid, "topic": t, "owner": owner, "backup": backup, "woken": wake_to})
     redis("LPUSH", "team:ask:open", qid)
     redis("LTRIM", "team:ask:open", "0", "199")
     redis("SET", dedupe_key, qid, "EX", str(ASK_DEDUPE_SEC))
@@ -1240,9 +1745,15 @@ def ask(topic, question, source="", ticket="", max_hops=ASK_MAX_HOPS):
         redis("HINCRBY", "team:ask:hops", ticket, "1")
     _conversation_log("ask", qid, t, ticket, source, q)
     _ticket_append(ticket, qid, "ask", source, q)
+    try:
+        team_bus_hub_push(payload, reason="ask_wake")   # 261226-142: ntfy + n8n 웹훅
+    except Exception:
+        pass
     return {"ok": True, "id": qid, "topic": t, "from": source, "ticket": ticket,
             "hops": hops + 1, "max_hops": int(max_hops), "subscribers": subs,
-            "woken": wake_to, "handoff_to": handoff_to, "thread_id": thread_id}
+            "owner": owner, "backup": backup,
+            "woken": wake_to, "handoff_to": handoff_to, "thread_id": thread_id,
+            "stage": _stage, "category": _cat}
 
 
 def reply(qid, text, source=""):
@@ -1279,8 +1790,11 @@ def reply(qid, text, source=""):
         woken.append(asker)
     _conversation_log("reply", qid, t, ticket, source, txt)
     _ticket_append(ticket, qid, "reply", source, txt)
+    set_msg_state(source or asker or "team_bus", qid, "답장", reply_to=qid)
+    _nb_observe("ASK_REPLIED", target=asker, ticket=ticket, payload={"qid": qid, "by": source})
+    _closed = auto_close_ask(qid, reason="reply", closed_by=source)   # 261226-141: ask→reply→auto-close
     return {"ok": True, "id": qid, "to": asker or None, "woken": woken, "ticket": ticket,
-            "thread_id": thread_id}
+            "thread_id": thread_id, "closed": _closed}
 
 
 def asks(limit=20):
@@ -1303,10 +1817,33 @@ def _opt(args, name, default=""):
     return default
 
 
+def _norm_sender_args(args):
+    """261226-P1-WORKERS-REGISTRY-SSOT: --from 별칭·표시명을 정본 일꾼 ID로 번역(workers_registry.json).
+    실패해도 원래 값을 그대로 둔다 — 세달이 로그를 막지 않는다. 롤백: WORKERS_REGISTRY_V1=0."""
+    try:
+        if os.environ.get("WORKERS_REGISTRY_V1", "1") == "0" or "--from" not in args:
+            return args
+        i = list(args).index("--from")
+        if i + 1 >= len(args):
+            return args
+        sd = str(Path.home() / ".hermes" / "scripts")
+        if sd not in sys.path:
+            sys.path.insert(0, sd)
+        from zr_modules.workers_registry import resolve_worker_id as _rwi
+        new = _rwi(args[i + 1])
+        if new and new != args[i + 1]:
+            out = list(args)
+            out[i + 1] = new
+            return out
+    except Exception:
+        pass
+    return args
+
+
 def main():
     argv = sys.argv[1:]
     cmd = argv[0] if argv else "topics"
-    args = argv[1:]
+    args = _norm_sender_args(argv[1:])
     if cmd == "--pin":
         src = _opt(args, "--from", "") or "미상"
         scope = _opt(args, "--scope", "all") or "all"
@@ -1412,17 +1949,36 @@ def main():
         r = auto_ack(args[0], args[1])
     elif cmd in ("escalate-stale", "escalate_stale"):
         _expired = expire_stale_asks()
+        _clean = cleanup_open_asks()   # 261226-141: 방치된 open 질문 0토큰 분류·정리
+        _reassign = reassign_unanswered_asks()   # 261226-224: 단일 책임자 무응답 타임아웃 재배정
         _recalled = recall_stale_asks()
         _ids = escalate_stale_asks()
         _acks = escalate_stale_acks()
         _auto = auto_ack_stale_human()
         _dlq = process_retry_dlq()
         r = {"ok": True, "expired_count": len(_expired), "expired": _expired[:20],
+             "ask_cleanup": _clean, "reassign": _reassign,
              "recalled": _recalled, "recalled_count": len(_recalled),
              "escalated": _ids, "count": len(_ids), "escalated_acks": _acks, "ack_count": len(_acks),
              "auto_acked_human_stale": _auto, "auto_ack_count": len(_auto),
              "retry_dlq": {"retried": _dlq.get("retried_count", 0), "dead": _dlq.get("dead_count", 0),
                            "disabled": _dlq.get("disabled", False)}}
+    elif cmd in ("reassign-asks", "reassign_asks"):
+        _tsec = int(args[0]) if args and args[0].isdigit() else ASK_REASSIGN_TIMEOUT_SEC
+        r = reassign_unanswered_asks(timeout_sec=_tsec)
+    elif cmd == "ask-cleanup":
+        r = cleanup_open_asks()
+        r["ok"] = True
+    elif cmd == "hive-classify":
+        _txt = " ".join(args)
+        _st, _cat, _gd = hive_classify(_txt)
+        r = {"ok": True, "stage": _st, "category": _cat, "guide": _gd}
+    elif cmd == "hub-test":
+        _msg = " ".join(args) or "[team_bus] hub 연결 점검"
+        r = team_bus_hub_push({"id": "hubtest_%d" % int(time.time()), "topic": "#총괄",
+                               "kind": "wake", "from": "team_bus", "summary": _msg,
+                               "ticket": ""}, reason="hub_test")
+        r["ok"] = bool(r.get("ntfy") == 200 and r.get("n8n") == 200)
     else:
         print(__doc__)
         return 0

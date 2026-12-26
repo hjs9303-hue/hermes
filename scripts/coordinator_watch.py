@@ -43,6 +43,26 @@ def parse(ts):
         return 0
 
 
+def _read_head(p, limit=1500):
+    """2026-12-26 구조개선(keyring_4): frontmatter 닫힘 --- 까지 읽는다.
+    [:1500] 로 자르면 frontmatter 가 1500자를 넘는 티켓(대기 44건)이
+    FM.match 실패로 pending_meta 에서 조용히 사라졌다.
+    롤백: COORD_FM_READ_V1=0 → 이전 [:1500]."""
+    import os as _os
+    if _os.environ.get("COORD_FM_READ_V1", "1") == "0":
+        return p.read_text(encoding="utf-8")[:limit]
+    txt = p.read_text(encoding="utf-8", errors="ignore")
+    if txt.startswith("---"):
+        end = txt.find("\n---", 3)
+        if end > 0:
+            cut = end + 5
+            if txt[end + 4:end + 5] != "\n":
+                cut = end + 4
+            if cut <= 20000:
+                return txt[:cut]
+    return txt[:limit]
+
+
 def pending_meta():
     """대기/ 티켓 머리말만 읽는다(본문은 안 읽는다)."""
     out = []
@@ -52,7 +72,7 @@ def pending_meta():
         return out
     for p in paths:
         try:
-            head = p.read_text(encoding="utf-8")[:1500]
+            head = _read_head(p)
         except Exception:
             continue
         m = FM.match(head)

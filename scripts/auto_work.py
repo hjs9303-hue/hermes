@@ -128,6 +128,33 @@ def take_next(agent, apply):
     return {"rc": rc, "applied": apply, "has_candidate": has_candidate, "out": out[-1200:]}
 
 
+
+def data_core_prework_hint(ticket_id):
+    """Post-claim metadata only. Never treats lookup as consumed/complete."""
+    if os.getenv("AUTO_WORK_DATA_CORE_V1", "0") != "1":
+        return ""
+    tid=str(ticket_id or "").strip()
+    if not re.fullmatch(r"[0-9]{6}-[A-Za-z0-9가-힣_-]{1,80}",tid):
+        return ""
+    try:
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0,SCRIPTS)
+        from zr_modules import core_kit
+        obj=core_kit.data_core_lookup(tid,domains=("tickets","qlog"),limit=2,deadline_ms=150)
+        if obj.get("disabled"):
+            return ""
+        if not obj.get("ok"):
+            return "[데이터코어] 조회 미확인"
+        hits=obj.get("hits") or []
+        incomplete=any(v in ("deadline","unavailable") for v in (obj.get("sources") or {}).values())
+        if not hits:
+            return "[데이터코어] 조회 일부 미확인" if incomplete else "[데이터코어] 관련 기록 없음 (재조사 판단 별도)"
+        values=["%s/%s"%(x.get("id"),x.get("status")) for x in hits[:3]]
+        return "[데이터코어] "+ " · ".join(values)+(" · 일부 소스 미확인" if incomplete else "")+" (조회 후보, 실제 재사용·실증 완료 미판정)"
+    except Exception:
+        return "[데이터코어] 조회 미확인"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", required=True)
@@ -181,6 +208,11 @@ def main():
             _presc_aw = _wr_aw.claim_prescription(_txt_aw, ticket_id=_h_now[0].get("id", ""), who=me, path=_p_file)
             if _presc_aw:
                 result["prescription"] = _presc_aw
+            if a.apply:
+                _dc_hint=data_core_prework_hint(_h_now[0].get("id",""))
+                if _dc_hint:
+                    result["prescription"] = (result.get("prescription","")+"\n"+_dc_hint).strip()
+
     except Exception:
         pass
 

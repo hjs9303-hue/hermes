@@ -160,6 +160,8 @@ try:
  _s5.path.insert(0,'/home/fred9303/.hermes/scripts')
  import worker_verdict as _wv5
  _ev5=[]
+ _missing_ev5=[]
+ _notify_ev5=[]
  try:
   with open('/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl','rb') as _fh:
    _fh.seek(0,2); _sz=_fh.tell(); _fh.seek(max(0,_sz-512*1024))
@@ -167,12 +169,17 @@ try:
     try: _e=json.loads(_ln)
     except Exception: continue
     _txt=str(_e.get('task') or '')+' '+str(_e.get('summary') or '')
-    if any(k in _txt for k in ('선점:','스스로 가져감','이동 완료')): continue
-    if str(_e.get('status') or '').lower() not in ('doing','running','done','complete','completed','info'): continue
     try:
      from datetime import datetime as _dt5
-     _ev5.append((str(_e.get('source') or ''),_txt,_dt5.fromisoformat(str(_e.get('ts') or '').replace('Z','+00:00')).timestamp()))
+     _ets=_dt5.fromisoformat(str(_e.get('ts') or '').replace('Z','+00:00')).timestamp()
     except Exception: continue
+    if any(k in _txt for k in ('배정 불확실','파일 이동 누락','해당 파일 없음','파일이 없','handoff_missing')):
+     _missing_ev5.append((str(_e.get('to') or ''),str(_e.get('source') or ''),_txt,_ets))
+    if '직접 넘겼습니다' in _txt or '확정 배정' in _txt:
+     _notify_ev5.append((str(_e.get('to') or ''),_txt,_ets))
+    if any(k in _txt for k in ('선점:','스스로 가져감','이동 완료')): continue
+    if str(_e.get('status') or '').lower() not in ('doing','running','done','complete','completed','info'): continue
+    _ev5.append((str(_e.get('source') or ''),_txt,_ets))
  except Exception: pass
  for f in list(DOING.glob('*/*.md')):
   w=f.parent.name; t=txt(f)
@@ -190,7 +197,13 @@ try:
    except Exception: pass
   if not _claim: continue
   _tid=tid(f.name) or field(t,'id')
-  _first=any(_src==w and _tid and _tid in _task and _ts>_claim for _src,_task,_ts in _ev5)
+  # 제안 859: 배정 시각이 아니라 '통보 시각'부터 무기록을 센다(통보가 늦으면 그만큼 유예).
+  _ref=_claim
+  try:
+   _nts=[_ts for _to,_ntxt,_ts in _notify_ev5 if _to==w and _tid and _tid in _ntxt]
+   if _nts: _ref=max(_claim,max(_nts))
+  except Exception: pass
+  _first=any(_src==w and _tid and _tid in _task and _ts>_ref for _src,_task,_ts in _ev5)
   if not _first:
    for _line in t.splitlines():
     if w in _line and any(k in _line for k in ('진행','완료','확인','기록')) and not any(k in _line for k in ('가져감','선점','비서','사전 조사')):
@@ -198,18 +211,35 @@ try:
      if _m:
       try:
        from datetime import datetime as _dt5
-       if _dt5.fromisoformat(_m.group(1).replace(' ','T')+'+09:00').timestamp()>_claim+120: _first=True; break
+       if _dt5.fromisoformat(_m.group(1).replace(' ','T')+'+09:00').timestamp()>_ref+120: _first=True; break
       except Exception: pass
   if _first: continue
+  # 제안 802 C: 확정 배정 시각에 담당 폴더에 파일이 없었던 기록이 있거나 파일 도착이 2분 넘게 늦었으면 무기록 회수에서 제외
+  _missing_rec = any(
+   (w in (_to, _src)) and ((_tid and _tid in _mtxt) or (f.name in _mtxt)) and _mts >= _claim - 60
+   for _to, _src, _mtxt, _mts in _missing_ev5
+  )
+  _late_land = False
+  try:
+   _late_land = f.stat().st_ctime > _claim + 120
+  except OSError:
+   pass
+  if _missing_rec or _late_land or any(k in t for k in ('배정 불확실','파일 이동 누락')):
+   print('start_check_skip_missing_file', _tid, w)
+   continue
   try: _verdict=_wv5.judge(w).get('state')
   except Exception: _verdict=''
-  _age_min=(time.time()-_claim)/60
+  _age_min=(time.time()-_ref)/60
   if _verdict=='working':
    if _age_min>=10: print('start_candidate_active',_tid,w,int(_age_min))
    continue
-  if _verdict!='human' and _age_min<20: continue
+  # 제안 859: 감독관 확정 배정은 통보가 늦게 닿으므로 유예를 30분으로 늘린다.
+  _grace_min = 30 if (str(field(t,'assigned_by') or '').strip()=='supervisor' or str(field(t,'assigned_at') or '').strip()) else 20
+  if _verdict!='human' and _age_min<_grace_min: continue
   _why='휴먼 판정인데 티켓 보유' if _verdict=='human' else '확정 뒤 %d분 첫 기록 없음'%int(_age_min)
-  t2=setf(t,'owner','any');t2=setf(t2,'status','대기');t2=setf(t2,'no_reclaim',w);t2=setf(t2,'lease_until','');t2=setf(t2,'claimed_by','');t2=setf(t2,'claimed_at','')
+  t2=setf(t,'owner','any');t2=setf(t2,'status','대기')
+  if _ref-_claim<=120: t2=setf(t2,'no_reclaim',w)  # 제안 859: 통보가 늦었으면 재선점 잠금을 붙이지 않는다
+  t2=setf(t2,'lease_until','');t2=setf(t2,'claimed_by','');t2=setf(t2,'claimed_at','')
   from datetime import datetime as _dt5
   t2=setf(t2,'start_no_record_at',_dt5.now().astimezone().replace(microsecond=0).isoformat())
   t2+='\n- 개선3 시작 확인: %s → 재배정 후보로 대기로 돌림 (담당 %s)\n'%(_why,w)

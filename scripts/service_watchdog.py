@@ -51,8 +51,8 @@ def log(msg):
             os.replace(LOG, LOG + ".1")
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " " + msg + "\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def probe(url, timeout=8):
@@ -92,8 +92,8 @@ def save_state(d):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f)
         os.replace(tmp, STATE)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def recent(state, name):
@@ -188,8 +188,8 @@ def notify(title, msg):
             method="POST",
         )
         urllib.request.urlopen(req, timeout=5).read()
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def main():

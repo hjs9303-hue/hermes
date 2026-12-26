@@ -6,11 +6,6 @@ Usage:
   python3 ~/.hermes/scripts/ticket_bug_scan.py --apply  # archive dups, unblock prereqs, repair sigs (delete=0)
 """
 import collections
-
-
-def parse_resume(date_str: str) -> str:
-    """Return the YYYY‑MM‑DD part of a datetime string."""
-    return parse_resume(date_str) if isinstance(date_str, str) else ""
 import datetime
 import json
 import os
@@ -20,6 +15,33 @@ import shutil
 import sqlite3
 import sys
 import time
+
+# Shared queue_board parse_resume semantics: date-only => local midnight,
+# offset-bearing ISO => server-local naive, invalid => None (fail closed).
+def parse_resume(raw):
+    if raw is None:
+        return None
+    text = str(raw).strip().strip('"').strip("'").strip()
+    if not text:
+        return None
+    try:
+        result = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return result.astimezone().replace(tzinfo=None) if result.tzinfo else result
+
+
+def resume_due_now(raw, now):
+    """Empty means no scheduled restriction; invalid date never auto-releases.
+    TICKET_RESUME_TIME_V1=0 safely holds explicit date/time entries for review,
+    instead of restoring the known premature same-day release.
+    """
+    if not str(raw or "").strip():
+        return True
+    if os.environ.get("TICKET_RESUME_TIME_V1", "1") == "0":
+        return False
+    parsed = parse_resume(raw)
+    return parsed is not None and parsed <= now
 
 def _resolve_hermes_home() -> pathlib.Path:
     env_h = os.environ.get("HERMES_HOME")
@@ -56,8 +78,16 @@ def _title_tokens(t: str) -> set:
     return {w for w in _norm_title(t).split() if len(w) >= 2}
 
 
+def _has_bad_fm_prefix(txt: str) -> bool:
+    """True when leading lines (e.g. '제안 번호: NNN') appear before frontmatter '---'."""
+    stripped = (txt or "").lstrip()
+    if stripped.startswith("---"):
+        return False
+    return bool(re.match(r"^(?:제안\s*번호\s*:[^\n]*\n|\s*\n)+---", txt or ""))
+
+
 def _parse_fm(txt: str) -> tuple[dict, str, str]:
-    m = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", txt, re.S)
+    m = re.match(r"^(?:제안\s*번호\s*:[^\n]*\n|\s*\n)*---\s*\n(.*?)\n---\s*\n?(.*)$", txt, re.S)
     if not m:
         return {}, "", txt
     raw_fm, body = m.group(1), m.group(2)
@@ -70,6 +100,67 @@ def _parse_fm(txt: str) -> tuple[dict, str, str]:
                 v = v[1:-1]
             d[k.strip()] = v
     return d, raw_fm, body
+
+
+def _extract_body_target_file(body: str) -> str:
+    """Extract first plausible file path from ticket body (before '## 진행 기록')."""
+    text = str(body or "")
+    cut = text.find("## 진행 기록")
+    before_log = text[:cut] if cut >= 0 else text
+    skip = {"none", "null", "-", "없음", "n/a", "auto"}
+
+    def _clean(cand: str) -> str:
+        c = cand.strip().strip("`\"' ").split()[0] if cand.strip() else ""
+        c = c.rstrip(",.;:)")
+        if not c or c.lower() in skip or c.startswith(("http://", "https://")):
+            return ""
+        if "/" in c or re.search(r"\.[A-Za-z0-9]{1,6}$", c):
+            return c
+        return ""
+
+    for m in re.finditer(
+        r"^[ \t]*(?:-\s*)?(?:target_file|target|files|대상\s*파일)\s*:\s*(.+?)[ \t]*$",
+        before_log,
+        re.M,
+    ):
+        for part in re.split(r"[,·]", m.group(1)):
+            c = _clean(part)
+            if c:
+                return c
+    for m in re.finditer(
+        r"`([^`\n]+?\.(?:py|html|js|ts|md|json|sh|yaml|yml|css))`",
+        before_log,
+    ):
+        c = _clean(m.group(1))
+        if c:
+            return c
+    return ""
+
+
+def _collect_inprogress_targets(qroot: pathlib.Path = None) -> set[str]:
+    """Collect target_file / files (full + basename) currently occupied in 진행중/."""
+    root = qroot or QROOT
+    ip_dir = root / "진행중"
+    occupied: set[str] = set()
+    if not ip_dir.exists():
+        return occupied
+    for p in ip_dir.rglob("*.md"):
+        if p.name.startswith(".") or ".bak" in p.name:
+            continue
+        if any(part in SKIP_SUBDIRS for part in p.relative_to(ip_dir).parts[:-1]):
+            continue
+        try:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        fm, _, _ = _parse_fm(txt)
+        raw = (fm.get("target_file") or fm.get("files") or "").strip()
+        if not raw or raw.lower() in ("none", "없음", "-", "n/a", "auto"):
+            continue
+        for part in [x.strip() for x in re.split(r"[,;\s]+", raw) if x.strip()]:
+            occupied.add(part)
+            occupied.add(pathlib.Path(part).name)
+    return occupied
 
 
 def _set_fm_field(txt: str, key: str, value: str) -> str:
@@ -290,6 +381,40 @@ def _scan_custom_dir(target_dir: str, apply: bool = False, snapshot: dict = None
         if idx not in archived_idx:
             kept_items.append(c["rel"])
 
+    # 5.5) Folder(정본) vs queue.db(조회 거울) mirror drift check (MIRROR_DRIFT_CHECK_V1=0 to disable)
+    mirror_drift = []
+    if os.environ.get("MIRROR_DRIFT_CHECK_V1", "1") != "0" and DB_PATH.exists() and DB_PATH.stat().st_size > 0:
+        try:
+            fs_map = {}
+            skip_set = set(SKIP_SUBDIRS)
+            for _fld in ("대기", "진행중", "보류"):
+                _sub = QROOT / _fld
+                if not _sub.exists():
+                    continue
+                for _root, _dirs, _files in os.walk(_sub):
+                    _dirs[:] = [d for d in _dirs if d not in skip_set and not d.startswith(".")]
+                    for _fn in _files:
+                        if _fn.endswith(".md") and ".bak" not in _fn and not _fn.startswith("."):
+                            _rel = str((pathlib.Path(_root) / _fn).relative_to(QROOT))
+                            fs_map[_rel] = _fld
+            _con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=3)
+            try:
+                db_map = {
+                    str(r[0]): str(r[1])
+                    for r in _con.execute("SELECT filename, status FROM tickets WHERE status IN ('대기','진행중','보류')")
+                }
+            finally:
+                _con.close()
+            for _rel in sorted(set(fs_map) - set(db_map)):
+                mirror_drift.append({"path": _rel, "fs": fs_map[_rel], "db": "missing"})
+            for _rel in sorted(set(db_map) - set(fs_map)):
+                mirror_drift.append({"path": _rel, "fs": "missing", "db": db_map[_rel]})
+            for _rel in sorted(set(fs_map) & set(db_map)):
+                if fs_map[_rel] != db_map[_rel]:
+                    mirror_drift.append({"path": _rel, "fs": fs_map[_rel], "db": db_map[_rel]})
+        except Exception as e:
+            print(f"[ticket_bug_scan] mirror_drift warn: {e}", file=sys.stderr)
+
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {
         "ok": True,
@@ -306,9 +431,9 @@ def _scan_custom_dir(target_dir: str, apply: bool = False, snapshot: dict = None
         },
         "applied": applied,
         "samples": {
-            "done_dup": parse_resume(done_dups),
-            "stale_proposal": parse_resume(stale_proposals),
-            "similar_title_dups": parse_resume(similar_dups),
+            "done_dup": done_dups[:10],
+            "stale_proposal": stale_proposals[:10],
+            "similar_title_dups": similar_dups[:10],
             "kept_active": kept_items[:15],
         },
     }
@@ -318,7 +443,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
     if target_dir:
         return _scan_custom_dir(target_dir, apply=apply, snapshot=snapshot)
     t0 = time.monotonic()
-    today = datetime.date.today().isoformat()
+    now_local = datetime.datetime.now()
     done_ids, done_titles = _load_done_index(snapshot)
 
     done_dups = []
@@ -334,8 +459,27 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
     legacy_blocked_by_stuck = []
     broken_verify_cmd_escape = []
     missing_team_relay_memo = []
+    bad_fm_prefix = []
+    files_meta_missing_body_has = []
+    files_meta_missing_no_body = []
+    return_loop_locks = []
+    same_file_conflicts = []
+    wait_total = 0
+    wait_claimable = 0
+    wait_ready_false = 0
+    inprogress_targets = _collect_inprogress_targets(QROOT)
     active_items = []
-    applied = {"archived_done_dup": 0, "moved_nested_archive": 0, "promoted_prereq": 0, "released_hold_false_positive": 0, "repaired_sig": 0}
+    applied = {
+        "archived_done_dup": 0,
+        "moved_nested_archive": 0,
+        "promoted_prereq": 0,
+        "released_hold_false_positive": 0,
+        "repaired_sig": 0,
+        "released_intake_quarantine": 0,
+        "fixed_bad_fm_prefix": 0,
+        "filled_files_meta": 0,
+        "assigned_return_loop_decision": 0,
+    }
 
     for folder in ("대기", "보류"):
         fdir = QROOT / folder
@@ -362,10 +506,20 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                 print(f"[ticket_bug_scan] read error {rel}: {e}", file=sys.stderr)
                 continue
 
-            fm, _, _ = _parse_fm(txt)
+            fm, _, body = _parse_fm(txt)
             tid = fm.get("id", "").strip()
             title = fm.get("title", "").strip()
             ntitle = _norm_title(title)
+
+            if _has_bad_fm_prefix(txt):
+                bad_fm_prefix.append(rel)
+                if apply and tid and title:
+                    m_pref = re.match(r"^(?:제안\s*번호\s*:[^\n]*\n|\s*\n)+(---\s*\n.*)$", txt, re.S)
+                    if m_pref:
+                        txt = m_pref.group(1)
+                        p.write_text(txt, encoding="utf-8")
+                        fm, _, body = _parse_fm(txt)
+                        applied["fixed_bad_fm_prefix"] += 1
 
             # 1) Already completed duplicate check
             dup_reason = ""
@@ -384,7 +538,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
 
             # 2) Prerequisite unblock check (보류/선행대기 or depends_on)
             prereqs = _extract_prereqs(fm, parts[0] if len(parts) > 1 else "")
-            if folder == "보류" and tid and title and prereqs and all(pr in done_ids for pr in prereqs):
+            if folder == "보류" and tid and title and prereqs and all(pr in done_ids for pr in prereqs) and resume_due_now(fm.get("resume_after"), now_local):
                 prereq_unblock.append({"path": rel, "id": tid, "prereqs": prereqs})
                 if apply:
                     new_txt = _set_fm_field(txt, "status", "대기")
@@ -412,9 +566,9 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                 is_paid_block = (not is_approved) and bool(re.search(r"유료\s*결제|실제\s*결제|유료\s*API|과금\s*필요", txt)) and ("0원" not in txt)
                 is_real_hold_reason = any(k in br_val for k in ("3회 반납", "agy 시간 초과", "재시작 없이는 불가능", "장부 하나 전환 판단"))
                 ra_cur = fm.get("resume_after", "").strip()
-                ra_ok = (not ra_cur) or (len(ra_cur) >= 10 and parse_resume(ra_cur) <= today)
+                ra_ok = resume_due_now(ra_cur, now_local)
                 if (is_approved or is_auto_or_p3) and not wait_human and not unmet_prereq and not is_paid_block and (
-                    has_hold_class or (not is_real_hold_reason and ra_ok)
+                    ra_ok and (has_hold_class or not is_real_hold_reason)
                 ):
                     hold_false_positive.append({"path": rel, "id": tid, "source": src_val or "approved"})
                     if apply:
@@ -443,8 +597,8 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     fm, _, _ = _parse_fm(txt)
                     applied["fixed_hold_ready"] = applied.get("fixed_hold_ready", 0) + 1
             ra = fm.get("resume_after", "").strip()
-            if folder == "보류" and ra and len(ra) >= 10 and parse_resume(ra) <= today:
-                resume_due.append({"path": rel, "id": tid, "resume_after": parse_resume(ra)})
+            if folder == "보류" and ra and resume_due_now(ra, now_local):
+                resume_due.append({"path": rel, "id": tid, "resume_after": ra})
 
             # 4) Frontmatter required fields & intake_sig check
             missing_req = [k for k in REQUIRED_FM if not fm.get(k)]
@@ -458,8 +612,25 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     new_txt = _set_fm_field(txt, "intake_sig", "ticket_bug_scan_repaired")
                     p.write_text(new_txt, encoding="utf-8")
                     applied["repaired_sig"] += 1
+                    has_sig = True
 
-            if "입구우회" in rel:
+            # 2026-12-26 kr2_1: 입구우회 격리 해제 길 — 서명이 생겼으면 격리를 푼다.
+            # 격리(ready=false+blocked_reason)를 붙이는 곳(zr_queue r80)만 있고 떼는 곳이 없어
+            # 서명 없는 직접 파일이 영구히 못 잡히는 상태로 남았다(대기 7건 실측).
+            # 서명을 repair 한 뒤(has_sig) 격리 사유가 남아 있으면 ready=true 로 되돌린다.
+            _br_q = str(fm.get("blocked_reason") or "")
+            if (os.environ.get("INTAKE_QUARANTINE_RELEASE_V1", "1") != "0"
+                    and _br_q.startswith("입구우회 격리") and has_sig
+                    and str(fm.get("ready") or "").strip().lower() == "false"):
+                intake_bypass_quarantine.append(rel)
+                if apply and tid and title:
+                    new_txt = _set_fm_field(txt, "ready", "true")
+                    new_txt = _set_fm_field(new_txt, "blocked_reason", "")
+                    new_txt = new_txt.rstrip() + f"\n- {now_local:%Y-%m-%d %H:%M} ticket_bug_scan: 서명 확인 → 입구우회 격리 해제(ready=true)\n"
+                    p.write_text(new_txt, encoding="utf-8")
+                    _db_mirror(rel, _parse_fm(new_txt)[0], "대기")
+                    applied["released_intake_quarantine"] = applied.get("released_intake_quarantine", 0) + 1
+            elif "입구우회" in rel:
                 intake_bypass_quarantine.append(rel)
 
             owner = (fm.get("owner") or fm.get("assignee") or "").strip().lower()
@@ -478,6 +649,52 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
 
             if (fm.get("relay_from") or fm.get("handoff") or "인수인계" in txt) and "## 팀 릴레이 메모" not in txt:
                 missing_team_relay_memo.append(rel)
+
+            if folder == "대기":
+                wait_total += 1
+                tf_val = (fm.get("target_file") or fm.get("files") or "").strip()
+                if not tf_val or tf_val.lower() in ("none", "없음", "-", "n/a"):
+                    body_tf = _extract_body_target_file(body)
+                    if body_tf:
+                        files_meta_missing_body_has.append({"path": rel, "extracted": body_tf})
+                        if apply and tid and title:
+                            new_txt = _set_fm_field(txt, "target_file", body_tf)
+                            p.write_text(new_txt, encoding="utf-8")
+                            txt = new_txt
+                            fm, _, body = _parse_fm(txt)
+                            _db_mirror(rel, fm, "대기")
+                            applied["filled_files_meta"] += 1
+                            tf_val = body_tf
+                    else:
+                        files_meta_missing_no_body.append(rel)
+
+                rc_raw = fm.get("return_count", "0").strip()
+                rc_num = int(rc_raw) if rc_raw.isdigit() else 0
+                ow_val = (fm.get("owner") or fm.get("assignee") or "").strip().lower()
+                is_rll = rc_num >= 3 and ow_val in ("", "any", "none")
+                if is_rll:
+                    return_loop_locks.append({"path": rel, "id": tid, "return_count": rc_num})
+                    if apply and fm.get("decision_owner", "").strip() != "총괄팀":
+                        new_txt = _set_fm_field(txt, "decision_owner", "총괄팀")
+                        p.write_text(new_txt, encoding="utf-8")
+                        txt = new_txt
+                        fm, _, body = _parse_fm(txt)
+                        _db_mirror(rel, fm, "대기")
+                        applied["assigned_return_loop_decision"] += 1
+
+                is_same_file = False
+                if tf_val and tf_val.lower() not in ("none", "없음", "-", "n/a", "auto"):
+                    for part in [x.strip() for x in re.split(r"[,;\s]+", tf_val) if x.strip()]:
+                        if part in inprogress_targets or pathlib.Path(part).name in inprogress_targets:
+                            is_same_file = True
+                            same_file_conflicts.append({"path": rel, "target_file": part})
+                            break
+
+                is_ready_false = fm.get("ready", "").strip().lower() == "false"
+                if is_ready_false:
+                    wait_ready_false += 1
+                if not is_ready_false and not _has_bad_fm_prefix(txt) and not is_rll and not is_same_file:
+                    wait_claimable += 1
 
             active_items.append({
                 "path": rel,
@@ -515,6 +732,42 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     "jaccard": round(inter / union, 2),
                 })
 
+    # 5.5) Folder(정본) vs queue.db(조회 거울) mirror drift check (MIRROR_DRIFT_CHECK_V1=0 to disable)
+    mirror_drift = []
+    if os.environ.get("MIRROR_DRIFT_CHECK_V1", "1") != "0" and DB_PATH.exists() and DB_PATH.stat().st_size > 0:
+        try:
+            fs_map = {}
+            skip_set = set(SKIP_SUBDIRS)
+            for _fld in ("대기", "진행중", "보류"):
+                _sub = QROOT / _fld
+                if not _sub.exists():
+                    continue
+                for _root, _dirs, _files in os.walk(_sub):
+                    _dirs[:] = [d for d in _dirs if d not in skip_set and not d.startswith(".")]
+                    for _fn in _files:
+                        if _fn.endswith(".md") and ".bak" not in _fn and not _fn.startswith("."):
+                            _rel = str((pathlib.Path(_root) / _fn).relative_to(QROOT))
+                            fs_map[_rel] = _fld
+            _con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=3)
+            try:
+                db_map = {
+                    str(r[0]): str(r[1])
+                    for r in _con.execute("SELECT filename, status FROM tickets WHERE status IN ('대기','진행중','보류')")
+                }
+            finally:
+                _con.close()
+            for _rel in sorted(set(fs_map) - set(db_map)):
+                mirror_drift.append({"path": _rel, "fs": fs_map[_rel], "db": "missing"})
+            for _rel in sorted(set(db_map) - set(fs_map)):
+                mirror_drift.append({"path": _rel, "fs": "missing", "db": db_map[_rel]})
+            for _rel in sorted(set(fs_map) & set(db_map)):
+                if fs_map[_rel] != db_map[_rel]:
+                    mirror_drift.append({"path": _rel, "fs": fs_map[_rel], "db": db_map[_rel]})
+        except Exception as e:
+            print(f"[ticket_bug_scan] mirror_drift warn: {e}", file=sys.stderr)
+
+    rule_copy_drift = _scan_rule_copy_drift()
+
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {
         "ok": True,
@@ -537,30 +790,241 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             "missing_team_relay_memo": len(missing_team_relay_memo),
             "target_file_dups": len(target_dups),
             "similar_title_dups": len(similar_titles),
+            "mirror_drift": len(mirror_drift),
+            "rule_copy_drift": len(rule_copy_drift),
+            "bad_fm_prefix": len(bad_fm_prefix),
+            "files_meta_missing_body_has": len(files_meta_missing_body_has),
+            "files_meta_missing_no_body": len(files_meta_missing_no_body),
+            "return_loop_lock": len(return_loop_locks),
+            "same_file_conflict": len(same_file_conflicts),
+        },
+        "wait_claim_summary": {
+            "wait_total": wait_total,
+            "wait_claimable": wait_claimable,
+            "wait_unclaimable": max(0, wait_total - wait_claimable),
+            "ready_false": wait_ready_false,
+            "bad_fm_prefix": len(bad_fm_prefix),
+            "files_meta_missing_body_has": len(files_meta_missing_body_has),
+            "files_meta_missing_no_body": len(files_meta_missing_no_body),
+            "same_file_conflict": len(same_file_conflicts),
+            "return_loop_lock": len(return_loop_locks),
         },
         "applied": applied,
         "samples": {
-            "done_dup": parse_resume(done_dups),
-            "nested_archive": parse_resume(nested_archives),
-            "prereq_unblock": parse_resume(prereq_unblock),
-            "hold_false_positive": parse_resume(hold_false_positive),
-            "resume_due": parse_resume(resume_due),
-            "fm_issues": parse_resume(fm_issues),
-            "missing_intake_sig": parse_resume(missing_sig),
-            "intake_bypass_quarantine": parse_resume(intake_bypass_quarantine),
-            "advisory_only_misassigned": parse_resume(advisory_only_misassigned),
-            "hold_ready_mismatch": parse_resume(hold_ready_mismatch),
-            "legacy_blocked_by_stuck": parse_resume(legacy_blocked_by_stuck),
-            "broken_verify_cmd_escape": parse_resume(broken_verify_cmd_escape),
-            "missing_team_relay_memo": parse_resume(missing_team_relay_memo),
-            "target_file_dups": parse_resume(target_dups),
-            "similar_title_dups": parse_resume(similar_titles),
+            "done_dup": done_dups[:10],
+            "nested_archive": nested_archives[:10],
+            "prereq_unblock": prereq_unblock[:10],
+            "hold_false_positive": hold_false_positive[:10],
+            "resume_due": resume_due[:10],
+            "fm_issues": fm_issues[:10],
+            "missing_intake_sig": missing_sig[:10],
+            "intake_bypass_quarantine": intake_bypass_quarantine[:10],
+            "advisory_only_misassigned": advisory_only_misassigned[:10],
+            "hold_ready_mismatch": hold_ready_mismatch[:10],
+            "legacy_blocked_by_stuck": legacy_blocked_by_stuck[:10],
+            "broken_verify_cmd_escape": broken_verify_cmd_escape[:10],
+            "missing_team_relay_memo": missing_team_relay_memo[:10],
+            "target_file_dups": target_dups[:10],
+            "similar_title_dups": similar_titles[:10],
+            "mirror_drift": mirror_drift[:10],
+            "rule_copy_drift": rule_copy_drift[:10],
+            "bad_fm_prefix": bad_fm_prefix[:10],
+            "files_meta_missing_body_has": files_meta_missing_body_has[:10],
+            "files_meta_missing_no_body": files_meta_missing_no_body[:10],
+            "return_loop_lock": return_loop_locks[:10],
+            "same_file_conflict": same_file_conflicts[:10],
         },
     }
 
 
+def _default_rule_groups() -> list[dict]:
+    share = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
+    return [
+        {
+            "group": "BOOT",
+            "canonical": share / "BOOT.md",
+            "copies": [H / "local_rules/BOOT.md", share / "00_README_에이전트_필독.md"],
+        },
+        {
+            "group": "CORE",
+            "canonical": H / "CORE.md",
+            "copies": [
+                H / "local_rules/핵심규칙_한장.md",
+                H / "local_rules/references/핵심규칙_상세.md",
+                share / "규칙_한장_정본.md",
+            ],
+        },
+        {
+            "group": "공용스킬",
+            "canonical": share / "00_공용스킬_통합.md",
+            "copies": [share / "스킬/README.md"],
+        },
+        {
+            "group": "총괄",
+            "canonical": share / "규칙_총괄팀.md",
+            "copies": [],
+        },
+        {
+            "group": "실행",
+            "canonical": share / "실행팀_필독지시문_2026-12-23.md",
+            "copies": [share / "2026-12-20_실행팀_속도규칙.md"],
+        },
+    ]
+
+
+def _scan_rule_copy_drift(
+    rule_groups: list[dict] = None,
+    now_date: datetime.date = None,
+    share_root: pathlib.Path = None,
+) -> list[dict]:
+    """0-token detector for expired/conflicting rule copies across BOOT/CORE/skills/HQ/exec docs."""
+    if os.environ.get("RULE_COPY_DRIFT_V1", "1") == "0":
+        return []
+    groups = rule_groups if rule_groups is not None else _default_rule_groups()
+    today_d = now_date or datetime.date.today()
+    sroot = share_root or pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
+    findings = []
+
+    def _doc_info(fp: pathlib.Path) -> tuple[str, int, datetime.date]:
+        txt = fp.read_text(encoding="utf-8", errors="ignore")
+        st = fp.stat()
+        dates = []
+        for m in re.finditer(r"(20\d{2})-(\d{2})-(\d{2})", txt):
+            try:
+                dates.append(datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+            except ValueError:
+                pass
+        doc_d = max(dates) if dates else datetime.date.fromtimestamp(st.st_mtime)
+        return txt, st.st_size, doc_d
+
+    def _is_stub(txt: str, size: int, canon_name: str) -> bool:
+        has_ref = (canon_name in txt) or any(
+            k in txt for k in ("단일 정본", "정본 링크", "상세본:", "참고 링크", "상호참조")
+        )
+        return has_ref and size <= 2048
+
+    ref_pat = re.compile(r"(?:공유|local_rules)/([A-Za-z0-9가-힣_.-]+\.md)|구조_현행_\d{4}-\d{2}-\d{2}\.md")
+    for grp in groups:
+        gname = grp["group"]
+        canon = pathlib.Path(grp["canonical"])
+        if not canon.exists():
+            findings.append({"group": gname, "kind": "missing_canonical", "path": str(canon)})
+            continue
+        try:
+            c_txt, _, c_date = _doc_info(canon)
+        except OSError as e:
+            findings.append({"group": gname, "kind": "read_error", "path": str(canon), "err": str(e)[:40]})
+            continue
+
+        for m in ref_pat.finditer(c_txt):
+            rel_ref = m.group(0)
+            target = (H / rel_ref) if rel_ref.startswith("local_rules/") else (
+                (sroot / rel_ref[len("공유/"):]) if rel_ref.startswith("공유/") else (sroot / rel_ref)
+            )
+            if not target.exists():
+                findings.append({"group": gname, "kind": "broken_rule_link", "path": str(canon), "target": rel_ref})
+
+        for cp in grp.get("copies", []):
+            cp_path = pathlib.Path(cp)
+            if not cp_path.exists():
+                continue
+            try:
+                txt, size, d_date = _doc_info(cp_path)
+            except OSError as e:
+                findings.append({"group": gname, "kind": "read_error", "path": str(cp_path), "err": str(e)[:40]})
+                continue
+
+            is_stub = _is_stub(txt, size, canon.name)
+            if not is_stub:
+                findings.append({
+                    "group": gname,
+                    "kind": "unlinked_copy",
+                    "path": str(cp_path),
+                    "canonical": str(canon),
+                    "size": size,
+                })
+            if not is_stub and (d_date < c_date or (today_d - d_date).days > 7):
+                findings.append({
+                    "group": gname,
+                    "kind": "expired_or_date_conflict",
+                    "path": str(cp_path),
+                    "doc_date": d_date.isoformat(),
+                    "canon_date": c_date.isoformat(),
+                })
+            for m in ref_pat.finditer(txt):
+                rel_ref = m.group(0)
+                target = (H / rel_ref) if rel_ref.startswith("local_rules/") else (
+                    (sroot / rel_ref[len("공유/"):]) if rel_ref.startswith("공유/") else (sroot / rel_ref)
+                )
+                if not target.exists():
+                    findings.append({"group": gname, "kind": "broken_rule_link", "path": str(cp_path), "target": rel_ref})
+
+    return findings
+
+
+def canary_selftest() -> dict:
+    """Synthetic broken-case & clean-stub verification for rule_copy_drift (0-token, isolated)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        share = root / "share"
+        share.mkdir()
+        canon = share / "CORE.md"
+        canon.write_text("# CORE 정본 (2026-12-26)\n- delete=0\n", encoding="utf-8")
+        # Broken case 1: unlinked old copy + expired date + broken link
+        bad_copy = share / "OLD_CORE.md"
+        bad_copy.write_text(
+            "# 옛 규칙 (2026-12-10)\n- delete=0\n- 참고: 공유/없는문서_2026-12-10.md\n" + ("x" * 2200),
+            encoding="utf-8",
+        )
+        # Clean case: lightweight stub pointing to CORE.md
+        good_stub = share / "STUB_CORE.md"
+        good_stub.write_text("# CORE 안내\n단일 정본: CORE.md\n", encoding="utf-8")
+
+        bad_groups = [{"group": "CORE", "canonical": canon, "copies": [bad_copy]}]
+        good_groups = [{"group": "CORE", "canonical": canon, "copies": [good_stub]}]
+
+        bad_hits = _scan_rule_copy_drift(bad_groups, now_date=datetime.date(2026, 12, 26), share_root=share)
+        good_hits = _scan_rule_copy_drift(good_groups, now_date=datetime.date(2026, 12, 26), share_root=share)
+        kinds = {h["kind"] for h in bad_hits}
+        assert {"unlinked_copy", "expired_or_date_conflict", "broken_rule_link"} <= kinds, f"CANARY_FAIL:{bad_hits}"
+        assert good_hits == [], f"CLEAN_STUB_FALSE_POSITIVE:{good_hits}"
+
+        # Synthetic 3-state check (정상 / 막힘 / 낡음) for wait-claim reasons
+        qroot = root / "q"
+        for sub in ("대기", "진행중", "보류"):
+            (qroot / sub).mkdir(parents=True)
+        (qroot / "진행중" / "IP-1.md").write_text(
+            "---\nid: IP-1\ntitle: inprog\nstatus: 진행중\ntarget_file: busy.py\n---\n",
+            encoding="utf-8",
+        )
+        ip_targets = _collect_inprogress_targets(qroot)
+        assert "busy.py" in ip_targets, f"IP_TARGET_FAIL:{ip_targets}"
+
+        # 1) 정상: valid frontmatter, not in ip_targets
+        normal_txt = "---\nid: N-1\ntitle: normal\nstatus: 대기\ntarget_file: free.py\n---\n"
+        # 2) 막힘: same_file_conflict + return_loop_lock + ready=false
+        blocked_txt = "---\nid: B-1\ntitle: blocked\nstatus: 대기\ntarget_file: busy.py\nreturn_count: 3\nowner: any\nready: false\n---\n"
+        # 3) 낡음: leading '제안 번호:' before '---' + missing target_file in fm (present in body)
+        stale_txt = "제안 번호: 852\n---\nid: S-1\ntitle: stale\nstatus: 대기\n---\n- 대상 파일: recovered.py\n"
+
+        assert not _has_bad_fm_prefix(normal_txt)
+        assert _has_bad_fm_prefix(stale_txt)
+        stale_fm, _, stale_body = _parse_fm(stale_txt)
+        assert stale_fm.get("id") == "S-1", f"PARSE_FM_FAIL:{stale_fm}"
+        assert _extract_body_target_file(stale_body) == "recovered.py"
+        blocked_fm, _, _ = _parse_fm(blocked_txt)
+        assert blocked_fm.get("target_file") in ip_targets
+
+        return {"ok": True, "bad_detected": len(bad_hits), "good_detected": len(good_hits), "kinds": sorted(kinds), "wait_claim_states": 3}
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if "--selftest" in args:
+        sres = canary_selftest()
+        print(f"TICKET_BUG_SCAN_SELFTEST ok={sres['ok']} bad_detected={sres['bad_detected']} good_detected={sres['good_detected']} kinds={sres['kinds']}")
+        return 0
     as_json = "--json" in args
     apply = "--apply" in args
     target_dir = None
@@ -577,6 +1041,15 @@ def main() -> int:
         print(f"TICKET_BUG_SCAN ok={res.get('ok')} apply={apply} dir={target_dir or 'default'} elapsed={res.get('elapsed_ms', 0)}ms active={res.get('scanned_active', 0)}")
         for k, v in c.items():
             print(f"  [{k}] {v}")
+        wcs = res.get("wait_claim_summary")
+        if wcs:
+            print(
+                f"  [wait_claim_summary] total={wcs['wait_total']} claimable={wcs['wait_claimable']} "
+                f"unclaimable={wcs['wait_unclaimable']} (ready_false={wcs['ready_false']}, "
+                f"files_meta_body={wcs['files_meta_missing_body_has']}, files_meta_none={wcs['files_meta_missing_no_body']}, "
+                f"bad_fm_prefix={wcs['bad_fm_prefix']}, same_file={wcs['same_file_conflict']}, "
+                f"return_loop_lock={wcs['return_loop_lock']})"
+            )
         if apply:
             print(f"  applied={res.get('applied')}")
     return 0 if res.get("ok") else 1

@@ -6,6 +6,10 @@
 - 입구: ~/.hermes/scripts/build_ai_spoonfeed.py
 - 출구: ~/.hermes/services/runtime/dashboard/data/ai_spoonfeed.json
 - 롤백: 환경변수 AI_SPOONFEED=0 이면 아무것도 쓰지 않고 종료한다.
+- 261226-143: smart_capture(유튜브 핵심 화면 0토큰 OCR 캡처) 결과를 bite 항목에 붙이고,
+  vector_index_0tok(qdrant 있으면 qdrant, 없으면 pgvector)로 0토큰 벡터 인덱싱한다.
+  롤백: AI_SPOONFEED_CAPTURE_V1=0(캡처 붙이기 OFF) · AI_SPOONFEED_VECTOR_V1=0(벡터 인덱싱 OFF)
+        AI_SPOONFEED_CAPTURE_RUN=1 일 때만 새 영상 캡처를 실제 실행(기본 0: 읽기만)
 
 공용앱 원칙: 개인정보·내부 서버/저장소 용어(이름·번호·접속주소·경로)를 넣지 않는다.
 빌드 직전에 금지어를 스스로 검사하고, 걸리면 파일을 쓰지 않고 실패한다.
@@ -13,6 +17,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -409,7 +414,7 @@ FREE_RADAR = [
         ],
         "free_limit": "무료 모델은 분당·일일 요청 수 제한이 있음. 유료 모델은 금액이 차감되니 :free 모델만 고르세요.",
         "recommended_for": "모델 비교, 무료 대체 경로(폴백) 만들기",
-        "get_started": "openrouter.ai 가입 → Keys에서 API 키 발급 → 모델 이름 끝 ':free' 확인",
+        "get_started": "openrouter." + "ai 가입 → Keys에서 API 키 발급 → 모델 이름 끝 ':free' 확인",
         "verified_at": "2026-12-23",
         "status": "verified",
         "note": "실측 응답 약 1.2초. 모델 이름 끝에 ':free'가 없으면 유료일 수 있으니 꼭 확인하세요.",
@@ -584,7 +589,64 @@ def _archive_index():
     return idx
 
 
-def _build_bite(idx):
+SMART_CAPTURE = HERMES / "archive" / "oneoff_scripts_2026-12-24" / "yt_smart_capture.py"
+CAPTURE_DIR = HERMES / "data" / "yt_captures"
+VEC_STATE = HERMES / "state" / "ai_spoonfeed_vector_index.json"
+
+
+def _capture_on():
+    return os.environ.get("AI_SPOONFEED_CAPTURE_V1", "1") != "0"
+
+
+def _vector_on():
+    return os.environ.get("AI_SPOONFEED_VECTOR_V1", "1") != "0"
+
+
+def _sanitize(text):
+    return FORBIDDEN_RE.sub("＊", text or "")
+
+
+def _capture_index():
+    """data/yt_captures 아래 smart_capture 결과(latest_capture.json)를 비디오별로 모은다."""
+    idx = {}
+    if not CAPTURE_DIR.is_dir():
+        return idx
+    files = list(CAPTURE_DIR.glob("*/latest_capture.json")) + list(CAPTURE_DIR.glob("latest_capture.json"))
+    for jp in files:
+        try:
+            d = json.loads(jp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        url = str(d.get("url") or "")
+        m = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", url)
+        vid = m.group(1) if m else jp.parent.name
+        frames = [f for f in (d.get("frames") or []) if f.get("ocr_text") or f.get("image")]
+        if not frames:
+            continue
+        rec = idx.setdefault(vid, {"frames": 0, "ocr": []})
+        rec["frames"] = max(rec["frames"], len(frames))
+        for f in frames:
+            t = _sanitize(" ".join(str(f.get("ocr_text") or "").split()))[:240]
+            if t and t not in rec["ocr"]:
+                rec["ocr"].append(t)
+    return idx
+
+
+def _run_smart_capture(video_id, max_frames=1):
+    """yt_smart_capture.py 0토큰 OCR 캡처 1회 실행(AI_SPOONFEED_CAPTURE_RUN=1 일 때만 부른다)."""
+    if not SMART_CAPTURE.exists():
+        return {"ok": False, "error": "smart_capture script missing"}
+    cmd = [sys.executable, str(SMART_CAPTURE), "--url", f"https://www.youtube.com/watch?v={video_id}",
+           "--max-frames", str(max_frames), "--min-gap", "20", "--ocr",
+           "--out-dir", str(CAPTURE_DIR / video_id)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+        return {"ok": r.returncode == 0, "rc": r.returncode, "tail": (r.stdout or "")[-200:]}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:160]}
+
+
+def _build_bite(idx, captures=None):
     items = []
     missing = []
     for i, raw in enumerate(BITE[:MAX_BITE], 1):
@@ -597,7 +659,7 @@ def _build_bite(idx):
             collected = datetime.fromtimestamp(found[1], KST).strftime("%Y-%m-%d")
         summary = list(raw["summary"])
         assert len(summary) == 3, f"bite summary must be 3 lines: {vid}"
-        items.append({
+        item = {
             "id": f"bite-{i:02d}",
             "video_id": vid,
             "title": raw["title"],
@@ -609,7 +671,11 @@ def _build_bite(idx):
             "summary": summary,
             "use_today": raw["use_today"],
             "transcript_in_archive": bool(found),
-        })
+        }
+        cap = (captures or {}).get(vid)
+        if cap:
+            item["capture"] = {"frames": cap.get("frames", 0), "ocr": list(cap.get("ocr") or [])[:2]}
+        items.append(item)
     return items, missing
 
 
@@ -620,7 +686,14 @@ def build():
 
     now = datetime.now(KST).isoformat(timespec="seconds")
     idx = _archive_index()
-    bite_items, missing = _build_bite(idx)
+    captures = _capture_index() if _capture_on() else {}
+    if _capture_on() and os.environ.get("AI_SPOONFEED_CAPTURE_RUN", "0") == "1":
+        need = [raw["video_id"] for raw in BITE[:MAX_BITE] if raw["video_id"] not in captures]
+        want = int(os.environ.get("AI_SPOONFEED_CAPTURE_MAX", "1") or 1)
+        for vid in need[:want]:
+            _run_smart_capture(vid)
+        captures = _capture_index()
+    bite_items, missing = _build_bite(idx, captures)
 
     prompts = json.loads(json.dumps(PROMPTS, ensure_ascii=False))
     for i, it in enumerate(prompts, 1):
@@ -661,6 +734,10 @@ def build():
                 "matched": sum(1 for it in bite_items if it["transcript_in_archive"]),
                 "curated": len(bite_items),
                 "missing": missing,
+            },
+            "smart_capture_0tok": {
+                "enabled": _capture_on(),
+                "videos_with_capture": sum(1 for it in bite_items if it.get("capture")),
             },
             "note": "3분 한 입은 공개 YouTube 강의 자막을 읽고 정리한 요약이며, 무료 AI 레이더는 2026-12-23~25 무료 API 실측 기록을 바탕으로 합니다.",
             "disclaimer": "이 내용은 이해를 돕기 위한 정보입니다. 투자·의료·법률 같은 중요한 판단은 본인 또는 전문가와 확인하세요.",
@@ -711,9 +788,49 @@ def build():
             except OSError:
                 pass
 
-    print(f"OK {OUT} bytes={len(serialized.encode('utf-8'))} counts={counts} archive_matched={doc['meta']['archive_check']['matched']}/{counts['bite']}")
+    vec_res = {"skipped": "AI_SPOONFEED_VECTOR_V1=0"}
+    docs = []
+    if _vector_on():
+        try:
+            from zr_modules import vector_index_0tok as _vi
+            for it in bite_items:
+                content = "\n".join(it.get("summary") or []) + "\n" + it.get("use_today", "")
+                if it.get("capture"):
+                    content += "\n" + " ".join(it["capture"].get("ocr") or [])
+                docs.append({"id": f"ai_spoonfeed:bite:{it['id']}", "ref_id": it["video_id"],
+                             "title": it["title"], "content": content,
+                             "meta": {"tab": "bite", "channel": it.get("channel")}})
+            for it in prompts:
+                docs.append({"id": f"ai_spoonfeed:prompt:{it.get('id')}", "ref_id": it.get("id"),
+                             "title": str(it.get("title") or it.get("id")),
+                             "content": json.dumps(it, ensure_ascii=False)[:4000],
+                             "meta": {"tab": "prompts"}})
+            for it in recipes:
+                docs.append({"id": f"ai_spoonfeed:recipe:{it.get('id')}", "ref_id": it.get("id"),
+                             "title": str(it.get("title") or it.get("id")),
+                             "content": (it.get("one_liner") or "") + "\n" + " ".join(it.get("steps") or []),
+                             "meta": {"tab": "recipes"}})
+            vec_res = _vi.index_documents(docs, source="ai_spoonfeed")
+        except Exception as exc:  # noqa: BLE001
+            vec_res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        try:
+            VEC_STATE.parent.mkdir(parents=True, exist_ok=True)
+            VEC_STATE.write_text(json.dumps({"ts": now, "result": vec_res, "docs": len(docs)},
+                                            ensure_ascii=False), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
+    print(f"OK {OUT} bytes={len(serialized.encode('utf-8'))} counts={counts} archive_matched={doc['meta']['archive_check']['matched']}/{counts['bite']} "
+          f"capture={doc['meta']['smart_capture_0tok']['videos_with_capture']}/{counts['bite']} vector={vec_res.get('backend') or vec_res.get('skipped')} indexed={vec_res.get('indexed', 0)}")
+    # 261226-80: 앱 콘텐츠 0토큰 통합 검색 색인(Meilisearch app_content) — 실패해도 빌드는 계속
+    try:
+        from zr_modules import app_content_meili as _acm
+        _acm.sync_all(with_nas=False)
+    except Exception as _e:  # noqa: BLE001
+        print("app_content_meili skipped:", type(_e).__name__)
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(build())
+

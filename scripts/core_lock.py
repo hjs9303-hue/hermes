@@ -36,6 +36,17 @@ QUEUE_ROOT = Path(os.environ.get("CORE_LOCK_QUEUE_ROOT", "/home/fred9303/.hermes
 BASELINE = HOME / ".hermes/protected_core_hashes.json"
 BACKUP_DIR = HOME / ".hermes/backups/core_relock"
 DEFAULT_MINUTES = 30
+
+# ---- 261226-PREVENTIVE-3GUARDS: RTC-03 인라인 80줄+ 기준선 초과 사전 점검 ----
+# policy_gate.py 의 RTC-03 과 같은 기준(policy_baseline.json rule_to_code.RTC-03.files)을
+# 무거운 policy_gate import 없이 경량으로 미리 본다. 기본은 경고만(재잠금은 진행),
+# 차단은 RTC03_PRECHECK_BLOCK=1 일 때만. 끄기(롤백)는 RTC03_PRECHECK_V1=0.
+RTC03_MIN_LINES = 80
+RTC03_PRECHECK_BASELINE = Path(os.environ.get("RTC03_PRECHECK_BASELINE", str(HOME / ".hermes/state/policy_baseline.json")))
+RTC03_DASHBOARD_DIR = Path(os.environ.get("RTC03_PRECHECK_DASH_DIR", str(HOME / ".hermes/services/runtime/dashboard")))
+RTC03_DASH_EXCLUDE = {"backups", "_backups", "backup_evidence", "_staging", "_modular_bak_20261220",
+                      "_bak_archive", "_bak_archive_shift", ".ruff_cache", "__pycache__", ".release_locks", ".git"}
+RTC03_BLOCK_RE = re.compile(r"<(script|style)([^>]*)>(.*?)</\1>", re.S | re.I)
 LOCKED_MODE = 0o444
 OPEN_MODE = 0o644
 
@@ -193,6 +204,140 @@ def unlock(path, who, why, minutes, force=False):
             "deadline": rec["deadline"], "minutes": int(minutes), "holders": holders, "forced": rec["forced"]}
 
 
+HUB_GUARD_BASELINE = HOME / ".hermes/state/hub_guard_baseline.json"
+HUB_GUARD_FILES = {
+    str(HOME / ".hermes/services/runtime/dashboard/shared/app-shell.js"): "shared/app-shell.js",
+    str(HOME / ".hermes/services/runtime/dashboard/shared/paper-tokens.css"): "shared/paper-tokens.css",
+    str(HOME / ".hermes/scripts/queue_board.py"): "scripts/queue_board.py",
+}
+
+
+def _hub_guard_reconcile(key):
+    """261226-T4: HUB_GUARD 대상 공용 허브 파일이면 444 재잠금된 지금 해시를 hub_guard_baseline 에 수용."""
+    gkey = HUB_GUARD_FILES.get(key)
+    if not gkey or not HUB_GUARD_BASELINE.exists():
+        return ""
+    base = json.loads(HUB_GUARD_BASELINE.read_text(encoding="utf-8"))
+    files = base.get("files") if isinstance(base.get("files"), dict) else {}
+    cur = sha(key)
+    if (files.get(gkey) or {}).get("sha256") == cur:
+        return ""
+    files[gkey] = {"path": key, "sha256": cur, "locked_at": now().strftime("%Y-%m-%dT%H:%M:%S%z")}
+    base["version"] = 1
+    base["files"] = files
+    base["updated_at"] = now().strftime("%Y-%m-%dT%H:%M:%S%z")
+    tmp = HUB_GUARD_BASELINE.with_name(HUB_GUARD_BASELINE.name + ".tmp")
+    tmp.write_text(json.dumps(base, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, HUB_GUARD_BASELINE)
+    return gkey
+
+
+def rtc03_precheck_enabled():
+    """RTC03_PRECHECK_V1=0 이면 사전 점검 끄기(롤백)."""
+    return os.getenv("RTC03_PRECHECK_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def rtc03_precheck_block():
+    """RTC03_PRECHECK_BLOCK=1 일 때만 기준선 초과 파일 재잠금을 막는다(기본 경고만)."""
+    return os.getenv("RTC03_PRECHECK_BLOCK", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _rtc03_count_inline(path):
+    try:
+        t = Path(path).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return 0
+    n = 0
+    for m in RTC03_BLOCK_RE.finditer(t):
+        if "src=" in (m.group(2) or "").lower():
+            continue
+        if (m.group(3) or "").count("\n") + 1 >= RTC03_MIN_LINES:
+            n += 1
+    return n
+
+
+def _rtc03_baseline_blocks(baseline_path=None):
+    p = Path(baseline_path) if baseline_path else RTC03_PRECHECK_BASELINE
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        rtc = ((data.get("rule_to_code") or {}).get("RTC-03") or {})
+        files = rtc.get("files") if isinstance(rtc, dict) else {}
+        if not isinstance(files, dict):
+            return {}, "baseline_missing"
+        out = {}
+        for rel, v in files.items():
+            out[str(rel)] = int((v.get("blocks", 0) if isinstance(v, dict) else v) or 0)
+        return out, ""
+    except Exception:
+        return {}, "baseline_unreadable"
+
+
+def _rtc03_dash_files(dash_dir=None):
+    base = Path(dash_dir) if dash_dir else RTC03_DASHBOARD_DIR
+    out = []
+    if not base.is_dir():
+        return out
+    for dp, dn, fn in os.walk(base):
+        dn[:] = [d for d in dn if d not in RTC03_DASH_EXCLUDE and not d.startswith(".")]
+        for f in fn:
+            if not f.lower().endswith(".html") or ".bak" in f or ".tmp" in f or f.startswith("."):
+                continue
+            p = Path(dp) / f
+            try:
+                rel = p.relative_to(base).as_posix()
+            except ValueError:
+                continue
+            if rel.startswith("archive/"):
+                continue
+            bn = rel.rsplit("/", 1)[-1]
+            if rel.startswith("static/shared/design_") or rel.startswith("design-studio/") or "preview" in bn:
+                continue
+            out.append((rel, p))
+    return out
+
+
+def rtc03_precheck(paths=None, dash_dir=None, baseline_path=None):
+    """RTC-03 인라인 80줄+ 블록이 policy_baseline 기준선을 넘는지 미리 본다(0토큰·경량).
+    paths 없으면 대시보드 전체 HTML 점검. 기본 warn-only, RTC03_PRECHECK_BLOCK=1 이면 status=block.
+    RTC03_PRECHECK_V1=0 이면 status=disabled. 상태를 남기지 않아 기준선 아래로 돌아오면 바로 ok."""
+    res = {"enabled": rtc03_precheck_enabled(), "block": rtc03_precheck_block(),
+           "status": "ok", "checked": 0, "violations": [], "warnings": []}
+    if not res["enabled"]:
+        res["status"] = "disabled"
+        return res
+    base_blocks, b_err = _rtc03_baseline_blocks(baseline_path)
+    if b_err:
+        res["warnings"].append("RTC-03:" + b_err)
+    dash_base = Path(dash_dir) if dash_dir else RTC03_DASHBOARD_DIR
+    cand = []
+    if paths:
+        for raw in paths:
+            p = Path(raw).expanduser()
+            if not p.is_absolute():
+                p = p.resolve() if p.is_file() else (dash_base / raw)
+            if not p.is_file():
+                res["warnings"].append("missing:" + str(raw))
+                continue
+            if ".bak" in p.name or ".tmp" in p.name or p.suffix.lower() != ".html":
+                continue
+            try:
+                rel = p.resolve().relative_to(dash_base.resolve()).as_posix()
+            except Exception:
+                rel = p.name
+            cand.append((rel, p))
+    else:
+        cand = _rtc03_dash_files(dash_base)
+    for rel, p in cand:
+        res["checked"] += 1
+        n = _rtc03_count_inline(p)
+        allowed = int(base_blocks.get(rel, 0) or 0)
+        if n > allowed:
+            res["violations"].append({"file": rel, "count": int(n), "baseline": allowed, "path": str(p)})
+    if res["violations"]:
+        res["status"] = "block" if res["block"] else "warn"
+    return res
+
+
 def relock(path, who="auto", why=""):
     p = Path(path)
     if not p.exists():
@@ -221,6 +366,30 @@ def relock(path, who="auto", why=""):
             steps.append("syntax:fail:%s" % str(e)[:80])
             return {"ok": False, "error": "문법검사 실패 — 잠그지 않았습니다", "file": key, "steps": steps}
 
+    # 2.5) RTC-03 인라인 80줄+ 사전 점검 — 기본 경고만(재잠금은 진행), RTC03_PRECHECK_BLOCK=1 이면 막는다.
+    rtc03_warn = []
+    if p.suffix.lower() == ".html":
+        if not rtc03_precheck_enabled():
+            steps.append("rtc03_precheck:disabled")
+        else:
+            try:
+                _r3 = rtc03_precheck(paths=[str(p)])
+                if _r3.get("violations"):
+                    rtc03_warn = _r3["violations"]
+                    steps.append("rtc03_precheck:warn:" + ",".join(
+                        "%s:%d>%d" % (v["file"], v["count"], v["baseline"]) for v in rtc03_warn[:3]))
+                    if _r3.get("block"):
+                        steps.append("rtc03_precheck:block")
+                        return {"ok": False,
+                                "error": "RTC03_PRECHECK_BLOCK: 인라인 80줄+ 블록이 기준선 초과 — 분리 후 재잠금",
+                                "file": key, "steps": steps, "rtc03_warnings": rtc03_warn}
+                elif _r3.get("warnings"):
+                    steps.append("rtc03_precheck:ok:" + ";".join(_r3["warnings"])[:80])
+                else:
+                    steps.append("rtc03_precheck:ok")
+            except Exception as e:
+                steps.append("rtc03_precheck:skip:%s" % str(e)[:40])
+
     # 3) 기준선 해시 갱신(대상 파일일 때만). 기준선 자체도 444 라 먼저 열어야 한다.
     base = baseline()
     if key in base:
@@ -246,7 +415,17 @@ def relock(path, who="auto", why=""):
 
     _log({"action": "relock", "file": key, "who": who, "why": why or "자동 재잠금",
           "steps": steps, "sha256": sha(p)})
-    return {"ok": locked, "file": key, "steps": steps, "write_open": is_write_open(p)}
+    # 261226-T4: 공용 허브 파일(HUB_GUARD 대상)이면 재잠금된 현재 해시를 허브 기준선에도 수용한다.
+    #  core_lock 정식 절차로 바뀐 정상 변경이 hub_guard_baseline 미갱신 때문에 policy-gate 를 막던 것 방지.
+    if locked:
+        try:
+            _hg = _hub_guard_reconcile(key)
+            if _hg:
+                steps.append("hub_guard_accepted:" + _hg)
+        except Exception as e:
+            steps.append("hub_guard_skip:%s" % str(e)[:40])
+    return {"ok": locked, "file": key, "steps": steps, "write_open": is_write_open(p),
+            "rtc03_warnings": rtc03_warn}
 
 
 def due(apply_changes):
@@ -313,6 +492,11 @@ def main(argv=None):
     o = sub.add_parser("is-open", help="유효한 해제 기록이 있으면 rc=0")
     o.add_argument("file")
 
+    rc = sub.add_parser("rtc03-precheck", help="RTC-03 인라인 80줄+ 기준선 초과 사전 점검(기본 경고만)")
+    rc.add_argument("files", nargs="*")
+    rc.add_argument("--all", action="store_true", help="대시보드 전체 HTML 점검(파일 생략과 같음)")
+    rc.add_argument("--json", action="store_true")
+
     a = ap.parse_args(argv)
 
     if a.cmd == "unlock":
@@ -323,6 +507,8 @@ def main(argv=None):
         res = due(a.apply)
     elif a.cmd == "status":
         res = status()
+    elif a.cmd == "rtc03-precheck":
+        res = rtc03_precheck(paths=(a.files or None))
     else:
         rec = valid_open(a.file)
         res = {"ok": True, "valid": bool(rec), "record": rec}
@@ -330,6 +516,8 @@ def main(argv=None):
     print(json.dumps(res, ensure_ascii=False))
     if a.cmd == "is-open":
         return 0 if res.get("valid") else 1
+    if a.cmd == "rtc03-precheck":
+        return 1 if res.get("status") == "block" else 0
     return 0 if res.get("ok") else 1
 
 

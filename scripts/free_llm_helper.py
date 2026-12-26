@@ -33,6 +33,7 @@ import json
 import os
 import pathlib
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -469,8 +470,8 @@ def _circuit_alert_floor(best: str, data: dict, now: float) -> None:
         with CIRCUIT_ALERTS_PATH.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"ts": _circuit_now_iso(now), "kind": "ALL_FREE_LANES_DEGRADED",
                                  "kept_half_open": best}, ensure_ascii=False) + "\n")
-    except Exception:  # noqa: BLE001, S110
-        pass
+    except Exception as _io_exc:  # noqa: BLE001, S110
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def _circuit_seed_from_log(data: dict, now: float, pol: dict) -> None:
@@ -513,8 +514,8 @@ def _circuit_seed_from_log(data: dict, now: float, pol: dict) -> None:
                 rec["seeded_open"] = True
         if any(isinstance(r, dict) and r.get("state") == "OPEN" for r in prov.values()):
             _circuit_floor_guard(data, now, pol)
-    except Exception:  # noqa: BLE001, S110
-        pass
+    except Exception as _io_exc:  # noqa: BLE001, S110
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def circuit_allow(eid: str, force: bool = False) -> tuple:
@@ -823,9 +824,25 @@ def _extract_text(ep: dict, data: dict) -> str:
     return str(msg.get("content") or msg.get("reasoning_content") or "").strip()
 
 
+def inject_agent_header(headers: dict | None = None, agent: str | None = None) -> dict:
+    """모든 호출에 소문자 x-hermes-agent 헤더를 자동 주입한다. 롤백: N100_AGENT_HDR_V2=0."""
+    out = dict(headers or {})
+    if os.getenv("N100_AGENT_HDR_V2", "1") == "0":
+        return out
+    existing = next((str(v).strip() for k, v in out.items() if str(k).lower() == "x-hermes-agent" and str(v).strip()), "")
+    for k in [k for k in out if str(k).lower() == "x-hermes-agent" and k != "x-hermes-agent"]:
+        out.pop(k, None)
+    val = existing or str(agent or os.getenv("HERMES_AGENT_NAME") or os.getenv("HERMES_AGENT") or "").strip()
+    if not val:
+        argv0 = os.path.basename(sys.argv[0] or "") if sys.argv else ""
+        val = argv0 if argv0 and argv0 not in ("-c", "-m") else "free_llm_helper"
+    out["x-hermes-agent"] = val[:40]
+    return out
+
+
 def _call_endpoint(eid: str, messages: list, model: str | None = None, max_tokens: int = 400,
                    timeout: int = DEFAULT_TIMEOUT, public_data: bool = False,
-                   force: bool = False, temperature=None) -> dict:
+                   force: bool = False, temperature=None, agent: str | None = None) -> dict:
     """단일 무료 엔드포인트 호출. 예외를 던지지 않고 결과 dict를 돌려준다."""
     eid = _norm_eid(eid)
     table, _order = _endpoint_table()
@@ -859,6 +876,7 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
         headers["Authorization"] = "Bearer " + key
     for k, v in (ep.get("extra_headers") or {}).items():
         headers[str(k)] = str(v)
+    headers = inject_agent_header(headers, agent=agent)
     url = _build_url(ep, model, key)
     payload = _payload_for(ep, model, messages, max_tokens, temperature)
     # 28) 통신 지수 백오프: 일시 네트워크 오류만 2s→4s→8s 로 최대 3회 재시도
@@ -1008,8 +1026,8 @@ def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "") ->
         RR_USAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with RR_USAGE_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
@@ -1051,7 +1069,7 @@ def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
         eid, model = _steps[(start + k) % n]
         try:
             res = _call_endpoint(eid, messages, model=model, max_tokens=mt,
-                                 timeout=timeout, public_data=False)
+                                 timeout=timeout, public_data=False, agent=agent)
         except Exception as exc:  # noqa: BLE001 — 헬퍼는 절대 예외를 밖으로 던지지 않는다
             res = {"ok": False, "text": "", "ms": 0, "error": f"{type(exc).__name__}: {str(exc)[:80]}"}
         if res.get("ok") and res.get("text"):

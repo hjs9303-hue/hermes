@@ -405,6 +405,10 @@
             <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">글씨 크기, 화면 배율, 밝기, 글꼴, 카드 간격을 바꿔요. 바꾼 값은 이 폰에 저장돼서 다음에 열어도 그대로예요.</div>
             <div id="ds-controls"></div>
             <div id="ds-saved-note" class="ds-saved" style="margin-top: 8px;"></div>
+            <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                <span style="font-size: 0.88rem; color: var(--text-sub);">내 부품 꾸미기 (5슬롯)</span>
+                <button type="button" class="btn-action" style="min-height: 44px; padding: 0 14px;" onclick="if(window.openThemePicker)window.openThemePicker('slots');">부품 5슬롯 열기</button>
+            </div>
         </div>
 
         <div style="display: flex; flex-direction: column; gap: 14px;">

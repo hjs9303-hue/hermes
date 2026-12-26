@@ -98,7 +98,10 @@ def main():
 
     def resume_passed(m):
         raw = str(m.get("resume_after") or "").strip()
-        return not raw or raw[:10] <= now.date().isoformat()
+        if not raw:
+            return True
+        from ticket_bug_scan import parse_resume, resume_due_now
+        return parse_resume(raw) is not None and resume_due_now(raw, now)
 
     ready_true_blocked = ready_false_unlockable = 0
     for p, m, b in data["대기"]:

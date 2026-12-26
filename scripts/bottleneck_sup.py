@@ -69,16 +69,16 @@ def _save_json(p, d):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False)
         os.replace(tmp, p)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def _log(msg):
     try:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " " + msg + "\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def _is_prework(fname, txt):
@@ -223,8 +223,8 @@ def clean_prework_holds(dry=False):
                         f.write(nt)
                     os.remove(p)
                     moved.append((fn, parent, pfolder))
-                except OSError:
-                    pass
+                except OSError as _io_exc:
+                    print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return moved
 
 

@@ -316,9 +316,10 @@ def cmd_unstick(args):
             continue
         if str(meta.get("wait_human") or "").lower() in ("yes", "true"):
             continue  # 사장님 결정 대기 — 깨우지 않는다
-        resume = str(meta.get("resume_after") or "")[:10]
-        if resume and resume > today:
-            continue  # 재개 날짜가 미래
+        from datetime import datetime as _dt
+        from ticket_bug_scan import resume_due_now
+        if str(meta.get("resume_after") or "").strip() and not resume_due_now(meta.get("resume_after"), _dt.now()):
+            continue  # 재개 시각이 미래
         checked += 1
         tid = meta.get("id") or p.stem
         chain = blocked_chain(meta)

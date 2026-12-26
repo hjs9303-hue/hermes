@@ -319,8 +319,8 @@ def log(line):
     try:
         with open(LOG, 'a', encoding='utf-8') as f:
             f.write('%s %s\n' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), line))
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def archive_events(dry):
@@ -482,8 +482,8 @@ def main():
                        'units': cur, 'problems': problems,
                        'alert_sig': last_sig, 'alert_at': last_at},
                       open(STATE, 'w', encoding='utf-8'), ensure_ascii=False)
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         log('검사 %d개 · 이상 %d · 변화 %d' % (len(cur), len(problems), len(changes)))
 
     result = {'ok': len(problems) == 0, 'timers': len(rows), '이상': len(problems),

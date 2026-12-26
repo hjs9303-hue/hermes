@@ -9,9 +9,10 @@ Snapshot Integrity — Evidence Snapshot의 무결성을 검증한다.
 
 사용:
   snapshot_integrity.py init        # 초기 해시 생성
-  snapshot_integrity.py verify      # 변경 감지 검사
+  snapshot_integrity.py verify      # 변경 감지 검사 (legacy)
+  snapshot_integrity.py verify --observe  # prefix baseline read-only, UNKNOWN exit 2
 """
-import hashlib, json, sys
+import hashlib, json, sys, os, re
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -42,26 +43,54 @@ def init():
             f.write(json.dumps(e, ensure_ascii=False) + '\n')
     print(f"INIT: {len(entries)} snapshots registered → {REGISTRY}")
 
-def verify():
+def verify(observe=False):
+    if observe and os.environ.get('SNAPSHOT_INTEGRITY_OBSERVE_V1', '1') == '0':
+        print('VERIFY UNKNOWN: observation disabled; no write')
+        sys.exit(2)
+    if observe and (not SNAP_DIR.is_dir() or not REGISTRY.exists()):
+        print('VERIFY UNKNOWN: snapshot directory or baseline missing; no write')
+        sys.exit(2)
     if not REGISTRY.exists():
         print("REGISTRY_MISSING: snapshot_hashes.jsonl 없음. init 먼저 실행.")
         sys.exit(1)
 
     # 최신 init/verify 레코드 불러오기 (snapshot_id별 마지막 레코드)
     baseline = {}
-    for line in REGISTRY.read_text().splitlines():
+    malformed = 0
+    try:
+        lines = REGISTRY.read_text().splitlines()
+    except (OSError, UnicodeError):
+        if not observe:
+            raise
+        print('VERIFY UNKNOWN: unreadable baseline; no write')
+        sys.exit(2)
+    for line in lines:
         try:
             d = json.loads(line)
+            if observe:
+                if 'snapshot_id' not in d and 'findings' in d:
+                    continue  # former verify receipt, not a baseline
+                if (d.get('action') != 'init' or not isinstance(d.get('snapshot_id'), str)
+                        or not isinstance(d.get('sha256_prefix'), str)
+                        or not re.fullmatch(r'[0-9a-f]{16}', d['sha256_prefix'])):
+                    malformed += 1
+                    continue
             baseline[d['snapshot_id']] = d
         except Exception:
-            pass
+            malformed += 1
 
     findings = []
     current_snaps = {p.name: p for p in SNAP_DIR.glob('*.yaml')}
 
     # 현재 스냅샷 해시 비교
     for sid, path in current_snaps.items():
-        current_hash = sha256(path)
+        try:
+            current_hash = sha256(path)
+        except OSError:
+            if not observe:
+                raise
+            print('VERIFY UNKNOWN: unreadable snapshot; no write')
+            sys.exit(2)
         base = baseline.get(sid)
         if base is None:
             findings.append({'snapshot_id': sid, 'status': 'NEW', 'sha256_prefix': current_hash})
@@ -76,6 +105,15 @@ def verify():
     for sid in baseline:
         if sid not in current_snaps:
             findings.append({'snapshot_id': sid, 'status': 'MISSING'})
+
+    if observe:
+        matched = sum(f['status'] == 'OK' for f in findings)
+        new = sum(f['status'] == 'NEW' for f in findings)
+        modified = sum(f['status'] == 'MODIFIED' for f in findings)
+        missing = sum(f['status'] == 'MISSING' for f in findings)
+        status = 'FAIL' if modified or missing else ('UNKNOWN' if not baseline or new or malformed else 'MATCHED_PREFIX')
+        print(f'VERIFY {status}: matched_prefix={matched} new_unverified={new} modified={modified} missing={missing} malformed_baseline={malformed} baseline={len(baseline)}; no write')
+        sys.exit(1 if modified or missing else 2 if status == 'UNKNOWN' else 0)
 
     # 결과 기록
     record = {
@@ -107,7 +145,7 @@ def main():
     if cmd == 'init':
         init()
     elif cmd == 'verify':
-        verify()
+        verify(observe='--observe' in sys.argv[2:])
     else:
         print(f"unknown: {cmd}")
         sys.exit(1)

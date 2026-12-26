@@ -65,9 +65,17 @@ def skip_dir(path, name):
     return False
 
 
+class IncompleteIndexBuild(RuntimeError):
+    """No complete snapshot available; existing published DB remains unchanged."""
+
+
 def build(roots, workers=6, max_seconds=1800, quiet=False, db=DB, exts=None):
     t0 = time.time()
-    tmp = db + ".tmp"
+    complete_guard = os.getenv("FAST_NAS_INDEX_COMPLETE_V1", "1") != "0"
+    if not complete_guard:
+        raise IncompleteIndexBuild("disabled by FAST_NAS_INDEX_COMPLETE_V1=0; prior DB untouched")
+    # Unique sibling prevents overwriting/removing a previous partial candidate.
+    tmp = db + f".tmp_{os.getpid()}_{time.time_ns()}"
     os.makedirs(os.path.dirname(db), exist_ok=True)
     # AP075_LOCK: 동시 실행 방지. 락 없이 두 프로세스가 같은 tmp 를 쓰면
     # 먼저 끝난 쪽이 os.replace 로 tmp 를 가져가 다른 쪽이 FileNotFoundError 로 죽는다.
@@ -86,13 +94,9 @@ def build(roots, workers=6, max_seconds=1800, quiet=False, db=DB, exts=None):
         print("SKIP another fast_nas_index run holds the lock (waited 1200s)",
               file=sys.stderr, flush=True)
         lock_fd.close()
+        if complete_guard:
+            raise IncompleteIndexBuild("lock_busy; prior DB untouched")
         return 0, 0, 0, time.time() - t0
-
-    for p in (tmp, tmp + "-journal", tmp + "-wal", tmp + "-shm"):
-        try:
-            os.remove(p)
-        except FileNotFoundError:
-            pass
 
     con = sqlite3.connect(tmp, timeout=15)
     con.execute("PRAGMA journal_mode=OFF")
@@ -108,11 +112,15 @@ def build(roots, workers=6, max_seconds=1800, quiet=False, db=DB, exts=None):
     st = {"pending": 0, "dirs": 0, "files": 0, "errors": 0, "last": time.time()}
     stop = threading.Event()
 
+    missing_roots = 0
+    valid_roots = 0
     for r in roots:
         if os.path.isdir(r):
+            valid_roots += 1
             q.put(r)
             st["pending"] += 1
         else:
+            missing_roots += 1
             print("SKIP missing root: %s" % r, file=sys.stderr, flush=True)
 
     def worker():
@@ -136,6 +144,9 @@ def build(roots, workers=6, max_seconds=1800, quiet=False, db=DB, exts=None):
                         try:
                             is_dir = e.is_dir(follow_symlinks=False)   # 위 stat 캐시 재사용
                         except OSError:
+                            if complete_guard:
+                                errs += 1
+                                continue
                             is_dir = False
                         if is_dir:
                             if not skip_dir(e.path, e.name):
@@ -162,6 +173,7 @@ def build(roots, workers=6, max_seconds=1800, quiet=False, db=DB, exts=None):
         t.start()
 
     total = 0
+    timed_out = False
     last_report = time.time()
     try:
         while any(t.is_alive() for t in threads):
@@ -175,8 +187,10 @@ def build(roots, workers=6, max_seconds=1800, quiet=False, db=DB, exts=None):
                 con.commit()
                 total += len(rows)
             if time.time() - t0 > max_seconds:
+                with lock:
+                    timed_out = st["pending"] > 0
                 stop.set()
-                print("STOP max-seconds reached; partial index kept", file=sys.stderr, flush=True)
+                print("STOP max-seconds reached; candidate stopped", file=sys.stderr, flush=True)
                 break
             if not quiet and time.time() - last_report >= 10:
                 last_report = time.time()
@@ -200,9 +214,25 @@ def build(roots, workers=6, max_seconds=1800, quiet=False, db=DB, exts=None):
     con.close()
 
     try:
+        if complete_guard:
+            with lock:
+                pending, errors = st["pending"], st["errors"]
+            # Alias roots are valid directories; intentionally skipped dirs are not errors.
+            if missing_roots or not valid_roots or timed_out or pending != 0 or errors:
+                archive = os.path.join(os.path.dirname(db), "archive")
+                os.makedirs(archive, exist_ok=True)
+                # Exclusive directory creation makes publication no-clobber.
+                slot = os.path.join(archive, os.path.basename(tmp) + ".partial")
+                os.mkdir(slot)
+                partial = os.path.join(slot, "candidate.db")
+                os.replace(tmp, partial)
+                raise IncompleteIndexBuild(
+                    f"missing_roots={missing_roots} valid_roots={valid_roots} timeout={timed_out} pending={pending} errors={errors}; prior DB untouched")
         os.replace(tmp, db)            # 같은 파일시스템이므로 교차장치 오류 없음
     except FileNotFoundError:
         # 다른 프로세스가 먼저 tmp 를 가져갔거나 정리된 경우. DB 가 있으면 성공으로 본다.
+        if complete_guard:
+            raise IncompleteIndexBuild("candidate_missing; prior DB untouched")
         if os.path.exists(db):
             print("NOTE tmp vanished (concurrent run?); existing DB kept", file=sys.stderr, flush=True)
         else:
@@ -223,7 +253,7 @@ def main():
                     help="인덱싱할 최상위 경로 (여러 번 지정 가능)")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--max-seconds", type=int, default=1800,
-                    help="전체 시간 상한(초). 넘으면 그때까지 모은 것으로 인덱스를 마감한다")
+                    help="전체 시간 상한(초). 불완전 후보는 보관하고 기존 정본을 유지한다(FAST_NAS_INDEX_COMPLETE_V1=0 안전 중단)")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--db", default=DB,
                     help="인덱스 파일 경로 (기본 ~/hot_cache/nas_index.db). AP057 자료실 색인은 별도 파일을 쓴다")
@@ -250,9 +280,13 @@ def main():
     exts = None
     if args.ext:
         exts = set(x.lower().lstrip(".") for x in args.ext)
-    total, dirs, errors, elapsed = build(
-        roots, workers=max(1, args.workers), max_seconds=max(60, args.max_seconds),
-        quiet=args.quiet, db=args.db, exts=exts)
+    try:
+        total, dirs, errors, elapsed = build(
+            roots, workers=max(1, args.workers), max_seconds=max(60, args.max_seconds),
+            quiet=args.quiet, db=args.db, exts=exts)
+    except IncompleteIndexBuild as exc:
+        print(f"FAST_INDEX_INCOMPLETE {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(2)
     print("FAST_INDEX_DONE rows=%d dirs=%d errors=%d elapsed=%.1fs db=%s"
           % (total, dirs, errors, elapsed, args.db), flush=True)
 

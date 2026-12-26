@@ -310,9 +310,10 @@ def check_and_retry(hold_dir, wait_dir, snap, prev_state, apply=False):
         if is_human_wait(head, reason):
             skipped_human += 1
             continue
-        resume = _fm_get(head, "resume_after")[:10]
-        if resume and resume > today:
-            kept.append({"file": f.name, "why": f"resume_after({resume}) 미래"})
+        from ticket_bug_scan import resume_due_now
+        raw_resume = _fm_get(head, "resume_after")
+        if str(raw_resume or "").strip() and not resume_due_now(raw_resume, datetime.datetime.now()):
+            kept.append({"file": f.name, "why": f"resume_after({raw_resume}) 미래"})
             continue
         rc_str = _fm_get(head, "retry_count")
         rc = int(rc_str) if rc_str.isdigit() else 0

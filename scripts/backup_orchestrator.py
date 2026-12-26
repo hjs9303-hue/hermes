@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # 261221 갈래C: 새벽 백업 재시도. 건너뜀(exec-condition)/실패를 성공으로 위장하지 않는다.
-import datetime, os, pathlib, subprocess, sys, time
+import datetime, json, os, pathlib, subprocess, sys, time
 UNITS = ["hermes-4tb-backup", "hermes-dr-backup", "nvme-nas-backup",
          "restic-backup-share", "important-data-backup", "study-nas-backup",
          "invest-nas-backup", "auth-backup-encrypted"]  # BACKUP_MOD9_V1 (8 daily + 1 weekly = 9)
 WEEKLY = "hermes-weekly-backup"  # Mon,Thu,Sun 03:30
-LOG = pathlib.Path.home() / ".hermes/logs/backup_orchestrator.log"
+HERMES_ROOT = pathlib.Path(os.environ.get("HERMES_HOME", str(pathlib.Path(__file__).resolve().parent.parent)))
+LOG = HERMES_ROOT / "logs/backup_orchestrator.log"
+HUB_RECEIPT = HERMES_ROOT / "state/receipts/hub_daily_backup.json"
 def log(m):
     with open(LOG, "a") as f: f.write(f"{time.strftime('%F %T')} {m}\n")
     print(m)
@@ -15,12 +17,30 @@ def show(unit):
         capture_output=True, text=True, timeout=60).stdout
     d = dict(l.split("=",1) for l in out.splitlines() if "=" in l)
     return d
-STAMP_DIR = pathlib.Path.home() / ".hermes/state/backup_orchestrator_done"
+STAMP_DIR = HERMES_ROOT / "state/backup_orchestrator_done"
 
 def _stamp_path(unit):
     return STAMP_DIR / (unit + ".date")
 
-def ok_today(unit):
+def _receipt_ok_today(unit):
+    """새벽 정본 영수증(hub_daily_backup.json)에서 오늘 날짜 rc=0 성공 여부 확인 (BACKUP_ORCH_RECEIPT_V1=0 시 비활성)."""
+    if os.environ.get("BACKUP_ORCH_RECEIPT_V1", "1") == "0":
+        return False
+    try:
+        if not HUB_RECEIPT.exists():
+            return False
+        data = json.loads(HUB_RECEIPT.read_text(encoding="utf-8"))
+        today_iso = datetime.date.today().isoformat()
+        if not str(data.get("ts", "")).startswith(today_iso):
+            return False
+        for item in data.get("results", []):
+            if item.get("name") == unit and item.get("rc") == 0:
+                return True
+    except Exception:
+        pass
+    return False
+
+def ok_today(unit, dry_run=False):
     # 261225 keyring1: 이 유닛들은 InactiveEnterTimestamp 가 빈 문자열이라
     # systemd 시각으로는 "오늘 성공"을 영영 못 알아봤다 → 같은 날 8개 유닛을
     # 재실행(05:30·07:00 cron)해 51GB 적체. 성공하면 날짜 스탬프를 남기고,
@@ -32,6 +52,10 @@ def ok_today(unit):
             return True
     except Exception:
         pass
+    if _receipt_ok_today(unit):
+        if not dry_run:
+            mark_done_today(unit)
+        return True
     d = show(unit)
     if d.get("Result") == "success" and today in d.get("InactiveEnterTimestamp",""):
         return True
@@ -44,16 +68,28 @@ def mark_done_today(unit):
     except Exception:
         pass
 def main():
-    _bk_lf = _acquire_backup_flock()
+    dry_run = "--dry-run" in sys.argv[1:]
+    _bk_lf = None if dry_run else _acquire_backup_flock()
+    wait_cap = int(os.environ.get("BACKUP_ORCH_WAIT_SEC", "180") or "180")
+    if wait_cap <= 0:
+        wait_cap = 1200
     units = list(UNITS)
     if datetime.date.today().weekday() in (0,3,6):  # Mon Thu Sun
         units.append(WEEKLY)
     failed = []
     for unit in units:
-        if ok_today(unit):
-            log(f"ok {unit}"); continue
+        if ok_today(unit, dry_run=dry_run):
+            msg = f"ok {unit}" + (" (dry-run)" if dry_run else "")
+            if dry_run:
+                print(msg)
+            else:
+                log(msg)
+            continue
+        if dry_run:
+            print(f"retry_needed {unit} (dry-run)")
+            continue
         waited = 0
-        while os.getloadavg()[1] > 15 and waited < 1200:  # 261224 GATEFIX: load5
+        while os.getloadavg()[1] > 15 and waited < wait_cap:  # 261224 GATEFIX: load5
             time.sleep(60); waited += 60
         log(f"retry {unit} load5={os.getloadavg()[1]:.2f} prev={show(unit)}")
         r = subprocess.run(["systemctl","--user","start",unit+".service"],

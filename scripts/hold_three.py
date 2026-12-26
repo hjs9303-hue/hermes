@@ -18,6 +18,9 @@
   python3 hold_three.py check <티켓파일>
 """
 import datetime
+import hashlib
+import os
+import random
 import json
 import re
 import shutil
@@ -50,12 +53,31 @@ def valid_date(v):
 
 
 def normalize_date(v):
-    return clean(v)[:10] if valid_date(v) else ""
+    """날짜(+시각) 보존. 예전에는 [:10] 으로 시각을 잘라 00:00 동시 해제 스파이크를 만들었다."""
+    s = clean(v)
+    if not valid_date(s):
+        return ""
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})", s)
+    return "%s %s" % (m.group(1), m.group(2)) if m else s[:10]
 
 
-def default_resume():
-    """자동 보류용 기본 다시 시작 날짜: 내일. 그날 총괄팀이 다시 본다."""
-    return (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
+def default_resume(seed=""):
+    """자동 보류용 기본 다시 시작 시각: 내일, 10분 슬롯으로 흩뿌린다.
+
+    제안 901 — 날짜만 돌려주면 자정에 대기 티켓이 한꺼번에 풀린다.
+    seed 를 주면 티켓 id 해시로 고정 슬롯, 없으면 무작위 슬롯(00:10~23:50).
+    롤백: RESUME_STAGGER_V1=0 → 예전처럼 날짜만.
+    """
+    d = datetime.date.today() + datetime.timedelta(days=1)
+    if os.environ.get("RESUME_STAGGER_V1", "1") == "0":
+        return d.isoformat()
+    if seed:
+        h = int(hashlib.md5(str(seed).encode()).hexdigest()[:8], 16)
+    else:
+        h = random.randrange(0, 143)
+    minutes = 10 + (h % 143) * 10
+    hh, mm = divmod(minutes, 60)
+    return "%s %02d:%02d" % (d.isoformat(), hh, mm)
 
 
 def _fm(text):
@@ -334,7 +356,10 @@ def autofill(ticket_text, reason="", decision_owner="", resume_after="",
         vals["escalated_to"] = AUTO_DECIDER
         filled.append("결정할 사람(총괄팀 에스컬레이션)")
     if not valid_date(vals.get("resume_after")):
-        vals["resume_after"] = (datetime.date.today()
-                                + datetime.timedelta(days=days_ahead)).isoformat()
+        if days_ahead == 1:
+            vals["resume_after"] = default_resume(ticket_text or "")
+        else:
+            vals["resume_after"] = (datetime.date.today()
+                                    + datetime.timedelta(days=days_ahead)).isoformat()
         filled.append("다시 시작할 날짜")
     return vals, filled

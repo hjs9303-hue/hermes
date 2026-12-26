@@ -134,8 +134,8 @@ def main():
         _na_checked = ""
         try:
             _na_checked = str(json.loads(open(_na_out, encoding="utf-8").read()).get("checked_at") or "")
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         if _na_checked[:10] == today_iso:
             lines.append("new-albums cached(오늘 확인됨 %s)" % _na_checked[:19])
         else:
@@ -164,8 +164,8 @@ def main():
             try:
                 os.makedirs(DATA, exist_ok=True)
                 open(STATE_PATH, "w", encoding="utf-8").write(json.dumps(c_state, ensure_ascii=False, indent=1))
-            except OSError:
-                pass
+            except OSError as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
             lines.append("ytall spawned background pid=%d" % _p.pid)
     except Exception as exc:
         lines.append("ytall spawn warn: %s" % str(exc)[:120])
@@ -181,8 +181,8 @@ def _write(lines):
     try:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-    except OSError:
-        pass
+    except OSError as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     print("\n".join(lines))
 
 

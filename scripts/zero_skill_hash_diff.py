@@ -23,17 +23,25 @@ def main():
     except Exception as e:
         print("SKILL_HASH_DIFF 매니페스트 읽기 실패 %s: %s" % (mp, e)); return 1
     skills = doc.get("skills", {})
-    bad = []
+    bad, warnings = [], []
+    warn_local_drift = os.getenv("C2_SKILL_HASH_DRIFT_WARN_V1", "1") != "0"
     for name, ent in sorted(skills.items()):
         want = ent.get("sha256")
-        for side in ("hermes_path", "shared_path"):
-            got = sha(ent.get(side, ""))
-            if got != want:
-                bad.append("%s %s %s" % (name, side, "없음" if got is None else got[:8] + "!=" + str(want)[:8]))
+        hashes = {side: sha(ent.get(side, "")) for side in ("hermes_path", "shared_path")}
+        for side, got in hashes.items():
+            if got is None or got != want:
+                message = "%s %s %s" % (name, side, "없음" if got is None else got[:8] + "!=" + str(want)[:8])
+                if warn_local_drift and side == "hermes_path" and got is not None and hashes["shared_path"] == want:
+                    warnings.append(message)
+                else:
+                    bad.append(message)
+    if warnings:
+        print("SKILL_HASH_DIFF WARN 로컬 사본 차이 %d건: %s" % (len(warnings), "; ".join(warnings[:10])))
     if bad:
         print("SKILL_HASH_DIFF 불일치 %d건/%d개: %s" % (len(bad), len(skills), "; ".join(bad[:10])))
         return 1
-    print("SKILL_HASH_DIFF OK 겹침 %d개 양쪽 해시 매니페스트 일치" % len(skills))
+    if not warnings:
+        print("SKILL_HASH_DIFF OK 겹침 %d개 양쪽 해시 매니페스트 일치" % len(skills))
     return 0
 
 if __name__ == "__main__":

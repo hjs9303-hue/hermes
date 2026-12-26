@@ -253,8 +253,8 @@ def fetch_backlog():
             d = json.load(r)
         if isinstance(d, dict) and d.get("ok"):
             return d
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return read_json(SNAPSHOT, {})
 
 
@@ -647,8 +647,8 @@ def log_line(text):
             FALLBACK.mkdir(parents=True, exist_ok=True)
             with open(FALLBACK / "미리준비_기록.md", "a", encoding="utf-8") as f:
                 f.write(f"- {now_iso()} {text}\n")
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------- 명령

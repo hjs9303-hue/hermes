@@ -62,6 +62,8 @@ ACCOUNTS = {
     "gemini_auto": ("gemini_auto", "gemini_auto_2"),
     "gemini_auto_2": ("gemini_auto", "gemini_auto_2"),
 }
+# 261226: 실행팀 Codex Auto 3슬롯 — 슬롯마다 guard·상태파일·owner 가 따로다.
+CODEX_AUTO_WORKERS = ("codex_auto", "codex_auto_2", "codex_auto_3")
 
 
 def now_dt() -> datetime:
@@ -377,6 +379,55 @@ def bump_tick(who: str) -> int:
     return ticks[who]
 
 
+def _codex_auto_has_work(worker_id: str = "codex_auto") -> bool:
+    """명시적으로 owner==worker_id 인 대기 티켓이 있고 가드·한도가 정상이면 True."""
+    try:
+        import sys as _sys
+        _sdir = "/home/fred9303/.hermes/scripts"
+        if _sdir not in _sys.path:
+            _sys.path.insert(0, _sdir)
+        import codex_guard_wrapper as _cgw
+        if _cgw.evaluate_guard(worker_id=worker_id).get("action") != "ready":
+            return False
+    except Exception:
+        return False
+    ws_path = WORKER_STATUS_DIR / f"{worker_id}.json"
+    if ws_path.is_file():
+        try:
+            ws = json.loads(ws_path.read_text(encoding="utf-8"))
+            if ws.get("status") == "limit_waiting":
+                ra = parse_iso(ws.get("reset_at") or "")
+                if ra is None or ra > time.time():
+                    return False
+        except Exception:
+            pass
+    waiting = QUEUE / "대기"
+    if not waiting.is_dir():
+        return False
+    now_ts = time.time()
+    for pth in waiting.glob("*.md"):
+        try:
+            meta = parse_frontmatter(pth.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if (meta.get("owner") or "").strip() != worker_id:
+            continue
+        if (meta.get("claimed_by") or "").strip() or meta.get("status", "대기") != "대기":
+            continue
+        if ready_blocked(meta):
+            continue
+        resume = parse_iso(meta.get("resume_after", ""))
+        if resume is not None and resume > now_ts:
+            continue
+        return True
+    return False
+
+
+def _any_codex_auto_has_work() -> bool:
+    """codex_auto 1·2·3호 중 하나라도 명시 대기 티켓이 있고 가드·한도가 정상이면 True."""
+    return any(_codex_auto_has_work(w) for w in CODEX_AUTO_WORKERS)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--who", required=True)
@@ -384,6 +435,14 @@ def main() -> int:
     ap.add_argument("--report", action="store_true", help="제미니별 남은 양 표만 찍고 끝냄")
     args = ap.parse_args()
     who = args.who
+
+    if who in CODEX_AUTO_WORKERS:
+        if _codex_auto_has_work(who):
+            log(f"{who} 깨움: 명시 대기 티켓 있음")
+            return 0
+        if args.explain:
+            log(f"{who} 건너뜀: 명시 대기 티켓 없음 또는 가드/한도 대기")
+        return 1
 
     if args.report:
         rep = quota_report()
@@ -405,6 +464,9 @@ def main() -> int:
     exhausted, low = quota_state(who)
     stale = stale_in_progress(who)
     if exhausted:
+        if who == "gemini_auto" and _any_codex_auto_has_work():
+            log("gemini_auto 한도 소진이나 codex_auto 명시 대기 티켓 있어 깨움")
+            return 0
         note = f", 멈춘 티켓 {stale}건은 사람이 처리 필요" if stale else ""
         log(f"{who} 건너뜀: 한도 소진(리셋 전){note}")
         return 1
@@ -417,6 +479,9 @@ def main() -> int:
     _save_cache(cache)
     n = len(mine)
     if n == 0:
+        if who == "gemini_auto" and _any_codex_auto_has_work():
+            log("gemini_auto 티켓 없으나 codex_auto 명시 대기 티켓 있어 깨움")
+            return 0
         if args.explain:
             log(f"{who} 건너뜀: 내 티켓 없음")
         return 1

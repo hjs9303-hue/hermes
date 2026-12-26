@@ -39,22 +39,25 @@ def _ask_free_gemini(q: str, ctx_text: str) -> str:
     # 롤백 스위치: LIVE_AI_TIER2=0 이면 2단(무료 Flash) 호출을 끄고 0토큰 답으로 떨어진다.
     if os.environ.get("LIVE_AI_TIER2", "1") == "0":
         return ""
-    key = _load_gemini_key()
-    if not key:
-        return ""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
     prompt = (
         "너는 N100 가족 작업장의 0원 상시 관제 비서다. 아래 팩트만 근거로 쉬운 한글 2~3줄로 답하라. 추측 금지.\n\n"
         f"[실시간 팩트]\n{ctx_text[:3000]}\n\n[질문]\n{q}"
     )
-    body = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 300, "temperature": 0.2}}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "X-Hermes-Agent": "live_daemon"}, method="POST")
+    # 261226-P1-LLM-PROXY-UNIFY-4: 외부 Gemini API 직통 호출 폐지 → free_llm_helper 단일 경유
+    #   서킷브레이커·모델 격리를 무료 헬퍼와 공유한다. 실패하면 빈 답 → 0토큰 답으로 떨어진다.
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            d = json.loads(r.read().decode("utf-8"))
-            return d["candidates"][0]["content"]["parts"][0]["text"].strip()
+        import free_llm_helper as _flh
+        _res = _flh._call_endpoint(
+            "gemini", [{"role": "user", "content": prompt}], model="gemini-2.5-flash",
+            max_tokens=300, timeout=8, temperature=0.2)
+        if _res.get("ok") and _res.get("text"):
+            return str(_res["text"]).strip()
+        _rr = _flh.free_round_robin(prompt, max_tokens=300, timeout=8, agent="live_daemon", max_tries=2)
+        if _rr and _rr.strip():
+            return _rr.strip()
     except Exception:
-        return ""
+        pass
+    return ""
 
 
 def _attendance_summary() -> tuple[str, list]:

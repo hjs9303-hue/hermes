@@ -42,8 +42,8 @@ def _load_bridge_token():
             for _l in _f:
                 if _l.startswith('PICKLE_BRIDGE_TOKEN='):
                     return _l.split('=',1)[1].strip().strip(chr(34)).strip(chr(39))
-    except OSError:
-        pass
+    except OSError as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return ''
 TOKEN = os.environ.get("QUEUE_TOKEN", _load_bridge_token())
 SOURCE = "queue_renotify"
@@ -62,8 +62,8 @@ def log(msg):
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8") as f:
             f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S+09:00"), msg))
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def load_state(path=None):

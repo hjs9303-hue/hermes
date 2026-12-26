@@ -2128,19 +2128,40 @@ def _rtc_lookup_log_fresh(lookup_log=None, hours=48, now=None):
     return False
 
 
-def _rtc_dup_suspects(new_names, known_names, limit=5, threshold=0.72):
+def _load_reuse_aliases(aliases_path=None):
+    p = pathlib.Path(aliases_path) if aliases_path else (SCRIPTS_DIR.parent / "config" / "reuse_aliases.json")
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        items = data.get("aliases") if isinstance(data, dict) else []
+        return [x for x in (items or []) if isinstance(x, dict)]
+    except (OSError, ValueError):
+        return []
+
+
+def _rtc_dup_suspects(new_names, known_names, limit=5, threshold=0.72, aliases_path=None):
     import difflib
     out = []
     kn = sorted(known_names)
+    aliases = _load_reuse_aliases(aliases_path)
     for nm in sorted(set(new_names)):
         stem = pathlib.Path(nm).stem.lower()
         best, ratio = "", 0.0
-        for k in kn:
-            if k == nm:
+        for al in aliases:
+            ex = str(al.get("existing") or "").strip()
+            nw = str(al.get("new") or "").strip()
+            kws = [str(k).lower() for k in (al.get("keywords") or []) if str(k).strip()]
+            if not ex or ex == nm:
                 continue
-            r = difflib.SequenceMatcher(None, stem, pathlib.Path(k).stem.lower()).ratio()
-            if r > ratio:
-                best, ratio = k, r
+            if nw.lower() == nm.lower() or (kws and sum(1 for k in kws if k in stem) >= 2):
+                best, ratio = ex, 0.99
+                break
+        if ratio < threshold:
+            for k in kn:
+                if k == nm:
+                    continue
+                r = difflib.SequenceMatcher(None, stem, pathlib.Path(k).stem.lower()).ratio()
+                if r > ratio:
+                    best, ratio = k, r
         if ratio >= threshold:
             out.append((nm, best, round(ratio, 2)))
         if len(out) >= limit:
@@ -2245,6 +2266,11 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
     html_files = [(rel, p) for rel, p in _rtc_dash_files(dash, suffixes=(".html",))]
     cur_inline, new_cache = {}, {}
     for rel, p in html_files:
+        if rel.startswith("archive/"):
+            continue  # 2026-12-26 keyring: 라이브 백업 사본(archive/ui_live_bak)은 신규 인라인 중복 판정에서 제외
+        _bn = rel.rsplit("/", 1)[-1]
+        if rel.startswith("static/shared/design_") or rel.startswith("design-studio/") or "preview" in _bn:
+            continue  # 2026-12-26 keyring: 디자인 목업·스킨·미리보기 HTML(앱 화면 아님)은 RTC-03 대상에서 제외
         sig = cur_dash.get(rel) or [0, 0]
         ce = inline_cache.get(rel)
         if isinstance(ce, list) and len(ce) >= 3 and [int(ce[0]), int(ce[1])] == sig[:2]:
@@ -2300,7 +2326,7 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
             out["warnings"].append("RTC-02:unindexed=%d:%s — 신규 부품, core_kit.py --find 로 먼저 조회 후 --rebuild-index 등록"
                                     % (len(unindexed), ",".join(pathlib.Path(x).name for x in unindexed[:4])))
             for nm, best, r in _rtc_dup_suspects([pathlib.Path(x).name for x in unindexed], known_names)[:3]:
-                out["warnings"].append("RTC-02:dup_suspect:%s~%s(%.2f) — 기존 부품 재사용 우선" % (nm, best, r))
+                out["warnings"].append("RTC-02:dup_suspect:%s~%s(%.2f) — WARN: 기존 %s 재사용 검토" % (nm, best, r, best))
             if not _rtc_lookup_log_fresh(lookup_log, now=now):
                 out["warnings"].append("RTC-02:lookup_log_recent_none — core_kit.py --find \"<키워드>\" 먼저")
 
@@ -2496,7 +2522,10 @@ def _stg_save_state(d, path=None):
 
 def _stg_http_ok(url, timeout=1.5):
     import urllib.request
+    import urllib.parse as _up
     try:
+        # 261226-T4: 한글 파일명이 든 경로를 그대로 보내면 ascii 인코딩 오류로 200 확인이 실패한다 → 경로만 %XX 인코딩
+        url = _up.quote(url, safe=":/?&=#%+~,")
         req = urllib.request.Request(url, method="HEAD")
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return int(getattr(r, "status", 200) or 0) == 200
@@ -3279,10 +3308,11 @@ HUB_GUARD_FILES = (
     "shared/paper-tokens.css",
     "scripts/queue_board.py",
 )
-# ※ 명시적 제외(잠그지 않음): theme-switcher.js · ds_presets_top3.css · design_systems_5.css · design_systems_21.css · manifest.json
+# ※ 명시적 제외(잠그지 않음): theme-switcher.js · design_systems_5.css · design_systems_21.css · manifest.json
+#   (프리셋 top3 css 는 261226-CONSOL-DESIGN-2 로 static/shared/_archive/ 이동 → 제외 목록에서 뺐다)
 #   3단 테마·색상 프리셋 팝업 작업이 계속 고치는 파일이라 444 로 잠그거나 해시를 고정하면 작업이 막힌다.
 HUB_GUARD_EXCLUDED = (
-    "theme-switcher.js", "ds_presets_top3.css", "design_systems_5.css",
+    "theme-switcher.js", "design_systems_5.css",
     "design_systems_21.css", "manifest.json",
 )
 HUB_GUARD_BASELINE = pathlib.Path.home() / ".hermes/state/hub_guard_baseline.json"
@@ -3548,6 +3578,24 @@ def hub_guard_selftest():
 
 
 
+def policy_gate_exit_code(rtc_rep=None, stg_rep=None, asset_failed=False, hub_failed=False) -> int:
+    """HARD FAIL(RTC-03·RTC-04 delete=0·STG-01·HUB)만 rc=1. SOFT WARN 은 rc=0.
+    261226-CB-POLICY-NAS: POLICY_GATE_WARN_RC_V1=0 이면 이전 동작(status=fail 이면 rc=1)으로 롤백.
+    기본(1)은 violations 0건인 fail 보고를 순수 경고로 취급해 rc=0 (차단기 오탐 방지)."""
+    warn_rc_v1 = os.getenv("POLICY_GATE_WARN_RC_V1", "1").strip().lower() not in {"0", "false", "off", "no"}
+
+    def _hard(rep):
+        rep = rep or {}
+        if rep.get("status") != "fail":
+            return False
+        if not warn_rc_v1:
+            return True
+        return bool(rep.get("violations"))
+
+    rtc_failed = any(_hard(r) for r in (rtc_rep, stg_rep))
+    return 1 if (asset_failed or rtc_failed or hub_failed) else 0
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--freeze-baseline":
         _fz = freeze_policy_baseline(init="--init" in sys.argv[2:])
@@ -3599,6 +3647,39 @@ if __name__ == "__main__":
         if _rout:
             print(_rout.strip()[-300:])
         sys.exit(_rrc)
+    if len(sys.argv) > 1 and sys.argv[1] == "--reuse-check":
+        _cand_names = [x for x in sys.argv[2:] if not x.startswith("--")]
+        _d_idx, _known = _rtc_parts_index_info()
+        for _nm, _best, _r in _rtc_dup_suspects(_cand_names, _known or set()):
+            print("WARN: 기존 %s 재사용 검토 (%s~%s %.2f)" % (_best, _nm, _best, _r))
+        sys.exit(0)
+    if "--dry-run" in sys.argv[1:]:
+        canary_selftest()
+        assert force_wire_selftest(), "FORCE_WIRE_CANARY_FAIL"
+        assert modularity_selftest(), "MODULARITY_CANARY_FAIL"
+        assert skill_link_selftest(), "SKILL_LINK_CANARY_FAIL"
+        assert defect_ssot_selftest(), "DEFECT_SSOT_CANARY_FAIL"
+        assert residue_selftest(), "RESIDUE_CANARY_FAIL"
+        assert rule_to_code_selftest(), "RULE_TO_CODE_CANARY_FAIL"
+        assert asset_integrity_selftest(), "ASSET_GATE_CANARY_FAIL"
+        assert hub_guard_selftest(), "HUB_GUARD_CANARY_FAIL"
+        assert rollout_lock_selftest(), "ROLLOUT_LOCK_CANARY_FAIL"
+        _scope = current_scope_files()
+        try:
+            print_modularity_report(modularity_report())
+        except Exception as _ex:
+            print("MODULARITY_REPORT status=skip reason=%s" % type(_ex).__name__)
+        try:
+            print_rtc_report(rule_to_code_report(scope_files=_scope))
+        except Exception as _ex:
+            print("RTC_REPORT status=skip reason=%s" % type(_ex).__name__)
+        try:
+            from zr_modules.core_kit import weekly_reuse_rate_line
+            print(weekly_reuse_rate_line())
+        except Exception:
+            pass
+        print("POLICY_GATE_DRY_RUN status=ok rc=0")
+        sys.exit(0)
     canary_selftest()
     assert force_wire_selftest(), "FORCE_WIRE_CANARY_FAIL"
     assert modularity_selftest(), "MODULARITY_CANARY_FAIL"
@@ -3683,6 +3764,7 @@ if __name__ == "__main__":
     if _iso_all:
         print("GLOBAL_AUDIT_WARN count=%d items=%s" % (len(_iso_all), "; ".join(_iso_all[:12])[:400]))
     # HARD FAIL(RTC-03·RTC-04 delete=0·STG-01·HUB)만 rc=1 로 차단한다. SOFT WARN 은 rc=0(작업 안 막음).
-    _rtc_failed = any((r or {}).get("status") == "fail" for r in (_rtc_rep, _stg_rep))
-    if _asset_failed or _rtc_failed or _hub_failed:
+    # 261226-CB-POLICY-NAS: POLICY_GATE_WARN_RC_V1=0 → 이전 판정 그대로 롤백.
+    #   기본(1)은 status=fail 이라도 violations 0건이면 순수 경고로 보고 rc=0, violations>0 은 기존대로 rc=1.
+    if policy_gate_exit_code(_rtc_rep, _stg_rep, _asset_failed, _hub_failed):
         sys.exit(1)

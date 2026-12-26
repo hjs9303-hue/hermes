@@ -77,13 +77,21 @@ def _parse_dt(raw):
  return dt
 
 def _no_reclaim_block(d,who=None):
- # AA058: no_reclaim=true면 전체 차단, 이름 목록이면 그 사람에게만 차단(다른 사람은 통과)
- nr=(d.get("no_reclaim","") or "").strip().strip('"').lower()
- if not nr: return ""
- names=[x.strip() for x in re.split(r"[,\s]+",nr) if x.strip()]
- if any(x in ("1","true","yes","y") for x in names): return "재선점 잠금(no_reclaim)"
- if who and who.strip().lower() in names: return "재선점 잠금(no_reclaim="+who+")"
- return ""
+ # AA058: queue_board와 같은 정본 해석기를 사용한다. C2_LEGACY_NORECLAIM_V1=0 롤백.
+ nr=(d.get("no_reclaim","") or "").strip().strip('"')
+ if os.getenv("C2_LEGACY_NORECLAIM_V1", "1") == "0":
+  names=[x.strip() for x in re.split(r"[,\s]+",nr.lower()) if x.strip()]
+  if any(x in ("1","true","yes","y") for x in names): return "재선점 잠금(no_reclaim)"
+  if who and who.strip().lower() in names: return "재선점 잠금(no_reclaim="+who+")"
+  return ""
+ from zr_modules.noreclaim_hybrid import parse_no_reclaim, block_decision
+ mode=parse_no_reclaim(nr)["mode"]
+ if mode=="none": return ""
+ if mode=="actors" and who is None: return ""
+ if mode=="actors" and os.getenv("NO_RECLAIM_NAME_ONLY_V1", "1") != "0" and os.getenv("NO_RECLAIM_SCOPE_V1", "1") != "0":
+  blocked,why=block_decision(nr,who)
+  return why if blocked else ""
+ return "재선점 잠금(no_reclaim)" if mode=="global" else "재선점 잠금(no_reclaim: 해석불가)"
 def gate_block(s,d,now,who=None):
  head=s[:2500]
  if any(x in (d.get("title","")+d.get("tags","")) for x in bad): return "금지어"  # AA064 본문 금지문구 제외, 제목·태그만 판정

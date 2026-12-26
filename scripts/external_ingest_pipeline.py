@@ -154,6 +154,24 @@ class _Budget:
         return True
 
 
+_Z31_WIRE_STATS = {"checked": 0, "warn": 0}
+
+
+def _z31_fact_check(source_text: str, summary: str) -> None:
+    """261226-ZG-V1-3WIRE: Z31 숫자·날짜 환각 대조(경고 전용)."""
+    if os.getenv("Z31_WIRE_V1", "1") == "0":
+        return
+    try:
+        import zero_guards_top10 as zgt
+        _Z31_WIRE_STATS["checked"] += 1
+        res = zgt.check_z31_fact_num_diff(str(source_text or "")[:6000], str(summary or ""))
+        if res.get("status") == "WARN":
+            _Z31_WIRE_STATS["warn"] += 1
+            print(f"[Z31] {res.get('summary')}", file=sys.stderr)
+    except Exception:
+        pass
+
+
 def summarize_text(text: str, budget: _Budget) -> tuple[str, str]:
     """(요약, 출처). 무료 LLM 실패 시 로컬 발췌 폴백."""
     if budget.take():
@@ -162,6 +180,7 @@ def summarize_text(text: str, budget: _Budget) -> tuple[str, str]:
 
             s = (free_llm_helper.summarize_3lines(str(text or "")[:2000], public_data=False) or "").strip()
             if len(s) >= 15:
+                _z31_fact_check(text, s)  # 261226-ZG-V1-3WIRE
                 return s, "free_llm_helper"
         except Exception:
             pass
@@ -798,6 +817,22 @@ def index_docs(docs: list[dict]) -> dict:
     return out
 
 
+def _z17_check_ingest_row_drop(state: dict, current_rows: int) -> None:
+    """261226-ZG-V1-3WIRE: Z17 자동 적재 행 수 급감(전회 대비 30%↓) 경고."""
+    if os.getenv("Z17_WIRE_V1", "1") == "0":
+        return
+    try:
+        prev = int((state.get("stats") or {}).get("last_ingest_docs") or 0)
+        if prev <= 0:
+            return
+        import zero_guards_top10 as zgt
+        res = zgt.check_z17_row_drop(current_rows, 0, prev, 0)
+        if res.get("status") == "WARN":
+            print(f"[Z17] {res.get('summary')}", file=sys.stderr)
+    except Exception:
+        pass
+
+
 def run_ingest(args, state: dict) -> dict:
     budget = _Budget(MAX_LLM_CALLS, use_llm=(not args.no_llm and not args.dry_run))
     docs: list[dict] = []
@@ -840,6 +875,7 @@ def run_ingest(args, state: dict) -> dict:
         per["karakeep_error"] = f"{type(e).__name__}: {str(e)[:120]}"
 
     res: dict[str, Any] = {"ok": True, "dry_run": bool(args.dry_run), "collected": per, "docs": len(docs)}
+    _z17_check_ingest_row_drop(state, len(docs))  # 261226-ZG-V1-3WIRE
     if args.dry_run:
         res["preview"] = [{"doc_id": d["doc_id"], "title": d["title"], "summary": d["summary"]} for d in docs]
     else:
@@ -970,6 +1006,20 @@ def run_gemini(args, triage: dict) -> dict:
         out["ok"] = False
         out["error"] = "gemini_box_not_found"
         return out
+    # 261226-226: ASK_*.md 자동 자문 접수·실행·회신 폐루프 (GEMINI_ADVICE_LOOP_V1=0 롤백)
+    try:
+        import gemini_advice_loop as _gal
+
+        out["advice_loop"] = _gal.process_asks(
+            box_dirs=[box, box / "사내연락망_질문답변"],
+            dry_run=bool(args.dry_run),
+            no_llm=bool(args.no_llm),
+            limit=max(1, int(getattr(args, "limit_ask", 1))),
+            force_ask=getattr(args, "force_ask", None),
+            no_bootstrap=bool(args.no_bootstrap),
+        )
+    except Exception as e:
+        out["advice_loop"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:120]}"}
     try:
         files = sorted(box.glob("REPLY_*.md"), key=lambda p: p.stat().st_mtime)
     except OSError as e:
@@ -1074,6 +1124,129 @@ def run_gemini(args, triage: dict) -> dict:
 
 
 # ───────────────────────── main ─────────────────────────
+def selftest_gemini_advice() -> int:
+    """261226-226 자가시험: 합성 ASK 1건 접수→실행→동일 ID REPLY·검증, 중복/429/타임아웃/롤백 fixture.
+
+    외부 호출 없이 임시 폴더와 stub(llm_fn·bus_fn)만 쓴다. 실제 NAS·state 는 건드리지 않는다.
+    """
+    import tempfile
+    import gemini_advice_loop as gal
+
+    results: list[tuple[str, bool, str]] = []
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        results.append((name, bool(cond), detail))
+
+    with tempfile.TemporaryDirectory(prefix="gal_selftest_") as td:
+        root = pathlib.Path(td)
+        box = root / "box"
+        box.mkdir(parents=True)
+        spath = root / "state.json"
+
+        ask = box / "ASK_261226-226-selftest.md"
+        ask.write_text(
+            "# 자문 요청\n- 티켓 ID: 261226-226\n- 요청 ID: ASK-SELFTEST-001\n\n"
+            "## 질문\n합성 자문 요청: 접수→실행→회신 루프가 도는지 확인한다.\n",
+            encoding="utf-8",
+        )
+
+        calls = {"llm": 0, "bus": 0}
+
+        def fake_llm(prompt: str) -> dict:
+            calls["llm"] += 1
+            return {"ok": True, "text": "합성 자문 회신 본문입니다.", "endpoint": "stub", "status": 200}
+
+        def fake_bus(meta: dict, reply_path: pathlib.Path, dry_run: bool) -> dict:
+            calls["bus"] += 1
+            return {"ok": True, "stub": True}
+
+        # 1) 합성 ASK 1건 → 접수→실행→REPLY(같은 ID)→verified
+        out1 = gal.process_asks(box_dirs=[box], state_path=spath, limit=1,
+                                llm_fn=fake_llm, bus_fn=fake_bus, no_bootstrap=True)
+        reply = box / "REPLY_ASK_261226-226-selftest.md"
+        proc = out1.get("processed") or []
+        check("ask_to_reply_verified",
+              reply.is_file() and proc and proc[0].get("status") == "verified",
+              f"processed={proc[:1]}")
+        if reply.is_file():
+            body = reply.read_text(encoding="utf-8")
+            _aid = (proc[0].get("ask_id") if proc else "") or ""
+            check("reply_same_ask_id", bool(_aid) and _aid in body, f"ask_id={_aid}")
+        check("llm_called_once", calls["llm"] == 1, f"llm={calls['llm']}")
+        check("bus_called_once", calls["bus"] == 1, f"bus={calls['bus']}")
+
+        # 2) 중복: 같은 ASK 다시 → 새 실행 없음
+        out2 = gal.process_asks(box_dirs=[box], state_path=spath, limit=1,
+                                llm_fn=fake_llm, bus_fn=fake_bus, no_bootstrap=True)
+        check("duplicate_no_reexec", calls["llm"] == 1 and (out2.get("processed") or []) == [],
+              f"llm={calls['llm']} processed={len(out2.get('processed') or [])}")
+
+        # 3) 429 → rate_limited + cooldown
+        ask2 = box / "ASK_261226-226-rate.md"
+        ask2.write_text("# 자문 요청\n- 요청 ID: ASK-SELFTEST-429\n\n질문: 429 시험\n", encoding="utf-8")
+
+        def llm_429(prompt: str) -> dict:
+            return {"ok": False, "status": 429, "error": "429 Too Many Requests"}
+
+        out3 = gal.process_asks(box_dirs=[box], state_path=spath, limit=1,
+                                llm_fn=llm_429, bus_fn=fake_bus, no_bootstrap=True)
+        p3 = (out3.get("processed") or [{}])[0]
+        check("rate_limit_classified", p3.get("status") == "rate_limited", f"status={p3.get('status')}")
+        st3 = json.loads(spath.read_text(encoding="utf-8"))
+        rec3 = st3["requests"].get("ASK-SELFTEST-429", {})
+        check("rate_limit_cooldown_set", float(rec3.get("cooldown_until") or 0) > 0,
+              f"cooldown={rec3.get('cooldown_until')}")
+
+        # 4) 타임아웃 → timeout
+        ask3 = box / "ASK_261226-226-timeout.md"
+        ask3.write_text("# 자문 요청\n- 요청 ID: ASK-SELFTEST-TIMEOUT\n\n질문: 타임아웃 시험\n", encoding="utf-8")
+
+        def llm_timeout(prompt: str) -> dict:
+            return {"ok": False, "status": None, "error": "read timed out"}
+
+        out4 = gal.process_asks(box_dirs=[box], state_path=spath, limit=1,
+                                llm_fn=llm_timeout, bus_fn=fake_bus, no_bootstrap=True)
+        p4 = (out4.get("processed") or [{}])[0]
+        check("timeout_classified", p4.get("status") == "timeout", f"status={p4.get('status')}")
+
+        # 5) 롤백 스위치 GEMINI_ADVICE_LOOP_V1=0 → 비활성
+        old = os.environ.get("GEMINI_ADVICE_LOOP_V1")
+        os.environ["GEMINI_ADVICE_LOOP_V1"] = "0"
+        try:
+            out5 = gal.process_asks(box_dirs=[box], state_path=spath, limit=1,
+                                    llm_fn=fake_llm, bus_fn=fake_bus, no_bootstrap=True)
+            check("rollback_switch_off", out5.get("enabled") is False, str(out5.get("skipped")))
+        finally:
+            if old is None:
+                os.environ.pop("GEMINI_ADVICE_LOOP_V1", None)
+            else:
+                os.environ["GEMINI_ADVICE_LOOP_V1"] = old
+
+        # 6) dry_run 은 REPLY 를 쓰지 않는다
+        ask4 = box / "ASK_261226-226-dry.md"
+        ask4.write_text("# 자문 요청\n- 요청 ID: ASK-SELFTEST-DRY\n\n질문: 드라이런\n", encoding="utf-8")
+        out6 = gal.process_asks(box_dirs=[box], state_path=spath, limit=1, dry_run=True,
+                                llm_fn=fake_llm, bus_fn=fake_bus, no_bootstrap=True)
+        check("dry_run_no_reply_file",
+              not (box / "REPLY_ASK_261226-226-dry.md").exists(),
+              f"processed={len(out6.get('processed') or [])}")
+
+    # 7) 실제 state 기록: 무료·무민감 실증 1건(verified) 있는지
+    try:
+        st = json.loads(gal.DEFAULT_STATE_PATH.read_text(encoding="utf-8"))
+        ver = [k for k, v in (st.get("requests") or {}).items()
+               if isinstance(v, dict) and v.get("status") == "verified"]
+        check("real_state_has_verified", len(ver) > 0, f"verified={len(ver)}")
+    except Exception as e:  # noqa: BLE001
+        check("real_state_has_verified", False, f"{type(e).__name__}")
+
+    ok_n = sum(1 for _, ok, _ in results if ok)
+    for name, ok, detail in results:
+        print(("PASS " if ok else "FAIL ") + name + (" · " + detail if detail else ""))
+    print(f"SELFTEST {'OK' if ok_n == len(results) else 'FAIL'} {ok_n}/{len(results)}")
+    return 0 if ok_n == len(results) else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="외부 유입 3줄 요약·pgvector 색인 + 제미나이 회신 트리아지")
     ap.add_argument("--mode", choices=["ingest", "gemini", "all"], default="all")
@@ -1087,9 +1260,16 @@ def main(argv=None) -> int:
     ap.add_argument("--limit-yt", type=int, default=DEFAULT_LIMIT_YT)
     ap.add_argument("--limit-kk", type=int, default=DEFAULT_LIMIT_KK)
     ap.add_argument("--limit-gemini", type=int, default=DEFAULT_LIMIT_GEMINI)
+    ap.add_argument("--limit-ask", type=int, default=1, help="회차당 자동 자문 실행 상한")
     ap.add_argument("--force-file", default=None, help="제미나이_함 회신 1건 강제 재분석(파일명)")
+    ap.add_argument("--force-ask", default=None, help="제미나이_함 ASK 1건 강제 자문 실행(파일명)")
     ap.add_argument("--no-bootstrap", action="store_true", help="첫 실행 기준선 채우기 생략")
+    ap.add_argument("--selftest-gemini-advice", action="store_true",
+                    help="261226-226 자가시험: 합성 ASK 접수→실행→회신·중복/429/타임아웃/롤백")
     args = ap.parse_args(argv)
+
+    if args.selftest_gemini_advice:
+        return selftest_gemini_advice()
 
     has_error = False
     result: dict[str, Any] = {"ts": _now(), "mode": args.mode, "dry_run": bool(args.dry_run)}

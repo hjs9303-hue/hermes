@@ -183,8 +183,8 @@ def has_eligible_work() -> tuple[bool, str]:
         fm = _frontmatter(p)
         if fm.get("wait_human", "").lower() == "yes":
             continue
-        resume = fm.get("resume_after", "")[:10]
-        if resume and resume > today:
+        from ticket_bug_scan import resume_due_now
+        if not resume_due_now(fm.get("resume_after"), datetime.now()):
             continue
         owner = fm.get("owner", "any")
         is_prework = (fm.get("prework", "").lower() in ("1", "true", "yes")

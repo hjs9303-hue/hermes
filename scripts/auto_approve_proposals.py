@@ -54,6 +54,13 @@ SCREEN_ALIASES = {
 }
 
 
+def _is_proposal_only(text: str) -> bool:
+    """수동 검토 전용 표식(proposal_only:true) 검사. 롤백: PROPOSAL_ONLY_GUARD=0."""
+    if os.environ.get("PROPOSAL_ONLY_GUARD", "1").strip() == "0":
+        return False
+    return bool(re.search(r'(?mi)^proposal_only:\s*["\']?true["\']?\s*(?:#.*)?$', (text or "")[:2000]))
+
+
 def _ready_false_blocked_text(t: str) -> bool:
     """261225: ready:false라도 사유(not_ready_reason·depends_on·status:split 및 다른 차단 필드)가 있을 때만 진짜 차단.
     사유가 전혀 없는 고아 ready:false는 차단으로 보지 않는다.
@@ -301,7 +308,11 @@ def main() -> int:
                     help="이번 실행에서 승인할 최대 건수(0=한도까지)")
     ap.add_argument("--root", default=QUEUE_DEFAULT, help="백로그_큐 경로(시험용)")
     ap.add_argument("--state", default=str(STATE_DEFAULT), help="하루 카운터 상태 파일(시험용)")
+    ap.add_argument("--selftest", action="store_true",
+                    help="격리된 임시 디렉터리에서 자체 검증 실행")
     a = ap.parse_args()
+    if a.selftest:
+        return _selftest()
 
     root = pathlib.Path(a.root)
     prop = root / "제안함"
@@ -380,6 +391,8 @@ def main() -> int:
         drafter = drafter_of(p, text)
         title = title_of(p, text)
         reasons = []
+        if _is_proposal_only(text):
+            reasons.append("제안 전용 표식: proposal_only:true")
         if rv["verdict"] != "찍을 만함":
             reasons.append("검토: " + str(rv["verdict"]))
         _sr = _source_ratio(state, drafter, root)
@@ -514,6 +527,90 @@ def main() -> int:
     out["wait_after"] = len(list(wait_dir.glob("*.md"))) if wait_dir.is_dir() else 0
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0
+
+
+def _selftest() -> int:
+    import contextlib
+    import io
+    import tempfile
+    global add_ticket
+    orig_add_ticket = add_ticket
+    orig_env = os.environ.get("PROPOSAL_ONLY_GUARD")
+    orig_argv = sys.argv[:]
+    called: list[str] = []
+    seq = [0]
+
+    def _mock_add_ticket(title: str, content: str) -> tuple[str, str]:
+        seq[0] += 1
+        called.append(title)
+        return f"261226-99{seq[0]}", "mock"
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="aap_selftest_") as td:
+            root = pathlib.Path(td)
+            for d in ("제안함", "대기", "완료", "아카이브/결정됨"):
+                (root / d).mkdir(parents=True, exist_ok=True)
+            prop = root / "제안함"
+            state_path = root / "state.json"
+            (prop / "p_only_true.md").write_text(
+                "---\nid: \"261226-911\"\ntitle: \"전용건1\"\nready: false\nproposal_only: true\n---\n실측 1건 확인\n",
+                encoding="utf-8",
+            )
+            (prop / "p_only_nospace.md").write_text(
+                "---\nid: \"261226-912\"\ntitle: \"전용건2\"\nready: true\nproposal_only:true\n---\n실측 1건 확인\n",
+                encoding="utf-8",
+            )
+            (prop / "p_only_false.md").write_text(
+                "---\nid: \"261226-913\"\ntitle: \"잘못된표식\"\nready: true\nproposal_only: false\n---\n실측 1건 확인\n",
+                encoding="utf-8",
+            )
+            (prop / "p_normal.md").write_text(
+                "---\nid: \"261226-914\"\ntitle: \"무표식정상\"\nready: true\n---\n실측 1건 확인\n",
+                encoding="utf-8",
+            )
+
+            add_ticket = _mock_add_ticket
+            os.environ.pop("PROPOSAL_ONLY_GUARD", None)
+            sys.argv = [
+                "auto_approve_proposals.py",
+                "--root", str(root),
+                "--state", str(state_path),
+                "--daily-limit", "5",
+                "--limit", "0",
+            ]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main()
+            assert rc == 0, f"main rc={rc}"
+            res = json.loads(buf.getvalue())
+            approved_files = {r["file"] for r in res.get("approved", [])}
+            assert "p_only_true.md" not in approved_files, "proposal_only:true approved"
+            assert "p_only_nospace.md" not in approved_files, "proposal_only:true(nospace) approved"
+            assert (prop / "p_only_true.md").is_file(), "proposal_only:true removed"
+            assert (prop / "p_only_nospace.md").is_file(), "proposal_only:true(nospace) removed"
+            assert approved_files == {"p_only_false.md", "p_normal.md"}, f"unexpected approved: {approved_files}"
+            assert res["held"] == 2, f"expected held=2, got {res['held']}"
+            assert len(called) == 2, f"unexpected add_ticket calls: {called}"
+
+            os.environ["PROPOSAL_ONLY_GUARD"] = "0"
+            sys.argv.append("--dry-run")
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = main()
+            assert rc2 == 0, f"dry-run rc={rc2}"
+            res2 = json.loads(buf2.getvalue())
+            elig_off = {r["file"] for r in res2.get("approve", [])}
+            assert "p_only_true.md" in elig_off, f"ENV=0 rollback failed: {elig_off}"
+
+        print("SELFTEST_OK auto_approve_proposals")
+        return 0
+    finally:
+        add_ticket = orig_add_ticket
+        sys.argv = orig_argv
+        if orig_env is None:
+            os.environ.pop("PROPOSAL_ONLY_GUARD", None)
+        else:
+            os.environ["PROPOSAL_ONLY_GUARD"] = orig_env
 
 
 if __name__ == "__main__":

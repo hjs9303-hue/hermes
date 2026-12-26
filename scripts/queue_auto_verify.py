@@ -28,6 +28,7 @@ import glob as _glob
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -394,13 +395,30 @@ def _check_mw_slice(p):
     return False, f"build.py 되붙이기 실패 rc={rc}"
 
 
+def _check_py_syntax(p):
+    r = subprocess.run([sys.executable, "-m", "py_compile", str(p)],
+                       capture_output=True, text=True, timeout=60)
+    return r.returncode == 0, "py_compile OK" if r.returncode == 0 else f"py_compile rc={r.returncode}"
+
+
+def _check_node_syntax(p, ok_label="node --check"):
+    r = subprocess.run(["node", "--check", str(p)],
+                       capture_output=True, text=True, timeout=60)
+    return (r.returncode == 0,
+            f"{ok_label} OK" if r.returncode == 0 else f"node --check rc={r.returncode}")
+
+
+def _check_bash_syntax(p):
+    r = subprocess.run(["bash", "-n", str(p)],
+                       capture_output=True, text=True, timeout=30)
+    return r.returncode == 0, "bash -n OK" if r.returncode == 0 else f"bash -n rc={r.returncode}"
+
+
 def check_file(p):
     ext = p.suffix.lower()
     try:
         if ext == ".py":
-            r = subprocess.run([sys.executable, "-m", "py_compile", str(p)],
-                               capture_output=True, text=True, timeout=60)
-            return r.returncode == 0, "py_compile OK" if r.returncode == 0 else f"py_compile rc={r.returncode}"
+            return _check_py_syntax(p)
         if ext == ".js":
             # music_src/modules/*.js 는 music.html 인라인 script 를 기능 구역으로 자른 '조각'이다.
             # 조각만 떼면 if/else 중간에서 시작해 단독으로는 절대 문법을 만족하지 못한다.
@@ -418,23 +436,15 @@ def check_file(p):
                 try:
                     with open(_fd, "w", encoding="utf-8") as _fh:
                         _fh.write(_re.sub(r"</?script[^>]*>", "", _txt, flags=_re.I))
-                    r = subprocess.run(["node", "--check", _tp],
-                                       capture_output=True, text=True, timeout=60)
+                    return _check_node_syntax(_tp, "node --check(script 태그 제거)")
                 finally:
                     try:
                         os.unlink(_tp)
                     except OSError:
                         pass
-                return (r.returncode == 0,
-                        "node --check(script 태그 제거) OK" if r.returncode == 0
-                        else f"node --check rc={r.returncode}")
-            r = subprocess.run(["node", "--check", str(p)],
-                               capture_output=True, text=True, timeout=60)
-            return r.returncode == 0, "node --check OK" if r.returncode == 0 else f"node --check rc={r.returncode}"
+            return _check_node_syntax(p)
         if ext == ".sh":
-            r = subprocess.run(["bash", "-n", str(p)],
-                               capture_output=True, text=True, timeout=30)
-            return r.returncode == 0, "bash -n OK" if r.returncode == 0 else f"bash -n rc={r.returncode}"
+            return _check_bash_syntax(p)
         if ext == ".json":
             json.loads(p.read_text(encoding="utf-8"))
             return True, "json OK"
@@ -448,11 +458,84 @@ def check_file(p):
         return False, f"{type(exc).__name__}"
 
 
+def _qav_urllib_enabled():
+    """QAV_URLLIB_V1=0 이면 기존 curl 서브프로세스 경로 그대로(즉시 롤백)."""
+    return os.environ.get("QAV_URLLIB_V1", "1").strip() != "0"
+
+
+def _qav_curl(args, timeout=15):
+    """롤백 전용(QAV_URLLIB_V1=0): 기존 curl 서브프로세스 1회 호출."""
+    r = subprocess.run(["curl"] + list(args), capture_output=True, text=True, timeout=timeout)
+    return r.stdout or ""
+
+
+_QAV_OPENER = None
+
+
+def _qav_opener():
+    """curl 처럼 리다이렉트를 따라가지 않는 opener(3xx 는 코드로 돌려준다)."""
+    global _QAV_OPENER
+    if _QAV_OPENER is None:
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+        _QAV_OPENER = urllib.request.build_opener(_NoRedirect())
+    return _QAV_OPENER
+
+
+def _qav_net_error(exc):
+    """연결 실패·타임아웃은 curl 의 http_code 000 과 같게 취급한다."""
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, OSError))
+
+
+def _qav_http(url, method="GET", timeout=8, subproc_timeout=15, want_body=False):
+    """curl -s -o /dev/null -w '%{http_code}' (또는 -w '\\n%{http_code}') 와 같은 (code, body).
+    QAV_URLLIB_V1(기본 ON)이면 urllib.request 로, =0 이면 기존 curl 로 같은 결과를 만든다."""
+    if not _qav_urllib_enabled():
+        if want_body:
+            args = ["-s", "-w", "\n%{http_code}", "-m", str(int(timeout))]
+        else:
+            args = ["-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(int(timeout))]
+            if method == "POST":
+                args += ["-X", "POST", "-H", "Content-Type: application/json", "-d", "{}"]
+        args.append(url)
+        out = _qav_curl(args, timeout=subproc_timeout)
+        if want_body:
+            body, _, code = out.rpartition("\n")
+            return code.strip(), body
+        return (out or "").strip(), ""
+    data = b"{}" if method == "POST" else None
+    headers = {"Content-Type": "application/json"} if method == "POST" else {}
+    try:
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with _qav_opener().open(req, timeout=timeout) as resp:
+                code = str(getattr(resp, "status", None) or resp.getcode() or "")
+                body = resp.read().decode("utf-8", "replace") if want_body else ""
+                return code, body
+        except urllib.error.HTTPError as e:
+            code = str(e.code)
+            body = ""
+            if want_body:
+                try:
+                    body = e.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+            try:
+                e.close()
+            except Exception:
+                pass
+            return code, body
+    except Exception as exc:
+        if _qav_net_error(exc):
+            return "000", ""
+        raise
+
+
 def dash_alive():
     try:
-        r = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", "3", DASH + "/"],
-                           capture_output=True, text=True, timeout=5)
-        return (r.stdout or "").strip() not in ("", "000")
+        code, _ = _qav_http(DASH + "/", timeout=3, subproc_timeout=5)
+        return code not in ("", "000")
     except Exception:
         return False
 
@@ -475,12 +558,7 @@ def _post_probe(route):
     if not POST_PROBE_SAFE_RE.search(route):
         return False, f"{route} POST 확인 대상 아님(사람 확인 필요)"
     try:
-        r = subprocess.run(
-            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", "8",
-             "-X", "POST", "-H", "Content-Type: application/json",
-             "-d", "{}", DASH + route],
-            capture_output=True, text=True, timeout=15)
-        code = (r.stdout or "").strip()
+        code, _ = _qav_http(DASH + route, method="POST", timeout=8, subproc_timeout=15)
         # 400/401/403/422 는 라우트가 살아 있다는 뜻이다(요청 내용만 문제).
         # 2xx 는 실제로 처리됐다는 뜻. 둘 다 '라우트 확인됨'으로 본다.
         if code == "200" or code in ROUTE_EXISTS_CODES or (code and code[0] == "2"):
@@ -496,12 +574,8 @@ def _query_probe(route):
     핸들러가 살아 있어도 404 를 낸다. 다만 그때 본문은 JSON 오류이고,
     라우트 자체가 없으면 기본 HTML 404 라서 본문 모양으로 가른다."""
     try:
-        r = subprocess.run(
-            ["curl", "-s", "-w", "\n%{http_code}", "-m", "8",
-             DASH + route.rstrip("/") + "?path=/tmp"],
-            capture_output=True, text=True, timeout=15)
-        body, _, code = (r.stdout or "").rpartition("\n")
-        code = code.strip()
+        code, body = _qav_http(DASH + route.rstrip("/") + "?path=/tmp",
+                               timeout=8, subproc_timeout=15, want_body=True)
         if code == "200" or code in ROUTE_EXISTS_CODES:
             return True, f"{route}?path=… {code}(쿼리 라우트 확인)"
         if code == "404" and body.strip().startswith("{"):
@@ -513,10 +587,7 @@ def _query_probe(route):
 
 def check_http(route):
     try:
-        r = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
-                            "-m", "8", DASH + route],
-                           capture_output=True, text=True, timeout=15)
-        code = (r.stdout or "").strip()
+        code, _ = _qav_http(DASH + route, timeout=8, subproc_timeout=15)
         if code == "200":
             return True, f"{route} 200"
         if code in ROUTE_EXISTS_CODES:
@@ -724,37 +795,34 @@ def verify_ticket(path, dry_run=False, bounce_fake=False, root=ROOT,
         except (OSError, ValueError, TypeError):
             _stale_outputs = False
 
-    # 다섯 가지 검사: 적용 시각 뒤 완료만 본다. 옛 완료는 되돌리지 않는다.
-    # gate=off 로도 끌 수 없다. 빠진 기록은 가짜 완료가 아니므로
-    # fake_bounce_count 는 올리지 않는다.
-    if _five is not None and _five.completed_after_cutoff(meta, path):
-        _declared = ",".join(str(x) for x in _parse_declared_files(meta)
-                             if not is_forbidden(x))
-        _missing = _five.missing_five(meta, body, files=_declared)
-        if _missing and not _stale_outputs:
-            # 2026-12-14 지우님: "조건때문에 일이 비정상적으로 시작하지못하고 종료되지못하게해줘"
-            # 기록 누락은 반송 사유가 아니다. 아는 값으로 채우고 완료로 통과시킨다.
-            note = f"다섯 줄 자동 채움(대기 복귀 없음): {', '.join(_missing)}"
-            if not dry_run:
-                try:
-                    _newbody, _filled = _five.autofill_five(meta, body, files=_declared)
-                    meta["five_autofilled"] = ", ".join(_filled or _missing)
-                    meta["verify_status"] = "통과(기록 자동 채움)"
-                    meta["verified_at"] = now_iso()
-                    write_meta(path, meta, _newbody)
-                    append_log_soft = None
-                except Exception as _e:
-                    note += f" / 자동 채움 실패: {_e}"
-            return {"id": tid, "state": "ok", "note": note}
-
     if str(meta.get("gate", "")).lower() == "off":
         return {"id": tid, "state": "skip", "note": "gate=off"}
 
     checks, ok_all, missing = [], True, 0
 
+    # 261224-5YR-WHY1: 자동 채움 표시(five_autofilled) 또는 다섯 줄 누락 시 완료로 통과시키지 않고 거절
+    if _five is not None and _five.completed_after_cutoff(meta, path):
+        _declared = ",".join(str(x) for x in _parse_declared_files(meta)
+                             if not is_forbidden(x))
+        _missing = _five.missing_five(meta, body, files=_declared)
+        _autofilled = str(meta.get("five_autofilled") or "").strip()
+        if _autofilled:
+            ok_all = False
+            checks.append(f"자동 채움 표시(five_autofilled={_autofilled}) — 실증거 기록 필요")
+        elif _missing and not _stale_outputs:
+            ok_all = False
+            checks.append(f"다섯 줄 기록 누락({', '.join(_missing)}) — 자동 채움 통과 차단")
+
     # 1. 명시된 변경 파일(files) 엄격 확인
     declared = [p for p in _parse_declared_files(meta) if not is_forbidden(p)]
     declared_set = {str(p) for p in declared}
+    _db_only_declared = bool(declared) and all(
+        p.name == "queue.db" or p.suffix.lower() in (".db", ".sqlite", ".sqlite3")
+        for p in declared
+    )
+    if _db_only_declared:
+        checks.append("queue.db(상태 DB)만 변경됨 — 실코드/검증 증거 필요")
+        ok_all = False
     for p in declared[:25]:
         if not p.exists():
             checks.append(f"{p.name}: 파일 없음")

@@ -57,8 +57,8 @@ def _load_state():
             d = json.load(f)
         if isinstance(d, dict):
             return d
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return {"targets": {}, "last_restore_ts": {}, "restores": []}
 
 
@@ -69,8 +69,8 @@ def _save_state(d):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
         os.replace(tmp, STATE)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def _sha(b):
@@ -247,8 +247,8 @@ def run(apply=False):
                     tinfo.update({"snap_sha": sha, "snap_bytes": len(data), "snap_at": _now_iso()})
             except FileNotFoundError:
                 pass
-            except Exception:
-                pass
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
             tinfo.update({"ok": True, "status": status, "bytes": nb, "total_bytes": total_b, "at": _now_iso()})
             st["targets"][name] = tinfo
             continue

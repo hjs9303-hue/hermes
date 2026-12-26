@@ -15,9 +15,78 @@
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+AUTOFILL_MARKERS = ("〔자동 채움〕", "[자동 채움]", "(자동 기록", "(자동추출)")
+BOILERPLATE_VALUES = (
+    "다음 일은 이 보고서",
+    "같은 일이 오면 이 티켓의 과정과 증거 자리를 먼저 읽는다",
+    "문법 검사와 실행 확인을 마침",
+    "없었음, 막힌 자리가 기록되지 않아",
+    "없음", "없었음", "미확인", "해당없음", "-",
+)
+
+
+def _strip_autofill(text: str) -> str:
+    out = []
+    in_af = False
+    for ln in (text or "").splitlines():
+        if re.match(r"^\s*##\s*진행 기록\s*\(자동 채움", ln):
+            in_af = True
+            continue
+        if in_af and re.match(r"^\s*##\s", ln):
+            in_af = False
+        if in_af or any(m in ln for m in AUTOFILL_MARKERS):
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+def _field_val(text: str, names) -> str:
+    for name in names:
+        m = re.search(
+            r"(?m)^\s*[-*]?\s*(?:\d{4}-\d{2}-\d{2}T[\d:+]+ \S+:\s*)?"
+            + re.escape(name) + r"\s*[:：—-]\s*(.+)$",
+            text,
+        )
+        if m and m.group(1).strip():
+            return m.group(1).strip(" -*·\"'")
+    return ""
+
+
+def _is_bp(val: str) -> bool:
+    v = (val or "").strip(" -*·\"'")
+    return not v or any(v == bp or v.startswith(bp) for bp in BOILERPLATE_VALUES)
+
+
+def _is_quarantined_completion(meta: dict, body: str, summary: str):
+    """261224-5YR-WHY2: 자동 채움·증거 없는·가짜 완료는 교훈 추출에서 빼고 격리 표시한다."""
+    if os.environ.get("LESSON_QUARANTINE_V1", "1") == "0":
+        return False, ""
+    vstat = str(meta.get("verify_status") or meta.get("verify_result") or "").strip().lower()
+    if vstat in ("실패", "fail", "거절", "미확인", "unverified", "통과(기록 자동 채움)", "quarantined"):
+        return True, f"검증 상태={vstat}"
+    if str(meta.get("fake_completion") or "").strip().lower() in ("true", "1", "yes"):
+        return True, "가짜 완료 표시"
+    if "가짜 완료" in (summary or ""):
+        return True, "가짜 완료 의심 보고"
+    if any(m in (summary or "") for m in AUTOFILL_MARKERS):
+        return True, "요약이 자동 채움 문구"
+    clean_body = _strip_autofill(body)
+    ev = _field_val(clean_body, ["증거 자리", "증거", "검증(방법·증거 자리)"])
+    res = _field_val(clean_body, ["결과"])
+    files = str(meta.get("files") or "").strip()
+    has_ev = (not _is_bp(ev)) or bool(files)
+    has_res = (not _is_bp(res)) or (bool((summary or "").strip()) and not _is_bp(summary))
+    five_auto = str(meta.get("five_autofilled") or "").strip()
+    if five_auto and not has_ev and _is_bp(res):
+        return True, f"자동 채움({five_auto})·실증거 없음"
+    if not has_ev and not has_res:
+        return True, "증거·결과 기록 없음"
+    return False, ""
 
 HERMES = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))).expanduser()
 sys.path.insert(0, str(HERMES))
@@ -117,6 +186,30 @@ def main():
 
     meta, body = _split_ticket(path)
     tid = meta.get("id", path.stem)
+
+    q_flag, q_reason = _is_quarantined_completion(meta, body, a.summary)
+    if q_flag:
+        record = {
+            "ts": _now(),
+            "ticket": tid,
+            "question": QUESTION,
+            "quarantined": True,
+            "quarantine_reason": q_reason,
+            "candidates": 0,
+            "promoted": [],
+            "pending": [],
+        }
+        if not a.dry_run:
+            try:
+                JOURNAL.parent.mkdir(parents=True, exist_ok=True)
+                with JOURNAL.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
+        print(json.dumps({"ok": True, "ticket": tid, "question": QUESTION,
+                          "quarantined": True, "reason": q_reason,
+                          "candidates": 0, "promoted": 0, "pending": 0}, ensure_ascii=False))
+        return 0
 
     # 1) "뭘 배웠어요?" — 티켓 본문+요약에서 기존 extractor 로 후보 뽑기
     text = "\n".join([f"티켓 {tid}: {meta.get('title','')}", body, a.summary])

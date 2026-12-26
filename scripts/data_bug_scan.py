@@ -69,6 +69,182 @@ def _quarantine_zero_byte_files(rel_paths: list[str]) -> list[str]:
     return moved
 
 
+def classify_opened_db(con, expected_path, reader_intent="monitor"):
+    """Use SQLite's actual connection identity, not a configured filename."""
+    try:
+        items=con.execute("PRAGMA database_list").fetchall()
+        main=next(str(r[2]) for r in items if r[1]=="main")
+        if not main or not pathlib.Path(expected_path).is_file():
+            return {"status":"unknown","reason":"main_or_expected_missing"}
+        same=os.path.samefile(main, expected_path)
+        status=("expected_archive" if reader_intent=="archive" else "pass") if same else "drift"
+        return {"status":status,"opened_main":main,
+                "attached":[str(r[2]) for r in items if r[1] not in ("main","temp")],
+                "reader_intent":reader_intent}
+    except (OSError, ValueError, StopIteration):
+        return {"status":"unknown","reason":"identity_unavailable"}
+
+
+def observe_queue_db_ref(h=None):
+    """0-token read-only detector: legacy WAL vs canonical MD and SQLite mirror.
+    Observation only, never a gate, notification, reclaim or ticket creation.
+    """
+    import sqlite3
+    import re
+    h = pathlib.Path(h or H)
+    if os.getenv("QUEUE_DB_REF_PATTERN_V1", "1") == "0":
+        return {"mode": "observe_only", "status": "skipped", "rollback": True, "release_allowed":False}
+    cap = 512
+    keys = {"id", "claimed_by", "lease_until"}
+    tz = datetime.timezone(datetime.timedelta(hours=9))
+    def lease(value):
+        raw = str(value or "").strip().strip('"').strip("'")
+        if not raw:
+            return ""
+        try:
+            d = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return str(int((d if d.tzinfo else d.replace(tzinfo=tz)).timestamp()))
+        except (ValueError, OverflowError, OSError):
+            return "unknown"
+    def md_snapshot():
+        rows = {}
+        p = h / "local_queue/백로그_큐/대기"
+        if not p.is_dir():
+            raise ValueError("canonical_wait_missing")
+        paths = list(p.glob("*.md"))
+        if len(paths) > cap:
+            raise ValueError("canonical_wait_over_cap")
+        for fp in paths:
+            if not fp.is_file():
+                continue
+            b = fp.stat()
+            fields = {}
+            with fp.open(encoding="utf-8") as f:
+                if f.readline(512).strip() != "---":
+                    raise ValueError("frontmatter_missing")
+                for i in range(256):
+                    ln = f.readline(4096)
+                    if ln.strip() == "---":
+                        break
+                    if not ln:
+                        raise ValueError("frontmatter_truncated")
+                    k, _, v = ln.partition(":")
+                    if k in keys:
+                        if k in fields:
+                            raise ValueError("duplicate_frontmatter_key")
+                        fields[k] = v.strip().strip('"').strip("'")
+                else:
+                    raise ValueError("frontmatter_over_cap")
+            a = fp.stat()
+            tid = fields.get("id")
+            if not tid or tid in rows or (a.st_mtime_ns,a.st_size)!=(b.st_mtime_ns,b.st_size):
+                raise ValueError("canonical_snapshot_unstable")
+            rows[tid]=(fields.get("claimed_by",""), lease(fields.get("lease_until")))
+        return rows
+    identities = {}
+    def db_snapshot(name):
+        p = h / "state" / name
+        if not p.is_file():
+            raise ValueError("database_missing:"+name)
+        with sqlite3.connect(p.resolve().as_uri()+"?mode=ro", uri=True, timeout=1) as con:
+            con.execute("PRAGMA query_only=1")
+            identities[name]=classify_opened_db(con,h / "state/queue.db")
+            rows = con.execute("SELECT id,claimed_by,lease_until FROM tickets WHERE folder='대기' LIMIT ?",(cap+1,)).fetchall()
+        if len(rows)>cap:
+            raise ValueError("database_wait_over_cap:"+name)
+        out={}
+        for k,o,l in rows:
+            if not k or k in out:
+                raise ValueError("database_duplicate_id:"+name)
+            out[k]=(str(o or ""),lease(l))
+        return out
+    def unknown_result(reason, **extra):
+        return dict({"mode":"observe_only","status":"unknown","reason":reason,
+                     "generation_evidence":"unavailable_in_mirror_schema",
+                     "release_allowed":False}, **extra)
+    try:
+        md=md_snapshot()
+        if not md:
+            return unknown_result("canonical_wait_empty_unverified")
+        mirror=db_snapshot("queue.db")
+        if identities["queue.db"].get("status")!="pass":
+            return unknown_result("canonical_source_identity_unverified",source_identity=identities)
+        current_drift=sorted(k for k in set(md)|set(mirror) if md.get(k)!=mirror.get(k))
+        if current_drift:
+            return unknown_result("canonical_mirror_cohort_mismatch",mirror_drift_ids=current_drift[:10],source_identity=identities)
+        if any(v[1]=="unknown" for v in md.values()):
+            return unknown_result("canonical_lease_unverified",source_identity=identities)
+        legacy=db_snapshot("tickets_wal.db")
+        if md!=md_snapshot() or mirror!=db_snapshot("queue.db") or legacy!=db_snapshot("tickets_wal.db"):
+            return unknown_result("concurrent_snapshot_change")
+        if identities["queue.db"].get("status")!="pass" or identities["tickets_wal.db"].get("status")=="unknown":
+            return unknown_result("source_identity_unverified",source_identity=identities)
+        union=set(md)|set(mirror)|set(legacy)
+        unknown=sorted(k for k in union if any(k in r and r[k][1]=="unknown" for r in (md,mirror,legacy)))
+        mirror_drift=sorted(k for k in union if md.get(k)!=mirror.get(k))
+        legacy_drift=sorted(k for k in union if md.get(k)!=legacy.get(k))
+        confirmed=sorted(k for k in md if k in mirror and md[k]==mirror[k] and md[k][0] and md[k][1] not in ("","unknown") and legacy.get(k)!=md[k])
+        return {"mode":"observe_only","status":"observed","counts":{
+            "canonical_wait":len(md),"mirror_wait":len(mirror),"legacy_wait":len(legacy),
+            "canonical_claimed_wait":sum(bool(v[0]) for v in md.values()),
+            "mirror_claimed_wait":sum(bool(v[0]) for v in mirror.values()),
+            "legacy_claimed_wait":sum(bool(v[0]) for v in legacy.values()),
+            "mirror_drift":len(mirror_drift),"legacy_ref_mismatch":len(legacy_drift),
+            "confirmed_legacy_lease_ref_mismatch":len(confirmed),"unknown_lease":len(unknown),"canonical_claimed_wait_missing_lease":sum(bool(v[0]) and v[1]=="" for v in md.values()),"legacy_id_missing":len(set(md)-set(legacy)),"legacy_id_extra":len(set(legacy)-set(md)),"legacy_owner_mismatch":sum(md[k][0]!=legacy[k][0] for k in set(md)&set(legacy)),"legacy_lease_mismatch":sum(md[k][1]!=legacy[k][1] for k in set(md)&set(legacy))},
+            "source_identity":identities,"generation_evidence":"unavailable_in_mirror_schema","legacy_data_relation":"drift" if legacy_drift else "match","confirmed_ids":confirmed[:10],"claimed_missing_lease_ids":sorted(k for k,v in md.items() if v[0] and v[1]=="")[:10],"mirror_drift_ids":mirror_drift[:10],
+            "unknown_lease_ids":unknown[:10],"release_allowed":False}
+    except (OSError, sqlite3.Error, ValueError) as e:
+        return unknown_result(type(e).__name__)
+
+
+# 261226-PREVENTIVE-3GUARDS: 고아 .bak* 증가 자동 감지 (BAK_COUNT_WATCH_V1=0 이면 끔)
+BAK_WATCH_ROOT_RELS = ("services/runtime/dashboard", "scripts", "state")
+BAK_WATCH_EXCLUDE_DIRS = {"core_relock", "backups", "_backups", "backup_evidence", "node_modules",
+                          "venvs", "__pycache__", ".git", ".ruff_cache", "_staging", "_archive",
+                          "_bak_archive", "_legacy_bak_archive", "_archive_groups"}
+BAK_COUNT_THRESHOLD_DEFAULT = 50
+
+
+def _bak_watch_excluded_dir(name: str) -> bool:
+    ln = name.lower()
+    if name.startswith("."):
+        return True
+    if ln in BAK_WATCH_EXCLUDE_DIRS:
+        return True
+    return ("archive" in ln) or ("backup" in ln) or ln.startswith("_bak") or ln.endswith("_bak") or ln.startswith("bak_")
+
+
+def bak_count_watch(h=None, threshold=None, roots=None):
+    """비아카이브 .bak* 파일 수를 싼 값에 세어 임계값 초과만 경보한다(상태 없음 — 줄면 바로 조용).
+    BAK_COUNT_WATCH_V1=0 이면 skipped. 기본 임계 50(BAK_COUNT_WATCH_THRESHOLD 로 조정)."""
+    if os.getenv("BAK_COUNT_WATCH_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return {"status": "skipped", "rollback": True, "total": 0, "threshold": BAK_COUNT_THRESHOLD_DEFAULT,
+                "breakdown": {}, "warn": False}
+    h = pathlib.Path(h or H)
+    try:
+        thr = int(threshold if threshold is not None else os.getenv("BAK_COUNT_WATCH_THRESHOLD", BAK_COUNT_THRESHOLD_DEFAULT))
+    except (TypeError, ValueError):
+        thr = BAK_COUNT_THRESHOLD_DEFAULT
+    rels = tuple(roots) if roots else BAK_WATCH_ROOT_RELS
+    breakdown = {}
+    total = 0
+    for rel in rels:
+        root = h / rel
+        if not root.is_dir():
+            breakdown[rel] = 0
+            continue
+        n = 0
+        for dp, dn, fn in os.walk(root):
+            dn[:] = [d for d in dn if not _bak_watch_excluded_dir(d)]
+            for f in fn:
+                if ".bak" in f:
+                    n += 1
+        breakdown[rel] = n
+        total += n
+    return {"status": "warn" if total > thr else "ok", "rollback": False, "total": total,
+            "threshold": thr, "breakdown": breakdown, "warn": total > thr}
+
+
 def run_scan(quarantine: bool = False) -> dict:
     t0 = time.monotonic()
     hits = collections.defaultdict(list)
@@ -201,6 +377,13 @@ def run_scan(quarantine: bool = False) -> dict:
     # 5) Music app broken metadata check
     _check_music_metadata(hits)
 
+    # 6) 고아 .bak* 증가 감시 (비아카이브 dashboard/scripts/state)
+    bak_watch = bak_count_watch()
+    if bak_watch.get("warn"):
+        hits["orphan_bak_bloat"].append(
+            "total=%d>threshold=%d (%s)" % (bak_watch["total"], bak_watch["threshold"],
+                                            " ".join("%s=%d" % (k.split("/")[-1], v) for k, v in bak_watch["breakdown"].items())))
+
     quarantined = _quarantine_zero_byte_files(hits["zero_byte_data_file"]) if quarantine else []
 
     keys = (
@@ -215,18 +398,24 @@ def run_scan(quarantine: bool = False) -> dict:
         "invest_readonly_violation",
         "music_broken_metadata",
         "zero_byte_data_file",
+        "orphan_bak_bloat",
     )
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {
         "ok": True,
         "elapsed_ms": elapsed_ms,
         "quarantined": quarantined,
+        "bak_count_watch": bak_watch,
+        "queue_db_ref_observation": observe_queue_db_ref(),
         "counts": {k: len(hits[k]) for k in keys},
         "samples": {k: hits[k][:10] for k in keys},
     }
 
 
 def main() -> int:
+    if "--queue-db-ref-only" in sys.argv[1:]:
+        print(json.dumps(observe_queue_db_ref(), ensure_ascii=False))
+        return 0
     as_json = "--json" in sys.argv[1:]
     quarantine = "--quarantine" in sys.argv[1:]
     res = run_scan(quarantine=quarantine)

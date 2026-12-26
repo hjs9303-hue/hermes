@@ -34,6 +34,9 @@ UI_GATE_FAST_V1 = os.environ.get("UI_GATE_FAST_V1", "1") != "0"
 # 261225: 부하가 높을 때 페이지 로딩 타임아웃을 환경변수로 늘릴 수 있다(기본 7000ms 유지 — 검사 항목은 그대로).
 GOTO_TIMEOUT_MS = int(os.environ.get("UI_DYNAMIC_GATE_GOTO_MS", "7000") or 7000)
 UI_PROBE20_V1 = os.environ.get("UI_PROBE20_V1", "1") != "0"
+# 261226-UI4PREF: 지우님 4대 UI 취향(①신호등 ②출처 문구 ③사진 위 설정버튼 ④검정 버튼 톤) —
+#   경고 전용(WARN, improvements 만; issues 아님 → rc 영향 0). 되돌리기: UI4_PREF_V1=0
+UI4_PREF_V1 = os.environ.get("UI4_PREF_V1", "1") != "0"
 
 DESTRUCTIVE_BTN_RE = re.compile(r"(삭제|초기화|로그아웃|탈퇴|리셋|delete|reset|logout|remove)", re.I)
 IGNORED_API_RE = re.compile(r"(favicon\.|apple-touch-icon|google-analytics|googletagmanager|gtag/js|sentry\.io|clarity\.ms)", re.I)
@@ -374,6 +377,98 @@ JS_CHECK = """async (args) => {
 
 
 # 261225-LAYOUTPRESET: 디자인 스튜디오 갤러리 미리보기(.lp-mock) 명암비 · 홈 모바일 프리셋 내비 높이 · 미리보기 내비 누수 감지기
+# 261226-UI4PREF: 지우님 4대 UI 취향 프로브(경고 전용·issues 아님). UI4_PREF_V1=0 이면 아예 실행하지 않는다.
+UI4_PREF_JS = r"""() => {
+    const out = {traffic: 0, source: 0, gearOnPhoto: 0, blackBtn: 0,
+                 trafficSample: '', sourceSample: '', gearSample: '', blackSample: ''};
+    const vis = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1;
+    };
+    try {
+        const bodyText = (document.body ? document.body.innerText : '') || '';
+        /* 1) 신호등: 보이는 신호등 이모지·문구 + signal/traffic 위젯 */
+        const tlRe = /[\u{1F534}\u{1F7E0}-\u{1F7E2}\u{26AB}\u{26AA}\u{1F6A6}]/gu;
+        const tlm = bodyText.match(tlRe) || [];
+        let sigEls = 0, sigSample = '';
+        for (const el of document.querySelectorAll('[class*="signal" i],[class*="traffic" i],[aria-label*="신호등"],[data-signal]')) {
+            if (!vis(el)) continue;
+            sigEls++;
+            if (!sigSample) sigSample = ((el.getAttribute('aria-label') || el.className || el.tagName) + '').trim().slice(0, 24);
+        }
+        out.traffic = tlm.length + sigEls;
+        out.trafficSample = (tlm.slice(0, 3).join(' ') + ' ' + sigSample).trim();
+
+        /* 2) 출처 문구: 보이는 '출처: …' '출처 Yahoo …' 'Source: …' */
+        const srcRe = /(?:출처\s*[:：]|출처\s+[A-Za-z가-힣]|Source\s*[:：]|자료\s*[:：])/g;
+        const sm = bodyText.match(srcRe) || [];
+        if (sm.length) {
+            const si = bodyText.search(srcRe);
+            out.source = sm.length;
+            out.sourceSample = bodyText.slice(Math.max(0, si - 6), si + 26).replace(/\s+/g, ' ').trim();
+        }
+
+        /* 3) 사진 위 설정버튼: 사진/배경사진 위에 겹친 설정·기어 버튼 */
+        const photos = [];
+        const pushPhoto = (el) => {
+            if (!vis(el)) return;
+            const r = el.getBoundingClientRect();
+            if (r.width < 80 || r.height < 60) return;
+            photos.push(r);
+        };
+        for (const el of document.querySelectorAll('img,picture,video')) pushPhoto(el);
+        if (photos.length < 40 && document.body) {
+            let scanned = 0;
+            for (const el of document.body.querySelectorAll('*')) {
+                if (++scanned > 1200) break;
+                const bg = getComputedStyle(el).backgroundImage || '';
+                if (bg.indexOf('url(') >= 0) pushPhoto(el);
+            }
+        }
+        for (const b of document.querySelectorAll('button,a,[role="button"],label')) {
+            if (!vis(b)) continue;
+            const lbl = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).trim();
+            if (!/(설정|⚙|gear|setting)/i.test(lbl)) continue;
+            const r = b.getBoundingClientRect();
+            const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+            if (photos.some(p => cx >= p.left && cx <= p.right && cy >= p.top && cy <= p.bottom)) {
+                out.gearOnPhoto++;
+                if (!out.gearSample) out.gearSample = lbl.replace(/\s+/g, ' ').slice(0, 20);
+            }
+        }
+
+        /* 4) 검정 버튼 톤: 라이트 모드에서 배경이 거의 순검정(채널 최대 <= 40)인 버튼 */
+        const de = document.documentElement, bd = document.body;
+        const dtAttr = ((de.getAttribute('data-theme') || (bd && bd.getAttribute('data-theme')) || '') + '').toLowerCase();
+        const resolved = (de.getAttribute('data-tp-resolved') || '').toLowerCase();
+        const darkOn = dtAttr === 'dark' || resolved === 'dark' || (bd && bd.classList.contains('dark'));
+        if (!darkOn) {
+            const bRe = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/;
+            const seen = new Set();
+            for (const el of document.querySelectorAll('button,a,[role="button"],input[type="button"],input[type="submit"],.btn,[class*="btn"]')) {
+                if (seen.has(el)) continue;
+                seen.add(el);
+                if (!vis(el)) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width < 24 || r.height < 18) continue;
+                const m = (getComputedStyle(el).backgroundColor || '').match(bRe);
+                if (!m) continue;
+                const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+                if (a < 0.6) continue;
+                if (Math.max(+m[1], +m[2], +m[3]) <= 40) {
+                    out.blackBtn++;
+                    if (!out.blackSample) out.blackSample = ((el.innerText || el.getAttribute('aria-label') || el.className || 'btn') + '').replace(/\s+/g, ' ').trim().slice(0, 18);
+                }
+            }
+        }
+    } catch (e) {}
+    return out;
+}"""
+
+
 LAYOUT_PRESET_JS = r"""async () => {
   const out = {mock: {}, navLeak: [], mobileNavH: null};
   const lum = c => {const m = (c || '').match(/[\d.]+/g).map(Number);
@@ -735,6 +830,76 @@ def evaluate_issues_and_improvements(
     return issues, imps
 
 
+def ui4_pref_warnings(ui4: dict | None) -> list[str]:
+    """261226-UI4PREF: 지우님 4대 UI 취향 WARN(비차단·rc 영향 0 — issues 아님, improvements 만)."""
+    out: list[str] = []
+    if not isinstance(ui4, dict):
+        return out
+    if ui4.get("traffic", 0) > 0:
+        out.append(f"[WARN ui4_traffic_light] 신호등 표시 {ui4['traffic']}곳 ({ui4.get('trafficSample', '')}) — 🟢🟡🔴 대신 글자 배지(.ui4-status)")
+    if ui4.get("source", 0) > 0:
+        out.append(f"[WARN ui4_source_text] 출처 문구 {ui4['source']}곳 ({ui4.get('sourceSample', '')}) — '출처: …' 대신 정보 버튼(.ui4-info-btn)")
+    if ui4.get("gearOnPhoto", 0) > 0:
+        out.append(f"[WARN ui4_gear_over_photo] 사진 위 설정버튼 {ui4['gearOnPhoto']}곳 ({ui4.get('gearSample', '')}) — 사진 아래 .ui4-photo-actions 로")
+    if ui4.get("blackBtn", 0) > 0:
+        out.append(f"[WARN ui4_black_button] 검정 버튼 톤 {ui4['blackBtn']}곳 ({ui4.get('blackSample', '')}) — 소프트 잉크 버튼(.ui4-btn/.ui4-btn-soft)")
+    return out
+
+
+def ui4_auto_defect_tickets(scan_out: dict) -> list[str]:
+    """261226-137: 4대 UI 취향(ui4_*) 위반이 있는 라우트마다 결함 티켓을 자동 발행한다(중복 방지).
+    되돌리기: UI4_AUTO_TICKET_V1=0. 반환: 발행/건너뜀 결과 한 줄 목록."""
+    import subprocess
+    if os.environ.get("UI4_AUTO_TICKET_V1", "1") == "0":
+        return []
+    qroot = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
+    qb = Path("/home/fred9303/.hermes/scripts/queue_board.py")
+    existing = ""
+    for sub in ("대기", "진행중"):
+        for p in (qroot / sub).rglob("*.md"):
+            try:
+                existing += p.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                pass
+    out: list[str] = []
+    label = {"traffic": "신호등", "source": "출처 문구", "gearOnPhoto": "사진 위 설정버튼", "blackBtn": "검정 버튼 톤"}
+    for route, rinfo in (scan_out.get("routes") or {}).items():
+        ui4 = (rinfo or {}).get("ui4_pref") or {}
+        hit = [k for k in ("traffic", "source", "gearOnPhoto", "blackBtn") if (ui4.get(k) or 0) > 0]
+        if not hit:
+            continue
+        marker = "ui4defect:%s" % route
+        if marker in existing:
+            out.append("SKIP(이미 있음) " + route)
+            continue
+        parts = ", ".join("%s %d곳" % (label[k], ui4[k]) for k in hit)
+        title = "[4대 UI 취향] %s %s 제거 (%s)" % (route, "·".join(label[k] for k in hit), parts)
+        content = (
+            "261226-137 자동 발행 · %s\n"
+            "라우트 %s 에서 지우님 4대 UI 취향 위반을 찾았다 — %s\n"
+            "- 신호등 %s곳 (%s)\n- 출처 문구 %s곳 (%s)\n- 사진 위 설정버튼 %s곳 (%s)\n- 검정 버튼 톤 %s곳 (%s)\n"
+            "공용 부품: .ui4-status / .ui4-info-btn / .ui4-photo-actions / .ui4-btn·.ui4-btn-soft (shared/modules/ui4_pref.css)\n"
+            "되돌리기: UI4_PREF_V1=0\n"
+        ) % (
+            marker, route, parts,
+            ui4.get("traffic", 0), ui4.get("trafficSample", ""),
+            ui4.get("source", 0), ui4.get("sourceSample", ""),
+            ui4.get("gearOnPhoto", 0), ui4.get("gearSample", ""),
+            ui4.get("blackBtn", 0), ui4.get("blackSample", ""),
+        )
+        cmd = [sys.executable, str(qb), "--no-event", "add", "--title", title, "--owner", "any",
+               "--priority", os.environ.get("UI4_TICKET_PRIORITY", "P1"), "--content", content, "--source", "ui_dynamic_gate --ui4-tickets",
+               "--size", "중간", "--intent-type", "bugfix", "--recipe", "custom",
+               "--dod", "ui_dynamic_gate.py %s 재검사에서 ui4_* WARN 0건" % route,
+               "--verify-cmd", "python3 -m py_compile /home/fred9303/.hermes/scripts/ui_dynamic_gate.py"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=int(os.environ.get("UI4_TICKET_TIMEOUT", "120") or 120))
+            out.append(("ISSUED " if r.returncode == 0 else "FAIL ") + route + " :: " + ((r.stdout or "") + (r.stderr or "")).strip()[:200])
+        except Exception as e:  # noqa: BLE001
+            out.append("ERROR " + route + " :: " + str(e)[:120])
+    return out
+
+
 def _attach_error_listeners(page, errs: list[str], api_errs: list[str] | None = None) -> None:
     page.on("pageerror", lambda e: errs.append(f"pageerror:{str(e)[:100]}"))
     page.on("console", lambda msg: errs.append(f"console.error:{msg.text[:100]}") if msg.type == "error" else None)
@@ -807,7 +972,7 @@ def canary_self_test(browser) -> bool:
 
 def _compute_scan_hash(routes: list[str]) -> str:
     h = hashlib.sha256()
-    h.update(f"routes={','.join(routes)}|probe20={int(UI_PROBE20_V1)}".encode("utf-8"))
+    h.update(f"routes={','.join(routes)}|probe20={int(UI_PROBE20_V1)}|ui4={int(UI4_PREF_V1)}".encode("utf-8"))
     self_path = Path(__file__).resolve()
     try:
         st = self_path.stat()
@@ -902,6 +1067,7 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                         resp = page.goto(f"http://127.0.0.1:8082{route}", wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
                         page.wait_for_timeout(500)
                         data = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, route in PUBLIC_ROUTES, WEIRD_SCREEN_WORDS, UI_PROBE20_V1])
+                        ui4_probe = page.evaluate(UI4_PREF_JS) if UI4_PREF_V1 else None
                         layout_issues: list[str] = []
                         if route in ("/", "/design_studio.html"):
                             try:
@@ -923,12 +1089,15 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                             leaked_sheets=leaked_sheets,
                             layout_issues=layout_issues,
                         )
+                        if UI4_PREF_V1:
+                            imps.extend(ui4_pref_warnings(ui4_probe))
                         results[route] = {
                             "http": resp.status if resp else 0,
                             "ext_http": ext.get("http"),
                             "js_errors": errs[:5],
                             "issues": issues,
                             "improvements": imps,
+                            "ui4_pref": ui4_probe or {},
                         }
                     except Exception as e:
                         results[route] = {"http": 0, "ext_http": ext.get("http"), "issues": [f"접속실패({str(e)[:60]})"], "improvements": []}
@@ -953,6 +1122,11 @@ if __name__ == "__main__":
     canary_only = "--canary-only" in sys.argv
     routes = [a for a in sys.argv[1:] if not a.startswith("--")] or ["/", "/music", "/shift", "/study", "/invest", "/watch"]
     out = run_scan(routes, canary_only=canary_only)
+    if "--ui4-tickets" in sys.argv and UI4_PREF_V1:
+        try:
+            out["ui4_tickets"] = ui4_auto_defect_tickets(out)
+        except Exception as _e:  # noqa: BLE001
+            out["ui4_tickets"] = ["ERROR:" + str(_e)[:160]]
     print(json.dumps(out, ensure_ascii=False, indent=2))
     total_issues = sum(len(v["issues"]) for v in out["routes"].values())
     sys.exit(0 if (out["canary_ok"] and out.get("layout_canary_ok", True) and total_issues == 0) else 1)

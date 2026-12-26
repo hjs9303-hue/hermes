@@ -57,8 +57,8 @@ def load_state(path):
         if isinstance(st, dict):
             st.setdefault("tickets", {})
             return st
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return {"last_scan_at": 0, "tickets": {}}
 
 
@@ -161,8 +161,8 @@ class Sender:
         try:
             with open(TOKEN_FILE, encoding="utf-8") as fh:
                 token = fh.read().strip()
-        except OSError:
-            pass
+        except OSError as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         data = json.dumps({"source": SOURCE, "to": to, "summary": summary,
                            "level": "next"}, ensure_ascii=False).encode()
         headers = {"Content-Type": "application/json"}
@@ -345,8 +345,8 @@ def main():
             os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
             with open(LOG_FILE, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(result, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+        except OSError as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     print(json.dumps(result, ensure_ascii=False))
     return 0

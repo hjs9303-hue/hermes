@@ -118,7 +118,8 @@ TEAMS = {
     "nvidia_team": {
         "label": "엔비디아팀", "size": 10,
         "key_names": [f"NVIDIA_API_KEY_{i}" for i in range(1, 11)],
-        "url": "https://integrate.api.nvidia.com/v1/chat/completions",
+        "url": "http://127.0.0.1:18081/v1/chat/completions",
+        "endpoint": "nvidia",
         "model": os.environ.get("FREE_NVIDIA_MODEL",
                                 "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         "max_tokens": NVIDIA_SHORT_MAX_TOKENS,
@@ -127,7 +128,8 @@ TEAMS = {
     "openrouter_team": {
         "label": "오픈라우터팀", "size": 6,
         "key_names": ["OPENROUTER_API_KEY"] + [f"OPENROUTER_API_KEY_{i}" for i in range(1, 6)],
-        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "url": "http://127.0.0.1:18081/v1/chat/completions",
+        "endpoint": "openrouter",
         "model": os.environ.get("FREE_OPENROUTER_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
         "max_tokens": OPENROUTER_MAX_TOKENS, "kind": "짧은 요약·분류",
     },
@@ -682,47 +684,44 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
                         "task_kind": task_kind, "text": _rr.strip()[:4000], "via": "free_round_robin"}
         except Exception:
             pass
+    # 261226-P1-LLM-PROXY-UNIFY-4: 외부 LLM API 직통 호출 폐지 → free_llm_helper 단일 경유
+    #   서킷브레이커·실패 레인 격리·모델 격리를 helper 와 공유한다(직통 url 호출 0건).
+    _eid = cfg.get("endpoint") or ("nvidia" if team == "nvidia_team" else "openrouter")
     for attempt in range(2):
-        payload = json.dumps({
-            "model": cfg["model"],
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": mt, "temperature": 0.2,
-        }).encode()
-        req = urllib.request.Request(cfg["url"], data=payload, method="POST", headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {key}",
-            "User-Agent": "jiwoo-free-team-prework/1.0",
-            "x-hermes-agent": "free_team_prework",
-        })
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
-            if NEMO_SAFE_PARSE_V1:
-                parsed = parse_nemotron_reply(data)
-                text, parse_error = parsed["text"], parsed["error"]
-                length_cut = parse_error == "length_cut"
-            else:
-                choice = (data.get("choices") or [{}])[0] or {}
-                msg = choice.get("message") or {}
-                text = msg.get("content") or ""
-                length_cut = (not text.strip()) and (
-                    choice.get("finish_reason") == "length" or bool(msg.get("reasoning_content")))
-                parse_error = "length_cut" if length_cut else ("" if text.strip() else "empty")
-            # 빈 응답은 ok 금지. 길이 초과면 max_tokens=3500으로 1회만 재시도한다.
-            if length_cut and attempt == 0 and mt < NEMO_RETRY_MAX_TOKENS:
-                mt = NEMO_RETRY_MAX_TOKENS
-                continue
-            cap = 4000 if mt > NVIDIA_SHORT_MAX_TOKENS else 1200
-            return {"team": team, "lane": idx, "pid": pid, "ok": bool(text.strip()),
-                    "status": 200, "sec": round(time.time() - t0, 2), "max_tokens": mt,
-                    "error": parse_error,
-                    "task_kind": task_kind, "text": text.strip()[:cap]}
-        except urllib.error.HTTPError as e:
-            return {"team": team, "lane": idx, "pid": pid, "ok": False,
-                    "status": e.code, "sec": round(time.time() - t0, 2), "text": ""}
+            import free_llm_helper as _flh
+            _res = _flh._call_endpoint(
+                _eid, [{"role": "user", "content": prompt}], model=cfg["model"],
+                max_tokens=mt, timeout=60, temperature=0.2)
         except Exception:
+            _res = {"ok": False, "text": "", "status": 0, "error": "free_llm_helper_exc"}
+        if not _res.get("ok"):
+            try:
+                _st = int(_res.get("status") or 0)
+            except (TypeError, ValueError):
+                _st = 0
             return {"team": team, "lane": idx, "pid": pid, "ok": False,
-                    "status": 0, "sec": round(time.time() - t0, 2), "text": ""}
+                    "status": _st, "sec": round(time.time() - t0, 2), "text": ""}
+        data = {"choices": [{"message": {"content": _res.get("text") or ""}}]}
+        if NEMO_SAFE_PARSE_V1:
+            parsed = parse_nemotron_reply(data)
+            text, parse_error = parsed["text"], parsed["error"]
+            length_cut = parse_error == "length_cut"
+        else:
+            choice = (data.get("choices") or [{}])[0] or {}
+            msg = choice.get("message") or {}
+            text = msg.get("content") or ""
+            length_cut = False
+            parse_error = "" if text.strip() else "empty"
+        # 빈 응답은 ok 금지. 길이 초과면 max_tokens=3500으로 1회만 재시도한다.
+        if length_cut and attempt == 0 and mt < NEMO_RETRY_MAX_TOKENS:
+            mt = NEMO_RETRY_MAX_TOKENS
+            continue
+        cap = 4000 if mt > NVIDIA_SHORT_MAX_TOKENS else 1200
+        return {"team": team, "lane": idx, "pid": pid, "ok": bool(text.strip()),
+                "status": 200, "sec": round(time.time() - t0, 2), "max_tokens": mt,
+                "error": parse_error,
+                "task_kind": task_kind, "text": text.strip()[:cap]}
 
 
 def record_health(h, r):

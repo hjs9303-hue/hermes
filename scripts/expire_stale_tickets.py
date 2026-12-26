@@ -138,18 +138,19 @@ def scan_hold(root: pathlib.Path, days: int, today: date) -> tuple[list, dict]:
         def skip(reason: str) -> None:
             skipped[reason] = skipped.get(reason, 0) + 1
 
-        resume = _resume_day(meta)
         raw_resume = str(meta.get("resume_after") or "").strip()
-        if raw_resume and resume is None:
-            skip("다시 볼 날짜를 읽을 수 없음")
-            continue
-        if resume is not None:
-            if resume > today:
+        if raw_resume:
+            from ticket_bug_scan import parse_resume, resume_due_now
+            parsed = parse_resume(raw_resume)
+            if parsed is None:
+                skip("다시 볼 날짜를 읽을 수 없음")
+                continue
+            if not resume_due_now(raw_resume, datetime.now()):
                 skip("다시 볼 날짜가 아직 안 지남")
                 continue
             targets.append({"file": str(path.relative_to(hold_dir)), "id": str(meta.get("id") or ""),
                             "title": str(meta.get("title") or path.stem)[:80],
-                            "resume_after": resume.isoformat(), "why": "다시 볼 날짜가 지남"})
+                            "resume_after": parsed.date().isoformat(), "why": "다시 볼 날짜가 지남"})
             continue
         last = _mtime_day(path)
         if last is None:

@@ -36,6 +36,10 @@ def connect(path=DB, create=True):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     c = sqlite3.connect(path, timeout=30)
     c.execute("PRAGMA journal_mode=WAL")
+    if os.environ.get("HERMES_SQLITE_TUNE", "1") != "0":  # 261226 133탄 심화2탄 (HERMES_SQLITE_TUNE=0 롤백)
+        c.execute("PRAGMA synchronous=NORMAL")
+        c.execute("PRAGMA busy_timeout=5000")
+        c.execute("PRAGMA cache_size=-4096")
     c.executescript(
         """
         CREATE TABLE IF NOT EXISTS entries(

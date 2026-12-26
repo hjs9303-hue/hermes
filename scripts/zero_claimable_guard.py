@@ -3,14 +3,31 @@
 기존 5분 정리 주기(auto_queue_self_heal.py)에 얹어 돈다. 새 타이머를 만들지 않는다.
 안전 해제 범위: ready만 꺼져 있고 선행이 완료됐거나 재개 시각이 지난 비민감 티켓뿐.
 결정·삭제·비밀번호·구매·키 발급·부모 총괄·차단 사유 있는 건은 절대 건드리지 않는다."""
-import json, re, subprocess, sys, tempfile, time
+import datetime, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
+from zr_modules.noreclaim_hybrid import parse_no_reclaim
 
 BASE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 STATE = Path.home() / ".hermes/state/claimable_zero.json"
 SENS = ("결정", "비밀번호", "삭제", "구매", "결제", "키 발급", "키발급", "보안", "승인")
 ZERO_LIMIT_SEC = 600      # 0건 10분 지속 시 해소 동작
 NOTIFY_EVERY_SEC = 1800   # 총괄 통보 최소 간격
+ALERT_LIMIT_SEC = 900     # 261226-PREVENTIVE: 선점 가능 0건 && 대기>0 15분 지속 → events.jsonl 경보
+EVENTS = Path.home() / ".hermes/state/events.jsonl"
+
+
+def alert_enabled():
+    """ZERO_CLAIMABLE_ALERT_V1=0 이면 15분 지속 경보 끄기(롤백)."""
+    return os.getenv("ZERO_CLAIMABLE_ALERT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def post_event(events_path, ev):
+    p = Path(events_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ev = dict(ev)
+    ev.setdefault("ts", datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
 def meta(head):
     d = {}
@@ -57,6 +74,11 @@ def classify(base, now):
         txt = f.read_text(encoding="utf-8", errors="ignore")
         head, d = txt[:2500], meta(txt[:2500])
         reasons = []
+        nr = d.get("no_reclaim", "")
+        nr_mode = parse_no_reclaim(nr)["mode"] if (os.getenv("C2_LEGACY_NORECLAIM_V1", "1") != "0"
+                 and os.getenv("NO_RECLAIM_NAME_ONLY_V1", "1") != "0"
+                 and os.getenv("NO_RECLAIM_SCOPE_V1", "1") != "0") else None
+        nr_global = nr_mode in ("global", "ambiguous")
         sens_hay = f.name + d.get("title","") + d.get("hold_reason","") + d.get("blocked_reason","")
         if any(k in sens_hay for k in SENS):
             reasons.append("민감")
@@ -72,7 +94,7 @@ def classify(base, now):
                 _legit = (bool(d.get("not_ready_reason", "")) or _deps not in ("", "[]", "none", "null")
                           or d.get("status", "").lower() == "split" or _other
                           or d.get("wait_human", "").lower() in ("1", "true", "yes", "y")
-                          or d.get("no_reclaim", "").lower() not in ("", "0", "false", "no", "n"))
+                          or (nr_global if nr_mode is not None else nr.lower() not in ("", "0", "false", "no", "n")))
             if _legit:
                 reasons.append("ready미달")
         if d.get("decision_owner"):
@@ -82,7 +104,7 @@ def classify(base, now):
             if v and not (k == "gate_reason" and v.startswith("부하 비정상")):
                 reasons.append("차단사유")
                 break
-        if d.get("no_reclaim", "").lower() in ("1", "true", "yes", "y"):
+        if (nr_global if nr_mode is not None else nr.lower() in ("1", "true", "yes", "y")):
             reasons.append("재선점잠금")
         if d.get("wait_human", "").lower() in ("1", "true", "yes", "y"):
             reasons.append("사람답대기")
@@ -108,7 +130,7 @@ def classify(base, now):
                      "dep_done": dep_done, "resume_passed": resume_passed})
     return rows
 
-def sweep(base=BASE, state_path=STATE, now=None, apply=True):
+def sweep(base=BASE, state_path=STATE, now=None, apply=True, events_path=None):
     now = time.time() if now is None else now
     rows = classify(base, now)
     claimable = [r for r in rows if not r["reasons"]]
@@ -121,7 +143,9 @@ def sweep(base=BASE, state_path=STATE, now=None, apply=True):
         state = {}
     fixed, notify_due = [], False
     if claimable:
-        state = {"zero_since": None, "last_notify": state.get("last_notify", 0)}
+        state = {"zero_since": None, "last_notify": state.get("last_notify", 0),
+                 "alert_zero_since": state.get("alert_zero_since"),
+                 "alert_fired": state.get("alert_fired", False)}
     else:
         since = state.get("zero_since") or now
         state["zero_since"] = since
@@ -144,11 +168,54 @@ def sweep(base=BASE, state_path=STATE, now=None, apply=True):
             if not claimable and now - float(state.get("last_notify") or 0) >= NOTIFY_EVERY_SEC:
                 notify_due = True
                 state["last_notify"] = now
+    # 261226-PREVENTIVE: 선점 가능 0건 && 대기>0 15분 지속 → events.jsonl 경보
+    #  에피소드당 1회만(중복 억제), ready>0/대기0 이 되면 자동 해제(1-way valve 아님). ZERO_CLAIMABLE_ALERT_V1=0 롤백.
+    alert = {"enabled": alert_enabled(), "fired": False, "cleared": False, "duration_sec": 0,
+             "alerted": False}
+    if alert["enabled"]:
+        ep = Path(events_path) if events_path else EVENTS
+        if rows and not claimable:
+            since_a = state.get("alert_zero_since") or now
+            state["alert_zero_since"] = since_a
+            dur = max(0.0, now - float(since_a))
+            alert["duration_sec"] = int(dur)
+            if dur >= ALERT_LIMIT_SEC and not state.get("alert_fired"):
+                post_event(ep, {
+                    "status": "alert", "kind": "claimable_zero_15m", "source": "supervisor_0token",
+                    "task": "선점 가능 0건 %d분 지속 (대기 %d건)" % (int(dur // 60), len(rows)),
+                    "summary": "선점 가능(ready:true) 티켓이 %d분째 0건입니다. 대기 %d건 원인 %s."
+                               % (int(dur // 60), len(rows), dict(counts)),
+                    "waiting": len(rows), "claimable": 0, "reasons": dict(counts),
+                    "zero_since": since_a, "threshold_sec": ALERT_LIMIT_SEC,
+                })
+                state["alert_fired"] = True
+                state["alert_fired_at"] = now
+                alert["fired"] = True
+            alert["alerted"] = bool(state.get("alert_fired"))
+        else:
+            if state.get("alert_fired"):
+                post_event(ep, {
+                    "status": "ok", "kind": "claimable_zero_15m_cleared", "source": "supervisor_0token",
+                    "task": "선점 가능 복구 — 경보 자동 해제",
+                    "summary": "선점 가능 %d건(대기 %d건)으로 돌아와 경보를 해제했습니다."
+                               % (len(claimable), len(rows)),
+                    "waiting": len(rows), "claimable": len(claimable),
+                })
+                alert["cleared"] = True
+            state["alert_zero_since"] = None
+            state["alert_fired"] = False
+            state.pop("alert_fired_at", None)
+            alert["alerted"] = False
+    else:
+        # ENV=0 롤백: 경보 상태·이벤트 흔적 남기지 않음
+        state.pop("alert_zero_since", None)
+        state.pop("alert_fired", None)
+        state.pop("alert_fired_at", None)
     Path(state_path).parent.mkdir(parents=True, exist_ok=True)
     Path(state_path).write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     return {"waiting": len(rows), "claimable": len(claimable), "reasons": dict(counts),
             "fixed": fixed, "decision": [r["id"] for r in rows if "결정대기" in r["reasons"]],
-            "zero_since": state.get("zero_since"), "notify_due": notify_due}
+            "zero_since": state.get("zero_since"), "notify_due": notify_due, "alert": alert}
 
 def self_test():
     with tempfile.TemporaryDirectory() as td:
@@ -168,6 +235,58 @@ def self_test():
         r2 = sweep(base, st, now=now + 60, apply=True)
         assert r2["zero_since"] is None and r2["fixed"] == [], r2
         print("SELF_TEST_OK fixed=T1 claimable=1 decision=T2 sensitive_untouched=1 reset=1")
+
+    # 261226-PREVENTIVE: 선점 가능 0건 15분 경보 — 음성·양성·중복억제·자동해제·재발화·ENV=0 롤백
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "대기").mkdir(); (base / "완료").mkdir()
+        tpath = base / "대기" / "T9.md"
+        tpath.write_text("---\nid: \"T9\"\nready: \"true\"\ndecision_owner: \"pickle_2\"\ntitle: \"결정대기\"\n---\n본문", encoding="utf-8")
+        st = base / "state.json"
+        ev = base / "events.jsonl"
+        now = time.time()
+
+        def _lines():
+            if not ev.exists():
+                return []
+            return [json.loads(x) for x in ev.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+        # 음성: 14분(<15분) 은 조용
+        st.write_text(json.dumps({"zero_since": None, "last_notify": now, "alert_zero_since": now - 840}),
+                      encoding="utf-8")
+        r = sweep(base, st, now=now, apply=True, events_path=ev)
+        assert r["alert"]["fired"] is False and r["alert"]["duration_sec"] == 840 and _lines() == [], r
+        # 양성: 15분 경과 → events.jsonl 경보 1건
+        r = sweep(base, st, now=now + 61, apply=True, events_path=ev)
+        assert r["alert"]["fired"] is True and len(_lines()) == 1, r
+        assert _lines()[0]["kind"] == "claimable_zero_15m" and _lines()[0]["status"] == "alert", _lines()
+        assert _lines()[0]["waiting"] == 1 and _lines()[0]["claimable"] == 0, _lines()
+        # 중복 억제: 다음 틱에도 추가 경보 없음
+        r = sweep(base, st, now=now + 361, apply=True, events_path=ev)
+        assert r["alert"]["fired"] is False and r["alert"]["alerted"] is True and len(_lines()) == 1, r
+        # 자동 해제: 선점 가능 티켓 등장 → 해제 이벤트 1건 + 래치 리셋
+        tpath.write_text("---\nid: \"T9\"\nready: \"true\"\ntitle: \"선점가능\"\n---\n본문", encoding="utf-8")
+        r = sweep(base, st, now=now + 421, apply=True, events_path=ev)
+        evs = _lines()
+        assert r["claimable"] == 1 and r["alert"]["cleared"] is True and len(evs) == 2, r
+        assert evs[-1]["kind"] == "claimable_zero_15m_cleared" and evs[-1]["status"] == "ok", evs
+        # 1-way valve 아님: 다시 0건이 15분 지속되면 또 발화
+        tpath.write_text("---\nid: \"T9\"\nready: \"true\"\ndecision_owner: \"pickle_2\"\ntitle: \"결정대기\"\n---\n본문", encoding="utf-8")
+        r = sweep(base, st, now=now + 500, apply=True, events_path=ev)
+        assert r["alert"]["fired"] is False, r
+        r = sweep(base, st, now=now + 500 + ALERT_LIMIT_SEC, apply=True, events_path=ev)
+        assert r["alert"]["fired"] is True and len(_lines()) == 3, r
+        # ENV=0 롤백: 경보 0건, 상태 키 제거
+        os.environ["ZERO_CLAIMABLE_ALERT_V1"] = "0"
+        try:
+            r = sweep(base, st, now=now + 2000, apply=True, events_path=ev)
+            assert r["alert"]["enabled"] is False and r["alert"]["fired"] is False, r
+            assert len(_lines()) == 3, _lines()
+            stj = json.loads(st.read_text(encoding="utf-8"))
+            assert "alert_fired" not in stj and "alert_zero_since" not in stj, stj
+        finally:
+            os.environ.pop("ZERO_CLAIMABLE_ALERT_V1", None)
+        print("ALERT_SELF_TEST_OK negative=silent positive=fired dedupe=1 autoclear=cleared rearm=fired rollback=silent")
 
 USAGE = "사용법: zero_claimable_guard.py [--self-test]  (무인자=잡을 수 있는 일 0건 점검·안전 잠금 해제)"
 

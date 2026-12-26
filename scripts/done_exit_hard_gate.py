@@ -38,6 +38,47 @@ UI_GATE_BASELINE_DEFAULT = Path("/home/fred9303/.hermes/state/ui_gate_baseline.j
 COMPLAINT_MANDATE_TEAMS = ("keyring", "muse", "pickle", "gemini_auto")
 STUDY_1493_BAN_KEYWORDS = ("산안산기", "산업안전", "산업안전산업기사", "건설안전", "위험물", "플랜")
 APP_ISOLATION_ROUTES = ("/watch", "/study.html", "/invest.html", "/music.html", "/shift.html")
+# 건강앱검사-1: 앱 파일 -> 실제 화면 주소. /health는 상태 JSON, /growth는 404라
+# .html 주소로 검사해야 한다(2026-12-26 실측: /health 315B JSON·/growth 404·둘 다 .html 200).
+UI_ROUTE_MAP = {
+    "music": "/music", "shift": "/shift", "study": "/study", "invest": "/invest",
+    "watch": "/watch", "health": "/health.html", "growth": "/growth.html",
+    "brief": "/brief", "collab": "/collab.html", "invest_library": "/invest_library.html",
+}
+# 화면이 아닌 주소(상태 JSON·없는 주소)로 되돌아가면 자기시험이 실패한다.
+UI_ROUTE_MAP_FORBIDDEN = {"/health", "/growth"}
+
+_UI_ROUTE_DIR_MAP = (
+    ("invest_library_src", "/invest_library.html"),
+    ("invest_src", "/invest"),
+    ("study_src", "/study"),
+    ("music_src", "/music"),
+    ("shift_src", "/shift"),
+)
+
+
+def _route_for_file(fp) -> str:
+    """261226 kr2: 파일 하나 → 소속 화면 라우트 하나(없으면 '').
+
+    옛 방식은 `k in s` 부분문자열 매칭이라 invest_src/modules/43-study-match.js 가
+    /study 와 /invest 두 라우트에 동시 매칭됐고, 매칭 0 이면 홈('/') 폴백으로
+    공용 css/js 변경이 홈 결함에 걸렸다. 디렉터리 → 파일명 완전일치 → 최장 키 하나 순.
+    """
+    s = str(fp).replace("\\", "/").lower()
+    for d, rt in _UI_ROUTE_DIR_MAP:
+        if ("/" + d + "/") in s or s.startswith(d + "/"):
+            return rt
+    bn = Path(s).name
+    stem = bn[:-5] if bn.endswith(".html") else bn
+    if stem in UI_ROUTE_MAP:
+        return UI_ROUTE_MAP[stem]
+    if bn in UI_ROUTE_MAP:
+        return UI_ROUTE_MAP[bn]
+    keys = [k for k in UI_ROUTE_MAP if k in s]
+    if keys:
+        return UI_ROUTE_MAP[max(keys, key=len)]
+    return ""
+
 ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 CONTAMINATION_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("산안산기", re.compile(r"산안산기")),
@@ -667,6 +708,52 @@ def _resolve_files(raw_list: list[str]) -> list[Path]:
     return out
 
 
+def _ui_files_changed_in_claim(files, meta):
+    """261226-오탐수리: 이번 선점(claimed_at) 뒤에 실제로 바뀐 UI 파일만 돌려준다.
+
+    티켓 머리말의 files/target_file 에 옛 UI 파일이 남아 있기만 해도
+    UI_BEHAVIOR_GATE / ui_dynamic_gate 가 무변경 티켓을 반려하던 오탐(불만함 10건)을 막는다.
+    claimed_at 이 없거나 파싱 실패면 기존대로 전체를 돌려준다(안전).
+    """
+    ca = str((meta or {}).get("claimed_at") or "").strip()
+    if not ca:
+        return list(files)
+    try:
+        from datetime import datetime as _dt
+        t = _dt.fromisoformat(ca).timestamp()
+    except Exception:
+        return list(files)
+    out = []
+    for fp in files:
+        try:
+            if fp.exists() and fp.stat().st_mtime >= t - 2:
+                out.append(fp)
+        except OSError:
+            pass
+    return out
+
+
+def _ui_ratchet_scope_files(files, meta, args_changed=""):
+    """UI_RATCHET / 화면 검사 범위 필터 (롤백: UI_RATCHET_SCOPE_V1=0).
+
+    화면 파일(.html/.css/.js) 중 ① changed_files(인자·머리말)에 있거나 ② 이번 선점 뒤
+    실제 mtime 이 바뀐 파일만 UI 검사 대상으로 돌려준다. 화면 파일을 건드리지 않은
+    티켓은 [] → 옛 target_file 잔재만으로 UI_RATCHET 반송되지 않는다.
+    UI_RATCHET_SCOPE_V1=0 이면 기존(_ui_files_changed_in_claim) 그대로.
+    """
+    if not _flag_enabled("UI_RATCHET_SCOPE_V1"):
+        return _ui_files_changed_in_claim(files, meta)
+    screen = [fp for fp in files if fp.suffix.lower() in (".html", ".css", ".js")]
+    if not screen:
+        return []
+    raw_changed = str(args_changed or (meta or {}).get("changed_files") or "").strip()
+    if raw_changed:
+        cset = {str(p) for p in _resolve_files([raw_changed])}
+        if cset:
+            return [fp for fp in screen if str(fp) in cset]
+    return _ui_files_changed_in_claim(screen, meta)
+
+
 def _is_app_file(p: Path) -> bool:
     sp = str(p)
     if p.suffix.lower() in (".html", ".js", ".css"):
@@ -963,44 +1050,179 @@ def check_ui_behavior_numbers(text: str) -> tuple[bool, list[str]]:
     return (not errs), errs
 
 
-# ---------- 261224-GATE-REPORT1: 보고서 존재 확인만으로 완료되는 길 차단 ----------
+# ---------- 261224-GATE-REPORT1 / 261226-GATE-REPORT2: 보고서 존재 확인만으로 완료되는 길 차단 ----------
 REPORT_ONLY_EXT = (".md", ".txt", ".rst", ".csv", ".json")
+SCREEN_ONLY_EXT = (".html", ".htm", ".css", ".js")
+STATE_DB_EXT = (".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm")
 _REPORT_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*(?:건|개|줄|%|점|명|회|바이트|bytes|ms|초|통과|실패)")
+_COMPLETION_RECORD_LINE_RE = re.compile(
+    r"^\s*[-*]\s*(?:결과|확인\s*방법|검증|다시\s*쓸\s*것|실패\s*모양|증거\s*자리)\s*[:：]")
+_AUTOFILL_MARKERS = ("〔자동 채움〕", "[자동 채움]", "(자동 기록")
+_FUNC_EXISTENCE_ONLY_RE = re.compile(
+    r"(?:함수\s*(?:존재|있음|확인|정의|구현|호출)|허브\s*함수\s*(?:호출|존재|확인)|호출\s*(?:확인|됨|완료)|def\s+[A-Za-z_]\w*)"
+)
+
+
+def _is_autofill_line(text: str) -> bool:
+    s = str(text or "")
+    return any(m in s for m in _AUTOFILL_MARKERS)
+
+
+def _completion_record_text(meta, args, ticket_path=None) -> str:
+    """완료 기록(요약·메모·진행 기록의 완료 줄)만 모은다 (261226-GATE-REPORT2).
+
+    티켓 본문 전체를 보면 DoD·템플릿·남의 기록에 있는 숫자까지 세어
+    보고서만 있는 완료가 늘 통과했다. 완료 시점에 쓰는 기록 줄만 본다.
+    261224-5YR-WHY1: 〔자동 채움〕/[자동 채움]/(자동 기록 줄은 증거에서 제외한다.
+    """
+    parts = [
+        str(getattr(args, "summary", "") or ""),
+        str(getattr(args, "note", "") or ""),
+        str((meta or {}).get("summary") or ""),
+        str((meta or {}).get("ui_behavior") or ""),
+    ]
+    if ticket_path and Path(ticket_path).exists():
+        try:
+            lines = Path(ticket_path).read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            lines = []
+        parts.extend(ln for ln in lines if _COMPLETION_RECORD_LINE_RE.match(ln) and not _is_autofill_line(ln))
+    cleaned = []
+    for p in parts:
+        for ln in str(p).splitlines():
+            if not _is_autofill_line(ln):
+                cleaned.append(ln)
+    return "\n".join(cleaned)
+
+
+def _actually_modified_in_claim(fp, meta, args=None) -> bool:
+    """이번 선점(claimed_at) 뒤에 실제로 바뀐 파일인가. changed_files 로 지목되면 인정."""
+    raw_changed = str(getattr(args, "changed_files", "") or (meta or {}).get("changed_files") or "").strip()
+    if raw_changed:
+        try:
+            for cp in _resolve_files([raw_changed]):
+                if Path(cp).resolve() == Path(fp).resolve():
+                    return True
+        except Exception:
+            pass
+    ca = str((meta or {}).get("claimed_at") or "").strip()
+    if not ca:
+        return True  # 선점 시각이 없으면 기존처럼 존재만으로 인정(안전)
+    try:
+        t = datetime.fromisoformat(ca).timestamp()
+    except Exception:
+        return True
+    try:
+        return fp.exists() and fp.stat().st_mtime >= t - 2
+    except OSError:
+        return False
 
 
 def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[bool, list[str]]:
-    """보고서 파일 존재 확인만 있는 완료를 입구에서 막는다(261224-GATE-REPORT1).
+    """보고서 파일 존재 확인만 있는 완료를 입구에서 막는다 (261224-GATE-REPORT1 → 261226-GATE-REPORT2 강화).
 
-    통과 조건: (a) 보고서가 아닌 실제 수정 파일이 있거나 (b) verify_cmd 가 있거나
-    (c) 티켓 본문/요약에 검사 결과 숫자가 적혀 있으면 통과.
+    통과 조건(보고서 파일이 files 에 있을 때):
+      (a) 이번 선점 뒤 실제로 바뀐 수정 파일(보고서 확장자 아님)이 있거나
+      (b) 완료 기록에 검사 결과 숫자가 있고 verify_cmd 가 있거나
+      (c) 화면 일(.html/.js/.css 실제 수정)이면 완료 기록에 화면 확인 숫자(눌림 X/Y·콘솔 N·넘침 N).
+    보고서 파일 존재·비어 있지 않음만으로는 거절. 티켓 본문 전체의 숫자는 세지 않는다.
     """
     meta = meta or {}
     report_files = [fp for fp in files if fp.exists() and fp.suffix.lower() in REPORT_ONLY_EXT]
-    code_files = [fp for fp in files if fp.exists() and fp.suffix.lower() not in REPORT_ONLY_EXT]
-    if code_files:
-        return True, []
-    if not report_files:
-        return True, []
+    code_files = [
+        fp for fp in files
+        if fp.exists() and fp.suffix.lower() not in REPORT_ONLY_EXT
+        and fp.suffix.lower() not in STATE_DB_EXT and fp.name != "queue.db"
+    ]
+    screen_files = [fp for fp in code_files if fp.suffix.lower() in SCREEN_ONLY_EXT]
+    modified_code = [fp for fp in code_files if _actually_modified_in_claim(fp, meta, args)]
+    modified_screen = [fp for fp in screen_files if _actually_modified_in_claim(fp, meta, args)]
+    rec_text = _completion_record_text(meta, args, ticket_path)
+    has_number = bool(_REPORT_NUMBER_RE.search(rec_text))
     vcmd = str(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "").strip()
-    has_vcmd = bool(vcmd) and vcmd.lower() not in ("none", "\uc5c6\uc74c", "-")
-    parts = [str(getattr(args, "summary", "") or ""), str(getattr(args, "note", "") or ""),
-             str(meta.get("summary") or "")]
-    if ticket_path and Path(ticket_path).exists():
-        try:
-            parts.append(Path(ticket_path).read_text(encoding="utf-8", errors="ignore"))
-        except OSError:
-            pass
-    has_number = bool(_REPORT_NUMBER_RE.search("\n".join(parts)))
+    has_vcmd = bool(vcmd) and vcmd.lower() not in ("none", "없음", "-")
+
+    if not report_files:
+        # 보고서가 없는 일반 코드 티켓: 화면 수정이면 화면 확인 숫자만 확인(기존 UI_BEHAVIOR 게이트와 같은 기준)
+        if modified_screen:
+            ui_ok, ui_errs = check_ui_behavior_numbers(rec_text)
+            if not ui_ok:
+                return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V2] 화면 일인데 화면 확인 숫자가 없습니다 ("
+                               + "; ".join(ui_errs[:3]) + ") — " + ", ".join(fp.name for fp in modified_screen[:3])]
+        return True, []
+
+    if modified_screen:
+        ui_ok, ui_errs = check_ui_behavior_numbers(rec_text)
+        if not ui_ok:
+            return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V2] 화면 일인데 화면 확인 숫자가 없습니다 ("
+                           + "; ".join(ui_errs[:3]) + ") — " + ", ".join(fp.name for fp in modified_screen[:3])]
+        return True, []
+    if modified_code:
+        return True, []
     if has_vcmd and has_number:
         return True, []
     why = []
+    if not modified_code:
+        why.append("이번 선점 뒤 바뀐 수정 파일 없음")
     if not has_vcmd:
         why.append("verify_cmd 없음")
     if not has_number:
-        why.append("검사 결과 숫자 없음")
-    return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V1] 보고서 파일 존재만으로는 완료할 수 없습니다 ("
+        why.append("완료 기록에 검사 결과 숫자 없음")
+    return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V2] 보고서 파일 존재만으로는 완료할 수 없습니다 ("
                    + ", ".join(why) + ") — 실제 수정 파일·verify_cmd·결과 숫자가 필요합니다: "
                    + ", ".join(fp.name for fp in report_files[:3])]
+
+
+def check_evidence_source_gate(files, meta, args, ticket_path=None) -> tuple[bool, list[str]]:
+    """261224-5YR-WHY1: 자동 채움 표시, queue.db만 바뀐 기록, 함수 존재/호출 언급만의 완료를 입구에서 차단."""
+    meta = meta or {}
+    rec_text = _completion_record_text(meta, args, ticket_path)
+    has_number = bool(_REPORT_NUMBER_RE.search(rec_text))
+    vcmd = str(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "").strip()
+    has_vcmd = bool(vcmd) and vcmd.lower() not in ("none", "없음", "-")
+
+    # 1) 자동 채움 표시(five_autofilled / 〔자동 채움〕)만 있고 실증거 숫자가 없으면 차단
+    five_auto = str(meta.get("five_autofilled") or "").strip()
+    raw_lines = []
+    for p in (
+        str(getattr(args, "summary", "") or ""),
+        str(getattr(args, "note", "") or ""),
+        str(meta.get("summary") or ""),
+    ):
+        raw_lines.extend(ln for ln in p.splitlines() if ln.strip())
+    if ticket_path and Path(ticket_path).exists():
+        try:
+            tlines = Path(ticket_path).read_text(encoding="utf-8", errors="ignore").splitlines()
+            raw_lines.extend(ln for ln in tlines if _COMPLETION_RECORD_LINE_RE.match(ln))
+        except OSError:
+            pass
+    has_autofill_marker = bool(five_auto) or any(_is_autofill_line(ln) for ln in raw_lines)
+    if has_autofill_marker and not has_number:
+        return False, [
+            "[GATE1 차단 · EVIDENCE_SOURCE_GATE] 자동 채움 표시(five_autofilled/〔자동 채움〕)만으로는 완료할 수 없습니다"
+            " — 일꾼이 직접 쓴 티켓 항목별 결과 숫자(건/개/%/통과 등)가 필요합니다"
+        ]
+
+    # 2) queue.db(상태 DB) 변경만 있고 실제 코드 수정·verify_cmd·결과 숫자가 없으면 차단
+    non_report = [fp for fp in files if fp.exists() and fp.suffix.lower() not in REPORT_ONLY_EXT]
+    db_only = [fp for fp in non_report if fp.suffix.lower() in STATE_DB_EXT or fp.name == "queue.db"]
+    real_code = [fp for fp in non_report if fp not in db_only]
+    modified_real_code = [fp for fp in real_code if _actually_modified_in_claim(fp, meta, args)]
+    if db_only and not modified_real_code and not (has_vcmd and has_number):
+        return False, [
+            "[GATE1 차단 · EVIDENCE_SOURCE_GATE] queue.db(상태 DB) 변경만으로는 완료할 수 없습니다"
+            " — 실제 코드 수정·verify_cmd·결과 숫자가 필요합니다: "
+            + ", ".join(fp.name for fp in db_only[:3])
+        ]
+
+    # 3) 함수 존재·허브 함수 호출 언급만 있고 결과 숫자가 없으면 차단
+    if rec_text.strip() and _FUNC_EXISTENCE_ONLY_RE.search(rec_text) and not has_number:
+        return False, [
+            "[GATE1 차단 · EVIDENCE_SOURCE_GATE] 함수 존재·허브 함수 호출 언급만으로는 완료할 수 없습니다"
+            " — 티켓 항목별 결과 숫자(건/개/%/통과 등)가 필요합니다"
+        ]
+
+    return True, []
 
 
 
@@ -1107,6 +1329,26 @@ def run_immunity_selftest():
                 os.environ.pop("ERROR_IMMUNITY_JSON", None)
             else:
                 os.environ["ERROR_IMMUNITY_JSON"] = old
+
+
+def _normalize_vcmd(raw: str) -> str:
+    """verify_cmd 앞뒤 감싼 따옴표와 깨진 이스케이프(\")를 정규화한다."""
+    s = str(raw or "").strip()
+    while len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        s = s[1:-1].strip()
+    if '\\"' in s and '"' not in s.replace('\\"', ''):
+        s = s.replace('\\"', '"')
+    return s
+
+
+def _format_vcmd_fail(vcmd: str, rc: int, out: str) -> str:
+    """verify_cmd 실패 시 빈 출력에도 명령과 다음 행동을 알려 주는 메시지를 만든다."""
+    detail = str(out or "").strip()[:200] or "(출력 없음)"
+    if rc == 127 or vcmd.lstrip().startswith(("-", "*")):
+        next_act = "티켓의 verify_cmd 가 실행 가능한 셸 명령인지 확인·수정하세요"
+    else:
+        next_act = "명령을 직접 실행해 실패 원인을 고치거나 티켓 verify_cmd 를 확인하세요"
+    return f"[GATE1 차단] verify_cmd 실패(rc={rc}): {detail} | cmd={vcmd[:120]} — {next_act}"
 
 
 def check_exit_hard_gate(
@@ -1251,7 +1493,7 @@ def check_exit_hard_gate(
             _record_gate_event("http_8082", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
 
     # 티켓 내 --verify-cmd / 지정 검증 명령 0토큰 직접 실행
-    vcmd = str(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "").strip()
+    vcmd = _normalize_vcmd(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "")
     verify_rc_raw = getattr(args, "verify_rc", None)
     if verify_rc_raw is None:
         verify_rc_raw = meta.get("verify_rc")
@@ -1267,11 +1509,16 @@ def check_exit_hard_gate(
             if r.returncode != 0:
                 failed = True
                 _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
-                msgs.append(f"[GATE1 차단] verify_cmd 실패(rc={r.returncode}): {(r.stderr or r.stdout).strip()[:200]}")
+                msgs.append(_format_vcmd_fail(vcmd, r.returncode, r.stderr or r.stdout))
             else:
                 _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
         except subprocess.TimeoutExpired:
-            msgs.append("[GATE1 경고] verify_cmd 5초 타임아웃 — 차단 대신 통과")
+            failed = True
+            _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+            msgs.append(
+                f"[GATE1 차단] verify_cmd 시간 초과({timeout_sec}초) — 타임아웃 우회 불가; "
+                f"cmd={vcmd[:120]} · 5초 이내 단건 검사로 나누거나 티켓 verify_cmd 를 확인하세요"
+            )
     elif any(fp.suffix.lower() == ".py" for fp in files) and str(verify_rc_raw or "").strip() != "0":
         # 261223-CORE-024 Post-flight: py_compile 단독 완료 금지 (verify_rc=0 또는 최근 24h 내 mtime 갱신 필요)
         now_ts = time.time()
@@ -1310,7 +1557,10 @@ def check_exit_hard_gate(
         msgs.append(f"[GATE1 정보] {HTML_BAN_SCAN_ENV}=0 롤백 모드 — HTML 금지 키워드 스캔 건너뜀")
 
     # 261222-CMD-3-UIGATE: UI 티켓(.html/.js) 행동시험 숫자 게이트 (UI_BEHAVIOR_GATE_V1=0 으로 롤백)
-    if any(fp.suffix.lower() in (".html", ".js") for fp in files):
+    # 261226-오탐수리: 이번 선점 뒤 실제로 바뀐 UI 파일이 있을 때만 검사(무변경·옛 target_file 오탐 제거)
+    # UI_RATCHET_SCOPE_V1: 화면 파일(.html/.css/.js)을 실제로 건드린 경우만 UI 검사(=0 이면 옛 동작)
+    _ui_changed = _ui_ratchet_scope_files(files, meta, getattr(args, "changed_files", ""))
+    if any(fp.suffix.lower() in (".html", ".js") for fp in _ui_changed):
         if _flag_enabled(UI_BEHAVIOR_GATE_ENV):
             _ui_parts = [
                 str(getattr(args, "summary", "") or ""),
@@ -1403,24 +1653,35 @@ def check_exit_hard_gate(
     if not failed and not msgs:
         msgs.append(f"[GATE1 통과] {tid}: 출구 하드 게이트 통과")
     # [261223-CORE-092] 웹앱 수정 시 ui_dynamic_gate.py Playwright 실스크롤·버튼클릭·가림·JS에러 0건 강제
-    app_files = [fp for fp in files if _is_app_file(fp)]
+    app_files = [fp for fp in _ui_changed if _is_app_file(fp)]
     if app_files and not failed:
-        route_map = {'music': '/music', 'shift': '/shift', 'study': '/study', 'invest': '/invest', 'watch': '/watch', 'health': '/health', 'growth': '/growth', 'brief': '/brief', 'collab': '/collab.html', 'invest_library': '/invest_library.html'}
-        routes = []
-        for fp in app_files:
-            s = str(fp).lower()
-            matched = [rt for k, rt in route_map.items() if k in s]
-            if not matched and s.endswith('.html'):
-                # 261225: 라우트 맵에 없는 대시보드 단독 HTML 페이지(예: monimo_modules_demo.html)는 자기 경로로 검사한다.
-                _bn = Path(str(fp)).name
-                if _bn and (DASH / _bn).is_file():
-                    matched = ['/' + _bn]
-            routes.extend(matched)
-        if not routes and app_files:
-            routes = ['/']  # 공통 css/js 만 바뀐 경우 기존처럼 홈으로 대체 검사
-        routes = sorted(set(routes))[:3]
-        dyn_py = Path(__file__).resolve().parent / 'ui_dynamic_gate.py'
-        if dyn_py.exists():
+        if os.environ.get("UI_ROUTE_SCOPE_V2", "1") == "0":
+            route_map = UI_ROUTE_MAP
+            routes = []
+            for fp in app_files:
+                s = str(fp).lower()
+                matched = [rt for k, rt in route_map.items() if k in s]
+                if not matched and s.endswith('.html'):
+                    _bn = Path(str(fp)).name
+                    if _bn and (DASH / _bn).is_file():
+                        matched = ['/' + _bn]
+                routes.extend(matched)
+            if not routes and app_files:
+                routes = ['/']
+            routes = sorted(set(routes))[:3]
+        else:
+            routes = []
+            _no_route = []
+            for fp in app_files:
+                _rt = _route_for_file(fp)
+                if _rt:
+                    routes.append(_rt)
+                else:
+                    _no_route.append(Path(str(fp)).name)
+            if _no_route:
+                msgs.append(f"[GATE1 정보] 화면 라우트 없는 파일은 UI 검사 생략(홈 폴백 안 함): {','.join(_no_route[:4])}")
+            routes = sorted(set(routes))[:3]
+        if routes and dyn_py.exists():
             try:
                 _dyn_timeout = int(os.environ.get("UI_DYNAMIC_GATE_TIMEOUT", "90") or 90)
                 dr = subprocess.run([sys.executable, str(dyn_py), *routes], capture_output=True, text=True, timeout=_dyn_timeout)
@@ -1466,7 +1727,22 @@ def check_exit_hard_gate(
             failed = True
             _record_gate_event("report_only_completion", True, state_path=state_path,
                                bypass_log=bypass_log, ticket_path=ticket_path)
+        else:
+            _record_gate_event("report_only_completion", False, state_path=state_path,
+                               bypass_log=bypass_log, ticket_path=ticket_path)
         msgs.extend(_rep_msgs)
+
+    # 261224-5YR-WHY1: 자동 채움·queue.db만 바뀐 기록·함수 존재만 닫기 차단 (롤백: EVIDENCE_SOURCE_GATE_V1=0)
+    if _flag_enabled("EVIDENCE_SOURCE_GATE_V1"):
+        _ev_ok, _ev_msgs = check_evidence_source_gate(files, meta, args, ticket_path)
+        if not _ev_ok:
+            failed = True
+            _record_gate_event("evidence_source_gate", True, state_path=state_path,
+                               bypass_log=bypass_log, ticket_path=ticket_path)
+        else:
+            _record_gate_event("evidence_source_gate", False, state_path=state_path,
+                               bypass_log=bypass_log, ticket_path=ticket_path)
+        msgs.extend(_ev_msgs)
 
     # 261225-자기개선-1: 오류수정(bugfix) 티켓은 오류면역 등록 없이 완료 불가
     #   (기존 done 게이트·lesson_store 와 중복 아님 — error_immunity.json 기록 여부만 본다. 롤백 IMMUNITY_DONE_GATE_V1=0)
@@ -1485,6 +1761,69 @@ def check_exit_hard_gate(
             msgs.append(f"[GATE1 경고] immunity_done_gate 예외: {_im_e}")
 
     return (not failed), msgs
+
+
+def run_verify_cmd_selftest() -> dict:
+    """완료게이트점검-1 합성 시험: 오탐(감싼 따옴표·빈출력 안내)과 우회(타임아웃 통과) 분리 검증."""
+    import tempfile
+    from types import SimpleNamespace
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        tpath = tmp / "SYN-VCMD.md"
+        tpath.write_text("---\nid: SYN-VCMD\ntitle: selftest\nstatus: 진행중\n---\n", encoding="utf-8")
+        # 1) 오탐 사례: 감싼 따옴표로 인해 셸이 명령을 못 찾던 경우 정규화로 통과
+        args_quoted = SimpleNamespace(
+            id="SYN-VCMD", who="selftest", force=False, reason="",
+            files="", summary="", note="", verify_cmd='"python3 -c \'print(123)\'"',
+        )
+        ok_quoted, msgs_quoted = check_exit_hard_gate(
+            args_quoted, tpath, {"id": "SYN-VCMD", "claimed_by": "selftest"},
+            bypass_log=tmp / "bypass.jsonl", state_path=tmp / "state1.json",
+        )
+        # 2) 빈 출력 실패 시 다음 행동 안내 포함 여부
+        args_empty_fail = SimpleNamespace(
+            id="SYN-VCMD", who="selftest", force=False, reason="",
+            files="", summary="", note="", verify_cmd="false",
+        )
+        ok_empty_fail, msgs_empty_fail = check_exit_hard_gate(
+            args_empty_fail, tpath, {"id": "SYN-VCMD", "claimed_by": "selftest"},
+            bypass_log=tmp / "bypass.jsonl", state_path=tmp / "state2.json",
+        )
+        empty_has_guide = any("(출력 없음)" in m and "cmd=false" in m and "—" in m for m in msgs_empty_fail)
+        # 3) 우회 사례: 타임아웃 시 통과하지 않고 차단 + 상태 누적
+        args_timeout = SimpleNamespace(
+            id="SYN-VCMD", who="selftest", force=False, reason="",
+            files="", summary="", note="", verify_cmd="python3 -c 'import time; time.sleep(2)'",
+        )
+        st3 = tmp / "state3.json"
+        ok_timeout, msgs_timeout = check_exit_hard_gate(
+            args_timeout, tpath, {"id": "SYN-VCMD", "claimed_by": "selftest"},
+            bypass_log=tmp / "bypass.jsonl", state_path=st3, timeout_sec=1,
+        )
+        timeout_blocked = (not ok_timeout) and any("타임아웃 우회 불가" in m for m in msgs_timeout)
+        timeout_recorded = json.loads(st3.read_text(encoding="utf-8")).get("verify_cmd", 0) == 1
+        return {
+            "quoted_false_positive_fixed": bool(ok_quoted),
+            "empty_fail_guided": bool(not ok_empty_fail and empty_has_guide),
+            "timeout_bypass_blocked": bool(timeout_blocked and timeout_recorded),
+            "msgs_quoted": msgs_quoted,
+            "msgs_empty_fail": msgs_empty_fail,
+            "msgs_timeout": msgs_timeout,
+            "ok": bool(ok_quoted) and (not ok_empty_fail) and empty_has_guide and timeout_blocked and timeout_recorded,
+        }
+
+
+def run_ui_route_map_selftest() -> dict:
+    """건강앱검사-1: 주소 지도가 화면 아닌 주소(JSON·404)를 가리키면 실패해야 한다."""
+    bad = sorted(set(UI_ROUTE_MAP.values()) & UI_ROUTE_MAP_FORBIDDEN)
+    health_ok = UI_ROUTE_MAP.get("health") == "/health.html"
+    growth_ok = UI_ROUTE_MAP.get("growth") == "/growth.html"
+    # 나쁜 입력 탐지 확인: 금지 주소를 넣은 사본은 반드시 걸려야 한다.
+    poisoned = dict(UI_ROUTE_MAP, health="/health")
+    poison_caught = bool(set(poisoned.values()) & UI_ROUTE_MAP_FORBIDDEN)
+    return {"ok": bool(health_ok and growth_ok and not bad and poison_caught),
+            "health": UI_ROUTE_MAP.get("health"), "growth": UI_ROUTE_MAP.get("growth"),
+            "forbidden_found": bad, "poison_caught": poison_caught}
 
 
 def run_smoke_test() -> dict:
@@ -1521,6 +1860,14 @@ if __name__ == "__main__":
     if "--immunity-selftest" in sys.argv:
         res = run_immunity_selftest()
         print(json.dumps(res, ensure_ascii=False))
+        raise SystemExit(0 if res.get("ok") else 1)
+    if "--ui-route-map-selftest" in sys.argv:
+        res = run_ui_route_map_selftest()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        raise SystemExit(0 if res.get("ok") else 1)
+    if "--verify-cmd-selftest" in sys.argv:
+        res = run_verify_cmd_selftest()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         raise SystemExit(0 if res.get("ok") else 1)
     if "--smoke-test" in sys.argv:
         res = run_smoke_test()

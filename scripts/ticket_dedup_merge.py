@@ -172,9 +172,10 @@ def merge_block_reason(dup: dict, rep: dict) -> str:
     unmet = [d for d in deps if not _is_done(d)]
     if unmet:
         return f"선행 미완 {','.join(unmet)}"
+    from ticket_bug_scan import resume_due_now
     resume = str(dup.get("meta", {}).get("resume_after", "")).strip()
-    if resume[:10] > datetime.now().strftime("%Y-%m-%d"):
-        return f"다시 볼 날 {resume[:10]} 전"
+    if resume and not resume_due_now(resume, datetime.now()):
+        return f"다시 볼 날 {resume} 전"
     if str(dup.get("meta", {}).get("blocked_reason", "")).strip():
         return "막힌 사유가 적혀 있음"
     stage = str(dup.get("meta", {}).get("stage", "")) + str(dup.get("meta", {}).get("role_stage", ""))
@@ -381,7 +382,9 @@ def compress_old_p2(root=None, dry=False, days=7, limit=20):
             continue
         if _ticket_age_days(p, meta) < int(days):
             continue
-        if str(meta.get("resume_after") or "").strip()[:10] > datetime.now().strftime("%Y-%m-%d"):
+        from ticket_bug_scan import resume_due_now
+        _ra = str(meta.get("resume_after") or "").strip()
+        if _ra and not resume_due_now(_ra, datetime.now()):
             continue
         cands.append((p, tid, meta.get("title") or p.stem))
         if len(cands) >= int(limit):

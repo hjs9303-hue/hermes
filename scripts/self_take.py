@@ -202,6 +202,48 @@ def post(ev):
     return qb.post_event(ev, quiet=True)
 
 
+def _claim_guard_on():
+    return os.environ.get("SELF_TAKE_CLAIM_GUARD_V1","1")!="0"
+
+
+def _claim_batch_stop(out):
+    # These are global/ambiguous failures, not another candidate's ownership conflict.
+    return any(l.strip().startswith(("BOARD_BUSY:","POOL_FULL:","POOL_UNKNOWN:","LOAD_GATE:","LANE_CAP:","CLAIM_UNKNOWN:"))
+               for l in (out or "").splitlines())
+
+
+def _claim_receipt_ok(root,tid,who,out,rc):
+    """Exact canonical claim receipt plus current active MD generation; no writes."""
+    try:
+        canonical=who
+        if os.environ.get("WORKERS_REGISTRY_V1","1")!="0":
+            from zr_modules.workers_registry import resolve_worker_id
+            canonical=resolve_worker_id(who) or who
+        lines=[l.strip() for l in out.splitlines()]
+        hits=[l.split(":",2) for l in lines if l.startswith("CLAIMED:")]
+        if rc!=0 or len(hits)!=1 or len(hits[0])!=3 or hits[0][1].upper()!=tid.upper() or hits[0][2].lower()!=canonical.lower():
+            return False
+        tokens=[l.split(":",1)[1] for l in lines if l.startswith("LEASE_TOKEN:")]
+        if len(tokens)!=1 or not tokens[0]: return False
+        import qdb_query
+        from zr_modules.qb_split_store import _parse_uncached
+        root=Path(root); no_db=root/".self_take_receipt_no_db"
+        if no_db.exists():return False
+        matches=[]
+        for p in qdb_query.list_paths(root,"진행중",db_path=no_db):
+            if p.is_symlink():return False
+            m,_=_parse_uncached(p)
+            if str(m.get("id") or "").upper()==tid.upper():matches.append(m)
+        if len(matches)!=1:return False
+        m=matches[0]
+        if str(m.get("status") or "")!="진행중" or str(m.get("claimed_by") or "").lower()!=canonical.lower() or str(m.get("leased_by") or "").lower()!=canonical.lower():return False
+        if str(m.get("lease_token") or "")!=tokens[0]:return False
+        until=datetime.fromisoformat(str(m.get("lease_until") or "").replace("Z","+00:00"))
+        return until.tzinfo is not None and until>datetime.now().astimezone()
+    except Exception:
+        return False
+
+
 def claim(root, tid, who, no_event, no_reap):
     """queue_board 의 선점을 그대로 부른다(폴더 이동 = 잠금)."""
     cmd = [sys.executable, str(QB), "--root", str(root)]
@@ -209,17 +251,48 @@ def claim(root, tid, who, no_event, no_reap):
         cmd.append("--no-event")
     cmd += ["claim", "--id", tid, "--who", who]
     env = dict(os.environ)
+    if _claim_guard_on():
+        env.setdefault("QUEUE_BOARD_LOCK_TIMEOUT","15")
     if no_reap:
         env["QUEUE_REAP_TTL_SEC"] = "999999"
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=280, env=env)
     except subprocess.TimeoutExpired:
+        if _claim_guard_on():
+            return False, "CLAIM_UNKNOWN: 선점 명령 timeout — 기존 시도 상태 확인 전 다음 후보 금지"
         return False, "[error] 선점 명령이 280초를 넘었습니다 (NAS 지연). 잠시 뒤 다시 보세요."
     out = (r.stdout or "").strip()
+    if _claim_guard_on():
+        diagnostic = "\n".join(x for x in (out,(r.stderr or "").strip()) if x)
+        if _claim_receipt_ok(root,tid,who,out,r.returncode):
+            return True,diagnostic
+        if any(l.strip().startswith("CLAIMED:") for l in out.splitlines()) or r.returncode==124:
+            diagnostic += "\nCLAIM_UNKNOWN: 공식 receipt/current generation 확인 실패 — 다음 후보 금지"
+        return False,diagnostic
     # 2026-12-15 수리: queue_board claim 은 오답노트·경고를 먼저 찍고 그 뒤에 CLAIMED: 를 남긴다.
     # startswith 로 보면 실제로 가져갔는데도 실패로 읽혀 "[건너뜀]/못 가져감"을 찍고 다음 후보로 넘어갔다.
     ok = "CLAIMED:" in out
     return ok, out or (r.stderr or "").strip()
+
+
+
+def _claim_top3_lines(out):
+    """Reuse only a positive, bounded Top3 section from a verified claim."""
+    if os.environ.get("SELF_TAKE_REUSE_CONTEXT_V1", "1") == "0" or not _claim_guard_on():
+        return []
+    rows=(out or "").splitlines()
+    heads=[i for i,l in enumerate(rows) if re.fullmatch(r"\s*\[재사용 Top3\] \(0토큰 · \d+(?:\.\d+)?ms · 기존 먼저 재사용 검토\)\s*",l)]
+    if len(heads)!=1:
+        return []
+    i=heads[0]
+    picked=[]
+    for n,l in enumerate(rows[i+1:i+4],1):
+        if not re.fullmatch(r"\s+"+str(n)+r"\. [^\r\n]{1,1500}",l):
+            break
+        if any(t in l for t in ("LEASE_TOKEN","CLAIMED:","Authorization:","Bearer ")):
+            return []
+        picked.append(l)
+    return [rows[i].strip(),*picked] if picked else []
 
 
 def do_take(a):
@@ -266,7 +339,13 @@ def do_take(a):
             print("  " + one_line(meta, p))
 
     if a.dry_run:
-        print(f"\n[dry-run] 1순위는 [{cands[0][3].get('id', '?')}] {cands[0][3].get('title') or cands[0][2].stem} — 실제로 가져오지 않았습니다.")
+        _top_title = cands[0][3].get('title') or cands[0][2].stem
+        print(f"\n[dry-run] 1순위는 [{cands[0][3].get('id', '?')}] {_top_title} — 실제로 가져오지 않았습니다.")
+        try:
+            from zr_modules.core_kit import find_top3_reuse, format_top3_reuse
+            print(format_top3_reuse(find_top3_reuse(_top_title)))
+        except Exception:
+            pass
         return 0
 
     # 가져가기 전 기록 → 선점. 앞 후보가 그 찰나에 남에게 잡히면 다음 후보로 넘어간다.
@@ -282,6 +361,16 @@ def do_take(a):
             dl = datetime.fromtimestamp(deadline).strftime("%H:%M")
             print(f"\n[가져옴] [{tid}] {p.name}  →  진행중/{who}/")
             print(f"  규모 {qb.size_value(meta.get('size')) or '미지정'} · 예상 {meta.get('est') or '?'} · 우선순위 {prio}")
+            # 261226-FORCE-REUSE-MAP-GATE: 선점 시 조사지도+스크립트 Top3 무토큰 자동주입
+            try:
+                _reuse_lines = _claim_top3_lines(out)
+                if not _reuse_lines:
+                    from zr_modules.core_kit import find_top3_reuse, format_top3_reuse
+                    _reuse_lines = format_top3_reuse(find_top3_reuse(str(meta.get("title") or p.stem))).splitlines()
+                for _rl in _reuse_lines:
+                    print("  " + _rl)
+            except Exception:
+                pass
             # 구 헤르메스 흡수 (2026-12-15): 집은 순간 관련 교훈·조사기록·스킬을 실제로 찾아 붙인다
             try:
                 import subprocess as _sp2
@@ -300,6 +389,9 @@ def do_take(a):
             return 0
         first = (out or "").splitlines()[0] if out else "(이유 없음)"
         print(f"  [건너뜀] [{tid}] {first}")
+        if _claim_guard_on() and _claim_batch_stop(out):
+            print("[못 가져감] 전역 경합/부하 또는 이전 선점 결과 불명 — 이번 후보 묶음 중단")
+            return 1
         _pool_line = next((l.strip() for l in (out or "").splitlines() if "POOL_FULL:" in l), "")
         if _pool_line:
             # 2026-12-25 keyring_2: 풀 포화/부하 게이트(POOL_FULL)를 '남이 잡았다'로 오보하지 않는다.
@@ -409,6 +501,24 @@ def do_check(a):
     return 0 if late == 0 else 4
 
 
+def _redis_pipe_v1_enabled():
+    """SELF_TAKE_REDIS_PIPE_V1=0 이면 기존 redis-cli 서브프로세스 경로 그대로(즉시 롤백)."""
+    return os.environ.get("SELF_TAKE_REDIS_PIPE_V1", "1").strip() != "0"
+
+
+def _pull_redis(cmd, w):
+    """밀기 줄 Redis 명령 1회.
+    SELF_TAKE_REDIS_PIPE_V1(기본 ON)이면 team_bus.redis() 소켓 경로,
+    =0 이면 기존 redis-cli 서브프로세스 경로 그대로."""
+    key = f"q:dispatch:{w}"
+    if _redis_pipe_v1_enabled():
+        import team_bus as _tb
+        return (_tb.redis(cmd, key) or "").strip()
+    r = subprocess.run(["redis-cli", cmd, key],
+                       capture_output=True, text=True, timeout=3)
+    return (r.stdout or "").strip()
+
+
 def _pull_dispatch_first(who, root=None):
     """레디스 밀기 줄에서 '내 것' 하나를 꺼내 티켓 id 를 돌려준다.
 
@@ -416,27 +526,21 @@ def _pull_dispatch_first(who, root=None):
     일꾼이 크론으로만 깨어나 9분씩 기다리던 문제를, 실행 방식을 바꾸지 않고 푼다.
     밀기가 없거나 레디스가 없으면 None — 그러면 지금처럼 대기열에서 고른다.
     """
-    import subprocess as _sp
     w = (who or "").strip().lower()
     if not w:
         return None
-    try:
-        r = _sp.run(["redis-cli", "LLEN", f"q:dispatch:{w}"],
-                    capture_output=True, text=True, timeout=3)
-        n = r.stdout.strip()
-        if not n.isdigit() or int(n) == 0:
-            return None
-    except Exception:
-        return None
-
-    # 최대 3개까지 꺼내 보며 '아직 대기 중이고 내 것'인 것을 찾는다
-    for _ in range(3):
+    cmd = "LLEN"                     # 1회 LLEN 성공 뒤에만 LPOP 최대 3회(LPOP 은 하나만 쓰는 명령)
+    for _ in range(4):
         try:
-            r = _sp.run(["redis-cli", "LPOP", f"q:dispatch:{w}"],
-                        capture_output=True, text=True, timeout=3)
-            tid = r.stdout.strip()
+            out = _pull_redis(cmd, w)
         except Exception:
             return None
+        if cmd == "LLEN":
+            if not out.isdigit() or int(out) == 0:
+                return None
+            cmd = "LPOP"
+            continue
+        tid = out
         if not tid:
             return None
         _r = Path(root) if root else qb.ROOT

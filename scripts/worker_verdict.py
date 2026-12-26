@@ -896,7 +896,11 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
     _wf = wake_fail_recent(worker, ref)
     if _wf and state == "idle":
         _wf_at = _wf.get("at")
-        if act is None or (_wf_at is not None and act <= _wf_at):
+        _wf_rs = str(_wf.get("reason") or "")
+        # 261226 kr2: 우리가 안 깨운 것(cooldown_skip)으로 워커를 배정 제외로 굳히지 않는다.
+        _wf_cd_skip = (os.environ.get("WAKE_FAIL_COOLDOWN_SKIP_V1", "1") != "0"
+                       and "cooldown_skip" in _wf_rs)
+        if (act is None or (_wf_at is not None and act <= _wf_at)) and not _wf_cd_skip:
             state = "suspect_quiet"
             why = "깨우기 실패(%s %s) 뒤 활동 없음 — 못 깨운 담당은 배정 제외" % (
                 _wf.get("reason") or "", _fmt(_wf_at) if _wf_at else "")

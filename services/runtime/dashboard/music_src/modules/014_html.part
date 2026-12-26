@@ -1,4 +1,337 @@
 
+<!-- 261226 Liquid Glass SS+ 스킨 (스테이징 전용 · 라이브 무손상) -->
+<link rel="stylesheet" href="/static/shared/theme-music-liquid-glass.css?v=261226b" id="mw-lg-ss-css">
+<!-- 261225-DESIGN-APP4-MUSIC: 아톰 재생 부품 5종 + 모션 10종 토큰 (공용 모듈 signature_parts 는 app-shell 자동 로드) -->
+<style id="mw-motion10">
+/* 모션 10종 토큰 — --m-dur / --m-ease / --m-scale / --m-shift. 기본 apple(라이트) / te(다크) */
+html[data-mw-atoms][data-music-theme]{--m-dur:280ms;--m-ease:cubic-bezier(0.22,1,0.36,1);--m-scale:0.96;--m-shift:10px}
+html[data-mw-atoms][data-motion="apple"][data-music-theme]{--m-dur:280ms;--m-ease:cubic-bezier(0.22,1,0.36,1);--m-scale:0.96;--m-shift:10px}
+html[data-mw-atoms][data-motion="te"][data-music-theme]{--m-dur:120ms;--m-ease:cubic-bezier(0.2,0,0,1);--m-scale:0.98;--m-shift:4px}
+html[data-mw-atoms][data-motion="soft-spring"][data-music-theme]{--m-dur:280ms;--m-ease:cubic-bezier(0.22,1,0.36,1);--m-scale:0.96;--m-shift:10px}
+html[data-mw-atoms][data-motion="crisp"][data-music-theme]{--m-dur:120ms;--m-ease:cubic-bezier(0.2,0,0,1);--m-scale:0.98;--m-shift:4px}
+html[data-mw-atoms][data-motion="drift"][data-music-theme]{--m-dur:480ms;--m-ease:cubic-bezier(0.16,1,0.3,1);--m-scale:0.985;--m-shift:16px}
+html[data-mw-atoms][data-motion="silk"][data-music-theme]{--m-dur:240ms;--m-ease:cubic-bezier(0.32,0.72,0,1);--m-scale:0.97;--m-shift:8px}
+html[data-mw-atoms][data-motion="quiet"][data-music-theme]{--m-dur:160ms;--m-ease:ease-out;--m-scale:0.99;--m-shift:2px}
+html[data-mw-atoms][data-motion="gauge"][data-music-theme]{--m-dur:90ms;--m-ease:cubic-bezier(0.4,0,0.2,1);--m-scale:0.95;--m-shift:3px}
+html[data-mw-atoms][data-motion="fluid"][data-music-theme]{--m-dur:260ms;--m-ease:cubic-bezier(0.05,0.7,0.1,1);--m-scale:0.96;--m-shift:12px}
+html[data-mw-atoms][data-motion="brutal"][data-music-theme]{--m-dur:60ms;--m-ease:steps(2,end);--m-scale:0.94;--m-shift:0px}
+html[data-mw-atoms][data-motion="pop"][data-music-theme]{--m-dur:300ms;--m-ease:cubic-bezier(0.34,1.56,0.64,1);--m-scale:0.95;--m-shift:10px}
+html[data-mw-atoms][data-motion="zen"][data-music-theme]{--m-dur:0ms;--m-ease:linear;--m-scale:1;--m-shift:0px}
+/* 아톰 모션 연결: 눌림 스케일·전환은 --m-* 만 쓴다 */
+html[data-mw-atoms] .pbtn:active,html[data-mw-atoms] .cbtn:active,html[data-mw-atoms] .icon-btn:active,html[data-mw-atoms] .chip:active{transform:scale(var(--m-scale))}
+html[data-mw-atoms] .icon-btn,html[data-mw-atoms] .chip,html[data-mw-atoms] .cbtn,html[data-mw-atoms] .pbtn{transition:transform var(--m-dur) var(--m-ease),background-color var(--m-dur) var(--m-ease),color var(--m-dur) var(--m-ease)}
+@media (prefers-reduced-motion:reduce){html[data-mw-atoms][data-music-theme]{--m-dur:0ms;--m-ease:linear;--m-scale:1;--m-shift:0px}html[data-mw-atoms] .pbtn:active,html[data-mw-atoms] .cbtn:active,html[data-mw-atoms] .icon-btn:active,html[data-mw-atoms] .chip:active{transform:none}}
+</style>
+<style id="mw-atoms">
+/* 261225-DESIGN-APP4-MUSIC — 아톰 재생 부품 5종을 MuseWave 실화면에 연결 (공용 모듈 ds-*)
+   ds-seek · ds-playbtn · ds-icon-toggle · ds-speed-chip · ds-miniplayer (+ ds-toast--float 유지)
+   롤백: window.MUSIC_ATOMS_V1=0 / ?MUSIC_ATOMS_V1=0 / localStorage MUSIC_ATOMS_V1=0 */
+html[data-mw-atoms="1"] .ds-seek,
+html[data-mw-atoms="1"] .ds-playbtn,
+html[data-mw-atoms="1"] .ds-icon-toggle,
+html[data-mw-atoms="1"] .ds-speed-chip{
+  --ds5-card:var(--lg-bg); --ds5-bg:var(--lg-bg); --ds5-surface:var(--lg-bg);
+  --ds5-ink:var(--lg-ink); --ds5-muted:var(--lg-muted); --ds5-line:var(--lg-hair-strong);
+  --ds5-accent:var(--lg-ink); --ds5-accent-ink:var(--lg-bg);
+  --ds5-accent-soft:color-mix(in srgb, var(--lg-ink) 9%, transparent);
+  --ds5-link:var(--lg-ink);
+}
+/* 1) ds-seek — 진행 막대(8px 트랙·16px 썸·끌면 1.5배·키보드) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mwp2-seekrow .mw-seek-atom{
+  grid-area:seek!important; width:100%!important; min-height:34px!important; margin:0!important; padding:0!important;
+  gap:0!important; justify-content:center!important; align-self:center!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__track{height:8px!important;background:color-mix(in srgb, var(--lg-ink) 14%, var(--lg-bg))!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__buffer{background:color-mix(in srgb, var(--lg-ink) 26%, var(--lg-bg))!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__fill{background:var(--lg-ink)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom .ds-seek__thumb{
+  width:16px!important;height:16px!important;margin:-8px 0 0 -8px!important;background:var(--lg-ink)!important;
+  box-shadow:0 0 0 3px var(--lg-bg),0 1px 4px rgba(0,0,0,.28)!important;transition:transform var(--m-dur) var(--m-ease)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom:hover .ds-seek__thumb,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom.is-dragging .ds-seek__thumb,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom:focus-visible .ds-seek__thumb{transform:scale(1.5)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mw-seek-atom:focus-visible{outline:2px solid var(--lg-ink)!important;outline-offset:4px!important;border-radius:12px!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 .mwp2-seekrow #fSeek.mw-seek-native{display:none!important}
+/* 2) ds-playbtn — ▶↔⏸ 모프 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn{transition:transform var(--m-dur) var(--m-ease),box-shadow var(--m-dur) var(--m-ease)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn:active{transform:scale(var(--m-scale))!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn svg{transition:transform var(--m-dur) var(--m-ease)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn:active svg{transform:scale(.82)!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fPlay.ds-playbtn[aria-pressed="true"] svg{animation:mwAtomPlayPop var(--m-dur) var(--m-ease) both}
+@keyframes mwAtomPlayPop{from{transform:scale(.7);opacity:.55}to{transform:scale(1);opacity:1}}
+/* 3) ds-icon-toggle — 셔플·반복·좋아요 (눌린 상태 = 부드러운 원형 배경) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fShuf.ds-icon-toggle,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fRep.ds-icon-toggle,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fLike.ds-icon-toggle{
+  width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important;border-radius:50%!important;
+  background:transparent!important;color:var(--lg-muted)!important;
+  transition:color var(--m-dur) var(--m-ease),background-color var(--m-dur) var(--m-ease),transform var(--m-dur) var(--m-ease)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fShuf.ds-icon-toggle[aria-pressed="true"],
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fRep.ds-icon-toggle[aria-pressed="true"]{
+  background:color-mix(in srgb, var(--lg-ink) 9%, transparent)!important;color:var(--lg-ink)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #full.mwp2 #fLike.ds-icon-toggle[aria-pressed="true"]{
+  background:color-mix(in srgb, var(--mw-like, #FF3B30) 13%, transparent)!important;color:var(--mw-like, #FF3B30)!important;
+}
+/* 4) ds-speed-chip — 배속 칩 (더보기 시트의 재생 속도 값) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #mwp2MoreSheet [data-mwp2-proxy="fRate"] #mwp2RateVal{
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  min-width:54px!important;height:28px!important;padding:0 12px!important;margin-left:8px!important;
+  border-radius:999px!important;border:1px solid var(--lg-hair-strong)!important;
+  background:var(--lg-glass-strong)!important;color:var(--lg-ink)!important;
+  font-size:12.5px!important;font-weight:700!important;font-variant-numeric:tabular-nums!important;line-height:1!important;
+}
+/* 5) ds-miniplayer — 유리 알약 밑줄 진행 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] .mini .mbar{
+  top:auto!important;bottom:5px!important;left:24px!important;right:24px!important;height:2px!important;
+  border-radius:999px!important;overflow:hidden!important;background:color-mix(in srgb, var(--lg-ink) 12%, transparent)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] .mini .mbar > i{display:block!important;height:100%!important;border-radius:999px!important;background:var(--lg-ink)!important}
+/* 6) 밤티 제거 — 허공 라벨(같은 곡 N개 비교) 숨김, 검은 토스트(#mwWaitPop) 유리 토스트로, 흰 글씨 흰 알약(디자인 스튜디오) 대비 교정 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .vid-compare-bar{display:none!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme][data-mw-p2="1"] #view .set-prow #mwDesignStudioOpen{
+  background:var(--lg-ink)!important;color:var(--lg-bg)!important;border:0!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #mwWaitPop{
+  background:var(--lg-glass-strong)!important;color:var(--lg-ink)!important;
+  border:1px solid var(--lg-hair)!important;border-radius:999px!important;
+  box-shadow:0 8px 24px rgba(0,0,0,.10)!important;
+  -webkit-backdrop-filter:blur(16px) saturate(1.35)!important;backdrop-filter:blur(16px) saturate(1.35)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #mwWaitPop #mwWaitClose{
+  background:color-mix(in srgb, var(--lg-ink) 10%, transparent)!important;color:var(--lg-ink)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #mwWaitPop .spin{
+  border-color:color-mix(in srgb, var(--lg-ink) 20%, transparent)!important;border-top-color:var(--lg-ink)!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] body.mw-p2-open #mwWaitPop{
+  top:calc(env(safe-area-inset-top,0px) + 108px)!important;bottom:auto!important;
+}
+/* 7) 라이트 보조글·상승색 대비 4.5:1 (--lg-muted #86868B → #65656A · --mw-up #FF3B30 → #C4251C) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme="light"]{--lg-muted:#65656A;--mw-up:#C4251C}
+/* 8) 영상 탭: 후처리(enhance) 전후 모습 일치 — 재렌더 때 '구조가 바뀌어 보임·과하게 늘어남·회색 원 버튼' 차단 */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view > .vid-seg,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .mw-vidbar > .vid-seg{
+  display:inline-flex!important;width:auto!important;flex:0 0 auto!important;align-self:flex-start!important;height:40px!important;min-height:40px!important;
+  padding:3px!important;gap:2px!important;border-radius:999px!important;
+  background:var(--lg-glass-strong)!important;border:1px solid var(--lg-hair)!important;margin:2px 0 6px!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view > .vid-seg button,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .mw-vidbar > .vid-seg button{
+  height:32px!important;min-height:32px!important;padding:0 14px!important;border-radius:999px!important;
+  font-size:12.5px!important;font-weight:600!important;white-space:nowrap!important;color:var(--lg-muted)!important;
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view > .vid-seg button.on,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .mw-vidbar > .vid-seg button.on{
+  background:var(--lg-ink)!important;color:var(--lg-bg)!important;font-weight:700!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list .row .acts .pbtn{
+  width:40px!important;height:40px!important;min-width:40px!important;min-height:40px!important;
+  background:transparent!important;color:var(--lg-muted)!important;border-radius:999px!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list .row .acts .pbtn.play,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list .row .acts .pbtn.like{display:none!important}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-v2="1"][data-mw-theme] #view .list.vid-list > .row{
+  display:flex!important;flex-direction:column!important;align-items:stretch!important;gap:8px!important;
+  min-height:0!important;padding:0!important;border:0!important;background:transparent!important;
+}
+/* 9) 긴 목록 경량화 — 화면 밖 카드는 그리지 않는다(스크롤 쾌적) */
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p2="1"] #view .mw-vcard{
+  content-visibility:auto!important;contain-intrinsic-size:auto 132px!important;
+}
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p2="1"] #view .rank-list .rk-row,
+html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p2="1"] #view .list:not(.vid-list) > .row{
+  content-visibility:auto!important;contain-intrinsic-size:auto 68px!important;
+}
+@media (prefers-reduced-motion:reduce){html[data-mw-atoms="1"] #full.mwp2 #fPlay.ds-playbtn[aria-pressed="true"] svg{animation:none!important}}
+</style>
+<script id="mw-motion10-js">
+/* 261225-DESIGN-APP4-MUSIC: 모션 10종 — 기본 apple(라이트) / te(다크). window.MusicMotion10.set(id) 로 바꾼다. window.MUSIC_MOTION10=0 이면 끔. */
+(function(){
+  if (window.MUSIC_MOTION10 === 0) return;
+  var KEY = "mw_motion10";
+  var OK = ["apple","te","soft-spring","crisp","drift","silk","quiet","gauge","fluid","brutal","pop","zen"];
+  function isDark(){
+    var t = document.documentElement.getAttribute("data-mw-theme") || document.documentElement.getAttribute("data-theme");
+    return t === "dark";
+  }
+  function saved(){ try{ var v = localStorage.getItem(KEY); if (v && OK.indexOf(v) >= 0) return v; }catch(e){} return ""; }
+  function cur(){ return saved() || (isDark() ? "te" : "apple"); }
+  function apply(id){ try{ document.documentElement.setAttribute("data-motion", OK.indexOf(id) >= 0 ? id : (isDark() ? "te" : "apple")); }catch(e){} }
+  apply(cur());
+  try{
+    new MutationObserver(function(){ if (!saved()) apply(cur()); })
+      .observe(document.documentElement, { attributes: true, attributeFilter: ["data-mw-theme", "data-theme"] });
+  }catch(e){}
+  try{
+    window.MusicMotion10 = {
+      get: cur,
+      set: function(id){ try{ localStorage.setItem(KEY, id); }catch(e){} apply(id); return cur(); },
+      reset: function(){ try{ localStorage.removeItem(KEY); }catch(e){} apply(cur()); return cur(); },
+      list: OK.slice()
+    };
+  }catch(e){}
+})();
+</script>
+<script id="mw-atoms-js">
+/* 261225-DESIGN-APP4-MUSIC: 아톰 재생 부품 5종 배선 — ds-seek(진행 막대) · ds-playbtn(재생 버튼) · ds-icon-toggle(셔플·반복·좋아요) · ds-speed-chip(배속) · ds-miniplayer(밑줄 진행)
+   원본 핸들러(#fSeek.oninput · #fPlay.onclick · #fShuf · #fRep · #fLike)는 그대로 두고 겉모습·접근성만 아톰으로 바꾼다.
+   롤백: window.MUSIC_ATOMS_V1=0 / ?MUSIC_ATOMS_V1=0 / localStorage MUSIC_ATOMS_V1=0 */
+(function(){
+  "use strict";
+  try{
+    if (window.MUSIC_ATOMS_V1 === 0 || window.MUSIC_ATOMS_V1 === "0") return;
+    if (/[?&]MUSIC_ATOMS_V1=0(?:&|$)/.test(location.search || "")) return;
+    if (localStorage.getItem("MUSIC_ATOMS_V1") === "0") return;
+  }catch(e){}
+  var root = document.documentElement;
+  root.setAttribute("data-mw-atoms", "1");
+  /* 공용 테마픽커(tp-top 레이어)가 Liquid Glass 정본을 덮어 파란 세그·회색 버튼으로 보이던 충돌 차단 */
+  function tpOff(){
+    try{
+      if (root.getAttribute("data-mw-skin") !== "liquid-glass-ss") return;
+      if (!root.hasAttribute("data-tp-active")) return;
+      ["data-tp-active","data-tp-theme","data-tp-accent","data-tp-mode","data-tp-font","data-tp-font-display","data-tp-font-body","data-tp-scale","data-tp-radius","data-tp-resolved","data-tp-paper","data-tp-shell","data-tp-scope"].forEach(function(a){ root.removeAttribute(a); });
+      root.setAttribute("data-mw-tp-off", "1");
+    }catch(e){}
+  }
+  tpOff();
+  try{ new MutationObserver(tpOff).observe(root, { attributes: true, attributeFilter: ["data-tp-active"] }); }catch(e){}
+  function $(id){ return document.getElementById(id); }
+  function DS(){ try{ return window.DSSignature || null; }catch(e){ return null; } }
+  function parseTime(txt){ var m = /(\d+):(\d+)/.exec(txt || ""); return m ? (+m[1]) * 60 + (+m[2]) : 0; }
+
+  /* ── 1) ds-seek ─────────────────────────────────────────── */
+  var seekEl = null, lastPct = -1;
+  function seekHost(){
+    var row = document.querySelector("#full.mwp2 .mwp2-seekrow");
+    if (row) return row;
+    var f = $("fSeek");
+    return f && f.parentElement && f.parentElement.classList && f.parentElement.classList.contains("mwp2-seekrow") ? f.parentElement : null;
+  }
+  function buildSeek(){
+    var inp = $("fSeek");
+    if (!inp) return;
+    var row = seekHost();
+    if (!row) return;
+    var existing = row.querySelector(".mw-seek-atom");
+    if (existing){
+      seekEl = existing;
+      if (!inp.classList.contains("mw-seek-native")) inp.classList.add("mw-seek-native");
+      return;
+    }
+    /* mwp2 가 독을 다시 그리기 전에 옛 .seek 래퍼에 붙였던 아톰이 있으면 치운다 */
+    var stale = document.querySelectorAll(".mw-seek-atom");
+    for (var s = 0; s < stale.length; s++) if (stale[s].parentNode) stale[s].parentNode.removeChild(stale[s]);
+    seekEl = null; lastPct = -1;
+    var sk = document.createElement("div");
+    sk.className = "ds-seek mw-seek-atom";
+    sk.setAttribute("data-ds-seek", "");
+    sk.setAttribute("aria-label", "재생 위치");
+    sk.innerHTML = '<div class="ds-seek__track"><span class="ds-seek__buffer"></span><span class="ds-seek__fill"></span><span class="ds-seek__marks"></span><span class="ds-seek__thumb"></span></div>';
+    row.appendChild(sk);
+    inp.classList.add("mw-seek-native");
+    seekEl = sk;
+    sk.addEventListener("ds-seek-change", function(ev){
+      var v = ev && ev.detail ? ev.detail.value : null;
+      if (v == null) return;
+      inp.value = v;
+      try{ inp.dispatchEvent(new Event("input", { bubbles: true })); }catch(e){}
+    });
+    syncSeekAtom(true);
+  }
+  function syncSeekAtom(force){
+    if (!seekEl) return;
+    var inp = $("fSeek"), dur = $("fDur");
+    if (!inp) return;
+    var v = Math.max(0, Math.min(100, +inp.value || 0));
+    var D = DS();
+    if (D && D.setSeek && (force || Math.abs(v - lastPct) > 0.05)){
+      lastPct = v;
+      try{ D.setSeek(seekEl, v); }catch(e){}
+    }
+    if (dur){
+      var sec = parseTime(dur.textContent || "");
+      if (sec > 0 && +seekEl.getAttribute("data-duration") !== sec) seekEl.setAttribute("data-duration", String(sec));
+    }
+  }
+
+  /* ── 2) ds-playbtn · 3) ds-icon-toggle · 4) ds-speed-chip ── */
+  function markToggle(el){ if (el && !el.classList.contains("ds-icon-toggle")) el.classList.add("ds-icon-toggle"); }
+  function setPressed(el, on){
+    var want = on ? "true" : "false";
+    if (el && el.getAttribute("aria-pressed") !== want) el.setAttribute("aria-pressed", want);
+  }
+  function fixBlankImgs(){
+    /* 261226: hidden placeholder img (mwp2VStill / mwp2SheetArt) 가 src 없이 있으면 ‘이미지엑박’으로 잡힌다 — 1x1 투명 GIF 로 채운다 */
+    try{
+      var ids = ["mwp2VStill", "mwp2SheetArt"];
+      for (var i = 0; i < ids.length; i++){
+        var im = document.getElementById(ids[i]);
+        if (im && !im.getAttribute("src")) im.setAttribute("src", "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+      }
+    }catch(e){}
+  }
+  var _fx = setInterval(fixBlankImgs, 120);
+  setTimeout(function(){ try{ clearInterval(_fx); }catch(e){} }, 5000);
+  function syncAtoms(){
+    fixBlankImgs();
+    buildSeek();
+    var fp = $("fPlay");
+    if (fp){
+      if (!fp.classList.contains("ds-playbtn")){
+        fp.classList.add("ds-playbtn");
+        fp.setAttribute("data-ds-playbtn", "");
+      }
+      var pause = ((fp.innerHTML || "").match(/<rect/g) || []).length >= 2;
+      setPressed(fp, pause);
+      var lab = fp.getAttribute("aria-label") || "";
+      if (lab === "재생/멈춤" || lab === "" || lab === "재생" || lab === "일시정지"){
+        var wantLab = pause ? "일시정지" : "재생";
+        if (lab !== wantLab) fp.setAttribute("aria-label", wantLab);
+      }
+    }
+    var sh = $("fShuf");
+    if (sh){ markToggle(sh); setPressed(sh, sh.classList.contains("on")); }
+    var rp = $("fRep");
+    if (rp){ markToggle(rp); setPressed(rp, rp.classList.contains("on") || (rp.getAttribute("data-repmode") || "끄기") !== "끄기"); }
+    var lk = $("fLike");
+    if (lk){ markToggle(lk); setPressed(lk, lk.classList.contains("on") || lk.classList.contains("mw-liked")); }
+    var rt = $("fRate");
+    if (rt && !rt.classList.contains("ds-speed-chip")) rt.classList.add("ds-speed-chip");
+    /* 설정의 '디자인 스튜디오' 알약: 흰 글씨 흰 바탕이라 안 보이던 것 — 인라인 !important 로 확실히 칠한다 */
+    var dso = document.getElementById("mwDesignStudioOpen");
+    if (dso && dso.style.getPropertyValue("background-color") !== "var(--lg-ink)"){
+      dso.style.setProperty("background-color", "var(--lg-ink)", "important");
+      dso.style.setProperty("color", "var(--lg-bg)", "important");
+      dso.style.setProperty("transition", "none", "important");
+    }
+    syncSeekAtom();
+  }
+
+  function initObs(){
+    /* 설정 화면이 다시 그려질 때마다(디자인 스튜디오 알약 등) 다시 칠한다 */
+    try{
+      var vw = document.getElementById("view");
+      if (vw && !vw.__mwAtomObs){ vw.__mwAtomObs = true; new MutationObserver(function(){ setTimeout(syncAtoms, 30); }).observe(vw, { childList: true, subtree: true }); }
+      if (document.body && !document.body.__mwAtomObs){ document.body.__mwAtomObs = true; new MutationObserver(function(){ setTimeout(syncAtoms, 30); }).observe(document.body, { childList: true }); }
+    }catch(e){}
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function(){ syncAtoms(); initObs(); });
+  else { syncAtoms(); initObs(); }
+  var tries = 0;
+  var boot = setInterval(function(){
+    syncAtoms();
+    if (++tries > 30) clearInterval(boot);
+  }, 400);
+  setInterval(syncAtoms, 800);
+  document.addEventListener("click", function(){ setTimeout(syncAtoms, 0); });
+})();
+</script>
+
 </head>
 
 <body>

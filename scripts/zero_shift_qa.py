@@ -55,8 +55,8 @@ checks=[
  ('전체근무표: 화면 pane-alldia+선택버튼(광안/호포·평일/토/공휴일)', 'id="pane-alldia"' in tpl and 'data-ad-office="gwangan"' in tpl and 'data-ad-office="hopo"' in tpl and 'data-ad-kind="weekday"' in tpl and 'data-ad-kind="saturday"' in tpl and 'data-ad-kind="holiday"' in tpl),
  ('전체근무표: 진입(홈 바로가기+상단 탭+goPane 연결)', 'data-q="alldia"' in tpl and 'data-p="alldia"' in tpl and "alldia:'cal'" in src and 'renderAllDia()' in src and "'alldia'" in src),
  ('전체근무표: 3열 그리드+큰 초록 번호+영업/회송/계 표', 'grid-template-columns:repeat(3,minmax(0,1fr))' in tpl and '.ad-num{' in tpl and '#2e7d32' in tpl and "'영업'" in src and "'회송'" in src and "'계'" in src),
- ('전체근무표: 실데이터 DIA_D 사용+없는 조합 정직 표시(가짜 금지)', 'DIA_D[_adOffice]' in src and '근무표 자료가 없어요' in src and 'diaSvgHTML(by[String(n)],_adKind,n,null)' in src),
- ('전체근무표: 카드 탭 크게보기+닫기/이전/다음', 'function openAllDiaCard' in src and 'function closeAllDiaCard' in src and 'adOvClose' in src and 'adOvPrev' in src and 'adOvNext' in src),
+ ('전체근무표: 실데이터 DIA_D 사용+없는 조합 정직 표시(가짜 금지)', 'DIA_D[_adOffice]' in src and '근무표 자료가 없어요' in src and ('diaSvgHTML(by[String(n)],_adKind,n,null)' in src or 'diaSvgHTML(rec,_adKind,Number(n),null)' in src)),
+ ('전체근무표: 카드 탭 크게보기+닫기/이전/다음', 'function openAllDiaCard' in src and 'function closeAllDiaCard' in src and ('adOvClose' in src or 'diaZoomClose' in src) and ('adOvPrev' in src or 'diaZoomPrev' in src) and ('adOvNext' in src or 'diaZoomNext' in src)),
  ('전체근무표: 보기 전용 선택(소속 S.office 미변경)+선택 기억', 'shiftApp.allDia' in src and 'S.office=_adOffice' not in src),
  ('노선도 세로 정본(201 장산~244 양산중앙·열번 배지)', 'function line2MapSVG' in line2 and '201 장산부터 244 양산중앙까지' in line2),
  ('노선도 세로 간격(ROW 46)', 'ROW=46' in line2 and 'line2IsDropStn' in line2),
@@ -133,6 +133,17 @@ checks += [
  ('홈: 부산 기상 접이식 아코디언(한 줄 요약+탭 상세)', 'bwx-sum' in src and '.bwx-card.open .bwx-body' in src and 'bwxShortAdvice' in src),
  ('옛 uistyle dark 잔재 차단(흰 글씨·검정 버튼)', 'html[data-uistyle="dark"] .pane .card' not in tpl and "h.dataset.uistyle='cream'" in src),
  ('2호선 세로 노선도 복구(가로 회전 제거)', 'function line2MapSVG' in line2 and 'rotate(-55' not in line2),
+]
+
+# 261226 교번앱 잔여 4건: 온도 표기·지난 시각·메모 색상 라벨·기본급 쉼표
+_diasvg=(D/'shift_src/modules/85-diasvg.js').read_text(errors='ignore')
+_link=(D/'shift_src/modules/67-link.js').read_text(errors='ignore')
+_pay=(D/'shift_src/modules/92-pay.js').read_text(errors='ignore')
+checks += [
+ ('온도 표기 통일(°C/℃ 없음·반올림 ° 사용)', '°C' not in src and '℃' not in src and 'bwxTemp' in src),
+ ('오늘 다이아 지난 시각 흐림·다음 시각 강조', 'nextLegObj' in _diasvg and "opacity=\"0.38\"" in _diasvg and 'isPast' in _link and 'isNext' in _link),
+ ('메모 색상 라벨(검정·빨강·파랑 글자 노출)', 'mc-lbl' in _cal and '>검정<' in _cal and '>빨강<' in _cal and '>파랑<' in _cal),
+ ('기본급 쉼표 입력·파서 허용(type=text·replace 쉼표)', 'type="text" inputmode="numeric" id="payBase"' in tpl and "replace(/,/g,'')" in _pay and 'toLocaleString()' in _pay),
 ]
 
 bad=[n for n,ok in checks if not ok]

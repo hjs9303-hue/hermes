@@ -79,33 +79,46 @@ def _local_import_graph(sdir):
     2026-12-24: AST 로 '모듈 최상단' import 만 센다. 예전 정규식(^\\s*...)은 함수 안
     지연 import(순환을 피하려고 일부러 함수 안에 둔 것)까지 의존으로 세어
     booster_control<->queue_board 같은 가짜 순환 5건을 만들었다.
+    133탄 P0-2: (mtime_ns, size) 해시 캐시 — 변경 없는 파일은 AST 파싱 결과(모듈이름들) 재사용.
     """
     names = {x.stem for x in sdir.glob('*.py')}
     g = {}
+    _gfc = _gate_cache_mod()
     for x in sdir.glob('*.py'):
-        deps = set()
-        try:
-            tree = ast.parse(x.read_text(encoding='utf-8', errors='ignore'))
-        except Exception:
-            g[x.stem] = deps
-            continue
-        stack = list(tree.body)
-        while stack:
-            node = stack.pop()
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue
-            if isinstance(node, ast.Import):
-                for a in node.names:
-                    mod = a.name.split('.')[0]
-                    if mod in names and mod != x.stem:
-                        deps.add(mod)
-            elif isinstance(node, ast.ImportFrom):
-                mod = (node.module or '').split('.')[0]
-                if mod in names and mod != x.stem:
-                    deps.add(mod)
-            else:
-                stack.extend(ast.iter_child_nodes(node))
-        g[x.stem] = deps
+        deps_all = None
+        _sig = None
+        if _gfc is not None:
+            _sig = _gfc.file_sig(x)
+            if _sig is not None:
+                _hit = _gfc.memo_get('import_deps', str(x), _sig)
+                if isinstance(_hit, list):
+                    deps_all = _hit
+        if deps_all is None:
+            deps_all = []
+            try:
+                tree = ast.parse(x.read_text(encoding='utf-8', errors='ignore'))
+            except Exception:
+                tree = None
+            if tree is not None:
+                stack = list(tree.body)
+                while stack:
+                    node = stack.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
+                    if isinstance(node, ast.Import):
+                        for a in node.names:
+                            mod = a.name.split('.')[0]
+                            if mod not in deps_all:
+                                deps_all.append(mod)
+                    elif isinstance(node, ast.ImportFrom):
+                        mod = (node.module or '').split('.')[0]
+                        if mod and mod not in deps_all:
+                            deps_all.append(mod)
+                    else:
+                        stack.extend(ast.iter_child_nodes(node))
+            if _gfc is not None and _sig is not None:
+                _gfc.memo_put('import_deps', str(x), _sig, deps_all)
+        g[x.stem] = {d for d in deps_all if d in names and d != x.stem}
     return g
 
 def find_import_cycles(graph):
@@ -685,7 +698,95 @@ def _l4_added_selftest():
     return True
 
 
+# ══════════════════ 133탄 P0-2: (mtime_ns, size) 증분 해시 캐시 ══════════════════
+#   파일 단위 메모(import_deps·py_compile) + 입력 지문(run) 캐시. 롤백: HERMES_FAST_GATES_CACHE=0
+_GATE_FP_SKIP = {'node_modules', '.git', '__pycache__', '.venv', 'venv', '.cache', 'photos', 'photo',
+                 'study_yt', 'site-packages', '.npm', '.local', '_archive', 'backups', '_backups'}
+_GATE_FP_STATE = (
+    'error_immunity.json', 'quality_baseline.json', 'timer_baseline.json',
+    'gate_rollout_policy.json', 'legacy_residue_baseline.json', 'policy_baseline.json',
+    'asset_integrity_baseline.json', 'impact_receipts.json',
+    'parts_index.json', 'auth_health.json',
+    'hub_guard_baseline.json', 'queue_counts_ssot.json', 'contract_probe_5.json',
+)
+
+
+def _gate_cache_mod():
+    """133탄 P0-2: gate_fast_cache 모듈. HERMES_FAST_GATES_CACHE=0 이거나 import 실패면 None."""
+    try:
+        if str(SDIR) not in sys.path:
+            sys.path.insert(0, str(SDIR))
+        from zr_modules import gate_fast_cache as _gfc
+        return _gfc if _gfc.enabled() else None
+    except Exception:
+        return None
+
+
+def _fast_gate_fingerprint(gfc, scope_files):
+    """게이트 입력 지문: 스크립트·대시보드·스킬·설정 트리 + 핵심 상태파일 + scope + env.
+
+    스스로 쓰는 산출물(quality_gate_last·gate_receipt·heartbeat·shadow state·perf baseline 등)은
+    넣지 않는다 — 넣으면 매 실행 지문이 바뀌어 캐시가 절대 맞지 않는다.
+    --files 스코프 모드: 1단(HARD) 판정은 '스코프 안 파일'의 현재 상태에만 달려 있고
+    범위 밖 스크립트·대시보드 변화는 2단 WARN만 바꾼다 → 스코프 파일 서명 + 상태·설정으로 지문.
+    """
+    pf = [str(STATE / n) for n in _GATE_FP_STATE]
+    pf.append(str(STATE.parent / 'modular_zero_status.json'))
+    _env = gfc.digest_text('%s|%s|%s' % (
+        os.environ.get('QUALITY_GATE_DEEP_V1', '1'),
+        os.environ.get('L4_TICKET_SCOPE_V1', '1'),
+        os.environ.get('FULL_APP_QA_RETIRED_V1', '1')))
+    if scope_files:
+        sf = []
+        for s in scope_files:
+            pp = pathlib.Path(s)
+            cands = [pp] if pp.is_absolute() else [
+                SDIR / s, DASH / s, STATE.parent / s, STATE / s, pathlib.Path('/home/fred9303') / s]
+            sig = None
+            for c in cands:
+                if c.is_file():
+                    sig = gfc.file_sig(c)
+                    break
+            sf.append([s, sig])
+        sf.sort(key=lambda x: x[0])
+        parts = [
+            'scope_files=' + gfc.digest_text(json.dumps(sf, ensure_ascii=False)),
+            'config=' + gfc.tree_digest(STATE.parent / 'config', 9, _GATE_FP_SKIP),
+            'state=' + gfc.paths_digest(pf),
+            'locks=' + gfc.digest_text('%s|%s' % (
+                gfc.file_sig(DASH / 'study.html'), gfc.file_sig(SDIR / 'queue_board.py'))),
+            'assets=' + gfc.paths_digest([str(DASH / 'shared' / 'tts.js'), str(DASH / 'shared' / 'ui.css')]),
+            'scope=' + gfc.digest_text(','.join(sorted(scope_files))),
+            'env=' + _env,
+        ]
+        return gfc.digest_text('scope|' + '|'.join(parts))
+    parts = []
+    parts.append('scripts=' + gfc.tree_digest(SDIR, 9, _GATE_FP_SKIP))
+    parts.append('dash=' + gfc.tree_digest(DASH, 3, _GATE_FP_SKIP))
+    parts.append('skills=' + gfc.tree_digest(STATE.parent / 'skills', 9, _GATE_FP_SKIP))
+    parts.append('config=' + gfc.tree_digest(STATE.parent / 'config', 9, _GATE_FP_SKIP))
+    parts.append('state=' + gfc.paths_digest(pf))
+    parts.append('env=' + _env)
+    return gfc.digest_text('|'.join(parts))
+
+
+def _print_gate_result(res, cache_note=''):
+    """결과 JSON(dict)을 일반 출력과 같은 모양으로 인쇄."""
+    layers = res.get('layers') or {}
+    for k, v in layers.items():
+        print(f"{k}: {v['status']} {v['detail']}")
+    sw = res.get('stage2_global_warn') or {}
+    if sw.get('count'):
+        print(f"GLOBAL_AUDIT_WARN count={sw['count']} items={'; '.join(sw.get('items', [])[:8])[:240]}")
+    m = res.get('metrics') or {}
+    fails = (res.get('stage1_hard_fail') or {}).get('fails') or []
+    warns = [k for k, v in layers.items() if v.get('status') in ('warn', 'not_run')]
+    print(f"QUALITY_GATE_{res.get('verdict')} scripts={m.get('scripts')} immunity={m.get('immunity_entries')} "
+          f"recurred={m.get('immunity_recurred')} fails={fails} warns={warns}{cache_note}")
+
+
 def main():
+    _main_t0 = time.perf_counter()
     # 261225-P1-RULE-TO-CODE-6PACK: 정당한 타이머/크론 추가는 지우님 승인 후 기준선 동결(관리자 명령).
     if '--freeze-timers' in sys.argv:
         bp = STATE / 'quality_baseline.json'
@@ -719,6 +820,41 @@ def main():
     _scope_files = _collect_scope_files()
     if _scope_files:
         os.environ['QUALITY_TICKET_FILES'] = ','.join(_scope_files)
+    # 133탄 P0-2: 입력 지문이 같으면 지난 판정 재사용 (변경 파일 없을 때 1초 이내)
+    _gfc = _gate_cache_mod() if '--no-cache' not in sys.argv else None
+    _fast_fp = None
+    _lm = None
+    try:
+        if str(SDIR) not in sys.path:
+            sys.path.insert(0, str(SDIR))
+        from zr_modules import latency_meter as _lm
+    except Exception:
+        _lm = None
+    _fast_key = 'run_all_gates'
+    if _gfc is not None and _scope_files:
+        _fast_key = 'run_all_gates|scope:' + _gfc.digest_text(','.join(sorted(_scope_files)))
+    if _gfc is not None:
+        try:
+            _fast_fp = _fast_gate_fingerprint(_gfc, _scope_files)
+            _hit = _gfc.get_run(_fast_key, _fast_fp)
+            if _hit is not None:
+                _cached_res, _cached_age = _hit
+                _res = dict(_cached_res)
+                _res['ts'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+                _res['fast_cache_hit'] = True
+                _res['fast_cache_age_s'] = _cached_age
+                (STATE / 'quality_gate_last.json').write_text(
+                    json.dumps(_res, ensure_ascii=False, indent=2), encoding='utf-8')
+                if _lm is not None:
+                    _lm.record('run_all_gates', 'main_cache_hit',
+                               (time.perf_counter() - _main_t0) * 1000.0, meta='age=%ss' % _cached_age)
+                if '--json' in sys.argv:
+                    print(json.dumps(_res, ensure_ascii=False, indent=2))
+                else:
+                    _print_gate_result(_res, cache_note=f" FAST_CACHE_HIT age={_cached_age}s")
+                return 1 if _res.get('verdict') == 'FAIL' else 0
+        except Exception:
+            _fast_fp = None
     _pgm = _pg_mod()
     _scope_act = False
     if _pgm is not None and _scope_files:
@@ -730,8 +866,16 @@ def main():
     _stage2_items = []  # 261225-P0-GATE-SCOPED-SPLIT: 2단(전역 감사) WARN 수집
     # 롤백 스위치: QUALITY_GATE_DEEP_V1=0 이면 이번에 추가한 심화 검사(L3 순환·L6 래칫·L2 qa_verdict)를 끄고 이전 동작으로 돌아간다.
     DEEP = os.environ.get('QUALITY_GATE_DEEP_V1', '1') != '0'
+    _layer_t = {'t': time.perf_counter()}
     def set_layer(name, status, detail):
         layers[name] = {'status': status, 'detail': detail}
+        if _lm is not None:
+            _now_t = time.perf_counter()
+            try:
+                _lm.record('run_all_gates', name, (_now_t - _layer_t['t']) * 1000.0, ok=(status != 'fail'))
+            except Exception:
+                pass
+            _layer_t['t'] = _now_t
 
     # L1 Syntax & Type: 핵심 파일 실제 컴파일
     core = ('policy_gate.py', 'deploy.py', 'queue_board.py', 'weekly_diet_0tok.py',
@@ -743,8 +887,13 @@ def main():
         if not p.exists():
             item = f'missing {py}'
         else:
+            _l1_sig = _gfc.file_sig(p) if _gfc is not None else None
+            if _gfc is not None and _l1_sig is not None and _gfc.memo_get('py_compile', str(p), _l1_sig) is True:
+                continue
             try:
                 py_compile.compile(str(p), doraise=True)
+                if _gfc is not None and _l1_sig is not None:
+                    _gfc.memo_put('py_compile', str(p), _l1_sig, True)
                 continue
             except Exception as ex:
                 item = f'{py}: {ex}'
@@ -767,6 +916,7 @@ def main():
     # 261225-P0-GATE-ROLLOUT-LOCK: 장부하(load5 20+)에서 policy_gate 30초 timeout 으로 전원 완료가 막히던 것 완화
     #   → 제한시간 75초(env POLICY_GATE_TIMEOUT) + 초과 시 크래시 대신 WARN(not_run) 처리.
     _pg_to = int(os.environ.get('POLICY_GATE_TIMEOUT', '75') or 75)
+    _pg_t0 = time.perf_counter()
     try:
         r = subprocess.run(['/usr/bin/python3', str(SDIR / 'policy_gate.py')],
                            capture_output=True, text=True, timeout=_pg_to)
@@ -776,6 +926,12 @@ def main():
             stdout = 'RESIDUE_REPORT status=skip reason=policy_gate_timeout(%ss)\nSSOT_REPORT status=skip reason=policy_gate_timeout\n' % _pg_to
             stderr = ''
         r = _PGTimeout()
+    if _lm is not None:
+        try:
+            _lm.record('run_all_gates', 'L2_policy_gate_subprocess',
+                       (time.perf_counter() - _pg_t0) * 1000.0, ok=(getattr(r, 'returncode', 0) == 0))
+        except Exception:
+            pass
     qa_log = LOGS / 'full_app_qa_cron.log'
     qa_detail = 'full_app_qa retired 261225(LEGACY-RELIC) — _archive/legacy_relic_261225/'
     qa_status = 'pass' if os.environ.get('FULL_APP_QA_RETIRED_V1', '1') != '0' else 'not_run'
@@ -1254,15 +1410,23 @@ def main():
     }
     (STATE / 'quality_gate_last.json').write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    # 133탄 P0-2: 결과를 입력 지문과 함께 캐시에 저장(다음 재실행 1초 이내)
+    if _gfc is not None and _fast_fp is not None:
+        try:
+            _gfc.put_run(_fast_key, _fast_fp, result)
+            _gfc.save()
+        except Exception:
+            pass
+    if _lm is not None:
+        try:
+            _lm.record('run_all_gates', 'main', (time.perf_counter() - _main_t0) * 1000.0,
+                       ok=(verdict_now != 'FAIL'))
+        except Exception:
+            pass
     if '--json' in sys.argv:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        for k, v in layers.items():
-            print(f"{k}: {v['status']} {v['detail']}")
-        if _stage2_warn['count']:
-            print(f"GLOBAL_AUDIT_WARN count={_stage2_warn['count']} items={'; '.join(_stage2_warn['items'][:8])[:240]}")
-        print(f"QUALITY_GATE_{result['verdict']} scripts={sc_cnt} immunity={result['metrics']['immunity_entries']} "
-              f"recurred={recurred} fails={fails} warns={warns}")
+        _print_gate_result(result)
     return 1 if fails else 0
 
 if __name__ == '__main__':
