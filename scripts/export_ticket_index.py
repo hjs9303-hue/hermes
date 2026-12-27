@@ -12,6 +12,8 @@
   python3 export_ticket_index.py --limit 800    # 분류별 상한(기본 800)
 """
 import argparse
+import json
+import os
 import pathlib
 import re
 import sys
@@ -49,21 +51,28 @@ def one_line(p):
 
 
 def collect(sub, limit):
+    # 2026-12-27 뮤즈2 무토큰: 전체 숫자는 상한 없이 세고, 본문 읽기는 표시 상한까지만.
+    # 롤백: EXPORT_INDEX_LEGACY=1 이면 옛 방식(전부 읽고 상한 숫자로 표시·항상 쓰기).
     d = ROOT / sub
     if not d.is_dir():
-        return []
-    rows = []
+        return [], 0
+    paths = []
     for p in d.rglob("*.md"):
         s = str(p)
         if any(b in s for b in BAD):
             continue
         if p.name.startswith("_"):
             continue
-        r = one_line(p)
-        if r:
-            rows.append((p.stat().st_mtime, r))
-    rows.sort(key=lambda x: -x[0])          # 최신 먼저
-    return [r for _, r in rows[:limit]]
+        try:
+            paths.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    paths.sort(key=lambda x: -x[0])          # 최신 먼저
+    if os.environ.get("EXPORT_INDEX_LEGACY") == "1":
+        rows = [r for _, p in paths if (r := one_line(p))]
+        return rows[:limit], len(rows[:limit])
+    rows = [r for _, p in paths[:limit] if (r := one_line(p))]
+    return rows, len(paths)
 
 
 def main():
@@ -73,17 +82,19 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
-    data = {sub: collect(sub, a.limit) for sub in SUBS}
-    total = sum(len(v) for v in data.values())
+    pairs = {sub: collect(sub, a.limit) for sub in SUBS}
+    data = {sub: v[0] for sub, v in pairs.items()}
+    counts = {sub: v[1] for sub, v in pairs.items()}
+    total = sum(counts.values())
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     lines = ["# 티켓 1줄 색인 (자동 생성 · %s)" % stamp,
              "",
              "> 제미나이 설계 전 '이미 있는 일' 확인용. 갱신: `python3 ~/.hermes/scripts/export_ticket_index.py`",
-             "> " + " · ".join("%s %d" % (s, len(data[s])) for s in SUBS) + " · 합계 %d줄" % total,
+             "> " + " · ".join("%s %d" % (s, counts[s]) for s in SUBS) + " · 합계 %d건" % total,
              ""]
     for sub in SUBS:
-        lines.append("## %s (%d)" % (sub, len(data[sub])))
+        lines.append("## %s (%d)" % (sub, counts[sub]))
         if not data[sub]:
             lines.append("- (없음)")
         for tid, prio, title in data[sub]:
@@ -92,15 +103,24 @@ def main():
     text = "\n".join(lines)
 
     if a.dry_run:
-        print("(미리보기) " + " · ".join("%s %d" % (s, len(data[s])) for s in SUBS) + " · 합계 %d줄" % total)
+        print("(미리보기) " + " · ".join("%s %d" % (s, counts[s]) for s in SUBS) + " · 합계 %d건" % total)
+        print(json.dumps({"counts": counts, "total": total}, ensure_ascii=False))
         print("\n".join(lines[:14]))
         return 0
 
     out = pathlib.Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    # 상태 확인 침묵: 시각 줄 빼고 같으면 다시 쓰지 않는다(변화 없으면 깨우지 않음).
+    if os.environ.get("EXPORT_INDEX_LEGACY") != "1" and out.is_file():
+        old = out.read_text(encoding="utf-8", errors="ignore")
+        if old.split("\n", 1)[-1] == text.split("\n", 1)[-1]:
+            print(json.dumps({"counts": counts, "total": total, "changed": False}, ensure_ascii=False))
+            print("변화 없음, 다시 쓰지 않음")
+            return 0
     out.write_text(text, encoding="utf-8")
-    print("색인 갱신: " + " · ".join("%s %d" % (s, len(data[s])) for s in SUBS)
-          + " · 합계 %d줄 → %s" % (total, out))
+    print(json.dumps({"counts": counts, "total": total, "changed": True}, ensure_ascii=False))
+    print("색인 갱신: " + " · ".join("%s %d" % (s, counts[s]) for s in SUBS)
+          + " · 합계 %d건 → %s" % (total, out))
     return 0
 
 

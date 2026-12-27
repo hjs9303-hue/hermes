@@ -15,7 +15,7 @@
      실패·모호하면 queue_board.py block (대기/ 로 반환, status 보류).
 
 부하 가드
-  os.getloadavg()[1] (load5) > _dyn_load_limit(15.0) 이면 이번 주기를 건너뛴다(--load-limit 로 조정).
+  load_gate 정본의 load5 > _dyn_load_limit(15.0) 이면 이번 주기를 건너뛴다(--load-limit 로 조정).
 
 단일 실행
   systemd 유닛이 flock 으로 감싸고, 스크립트도 자체 flock 을 잡는다(이중 보장).
@@ -161,10 +161,11 @@ def main() -> int:
         log(f"백로그 큐 경로 없음(마운트 확인): {qb.ROOT}", "error")
         return 2
 
-    # 2) 부하 가드
+    # 2) 부하 가드 (261227 load_gate 정본)
     try:
-        l1, l5, l15 = os.getloadavg()
-    except OSError:
+        import load_gate as _lg_hbw
+        l1, l5, l15 = _lg_hbw.raw_loads()
+    except Exception:
         l1 = l5 = l15 = 0.0
     st["last_load"] = [round(l1, 2), round(l5, 2), round(l15, 2)]
     # 1-b) 지난 주기가 죽어 남긴 선점 복구(항상 먼저)
@@ -175,13 +176,24 @@ def main() -> int:
             log(f"[recover] 오류: {exc}", "warn")
     log(f"주기 시작 · load={l1:.2f}/{l5:.2f}/{l15:.2f} · 예산 {args.budget_sec}s · 티켓 {args.max_tickets}건"
         + (" [dry-run]" if args.dry_run else ""))
-    # 바쁠 때는 주기를 통째로 건너뛰지 않고 가벼운 일 1건만 한다(코드 일은 다음 주기로).
-    # 261224 GATEFIX: load1 순간값 대신 load5(5분 평균)로 판단한다
-    busy = (not args.ignore_load) and l5 > args.load_limit
-    if busy:
-        log(f"부하 {l1:.2f} > {args.load_limit} — 바쁨 모드: 가벼운 일 1건만, 코드 일은 다음 주기로", "warn")
-        if not args.dry_run:
-            st["last_result"] = {"busy": True, "load": round(l5, 2), "ts": iso()}
+    # One authoritative grant; raw load is display only. Dry run never refreshes state.
+    _resource_grant = 0
+    if not args.dry_run:
+        try:
+            from zr_modules import zr_queue as _zq_resource
+            if _zq_resource._aimd_pool_receipt() is None:
+                import load_gate as _lg_resource
+                _lg_resource.check(persist=True)
+            _allow, _active, _limit = _zq_resource.can_acquire_pool_slot(qroot=str(qb.ROOT))
+            _resource_grant = max(0, _limit-_active) if _allow else 0
+        except Exception:
+            _resource_grant = 0
+        if _resource_grant <= 0:
+            log("AIMD 신규 작업권 없음 — 현재 작업 유지, 이번 주기 신규 선점 보류", "warn")
+            st["last_result"] = {"idle":True,"resource_grant":0,"ts":iso()}
+            write_status("idle",note="AIMD 자원 회복 대기")
+            save_state(st)
+            return 0
 
     # 3) 후보
     cands = pick_candidates(qb, args)
@@ -206,17 +218,7 @@ def main() -> int:
         save_state(st)
         return 0
 
-    take = args.max_tickets
-    if busy:
-        light = [(p, m, b, l) for (p, m, b, l) in cands if l != "sandbox_patch"]
-        if not light:
-            log("바쁨 + 가벼운 후보 없음 → 대기(idle)")
-            st["last_result"] = {"idle": True, "busy": True, "ts": iso()}
-            write_status("idle", note="부하 높음, 가벼운 후보 없음")
-            save_state(st)
-            return 0
-        cands = light
-        take = 1
+    take = min(args.max_tickets, _resource_grant)
 
     done_ids, blocked, given_up, too_quick = [], [], [], []
     hit_limit = False
@@ -242,6 +244,18 @@ def main() -> int:
             continue
         t_claim = time.monotonic()
         matched_skills = select_skills_for_ticket(lane, path.stem + " " + body)
+        # 261227 LASTSHOT-2: 이 티켓을 처리하는 동안 6경계 3값(task_id·lease_epoch)이 라우터(llm-usage)·통신에 자동으로 붙게 한다(롤백 BOUNDARY_TRACE3_V1=0)
+        if os.getenv("BOUNDARY_TRACE3_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+            try:
+                os.environ["HERMES_TICKET_ID"] = str(tid)
+                _b3_meta = (qb.parse(dest)[0] if dest else {}) or {}
+                _b3_ep = str(_b3_meta.get("lease_epoch") or meta.get("lease_epoch") or "").strip()
+                if _b3_ep.isdigit():
+                    os.environ["HERMES_LEASE_EPOCH"] = _b3_ep
+                else:
+                    os.environ.pop("HERMES_LEASE_EPOCH", None)
+            except Exception:
+                pass
         log(f"[{tid}] lane={lane} → {outpath}" + (f" · skills={matched_skills}" if matched_skills else ""))
         write_status("working", ticket=tid, note=f"lane={lane}")
         # 261225-P1-ALL-WORKERS-RAIL: claim 직후 입구 처방(find_part 상위 3개 + 완료 5줄 템플릿)
@@ -254,6 +268,14 @@ def main() -> int:
                 qb.append_log(dest, f"{WHO}: 입구 처방(자동) — {_brief_hb}")
         except Exception as _hb_e:
             log(f"[{tid}] 입구 처방 훅 오류: {_hb_e}", "warn")
+        # 261227 WORK_CORE_INTAKE_HOOK (1초 롤백: WORK_CORE_FLOW_V1=0)
+        if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
+            try:
+                _wci = subprocess.run([sys.executable, os.path.expanduser("~/.hermes/scripts/work_core.py"), "intake", "--ticket", tid, "--query", (meta.get("title") or path.stem)[:80]], capture_output=True, text=True, timeout=25)
+                if _wci.returncode != 0:
+                    log(f"[{tid}] work_core intake rc={_wci.returncode}", "warn")
+            except Exception as _wce:
+                log(f"[{tid}] work_core intake err: {_wce}", "warn")
         ctx = {"qb": qb, "dest": dest, "meta": meta, "body": body, "outpath": outpath,
                "inputs": inputs, "deadline": deadline, "skills": matched_skills,
                "id": tid, "title": (meta.get("title") or path.stem)}

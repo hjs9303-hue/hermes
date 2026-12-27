@@ -28,8 +28,6 @@ import os
 import re
 import subprocess
 import sys
-import time
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -138,33 +136,20 @@ def build_line(old: dict, new: dict) -> str:
 
 
 def notify(text: str, to: str = "pickle", status: str = "notice") -> bool:
-    """소통방(/events) 한 줄. 토큰은 hermes_secrets 정본에서만 읽고 값은 남기지 않는다."""
-    try:
-        sys.path.insert(0, str(SCRIPTS))
-        from hermes_secrets import bridge_token  # 비밀값 입구(한 곳)
-        token = bridge_token()
-    except Exception as exc:  # noqa: BLE001
-        log("알림 토큰을 읽지 못했습니다: %s" % type(exc).__name__)
-        return False
-    if not token:
-        log("알림 토큰이 비어 있습니다 — 보내지 않음")
-        return False
+    """소통방(/events) 한 줄. 261227-156 통신정본-1: 정본 queue_board_notify.post_event 경유."""
     ev = {"source": "pickle_2", "agent": "pickle_2", "to": to, "status": status,
           "task": "개인 보안 위험 감시", "summary": text[:MAX_LINE]}
-    req = urllib.request.Request(
-        EVENTS, data=json.dumps(ev, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-        method="POST")
-    for attempt in (1, 2):
-        try:
-            with urllib.request.urlopen(req, timeout=15) as r:
-                r.read()
-            return True
-        except Exception as exc:  # noqa: BLE001
-            log("알림 발송 실패(%d/2): %s %s" % (attempt, type(exc).__name__, str(exc)[:120]))
-            if attempt == 1:
-                time.sleep(3)
-    return False
+    try:
+        sys.path.insert(0, str(SCRIPTS))
+        from queue_board_notify import post_event as _canonical_post_event
+    except Exception as exc:  # noqa: BLE001
+        log("알림 정본 모듈을 불러오지 못했습니다: %s" % type(exc).__name__)
+        return False
+    _out = _canonical_post_event(ev, quiet=True)
+    if _out is None:
+        log("알림 발송 실패 (정본 post_event)")
+        return False
+    return True
 
 
 def run_script(path: Path, extra: list, timeout: int) -> int:

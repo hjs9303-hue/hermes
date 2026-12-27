@@ -178,18 +178,20 @@ def check_one(c, state):
 
 
 def notify(title, msg):
-    """실패/복구는 ntfy 로도 알린다(있으면). 없으면 조용히 넘어간다."""
+    """실패/복구는 ntfy_core_push 정본 경로로도 알린다(있으면). 없으면 조용히 넘어간다."""
     try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:8093/n100-health",
-            data=msg.encode("utf-8"),
-            headers={"Title": title.encode("ascii", "ignore").decode() or "N100 health",
-                     "Priority": "default", "Tags": "wrench"},
-            method="POST",
+        try:
+            import ntfy_core_push
+        except ImportError:
+            if "/home/fred9303/.hermes/scripts" not in sys.path:
+                sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+            import ntfy_core_push
+        ntfy_core_push.push_notice(
+            "service_watchdog", title.encode("ascii", "ignore").decode() or "N100 health", msg,
+            topic="n100-health", tags="wrench", gap_min=0, again_hours=0,
         )
-        urllib.request.urlopen(req, timeout=5).read()
-    except Exception as _io_exc:
-        print(f"[io_warn] {_io_exc}", file=sys.stderr)
+    except Exception as _io_warn:
+        print(f"[io_warn] {_io_warn}", file=sys.stderr)
 
 
 def main():

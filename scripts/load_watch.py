@@ -65,9 +65,10 @@ def top_procs(n=5):
 
 
 def read_load():
-    with open("/proc/loadavg") as f:
-        p = f.read().split()
-    return float(p[0]), float(p[1]), float(p[2]), p[3]
+    import load_gate
+    l1, l5, l15 = load_gate.raw_loads()
+    g = load_gate.check(persist=False)
+    return l1, float(g.get("load1") or l5), l15, g.get("d_state")
 
 
 def load_state():
@@ -88,7 +89,7 @@ def check(threshold=15.0, cooldown=300, force=False):
     l1, l5, l15, runq = read_load()
     st = load_state()
     now = time.time()
-    hot = l1 >= threshold or force
+    hot = l5 >= threshold or force  # 261227 load5 정본
     if not hot:
         st["last_checked"] = now
         st["last_load1"] = l1

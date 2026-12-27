@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import hashlib, json, pathlib, sys, urllib.request
-from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 STATE = pathlib.Path.home() / ".hermes/runtime/state/humetro_watch.json"
 URL = "https://www.humetro.busan.kr/homepage/default/board/list.do?board_no=&category_cd=&conf_no=149&menu_no=1001060803"
 
@@ -49,8 +48,13 @@ def _main_body(_watch_rc=0):
             prev = {}
         changed = prev.get("hash") and prev.get("hash") != h
         if changed:
-            req = urllib.request.Request("http://127.0.0.1:8090/events", data=json.dumps({"from":"hermes","to":"pickle","type":"notice","title":"부교공 채용공고 페이지 변동 감지","body":URL}).encode(), headers={"Authorization":"Bearer " + _hs_read("factory_supervisor"),"Content-Type":"application/json"})
-            urllib.request.urlopen(req, timeout=5)
+            # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
+            try:
+                from queue_board_notify import post_event as _canonical_post_event
+                _canonical_post_event({"source": "hermes", "to": "pickle", "status": "notice",
+                                       "task": "부교공 채용공고 페이지 변동 감지", "summary": URL}, quiet=True)
+            except Exception:
+                pass
             try:
                 import ntfy_core_push
                 ntfy_core_push.push_core(

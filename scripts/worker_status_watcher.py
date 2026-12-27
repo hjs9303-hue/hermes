@@ -58,6 +58,7 @@ from pathlib import Path
 
 HOME = Path.home()
 STATUS_DIR = HOME / ".hermes" / "worker_status"
+LIMIT_LOCKS_PATH = HOME / ".hermes" / "state" / "limit_locks.json"
 LOG_PATH = HOME / ".hermes" / "logs" / "worker_status_watcher.log"
 QUEUE_ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 COMPLETED_DIR = QUEUE_ROOT / "완료"
@@ -120,12 +121,217 @@ WORKERS = {
     "gemini_auto": None,
     "gemini_auto_2": None,
 }
+# 261227 BOOST_QUOTA_ORDER_V1: 전 워커 한도 감지 대상 확장(롤백 BOOST_QUOTA_ORDER_V1=0 → 목록 그대로)
+if os.environ.get("BOOST_QUOTA_ORDER_V1", "1").strip() != "0":
+    WORKERS.update({"muse_4": None, "gemini_web": None,
+                    "codex_auto": None, "codex_auto_2": None, "codex_auto_3": None})
 # 일꾼별 기본 초기화 시각 (키링 0시·피클 4시는 지우님이 알려준 것, 2026-12-12)
 # 개선3: 피클은 전부 04시, 키링은 전부 00시 (뮤즈·큐잉 주간·제미나이는 지시 시각 우선)
 RESET_HOUR = {"keyring": 0, "pickle": 4, "keyring_2": 0, "pickle_2": 4, "hermes": 0,
             "hermes_2": 0, "keyring_3": 0, "keyring_4": 0, "keyring_5": 0,
             "pickle_3": 4, "pickle_4": 4,
-            "queing": 0, "queing_2": 0, "queuing_3": 0, "muse": 0, "muse_2": 0, "muse_3": 0}
+            "queing": 0, "queing_2": 0, "queuing_3": 0, "muse": 0, "muse_2": 0, "muse_3": 0, "muse_4": 0}
+
+# 261227 BOOST_QUOTA_ORDER_V1 (롤백: BOOST_QUOTA_ORDER_V1=0 → 예전처럼 limit_locks.json 에 아무것도 쓰지 않음)
+#   전 워커 한도 자동 휴먼: 실제 한도 에러 신호(429/quota/usage limit/본인 보고)가 들어왔을 때만
+#   limit_locks.json 에 충전 주기별 쿨다운으로 잠근다. 기존 스키마({until_ts,since,strikes,why}) 보존.
+#   안전 가드:
+#     - near_limit 추측·시간 경과만으로는 절대 잠그지 않는다(호출부가 limit_hit != None 확인).
+#     - 이미 정상 진행 신호(심박·최근 활동)가 있는 진행중 티켓(활성 lease)은 시간만으로
+#       뺏거나 강제 해제하지 않는다 — 이 잠금은 '새 배정·선점'만 막고 티켓 파일은 건드리지 않는다.
+BOOST_QUOTA_ORDER_TIERS = (
+    ("hermes", "free"),
+    ("gemini_auto", "5h"),
+    ("keyring", "daily"),
+    ("muse", "weekly"),
+    ("queing", "weekly"),
+    ("queuing_3", "weekly"),
+    ("codex_auto", "unlimited"),
+)
+
+
+def _boost_quota_order_on() -> bool:
+    return os.environ.get("BOOST_QUOTA_ORDER_V1", "1").strip() != "0"
+
+
+def quota_cycle(worker: str) -> str:
+    """일꾼별 충전 주기 이름(5h/daily/weekly/unlimited/free/default)."""
+    a = str(worker or "").strip().lower()
+    if a == "queuing_3":
+        return "weekly"
+    for _p, _c in BOOST_QUOTA_ORDER_TIERS:
+        if a == _p or a.startswith(_p + "_"):
+            return _c
+    if a.startswith("gemini"):      # gemini_agent·gemini_web(설계 전용)도 제미나이 5시간 주기
+        return "5h"
+    return "default"
+
+
+def quota_cooldown_sec(worker: str, ref: datetime | None = None, line: str = "") -> int:
+    """충전 주기별 기본 쿨다운(초).
+    5h(제미나이)        : 1시간 ~ 리셋시각(상한 5시간) — 리셋 글자 없으면 1시간
+    daily(키링)         : 다음 자정(00시 충전)이 6시간 안이면 그 시각, 아니면 6시간
+    weekly(뮤즈·큐잉)    : 12시간(감지 시각 기준, 글자에 더 짧은 리셋시각이 있으면 그 시각)
+    unlimited(코덱스)   : 30분(기존 gemini_worker_2 동작 유지)
+    free(헤르메스)·그밖 : 1시간
+    """
+    ref = ref or now()
+    a = str(worker or "").strip().lower()
+    dur = None
+    try:
+        _d = reset_from_duration(line or "")
+        if _d:
+            _dt = parse_ts(_d)
+            if _dt is not None:
+                dur = (_dt - ref).total_seconds()
+    except Exception:
+        dur = None
+    cycle = quota_cycle(a)
+    if cycle == "5h":
+        base = 3600
+        if dur is not None and dur > 0:
+            base = min(max(dur, 3600), 5 * 3600)
+        return int(base)
+    if cycle == "daily":
+        base = 6 * 3600
+        try:
+            nr = parse_ts(next_reset(a, ref))
+            if nr is not None:
+                delta = (nr - ref).total_seconds()
+                if 0 < delta < 6 * 3600:
+                    base = delta
+        except Exception:
+            pass
+        if dur is not None and dur > 0:
+            base = min(max(dur, 60), 6 * 3600)
+        return int(base)
+    if cycle == "weekly":
+        base = 12 * 3600
+        if dur is not None and dur > 0:
+            base = min(dur, 12 * 3600)
+        return int(base)
+    if cycle == "unlimited":
+        base = 1800
+        if dur is not None and dur > 0:
+            base = min(dur, 1800)
+        return int(base)
+    base = 3600
+    if dur is not None and dur > 0:
+        base = min(dur, 3600)
+    return int(base)
+
+
+# ---------- 261227 LIMIT_LOCKS_FLOCK_V1: limit_locks.json 공통 flock (team_bus 와 같은 .flock 경로) ----------
+# 롤백: LIMIT_LOCKS_FLOCK_V1=0 → 예전처럼 잠금 없이 기존 tmp 경로·방식 그대로.
+def _limit_locks_flock_on():
+    return os.environ.get("LIMIT_LOCKS_FLOCK_V1", "1").strip() != "0"
+
+
+def _limit_locks_guard(path):
+    """limit_locks.json 공통 flock 컨텍스트. team_bus 와 같은 <path>.flock 파일을 쓴다."""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _cm():
+        if not _limit_locks_flock_on():
+            yield
+            return
+        fd = None
+        try:
+            lk = str(path) + ".flock"
+            os.makedirs(os.path.dirname(lk) or ".", exist_ok=True)
+            fd = os.open(lk, os.O_CREAT | os.O_RDWR, 0o664)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = None
+        try:
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    return _cm()
+
+
+def _limit_locks_write_json(path, data):
+    """flock 안에서 부른다: tmp fsync → os.replace → 디렉터리 fsync.
+    LIMIT_LOCKS_FLOCK_V1=0 이면 예전 방식 그대로(tmp 고정경로 write_text + os.replace)."""
+    if not _limit_locks_flock_on():
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+        return
+    import threading
+    tmp = path.with_name(path.name + ".tmp.%d.%d" % (os.getpid(), threading.get_ident()))
+    with open(tmp, "w", encoding="utf-8") as _f:
+        _f.write(json.dumps(data, ensure_ascii=False, indent=1))
+        _f.flush()
+        os.fsync(_f.fileno())
+    os.replace(tmp, path)
+    try:
+        _dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(_dfd)
+        finally:
+            os.close(_dfd)
+    except OSError:
+        pass
+
+
+def _boost_write_limit_lock(worker: str, line: str = "", ref: datetime | None = None) -> dict | None:
+    """실제 한도 에러 신호가 있을 때만 limit_locks.json 에 잠금 1건을 적는다(기존 항목·스키마 보존).
+    261227 LIMIT_LOCKS_FLOCK_V1: 공통 flock(limit_locks.json.flock) 안에서 read-modify-write 후
+    tmp fsync → os.replace → dir fsync. 티켓(활성 lease)은 절대 건드리지 않는다 — 새 배정·선점만 막는다."""
+    if not _boost_quota_order_on():
+        return None
+    ref = ref or now()
+    cd = quota_cooldown_sec(worker, ref, line)
+    until_ts = int(ref.timestamp()) + int(cd)
+    path = LIMIT_LOCKS_PATH
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _limit_locks_guard(path):
+            d = {}
+            try:
+                if path.is_file():
+                    _loaded = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(_loaded, dict):
+                        d = _loaded
+            except Exception:
+                d = {}
+            prev = d.get(worker) if isinstance(d.get(worker), dict) else {}
+            try:
+                prev_until = float(prev.get("until_ts") or 0)
+            except Exception:
+                prev_until = 0.0
+            active_prev = prev_until > ref.timestamp()
+            since = (prev.get("since") or iso()) if active_prev else iso()
+            try:
+                strikes = (int(prev.get("strikes") or 0) + 1) if active_prev else 1
+            except Exception:
+                strikes = 1
+            _ev = " ".join(str(line or "").split())[:70]
+            why = "한도 감지(%s) %d분 쿨다운" % (quota_cycle(worker), int(cd // 60))
+            if _ev:
+                why = why + " — " + _ev
+            d[worker] = {"until_ts": until_ts, "since": since, "strikes": strikes, "why": why[:160]}
+            _limit_locks_write_json(path, d)
+    except Exception:
+        return None
+    return d[worker]
 
 LIMIT_RES = [
     re.compile(r"(?:http(?:/[\d.]+)?\s*|status(?:_code)?\s*[:=]?\s*|code\s*[:=]?\s*|error\s*[:=]?\s*|llm\s*실패\s*[:：]?\s*)\b429\b|\b429\s+(?:too\s+many\s+requests|rate[\s_-]?limit)\b", re.I),
@@ -240,6 +446,14 @@ def write_status(worker: str, status: str, ticket: str | None,
     data = {"worker": worker, "status": status, "ticket": ticket,
             "reset_at": reset_at, "updated_at": iso(),
             "last_seen": iso(), "source": "watcher", "note": note}
+    # 261227 ROLE_PRESERVE_V1(=0 롤백): 손으로 단 role(design_only 등)을 재기록이 지우지 않게 보존
+    if os.environ.get("ROLE_PRESERVE_V1", "1").strip() != "0":
+        try:
+            prev = json.loads((STATUS_DIR / f"{worker}.json").read_text(encoding="utf-8"))
+            if isinstance(prev, dict) and prev.get("role"):
+                data["role"] = prev["role"]
+        except Exception:
+            pass
     tmp = STATUS_DIR / f".{worker}.json.tmp"
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, STATUS_DIR / f"{worker}.json")
@@ -736,9 +950,18 @@ def run_once() -> int:
                              use_verdict=True)
             if verdict is None:
                 log(f"[{worker}] 그대로 둠 (현재: {(cur or {}).get('status')})")
+                # 이미 limit_waiting 이고 이번에도 실제 한도 신호가 잡혔으면 잠금 기록만 보강(티켓은 안 건드림)
+                if (limit_hit is not None and _boost_quota_order_on()
+                        and str((cur or {}).get("status") or "") == "limit_waiting"):
+                    _boost_write_limit_lock(worker, limit_hit[1], ref=now())
                 continue
             write_status(worker, verdict["status"], verdict["ticket"],
                          verdict["reset_at"], verdict["note"])
+            # 261227 BOOST_QUOTA_ORDER_V1: 실제 한도 에러(limit_hit)에만 limit_locks.json 기록.
+            # near_limit 추측·시간 경과만으로는 기록하지 않는다. 진행중 티켓(lease)은 회수하지 않는다.
+            if (limit_hit is not None and _boost_quota_order_on()
+                    and verdict.get("status") == "limit_waiting"):
+                _boost_write_limit_lock(worker, limit_hit[1], ref=now())
             log(f"[{worker}] {verdict['status']} 로 씀 — {verdict['note']}")
         except Exception as exc:
             log(f"[{worker}] 감시자 오류: {exc}")

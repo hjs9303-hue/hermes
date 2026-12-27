@@ -226,11 +226,155 @@ def run_check(state_path: Path = STATE_FILE, dry_run: bool = False, now: int | N
     return {"action": "rebound", "ok": False, "detail": detail, "diag": diag, "state": state}
 
 
+def self_test() -> dict:
+    """261223-ARCH3-B1-SEC-NET: 네트워크·tailscale 를 건드리지 않고 판정 로직을 모의 시험한다.
+
+    실제 상태 파일을 쓰지 않고 임시 상태 파일만 사용한다.
+    """
+    import tempfile
+
+    orig_probe = globals()["probe_http"]
+    orig_diag = globals()["diagnose_tailscale"]
+    orig_rebind = globals()["rebind_funnel_8443"]
+    orig_sleep = globals()["_RECHECK_SLEEP"]
+    orig_log = globals()["LOG_FILE"]
+    orig_notify = globals()["notify"]
+    orig_selfheal = os.environ.get("ENABLE_FUNNEL_SELFHEAL")
+    results = []
+
+    def _record(name, ok, detail):
+        results.append({"name": name, "ok": bool(ok), "detail": str(detail)})
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            # 자체시험은 실제 로그·알림을 건드리지 않는다(임시 로그, 알림 무음).
+            globals()["LOG_FILE"] = Path(td) / "selftest.log"
+            notify_calls = []
+            globals()["notify"] = lambda t, b: notify_calls.append([t, b])
+            calls = {"rebind": 0, "diag": 0}
+
+            def fake_diag():
+                calls["diag"] += 1
+                return {"online": True, "ipv4": "100.64.0.1", "funnel_8443_ok": False}
+
+            def fake_rebind(dry_run=False):
+                calls["rebind"] += 1
+                return True, ("dry-run: test" if dry_run else "rebound_ok")
+
+            globals()["diagnose_tailscale"] = fake_diag
+            globals()["rebind_funnel_8443"] = fake_rebind
+            globals()["_RECHECK_SLEEP"] = lambda *_a, **_k: None
+
+            def _probe(local_code, ext_codes):
+                seq = list(ext_codes)
+
+                def _p(url, timeout=8):
+                    if url == LOCAL_URL:
+                        return local_code
+                    if len(seq) > 1:
+                        return seq.pop(0)
+                    return seq[0]
+
+                return _p
+
+            # 1) 정상: 로컬 200 · 외부 200
+            sp = Path(td) / "state_ok.json"
+            globals()["probe_http"] = _probe(200, [200])
+            r = run_check(sp, dry_run=False, now=1000)
+            _record("normal_ok", r["action"] == "ok" and r["state"]["consecutive_failures"] == 0, r["action"])
+
+            # 2) 로컬 장애 → Funnel 재바인딩 금지(skip)
+            calls["rebind"] = 0
+            globals()["probe_http"] = _probe(0, [0])
+            r = run_check(sp, dry_run=False, now=1001)
+            _record("local_down_skip_no_rebind", r["action"] == "skip_local_down" and calls["rebind"] == 0, r["action"])
+
+            # 3) 롤백 모드(ENABLE_FUNNEL_SELFHEAL=0): 2회 연속 실패 → 진단·재바인딩 → 쿨다운
+            os.environ["ENABLE_FUNNEL_SELFHEAL"] = "0"
+            sp3 = Path(td) / "state_threshold.json"
+            calls["rebind"] = 0
+            calls["diag"] = 0
+            globals()["probe_http"] = _probe(200, [0])
+            r1 = run_check(sp3, dry_run=False, now=2000)
+            _record("threshold_1st_fail_warn", r1["action"] == "warn_wait_threshold" and calls["rebind"] == 0, r1["action"])
+            r2 = run_check(sp3, dry_run=False, now=2180)
+            _record("threshold_2nd_fail_rebind", r2["action"] == "rebound" and r2.get("ok") is True
+                    and calls["rebind"] == 1 and calls["diag"] == 1, r2["action"])
+            run_check(sp3, dry_run=False, now=2200)  # 실패 1회
+            r4 = run_check(sp3, dry_run=False, now=2260)  # 실패 2회 → 쿨다운
+            _record("cooldown_blocks_after_rebind", r4["action"] == "cooldown_blocked"
+                    and calls["rebind"] == 1 and int(r4.get("remain_sec", 0)) > 0,
+                    f"{r4['action']} remain={r4.get('remain_sec')}")
+
+            # 4) 기본 자가치유(84탄-B #8): 첫 실패에 1회 재기동 → 재확인 200 → 쿨다운
+            os.environ.pop("ENABLE_FUNNEL_SELFHEAL", None)
+            sp4 = Path(td) / "state_selfheal.json"
+            calls["rebind"] = 0
+            globals()["probe_http"] = _probe(200, [0, 200])
+            r = run_check(sp4, dry_run=False, now=3000)
+            _record("selfheal_first_rebind_recheck_ok", r["action"] == "rebound" and r.get("ok") is True
+                    and r.get("ext_after") == 200 and calls["rebind"] == 1, r["action"])
+            globals()["probe_http"] = _probe(200, [0])
+            r = run_check(sp4, dry_run=False, now=3100)
+            _record("selfheal_cooldown_blocked", r["action"] == "cooldown_blocked"
+                    and calls["rebind"] == 1, f"{r['action']} remain={r.get('remain_sec')}")
+
+            # 5) dry-run 은 실제 tailscale 명령을 실행하지 않는다(문자열만)
+            ok_dry, detail_dry = orig_rebind(dry_run=True)
+            _record("dry_run_no_exec", ok_dry and str(detail_dry).startswith("dry-run:"), detail_dry)
+
+        # 7) 실제 로그·알림 대신 임시 로그·가로채기로만 동작했는지(부수효과 0)
+        _record("no_live_log_or_notify",
+                globals()["LOG_FILE"] != orig_log and globals()["notify"] is not orig_notify
+                and getattr(globals()["LOG_FILE"], "name", "") == "selftest.log",
+                f"intercepted_notify={len(notify_calls)}")
+
+        # 6) 실제 진단 함수 응답 구조(읽기 전용)
+        live = orig_diag()
+        _record("diagnose_shape", all(k in live for k in ("online", "ipv4", "funnel_8443_ok")), sorted(live.keys()))
+    finally:
+        globals()["probe_http"] = orig_probe
+        globals()["diagnose_tailscale"] = orig_diag
+        globals()["rebind_funnel_8443"] = orig_rebind
+        globals()["_RECHECK_SLEEP"] = orig_sleep
+        globals()["LOG_FILE"] = orig_log
+        globals()["notify"] = orig_notify
+        if orig_selfheal is None:
+            os.environ.pop("ENABLE_FUNNEL_SELFHEAL", None)
+        else:
+            os.environ["ENABLE_FUNNEL_SELFHEAL"] = orig_selfheal
+
+    out = {
+        "ticket": "261223-ARCH3-B1-SEC-NET",
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "ok": all(x["ok"] for x in results),
+        "passed": sum(1 for x in results if x["ok"]),
+        "total": len(results),
+        "results": results,
+    }
+    try:
+        out_p = HOME / ".hermes" / "state" / "funnel_watchdog_selftest.json"
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, out_p)
+        out["saved"] = str(out_p)
+    except OSError:
+        pass
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Tailscale Funnel :8443 3-minute self-healing watchdog")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--self-test", action="store_true", help="모의 시험(네트워크·실제 상태 미변경)")
     ap.add_argument("--state-file", type=Path, default=STATE_FILE)
     args = ap.parse_args()
+
+    if args.self_test:
+        res = self_test()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
 
     res = run_check(state_path=args.state_file, dry_run=args.dry_run)
     print(json.dumps(res, ensure_ascii=False))

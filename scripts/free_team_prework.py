@@ -674,7 +674,10 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
               else prompt_for(team, pid, title, body, task_kind))
     t0 = time.time()
     # 261225: 503 잦은 NVIDIA 단독 1순위 → 무료 라운드로빈 우선, 실패 시 기존 NVIDIA 직접 호출로 폴백
-    if team == "nvidia_team" and os.environ.get("FREE_PREWORK_RR_V1", "1") != "0":
+    # 261228-ZERO-TOKEN-ALL-PICKLES: openrouter_team 도 같은 주력(Cloudflare·NVIDIA) 라운드로빈을 먼저 탄다.
+    #   죽은 openrouter 직접 호출은 기본에서 제거(재호출 0건). 1초 롤백: FREE_PREWORK_CFNV_V1=0.
+    _cfnv_all = os.environ.get("FREE_PREWORK_CFNV_V1", "1").strip() != "0"
+    if os.environ.get("FREE_PREWORK_RR_V1", "1") != "0" and (team == "nvidia_team" or _cfnv_all):
         try:
             import free_llm_helper as _flh
             _rr = _flh.free_round_robin(prompt, max_tokens=mt, timeout=20, agent="free_team_prework", max_tries=2)
@@ -687,11 +690,14 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
     # 261226-P1-LLM-PROXY-UNIFY-4: 외부 LLM API 직통 호출 폐지 → free_llm_helper 단일 경유
     #   서킷브레이커·실패 레인 격리·모델 격리를 helper 와 공유한다(직통 url 호출 0건).
     _eid = cfg.get("endpoint") or ("nvidia" if team == "nvidia_team" else "openrouter")
+    _mdl = cfg["model"]
+    if team != "nvidia_team" and _cfnv_all:
+        _eid, _mdl = "gemini", "gemini-3.5-flash-lite"
     for attempt in range(2):
         try:
             import free_llm_helper as _flh
             _res = _flh._call_endpoint(
-                _eid, [{"role": "user", "content": prompt}], model=cfg["model"],
+                _eid, [{"role": "user", "content": prompt}], model=_mdl,
                 max_tokens=mt, timeout=60, temperature=0.2)
         except Exception:
             _res = {"ok": False, "text": "", "status": 0, "error": "free_llm_helper_exc"}
@@ -797,16 +803,24 @@ def _rule_prework_text(t):
     if "### 확인한 것" not in card:
         return ""
     conf = card.split("### 확인한 것", 1)[1].split("###", 1)[0]
-    if " 있음" not in conf:
-        return ""
-    files = [x.strip() for x in re.findall(r"`([\w\-./]+\.(?:py|js|html))`", conf)]
+    # Confirm each file in its own fact-card evidence row; mixed or unknown
+    # rows must use ordinary prework, never the zero-token shortcut.
+    files = []
+    for line in conf.splitlines():
+        mentioned = re.findall(r"`([\w\-./]+\.(?:py|js|html))`", line)
+        if not mentioned:
+            continue
+        confirmed = re.fullmatch(r"\s*[-*]\s+`([\w\-./]+\.(?:py|js|html))`\s+있음(?:\s*·[^\n]*|\s*)", line)
+        if not confirmed or len(mentioned) != 1:
+            return ""
+        if confirmed.group(1) not in files:
+            files.append(confirmed.group(1))
     if not files:
-        fs = field(t, "files") or field(t, "target_file") or ""
-        files = [x.strip() for x in fs.split(",") if x.strip()]
-    if not files:
         return ""
+    verify_hint = ("수정 후 `python3 -m py_compile` 확인." if all(f.endswith(".py") for f in files)
+                   else "수정 후 티켓의 대상 확장자별 기존 검증 명령으로 확인.")
     return ("규칙 기반 0원 선작업(LLM 미호출): 대상 파일 " + ", ".join("`%s`" % f for f in files[:3]) +
-            " — 사실 카드 '확인한 것' 칸 근거. 수정 전 `.bak_YYYYMMDD` 백업, 수정 후 `python3 -m py_compile` 확인.")
+            " — 사실 카드 '확인한 것' 칸 근거. 수정 전 `.bak_YYYYMMDD` 백업, " + verify_hint)
 # === /RULE_PREWORK_V1 ===
 
 def run_team(team, keys, h, limit=None, dry=False, loop=None):
@@ -925,14 +939,19 @@ def main():
     limit_o = int(os.environ["FREE_TEAM_LIMIT_OPENROUTER"]) if os.environ.get("FREE_TEAM_LIMIT_OPENROUTER") else None
     keys, h, loop = load_env_keys(), load_health(), load_loop()
     new_late = scan_started(loop)
-    if os.getloadavg()[1] > LOAD_MAX and not dry:  # 261224 GATEFIX: load5
+    try:
+        import load_gate as _lg_ftp
+        _cur_load5 = float(_lg_ftp.check(persist=False).get("load1") or 0.0)
+    except Exception:
+        _cur_load5 = 0.0
+    if _cur_load5 > LOAD_MAX and not dry:  # 261227 load_gate 정본
         # 부하가 높아도 늦음 숫자는 남긴다. 호출만 쉬고 다음 주기에 앞줄부터 붙인다.
         cands_n = front_tickets("nvidia_team", loop)
-        rec={"at":now().isoformat(timespec="seconds"),"skipped_load":round(os.getloadavg()[1],2),
+        rec={"at":now().isoformat(timespec="seconds"),"skipped_load":round(_cur_load5,2),
              "candidates_nvidia":len(cands_n),"new_late_missed":new_late, **loop_summary(loop)}
         with METRICS_F.open("a",encoding="utf-8") as fh: fh.write(json.dumps(rec,ensure_ascii=False)+"\n")
         save_loop(loop)
-        print(f"free-team-skip: load5 {os.getloadavg()[1]:.2f} > {LOAD_MAX} 후보 {len(cands_n)} 늦음신규 {new_late}")
+        print(f"free-team-skip: load5 {_cur_load5:.2f} > {LOAD_MAX} 후보 {len(cands_n)} 늦음신규 {new_late}")
         print(json.dumps(rec,ensure_ascii=False))
         return 0
     out = [run_team("nvidia_team", keys, h, limit_n, dry, loop),
@@ -944,7 +963,7 @@ def main():
             loop["totals"]["attempted"]+=r.get("attempted",0)
             loop["totals"]["attached"]+=r.get("attached",0)
             loop["totals"]["rate_limited"]+=r.get("rate_limited",0)
-        rec={"at":now().isoformat(timespec="seconds"),"load":round(os.getloadavg()[1],2),
+        rec={"at":now().isoformat(timespec="seconds"),"load":round(_cur_load5,2),
              "new_late_missed":new_late,"teams":[{k:v for k,v in r.items() if k!="results"} for r in out],
              **loop_summary(loop)}
         with METRICS_F.open("a",encoding="utf-8") as fh: fh.write(json.dumps(rec,ensure_ascii=False)+"\n")

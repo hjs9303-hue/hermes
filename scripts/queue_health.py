@@ -201,7 +201,7 @@ def write_one_page_summary(R, rep, out_path=None):
             except Exception:
                 _qc_ssot = None
         out = {'ts': now.isoformat(timespec='seconds'),
-               'load5': round(os.getloadavg()[1], 2),  # 261225 LEGACY-RELIC: load1->load5 정본
+               'load5': round(float(__import__("load_gate").check(persist=False).get("load1") or 0.0), 2),  # 261227 load_gate 정본
                'queue_counts': _qc_ssot or {'대기': rep['대기']['count'], '진행중': rep['진행중']['count'],
                                 '보류': rep['보류']['count'], '제안함': len(rep['제안함'])},
                'active_workers': workers[:8], 'recent_done_1h': recent, 'nvidia_health': nv,

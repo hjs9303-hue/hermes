@@ -8,19 +8,17 @@
      - 이미 있던 티켓은 처음 한 번 기준선으로만 적고 알리지 않는다(재시작 스팸 방지).
      - 같은 티켓은 한 번만 알린다. 대기/ 에서 사라지면 기록에서 지운다.
      - muse_* / owner: muse 티켓은 알리지 않는다(다른 에이전트 몫).
-     - 토큰은 ~/.hermes/bridge_keys/<에이전트>.key 에서 읽는다(코드에 값 없음).
+     - /events 게시는 정본 queue_board_notify.post_event 를 쓴다(261227-156).
 
 환경변수(시험용)
   QUEUE_WAIT_DIR : 대기 폴더 경로 바꾸기
   QUEUE_SEEN_PATH: 본 티켓 기록 파일 경로 바꾸기
-  QUEUE_EVENTS_URL: /events 주소 바꾸기
 """
 import json
 import os
 import subprocess
 import re
 import time
-import urllib.request
 from pathlib import Path
 
 import sys as _sys
@@ -35,8 +33,6 @@ WAIT_DIR = Path(os.environ.get(
     "/home/fred9303/.hermes/local_queue/백로그_큐/대기"))
 SEEN_PATH = Path(os.environ.get(
     "QUEUE_SEEN_PATH", "/home/fred9303/.hermes/watcher_data/queue_watcher_seen.json"))
-EVENTS_URL = os.environ.get("QUEUE_EVENTS_URL", "http://127.0.0.1:8090/events")
-KEY_PATH = Path("/home/fred9303/.hermes/bridge_keys/hermes.key")
 UNIT = "hermes-worker.service"
 MAX_LOAD1 = 10.0
 INTERVAL = 5
@@ -146,18 +142,10 @@ def worker_active() -> bool:
 
 
 def post_event(payload: dict) -> bool:
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
     try:
-        token = KEY_PATH.read_text(encoding="utf-8").strip()
-        if not token:
-            return False
-        req = urllib.request.Request(
-            EVENTS_URL,
-            data=json.dumps(payload, ensure_ascii=False).encode(),
-            headers={"Authorization": f"Bearer {token}",
-                     "Content-Type": "application/json"},
-            method="POST")
-        with urllib.request.urlopen(req, timeout=5) as r:
-            return 200 <= r.status < 300
+        import queue_board_notify
+        return queue_board_notify.post_event(payload, quiet=True) is not None
     except Exception:
         return False
 
@@ -250,7 +238,11 @@ def main():
             seen = announce_new(cur, seen, baseline)
             baseline = True
             save_seen(seen)
-            load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5 기준
+            try:
+                import load_gate as _lg_hqw
+                load1 = float(_lg_hqw.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
+            except Exception:
+                load1 = 0.0
             now = time.time()
             if (now >= _next_wake[0] and load1 < MAX_LOAD1
                     and has_eligible_ticket(cur) and not worker_active()):

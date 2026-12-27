@@ -109,6 +109,383 @@ def _qb_join_namespaces():
 _QB_NAMESPACE = _qb_join_namespaces()
 
 
+# ---------- 261227 QB_COMMENT_V1: 티켓 댓글(comment) — 티켓 .md 맨 아래 '## 댓글 / 의견' 1줄 ----------
+_COMMENT_SECTION = "## 댓글 / 의견"
+
+
+def _comment_find_ticket(root, tid):
+    """대기·진행중·보류·완료에서 티켓ID 파일을 찾는다. 이름 일치 우선 → 전체 파싱 보조."""
+    tid_u = str(tid or "").strip().upper()
+    dirs = [_qb_Path(root) / d for d in ("대기", "진행중", "보류", "완료")]
+    cands, others = [], []
+    for d in dirs:
+        if not d.exists():
+            continue
+        try:
+            for p in d.rglob("*.md"):
+                if not p.is_file() or ".bak" in p.name or p.name.startswith("."):
+                    continue
+                if tid_u in p.name.upper():
+                    cands.append(p)
+                else:
+                    others.append(p)
+        except OSError:
+            continue
+    for p in sorted(cands, key=lambda x: x.name):
+        meta, _ = parse(p)
+        if str(meta.get("id") or "").upper() == tid_u or p.stem.upper() == tid_u \
+                or p.stem.upper().startswith(tid_u + "_") or ("_" + tid_u + "_") in p.name.upper():
+            return p, meta
+    for p in sorted(others, key=lambda x: x.name):
+        meta, _ = parse(p)
+        if str(meta.get("id") or "").strip().upper() == tid_u:
+            return p, meta
+    return None, {}
+
+
+def cmd_comment(a):
+    """티켓 .md 에 한 줄 댓글/의견을 단다(깃허브 이슈 코멘트처럼).
+
+    형식: queue_board.py comment --id <티켓ID> --who <이름> "<한 줄 의견>"
+    - '## 댓글 / 의견' 절이 없으면 만들고, 있으면 그 절 끝에 누적한다.
+    - '- [YYYY-MM-DD HH:MM] **<who>**: <내용>' (줄바꿈→공백, 500자 상한)
+    - 기본은 조용히 파일만 기록. --notify 를 주면 #총괄 에 '[댓글 <ID>] <who>: <요약>' 1줄 발송.
+    - 롤백: QB_COMMENT_V1=0 → 비활성(rc=2, 파일 무변).
+    """
+    import re as _qbc_re
+    if str(os.environ.get("QB_COMMENT_V1", "1")).strip() == "0":
+        say("[error] comment 비활성(QB_COMMENT_V1=0)")
+        return 2
+    root = _qb_Path(a.root)
+    tid = str(getattr(a, "id", "") or "").strip()
+    who = str(getattr(a, "who", "") or "").strip() or "queue_board"
+    raw = getattr(a, "text", None) or []
+    if isinstance(raw, str):
+        raw = [raw]
+    text = _qbc_re.sub(r"\s+", " ", " ".join(str(t) for t in raw)).strip()
+    if not tid:
+        say("[error] --id 가 필요합니다.")
+        return 2
+    if not text:
+        say("[error] 댓글 내용이 비어 있습니다.")
+        return 2
+    if len(text) > 500:
+        text = text[:500].rstrip()
+    p, _meta0 = _comment_find_ticket(root, tid)
+    if not p:
+        say(f"[error] {tid} 티켓을 찾지 못했습니다(대기·진행중·보류·완료).")
+        return 2
+    try:
+        meta, body = parse(p)
+        from datetime import datetime as _qbc_dt
+        ts = _qbc_dt.now().strftime("%Y-%m-%d %H:%M")
+        entry = f"- [{ts}] **{who}**: {text}"
+        lines = body.splitlines()
+        h_idx = None
+        for i, ln in enumerate(lines):
+            if ln.strip() == _COMMENT_SECTION:
+                h_idx = i
+                break
+        if h_idx is None:
+            new_body = body.rstrip("\n")
+            if new_body:
+                new_body += "\n\n"
+            new_body += f"{_COMMENT_SECTION}\n{entry}\n"
+        else:
+            end = len(lines)
+            for j in range(h_idx + 1, len(lines)):
+                if lines[j].lstrip().startswith("## "):
+                    end = j
+                    break
+            ins = h_idx
+            for j in range(end - 1, h_idx, -1):
+                if lines[j].strip():
+                    ins = j
+                    break
+            lines.insert(ins + 1, entry)
+            new_body = "\n".join(lines).rstrip("\n") + "\n"
+        write_fm(p, meta, new_body)
+    except Exception as exc:  # noqa: BLE001
+        say(f"[error] comment 실패: {exc}")
+        return 2
+    _tid_out = str(meta.get("id") or tid)
+    say(f"COMMENTED:{_tid_out}:{p.parent.name}/{p.name}")
+    if getattr(a, "notify", False):
+        try:
+            import team_bus as _qbc_tb
+            _res = _qbc_tb.send("#총괄", f"[댓글 {_tid_out}] {who}: {text[:200]}",
+                                source=who, kind="info", ticket=_tid_out)
+            if not _res.get("ok"):
+                say(f"[warn] #총괄 알림 실패: {_res.get('detail')}")
+        except Exception as exc:  # noqa: BLE001
+            say(f"[warn] #총괄 알림 실패: {exc}")
+    return 0
+
+
+# ---------- 261227 QB_ROLE_FILTER_V1: worker_status role 기반 next/claim 매칭 필터 ----------
+def _qb_role_filter_on():
+    return str(os.environ.get("QB_ROLE_FILTER_V1", "1")).strip() != "0"
+
+
+def _qb_worker_status_role(who):
+    """worker_status/<who>.json 의 role(소문자). 파일 없으면 ''."""
+    w = str(who or "").strip().lower()
+    if not w:
+        return ""
+    try:
+        import json as _qbr_json
+        p = _qb_Path(os.path.expanduser("~/.hermes/worker_status")) / f"{w}.json"
+        d = _qbr_json.loads(p.read_text(encoding="utf-8"))
+        return str((d or {}).get("role") or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def _qb_ticket_role_of(meta):
+    raw = str((meta or {}).get("role") or "").strip().strip('"').lower()
+    if not raw:
+        return ""
+    if raw in ("design", "design_only", "design-only"):
+        return "design"
+    if raw in ("review", "검수"):
+        return "review"
+    if raw in ("exec", "execution", "bugfix", "실행"):
+        return "exec"
+    return raw
+
+
+def _qb_worker_class(who):
+    w = str(who or "").strip().lower()
+    if w.startswith("gemini"):
+        return "design"
+    if w.startswith("queing") or w.startswith("queuing"):
+        return "review"
+    if w.startswith(("codex_auto", "keyring", "muse", "pickle")):
+        return "exec"
+    return ""
+
+
+def _qb_role_check(who, meta):
+    """(허용?, 사유). QB_ROLE_FILTER_V1=0 이면 기존 로직(항상 허용)."""
+    if not _qb_role_filter_on():
+        return True, ""
+    w = str(who or "").strip().lower()
+    ws_role = _qb_worker_status_role(w)
+    t_role = _qb_ticket_role_of(meta)
+    if ws_role == "design_only":
+        if t_role == "design":
+            return True, ""
+        return False, ("blocked: design_only_cannot_claim_exec — %s(role=design_only) 은 "
+                       "role: design/design_only 티켓만 가져갈 수 있습니다(티켓 role=%s)"
+                       % (w, t_role or "미표시(기본 exec)"))
+    if t_role:
+        cls = _qb_worker_class(w)
+        if cls != t_role:
+            return False, ("blocked: role_mismatch — 티켓 role=%s ↔ %s 분류=%s"
+                           % (t_role, w, cls or "미상"))
+    return True, ""
+
+
+_qbr_orig_pick_next = pick_next
+
+
+def pick_next(root, who, help_others=False, exclude=None):
+    """QB_ROLE_FILTER_V1: role 불일치 티켓을 후보에서 빼고 기존 pick_next 를 부른다."""
+    if not _qb_role_filter_on():
+        return _qbr_orig_pick_next(root, who, help_others, exclude=exclude)
+    _excl = set(exclude or ())
+    try:
+        for _rp in pending_files(root):
+            if str(_rp) in _excl:
+                continue
+            try:
+                _rm, _ = parse(_rp)
+            except Exception:
+                continue
+            _rok, _ = _qb_role_check(who, _rm)
+            if not _rok:
+                _excl.add(str(_rp))
+    except Exception:
+        pass
+    return _qbr_orig_pick_next(root, who, help_others, exclude=_excl)
+
+
+_qbr_orig_create_from_pool = create_from_pool
+
+
+def create_from_pool(root, who, no_event=False):
+    """design_only 일꾼에게는 상시 풀(일반 실행 티켓) 배정을 막는다(QB_ROLE_FILTER_V1)."""
+    if _qb_role_filter_on() and _qb_worker_status_role(who) == "design_only":
+        return None
+    return _qbr_orig_create_from_pool(root, who, no_event)
+
+
+_qbr_orig_cmd_next = cmd_next
+
+
+def cmd_next(a):
+    try:
+        _rn_who = str(getattr(a, "who", "") or "").strip().lower()
+        if _qb_role_filter_on() and _qb_worker_status_role(_rn_who) == "design_only":
+            _rn_root = _qb_Path(a.root)
+            _rn_total = 0
+            _rn_design = 0
+            for _rp in pending_files(_rn_root):
+                _rn_total += 1
+                try:
+                    _rm, _ = parse(_rp)
+                except Exception:
+                    continue
+                if _qb_ticket_role_of(_rm) == "design":
+                    _rn_design += 1
+            if _rn_design == 0 and _rn_total > 0:
+                say(f"[role] {_rn_who}: role=design_only — role: design/design_only 티켓만 가져갈 수 있습니다. "
+                    f"blocked: design_only_cannot_claim_exec")
+                return 1
+    except Exception:
+        pass
+    return _qbr_orig_cmd_next(a)
+
+
+_qbr_orig_cmd_claim = cmd_claim
+
+
+def cmd_claim(a):
+    """QB_ROLE_FILTER_V1: design_only·role 불일치를 claim 입구에서 먼저 막는다."""
+    try:
+        if _qb_role_filter_on():
+            _rc_root = _qb_Path(a.root)
+            _rc_p, _rc_meta = find_ticket(_rc_root, getattr(a, "id", "") or "")
+            if _rc_p is not None and _rc_p.parent.name in ("대기", "보조"):
+                _rc_ok, _rc_why = _qb_role_check(getattr(a, "who", ""), _rc_meta)
+                if not _rc_ok:
+                    say(f"[대기] {getattr(a, 'id', '')} 선점 차단 — {_rc_why}")
+                    return 2
+    except Exception:
+        pass
+    return _qbr_orig_cmd_claim(a)
+
+
+_qbr_orig_claim_gate_block = _claim_gate_block
+
+
+def _claim_gate_block(meta, root, body=None, who=None):
+    """QB_ROLE_FILTER_V1: 다른 입구(pick_next 등)에서도 role 게이트를 먼저 본다."""
+    _rg_ok, _rg_why = _qb_role_check(who, meta)
+    if not _rg_ok:
+        return _rg_why
+    return _qbr_orig_claim_gate_block(meta, root, body, who=who)
+
+
+def _qb_role_bind_modules():
+    """cmd_next 가 실제로 부르는 파트 모듈의 pick_next·create_from_pool 을 이 껍데기로 묶는다."""
+    try:
+        import sys as _qbr_sys
+        for _mn in ("zr_modules.qb_split_close", "zr_modules.qb_split_pick"):
+            _mm = _qbr_sys.modules.get(_mn)
+            if _mm is None:
+                continue
+            _mm.pick_next = pick_next
+            _mm.create_from_pool = create_from_pool
+    except Exception:
+        pass
+
+
+_qb_role_bind_modules()
+
+
+# ---------- 261227-P0-DIRECT-DONE-MATCH: 직접 done 영수증 대조(최신 1건 · 엄격 rc · fail-closed) ----------
+#   ① 최신(latest) 영수증 1건만 사용 — 과거 PASS가 최신 FAIL을 가리지 못하게 한다.
+#   ② type(rc) is int and rc == 0 (bool False 차단) + 비어 있지 않은 lease_token 필수.
+#   ③ 대조기 예외 시 fail-closed(HOLD).
+#   롤백: DIRECT_DONE_MATCH_V1=0 → 안전정지(직접 done 전이 중단, 빈틈 있는 구형 경로 복귀 금지).
+def _direct_done_flag_on():
+    v = str(os.environ.get("DIRECT_DONE_MATCH_V1", "1")).strip().lower()
+    return v not in ("0", "false", "off", "no", "")
+
+
+def _direct_done_rc0(rc):
+    # bool 은 int 하위형이라 False == 0 이 True 가 된다 — type(rc) is int 로 bool 부터 차단한다.
+    return type(rc) is int and rc == 0
+
+
+def _direct_done_receipt_match(ticket_id, lease_token, runs_dir=None):
+    """direct done 영수증 대조. dict 반환: {"verdict": "MATCH"|"HOLD", "reason": str, "receipt": str|None}."""
+    import glob as _ddm_glob
+    import json as _ddm_json
+    tid = str(ticket_id or "").strip()
+    tok = str(lease_token or "").strip()
+    if not tid:
+        return {"verdict": "HOLD", "reason": "missing_ticket_id", "receipt": None}
+    if not tok:
+        return {"verdict": "HOLD", "reason": "lease_token_required", "receipt": None}
+    rdir = runs_dir or os.path.expanduser("~/.hermes/state/work_core_runs")
+    if not os.path.isdir(rdir):
+        return {"verdict": "HOLD", "reason": "runs_dir_missing", "receipt": None}
+    files = sorted(_ddm_glob.glob(os.path.join(rdir, "run_*.json")), reverse=True)
+    latest_path = None
+    latest = None
+    for wp in files:
+        try:
+            with open(wp, encoding="utf-8", errors="ignore") as wf:
+                wtxt = wf.read()
+        except Exception as exc:  # noqa: BLE001
+            return {"verdict": "HOLD", "reason": "receipt_read_error:%s" % type(exc).__name__, "receipt": wp}
+        if tid not in wtxt:
+            continue
+        try:
+            wd = _ddm_json.loads(wtxt)
+        except Exception as exc:  # noqa: BLE001
+            return {"verdict": "HOLD", "reason": "receipt_parse_error:%s" % type(exc).__name__, "receipt": wp}
+        if not isinstance(wd, dict):
+            continue
+        if str(wd.get("ticket") or "").strip() != tid:
+            continue
+        latest_path, latest = wp, wd
+        break
+    if latest is None:
+        return {"verdict": "HOLD", "reason": "no_receipt", "receipt": None}
+    v = latest.get("verify")
+    if not isinstance(v, dict):
+        return {"verdict": "HOLD", "reason": "verify_missing", "receipt": latest_path}
+    if str(latest.get("status") or "").strip() != "READY_TO_CLOSE":
+        return {"verdict": "HOLD", "reason": "latest_not_READY_TO_CLOSE:%s" % latest.get("status"), "receipt": latest_path}
+    if str(latest.get("outcome") or "").strip() != "CANDIDATE_DONE":
+        return {"verdict": "HOLD", "reason": "latest_not_CANDIDATE_DONE:%s" % latest.get("outcome"), "receipt": latest_path}
+    if v.get("ok") is not True:
+        return {"verdict": "HOLD", "reason": "latest_verify_not_ok", "receipt": latest_path}
+    if v.get("skipped") is True:
+        return {"verdict": "HOLD", "reason": "latest_verify_skipped", "receipt": latest_path}
+    if "rc" in latest and not _direct_done_rc0(latest.get("rc")):
+        return {"verdict": "HOLD", "reason": "rc_invalid(top):%r" % (latest.get("rc"),), "receipt": latest_path}
+    if "rc" in v and not _direct_done_rc0(v.get("rc")):
+        return {"verdict": "HOLD", "reason": "rc_invalid(verify):%r" % (v.get("rc"),), "receipt": latest_path}
+    checks = v.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return {"verdict": "HOLD", "reason": "verify_checks_empty", "receipt": latest_path}
+    for c in checks:
+        if not isinstance(c, dict):
+            return {"verdict": "HOLD", "reason": "verify_check_malformed", "receipt": latest_path}
+        if c.get("ok") is not True:
+            return {"verdict": "HOLD", "reason": "verify_check_not_ok:%s" % c.get("tool"), "receipt": latest_path}
+        if "rc" in c and not _direct_done_rc0(c.get("rc")):
+            return {"verdict": "HOLD", "reason": "rc_invalid(check:%s):%r" % (c.get("tool"), c.get("rc")), "receipt": latest_path}
+    rtok = str(latest.get("lease_token") or "").strip()
+    if not rtok:
+        return {"verdict": "HOLD", "reason": "receipt_lease_token_empty", "receipt": latest_path}
+    if rtok != tok:
+        return {"verdict": "HOLD", "reason": "lease_token_mismatch", "receipt": latest_path}
+    return {"verdict": "MATCH", "reason": "ok", "receipt": latest_path}
+
+
+def _direct_done_gate(ticket_id, lease_token, runs_dir=None):
+    """main()용 fail-closed 래퍼: 어떤 예외든 HOLD 로 닫는다."""
+    try:
+        return _direct_done_receipt_match(ticket_id, lease_token, runs_dir=runs_dir)
+    except Exception as exc:  # noqa: BLE001
+        return {"verdict": "HOLD", "reason": "verifier_exception:%s" % type(exc).__name__, "receipt": None}
+
+
 def main():
     try:
         _baton_qdb_migrate()
@@ -232,6 +609,12 @@ def main():
     sp.add_argument("--baton-note", dest="baton_note", default="", help="바통: 남은 일·주의 1줄")
     sp.add_argument("--lease-token", dest="lease_token", default="", help="세션 잠금 토큰")
     sp.add_argument("--handoff-note", dest="handoff_note", default="", help="3줄 이어달리기 체크포인트")
+    # 261227 QB_COMMENT_V1: 티켓 댓글(comment) — 티켓 .md 맨 아래 '## 댓글 / 의견' 1줄(롤백: QB_COMMENT_V1=0)
+    sp = sub.add_parser("comment", help="티켓에 한 줄 댓글/의견 추가(티켓 .md 맨 아래 '## 댓글 / 의견')")
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--who", default="")
+    sp.add_argument("--notify", action="store_true", help="#총괄에 '[댓글 ID] 이름: 요약' 1줄 발송(기본: 조용히 파일만)")
+    sp.add_argument("text", nargs="+", help="한 줄 의견(줄바꿈은 공백 치환·500자 상한)")
     sp = sub.add_parser("release")
     sp.add_argument("--id", required=True)
     sp.add_argument("--resume-after", default="")
@@ -321,7 +704,8 @@ def main():
            "approve": cmd_approve,
            "maint": cmd_maint, "quadrant": cmd_quadrant, "context": cmd_context,
            "pmerge": cmd_pmerge, "dbself": cmd_dbself,
-           "autoheal": cmd_autoheal, "counts": cmd_counts}[a.cmd]
+           "autoheal": cmd_autoheal, "counts": cmd_counts,
+           "comment": cmd_comment}[a.cmd]
     # 133탄 P0-4: 0토큰 지연 계측(200ms 이상·실패만 /dev/shm/hermes_latency.jsonl, HERMES_FAST_LATENCY_AUDIT=0 롤백)
     try:
         if _SCRIPT_DIR not in sys.path:
@@ -335,12 +719,42 @@ def main():
     # 261220-907: 읽기 전용(list)은 락 없이 즉시 반환한다.
     # 261226-215 (BOARD_OPT_V1): done/claim/next/add/recheck 는 파일탐색·구문검사·완료게이트를
     # 락 밖에서 수행하고 마지막 상태전환만 내부에서 짧게 잠근다(롤백: BOARD_OPT_V1=0).
-    if a.cmd in _READ_ONLY_CMDS or (a.cmd == "context" and not getattr(a, "inject", False)):
+    # 261227-ABSORB-QUEUE-LOCK-SAFETY: 검수·탐색(approve --dry-run)은 읽기 전용이라 락 없이 보낸다.
+    #   (approve --dry-run 은 write_fm·이벤트·파일이동 0 — _approve_queue dry_run 경로 확인)
+    #   롤백: QUEUE_LOCK_SAFETY_V1=0
+    _qls_on = str(os.environ.get("QUEUE_LOCK_SAFETY_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+    _qls_ro_dryrun = bool(_qls_on and a.cmd == "approve" and getattr(a, "dry_run", False))
+    _ro_cmds = set(_READ_ONLY_CMDS) if _qls_on else (set(_READ_ONLY_CMDS) - {"quadrant"})
+    if a.cmd in _ro_cmds or (a.cmd == "context" and not getattr(a, "inject", False)) or _qls_ro_dryrun:
         if _lm is None:
             return _fn(a)
         with _lm.measure("queue_board", a.cmd):
             return _fn(a)
     try:
+        # 261227-P0-DIRECT-DONE-MATCH: WORK_CORE_RECEIPT_MATCH — 직접 done 영수증 대조(최신 1건 · 엄격 rc · fail-closed).
+        #   BOARD_OPT_V1=1 조기 return 앞에서 실행된다.
+        #   롤백: WORK_CORE_FLOW_V1=0(기존 플래그) · DIRECT_DONE_MATCH_V1=0 → 안전정지 HOLD(구형 경로 복귀 금지).
+        if a.cmd == "done" and os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
+            _wc_tid = str(getattr(a, "id", "") or "").strip()
+            _wc_tok = str(getattr(a, "lease_token", "") or os.getenv("QB_LEASE_TOKEN", "") or "").strip()
+            try:
+                if _wc_tid and not _wc_tok:
+                    try:
+                        _wct_p, _wct_m = find_ticket(_qb_Path(a.root), _wc_tid)
+                        if _wct_p is not None:
+                            _wc_tok = str((_wct_m or {}).get("lease_token") or "").strip()
+                    except Exception:
+                        _wc_tok = ""
+                if not _direct_done_flag_on():
+                    print(f"[HOLD work_core] {_wc_tid} DIRECT_DONE_MATCH_V1=0 안전정지 — 직접 done 전이 중단(WARN 보류)", file=sys.stderr)
+                    return 2
+                _wc_v = _direct_done_gate(_wc_tid, _wc_tok)
+            except Exception as _wc_exc:  # ③ 검증기 예외 시 fail-closed(HOLD)
+                print(f"[HOLD work_core] {_wc_tid} 검증기 예외 {type(_wc_exc).__name__}: {str(_wc_exc)[:120]} — fail-closed 차단", file=sys.stderr)
+                return 2
+            if _wc_v.get("verdict") != "MATCH":
+                print(f"[HOLD work_core] {_wc_tid} 직접 done 영수증 대조 실패 — {_wc_v.get('reason')} (fail-closed 차단)", file=sys.stderr)
+                return 2
         if _board_opt and a.cmd in _fine_locked_cmds:
             if _lm is None:
                 return _fn(a)
@@ -355,6 +769,11 @@ def main():
                     return _fn(a)
     except BoardBusy:
         if a.cmd == "done":
+            if rc == 0:
+                try:
+                    __import__("subprocess").Popen(["flock", "-n", "/tmp/drive_box_0token_sync.lock", "/home/fred9303/.hermes/scripts/drive_box_0token_sync.sh", "--snap-only"], stdout=__import__("subprocess").DEVNULL, stderr=__import__("subprocess").DEVNULL, start_new_session=True)
+                except Exception:
+                    pass
             try:
                 from zr_modules import workers_rail as _wr_bz
                 _bz_item = _wr_bz.note_done_busy(a, reason="BOARD_BUSY")

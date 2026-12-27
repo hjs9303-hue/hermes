@@ -351,25 +351,18 @@ def do_reasonless(row, apply_):
 
 
 def post_event(summary, status='warning'):
-    body = json.dumps({'source': WHO, 'to': '총괄팀', 'status': status,
-                       'summary': summary}).encode('utf-8')
-    tok_file = os.path.join(HOME, '.hermes', 'registry', 'secrets',
-                            'factory_supervisor.secret')
+    # 261227-156 통신정본-1: /events 직접 POST(루프백→공개주소 폴백) 대신
+    # 정본 queue_board_notify.post_event 경유(재시도·Redis 폴백은 정본이 맡는다).
+    # 반환값은 기존 True/False 그대로.
     try:
-        tok = open(tok_file, encoding='utf-8').read().strip()
-    except OSError:
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0, SCRIPTS)
+        from queue_board_notify import post_event as _canonical_post_event
+        return _canonical_post_event(
+            {'source': WHO, 'to': '총괄팀', 'status': status,
+             'summary': summary}, quiet=True) is not None
+    except Exception:  # noqa: BLE001
         return False
-    import urllib.request
-    for base in ('http://127.0.0.1:8090', 'https://musewave.tail62e386.ts.net'):
-        try:
-            req = urllib.request.Request(base + '/events', data=body,
-                                         headers={'Authorization': 'Bearer ' + tok,
-                                                  'Content-Type': 'application/json'})
-            urllib.request.urlopen(req, timeout=8).read()
-            return True
-        except Exception:  # noqa: BLE001
-            continue
-    return False
 
 
 # ---------- 지표 ----------

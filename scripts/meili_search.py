@@ -12,7 +12,7 @@ import sys
 import urllib.request
 
 MEILI_URL = "http://127.0.0.1:7700"
-ALL_INDEXES = ("tickets", "nas_docs", "investigation")
+ALL_INDEXES = ("tickets", "nas_docs", "investigation", "invest_library", "app_content")
 
 
 def _headers() -> dict:

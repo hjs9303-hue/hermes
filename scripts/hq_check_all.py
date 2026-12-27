@@ -100,6 +100,31 @@ def run(args):
         return {'error': type(e).__name__}
 
 
+# 261227-293 (keyring_3): 하위 검사기 결과를 상위 경고로 반드시 올린다.
+# 전에는 '문서'·'색인'만 rc 를 봤고, JSON 이 아닌 출력은 {'raw','rc'} 로만 남아
+# 구조자동칸·상태훅 rc=1 같은 실패가 경고에 하나도 안 떴다(2026-12-27 last_check.json 실측).
+_RC_WARN_HANDLED = {'병목', '문서', '색인'}
+
+
+def _child_result_warns(name, d):
+    """하위 검사기 결과 하나에서 실패(RC≠0)·불완전 스키마(빈 응답·오류)를 찾아 경고 문장으로 돌려준다."""
+    if not isinstance(d, dict):
+        return ['%s 결과 형식 오류(딕셔너리 아님: %s)' % (name, type(d).__name__)]
+    if d.get('error') or d.get('오류'):
+        return ['%s 확인 오류: %s' % (name, str(d.get('error') or d.get('오류'))[:80])]
+    if not d:
+        return ['%s 결과 비어 있음(빈 응답)' % name]
+    if name in _RC_WARN_HANDLED:
+        return []
+    out = []
+    rc = d.get('rc')
+    if rc not in (None, 0):
+        out.append('%s 확인 실패 rc=%s' % (name, rc))
+    if set(d.keys()) <= {'raw', 'rc'} and rc not in (None, 0) and not str(d.get('raw') or '').strip():
+        out.append('%s 결과 본문 없음(raw 빈 출력)' % name)
+    return out
+
+
 # ── 261225-GATE-REGISTRY + 261225-GATE-HUB-ROUTER: 게이트 정본 매핑·단일 입구 ──
 # 지우 님 지시(2026-12-25 12:58): 새 파일(GATE_REGISTRY.json / gate_hub.py)을 만들지 말고
 # 기존 hq_check_all.py 안에 흡수한다. 범주별 정본 1개만 두고, 중복·호출자 0건 안내는
@@ -193,21 +218,76 @@ if __name__ == '__main__' and ('--list' in sys.argv[1:] or '--stage' in sys.argv
     sys.exit(_gate_cli(sys.argv[1:]) or 0)
 
 
-def check_pending_debates_ntfy():
+# 261227 슬롯2: 결재함 '대기' 문서 판정 — 옛 glob '토론_*.md' 은 0건(죽은 패턴)이었다.
+# 실제 파일은 제안함 맨위의 '날짜_작성자_제목.md' / '번호-CODE.md' 이고,
+# 진행 단계는 같은 폴더 _결재검토상태.json 의 stage 에 있다(화면 대기/처리됨 규칙과 같은 뜻).
+_DEBATE_DONE_STAGES = ("done", "승인", "승인완료", "반려", "삭제됨", "보강요청", "자동닫기후보")
+
+
+def _pending_debate_docs(prop):
+    """결재함에 남아 있는 '대기' 제안 문서 목록 [(파일, 상태dict)].
+    처리 결과('## 처리 결과')가 붙었거나 stage 가 끝난 단계면 대기에서 뺀다."""
+    try:
+        _st = json.loads((prop / "_결재검토상태.json").read_text(encoding="utf-8"))
+    except Exception:
+        _st = {}
+    out = []
+    for f in sorted(prop.glob("*.md")):
+        if f.name.startswith("_") or ".bak" in f.name:
+            continue
+        e = _st.get(f.name) or {}
+        if str(e.get("stage") or "").strip() in _DEBATE_DONE_STAGES:
+            continue
+        try:
+            if "## 처리 결과" in f.read_text(encoding="utf-8", errors="ignore"):
+                continue
+        except OSError:
+            continue
+        out.append((f, e))
+    return out
+
+
+def check_pending_debates_ntfy(dry_run=False):
     try:
         prop = Path("/home/fred9303/.hermes/local_queue/백로그_큐/제안함")
-        cands = list(prop.glob("토론_*.md"))
+        _docs = _pending_debate_docs(prop)
+        cands = [f for f, _ in _docs]
+        _boss = sum(1 for _, e in _docs
+                    if str(e.get("stage") or "").strip() == "boss" or e.get("exit_48h"))
         if len(cands) < 5:
+            if dry_run:
+                return {"ok": True, "dry": True, "pending": len(cands), "boss": _boss, "would_notify": False}
             return
         st_f = Path("/home/fred9303/.hermes/state/debate_ntfy_cooldown.txt")
         now = time.time()
         if st_f.exists() and (now - float(st_f.read_text().strip() or 0)) < 12 * 3600:
+            if dry_run:
+                return {"ok": True, "dry": True, "pending": len(cands), "boss": _boss,
+                        "would_notify": False, "reason": "cooldown"}
             return
-        msg = f"📋 사장님 결재함 대기 안건 {len(cands)}건! 협업관제 결재함에서 확인해 주세요.".encode("utf-8")
-        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8093/jiwoo-alert", data=msg, headers={"Title": "결재함 대기 알림".encode("utf-8")}), timeout=4)
+        _msg = (f"📋 사장님 결재함 대기 안건 {len(cands)}건"
+                f" (그중 사장님 판단 대기 {_boss}건)! 협업관제 결재함에서 확인해 주세요.")
+        if dry_run:
+            return {"ok": True, "dry": True, "pending": len(cands), "boss": _boss,
+                    "would_notify": True, "msg": _msg, "files": [f.name for f in cands]}
+        try:
+            import ntfy_core_push as _ncp
+        except ImportError:
+            sys.path.insert(0, S)
+            import ntfy_core_push as _ncp
+        _res = _ncp.push_notice("hq_debates", "결재함 대기 알림", _msg, gap_min=0, again_hours=0)
+        # 261227 슬롯2: 야간 무음(22~08시)으로 실제 발송이 안 됐으면 쿨다운을 찍지 않는다 → 아침 첫 점검에서 다시 시도.
+        if isinstance(_res, dict) and _res.get("reason") == "night_quiet":
+            return
         st_f.write_text(str(now))
     except Exception:
         pass
+
+
+# 261227 슬롯2: 결재함 푸시 dry-run 실측 입구(실제 발송·쿨다운 파일 안 씀). 예: python3 hq_check_all.py --debates-dry-run
+if __name__ == '__main__' and '--debates-dry-run' in sys.argv[1:]:
+    print(json.dumps(check_pending_debates_ntfy(dry_run=True) or {}, ensure_ascii=False))
+    sys.exit(0)
 
 # 2026-12-15: 무결성 감시 두 함수가 정의만 있고 호출이 없어, 12-14~15에 잠금이
 # 풀리고 내용이 바뀐 채 하루 넘게 조용히 지나갔다(제안함 2026-12-15_pickle_핵심무결성_경보_죽은코드).
@@ -318,8 +398,12 @@ def _alert_core_tamper(warns):
         msg = '🚨 [보안 경보] N100 핵심 구조 변경 감지: ' + ', '.join(hit)
         if prev.get('suppressed'):
             msg += ' (그 사이 %d번 더 있었음 — 마지막: %s)' % (int(prev['suppressed']), prev.get('pending') or sig)
-        req = urllib.request.Request('http://127.0.0.1:8093/jiwoo-alert', data=msg.encode('utf-8'), headers={'Title': 'N100 보안 경보'.encode('utf-8'), 'Priority': 'high'}, method='POST')
-        urllib.request.urlopen(req, timeout=5)
+        try:
+            import ntfy_core_push as _ncp
+        except ImportError:
+            sys.path.insert(0, S)
+            import ntfy_core_push as _ncp
+        _ncp.push_notice("hq_tamper", "N100 보안 경보", msg, priority="high", gap_min=0, again_hours=0)
         st.parent.mkdir(parents=True, exist_ok=True)
         st.write_text(_json.dumps({'sig': sig, 'ts': now, 'last_sent': now, 'suppressed': 0,
                                    'at': datetime.datetime.now().isoformat(timespec='seconds')}, ensure_ascii=False), encoding='utf-8')
@@ -333,6 +417,7 @@ def main():
     for name, args in CHECKS:
         d = run(args)
         res[name] = d
+        warn.extend(_child_result_warns(name, d))
         if name == '가드' and d.get('가드뒤정의'):
             warn.append('가드 뒤 정의로 죽을 코드 %d곳: %s'
                         % (d['가드뒤정의'], ', '.join(d.get('목록', [])[:3])))
@@ -383,6 +468,12 @@ def main():
         pass
     for _n in ('문서','색인'):
         if res.get(_n,{}).get('rc') not in (None,0): warn.append('%s 확인 실패' % _n)
+    # 261227-293: 뒤에서 따로 채운 결과(비밀·보류루프·보류해제·hold청소·잠금자체시험)도 같은 규칙으로 본다.
+    for _n in ('비밀', '보류루프', '보류해제', 'hold청소', '잠금자체시험'):
+        if _n in res:
+            for _w in _child_result_warns(_n, res.get(_n)):
+                if _w not in warn:
+                    warn.append(_w)
     payload = {'시각': datetime.datetime.now().isoformat(timespec='seconds'),
                '경고': warn, '상세': res}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
@@ -525,12 +616,12 @@ def _daily_10pm_ntfy_summary():
         wait_cnt = (sm.get("tickets") or {}).get("waiting", 0)
         prop_cnt = len(list(_pl.Path("/home/fred9303/.hermes/local_queue/백로그_큐/제안함").glob("*.md")))
         msg = f"오늘 24h 완료 {done24}건 · 남은 대기 {wait_cnt}건 · 새 제안 {prop_cnt}건"
-        req = _ur.Request(
-            "http://127.0.0.1:8093/jiwoo-alert",
-            data=msg.encode("utf-8"),
-            headers={"Title": "📊 오늘 공장 실적 요약", "Priority": "default"},
-        )
-        _ur.urlopen(req, timeout=5)
+        try:
+            import ntfy_core_push as _ncp
+        except ImportError:
+            sys.path.insert(0, S)
+            import ntfy_core_push as _ncp
+        _ncp.push_notice("hq_daily_summary", "📊 오늘 공장 실적 요약", msg, gap_min=0, again_hours=0)
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(today)
     except Exception:

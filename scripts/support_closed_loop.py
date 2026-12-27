@@ -38,7 +38,9 @@ def _valid(txt): return isinstance(txt, str) and len(txt.strip()) >= 15
 def p2_enabled(): return os.getenv("P2_V2_ENABLED", "0") == "1"
 def p2_skip_reason():
     if not p2_enabled(): return ""
-    try: load5 = os.getloadavg()[1]
+    try:
+        import load_gate as _lg_scl
+        load5 = float(_lg_scl.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception: load5 = 0.0
     if load5 > P2_LOAD5_MAX: return f"load5={load5:.2f}>{P2_LOAD5_MAX}"
     try:
@@ -218,6 +220,78 @@ def sync_immunity_rules(state):
                 if rid: added.append(rid)
     state["immunity_seen_ids"] = sorted(seen)[-500:]
     return added
+
+
+# ── 261227-WAVE2E-22: 오답노트(면역지도) 직접 소비 ────────────────────────────
+#   재발한 오류·파일 해시가 error_immunity.json(오답노트) 또는 p2_suppressed.json(같은 해시 재발)에
+#   있으면 모델 호출 0으로 과거 수정 근거(root_cause/fix/gate/test, 직전 억제 사유)를 바로 반환한다.
+#   1초 롤백: IMMUNE_FIX_HINT_V1=0 (기존처럼 조용히 스킵).
+def immune_fix_hint_enabled():
+    return os.getenv("IMMUNE_FIX_HINT_V1", "1").strip() != "0"
+
+
+def immune_fix_hint(path_or_name, sha=None, ast_hash=None, tag=None, error_text=""):
+    """동일 오류·파일 해시 재발 시 과거 수정 근거 1건을 모델 호출 0으로 반환(없으면 None)."""
+    if not immune_fix_hint_enabled():
+        return None
+    bn = os.path.basename(str(path_or_name or ""))
+    content = ""
+    if bn and os.path.isfile(str(path_or_name or "")):
+        try:
+            with open(path_or_name, encoding="utf-8", errors="ignore") as fh:
+                content = fh.read(4000)
+        except OSError:
+            content = ""
+    text = str(error_text or "")
+    # ① 같은 파일 해시 재발(p2_suppressed.json): 정확 해시 일치를 우선해 직전 억제 사유 반환
+    if sha and ast_hash:
+        sup = load_suppressed()
+        for ent in reversed(sup.get("items", [])):
+            if not isinstance(ent, dict):
+                continue
+            if ent.get("sha256") == sha and ent.get("ast_hash") == ast_hash and (tag is None or ent.get("tag") == tag):
+                return {"source": "p2_suppressed", "sig": str(ent.get("sig") or ""), "module": bn,
+                        "target": str(ent.get("target") or bn), "tag": str(ent.get("tag") or ""),
+                        "reason": str(ent.get("reason") or "")[:240], "at": str(ent.get("at") or ""),
+                        "match": "file_hash"}
+    # ② 오답노트(error_immunity.json): 같은 모듈(파일명) · 같은 정규식 패턴 · 같은 오류 유형
+    entries = _load_json(IMMUNITY_PATH, [])
+    if isinstance(entries, list):
+        for e in reversed(entries):
+            if not isinstance(e, dict):
+                continue
+            mods = e.get("modules") if isinstance(e.get("modules"), list) else []
+            mod_names = [os.path.basename(str(m)) for m in mods if str(m).strip()]
+            if str(e.get("module") or "").strip():
+                mod_names.append(os.path.basename(str(e.get("module"))))
+            mod_hit = bool(bn) and bn in mod_names
+            pat = str(e.get("pattern") or "").strip()
+            pat_hit = False
+            if pat and content:
+                try:
+                    pat_hit = re.search(pat, content) is not None
+                except re.error:
+                    pat_hit = False
+            typ = str(e.get("type") or "").strip()
+            err_hit = bool(typ and text and typ.lower() in text.lower())
+            if mod_hit or pat_hit or err_hit:
+                return {"source": "error_immunity", "id": str(e.get("id") or ""), "module": bn,
+                        "type": typ, "root_cause": str(e.get("root_cause") or "")[:240],
+                        "fix": str(e.get("fix") or "")[:240], "gate": str(e.get("gate") or "")[:160],
+                        "test": str(e.get("test") or "")[:160],
+                        "recurrence_count": int(e.get("recurrence_count") or 0),
+                        "match": "module" if mod_hit else ("pattern" if pat_hit else "error_type")}
+    return None
+
+
+def _record_immune_hint(state, bn, hint):
+    row = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "id": bn, **hint}
+    state["last_immune_hint"] = row
+    state["immune_hits"] = (state.get("immune_hits", []) + [row])[-100:]
+    state["immune_hint_count"] = state.get("immune_hint_count", 0) + 1
+    print("IMMUNE_FIX_HINT " + bn + " :: " + json.dumps(hint, ensure_ascii=False))
+
+
 def queue_ready_depth():
     n, fs = 0, glob.glob(f"{QUEUE_WAIT_DIR}/*.md")
     for f in fs:
@@ -265,7 +339,18 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
             sha, ah = _file_hashes(sp); code = open(sp, encoding="utf-8", errors="ignore").read()[:1400]
         except OSError: continue
         if suppressed_hit(sup, sha, ah):  # 중복 서명: LLM 호출 전 0토큰 스킵
-            state["suppressed_skips"] = state.get("suppressed_skips", 0) + 1; scanned.add(bn); continue
+            state["suppressed_skips"] = state.get("suppressed_skips", 0) + 1; scanned.add(bn)
+            if immune_fix_hint_enabled():  # 261227-WAVE2E-22: 같은 해시 재발 → 직전 수정·억제 근거 즉시 반환
+                _hint = immune_fix_hint(sp, sha, ah)
+                if _hint: _record_immune_hint(state, bn, _hint)
+            continue
+        if immune_fix_hint_enabled():  # 261227-WAVE2E-22: 오답노트에 있는 모듈이면 모델 호출 없이 과거 수정 근거 반환
+            _hint = immune_fix_hint(sp, sha, ah)
+            if _hint:
+                _record_immune_hint(state, bn, _hint)
+                done_this_tick.append({"tier": "P2_IMMUNE", "id": bn,
+                    "summary": (_hint.get("fix") or _hint.get("reason") or _hint.get("root_cause") or _hint.get("id") or "")[:90]})
+                scanned.add(bn); continue
         ans = flh.summarize_3lines(f"파일: {bn}\n{P2_AUDIT_RULE}{P2_PROTOCOL}코드:\n{code}")
         llm_calls += 1; scanned.add(bn); kind, item = parse_p2_output(ans)
         if kind == "INVALID":  # 261226-Z27-WIRE: 코드펜스·앞뒤 잡음 JSON 응답만 Z27 으로 구제(기존 성공 경로 무변경)

@@ -131,10 +131,14 @@ def get_memory_info():
 
 
 def get_load_info():
-    """Load Average 조회"""
+    """Load Average 조회 (261227 load_gate 정본 지표 load5 + 측정 원시값)"""
     try:
-        load1, load5, load15 = os.getloadavg()
-        return {"load1": round(load1, 2), "load5": round(load5, 2), "load15": round(load15, 2)}
+        import load_gate as _lg_srm
+        load1, _l5raw, load15 = _lg_srm.raw_loads()
+        g = _lg_srm.check(persist=False)
+        load5 = float(g.get("load1") or _l5raw)
+        return {"load1": round(load1, 2), "load5": round(load5, 2), "load15": round(load15, 2),
+                "band": g.get("band"), "blocked": g.get("blocked"), "max_lanes": g.get("max_lanes")}
     except Exception:
         return {"load1": 0, "load5": 0, "load15": 0}
 

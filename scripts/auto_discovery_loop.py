@@ -38,7 +38,7 @@ SCAN = os.path.join(SHARE, "improvement_scan.py")
 QBOARD = os.path.join(HERMES, "scripts", "queue_board.py")
 LLM = "http://127.0.0.1:18081/v1/chat/completions"
 MODELS = ("nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
-BR = "http://127.0.0.1:8090/events"
+# 261227-156: 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 KST = timezone(timedelta(hours=9))
 
 MAX_AUTO_TICKETS = 1          # 회차당 자동 티켓 상한
@@ -259,18 +259,10 @@ def make_ticket(cand):
 def notify(text):
     try:
         sys.path.insert(0, os.path.join(HERMES, "scripts"))
-        from hermes_secrets import bridge_token
-        tk = bridge_token()
-        if not tk:
-            return False
+        from queue_board_notify import post_event  # 261227-156 정본 (Redis 폴백)
         ev = {"agent": "auto_discovery", "task": "자율 발굴 루프", "status": "note",
               "summary": text[:400]}
-        req = urllib.request.Request(BR, data=json.dumps(ev, ensure_ascii=False).encode(),
-                                     headers={"Authorization": "Bearer " + tk,
-                                              "Content-Type": "application/json"},
-                                     method="POST")
-        urllib.request.urlopen(req, timeout=15).read()
-        return True
+        return post_event(ev, quiet=True) is not None
     except Exception:
         return False
 

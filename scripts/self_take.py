@@ -396,6 +396,19 @@ def do_take(a):
         if _pool_line:
             # 2026-12-25 keyring_2: 풀 포화/부하 게이트(POOL_FULL)를 '남이 잡았다'로 오보하지 않는다.
             print(f"  [풀 포화] {_pool_line}")
+            # 261227 AUDIT_VERDICT_EXPRESS_V1: 무음 드롭 폐지 — HOLD_POOL_FULL + retry_after 를 명시한다.
+            if os.environ.get("AUDIT_VERDICT_EXPRESS_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+                try:
+                    try:
+                        from zr_modules import audit_verdict_express as _avx
+                    except Exception:
+                        import audit_verdict_express as _avx
+                    _hold = _avx.handle_claim_result(out, ticket=tid)
+                    if _hold:
+                        print(f"  [대기 이유] HOLD_POOL_FULL retry_after={_hold['retry_after']}s · "
+                              f"진행중 {_hold['active']}/상한 {_hold['limit']} — 무음 드롭 아님(대기 이유 명시)")
+                except Exception:
+                    pass
             print("[못 가져감] 풀 슬롯이 없어 아무도 잡지 않았습니다 — 남이 가져간 게 아닙니다. 진행중·부하가 줄면 다시 잡으세요.")
             return 1
         if first.startswith(("RESUME_AFTER", "TARGET_LOCKED")):

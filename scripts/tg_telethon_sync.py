@@ -10,7 +10,8 @@ NAS_RECENT = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/tg_recent_93ch.
 
 def check_load():
     try:
-        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+        import load_gate as _lg_tg
+        l1 = float(_lg_tg.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
         if l1 >= 8.0:
             print(f"LOAD_GUARD_SKIP: load5={l1:.2f} >= 8.0")
             sys.exit(0)

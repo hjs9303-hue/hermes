@@ -33,9 +33,14 @@ BAK_ROOT = "/home/fred9303/.hermes/backups/dashboard"
 SCRIPTS = "/home/fred9303/.hermes/scripts"
 
 # (이름, URL, 라이브 파일명, 최소 합산 바이트(HTML+로컬번들), 필수 DOM 마커)
+# STUDY_V2_AUTORESTORE_V1 (261227): 공부방 정본 /study-v2/ 검사(리다이렉트 스텁 study.html 제외). 롤백: STUDY_V2_AUTORESTORE_V1=0
+_STUDY_TARGET = ("study", "http://127.0.0.1:8082/study-v2/", "study-v2/index.html", 10000, ("subject-switcher", "SV2.boot"))
+if os.getenv("STUDY_V2_AUTORESTORE_V1", "1") == "0":
+    _STUDY_TARGET = ("study", "http://127.0.0.1:8082/study-app", "study.html", 12000, ("studySkeleton", "heroDday"))  # 261226-CANON: 상단 ⊞(studyDesignBtn) 제거 정본 반영(롤백 경로)
+
 TARGETS = [
     ("index", "http://127.0.0.1:8082/", "index.html", 200000, ("topbar-jobs-btn", "server-time")),
-    ("study", "http://127.0.0.1:8082/study-app", "study.html", 12000, ("studySkeleton", "heroDday")),  # 261226-CANON: 상단 ⊞(studyDesignBtn) 제거 정본 반영
+    _STUDY_TARGET,
     ("shift", "http://127.0.0.1:8082/shift-app", "shift.html", 60000, ("pane-home", "heroCard")),
     ("music", "http://127.0.0.1:8082/music-app", "music.html", 35000, ("searchForm", "qInput")),
     # 261223-CORE-062: 지연로딩 경량화 앱(invest.html + invest-lazy.js 등) 오탐 방지 — 본체+로컬번들 합산 + DOM 마커 기준

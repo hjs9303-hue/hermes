@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, json, os, pathlib, re, subprocess, sys, tempfile, urllib.request
+import argparse, json, pathlib, re, subprocess, sys, tempfile
 
 def clean_vtt(text):
     lines = []
@@ -61,23 +61,11 @@ def main():
     print(json.dumps(out, ensure_ascii=False))
 
     if args.notify:
+        # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
         try:
-            def _load_bridge_token():
-                import os as _os
-                _v = _os.environ.get('PICKLE_BRIDGE_TOKEN')
-                if _v:
-                    return _v
-                try:
-                    with open(_os.path.expanduser('~/.hermes/.env'), encoding='utf-8') as _f:
-                        for _l in _f:
-                            if _l.startswith('PICKLE_BRIDGE_TOKEN='):
-                                return _l.split('=',1)[1].strip().strip(chr(34)).strip(chr(39))
-                except OSError as _io_exc:
-                    print(f"[io_warn] {_io_exc}", file=sys.stderr)
-                return ''
-            tok = os.environ.get("PICKLE_BRIDGE_TOKEN", _load_bridge_token())
-            req = urllib.request.Request("http://127.0.0.1:8090/events", data=json.dumps({"source":"hermes","task":f"유튜브 요약 완료: {title[:30]}","status":"done","summary":summary[:300]}).encode(), headers={"Authorization":f"Bearer {tok}","Content-Type":"application/json"})
-            urllib.request.urlopen(req, timeout=10)
+            from queue_board_notify import post_event as _canonical_post_event
+            _canonical_post_event({"source": "hermes", "task": f"유튜브 요약 완료: {title[:30]}",
+                                   "status": "done", "summary": summary[:300]}, quiet=True)
         except Exception as _io_exc:
             print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return 0 if res.returncode == 0 else 1

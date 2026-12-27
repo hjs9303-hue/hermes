@@ -37,6 +37,24 @@ UI_PROBE20_V1 = os.environ.get("UI_PROBE20_V1", "1") != "0"
 # 261226-UI4PREF: 지우님 4대 UI 취향(①신호등 ②출처 문구 ③사진 위 설정버튼 ④검정 버튼 톤) —
 #   경고 전용(WARN, improvements 만; issues 아님 → rc 영향 0). 되돌리기: UI4_PREF_V1=0
 UI4_PREF_V1 = os.environ.get("UI4_PREF_V1", "1") != "0"
+# 261226-BUG-STALE-JSON-AND-BLINK-GATE: 무조작깜빡임 측정 전에 DOM 이 조용해질 때까지 기다린다.
+#   초기 날씨 fetch·온보딩 배치(일회성 변이)를 오탐으로 잡던 문제 제거. UI_BLINK_SETTLE_V1=0 이면 예전처럼 즉시 측정.
+UI_BLINK_SETTLE_V1 = os.environ.get("UI_BLINK_SETTLE_V1", "1") != "0"
+# 261227-CLS-GATE: 화면흔들림 0.05 초과 완료 차단 재발방지. 롤백 CLS_GATE_V1=0 (기준 완화 아님, 카나리아만 끔)
+CLS_GATE_V1 = os.environ.get("CLS_GATE_V1", "1") != "0"
+CLS_LIMIT = 0.05
+# 261227-364 (3차 통신·실기능 폐루프) — GITBAP3_LOOP_V1=0 즉시 롤백
+GITBAP3_LOOP_V1 = os.environ.get("GITBAP3_LOOP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+UI_CONTRACT_GATE_V1 = GITBAP3_LOOP_V1 and os.environ.get("UI_CONTRACT_GATE_V1", "1").strip() != "0"            # 63/114 JSON<->HTML/JS 계약
+UI_FUNCTIONAL_SCORECARD_V1 = GITBAP3_LOOP_V1 and os.environ.get("UI_FUNCTIONAL_SCORECARD_V1", "1").strip() != "0"  # 147/S100 실기능 성적표
+UI_BUILD_SHA_V1 = GITBAP3_LOOP_V1 and os.environ.get("UI_BUILD_SHA_V1", "1").strip() != "0"                   # 196 빌드 ?v=sha8 대조
+UI_JSON_CONTRACT_BASELINE = Path("/home/fred9303/.hermes/state/ui_json_contract_baseline.json")
+UI_BUILD_SHA_BASELINE = Path("/home/fred9303/.hermes/state/ui_build_sha_baseline.json")
+UI_FUNCTIONAL_SCORECARD_FILE = Path("/home/fred9303/.hermes/state/ui_functional_scorecard.json")
+_SHA8_RE = re.compile(r"^[0-9a-f]{8}$")
+_STATIC_VER_REF_RE = re.compile(r"""["'](/static/[A-Za-z0-9_./\-]+)\?v=([^"'\s&>]+)["']""")
+# 페이지가 열릴 때부터 흔들림을 잰다. 검사 시작 뒤 관찰자를 붙이면 초반 밀림을 놓친다(261227 실측: 600ms 삽입 CLS 0으로 누락).
+CLS_INIT_JS = """window.__clsGate={cls:0,shifts:0};try{new PerformanceObserver(function(l){for(var i=0;i<l.getEntries().length;i++){var e=l.getEntries()[i];if(!e.hadRecentInput){window.__clsGate.shifts++;window.__clsGate.cls+=e.value;}}}).observe({type:'layout-shift',buffered:true});}catch(e){}"""
 
 DESTRUCTIVE_BTN_RE = re.compile(r"(삭제|초기화|로그아웃|탈퇴|리셋|delete|reset|logout|remove)", re.I)
 IGNORED_API_RE = re.compile(r"(favicon\.|apple-touch-icon|google-analytics|googletagmanager|gtag/js|sentry\.io|clarity\.ms)", re.I)
@@ -58,6 +76,15 @@ JS_CHECK = """async (args) => {
     const dbg = args[0], priv = args[1], checkPriv = args[2], weird = args[3], probe20 = !!args[4];
     const t0 = performance.now();
     const bodyTxt = (document.body.innerText || '').trim();
+    // 261227-APPAUDIT-P4: 깨진 글자(U+FFFD 대체문자) 노출 검사
+    const brokenChars = (bodyTxt.match(/\\uFFFD/g) || []).length;
+    let brokenSamples = [];
+    if (brokenChars) {
+        let _bi = -1;
+        while (brokenSamples.length < 3 && (_bi = bodyTxt.indexOf('\\uFFFD', _bi + 1)) >= 0) {
+            brokenSamples.push(bodyTxt.slice(Math.max(0, _bi - 12), _bi + 12).replace(/\\s+/g, ' ').trim());
+        }
+    }
     const foundDbg = dbg.filter(w => bodyTxt.includes(w));
     const foundPriv = checkPriv ? priv.filter(w => bodyTxt.includes(w)) : [];
     const foundWeird = weird.filter(w => bodyTxt.includes(w));
@@ -109,6 +136,22 @@ JS_CHECK = """async (args) => {
                 });
             }
         }
+    }
+    // 261226-BUG-STALE-JSON-AND-BLINK-GATE: 초기 fetch·온보딩 배치가 가라앉은 뒤 측정한다.
+    // 연속 400ms 무변이(최대 2.5초)를 기다린 뒤 아래 1초 관찰 창을 연다 — 되풀이 타이머 같은 진짜 깜빡임은 그대로 잡힌다.
+    const _blinkSettle = (args.length > 5) ? !!args[5] : true;
+    if (_blinkSettle) {
+        try {
+            let _last = Date.now();
+            const _qo = new MutationObserver(() => { _last = Date.now(); });
+            _qo.observe(document.body, {childList:true, subtree:true, characterData:true});
+            const _t0q = Date.now();
+            while (Date.now() - _t0q < 2500) {
+                await new Promise(r => setTimeout(r, 50));
+                if (Date.now() - _last >= 400) break;
+            }
+            _qo.disconnect();
+        } catch(e) {}
     }
     let muts = 0, shifts = 0, cls = 0;
     const obs = new MutationObserver(l => { muts += l.length; });
@@ -364,8 +407,28 @@ JS_CHECK = """async (args) => {
         }
     } catch (e) {}
 
+    try { if (window.__clsGate) { cls = Math.max(cls, window.__clsGate.cls || 0); shifts = Math.max(shifts, window.__clsGate.shifts || 0); } } catch(e) {}
+    // 261227-CLS-GATE 규칙: 눌림 전환은 색/축소만, 등장·반짝 애니메이션 금지(data-cls-allow 예외)
+    let clsLayoutTransitions = 0, clsEntranceAnimations = 0;
+    try {
+        const layoutProps = /(^|,)\\s*(width|height|min-width|min-height|max-width|max-height|margin|padding|font-size|top|left|right|bottom|inset)\\b/;
+        for (const el of document.querySelectorAll('button,[role="button"],.tab,.seg,.btn,a,input,select')) {
+            const st = getComputedStyle(el);
+            if (st.display === 'none') continue;
+            if (layoutProps.test(st.transitionProperty || '')) clsLayoutTransitions++;
+        }
+        const entranceRe = /(fade|slide|rise|pop|blink|shimmer|bounce|zoom-in|scale-in)/i;
+        for (const el of document.querySelectorAll('body *')) {
+            if (el.closest('[data-cls-allow]') || el.tagName === 'svg' || el.tagName === 'CANVAS') continue;
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || !st.animationName || st.animationName === 'none') continue;
+            if (entranceRe.test(st.animationName)) clsEntranceAnimations++;
+        }
+    } catch(e) {}
     return {
         foundDbg, foundPriv, foundWeird, blankScreen, scrollLockedCss, innerScrollOk, hScroll, canVScroll,
+        brokenChars, brokenSamples,
+        clsLayoutTransitions, clsEntranceAnimations,
         coveredBtns: coveredBtns.slice(0, 8), muts2s: muts,
         cls: Math.round(cls * 10000) / 10000, shifts, brokenImgs, smallFonts, textWalls,
         badLiterals, smallTouchTargets, smallTouchSamples, lowContrastCount, lowContrastSevere, fixedOverlaps, domBloatUnlazy, mediaErrors,
@@ -734,6 +797,9 @@ def evaluate_issues_and_improvements(
         issues.append(f"디버그문구노출({','.join(data['foundDbg'])})")
     if data.get("foundPriv"):
         issues.append(f"공용앱개인정보노출({','.join(data['foundPriv'])})")
+    if data.get("brokenChars", 0) > 0:
+        _bs = (data.get("brokenSamples") or [""])[0]
+        issues.append(f"깨진글자노출({data['brokenChars']}곳" + (f":{_bs}" if _bs else "") + ")")
     if (data.get("scrollLockedCss") and not data.get("innerScrollOk")) or not data.get("canVScroll", True):
         issues.append("세로스크롤잠금")
     if data.get("hScroll"):
@@ -763,10 +829,14 @@ def evaluate_issues_and_improvements(
         issues.append(f"무조작깜빡임({data['muts2s']}회)")
     elif data.get("muts2s", 0) > 0:
         imps.append(f"경미한 DOM 변이({data['muts2s']}회) 더 줄여 완전 정적화 권장")
-    if data.get("cls", 0) >= 0.05:
+    if data.get("cls", 0) >= CLS_LIMIT:
         issues.append(f"화면흔들림(CLS={data['cls']})")
     elif data.get("cls", 0) > 0:
         imps.append(f"미세 CLS({data['cls']}) 0.000 도전 권장")
+    if CLS_GATE_V1 and data.get("clsLayoutTransitions", 0) > 0:
+        issues.append(f"눌림자리전환({data['clsLayoutTransitions']}곳)")
+    if CLS_GATE_V1 and data.get("clsEntranceAnimations", 0) > 0:
+        issues.append(f"등장반짝효과({data['clsEntranceAnimations']}곳)" )
     if data.get("brokenImgs", 0) > 0:
         issues.append(f"이미지엑박({data['brokenImgs']}장)")
     if js_errors:
@@ -952,7 +1022,7 @@ def canary_self_test(browser) -> bool:
     except Exception:
         page.set_content(html)
     page.wait_for_timeout(500)
-    d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, True, WEIRD_SCREEN_WORDS, True])
+    d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, True, WEIRD_SCREEN_WORDS, True, UI_BLINK_SETTLE_V1])
     leaked_sheets = page.evaluate(LEAKED_SHEETS_JS, LEAKED_SHEET_SELECTOR)
     click_errs, dead_clicks = test_clickable_buttons(page, probe20=True)
     iss, _ = evaluate_issues_and_improvements(
@@ -970,9 +1040,326 @@ def canary_self_test(browser) -> bool:
     return len(iss) >= 10 and all(k in joined for k in required) and len(d.get("textWalls") or []) == 1 and dens_ok
 
 
+def cls_canary(browser) -> dict:
+    """261227-CLS-GATE 합성시험: 늦게 끼어드는 카드(깨진 화면)는 잡고, 빈자리 고정한 화면은 통과해야 한다."""
+    if not CLS_GATE_V1:
+        return {"ok": True, "skipped": True}
+    def probe(reserve: bool) -> dict:
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.add_init_script(CLS_INIT_JS)
+        slot = '<div id="slot" style="min-height:300px"></div>' if reserve else '<div id="slot"></div>'
+        late = '<div style="height:300px;background:#abc">늦게 들어온 카드</div>' 
+        html = ('<!doctype html><html><body style="margin:0">' + slot +
+                ''.join("<p style='height:40px;margin:0;font-size:20px'>본문카드 줄 %d 흔들림 시험용 글자입니다</p>" % i for i in range(20)) +
+                "<script>setTimeout(function(){document.getElementById('slot').innerHTML='" + late + "';},1500);</script></body></html>")
+        url = "http://127.0.0.1:8082/__cls_canary__.html"
+        page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+                   if route.request.url == url else route.continue_())
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=7000)
+            page.wait_for_timeout(500)
+            d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, False, WEIRD_SCREEN_WORDS, False, UI_BLINK_SETTLE_V1])
+        finally:
+            page.close()
+        iss, _ = evaluate_issues_and_improvements("/__cls_canary__", d, [], {"ok": True})
+        return {"cls": d.get("cls", 0), "shifts": d.get("shifts", 0), "issues": iss}
+    broken = probe(False)
+    good = probe(True)
+    ok = (broken["cls"] >= CLS_LIMIT and any("화면흔들림" in i for i in broken["issues"])
+          and good["cls"] < CLS_LIMIT and not any("화면흔들림" in i for i in good["issues"]))
+    return {"ok": ok, "limit": CLS_LIMIT, "broken": broken, "good": good}
+
+def mojibake_canary(browser) -> dict:
+    """261227-APPAUDIT-P4 깨진 글자(U+FFFD) 합성시험: 깨진 화면은 잡고, 정상 화면은 통과해야 한다."""
+    def probe(body_text: str) -> list[str]:
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        html = ('<!doctype html><html><body style="margin:0">'
+                '<h1 style="font-size:22px;margin:8px">깨진 글자 검사 시험 화면</h1>'
+                '<p style="font-size:16px;margin:8px">' + body_text + '</p></body></html>')
+        url = "http://127.0.0.1:8082/__mojibake_canary__.html"
+        page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+                   if route.request.url == url else route.continue_())
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=7000)
+            page.wait_for_timeout(200)
+            d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, False, WEIRD_SCREEN_WORDS, False, UI_BLINK_SETTLE_V1])
+        finally:
+            page.close()
+        iss, _ = evaluate_issues_and_improvements("/__mojibake_canary__", d, [], {"ok": True})
+        return iss
+    broken = probe("교번표 비상 방송 문구 \ufffd\ufffd 확인용 글자입니다")
+    good = probe("교번표 비상 방송 문구 정상 확인용 글자입니다")
+    ok = (any("깨진글자노출" in i for i in broken) and not any("깨진글자노출" in i for i in good))
+    return {"ok": ok, "broken": broken, "good": good}
+
+
+# ---------------------------------------------------------------------------
+# 63·114 생산자 JSON <-> 소비 HTML/JS(static/shared 포함) 계약 검사
+# ---------------------------------------------------------------------------
+def _contract_consumer_files(dash: Path) -> list[Path]:
+    files = [p for p in sorted(dash.glob("*.html")) if ".bak" not in p.name]
+    files += [p for p in sorted(dash.glob("*.js")) if ".bak" not in p.name]
+    sh = dash / "static/shared"
+    if sh.is_dir():
+        files += [p for p in sorted(sh.glob("*.js")) if ".bak" not in p.name]
+    rt = dash / "routes"
+    if rt.is_dir():
+        files += [p for p in sorted(rt.glob("*.py")) if ".bak" not in p.name]
+    wc = Path("/home/fred9303/.hermes/scripts/work_core.py")
+    if wc.is_file():
+        files.append(wc)
+    return files
+
+
+def scan_json_consumer_contract(dashboard_dir: Path | None = None,
+                                baseline_path: Path | None = None,
+                                max_bytes: int = 2_000_000) -> dict:
+    """63·114: 생산자 JSON <-> 소비 HTML/JS(static/shared 포함) 계약 검사.
+
+    - dashboard 루트의 생산자 JSON 이 소비 화면(html·js·static/shared js·routes py)에서 실제 소비되는지
+    - JSON 이 읽히는지(파싱) / 기준선(baseline)의 최상위 키를 잃지 않았는지
+    기준선은 첫 실행 때 현재 상태로 자동 고정하고, 새로 생긴 위반만 violations 로 센다(래칫).
+    """
+    if not UI_CONTRACT_GATE_V1:
+        return {"ok": True, "disabled": True, "status": "OFF(UI_CONTRACT_GATE_V1=0)", "violations": 0}
+    dash = Path(dashboard_dir or DASHBOARD_DIR)
+    out: dict = {"ok": True, "status": "OK", "producers": 0, "consumers": 0,
+                 "shared_js_consumers": 0, "orphan_json": [], "invalid_json": [],
+                 "missing_keys": [], "new_json_no_keys": [], "violations": 0,
+                 "baseline_initialized": False}
+    if not dash.is_dir():
+        out.update({"ok": False, "status": "NO_DASHBOARD_DIR"})
+        return out
+    producers = sorted(p for p in dash.glob("*.json") if p.is_file() and ".bak" not in p.name)
+    out["producers"] = len(producers)
+    consumers = _contract_consumer_files(dash)
+    texts: list[str] = []
+    for p in consumers:
+        try:
+            if p.stat().st_size > max_bytes:
+                continue
+            texts.append(p.read_text(encoding="utf-8", errors="ignore"))
+            if "/static/shared/" in str(p).replace("\\", "/"):
+                out["shared_js_consumers"] += 1
+        except OSError:
+            continue
+    out["consumers"] = len(texts)
+    blob = "\n".join(texts)
+    keys_map: dict[str, list[str]] = {}
+    for jp in producers:
+        try:
+            data = json.loads(jp.read_text(encoding="utf-8"))
+        except Exception:
+            out["invalid_json"].append(jp.name)
+            continue
+        keys_map[jp.name] = sorted(str(k) for k in data.keys()) if isinstance(data, dict) else []
+        if jp.name not in blob:
+            out["orphan_json"].append(jp.name)
+    base_p = Path(baseline_path or UI_JSON_CONTRACT_BASELINE)
+    base: dict = {}
+    try:
+        if base_p.is_file():
+            base = json.loads(base_p.read_text(encoding="utf-8"))
+            if not isinstance(base, dict):
+                base = {}
+    except Exception:
+        base = {}
+    if not base:
+        base = dict(keys_map)
+        try:
+            base_p.parent.mkdir(parents=True, exist_ok=True)
+            base_p.write_text(json.dumps(base, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+            out["baseline_initialized"] = True
+        except Exception:
+            pass
+    for name, keys in keys_map.items():
+        if name in base and isinstance(base[name], list):
+            lost = sorted(set(base[name]) - set(keys))
+            if lost:
+                out["missing_keys"].append({"json": name, "lost": lost[:8]})
+        elif name not in base and not keys:
+            out["new_json_no_keys"].append(name)
+    out["violations"] = (len(out["invalid_json"]) + len(out["orphan_json"])
+                         + len(out["missing_keys"]) + len(out["new_json_no_keys"]))
+    out["ok"] = out["violations"] == 0
+    if not out["ok"]:
+        out["status"] = "CONTRACT_VIOLATION"
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 147·S100 실기능 성적표 — HTTP 200 과 실제 버튼/렌더 동작 여부 분리 기록
+# ---------------------------------------------------------------------------
+def _behavior_from_result(rinfo: dict) -> dict:
+    beh = rinfo.get("behavior") or {}
+    render = beh.get("render") or {}
+    buttons = beh.get("buttons") or {}
+    issues = [str(i) for i in (rinfo.get("issues") or [])]
+    functional_issues = [i for i in issues if not i.startswith("외부접속이상")]
+    render_prefixes = ("빈화면", "이상화면문구", "디버그문구노출", "깨진글자노출", "가로스크롤삐져나옴",
+                       "이미지엑박", "줄글벽노출", "공용앱개인정보노출")
+    button_prefixes = ("버튼클릭실패", "무반응버튼", "버튼가림", "모달닫기먹통", "테마전환무반응")
+    render_ok = (not render.get("blank")) and not any(i.startswith(render_prefixes) for i in functional_issues)
+    button_ok = (not buttons.get("click_errors")) and (not buttons.get("dead_clicks")) and not any(
+        i.startswith(button_prefixes) for i in functional_issues)
+    return {"render_ok": bool(render_ok), "button_ok": bool(button_ok),
+            "functional_issues": functional_issues,
+            "js_error_count": len(rinfo.get("js_errors") or [])}
+
+
+def build_functional_scorecard(route_results: dict, ts: str | None = None) -> dict:
+    """147·S100: 라우트별 HTTP 200 여부와 실제 버튼/렌더 동작 여부를 분리한 실기능 성적표."""
+    if not UI_FUNCTIONAL_SCORECARD_V1:
+        return {"ok": True, "disabled": True, "status": "OFF(UI_FUNCTIONAL_SCORECARD_V1=0)", "rows": []}
+    rows = []
+    http_ok_n = 0
+    func_ok_n = 0
+    for route, rinfo in (route_results or {}).items():
+        rinfo = rinfo or {}
+        http = int(rinfo.get("http") or 0)
+        http_ok = http == 200
+        bh = _behavior_from_result(rinfo)
+        functional_ok = bool(http_ok and bh["render_ok"] and bh["button_ok"] and not bh["functional_issues"])
+        bleeds = bool(http_ok and not functional_ok)
+        if http_ok:
+            http_ok_n += 1
+        if functional_ok:
+            func_ok_n += 1
+        rows.append({
+            "route": route, "http": http, "http_ok": http_ok,
+            "render_ok": bh["render_ok"], "button_ok": bh["button_ok"],
+            "functional_ok": functional_ok, "http_200_but_dysfunctional": bleeds,
+            "js_error_count": bh["js_error_count"],
+            "counterexample": (bh["functional_issues"][0] if bh["functional_issues"] else ""),
+            "issues": bh["functional_issues"][:5],
+        })
+    bleeds = [r["route"] for r in rows if r["http_200_but_dysfunctional"]]
+    n = len(rows)
+    return {
+        "ok": len(bleeds) == 0,
+        "status": "OK" if not bleeds else "HTTP200_BUT_DYSFUNCTIONAL",
+        "source": "ui_dynamic_gate.py",
+        "generated_at": ts or time.strftime("%Y-%m-%dT%H:%M:%S+09:00"),
+        "routes": n, "http_ok": http_ok_n, "functional_ok": func_ok_n,
+        "http_200_but_dysfunctional": bleeds,
+        "summary": ("HTTP200 %d/%d · 실기능정상 %d/%d · HTTP200인데 비정상 %s"
+                    % (http_ok_n, n, func_ok_n, n, ",".join(bleeds) or "0")),
+        "rows": rows,
+    }
+
+
+def functional_scorecard_canary() -> bool:
+    """147 반례 카나리아: HTTP 200 인데 버튼이 죽었거나 빈 화면인 경우를 비정상으로 분리하는가."""
+    bad = build_functional_scorecard({
+        "/good": {"http": 200, "issues": [], "js_errors": [],
+                  "behavior": {"render": {"blank": False}, "buttons": {"dead_clicks": [], "click_errors": []}}},
+        "/dead": {"http": 200, "issues": ["무반응버튼(1건:저장)"], "js_errors": [],
+                  "behavior": {"render": {"blank": False}, "buttons": {"dead_clicks": ["저장"], "click_errors": []}}},
+        "/blank": {"http": 200, "issues": ["빈화면"], "js_errors": [],
+                   "behavior": {"render": {"blank": True}, "buttons": {}}},
+    })
+    bleeds = set(bad.get("http_200_but_dysfunctional") or [])
+    return bleeds == {"/dead", "/blank"} and bad.get("functional_ok") == 1 and bad.get("http_ok") == 3
+
+
+# ---------------------------------------------------------------------------
+# 196 배포·캐시 면역 — 빌드 ?v=sha8 <-> 실제 응답 자산 내용 해시 대조 (래칫)
+# ---------------------------------------------------------------------------
+def _asset_hash_pair(body: bytes) -> tuple[str, str]:
+    return hashlib.sha256(body).hexdigest()[:8], hashlib.md5(body).hexdigest()[:8]
+
+
+def _http_get_bytes(url: str, timeout: float = 4.0) -> bytes | None:
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "PickleAudit/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def check_build_sha_consistency(routes: list[str], *, base_url: str = "http://127.0.0.1:8082",
+                                dashboard_dir: Path | None = None,
+                                baseline_path: Path | None = None,
+                                max_refs: int = 140) -> dict:
+    """196: HTML 의 `/static/...?v=<8hex>` 가 실제 응답 자산 내용 해시(sha256/md5 앞 8자)와 같은지 대조한다.
+
+    신구 자산 혼재(빌드 후 파일은 바뀌었는데 ?v= 는 옛 해시)를 잡는다. 기준선 baseline 에 이미
+    있던 불일치는 알려진 것(면역)으로 두고, 새로 생긴 불일치만 violations 로 센다.
+    """
+    if not UI_BUILD_SHA_V1:
+        return {"ok": True, "disabled": True, "status": "OFF(UI_BUILD_SHA_V1=0)", "violations": 0}
+    dash = Path(dashboard_dir or DASHBOARD_DIR)
+    out: dict = {"ok": True, "status": "OK", "routes_checked": 0, "hash_refs": 0,
+                 "matched": 0, "mismatches": [], "new_mismatches": [],
+                 "baseline_known": [], "baseline_initialized": False, "violations": 0}
+    seen: dict[str, str] = {}
+    page_fail: list[str] = []
+    for route in routes or []:
+        if len(seen) >= max_refs:
+            break
+        body = _http_get_bytes(f"{base_url}{route}")
+        if body is None:
+            page_fail.append(route)
+            continue
+        out["routes_checked"] += 1
+        text = body.decode("utf-8", errors="ignore")
+        for path, ver in _STATIC_VER_REF_RE.findall(text):
+            if not _SHA8_RE.match(ver):
+                continue
+            key = f"{path}?v={ver}"
+            if key not in seen and len(seen) < max_refs:
+                seen[key] = ""
+    out["hash_refs"] = len(seen)
+    for key in sorted(seen.keys()):
+        path, ver = key.rsplit("?v=", 1)
+        raw = _http_get_bytes(f"{base_url}{path}")
+        if raw is None:
+            fp = dash / path.lstrip("/")
+            if fp.is_file():
+                raw = fp.read_bytes()
+        if raw is None:
+            out["mismatches"].append({"asset": path, "v": ver, "actual": "missing"})
+            continue
+        sha8, md8 = _asset_hash_pair(raw)
+        if ver in (sha8, md8):
+            out["matched"] += 1
+        else:
+            out["mismatches"].append({"asset": path, "v": ver, "actual_sha8": sha8, "actual_md5_8": md8})
+    base_p = Path(baseline_path or UI_BUILD_SHA_BASELINE)
+
+    def _sig(m: dict) -> str:
+        return "%s|%s|%s" % (m.get("asset"), m.get("v"), m.get("actual_sha8") or m.get("actual"))
+    sigs = {_sig(m) for m in out["mismatches"]}
+    base_sigs: set[str] = set()
+    try:
+        if base_p.is_file():
+            base_sigs = set(json.loads(base_p.read_text(encoding="utf-8")) or [])
+    except Exception:
+        base_sigs = set()
+    if not base_p.is_file():
+        try:
+            base_p.parent.mkdir(parents=True, exist_ok=True)
+            base_p.write_text(json.dumps(sorted(sigs), ensure_ascii=False, indent=1), encoding="utf-8")
+            out["baseline_initialized"] = True
+        except Exception:
+            pass
+        base_sigs = set(sigs)
+    out["baseline_known"] = sorted(base_sigs)
+    out["new_mismatches"] = [m for m in out["mismatches"] if _sig(m) not in base_sigs]
+    out["violations"] = len(out["new_mismatches"])
+    out["ok"] = out["violations"] == 0
+    if not out["ok"]:
+        out["status"] = "NEW_STALE_ASSET"
+    elif page_fail:
+        out["status"] = "OK_WITH_UNREACHABLE_ROUTES"
+        out["page_fail"] = page_fail
+    return out
+
+
 def _compute_scan_hash(routes: list[str]) -> str:
     h = hashlib.sha256()
-    h.update(f"routes={','.join(routes)}|probe20={int(UI_PROBE20_V1)}|ui4={int(UI4_PREF_V1)}".encode("utf-8"))
+    h.update(f"routes={','.join(routes)}|probe20={int(UI_PROBE20_V1)}|ui4={int(UI4_PREF_V1)}|blink={int(UI_BLINK_SETTLE_V1)}".encode("utf-8"))
     self_path = Path(__file__).resolve()
     try:
         st = self_path.stat()
@@ -1005,6 +1392,8 @@ def _load_pass_cache(scan_hash: str) -> dict | None:
             return None
         res = entry.get("result")
         if not isinstance(res, dict) or not res.get("canary_ok"):
+            return None
+        if not (res.get("mojibake_canary") or {}).get("ok"):
             return None
         total_issues = sum(len(v.get("issues", [])) for v in res.get("routes", {}).values())
         if total_issues != 0:
@@ -1056,9 +1445,12 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
         with sync_playwright() as p:
             b = p.chromium.launch()
             canary_ok = canary_self_test(b)
+            cls_canary_out = cls_canary(b)
+            mojibake_canary_out = mojibake_canary(b)
             if not canary_only:
                 for route in routes:
                     page = b.new_page(viewport={"width": 390, "height": 844})
+                    page.add_init_script(CLS_INIT_JS)
                     errs: list[str] = []
                     api_errs: list[str] = []
                     _attach_error_listeners(page, errs, api_errs if UI_PROBE20_V1 else None)
@@ -1066,7 +1458,7 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                     try:
                         resp = page.goto(f"http://127.0.0.1:8082{route}", wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
                         page.wait_for_timeout(500)
-                        data = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, route in PUBLIC_ROUTES, WEIRD_SCREEN_WORDS, UI_PROBE20_V1])
+                        data = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, route in PUBLIC_ROUTES, WEIRD_SCREEN_WORDS, UI_PROBE20_V1, UI_BLINK_SETTLE_V1])
                         ui4_probe = page.evaluate(UI4_PREF_JS) if UI4_PREF_V1 else None
                         layout_issues: list[str] = []
                         if route in ("/", "/design_studio.html"):
@@ -1091,13 +1483,34 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                         )
                         if UI4_PREF_V1:
                             imps.extend(ui4_pref_warnings(ui4_probe))
+                        # 261227-364 (147·S100): HTTP 200 과 분리해 실제 렌더/버튼 동작 원자료를 남긴다
+                        _behavior = {
+                            "render": {
+                                "blank": bool(data.get("blankScreen")),
+                                "broken_imgs": int(data.get("brokenImgs") or 0),
+                                "broken_chars": int(data.get("brokenChars") or 0),
+                                "text_walls": len(data.get("textWalls") or []),
+                                "h_scroll": bool(data.get("hScroll")),
+                            },
+                            "buttons": {
+                                "click_errors": list(click_errs or []),
+                                "dead_clicks": list(dead_clicks or []),
+                                "covered_btns": len(data.get("coveredBtns") or []),
+                                "modal_stuck": list(modal_stuck or []),
+                                "theme_noop": list(theme_noop or []),
+                            },
+                        }
                         results[route] = {
                             "http": resp.status if resp else 0,
                             "ext_http": ext.get("http"),
                             "js_errors": errs[:5],
                             "issues": issues,
                             "improvements": imps,
+                            "cls": data.get("cls", 0), "shifts": data.get("shifts", 0),
+                            "clsLayoutTransitions": data.get("clsLayoutTransitions", 0),
+                            "clsEntranceAnimations": data.get("clsEntranceAnimations", 0),
                             "ui4_pref": ui4_probe or {},
+                            "behavior": _behavior,
                         }
                     except Exception as e:
                         results[route] = {"http": 0, "ext_http": ext.get("http"), "issues": [f"접속실패({str(e)[:60]})"], "improvements": []}
@@ -1105,7 +1518,31 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                         page.close()
             b.close()
 
-    out = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"), "canary_ok": canary_ok, "layout_canary_ok": layout_preset_canary(), "routes": results}
+    out = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"), "canary_ok": canary_ok, "cls_canary": cls_canary_out, "mojibake_canary": mojibake_canary_out, "layout_canary_ok": layout_preset_canary(), "routes": results}
+    # 261227-364: 147·S100 실기능 성적표(HTTP 200 vs 실제 동작 분리) + 63 JSON 계약 + 196 ?v=sha8 대조
+    out["functional_scorecard_canary_ok"] = functional_scorecard_canary()
+    if UI_FUNCTIONAL_SCORECARD_V1:
+        try:
+            out["functional_scorecard"] = build_functional_scorecard(results, ts=out["ts"])
+            if not canary_only and out["functional_scorecard"].get("rows"):
+                try:
+                    UI_FUNCTIONAL_SCORECARD_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    UI_FUNCTIONAL_SCORECARD_FILE.write_text(json.dumps(out["functional_scorecard"], ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
+        except Exception as _e:
+            out["functional_scorecard"] = {"ok": False, "error": str(_e)[:120]}
+    if not canary_only:
+        if UI_CONTRACT_GATE_V1:
+            try:
+                out["json_contract"] = scan_json_consumer_contract()
+            except Exception as _e:
+                out["json_contract"] = {"ok": False, "error": str(_e)[:120]}
+        if UI_BUILD_SHA_V1:
+            try:
+                out["build_sha"] = check_build_sha_consistency(routes)
+            except Exception as _e:
+                out["build_sha"] = {"ok": False, "error": str(_e)[:120]}
     if not canary_only:
         if UI_GATE_FAST_V1 and scan_hash:
             _save_pass_cache(scan_hash, out)
@@ -1129,4 +1566,4 @@ if __name__ == "__main__":
             out["ui4_tickets"] = ["ERROR:" + str(_e)[:160]]
     print(json.dumps(out, ensure_ascii=False, indent=2))
     total_issues = sum(len(v["issues"]) for v in out["routes"].values())
-    sys.exit(0 if (out["canary_ok"] and out.get("layout_canary_ok", True) and total_issues == 0) else 1)
+    sys.exit(0 if (out["canary_ok"] and out.get("cls_canary", {}).get("ok") and out.get("mojibake_canary", {}).get("ok") and out.get("layout_canary_ok", True) and total_issues == 0) else 1)

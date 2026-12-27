@@ -26,6 +26,85 @@ if _SCRIPT_DIR not in sys.path:
 
 VERIFY_TIMEOUT = 180   # verify_cmd 기본 제한 시간(초) — 원래 queue_board.py 에 있던 값
 
+
+# ---------- 261227 GITHUB_72 #6 (Bats-core 원리): verify_cmd 파이프·';' 마스킹 가드 ----------
+# 왜: subprocess.run(cmd, shell=True) 는 /bin/sh(dash) 라 pipefail 이 없어 `cmd1 | cmd2` 의
+#     앞 명령 실패가 뒤 명령 rc=0 에 덮이고, `cmd1 ; cmd2` 도 마지막 명령 rc 만 남는다.
+#     Bats-core 처럼 "검사 줄의 어느 명령이 실패해도 줄 전체가 실패"하도록
+#       (1) bash -e -o pipefail -c 로 실행하고  (2) 따옴표 밖 최상위 ';' 는 경고를 남긴다.
+# 롤백: VERIFY_MASK_GUARD_V1=0 → 예전 그대로 /bin/sh -c (shell=True) 로 실행.
+def _verify_mask_guard_on():
+    return os.getenv("VERIFY_MASK_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _verify_bash_path():
+    import shutil as _shutil
+    for cand in (_shutil.which("bash"), "/bin/bash", "/usr/bin/bash"):
+        if cand and os.path.exists(cand):
+            return cand
+    return ""
+
+
+def verify_cmd_syntax_argv(cmd):
+    """verify_cmd 구문 사전 검사 argv — 실행기와 같은 셸(bash)로 본다."""
+    b = _verify_bash_path() if _verify_mask_guard_on() else ""
+    return [b or "sh", "-n", "-c", cmd]
+
+
+def verify_cmd_shell_argv(cmd):
+    """verify_cmd → subprocess argv. 가드 ON 이면 bash -e -o pipefail -c 로 실행한다."""
+    if not _verify_mask_guard_on():
+        return ["/bin/sh", "-c", cmd]
+    b = _verify_bash_path()
+    if b:
+        return [b, "-e", "-o", "pipefail", "-c", cmd]
+    return ["/bin/sh", "-e", "-c", cmd]
+
+
+_SHELL_KEYWORD_BOUNDARY = ("do", "then", "elif", "else", "fi", "done", "esac")
+
+
+def _verify_cmd_op_tokens(cmd):
+    import shlex as _shlex
+    try:
+        lx = _shlex.shlex(str(cmd or ""), posix=True, punctuation_chars=";&|")
+        lx.whitespace_split = True
+        return list(lx)
+    except ValueError:
+        return None
+
+
+def verify_cmd_mask_risks(cmd):
+    """(pipe, semicolon) — 따옴표 밖 최상위 '|' / (for·if 문법 구분자를 뺀) 최상위 ';' 존재 여부."""
+    toks = _verify_cmd_op_tokens(cmd)
+    if toks is None:
+        return False, False
+    pipe = "|" in toks
+    semi = False
+    for i, t in enumerate(toks):
+        if t != ";":
+            continue
+        prev = toks[i - 1] if i > 0 else ""
+        nxt = toks[i + 1] if i + 1 < len(toks) else ""
+        if nxt in _SHELL_KEYWORD_BOUNDARY or prev in ("done", "fi", "esac", "do", "then", "else"):
+            continue
+        semi = True
+    return pipe, semi
+
+
+def _record_mask_guard_note(cmd, pipe, semi):
+    """마스킹 위험 가드 발동 흔적을 0토큰 로그(state/verify_mask_guard.jsonl)에 남긴다."""
+    try:
+        import json as _json
+        p = Path.home() / ".hermes/state/verify_mask_guard.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(_json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "pipe": bool(pipe), "semicolon": bool(semi),
+                                 "cmd": str(cmd or "")[:300]}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
 # queue_board.py 핵심 함수 자리 — queue_board 가 bind_core(...) 로 채운다(순환 import 회피).
 find_ticket = None
 parse = None
@@ -523,15 +602,29 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
         _toks = _shlex.split(cmd)
         if '\\"' in cmd and any(t.startswith('"') or t.endswith('"') for t in _toks):
             return False, cmd, 2, "verify_cmd 따옴표 문법 오류: 이스케이프 깨진 따옴표(\\\")"
-        _syn = subprocess.run(["sh", "-n", "-c", cmd], capture_output=True, text=True, timeout=3)
+        _syn = subprocess.run(verify_cmd_syntax_argv(cmd), capture_output=True, text=True, timeout=3)
         if _syn.returncode != 0:
             return False, cmd, 2, f"verify_cmd 셸 문법 오류: {(_syn.stderr or _syn.stdout).strip()[:160]}"
     except ValueError as _ve:
         return False, cmd, 2, f"verify_cmd 따옴표 문법 오류: {_ve}"
     except Exception:
         pass
+    # 261227 GITHUB_72 #6: Bats-core 원리 — `a | b`(pipefail) / `a ; b`(-e + 경고) 마스킹 차단.
+    if _verify_mask_guard_on():
+        try:
+            _mg_pipe, _mg_semi = verify_cmd_mask_risks(cmd)
+            if _mg_pipe or _mg_semi:
+                _record_mask_guard_note(cmd, _mg_pipe, _mg_semi)
+                _tags = []
+                if _mg_pipe:
+                    _tags.append("파이프 → pipefail 강제")
+                if _mg_semi:
+                    _tags.append("';' 연속 실행 → -e 즉시 중단(&& 권장)")
+                say("[검증가드] 마스킹 위험 감지 — " + " · ".join(_tags) + " :: " + cmd[:120])
+        except Exception:
+            pass
     try:
-        r = subprocess.run(cmd, shell=True, cwd=str(path.parent),
+        r = subprocess.run(verify_cmd_shell_argv(cmd), cwd=str(path.parent),
                            capture_output=True, text=True, timeout=timeout)
         out = ((r.stdout or "") + (r.stderr or "")).strip()
         if r.returncode == 0:

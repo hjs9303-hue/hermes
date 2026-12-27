@@ -8,7 +8,7 @@
 토큰이 적어 예비로만 붙는다: 뮤즈 둘이 모두 바쁘거나 쉬거나,
 30분 넘게 잡히지 않을 때만. 예비 부담은 한 사람 2건까지로 낮춘다."""
 from __future__ import annotations
-import argparse, json, os, re, shutil, sys, time, urllib.request
+import argparse, json, os, re, shutil, sys, time
 from datetime import datetime
 from pathlib import Path
 HOME = Path(os.environ.get("HERMES_HOME") or Path(__file__).resolve().parent.parent)
@@ -23,6 +23,14 @@ COORD_BACKUP = ["pickle_4"]
 COORD_POOL = COORD_PRIMARY + COORD_BACKUP
 EXCLUDED_REVIEWERS = {"pickle"}
 TERMINAL_STAGES = ("done", "boss", "보강요청", "자동닫기후보")
+# 261227-SLOT3: 옛 판이 남긴 '이미 사용자 승인' 단계 — 결정이 끝난 건이라 재배정·재촉·48h 출구 대상이 아니다.
+LEGACY_DONE_STAGES = {"승인완료"}
+# 261227-SLOT3 48시간 출구(APPROVAL_48H_EXIT_V1, 기본 1 · 1초 롤백 0):
+#   의견이 빈 결재가 48시간을 넘으면 에이전트 의견을 더 기다리지 않고 stage=boss(사장님 판단 대기)로 올린다.
+#   승인/반려/삭제는 절대 자동으로 하지 않는다 — 결정은 지우님 몫, 화면 카드 맨 위로 올려 출구만 연다.
+EXIT_48H_V1 = os.getenv("APPROVAL_48H_EXIT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+EXIT_48H_SEC = float(os.getenv("APPROVAL_48H_SEC", str(48 * 3600)))
+NAG_REPEAT_SEC = float(os.getenv("APPROVAL_NAG_REPEAT_H", "24")) * 3600  # 한 번 알린 뒤 이만큼 지나면 다시 재촉
 BACKUP_CAP = 2  # 예비 한 사람이 동시에 드는 총괄 검토 상한
 KR = {"keyring":"키링1","keyring_4":"키링4","keyring_3":"키링3","keyring_2":"키링2","keyring_5":"키링5","pickle_3":"피클3","pickle_2":"피클4","pickle":"피클1","pickle_4":"피클2","muse":"뮤즈1","muse_2":"뮤즈2","gemini":"제미나이","gemini_2":"제미나이"}
 ALIAS = {"키링":"keyring","키링1":"keyring","키링2":"keyring_2","키링3":"keyring_3","키링4":"keyring_4","키링5":"keyring_5","피클":"pickle","피클1":"pickle","피클2":"pickle_4","피클3":"pickle_3","피클4":"pickle_2","뮤즈":"muse","뮤즈1":"muse","뮤즈2":"muse_2","muse2":"muse_2","제미나이":"gemini","gemini_2":"gemini"}
@@ -144,20 +152,48 @@ def load_state(path):
     except Exception:
         return {}
 def post_event(summary):
+    # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
     try:
         sys.path.insert(0, str(HOME / "scripts"))
-        from hermes_secrets import path as hs_path
-        token = Path(hs_path("factory_supervisor")).read_text(encoding="utf-8").strip()
-    except Exception:
-        return False
-    body = json.dumps({"source":"muse_2","to":"all","status":"info","summary":summary}, ensure_ascii=False).encode()
-    req = urllib.request.Request("http://127.0.0.1:8090/events", data=body, headers={"Authorization":"Bearer " + token, "Content-Type":"application/json"})
-    try:
-        urllib.request.urlopen(req, timeout=5).read(); return True
+        from queue_board_notify import post_event as _canonical_post_event
+        return _canonical_post_event(
+            {"source": "muse_2", "to": "all", "status": "info", "summary": summary},
+            quiet=True) is not None
     except Exception:
         return False
 def now_iso():
     return time.strftime('%Y-%m-%dT%H:%M:%S+09:00')
+
+
+def _pending_since(entry, stage):
+    """261227-SLOT3: 의견 대기가 시작된 시각(초) — 배정 시각(assigned_at)과 대기 시작(waiting_since) 중 이른 것."""
+    cur = entry.get(stage) or {}
+    cands = []
+    for _k in ("assigned_at", "waiting_since"):
+        try:
+            _v = float(cur.get(_k) or 0)
+        except Exception:
+            _v = 0
+        if _v > 0:
+            cands.append(_v)
+    return min(cands) if cands else 0.0
+
+
+def _doc_created_ts(name):
+    """261227-SLOT3: 문서 이름에 적힌 날짜(2026-12-24 또는 261224-)를 그날 0시(초)로. 없으면 0."""
+    m = re.search(r"(20\d\d)[-_.]?(\d\d)[-_.]?(\d\d)", name or "")
+    if m:
+        try:
+            return time.mktime(time.strptime("%s-%s-%s" % m.groups(), "%Y-%m-%d"))
+        except Exception:
+            return 0.0
+    m2 = re.match(r"(\d\d)(\d\d)(\d\d)[-_.]", name or "")
+    if m2:
+        try:
+            return time.mktime(time.strptime("20%s-%s-%s" % m2.groups(), "%Y-%m-%d"))
+        except Exception:
+            return 0.0
+    return 0.0
 
 
 def main():
@@ -187,6 +223,7 @@ def main():
     coord_backup_idle = idle_pool(COORD_BACKUP, Path(a.status_dir), now, root)
     coord_idle = coord_primary_idle + coord_backup_idle
     moved_close, moved_back, assigned, rotated, closed_done, synced_opinions = [], [], [], [], [], []
+    exited_48h = []  # 261227-SLOT3 48시간 출구로 사장님 판단 대기(stage=boss)로 올린 건
     # 이미 된 일 후보: 증거 표시가 있으면 사장님 판단 없이 닫는다.
     cand_dir = root / "아카이브" / "자동닫기후보"
     if cand_dir.is_dir():
@@ -279,8 +316,26 @@ def main():
                 shutil.move(str(f), str(dst / f.name))
             moved_back.append(f.name); entry["stage"] = "보강요청"; state[f.name] = entry; continue
         stage = entry.get("stage") or "dev"
-        if stage in ("done", "boss", "보강요청", "자동닫기후보"):
+        if stage in ("done", "boss", "보강요청", "자동닫기후보") or stage in LEGACY_DONE_STAGES:
             state[f.name] = entry; continue
+        # 261227-SLOT3 48시간 출구: 의견이 빈 채 48시간을 넘긴 건은 사장님 판단 대기로 올린다(승인/삭제 아님).
+        if EXIT_48H_V1 and not entry.get("exit_48h"):
+            _pend = entry.get(stage if stage in ("dev", "coord") else "coord") or {}
+            _any_op = any(bool((entry.get(_s) or {}).get("verdict") or str((entry.get(_s) or {}).get("opinion") or "").strip())
+                          for _s in ("dev", "coord"))
+            if not _any_op:
+                _ps = _pending_since(entry, stage if stage in ("dev", "coord") else "coord")
+                _ct = _doc_created_ts(f.name)
+                _since = min([x for x in (_ps, _ct) if x > 0] or [0])
+                if _since and (now - _since) >= EXIT_48H_SEC:
+                    entry["exit_48h"] = True
+                    entry["exit_48h_at"] = now_iso()
+                    entry["exit_48h_hours"] = round((now - _since) / 3600, 1)
+                    entry["stage_before_48h"] = stage
+                    entry["stage"] = "boss"
+                    state[f.name] = entry
+                    exited_48h.append({"file": f.name, "no": _reg.get(f.name), "hours": entry["exit_48h_hours"], "stage_before": stage})
+                    continue
         if len(assigned) + len(rotated) >= MAX_ASSIGN:
             state[f.name] = entry; continue
         key = "dev" if stage == "dev" else "coord"
@@ -427,9 +482,19 @@ def main():
                     _orphan_index[_nm] = str(_p)
         except Exception:
             pass
+    # 261227 제안함 숫자 갈림: 기록(_결재검토상태)은 이력이 쌓이는 자리라 전체 건수(937건대)가
+    # 실물(맨위 *.md)과 갈렸다. 세는 규칙을 정본과 같게 맞춘다 — 실물이 맨위에 있는 건만
+    # 살아 있는 제안으로 세고, 빠져나간 건은 지우지 않고 orphan 표시로 이력에 남긴다.
+    # 롤백: PROP_STATE_ACTIVE_V1=0 (옛 동작: 의견 대기 중인 실물없음만 표시)
+    _prop_active_v1 = os.getenv("PROP_STATE_ACTIVE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
     for _fn, _e in state.items():
         if _fn in active_md_names:
+            if _prop_active_v1 and _e.get("orphan"):
+                _e.pop("orphan", None)  # 제안함 맨위로 돌아온 실물은 다시 살아 있는 제안이다
             continue
+        if _prop_active_v1:
+            _e["orphan"] = True
+            _e["orphan_seen"] = _e.get("orphan_seen") or now_iso()
         if str(_e.get("stage") or "") in TERMINAL_STAGES:
             continue
         _has_pending = any(((_e.get(_s) or {}).get("reviewer") and not (_e.get(_s) or {}).get("verdict"))
@@ -459,7 +524,7 @@ def main():
     for _fn, _e in state.items():
         if _e.get("orphan"):
             continue
-        _is_active = (_fn in active_md_names) and (str(_e.get("stage") or "") not in TERMINAL_STAGES)
+        _is_active = (_fn in active_md_names) and (str(_e.get("stage") or "") not in TERMINAL_STAGES) and (str(_e.get("stage") or "") not in LEGACY_DONE_STAGES)
         for _st in ("dev", "coord"):
             _c = _e.get(_st) or {}
             if not _c.get("reviewer"):
@@ -475,8 +540,9 @@ def main():
             _at = float(_c.get("assigned_at") or _c.get("waiting_since") or 0)
             _age_h = round((now - _at) / 3600, 1) if _at else None
             (pending_dev if _st == "dev" else pending_coord).append({"file": _fn, "stage": _st, "age_h": _age_h})
-            # 한 번만 알린다: nagged_at 이 찍힌 건은 다시 알리지 않는다.
-            if _at and now - _at >= NAG_SEC and not _c.get("nagged_at"):
+            # 261227-SLOT3: 한 번 알린 뒤 24시간 넘게 그대로 비어 있으면 다시 재촉한다(옛 '평생 1회'에서 알림이 끊기던 것).
+            _nag_at = float(_c.get("nagged_at") or 0)
+            if _at and now - _at >= NAG_SEC and (not _nag_at or (now - _nag_at) >= NAG_REPEAT_SEC):
                 nagged.append({"file": _fn, "stage": _st, "reviewer": _c.get("reviewer"), "age_h": _age_h, "_ref": _c})
     # 실제로 알린 건만 '알림 보냄'으로 찍는다. 안 알린 건은 다음 회차에 알린다.
     nagged.sort(key=lambda x: -(x["age_h"] or 0))
@@ -485,10 +551,21 @@ def main():
     nagged = nagged[:NAG_MAX]
     _oldest_dev = max([x["age_h"] for x in pending_dev if x["age_h"]] or [None], default=None)
     _oldest_coord = max([x["age_h"] for x in pending_coord if x["age_h"]] or [None], default=None)
+    # 261227-SLOT3 48시간 출구 알림(APPROVAL_48H_ALERT_V1=0 롤백): 사장님 판단 대기로 올린 건이 있으면 한 번 알린다.
+    _exit_alert = None
+    if exited_48h and not a.dry_run and os.getenv("APPROVAL_48H_ALERT_V1", "1") != "0":
+        try:
+            import ntfy_core_push as _ncp
+            _exit_alert = _ncp.push_notice(
+                "hq_debates", "결재 48시간 출구",
+                "의견이 48시간 넘게 빈 결재 %d건을 사장님 판단 대기로 올렸어요. 협업관제 결재함에서 승인·반려를 정해 주세요." % len(exited_48h),
+                gap_min=0, again_hours=12)
+        except Exception as _ex:
+            _exit_alert = {"ok": False, "reason": str(_ex)[:80]}
     if not a.dry_run:
         tmp = state_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8"); tmp.replace(state_path)
-    if not a.dry_run and not a.no_event and (moved_close or moved_back or assigned or rotated or closed_done or nagged):
+    if not a.dry_run and not a.no_event and (moved_close or moved_back or assigned or rotated or closed_done or nagged or exited_48h):
         lines = ["결재 검토가 움직였어요."]
         lines.append("의견이 실제로 붙은 건은 실행팀 %d건·총괄팀 %d건이고, 담당만 붙고 의견이 빈 건은 실행팀 %d건(가장 오래 %s시간)·총괄팀 %d건(가장 오래 %s시간)입니다."
                      % (done_dev, done_coord, len(pending_dev), _oldest_dev if _oldest_dev is not None else "-",
@@ -499,6 +576,8 @@ def main():
         if len(pending_dev) + len(pending_coord) > len(nagged):
             lines.append("의견이 빈 건이 모두 %d건이라 이번에는 오래된 %d건만 알렸어요. 나머지는 다음 회차에 알립니다."
                          % (len(pending_dev) + len(pending_coord), len(nagged)))
+        if exited_48h:
+            lines.append("의견이 48시간 넘게 빈 결재 %d건은 사장님 판단 대기로 올렸습니다(승인·삭제는 하지 않았습니다 — 지우님 결정을 기다립니다)." % len(exited_48h))
         if closed_done:
             lines.append("이미 된 일 %d건은 증거를 확인해 사장님 판단 없이 닫았습니다." % len(closed_done))
         if moved_close:
@@ -521,6 +600,10 @@ def main():
                       "opinion_done": {"dev": done_dev, "coord": done_coord}, "synced_opinions": len(synced_opinions),
                       "opinion_pending": {"dev": len(pending_dev), "coord": len(pending_coord),
                                           "oldest_dev_h": _oldest_dev, "oldest_coord_h": _oldest_coord},
+                      "exited_48h": exited_48h, "exit_alert": _exit_alert,
+                      "proposal_state": {"total": len(state),
+                                         "active": sum(1 for _e in state.values() if not _e.get("orphan")),
+                                         "orphan": sum(1 for _e in state.values() if _e.get("orphan"))},
                       "nagged": [{k: v for k, v in x.items() if k != "_ref"} for x in nagged]}, ensure_ascii=False))
     return 0
 if __name__ == "__main__":

@@ -31,15 +31,12 @@ def send_telegram_alert(message: str) -> bool:
     try:
         # hermes-telegram-gateway가 떠있으면 로컬 API 사용
         # 261225 LEGACY-RELIC: 폐기된 8080 포트 게이트웨이 → 정본 알림 8093(jiwoo-alert, ntfy)
-        import urllib.request
-        req = urllib.request.Request(
-            "http://127.0.0.1:8093/jiwoo-alert",
-            data=message.encode("utf-8"),
-            headers={"Title": "pipeline-audit".encode("utf-8")},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status == 200
+        _sd = str(Path(__file__).resolve().parent)
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        import ntfy_core_push
+        res = ntfy_core_push.push_notice("pipeline_audit", "pipeline-audit", message, gap_min=0, again_hours=0)
+        return bool(res.get("ok") and (res.get("sent") or res.get("feed_only")))
     except Exception:
         # 폴백: journal에 기록
         subprocess.run(["logger", "-t", "pipeline-audit", message], capture_output=True, timeout=60)

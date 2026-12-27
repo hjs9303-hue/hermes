@@ -522,7 +522,8 @@ def run_top3():
 
 
 # ===== FREE_LANE_STATUS_BEGIN (2026-12-24 support261224: 지원팀 무료망 상태 리포트) =====
-# 하는 일: free_fallback_endpoints.json 의 무료망에 작은 공개 질문 1개씩 직접 보내
+# 하는 일: state/llm_router.json(endpoints 정본)의 무료망에 작은 공개 질문 1개씩 직접 보내
+#           (261227 라우터 정본 단일화: 옛 config/free_fallback_endpoints.json 은 읽지 않음 · 롤백 ROUTER_SSOT_ENDPOINTS_V1=0)
 #           실제 HTTP 상태·지연을 재어 공유/지원팀_무료망_상태.md 로 남긴다.
 #           프록시 /health(0원)와 agent_team_recipes.json 7역할 매핑도 같이 적는다.
 #           LLM 토큰은 쓰지 않는다(무료 망 자체를 직접 호출할 뿐).

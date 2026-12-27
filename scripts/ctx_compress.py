@@ -15,8 +15,9 @@ MAX_BYTES = 2 * 1024 * 1024  # 2MB 상한
 
 def _load1():
     try:
-        return os.getloadavg()[1]  # 261224 GATEFIX: load5
-    except OSError:
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
+    except Exception:
         return 0.0
 
 

@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-import datetime, json, math, pathlib, re, sys, urllib.request
+import datetime, json, math, os, pathlib, re, sys, urllib.request
 import yfinance as yf
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+try:  # 261227-P1-INVEST-TOP6-DATA (02): 미국장 ET 기준(DST 자동) 개장 판정
+    _inv_dir = str(pathlib.Path.home() / ".hermes" / "scripts" / "investment")
+    if _inv_dir not in sys.path:
+        sys.path.insert(0, _inv_dir)
+    from market_calendar_lite import is_us_market_open as _is_us_market_open
+except Exception:  # 모듈이 없어도 기존 로직으로 계속 돈다
+    _is_us_market_open = None
 
 # 백테스트는 통합 엔진(libs.backtest.unified_engine) 한 곳에서 계산한다.
 # 레이더의 진입 신호(RSI/EMA20/볼린저)와 청산 규칙(+4%/-3%/10일)이
@@ -23,8 +31,24 @@ TICKERS = [
     ("삼성전자", "005930.KS", "KR"),
 ]
 
-def market_open(mkt):
-    now = datetime.datetime.now()
+def market_open(mkt, now=None):
+    # 261227-P1-INVEST-TOP6-DATA (02): 미국장은 고정 KST 숫자 대신 ET 기준(DST 자동) 개장으로 판정.
+    # 롤백: RADAR_DST_V1=0 → 기존 고정 창(22:55~06:15 KST).
+    if os.environ.get("RADAR_DST_V1", "1") != "0" and _is_us_market_open is not None:
+        if now is None:
+            now = datetime.datetime.now().astimezone()
+        elif now.tzinfo is None:
+            now = now.replace(tzinfo=datetime.timezone(datetime.timedelta(hours=9)))
+        if mkt == "CRYPTO": return True
+        if mkt == "KR":
+            k = now.astimezone(datetime.timezone(datetime.timedelta(hours=9)))
+            hhmm = k.hour * 100 + k.minute
+            wd = k.weekday()
+            return wd < 5 and (855 <= hhmm <= 1535)
+        if mkt == "US":
+            return bool(_is_us_market_open(now))
+        return True
+    now = datetime.datetime.now() if now is None else now
     hhmm = now.hour * 100 + now.minute
     wd = now.weekday()
     if mkt == "CRYPTO": return True
@@ -177,7 +201,11 @@ if alerts:
         if _send:
             _body = "\n".join(_send)
             try:
-                _ur.urlopen(_ur.Request("http://127.0.0.1:8093/jiwoo-alert", data=_body.encode("utf-8"), headers={"Title": "투자 15분 레이더 타점 알림".encode("utf-8")}, method="POST"), timeout=3).read()
+                _sd = str(pathlib.Path.home() / ".hermes" / "scripts")
+                if _sd not in sys.path:
+                    sys.path.insert(0, _sd)
+                import ntfy_core_push as _ncp
+                _ncp.push_notice("chabun_radar", "투자 15분 레이더 타점 알림", _body, gap_min=0, again_hours=0)
             except Exception as _io_exc:
                 print(f"[io_warn] {_io_exc}", file=sys.stderr)
             # 261211-11: 텔레그램으로도 같은 내용을 보낸다(같은 6시간 쿨다운을 공유)

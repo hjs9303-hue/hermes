@@ -31,7 +31,8 @@ def main() -> int:
         return 0
     in_flight = len([p for p in QING.rglob("*.md") if p.name != "index.md"]) if QING.exists() else 0
     try:
-        load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+        import load_gate as _lg_qr
+        load1 = float(_lg_qr.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         load1 = 0.0
     backpressure = (load1 >= _LT_RELIC.WAKE_HIGH or in_flight >= 12)  # 261225 LEGACY-RELIC: 정본

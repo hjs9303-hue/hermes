@@ -13,7 +13,6 @@ import json, re, time, urllib.request
 from pathlib import Path
 
 import sys as _sys
-from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 _here = str(Path(__file__).resolve().parent)
 if _here not in _sys.path:
     _sys.path.insert(0, _here)
@@ -25,8 +24,6 @@ except Exception:  # 규칙 파일이 없어도 감시자는 돌아야 한다
 STATE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/coordinator_state.json")
 LOG = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/coordinator_log.md")
 QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐/대기")
-EVENTS_URL = "http://127.0.0.1:8090/events"
-TOKEN = _hs_read("factory_supervisor")
 FM = re.compile(r"^---\n(.*?)\n---\n", re.S)
 LONG_WAIT_SEC = 2 * 3600   # 대기에만 2시간 넘으면 피클에게 알린다
 
@@ -96,13 +93,10 @@ def pending_meta():
 
 
 def post_event(ev):
-    req = urllib.request.Request(
-        EVENTS_URL, data=json.dumps(ev, ensure_ascii=False).encode(),
-        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
-        method="POST")
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            return r.read(200).decode()
+        import queue_board_notify
+        return queue_board_notify.post_event(ev, quiet=False)
     except Exception as exc:
         print("[warn] /events 게시 실패:", exc)
         return None

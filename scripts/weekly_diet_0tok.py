@@ -116,8 +116,18 @@ def git_snapshot_commit(repo_dir='/home/fred9303/.hermes/scripts'):
         return False
 
 
-def notify_apprise(title, body, url='ntfy://127.0.0.1:8093/hermes-digest'):
+def notify_apprise(title, body, url=None):
     try:
+        if not url:
+            try:
+                import ntfy_core_push as _ncp
+            except ImportError:
+                import sys as _sys
+                _sd = str(pathlib.Path(__file__).resolve().parent)
+                if _sd not in _sys.path:
+                    _sys.path.insert(0, _sd)
+                import ntfy_core_push as _ncp
+            url = _ncp.apprise_url("hermes-digest")
         import apprise
         ap = apprise.Apprise()
         ap.add(url)

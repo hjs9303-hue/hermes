@@ -5,7 +5,7 @@
 판정 기준은 폴더 정본. queue.db 는 미러라 폴더와 다르면 누수다. (queue_ledger.db 는 2026-12-22 은퇴)
 출력: JSON 한 줄. ok=false 여도 rc=0 (점검 묶음이 죽지 않게), --strict 면 rc=1.
 """
-import datetime, json, pathlib, re, sqlite3, sys, time
+import datetime, json, os, pathlib, re, sqlite3, sys, time
 from collections import Counter, defaultdict
 
 SCRIPTS = pathlib.Path.home() / ".hermes/scripts"
@@ -15,27 +15,110 @@ if not ROOT.exists():
     ROOT = pathlib.Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 
 
+def _active_only_v1():
+    """QLEAK_ACTIVE_ONLY_V1(기본 1)=261227 부하 빼기: 활성 4폴더만 내용 파싱,
+    완료·취소(≈3,757)는 파일명 목록 + queue.db 인덱스로 대조(내용 파싱 0).
+    QLEAK_ACTIVE_ONLY_V1=0 이면 옛 전량 파싱 경로(롤백)."""
+    return os.environ.get("QLEAK_ACTIVE_ONLY_V1", "1").strip().lower() not in (
+        "0", "false", "off", "no")
+
+
 def main():
     strict = "--strict" in sys.argv[1:]
-    import queue_board as qb
-    import queue_db as qdb
+    fast = _active_only_v1()
+    if fast:
+        # QLEAK_ACTIVE_ONLY_V1: queue_board 통임포트(부하 시 ~2s) 대신 필요한 조각만
+        try:
+            from zr_modules import qb_split_store as _qbs
+            from zr_modules import qb_split_base as _qbb
+            import queue_db as qdb
+
+            class _QBShim:
+                parse = staticmethod(_qbs.parse)
+                _ticket_files = staticmethod(_qbb._ticket_files)
+                _active_lock_exempt = staticmethod(_qbb._active_lock_exempt)
+
+            qb = _QBShim
+            # core_file_queue._load_qb() 이 __main__ 을 qb 로 잡도록 이름 노출
+            globals()["parse"] = _qbs.parse
+            globals()["_ticket_files"] = _qbb._ticket_files
+            globals()["_active_lock_exempt"] = _qbb._active_lock_exempt
+        except Exception:
+            import queue_board as qb
+            import queue_db as qdb
+    else:
+        import queue_board as qb
+        import queue_db as qdb
 
     def files(folder):
         return [p for _f, _s, _h, p in qdb.iter_tickets(ROOT) if _f == folder]
 
+    # QLEAK_ACTIVE_ONLY_V1: 폴더 순회 1회로 6폴더 파일 목록을 모은다
+    # (옛 경로는 files() 마다 6폴더 전량 순회 = 10회). 완료·취소는 이름만 쓴다.
+    by_folder, rels_by, all_rels, all_entries = {}, defaultdict(list), [], []
+    if fast:
+        for _e in qdb.iter_tickets(ROOT):
+            _f, _s, _h, _p = _e
+            all_entries.append(_e)
+            by_folder.setdefault(_f, []).append(_p)
+            _rel = f"{_f}/{_h + '/' if _h else ''}{_p.name}"
+            rels_by[_f].append((_rel, _p, _h))
+            all_rels.append(_rel)
+
     data = {}
     for folder in ("대기", "진행중", "보류", "제안함"):
-        data[folder] = [(p,) + qb.parse(p) for p in files(folder)]
+        _ps = by_folder.get(folder, []) if fast else files(folder)
+        data[folder] = [(p,) + qb.parse(p) for p in _ps]
     folder_by = {f: len(v) for f, v in data.items()}
 
     # 1) 원장 3중 대조
     db_by, ledger_by, ghost_doing, mismatch = {}, {}, -1, -1
+    _fast_index = fast
+    _dbrows = None
     try:
-        chk = qdb.check(ROOT)
-        mismatch = chk["mismatch_count"]
-        db_by = {k: chk["db_by"].get(k, 0) for k in folder_by}
-        ghost_doing = sum(1 for x in chk["extra_in_db"]
-                          if x.startswith("진행중/"))
+        if fast:
+            # 완료·취소(≈3,757) 내용 파싱 0: 이름 목록 + queue.db 인덱스 대조.
+            # 활성 폴더만 parse_meta 로 필드까지 대조한다.
+            _dbrows = qdb.db_rows()
+            _missing = set(all_rels) - set(_dbrows)
+            _extra = set(_dbrows) - set(all_rels)
+            if _missing or _extra:
+                # 이름부터 어긋난 이상 상태 — 옛 전량 대조로 정확히 센다
+                chk = qdb.check(ROOT)
+                mismatch = chk["mismatch_count"]
+                db_by = {k: chk["db_by"].get(k, 0) for k in folder_by}
+                ghost_doing = sum(1 for x in chk["extra_in_db"]
+                                  if x.startswith("진행중/"))
+                _fast_index = False
+            else:
+                _ids = qdb.resolve_ids(all_rels)
+                _changed_n = 0
+                for _folder in ("대기", "보조", "보류", "제안함", "진행중"):
+                    for _rel, _p, _h in rels_by.get(_folder, []):
+                        _m = qdb.parse_meta(_p)
+                        _frow = {
+                            "id": (_m.get("id") or "").strip() or _ids.get(_rel, ""),
+                            "folder": _folder, "status": _folder,
+                            "owner": _m.get("owner", ""),
+                            "claimed_by": _m.get("claimed_by", "")
+                            or (_h if _folder == "진행중" else ""),
+                            "title": _m.get("title", ""),
+                        }
+                        _drow = _dbrows.get(_rel) or {}
+                        if any(str(_frow.get(_k, "")) != str(_drow.get(_k, ""))
+                               for _k in ("id", "folder", "status", "owner",
+                                          "claimed_by", "title")):
+                            _changed_n += 1
+                mismatch = len(_missing) + len(_extra) + _changed_n
+                _dby = Counter(str(v.get("folder") or "")
+                               for v in _dbrows.values())
+                db_by = {k: _dby.get(k, 0) for k in folder_by}
+        else:
+            chk = qdb.check(ROOT)
+            mismatch = chk["mismatch_count"]
+            db_by = {k: chk["db_by"].get(k, 0) for k in folder_by}
+            ghost_doing = sum(1 for x in chk["extra_in_db"]
+                              if x.startswith("진행중/"))
         # extra 목록은 상한이 있어 전체 유령은 DB에서 직접 센다
         con = sqlite3.connect(
             f"file:{pathlib.Path.home()}/.hermes/state/queue.db?mode=ro", uri=True, timeout=15)
@@ -47,7 +130,7 @@ def main():
         # 최근 1시간 이벤트 중복률
         since = time.time() - 3600
         ev = con.execute("SELECT ts,kind,ticket_id,detail FROM events "
-                         "WHERE ts>=? ORDER BY seq", (since,)).fetchall()
+                         "WHERE ts>=?", (since,)).fetchall()
         con.close()
         last, dup = {}, 0
         for ts, kind, tid, detail in ev:
@@ -78,13 +161,53 @@ def main():
                if len(set(v)) > 1}
 
     # 3) ready 정합 + 보류 해제 잔류
-    index = defaultdict(set)
-    for folder in ("대기", "진행중", "보류", "제안함", "완료", "취소"):
-        for p in files(folder):
-            tid = qb.parse(p)[0].get("id", "")
-            if tid:
-                index[tid.upper()].add(folder)
     tid_re = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?")
+    index = defaultdict(set)
+    if fast:
+        # 활성 4폴더: 이미 파싱한 data 재사용(다시 안 읽는다)
+        for folder in ("대기", "진행중", "보류", "제안함"):
+            for _p, _m, _b in data[folder]:
+                tid = _m.get("id", "")
+                if tid:
+                    index[tid.upper()].add(folder)
+        if _fast_index:
+            # 완료·취소: 내용 파싱 0 — queue.db id 인덱스.
+            # index 는 deps_done 의 {완료,취소} 판정에만 쓰이므로, 대기·보류가
+            # 실제로 참조하는 의존 id 에 걸리는 행만 확인하면 충분하다.
+            try:
+                _deps = set()
+                for folder in ("대기", "보류"):
+                    for _p, _m, _b in data[folder]:
+                        for _k in ("depends_on", "waiting_for",
+                                   "blocked_reason", "hold_reason"):
+                            for _d in tid_re.findall(str(_m.get(_k) or "")):
+                                if _d.upper() != str(_m.get("id") or "").upper():
+                                    _deps.add(_d.upper())
+                if _dbrows is None:
+                    _dbrows = qdb.db_rows()
+                for _rel, _row in _dbrows.items():
+                    if _row.get("folder") not in ("완료", "취소"):
+                        continue
+                    if (_row.get("id") or "").upper() not in _deps:
+                        continue
+                    # DB id 가 참조 대상 — 원문 id 와 같은지 이 파일만 확인
+                    tid = qb.parse(ROOT / _rel)[0].get("id", "")
+                    if tid:
+                        index[tid.upper()].add(_row.get("folder"))
+            except Exception:
+                _fast_index = False
+        if not _fast_index:
+            for folder in ("완료", "취소"):
+                for _p in by_folder.get(folder, []):
+                    tid = qb.parse(_p)[0].get("id", "")
+                    if tid:
+                        index[tid.upper()].add(folder)
+    else:
+        for folder in ("대기", "진행중", "보류", "제안함", "완료", "취소"):
+            for p in files(folder):
+                tid = qb.parse(p)[0].get("id", "")
+                if tid:
+                    index[tid.upper()].add(folder)
     now = datetime.datetime.now()
 
     def deps_done(m):
@@ -138,7 +261,16 @@ def main():
     core_queue_violations, ticket270_queue = [], {}
     try:
         import core_file_queue as _cfq
-        _pf = _cfq.scan(ROOT)
+        if fast:
+            # 이미 모은 티켓 목록(all_entries) 재사용 — scan 내부 iter_tickets 재순회 제거
+            _orig_iter = qdb.iter_tickets
+            qdb.iter_tickets = lambda _root: iter(all_entries)
+            try:
+                _pf = _cfq.scan(ROOT)
+            finally:
+                qdb.iter_tickets = _orig_iter
+        else:
+            _pf = _cfq.scan(ROOT)
         core_queue_violations = _cfq.violations(_pf)
         _chk = _cfq.check_ticket(_pf, "261219-270")
         ticket270_queue = _chk[0] if _chk else {}
@@ -188,26 +320,89 @@ def main():
         _ctx = re.compile(r"(백로그|local_queue|대기|진행중|보류|제안함|ROOT|queue|티켓|ticket)")
         _paths = (list(SCRIPTS.glob("*.py")) + list(SCRIPTS.glob("*.sh"))
                   + list(SCRIPTS.glob("backlog_worker_modules*/*.py")))
-        for _p in _paths:
-            _rel = str(_p.relative_to(SCRIPTS))
-            if _rel in ("queue_board.py", "queue_db.py",
-                        "queue_leak_check.py") or ".bak" in _rel:
-                continue
-            _lines = _p.read_text(encoding="utf-8",
-                                  errors="ignore").splitlines()
-            for _i, _ln in enumerate(_lines):
-                _s = _ln.strip()
-                if _s.startswith("#") or not _move.search(_s):
+        if fast:
+            # QLEAK_ACTIVE_ONLY_V1: 스크립트 648개·9.6MB 재읽기를 mtime 캐시로.
+            # 바뀐 파일만 읽고, 이동 호출 문자열이 없는 파일은 줄 검사도 건너뛴다.
+            _wc_path = (pathlib.Path.home() / ".hermes/state"
+                        / "qleak_worker_bypass_cache_v1.json")
+            _wc_old, _wc_new = {}, {}
+            try:
+                _wc_old = json.loads(_wc_path.read_text(encoding="utf-8"))
+                if not isinstance(_wc_old, dict):
+                    _wc_old = {}
+            except Exception:
+                _wc_old = {}
+            for _p in _paths:
+                _rel = str(_p.relative_to(SCRIPTS))
+                if _rel in ("queue_board.py", "queue_db.py",
+                            "queue_leak_check.py") or ".bak" in _rel:
                     continue
-                if "tmp" in _s or ".bak" in _s:
+                _res, _sig = None, None
+                try:
+                    _st = _p.stat()
+                    _sig = [_st.st_mtime_ns, _st.st_size]
+                    _ent = _wc_old.get(_rel)
+                    if (isinstance(_ent, list) and len(_ent) == 3
+                            and _ent[0] == _sig[0] and _ent[1] == _sig[1]):
+                        _res = _ent[2]
+                        _wc_new[_rel] = _ent
+                except OSError:
+                    _res = None
+                if _res is None:
+                    _txt = _p.read_text(encoding="utf-8", errors="ignore")
+                    _res = "-"
+                    if ("shutil.move(" in _txt or "os.rename(" in _txt
+                            or ".rename(" in _txt):
+                        _lines = _txt.splitlines()
+                        for _i, _ln in enumerate(_lines):
+                            _s = _ln.strip()
+                            if _s.startswith("#") or not _move.search(_s):
+                                continue
+                            if "tmp" in _s or ".bak" in _s:
+                                continue
+                            if _ctx.search("\n".join(
+                                    _lines[max(0, _i - 3):_i + 3])):
+                                if _rel in _known_bypass:
+                                    _res = "k"
+                                elif _rel not in _exempt:
+                                    _res = f"n:{_i + 1}"
+                                break
+                    if _sig is not None:
+                        _wc_new[_rel] = [_sig[0], _sig[1], _res]
+                if _res == "k":
+                    if _rel not in worker_bypass_known:
+                        worker_bypass_known.append(_rel)
+                elif _res.startswith("n:"):
+                    worker_bypass_new.append(f"{_rel}:{_res[2:]}")
+            if _wc_new != _wc_old:
+                try:
+                    _wc_tmp = _wc_path.with_name(_wc_path.name + ".tmp")
+                    _wc_tmp.write_text(json.dumps(_wc_new, ensure_ascii=False),
+                                       encoding="utf-8")
+                    os.replace(_wc_tmp, _wc_path)
+                except Exception:
+                    _wc_new = None  # 캐시 쓰기 실패는 무시(다음에 다시 스캔)
+        else:
+            for _p in _paths:
+                _rel = str(_p.relative_to(SCRIPTS))
+                if _rel in ("queue_board.py", "queue_db.py",
+                            "queue_leak_check.py") or ".bak" in _rel:
                     continue
-                if _ctx.search("\n".join(_lines[max(0, _i - 3):_i + 3])):
-                    if _rel in _known_bypass:
-                        if _rel not in worker_bypass_known:
-                            worker_bypass_known.append(_rel)
-                    elif _rel not in _exempt:
-                        worker_bypass_new.append(f"{_rel}:{_i + 1}")
-                    break
+                _lines = _p.read_text(encoding="utf-8",
+                                      errors="ignore").splitlines()
+                for _i, _ln in enumerate(_lines):
+                    _s = _ln.strip()
+                    if _s.startswith("#") or not _move.search(_s):
+                        continue
+                    if "tmp" in _s or ".bak" in _s:
+                        continue
+                    if _ctx.search("\n".join(_lines[max(0, _i - 3):_i + 3])):
+                        if _rel in _known_bypass:
+                            if _rel not in worker_bypass_known:
+                                worker_bypass_known.append(_rel)
+                        elif _rel not in _exempt:
+                            worker_bypass_new.append(f"{_rel}:{_i + 1}")
+                        break
     except Exception as exc:
         worker_bypass_new = [f"scan error: {exc}"]
     transition_bypass = transition_bypass + worker_bypass_new

@@ -67,6 +67,23 @@ def token():
 
 
 def api(path, method="GET", data=None, timeout=12):
+    # 261227-156 통신정본-1: /events POST 는 정본 queue_board_notify.post_event 경유
+    if method == "POST" and not path:
+        try:
+            import sys as _s, os as _o
+            _d = _o.path.dirname(_o.path.abspath(__file__))
+            if _d not in _s.path:
+                _s.path.insert(0, _d)
+            from queue_board_notify import post_event as _canonical_post_event
+            _out = _canonical_post_event(data, quiet=True)
+            if _out is None:
+                return {"_error": "post_event failed"}
+            try:
+                return json.loads(_out)
+            except Exception:
+                return {"ok": True}
+        except Exception as _e:
+            return {"_error": str(_e)[:200]}
     url = EVENTS + path
     body = json.dumps(data, ensure_ascii=False).encode() if data is not None else None
     req = urllib.request.Request(

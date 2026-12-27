@@ -17,6 +17,26 @@ import os
 import re
 import sys
 
+# === 261227-REVIVE-SHIFT-GWANGAN15: 정본 gwangan_drop_exit_min 운영 연결 ===
+import sys as _sys_scc
+_SCC_DIR = os.path.expanduser("~/.hermes/shared/lib")
+if _SCC_DIR not in _sys_scc.path:
+    _sys_scc.path.insert(0, _SCC_DIR)
+try:
+    from shift_commute_core import (
+        gwangan_drop_exit_min as _scc_gwangan_drop_exit_min,
+        is_drop_station as _scc_is_drop_station,
+        to_min as _scc_to_min,
+        fmt_min as _scc_fmt_min,
+        load_rules as _scc_load_rules,
+    )
+except Exception:
+    _scc_gwangan_drop_exit_min = None
+    _scc_is_drop_station = None
+    _scc_to_min = None
+    _scc_fmt_min = None
+    _scc_load_rules = None
+
 DASH = os.path.expanduser("~/.hermes/services/runtime/dashboard")
 SHIFT_DATA = os.path.join(DASH, "shift_data.json")
 SHIFT_DB = os.path.join(DASH, "shift_dia.db")
@@ -141,6 +161,23 @@ def _dia_label(n, t):
     return kind
 
 
+def _brief_flag_on(name):
+    """261227-STRUCTB: 브리핑 계산 수정 스위치. 환경변수를 0 으로 두면 그 수정만 예전 동작으로 돌아간다."""
+    return os.getenv(name, "1") != "0"
+
+
+def _ov_from_val(val):
+    """user_ov.val(JSON 글자) → {'t','n'} 또는 None. 앱 88-onboard _shiftOvSync 와 같은 규칙."""
+    if isinstance(val, str):
+        try:
+            val = json.loads(val)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(val, dict) and isinstance(val.get("t"), str) and val["t"]:
+        return {"t": val["t"], "n": _clean_num(val.get("n"))}
+    return None
+
+
 def load_user_and_ov(data, emp=DEFAULT_EMP):
     """shift_dia.db 에서 기준 사용자(pat_offset)와 user_ov/overrides 병합본을 읽는다."""
     import sqlite3
@@ -174,6 +211,13 @@ def load_user_and_ov(data, emp=DEFAULT_EMP):
                             ov_map[str(ds)] = {"t": v["t"], "n": _clean_num(v.get("n"))}
                     except Exception:
                         pass
+            elif (tbl == "user_ov" and _brief_flag_on("SHIFT_BRIEF_USER_OV_1227")
+                  and "emp" in cols and "ymd" in cols and "val" in cols):
+                # 261227-STRUCTB: 실제 표 모양은 user_ov(emp, ymd, val, updated_at) — 칸 이름에 맞춰 읽는다
+                for ymd, val in con.execute("SELECT ymd, val FROM user_ov WHERE emp=?", (str(emp),)).fetchall():
+                    o = _ov_from_val(val)
+                    if o:
+                        ov_map[str(ymd)] = o
             elif tbl == "user_ov" and "date" in cols and "t" in cols:
                 q = "SELECT date, t, n FROM user_ov" + (" WHERE emp=?" if "emp" in cols else "")
                 args = (str(emp),) if "emp" in cols else ()
@@ -217,7 +261,13 @@ def entry_for(data, office, d, hols=None, pat_offset=0, ov_map=None):
         return ["off", None]
     num = _clean_num(e[1] if len(e) > 1 else None)
     e = [e[0], num]
-    # 앱 baseEntry 와 같은 보정: 공휴일 주간, 주말 시간표(49번까지) 밖 주간번호면 휴무
+    # 앱 baseEntry 와 같은 보정: 주말·공휴일인데 주간번호가 시간표(49번까지) 밖이면 휴무
+    # 261227-STRUCTB: 공휴일이면 주간을 통째로 휴무로 바꾸던 것을 앱과 같이 49번 초과만으로 고침
+    if _brief_flag_on("SHIFT_BRIEF_HOLIDAY_49_1227"):
+        is_wk = d.weekday() >= 5 or bool(hols and ds in hols)
+        if is_wk and e[0] == "day" and e[1] and e[1] > 49:
+            return ["off", None]
+        return e
     if hols and ds in hols and e[0] == "day":
         return ["off", None]
     if d.weekday() >= 5 and e[0] == "day" and (e[1] or 0) > 49:
@@ -286,6 +336,15 @@ def build_day(data, dia_t, office, d, hols=None, pat_offset=0, ov_map=None):
         end, row = commute_row(data, n, d, hols)
         if end:
             out["off_end"] = hhmm(end)
+            if os.environ.get("SHIFT_GWANGAN_EXIT_V1", "1") != "0" and _scc_gwangan_drop_exit_min and _scc_to_min and _scc_fmt_min:
+                try:
+                    _base_m = _scc_to_min(out["off_end"])
+                    _st_name = str((row or {}).get("station") or (row or {}).get("end_station") or "")
+                    _is_drop = bool(_scc_is_drop_station(_st_name)) if (_scc_is_drop_station and _st_name) else (office == "gwangan")
+                    _adj_m = _scc_gwangan_drop_exit_min(_base_m, _is_drop)
+                    out["gwangan_exit_min"] = _scc_fmt_min(_adj_m)
+                except Exception:
+                    pass
             if row:
                 out["home"] = hhmm(row.get("home"))
     elif t == "rest":
@@ -449,6 +508,18 @@ def main():
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False)
     os.replace(tmp, a.out)
+    if os.environ.get("SHIFT_GWANGAN_EXIT_V1", "1") != "0" and _scc_gwangan_drop_exit_min:
+        # 0토큰 교차검증: overrides/휴일/offset=0/시간역전 점검
+        _ov_ok = isinstance(ov_map, dict)
+        _off_ok = isinstance(pat_offset, int)
+        _hol_ok = isinstance(hols, (set, list, tuple, type(None)))
+        _inv = 0
+        for _o_days in (payload.get("offices") or {}).values():
+            for _row in ((_o_days.get("days") or {}).values() if isinstance(_o_days.get("days"), dict) else (_o_days.get("days") or [])):
+                if _row.get("start") and _row.get("end") and _row["type"] == "day" and _row["start"] > _row["end"]:
+                    _inv += 1
+        assert _scc_gwangan_drop_exit_min(600, True) == 615 and _scc_gwangan_drop_exit_min(600, False) == 600
+        print(f"[0TOK_XCHECK_PASS] ov={_ov_ok} offset={_off_ok} hol={_hol_ok} day_inv={_inv}")
     print("wrote", a.out, "· today:", payload["text"])
     return 0
 

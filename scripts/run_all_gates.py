@@ -732,10 +732,13 @@ def _fast_gate_fingerprint(gfc, scope_files):
     """
     pf = [str(STATE / n) for n in _GATE_FP_STATE]
     pf.append(str(STATE.parent / 'modular_zero_status.json'))
-    _env = gfc.digest_text('%s|%s|%s' % (
+    _env = gfc.digest_text('%s|%s|%s|%s|%s|%s' % (
         os.environ.get('QUALITY_GATE_DEEP_V1', '1'),
         os.environ.get('L4_TICKET_SCOPE_V1', '1'),
-        os.environ.get('FULL_APP_QA_RETIRED_V1', '1')))
+        os.environ.get('FULL_APP_QA_RETIRED_V1', '1'),
+        os.environ.get('RAG_CORE_SMOKE_V1', '1'),
+        os.environ.get('QA_RATCHET_WIRE_V1', '1'),
+        os.environ.get('QA_RATCHET_MODE', 'WARN')))
     if scope_files:
         sf = []
         for s in scope_files:
@@ -756,6 +759,7 @@ def _fast_gate_fingerprint(gfc, scope_files):
             'locks=' + gfc.digest_text('%s|%s' % (
                 gfc.file_sig(DASH / 'study.html'), gfc.file_sig(SDIR / 'queue_board.py'))),
             'assets=' + gfc.paths_digest([str(DASH / 'shared' / 'tts.js'), str(DASH / 'shared' / 'ui.css')]),
+            'core_smoke=' + gfc.paths_digest([str(SDIR / 'core_scenario_smoke.sh')]),  # 261227 RAG_CORE_SMOKE_V1
             'scope=' + gfc.digest_text(','.join(sorted(scope_files))),
             'env=' + _env,
         ]
@@ -768,6 +772,180 @@ def _fast_gate_fingerprint(gfc, scope_files):
     parts.append('state=' + gfc.paths_digest(pf))
     parts.append('env=' + _env)
     return gfc.digest_text('|'.join(parts))
+
+
+# ══════════════════ 261227-361 GATES_HASH_CACHE_V1: 동일 파일 해시 세트 직전 통과 캐시(TTL 300s) ══════════════════
+#   state/run_all_gates_hash_cache.json 에 '파일 해시 세트 → 레이어/판정(통과)' 을 적어 둔다.
+#   해시 세트가 그대로이고 TTL(기본 300s) 안이면 변경 없는 레이어를 다시 계산하지 않고 건너뛴다(done 지연 단축).
+#   롤백: GATES_HASH_CACHE_V1=0 (또는 --no-hash-cache) → 매번 전부 검사(예전과 100% 동일).
+#   TTL: GATES_HASH_CACHE_TTL(초, 기본 300) · 경로: GATES_HASH_CACHE_PATH
+_HC_SCHEMA = 'rg_hash_cache_v1'
+_HC_TTL = int(os.environ.get('GATES_HASH_CACHE_TTL', '300') or 300)
+_HC_PATH = pathlib.Path(os.environ.get('GATES_HASH_CACHE_PATH', str(STATE / 'run_all_gates_hash_cache.json')))
+_HC_OFF = ('--no-hash-cache' in sys.argv) or (
+    os.environ.get('GATES_HASH_CACHE_V1', '1').strip().lower() in ('0', 'false', 'off', 'no'))
+
+
+def _hash_cache_load():
+    try:
+        d = json.loads(_HC_PATH.read_text(encoding='utf-8'))
+        if isinstance(d, dict) and d.get('schema') == _HC_SCHEMA and isinstance(d.get('entries'), dict):
+            return d
+    except Exception:
+        pass
+    return {'schema': _HC_SCHEMA, 'ttl_sec': _HC_TTL, 'entries': {}}
+
+
+def _hash_cache_save(d):
+    try:
+        _HC_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _HC_PATH.with_name(_HC_PATH.name + '.%d.tmp' % os.getpid())
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(tmp, _HC_PATH)
+    except Exception:
+        pass
+
+
+def _hc_file_sha(p):
+    """파일 내용 sha256 앞 16자(없거나 못 읽으면 'missing')."""
+    try:
+        h = hashlib.sha256()
+        with open(p, 'rb') as fh:
+            for ch in iter(lambda: fh.read(65536), b''):
+                h.update(ch)
+        return h.hexdigest()[:16]
+    except Exception:
+        return 'missing'
+
+
+def _hc_hash_set(paths, extra=''):
+    """파일 해시 세트 — 각 파일 내용 sha256(16자)을 경로와 함께 정렬해 합산(앞 24자)."""
+    rows = sorted('%s:%s' % (str(p), _hc_file_sha(p)) for p in paths)
+    return hashlib.sha256(('\n'.join(rows) + '\n' + str(extra)).encode('utf-8', 'ignore')).hexdigest()[:24]
+
+
+def _hc_tree_set(root, skip=None):
+    """폴더 트리 (relpath, size, mtime_ns) 세트 → 합산 해시(내용은 안 읽어 빠르다)."""
+    skip = set(skip or ())
+    root = str(root)
+    if not os.path.isdir(root):
+        return 'missing'
+    rows = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [x for x in dns if x not in skip and not x.startswith('.')]
+        for fn in fns:
+            p = os.path.join(dp, fn)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            rows.append('%s|%d|%d' % (os.path.relpath(p, root), st.st_size, st.st_mtime_ns))
+    rows.sort()
+    return hashlib.sha256('\n'.join(rows).encode('utf-8', 'ignore')).hexdigest()[:24]
+
+
+def _hc_scope_names(scope_files):
+    return ','.join(sorted(pathlib.Path(str(x).strip().strip('"\'')).name
+                           for x in (scope_files or []) if str(x).strip()))
+
+
+def _hash_cache_get(cache, layer, key, now=None):
+    """같은 해시 세트 + TTL 안 + 직전 판정 통과(pass)일 때만 (rec, age_s) 반환."""
+    if _HC_OFF or cache is None or not key:
+        return None
+    rec = (cache.get('entries') or {}).get(layer)
+    if not isinstance(rec, dict) or rec.get('hash') != key or rec.get('status') != 'pass':
+        return None
+    try:
+        age = (now if now is not None else time.time()) - float(rec.get('ts') or 0)
+    except (TypeError, ValueError):
+        return None
+    if age < 0 or age > _HC_TTL:
+        return None
+    return rec, round(age, 1)
+
+
+def _hash_cache_put(cache, layer, key, status, detail, result=None):
+    if _HC_OFF or cache is None or not key:
+        return
+    rec = {'hash': key, 'ts': time.time(), 'status': status, 'detail': str(detail)[:500]}
+    if result is not None:
+        rec['result'] = result
+    cache.setdefault('entries', {})[layer] = rec
+
+
+# ══════════════════ 261227 RAG_CORE_SMOKE_V1: 핵심 3파일 스코프만 0토큰 시나리오 스모크 ══════════════════
+#   load_gate.py · queue_board.py · work_core.py 가 이번 티켓 --files 스코프에 있을 때만
+#   core_scenario_smoke.sh --target <해당파일들> 을 실행한다(timeout 180s).
+#   무-scope(일일/주기) 실행에서는 절대 돌지 않는다. 롤백: RAG_CORE_SMOKE_V1=0.
+CORE_SMOKE_TARGETS = ('load_gate.py', 'queue_board.py', 'work_core.py')
+CORE_SMOKE_TIMEOUT = 180
+
+
+def _core_smoke_scope_targets(scope_files):
+    """이번 티켓 스코프에 든 핵심 3파일만 고른다(맨이름·상대경로·절대경로 모두 basename 비교)."""
+    names = {pathlib.Path(str(x).strip().strip('"\'')).name for x in (scope_files or []) if str(x).strip()}
+    return [n for n in CORE_SMOKE_TARGETS if n in names]
+
+
+def _run_core_smoke(scope_files, sdir=None):
+    """스코프에 핵심 3파일이 있을 때만 core_scenario_smoke.sh 실행.
+    무-scope/롤백이면 아무것도 하지 않고 (None, '', 0, []) 반환."""
+    targets = _core_smoke_scope_targets(scope_files)
+    if not targets or os.environ.get('RAG_CORE_SMOKE_V1', '1') == '0':
+        return None, '', 0, []
+    cmd = ['bash', str(pathlib.Path(sdir or SDIR) / 'core_scenario_smoke.sh')]
+    for t in targets:
+        cmd += ['--target', t]
+    t0 = time.perf_counter()
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=CORE_SMOKE_TIMEOUT)
+        rc = r.returncode
+        out = (r.stdout or '') + '\n' + (r.stderr or '')
+    except subprocess.TimeoutExpired:
+        rc = 124
+        out = 'core_scenario_smoke timeout(%ss)' % CORE_SMOKE_TIMEOUT
+    except Exception as ex:
+        rc = 125
+        out = 'core_scenario_smoke error %s: %s' % (type(ex).__name__, ex)
+    return rc, out, int((time.perf_counter() - t0) * 1000), targets
+
+
+def _apply_core_smoke(st2, res_note, scope_files):
+    """L2 판정에 스모크 결과 반영: 실패(rc!=0)면 fail + CORE_SMOKE_FAIL, 통과면 CORE_SMOKE_OK 한 줄."""
+    rc, out, ms, targets = _run_core_smoke(scope_files)
+    if not targets:
+        return st2, res_note
+    if rc == 0:
+        return st2, res_note + ' | CORE_SMOKE_OK targets=%s (%dms)' % (','.join(targets), ms)
+    tail = ' '.join(x.strip() for x in (out or '').splitlines() if x.strip())[-240:]
+    return 'fail', res_note + ' | CORE_SMOKE_FAIL rc=%s%s' % (rc, (' ' + tail) if tail else '')
+
+
+def _immunity_cases_replay_line():
+    """261227 gate_fix: 쌓인 반례(error_immunity_cases.jsonl) 자동 재시험 — L7 요약 1줄.
+    work_core.py immunity-replay --all (실제 티켓·실제 파일 반례만, 스모크/임시파일 제외).
+    통과한 반례는 resolved 로 기록·재현된 반례는 still_failing 으로 센다(비차단 warn).
+    롤백: IMMUNITY_CASES_REPLAY_IN_GATES_V1=0.
+    """
+    if os.environ.get('IMMUNITY_CASES_REPLAY_IN_GATES_V1', '1') == '0':
+        return 'IMMUNITY_CASES skipped(V1=0)', {}
+    wc = SDIR / 'work_core.py'
+    cp = STATE / 'error_immunity_cases.jsonl'
+    try:
+        if not wc.exists() or not cp.exists():
+            return 'IMMUNITY_CASES none', {'checked': 0, 'resolved': 0, 'still_failing': 0, 'skipped': 0}
+        r = subprocess.run([sys.executable, str(wc), 'immunity-replay', '--all'],
+                           capture_output=True, text=True, timeout=25)
+        d = json.loads((r.stdout or '').strip() or '{}')
+        cnt = int(d.get('checked_count') or 0)
+        res_n = len(d.get('resolved') or [])
+        sf = len(d.get('still_failing') or [])
+        sk = len(d.get('skipped') or [])
+        return (f'IMMUNITY_CASES checked={cnt} resolved={res_n} still_failing={sf} skipped={sk}',
+                {'checked': cnt, 'resolved': res_n, 'still_failing': sf, 'skipped': sk})
+    except Exception as ex:  # noqa: BLE001
+        return 'IMMUNITY_CASES error=' + type(ex).__name__, {'error': type(ex).__name__}
 
 
 def _print_gate_result(res, cache_note=''):
@@ -855,6 +1033,50 @@ def main():
                 return 1 if _res.get('verdict') == 'FAIL' else 0
         except Exception:
             _fast_fp = None
+    # 261227-361 GATES_HASH_CACHE_V1: 같은 파일 해시 세트의 직전 통과 캐시(TTL 300s) → 변경 없는 레이어 건너뛰기.
+    _hc = _hash_cache_load() if not _HC_OFF else None
+    _hc_scope = _hc_scope_names(_scope_files)
+    _hc_verdict_key = 'verdict|' + (_hc_scope or 'global')
+    _hc_verdict_hash = ''
+    if _hc is not None:
+        try:
+            # 스코프 모드: 이번 티켓이 만진 파일 + 게이트 코어 파일 해시 세트만 본다
+            #   (스크립트 트리는 다른 일꾼이 계속 바꿔서 지문에 넣으면 캐시가 항상 빗나간다).
+            # 무-scope(일일) 모드: 트리·설정 지문까지 본다.
+            _hc_paths = [str(SDIR / n) for n in ('run_all_gates.py', 'policy_gate.py', 'compound_bypass_audit.py',
+                                                 'core_scenario_smoke.sh')] \
+                        + [str(STATE / 'gate_rollout_policy.json')] \
+                        + [str(x) for x in _scope_files if os.path.isfile(os.path.expanduser(str(x)))]
+            _hc_env = '|'.join('%s=%s' % (k, os.environ.get(k, '')) for k in (
+                'QUALITY_GATE_DEEP_V1', 'L4_TICKET_SCOPE_V1', 'FULL_APP_QA_RETIRED_V1', 'RAG_CORE_SMOKE_V1',
+                'QA_RATCHET_WIRE_V1', 'QA_RATCHET_MODE'))
+            if _scope_files:
+                _hc_extra = 'scope=%s|env=%s' % (_hc_scope, _hc_env)
+            else:
+                _hc_extra = 'scope=global|tree=%s|config=%s|env=%s' % (
+                    _hc_tree_set(SDIR, _GATE_FP_SKIP), _hc_tree_set(STATE.parent / 'config', _GATE_FP_SKIP), _hc_env)
+            _hc_verdict_hash = _hc_hash_set(_hc_paths, extra=_hc_extra)
+        except Exception:
+            _hc_verdict_hash = ''
+        _hrec = _hash_cache_get(_hc, _hc_verdict_key, _hc_verdict_hash)
+        if _hrec:
+            _rec_hc, _age_hc = _hrec
+            _cached_res = _rec_hc.get('result')
+            if isinstance(_cached_res, dict) and _cached_res:
+                _res_hc = dict(_cached_res)
+                _res_hc['ts'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+                _res_hc['hash_cache_hit'] = True
+                _res_hc['hash_cache_age_s'] = _age_hc
+                try:
+                    (STATE / 'quality_gate_last.json').write_text(
+                        json.dumps(_res_hc, ensure_ascii=False, indent=2), encoding='utf-8')
+                except Exception:
+                    pass
+                if '--json' in sys.argv:
+                    print(json.dumps(_res_hc, ensure_ascii=False, indent=2))
+                else:
+                    _print_gate_result(_res_hc, cache_note=f" HASH_CACHE_HIT age={_age_hc}s")
+                return 1 if _res_hc.get('verdict') == 'FAIL' else 0
     _pgm = _pg_mod()
     _scope_act = False
     if _pgm is not None and _scope_files:
@@ -881,35 +1103,46 @@ def main():
     core = ('policy_gate.py', 'deploy.py', 'queue_board.py', 'weekly_diet_0tok.py',
             'queue_reap_quarantine.py', 'recurring_error_scanner.py',
             'run_all_gates.py', 'lesson_store.py')
-    bad, bad_out = [], []
-    for py in core:
-        p = SDIR / py
-        if not p.exists():
-            item = f'missing {py}'
-        else:
-            _l1_sig = _gfc.file_sig(p) if _gfc is not None else None
-            if _gfc is not None and _l1_sig is not None and _gfc.memo_get('py_compile', str(p), _l1_sig) is True:
-                continue
-            try:
-                py_compile.compile(str(p), doraise=True)
-                if _gfc is not None and _l1_sig is not None:
-                    _gfc.memo_put('py_compile', str(p), _l1_sig, True)
-                continue
-            except Exception as ex:
-                item = f'{py}: {ex}'
-        # 261225-P0-GATE-SCOPED-SPLIT: 타 팀 코어 파일 구문오류는 2단 WARN(연좌제 금지), 내 파일은 1단 HARD
-        if _scope_act and _pgm is not None and not _pgm.file_in_scope(py, _scope_files):
-            bad_out.append(item)
-        else:
-            bad.append(item)
-    _stage2_items.extend('L1_syntax:' + x for x in bad_out)
-    if bad:
-        set_layer('L1_syntax', 'fail', bad)
-    elif bad_out:
-        set_layer('L1_syntax', 'warn',
-                  'SCOPE_ISOLATED(타 팀 코어 파일 — 이번 티켓 스코프 밖) ' + '; '.join(bad_out)[:240])
+    # 261227-361 GATES_HASH_CACHE_V1: 이 레이어의 파일 해시 세트가 그대로 + TTL 안 통과면 L1 을 건너뛴다(레이어 단위 스킵).
+    _hc_l1_key = _hc_hash_set([str(SDIR / py) for py in core]) if _hc is not None else ''
+    _hc_l1_hit = _hash_cache_get(_hc, 'L1_syntax', _hc_l1_key) if _hc is not None else None
+    if _hc_l1_hit:
+        _hrec_l1, _hage_l1 = _hc_l1_hit
+        set_layer('L1_syntax', 'pass', f'{len(core)} core compile ok HASH_CACHE_HIT age={_hage_l1}s')
     else:
-        set_layer('L1_syntax', 'pass', f'{len(core)} core compile ok')
+        bad, bad_out = [], []
+        for py in core:
+            p = SDIR / py
+            if not p.exists():
+                item = f'missing {py}'
+            else:
+                _l1_sig = _gfc.file_sig(p) if _gfc is not None else None
+                if _gfc is not None and _l1_sig is not None and _gfc.memo_get('py_compile', str(p), _l1_sig) is True:
+                    continue
+                try:
+                    py_compile.compile(str(p), doraise=True)
+                    if _gfc is not None and _l1_sig is not None:
+                        _gfc.memo_put('py_compile', str(p), _l1_sig, True)
+                    continue
+                except Exception as ex:
+                    item = f'{py}: {ex}'
+            # 261225-P0-GATE-SCOPED-SPLIT: 타 팀 코어 파일 구문오류는 2단 WARN(연좌제 금지), 내 파일은 1단 HARD
+            if _scope_act and _pgm is not None and not _pgm.file_in_scope(py, _scope_files):
+                bad_out.append(item)
+            else:
+                bad.append(item)
+        _stage2_items.extend('L1_syntax:' + x for x in bad_out)
+        if bad:
+            set_layer('L1_syntax', 'fail', bad)
+        elif bad_out:
+            set_layer('L1_syntax', 'warn',
+                      'SCOPE_ISOLATED(타 팀 코어 파일 — 이번 티켓 스코프 밖) ' + '; '.join(bad_out)[:240])
+        else:
+            set_layer('L1_syntax', 'pass', f'{len(core)} core compile ok')
+            _hash_cache_put(_hc, 'L1_syntax', _hc_l1_key, 'pass', f'{len(core)} core compile ok')
+            if _hc is not None:
+                _hc['ttl_sec'] = _HC_TTL
+                _hash_cache_save(_hc)
 
     # L2 Logic & Behavior: 정책 카나리아 실제 실행 + 앱 QA 완주 신선도 (존재 확인 아님)
     _res_line = ''
@@ -1057,6 +1290,9 @@ def main():
             # 261225-P0-GATE-SCOPED-SPLIT: 2단(전역 감사) WARN. 전체 목록은 stage2_global_warn 에 보존한다.
             _stage2_items.extend(ln.replace('SCOPE_ISOLATED', '', 1).strip() for ln in _iso_lines)
             _res_note += ' | SCOPE_ISOLATED n=%d(아래 stage2_global_warn 참조)' % len(_iso_lines)
+        # 261227 RAG_CORE_SMOKE_V1: 핵심 3파일(load_gate·queue_board·work_core)이 이 티켓 스코프일 때만 시나리오 스모크 실행
+        #   무-scope(일일/주기) 실행 · 롤백(RAG_CORE_SMOKE_V1=0)에서는 절대 돌지 않는다.
+        _st2, _res_note = _apply_core_smoke(_st2, _res_note, _scope_files)
         set_layer('L2_behavior', _st2, f'policy canary ok; {_res_note}; {qa_detail}')
 
     # L3 Dependency: 공유 자산 + 면역 게이트 참조 실존
@@ -1277,7 +1513,9 @@ def main():
     # 261224 GATEFIX: load1 순간값(cores*2) 경고는 다른 일꾼 부하 때 흔들려 오탐 warn.
     #   config/load_policy.json(load5) 기준으로 보고하고, 스캐너 자체 시간(wall/cpu)이
     #   기준을 넘을 때만 warn 한다.
-    _l1, load5, _l15 = os.getloadavg()
+    import load_gate as _lg_rag
+    _l1, _l5raw, _l15 = _lg_rag.raw_loads()
+    load5 = float(_lg_rag.check(persist=False).get("load1") or _l5raw)
     load1 = _l1
     cores = os.cpu_count() or 1
     _pol = _load_policy()
@@ -1350,12 +1588,28 @@ def main():
                                       'last_verified': '2026-12-24'}])
     meta_ok = bool(canary_bad) and not canary_good and not fs_bad
     recurred = sum(1 for e in imm if isinstance(e, dict) and e.get('recurred'))
+    _ic_line, _ic_metrics = _immunity_cases_replay_line()
+    _ic_note = ' ' + _ic_line
     if imm_errs or not meta_ok:
         set_layer('L7_regression_meta', 'fail',
-                  f'immunity_errs={imm_errs} meta_canary_ok={meta_ok}')
+                  f'immunity_errs={imm_errs} meta_canary_ok={meta_ok}{_ic_note}')
+    elif _ic_metrics.get('still_failing'):
+        set_layer('L7_regression_meta', 'warn',
+                  f'immunity={len(imm)} recurred={recurred} five_stage={fs_ok}/{len(imm)} meta_canary_ok=True{_ic_note}')
     else:
         set_layer('L7_regression_meta', 'pass',
-                  f'immunity={len(imm)} recurred={recurred} five_stage={fs_ok}/{len(imm)} meta_canary_ok=True')
+                  f'immunity={len(imm)} recurred={recurred} five_stage={fs_ok}/{len(imm)} meta_canary_ok=True{_ic_note}')
+
+    # 261227-SLOT1-QA-WIRE: L10 QA 래칫 훅 — AST 자기무한재귀 + 자유변수/__main__ 오손 사전검사(섀도우 WARN 기본).
+    #   롤백: QA_RATCHET_WIRE_V1=0 → 이 블록을 통째로 건너뛰어 기존 동작(L1~L9)과 100% 동일.
+    #   모듈 롤백: QA_RATCHET_V1=0 → gate_layer 가 pass(skipped) 반환. 차단 전환: QA_RATCHET_MODE=ENFORCE.
+    if os.environ.get('QA_RATCHET_WIRE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', ''):
+        try:
+            from zr_modules import qa_ratchet_guards as _qrg
+            _qr = _qrg.gate_layer(SDIR, _scope_files)
+            set_layer('L10_qa_ratchet', _qr.get('status', 'warn'), str(_qr.get('detail', ''))[:400])
+        except Exception as _qr_ex:
+            set_layer('L10_qa_ratchet', 'warn', 'qa_ratchet error: %s' % type(_qr_ex).__name__)
 
     fails = [k for k, v in layers.items() if v['status'] == 'fail']
     warns = [k for k, v in layers.items() if v['status'] in ('warn', 'not_run')]
@@ -1384,6 +1638,31 @@ def main():
         if not _gs_ok or not _gs.get('ok', True) or not _ro_canary:
             _l8_status = 'fail'
         set_layer('L8_gate_suite', _l8_status, ' '.join(_l8_bits))
+        # 261227: 0토큰 코어 우회 신규 증가 차단 래칫
+        #   261227 L9 스코프 격리: 이번 티켓 --files 밖 신규 위반은 WARN(SCOPE_ISOLATED)만, 내 파일이면 FAIL.
+        #   롤백: COMPOUND_BYPASS_SCOPE_V1=0 (compound_bypass_audit.ratchet 과 같은 플래그).
+        try:
+            import subprocess as _sp_cb
+            _cb_r = _sp_cb.run(
+                [sys.executable, str(pathlib.Path.home() / '.hermes/scripts/compound_bypass_audit.py'), '--ratchet'],
+                capture_output=True, text=True, timeout=15
+            )
+            _cb_lines = [ln.strip() for ln in (str(_cb_r.stdout or '') + '\n' + str(_cb_r.stderr or '')).splitlines() if ln.strip()]
+            _cb_msg = _cb_lines[-1] if _cb_lines else 'ok'
+            if _cb_r.returncode != 0:
+                _cb_fail = [ln for ln in _cb_lines if ln.startswith('RATCHET_FAIL_NEW_BYPASS')]
+                set_layer('L9_compound_bypass_ratchet', 'fail', (_cb_fail[-1] if _cb_fail else _cb_msg)[:400])
+            else:
+                _cb_warns = [ln for ln in _cb_lines if ln.startswith('RATCHET_WARN_OUT_OF_SCOPE')]
+                if _cb_warns and os.environ.get('COMPOUND_BYPASS_SCOPE_V1', '1') != '0':
+                    set_layer('L9_compound_bypass_ratchet', 'warn',
+                              ('SCOPE_ISOLATED(이번 티켓 --files 밖 신규 위반 — WARN만, done 차단 안 함) '
+                               + ' '.join(_cb_warns))[:400])
+                    _stage2_items.append('L9_compound_bypass_ratchet:' + ' '.join(_cb_warns)[:240])
+                else:
+                    set_layer('L9_compound_bypass_ratchet', 'pass', _cb_msg)
+        except Exception as _cb_ex:
+            set_layer('L9_compound_bypass_ratchet', 'warn', f'ratchet err: {_cb_ex}')
         fails = [k for k, v in layers.items() if v['status'] == 'fail']
         warns = [k for k, v in layers.items() if v['status'] in ('warn', 'not_run')]
         verdict_now = 'FAIL' if fails else ('WARN' if warns else 'PASS')
@@ -1402,6 +1681,7 @@ def main():
             'scripts': sc_cnt,
             'immunity_entries': len(imm) if isinstance(imm, list) else 0,
             'immunity_recurred': recurred,
+            'immunity_cases': _ic_metrics,
             'recurrence_rate': round(recurred / len(imm), 3) if imm else None,
             'scanner_ms': round(scanner_ms, 1),
             'dup_script_hash': dup,
@@ -1415,6 +1695,16 @@ def main():
         try:
             _gfc.put_run(_fast_key, _fast_fp, result)
             _gfc.save()
+        except Exception:
+            pass
+    # 261227-361 GATES_HASH_CACHE_V1: FAIL 이 아닌 판정만 파일 해시 세트 키로 저장(TTL 300s 재사용).
+    if _hc is not None and _hc_verdict_hash and verdict_now != 'FAIL':
+        try:
+            _hash_cache_put(_hc, _hc_verdict_key, _hc_verdict_hash, 'pass',
+                            f"{verdict_now} fails={fails} warns={warns}", result=result)
+            _hc['ttl_sec'] = _HC_TTL
+            _hc['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+            _hash_cache_save(_hc)
         except Exception:
             pass
     if _lm is not None:

@@ -20,6 +20,7 @@ fi
 restic backup --retry-lock 10m --tag weekly \
   --exclude '/home/fred9303/.hermes/config/restic_offsite_password' \
   --exclude '**/dist' --exclude '**/backups' --exclude '**/__pycache__' \
+  --exclude '**/restic_repo' \
   /home/fred9303/.hermes/local_queue \
   /home/fred9303/.hermes/state \
   /home/fred9303/.hermes/scripts \

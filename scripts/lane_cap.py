@@ -1,24 +1,45 @@
 #!/usr/bin/env python3
-"""lane_cap.py — 레인(작업자 동시 실행) 상한 · 부하 연동 자동 축소 (261221-49).
+"""lane_cap.py — 레인(작업자 동시 실행) 상한 · 부하 연동 자동 축소 (261221-49)
++ 무거운 작업 종류별 동시상한 + 동시작업 상한 하한 보정 + 부하 원인 기록 (261227-LOAD-CAP1).
 
-261221-49: 레인별 동시 실행 상한을 정하고 load1 구간에 따라 자동 축소한다.
-- load1 <= 6   : 전원  (코어 3개 기준 적정 동시성 6)
-- 6 < load1 <= 10 : 절반 (6 -> 3)
-- load1 > 10   : 0개  (총괄·긴급 prio 0/1 몫만 남긴다)
+261221-49: 레인별 동시 실행 상한을 정하고 load 구간에 따라 자동 축소한다.
+- load <= FULL_MAX(기본 6, 정본 load_thresholds)   : 전원
+- FULL_MAX < load <= HALF_MAX                      : 절반
+- load > HALF_MAX                                  : 0개 (긴급 prio 0/1 몫만 남긴다)
+
+261227-LOAD-CAP1 추가 (롤백 스위치 3개 — 각각 1줄로 이전 동작 복귀):
+1) 하한 보정 LANE_CAP_FLOOR_V1(기본 1): 동시작업 상한(cap)은 지금 진행중인 수(active)보다
+   낮아지지 않는다. active 를 주지 않으면 state/load_state.json 의
+   resource_aimd_v1.active_leases 를 읽는다(읽기만). cap = max(계산값, min(total, active)).
+   상한이 진행중 수 밑으로 떨어져 아무도 못 잡는 POOL_FULL 자기잠금을 막는다.
+2) 무거운 작업 종류별 동시 실행 상한 HEAVY_KIND_CAP_V1(기본 1):
+   full_grep=1 · secret_scan=1 · sync=2 · backup=1 · full_scan=1 (종류별 1~2, LANE_CAP_HEAVY_LIMITS 로 조정).
+   heavy_acquire/heavy_slot 으로 슬롯을 예약한다(load_thresholds 슬롯 부품 재사용 + 종류별 flock).
+   슬롯은 프로세스가 죽으면 pid 소멸로 자동 정리된다.
+3) 부하 원인 프로세스 "이름" 기록: record_rootcause() 는 /proc 에서 CPU 상위 프로세스와
+   주인 힌트를 읽어 state/load_rootcause_latest.json 에 기록만 한다(killed=[]).
+   프로세스 종료는 주인 확인(owner_confirm_required) 없이 하지 않는다 — 이 모듈은 kill 하지 않는다.
 
 설계 원칙
-- 이 모듈은 순수 판정만 한다(파일 쓰기·프로세스 시작 없음). 호출부(lane_runner.py,
-  queue_board.py 선점 게이트)가 결과를 쓴다.
-- 선점 입구 LOAD_GATE(261221 muse_4: load1>12 에 prio>1 차단)보다 먼저 걸리므로
-  이 게이트가 통과시킨 티켓은 LOAD_GATE 통과 티켓의 부분집합이다.
-- 부하가 내려가면 자동으로 다시 늘어난다(구간 표 그대로).
+- 판정·기록만 한다(프로세스 시작/종료 없음). 슬롯 예약은 작은 상태 파일(flock)만 쓴다.
+- 선점 입구 LOAD_GATE 보다 먼저 걸리므로 이 게이트가 통과시킨 티켓은 LOAD_GATE 통과의 부분집합이다.
+- 부하가 내려가면 자동으로 다시 늘어난다.
 
 쓰는 법
   import lane_cap
-  c = lane_cap.cap(total=10)       # {'load1':.., 'band':'full|half|off', 'cap':6, 'total':10}
-  lane_cap.allows(prio, total=10)  # prio 0/1 은 off 구간에서도 통과
+  c = lane_cap.cap(total=10)                 # {'load1':.., 'band':.., 'cap':.., 'cap_raw':.., 'floor':.., ...}
+  lane_cap.allows(prio, load1=...)           # prio 0/1 은 off 구간에서도 통과
+  with lane_cap.heavy_slot("sync", who="nas_mirror_sync") as s:   # s['ok'] False 면 이번 회차 건너뜀
+      ...
+  lane_cap.record_rootcause()                # load_rootcause_latest.json 갱신(종료 안 함)
+  CLI: lane_cap.py [--selftest|--cap|--heavy-status|--record-rootcause]
 """
+import json
 import os
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
 
 try:  # 20261221 갈래D: 임계값 정본 load_thresholds
     import load_thresholds as _lt
@@ -28,19 +49,35 @@ except Exception:
     HALF_MAX = float(os.environ.get("LANE_CAP_HALF_MAX", "10"))
 BASE_TOTAL = int(os.environ.get("LANE_CAP_TOTAL", "6"))  # 코어 3개 기준 적정 동시성
 MIN_HALF = 1
+HOME = Path(os.path.expanduser("~"))
+
+
+def _state_dir():
+    return Path(os.environ.get("LANE_CAP_STATE_DIR") or (HOME / ".hermes" / "state"))
+
+
+def floor_correction_enabled():
+    """롤백: LANE_CAP_FLOOR_V1=0 → 하한 보정 없음(이전 cap 그대로)."""
+    return os.environ.get("LANE_CAP_FLOOR_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def heavy_cap_enabled():
+    """롤백: HEAVY_KIND_CAP_V1=0 → 무거운 작업 종류별 상한 없음."""
+    return os.environ.get("HEAVY_KIND_CAP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
 def _load1(load1=None):
     if load1 is not None:
         return float(load1)
     try:
-        return float(os.getloadavg()[1])  # 261224 GATEFIX: load5
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         return HALF_MAX + 1  # fail-open 금지: 못 읽으면 off 구간 (20261221 갈래D)
 
 
 def band(load1=None):
-    """부하 구간: full(<=6) / half(6~10) / off(>10)"""
+    """부하 구간: full(<=FULL_MAX) / half(<=HALF_MAX) / off(>)"""
     l = _load1(load1)
     if l <= FULL_MAX:
         return "full"
@@ -49,22 +86,58 @@ def band(load1=None):
     return "off"
 
 
-def cap(total=None, load1=None):
-    """지금 켜도 되는 레인 수. total 을 주면 그 안에서 제한한다."""
+def active_leases(state_dir=None):
+    """지금 진행중인 작업 수(읽기만). state/load_state.json → resource_aimd_v1.active_leases. 없으면 None."""
+    try:
+        p = (Path(state_dir) if state_dir else _state_dir()) / "load_state.json"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        a = d.get("resource_aimd_v1") if isinstance(d, dict) else None
+        vals = []
+        if isinstance(a, dict):
+            vals.append(a.get("active_leases"))
+        if isinstance(d, dict):
+            vals.append(d.get("active_leases"))
+        for v in vals:
+            if type(v) is int and v >= 0:
+                return v
+    except Exception:
+        pass
+    return None
+
+
+def cap(total=None, load1=None, active=None):
+    """지금 켜도 되는 레인 수. total 안에서 제한하고, 진행중(active) 밑으로는 내려가지 않는다."""
     l = _load1(load1)
     b = band(l)
     n = int(total) if total is not None else BASE_TOTAL
     n = max(0, n)
     if b == "full":
-        c = n
+        raw = n
     elif b == "half":
-        c = max(MIN_HALF, n // 2) if n else 0
+        raw = max(MIN_HALF, n // 2) if n else 0
     else:
-        c = 0
-    return {"load1": round(l, 2), "band": b, "cap": c, "total": n}
+        raw = 0
+    out = {"load1": round(l, 2), "band": b, "cap": raw, "cap_raw": raw, "total": n,
+           "active": None, "floor": 0, "floor_applied": 0}
+    if floor_correction_enabled():
+        a = active
+        if a is None:
+            a = active_leases()
+        try:
+            a = int(a) if a is not None else None
+        except (TypeError, ValueError):
+            a = None
+        if a is not None and a >= 0:
+            out["active"] = a
+            fl = min(a, n)  # total 을 넘겨 부풀리지 않는다
+            out["floor"] = fl
+            if fl > raw:
+                out["cap"] = fl
+                out["floor_applied"] = fl - raw
+    return out
 
 
-def allows(prio, load1=None):
+def allows(prio, load1=None, active=None, total=None):
     """이 우선순위 티켓을 지금 선점해도 되나. prio 0/1 은 off 구간에서도 통과."""
     try:
         p = int(prio)
@@ -77,4 +150,419 @@ def allows(prio, load1=None):
 
 def summary(total=None, load1=None):
     c = cap(total=total, load1=load1)
-    return "레인상한 %d/%d (부하 %.1f %s)" % (c["cap"], c["total"], c["load1"], c["band"])
+    s = "레인상한 %d/%d (부하 %.1f %s)" % (c["cap"], c["total"], c["load1"], c["band"])
+    if c.get("floor_applied"):
+        s += " · 하한보정 +%d (진행중 %d)" % (c["floor_applied"], c.get("active") or 0)
+    return s
+
+
+# ═════════════════════ 261227-LOAD-CAP1: 무거운 작업 종류별 동시 실행 상한 (종류별 1~2) ═════════════════════
+HEAVY_KIND_LIMITS = {
+    "full_grep": 1,    # 전체 폴더 grep/rg 스캔
+    "secret_scan": 1,  # gitleaks 비밀검사
+    "sync": 2,         # rclone/rsync/syncthing 동기화
+    "backup": 1,       # restic/tar/zip 백업
+    "full_scan": 1,    # find / du 전체 폴더 스캔·전체 색인
+}
+HEAVY_KIND_PATTERNS = (
+    ("secret_scan", ("gitleaks", "trufflehog", "secret_scan")),
+    ("sync", ("rclone", "rsync", "syncthing", "nas_mirror_sync", "drive_box_0token_sync", "gemini_box_sync")),
+    ("backup", ("restic", "borg", "tar ", "zip ", "backup_operating")),
+    ("full_grep", ("grep -r", "grep -rln", "grep -rn", "rg ", "fast_grep", "locate_code")),
+    ("full_scan", ("find /", "du -sh", "fast_nas_index", "nightly_full_qa", "full_scan")),
+)
+HEAVY_KIND_ALIASES = {"grep": "full_grep", "gitleaks": "secret_scan", "rclone": "sync",
+                      "rsync": "sync", "index": "full_scan", "scan": "full_scan"}
+
+
+def heavy_kind_of(job_or_cmd):
+    """명령·작업 이름에서 무거운 작업 종류를 찾는다. 모르면 ''."""
+    blob = " " + str(job_or_cmd or "").lower() + " "
+    for kind, keys in HEAVY_KIND_PATTERNS:
+        if any(k in blob for k in keys):
+            return kind
+    return ""
+
+
+def normalize_heavy_kind(kind):
+    k = str(kind or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if k in HEAVY_KIND_LIMITS:
+        return k
+    k = HEAVY_KIND_ALIASES.get(k, k)
+    if k in HEAVY_KIND_LIMITS:
+        return k
+    return heavy_kind_of(k) or k
+
+
+def heavy_limits():
+    """기본 종류별 상한 + LANE_CAP_HEAVY_LIMITS="sync=1,full_grep=2" 덮어쓰기(1~2 로 자른다)."""
+    lim = dict(HEAVY_KIND_LIMITS)
+    for part in os.environ.get("LANE_CAP_HEAVY_LIMITS", "").split(","):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k = normalize_heavy_kind(k)
+        try:
+            lim[k] = max(1, min(2, int(v.strip())))
+        except ValueError:
+            continue
+    return lim
+
+
+def heavy_limit(kind):
+    k = normalize_heavy_kind(kind)
+    return int(heavy_limits().get(k, 1))
+
+
+def _slot_mod():
+    try:
+        import load_thresholds as _m  # 슬롯 부품 재사용(_slot_count/acquire_slot/release_slot)
+        return _m
+    except Exception:
+        return None
+
+
+def heavy_running(kind):
+    k = normalize_heavy_kind(kind)
+    m = _slot_mod()
+    if m is None:
+        return 0
+    try:
+        return int(m._slot_count(k))
+    except Exception:
+        return 0
+
+
+def heavy_status():
+    return {"enabled": heavy_cap_enabled(),
+            "kinds": {k: {"limit": heavy_limit(k), "running": heavy_running(k)} for k in HEAVY_KIND_LIMITS}}
+
+
+def heavy_allows(kind, running=None, limit=None):
+    if not heavy_cap_enabled():
+        return True
+    k = normalize_heavy_kind(kind)
+    lim = int(limit) if limit else heavy_limit(k)
+    r = heavy_running(k) if running is None else int(running)
+    return r < lim
+
+
+def heavy_acquire(kind, who="", limit=None, wait_sec=0.0, poll_s=0.5):
+    """무거운 작업 종류별 슬롯 1개 예약. {'ok','kind','limit','running','slot','reason'} 반환.
+    해제는 heavy_release(kind, slot) — 또는 프로세스 종료 시 pid 소멸로 자동 정리(다음 _slot_count)."""
+    k = normalize_heavy_kind(kind)
+    if not heavy_cap_enabled():
+        return {"ok": True, "kind": k, "skipped": True, "reason": "HEAVY_KIND_CAP_V1=0", "slot": ""}
+    lim = max(1, min(2, int(limit))) if limit else heavy_limit(k)
+    m = _slot_mod()
+    if m is None:
+        return {"ok": True, "kind": k, "skipped": True, "reason": "load_thresholds_missing", "slot": ""}
+    deadline = time.time() + max(0.0, float(wait_sec or 0.0))
+    res = {"ok": False, "kind": k, "limit": lim, "running": None, "slot": "", "reason": "not_tried"}
+    while True:
+        try:
+            import fcntl
+            sd = m._slot_dir(k)
+            sd.mkdir(parents=True, exist_ok=True)
+            gfh = open(sd / "_acquire.lock", "a+")
+            try:
+                fcntl.flock(gfh.fileno(), fcntl.LOCK_EX)
+                active = int(m._slot_count(k))
+                if active < lim:
+                    sp = m.acquire_slot(k, cap=None, tag=(who or "lane_cap"))
+                    if sp:
+                        res = {"ok": True, "kind": k, "limit": lim, "running": active,
+                               "slot": str(sp), "reason": "ok", "who": who}
+                    else:
+                        res = {"ok": False, "kind": k, "limit": lim, "running": active,
+                               "slot": "", "reason": "slot_write_failed"}
+                else:
+                    res = {"ok": False, "kind": k, "limit": lim, "running": active, "slot": "",
+                           "reason": "heavy_kind_cap:%d/%d" % (active, lim)}
+            finally:
+                try:
+                    fcntl.flock(gfh.fileno(), fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                gfh.close()
+        except Exception as exc:
+            res = {"ok": False, "kind": k, "limit": lim, "slot": "",
+                   "reason": "heavy_cap_error:" + type(exc).__name__}
+        if res.get("ok") or time.time() >= deadline:
+            return res
+        time.sleep(poll_s)
+
+
+def heavy_release(kind, slot=None):
+    k = normalize_heavy_kind(kind)
+    m = _slot_mod()
+    if m is None:
+        return False
+    try:
+        if slot:
+            return bool(m.release_slot(k, slot_path=str(slot)))
+        return bool(m.release_slot(k, pid=os.getpid()))
+    except Exception:
+        return False
+
+
+class heavy_slot:
+    """with lane_cap.heavy_slot("sync", who="nas_mirror_sync") as s: if s['ok']: ..."""
+
+    def __init__(self, kind, who="", limit=None, wait_sec=0.0):
+        self.kind = kind
+        self.who = who
+        self.limit = limit
+        self.wait_sec = wait_sec
+        self.res = None
+
+    def __enter__(self):
+        self.res = heavy_acquire(self.kind, who=self.who, limit=self.limit, wait_sec=self.wait_sec)
+        return self.res
+
+    def __exit__(self, *exc):
+        if self.res and self.res.get("slot"):
+            heavy_release(self.kind, self.res["slot"])
+        return False
+
+
+# ═════════════════════ 261227-LOAD-CAP1: 부하 원인 프로세스 이름 기록 (종료 금지) ═════════════════════
+_ROOTCAUSE_HINTS = (
+    ("secret_scan", ("gitleaks", "trufflehog", "secret_scan")),
+    ("sync", ("rclone", "rsync", "syncthing")),
+    ("backup", ("restic", "borg", "tar ", "zip ")),
+    ("full_grep", ("grep -r", "grep -rln", "grep -rn", "fast_grep")),
+    ("full_scan", ("find /", "du -sh", "rg ", "rglob", "fast_nas_index")),
+    ("chrome_qa", ("chrome-headless", "chromium", "playwright")),
+    ("dashboard", ("dashboard/server.py",)),
+    ("worker", ("hermes_backlog_worker", "lane_runner", "ticket_wake", "agent_wake_run")),
+)
+
+
+def _boot_time():
+    try:
+        with open("/proc/stat", encoding="utf-8") as fh:
+            for ln in fh:
+                if ln.startswith("btime "):
+                    return float(ln.split()[1])
+    except Exception:
+        pass
+    return 0.0
+
+
+def _mem_total_kb():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for ln in fh:
+                if ln.startswith("MemTotal:"):
+                    return float(ln.split()[1])
+    except Exception:
+        pass
+    return 0.0
+
+
+def _proc_owner(pid, ppid):
+    """프로세스 주인 힌트(읽기만): environ 의 WORKER/TICKET, 부모 comm. 종료 판단은 하지 않는다."""
+    hint = {"env_worker": "", "env_ticket": "", "ppid_comm": ""}
+    try:
+        for kv in Path("/proc/%d/environ" % int(pid)).read_bytes().split(b"\0"):
+            if kv.startswith((b"WORKER_NAME=", b"HERMES_WORKER=", b"WORKER=")):
+                hint["env_worker"] = kv.split(b"=", 1)[1].decode("utf-8", "ignore")[:60]
+            elif kv.startswith((b"TICKET=", b"TICKET_ID=", b"HERMES_TICKET=")):
+                hint["env_ticket"] = kv.split(b"=", 1)[1].decode("utf-8", "ignore")[:60]
+    except Exception:
+        pass
+    if ppid:
+        try:
+            hint["ppid_comm"] = Path("/proc/%d/comm" % int(ppid)).read_text(encoding="utf-8", errors="ignore").strip()[:32]
+        except Exception:
+            pass
+    return hint
+
+
+def top_processes(n=5):
+    """CPU 상위 n개 프로세스(이름·인자·부모·주인 힌트). /proc 만 읽는다 — 프로세스 시작/종료 없음."""
+    clk = 100.0
+    page_kb = 4.0
+    try:
+        clk = float(os.sysconf("SC_CLK_TCK"))
+    except Exception:
+        pass
+    try:
+        page_kb = float(os.sysconf("SC_PAGE_SIZE")) / 1024.0
+    except Exception:
+        pass
+    btime = _boot_time()
+    mem_kb = _mem_total_kb()
+    now = time.time()
+    me = os.getpid()
+    rows = []
+    try:
+        names = os.listdir("/proc")
+    except Exception:
+        return rows
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == me:
+            continue
+        try:
+            st = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8", errors="ignore")
+            rp = st.rfind(")")
+            comm = st[st.find("(") + 1:rp]
+            if comm == "ps":
+                continue
+            rest = st[rp + 2:].split()
+            state = rest[0]
+            ppid = int(rest[1])
+            utime = float(rest[11])
+            stime = float(rest[12])
+            starttime = float(rest[19])
+            rss_pages = float(rest[21])
+            elapsed = (now - (btime + starttime / clk)) if btime else 0.0
+            if elapsed < 0.05:
+                elapsed = 0.05
+            pcpu = round(((utime + stime) / clk) / elapsed * 100.0, 1)
+            pmem = round(rss_pages * page_kb / mem_kb * 100.0, 1) if mem_kb else 0.0
+            args = ""
+            try:
+                raw = Path("/proc/%d/cmdline" % pid).read_bytes()
+                args = " ".join(raw.replace(b"\0", b" ").decode("utf-8", "ignore").split())[:180]
+            except Exception:
+                pass
+            rows.append({"pid": pid, "ppid": ppid, "pcpu": pcpu, "pmem": pmem, "state": state,
+                         "etimes": int(elapsed), "comm": comm[:32], "args": args,
+                         "owner_hint": _proc_owner(pid, ppid)})
+        except Exception:
+            continue
+    rows.sort(key=lambda r: (-r["pcpu"], r["pid"]))
+    return rows[:n]
+
+
+def record_rootcause(load1=None, load5=None, load15=None, n=5, state_dir=None,
+                     source="lane_cap:record_rootcause"):
+    """부하 원인 프로세스 '이름'을 state/load_rootcause_latest.json 에 기록한다.
+    프로세스는 절대 종료하지 않는다(killed=[] · kill_policy=owner_confirm_required)."""
+    sdir = Path(state_dir) if state_dir else _state_dir()
+    try:  # 부하값은 정본 load_gate 원본값을 쓴다(직접 loadavg 읽기 금지 — bypass 감사 규칙)
+        import load_gate as _lg_rc
+        _a = _lg_rc.raw_loads()
+        l1, l5, l15 = float(_a[0]), float(_a[1]), float(_a[2])
+    except Exception:
+        l1, l5, l15 = 0.0, 0.0, 0.0
+    l1 = l1 if load1 is None else float(load1)
+    l5 = l5 if load5 is None else float(load5)
+    l15 = l15 if load15 is None else float(load15)
+    top = top_processes(n=n)
+    blob = " | ".join((p.get("comm", "") + " " + p.get("args", "")).lower() for p in top)
+    hints = [name for name, keys in _ROOTCAUSE_HINTS if any(k in blob for k in keys)]
+    doc = {
+        "schema": "load_rootcause.v2",
+        "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "ts_epoch": round(time.time(), 1),
+        "load1": round(l1, 2), "load5": round(l5, 2), "load15": round(l15, 2),
+        "threshold": float(os.environ.get("LOAD_PROBE_THRESHOLD", "15.0") or 15.0),
+        "top": top, "hints": hints, "killed": [], "would_kill": [],
+        "kill_policy": "owner_confirm_required", "owner_confirm_required": True,
+        "source": source,
+        "top_line": ", ".join("%s(%d,%.1f%%)" % (p["comm"], p["pid"], p["pcpu"]) for p in top),
+        "rootcause_guess": hints[0] if hints else "unknown",
+        "heavy_kinds": {k: heavy_running(k) for k in HEAVY_KIND_LIMITS},
+    }
+    try:
+        sdir.mkdir(parents=True, exist_ok=True)
+        p = sdir / "load_rootcause_latest.json"
+        tmp = p.with_suffix(".json.tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+    return doc
+
+
+def selftest():
+    """합성 시험: 하한 보정 · 종류별 1~2 상한 · 슬롯 예약/해제 · 원인 기록(종료 0건)."""
+    import shutil
+    import tempfile
+    # 1) 하한 보정 (임계값은 정본 FULL_MAX/HALF_MAX 기준으로 합성)
+    lo = max(0.0, FULL_MAX - 1.0)
+    mid = (FULL_MAX + HALF_MAX) / 2.0
+    hi = HALF_MAX + 1.0
+    os.environ.pop("LANE_CAP_FLOOR_V1", None)
+    c_full = cap(total=10, load1=lo, active=0)
+    assert c_full["cap"] == 10 and c_full["band"] == "full", c_full
+    c_half = cap(total=10, load1=mid, active=2)
+    assert c_half["cap"] == 5 and c_half["band"] == "half", c_half
+    c_floor = cap(total=10, load1=mid, active=9)
+    assert c_floor["cap"] == 9 and c_floor["floor_applied"] == 4, c_floor  # 진행중 9 밑으로 안 내려감
+    c_off = cap(total=10, load1=hi, active=3)
+    assert c_off["band"] == "off" and c_off["cap"] == 3 and c_off["floor_applied"] == 3, c_off
+    c_cap = cap(total=4, load1=hi, active=9)
+    assert c_cap["cap"] == 4, c_cap  # total 위로 부풀지 않음
+    os.environ["LANE_CAP_FLOOR_V1"] = "0"
+    c_rb = cap(total=10, load1=mid, active=9)
+    assert c_rb["cap"] == 5 and c_rb["floor_applied"] == 0, c_rb
+    os.environ.pop("LANE_CAP_FLOOR_V1", None)
+    assert allows(0, load1=hi) and allows(1, load1=hi) and not allows(2, load1=hi)
+    assert allows(2, load1=mid) and allows(2, load1=lo)
+    # 2) 종류별 상한 1~2
+    assert heavy_kind_of("grep -rln foo /home/x") == "full_grep"
+    assert heavy_kind_of("/usr/local/bin/rclone copy a b") == "sync"
+    assert heavy_kind_of("gitleaks dir /tmp/x") == "secret_scan"
+    assert heavy_limit("sync") == 2 and heavy_limit("secret_scan") == 1 and heavy_limit("full_grep") == 1
+    os.environ["LANE_CAP_HEAVY_LIMITS"] = "sync=1,full_grep=3"
+    assert heavy_limit("sync") == 1 and heavy_limit("full_grep") == 2  # 1~2 로 자름
+    os.environ.pop("LANE_CAP_HEAVY_LIMITS", None)
+    # 3) 슬롯 예약/해제 + 원인 기록
+    td = tempfile.mkdtemp(prefix="lane_cap_selftest_")
+    old = os.environ.get("ADAPTIVE_GUARD_DIR")
+    os.environ["ADAPTIVE_GUARD_DIR"] = td
+    try:
+        a1 = heavy_acquire("secret_scan", who="selftest1")
+        assert a1["ok"], a1
+        a2 = heavy_acquire("secret_scan", who="selftest2")
+        assert (not a2["ok"]) and a2["reason"].startswith("heavy_kind_cap"), a2
+        assert heavy_release("secret_scan", a1["slot"])
+        a3 = heavy_acquire("secret_scan", who="selftest3")
+        assert a3["ok"], a3
+        heavy_release("secret_scan", a3["slot"])
+        s1 = heavy_acquire("sync", who="s1")
+        s2 = heavy_acquire("sync", who="s2")
+        s3 = heavy_acquire("sync", who="s3")
+        assert s1["ok"] and s2["ok"] and not s3["ok"], (s1, s2, s3)
+        heavy_release("sync", s1["slot"])
+        heavy_release("sync", s2["slot"])
+        with heavy_slot("full_grep", who="ctx") as hs:
+            assert hs["ok"], hs
+        doc = record_rootcause(load1=1.0, load5=2.0, load15=3.0, n=3, state_dir=td)
+        assert doc["killed"] == [] and doc["kill_policy"] == "owner_confirm_required", doc
+        assert (Path(td) / "load_rootcause_latest.json").exists()
+    finally:
+        if old is None:
+            os.environ.pop("ADAPTIVE_GUARD_DIR", None)
+        else:
+            os.environ["ADAPTIVE_GUARD_DIR"] = old
+        shutil.rmtree(td, ignore_errors=True)
+    print("LANE_CAP_SELFTEST PASS: floor(off/half/full·cap=total) · heavy_kind_cap(1~2) · slot · rootcause(no kill)")
+    return 0
+
+
+def _main(argv):
+    if "--selftest" in argv:
+        return selftest()
+    if "--record-rootcause" in argv:
+        print(json.dumps(record_rootcause(), ensure_ascii=False, indent=1))
+        return 0
+    if "--heavy-status" in argv:
+        print(json.dumps(heavy_status(), ensure_ascii=False, indent=1))
+        return 0
+    if "--cap" in argv or not argv:
+        print(json.dumps({"cap": cap(), "heavy": heavy_status()}, ensure_ascii=False, indent=1))
+        return 0
+    print("usage: lane_cap.py [--selftest|--cap|--heavy-status|--record-rootcause]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

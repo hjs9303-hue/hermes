@@ -68,16 +68,16 @@ def default_resume(seed=""):
     seed 를 주면 티켓 id 해시로 고정 슬롯, 없으면 무작위 슬롯(00:10~23:50).
     롤백: RESUME_STAGGER_V1=0 → 예전처럼 날짜만.
     """
-    d = datetime.date.today() + datetime.timedelta(days=1)
+    # 261227 완화: 기본 재개시각을 +1일 대신 +30~120분(10분 단위)으로 단축
     if os.environ.get("RESUME_STAGGER_V1", "1") == "0":
-        return d.isoformat()
+        return (datetime.datetime.now() + datetime.timedelta(minutes=60)).strftime("%Y-%m-%d %H:%M")
     if seed:
         h = int(hashlib.md5(str(seed).encode()).hexdigest()[:8], 16)
     else:
-        h = random.randrange(0, 143)
-    minutes = 10 + (h % 143) * 10
-    hh, mm = divmod(minutes, 60)
-    return "%s %02d:%02d" % (d.isoformat(), hh, mm)
+        h = random.randrange(0, 10)
+    delay_min = 30 + (h % 10) * 10
+    dt = datetime.datetime.now() + datetime.timedelta(minutes=delay_min)
+    return dt.strftime("%Y-%m-%d %H:%M")
 
 
 def _fm(text):

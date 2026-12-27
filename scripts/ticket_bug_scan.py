@@ -439,6 +439,122 @@ def _scan_custom_dir(target_dir: str, apply: bool = False, snapshot: dict = None
     }
 
 
+def _six_pack_fill_values(fm, body, missing):
+    """제안 896 승인(제안승인-19): 회수 뒤 SIX_PACK_MISSING 재선점 차단.
+    티켓에 이미 있는 사실만으로 여섯 칸 중 빈 칸을 채운다(게이트 면제 아님)."""
+    out = {}
+    vcmd = str(fm.get("verify_cmd") or "").strip()
+    if "대상 파일" in missing:
+        cands = []
+        for src_t in (vcmd, str(fm.get("root_cause") or ""), str(fm.get("prevention_guard") or "")):
+            for m in re.finditer(r"(?:~|/)?[A-Za-z0-9_./-]+\.(?:py|html|js|json|css|md)\b", src_t or ""):
+                tok = m.group(0)
+                if tok not in cands:
+                    cands.append(tok)
+        if len(cands) == 1:
+            out["대상 파일"] = cands[0]
+    if "이미 조사된 경로" in missing:
+        mm = re.search(r"##\s*조사지도\s*참조\s*\n((?:\s*[-*·].*\n)+)", body or "")
+        if mm:
+            lines = [l.strip() for l in mm.group(1).splitlines() if l.strip()]
+            if lines:
+                out["이미 조사된 경로"] = ("조사지도 참조 %d건 — %s" % (len(lines), lines[0]))[:200]
+    if "적용할 패치 자리" in missing:
+        mm = re.search(r"(?:주요\s*심볼|먼저\s*볼\s*곳)\s*[:：]\s*(.+)", body or "")
+        if mm:
+            out["적용할 패치 자리"] = mm.group(1).strip()[:200]
+    if "확인 명령" in missing and vcmd and vcmd.lower() not in ("true", "false", "none", "-"):
+        out["확인 명령"] = vcmd[:200]
+    if "완료 증거" in missing:
+        dod = str(fm.get("dod") or "").strip()
+        if dod and dod.lower() not in ("-", "none", "없음"):
+            out["완료 증거"] = dod[:200]
+    return out
+
+
+def _scan_handoff_missing(qroot: pathlib.Path):
+    """제안 802 재발 감시(2026-12-27 keyring_2): '직접 넘겼습니다'·'확정 배정' 쪽지가
+    갔는데 티켓 파일이 아직 대기/에 남아 있는 경우를 찾는다(파일 이동 없이 알림만 간 것)."""
+    out = []
+    if os.environ.get("HANDOFF_MISSING_SCAN_V1", "1") == "0":
+        return out
+    try:
+        ev = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
+        if not ev.exists():
+            return out
+        with ev.open("rb") as fh:
+            fh.seek(0, 2); sz = fh.tell(); fh.seek(max(0, sz - 512 * 1024))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+        doing_ids = set()
+        for p in (qroot / "진행중").glob("*/*.md"):
+            if ".bak" in p.name:
+                continue
+            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
+            if m:
+                doing_ids.add(m.group(1).upper())
+        done_ids = set()
+        for p in (qroot / "완료").rglob("*.md"):
+            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
+            if m:
+                done_ids.add(m.group(1).upper())
+        wait_ids = {}
+        for p in (qroot / "대기").glob("*.md"):
+            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
+            if m:
+                wait_ids[m.group(1).upper()] = p.name
+        cutoff = time.time() - 12 * 3600
+        seen = set()
+        for ln in lines:
+            try:
+                e = json.loads(ln)
+            except Exception:
+                continue
+            txt = str(e.get("task") or "") + " " + str(e.get("summary") or "")
+            if "직접 넘겼습니다" not in txt and "확정 배정" not in txt:
+                continue
+            try:
+                ts = datetime.datetime.fromisoformat(str(e.get("ts") or "").replace("Z", "+00:00")).timestamp()
+            except Exception:
+                continue
+            if ts < cutoff:
+                continue
+            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", txt)
+            if not m:
+                continue
+            tid = m.group(1).upper()
+            if tid in doing_ids or tid in done_ids or tid not in wait_ids or tid in seen:
+                continue
+            seen.add(tid)
+            try:
+                _txt = (qroot / "대기" / wait_ids[tid]).read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            _fm = {}
+            try:
+                if _txt.startswith("---"):
+                    _end = _txt.find("\n---", 3)
+                    if _end > 0:
+                        for _l in _txt[3:_end].splitlines():
+                            if ":" in _l:
+                                _k, _v = _l.split(":", 1)
+                                _fm[_k.strip()] = _v.strip().strip('"')
+            except Exception:
+                pass
+            if _fm.get("reaped_from") or _fm.get("returned_at") or str(_fm.get("return_count") or "0").strip() not in ("", "0"):
+                continue  # 회수·반납 이력이 있으면 배정이 깨진 게 아니라 정상 복귀(2026-12-27 keyring_2)
+            if "## 완료 기록" in _txt or "- 결과:" in _txt:
+                continue  # 이미 작업한 흔적이 있으면 배정 누락이 아니라 검증 반송으로 대기 복귀
+            _ms = list(re.finditer(r"##\s*확정 배정\s*\(([^)]+)\)", _txt))
+            if _ms:
+                _tail = _txt[_ms[-1].end():]
+                if any(k in _tail for k in ("회수", "반납", "대기로", "되돌", "돌려")):
+                    continue  # 배정 뒤 회수·반납으로 정상 복귀한 티켓
+            out.append({"id": tid, "to": str(e.get("to") or ""), "file": wait_ids[tid]})
+    except Exception:
+        return out
+    return out
+
+
 def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None) -> dict:
     if target_dir:
         return _scan_custom_dir(target_dir, apply=apply, snapshot=snapshot)
@@ -464,6 +580,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
     files_meta_missing_no_body = []
     return_loop_locks = []
     same_file_conflicts = []
+    six_pack_missing = []
     wait_total = 0
     wait_claimable = 0
     wait_ready_false = 0
@@ -668,6 +785,35 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     else:
                         files_meta_missing_no_body.append(rel)
 
+                # 2026-12-27 keyring_2 (제안 896 승인): 회수 뒤 SIX_PACK_MISSING 로 재선점이 막히는 것 —
+                # 여섯 칸 중 티켓에 이미 있는 사실로 채울 수 있는 칸만 자동 보충한다(게이트 면제 아님).
+                if os.environ.get("SIX_PACK_AUTOFILL_V1", "1") != "0":
+                    try:
+                        import queue_board as _qb6  # qb_split_claim mix-in 전역(_ticket_files 등) 주입
+                        from zr_modules import qb_split_claim as _qsc6
+                        if (str(fm.get("stage") or "").strip() in ("검수", "선작업")
+                                or _qsc6._is_readonly(fm) or _qsc6.is_prework_meta(fm)):
+                            _miss6 = []  # 게이트가 이 티켓엔 여섯 칸을 요구하지 않는다
+                        else:
+                            _miss6 = _qsc6._missing_six_pack(fm, body)
+                    except Exception:
+                        _miss6 = []
+                    if _miss6:
+                        six_pack_missing.append({"path": rel, "id": tid, "missing": _miss6})
+                        if apply and tid and title:
+                            _fill6 = _six_pack_fill_values(fm, body, _miss6)
+                            if _fill6:
+                                add6 = "\n## 여섯 칸 자동 보충 (ticket_bug_scan · 제안 896)\n" + "".join(
+                                    "- %s: %s\n" % (k, v) for k, v in _fill6.items())
+                                new_txt = txt.rstrip() + "\n" + add6
+                                p.write_text(new_txt, encoding="utf-8")
+                                txt = new_txt
+                                fm, _, body = _parse_fm(txt)
+                                _db_mirror(rel, fm, "대기")
+                                applied["filled_six_pack"] = applied.get("filled_six_pack", 0) + 1
+                                six_pack_missing[-1]["filled"] = list(_fill6.keys())
+                                six_pack_missing[-1]["left"] = _qsc6._missing_six_pack(fm, body)
+
                 rc_raw = fm.get("return_count", "0").strip()
                 rc_num = int(rc_raw) if rc_raw.isdigit() else 0
                 ow_val = (fm.get("owner") or fm.get("assignee") or "").strip().lower()
@@ -768,6 +914,8 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
 
     rule_copy_drift = _scan_rule_copy_drift()
 
+    handoff_missing = _scan_handoff_missing(QROOT)
+
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {
         "ok": True,
@@ -797,6 +945,8 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             "files_meta_missing_no_body": len(files_meta_missing_no_body),
             "return_loop_lock": len(return_loop_locks),
             "same_file_conflict": len(same_file_conflicts),
+            "six_pack_missing": len(six_pack_missing),
+            "handoff_missing_file": len(handoff_missing),
         },
         "wait_claim_summary": {
             "wait_total": wait_total,
@@ -833,6 +983,8 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             "files_meta_missing_no_body": files_meta_missing_no_body[:10],
             "return_loop_lock": return_loop_locks[:10],
             "same_file_conflict": same_file_conflicts[:10],
+            "six_pack_missing": six_pack_missing[:10],
+            "handoff_missing_file": handoff_missing[:10],
         },
     }
 

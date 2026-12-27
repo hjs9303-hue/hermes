@@ -23,6 +23,11 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
+try:  # 261227 INVEST_DECIMAL_GUARD_V1 — 금액·수익률·세율 Decimal 가드레일(없어도 기존 float 계산으로 돈다)
+    import quant_zero_math as _qzm
+except Exception:  # pragma: no cover
+    _qzm = None
+
 STATE_IN = os.path.expanduser("~/invest/invest_state.json")
 STATE_DIR = os.path.expanduser("~/.hermes/runtime/state")
 STATE_OUT = os.path.join(STATE_DIR, "invest_brief_state.json")
@@ -69,6 +74,9 @@ def _num(v, default=0.0):
 
 def won(n):
     try:
+        # 261227 INVEST_DECIMAL_GUARD_V1: Decimal ROUND_HALF_UP(2.5→3원). INVEST_DECIMAL_GUARD_V1=0 이면 기존 int(round(float))
+        if _qzm is not None and _qzm.guard_enabled():
+            return _qzm.dec_won(n)
         return f"{int(round(float(n))):,}원"
     except Exception:
         return "-"
@@ -173,6 +181,9 @@ def build_lines(state, day, test_tag):
             cur = _num(c[-1], None)
             # 261220-1842A: 음수·0 종가는 가짜 급락 경보를 만들지 않는다
             if prev is not None and prev > 0 and cur is not None and cur > 0:
+                # 261227 INVEST_DECIMAL_GUARD_V1: 일간 등락률(%)을 Decimal 로 (0.3-0.1=0.1999… 잔차 방지)
+                if _qzm is not None and _qzm.guard_enabled():
+                    return _qzm.dec_pct_change(cur, prev, 4)
                 result = (cur - prev) / prev * 100.0
                 return result if math.isfinite(result) else None
         return None
@@ -198,7 +209,13 @@ def build_lines(state, day, test_tag):
             agg[sym] = agg.get(sym, 0.0) + _num(h.get("value_krw"))
             names[sym] = h.get("name") or sym
         for sym, v in sorted(agg.items(), key=lambda kv: -kv[1]):
-            w = v / total * 100.0
+            # 261227 INVEST_DECIMAL_GUARD_V1: 비중(%)을 Decimal 로 (가드 OFF 면 기존 float)
+            if _qzm is not None and _qzm.guard_enabled():
+                w = _qzm.dec_weight_pct(v, total, 4)
+                if w is None:
+                    continue
+            else:
+                w = v / total * 100.0
             if w > WEIGHT_LIMIT:
                 alerts.append((sym, "weight", f"{names[sym]} 비중 {w:.1f}% (30% 초과)"))
     extra = _market_news_lines()

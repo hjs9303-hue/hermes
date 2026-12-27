@@ -21,12 +21,10 @@ import json
 import os
 import subprocess
 import sys
-import urllib.request
 
 STATE = "/home/fred9303/.hermes/timer_guard.state.json"
 LOG = "/home/fred9303/.hermes/timer_guard.log"
-EVENTS = "http://127.0.0.1:8090/events"
-TOKEN_FILE = "/home/fred9303/.hermes/registry/secrets/factory_supervisor.secret"
+# 261227-156: 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 QUEUE_ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 QUEUE_BOARD = "/home/fred9303/.hermes/scripts/queue_board.py"
 
@@ -125,19 +123,12 @@ def log(line):
 def notify(text):
     """내부 팀 알림. 실패해도 예외를 밖으로 던지지 않는다."""
     body = {"source": "timer_guard", "to": "지원팀", "status": "alert", "summary": text[:400]}
-    data = json.dumps(body, ensure_ascii=False).encode()
-    headers = {"Content-Type": "application/json"}
     try:
-        with open(TOKEN_FILE) as f:
-            tok = f.read().strip()
-        if tok:
-            headers["Authorization"] = "Bearer " + tok
-    except Exception as _io_exc:  # noqa: BLE001
-        print(f"[io_warn] {_io_exc}", file=sys.stderr)
-    try:
-        req = urllib.request.Request(EVENTS, data=data, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=8) as r:
-            return r.status in (200, 201)
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        from queue_board_notify import post_event  # 261227-156 정본 (Redis 폴백)
+        return post_event(body, quiet=True) is not None
     except Exception as e:  # noqa: BLE001
         log("notify failed: %s" % e)
         return False

@@ -33,8 +33,7 @@ import datetime
 HOME = os.path.expanduser('~')
 STATE = os.path.join(HOME, '.hermes', 'timer_survival.state.json')
 LOG = os.path.join(HOME, '.hermes', 'timer_survival.log')
-EVENTS = 'http://127.0.0.1:8090/events'
-TOKEN_FILE = os.path.join(HOME, '.hermes', 'registry', 'secrets', 'factory_supervisor.secret')
+# 261227-156: 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 
 GRACE_S = 300          # 주기 2배에 더 주는 여유(초)
 EVENTS_FILE = '/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl'
@@ -297,20 +296,14 @@ def judge_run_age(now, period, last_ts, svc_ts):
 
 
 def notify(text):
+    body = {'source': 'timer_survival', 'status': 'warn', 'to': 'any',
+            'task': '[생존감시] 타이머·서비스 이상', 'summary': text}
     try:
-        tok = open(TOKEN_FILE, encoding='utf-8').read().strip()
-    except Exception:
-        tok = ''
-    body = json.dumps({'source': 'timer_survival', 'status': 'warn', 'to': 'any',
-                       'task': '[생존감시] 타이머·서비스 이상', 'summary': text},
-                      ensure_ascii=False).encode()
-    try:
-        import urllib.request
-        req = urllib.request.Request(EVENTS, data=body, method='POST',
-                                     headers={'Content-Type': 'application/json',
-                                              'Authorization': 'Bearer ' + tok})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return r.status == 200
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        from queue_board_notify import post_event  # 261227-156 정본 (Redis 폴백)
+        return post_event(body, quiet=True) is not None
     except Exception:
         return False
 

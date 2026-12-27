@@ -22,10 +22,13 @@ DONE.mkdir(parents=True, exist_ok=True)
 H = {"Authorization": "Bearer " + _hs_read("factory_supervisor"), "Content-Type": "application/json"}
 
 def notify(task, summary, files):
+    # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
     try:
-        req = urllib.request.Request("http://127.0.0.1:8090/events", data=json.dumps({"source":"hermes","task":task,"status":"done","summary":summary,"files":files}, ensure_ascii=False).encode(), headers=H)
-        urllib.request.urlopen(req, timeout=5)
-    except Exception: pass
+        from queue_board_notify import post_event as _canonical_post_event
+        _canonical_post_event({"source": "hermes", "task": task, "status": "done",
+                               "summary": summary, "files": files}, quiet=True)
+    except Exception:
+        pass
 
 
 # --- 2026-12-14 keyring_2: 이벤트 게시판의 'question' 에 답한다 ---
@@ -73,14 +76,11 @@ def _event_reply():
         lines.append("- %s(%s): %s" % (e.get("source"), (e.get("ts") or "")[11:16], (e.get("summary") or "")[:120]))
     body = "\n".join(lines)
     # 답장은 NAS 인박스가 아니라 이벤트로 남긴다(받은 사람이 바로 본다).
+    # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
     try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:8090/events",
-            data=json.dumps({"source": "hermes", "to": fresh[-1].get("source") or "any",
-                             "status": "note", "summary": body}, ensure_ascii=False).encode(),
-            headers=H,
-        )
-        urllib.request.urlopen(req, timeout=8)
+        from queue_board_notify import post_event as _canonical_post_event
+        _canonical_post_event({"source": "hermes", "to": fresh[-1].get("source") or "any",
+                               "status": "note", "summary": body}, quiet=True)
     except Exception:
         pass
     # 사람이 읽을 수 있게 파일로도 남긴다.

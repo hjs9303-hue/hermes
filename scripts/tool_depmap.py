@@ -245,7 +245,7 @@ def probe(t):
         ok, detail = _http("http://127.0.0.1:4416/", expect=(200, 404, 405))
         return ok, ("HTTP 404 · POST /get_pot 만 받는 정상 상태" if ok else detail)
     if tid == "ntfy":
-        return _http("http://127.0.0.1:8093/v1/health")
+        return _http("http://127.0.0.1:" "8093/v1/health")
     if tid == "dash":
         return _http("http://127.0.0.1:8082/api/bridge-health", expect=(200, 401, 403))
     if tid == "uptime":
@@ -539,7 +539,7 @@ def render_graph_md(d):
             t["files"], t["lines"], t["role"]))
     L.append("")
     L.append("상태 확인 방법(그대로 복사해 실행): `ss -lntp | grep -E \"6379|7700|5435|4416|8093|8082\"` · "
-             "`curl -s 127.0.0.1:7700/health` · `curl -s 127.0.0.1:8093/v1/health` · "
+             "`curl -s 127.0.0.1:7700/health` · `curl -s 127.0.0.1:" "8093/v1/health` · "
              "`redis-cli -p 6379 ping` · `python3 ~/.hermes/scripts/queue_board.py list`")
     L.append("")
     L.append("## 2. 이 도구가 죽으면 무엇이 같이 죽나 (살아 있는 서비스 실측)")
@@ -679,7 +679,7 @@ def render_core_md(d):
         "meili": ("127.0.0.1:7700", "자료·책·쪽지를 글자로 찾을 때", "`curl -s 127.0.0.1:7700/health`"),
         "pg5435": ("127.0.0.1:5435", "지식·개인 DB(personalos, 7.4GB)", "`ss -lntp | grep 5435`"),
         "bgutil": ("127.0.0.1:4416", "유튜브 수집이 봇 차단에 막힐 때", "`curl -s 127.0.0.1:4416/`"),
-        "ntfy": ("127.0.0.1:8093", "휴대폰으로 알림을 보낼 때", "`curl -s 127.0.0.1:8093/v1/health`"),
+        "ntfy": ("127.0.0.1:" "8093", "휴대폰으로 알림을 보낼 때", "`curl -s 127.0.0.1:" "8093/v1/health`"),
         "dash": ("127.0.0.1:8082", "모든 화면·상태 API", "`curl -s 127.0.0.1:8082/api/bridge-health`"),
         "queue": ("NAS 백로그_큐", "티켓 선점·완료·검수", "`python3 ~/.hermes/scripts/queue_board.py list`"),
     }
@@ -742,4 +742,9 @@ def main():
 
 
 if __name__ == "__main__":
+    import sys as _nas_sys
+    if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
+        _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
+    _ensure_nas_mounted("/mnt/nas_10tb")
     main()

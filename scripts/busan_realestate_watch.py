@@ -6,7 +6,7 @@
   - 설정: ~/.hermes/state/realestate_watch.json
   - 저장소: ~/.hermes/data/research.db (realestate_trades 테이블)
   - 웹변동감시: changedetection (127.0.0.1:18116)
-  - 알림: ntfy (127.0.0.1:8093/jiwoo-alert) + tools/notify_dedupe.py
+  - 알림: ntfy_core_push.push_notice 정본 경로 + tools/notify_dedupe.py
 """
 from __future__ import annotations
 
@@ -222,15 +222,20 @@ def send_ntfy_alert(ntfy_url: str, event_id: str, title: str, body: str, dry_run
     if dry_run:
         return {"sent": False, "reason": "dry_run", "title": title, "body": body}
 
-    req = urllib.request.Request(
-        ntfy_url,
-        data=body.encode("utf-8"),
-        headers={"Title": title.encode("utf-8"), "Tags": "house,chart_with_downwards_trend"},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=4) as resp:
-            return {"sent": 200 <= resp.status < 300, "status": resp.status}
+        try:
+            import ntfy_core_push
+        except ImportError:
+            _sd = str(pathlib.Path(__file__).resolve().parent)
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            import ntfy_core_push
+        res = ntfy_core_push.push_notice(
+            "busan_realestate", title, body, tags="house,chart_with_downwards_trend",
+            gap_min=0, again_hours=0, dedup_key=event_id,
+        )
+        return {"sent": bool(res.get("sent") or res.get("feed_only")), "status": res.get("status"),
+                "reason": res.get("reason", "")}
     except Exception as exc:
         return {"sent": False, "reason": f"ntfy_err:{str(exc)[:80]}"}
 
@@ -238,7 +243,7 @@ def send_ntfy_alert(ntfy_url: str, event_id: str, title: str, body: str, dry_run
 def evaluate_and_store(conn: sqlite3.Connection, trades: list[dict], config: dict, *, source: str = "molit_api", dry_run: bool = False) -> dict:
     drop_thresh = float(config.get("drop_pct_threshold", 5.0))
     min_base = int(config.get("min_baseline_trades", 2))
-    ntfy_url = os.environ.get("JIWOO_ALERT_URL", config.get("ntfy_url", "http://127.0.0.1:8093/jiwoo-alert"))
+    ntfy_url = os.environ.get("JIWOO_ALERT_URL") or config.get("ntfy_url") or ""
     now_iso = datetime.now(KST).isoformat(timespec="seconds")
 
     inserted = 0
@@ -300,14 +305,28 @@ def evaluate_and_store(conn: sqlite3.Connection, trades: list[dict], config: dic
             alerts.append({"apt": t["apt_name"], "tag": tag, "drop_vs_max_pct": round(drop_vs_max, 2), "ntfy": res})
 
     conn.commit()
+    if alerts and not dry_run:
+        try:
+            from zr_modules.digest_and_alert import digest_and_alert
+            _txt = [f"{a.get('tag')} {a.get('apt')} ({a.get('drop_vs_max_pct')}%)" for a in alerts[:6]]
+            digest_and_alert("busan_realestate", f"부산 부동산 변동 {len(alerts)}건", _txt, lines=2, push_feed=True)
+        except Exception:
+            pass
     return {"inserted": inserted, "skipped_dup": skipped_dup, "alerts": alerts}
 
 
 def check_services(config: dict) -> dict:
     out = {}
+    try:
+        import ntfy_core_push as _ncp
+    except ImportError:
+        _sd = str(pathlib.Path(__file__).resolve().parent)
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        import ntfy_core_push as _ncp
     for name, url in (
         ("changedetection", config.get("changedetection_url", "http://127.0.0.1:18116")),
-        ("ntfy", "http://127.0.0.1:8093/v1/health"),
+        ("ntfy", _ncp.ntfy_health_url()),
     ):
         try:
             with urllib.request.urlopen(url, timeout=3) as resp:
@@ -324,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ym", default=datetime.now(KST).strftime("%Y%m"), help="조회 년월 YYYYMM")
     ap.add_argument("--sample-file", default=None, help="로컬 XML/JSON 샘플 파일 적재 검증용")
     ap.add_argument("--dry-run", action="store_true", help="실제 ntfy 발송 없이 실행")
-    ap.add_argument("--check-services", action="store_true", help="changedetection/ntfy 상태만 점검")
+    ap.add_argument("--check-services", action="store_true", help="changedetection·ntfy 상태만 점검")
     args = ap.parse_args(argv)
 
     config = load_config()

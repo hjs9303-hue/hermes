@@ -15,7 +15,6 @@ import json
 import os
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 SERVER_PY = Path("/home/fred9303/.hermes/services/runtime/dashboard/server.py")
@@ -34,7 +33,8 @@ except Exception:
 def should_defer_heavy_job(job_name: str, threshold: float = HEAVY_LOAD_THRESHOLD) -> tuple[bool, float]:
     """부하 1분 평균이 threshold(기본 10.0) 이상이면 True와 현재 부하를 돌려준다."""
     try:
-        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+        import load_gate as _lg_slg
+        l1 = float(_lg_slg.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except OSError:
         return True, -1.0  # fail-open 금지: 못 읽으면 연기 (20261221 갈래D)
     if l1 >= threshold:
@@ -59,50 +59,40 @@ def _ticket_exists(queue_dir: Path = QUEUE) -> bool:
 
 
 def _post_event(summary: str) -> bool:
+    # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
+    # (재시도·Redis 폴백은 정본이 맡는다). 반환값은 기존 True/False 그대로.
     try:
         if "/home/fred9303/.hermes/scripts" not in sys.path:
             sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-        from hermes_secrets import read as hs_read
-        token = hs_read("factory_supervisor")
+        from queue_board_notify import post_event as _canonical_post_event
     except Exception:
         return False
-    body = json.dumps({
-        "source": "meta_loop_qa",
-        "status": "doing",
-        "to": "any",
-        "task": "메타루프 확정 고장 (server.py 잠금 해제 초과)",
-        "summary": summary,
-    }, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        "http://127.0.0.1:8090/events",
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": "Bearer " + token,
-            "Content-Type": "application/json; charset=utf-8",
-        },
-    )
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return r.status in (200, 201)
+        return _canonical_post_event({
+            "source": "meta_loop_qa",
+            "status": "doing",
+            "to": "any",
+            "task": "메타루프 확정 고장 (server.py 잠금 해제 초과)",
+            "summary": summary,
+        }, quiet=True) is not None
     except Exception:
         return False
 
 
 def _push_ntfy(title: str, msg: str) -> bool:
     try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:8093/n100-health",
-            data=msg.encode("utf-8"),
-            headers={
-                "Title": title.encode("ascii", "ignore").decode() or "N100 meta-loop alert",
-                "Priority": "high",
-                "Tags": "rotating_light",
-            },
-            method="POST",
+        try:
+            import ntfy_core_push
+        except ImportError:
+            if "/home/fred9303/.hermes/scripts" not in sys.path:
+                sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+            import ntfy_core_push
+        res = ntfy_core_push.push_notice(
+            "server_lock_guard", title.encode("ascii", "ignore").decode() or "N100 meta-loop alert", msg,
+            topic="n100-health", tags="rotating_light", priority="high", gap_min=0, again_hours=0,
+            force_push=True,
         )
-        urllib.request.urlopen(req, timeout=5).read()
-        return True
+        return bool(res.get("ok"))
     except Exception:
         return False
 

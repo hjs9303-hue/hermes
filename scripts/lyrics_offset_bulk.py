@@ -45,8 +45,8 @@ def now_s():
 
 def load_avg():
     try:
-        with open("/proc/loadavg", encoding="utf-8") as f:
-            return float(f.read().split()[1])  # 261224 GATEFIX: load5
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         return 0.0
 

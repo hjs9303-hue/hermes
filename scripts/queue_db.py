@@ -120,7 +120,13 @@ def _ensure(con):
             "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN "
             "('idx_tickets_status','idx_tickets_id','idx_events_kind_tid_detail')").fetchone()[0]
         if tbl == 4 and idx == 3:
-            return
+            if not _gen_idem_on():
+                return
+            try:  # 261227-03 QDB_GEN_IDEM_V1: events.generation 열이 있으면 평소처럼 즉시 반환
+                if "generation" in [r[1] for r in con.execute("PRAGMA table_info(events)")]:
+                    return
+            except Exception:
+                return
     except Exception:
         pass
     con.execute("""CREATE TABLE IF NOT EXISTS tickets(
@@ -141,6 +147,13 @@ def _ensure(con):
     # 261225-P1-QUEUE-TRANSITION-LOOP-FIX: transition 중복 검색용
     con.execute("CREATE INDEX IF NOT EXISTS idx_events_kind_tid_detail "
                 "ON events(kind,ticket_id,detail)")
+    # 261227-03 QDB_GEN_IDEM_V1: 이벤트 세대 열(기존 행은 ''). QDB_GEN_IDEM_V1=0 이면 열을 만들지 않는다.
+    if _gen_idem_on():
+        try:
+            if "generation" not in [r[1] for r in con.execute("PRAGMA table_info(events)")]:
+                con.execute("ALTER TABLE events ADD COLUMN generation TEXT DEFAULT ''")
+        except Exception:
+            pass
 
 
 def connect(db=DB_PATH):
@@ -283,11 +296,16 @@ def _is_ticket_file(p):
     return p.is_file() and ".bak" not in p.name and not p.name.startswith(".")
 
 
-def iter_tickets(root):
+def iter_tickets(root, only_folders=None):
     """폴더 정본 정의 한 곳: 대기·보류·제안함·취소는 맨 위 *.md,
-    완료는 하위폴더 포함, 진행중은 <담당>/*.md (_백업 폴더 제외)."""
+    완료는 하위폴더 포함, 진행중은 <담당>/*.md (_백업 폴더 제외).
+
+    261228 HOT_REPARSE_678: only_folders=(...) 를 주면 그 폴더만 순회한다(기본 None=전부, 옛 동작 그대로)."""
     root = Path(root)
+    _only = set(only_folders) if only_folders else None
     for folder in FOLDERS:
+        if _only is not None and folder not in _only:
+            continue
         d = root / folder
         if d.is_dir():
             if folder == "완료":
@@ -305,6 +323,8 @@ def iter_tickets(root):
                     continue
                 sub = p.parent.relative_to(d).as_posix()
                 yield folder, folder, "" if sub == "." else sub, p
+    if _only is not None and "진행중" not in _only:
+        return
     act = root / "진행중"
     if act.is_dir():
         for p in sorted(act.glob("*.md")):
@@ -525,9 +545,7 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
             if changed:
                 _ev_d = f"{len(rows)}건 적재 root={root} 유령아카이브={len(ghosts)}"
                 if not _event_idem_dup(con, "sync", "", _ev_d):
-                    con.execute(
-                        "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
-                        (time.time(), "sync", "", _ev_d))
+                    _insert_event(con, time.time(), "sync", "", _ev_d)
         try:
             _ad = autodep(root)
         except Exception:
@@ -544,12 +562,14 @@ def _trans_loop_fix_on():
     return os.environ.get("TRANS_LOOP_FIX_V1", "1") != "0"
 
 
-def _is_dup_transition(con, tid, detail, folder=""):
+def _is_dup_transition(con, tid, detail, folder="", generation=None):
     """이미 같은 전이가 기록돼 있으면 True.
     - 빈 ticket_id: 같은 detail 의 transition 이 한 번이라도 있으면 중복
     - ticket_id 있음: 이 티켓의 직전 transition 이 같은 detail 이거나,
       같은 id 가 이미 같은 폴더(상태)로 거울에 있으면 중복(중복 사본 파일이
       번갈아 mirror 되는 A/B 루프까지 차단)
+    - 261227-03 QDB_GEN_IDEM_V1=1: 세대(generation)가 다르면 다른 시도이므로
+      직전 detail·반복 횟수 비교는 '같은 세대' 이벤트끼리만 한다.
     """
     if not _trans_loop_fix_on():
         return False
@@ -559,11 +579,27 @@ def _is_dup_transition(con, tid, detail, folder=""):
             "SELECT 1 FROM events WHERE kind='transition' "
             "AND (ticket_id='' OR ticket_id IS NULL) AND detail=? LIMIT 1",
             (detail,)).fetchone() is not None
-    last = con.execute(
-        "SELECT detail FROM events WHERE kind='transition' AND ticket_id=? "
-        "ORDER BY seq DESC LIMIT 1", (tid,)).fetchone()
-    if last is not None and last[0] == detail:
-        return True
+    gen_on = _gen_idem_on()
+    g = str(generation or "") if gen_on else ""
+    if gen_on:
+        try:
+            last = con.execute(
+                "SELECT detail, COALESCE(generation,'') FROM events "
+                "WHERE kind='transition' AND ticket_id=? ORDER BY seq DESC LIMIT 1",
+                (tid,)).fetchone()
+        except sqlite3.OperationalError:  # generation 열 없음 → 예전 조회
+            gen_on = False
+            last = con.execute(
+                "SELECT detail FROM events WHERE kind='transition' AND ticket_id=? "
+                "ORDER BY seq DESC LIMIT 1", (tid,)).fetchone()
+        if last is not None and last[0] == detail and ((not gen_on) or str(last[1] or "") == g):
+            return True
+    else:
+        last = con.execute(
+            "SELECT detail FROM events WHERE kind='transition' AND ticket_id=? "
+            "ORDER BY seq DESC LIMIT 1", (tid,)).fetchone()
+        if last is not None and last[0] == detail:
+            return True
     if folder:
         row = con.execute(
             "SELECT 1 FROM tickets WHERE id=? AND folder=? LIMIT 1",
@@ -573,9 +609,15 @@ def _is_dup_transition(con, tid, detail, folder=""):
     # 같은 detail 이 이미 2번 이상 기록됐으면 A↔B 로 번갈아 되돌아오는 루프
     # (예: 같은 id 의 중복 사본이 취소/와 완료/에 동시에 있어 번갈아 mirror).
     # 정상적인 첫 전이·첫 반납은 기록되고, 3번째 반복부터 멈춘다.
-    cnt = con.execute(
-        "SELECT COUNT(*) FROM events WHERE kind='transition' "
-        "AND ticket_id=? AND detail=?", (tid, detail)).fetchone()[0]
+    if gen_on:
+        cnt = con.execute(
+            "SELECT COUNT(*) FROM events WHERE kind='transition' "
+            "AND ticket_id=? AND detail=? AND COALESCE(generation,'')=?",
+            (tid, detail, g)).fetchone()[0]
+    else:
+        cnt = con.execute(
+            "SELECT COUNT(*) FROM events WHERE kind='transition' "
+            "AND ticket_id=? AND detail=?", (tid, detail)).fetchone()[0]
     if cnt >= 2:
         return True
     return False
@@ -606,31 +648,81 @@ def _event_idem_on():
     return os.environ.get("EVENT_IDEM_V1", "1") != "0"
 
 
-def event_idem_key(ticket_id, stage, ts=None, bucket_sec=60):
-    """이벤트 멱등키 — (ticket_id, stage, minute_bucket)."""
+# 261227-03 QDB_GEN_IDEM_V1: 세대별 이벤트 멱등키.
+#   같은 티켓이라도 작업 세대(lease_token/attempt/generation 또는 claimed_by@claimed_at)가
+#   다르면 새 시도이므로, 같은 분 버킷의 같은 detail 이벤트라도 중복으로 버리지 않는다.
+#   1초 롤백: QDB_GEN_IDEM_V1=0 → 예전처럼 (kind,ticket_id,detail,분버킷)만 비교.
+def _gen_idem_on():
+    return os.environ.get("QDB_GEN_IDEM_V1", "1") != "0"
+
+
+def event_generation(meta, holder=""):
+    """티켓 머리말(meta)에서 작업 세대 표기를 뽑는다. 세대 신호가 없으면 ''. """
+    if isinstance(meta, dict):
+        for k in ("lease_token", "attempt", "generation", "gen"):
+            v = str(meta.get(k) or "").strip()
+            if v:
+                return k + ":" + v
+        cb = str(meta.get("claimed_by") or "").strip() or str(holder or "").strip()
+        ca = str(meta.get("claimed_at") or "").strip()
+        if cb or ca:
+            return "claim:%s@%s" % (cb, ca)
+    return ""
+
+
+def _insert_event(con, ts, kind, ticket_id, detail, generation=""):
+    """events 1건 적재. QDB_GEN_IDEM_V1=1 이면 generation 열과 함께, 열이 없으면 4열로 폴백."""
+    if _gen_idem_on():
+        try:
+            con.execute(
+                "INSERT INTO events(ts,kind,ticket_id,detail,generation) VALUES (?,?,?,?,?)",
+                (ts, kind, ticket_id, detail, str(generation or "")))
+            return True
+        except sqlite3.OperationalError:
+            pass
+    con.execute("INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
+                (ts, kind, ticket_id, detail))
+    return True
+
+
+def event_idem_key(ticket_id, stage, ts=None, bucket_sec=60, generation=None):
+    """이벤트 멱등키 — (ticket_id, stage, minute_bucket[, generation]).
+    QDB_GEN_IDEM_V1=1 이고 세대가 있으면 4번째 항목으로 세대를 붙여 다른 세대와 구분한다."""
     b = int(float(ts if ts is not None else time.time()) // bucket_sec)
-    return (str(ticket_id or "").strip(), str(stage or "").strip(), b)
+    key = (str(ticket_id or "").strip(), str(stage or "").strip(), b)
+    g = str(generation or "").strip()
+    if _gen_idem_on() and g:
+        return key + (g,)
+    return key
 
 
-def _event_idem_dup(con, kind, ticket_id, detail, ts=None, bucket_sec=60):
-    """같은 분 버킷에 같은 (kind, ticket_id, detail) 이벤트가 이미 있으면 True."""
+def _event_idem_dup(con, kind, ticket_id, detail, ts=None, bucket_sec=60, generation=None):
+    """같은 분 버킷에 같은 (kind, ticket_id, detail[, generation]) 이벤트가 이미 있으면 True.
+    QDB_GEN_IDEM_V1=1 이면 같은 세대의 이벤트끼리만 중복으로 본다(새 세대 유실 0)."""
     if not _event_idem_on():
         return False
     ts = float(ts if ts is not None else time.time())
     lo = (int(ts // bucket_sec)) * bucket_sec
     try:
-        row = con.execute(
-            "SELECT 1 FROM events WHERE kind=? AND ticket_id=? AND detail=? "
-            "AND ts>=? AND ts<? LIMIT 1",
-            (str(kind or ""), str(ticket_id or ""), str(detail or ""),
-             lo, lo + bucket_sec)).fetchone()
+        if _gen_idem_on():
+            row = con.execute(
+                "SELECT 1 FROM events WHERE kind=? AND ticket_id=? AND detail=? "
+                "AND ts>=? AND ts<? AND COALESCE(generation,'')=? LIMIT 1",
+                (str(kind or ""), str(ticket_id or ""), str(detail or ""),
+                 lo, lo + bucket_sec, str(generation or ""))).fetchone()
+        else:
+            row = con.execute(
+                "SELECT 1 FROM events WHERE kind=? AND ticket_id=? AND detail=? "
+                "AND ts>=? AND ts<? LIMIT 1",
+                (str(kind or ""), str(ticket_id or ""), str(detail or ""),
+                 lo, lo + bucket_sec)).fetchone()
         return row is not None
     except Exception:
         return False
 
 
 def selftest_event_idem():
-    """단위 체크: 같은 분 중복=True, 다음 분=False, 다른 티켓=False."""
+    """단위 체크: 같은 분 중복=True, 다음 분=False, 다른 티켓=False, 다른 세대=False."""
     import tempfile
     fd, sp = tempfile.mkstemp(suffix=".db")
     os.close(fd)
@@ -645,9 +737,25 @@ def selftest_event_idem():
         r2 = _event_idem_dup(con, "transition", "T1", "대기 → 진행중", t0 + 61)
         r3 = _event_idem_dup(con, "transition", "T2", "대기 → 진행중", t0 + 20)
         kb = event_idem_key("T1", "transition", t0)[2] == int(t0 // 60)
-        ok = (pre is False and r1 is True and r2 is False and r3 is False and kb)
+        # 261227-03 세대별: 같은 세대는 중복, 다른 세대(재선점 새 시도)는 중복 아님
+        g1_before = _event_idem_dup(con, "transition", "T9", "진행중 x", t0 + 1,
+                                    generation="claim:A@1")
+        _insert_event(con, t0 + 1, "transition", "T9", "진행중 x", "claim:A@1")
+        g1_same = _event_idem_dup(con, "transition", "T9", "진행중 x", t0 + 5,
+                                  generation="claim:A@1")
+        g2_new = _event_idem_dup(con, "transition", "T9", "진행중 x", t0 + 10,
+                                 generation="claim:B@2")
+        kg = event_idem_key("T9", "transition", t0, generation="claim:B@2")
+        if _gen_idem_on():
+            gen_ok = (g1_before is False and g1_same is True and g2_new is False and len(kg) == 4)
+        else:
+            # 롤백 모드: 세대를 무시하고 같은 분이면 중복으로 본다(예전 동작)
+            gen_ok = (g1_before is False and g1_same is True and g2_new is True and len(kg) == 3)
+        ok = (pre is False and r1 is True and r2 is False and r3 is False and kb and gen_ok)
         print(json.dumps({"same_minute_dup": r1, "next_minute": r2,
-                          "other_ticket": r3, "key_bucket_ok": kb, "ok": ok},
+                          "other_ticket": r3, "key_bucket_ok": kb,
+                          "gen_same_dup": g1_same, "gen_new_kept": g2_new is False,
+                          "gen_ok": gen_ok, "ok": ok},
                          ensure_ascii=False))
         return ok
     finally:
@@ -680,9 +788,10 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
             same = bool(cur) and tuple(cur) == (new[0], new[1], new[2], new[3],
                                                 new[4], new[5], new[7])
             detail = f"{folder} {rel}"
+            gen = event_generation(meta, holder) if _gen_idem_on() else ""
             dup_evt = False
             if not same:
-                dup_evt = _is_dup_transition(con, new[1], detail, folder)
+                dup_evt = _is_dup_transition(con, new[1], detail, folder, generation=gen)
             with con:
                 con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
                 if tid:
@@ -693,17 +802,22 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                     new)
                 if not same and not dup_evt:
                     # 직전 이벤트와 같은 내용·2초 이내면 중복으로 보고 남기지 않는다
-                    last = con.execute(
-                        "SELECT ts,kind,ticket_id,detail FROM events "
-                        "ORDER BY seq DESC LIMIT 1").fetchone()
+                    if _gen_idem_on():
+                        last = con.execute(
+                            "SELECT ts,kind,ticket_id,detail,COALESCE(generation,'') FROM events "
+                            "ORDER BY seq DESC LIMIT 1").fetchone()
+                        _last_same_gen = bool(last) and str(last[4] or "") == gen
+                    else:
+                        last = con.execute(
+                            "SELECT ts,kind,ticket_id,detail FROM events "
+                            "ORDER BY seq DESC LIMIT 1").fetchone()
+                        _last_same_gen = True
                     if not (last and last[1] == "transition"
                             and last[2] == new[1] and last[3] == detail
+                            and _last_same_gen
                             and time.time() - float(last[0] or 0) <= 2
-                            and not _event_idem_dup(con, "transition", new[1], detail)):
-                        con.execute(
-                            "INSERT INTO events(ts,kind,ticket_id,detail) "
-                            "VALUES (?,?,?,?)",
-                            (time.time(), "transition", new[1], detail))
+                            and not _event_idem_dup(con, "transition", new[1], detail, generation=gen)):
+                        _insert_event(con, time.time(), "transition", new[1], detail, gen)
         finally:
             con.close()
         return True
@@ -732,9 +846,7 @@ def remove(rel_path, db=DB_PATH):
                             (time.time(), cur[0], cur[1], cur[2], cur[3]))
                 con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
                 if not _seen_transition(con, cur[1], detail) and not _event_idem_dup(con, "transition", cur[1], detail):
-                    con.execute(
-                        "INSERT INTO events(ts,kind,ticket_id,detail) VALUES (?,?,?,?)",
-                        (time.time(), "transition", cur[1], detail))
+                    _insert_event(con, time.time(), "transition", cur[1], detail)
             return True
         finally:
             con.close()
@@ -783,16 +895,57 @@ def folder_rows(root=DEFAULT_ROOT):
     return rows
 
 
+# 261228 QDB_ROWS_FAST_V1(=0 롤백): db_rows 결과를 (db·WAL mtime_ns/size/ino) 서명으로 캐시.
+#   - 서명이 그대로면 3,930행 재조회(매회 tickets 294쪽 스캔 ~27ms CPU) 생략, 새 dict 사본 반환.
+#   - 서명이 바뀌면(다른 프로세스 commit → -wal 크기/mtime 변경 포함) 원본 그대로 재조회.
+#   - 반환형·값은 OFF(QDB_ROWS_FAST_V1=0)와 100% 동일: {filename: {7개 컬럼}} 새 dict.
+_QDB_ROWS_CACHE = (None, None)  # (cache_key, rows) — 한 번에 바꿔 끼우는 튜플
+
+
+def _rows_fast_on():
+    return os.environ.get("QDB_ROWS_FAST_V1", "1") != "0"
+
+
+def _rows_cache_key(db):
+    key = [str(db)]
+    for p in (str(db), str(db) + "-wal"):
+        try:
+            st = os.stat(p)
+            key.append((st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        except OSError:
+            key.append(None)
+    return tuple(key)
+
+
 def db_rows(db=DB_PATH):
+    global _QDB_ROWS_CACHE
     if not Path(db).exists() or Path(db).stat().st_size == 0:
         raise FileNotFoundError(f"queue.db 없음: {db}")
+    fast = _rows_fast_on()
+    if fast:
+        ck = _rows_cache_key(db)
+        ckey, cached = _QDB_ROWS_CACHE
+        if ckey == ck and cached is not None:
+            return {k: dict(v) for k, v in cached.items()}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
-    con.row_factory = sqlite3.Row
     try:
-        return {r["filename"]: dict(r) for r in con.execute(
-            "SELECT filename,id,folder,status,owner,claimed_by,title FROM tickets")}
+        if fast:
+            rows = {}
+            for r in con.execute(
+                    "SELECT filename,id,folder,status,owner,claimed_by,title FROM tickets"):
+                rows[r[0]] = {"filename": r[0], "id": r[1], "folder": r[2],
+                              "status": r[3], "owner": r[4], "claimed_by": r[5],
+                              "title": r[6]}
+        else:
+            con.row_factory = sqlite3.Row
+            rows = {r["filename"]: dict(r) for r in con.execute(
+                "SELECT filename,id,folder,status,owner,claimed_by,title FROM tickets")}
     finally:
         con.close()
+    if fast:
+        _QDB_ROWS_CACHE = (ck, rows)
+        return {k: dict(v) for k, v in rows.items()}
+    return rows
 
 
 def check(root=DEFAULT_ROOT, db=DB_PATH, limit=20):
@@ -859,8 +1012,14 @@ def _rel_folder_holder(rel):
     return folder, holder
 
 
+def _gen_guard_on():
+    """261227-10 QDB_GEN_GUARD_V1(=0 롤백): guard 복구 대상 세대/시각 비교."""
+    return os.environ.get("QDB_GEN_GUARD_V1", "1") != "0"
+
+
 def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
     root, db = Path(root), Path(db)
+    scan_ts = time.time()
     before = check(root, db, limit=100000)
     # 2026-12-22 A담당 판정 정상화: check 는 폴더 스캔→DB 스캔 비원자라
     # 정상 선점/전이(관문 거울까지 수 ms~수 초)와 신규 생성, 감시자(1~2초)
@@ -871,6 +1030,7 @@ def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
     settled = before
     if before["mismatch_count"]:
         time.sleep(GUARD_SETTLE_SEC)
+        scan_ts = time.time()
         settled = check(root, db, limit=100000)
     raw_keys = _mismatch_keys(before)
     settled_keys = raw_keys & _mismatch_keys(settled)
@@ -888,33 +1048,49 @@ def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
     bypass_pairs = [{"from": extra_by_name[rel.rsplit("/", 1)[-1]][0], "to": rel}
                     for rel in missing
                     if rel.rsplit("/", 1)[-1] in extra_by_name]
-    fixed = {"mirrored": 0, "removed": 0, "skipped_recent": 0}
+    fixed = {"mirrored": 0, "removed": 0, "skipped_recent": 0, "skipped_newer": 0}
     if not dry_run and before["mismatch_count"]:
         now = time.time()
+        gen_guard = _gen_guard_on()
         # 유령 행 중 방금 갱신된 것은 전이 진행 중일 수 있어 다음 회차로 미룬다
         recent_extra = set()
+        db_upd = {}
         try:
             con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
             recent_extra = {r[0] for r in con.execute(
                 "SELECT filename FROM tickets WHERE updated_at>=?",
                 (now - GUARD_RECENT_SEC,))}
+            if gen_guard:
+                db_upd = {r[0]: float(r[1] or 0) for r in con.execute(
+                    "SELECT filename, updated_at FROM tickets")}
             con.close()
         except Exception as _io_exc:
             print(f"[io_warn] {_io_exc}", file=sys.stderr)
         for rel in missing + changed:
             fp = root / rel
             try:
-                if now - fp.stat().st_mtime < 2.0:
+                f_mtime = fp.stat().st_mtime
+                if now - f_mtime < 2.0:
                     fixed["skipped_recent"] += 1
                     continue
             except Exception:
                 continue
+            if gen_guard:
+                # 261227-10: 스캔보다 나중에 갱신된 거울 세대나, 파일보다 새 최근 거울은
+                # 오래된 스냅샷이므로 덮지 않는다(다음 회차에 다시 대조).
+                u = db_upd.get(rel, 0.0)
+                if u >= scan_ts or (u > f_mtime and now - u < GUARD_RECENT_SEC):
+                    fixed["skipped_newer"] += 1
+                    continue
             folder, holder = _rel_folder_holder(rel)
             if mirror(rel, parse_meta(fp), folder=folder, holder=holder, db=db):
                 fixed["mirrored"] += 1
         for rel in extra:
             if rel in recent_extra:
                 fixed["skipped_recent"] += 1
+                continue
+            if gen_guard and db_upd.get(rel, 0.0) >= scan_ts:
+                fixed["skipped_newer"] += 1
                 continue
             if remove(rel, db=db):
                 fixed["removed"] += 1
@@ -942,7 +1118,11 @@ def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
            "after": after["mismatch_count"],
            "missing": len(missing), "extra": len(extra),
            "changed": len(changed), "bypass_pairs": len(bypass_pairs),
+           # 261224-FOLDERVIEW1: streak 리셋 때 어느 티켓이 왜 어긋났는지 이력에 남긴다(원인 귀속용, 추가 필드).
+           "missing_sample": list(missing[:5]), "extra_sample": list(extra[:5]),
+           "changed_sample": list(changed[:5]),
            "bypass_sample": bypass_pairs[:5], "fixed": fixed,
+           "gen_guard": _gen_guard_on(),
            "zero_streak": streak,
            # 2분 간격 settled_before==0 연속 30회=1시간이면 폴더 보기 전환 검토 가능
            "folder_view_ready": streak >= 30, "dry_run": dry_run}

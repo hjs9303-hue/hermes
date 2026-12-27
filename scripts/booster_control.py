@@ -13,6 +13,10 @@
 - 1인 최대 5슬롯(본체 1 + 사이드 4), 전체 사이드 최대 20 — 하드 상한.
 - load_gate 가 차단(load>=6.5 또는 D>=3) 중이면 실제 유효 상한은 1로 내려간다(확장 보류).
 - 부스터 OFF/차단이면 유효 상한 1 — 1인 1티켓 복귀.
+- 261227 fail-closed(BOOSTER_FAIL_CLOSED_V1, 기본 1): 부하·PSI·밴드(load_state.json) 조회 예외는
+  UNKNOWN → 추가 부스터 슬롯만 HOLD(기본 1슬롯 유지). manual 모드도 밴드 상한을 통과한다.
+  BOOSTER_3SLOT_V1=0 은 제한 해제가 아니라 "추가 슬롯 0, 기본 1슬롯만 허용"(안전 OFF)이다.
+  롤백: BOOSTER_FAIL_CLOSED_V1=0 → 예전 fail-open 동작.
 - 261220 조건부 자동 부스터(auto_tick):
   ON  = load_gate 통과 & load1<=2.0 & d_state<=1 & 비겹침 실행가능 대기 그룹>=20 → 전체:2
   OFF = 그룹<=10(히스테리시스) 또는 load1>=3.5 또는 d_state>=2 또는 load_gate 차단 → 전체:1
@@ -30,11 +34,21 @@ WINDOW = "21:00-24:00"
 MAX_PER_WORKER = 5          # 1인 하드 상한(본체+사이드) — 2026-12-24 지우님 지시 5병렬
 MAX_TOTAL_SIDES = 20        # 키링1~5 전체 사이드 상한(각 4개 × 5)
 BASES = ["keyring", "keyring_2", "keyring_3", "keyring_4", "keyring_5"]
-# 261221-N100-SVC-BOOSTER: 3슬롯 밴드 감속 + 45초 시차 (0 이면 즉시 OFF)
+# 261221-N100-SVC-BOOSTER: 3슬롯 밴드 감속 + 45초 시차.
+# 261227: BOOSTER_3SLOT_V1=0 은 "제한 해제"가 아니라 안전 OFF — 추가 슬롯 0, 기본 1슬롯만 허용.
 BOOSTER_3SLOT_V1 = int(os.environ.get("BOOSTER_3SLOT_V1", "1") or 1)
 STAGGER_SEC = 45
 BAND_SLOTS = {"NORMAL": 5, "HIGH": 3, "SURGE": 1, "NIGHT_IO": 2}
 STAGGER_FILE = pathlib.Path(os.path.expanduser("~/.hermes/state/booster_stagger.json"))
+STAGGER_LOCK = STAGGER_FILE.with_name(STAGGER_FILE.name + ".lock")
+# 261227 fail-closed: 부하/PSI 조회 실패 → UNKNOWN → 추가 슬롯만 HOLD(기본 1슬롯 유지).
+GATE_UNKNOWN = "UNKNOWN"
+SLOT_HOLD = "HOLD"
+
+
+def fail_closed_enabled():
+    """부하·PSI·밴드 조회 예외를 UNKNOWN/HOLD로 막을지. BOOSTER_FAIL_CLOSED_V1=0 이면 롤백(fail-open)."""
+    return str(os.environ.get("BOOSTER_FAIL_CLOSED_V1", "1")).strip() != "0"
 # 261220 조건부 자동 부스터 문턱값
 AUTO_ON_GROUPS = 20
 AUTO_OFF_GROUPS = 10
@@ -193,53 +207,123 @@ def free_slot_name(who):
 
 
 def _load_gate_allowed(who=None):
+    """(allowed, gate_dict).
+    261227 fail-closed: load_gate/임계값 조회 예외는 UNKNOWN → False(추가 슬롯 HOLD, 기본 1슬롯 유지).
+    BOOSTER_FAIL_CLOSED_V1=0 이면 예전처럼 예외 시 True로 통과(롤백)."""
     try:
         sys.path.insert(0, "/home/fred9303/.hermes/scripts")
         if who:
             try:
                 import load_thresholds as _lt
                 if _lt.is_exempt_worker(who):
-                    return True, {"exempt": True, "worker": who}
+                    return True, {"exempt": True, "worker": who, "allowed": True, "state": "KNOWN"}
             except Exception:
                 pass
         import load_gate as _lg
         g = _lg.check(persist=False)
-        return bool(g.get("allowed", True)), g
-    except Exception:
+        if not isinstance(g, dict) or "allowed" not in g:
+            raise ValueError("load_gate 응답에 allowed 없음")
+        return bool(g.get("allowed")), g
+    except Exception as _fc_exc:
+        if fail_closed_enabled():
+            return False, {"allowed": False, "blocked": True, "state": GATE_UNKNOWN,
+                           "reason": "UNKNOWN:load_gate 조회 실패(%s)" % type(_fc_exc).__name__}
         return True, {}
 
 
+def _unknown_info(reason):
+    return {"allowed": False, "load1": None, "d_state": None, "state": GATE_UNKNOWN,
+            "additional_slots": SLOT_HOLD, "band": GATE_UNKNOWN, "band_cap": 1,
+            "band_state": GATE_UNKNOWN, "reason": str(reason or "UNKNOWN:부하 조회 실패")}
+
+
+def band_info():
+    """load_state.json 밴드 스냅샷 {band, cap, state, hold, reason}.
+    - BOOSTER_3SLOT_V1=0: 안전 OFF — 추가 슬롯 0, 기본 1슬롯 고정(cap=1).
+    - fail-closed: 파일 조회 예외·미상 밴드 → UNKNOWN, 추가 슬롯 HOLD(cap=1).
+    - BOOSTER_FAIL_CLOSED_V1=0: 예전처럼 예외 시 NORMAL 취급."""
+    if not BOOSTER_3SLOT_V1:
+        return {"band": "OFF", "cap": 1, "state": "KNOWN", "hold": True,
+                "reason": "BOOSTER_3SLOT_V1=0: 추가 슬롯 0(기본 1슬롯 고정)"}
+    try:
+        d = json.loads(pathlib.Path(os.path.expanduser("~/.hermes/state/load_state.json")).read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            raise ValueError("load_state 형식 오류")
+        band = str(d.get("band") or "").strip().upper()
+        if band not in BAND_SLOTS:
+            raise ValueError("unknown band %r" % band)
+    except Exception as _band_exc:
+        if fail_closed_enabled():
+            return {"band": GATE_UNKNOWN, "cap": 1, "state": GATE_UNKNOWN, "hold": True,
+                    "reason": "UNKNOWN:load_state 조회 실패(%s)" % type(_band_exc).__name__}
+        band = "NORMAL"
+    cap = max(1, min(MAX_PER_WORKER, int(BAND_SLOTS.get(band, 3))))
+    return {"band": band, "cap": cap, "state": "KNOWN", "hold": cap <= 1, "reason": ""}
+
+
+def band_slot_cap():
+    """load_state.json 밴드에 따른 지금 가동 가능 슬롯 상한(1~5). 실패 시 fail-closed → 1."""
+    return int(band_info()["cap"])
+
+
 def _load_info():
-    """현재 부하·게이트 실측값(load1, d_state, allowed)."""
+    """현재 부하·게이트 실측값(load1, d_state, allowed, state).
+    fail-closed: 조회 예외 → state=UNKNOWN, allowed=False, load1/d_state=None (추가 슬롯 HOLD)."""
     allowed, g = _load_gate_allowed()
     g = g if isinstance(g, dict) else {}
+    if fail_closed_enabled() and str(g.get("state") or "").upper() == GATE_UNKNOWN:
+        return _unknown_info(g.get("reason"))
+    bi = band_info()
+    if fail_closed_enabled() and bi.get("state") == GATE_UNKNOWN:
+        return _unknown_info(bi.get("reason"))
     load1 = g.get("load1")
     if load1 is None:
         try:
-            load1 = float(os.getloadavg()[1])  # 261224 GATEFIX: load5
-        except Exception:
+            import load_gate as _lg_bc
+            _r = _lg_bc.check(persist=False)  # 261227 load_gate 정본
+            load1 = float(_r.get("load1"))
+        except Exception as _e1:
+            if fail_closed_enabled():
+                return _unknown_info("UNKNOWN:부하 조회 실패(%s)" % type(_e1).__name__)
             load1 = 0.0
     d_state = g.get("d_state")
     if d_state is None:
         try:
             import load_gate as _lg
             d_state = _lg.d_state_count()
-        except Exception:
+        except Exception as _e2:
+            if fail_closed_enabled():
+                out = _unknown_info("UNKNOWN:d_state 조회 실패(%s)" % type(_e2).__name__)
+                if load1 is not None:
+                    try:
+                        out["load1"] = round(float(load1), 2)
+                    except Exception:
+                        pass
+                return out
             d_state = 0
-    return {"allowed": bool(allowed), "load1": round(float(load1), 2),
-            "d_state": int(d_state), "reason": str(g.get("reason") or "")}
-
-
-def band_slot_cap():
-    """load_state.json 밴드에 따른 지금 가동 가능 슬롯 수 (NORMAL 3 / HIGH 2 / SURGE 1)."""
-    if not BOOSTER_3SLOT_V1:
-        return MAX_PER_WORKER
+    if fail_closed_enabled() and (load1 is None or d_state is None):
+        return _unknown_info("UNKNOWN:부하 값 없음")
     try:
-        d = json.loads(pathlib.Path(os.path.expanduser("~/.hermes/state/load_state.json")).read_text(encoding="utf-8"))
-        band = str(d.get("band") or "NORMAL").upper()
+        l1 = round(float(load1), 2)
+        ds = int(d_state)
+    except Exception as _e3:
+        if fail_closed_enabled():
+            return _unknown_info("UNKNOWN:부하 값 형식 오류(%s)" % type(_e3).__name__)
+        l1, ds = 0.0, 0
+    return {"allowed": bool(allowed), "load1": l1, "d_state": ds,
+            "state": "KNOWN", "additional_slots": "OPEN" if allowed else SLOT_HOLD,
+            "band": bi.get("band"), "band_cap": bi.get("cap"), "band_state": bi.get("state"),
+            "reason": str(g.get("reason") or "")}
+
+
+def _read_stagger():
+    """booster_stagger.json 읽기 — 동시 쓰기로 깨진 파일이어도 첫 JSON 객체만 안전하게 읽는다."""
+    try:
+        raw = STAGGER_FILE.read_text(encoding="utf-8").lstrip()
+        d, _ = json.JSONDecoder().raw_decode(raw)
+        return d if isinstance(d, dict) else {}
     except Exception:
-        band = "NORMAL"
-    return max(1, min(MAX_PER_WORKER, int(BAND_SLOTS.get(band, 3))))
+        return {}
 
 
 def stagger_delay(who, now_ts=None):
@@ -249,11 +333,11 @@ def stagger_delay(who, now_ts=None):
     base, _ = _split(who)
     if not base:
         return 0
+    d = _read_stagger()
     try:
-        d = json.loads(STAGGER_FILE.read_text(encoding="utf-8")) if STAGGER_FILE.exists() else {}
+        last = float(d.get(base) or 0)
     except Exception:
-        d = {}
-    last = float(d.get(base) or 0)
+        last = 0.0
     t = time.time() if now_ts is None else now_ts
     if last and (t - last) < STAGGER_SEC:
         return int(STAGGER_SEC - (t - last)) + 1
@@ -261,21 +345,37 @@ def stagger_delay(who, now_ts=None):
 
 
 def stagger_mark(who, now_ts=None):
+    """stagger 기록 — flock + 원자 교체(tmp→os.replace)로 동시 쓰기 깨짐을 막는다."""
     base, _ = _split(who)
     if not base:
         return
     try:
-        d = json.loads(STAGGER_FILE.read_text(encoding="utf-8")) if STAGGER_FILE.exists() else {}
-        d[base] = time.time() if now_ts is None else now_ts
+        import fcntl
         STAGGER_FILE.parent.mkdir(parents=True, exist_ok=True)
-        STAGGER_FILE.write_text(json.dumps(d), encoding="utf-8")
+        with open(STAGGER_LOCK, "a+") as _lf:
+            try:
+                fcntl.flock(_lf.fileno(), fcntl.LOCK_EX)
+            except Exception:
+                pass
+            d = _read_stagger()
+            d[base] = time.time() if now_ts is None else now_ts
+            tmp = "%s.tmp.%d" % (STAGGER_FILE, os.getpid())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            os.replace(tmp, STAGGER_FILE)
+            try:
+                fcntl.flock(_lf.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
     except Exception:
         pass
 
 
 def effective_slot_limit(who=None, force=None):
     """지금 이 일꾼의 실제 병렬 슬롯 상한(1~5).
-    부스터 OFF · 키링 가족 아님 · load_gate 차단 → 1."""
+    부스터 OFF · 키링 가족 아님 · load_gate 차단/UNKNOWN → 1(기본 1슬롯 유지).
+    manual/auto 모두 밴드 상한(band_slot_cap)을 통과한다.
+    BOOSTER_3SLOT_V1=0(안전 OFF)·UNKNOWN은 추가 슬롯 0(HOLD) → 1."""
     s = load()
     if who is None:
         base = None
@@ -285,19 +385,21 @@ def effective_slot_limit(who=None, force=None):
             return 1
     if not s.get("on"):
         return 1
-    allowed = True
     if force is None:
         allowed, _g = _load_gate_allowed(base)
+        if fail_closed_enabled() and isinstance(_g, dict) and str(_g.get("state") or "").upper() == GATE_UNKNOWN:
+            allowed = False
     else:
         allowed = bool(force)
     if not allowed:
         return 1
     if base is None:
-        return max([1] + [int(v) for v in s["limits"].values()])
-    lim = max(1, min(MAX_PER_WORKER, int(s.get("limits", {}).get(base, 1))))
-    if BOOSTER_3SLOT_V1 and str(s.get("mode") or "").lower() != "manual":
-        lim = min(lim, band_slot_cap())
-    return lim
+        lim = max([1] + [int(v) for v in s["limits"].values()])
+    else:
+        lim = max(1, min(MAX_PER_WORKER, int(s.get("limits", {}).get(base, 1))))
+    # 261227: manual 이어도 밴드 상한 통과. UNKNOWN·안전 OFF(BOOSTER_3SLOT_V1=0)는 cap=1 → HOLD.
+    lim = min(lim, band_slot_cap())
+    return max(1, lim)
 
 
 def set_limits(targets, slots, by="", note="", mode="manual", manual_off=False, until_ts=None):
@@ -388,10 +490,17 @@ def apply_message(text, by=""):
     rest = (m.group(2) or "").strip()
     if cmd == "상태":
         s = load()
+        eff = {b: effective_slot_limit(b) for b in BASES}
+        allowed, g = _load_gate_allowed()
+        bi = band_info()
+        unk = (str((g or {}).get("state") or "").upper() == GATE_UNKNOWN
+               or bi.get("state") == GATE_UNKNOWN) if fail_closed_enabled() else False
         return {"ok": True, "action": "status", "on": s["on"], "limits": s["limits"],
-                "effective": {b: effective_slot_limit(b) for b in BASES},
-                "load_gate_allowed": _load_gate_allowed()[0],
-                "targets": [], "detail": _status_line(s)}
+                "effective": eff, "load_gate_allowed": bool(allowed),
+                "state": GATE_UNKNOWN if unk else "KNOWN",
+                "band": bi.get("band"), "band_cap": bi.get("cap"),
+                "additional_slots": "OPEN" if max(eff.values()) > 1 else SLOT_HOLD,
+                "targets": [], "detail": _status_line(s, eff)}
     if cmd == "종료":
         tgs = _parse_targets(rest.split()[0] if rest else "전체")
         if not tgs:
@@ -419,13 +528,28 @@ def apply_message(text, by=""):
     return res
 
 
-def _status_line(s):
-    eff = {b: effective_slot_limit(b) for b in BASES}
-    lg = _load_gate_allowed()[0]
-    return "부스터 %s | 설정 %s | 유효(load_gate %s) %s" % (
+def _status_line(s, eff=None):
+    if eff is None:
+        eff = {b: effective_slot_limit(b) for b in BASES}
+    allowed, g = _load_gate_allowed()
+    bi = band_info()
+    gstate = str((g or {}).get("state") or "").upper() if isinstance(g, dict) else ""
+    if allowed:
+        gate_txt = "통과"
+    elif fail_closed_enabled() and (gstate == GATE_UNKNOWN or bi.get("state") == GATE_UNKNOWN):
+        gate_txt = "UNKNOWN→HOLD"
+    else:
+        gate_txt = "차단→1"
+    if fail_closed_enabled() and bi.get("state") == GATE_UNKNOWN:
+        band_txt = "UNKNOWN/HOLD"
+    elif not BOOSTER_3SLOT_V1:
+        band_txt = "OFF(1슬롯)"
+    else:
+        band_txt = "%s(cap=%s)" % (bi.get("band") or "?", bi.get("cap"))
+    return "부스터 %s | 설정 %s | 유효(load_gate %s, band %s) %s" % (
         "켬" if s["on"] else "끔",
         " ".join("%s=%d" % (b, s["limits"][b]) for b in BASES),
-        "통과" if lg else "차단→1",
+        gate_txt, band_txt,
         " ".join("%s=%d" % (b, eff[b]) for b in BASES))
 
 
@@ -439,6 +563,140 @@ def _bus_info(msg):
         return bool(r and r.get("ok"))
     except Exception:
         return False
+
+
+# 261227 BOOSTER_FAST_GROUP_V1: 대기 티켓 파싱 (mtime_ns,size) 영속 캐시 + 파일→티켓 역색인으로
+# count_executable_groups 의 O(n²) _clash_files 전수 루프를 후보 쌍만 검사하도록 줄인다.
+# BOOSTER_FAST_GROUP_V1=0 이면 예전 경로(매번 전체 파싱 + 전 쌍 _clash_files)로 롤백.
+GROUP_CACHE_FILE = pathlib.Path(os.environ.get("BOOSTER_GROUP_CACHE_FILE")
+                                or os.path.expanduser("~/.hermes/state/booster_groups_cache_v1.json"))
+
+
+def _fast_group_enabled():
+    return str(os.environ.get("BOOSTER_FAST_GROUP_V1", "1")).strip() != "0"
+
+
+def _group_cache_load(path):
+    """영속 파싱 캐시 읽기. 형식이 깨졌거나 없으면 None(이번 회차는 새로 만든다)."""
+    try:
+        d = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("roots"), dict):
+            return d
+    except Exception:
+        pass
+    return None
+
+
+def _group_cache_save(path, cache):
+    try:
+        p = pathlib.Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = "%s.tmp.%d" % (p, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, p)
+        return True
+    except Exception:
+        return False
+
+
+def _parse_cached_fast(qb, p, root_key, cache):
+    """qb.parse(p) 결과를 (path, mtime_ns, size) 서명으로 캐시한다. 바뀐 파일만 다시 읽는다.
+    qb.parse 의 프로세스 내 _PARSE_CACHE 와 같은 무효화 규칙(mtime_ns, size)."""
+    roots = cache.setdefault("roots", {})
+    rmap = roots.get(root_key)
+    if not isinstance(rmap, dict):
+        rmap = {}
+        roots[root_key] = rmap
+    key = str(p)
+    try:
+        st = os.stat(key)
+        sig_m, sig_s = int(st.st_mtime_ns), int(st.st_size)
+    except Exception:
+        meta, body = qb.parse(p)
+        return meta, body, False
+    hit = rmap.get(key)
+    if isinstance(hit, list) and len(hit) == 4 and hit[0] == sig_m and hit[1] == sig_s:
+        meta, body = hit[2], hit[3]
+        # 같은 회차에 _claim_gate_block·core_file_queue 가 부르는 qb.parse 도 파일을 다시 읽지 않게
+        # 프로세스 내 _PARSE_CACHE 에 같은 서명으로 채워 둔다(서명이 다르면 qb.parse 가 알아서 재읽기).
+        try:
+            pc = getattr(qb, "_PARSE_CACHE", None)
+            if isinstance(pc, dict):
+                pc[key] = ((sig_m, sig_s), meta, body)
+        except Exception:
+            pass
+        return meta, body, False
+    meta, body = qb.parse(p)
+    rmap[key] = [sig_m, sig_s, meta, body]
+    return meta, body, True
+
+
+def _fast_clash_candidates(qb, items):
+    """겹칠 수 있는 쌍 (i,j)(i<j) 만 뽑는다 — qb._clash_files/_same_file 판정을 하나도 놓치지
+    않는 후보 상위집합. 파일→티켓 역색인 키:
+      N: 정규화 경로(_norm_file) / B: basename / P: 디렉터리 포함관계 / M: music 특례.
+    실제 겹침 여부는 호출부가 후보 쌍에 한해 qb._clash_files 로 그대로 판정한다."""
+    tcache = {}
+    info_by_item = []
+    dir_paths = set()
+    for _tid, fs in items:
+        lst = []
+        for t in sorted(fs):
+            ci = tcache.get(t)
+            if ci is None:
+                s = t
+                try:
+                    nf = qb._norm_file(s) or ""
+                except Exception:
+                    nf = ""
+                try:
+                    dl = bool(nf) and bool(qb._is_dir_like(s, nf))
+                except Exception:
+                    dl = False
+                try:
+                    nfs = s.replace("\\", "/")
+                    hot = bool(nfs == "music.html" or nfs.endswith("/music.html")
+                               or qb._is_music_mod(nfs) or qb._same_file(s, "music.html"))
+                except Exception:
+                    hot = False
+                ci = (nf, (nf.rsplit("/", 1)[-1] if nf else ""), dl, hot)
+                tcache[t] = ci
+                if dl:
+                    dir_paths.add(nf)
+            lst.append(ci)
+        info_by_item.append(lst)
+    owners = {}
+    pairs = set()
+
+    def _add(k, i):
+        prev = owners.get(k)
+        if prev is None:
+            owners[k] = {i}
+        else:
+            for q in prev:
+                if q != i:
+                    pairs.add((q, i) if q < i else (i, q))
+            prev.add(i)
+
+    for i, lst in enumerate(info_by_item):
+        if not lst:
+            continue
+        keys = set()
+        for nf, base, dl, hot in lst:
+            if nf:
+                keys.add("N\x00" + nf)
+                keys.add("B\x00" + base)
+                if dl:
+                    keys.add("P\x00" + nf)
+                for dp in dir_paths:
+                    if nf == dp or nf.startswith(dp.rstrip("/") + "/"):
+                        keys.add("P\x00" + dp)
+            if hot:
+                keys.add("M\x00HOT")
+        for k in keys:
+            _add(k, i)
+    return sorted(pairs)
 
 
 def count_executable_groups(queue_root=None, now_ts=None):
@@ -458,14 +716,44 @@ def count_executable_groups(queue_root=None, now_ts=None):
     wait_dir = root / "대기"
     if not wait_dir.is_dir():
         return {"waiting": 0, "claimable": 0, "groups": 0}
+    fast = _fast_group_enabled()
+    cache = _group_cache_load(GROUP_CACHE_FILE) if fast else None
+    dirty = cache is None
+    if cache is None:
+        cache = {"v": 1, "roots": {}}
+    wait_paths = []
     waiting = 0
     items = []
-    for p in sorted(wait_dir.glob("*.md")):
+    parsed = {}
+    all_md = sorted(wait_dir.glob("*.md"))
+    if fast and cache is not None:
+        # 먼저 대기 티켓을 전부 읽어(캐시 히트면 안 읽음) qb._PARSE_CACHE 를 채워 둔다.
+        # 그러면 아래 _claim_gate_block 안의 core_file_queue.scan 이 부르는 qb.parse 도 파일을 다시 안 읽는다.
+        for _p in all_md:
+            if ".bak" in _p.name or _p.name.startswith("."):
+                continue
+            wait_paths.append(str(_p))
+            waiting += 1
+            try:
+                _m, _b, _chg = _parse_cached_fast(qb, _p, str(root), cache)
+                if _chg:
+                    dirty = True
+                parsed[str(_p)] = (_m, _b)
+            except Exception:
+                continue
+    for p in all_md:
         if ".bak" in p.name or p.name.startswith("."):
             continue
-        waiting += 1
+        if not (fast and cache is not None):
+            wait_paths.append(str(p))
+            waiting += 1
         try:
-            m, body = qb.parse(p)
+            if fast and cache is not None:
+                if str(p) not in parsed:
+                    continue
+                m, body = parsed[str(p)]
+            else:
+                m, body = qb.parse(p)
             if qb._claim_gate_block(m, str(root), body):
                 continue
             files = qb._ticket_files(m, body)
@@ -491,11 +779,45 @@ def count_executable_groups(queue_root=None, now_ts=None):
         if ra != rb:
             parent[rb] = ra
 
-    for i in range(n):
-        if not items[i][1]:
-            continue
-        for j in range(i + 1, n):
-            if not items[j][1] or find(i) == find(j):
+    cand = None
+    if fast and cache is not None:
+        try:
+            cand = _fast_clash_candidates(qb, items)
+        except Exception:
+            cand = None
+        # 캐시 정리: 이 root 의 지금 대기 파일만 남긴다.
+        try:
+            rmap = cache.get("roots", {}).get(str(root))
+            if isinstance(rmap, dict):
+                keep = set(wait_paths)
+                gone = [k for k in rmap if k not in keep]
+                for k in gone:
+                    del rmap[k]
+                if gone:
+                    dirty = True
+            if dirty:
+                _group_cache_save(GROUP_CACHE_FILE, cache)
+        except Exception:
+            pass
+    if cand is None:
+        # 옛 경로(롤백·후보 생성 실패 시): 전 쌍 검사.
+        for i in range(n):
+            if not items[i][1]:
+                continue
+            for j in range(i + 1, n):
+                if not items[j][1] or find(i) == find(j):
+                    continue
+                hit = bool(items[i][1] & items[j][1])
+                if not hit:
+                    try:
+                        hit = bool(qb._clash_files(list(items[i][1]), list(items[j][1])))
+                    except Exception:
+                        hit = False
+                if hit:
+                    union(i, j)
+    else:
+        for i, j in cand:
+            if find(i) == find(j):
                 continue
             hit = bool(items[i][1] & items[j][1])
             if not hit:
@@ -507,6 +829,196 @@ def count_executable_groups(queue_root=None, now_ts=None):
                 union(i, j)
     groups = len({find(i) for i in range(n)})
     return {"waiting": waiting, "claimable": n, "groups": groups}
+
+
+# ---------- 261228-18 BOOSTER_REALITY_V1: 공식 점유(임대) ↔ 실제 OS 프로세스(ps) 1:1 대조 ----------
+# 실측: 공식 카운트는 활성 임대 12/12 포화인데, 실제로 그 티켓을 처리하는 OS 프로세스
+#   (auto_work.py --agent X · agent_wake_run.py X)가 없고 본인 활동 신호도 끊긴 '가짜 점유'가 섞인다.
+#   → 진행중 활성 임대 1건씩을 [프로세스 / 본인 신호 / 웨이크 '일함' 기록]과 대조해
+#     verdict(process·signal·ghost)를 붙이고 state/worker_occupancy_reality.json 에 남긴다.
+#   롤백: BOOSTER_REALITY_V1=0 → 아래 함수는 enabled=False 로 즉시 비활성.
+REALITY_FILE = pathlib.Path(os.environ.get("BOOSTER_REALITY_FILE") or os.path.expanduser("~/.hermes/state/worker_occupancy_reality.json"))
+REALITY_WINDOW_SEC = int(os.environ.get("BOOSTER_REALITY_WINDOW_SEC", "1200") or 1200)  # 본인 신호 20분 창
+_PROGRESS_TS_RE = re.compile(r"(20\d\d-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?)")
+
+
+def reality_enabled():
+    return str(os.environ.get("BOOSTER_REALITY_V1", "1")).strip() != "0"
+
+
+def _ps_worker_procs():
+    """지금 실제로 돌고 있는 일꾼 실행 프로세스: {agent: [pid,...]}.
+    매칭: auto_work.py --agent <w> · agent_wake_run.py <w> · --agent[= ]<w>."""
+    out = {}
+    try:
+        import subprocess
+        ps = subprocess.run(["ps", "-eo", "pid,etimes,args"], capture_output=True, text=True, timeout=5).stdout or ""
+    except Exception:
+        return out
+    pat = re.compile(r"(?:auto_work\.py\s+--agent\s+([A-Za-z0-9_]+)|agent_wake_run\.py\s+([A-Za-z0-9_]+)|--agent[= ]([A-Za-z0-9_]+))")
+    me = os.getpid()
+    for line in ps.splitlines()[1:]:
+        if "ps -eo" in line or "grep" in line:
+            continue
+        m = pat.search(line)
+        if not m:
+            continue
+        w = (m.group(1) or m.group(2) or m.group(3) or "").strip().lower()
+        if not w:
+            continue
+        try:
+            pid = int(line.split(None, 1)[0])
+        except Exception:
+            pid = 0
+        if pid == me:
+            continue
+        out.setdefault(w, []).append(pid)
+    return out
+
+
+def _wake_work_ts():
+    """agent_wake_result.log 마지막 '일함' 시각: {agent: epoch} (프로세스가 짧게 끝나도 흔적)."""
+    out = {}
+    p = os.path.expanduser("~/.hermes/state/agent_wake_result.log")
+    try:
+        lines = open(p, encoding="utf-8", errors="ignore").readlines()[-400:]
+    except Exception:
+        return out
+    for ln in lines:
+        parts = ln.rstrip("\n").split("\t")
+        if len(parts) < 3 or parts[2] != "일함":
+            continue
+        try:
+            dt = datetime.datetime.strptime(parts[0][:19], "%Y-%m-%dT%H:%M:%S")
+        except Exception:
+            continue
+        out[parts[1].strip().lower()] = dt.timestamp()
+    return out
+
+
+def _own_progress_ts(txt, who):
+    """티켓 본문에서 그 일꾼 이름이 붙은 진행 기록 줄의 마지막 시각(epoch)."""
+    w = str(who or "").strip().lower()
+    if not w:
+        return 0.0
+    best = 0.0
+    for ln in txt.splitlines()[-800:]:
+        if not ln.lstrip().startswith(("- ", "* ")):
+            continue
+        if w not in ln.lower():
+            continue
+        m = _PROGRESS_TS_RE.search(ln)
+        if not m:
+            continue
+        s = m.group(1).replace(" ", "T")
+        try:
+            if len(s) == 16:
+                s += ":00"
+            best = max(best, datetime.datetime.fromisoformat(s).timestamp())
+        except Exception:
+            continue
+    return best
+
+
+def occupancy_reality(queue_root=None, now_ts=None, persist=True):
+    """진행중 활성 임대를 OS 프로세스·본인 신호와 1:1 대조 → 요약·목록(dict)."""
+    now_ts = time.time() if now_ts is None else float(now_ts)
+    res = {"ok": True, "enabled": reality_enabled(), "ts": _fmt_ts(now_ts),
+           "official_active": 0, "process_alive": 0, "signal_alive": 0, "ghost": [],
+           "leases": [], "idle_workers": [], "verdict": "UNKNOWN"}
+    if not res["enabled"]:
+        return res
+    try:
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        from zr_modules import queue_ssot_view as _qsv
+    except Exception as exc:
+        res["error"] = "queue_ssot_view import: %s" % type(exc).__name__
+        return res
+    root = pathlib.Path(queue_root) if queue_root else pathlib.Path(os.path.expanduser("~/.hermes/local_queue/백로그_큐"))
+    procs = _ps_worker_procs()
+    wakets = _wake_work_ts()
+    for p in sorted((root / "진행중").rglob("*.md")):
+        if ".bak" in p.name or p.name.startswith("."):
+            continue
+        try:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            head = txt[:4000]
+            holder = p.parent.name if p.parent.name != "진행중" else ""
+            if not _qsv.lease_is_active(head, mtime=p.stat().st_mtime, now=now_ts, ttl_sec=1800, holder=holder):
+                continue
+
+            def _g(k):
+                m = re.search(r"(?m)^" + k + r":\s*(.*)$", head)
+                return m.group(1).strip().strip('"') if m else ""
+
+            who = (_g("claimed_by") or _g("leased_by") or holder).strip().lower()
+            ev = 0.0
+            try:
+                ev = max(ev, float(_qsv._own_signal_ts(head, {who, holder.lower()}) or 0))
+            except Exception:
+                pass
+            ev = max(ev, _own_progress_ts(txt, who), wakets.get(who, 0.0))
+            if procs.get(who):
+                v = "process"
+            elif ev and (now_ts - ev) <= REALITY_WINDOW_SEC:
+                v = "signal"
+            else:
+                v = "ghost"
+            row = {"id": _g("id") or p.stem[:60], "who": who, "folder": holder or "(root)",
+                   "lease_until": _g("lease_until"), "verdict": v, "process": procs.get(who, []),
+                   "last_own_signal": _fmt_ts(ev) if ev else "",
+                   "own_signal_age_min": round((now_ts - ev) / 60.0, 1) if ev else None,
+                   "mtime_age_min": round((now_ts - p.stat().st_mtime) / 60.0, 1)}
+            res["leases"].append(row)
+            if v == "ghost":
+                res["ghost"].append(row)
+            elif v == "process":
+                res["process_alive"] += 1
+            else:
+                res["signal_alive"] += 1
+        except Exception:
+            continue
+    res["official_active"] = len(res["leases"])
+    try:
+        import worker_verdict as _wv
+        held = {r["who"] for r in res["leases"]}
+        wdir = pathlib.Path(os.path.expanduser("~/.hermes/worker_status"))
+        for p in sorted(wdir.glob("*.json")):
+            if ".bak" in p.name:
+                continue
+            w = p.stem
+            if w in ("coord_duty", "stale_ticket_watch"):
+                continue
+            try:
+                if _wv.judge(w).get("assignable") and w not in held and not procs.get(w):
+                    res["idle_workers"].append(w)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    if res["official_active"] == 0:
+        res["verdict"] = "FREE"
+    elif res["ghost"]:
+        res["verdict"] = "FAKE_SATURATION"
+    else:
+        res["verdict"] = "REAL"
+    if persist:
+        try:
+            REALITY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = "%s.tmp.%d" % (REALITY_FILE, os.getpid())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(res, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, REALITY_FILE)
+        except Exception:
+            pass
+    return res
+
+
+def _reality_line(r):
+    return "실측 점유: 공식 활성 %d (프로세스 %d·신호 %d·가짜점유 %d) · 유휴 배정가능 %d · 판정 %s" % (
+        int(r.get("official_active") or 0), int(r.get("process_alive") or 0), int(r.get("signal_alive") or 0),
+        len(r.get("ghost") or []), len(r.get("idle_workers") or []), r.get("verdict"))
 
 
 def auto_tick(queue_root=None, now=None, load_info=None, log_fn=None, dry_run=False):
@@ -570,6 +1082,24 @@ def auto_tick(queue_root=None, now=None, load_info=None, log_fn=None, dry_run=Fa
                 "detail": "queue_board 판정 불가", "logs": log_msgs}
     groups = int(q.get("groups", 0))
     info = load_info if isinstance(load_info, dict) else _load_info()
+    fc = fail_closed_enabled()
+    unknown = str(info.get("state") or "").upper() == GATE_UNKNOWN or (
+        fc and ("allowed" not in info or info.get("load1") is None or info.get("d_state") is None))
+    if unknown:
+        reason_u = str(info.get("reason") or "UNKNOWN:부하/게이트 조회 실패")
+        detail_u = "UNKNOWN → 추가 슬롯 HOLD(기본 1슬롯 유지; %s)" % reason_u
+        if any_on:
+            if not dry_run:
+                set_limits(["*"], 1, by="auto_tick", note="UNKNOWN HOLD (%s)" % reason_u, mode="auto")
+                s3 = load()
+                s3["auto_last"] = {"at": _fmt_ts(now_ts), "action": "hold",
+                                   "reason": reason_u, "metrics": detail_u}
+                save(s3)
+            _emit("부스터 UNKNOWN → 추가 슬롯 HOLD(전체:1) (%s)" % reason_u)
+            return {"ok": True, "action": "hold", "changed": True, "state": GATE_UNKNOWN,
+                    "reason": reason_u, "detail": detail_u, "logs": log_msgs}
+        return {"ok": True, "action": "noop", "changed": False, "state": GATE_UNKNOWN,
+                "reason": reason_u, "detail": detail_u, "logs": log_msgs}
     allowed = bool(info.get("allowed", True))
     try:
         l1 = float(info.get("load1", 0.0))
@@ -679,12 +1209,25 @@ def main():
         busy = {d.name: len(list(d.glob("*.md"))) for d in (q / "진행중").iterdir() if d.is_dir()}
         print(_status_line(s))
         print(f"대기 {wait_cnt}건, 진행중 {sum(busy.values())}건")
+        print(_reality_line(occupancy_reality(persist=False)))
+    elif cmd == "reality":
+        r = occupancy_reality()
+        if "--json" in args:
+            print(json.dumps(r, ensure_ascii=False))
+        else:
+            print(_reality_line(r))
+            for g in r.get("ghost") or []:
+                print("  가짜점유 %s | %s | lease=%s | 마지막 본인신호=%s" % (
+                    g.get("id"), g.get("who"), g.get("lease_until") or "-", g.get("last_own_signal") or "없음"))
+            if r.get("idle_workers"):
+                print("  유휴 배정가능: " + ", ".join(r["idle_workers"]))
     else:
         s = load()
         print(_status_line(s))
         print("모드:", s.get("mode"), "| 수동종료쿨다운:", s.get("manual_off_until") or "-",
               "| 수동만료:", s.get("manual_until") or "-", "| 자동최근:", s.get("auto_last") or "-")
         print("기록:", s.get("history", [])[-3:])
+        print(_reality_line(occupancy_reality(persist=False)))
     return 0
 
 

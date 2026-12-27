@@ -31,11 +31,14 @@ import os
 import re
 import subprocess
 import sys
-import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
+
+try:  # 261227 INVEST_DECIMAL_GUARD_V1 — 평균 수치 Decimal 가드레일(없어도 기존 round 로 돈다)
+    import quant_zero_math as _qzm
+except Exception:  # pragma: no cover
+    _qzm = None
 
 KST = ZoneInfo("Asia/Seoul")
 HOME = Path.home()
@@ -46,8 +49,6 @@ RESEARCH = INVEST / "리서치"
 BRIEF_DIR = INVEST / "브리프"
 BRIEFING_MAILBOX = NAS / "04_에이전트_협업/03_보고서_리서치/브리핑"
 WEEKDAY_CHECK = HOME / ".hermes/scripts/weekday_check.py"
-EVENTS_URL = "http://127.0.0.1:8090/events"
-TOKEN = _hs_read("factory_supervisor")
 
 CHECKPOINT_DOC = RESEARCH / "뮤즈_6종목_주말다음주_체크포인트.md"
 CHECKLIST_DOC = RESEARCH / "뮤즈_실전매매_통합체크리스트.md"
@@ -339,7 +340,8 @@ def build(slot):
             cautions.append((name, full_risk))
         detail.append((name, None))
 
-    rsi_avg = round(sum(stats["rsi"]) / len(stats["rsi"]), 1) if stats["rsi"] else None
+    # 261227 INVEST_DECIMAL_GUARD_V1: 평균 RSI Decimal 평균 (INVEST_DECIMAL_GUARD_V1=0 이면 기존 round)
+    rsi_avg = (_qzm.dec_avg(stats["rsi"], 1) if (_qzm is not None and _qzm.guard_enabled()) else (round(sum(stats["rsi"]) / len(stats["rsi"]), 1) if stats["rsi"] else None))
     sched = next_schedule()
     gate = weekday_gate()
 
@@ -401,12 +403,12 @@ def post_event(text_paths, slot, summary):
           "task": f"투자 1분 브리프({slot}) — 6종목 신호·가격대·주의 요약",
           "status": "done", "summary": summary[:900],
           "files": [str(p) for p in text_paths]}
-    req = urllib.request.Request(EVENTS_URL, data=json.dumps(ev, ensure_ascii=False).encode(),
-                                 headers={"Authorization": f"Bearer {TOKEN}",
-                                          "Content-Type": "application/json"}, method="POST")
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
     try:
-        urllib.request.urlopen(req, timeout=8).read(200)
-        return True
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        import queue_board_notify
+        return queue_board_notify.post_event(ev, quiet=False) is not None
     except Exception as exc:  # noqa: BLE001
         Say = f"[warn] /events 게시 실패: {exc}"
         print(Say, file=sys.stderr)

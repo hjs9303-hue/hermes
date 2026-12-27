@@ -172,7 +172,10 @@ def collect_snapshot() -> dict:
 
     # 6) System loadavg
     try:
-        loadavg = os.getloadavg()
+        import load_gate as _lg_uzs
+        _uzs_raw = _lg_uzs.raw_loads()
+        _uzs_g = _lg_uzs.check(persist=False)
+        loadavg = (_uzs_raw[0], float(_uzs_g.get("load1") or _uzs_raw[1]), _uzs_raw[2])
     except OSError:
         loadavg = (0.0, 0.0, 0.0)
 

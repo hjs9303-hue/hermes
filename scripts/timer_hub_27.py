@@ -15,13 +15,19 @@ RCPT_DIR = Path.home() / ".hermes/state/receipts"
 
 # 261223-KR4P7: 대용량 일일 백업 3건은 실제 소요 시간(200~440초+)이 180초를 초과하므로 개별 상한을 부여한다.
 PER_JOB_TIMEOUT = {
-    "hermes-4tb-backup": 1800,
+    "hermes-4tb-backup": 7200,  # 261227 슬롯1: 부하 높은 날 30분 초과 실측(12-26 95분) → 2시간
     "nvme-nas-backup": 900,
     "restic-backup-share": 3600,
     # 261225-DECISION-STALE2: 종목 1개 183초 실측(4종목 12분) → 60초로는 첫 종목 뒤 잘림
     "invest-decision-refresh": 1200,
     # 261225-P1-CHRONIC-5PACK-FIX: nas_index 증분 캐시(평소 <1초, 하루 첫 동기화 5~10초)
     "study-index-build": 120,
+    # 261227-KR1: weekly_backup 3건이 기본 60초에 잘려 rc=124(timeout_60s).
+    #   근거: pg_dump personalos 3.28GB(12-20 03:35->03:47 약 12분), study_music 135~171초,
+    #   nas_mirror_weekly hermes_core 780MB x 2 복사.
+    "pg-dump-personalos": 1800,
+    "nas-mirror-weekly": 900,
+    "study-music-weekly": 900,
 }
 
 GROUPS = {

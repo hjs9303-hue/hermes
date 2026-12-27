@@ -83,7 +83,9 @@ def run_15m() -> dict:
 
 def run_1h() -> dict:
     ts = datetime.now(KST).isoformat(timespec="seconds")
-    ui_res = _run_json_cmd(["/usr/bin/python3", str(SCRIPTS / "ui_bug_scan.py")], timeout_s=90)
+    # 261228 HUB_UIBUG_TIMEOUT_150_V1: ui_bug_scan 90→150초 (롤백: ENV=0 → 90초)
+    _ui_timeout = 150 if os.getenv("HUB_UIBUG_TIMEOUT_150_V1", "1") != "0" else 90
+    ui_res = _run_json_cmd(["/usr/bin/python3", str(SCRIPTS / "ui_bug_scan.py")], timeout_s=_ui_timeout)
     if isinstance(ui_res, dict) and ui_res and "err" not in ui_res and "parse_err" not in ui_res:
         payload = {"ts": ts, "ok": True, "apps": ui_res}
         _atomic_write_json(STATE / "ui_bug_scan_latest.json", payload)

@@ -134,7 +134,26 @@ def main(argv=None) -> int:
     total = 0
     by_provider = collections.Counter()
     if up.exists():
-        lines = up.read_text(encoding="utf-8", errors="ignore").splitlines()[-200:]
+        # 261227 LLM_QUOTA_TAIL_V1: 최신 200줄만 보는데 2.8MB 전체를 읽지 않는다 — 끝부분만 읽기(tail). 롤백=0 → 예전 전체 읽기.
+        if os.environ.get("LLM_QUOTA_TAIL_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+            try:
+                _chunk = 512 * 1024
+                with open(up, "rb") as _fh:
+                    _fh.seek(0, os.SEEK_END)
+                    _size = _fh.tell()
+                    while True:
+                        _n = min(_size, _chunk)
+                        _fh.seek(_size - _n)
+                        _raw = _fh.read(_n)
+                        _ls = _raw.splitlines()
+                        if _n >= _size or len(_ls) > 200 or _n >= 16 * 1024 * 1024:
+                            break
+                        _chunk *= 4
+                lines = [x.decode("utf-8", "ignore") for x in _ls[-200:]]
+            except OSError:
+                lines = []
+        else:
+            lines = up.read_text(encoding="utf-8", errors="ignore").splitlines()[-200:]
         for ln in lines:
             try:
                 d = json.loads(ln)

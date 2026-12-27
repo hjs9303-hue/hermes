@@ -12,14 +12,22 @@
   core_lock.py unlock <파일> --who <이름> --why "<사유>" [--minutes 30] [--force]  # 남이 쥔 파일은 거부
   core_lock.py relock <파일> [--who auto]
   core_lock.py due [--apply]        # 시간 지난 해제를 재잠금(점검 묶음이 부름)
-  core_lock.py status [--json]      # 지금 열려 있는 파일과 남은 시간
+  core_lock.py status [--json]      # 지금 열려 있는 파일과 남은 시간(비차단)
   core_lock.py is-open <파일>       # 유효한 해제 기록이 있으면 0, 없으면 1
+  261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1=0 롤백) — 읽기 준비와 쓰기 점유 분리:
+  core_lock.py read-prep <파일> [--who <이름>]   # 읽기 준비: 쓰기·상태 변경 없이 가용성만 본다(비차단)
+  core_lock.py reserve <파일> --who <이름> --why "<사유>" [--minutes 30]  # 쓰기 점유(state_reservation)
+  core_lock.py release <파일> [--who <이름>]     # 쓰기 점유 해제(점유자 본인·auto)
+  core_lock.py reservations [--json]            # 현재 쓰기 점유 목록(비차단)
 
 기록: ~/.hermes/state/core_lock_log.jsonl (한 줄 = 한 사건)
 기준선: ~/.hermes/protected_core_hashes.json (잠금 대상 목록 겸 해시)
 """
 import argparse
+import contextlib
+import fcntl
 import re
+import shlex
 import datetime
 import hashlib
 import json
@@ -28,6 +36,7 @@ import py_compile
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HOME = Path.home()
@@ -49,6 +58,266 @@ RTC03_DASH_EXCLUDE = {"backups", "_backups", "backup_evidence", "_staging", "_mo
 RTC03_BLOCK_RE = re.compile(r"<(script|style)([^>]*)>(.*?)</\1>", re.S | re.I)
 LOCKED_MODE = 0o444
 OPEN_MODE = 0o644
+
+# ══════════════════ 261227 IDEA-2: 읽기 준비(read_prep) ↔ 쓰기 점유(state_reservation) 분리 ══════════════════
+#  (Lockable Resources 원리 · 롤백: CORE_LOCK_RW_SPLIT_V1=0 → 아래 가드 전부 비활성, 기존 동작 그대로)
+#  - 읽기 준비/상태 조회(read_prep · status · reservations)는 비차단·읽기 전용 — 상태를 바꾸지 않는다.
+#  - 쓰기 점유(state_reservation)는 state/core_lock_reservations.json 에 flock + os.replace 로 원자적 기록.
+#  - unlock: 점유를 잡은 뒤에만 상태 전이(chmod/로그). 다른 일꾼의 활성 점유·활성 해제와 충돌하면 상태 무변경 거부.
+#  - relock: 다른 일꾼의 활성 점유가 남아 있으면 상태 전이 거부(auto·점유자 본인 예외). 성공 시 점유 해제.
+RW_SPLIT_FLAG = "CORE_LOCK_RW_SPLIT_V1"
+RESERVATIONS = Path(os.environ.get("CORE_LOCK_RESERVATIONS", str(HOME / ".hermes/state/core_lock_reservations.json")))
+RESERVATIONS_LOG = Path(os.environ.get("CORE_LOCK_RESERVATIONS_LOG", str(HOME / ".hermes/state/core_lock_reservations_log.jsonl")))
+STATE_LOCK_TIMEOUT = 2.0
+
+
+def rw_split_enabled():
+    """롤백: CORE_LOCK_RW_SPLIT_V1=0(또는 false/off/no) → 분리 가드 전부 비활성(기존 동작 그대로)."""
+    return os.getenv(RW_SPLIT_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+@contextlib.contextmanager
+def _state_guard(timeout=STATE_LOCK_TIMEOUT):
+    """예약 상태 파일의 원자적 갱신용 배타 락(flock, 비블로킹 재시도). yield got(bool)."""
+    RESERVATIONS.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(str(RESERVATIONS) + ".lock", "a+")
+    got = False
+    t0 = time.monotonic()
+    try:
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got = True
+                break
+            except OSError:
+                if time.monotonic() - t0 >= timeout:
+                    break
+                time.sleep(0.02)
+        yield got
+    finally:
+        if got:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+        fh.close()
+
+
+def _load_reservations():
+    """예약 상태 읽기(비차단·읽기 전용). 쓰기는 os.replace 원자적 치환이라 부분 읽기가 생기지 않는다."""
+    if RESERVATIONS.exists():
+        try:
+            d = json.loads(RESERVATIONS.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and isinstance(d.get("reservations"), dict):
+                return d
+        except Exception:
+            pass
+    return {"version": 1, "reservations": {}}
+
+
+def _save_reservations(data, locked=False):
+    """원자적 쓰기(tmp + os.replace). locked=False 면 내부에서 배타 락을 잡는다."""
+    if not locked:
+        with _state_guard() as got:
+            if not got:
+                return False
+            return _save_reservations(data, locked=True)
+    RESERVATIONS.parent.mkdir(parents=True, exist_ok=True)
+    data = dict(data)
+    data["version"] = 1
+    data["updated_at"] = ts()
+    tmp = RESERVATIONS.with_name("%s.tmp.%d" % (RESERVATIONS.name, os.getpid()))
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, RESERVATIONS)
+    return True
+
+
+def _res_log(entry):
+    try:
+        RESERVATIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        e = dict(entry)
+        e.setdefault("at", ts())
+        with open(RESERVATIONS_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(e, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _active_reservation(recs, path, now_dt=None):
+    rec = (recs or {}).get(path)
+    if not rec:
+        return None
+    try:
+        dl = datetime.datetime.fromisoformat(rec.get("deadline") or "")
+    except Exception:
+        return None
+    cur = now_dt or now()
+    return rec if cur < dl else None
+
+
+def _live_open_other(path, who, now_dt=None):
+    """같은 파일의 살아 있는 해제 기록 중 다른 일꾼(who)의 것 → 동시 쓰기 충돌."""
+    rec = open_records().get(_norm(path))
+    if not rec:
+        return None
+    try:
+        dl = datetime.datetime.fromisoformat(rec.get("deadline") or "")
+    except Exception:
+        return None
+    cur = now_dt or now()
+    if cur >= dl:
+        return None
+    holder = str(rec.get("who") or "").strip()
+    if holder and holder != str(who or "").strip():
+        return rec
+    return None
+
+
+def read_prep(path, who="", why=""):
+    """읽기 준비: 쓰기·상태 변경 없이 '지금 쓸 수 있는가'만 본다(비차단 — 항상 ok=True, blocking=False)."""
+    p = Path(path)
+    out = {"ok": True, "blocking": False, "mode": "read_prep", "path": _norm(p), "exists": p.exists(),
+           "write_open": is_write_open(p), "who": str(who or ""), "rw_split": rw_split_enabled(),
+           "reservation": None, "open_record": None, "ticket_holders": [], "would_block": False,
+           "block_reason": "", "next": "proceed"}
+    try:
+        if p.exists():
+            out["file_mode"] = oct(os.stat(p).st_mode & 0o777)
+            out["ticket_holders"] = file_holders(p)
+        rec = valid_open(p)
+        if rec:
+            out["open_record"] = {"who": rec.get("who"), "deadline": rec.get("deadline"), "why": rec.get("why")}
+        if not out["rw_split"]:
+            return out
+        key = out["path"]
+        rr = _active_reservation(_load_reservations().get("reservations") or {}, key)
+        w = str(who or "").strip()
+        other_res = bool(rr and str(rr.get("who") or "").strip() != w)
+        if rr:
+            out["reservation"] = {"who": rr.get("who"), "deadline": rr.get("deadline"), "why": rr.get("why")}
+        other_open = _live_open_other(p, who)
+        if other_res:
+            out["would_block"] = True
+            out["block_reason"] = "WRITE_CONFLICT"
+            out["next"] = "wait_or_other_holder"
+        elif other_open:
+            out["would_block"] = True
+            out["block_reason"] = "WRITE_OPEN_BY_OTHER"
+            out["next"] = "wait_until_relock"
+        elif p.exists() and not out["write_open"]:
+            out["next"] = "unlock"
+        return out
+    except Exception as e:
+        out["error"] = "%s: %s" % (type(e).__name__, str(e)[:120])
+        return out
+
+
+def reserve_write(path, who, why, minutes=DEFAULT_MINUTES):
+    """쓰기 점유(state_reservation) 획득. 다른 일꾼의 활성 점유·활성 해제와 충돌하면 상태 무변경으로 거부."""
+    if not rw_split_enabled():
+        return {"ok": True, "skipped": True, "reason": "CORE_LOCK_RW_SPLIT_V1=0", "reservation": None}
+    p = Path(path)
+    key = _norm(p)
+    w = str(who or "").strip() or "unknown"
+    if not str(why or "").strip():
+        return {"ok": False, "error": "사유(--why)가 비어 있음 — 점유는 사유 없이 기록되지 않습니다",
+                "state_changed": False, "path": key}
+    with _state_guard() as got:
+        if not got:
+            return {"ok": False, "error": "STATE_LOCK_TIMEOUT — 점유 상태 잠금 실패(상태 무변경)",
+                    "state_changed": False, "path": key}
+        data = _load_reservations()
+        recs = data.setdefault("reservations", {})
+        cur = now()
+        for k in list(recs.keys()):
+            if not _active_reservation(recs, k, cur):
+                recs.pop(k, None)
+        rr = recs.get(key)
+        if rr and str(rr.get("who") or "").strip() != w:
+            return {"ok": False, "error": "WRITE_CONFLICT: 다른 일꾼이 쓰기 점유 중 — 상태 전이 금지",
+                    "conflict": True, "holder": rr.get("who"), "deadline": rr.get("deadline"),
+                    "why": rr.get("why"), "state_changed": False, "path": key}
+        other_open = _live_open_other(p, w, cur)
+        if other_open and str(other_open.get("who") or "").strip() not in ("", w):
+            return {"ok": False, "error": "WRITE_CONFLICT: 다른 일꾼이 해제 중(쓰기 연 상태) — 상태 전이 금지",
+                    "conflict": True, "holder": other_open.get("who"), "deadline": other_open.get("deadline"),
+                    "state_changed": False, "path": key}
+        deadline = (cur + datetime.timedelta(minutes=int(minutes))).isoformat(timespec="seconds")
+        rec = {"who": w, "why": str(why).strip(), "acquired_at": cur.isoformat(timespec="seconds"),
+               "deadline": deadline, "minutes": int(minutes), "kind": "write"}
+        recs[key] = rec
+        if not _save_reservations(data, locked=True):
+            return {"ok": False, "error": "STATE_SAVE_FAILED — 상태 무변경", "state_changed": False, "path": key}
+        _res_log({"action": "reserve", "file": key, "who": w, "why": rec["why"], "deadline": deadline})
+        return {"ok": True, "path": key, "reservation": rec, "state_changed": True, "conflict": False}
+
+
+def release_reservation(path, who="", why=""):
+    """쓰기 점유 해제(점유자 본인 또는 auto). 다른 일꾼의 점유는 풀 수 없다."""
+    if not rw_split_enabled():
+        return {"ok": True, "skipped": True, "reason": "CORE_LOCK_RW_SPLIT_V1=0"}
+    key = _norm(path)
+    w = str(who or "").strip()
+    with _state_guard() as got:
+        if not got:
+            return {"ok": False, "error": "STATE_LOCK_TIMEOUT", "state_changed": False, "path": key}
+        data = _load_reservations()
+        recs = data.setdefault("reservations", {})
+        rr = recs.get(key)
+        if not rr:
+            return {"ok": True, "released": False, "reason": "no_reservation", "path": key, "state_changed": False}
+        holder = str(rr.get("who") or "").strip()
+        if w not in ("", "auto") and holder != w:
+            return {"ok": False, "error": "WRITE_CONFLICT: 다른 일꾼의 점유는 풀 수 없음", "holder": holder,
+                    "state_changed": False, "path": key}
+        recs.pop(key, None)
+        _save_reservations(data, locked=True)
+        _res_log({"action": "release", "file": key, "who": w or "auto", "holder": holder, "why": str(why or "")[:120]})
+        return {"ok": True, "released": True, "path": key, "holder": holder, "state_changed": True}
+
+
+def list_reservations():
+    recs = (_load_reservations().get("reservations") or {}) if rw_split_enabled() else {}
+    cur = now()
+    rows = []
+    for f, r in recs.items():
+        left = None
+        try:
+            left = round((datetime.datetime.fromisoformat(r["deadline"]) - cur).total_seconds() / 60, 1)
+        except Exception:
+            pass
+        if left is not None and left <= 0:
+            continue
+        rows.append({"file": f, "who": r.get("who"), "why": r.get("why"), "deadline": r.get("deadline"), "minutes_left": left})
+    return {"ok": True, "enabled": rw_split_enabled(), "count": len(rows), "reservations": rows}
+
+
+def _relock_conflict(path, who):
+    """relock 상태 전이 차단 검사 — 다른 일꾼의 활성 쓰기 점유가 남아 있으면 거부(auto 예외)."""
+    if not rw_split_enabled():
+        return None
+    key = _norm(path)
+    w = str(who or "").strip()
+    rr = _active_reservation(_load_reservations().get("reservations") or {}, key)
+    if not rr:
+        return None
+    holder = str(rr.get("who") or "").strip()
+    if w != "auto" and holder and holder != w:
+        return {"error": "WRITE_CONFLICT: 다른 일꾼(%s)의 활성 쓰기 점유 — 재잠금(상태 전이) 금지" % holder,
+                "holder": holder, "deadline": rr.get("deadline"), "path": key}
+    return None
+
+
+def _safe_hint_enabled():
+    """GATE_SAFE_HINT_V1=0(또는 false/off/no)이면 대체 명령 안내를 끈다(기존 출력 그대로 롤백)."""
+    return os.getenv("GATE_SAFE_HINT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _with_safe_alt(res, alt):
+    """차단 응답에 안전한 대체 명령 1줄(safe_alt)을 붙인다. 기존 필드·문구는 그대로 둔다."""
+    if _safe_hint_enabled() and isinstance(res, dict) and not res.get("ok") and alt:
+        res["safe_alt"] = alt
+    return res
 
 
 def now():
@@ -91,9 +360,25 @@ def baseline():
         return {}
 
 
+def _realpath_v1_enabled():
+    """CORE_LOCK_REALPATH_V1=0 이면 예전 경로 비교(별칭 미해석) 그대로(롤백)."""
+    return os.getenv("CORE_LOCK_REALPATH_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _realpath(p):
+    """261227-04: os.path.realpath 로 심볼릭 링크·상대경로 별칭을 실제 파일 경로 하나로 정규화."""
+    raw = str(p).strip().strip('"').strip("'")
+    try:
+        return os.path.realpath(os.path.expanduser(raw))
+    except Exception:
+        return raw
+
+
 def _norm(p):
     """기준선은 절대경로 문자열로 들고 있다. 같은 파일인지 절대경로로 맞춘다."""
     try:
+        if _realpath_v1_enabled():
+            return _realpath(p)
         return str(Path(p).resolve())
     except Exception:
         return str(p)
@@ -138,32 +423,69 @@ def valid_open(path):
 
 
 def _same_file(candidate, target):
-    """files 표기(맨이름·상대경로·절대경로·~)가 같은 파일인지 본다 (261220-1111)."""
+    """files 표기(맨이름·상대경로·절대경로·~)가 같은 파일인지 본다 (261220-1111).
+    261227-04 CORE_LOCK_REALPATH_V1=1: os.path.realpath 로 정규화해 심볼릭 링크·상대경로 별칭도
+    같은 물리 파일로 본다(별칭으로 잠금 우회·이중 작업 차단). 0 이면 예전 비교 그대로(롤백)."""
     cand = str(candidate).strip().strip('"').strip("'")
     if not cand:
         return False
     tgt = Path(target)
+    if not _realpath_v1_enabled():
+        if "/" not in cand:
+            return cand == tgt.name
+        cp = Path(cand).expanduser()
+        if cp.is_absolute():
+            return _norm(cp) == _norm(tgt)
+        # scripts/x.py 같은 상대 표기는 절대경로 끝부분과 맞으면 같은 파일로 본다.
+        return str(tgt).endswith("/" + cand.lstrip("./"))
+    tgt_real = _realpath(tgt)
     if "/" not in cand:
-        return cand == tgt.name
-    cp = Path(cand).expanduser()
-    if cp.is_absolute():
-        return _norm(cp) == _norm(tgt)
-    # scripts/x.py 같은 상대 표기는 절대경로 끝부분과 맞으면 같은 파일로 본다.
-    return str(tgt).endswith("/" + cand.lstrip("./"))
+        # 맨이름은 실제 파일 이름(심볼릭 링크면 링크가 가리키는 실제 이름)과도 비교한다.
+        return cand == os.path.basename(tgt_real) or cand == tgt.name
+    cp = os.path.expanduser(cand)
+    if os.path.isabs(cp):
+        return _realpath(cp) == tgt_real
+    # 상대 표기: 현재 폴더·~/.hermes·~/.hermes/scripts 기준 realpath 로 먼저 대조하고,
+    # 그래도 없으면 실제 경로 끝부분으로 대조한다(scripts/x.py · zr_modules/x.py 등).
+    try:
+        _cwd = os.getcwd()
+    except Exception:
+        _cwd = ""
+    bases = (_cwd, str(HOME / ".hermes"), str(HOME / ".hermes" / "scripts"), str(tgt.parent))
+    for base in bases:
+        try:
+            if _realpath(os.path.join(base, cp)) == tgt_real:
+                return True
+        except Exception:
+            continue
+    rel = cand[2:] if cand.startswith("./") else cand
+    return tgt_real.endswith("/" + rel)
+
+def _flat_scan_v1_enabled():
+    """CORE_LOCK_FLAT_V1=0 이면 예전처럼 진행중/*/*.md(하위폴더)만 본다(롤백)."""
+    return os.getenv("CORE_LOCK_FLAT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
 
 def file_holders(path):
     """진행중 티켓 중 이 파일을 files/target_file로 쥔 목록을 돌려준다."""
     holders = []
+    if _realpath_v1_enabled():
+        # 261227-04: 심볼릭 링크·상대경로로 넘어온 대상도 실제 파일 기준으로 보유자를 찾는다.
+        path = _realpath(path)
     root = QUEUE_ROOT / "진행중"
     if not root.exists():
         return holders
-    for f in root.glob("*/*.md"):
+    _cands = list(root.glob("*/*.md"))
+    if _flat_scan_v1_enabled():
+        # 261227 CORE_LOCK_FLAT_V1: 진행중/ 루트에 평평하게 놓인 티켓도 함께 본다.
+        _cands += list(root.glob("*.md"))
+    for f in _cands:
         try:
             head = f.open("rb").read(4096).decode("utf-8", "ignore")
         except Exception:
             continue
         meta = {}
-        for key in ("id", "title", "files", "target_file", "claimed_by"):
+        for key in ("id", "title", "files", "target_file", "claimed_by", "leased_by"):
             m = re.search(r"^" + key + r":\s*(.+)$", head, re.M)
             if m:
                 meta[key] = m.group(1).strip().strip('"')
@@ -171,7 +493,9 @@ def file_holders(path):
         for key in ("files", "target_file"):
             names += [x.strip() for x in meta.get(key, "").split(",") if x.strip()]
         if any(_same_file(n, path) for n in names):
-            holders.append({"owner": f.parent.name, "id": meta.get("id", ""),
+            _owner = (f.parent.name if f.parent != root else
+                      (meta.get("claimed_by") or meta.get("leased_by") or root.name))
+            holders.append({"owner": _owner, "id": meta.get("id", ""),
                             "title": meta.get("title", f.name)[:80],
                             "claimed_by": meta.get("claimed_by", "")})
     return holders
@@ -179,14 +503,34 @@ def file_holders(path):
 def unlock(path, who, why, minutes, force=False):
     p = Path(path)
     if not p.exists():
-        return {"ok": False, "error": "파일 없음: %s" % p}
+        return _with_safe_alt({"ok": False, "error": "파일 없음: %s" % p},
+                              "ls -l %s ~/.hermes/scripts/%s  # 실제 경로 확인 후 다시 unlock" % (
+                                  shlex.quote(str(p)), shlex.quote(p.name)))
     if not why or not str(why).strip():
-        return {"ok": False, "error": "사유(--why)가 비어 있음 — 사유 없는 해제는 기록되지 않습니다"}
+        return _with_safe_alt(
+            {"ok": False, "error": "사유(--why)가 비어 있음 — 사유 없는 해제는 기록되지 않습니다"},
+            "python3 ~/.hermes/scripts/core_lock.py unlock %s --who %s --why \"<사유>\"" % (
+                shlex.quote(str(p)), shlex.quote(str(who or "unknown"))))
     holders = file_holders(p)
     others = [h for h in holders if h["owner"] != (who or "") and h.get("claimed_by") != (who or "")]
     if others and not force:
-        return {"ok": False, "error": "FILE_HELD: 다른 일꾼이 이 파일을 쥐고 있어요. 본인 일이면 --who를 맞추고, 정말 열어야 하면 --force를 붙이세요",
-                "file": _norm(p), "holders": others}
+        _owner = str(others[0].get("owner") or "")
+        _held_alt = ("python3 ~/.hermes/scripts/core_lock.py status --json  # 보유자 확인%s → "
+                     "본인 일이면 --who <보유자>, 아니면 해제 만료 후 재시도") % (
+                         (" (지금 보유자: %s)" % _owner) if _owner else "")
+        return _with_safe_alt(
+            {"ok": False, "error": "FILE_HELD: 다른 일꾼이 이 파일을 쥐고 있어요. 본인 일이면 --who를 맞추고, 정말 열어야 하면 --force를 붙이세요",
+             "file": _norm(p), "holders": others}, _held_alt)
+    # 261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1): 쓰기 점유(state_reservation) 획득이 성공해야만 상태 전이.
+    _rsv = None
+    if rw_split_enabled():
+        _rsv = reserve_write(p, who, why, minutes)
+        if not _rsv.get("ok"):
+            _alt = ("python3 ~/.hermes/scripts/core_lock.py reservations --json  # 점유자 확인%s → 만료 후 재시도"
+                    % ((" (지금 점유자: %s)" % _rsv.get("holder")) if _rsv.get("holder") else ""))
+            return _with_safe_alt({"ok": False, "error": _rsv.get("error"), "conflict": True,
+                                   "holder": _rsv.get("holder"), "deadline": _rsv.get("deadline"),
+                                   "file": _norm(p), "state_changed": False}, _alt)
     rec = {
         "action": "unlock",
         "file": _norm(p),
@@ -199,9 +543,12 @@ def unlock(path, who, why, minutes, force=False):
     mode_before = oct(os.stat(p).st_mode & 0o777)
     os.chmod(p, OPEN_MODE)
     _log(rec)
-    return {"ok": True, "file": rec["file"], "mode_before": mode_before,
+    _out = {"ok": True, "file": rec["file"], "mode_before": mode_before,
             "mode_after": oct(os.stat(p).st_mode & 0o777),
             "deadline": rec["deadline"], "minutes": int(minutes), "holders": holders, "forced": rec["forced"]}
+    if rw_split_enabled() and _rsv and _rsv.get("reservation"):
+        _out["state_reservation"] = _rsv["reservation"]
+    return _out
 
 
 HUB_GUARD_BASELINE = HOME / ".hermes/state/hub_guard_baseline.json"
@@ -251,6 +598,8 @@ def _rtc03_count_inline(path):
     for m in RTC03_BLOCK_RE.finditer(t):
         if "src=" in (m.group(2) or "").lower():
             continue
+        if "data-inline=" in (m.group(2) or "").lower():
+            continue  # 261227 빌드 인라인 블록(study)은 신규 인라인 중복 아님
         if (m.group(3) or "").count("\n") + 1 >= RTC03_MIN_LINES:
             n += 1
     return n
@@ -341,9 +690,19 @@ def rtc03_precheck(paths=None, dash_dir=None, baseline_path=None):
 def relock(path, who="auto", why=""):
     p = Path(path)
     if not p.exists():
-        return {"ok": False, "error": "파일 없음: %s" % p}
+        return _with_safe_alt({"ok": False, "error": "파일 없음: %s" % p},
+                              "ls -l %s ~/.hermes/scripts/%s  # 실제 경로 확인 후 다시 relock" % (
+                                  shlex.quote(str(p)), shlex.quote(p.name)))
     key = _norm(p)
     steps = []
+
+    # 261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1): 다른 일꾼의 활성 쓰기 점유가 남아 있으면 상태 전이 금지(파일·기준선·로그 무변경).
+    if rw_split_enabled():
+        _rc = _relock_conflict(p, who)
+        if _rc:
+            _rc["steps"] = steps
+            _rc.update({"ok": False, "conflict": True, "file": key, "state_changed": False})
+            return _with_safe_alt(_rc, "python3 ~/.hermes/scripts/core_lock.py reservations --json  # 활성 점유 확인 → 해제/만료 후 relock")
 
     # 1) 지금 본을 백업한다. 재잠금 직전 상태를 남겨야 나중에 비교할 수 있다.
     try:
@@ -364,7 +723,10 @@ def relock(path, who="auto", why=""):
             steps.append("syntax:ok")
         except Exception as e:
             steps.append("syntax:fail:%s" % str(e)[:80])
-            return {"ok": False, "error": "문법검사 실패 — 잠그지 않았습니다", "file": key, "steps": steps}
+            return _with_safe_alt(
+                {"ok": False, "error": "문법검사 실패 — 잠그지 않았습니다", "file": key, "steps": steps},
+                "python3 -m py_compile %s  # 문법 오류를 고친 뒤 core_lock.py relock %s" % (
+                    shlex.quote(key), shlex.quote(key)))
 
     # 2.5) RTC-03 인라인 80줄+ 사전 점검 — 기본 경고만(재잠금은 진행), RTC03_PRECHECK_BLOCK=1 이면 막는다.
     rtc03_warn = []
@@ -380,9 +742,11 @@ def relock(path, who="auto", why=""):
                         "%s:%d>%d" % (v["file"], v["count"], v["baseline"]) for v in rtc03_warn[:3]))
                     if _r3.get("block"):
                         steps.append("rtc03_precheck:block")
-                        return {"ok": False,
-                                "error": "RTC03_PRECHECK_BLOCK: 인라인 80줄+ 블록이 기준선 초과 — 분리 후 재잠금",
-                                "file": key, "steps": steps, "rtc03_warnings": rtc03_warn}
+                        return _with_safe_alt(
+                            {"ok": False,
+                             "error": "RTC03_PRECHECK_BLOCK: 인라인 80줄+ 블록이 기준선 초과 — 분리 후 재잠금",
+                             "file": key, "steps": steps, "rtc03_warnings": rtc03_warn},
+                            "python3 ~/.hermes/scripts/core_lock.py rtc03-precheck %s --json  # 초과 블록 확인 → 인라인 분리 후 relock" % shlex.quote(key))
                 elif _r3.get("warnings"):
                     steps.append("rtc03_precheck:ok:" + ";".join(_r3["warnings"])[:80])
                 else:
@@ -415,6 +779,10 @@ def relock(path, who="auto", why=""):
 
     _log({"action": "relock", "file": key, "who": who, "why": why or "자동 재잠금",
           "steps": steps, "sha256": sha(p)})
+    if rw_split_enabled():
+        _rel = release_reservation(p, who=("auto" if str(who or "").strip() == "auto" else who), why=why or "relock")
+        if _rel.get("released"):
+            steps.append("reservation_released:%s" % (_rel.get("holder") or ""))
     # 261226-T4: 공용 허브 파일(HUB_GUARD 대상)이면 재잠금된 현재 해시를 허브 기준선에도 수용한다.
     #  core_lock 정식 절차로 바뀐 정상 변경이 hub_guard_baseline 미갱신 때문에 policy-gate 를 막던 것 방지.
     if locked:
@@ -464,7 +832,15 @@ def status():
         rows.append({"file": f, "who": r.get("who"), "why": r.get("why"),
                      "minutes_left": left, "write_open": is_write_open(f),
                      "expired": (left is not None and left <= 0)})
-    return {"ok": True, "open_count": len(rows), "open": rows}
+    out = {"ok": True, "open_count": len(rows), "open": rows}
+    if rw_split_enabled():
+        try:
+            _lr = list_reservations()
+            out["reservations_count"] = _lr.get("count", 0)
+            out["reservations"] = _lr.get("reservations", [])
+        except Exception:
+            pass
+    return out
 
 
 def main(argv=None):
@@ -480,7 +856,7 @@ def main(argv=None):
 
     r = sub.add_parser("relock", help="백업·문법검사·해시갱신·444 잠금")
     r.add_argument("file")
-    r.add_argument("--who", default="manual")
+    r.add_argument("--who", default=None, help="기본: 활성 쓰기 점유자(없으면 manual)")
     r.add_argument("--why", default="")
 
     d = sub.add_parser("due", help="시간 지난 해제를 재잠금")
@@ -492,6 +868,26 @@ def main(argv=None):
     o = sub.add_parser("is-open", help="유효한 해제 기록이 있으면 rc=0")
     o.add_argument("file")
 
+    rp = sub.add_parser("read-prep", help="읽기 준비: 쓰기·상태 변경 없이 지금 쓸 수 있는지만 본다(비차단)")
+    rp.add_argument("file")
+    rp.add_argument("--who", default="")
+    rp.add_argument("--why", default="")
+    rp.add_argument("--json", action="store_true")
+
+    rs = sub.add_parser("reserve", help="쓰기 점유(state_reservation) 획득 — 충돌 시 상태 무변경 거부")
+    rs.add_argument("file")
+    rs.add_argument("--who", default=os.environ.get("USER", "unknown"))
+    rs.add_argument("--why", required=True)
+    rs.add_argument("--minutes", type=int, default=DEFAULT_MINUTES)
+
+    rr = sub.add_parser("release", help="쓰기 점유 해제(점유자 본인 또는 auto)")
+    rr.add_argument("file")
+    rr.add_argument("--who", default=os.environ.get("USER", "unknown"))
+    rr.add_argument("--why", default="")
+
+    rl = sub.add_parser("reservations", help="현재 쓰기 점유 목록(비차단)")
+    rl.add_argument("--json", action="store_true")
+
     rc = sub.add_parser("rtc03-precheck", help="RTC-03 인라인 80줄+ 기준선 초과 사전 점검(기본 경고만)")
     rc.add_argument("files", nargs="*")
     rc.add_argument("--all", action="store_true", help="대시보드 전체 HTML 점검(파일 생략과 같음)")
@@ -502,11 +898,26 @@ def main(argv=None):
     if a.cmd == "unlock":
         res = unlock(a.file, a.who, a.why, a.minutes, force=a.force)
     elif a.cmd == "relock":
-        res = relock(a.file, a.who, a.why)
+        _who = a.who
+        if _who is None:
+            _who = "manual"
+            if rw_split_enabled():
+                _rr = _active_reservation(_load_reservations().get("reservations") or {}, _norm(a.file))
+                if _rr and _rr.get("who"):
+                    _who = _rr.get("who")
+        res = relock(a.file, _who, a.why)
     elif a.cmd == "due":
         res = due(a.apply)
     elif a.cmd == "status":
         res = status()
+    elif a.cmd == "read-prep":
+        res = read_prep(a.file, who=a.who, why=a.why)
+    elif a.cmd == "reserve":
+        res = reserve_write(a.file, a.who, a.why, a.minutes)
+    elif a.cmd == "release":
+        res = release_reservation(a.file, who=a.who, why=a.why)
+    elif a.cmd == "reservations":
+        res = list_reservations()
     elif a.cmd == "rtc03-precheck":
         res = rtc03_precheck(paths=(a.files or None))
     else:

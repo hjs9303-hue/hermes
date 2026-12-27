@@ -26,15 +26,13 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from datetime import datetime, timezone, timedelta
 
 KST = timezone(timedelta(hours=9))
 DEFAULT_QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐"
 DEFAULT_STATE = "/home/fred9303/.hermes/state/stale_ticket_nudge.json"
 LOG_FILE = "/home/fred9303/.hermes/logs/stale_ticket_nudge.log"
-EVENTS_URL = "http://127.0.0.1:8090/events"
-TOKEN_FILE = "/home/fred9303/.hermes/registry/secrets/factory_supervisor.secret"
+# 261227-156: 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 SOURCE = "stale_ticket_watch"
 STALE_SEC = 60 * 60
 REASK_SEC = 3 * 60 * 60
@@ -157,22 +155,18 @@ class Sender:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             self.sent.append(rec)
             return rec["id"]
-        token = ""
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        from queue_board_notify import post_event  # 261227-156 정본 (Redis 폴백)
+        raw = post_event({"source": SOURCE, "to": to, "summary": summary,
+                          "level": "next"}, quiet=True)
+        if raw is None:
+            raise RuntimeError("쪽지 전송 응답 이상: post_event 실패")
         try:
-            with open(TOKEN_FILE, encoding="utf-8") as fh:
-                token = fh.read().strip()
-        except OSError as _io_exc:
-            print(f"[io_warn] {_io_exc}", file=sys.stderr)
-        data = json.dumps({"source": SOURCE, "to": to, "summary": summary,
-                           "level": "next"}, ensure_ascii=False).encode()
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers["Authorization"] = "Bearer " + token
-            headers["X-Factory-Token"] = token
-        req = urllib.request.Request(EVENTS_URL, data=data, headers=headers,
-                                     method="POST")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            res = json.loads(resp.read().decode() or "{}")
+            res = json.loads(raw or "{}")
+        except ValueError:
+            res = {"ok": True}
         if not res.get("ok"):
             raise RuntimeError("쪽지 전송 응답 이상: %s" % str(res)[:200])
         self.sent.append({"id": res.get("id"), "to": to, "summary": summary})

@@ -54,27 +54,25 @@ EN_ALLOW = {"CPU", "RAM", "NAS", "AI", "OK", "TOP", "SM", "JYP", "DIA", "PIN", "
 
 
 def load1():
-    return os.getloadavg()[1]  # 261224 GATEFIX: load5
+    try:
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
+    except Exception:
+        return 0.0
 
 
 def post_event(summary):
+    ev = {"source": "meta_loop_qa", "status": "doing", "to": "any",
+          "task": "메타루프 앱 자동검사", "summary": summary}
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
     try:
         sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-        from hermes_secrets import read as hs_read
-        token = hs_read("factory_supervisor")
-    except Exception:
-        return {"ok": False, "how": "token unavailable"}
-    body = json.dumps({"source": "meta_loop_qa", "status": "doing", "to": "any",
-                       "task": "메타루프 앱 자동검사", "summary": summary},
-                      ensure_ascii=False).encode()
-    req = urllib.request.Request("http://127.0.0.1:8090/events", data=body, method="POST",
-                                 headers={"Authorization": "Bearer " + token,
-                                          "Content-Type": "application/json; charset=utf-8"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return {"ok": r.status in (200, 201), "how": str(r.status)}
+        import queue_board_notify
+        result = queue_board_notify.post_event(ev, quiet=True)
     except Exception as e:
         return {"ok": False, "how": type(e).__name__}
+    return {"ok": result is not None,
+            "how": "queue_board_notify" if result is not None else "failed"}
 
 
 def ticket_exists(sig):
@@ -1162,12 +1160,25 @@ def run_deep_probes():
     checks = {}
 
     # 1. Core app HTML HTTP 200 + anti-truncation size guard (>= 100KB)
-    for app_path, min_kb in [
+    # 261227-APPS_HEALTH_SIZE_V2: study/invest 는 모듈 분리로 HTML 자체가 가벼워졌다(정상 200, ~47/~42KB).
+    # 옛 study=150KB·invest=50KB 기준은 오탐 → 현실 기준으로 낮춘다. 롤백: APPS_HEALTH_SIZE_V2=0
+    _app_min_kb = [
         ("/music.html", 100),
         ("/study.html", 150),
         ("/shift.html", 50),
         ("/invest.html", 50),
-    ]:
+    ]
+    if os.getenv("APPS_HEALTH_SIZE_V2", "1") != "0":
+        _app_min_kb = [
+            ("/music.html", 100),
+            ("/study.html", 30),
+            ("/shift.html", 50),
+            ("/invest.html", 20),
+        ]
+    # STUDY_V2_WATCH_V1 (261227): 공부방 정본 /study-v2/ 검사(리다이렉트 스텁 /study.html 제외). 롤백: STUDY_V2_WATCH_V1=0
+    if os.getenv("STUDY_V2_WATCH_V1", "1") != "0":
+        _app_min_kb = [(("/study-v2/", 10) if _p == "/study.html" else (_p, _k)) for _p, _k in _app_min_kb]
+    for app_path, min_kb in _app_min_kb:
         try:
             with urllib.request.urlopen(f"{BASE}{app_path}", timeout=6) as resp:
                 body = resp.read()
@@ -1175,6 +1186,20 @@ def run_deep_probes():
                 checks[app_path] = f"{resp.status}:{kb}KB"
                 if resp.status != 200 or kb < min_kb:
                     defects.append(f"app_corrupt:{app_path}={resp.status}/{kb}KB<{min_kb}KB")
+                # STUDY_V2_WATCH_V1 (261227): /study-v2/ 껍데기·모듈·CSS 무결성(실제로 깨지면 FAIL)
+                if app_path == "/study-v2/" and os.getenv("STUDY_V2_WATCH_V1", "1") != "0":
+                    _v2d = DASH / "study-v2"
+                    _v2t = body.decode("utf-8", errors="ignore")
+                    _v2miss = [m for m in ('id="subject-switcher"', 'modules/state.js', 'modules/quiz_engine.js', 'SV2.boot()') if m not in _v2t]
+                    for _rel in re.findall(r'<script src="\./([^"?]+)', _v2t):
+                        _mp = _v2d / _rel
+                        if not _mp.exists() or _mp.stat().st_size < 100:
+                            _v2miss.append("module:" + _rel)
+                    _v2css = _v2d / "study-v2.css"
+                    if not _v2css.exists() or _v2css.stat().st_size < 500:
+                        _v2miss.append("css:study-v2.css")
+                    if _v2miss:
+                        defects.append("app_corrupt:/study-v2/=missing:" + ",".join(_v2miss[:4]))
                 # APP_INVARIANT_V1: domain/UX/READ_ONLY HTML checks (0 extra HTTP calls)
                 if os.getenv("APP_INVARIANT_V1", "1") != "0":
                     import re as _re_inv
@@ -1184,7 +1209,7 @@ def run_deep_probes():
                         defects.append("music_internal_term_exposed")
                     elif app_path == "/study.html":
                         for _bad in ("임시문항", "테스트문항", "60일 전 법령", "VVVF"):
-                            if _bad in _ht:
+                            if _bad in (_re_inv.sub(r"(?is)<script[\s\S]*?</script>|<style[\s\S]*?</style>", "", _ht) if os.getenv("STUDY_BANNED_HTML_ONLY_V1", "1") != "0" else _ht):
                                 defects.append(f"study_banned:{_bad}")
                     elif app_path == "/invest.html" and _re_inv.search(r"/api/(order|buy|sell)\b", _ht):
                         defects.append("invest_readonly_violation")

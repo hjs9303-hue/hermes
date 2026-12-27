@@ -25,6 +25,68 @@ def timer_jitter_on() -> bool:
     return os.environ.get("HERMES_TIMER_JITTER", "1") != "0"
 
 
+# 261227 슬롯2: timer_hub 도 load_gate.check() 단일 AIMD(동시 레인 상한·백오프)를 따른다.
+# 롤백: TIMER_HUB_AIMD_GATE_V1=0 → 예전처럼 매 틱 전부 실행(레인 토큰·백오프 없음).
+def _hub_aimd_gate_on() -> bool:
+    return os.environ.get("TIMER_HUB_AIMD_GATE_V1", "1").strip() != "0"
+
+
+def _hub_load_gate():
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import load_gate as _lg
+        return _lg
+    except Exception:
+        return None
+
+
+def _hub_aimd_lane_acquire(group: str, dry_run: bool = False):
+    """load_gate 단일 기준으로 이 버킷 레인 1개를 점유. (ok, why, backoff_s) 반환."""
+    if dry_run or not _hub_aimd_gate_on():
+        return True, "gate_off", 0.0
+    lg = _hub_load_gate()
+    if lg is None:
+        return True, "load_gate_unavailable", 0.0
+    try:
+        # 261227 슬롯1: 0토큰 허브는 경량·Express 차선(light)으로 — heavy CPU 스로틀 우회.
+        # 롤백: GATE_NO_STALL_V1=0 → resolve_lane 이 heavy 를 돌려줘 기존 동작 그대로.
+        r = lg.lane_acquire(group, lane="light")
+    except Exception as exc:
+        return True, "lane_err:" + type(exc).__name__, 0.0
+    if r.get("granted"):
+        return True, str(r.get("why") or "ok"), 0.0
+    return False, str(r.get("why") or "denied"), float(r.get("backoff_s") or 0.0)
+
+
+def _hub_aimd_lane_release(group: str):
+    if not _hub_aimd_gate_on():
+        return
+    lg = _hub_load_gate()
+    if lg is None:
+        return
+    try:
+        lg.lane_release(group)
+    except Exception:
+        pass
+
+
+def _hub_aimd_item_backoff():
+    """항목 시작 직전 재판정: 차단·백오프면 (True, 이유) — 남은 항목을 멈춘다."""
+    if not _hub_aimd_gate_on():
+        return False, ""
+    lg = _hub_load_gate()
+    if lg is None:
+        return False, ""
+    try:
+        adm = lg.admission(lg.check(persist=False, lane="light"))
+        if adm.get("blocked") or float(adm.get("backoff_s") or 0.0) > 0:
+            return True, "%s(%ss)" % (adm.get("reason"), adm.get("backoff_s"))
+    except Exception:
+        pass
+    return False, ""
+
+
 def jittered_interval(base: float, jitter: float = 0.1) -> float:
     """base 간격에 0~jitter초 난수를 더해 같은 시각 깨어남(thundering herd)을 분산한다."""
     if not timer_jitter_on() or jitter <= 0:
@@ -35,6 +97,53 @@ HOME = Path("/home/fred9303")
 SCRIPTS = HOME / ".hermes/scripts"
 STAMP_DIR = HOME / ".hermes/state"
 RECEIPT_DIR = STAMP_DIR / "receipts"
+
+# ══════════════════ 261227-361 (87): 시간 초과 스택 덤프 — faulthandler 1회성 타임아웃 ══════════════════
+#   run_group 이 TIMER_HUB_FAULTHANDLER_SEC(기본 120초) 안에 안 끝나면 현재 스레드 스택을 로그로 1회 덤프한다
+#   (프로세스는 계속). 정상 종료·조기 반환 때는 cancel 로 반드시 해제한다.
+#   롤백: TIMER_HUB_FAULTHANDLER_V1=0 → 아무것도 무장하지 않는다(기존과 100% 동일).
+#   L9: 부하(로드애버리지) 직독 없음 — 시간(timeout)만 기준으로 무장한다.
+TIMER_HUB_FH_LOG = STAMP_DIR / "timer_hub_faulthandler.log"
+TIMER_HUB_FH_TIMEOUT = int(os.environ.get("TIMER_HUB_FAULTHANDLER_SEC", "120") or 120)
+
+
+def _timer_hub_faulthandler_on() -> bool:
+    """TIMER_HUB_FAULTHANDLER_V1=0/false/off/no → 롤백(무장 안 함)."""
+    return os.environ.get("TIMER_HUB_FAULTHANDLER_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _timer_hub_faulthandler_arm(group: str = ""):
+    """1회성 타임아웃 스택 덤프 무장 → (armed, file). 호출부 finally/반환 전에 disarm 한다."""
+    if not _timer_hub_faulthandler_on():
+        return False, None
+    try:
+        import faulthandler
+        TIMER_HUB_FH_LOG.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(TIMER_HUB_FH_LOG, "a", encoding="utf-8")
+        fh.write("=== arm %s group=%s pid=%d timeout=%ss ===\n" % (
+            datetime.now().isoformat(timespec="seconds"), group or "-", os.getpid(), TIMER_HUB_FH_TIMEOUT))
+        fh.flush()
+        faulthandler.dump_traceback_later(TIMER_HUB_FH_TIMEOUT, repeat=False, file=fh)
+        return True, fh
+    except Exception:  # noqa: BLE001 — 덤프 무장 실패가 허브를 막지 않는다
+        return False, None
+
+
+def _timer_hub_faulthandler_disarm(fh) -> None:
+    """타임아웃 덤프 해제 + 로그 핸들 닫기(정상 종료 시 추가 덤프 0)."""
+    try:
+        import faulthandler
+        faulthandler.cancel_dump_traceback_later()
+    except Exception:
+        pass
+    if fh is not None:
+        try:
+            fh.flush()
+            fh.close()
+        except Exception:
+            pass
+
+
 
 ITEMS = {
     # 3m bucket
@@ -199,6 +308,20 @@ ITEMS = {
         "throttle": 1700,
         "timeout": 180,
     },
+    # 261227 슬롯D 아카이브 복구: 무료 LLM 오늘 사용 요약 → dashboard/free_llm_summary.json (collab.html 배지, 0토큰)
+    "free-llm-usage-summary": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "free_llm_usage_summary.py")],
+        "throttle": 840,
+        "timeout": 60,
+        "log_file": "free_llm_usage_summary.log",
+    },
+    # 261227 ⚡ 홈 '0토큰 레시피 · 오늘 수집 맥박' 카드 경량 스냅샷 (0토큰 · dashboard/static/data/home_pulse.json · HOME_PULSE_V1=0 롤백)
+    "home-pulse-snapshot": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "home_pulse_snapshot.py")],
+        "throttle": 840,
+        "timeout": 60,
+        "log_file": "home_pulse_snapshot.log",
+    },
     # 261223-SLIM-B3-SCHED: 10m/15m/30m cron items absorbed into 15m lane
     "error-sentinel": {
         "cmd": [str(HOME / ".hermes/hermes-agent/.venv/bin/python3"), str(SCRIPTS / "error_sentinel.py")],
@@ -210,7 +333,7 @@ ITEMS = {
         "cmd": ["/bin/bash", str(SCRIPTS / "gemini_box_sync.sh")],
         "post_cmd": ["/usr/bin/python3", str(SCRIPTS / "zr_modules/app_builder.py"), "--sync-design-registry"],
         "throttle": 0,
-        "timeout": 180,
+        "timeout": 300,
     },
     "export-core-map-data": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "export_core_map_data.py")],
@@ -436,6 +559,24 @@ ITEMS = {
         "min_hour": 7,
         "timeout": 300,
     },
+    "invest-yt100-guide": {  # 261227-137·138: 유튜브100선 05·06 투자앱 실전 카드 데이터(절세·거시) 일일 재생성 — 0토큰
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "investment/inv_yt100_tax_macro_guide.py")],
+        "min_hour": 8,
+        "timeout": 90,
+        "log_file": "invest_yt100_guide.log",
+    },
+    "tool-depmap-refresh": {  # 261227 슬롯E: 의존도맵(depmap.json) 정본 재생성 — 아카이브된 tool_depmap.py 부활
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "tool_depmap.py"), "--write"],
+        "min_hour": 7,
+        "timeout": 240,
+        "log_file": "tool_depmap_refresh.log",
+    },
+    "dashboard-static-refresh": {  # 261227 슬롯E: PWA 매니페스트 정본화 + skills_kr 스킬 한 줄 사전 재생성
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "dashboard_static_refresh.py")],
+        "min_hour": 7,
+        "timeout": 120,
+        "log_file": "dashboard_static_refresh.log",
+    },
     "news-quality-check": {
         "cmd": ["/usr/bin/python3", str(HOME / ".hermes/services/runtime/dashboard/scripts/news_quality_check.py")],
         "min_hour": 7,
@@ -516,10 +657,20 @@ ITEMS = {
         "timeout": 180,
         "log_file": "queue_hygiene_daily.log",
     },
+    "paperless-sync": {  # 261227: 0토큰 paperless 청구서 동기화 이관
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "paperless_sync.py")],
+        "log_file": "paperless_sync.log",
+    },
     "support-daily": {  # 261224-META-R2: zero-token-ops.timer 퇴역 뒤 고아가 된 hermes_support_daily(TOP3·제안함TOP5)를 기존 daily 허브로 회수
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "hermes_support_daily.py")],
         "timeout": 180,
         "log_file": "support_daily.log",
+    },
+    "self-improve-daily": {  # 261227: 야간 0토큰 자가진단·자동 티켓 + 실패 Top1 면역 루프
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "self_improve_daily.py")],
+        "group": "daily",
+        "min_hour": 5,
+        "log_file": "self_improve_daily.log",
     },
     # 261224-HUBREG: 당일 신규 daily 파이프라인 4종
     "invest-shadow-log": {
@@ -700,6 +851,14 @@ ITEMS = {
         "timeout": 300,
         "log_file": "morning_pipeline.log",
     },
+    # 261227 슬롯D 아카이브 복구: 12-25 TIMER-CRON-UNIFY 뒤 08시 창 호출자가 사라진 invest_brief.py 복귀.
+    # 08:45 daily 패스(시각 창 08:00~08:59)에서 아침 자산 브리핑 + 일일 스냅샷(invest_journal --snapshot-only)을 기록한다.
+    "invest-brief": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "invest_brief.py")],
+        "min_hour": 8,
+        "timeout": 300,
+        "log_file": "invest_brief.log",
+    },
     "morning-tts-brief": {  # 261225-P1-BRIEF-1MIN-TTS-AUDIO: 아침 브리핑 JSON → 1분 음성(0토큰)
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "zr_modules/morning_tts_brief.py")],
         "min_hour": 8,
@@ -798,18 +957,21 @@ GROUPS = {
            # 261225 TIMER-CRON-UNIFY 흡수
            "unified-zero-heal", "kuma-team-alert", "nginx-watchdog", "duckdns-update", "bridge-raw-news", "bridge-raw-messages", "queue-self-heal"],
     "15m": [
-        "support-closed-loop",         "zero-routines", "state-heal", "hermes-signal-generator", "hermes-news-repair",
+        "support-closed-loop",          "state-heal", "hermes-signal-generator", "hermes-news-repair",
         "support-lane", "zero-token-hub-15m",
         "muse2-hot-index", "task-failure-watch", "hold-drain", "folder-view-ready-watch", "core-mesh-check",
         "sync-ocr-cache", "queue-doc-journal", "model-health-watch", "idea-collect",
         "hermes-zero-token-runner", "workpack-attach", "app-health-api", "skill-usage-recorder",
-        "error-sentinel", "gemini-box-sync", "export-core-map-data", "queue-priority-norm", "build-hub-board", "hq-checks",
+        "free-llm-usage-summary", "home-pulse-snapshot",
+        "error-sentinel",  "export-core-map-data", "queue-priority-norm", "build-hub-board", 
         "duckdb-polars-hub", "redis-duckdb-sync",
         "external-ingest-15m", "apprise-alert-pipe", "recipe-exec-wire",
         # 261225 TIMER-CRON-UNIFY 흡수
         "signal-watch", "opportunity-radar",
     ],
     "1h": [
+        "paperless-sync",
+        "zero-routines", "hq-checks",
         "hermes-compound-learning", "zero-token-hub-1h", "music-auto-meta-zero",
         "google-news-collector", "rss-knowledge-harvester", "gemini-design-to-tickets",
         "metrics-hourly", "news-summary-daily-hourly",
@@ -825,7 +987,7 @@ GROUPS = {
         "log-rotate-zero", "research-usage-rollup", "night-digest", "gitbap-zero-fetch", "shift-morning-brief",
         "nightly-6app-qa", "nightly-full-qa", "commute-audio-brief", "queue-board-recheck", "staging-pipeline",
         "inv-vr-band-alert", "inv-ipo-catalyst-calendar", "backup-protection-map",
-        "invest-price-daily-refresh", "news-quality-check", "github-daily-watch",
+        "invest-price-daily-refresh", "invest-yt100-guide", "news-quality-check", "github-daily-watch",
         "backup-health-check", "backup-daily-report", "automation-failure-digest",
         "backup-visibility-qa", "evidence-sample-audit", "boot-ack-followup",
         "daily-attendance-sessions", "evid-gate-selftest",
@@ -835,10 +997,12 @@ GROUPS = {
         # 261225 TIMER-CRON-UNIFY 흡수
         "net-zero-timer-gate", "capacity-guard", "nas-snapshot", "github-backup-daily", "nas-nightly-rsync",
         "backup-orchestrator-am", "backup-orchestrator-pm", "ui-zero-daily-audit", "run-all-gates-daily",
-        "yt-daily-0token", "morning-pipeline", "morning-tts-brief", "weekly-rpg-report", "weekly-diet",
+        "yt-daily-0token", "morning-pipeline", "invest-brief", "morning-tts-brief", "weekly-rpg-report", "weekly-diet",
         "offsite-backup", "offsite-restore-test", "backup-restore-test",
         "hermes-weekly-backup", "hermes-weekly-restore-drill", "hermes-monthly-restore-drill",
         "worker-trust-score", "trivy-weekly-scan", "design-registry-verify",
+        # 261227 슬롯E: 정체 대시보드 JSON 정본 재생성 2종
+        "tool-depmap-refresh", "dashboard-static-refresh",
     ],
 }
 
@@ -893,6 +1057,24 @@ CB_ALERT_AFTER = 2             # 연속 2회 실패부터 Apprise 1건
 CB_PROBE_INTERVAL_SEC = 900    # OPEN 중 15분마다 1회 silent probe
 CB_ALERT_COOLDOWN_SEC = 3600   # 알림 60분 쿨다운
 WORKER_TIMERS = ("hermes-worker.timer", "factory-supervisor.timer")
+
+# 261227 슬롯1: 지우님 결정 격리 타이머(hermes-worker.timer)는 자가치유가 다시 enable/start 하지 않는다.
+# 마커: ~/.hermes/state/worker_timer_isolation.json  · 롤백: 마커 삭제 또는 WORKER_TIMER_ISOLATION_V1=0
+WORKER_TIMER_ISOLATION_FILE = HOME / ".hermes" / "state" / "worker_timer_isolation.json"
+
+
+def _worker_timer_isolated(unit: str) -> bool:
+    if os.environ.get("WORKER_TIMER_ISOLATION_V1", "1") == "0":
+        return False
+    try:
+        d = json.loads(WORKER_TIMER_ISOLATION_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    v = d.get(unit) if isinstance(d, dict) else None
+    if isinstance(v, dict):
+        return bool(v.get("isolated"))
+    return bool(v)
+
 CHROME_WHITELIST = ("full_app_qa", "ui_zero_daily_audit", "typst", "pdf_render", "--user-data-dir=/tmp/pw_active_")
 CHROME_MIN_AGE_SEC = 300
 CHROME_MIN_RSS_MB = 500
@@ -983,8 +1165,18 @@ def _daily_cap_allow(target: str, cap: int | None = None, now: float | None = No
     return True
 
 
+def _apprise_default_url() -> str:
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import ntfy_core_push
+        return ntfy_core_push.apprise_url("jiwoo-alert")
+    except Exception:
+        return ""
+
+
 def _apprise_send(title: str, body: str) -> bool:
-    url = os.getenv("HUB_APPRISE_URL", "ntfy://127.0.0.1:8093/jiwoo-alert")
+    url = os.getenv("HUB_APPRISE_URL") or _apprise_default_url()
     try:
         import apprise  # type: ignore
         ap = apprise.Apprise()
@@ -1048,6 +1240,10 @@ def _hook_worker_timers(now: float | None = None) -> list:
     wire_v1 = os.getenv("WIRE_URGENT_V1", "1").strip().lower() not in {"0", "false", "off", "no"}
     out = []
     for unit in WORKER_TIMERS:
+        if _worker_timer_isolated(unit):
+            _sh_log(f"WORKER_TIMER_ISOLATED_SKIP {unit} — 지우님 결정 격리 유지(자가치유 재활성화 차단)")
+            out.append({"name": f"selfheal:worker-timer:{unit}", "rc": 0, "tail": "isolated_skip"})
+            continue
         active = _unit_active(unit)
         enabled = _unit_enabled(unit) if wire_v1 else ""
         need_enable = wire_v1 and enabled not in ("enabled", "enabled-runtime", "static", "")
@@ -1117,7 +1313,7 @@ def _hook_boot_check(now: float | None = None) -> list:
         _write_json(BOOT_STATE, rec)
         return [{"name": "selfheal:boot-check", "rc": 0, "tail": f"skipped late uptime={int(up)}s"}]
     checks = {"dashboard_8082": _http_status("http://127.0.0.1:8082/health")}
-    checks["hermes-worker.timer"] = "active" if _unit_active("hermes-worker.timer") else "inactive"
+    checks["hermes-worker.timer"] = "active" if _unit_active("hermes-worker.timer") else ("isolated" if _worker_timer_isolated("hermes-worker.timer") else "inactive")
     checks["factory-supervisor.timer"] = "active" if _unit_active("factory-supervisor.timer") else "inactive"
     try:
         import shutil
@@ -1131,7 +1327,7 @@ def _hook_boot_check(now: float | None = None) -> list:
     bad = []
     if checks["dashboard_8082"] != 200:
         bad.append(f"dashboard={checks['dashboard_8082']}")
-    if checks["hermes-worker.timer"] != "active":
+    if checks["hermes-worker.timer"] not in ("active", "isolated"):
         bad.append("hermes-worker.timer inactive")
     if checks["factory-supervisor.timer"] != "active":
         bad.append("factory-supervisor.timer inactive")
@@ -1504,8 +1700,10 @@ def _hook_weekly_audit(now: float | None = None) -> list:
         return []
     metrics = {}
     try:
-        la = os.getloadavg()
-        metrics["load"] = {"load1": round(la[0], 2), "load5": round(la[1], 2), "load15": round(la[2], 2)}
+        import load_gate as _lg_th
+        la = _lg_th.raw_loads()
+        _thg = _lg_th.check(persist=False)
+        metrics["load"] = {"load1": round(la[0], 2), "load5": round(float(_thg.get("load1") or la[1]), 2), "load15": round(la[2], 2)}
     except Exception:
         metrics["load"] = {}
     try:
@@ -1706,7 +1904,10 @@ def _hook_metrics_push_15m(now: float | None = None) -> list:
         import sqlite3
         import urllib.request
         now = time.time() if now is None else now
-        la = os.getloadavg()
+        import load_gate as _lg_th2
+        _th_raw = _lg_th2.raw_loads()
+        _th_g = _lg_th2.check(persist=False)
+        la = (_th_raw[0], float(_th_g.get("load1") or _th_raw[1]), _th_raw[2])
         mem_mb = None
         try:
             for ln in (PROC / "meminfo").read_text(encoding="utf-8").splitlines():
@@ -1907,7 +2108,8 @@ def _collect_prebrief_payload(slot: str, now_dt: datetime) -> dict:
     yt_raw = _read_json(yt_path, {})
     yt_live = [i for i in (yt_raw.get("items") or []) if isinstance(i, dict) and not i.get("archived")]
 
-    load1 = round(os.getloadavg()[1], 2)  # 261226-78b: 정본 지표 load5 (정책: load1 직접 사용 금지)
+    import load_gate as _lg_th3
+    load1 = round(float(_lg_th3.check(persist=False).get("load1") or 0.0), 2)  # 261227 load_gate 정본
     shift_raw = _read_json(shift_path, {})
     gw = ((shift_raw.get("offices") or {}).get("gwangan") or {}).get("today") or {}
     life_lines = []
@@ -2540,6 +2742,114 @@ def selftest_zero_guards() -> int:
     return 0
 
 
+# ══════════════════ 261227-ABSORB-TIMER-HUB-OPS: 5대 운영 점검 (15m 버킷 · 0토큰 · 읽기 전용) ══════════════════
+#   NVMe SMART·온도·TBW/디스크 여유 · GCP(2027-01-19)/Codex(2027-01-26)/OAuth(2027-04-01) 만료 D-Day
+#   · 자료 색인 최신성(age>14h) · '진행중'↔실제 임대(PID+lease_token 세대) 1:1 대조 · 주간 3줄 성적표
+#   + 30일 이상 로그 gzip 대상 건수(dry-run, delete=0).
+#   구현: scripts/timer_hub_ops_checks.py (순수 stdlib, 파일 쓰기 0). 상태 저장·알림은 이 훅만 한다.
+#   롤백: TIMER_HUB_OPS_V1=0 → 훅 전체 즉시 건너뜀(기존과 100% 동일).
+#   알림 쿨다운: TIMER_HUB_OPS_ALERT_COOLDOWN 초(기본 21600=6h).
+def _hook_timer_hub_ops(now: float | None = None) -> list:
+    if os.getenv("TIMER_HUB_OPS_V1", "1").strip() == "0":
+        return []
+    now = time.time() if now is None else float(now)
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import timer_hub_ops_checks as _tho
+        res = _tho.run_checks(now=now)
+        ts = str(res.get("ts") or "")
+        day = ts[:10]
+        _write_json(STAMP_DIR / "timer_hub_ops_state.json", {
+            "schema": res.get("schema"), "ts": ts, "ts_epoch": now,
+            "overall": res.get("overall"), "summary": res.get("summary"),
+            "alerts": res.get("alerts") or [], "checks": res.get("checks") or {}})
+        lines = ((res.get("checks") or {}).get("weekly") or {}).get("lines") or []
+        wp = STAMP_DIR / "timer_hub_ops_weekly_scorecard.json"
+        prev = _read_json(wp, {})
+        if lines and prev.get("day") != day:
+            hist = (list(prev.get("history") or []) + [{"day": day, "ts": ts, "lines": lines}])[-14:]
+            _write_json(wp, {"day": day, "ts": ts, "lines": lines, "history": hist})
+        cool = float(os.getenv("TIMER_HUB_OPS_ALERT_COOLDOWN", "21600") or 21600)
+        for a in res.get("alerts") or []:
+            try:
+                _alert_once(str(a.get("key") or "timer_hub_ops"), str(a.get("title") or "timer-hub ops"),
+                            str(a.get("body") or ""), now=now, cooldown=cool)
+            except Exception:
+                pass
+        overall = str(res.get("overall") or "unknown")
+        rc = 2 if overall in ("warn", "critical") else (1 if overall == "unknown" else 0)
+        tail = ("verdict=%s %s" % (overall, res.get("summary") or ""))[:240]
+        return [{"name": "ops:timer-hub-5", "rc": rc, "tail": tail}]
+    except Exception as exc:  # noqa: BLE001
+        _sh_log(f"TIMER_HUB_OPS_ERR {type(exc).__name__}: {exc}")
+        return [{"name": "ops:timer-hub-5", "rc": 1, "tail": f"{type(exc).__name__}: {str(exc)[:160]}"}]
+
+
+def selftest_timer_hub_ops() -> int:
+    """261227-ABSORB-TIMER-HUB-OPS 검증: 15m 라우팅 · TIMER_HUB_OPS_V1=0 롤백 · 격리 홈 warn/알림 · 주간3줄 하루 1회."""
+    import tempfile
+    global STAMP_DIR, _alert_once, _apprise_send
+    src = Path(__file__).read_text(encoding="utf-8", errors="ignore")
+    assert "out += _hook_timer_hub_ops()" in src, "15m 훅 라우팅 누락"
+    assert "timer_hub_ops_checks" in src, "헬퍼 호출 누락"
+    orig_stamp = STAMP_DIR
+    orig_alert = _alert_once
+    orig_apprise = _apprise_send
+    orig_env = {k: os.environ.get(k) for k in ("TIMER_HUB_OPS_V1", "TIMER_HUB_OPS_HOME", "TIMER_HUB_OPS_SMARTCTL")}
+    sent = []
+
+    def _fake_alert(key, title, body, now=None, cooldown=None):
+        sent.append((key, title, body))
+        return True
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        STAMP_DIR = root / "state"
+        STAMP_DIR.mkdir(parents=True, exist_ok=True)
+        home = root / "home"
+        hc = home / "hot_cache"
+        hc.mkdir(parents=True)
+        idx = hc / "study_index.db"
+        idx.write_text("x", encoding="utf-8")
+        now0 = 1798376400.0  # 2026-12-27 22:00 KST 고정 — 날짜가 흘러도 결과가 같다
+        old = now0 - 20 * 3600
+        os.utime(idx, (old, old))
+        try:
+            os.environ["TIMER_HUB_OPS_V1"] = "0"
+            assert _hook_timer_hub_ops(now=now0) == [], "TIMER_HUB_OPS_V1=0 롤백 실패"
+            os.environ.pop("TIMER_HUB_OPS_V1", None)
+            os.environ["TIMER_HUB_OPS_HOME"] = str(home)
+            os.environ["TIMER_HUB_OPS_SMARTCTL"] = "0"
+            _alert_once = _fake_alert
+            _apprise_send = lambda *a, **k: True
+            out = _hook_timer_hub_ops(now=now0)
+            assert len(out) == 1 and out[0]["name"] == "ops:timer-hub-5", out
+            assert out[0]["tail"].startswith("verdict=warn"), out[0]
+            st = json.loads((STAMP_DIR / "timer_hub_ops_state.json").read_text(encoding="utf-8"))
+            assert st["overall"] == "warn", st.get("overall")
+            assert st["checks"]["freshness"]["verdict"] == "warn", st["checks"]["freshness"]["verdict"]
+            assert st["checks"]["disk_nvme"]["smart"]["verdict"] == "unknown", st["checks"]["disk_nvme"]["smart"]
+            assert any(k == "timer_hub_ops:freshness:warn" for k, _, _ in sent), sent
+            ws = json.loads((STAMP_DIR / "timer_hub_ops_weekly_scorecard.json").read_text(encoding="utf-8"))
+            assert ws["day"] == str(st["ts"])[:10] and len(ws["lines"]) == 3 and len(ws["history"]) == 1, ws
+            out2 = _hook_timer_hub_ops(now=now0 + 900)
+            assert len(out2) == 1 and out2[0]["name"] == "ops:timer-hub-5", out2
+            ws2 = json.loads((STAMP_DIR / "timer_hub_ops_weekly_scorecard.json").read_text(encoding="utf-8"))
+            assert len(ws2["history"]) == 1 and ws2["day"] == ws["day"], ws2
+        finally:
+            _alert_once = orig_alert
+            _apprise_send = orig_apprise
+            STAMP_DIR = orig_stamp
+            for k, v in orig_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    print("TIMER_HUB_OPS_SELFTEST PASS: 15m 라우팅 · TIMER_HUB_OPS_V1=0 롤백 · 격리 홈 warn/알림 · 주간3줄 하루1회")
+    return 0
+
+
 def _run_selfheal_hooks(group: str) -> list:
     if not _selfheal_on("MASTER"):
         return []
@@ -2557,6 +2867,7 @@ def _run_selfheal_hooks(group: str) -> list:
         out += _hook_auth_401()
         out += _hook_high_load_probe()
         out += _hook_metrics_push_15m()
+        out += _hook_timer_hub_ops()
         killed = _chrome_orphan_kill()
         if killed:
             out.append({"name": "selfheal:chrome-kill", "rc": 0,
@@ -2570,6 +2881,183 @@ def _run_selfheal_hooks(group: str) -> list:
         out += _hook_restic_monthly()
     return out
 
+
+
+
+def _daily_3line_collect(now, *, clock=None):
+    import re, math, urllib.request, urllib.error
+    def obj(path):
+        try:
+            x=json.loads(path.read_text(encoding="utf-8"))
+            return x if isinstance(x,dict) else {}
+        except Exception: return {}
+    def cnt(v): return v if type(v) is int and v>=0 else None
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*a,**kw): return None
+    op=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    keys=("study","invest","music","shift","health","growth","core_map")
+    apps=obj(HOME/".hermes/services/runtime/dashboard/app_core.json").get("apps")
+    routes={}
+    if isinstance(apps,dict) and set(apps)==set(keys):
+        routes={k:apps[k].get("path") if isinstance(apps[k],dict) else None for k in keys}
+    valid=len(routes)==7 and all(isinstance(x,str) and re.fullmatch(r"/[A-Za-z0-9_-]+\.html",x) for x in routes.values()) and len(set(routes.values()))==7
+    observed={"app_paths":routes if valid else None}
+    for k in keys:
+        v=None
+        if valid:
+            try:
+                with op.open("http://127.0.0.1:8082"+routes[k],timeout=3) as r: v=int(r.status)
+            except urllib.error.HTTPError as e: v=int(e.code)
+            except (urllib.error.URLError,TimeoutError,OSError): v=0
+        observed["app:"+k]=v
+    backup=obj(HOME/".hermes/data/backup_protection_map.json")
+    rows=backup.get("rows")
+    matches=[r for r in rows if isinstance(r,dict) and r.get("unit")=="restic-backup-share"] if isinstance(rows,list) else []
+    try:
+        ts=datetime.fromisoformat(backup["generated_at"])
+        fresh=ts.tzinfo is not None and ts.astimezone(now.tzinfo).date()==now.date() and ts<=now
+    except Exception: fresh=False
+    restic=matches[0] if fresh and len(matches)==1 else {}
+    observed["backup_ok"]=restic.get("last_ok") if type(restic.get("last_ok")) is bool else None
+    try:
+        ls=datetime.fromisoformat(restic["last_success"])
+        observed["backup_last_success"]=ls.isoformat(timespec="seconds") if ls.tzinfo is not None and ls<=now else None
+    except Exception: observed["backup_last_success"]=None
+    try:
+        sys.path.insert(0,str(SCRIPTS)) if str(SCRIPTS) not in sys.path else None
+        load=__import__("load_gate").raw_loads()[1]; load=load if type(load) in (int,float) and math.isfinite(load) and load>=0 else None
+    except Exception: load=None
+    observed["load5"]=load
+    observed["sustained_high"]=False if load is not None and load<15 else None
+    if load is not None and load>=15:
+        try:
+            with (STAMP_DIR/"high_load_probes.jsonl").open("rb") as f:
+                end=f.seek(0,2); start=max(0,end-65536);f.seek(start);raw=f.read(65536)
+            rows=raw.splitlines()
+            if start: rows=rows[1:]
+            for line in reversed(rows):
+                try:
+                    rec=json.loads(line);stamp=rec["ts_epoch"];prior=rec["load5"];threshold=rec["threshold"]
+                    if all(type(v) in (int,float) and math.isfinite(v) for v in (stamp,prior,threshold)) and 600<=now.timestamp()-stamp<=1800 and prior>=15 and threshold==15:
+                        observed["sustained_high"]=True;break
+                except Exception:continue
+        except Exception:pass
+    def run_json(script,*flags,rcs):
+        try:
+            p=subprocess.run([sys.executable,str(SCRIPTS/script),*flags],capture_output=True,text=True,timeout=15,env={**os.environ,"PYTHONDONTWRITEBYTECODE":"1"})
+            x=json.loads(p.stdout)
+            return x if type(p.returncode) is int and p.returncode in rcs and isinstance(x,dict) and not x.get("error") and not x.get("skipped") else {}
+        except Exception:return {}
+    reg=run_json("safe_archive.py","--check-registry",rcs=(0,2))
+    stale=run_json("safe_archive.py","--check-stale",rcs=(0,1))
+    a=cnt(reg.get("missing_count")); b=cnt(stale.get("missing_script_count"))
+    observed["missing_registry"]=a if cnt(reg.get("enabled")) not in (None,0) and isinstance(reg.get("missing"),list) and len(reg["missing"])==a else None
+    observed["missing_stale"]=b if cnt(stale.get("rules_count")) not in (None,0) and isinstance(stale.get("missing_scripts"),list) and len(stale["missing_scripts"])==b else None
+    q=run_json("queue_board.py","counts","--json",rcs=(0,)).get("queue_counts")
+    q=q if isinstance(q,dict) else {}
+    for k in ("대기","진행중","보류","제안함"): observed["queue:"+k]=cnt(q.get(k))
+    statdoc=obj(STAMP_DIR/"support_recipe_stats.json"); stats=statdoc.get("recipes")
+    try:
+        stats_read_at=clock() if clock is not None else datetime.now().astimezone(now.tzinfo)
+        updated=datetime.fromisoformat(statdoc["updated_at"]);created=datetime.fromisoformat(statdoc["created_at"])
+        stats_fresh=(updated.tzinfo is not None and created.tzinfo is not None and stats_read_at.tzinfo is not None and now<=stats_read_at and created<=updated<=stats_read_at and (stats_read_at-updated).total_seconds()<=86400 and statdoc.get("version")=="SUPPORT_RECIPE_STATS_V1")
+    except Exception:stats_fresh=False
+    observed["stats_epoch"]={"version":statdoc.get("version"),"created_at":statdoc.get("created_at"),"updated_at":statdoc.get("updated_at")} if stats_fresh else None
+    for rid in ("R005","E001"):
+        r=stats.get(rid,{}) if isinstance(stats,dict) else {}; r=r if isinstance(r,dict) else {}
+        calls=cnt(r.get("calls")); ok=cnt(r.get("ok"))
+        details={k:cnt(r.get(k)) for k in ("fail","need_human","unmatched","precheck") if k in r}
+        observed[rid]={"calls":calls,"ok":ok,**details} if stats_fresh and calls is not None and calls>0 and ok is not None and ok<=calls and all(v is not None and v<=calls for v in details.values()) else None
+    return observed
+
+
+def _daily_3line_render(cur,prev):
+    def fmt(v): return "미확인" if v is None else str(v)
+    keys=("study","invest","music","shift","health","growth","core_map")
+    states=[cur.get("app:"+k) for k in keys]
+    bad=[k+" "+("접속실패" if cur.get("app:"+k)==0 else fmt(cur.get("app:"+k))) for k in keys if cur.get("app:"+k)!=200]
+    line1="앱 "+str(sum(v==200 for v in states))+"/7 HTTP 200"+(" · "+", ".join(bad) if bad else "")
+    back=cur.get("backup_ok")
+    line2="restic 보호지도 "+("last_ok 통과" if back is True else "last_ok 미통과" if back is False else "미확인")+" · 성공시각 "+fmt(cur.get("backup_last_success"))+" · 로컬 load5 "+(f"{cur['load5']:.2f}" if type(cur.get("load5")) in (int,float) else "미확인")
+    if cur.get("load5") is not None and cur["load5"]>=15:line2+=(" (연속 관측)" if cur.get("sustained_high") is True else " (지속 미확인)")
+    def ratio(r):
+        return 100*r["ok"]/r["calls"] if isinstance(r,dict) and type(r.get("ok")) is int and type(r.get("calls")) is int and 0<=r["ok"]<=r["calls"] and r["calls"]>0 else None
+    ratios=[]
+    for rid in ("R005","E001"):
+        ca,pa=cur.get(rid),prev.get(rid)
+        a,b=ratio(ca),ratio(pa)
+        ce,pe=cur.get("stats_epoch"),prev.get("stats_epoch")
+        compatible=False
+        if a is not None and b is not None and isinstance(ce,dict) and isinstance(pe,dict):
+            try:
+                compatible=(ce["version"]==pe["version"] and ce["created_at"]==pe["created_at"] and datetime.fromisoformat(ce["updated_at"])>=datetime.fromisoformat(pe["updated_at"]) and ca["calls"]>=pa["calls"] and ca["ok"]>=pa["ok"] and ca["calls"]-ca["ok"]>=pa["calls"]-pa["ok"] and all(type(ca.get(k)) is int and ca[k]>=v for k,v in pa.items() if k not in ("calls","ok")))
+            except Exception:pass
+        ratios.append(rid+" "+(f"{a:.1f}%" if a is not None else "?")+" Δ"+(f"{a-b:+.1f}%p" if compatible else "?"))
+    line3="누락 관측 registry "+fmt(cur.get("missing_registry"))+" / stale "+fmt(cur.get("missing_stale"))+" · 큐 "+"/".join(fmt(cur.get("queue:"+k)) for k in ("대기","진행중","보류","제안함"))+"(대기/진행/보류/제안) · 기록 성공률 "+", ".join(ratios)+" (사전점검 성공 제외·실소비 별도)"
+    return [line1,line2,line3]
+
+
+def _daily_3line_events(cur,prev):
+    events=[]
+    names={"backup_ok":"restic 지도","missing_registry":"registry 누락","missing_stale":"stale 누락","sustained_high":"load5 연속 과부하 관측"}
+    for key,v in cur.items():
+        old=prev.get(key)
+        if key in ("app:study","app:invest","app:music","app:shift","app:health","app:growth","app:core_map"):
+            if isinstance(cur.get("app_paths"),dict) and cur.get("app_paths")==prev.get("app_paths") and type(old) is int and old==200 and type(v) is int and (v==0 or 100<=v<=599) and v!=200:
+                events.append(key[4:]+" 200→"+("접속실패" if v==0 else str(v)))
+        elif key=="backup_ok" and old is True and v is False:events.append(names[key]+" 통과→미통과")
+        elif key in ("missing_registry","missing_stale") and type(old) is int and type(v) is int and 0<=old<v:events.append(names[key]+" "+str(old)+"→"+str(v))
+        elif key=="sustained_high" and old is False and v is True:events.append(names[key]+" 없음→발생")
+    return events
+
+
+def _hook_daily_3line_health(now=None,state_path=None,collect=None,notify=None):
+    if os.getenv("DAILY_3LINE_HEALTH_V1","1")=="0":return []
+    now=datetime.now().astimezone() if now is None else now
+    if now.hour<7:return []
+    p=STAMP_DIR/"daily_3line_health.json" if state_path is None else state_path
+    result=lambda rc,tail:[{"name":"daily:3line-health","rc":rc,"tail":tail}]
+    try:
+        old=json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(old,dict) or old.get("schema")!=1 or not isinstance(old.get("observed"),dict):raise ValueError("invalid baseline")
+        for key in ("study","invest","music","shift","health","growth","core_map"):
+            if "app:"+key not in old["observed"]:raise ValueError("baseline app scope")
+            v=old["observed"]["app:"+key]
+            if v is not None and not (type(v) is int and (v==0 or 100<=v<=599)):raise ValueError("baseline app status")
+        oldday=datetime.fromisoformat(old["day"]).date()
+        if oldday>now.date():raise ValueError("future baseline")
+    except FileNotFoundError:old={};oldday=None
+    except Exception:return result(2,"BASELINE_INVALID; owner review")
+    if oldday==now.date():return []
+    prev=old.get("observed",{}) if oldday and (now.date()-oldday).days==1 else {}
+    try:
+        cur=(collect or _daily_3line_collect)(now)
+        lines=_daily_3line_render(cur,prev)
+        events=_daily_3line_events(cur,prev)
+    except Exception:return result(2,"COLLECTION_UNKNOWN")
+    if len(lines)!=3 or any(type(x) is not str or not x or "\n" in x or "\r" in x for x in lines):return result(2,"REPORT_INVALID")
+    critical=("backup_ok","load5","missing_registry","missing_stale","queue:대기","queue:진행중","queue:보류","queue:제안함","R005","E001")
+    partial=any(cur.get(k) is None for k in critical) or (cur.get("backup_ok") is True and cur.get("backup_last_success") is None) or any(cur.get("app:"+k) is None for k in ("study","invest","music","shift","health","growth","core_map")) or (cur.get("load5") is not None and cur["load5"]>=15 and cur.get("sustained_high") is None)
+    packet={"schema":1,"day":now.date().isoformat(),"generated_at":now.isoformat(timespec="seconds"),"lines":lines,"observed":cur,"alerts":events,"alert_attempt":"INTENT_RECORDED" if events else "NONE","partial":partial}
+    def commit(d):
+        tmp=p.with_name(p.name+".tmp."+str(os.getpid()))
+        with tmp.open("x",encoding="utf-8") as f:
+            json.dump(d,f,ensure_ascii=False,indent=1,allow_nan=False);f.flush();os.fsync(f.fileno())
+        os.replace(tmp,p)
+    try:commit(packet)
+    except Exception:return result(2,"STATE_WRITE_FAILED")
+    if events:
+        body="N100 일일 상태 악화 "+str(len(events))+"건\n"+" · ".join(events)
+        try:
+            if notify is None:
+                r=subprocess.run([str(HOME/".hermes/bin/n100-notify"),"N100 일일 상태 악화",body],capture_output=True,text=True,timeout=10)
+                sent=type(r.returncode) is int and r.returncode==0 and __import__("re").fullmatch(r"SENT 2[0-9]{2}",r.stdout.strip()) is not None
+            else:sent=notify("N100 일일 상태 악화",body) is True
+        except Exception:sent=False
+        packet["alert_attempt"]="ACCEPTED" if sent else "UNKNOWN_NO_RETRY"
+        try:commit(packet)
+        except Exception:return result(2,"ALERT_RESULT_UNKNOWN")
+    return result(2 if partial or packet["alert_attempt"]=="UNKNOWN_NO_RETRY" else 0,"3 lines committed; alert="+packet["alert_attempt"]+("; PARTIAL" if partial else ""))
 
 
 def _run_capture(cmd, timeout, env):
@@ -2592,10 +3080,33 @@ def _run_capture(cmd, timeout, env):
         raise
 
 
+def _run_item_commands(name, cfg, env, started):
+    """One wall-clock budget for Gemini ingest + optional registry sync."""
+    budget = cfg.get("timeout", 300)
+    rc, combined = _run_capture(cfg["cmd"], budget, env)
+    if rc != 0 or "post_cmd" not in cfg:
+        return rc, combined
+    if name == "gemini-box-sync":
+        if os.environ.get("HUB_ITEM_WALL_BUDGET_V1", "1") == "0":
+            return 2, combined + "\npost deferred: safe rollback"
+        remaining = budget - (time.monotonic() - started)
+        if remaining <= 0:
+            return 124, combined + "\npost deferred: item budget exhausted"
+        rc, post = _run_capture(cfg["post_cmd"], remaining, env)
+    else:
+        rc, post = _run_capture(cfg["post_cmd"], budget, env)
+    return rc, combined + post
+
+
 def run_group(group: str, dry_run: bool = False) -> int:
     if os.getenv("TIMER_MERGE_CORE038_V1", "1") == "0":
         print("TIMER_MERGE_CORE038_V1=0 hub disabled")
         return 0
+
+    # 261227-361 (87): 1회성 타임아웃 스택 덤프 무장 — dry_run 은 실제 실행이 아니라 무장 안 함.
+    _fh_file = None
+    if not dry_run:
+        _fh_armed, _fh_file = _timer_hub_faulthandler_arm(group)
 
     STAMP_DIR.mkdir(parents=True, exist_ok=True)
     RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
@@ -2606,6 +3117,26 @@ def run_group(group: str, dry_run: bool = False) -> int:
         fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         print(f"SKIP_LOCKED:{group}")
+        _timer_hub_faulthandler_disarm(_fh_file)
+        return 0
+
+    # 261227 슬롯2: load_gate 단일 AIMD — 동시 레인 상한·백오프를 지킨다.
+    _lane_ok, _lane_why, _lane_backoff = _hub_aimd_lane_acquire(group, dry_run=dry_run)
+    if not _lane_ok and _lane_backoff > 0 and not dry_run:
+        time.sleep(min(12.0, _lane_backoff))  # 백오프: 짧게 기다렸다 한 번만 다시 본다
+        _lane_ok, _lane_why, _lane_backoff = _hub_aimd_lane_acquire(group, dry_run=dry_run)
+    if not _lane_ok:
+        msg = f"AIMD_SKIP:{group}:{_lane_why}"
+        print(msg)
+        try:
+            (RECEIPT_DIR / f"hub_core038_{group}.json").write_text(
+                json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), "group": group,
+                            "rc": 0, "skipped": "aimd", "reason": _lane_why,
+                            "elapsed_ms": 0, "results": [{"name": "aimd_lane_skip", "rc": 0, "tail": _lane_why}]},
+                           ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+        _timer_hub_faulthandler_disarm(_fh_file)
         return 0
 
     hook_results = []
@@ -2655,6 +3186,13 @@ def run_group(group: str, dry_run: bool = False) -> int:
             results.append({"name": name, "rc": 0, "tail": "dry-run"})
             continue
 
+        # 261227 슬롯2: 항목 시작 전 load_gate 단일 AIMD 재판정 — 차단·백오프면 남은 항목 정지.
+        _bo_hit, _bo_why = _hub_aimd_item_backoff()
+        if _bo_hit:
+            print(f"{name}: aimd_backoff_skip ({_bo_why})")
+            results.append({"name": name, "rc": 0, "tail": "aimd_backoff_skip:" + _bo_why})
+            break
+
         if group == "daily":
             _mark_daily(name)
         else:
@@ -2663,17 +3201,16 @@ def run_group(group: str, dry_run: bool = False) -> int:
         child_env = {**os.environ, "HOME": str(HOME), "HERMES_HOME": str(HOME / ".hermes")}
         _t_item = time.monotonic()  # 261226-T4: 항목별 소요(ms) 실측
         try:
-            rc, combined = _run_capture(cfg["cmd"], cfg.get("timeout", 300), child_env)
+            rc, combined = _run_item_commands(name, cfg, child_env, _t_item)
             tail = combined[-300:]
-            if rc == 0 and "post_cmd" in cfg:
-                rc, _combined2 = _run_capture(cfg["post_cmd"], cfg.get("timeout", 300), child_env)
-                combined += _combined2
-                tail = _combined2[-300:]
             if "log_file" in cfg and combined:
                 log_p = HOME / ".hermes/logs" / cfg["log_file"]
                 log_p.parent.mkdir(parents=True, exist_ok=True)
                 with open(log_p, "a", encoding="utf-8") as lf:
                     lf.write(combined)
+        except subprocess.TimeoutExpired:
+            rc = 124
+            tail = "TimeoutExpired"
         except Exception as e:
             rc = 1
             tail = type(e).__name__
@@ -2695,6 +3232,12 @@ def run_group(group: str, dry_run: bool = False) -> int:
         results.append({"name": name, "rc": rc, "tail": tail, "ms": _ms})
         print(f"{name}: rc={rc} {_ms}ms")
 
+    if group == "daily" and not dry_run:
+        health_result = _hook_daily_3line_health()
+        results += health_result
+        if worst == 0 and any(r.get("rc") != 0 for r in health_result):
+            worst = 2
+
     receipt = {
         "ts": datetime.now().isoformat(timespec="seconds"),
         "group": group,
@@ -2715,7 +3258,46 @@ def run_group(group: str, dry_run: bool = False) -> int:
             print("app_content_meili: synced")
         except Exception as _e:  # noqa: BLE001
             print("app_content_meili skipped:", type(_e).__name__)
+    _hub_aimd_lane_release(group)
+    _timer_hub_faulthandler_disarm(_fh_file)
     return worst
+
+
+
+def selftest_faulthandler() -> int:
+    """261227-361 (87) 검증: 1초 타임아웃 → 스택 덤프 1회 실측 · 롤백(V1=0) · disarm 후 추가 덤프 0."""
+    import tempfile
+
+    global TIMER_HUB_FH_LOG, TIMER_HUB_FH_TIMEOUT
+    orig_log, orig_to = TIMER_HUB_FH_LOG, TIMER_HUB_FH_TIMEOUT
+    orig_env = os.environ.get("TIMER_HUB_FAULTHANDLER_V1")
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "fh.log"
+        TIMER_HUB_FH_LOG = p
+        TIMER_HUB_FH_TIMEOUT = 1
+        try:
+            os.environ["TIMER_HUB_FAULTHANDLER_V1"] = "0"
+            armed_off, fh_off = _timer_hub_faulthandler_arm("selftest-off")
+            assert armed_off is False and fh_off is None, "V1=0 롤백 실패"
+            os.environ.pop("TIMER_HUB_FAULTHANDLER_V1", None)
+            armed, fh = _timer_hub_faulthandler_arm("selftest-on")
+            assert armed is True and fh is not None, "무장 실패"
+            time.sleep(1.5)  # 1초 뒤 덤프가 찍힌다
+            _timer_hub_faulthandler_disarm(fh)
+            txt = p.read_text(encoding="utf-8")
+            assert "group=selftest-on" in txt, txt[-200:]
+            assert "Timeout (0:00:01)!" in txt, txt[-300:]
+            assert "Thread 0x" in txt or "Current thread" in txt, txt[-300:]
+            time.sleep(1.2)  # disarm 후에는 추가 덤프 0
+            assert p.read_text(encoding="utf-8") == txt, "disarm 후에도 덤프가 추가로 찍힘"
+        finally:
+            TIMER_HUB_FH_LOG, TIMER_HUB_FH_TIMEOUT = orig_log, orig_to
+            if orig_env is None:
+                os.environ.pop("TIMER_HUB_FAULTHANDLER_V1", None)
+            else:
+                os.environ["TIMER_HUB_FAULTHANDLER_V1"] = orig_env
+    print("TIMER_HUB_FAULTHANDLER_SELFTEST PASS: 1s 타임아웃 스택 덤프 1회 · 롤백(TIMER_HUB_FAULTHANDLER_V1=0) · disarm 후 추가 덤프 0")
+    return 0
 
 
 def selftest() -> int:
@@ -2792,10 +3374,14 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if "--selftest" in sys.argv:
         raise SystemExit(selftest())
+    if "--selftest-faulthandler" in sys.argv:
+        raise SystemExit(selftest_faulthandler())
     if "--selftest-zeroguards" in sys.argv:
         raise SystemExit(selftest_zero_guards())
     if "--selftest-extwatch4" in sys.argv:
         raise SystemExit(selftest_external_watch_4())
+    if "--selftest-timerhubops" in sys.argv:
+        raise SystemExit(selftest_timer_hub_ops())
     if "--prebrief-tts" in sys.argv:
         slot_arg = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--slot=")]
         slot_val = slot_arg[0] if slot_arg else "krx_pre"

@@ -260,10 +260,21 @@ def _entry_from_rel(rel, d=None, base=None):
 
 
 def _pillar_entries(d=None):
-    """맵의 13기둥 중 실제 정본 SKILL.md 가 있는 항목만 돌려준다."""
+    """맵의 13기둥 중 실제 정본 SKILL.md 가 있는 항목만 돌려준다.
+
+    261227-444: `gated_skills` 는 `gated_by` ENV 가 1 일 때만 후보에 더한다
+    (ENABLE_COMPOUND_CLEANUP_SKILL 기본 0 → 종전 동작과 100% 동일, 1초 롤백).
+    """
     d = d or _load_map() or {}
     out = []
     for p in (d.get('pillars') or []):
+        e = _entry_from_rel(p.get('path') or '', d, base=p)
+        if e:
+            out.append(e)
+    for p in (d.get('gated_skills') or []):
+        gate = p.get('gated_by') or 'ENABLE_COMPOUND_CLEANUP_SKILL'
+        if os.environ.get(gate, '0') != '1':
+            continue
         e = _entry_from_rel(p.get('path') or '', d, base=p)
         if e:
             out.append(e)

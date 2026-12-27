@@ -126,6 +126,21 @@ def main():
         except Exception:
             pass
 
+    # 261227-LOAD-CAP1: 무거운 동기화(sync) 종류별 동시상한 2
+    try:
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        import lane_cap as _lc_hs
+        _hs = _lc_hs.heavy_acquire("sync", who="nas_mirror_sync",
+                                   wait_sec=float(os.environ.get("NAS_MIRROR_HEAVY_WAIT_SEC", "0") or 0))
+        if not _hs.get("ok") and not _hs.get("skipped"):
+            print(f"DEFER nas_mirror_sync: {_hs.get('reason')} (무거운 동기화 동시상한)"); return 0
+        if _hs.get("slot"):
+            import atexit as _atexit_hs
+            _atexit_hs.register(_lc_hs.heavy_release, "sync", _hs.get("slot"))
+    except Exception:
+        pass
+
     MIRROR_BASE.mkdir(parents=True, exist_ok=True)
     DST.mkdir(parents=True, exist_ok=True)
     started = time.time()

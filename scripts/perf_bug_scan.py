@@ -35,10 +35,12 @@ SLOW_MS_THRESHOLD = 500
 
 def _check_load_and_exec(hits: dict, now: float) -> None:
     try:
-        l1, l5, l15 = os.getloadavg()
+        import load_gate as _lg_pbs
+        l1, _l5raw, l15 = _lg_pbs.raw_loads()
+        l5 = float(_lg_pbs.check(persist=False).get("load1") or _l5raw)
         if l5 >= LOAD_THRESHOLD or (l1 >= LOAD_THRESHOLD and l15 >= LOAD_THRESHOLD * 0.8):
             hits["sustained_high_load"].append(f"loadavg={l1:.2f},{l5:.2f},{l15:.2f}")
-    except OSError:
+    except Exception:
         pass
 
     exec_pat = re.compile(r"/exec\b.*?(?:50MB|50M|100MB|100M|\.zip|\.tar\.gz|\.img)", re.I)

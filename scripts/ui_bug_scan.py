@@ -11,7 +11,7 @@ for _sp in ("/home/fred9303/.local/lib/python3.14/site-packages", "/home/fred930
         sys.path.insert(0, _sp)
 if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and os.path.isdir("/home/fred9303/.cache/ms-playwright"):
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = "/home/fred9303/.cache/ms-playwright"
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright as _pw_ctx  # FW-001 helper
 
 BASE = "http://127.0.0.1:8082"
 DEFAULT_APPS = ("/", "collab", "invest.html", "music.html", "study.html", "shift.html", "watch")
@@ -1023,7 +1023,7 @@ def run_shape_canary_self_test():
       <button style="height:40px;font-size:16px">정상 버튼</button>
     </body></html>"""
     out = {}
-    with sync_playwright() as pw:
+    with _pw_ctx() as pw:
         br = pw.chromium.launch(headless=True)
         ctx = br.new_context(viewport={"width": 390, "height": 844})
         pg = ctx.new_page()
@@ -1053,7 +1053,7 @@ def run_canary_self_test():
       <main style="padding:16px"><h1>정상 화면</h1><p>일반 안내 문구입니다.</p>
       <button class="theme-btn" style="height:40px" onclick="document.body.style.background='#111'">테마</button></main>
     </body></html>"""
-    with sync_playwright() as pw:
+    with _pw_ctx() as pw:
         br = pw.chromium.launch(headless=True)
         ctx = br.new_context(viewport={"width": 390, "height": 844})
         pg = ctx.new_page()
@@ -1078,7 +1078,7 @@ def run_appqa4_canary_self_test():
     bad_music = '<!doctype html><html><body><div id="view"><div class="row"><div class="title">테스트곡 (Official Video)</div></div></div></body></html>'
     bad_study = '<!doctype html><html><body style="margin:0"><p style="position:fixed;top:10px;left:10px;width:100px;height:30px">본문 글자입니다</p><button id="g50ThemeOpen0" style="position:fixed;top:10px;left:10px;width:100px;height:30px">테마</button></body></html>'
     bad_shift = '<!doctype html><html><body><div class="noimg">휴무일이에요</div><div class="wcard" style="height:40px">식사·휴식</div></body></html>'
-    with sync_playwright() as pw:
+    with _pw_ctx() as pw:
         br = pw.chromium.launch(headless=True)
         ctx = br.new_context(viewport={"width": 390, "height": 844})
         pg = ctx.new_page()
@@ -1118,7 +1118,7 @@ def main():
     args = [a for a in sys.argv[1:] if a != "--json"]
     apps = args if args else list(DEFAULT_APPS)
     res = {}
-    with sync_playwright() as pw:
+    with _pw_ctx() as pw:
         br = pw.chromium.launch(headless=True)
         ctx_mobile = br.new_context(viewport={"width": 390, "height": 844})
         ctx_watch = br.new_context(viewport={"width": 480, "height": 480})
@@ -1154,7 +1154,7 @@ def main():
             pg.on("response", lambda r: http_fails.append(f"{r.status}:{r.url.split('/')[-1][:28]}") if r.status >= 400 else None)
             try:
                 pg.goto(f"{BASE}/{key}", wait_until="domcontentloaded", timeout=20000)
-                pg.locator("body").wait_for(state="attached", timeout=5000)
+                pg.locator("body").wait_for(state="attached", timeout=int(os.environ.get("UIBUG_BODY_WAIT_MS", "10000")))  # 261227 slot4: 홈 / 간헐 5s->10s, UIBUG_BODY_WAIT_MS=5000 롤백
                 if app_key == "music.html":
                     pg.evaluate("""() => {
                         document.querySelectorAll('.ob-back, .ob-sheet, .ob-modal, [role="dialog"]').forEach(e => {

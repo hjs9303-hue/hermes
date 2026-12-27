@@ -12,7 +12,7 @@
     NTFY_URL·NTFY_TOPIC·DISCORD_WEBHOOK_URL·SLACK_WEBHOOK_URL·APPRISE_URLS) — 현재 .env 에 없으면 통과
   - ~/.secret (TELEGRAM_ADMIN_CHAT_ID=...), ~/.hermes/resources/secrets/telegram/bots/*.secret +
     resources/config/*_channels.json (텔레그램 봇 토큰 + 지우 DM chat_id)
-  - 로컬 ntfy(:8093/v1/health 200 이면) → ntfy://127.0.0.1:8093/jiwoo-alert
+  - 로컬 ntfy(ntfy_core_push.ntfy_health_url() 200 이면) → ntfy_core_push.apprise_url("jiwoo-alert")
   - 설정 파일 ~/.hermes/config/apprise_alert_config.json (선택): ignore_containers, 임계값, cooldown
 
 사용 예
@@ -50,7 +50,6 @@ HUMETRO_URL = ("https://www.humetro.busan.kr/homepage/default/board/list.do"
                "?board_no=&category_cd=&conf_no=149&menu_no=1001060803")
 INVEST_BOARD = HERMES / "state" / "invest_entry_board.json"
 DOCKER_SUMMARY = HERMES / "state" / "docker_ops_summary.json"
-NTFY_HEALTH = "http://127.0.0.1:8093/v1/health"
 
 KST = timezone(timedelta(hours=9))
 DEFAULT_CONFIG = {
@@ -241,10 +240,13 @@ def discover_channels(probe_ntfy: bool = True) -> list[dict]:
             add(f"ntfy:{host}/{topic}", "ntfy", f"ntfy({host}/{topic})", f"{scheme}://{host}/{topic}", "env:NTFY_URL")
     if probe_ntfy and not any(c["kind"] == "ntfy" for c in chans):
         try:
-            with urllib.request.urlopen(NTFY_HEALTH, timeout=2) as r:
+            import ntfy_core_push as _ncp
+            _nh = _ncp.ntfy_health_url()
+            with urllib.request.urlopen(_nh, timeout=2) as r:
                 if getattr(r, "status", 200) == 200:
-                    add("ntfy:127.0.0.1:8093/jiwoo-alert", "ntfy", "ntfy(127.0.0.1:8093/jiwoo-alert)",
-                        "ntfy://127.0.0.1:8093/jiwoo-alert", "probe:127.0.0.1:8093/v1/health")
+                    _au = _ncp.apprise_url("jiwoo-alert")
+                    _host = _au.split("://", 1)[-1]
+                    add("ntfy:" + _host, "ntfy", "ntfy(%s)" % _host, _au, "probe:" + _nh)
         except Exception:
             pass
 

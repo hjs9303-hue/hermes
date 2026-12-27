@@ -41,7 +41,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -50,8 +49,7 @@ HOME = Path.home()
 QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 INBOX_DIR = HOME / ".hermes" / "inbox"
 STATE_PATH = HOME / ".hermes" / "state" / "realtime_ops.json"
-EVENTS_URL = "http://127.0.0.1:8090/events"
-TOKEN_FILE = HOME / ".hermes" / "registry" / "secrets" / "factory_supervisor.secret"
+# 261227-156: 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 KST = timezone(timedelta(hours=9))
 
 RESTING = {"gemini", "gemini_2", "gemini_3", "gemini_4", "gemini_5", "pickle", "pickle_4"}
@@ -126,18 +124,17 @@ def send(to, summary, level="next", source="muse_2", task="실시간 소통 (261
         return {"ok": False, "skipped": "쉬는 사람"}
     payload = {"source": source, "to": to, "summary": summary, "level": level,
                "task": task}
-    headers = {"Content-Type": "application/json"}
+    _d = os.path.dirname(os.path.abspath(__file__))
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+    from queue_board_notify import post_event  # 261227-156 정본 (Redis 폴백)
+    raw = post_event(payload, quiet=True)
+    if raw is None:
+        return {"ok": False, "error": "events post failed"}
     try:
-        tk = TOKEN_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        tk = ""
-    if tk:
-        headers["Authorization"] = "Bearer " + tk
-        headers["X-Factory-Token"] = tk
-    req = urllib.request.Request(EVENTS_URL, data=json.dumps(payload, ensure_ascii=False).encode(),
-                                 headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.loads(r.read().decode() or "{}")
+        return json.loads(raw or "{}")
+    except ValueError:
+        return {"ok": True, "raw": raw}
 
 
 # ---------- 티켓 읽기 ----------

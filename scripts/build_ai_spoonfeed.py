@@ -27,6 +27,8 @@ KST = timezone(timedelta(hours=9))
 HERMES = Path(__file__).resolve().parent.parent
 ARCHIVE = HERMES / "data" / "youtube_archive"
 OUT = HERMES / "services" / "runtime" / "dashboard" / "data" / "ai_spoonfeed.json"
+GUIDE_CONTENT = (HERMES / "services" / "runtime" / "dashboard" / "static" / "shared"
+                 / "guide_app_30_content.json")
 ARCHIVE_DIRS = ("AI·테크", "CONNECT_AI_LAB")
 MIN_BITE, MAX_BITE = 5, 10
 
@@ -589,7 +591,7 @@ def _archive_index():
     return idx
 
 
-SMART_CAPTURE = HERMES / "archive" / "oneoff_scripts_2026-12-24" / "yt_smart_capture.py"
+SMART_CAPTURE = HERMES / "scripts" / "yt_smart_capture.py"
 CAPTURE_DIR = HERMES / "data" / "yt_captures"
 VEC_STATE = HERMES / "state" / "ai_spoonfeed_vector_index.json"
 
@@ -679,6 +681,162 @@ def _build_bite(idx, captures=None):
     return items, missing
 
 
+# ---------------------------------------------------------------------------
+# 261226-61: 가이드앱 30편 실데이터 직결 — static/shared/guide_app_30_content.json(30편)을
+#   data/ai_spoonfeed.json 의 guides 배열로 보존 병합한다.
+#   새 필드(problem_1line·result_1line·warning·verified_metric·다단계 steps)를 그대로 싣고,
+#   기존 화면(ai_spoonfeed.js)이 쓰는 summary·problem·fail_tip·metric·cat_name·keywords
+#   필드도 함께 채워 어느 쪽이 읽어도 빠짐없이 보이게 한다(앱 화면은 새 필드 우선·기존 필드 폴백).
+#   기존 4탭(bite/prompts/free_radar/recipes)은 그대로 유지한다.
+#   롤백: AI_SPOONFEED_GUIDES_V1=0 이면 guides 병합만 건너뛴다.
+# ---------------------------------------------------------------------------
+GUIDE_CATEGORY_DESC = {
+    "시작하기": "처음 써 볼 때 3분이면 끝나는 기본기",
+    "일상 자동화": "매일 반복하는 일을 줄여 주는 생활 자동화",
+    "공부·독서": "긴 글이나 어려운 개념을 쉽게 바꾸는 정리법",
+    "따라 만들기": "화면·문서를 직접 다듬는 실전 만들기",
+    "돈·기록 정리": "영수증·숫자를 안전하게 정리하는 습관",
+    "자주 막히는 곳": "답이 이상하거나 막혔을 때 바로 푸는 법",
+}
+GUIDE_CATEGORY_KEYS = {
+    "시작하기": "start",
+    "일상 자동화": "daily",
+    "공부·독서": "study",
+    "따라 만들기": "make",
+    "돈·기록 정리": "money",
+    "자주 막히는 곳": "fix",
+}
+GUIDE_QUICK_CHIPS = (("01", "요약 자동화"), ("06", "아침 우선순위"),
+                     ("18", "영수증 정리"), ("27", "답변 줄이기"))
+GUIDE_OFFLINE_IDS = ("01", "02", "03")
+# guide_app_30_content.json 에서 verified_metric 이 null 인 10편(보조 기초 편)의 확인 기준.
+# 각 편의 steps·result_1line 안의 내용만으로 만든 한 줄 점검이며, 원문에 수치가 있으면 추출·대조한다.
+# 원본 JSON에 verified_metric 이 채워지면 그 값이 우선한다.
+GUIDE_METRIC_FALLBACK = {
+    "05": "목적·재료·형식 3줄로 질문이 절반으로 줄고, 첫 답변의 길이와 말투가 원하는 기준에 맞게 나왔는지 확인",
+    "08": "결정·할 일·남은 질문 3칸과 담당자·기한이 30초 안에 정리되고, 모르는 값은 '미정'으로 표시됐는지 확인",
+    "11": "4칸 틀에 이번 주 메모만 넣어 전주 대비 변화·다음 주 계획까지 5분 안에 완성되고, 숫자가 1개씩 들어갔는지 확인",
+    "13": "3줄 핵심과 질문 1개가 30초 안에 나오고, 내 생각 1줄을 덧붙여 메모에 남겼는지 확인",
+    "14": "일상 비유 1개·반대 예시 1개·정확한 한 줄 정의가 모두 들어와 1분 안에 내 말로 설명할 수 있는지 확인",
+    "15": "복습용 질문 5개(외우기 3·적용 2)가 나오고, 정답을 가린 채 3일 뒤 한 번 답해 봤는지 확인",
+    "18": "고정·변동 지출 2묶음과 해지·점검 후보, 합계를 3분 안에 대조해 새는 고정비를 찾아냈는지 확인",
+    "22": "목표별 목표액·실제 사용·차이 3칸을 월말 5분 안에 채우고 다음 달 행동 1개를 정했는지 확인",
+    "27": "한 줄 압축 명령으로 10초 안에 핵심만 줄어들고, 꼭 남겨야 할 숫자·주의사항 1줄은 유지됐는지 확인",
+    "29": "검색어를 핵심 2단어 이하로 줄이거나 쉬운 말로 바꿔 10초 안에 찾고, 새 문서를 또 만들지 않았는지 확인",
+}
+
+
+def _guide_category_name(raw):
+    """'공부 · 독서'처럼 띄어 쓴 구분점을 '공부·독서'로 맞춘다."""
+    return re.sub(r"\s*·\s*", "·", str(raw or "").strip()) or "기타"
+
+
+def _guide_book(cat, title):
+    """도감 분류(요약/정리/점검) — 카테고리와 제목으로 정한다."""
+    if cat == "자주 막히는 곳":
+        return "점검"
+    if cat == "돈·기록 정리" or any(w in title for w in ("정리", "통일", "분류", "노트", "규칙")):
+        return "정리"
+    if any(w in title for w in ("점검", "대조", "줄이는", "줄이기", "압축")):
+        return "점검"
+    return "요약"
+
+
+def _load_guides():
+    """guide_app_30_content.json → (guides 30편, meta 부가정보). 없으면 (None, None)."""
+    if os.environ.get("AI_SPOONFEED_GUIDES_V1", "1") == "0":
+        print("AI_SPOONFEED_GUIDES_V1=0 — guides 병합 건너뜀(롤백)")
+        return None, None
+    try:
+        raw = json.loads(GUIDE_CONTENT.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[WARN] guide content 읽기 실패({type(exc).__name__}): {exc}", file=sys.stderr)
+        return None, None
+    items = raw.get("guides") if isinstance(raw, dict) else raw
+    if not isinstance(items, list) or not items:
+        print("[WARN] guide content 비어 있음 — guides 병합 건너뜀", file=sys.stderr)
+        return None, None
+
+    guides, cat_counts, cat_order = [], {}, []
+    for src in items:
+        if not isinstance(src, dict) or not src.get("id"):
+            continue
+        cat_name = _guide_category_name(src.get("category"))
+        cat_key = GUIDE_CATEGORY_KEYS.get(cat_name, "etc")
+        title = str(src.get("title") or "").strip()
+        problem = str(src.get("problem_1line") or "")
+        result = str(src.get("result_1line") or "")
+        warning = str(src.get("warning") or "")
+        gid = str(src["id"])
+        metric = str(src.get("verified_metric") or "").strip()
+        if not metric:
+            metric = GUIDE_METRIC_FALLBACK.get(gid, "")
+        if not metric:
+            metric = result  # 최종 폴백: 결과 1줄을 확인 기준으로
+        steps = []
+        for i, s in enumerate(src.get("steps") or [], 1):
+            if isinstance(s, dict):
+                steps.append({
+                    "step": s.get("step", i),
+                    "title": str(s.get("title") or s.get("t") or ""),
+                    "detail": str(s.get("detail") or s.get("d") or ""),
+                })
+        keywords = sorted(set(re.findall(r"[가-힣A-Za-z0-9]+", title))
+                          | {cat_name, str(src.get("difficulty") or "")} - {""})
+        g = dict(src)
+        g.update({
+            "id": gid,
+            "category": cat_name,
+            "cat": cat_key,
+            "cat_name": cat_name,
+            "book": _guide_book(cat_name, title),
+            "title": title,
+            "difficulty": str(src.get("difficulty") or ""),
+            "minutes": src.get("minutes", 0),
+            "problem_1line": problem,
+            "result_1line": result,
+            "warning": warning,
+            "verified_metric": metric,
+            "steps": steps,
+            "prompt": str(src.get("prompt") or ""),
+            # 기존 화면/검색이 쓰는 필드(새 필드가 없을 때 폴백으로 그대로 읽힌다)
+            "problem": problem,
+            "summary": result,
+            "fail_tip": warning,
+            "metric": metric,
+            "keywords": keywords,
+        })
+        guides.append(g)
+        if cat_name not in cat_counts:
+            cat_order.append(cat_name)
+            cat_counts[cat_name] = 0
+        cat_counts[cat_name] += 1
+
+    if not guides:
+        return None, None
+    categories = []
+    for no, name in enumerate(cat_order, 1):
+        categories.append({
+            "id": GUIDE_CATEGORY_KEYS.get(name, f"cat{no}"),
+            "no": no,
+            "name": name,
+            "desc": GUIDE_CATEGORY_DESC.get(name, ""),
+            "count": cat_counts[name],
+        })
+    ids = {g["id"] for g in guides}
+    quick_chips = [{"id": gid, "label": label} for gid, label in GUIDE_QUICK_CHIPS if gid in ids]
+    offline_ids = [gid for gid in GUIDE_OFFLINE_IDS if gid in ids]
+    meta = {
+        "guide_schema": "guide_app_30/v1",
+        "guide_source": "static/shared/guide_app_30_content.json",
+        "guide_count": len(guides),
+        "categories": categories,
+        "quick_chips": quick_chips,
+        "offline_ids": offline_ids,
+    }
+    return guides, meta
+
+
 def build():
     if os.environ.get("AI_SPOONFEED", "1") == "0":
         print("AI_SPOONFEED=0 — 건너뜀(롤백)")
@@ -705,12 +863,16 @@ def build():
 
     recipes = json.loads(json.dumps(RECIPES, ensure_ascii=False))
 
+    guides, guide_meta = _load_guides()
+
     counts = {
         "bite": len(bite_items),
         "prompts": len(prompts),
         "free_radar": len(radar),
         "recipes": len(recipes),
     }
+    if guides:
+        counts["guides"] = len(guides)
     tabs = [
         {"id": "bite", "label": "🥄 3분 한 입", "count": counts["bite"]},
         {"id": "prompts", "label": "📋 복붙 프롬프트", "count": counts["prompts"]},
@@ -729,6 +891,7 @@ def build():
             "build_mode": "0토큰(외부 호출 없음)",
             "tabs": tabs,
             "counts": counts,
+            **(guide_meta or {}),
             "archive_check": {
                 "archive_present": bool(idx),
                 "matched": sum(1 for it in bite_items if it["transcript_in_archive"]),
@@ -767,6 +930,8 @@ def build():
             "items": recipes,
         },
     }
+    if guides:
+        doc["guides"] = guides
 
     serialized = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     hits = _find_forbidden(serialized)
@@ -781,6 +946,11 @@ def build():
             f.write(serialized)
         os.chmod(tmp, 0o644)
         os.replace(tmp, OUT)
+        # 261226-61: 공용 데이터는 읽기 전용(0o444)으로 재잠금 — 매일 자동 빌드 뒤에도 잠금 유지
+        try:
+            os.chmod(OUT, 0o444)
+        except OSError:
+            pass
     finally:
         if os.path.exists(tmp):
             try:

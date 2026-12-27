@@ -14,26 +14,13 @@ import os
 import time
 import pathlib
 import sys
-import urllib.request
 
 BOX = pathlib.Path(os.environ.get('PROPOSAL_NAG_BOX',
                                   '/home/fred9303/.hermes/local_queue/백로그_큐/제안함'))
-BR = 'http://127.0.0.1:8090/events'
-# 2026-12-16 키링2 (261216-78): 토큰 정본은 ~/.hermes/.env 하나. 옛 사본 경로 상수는 지웠다.
 # 두 회차 연속 남은 제안을 기억하는 자리(회차 간 상태). 시험할 때는 환경변수로 갈아 끼운다.
 STATE = pathlib.Path(os.environ.get('PROPOSAL_NAG_STATE',
                                     str(pathlib.Path.home() / '.hermes/state/proposal_nag.json')))
 ESCALATE_NOTE = '## 결재함 이관'
-
-
-def bridge_token():
-    # 2026-12-16 키링2 (261216-78): 토큰은 ~/.hermes/.env 한 곳에서만 읽는다.
-    try:
-        sys.path.insert(0, str(pathlib.Path.home() / '.hermes' / 'scripts'))
-        from hermes_secrets import bridge_token as _bt
-        return _bt()
-    except Exception:
-        return None
 
 
 def doc_numbers():
@@ -251,15 +238,18 @@ def main():
         st['escalated'] = sorted(escalated)
         save_state(st)
         return
-    token = bridge_token()
-    if not token:
-        print('no bridge token')
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
+    try:
+        sys.path.insert(0, str(pathlib.Path.home() / '.hermes' / 'scripts'))
+        from queue_board_notify import post_event
+        result = post_event(ev, quiet=True)
+    except Exception as exc:
+        print('post_event failed: ' + str(exc)[:120])
         return
-    req = urllib.request.Request(
-        BR, data=json.dumps(ev, ensure_ascii=False).encode(),
-        headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
-        method='POST')
-    print(urllib.request.urlopen(req, timeout=20).read()[:120].decode())
+    if result is None:
+        print('post_event failed')
+        return
+    print(str(result)[:120])
     # 알림을 실제로 보낸 뒤에만 '지난 회차 명단'을 갱신한다.
     st['last'] = [n for m, n, h in rows]
     st['escalated'] = sorted(escalated)

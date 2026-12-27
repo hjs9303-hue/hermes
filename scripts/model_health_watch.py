@@ -35,7 +35,6 @@ HEALTH = HOME / "runtime" / "state" / "llm_proxy_health.json"
 REPORT = HOME / "runtime" / "reports" / "model_health_watch_latest.json"
 ALERT = HOME / "scripts" / "send_telegram_alert.py"
 ENV = HOME / ".env"
-UPSTREAM = "https://integrate.api.nvidia.com/v1/chat/completions"
 PROXY_HEALTH = "http://127.0.0.1:18081/health"
 QUARANTINE_SEC = 1800
 SHM_QUARANTINE = Path("/dev/shm/model_quarantine.json")
@@ -107,32 +106,18 @@ def configured_models() -> list[str]:
 
 
 def probe(model: str, key: str) -> tuple[str, float, str]:
-    body = json.dumps({"model": model, "messages": [{"role": "user", "content": "ping"}],
-                       "max_tokens": 8}).encode()
-    req = urllib.request.Request(UPSTREAM, data=body, method="POST",
-                                 headers={"Authorization": "Bearer " + key,
-                                          "Content-Type": "application/json",
-                                          "x-hermes-agent": "model_health_watch"})
-    t0 = time.time()
+    """free_llm_helper 공용 코어 경유로 업스트림 모델 하나를 찔러 본다(회로·모델가드 상태는 건드리지 않는다)."""
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
-            data = json.loads(r.read())
-            ok = bool(data.get("choices"))
-            return ("ok" if ok else "empty"), time.time() - t0, ""
-    except urllib.error.HTTPError as e:
-        txt = e.read()[:200].decode("utf-8", "replace")
-        low = txt.lower()
-        if "degraded" in low:
-            return "degraded", time.time() - t0, "DEGRADED function"
-        # 404/410 은 모델이 목록에서 사라진 것(Gone)이다. 일시 장애가 아니다.
-        if e.code in (404, 410) or "not found" in low or "invalid model" in low or "gone" in low:
-            return "missing", time.time() - t0, f"HTTP {e.code} 모델 없음"
-        return "error", time.time() - t0, f"HTTP {e.code}"
+        _h = str(HOME)
+        if _h not in sys.path:
+            sys.path.insert(0, _h)
+        from scripts.free_llm_helper import probe_model_health
+        res = probe_model_health("nvidia", model, keys=[key], max_tokens=8, timeout=25,
+                                 prompt="ping", agent="model_health_watch")
+        return (str(res.get("status") or "error"), float(res.get("seconds") or 0.0),
+                str(res.get("note") or ""))
     except Exception as e:  # noqa: BLE001
-        _reason = str(getattr(e, "reason", e)).lower()
-        if isinstance(e, TimeoutError) or "timed out" in _reason or "timeout" in _reason:
-            return "timeout", time.time() - t0, type(e).__name__
-        return "error", time.time() - t0, type(e).__name__
+        return "error", 0.0, type(e).__name__
 
 
 def pre_quarantine(models: list[str]) -> None:

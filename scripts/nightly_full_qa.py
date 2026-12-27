@@ -43,10 +43,7 @@ DASH = "/home/fred9303/.hermes/services/runtime/dashboard"
 BASE = os.environ.get("NIGHTLY_QA_BASE", "http://127.0.0.1:8082")
 LOG_DIR = "/home/fred9303/.hermes/logs/nightly_qa"
 SNAP_ROOT = "/mnt/nas_10tb/hermes/04_에이전트_협업/백업/일일_스냅샷"
-# 경보 보내는 곳: N100 안에서는 로컬 브리지(8090), 밖에서는 tailscale 주소
-EVENTS_URLS = [u for u in [
-    os.environ.get("NIGHTLY_QA_EVENTS_URL", ""),
-    "http://127.0.0.1:8090/events"] if u]
+# 경보 발송은 정본 queue_board_notify.post_event 경유 (261227-156)
 EVENTS_LOCAL = "/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl"
 BRIDGE_TOKEN = _hs_read("factory_supervisor")
 SNAP_KEEP_DAYS = 14
@@ -409,21 +406,15 @@ def snapshot(day_dir, report):
 
 # ---------------------------------------------------------------- 경보
 def post_event(payload):
-    """경보를 브리지 /events 로 보낸다. 브리지가 죽었으면 NAS 이벤트 파일에 직접 남긴다."""
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    last = None
-    for url in EVENTS_URLS:
-        req = urllib.request.Request(
-            url, data=body, method="POST",
-            headers={"Authorization": "Bearer " + BRIDGE_TOKEN,
-                     "Content-Type": "application/json; charset=utf-8"})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as r:
-                if r.status in (200, 201):
-                    return {"ok": True, "how": "bridge %s (%s)" % (url, r.status)}
-                last = "HTTP %s (%s)" % (r.status, url)
-        except Exception as e:
-            last = "%s (%s)" % (type(e).__name__, url)
+    """경보를 정본 post_event 로 보낸다. 정본까지 실패하면 NAS 이벤트 파일에 직접 남긴다."""
+    # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
+    try:
+        from queue_board_notify import post_event as _canonical_post_event
+        if _canonical_post_event(payload, quiet=True) is not None:
+            return {"ok": True, "how": "queue_board_notify.post_event"}
+        last = "canonical post_event 무응답"
+    except Exception as e:
+        last = type(e).__name__
     try:
         with open(EVENTS_LOCAL, "a", encoding="utf-8") as f:
             f.write(json.dumps(payload, ensure_ascii=False) + "\n")

@@ -401,10 +401,16 @@ def run_ruff(files, hits):
     paths = [str(f) for f in files]
     if not paths:
         return 0
+    # 261227 AST_RUFF_CACHE_V1: ruff 자체 캐시를 쓴다 — 매 15분 전체 1,300개 파일을 --no-cache 로 다시 훑던 것을
+    #   바뀐 파일만 재검사로 바꾼다(결과 목록은 동일). 롤백: AST_RUFF_CACHE_V1=0 → 예전 --no-cache.
+    _ruff_cache = os.environ.get("AST_RUFF_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    _cmd = [binp, "check", "--select", "F401,F841,F821", "--output-format", "json"]
+    if _ruff_cache:
+        _cmd += ["--cache-dir", os.environ.get("AST_RUFF_CACHE_DIR", str(H / ".ruff_cache"))]
+    else:
+        _cmd += ["--no-cache"]
     try:
-        r = _sp.run([binp, "check", "--select", "F401,F841,F821",
-                     "--output-format", "json", "--no-cache", *paths],
-                    capture_output=True, text=True, timeout=20)
+        r = _sp.run([*_cmd, *paths], capture_output=True, text=True, timeout=45)
         rows = json.loads(r.stdout or "[]")
     except Exception as _e:
         print("[ast_bug_scan ruff ERR] %s" % _e, file=sys.stderr)
@@ -628,6 +634,110 @@ def _scan_files_with_cache(files, hits, mod, use_cache: bool) -> int:
     return scanned
 
 
+# ---------------------------------------------------------------------------
+# 261227-365 (131 · 141) 결함 중복 통합 + 자동 근거 동봉 — BUG_DEDUP_V1=0 롤백
+#   · 131: 같은 파일+같은 줄에 걸린 여러 패턴(결함)을 1건으로 합쳐 보고한다.
+#   · 141: 각 결함에 실제 소스 1줄·파일 지문(sha256 앞 12자)·수정시각 근거를 자동으로 붙인다.
+# ---------------------------------------------------------------------------
+_BUG_LOC_RE = re.compile(r"^(?P<file>[^:]+):(?:(?P<fn>[^:L][^:]*):)?L(?P<line>\d+)(?P<rest>.*)$")
+
+
+def bug_dedup_enabled():
+    return os.environ.get("BUG_DEDUP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _bug_locate(item):
+    """hits 문자열에서 (파일, 줄) 추출. 예: 'scripts/a.py:L12' · 'scripts/a.py:fn:L12 …'."""
+    m = _BUG_LOC_RE.match(str(item or ""))
+    if not m:
+        return None
+    return m.group("file"), int(m.group("line"))
+
+
+def _bug_evidence(file_rel, line, max_len=180, _fcache=None):
+    """141 자동 근거 — 해당 줄 실제 소스 + 파일 sha256 앞 12자 + 수정시각.
+
+    같은 파일은 한 번만 읽는다(_fcache): 2,900여 항목의 근거를 붙일 때 파일 반복 읽기·sha256 재계산을 막는다.
+    """
+    import hashlib
+    import time as _time
+    ev = {"file": file_rel, "line": line, "text": "", "sha256_12": "", "mtime": ""}
+    try:
+        info = _fcache.get(file_rel) if _fcache is not None else None
+        if info is None:
+            p = pathlib.Path(file_rel) if os.path.isabs(str(file_rel)) else (H / str(file_rel))
+            if not p.is_file() and not os.path.isabs(str(file_rel)):
+                p = H / "scripts" / str(file_rel)
+            info = {"lines": None, "sha256_12": "", "mtime": ""}
+            if p.is_file():
+                try:
+                    info["lines"] = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                except OSError:
+                    info["lines"] = []
+                st = p.stat()
+                info["mtime"] = _time.strftime("%Y-%m-%d %H:%M", _time.localtime(st.st_mtime))
+                try:
+                    info["sha256_12"] = hashlib.sha256(p.read_bytes()).hexdigest()[:12]
+                except OSError:
+                    pass
+            if _fcache is not None:
+                _fcache[file_rel] = info
+        if info["lines"] is None:
+            ev["text"] = "(파일 없음)"
+            return ev
+        if 1 <= line <= len(info["lines"]):
+            ev["text"] = info["lines"][line - 1].strip()[:max_len]
+        ev["sha256_12"] = info["sha256_12"]
+        ev["mtime"] = info["mtime"]
+    except Exception as e:
+        ev["text"] = "(근거 읽기 실패: %s)" % str(e)[:60]
+    return ev
+
+
+def dedup_bug_hits(hits, keys):
+    """131 · 141: 같은 파일+같은 줄 결함을 1건으로 합치고 근거를 동봉한다."""
+    locs = {}
+    order = []
+    total = 0
+    for k in keys:
+        for item in (hits.get(k) or []):
+            total += 1
+            loc = _bug_locate(item)
+            if loc is None:
+                key = (k, str(item))
+                if key not in locs:
+                    locs[key] = {"file": str(item), "line": 0, "kinds": [k], "count": 1, "examples": [str(item)]}
+                    order.append(key)
+                else:
+                    e = locs[key]
+                    if k not in e["kinds"]:
+                        e["kinds"].append(k)
+                    e["count"] += 1
+                continue
+            f, ln = loc
+            key = (f, ln)
+            if key not in locs:
+                locs[key] = {"file": f, "line": ln, "kinds": [k], "count": 1, "examples": [str(item)]}
+                order.append(key)
+            else:
+                e = locs[key]
+                if k not in e["kinds"]:
+                    e["kinds"].append(k)
+                e["count"] += 1
+                if str(item) not in e["examples"] and len(e["examples"]) < 4:
+                    e["examples"].append(str(item))
+    items = []
+    fcache = {}
+    for key in order:
+        e = locs[key]
+        if e["line"]:
+            e["evidence"] = _bug_evidence(e["file"], e["line"], _fcache=fcache)
+        items.append(e)
+    items.sort(key=lambda x: (x["file"], x["line"]))
+    return {"enabled": True, "total_hits": total, "unique_locations": len(items),
+            "merged": total - len(items), "items": items}
+
+
 def main():
     args = [a for a in sys.argv[1:] if a not in ("--json", "--ledger-apply", "--no-cache")]
     as_json = "--json" in sys.argv[1:]
@@ -672,13 +782,25 @@ def main():
     if multi_subprocess_enabled():
         keys = keys + ("multi_subprocess_calls",)
     counts_now = {k: len(hits[k]) for k in keys}
+    dedup = None
+    if bug_dedup_enabled():
+        try:
+            dedup = dedup_bug_hits(hits, keys)
+        except Exception as _de:
+            print("[ast_bug_scan dedup ERR] %s" % _de, file=sys.stderr)
+            dedup = None
     if not args:  # 전체 스캔일 때만 장부 갱신(단일 파일 게이트는 건수를 덮지 않는다)
         try:
             ledger_update(counts_now, create_tickets=ledger_apply)
         except Exception as _le:
             print("[ast_bug_scan ledger ERR] %s" % _le, file=sys.stderr)
     if as_json:
-        print(json.dumps({"modularity_observation": _modularity_report(mod, bool(args)), "scanned": scanned, "pattern_count": len(keys), "counts": {k: len(hits[k]) for k in keys}, "samples": {k: hits[k][:8] for k in keys}}, ensure_ascii=False))
+        payload = {"modularity_observation": _modularity_report(mod, bool(args)), "scanned": scanned, "pattern_count": len(keys), "counts": {k: len(hits[k]) for k in keys}, "samples": {k: hits[k][:8] for k in keys}}
+        if dedup is not None:
+            payload["dedup"] = {"enabled": True, "total_hits": dedup["total_hits"],
+                                "unique_locations": dedup["unique_locations"],
+                                "merged": dedup["merged"], "items": dedup["items"][:80]}
+        print(json.dumps(payload, ensure_ascii=False))
         return
     print(f"SCANNED={scanned} ({len(keys)} patterns)")
     for k in keys:
@@ -686,6 +808,11 @@ def main():
         print(f"[{k}] {len(arr)}")
         for item in arr[:5]:
             print(f"  - {item}")
+    if dedup is not None:
+        print(f"[dedup] 같은 파일+같은 줄 통합: 원 {dedup['total_hits']}건 → {dedup['unique_locations']}곳 (합침 {dedup['merged']}건)")
+        for it in dedup["items"][:10]:
+            ev = it.get("evidence") or {}
+            print(f"  - {it['file']}:L{it['line']} [{','.join(it['kinds'])}] ×{it['count']} — {str(ev.get('text', ''))[:90]}")
 
 if __name__ == "__main__":
     main()

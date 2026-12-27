@@ -332,6 +332,8 @@ html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p
 })();
 </script>
 
+<!-- 261227-167 슬롯3: 공용 UI 부품 5종(ui_kit_5.css) 연결 -->
+<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=261227">
 </head>
 
 <body>

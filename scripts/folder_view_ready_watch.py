@@ -9,11 +9,13 @@
 - 조건 달성 시 1회 공지 + 증거 + 전환 티켓이 없으면 자동 생성(구조개선최우선).
   정본 역전 자체는 티켓에서 판정한다(조건 충족 전 강행 금지).
 """
-import json, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
-H = Path.home() / ".hermes/state/queue_bypass_history.jsonl"
-DONE = Path.home() / ".hermes/state/folder_view_ready_announced"
-Q = Path.home() / ".hermes/local_queue/백로그_큐"
+# 261224-FOLDERVIEW1 1단계 잔여: 격리 HOME 워커도 실물 HERMES_HOME 을 읽게 한다(Path.home() 직접참조 5→0).
+HERMES = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+H = HERMES / "state/queue_bypass_history.jsonl"
+DONE = HERMES / "state/folder_view_ready_announced"
+Q = HERMES / "local_queue/백로그_큐"
 
 def latest():
     if not H.exists():
@@ -48,7 +50,7 @@ def main():
         print(f"ready streak={streak} already announced"); return 0
     msg = (f"[구조개선1] 폴더 보기 전환 조건 재달성: guard settled_before==0 연속 {streak}회 "
            f"({d.get('ts')}). 정본 역전 판정 티켓으로 진행하세요. 조건 충족 전 강행 금지 원칙 유지.")
-    subprocess.run([sys.executable, str(Path.home() / ".hermes/scripts/team_bus.py"),
+    subprocess.run([sys.executable, str(HERMES / "scripts/team_bus.py"),
                     "send", "#총괄", msg, "--from", "muse_4", "--kind", "wake"],
                    check=False, timeout=60)
     ev = Q / "증거/261219-270_폴더보기전환조건달성_재공지.md"
@@ -58,7 +60,7 @@ def main():
         pass
     if not ticket_exists():
         try:
-            subprocess.run([sys.executable, str(Path.home() / ".hermes/scripts/queue_board.py"),
+            subprocess.run([sys.executable, str(HERMES / "scripts/queue_board.py"),
                             "add", "--id", "261224-FOLDERVIEW1", "--allow-machine-id", "--approved",
                             "--priority", "1", "--owner", "any", "--source", "muse_4",
                             "--title", "[구조개선최우선] 폴더보기전환 정본 역전 판정과 실행",

@@ -24,6 +24,7 @@
 """
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -31,7 +32,6 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 
 KST = ZoneInfo("Asia/Seoul")
 SHARE = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
@@ -44,15 +44,16 @@ PATTERN_MD = SHARE / "미리준비_패턴.md"
 STATE_JSON = SHARE / "미리준비_상태.json"
 LOG_MD = SHARE / "미리준비_기록.md"
 CACHE_JSON = Path.home() / ".hermes/state/prepare_ahead_tickets.json"
+# 261227 슬롯3 NAS 핫경로·연비2차: 티켓 캐시는 슬림본(7필드, -48%)을 읽고 쓴다.
+CACHE_SLIM = Path.home() / ".hermes/state/prepare_ahead_tickets_slim.json"
+META_CACHE = Path.home() / ".hermes/state/prepare_ahead_tickets_meta.json"
+STUDY_CACHE = Path.home() / ".hermes/state/prepare_ahead_study_cache.json"
 FALLBACK = Path.home() / ".hermes/reports/prepare_ahead"
 MUSIC_META = Path("/mnt/nas_10tb/music/music_metadata.json")
 LYRICS_STATE = Path("/mnt/nas_10tb/music/lyrics_offset_bulk_state.json")
 STUDY = Path("/mnt/nas_10tb/hermes/01_부산교통공사_운전직")
 BACKLOG = "http://127.0.0.1:8082/api/backlog"
 SNAPSHOT = Path.home() / ".hermes/services/runtime/dashboard/hot_cache/backlog_snapshot.json"
-# 공개 주소는 2026-12-13 TLS 장애로 계속 실패한다. 서버 안에서만 부르므로 로컬만 쓴다.
-EVENTS = ["http://127.0.0.1:8090/events"]
-TOKEN = _hs_read("factory_supervisor")
 SOURCE = "pickle_2"
 CACHE_TTL_MIN = 30      # 티켓 목록을 다시 훑는 주기 (30분이면 장부가 충분히 새로워요)
 PATTERN_TTL_H = 12      # 습관을 다시 배우는 주기
@@ -153,16 +154,32 @@ def read_json(path, default):
         return default
 
 
-def write_json(path, data):
+def write_json(path, data, compact=False):
     path = Path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if compact:
+            text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        else:
+            text = json.dumps(data, ensure_ascii=False, indent=2)
+        tmp.write_text(text + "\n", encoding="utf-8")
         tmp.replace(path)
         return True
     except Exception:
         return False
+
+
+def _hotpath_cache_on():
+    """NAS_HOTPATH_CACHE_V1=0 이면 슬림 캐시·목록 캐시를 끄고 예전처럼 전체를 읽는다(롤백)."""
+    return os.environ.get("NAS_HOTPATH_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)) or default)
+    except (TypeError, ValueError):
+        return default
 
 
 def write_text(path, text):
@@ -181,10 +198,13 @@ def write_text(path, text):
 
 
 def read_meta(path):
+    """머리말만 읽는다 — 전체 파일(수십 KB) 대신 앞 8KB만 읽는다(같은 결과)."""
     try:
-        head = Path(path).read_text(encoding="utf-8", errors="replace")[:2000]
+        with open(path, "rb") as fh:
+            raw = fh.read(8192)
     except Exception:
         return {}
+    head = raw.decode("utf-8", "replace")[:2000]
     m = re.match(r"^---\n(.*?)\n---\n", head, re.S)
     meta = {}
     if m:
@@ -193,10 +213,13 @@ def read_meta(path):
                 k, v = line.split(":", 1)
                 meta[k.strip()] = v.split("#")[0].strip().strip('"').strip("'")
     if not meta.get("title"):
-        try:
-            body = Path(path).read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            body = ""
+        body = raw.decode("utf-8", "replace")
+        if not any(l.startswith("# ") for l in body.splitlines()):
+            # 앞 8KB에 못 찾았을 때만 예전처럼 전체를 읽는다
+            try:
+                body = Path(path).read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
         for line in body.splitlines():
             if line.startswith("# "):
                 meta["title"] = line[2:].strip()
@@ -205,35 +228,74 @@ def read_meta(path):
 
 
 # ---------------------------------------------------------------- 읽기: 티켓
+_META_KEYS = ("id", "title", "owner", "created", "resume_after", "prio")
+
+
 def scan_tickets():
-    """대기·진행중·완료·보류 티켓의 머리말만 읽어 목록을 만듭니다 (읽기 전용)."""
+    """대기·진행중·완료·보류 티켓의 머리말만 읽어 목록을 만듭니다 (읽기 전용).
+
+    261227 슬롯3 NAS 핫경로: ① 네 폴더만 곧바로 glob(전체 **/*.md 216ms → 48ms)
+    ② 파일마다 전체가 아니라 앞 8KB만 읽기 ③ mtime·size 지문 캐시로 안 바뀐 티켓은 다시 안 연다.
+    롤백: NAS_HOTPATH_CACHE_V1=0 (지문 캐시를 끄고 매번 머리말을 읽는다).
+    """
+    paths = []
+    for col in ("대기", "진행중", "완료", "보류"):
+        d = QUEUE / col
+        if d.is_dir():
+            paths.extend(d.glob("**/*.md"))
+    paths.sort(key=lambda p: str(p))
+    hot = _hotpath_cache_on()
+    meta_cache = read_json(META_CACHE, {}) if hot else {}
+    new_cache = {}
     items = []
-    for p in sorted(QUEUE.glob("**/*.md")):
+    for p in paths:
         if ".bak" in p.name or p.name.startswith("."):
             continue
-        parts = p.relative_to(QUEUE).parts
-        if not parts or parts[0] not in ("대기", "진행중", "완료", "보류"):
-            continue
-        m = read_meta(p)
+        if hot:
+            sp = str(p)
+            try:
+                st = p.stat()
+                sig = [int(st.st_mtime), st.st_size]
+            except OSError:
+                continue
+            ce = meta_cache.get(sp)
+            if ce and isinstance(ce, list) and len(ce) == 3 and ce[0] == sig[0] and ce[1] == sig[1] and isinstance(ce[2], list):
+                m = dict(zip(_META_KEYS, ce[2]))
+                vals = ce[2]
+            else:
+                m = read_meta(p)
+                vals = [m.get(k) or "" for k in _META_KEYS]
+            new_cache[sp] = [sig[0], sig[1], vals]
+        else:
+            m = read_meta(p)
         if not m.get("id"):
             continue
-        items.append({
+        item = {
             "id": m.get("id"),
-            "col": parts[0],
+            "col": p.relative_to(QUEUE).parts[0],
             "title": (m.get("title") or "").strip(),
             "owner": (m.get("owner") or "any").lower(),
-            "source": m.get("source") or "",
             "created": m.get("created") or "",
-            "claimed_at": m.get("claimed_at") or "",
-            "completed_at": m.get("completed_at") or "",
             "resume_after": m.get("resume_after") or "",
             "prio": m.get("prio") or "",
-        })
+        }
+        if not hot:
+            item["source"] = m.get("source") or ""
+            item["claimed_at"] = m.get("claimed_at") or ""
+            item["completed_at"] = m.get("completed_at") or ""
+        items.append(item)
+    if hot:
+        write_json(META_CACHE, new_cache, compact=True)
     return items
 
 
 def tickets(refresh=False):
-    cached = read_json(CACHE_JSON, {})
+    hot = _hotpath_cache_on()
+    cached = {}
+    for cp in ((CACHE_SLIM, CACHE_JSON) if hot else (CACHE_JSON,)):
+        cached = read_json(cp, {})
+        if cached.get("items"):
+            break
     fresh = False
     ts = parse_ts(cached.get("ts") or "")
     if ts and (now() - ts).total_seconds() < CACHE_TTL_MIN * 60:
@@ -242,15 +304,43 @@ def tickets(refresh=False):
         return cached["items"]
     items = scan_tickets()
     if items:
-        write_json(CACHE_JSON, {"ts": now_iso(), "count": len(items), "items": items})
+        if hot:
+            # 연비2차 슬림본(읽는 7필드만) — 이 파일이 곧 살아있는 캐시가 된다.
+            keep = ("id", "col", "title", "owner", "created", "resume_after", "prio")
+            out = [{k: (it.get(k) or "") for k in keep} for it in items]
+            write_json(CACHE_SLIM, {"ts": now_iso(), "count": len(items), "items": out}, compact=True)
+        else:
+            write_json(CACHE_JSON, {"ts": now_iso(), "count": len(items), "items": items})
         return items
     return cached.get("items") or []
+
+
+# 261227-TOOLS-81-100-TOP6-WIRE #95: /api/backlog 대형 JSON(실측 약 635KB) → jq 스트리밍 필터로
+#   준비 계산에 쓰는 필드만 남긴다(출력 바이트·파싱 메모리 축소).
+#   롤백: JSON_SLIM_WIRE_V1=0 → 예전처럼 통째로 json.load.
+_BACKLOG_SLIM_JQ = (
+    '{ok, ts, counts, columns: [(.columns // [])[] | {key, title, items: [(.items // [])[] | '
+    '{id, title, owner, owner_kr, priority, priority_kr, status, status_kr, where, agent, est, created, '
+    'source, kind, verify, blocked_at, resume_after, decision_owner, hold_reason, size, project, '
+    'claimed_by, claimed_at, display_id, display_name, retry_count}]}]}'
+)
 
 
 def fetch_backlog():
     try:
         with urllib.request.urlopen(BACKLOG, timeout=12) as r:
-            d = json.load(r)
+            raw = r.read().decode("utf-8", errors="replace")
+        if os.environ.get("JSON_SLIM_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+            try:
+                import json_slim as _json_slim
+                _sl = _json_slim.slim_text(raw, jq_filter=_BACKLOG_SLIM_JQ)
+                if _sl.get("ok") and (_sl.get("out") or "").strip():
+                    _slim = json.loads(_sl["out"])
+                    if isinstance(_slim, dict) and _slim.get("ok"):
+                        return _slim
+            except Exception:
+                pass
+        d = json.loads(raw)
         if isinstance(d, dict) and d.get("ok"):
             return d
     except Exception as _io_exc:
@@ -519,15 +609,45 @@ def job_repeat_complaints(ctx):
             "exec": "고칠 순서대로 티켓을 새로 파거나, 이미 열린 티켓에 '반복됨' 한 줄만 붙이면 됩니다. (티켓 생성·수정은 지시 후에)"}
 
 
+def study_md_files():
+    """STUDY 아래 .md 파일 (mtime, 경로) 목록.
+    NAS CIFS rglob 은 2.3~2.6초 — NVMe TTL 캐시(기본 6시간)로 줄인다.
+    롤백: NAS_HOTPATH_CACHE_V1=0 (예전 rglob 그대로)."""
+    if not _hotpath_cache_on():
+        out = []
+        for p in sorted(STUDY.rglob("*.md")):
+            try:
+                out.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        return out
+    ttl = _env_int("NAS_HOTPATH_STUDY_TTL_SEC", 21600)
+    c = read_json(STUDY_CACHE, {})
+    ts = parse_ts(c.get("ts") or "")
+    if c.get("root") == str(STUDY) and isinstance(c.get("files"), list) and ts \
+            and (now() - ts).total_seconds() < ttl:
+        return [(float(mt), Path(p)) for p, mt in c["files"]]
+    files = []
+    for dp, _dns, fns in os.walk(STUDY):
+        for fn in fns:
+            if not fn.endswith(".md"):
+                continue
+            p = os.path.join(dp, fn)
+            try:
+                files.append([p, os.stat(p).st_mtime])
+            except OSError:
+                continue
+    if files:
+        write_json(STUDY_CACHE, {"ts": now_iso(), "root": str(STUDY), "count": len(files), "files": files}, compact=True)
+    return [(float(mt), Path(p)) for p, mt in files]
+
+
 def job_weekend_study(ctx):
     week_ago = ctx["now"].timestamp() - 7 * 86400
     recent = []
-    for p in sorted(STUDY.rglob("*.md")):
-        try:
-            if p.stat().st_mtime >= week_ago:
-                recent.append((p.stat().st_mtime, p))
-        except OSError:
-            continue
+    for mtime, p in study_md_files():
+        if mtime >= week_ago:
+            recent.append((mtime, p))
     recent.sort(key=lambda x: -x[0])
     study_wait = [t for t in ctx["tickets"]
                   if t.get("col") in ("대기", "진행중")
@@ -621,19 +741,16 @@ def artifact_text(rule, res, dt):
 
 
 def post_event(task, summary, files=None):
-    body = json.dumps({"source": SOURCE, "to": "pickle", "task": task, "status": "notice",
-                       "summary": summary, "files": files or []}, ensure_ascii=False).encode()
-    for url in EVENTS:
-        try:
-            req = urllib.request.Request(url, data=body, method="POST",
-                                         headers={"Authorization": f"Bearer {TOKEN}",
-                                                  "Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=8) as r:
-                r.read(200)
-            return url
-        except Exception:
-            continue
-    return None
+    ev = {"source": SOURCE, "to": "pickle", "task": task, "status": "notice",
+          "summary": summary, "files": files or []}
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
+    try:
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        import queue_board_notify
+        return queue_board_notify.post_event(ev, quiet=True)
+    except Exception:
+        return None
 
 
 def log_line(text):
@@ -782,3 +899,4 @@ if __name__ == "__main__":
     from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
     _ensure_nas_mounted("/mnt/nas_10tb")
     sys.exit(main())
+

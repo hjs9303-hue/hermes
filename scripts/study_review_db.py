@@ -251,7 +251,25 @@ def accuracy_sample(limit=20):
 
 
 # 261223-STUDY-014: py-fsrs 망각곡선(FSRS) 스케줄러 + 오늘의 복습 10문제 (부교공 운전직 전용)
-_ALLOWED_SUBJECTS = {"machine", "ncs", "law", "field"}
+# 261224-STUDY-WRONG-AUTO(EX3 슬롯3): 면접 과목 코드 추가 + 세부 과목명 정규화 + 오늘 복습 요약/목록
+_ALLOWED_SUBJECTS = {"machine", "ncs", "law", "field", "interview"}
+
+
+def normalize_subject(subject, default="machine"):
+    """오답노트의 세부 과목(기계재료·NCS 수리능력·법령·면접 …)을 FSRS 과목 코드로 정리한다."""
+    s = str(subject or "").strip()
+    low = s.lower()
+    if low in _ALLOWED_SUBJECTS:
+        return low
+    if "면접" in s or "interview" in low:
+        return "interview"
+    if "ncs" in low:
+        return "ncs"
+    if any(k in s for k in ("법령", "철도", "도시철도", "지방공기업")) or "law" in low:
+        return "law"
+    if "현장" in s or "field" in low:
+        return "field"
+    return default
 
 
 def _is_korail(item):
@@ -328,9 +346,7 @@ def fsrs_rate(qid, rating_raw, subject="machine", db_path=None):
     r_enum, r_key = _fsrs_rating_enum(_fsrs, rating_raw)
     if r_enum is None:
         return {"ok": False, "error": "invalid_rating"}
-    subj = str(subject or "machine").strip().lower()
-    if subj not in _ALLOWED_SUBJECTS:
-        subj = "machine"
+    subj = normalize_subject(subject, "machine")
 
     con = _fsrs_conn(db_path)
     try:
@@ -383,7 +399,111 @@ def fsrs_rate(qid, rating_raw, subject="machine", db_path=None):
         "stability": round(float(cdict.get("stability") or 0.0), 3),
         "difficulty": round(float(cdict.get("difficulty") or 0.0), 3),
         "state": int(cdict.get("state") or 0),
+        "subject": subj,
+        "reps": int(cdict.get("reps") or 0),
+        "lapses": int(cdict.get("lapses") or 0),
     }
+
+
+def fsrs_delete(qid, db_path=None):
+    """오답노트에서 지운 문항의 FSRS 카드를 함께 정리한다."""
+    qid = str(qid or "").strip()
+    if not qid:
+        return {"ok": False, "error": "qid_required"}
+    con = _fsrs_conn(db_path)
+    try:
+        cur = con.execute("DELETE FROM fsrs_cards WHERE qid=?", (qid,))
+        con.commit()
+        return {"ok": True, "qid": qid, "deleted": int(cur.rowcount or 0)}
+    finally:
+        con.close()
+
+
+def fsrs_summary(db_path=None):
+    """홈 '오늘 복습 N'용 요약 — 기한 도래 카드 수·과목별 분포·다음 예정 시각."""
+    from datetime import timezone as _tz
+
+    now_iso = datetime.now(_tz.utc).isoformat()
+    con = _fsrs_conn(db_path)
+    try:
+        total = int(con.execute("SELECT count(*) FROM fsrs_cards").fetchone()[0])
+        due = int(con.execute("SELECT count(*) FROM fsrs_cards WHERE due <= ?", (now_iso,)).fetchone()[0])
+        by = con.execute("SELECT subject, count(*) FROM fsrs_cards GROUP BY subject").fetchall()
+        nxt = con.execute("SELECT min(due) FROM fsrs_cards WHERE due > ?", (now_iso,)).fetchone()[0]
+    finally:
+        con.close()
+    return {
+        "ok": True,
+        "scheduler": "py-fsrs",
+        "total": total,
+        "due": due,
+        "by_subject": {str(a or "machine"): int(b) for a, b in by},
+        "next_due": nxt,
+        "now": now_iso,
+    }
+
+
+def _load_wrong_map(wrong_path=None):
+    p = Path(wrong_path) if wrong_path else WRONG
+    try:
+        w = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    items = w.get("items") if isinstance(w, dict) else w
+    if isinstance(items, list):
+        items = {str(x.get("id") or i): x for i, x in enumerate(items) if isinstance(x, dict)}
+    return items if isinstance(items, dict) else {}
+
+
+def fsrs_due_notes(limit=30, db_path=None, wrong_path=None):
+    """기한 도래 FSRS 카드를 오답노트(없으면 문제은행) 원문과 이어 복습 문항으로 돌려준다."""
+    from datetime import timezone as _tz
+
+    limit = max(1, min(50, int(limit or 30)))
+    now_iso = datetime.now(_tz.utc).isoformat()
+    con = _fsrs_conn(db_path)
+    try:
+        rows = con.execute(
+            "SELECT qid, subject, due, stability, last_rating, reps, lapses FROM fsrs_cards WHERE due <= ? ORDER BY due ASC",
+            (now_iso,),
+        ).fetchall()
+    finally:
+        con.close()
+    due_total = len(rows)
+    wmap = _load_wrong_map(wrong_path)
+    bank = None
+    items, seen = [], set()
+    for qid, subj, due, stab, last_r, reps, lapses in rows:
+        if len(items) >= limit:
+            break
+        qid = str(qid or "")
+        if not qid or qid in seen:
+            continue
+        w = wmap.get(qid)
+        if not isinstance(w, dict):
+            if bank is None:
+                bank = _load_qbank_map()
+            w = bank.get(qid)
+        if not isinstance(w, dict) or _is_korail(w):
+            continue
+        qtext = str(w.get("q") or "")
+        if not qtext:
+            continue
+        choices = w.get("choices") if isinstance(w.get("choices"), list) else []
+        ans = str(w.get("a") if w.get("a") not in (None, "") else (w.get("answer") or ""))
+        seen.add(qid)
+        items.append({
+            "id": qid, "qid": qid, "q": qtext[:400], "choices": choices[:8],
+            "a": ans, "answer": ans,
+            "explain": str(w.get("why") or w.get("explain") or "")[:800],
+            "subject": normalize_subject(subj, "machine"),
+            "fine_subject": str(w.get("subject") or ""),
+            "section": str(w.get("section") or w.get("unit") or ""),
+            "wrong_count": int(w.get("wrong_count") or 0),
+            "fsrs_due": due, "fsrs_stability": stab, "fsrs_last_rating": last_r,
+            "fsrs_reps": int(reps or 0), "fsrs_lapses": int(lapses or 0), "review": True,
+        })
+    return {"ok": True, "scheduler": "py-fsrs", "due_total": due_total, "returned": len(items), "items": items}
 
 
 def _load_qbank_map():
@@ -481,7 +601,7 @@ def fsrs_today10(limit=10, db_path=None):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["build", "sync", "review", "accuracy", "check"])
+    ap.add_argument("cmd", choices=["build", "sync", "review", "accuracy", "check", "summary", "due-notes"])
     ap.add_argument("--limit", type=int, default=8)
     ap.add_argument("--k", type=int, default=3)
     a = ap.parse_args()
@@ -497,6 +617,10 @@ if __name__ == "__main__":
         print(json.dumps(review(a.limit, a.k), ensure_ascii=False, indent=1)[:3000])
     elif a.cmd == "accuracy":
         print(json.dumps(accuracy_sample(a.limit), ensure_ascii=False))
+    elif a.cmd == "summary":
+        print(json.dumps(fsrs_summary(), ensure_ascii=False))
+    elif a.cmd == "due-notes":
+        print(json.dumps(fsrs_due_notes(a.limit), ensure_ascii=False)[:3000])
     elif a.cmd == "check":
         cn = pg_conn(); cur = cn.cursor()
         cur.execute("SELECT count(*) FROM study_qvec"); print("pg study_qvec", cur.fetchone()[0])

@@ -9,6 +9,14 @@ from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 MAP = ROOT / "data" / "master_ticker_map.json"
+# 261227 슬롯3 연비2차: 같은 내용의 슬림본(-40%)이 있으면 그것을 읽는다. 롤백: INVEST_SLIM_JSON_V1=0.
+_SLIM_MAP = ROOT / "data" / "master_ticker_map_slim.json"
+try:
+    if (os.environ.get("INVEST_SLIM_JSON_V1", "1").strip().lower() not in ("0", "false", "off", "no", "")
+            and _SLIM_MAP.is_file() and _SLIM_MAP.stat().st_mtime >= MAP.stat().st_mtime):
+        MAP = _SLIM_MAP
+except OSError:
+    pass
 STATE = ROOT / "data" / "chart_state.json"
 CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 _index = None
@@ -118,3 +126,4 @@ def candidates(query: str, limit: int=8) -> list[tuple[str,str]]:
         if prior is None or (score, _norm(chosen)) < (prior[0], _norm(prior[1])):
             found[ticker] = (score, chosen)
     return [(name, ticker) for ticker, (_, name) in sorted(found.items(), key=lambda item: (item[1][0], _norm(item[1][1]), item[0]))[:limit]]
+

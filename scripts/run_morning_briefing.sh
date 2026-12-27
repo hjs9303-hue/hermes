@@ -1,2 +1,1 @@
-#!/bin/bash
-exec /home/fred9303/.hermes/hermes-agent/.venv/bin/python /home/fred9303/.hermes/scripts/investment_morning_briefing.py "$@"
+_archive/2026-12/L4_SLIM_261227/run_morning_briefing.sh

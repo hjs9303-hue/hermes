@@ -11,7 +11,7 @@
   중복 방지 = 같은 종목(ticker)/같은 event/같은 충돌 대상은 12시간 1회 (alerted 장부)
   알림 빈도 = 4시간에 1회 이하. 쿨다운 중에 걸린 것은 pending 에 쌓아 두고 다음 기회에 보낸다
               (조용히 '본 것'으로 처리하지 않는다)
-  알림 수단 = 기존 n100-notify (~/.local/bin/n100-notify → 127.0.0.1:8093/jiwoo-alert)
+  알림 수단 = ntfy_core_push.push_notice 정본 경로(pickle_alerts_feed.json 에도 적재)
   실행 자리 = hq_check_all.py 5분 묶음의 '세상변화' 항목 (새 타이머 없음)
 
 사용:
@@ -278,9 +278,14 @@ def main():
             title = "세상 변화 %d건" % len(todo)
             body = "\n".join(line_of(e) for e in todo[:5])
             try:
-                r = subprocess.run([NOTIFY, title, body], capture_output=True, text=True, timeout=15)
-                if r.returncode != 0:
-                    raise RuntimeError("n100-notify rc=%s %s" % (r.returncode, (r.stderr or r.stdout or "")[:120]))
+                try:
+                    import ntfy_core_push as _ncp
+                except ImportError:
+                    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                    import ntfy_core_push as _ncp
+                _res = _ncp.push_notice("news_change_brief", title, body, gap_min=0, again_hours=0)
+                if not _res.get("ok"):
+                    raise RuntimeError("push_notice %s" % str(_res.get("reason") or _res)[:120])
                 print("NOTIFIED", len(todo))
                 st["last_notify"] = now.isoformat()
                 for e in todo:

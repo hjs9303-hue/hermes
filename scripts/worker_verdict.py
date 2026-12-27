@@ -178,6 +178,76 @@ def _locks_path():
     return STATE_DIR / "limit_locks.json"   # 상태 파일을 watcher 가 덮어도 잠금이 남는 자리
 
 
+# ---------- 261227 LIMIT_LOCKS_FLOCK_V1: limit_locks.json 공통 flock (team_bus 와 같은 .flock 경로) ----------
+# 롤백: LIMIT_LOCKS_FLOCK_V1=0 → 예전처럼 잠금 없이 기존 tmp 경로·방식 그대로.
+def _limit_locks_flock_on():
+    return os.environ.get("LIMIT_LOCKS_FLOCK_V1", "1").strip() != "0"
+
+
+def _limit_locks_guard(path):
+    """limit_locks.json 공통 flock 컨텍스트. team_bus 와 같은 <path>.flock 파일을 쓴다."""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _cm():
+        if not _limit_locks_flock_on():
+            yield
+            return
+        fd = None
+        try:
+            lk = str(path) + ".flock"
+            os.makedirs(os.path.dirname(lk) or ".", exist_ok=True)
+            fd = os.open(lk, os.O_CREAT | os.O_RDWR, 0o664)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = None
+        try:
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    return _cm()
+
+
+def _limit_locks_write_json(path, data):
+    """flock 안에서 부른다: tmp fsync → os.replace → 디렉터리 fsync.
+    LIMIT_LOCKS_FLOCK_V1=0 이면 예전 방식 그대로(tmp 고정경로 write_text + os.replace)."""
+    if not _limit_locks_flock_on():
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+        return
+    import threading
+    tmp = path.with_name(path.name + ".tmp.%d.%d" % (os.getpid(), threading.get_ident()))
+    with open(tmp, "w", encoding="utf-8") as _f:
+        _f.write(json.dumps(data, ensure_ascii=False, indent=1))
+        _f.flush()
+        os.fsync(_f.fileno())
+    os.replace(tmp, path)
+    try:
+        _dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(_dfd)
+        finally:
+            os.close(_dfd)
+    except OSError:
+        pass
+
+
 def _load_locks() -> dict:
     try:
         d = json.loads(_locks_path().read_text(encoding="utf-8"))
@@ -189,26 +259,26 @@ def _load_locks() -> dict:
 def _save_locks(d: dict) -> None:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = _locks_path().with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, _locks_path())
+        _limit_locks_write_json(_locks_path(), d)
     except Exception:
         pass
 
 
 def _lock_record(worker: str, until_ts: int, why: str = "", strikes: int = 0) -> None:
-    d = _load_locks()
-    cur = d.get(worker) or {}
-    d[worker] = {"until_ts": int(until_ts), "since": cur.get("since") or iso(),
-                 "strikes": strikes or cur.get("strikes") or 1, "why": why[:120]}
-    _save_locks(d)
+    with _limit_locks_guard(_locks_path()):
+        d = _load_locks()
+        cur = d.get(worker) or {}
+        d[worker] = {"until_ts": int(until_ts), "since": cur.get("since") or iso(),
+                     "strikes": strikes or cur.get("strikes") or 1, "why": why[:120]}
+        _save_locks(d)
 
 
 def _drop_lock_record(worker: str) -> None:
-    d = _load_locks()
-    if worker in d:
-        d.pop(worker, None)
-        _save_locks(d)
+    with _limit_locks_guard(_locks_path()):
+        d = _load_locks()
+        if worker in d:
+            d.pop(worker, None)
+            _save_locks(d)
 
 
 def _limit_status(st: dict) -> bool:
@@ -667,14 +737,44 @@ _TID = re.compile(r"(AP\d+|2612\d{2}-[A-Za-z]*\d+)")  # SL06·MH01 같은 번호
 
 
 def held_ticket(worker: str) -> str | None:
+    # 261228 muse_4: 폴더+파일명 정규식만으로는 진행중 루트 티켓과
+    # REVIVE-GROWTH/IDEA-5/STUDY-STAGE2 같은 ID를 놓쳐, 티켓을 든 일꾼이
+    # idle(assignable)로 판정돼 슬롯 12/12와 실제 가동이 어긋났다.
+    # 장부 정본(queue.db claimed_by)을 먼저 보고, 폴더는 보조로만 쓴다.
+    # 롤백: HELD_TICKET_DB_V1=0 이면 옛 폴더 방식.
+    if os.getenv("HELD_TICKET_DB_V1", "1").strip() != "0":
+        try:
+            import sqlite3 as _sq
+            _db = STATE_DIR / "queue.db"
+            if _db.exists():
+                _c = _sq.connect(f"file:{_db}?mode=ro", uri=True, timeout=2)
+                try:
+                    _r = _c.execute(
+                        "select id from tickets where status=? and claimed_by=? "
+                        "order by updated_at desc limit 1",
+                        ("진행중", worker)).fetchone()
+                finally:
+                    _c.close()
+                if _r and _r[0]:
+                    return str(_r[0])
+        except Exception:
+            pass
     try:
         qdir = QUEUE_ROOT / "진행중" / worker
         if not qdir.is_dir():
             return None
         for p in sorted(qdir.glob("*.md")):
+            try:
+                head = p.read_text(encoding="utf-8", errors="ignore")[:2000]
+                m = re.search(r"^id:\s*\"?([^\"\n]+)\"?\s*$", head, re.M)
+                if m:
+                    return m.group(1).strip()
+            except Exception:
+                pass
             m = _TID.search(p.name)
             if m:
                 return m.group(1)
+            return p.stem
     except Exception:
         pass
     return None
@@ -760,6 +860,136 @@ KR = {"working": "일하는 중", "idle": "빈손", "human": "휴먼 처리", "r
       "suspect_no_record": "기록 없음 의심", "suspect_quiet": "조용함 의심",
       "limit": "한도 잠금"}
 
+
+# ---------- 261227-304 PATCH_WAKE_MUSE_KEYRING_RELEASE_HUMAN_V1 ----------
+# 쉬는 중(resting)인 muse*/keyring* 일꾼을 배정 가능(idle)으로 깨우고, 안전선(돈·외부삭제·
+# 시크릿/OAuth·인우/0o444)에 닿지 않는 휴먼 지시(need_human 보류)는 빈손/일하는 중으로 복귀시킨다.
+#   · gemini_agent·gemini_web(design_only)은 대상 아님 — 역할 가드 그대로.
+#   · 한도초과 잠금(limit_locks)은 절대 풀지 않는다(load_gate·쿼터 안전선 보존).
+#   · 롤백: WAKE_MUSE_KEYRING_V1=0 → 아래 판정 보정 전부 OFF(예전 그대로).
+WAKE_MUSE_KEYRING_ENV = "WAKE_MUSE_KEYRING_V1"
+_WAKE_TARGET_RE = re.compile(r"^(?:muse|keyring)(?:_\d+)?$")
+_WAKE_HUMAN_UNSAFE_RE = re.compile(
+    r"시크릿|secret|oauth|비밀\s*번호|비밀\s*값|토큰\s*값|인우|0o444|core_lock"
+    r"|결제|송금|환불|계좌|카드\s*번호|외부\s*삭제|삭제|과금|유료", re.I)
+
+
+def wake_muse_keyring_enabled() -> bool:
+    """261227-304: 기본 ON. WAKE_MUSE_KEYRING_V1=0 이면 1초 롤백(예전 판정 그대로)."""
+    return os.environ.get(WAKE_MUSE_KEYRING_ENV, "1").strip() != "0"
+
+
+def wake_target_worker(worker: str) -> bool:
+    """깨우기 대상 = muse·muse_2~4·keyring·keyring_2~5 (gemini_*·design_only 제외)."""
+    w = str(worker or "").strip().lower()
+    if not _WAKE_TARGET_RE.match(w):
+        return False
+    try:
+        st = read_status(w)
+        if str(st.get("role") or "").strip().lower() == "design_only":
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def human_directive_safe(d: dict) -> bool:
+    """안전 복귀 가능한 휴먼 지시(need_human)인가 — 돈·외부삭제·시크릿/OAuth·인우·0o444 가 아니면 True."""
+    txt = str((d or {}).get("note") or "")
+    return not bool(_WAKE_HUMAN_UNSAFE_RE.search(txt))
+
+
+def wake_apply(worker, state, why, ticket, is_human, d, limit_locked_now=False):
+    """261227-304: 판정 결과에 쉬는 중 해제·안전 휴먼 지시 해제를 적용한다(flag OFF 면 그대로)."""
+    if not wake_muse_keyring_enabled() or not wake_target_worker(worker) or limit_locked_now:
+        return state, why
+    if state == "resting":
+        return "idle", (why + " · WAKE_MUSE_KEYRING_V1: 쉬는 중 해제 → 빈손(배정 가능)")
+    if state == "human" and is_human and human_directive_safe(d):
+        if ticket:
+            return "working", (why + " · WAKE_MUSE_KEYRING_V1: 안전 휴먼 지시 해제 → 일하는 중")
+        return "idle", (why + " · WAKE_MUSE_KEYRING_V1: 안전 휴먼 지시 해제 → 빈손(배정 가능)")
+    return state, why
+
+
+# ---------- 261228-18 PATCH_WAKE_IDLE_ALL_V1 ----------
+# 유휴(resting·suspect_quiet) 일꾼 일반 해방: 261227-304 가 muse*/keyring* 만 깨운 것을
+# 레지스트리(teams.json)의 본티켓 가능 일꾼 전체로 넓힌다(codex_auto*·pickle_2/4·queing*·hermes* 등).
+#  - 제외: design_only(역할)·자문전용(gemini_agent·gemini_web)·선작업 전용(restrictions "본티켓 선점 금지")
+#    ·휴면(teams.휴면, pickle_3_app)·레지스트리 밖 이름(nvidia_team·openrouter_team·coord_duty 등).
+#  - 한도 잠금(limit_locks)은 절대 해제하지 않는다(limit_locked_now → 무변경).
+#  - 사람 지시(human) 해제는 예전처럼 muse*/keyring* 범위 그대로 — 넓히지 않는다(사람 보류 미접촉).
+#  - 티켓을 든 일꾼(suspect_no_record·working)은 건드리지 않는다(회수 판정은 기존 규칙).
+#  - 롤백: WAKE_IDLE_ALL_V1=0 → 아래 보정 전부 OFF(예전 그대로 resting/suspect_quiet).
+WAKE_IDLE_ALL_ENV = "WAKE_IDLE_ALL_V1"
+_WAKE_ADVISORY_ONLY = frozenset({"gemini_agent", "gemini_web"})
+_WAKE_TEAMS_FILE = os.environ.get("WORKER_REGISTRY_TEAMS_FILE") or os.path.expanduser("~/.hermes/registry/teams.json")
+_WAKE_TEAMS_CACHE = {"sig": None, "names": None}
+
+
+def wake_idle_all_enabled() -> bool:
+    """261228-18: 기본 ON. WAKE_IDLE_ALL_V1=0 이면 1초 롤백(261227-304 범위만 남는다)."""
+    return os.environ.get(WAKE_IDLE_ALL_ENV, "1").strip() != "0"
+
+
+def _registry_ticket_workers():
+    """teams.json 에서 '본티켓 가능' 일꾼 이름 집합(휴면 제외). 읽기 실패 → None(보수적)."""
+    try:
+        st = os.stat(_WAKE_TEAMS_FILE)
+        sig = (st.st_mtime_ns, st.st_size)
+        if _WAKE_TEAMS_CACHE.get("sig") == sig and _WAKE_TEAMS_CACHE.get("names"):
+            return _WAKE_TEAMS_CACHE["names"]
+        with open(_WAKE_TEAMS_FILE, encoding="utf-8") as _f:
+            d = json.load(_f)
+        teams = d.get("teams") if isinstance(d, dict) else None
+        if not isinstance(teams, dict):
+            return None
+        dormant = {str(x).strip().lower() for x in (teams.get("휴면") or [])}
+        names = set()
+        for tname, mem in teams.items():
+            if str(tname).strip() == "휴면":
+                continue
+            for m in (mem or []):
+                w = str(m).strip().lower()
+                if w and w not in dormant:
+                    names.add(w)
+        _WAKE_TEAMS_CACHE["sig"] = sig
+        _WAKE_TEAMS_CACHE["names"] = names
+        return names
+    except Exception:
+        return None
+
+
+def wake_idle_target_worker(worker: str) -> bool:
+    """WAKE_IDLE_ALL_V1 대상: 레지스트리 본티켓 일꾼 중 design_only·자문전용·선작업전용·휴면 제외."""
+    w = str(worker or "").strip().lower()
+    if not w or w in _WAKE_ADVISORY_ONLY:
+        return False
+    reg = _registry_ticket_workers()
+    if not reg or w not in reg:
+        return False
+    try:
+        st = read_status(w)
+        if str(st.get("role") or "").strip().lower() == "design_only":
+            return False
+        restr = st.get("restrictions") or []
+        if isinstance(restr, (list, tuple)) and any(
+                ("본티켓" in str(r)) and ("금지" in str(r)) for r in restr):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def wake_idle_apply(worker, state, why, ticket, limit_locked_now=False):
+    """261228-18: resting·suspect_quiet(티켓 없음) → idle. 한도 잠금·티켓 보유는 건드리지 않는다."""
+    if limit_locked_now or not wake_idle_all_enabled() or not wake_idle_target_worker(worker):
+        return state, why
+    if state == "resting":
+        return "idle", (why + " · WAKE_IDLE_ALL_V1: 쉬는 중 해제 → 빈손(배정 가능)")
+    if state == "suspect_quiet" and not ticket:
+        return "idle", (why + " · WAKE_IDLE_ALL_V1: 조용함 의심 해제 → 빈손(배정 가능)")
+    return state, why
 
 
 def wake_fail_recent(worker, ref=None, ttl_min=30):
@@ -892,6 +1122,10 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
             if (not _genuine) or (_sreset is not None and _sreset <= ref):
                 state = "idle"
                 why = "옛 별칭 %s 휴먼 고착(저장 지시 없음/기한 지남) → idle 복구" % worker
+    # 261227-304 WAKE_MUSE_KEYRING_V1: 쉬는 중 muse*/keyring* 깨우기 + 안전 휴먼 지시(need_human) 복귀.
+    state, why = wake_apply(worker, state, why, ticket, is_human, d, bool(_lg.get("locked")))
+    # 261228-18 WAKE_IDLE_ALL_V1: 레지스트리 일꾼 전체 유휴 해방(resting·suspect_quiet → idle).
+    state, why = wake_idle_apply(worker, state, why, ticket, bool(_lg.get("locked")))
     # 261220-WAKE2: 깨우기 실패 기록이 있고 그 뒤 본인 활동이 없으면 빈손으로 세지 않는다
     _wf = wake_fail_recent(worker, ref)
     if _wf and state == "idle":
@@ -904,6 +1138,30 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
             state = "suspect_quiet"
             why = "깨우기 실패(%s %s) 뒤 활동 없음 — 못 깨운 담당은 배정 제외" % (
                 _wf.get("reason") or "", _fmt(_wf_at) if _wf_at else "")
+    # 261228 muse_4: 티켓을 든 일꾼은 빈손(idle)이 아니다. 휴먼 지시 만료
+    # 분기가 든 티켓을 무시해 idle/assignable로 만들던 것을 막는다.
+    # 임대(lease_until)가 미래면 일하는 중, 지났으면 기록 없음 의심(회수 후보).
+    if ticket and state == "idle" and os.getenv("HELD_TICKET_DB_V1", "1").strip() != "0":
+        _lease = None
+        try:
+            import sqlite3 as _sq
+            _db = STATE_DIR / "queue.db"
+            if _db.exists():
+                _c = _sq.connect(f"file:{_db}?mode=ro", uri=True, timeout=2)
+                try:
+                    _r = _c.execute(
+                        "select lease_until from tickets where status=? and claimed_by=? "
+                        "order by updated_at desc limit 1",
+                        ("진행중", worker)).fetchone()
+                finally:
+                    _c.close()
+                _lease = parse_ts(_r[0]) if _r else None
+        except Exception:
+            _lease = None
+        if _lease is not None and _lease > ref:
+            state, why = "working", (why + f" · 티켓 {ticket} 보유·임대 {_fmt(_lease)}까지 → 일하는 중")
+        else:
+            state, why = "suspect_no_record", (why + f" · 티켓 {ticket} 보유·임대 만료/없음 → 회수 후보")
     return {"worker": worker, "state": state, "state_kr": KR.get(state, state),
             "working": state == "working",
             "reclaim_candidate": state == "suspect_no_record" or (state == "human" and bool(ticket)),
@@ -953,6 +1211,12 @@ def _selftest() -> int:
         (QUEUE_ROOT / "진행중" / "keyring_1").mkdir(parents=True)
         EVENTS_PATH = base / "events.jsonl"; EVENTS_PATH.write_text("", encoding="utf-8")
         ref = datetime(2026, 12, 17, 12, 0, tzinfo=KST)
+        # 261227-304: 기존 규칙 시험은 깨우기 보정 OFF 로 돌리고, 19)에서 ON/OFF 를 따로 검사한다.
+        _wake_env_keep = os.environ.get("WAKE_MUSE_KEYRING_V1")
+        os.environ["WAKE_MUSE_KEYRING_V1"] = "0"
+        # 261228-18: 기존 규칙 시험(1~18)은 일반 유휴 해방 OFF 로 돌린다(19)·20에서 따로 검사).
+        _wake_all_keep0 = os.environ.get("WAKE_IDLE_ALL_V1")
+        os.environ["WAKE_IDLE_ALL_V1"] = "0"
         def put(w, status, upd, reset=None, ticket=None):
             (STATUS_DIR / (w + ".json")).write_text(json.dumps({
                 "worker": w, "status": status, "ticket": ticket, "reset_at": reset,
@@ -1060,6 +1324,96 @@ def _selftest() -> int:
         v = judge("keyring_1", ref)
         LIMIT_GUARD_V1 = 1
         check("LIMIT_GUARD_V1=0 → OFF(옛 판정)", v["state"] != "human")
+        # 19) 261227-304 WAKE_MUSE_KEYRING_V1: 쉬는 중 muse*/keyring* 깨우기 + 안전 휴먼 지시 해제
+        # 261228-18: 이 기존 시험은 일반 해방(WAKE_IDLE_ALL_V1)을 끄고 예전 범위 그대로 검사한다.
+        _wake_all_keep = os.environ.get("WAKE_IDLE_ALL_V1")
+        os.environ["WAKE_IDLE_ALL_V1"] = "0"
+        os.environ["WAKE_MUSE_KEYRING_V1"] = "1"
+        put("muse_2", "resting", "2026-12-17T10:40:00+09:00")
+        v = judge("muse_2", ref)
+        check("flag ON: resting muse_2 → 빈손(배정 가능)", v["state"] == "idle" and v["assignable"])
+        put("keyring_2", "idle", "2026-12-17T11:20:00+09:00")
+        v = judge("keyring_2", ref)
+        check("flag ON: resting keyring_2 → 빈손(배정 가능)", v["state"] == "idle" and v["assignable"])
+        put("pickle_2", "resting", "2026-12-17T10:40:00+09:00")
+        v = judge("pickle_2", ref)
+        check("flag ON: 대상 아닌 pickle_2 는 resting 유지", v["state"] == "resting" and not v["assignable"])
+        (STATUS_DIR / "gemini_agent.json").write_text(json.dumps({
+            "worker": "gemini_agent", "status": "resting", "role": "design_only",
+            "updated_at": "2026-12-17T10:40:00+09:00"}, ensure_ascii=False), encoding="utf-8")
+        v = judge("gemini_agent", ref)
+        check("flag ON: gemini_agent(design_only) 는 대상 아님", v["state"] == "resting")
+        set_directive("muse_4", "human", "2026-12-18 00:00", "지시 쉬는 중")
+        put("muse_4", "human", "2026-12-17T11:50:00+09:00", "2026-12-18 00:00")
+        v = judge("muse_4", ref)
+        check("flag ON: 안전 휴먼 지시 → 해제(빈손)", v["state"] == "idle" and v["assignable"])
+        set_directive("keyring_4", "human", "2026-12-18 00:00", "시크릿/OAuth 정리 대기")
+        put("keyring_4", "human", "2026-12-17T11:50:00+09:00", "2026-12-18 00:00")
+        v = judge("keyring_4", ref)
+        check("flag ON: 시크릿/OAuth 휴먼 지시는 유지", v["state"] == "human" and not v["assignable"])
+        set_directive("muse_4", "return"); set_directive("keyring_4", "return")
+        put("muse_3", "limit", "2026-12-17T11:50:00+09:00", "2026-12-18 00:00")
+        v = judge("muse_3", ref)
+        check("flag ON: 한도 잠금은 유지(human)", v["state"] == "human" and not v["assignable"])
+        os.environ["WAKE_MUSE_KEYRING_V1"] = "0"
+        put("muse_2", "resting", "2026-12-17T10:40:00+09:00")
+        v = judge("muse_2", ref)
+        check("flag OFF: resting muse_2 유지(롤백)", v["state"] == "resting" and not v["assignable"])
+        if _wake_env_keep is None:
+            os.environ.pop("WAKE_MUSE_KEYRING_V1", None)
+        else:
+            os.environ["WAKE_MUSE_KEYRING_V1"] = _wake_env_keep
+        # 20) 261228-18 WAKE_IDLE_ALL_V1: 레지스트리 일꾼 전체로 유휴(resting·suspect_quiet) 해방
+        os.environ["WAKE_IDLE_ALL_V1"] = "1"
+        os.environ.pop("WAKE_MUSE_KEYRING_V1", None)
+        put("codex_auto", "resting", "2026-12-17T10:40:00+09:00")
+        v = judge("codex_auto", ref)
+        check("ALL ON: resting codex_auto → 빈손(배정 가능)", v["state"] == "idle" and v["assignable"])
+        put("codex_auto_3", "idle", "2026-12-16T22:00:00+09:00")
+        (STATE_DIR / "agent_state.json").write_text(json.dumps({"agents": {
+            "codex_auto_3": {"state": "idle", "last_seen": "2026-12-17T10:50:00+09:00"}}}), encoding="utf-8")
+        v = judge("codex_auto_3", ref)
+        check("ALL ON: suspect_quiet codex_auto_3 → 빈손(배정 가능)", v["state"] == "idle" and v["assignable"])
+        put("hermes_2", "resting", "2026-12-17T10:40:00+09:00")
+        v = judge("hermes_2", ref)
+        check("ALL ON: resting hermes_2 → 빈손(배정 가능)", v["state"] == "idle" and v["assignable"])
+        put("queuing_3", "resting", "2026-12-17T10:40:00+09:00")
+        v = judge("queuing_3", ref)
+        check("ALL ON: resting queuing_3 → 빈손(배정 가능)", v["state"] == "idle" and v["assignable"])
+        (STATUS_DIR / "nvidia_team.json").write_text(json.dumps({
+            "worker": "nvidia_team", "status": "resting", "restrictions": ["본티켓 선점 금지"],
+            "updated_at": "2026-12-17T10:40:00+09:00"}, ensure_ascii=False), encoding="utf-8")
+        v = judge("nvidia_team", ref)
+        check("ALL ON: nvidia_team(선작업 전용) 은 대상 아님", v["state"] == "resting")
+        (STATUS_DIR / "openrouter_team.json").write_text(json.dumps({
+            "worker": "openrouter_team", "status": "resting", "restrictions": ["본티켓 선점 금지"],
+            "updated_at": "2026-12-17T10:40:00+09:00"}, ensure_ascii=False), encoding="utf-8")
+        v = judge("openrouter_team", ref)
+        check("ALL ON: openrouter_team(선작업 전용) 은 대상 아님", v["state"] == "resting")
+        (STATUS_DIR / "coord_duty.json").write_text(json.dumps({
+            "worker": "coord_duty", "status": "resting",
+            "updated_at": "2026-12-17T10:40:00+09:00"}, ensure_ascii=False), encoding="utf-8")
+        v = judge("coord_duty", ref)
+        check("ALL ON: coord_duty(레지스트리 밖) 은 대상 아님", v["state"] == "resting")
+        (QUEUE_ROOT / "진행중" / "codex_auto_2").mkdir(parents=True, exist_ok=True)
+        _tk2 = QUEUE_ROOT / "진행중" / "codex_auto_2" / "261217-X1_x.md"
+        _tk2.write_text("x", encoding="utf-8")
+        os.utime(_tk2, (ref.timestamp() - 2400, ref.timestamp() - 2400))
+        v = judge("codex_auto_2", ref)
+        check("ALL ON: 티켓 보유·40분 조용 → 기록 없음 의심 유지(회수 대상은 안 깨움)",
+              v["state"] == "suspect_no_record" and not v["assignable"])
+        _tk2.unlink()
+        put("codex_auto_2", "limit", "2026-12-17T11:50:00+09:00", "2026-12-18 00:00")
+        v = judge("codex_auto_2", ref)
+        check("ALL ON: 한도 잠금은 유지(human)", v["state"] == "human" and not v["assignable"])
+        os.environ["WAKE_IDLE_ALL_V1"] = "0"
+        put("codex_auto", "resting", "2026-12-17T10:40:00+09:00")
+        v = judge("codex_auto", ref)
+        check("ALL OFF: resting codex_auto 유지(롤백)", v["state"] == "resting" and not v["assignable"])
+        if _wake_all_keep0 is None:
+            os.environ.pop("WAKE_IDLE_ALL_V1", None)
+        else:
+            os.environ["WAKE_IDLE_ALL_V1"] = _wake_all_keep0
     STATUS_DIR, STATE_DIR, DIRECTIVES, QUEUE_ROOT, EVENTS_PATH = keep
     print("SELF-TEST " + ("OK" if ok else "FAILED"))
     return 0 if ok else 1

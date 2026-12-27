@@ -6,6 +6,7 @@ if len(sys.argv)>1 and sys.argv[1] not in ("--report","-h","--help"):
 if len(sys.argv)>1 and sys.argv[1] in ("-h","--help"):
     print("사용법: workpack_attach.py [--report]  대기 티켓에 작업팩 자동 부착 / 측정 보고"); sys.exit(0)
 import os,re,json,time,collections
+from pathlib import Path
 try:
     from compound_pattern_reuse import find_similar_success
 except Exception:
@@ -45,6 +46,52 @@ def verify(head):
         if "verify_cmd" in line or "검증 명령" in line:
             return line.strip()[:160]
     return "작업팩 검증 항목대로 합성 3건만"
+def completed_reference_index(done_dir):
+    """Index verified completions by their declared, exact target path."""
+    result = {}
+    verified = {"pass", "passed", "ok", "통과", "success"}
+    try:
+        files = sorted(done_dir.glob("*.md"))
+        for path in files:
+            if path.is_symlink():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                if not text.startswith("---\n"):
+                    continue
+                parts = text.split("---", 2)
+                if len(parts) < 3:
+                    continue
+                fields = {}
+                for line in parts[1].splitlines():
+                    key, sep, value = line.partition(":")
+                    if sep:
+                        fields[key.strip()] = value.strip().strip('\"\'')
+                target = fields.get("target_file", "")
+                status = (fields.get("verify_status") or fields.get("verify_result") or "").lower()
+                if target and status in verified and fields.get("fake_completion", "").lower() not in {"true", "1", "yes"}:
+                    result.setdefault(target, []).append(path)
+            except OSError:
+                continue
+    except OSError:
+        return {}
+    return result
+
+def completed_reference(text, index):
+    if not text.startswith("---\n"):
+        return None
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return None
+    match = re.search(r"(?m)^target_file:\s*([^\n]+)", parts[1])
+    if not match:
+        return None
+    target = match.group(1).strip().strip('\"\'')
+    matches = index.get(target, [])
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
 if len(sys.argv)>1 and sys.argv[1]=="--report":
     rows=[]
     if os.path.exists(METRICS):
@@ -55,6 +102,10 @@ if len(sys.argv)>1 and sys.argv[1]=="--report":
     full=sum(r["full_chars"] for r in rows); read=sum(r["read_est_chars"] for r in rows)
     print(f"작업팩 붙은 티켓 {len(rows)}건, 유형 {dict(collections.Counter(r['pack'] for r in rows))}")
     print(f"읽는 양 평균 {full//len(rows)}자 -> {read//len(rows)}자, 감소 {round(100*(1-read/full))}%")
+    if os.getenv("WORKPACK_REUSE_METRICS_V1", "1") != "0":
+        measured = [r for r in rows if isinstance(r.get("reuse_reference_attached"), bool)]
+        attached = sum(r["reuse_reference_attached"] for r in measured)
+        print(f"완료 이력 참조 제시 {attached}/{len(measured)}건 (실제 사용 여부 별도)")
     sys.exit(0)
 lock=os.path.join(PACKDIR,".attach.lock")
 try:
@@ -63,6 +114,10 @@ except FileExistsError:
     print("already running"); sys.exit(0)
 try:
     attached=skipped=already=0; by=collections.Counter()
+    reuse_index = {}
+    if os.getenv("WORKPACK_EXACT_REUSE_V1", "1") != "0":
+        reuse_index = completed_reference_index(Path(SHARE) / "백로그_큐" / "완료")
+
     paths=[os.path.join(WAIT,f) for f in sorted(os.listdir(WAIT)) if f.endswith(".md")]
     prog=os.path.join(SHARE,"백로그_큐","진행중")
     if os.path.isdir(prog):
@@ -85,10 +140,18 @@ try:
           f"- 수정 조각: 팩의 수정 조각만, 같은 파일 한 명\n"
           f"- 검증: {verify(text)}\n"
           f"- 완료 기준: 팩 기준 + 읽은 양·걸린 시간 한 줄 기록\n")
+        reference = completed_reference(text, reuse_index)
+        if reference is not None:
+            section += f"- 참고 완료 기록: 백로그_큐/완료/{reference.name} (관련 대상 이력, 적용 전 검증)\n"
+            if os.getenv("WORKPACK_REUSE_METRICS_V1", "1") != "0":
+                section += "- 완료 기록에 이력 사용 여부(예/아니오)와 실제 작업시간(분)을 남김\n"
         with open(p,"a",encoding="utf-8") as fh: fh.write(section)
         full=len(text); read_est=min(full,2050)+len(section)
         with open(METRICS,"a",encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts":int(time.time()),"ticket":f[:60],"pack":pack,"full_chars":full,"pack_chars":len(section),"read_est_chars":read_est},ensure_ascii=False)+"\n")
+            metric = {"ts":int(time.time()),"ticket":f[:60],"pack":pack,"full_chars":full,"pack_chars":len(section),"read_est_chars":read_est}
+            if os.getenv("WORKPACK_REUSE_METRICS_V1", "1") != "0":
+                metric["reuse_reference_attached"] = reference is not None
+            fh.write(json.dumps(metric,ensure_ascii=False)+"\n")
         attached+=1; by[pack]+=1
     print(json.dumps({"attached":attached,"already":already,"skipped_sensitive":skipped,"by_pack":dict(by)},ensure_ascii=False))
 finally:

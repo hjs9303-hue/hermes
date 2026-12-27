@@ -384,6 +384,21 @@ def main() -> int:
         print(json.dumps({"error": "config_not_found", "config": str(CONFIG_PATH)}, ensure_ascii=False))
         return 2
 
+    # 261227-LOAD-CAP1: 무거운 비밀검사(secret_scan) 종류별 동시상한 1 — 다른 비밀검사가 돌면 이번 회차 건너뜀
+    try:
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        import lane_cap as _lc_hs
+        _hs = _lc_hs.heavy_acquire("secret_scan", who="secret_scan_daily",
+                                   wait_sec=float(os.environ.get("SECRET_SCAN_HEAVY_WAIT_SEC", "0") or 0))
+        if not _hs.get("ok") and not _hs.get("skipped"):
+            print(json.dumps({"skipped": "heavy_kind_cap", "detail": _hs}, ensure_ascii=False)); return 0
+        if _hs.get("slot"):
+            import atexit as _atexit_hs
+            _atexit_hs.register(_lc_hs.heavy_release, "secret_scan", _hs.get("slot"))
+    except Exception:
+        pass
+
     started = time.monotonic()
     run_ts = now_kst().isoformat(timespec="seconds")
     scanned_folders = list(SCAN_TARGETS)

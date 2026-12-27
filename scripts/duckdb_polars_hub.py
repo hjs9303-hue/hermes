@@ -513,7 +513,7 @@ def bench(n: int = 5) -> dict:
         "median_ms": runs_sorted[len(runs_sorted) // 2],
         "max_ms": runs_sorted[-1],
         "phases": phases_all,
-        "loadavg": pathlib.Path("/proc/loadavg").read_text().split()[:3] if pathlib.Path("/proc/loadavg").exists() else [],
+        "loadavg": [round(x, 2) for x in __import__("load_gate").raw_loads()],
     }
 
 

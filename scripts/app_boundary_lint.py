@@ -67,18 +67,22 @@ COMPILED = [(re.compile(p), why) for p, why in PATTERNS]
 
 
 # UI requirement compliance
-def scan_file(path):
+def scan_file(path, app=None):
     hits, exempt = [], []
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return hits, exempt
     allowed = ALLOWED.get(path.name, [])
+    own_prefix = ("/%s-app/" % app) if app else None
     for no, line in enumerate(text.splitlines(), 1):
         if any(tok in line for tok in EXEMPT_TOKENS):
             continue
         for rx, why in COMPILED:
             if rx.search(line):
+                if (own_prefix and why == "스크립트로 대시보드 루트 이동"
+                        and ("'" + own_prefix in line or '"' + own_prefix in line)):
+                    continue  # 261227 같은 앱 안 화면 이동(/study-app/…)은 역링크 아님
                 item = {"line": no, "why": why, "text": line.strip()[:160]}
                 if any(tok in line for tok in allowed):
                     exempt.append(item)
@@ -122,7 +126,7 @@ def main():
         app_hits, app_exempt = [], []
         for f in files:
             report["scanned_files"] += 1
-            hits, exempt = scan_file(f)
+            hits, exempt = scan_file(f, app=app)
             for h in hits:
                 h["file"] = str(f)
                 app_hits.append(h)

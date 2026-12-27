@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """hq_watch — 앱·서버가 죽으면 텔레그램으로 알린다. 5분 근무가 부른다.
 상태가 바뀔 때만 보낸다(정상→이상, 이상→정상)."""
-import os, json, subprocess, urllib.request, urllib.parse, datetime, socket
+import os, json, subprocess, datetime, socket
 
 HOME = os.path.expanduser('~/.hermes')
 STATE = os.path.join(HOME, 'hq', 'watch_state.json')
-from hermes_secrets import path as _hs_path  # 2026-12-13 피클4: 비밀 단일 입구
-SECRET = str(_hs_path('jiwoo_hermes_bot'))
 CHAT = '5579592681'
 
 TARGETS = [
@@ -37,13 +35,14 @@ def check(kind, target):
 
 
 def send(text):
+    """텔레그램 발송은 공용 코어(telegram_sender)로만 한다."""
     try:
-        token = open(SECRET, encoding='utf-8').read().strip()
-        data = urllib.parse.urlencode({'chat_id': CHAT, 'text': text,
-                                       'parse_mode': 'HTML'}).encode()
-        req = urllib.request.Request(f'https://api.telegram.org/bot{token}/sendMessage', data=data)
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status == 200
+        import sys
+        if HOME not in sys.path:
+            sys.path.insert(0, HOME)
+        from scripts.telegram_sender import send_message
+        send_message(text, chat_id=CHAT)
+        return True
     except Exception:
         return False
 

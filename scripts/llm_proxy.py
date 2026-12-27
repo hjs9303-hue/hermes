@@ -53,8 +53,16 @@ if _SCRIPTS_DIR not in sys.path:
 from llm_proxy_modules import common
 from llm_proxy_modules.common import *
 from llm_proxy_modules.health import ProviderState, load_providers, load_env_keys, load_auth_json_keys, refresh_provider_keys
-from llm_proxy_modules.routing import canonical_lane, normalize_request, estimate_request_tokens, _record_request_event
+# 261227: routing.py STG-01 명시 import 전환으로 canonical_lane 별표 재수출이 사라져 common 정본에서 직접 가져온다.
+from llm_proxy_modules.common import canonical_lane
+from llm_proxy_modules.routing import normalize_request, estimate_request_tokens, _record_request_event
 from llm_proxy_modules.fallback import _handle_request
+
+# 261227-ABSORB-LLM-PROXY-GUARD: 화이트리스트·Heavy·error_hash·JSON복구·120초 캐시 (롤백: LLM_PROXY_GUARD_V1=0)
+try:
+    import llm_proxy_guard as _guard
+except Exception:  # noqa: BLE001 — 가드 import 실패가 프록시를 막지 않는다
+    _guard = None
 
 
 # ── 토큰 사용량 실측 기록 (2026-12-14 지우님 지시) ─────────────────────────
@@ -112,7 +120,86 @@ def _identify_caller(request) -> str:
         return ""
 
 
-def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: int = 0, out_chars: int = 0) -> None:
+_B3_CALLER_CACHE = {"at": 0.0, "map": {}}
+
+
+def _b3_env_of_pid(pid):
+    """호출자 프로세스의 /proc/<pid>/environ 에서 HERMES_TICKET_ID · HERMES_LEASE_EPOCH 를 읽는다(같은 사용자 한정)."""
+    try:
+        with open("/proc/%d/environ" % int(pid), "rb") as fh:
+            raw = fh.read(65536).decode("utf-8", "ignore")
+        vals = {}
+        for kv in raw.split("\0"):
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                if k in ("HERMES_TICKET_ID", "HERMES_LEASE_EPOCH", "HERMES_LEASE_GEN"):
+                    vals[k] = v.strip()
+        tid = str(vals.get("HERMES_TICKET_ID") or "").strip()
+        lg = str(vals.get("HERMES_LEASE_EPOCH") or vals.get("HERMES_LEASE_GEN") or "").strip()
+        return tid, lg
+    except Exception:
+        return "", ""
+
+
+def _b3_caller_pid(request):
+    """접속 포트(로컬 클라이언트 포트)로 호출자 pid 찾기 — _identify_caller 와 같은 5초 캐시."""
+    try:
+        client = getattr(request, "client", None)
+        port = getattr(client, "port", None) if client else None
+        if not port:
+            return None
+        now = time.time()
+        if now - _B3_CALLER_CACHE["at"] > 5:
+            mapping = {}
+            try:
+                import psutil
+                for c in psutil.net_connections(kind="inet"):
+                    try:
+                        if c.status == psutil.CONN_ESTABLISHED and c.laddr and c.raddr and c.raddr.port == 18081:
+                            mapping[c.laddr.port] = c.pid
+                    except Exception:
+                        continue
+            except Exception:
+                mapping = _B3_CALLER_CACHE["map"]
+            _B3_CALLER_CACHE["map"] = mapping
+            _B3_CALLER_CACHE["at"] = now
+        return _B3_CALLER_CACHE["map"].get(port)
+    except Exception:
+        return None
+
+
+def _boundary_trace3(request=None) -> dict:
+    """261227 LASTSHOT-2: 라우터 경계(task_id·lease_gen) — 헤더 → 프록시 env → 호출자 프로세스 env 순.
+    롤백: BOUNDARY_TRACE3_V1=0 → {} (llm-usage 행에 필드 안 붙음, 하위호환 100%)."""
+    try:
+        if os.getenv("BOUNDARY_TRACE3_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+            return {}
+        tid = lg = ""
+        hdrs = getattr(request, "headers", None) if request is not None else None
+        if hdrs is not None:
+            tid = str(hdrs.get("x-hermes-ticket-id") or hdrs.get("x-hermes-task-id") or "").strip()
+            lg = str(hdrs.get("x-hermes-lease-epoch") or hdrs.get("x-hermes-lease-gen") or "").strip()
+        if not tid:
+            tid = str(os.getenv("HERMES_TICKET_ID", "") or "").strip()
+        if not lg:
+            lg = str(os.getenv("HERMES_LEASE_EPOCH", "") or os.getenv("HERMES_LEASE_GEN", "") or "").strip()
+        if (not tid or not lg) and request is not None:
+            pid = _b3_caller_pid(request)
+            if pid:
+                ptid, plg = _b3_env_of_pid(pid)
+                tid = tid or ptid
+                lg = lg or plg
+        out = {}
+        if tid:
+            out["ticket"] = tid[:80]
+        if lg:
+            out["lease_gen"] = int(lg) if str(lg).isdigit() else str(lg)[:20]
+        return out
+    except Exception:
+        return {}
+
+
+def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: int = 0, out_chars: int = 0, boundary=None) -> None:
     """벤더별 usage 키 정규화 + usage 없으면 문자수/4 추정 (LLM_USAGE_EST_V1=0 롤백)."""
     try:
         u = usage if isinstance(usage, dict) else {}
@@ -143,13 +230,17 @@ def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: in
             "provider": provider or "",
             "in": tokens_in,
             "out": tokens_out,
-            "agent": agent or "",
+            "agent": agent or "EMPTY_AGENT",  # 261227 호출자 기록 강제: 빈 값 금지
         }
         if est:
             row["est"] = True
         details = u.get("prompt_tokens_details")
         if isinstance(details, dict) and type(details.get("cached_tokens")) is int:
             row["cached"] = details["cached_tokens"]
+        if isinstance(boundary, dict):   # 261227 LASTSHOT-2: ticket·lease_gen
+            for _bk, _bv in boundary.items():
+                if _bk not in row and _bv not in (None, ""):
+                    row[_bk] = _bv
         line = json.dumps(row, ensure_ascii=False)
         with _usage_write_lock:
             USAGE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -336,23 +427,44 @@ async def metrics():
 
 
 # ---- 261219-488 (keyring_2 2026-12-19): 동일 요청 해시 캐시 (0원 절전) ----
-# temperature 가 0 인 비스트림 요청만 캐시한다. 결과는 프로세스 메모리(TTL 600초, 최대 400건).
+# ---- 261227-469: 120초 짧은 응답 캐시 — temperature<=0.2(또는 deterministic=true·seed) · 비스트림 ·
+#      같은 (model+프롬프트+파라미터) 해시가 120초 안에 다시 오면 외부 호출 없이 메모리(LRU 128건)에서 반환.
+#      키는 해시뿐이고 프롬프트·비밀값 원문은 저장·로그하지 않는다. 롤백: LLM_CACHE_120S=0 → 캐시 우회.
 _HCACHE = {}
-_HCACHE_MAX = 400
+_HCACHE_MAX = 128
+_HCACHE_MAX_BYTES = 256 * 1024
 _HCACHE_TTL = 600
-_HCACHE_STAT = {"hit": 0, "miss": 0}
+_HCACHE_TTL_120 = 120.0
+_HCACHE_STAT = {"hit": 0, "miss": 0, "evict": 0, "skip_big": 0}
+
+
+def _cache120_on():
+    return os.getenv("LLM_CACHE_120S", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _cache120_deterministic(body: dict):
+    """temperature <= 0.2 이거나 deterministic=true·seed 지정이면 결정적 요청으로 본다."""
+    t = body.get("temperature")
+    if t is None:
+        return body.get("deterministic") in (True, 1, "1", "true") or body.get("seed") is not None
+    try:
+        return float(t) <= 0.2
+    except (TypeError, ValueError):
+        return False
 
 
 def _hcache_key(body: dict):
     try:
+        if not _cache120_on():
+            return None
         if body.get("stream"):
             return None
-        t = body.get("temperature")
-        if not (t == 0 or t == 0.0):
+        if not _cache120_deterministic(body):
             return None
     except Exception:
         return None
-    core = {k: v for k, v in body.items() if k not in ("stream", "stream_options", "user", "metadata")}
+    core = {k: v for k, v in body.items()
+            if k not in ("stream", "stream_options", "user", "metadata", "deterministic")}
     try:
         raw = json.dumps(core, ensure_ascii=False, sort_keys=True, default=str)
     except Exception:
@@ -360,29 +472,53 @@ def _hcache_key(body: dict):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _hcache_get(k):
+def _hcache_ttl():
+    """261227-469: LLM_CACHE_120S 켜짐=120초(가드 TTL 설정 존중), =0 이면 _hcache_key 가 None(캐시 우회)."""
+    if _cache120_on():
+        try:
+            if _guard is not None and _guard.enabled():
+                return float(_guard.response_cache_ttl())
+        except Exception:
+            pass
+        return _HCACHE_TTL_120
+    return _HCACHE_TTL
+
+
+def _hcache_get(k, now=None):
+    """LRU 조회: 적중하면 맨 뒤로 옮기고, now-ts>TTL 이면 만료로 버린다."""
     if not k:
         return None
-    it = _HCACHE.get(k)
+    now = time.time() if now is None else float(now)
+    it = _HCACHE.pop(k, None)
     if not it:
         _HCACHE_STAT["miss"] += 1
         return None
     ts, content, headers = it
-    if time.time() - ts > _HCACHE_TTL:
-        _HCACHE.pop(k, None)
+    if now - ts > _hcache_ttl():
         _HCACHE_STAT["miss"] += 1
         return None
+    _HCACHE[k] = it  # LRU: 최근 사용을 맨 뒤로
     _HCACHE_STAT["hit"] += 1
     return content, headers
 
 
-def _hcache_put(k, content, headers):
+def _hcache_put(k, content, headers, now=None):
+    """LRU 저장: 최대 128건, 256KB 초과 응답은 캐시하지 않는다."""
     if not k:
         return
+    try:
+        if len(content or b"") > _HCACHE_MAX_BYTES:
+            _HCACHE_STAT["skip_big"] += 1
+            return
+    except Exception:
+        return
+    now = time.time() if now is None else float(now)
+    _HCACHE.pop(k, None)
     if len(_HCACHE) >= _HCACHE_MAX:
-        old = min(_HCACHE.items(), key=lambda kv: kv[1][0])[0]
+        old = next(iter(_HCACHE))
         _HCACHE.pop(old, None)
-    _HCACHE[k] = (time.time(), content, dict(headers or {}))
+        _HCACHE_STAT["evict"] += 1
+    _HCACHE[k] = (now, content, dict(headers or {}))
 
 
 # === [EMPTY_GUARD_V1] 빈 입력/초단문 거절 + 빈 응답 30분 서킷 브레이커 (261223-CORE-023) ===
@@ -458,27 +594,66 @@ def record_empty_if_needed(sig: str, content: str, cooldown_s: int = 1800) -> bo
 # === /EMPTY_GUARD_V1 ===
 
 
+def _guard_repair_response(response):
+    """LLM_PROXY_GUARD_V1: 응답 content가 깨진 JSON이면 코드펜스/괄호 최소 복구."""
+    try:
+        if _guard is None or not _guard.enabled():
+            return response
+        raw = getattr(response, "body", None) or b""
+        new_raw, mode = _guard.repair_response_bytes(raw, getattr(response, "media_type", "") or "")
+        if mode:
+            response.body = new_raw
+            try:
+                response.headers["content-length"] = str(len(new_raw))
+                response.headers["X-Hermes-Json-Repaired"] = mode
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return response
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     if common.SHUTTING_DOWN:
         raise HTTPException(503, "proxy is shutting down", headers={"Retry-After": "5"})
     body = normalize_request(await request.json())
     _caller_name = _identify_caller(request) or "EMPTY_AGENT"
+    _b3_fields = _boundary_trace3(request)   # 261227 LASTSHOT-2: 라우터 경계 task_id(헤더·env)
+    # === LLM_PROXY_GUARD_V1 (261227-ABSORB): 유료차단 · Heavy 입구 · error_hash 3회 중단 ===
+    try:
+        if _guard is not None and _guard.enabled():
+            _guard.check_request_model(body.get("model") or "")
+            _guard.heavy_gate(_guard.proxy_request_meta(body, dict(request.headers)))
+            if _guard.error_loop_tripped(_caller_name):
+                raise HTTPException(409, "error_hash_stop: 같은 오류 3회 연속 — 상위 큐/이종 레인으로 에스컬레이션",
+                                    headers={"Retry-After": "60"})
+    except HTTPException:
+        raise
+    except Exception as _g_exc:
+        raise HTTPException(int(getattr(_g_exc, "status_code", 403) or 403),
+                            "%s: %s" % (type(_g_exc).__name__, _g_exc),
+                            headers={"X-Hermes-Guard": type(_g_exc).__name__})
+    # === /LLM_PROXY_GUARD_V1 ===
     _raw_max_tok = body.get("max_tokens") if body.get("max_tokens") is not None else body.get("max_completion_tokens")
     try:
         _guard_max_tok = int(_raw_max_tok) if _raw_max_tok is not None else 2048
     except (TypeError, ValueError):
         _guard_max_tok = 0
+    # 261227 PROXY_PROMPT_EXTRACT_ONCE_V1: 같은 messages 본문 발췌(_extract_prompt_text)를 요청당 1회만
+    #   (Z26 팽창 경고와 빈 입력 가드가 같은 본문을 두 번 결합·순회하던 것을 1회로). 롤백: =0 → 예전 두 번 발췌.
+    _prompt_once = os.getenv("PROXY_PROMPT_EXTRACT_ONCE_V1", "1") != "0"
+    _prompt_txt = _extract_prompt_text(body) if _prompt_once else None
     # 261226-ZG-V1-3WIRE: Z26 프롬프트 팽창 경고(차단 안 함)
     if os.getenv("Z26_WIRE_V1", "1") != "0":
         try:
-            _z26_txt = _extract_prompt_text(body) or ""
+            _z26_txt = (_prompt_txt if _prompt_once else _extract_prompt_text(body)) or ""
             _z26_lim = int(os.getenv("Z26_PROMPT_CHARS_WARN", "120000"))
             if len(_z26_txt) > _z26_lim:
                 logging.getLogger("llm_proxy").warning("Z26 prompt bloat: caller=%s chars=%d limit=%d", _caller_name, len(_z26_txt), _z26_lim)
         except Exception:
             pass
-    _guard_ok, _guard_sig = preflight_llm_guard(_extract_prompt_text(body), _caller_name, _guard_max_tok)
+    _guard_ok, _guard_sig = preflight_llm_guard((_prompt_txt if _prompt_once else _extract_prompt_text(body)), _caller_name, _guard_max_tok)
     if not _guard_ok:
         if str(_guard_sig).startswith("circuit_open:"):
             raise HTTPException(503, f"empty_guard: {_guard_sig}", headers={"Retry-After": "1800"})
@@ -519,6 +694,7 @@ async def chat_completions(request: Request):
             work = asyncio.create_task(asyncio.to_thread(_handle_request, body, model, task, estimated_tokens))
             try:
                 response = await asyncio.shield(work)
+                response = _guard_repair_response(response)
                 _record_request_event(
                     "llm.request.completed", correlation_id=correlation_id, lane=lane,
                     model=response.headers.get("X-Hermes-Model", model), task=task,
@@ -535,9 +711,10 @@ async def chat_completions(request: Request):
                     response.headers.get("X-Hermes-Model") or model,
                     response.headers.get("X-Hermes-Provider"),
                     getattr(response, "provider_usage", {}),
-                    agent=_identify_caller(request),
+                    agent=_caller_name,  # 261227 재식별 실패로 빈 값이 되던 경로 제거
                     prompt_chars=len(json.dumps(body, ensure_ascii=False)),
                     out_chars=len(getattr(response, "body", b"") or b""),
+                    boundary=_b3_fields,
                 )
                 try:
                     if not body.get("stream"):
@@ -550,6 +727,11 @@ async def chat_completions(request: Request):
                             "X-Hermes-Model": response.headers.get("X-Hermes-Model", ""),
                             "X-Hermes-Provider": response.headers.get("X-Hermes-Provider", ""),
                         })
+                except Exception:
+                    pass
+                try:
+                    if _guard is not None and _guard.enabled():
+                        _guard.note_success(_caller_name)
                 except Exception:
                     pass
                 return response
@@ -576,6 +758,11 @@ async def chat_completions(request: Request):
                                       model=model, task=task, estimated_tokens=estimated_tokens,
                                       status_code=getattr(exc, "status_code", None),
                                       error_type=type(exc).__name__)
+                try:
+                    if _guard is not None and _guard.enabled():
+                        _guard.note_error(_caller_name, "%s: %s" % (type(exc).__name__, getattr(exc, "detail", exc)))
+                except Exception:
+                    pass
                 raise
     except HTTPException as exc:
         if not admitted:

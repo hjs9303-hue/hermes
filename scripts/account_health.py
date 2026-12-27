@@ -23,8 +23,7 @@ import urllib.request
 HEALTH_PATH = "/dev/shm/account_health.json"
 LOCK_PATH = "/dev/shm/account_health.lock"
 TEAM_BUS_PY = "/home/fred9303/.hermes/scripts/team_bus.py"
-BRIDGE_EVENTS_URL = os.getenv("PICKLE_BRIDGE_EVENTS_URL", "http://127.0.0.1:8088/events")
-NOTIFY_URL = os.getenv("JIWOO_ALERT_URL", "http://127.0.0.1:8093/jiwoo-alert")
+# 261227-156: 8088 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 NOTIFY_COOLDOWN_SEC = int(os.getenv("ACCOUNT_HEALTH_NOTIFY_COOLDOWN", "3600"))
 
 _KST = _dt.timezone(_dt.timedelta(hours=9))
@@ -91,29 +90,33 @@ def _send_alert(line: str, account: str, state: str, source: str, dry_run: bool 
     except Exception:
         pass
     try:
-        body = json.dumps({
+        payload = {
             "type": "account_health",
             "account": account,
             "status": state,
             "source": source or "account_health",
             "summary": line,
             "ts": _now_iso(),
-        }, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            BRIDGE_EVENTS_URL, data=body,
-            headers={"Content-Type": "application/json"}, method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            res["pickle_bridge"] = (200 <= resp.status < 300)
+        }
+        import sys as _sys  # 261227-156: 정본 post_event (실패 시 Redis 폴백)
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in _sys.path:
+            _sys.path.insert(0, _d)
+        from queue_board_notify import post_event
+        res["pickle_bridge"] = post_event(payload, quiet=True) is not None
     except Exception as _io_exc:
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
-        req2 = urllib.request.Request(
-            NOTIFY_URL, data=line.encode("utf-8"),
-            headers={"Title": f"계정경고:{state}".encode("utf-8")}, method="POST",
+        try:
+            import ntfy_core_push as _ncp
+        except ImportError:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import ntfy_core_push as _ncp
+        _r = _ncp.push_notice(
+            "account_health", f"계정경고:{state}", line,
+            dedup_key=f"account_health:{account}:{state}", gap_min=0, again_hours=0, force_push=True,
         )
-        with urllib.request.urlopen(req2, timeout=3) as resp2:
-            res["jiwoo_alert"] = (200 <= resp2.status < 300)
+        res["jiwoo_alert"] = bool(_r.get("ok"))
     except Exception as _io_exc:
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return res
@@ -306,6 +309,9 @@ def check_oauth_tokens(refresh_within_sec: int = 1800, apply: bool = False, dry_
             left = exp_ts - now
             acct = f"oauth:{p.stem}:{label}"
             if left <= refresh_within_sec:
+                if os.environ.get("ACCOUNT_HEALTH_SPAM_FILTER_V1", "1") != "0":
+                    if left < -604800 or "providers.nous" in acct:
+                        continue
                 expiring.append({"account": acct, "left_sec": int(left)})
                 ok_ref = False
                 why = "dry_run"

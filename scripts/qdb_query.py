@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Lightweight read-only queue.db query helper (replaces dead_nas_glob_board)."""
+"""Lightweight read-only queue.db query helper (replaces dead_nas_glob_board).
+
+261227-TOOLS-81-100-TOP6-WIRE #92: queue.db 핵심 쿼리 풀스캔(EXPLAIN QUERY PLAN) 점검은
+  같은 폴더의 queue_db_plan.py 로 위임한다(운영 DB 무변경 · 제안만). plan_report() 참조.
+"""
 import os
 import pathlib
 import sqlite3
@@ -94,3 +98,14 @@ def list_paths(root: pathlib.Path | str | None = None, status: str = "대기", d
             if entry.is_file() and entry.name.endswith(".md") and ".bak" not in entry.name and not entry.name.startswith("."):
                 out.append(pathlib.Path(entry.path))
     return sorted(out)
+
+
+def plan_report(*extra_args):
+    """261227-TOOLS-81-100-TOP6-WIRE #92: queue_db_plan.py(EXPLAIN QUERY PLAN 점검) 위임 실행.
+
+    운영 queue.db 는 읽기 전용으로만 열고 제안 리포트(~/.hermes/state/queue_db_plan_report.{json,md})를
+    갱신한다. 인덱스 생성은 /tmp 복사본에서만(운영 DB 무변경).
+    """
+    import subprocess
+    script = pathlib.Path(__file__).with_name("queue_db_plan.py")
+    return subprocess.run([sys.executable, str(script), *extra_args]).returncode

@@ -4,7 +4,7 @@
 
 새 크롤러/앱을 만들지 않고 이미 N100 에서 도는 것을 묶는다:
   - 웹변동감시: changedetection (127.0.0.1:18116) API 로 감시 URL 등록
-  - 알림: ntfy (127.0.0.1:8093/jiwoo-alert) + tools/notify_dedupe.py (6h 중복차단·야간무음)
+  - 알림: ntfy_core_push.push_notice 정본 경로 + tools/notify_dedupe.py (6h 중복차단·야간무음)
   - 저장: ~/.hermes/state/opportunity_radar_hits.jsonl (karakeep 은 계정 미생성이라 보류)
 
 사용:
@@ -50,7 +50,6 @@ DEFAULT_TARGETS = [
 DEFAULT_KEYWORDS = ["지원", "공고", "모집", "채용", "입찰", "무료", "할인", "오픈소스", "혜택", "신청"]
 DEFAULT_CONFIG = {
     "changedetection_url": "http://127.0.0.1:18116",
-    "ntfy_url": os.environ.get("JIWOO_ALERT_URL", "http://127.0.0.1:8093/jiwoo-alert"),
     "tag": "opportunity_radar",
     "check_interval_hours": 6,
     "keywords": DEFAULT_KEYWORDS,
@@ -176,12 +175,18 @@ def _keyword_hit(text: str, keywords: list) -> list:
 def _ntfy_send(cfg: dict, title: str, body: str, dry_run: bool) -> dict:
     if dry_run:
         return {"sent": False, "reason": "dry_run"}
-    req = urllib.request.Request(cfg["ntfy_url"], data=body.encode("utf-8"), method="POST",
-                                 headers={"Title": title.encode("utf-8").decode("latin-1", "replace"),
-                                          "Tags": "telescope"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
-            return {"sent": 200 <= r.status < 300, "status": r.status}
+        try:
+            import ntfy_core_push
+        except ImportError:
+            _sd = str(pathlib.Path(__file__).resolve().parent)
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            import ntfy_core_push
+        res = ntfy_core_push.push_notice("opportunity_radar", title, body, tags="telescope",
+                                         gap_min=0, again_hours=0)
+        return {"sent": bool(res.get("sent") or res.get("feed_only")), "status": res.get("status"),
+                "reason": res.get("reason", "")}
     except Exception as e:
         return {"sent": False, "reason": f"ntfy_err:{str(e)[:80]}"}
 

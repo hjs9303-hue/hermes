@@ -1,0 +1,49 @@
+<script id="home-pulse-js">
+/* 261227 ⚡ 홈 '0토큰 레시피 · 오늘 수집 맥박' 카드 — /static/data/home_pulse.json (0토큰 스냅샷) 직결.
+   롤백: URL ?HOME_PULSE_V1=0 또는 localStorage HOME_PULSE_V1=0 → 카드 숨김. */
+(function(){
+  var card=document.getElementById('home-pulse-card');
+  if(!card)return;
+  try{
+    if(/[?&]HOME_PULSE_V1=0(?:&|$)/.test(location.search||'')||localStorage.getItem('HOME_PULSE_V1')==='0'){card.hidden=true;return;}
+  }catch(e){}
+  function el(id){return document.getElementById(id);}
+  function txt(id,t){var e=el(id);if(e&&e.textContent!==t)e.textContent=t;}
+  function hm(s){var m=String(s||'').match(/[T ](\d\d):(\d\d)/);return m?(m[1]+':'+m[2]):'';}
+  var last=0,busy=false;
+  function render(d){
+    if(!d||d.schema!=='home_pulse_v1')throw new Error('shape');
+    var r=d.recipe||{},n=d.naver_cafe||{},w=d.news||{},y=d.youtube||{};
+    txt('hp-recipe',String(Number(r.real_usage)||0));
+    txt('hp-recipe-sub','호출 '+(Number(r.called)||0)+'건 · 활성 '+(Number(r.active_kinds)||0)+'종 · 실사용 '+(Number(r.used_kinds)||0)+'종');
+    txt('hp-naver',String(Number(n.today)||0));
+    var ns=el('hp-naver-sub');
+    if(ns){
+      if(n.status==='hold'){txt('hp-naver-sub','수집 보류 · '+(n.note||'확인 필요'));ns.classList.add('is-warn');}
+      else{txt('hp-naver-sub','오늘 수집'+(hm(n.ts)?' · '+hm(n.ts):''));ns.classList.remove('is-warn');}
+    }
+    txt('hp-news',String(Number(w.today)||0));
+    txt('hp-news-sub','오늘 수집'+(hm(w.updated)?' · '+hm(w.updated)+' 기준':''));
+    txt('hp-yt',String(Number(y.today)||0));
+    var stale=(y.date&&d.day&&y.date!==d.day)?'전날 ':'';
+    txt('hp-yt-sub',stale+(Number(y.channels)||0)+'채널'+(hm(y.at)?' · '+hm(y.at):''));
+    var total=(Number(n.today)||0)+(Number(w.today)||0)+(Number(y.today)||0);
+    txt('hp-total','오늘 수집 '+total+'건');
+    card.setAttribute('data-load','ok');
+  }
+  function load(force){
+    var now=Date.now();
+    if(busy||(!force&&now-last<30000))return;
+    busy=true;last=now;
+    fetch('/static/data/home_pulse.json',{cache:'no-store'})
+      .then(function(res){if(!res.ok)throw new Error('HTTP '+res.status);return res.json();})
+      .then(render)
+      .catch(function(){if(card.getAttribute('data-load')!=='ok')txt('hp-total','맥박 자료를 불러오지 못했어요');})
+      .then(function(){busy=false;});
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){load(true);setTimeout(function(){load(true);},1200);});
+  else{load(true);setTimeout(function(){load(true);},1200);}
+  document.addEventListener('visibilitychange',function(){if(!document.hidden)load(false);});
+  setInterval(function(){if(!document.hidden)load(false);},60000);
+})();
+</script>

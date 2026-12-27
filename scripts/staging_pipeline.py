@@ -227,7 +227,11 @@ def main():
         print(json.dumps({"ok": False, "skipped": "이미 실행 중(flock)"}, ensure_ascii=False)); return 2
     apps = [x.strip() for x in a.apps.split(",") if x.strip() in APPS]
     results = [stage_one(x, a.dry_run) for x in apps]
-    load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+    try:
+        import load_gate as _lg_stp
+        load1 = float(_lg_stp.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
+    except Exception:
+        load1 = 0.0
     for rec in results:
         if a.no_gate or a.dry_run or not rec.get("ok"):
             rec["gate"] = "skipped(no-gate/dry/block)"; continue

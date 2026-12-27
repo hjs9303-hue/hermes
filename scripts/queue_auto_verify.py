@@ -55,7 +55,6 @@ except Exception:
 ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS_LOG = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 DASH = "http://127.0.0.1:8082"
-BRIDGE_EVENTS = "http://127.0.0.1:8090/events"
 FORBIDDEN = ("/mnt/nas_10tb/인우", "인우/", "/flag", "flag/")
 
 PATH_RE = re.compile(r"(/(?:home|opt|mnt|srv|var|tmp)/[^\s\"'`,;:()\[\]<>]+\.(?:py|js|sh|json|html|md|css|yaml|yml|txt))")
@@ -270,7 +269,7 @@ def is_forbidden(p):
     return any(tok in s for tok in FORBIDDEN)
 
 
-def post_fake_alert(tid, title, reason, events_url=BRIDGE_EVENTS, events_log=EVENTS_LOG):
+def post_fake_alert(tid, title, reason, events_url=None, events_log=EVENTS_LOG):
     ev = {
         "ts": now_iso(),
         "source": "queue_auto_verify",
@@ -280,15 +279,10 @@ def post_fake_alert(tid, title, reason, events_url=BRIDGE_EVENTS, events_log=EVE
         "summary": f"{title}: {reason[:400]}",
     }
     try:
-        req = urllib.request.Request(
-            events_url,
-            data=json.dumps([ev], ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            if 200 <= resp.status < 300:
-                return True
+        # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
+        from queue_board_notify import post_event
+        if post_event(ev, quiet=True) is not None:
+            return True
     except Exception:
         pass
     try:
@@ -300,7 +294,7 @@ def post_fake_alert(tid, title, reason, events_url=BRIDGE_EVENTS, events_log=EVE
         return False
 
 
-def post_five_alert(tid, title, missing, events_url=BRIDGE_EVENTS, events_log=EVENTS_LOG):
+def post_five_alert(tid, title, missing, events_url=None, events_log=EVENTS_LOG):
     ev = {
         "ts": now_iso(),
         "source": "queue_auto_verify",
@@ -310,15 +304,10 @@ def post_five_alert(tid, title, missing, events_url=BRIDGE_EVENTS, events_log=EV
         "summary": f"{title}: 빠진 것 {', '.join(missing)} — 진행 기록에 다섯 줄을 채우고 다시 완료해 주세요.",
     }
     try:
-        req = urllib.request.Request(
-            events_url,
-            data=json.dumps([ev], ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            if 200 <= resp.status < 300:
-                return True
+        # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
+        from queue_board_notify import post_event
+        if post_event(ev, quiet=True) is not None:
+            return True
     except Exception:
         pass
     try:
@@ -396,9 +385,28 @@ def _check_mw_slice(p):
 
 
 def _check_py_syntax(p):
+    # 261227-SLOT1-QA-WIRE: py_compile 전에 AST 사전검사(자유변수·__main__ 이후 오손) — 새 오손만(기준선 래칫).
+    #   롤백: QA_RATCHET_WIRE_V1=0 → 예전 그대로. 모드: QA_RATCHET_MODE=WARN(기본·기록/경고만) | ENFORCE(차단).
+    _pre_note = ""
+    if os.environ.get("QA_RATCHET_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
+        try:
+            from zr_modules import qa_ratchet_guards as _qrg
+            _pre = _qrg.precheck_file(p)
+            _new = _pre.get("new_hits") or []
+            if _new:
+                _first = _new[0]
+                _pre_note = "AST_PRE %d건 %s:%s %s(%s)" % (
+                    len(_new), _first.get("file"), _first.get("line"),
+                    _first.get("qualname"), _first.get("name"))
+                if _qrg.mode() == "ENFORCE" and any(h.get("severity") != "warn" for h in _new):
+                    return False, _pre_note
+        except Exception:
+            _pre_note = ""
     r = subprocess.run([sys.executable, "-m", "py_compile", str(p)],
                        capture_output=True, text=True, timeout=60)
-    return r.returncode == 0, "py_compile OK" if r.returncode == 0 else f"py_compile rc={r.returncode}"
+    if r.returncode == 0:
+        return True, ("py_compile OK [" + _pre_note + "]") if _pre_note else "py_compile OK"
+    return False, f"py_compile rc={r.returncode}"
 
 
 def _check_node_syntax(p, ok_label="node --check"):
@@ -762,7 +770,7 @@ def _prefilter_finalized(files):
 
 
 def verify_ticket(path, dry_run=False, bounce_fake=False, root=ROOT,
-                  events_url=BRIDGE_EVENTS, events_log=EVENTS_LOG):
+                  events_url=None, events_log=EVENTS_LOG):
     meta, body = parse(path)
     tid = meta.get("id", path.stem)
     if meta.get("status") == "최종완료":
@@ -1028,6 +1036,15 @@ def verify_ticket(path, dry_run=False, bounce_fake=False, root=ROOT,
                 _store_after_move(tid, "대기", meta.get("title") or path.stem)
                 post_fake_alert(tid, path.stem, summary + lock_note,
                                 events_url=events_url, events_log=events_log)
+                # 261227-SLOT1-QA-WIRE: 검증 실패 반사 사례를 오답노트 래치에 자동 편입(롤백: QA_RATCHET_WIRE_V1=0).
+                if os.environ.get("QA_RATCHET_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
+                    try:
+                        from zr_modules import qa_ratchet_guards as _qrg
+                        _qrg.latch_regression({"ticket_id": tid, "source": "queue_auto_verify",
+                                               "reason": "verify_fail", "guard": "queue_auto_verify",
+                                               "detail": summary[:300], "verdict": "hold"})
+                    except Exception:
+                        pass
             else:
                 meta.update(upd)
                 write_meta(path, meta, body)

@@ -13,6 +13,11 @@ import sys
 import urllib.parse
 import urllib.request
 
+try:  # 261227 INVEST_DECIMAL_GUARD_V1 — 가격 반올림·등락률 Decimal 가드레일(없어도 기존 round 로 돈다)
+    import quant_zero_math as _qzm
+except Exception:  # pragma: no cover
+    _qzm = None
+
 SYMS = ["TQQQ", "NVDA", "TSLA", "GOOGL", "BTC-USD", "005380.KS", "005930.KS", "^KS11", "^KQ11"]
 DB_SYMS = {"TQQQ", "NVDA", "TSLA", "GOOGL", "BTC-USD", "005380.KS", "005930.KS"}
 
@@ -78,7 +83,7 @@ def _compute_4pillar_item(sym, closes, last_date, existing_item, tg_data, today_
             gains.append(max(0.0, diff))
             losses.append(max(0.0, -diff))
         ag, al = sum(gains) / 14.0, sum(losses) / 14.0
-        rsi = 100.0 if al == 0 else round(100.0 - (100.0 / (1.0 + ag / al)), 1)
+        rsi = 100.0 if al == 0 else qzm.round_half_up(100.0 - (100.0 / (1.0 + ag / al)), 1)
     macd_bull = False
     if len(closes) >= 35:
         e12 = qzm.ema_series(closes, 12)
@@ -153,7 +158,7 @@ def _compute_4pillar_item(sym, closes, last_date, existing_item, tg_data, today_
         "name": ex.get("name") or name_map.get(sym, sym),
         "last_date": last_date,
         "age_days": age_days,
-        "close": round(float(closes[-1]), 2),
+        "close": qzm.round_half_up(closes[-1], 2),
         "is_stale": stale,
         "score": res.get("score", 0),
         "pillars": res.get("pillars", [0, 0, 0, 0]),
@@ -340,8 +345,9 @@ def refresh_coin_signals_ccxt():
             deltas = [closes[i]-closes[i-1] for i in range(1, len(closes))]
             avg_g = sum(max(d,0) for d in deltas[-14:])/14.0
             avg_l = sum(max(-d,0) for d in deltas[-14:])/14.0 or 1e-9
-            rsi = round(100.0 - (100.0 / (1.0 + avg_g/avg_l)), 1)
-            coins.append({'symbol': sym, 'last': t['last'], 'pct_24h': round(t.get('percentage') or 0, 2), 'rsi14': rsi})
+            rsi = (_qzm.round_half_up(100.0 - (100.0 / (1.0 + avg_g/avg_l)), 1) if _qzm is not None else round(100.0 - (100.0 / (1.0 + avg_g/avg_l)), 1))
+            pct24 = (_qzm.round_half_up(t.get('percentage') or 0, 2) if _qzm is not None else round(t.get('percentage') or 0, 2))
+            coins.append({'symbol': sym, 'last': t['last'], 'pct_24h': pct24, 'rsi14': rsi})
         pathlib.Path('/home/fred9303/.hermes/state/coin_signals.json').write_text(json.dumps({'coins': coins}, ensure_ascii=False, indent=2), encoding='utf-8')
         return len(coins)
     except Exception as exc:
@@ -361,7 +367,7 @@ def compute_fast_stats_polars():
         if not coins:
             return False
         df = pl.DataFrame(coins)
-        summary = {'count': df.height, 'avg_rsi': round(float(df['rsi14'].mean()), 1)}
+        summary = {'count': df.height, 'avg_rsi': (_qzm.round_half_up(float(df['rsi14'].mean()), 1) if _qzm is not None else round(float(df['rsi14'].mean()), 1))}
         pathlib.Path('/home/fred9303/.hermes/state/polars_stats.json').write_text(json.dumps(summary, ensure_ascii=False), encoding='utf-8')
         return True
     except Exception as exc:
@@ -389,4 +395,14 @@ if __name__ == "__main__":
         print("REDIS_WARN", str(exc)[:160], file=sys.stderr)
     print("CCXT_COINS", refresh_coin_signals_ccxt(), file=sys.stderr)
     print("POLARS_STATS", compute_fast_stats_polars(), file=sys.stderr)
+    # 261228-IDEA-5: econ_calendar.json 2026-09 정체 복구 — 이 기존 daily 작업이 매일 1회 갱신한다.
+    # 새 타이머 0개. 롤백: ECON_CAL_RECOVER_V1=0 이면 econ_calendar_sync 가 no-op.
+    try:
+        if os.getenv("ECON_CAL_RECOVER_V1", "1").strip() != "0":
+            sys.path.insert(0, os.path.expanduser("~/.hermes/scripts/investment"))
+            import econ_calendar_sync as _econ_sync
+            _econ_res = _econ_sync.sync()
+            print("ECON_CAL_SYNC", json.dumps({k: _econ_res.get(k) for k in ("ok", "count", "written")}, ensure_ascii=False), file=sys.stderr)
+    except Exception as exc:
+        print("ECON_CAL_SYNC_WARN", str(exc)[:160], file=sys.stderr)
     raise SystemExit(main())

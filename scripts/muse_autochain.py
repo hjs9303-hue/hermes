@@ -29,7 +29,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
@@ -125,12 +124,17 @@ def save_json(p, data):
     os.replace(tmp, p)
     __import__("queue_transition").mirror_path(p)  # 270 관문
 def post_event(ev):
-    req = urllib.request.Request(
-        EVENTS_URL, data=json.dumps(ev, ensure_ascii=False).encode(),
-        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
-        method="POST")
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 queue_board_notify.post_event 경유
     try:
-        urllib.request.urlopen(req, timeout=8).read(200)
+        import sys as _s, os as _o
+        _d = _o.path.dirname(_o.path.abspath(__file__))
+        if _d not in _s.path:
+            _s.path.insert(0, _d)
+        from queue_board_notify import post_event as _canonical_post_event
+        _out = _canonical_post_event(ev, quiet=True)
+        if _out is None:
+            say("[warn] /events 게시 실패 (정본 post_event)")
+            return False
         return True
     except Exception as exc:  # noqa: BLE001
         say(f"[warn] /events 게시 실패: {exc}")

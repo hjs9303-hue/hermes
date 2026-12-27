@@ -184,7 +184,9 @@ def _ticker_closes():
 
 
 def collect():
-    load1, load5, load15 = os.getloadavg()
+    import load_gate as _lg_gp
+    load1, _l5raw, load15 = _lg_gp.raw_loads()
+    load5 = float(_lg_gp.check(persist=False).get("load1") or _l5raw)
     tools = len([f for f in os.listdir(HOME / ".hermes/scripts") if f.endswith(".py")])
     ocr_done, ocr_total = _ocr_progress()
     q_pending = _psql("select count(*) from public.processing_queue where status in ('pending','queued','processing')")

@@ -16,13 +16,20 @@ def main():
         url = v.get("url")
         if not url:
             continue
-        p = subprocess.run([sys.executable, str(DIGEST), "--raw-only", url], capture_output=True, text=True, timeout=120)
+        p = subprocess.run([sys.executable, str(DIGEST), url], capture_output=True, text=True, timeout=120)
         if p.returncode == 0:
             done += 1
         else:
             errs.append({"url": url, "rc": p.returncode})
     if CARDS.exists():
         subprocess.run([sys.executable, str(CARDS)], capture_output=True, text=True, timeout=60)
+    if done > 0:
+        try:
+            from zr_modules.digest_and_alert import digest_and_alert
+            _titles = [v.get("title") or v.get("url") for v in vids[:done]]
+            digest_and_alert("yt_daily", f"유튜브 새 영상 {done}편 요약", _titles, lines=3, push_feed=True, index_inbox=True)
+        except Exception:
+            pass
     print(json.dumps({"ok": True, "processed": done, "total": len(vids), "errors": errs}, ensure_ascii=False))
     return 0
 

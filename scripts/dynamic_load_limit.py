@@ -22,7 +22,8 @@ def policy():
 
 def load5():
     try:
-        return float(os.getloadavg()[1])
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         return 999.0
 
@@ -83,5 +84,5 @@ def get_load_limit(base=15.0):
         return float(base)
 
 if __name__ == "__main__":
-    l1, l5, l15 = os.getloadavg()
-    print(f"load1={l1:.2f} load5={l5:.2f} mem_avail_gb={_mem_avail_gb():.2f} iowait_pct={_iowait_pct():.1f} dynamic_limit={get_load_limit(15.0)} keyring_exempt={is_exempt_worker('keyring_3')}")
+    l5 = load5()
+    print(f"load5={l5:.2f} mem_avail_gb={_mem_avail_gb():.2f} iowait_pct={_iowait_pct():.1f} dynamic_limit={get_load_limit(15.0)} keyring_exempt={is_exempt_worker('keyring_3')}")

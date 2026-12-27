@@ -280,6 +280,14 @@ def send_document(path: str, caption: str = "", chat_id: str | None = None, toke
     _send_media_with_ledger(path, caption, profile, resolved_token, resolved_chat, "sendDocument", "document", file_name)
 
 
+def send_voice(path: str, caption: str = "", chat_id: str | None = None, token: str | None = None, actor: str | None = None) -> None:
+    """음성 파일(ogg) 발송 — sendPhoto/sendDocument 와 같은 신원확인·원장(ledger) 경로를 탄다."""
+    caption = apply_korean_output(caption)
+    profile = actor or os.environ.get("HERMES_PROFILE")
+    resolved_token, resolved_chat = _profile_identity(profile, chat_id, token)
+    _send_media_with_ledger(path, caption, profile, resolved_token, resolved_chat, "sendVoice", "voice")
+
+
 def _send_media_with_ledger(path: str, caption: str, profile: str, token: str, chat_id: str, method: str, field: str, visible_file_name: str = "") -> None:
     """Validate identity and make file delivery a durable, idempotent job."""
     from scripts.execution_ledger import claim_job, create_job, source_hash, transition
@@ -308,3 +316,28 @@ def _send_media_with_ledger(path: str, caption: str, profile: str, token: str, c
     except Exception as exc:
         transition(job["job_id"], "RETRYABLE", failure_class="telegram_delivery", detail=str(exc))
         raise
+
+
+
+def get_webhook_info(token: str) -> dict | None:
+    """봇 토큰의 웹훅 상태 조회 (getWebhookInfo). 실패하면 None."""
+    try:
+        req = Request(f"https://api.telegram.org/bot{token}/getWebhookInfo", method="GET")
+        with urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("ok"):
+            return data.get("result", {})
+    except Exception:
+        return None
+    return None
+
+
+def delete_webhook(token: str) -> bool:
+    """봇 토큰의 웹훅 삭제 (deleteWebhook). 성공하면 True."""
+    try:
+        req = Request(f"https://api.telegram.org/bot{token}/deleteWebhook", method="POST")
+        with urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return bool(data.get("ok", False))
+    except Exception:
+        return False

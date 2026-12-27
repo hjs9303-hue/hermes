@@ -97,6 +97,27 @@ HTML_BAN_KEYWORDS: dict[str, tuple[str, ...]] = {
     "study.html": ("전기기초", "교번 다이아", "매수 신호"),
 }
 
+# 261227-301 REFS_3GATE_V1: 신규 티켓 wire_target + REFS>0 실배선 3단 게이트
+#   - 기존 자산 동결(할아버지): state/baseline_refs0_20261227.json + 생성시각 cutoff 이전 티켓은 면제
+#   - 신규 티켓: wire_target(라이브 연결 1곳+)과 대상 모듈 REFS>0(또는 wire_verify 증거) 필수
+#   - observe_only 기본 → 연속 2클린사이클 뒤 자동 hard_fail 승격 · 통과율<20%(10표본+) 자동 강등
+#   - 롤백(1초): REFS_3GATE_V1=0 · 모드 강제: REFS_3GATE_MODE=warn|enforce
+#   - 상태: state/refs_gate_state.json · 기준선: state/baseline_refs0_20261227.json
+REFS_GATE_ENV = "REFS_3GATE_V1"
+REFS_GATE_MODE_ENV = "REFS_3GATE_MODE"
+REFS_GATE_RULE_ID = "REFS_3GATE"
+REFS_GATE_STATE_PATH = HERMES / "state/refs_gate_state.json"
+REFS_GATE_BASELINE_PATH = HERMES / "state/baseline_refs0_20261227.json"
+REFS_GATE_CACHE_PATH = HERMES / "state/refs_gate_cache.json"
+REFS_GATE_LEGACY_CUTOFF = "2026-12-27T15:00:00+09:00"
+REFS_GATE_MIN_CLEAN_CYCLES = 2
+REFS_GATE_DEMOTE_FLOOR = 0.20
+REFS_GATE_DEMOTE_MIN_SAMPLES = 10
+REFS_GATE_HISTORY_WINDOW = 20
+REFS_GATE_CACHE_TTL = 900
+REFS_GATE_CODE_EXT = (".py", ".sh", ".js", ".html", ".css")
+REFS_GATE_SMOKE_TID_RE = re.compile(r"(SMOKE|CANARY|-TEST|_TEST)", re.I)
+
 
 def _flag_enabled(env_name: str) -> bool:
     """롤백 플래그(*_V1=0/false/no/off)가 꺼져 있지 않으면 True."""
@@ -111,6 +132,50 @@ def _pattern_gate_enabled() -> bool:
 def _auto_patterns_enabled() -> bool:
     """AUTO_PATTERNS_V1=0 이면 33탄 4대 자동탐지·청소·승격 확장을 즉시 롤백(비활성)한다."""
     return _flag_enabled(AUTO_PATTERNS_ENV)
+
+
+def verify_themis_receipt(ticket_meta: dict) -> tuple[bool, str]:
+    """[THEMIS_EVIDENCE_V1] 261227 W1-P2 거짓 완료 차단 증거 영수증 커널 (롤백: THEMIS_EVIDENCE_V1=0).
+    - verify_rc 가 적혀 있으면 0 만 허용(REJECT_NONZERO_RC).
+    - evidence_path 가 적혀 있으면 실존·비어있지 않음 필수(REJECT_MISSING_EVIDENCE / REJECT_EMPTY_EVIDENCE).
+    - verify_rc·evidence_path 가 비어 있으면 통과(기존 verify_cmd·mtime 검사가 담당)."""
+    if os.environ.get("THEMIS_EVIDENCE_V1", "1") == "0":
+        return True, "bypass"
+    if not isinstance(ticket_meta, dict):
+        return True, "OK"
+    raw_rc = ticket_meta.get("verify_rc")
+    if raw_rc is not None and str(raw_rc).strip() != "":
+        try:
+            if int(str(raw_rc).strip()) != 0:
+                return False, "REJECT_NONZERO_RC"
+        except ValueError:
+            return False, "REJECT_NONZERO_RC"
+    ev_path = str(ticket_meta.get("evidence_path") or "").strip()
+    if ev_path and ev_path not in ("없음", "none", "None", "-"):
+        p = Path(os.path.expanduser(ev_path))
+        if not p.exists():
+            return False, "REJECT_MISSING_EVIDENCE"
+        if p.is_file() and p.stat().st_size <= 0:
+            return False, "REJECT_EMPTY_EVIDENCE"
+        if p.is_dir() and not any(ch.is_file() and ch.stat().st_size > 0 for ch in p.iterdir()):
+            return False, "REJECT_EMPTY_EVIDENCE"
+        # 261227 muse2: 검사 숫자 없는 텍스트 영수증 차단(규칙 완화 아님, 롤백 THEMIS_EVIDENCE_V1=0)
+        _text_suffixes = {"", ".txt", ".md", ".log", ".json", ".jsonl", ".csv", ".out", ".err", ".text"}
+        _candidates = [p] if p.is_file() else [ch for ch in p.iterdir() if ch.is_file() and ch.stat().st_size > 0]
+        _text_files = [c for c in _candidates if c.suffix.lower() in _text_suffixes]
+        if _text_files and len(_text_files) == len(_candidates):
+            _has_digit = False
+            for _tf in _text_files[:20]:
+                try:
+                    _chunk = _tf.read_bytes()[:262144].decode("utf-8", "ignore")
+                except OSError:
+                    continue
+                if any(ch.isdigit() for ch in _chunk):
+                    _has_digit = True
+                    break
+            if not _has_digit:
+                return False, "REJECT_NO_CHECK_NUMBER"
+    return True, "OK"
 
 
 def _parse_iso_ts(val: str) -> float | None:
@@ -976,6 +1041,10 @@ def evaluate_ui_ratchet(
             base_map[k] = (kind, val, str(item))
 
         for k, (kind, val, raw_s) in cur_map.items():
+            # 261227-CLS-GATE: 흔들림 0.05 이상은 기준선에 있어도 완료 차단(건드린 화면만 검사됨)
+            if kind == "cls":
+                regressions.append(f"{route}:{raw_s}(흔들림기준 0.05)")
+                continue
             if k not in base_map:
                 regressions.append(f"{route}:{raw_s}")
                 continue
@@ -1341,6 +1410,21 @@ def _normalize_vcmd(raw: str) -> str:
     return s
 
 
+def _run_vcmd(vcmd: str, timeout_sec):
+    """261227-P1-PIPEFAIL-MUTATION-TIME-TESTS: verify_cmd 를 queue_board_verify 와 같은 셸(argv)로 실행.
+
+    /bin/sh 경유(shell 옵션 True)는 pipefail 이 없어 `false | tee /dev/null` 같은 앞 명령 실패가
+    뒤 명령 rc=0 에 덮인다. 가드 ON(기본)이면 bash -e -o pipefail -c 로 실행하고,
+    롤백 VERIFY_MASK_GUARD_V1=0 이면 예전과 같은 /bin/sh -c 로 돌아간다.
+    """
+    try:
+        import queue_board_verify as _qbv
+        _argv = _qbv.verify_cmd_shell_argv(vcmd)
+    except Exception:
+        _argv = ["/bin/sh", "-c", vcmd]
+    return subprocess.run(_argv, capture_output=True, text=True, timeout=timeout_sec)
+
+
 def _format_vcmd_fail(vcmd: str, rc: int, out: str) -> str:
     """verify_cmd 실패 시 빈 출력에도 명령과 다음 행동을 알려 주는 메시지를 만든다."""
     detail = str(out or "").strip()[:200] or "(출력 없음)"
@@ -1349,6 +1433,478 @@ def _format_vcmd_fail(vcmd: str, rc: int, out: str) -> str:
     else:
         next_act = "명령을 직접 실행해 실패 원인을 고치거나 티켓 verify_cmd 를 확인하세요"
     return f"[GATE1 차단] verify_cmd 실패(rc={rc}): {detail} | cmd={vcmd[:120]} — {next_act}"
+
+# ══════════════════ 261227-301 REFS_3GATE_V1 (신규 티켓 wire_target + REFS>0 실배선 게이트) ══════════════════
+def _refs_gate_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _refs_gate_parse_dt(raw):
+    s = str(raw or "").strip().strip('"').strip("'")
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=KST)
+    return dt
+
+
+def _refs_gate_load_baseline(path=None) -> dict:
+    """기존 동결 기준선(baseline_refs0_20261227.json) 읽기. 없으면 빈 dict(기준선 없음=날짜 기준만)."""
+    p = Path(path) if path else Path(os.environ.get("REFS_3GATE_BASELINE_PATH") or REFS_GATE_BASELINE_PATH)
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _refs_gate_state_path(state_path=None) -> Path:
+    if state_path:
+        return Path(state_path)
+    return Path(os.environ.get("REFS_3GATE_STATE_PATH") or REFS_GATE_STATE_PATH)
+
+
+def _refs_gate_state_update(state_path, hit: bool):
+    """전용 state/refs_gate_state.json 에서 이번 사이클을 반영(flock + 원자적 교체).
+    hit=True(미배선)면 clean_cycles=0, hit=False(통과·면제)면 +1 → >=2 이면 hard_fail 승격.
+    hard_fail 이력 통과율<20%(표본 10+)면 observe_only 자동 강등(연좌제 방지)."""
+    p = Path(state_path)
+    fh = None
+    try:
+        import fcntl
+    except Exception:
+        fcntl = None
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if fcntl:
+            fh = open(p.with_name(p.name + ".lock"), "a+")
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            st = json.loads(p.read_text(encoding="utf-8"))
+            st = st if isinstance(st, dict) else {}
+        except Exception:
+            st = {}
+        rules = st.get("rules") if isinstance(st.get("rules"), dict) else {}
+        rec = rules.get(REFS_GATE_RULE_ID)
+        if not isinstance(rec, dict):
+            rec = {"mode": "observe_only", "clean_cycles": 0, "cycles": 0, "hits": 0, "history": [],
+                   "introduced_at": _refs_gate_now()}
+        hist = rec.get("history") if isinstance(rec.get("history"), list) else []
+        hist = (hist + [1 if hit else 0])[-REFS_GATE_HISTORY_WINDOW:]
+        rec["history"] = hist
+        rec["cycles"] = int(rec.get("cycles") or 0) + 1
+        rec["hits"] = int(rec.get("hits") or 0) + (1 if hit else 0)
+        rec["last_ts"] = _refs_gate_now()
+        promoted = demoted = False
+        if rec.get("mode") == "hard_fail":
+            pass_rate = round((len(hist) - sum(hist)) / len(hist), 3) if hist else 1.0
+            rec["pass_rate"] = pass_rate
+            if len(hist) >= REFS_GATE_DEMOTE_MIN_SAMPLES and pass_rate < REFS_GATE_DEMOTE_FLOOR:
+                rec["mode"] = "observe_only"
+                rec["clean_cycles"] = 0
+                rec["demoted_at"] = rec["last_ts"]
+                rec["demote_count"] = int(rec.get("demote_count") or 0) + 1
+                demoted = True
+        else:
+            if hit:
+                rec["clean_cycles"] = 0
+            else:
+                rec["clean_cycles"] = int(rec.get("clean_cycles") or 0) + 1
+                if rec["clean_cycles"] >= REFS_GATE_MIN_CLEAN_CYCLES:
+                    rec["mode"] = "hard_fail"
+                    rec["promoted_at"] = rec["last_ts"]
+                    rec["promote_count"] = int(rec.get("promote_count") or 0) + 1
+                    promoted = True
+        rules[REFS_GATE_RULE_ID] = rec
+        st["rules"] = rules
+        st["updated_at"] = rec["last_ts"]
+        st["policy"] = {"default_mode": "observe_only",
+                        "min_clean_cycles_before_hard_fail": REFS_GATE_MIN_CLEAN_CYCLES,
+                        "demote_pass_rate_floor": REFS_GATE_DEMOTE_FLOOR,
+                        "rollback_env": REFS_GATE_ENV}
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+        out = dict(rec)
+        out["promoted"] = promoted
+        out["demoted"] = demoted
+        return out
+    except Exception:
+        return None
+    finally:
+        try:
+            if fh is not None:
+                import fcntl as _fc
+                _fc.flock(fh.fileno(), _fc.LOCK_UN)
+                fh.close()
+        except Exception:
+            pass
+
+
+def _refs_gate_state_read(state_path):
+    try:
+        d = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        rules = d.get("rules") if isinstance(d, dict) and isinstance(d.get("rules"), dict) else {}
+        rec = rules.get(REFS_GATE_RULE_ID)
+        return rec if isinstance(rec, dict) else None
+    except Exception:
+        return None
+
+
+def _refs_gate_scan_refs(stem: str, exclude_path=None):
+    """라이브 경로에서 모듈명 stem 을 참조(REFS)하는 파일 수. 도구 오류면 (None, [])."""
+    stem = str(stem or "").strip()
+    if len(stem) < 3:
+        return 0, []
+    try:
+        ex = os.path.realpath(str(exclude_path)) if exclude_path else None
+    except OSError:
+        ex = None
+    raw_hits = []
+    paths = [str(HERMES / "scripts"), str(DASH), str(Path.home() / ".config/systemd/user")]
+    paths += [str(x) for x in (
+        HERMES / "timer_config.yaml", HERMES / "hermes-manifest.yaml",
+        HERMES / "state/scan_registry.json", HERMES / "AGENTS.md", HERMES / "N100_MAP.md") if x.exists()]
+    rg = shutil.which("rg")
+    if rg:
+        cmd = [rg, "-l", "-w", "--no-messages", "--no-ignore", "--max-filesize", "2M",
+               "-t", "py", "-t", "sh", "-t", "js", "-t", "html", "-t", "css", "-t", "json", "-t", "yaml",
+               "-g", "!*.bak*", "-g", "!**/__pycache__/**", "-g", "!**/_archive*/**",
+               "-g", "!**/_backups/**", "-g", "!**/archive/**", "-g", "!**/backup/**",
+               "-g", "!**/backups/**", "-e", stem] + paths
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+            if r.returncode not in (0, 1):
+                return None, []
+            raw_hits = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
+        except Exception:
+            return None, []
+    else:
+        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(stem) + r"(?![A-Za-z0-9_])")
+        for base in (HERMES / "scripts", DASH):
+            if not base.is_dir():
+                continue
+            for root, dirs, fns in os.walk(base):
+                dirs[:] = [d for d in dirs if d not in ("__pycache__", "_archive", "archive", "_backups", "backup", "backups")]
+                for fn in fns:
+                    if ".bak" in fn or not fn.endswith((".py", ".sh", ".js", ".html", ".css", ".json", ".yaml")):
+                        continue
+                    fp = os.path.join(root, fn)
+                    try:
+                        if os.path.getsize(fp) > 2_000_000:
+                            continue
+                        if pat.search(open(fp, encoding="utf-8", errors="ignore").read()):
+                            raw_hits.append(fp)
+                    except OSError:
+                        continue
+    try:
+        cr = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=4).stdout or ""
+        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(stem) + r"(?![A-Za-z0-9_])", cr):
+            raw_hits.append("crontab")
+    except Exception:
+        pass
+    uniq = []
+    for h in raw_hits:
+        try:
+            rp = os.path.realpath(h) if h != "crontab" else h
+        except OSError:
+            rp = h
+        if ex and rp == ex:
+            continue
+        if rp not in uniq:
+            uniq.append(rp)
+    return len(uniq), uniq[:6]
+
+
+def _refs_gate_cached_scan(stem: str, exclude_path, cache_path=None):
+    """REFS 스캔 + 900초 캐시(state/refs_gate_cache.json)."""
+    cp = Path(cache_path) if cache_path else Path(os.environ.get("REFS_3GATE_CACHE_PATH") or REFS_GATE_CACHE_PATH)
+    now = time.time()
+    data = {}
+    try:
+        data = json.loads(cp.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    ent = data.get(stem)
+    if isinstance(ent, dict) and (now - float(ent.get("ts") or 0)) < REFS_GATE_CACHE_TTL:
+        return int(ent.get("count") or 0), list(ent.get("hits") or []), True
+    count, hits = _refs_gate_scan_refs(stem, exclude_path)
+    if count is not None:
+        try:
+            data[stem] = {"count": count, "hits": hits, "ts": now}
+            cp.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cp.with_name(cp.name + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, cp)
+        except Exception:
+            pass
+    return count, hits, False
+
+
+def check_refs_wire_gate(ticket_id, ticket_path, meta, files, args=None, *,
+                         state_path=None, baseline_path=None, cache_path=None) -> dict:
+    """261227-301 REFS_3GATE_V1 — 신규 티켓 wire_target + REFS>0 실배선 게이트.
+    ① 기존 동결(할아버지): created<cutoff(2026-12-27 15:00 KST) 또는 baseline legacy_assets → 면제
+    ② 신규 티켓: wire_target 1곳+ 와 대상 모듈 REFS>0(또는 wire_verify 증거) 필수
+    ③ observe_only 기본 → 연속 2클린사이클 뒤 hard_fail 승격(전용 state, 자동 강등 포함)
+    롤백: REFS_3GATE_V1=0 · 강제모드: REFS_3GATE_MODE=warn|enforce."""
+    out = {"rule": REFS_GATE_RULE_ID, "applicable": False, "legacy": False, "hit": False,
+           "blocked": False, "refs": None, "mode": None, "msgs": []}
+    if not _flag_enabled(REFS_GATE_ENV):
+        out["rollback"] = True
+        out["msgs"].append(f"[GATE1 정보] {REFS_GATE_ENV}=0 롤백 모드 — REFS 실배선 게이트 건너뜀")
+        return out
+    meta = meta if isinstance(meta, dict) else {}
+    tid = str(ticket_id or meta.get("id") or "")
+    files = list(files or [])
+    targets = [fp for fp in files if fp and fp.exists() and fp.suffix.lower() in REFS_GATE_CODE_EXT]
+    sp = _refs_gate_state_path(state_path)
+    is_prod = _same_path(sp, REFS_GATE_STATE_PATH)
+    smoke_like = bool(REFS_GATE_SMOKE_TID_RE.search(tid)) and is_prod
+
+    def _record(hit_flag):
+        if smoke_like:
+            return _refs_gate_state_read(sp) or {"mode": "observe_only", "cycles": 0, "clean_cycles": 0}
+        rec = _refs_gate_state_update(sp, hit_flag)
+        return rec if rec is not None else {"mode": "observe_only", "cycles": 0, "clean_cycles": 0}
+
+    if not targets:
+        out["msgs"].append(f"[GATE1 정보 · {REFS_GATE_RULE_ID}] 코드 대상 파일 없음 — REFS 검사 면제")
+        rec = _record(False)
+        out.update(mode=rec.get("mode"), cycle=rec.get("cycles"), clean_cycles=rec.get("clean_cycles"))
+        return out
+
+    ref_type = str(meta.get("type") or meta.get("ticket_type") or "").strip().lower()
+    if ref_type == "reference" or str(meta.get("reference") or "").strip().lower() in ("1", "true", "yes", "y"):
+        out["legacy"] = True
+        out["msgs"].append(f"[GATE1 정보 · {REFS_GATE_RULE_ID}] type: reference 티켓 — REFS 검사 면제")
+        rec = _record(False)
+        out.update(mode=rec.get("mode"), cycle=rec.get("cycles"), clean_cycles=rec.get("clean_cycles"))
+        return out
+
+    baseline = _refs_gate_load_baseline(baseline_path)
+    legacy_assets = {str(x) for x in (baseline.get("legacy_assets") or []) if str(x).strip()}
+    cutoff = _refs_gate_parse_dt(baseline.get("cutoff") or REFS_GATE_LEGACY_CUTOFF)
+    created = _refs_gate_parse_dt(meta.get("created"))
+    legacy_ticket = bool(created and cutoff and created < cutoff)
+
+    if legacy_ticket:
+        out["legacy"] = True
+        out["msgs"].append(f"[GATE1 정보 · {REFS_GATE_RULE_ID}] 기존 티켓 동결 면제(할아버지 조항, created<{str(baseline.get('cutoff') or REFS_GATE_LEGACY_CUTOFF)[:16]})")
+        rec = _record(False)
+        out.update(mode=rec.get("mode"), cycle=rec.get("cycles"), clean_cycles=rec.get("clean_cycles"))
+        return out
+
+    check_targets = [fp for fp in targets if fp.stem not in legacy_assets]
+    if not check_targets:
+        out["legacy"] = True
+        out["msgs"].append(f"[GATE1 정보 · {REFS_GATE_RULE_ID}] 기존 동결 자산 면제(할아버지 조항, baseline_refs0) — "
+                           + ", ".join(fp.name for fp in targets[:3]))
+        rec = _record(False)
+        out.update(mode=rec.get("mode"), cycle=rec.get("cycles"), clean_cycles=rec.get("clean_cycles"))
+        return out
+
+    out["applicable"] = True
+    out["targets"] = [fp.name for fp in check_targets]
+
+    ticket_text = ""
+    if ticket_path is not None:
+        try:
+            tp = Path(ticket_path)
+            if tp.exists():
+                ticket_text = tp.read_text(encoding="utf-8", errors="ignore")[:20000]
+        except OSError:
+            ticket_text = ""
+
+    def _pick(key):
+        v = str(meta.get(key) or getattr(args, key, "") or "").strip()
+        if not v and ticket_text:
+            m = re.search(r"^[ \t]*(?:[-*][ \t]*)?`?" + re.escape(key) + r"`?[ \t]*[:：][ \t]*(.+?)[ \t]*$",
+                          ticket_text, re.M)
+            if m:
+                v = m.group(1).strip().strip('"').strip("'").strip("`")
+        return v
+
+    def _valid(v):
+        return bool(v) and str(v).strip().lower() not in ("-", "none", "null", "없음", "미정", "미확인", "n/a", "na")
+
+    wire_target = _pick("wire_target")
+    wire_verify = _pick("wire_verify")
+    has_wt = _valid(wire_target)
+    has_wv = _valid(wire_verify)
+
+    hit_reasons = []
+    if not has_wt:
+        hit_reasons.append("wire_target 누락")
+    refs_unknown = False
+    refs_total = 0
+    detail = []
+    for fp in check_targets:
+        rc, hits, cached = _refs_gate_cached_scan(fp.stem, fp, cache_path)
+        if rc is None:
+            refs_unknown = True
+            detail.append({"target": fp.name, "refs": None, "error": True})
+            continue
+        refs_total += int(rc)
+        detail.append({"target": fp.name, "refs": int(rc), "hits": hits, "cached": cached})
+        if int(rc) <= 0 and not has_wv:
+            hit_reasons.append(f"REFS=0({fp.name})")
+    hit = (not has_wt) or any(r.startswith("REFS=0") for r in hit_reasons)
+
+    forced = str(os.environ.get(REFS_GATE_MODE_ENV, "")).strip().lower()
+    rec = None
+    if forced in ("warn", "observe_only", "observe"):
+        rec = {"mode": "observe_only", "cycles": None, "clean_cycles": None}
+    elif forced in ("enforce", "hard", "hard_fail"):
+        rec = {"mode": "hard_fail", "cycles": None, "clean_cycles": None}
+    else:
+        rec = _record(hit)
+    mode = (rec or {}).get("mode") or "observe_only"
+
+    out.update(mode=mode, refs=(None if refs_unknown else refs_total), wire_target=wire_target,
+               wire_verify=wire_verify, hit=hit, refs_detail=detail, hit_reasons=hit_reasons,
+               cycle=(rec or {}).get("cycles"), clean_cycles=(rec or {}).get("clean_cycles"),
+               promoted=bool((rec or {}).get("promoted")), demoted=bool((rec or {}).get("demoted")))
+
+    if hit:
+        reason = "; ".join(hit_reasons) or "미배선(REFS=0)"
+        if mode == "hard_fail":
+            out["blocked"] = True
+            out["msgs"].append(
+                f"[GATE1 차단 · {REFS_GATE_RULE_ID}] 미배선(REFS=0) — 라이브 진입점 연결 또는 reference 전환 필요 "
+                f"(ticket={tid} · {reason} · wire_target={'OK' if has_wt else '누락'} · cycle={(rec or {}).get('cycles')}) "
+                f"· 롤백 {REFS_GATE_ENV}=0")
+        else:
+            out["msgs"].append(
+                f"[GATE1 경고 · {REFS_GATE_RULE_ID} observe_only] {reason} (ticket={tid} · 관측 {(rec or {}).get('cycles')}사이클 · "
+                f"clean {int((rec or {}).get('clean_cycles') or 0)}/{REFS_GATE_MIN_CLEAN_CYCLES} · 승격 전까지 차단 안 함)")
+    else:
+        out["msgs"].append(
+            f"[GATE1 통과 · {REFS_GATE_RULE_ID}] wire_target={'OK' if has_wt else '-'} · "
+            f"REFS={refs_total if not refs_unknown else 'unknown'} · mode={mode} · cycle={(rec or {}).get('cycles')}")
+        if refs_unknown:
+            out["msgs"].append(f"[GATE1 경고 · {REFS_GATE_RULE_ID}] REFS 검사 도구 오류 — 차단하지 않음")
+    return out
+
+
+def run_refs_gate_selftest(fast: bool = False) -> dict:
+    """261227-301 REFS_3GATE_V1 격리 회귀 테스트(임시 state/baseline, 실상태 무변).
+    fast=True: rg 스캔 대신 결정론 스텁(스모크 전용). fast=False: 실제 rg 스캔까지 실측."""
+    global _refs_gate_scan_refs
+    import tempfile
+    from types import SimpleNamespace
+    checks = []
+
+    def _ck(name, cond):
+        checks.append({"name": name, "ok": bool(cond)})
+
+    orig_env = {k: os.environ.get(k) for k in
+                ("REFS_3GATE_V1", "REFS_3GATE_MODE", "REFS_3GATE_STATE_PATH",
+                 "REFS_3GATE_BASELINE_PATH", "REFS_3GATE_CACHE_PATH")}
+    orig_scan = _refs_gate_scan_refs
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            st_path = tmp / "refs_gate_state.json"
+            bl_path = tmp / "baseline_refs0_20261227.json"
+            cache_path = tmp / "refs_gate_cache.json"
+            bl_path.write_text(json.dumps({
+                "frozen_at": "2026-12-27T14:42:00+09:00",
+                "cutoff": "2026-12-27T15:00:00+09:00",
+                "legacy_assets": ["legacy_unwired_mod"],
+            }, ensure_ascii=False), encoding="utf-8")
+            os.environ["REFS_3GATE_STATE_PATH"] = str(st_path)
+            os.environ["REFS_3GATE_BASELINE_PATH"] = str(bl_path)
+            os.environ["REFS_3GATE_CACHE_PATH"] = str(cache_path)
+            os.environ.pop("REFS_3GATE_V1", None)
+            os.environ.pop("REFS_3GATE_MODE", None)
+
+            new_f = tmp / "new_unwired_mod.py"
+            new_f.write_text("x = 1\n", encoding="utf-8")
+            wired_f = tmp / "wired_mod.py"
+            wired_f.write_text("y = 2\n", encoding="utf-8")
+            legacy_f = tmp / "legacy_unwired_mod.py"
+            legacy_f.write_text("z = 3\n", encoding="utf-8")
+            tk_new = tmp / "t_new.md"
+            tk_new.write_text("---\nid: TEST-NEW\ncreated: \"2026-12-27T20:00:00+09:00\"\n---\n", encoding="utf-8")
+            tk_leg = tmp / "t_legacy.md"
+            tk_leg.write_text("---\nid: TEST-LEGACY\ncreated: \"2026-12-27T10:00:00+09:00\"\n---\n", encoding="utf-8")
+            args = SimpleNamespace(wire_target="", wire_verify="")
+            meta_new = {"id": "TEST-NEW", "created": "2026-12-27T20:00:00+09:00"}
+            meta_leg = {"id": "TEST-LEGACY", "created": "2026-12-27T10:00:00+09:00"}
+
+            if fast:
+                def _fake_scan(stem, exclude_path=None):
+                    return (3, ["/fake/entry.py"]) if stem == "wired_mod" else (0, [])
+                _refs_gate_scan_refs = _fake_scan
+
+            # 1) 신규 + REFS=0 + wire_target 없음 → observe_only 경고(차단 아님), clean_cycles=0
+            r1 = check_refs_wire_gate("TEST-NEW", tk_new, meta_new, [new_f], args)
+            _ck("1_신규_REFS0_첫관측_경고만", r1.get("hit") and not r1.get("blocked")
+                and r1.get("mode") == "observe_only" and int(r1.get("clean_cycles") or 0) == 0)
+            # 2) 신규 + wire_target + REFS>0 → 통과, clean_cycles=1
+            meta_w = dict(meta_new, wire_target="scripts/queue_board.py 호출부")
+            r2 = check_refs_wire_gate("TEST-NEW", tk_new, meta_w, [wired_f], args)
+            _ck("2_신규_배선통과_clean1", (not r2.get("hit")) and not r2.get("blocked")
+                and int(r2.get("clean_cycles") or 0) == 1 and (r2.get("refs") or 0) > 0)
+            # 3) 다시 clean → 2클린사이클 → hard_fail 승격
+            r3 = check_refs_wire_gate("TEST-NEW", tk_new, meta_w, [wired_f], args)
+            _ck("3_2클린사이클_승격", (not r3.get("hit")) and r3.get("mode") == "hard_fail"
+                and bool(r3.get("promoted")))
+            # 4) 승격 후 신규 REFS=0 → 차단 1건
+            r4 = check_refs_wire_gate("TEST-NEW", tk_new, meta_new, [new_f], args)
+            _ck("4_승격후_신규_REFS0_차단", bool(r4.get("blocked")) and r4.get("mode") == "hard_fail")
+            # 5) 승격 후 REFS>0+wire_target → 통과 1건
+            r5 = check_refs_wire_gate("TEST-NEW", tk_new, meta_w, [wired_f], args)
+            _ck("5_승격후_REFS양수_통과", (not r5.get("blocked")) and (not r5.get("hit")))
+            # 6) 기존 동결 자산(baseline 목록) → hard 모드에서도 면제
+            r6 = check_refs_wire_gate("TEST-NEW", tk_new, meta_new, [legacy_f], args)
+            _ck("6_기존자산_동결면제", bool(r6.get("legacy")) and not r6.get("blocked") and not r6.get("hit"))
+            # 7) 기존 티켓(created<cutoff) → 면제
+            r7 = check_refs_wire_gate("TEST-LEGACY", tk_leg, meta_leg, [new_f], args)
+            _ck("7_기존티켓_동결면제", bool(r7.get("legacy")) and not r7.get("blocked") and not r7.get("hit"))
+            # 8) 본문 wire_target 줄 인식(메타 없이 티켓 본문만)
+            tk_body = tmp / "t_body.md"
+            tk_body.write_text("---\nid: TEST-NEW\ncreated: \"2026-12-27T20:00:00+09:00\"\n---\n- wire_target: scripts/queue_board.py\n", encoding="utf-8")
+            r8 = check_refs_wire_gate("TEST-NEW", tk_body, meta_new, [wired_f], args)
+            _ck("8_본문_wire_target_인식", (not r8.get("hit")) and not r8.get("blocked"))
+            # 9) ENV=0 롤백 → hard 모드여도 신규 REFS=0 통과 + 안내
+            os.environ["REFS_3GATE_V1"] = "0"
+            r9 = check_refs_wire_gate("TEST-NEW", tk_new, meta_new, [new_f], args)
+            os.environ.pop("REFS_3GATE_V1", None)
+            _ck("9_ENV0_롤백_차단없음", bool(r9.get("rollback")) and not r9.get("blocked"))
+            # 10) type: reference 티켓 면제
+            r10 = check_refs_wire_gate("TEST-NEW", tk_new, dict(meta_new, type="reference"), [new_f], args)
+            _ck("10_reference_면제", bool(r10.get("legacy")) and not r10.get("blocked"))
+            # 11) 실제 rg 스캔(fast=False): 실제 참조되는 스크립트는 REFS>0
+            if not fast:
+                _refs_gate_scan_refs = orig_scan
+                real_f = HERMES / "scripts" / "done_exit_hard_gate.py"
+                real_meta = dict(meta_new, wire_target="queue_board.py·qb_cmds_done.py 호출부")
+                r11 = check_refs_wire_gate("TEST-NEW", tk_new, real_meta, [real_f], args)
+                _ck("11_실제_rg_스캔_REFS양수", (not r11.get("blocked")) and (not r11.get("hit"))
+                    and (r11.get("refs") or 0) > 0)
+            st = json.loads(st_path.read_text(encoding="utf-8"))
+            _ck("12_state_카운터기록", isinstance(st.get("rules", {}).get(REFS_GATE_RULE_ID), dict)
+                and int(st["rules"][REFS_GATE_RULE_ID].get("cycles") or 0) >= 5)
+    except Exception as _e:
+        checks.append({"name": "exception", "ok": False, "err": repr(_e)})
+    finally:
+        _refs_gate_scan_refs = orig_scan
+        for k, v in orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    passed = sum(1 for c in checks if c.get("ok"))
+    return {"ok": bool(checks) and passed == len(checks), "pass": passed, "total": len(checks),
+            "fast": bool(fast), "checks": checks}
 
 
 def check_exit_hard_gate(
@@ -1505,7 +2061,7 @@ def check_exit_hard_gate(
 
     if vcmd and vcmd.lower() not in ("none", "없음", "-"):
         try:
-            r = subprocess.run(vcmd, shell=True, capture_output=True, text=True, timeout=timeout_sec)
+            r = _run_vcmd(vcmd, timeout_sec)
             if r.returncode != 0:
                 failed = True
                 _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
@@ -1536,6 +2092,22 @@ def check_exit_hard_gate(
             failed = True
             _record_gate_event("evidence_path", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
             msgs.append(f"[GATE1 차단] evidence_path 실존/크기(size>0) 검사 실패: {ev_raw}")
+
+    # 261227 W1-P2 THEMIS_EVIDENCE_V1: 거짓 완료 차단 증거 영수증 커널(verify rc==0 + 빈 evidence 차단). 롤백: THEMIS_EVIDENCE_V1=0
+    if _flag_enabled("THEMIS_EVIDENCE_V1"):
+        _tm_rc = getattr(args, "verify_rc", None)
+        if _tm_rc is None:
+            _tm_rc = meta.get("verify_rc")
+        _tm_ev = str(getattr(args, "evidence_path", "") or meta.get("evidence_path") or meta.get("증거_자리") or "").strip()
+        _tm_ok, _tm_why = verify_themis_receipt({"verify_rc": _tm_rc, "evidence_path": _tm_ev})
+        if not _tm_ok:
+            failed = True
+            _record_gate_event("themis_evidence", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+            msgs.append(f"[GATE1 차단 · THEMIS_EVIDENCE_V1] 증거 영수증 거절({_tm_why})")
+        else:
+            _record_gate_event("themis_evidence", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+    else:
+        msgs.append("[GATE1 정보] THEMIS_EVIDENCE_V1=0 롤백 모드 — THEMIS 증거 영수증 검사 건너뜀")
 
     # 261223-CORE-035: 6대 불편 패턴 정적 하드 게이트 (QA_PATTERN_GATE_V1=0 으로 롤백)
     _pat_ok, _pat_msgs = _check_pain_patterns(files, meta)
@@ -1760,6 +2332,21 @@ def check_exit_hard_gate(
         except Exception as _im_e:
             msgs.append(f"[GATE1 경고] immunity_done_gate 예외: {_im_e}")
 
+    # 261227-301 REFS_3GATE_V1: 신규 티켓 wire_target + REFS>0 실배선 3단 게이트
+    #   (기존 동결 · observe_only 2클린사이클 승격 · 롤백 REFS_3GATE_V1=0)
+    try:
+        _refs_res = check_refs_wire_gate(tid, ticket_path, meta, files, args)
+        msgs.extend(_refs_res.get("msgs") or [])
+        if _refs_res.get("blocked"):
+            failed = True
+            _record_gate_event("refs_wire_gate", True, state_path=state_path,
+                               bypass_log=bypass_log, ticket_path=ticket_path)
+        elif _refs_res.get("applicable"):
+            _record_gate_event("refs_wire_gate", False, state_path=state_path,
+                               bypass_log=bypass_log, ticket_path=ticket_path)
+    except Exception as _rge:
+        msgs.append(f"[GATE1 경고 · {REFS_GATE_RULE_ID}] 검사 예외({type(_rge).__name__}) — 차단하지 않음")
+
     return (not failed), msgs
 
 
@@ -1826,6 +2413,46 @@ def run_ui_route_map_selftest() -> dict:
             "forbidden_found": bad, "poison_caught": poison_caught}
 
 
+def run_themis_receipt_selftest() -> dict:
+    """W1-P2 THEMIS_EVIDENCE_V1 합성 시험: rc!=0·빈 증거·없는 증거 거부, rc=0 증거 통과, ENV=0 우회."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        empty_ev = tmp / "empty.txt"
+        empty_ev.write_text("", encoding="utf-8")
+        good_ev = tmp / "good.txt"
+        good_ev.write_text("rc=0 smoke ok\n", encoding="utf-8")
+        nodigit_ev = tmp / "nodigit.txt"
+        nodigit_ev.write_text("smoke ok done\n", encoding="utf-8")
+        old = os.environ.get("THEMIS_EVIDENCE_V1")
+        try:
+            os.environ.pop("THEMIS_EVIDENCE_V1", None)
+            nz_ok, nz_why = verify_themis_receipt({"verify_rc": "1", "evidence_path": str(good_ev)})
+            em_ok, em_why = verify_themis_receipt({"verify_rc": 0, "evidence_path": str(empty_ev)})
+            ms_ok, ms_why = verify_themis_receipt({"verify_rc": 0, "evidence_path": str(tmp / "nope.txt")})
+            ok_ok, ok_why = verify_themis_receipt({"verify_rc": 0, "evidence_path": str(good_ev)})
+            nd_ok, nd_why = verify_themis_receipt({"verify_rc": 0, "evidence_path": str(nodigit_ev)})
+            nr_ok, _ = verify_themis_receipt({})
+            os.environ["THEMIS_EVIDENCE_V1"] = "0"
+            by_ok, by_why = verify_themis_receipt({"verify_rc": "1", "evidence_path": str(empty_ev)})
+            good = bool((not nz_ok) and nz_why == "REJECT_NONZERO_RC"
+                        and (not em_ok) and em_why == "REJECT_EMPTY_EVIDENCE"
+                        and (not ms_ok) and ms_why == "REJECT_MISSING_EVIDENCE"
+                        and ok_ok and ok_why == "OK" and nr_ok
+                        and (not nd_ok) and nd_why == "REJECT_NO_CHECK_NUMBER"
+                        and by_ok and by_why == "bypass")
+            return {"nonzero_rc_rejected": bool(not nz_ok), "empty_evidence_rejected": bool(not em_ok),
+                    "missing_evidence_rejected": bool(not ms_ok), "rc0_evidence_passes": bool(ok_ok),
+                    "nodigit_evidence_rejected": bool(not nd_ok),
+                    "digit_evidence_passes": bool(ok_ok),
+                    "noreceipt_passes": bool(nr_ok), "env0_bypass": bool(by_ok), "ok": good}
+        finally:
+            if old is None:
+                os.environ.pop("THEMIS_EVIDENCE_V1", None)
+            else:
+                os.environ["THEMIS_EVIDENCE_V1"] = old
+
+
 def run_smoke_test() -> dict:
     """261223-CORE-062: done 경로 드라이런 스모크 테스트 (NameError/런타임 오류 사전 차단)."""
     import tempfile
@@ -1846,7 +2473,17 @@ def run_smoke_test() -> dict:
             _ims = run_immunity_selftest()
         except Exception as _ime:
             _ims = {"ok": False, "err": str(_ime)}
-        return {"ok": bool(ok) and bool(_ims.get("ok")), "msgs": msgs, "immunity_selftest": _ims}
+        try:
+            _tms = run_themis_receipt_selftest()
+        except Exception as _tme:
+            _tms = {"ok": False, "err": str(_tme)}
+        try:
+            _rgs = run_refs_gate_selftest(fast=True)
+        except Exception as _rge:
+            _rgs = {"ok": False, "err": str(_rge)}
+        return {"ok": bool(ok) and bool(_ims.get("ok")) and bool(_tms.get("ok")) and bool(_rgs.get("ok")),
+                "msgs": msgs,
+                "immunity_selftest": _ims, "themis_selftest": _tms, "refs_gate_selftest": _rgs}
 
 
 if __name__ == "__main__":
@@ -1869,8 +2506,16 @@ if __name__ == "__main__":
         res = run_verify_cmd_selftest()
         print(json.dumps(res, ensure_ascii=False, indent=2))
         raise SystemExit(0 if res.get("ok") else 1)
+    if "--themis-selftest" in sys.argv:
+        res = run_themis_receipt_selftest()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        raise SystemExit(0 if res.get("ok") else 1)
     if "--smoke-test" in sys.argv:
         res = run_smoke_test()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        raise SystemExit(0 if res.get("ok") else 1)
+    if "--refs-gate-selftest" in sys.argv:
+        res = run_refs_gate_selftest(fast=("--fast" in sys.argv))
         print(json.dumps(res, ensure_ascii=False, indent=2))
         raise SystemExit(0 if res.get("ok") else 1)
     if "--sync-pain-patterns" in sys.argv:

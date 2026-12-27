@@ -17,6 +17,8 @@
     round() 는 은행가 반올림이라 2.5 → 2 가 되어 금액이 1원 어긋난다).
   - **즉시 OFF**: 환경변수 `QUANT_MATH=0` 이면 `enabled()` 가 False. 호출부는 그때 기존
     단순 계산으로 돌아가면 된다.
+  - **Decimal 가드레일(261227)**: `INVEST_DECIMAL_GUARD_V1=0` 이면 금액·수익률·세율 계산이
+    기존 float 계산으로 돌아간다(기본 켜짐).
 
 사용법
   import quant_zero_math as q
@@ -38,6 +40,9 @@ __all__ = [
     "sma", "ema_series", "kojro_stage",  # 261221-ICT-EXT1 고지로
     "score_4pillars", "grade_shadow_log",  # 261222-INVEST-016 4기둥·복기채점
     "shadow_price_lookup", "grade_shadow_file",
+    # 261227 INVEST_DECIMAL_GUARD_V1 — 금액·수익률·세율 Decimal 가드레일
+    "guard_enabled", "to_decimal", "dec_pct_change", "dec_tax_of", "dec_net_return_pct",
+    "dec_weight_pct", "dec_share_pct", "dec_avg", "dec_won", "dec_ratio",
 ]
 
 
@@ -47,9 +52,161 @@ def enabled() -> bool:
 
 
 def round_half_up(x: float, digits: int = 4) -> float:
-    """사사오입 반올림. 금액·비중 계산에서 round() 대신 쓴다."""
+    """사사오입 반올림. 금액·비중 계산에서 round() 대신 쓴다.
+
+    261227 INVEST_DECIMAL_GUARD_V1: 가드레일이 켜져 있으면 Decimal 가드레일 경로로 같은
+    반올림을 한다(값은 기존과 같다). INVEST_DECIMAL_GUARD_V1=0 이면 기존 코드 그대로.
+    """
+    if guard_enabled():
+        d = to_decimal(x)
+        if d is not None:
+            return _dec_round(d, digits)
     q = Decimal(1).scaleb(-digits)
     return float(Decimal(str(x)).quantize(q, rounding=ROUND_HALF_UP))
+
+
+# ---------------------------------------------------------------- 261227 Decimal 가드레일
+# 금액(원)·수익률(%)·세율(%) 핵심 계산부는 float 이진 잔차(0.3-0.1=0.1999…)와 은행가 반올림
+# (round(2.5)=2)을 피하도록 decimal.Decimal + ROUND_HALF_UP 으로 계산한다.
+#   * 롤백: 환경변수 INVEST_DECIMAL_GUARD_V1=0 이면 각 함수가 기존 float 계산으로 돌아간다.
+#   * 원칙: 읽기 전용 계산만(주문·매매 호출 없음). 값이 없거나 수가 아니면 0을 지어내지 않고 None.
+
+def guard_enabled() -> bool:
+    """INVEST_DECIMAL_GUARD_V1=0 이면 꺼짐(롤백). 그 외(미설정 포함)는 켜짐."""
+    return os.environ.get("INVEST_DECIMAL_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def to_decimal(x):
+    """bool·None·NaN·inf·깨진 문자열은 None. 수는 Decimal(str(float)) 로 이진 잔차를 막는다."""
+    if x is None or isinstance(x, bool):
+        return None
+    try:
+        if isinstance(x, Decimal):
+            d = x
+        else:
+            f = float(x)
+            if not math.isfinite(f):
+                return None
+            d = Decimal(str(f))
+        return d if d.is_finite() else None
+    except Exception:
+        return None
+
+
+def _dec_round(d, digits: int = 4) -> float:
+    return float(d.quantize(Decimal(1).scaleb(-int(digits)), rounding=ROUND_HALF_UP))
+
+
+def dec_pct_change(cur, prev, digits: int = 4):
+    """수익률(%) = (cur − prev) / prev × 100. prev<=0 이면 None. 가드 OFF 면 기존 float 그대로."""
+    if not guard_enabled():
+        try:
+            prev_f, cur_f = float(prev), float(cur)
+        except Exception:
+            return None
+        if prev_f <= 0:
+            return None
+        r = (cur_f - prev_f) / prev_f * 100.0
+        return r if math.isfinite(r) else None
+    dc, dp = to_decimal(cur), to_decimal(prev)
+    if dc is None or dp is None or dp <= 0:
+        return None
+    return _dec_round((dc - dp) / dp * Decimal(100), digits)
+
+
+def dec_tax_of(raw_pct, tax_pct, digits: int = 4) -> float:
+    """양수 수익에만 세율(%)을 적용한 세금(수익률 %p). 손실이면 0."""
+    if not guard_enabled():
+        try:
+            return max(0.0, float(raw_pct)) * float(tax_pct) / 100.0
+        except Exception:
+            return 0.0
+    d, t = to_decimal(raw_pct), to_decimal(tax_pct)
+    if d is None or t is None or d <= 0 or t <= 0:
+        return 0.0
+    return _dec_round(d * t / Decimal(100), digits)
+
+
+def dec_net_return_pct(entry, exit_price, fee_pct: float = 0.0, tax_pct: float = 0.0, digits: int = 2):
+    """세후 수익률(%) = (exit−entry)/entry×100 − 왕복수수료(%) − (양수 수익 × 세율%)."""
+    if not guard_enabled():
+        try:
+            e, x = float(entry), float(exit_price)
+        except Exception:
+            return None
+        if e <= 0:
+            return None
+        raw = (x - e) / e * 100.0
+        net = raw - float(fee_pct) - (max(0.0, raw) * float(tax_pct) / 100.0)
+        return round_half_up(net, digits) if math.isfinite(net) else None
+    de, dx = to_decimal(entry), to_decimal(exit_price)
+    if de is None or dx is None or de <= 0:
+        return None
+    raw = (dx - de) / de * Decimal(100)
+    fee = to_decimal(fee_pct) or Decimal(0)
+    tax = to_decimal(tax_pct) or Decimal(0)
+    net = raw - fee - (raw if raw > 0 else Decimal(0)) * tax / Decimal(100)
+    return _dec_round(net, digits)
+
+
+def dec_weight_pct(value, total, digits: int = 2):
+    """비중(%) = value / total × 100. total<=0 이면 None."""
+    if not guard_enabled():
+        try:
+            v, t = float(value), float(total)
+        except Exception:
+            return None
+        return (v / t * 100.0) if t > 0 else None
+    dv, dt = to_decimal(value), to_decimal(total)
+    if dv is None or dt is None or dt <= 0:
+        return None
+    return _dec_round(dv / dt * Decimal(100), digits)
+
+
+def dec_share_pct(part, total, digits: int = 1) -> float:
+    """개수 비율(%) = part / total × 100. total<=0 이면 0.0."""
+    if not guard_enabled():
+        try:
+            return (float(part) / float(total) * 100.0) if total else 0.0
+        except Exception:
+            return 0.0
+    dp, dt = to_decimal(part), to_decimal(total)
+    if dp is None or dt is None or dt <= 0:
+        return 0.0
+    return _dec_round(dp / dt * Decimal(100), digits)
+
+
+def dec_avg(values, digits: int = 2):
+    """유효한 수만의 평균. 없으면 None. 합계·나눗셈 모두 Decimal. 가드 OFF 면 기존 float 평균."""
+    xs = [d for d in (to_decimal(v) for v in (values or [])) if d is not None]
+    if not xs:
+        return None
+    if not guard_enabled():
+        return round(sum(float(x) for x in xs) / len(xs), digits)
+    return _dec_round(sum(xs, Decimal(0)) / Decimal(len(xs)), digits)
+
+
+def dec_won(n) -> str:
+    """원 단위 금액 표기. Decimal ROUND_HALF_UP (2.5 → 3원). 가드 OFF 면 기존 int(round(float))."""
+    if not guard_enabled():
+        return f"{int(round(float(n))):,}원"
+    d = to_decimal(n)
+    if d is None:
+        raise ValueError("금액이 수가 아닙니다")
+    return f"{int(d.quantize(Decimal(1), rounding=ROUND_HALF_UP)):,}원"
+
+
+def dec_ratio(a, b, digits: int = 4):
+    """비율 a / b. b<=0 이면 None."""
+    if not guard_enabled():
+        try:
+            return float(a) / float(b)
+        except Exception:
+            return None
+    da, db = to_decimal(a), to_decimal(b)
+    if da is None or db is None or db <= 0:
+        return None
+    return _dec_round(da / db, digits)
 
 
 # ---------------------------------------------------------------- 켈리
@@ -64,6 +221,16 @@ def calc_kelly(p: float, b: float, cap: float = 1.0) -> float:
         raise ValueError("p(승률)는 0~1 사이여야 합니다")
     if b <= 0:
         raise ValueError("b(손익비)는 0보다 커야 합니다")
+    if guard_enabled():
+        dp, db = to_decimal(p), to_decimal(b)
+        dc = to_decimal(cap)
+        dc = dc if dc is not None else Decimal(1)
+        f = (dp * db - (Decimal(1) - dp)) / db
+        if f < 0:
+            f = Decimal(0)
+        if f > dc:
+            f = dc
+        return _dec_round(f, 6)
     f = (p * b - (1.0 - p)) / b
     return round_half_up(max(0.0, min(f, cap)), 6)
 
@@ -102,6 +269,20 @@ def atr_stop(entry: float, atr_value: float, mult: float = 2.0, side: str = "lon
 # ---------------------------------------------------------------- 성과 지표
 def max_drawdown(equity) -> float:
     """최대낙폭(MDD). 0~1 비율(양수). 0.23 = 고점 대비 23% 빠진 적 있음."""
+    if guard_enabled():
+        peak = None
+        mdd = Decimal(0)
+        for v in equity:
+            dv = to_decimal(v)
+            if dv is None:
+                continue
+            if peak is None or dv > peak:
+                peak = dv
+            if peak and peak > 0:
+                dd = (peak - dv) / peak
+                if dd > mdd:
+                    mdd = dd
+        return _dec_round(mdd, 6)
     peak = None
     mdd = 0.0
     for v in equity:
@@ -146,6 +327,20 @@ def position_size(equity: float, risk_pct: float, entry: float, stop: float) -> 
     per = abs(entry - stop)
     if per <= 0:
         raise ValueError("entry 와 stop 이 같으면 수량을 정할 수 없습니다")
+    if guard_enabled():
+        de, dr = to_decimal(equity), to_decimal(risk_pct)
+        dent, dst = to_decimal(entry), to_decimal(stop)
+        dper = abs(dent - dst)
+        risk_amount = de * dr
+        qty = int(risk_amount // dper)
+        notional = Decimal(qty) * dent
+        return {
+            "qty": qty,
+            "risk_amount": _dec_round(risk_amount, 2),
+            "per_share_risk": _dec_round(dper, 4),
+            "notional": _dec_round(notional, 2),
+            "pct_of_equity": _dec_round(notional / de, 4) if de else 0.0,
+        }
     risk_amount = equity * risk_pct
     qty = int(risk_amount // per)
     notional = qty * entry
@@ -348,15 +543,17 @@ def grade_shadow_log(log_path: str, price_lookup_fn, roundtrip_fee_pct: float = 
                     fut = price_lookup_fn(sym, date, days)
                     if fut is None:
                         continue
-                    raw = (float(fut) - px) / px * 100.0
-                    net = raw - roundtrip_fee_pct - (max(0.0, raw) * tax_pct / 100.0)
-                    stats[horizon].append(round_half_up(net, 2))
+                    # 261227 INVEST_DECIMAL_GUARD_V1: 수익률·수수료·세율을 Decimal 로 (롤백=기존 float)
+                    net = dec_net_return_pct(px, fut, roundtrip_fee_pct, tax_pct, 2)
+                    if net is None:
+                        continue
+                    stats[horizon].append(net)
     out = {"enabled": True, "rows": rows, "graded": sum(len(v) for v in stats.values())}
     for k, v in stats.items():
         if v:
             out[k] = {"n": len(v),
-                      "avg_net_pct": round_half_up(sum(v) / len(v), 2),
-                      "win_rate": round_half_up(sum(1 for x in v if x > 0) / len(v) * 100, 1)}
+                      "avg_net_pct": dec_avg(v, 2) if guard_enabled() else round_half_up(sum(v) / len(v), 2),
+                      "win_rate": dec_share_pct(sum(1 for x in v if x > 0), len(v), 1) if guard_enabled() else round_half_up(sum(1 for x in v if x > 0) / len(v) * 100, 1)}
     if not out["graded"]:
         out["status"] = "no_price_yet"
     return out

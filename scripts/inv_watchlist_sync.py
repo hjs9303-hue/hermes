@@ -45,6 +45,14 @@ for _p in (HERMES, DASHBOARD):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+try:  # 261227-P1-INVEST-TOP6-DATA (01·02): 미국 종목은 영업일 기준 stale
+    _inv_dir = os.path.join(HERMES, "scripts", "investment")
+    if _inv_dir not in sys.path:
+        sys.path.insert(0, _inv_dir)
+    from market_calendar_lite import market_age as _market_age
+except Exception:  # 캘린더 모듈이 없으면 기존 동작 유지
+    _market_age = None
+
 
 def _read_json(path, default):
     try:
@@ -145,6 +153,21 @@ def build_symbol(symbol, fetch_ohlcv, compute_sr):
                 bars.append({"date": str(idx)[:10], "close": round(float(c), 4)})
     except Exception:
         bars = [{"date": "", "close": round(c, 4)} for c in closes[-BAR_TAIL:]]
+    data_as_of = str(frame.index[-1])[:10]
+    stale_extra = {}
+    # 261227-P1-INVEST-TOP6-DATA (01): 주식(미국 상장)은 주말·휴장일을 뺀 영업일 기준으로 판정.
+    # 크립토(-USD)는 주말에도 거래되므로 기존 달력일 기준(age_trading_days 없음)을 유지한다.
+    if _market_age is not None and not symbol.endswith(("-USD", ".KS", ".KQ")):
+        try:
+            _cal_info = _market_age(data_as_of)
+            stale_extra = {
+                "age_trading_days": _cal_info["age_trading_days"],
+                "stale": bool(_cal_info["stale"]),
+                "stale_basis": "us_trading_days",
+                "expected_session": _cal_info["expected_session"],
+            }
+        except Exception:
+            stale_extra = {}
     return {
         "symbol": symbol,
         "price": round(price, 4),
@@ -157,7 +180,8 @@ def build_symbol(symbol, fetch_ohlcv, compute_sr):
         "gap60_pct": gap60,
         "support": support[:3],
         "resistance": resistance[:3],
-        "data_as_of": str(frame.index[-1])[:10],
+        "data_as_of": data_as_of,
+        **stale_extra,
         "source": "yfinance 일봉 종가 (analysis.technical.data_fetcher)",
         "bars": bars,
     }

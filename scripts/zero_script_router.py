@@ -17,6 +17,11 @@ skill_router.py 패턴을 그대로 따른다:
   zero_script_router.py --list [--team ...]   전체(또는 팀) 목록 — 통독용이 아니라 검색용
   zero_script_router.py --check-exists        맵의 모든 script 절대경로 실존 전수 검사(100% 기대)
   zero_script_router.py --selftest            합성 시험 + 3팀 실측 매칭 + 상한·차단·바이패스 시험
+  zero_script_router.py --consume "<문장>" [--team ...] [--ticket <id>] [--json]
+      -> 매칭 상위 결과 중 SAFE_ALLOWLIST(읽기/점검 전용) 1건만 실제 실행(rc·ms 반환, 영수증 기록).
+         allowlist 밖(수정/쓰기 가능)은 실행하지 않고 mode="hint_only"로 차단.
+         롤백(1초): ZERO_ROUTER_CONSUME_V1=0 → 아무것도 실행하지 않고 mode="flag_off".
+         드라이런: ZERO_ROUTER_DRYRUN=1 → mode="dry_run". 영수증 ZERO_ROUTER_CONSUME_RECEIPT 경로 재정의 가능.
 
 종료 코드: 0 성공 · 1 오류(맵 없음/팀 오류) · 2 인자 오류 · 3 비공개 경로 차단 · 4 자체시험 실패
 """
@@ -24,12 +29,22 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_PATH = os.environ.get("ZERO_SCRIPT_MAP") or os.path.join(HERE, "zero_script_map.json")
 ROUTER_ON = os.environ.get("ZERO_SCRIPT_ROUTER_V1", "1") != "0"
 MAX_MATCH = 3
+HIT_LOG = os.environ.get("ZERO_SCRIPT_HIT_LOG") or os.path.join(HERE, "zero_script_hits.jsonl")  # 0이면 기록 끔
 DEFAULT_SCRIPTS_ROOT = "/home/fred9303/.hermes/scripts"
+
+# ───────── 261228 ZERO_ROUTER_CONSUME_V1: SAFE_ALLOWLIST 읽기/점검 전용 실소비 ─────────
+# 기본 ON · 1초 롤백: ZERO_ROUTER_CONSUME_V1=0 → 어떤 스크립트도 실행하지 않음(mode=flag_off).
+# allowlist 밖(수정/쓰기 가능)은 절대 실행하지 않고 mode="hint_only"로 돌려준다. 신규 파일/데몬 0.
+CONSUME_FLAG = "ZERO_ROUTER_CONSUME_V1"
+SAFE_ALLOWLIST = frozenset({"hq_guard_lint", "skill_bug_scan", "app_boundary_lint"})
+CONSUME_TIMEOUT_DEFAULT = 12.0
+CONSUME_RECEIPT_DEFAULT = os.path.join(os.path.dirname(HERE), "state", "zero_router_consume.jsonl")
 
 TEAMS = ("support", "exec", "hq")
 TIERS = ("fast", "bulk", "smart")
@@ -261,8 +276,192 @@ def cmd_list(team=None):
     return 0
 
 
+
+def _log_hit(res, team=None):
+    # 적중 소비 측정 한 줄. 질의 원문은 남기지 않는다. ZERO_SCRIPT_HIT_LOG=0 이면 끔.
+    if HIT_LOG == "0":
+        return
+    try:
+        import time
+        rec = {"ts": int(time.time()), "team": team or "", "count": res.get("count", 0),
+               "matched": res.get("matched", res.get("count", 0)),
+               "ids": [h.get("id", "") for h in res.get("hits", [])]}
+        with open(HIT_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _consume_on():
+    """ZERO_ROUTER_CONSUME_V1=0/false/off/no → 1초 롤백(미실행 flag_off)."""
+    return os.environ.get(CONSUME_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _consume_dryrun():
+    return os.environ.get("ZERO_ROUTER_DRYRUN", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _consume_receipt_path():
+    return os.environ.get("ZERO_ROUTER_CONSUME_RECEIPT") or CONSUME_RECEIPT_DEFAULT
+
+
+def _consume_script_name(route):
+    if not isinstance(route, dict):
+        return ""
+    base = os.path.basename(str(route.get("script") or ""))
+    return base[:-3] if base.endswith(".py") else base
+
+
+def _consume_allowed(route):
+    """읽기/점검 전용 SAFE_ALLOWLIST 인지 검사: 맵 safe_readonly True + scripts 루트 바로 아래 실존 .py."""
+    if not isinstance(route, dict):
+        return False, "bad_route"
+    if route.get("safe_readonly") is not True:
+        return False, "not_readonly"
+    name = _consume_script_name(route)
+    if name not in SAFE_ALLOWLIST:
+        return False, "not_in_allowlist"
+    root = os.path.normpath(HERE)
+    script = str(route.get("script") or "")
+    p = os.path.normpath(script) if script else ""
+    if (not p or not p.startswith(root + os.sep) or not p.endswith(".py")
+            or os.path.dirname(p) != root):
+        return False, "outside_scripts_root"
+    if not os.path.isfile(p):
+        return False, "missing_file"
+    return True, ""
+
+
+def _record_consume_receipt(res):
+    """실소비 영수증 1줄(JSONL) append — 질의 원문·출력 원문은 저장하지 않는다."""
+    try:
+        import fcntl
+        rec = dict(res)
+        rec.setdefault("ts", int(time.time()))
+        rec["model_calls"] = 0
+        path = _consume_receipt_path()
+        d = os.path.dirname(path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            except Exception:
+                pass
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def consume_route(route, ticket_id="", timeout=None):
+    """매칭 1건 소비: SAFE_ALLOWLIST 읽기/점검만 실제 실행, 그 밖은 mode="hint_only" 차단.
+    반환: {consumed, mode, script_id, ...} — flag_off / hint_only / dry_run / consumed / ran_failed.
+    """
+    sid = str(route.get("id") or _consume_script_name(route)) if isinstance(route, dict) else ""
+    if not _consume_on():
+        return {"consumed": False, "mode": "flag_off", "script_id": sid, "reason": "flag_off"}
+    ok, why = _consume_allowed(route)
+    if not ok:
+        return {"consumed": False, "mode": "hint_only", "script_id": sid, "reason": why}
+    name = _consume_script_name(route)
+    if _consume_dryrun():
+        return {"consumed": False, "mode": "dry_run", "script_id": sid, "script": name + ".py"}
+    script = os.path.normpath(str(route.get("script")))
+    try:
+        to = float(timeout if timeout is not None else os.environ.get(
+            "ZERO_ROUTER_CONSUME_TIMEOUT", CONSUME_TIMEOUT_DEFAULT))
+    except Exception:
+        to = CONSUME_TIMEOUT_DEFAULT
+    t0 = time.time()
+    rc, err = 125, ""
+    try:
+        pr = subprocess.run([sys.executable, script], capture_output=True, text=True,
+                            timeout=max(0.1, to))
+        rc = int(pr.returncode)
+    except subprocess.TimeoutExpired:
+        rc, err = 124, "timeout"
+    except Exception as exc:  # noqa: BLE001 — 실행 실패도 프로세스를 죽이지 않는다
+        rc, err = 125, type(exc).__name__
+    ms = int((time.time() - t0) * 1000)
+    res = {"consumed": rc == 0, "mode": "consumed" if rc == 0 else "ran_failed",
+           "script_id": sid, "script": name + ".py", "rc": rc, "ms": ms,
+           "ticket_id": str(ticket_id or ""), "model_calls": 0}
+    if err:
+        res["error"] = err
+    _record_consume_receipt(res)
+    return res
+
+
+def consume_zero_route(route, ticket_id=""):
+    """호출자용 별칭 — Gemini 설계의 consume_zero_route(route, ticket_id) 이름과 맞춤."""
+    return consume_route(route, ticket_id=ticket_id)
+
+
+def consume_match(text, team=None, ticket_id=""):
+    """문장 매칭 결과를 소비한다 — 호출당 allowlist 읽기/점검 최대 1건 실행, 나머지는 hint_only."""
+    res = match(text, team)
+    _log_hit(res, team)
+    out = {"query": str(text or "")[:200], "team": team, "ticket_id": str(ticket_id or ""),
+           "blocked": bool(res.get("blocked")), "blocked_reason": res.get("blocked_reason", ""),
+           "error": res.get("error", ""), "consume_enabled": _consume_on(),
+           "consumed_count": 0, "hint_only_count": 0, "results": []}
+    if res.get("blocked") or res.get("error"):
+        return out
+    ran_one = False
+    for h in res.get("hits") or []:
+        sid = h.get("id")
+        ok, why = _consume_allowed(h)
+        if not _consume_on():
+            r = {"consumed": False, "mode": "flag_off", "script_id": sid, "reason": "flag_off"}
+        elif ok and not ran_one:
+            r = consume_route(h, ticket_id)
+            ran_one = r.get("mode") in ("consumed", "ran_failed")
+        elif ok:
+            r = {"consumed": False, "mode": "hint_only", "script_id": sid, "reason": "cap_one_per_call"}
+        else:
+            r = {"consumed": False, "mode": "hint_only", "script_id": sid, "reason": why}
+        r = dict(r)
+        r["id"] = sid
+        r["script"] = os.path.basename(str(h.get("script") or ""))
+        out["results"].append(r)
+        if r.get("mode") == "consumed":
+            out["consumed_count"] += 1
+        elif r.get("mode") == "hint_only":
+            out["hint_only_count"] += 1
+    return out
+
+
+def cmd_consume(text, team=None, ticket_id="", as_json=False):
+    out = consume_match(text, team, ticket_id)
+    if as_json:
+        print(json.dumps(out, ensure_ascii=False))
+        if out.get("blocked"):
+            return 3
+        if out.get("error"):
+            return 1
+        return 0
+    if out.get("blocked"):
+        print("BLOCKED " + str(out.get("blocked_reason")))
+        return 3
+    if out.get("error"):
+        print("ERROR " + str(out.get("error")))
+        return 1
+    for r in out["results"]:
+        extra = (" rc=%s ms=%s" % (r.get("rc"), r.get("ms"))) if "rc" in r else (" reason=" + str(r.get("reason") or ""))
+        print("[%s] id=%s mode=%s script=%s%s" % (
+            "OK" if r.get("mode") == "consumed" else "-", r.get("id"), r.get("mode"), r.get("script"), extra))
+    print("CONSUME consumed=%d hint_only=%d flag=%s" % (
+        out.get("consumed_count", 0), out.get("hint_only_count", 0), "on" if out.get("consume_enabled") else "off"))
+    return 0
+
+
 def cmd_match(text, team=None, as_json=False):
     res = match(text, team)
+    _log_hit(res, team)
     if as_json:
         print(json.dumps(res, ensure_ascii=False))
         if res.get("blocked"):
@@ -439,6 +638,40 @@ def selftest():
     check(ex["ok"] and len(ex["missing"]) == 0 and ex["percent"] == 100.0,
           "실존 전수 실패 %s/%s missing=%s" % (ex.get("exists"), ex.get("total"), ex.get("missing")))
 
+    # 9) 261228 SAFE_ALLOWLIST 실소비 — 허용 읽기 rc=0 · 비허용/쓰기 hint_only · ENV=0 롤백
+    route_ok = next((e for _, es in _groups(d) for e in es
+                     if isinstance(e, dict) and _consume_script_name(e) in SAFE_ALLOWLIST
+                     and e.get("safe_readonly") is True), None)
+    check(route_ok is not None, "SAFE_ALLOWLIST 해당 맵 항목 없음")
+    if route_ok is not None:
+        import tempfile
+        _old_env = {k: os.environ.get(k) for k in
+                    ("ZERO_ROUTER_CONSUME_V1", "ZERO_ROUTER_DRYRUN", "ZERO_ROUTER_CONSUME_RECEIPT")}
+        _tmp_receipt = os.path.join(tempfile.gettempdir(), "zsr_selftest_receipt_%d.jsonl" % os.getpid())
+        try:
+            os.environ.pop("ZERO_ROUTER_CONSUME_V1", None)
+            os.environ.pop("ZERO_ROUTER_DRYRUN", None)
+            os.environ["ZERO_ROUTER_CONSUME_RECEIPT"] = _tmp_receipt
+            r_ok = consume_route(route_ok, ticket_id="SELFTEST")
+            check(r_ok.get("mode") == "consumed" and r_ok.get("rc") == 0 and r_ok.get("consumed") is True,
+                  "허용 읽기 소비 실패: %s" % r_ok)
+            check(os.path.isfile(_tmp_receipt) and os.path.getsize(_tmp_receipt) > 0, "소비 영수증 미기록")
+            fake_write = {"id": "synth.write", "script": os.path.join(HERE, "zero_routines.py"),
+                          "safe_readonly": True}
+            r_blk = consume_route(fake_write, ticket_id="SELFTEST")
+            check(r_blk.get("consumed") is False and r_blk.get("mode") == "hint_only",
+                  "비허용 쓰기 라우트 차단 실패: %s" % r_blk)
+            os.environ["ZERO_ROUTER_CONSUME_V1"] = "0"
+            r_off = consume_route(route_ok, ticket_id="SELFTEST")
+            check(r_off.get("consumed") is False and r_off.get("mode") == "flag_off",
+                  "ENV=0 롤백 실패: %s" % r_off)
+        finally:
+            for k, v in _old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     print("자체 시험 %d건 중 실패 %d건 (맵 %d개: common %d · support %d · exec %d · hq %d)"
           % (total, len(fails), ex.get("total", 0),
              len(d.get("common") or []),
@@ -456,6 +689,7 @@ def main(argv=None):
         return _bypass(args)
     as_json = False
     team = None
+    ticket_id = ""
     cleaned = []
     i = 0
     while i < len(args):
@@ -470,6 +704,14 @@ def main(argv=None):
             i += 1
         elif a.startswith("--team="):
             team = a.split("=", 1)[1]
+        elif a == "--ticket":
+            if i + 1 >= len(args):
+                print("ERROR --ticket 값이 필요합니다", file=sys.stderr)
+                return 2
+            ticket_id = args[i + 1]
+            i += 1
+        elif a.startswith("--ticket="):
+            ticket_id = a.split("=", 1)[1]
         else:
             cleaned.append(a)
         i += 1
@@ -487,6 +729,8 @@ def main(argv=None):
         return selftest()
     if cleaned and cleaned[0] == "--match":
         return cmd_match(" ".join(cleaned[1:]), team, as_json)
+    if cleaned and cleaned[0] == "--consume":
+        return cmd_consume(" ".join(cleaned[1:]), team, ticket_id, as_json)
     print(__doc__)
     return 2
 

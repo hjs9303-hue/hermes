@@ -75,7 +75,7 @@ FACTS = [
         a="notify_ev.py 를 쓴다. http://127.0.0.1:8090/events 에 직접 POST 하면 401 이다(토큰 필요). "
           "broadcast.py send 로 팀 전체 공지 + 수신 확인까지. checkin.py --agent <이름> 이 회차 시작에 "
           "공지를 읽고 ack 를 남긴다.",
-        ev="/home/fred9303/.hermes/scripts/notify_ev.py,broadcast.py,checkin.py",
+        ev="/home/fred9303/workspace/notify_ev.py,broadcast.py,checkin.py",
         tags="경로,알림,공지,401"),
     dict(
         q="조사기록(qlog)은 어떻게 쓰고 왜 재사용이 안 됐나",

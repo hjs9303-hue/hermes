@@ -5,11 +5,15 @@ queue_board.py 가 5,000줄을 넘어, 알림(화면 출력·/events 게시·상
 먼저 떼어 냈다. queue_board.py 는 이 파일의 이름들을 from queue_board_notify import ... 로 그대로 쓴다.
 이 파일은 queue_board 를 import 하지 않는다(순환 import 금지).
 """
+import datetime
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 import os
+import uuid
 
 # --- 261217-48 state_wake 훅 ---
 def _state_wake_emit(stage, ticket="", who=""):
@@ -63,20 +67,194 @@ def _audit_instruction(ev):
         return has
     except Exception:
         return None
+# ---------- 261227 제안승인-6: /events POST 유실(502·401 등) → 내부 Redis 직행 폴백 ----------
+# 공개 터널 502 / 루프백 401 로 /events 가 비는 일을 막는다.
+# 토큰은 그대로 쓰고(토큰 없는 길을 열지 않음), POST 가 끝내 실패할 때만
+# event_redis_glue 가 하던 일(XADD q:team:events·seen·ack_wait·wake)을 직접 한다.
+# EVENTS_REDIS_FALLBACK_V1=0 이면 예전과 똑같이 POST 한 번만 시도하고 끝난다(즉시 롤백).
+_EVENTS_JSONL_PATH = "/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl"
+_EVENTS_STREAM_KEY = "q:team:events"
+_EVENTS_SEEN_KEY = "q:team:seen"
+_EVENTS_ACK_WAIT_KEY = "q:team:ack_wait"
+_EVENTS_ACKED_KEY = "q:team:acked"
+_EVENTS_ACK_SKIP_TO = ("미정", "총괄팀", "실행팀", "지원팀", "조율팀", "cue", "keyring_1", "pickle", "keyring", "gemini", "queing", "fake1")
+_EVENTS_RETRY_HTTP = (429, 502, 503, 504)
+
+
+def _events_ssot_consolidate_v1():
+    """261227-156 통신정본-1 롤백 플래그. 기본 ON.
+    EVENTS_SSOT_CONSOLIDATE_V1=0 이면 정본 post_event 가 재시도·Redis 폴백 없이
+    예전처럼 직접 POST 1회만 시도한다(통일 이전 동작으로 즉시 롤백)."""
+    return str(os.environ.get("EVENTS_SSOT_CONSOLIDATE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _events_redis_fallback_v1():
+    """기본 ON. EVENTS_REDIS_FALLBACK_V1=0 이면 폴백과 재시도를 끈다(롤백)."""
+    return str(os.environ.get("EVENTS_REDIS_FALLBACK_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _events_kst_now():
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).isoformat(timespec="seconds")
+
+
+def _events_fallback_record(ev):
+    """브리지 append_events 와 같은 규칙으로 id·ts·thread_id 를 채운다."""
+    rec = dict(ev or {})
+    if "ts" in rec and "ts_client" not in rec:
+        rec["ts_client"] = rec["ts"]
+    rec["ts"] = _events_kst_now()
+    if not rec.get("source"):
+        rec["source"] = "unknown"
+    if not rec.get("id"):
+        rec["id"] = "ev_" + uuid.uuid4().hex[:12]
+    rto = str(rec.get("reply_to") or "").strip()
+    if rto:
+        rec["reply_to"] = rto
+        if not rec.get("thread_id"):
+            rec["thread_id"] = rto
+        if not rec.get("status"):
+            rec["status"] = "reply"
+    if not rec.get("thread_id"):
+        rec["thread_id"] = rec["id"]
+    try:  # 브리지 events_mod 와 같은 팀 주소 확장(있으면). 없어도 저장에는 지장 없다.
+        if "/home/fred9303" not in sys.path:
+            sys.path.insert(0, "/home/fred9303")
+        from bridge_modules import team_roster as _tr
+        _tt, _mem = _tr.expand(rec.get("to"))
+        if _tt:
+            rec.setdefault("to_team", _tt)
+        if _mem:
+            rec.setdefault("to_members", _mem)
+    except Exception:
+        pass
+    return rec
+
+
+def _events_payload_of(rec):
+    """event_redis_glue._payload_of 와 같은 모양(스트림 소비자가 보는 필드)."""
+    return {
+        "id": str(rec.get("id") or ""), "source": str(rec.get("source") or ""),
+        "to": str(rec.get("to") or ""), "task": str(rec.get("task") or "")[:200],
+        "status": str(rec.get("status") or ""),
+        "summary": str(rec.get("summary") or "")[:500],
+        "ts": str(rec.get("ts") or ""),
+        "level": str(rec.get("level") or ""),
+        "urgent": ("1" if rec.get("urgent") else ""),
+    }
+
+
+def _events_redis_client():
+    import redis as _redis
+    db = int(os.environ.get("EVENTS_FALLBACK_REDIS_DB", "0") or 0)
+    return _redis.Redis(db=db, decode_responses=True, socket_connect_timeout=1, socket_timeout=2)
+
+
+def _events_redis_direct(rec):
+    """event_redis_glue 가 하는 일을 그대로: 스트림 XADD + seen + ack_wait + 깨우기 publish."""
+    r = _events_redis_client()
+    payload = _events_payload_of(rec)
+    eid = payload["id"]
+    r.xadd(_EVENTS_STREAM_KEY, payload, maxlen=5000, approximate=True)
+    if eid:
+        r.sadd(_EVENTS_SEEN_KEY, eid)
+        r.expire(_EVENTS_SEEN_KEY, 7 * 24 * 3600)
+    to = payload["to"]
+    if to and to not in ("any", "all"):
+        if to not in _EVENTS_ACK_SKIP_TO and "," not in to:
+            r.hset(_EVENTS_ACK_WAIT_KEY, "%s|%s" % (to, eid), time.time())
+        r.publish("q:team:wake:%s" % to, json.dumps(payload, ensure_ascii=False))
+    src = payload["source"]
+    if src:
+        try:
+            for k in list(r.hkeys(_EVENTS_ACK_WAIT_KEY)):
+                if k.startswith(src + "|"):
+                    r.hdel(_EVENTS_ACK_WAIT_KEY, k)
+                    r.hset(_EVENTS_ACKED_KEY, k, time.time())
+            for k in list(r.hkeys("q:ack_wait")):
+                if k.startswith(src + "|"):
+                    r.hdel("q:ack_wait", k)
+                    r.hset("q:acked", k, time.time())
+        except Exception:
+            pass
+    return eid
+
+
+def _events_append_jsonl(rec):
+    line = json.dumps(rec, ensure_ascii=False) + "\n"
+    with open(_EVENTS_JSONL_PATH, "a", encoding="utf-8") as f:
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _events_inbox_deliver(rec):
+    try:
+        if "/home/fred9303" not in sys.path:
+            sys.path.insert(0, "/home/fred9303")
+        from bridge_modules import inbox_mod as _inbox
+        _inbox.deliver([rec])
+    except Exception:
+        pass
+
+
+def _events_fallback_emit(ev):
+    """POST 실패 이벤트 1건을 잃지 않게 내부 Redis(직행)→events.jsonl 순서로 남긴다.
+    반환 {"ok": bool, "via": str, "id": str}. 예외를 밖으로 던지지 않는다."""
+    if not _events_redis_fallback_v1():
+        return {"ok": False, "via": "disabled"}
+    try:
+        rec = _events_fallback_record(ev)
+        eid = rec.get("id") or ""
+        try:
+            _events_redis_direct(rec)
+            redis_ok = True
+        except Exception:
+            redis_ok = False
+        try:
+            _events_append_jsonl(rec)
+            file_ok = True
+        except Exception:
+            file_ok = False
+        _events_inbox_deliver(rec)
+        via = "+".join(x for x, ok in (("redis", redis_ok), ("jsonl", file_ok)) if ok) or "none"
+        return {"ok": (redis_ok or file_ok), "via": via, "id": eid}
+    except Exception:
+        return {"ok": False, "via": "error"}
+
+
 def post_event(ev, quiet=False):
     _audit_instruction(ev)
     _state_wake_emit_from_event(ev)
-    req = urllib.request.Request(
-        EVENTS_URL, data=json.dumps(ev, ensure_ascii=False).encode(),
-        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
-        method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            return r.read(200).decode()
-    except Exception as exc:
-        if not quiet:
-            print(f"[warn] /events 게시 실패: {exc}", file=sys.stderr)
-        return None
+    body = json.dumps(ev, ensure_ascii=False).encode()
+    fallback_on = _events_redis_fallback_v1() and _events_ssot_consolidate_v1()
+    attempts = 2 if fallback_on else 1
+    last_exc = None
+    for attempt in range(attempts):
+        req = urllib.request.Request(
+            EVENTS_URL, data=body,
+            headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return r.read(200).decode()
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if not (fallback_on and exc.code in _EVENTS_RETRY_HTTP and attempt + 1 < attempts):
+                break
+        except Exception as exc:
+            last_exc = exc
+            if not (fallback_on and attempt + 1 < attempts):
+                break
+        time.sleep(0.4)
+    if fallback_on:
+        fb = _events_fallback_emit(ev)
+        if fb.get("ok"):
+            if not quiet:
+                print(f"[warn] /events 게시 실패({last_exc}) → 내부 Redis 직행 폴백({fb.get('via')})", file=sys.stderr)
+            return json.dumps({"ok": True, "via": "redis_fallback", "how": fb.get("via"), "id": fb.get("id", "")}, ensure_ascii=False)
+    if not quiet:
+        print(f"[warn] /events 게시 실패: {last_exc}", file=sys.stderr)
+    return None
 
 # ---------- 상태 이벤트 자동 발행 (261214-47) ----------
 # 가져가기·진행 기록·완료·반납·넘기기가 사람 손을 거치지 않고 이벤트를 쏜다.

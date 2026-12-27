@@ -4,7 +4,7 @@
 - 02_소화_텍스트/ (교과서 OCR·비PDF 변환·외부피드) 0토큰 대조
 - 03_실전_지식팩/daily_cards/00_신규글_교과서_합의충돌_요약.md 생성
 """
-import datetime, html as html_lib, json, os, random, re, sys, time, urllib.request  # 261224 GATEFIX: 누락 import sys
+import datetime, hashlib, html as html_lib, json, os, random, re, subprocess, sys, time, urllib.request  # 261224 GATEFIX: 누락 import sys / 261227 HOLD: hashlib·subprocess
 from pathlib import Path
 
 HOME = Path.home()
@@ -407,10 +407,154 @@ NAVER_CAFE_IDS = {              # targets_watchlist.json 의 cafe 이름 → caf
     "infinitebuying": "30372164",
 }
 
+# ===================== NAVER_CAFE_HOLD_V1 (261227) =====================
+# 네이버 로그인 쿠키 만료(로그인 안 됨) + 공개 폴백까지 0건일 때만 조용한 보류 출구.
+# NAVER_CAFE_HOLD_V1=0 이면 기존 동작(매 회차 재시도·실패 기록·하트비트 0건 누적) 그대로 롤백.
+# 상태 파일에는 쿠키 파일 지문(mtime·size·sha256 앞 12자)만 남긴다 — 원문 쿠키 값은 기록하지 않는다.
+# 보류 중(지문 그대로)에는 회원 전용 재시도·공개 폴백까지 전부 스킵하고, 쿠키 파일의
+# mtime이나 내용(지문)이 바뀌면 다음 회차에 보류를 자동 해제해 정상 수집을 재개한다.
+NAVER_COOKIE_FILE = HOME / ".hermes/secrets/naver_cookies.json"
+NAVER_CAFE_HOLD_STATE = OUT / "naver_cafe_hold.json"
+
+
+def _naver_cafe_hold_v1():
+    return os.environ.get("NAVER_CAFE_HOLD_V1", "1") != "0"
+
+
+def _naver_cookie_fp():
+    """쿠키 파일 지문(존재·mtime·크기·sha256 앞 12자)만 돌려준다. 쿠키 값은 담지 않는다."""
+    try:
+        stt = NAVER_COOKIE_FILE.stat()
+        h = hashlib.sha256(NAVER_COOKIE_FILE.read_bytes()).hexdigest()[:12]
+        return {"exists": True, "mtime": int(stt.st_mtime), "size": int(stt.st_size), "sha256_12": h}
+    except Exception:
+        return {"exists": False, "mtime": 0, "size": 0, "sha256_12": ""}
+
+
+def _naver_fp_equal(a, b):
+    return (isinstance(a, dict) and isinstance(b, dict)
+            and a.get("exists") == b.get("exists")
+            and a.get("mtime") == b.get("mtime")
+            and a.get("sha256_12") == b.get("sha256_12"))
+
+
+def _naver_hold_read():
+    try:
+        d = json.loads(NAVER_CAFE_HOLD_STATE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _naver_hold_write(d):
+    try:
+        NAVER_CAFE_HOLD_STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = NAVER_CAFE_HOLD_STATE.with_name(NAVER_CAFE_HOLD_STATE.name + ".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, NAVER_CAFE_HOLD_STATE)
+    except Exception:
+        pass
+
+
+def _naver_hold_heartbeat_quiet(since=None):
+    """보류 중 하트비트: '연속 0건'·'26시간 정체' 경보가 반복되지 않게 held 표시로 갱신한다.
+    실제 마지막 수집 성공 시각은 last_collect_ok_ts 에 보존한다."""
+    try:
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        import kv_state as _kvs
+        prev = _kvs.kv_get("collector:hb:naver_cafe", default={}) or {}
+        if not isinstance(prev, dict):
+            prev = {}
+        now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        rec = dict(prev)
+        if not rec.get("last_collect_ok_ts") and prev.get("last_ok_ts"):
+            rec["last_collect_ok_ts"] = prev.get("last_ok_ts")
+        rec.update({
+            "source": "naver_cafe",
+            "last_run_ts": now_iso,
+            "last_ok_ts": now_iso,
+            "fetched_count": 0,
+            "consecutive_zero_count": 0,
+            "last_error": "보류: 네이버 쿠키 만료 — 갱신 대기",
+            "held": True,
+            "held_since": since or rec.get("held_since") or now_iso,
+        })
+        _kvs.kv_set("collector:hb:naver_cafe", rec)
+    except Exception:
+        pass
+
+
+def _naver_hold_notify(since=None):
+    """보류 안내 1회 발송(ntfy 쪽 중복차단이 함께 걸려 있어 쿨다운 간격을 넘겨야만 다시 간다)."""
+    try:
+        subprocess.Popen(["n100-notify", "네이버 카페 수집 보류",
+                          "네이버 쿠키 세션이 만료돼(로그인 안 됨) 카페 수집을 조용히 보류했습니다. 쿠키를 새로 받으면 자동으로 다시 시작해요."])
+    except Exception:
+        pass
+
+
+def _naver_hold_enter(st):
+    """로그인 안 됨 + 공개 폴백 0건 → 보류 상태 저장 + 최초 1회(또는 쿨다운 간격)만 안내."""
+    now = time.time()
+    now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    fp = _naver_cookie_fp()
+    prev = _naver_hold_read()
+    cooldown_sec = int(os.environ.get("NAVER_CAFE_HOLD_REMIND_SEC", "86400") or 86400)
+    same_hold = bool(prev.get("held")) and _naver_fp_equal(prev.get("fingerprint"), fp)
+    since = prev.get("since") if same_hold and prev.get("since") else now_iso
+    last_announce = float(prev.get("last_announce_epoch") or 0)
+    announce = (not same_hold) or (now - last_announce >= cooldown_sec)
+    state = {
+        "held": True,
+        "since": since,
+        "fingerprint": fp,
+        "reason": "; ".join((st.get("errors") or [])[:2])[:200],
+        "announce_count": int(prev.get("announce_count") or 0) + (1 if announce else 0),
+        "last_announce_ts": now_iso if announce else prev.get("last_announce_ts"),
+        "last_announce_epoch": now if announce else last_announce,
+    }
+    _naver_hold_write(state)
+    if announce:
+        try:
+            with open(OUT / "naver_crawl_failures.log", "a", encoding="utf-8") as f:
+                f.write("%s | collected=0 | why: %s → 보류(쿠키 갱신 대기, 지문 %s/mtime %s)\n" % (
+                    st.get("ts"), "; ".join((st.get("errors") or [])[:3]),
+                    fp.get("sha256_12") or "-", fp.get("mtime")))
+        except Exception:
+            pass
+        _naver_hold_notify(since)
+    _naver_hold_heartbeat_quiet(since)
+    return "naver_crawl=보류 (네이버 쿠키 만료 — 갱신 대기, since %s)" % since
+
+
+def _naver_hold_gate():
+    """보류 중이고 쿠키 지문이 그대로면 스킵 사유 문자열을 돌려준다.
+    쿠키 파일 mtime/지문이 바뀌면 보류를 풀고 None 을 돌려 정상 수집으로 보낸다."""
+    if not _naver_cafe_hold_v1():
+        return None
+    hold = _naver_hold_read()
+    if not hold.get("held"):
+        return None
+    fp_now = _naver_cookie_fp()
+    if _naver_fp_equal(hold.get("fingerprint"), fp_now):
+        _naver_hold_heartbeat_quiet(hold.get("since"))
+        return "naver_crawl=보류 (네이버 쿠키 만료 — 갱신 대기, since %s)" % hold.get("since")
+    # 쿠키 파일이 새로 바뀜 → 보류 해제하고 정상 수집 재개
+    hold.update({
+        "held": False,
+        "released_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "released_reason": "cookie_changed",
+        "fingerprint": fp_now,
+    })
+    _naver_hold_write(hold)
+    return None
+
 
 def _naver_load_ok():
     try:
-        return float(open("/proc/loadavg").read().split()[1]) < NAVER_LOAD_LIMIT  # 261224 GATEFIX: load5
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0) < NAVER_LOAD_LIMIT  # 261227 load_gate 정본
     except Exception:
         return True
 
@@ -464,10 +608,85 @@ def _naver_html_to_text(html_text):
     return fallback
 
 
+
+def _naver_public_fallback(targets, cur, st, cafe_got, got):
+    """쿠키 만료 시 비로그인 공개글(openArticle=True)만 0토큰 HTTP로 수집한다."""
+    if not int(os.environ.get("NAVER_PUBLIC_FALLBACK_V1", "1") or 1):
+        return got
+    import urllib.request as _ur
+    _kw_pool = list(dict.fromkeys(CONFIG["tickers"] + DEFAULT_WATCH_KEYWORDS))
+    for cid in list(targets.keys()):
+        if got >= NAVER_MAX_PER_RUN:
+            break
+        c = cur.setdefault(cid, {"page": 1, "seen": [], "backfill_done": False})
+        seen = set(str(x) for x in (c.get("seen") or []))
+        page_no = int(c.get("page") or 1)
+        lurl = (f"https://apis.naver.com/cafe-web/cafe2/ArticleListV2.json"
+                f"?search.clubid={cid}&search.queryType=lastArticle&search.page={page_no}&search.perPage=15")
+        try:
+            req = _ur.Request(lurl, headers={"User-Agent": "Mozilla/5.0", "Referer": f"https://m.cafe.naver.com/ca-fe/web/cafes/{cid}"})
+            with _ur.urlopen(req, timeout=10) as r:
+                ld = json.loads(r.read().decode("utf-8"))
+            lst = (((ld.get("message") or {}).get("result") or {}).get("articleList")) or []
+        except Exception as e:
+            st["errors"].append(f"public/{cid}: list {e!r}"[:160])
+            continue
+        open_items = [it for it in lst if it.get("openArticle") is True and str(it.get("articleId") or "") not in seen]
+        if not open_items:
+            continue
+        for it in open_items:
+            if got >= NAVER_MAX_PER_RUN:
+                break
+            aid = str(it.get("articleId") or "")
+            subj = str(it.get("subject") or "")
+            nick = str(it.get("writerNickname") or "")
+            ts_ms = it.get("writeDateTimestamp") or 0
+            burl = f"https://apis.naver.com/cafe-web/cafe-articleapi/v2.1/cafes/{cid}/articles/{aid}?useCafeId=true"
+            try:
+                breq = _ur.Request(burl, headers={"User-Agent": "Mozilla/5.0"})
+                with _ur.urlopen(breq, timeout=10) as br:
+                    aj = json.loads(br.read().decode("utf-8"))
+                art = (aj.get("result") or {}).get("article") or {}
+                body = _naver_html_to_text(art.get("contentHtml") or art.get("content") or "")
+                real_chars = len(re.sub(r"\s+", "", body))
+                if real_chars < 30:
+                    seen.add(aid)
+                    continue
+                fn = OUT / "raw" / (f"naver_{cid}_{aid}.md")
+                fn.write_text(
+                    f"# [{nick or '?'}] {subj}\n- 카페: {cid} / 작성자: {nick}\n- 시각(ms): {ts_ms}\n- 출처: https://cafe.naver.com/f-e/cafes/{cid}/articles/{aid}\n\n{body[:20000]}\n",
+                    encoding="utf-8")
+                _match_text = f"{subj}\n{body}"
+                hits = [k for k in _kw_pool if count_kw(_match_text, k) > 0]
+                if nick:
+                    ap = OUT / "authors" / (f"naver_{re.sub(r'[^0-9A-Za-z가-힣_.-]', '_', nick)}.md")
+                    old = ap.read_text(encoding="utf-8") if ap.exists() else (f"# 네이버카페 {nick} ({cid})\n- 감지 키워드: 없음\n")
+                    add = f"- [{subj[:60]}] {fn.name} · {','.join(hits) if hits else '-'}\n"
+                    if fn.name not in old:
+                        ap.write_text(old + add, encoding="utf-8")
+                for tk in hits:
+                    tp = OUT / "tickers" / (f"{re.sub(r'[^0-9A-Za-z가-힣_.-]', '_', tk)}.md")
+                    told = tp.read_text(encoding="utf-8") if tp.exists() else (f"# 종목 누적 노트: {tk}\n")
+                    if fn.name not in told:
+                        tp.write_text(told + (f"- [네이버 {cid}/{nick or '?'}] {subj[:60]} · {fn.name}\n"), encoding="utf-8")
+                seen.add(aid)
+                st["collected"].append({"cafe": cid, "id": aid, "nick": nick, "subject": subj[:60], "chars": real_chars, "mode": "public_fallback"})
+                got += 1
+                cafe_got[cid] = cafe_got.get(cid, 0) + 1
+                time.sleep(0.5)
+            except Exception as e:
+                st["errors"].append(f"public/{cid}/{aid}: {e!r}"[:160])
+        c["seen"] = list(seen)[-4000:]
+        cur[cid] = c
+    return got
+
 def naver_crawl_collect():
     """Playwright persistent context 로 카페 글 수집. 실패 시 5-Why 1줄 기록."""
     if not NAVER_CRAWL_V1:
         return "NAVER_CRAWL_V1=0 (OFF)"
+    _hold_msg = _naver_hold_gate()
+    if _hold_msg:
+        return _hold_msg
     if not _naver_load_ok():
         return "load>=%.1f — 이번 회차 건너뜀" % NAVER_LOAD_LIMIT
     try:
@@ -515,6 +734,7 @@ def naver_crawl_collect():
             ok_login = ("NID_AUT" in ck_names and "NID_SES" in ck_names)
             if not ok_login:
                 st["errors"].append(f"{prof}: 로그인 안 됨 (쿠키 없음)")
+                st.setdefault("login_fail_profiles", []).append(prof)
                 ctx.close(); pw.stop()
                 continue
 
@@ -652,6 +872,16 @@ def naver_crawl_collect():
                 ctx.close(); pw.stop()
             except Exception:
                 pass
+    if got == 0:
+        got = _naver_public_fallback(targets, cur, st, cafe_got, got)
+    if _naver_cafe_hold_v1() and got == 0 and st.get("login_fail_profiles"):
+        # 로그인 만료 + 공개 폴백까지 0건 → 보류 진입(공개 폴백이 수집하면 보류 안 함)
+        try:
+            NAVER_CURSOR.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            NAVER_STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+        return _naver_hold_enter(st)
     try:
         NAVER_CURSOR.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
         NAVER_STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -52,12 +52,53 @@ def is_night_quiet(now_dt: datetime | None = None) -> bool:
     return dt.hour >= 22 or dt.hour < 8
 
 
-def _post_ntfy(title: str, body: str, tags: str = "", timeout: float = 2.0) -> int:
-    headers = {"Title": title.encode("utf-8"), "Priority": "high"}
+
+FEED_PATH = Path("/home/fred9303/.hermes/state/pickle_alerts_feed.json")
+
+NTFY_BASE = NTFY_URL.rsplit("/", 1)[0] if "/" in NTFY_URL else NTFY_URL
+DEFAULT_TOPIC = NTFY_URL.rstrip("/").rsplit("/", 1)[-1]
+_URGENT_WORDS = ("긴급", "장애", "실패", "urgent", "critical", "보안")
+
+
+def ntfy_url_for(topic: str | None = None) -> str:
+    """주제별 ntfy URL(topic 없으면 기본 jiwoo-alert)."""
+    return f"{NTFY_BASE}/{topic}" if topic else NTFY_URL
+
+
+def ntfy_health_url() -> str:
+    """로컬 ntfy 서버 상태 점검 주소(/v1/health)."""
+    return f"{NTFY_BASE}/v1/health"
+
+
+def apprise_url(topic: str | None = None) -> str:
+    """apprise 용 ntfy:// URL(topic 없으면 기본 주제)."""
+    u = ntfy_url_for(topic)
+    scheme = "ntfys" if u.startswith("https") else "ntfy"
+    return scheme + "://" + u.split("://", 1)[-1]
+
+def _append_feed(kind: str, title: str, body: str, dedup_key: str = "") -> None:
+    try:
+        FEED_PATH.parent.mkdir(parents=True, exist_ok=True)
+        items = json.loads(FEED_PATH.read_text(encoding="utf-8")) if FEED_PATH.exists() else []
+        if not isinstance(items, list):
+            items = []
+        ts = datetime.now(KST).isoformat()
+        eid = f"{int(datetime.now(KST).timestamp()*1000)}:{kind}"
+        items.append({"id": eid, "ts": ts, "kind": kind, "title": title, "body": body, "key": dedup_key})
+        items = items[-50:]
+        tmp = FEED_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, FEED_PATH)
+    except Exception:
+        pass
+
+def _post_ntfy(title: str, body: str, tags: str = "", timeout: float = 2.0,
+               topic: str | None = None, priority: str = "high") -> int:
+    headers = {"Title": title.encode("utf-8"), "Priority": priority}
     if tags:
         headers["Tags"] = tags
     req = urllib.request.Request(
-        NTFY_URL,
+        ntfy_url_for(topic),
         data=body.encode("utf-8"),
         headers=headers,
         method="POST",
@@ -66,14 +107,20 @@ def _post_ntfy(title: str, body: str, tags: str = "", timeout: float = 2.0) -> i
         return int(resp.status)
 
 
+def post_ntfy(title: str, body: str, *, topic: str | None = None, tags: str = "",
+              priority: str = "default", timeout: float = 3.0) -> int:
+    """게이트 없이 ntfy로 바로 POST하는 정본 송신부(상태코드 반환)."""
+    return _post_ntfy(title, body, tags=tags, timeout=timeout, topic=topic, priority=priority)
+
+
 def push_core(
     kind: str,
     title: str,
     body: str,
     *,
     dedup_key: str | None = None,
-    gap_min: int = 60,
-    again_hours: int = 6,
+    gap_min: int = 240,
+    again_hours: int = 12,
     now_dt: datetime | None = None,
     dry_run: bool = False,
     send_fn=None,
@@ -104,9 +151,66 @@ def push_core(
 
     sender = send_fn or _post_ntfy
     try:
+        _append_feed(kind, full_title, body, key)
+        is_urgent = any(w in (title + " " + body).lower() for w in _URGENT_WORDS)
+        if os.environ.get("NTFY_FORCE_PUSH") != "1" and not is_urgent:
+            return {"ok": True, "sent": False, "feed_only": True, "reason": "quiet_feed_only", "kind": kind, "title": full_title}
         status = sender(full_title, body, tags=tag)
         ok = 200 <= int(status) < 300 if isinstance(status, int) else bool(status)
         return {"ok": ok, "sent": ok, "status": status, "kind": kind, "title": full_title}
+    except Exception as exc:
+        return {"ok": False, "sent": False, "reason": f"send_err:{str(exc)[:100]}", "kind": kind}
+
+
+def push_notice(
+    kind: str,
+    title: str,
+    body: str,
+    *,
+    topic: str | None = None,
+    tags: str = "",
+    priority: str = "default",
+    dedup_key: str | None = None,
+    gap_min: int = 240,
+    again_hours: int = 12,
+    now_dt: datetime | None = None,
+    dry_run: bool = False,
+    send_fn=None,
+    force_push: bool = False,
+) -> dict:
+    """일반 알림 단일 진입점 — 야간무음·중복차단 후 피드 적재, 긴급만 ntfy 푸시.
+
+    push_core 와 같은 게이트(야간무음 → 4시간/12시간 쿨다운 → pickle_alerts_feed.json 적재
+    → quiet_feed_only[긴급 키워드 아니면 피드만])를 그대로 적용한다.
+    """
+    if is_night_quiet(now_dt):
+        return {"ok": True, "sent": False, "reason": "night_quiet", "kind": kind}
+
+    from notify_dedup import should_send
+
+    key = dedup_key or f"ntfy_notice:{kind}:{title[:40]}"
+    if not dry_run:
+        allow, dedup_reason = should_send(
+            "ntfy_core_push", topic or DEFAULT_TOPIC, kind, f"{title} {body}",
+            gap_min=gap_min, again_hours=again_hours, key=key,
+        )
+        if not allow:
+            return {"ok": True, "sent": False, "reason": "dedup", "detail": dedup_reason, "kind": kind}
+
+    if dry_run:
+        return {"ok": True, "sent": False, "reason": "dry_run", "kind": kind, "title": title, "body": body}
+
+    try:
+        _append_feed(kind, title, body, key)
+        is_urgent = any(w in (title + " " + body).lower() for w in _URGENT_WORDS)
+        if os.environ.get("NTFY_FORCE_PUSH") != "1" and not is_urgent and not force_push:
+            return {"ok": True, "sent": False, "feed_only": True, "reason": "quiet_feed_only", "kind": kind, "title": title}
+        if send_fn is not None:
+            status = send_fn(title, body, tags=tags)
+        else:
+            status = _post_ntfy(title, body, tags=tags, topic=topic, priority=priority)
+        ok = 200 <= int(status) < 300 if isinstance(status, int) else bool(status)
+        return {"ok": ok, "sent": ok, "status": status, "kind": kind, "title": title}
     except Exception as exc:
         return {"ok": False, "sent": False, "reason": f"send_err:{str(exc)[:100]}", "kind": kind}
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """0토큰 유사 티켓 입구 합체 + 24시간 쿨다운 + 사후 병합기 (삭제 0건)."""
 import argparse
+import hashlib
 import json
+import os
 import re
 import time
 from datetime import datetime
@@ -14,6 +16,48 @@ INPROG_DIR = Q_ROOT / "진행중"
 DONE_DIR = Q_ROOT / "완료"
 DUP_HOLD_DIR = Q_ROOT / "보류_중복정리"  # 병합된 중복은 완료가 아니다: 대표가 끝나야 총괄이 확인한다
 COOLDOWN_PATH = Path.home() / ".hermes/state/dedup_cooldown.json"
+
+# 261227-P0-SAFE-ARCHIVE-NO-UNLINK: 보관 이동은 move-only(rename) + MANIFEST.jsonl 기록 고정(삭제 0).
+#   - 롤백 스위치 SAFE_ARCHIVE_NO_UNLINK_V1=0 은 안전정지(자동 아카이브/병합 중단, 무음 삭제 경로 복귀 금지).
+def _safe_archive_on():
+    v = os.environ.get("SAFE_ARCHIVE_NO_UNLINK_V1", "1")
+    return str(v).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _manifest_append(manifest_path: Path, record: dict):
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    rec = {"ts": datetime.now().astimezone().isoformat(timespec="seconds")}
+    rec.update(record)
+    with manifest_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def _archive_move_only(src: Path, dest: Path, note: str, manifest_path: Path, record: dict):
+    """원본을 rename 으로만 옮긴다(move-only). 옮긴 파일 끝에 note 를 append 하고 MANIFEST.jsonl 에 기록한다.
+    반환: True(이동·기록 성공) / False(HOLD·ABORT — 아무것도 지우지 않는다)."""
+    if not _safe_archive_on():
+        print("[HOLD/ABORT] SAFE_ARCHIVE_NO_UNLINK_V1=0 — 자동 아카이브/병합 중단", flush=True)
+        return False
+    try:
+        if dest.exists():
+            print(f"[HOLD/ABORT] 보관 대상이 이미 있음: {dest}", flush=True)
+            return False
+        src.rename(dest)
+    except OSError as exc:
+        print(f"[HOLD/ABORT] 보관 이동 실패 {src} -> {dest}: {exc}", flush=True)
+        return False
+    try:
+        if note:
+            with dest.open("a", encoding="utf-8") as fh:
+                fh.write(note)
+        data = dest.read_bytes()
+        _manifest_append(manifest_path, dict(record, src=str(src), dest=str(dest),
+                                             sha256=hashlib.sha256(data).hexdigest(),
+                                             bytes=len(data), status="moved"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[HOLD/ABORT] MANIFEST.jsonl 기록 실패 {dest}: {type(exc).__name__}: {exc}", flush=True)
+        return False
+    return True
 
 
 def _meta(text: str) -> dict:
@@ -185,6 +229,9 @@ def merge_block_reason(dup: dict, rep: dict) -> str:
 
 
 def run_merge(folder_name: str, apply: bool) -> int:
+    if apply and not _safe_archive_on():
+        print("[HOLD/ABORT] SAFE_ARCHIVE_NO_UNLINK_V1=0 — 자동 아카이브/병합 중단", flush=True)
+        return 0
     tdir = Q_ROOT / folder_name
     if not tdir.is_dir():
         return 0
@@ -206,13 +253,15 @@ def run_merge(folder_name: str, apply: bool) -> int:
                 print(f"    - 차단 [{d['id']}]: {reason} (그대로 둠)")
                 continue
             if apply:
-                # 대표가 아직 안 끝났으므로 중복을 완료로 닫지 않는다. 중복보류로 옮겨 되돌릴 수 있게 한다.
+                # 대표가 아직 안 끝났으므로 중복을 완료로 닫지 않는다. 중복보류로 move-only 이동하고 MANIFEST.jsonl에 남긴다.
                 dest = DUP_HOLD_DIR / d["path"].name
                 if dest.exists():
                     dest = DUP_HOLD_DIR / f"{d['path'].stem}_{now[:10].replace('-', '')}{d['path'].suffix}"
-                d_txt = d["text"] + f"\n- {now} ticket_dedup_merge: 대표 티켓 `{rep['id']}`와 중복이라 보류_중복정리로 옮김(완료 아님, 대표 완료 뒤 총괄 확인).\n"
-                dest.write_text(d_txt, encoding="utf-8")
-                d["path"].unlink()
+                note = f"\n- {now} ticket_dedup_merge: 대표 티켓 `{rep['id']}`와 중복이라 보류_중복정리로 옮김(완료 아님, 대표 완료 뒤 총괄 확인).\n"
+                if not _archive_move_only(d["path"], dest, note, DUP_HOLD_DIR / "MANIFEST.jsonl",
+                                          {"action": "dup_hold_move", "ticket": d["id"], "rep": rep["id"]}):
+                    print(f"    [HOLD/ABORT] [{d['id']}] 보관 이동 중단 — 이번 실행의 나머지 병합을 멈춘다.", flush=True)
+                    return merged_cnt
                 add_lines.append(f"- [ ] `{d['id']}`: {d['title']}")
                 merged_cnt += 1
         if apply and add_lines:
@@ -401,6 +450,9 @@ def compress_old_p2(root=None, dry=False, days=7, limit=20):
     out["bundle"] = bid
     if dry:
         return out
+    if not _safe_archive_on():
+        print("[HOLD/ABORT] SAFE_ARCHIVE_NO_UNLINK_V1=0 — 자동 아카이브 중단", flush=True)
+        return out
     adir.mkdir(parents=True, exist_ok=True)
     lines = ["---", f'id: "{bid}"', f'title: "[P2 소묶음] 7일 묵은 P2 {len(cands)}건 압축"',
              'owner: "any"', "priority: 2", 'priority_raw: "P2"', 'status: "대기"',
@@ -420,8 +472,9 @@ def compress_old_p2(root=None, dry=False, days=7, limit=20):
             dst = adir / p.name
             if dst.exists():
                 dst = adir / (p.stem + ".dup" + p.suffix)
-            p.rename(dst)
-            out["moved"] += 1
+            if _archive_move_only(p, dst, "", root / "_아카이브" / "MANIFEST.jsonl",
+                                  {"action": "p2_bundle_move", "ticket": _tid, "bundle": bid}):
+                out["moved"] += 1
     except OSError:
         pass
     return out
@@ -439,11 +492,15 @@ LOCK_LIST = Path.home() / ".hermes/protected_core_hashes.json"
 
 
 def _locked_names():
+    """보호 코어 파일 이름 집합. lock 목록 읽기 실패는 조용한 빈 목록이 아니라 HOLD/ABORT(None)로 알린다."""
     try:
         d = json.loads(LOCK_LIST.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            raise ValueError("LOCK_LIST 형식이 dict가 아님")
         return {Path(str(k)).name for k in d}
-    except Exception:
-        return set()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[HOLD/ABORT] lock 목록 읽기 실패({LOCK_LIST}): {type(exc).__name__}: {exc}", flush=True)
+        return None
 
 
 def _domain_of(path_str):
@@ -541,8 +598,14 @@ def run_batch_merge(folder_name, apply):
     if not BATCH_ON:
         print("BATCH_MERGE_DISABLED (DEDUP_BATCH_MERGE=0)")
         return 0
+    if apply and not _safe_archive_on():
+        print("[HOLD/ABORT] SAFE_ARCHIVE_NO_UNLINK_V1=0 — 자동 소묶음 병합 중단", flush=True)
+        return 0
     tdir = Q_ROOT / folder_name
     locked = _locked_names()
+    if locked is None:
+        print("[HOLD/ABORT] 보호 코어 목록을 읽지 못해 자동 소묶음 병합을 중단한다(HOLD)", flush=True)
+        return 0
     groups = find_target_groups(tdir)
     print(f"[BATCH {folder_name}] TARGET_GROUPS: {len(groups)}")
     merged_groups = 0
@@ -562,11 +625,17 @@ def run_batch_merge(folder_name, apply):
             continue
         bdir = ARCHIVE_MERGED_DIR / batch_id
         bdir.mkdir(parents=True, exist_ok=True)
+        _bm_ok = True
         for it in grp:
-            (bdir / it["path"].name).write_text(
-                it["text"].rstrip() + f"\n\n<!-- merged_into: {batch_id} ({now}) ticket_dedup_merge batch -->\n",
-                encoding="utf-8")
-            it["path"].unlink()
+            _note = f"\n\n<!-- merged_into: {batch_id} ({now}) ticket_dedup_merge batch -->\n"
+            if not _archive_move_only(it["path"], bdir / it["path"].name, _note,
+                                      ARCHIVE_MERGED_DIR / "MANIFEST.jsonl",
+                                      {"action": "batch_merge_move", "ticket": it["id"], "batch_id": batch_id}):
+                _bm_ok = False
+                break
+        if not _bm_ok:
+            print(f"  [HOLD/ABORT] {batch_id} 보관 이동 중단 — 배치 티켓을 만들지 않는다.", flush=True)
+            continue
         vcmd = synthesize_verify_cmd(grp, batch_id).replace('"', "'")
         dod = " / ".join(f"[{it['id']}] {it['meta'].get('dod', '')}".strip() for it in grp)
         checklist = "\n".join(f"- [ ] `{it['id']}`: {it['title']}" for it in grp)

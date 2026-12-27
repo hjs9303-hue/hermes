@@ -489,7 +489,8 @@ def run():
 
     elapsed = time.monotonic() - t0
     try:
-        load1 = os.getloadavg()[1]  # 261225 LEGACY-RELIC: load5 정본
+        import load_gate as _lg_zoi
+        load1 = float(_lg_zoi.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         load1 = -1
     print("OCR_BATCH_V2 | " + " ".join(f"{k}={v}" for k, v in stats.items()) +

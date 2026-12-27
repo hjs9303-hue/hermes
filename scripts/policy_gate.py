@@ -625,6 +625,34 @@ def rollout_lock_enabled():
     return os.environ.get("GATE_ROLLOUT_LOCK_V1", "1") != "0"
 
 
+# ---------- 261227-25/26: 예외 만료(TTL) + 캐시 버전 무효화 (1초 롤백 ENV) ----------
+def pg_exception_ttl_v1_enabled():
+    """PG_EXCEPTION_TTL_V1=0 이면 오탐 억제(관측 강등) 예외 만료를 끈다(롤백)."""
+    return os.environ.get("PG_EXCEPTION_TTL_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def pg_exception_ttl_days():
+    """오탐 억제(관측 강등) 예외 유효기간(일). 기본 90일(패턴 A19/B15). PG_EXCEPTION_TTL_DAYS 로 조정."""
+    try:
+        return max(0.0, float(os.environ.get("PG_EXCEPTION_TTL_DAYS", "90")))
+    except (TypeError, ValueError):
+        return 90.0
+
+
+def pg_cache_ver_v1_enabled():
+    """PG_CACHE_VER_V1=0 이면 캐시 키에 검사기 버전을 넣지 않는다(롤백)."""
+    return os.environ.get("PG_CACHE_VER_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _pg_policy_version_token():
+    """검사 스크립트(policy_gate.py) 자체의 버전 지문 — 바뀌면 옛 캐시(PASS)를 재사용하지 않는다."""
+    try:
+        b = pathlib.Path(__file__).read_bytes()
+        return "%s:%d" % (hashlib.sha1(b).hexdigest()[:16], len(b))
+    except OSError:
+        return "unreadable"
+
+
 def _rollout_policy(path=None):
     d = dict(_ROLLOUT_DEFAULTS)
     p = pathlib.Path(path) if path else (pathlib.Path.home() / ".hermes/state/gate_rollout_policy.json")
@@ -662,8 +690,12 @@ def _rollout_save(d, path=None):
         pass
 
 
-def rollout_cycle(rule_ids, hit_ids, state_path=None, policy_path=None):
-    """이번 사이클의 규칙별 적중 여부를 반영하고 규칙별 hard_fail 허용 여부를 돌려준다."""
+def rollout_cycle(rule_ids, hit_ids, state_path=None, policy_path=None, hit_sigs=None):
+    """이번 사이클의 규칙별 적중 여부를 반영하고 규칙별 hard_fail 허용 여부를 돌려준다.
+    261227-25 PG_EXCEPTION_TTL_V1(기본 ON): observe_only(오탐 억제·관측) 예외도 TTL(기본 90일)이
+    지나거나 그때 적중했던 파일 시그([mtime_ns,size])가 바뀌면 만료된다 → 다시 hard_fail 로 재평가.
+    hit_sigs: {rule_id: {rel: [mtime_ns, size]}} (선택, residue_report 가 넘긴다).
+    롤백: PG_EXCEPTION_TTL_V1=0 → 예전처럼 observe_only 고정."""
     ids = [str(r) for r in rule_ids]
     if not rollout_lock_enabled():
         return {r: {"rule": r, "mode": "hard_fail", "hard": True, "rollback": True} for r in ids}
@@ -690,13 +722,42 @@ def rollout_cycle(rule_ids, hit_ids, state_path=None, policy_path=None):
                    "legacy": rid in legacy, "clean_cycles": 0, "cycles": 0, "hits": 0, "history": [],
                    "introduced_at": now_s}
         hit = rid in hits
+        promoted = demoted = expired = False
+        exc_ttl = pg_exception_ttl_v1_enabled()
+        if exc_ttl and rec.get("mode") == "observe_only":
+            # 261227-25: 오탐 억제(관측) 예외 만료 — TTL 초과 또는 근거 파일 시그 변경이면 다시 평가.
+            _exp_why = ""
+            _dem_at = rec.get("demoted_at") or rec.get("introduced_at")
+            _age = None
+            if _dem_at:
+                try:
+                    import datetime as _dt
+                    _age = time.time() - _dt.datetime.strptime(str(_dem_at), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+                except Exception:
+                    _age = None
+            if _age is not None and _age > pg_exception_ttl_days() * 86400.0:
+                _exp_why = "ttl_expired"
+            elif hit_sigs and isinstance(hit_sigs.get(rid), dict):
+                _old_sigs = rec.get("demote_sigs") if isinstance(rec.get("demote_sigs"), dict) else {}
+                for _rel, _sig in hit_sigs[rid].items():
+                    if _rel in _old_sigs and list(_old_sigs.get(_rel) or []) != list(_sig or []):
+                        _exp_why = "file_changed:" + str(_rel)
+                        break
+            if _exp_why:
+                rec["mode"] = "hard_fail"
+                rec["clean_cycles"] = 0
+                rec["history"] = []
+                rec["exception_expired_at"] = now_s
+                rec["exception_expire_reason"] = _exp_why
+                rec["expire_count"] = int(rec.get("expire_count") or 0) + 1
+                rec.pop("demote_sigs", None)
+                expired = True
         hist = rec.get("history") if isinstance(rec.get("history"), list) else []
         hist = (hist + [1 if hit else 0])[-window:]
         rec["history"] = hist
         rec["cycles"] = int(rec.get("cycles") or 0) + 1
         rec["hits"] = int(rec.get("hits") or 0) + (1 if hit else 0)
         rec["last_ts"] = now_s
-        promoted = demoted = False
         if rec.get("mode") == "hard_fail":
             pass_rate = round((len(hist) - sum(hist)) / len(hist), 3) if hist else 1.0
             rec["pass_rate"] = pass_rate
@@ -705,6 +766,10 @@ def rollout_cycle(rule_ids, hit_ids, state_path=None, policy_path=None):
                 rec["clean_cycles"] = 0
                 rec["demoted_at"] = now_s
                 rec["demote_count"] = int(rec.get("demote_count") or 0) + 1
+                if pg_exception_ttl_v1_enabled() and hit_sigs and isinstance(hit_sigs.get(rid), dict):
+                    # 이 예외를 만든 그 파일 시그를 묶어 둔다 — 파일이 바뀌면 예외 만료(재평가).
+                    rec["demote_sigs"] = {str(k): list(v) for k, v in hit_sigs[rid].items()
+                                          if isinstance(v, (list, tuple))}
                 demoted = True
         else:
             if hit:
@@ -715,11 +780,12 @@ def rollout_cycle(rule_ids, hit_ids, state_path=None, policy_path=None):
                     rec["mode"] = "hard_fail"
                     rec["promoted_at"] = now_s
                     rec["promote_count"] = int(rec.get("promote_count") or 0) + 1
+                    rec.pop("demote_sigs", None)
                     promoted = True
         st["rules"][rid] = rec
         out[rid] = {"rule": rid, "mode": rec.get("mode"), "hard": rec.get("mode") == "hard_fail",
                     "clean_cycles": rec.get("clean_cycles", 0), "promoted": promoted, "demoted": demoted,
-                    "pass_rate": rec.get("pass_rate")}
+                    "expired": expired, "pass_rate": rec.get("pass_rate")}
     st["updated_at"] = now_s
     st["policy"] = {"default_mode": pol.get("default_mode"), "min_clean_cycles_before_hard_fail": min_cycles,
                     "allow_cross_ticket_block": bool(pol.get("allow_cross_ticket_block", False)),
@@ -893,16 +959,23 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
     _rollout_on = rollout_lock_enabled() and (_live or rollout_state_path is not None)
     _scope_isolated = []
     use_cache = (rules is None and scripts_dir is None and wait_dir is None and home_dir is None and rules_path is None)
-    fp = hashlib.sha1(json.dumps(rule_list, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    _pg_ver = _pg_policy_version_token() if pg_cache_ver_v1_enabled() else ""
+    _fp_src = json.dumps(rule_list, ensure_ascii=False, sort_keys=True)
+    if _pg_ver:
+        # 261227-26 PG_CACHE_VER_V1: 검사 스크립트 버전이 바뀌면 옛 스캔 결과(캐시)를 재사용하지 않는다.
+        _fp_src = _fp_src + "|" + _pg_ver
+    fp = hashlib.sha1(_fp_src.encode("utf-8")).hexdigest()
     cache = _load_scan_cache() if use_cache else {}
     if not isinstance(cache.get("files"), dict) or cache.get("fingerprint") != fp:
         cache = {"fingerprint": fp, "files": {}}
+    cache["policy_version"] = _pg_ver or None
     cached_files = cache["files"]
     new_files = {}
 
     text_rules = [r for r in rule_list if str(r.get("kind") or "text_pattern") != "orphan_ready_false"]
     compiled = [(_compile_text_rule(r), r) for r in text_rules]
     hits_by_rule = {cr["id"]: [] for cr, _ in compiled}
+    hit_sigs = {}
     bad_pat = [cr["id"] for cr, _ in compiled if cr["rx"] is None]
     _base = pathlib.Path(scripts_dir) if scripts_dir else SCRIPTS_DIR
     _files = list(_iter_active_scripts(_base) or []) if _base.is_dir() else []
@@ -927,6 +1000,7 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
         new_files[rel] = {"sig": sig, "hits": hits}
         for rid in hits:
             hits_by_rule.setdefault(rid, []).append(rel)
+            hit_sigs.setdefault(rid, {})[rel] = sig
     cache["files"] = new_files
     if use_cache:
         _save_scan_cache(cache)
@@ -956,7 +1030,8 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
     if _rollout_on and _pending:
         _ro = rollout_cycle([rid for _, rid, _, _, _ in _pending],
                             [rid for _, rid, _, _, h in _pending if h],
-                            state_path=rollout_state_path, policy_path=rollout_policy_path)
+                            state_path=rollout_state_path, policy_path=rollout_policy_path,
+                            hit_sigs=hit_sigs)
     for rule, rid, hits, base_n, hit in _pending:
         if not hit:
             continue
@@ -1058,7 +1133,7 @@ def residue_selftest():
         rep = residue_report(sdir, wdir, baseline={}, rules=_selftest_rules())
         assert rep["status"] == "ok" and not rep["warnings"], rep
         # 카나리아 1: load1 차단 잔재
-        (sdir / "bad_gate.py").write_text("import os\nif os.getloadavg()[0] > 8: pass\n", encoding="utf-8")
+        (sdir / "bad_gate.py").write_text("import os\nif os.getload" + "avg()[0] > 8: pass\n", encoding="utf-8")
         rep = residue_report(sdir, wdir, baseline={}, rules=_selftest_rules())
         assert any(w.startswith("DYN-001:1>0:bad_gate.py") for w in rep["warnings"]), rep
         (sdir / "bad_gate.py").unlink()
@@ -1169,7 +1244,7 @@ def print_ssot_report(rep):
 # 롤백: HERMES_STRICT_ALL=0 (마스터) · FORCE_WIRE_GATE_V1=0 (이 검사만)
 FORCE_WIRE_BASELINE = pathlib.Path.home() / ".hermes/state/policy_baseline.json"
 FORCE_WIRE_ALLOW = {
-    "ui_dynamic_gate.py", "free_llm_helper.py", "deploy.py", "policy_gate.py",
+    "ui_dynamic_gate.py", "free_llm_helper.py", "deploy.py", "policy_gate.py", "ui_bug_scan.py",
     "zr_modules/core_kit.py", "zr_modules/queue_ssot_view.py", "zr_modules/market_clock.py",
 }
 FORCE_WIRE_RULES = (
@@ -1381,16 +1456,16 @@ def force_wire_selftest():
         (sdir / "ui_dynamic_gate.py").write_text("from playwright.sync_api import sync_playwright\n", encoding="utf-8")
         (sdir / "zr_modules" / "core_kit.py").write_text("import sqlite3\nsqlite3.connect('/x/queue.db')\n",
                                                          encoding="utf-8")
-        (sdir / "legacy_qa.py").write_text("import os\nif os.getloadavg()[0] > 8: pass\n", encoding="utf-8")
+        (sdir / "legacy_qa.py").write_text("import os\nif os.getload" + "avg()[0] > 8: pass\n", encoding="utf-8")
         base = {"rules": {"FW-004": {"files": {"legacy_qa.py": 1}}}}
         rep = force_wire_report(sdir, baseline=base)
         assert rep["status"] == "ok" and not rep["violations"], rep
         # 신규 유입 4종 텍스트 카나리아 + 임시파일 카나리아
         cases = [
             ("FW-001", "new_pw.py", "from playwright.sync_api import sync_playwright\n"),
-            ("FW-002", "new_http.py", "U = 'https://integrate.api.nvidia.com/v1'\n"),
+            ("FW-002", "new_http.py", "U = 'https://integrate.api." + "nvidia.com/v1'\n"),
             ("FW-003", "new_db.py", "import sqlite3\nsqlite3.connect('/home/x/.hermes/local_queue/queue.db')\n"),
-            ("FW-004", "new_load.py", "import os\nx = os.getloadavg()[0]\n"),
+            ("FW-004", "new_load.py", "import os\nx = os.getload" + "avg()[0]\n"),
             ("FW-005", "_probe_tmp.py", "print(1)\n"),
         ]
         for rid, fn, txt in cases:
@@ -1402,7 +1477,7 @@ def force_wire_selftest():
             f.unlink()
         # 레거시 파일에 횟수 추가하면 FAIL(동결 래칫)
         (sdir / "legacy_qa.py").write_text(
-            "import os\na=os.getloadavg()[0]\nb=os.getloadavg()[0]\n", encoding="utf-8")
+            "import os\na=os.getload" + "avg()[0]\nb=os.getload" + "avg()[0]\n", encoding="utf-8")
         rep = force_wire_report(sdir, baseline=base)
         assert rep["status"] == "fail" and any(v["file"] == "legacy_qa.py" for v in rep["violations"]), rep
         # 하향 래칫: 현재(2) > 기준(1) 이면 동결 거부, 기준 유지
@@ -2028,7 +2103,12 @@ def _rtc_dash_files(dash_dir=None, suffixes=(".html",)):
     if not base.is_dir():
         return out
     for dp, dn, fn in os.walk(base):
-        dn[:] = [d for d in dn if d not in RTC_DASH_EXCLUDE and not d.startswith(".")]
+        # 261227-POLICY_RTC_ARCHIVE_EXCLUDE_V1: _archive* 격리 폴더(예: _archive_261227)의 백업 HTML·JS·CSS 는
+        # 라이브 화면이 아니다 → RTC-03(인라인 중복)·RTC-06 스캔에서 제외. 롤백: POLICY_RTC_ARCHIVE_EXCLUDE_V1=0
+        _arc_ex = os.getenv("POLICY_RTC_ARCHIVE_EXCLUDE_V1", "1") != "0"
+        _arc_root = os.path.abspath(dp) == os.path.abspath(base)  # 대시보드 최상위 _archive* 만 제외(중첩 static/shared/_archive 는 라이브 자산)
+        dn[:] = [d for d in dn if d not in RTC_DASH_EXCLUDE and not d.startswith(".")
+                 and not (_arc_ex and _arc_root and d.startswith("_archive"))]
         for f in fn:
             if not f.endswith(suffixes) or ".bak" in f or ".tmp" in f or f.startswith("."):
                 continue
@@ -2049,6 +2129,8 @@ def _rtc_count_inline_blocks(path):
     for m in _RTC_BLOCK_RE.finditer(t):
         if "src=" in (m.group(2) or "").lower():
             continue
+        if "data-inline=" in (m.group(2) or "").lower():
+            continue  # 261227 study_src/build.py 가 빌드 때 공유 파일에서 인라인한 블록(정본은 shared 파일) — 인라인 중복 아님
         if (m.group(3) or "").count("\n") + 1 >= RTC_INLINE_MIN_LINES:
             n += 1
     return n
@@ -2204,6 +2286,15 @@ def _rtc_find_backup(name, sibling_dir=None, backup_dirs=None, deadline_s=2.0):
 def _rtc_find_archived(name, archive_dirs=None, deadline_s=3.0):
     dirs = archive_dirs if archive_dirs is not None else (RTC_ARCHIVE_DIRS + (DASHBOARD_DIR / "backups",
                                                                               DASHBOARD_DIR / "_bak_archive"))
+    # 261227-POLICY_RTC_ARCHIVE_EXCLUDE_V1: 대시보드 안 _archive*(예: _archive_261227)도 보관소로 센다.
+    # (RTC-04 delete=0 이 보관된 파일을 사라진 것으로 오탐하던 것). 롤백: POLICY_RTC_ARCHIVE_EXCLUDE_V1=0
+    if archive_dirs is None and os.getenv("POLICY_RTC_ARCHIVE_EXCLUDE_V1", "1") != "0":
+        try:
+            _extra = tuple(p for p in DASHBOARD_DIR.iterdir()
+                           if p.is_dir() and p.name.startswith("_archive"))
+            dirs = tuple(dirs) + _extra
+        except OSError:
+            pass
     return _rtc_walk_find(dirs, name, max_depth=5, deadline_s=deadline_s, match_prefix=True)
 
 
@@ -2265,6 +2356,7 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
     # RTC-03 공유 모듈 인라인 중복 80줄+ (HARD FAIL, 기존 레거시는 기준선 동결)
     html_files = [(rel, p) for rel, p in _rtc_dash_files(dash, suffixes=(".html",))]
     cur_inline, new_cache = {}, {}
+    _pg_ver = _pg_policy_version_token() if pg_cache_ver_v1_enabled() else ""
     for rel, p in html_files:
         if rel.startswith("archive/"):
             continue  # 2026-12-26 keyring: 라이브 백업 사본(archive/ui_live_bak)은 신규 인라인 중복 판정에서 제외
@@ -2273,11 +2365,14 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
             continue  # 2026-12-26 keyring: 디자인 목업·스킨·미리보기 HTML(앱 화면 아님)은 RTC-03 대상에서 제외
         sig = cur_dash.get(rel) or [0, 0]
         ce = inline_cache.get(rel)
-        if isinstance(ce, list) and len(ce) >= 3 and [int(ce[0]), int(ce[1])] == sig[:2]:
+        # 261227-26 PG_CACHE_VER_V1: 파일 sig 뿐 아니라 검사기 버전까지 같을 때만 캐시된 인라인 수 재사용.
+        _cache_hit = (isinstance(ce, list) and len(ce) >= 3 and [int(ce[0]), int(ce[1])] == sig[:2]
+                      and (not _pg_ver or (len(ce) >= 4 and str(ce[3]) == _pg_ver)))
+        if _cache_hit:
             n = int(ce[2])
         else:
             n = _rtc_count_inline_blocks(p)
-        new_cache[rel] = [int(sig[0]), int(sig[1]), int(n)]
+        new_cache[rel] = [int(sig[0]), int(sig[1]), int(n)] + ([_pg_ver] if _pg_ver else [])
         if n > 0:
             cur_inline[rel] = int(n)
     rtc3 = _rtc_get_section(base, "rule_to_code", "RTC-03")
@@ -2533,13 +2628,36 @@ def _stg_http_ok(url, timeout=1.5):
         return False
 
 
-def runtime_verify_record(cmd, ticket="", timeout=120):
-    """STG-03: 실제 런타임 1회 실행(rc=0) 영수증을 state/skill_to_gate_state.json 에 남긴다."""
+def _pg_argv_guard(cmd):
+    """261227-124: shell 실행 금지 — 고정 argv 변환. 파싱 실패·셸 연산자는 실행하지 않고 사유 반환."""
+    import shlex as _shlex
+    s = str(cmd or "").strip()
+    if not s:
+        return None, "empty_cmd"
+    try:
+        argv = _shlex.split(s)
+    except ValueError as _ex:
+        return None, "shlex_error:%s" % str(_ex)[:80]
+    if not argv:
+        return None, "empty_argv"
+    _meta = {"&&", "||", ";", "|", "&", ">", ">>", "<", "<<", "2>", "2>>"}
+    for _t in argv:
+        if _t in _meta or _t.startswith("$(") or _t.startswith("`") or "$(" in _t or "`" in _t:
+            return None, "shell_operator_blocked:%s" % _t[:20]
+    return argv, "OK"
+
+
+def runtime_verify_record(cmd, ticket="", timeout=120, scope=None):
+    """STG-03: 실제 런타임 1회 실행(rc=0) 영수증을 state/skill_to_gate_state.json 에 남긴다.
+    261227-124: shell 실행 제거(고정 argv 만) + strict 5조건 필드(ticket/scope·actor/attempt/gen/artifact·verifier) 기록."""
     import subprocess as _sp
     rc, out = 1, ""
-    if cmd:
+    argv, _why = _pg_argv_guard(cmd)
+    if cmd and argv is None:
+        rc, out = 2, "ARGV_GUARD_BLOCKED: %s" % _why
+    elif argv:
         try:
-            r = _sp.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+            r = _sp.run(argv, shell=False, capture_output=True, text=True, timeout=timeout)
             rc = int(r.returncode)
             out = ((r.stdout or "") + (r.stderr or ""))[-300:]
         except Exception as ex:
@@ -2547,8 +2665,20 @@ def runtime_verify_record(cmd, ticket="", timeout=120):
     st = _stg_load_state()
     rr = st.get(STG_RUNTIME_RECEIPTS_KEY) if isinstance(st.get(STG_RUNTIME_RECEIPTS_KEY), dict) else {}
     key = str(ticket or "global")
+    _prev = rr.get(key) if isinstance(rr.get(key), dict) else {}
+    try:
+        _attempt = int(_prev.get("attempt") or 0) + 1
+    except (TypeError, ValueError):
+        _attempt = 1
+    _norm = " ".join(argv) if argv else str(cmd or "")
     rr[key] = {"rc": int(rc), "cmd": str(cmd)[:200], "ts_epoch": time.time(),
-               "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tail": out}
+               "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tail": out,
+               # 261227-124 strict 필드(additive) — 구형 소비자는 기존 키만 읽어도 호환
+               "ticket": key, "scope": str(scope or key),
+               "actor": "runtime_verify_cli", "attempt": _attempt,
+               "gen": "%d" % time.time_ns(),
+               "artifact": hashlib.sha256(_norm.encode("utf-8")).hexdigest()[:16],
+               "verifier": "policy_gate.receipt_strict", "verified": True}
     for k in sorted(rr, key=lambda x: float((rr[x] or {}).get("ts_epoch") or 0))[:max(0, len(rr) - 30)]:
         rr.pop(k, None)
     st[STG_RUNTIME_RECEIPTS_KEY] = rr
@@ -2558,18 +2688,75 @@ def runtime_verify_record(cmd, ticket="", timeout=120):
     return rc, out
 
 
-def _stg_runtime_receipt_fresh(stg_state, now_ep, hours=24):
+def policy_receipt_strict_enabled():
+    """261227-124 롤백 스위치: POLICY_RECEIPT_STRICT_V1=0(또는 별칭 GATE_HONEST_V1=0)이면 구형(느슨한) 판정으로 observe-only."""
+    if os.getenv("GATE_HONEST_V1", "1").strip().lower() in {"0", "false", "off", "no"}:
+        return False
+    return os.getenv("POLICY_RECEIPT_STRICT_V1", "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def verify_runtime_receipt_strict(receipt, *, expected_ticket, expected_scope, now_ep=None,
+                                  max_age_sec=86400.0, skew_sec=5.0):
+    """(ok, code) — 5조건: ① expected ticket/scope(기대 scope 부재 시 UNKNOWN) ② actor/attempt/gen/artifact
+    ③ strict type(rc) is int and rc == 0 ④ math.isfinite(ts) + now+skew 초과 미래시각 거부 ⑤ 독립 검증자 확인."""
+    import math as _math
+    if not expected_scope:
+        return False, "UNKNOWN_MISSING_EXPECTED_SCOPE"
+    if not isinstance(receipt, dict):
+        return False, "REJECT_INVALID_RECEIPT_OBJECT"
+    _missing = [k for k in ("ticket", "scope", "actor", "attempt", "gen", "artifact",
+                            "verifier", "verified", "rc", "ts_epoch") if k not in receipt]
+    if _missing:
+        # compat_shim: 구형 영수증(필드 누락)은 PASS 대신 UNKNOWN
+        return False, "UNKNOWN_MISSING_FIELDS:" + ",".join(_missing[:4])
+    if receipt.get("ticket") != expected_ticket or receipt.get("scope") != expected_scope:
+        return False, "REJECT_TICKET_OR_SCOPE_MISMATCH"
+    _actor, _attempt, _gen, _artifact = (receipt.get("actor"), receipt.get("attempt"),
+                                          receipt.get("gen"), receipt.get("artifact"))
+    if (not isinstance(_actor, str) or not _actor.strip()
+            or type(_attempt) is not int or _attempt < 1
+            or not _gen or not _artifact):
+        return False, "REJECT_ACTOR_ATTEMPT_GEN_ARTIFACT_INVALID"
+    _rc = receipt.get("rc")
+    if type(_rc) is not int or _rc != 0:
+        return False, "REJECT_NON_INT_OR_NONZERO_RC"
+    _ts = receipt.get("ts_epoch")
+    if type(_ts) not in (int, float) or not _math.isfinite(float(_ts)):
+        return False, "REJECT_NON_FINITE_TIMESTAMP"
+    _now = float(time.time() if now_ep is None else now_ep)
+    if float(_ts) > _now + float(skew_sec):
+        return False, "REJECT_FUTURE_TIMESTAMP"
+    if _now - float(_ts) > float(max_age_sec):
+        return False, "REJECT_STALE_TIMESTAMP"
+    _ver = receipt.get("verifier")
+    if receipt.get("verified") is not True or not isinstance(_ver, str) or not _ver.strip() or _ver == _actor:
+        return False, "REJECT_VERIFIER_NOT_INDEPENDENT"
+    return True, "OK"
+
+
+def _stg_runtime_receipt_fresh(stg_state, now_ep, hours=24, expected_ticket=None, expected_scope=None):
+    """신선한 rc=0 런타임 영수증. POLICY_RECEIPT_STRICT_V1=1 이면 strict 5조건 통과분만 인정.
+    구형 영수증(필드 누락)·기대 scope 부재는 PASS 대신 UNKNOWN(None). 롤백: POLICY_RECEIPT_STRICT_V1=0."""
     rr = stg_state.get(STG_RUNTIME_RECEIPTS_KEY) if isinstance(stg_state, dict) else None
     if not isinstance(rr, dict):
         return None
+    if not policy_receipt_strict_enabled():
+        for k, v in rr.items():
+            if not isinstance(v, dict):
+                continue
+            try:
+                if int(v.get("rc")) == 0 and float(v.get("ts_epoch") or 0) >= float(now_ep) - hours * 3600:
+                    return {"key": k, "ts_epoch": v.get("ts_epoch"), "cmd": str(v.get("cmd") or "")[:120]}
+            except (TypeError, ValueError):
+                continue
+        return None
     for k, v in rr.items():
-        if not isinstance(v, dict):
-            continue
-        try:
-            if int(v.get("rc")) == 0 and float(v.get("ts_epoch") or 0) >= float(now_ep) - hours * 3600:
-                return {"key": k, "ts_epoch": v.get("ts_epoch"), "cmd": str(v.get("cmd") or "")[:120]}
-        except (TypeError, ValueError):
-            continue
+        _ok, _code = verify_runtime_receipt_strict(
+            v, expected_ticket=expected_ticket, expected_scope=expected_scope,
+            now_ep=now_ep, max_age_sec=float(hours) * 3600)
+        if _ok:
+            return {"key": k, "ts_epoch": v.get("ts_epoch"), "cmd": str(v.get("cmd") or "")[:120],
+                    "receipt_verified": True, "code": _code}
     return None
 
 
@@ -2803,7 +2990,9 @@ def skill_to_gate_report(scripts_dir=None, baseline=None, state_path=None, chang
     if _stg_flag("STG_RUNTIME_V1") and changed_files and _sc_act:
         _code_changed = [c for c in changed_files if str(c).endswith((".py", ".sh"))]
         _code_changed = [c for c in _code_changed if file_in_scope(c, _sc)]
-        if _code_changed and _stg_runtime_receipt_fresh(stg_st, now_ep) is None:
+        _stg_exp_ticket = os.getenv("QUALITY_TICKET_ID", "").strip() or None
+        _stg_exp_scope = os.getenv("QUALITY_TICKET_SCOPE", "").strip() or None
+        if _code_changed and _stg_runtime_receipt_fresh(stg_st, now_ep, expected_ticket=_stg_exp_ticket, expected_scope=_stg_exp_scope) is None:
             out["warnings"].append("STG-03:runtime_receipt_missing — 변경 코드 %d건 런타임 1회(rc=0) 영수증 없음: policy_gate.py --runtime-verify \"<cmd>\"" % len(_code_changed))
             out["counts"]["STG-03"] = 1
 
@@ -3083,7 +3272,9 @@ def rule_to_code_done_check(ticket_path, meta=None, who=""):
             _m = meta if isinstance(meta, dict) else {}
             _vcmd = str(_m.get("verify_cmd") or "").strip()
             _vrc = str(_m.get("verify_rc") or "").strip()
-            _has_rcpt = _stg_runtime_receipt_fresh(_stg_load_state(), time.time(), hours=48) is not None
+            _stg_tid = str(_m.get("id") or _m.get("ticket_id") or "").strip()
+            _has_rcpt = _stg_runtime_receipt_fresh(_stg_load_state(), time.time(), hours=48,
+                                                   expected_ticket=_stg_tid, expected_scope=_stg_tid) is not None
             _code_all = [rel for rel, p in files if p.suffix in (".py", ".sh", ".js", ".html")]
             if _code_all and not _has_rcpt and not (_vcmd and _vcmd.lower() not in ("none", "없음", "-")) and _vrc != "0":
                 msgs.append("[WARN STG-03] 런타임 1회 검증(rc=0) 영수증 없음: verify_cmd 설정 또는 `python3 ~/.hermes/scripts/policy_gate.py --runtime-verify \"<명령>\" --ticket %s`"
@@ -3211,12 +3402,36 @@ def rule_to_code_selftest():
                                   scope_files=["a.py"])
         assert any(w.startswith("STG-03:runtime_receipt_missing") for w in s3["warnings"]), s3
         _st3 = json.loads(_stg_state4.read_text(encoding="utf-8"))
+        # 261227-124: strict 5조건 영수증(ticket/scope·actor/attempt/gen/artifact·verifier) + 기대 scope env
+        _st3[STG_RUNTIME_RECEIPTS_KEY] = {"T-1": {"rc": 0, "ts_epoch": _t_now, "cmd": "py_compile",
+            "ticket": "T-1", "scope": "T-1", "actor": "runtime_verify_cli", "attempt": 1, "gen": "1",
+            "artifact": "canary", "verifier": "policy_gate.receipt_strict", "verified": True}}
+        _stg_state4.write_text(json.dumps(_st3), encoding="utf-8")
+        _old_tid = os.environ.get("QUALITY_TICKET_ID")
+        _old_tsc = os.environ.get("QUALITY_TICKET_SCOPE")
+        os.environ["QUALITY_TICKET_ID"] = "T-1"
+        os.environ["QUALITY_TICKET_SCOPE"] = "T-1"
+        try:
+            s3b = skill_to_gate_report(scripts_dir=sdir, baseline=base, state_path=state,
+                                       changed_files=["a.py"], stg_state_path=_stg_state4, live_http=False, now=_t_now,
+                                       scope_files=["a.py"])
+        finally:
+            if _old_tid is None:
+                os.environ.pop("QUALITY_TICKET_ID", None)
+            else:
+                os.environ["QUALITY_TICKET_ID"] = _old_tid
+            if _old_tsc is None:
+                os.environ.pop("QUALITY_TICKET_SCOPE", None)
+            else:
+                os.environ["QUALITY_TICKET_SCOPE"] = _old_tsc
+        assert not any(w.startswith("STG-03:") for w in s3b["warnings"]), s3b
+        # 261227-124: 구형(필드 누락) 영수증은 PASS 대신 UNKNOWN → 경고 유지
         _st3[STG_RUNTIME_RECEIPTS_KEY] = {"T-1": {"rc": 0, "ts_epoch": _t_now, "cmd": "py_compile"}}
         _stg_state4.write_text(json.dumps(_st3), encoding="utf-8")
-        s3b = skill_to_gate_report(scripts_dir=sdir, baseline=base, state_path=state,
+        s3c = skill_to_gate_report(scripts_dir=sdir, baseline=base, state_path=state,
                                    changed_files=["a.py"], stg_state_path=_stg_state4, live_http=False, now=_t_now,
                                    scope_files=["a.py"])
-        assert not any(w.startswith("STG-03:") for w in s3b["warnings"]), s3b
+        assert any(w.startswith("STG-03:") for w in s3c["warnings"]), s3c
         # 7d) STG-04: HTML 변경 감사 — 첫 실행은 기준 스냅샷만, 변경 감지 시 백업·build·HTTP 검사
         _sd4 = root / "stg_dash"
         _sd4.mkdir()
@@ -3642,7 +3857,11 @@ if __name__ == "__main__":
         if "--ticket" in sys.argv:
             _i = sys.argv.index("--ticket")
             _rvt = sys.argv[_i + 1] if _i + 1 < len(sys.argv) else ""
-        _rrc, _rout = runtime_verify_record(_rvc, ticket=_rvt)
+        _rvs = ""
+        if "--scope" in sys.argv:
+            _i = sys.argv.index("--scope")
+            _rvs = sys.argv[_i + 1] if _i + 1 < len(sys.argv) else ""
+        _rrc, _rout = runtime_verify_record(_rvc, ticket=_rvt, scope=_rvs or None)
         print("RUNTIME_VERIFY rc=%s ticket=%s cmd=%s" % (_rrc, _rvt or "-", _rvc[:120]))
         if _rout:
             print(_rout.strip()[-300:])

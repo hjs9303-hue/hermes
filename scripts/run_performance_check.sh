@@ -1,2 +1,1 @@
-#!/bin/bash
-exec /home/fred9303/.hermes/hermes-agent/.venv/bin/python /home/fred9303/.hermes/profiles/jiwoo_investing_bot/scripts/performance_tracker.py "$@"
+_archive/2026-12/L4_SLIM_261227/run_performance_check.sh

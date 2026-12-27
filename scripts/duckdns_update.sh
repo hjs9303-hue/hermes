@@ -1,3 +1,1 @@
-#!/bin/bash
-source ~/.hermes/secrets/duckdns.env
-curl -fsS -m 8 "https://www.duckdns.org/update?domains=musewave&token=$DuckDNS_Token&ip=" >/dev/null 2>&1
+_archive/2026-12/L4_SLIM_261227/duckdns_update.sh

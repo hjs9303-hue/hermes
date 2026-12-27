@@ -25,6 +25,37 @@
       </details>
     </section>
 
+    <section id="home-pulse-card" aria-label="0토큰 레시피 · 오늘 수집 맥박" data-load="loading">
+      <div class="hp-head">
+        <span class="hp-title">⚡ 0토큰 레시피 · 오늘 수집 맥박</span>
+        <span class="hp-total" id="hp-total">불러오는 중…</span>
+      </div>
+      <div class="hp-hero">
+        <div class="hp-hero-txt">
+          <span class="hp-k">레시피 실사용</span>
+          <span class="hp-sub" id="hp-recipe-sub">검증을 통과해 실제로 쓰인 레시피</span>
+        </div>
+        <span class="hp-hero-v"><b id="hp-recipe">–</b><small>건</small></span>
+      </div>
+      <div class="hp-grid">
+        <div class="hp-tile">
+          <span class="hp-k">네이버 카페</span>
+          <span class="hp-v"><b id="hp-naver">–</b><small>건</small></span>
+          <span class="hp-sub" id="hp-naver-sub">오늘 수집</span>
+        </div>
+        <div class="hp-tile">
+          <span class="hp-k">뉴스</span>
+          <span class="hp-v"><b id="hp-news">–</b><small>건</small></span>
+          <span class="hp-sub" id="hp-news-sub">오늘 수집</span>
+        </div>
+        <div class="hp-tile">
+          <span class="hp-k">유튜브</span>
+          <span class="hp-v"><b id="hp-yt">–</b><small>편</small></span>
+          <span class="hp-sub" id="hp-yt-sub">새 영상</span>
+        </div>
+      </div>
+    </section>
+
     <div class="intro home-hero">
         <div>
             <h1 id="home-title">오늘 한눈에</h1><a id="nav-kg-chip" href="/knowledge_graph.html" style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;border:1px solid var(--cc-line,#d6d3d1);background:var(--cc-soft,#fafaf9);color:var(--cc-ink,#44403c);font-size:11px;font-weight:700;text-decoration:none;margin-left:6px;">🧩 부품맵</a><a id="nav-spoon-chip" href="/ai_spoonfeed" style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;border:1px solid var(--cc-line,#d6d3d1);background:var(--cc-soft,#fafaf9);color:var(--cc-ink,#44403c);font-size:11px;font-weight:700;text-decoration:none;margin-left:6px;">🥄 AI 떠먹여</a>

@@ -10,7 +10,7 @@
   - INVEST_COCKPIT_V1=0 이면 즉시 OFF: 아무것도 쓰지 않고 disabled 로 끝난다.
   - 입력이 없거나 비면 기존 스냅샷을 덮지 않는다(성공 위장 금지).
   - 쓰기는 임시파일 → os.replace 원자 교체. 실패하면 옛 파일 그대로 남는다.
-  - /proc/loadavg 1분 부하가 INVEST_COCKPIT_LOAD_MAX(기본 12) 이상이면 건너뛴다.
+  - load_gate 정본(load5) 부하가 INVEST_COCKPIT_LOAD_MAX(기본 12) 이상이면 건너뛴다.
   - 실패는 exit code 1 + stderr 로 또렷이 알린다(조용한 성공 위장 없음).
 
 사용
@@ -30,6 +30,11 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
+try:  # 261227 INVEST_DECIMAL_GUARD_V1 — 가격·등락률 반올림 Decimal 가드레일
+    import quant_zero_math as _qzm
+except Exception:  # pragma: no cover
+    _qzm = None
+
 HOME = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
 DASH = HOME / "services" / "runtime" / "dashboard"
 DATA = DASH / "data"
@@ -43,10 +48,14 @@ STALE_WARN_DAYS = int(os.environ.get("INVEST_COCKPIT_STALE_DAYS") or 5)
 
 
 def q(v, nd=2):
-    """Decimal 반올림 — 부동소수 잔차를 남기지 않는다."""
+    """Decimal 반올림 — 부동소수 잔차를 남기지 않는다.
+    261227 INVEST_DECIMAL_GUARD_V1: 가드레일이 켜져 있으면 quant_zero_math.round_half_up 경로로
+    같은 반올림을 한다(INVEST_DECIMAL_GUARD_V1=0 이면 기존 코드 그대로)."""
     if v is None:
         return None
     try:
+        if _qzm is not None and _qzm.guard_enabled():
+            return _qzm.round_half_up(v, nd)
         return float(Decimal(str(v)).quantize(Decimal(1).scaleb(-nd), rounding=ROUND_HALF_UP))
     except Exception:
         return None
@@ -54,7 +63,8 @@ def q(v, nd=2):
 
 def loadavg1():
     try:
-        return float(Path("/proc/loadavg").read_text().split()[1])  # 261224 GATEFIX: load5
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         return 0.0
 

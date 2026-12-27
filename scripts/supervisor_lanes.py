@@ -85,7 +85,11 @@ if len(_waiting_now)<25:
         dst=os.path.join(Q,"대기",os.path.basename(p))
         if not os.path.exists(dst):
             open(dst,"w",encoding="utf-8").write(t); os.remove(p); promoted.append(os.path.basename(p))
-load=os.getloadavg()[1]  # 261224 GATEFIX: load5
+try:
+    import load_gate as _lg_sl
+    load = float(_lg_sl.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
+except Exception:
+    load = 0.0
 try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
     import load_thresholds as _LT_RELIC
 except Exception:
@@ -399,6 +403,8 @@ for sf in glob.glob(os.path.expanduser("~/.hermes/worker_status/*.json")):
         except Exception: pass
     try: st=json.load(open(sf,encoding="utf-8"))
     except Exception: continue
+    # 261227-300: design_only(읽기 전용 점검봇) 역할은 자동 배정 풀에서 제외 (gemini_agent 오배정)
+    if str(st.get("role") or "").strip().lower() == "design_only": continue
     # 261223: manual_only, cooldown/quiet, 미래 cooldown_until_ts 는 자동 배정 후보에서 제외
     _mo=st.get("manual_only")
     if _mo is True or str(_mo or "").strip().lower() in ("true","1","yes"): continue
@@ -408,7 +414,13 @@ for sf in glob.glob(os.path.expanduser("~/.hermes/worker_status/*.json")):
         _cd_ts=0.0
     if _cd_ts>time.time(): continue
     s=str(st.get("status","")).strip()
-    if s.lower() in ("resting","human","휴먼","쉬는 중","cooldown","quiet"): continue
+    # 261227 LIMIT_WAIT_ASSIGN_BLOCK_V1: 한도 대기(limit_waiting 등)는 빈 담당자가 아니다.
+    # 실측: 22:22 lane_plan idle에 gemini_auto·gemini_auto_2(limit_waiting)가 들어가 티켓 확정 배정됨.
+    # prework_supply·work_core의 제외 집합과 맞춘다. 롤백: LIMIT_WAIT_ASSIGN_BLOCK_V1=0
+    _blocked_status={"resting","human","휴먼","쉬는 중","cooldown","quiet"}
+    if os.environ.get("LIMIT_WAIT_ASSIGN_BLOCK_V1","1")!="0":
+        _blocked_status|={"limit_waiting","near_limit","limit","sleeping","dormant","offline","blocked","error","한도","한도 대기"}
+    if s.lower() in _blocked_status: continue
     # 빈손 판정: 들고 있는 티켓이 없고 최근 2시간 안에 활동한 담당자
     if time.time()-os.path.getmtime(sf)>7200: continue
     if w in ("pickle","pickle_2","muse","muse_2","gemini_agent"):  # 261219-477: 퇴역 muse_3 제외
@@ -582,6 +594,31 @@ def _recent_activity_after_claim(p):
                 return "최근 비자동 진행 기록"
     return ""
 
+def _confirm_lease_fields(t, w):
+    """261227 P0 UNBLOCK-3746: 확정 배정 티켓 머리말에 공식 claim(qb_claim)과 같은 형식의
+    lease_token(who:pid:hex) · lease_epoch 를 박는다 — DIRECT_DONE_MATCH 가 영수증 토큰을 대조할 수 있게.
+    롤백: SUPERVISOR_LEASE_TOKEN_V1=0 → 빈 튜플(기존 동작)."""
+    if os.getenv("SUPERVISOR_LEASE_TOKEN_V1", "1").strip() == "0":
+        return ()
+    import secrets as _secrets
+    _tok = "%s:%s:%s" % (w, os.getpid(), _secrets.token_hex(6))
+    _cur = 0
+    _m = re.search(r'(?m)^lease_epoch:\s*"?(\d+)', t or "")
+    if _m:
+        try:
+            _cur = int(_m.group(1))
+        except ValueError:
+            _cur = 0
+    _nxt = _cur + 1
+    try:
+        from zr_modules.queue_lock_safety import next_lease_epoch as _next_epoch
+        _v = _next_epoch({"lease_epoch": _cur})
+        if isinstance(_v, int) and _v > 0:
+            _nxt = _v
+    except Exception:
+        pass
+    return (("lease_token", _tok), ("lease_epoch", str(_nxt)))
+
 # 확정 배정: 빈 담당자에게 배정된 티켓은 알림이 아니라 진행중 폴더로 직접 옮긴다
 _confirmed=[]
 _active_now=_active_file_targets()
@@ -636,7 +673,9 @@ for x in plan:
             # 다른 에이전트가 만든 티켓(claimed_by 줄 자체가 없음)이 진행중 폴더로 옮겨진 뒤에도
             # claimed_by/claimed_at 이 비어 있었다 → 일꾼은 '안 잡힌 티켓'으로 보고,
             # 회수기는 최근 선점 유예(claimed_at)를 못 읽어 30분 만에 되돌리는 핑퐁이 났다.
-            for _k,_v in (("status","진행중"),("claimed_by",w),("claimed_at",_now)):
+            _lease=time.strftime('%Y-%m-%dT%H:%M:%S+09:00',time.localtime(time.time()+1800))  # 261227 LEASE_STAMP_ON_CLAIM_V1
+            _lease_fields=_confirm_lease_fields(t,w)  # 261227 UNBLOCK-3746: lease_token·lease_epoch
+            for _k,_v in (("status","진행중"),("claimed_by",w),("claimed_at",_now),("leased_by",w),("lease_until",_lease))+_lease_fields:
                 if re.search(r'(?m)^%s:'%_k,t):
                     t=re.sub(r'(?m)^%s:.*$'%_k,'%s: "%s"'%(_k,_v),t,count=1)
                 else:

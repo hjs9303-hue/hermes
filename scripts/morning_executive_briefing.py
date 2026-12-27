@@ -17,7 +17,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "/home/fred9303/.hermes"))
@@ -267,15 +266,14 @@ def record_event(path: Path | None, day: str, sent: bool) -> None:
                     " + NAS 04_에이전트_협업/03_보고서_리서치/브리핑 저장"),
         "files": [rel] if rel else [],
     }
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 queue_board_notify.post_event 경유
     try:
-        req = urllib.request.Request(
-            BRIDGE_EVENTS_URL,
-            data=json.dumps(payload, ensure_ascii=False).encode(),
-            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-            method="POST")
-        with urllib.request.urlopen(req, timeout=5) as f:
-            f.read(200)
-        logger.info("/events 기록 완료")
+        from queue_board_notify import post_event as _canonical_post_event
+        _out = _canonical_post_event(payload, quiet=True)
+        if _out is None:
+            logger.warning("/events 기록 실패(무시): post_event returned None")
+        else:
+            logger.info("/events 기록 완료")
     except Exception as e:
         logger.warning("/events 기록 실패(무시): %s", e)
 

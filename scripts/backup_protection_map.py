@@ -118,6 +118,14 @@ SPEC = {
 }
 RESTORE_MAX_AGE = timedelta(days=100)   # 분기 1회 기준(조금 여유)
 
+# 261227-28 BACKUP_RESTORE_SPLIT_V1: '저장 성공(backup_ok)'과 '실제 복구 검증(restore_verified)'을
+# 필드로 분리한다. 저장만 된 백업을 완료로 읽지 않게 함. 롤백: BACKUP_RESTORE_SPLIT_V1=0 (옛 출력 그대로)
+_SPLIT_ENV = "BACKUP_RESTORE_SPLIT_V1"
+
+
+def split_v1():
+    return str(os.environ.get(_SPLIT_ENV, "1")).strip() != "0"
+
 
 def sh(args, timeout=25):
     try:
@@ -182,6 +190,44 @@ def comment_skip(_unit):
     return False
 
 
+
+def hub_success_ts(unit):
+    """timer_hub_27 이 직접 실행해 systemd 실행 기록이 남지 않는 백업의 마지막 '성공' 시각.
+    파일 mtime 이 아니라 실행 결과 내용(rc=0 · DONE)을 읽어 성공한 실행만 센다."""
+    if unit == "hermes-4tb-backup":
+        p = os.path.join(HOME, ".hermes", "state", "hermes_4tb_backup.last")
+        try:
+            kv = dict(line.strip().split("=", 1) for line in open(p, encoding="utf-8") if "=" in line)
+        except OSError:
+            return None
+        if kv.get("rc", "").strip() != "0":
+            return None
+        return parse_ts(kv.get("finished", "").replace("T", " "))
+    if unit == "restic-backup-share":
+        for p in (os.path.join(HOME, ".hermes", "logs", "restic_backup_share.log"),
+                  os.path.join(HOME, ".hermes", "logs", "restic_backup_share.log.1")):
+            try:
+                text = open(p, encoding="utf-8", errors="ignore").read()
+            except OSError:
+                continue
+            lines = [ln for ln in text.splitlines() if ln.strip()]
+            if not lines:
+                continue  # 로그 회전 직후 아직 오늘 실행 전 → 어제 로그(.1)를 본다
+            done_at = None
+            for i, ln in enumerate(lines):
+                if ln.rstrip().endswith(" DONE"):
+                    done_at = i
+            if done_at is None or any(("SKIP" in ln or " FAIL" in ln) for ln in lines[done_at + 1:]):
+                return None
+            m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", lines[done_at])
+            if not m:
+                return None
+            try:
+                return datetime.fromisoformat(m.group(1)).astimezone()
+            except ValueError:
+                return None
+    return None
+
 def latest_artifact_ts(pattern):
     if not pattern:
         return None
@@ -200,7 +246,12 @@ def build():
         info = unit_info(unit)
         last = parse_ts(info["last_exit"])
         result_label = info["result"]
-        if (result_label == "exec-condition" or last is None) and spec.get("latest_glob"):
+        if last is None:
+            st_ts = hub_success_ts(unit)
+            if st_ts is not None:
+                last = st_ts
+                result_label = f"{result_label}(산출물 확인)"
+        if (result_label == "exec-condition" or last is None) and spec.get("latest_glob") and os.environ.get("BPM_RESTIC_LOG_V1", "1") != "0":
             art_ts = latest_artifact_ts(spec["latest_glob"])
             if art_ts is not None:
                 last = art_ts
@@ -227,7 +278,7 @@ def build():
             problems.append(f"{unit}: 복원 시험 실패({r.get('detail', '')[:60]})")
         elif restore_age and restore_age > RESTORE_MAX_AGE:
             problems.append(f"{unit}: 복원 시험 {restore_age.days}일 전(기준 100일)")
-        rows.append({
+        row = {
             "unit": unit, "protects": spec["protects"], "targets": spec["targets"],
             "dest": spec["dest"], "cadence": info["on_calendar"], "note": spec["note"],
             "owner": spec["owner"],
@@ -238,10 +289,31 @@ def build():
             "restore_method": (r or {}).get("method"),
             "restore_coverage": (r or {}).get("coverage"),
             "restore_detail": (r or {}).get("detail"),
-        })
-    return {"generated_at": now.isoformat(timespec="seconds"), "rows": rows,
-            "problems": problems, "ok": not problems,
-            "restore_max_age_days": RESTORE_MAX_AGE.days}
+        }
+        if split_v1():
+            # 저장 성공과 복구 검증을 이름 그대로 따로 둔다 — 저장만 된 백업은 '완료'가 아니다.
+            row["backup_ok"] = bool(ok_last)
+            row["restore_verified"] = bool(restore_ok)
+            row["verified_state"] = (
+                "verified" if (ok_last and restore_ok) else
+                "backup_only" if ok_last else
+                "restore_only" if restore_ok else "none")
+        rows.append(row)
+    out = {"generated_at": now.isoformat(timespec="seconds"), "rows": rows,
+           "problems": problems, "ok": not problems,
+           "restore_max_age_days": RESTORE_MAX_AGE.days}
+    if split_v1():
+        backup_only = [r["unit"] for r in rows if r.get("backup_ok") and not r.get("restore_verified")]
+        out["split_version"] = 1
+        out["backup_ok_count"] = sum(1 for r in rows if r.get("backup_ok"))
+        out["restore_verified_count"] = sum(1 for r in rows if r.get("restore_verified"))
+        out["total_count"] = len(rows)
+        out["backup_ok_all"] = bool(rows) and all(r.get("backup_ok") for r in rows)
+        out["restore_verified_all"] = bool(rows) and all(r.get("restore_verified") for r in rows)
+        out["backup_only_units"] = backup_only
+        out["completion_state"] = ("verified" if out["backup_ok_all"] and out["restore_verified_all"]
+                                   else "backup_only" if out["backup_ok_all"] and backup_only else "incomplete")
+    return out
 
 
 def md(data):
@@ -288,6 +360,11 @@ def md(data):
               "- 적는 곳: `~/.hermes/data/backup_gate_log.jsonl`",
               ""]
     lines += ["## 지금 상태", ""]
+    if data.get("split_version") == 1:
+        lines.append(f"- 저장 성공(backup_ok): {data['backup_ok_count']}/{data['total_count']} · "
+                     f"복구 검증(restore_verified): {data['restore_verified_count']}/{data['total_count']}")
+        if data.get("backup_only_units"):
+            lines.append("- 저장만 됐고 복구 검증이 없는 백업(완료 아님): " + ", ".join(data["backup_only_units"]))
     if data["ok"]:
         lines.append(f"✅ {len(data['rows'])}개 백업 모두 최근에 성공했고, 복원 시험도 100일 안에 통과했습니다.")
     else:
@@ -336,8 +413,9 @@ def main():
         print(f"보호 지도 갱신: {OUT_MD}")
         print(f"기계용: {OUT_JSON}")
         for r in data["rows"]:
+            _tag = "" if data.get("split_version") != 1 else (f" · {r.get('verified_state', '')}")
             print(f"  {'✅' if r['last_ok'] else '❌'} {r['unit']:24} 마지막 성공 {(r['last_success'] or '-')[:16]}"
-                  f" · 복원 {'✅' if r['restore_ok'] else '❌'}")
+                  f" · 복원 {'✅' if r['restore_ok'] else '❌'}{_tag}")
         if data["problems"]:
             print("손볼 것:")
             for p in data["problems"]:

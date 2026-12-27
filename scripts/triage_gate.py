@@ -58,17 +58,33 @@ IGNORE_KEYWORDS = [
 ]
 
 def _load_capability(query: str) -> dict:
-    """capability_router.py 호출 → 관련 스킬 점수."""
-    try:
-        cr = subprocess.run(
-            [sys.executable, str(SCRIPTS / "capability_router.py"), query],
-            capture_output=True, text=True, timeout=15,
-            env={**os.environ, "HERMES_PROFILE": PROFILE, "HERMES_HOME": str(HERMES_HOME)},
-        )
-        if cr.returncode == 0 and cr.stdout.strip():
-            return json.loads(cr.stdout)
-    except Exception:
-        import traceback; traceback.print_exc()
+    """261227 슬롯D: capability_router.py는 사라졌다 → 정본 skill_router.py(--json --match) 결과 count를 관련 스킬 점수로 읽는다."""
+    _env = {**os.environ, "HERMES_PROFILE": PROFILE, "HERMES_HOME": str(HERMES_HOME)}
+    sr = SCRIPTS / "skill_router.py"
+    if sr.exists():
+        try:
+            r = subprocess.run(
+                [sys.executable, str(sr), "--json", query],
+                capture_output=True, text=True, timeout=15, env=_env,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                d = json.loads(r.stdout)
+                n = d.get("count", d.get("matched", 0))
+                return {"matches": int(n or 0), "skills": [x.get("name") for x in (d.get("skills") or [])[:3]]}
+        except Exception:
+            pass
+    # 옛 라우터가 다시 생기면 그대로 쓴다
+    cr_path = SCRIPTS / "capability_router.py"
+    if cr_path.exists():
+        try:
+            cr = subprocess.run(
+                [sys.executable, str(cr_path), query],
+                capture_output=True, text=True, timeout=15, env=_env,
+            )
+            if cr.returncode == 0 and cr.stdout.strip():
+                return json.loads(cr.stdout)
+        except Exception:
+            pass
     return {}
 
 

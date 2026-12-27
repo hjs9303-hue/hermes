@@ -24,6 +24,7 @@
 별도 티켓으로 queue_board.py 에 넣는다. 이 스크립트는 그 판정 정본이다.
 """
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -65,7 +66,13 @@ def scan(root=ROOT):
     qb, qdb = _load_qb()
     root = pathlib.Path(root)
     per_file = defaultdict(lambda: {"holders": [], "waiters": []})
-    for folder, _status, holder, p in qdb.iter_tickets(root):
+    # 261228 HOT_REPARSE_678 ⑥: 이 scan 은 대기·진행중만 쓰는데 iter_tickets 가 완료 3,748장까지
+    #   정렬·stat 하던 것을 폴더 지정으로 건너뛴다. QB_LIST_HOT3_V1=0 이면 옛 순회로 롤백.
+    if os.environ.get("QB_LIST_HOT3_V1", "1").strip() != "0":
+        _it = qdb.iter_tickets(root, only_folders=("대기", "진행중"))
+    else:
+        _it = qdb.iter_tickets(root)
+    for folder, _status, holder, p in _it:
         if folder not in ("대기", "진행중"):
             continue
         meta, body = qb.parse(p)

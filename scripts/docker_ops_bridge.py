@@ -652,12 +652,13 @@ def sablier() -> dict:
 
 
 def _sablier_managed() -> list:
-    rc, so, _ = sh("docker ps -q | xargs -r docker inspect --format '{{.Name}}|{{json .Config.Labels}}'")
+    rc, so, _ = sh("docker ps -aq | xargs -r docker inspect --format '{{.Name}}|{{.State.Status}}|{{json .Config.Labels}}'")
     managed = []
     for line in so.splitlines():
-        if "|" not in line:
+        parts = line.split("|", 2)
+        if len(parts) < 3:
             continue
-        name, raw = line.split("|", 1)
+        name, state, raw = parts
         try:
             labels = json.loads(raw or "{}") or {}
         except Exception:  # noqa: BLE001
@@ -666,6 +667,7 @@ def _sablier_managed() -> list:
         if keys:
             managed.append({
                 "name": name.lstrip("/"),
+                "state": state,
                 "labels": {k: labels[k] for k in keys},
             })
     return managed
@@ -725,8 +727,11 @@ def system_metrics() -> dict:
         out["cpu_usage_pct"] = None
     out["cpu_cores"] = _cpu_cores()
     try:
-        l1, l5, l15 = os.getloadavg()
-        out["load1"], out["load5"], out["load15"] = round(l1, 2), round(l5, 2), round(l15, 2)
+        import load_gate as _lg_dob
+        _dg = _lg_dob.check(persist=False)
+        _raw_l1, _raw_l5, _raw_l15 = _lg_dob.raw_loads()
+        out["load1"], out["load5"], out["load15"] = round(_raw_l1, 2), round(float(_dg.get("load1") or _raw_l5), 2), round(_raw_l15, 2)
+        out["load_band"], out["load_blocked"] = _dg.get("band"), _dg.get("blocked")
     except Exception:  # noqa: BLE001
         out["load1"] = out["load5"] = out["load15"] = None
     try:

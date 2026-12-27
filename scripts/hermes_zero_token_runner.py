@@ -3,7 +3,7 @@
 반복 점검·반납·기록 칸·빈칸 세기·제안함 투입·보류 풀기를 한 경로로 돌린다.
 10분마다 실행되며, 30분 주기 작업은 상태 파일로 간격을 지킨다.
 """
-import argparse, fcntl, json, subprocess, sys, time
+import argparse, fcntl, json, os, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path.home()
@@ -55,6 +55,33 @@ def main():
     now = time.time()
     before = counts()
     results = []
+
+    # 261227 슬롯2: load_gate 단일 AIMD(동시 레인 상한·백오프)를 따른다. 롤백: ZERO_TOKEN_RUNNER_AIMD_V1=0
+    def _aimd_adm(persist=False):
+        if os.environ.get("ZERO_TOKEN_RUNNER_AIMD_V1", "1") == "0":
+            return None
+        try:
+            sd = str(SCRIPTS)
+            if sd not in sys.path:
+                sys.path.insert(0, sd)
+            import load_gate as _lg
+            # 261227 슬롯1: 무토큰 러너는 경량·Express 차선(light)으로 — heavy CPU 스로틀 우회.
+            # 롤백: GATE_NO_STALL_V1=0 → resolve_lane 이 heavy 를 돌려줘 기존 동작 그대로.
+            return _lg.admission(_lg.check(persist=persist, lane="light"))
+        except Exception:
+            return None
+
+    if not dry:
+        _adm = _aimd_adm(True)
+        if _adm is not None and (adm_b := (bool(_adm.get("blocked")) or float(_adm.get("backoff_s") or 0.0) > 0
+                                           or int(_adm.get("lane_cap") or 0) <= 0)):
+            line = (f"{time.strftime('%F %T')} aimd_backoff skip reason={_adm.get('reason')} "
+                    f"backoff={_adm.get('backoff_s')} cap={_adm.get('lane_cap')} free={_adm.get('free_lanes')}")
+            print(line)
+            with LOG.open("a") as f:
+                f.write(line + "\n")
+            return 0
+
     for name, script, period in JOBS:
         path = SCRIPTS / script
         if not path.exists():
@@ -63,6 +90,10 @@ def main():
             results.append(f"{name}:준비됨"); continue
         if now - state.get(script, 0) < period * 60 - 30:
             results.append(f"{name}:간격대기"); continue
+        if not dry:
+            _fresh = _aimd_adm(False)
+            if _fresh is not None and (bool(_fresh.get("blocked")) or float(_fresh.get("backoff_s") or 0.0) > 0):
+                results.append(f"{name}:aimd_backoff({_fresh.get('reason')})"); continue
         try:
             r = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=240)
             state[script] = now

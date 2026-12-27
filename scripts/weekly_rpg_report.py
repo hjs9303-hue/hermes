@@ -9,10 +9,8 @@ import os
 import sys
 import json
 import sqlite3
-import urllib.request
 import logging
 from datetime import datetime, date, timedelta, timezone
-from hermes_secrets import read_text as _hs_read_text  # 2026-12-13 피클4: 비밀 단일 입구
 
 logger = logging.getLogger("weekly_rpg_report")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -84,36 +82,20 @@ def generate_weekly_report_text(conn) -> str:
     return "\n".join(lines)
 
 def send_telegram_report(text: str) -> bool:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN_JIWOO_HERMES") or os.environ.get("TELEGRAM_BOT_TOKEN_JIWOO_INVESTING")
-    if not token:
-        # Load from tokens.yaml
-        token_path = None  # 2026-12-13 피클4: 아래에서 hermes_secrets 로 읽는다
-        if os.path.exists(token_path):
-            import yaml
-            with _hs_read_text("telegram/telegram_tokens.yaml").splitlines() or open("/dev/null") as f:
-                cfg = yaml.safe_load(f)
-                token = cfg.get("jiwoo_hermes_bot", {}).get("token") or cfg.get("jiwoo_investing_bot", {}).get("token")
-
-    if not token:
-        logger.warning("No Telegram token available to send report.")
-        return False
-
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({"chat_id": CHAT_ID, "text": text}).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-    
+    """텔레그램 발송은 공용 코어(telegram_sender)로만 한다."""
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode())
-            if data.get("ok"):
-                logger.info("Successfully sent weekly report to chat_id=%s", CHAT_ID)
-                return True
-            else:
-                logger.error("Telegram API error: %s", data)
-                return False
+        import sys as _sys
+        _hermes = os.path.expanduser("~/.hermes")
+        if _hermes not in _sys.path:
+            _sys.path.insert(0, _hermes)
+        from scripts.telegram_sender import send_message
+        send_message(text, chat_id=CHAT_ID)
+        logger.info("Successfully sent weekly report to chat_id=%s", CHAT_ID)
+        return True
     except Exception as e:
         logger.exception("Failed to send telegram message: %s", e)
         return False
+
 
 def main():
     conn = get_db_connection()

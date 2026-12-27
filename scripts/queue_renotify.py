@@ -24,28 +24,12 @@ import json
 import os
 import re
 import time
-import urllib.request
 from pathlib import Path
 
 QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 WAIT = QUEUE / "대기"
 STATE = Path(os.path.expanduser("~/.hermes/state/queue_renotify.json"))
 LOG = Path(os.path.expanduser("~/.hermes/logs/queue_renotify.log"))
-EVENTS_URL = os.environ.get("QUEUE_EVENTS_URL", "http://127.0.0.1:8090/events")
-def _load_bridge_token():
-    import os as _os
-    _v = _os.environ.get('PICKLE_BRIDGE_TOKEN')
-    if _v:
-        return _v
-    try:
-        with open(_os.path.expanduser('~/.hermes/.env'), encoding='utf-8') as _f:
-            for _l in _f:
-                if _l.startswith('PICKLE_BRIDGE_TOKEN='):
-                    return _l.split('=',1)[1].strip().strip(chr(34)).strip(chr(39))
-    except OSError as _io_exc:
-        print(f"[io_warn] {_io_exc}", file=sys.stderr)
-    return ''
-TOKEN = os.environ.get("QUEUE_TOKEN", _load_bridge_token())
 SOURCE = "queue_renotify"
 
 RENOTIFY_AFTER_MIN = 45
@@ -186,15 +170,19 @@ def load_ack_index():
 
 
 def post_event(ev):
-    body = json.dumps(ev, ensure_ascii=False).encode()
-    req = urllib.request.Request(EVENTS_URL, data=body,
-                                 headers={"Authorization": "Bearer " + TOKEN,
-                                          "Content-Type": "application/json"},
-                                 method="POST")
+    # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
+    # (재시도·Redis 폴백은 정본이 맡는다). 반환값은 기존 True/False 그대로.
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            r.read(200)
-        return True
+        import os as _os
+        import sys as _sys
+        _d = _os.path.dirname(_os.path.abspath(__file__))
+        if _d not in _sys.path:
+            _sys.path.insert(0, _d)
+        from queue_board_notify import post_event as _canonical_post_event
+        if _canonical_post_event(ev, quiet=True) is not None:
+            return True
+        log("event 실패: 정본 post_event 반환 None")
+        return False
     except Exception as exc:
         log("event 실패: %s" % exc)
         return False

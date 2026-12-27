@@ -43,13 +43,32 @@ TYP_PATH = OUT_DIR / "today_review.typ"
 MANIFEST_PATH = OUT_DIR / "today_review.json"
 
 # 무료 경로만: reasoning 모델이 토큰을 많이 쓰므로 max_tokens 를 넉넉히 준다.
-FREE_STEPS = [
+# 261228-ZERO-TOKEN-ALL-PICKLES: 주력 Cloudflare·NVIDIA 1순위(정본 roles.fast) + 예비 gemini.
+#   죽은 cerebras·groq·openrouter 는 기본 체인에서 뺀다(재호출 0건).
+#   1초 롤백: REVIEW_PACK_CFNV_V1=0 → 예전 5단계(FREE_STEPS_LEGACY) 그대로.
+FREE_STEPS_LEGACY = [
     ("cerebras", "gpt-oss-120b"),
     ("groq", "openai/gpt-oss-120b"),
     ("cerebras", "qwen-3.8-27b"),
     ("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
     ("gemini", "gemini-3.5-flash-lite"),
 ]
+FREE_STEPS = FREE_STEPS_LEGACY
+
+
+def _free_steps_now(helper):
+    """지금 쓸 무료 체인 — Cloudflare→NVIDIA→gemini. 실패 시 예전 단계."""
+    if os.environ.get("REVIEW_PACK_CFNV_V1", "1").strip() == "0":
+        return FREE_STEPS_LEGACY
+    try:
+        steps = helper._with_backup_steps(helper.router_primary_steps())
+        if steps:
+            return steps
+    except Exception:
+        pass
+    return [("cloudflare", "@cf/openai/gpt-oss-120b"),
+            ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+            ("gemini", "gemini-3.5-flash-lite")]
 
 
 def _now_kst() -> str:
@@ -312,7 +331,7 @@ def gen_explanation(helper, it: dict) -> dict:
     if helper is not None:
         try:
             text, meta = helper._chain_call(
-                FREE_STEPS,
+                _free_steps_now(helper),
                 [{"role": "user", "content": prompt[:1800]}],
                 1500,
                 False,

@@ -1,2 +1,1 @@
-#!/bin/bash
-exec /home/fred9303/.hermes/hermes-agent/.venv/bin/python /home/fred9303/.hermes/profiles/jiwoo_investing_bot/scripts/econ_alert.py "$@"
+_archive/2026-12/L4_SLIM_261227/run_econ_alert.sh

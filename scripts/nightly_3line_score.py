@@ -134,7 +134,9 @@ def main():
     yest_s = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
 
     counts = {k: count_dir(os.path.join(QROOT, k)) for k in ("대기", "진행중", "보류", "완료")}
-    load1, load5, load15 = os.getloadavg()
+    import load_gate as _lg_n3
+    load1, _l5raw, load15 = _lg_n3.raw_loads()
+    load5 = float(_lg_n3.check(persist=False).get("load1") or _l5raw)
     t_in, t_c, t_rate, y_in, y_c, y_rate = token_stats(today_s, yest_s)
 
     prev = {}

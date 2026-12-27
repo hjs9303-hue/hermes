@@ -147,7 +147,8 @@ def extract_text(path: pathlib.Path) -> tuple[str, str]:
 
 # ───────────────────────── 3줄 요약 ─────────────────────────
 def _local_3lines(text: str) -> str:
-    t = re.sub(r"\s+", " ", text or "").strip()
+    # C2_LOCAL_LINES_V1=0: 이전 공백 처리로 즉시 복귀.
+    t = re.sub(r"\s+", " ", text or "").strip() if os.getenv("C2_LOCAL_LINES_V1", "1") == "0" else re.sub(r"[^\S\n]+", " ", (text or "").replace("\r\n", "\n").replace("\r", "\n")).strip()
     if not t:
         return ""
     sents = re.split(r"(?<=[.!?。！？])\s+|\n+", t)

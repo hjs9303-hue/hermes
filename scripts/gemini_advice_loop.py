@@ -58,6 +58,77 @@ def enabled() -> bool:
     return os.environ.get("GEMINI_ADVICE_LOOP_V1", "1") != "0"
 
 
+# --- 261227 muse_4: 회신 뒤 배정·처분 폐루프 ---
+# verified 는 "회신 파일 검증"일 뿐 지시 실행이 아니다. 처분(적용/기각)까지
+# 추적해, 반영완료 이동으로 자동 마감하고 6시간 넘게 방치되면 총괄을 1회만 깨운다.
+DISPOSITION_OWNER = "pickle_2"
+DISPOSITION_ESCALATE_SEC = 6 * 3600
+DISPOSITION_BACKFILL_SEC = 24 * 3600
+
+
+def _parse_ts(s):
+    try:
+        return datetime.fromisoformat(str(s)).timestamp()
+    except Exception:
+        return None
+
+
+def _wake_disposition(rec):
+    msg = (
+        f"[제미나이 자문 처분 대기] {rec.get('ask_id')} 회신 검증 후 6시간 넘게 처분 기록이 없습니다. "
+        f"담당 {DISPOSITION_OWNER}: 실측 대조 후 적용/기각을 결정하고, 결정하면 회신 파일을 "
+        f"제미나이_함/반영완료 로 이동해 자동 마감하세요. 회신: {pathlib.Path(str(rec.get('reply_path') or '')).name}"
+    )
+    try:
+        r = subprocess.run(
+            ["/usr/bin/python3", str(TEAM_BUS_SCRIPT), "send", "#총괄", msg,
+             "--from", "gemini_agent", "--kind", "wake"],
+            capture_output=True, text=True, timeout=15)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _disposition_sweep(req_map, root_box, dry_run=False, wake_fn=None):
+    """verified 회신의 처분 상태를 갱신한다. 새 데몬/타이머 없이 기존 주기에 탄다."""
+    if os.environ.get("GEMINI_DISPOSITION_V1", "1") == "0":
+        return {"enabled": False}
+    done_dir = pathlib.Path(root_box) / "반영완료"
+    try:
+        done_names = {x.name for x in done_dir.iterdir()} if done_dir.is_dir() else set()
+    except OSError:
+        done_names = set()
+    now = time.time()
+    counts = {"pending": 0, "reflected": 0, "escalated": 0, "legacy_unchecked": 0}
+    for rec in req_map.values():
+        if not isinstance(rec, dict) or rec.get("status") != "verified":
+            continue
+        if not rec.get("disposition"):
+            vt = _parse_ts(rec.get("verified_at") or rec.get("updated_at"))
+            if vt is not None and now - vt <= DISPOSITION_BACKFILL_SEC:
+                rec["disposition"] = "pending"
+                rec["disposition_owner"] = DISPOSITION_OWNER
+                rec["disposition_since"] = rec.get("verified_at") or rec.get("updated_at")
+            else:
+                rec["disposition"] = "legacy_unchecked"
+        if rec.get("disposition") == "pending":
+            reply_name = pathlib.Path(str(rec.get("reply_path") or "")).name
+            if reply_name in done_names or str(rec.get("file") or "") in done_names:
+                rec["disposition"] = "reflected"
+                rec["disposition_at"] = _now()
+            else:
+                since = _parse_ts(rec.get("disposition_since"))
+                if (since is not None and now - since > DISPOSITION_ESCALATE_SEC
+                        and not rec.get("disposition_escalated_at") and not dry_run):
+                    if (wake_fn or _wake_disposition)(rec):
+                        rec["disposition_escalated_at"] = _now()
+                        counts["escalated"] += 1
+        key = rec.get("disposition")
+        if key in counts:
+            counts[key] += 1
+    return counts
+
+
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -547,6 +618,9 @@ def process_asks(
         bus_res = call_bus(meta, reply_path, dry_run)
         rec["status"] = "verified"
         rec["verified_at"] = _now()
+        rec["disposition"] = "pending"
+        rec["disposition_owner"] = DISPOSITION_OWNER
+        rec["disposition_since"] = rec["verified_at"]
         rec["bus_notified"] = bool(bus_res.get("ok"))
         rec["bus_result"] = bus_res
         rec["updated_at"] = _now()
@@ -559,6 +633,8 @@ def process_asks(
                 "bus_notified": rec["bus_notified"],
             }
         )
+
+    out["disposition"] = _disposition_sweep(req_map, root_box, dry_run=dry_run)
 
     if not dry_run:
         state["schema"] = SCHEMA_VERSION

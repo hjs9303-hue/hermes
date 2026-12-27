@@ -411,42 +411,175 @@ def format_hits(hits: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------- top10 미적용 알짜 리포트
-def _sh(cmd: str, timeout: int = 8) -> str:
+def _run_argv(argv, timeout: int = 8) -> dict:
+    """261227-127: 고정 argv 실행(shell=False). 실패·권한오류·타임아웃을 0/빈문자열로 뭉개지 않는다."""
     import subprocess
     try:
-        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
-    except Exception:
-        return ""
+        r = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, shell=False)
+    except FileNotFoundError:
+        return {"ok": False, "status": "UNKNOWN_BINARY_MISSING", "rc": None, "stdout": ""}
+    except PermissionError:
+        return {"ok": False, "status": "PERMISSION_UNKNOWN", "rc": None, "stdout": ""}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "status": "TIMEOUT_UNKNOWN", "rc": 124, "stdout": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "status": "UNKNOWN_" + type(exc).__name__, "rc": None, "stdout": ""}
+    _out = (r.stdout or "").strip()
+    _err = r.stderr or ""
+    _low = _err.lower()
+    if r.returncode != 0 and ("permission" in _low or "access denied" in _low or "not permitted" in _low or "권한" in _err):
+        return {"ok": False, "status": "PERMISSION_UNKNOWN", "rc": int(r.returncode), "stdout": _out}
+    return {"ok": r.returncode == 0, "status": "OK" if r.returncode == 0 else "RC_%d" % int(r.returncode),
+            "rc": int(r.returncode), "stdout": _out}
+
+
+def _fresh_json(path: pathlib.Path, max_age_h: float = 2.0):
+    """신선한 기존 정본 JSON(system_health 등)을 우선 참조한다. 오래됐거나 깨졌으면 None."""
+    try:
+        d = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        ts = d.get("ts_epoch")
+        if ts is None:
+            ts = pathlib.Path(path).stat().st_mtime
+        if time.time() - float(ts) <= float(max_age_h) * 3600:
+            return d
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _http_status(url: str, timeout: float = 4.0) -> dict:
+    """고정 URL GET(shell 없음) — 상태코드만 돌려준다."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return {"ok": True, "status": "OK", "code": int(getattr(r, "status", 0) or 0)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "status": "UNKNOWN_" + type(exc).__name__, "code": None}
+
+
+def _grep_py_any(dirs, tokens, exclude_name: str = "advice_recycle.py") -> list:
+    """shell grep 대체 — 지정 폴더의 *.py 에서 토큰 포함 파일을 찾는다(순수 파이썬)."""
+    hits = []
+    for d in dirs:
+        d = pathlib.Path(d)
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob("*.py")):
+            if p.name == exclude_name:
+                continue
+            try:
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if any(t in txt for t in tokens):
+                hits.append(str(p))
+                break
+    return hits
 
 
 def _probe_state() -> dict:
-    """현재 N100 실측 — top10 이 '아직 미적용'인지 대조하는 근거."""
-    st: dict = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    """현재 N100 실측 — top10 이 '아직 미적용'인지 대조하는 근거.
+
+    261227-127: shell 실행 7개 조회 제거(고정 argv/Path) · 실패를 0/False 로 뭉개지 않고
+    unknown_diagnostics 에 항목별 status(PERMISSION_UNKNOWN 등)로 분리 · 신선한 정본 JSON 우선 참조.
+    """
+    st: dict = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "unknown_diagnostics": [], "known_ranked": {}, "probe_source": {}}
+    diag = st["unknown_diagnostics"]
+    known = st["known_ranked"]
+
+    def _unk(item, status, detail=""):
+        diag.append({"item": item, "status": str(status), "detail": str(detail)[:120]})
+
     try:
-        st["loadavg"] = open("/proc/loadavg").read().strip()
-        st["load1"] = float(st["loadavg"].split()[0])
-    except OSError:
-        pass
-    timers = _sh("systemctl --user list-timers --no-pager 2>/dev/null | grep -c '\\.timer'")
-    st["timers_active"] = int(timers) if timers.isdigit() else None
-    cron = _sh("crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$' | grep -vc 'XDG_RUNTIME'")
-    st["cron_lines"] = int(cron) if cron.isdigit() else None
+        import load_gate as _lg_probe
+        _pg = _lg_probe.check(persist=False)
+        _pl = float(_pg.get("load1") or 0.0)
+        st["loadavg"] = f"{_pl:.2f}"
+        st["load1"] = _pl
+        known["load1"] = _pl
+    except Exception as _le:
+        _unk("load1", "UNKNOWN_LOAD_GATE", _le)
+
+    _tm = _run_argv(["systemctl", "--user", "list-timers", "--no-pager"])
+    if _tm["ok"]:
+        st["timers_active"] = sum(1 for ln in _tm["stdout"].splitlines() if ".timer" in ln)
+        known["timers_active"] = st["timers_active"]
+        st["probe_source"]["timers_active"] = "systemctl-list-timers"
+    else:
+        st["timers_active"] = None
+        _unk("timers_active", _tm["status"], "systemctl --user list-timers")
+
+    _cr = _run_argv(["crontab", "-l"])
+    if _cr["ok"]:
+        _cl = [ln for ln in _cr["stdout"].splitlines()
+               if ln.strip() and not ln.lstrip().startswith("#") and "XDG_RUNTIME" not in ln]
+        st["cron_lines"] = len(_cl)
+        known["cron_lines"] = st["cron_lines"]
+        st["probe_source"]["cron_lines"] = "crontab-l"
+    else:
+        st["cron_lines"] = None
+        _unk("cron_lines", _cr["status"], "crontab -l")
+
     qroot = HERMES / "local_queue" / "백로그_큐"
     qc = {}
     for d in ("대기", "진행중", "보류", "제안함"):
         p = qroot / d
         qc[d] = sum(1 for _ in p.rglob("*.md")) if p.is_dir() else 0
     st["queue"] = qc
-    dc = _sh("docker ps -q 2>/dev/null | wc -l")
-    st["docker_running"] = int(dc) if dc.isdigit() else None
+    known["queue"] = qc
+    _shj = _fresh_json(STATE / "system_health.json", 2.0)
+    if isinstance(_shj, dict) and isinstance((_shj.get("sections") or {}).get("queue"), dict):
+        _q = _shj["sections"]["queue"]
+        st["probe_source"]["queue"] = "system_health.json"
+        if isinstance(_q.get("wait"), int):
+            qc["대기"] = int(_q["wait"])
+        if isinstance(_q.get("doing"), int):
+            qc["진행중"] = int(_q["doing"])
+        if isinstance(_q.get("held"), int):
+            qc["보류"] = int(_q["held"])
+
+    _dk = _run_argv(["docker", "ps", "-q"])
+    if _dk["ok"]:
+        st["docker_running"] = sum(1 for ln in _dk["stdout"].splitlines() if ln.strip())
+        known["docker_running"] = st["docker_running"]
+        st["probe_source"]["docker_running"] = "docker-ps"
+    else:
+        st["docker_running"] = None
+        _unk("docker_running", _dk["status"], "docker ps -q")
+
     st["scripts_top"] = len(list((SCRIPTS).glob("*.py"))) + len(list((SCRIPTS).glob("*.sh")))
+    known["scripts_top"] = st["scripts_top"]
     st["data_engines_py"] = (SCRIPTS / "zr_modules" / "data_engines.py").exists() or (SCRIPTS / "data_engines.py").exists()
-    st["freeze_flag_in_code"] = bool(_sh(f"grep -l FREEZE_NEW_FEATURES {SCRIPTS}/zr_modules/*.py {SCRIPTS}/*.py 2>/dev/null | grep -v advice_recycle | head -1"))
-    st["complexity_cap_in_code"] = bool(_sh(f"grep -l 'complexity_cap\\|COMPLEXITY_CAP' {SCRIPTS}/zr_modules/*.py {SCRIPTS}/*.py 2>/dev/null | grep -v advice_recycle | head -1"))
-    st["home_snapshot_http"] = _sh("curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:8082/api/home-snapshot")
+    known["data_engines_py"] = st["data_engines_py"]
+
+    _scan_dirs = [SCRIPTS, SCRIPTS / "zr_modules"]
+    st["freeze_flag_in_code"] = bool(_grep_py_any(_scan_dirs, ("FREEZE_NEW_FEATURES",)))
+    known["freeze_flag_in_code"] = st["freeze_flag_in_code"]
+    st["complexity_cap_in_code"] = bool(_grep_py_any(_scan_dirs, ("complexity_cap", "COMPLEXITY_CAP")))
+    known["complexity_cap_in_code"] = st["complexity_cap_in_code"]
+
+    _hs = _http_status("http://127.0.0.1:8082/api/home-snapshot")
+    if _hs["ok"]:
+        st["home_snapshot_http"] = str(_hs["code"])
+        known["home_snapshot_http"] = st["home_snapshot_http"]
+    else:
+        st["home_snapshot_http"] = None
+        _unk("home_snapshot_http", _hs["status"], "GET /api/home-snapshot")
+
     st["bible_doc"] = (HERMES / "docs" / "N100_BIBLE.md").exists()
-    st["handover_doc"] = bool(_sh(f"ls {HERMES}/docs 2>/dev/null | grep -iE 'handover|인수인계' | head -1"))
+    known["bible_doc"] = st["bible_doc"]
+    try:
+        _docs = [p.name for p in (HERMES / "docs").iterdir()] if (HERMES / "docs").is_dir() else []
+        st["handover_doc"] = any(("handover" in n.lower() or "인수인계" in n) for n in _docs)
+    except OSError as _de:
+        st["handover_doc"] = None
+        _unk("handover_doc", "UNKNOWN_DOCS_DIR", _de)
+    if st.get("handover_doc") is not None:
+        known["handover_doc"] = st["handover_doc"]
+
     st["advice_chunks"] = stats().get("chunks_in_db", 0)
+    known["advice_chunks"] = st["advice_chunks"]
     return st
 
 
@@ -563,9 +696,18 @@ def _gap_status(spec: dict, st: dict) -> tuple[bool, str]:
 
 def top10(write: bool = False) -> dict:
     st = _probe_state()
+    _unk_items = {d.get("item"): d for d in (st.get("unknown_diagnostics") or [])}
+    _gap_keys = {"freeze_flag_in_code": ("freeze_flag_in_code", "complexity_cap_in_code"),
+                 "timers_high": ("timers_active",), "docker_high": ("docker_running",),
+                 "home_snapshot_http": ("home_snapshot_http",), "handover_doc": ("handover_doc",)}
     items = []
     for spec in TOP10_SPEC:
         open_, ev = _gap_status(spec, st)
+        _uk = [k for k in _gap_keys.get(str(spec.get("gaps")), ()) if k in _unk_items]
+        if _uk:
+            _u0 = _unk_items[_uk[0]]
+            open_ = True  # 진단 실패를 0/False(적용됨)로 뭉개지 않는다
+            ev = "UNKNOWN(%s) — 진단 실패: %s" % (_u0.get("status"), _u0.get("detail", ""))
         items.append({
             "id": spec["id"], "tan": spec["tan"], "title": spec["title"],
             "quote": spec["quote"], "why_unapplied": spec["why"],
@@ -586,6 +728,8 @@ def top10(write: bool = False) -> dict:
         "selection_rule": "기존 구조보다 나은가 + 기회비용(부하·복잡도) 대비 가치가 있는가 — delete=0·ENV=0 롤백 가능·새 데몬 0개를 만족하는 상위 구조 알짜만",
         "n_items": len(items), "n_still_open": len(open_items),
         "state_snapshot": st,
+        "unknown_diagnostics": st.get("unknown_diagnostics") or [],
+        "known_ranked": st.get("known_ranked") or {},
         "items": items[:10],
     }
     if write:

@@ -200,7 +200,7 @@ def cmd_queue_health(a):
         print(f"{sub}: {n}")
     print(f"합계: {total}")
     try:
-        print("loadavg: " + " ".join(f"{x:.2f}" for x in os.getloadavg()))
+        print("loadavg: " + " ".join(f"{x:.2f}" for x in __import__("load_gate").raw_loads()))
     except OSError:
         pass
     return 0
@@ -644,7 +644,13 @@ def _conveyor_is_standard(meta):
 
 def _conveyor_run_verify(cmd, timeout=60):
     try:
-        p = subprocess.run(cmd, shell=True, cwd=str(HOME / ".hermes" / "scripts"),
+        # 261227 GITHUB_72 #6: verify_cmd 파이프·';' 마스킹 가드 — queue_board_verify 와 같은 실행기.
+        try:
+            from queue_board_verify import verify_cmd_shell_argv as _vargv
+            _argv = _vargv(cmd)
+        except Exception:
+            _argv = ["/bin/sh", "-c", cmd]
+        p = subprocess.run(_argv, cwd=str(HOME / ".hermes" / "scripts"),
                            capture_output=True, text=True, timeout=timeout)
         return p.returncode, (p.stdout or "")[-400:], (p.stderr or "")[-400:]
     except subprocess.TimeoutExpired:

@@ -451,12 +451,38 @@ def main():
     ap.add_argument('--ask-agent', default='',
                     help='보류를 실제 반영할 때 지정한 한 명에게 조언 요청 쪽지를 보냄')
     ap.add_argument('--files', default='')
+    ap.add_argument('--lease-token', default='')
+    ap.add_argument('--five-why', default='')
     ap.add_argument('--apply', action='store_true')
     a = ap.parse_args()
 
     if a.verb == '상태':
         return cmd_state(a)
-    rows = scan()
+    if a.verb == '완료':
+        # All completion operations use the canonical queue_board gates and lease.
+        # ENV=0 is a safe stop, never a return to the legacy direct file mover.
+        if os.environ.get("HQ_DO_CANON_DONE_V1", "1") == "0":
+            print("완료 위임 안전정지: 공식 queue_board.py done 경로 사용")
+            return 2
+        if not a.id:
+            print("완료할 티켓 ID가 필요합니다.")
+            return 2
+        cmd = [sys.executable, os.path.join(SCRIPTS, "queue_board.py"), "done", "--id", a.id]
+        for opt, val in (("--who", a.who), ("--summary", a.summary), ("--files", a.files),
+                         ("--lease-token", a.lease_token), ("--five-why", a.five_why)):
+            if val:
+                cmd.extend([opt, val])
+        if not a.apply:
+            cmd.append("--dry-run")
+        try:
+            os.execv(sys.executable, cmd)
+        except OSError:
+            print("공식 완료 경로 호출 실패: 직접 파일 변경 없음")
+            return 1
+    # ID-less claim is delegated to the canonical self_take; the full history
+    # scan is otherwise unused. Rollback only restores the prior read-only scan.
+    lazy_scan = os.environ.get("HQ_DO_LAZY_SCAN_V1", "1") != "0"
+    rows = [] if lazy_scan and a.verb == '잡기' and not a.id else scan()
 
     if a.verb == '잡기':
         if not a.who:

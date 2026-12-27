@@ -151,6 +151,22 @@ def main():
             print("ZERO_ROUTINES: 일치하는 루틴 없음: " + ", ".join(missing), file=sys.stderr)
             return 2
     t0 = time.time()
+    # 261227 LASTSHOT3 (zero-routines rc124 수리): 허브 1h 항목 타임아웃 300s 에 SIGKILL 로 잘려
+    #   영수증이 통째로 버려지지 않게, 벽시계 예산(기본 240s)을 넘길 루틴은 건너뛰고 정상 종료한다.
+    #   직전 같은 모드(apply) 실행의 routine_elapsed_ms 로 다음 루틴의 초과도 미리 본다.
+    #   롤백: ZERO_ROUTINES_WALL_BUDGET_SEC=0
+    try:
+        wall_budget = float(os.environ.get("ZERO_ROUTINES_WALL_BUDGET_SEC", "240") or 0)
+    except ValueError:
+        wall_budget = 240.0
+    prev_ms = {}
+    if wall_budget > 0 and not only:
+        try:
+            _pv = json.load(open(STATE, encoding="utf-8"))
+            if _pv.get("apply") == apply:
+                prev_ms = _pv.get("routine_elapsed_ms") or {}
+        except Exception:
+            prev_ms = {}
     results = []
     measure_routines = os.getenv("HERMES_ZERO_ROUTINE_TIMING", "1") != "0"
     routine_elapsed_ms = {}
@@ -158,6 +174,14 @@ def main():
         name = fn.__name__
         if only and not any(o in name for o in only):
             continue
+        if wall_budget > 0 and not only:
+            _el = time.time() - t0
+            _est = float(prev_ms.get(name) or 0) / 1000.0
+            if _el >= wall_budget or (_el + _est) >= wall_budget:
+                results.append({"name": name, "field": "예산", "ok": True,
+                                "summary": "벽시계 예산 %.0fs 초과 예상(경과 %.0fs + 직전 %.0fs) — 다음 회차로 넘김" % (
+                                    wall_budget, _el, _est), "detail": []})
+                continue
         started = time.monotonic() if measure_routines else None
         try:
             results.append(fn(apply))

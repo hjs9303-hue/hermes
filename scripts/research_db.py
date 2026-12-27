@@ -13,7 +13,9 @@
   research_db.py request <대상 키> --by <이름> # 조사 요청 남기기(미해결)
 """
 import argparse
+import copy
 import datetime
+import json
 import os
 import pathlib
 import re
@@ -67,6 +69,7 @@ CREATE TABLE IF NOT EXISTS request(
   ticket_id TEXT,
   answered INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_obs_subject_ts ON observation(subject_id, ts);
+CREATE INDEX IF NOT EXISTS idx_obs_ticket ON observation(ticket_id);  -- 261227-365 T53: has_completion_record 풀스캔→SEARCH (롤백: DROP INDEX idx_obs_ticket)
 CREATE INDEX IF NOT EXISTS idx_req_answered ON request(answered, ts);
 CREATE TABLE IF NOT EXISTS usage(
   id INTEGER PRIMARY KEY,
@@ -147,6 +150,296 @@ def _clean(text):
 
 def now_iso():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------------------
+# 261227-365 (142 · 92 · T53) 동일 스냅샷 정본 조회 캐시 + EXPLAIN QUERY PLAN 경고
+#   · 키 = 함수 이름 + 인자, 유효 조건 = 같은 DB 스냅샷(파일·WAL mtime/size +
+#     PRAGMA data_version·schema_version + 이 연결의 total_changes) + TTL(기본 60초).
+#   · 롤백: DATA_CORE_CACHE_V1=0 → 캐시를 쓰지 않고 예전과 100% 같게 돈다.
+#   · 조정: DATA_CORE_CACHE_TTL(초, 기본 60) · DATA_CORE_CACHE_MAX(항목, 기본 512)
+# ---------------------------------------------------------------------------
+_QUERY_CACHE = {}
+_CACHE_STATS = {"hit": 0, "miss": 0, "evict": 0, "expired": 0, "evicted_full": 0}
+_MISS = object()
+
+
+def _cache_enabled():
+    return os.environ.get("DATA_CORE_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _cache_ttl():
+    try:
+        return max(0.0, float(os.environ.get("DATA_CORE_CACHE_TTL", "60")))
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def _cache_max():
+    try:
+        return max(16, int(os.environ.get("DATA_CORE_CACHE_MAX", "512")))
+    except (TypeError, ValueError):
+        return 512
+
+
+def _db_snapshot_token(con):
+    """같은 스냅샷인지 가리는 지문 — DB 파일·WAL 통계 + data_version/schema_version + 이 연결의 변경 수."""
+    try:
+        main = ""
+        try:
+            for r in con.execute("PRAGMA database_list").fetchall():
+                if str(r[1]) == "main":
+                    main = str(r[2] or "")
+                    break
+        except sqlite3.Error:
+            main = ""
+        dv = con.execute("PRAGMA data_version").fetchone()[0]
+        sv = con.execute("PRAGMA schema_version").fetchone()[0]
+        tc = getattr(con, "total_changes", 0)
+        sig = [main, int(dv), int(sv), int(tc)]
+        if main and main != ":memory:":
+            for p in (main, main + "-wal"):
+                try:
+                    st = os.stat(p)
+                    sig += [st.st_mtime_ns, st.st_size]
+                except OSError:
+                    sig += [0, 0]
+        return tuple(sig)
+    except Exception:
+        return None
+
+
+def _fs_snapshot_token(share_root=None):
+    """조사지도(파일) 스냅샷 지문 — 폴더 mtime + INDEX.md mtime/size."""
+    sroot = pathlib.Path(share_root) if share_root else SHARE_ROOT
+    survey_dir = sroot / "조사지도"
+    try:
+        st = os.stat(survey_dir)
+    except OSError:
+        return None
+    sig = [str(survey_dir), st.st_mtime_ns]
+    try:
+        st2 = os.stat(survey_dir / "INDEX.md")
+        sig += [st2.st_mtime_ns, st2.st_size]
+    except OSError:
+        sig += [0, 0]
+    return tuple(sig)
+
+
+def _cache_get(tag, args, token):
+    if not _cache_enabled() or token is None:
+        return _MISS
+    key = (tag, args)
+    ent = _QUERY_CACHE.get(key)
+    if ent is None:
+        _CACHE_STATS["miss"] += 1
+        return _MISS
+    e_token, e_ts, e_val = ent
+    if e_token != token:
+        _QUERY_CACHE.pop(key, None)
+        _CACHE_STATS["evict"] += 1
+        _CACHE_STATS["miss"] += 1
+        return _MISS
+    if (time.time() - e_ts) > _cache_ttl():
+        _QUERY_CACHE.pop(key, None)
+        _CACHE_STATS["expired"] += 1
+        _CACHE_STATS["miss"] += 1
+        return _MISS
+    _CACHE_STATS["hit"] += 1
+    return copy.deepcopy(e_val)
+
+
+def _cache_put(tag, args, token, value):
+    if not _cache_enabled() or token is None:
+        return
+    key = (tag, args)
+    if key not in _QUERY_CACHE and len(_QUERY_CACHE) >= _cache_max():
+        try:
+            _QUERY_CACHE.pop(next(iter(_QUERY_CACHE)))
+            _CACHE_STATS["evicted_full"] += 1
+        except StopIteration:
+            pass
+    _QUERY_CACHE[key] = (token, time.time(), copy.deepcopy(value))
+
+
+def clear_cache():
+    """조회 캐시를 비운다(시험·수동 무효화용)."""
+    _QUERY_CACHE.clear()
+
+
+def cache_stats(reset=False):
+    out = {"enabled": _cache_enabled(), "ttl": _cache_ttl(), "max": _cache_max(),
+           "size": len(_QUERY_CACHE), "hit": _CACHE_STATS["hit"], "miss": _CACHE_STATS["miss"],
+           "evict": _CACHE_STATS["evict"], "expired": _CACHE_STATS["expired"],
+           "evicted_full": _CACHE_STATS["evicted_full"]}
+    if reset:
+        for k in _CACHE_STATS:
+            _CACHE_STATS[k] = 0
+    return out
+
+
+# 92 · EXPLAIN QUERY PLAN — SCAN TABLE 경고 헬퍼 -----------------------------
+def explain_query_plan(con, sql, params=()):
+    """한 SQL 의 EXPLAIN QUERY PLAN. USING 없는 SCAN(풀 테이블 스캔)이면 warning 에 담는다."""
+    try:
+        rows = con.execute("EXPLAIN QUERY PLAN " + sql, tuple(params)).fetchall()
+    except sqlite3.Error as e:
+        return {"ok": False, "error": str(e), "details": [], "scan": False,
+                "table_scan": False, "search": False, "temp_btree": False, "warning": ""}
+    details = [str(r[-1]) for r in rows]
+    scans = [d for d in details if d.startswith("SCAN")]
+    # 'SCAN x USING COVERING INDEX …' 는 인덱스만 읽는 스캔. USING 없는 'SCAN x' 가 풀 테이블 스캔.
+    table_scans = [d for d in scans if " USING " not in d and "VIRTUAL TABLE" not in d]
+    return {"ok": True, "details": details, "scan": bool(scans), "table_scan": bool(table_scans),
+            "search": any(d.startswith("SEARCH") for d in details),
+            "temp_btree": any("TEMP B-TREE" in d for d in details),
+            "warning": ("SCAN TABLE: " + "; ".join(table_scans)) if table_scans else ""}
+
+
+def _core_plan_queries():
+    """research_db 핵심 읽기 쿼리 목록(EXPLAIN QUERY PLAN 점검용)."""
+    since = (datetime.datetime.now().astimezone()
+             - datetime.timedelta(days=7)).isoformat(timespec="seconds")
+    return [
+        ("recent_confirmed",
+         "SELECT s.kind,s.key,o.ticket_id,o.agent,o.ts,o.claim,o.method,o.evidence_path "
+         "FROM observation o JOIN subject s ON s.id=o.subject_id "
+         "WHERE s.key=? AND o.verdict='confirmed' AND o.ts>=? ORDER BY o.ts DESC LIMIT 1",
+         ("/home/fred9303/.hermes/scripts/research_db.py", since)),
+        ("search_research_fts",
+         "SELECT f.src_table, f.row_id, f.title, substr(f.body, 1, 200) AS snippet, "
+         "COALESCE(o.ts, '') AS ts, COALESCE(o.ticket_id, f.title) AS tid, "
+         "COALESCE(o.evidence_path, '') AS ev FROM research_fts f "
+         "LEFT JOIN observation o ON (f.src_table = 'observation' AND o.id = f.row_id) "
+         "WHERE research_fts MATCH ? AND (o.ts IS NULL OR o.ts >= datetime('now', ?, 'localtime')) "
+         "ORDER BY bm25(research_fts) LIMIT ?",
+         ('"조사"', "-14 days", 3)),
+        ("unresolved_requests",
+         "SELECT subject_key,asked_by,ts,ticket_id FROM request WHERE answered=0 ORDER BY ts", ()),
+        ("has_completion_record",
+         "SELECT 1 FROM observation WHERE ticket_id=? LIMIT 1", ("261227-365",)),
+        ("file_history",
+         "SELECT o.ts,o.ticket_id,o.agent,o.claim,o.verdict,o.method "
+         "FROM observation o JOIN subject s ON s.id=o.subject_id WHERE s.key=? ORDER BY o.ts",
+         ("/home/fred9303/.hermes/scripts/research_db.py",)),
+        ("stats_subjects", "SELECT COUNT(*) FROM subject", ()),
+        ("stats_observations", "SELECT COUNT(*) FROM observation", ()),
+        ("stats_tickets", "SELECT COUNT(DISTINCT ticket_id) FROM observation", ()),
+        ("usage_looked", "SELECT COUNT(*) FROM usage WHERE ts>=?", (since,)),
+        ("usage_by_ticket",
+         "SELECT ticket_id, SUM(outcome='looked') l, SUM(outcome IN ('cited','new_record','dup_blocked')) r "
+         "FROM usage WHERE ts>=? AND ticket_id IS NOT NULL GROUP BY ticket_id", (since,)),
+        ("survey_records_summary",
+         "SELECT COUNT(*) total, SUM(cited) cited, SUM(keyword_cleanup_target) cleanup, "
+         "SUM(is_stale) stale FROM survey_records", ()),
+    ]
+
+
+def scan_table_warnings(con, queries=None):
+    """핵심 읽기 쿼리의 EXPLAIN QUERY PLAN 을 돌려 SCAN TABLE(풀스캔) 경고 목록을 돌려준다."""
+    out = {"checked": 0, "scan_count": 0, "table_scan_count": 0, "warnings": [], "queries": []}
+    for name, sql, params in (queries or _core_plan_queries()):
+        r = explain_query_plan(con, sql, params)
+        out["checked"] += 1
+        if r.get("scan"):
+            out["scan_count"] += 1
+        if r.get("table_scan"):
+            out["table_scan_count"] += 1
+            out["warnings"].append({"name": name, "warning": r["warning"], "details": r["details"]})
+        out["queries"].append({"name": name, "scan": r.get("scan"), "table_scan": r.get("table_scan"),
+                               "details": r.get("details")})
+    return out
+
+
+def index_freshness(con=None, share_root=None, now=None):
+    """S64 색인 신선도 + S65·S73 Drive 왕복 확인 요약(읽기 전용)."""
+    now_dt = now or datetime.datetime.now().astimezone()
+    now_ts = now_dt.timestamp()
+    own = con is None
+    if own:
+        con = connect()
+    out = {"ts": now_dt.isoformat(timespec="seconds"), "ok": True}
+    try:
+        obs_total = con.execute("SELECT COUNT(*) FROM observation").fetchone()[0]
+        try:
+            fts_total = con.execute("SELECT COUNT(*) FROM research_fts").fetchone()[0]
+            fts_obs = con.execute(
+                "SELECT COUNT(*) FROM research_fts WHERE src_table='observation'").fetchone()[0]
+            # FTS5 가상테이블에는 (src_table,row_id) 색인이 없어 상관 서브질의는 전체 재스캔이 된다.
+            # id 집합으로 한 번에 비교한다(7.5천 관측×5.2천 FTS 행 → 집합 차이 O(n)).
+            obs_ids = {str(r[0]) for r in con.execute("SELECT id FROM observation").fetchall()}
+            fts_ids = {str(r[0]) for r in con.execute(
+                "SELECT row_id FROM research_fts WHERE src_table='observation'").fetchall()}
+            missing = len(obs_ids - fts_ids)
+        except sqlite3.Error:
+            fts_total = fts_obs = 0
+            missing = None
+        latest_obs = con.execute("SELECT MAX(ts) FROM observation").fetchone()[0]
+        out["research_fts"] = {
+            "rows": fts_total, "observation_rows": fts_obs, "observations": obs_total,
+            "missing_observations": missing,
+            "coverage_pct": (round(100.0 * (obs_total - missing) / obs_total, 1)
+                             if obs_total and missing is not None else None),
+            "latest_observation_ts": latest_obs or "",
+            "stale": bool(missing),
+        }
+    except sqlite3.Error as e:
+        out["research_fts"] = {"error": str(e)[:160], "stale": True}
+        out["ok"] = False
+    finally:
+        if own:
+            try:
+                con.close()
+            except Exception:
+                pass
+    sroot = pathlib.Path(share_root) if share_root else SHARE_ROOT
+    idx = sroot / "조사지도" / "INDEX.md"
+    try:
+        st = os.stat(idx)
+        age_h = round((now_ts - st.st_mtime) / 3600.0, 1)
+        head = ""
+        try:
+            with idx.open("r", encoding="utf-8", errors="ignore") as fh:
+                head = fh.readline().strip()
+        except OSError:
+            pass
+        out["survey_index"] = {
+            "path": str(idx), "age_hours": age_h, "head": head[:120],
+            "stale": age_h > float(os.environ.get("SURVEY_INDEX_STALE_HOURS", "24")),
+        }
+    except OSError as e:
+        out["survey_index"] = {"path": str(idx), "error": str(e)[:80], "stale": True}
+    state_dir = pathlib.Path(os.environ.get("HERMES_STATE_DIR")
+                             or str(pathlib.Path.home() / ".hermes/state"))
+    drive = {}
+    try:
+        rc_path = state_dir / "gdrive_sync_receipt.json"
+        if rc_path.exists():
+            rc = json.loads(rc_path.read_text(encoding="utf-8", errors="ignore"))
+            drive["receipt_ts"] = rc.get("ts") or ""
+            drive["apply"] = rc.get("apply")
+            drive["ng"] = rc.get("ng")
+            drive["jobs"] = rc.get("jobs") or []
+            try:
+                drive["receipt_age_hours"] = round(
+                    (now_ts - datetime.datetime.fromisoformat(str(rc.get("ts"))).timestamp()) / 3600.0, 1)
+            except Exception:
+                drive["receipt_age_hours"] = None
+        gs_path = state_dir / "gdrive_sync.json"
+        if gs_path.exists():
+            gs = json.loads(gs_path.read_text(encoding="utf-8", errors="ignore"))
+            for k in ("advisory_ts", "report_ts", "backup_ts"):
+                v = gs.get(k)
+                if isinstance(v, (int, float)) and v > 0:
+                    drive[k + "_iso"] = datetime.datetime.fromtimestamp(v).astimezone().isoformat(timespec="seconds")
+                    drive[k + "_age_hours"] = round((now_ts - v) / 3600.0, 1)
+            drive["replyask_processed"] = len(gs.get("replyask_processed") or {})
+        drive["ok"] = bool(drive) and not (isinstance(drive.get("ng"), int) and drive.get("ng") > 0)
+    except Exception as e:
+        drive["error"] = str(e)[:120]
+        drive["ok"] = False
+    out["drive_roundtrip"] = drive
+    return out
 
 
 def connect(db_path=None):
@@ -243,13 +536,20 @@ def recent_confirmed(con, key, days=7):
     key = _clean(key)
     if not key:
         return None
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("recent_confirmed", (key, int(days)), _tok)
+    if _hit is not _MISS:
+        return _hit
     since = (datetime.datetime.now().astimezone()
              - datetime.timedelta(days=days)).isoformat(timespec="seconds")
-    return con.execute(
+    _row = con.execute(
         "SELECT s.kind,s.key,o.ticket_id,o.agent,o.ts,o.claim,o.method,"
         "o.evidence_path FROM observation o JOIN subject s ON s.id=o.subject_id "
         "WHERE s.key=? AND o.verdict='confirmed' AND o.ts>=? "
         "ORDER BY o.ts DESC LIMIT 1", (key, since)).fetchone()
+    _val = dict(_row) if _row is not None else None
+    _cache_put("recent_confirmed", (key, int(days)), _tok, _val)
+    return _val
 
 
 # 관측 주장에 박힌 수정 시각: '있음 · 12줄 · 2026-12-15 09:08에 수정 · 8929바이트'
@@ -277,30 +577,49 @@ def fresh_record_for_file(con, key, mtime_str, days=7):
 
 
 def file_history(con, key):
-    return con.execute(
+    _key = _clean(key) or ""
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("file_history", (_key,), _tok)
+    if _hit is not _MISS:
+        return _hit
+    _val = [dict(r) for r in con.execute(
         "SELECT o.ts,o.ticket_id,o.agent,o.claim,o.verdict,o.method "
         "FROM observation o JOIN subject s ON s.id=o.subject_id "
-        "WHERE s.key=? ORDER BY o.ts", (_clean(key) or "",)).fetchall()
+        "WHERE s.key=? ORDER BY o.ts", (_key,)).fetchall()]
+    _cache_put("file_history", (_key,), _tok, _val)
+    return _val
 
 
 def unresolved_requests(con):
-    return con.execute(
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("unresolved_requests", (), _tok)
+    if _hit is not _MISS:
+        return _hit
+    _val = [dict(r) for r in con.execute(
         "SELECT subject_key,asked_by,ts,ticket_id FROM request "
-        "WHERE answered=0 ORDER BY ts").fetchall()
+        "WHERE answered=0 ORDER BY ts").fetchall()]
+    _cache_put("unresolved_requests", (), _tok, _val)
+    return _val
 
 
 def failure_candidates(con, threshold=3):
     """같은 대상에서 unconfirmed 가 반복되면 규칙 승격 후보."""
-    return con.execute(
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("failure_candidates", (int(threshold),), _tok)
+    if _hit is not _MISS:
+        return _hit
+    _val = [dict(r) for r in con.execute(
         "SELECT s.kind,s.key,SUM(1+COALESCE(o.repeats,0)) n FROM observation o "
         "JOIN subject s ON s.id=o.subject_id WHERE o.verdict='unconfirmed' "
-        "GROUP BY s.id HAVING n>=? ORDER BY n DESC", (threshold,)).fetchall()
+        "GROUP BY s.id HAVING n>=? ORDER BY n DESC", (threshold,)).fetchall()]
+    _cache_put("failure_candidates", (int(threshold),), _tok, _val)
+    return _val
 
 
 USAGE_OUTCOMES = ("looked", "cited", "skipped", "dup_blocked", "new_record",
                  "no_record")
 # 조사하는 네 길: claim(티켓 집기) · prework(선작업) · factcard(사실 카드) · proposal(제안 검토)
-USAGE_PATHS = ("claim", "prework", "factcard", "proposal")
+USAGE_PATHS = ("claim", "prework", "factcard", "proposal", "recipe")  # 261227-SLOT1: recipe(레시피 실소비)
 
 
 _TID_RE = re.compile(r"(\d{6}-\d+)")
@@ -407,6 +726,10 @@ def lookup_for_text(con, path, text, ticket_id=None, days=7):
 
 def usage_stats(con, days=1):
     """활용 숫자 — 조회·인용·건너뜀·중복 차단·기록 없이 조사한 건수(최근 N일)."""
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("usage_stats", (int(days),), _tok)
+    if _hit is not _MISS:
+        return _hit
     since = (datetime.datetime.now().astimezone()
              - datetime.timedelta(days=days)).isoformat(timespec="seconds")
     q = lambda sql, a=(since,): con.execute(sql, a).fetchone()[0]
@@ -422,11 +745,13 @@ def usage_stats(con, days=1):
         "SUM(outcome IN ('cited','new_record','dup_blocked')) r FROM usage "
         "WHERE ts>=? AND ticket_id IS NOT NULL GROUP BY ticket_id", (since,)).fetchall()
     no_record = sum(1 for t in per_ticket if t["l"] and not t["r"])
-    return {"looked": looked, "cited": cited, "skipped": skipped,
+    _val = {"looked": looked, "cited": cited, "skipped": skipped,
             "dup_blocked": dup, "new_record": newrec,
             "no_record_tickets": no_record,
             "by_path": {r["path"]: r["n"] for r in con.execute(
                 "SELECT path, COUNT(*) n FROM usage WHERE ts>=? GROUP BY path", (since,))}}
+    _cache_put("usage_stats", (int(days),), _tok, _val)
+    return _val
 
 
 def record_survey_ingest(con, tool, ticket_id, title, facts, source="",
@@ -461,6 +786,10 @@ def record_survey_ingest(con, tool, ticket_id, title, facts, source="",
 
 def survey_records_summary(con, days=1):
     """조사 기록 한 표(survey_records) 통계 + research_cite_rate_1d 계산."""
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("survey_records_summary", (int(days),), _tok)
+    if _hit is not _MISS:
+        return _hit
     row = con.execute(
         "SELECT COUNT(*) total, SUM(cited) cited, "
         "SUM(keyword_cleanup_target) cleanup, SUM(is_stale) stale "
@@ -471,7 +800,7 @@ def survey_records_summary(con, days=1):
         "WHERE ts>=datetime('now', ?)", (f"-{int(days)} day",)).fetchone()
     tot1 = u1["tot"] or 0
     cited1 = u1["cited"] or 0
-    return {
+    _val = {
         "total_records": row["total"] or 0,
         "cited_records": row["cited"] or 0,
         "keyword_cleanup_targets": row["cleanup"] or 0,
@@ -481,6 +810,8 @@ def survey_records_summary(con, days=1):
         "usage_cited": cited1,
         "dup_blocked": u1["dup"] or 0,
     }
+    _cache_put("survey_records_summary", (int(days),), _tok, _val)
+    return _val
 
 
 def _extract_doc_title_and_summary(path):
@@ -740,6 +1071,11 @@ def search_survey_map(text, share_root=None, limit=4):
     survey_dir = sroot / "조사지도"
     if not survey_dir.is_dir() or not text:
         return []
+    _fs_tok = _fs_snapshot_token(str(sroot)) if _cache_enabled() else None
+    _fs_args = (str(survey_dir), text, int(limit))
+    _hit = _cache_get("search_survey_map", _fs_args, _fs_tok)
+    if _hit is not _MISS:
+        return _hit
     ko_words = {
         w for w in re.findall(r"[가-힣]{2,}", text)
         if w not in _KO_STOPWORDS
@@ -751,9 +1087,38 @@ def search_survey_map(text, share_root=None, limit=4):
     if not ko_words and not en_words:
         return []
 
+    # 261227-TOOLS-81-100-TOP6-WIRE #91: 조사지도(NAS) 후보 파일을 rg -F 로 먼저 좁힌다.
+    #   NAS 1,011개 파일을 Python read_text 로 하나씩 열던 7~27초 → rg -F 1회 + 후보 파일만 읽기.
+    #   롤백: FAST_GREP_WIRE_V1=0 → 예전처럼 모든 *.md 를 읽는다(기존과 100% 동일).
+    _cand_names = None
+    if os.environ.get("FAST_GREP_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        try:
+            try:
+                import fast_grep as _fast_grep
+            except Exception:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import fast_grep as _fast_grep
+            _terms = sorted(ko_words | en_words)
+            _rg = _fast_grep.fixed_files(_terms, [str(survey_dir)], timeout=12, glob="*.md")
+            if _rg.get("ok"):
+                _cand_names = {os.path.basename(_x) for _x in (_rg.get("files") or [])}
+                try:
+                    for _n in os.listdir(survey_dir):
+                        _nl = _n.lower()
+                        if _nl.endswith(".md") and any(w in _nl for w in _terms):
+                            _cand_names.add(_n)
+                except OSError:
+                    pass
+        except Exception:
+            _cand_names = None
+    if _cand_names is not None and not _cand_names:
+        return []
+
     scored = []
     for p in sorted(survey_dir.glob("*.md")):
         if p.name == "INDEX.md" or ".bak" in p.name:
+            continue
+        if _cand_names is not None and p.name not in _cand_names:
             continue
         try:
             if os.environ.get("RESEARCH_MAP_BOUNDED_READ_V1", "1") != "0":
@@ -782,7 +1147,9 @@ def search_survey_map(text, share_root=None, limit=4):
             "score": score,
         }))
     scored.sort(key=lambda x: (-x[0], x[1]["file"]))
-    return [item for _, item in scored[:limit]]
+    _val = [item for _, item in scored[:limit]]
+    _cache_put("search_survey_map", _fs_args, _fs_tok, _val)
+    return _val
 
 
 def search_research_fts(con, query_text, days=14, limit=3):
@@ -790,6 +1157,11 @@ def search_research_fts(con, query_text, days=14, limit=3):
     qstr = (query_text or "").strip()
     if not qstr:
         return []
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _fts_args = (qstr, int(days), int(limit))
+    _hit = _cache_get("search_research_fts", _fts_args, _tok)
+    if _hit is not _MISS:
+        return _hit
     ko = [w for w in re.findall(r"[가-힣]{2,}", qstr) if w not in _KO_STOPWORDS]
     en = [w for w in re.findall(r"[A-Za-z0-9_.-]{4,}", qstr) if not w.isdigit()]
     terms = (ko + en)[:3]
@@ -821,6 +1193,7 @@ def search_research_fts(con, query_text, days=14, limit=3):
             "ts": ts or "fts",
             "ticket_id": tid,
         })
+    _cache_put("search_research_fts", _fts_args, _tok, out)
     return out
 
 
@@ -931,12 +1304,18 @@ def record_completion_fact(con, ticket_id, summary="", files=None,
 def has_completion_record(con, ticket_id):
     if not ticket_id:
         return False
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("has_completion_record", (str(ticket_id),), _tok)
+    if _hit is not _MISS:
+        return _hit
     try:
-        return bool(con.execute(
+        _val = bool(con.execute(
             "SELECT 1 FROM observation WHERE ticket_id=? LIMIT 1",
             (ticket_id,)).fetchone())
     except Exception:
         return False
+    _cache_put("has_completion_record", (str(ticket_id),), _tok, _val)
+    return _val
 
 
 def rule_candidates(con, threshold=3, out_path=None):
@@ -971,8 +1350,12 @@ def rule_candidates(con, threshold=3, out_path=None):
 
 
 def stats(con):
+    _tok = _db_snapshot_token(con) if _cache_enabled() else None
+    _hit = _cache_get("stats", (), _tok)
+    if _hit is not _MISS:
+        return _hit
     q = lambda sql: con.execute(sql).fetchone()[0]
-    return {
+    _val = {
         "subjects": q("SELECT COUNT(*) FROM subject"),
         "observations": q("SELECT COUNT(*) FROM observation"),
         "confirmed": q("SELECT COUNT(*) FROM observation WHERE verdict='confirmed'"),
@@ -981,6 +1364,8 @@ def stats(con):
         "unresolved": q("SELECT COUNT(*) FROM request WHERE answered=0"),
         "tickets": q("SELECT COUNT(DISTINCT ticket_id) FROM observation"),
     }
+    _cache_put("stats", (), _tok, _val)
+    return _val
 
 
 # ---- 과거분 적재: 티켓 본문의 사실 카드 절을 읽기만 해서 옮긴다 ----
@@ -1144,7 +1529,8 @@ def main():
     ap.add_argument("cmd", choices=["init", "backfill", "stats", "report",
                                     "unresolved", "recent", "history", "request",
                                     "dedupe", "filecheck", "usage", "promote",
-                                    "sync-index", "gate", "records"])
+                                    "sync-index", "gate", "records",
+                                    "plan", "freshness", "cache"])
     ap.add_argument("key", nargs="?")
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--by", default="muse_2")
@@ -1251,6 +1637,21 @@ def main():
             con.close()
             return 3
         print(f"[신규 조사 허용] 기확인 기록 없음: {a.key}")
+    elif a.cmd == "plan":
+        # 261227-365 (92·T53): 핵심 읽기 쿼리 EXPLAIN QUERY PLAN · SCAN TABLE 경고
+        r = scan_table_warnings(con)
+        print(f"EXPLAIN QUERY PLAN: 쿼리 {r['checked']}개 · SCAN {r['scan_count']} · "
+              f"SCAN TABLE {r['table_scan_count']}")
+        for w in r["warnings"]:
+            print(f"  ⚠ SCAN TABLE — {w['name']}: {w['warning']}")
+        if not r["warnings"]:
+            print("  ✓ 풀 테이블 스캔(SCAN TABLE) 0건")
+    elif a.cmd == "freshness":
+        # 261227-365 (S64·S65·S73): research_fts 색인·조사지도 INDEX.md·Drive 왕복 확인 요약
+        print(json.dumps(index_freshness(con), ensure_ascii=False, indent=1))
+    elif a.cmd == "cache":
+        # 261227-365 (142): 정본 조회 캐시 적중/미스 통계
+        print(json.dumps(cache_stats(), ensure_ascii=False))
     con.close()
     return 0
 

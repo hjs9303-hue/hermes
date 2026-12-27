@@ -32,7 +32,9 @@ NAS_PATH = Path("/mnt/nas_10tb")
 
 
 def get_system_metrics() -> dict:
-    load1, load5, _ = os.getloadavg()
+    import load_gate as _lg_sss
+    load1, _l5raw, _l15 = _lg_sss.raw_loads()
+    load5 = float(_lg_sss.check(persist=False).get("load1") or _l5raw)
     cpu_count = os.cpu_count() or 1
     cpu_pct = min(100.0, (load1 / cpu_count) * 100)
 

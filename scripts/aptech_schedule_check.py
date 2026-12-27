@@ -9,7 +9,7 @@
 
 하는 일:
   1) NAS 의 앱테크 상태를 읽어 그 시각에 맞는 알림 문구를 만든다.
-  2) n100-notify 로 지우님께 보낸다(127.0.0.1:8093 /jiwoo-alert).
+  2) ntfy_core_push.push_notice 정본 경로로 지우님께 보낸다.
   3) schedule_log.json 에 실행 기록과 알림 발송 여부를 남긴다.
 
 자동 로그인·자동 참여는 하지 않는다. 사람이 누른 기록만 읽는다.
@@ -23,8 +23,6 @@ from pathlib import Path
 
 sys.path.insert(0, "/home/fred9303/.hermes/services/runtime/dashboard")
 KST = timezone(timedelta(hours=9))
-
-ALERT_URL = "http://127.0.0.1:8093/jiwoo-alert"
 
 SLOTS = {
     "0830": "오늘 할 일 정리",
@@ -57,16 +55,15 @@ def _won(v):
 
 
 def _notify(title, msg):
-    """지우님 알림 전송. 실패해도 일정 기록은 남기고 계속한다."""
+    """지우님 알림 전송(ntfy_core_push 정본 경유). 실패해도 일정 기록은 남기고 계속한다."""
     try:
-        req = urllib.request.Request(
-            ALERT_URL,
-            data=msg.encode("utf-8"),
-            headers={"Title": title.encode("utf-8")},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=8) as r:
-            return r.status == 200
+        try:
+            import ntfy_core_push
+        except ImportError:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import ntfy_core_push
+        res = ntfy_core_push.push_notice("aptech", title, msg, gap_min=0, again_hours=0)
+        return bool(res.get("ok") and (res.get("sent") or res.get("feed_only")))
     except Exception as exc:  # noqa: BLE001
         print("NOTIFY_FAIL: %s" % exc, file=sys.stderr)
         return False

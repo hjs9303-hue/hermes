@@ -16,7 +16,7 @@
   3. /events 에 한 줄 (막힌 이유 + 다음 일 받았는지)
   4. 이어서 self_take.py --who <who> 로 다음 티켓 1건을 집는다
 """
-import os, re, sys, glob, shutil, json, argparse, subprocess, urllib.request, datetime
+import os, re, sys, glob, shutil, argparse, subprocess, datetime
 
 Q = os.environ.get('HQ_QUEUE_ROOT', '/home/fred9303/.hermes/local_queue/백로그_큐')
 sys.path.insert(0, os.path.expanduser('~/.hermes/scripts'))
@@ -76,19 +76,18 @@ def _next_label(out):
 def notify(who, summary):
     if os.environ.get('HQ_HOLD_NO_NOTIFY'):
         return
-    # N100 안에서 자기 tailscale 주소로 부르면 TLS 오류가 나는 일이 있다. 로컬을 먼저 시도한다.
-    body = json.dumps({'source': who if who else 'pickle_4', 'to': 'all',
-                       'status': 'blocked', 'summary': summary}).encode('utf-8')
-    for base in ('http://127.0.0.1:8090', BR):
-        try:
-            req = urllib.request.Request(base + '/events', data=body,
-                                         headers={'Authorization': 'Bearer ' + TOK,
-                                                  'Content-Type': 'application/json'})
-            urllib.request.urlopen(req, timeout=10).read()
+    # 261227-156 통신정본-1: /events 직접 POST 대신 정본 queue_board_notify.post_event 경유
+    try:
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0, SCRIPTS)
+        from queue_board_notify import post_event as _canonical_post_event
+        if _canonical_post_event(
+                {'source': who if who else 'pickle_4', 'to': 'all',
+                 'status': 'blocked', 'summary': summary}, quiet=True) is not None:
             return
-        except Exception as e:
-            last = e
-    print('  (알림 실패: %s)' % str(last)[:50])
+        print('  (알림 실패: 정본 post_event 무응답)')
+    except Exception as e:
+        print('  (알림 실패: %s)' % str(e)[:50])
 
 
 def _valid_helper(name):

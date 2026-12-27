@@ -145,6 +145,7 @@ def collect_and_store(queries: list[str] = None, limit_per_query: int = 5) -> in
     )
     
     total_inserted = 0
+    new_titles = []  # only titles whose INSERT RETURNING succeeded in this transaction
     total_fetched = 0
     failed_queries = 0
     try:
@@ -181,6 +182,8 @@ def collect_and_store(queries: list[str] = None, limit_per_query: int = 5) -> in
                     res = cur.fetchone()
                     if res:
                         total_inserted += 1
+                        if len(new_titles) < 12:
+                            new_titles.append(title)
             conn.commit()
     except Exception as e:
         conn.rollback()
@@ -201,6 +204,21 @@ def collect_and_store(queries: list[str] = None, limit_per_query: int = 5) -> in
         logger.error("Google News collection failed: all queries returned 0 items")
         raise RuntimeError("all RSS queries returned 0 items")
     logger.info(f"Google News collection completed: {total_inserted} new articles inserted into raw_news.")
+    # Reuse only this committed batch. No second connection or historical title query.
+    # GOOGLE_NEWS_DIGEST_V1=0 disables just this optional digest (raw collection stays on).
+    if new_titles and os.environ.get("GOOGLE_NEWS_DIGEST_V1", "1") != "0":
+        try:
+            from zr_modules.digest_and_alert import digest_and_alert
+            digest_result = digest_and_alert(
+                "google_news", f"투자·경제 새 뉴스 {total_inserted}건", new_titles,
+                lines=3, push_feed=True, save_state="news_free_llm_digest.json", index_inbox=True
+            )
+            if not isinstance(digest_result, dict) or digest_result.get("ok") is not True:
+                logger.warning("Google News digest not confirmed; raw articles committed")
+            else:
+                logger.info("Google News digest %s for committed batch", "deduped" if digest_result.get("deduped") else "saved")
+        except Exception as _exc:
+            logger.warning(f"digest_and_alert skipped: {_exc}")
     return total_inserted
 
 if __name__ == "__main__":

@@ -65,7 +65,9 @@ def heal_worker_status() -> list:
 def collect_snapshot() -> dict:
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     today = datetime.date.today().isoformat()
-    la1, la5, la15 = os.getloadavg()
+    import load_gate as _lg_zsc
+    la1, _la5raw, la15 = _lg_zsc.raw_loads()
+    la5 = float(_lg_zsc.check(persist=False).get("load1") or _la5raw)
 
     d_cnt = 0
     try:
@@ -233,6 +235,11 @@ def run_chain(snap: dict) -> list:
     if snap["loadavg"][0] >= 7.0 or snap["d_state_python"] >= 3:
         return ["SKIP_OVERLOAD"]
     scripts = Path("/home/fred9303/.hermes/scripts")
+    # 261227-TOOLS-81-100-TOP6-WIRE #87: 배치 명령이 15초 타임아웃에 걸리면 자식을 SIGABRT 로 깨워
+    #   faulthandler 스택 10줄을 받아 state/zero_status_chain_timeout_stack.log 에 남긴다.
+    #   롤백: CHAIN_TIMEOUT_STACK_V1=0 → 예전 subprocess.run(timeout=15) 그대로.
+    _ts_on = os.environ.get("CHAIN_TIMEOUT_STACK_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    _ts_log = Path("/home/fred9303/.hermes/state/zero_status_chain_timeout_stack.log")
     for name, args in [
         ("gemini_pack_to_tickets.py", []),
         ("auto_queue_self_heal.py", ["--once"]),
@@ -244,8 +251,23 @@ def run_chain(snap: dict) -> list:
         sp = scripts / name
         if sp.is_file():
             try:
-                r = subprocess.run(["python3", str(sp)] + args, capture_output=True, text=True, timeout=15)
-                ran.append(f"{name}:rc={r.returncode}")
+                if _ts_on:
+                    import timeout_stack as _timeout_stack
+                    _res = _timeout_stack.run_capture(["python3", str(sp)] + args, timeout=15, max_lines=10)
+                    if _res.get("timed_out"):
+                        _st = _res.get("stack10") or []
+                        ran.append(f"{name}:timeout stack10={len(_st)}")
+                        try:
+                            with _ts_log.open("a", encoding="utf-8") as _lw:
+                                _lw.write(f"=== {snap.get('ts')} {name} timeout stack10={len(_st)} ===\n"
+                                          + "\n".join(_st) + "\n")
+                        except Exception:
+                            pass
+                    else:
+                        ran.append(f"{name}:rc={_res.get('rc')}")
+                else:
+                    r = subprocess.run(["python3", str(sp)] + args, capture_output=True, text=True, timeout=15)
+                    ran.append(f"{name}:rc={r.returncode}")
             except Exception as e:
                 ran.append(f"{name}:err={type(e).__name__}")
     return ran

@@ -67,8 +67,350 @@ def mark_done_today(unit):
         _stamp_path(unit).write_text(time.strftime("%a %Y-%m-%d"), encoding="utf-8")
     except Exception:
         pass
+
+# === IDEA-3 (261227): duf 원리 — 백업 전 기대 마운트·파일시스템 분리 확인 ===
+# 롤백: BACKUP_MOUNT_CHECK_V1=0 (기존 동작으로 복귀)
+UNIT_MOUNTS = {
+    "hermes-4tb-backup": ["/mnt/nas_10tb", "/mnt/nas_4tb"],
+    "hermes-dr-backup": ["/mnt/nas_backup"],
+    "nvme-nas-backup": ["/mnt/nas_10tb"],
+    "restic-backup-share": ["/mnt/nas_10tb"],
+    "important-data-backup": ["/mnt/nas_10tb"],
+    "study-nas-backup": ["/mnt/nas_10tb"],
+    "invest-nas-backup": ["/mnt/nas_10tb"],
+    "auth-backup-encrypted": ["/mnt/nas_10tb"],
+    "hermes-weekly-backup": ["/mnt/nas_10tb"],
+}
+MOUNT_MIN_FREE_BYTES = 1024 ** 3   # 1GiB 미만이면 이상
+MOUNT_MIN_FREE_INODES = 1000       # inode 보고값이 있을 때만 검사(cifs 는 0)
+DRILL_STATE = HERMES_ROOT / "state/backup_restore_drill.json"
+
+def _env_on(name):
+    return os.environ.get(name, "1").strip().lower() not in ("0", "false", "off", "no")
+
+def _unescape_mount(s):
+    import re
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+def _proc_mounts(mounts_file="/proc/mounts"):
+    rows = []
+    try:
+        with open(mounts_file, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 3:
+                    rows.append({"dev": _unescape_mount(parts[0]), "mp": _unescape_mount(parts[1]),
+                                 "fstype": parts[2]})
+    except OSError:
+        pass
+    return rows
+
+def _statvfs_guard(path, timeout=15):
+    import signal
+    def _to(signum, frame):
+        raise TimeoutError("statvfs timeout")
+    old = None
+    try:
+        old = signal.signal(signal.SIGALRM, _to)
+        signal.alarm(timeout)
+    except Exception:
+        old = None
+    try:
+        return os.statvfs(path)
+    finally:
+        try:
+            signal.alarm(0)
+            if old is not None:
+                signal.signal(signal.SIGALRM, old)
+        except Exception:
+            pass
+
+def mount_check(path, mounts_file="/proc/mounts"):
+    """duf 원리: 경로가 실제 별도 파일시스템 마운트인지 + 여유(bytes/inode) 확인."""
+    info = {"path": path, "mounted": False, "ok": False, "reason": ""}
+    try:
+        p = os.path.realpath(path)
+        if not os.path.exists(p):
+            info["reason"] = "missing_path"
+            return info
+        is_m = bool(os.path.ismount(p) or os.path.ismount(path))
+        info["ismount"] = is_m
+        rows = _proc_mounts(mounts_file)
+        hit = next((r for r in rows if os.path.realpath(r["mp"]) == p), None)
+        if not hit:
+            info["reason"] = "not_in_proc_mounts"
+            return info
+        info["dev"] = hit["dev"]
+        info["fstype"] = hit["fstype"]
+        root_dev = next((r["dev"] for r in rows if r["mp"] == "/"), None)
+        info["root_dev"] = root_dev
+        try:
+            same_fs = (os.stat(p).st_dev == os.stat("/").st_dev)
+        except OSError:
+            same_fs = True
+        info["same_fs_as_root"] = bool(same_fs)
+        if not is_m or same_fs or (root_dev is not None and hit["dev"] == root_dev):
+            info["reason"] = "not_separate_filesystem"
+            return info
+        if hit["fstype"] in ("", "auto", "overlay", "rootfs", "tmpfs"):
+            info["reason"] = "bad_fstype:" + str(hit["fstype"])
+            return info
+        try:
+            v = _statvfs_guard(p)
+            free_bytes = v.f_bavail * v.f_frsize
+            free_inodes = v.f_ffree if v.f_files > 0 else None
+            info["free_bytes"] = free_bytes
+            info["free_gb"] = round(free_bytes / 1024 ** 3, 1)
+            info["free_inodes"] = free_inodes
+            if free_bytes < MOUNT_MIN_FREE_BYTES:
+                info["reason"] = "low_free_bytes"
+                return info
+            if free_inodes is not None and free_inodes < MOUNT_MIN_FREE_INODES:
+                info["reason"] = "low_free_inodes"
+                return info
+        except Exception as e:
+            info["reason"] = "statvfs_error:" + type(e).__name__
+            return info
+        info["mounted"] = True
+        info["ok"] = True
+        return info
+    except Exception as e:
+        info["reason"] = "error:" + type(e).__name__
+        return info
+
+def check_unit_mounts(units, unit_mounts=None, mounts_file="/proc/mounts"):
+    """유닛별 기대 마운트 점검 → (blocked{unit:[path:reason]}, checks{path:info}, gate_on)."""
+    um = UNIT_MOUNTS if unit_mounts is None else unit_mounts
+    checks, blocked = {}, {}
+    for u in units:
+        for path in (um.get(u) or []):
+            if path not in checks:
+                checks[path] = mount_check(path, mounts_file=mounts_file)
+            if not checks[path].get("ok"):
+                blocked.setdefault(u, []).append(f"{path}:{checks[path].get('reason') or 'not_mounted'}")
+    gate_on = _env_on("BACKUP_MOUNT_CHECK_V1")
+    if not gate_on:
+        return {}, checks, False
+    return blocked, checks, True
+
+# === IDEA-3 (261227): pgBackRest 원리 — 최신 정상 DB 스냅샷 /tmp 격리 복원 리허설 ===
+# 롤백: BACKUP_RESTORE_DRILL_V1=0 (하루 1회, 성공 시 그날은 생략)
+def _latest_db_snapshot():
+    base = HERMES_ROOT / "state/db_backup_integrity"
+    cands = []
+    if base.is_dir():
+        for d in sorted(base.iterdir()):
+            if not d.is_dir():
+                continue
+            for name in ("queue.db", "state.db"):
+                p = d / name
+                try:
+                    if p.is_file() and p.stat().st_size > 0:
+                        cands.append((d.name, p))
+                        break
+                except OSError:
+                    pass
+    if cands:
+        cands.sort(key=lambda x: x[0])
+        return cands[-1][1]
+    fb = HERMES_ROOT / "state/queue_snapshot.db"
+    try:
+        if fb.is_file() and fb.stat().st_size > 0:
+            return fb
+    except OSError:
+        pass
+    return None
+
+def restore_drill(snapshot=None, keep=False, tmp_root="/tmp"):
+    """최신 DB 스냅샷을 /tmp 격리 경로에 실제 복원 → integrity_check + 스키마/행 수 + 권한(모드) 확인.
+    운영 파일은 읽지도 쓰지도 않고, 임시 폴더는 검사 후 /tmp 안에서만 정리한다."""
+    import shutil, sqlite3, stat, tempfile
+    t0 = time.time()
+    src = pathlib.Path(snapshot) if snapshot else _latest_db_snapshot()
+    res = {"ok": False, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+           "snapshot": str(src) if src else None}
+    if not src or not src.is_file():
+        res["reason"] = "snapshot_not_found"
+        return res
+    staging = pathlib.Path(tempfile.mkdtemp(prefix="backup_restore_drill_", dir=tmp_root))
+    res["staging"] = str(staging)
+    try:
+        dst = staging / src.name
+        shutil.copy2(src, dst)
+        st_src, st_dst = src.stat(), dst.stat()
+        res["restored_bytes"] = st_dst.st_size
+        res["size_match"] = (st_dst.st_size == st_src.st_size)
+        res["mode"] = oct(stat.S_IMODE(st_dst.st_mode))
+        res["mode_match"] = (stat.S_IMODE(st_dst.st_mode) == stat.S_IMODE(st_src.st_mode))
+        res["readable"] = os.access(dst, os.R_OK)
+        con = sqlite3.connect(f"file:{dst}?mode=ro", uri=True, timeout=20)
+        try:
+            rows = con.execute("PRAGMA integrity_check").fetchall()
+            ic = "; ".join(str(r[0]) for r in rows[:3]) if rows else "no rows"
+            res["integrity"] = ic
+            tables = [r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ).fetchall()]
+            res["tables"] = len(tables)
+            res["schema_ok"] = len(tables) > 0
+            counts = {}
+            for t in tables[:40]:
+                try:
+                    q = 'SELECT COUNT(*) FROM "%s"' % str(t).replace('"', '""')
+                    counts[t] = con.execute(q).fetchone()[0]
+                except Exception:
+                    counts[t] = None
+            res["row_counts"] = counts
+            res["rows_total"] = sum(v for v in counts.values() if isinstance(v, int))
+            res["nonempty_tables"] = sum(1 for v in counts.values() if isinstance(v, int) and v > 0)
+        finally:
+            con.close()
+        res["ok"] = bool(res["size_match"] and res["mode_match"] and res["readable"]
+                         and res["integrity"] == "ok" and res["schema_ok"]
+                         and res["nonempty_tables"] > 0)
+        if not res["ok"]:
+            res["reason"] = "drill_check_failed"
+        return res
+    except Exception as e:
+        res["reason"] = "exception:%s:%s" % (type(e).__name__, str(e)[:120])
+        return res
+    finally:
+        if not keep:
+            shutil.rmtree(staging, ignore_errors=True)
+            res["staging_removed"] = True
+        res["elapsed_sec"] = round(time.time() - t0, 2)
+
+def _drill_due_today():
+    try:
+        st = json.loads(DRILL_STATE.read_text(encoding="utf-8"))
+        return str(st.get("date")) != time.strftime("%Y-%m-%d")
+    except Exception:
+        return True
+
+def save_drill_state(res):
+    try:
+        DRILL_STATE.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            out = json.loads(DRILL_STATE.read_text(encoding="utf-8"))
+        except Exception:
+            out = {}
+        out["last"] = dict(res)
+        if res.get("ok"):
+            out["date"] = time.strftime("%Y-%m-%d")
+        tmp = str(DRILL_STATE) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, DRILL_STATE)
+    except Exception:
+        pass
+
+# === IDEA-3 (261227): 3-2-1 오프사이트 암호화 백업 상태 점검(읽기 전용) ===
+# 롤백: BACKUP_321_CHECK_V1=0
+def _bin_path(name):
+    """systemd/cron PATH 에 없어도 ~/.local/bin 의 rclone·restic 을 찾는다."""
+    import shutil
+    p = shutil.which(name)
+    if p:
+        return p
+    for cand in (str(pathlib.Path.home() / ".local/bin" / name),
+                 "/usr/local/bin/" + name, "/usr/bin/" + name):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return name
+
+def check_321():
+    """3사본(local NVMe·NAS 4TB·NAS 10TB) · 2매체(NVMe·NAS HDD) · 1오프사이트(restic→rclone:jiwoo: 암호화)."""
+    out = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "ok": False, "copies": {}, "offsite": {}}
+    for label, p, need_mount in (("local_nvme", str(pathlib.Path.home() / "nvme_backups"), False),
+                                 ("nas_4tb", "/mnt/nas_4tb", True),
+                                 ("nas_10tb", "/mnt/nas_10tb", True)):
+        c = {"path": p, "ok": False}
+        try:
+            c["exists"] = os.path.isdir(p)
+            if need_mount:
+                c["mounted"] = bool(os.path.ismount(p))
+            v = _statvfs_guard(p)
+            c["free_gb"] = round(v.f_bavail * v.f_frsize / 1024 ** 3, 1)
+            c["ok"] = bool(c["exists"] and c.get("mounted", True) and c["free_gb"] > 1.0)
+        except Exception as e:
+            c["error"] = type(e).__name__
+        out["copies"][label] = c
+    off = {"remote": "jiwoo:", "transport": "restic -> rclone", "encrypted": True}
+    rclone_bin = _bin_path("rclone")
+    try:
+        r = subprocess.run([rclone_bin, "listremotes"], capture_output=True, text=True, timeout=20)
+        remotes = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
+        off["rclone_remote_listed"] = "jiwoo:" in remotes
+    except Exception as e:
+        off["rclone_remote_listed"] = False
+        off["listremotes_error"] = type(e).__name__
+    try:
+        r = subprocess.run([rclone_bin, "about", "jiwoo:", "--json"], capture_output=True, text=True, timeout=25)
+        if r.returncode == 0:
+            ab = json.loads(r.stdout or "{}")
+            off["rclone_about_ok"] = True
+            off["remote_total_gb"] = round(float(ab.get("total", 0)) / 1024 ** 3, 1)
+            off["remote_used_gb"] = round(float(ab.get("used", 0)) / 1024 ** 3, 1)
+            off["remote_free_gb"] = round(float(ab.get("free", 0)) / 1024 ** 3, 1)
+        else:
+            off["rclone_about_ok"] = False
+            off["rclone_about_rc"] = r.returncode
+    except Exception as e:
+        off["rclone_about_ok"] = False
+        off["rclone_about_error"] = type(e).__name__
+    logp = HERMES_ROOT / "logs/offsite_backup.log"
+    last_ok = None
+    try:
+        if logp.exists():
+            with open(logp, "rb") as f:
+                size = logp.stat().st_size
+                if size > 65536:
+                    f.seek(-65536, os.SEEK_END)
+                tail = f.read().decode("utf-8", errors="ignore").splitlines()
+            for line in reversed(tail):
+                if "offsite ok" in line:
+                    last_ok = line.strip().split(" offsite ok")[0].strip()
+                    break
+    except Exception:
+        pass
+    off["last_ok_ts"] = last_ok
+    off["last_ok_age_h"] = None
+    off["recent_ok"] = False
+    if last_ok:
+        try:
+            dt = datetime.datetime.strptime(last_ok, "%Y-%m-%dT%H:%M:%S%z")
+            age_h = (datetime.datetime.now(dt.tzinfo) - dt).total_seconds() / 3600.0
+            off["last_ok_age_h"] = round(age_h, 1)
+            off["recent_ok"] = age_h <= 8 * 24
+        except Exception:
+            off["recent_ok"] = False
+    off["ok"] = bool(off.get("rclone_remote_listed") and off.get("rclone_about_ok") and off.get("recent_ok"))
+    out["offsite"] = off
+    out["ok"] = bool(all(c.get("ok") for c in out["copies"].values()) and off["ok"])
+    parts = ["%s=%s(%.0fGB free)" % (k, "ok" if c.get("ok") else "BAD", c.get("free_gb") or 0)
+             for k, c in out["copies"].items()]
+    parts.append("offsite=%s(used=%sGB last_ok_age=%sh)" % (
+        "ok" if off["ok"] else "BAD", off.get("remote_used_gb"), off.get("last_ok_age_h")))
+    out["summary"] = " · ".join(parts)
+    return out
+
 def main():
-    dry_run = "--dry-run" in sys.argv[1:]
+    argv = sys.argv[1:]
+    if "--mount-check" in argv:
+        checks = {p: mount_check(p) for p in sorted({x for ps in UNIT_MOUNTS.values() for x in ps})}
+        ok = all(c.get("ok") for c in checks.values())
+        print(json.dumps({"ok": ok, "gate": _env_on("BACKUP_MOUNT_CHECK_V1"), "mounts": checks},
+                         ensure_ascii=False))
+        return 0 if ok else 1
+    if "--restore-drill" in argv:
+        dres = restore_drill()
+        print(json.dumps(dres, ensure_ascii=False))
+        return 0 if dres.get("ok") else 1
+    if "--321-check" in argv:
+        r321 = check_321()
+        print(json.dumps(r321, ensure_ascii=False))
+        return 0 if r321.get("ok") else 1
+    dry_run = "--dry-run" in argv
     _bk_lf = None if dry_run else _acquire_backup_flock()
     wait_cap = int(os.environ.get("BACKUP_ORCH_WAIT_SEC", "180") or "180")
     if wait_cap <= 0:
@@ -76,6 +418,13 @@ def main():
     units = list(UNITS)
     if datetime.date.today().weekday() in (0,3,6):  # Mon Thu Sun
         units.append(WEEKLY)
+    blocked_mounts, mount_checks, mount_gate_on = check_unit_mounts(units)
+    if blocked_mounts:
+        m = "BACKUP_MOUNT_MISMATCH summary blocked=%s" % json.dumps(blocked_mounts, ensure_ascii=False)
+        if dry_run:
+            print(m + " (dry-run)")
+        else:
+            log(m)
     failed = []
     for unit in units:
         if ok_today(unit, dry_run=dry_run):
@@ -85,13 +434,24 @@ def main():
             else:
                 log(msg)
             continue
+        if mount_gate_on and unit in blocked_mounts:
+            m = (f"BACKUP_MOUNT_MISMATCH {unit} " + "; ".join(blocked_mounts[unit])
+                 + " — 기대 마운트 아님(로컬 루트 가짜 백업 차단)")
+            if dry_run:
+                print(m + " (dry-run)")
+            else:
+                log(m)
+                failed.append(unit)
+            continue
         if dry_run:
             print(f"retry_needed {unit} (dry-run)")
             continue
         waited = 0
-        while os.getloadavg()[1] > 15 and waited < wait_cap:  # 261224 GATEFIX: load5
+        import load_gate as _lg_bo
+        while float(_lg_bo.check(persist=False).get("load1") or 0.0) > 15 and waited < wait_cap:  # 261227 load_gate 정본
             time.sleep(60); waited += 60
-        log(f"retry {unit} load5={os.getloadavg()[1]:.2f} prev={show(unit)}")
+        _l5 = float(_lg_bo.check(persist=False).get("load1") or 0.0)
+        log(f"retry {unit} load5={_l5:.2f} prev={show(unit)}")
         r = subprocess.run(["systemctl","--user","start",unit+".service"],
                            capture_output=True, text=True, timeout=7500)
         d = show(unit)
@@ -105,6 +465,31 @@ def main():
             log(f"FAIL {unit} rc={r.returncode} Result={d.get('Result')} "
                 f"ExecMainStatus={d.get('ExecMainStatus')} (건너뜀/실패는 성공 아님)")
             failed.append(unit)
+    if not dry_run:
+        # (b) pgBackRest 원리: 하루 1회 DB 격리 복원 리허설
+        if _env_on("BACKUP_RESTORE_DRILL_V1") and _drill_due_today():
+            dres = restore_drill()
+            save_drill_state(dres)
+            if dres.get("ok"):
+                log("RESTORE_DRILL ok snapshot=%s integrity=%s tables=%s rows=%s %ss" % (
+                    pathlib.Path(str(dres.get("snapshot"))).name, dres.get("integrity"),
+                    dres.get("tables"), dres.get("rows_total"), dres.get("elapsed_sec")))
+            else:
+                log("RESTORE_DRILL FAIL reason=%s snapshot=%s" % (dres.get("reason"), dres.get("snapshot")))
+                failed.append("restore-drill")
+        # (c) 3-2-1 오프사이트 암호화 백업 상태 점검(읽기 전용)
+        if _env_on("BACKUP_321_CHECK_V1"):
+            try:
+                r321 = check_321()
+                log("321_CHECK ok=%s %s" % (r321.get("ok"), r321.get("summary")))
+                if not r321.get("ok"):
+                    failed.append("3-2-1")
+            except Exception as e:
+                log("321_CHECK FAIL %s: %s" % (type(e).__name__, str(e)[:80]))
+                failed.append("3-2-1")
+    elif dry_run:
+        if _env_on("BACKUP_RESTORE_DRILL_V1") and _drill_due_today():
+            print("restore_drill_due (dry-run)")
     if failed:
         msg = "[백업 재시도 실패] " + ", ".join(failed) + " — 오늘 백업 미완료, 총괄 확인 필요"
         r = subprocess.run([sys.executable, str(pathlib.Path.home()/".hermes/scripts/team_bus.py"),

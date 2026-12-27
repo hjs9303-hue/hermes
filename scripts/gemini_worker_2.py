@@ -20,6 +20,7 @@ except Exception:
 
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -29,6 +30,75 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+# ---------- 261227 LIMIT_LOCKS_FLOCK_V1: limit_locks.json 공통 flock (team_bus 와 같은 .flock 경로) ----------
+# 롤백: LIMIT_LOCKS_FLOCK_V1=0 → 예전처럼 잠금 없이 write_text 그대로.
+def _limit_locks_flock_on():
+    return os.environ.get("LIMIT_LOCKS_FLOCK_V1", "1").strip() != "0"
+
+
+def _limit_locks_guard(path):
+    """limit_locks.json 공통 flock 컨텍스트. team_bus 와 같은 <path>.flock 파일을 쓴다."""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _cm():
+        if not _limit_locks_flock_on():
+            yield
+            return
+        fd = None
+        try:
+            lk = str(path) + ".flock"
+            os.makedirs(os.path.dirname(lk) or ".", exist_ok=True)
+            fd = os.open(lk, os.O_CREAT | os.O_RDWR, 0o664)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = None
+        try:
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    return _cm()
+
+
+def _limit_locks_write_json(path, data):
+    """flock 안에서 부른다: tmp fsync → os.replace → 디렉터리 fsync.
+    LIMIT_LOCKS_FLOCK_V1=0 이면 예전 방식 그대로(직접 write_text)."""
+    if not _limit_locks_flock_on():
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        return
+    import threading
+    tmp = path.with_name(path.name + ".tmp.%d.%d" % (os.getpid(), threading.get_ident()))
+    with open(tmp, "w", encoding="utf-8") as _f:
+        _f.write(json.dumps(data, ensure_ascii=False, indent=1))
+        _f.flush()
+        os.fsync(_f.fileno())
+    os.replace(tmp, path)
+    try:
+        _dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(_dfd)
+        finally:
+            os.close(_dfd)
+    except OSError:
+        pass
+
 
 def _worker_profile() -> tuple[str, str, str]:
     """--who 로 워커 프로필 선택 (2026-12-25 consol77 쌍둥이 병합: gemini_worker_auto2.py 흡수).
@@ -282,6 +352,13 @@ def _gate_blocked(meta: dict, who: str | None = None, path_mtime: float | None =
                 or _other):
             return "ready=false"
     who = (meta.get("decision_owner") or "").split("(")[0].strip()
+    # 261227-CODEX-CLAIM-ACK: queue_board._claim_gate_block 은 decision_owner 가 비어있지 않으면
+    # 팀 이름이어도 '결정 대기'로 선점을 막는다. 워커 문지기도 같은 규칙으로 맞춘다(거부된 티켓을
+    # 계속 집어 claim→거부→허위 '임대 영수증 불일치' 폭주가 났다). 롤백: CODEX_CLAIM_ACK_V1=0
+    if os.getenv("CODEX_CLAIM_ACK_V1", "1") != "0":
+        if str(meta.get("decision_owner") or "").strip():
+            return "decision_owner(" + who + ")"
+        return ""
     if who and who not in ("총괄팀", "실행팀", "지원팀", "조율팀", "개발팀", "기동팀", "any", "없음"):
         return "decision_owner(사람) " + who
     return ""
@@ -306,8 +383,18 @@ def process_one(ticket: Path) -> bool:
     meta["status"] = "진행중"
     meta["claimed_at"] = now_iso()
     meta["claimed_by"] = WHO
+    meta["leased_by"] = WHO  # 261227 LEASE_STAMP_ON_CLAIM_V1
+    from datetime import timedelta as _td_ls
+    meta["lease_until"] = (datetime.now().astimezone() + _td_ls(minutes=30)).isoformat(timespec="seconds")
     dest.write_text(dump_frontmatter(meta, body), encoding="utf-8")
     log(f"선점: {tid} {title}")
+    if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
+        try:
+            _wc_in = subprocess.run([sys.executable, os.path.expanduser("~/.hermes/scripts/work_core.py"), "intake", "--ticket", tid, "--query", title[:80]], capture_output=True, text=True, timeout=25)
+            if _wc_in.returncode != 0:
+                log(f"work_core intake rc={_wc_in.returncode}: {tid}")
+        except Exception as _wce:
+            log(f"work_core intake err: {_wce}")
     post_event({"status": "running", "task": f"{tid} 선점: 진행중/{WHO} 이동 완료"})
 
     WORK.mkdir(parents=True, exist_ok=True)
@@ -365,6 +452,16 @@ def process_one(ticket: Path) -> bool:
     tok = str(meta.get("lease_token") or "").strip()
     tok_args = ["--lease-token", tok] if tok else []
     _res_line = _extract_five_line(out, "결과", f"{WHO} 완료 · 보고서 {report}")
+    if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
+        try:
+            _wc_cmd = [sys.executable, os.path.expanduser("~/.hermes/scripts/work_core.py"), "verify", "--ticket", tid, "--target", str(report)]
+            if tok:
+                _wc_cmd += ["--lease-token", tok]
+            _wc_ve = subprocess.run(_wc_cmd, capture_output=True, text=True, timeout=90)
+            if _wc_ve.returncode != 0:
+                log(f"work_core verify warn rc={_wc_ve.returncode}: {tid}")
+        except Exception as _wce:
+            log(f"work_core verify err: {_wce}")
     dr = _qb_cmd(["done", "--id", tid, "--who", WHO, "--files", str(report), "--summary", _res_line[:300], *tok_args])
     if dr.returncode != 0:
         _lines = [ln.strip() for ln in (dr.stderr or dr.stdout or "").splitlines() if ln.strip()]
@@ -506,6 +603,72 @@ def _write_codex_auto_status(status: str, ticket: str | None = None, reset_at: s
         print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 
 
+_CODEX_ACK_STATE = Path("/home/fred9303/.hermes/state/codex_claim_ack.json")
+
+
+def _ack_state_load() -> dict:
+    try:
+        d = json.loads(_CODEX_ACK_STATE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _ack_state_save(d: dict) -> None:
+    try:
+        _CODEX_ACK_STATE.parent.mkdir(parents=True, exist_ok=True)
+        _tmp = _CODEX_ACK_STATE.with_suffix(".json.tmp")
+        _tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(_tmp, _CODEX_ACK_STATE)
+    except Exception:
+        pass
+
+
+def _claim_refused_recent(worker_id: str, tid: str) -> bool:
+    """방금 선점 거부된 티켓은 쿨다운(기본 900초) 안에 다시 집지 않는다."""
+    try:
+        cd = float(os.getenv("CODEX_CLAIM_REFUSE_COOLDOWN", "900"))
+    except ValueError:
+        cd = 900.0
+    try:
+        ts = float((_ack_state_load().get("refused") or {}).get(f"{worker_id}:{tid}") or 0)
+    except Exception:
+        ts = 0.0
+    return bool(ts) and (time.time() - ts) < cd
+
+
+def _mark_claim_refused(worker_id: str, tid: str) -> None:
+    d = _ack_state_load()
+    refused = d.get("refused") if isinstance(d.get("refused"), dict) else {}
+    now = time.time()
+    refused[f"{worker_id}:{tid}"] = now
+    refused = {k: v for k, v in refused.items() if now - float(v or 0) < 86400}
+    d["refused"] = refused
+    _ack_state_save(d)
+
+
+def _claim_event_once(key: str) -> bool:
+    """같은 선점 실패 이벤트는 쿨다운(기본 1800초) 안에 한 번만 보낸다."""
+    try:
+        cd = float(os.getenv("CODEX_CLAIM_EVENT_COOLDOWN", "1800"))
+    except ValueError:
+        cd = 1800.0
+    d = _ack_state_load()
+    sent = d.get("event_sent") if isinstance(d.get("event_sent"), dict) else {}
+    now = time.time()
+    try:
+        last = float(sent.get(key) or 0)
+    except Exception:
+        last = 0.0
+    if last and (now - last) < cd:
+        return False
+    sent[key] = now
+    sent = {k: v for k, v in sent.items() if now - float(v or 0) < 86400}
+    d["event_sent"] = sent
+    _ack_state_save(d)
+    return True
+
+
 def _find_codex_auto_ticket(worker_id: str = "codex_auto") -> Path | None:
     waiting = QUEUE / "대기"
     if not waiting.is_dir():
@@ -519,6 +682,8 @@ def _find_codex_auto_ticket(worker_id: str = "codex_auto") -> Path | None:
         if (meta.get("owner") or "").strip() != worker_id:
             continue
         if (meta.get("claimed_by") or "").strip() or meta.get("status", "대기") != "대기":
+            continue
+        if os.getenv("CODEX_CLAIM_ACK_V1", "1") != "0" and _claim_refused_recent(worker_id, str(meta.get("id") or "").strip()):
             continue
         ra = (meta.get("resume_after") or "").strip().strip("\"'")
         if ra:
@@ -640,6 +805,17 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
     if claim_r.returncode != 0:
         log(f"{worker_id} claim 실패: {tid} rc={claim_r.returncode} {(claim_r.stderr or claim_r.stdout)[-200:]}")
         return 0
+    if os.getenv("CODEX_CLAIM_ACK_V1", "1") != "0":
+        # 261227-CODEX-CLAIM-ACK: queue_board claim 은 '선점 거부'도 rc=0 으로 끝난다
+        # (ALREADY_CLAIMED·DEFER_CONFLICT·결정 대기·LOAD_GATE·POOL_FULL 등). CLAIMED: 가 없으면
+        # 선점이 안 된 것이므로 임대 영수증 불일치로 오진하지 않고 실제 사유를 남긴 뒤 쿨다운한다.
+        _claim_out = str(claim_r.stdout or "")
+        if "CLAIMED:" not in _claim_out:
+            _claim_msg = " ".join(x.strip() for x in _claim_out.splitlines() if x.strip())[:300] or "(사유 없음)"
+            log(f"{worker_id} claim 거부: {tid} · {_claim_msg}")
+            _write_codex_auto_status("blocked", ticket=tid, note=f"선점 거부: {_claim_msg[:160]}", worker_id=worker_id)
+            _mark_claim_refused(worker_id, str(tid))
+            return 0
 
     claimed_path = _locate_claimed_ticket(worker_id, ticket.name, tid)
     issued_tokens = [line.partition("LEASE_TOKEN:")[2].strip()
@@ -668,8 +844,15 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
     if not claim_verified:
         log(f"{worker_id} claim 확인 실패: {tid} · 모델 실행 중단")
         _write_codex_auto_status("blocked", ticket=tid, note="공식 claim 파일·소유자·임대 영수증 불일치", worker_id=worker_id)
-        post_event({"status": "blocked", "task": f"{tid} {worker_id} claim 확인 실패",
-                    "summary": "임대 영수증 불일치 · 모델 미실행 · 공식 작업권 재확인 필요"})
+        if os.getenv("CODEX_CLAIM_ACK_V1", "1") != "0":
+            if _claim_event_once(f"lease:{worker_id}:{tid}"):
+                post_event({"status": "blocked", "task": f"{tid} {worker_id} claim 확인 실패",
+                            "summary": "임대 영수증 불일치 · 모델 미실행 · 공식 작업권 재확인 필요"})
+            else:
+                log(f"{worker_id} claim 확인 실패 이벤트 억제(30분 내 중복): {tid}")
+        else:
+            post_event({"status": "blocked", "task": f"{tid} {worker_id} claim 확인 실패",
+                        "summary": "임대 영수증 불일치 · 모델 미실행 · 공식 작업권 재확인 필요"})
         return 0
 
     _write_codex_auto_status("working", ticket=tid, note=f"공식 claim 완료 · 실행 중 ({tid})", worker_id=worker_id)
@@ -703,9 +886,12 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
         _write_codex_auto_status("limit_waiting", ticket=tid, reset_at=reset_iso, note="한도 오류 감지 → limit_waiting · 정상 인계", worker_id=worker_id)
         try:
             ll_path = Path("/home/fred9303/.hermes/state/limit_locks.json")
-            ll = json.loads(ll_path.read_text(encoding="utf-8")) if ll_path.is_file() else {}
-            ll[worker_id] = {"until_ts": int(time.time() + 1800), "since": now_iso(), "strikes": 1, "why": "limit_waiting"}
-            ll_path.write_text(json.dumps(ll, ensure_ascii=False, indent=1), encoding="utf-8")
+            with _limit_locks_guard(ll_path):
+                ll = json.loads(ll_path.read_text(encoding="utf-8")) if ll_path.is_file() else {}
+                if not isinstance(ll, dict):
+                    ll = {}
+                ll[worker_id] = {"until_ts": int(time.time() + 1800), "since": now_iso(), "strikes": 1, "why": "limit_waiting"}
+                _limit_locks_write_json(ll_path, ll)
         except Exception:
             pass
         checklist = (
@@ -715,21 +901,59 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
         )
         hr = _qb_cmd(["handoff", "--id", tid, "--to", "gemini_auto", "--who", worker_id, "--checklist", checklist, "--summary", f"{worker_id} 한도 도달(limit_waiting) 정상 인계", *tok_args])
         if hr.returncode != 0:
-            _qb_cmd(["release", "--id", tid, "--who", worker_id, "--reason", "한도", "--no-strike", *tok_args])
+            _write_codex_auto_status("blocked", ticket=tid, note=f"한도 인계 결과 불명 rc={hr.returncode} · 공식 상태 재확인 필요", worker_id=worker_id)
+            post_event({"status": "blocked", "task": f"{tid} {worker_id} 한도 인계 확인 필요",
+                        "summary": "인계가 확인되지 않아 자동 반납을 중단하고 공식 상태 확인 필요"})
+            return 0
         post_event({"status": "blocked", "task": f"{tid} {worker_id} 한도 인계", "summary": f"{worker_id} 한도 도달(limit_waiting) → gemini_auto 정상 인계"})
         return 0
 
     if not res.get("ok"):
         reason = str(res.get("reason") or "exec_failed")
+        if res.get("action") == "timeout":
+            _write_codex_auto_status("blocked", ticket=tid, note="실행 시간 초과 · 결과 불명 · 작업권 재확인 필요", worker_id=worker_id)
+            post_event({"status": "blocked", "task": f"{tid} {worker_id} 시간 초과",
+                        "summary": "실행 결과 불명 · 자동 반납과 재실행 중단 · 공식 상태 확인 필요"})
+            return 0
         _write_codex_auto_status("idle", ticket=None, note=f"실행 실패 반환: {reason}", worker_id=worker_id)
         _qb_cmd(["release", "--id", tid, "--who", worker_id, "--reason", reason[:80], "--no-strike", *tok_args])
+        return 0
+
+    raw_output = res.get("stdout")
+    out_txt = raw_output.strip() if isinstance(raw_output, str) else ""
+    receipt_p = str(res.get("receipt_path") or "").strip()
+    receipt = {}
+    try:
+        if receipt_p:
+            receipt_file = Path(receipt_p)
+            if receipt_file.is_file() and receipt_file.stat().st_size <= 65536:
+                receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        pass
+    receipt_ok = (
+        isinstance(receipt, dict)
+        and receipt.get("ok") is True
+        and receipt.get("action") == "executed"
+        and type(receipt.get("returncode")) is int and receipt["returncode"] == 0
+        and receipt.get("worker_id") == worker_id
+        and receipt.get("ticket_id") == tid
+        and receipt.get("lease_token") == lease_token
+        and receipt.get("sandbox") == sandbox
+        and receipt.get("stdout_sha256") == hashlib.sha256(raw_output.encode("utf-8")).hexdigest()
+        and receipt.get("paid_fallback") is False
+        and receipt.get("api_key_isolated") is True
+    ) if out_txt else False
+    if (res.get("action") != "executed" or type(res.get("returncode")) is not int
+            or res["returncode"] != 0 or not receipt_ok):
+        log(f"{worker_id} 실행 영수증 확인 실패: {tid} · 완료 중단")
+        _write_codex_auto_status("blocked", ticket=tid, note="빈 결과 또는 실행 영수증 불일치 · 공식 재확인 필요", worker_id=worker_id)
+        post_event({"status": "blocked", "task": f"{tid} {worker_id} 실행 영수증 확인 실패",
+                    "summary": "결과·영수증 불일치 · done 미호출 · 작업권 보존"})
         return 0
 
     report_dir = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/03_보고서_리서치/2026-12")
     report_dir.mkdir(parents=True, exist_ok=True)
     report = report_dir / f"{_CODEX_AUTO_REPORT_PREFIX[worker_id]}-{tid}.md"
-    receipt_p = str(res.get("receipt_path") or f"/home/fred9303/.hermes/state/receipts/{worker_id}_last.json")
-    out_txt = (res.get("stdout") or "").strip()
     report.write_text(
         f"# Codex Auto 작업 결과 {tid} {title}\n\n"
         f"- 시각: {now_iso()}\n- 워커: {worker_id}\n- 샌드박스: {sandbox}\n- 영수증: {receipt_p}\n\n"
@@ -811,7 +1035,11 @@ def main() -> int:
     if _q > 0:
         log(f"쿼터 소진 대기 {_q/3600:.1f}시간 남음, 건너뜀")
         return 0
-    _l5 = os.getloadavg()[1]  # 261224 GATEFIX: load5 기준
+    try:
+        import load_gate as _lg_gw
+        _l5 = float(_lg_gw.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
+    except Exception:
+        _l5 = 0.0
     if _l5 > LOAD_LIMIT:
         log(f"부하 높음(load5 {_l5:.2f}), 건너뜀")
         return 0
@@ -821,12 +1049,40 @@ def main() -> int:
     except BlockingIOError:
         log("이미 실행 중, 건너뜀")
         return 0
+    # 261227 슬롯2: load_gate 단일 AIMD 동시 레인 입구 — 여유가 없으면 이번 주기 선점 보류
+    # 롤백: GEMINI_WORKER_AIMD_GATE_V1=0 → 예전처럼 load5 기준만 본다.
+    def _aimd_allow_gw():
+        if os.environ.get("GEMINI_WORKER_AIMD_GATE_V1", "1") == "0":
+            return True, ""
+        try:
+            _sd_g = os.path.dirname(os.path.abspath(__file__))
+            if _sd_g not in sys.path:
+                sys.path.insert(0, _sd_g)
+            from zr_modules import zr_queue as _zqg
+            if _zqg._aimd_pool_receipt() is None:
+                import load_gate as _lgg
+                _lgg.check(persist=True)
+            _ok_g, _act_g, _lim_g = _zqg.can_acquire_pool_slot(qroot=str(QUEUE))
+            if not _ok_g:
+                return False, "AIMD 레인 여유 없음(진행중 %s/%s)" % (_act_g, _lim_g)
+        except Exception:
+            return True, ""
+        return True, ""
+
+    _ok_a, _why_a = _aimd_allow_gw()
+    if not _ok_a:
+        log(f"{_why_a} — 이번 주기 선점 보류")
+        return 0
     tickets = find_tickets()
     if not tickets:
         log("집을 티켓 없음")
         return 0
     done = 0
     for t in tickets[:MAX_TICKETS]:
+        _ok_a2, _why_a2 = _aimd_allow_gw()
+        if not _ok_a2:
+            log(f"{_why_a2} — 남은 티켓 선점 보류")
+            break
         try:
             if process_one(t):
                 done += 1

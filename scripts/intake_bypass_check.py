@@ -17,9 +17,21 @@
 사용: python3 intake_bypass_check.py [--root PATH] [--since YYYY-MM-DD] [--event] [--quiet]
 종료코드: 0 새 우회 없음, 2 새 우회 또는 고스트 큐 있음
 """
-import argparse, json, pathlib, re, sys
+import argparse, json, os, pathlib, re, sys
 
 MARK = "queue_board: 티켓 생성"
+# 2026-12-27 muse2: 공식 입구는 MARK 본문 표식과 intake_sig 머리표 두 표기를 쓴다.
+# ticket_bug_scan 의 판정(intake_sig 또는 MARK)과 정의를 맞춰 오탐을 뺀다.
+# 롤백: INTAKE_BYPASS_SIG_V1=0 이면 옛 MARK 전용 판정 + 고스트 경로만 기억으로 복귀.
+SIG_V1 = os.environ.get("INTAKE_BYPASS_SIG_V1", "1") != "0"
+# 2026-12-28 muse2: 정본에 이미 이관된 고스트 원본은 반복 경고하지 않는다.
+# 원본 삭제·이동은 사용자 결재 전 금지라 그대로 두고, 감시 안에서 정본
+# 상태 폴더(대기·진행중·완료·보류·제안함·취소, 하위 폴더 포함) 파일명과
+# 대조해 이관 완료분만 경고에서 뺀다. 미이관분이 하나라도 남으면 그만큼만 경고.
+# 롤백: INTAKE_GHOST_MIGRATED_V1=0 이면 옛 판정(원본 전부 경고)으로 복귀.
+MIGRATED_V1 = os.environ.get("INTAKE_GHOST_MIGRATED_V1", "1") != "0"
+CANON_STATES = ("대기", "진행중", "완료", "보류", "제안함", "취소")
+SIG_RE = re.compile(r"(?m)^intake_sig:\s*\"?[^\"\s]+")
 DEFAULT_ROOT = "/home/fred9303/.hermes/local_queue/백로그_큐"
 STATE = pathlib.Path("/home/fred9303/.hermes/state/intake_bypass_seen.json")
 HERMES_ROOT = pathlib.Path("/home/fred9303/.hermes")
@@ -52,11 +64,21 @@ def scan(root, since):
             txt = p.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if MARK in txt:
+        if MARK in txt or (SIG_V1 and SIG_RE.search(txt)):
             continue
         c = created_of(txt)
         (new if (c and c >= since) else legacy).append(p.name)
     return new, legacy
+
+
+def _canonical_names(canonical):
+    names = []
+    root = pathlib.Path(canonical)
+    for st in CANON_STATES:
+        d = root / st
+        if d.is_dir():
+            names += [f.name for f in d.rglob("*.md") if ".bak" not in f.name]
+    return names
 
 
 def find_ghosts(hermes_root=HERMES_ROOT, canonical=DEFAULT_ROOT):
@@ -74,7 +96,7 @@ def find_ghosts(hermes_root=HERMES_ROOT, canonical=DEFAULT_ROOT):
         except OSError:
             continue
     cands.sort(key=lambda p: (len(p.parts), str(p)))
-    ghosts, flagged = [], []
+    ghosts, flagged, silenced, canon_names = [], [], [], None
     for p in cands:
         try:
             rel = p.relative_to(hroot)
@@ -104,11 +126,22 @@ def find_ghosts(hermes_root=HERMES_ROOT, canonical=DEFAULT_ROOT):
         else:  # 대기
             files = sorted(p.glob("*.md"))
             kind = "고스트 대기 폴더"
+        migrated = []
+        if MIGRATED_V1 and files:
+            if canon_names is None:
+                canon_names = _canonical_names(canonical)
+            keep = []
+            for f in files:
+                stem = f.name[:-3] if f.name.endswith(".md") else f.stem
+                (migrated if any(stem in n for n in canon_names) else keep).append(f)
+            files = keep
+        silenced.extend(f.name for f in migrated)
         if top not in GHOST_PRIMARY_TOPS and not files:
             continue
         ghosts.append({"path": s, "rel": str(rel), "kind": kind,
-                       "count": len(files), "samples": [f.name for f in files[:5]]})
-    return ghosts
+                       "count": len(files), "samples": [f.name for f in files[:5]],
+                       "migrated": len(migrated)})
+    return ghosts, silenced
 
 
 def _load_state():
@@ -129,7 +162,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     new, legacy = scan(a.root, a.since)
-    ghosts = find_ghosts(a.hermes_root, a.root)
+    ghosts, silenced = find_ghosts(a.hermes_root, a.root)
     if new:
         print("[우회 의심] %s 이후 queue_board add 표식 없는 대기 티켓 %d건: %s"
               % (a.since, len(new), ", ".join(new[:8])))
@@ -142,6 +175,9 @@ def main(argv=None):
                   % (g["kind"], g["rel"], g["kind"], g["count"], extra))
     elif not a.quiet:
         print("[고스트 큐 없음] 정본 밖 이중 큐 폴더 없음")
+    if silenced and not a.quiet:
+        print("[참고] 정본 이관 완료 고스트 원본 %d건은 경고에서 뺌(원본 보관 자리 결정 대기): %s"
+              % (len(silenced), ", ".join(silenced[:11])))
     if legacy and not a.quiet:
         print("[참고] 옛 방식(%s 이전) 티켓 %d건 — 조치 대상 아님" % (a.since, len(legacy)))
 
@@ -150,7 +186,10 @@ def main(argv=None):
         seen = set(st.get("seen", []))
         ghost_seen = set(st.get("ghost_seen", []))
         fresh = [n for n in new if n not in seen]
-        fresh_ghost = [g for g in ghosts if g["rel"] not in ghost_seen]
+        def _gkey(g):
+            # 경로만 기억하면 같은 고스트 폴더에 티켓이 늘어도 다시 알리지 않는다(2026-12-27 11건 매몰).
+            return ("%s|%d|%s" % (g["rel"], g["count"], ",".join(g["samples"]))) if SIG_V1 else g["rel"]
+        fresh_ghost = [g for g in ghosts if _gkey(g) not in ghost_seen]
         posted = False
         if fresh:
             try:
@@ -178,7 +217,7 @@ def main(argv=None):
                                                  (": " + ", ".join(g["samples"][:3])) if g["samples"] else "")})
             except Exception as e:
                 print("[경고] 이벤트 못 보냄: %s" % e)
-            ghost_seen |= {g["rel"] for g in fresh_ghost}
+            ghost_seen |= {_gkey(g) for g in fresh_ghost}
             posted = True
         if posted:
             STATE.parent.mkdir(parents=True, exist_ok=True)

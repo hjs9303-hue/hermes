@@ -138,6 +138,20 @@ def build():
             _uc.close()
         except sqlite3.Error:
             _users_old = []
+    # 261227-STRUCTB: 재빌드가 개인 근무 변경(user_ov) 표를 버리지 않게 기존 DB 에서 먼저 읽어 둔다
+    _keep_user_ov = os.getenv("SHIFT_DB_KEEP_USER_OV_1227", "1") != "0"
+    _user_ov_old = []
+    if _keep_user_ov and os.path.exists(DB):
+        try:
+            _ovc = sqlite3.connect("file:%s?mode=ro" % DB, uri=True, timeout=15)
+            try:
+                _user_ov_old = _ovc.execute(
+                    "SELECT emp, ymd, val, updated_at FROM user_ov").fetchall()
+            except sqlite3.Error:
+                _user_ov_old = []
+            _ovc.close()
+        except sqlite3.Error:
+            _user_ov_old = []
     con = sqlite3.connect(DB + ".tmp", timeout=15)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript("""
@@ -159,6 +173,13 @@ def build():
     for _u in _users_old:
         con.execute("INSERT OR REPLACE INTO users(emp,name,office,jo,pat_offset,kind,num,pat_set,updated)"
                     " VALUES(?,?,?,?,?,?,?,?,?)", _u)
+    # 261227-STRUCTB: user_ov(사번별 개인 근무 변경) 표를 새 DB 에도 만들고 기존 행을 그대로 옮긴다
+    if _keep_user_ov:
+        con.execute("DROP TABLE IF EXISTS user_ov")
+        con.execute("CREATE TABLE user_ov(emp TEXT NOT NULL, ymd TEXT NOT NULL, val TEXT NOT NULL, "
+                    "updated_at REAL NOT NULL, PRIMARY KEY(emp, ymd))")
+        for _ov in _user_ov_old:
+            con.execute("INSERT OR REPLACE INTO user_ov(emp,ymd,val,updated_at) VALUES(?,?,?,?)", _ov)
     nd = 0
     for office, kinds in dia.items():
         if not isinstance(kinds, dict):

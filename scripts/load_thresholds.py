@@ -40,9 +40,10 @@ DYNAMIC_BASE = 15.0
 EVENTS = Path.home() / ".hermes/state/load_gate_events.jsonl"
 
 def load1():
-    """(값, 오류). 못 읽으면 (None, 사유) — 호출부는 차단 쪽으로 판정한다."""
+    """(값, 오류). 못 읽으면 (None, 사유) — 호출부는 차단 쪽으로 판정한다. 261227: load_gate 정본."""
     try:
-        return float(os.getloadavg()[1]), ""
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0), ""
     except Exception as e:
         return None, f"{type(e).__name__}:{e}"
 
@@ -58,13 +59,12 @@ def policy():
 
 
 def load_value():
-    """policy.metric(기본 load5)에 따른 현재 부하값. 못 읽으면 None."""
-    metric = str(policy().get("metric") or "load5")
+    """policy.metric(기본 load5)에 따른 현재 부하값. 못 읽으면 None. 261227: load_gate 정본."""
     try:
-        vals = os.getloadavg()
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)
     except Exception:
         return None
-    return float({"load1": vals[0], "load5": vals[1], "load15": vals[2]}.get(metric, vals[1]))
 
 
 def is_exempt_worker(name):

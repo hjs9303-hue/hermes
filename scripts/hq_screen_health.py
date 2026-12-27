@@ -38,6 +38,10 @@ STATE = os.path.join(HOME, '.hermes', 'hq', 'screen_health.json')
 BOARD = os.path.join(HOME, '.hermes', 'scripts', 'queue_board.py')
 BASE = 'http://127.0.0.1:8082'
 
+# 261227 STUDY_V2_SCREEN_HEALTH_V1: 공부방 정본 /study-v2/ 검사(롤백 STUDY_V2_SCREEN_HEALTH_V1=0 → 옛 /study.html·/study-app 규칙).
+def study_v2_health_on():
+    return os.getenv('STUDY_V2_SCREEN_HEALTH_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+
 # 화면 → (주소들, 신선도를 볼 데이터 파일들, 신선도 한도(시간))
 # team_registry 의 screen_owners_draft 화면 이름과 이 표의 키를 맞춘다.
 SCREENS = {
@@ -57,20 +61,26 @@ SCREENS = {
         # 바뀌었다. 이동 목적지 검사를 끄고, 뼈대 표지로 화면 생존을 확인한다.
         'data': ['latest.json', 'overview.json', 'watchlist_snapshot.json'],
         'max_age_h': 48,
-        'structure': {'/invest.html': ['<header>', 'id="tabs"', 'id="view"',
+        'structure': {'/invest.html': ['<header', 'id="tabs"', 'id="view"',
                                        'id="bnav"', '</html>']},
     },
     '학습(study.html)': {
-        'paths': ['/study.html', '/study-app'],
+        'paths': (['/study-v2/'] if study_v2_health_on() else ['/study.html', '/study-app']),
         'data': ['study_planner.json', 'study_question_bank.json'],
         'max_age_h': 24 * 14,
         # 261219-946: 261219-917 내부망(127.0.0.1) PIN 자동통과 뒤 /study-app 이
         # 잠금페이지(2KB) 대신 본 화면(27KB)을 돌려줘 '화면비대' 오탐이 났다.
         # invest/collab 처럼 바이트 비율 대신 뼈대 표지로 판정한다(두 주소 모두).
-        'structure': {
-            '/study.html': ['<header>', '<main>', 'id="view-home"', 'id="nav"', '</html>'],
-            '/study-app': ['<header>', '<main>', 'id="view-home"', 'id="nav"', '</html>'],
-        },
+        # 261227 STUDY_V2_SCREEN_HEALTH_V1: 공부방 정본 /study-v2/ (subject-switcher, SV2.boot) + 최소 크기(10000B)로 검사.
+        # 옛 /study.html·/study-app 은 548B/622B 리다이렉트 스텁이고 옛 마커가 사라졌다.
+        'structure': (
+            {'/study-v2/': ['subject-switcher', 'SV2.boot', '</html>']}
+            if study_v2_health_on() else {
+                '/study.html': ['<header>', '<main>', 'id="view-home"', 'id="nav"', '</html>'],
+                '/study-app': ['<header>', '<main>', 'id="view-home"', 'id="nav"', '</html>'],
+            }
+        ),
+        'min_bytes': ({'/study-v2/': 10000} if study_v2_health_on() else {}),
     },
     '협업관제(collab)': {
         'paths': ['/collab.html'],
@@ -94,8 +104,10 @@ SCREENS = {
         # 261214-108: team.html 은 티켓 폴더를 읽어 매번 다시 그리는 데이터 화면이다.
         # 일하는 사람·대기 건수가 적으면 3.9KB, 많으면 8.3KB 로 정상적으로 출렁인다.
         # 바이트 비율로 재면 늘 '축소' 오탐이 나므로 구조 표지로 판정한다.
-        'structure': {'/team.html': ['<header>', 'class="grid"', '기다리는 일',
-                                     '<footer>', '</html>']},
+        # 261228-41: /team.html 이 team_v2(parts/team_v2.html, <header class="topbar">·하단탭 nav)로
+        # 바뀌며 '<header>'·'<footer>' 표지가 사라져 구조깨짐 오탐이 났다. v1/v2 공통 뼈대로 바꾼다.
+        'structure': {'/team.html': ['<header', 'class="grid"', '기다리는 일',
+                                     '</html>']},
     },
 }
 
@@ -461,11 +473,17 @@ def main():
             if marks:
                 text = body.decode('utf-8', 'replace')
                 miss = [m for m in marks if m not in text]
-                if miss:
+                minb = int((cfg.get('min_bytes') or {}).get(path) or 0)
+                too_small = bool(minb) and got['bytes'] < minb
+                if miss or too_small:
+                    why = []
+                    if miss:
+                        why.append('%s 에서 %s 가 사라졌습니다' % (path, ', '.join(miss)))
+                    if too_small:
+                        why.append('%s 가 %d바이트로 최소 %d바이트보다 작습니다' % (path, got['bytes'], minb))
                     findings.append((screen, '구조깨짐(%s)' % path,
-                                     '%s 에서 %s 가 사라졌습니다(렌더가 깨졌습니다).'
-                                     % (path, ', '.join(miss))))
-                r['paths'][path]['structure'] = 'ok' if not miss else 'missing'
+                                     '%s(렌더가 깨졌습니다).' % ' · '.join(why)))
+                r['paths'][path]['structure'] = 'ok' if not (miss or too_small) else ('missing' if miss else 'small')
                 st['baseline'][path] = got['bytes']
                 continue
 

@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import urllib.parse
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -38,18 +36,28 @@ def recent_evidence(window_minutes: int = 10) -> dict[str, object]:
 
 
 def send_outbound(chat_id: str) -> dict[str, object]:
+    """텔레그램 발송 확인은 공용 코어(telegram_sender)로만 한다."""
     if not TOKEN_FILE.exists():
         return {"status": "FAIL", "detail": "missing_token"}
-    token = TOKEN_FILE.read_text(encoding="utf-8").strip()
     nonce = f"HERMES_PROBE_{int(datetime.now().timestamp())}"
-    body = urllib.parse.urlencode({"chat_id": chat_id, "text": f"{nonce} reply briefly OK"}).encode()
-    request = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body, method="POST")
+    text = f"{nonce} reply briefly OK"
+    import sys as _sys
+    _hermes = str(ROOT)
+    if _hermes not in _sys.path:
+        _sys.path.insert(0, _hermes)
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            payload = json.loads(response.read().decode())
-        return {"status": "PASS" if payload.get("ok") else "FAIL", "detail": "outbound_sent" if payload.get("ok") else "telegram_rejected", "message_id": payload.get("result", {}).get("message_id"), "nonce": nonce}
+        # 교번 무음 창이면 telegram_sender 가 조용히 건너뛴다(예외 없음) → 거짓 PASS 금지
+        import shift_rhythm_guard as _srg
+        if _srg.should_suppress(text):
+            return {"status": "SKIP", "detail": "quiet_window_suppressed", "nonce": nonce}
+    except Exception:
+        pass
+    try:
+        from scripts.telegram_sender import send_message
+        send_message(text, chat_id=chat_id)
     except Exception as exc:
         return {"status": "FAIL", "detail": type(exc).__name__}
+    return {"status": "PASS", "detail": "outbound_sent", "message_id": None, "nonce": nonce}
 
 
 def main() -> int:

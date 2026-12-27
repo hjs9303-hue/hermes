@@ -35,6 +35,11 @@ def _now_iso():
     return datetime.now(KST).isoformat(timespec="seconds")
 
 
+def _same_as_of_on():
+    """261227-42 SAME_AS_OF_V1(=0 롤백): DB·폴더 수치를 한 기준시각(as_of)으로 묶어 낸다."""
+    return os.environ.get("SAME_AS_OF_V1", "1") != "0"
+
+
 def _age_h(path):
     try:
         return round((time.time() - os.path.getmtime(path)) / 3600.0, 2)
@@ -75,9 +80,15 @@ def _calc_eta(wait, doing, done_1h):
     return rem, hrs, mins, f"{tstr} (시간당 {done_1h}건 · 잔여 {rem}건)"
 
 
-def _queue():
-    """큐 건수 — 정본 queue.db 우선, 불가 시 폴더 listdir 폴백 (261224-5YR-NUM1)."""
+def _queue(as_of_epoch=None):
+    """큐 건수 — 정본 queue.db 우선, 불가 시 폴더 listdir 폴백 (261224-5YR-NUM1).
+    261227-42 SAME_AS_OF_V1=1: 모든 건수·최근 1시간 완료 컷오프를 같은 기준시각(as_of) 하나로 계산하고
+    as_of·as_of_epoch·counts_source(queue_db|folder)·done_1h_source(queue_db|folder_mtime)를 같이 싣는다."""
     out = {"wait": None, "doing": None, "held": None, "done": None, "ok": False}
+    _base_ts = time.time() if as_of_epoch is None else float(as_of_epoch)
+    if _same_as_of_on():
+        out["as_of"] = datetime.fromtimestamp(_base_ts, KST).isoformat(timespec="seconds")
+        out["as_of_epoch"] = int(_base_ts)
     try:
         qdb_counts = {}
         try:
@@ -93,6 +104,7 @@ def _queue():
             out["held"] = int(qdb_counts.get("보류", 0))
             out["done"] = int(qdb_counts.get("완료", 0))
             out["doing"] = int(qdb_counts.get("진행중", 0))
+            _counts_src = "queue_db"
         else:
             def _n(sub):
                 p = os.path.join(QUEUE_ROOT, sub)
@@ -107,9 +119,13 @@ def _queue():
                 if os.path.isdir(dp):
                     d += sum(1 for f in os.listdir(dp) if f.endswith(".md"))
             out["doing"] = d
+            _counts_src = "folder"
+        if _same_as_of_on():
+            out["counts_source"] = _counts_src
         if _eta_enabled():
-            cutoff = time.time() - 3600
+            cutoff = _base_ts - 3600
             done_1h = None
+            _done_src = "queue_db"
             qdb = os.path.join(STATE_DIR, "queue.db")
             if not os.path.isfile(qdb):
                 qdb = "/home/fred9303/.hermes/state/queue.db"
@@ -127,6 +143,7 @@ def _queue():
                 except Exception:
                     done_1h = None
             if done_1h is None:
+                _done_src = "folder_mtime"
                 done_1h = 0
                 done_base = os.path.join(QUEUE_ROOT, "완료")
                 if os.path.isdir(done_base):
@@ -144,6 +161,8 @@ def _queue():
             out["eta_hours"] = hrs
             out["eta_mins"] = mins
             out["eta_line"] = line
+            if _same_as_of_on():
+                out["done_1h_source"] = _done_src
         out["ok"] = True
     except Exception as exc:  # noqa: BLE001
         out["error"] = str(exc)[:80]
@@ -366,6 +385,7 @@ def _domain_routines():
 
 
 def collect():
+    as_of_epoch = time.time()
     sec = {}
     for key, fn in (("bridge", _bridge), ("queue", _queue), ("worker_limits", _worker_limits),
                     ("disk", _disk), ("collectors", _collectors),
@@ -377,7 +397,10 @@ def collect():
                     ("skill_scan", _skill_scan), ("complaint_scan", _complaint_scan),
                     ("domain_routines", _domain_routines)):
         try:
-            sec[key] = fn()
+            if key == "queue" and _same_as_of_on():
+                sec[key] = fn(as_of_epoch=as_of_epoch)
+            else:
+                sec[key] = fn()
         except Exception as exc:  # noqa: BLE001
             sec[key] = {"ok": False, "error": str(exc)[:80]}
     issues = []
@@ -421,6 +444,10 @@ def collect():
         "issues": issues,
         "sections": sec,
     }
+    if _same_as_of_on():
+        # 261227-42: 이 스냅샷의 모든 수치가 같은 기준시각(as_of) 기준임을 명시
+        res["as_of"] = datetime.fromtimestamp(as_of_epoch, KST).isoformat(timespec="seconds")
+        res["as_of_epoch"] = int(as_of_epoch)
     if _eta_enabled():
         q = sec.get("queue") or {}
         if "eta_line" in q:
@@ -466,21 +493,17 @@ def _extract_critical_alerts(d):
     return alerts
 
 
-def _send_ntfy(title, body):
-    """n100-notify 우선 사용, 없으면 ntfy(:8093) 직접 POST."""
-    notify_bin = shutil.which("n100-notify") or os.path.join(HOME, ".local", "bin", "n100-notify")
-    if os.path.isfile(notify_bin) and os.access(notify_bin, os.X_OK):
-        r = subprocess.run([notify_bin, title, body], capture_output=True, text=True, timeout=8)
-        return r.returncode == 0
-    url = os.environ.get("JIWOO_ALERT_URL", "http://127.0.0.1:8093/jiwoo-alert")
-    req = urllib.request.Request(
-        url,
-        data=body.encode("utf-8"),
-        headers={"Title": title.encode("utf-8")},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        return 200 <= resp.status < 300
+def _send_health_notice(title, body):
+    """치명 경보는 ntfy_core_push.push_notice 정본 경로로 보낸다(force_push)."""
+    try:
+        import ntfy_core_push
+    except ImportError:
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        import ntfy_core_push
+    res = ntfy_core_push.push_notice("system_health", title, body, gap_min=0, again_hours=0, force_push=True)
+    return bool(res.get("ok") and (res.get("sent") or res.get("feed_only")))
 
 
 def _maybe_notify_ntfy(d, now_dt=None, send_fn=None):
@@ -514,7 +537,7 @@ def _maybe_notify_ntfy(d, now_dt=None, send_fn=None):
         return {"sent": 0, "reason": "dedup", "skipped": skipped}
 
     one_line = "[N100 치명] " + " | ".join(to_send)
-    sender = send_fn or _send_ntfy
+    sender = send_fn or _send_health_notice
     try:
         ok = bool(sender("N100 치명 경보", one_line))
         return {"sent": len(to_send) if ok else 0, "line": one_line, "ok": ok, "skipped": skipped}
@@ -545,6 +568,10 @@ def refresh(force=False, max_age_s=60):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
         os.replace(tmp, OUT_PATH)
+        try:
+            os.chmod(OUT_PATH, 0o600)  # 261227 keyring_2: health 파일은 소유자 전용(sec_bug_scan)
+        except OSError:
+            pass
     except Exception as exc:  # noqa: BLE001
         d["write_error"] = str(exc)[:80]
     try:

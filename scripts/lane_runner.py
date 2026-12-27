@@ -97,6 +97,21 @@ def _high_band_cap(d, ml, now):
     return min(ml, max_sanity)
 
 
+def _aimd_admission(d, now):
+    """Consume current authoritative resource grant; never recalculate static lane cap."""
+    import math
+    a=d.get("resource_aimd_v1")
+    if not isinstance(a,dict) or a.get("policy")!="psi_aimd_v1":return None
+    if os.environ.get("LOAD_GATE_RESOURCE_AIMD_V1","1")=="0" or os.environ.get("LOAD_GATE_AIMD_V1","1")=="0":return (0,"aimd:disabled_safe_stop")
+    if a.get("valid") is not True:return (0,"aimd:unknown")
+    sample=a.get("sample_ts");budget=a.get("budget");grant=a.get("new_starts");active=a.get("active_leases");capacity=a.get("capacity")
+    if type(sample) not in (int,float) or not math.isfinite(sample) or not 0<=now-sample<=15:return (0,"aimd:stale")
+    if any(type(v) is not int or v<0 for v in (budget,grant,active,capacity)):return (0,"aimd:invalid")
+    if budget>capacity or grant>max(0,budget-active) or d.get("max_lanes")!=budget:return (0,"aimd:invalid_grant")
+    if d.get("blocked") is not False or d.get("allowed") is not True or a.get("hard_blocked") is True:return (0,"aimd:blocked")
+    return (grant,"aimd:"+str(a.get("reason") or "current"))
+
+
 def _load_admission(path=None, now=None, fresh_sec=None, band_cap=None):
     """(cap:int, why:str) — 지금 신규 모델 레인을 몇 개까지 띄울 수 있나."""
     p = Path(path) if path is not None else LANE_LOAD_ADMISSION_FILE
@@ -115,6 +130,9 @@ def _load_admission(path=None, now=None, fresh_sec=None, band_cap=None):
         return 0, "invalid_json"
     if not isinstance(d, dict):
         return 0, "invalid_type"
+    _aimd = _aimd_admission(d, now)
+    if _aimd is not None:
+        return _aimd
     band = str(d.get("band") or "").upper()
     if band not in ("NORMAL", "HIGH", "SURGE", "NIGHT_IO"):
         return 0, "invalid_band"
@@ -301,6 +319,18 @@ FREE_KEY_ENVS = {
     "gemini": ["GEMINI_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY", "OPENROUTER_API_KEY_1"],
 }
+# 261228-ZERO-TOKEN-ALL-PICKLES: 레인 1순위를 주력 Cloudflare·NVIDIA 로 강제한다(정본 roles.fast).
+#   죽은 cerebras·groq·openrouter 는 레인 목록에서 뺀다(재호출 0건).
+#   1초 롤백: LANE_CFNV_V1=0 → 예전 무료 4종(cerebras·groq·gemini·openrouter) 그대로.
+CFNV_LANE_PROVIDERS = ["cloudflare", "nvidia"]
+CFNV_KEY_ENVS = {
+    "cloudflare": ["CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"],
+    "nvidia": ["NVIDIA_API_KEY_1", "NVIDIA_API_KEY", "HERMES_NVIDIA_KEYS"],
+}
+
+
+def cfnv_lane_enabled() -> bool:
+    return os.environ.get("LANE_CFNV_V1", "1").strip() != "0"
 # queue_ops 의 NVIDIA 승격 게이트("lightning-30b"/"120b" 문자열 검사)에 걸리지 않는 중립 표시
 FREE_LANE_MODEL_MARK = "free-rr"
 
@@ -346,7 +376,10 @@ def _env_key_names():
 
 
 def _free_lanes():
-    """llm_router.json 의 fast 역할 순서를 따르되 무료 4종만. enabled=false·키 없음은 제외."""
+    """llm_router.json 의 fast 역할 순서를 따르되 무료 레인만. enabled=false·키 없음은 제외.
+
+    261228: 기본은 주력 Cloudflare·NVIDIA(정본 roles.fast)만. LANE_CFNV_V1=0 이면 예전 4종.
+    """
     names = _env_key_names()
     enabled = {}
     order = []
@@ -360,13 +393,20 @@ def _free_lanes():
                 order.append(p)
     except Exception:
         pass
+    if cfnv_lane_enabled():
+        pool = list(dict.fromkeys(order + CFNV_LANE_PROVIDERS))
+        pool = [p for p in pool if p in CFNV_KEY_ENVS]
+        key_envs = CFNV_KEY_ENVS
+    else:
+        pool = FREE_PROVIDERS
+        key_envs = FREE_KEY_ENVS
     out = []
-    for p in order + FREE_PROVIDERS:
-        if p not in FREE_PROVIDERS or p in out:
+    for p in order + pool:
+        if p not in pool or p in out:
             continue
         if not enabled.get(p, True):
             continue
-        if not any(k in names for k in FREE_KEY_ENVS.get(p, [])):
+        if not any(k in names for k in key_envs.get(p, [])):
             continue
         out.append(p)
     # 261225-P1-ALL-WORKERS-RAIL: DuckDB 성적표 가중치 순서(없으면 기존 순서 그대로)
@@ -388,7 +428,8 @@ nvidia_lanes = [k for k in sorted(keys) if k != "NVIDIA_API_KEY"]
 free_lanes = [] if os.environ.get("WORKER_FREE_LANE_V1", "1") == "0" else _free_lanes()
 lanes = free_lanes if free_lanes else nvidia_lanes
 
-load1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+import load_gate as _lg_lr
+load1 = float(_lg_lr.check(persist=True).get("load1") or 0.0)  # existing single-writer controller current sample
 # 261221-49: 레인 상한을 부하 구간에 연동한다(lane_cap.py).
 #   <=6 전원(코어3 기준 적정 동시성 6) / 6~10 절반(3) / >10 0개(긴급 prio 0/1 은 선점 게이트가 통과)
 try:
@@ -397,21 +438,31 @@ except Exception:
     class lane_cap:  # 모듈이 없어도 이전 동작으로 떨어지지 않게 인라인 폴백
         @staticmethod
         def cap(total=None, load1=None):
-            l = float(load1 if load1 is not None else os.getloadavg()[1])  # 261225 LEGACY-RELIC: load5 정본
+            if load1 is None:
+                import load_gate as _lg_lr2
+                load1 = float(_lg_lr2.check(persist=False).get("load1") or 0.0)
+            l = float(load1)  # 261227 load_gate 정본
             n = int(total) if total is not None else 6
             if l <= 6:
                 return {"load1": round(l, 2), "band": "full", "cap": n, "total": n}
             if l <= 10:
                 return {"load1": round(l, 2), "band": "half", "cap": max(1, n // 2), "total": n}
             return {"load1": round(l, 2), "band": "off", "cap": 0, "total": n}
-_base_total = min(6, len(lanes))
-_c = lane_cap.cap(total=_base_total, load1=load1)
-target = min(_c["cap"], len(lanes))
-# 261226-321: 신규 FREE/NVIDIA 모델 레인만 최신 정본 load_state 로 제한한다(위 전역 임계값은 그대로).
+# C1-AIMD: current producer grant is policy; provider count is physical availability.
 _adm_cap, _adm_why = (None, "rollback")
 if LANE_LOAD_ADMISSION_V1:
-    _adm_cap, _adm_why = _load_admission(band_cap=_c["cap"])
-    target = _admitted_target(target, _adm_cap, True)
+    _adm_cap, _adm_why = _load_admission()
+_aimd_consumer = LANE_LOAD_ADMISSION_V1 and _adm_why.startswith("aimd:")
+if _aimd_consumer:
+    _base_total = len(lanes)
+    target = min(_base_total, max(0,int(_adm_cap or 0)))
+    _c = {"load1":round(load1,2),"band":"aimd","cap":target,"total":_base_total}
+else:
+    _base_total = min(6,len(lanes))
+    _c = lane_cap.cap(total=_base_total, load1=load1)
+    target = min(_c["cap"],len(lanes))
+    if LANE_LOAD_ADMISSION_V1:
+        target = _admitted_target(target,_adm_cap,True)
 limit = "20" if _c["band"] == "full" else ("28" if _c["band"] == "half" else "12")
 
 print(f"현재 부하={load1:.2f} {_c['band']} -> 동적 레인={target}개 (상한 {limit}) · 모드={'무료라운드로빈' if free_lanes else 'NVIDIA키'} · 진입상한={_adm_cap if _adm_cap is not None else 'off'}({_adm_why})")
@@ -471,9 +522,11 @@ if free_lanes and target > 0:
         cmd = [
             "/usr/bin/flock", "-n", "-E", "0", f"/tmp/hermes-lane{i}.lock",
             "/usr/bin/python3", WRAP,
-            "--max-tickets", "10", "--budget-sec", "240", "--load-limit", limit,
+            "--max-tickets", "10", "--budget-sec", "240",
         ]
-        time.sleep((0.3 if load1 < 15 else 1.0) + random.uniform(0.0, 0.6))
+        if not _aimd_consumer:
+            cmd += ["--load-limit", limit]
+        time.sleep((0.3 if _aimd_consumer or load1 < 15 else 1.0) + random.uniform(0.0, 0.6))
         subprocess.Popen(cmd, env=env, stdout=open(f"/tmp/lane{i}.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
         print("레인", i, "시작 무료라운드로빈", provider)
 else:
@@ -505,8 +558,10 @@ else:
         cmd = [
             "/usr/bin/flock", "-n", "-E", "0", f"/tmp/hermes-lane{i}.lock",
             "/usr/bin/python3", WRAP,
-            "--max-tickets", "10", "--budget-sec", "240", "--load-limit", limit,
+            "--max-tickets", "10", "--budget-sec", "240",
         ]
-        time.sleep((0.3 if load1 < 15 else 1.0) + random.uniform(0.0, 0.6))
+        if not _aimd_consumer:
+            cmd += ["--load-limit", limit]
+        time.sleep((0.3 if _aimd_consumer or load1 < 15 else 1.0) + random.uniform(0.0, 0.6))
         subprocess.Popen(cmd, env=env, stdout=open(f"/tmp/lane{i}.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
         print("레인", i, "시작", k)

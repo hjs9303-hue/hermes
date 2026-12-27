@@ -244,7 +244,7 @@ def main():
                         result = f.read()
                     sys.stdout.write(result)
                     match = re.search(r"(?m)^rc: (\d+)$", result)
-                    return int(match.group(1)) if match else 0
+                    return int(match.group(1)) if match else 2
             except OSError as _e:
                 if not isinstance(_e, FileNotFoundError):
                     print(f"[qdefer] wait-file read failed ({a.wait_file}): {_e}", file=sys.stderr)
@@ -328,7 +328,8 @@ def main():
     finally:
         release(key)
 
-    with open(out_path, "w", encoding="utf-8") as f:
+    receipt_tmp = out_path + ".tmp." + str(os.getpid())
+    with open(receipt_tmp, "x", encoding="utf-8") as f:
         f.write("cmd: queue_board %s\n" % " ".join(rest))
         f.write("tries: %d\nrc: %d\nelapsed_s: %.1f\n" % (tries, rc, time.time() - t0))
         if claim_fence:
@@ -337,6 +338,9 @@ def main():
                 f.write(attempt_out+"\n")
         f.write("----\n")
         f.write(out)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(receipt_tmp, out_path)
 
     sys.stdout.write(out)
     tail = out.strip().splitlines()

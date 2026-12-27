@@ -276,6 +276,21 @@ def main():
         except Exception:
             pass
 
+    # 261227-LOAD-CAP1: 무거운 전체 색인(full_scan) 종류별 동시상한 1
+    try:
+        if "/home/fred9303/.hermes/scripts" not in sys.path:
+            sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+        import lane_cap as _lc_hs
+        _hs = _lc_hs.heavy_acquire("full_scan", who="fast_nas_index",
+                                   wait_sec=float(os.environ.get("FAST_NAS_INDEX_HEAVY_WAIT_SEC", "0") or 0))
+        if not _hs.get("ok") and not _hs.get("skipped"):
+            print(f"DEFER fast_nas_index: {_hs.get('reason')} (무거운 전체 색인 동시상한)", flush=True); return
+        if _hs.get("slot"):
+            import atexit as _atexit_hs
+            _atexit_hs.register(_lc_hs.heavy_release, "full_scan", _hs.get("slot"))
+    except Exception:
+        pass
+
     roots = args.root or DEFAULT_ROOTS
     exts = None
     if args.ext:

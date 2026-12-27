@@ -297,7 +297,8 @@ def auto_dynamic_dispatch() -> str:
     """0토큰 동적배치: 부하 여유 시 노는 자율 일꾼에게 대기(owner=any) 티켓을 충돌 없이 최대 6건 사전 배정"""
     try:
         import dynamic_load_limit as _dll
-        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+        import load_gate as _lg_zcp
+        l1 = float(_lg_zcp.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
         lim = _dll.get_load_limit(15.0)
         if l1 >= lim * 0.85:
             return f"dyn=skip_load({l1:.1f}/{lim:.1f})"
@@ -428,7 +429,8 @@ def measure_all_live_zero_token() -> str:
     )
     tm_state = " ".join(r_tm.stdout.strip().splitlines())
 
-    l1 = os.getloadavg()[1]  # 261225 LEGACY-RELIC: load5 정본
+    import load_gate as _lg_zcp2
+    l1 = float(_lg_zcp2.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     report = {
         "time": now,
         "load1": round(l1, 2),
@@ -581,7 +583,8 @@ def build_five_why_auto_diagnosis(apply_draft=True) -> str:
     """보류·취소 티켓을 0토큰으로 훑어 (패턴, 파일, 사유) 3회+ 반복 클러스터를 뽑고
     5-Why 진단 문서와 제안함 초안을 만든다. 외부 호출 0건."""
     try:
-        l1 = os.getloadavg()[1]  # 261224 GATEFIX: load5
+        import load_gate as _lg_zcp3
+        l1 = float(_lg_zcp3.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         l1 = 0.0
     if l1 >= DIAG_LOAD_HARD:
@@ -806,7 +809,8 @@ if __name__ == "__main__":
     r_apps = check_family_apps_common_qa()
     r_live = measure_all_live_zero_token()
     try:
-        if os.getloadavg()[1] < 10.0:  # 261224 GATEFIX: load5
+        import load_gate as _lg_zcp4
+        if float(_lg_zcp4.check(persist=False).get("load1") or 0.0) < 10.0:  # 261227 load_gate 정본
             subprocess.run(["python3", str(HOME / ".hermes/scripts/zero_invest_ocr_batch.py")], timeout=12, capture_output=True)
     except Exception:
         pass
@@ -839,7 +843,8 @@ if __name__ == "__main__":
     # 261221-TB-ISO1: 공부/투자 4중 격리 검증 (load1<=12, rc7 이면 failures 기록)
     r_iso = "iso=skip"
     try:
-        if os.getloadavg()[1] <= 12.0:  # 261224 GATEFIX: load5
+        import load_gate as _lg_zcp5
+        if float(_lg_zcp5.check(persist=False).get("load1") or 0.0) <= 12.0:  # 261227 load_gate 정본
             import subprocess as _sp2
             _iso = _sp2.run(["python3", str(HOME / ".hermes/scripts/textbook_isolation_check.py")], timeout=20, capture_output=True, text=True)
             r_iso = "iso_rc=%d" % _iso.returncode

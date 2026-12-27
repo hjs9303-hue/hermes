@@ -28,7 +28,12 @@ import pathlib, re, os, json, time, urllib.request, urllib.parse
 from datetime import datetime
 from hermes_secrets import read as _hs_read  # 2026-12-13 피클4: 비밀 단일 입구
 
-if os.getloadavg()[1] >= _dyn_load_limit(15.0):  # 261224 GATEFIX: load5
+try:
+    import load_gate as _lg_sc
+    _scout_load5 = float(_lg_sc.check(persist=False).get("load1") or 0.0)
+except Exception:
+    _scout_load5 = 0.0
+if _scout_load5 >= _dyn_load_limit(15.0):  # 261227 load_gate 정본
     print("SCOUT_SKIP_HIGH_LOAD")
     raise SystemExit(0)
 
@@ -64,13 +69,12 @@ def meili_related(q):
 
 def notify_event(task_title, summary):
     try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:8082/events",
-            data=json.dumps({"source": "hermes", "to": "all", "task": task_title, "status": "done", "summary": summary}, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + _hs_read("factory_supervisor")},
-            method="POST"
-        )
-        urllib.request.urlopen(req, timeout=3).read()
+        import sys as _sys
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in _sys.path:
+            _sys.path.insert(0, _d)
+        from queue_board_notify import post_event  # 261227-156 정본 (Redis 폴백)
+        post_event({"source": "hermes", "to": "all", "task": task_title, "status": "done", "summary": summary}, quiet=True)
     except Exception:
         pass
 

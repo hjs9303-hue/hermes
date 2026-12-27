@@ -352,9 +352,48 @@ def deps_done(m, index):
             continue
         # 그 밖: 사유 글에만 인용된, 큐에 없는 번호 → 유령이므로 버린다
     deps = kept
-    unmet = [d for d in deps
-             if not (index.get(d.upper(), set()) & {"완료", "취소"})]
+    # 261228-18 DEP_DONE_VERIFY_GATE_V1: 완료 폴더에 있어도 verify_status 가 '통과'가 아니라고
+    # 찍혀 있으면 진짜 완료가 아니다 → 선행 미완으로 본다(rc=0 검증 통과만 승격).
+    # verify_status 칸이 아예 없는 옛 완료 티켓(3,045건)은 예전처럼 완료로 본다(영구 잠금 방지).
+    # 롤백: DEP_DONE_VERIFY_GATE_V1=0
+    _vg = os.environ.get("DEP_DONE_VERIFY_GATE_V1", "1").strip() != "0"
+    unmet = []
+    for d in deps:
+        _fold = index.get(d.upper(), set())
+        if not (_fold & {"완료", "취소"}):
+            unmet.append(d)
+            continue
+        if _vg and "완료" in _fold and "취소" not in _fold:
+            try:
+                _dm = meta_any(d)
+                _vs = str(_dm.get("verify_status") or "").strip()
+                if _vs and ("통과" not in _vs and _vs.lower() not in ("ok", "pass", "passed", "rc=0")):
+                    unmet.append(d)
+            except Exception:
+                pass
     return bool(deps), not unmet, unmet
+
+
+def meta_any(dep_id):
+    """큐 트리 어느 폴더든 그 id 의 앞머리 메타를 읽는다(없으면 {})."""
+    _idx = globals().setdefault("_DEP_META_CACHE", {})
+    u = str(dep_id).upper()
+    if u in _idx:
+        return _idx[u]
+    _hit = {}
+    for _fold in ("완료", "취소", "보류", "대기", "진행중"):
+        for _p in folder_files(_fold):
+            try:
+                _mm = meta(_p)
+                if str(_mm.get("id") or "").strip().upper() == u:
+                    _hit = _mm
+                    break
+            except Exception:
+                continue
+        if _hit:
+            break
+    _idx[u] = _hit
+    return _hit
 
 
 def resume_passed(m, now):
@@ -376,6 +415,14 @@ def human_blocked(m):
     # 실제 결정 대기는 wait_human/decision_waiting 또는 사유 문구로만 판정한다.
     if truthy(m.get("wait_human")) or truthy(m.get("decision_waiting")):
         return True
+    # 261228-18 DECISION_OWNER_USER_BLOCK_V1: decision_owner 가 '사용자/지우'면 사람 결정 대기로 본다.
+    # 실측: 261225-APPAUDIT-P1(decision_owner: 사용자, "사용자 확인 필요")을 dep_unlock 이 자동 해제
+    # 대상으로 잡았다 — 사람 결정은 건드리지 않는다. (기본값 총괄팀은 예전 그대로 단독 판정 아님)
+    # 롤백: DECISION_OWNER_USER_BLOCK_V1=0
+    if os.environ.get("DECISION_OWNER_USER_BLOCK_V1", "1").strip() != "0":
+        _do = str(m.get("decision_owner") or "").strip().lower()
+        if _do in ("사용자", "지우", "지우님", "user", "jiwoo"):
+            return True
     reason = " ".join(str(m.get(k) or "") for k in
                       ("blocked_reason", "hold_reason", "gate_reason"))
     return any(h in reason for h in HUMAN_HINTS)
@@ -804,7 +851,91 @@ def main():
     escalated_reclaim_held = []
     recovered, aborted_hold, mirror_failed, source_changed = [], [], [], []
     overlap_unblocked = []
+    stale_resume_cleared = []
+    dep_cycles = []
     atomic_hold = bool(HOLD_PROMOTE_ATOMIC_V1) and os.environ.get("HOLD_PROMOTE_ATOMIC_V1", "1").strip() != "0"
+
+    # 261228-18 STALE_RESUME_CLEAN_V1: 지나간 resume_after 잔류 정리.
+    #   ready=false + resume_after 가 과거인데 다른 차단(미완 선행 등)은 남은 티켓에서
+    #   낡은 '재개시각 대기' 조각과 resume_after 만 지운다(선행·결정·보류·별도 잠금은 그대로).
+    #   사람 보류(hold_reason·human_blocked)·결정 대기·no_reclaim/fake_bounce 잠금 티켓은 건드리지 않는다.
+    #   롤백: STALE_RESUME_CLEAN_V1=0
+    if os.environ.get("STALE_RESUME_CLEAN_V1", "1").strip() != "0":
+        for p in folder_files("대기"):
+            try:
+                m = meta(p, body=True)
+                if not m.get("id"):
+                    continue
+                if str(m.get("ready") or "").strip().lower() != "false":
+                    continue
+                ra = str(m.get("resume_after") or "").strip()
+                if not ra or not resume_passed(m, now):
+                    continue  # 아직 미래 → 진짜 대기
+                if human_blocked(m) or truthy(m.get("wait_human")) or truthy(m.get("decision_waiting")):
+                    continue  # 사람 결정·사람 답 대기 미접촉
+                if str(m.get("hold_reason") or "").strip():
+                    continue  # 사람 보류(hold) 미접촉 — 선행대기와 섞지 않는다
+                if locked_ticket_reason(m):
+                    continue  # no_reclaim·fake_bounce·not_ready 등 별도 잠금 보존
+                br = str(m.get("blocked_reason") or "").strip()
+                parts = [x.strip() for x in br.split(";") if x.strip()]
+                kept_parts = [x for x in parts if not x.startswith("재개시각 대기")]
+                new_br = "; ".join(kept_parts)
+                if not dry:
+                    backup(p, stamp)
+                    t = set_fm(p.read_text(encoding="utf-8", errors="ignore"), "resume_after", "")
+                    if new_br != br:
+                        t = set_fm(t, "blocked_reason", new_br.replace('"', "'"))
+                    t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 지난 재개시각(resume_after {ra}) 잔류 정리"
+                          f" — 남은 차단(선행/결정)은 그대로\n")
+                    p.write_text(t, encoding="utf-8")
+                stale_resume_cleared.append(m["id"])
+            except Exception:
+                continue
+
+    # 261228-18 DEP_CYCLE_ALERT_V1: 선행 순환 대기(서로가 서로를 기다림) 자동 감지·보고.
+    #   자동 해제는 하지 않는다(사람이 볼 수 있게 목록·상태파일만 남긴다). 롤백: DEP_CYCLE_ALERT_V1=0
+    if os.environ.get("DEP_CYCLE_ALERT_V1", "1").strip() != "0":
+        try:
+            _adj = {}
+            for _p in folder_files("대기") + folder_files("진행중"):
+                try:
+                    _m = meta(_p)
+                    _tid = str(_m.get("id") or "").strip().upper()
+                    if not _tid:
+                        continue
+                    _ds = [d.upper() for d in deps_of(_m) if d]
+                    if _ds:
+                        _adj[_tid] = _ds
+                except Exception:
+                    continue
+            _color, _stack = {}, []
+
+            def _dfs(u):
+                _color[u] = 1
+                _stack.append(u)
+                for w in _adj.get(u, []):
+                    if w not in _adj:
+                        continue
+                    if _color.get(w) == 1:
+                        _i = _stack.index(w)
+                        dep_cycles.append(_stack[_i:] + [w])
+                    elif _color.get(w, 0) == 0:
+                        _dfs(w)
+                _stack.pop()
+                _color[u] = 2
+
+            for _u in list(_adj):
+                if _color.get(_u, 0) == 0:
+                    _dfs(_u)
+            try:
+                _cyf = pathlib.Path.home() / ".hermes/state/dep_cycles.json"
+                _cyf.write_text(json.dumps({"ts": now.isoformat(), "cycles": dep_cycles,
+                                            "count": len(dep_cycles)}, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     # 1·2) 대기 ready 정합 (해제는 할 일 상한 안에서만)
     ready_n = sum(1 for p in folder_files("대기")
@@ -1132,6 +1263,8 @@ def main():
                       "source_changed_hold": source_changed,
                       "mirror_failed": mirror_failed,
                       "overlap_unblocked": overlap_unblocked,
+                      "stale_resume_cleared": stale_resume_cleared,
+                      "dep_cycles": dep_cycles,
                       "auto_heal_v1": AUTO_HEAL_V1,
                       "hold_promote_atomic_v1": 1 if atomic_hold else 0,
                       "count": len(unlocked) + len(promoted), "dry_run": dry},

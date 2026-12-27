@@ -15,7 +15,7 @@ import sys as _qdb_sys
 if "/home/fred9303/.hermes/scripts" not in _qdb_sys.path:
     _qdb_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
 import qdb_query
-import argparse, datetime, hashlib, json, os, re, sys, time, urllib.request
+import argparse, datetime, hashlib, json, os, re, time
 from pathlib import Path
 
 QUEUE = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
@@ -292,22 +292,12 @@ def set_fm(text, **kw):
 
 
 def post_event(summary):
+    ev = {"source": "meta_loop_qa", "status": "doing", "to": "any",
+          "task": "메타루프 제안함·보류 자동훑기", "summary": summary}
+    # 261227-156 통신정본-1: 직접 POST 대신 정본 post_event (실패 시 Redis 폴백)
     try:
-        sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-        from hermes_secrets import read as hs_read
-        token = hs_read("factory_supervisor")
-    except Exception:
-        return False
-    body = json.dumps({"source": "meta_loop_qa", "status": "doing", "to": "any",
-                       "task": "메타루프 제안함·보류 자동훑기", "summary": summary},
-                      ensure_ascii=False).encode()
-    req = urllib.request.Request(
-        "http://127.0.0.1:8090/events", data=body, method="POST",
-        headers={"Authorization": "Bearer " + token,
-                 "Content-Type": "application/json; charset=utf-8"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status in (200, 201)
+        import queue_board_notify
+        return queue_board_notify.post_event(ev, quiet=True) is not None
     except Exception:
         return False
 
@@ -339,8 +329,13 @@ def index_tickets():
 def sweep(dry_run=False, event_fn=None):
     ts = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
     today = datetime.date.today().isoformat()
-    if os.getloadavg()[1] > 15:
-        return {"ts": ts, "skipped": f"부하(load5) {os.getloadavg()[1]:.1f} > 15"}
+    try:
+        import load_gate as _lg_mls
+        _mls_load5 = float(_lg_mls.check(persist=False).get("load1") or 0.0)
+    except Exception:
+        _mls_load5 = 0.0
+    if _mls_load5 > 15:
+        return {"ts": ts, "skipped": f"부하(load5) {_mls_load5:.1f} > 15"}
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     by_id, by_title = index_tickets()
     _wait_files = qdb_query.list_paths(QUEUE, "대기")

@@ -325,7 +325,8 @@ def filter_gh_candidates(items: list, seen_repos: set, cutoff_iso: str,
 
 def _read_loadavg1() -> float:
     try:
-        return float(pathlib.Path("/proc/loadavg").read_text().split()[1])  # 261224 GATEFIX: load5
+        import load_gate
+        return float(load_gate.check(persist=False).get("load1") or 0.0)  # 261227 load_gate 정본
     except Exception:
         return 0.0
 

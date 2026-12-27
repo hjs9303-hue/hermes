@@ -59,6 +59,17 @@ def _iso_ts(v):
         return 0.0
 
 
+def _qls_record_counter(ticket_id, counter_name):
+    """261227-ABSORB-QUEUE-LOCK-SAFETY: 4종 실패 카운터 분리 기록(실패는 삼킴 · QUEUE_LOCK_SAFETY_V1=0 롤백)."""
+    try:
+        if str(os.environ.get("QUEUE_LOCK_SAFETY_V1", "1")).strip().lower() in ("0", "false", "off", "no", ""):
+            return None
+        from zr_modules import queue_lock_safety as _qls
+        return _qls.record_failure_counter(ticket_id, counter_name)
+    except Exception:
+        return None
+
+
 def _lease_until_ts(meta):
     return _iso_ts(meta.get("lease_until"))
 
@@ -71,6 +82,138 @@ def _mget(meta, key):
     return m.group(1).strip() if m else ""
 
 
+# 2026-12-27 RECLAIM_REQUIRE_IDLE_SIGNAL_V1: 임대(lease_until) 만료만으로 진행 중인
+# 정상 장기 작업을 뺏지 않는다. 진행 신호가 TTL 창 안에 살아 있으면 alive 로 본다.
+# 2026-12-27 RECLAIM_OWN_SIGNAL_V1: 그 신호는 점유 정본(queue_ssot_view.lease_is_active)과
+# 같은 본인 신호만 센다 — 본인 진행 기록·본인 댓글·본인 심박·선점 시각.
+# 파일 mtime·남의 댓글(last_comment_at/comment_at 작성자 불명 포함)·산출물/이벤트
+# 시각(last_act)은 회수를 늦추지 못한다. 사람대기(wait_human)는 회수 제외.
+# 롤백 RECLAIM_OWN_SIGNAL_V1=0 이면 옛 last_act 포함 판정으로 복귀(사람대기 제외는 유지).
+_SIGNAL_META_KEYS = ("last_progress_at", "progress_at", "heartbeat_at",
+                     "last_heartbeat_at", "last_comment_at", "comment_at")
+_OWN_SIGNAL_KEYS = ("last_progress_at", "progress_at", "heartbeat_at",
+                    "last_heartbeat_at", "claimed_at")
+_OWN_LINE_RE = re.compile(
+    r"(?m)^[-*]\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:?\d{2})?)"
+    r"\s+(?:\[[^\]]*\]\s+)?([A-Za-z0-9_.-]+)\s*[:：]")
+_OWN_LINE_RE2 = re.compile(
+    r"(?m)^[-*]\s*\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)\]\s*"
+    r"\*\*([A-Za-z0-9_.-]+)\*\*\s*[:：]")
+
+
+def _own_signal_enabled():
+    return os.environ.get("RECLAIM_OWN_SIGNAL_V1", "1").strip() != "0"
+
+
+def _holder_names(meta):
+    names = [str(_mget(meta, k) or "").strip()
+             for k in ("leased_by", "claimed_by")]
+    names = [x for x in names if x and x.lower() != "any"]
+    if not names:
+        owner = str(_mget(meta, "owner") or "").strip()
+        if owner and owner.lower() != "any":
+            names = [owner]
+    return names
+
+
+_QGH_STATE_JSON_CACHE = {"key": None, "val": None}  # 261228 HOT_REPARSE_678 ⑦: (path, mtime_ns, size, ino) → json.loads 결과
+
+
+def _qgh_load_state_json(path):
+    """agent_state.json 같은 큰 상태 json 을 (path, mtime_ns, size, ino) 가 같으면 다시 파싱하지 않는다.
+    QGH_STATE_CACHE_V1=0 이면 옛 동작(매번 read_text + json.loads)."""
+    p = Path(path)
+    if os.environ.get("QGH_STATE_CACHE_V1", "1").strip() == "0":
+        return json.loads(p.read_text(encoding="utf-8"))
+    try:
+        st = p.stat()
+    except OSError:
+        return json.loads(p.read_text(encoding="utf-8"))
+    key = (str(p), st.st_mtime_ns, st.st_size, st.st_ino)
+    if _QGH_STATE_JSON_CACHE.get("key") == key:
+        return _QGH_STATE_JSON_CACHE.get("val")
+    val = json.loads(p.read_text(encoding="utf-8"))
+    _QGH_STATE_JSON_CACHE["key"] = key
+    _QGH_STATE_JSON_CACHE["val"] = val
+    return val
+
+
+def own_signal_ts(meta, body=""):
+    """담당 본인 신호의 최신 시각만(점유 정본과 같은 기준).
+
+    본인 진행/심박/선점 머리말(*_by 가 남이면 제외), 작성자가 본인인 댓글
+    머리말, 본문 본인 이름 진행·댓글 줄, 이 티켓을 가리키는 본인 심박 파일.
+    파일 mtime·남의 댓글·산출물/이벤트 시각은 세지 않는다.
+    """
+    names_list = _holder_names(meta)
+    if not names_list:
+        return 0.0
+    names = {x.lower() for x in names_list}
+    ts = 0.0
+    for k in _OWN_SIGNAL_KEYS:
+        by = str(_mget(meta, k[:-3] + "_by") or "").strip().lower()
+        if by and by not in names:
+            continue
+        ts = max(ts, _iso_ts(_mget(meta, k)))
+    for k in ("last_comment_at", "comment_at"):
+        by = str(_mget(meta, k[:-3] + "_by") or "").strip().lower()
+        if by and by in names:
+            ts = max(ts, _iso_ts(_mget(meta, k)))
+    text = body or (meta if isinstance(meta, str) else "")
+    if not text and isinstance(meta, dict) and isinstance(meta.get("_body"), str):
+        text = meta["_body"]
+    if text:
+        for rx in (_OWN_LINE_RE, _OWN_LINE_RE2):
+            for m in rx.finditer(text):
+                if m.group(2).strip().lower() in names:
+                    ts = max(ts, _iso_ts(m.group(1).replace(" ", "T", 1)))
+    who = names_list[0]
+    if "/" not in who and "\\" not in who and ".." not in who:
+        tid = str(_mget(meta, "id") or "").strip()
+        home = os.path.expanduser("~/.hermes")
+        try:
+            d = json.loads(Path(home, "worker_status", who + ".json").read_text(encoding="utf-8"))
+            rec_tid = str(d.get("ticket") or "").strip()
+            if (str(d.get("status") or "").strip().lower() in ("working", "busy")
+                    and not (tid and rec_tid and rec_tid != tid)):
+                ts = max(ts, _iso_ts(d.get("updated_at")), _iso_ts(d.get("last_seen")))
+        except Exception:
+            pass
+        try:
+            d = _qgh_load_state_json(Path(home, "state", "agent_state.json"))
+            rec = (d.get("agents") or {}).get(who) or {}
+            rec_tid = str(rec.get("ticket") or "").strip()
+            if (str(rec.get("state") or "").strip().lower() == "working"
+                    and not (tid and rec_tid and rec_tid != tid)):
+                ts = max(ts, _iso_ts(rec.get("last_seen")), _iso_ts(rec.get("updated_at")))
+        except Exception:
+            pass
+    return ts
+
+
+def _progress_signal_ts(meta, last_act):
+    """옛 신호(롤백 전용): 호출자 last_act(티켓 mtime/comment·산출물·이벤트) + 심박."""
+    ts = float(last_act or 0.0)
+    for k in _SIGNAL_META_KEYS:
+        ts = max(ts, _iso_ts(_mget(meta, k)))
+    who = str(_mget(meta, "claimed_by") or _mget(meta, "owner") or "").strip()
+    if who and who.lower() != "any" and "/" not in who and "\\" not in who and ".." not in who:
+        home = os.path.expanduser("~/.hermes")
+        try:
+            d = json.loads(Path(home, "worker_status", who + ".json").read_text(encoding="utf-8"))
+            if str(d.get("status") or "").strip().lower() in ("working", "busy"):
+                ts = max(ts, _iso_ts(d.get("updated_at")), _iso_ts(d.get("last_seen")))
+        except Exception:
+            pass
+        try:
+            d = _qgh_load_state_json(Path(home, "state", "agent_state.json"))
+            rec = (d.get("agents") or {}).get(who) or {}
+            if str(rec.get("state") or "").strip().lower() == "working":
+                ts = max(ts, _iso_ts(rec.get("last_seen")), _iso_ts(rec.get("updated_at")))
+        except Exception:
+            pass
+    return ts
+
 def reclaim_decision(meta, last_act, ttl_sec, now=None, dead=False):
     """회수 판정 한 곳 (261217-65).
 
@@ -79,21 +222,53 @@ def reclaim_decision(meta, last_act, ttl_sec, now=None, dead=False):
       ask     — 만료됐고 아직 묻지 않았다 → '아직 하고 있어요?' 한 번 묻고 끝
       wait    — 물었고 유예(_ASK_GRACE) 안이다
       reclaim — 물었고 유예도 지났다 → 회수
-    임대 만료(lease_until)를 먼저 보고, 없을 때만 마지막 활동 + TTL 로 본다.
+    임대 만료(lease_until)를 먼저 보고, 없을 때만 본인 신호 + TTL 로 본다.
+    RECLAIM_OWN_SIGNAL_V1=1(기본)이면 last_act(파일 mtime·남의 댓글·산출물)는
+    판정에 쓰지 않고 본인 신호(own_signal_ts)만 쓴다(=0 롤백).
+    사람대기(wait_human)는 어느 경우에도 회수하지 않는다.
     """
     if now is None:
         now = time.time()
     lease = _iso_ts(_mget(meta, "lease_until"))
-    expires = lease if lease else (last_act + ttl_sec)  # AA062: 임대 만료가 정본, 활동+TTL로 밀지 않는다
-    stale = (now > expires) or (dead is True)
     asked = _iso_ts(_mget(meta, "reclaim_asked_at"))
-    if asked and last_act > asked:
-        asked = 0.0   # 물은 뒤에 다시 움직였다 → 새로 센다
+    if str(_mget(meta, "wait_human") or "").strip().lower() in ("1", "true", "yes", "y"):
+        return "alive", lease, asked
+    if not _own_signal_enabled():
+        expires = lease if lease else (last_act + ttl_sec)
+        if asked and last_act > asked:
+            asked = 0.0
+        if dead is not True and os.environ.get("RECLAIM_REQUIRE_IDLE_SIGNAL_V1", "1").strip() != "0":
+            try:
+                _sig = _progress_signal_ts(meta, last_act)
+            except Exception:
+                _sig = float(last_act or 0.0)
+            if (now - _sig) < ttl_sec:
+                return "alive", max(expires, _sig + ttl_sec), asked
+        stale = (now > expires) or (dead is True)
+        if not stale:
+            if asked == 0.0 and expires - now <= 900 and now - last_act >= 900:
+                return "ask", expires, 0.0
+            return "alive", expires, asked
+        if asked == 0.0:
+            return "ask", expires, 0.0
+        if now - asked < _ASK_GRACE:
+            return "wait", expires, asked
+        return "reclaim", expires, asked
+    try:
+        sig = own_signal_ts(meta)
+    except Exception:
+        sig = 0.0
+    # 임대 없을 때 만료 기준은 본인 신호(배정 직후 유예용 assigned_at 포함)뿐.
+    base = max(sig, _iso_ts(_mget(meta, "assigned_at")))
+    expires = lease if lease else (base + ttl_sec if base else 0.0)
+    if asked and sig > asked:
+        asked = 0.0   # 물은 뒤 본인이 다시 움직였다 → 새로 센다(남의 댓글은 아님)
+    if dead is not True and os.environ.get("RECLAIM_REQUIRE_IDLE_SIGNAL_V1", "1").strip() != "0":
+        if sig and (now - sig) < ttl_sec:
+            return "alive", max(expires, sig + ttl_sec), asked
+    stale = (now > expires) or (dead is True)
     if not stale:
-        # AA062: 만료 15분 전부터 기록이 없으면 미리 경고(ask)한다.
-        # 물은 뒤 touch 하면 lease 가 연장되고 asked 가 지워져 그대로 이어간다.
-        # 답이 없으면 만료 시점에 유예가 이미 지나 즉시 회수된다.
-        if asked == 0.0 and expires - now <= 900 and now - last_act >= 900:
+        if asked == 0.0 and expires - now <= 900 and now - sig >= 900:
             return "ask", expires, 0.0
         return "alive", expires, asked
     if asked == 0.0:
@@ -101,7 +276,6 @@ def reclaim_decision(meta, last_act, ttl_sec, now=None, dead=False):
     if now - asked < _ASK_GRACE:
         return "wait", expires, asked
     return "reclaim", expires, asked
-
 
 def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_record, min_quiet):
     """Only a current-ticket execution PID is early-death evidence.
@@ -113,7 +287,11 @@ def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_reco
     tid = str(m.get("id") or "").strip()
     claimed = _iso_ts(m.get("claimed_at"))
     seen = _iso_ts(rec.get("last_seen") or rec.get("updated_at"))
-    last_act = max(float(last_act or 0), claimed)
+    if _own_signal_enabled():
+        # 남의 댓글로 바뀐 mtime(last_act)은 죽음 판정·유예를 늦추지 못한다.
+        last_act = max(own_signal_ts(m), claimed)
+    else:
+        last_act = max(float(last_act or 0), claimed)
     matching = bool(tid and str(rec.get("ticket") or "").strip() == tid and
                     claimed and claimed <= seen <= now + 5)
     # pid_kind must be emitted by the execution wrapper, never the short claim CLI.
@@ -136,30 +314,8 @@ def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_reco
 
 
 def reclaim_working_files(limit=5, hours=6):
-    """회수 시점에 일꾼이 손대던 흔적(.bak) — 진행 기록에 한 줄 남길 이름 목록."""
-    out = []
-    try:
-        cutoff = time.time() - hours * 3600
-        for base in (os.path.expanduser("~/.hermes/scripts"),
-                     "/home/fred9303/.hermes/services/runtime/dashboard"):
-            try:
-                names = os.listdir(base)
-            except OSError:
-                continue
-            for n in names:
-                if ".bak" not in n:
-                    continue
-                fp = os.path.join(base, n)
-                try:
-                    mt = os.path.getmtime(fp)
-                except OSError:
-                    continue
-                if mt >= cutoff:
-                    out.append((mt, n))
-    except Exception:
-        pass
-    out.sort(reverse=True)
-    return [n for _, n in out[:limit]]
+    """Compatibility only: global backup mtimes are not proof of a particular worker's work."""
+    return []
 
 
 def _agent_state_check(who):
@@ -298,6 +454,9 @@ def reap_stale(root, ttl_sec=None):
     for p in active_files(root):
         try:
             meta, body = parse(p)
+            # 사람대기는 회수 제외(점유 정본과 같은 기준, 죽음 판정보다 먼저).
+            if str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes", "y"):
+                continue
             # 261217-136 (제안 108): 작업 완료 표시(work_done_at)가 이미 적힌 티켓은 회수하지 않는다.
             if str(meta.get("work_done_at") or "").strip():
                 continue
@@ -314,6 +473,10 @@ def reap_stale(root, ttl_sec=None):
             # 일하는 담당자는 30분마다 진행 기록을 적는다(touch 로 시간만 갱신해도 된다).
             eff_ttl = max(ttl_sec, LONG_TASK_TTL_SEC) if is_long_task(meta, body) else ttl_sec
             last_act = effective_last_progress(p, meta, body)
+            if _own_signal_enabled():
+                _own = max(own_signal_ts(meta, body), _iso_ts(meta.get("claimed_at")))
+                if _own:
+                    last_act = _own
             _owner = meta.get("claimed_by") or p.parent.name
             # 261223-AUTO-HEAL-PACK: manual_only(pickle_3 등) 일꾼 진행중에 들어가면 즉시 대기/ 방류
             if _is_manual_only(_owner) or _is_manual_only(p.parent.name):
@@ -354,7 +517,7 @@ def reap_stale(root, ttl_sec=None):
                 # Claim subprocess PID exits immediately; do not infer worker death from it.
                 _min_quiet = max(_RECLAIM_MIN_QUIET_FLOOR, int(globals().get("MIN_QUIET_RECLAIM_SEC") or _RECLAIM_MIN_QUIET_FLOOR))
                 _state, _expires, _asked_pre, _dead, _matching_state = _reclaim_evidence_v1(
-                    meta, last_act, eff_ttl, now, _st_v, _st_rec, _min_quiet)
+                    dict(meta, _body=body), last_act, eff_ttl, now, _st_v, _st_rec, _min_quiet)
             else:
                 if _st_v == "alive":
                     continue
@@ -370,7 +533,7 @@ def reap_stale(root, ttl_sec=None):
                     _dead = False
                 if _recent_claim and not (_dead is True and (now - last_act) >= _RECLAIM_LEGACY_FLOOR):
                     continue
-                _state, _expires, _asked_pre = reclaim_decision(meta, last_act, eff_ttl, now, _dead is True)
+                _state, _expires, _asked_pre = reclaim_decision(dict(meta, _body=body), last_act, eff_ttl, now, _dead is True)
             _stale = _state in ("ask", "wait", "reclaim")
             # 261222-108 N4: 고정값 대신 claimed_at 경과분을 실제로 센다(없으면 마지막 기록 기준).
             if os.environ.get("QUEUE_ROLLBACK_108", "") == "1":
@@ -469,6 +632,8 @@ def reap_stale(root, ttl_sec=None):
                     except Exception:
                         pass
                     reaped.append(meta.get("id") or p.stem)
+                    if not _blocked:
+                        _qls_record_counter(meta.get("id") or p.stem, "system_reclaim" if _dead is True else "timeout_no_heartbeat")
                     _ev_held(prev, meta, p, nth, ttl_sec, _min_quiet)
                     post_event({"source": "queue_board", "to": "pickle",
                                 "task": f"[{meta.get('id') or p.stem}] {nth}회 반납 초과 — 대기 차단 격리",
@@ -493,15 +658,15 @@ def reap_stale(root, ttl_sec=None):
                     if not _evidence_v1 or _matching_state:
                         _agent_state_idle(prev, "reaped")
                     try:
-                        _rf = reclaim_working_files()
                         append_log(dst, ((f"queue_board: {prev or '?'} 일꾼이 {_mins}분 조용(죽은 것으로 판단) → 즉시 회수({nth}회)" if _dead is True else f"queue_board: {prev or '?'} 진행 기록 {_mins}분 없음 → 대기로 반납({nth}회)")
-                                        + (f" · 손댄 흔적: {', '.join(_rf)}" if _rf else "")
                                         if not _blocked else
                                         f"queue_board: 선행 일이 막힌 티켓(blocked_reason) — 대기로 돌려보냄, 반납 횟수는 올리지 않음")
                                         + (" · 다른 사람이 가져가도록 owner를 any로 풀었음" if nth >= 2 else ""))
                     except Exception:
                         pass
                     reaped.append(meta.get("id") or p.stem)
+                    if not _blocked:
+                        _qls_record_counter(meta.get("id") or p.stem, "system_reclaim" if _dead is True else "timeout_no_heartbeat")
                     _ev_reclaimed(prev, meta, p, nth, ttl_sec, _min_quiet, _dead)
                     if nth >= 2:
                         post_event({"source": "queue_board", "to": "pickle",

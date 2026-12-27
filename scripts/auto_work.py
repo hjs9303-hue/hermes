@@ -118,6 +118,17 @@ def queue_counts():
             "보류": n("보류")}
 
 
+def _clip_take_output(out, limit=1200):
+    """261227 AUTO_WORK_KEEP_HEAD_V1: 긴 출력은 앞(초반 안내·Top3)과 뒤를 함께 보존.
+    2*limit 초과일 때만 자르고 가운데는 생략 표시. 롤백: AUTO_WORK_KEEP_HEAD_V1=0 → 옛 동작(out[-limit:])."""
+    out = (out or "").strip()
+    if os.getenv("AUTO_WORK_KEEP_HEAD_V1", "1").strip() == "0":
+        return out[-limit:]
+    if len(out) > limit * 2:
+        return out[:limit] + "\n...(생략)...\n" + out[-limit:]
+    return out
+
+
 def take_next(agent, apply):
     """hq_do.py 잡기 를 부른다. 잡기 하나로 밀기 확인·1인1티켓·파일락이 함께 걸린다."""
     cmd = "python3 %s/hq_do.py 잡기 --who %s%s" % (SCRIPTS, agent, " --apply" if apply else "")
@@ -125,7 +136,7 @@ def take_next(agent, apply):
     out = out.strip()
     # 미리보기일 때는 '후보가 있다'와 '정말 없어서 못 잡았다'를 갈라야 한다.
     has_candidate = bool(re.search(r"1순위는\s*\[", out)) or ("받았습니다" in out)
-    return {"rc": rc, "applied": apply, "has_candidate": has_candidate, "out": out[-1200:]}
+    return {"rc": rc, "applied": apply, "has_candidate": has_candidate, "out": _clip_take_output(out)}
 
 
 
