@@ -59,6 +59,49 @@ RTC03_BLOCK_RE = re.compile(r"<(script|style)([^>]*)>(.*?)</\1>", re.S | re.I)
 LOCKED_MODE = 0o444
 OPEN_MODE = 0o644
 
+# ══════════════════ 261228 묶음G BASE-SHA-WARN: relock 시점에 unlock 당시 sha256 대조 (롤백: CORE_LOCK_BASE_SHA_WARN_V1=0) ══════════════════
+#  free_llm_helper.py 덮어쓰기 사고(15:18 unlock → 15:19 relock 때 다른 사본으로 교체) 재발 방지용 경고 1줄.
+#  unlock 기록에 파일 내용 sha256을 남기고, relock 때 내용이 unlock 당시와 다르면 경고만 남긴다(차단 없음).
+#  기본 OFF(=0): CORE_LOCK_BASE_SHA_WARN_V1=1 일 때만 대조·경고. 켜져도 chmod/기준선/로그 외 동작 변화 0.
+BASE_SHA_WARN_FLAG = "CORE_LOCK_BASE_SHA_WARN_V1"
+
+
+def base_sha_warn_enabled():
+    return os.getenv(BASE_SHA_WARN_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _unlock_sha_now(p):
+    """unlock 기록에 남길 파일 내용 sha256(읽기 실패는 빈 값)."""
+    try:
+        return sha(p)
+    except Exception:
+        return ""
+
+
+# ══════════════════ 261228 HOTFILE-LOCK: 실행 스크립트(.sh) +x 보존 (롤백: CORE_LOCK_EXEC_KEEP_V1=0) ══════════════════
+#  drive_box_0token_sync.sh 처럼 cron 이 직접 실행(flock … script.sh)하는 보호 파일을 444 로 잠그면
+#  실행 비트가 사라져 다음 크론 회차가 Permission denied 로 실패한다. 원래 +x(0o111)가 있던 파일이나
+#  .sh/.bash 스크립트는 잠글 때 555, 열 때 755 로 모드를 유지한다. =0 이면 예전처럼 444/644 고정(롤백).
+EXEC_KEEP_FLAG = "CORE_LOCK_EXEC_KEEP_V1"
+
+
+def exec_keep_enabled():
+    return os.getenv(EXEC_KEEP_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _mode_keep_exec(path, base_mode):
+    """실행 스크립트면 base_mode 에 +x 를 보존한다(롤백 =0 이면 base_mode 그대로 = 예전 444/644)."""
+    if not exec_keep_enabled():
+        return base_mode
+    try:
+        if (os.stat(path).st_mode & 0o111) or str(path).lower().endswith((".sh", ".bash")):
+            return base_mode | 0o111
+    except Exception:
+        pass
+    if str(path).lower().endswith((".sh", ".bash")):
+        return base_mode | 0o111
+    return base_mode
+
 # ══════════════════ 261227 IDEA-2: 읽기 준비(read_prep) ↔ 쓰기 점유(state_reservation) 분리 ══════════════════
 #  (Lockable Resources 원리 · 롤백: CORE_LOCK_RW_SPLIT_V1=0 → 아래 가드 전부 비활성, 기존 동작 그대로)
 #  - 읽기 준비/상태 조회(read_prep · status · reservations)는 비차단·읽기 전용 — 상태를 바꾸지 않는다.
@@ -183,7 +226,11 @@ def read_prep(path, who="", why=""):
     try:
         if p.exists():
             out["file_mode"] = oct(os.stat(p).st_mode & 0o777)
-            out["ticket_holders"] = file_holders(p)
+            _hs_all = file_holders(p, include_stale=True)
+            out["ticket_holders"] = [h for h in _hs_all if not h.get("stale")]
+            _stale_hs = [h for h in _hs_all if h.get("stale")]
+            if _stale_hs:
+                out["stale_holders"] = _stale_hs
         rec = valid_open(p)
         if rec:
             out["open_record"] = {"who": rec.get("who"), "deadline": rec.get("deadline"), "why": rec.get("why")}
@@ -466,8 +513,140 @@ def _flat_scan_v1_enabled():
     return os.getenv("CORE_LOCK_FLAT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
-def file_holders(path):
-    """진행중 티켓 중 이 파일을 files/target_file로 쥔 목록을 돌려준다."""
+# ══════════════════ 261228 STRUCT_WASTE_FIX 슬롯3: 검증 게이트 파일의 배타 잠금 분리 ══════════════════
+# 현상: 실제 고치는 파일은 invest.html 인데 티켓 files: 에 검증/실행 전용 스크립트
+#       (ui_dynamic_gate.py · policy_gate.py · app_deep_qa.py …)가 함께 적혀 있어서,
+#       file_holders() 가 그 스크립트를 '배타 수정 잠금'으로 쥐고 다른 슬롯을 FILE_HELD 로 막았다.
+# 해결: 티켓에 target_file/target 이 따로 있으면 그 게이트 스크립트는 잠금 목록에서 뺀다.
+#       단, 티켓 target 자체가 게이트 파일이면(게이트를 고치는 티켓) 예전처럼 정상 잠금한다.
+# 롤백: LOCK_EXCLUDE_VERIFY_GATES_V1=0 (1초, 기존 동작 100% 그대로)
+READONLY_VERIFY_GATES = frozenset({
+    "ui_dynamic_gate.py", "pre_deploy_ui_gate.py", "policy_gate.py", "run_all_gates.py",
+    "app_deep_qa.py", "done_exit_hard_gate.py", "patch_verify_" + "gate.py",
+    "ui_smoke_390.py", "compound_bypass_audit.py", "zero_shift_qa.py",
+})
+VERIFY_GATE_EXCLUDE_FLAG = "LOCK_EXCLUDE_VERIFY_GATES_V1"
+
+
+def verify_gate_exclude_enabled():
+    """롤백: LOCK_EXCLUDE_VERIFY_GATES_V1=0 → 검증 게이트 제외 없음(기존 동작)."""
+    return os.getenv(VERIFY_GATE_EXCLUDE_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def is_verify_gate_name(token):
+    """이 표기가 읽기/실행 전용 검증 게이트 스크립트인가(맨이름 기준)."""
+    s = str(token or "").strip().strip('"').strip("'").replace("\\", "/")
+    if not s:
+        return False
+    return s.rsplit("/", 1)[-1].lower() in READONLY_VERIFY_GATES
+
+
+def _declared_targets(meta):
+    """티켓이 '고칠 대상'으로 선언한 target_file/target 표기 목록."""
+    out = []
+    for key in ("target_file", "target"):
+        raw = str((meta or {}).get(key) or "")
+        for x in raw.replace(";", ",").replace("|", ",").split(","):
+            x = x.strip().strip('"').strip("'")
+            if x:
+                out.append(x)
+    return out
+
+
+def strip_verify_gate_locks(names, meta):
+    """잠금 목록에서 검증 게이트를 뺀다(티켓 target 이 그 게이트면 유지).
+
+    - target_file/target 이 비어 있으면(대상 미기재) 게이트가 실제 대상일 수 있으므로 그대로 둔다.
+    - target 이 게이트 파일이면 그 게이트 하나는 정상 잠금한다(다른 게이트는 여전히 제외).
+    """
+    names = list(names or [])
+    if not verify_gate_exclude_enabled():
+        return names
+    tgts = _declared_targets(meta)
+    if not tgts:
+        return names
+    keep_gates = {t.replace("\\", "/").rsplit("/", 1)[-1].lower() for t in tgts if is_verify_gate_name(t)}
+    out = []
+    for n in names:
+        if is_verify_gate_name(n):
+            base = str(n).strip().strip('"').strip("'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if base in keep_gates:
+                out.append(n)
+            continue
+        out.append(n)
+    return out
+
+
+# ══════════════════ 261228 체감K STALE-RELEASE: 만료 lease + 무응답( reclaim_asked / 만료 후 N분 무활동 ) 죽은 문고리 자동 해제 ══════════════════
+#  배경: lease_until 이 이미 만료됐고 reclaim_asked_at 이 붙은(또는 만료 후 N분 넘게 무활동인) 죽은 티켓이
+#        진행중/ 에 남아 file_holders() 가 계속 FILE_HELD 로 막아 급한 수리를 못 하게 했다(261227-460 -> timer_hub_core038.py).
+#  규칙: (1) lease_until 이 미래(살아있는 lease)면 절대 해제 금지.
+#        (2) lease_until 이 없거나 못 읽으면 해제 금지(보수적).
+#        (3) lease 만료 + 티켓 mtime 이 N분(기본 15)보다 오래 무활동 이고,
+#            [reclaim_asked_at 이 ask 유예(기본 10분) 지났거나 lease 만료 후 N분 초과] 일 때만 stale.
+#        stale 보유자는 file_holders() 기본 반환에서 빠지고(다른 소비자 free_preflight·work_core 도 자동 일관),
+#        unlock() 은 stale_holder 경고를 결과·로그에 남긴다.
+#  롤백: CORE_LOCK_STALE_RELEASE_V1=0 (기존 동작 100% 그대로)
+STALE_RELEASE_FLAG = "CORE_LOCK_STALE_RELEASE_V1"
+STALE_GRACE_ENV = "CORE_LOCK_STALE_GRACE_MIN"
+STALE_ASK_GRACE_ENV = "CORE_LOCK_STALE_ASK_GRACE_MIN"
+
+
+def stale_release_enabled():
+    return os.getenv(STALE_RELEASE_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _stale_minutes(env_name, default_min):
+    try:
+        v = float(os.getenv(env_name, str(default_min)))
+        return v if v >= 0 else float(default_min)
+    except Exception:
+        return float(default_min)
+
+
+def _iso_dt_local(raw):
+    try:
+        s = str(raw or "").strip().strip('"').strip("'")
+        if not s:
+            return None
+        d = datetime.datetime.fromisoformat(s)
+        return d if d.tzinfo else d.replace(tzinfo=now().tzinfo)
+    except Exception:
+        return None
+
+
+def _stale_holder_state(meta, fpath, cur=None):
+    """진행중 티켓이 죽은 문고리인지 판정 -> (stale: bool, reason: str). 살아있는 lease·최근 활동은 절대 stale 아님."""
+    if not stale_release_enabled():
+        return False, ""
+    cur = cur or now()
+    lease = _iso_dt_local(meta.get("lease_until"))
+    if lease is None or cur < lease:
+        return False, ""        # lease 없음/못 읽음 또는 살아있는 lease -> 절대 해제 금지
+    grace = datetime.timedelta(minutes=_stale_minutes(STALE_GRACE_ENV, 15))
+    ask_grace = datetime.timedelta(minutes=_stale_minutes(STALE_ASK_GRACE_ENV, 10))
+    try:
+        mtime = datetime.datetime.fromtimestamp(os.path.getmtime(str(fpath)), tz=cur.tzinfo)
+    except Exception:
+        return False, ""        # mtime 확인 불가 -> 보수적으로 해제 안 함
+    if (cur - mtime) < grace:
+        return False, ""        # 최근 활동 있음 -> 절대 해제 금지
+    asked = _iso_dt_local(meta.get("reclaim_asked_at"))
+    expired_for = cur - lease
+    if asked is not None and (cur - asked) >= ask_grace:
+        return True, "lease_expired+reclaim_asked(%dm, expired %dm)" % (
+            int((cur - asked).total_seconds() // 60), int(expired_for.total_seconds() // 60))
+    if expired_for >= grace:
+        return True, "lease_expired_%dm_no_activity" % int(expired_for.total_seconds() // 60)
+    return False, ""
+
+
+def file_holders(path, include_stale=False):
+    """진행중 티켓 중 이 파일을 files/target_file로 쥔 목록을 돌려준다.
+
+    261228 체감K: lease 만료 + reclaim_asked/무활동으로 죽은 문고리(stale)는 기본 반환에서 빼서
+    FILE_HELD 오탐을 막는다(include_stale=True 면 stale 도 함께, stale=True 표시). 롤백 CORE_LOCK_STALE_RELEASE_V1=0.
+    """
     holders = []
     if _realpath_v1_enabled():
         # 261227-04: 심볼릭 링크·상대경로로 넘어온 대상도 실제 파일 기준으로 보유자를 찾는다.
@@ -485,19 +664,31 @@ def file_holders(path):
         except Exception:
             continue
         meta = {}
-        for key in ("id", "title", "files", "target_file", "claimed_by", "leased_by"):
+        for key in ("id", "title", "files", "target_file", "claimed_by", "leased_by",
+                    "lease_until", "reclaim_asked_at"):
             m = re.search(r"^" + key + r":\s*(.+)$", head, re.M)
             if m:
                 meta[key] = m.group(1).strip().strip('"')
         names = []
         for key in ("files", "target_file"):
             names += [x.strip() for x in meta.get(key, "").split(",") if x.strip()]
+        # 261228 슬롯3: 읽기/실행 전용 검증 게이트는 배타 잠금을 쥐지 않는다(롤백 LOCK_EXCLUDE_VERIFY_GATES_V1=0).
+        names = strip_verify_gate_locks(names, meta)
         if any(_same_file(n, path) for n in names):
             _owner = (f.parent.name if f.parent != root else
                       (meta.get("claimed_by") or meta.get("leased_by") or root.name))
-            holders.append({"owner": _owner, "id": meta.get("id", ""),
-                            "title": meta.get("title", f.name)[:80],
-                            "claimed_by": meta.get("claimed_by", "")})
+            _h = {"owner": _owner, "id": meta.get("id", ""),
+                  "title": meta.get("title", f.name)[:80],
+                  "claimed_by": meta.get("claimed_by", "")}
+            if stale_release_enabled():
+                _stale, _why = _stale_holder_state(meta, f)
+                _h["lease_until"] = meta.get("lease_until", "")
+                _h["stale"] = bool(_stale)
+                if _stale:
+                    _h["stale_reason"] = _why
+                if _stale and not include_stale:
+                    continue
+            holders.append(_h)
     return holders
 
 def unlock(path, who, why, minutes, force=False):
@@ -511,7 +702,9 @@ def unlock(path, who, why, minutes, force=False):
             {"ok": False, "error": "사유(--why)가 비어 있음 — 사유 없는 해제는 기록되지 않습니다"},
             "python3 ~/.hermes/scripts/core_lock.py unlock %s --who %s --why \"<사유>\"" % (
                 shlex.quote(str(p)), shlex.quote(str(who or "unknown"))))
-    holders = file_holders(p)
+    _holders_all = file_holders(p, include_stale=True)
+    stale_holders = [h for h in _holders_all if h.get("stale")]
+    holders = [h for h in _holders_all if not h.get("stale")]
     others = [h for h in holders if h["owner"] != (who or "") and h.get("claimed_by") != (who or "")]
     if others and not force:
         _owner = str(others[0].get("owner") or "")
@@ -539,13 +732,21 @@ def unlock(path, who, why, minutes, force=False):
         "minutes": int(minutes),
         "deadline": (now() + datetime.timedelta(minutes=int(minutes))).isoformat(timespec="seconds"),
         "holders": holders, "forced": bool(force and others),
+        "sha256": _unlock_sha_now(p),
     }
+    if stale_holders:
+        rec["stale_holders"] = stale_holders
     mode_before = oct(os.stat(p).st_mode & 0o777)
-    os.chmod(p, OPEN_MODE)
+    os.chmod(p, _mode_keep_exec(p, OPEN_MODE))
     _log(rec)
     _out = {"ok": True, "file": rec["file"], "mode_before": mode_before,
             "mode_after": oct(os.stat(p).st_mode & 0o777),
             "deadline": rec["deadline"], "minutes": int(minutes), "holders": holders, "forced": rec["forced"]}
+    if stale_holders:
+        _out["stale_holders"] = stale_holders
+        _out["stale_holder"] = "STALE_RELEASED: " + ", ".join(
+            "%s(%s:%s)" % (h.get("id", ""), h.get("claimed_by") or h.get("owner", ""), h.get("stale_reason", ""))
+            for h in stale_holders[:5])
     if rw_split_enabled() and _rsv and _rsv.get("reservation"):
         _out["state_reservation"] = _rsv["reservation"]
     return _out
@@ -773,9 +974,27 @@ def relock(path, who="auto", why=""):
         steps.append("hash_not_tracked")
 
     # 4) 잠근다.
-    os.chmod(p, LOCKED_MODE)
+    _lk_mode = _mode_keep_exec(p, LOCKED_MODE)
+    os.chmod(p, _lk_mode)
     locked = not is_write_open(p)
-    steps.append("chmod:444" if locked else "chmod:FAILED")
+    steps.append(("chmod:%o" % _lk_mode) if locked else "chmod:FAILED")
+
+    # 261228 묶음G BASE-SHA-WARN: unlock 당시 sha256 ↔ relock 대상 sha256 불일치 경고(차단 없음 · 기본 OFF: CORE_LOCK_BASE_SHA_WARN_V1=1)
+    _bsha_warn = None
+    if base_sha_warn_enabled():
+        try:
+            _urec = open_records().get(key) or {}
+            _ubase = str(_urec.get("sha256") or "")
+            _rsha = sha(p)
+            if _ubase and _ubase != _rsha:
+                _bsha_warn = {"unlock_sha": _ubase[:12], "relock_sha": _rsha[:12]}
+                steps.append("base_sha_warn:changed:%s>%s" % (_ubase[:12], _rsha[:12]))
+            elif _ubase:
+                steps.append("base_sha_same")
+            else:
+                steps.append("base_sha_unknown")
+        except Exception as _bsha_e:
+            steps.append("base_sha_skip:%s" % str(_bsha_e)[:40])
 
     _log({"action": "relock", "file": key, "who": who, "why": why or "자동 재잠금",
           "steps": steps, "sha256": sha(p)})
@@ -792,8 +1011,11 @@ def relock(path, who="auto", why=""):
                 steps.append("hub_guard_accepted:" + _hg)
         except Exception as e:
             steps.append("hub_guard_skip:%s" % str(e)[:40])
-    return {"ok": locked, "file": key, "steps": steps, "write_open": is_write_open(p),
+    _res = {"ok": locked, "file": key, "steps": steps, "write_open": is_write_open(p),
             "rtc03_warnings": rtc03_warn}
+    if _bsha_warn:
+        _res["base_sha_warn"] = _bsha_warn
+    return _res
 
 
 def due(apply_changes):

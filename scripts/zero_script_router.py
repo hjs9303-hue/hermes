@@ -33,7 +33,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_PATH = os.environ.get("ZERO_SCRIPT_MAP") or os.path.join(HERE, "zero_script_map.json")
-ROUTER_ON = os.environ.get("ZERO_SCRIPT_ROUTER_V1", "1") != "0"
+ROUTER_ON = os.environ.get("ZERO_SCRIPT_ROUTER_V1", "1").strip().lower() not in ("0", "false", "off", "no")
 MAX_MATCH = 3
 HIT_LOG = os.environ.get("ZERO_SCRIPT_HIT_LOG") or os.path.join(HERE, "zero_script_hits.jsonl")  # 0이면 기록 끔
 DEFAULT_SCRIPTS_ROOT = "/home/fred9303/.hermes/scripts"
@@ -42,7 +42,22 @@ DEFAULT_SCRIPTS_ROOT = "/home/fred9303/.hermes/scripts"
 # 기본 ON · 1초 롤백: ZERO_ROUTER_CONSUME_V1=0 → 어떤 스크립트도 실행하지 않음(mode=flag_off).
 # allowlist 밖(수정/쓰기 가능)은 절대 실행하지 않고 mode="hint_only"로 돌려준다. 신규 파일/데몬 0.
 CONSUME_FLAG = "ZERO_ROUTER_CONSUME_V1"
-SAFE_ALLOWLIST = frozenset({"hq_guard_lint", "skill_bug_scan", "app_boundary_lint"})
+# 261228 HW4(유휴 고속도로 #6): 실측 24h 매칭 865건 중 기존 allowlist 3종 해당은 3건(전부 카나리)뿐이고
+#   자연 소비 0건이었다. safe_readonly 상위 중 무인자·읽기 전용 실측(0.45~0.52초, rc=0) 통과 2종을 추가한다.
+#   load_gate 는 무인자면 persist=True(상태 쓰기)라 --summary(check persist=False) 고정 인자로만 실행한다.
+#   1초 롤백: ZERO_ROUTER_ALLOWLIST_WIDE_V1=0 → 기존 3종 allowlist·고정 인자 없음 그대로.
+ALLOWLIST_WIDE_FLAG = "ZERO_ROUTER_ALLOWLIST_WIDE_V1"
+SAFE_ALLOWLIST_BASE = frozenset({"hq_guard_lint", "skill_bug_scan", "app_boundary_lint"})
+SAFE_ALLOWLIST_WIDE = frozenset(set(SAFE_ALLOWLIST_BASE) | {"load_gate", "queue_auto_triage"})
+
+
+def _wide_allowlist_on():
+    return os.environ.get(ALLOWLIST_WIDE_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+SAFE_ALLOWLIST = SAFE_ALLOWLIST_WIDE if _wide_allowlist_on() else SAFE_ALLOWLIST_BASE
+# allowlist 스크립트 고정 인자 — 무인자 실행이 상태를 쓰는 스크립트만 읽기 전용 모드 인자를 붙인다.
+SAFE_ALLOWLIST_ARGS = {"load_gate": ["--summary"]} if _wide_allowlist_on() else {}
 CONSUME_TIMEOUT_DEFAULT = 12.0
 CONSUME_RECEIPT_DEFAULT = os.path.join(os.path.dirname(HERE), "state", "zero_router_consume.jsonl")
 
@@ -369,7 +384,10 @@ def consume_route(route, ticket_id="", timeout=None):
         return {"consumed": False, "mode": "hint_only", "script_id": sid, "reason": why}
     name = _consume_script_name(route)
     if _consume_dryrun():
-        return {"consumed": False, "mode": "dry_run", "script_id": sid, "script": name + ".py"}
+        _dr = {"consumed": False, "mode": "dry_run", "script_id": sid, "script": name + ".py"}
+        if SAFE_ALLOWLIST_ARGS.get(name):
+            _dr["args"] = list(SAFE_ALLOWLIST_ARGS.get(name))
+        return _dr
     script = os.path.normpath(str(route.get("script")))
     try:
         to = float(timeout if timeout is not None else os.environ.get(
@@ -378,8 +396,9 @@ def consume_route(route, ticket_id="", timeout=None):
         to = CONSUME_TIMEOUT_DEFAULT
     t0 = time.time()
     rc, err = 125, ""
+    argv_extra = list(SAFE_ALLOWLIST_ARGS.get(name, []))
     try:
-        pr = subprocess.run([sys.executable, script], capture_output=True, text=True,
+        pr = subprocess.run([sys.executable, script] + argv_extra, capture_output=True, text=True,
                             timeout=max(0.1, to))
         rc = int(pr.returncode)
     except subprocess.TimeoutExpired:
@@ -390,6 +409,8 @@ def consume_route(route, ticket_id="", timeout=None):
     res = {"consumed": rc == 0, "mode": "consumed" if rc == 0 else "ran_failed",
            "script_id": sid, "script": name + ".py", "rc": rc, "ms": ms,
            "ticket_id": str(ticket_id or ""), "model_calls": 0}
+    if argv_extra:
+        res["args"] = argv_extra
     if err:
         res["error"] = err
     _record_consume_receipt(res)

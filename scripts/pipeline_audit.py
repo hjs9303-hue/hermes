@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import json
+import re
 import subprocess
 import time
 from datetime import datetime, timezone, timedelta
@@ -139,6 +140,22 @@ HUB_GROUP_MAX_AGE_SEC = {
     "p15m_queue": 3600, "p15m_apps": 3600, "hourly": 3 * 3600,
     "daily_night": 36 * 3600, "daily_day_week": 8 * 24 * 3600,
 }
+# 261228 PIPE_AUDIT_CORE038_HUB_V1: CORE-038 4버킷 허브(timer_hub_core038) 영수증·GROUPS 도 흡수 판정에 포함한다.
+#   (07:01 HUB_DEDUP_1228 이후 timer_hub_37 이 hermes-compound-learning 을 건너뛰어 hub37 영수증에 이름이 사라졌고,
+#    정본 실행·기록은 hub_core038_1h.json 에만 있어 오탐 "로그: ['compound-learning']" 이 났음)
+#   롤백: PIPELINE_AUDIT_HUB_CORE038_V1=0 → 예전처럼 hub37_*.json 만 본다.
+HUB_CORE038_GROUP_MAX_AGE_SEC = {"3m": 1800, "15m": 3600, "1h": 3 * 3600, "daily": 36 * 3600}
+
+
+def _hub_core038_v1_enabled():
+    return os.environ.get("PIPELINE_AUDIT_HUB_CORE038_V1", "1").strip() != "0"
+
+
+def _hub_receipt_globs():
+    globs = ["hub37_*.json"]
+    if _hub_core038_v1_enabled():
+        globs.append("hub_core038_*.json")
+    return globs
 
 
 def _hub_result(name):
@@ -146,22 +163,23 @@ def _hub_result(name):
     rcpt_dir = Path.home() / ".hermes/state/receipts"
     best = None
     try:
-        for f in sorted(rcpt_dir.glob("hub37_*.json")):
-            try:
-                d = json.loads(f.read_text(encoding="utf-8"))
-                age = (datetime.now() - datetime.fromisoformat(str(d.get("ts")))).total_seconds()
-            except Exception:
-                continue
-            for r in d.get("results", []):
-                if r.get("name") == name and (best is None or age < best["age"]):
-                    best = {"age": age, "rc": r.get("rc"), "tail": r.get("tail") or "", "file": f.name}
+        for pat in _hub_receipt_globs():
+            for f in sorted(rcpt_dir.glob(pat)):
+                try:
+                    d = json.loads(f.read_text(encoding="utf-8"))
+                    age = (datetime.now() - datetime.fromisoformat(str(d.get("ts")))).total_seconds()
+                except Exception:
+                    continue
+                for r in d.get("results", []):
+                    if r.get("name") == name and (best is None or age < best["age"]):
+                        best = {"age": age, "rc": r.get("rc"), "tail": r.get("tail") or "", "file": f.name}
     except Exception:
         pass
     return best
 
 
 def _hub_group(name):
-    """timer_hub_37 GROUPS 에서 해당 작업이 속한 그룹 이름 또는 None."""
+    """timer_hub_37 / timer_hub_core038 GROUPS 에서 해당 작업이 속한 그룹 이름 또는 None."""
     try:
         import ast
         src = (Path.home() / ".hermes/scripts/timer_hub_37.py").read_text(encoding="utf-8")
@@ -172,6 +190,17 @@ def _hub_group(name):
                         return group
     except Exception:
         pass
+    if _hub_core038_v1_enabled():
+        try:
+            import ast
+            src = (Path.home() / ".hermes/scripts/timer_hub_core038.py").read_text(encoding="utf-8")
+            for node in ast.parse(src).body:
+                if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "GROUPS":
+                    for group, names in ast.literal_eval(node.value).items():
+                        if name in names:
+                            return group
+        except Exception:
+            pass
     return None
 
 
@@ -180,7 +209,8 @@ def _hub_alive():
     rcpt_dir = Path.home() / ".hermes/state/receipts"
     try:
         now = datetime.now().timestamp()
-        return any(now - f.stat().st_mtime <= 2 * 3600 for f in rcpt_dir.glob("hub37_*.json"))
+        return any(now - f.stat().st_mtime <= 2 * 3600
+                   for pat in _hub_receipt_globs() for f in rcpt_dir.glob(pat))
     except Exception:
         return False
 
@@ -195,7 +225,8 @@ def _hub_absorbed(svc):
     name = svc.replace(".service", "")
     group = _hub_group(name)
     if group:
-        period = HUB_GROUP_MAX_AGE_SEC.get(group, HUB_RECEIPT_MAX_AGE_SEC)
+        period = (HUB_GROUP_MAX_AGE_SEC.get(group)
+                  or HUB_CORE038_GROUP_MAX_AGE_SEC.get(group, HUB_RECEIPT_MAX_AGE_SEC))
         res = _hub_result(name)
         if res is not None and 0 <= res["age"] <= period:
             # 주기 안에 돌았어도 실패(rc!=0)면 흡수 정상으로 덮지 않는다.
@@ -212,7 +243,7 @@ def _hub_absorbed(svc):
         return None
     rcpt_dir = Path.home() / ".hermes/state/receipts"
     try:
-        for p in sorted(rcpt_dir.glob("hub37_*.json")):
+        for p in sorted(f for pat in _hub_receipt_globs() for f in rcpt_dir.glob(pat)):
             try:
                 d = json.loads(p.read_text(encoding="utf-8"))
             except Exception:
@@ -362,6 +393,193 @@ def telegram_missing(telegram_active: bool, active_sources_6h, bridge_quiet: boo
     return (not telegram_active) and ("telegram" not in active_sources_6h) and (not bridge_quiet)
 
 
+# === 2.6 261228 구조개선-34: 1h 허브 최근 실행 결과 기반 실패 Top-3 자동 진단 ===
+#   정본 영수증: state/receipts/hub_core038_1h.json (CORE-038 1h 버킷) · hub37_hourly.json (hourly 버킷)
+#   반복 이력: state/hub_job_outcomes.jsonl (ts·name·status·rc — 최근 24h)
+#   롤백: PIPELINE_AUDIT_HUB_DIAG_V1=0 → 진단 계산·출력·저장 모두 건너뛴다(옛 출력 그대로).
+HUB_DIAG_ENV = "PIPELINE_AUDIT_HUB_DIAG_V1"
+HUB_DIAG_1H_FILES = ("hub_core038_1h.json", "hub37_hourly.json")
+HUB_DIAG_WINDOW_H = 24
+HUB_DIAG_TOP_N = 3
+HUB_DIAG_STATE = Path.home() / ".hermes/state/pipeline_audit_hub_diag.json"
+# 허브 자기시험(ut_cb·ut_to·ut_75 …) 잔여 기록은 실제 작업이 아니라 시험이다 — 24h 실패 집계에서 뺀다(오탐 방지)
+HUB_DIAG_IGNORE_PREFIXES = ("ut_", "test_")
+
+
+def _hub_diag_on() -> bool:
+    return os.environ.get(HUB_DIAG_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _hub_diag_ts(v):
+    """'2026-12-28T16:02:24+0900' / ISO 문자열 → epoch. 실패하면 None."""
+    try:
+        s = str(v or "").strip()
+        if not s:
+            return None
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone(timedelta(hours=9)))
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _hub_diag_classify(name: str, rc, tail: str) -> dict:
+    """실패 1건의 원인 분류·한 줄 진단(detail)·첫 조치 힌트."""
+    t = str(tail or "")
+    low = t.lower()
+    lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
+    cause, hint = "", ""
+    detail = ""
+    ng = [ln for ln in lines if "[NG]" in ln or ln.startswith("FAIL") or "FAILED" in ln]
+    exc = [ln for ln in lines if re.search(r"(^|\s)([A-Za-z_.]+(Error|Exception)|Traceback \(most recent call last\)):", ln)]
+    if exc:
+        cause = "예외"
+        detail = exc[-1]
+        hint = "마지막 예외 줄의 파일·함수 확인 → 해당 스크립트 단독 재실행"
+    elif "timeout" in low or rc == 124:
+        cause = "타임아웃"
+        detail = next((ln for ln in lines if "timeout" in ln.lower()), "") or ("rc=124" if rc == 124 else "")
+        hint = "해당 항목 실행시간·부하 확인 → 후보 시간 초과면 다음 회차 재시도"
+    elif "circuit" in low or "cb_open" in low:
+        cause = "서킷 차단"
+        detail = next((ln for ln in lines if "circuit" in ln.lower() or "cb_open" in ln.lower()), "")
+        hint = "연속 실패 서킷 — 쿨다운 뒤 반자동 재시도"
+    elif ng:
+        cause = "부분 실패(rc=%s)" % rc
+        detail = ng[0]
+        hint = "[NG] 항목 원인 확인 후 단독 재실행"
+    elif rc == 2:
+        cause = "부분 실패(rc=2)"
+        # [OK] 줄은 실패 근거가 아니다 — 비-OK 줄만 detail 로 쓴다(오탐 방지)
+        non_ok = [ln for ln in lines if "[OK]" not in ln]
+        detail = non_ok[-1] if non_ok else ""
+        hint = "일부 항목 실패 — 영수증 tail 이 잘려 있으면 해당 스크립트 단독 실행으로 확인"
+    elif rc == 1:
+        cause = "검증 실패(rc=1)"
+        detail = lines[-1] if lines else ""
+        hint = "실패 카테고리 확인 — 해당 파이프라인 단독 실행으로 재확인"
+    else:
+        cause = "비정상 종료(rc=%s)" % rc
+        detail = lines[-1] if lines else ""
+        hint = "종료코드 확인 — stdout/stderr 요약으로 원인 분류"
+    detail = (detail or (lines[-1] if lines else "") or "(tail 없음)")[:160]
+    return {"cause": cause, "detail": detail, "hint": hint}
+
+
+def _hub_diag_latest_receipts(receipt_dir: Path | None = None) -> list:
+    """1h 허브 최근 영수증(1h 버킷 + hourly 버킷)에서 지금 실패한 항목만."""
+    rd = Path(receipt_dir) if receipt_dir else (Path.home() / ".hermes/state/receipts")
+    out = []
+    for fn in HUB_DIAG_1H_FILES:
+        p = rd / fn
+        if not p.is_file():
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        for r in (d.get("results") or []):
+            if not isinstance(r, dict):
+                continue
+            try:
+                rc = int(r.get("rc"))
+            except (TypeError, ValueError):
+                rc = None
+            if rc == 0:
+                continue
+            out.append({"name": str(r.get("name") or "?"), "rc": rc, "tail": str(r.get("tail") or ""),
+                        "file": fn, "ts": str(d.get("ts") or ""), "group": str(d.get("group") or ""),
+                        "ms": r.get("ms")})
+    return out
+
+
+def _hub_diag_outcome_failures(now_ts: float | None = None, outcomes_path: Path | None = None) -> dict:
+    """hub_job_outcomes.jsonl 최근 24h 실패 집계 — name 별 횟수·마지막 시각·마지막 status/rc/reason."""
+    now_ts = time.time() if now_ts is None else float(now_ts)
+    p = Path(outcomes_path) if outcomes_path else (Path.home() / ".hermes/state/hub_job_outcomes.jsonl")
+    cut = now_ts - HUB_DIAG_WINDOW_H * 3600
+    agg: dict = {}
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    d = json.loads(ln)
+                except Exception:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                ts = _hub_diag_ts(d.get("ts"))
+                if ts is None or ts < cut or ts > now_ts + 300:
+                    continue
+                st = str(d.get("status") or d.get("execution_outcome") or "")
+                rc = d.get("rc")
+                failed = (st not in ("EXECUTED_OK", "")) or (isinstance(rc, int) and rc != 0)
+                if not failed:
+                    continue
+                nm = str(d.get("name") or "?")
+                if nm.startswith(HUB_DIAG_IGNORE_PREFIXES):
+                    continue  # 허브 자기시험(ut_*) 잔여 기록 — 오탐 제외
+                a = agg.setdefault(nm, {"name": nm, "failures_24h": 0, "last_fail_ts": 0.0,
+                                        "last_status": "", "last_rc": None, "last_reason": ""})
+                a["failures_24h"] += 1
+                if ts >= a["last_fail_ts"]:
+                    a.update(last_fail_ts=ts, last_status=st, last_rc=rc,
+                             last_reason=str(d.get("reason") or "")[:120])
+    except OSError:
+        pass
+    return agg
+
+
+def build_hub_failure_top3(now: float | None = None, receipt_dir=None, outcomes_path=None) -> dict:
+    """1h 허브 최근 실행 결과(영수증) + 최근 24h 반복 실패 이력으로 실패 Top-3 자동 진단 요약."""
+    now_ts = time.time() if now is None else float(now)
+    cur = _hub_diag_latest_receipts(receipt_dir)
+    agg = _hub_diag_outcome_failures(now_ts, outcomes_path)
+    cur_by_name = {}
+    for f in cur:
+        cur_by_name.setdefault(f["name"], f)
+    names = list(cur_by_name.keys()) + [n for n in agg if n not in cur_by_name]
+    rows = []
+    for nm in names:
+        f = cur_by_name.get(nm) or {}
+        a = agg.get(nm) or {}
+        rc = f.get("rc") if f else a.get("last_rc")
+        tail = f.get("tail") or a.get("last_reason") or ""
+        cls = _hub_diag_classify(nm, rc, tail)
+        rows.append({"name": nm, "rc": rc, "in_latest_1h": bool(f), "failures_24h": int(a.get("failures_24h") or 0),
+                     "last_fail_ts": a.get("last_fail_ts") or 0.0, "last_status": a.get("last_status") or "",
+                     "cause": cls["cause"], "detail": cls["detail"], "hint": cls["hint"],
+                     "receipt_file": f.get("file") or "", "receipt_ts": f.get("ts") or ""})
+    rows.sort(key=lambda x: (0 if x["in_latest_1h"] else 1, -x["failures_24h"], -x["last_fail_ts"], x["name"]))
+    top = rows[:HUB_DIAG_TOP_N]
+    for i, x in enumerate(top, 1):
+        x["rank"] = i
+        try:
+            x["last_fail_at"] = datetime.fromtimestamp(x["last_fail_ts"]).strftime("%m-%d %H:%M") if x["last_fail_ts"] else ""
+        except Exception:
+            x["last_fail_at"] = ""
+        x.pop("last_fail_ts", None)
+    if top:
+        parts = []
+        for x in top:
+            parts.append("%d) %s rc=%s %s — %s (24h %d회%s)" % (
+                x["rank"], x["name"], x["rc"], x["cause"], x["detail"][:80], x["failures_24h"],
+                "" if x["in_latest_1h"] else ", 최근1h 영수증엔 없음"))
+        summary = "1h 허브 실패 Top%d: %s" % (len(top), " | ".join(parts))
+    else:
+        summary = "1h 허브 실패 0건 — 최근 1h 영수증 rc!=0 0 · 최근 24h 이력 실패 0"
+    return {"ok": True, "version": "PIPELINE_AUDIT_HUB_DIAG_V1", "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "latest_failures": len(cur), "outcome_failed_names_24h": len(agg), "top3": top, "summary": summary}
+
+
 # === 3. DB 검증 ===
 def check_database() -> Dict[str, Any]:
     """최근 6시간 내 concepts 적재 확인"""
@@ -484,9 +702,13 @@ def check_database() -> Dict[str, Any]:
 # === 메인 ===
 def main():
     _args = sys.argv[1:]
-    _usage = "사용법: pipeline_audit.py  (무인자만 파이프라인 검사 시작)"
+    _usage = "사용법: pipeline_audit.py  (무인자만 파이프라인 검사 시작) | --hub-diag (1h 허브 실패 Top3 진단만 출력)"
     if _args in (["-h"], ["--help"]):
         print(_usage); return 0
+    if _args == ["--hub-diag"]:
+        # 261228 구조개선-34: 1h 허브 최근 실행 결과 기반 실패 Top-3 자동 진단 요약만 JSON으로 출력
+        print(json.dumps(build_hub_failure_top3(), ensure_ascii=False, indent=2))
+        return 0
     if _args:
         print(_usage, file=sys.stderr); raise SystemExit(2)
     print(f"[{datetime.now().isoformat()}] 파이프라인 닫힘 검증 시작")
@@ -512,6 +734,19 @@ def main():
     if not db["ok"]:
         all_failed.append(f"DB: {db['missing_active']} 24시간 무적재")
     
+    # 4. 261228 구조개선-34: 1h 허브 최근 실행 결과 기반 실패 Top-3 자동 진단 요약 (판정은 진단만, overall_ok 불변)
+    hub_diag = None
+    if _hub_diag_on():
+        try:
+            hub_diag = build_hub_failure_top3()
+        except Exception as e:  # noqa: BLE001
+            hub_diag = {"ok": False, "error": str(e)[:120]}
+        try:
+            HUB_DIAG_STATE.write_text(json.dumps(hub_diag, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+        print("[HUB_DIAG] " + str(hub_diag.get("summary") or hub_diag.get("error") or ""))
+    
     # 종합 결과
     overall_ok = len(all_failed) == 0
     summary = {
@@ -520,6 +755,8 @@ def main():
         "failed_categories": all_failed,
         "details": all_results
     }
+    if hub_diag is not None:
+        summary["hub_failure_top3"] = hub_diag
     
     # 실패 시 알림
     if not overall_ok:

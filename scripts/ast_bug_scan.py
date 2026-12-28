@@ -266,6 +266,48 @@ def _scan_multi_subprocess(tree, rel: str, hits: dict):
                 f"{rel}:{fn.name}:L{fn.lineno} subprocess={direct} target={targeted}{tg}")
 
 
+def _ast_dup_funcs_contract(source):
+    """261228 CP07 ast_duplicate_functions 축약 흡수 — 순수 stdlib.
+    최상위 def(및 상위 if/try/with 등 모듈 복합블록 안 def) 중복을 찾는다.
+    장식자(@overload 등)나 조건부 정의는 UNKNOWN으로 분리한다(자동 오류 아님).
+    반환: (duplicates[(name,(lines...))], unknown[(name,(lines...),reason)]).
+    """
+    from collections import defaultdict as _dd
+    try:
+        _tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return [], [("<source>", (), "PARSE_ERROR")]
+    groups = _dd(list)
+
+    def _walk(node, conditional=False):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            reason = "CONDITIONAL" if conditional else "DECORATED" if node.decorator_list else ""
+            groups[node.name].append((node.lineno, reason))
+            return
+        if isinstance(node, (ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(node, ast.Module):
+            for child in node.body:
+                _walk(child)
+        else:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                    _walk(child, True)
+
+    _walk(_tree)
+    dup, unknown = [], []
+    for name, defs in sorted(groups.items()):
+        if len(defs) < 2:
+            continue
+        lines = tuple(sorted(ln for ln, _ in defs))
+        reasons = sorted({r for _, r in defs if r})
+        if reasons:
+            unknown.append((name, lines, "+".join(reasons)))
+        else:
+            dup.append((name, lines))
+    return dup, unknown
+
+
 def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
     rel = str(p.relative_to(H)) if str(p).startswith(str(H)) else str(p)
     is_self = (p.name == SELF_NAME)
@@ -344,6 +386,22 @@ def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
         if len(lns) > 1:
             hits["duplicate_top_def"].append(f"{rel}:{nm} L{lns}")
 
+    # 261228 AST_DUP_FUNCS_V1(기본 0 · =1일 때만): CP07 ast_duplicate_functions 실배선 —
+    #   위 tree.body 검사가 놓치는 상위 if/try/with 등 복합블록 안 def 중복을 추가 탐지한다.
+    #   장식자(@overload 등)·조건부 정의는 UNKNOWN으로 따로 분류해 자동 오류로 세지 않는다.
+    #   롤백: AST_DUP_FUNCS_V1=0(기본) → 아래 블록 미실행, 기존 결과와 100% 동일.
+    if os.environ.get("AST_DUP_FUNCS_V1", "0") == "1":
+        try:
+            _cdups, _cunk = _ast_dup_funcs_contract(src)
+            for _nm, _lns in _cdups:
+                _lbl = f"{rel}:{_nm} L{list(_lns)}"
+                if _lbl not in hits["duplicate_top_def"]:
+                    hits["duplicate_top_def"].append(_lbl)
+            for _nm, _lns, _why in _cunk:
+                hits["duplicate_def_unknown"].append(f"{rel}:{_nm} L{list(_lns)} ({_why})")
+        except Exception as _cde:
+            print(f"[ast_bug_scan dup_contract ERR] {_cde}", file=sys.stderr)
+
     has_io_kw = (not is_self) and (("sqlite3" in src) or ("queue.db" in src) or ("open" in src))
     src_lines = src.split("\n") if has_io_kw else None
 
@@ -397,6 +455,10 @@ def run_ruff(files, hits):
     import subprocess as _sp
     binp = RUFF_BIN
     if not (os.path.isfile(binp) and os.access(binp, os.X_OK)):
+        # 급소3: 검사기 없음/실행불가를 발견 0건(정상)으로 표시하지 않는다. 롤백: AST_RUFF_FAIL_CLOSED_V1=0
+        if os.environ.get("AST_RUFF_FAIL_CLOSED_V1", "1") != "0":
+            hits["ruff_check_failed"].append("ruff_missing_or_not_executable:" + str(binp))
+            return 1
         return 0
     paths = [str(f) for f in files]
     if not paths:
@@ -411,9 +473,15 @@ def run_ruff(files, hits):
         _cmd += ["--no-cache"]
     try:
         r = _sp.run([*_cmd, *paths], capture_output=True, text=True, timeout=45)
+        # 급소3: ruff 종료코드 0(없음)·1(발견) 외는 검사 실패다. 빈 출력으로 0건 표시 금지.
+        if r.returncode not in (0, 1):
+            raise RuntimeError("ruff_rc=%s %s" % (r.returncode, (r.stderr or "")[:160]))
         rows = json.loads(r.stdout or "[]")
     except Exception as _e:
         print("[ast_bug_scan ruff ERR] %s" % _e, file=sys.stderr)
+        if os.environ.get("AST_RUFF_FAIL_CLOSED_V1", "1") != "0":
+            hits["ruff_check_failed"].append("ruff_check_failed:%s:%s" % (type(_e).__name__, str(_e)[:160]))
+            return 1
         return 0
     for row in rows:
         code = row.get("code") or ""
@@ -777,10 +845,12 @@ def main():
         "silent_except_io", "dead_nas_glob_board", "load_max_below_15",
         "linear_seen_values", "plain_secret_literal",
         "quota_lock_over_4h", "empty_agent_unhandled", "hardcoded_data_queue_db", "hold_shallow_glob",
-        "root_new_py", "ruff_unused_import", "ruff_unused_var", "ruff_undefined_name",
+        "root_new_py", "ruff_unused_import", "ruff_unused_var", "ruff_undefined_name", "ruff_check_failed",
     )
     if multi_subprocess_enabled():
         keys = keys + ("multi_subprocess_calls",)
+    if os.environ.get("AST_DUP_FUNCS_V1", "0") == "1":
+        keys = keys + ("duplicate_def_unknown",)
     counts_now = {k: len(hits[k]) for k in keys}
     dedup = None
     if bug_dedup_enabled():

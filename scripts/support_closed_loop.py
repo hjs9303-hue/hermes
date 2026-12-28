@@ -36,6 +36,297 @@ def _atomic_save(path, obj):
         raise
 def _valid(txt): return isinstance(txt, str) and len(txt.strip()) >= 15
 def p2_enabled(): return os.getenv("P2_V2_ENABLED", "0") == "1"
+
+
+# ── 261228 SUPPORT_LOOP_SKIP_NOISSUE_V1: 동일 sha NO_ISSUE 캐시(기본 24h) → 순환 재스캔 재호출 0토큰 스킵 ──
+#  ① P2 가 NO_ISSUE 로 판정한 파일의 sha256 을 p2_noissue_cache.json 에 TTL(기본 24h)로 기억한다.
+#  ② 같은 sha 가 다시 스캔되면(하루 지난 뒤 순환·scanned 초기화) LLM 호출 없이 스킵.
+#  1초 롤백: SUPPORT_LOOP_SKIP_NOISSUE_V1=0. TTL 변경: SUPPORT_LOOP_NOISSUE_TTL_H(기본 24).
+NOISSUE_CACHE_PATH = f"{STATE_DIR}/p2_noissue_cache.json"
+NOISSUE_CACHE_MAX = 2000
+
+
+def skip_noissue_enabled():
+    return os.getenv("SUPPORT_LOOP_SKIP_NOISSUE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def noissue_ttl_sec():
+    try:
+        return max(0.0, float(os.getenv("SUPPORT_LOOP_NOISSUE_TTL_H", "24") or 24)) * 3600.0
+    except ValueError:
+        return 24 * 3600.0
+
+
+def load_noissue_cache():
+    d = _load_json(NOISSUE_CACHE_PATH, {"version": 1, "items": {}})
+    if not isinstance(d, dict) or not isinstance(d.get("items"), dict):
+        d = {"version": 1, "items": {}}
+    now = time.time()
+    d["items"] = {k: v for k, v in d["items"].items() if isinstance(v, (int, float)) and float(v) > now}
+    return d
+
+
+def noissue_hit(cache, sha, now=None):
+    if not skip_noissue_enabled():
+        return False
+    exp = (cache.get("items") or {}).get(sha)
+    return bool(exp and float(exp) > (time.time() if now is None else now))
+
+
+def noissue_add(cache, sha):
+    if not skip_noissue_enabled() or not sha:
+        return
+    items = cache.setdefault("items", {})
+    items[sha] = time.time() + noissue_ttl_sec()
+    if len(items) > NOISSUE_CACHE_MAX:
+        for k in sorted(items, key=lambda x: items[x])[: len(items) - NOISSUE_CACHE_MAX]:
+            items.pop(k, None)
+
+
+def save_noissue_cache(cache):
+    cache["updated_at"] = _now().strftime("%Y-%m-%d %H:%M:%S")
+    _atomic_save(NOISSUE_CACHE_PATH, cache)
+
+
+# ── 261228 INNERLEAD 5대 교차검증 가드 연결 (토큰 급증 차단 · SUPPORT_LOOP_TOKEN_GUARD_V1=0 1초 롤백) ──
+#  ① 동일 호출 이중 기록 제거: free_llm_helper.summarize_3lines 는 프록시 실측행(agent=support_closed_loop.py)과
+#     자체 추정행(agent=free_llm_chain) 2행을 남긴다 → 이 스크립트 호출 동안만 FREE_LLM_USAGE_LOG_V1=0 으로 추정행만 차단.
+#  ② 실패·INVALID·재시도 포함 토큰 예산: innerlead_compound_guard.check_token_budget(원칙 7)로 합산, 상한(기본 8000/틱) 초과 시 중단.
+#  ③ 같은 파일·같은 해시 재호출 금지: 날짜별 call_id(파일:sha16) 장부 — 하루 1회만 호출(INVALID 포함).
+#  롤백: SUPPORT_LOOP_TOKEN_GUARD_V1=0 (①②③ 전부 해제) · 부품별 SUPPORT_LOOP_DEDUP_LOG_V1=0 / SUPPORT_LOOP_DAY_DEDUP_V1=0
+try:
+    from zr_modules import innerlead_compound_guard as _icg
+except Exception:
+    try:
+        import innerlead_compound_guard as _icg
+    except Exception:
+        _icg = None
+
+
+def _sl_env_on(name):
+    return os.getenv(name, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _summarize(prompt, public_data=False):
+    """지원팀 LLM 호출 단일 래퍼 — 동일 호출 이중 기록(프록시 실측 1행 + 추정 1행)의 추정행을 차단."""
+    if _sl_env_on("SUPPORT_LOOP_TOKEN_GUARD_V1") and _sl_env_on("SUPPORT_LOOP_DEDUP_LOG_V1"):
+        prev = os.environ.get("FREE_LLM_USAGE_LOG_V1")
+        os.environ["FREE_LLM_USAGE_LOG_V1"] = "0"
+        try:
+            return flh.summarize_3lines(prompt, public_data=public_data)
+        finally:
+            if prev is None: os.environ.pop("FREE_LLM_USAGE_LOG_V1", None)
+            else: os.environ["FREE_LLM_USAGE_LOG_V1"] = prev
+    return flh.summarize_3lines(prompt, public_data=public_data)
+
+
+def _sl_est_tokens(prompt, ans):
+    """보수적 토큰 추정(입력 4자/토큰 + 출력 4자/토큰)."""
+    try:
+        return max(1, len(str(prompt)) // 4 + len(str(ans or "")) // 4)
+    except Exception:
+        return 1
+
+
+def _sl_token_cap():
+    if not _sl_env_on("SUPPORT_LOOP_TOKEN_GUARD_V1"): return None
+    try:
+        return int(os.getenv("SUPPORT_LOOP_TOKEN_CAP", "8000") or 8000)
+    except ValueError:
+        return 8000
+
+
+def _sl_budget_check(runs, cap):
+    """INNERLEAD 원칙 7 — 실패·INVALID·중복 포함 토큰 예산 판정(innerlead_compound_guard 위임)."""
+    if cap is None:
+        return {"over_cap": False, "total_tokens": 0, "wasted_tokens": 0, "deduped_tokens": 0, "waste_ratio": 0.0}
+    if _icg is not None:
+        try:
+            return _icg.check_token_budget(list(runs), int(cap))
+        except Exception:
+            pass
+    seen = set(); total = wasted = dedup = 0
+    for r in runs:
+        cid = str(r.get("call_id") or ""); tk = int(r.get("tokens") or 0)
+        if cid and cid in seen:
+            dedup += tk; continue
+        if cid: seen.add(cid)
+        total += tk
+        if str(r.get("status") or "").upper() in ("INVALID", "FAILED", "RETRY_FAILED"):
+            wasted += tk
+    return {"over_cap": total > int(cap), "total_tokens": total, "wasted_tokens": wasted,
+            "deduped_tokens": dedup, "waste_ratio": round(wasted / total, 4) if total else 0.0}
+
+
+def _sl_day_seen(state, today):
+    """① 당일 호출 장부(파일:sha16) 로드 — 자정 넘어가면 비운다."""
+    if not (_sl_env_on("SUPPORT_LOOP_TOKEN_GUARD_V1") and _sl_env_on("SUPPORT_LOOP_DAY_DEDUP_V1")):
+        return set()
+    if state.get("call_dedup_day") != today:
+        state["call_dedup_day"] = today; state["call_dedup_ids"] = []
+    return set(state.get("call_dedup_ids") or [])
+
+
+def _sl_day_add(state, day_seen, call_id):
+    if _sl_env_on("SUPPORT_LOOP_TOKEN_GUARD_V1") and _sl_env_on("SUPPORT_LOOP_DAY_DEDUP_V1"):
+        day_seen.add(call_id); state["call_dedup_ids"] = sorted(day_seen)[-5000:]
+
+
+def tick_call_budget():
+    """SUPPORT_LOOP_CALL_BUDGET_V1(기본 1, =0 롤백): 틱당 LLM 호출 총예산(기본 6회).
+    성공·timeout·429·빈 응답·게이트 탈락 모두 호출 1회씩 이 예산을 소진한다."""
+    if os.getenv("SUPPORT_LOOP_CALL_BUDGET_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    try:
+        n = int(os.getenv("SUPPORT_LOOP_TICK_MAX_CALLS", "6") or 6)
+    except ValueError:
+        n = 6
+    return n if n > 0 else None
+
+# ── 261228 COMBO1 SUPPORT_LOOP_HOURLY_GUARD_V1 (기본 1 · =0 1초 롤백): 1시간 실측 토큰 상한 + INVALID 포함 재호출 0 + 틱 체크포인트 ──
+#  실측(12-28 llm-usage.jsonl): 15:39 가드 패치 뒤에도 15분 틱마다 4~6콜(틱당 2,946~7,416 실측토큰) × 4~4.5틱/시간
+#   = support_closed_loop.py 단독 1시간 17,104~26,281토큰 → zr_hygiene 1h 경고(총 33,121) 재발.
+#  ① 틱 상한 8000 은 chars/4 추정(실측의 1/4~1/5)이라 6콜(실측 ~7.4k)도 안 걸렸다 → 호출마다 llm-usage.jsonl 실측 1h 합으로 판정.
+#  ② 1시간 누적 상한이 아예 없었다 → SUPPORT_LOOP_HOURLY_TOKEN_CAP(기본 6000) 이상이면 이번 틱 LLM 0콜 종료.
+#  ③ INVALID(96%, dropped_invalid_format 6,852)·NO_ISSUE 캐시가 하루(24h)뿐/없음 → sha 기준 seen 캐시(기본 72h)로 날 넘은 재호출 0.
+#  ④ 틱 도중 SIGKILL·타임아웃이면 call_dedup_ids 저장 전이라 같은 파일을 다음 틱에 또 호출 → 호출 직후 체크포인트 저장.
+#  롤백(1초): SUPPORT_LOOP_HOURLY_GUARD_V1=0 (①②③④ 전부 off). 세부: SUPPORT_LOOP_SEEN_CACHE_V1=0 / SUPPORT_LOOP_CHECKPOINT_V1=0
+SUPPORT_LOOP_USAGE_LOG = os.getenv("SUPPORT_LOOP_USAGE_LOG", f"/home/fred9303/.hermes/logs/llm-usage.jsonl")
+SUPPORT_LOOP_USAGE_AGENT = "support_closed_loop.py"
+SUPPORT_LOOP_SEEN_PATH = f"{STATE_DIR}/p2_call_seen_cache.json"
+SUPPORT_LOOP_SEEN_MAX = 5000
+
+
+def hourly_guard_enabled():
+    return _sl_env_on("SUPPORT_LOOP_HOURLY_GUARD_V1")
+
+
+def _sl_seen_cache_enabled():
+    return hourly_guard_enabled() and _sl_env_on("SUPPORT_LOOP_SEEN_CACHE_V1")
+
+
+def _sl_checkpoint_enabled():
+    return hourly_guard_enabled() and _sl_env_on("SUPPORT_LOOP_CHECKPOINT_V1")
+
+
+def _sl_hourly_cap():
+    if not hourly_guard_enabled():
+        return None
+    try:
+        n = int(os.getenv("SUPPORT_LOOP_HOURLY_TOKEN_CAP", "6000") or 6000)
+    except ValueError:
+        n = 6000
+    return n if n > 0 else None
+
+
+def _sl_seen_ttl_sec():
+    try:
+        return max(0.0, float(os.getenv("SUPPORT_LOOP_SEEN_TTL_H", "72") or 72)) * 3600.0
+    except ValueError:
+        return 72 * 3600.0
+
+
+def _sl_usage_1h(path=None, now=None):
+    """llm-usage.jsonl 실측(프록시 in+out) 최근 3600초 합 — agent=support_closed_loop.py 행만. 꼬리 512KB만 읽는다."""
+    p = path or SUPPORT_LOOP_USAGE_LOG
+    now_ts = time.time() if now is None else float(now)
+    cutoff = now_ts - 3600.0
+    total = 0
+    try:
+        size = os.path.getsize(p)
+    except OSError:
+        return 0
+    try:
+        with open(p, "rb") as fh:
+            start = max(0, size - 512 * 1024)
+            if start > 0:
+                fh.seek(start)
+                fh.readline()  # 잘린 첫 줄 버림
+            chunk = fh.read().decode("utf-8", "ignore")
+    except OSError:
+        return 0
+    for ln in chunk.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            r = json.loads(ln)
+        except Exception:
+            continue
+        if r.get("agent") != SUPPORT_LOOP_USAGE_AGENT:
+            continue
+        try:
+            ts = datetime.fromisoformat(str(r.get("ts") or "").replace("Z", "+00:00")).timestamp()
+        except Exception:
+            continue
+        if ts >= cutoff:
+            total += int(r.get("in") or 0) + int(r.get("out") or 0)
+    return total
+
+
+def _sl_hourly_state(path=None, now=None):
+    cap = _sl_hourly_cap()
+    used = _sl_usage_1h(path, now) if cap is not None else 0
+    return {"enabled": hourly_guard_enabled(), "used_1h": used, "cap": cap,
+            "over_cap": bool(cap is not None and used >= cap)}
+
+
+def _sl_conservative_tokens(prompt, ans):
+    """보수 추정: 프롬프트/4 + 출력바닥 800(nvidia min max_tokens 1200 · 실측 out 199~1200)."""
+    try:
+        return len(str(prompt)) // 4 + max(len(str(ans or "")) // 4, 800)
+    except Exception:
+        return 800
+
+
+def load_call_seen():
+    """sha 기준 재호출 차단 캐시(기본 72h): {"version":1,"items":{"<call_id>":{"until":epoch,"kind":...}}}"""
+    d = _load_json(SUPPORT_LOOP_SEEN_PATH, {"version": 1, "items": {}})
+    if not isinstance(d, dict) or not isinstance(d.get("items"), dict):
+        d = {"version": 1, "items": {}}
+    now = time.time()
+    d["items"] = {k: v for k, v in d["items"].items() if isinstance(v, dict) and float(v.get("until") or 0) > now}
+    return d
+
+
+def seen_hit(cache, call_id, now=None):
+    if not _sl_seen_cache_enabled() or not isinstance(cache, dict):
+        return False
+    ent = (cache.get("items") or {}).get(call_id)
+    return bool(isinstance(ent, dict) and float(ent.get("until") or 0) > (time.time() if now is None else now))
+
+
+def seen_add(cache, call_id, kind="NO_ISSUE"):
+    if not _sl_seen_cache_enabled() or not isinstance(cache, dict) or not call_id:
+        return
+    items = cache.setdefault("items", {})
+    items[call_id] = {"until": time.time() + _sl_seen_ttl_sec(), "kind": str(kind),
+                      "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
+    if len(items) > SUPPORT_LOOP_SEEN_MAX:
+        for k in sorted(items, key=lambda x: float((items.get(x) or {}).get("until") or 0))[: len(items) - SUPPORT_LOOP_SEEN_MAX]:
+            items.pop(k, None)
+
+
+def save_call_seen(cache):
+    try:
+        cache["updated_at"] = _now().strftime("%Y-%m-%d %H:%M:%S")
+        _atomic_save(SUPPORT_LOOP_SEEN_PATH, cache)
+    except Exception:
+        pass
+
+
+def _sl_checkpoint(state, seen_cache=None):
+    """틱 도중 종료(SIGKILL·타임아웃) 대비 호출 직후 상태 저장 — 같은 파일·해시 재호출 0."""
+    if not _sl_checkpoint_enabled():
+        return
+    try:
+        _atomic_save(STATE_PATH, state)
+    except Exception:
+        pass
+    if seen_cache is not None:
+        save_call_seen(seen_cache)
+
+
 def p2_skip_reason():
     if not p2_enabled(): return ""
     try:
@@ -309,7 +600,7 @@ def devil_has_citation(text, scripts_dir=None):
 def devil_advocate(item, code):
     prompt = (P2_DEVIL_PROMPT + f"파일: {item['LOCATION']} · TAG: {item['TAG']}\n지적: {item['EVIDENCE']}\n"
               f"수정안: {item['CHANGE_DIFF']}\n코드:\n{code[:900]}")
-    try: ans = flh.summarize_3lines(prompt)
+    try: ans = _summarize(prompt)
     except Exception: ans = ""
     if not isinstance(ans, str) or not ans.strip(): return item["EFFECT_1LINE"]
     m = re.search(r"DEVIL_1LINE\s*:\s*(.+)", ans)
@@ -317,7 +608,9 @@ def devil_advocate(item, code):
 def _evidence_pattern(item):
     code = str(item.get("EVIDENCE", "")).split("|", 1)[0].strip().strip("`").strip()
     return re.escape(code) if 10 <= len(code) <= 120 else ""
-def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline=None):
+def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline=None, calls_used=0, call_budget=None):
+    if os.getenv("SUPPORT_LOOP_P2_LLM_V1", "0") == "0":  # 261228 PROJ1: P2 LLM 감사 정지(기본 0 · 4일 ISSUE 0 실측) · 롤백: SUPPORT_LOOP_P2_LLM_V1=1
+        return
     budget_v1 = os.getenv("SUPPORT_LOOP_BUDGET_V1", "1") != "0"  # 0이면 예산·연속 INVALID 차단 모두 끄고 기존 동작 그대로
     try: max_invalid = int(os.getenv("SUPPORT_LOOP_MAX_INVALID", "4") or 4) if budget_v1 else None
     except ValueError: max_invalid = 4 if budget_v1 else None
@@ -328,10 +621,20 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
         return
     sup = load_suppressed(); scanned = set(state.get("scanned_scripts", []))
     if len(scanned) >= len(scripts): scanned = set()
+    noissue = load_noissue_cache() if skip_noissue_enabled() else {"version": 1, "items": {}}
     llm_calls = 0; consec_invalid = 0
+    tok_v1 = _sl_env_on("SUPPORT_LOOP_TOKEN_GUARD_V1")
+    tok_cap = _sl_token_cap(); tok_runs = []
+    day_seen = _sl_day_seen(state, _now().strftime("%Y-%m-%d"))
+    # 261228 COMBO1: 실측 1시간 상한(hcap) + sha seen 캐시(72h) + 보수 추정 폴백(tick_est)
+    seen_cache = load_call_seen() if _sl_seen_cache_enabled() else None
+    hcap = _sl_hourly_cap(); hbase = _sl_usage_1h() if hcap is not None else 0; tick_est = 0
     for sp in scripts:
         if deadline is not None and time.monotonic() >= deadline:  # SUPPORT_LOOP_BUDGET_V1: 틱 벽시계 예산 소진
             state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": "deadline"}; break
+        if call_budget is not None and (calls_used + llm_calls) >= call_budget:  # SUPPORT_LOOP_CALL_BUDGET_V1: 결과 종류와 무관하게 모든 호출이 예산 1 소진
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": f"call_budget={calls_used + llm_calls}"}
+            print(f"SUPPORT_LOOP_CALL_BUDGET {calls_used + llm_calls} break"); break
         bn = os.path.basename(sp)
         if bn in scanned: continue
         if len(done_this_tick) >= batch_limit: break
@@ -344,6 +647,8 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
                 _hint = immune_fix_hint(sp, sha, ah)
                 if _hint: _record_immune_hint(state, bn, _hint)
             continue
+        if noissue_hit(noissue, sha):  # 261228 SKIP_NOISSUE: 같은 sha NO_ISSUE TTL 캐시 → LLM 호출 0
+            state["noissue_skips"] = state.get("noissue_skips", 0) + 1; scanned.add(bn); continue
         if immune_fix_hint_enabled():  # 261227-WAVE2E-22: 오답노트에 있는 모듈이면 모델 호출 없이 과거 수정 근거 반환
             _hint = immune_fix_hint(sp, sha, ah)
             if _hint:
@@ -351,15 +656,47 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
                 done_this_tick.append({"tier": "P2_IMMUNE", "id": bn,
                     "summary": (_hint.get("fix") or _hint.get("reason") or _hint.get("root_cause") or _hint.get("id") or "")[:90]})
                 scanned.add(bn); continue
-        ans = flh.summarize_3lines(f"파일: {bn}\n{P2_AUDIT_RULE}{P2_PROTOCOL}코드:\n{code}")
+        call_id = f"{bn}:{sha[:16]}"
+        if tok_v1 and call_id in day_seen:  # ③ 당일 이미 호출한 파일·해시 → 0토큰 스킵
+            state["call_dedup_skips"] = state.get("call_dedup_skips", 0) + 1; scanned.add(bn); continue
+        if seen_hit(seen_cache, call_id):  # 261228 COMBO1: 같은 sha(INVALID·NO_ISSUE 포함) 72h 재호출 0
+            state["seen_skips"] = state.get("seen_skips", 0) + 1; scanned.add(bn); continue
+        if hcap is not None:  # 261228 COMBO1: 실측 1시간 합 + 이번 틱 보수 추정이 상한 이상이면 LLM 0콜 종료
+            _eff = max(_sl_usage_1h(), hbase + tick_est)
+            if _eff >= hcap:
+                state["hourly_guard"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2",
+                                         "used_1h": _eff, "cap": hcap}
+                state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2",
+                                        "reason": f"hourly_cap={_eff}/{hcap}"}
+                print(f"SUPPORT_LOOP_HOURLY_CAP {_eff}/{hcap} break"); break
+        if tok_v1:
+            _tb = _sl_budget_check(tok_runs, tok_cap)
+            if _tb.get("over_cap"):  # ② 실패·INVALID 포함 토큰 예산 초과 → 중단
+                state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2",
+                                        "reason": f"token_cap={_tb.get('total_tokens')}/{tok_cap}"}
+                state["token_budget_last"] = _tb
+                print(f"SUPPORT_LOOP_TOKEN_CAP {_tb.get('total_tokens')}/{tok_cap} break"); break
+        _p2_prompt = f"파일: {bn}\n{P2_AUDIT_RULE}{P2_PROTOCOL}코드:\n{code}"
+        ans = _summarize(_p2_prompt)
         llm_calls += 1; scanned.add(bn); kind, item = parse_p2_output(ans)
         if kind == "INVALID":  # 261226-Z27-WIRE: 코드펜스·앞뒤 잡음 JSON 응답만 Z27 으로 구제(기존 성공 경로 무변경)
             kind, item, _z27via = z27_salvage_p2(ans)
             if kind != "INVALID":
                 state["z27_salvaged"] = state.get("z27_salvaged", 0) + 1
                 state["z27_log"] = (state.get("z27_log", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "via": _z27via}])[-100:]
+        if tok_v1:  # ② 원칙 7: 결과 종류와 무관하게 모든 호출을 예산에 합산(INVALID = wasted)
+            _tk = _sl_conservative_tokens(_p2_prompt, ans) if hourly_guard_enabled() else _sl_est_tokens(_p2_prompt, ans)
+            tok_runs.append({"call_id": call_id, "tokens": _tk,
+                             "status": "OK" if kind != "INVALID" else "INVALID"})
+            _sl_day_add(state, day_seen, call_id)
+            state["token_budget_last"] = _sl_budget_check(tok_runs, tok_cap)
+            tick_est += _tk
+            if seen_cache is not None:  # 261228 COMBO1: 결과 종류 무관 sha seen 캐시(72h)
+                seen_add(seen_cache, call_id, "NO_ISSUE" if kind == "NO_ISSUE" else ("INVALID" if kind == "INVALID" else "ISSUE"))
+            _sl_checkpoint(state, seen_cache)  # 261228 COMBO1: 틱 도중 종료 대비 즉시 저장
         if kind == "NO_ISSUE":
             consec_invalid = 0
+            noissue_add(noissue, sha)
             done_this_tick.append({"tier": "P2_CLEAN", "id": bn, "summary": "NO_ISSUE"}); continue
         if kind == "INVALID":
             state["dropped_invalid_format"] = state.get("dropped_invalid_format", 0) + 1
@@ -376,7 +713,21 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
             state["no_evidence_blocks"] = state.get("no_evidence_blocks", 0) + 1
             state["gate_log"] = (state.get("gate_log", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "gate": "NO_EVIDENCE_NO_TICKET", "reason": why}])[-100:]
             print(f"NO_EVIDENCE_NO_TICKET BLOCK {bn} {why}"); continue
+        if call_budget is not None and (calls_used + llm_calls) >= call_budget:  # SUPPORT_LOOP_CALL_BUDGET_V1: devil 호출도 예산 1
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": f"call_budget={calls_used + llm_calls}"}
+            print(f"SUPPORT_LOOP_CALL_BUDGET {calls_used + llm_calls} break"); break
+        if hcap is not None:  # 261228 COMBO1: devil 호출 전에도 실측 1시간 상한 확인
+            _eff = max(_sl_usage_1h(), hbase + tick_est)
+            if _eff >= hcap:
+                state["hourly_guard"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2:devil",
+                                         "used_1h": _eff, "cap": hcap}
+                state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2:devil",
+                                        "reason": f"hourly_cap={_eff}/{hcap}"}
+                print(f"SUPPORT_LOOP_HOURLY_CAP {_eff}/{hcap} break"); break
         devil = devil_advocate(item, code); llm_calls += 1
+        tick_est += _sl_conservative_tokens("", devil)
+        if tok_v1: tok_runs.append({"call_id": call_id + ":devil", "tokens": 600, "status": "OK"})
+        _sl_checkpoint(state, seen_cache)
         if not devil_has_citation(devil, os.path.dirname(sp)):  # 80탄: 공허한 일반론 Devil 답 폐기
             state["devil_rejections"] = state.get("devil_rejections", 0) + 1
             state["gate_log"] = (state.get("gate_log", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "gate": "DEVIL_NO_CITATION", "reason": devil[:120]}])[-100:]
@@ -390,28 +741,70 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
         rid = add_dynamic_rule(_evidence_pattern(item), item["EFFECT_1LINE"], "p2_audit")
         if rid: state["dynamic_rules_added"] = (state.get("dynamic_rules_added", []) + [rid])[-100:]
     state["scanned_scripts"] = list(scanned)[-600:]; state["p2_llm_calls"] = llm_calls
+    state["tick_llm_calls"] = calls_used + llm_calls
+    if tok_v1: state["token_budget_last"] = _sl_budget_check(tok_runs, tok_cap)
+    if skip_noissue_enabled(): save_noissue_cache(noissue)
+    if seen_cache is not None: save_call_seen(seen_cache)
     save_suppressed(sup)
-def _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts, deadline=None):
+def _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts, deadline=None, calls_used=0, call_budget=None):
+    llm_calls = 0
     scanned = set(state.get("scanned_scripts", []))
     if len(scanned) >= len(scripts): scanned = set()  # 한 바퀴 다 돌면 처음부터 재탐지 순환
+    tok_v1 = _sl_env_on("SUPPORT_LOOP_TOKEN_GUARD_V1"); tok_cap = _sl_token_cap(); tok_runs = []
+    day_seen = _sl_day_seen(state, _now().strftime("%Y-%m-%d"))
+    noissue = load_noissue_cache() if skip_noissue_enabled() else {"version": 1, "items": {}}
+    seen_cache = load_call_seen() if _sl_seen_cache_enabled() else None
+    hcap = _sl_hourly_cap()
     for sp in scripts:
+        if hcap is not None and _sl_usage_1h() >= hcap:  # 261228 COMBO1: 실측 1h 상한
+            state["hourly_guard"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2_LEGACY",
+                                     "used_1h": _sl_usage_1h(), "cap": hcap}
+            print(f"SUPPORT_LOOP_HOURLY_CAP {_sl_usage_1h()}/{hcap} break"); break
         if deadline is not None and time.monotonic() >= deadline:  # SUPPORT_LOOP_BUDGET_V1: 틱 벽시계 예산 소진
             state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": "deadline"}; break
+        if call_budget is not None and (calls_used + llm_calls) >= call_budget:  # SUPPORT_LOOP_CALL_BUDGET_V1
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": f"call_budget={calls_used + llm_calls}"}
+            print(f"SUPPORT_LOOP_CALL_BUDGET {calls_used + llm_calls} break"); break
         bn = os.path.basename(sp)
         if bn in scanned: continue
         if len(done_this_tick) >= batch_limit: break
+        try: _sha, _ah = _file_hashes(sp); _cid = f"{bn}:{_sha[:16]}"
+        except OSError: continue
+        if noissue_hit(noissue, _sha):
+            state["noissue_skips"] = state.get("noissue_skips", 0) + 1; scanned.add(bn); continue
+        if tok_v1 and _cid in day_seen:
+            state["call_dedup_skips"] = state.get("call_dedup_skips", 0) + 1; scanned.add(bn); continue
+        if seen_hit(seen_cache, _cid):
+            state["seen_skips"] = state.get("seen_skips", 0) + 1; scanned.add(bn); continue
+        if tok_v1:
+            _tb = _sl_budget_check(tok_runs, tok_cap)
+            if _tb.get("over_cap"):
+                state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2",
+                                        "reason": f"token_cap={_tb.get('total_tokens')}/{tok_cap}"}
+                print(f"SUPPORT_LOOP_TOKEN_CAP {_tb.get('total_tokens')}/{tok_cap} break"); break
         code = open(sp, encoding="utf-8", errors="ignore").read()[:1400]
         prompt = (f"파일: {bn}\n"
                   "[엄격 필터] 주석/네이밍/포맷 같은 사소한 지적은 절대 금지. 아래 4가지 중 명확한 증거가 있을 때만 [버그/낭비/중복/체감개선] 태그를 붙여 2줄로 답하고, 없으면 정확히 NO_ISSUE 만 출력하라.\n"
                   "1) 실제 런타임 크래시·무한대기·파일충돌 버그 2) 유료/불필요 토큰 낭비 3) 이미 있는 공용허브(free_llm_helper/Redis/DuckDB) 미사용 중복 4) 속도·안정성 2배 이상 개선\n"
                   f"코드:\n{code}")
-        ans = flh.summarize_3lines(prompt); scanned.add(bn)
+        ans = _summarize(prompt); scanned.add(bn); llm_calls += 1
+        if tok_v1:
+            tok_runs.append({"call_id": _cid, "tokens": _sl_est_tokens(prompt, ans), "status": "OK" if _valid(ans) else "INVALID"})
+            _sl_day_add(state, day_seen, _cid)
+            if seen_cache is not None:
+                seen_add(seen_cache, _cid, "OK" if (_valid(ans) and "NO_ISSUE" in ans.upper()) else "INVALID")
+            _sl_checkpoint(state, seen_cache)
         if _valid(ans) and "NO_ISSUE" not in ans.upper():
             ideas.append({"at": _now().strftime("%Y-%m-%d %H:%M"), "target": bn, "finding": ans})
             done_this_tick.append({"tier": "P2_AUDIT", "id": bn, "summary": ans[:90]})
-        elif _valid(ans): done_this_tick.append({"tier": "P2_CLEAN", "id": bn, "summary": "NO_ISSUE"})
+        elif _valid(ans):
+            noissue_add(noissue, _sha)
+            done_this_tick.append({"tier": "P2_CLEAN", "id": bn, "summary": "NO_ISSUE"})
         else: state["rejected"] += 1
     state["scanned_scripts"] = list(scanned)[-600:]
+    state["p2_llm_calls"] = llm_calls; state["tick_llm_calls"] = calls_used + llm_calls
+    if skip_noissue_enabled(): save_noissue_cache(noissue)
+    if seen_cache is not None: save_call_seen(seen_cache)
 def run_tick(batch_limit=3):
     # SUPPORT_LOOP_BUDGET_V1: 허브 120s 타임아웃 안쪽 벽시계 예산(기본 80s). 0이면 예산 없음 = 기존 동작 그대로.
     budget_v1 = os.getenv("SUPPORT_LOOP_BUDGET_V1", "1") != "0"
@@ -424,6 +817,19 @@ def run_tick(batch_limit=3):
     state = _load_json(STATE_PATH, {"processed_p0": [], "processed_p1": [], "scanned_scripts": [], "total_done": 0, "rejected": 0})
     if budget_v1: state.pop("budget_stop", None)
     done_this_tick = []
+    call_budget = tick_call_budget(); calls_used = 0
+    # 261228 COMBO1: 1시간 실측 상한이 이미 찼으면 이번 틱은 LLM 0콜로 정상 종료(15분 틱 × 누적 급증 차단)
+    _hcap_tick = _sl_hourly_cap()
+    if _hcap_tick is not None:
+        _hs_tick = _sl_hourly_state()
+        if _hs_tick.get("over_cap"):
+            state["hourly_guard"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "tick",
+                                     "used_1h": _hs_tick["used_1h"], "cap": _hcap_tick}
+            state["p2_llm_calls"] = 0; state["tick_llm_calls"] = 0
+            state["last_tick"] = state["hourly_guard"]["at"]
+            _atomic_save(STATE_PATH, state)
+            print(json.dumps({"skipped": f"hourly_cap={_hs_tick['used_1h']}/{_hcap_tick}", "llm_calls": 0}, ensure_ascii=False))
+            return
     if p2_enabled():
         reason = p2_skip_reason()
         if reason:  # 자원 보호 스킵: 무료 LLM 호출 0회 · 사유 기록 후 정상 종료
@@ -436,32 +842,46 @@ def run_tick(batch_limit=3):
     for f in sorted(glob.glob(f"{BASE_COLLAB}/공유/불만함/*.md"))[-5:]:
         if deadline is not None and time.monotonic() >= deadline:
             state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P0", "reason": "deadline"}; break
+        if call_budget is not None and calls_used >= call_budget:  # SUPPORT_LOOP_CALL_BUDGET_V1
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P0", "reason": f"call_budget={calls_used}"}; break
+        if _hcap_tick is not None and _sl_usage_1h() >= _hcap_tick:  # 261228 COMBO1: 실측 1h 상한
+            state["hourly_guard"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P0", "used_1h": _sl_usage_1h(), "cap": _hcap_tick}
+            print(f"SUPPORT_LOOP_HOURLY_CAP {_sl_usage_1h()}/{_hcap_tick} break"); break
         bn = os.path.basename(f)
         if bn in state["processed_p0"]: continue
         if len(done_this_tick) >= batch_limit: break
         txt = open(f, encoding="utf-8", errors="ignore").read()[:400]
-        ans = flh.summarize_3lines("불만함 핵심 원인 및 해결책 1~2줄:\n" + txt)
+        ans = _summarize("불만함 핵심 원인 및 해결책 1~2줄:\n" + txt); calls_used += 1
         if _valid(ans): state["processed_p0"].append(bn); done_this_tick.append({"tier": "P0", "id": bn, "summary": ans[:80]})
         else: state["rejected"] += 1
     # P1: 최신 유튜브 대본
     for f in sorted(glob.glob(YOUTUBE_GLOB, recursive=True), key=os.path.getmtime, reverse=True)[:10]:
         if deadline is not None and time.monotonic() >= deadline:
             state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P1", "reason": "deadline"}; break
+        if call_budget is not None and calls_used >= call_budget:  # SUPPORT_LOOP_CALL_BUDGET_V1
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P1", "reason": f"call_budget={calls_used}"}; break
+        if _hcap_tick is not None and _sl_usage_1h() >= _hcap_tick:  # 261228 COMBO1: 실측 1h 상한
+            state["hourly_guard"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P1", "used_1h": _sl_usage_1h(), "cap": _hcap_tick}
+            print(f"SUPPORT_LOOP_HOURLY_CAP {_sl_usage_1h()}/{_hcap_tick} break"); break
         bn = os.path.basename(f)
         if bn in state["processed_p1"]: continue
         if len(done_this_tick) >= batch_limit: break
         txt = open(f, encoding="utf-8", errors="ignore").read()[:600]
-        ans = flh.summarize_3lines("유튜브 대본에서 시스템/투자에 써먹을 아이디어 2줄:\n" + txt, public_data=True)
+        ans = _summarize("유튜브 대본에서 시스템/투자에 써먹을 아이디어 2줄:\n" + txt, public_data=True); calls_used += 1
         if _valid(ans): state["processed_p1"].append(bn); done_this_tick.append({"tier": "P1", "id": bn, "summary": ans[:80]})
         else: state["rejected"] += 1
     # P2: 마르지 않는 우물 — 스크립트 정적 검사·잠재 버그 탐지·개선안 발굴
+    state["tick_llm_calls"] = calls_used
     if len(done_this_tick) < batch_limit:
         if deadline is not None and time.monotonic() >= deadline:
             state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": "deadline"}
+        elif call_budget is not None and calls_used >= call_budget:
+            state["budget_stop"] = {"at": _now().strftime("%Y-%m-%d %H:%M:%S"), "stage": "P2", "reason": f"call_budget={calls_used}"}
+            print(f"SUPPORT_LOOP_CALL_BUDGET {calls_used} break")
         else:
             scripts = sorted(glob.glob(f"{SCRIPTS_DIR}/*.py"))
-            if p2_enabled(): _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline=deadline)
-            else: _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts, deadline=deadline)
+            if p2_enabled(): _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline=deadline, calls_used=calls_used, call_budget=call_budget)
+            else: _p2_audit_legacy(state, ideas, done_this_tick, batch_limit, scripts, deadline=deadline, calls_used=calls_used, call_budget=call_budget)
     state["total_done"] = state.get("total_done", 0) + len(done_this_tick)
     state["last_tick"] = _now().strftime("%Y-%m-%d %H:%M:%S"); state["last_batch"] = done_this_tick
     state["ideas_count"] = len(ideas); state["processed_p0"] = state["processed_p0"][-200:]

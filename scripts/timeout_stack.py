@@ -138,6 +138,7 @@ def main(argv=None) -> int:
         return _selftest()
     timeout = 5.0
     max_lines = 10
+    verify_child = False
     cmd = []
     i = 0
     while i < len(argv):
@@ -146,6 +147,8 @@ def main(argv=None) -> int:
             timeout = float(argv[i + 1]); i += 2; continue
         if a == "--max-lines" and i + 1 < len(argv):
             max_lines = int(argv[i + 1]); i += 2; continue
+        if a == "--verify-child":
+            verify_child = True; i += 1; continue
         if a == "--":
             cmd = argv[i + 1:]; break
         cmd.append(a); i += 1
@@ -153,9 +156,14 @@ def main(argv=None) -> int:
         print(__doc__.strip())
         return 2
     res = run_capture(cmd, timeout=timeout, max_lines=max_lines)
-    print(json.dumps({k: v for k, v in res.items() if k != "output"}, ensure_ascii=False))
-    if res["output"]:
+    child_ok = type(res.get("rc")) is int and res["rc"] == 0 and res.get("timed_out") is False
+    payload = {k: v for k, v in res.items() if k != "output"}
+    payload.update({"mode": "VERIFY_CHILD" if verify_child else "DIAGNOSTIC_CAPTURE", "verification_ok": child_ok})
+    print(json.dumps(payload, ensure_ascii=False))
+    if res.get("output"):
         sys.stdout.write(res["output"][-2000:])
+    if verify_child:
+        return 0 if child_ok else (124 if res.get("timed_out") is True else 1)
     return 0 if (res["rc"] == 0 or res["timed_out"]) else 1
 
 

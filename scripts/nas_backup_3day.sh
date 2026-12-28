@@ -12,6 +12,13 @@ exec 2>/home/fred9303/.hermes/logs/nas_backup_3day_trace.log
 
 set -u
 
+# 261228 슬롯1: systemd 유닛 밖(직접 실행)에서도 백업이 CPU·I/O 를 양보하도록 자체 우선순위를 낮춘다.
+#   (롤백: NAS_BACKUP_SELF_NICE=0) 이미 유닛 Nice=19·IOSchedulingClass=idle 이면 그대로 유지된다.
+if [ "${NAS_BACKUP_SELF_NICE:-1}" != "0" ]; then
+  renice -n 19 -p $$ >/dev/null 2>&1 || true
+  ionice -c3 -p $$ >/dev/null 2>&1 || true
+fi
+
 TS=$(date +%Y%m%d_%H%M%S)
 LOCAL_SRC="/home/fred9303/.hermes"
 cd "$LOCAL_SRC"
@@ -35,12 +42,25 @@ if ! flock -n 9; then
   echo "[$(date)] 다른 인스턴스가 실행 중 → 종료" | tee -a "$LOG_FILE"
   exit 0
 fi
+python3 -c 'import sys;sys.path.insert(0,"/home/fred9303/.hermes/scripts");import backup_single_flight_guard as g;r=g.should_skip_start();print("SINGLE_FLIGHT_GUARD",r);sys.exit(0 if r.get("skip") else 1)' && exit 0 || true  # 261228 single-flight guard (rollback BACKUP_SINGLE_FLIGHT_V1=0, fail-open)
 
 # Durable control-plane job: every actual backup attempt has one terminal ledger state.
 LEDGER_JOB_ID=$(python3 /home/fred9303/.hermes/scripts/execution_ledger_cli.py create \
   --kind nas_backup --key "nas_backup:$TS" --owner nas_backup_3day --source "$LOCAL_SRC:$TS")
+DONE_EMITTED=""
 ledger_finish() {
   rc=$?
+  if [ "${BACKUP_TRAP_HONEST_V1:-1}" != "0" ]; then
+    # 261228: rc=0 이어도 실제 완료 증거(DONE: 출력 + checksums.txt 에 이 아카이브 기록)가 있을 때만 SUCCEEDED.
+    # SIGTERM/INT 는 아래 신호 트랩이 143/130 으로 만들고, 그 밖의 rc!=0 은 RETRYABLE.
+    # (롤백: BACKUP_TRAP_HONEST_V1=0 → 종전처럼 rc=0 이면 SUCCEEDED)
+    if [ "$rc" -eq 0 ] && [ -z "$DONE_EMITTED" ]; then
+      rc=1
+    fi
+    if [ "$rc" -eq 0 ] && ! grep -q " $BACKUP_NAME " "$CHECKSUM_FILE" 2>/dev/null; then
+      rc=1
+    fi
+  fi
   if [ "$rc" -eq 0 ]; then
     python3 /home/fred9303/.hermes/scripts/execution_ledger_cli.py transition \
       --job-id "$LEDGER_JOB_ID" --state SUCCEEDED --evidence-path "$LEDGER_EVIDENCE_PATH" --detail "backup:$BACKUP_NAME" >/dev/null 2>&1 || true
@@ -52,6 +72,11 @@ ledger_finish() {
   exit "$rc"
 }
 trap ledger_finish EXIT
+if [ "${BACKUP_TRAP_HONEST_V1:-1}" != "0" ]; then
+  # 261228: SIGTERM 발신 주체 추적용 1줄 로그(누가 보냈는지: ppid 명령행). 종료코드는 그대로 143/130.
+  trap 'echo "[$(date)] SIGTERM_RECEIVED pid=$$ ppid=$PPID sender=$(ps -o pid=,ppid=,cmd= -p $PPID 2>/dev/null | head -1 | tr -s " " | cut -c1-160)" >> "$LOG_FILE"; exit 143' TERM
+  trap 'echo "[$(date)] SIGINT_RECEIVED pid=$$ ppid=$PPID" >> "$LOG_FILE"; exit 130' INT
+fi
 python3 /home/fred9303/.hermes/scripts/execution_ledger_cli.py transition \
   --job-id "$LEDGER_JOB_ID" --state RUNNING >/dev/null
 
@@ -77,6 +102,24 @@ fi
 # 3. 풀백업 생성 (변경중인파일/소켓무시하고계속압축)
 LOCAL_STAGING="/home/fred9303/.hermes/backups/staging"
 mkdir -p "$LOCAL_STAGING"
+# 261228 BACKUP_STAGING_REUSE_V1: 앞선 시도가 압축·무결성검증까지 끝내고 남긴 스테이징 아카이브(24시간 내)가 있으면
+#   다시 압축하지 않고 그 아카이브를 NAS 전송에 재사용한다(재시도 중복 전체압축 0회).
+#   롤백: BACKUP_STAGING_REUSE_V1=0 → 종전처럼 매번 새로 압축.
+REUSED_STAGING=""
+if [ "${BACKUP_STAGING_REUSE_V1:-1}" != "0" ]; then
+  while IFS= read -r cand; do
+    [ -n "$cand" ] || continue
+    [ -s "$cand" ] || continue
+    if tar tzf "$cand" >/dev/null 2>&1; then REUSED_STAGING="$cand"; break; fi
+    log "WARNING: 스테이징 아카이브 무결성 불통 → 재사용 후보 제외: $(basename "$cand")"
+  done < <(find "$LOCAL_STAGING" -maxdepth 1 -name 'hermes_full_*.tar.gz' -mtime -1 -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+fi
+if [ -n "$REUSED_STAGING" ]; then
+  LOCAL_TAR="$REUSED_STAGING"
+  BACKUP_NAME=$(basename "$LOCAL_TAR")
+  log "재사용: 완료된 스테이징 아카이브 재압축 생략 ($BACKUP_NAME)"
+  backup_event staging_reuse file="$BACKUP_NAME"
+else
 AVAILABLE_BYTES=$(( $(df -Pk "$LOCAL_STAGING" | awk 'NR==2 {print $4}') * 1024 ))
 if [ "$AVAILABLE_BYTES" -lt "$REQUIRED_BYTES" ]; then
   log "ERROR: staging 여유 공간 부족 (필요=${REQUIRED_BYTES}B, 여유=${AVAILABLE_BYTES}B)"
@@ -86,6 +129,12 @@ if [ "$AVAILABLE_BYTES" -lt "$REQUIRED_BYTES" ]; then
 fi
 LOCAL_TAR="$LOCAL_STAGING/$BACKUP_NAME"
 log "tar 압축중 (로컬스테이징: $LOCAL_TAR)..."
+# 261228 CPU: pigz 병렬 스레드(기본=전체 코어)가 백업 중 코어 2~3개를 잡던 것을 1개로 제한.
+#   압축 내용은 -p 수와 무관하게 동일. 롤백: NAS_BACKUP_PIGZ_P1=0 → 종전 pigz 기본(전체 코어).
+PIGZ_ARGS=()
+if [ "${NAS_BACKUP_PIGZ_P1:-1}" != "0" ]; then
+  PIGZ_ARGS=(-p "${NAS_BACKUP_PIGZ_THREADS:-1}")
+fi
 tar cf - \
   --ignore-failed-read \
   --exclude="$LOCAL_SRC/backups/full_backup_*" \
@@ -118,8 +167,20 @@ tar cf - \
   .bashrc \
   .profile \
   docker-compose.yml \
-  | pigz > "$LOCAL_TAR"
-TAR_RC=${PIPESTATUS[0]}
+  | pigz "${PIGZ_ARGS[@]}" > "$LOCAL_TAR"
+# 261228 급소: 압축기(pigz) 실패 누락 차단. PIPESTATUS는 다음 명령에서 사라지므로 한 번에 둘 다 잡는다.
+#   종전에는 tar rc[0]만 봐서 pigz가 실패해도 후속 무결성 검증으로 넘어갔다.
+#   롤백: NAS_BACKUP_PIGZ_RC_GUARD_V1=0 (종전 동작)
+PIPE_RCS=("${PIPESTATUS[@]}")
+TAR_RC=${PIPE_RCS[0]}
+PIGZ_RC=${PIPE_RCS[1]:-1}
+if [ "${NAS_BACKUP_PIGZ_RC_GUARD_V1:-1}" != "0" ] && [ "$PIGZ_RC" -ne 0 ]; then
+  log "ERROR: pigz 압축기 실패 rc=$PIGZ_RC (tar rc=$TAR_RC) → 삭제"
+  rm -f "$LOCAL_TAR"
+  backup_event backup_abort reason="pigz_fatal" rc="$PIGZ_RC"
+  telegram_alert "[Hermes Backup] pigz compressor fail rc=$PIGZ_RC"
+  exit 1
+fi
 if [ $TAR_RC -ge 2 ]; then
   log "ERROR: tar 치명적실패 rc=$TAR_RC → 삭제"
   rm -f "$LOCAL_TAR"
@@ -131,11 +192,16 @@ elif [ $TAR_RC -eq 1 ]; then
   log "WARNING: tar가 변경 중인 파일을 만남 rc=1; 후속 무결성 검증 진행"
   backup_event tar_changed_during_read
 else
-  log "tar rc=$TAR_RC (무결성검증 대기)"
+  log "tar rc=$TAR_RC pigz rc=$PIGZ_RC (무결성검증 대기)"
   backup_event tar_complete rc="$TAR_RC"
 fi
+fi  # BACKUP_STAGING_REUSE_V1: 재사용이면 압축 블록 건너뜀
 
 # 4. 아카이브 자체 검증
+if [ -n "$REUSED_STAGING" ]; then
+  log "로컬 tar 무결성검증: 재사용 후보 선정 때 tar tzf 통과 확인됨"
+  backup_event local_integrity_start
+else
 log "로컬 tar 무결성검증"
 backup_event local_integrity_start
 # 검증 1회: tar 목록만 확인 (내용 재읽기 아님)
@@ -146,18 +212,42 @@ if ! tar tzf "$LOCAL_TAR" >/dev/null 2>&1; then
   telegram_alert "[Hermes Backup] Local integrity fail"
   exit 1
 fi
+fi
 backup_event local_integrity_ok
 
 # NAS 전송 및 검증 (중복읽기 제거)
 NAS_PATH="$NAS_FULL/$BACKUP_NAME"
 log "NAS 전송 시작..."
 backup_event nas_sync_start
-if rsync -a --no-inc-recursive "$LOCAL_TAR" "$NAS_PATH"; then
+# 261228: rsync 정체/일시 오류 대비 --timeout=120(멈추면 120초에 끊음) + 30초 대기 최대 3회 시도.
+#   최종 실패 시 종전대로 non-zero 종료(거짓 성공 금지). 롤백: NAS_RSYNC_RETRY_V1=0 → 종전 1회 호출.
+RSYNC_OK=0
+if [ "${NAS_RSYNC_RETRY_V1:-1}" != "0" ]; then
+  for RSYNC_ATTEMPT in 1 2 3; do
+    log "NAS rsync 시도 $RSYNC_ATTEMPT/3 (--no-inc-recursive --timeout=120)"
+    if rsync -a --no-inc-recursive --timeout=120 "$LOCAL_TAR" "$NAS_PATH"; then
+      RSYNC_OK=1
+      break
+    else
+      RSYNC_FAIL_RC=$?
+      if [ "$RSYNC_ATTEMPT" -lt 3 ]; then
+        log "WARNING: NAS rsync 실패 rc=$RSYNC_FAIL_RC (시도 $RSYNC_ATTEMPT/3) → 30초 후 재시도"
+        sleep 30
+      fi
+    fi
+  done
+else
+  if rsync -a --no-inc-recursive "$LOCAL_TAR" "$NAS_PATH"; then
+    RSYNC_OK=1
+  fi
+fi
+if [ "$RSYNC_OK" = "1" ]; then
   backup_event nas_sync_ok
 else
   backup_event nas_sync_fail
   telegram_alert "[Hermes Backup] NAS rsync fail"
-  rm -f "$LOCAL_TAR"
+  # 261228 BACKUP_STAGING_REUSE_V1: 검증된 압축본을 지우지 않고 남겨 다음 재시도가 재사용한다.
+  if [ "${BACKUP_STAGING_REUSE_V1:-1}" = "0" ]; then rm -f "$LOCAL_TAR"; fi
   log "ERROR: NAS 전송 실패"
   exit 1
 fi
@@ -178,7 +268,7 @@ else
   backup_event hash_compare_mismatch
   telegram_alert "[Hermes Backup] NAS integrity/hash fail"
   rm -f "$NAS_PATH"
-  rm -f "$LOCAL_TAR"
+  if [ "${BACKUP_STAGING_REUSE_V1:-1}" = "0" ]; then rm -f "$LOCAL_TAR"; fi
   exit 1
 fi
 
@@ -219,7 +309,8 @@ fi
 
 # 7. 해시기록
 SHA="${NAS_SHA:-$(sha256sum "$LOCAL_TAR" | cut -d' ' -f1)}"
-echo "$TS $BACKUP_NAME $SHA" >> "$CHECKSUM_FILE"
+ARCHIVE_TS="${BACKUP_NAME#hermes_full_}"; ARCHIVE_TS="${ARCHIVE_TS%.tar.gz}"
+echo "$ARCHIVE_TS $BACKUP_NAME $SHA" >> "$CHECKSUM_FILE"
 log "해시: $SHA"
 
 # 8. TTL 정리: full 30일, quarantine 90일, 로컬 staging 2개 보존
@@ -242,5 +333,13 @@ log "외부 독립 사본 미구성: 같은 NAS 내 중복 복제는 생략"
 
 log "백업완료: $BACKUP_NAME"
 echo "DONE:$TS"
+DONE_EMITTED=1
+
+# 261228 single-flight guard 당일 성공 마커(rc=0·verified_restore=true) 기록:
+#   허브 daily 직접 실행 성공을 backup_orchestrator가 못 보고 같은 날 재시작하던 고리 차단 + 하루 1회 재실행 방지.
+#   refuse 실패는 fail-open(|| true). 롤백: BACKUP_SINGLE_FLIGHT_V1=0.
+if [ "${BACKUP_SINGLE_FLIGHT_V1:-1}" != "0" ]; then
+  python3 -c 'import sys;sys.path.insert(0,"/home/fred9303/.hermes/scripts");import pathlib,backup_single_flight_guard as g;print("SINGLE_FLIGHT_RECORD",g.record_verified_completion(pathlib.Path(sys.argv[1]),0,True))' "$LOCAL_TAR" >> "$LOG_FILE" 2>&1 || true
+fi
 
 # CANONICAL PROTECTION: do not delete files under /home/fred9303/.hermes/scripts/structure_*

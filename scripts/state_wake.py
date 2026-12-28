@@ -50,6 +50,7 @@ TARGETS = {
     "learned":    ([PY, f"{SCRIPTS}/write_learned.py"], 300, "교훈 기록"),
     "heal":       ([PY, f"{SCRIPTS}/state_heal.py", "--apply"], 600, "상태 자가치유"),
     "routines":   ([PY, f"{SCRIPTS}/zero_routines.py"], 1800, "5분야 10종 0원 자동 루틴(미리보기)"),
+    "kg_sync":    ([PY, f"{SCRIPTS}/kg_store.py", "scheduled"], 1800, "kg.db 안전 증분 동기화(261228-401 · KG_SYNC_SCHEDULE_V1)"),
     "bundle_gate": ([PY, f"{SCRIPTS}/bundle_gate_scan.py", "preview"], 1800, "묶음 마감 미리보기 알림"),
     "bundle_evid": ([PY, f"{SCRIPTS}/bundle_gate_scan.py", "evidence"], 86400, "증거 없는 완료 목록 하루 1회 산출"),
 }

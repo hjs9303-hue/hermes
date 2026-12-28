@@ -78,15 +78,35 @@ def main():
     except OSError:
         bundle_read_fails += 1
     bundle += _live
-    _assets = sorted(set(re.findall(r"mw-(?:app|style)-[A-Za-z0-9-]+\.(?:js|css)", _live)))
-    for pat in [os.path.join("music_src/dist", a) for a in _assets] + ["music_src/template.html"]:
-        for f in sorted(glob.glob(os.path.join(DASH, pat))):
-            try:
-                bundle += open(f, encoding="utf-8", errors="ignore").read()
-            except OSError:
-                # 261220-1800C: 조립본 읽기 실패를 조용히 빼지 않는다
+    # 261228: 라이브(music.html)가 실제로 참조하는 로컬 js/css 자산 전부를 읽는다.
+    #   2026-12-27 app_builder 조립 전환 뒤 자산이 /static/shared/*.js|css 로 옮겨져,
+    #   옛 mw-app-*/mw-style-* + music_src/template.html 만 읽던 방식은 통과 18·실패 10을 냈다.
+    #   롤백: MUSIC_QA_LIVE_ASSETS_V1=0 → 옛 dist/template 수집만.
+    _bundle_files = set()
+    if os.environ.get("MUSIC_QA_LIVE_ASSETS_V1", "1").strip() != "0":
+        for _u in sorted(set(re.findall(r"""(?:src|href)=["']([^"']+)["']""", _live))):
+            if not _u.startswith("/") or _u.startswith("//"):
+                continue
+            _p = _u.split("#", 1)[0].split("?", 1)[0].lstrip("/")
+            if not _p.endswith((".js", ".css")):
+                continue
+            _fp = os.path.join(DASH, _p)
+            if os.path.isfile(_fp):
+                _bundle_files.add(os.path.realpath(_fp))
+            else:
                 bundle_read_fails += 1
-    add("조립본_읽기", len(bundle) > 10000 and bundle_read_fails == 0, "%d자 · 읽기실패 %d건" % (len(bundle), bundle_read_fails))
+    if not _bundle_files:
+        _assets = sorted(set(re.findall(r"mw-(?:app|style)-[A-Za-z0-9-]+\.(?:js|css)", _live)))
+        for pat in [os.path.join("music_src/dist", a) for a in _assets] + ["music_src/template.html"]:
+            for f in sorted(glob.glob(os.path.join(DASH, pat))):
+                _bundle_files.add(os.path.realpath(f))
+    for _f in sorted(_bundle_files):
+        try:
+            bundle += open(_f, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            # 261220-1800C: 조립본 읽기 실패를 조용히 빼지 않는다
+            bundle_read_fails += 1
+    add("조립본_읽기", len(bundle) > 10000 and bundle_read_fails == 0, "%d자 · 자산 %d개 · 읽기실패 %d건" % (len(bundle), len(_bundle_files), bundle_read_fails))
     add("버튼_있음", bundle.count("data-act=") >= 20, "버튼 동작 %d곳" % bundle.count("data-act="))
     add("급상승버튼_있음", "ex-play-trending" in bundle, "전체 듣기 버튼")
     add("영상탭_있음", "영상" in bundle, "영상 문구")
@@ -138,7 +158,19 @@ def main():
         _boot = open(os.path.join(DASH, "static/js/boot-pwa-theme.js"), encoding="utf-8", errors="ignore").read()
     except OSError:
         _idx = _boot = ""
-    add("대시보드_스크롤", "overflow-y:scroll" in _idx and "disableVerticalSwipes" in _boot, "메인 대시보드 세로 스크롤 규칙")
+    # 261228: index.html 슬림화(_slim_externalize)로 세로 스크롤 규칙이 외부 CSS(index-app-11.css)로 옮겨졌다
+    #   → index.html 이 실제로 참조하는 로컬 css/js 자산까지 본다(롤백: MUSIC_QA_LIVE_ASSETS_V1=0).
+    _idx_bundle = _idx
+    if os.environ.get("MUSIC_QA_LIVE_ASSETS_V1", "1").strip() != "0":
+        for _u in sorted(set(re.findall(r"""(?:src|href)=["']([^"']+)["']""", _idx))):
+            if _u.startswith("/") and not _u.startswith("//"):
+                _p = _u.split("#", 1)[0].split("?", 1)[0].lstrip("/")
+                if _p.endswith((".js", ".css")):
+                    try:
+                        _idx_bundle += open(os.path.join(DASH, _p), encoding="utf-8", errors="ignore").read()
+                    except OSError:
+                        pass
+    add("대시보드_스크롤", "overflow-y:scroll" in _idx_bundle and "disableVerticalSwipes" in _boot, "메인 대시보드 세로 스크롤 규칙")
     # 261221 muse_4: 토글 알약 얇게 (터치 44px 일괄 규칙이 토글을 원형으로 키운 사용자 지적 재발 방지)
     _tg = re.search(r"button\.set-toggle\{width:(\d+)px!important;height:(\d+)px!important;min-height:(\d+)px!important", bundle)
     add("토글_알약얇게", bool(_tg) and int(_tg.group(2)) <= 28 and int(_tg.group(3)) <= 28 and int(_tg.group(1)) > int(_tg.group(2)), "토글 %s" % ((_tg.group(1) + "x" + _tg.group(2)) if _tg else "규칙 없음"))

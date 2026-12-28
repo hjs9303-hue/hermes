@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
 """지원팀(헤르메스) 일일 자동화: (1) 제안함 TOP5 요약 갱신 (2) 운전직 문제은행 암기팁 초안 10개씩 누적"""
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import json, os, sys, urllib.request
 from pathlib import Path
 from datetime import datetime
@@ -106,7 +124,7 @@ def run_proposal_top5():
     _body = f"# 제안함 요약 TOP 5 (자동 갱신·0원: {datetime.now():%Y-%m-%d %H:%M})\n\n{ans}\n"
     if _sum:
         _body += f"\n## 무료 AI 3줄 요약(보조)\n{_sum}\n"
-    TOP5_OUT.write_text(_body, encoding="utf-8")
+    _atomic_write_text(TOP5_OUT, _body)
     return f"top5_0token({len(picked)})" + ("+ai" if _sum else "")
 
 def run_study_tips_batch(limit=10):
@@ -188,7 +206,7 @@ def check_tips_milestone():
     r = _sp.run(["python3", qb, "add", "--allow-machine-id", "--id", tid, "--title", title, "--owner", "any", "--size", "큼", "--priority", "3", "--content", desc], capture_output=True, text=True, timeout=15)
     if r.returncode == 0:
         stamp.parent.mkdir(parents=True, exist_ok=True)
-        stamp.write_text(str(milestone))
+        _atomic_write_text(stamp, str(milestone))
         return f"milestone_created({milestone})"
     return "milestone_err"
 
@@ -514,7 +532,7 @@ def run_top3():
         "",
     ]
     try:
-        _T3_OUT.write_text("\n".join(lines), encoding="utf-8")
+        _atomic_write_text(_T3_OUT, "\n".join(lines))
     except OSError as e:
         return "top3_write_fail(%s)" % type(e).__name__
     return "top3_ok(%d건 후보 중 3)" % len(items)
@@ -619,7 +637,7 @@ def run_free_lane_report():
     lines += ["---", "- 부르는 곳: `hermes_support_daily.py`(timer-hub daily `support-daily`)",
               "- 함께 보기: `공유/제안함_요약_TOP5.md`, `공유/오늘의_추천_TOP3.md`, `scripts/free_llm_helper.py --probe`", ""]
     try:
-        _FREE_REPORT_OUT.write_text("\n".join(lines), encoding="utf-8")
+        _atomic_write_text(_FREE_REPORT_OUT, "\n".join(lines))
     except OSError as e:
         return "freelane_write_fail(%s)" % type(e).__name__
     return "freelane_ok(%d/%d)" % (active_ok, active_n)

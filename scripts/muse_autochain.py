@@ -390,23 +390,29 @@ def main():
             if made_now:
                 pdf_ok, pdf_info = run_book_factory(abs_path, Path(abs_path).stem)
                 if pdf_ok:
-                    done_dest = a.root / "완료" / dest.name
-                    done_dest.parent.mkdir(parents=True, exist_ok=True)
-                    txt = dest.read_text(encoding="utf-8")
-                    txt = txt.replace('status: "대기"', 'status: "완료"', 1)
-                    if "completed_at:" not in txt:
-                        txt = txt.replace('status: "완료"',
-                                          f'status: "완료"\ncompleted_at: "{now_iso()}"', 1)
-                    txt += f"\n- {now_iso()} book_factory: A4·아이패드 PDF 자동 생성 완료 ({', '.join(pdf_info)})\n"
-                    # 완료 다섯 줄: 하나라도 빠지면 자동 검사가 대기로 되돌린다.
-                    txt += ("- 결과: 원고로 A4와 아이패드 PDF를 만들었습니다\n"
-                            "- 확인 방법: 두 PDF가 실제로 생겼는지 확인했습니다\n"
-                            "- 다시 쓸 것: 다음 원고도 같은 자동 조판 길을 타면 됩니다\n"
-                            "- 실패 모양: 없었음, 자동 조판이 한 번에 끝났습니다\n"
-                            f"- 증거 자리: {', '.join(pdf_info)}\n")
-                    done_dest.write_text(txt, encoding="utf-8")
-                    dest.unlink(missing_ok=True)
-                    say(f"[조판완료] {tid} → {done_dest.name}")
+                    # 261228 C2-NO-RECEIPT-AUDIT: work_core 영수증 없이 완료/ 로 바로 쓰는 우회를 닫는다.
+                    # 기본(미설정/0): 대기 티켓으로 남겨 공식 경로(claim→work_core verify→done)가 처리한다.
+                    # 1초 롤백: MUSE_AUTOCHAIN_DIRECT_DONE_V1=1 → 종전 직접 완료/ 쓰기.
+                    if os.getenv("MUSE_AUTOCHAIN_DIRECT_DONE_V1", "0") != "1":
+                        say(f"[조판완료 보류] {tid} — work_core 영수증 없는 직접 완료/ 쓰기 비활성(대기 티켓 유지) · 롤백 MUSE_AUTOCHAIN_DIRECT_DONE_V1=1")
+                    else:
+                        done_dest = a.root / "완료" / dest.name
+                        done_dest.parent.mkdir(parents=True, exist_ok=True)
+                        txt = dest.read_text(encoding="utf-8")
+                        txt = txt.replace('status: "대기"', 'status: "완료"', 1)
+                        if "completed_at:" not in txt:
+                            txt = txt.replace('status: "완료"',
+                                              f'status: "완료"\ncompleted_at: "{now_iso()}"', 1)
+                        txt += f"\n- {now_iso()} book_factory: A4·아이패드 PDF 자동 생성 완료 ({', '.join(pdf_info)})\n"
+                        # 완료 다섯 줄: 하나라도 빠지면 자동 검사가 대기로 되돌린다.
+                        txt += ("- 결과: 원고로 A4와 아이패드 PDF를 만들었습니다\n"
+                                "- 확인 방법: 두 PDF가 실제로 생겼는지 확인했습니다\n"
+                                "- 다시 쓸 것: 다음 원고도 같은 자동 조판 길을 타면 됩니다\n"
+                                "- 실패 모양: 없었음, 자동 조판이 한 번에 끝났습니다\n"
+                                f"- 증거 자리: {', '.join(pdf_info)}\n")
+                        done_dest.write_text(txt, encoding="utf-8")
+                        dest.unlink(missing_ok=True)
+                        say(f"[조판완료] {tid} → {done_dest.name}")
                 else:
                     say(f"[조판실패] {tid} — {pdf_info}")
             processed[abs_path] = {"ticket": dest.name if made_now else "", "id": tid, "pdf_ok": pdf_ok, "at": now_iso()}

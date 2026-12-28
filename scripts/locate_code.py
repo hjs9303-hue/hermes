@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+# locate_code.py - Code mapping utility (TOP10 analysis)
 """핵심 작업 폴더 키워드 위치 찾기 (백업·아카이브·대용량 제외, 0토큰)
 2026-12-26 muse4: grep 전수(대시보드 11G) 7.3초 -> rg + 소스 확장자·크기 제한."""
 import subprocess, sys, shutil

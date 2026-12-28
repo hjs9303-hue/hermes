@@ -144,6 +144,41 @@ def _timer_hub_faulthandler_disarm(fh) -> None:
             pass
 
 
+# 261228 슬롯1: 오프사이트 화이트리스트 백업 실배선(미개척지 Wave1 #5 고립 2종) — 기존 오프사이트 창구 재사용
+#   본 백업 → 상한검사(offsite_whitelist_size.py, 10GB) → 화이트리스트 백업(offsite_whitelist_backup.sh)
+#   롤백(1초): OFFSITE_WHITELIST_WIRE_V1=0 → 예전 offsite_backup.sh 단독 · timeout 3600
+OFFSITE_WHITELIST_WIRE_ENV = "OFFSITE_WHITELIST_WIRE_V1"
+OFFSITE_WHITELIST_CHAIN = (
+    "/home/fred9303/.hermes/scripts/offsite_backup.sh && "
+    "/usr/bin/python3 /home/fred9303/.hermes/scripts/offsite_whitelist_size.py --json && "
+    "/bin/bash /home/fred9303/.hermes/scripts/offsite_whitelist_backup.sh"
+)
+
+
+def _offsite_whitelist_wire_v1() -> bool:
+    return os.environ.get(OFFSITE_WHITELIST_WIRE_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+# 261228 슬롯4: queue-board-recheck 외부 타임아웃 경계 수리.
+#   내부 queue_board recheck 1건당 verify_timeout 은 180s 인데 외부 상한도 180s 라
+#   due 티켓 검증 1건만 걸려도 여유가 0 이다(외부가 먼저 죽어 rc=124·오탐).
+#   외부 상한을 360s(내부 1건 예산의 2배)로 올린다.
+#   1초 롤백: HUB38_RECHECK_TIMEOUT_V1=0 → 예전 180s. 값 조정: HUB38_RECHECK_TIMEOUT_SEC.
+HUB38_RECHECK_TIMEOUT_V1 = "HUB38_RECHECK_TIMEOUT_V1"
+HUB38_RECHECK_TIMEOUT_SEC = 360
+HUB38_RECHECK_TIMEOUT_FLOOR = 180
+
+
+def hub38_recheck_timeout() -> int:
+    """queue-board-recheck 외부 상한(초). HUB38_RECHECK_TIMEOUT_V1=0 → 180s 롤백."""
+    if os.environ.get(HUB38_RECHECK_TIMEOUT_V1, "1").strip() == "0":
+        return HUB38_RECHECK_TIMEOUT_FLOOR
+    try:
+        v = int(os.environ.get("HUB38_RECHECK_TIMEOUT_SEC", str(HUB38_RECHECK_TIMEOUT_SEC)) or HUB38_RECHECK_TIMEOUT_SEC)
+    except ValueError:
+        v = HUB38_RECHECK_TIMEOUT_SEC
+    return max(HUB38_RECHECK_TIMEOUT_FLOOR, v)
+
 
 ITEMS = {
     # 3m bucket
@@ -193,7 +228,9 @@ ITEMS = {
     "zero-routines": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "zero_routines.py"), "--apply"],
         "throttle": 0,
-        "timeout": 300,
+        # 261228: 부하 17~20에서 236~300s대 실측 → 300s 타임아웃(rc=124)으로 1h 허브 rc=1 반복.
+        #   600s 로 상향. 롤백: TIMER_HUB_ZERO_ROUTINES_TMO600_V1=0 → 예전 300s.
+        "timeout": 300 if os.environ.get("TIMER_HUB_ZERO_ROUTINES_TMO600_V1", "1").strip() == "0" else 600,
     },
     "state-heal": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "state_heal.py"), "--apply"],
@@ -328,6 +365,15 @@ ITEMS = {
         "throttle": 1700,
         "timeout": 180,
         "log_file": "sentinel.log",
+        # 261228 슬롯3: error_sentinel 은 경보 발견·억제 모두 return 1 (설계) — 실패 아님. queue-bypass-guard 와 같은 ok_rcs 규약.
+        "ok_rcs": [0, 1],
+    },
+    # 261226-77: 15m 그룹 등록됨(GROUPS['15m']) — 그룹에 없으면 조용히 안 도는 함정 주의
+    "design-registry-sync": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "zr_modules/app_builder.py"), "--sync-design-registry"],
+        "throttle": 840,
+        "timeout": 120,
+        "log_file": "design_registry_sync.log",
     },
     "gemini-box-sync": {
         "cmd": ["/bin/bash", str(SCRIPTS / "gemini_box_sync.sh")],
@@ -455,6 +501,15 @@ ITEMS = {
         "timeout": 180,
         "log_file": "immunity_journal_digest.log",
     },
+    # 261228 SLOT4 WORK_CORE_SOURCE_CLOSE: daily_scorecard 를 1h 로 편입 — 호출처 0곳이던 공백 해소.
+    #   daily_scorecard 안에서 autonomous_immune_v1.run_cycle()(면역 루프·treasure_top3_0token 갱신)이 돈다.
+    #   실패해도 300초 상한·기존 ok_rcs [0] 규약 그대로. 1초 롤백: HUB38_DAILY_SCORECARD_V1=0 → 항목 skip.
+    "daily-scorecard": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "daily_scorecard.py")],
+        "throttle": 0,
+        "timeout": 300,
+        "log_file": "daily_scorecard_hub.log",
+    },
     # daily bucket (once per day after min_hour)
     "hermes-dr-backup": {
         "cmd": ["/bin/bash", str(SCRIPTS / "backup_operating_pg.sh")],
@@ -538,7 +593,8 @@ ITEMS = {
     "queue-board-recheck": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "queue_board.py"), "recheck", "--limit", "20"],
         "min_hour": 6,
-        "timeout": 180,
+        # 261228 슬롯4: 내부 verify_timeout(180s) 보다 넉넉한 외부 상한(기본 360s · HUB38_RECHECK_TIMEOUT_V1=0 롤백)
+        "timeout": hub38_recheck_timeout(),
         "log_file": "queue_recheck.log",
     },
     "staging-pipeline": {
@@ -697,6 +753,13 @@ ITEMS = {
         "timeout": 600,
         "log_file": "restic_auto_drill.log",
     },
+    # 261227-479: syncthing .sync-conflict 개수 + TLS 만료 D-Day 0토큰 점검 (롤백: TIMER_SYNCTHING_SCAN=0 · TIMER_TLS_AUDIT=0)
+    "syncthing-tls-scan": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "syncthing_tls_scan.py")],
+        "min_hour": 7,
+        "timeout": 120,
+        "log_file": "syncthing_tls_scan.log",
+    },
     # 261225-IMMUNITY: ast-grep 검증 템플릿 5종 일일 스캔(0토큰)
     "immunity-ast-grep": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "immunity/ast_grep_verify.py"), "--all", "--ratchet"],
@@ -816,12 +879,12 @@ ITEMS = {
     "backup-orchestrator-am": {
         "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "백업재시도", "--", "/bin/bash", "-c", "/usr/bin/python3 /home/fred9303/.hermes/scripts/backup_orchestrator.py"],
         "min_hour": 5,
-        "timeout": 2400,
+        "timeout": 7200,  # 261228: 백업이 타임아웃(2400s)에 잘려도 rc=1+Result=success 거짓 성공 → 2시간으로 확대
     },
     "backup-orchestrator-pm": {
         "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "백업재시도", "--", "/bin/bash", "-c", "/usr/bin/python3 /home/fred9303/.hermes/scripts/backup_orchestrator.py"],
         "min_hour": 7,
-        "timeout": 2400,
+        "timeout": 7200,  # 261228: 2400 → 7200 (2시간)
     },
     "ui-zero-daily-audit": {
         "cmd": ["/usr/bin/flock", "-n", "/tmp/ui_zero_daily_audit.flock", "/usr/bin/python3", str(SCRIPTS / "ui_zero_daily_audit.py"), "--alert"],
@@ -880,10 +943,12 @@ ITEMS = {
         "log_file": "weekly_diet.log",
     },
     "offsite-backup": {
-        "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "오프사이트백업", "--", "/bin/bash", "-c", "/home/fred9303/.hermes/scripts/offsite_backup.sh"],
+        # 261228 슬롯1: 화이트리스트 백업 실배선(본백업 60분+α → timeout 9000). 롤백 OFFSITE_WHITELIST_WIRE_V1=0
+        "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "오프사이트백업", "--", "/bin/bash", "-c",
+                OFFSITE_WHITELIST_CHAIN if _offsite_whitelist_wire_v1() else "/home/fred9303/.hermes/scripts/offsite_backup.sh"],
         "weekday": [6],
         "min_hour": 4,
-        "timeout": 3600,
+        "timeout": 9000 if _offsite_whitelist_wire_v1() else 3600,
     },
     "offsite-restore-test": {
         "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "오프사이트복원시험", "--", "/bin/bash", "-c", "/home/fred9303/.hermes/scripts/offsite_restore_test.sh"],
@@ -903,7 +968,7 @@ ITEMS = {
         "cmd": ["/bin/bash", str(SCRIPTS / "nas_backup_3day.sh")],
         "weekday": [0, 3, 6],
         "min_hour": 3,
-        "timeout": 3600,
+        "timeout": 7200,  # 261228: nas 풀백업 실측 1~1.5시간 → 타임아웃 3600 → 7200 (2시간)
     },
     "hermes-weekly-restore-drill": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "weekly_restore_drill.py")],
@@ -957,6 +1022,7 @@ GROUPS = {
            # 261225 TIMER-CRON-UNIFY 흡수
            "unified-zero-heal", "kuma-team-alert", "nginx-watchdog", "duckdns-update", "bridge-raw-news", "bridge-raw-messages", "queue-self-heal"],
     "15m": [
+        "design-registry-sync",
         "support-closed-loop",          "state-heal", "hermes-signal-generator", "hermes-news-repair",
         "support-lane", "zero-token-hub-15m",
         "muse2-hot-index", "task-failure-watch", "hold-drain", "folder-view-ready-watch", "core-mesh-check",
@@ -978,6 +1044,7 @@ GROUPS = {
         "docker-bridge-sync", "docker-ops-bridge",
         "gemini-reply-triage",
         "immunity-journal-digest",
+        "daily-scorecard",
         "invest-signal-cross-inference",
         # 261225 TIMER-CRON-UNIFY 흡수
         "hot-sync", "policy-gate",
@@ -1002,7 +1069,7 @@ GROUPS = {
         "hermes-weekly-backup", "hermes-weekly-restore-drill", "hermes-monthly-restore-drill",
         "worker-trust-score", "trivy-weekly-scan", "design-registry-verify",
         # 261227 슬롯E: 정체 대시보드 JSON 정본 재생성 2종
-        "tool-depmap-refresh", "dashboard-static-refresh",
+        "tool-depmap-refresh", "dashboard-static-refresh", "syncthing-tls-scan",
     ],
 }
 
@@ -1080,6 +1147,13 @@ CHROME_MIN_AGE_SEC = 300
 CHROME_MIN_RSS_MB = 500
 LOG_COMPRESS_BYTES = 50 * 1024 * 1024
 TMP_PLAYWRIGHT_AGE_SEC = 24 * 3600
+# 261228 슬롯4: app_health.jsonl TTL 정합(1800 → 5400).
+#   생산자 app-health-api 는 15m 레인에서 throttle 1700s → 설계 주기 2사이클(≈30m).
+#   실측(12-26 22:47~12-28 11:54, 59회) 간격 중앙 31.7m · 최대 46m · 30m 초과 46회 →
+#   TTL 1800(주기와 1:1, 여유 0)은 생산자가 정상일 때도 stale 오탐(selfheal:ttl:app_health.jsonl).
+#   다른 TTL 대상처럼 여유 배수를 둬 3배(5400s=90m)로 보정. 롤백(1초): HUB_TTL_APPHEALTH_V1=0 → 1800.
+APP_HEALTH_TTL_SEC = (1800 if os.getenv("HUB_TTL_APPHEALTH_V1", "1").strip().lower() in {"0", "false", "off", "no"}
+                      else 5400)
 TTL_TARGETS = (
     ("state/hive_situation_brief.md", 1800),
     ("state/receipts/hub_core038_3m.json", 2700),
@@ -1087,7 +1161,7 @@ TTL_TARGETS = (
     ("state/receipts/hub_core038_1h.json", 14400),
     ("state/receipts/hub_core038_daily.json", 108000),
     ("state/queue.db", 7200),
-    ("state/app_health.jsonl", 1800),
+    ("state/app_health.jsonl", APP_HEALTH_TTL_SEC),
     ("state/agent_state.json", 7200),
     ("logs/llm-usage.jsonl", 21600),
     ("state/restic_drill_last.json", 40 * 86400),
@@ -1264,6 +1338,16 @@ def _hook_worker_timers(now: float | None = None) -> list:
             steps.append(f"start rc={rc_st}")
         rc = 0 if (rc_en == 0 and rc_st == 0) else 1
         _sh_log(f"WORKER_TIMER_HEAL {unit} active={active} enabled={enabled or '?'} → {' '.join(steps)}")
+        try:  # 261228-479 CHANGE_ATTR: 타이머 기동도 주체·사유를 같은 장부에 남긴다(강제, 롤백 CHANGE_ATTR_V1=0)
+            if os.environ.get("CHANGE_ATTR_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+                import importlib.util as _ilu
+                _ca_p = os.path.join(str(SCRIPTS), "change_attribution.py")
+                _sp = _ilu.spec_from_file_location("change_attribution", _ca_p)
+                _ca = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_ca)
+                _ca.record_event("timer_start", unit, who="timer_hub_core038",
+                                 why="WORKER_TIMER_HEAL " + " ".join(steps), ticket="")
+        except Exception:
+            pass
         out.append({"name": f"selfheal:worker-timer:{unit}", "rc": rc,
                     "tail": f"active={active} enabled={enabled or '?'} → {' '.join(steps)}"})
         if rc != 0:
@@ -1677,6 +1761,55 @@ def _hook_log_tmp_gc(now: float | None = None) -> list:
         _sh_log(f"LOG_TMP_GC compressed={len(compressed)} moved={len(moved)} errors={errors}")
         return [{"name": "selfheal:log-tmp-gc", "rc": 0 if errors == 0 else 1,
                  "tail": f"compressed={len(compressed)} moved={len(moved)} errors={errors}"}]
+    return []
+
+
+# ── 9) 30일 이상 로그 gzip 회전 (daily · 파일 삭제 0 · TIMER_LOG_COMPRESS_30D=0 롤백) ──────────
+#   261227-477: ~/.hermes/logs 의 *.log 중 mtime 30일 이상 지난 것만 .gz 로 압축한다.
+#   무손실(해제 바이트 수 == 원본 크기) 확인 뒤에만 copytruncate — 원본 파일은 남기고 0바이트(삭제 0).
+#   이미 .gz 가 있거나 빈 파일·최근 수정(활성) 파일은 건너뛴다. 새 타이머 0(기존 daily 그룹에 연결).
+LOG_COMPRESS_30D_AGE = int(os.getenv("TIMER_LOG_COMPRESS_30D_AGE", "30") or 30)
+
+
+def _hook_log_compress_30d(now: float | None = None, logs_dir: Path | None = None) -> list:
+    if os.getenv("TIMER_LOG_COMPRESS_30D", "1").strip() == "0" or not _selfheal_on("LOG_COMPRESS_30D"):
+        return []
+    import gzip
+    import shutil as _sh
+    now = time.time() if now is None else float(now)
+    cut = now - LOG_COMPRESS_30D_AGE * 86400
+    root = Path(logs_dir) if logs_dir is not None else (HOME / ".hermes/logs")
+    done, errors = [], 0
+    for dp, dn, fn in os.walk(root):
+        dn[:] = [d for d in dn if not d.startswith("_") and d.lower() not in ("__pycache__", "archive", ".git", "node_modules")]
+        for f in fn:
+            if not f.endswith(".log"):
+                continue
+            p = Path(dp) / f
+            gz = p.with_name(p.name + ".gz")
+            try:
+                st = p.stat()
+                if st.st_size <= 0 or st.st_mtime >= cut or gz.exists():
+                    continue
+                with open(p, "rb") as src, gzip.open(gz, "wb") as dst:
+                    _sh.copyfileobj(src, dst, length=1024 * 1024)
+                with gzip.open(gz, "rb") as chk:
+                    n = sum(len(b) for b in iter(lambda: chk.read(1024 * 1024), b""))
+                if n != st.st_size:
+                    gz.unlink()
+                    errors += 1
+                    _sh_log(f"LOG_COMPRESS_30D_BAD {f} {n}!={st.st_size}")
+                    continue
+                with open(p, "r+b") as fh:
+                    fh.truncate(0)  # copytruncate: 원본 파일 유지·삭제 0
+                done.append(f)
+            except Exception as exc:  # noqa: BLE001
+                errors += 1
+                _sh_log(f"LOG_COMPRESS_30D_ERR {f} {type(exc).__name__}")
+    if done or errors:
+        _sh_log(f"LOG_COMPRESS_30D n={len(done)} errors={errors}")
+        return [{"name": "selfheal:log-compress-30d", "rc": 0 if errors == 0 else 1,
+                 "tail": f"compressed={len(done)} errors={errors}"}]
     return []
 
 
@@ -2876,6 +3009,7 @@ def _run_selfheal_hooks(group: str) -> list:
         out += _hook_log_tmp_gc()
         out += _hook_periodic_audit()
     elif group == "daily":
+        out += _hook_log_compress_30d()
         out += _hook_weekly_audit()
         out += _hook_state_db_rotate()
         out += _hook_restic_monthly()
@@ -3028,17 +3162,28 @@ def _hook_daily_3line_health(now=None,state_path=None,collect=None,notify=None):
         if oldday>now.date():raise ValueError("future baseline")
     except FileNotFoundError:old={};oldday=None
     except Exception:return result(2,"BASELINE_INVALID; owner review")
-    if oldday==now.date():return []
-    prev=old.get("observed",{}) if oldday and (now.date()-oldday).days==1 else {}
+    same_day=oldday==now.date()
+    tries=0
+    if same_day:
+        # 261228 묶음B: 입력 누락(partial)으로 커밋된 날만 유한 재확인 — 60분 간격·하루 최대 3회(기본 ON, 롤백 DAILY_3LINE_PARTIAL_RECHECK_V1=0)
+        if os.getenv("DAILY_3LINE_PARTIAL_RECHECK_V1","1")=="0" or old.get("partial") is not True:return []
+        try:
+            _at=datetime.fromisoformat(str(old.get("generated_at") or ""))
+            tries=int(old.get("recheck_count") or 0)
+        except Exception:return []
+        if _at.tzinfo is None or (now-_at).total_seconds()<3600 or tries>=3:return []
+        prev=old.get("prev_observed") if isinstance(old.get("prev_observed"),dict) else {}
+    else:
+        prev=old.get("observed",{}) if oldday and (now.date()-oldday).days==1 else {}
     try:
         cur=(collect or _daily_3line_collect)(now)
         lines=_daily_3line_render(cur,prev)
-        events=_daily_3line_events(cur,prev)
+        events=[] if same_day else _daily_3line_events(cur,prev)
     except Exception:return result(2,"COLLECTION_UNKNOWN")
     if len(lines)!=3 or any(type(x) is not str or not x or "\n" in x or "\r" in x for x in lines):return result(2,"REPORT_INVALID")
     critical=("backup_ok","load5","missing_registry","missing_stale","queue:대기","queue:진행중","queue:보류","queue:제안함","R005","E001")
     partial=any(cur.get(k) is None for k in critical) or (cur.get("backup_ok") is True and cur.get("backup_last_success") is None) or any(cur.get("app:"+k) is None for k in ("study","invest","music","shift","health","growth","core_map")) or (cur.get("load5") is not None and cur["load5"]>=15 and cur.get("sustained_high") is None)
-    packet={"schema":1,"day":now.date().isoformat(),"generated_at":now.isoformat(timespec="seconds"),"lines":lines,"observed":cur,"alerts":events,"alert_attempt":"INTENT_RECORDED" if events else "NONE","partial":partial}
+    packet={"schema":1,"day":now.date().isoformat(),"generated_at":now.isoformat(timespec="seconds"),"lines":lines,"observed":cur,"alerts":events,"alert_attempt":"INTENT_RECORDED" if events else "NONE","partial":partial,"prev_observed":prev,"recheck_count":(tries+1 if same_day else 0)}
     def commit(d):
         tmp=p.with_name(p.name+".tmp."+str(os.getpid()))
         with tmp.open("x",encoding="utf-8") as f:
@@ -3058,6 +3203,37 @@ def _hook_daily_3line_health(now=None,state_path=None,collect=None,notify=None):
         try:commit(packet)
         except Exception:return result(2,"ALERT_RESULT_UNKNOWN")
     return result(2 if partial or packet["alert_attempt"]=="UNKNOWN_NO_RETRY" else 0,"3 lines committed; alert="+packet["alert_attempt"]+("; PARTIAL" if partial else ""))
+
+
+# 261228 슬롯4: NAS(CIFS) 지연 같은 외부 I/O 대기로 허브 항목이 타임아웃(rc=124)되면 그 항목을 hard 실패(1)로
+#   몰아 유닛 전체를 failed(status=1/FAILURE)로 만들던 문제 근본수리. 외부 저장소·원격 I/O 에 기대는 항목의
+#   타임아웃은 소프트 경고(rc=2, unit SuccessExitStatus=0 2)로 강등하고 영수증에 soft_timeout=True 로 남긴다.
+#   롤백(1초): HUB_SOFT_TIMEOUT_V1=0 → 예전처럼 타임아웃=hard 실패.
+HUB_SOFT_TIMEOUT_ENV = "HUB_SOFT_TIMEOUT_V1"
+HUB_SOFT_TIMEOUT_ITEMS = frozenset({
+    # NAS(/mnt/nas_10tb) 를 읽고/쓰는 15m 항목 (2026-12-28 실측 grep)
+    "design-registry-sync", "support-closed-loop", "muse2-hot-index", "sync-ocr-cache",
+    "queue-doc-journal", "idea-collect", "workpack-attach", "external-ingest-15m", "recipe-exec-wire",
+    # 원격 HTTP/도커를 기다리는 15m 항목
+    "model-health-watch", "app-health-api", "apprise-alert-pipe", "opportunity-radar",
+})
+
+
+def _hub_soft_timeout_on() -> bool:
+    return os.getenv(HUB_SOFT_TIMEOUT_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _hub_norm_rc(name: str, rc: int, cfg: dict) -> int:
+    """항목 rc → 허브 규약 정규화(0 성공 · 2 소프트 경고 · 1 hard 실패).
+    타임아웃(rc=124)이라도 HUB_SOFT_TIMEOUT_ITEMS 의 외부 I/O 항목은 소프트 경고(2)로 강등."""
+    ok_rcs = set(cfg.get("ok_rcs", [0]))
+    if rc in ok_rcs:
+        return 0
+    if rc == 2:
+        return 2
+    if rc == 124 and _hub_soft_timeout_on() and name in HUB_SOFT_TIMEOUT_ITEMS:
+        return 2
+    return 1
 
 
 def _run_capture(cmd, timeout, env):
@@ -3082,7 +3258,8 @@ def _run_capture(cmd, timeout, env):
 
 def _run_item_commands(name, cfg, env, started):
     """One wall-clock budget for Gemini ingest + optional registry sync."""
-    budget = cfg.get("timeout", 300)
+    # 261228 슬롯4: queue-board-recheck 만 외부 상한을 동적으로 읽는다(HUB38_RECHECK_TIMEOUT_V1=0 → 180s).
+    budget = hub38_recheck_timeout() if name == "queue-board-recheck" else cfg.get("timeout", 300)
     rc, combined = _run_capture(cfg["cmd"], budget, env)
     if rc != 0 or "post_cmd" not in cfg:
         return rc, combined
@@ -3150,7 +3327,17 @@ def run_group(group: str, dry_run: bool = False) -> int:
     t0 = time.monotonic()
 
     _tc_unify = os.getenv("TIMER_CRON_UNIFY_V1", "1").strip().lower() not in {"0", "false", "off", "no"}
+    # 261228 HUB_DEDUP_1228: paperless-sync 는 hub37 daily_night(원래 하루 1회 타이머)가 정본.
+    #   core038 1h 에도 겹쳐 등록돼 매시간 약 150초씩 2중 실행되던 것을 건너뛴다.
+    #   롤백: CORE038_DEDUP_1228=0 → 예전처럼 1h 마다 실행.
+    _dedup_drop = set() if os.getenv("CORE038_DEDUP_1228", "1").strip() == "0" else {"paperless-sync"}
     for name in GROUPS[group]:
+        if group == "1h" and name in _dedup_drop:
+            print(f"{name}: skipped (HUB_DEDUP_1228: hub37 daily_night 정본)")
+            continue
+        if name == "daily-scorecard" and os.getenv("HUB38_DAILY_SCORECARD_V1", "1").strip() == "0":
+            print(f"{name}: skipped (HUB38_DAILY_SCORECARD_V1=0)")
+            continue
         if not _tc_unify and name in TIMER_CRON_UNIFY_ITEMS:
             print(f"{name}: skipped (TIMER_CRON_UNIFY_V1=0)")
             continue
@@ -3217,7 +3404,7 @@ def run_group(group: str, dry_run: bool = False) -> int:
         _ms = int((time.monotonic() - _t_item) * 1000)
 
         ok_rcs = set(cfg.get("ok_rcs", [0]))
-        norm = 0 if rc in ok_rcs else (2 if rc == 2 else 1)
+        norm = _hub_norm_rc(name, rc, cfg)
         if not dry_run:
             # rc=2 는 기존 허브 규약의 '소프트 경고'(부분 실패) — 차단기는 hard 실패(norm==1)만 연다.
             cb_ok = norm in (0, 2)
@@ -3229,7 +3416,10 @@ def run_group(group: str, dry_run: bool = False) -> int:
             worst = 1
         elif norm == 2 and worst == 0:
             worst = 2
-        results.append({"name": name, "rc": rc, "tail": tail, "ms": _ms})
+        item_result = {"name": name, "rc": rc, "tail": tail, "ms": _ms}
+        if rc == 124 and norm == 2:
+            item_result["soft_timeout"] = True
+        results.append(item_result)
         print(f"{name}: rc={rc} {_ms}ms")
 
     if group == "daily" and not dry_run:

@@ -74,15 +74,16 @@ def scan_file(path, app=None):
     except FileNotFoundError:
         return hits, exempt
     allowed = ALLOWED.get(path.name, [])
-    own_prefix = ("/%s-app/" % app) if app else None
+    own_prefixes = (("/%s-app/" % app, "/study-v2/") if app == "study"
+                    else (("/%s-app/" % app,) if app else ()))
     for no, line in enumerate(text.splitlines(), 1):
         if any(tok in line for tok in EXEMPT_TOKENS):
             continue
         for rx, why in COMPILED:
             if rx.search(line):
-                if (own_prefix and why == "스크립트로 대시보드 루트 이동"
-                        and ("'" + own_prefix in line or '"' + own_prefix in line)):
-                    continue  # 261227 같은 앱 안 화면 이동(/study-app/…)은 역링크 아님
+                if (why == "스크립트로 대시보드 루트 이동"
+                        and any(("'" + pre in line or '"' + pre in line) for pre in own_prefixes)):
+                    continue  # 같은 앱 안 화면 이동(/study-app/·/study-v2/…)은 역링크 아님
                 item = {"line": no, "why": why, "text": line.strip()[:160]}
                 if any(tok in line for tok in allowed):
                     exempt.append(item)

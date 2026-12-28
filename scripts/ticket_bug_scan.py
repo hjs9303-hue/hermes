@@ -5,6 +5,24 @@ Usage:
   python3 ~/.hermes/scripts/ticket_bug_scan.py --json   # JSON output (<1s)
   python3 ~/.hermes/scripts/ticket_bug_scan.py --apply  # archive dups, unblock prereqs, repair sigs (delete=0)
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import collections
 import datetime
 import json
@@ -66,11 +84,28 @@ if SCRIPTS_DIR not in sys.path:
 REQUIRED_FM = ("id", "title", "status")
 SKIP_SUBDIRS = ("_아카이브", "아카이브", "_백업", ".claim_locks", "__pycache__")
 
+# 261228 피클2 TBS_FAST_IO_V1: 20초 스캐너 타임아웃 여유 확보(결과 동일·롤백 TBS_FAST_IO_V1=0).
+_TBS_FAST_IO_ENV = "TBS_FAST_IO_V1"
+_TBS_NAS_DEADLINE_ENV = "TBS_NAS_DEADLINE_SEC"
+_NORM_BRACKET_RE = re.compile(r"\[[^\]]+\]")
+_NORM_NONWORD_RE = re.compile(r"[^\w가-힣]+")
+_NORM_WS_RE = re.compile(r"\s+")
+_MD_ID_RE = re.compile(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)")
+_DOC_DATE_RE = re.compile(r"(20\d{2})-(\d{2})-(\d{2})")
+
+
+def _tbs_fast_io_on() -> bool:
+    return os.environ.get(_TBS_FAST_IO_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
 
 def _norm_title(t: str) -> str:
-    t = re.sub(r"\[[^\]]+\]", " ", t or "")
-    t = re.sub(r"[^\w가-힣]+", " ", t.lower()).strip()
-    return re.sub(r"\s+", " ", t)
+    if not _tbs_fast_io_on():
+        t = re.sub(r"\[[^\]]+\]", " ", t or "")
+        t = re.sub(r"[^\w가-힣]+", " ", t.lower()).strip()
+        return re.sub(r"\s+", " ", t)
+    t = _NORM_BRACKET_RE.sub(" ", t or "")
+    t = _NORM_NONWORD_RE.sub(" ", t.lower()).strip()
+    return _NORM_WS_RE.sub(" ", t)
 
 
 def _title_tokens(t: str) -> set:
@@ -102,6 +137,26 @@ def _parse_fm(txt: str) -> tuple[dict, str, str]:
     return d, raw_fm, body
 
 
+# 261228 C2-PREFLIGHT-ON-SLOT2: 자리표시 말(경로조각 포함)은 파일 경로가 아니다.
+#   '미지정/코드팩' 같은 자리표시가 target_file 로 자동 보충되지 않도록 거절(skip)한다.
+#   롤백(1초): TICKET_BUG_SCAN_PLACEHOLDER_REJECT_V1=0 → 종전(skip 집합만 제외).
+_PLACEHOLDER_TARGET_SEGS = {
+    "미지정", "미확인", "없음", "미정", "해당없음", "tbd", "todo", "none", "null", "auto", "자동",
+}
+_PLACEHOLDER_TARGET_REJECT_V1 = "TICKET_BUG_SCAN_PLACEHOLDER_REJECT_V1"
+
+
+def _is_placeholder_target_token(cand: str) -> bool:
+    """자리표시 토큰이거나 첫 경로조각이 자리표시 말이면 True(파일 경로 아님)."""
+    t = str(cand or "").strip().strip("`\"' ").strip().lower()
+    if not t or t in ("-", "n/a"):
+        return True
+    if t in _PLACEHOLDER_TARGET_SEGS:
+        return True
+    head = t.replace("\\", "/").split("/")[0].strip()
+    return head in _PLACEHOLDER_TARGET_SEGS
+
+
 def _extract_body_target_file(body: str) -> str:
     """Extract first plausible file path from ticket body (before '## 진행 기록')."""
     text = str(body or "")
@@ -113,6 +168,12 @@ def _extract_body_target_file(body: str) -> str:
         c = cand.strip().strip("`\"' ").split()[0] if cand.strip() else ""
         c = c.rstrip(",.;:)")
         if not c or c.lower() in skip or c.startswith(("http://", "https://")):
+            return ""
+        # 261228 C2-PREFLIGHT-ON-SLOT2: 자리표시 말(경로조각 포함)은 파일 경로가 아니다 → 자동보충 거절(skip).
+        #   '미지정/코드팩' 같은 자리표시가 target_file 로 채워지지 않게 한다.
+        #   롤백(1초): TICKET_BUG_SCAN_PLACEHOLDER_REJECT_V1=0 → 종전(skip 집합만 제외).
+        if (os.environ.get(_PLACEHOLDER_TARGET_REJECT_V1, "1") != "0"
+                and _is_placeholder_target_token(c)):
             return ""
         if "/" in c or re.search(r"\.[A-Za-z0-9]{1,6}$", c):
             return c
@@ -478,6 +539,85 @@ def _scan_handoff_missing(qroot: pathlib.Path):
     out = []
     if os.environ.get("HANDOFF_MISSING_SCAN_V1", "1") == "0":
         return out
+    if not _tbs_fast_io_on():
+        # 종전 경로(롤백 TBS_FAST_IO_V1=0)
+        try:
+            ev = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
+            if not ev.exists():
+                return out
+            with ev.open("rb") as fh:
+                fh.seek(0, 2); sz = fh.tell(); fh.seek(max(0, sz - 512 * 1024))
+                lines = fh.read().decode("utf-8", "replace").splitlines()
+            doing_ids = set()
+            for p in (qroot / "진행중").glob("*/*.md"):
+                if ".bak" in p.name:
+                    continue
+                m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
+                if m:
+                    doing_ids.add(m.group(1).upper())
+            done_ids = set()
+            for p in (qroot / "완료").rglob("*.md"):
+                m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
+                if m:
+                    done_ids.add(m.group(1).upper())
+            wait_ids = {}
+            for p in (qroot / "대기").glob("*.md"):
+                m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
+                if m:
+                    wait_ids[m.group(1).upper()] = p.name
+            cutoff = time.time() - 12 * 3600
+            seen = set()
+            for ln in lines:
+                try:
+                    e = json.loads(ln)
+                except Exception:
+                    continue
+                txt = str(e.get("task") or "") + " " + str(e.get("summary") or "")
+                if "직접 넘겼습니다" not in txt and "확정 배정" not in txt:
+                    continue
+                try:
+                    ts = datetime.datetime.fromisoformat(str(e.get("ts") or "").replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    continue
+                if ts < cutoff:
+                    continue
+                m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", txt)
+                if not m:
+                    continue
+                tid = m.group(1).upper()
+                if tid in doing_ids or tid in done_ids or tid not in wait_ids or tid in seen:
+                    continue
+                seen.add(tid)
+                try:
+                    _txt = (qroot / "대기" / wait_ids[tid]).read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                _fm = {}
+                try:
+                    if _txt.startswith("---"):
+                        _end = _txt.find("\n---", 3)
+                        if _end > 0:
+                            for _l in _txt[3:_end].splitlines():
+                                if ":" in _l:
+                                    _k, _v = _l.split(":", 1)
+                                    _fm[_k.strip()] = _v.strip().strip('"')
+                except Exception:
+                    pass
+                if _fm.get("reaped_from") or _fm.get("returned_at") or str(_fm.get("return_count") or "0").strip() not in ("", "0"):
+                    continue
+                if "## 완료 기록" in _txt or "- 결과:" in _txt:
+                    continue
+                _ms = list(re.finditer(r"##\s*확정 배정\s*\(([^)]+)\)", _txt))
+                if _ms:
+                    _tail = _txt[_ms[-1].end():]
+                    if any(k in _tail for k in ("회수", "반납", "대기로", "되돌", "돌려")):
+                        continue
+                out.append({"id": tid, "to": str(e.get("to") or ""), "file": wait_ids[tid]})
+        except Exception:
+            return out
+        return out
+    # 261228 TBS_FAST_IO_V1: 후보(최근 쪽지가 대기 중 티켓을 가리킴)가 없으면 완료 3800+ 파일 walk 를 건너뛴다.
+    #   후보가 있을 때만 os.walk 로 그 후보 id 만 찾는다 — 판정 결과는 종전과 동일.
     try:
         ev = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
         if not ev.exists():
@@ -486,24 +626,39 @@ def _scan_handoff_missing(qroot: pathlib.Path):
             fh.seek(0, 2); sz = fh.tell(); fh.seek(max(0, sz - 512 * 1024))
             lines = fh.read().decode("utf-8", "replace").splitlines()
         doing_ids = set()
-        for p in (qroot / "진행중").glob("*/*.md"):
-            if ".bak" in p.name:
-                continue
-            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
-            if m:
-                doing_ids.add(m.group(1).upper())
-        done_ids = set()
-        for p in (qroot / "완료").rglob("*.md"):
-            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
-            if m:
-                done_ids.add(m.group(1).upper())
+        try:
+            with os.scandir(qroot / "진행중") as _it:
+                for _e1 in _it:
+                    if not _e1.is_dir():
+                        continue
+                    try:
+                        with os.scandir(_e1.path) as _it2:
+                            for _e2 in _it2:
+                                _n = _e2.name
+                                if not _n.endswith(".md") or ".bak" in _n:
+                                    continue
+                                _m = _MD_ID_RE.search(_n)
+                                if _m:
+                                    doing_ids.add(_m.group(1).upper())
+                    except OSError:
+                        continue
+        except OSError:
+            pass
         wait_ids = {}
-        for p in (qroot / "대기").glob("*.md"):
-            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", p.name)
-            if m:
-                wait_ids[m.group(1).upper()] = p.name
+        try:
+            with os.scandir(qroot / "대기") as _it:
+                for _e in _it:
+                    _n = _e.name
+                    if not _n.endswith(".md"):
+                        continue
+                    _m = _MD_ID_RE.search(_n)
+                    if _m:
+                        wait_ids[_m.group(1).upper()] = _n
+        except OSError:
+            pass
         cutoff = time.time() - 12 * 3600
         seen = set()
+        cands = []
         for ln in lines:
             try:
                 e = json.loads(ln)
@@ -518,13 +673,35 @@ def _scan_handoff_missing(qroot: pathlib.Path):
                 continue
             if ts < cutoff:
                 continue
-            m = re.search(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)", txt)
+            m = _MD_ID_RE.search(txt)
             if not m:
                 continue
             tid = m.group(1).upper()
-            if tid in doing_ids or tid in done_ids or tid not in wait_ids or tid in seen:
+            if tid in doing_ids or tid not in wait_ids or tid in seen:
                 continue
             seen.add(tid)
+            cands.append((tid, e))
+        if not cands:
+            return out
+        _cand_ids = {t for t, _ in cands}
+        done_ids = set()
+        try:
+            for _root, _dirs, _files in os.walk(qroot / "완료"):
+                for _fn in _files:
+                    if not _fn.endswith(".md"):
+                        continue
+                    _m = _MD_ID_RE.search(_fn)
+                    if _m:
+                        _t = _m.group(1).upper()
+                        if _t in _cand_ids:
+                            done_ids.add(_t)
+                if len(done_ids) == len(_cand_ids):
+                    break
+        except OSError:
+            pass
+        for tid, e in cands:
+            if tid in done_ids:
+                continue
             try:
                 _txt = (qroot / "대기" / wait_ids[tid]).read_text(encoding="utf-8", errors="ignore")
             except Exception:
@@ -541,14 +718,14 @@ def _scan_handoff_missing(qroot: pathlib.Path):
             except Exception:
                 pass
             if _fm.get("reaped_from") or _fm.get("returned_at") or str(_fm.get("return_count") or "0").strip() not in ("", "0"):
-                continue  # 회수·반납 이력이 있으면 배정이 깨진 게 아니라 정상 복귀(2026-12-27 keyring_2)
+                continue
             if "## 완료 기록" in _txt or "- 결과:" in _txt:
-                continue  # 이미 작업한 흔적이 있으면 배정 누락이 아니라 검증 반송으로 대기 복귀
+                continue
             _ms = list(re.finditer(r"##\s*확정 배정\s*\(([^)]+)\)", _txt))
             if _ms:
                 _tail = _txt[_ms[-1].end():]
                 if any(k in _tail for k in ("회수", "반납", "대기로", "되돌", "돌려")):
-                    continue  # 배정 뒤 회수·반납으로 정상 복귀한 티켓
+                    continue
             out.append({"id": tid, "to": str(e.get("to") or ""), "file": wait_ids[tid]})
     except Exception:
         return out
@@ -634,7 +811,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     m_pref = re.match(r"^(?:제안\s*번호\s*:[^\n]*\n|\s*\n)+(---\s*\n.*)$", txt, re.S)
                     if m_pref:
                         txt = m_pref.group(1)
-                        p.write_text(txt, encoding="utf-8")
+                        _atomic_write_text(p, txt)
                         fm, _, body = _parse_fm(txt)
                         applied["fixed_bad_fm_prefix"] += 1
 
@@ -662,7 +839,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     new_txt = _set_fm_field(new_txt, "blocked_reason", "")
                     if not fm.get("intake_sig"):
                         new_txt = _set_fm_field(new_txt, "intake_sig", "ticket_bug_scan_unblock")
-                    p.write_text(new_txt, encoding="utf-8")
+                    _atomic_write_text(p, new_txt)
                     dst = _unique_dst(QROOT / "대기", p.name)
                     shutil.move(str(p), str(dst))
                     _db_remove(rel)
@@ -697,7 +874,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                         if not fm.get("intake_sig"):
                             new_txt = _set_fm_field(new_txt, "intake_sig", "auto_heal_hold_release")
                         new_txt = new_txt.rstrip() + f"\n- {now_str} auto_heal: 보류 오탐 자동 해방 → 대기/\n"
-                        p.write_text(new_txt, encoding="utf-8")
+                        _atomic_write_text(p, new_txt)
                         dst = _unique_dst(QROOT / "대기", p.name)
                         shutil.move(str(p), str(dst))
                         _db_remove(rel)
@@ -710,7 +887,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             if folder == "보류" and fm.get("ready", "").strip().lower() == "true":
                 if apply:
                     txt = _set_fm_field(txt, "ready", "false")
-                    p.write_text(txt, encoding="utf-8")
+                    _atomic_write_text(p, txt)
                     fm, _, _ = _parse_fm(txt)
                     applied["fixed_hold_ready"] = applied.get("fixed_hold_ready", 0) + 1
             ra = fm.get("resume_after", "").strip()
@@ -727,7 +904,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                 missing_sig.append(rel)
                 if apply and tid and title:
                     new_txt = _set_fm_field(txt, "intake_sig", "ticket_bug_scan_repaired")
-                    p.write_text(new_txt, encoding="utf-8")
+                    _atomic_write_text(p, new_txt)
                     applied["repaired_sig"] += 1
                     has_sig = True
 
@@ -744,7 +921,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     new_txt = _set_fm_field(txt, "ready", "true")
                     new_txt = _set_fm_field(new_txt, "blocked_reason", "")
                     new_txt = new_txt.rstrip() + f"\n- {now_local:%Y-%m-%d %H:%M} ticket_bug_scan: 서명 확인 → 입구우회 격리 해제(ready=true)\n"
-                    p.write_text(new_txt, encoding="utf-8")
+                    _atomic_write_text(p, new_txt)
                     _db_mirror(rel, _parse_fm(new_txt)[0], "대기")
                     applied["released_intake_quarantine"] = applied.get("released_intake_quarantine", 0) + 1
             elif "입구우회" in rel:
@@ -776,7 +953,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                         files_meta_missing_body_has.append({"path": rel, "extracted": body_tf})
                         if apply and tid and title:
                             new_txt = _set_fm_field(txt, "target_file", body_tf)
-                            p.write_text(new_txt, encoding="utf-8")
+                            _atomic_write_text(p, new_txt)
                             txt = new_txt
                             fm, _, body = _parse_fm(txt)
                             _db_mirror(rel, fm, "대기")
@@ -806,7 +983,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                                 add6 = "\n## 여섯 칸 자동 보충 (ticket_bug_scan · 제안 896)\n" + "".join(
                                     "- %s: %s\n" % (k, v) for k, v in _fill6.items())
                                 new_txt = txt.rstrip() + "\n" + add6
-                                p.write_text(new_txt, encoding="utf-8")
+                                _atomic_write_text(p, new_txt)
                                 txt = new_txt
                                 fm, _, body = _parse_fm(txt)
                                 _db_mirror(rel, fm, "대기")
@@ -817,12 +994,12 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                 rc_raw = fm.get("return_count", "0").strip()
                 rc_num = int(rc_raw) if rc_raw.isdigit() else 0
                 ow_val = (fm.get("owner") or fm.get("assignee") or "").strip().lower()
-                is_rll = rc_num >= 3 and ow_val in ("", "any", "none")
+                is_rll = rc_num >= 3 and ow_val in ("", "any", "none") and not (fm.get("quarantine_released") or fm.get("hq_released_at") or "").strip()
                 if is_rll:
                     return_loop_locks.append({"path": rel, "id": tid, "return_count": rc_num})
                     if apply and fm.get("decision_owner", "").strip() != "총괄팀":
                         new_txt = _set_fm_field(txt, "decision_owner", "총괄팀")
-                        p.write_text(new_txt, encoding="utf-8")
+                        _atomic_write_text(p, new_txt)
                         txt = new_txt
                         fm, _, body = _parse_fm(txt)
                         _db_mirror(rel, fm, "대기")
@@ -912,12 +1089,48 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
         except Exception as e:
             print(f"[ticket_bug_scan] mirror_drift warn: {e}", file=sys.stderr)
 
-    rule_copy_drift = _scan_rule_copy_drift()
+    _nas_extra = {}
+    if _tbs_fast_io_on():
+        # 261228 TBS_FAST_IO_V1: NAS 읽기 2종을 병렬 실행 + 예산(기본 8초) 초과 시 그 항목만 빈 목록으로 마감.
+        #   정상 시 결과는 종전과 동일. 초과 시에만 nas_check_timeout 키를 덧붙여 20초 강제종료(rc=-1)를 막는다.
+        import threading as _threading
+        _nas_out, _nas_err = {}, {}
 
-    handoff_missing = _scan_handoff_missing(QROOT)
+        def _nas_worker(key, fn):
+            try:
+                _nas_out[key] = fn()
+            except Exception as _e:  # noqa: BLE001
+                _nas_err[key] = "%s: %s" % (type(_e).__name__, str(_e)[:120])
+
+        try:
+            _budget = float(os.environ.get(_TBS_NAS_DEADLINE_ENV, "8"))
+        except ValueError:
+            _budget = 8.0
+        # 전체 예산은 run_scan 시작(t0) 기준 — 앞 단계가 느렸으면 남은 시간만 NAS 에 쓴다(20초 강제종료 방지).
+        _deadline = t0 + max(0.5, _budget)
+        _th1 = _threading.Thread(target=_nas_worker, args=("rule_copy_drift", _scan_rule_copy_drift), daemon=True)
+        _th2 = _threading.Thread(target=_nas_worker, args=("handoff_missing", lambda: _scan_handoff_missing(QROOT)), daemon=True)
+        _th1.start()
+        _th2.start()
+        _th1.join(max(0.0, _deadline - time.monotonic()))
+        _th2.join(max(0.0, _deadline - time.monotonic()))
+        rule_copy_drift = _nas_out.get("rule_copy_drift", [])
+        handoff_missing = _nas_out.get("handoff_missing", [])
+        _pending = [k for k in ("rule_copy_drift", "handoff_missing") if k not in _nas_out and k not in _nas_err]
+        if _pending:
+            _nas_extra["nas_check_timeout"] = _pending
+        if _nas_err:
+            _nas_extra["nas_check_error"] = _nas_err
+            for _k, _v in _nas_err.items():
+                print(f"[ticket_bug_scan] nas check error {_k}: {_v}", file=sys.stderr)
+    else:
+        rule_copy_drift = _scan_rule_copy_drift()
+
+        handoff_missing = _scan_handoff_missing(QROOT)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {
+        **_nas_extra,
         "ok": True,
         "apply": apply,
         "elapsed_ms": elapsed_ms,
@@ -1037,17 +1250,57 @@ def _scan_rule_copy_drift(
     sroot = share_root or pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
     findings = []
 
+    # 261228 TBS_FAST_IO_V1: NAS 문서 읽기(파일당 5~80ms)를 먼저 병렬로 모아 왕복 지연을 겹친다.
+    #   판정 규칙·출력 순서·내용은 종전과 동일(롤백 TBS_FAST_IO_V1=0).
+    _fast = _tbs_fast_io_on()
+    _pre = {}
+
+    if _fast:
+        import threading as _threading
+        _paths = []
+        for _grp in groups:
+            for _c in [_grp.get("canonical")] + list(_grp.get("copies", []) or []):
+                _pp = pathlib.Path(_c)
+                if _pp not in _paths:
+                    _paths.append(_pp)
+
+        def _prefetch_one(fp):
+            try:
+                with open(fp, "rb") as _fh:
+                    _b = _fh.read()
+                    _st = os.fstat(_fh.fileno())
+                _pre[fp] = ("ok", _b.decode("utf-8", "ignore"), _st.st_size, _st.st_mtime)
+            except FileNotFoundError:
+                _pre[fp] = ("missing", "", 0, 0.0)
+            except OSError as _e:
+                _pre[fp] = ("err", str(_e)[:40], 0, 0.0)
+
+        _ths = [_threading.Thread(target=_prefetch_one, args=(_pp,), daemon=True) for _pp in _paths]
+        for _t in _ths:
+            _t.start()
+        for _t in _ths:
+            _t.join(30.0)  # 한 파일이 NAS에서 멈춰도 무한대기 금지(30초 상한; 전체 예산은 run_scan 쪽)
+
     def _doc_info(fp: pathlib.Path) -> tuple[str, int, datetime.date]:
-        txt = fp.read_text(encoding="utf-8", errors="ignore")
-        st = fp.stat()
+        if _fast:
+            _st, _txt, _size, _mtime = _pre.get(fp, ("missing", "", 0, 0.0))
+            if _st == "missing":
+                raise FileNotFoundError(str(fp))
+            if _st == "err":
+                raise OSError(_txt)
+            txt = _txt
+        else:
+            txt = fp.read_text(encoding="utf-8", errors="ignore")
+            st = fp.stat()
+            _size, _mtime = st.st_size, st.st_mtime
         dates = []
-        for m in re.finditer(r"(20\d{2})-(\d{2})-(\d{2})", txt):
+        for m in _DOC_DATE_RE.finditer(txt):
             try:
                 dates.append(datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
             except ValueError:
                 pass
-        doc_d = max(dates) if dates else datetime.date.fromtimestamp(st.st_mtime)
-        return txt, st.st_size, doc_d
+        doc_d = max(dates) if dates else datetime.date.fromtimestamp(_mtime)
+        return txt, _size, doc_d
 
     def _is_stub(txt: str, size: int, canon_name: str) -> bool:
         has_ref = (canon_name in txt) or any(
@@ -1055,11 +1308,16 @@ def _scan_rule_copy_drift(
         )
         return has_ref and size <= 2048
 
+    def _exists(fp: pathlib.Path) -> bool:
+        if _fast:
+            return _pre.get(fp, ("missing",))[0] != "missing"
+        return fp.exists()
+
     ref_pat = re.compile(r"(?:공유|local_rules)/([A-Za-z0-9가-힣_.-]+\.md)|구조_현행_\d{4}-\d{2}-\d{2}\.md")
     for grp in groups:
         gname = grp["group"]
         canon = pathlib.Path(grp["canonical"])
-        if not canon.exists():
+        if not _exists(canon):
             findings.append({"group": gname, "kind": "missing_canonical", "path": str(canon)})
             continue
         try:
@@ -1078,7 +1336,7 @@ def _scan_rule_copy_drift(
 
         for cp in grp.get("copies", []):
             cp_path = pathlib.Path(cp)
-            if not cp_path.exists():
+            if not _exists(cp_path):
                 continue
             try:
                 txt, size, d_date = _doc_info(cp_path)
@@ -1165,6 +1423,10 @@ def canary_selftest() -> dict:
         stale_fm, _, stale_body = _parse_fm(stale_txt)
         assert stale_fm.get("id") == "S-1", f"PARSE_FM_FAIL:{stale_fm}"
         assert _extract_body_target_file(stale_body) == "recovered.py"
+        # 261228 C2-PREFLIGHT-ON-SLOT2: 자리표시 경로(미지정/코드팩)는 target_file 자동보충 거절(skip)
+        assert _extract_body_target_file("\n- 대상 파일: 미지정/코드팩 검수후보 (manifest 경로 없음)\n") == ""
+        assert _extract_body_target_file("\nfiles: 미확인/foo.py\ntarget: tbd\n") == ""
+        assert _extract_body_target_file("\n- 대상 파일: `미정/코드팩.zip`\n") == ""
         blocked_fm, _, _ = _parse_fm(blocked_txt)
         assert blocked_fm.get("target_file") in ip_targets
 

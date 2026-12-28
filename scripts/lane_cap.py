@@ -32,10 +32,11 @@
   with lane_cap.heavy_slot("sync", who="nas_mirror_sync") as s:   # s['ok'] False 면 이번 회차 건너뜀
       ...
   lane_cap.record_rootcause()                # load_rootcause_latest.json 갱신(종료 안 함)
-  CLI: lane_cap.py [--selftest|--cap|--heavy-status|--record-rootcause]
+  CLI: lane_cap.py [--selftest|--cap|--heavy-status|--record-rootcause|--two-lane]
 """
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -481,6 +482,298 @@ def record_rootcause(load1=None, load5=None, load15=None, n=5, state_dir=None,
     return doc
 
 
+# ═════════════════════ 261228 SLOT3 TWO_LANE_QUEUE_V1: 2차선(급행/중량 일) 판별 — 동시 실행 수는 load_gate 가 자동 ═════════════════════
+#  · 작업 종류만 구분한다: 급행(light)=검증된 레시피·작은 검사·코드팩 조립·검수 / 중량(heavy)=전체 탐색·대형 분해·브라우저 QA·tier heavy.
+#  · 동시 실행 수는 1~2칸 같은 고정값으로 하드코딩하지 않는다:
+#    load_gate.admission 의 free_lanes(PSI/AIMD 예산 − 진행중 − 살아있는 레인)에서 출발해
+#    cpu PSI(avg10) 와 실제 CPU idle% 로 압박 시 깎는다(예산 크면 여러 칸, 작으면 0).
+#  · 급행 차선은 load_gate express_lanes(부하와 독립) — 예전과 같이 쭉쭉.
+#  · 판별은 lane_cap(상한 부품) + load_gate(부하 정본) 기존 부품만 재사용한다(새 데몬·타이머 0).
+#  · 롤백(1초): TWO_LANE_QUEUE_V1=0 → two_lane_enabled() False, 호출부는 예전 동작 그대로.
+TWO_LANE_LIGHT_KW = ("검증된 레시피", "검증 레시피", "코드팩", "조립", "작은 검사", "소검사", "검수",
+                     "확인", "점검", "조사", "목록", "요약", "문서", "기록", "정찰", "측정", "검토", "표기")
+TWO_LANE_HEAVY_KW = ("전체 탐색", "전체탐색", "대형 분해", "파일 분해", "분해", "브라우저 qa", "브라우저qa",
+                     "browser qa", "playwright", "전체 qa", "전체qa", "full_qa", "전체 검사", "전체검사",
+                     "전체 재생성", "리팩", "마이그레이션", "일괄", "앱 전체", "전체앱", "큰 파일")
+
+
+def two_lane_enabled(env=None):
+    """롤백(1초): TWO_LANE_QUEUE_V1=0 → False(예전 동작)."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("TWO_LANE_QUEUE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _tl_meta(txt_or_meta):
+    """티켓 텍스트 또는 메타 dict → 메타 dict(+ _body 앞 800자)."""
+    if isinstance(txt_or_meta, dict):
+        return txt_or_meta
+    txt = str(txt_or_meta or "")
+    meta = {}
+    m = re.match(r"^---\n(.*?)\n---", txt, re.S)
+    if m:
+        for ln in m.group(1).splitlines():
+            if not ln or ln[0] in " #-\t" or ":" not in ln:
+                continue
+            k, v = ln.split(":", 1)
+            k = k.strip()
+            if k:
+                meta[k] = v.strip().strip('"').strip("'")
+        meta["_body"] = txt[m.end():m.end() + 800]
+    else:
+        meta["_body"] = txt[:800]
+    if "title" not in meta:
+        meta["title"] = ""
+    return meta
+
+
+def ticket_lane(txt_or_meta):
+    """티켓 1건 2차선(작업 종류) 판별 → {'lane': 'light'|'heavy', 'why': '...'}
+
+    - tier: heavy → heavy (제목이 가벼워 보여도 중량 일로 본다)
+    - size: 큼 · 중량 낱말(전체 탐색·대형 분해·브라우저 QA 등) → heavy
+    - tier: light · size: 작음 · 급행 낱말(검증된 레시피·작은 검사·코드팩 조립·검수 등) → light
+    - 판단 근거가 없으면 안전하게 heavy. 동시 실행 수 판단은 two_lane_caps(load_gate)가 한다.
+    """
+    meta = _tl_meta(txt_or_meta)
+    tier = str(meta.get("tier") or "").strip().lower()
+    size = str(meta.get("size") or "").strip()
+    if tier == "heavy":
+        return {"lane": "heavy", "why": "tier:heavy"}
+    if size == "큼":
+        return {"lane": "heavy", "why": "size:큼"}
+    blob = (str(meta.get("title") or "") + " " + str(meta.get("_body") or "")).lower()
+    if tier != "light":
+        for k in TWO_LANE_HEAVY_KW:
+            if k in blob:
+                return {"lane": "heavy", "why": "kw:" + k}
+    if tier == "light":
+        return {"lane": "light", "why": "tier:light"}
+    if size == "작음":
+        return {"lane": "light", "why": "size:작음"}
+    for k in TWO_LANE_LIGHT_KW:
+        if k in blob:
+            return {"lane": "light", "why": "kw:" + k}
+    return {"lane": "heavy", "why": "default"}
+
+
+def _tl_load_gate(g=None, load1=None):
+    """load_gate 정본 판정(읽기 전용, persist=False). 실패하면 None(→ 0칸, fail-closed)."""
+    if isinstance(g, dict):
+        return g
+    try:
+        import load_gate as _lg
+        if load1 is not None:
+            return _lg.check(persist=False, load1=load1)
+        return _lg.check(persist=False)
+    except Exception:
+        return None
+
+
+def _tl_psi_idle(g, cpu_idle=None):
+    """load_gate 판정에서 cpu PSI(avg10) · 실제 CPU idle% 를 읽는다(없으면 None)."""
+    psi = None
+    idle = cpu_idle
+    try:
+        rs = g.get("resource_aimd_v1") if isinstance(g.get("resource_aimd_v1"), dict) else {}
+        ps = g.get("aimd_psi_v1") if isinstance(g.get("aimd_psi_v1"), dict) else {}
+        for v in (ps.get("cpu_psi"), rs.get("cpu_psi")):
+            if v is not None:
+                psi = float(v)
+                break
+        if idle is None:
+            ad = g.get("adaptive_lane_v1") if isinstance(g.get("adaptive_lane_v1"), dict) else {}
+            busy = ad.get("cpu_busy_pct")
+            if busy is not None:
+                idle = max(0.0, 100.0 - float(busy))
+    except Exception:
+        pass
+    return psi, idle
+
+
+def two_lane_cpu_sample_on(env=None):
+    _env = env if env is not None else os.environ
+    return str(_env.get("TWO_LANE_CPU_SAMPLE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _tl_cpu_idle_sample():
+    """실제 CPU 유휴%(/proc/stat 두 표본) — load_thresholds.cpu_idle_pct 부품(5초 캐시·실패 None)."""
+    try:
+        import load_thresholds as _lt
+        v = _lt.cpu_idle_pct(0.15)
+        return None if v is None else float(v)
+    except Exception:
+        return None
+
+
+def two_lane_caps(g=None, load1=None, cpu_idle=None):
+    """2차선 동시 실행 여유 — 고정 1~2칸 없이 load_gate 의 PSI·실제 CPU 여유로 자동 산정.
+
+    반환 {'enabled','heavy_cap','light_cap','band','cpu_psi','cpu_idle','free_lanes','allowed_wip','active_leases','allow'}
+      · heavy_cap: load_gate.admission 의 free_lanes(PSI/AIMD 예산 − 진행중 − 살아있는 레인)에서 출발
+        - 차단(blocked/queue_open=false/allow=false) → 0
+        - cpu PSI(avg10) >= 70 → 0 · 40~70 → 절반
+        - 실제 cpu_idle < 5% → 최대 1칸 · 5~20% → 절반 · >=20% → 여유 칸 그대로
+        - 그 외는 여유 칸 그대로 — 예산이 크면 여러 칸, 작으면 그만큼(고정값 없음)
+      · light_cap: 급행 차선 = load_gate express_lanes(부하와 독립).
+    """
+    if not two_lane_enabled():
+        return {"enabled": False, "heavy_cap": None, "light_cap": None, "band": None,
+                "cpu_psi": None, "cpu_idle": None, "free_lanes": None,
+                "allowed_wip": None, "active_leases": None, "allow": True}
+    g = _tl_load_gate(g, load1)
+    out = {"enabled": True, "heavy_cap": 0, "light_cap": 0, "band": None, "cpu_psi": None,
+           "cpu_idle": None, "free_lanes": None, "allowed_wip": None, "active_leases": None, "allow": False}
+    if not isinstance(g, dict):
+        return out
+    out["band"] = str(g.get("band") or "?")
+    try:
+        out["light_cap"] = int(g.get("express_lanes") or 8)
+    except Exception:
+        out["light_cap"] = 8
+    _free_hint = g.get("free_lanes")
+    adm = None
+    if not (type(_free_hint) is int and _free_hint >= 0):
+        # 실 load_gate.check() 결과에는 free_lanes 가 없으므로 admission 부품 그대로 쓴다(살아있는 레인 포함).
+        try:
+            import load_gate as _lg
+            if hasattr(_lg, "admission"):
+                adm = _lg.admission(g)
+        except Exception:
+            adm = None
+    if not isinstance(adm, dict):
+        try:
+            blocked = bool(g.get("blocked")) or g.get("allowed") is False or g.get("queue_open") is False
+            wip = int(g.get("allowed_wip") or 0)
+            ra = g.get("resource_aimd_v1") if isinstance(g.get("resource_aimd_v1"), dict) else {}
+            act = int(ra.get("active_leases") or 0)
+            live = int(g.get("live_lanes") or 0)
+            free = 0 if blocked else max(0, wip - act - live)
+            if type(_free_hint) is int and _free_hint >= 0:
+                free = 0 if blocked else _free_hint
+            adm = {"allow": (not blocked) and free > 0, "free_lanes": free,
+                   "allowed_wip": wip, "active_leases": act, "blocked": blocked}
+        except Exception:
+            adm = {"allow": False, "free_lanes": 0, "blocked": True}
+    out["allow"] = bool(adm.get("allow"))
+    try:
+        out["free_lanes"] = int(adm.get("free_lanes") or 0)
+    except Exception:
+        out["free_lanes"] = 0
+    out["allowed_wip"] = adm.get("allowed_wip")
+    out["active_leases"] = adm.get("active_leases")
+    psi, idle = _tl_psi_idle(g, cpu_idle)
+    if idle is None and two_lane_cpu_sample_on():
+        idle = _tl_cpu_idle_sample()
+    out["cpu_psi"] = None if psi is None else round(float(psi), 2)
+    out["cpu_idle"] = None if idle is None else round(float(idle), 1)
+    if not out["allow"]:
+        out["heavy_cap"] = 0
+        return out
+    cap = max(0, out["free_lanes"])
+    if cap > 0 and psi is not None:
+        if psi >= 70.0:
+            cap = 0
+        elif psi >= 40.0:
+            cap = cap // 2
+    if cap > 0 and idle is not None:
+        if idle < 5.0:
+            cap = min(cap, 1)       # CPU 바닥이면 1칸까지만
+        elif idle < 20.0:
+            cap = cap // 2          # 절반
+    out["heavy_cap"] = int(max(0, cap))
+    return out
+
+
+def heavy_lane_cap(g=None, load1=None, cpu_idle=None):
+    """무거운 일 차선 상한(동적) — two_lane_caps 와 같은 값. 고정 1~2칸 없음."""
+    return two_lane_caps(g=g, load1=load1, cpu_idle=cpu_idle).get("heavy_cap")
+
+
+def heavy_running_count(qroot=None, root=None):
+    """진행중/ 폴더에서 2차선 'heavy' 티켓 수(읽기 전용)."""
+    base = Path(root or qroot) if (qroot or root) else (HOME / ".hermes/local_queue/백로그_큐")
+    d = base / "진행중"
+    n = 0
+    if not d.is_dir():
+        return 0
+    try:
+        for p in d.rglob("*.md"):
+            if ".bak" in p.name or p.name.startswith("."):
+                continue
+            try:
+                txt = p.read_text(encoding="utf-8", errors="ignore")[:4000]
+            except OSError:
+                continue
+            if ticket_lane(txt)["lane"] == "heavy":
+                n += 1
+    except OSError:
+        return n
+    return n
+
+
+def two_lane_verdict(txt_or_meta, g=None, load1=None, running_heavy=None, caps=None, cpu_idle=None):
+    """2차선 판정 한 건: {'enabled','lane','why','allowed','cap','band','running_heavy','cpu_psi','cpu_idle','free_lanes'}"""
+    if not two_lane_enabled():
+        return {"enabled": False, "lane": "heavy", "why": "rollback:TWO_LANE_QUEUE_V1=0",
+                "allowed": True, "cap": None, "band": None, "running_heavy": running_heavy}
+    c = ticket_lane(txt_or_meta)
+    if not (isinstance(caps, dict) and caps.get("enabled")):
+        caps = two_lane_caps(g=g, load1=load1, cpu_idle=cpu_idle)
+    band = caps.get("band")
+    if c["lane"] == "light":
+        return {"enabled": True, "lane": "light", "why": c["why"], "allowed": True,
+                "cap": caps.get("light_cap"), "band": band, "running_heavy": running_heavy,
+                "cpu_psi": caps.get("cpu_psi"), "cpu_idle": caps.get("cpu_idle"),
+                "free_lanes": caps.get("free_lanes")}
+    cap = int(caps.get("heavy_cap") or 0)
+    allowed = cap > 0
+    if allowed and running_heavy is not None:
+        try:
+            allowed = int(running_heavy) < cap
+        except Exception:
+            pass
+    return {"enabled": True, "lane": "heavy", "why": c["why"], "allowed": allowed, "cap": cap,
+            "band": band, "running_heavy": running_heavy, "cpu_psi": caps.get("cpu_psi"),
+            "cpu_idle": caps.get("cpu_idle"), "free_lanes": caps.get("free_lanes")}
+
+
+def two_lane_snapshot(wait_dir=None, qroot=None, g=None, cpu_idle=None):
+    """대기·진행중 티켓의 2차선 분포 + 동적 상한 한눈값(읽기 전용)."""
+    if not two_lane_enabled():
+        return {"enabled": False, "reason": "TWO_LANE_QUEUE_V1=0"}
+    root = Path(qroot) if qroot else (HOME / ".hermes/local_queue/백로그_큐")
+    wd = Path(wait_dir) if wait_dir else (root / "대기")
+    caps = two_lane_caps(g=g, cpu_idle=cpu_idle)
+    light_n = heavy_n = 0
+    heavy_ids = []
+    try:
+        for p in sorted(Path(wd).glob("*.md")):
+            if ".bak" in p.name or p.name.startswith("."):
+                continue
+            try:
+                txt = p.read_text(encoding="utf-8", errors="ignore")[:4000]
+            except OSError:
+                continue
+            c = ticket_lane(txt)
+            if c["lane"] == "light":
+                light_n += 1
+            else:
+                heavy_n += 1
+                heavy_ids.append(p.stem[:60])
+    except OSError:
+        pass
+    hrun = heavy_running_count(qroot=root)
+    cap = caps.get("heavy_cap")
+    return {"enabled": True, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "band": caps.get("band"), "light": light_n, "heavy": heavy_n,
+            "heavy_running": hrun, "heavy_cap": cap, "light_cap": caps.get("light_cap"),
+            "cpu_psi": caps.get("cpu_psi"), "cpu_idle": caps.get("cpu_idle"),
+            "free_lanes": caps.get("free_lanes"), "allowed_wip": caps.get("allowed_wip"),
+            "active_leases": caps.get("active_leases"),
+            "heavy_allowed": bool(cap is not None and cap > 0 and hrun < cap),
+            "heavy_sample": heavy_ids[:10]}
+
+
 def selftest():
     """합성 시험: 하한 보정 · 종류별 1~2 상한 · 슬롯 예약/해제 · 원인 기록(종료 0건)."""
     import shutil
@@ -544,7 +837,52 @@ def selftest():
         else:
             os.environ["ADAPTIVE_GUARD_DIR"] = old
         shutil.rmtree(td, ignore_errors=True)
-    print("LANE_CAP_SELFTEST PASS: floor(off/half/full·cap=total) · heavy_kind_cap(1~2) · slot · rootcause(no kill)")
+    # 4) 261228 SLOT3 TWO_LANE_QUEUE_V1: 2차선 '작업 종류' 판별 + 동시 실행 수는 load_gate PSI·CPU 여유로 자동(고정 1~2칸 없음)
+    _tl_old = os.environ.get("TWO_LANE_QUEUE_V1")
+    os.environ.pop("TWO_LANE_QUEUE_V1", None)
+    try:
+        assert ticket_lane({"tier": "heavy", "title": "작은 검사 확인"})["lane"] == "heavy"
+        assert ticket_lane({"title": "[P2] 코드팩 조립 검수"})["lane"] == "light"
+        assert ticket_lane({"title": "검증된 레시피 적용"})["lane"] == "light"
+        assert ticket_lane({"title": "대형 분해 큰 파일"})["lane"] == "heavy"
+        assert ticket_lane({"title": "브라우저 QA 전체 탐색"})["lane"] == "heavy"
+        assert ticket_lane({"tier": "light", "title": "앱 전체 QA"})["lane"] == "light"
+        assert ticket_lane({"title": "딱히 분류 근거 없음"})["lane"] == "heavy"
+        _g_idle = {"band": "NORMAL", "blocked": False, "allowed": True, "queue_open": True,
+                   "express_lanes": 4, "allowed_wip": 20, "free_lanes": 6,
+                   "resource_aimd_v1": {"active_leases": 14, "cpu_psi": 5.0, "budget": 20},
+                   "aimd_psi_v1": {"cpu_psi": 5.0}}
+        _g_press = dict(_g_idle)
+        _g_press["resource_aimd_v1"] = {"active_leases": 14, "cpu_psi": 55.0, "budget": 20}
+        _g_press["aimd_psi_v1"] = {"cpu_psi": 55.0, "cpu_psi60": 55.0}
+        _g_over = dict(_g_idle)
+        _g_over["resource_aimd_v1"] = {"active_leases": 14, "cpu_psi": 85.0, "budget": 20}
+        _g_over["aimd_psi_v1"] = {"cpu_psi": 85.0, "cpu_psi60": 85.0}
+        _g_blk = dict(_g_idle, blocked=True)
+        assert two_lane_caps(g=_g_idle, cpu_idle=50.0)["heavy_cap"] == 6, "여유 칸 그대로 — 고정 1~2칸 없음"
+        assert two_lane_caps(g=_g_idle, cpu_idle=15.0)["heavy_cap"] == 3, "CPU idle 5~20 → 절반"
+        assert two_lane_caps(g=_g_idle, cpu_idle=4.0)["heavy_cap"] == 1, "CPU idle<5 → 최대 1칸"
+        assert two_lane_caps(g=_g_idle, cpu_idle=30.0)["heavy_cap"] == 6, "CPU idle>=20 → 여유 칸 그대로"
+        assert two_lane_caps(g=_g_press, cpu_idle=50.0)["heavy_cap"] == 3, "PSI 40~70 → 절반"
+        assert two_lane_caps(g=_g_over, cpu_idle=50.0)["heavy_cap"] == 0, "PSI>=70 → 0"
+        assert two_lane_caps(g=_g_blk, cpu_idle=50.0)["heavy_cap"] == 0
+        assert two_lane_caps(g=dict(_g_idle, allowed_wip=14, free_lanes=0), cpu_idle=50.0)["heavy_cap"] == 0, "여유 0 → 0"
+        _c_idle = two_lane_caps(g=_g_idle, cpu_idle=50.0)
+        assert two_lane_verdict({"title": "코드팩 조립"}, g=_g_blk, cpu_idle=5.0)["allowed"] is True
+        assert two_lane_verdict({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0,
+                                running_heavy=6, caps=_c_idle)["allowed"] is False
+        assert two_lane_verdict({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0,
+                                running_heavy=5, caps=_c_idle)["allowed"] is True
+        os.environ["TWO_LANE_QUEUE_V1"] = "0"
+        assert two_lane_enabled() is False
+        assert two_lane_verdict({"tier": "heavy"}, g=_g_blk)["allowed"] is True
+        assert two_lane_caps(g=_g_blk).get("heavy_cap") is None
+    finally:
+        if _tl_old is None:
+            os.environ.pop("TWO_LANE_QUEUE_V1", None)
+        else:
+            os.environ["TWO_LANE_QUEUE_V1"] = _tl_old
+    print("LANE_CAP_SELFTEST PASS: floor(off/half/full·cap=total) · heavy_kind_cap(1~2) · slot · rootcause(no kill) · two_lane(작업종류 판별·load_gate PSI/CPU 동적 상한·롤백)")
     return 0
 
 
@@ -557,10 +895,13 @@ def _main(argv):
     if "--heavy-status" in argv:
         print(json.dumps(heavy_status(), ensure_ascii=False, indent=1))
         return 0
+    if "--two-lane" in argv:
+        print(json.dumps(two_lane_snapshot(), ensure_ascii=False, indent=1))
+        return 0
     if "--cap" in argv or not argv:
         print(json.dumps({"cap": cap(), "heavy": heavy_status()}, ensure_ascii=False, indent=1))
         return 0
-    print("usage: lane_cap.py [--selftest|--cap|--heavy-status|--record-rootcause]", file=sys.stderr)
+    print("usage: lane_cap.py [--selftest|--cap|--heavy-status|--record-rootcause|--two-lane]", file=sys.stderr)
     return 2
 
 

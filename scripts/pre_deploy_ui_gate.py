@@ -64,6 +64,11 @@ VIEWPORTS = [
     ("pc_1440", {"width": 1440, "height": 900}, False),
 ]
 
+
+def _mobile_qa_on() -> bool:
+    """261228-IDEA4: 휴대폰(390×844) '고치기 전/후' 사진 2장 눈검수 훅 on/off. 롤백(1초): UI_BEFORE_AFTER_SNAP_V1=0."""
+    return os.environ.get("UI_BEFORE_AFTER_SNAP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
 IGNORE_CONSOLE = (
     "favicon",
 )
@@ -374,6 +379,7 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
             if after_shot.is_file():
                 shutil.copy2(after_shot, before_shot)
 
+            mobile_probe = None  # 261228-IDEA4: 휴대폰 4대 결함 프로브 결과 자리
             try:
                 resp = page.goto(url, wait_until="load", timeout=20000)
                 status = resp.status if resp else None
@@ -388,6 +394,14 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
                 ui_q = dom.get("ui_patterns") or {}
                 ui_hard = len(ui_q.get("img_404") or [])
                 page.screenshot(path=str(after_shot), full_page=False)
+
+                # 261228-IDEA4: 휴대폰(390×844) 4대 결함 프로브 — 스샷은 클릭 전 화면 그대로 두고, 스샷 뒤에 잰다.
+                if is_mobile and _mobile_qa_on():
+                    try:
+                        from mobile_before_after_qa import probe_page as _mqa_probe
+                        mobile_probe = _mqa_probe(page)
+                    except Exception as _mqe:
+                        mobile_probe = {"ok": False, "error": f"{type(_mqe).__name__}: {str(_mqe)[:120]}"}
 
                 lock_only = bool(dom.get("lockScreen")) or _is_lock_screen(dom.get("bodyText", ""))
                 vp_ok = (
@@ -425,6 +439,8 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
                     "screenshot_after": str(after_shot),
                     "screenshot_before": str(before_shot) if before_shot.is_file() else None,
                 }
+                if mobile_probe is not None:
+                    vp_results[vp_name]["mobile_probe"] = mobile_probe
             except Exception as exc:
                 all_ok = False
                 vp_results[vp_name] = {"ok": False, "fatal": str(exc)[:260]}
@@ -432,6 +448,17 @@ def run_playwright_checks(app: str, url: str, out_dir: Path, wait_ms: int = 1200
                 ctx.close()
         browser.close()
 
+    # 261228-IDEA4: 휴대폰 '고치기 전/후' 사진 2장 비교 + 4대 결함 회귀 차단.
+    #   새로 생기거나 심해진 결함이 있을 때만 차단하고, 처음 보는 화면은 기준만 저장한다.
+    #   롤백(1초): UI_BEFORE_AFTER_SNAP_V1=0. 헬퍼 오류는 기존 게이트를 막지 않는다.
+    if _mobile_qa_on():
+        try:
+            from mobile_before_after_qa import attach_mobile_before_after as _mqa_attach
+            _mqa = _mqa_attach(app, app_out, {"ok": all_ok, "viewports": vp_results})
+            if not _mqa.get("ok", True):
+                all_ok = False
+        except Exception:
+            pass
     return {"ok": all_ok, "viewports": vp_results}
 
 
@@ -489,6 +516,101 @@ def _resolve_lint_file(app: str, target_mode: str, custom_file: Path | None) -> 
     return None
 
 
+# ══════════════ 261228-CPU-SHARE: 공유 검사 캐시 + 공용 크롬 락 ══════════════
+# 대상 HTML/JS/CSS 내용 해시가 직전 '통과' 때와 같으면 Playwright(≈30초 · 크롬 950MB)를 다시 띄우지 않고
+# 직전 통과 viewports 결과를 재사용한다(공유 부품 zr_modules/ui_gate_share.py).
+# - report·영수증은 이번 실행 시각으로 새로 쓴다(verify_receipt 신선도 판정 그대로).
+# - 동시 실행은 ui_dynamic_gate 와 같은 크롬 락(.ui_gate_chromium.lock)으로 직렬화한다.
+# 롤백(1초): UI_GATE_SHARE_CACHE_V1=0 → 종전 그대로(run_playwright_checks 직접 호출).
+_UI_SHARE_ON = os.environ.get("UI_GATE_SHARE_CACHE_V1", "1").strip() != "0"
+
+
+def _share_asset_files(app: str, source_desc: str, custom_file: Path | None) -> list:
+    """해시 대상 HTML/JS/CSS: 실제 검사 중인 HTML + 앱 src_dir 전체 + 라이브 정본."""
+    files = []
+    if custom_file and Path(custom_file).is_file():
+        files.append(Path(custom_file))
+    for pref in ("staging_local_port:", "dist_local_port:", "local_file:"):
+        if source_desc.startswith(pref):
+            pth = source_desc[len(pref):].split(" staging_stale")[0].strip()
+            if pth and Path(pth).is_file():
+                files.append(Path(pth))
+            break
+    cfg = APPS.get(app) or {}
+    sd = cfg.get("src_dir")
+    if sd and Path(sd).exists():
+        for p in Path(sd).rglob("*"):
+            if p.is_file() and p.suffix.lower() in (".html", ".htm", ".js", ".css"):
+                if "backups" in p.parts or "__pycache__" in p.parts:
+                    continue
+                files.append(p)
+    lf = cfg.get("live_file")
+    if lf and Path(lf).is_file():
+        files.append(Path(lf))
+    return files
+
+
+def _shared_playwright_checks(app: str, cfg: dict, url: str, source_desc: str,
+                              out_dir: Path, wait_ms: int, custom_file: Path | None = None) -> dict:
+    if not _UI_SHARE_ON or source_desc.startswith("custom_url:"):
+        return run_playwright_checks(app, url, out_dir, wait_ms=wait_ms)
+    try:
+        from zr_modules import ui_gate_share as _ugs
+    except Exception:
+        return run_playwright_checks(app, url, out_dir, wait_ms=wait_ms)
+    key = _ugs.content_key(
+        "pre_deploy_ui_gate", _share_asset_files(app, source_desc, custom_file),
+        extra={"app": app, "wait_ms": wait_ms, "target": source_desc.split(":")[0]},
+    )
+    hit = _ugs.pass_cache_get("pre_deploy_ui_gate", key)
+    if isinstance(hit, dict) and hit.get("ok") and isinstance(hit.get("viewports"), dict):
+        out = dict(hit)
+        out["cached"] = True
+        return out
+    try:
+        with _ugs.gate_lock():
+            # 락 획득 뒤 재확인(동시 호출 2건이면 뒤에 온 쪽은 기다렸다가 캐시로 반환)
+            hit = _ugs.pass_cache_get("pre_deploy_ui_gate", key)
+            if isinstance(hit, dict) and hit.get("ok") and isinstance(hit.get("viewports"), dict):
+                out = dict(hit)
+                out["cached"] = True
+                return out
+            ui = run_playwright_checks(app, url, out_dir, wait_ms=wait_ms)
+    except TimeoutError:
+        ui = run_playwright_checks(app, url, out_dir, wait_ms=wait_ms)
+    if ui.get("ok"):
+        _ugs.pass_cache_put("pre_deploy_ui_gate", key, ui)
+    return ui
+
+
+# 261228 급소5 RECEIPT_ATOMIC_V1: 합격 영수증을 쓰는 중 다른 일꾼(release/deploy)이
+#   잘린 JSON 을 읽지 않게 같은 폴더 임시파일에 다 쓰고 fsync 뒤 os.replace 로 한 번에 갈아끼운다.
+#   롤백(1초): PRE_DEPLOY_RECEIPT_ATOMIC_V1=0 -> 예전 직접 쓰기.
+def _write_receipt_atomic(path, text):
+    target = Path(path)
+    if str(os.environ.get("PRE_DEPLOY_RECEIPT_ATOMIC_V1", "1")).strip().lower() in ("0", "false", "no", "off"):
+        target.write_text(text, encoding="utf-8")
+        return str(target)
+    import tempfile
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = (target.stat().st_mode & 0o777) if target.exists() else 0o664
+    fd, tmp = tempfile.mkstemp(prefix="." + target.name + ".", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
+    return str(target)
+
+
 def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_file: Path | None,
                   out_dir: Path, wait_ms: int,
                   max_hardcoded_hex: int = 50, strict_design: bool = False,
@@ -497,7 +619,7 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
     started = time.time()
     url, source_desc, srv = resolve_target_url(app, target_mode, custom_url, custom_file)
     try:
-        ui = run_playwright_checks(app, url, out_dir, wait_ms=wait_ms)
+        ui = _shared_playwright_checks(app, cfg, url, source_desc, out_dir, wait_ms, custom_file)
     finally:
         if srv is not None:
             srv.shutdown()
@@ -562,6 +684,7 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
                          if (_live_fallback and target_mode == "staging") else
                          ("낡은 스테이징 검수 — dist/라이브보다 오래됨" if _staging_stale and not ok else ""))),
         "viewports": ui["viewports"],
+        "ui_cached": bool(ui.get("cached")),
         "boundary_lint": boundary,
         "life_modules": life_mod,
         "design_lint": design_lint,
@@ -583,7 +706,7 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
             "src_mtime": report["src_mtime"],
             "report_path": str(app_out / "report.json"),
         }
-        (RECEIPT_DIR / f"{app}.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_receipt_atomic(RECEIPT_DIR / f"{app}.json", json.dumps(receipt, ensure_ascii=False, indent=2))
         _write_deploy_status(app, True, source_desc, report["ts_str"])
     else:
         try:
@@ -891,6 +1014,13 @@ def main() -> int:
                         print(f"      [콘솔오류] {item}")
                     for item in vp.get("failed_requests", [])[:3]:
                         print(f"      [네트워크오류] {item}")
+            _mqa_sum = (rep.get("viewports", {}).get("mobile_390") or {}).get("mobile_qa")
+            if _mqa_sum:
+                _mqa_diff = _mqa_sum.get("diff") or {}
+                print(f"  - [휴대폰 전/후 사진] 차이 {_mqa_diff.get('diff_score', '-')}/100 · "
+                      f"바뀐 픽셀 {_mqa_diff.get('changed_pct', '-')}% · 결함 {_mqa_sum.get('defect_count', 0)}건"
+                      f"(새 {','.join(_mqa_sum.get('blockers') or []) or '없음'} / 기존 {','.join(_mqa_sum.get('ongoing_defects') or []) or '없음'}) · "
+                      f"사진 {_mqa_sum.get('side_by_side') or '-'}")
             if rep.get("boundary_lint") and not rep["boundary_lint"]["ok"]:
                 print(f"  - [역링크차단] 위반 {rep['boundary_lint']['violations']}건: {rep['boundary_lint']['hits'][:3]}")
             if rep.get("life_modules") and not rep["life_modules"]["ok"]:

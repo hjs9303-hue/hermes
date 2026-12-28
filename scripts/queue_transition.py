@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """270 단일 관문(외부 스크립트용): 이동+즉시 미러. 직접 mv 금지, 이걸 경유."""
-import shutil, sys
+import os, shutil, sys
 from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".hermes/scripts"))
 import queue_db
@@ -47,4 +47,20 @@ def move_and_mirror(src, dst):
         rel = _rel(src)
         if rel:
             queue_db.remove(rel)
+    # 261228-QB-RELEASE-CLOSE(슬롯2): 외부 스크립트 회수도 대기/보조로 옮긴 뒤 표시 즉시 갱신
+    try:
+        if str(os.environ.get("QB_RELEASE_REFRESH_V1", "1")).strip().lower() not in ("0", "false", "off", "no"):
+            _dp = Path(dst)
+            _wl = None
+            for _i, _seg in enumerate(_dp.parts):
+                if _seg in ("대기", "보조") and _i > 0:
+                    _wl = Path(*_dp.parts[:_i])
+                    break
+            if _wl is not None:
+                import queue_board as _qb_rd
+                _rdfn = getattr(_qb_rd, "refresh_wait_display", None)
+                if callable(_rdfn):
+                    _rdfn(_wl, _dp)
+    except Exception:
+        pass
     return dst

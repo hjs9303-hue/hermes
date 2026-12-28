@@ -28,6 +28,11 @@ PER_JOB_TIMEOUT = {
     "pg-dump-personalos": 1800,
     "nas-mirror-weekly": 900,
     "study-music-weekly": 900,
+    # 261228 슬롯4: qa_score 그룹(22:55)은 'daily'가 아니라 기본 60초가 적용됐는데,
+    #   daily-attendance 는 12곳을 Playwright 로 순차 순회하는 작업(12-22 기록 50s · 12-28 실측 148s)
+    #   이라 2026-12-27 22:56 rc=124(timeout_60s) 로 잘렸다. 여유 있게 300초로 올린다.
+    #   롤백: HUB27_ATT_TIMEOUT_V1=0 → 예전 60초.
+    "daily-attendance": 300,
 }
 
 GROUPS = {
@@ -58,6 +63,37 @@ GROUPS = {
         "daily-scorecard", "nightly-3line-score", "daily-attendance",
     ],
 }
+# 261228 TIMER_HUB27_WATCH_CLEAN: watch 그룹의 은퇴 항목(wire-check·backflow-check)이 매 회차
+#   없는 스크립트를 불러 실패하던 것을 건너뛴다. timer_config.yaml 에서 state=retired 로 선언된
+#   타이머는 자동 제외하고(삭제 0), 설정을 못 읽어도 아래 정적 목록으로 폴백한다.
+#   롤백(1초): TIMER_HUB27_WATCH_CLEAN_V1=0 → 예전처럼 watch 항목을 그대로 호출.
+RETIRED_WATCH_FALLBACK = ("wire-check", "backflow-check")
+
+
+def _watch_clean_on() -> bool:
+    return os.getenv("TIMER_HUB27_WATCH_CLEAN_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _retired_timer_names() -> set[str]:
+    """timer_config.yaml(items[].state == retired) → 확장자 뗀 timer 이름 집합."""
+    try:
+        cfg = json.loads((Path.home() / ".hermes/timer_config.yaml").read_text(encoding="utf-8"))
+        out = set()
+        for it in cfg.get("items", []):
+            if isinstance(it, dict) and str(it.get("state", "")).strip().lower() == "retired":
+                tid = str(it.get("timer") or it.get("id") or "").strip()
+                if tid.endswith(".timer"):
+                    tid = tid[:-6]
+                if tid:
+                    out.add(tid)
+        return out
+    except Exception:
+        return set()
+
+
+def _clean_watch_names(names: list[str]) -> list[str]:
+    retired = _retired_timer_names() | set(RETIRED_WATCH_FALLBACK)
+    return [n for n in names if n not in retired]
 
 
 def parse_argv(exec_start: str) -> list[str]:
@@ -81,6 +117,11 @@ def run_group(group: str, dry_run: bool = False) -> int:
     if os.getenv("TIMER_HUB_27_V1", "1") == "0":
         return 0
     names = GROUPS.get(group, [])
+    retired_skipped: list[str] = []
+    if group == "watch" and _watch_clean_on():
+        _raw_names = list(names)
+        names = _clean_watch_names(_raw_names)
+        retired_skipped = [n for n in _raw_names if n not in names]
     if not names:
         print(f"UNKNOWN_GROUP: {group}")
         return 1
@@ -107,7 +148,10 @@ def run_group(group: str, dry_run: bool = False) -> int:
             try:
                 sys.path.insert(0, str(Path.home() / ".hermes/shared/lib"))
                 from slim_gates import run_hub_job
-                t_lim = PER_JOB_TIMEOUT.get(name, 90 if "p15m" in group else (180 if "daily" in group else 60))
+                _default_lim = 90 if "p15m" in group else (180 if "daily" in group else 60)
+                t_lim = PER_JOB_TIMEOUT.get(name, _default_lim)
+                if name == "daily-attendance" and os.getenv("HUB27_ATT_TIMEOUT_V1", "1").strip() == "0":
+                    t_lim = _default_lim  # 롤백: 예전 60초
                 _bak = json.loads(BAK_JSON.read_text(encoding="utf-8"))
                 job_cwd = (_bak.get("units",{}).get(name,{}).get("service",{}).get("WorkingDirectory") or "").lstrip("!") or str(Path.home()/".hermes")
                 rc, tail = run_hub_job(name, argv, timeout_s=t_lim, cwd=job_cwd)
@@ -125,6 +169,8 @@ def run_group(group: str, dry_run: bool = False) -> int:
                 "elapsed_ms": int((time.monotonic() - t0) * 1000),
                 "results": results,
             }
+            if retired_skipped:
+                rcpt["retired_skipped"] = retired_skipped
             (RCPT_DIR / f"hub_{group}.json").write_text(json.dumps(rcpt, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"HUB_{group}: rc={worst} items={len(results)}")
         return worst

@@ -19,8 +19,11 @@ def check(root):
     # HOLD_REENTRY_NOT_READY_V1: 12-25 다른 큐 검사기 7종과 같이 not_ready_reason 도 차단 사유로 인정. 0이면 기존 동작 그대로.
     _not_ready_v1 = os.getenv('HOLD_REENTRY_NOT_READY_V1', '1') != '0'
     # 2026-12-24 구조개선1: 아카이브 보관함(_*, archive, 아카이브*)은 재유입이 아니다
+    # 261228 SLOT3 4칸 단순화: 보류/선행대기/(hold_kind: dep_wait) 는 선행 미완료 주차장 — 재유입이 아니다(롤백: HOLD_REENTRY_ALLOW_DEP_WAIT_V1=0)
+    _allow_depw = os.getenv('HOLD_REENTRY_ALLOW_DEP_WAIT_V1', '1') != '0'
     hold=[x for x in glob.glob(os.path.join(root,'보류','**','*.md'), recursive=True)
           if not any(seg.startswith('_') or seg in ('archive',) or seg.startswith('아카이브')
+                     or (_allow_depw and seg == '선행대기')
                      for seg in os.path.relpath(x, os.path.join(root,'보류')).split(os.sep)[:-1])]
     bad_status=[]; no_reason=[]; ready_true_blocked=0; blocked=0; ready=0
     for p in glob.glob(os.path.join(root,'대기','*.md')):

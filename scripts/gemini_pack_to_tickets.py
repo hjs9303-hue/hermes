@@ -19,6 +19,24 @@
 - 처리한 JSON 은 총괄_함/반영완료/ 로 이동
 - .env·인우/ 경로는 읽지도 쓰지도 않는다.
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse
 import difflib
 import json
@@ -238,7 +256,7 @@ def write_proposal(pack_name, item):
     if p.exists():
         return None
     body = "# %s\n\n%s\n" % (item.get("title") or "(제목 없음)", build_body(pack_name, item))
-    p.write_text(body, encoding="utf-8")
+    _atomic_write_text(p, body)
     return p
 
 
@@ -327,7 +345,7 @@ def repair_scan():
             body += code_excerpt(item)
             body += error_log_tail()
             body += ["", "## 요청", "- 같은 실패가 다시 나지 않도록 원인 1개와 고칠 곳 1곳을 지정해 주세요."]
-            out.write_text("\n".join(body) + "\n", encoding="utf-8")
+            _atomic_write_text(out, "\n".join(body) + "\n")
             made += 1
             print("  [ASK_REPAIR] %s ← %s (%d회)" % (out.name, p.name, cnt))
     print("ASK_REPAIR 생성 %d건 → %s" % (made, OUTBOX))
@@ -368,7 +386,7 @@ def weekly_xray():
         lines.append("- (없음)")
     lines += error_log_tail(15)
     lines += ["", "## 요청", "- 위 병목 중 이번 주에 줄일 것 3개와 방법을 설계해 주세요."]
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(out, "\n".join(lines) + "\n")
     print("X-ray 갱신: %s (병목 %d project · 큰 파일 %d개)" % (out, len(counts), len(big)))
 
 
@@ -401,7 +419,7 @@ def track_rate():
     data = {"updated_at": datetime.now().isoformat(timespec="seconds"),
             "pack_tickets": total, "done": done, "done_after_rework": rework,
             "first_pass_rate_pct": round(rate, 1)}
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
     print("적중률: " + json.dumps(data, ensure_ascii=False))
 
 
@@ -424,10 +442,10 @@ def design_rooms():
                     "## 정본 파일", ""] + ["- `%s`" % f for f in files] + [
                     "", "## 이 앱의 경계", "- 다른 앱 파일은 이 문서에 넣지 않는다.",
                     "- 개인정보·PIN·시크릿 본문 금지.", ""]
-            doc.write_text("\n".join(body), encoding="utf-8")
+            _atomic_write_text(doc, "\n".join(body))
         lines.append("- **%s** → `%s`" % (app, doc.name))
     out = OUTBOX / "앱별_설계방_색인.md"
-    out.write_text("\n".join(lines), encoding="utf-8")
+    _atomic_write_text(out, "\n".join(lines))
     print("앱별 설계방 %d개 · 색인 → %s" % (len(APPS), out))
     return 0
 

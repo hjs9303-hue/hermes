@@ -56,6 +56,9 @@ def _scalar(v):
 
 
 def build():
+    if os.getenv("SHIFT_DB_STRICT_PRESERVE_V1", "1") == "0":
+        print("HOLD: rebuild disabled; previous database preserved")
+        return -1
     t0 = time.time()
     dia, err = _load_json(DIA)
     if err:
@@ -77,6 +80,10 @@ def build():
     _npat = sum(_pat.values())
     if not _ndia or not _pat["gwangan"] or not _pat["hopo"]:
         print("FAIL 다이아·교번 원본이 비어 있어요(dia=%d gwangan=%d hopo=%d) (기존 DB 그대로 둠)" % (_ndia, _pat["gwangan"], _pat["hopo"]))
+        return -1
+    # Pinned source contract (gwangan 120, hopo 126): owner must validate current official pattern.
+    if _pat != {"gwangan": 120, "hopo": 126}:
+        print("HOLD: pattern length mismatch; previous database preserved")
         return -1
     # 261220-2143: 1과 01처럼 정규화하면 겹치는 다이아 번호는 쓰기 전에 막아 기존 DB를 지킨다
     _seen = set()
@@ -104,7 +111,8 @@ def build():
             _old_pat = dict(_old.execute("SELECT office, COUNT(*) FROM pattern GROUP BY office").fetchall())
             _old.close()
         except sqlite3.Error:
-            _old_dia, _old_pat = 0, {}
+            print("HOLD: old dia/pattern read failed; previous database preserved")
+            return -1
         if (_old_dia and _ndia * 2 < _old_dia) or any(_old_pat.get(o) and _pat[o] * 2 < _old_pat[o] for o in _pat):
             print("FAIL 원본 건수가 기존 DB의 절반 미만이에요(dia %d->%d, gwangan %d->%d, hopo %d->%d) (기존 DB 그대로 둠)" % (_old_dia, _ndia, _old_pat.get("gwangan", 0), _pat["gwangan"], _old_pat.get("hopo", 0), _pat["hopo"]))
             return -1
@@ -120,7 +128,8 @@ def build():
             _old_extra = {tb: _old.execute("SELECT COUNT(*) FROM " + tb).fetchone()[0] for tb in _new_extra}
             _old.close()
         except sqlite3.Error:
-            _old_extra = {}
+            print("HOLD: old extra metadata read failed; previous database preserved")
+            return -1
         _lost = [tb for tb, n in _new_extra.items() if _old_extra.get(tb) and n * 2 < _old_extra[tb]]
         if _lost:
             print("FAIL 부분 원본이라 기존 DB를 지켰어요(%s)" % ", ".join("%s %d->%d" % (tb, _old_extra[tb], _new_extra[tb]) for tb in _lost))
@@ -134,12 +143,18 @@ def build():
                 _users_old = _uc.execute(
                     "SELECT emp, name, office, jo, pat_offset, kind, num, pat_set, updated FROM users").fetchall()
             except sqlite3.Error:
-                _users_old = []
+                _uc.close()
+                print("HOLD: old user records unreadable; previous database preserved")
+                return -1
             _uc.close()
         except sqlite3.Error:
-            _users_old = []
+            print("HOLD: old user records unreadable; previous database preserved")
+            return -1
     # 261227-STRUCTB: 재빌드가 개인 근무 변경(user_ov) 표를 버리지 않게 기존 DB 에서 먼저 읽어 둔다
     _keep_user_ov = os.getenv("SHIFT_DB_KEEP_USER_OV_1227", "1") != "0"
+    if not _keep_user_ov and os.path.exists(DB):
+        print("HOLD: override preservation disabled; previous database preserved")
+        return -1
     _user_ov_old = []
     if _keep_user_ov and os.path.exists(DB):
         try:
@@ -148,10 +163,13 @@ def build():
                 _user_ov_old = _ovc.execute(
                     "SELECT emp, ymd, val, updated_at FROM user_ov").fetchall()
             except sqlite3.Error:
-                _user_ov_old = []
+                _ovc.close()
+                print("HOLD: old overrides unreadable; previous database preserved")
+                return -1
             _ovc.close()
         except sqlite3.Error:
-            _user_ov_old = []
+            print("HOLD: old overrides unreadable; previous database preserved")
+            return -1
     con = sqlite3.connect(DB + ".tmp", timeout=15)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript("""

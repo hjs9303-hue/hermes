@@ -237,9 +237,13 @@ html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p
     seekEl = sk;
     sk.addEventListener("ds-seek-change", function(ev){
       var v = ev && ev.detail ? ev.detail.value : null;
-      if (v == null) return;
-      inp.value = v;
-      try{ inp.dispatchEvent(new Event("input", { bubbles: true })); }catch(e){}
+      var current = $("fSeek");
+      if (!current || seekEl !== sk || seekHost() !== row || !row.contains(current)) return;
+      if (typeof v !== "number" && !(typeof v === "string" && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*$/.test(v))) return;
+      var pct = Number(v);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) return;
+      current.value = pct;
+      try{ current.dispatchEvent(new Event("input", { bubbles: true })); }catch(e){}
     });
     syncSeekAtom(true);
   }
@@ -250,8 +254,7 @@ html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p
     var v = Math.max(0, Math.min(100, +inp.value || 0));
     var D = DS();
     if (D && D.setSeek && (force || Math.abs(v - lastPct) > 0.05)){
-      lastPct = v;
-      try{ D.setSeek(seekEl, v); }catch(e){}
+      try{ D.setSeek(seekEl, v); lastPct = v; }catch(e){}
     }
     if (dur){
       var sec = parseTime(dur.textContent || "");

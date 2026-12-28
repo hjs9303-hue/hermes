@@ -1,4 +1,22 @@
 from __future__ import annotations
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import sys as _qdb_sys
 if "/home/fred9303/.hermes/scripts" not in _qdb_sys.path:
     _qdb_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
@@ -447,6 +465,21 @@ def _invalidate_caches():
         pass
 
 
+def _wait_display_refresh(root, dst):
+    """261228-QB-RELEASE-CLOSE(슬롯2): 회수 직후 대기 티켓 표시 즉시 갱신(실패는 삼킴)."""
+    try:
+        if str(os.environ.get("QB_RELEASE_REFRESH_V1", "1")).strip().lower() in ("0", "false", "off", "no"):
+            return
+        fn = globals().get("refresh_wait_display")
+        if not callable(fn):
+            import queue_board as _qb_rd
+            fn = getattr(_qb_rd, "refresh_wait_display", None)
+        if callable(fn):
+            fn(root, dst)
+    except Exception:
+        pass
+
+
 def reap_stale(root, ttl_sec=None):
     if ttl_sec is None: ttl_sec = REAP_TTL_SEC
     now = time.time()
@@ -489,6 +522,7 @@ def reap_stale(root, ttl_sec=None):
                     upd["owner"] = "any"
                 write_fm(p, meta, body, upd)
                 os.rename(p, dst)
+                _wait_display_refresh(root, dst)
                 try:
                     append_log(dst, f"queue_board: manual_only({_mo_who}) 오배정 즉시 대기/ 방류")
                 except Exception:
@@ -534,6 +568,19 @@ def reap_stale(root, ttl_sec=None):
                 if _recent_claim and not (_dead is True and (now - last_act) >= _RECLAIM_LEGACY_FLOOR):
                     continue
                 _state, _expires, _asked_pre = reclaim_decision(dict(meta, _body=body), last_act, eff_ttl, now, _dead is True)
+            # 261228-81: claimed_by 와 leased_by 가 어긋난 채 임대가 실제로 만료된 티켓은
+            # 점유자 심박이 다른 티켓의 working 이어도 alive 로 남기지 않는다(만료 임대 교착 해소).
+            _mismatch_expired = False
+            if os.environ.get("QUEUE_MISMATCH_LEASE_RECLAIM_V1", "1").strip() != "0":
+                _leaser_m = str(meta.get("leased_by") or "").strip()
+                _claimer_m = str(meta.get("claimed_by") or "").strip()
+                _lease_ts_m = _iso_ts(meta.get("lease_until"))
+                _mismatch_expired = bool(_leaser_m and _claimer_m
+                                         and _leaser_m.lower() != _claimer_m.lower()
+                                         and _lease_ts_m and now > _lease_ts_m)
+            if _mismatch_expired and _state == "alive":
+                _state = "ask"
+                _asked_pre = _iso_ts(meta.get("reclaim_asked_at"))
             _stale = _state in ("ask", "wait", "reclaim")
             # 261222-108 N4: 고정값 대신 claimed_at 경과분을 실제로 센다(없으면 마지막 기록 기준).
             if os.environ.get("QUEUE_ROLLBACK_108", "") == "1":
@@ -582,7 +629,7 @@ def reap_stale(root, ttl_sec=None):
                 # 261213-43 후속: 선행 일이 막혀 있어 아무것도 못 하는 티켓(blocked_reason 있음)은
                 # 일꾼의 무응답이 아니다. 반납 횟수를 올리지 않아 3회 격리로 흘러가지 않게 한다.
                 _blocked = str(meta.get("blocked_reason") or "").strip()
-                nth = int(meta.get("return_count") or 0) + (0 if _blocked else 1)
+                nth = int(meta.get("return_count") or 0) + (0 if (_blocked or _mismatch_expired) else 1)
                 _quiet_min = max(0, int((now - last_act) // 60))
                 _return_evidence = {}
                 if _evidence_v1:
@@ -621,6 +668,7 @@ def reap_stale(root, ttl_sec=None):
                         upd["lease_until"] = ""
                     write_fm(p, meta, body, upd)
                     os.rename(p, dst)
+                    _wait_display_refresh(root, dst)
                     if not _evidence_v1 or _matching_state:
                         _agent_state_idle(prev, "held")
                     try:
@@ -653,10 +701,20 @@ def reap_stale(root, ttl_sec=None):
                         upd["owner"] = "any"   # 2회 반납 또는 죽은 PID: 같은 사람에게 다시 주지 않는다
                     if _evidence_v1:
                         upd.update(_return_evidence)
+                    if _mismatch_expired:
+                        upd["leased_by"] = ""
+                        upd["lease_token"] = ""
+                        upd["reclaim_evidence_kind"] = "lease_expired_owner_mismatch"
                     write_fm(p, meta, body, upd)
                     os.rename(p, dst)
+                    _wait_display_refresh(root, dst)
                     if not _evidence_v1 or _matching_state:
                         _agent_state_idle(prev, "reaped")
+                    if _mismatch_expired:
+                        try:
+                            append_log(dst, f"queue_board: 임대 만료 정리 — leased_by={meta.get('leased_by') or '?'} != claimed_by={prev or '?'} (lease_until {meta.get('lease_until') or '?'} 만료) -> 대기 복귀, 임대토큰 비움")
+                        except Exception:
+                            pass
                     try:
                         append_log(dst, ((f"queue_board: {prev or '?'} 일꾼이 {_mins}분 조용(죽은 것으로 판단) → 즉시 회수({nth}회)" if _dead is True else f"queue_board: {prev or '?'} 진행 기록 {_mins}분 없음 → 대기로 반납({nth}회)")
                                         if not _blocked else
@@ -1098,6 +1156,15 @@ def _status_based_approval(meta, root, who=None, gate=None):
     # 2. 파일 잠금 없음 — 표기 차이(경로/맨이름)도 같은 파일로 본다.
     my_files = _ticket_files(meta)
     if my_files:
+        # 261228 CODEPACK5YR1_BUSY_CACHE_V1: 승인 판정마다 진행중 전체를 다시 파싱하지 않고
+        # file_gate_is_stale와 같은 _gq_busy_files 10초 캐시를 재사용한다(같은 판정 규칙).
+        # 롤백: CODEPACK5YR1_BUSY_CACHE_V1=0 -> 아래 옛 전수 스캔 그대로.
+        if os.environ.get("CODEPACK5YR1_BUSY_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+            busy = _gq_busy_files(root)
+            if busy and _files_clash(my_files, busy):
+                return False, f"파일 잠금 중: {', '.join(my_files[:3])}"
+            my_files = []  # 아래 옛 스캔 건너뜀 표시
+    if my_files:
         busy = set()
         for active in (root / "진행중").rglob("*.md"):
             try:
@@ -1184,6 +1251,7 @@ def _periodic_lock_resume_release(root, max_age_hours=24, do_release=False, do_w
             try:
                 write_fm(p, meta, "", upd)
                 os.rename(p, dst)
+                _wait_display_refresh(root, dst)
                 append_log(dst, f"queue_board: {prev or '?'} 3시간 무진행 → 주기적 잠금 해제로 대기 반납({nth}회)")
                 post_event({"source": "queue_board", "to": "pickle",
                             "task": f"[{tid}] 3시간 무진행 — 잠금 해제/대기 반납",
@@ -1263,8 +1331,7 @@ def _reclaim_ask_dedupe_allow(ticket_key, now_ts=None, grace_sec=None, state_pat
     data = {k: v for k, v in data.items() if now_ts - float(v or 0) < 86400}
     data[str(ticket_key)] = now_ts
     tmp = sp + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as _f:
-        _dj.dump(data, _f, ensure_ascii=False)
+    _atomic_write_text(tmp, _dj.dumps(data, ensure_ascii=False))
     os.replace(tmp, sp)
     return True
 
@@ -1330,7 +1397,7 @@ def isolate_duplicate_ticket(src_path, dup_dir, rep_id="", reason="", root=None)
     if reason:
         note += f" ({reason})"
     txt = txt.rstrip() + note + "\n"
-    dst.write_text(txt, encoding="utf-8")
+    _atomic_write_text(dst, txt)
     src.unlink()
     relinked = []
     if root is not None and src_id and rep_clean not in ("", "없음") and rep_clean != src_id:
@@ -1416,7 +1483,7 @@ def relink_children_from_duplicate(root, target_dup_id=None, override_rep=None):
             new_val = ",".join(new_deps)
             new_txt = _sl06_set_fm(txt, "depends_on", f'"{new_val}"')
             new_txt = new_txt.rstrip() + f"\n- {ts} (SL06 재발방지): 중복정리 선행 자동 교체 ({', '.join(notes)})\n"
-            p.write_text(new_txt, encoding="utf-8")
+            _atomic_write_text(p, new_txt)
             relinked.append(f"{p.name}({','.join(notes)})")
 
     return {"relinked": relinked, "no_rep": no_rep}
@@ -1504,7 +1571,7 @@ def refresh_app_project_counts(root=None, app_root=None):
             nxt = re.sub(r"(?ms)^## 티켓 목록\s*\n.*", block, nxt, count=1)
 
         if nxt != orig:
-            fp.write_text(nxt, encoding="utf-8")
+            _atomic_write_text(fp, nxt)
             updated.append(f"{app}:{tot}")
 
     # 00_입구.md 의 티켓 숫자도 함께 동기화
@@ -1519,7 +1586,7 @@ def refresh_app_project_counts(root=None, app_root=None):
                 e_nxt,
             )
         if e_nxt != e_orig:
-            entry.write_text(e_nxt, encoding="utf-8")
+            _atomic_write_text(entry, e_nxt)
             updated.append("00_입구.md")
 
     return {"updated": updated, "totals": totals}

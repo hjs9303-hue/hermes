@@ -37,6 +37,10 @@ SKILLS_ROOT = os.path.expanduser(os.environ.get('SKILL_ROUTER_SKILLS_ROOT') or '
 SKILL_MAP = os.environ.get('SKILL_MAP_PATH') or os.path.join(SKILLS_ROOT, 'skill_map.json')
 MAX_SKILLS = 3
 MAX_MATCH = 2
+TOP25_V1 = os.environ.get('SKILL_ROUTER_TOP25_V1', '1') != '0'
+# 261228 SKILL_ROUTER_HASH_FIX_V1(=0 1초 롤백): 빈 tag/id가 '#' 한 글자로 매칭되거나
+# #alphabet이 #alpha 를 고르던 오매칭(+50점) 수리 — 비어있지 않은 정확한 태그 경계만 매칭.
+SKILL_ROUTER_HASH_FIX_V1 = os.environ.get('SKILL_ROUTER_HASH_FIX_V1', '1') != '0'
 LEDGER = os.environ.get('SKILL_ROUTING_LEDGER') or os.path.expanduser(
     '~/.hermes/runtime/state/skill_routing_ledger.jsonl')
 SKILL_WIRE4_V1 = os.environ.get('SKILL_WIRE4_V1', '1') != '0'
@@ -281,6 +285,20 @@ def _pillar_entries(d=None):
     return out
 
 
+
+def _elite_entries(d=None):
+    """261228 SKILL_ROUTER_TOP25_V1: 정예 Top 25 보강 스킬(기둥 대표 13 + 보강 12).
+    기본 ON · 1초 롤백: SKILL_ROUTER_TOP25_V1=0 → 보강 0(종전과 100% 동일)."""
+    if not TOP25_V1:
+        return []
+    d = d or _load_map() or {}
+    out = []
+    for p in (d.get('elite_skills') or []):
+        e = _entry_from_rel(p.get('path') or '', d, base=p)
+        if e:
+            out.append(e)
+    return out
+
 def _fallback_entries(d=None):
     d = d or _load_map() or {}
     out = []
@@ -327,14 +345,17 @@ def _skill_dict(e, score):
 
 
 def route(text):
-    """기본 라우팅: 13기둥 키워드 점수순 상위 3개(1~3개)."""
+    """기본 라우팅: 기둥(+정예 보강) 키워드 점수순 상위 3개(1~3개). ON 이면 상한=max_match."""
     d = _load_map()
-    entries = _pillar_entries(d)
+    entries = _pillar_entries(d) + _elite_entries(d)
     if not entries:
         return {'query': (text or '')[:200], 'count': 0, 'limit': MAX_SKILLS, 'capped': False,
                 'matched': 0, 'skills': [], 'note': NOTE, 'error': 'skill_map_missing_or_empty'}
     scored = _score_text(text, entries)
-    hits = scored[:MAX_SKILLS]
+    cap = int(d.get('max_route') or MAX_SKILLS)
+    if TOP25_V1:
+        cap = min(cap, int(d.get('max_match') or MAX_MATCH))
+    hits = scored[:cap]
     if not hits:
         fb = _fallback_entries(d)[:1]
         skills = [_skill_dict(e, 0) for e in fb]
@@ -345,7 +366,7 @@ def route(text):
     return {
         'query': (text or '')[:200],
         'count': len(skills),
-        'limit': MAX_SKILLS,
+        'limit': cap,
         'capped': len(scored) > len(hits),
         'matched': matched,
         'skills': skills,
@@ -386,7 +407,7 @@ def match(text):
     if reason:
         return {'query': (text or '')[:200], 'blocked': True, 'blocked_reason': reason,
                 'count': 0, 'limit': MAX_MATCH, 'skills': [], 'fallback': False}
-    entries = _pillar_entries(d)
+    entries = _pillar_entries(d) + _elite_entries(d)
     text = text or ''
     low = text.lower()
     boost = _wire4_boost(text, entries)
@@ -397,7 +418,14 @@ def match(text):
             if k in text or (k.isascii() and k.lower() in low):
                 score += max(1, len(k))
         score += boost.get(e.get('pillar'), 0)
-        if ('#' + str(e.get('tag') or '')) in text or ('#' + str(e.get('id') or '')) in text:
+        if SKILL_ROUTER_HASH_FIX_V1:
+            labels = (e.get('tag'), e.get('id'))
+            _hash_hit = any(isinstance(label, str) and label.strip() and
+                            re.search(r'(?<![\w#])#' + re.escape(label.strip()) + r'(?![\w.-])', text)
+                            for label in labels)
+        else:
+            _hash_hit = ('#' + str(e.get('tag') or '')) in text or ('#' + str(e.get('id') or '')) in text
+        if _hash_hit:
             score += 50
         if score:
             scored.append((score, i, e))

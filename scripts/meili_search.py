@@ -5,14 +5,52 @@
   python3 ~/.hermes/scripts/meili_search.py "교번앱"
   python3 ~/.hermes/scripts/meili_search.py "무한매수" --index all --limit 5
   python3 ~/.hermes/scripts/meili_search.py "안정화" --index investigation
+  python3 ~/.hermes/scripts/meili_search.py "부산교통공사 채용" --web   # SearXNG 0토큰 웹검색 (261228-SEARXNG-WIRE)
+
+261228-SEARXNG-WIRE: 로컬 Meili 인덱스에 없는 바깥 세상은 searxng(:18142) 0토큰 검색으로 본다.
+  웹검색만 끄기(1초 롤백): MEILI_WEB_SEARCH_V1=0 · 실패/타임아웃이면 빈 hits 폴백.
 """
 import argparse
 import json
+import os
+import pathlib
 import sys
 import urllib.request
 
 MEILI_URL = "http://127.0.0.1:7700"
 ALL_INDEXES = ("tickets", "nas_docs", "investigation", "invest_library", "app_content")
+SEARX_CLI = pathlib.Path(os.environ.get("HERMES_HOME", str(pathlib.Path.home() / ".hermes"))) / "services" / "searxng" / "search.py"
+_SEARX_MOD = None
+
+
+def _searx_client():
+    """SearXNG 로컬 검색 헬퍼(~/.hermes/services/searxng/search.py) 지연 로드."""
+    global _SEARX_MOD
+    if _SEARX_MOD is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("meili_searx_client", SEARX_CLI)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SEARX_MOD = mod
+    return _SEARX_MOD
+
+
+def web_search(query: str, limit: int = 5) -> dict:
+    """SearXNG(:18142) 0토큰 웹검색 → {"hits":[...], "source":"searxng", "ok":bool} (실패 시 빈 hits)."""
+    q = (query or "").strip()
+    if not q or os.getenv("MEILI_WEB_SEARCH_V1", "1").strip().lower() in {"0", "false", "off", "no"}:
+        return {"hits": [], "query": q, "source": "searxng", "ok": False, "reason": "disabled_or_empty"}
+    if not SEARX_CLI.exists():
+        return {"hits": [], "query": q, "source": "searxng", "ok": False, "reason": "searx_helper_missing"}
+    try:
+        mod = _searx_client()
+        rows = mod.search_safe(q, limit=max(1, int(limit)))
+    except Exception as exc:  # noqa: BLE001
+        return {"hits": [], "query": q, "source": "searxng", "ok": False, "error": str(exc)[:120]}
+    hits = [{"title": str(r.get("title") or ""), "url": str(r.get("url") or ""),
+             "snippet": str(r.get("content") or "")[:200], "engine": str(r.get("engine") or ""),
+             "source": "searxng"} for r in (rows or []) if isinstance(r, dict) and r.get("url")]
+    return {"hits": hits[:max(1, int(limit))], "query": q, "source": "searxng", "ok": bool(hits)}
 
 
 def _headers() -> dict:
@@ -81,9 +119,10 @@ def main() -> None:
     ap.add_argument("query", nargs="*", help="검색어")
     ap.add_argument("--index", default="tickets", choices=(*ALL_INDEXES, "all"))
     ap.add_argument("--limit", type=int, default=5)
+    ap.add_argument("--web", action="store_true", help="로컬 Meili 대신 SearXNG 0토큰 웹검색(MEILI_WEB_SEARCH_V1=0 롤백)")
     args = ap.parse_args()
     q = " ".join(args.query).strip() or "티켓"
-    res = search(q, limit=args.limit, index=args.index)
+    res = web_search(q, limit=args.limit) if args.web else search(q, limit=args.limit, index=args.index)
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 

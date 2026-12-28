@@ -3,6 +3,24 @@
 """투자 일간 가격 새로고침 + prices.db(ohlc) 동시 갱신 (PRICES_DB_SYNC_V1=0 시 DB 갱신 OFF).
 실패 방어: 성공 0건이면 옛 파일을 건드리지 않고 종료 1.
 일부 실패면 실패 종목의 옛 가격을 보존해 병합하고 종료 1로 알린다."""
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse
 import datetime
 import json
@@ -240,7 +258,7 @@ def refresh_4pillar_and_shadow_grade():
                 "missing": [],
                 "items": items,
             }
-            sc_p.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            _atomic_write_text(sc_p, json.dumps(doc, ensure_ascii=False, indent=2))
 
     _append_invest_shadow_daily()
     if os.getenv("SHADOW_GRADE_V1", "1") != "0":
@@ -250,7 +268,7 @@ def refresh_4pillar_and_shadow_grade():
             lines = sum(1 for ln in log_p.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip())
         grade["log_lines"] = lines
         sum_p.parent.mkdir(parents=True, exist_ok=True)
-        sum_p.write_text(json.dumps(grade, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_text(sum_p, json.dumps(grade, ensure_ascii=False, indent=2))
         return grade
     return {"enabled": False}
 
@@ -287,7 +305,7 @@ def main(fetch_fn=fetch, path=None):
         print(json.dumps({"ok": False, "error": "전부 실패, 옛 파일 보존", "errors": errors}, ensure_ascii=False), file=sys.stderr)
         return 1
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"updated": datetime.datetime.now().isoformat(), "prices": out, "errors": errors}, ensure_ascii=False, indent=1), encoding="utf-8")
+    _atomic_write_text(p, json.dumps({"updated": datetime.datetime.now().isoformat(), "prices": out, "errors": errors}, ensure_ascii=False, indent=1))
     if path is None:
         try:
             refresh_4pillar_and_shadow_grade()
@@ -348,7 +366,7 @@ def refresh_coin_signals_ccxt():
             rsi = (_qzm.round_half_up(100.0 - (100.0 / (1.0 + avg_g/avg_l)), 1) if _qzm is not None else round(100.0 - (100.0 / (1.0 + avg_g/avg_l)), 1))
             pct24 = (_qzm.round_half_up(t.get('percentage') or 0, 2) if _qzm is not None else round(t.get('percentage') or 0, 2))
             coins.append({'symbol': sym, 'last': t['last'], 'pct_24h': pct24, 'rsi14': rsi})
-        pathlib.Path('/home/fred9303/.hermes/state/coin_signals.json').write_text(json.dumps({'coins': coins}, ensure_ascii=False, indent=2), encoding='utf-8')
+        _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/coin_signals.json'), json.dumps({'coins': coins}, ensure_ascii=False, indent=2))
         return len(coins)
     except Exception as exc:
         print("CCXT_WARN", str(exc)[:160], file=sys.stderr)
@@ -368,7 +386,7 @@ def compute_fast_stats_polars():
             return False
         df = pl.DataFrame(coins)
         summary = {'count': df.height, 'avg_rsi': (_qzm.round_half_up(float(df['rsi14'].mean()), 1) if _qzm is not None else round(float(df['rsi14'].mean()), 1))}
-        pathlib.Path('/home/fred9303/.hermes/state/polars_stats.json').write_text(json.dumps(summary, ensure_ascii=False), encoding='utf-8')
+        _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/polars_stats.json'), json.dumps(summary, ensure_ascii=False))
         return True
     except Exception as exc:
         print("POLARS_WARN", str(exc)[:160], file=sys.stderr)

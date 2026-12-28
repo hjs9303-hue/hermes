@@ -5,7 +5,7 @@ status="대기", ready="false", blocked_reason 유지(없으면 hold_reason/사�
 2026-12-25 면역(ERR-20261224-06): 대기 같은 이름 충돌 시 보류 사본을 방치하지 않고
 보류_중복정리로 격리한다(방치하면 zero_hold_reentry_check 재유입 1건으로 영구 잡힌다).
 """
-import argparse, collections, datetime, json, pathlib, re, shutil, sys
+import argparse, collections, datetime, json, os, pathlib, re, shutil, sys
 
 DEFAULT_ROOT = pathlib.Path.home() / ".hermes/local_queue/백로그_큐"
 ROOT = DEFAULT_ROOT
@@ -50,11 +50,16 @@ def main():
     files=sorted(HOLD.glob('*.md'))
     for _sub in ("선행대기","입구우회","반복반납_격리"):  # 2026-12-24 구조개선1: 하위폴더 잔여까지(반복반납_격리 포함: 두상태 정책)
         if (HOLD/_sub).is_dir(): files+=sorted((HOLD/_sub).glob('*.md'))
-    cats=collections.Counter(); moved=[]; skipped=[]; collided=[]
+    cats=collections.Counter(); moved=[]; skipped=[]; collided=[]; dep_wait_kept=[]
     bak=ROOT/'_티켓백업'/('2state_'+now.strftime('%Y%m%d_%H%M%S'))
     dup_dir=ROOT/'보류_중복정리'
     for p in files:
         t=p.read_text(encoding='utf-8',errors='ignore'); d=fm(t); cat=category(d,now); cats[cat]+=1
+        # 261228 SLOT3 4칸 단순화: 선행대기 주차(hold_kind: dep_wait)는 선행이 완료(rc=0)될 때까지 보류/선행대기/ 에 둔다.
+        #   (두상태전환 B갈래가 매번 대기로 끌어내려 4칸이 무너지던 것 차단 · 롤백: HOLD_DRAIN_SKIP_DEP_WAIT_V1=0)
+        if str(d.get('hold_kind') or '').strip() == 'dep_wait' and os.getenv('HOLD_DRAIN_SKIP_DEP_WAIT_V1', '1') != '0':
+            dep_wait_kept.append({'id': d.get('id',''), 'file': p.name})
+            continue
         dst=WAIT/p.name
         if dst.exists():
             # 2026-12-25: 대기 정본과 같은 이름 충돌 → 보류 사본을 제자리에 두면
@@ -91,5 +96,6 @@ def main():
         moved.append({'id':d.get('id',''),'cat':cat,'file':p.name})
     print(json.dumps({'dry_run':not a.apply,'total':len(files),'moved':len(moved),
       'skipped_collision':skipped,'archived_collision':collided,'categories':dict(cats),
+      'dep_wait_kept':len(dep_wait_kept),'dep_wait_kept_ids':[x.get('id') for x in dep_wait_kept[:40]],
       'backup':str(bak) if a.apply else ''},ensure_ascii=False))
 if __name__=='__main__': main()

@@ -52,9 +52,446 @@ _OPS8_WAIT_OLD_MIN = 120
 _OPS8_DOING_OLD_MIN = 30
 _OPS8_DONE_WINDOW_SEC = 86400
 
+# ---------- 261228 EFFECT_SCORECARD_V1 ③: 하루 1장 효과 성적표(throughput_delta) ----------
+# 롤백: EFFECT_SCORECARD_V1=0 → 이 섹션 계산·기록·상황판 한 줄을 모두 건너뛴다(옛 출력과 동일).
+_ESC_DB = STATE / "queue.db"
+_ESC_HISTORY = STATE / "before_after_history.json"
+_ESC_HEALTH = STATE / "daily_3line_health.json"
+_ESC_BRIEF = STATE / "drive_bundle" / "N100_DAILY_BRIEF.md"
+_ESC_WINDOW = 86400
+
+
+def _esc_on() -> bool:
+    return os.environ.get("EFFECT_SCORECARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+# ---------- 261228 CODEX_FREE_7D_TRACK_V1 (#120): 코덱스 없이 7일 자립 합격표 ----------
+# 롤백: CODEX_FREE_7D_TRACK_V1=0 → 계산·기록·상황판 한 줄을 모두 건너뛴다(옛 출력과 동일).
+#   5분 크론(drive_box_0token_sync.sh)이 부르는 이 스냅샷을 타고 '오늘' 칸을 갱신해
+#   state/codex_free_7d_scorecard.json 에 날짜별 1칸씩 보존한다(새 데몬·타이머 0).
+#   칸 = 날짜 · 무료 완료 건수(completed_by=muse*/keyring*/hermes*) · 무료 실행 실패 건수 ·
+#        실패 0건 여부 · 합격 여부(완료>=1 그리고 실패==0) · D-day(2027-01-26 Codex 만료까지).
+_CF7_SCORECARD = STATE / "codex_free_7d_scorecard.json"
+_CF7_RUNS = STATE / "work_core_runs"
+_CF7_DONE_ROOT = QBASE / "완료"
+_CF7_DEADLINE = datetime.date(2027, 1, 26)   # Codex 만료(자립 목표일)
+_CF7_GOAL_DAYS = 7
+_CF7_FREE_PREFIXES = ("muse", "keyring", "hermes")
+_CF7_KEEP_DAYS = 60
+
+
+def _cf7_on() -> bool:
+    return os.environ.get("CODEX_FREE_7D_TRACK_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
 
 def _ztpr_on() -> bool:
     return os.environ.get("ZERO_TOKEN_POLL_REPLACE_V1", "1").strip() != "0"
+
+
+# ---------- 261228 BOSS_CARD_WIRE_V1: 퇴근길 3줄 결재 카드 (boss_card_3line.py) ----------
+# 롤백: BOSS_CARD_WIRE_V1=0 → 계산·상황판 맨 위 블록·스냅샷 키·슬림 필드를 모두 건너뛴다(옛 출력과 동일).
+_BOSS_CARD_SCRIPT = HOME / ".hermes" / "scripts" / "boss_card_3line.py"
+
+
+def _boss_card_on() -> bool:
+    return os.environ.get("BOSS_CARD_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _bc3_int(v) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def build_boss_card_3line(out: dict) -> dict:
+    """퇴근길 3줄 결재 카드(boss_card_3line.py 재사용) — 새 build_card API 우선, 옛 build_boss_card 호환."""
+    if not _boss_card_on():
+        return {}
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("boss_card_3line", str(_BOSS_CARD_SCRIPT))
+        if spec is None or spec.loader is None:
+            return {"ok": False, "error": "boss_card_script_missing", "lines": [], "text": ""}
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if hasattr(mod, "build_card") and hasattr(mod, "default_paths"):
+            # 11:30 갱신본: state/를 읽기 전용 직접 스캔하는 build_card(state_dir, queue_root)
+            if hasattr(mod, "flag_enabled") and not mod.flag_enabled():
+                return {"ok": False, "error": "flag_off_rollback", "lines": [], "text": ""}
+            state_dir, queue_root = mod.default_paths()
+            res = mod.build_card(state_dir, queue_root, enabled=True)
+        elif hasattr(mod, "build_boss_card"):
+            # 초기 설치본 호환: scorecard·queue_stats dict를 받는 build_boss_card
+            c7 = out.get("codex_free_7d") if isinstance(out.get("codex_free_7d"), dict) else {}
+            day = c7.get("day") if isinstance(c7.get("day"), dict) else {}
+            td = out.get("throughput_delta") if isinstance(out.get("throughput_delta"), dict) else {}
+            scorecard = {
+                "free_done_today": _bc3_int(day.get("free_done")),
+                "fail_today": _bc3_int(day.get("free_fail")),
+                "streak_days": _bc3_int(c7.get("streak_days")),
+                "done_24h": _bc3_int(td.get("done_24h")),
+            }
+            qr = out.get("queue_counts") if isinstance(out.get("queue_counts"), dict) else {}
+            qdata = qr.get("data") if isinstance(qr.get("data"), dict) else {}
+            res = mod.build_boss_card(scorecard, {"data": qdata})
+        else:
+            return {"ok": False, "error": "boss_card_api_missing", "lines": [], "text": ""}
+        if isinstance(res, dict) and res.get("ok") and isinstance(res.get("lines"), list) and len(res["lines"]) == 3:
+            return {
+                "ok": True,
+                "version": res.get("version", "1.0.0"),
+                "lines": res["lines"],
+                "text": res.get("text", "\n".join(res["lines"])),
+                "generated_at": out.get("generated_at"),
+            }
+        reason = res.get("reason") if isinstance(res, dict) else None
+        return {"ok": False, "error": reason or "boss_card_failed", "lines": [], "text": ""}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120], "lines": [], "text": ""}
+
+
+# ---------- 261228 NAS_RESCAN_V1: NAS 구조 재스캔·깨진 참조 → 5분 스냅샷에 얇게 연결 ----------
+# 출처: CODEPACK_NAS_RESCAN_PROPAGATE_20261228 (nas_rescan_diff_pack.py · 순수 stdlib 읽기 전용).
+# 기본 ON · 롤백: NAS_RESCAN_V1=0 → 섹션·상황판 줄·슬림 필드 모두 건너뛴다(옛 출력과 동일).
+# 새 데몬/타이머/DB 0 — 기존 5분 스냅샷 코어(drive_box_0token_sync.sh → 이 파일)를 그대로 탄다.
+# 캐시: state/nas_rescan_latest.json · TTL 기본 6h(NAS_RESCAN_TTL_SEC) — 만료 시에만 재스캔(timeout 90s).
+_NAS_RESCAN_SCRIPT = HOME / ".hermes" / "scripts" / "nas_rescan_diff_pack.py"
+_NAS_RESCAN_STATE = STATE / "nas_rescan_latest.json"
+_NAS_RESCAN_TTL_SEC = 21600
+_NAS_RESCAN_TIMEOUT_SEC = 90
+
+
+def _nas_rescan_on() -> bool:
+    return os.environ.get("NAS_RESCAN_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _nas_ttl_sec() -> int:
+    try:
+        v = int(os.environ.get("NAS_RESCAN_TTL_SEC", str(_NAS_RESCAN_TTL_SEC)) or _NAS_RESCAN_TTL_SEC)
+        return v if v > 0 else _NAS_RESCAN_TTL_SEC
+    except (TypeError, ValueError):
+        return _NAS_RESCAN_TTL_SEC
+
+
+def _nas_compact_from_cache(cached: dict, cache_age_s=None) -> dict:
+    """캐시 파일(nas_rescan_latest.json)에서 작은 요약만 뽑는다(스캔 0)."""
+    tree = cached.get("tree") if isinstance(cached.get("tree"), dict) else {}
+    refs = cached.get("refs") if isinstance(cached.get("refs"), dict) else {}
+    cls = cached.get("classified") if isinstance(cached.get("classified"), dict) else {}
+    diff = cached.get("diff") if isinstance(cached.get("diff"), dict) else None
+    return {
+        "schema": "NAS_RESCAN_SUMMARY_V1",
+        "status": cached.get("status", "ok"),
+        "generated_at": tree.get("generated_at"),
+        "refreshed": False,
+        "cache_age_s": cache_age_s,
+        "dir_count": tree.get("dir_count", 0),
+        "missing_roots": tree.get("missing_roots", []),
+        "truncated": bool(tree.get("truncated")),
+        "skipped_forbidden_count": len(tree.get("skipped_forbidden") or []),
+        "diff_summary": (
+            {k: diff.get(k) for k in ("added_count", "removed_count", "unchanged_count")}
+            if isinstance(diff, dict) else None
+        ),
+        "broken_ref_count": refs.get("broken_count"),
+        "concrete_broken_count": cls.get("concrete_count"),
+        "placeholder_broken_count": cls.get("placeholder_count"),
+        "nonlive_broken_count": cls.get("nonlive_count"),
+        "concrete_broken": (cls.get("concrete") or [])[:10],
+        "out_path": str(_NAS_RESCAN_STATE),
+    }
+
+
+def build_nas_structure(dry_run: bool = False) -> dict:
+    """NAS 구조 재스캔 요약 — 읽기 전용. 실패해도 스냅샷은 계속(ok=False만 기록)."""
+    if not _nas_rescan_on():
+        return {}
+    if dry_run:
+        try:
+            cached = json.loads(_NAS_RESCAN_STATE.read_text(encoding="utf-8"))
+            age = round(max(0.0, time.time() - _NAS_RESCAN_STATE.stat().st_mtime), 1)
+            out = _nas_compact_from_cache(cached, cache_age_s=age)
+            out["ok"] = True
+            out["dry_run"] = True
+            return out
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "reason": "no_cache", "dry_run": True}
+    if not _NAS_RESCAN_SCRIPT.is_file():
+        return {"ok": False, "error": "nas_rescan_script_missing"}
+    cmd = [sys.executable, str(_NAS_RESCAN_SCRIPT), "--defaults", "--baseline", "auto",
+           "--out", str(_NAS_RESCAN_STATE), "--refresh-ttl", str(_nas_ttl_sec())]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_NAS_RESCAN_TIMEOUT_SEC)
+        if proc.returncode != 0:
+            return {"ok": False, "error": f"rc={proc.returncode}", "tail": (proc.stderr or proc.stdout or "")[-200:]}
+        summary = json.loads(proc.stdout)
+        if not isinstance(summary, dict):
+            return {"ok": False, "error": "bad_summary"}
+        summary["ok"] = True
+        return summary
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"timeout>{_NAS_RESCAN_TIMEOUT_SEC}s"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120]}
+
+
+# ---------- 261228 DAY_N_TREND_V1 (구조개선-25): 7일 무인 Day-0 기준선 대비 추세 비교·경고 배선 ----------
+# Day-0 = 2026-12-28 15:03~15:06 KST 실측(backups/pickle_3/261228_7day_autonomous_day0_report.md):
+#   CPU PSI some avg300 18.96 · 24h 완료 78건 · 유령점유 1건 · load1 2.89
+# 산출: state/day_n_trend.json (날짜별 1칸씩 최근 14일) + 스냅샷 day_n_trend 섹션 + 상황판 1줄.
+# 경고 임계(초과 시 warnings + ntfy_core_push.push_notice 피드 배선 — 쿨다운·중복차단은 정본에 위임):
+#   CPU PSI some avg300 >= 25.0 (Day-0 체크리스트 8번) · 유령점유 >= 2 (Day-0 1 → +1 초과) ·
+#   24h 완료가 Day-0 78건 대비 -30% 이상 급감
+# 롤백: DAY_N_TREND_V1=0 → 계산·저장·상황판 줄·경고 모두 건너뛴다(옛 출력과 동일).
+# 261228 DAY_N_GHOST_REAL_V1 (기본 1 · =0 1초 롤백): day_n_trend 의 ghost 는 마지막 daily_scorecard 스냅샷
+#   (daily_scorecard_core5.json — booster_control reality 값이 최대 수시간 고정)이 아니라
+#   state/ghost_claim_guard.json 의 실시간 잔존 유령 수(ghost_count)를 쓴다. 스냅샷 값은 별도 필드 ghost_cum
+#   (누적/스냅샷)으로 보존하고 GHOST_HIGH 경고는 실시간 잔존(ghost_real) 기준으로만 낸다.
+#   ghost_claim_guard.json 이 없으면 옛 스냅샷으로 fail-open.
+_DAYN_BASELINE = STATE / "autonomy_day0_baseline.json"
+_DAYN_TREND = STATE / "day_n_trend.json"
+_DAYN_PSI_CPU = "/proc/pressure/cpu"
+_DAYN_CORE5 = STATE / "daily_scorecard_core5.json"
+_DAYN_SCORECARD = STATE / "autonomy_7day_scorecard.json"
+_DAYN_KEEP_DAYS = 14
+_DAYN_DEFAULTS = {
+    "schema": "autonomy_day0_baseline.v1",
+    "day0_date": "2026-12-28",
+    "taken_at": "2026-12-28T15:06:00+09:00",
+    "source": "261228_7day_autonomous_day0_report.md (12-28 15:03~15:06 KST 실측)",
+    "cpu_psi_avg300": 18.96,
+    "cpu_psi_avg10": 0.86,
+    "done_24h": 78,
+    "ghost": 1,
+    "load1": 2.89,
+    "thresholds": {"cpu_psi_avg300": 25.0, "ghost": 2, "done_drop_pct": 30.0},
+}
+
+
+def _dayn_on() -> bool:
+    return os.environ.get("DAY_N_TREND_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _dayn_psi_cpu(avg: str = "avg300"):
+    """'/proc/pressure/cpu' some 줄에서 avg10|avg60|avg300 읽기(읽기 전용)."""
+    try:
+        for ln in pathlib.Path(_DAYN_PSI_CPU).read_text(encoding="utf-8").splitlines():
+            if ln.startswith("some"):
+                m = re.search(r"\b%s=([0-9.]+)" % re.escape(avg), ln)
+                if m:
+                    return round(float(m.group(1)), 2)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _dayn_baseline(dry_run: bool = False) -> dict:
+    """Day-0 기준선 읽기. 파일이 없으면 12-28 15:06 리포트 실측값을 시드(기본값)로 삼는다."""
+    try:
+        d = json.loads(_DAYN_BASELINE.read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("baseline"), dict):
+            return d["baseline"]
+    except Exception:  # noqa: BLE001
+        pass
+    if not dry_run:
+        try:
+            _write_out(_DAYN_BASELINE, json.dumps({"schema": "autonomy_day0_baseline_seed.v1",
+                                                   "baseline": _DAYN_DEFAULTS}, ensure_ascii=False, indent=1))
+        except Exception:  # noqa: BLE001
+            pass
+    return dict(_DAYN_DEFAULTS)
+
+
+def _dayn_ghost_now():
+    """daily_scorecard_core5.json 최신 날짜의 유령점유(ghost) → (ghost, date, verdict)."""
+    try:
+        d = json.loads(_DAYN_CORE5.read_text(encoding="utf-8"))
+        days = [x for x in (d.get("days") or []) if isinstance(x, dict)]
+        if days:
+            g = days[-1].get("ghost") if isinstance(days[-1].get("ghost"), dict) else {}
+            gh = g.get("ghost")
+            gh_v = int(gh) if isinstance(gh, (int, float)) and not isinstance(gh, bool) else None
+            return gh_v, days[-1].get("date"), g.get("verdict")
+    except Exception:  # noqa: BLE001
+        pass
+    return None, None, None
+
+
+def _dayn_ghost_real_on() -> bool:
+    """261228 DAY_N_GHOST_REAL_V1 (기본 1 · =0 롤백): 실시간 잔존 유령 수 사용 여부."""
+    v = os.environ.get("DAY_N_GHOST_REAL_V1")
+    if v is None or not str(v).strip():
+        return True
+    return str(v).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _dayn_ghost_guard_now():
+    """state/ghost_claim_guard.json 의 실시간 잔존 유령 수 → (ghost_count, ts, scanned). 읽기 전용."""
+    try:
+        p = _DAYN_CORE5.parent / "ghost_claim_guard.json"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            gh = d.get("ghost_count")
+            if isinstance(gh, (int, float)) and not isinstance(gh, bool):
+                return int(gh), d.get("ts"), d.get("scanned")
+    except Exception:  # noqa: BLE001
+        pass
+    return None, None, None
+
+
+def _dayn_day_n(baseline: dict, now_ts: float) -> int:
+    """7일 성적표 window.day_n 우선, 없으면 Day-0 날짜와의 차이 + 1."""
+    try:
+        sc = json.loads(_DAYN_SCORECARD.read_text(encoding="utf-8"))
+        dn = (sc.get("window") or {}).get("day_n")
+        if isinstance(dn, int) and dn >= 1:
+            return dn
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        d0 = datetime.date.fromisoformat(str(baseline.get("day0_date")))
+        return max(1, (datetime.datetime.fromtimestamp(now_ts).date() - d0).days + 1)
+    except Exception:  # noqa: BLE001
+        return 1
+
+
+def _dayn_num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def build_day_n_trend(out: dict | None = None, now: float | None = None, dry_run: bool = False) -> dict:
+    """Day-0 기준선 대비 CPU PSI·완료량·유령점유 증감 1줄 요약 + 경고 임계 초과 시 경고 배선."""
+    if not _dayn_on():
+        return {}
+    now_ts = time.time() if now is None else float(now)
+    base = _dayn_baseline(dry_run=dry_run)
+    thr = base.get("thresholds") if isinstance(base.get("thresholds"), dict) else {}
+    out = out if isinstance(out, dict) else {}
+    td = out.get("throughput_delta") if isinstance(out.get("throughput_delta"), dict) else {}
+    done_cur = td.get("done_24h") if isinstance(td.get("done_24h"), int) and not isinstance(td.get("done_24h"), bool) else None
+    if done_cur is None:
+        try:
+            sc = json.loads(_DAYN_SCORECARD.read_text(encoding="utf-8"))
+            dh = sc.get("daily_history") or []
+            if dh and isinstance(dh[-1], dict) and isinstance(dh[-1].get("done_24h"), int):
+                done_cur = dh[-1]["done_24h"]
+        except Exception:  # noqa: BLE001
+            pass
+    psi300 = _dayn_psi_cpu("avg300")
+    ghost_snap, ghost_date, ghost_verdict = _dayn_ghost_now()
+    ghost_real_on = _dayn_ghost_real_on()
+    ghost_real = ghost_cum = ghost_real_ts = ghost_real_scanned = ghost_real_src = None
+    if ghost_real_on:
+        # 실시간 잔존(ghost_claim_guard.ghost_count)과 스냅샷(ghost_cum)을 분리 — GHOST_HIGH 는 실시간 기준.
+        ghost_cum = ghost_snap
+        ghost_real, ghost_real_ts, ghost_real_scanned = _dayn_ghost_guard_now()
+        if ghost_real is None:
+            ghost_real, ghost_real_src = ghost_snap, "daily_scorecard_core5_fallback"
+        else:
+            ghost_real_src = "ghost_claim_guard"
+        ghost_cur = ghost_real
+    else:
+        ghost_cur = ghost_snap
+
+    b_psi = _dayn_num(base.get("cpu_psi_avg300"))
+    b_done = _dayn_num(base.get("done_24h"))
+    b_ghost = _dayn_num(base.get("ghost"))
+    psi_delta = round(psi300 - b_psi, 2) if psi300 is not None and b_psi is not None else None
+    done_pct = (round((done_cur - b_done) * 100.0 / b_done, 1)
+                if done_cur is not None and b_done not in (None, 0) else None)
+    ghost_delta = (int(ghost_cur - b_ghost) if ghost_cur is not None and b_ghost is not None else None)
+
+    t_psi = _dayn_num(thr.get("cpu_psi_avg300")) or 25.0
+    t_ghost = _dayn_num(thr.get("ghost")) or 2.0
+    t_drop = _dayn_num(thr.get("done_drop_pct")) or 30.0
+    warnings = []
+    if psi300 is not None and psi300 >= t_psi:
+        warnings.append("CPU_PSI_HIGH avg300=%.2f>=%.1f" % (psi300, t_psi))
+    if ghost_cur is not None and ghost_cur >= t_ghost:
+        warnings.append("GHOST_HIGH ghost=%d>=%d" % (ghost_cur, int(t_ghost)))
+    if done_cur is not None and done_pct is not None and done_pct <= -t_drop:
+        warnings.append("DONE_DROP 24h=%d (%+.1f%% vs Day-0 %d)" % (done_cur, done_pct, int(b_done)))
+
+    day_n = _dayn_day_n(base, now_ts)
+    def _fmt(v, suf=""):
+        return "?" if v is None else ("%s%s" % (v, suf))
+    psi_txt = "%s→%s" % (_fmt(base.get("cpu_psi_avg300")), _fmt(psi300))
+    if psi_delta is not None:
+        psi_txt += " (%+.2f)" % psi_delta
+    done_txt = "%s→%s" % (_fmt(base.get("done_24h")), _fmt(done_cur))
+    if done_pct is not None:
+        done_txt += " (%+.1f%%)" % done_pct
+    ghost_txt = "%s→%s" % (_fmt(base.get("ghost")), _fmt(ghost_cur))
+    if ghost_delta is not None:
+        ghost_txt += " (%+d)" % ghost_delta
+    if ghost_real_on and ghost_cum is not None and ghost_cum != ghost_cur:
+        ghost_txt += " · 누적 %s" % _fmt(ghost_cum)
+    tail_txt = ("경고 %d건: %s" % (len(warnings), " · ".join(warnings)))
+    if not warnings:
+        tail_txt = "경고 없음"
+    one_line = "Day-%d(Day-0 %s 대비): CPU PSI avg300 %s · 완료 %s · 유령점유 %s · %s" % (
+        day_n, str(base.get("day0_date") or "?")[5:], psi_txt, done_txt, ghost_txt, tail_txt)
+
+    date_key = datetime.datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d")
+    days: dict = {}
+    try:
+        old = json.loads(_DAYN_TREND.read_text(encoding="utf-8"))
+        if isinstance(old, dict) and isinstance(old.get("days"), dict):
+            days = {str(k): v for k, v in old["days"].items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001
+        days = {}
+    day_row = {"date": date_key, "day_n": day_n, "cpu_psi_avg300": psi300, "done_24h": done_cur,
+               "ghost": ghost_cur, "warnings": len(warnings)}
+    if ghost_real_on:
+        day_row.update({"ghost_real": ghost_real, "ghost_cum": ghost_cum})
+    days[date_key] = day_row
+    for k in sorted(days)[:-_DAYN_KEEP_DAYS]:
+        days.pop(k, None)
+
+    alert_wiring = {"wired": False, "reason": "no_warning"}
+    if warnings and not dry_run:
+        try:
+            _sd = str(pathlib.Path(__file__).resolve().parent)
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            import ntfy_core_push as _ncp
+            _r = _ncp.push_notice("day_n_trend", "7일 무인 Day-N 경고", one_line,
+                                  dedup_key="day_n_trend", gap_min=240, again_hours=12)
+            alert_wiring = {"wired": bool(_r.get("ok")),
+                            "reason": str(_r.get("reason") or ("sent" if _r.get("sent") else "feed"))}
+        except Exception as e:  # noqa: BLE001
+            alert_wiring = {"wired": False, "reason": str(e)[:80]}
+    elif warnings:
+        alert_wiring = {"wired": False, "reason": "dry_run"}
+
+    res = {
+        "ok": True,
+        "version": "DAY_N_TREND_V1",
+        "generated_at": _now_iso(),
+        "day_n": day_n,
+        "baseline": {"day0_date": base.get("day0_date"), "cpu_psi_avg300": base.get("cpu_psi_avg300"),
+                     "done_24h": base.get("done_24h"), "ghost": base.get("ghost")},
+        "current": {"cpu_psi_avg300": psi300, "done_24h": done_cur, "ghost": ghost_cur,
+                    "ghost_date": ghost_date, "ghost_verdict": ghost_verdict},
+        "delta": {"cpu_psi_avg300": psi_delta, "done_pct": done_pct, "ghost": ghost_delta},
+        "thresholds": {"cpu_psi_avg300": t_psi, "ghost": t_ghost, "done_drop_pct": t_drop},
+        "warnings": warnings,
+        "alert": bool(warnings),
+        "alert_wiring": alert_wiring,
+        "one_line": one_line,
+        "days": days,
+    }
+    if ghost_real_on:
+        res["ghost_real_v1"] = True
+        res["current"].update({"ghost_real": ghost_real, "ghost_cum": ghost_cum,
+                               "ghost_real_source": ghost_real_src, "ghost_real_ts": ghost_real_ts,
+                               "ghost_real_scanned": ghost_real_scanned,
+                               "ghost_cum_source": "daily_scorecard_core5"})
+        res["delta"]["ghost_real"] = ghost_delta
+    if not dry_run:
+        try:
+            _write_out(_DAYN_TREND, json.dumps(res, ensure_ascii=False, indent=1))
+        except Exception:  # noqa: BLE001
+            pass
+    return res
 
 
 def _write_out(path: pathlib.Path, text: str) -> None:
@@ -189,8 +626,16 @@ def build_ops_8_indicators(qbase: pathlib.Path | None = None, worker_dir: pathli
                     + [dict(x, stage="진행중") for x in stale_d[:8]])}
 
     # 3) 가짜 완료 비율(최근 24h): 엄격 rc==0·실물 영수증 누락 완료 시도
+    # 261228 슬롯4(무증거완료 원인 규명): 종전에는 완료 시각이 머리말에 없는 옛 티켓을 파일 mtime
+    #   으로 세어, 12-27 13:25 일괄 이동으로 mtime 이 갱신된 옛 완료 82건이 '최근 24h 무증거 완료'
+    #   로 둔갑했다(실측 87건 중 82건). 또 verify_result 문자열만 보고 verify_cmd·verify_level 로
+    #   검증한 완료 4건을 누락했다. → 창 판정은 completed_at|verified_at 만(mtime 폴백 없음),
+    #   증거는 verify_result 통과 또는 verify_cmd+verify_level(≠0) 로 인정. 자동 채움 줄은 증거로
+    #   세지 않는다. 롤백: FAKE_COMPLETION_V2=0 → 종전 계산 그대로.
     cut = now_ts - _OPS8_DONE_WINDOW_SEC
+    _fc_v2 = os.environ.get("FAKE_COMPLETION_V2", "1").strip() != "0"
     done_recent = []
+    fc_undated = 0
     for p in _ops_walk_md(qb / "완료", exclude_top=("_아카이브",)):
         try:
             mt = p.stat().st_mtime
@@ -202,7 +647,13 @@ def build_ops_8_indicators(qbase: pathlib.Path | None = None, worker_dir: pathli
         if not txt:
             continue
         fm = _ops_fm(txt)
-        ca = _ops_iso_to_ts(fm.get("completed_at")) or mt
+        if _fc_v2:
+            ca = _ops_iso_to_ts(fm.get("completed_at")) or _ops_iso_to_ts(fm.get("verified_at"))
+            if ca is None:
+                fc_undated += 1  # 완료 시각 없는 옛/이동 티켓 — mtime 으로 24h 창에 넣지 않는다
+                continue
+        else:
+            ca = _ops_iso_to_ts(fm.get("completed_at")) or mt
         if ca >= cut:
             done_recent.append((p, fm, txt))
     ev_n = 0
@@ -212,7 +663,19 @@ def build_ops_8_indicators(qbase: pathlib.Path | None = None, worker_dir: pathli
         evok = bool(re.search(r"(통과|pass|ok|success|true)", vr, re.I))
         has_how = ("확인 방법" in txt) and ("증거 자리" in txt)
         miss = str(fm.get("evidence_missing", "")).lower() in ("true", "yes", "예")
-        ok = bool(fm.get("completed_at")) and evok and has_how and not miss
+        if _fc_v2:
+            # 〔자동 채움〕 줄은 도구가 채운 것이라 증거로 세지 않는다.
+            real_how = any(
+                ("확인 방법" in ln or "증거 자리" in ln) and "자동 채움" not in ln
+                for ln in txt.splitlines()
+            )
+            vcmd = str(fm.get("verify_cmd") or "").strip()
+            has_vcmd = bool(vcmd) and vcmd.lower() not in ("none", "없음", "-")
+            vlvl = str(fm.get("verify_level") or "").strip()
+            vcmd_ok = has_vcmd and vlvl != "0"
+            ok = (not miss) and real_how and (evok or vcmd_ok)
+        else:
+            ok = bool(fm.get("completed_at")) and evok and has_how and not miss
         if ok:
             ev_n += 1
         else:
@@ -220,6 +683,9 @@ def build_ops_8_indicators(qbase: pathlib.Path | None = None, worker_dir: pathli
     tot = len(done_recent)
     i3 = {"window_hours": 24, "completed": tot, "evidenced": ev_n, "fake": len(fake),
           "fake_ratio": round(len(fake) / tot, 3) if tot else 0.0, "sample": fake[:5]}
+    if _fc_v2:
+        i3["metric"] = "v2: completed_at|verified_at 만(mtime 폴백 없음) · verify_cmd+verify_level 인정 · 자동채움 제외"
+        i3["undated_ignored"] = fc_undated
 
     # 4) 한도·충전 시간: limit_waiting 워커 수 + 해제 예상 시각(없으면 UNKNOWN)
     ws_data = {}
@@ -313,6 +779,443 @@ def build_ops_8_indicators(qbase: pathlib.Path | None = None, worker_dir: pathli
             "8_phone_eye_wait": i8,
         },
     }
+
+
+# ---------- 261228 EFFECT_SCORECARD_V1 ③: 하루 1장 효과 성적표 ----------
+def _esc_iso_ts(v):
+    try:
+        return datetime.datetime.fromisoformat(str(v).strip()).timestamp()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _esc_done_counts(now_ts: float) -> dict:
+    """queue.db 읽기 전용: events(kind=transition, detail '완료%')로 최근 24h·직전 24h 고유 완료 수."""
+    res = {"done_24h": None, "done_prev_24h": None, "transitions_24h": None,
+           "transitions_prev_24h": None, "db_ok": False}
+    if not _ESC_DB.is_file():
+        res["error"] = "queue.db 없음"
+        return res
+    try:
+        import sqlite3
+        con = sqlite3.connect("file:%s?mode=ro" % _ESC_DB, uri=True, timeout=2.0)
+        try:
+            cur = con.cursor()
+            for tag, lo, hi in (("24h", now_ts - _ESC_WINDOW, now_ts),
+                                ("prev_24h", now_ts - 2 * _ESC_WINDOW, now_ts - _ESC_WINDOW)):
+                uniq, total = cur.execute(
+                    "select count(distinct ticket_id), count(*) from events "
+                    "where kind='transition' and ts >= ? and ts < ? and detail like '완료%'",
+                    (lo, hi)).fetchone()
+                res["done_" + tag] = int(uniq or 0)
+                res["transitions_" + tag] = int(total or 0)
+            res["db_ok"] = True
+        finally:
+            con.close()
+    except Exception as e:  # noqa: BLE001
+        res["error"] = str(e)[:120]
+    return res
+
+
+def _esc_load_avgs(now_ts: float) -> dict:
+    """before_after_history.json 표본으로 최근 24h·직전 24h 평균 load1 (recent→hours→days 순)."""
+    res = {"load1_avg_24h": None, "load1_avg_prev_24h": None,
+           "load1_samples_24h": 0, "load1_samples_prev_24h": 0,
+           "load1_source": None, "load1_by_day": {}}
+    try:
+        h = json.loads(_ESC_HISTORY.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        h = None
+    if isinstance(h, dict):
+        for key in ("recent", "hours"):
+            items = h.get(key)
+            pairs = []
+            if key == "recent" and isinstance(items, list):
+                pairs = [(_esc_iso_ts(x.get("t")), x.get("load1")) for x in items if isinstance(x, dict)]
+            elif key == "hours" and isinstance(items, dict):
+                pairs = [(_esc_iso_ts(v.get("ts")), v.get("load1")) for v in items.values() if isinstance(v, dict)]
+            cur = [float(l) for t, l in pairs if t is not None and isinstance(l, (int, float))
+                   and now_ts - _ESC_WINDOW <= t < now_ts]
+            prv = [float(l) for t, l in pairs if t is not None and isinstance(l, (int, float))
+                   and now_ts - 2 * _ESC_WINDOW <= t < now_ts - _ESC_WINDOW]
+            if len(cur) >= 3 and len(prv) >= 3:
+                res.update(load1_avg_24h=round(sum(cur) / len(cur), 2),
+                           load1_avg_prev_24h=round(sum(prv) / len(prv), 2),
+                           load1_samples_24h=len(cur), load1_samples_prev_24h=len(prv),
+                           load1_source="before_after_history.json:%s(%d/%d표본)" % (key, len(cur), len(prv)))
+                break
+        days = h.get("days") if isinstance(h.get("days"), dict) else {}
+        try:
+            for k in sorted(days)[-3:]:
+                v = (days.get(k) or {}).get("load1")
+                if isinstance(v, (int, float)):
+                    res["load1_by_day"][k] = round(float(v), 2)
+        except Exception:  # noqa: BLE001
+            pass
+        if res["load1_avg_24h"] is None and len(res["load1_by_day"]) >= 2:
+            ks = sorted(res["load1_by_day"])
+            res.update(load1_avg_24h=res["load1_by_day"][ks[-1]],
+                       load1_avg_prev_24h=res["load1_by_day"][ks[-2]],
+                       load1_source="before_after_history.json:days(일별 대표값)")
+    return res
+
+
+def _esc_health() -> dict:
+    try:
+        h = json.loads(_ESC_HEALTH.read_text(encoding="utf-8"))
+        obs = h.get("observed") if isinstance(h.get("observed"), dict) else {}
+        return {"day": h.get("day"), "generated_at": h.get("generated_at"),
+                "load5": obs.get("load5"), "sustained_high": obs.get("sustained_high")}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _esc_brief_load1():
+    try:
+        for ln in _ESC_BRIEF.read_text(encoding="utf-8", errors="replace").splitlines()[:40]:
+            m = re.search(r"부하\(load1\):\s*([0-9.]+)", ln)
+            if m:
+                return float(m.group(1))
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _esc_loads_now():
+    """now 시각 load 측정값 — 측정 전용 정본 load_gate.raw_loads()(load1, load5, load15) 경유.
+
+    261228 L2 수리: 직접 load1 조회는 R1(legacy_relic_guard)·FW-004·DYN-001 적중이므로
+    load_gate 정본만 쓴다. 실패하면 None(호출부에서 load1_now=None 처리).
+    """
+    try:
+        import load_gate as _lg_esc
+    except Exception:  # noqa: BLE001
+        try:
+            _sd = str(pathlib.Path(__file__).resolve().parent)
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            import load_gate as _lg_esc
+        except Exception:  # noqa: BLE001
+            return None
+    try:
+        return _lg_esc.raw_loads()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def build_throughput_delta(now: float | None = None, psi_data: dict | None = None) -> dict:
+    """하루 1장 효과 성적표: 최근 24h vs 직전 24h 완료 건수·시간당 완료·load1(+현재 PSI)."""
+    now_ts = time.time() if now is None else float(now)
+    done = _esc_done_counts(now_ts)
+    load = _esc_load_avgs(now_ts)
+    _raw_loads_now = _esc_loads_now()
+    try:
+        load1_now = round(float(_raw_loads_now[0]), 2)
+    except (TypeError, IndexError, ValueError):
+        load1_now = None
+    psi = psi_data.get("psi_some_avg10") if isinstance(psi_data, dict) else None
+    psi = psi if isinstance(psi, dict) else {}
+
+    def _pct(a, b):
+        try:
+            if a is None or b in (None, 0):
+                return None
+            return round((float(a) - float(b)) * 100.0 / float(b), 1)
+        except Exception:  # noqa: BLE001
+            return None
+
+    d24, dprev = done.get("done_24h"), done.get("done_prev_24h")
+    per_h = round(d24 / 24.0, 2) if isinstance(d24, int) else None
+    per_h_prev = round(dprev / 24.0, 2) if isinstance(dprev, int) else None
+    done_pct = _pct(d24, dprev)
+    load_pct = _pct(load.get("load1_avg_24h"), load.get("load1_avg_prev_24h"))
+
+    verdict = "판단불가"
+    if done_pct is not None and load_pct is not None:
+        if abs(done_pct) < 5.0 and abs(load_pct) < 5.0:
+            verdict = "비슷"
+        elif done_pct > 0 and load_pct <= 0:
+            verdict = "개선"
+        elif done_pct < 0 and load_pct > 0:
+            verdict = "악화"
+        else:
+            verdict = "혼합"
+
+    parts = []
+    if isinstance(d24, int):
+        s = "24h 완료 %d건(%.2f/h)" % (d24, per_h)
+        if done_pct is not None:
+            s += " · 직전24h %d건 대비 %+.1f%%" % (dprev, done_pct)
+        parts.append(s)
+    if load.get("load1_avg_24h") is not None:
+        s = "평균 load1 %s" % load["load1_avg_24h"]
+        if load_pct is not None:
+            s += " (직전 %s, %+.1f%%) " % (load["load1_avg_prev_24h"], load_pct)
+        parts.append(s.strip())
+    if load1_now is not None:
+        parts.append("지금 load1 %s" % load1_now)
+    if psi.get("cpu") is not None:
+        parts.append("CPU PSI %s%%" % psi.get("cpu"))
+    parts.append("판정 %s" % verdict)
+
+    out = {
+        "version": "EFFECT_SCORECARD_V1",
+        "generated_at": _now_iso(),
+        "window_hours": 24,
+        "done_24h": d24,
+        "done_prev_24h": dprev,
+        "done_delta_pct": done_pct,
+        "per_hour_24h": per_h,
+        "per_hour_prev_24h": per_h_prev,
+        "transitions_24h": done.get("transitions_24h"),
+        "transitions_prev_24h": done.get("transitions_prev_24h"),
+        "db_ok": done.get("db_ok"),
+        "load1_now": load1_now,
+        "load1_avg_24h": load.get("load1_avg_24h"),
+        "load1_avg_prev_24h": load.get("load1_avg_prev_24h"),
+        "load1_delta_pct": load_pct,
+        "load1_samples_24h": load.get("load1_samples_24h"),
+        "load1_samples_prev_24h": load.get("load1_samples_prev_24h"),
+        "load1_source": load.get("load1_source"),
+        "load1_by_day": load.get("load1_by_day"),
+        "psi_some_avg10_now": {k: psi.get(k) for k in ("cpu", "memory", "io")},
+        "daily_health": _esc_health(),
+        "brief_load1": _esc_brief_load1(),
+        "verdict": verdict,
+        "summary": " · ".join(parts),
+        "method": "완료=queue.db events(kind=transition, detail '완료%') 고유 ticket_id · "
+                  "load1 평균=before_after_history.json 표본(recent→hours→days) · PSI=현재값만(이력 없음) · 읽기 전용 · LLM 0",
+    }
+    if done.get("error"):
+        out["db_error"] = done["error"]
+    return out
+
+
+# ---------- 261228 CODEX_FREE_7D_TRACK_V1 (#120): 코덱스 없이 7일 자립 합격표 ----------
+def _cf7_worker_family(name) -> str:
+    w = str(name or "").strip().lower()
+    if not w:
+        return ""
+    if w.startswith(_CF7_FREE_PREFIXES):
+        return "free"
+    if w.startswith("codex"):
+        return "codex"
+    if w.startswith("gemini"):
+        return "gemini"
+    if w.startswith("pickle"):
+        return "pickle"
+    return "other"
+
+
+def _cf7_iso_ts(v):
+    try:
+        return datetime.datetime.fromisoformat(str(v).strip()).timestamp()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cf7_read_frontmatter(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            head = fh.read(4000)
+    except OSError:
+        return {}
+    m = re.match(r"^\ufeff?---\r?\n(.*?)\r?\n---", head, re.S)
+    out: dict = {}
+    if not m:
+        return out
+    for ln in m.group(1).splitlines():
+        if ":" in ln and ln[:1] not in (" ", "\t", "-"):
+            k, v = ln.split(":", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def _cf7_count_completed(day_start: float, day_end: float, done_root=None) -> dict:
+    """그 날(completed_at) 완료된 티켓을 완료자(completed_by→claimed_by)로 나눠 센다. 읽기 전용."""
+    res = {"free": 0, "codex": 0, "gemini": 0, "pickle": 0, "other": 0, "by_worker": {}, "files": 0}
+    root_dir = _CF7_DONE_ROOT if done_root is None else pathlib.Path(done_root)
+    if not root_dir.is_dir():
+        return res
+    for root, dirs, files in os.walk(root_dir):
+        dirs[:] = [d for d in dirs if "아카이브" not in d and d.lower() not in ("_archive", "archive")]
+        for fn in files:
+            if not fn.endswith(".md"):
+                continue
+            p = os.path.join(root, fn)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            if st.st_mtime < day_start - 120:   # 그 날 전에 마지막으로 쓰인 파일은 그 날 완료가 아니다(값싼 1차 거르기)
+                continue
+            fm = _cf7_read_frontmatter(p)
+            ts = _cf7_iso_ts(fm.get("completed_at") or "")
+            if ts is None:
+                ts = st.st_mtime
+            if not (day_start <= ts < day_end):
+                continue
+            who = str(fm.get("completed_by") or fm.get("claimed_by") or "").strip()
+            fam = _cf7_worker_family(who) or "other"
+            res["files"] += 1
+            res[fam] = res.get(fam, 0) + 1
+            if fam == "free":
+                key = who.split("_")[0]
+                res["by_worker"][key] = res["by_worker"].get(key, 0) + 1
+    return res
+
+
+def _cf7_count_runs(day_start: float, day_end: float, runs_dir=None) -> dict:
+    """그 날 무료 일꾼(muse*/keyring*/hermes*)의 work_core 실행 결과 — 완료 후보·실패(FAIL)·보류."""
+    res = {"free_runs": 0, "free_done": 0, "free_fail": 0, "free_hold": 0, "fail_tickets": []}
+    d = _CF7_RUNS if runs_dir is None else pathlib.Path(runs_dir)
+    if not d.is_dir():
+        return res
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return res
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        p = d / fn
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if not (day_start <= st.st_mtime < day_end):
+            continue
+        try:
+            j = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(j, dict):
+            continue
+        w = str(j.get("worker") or "")
+        if not w:
+            m = re.match(r"(?:lease_token:)?([^:@]+)", str(j.get("lease_token") or ""))
+            w = m.group(1) if m else ""
+        if _cf7_worker_family(w) != "free":
+            continue
+        res["free_runs"] += 1
+        oc = str(j.get("outcome") or "").upper()
+        if oc == "CANDIDATE_DONE":
+            res["free_done"] += 1
+        elif oc == "HOLD":
+            res["free_hold"] += 1
+        elif oc == "FAIL":
+            res["free_fail"] += 1
+            if len(res["fail_tickets"]) < 5:
+                res["fail_tickets"].append(str(j.get("ticket") or fn)[:40])
+    return res
+
+
+def _cf7_load_scorecard() -> dict:
+    try:
+        d = json.loads(_CF7_SCORECARD.read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("days"), dict):
+            return d
+    except Exception:  # noqa: BLE001
+        pass
+    return {"version": "CODEX_FREE_7D_TRACK_V1", "days": {}}
+
+
+def _cf7_dday(day: datetime.date) -> int:
+    return (_CF7_DEADLINE - day).days
+
+
+def _cf7_streak(days: dict, today: datetime.date) -> tuple:
+    """오늘(아직 합격 전이면 어제)부터 거꾸로 이어진 합격 일수와 그 시작일."""
+    d = today
+    row = days.get(d.isoformat())
+    if not (isinstance(row, dict) and row.get("pass")):
+        d = d - datetime.timedelta(days=1)
+    streak, start = 0, None
+    for _ in range(400):
+        row = days.get(d.isoformat())
+        if not (isinstance(row, dict) and row.get("pass")):
+            break
+        streak += 1
+        start = d.isoformat()
+        d = d - datetime.timedelta(days=1)
+    return streak, start
+
+
+def build_codex_free_7d(now_ts: float | None = None, dry_run: bool = False) -> dict:
+    """#120 코덱스 없이 7일 자립 합격표 — 오늘 칸 갱신(원자 저장) + 1줄 요약."""
+    now_ts = time.time() if now_ts is None else float(now_ts)
+    today = datetime.datetime.fromtimestamp(now_ts).astimezone().date()
+    day_start = datetime.datetime(today.year, today.month, today.day).astimezone().timestamp()
+    day_end = day_start + 86400.0
+    done = _cf7_count_completed(day_start, day_end)
+    runs = _cf7_count_runs(day_start, day_end)
+    free_done = int(done.get("free") or 0)
+    free_fail = int(runs.get("free_fail") or 0)
+    zero_fail = free_fail == 0
+    passed = bool(free_done >= 1 and zero_fail)
+
+    card = _cf7_load_scorecard()
+    days = card.get("days") if isinstance(card.get("days"), dict) else {}
+    row = {
+        "date": today.isoformat(),
+        "free_done": free_done,
+        "free_fail": free_fail,
+        "free_hold": int(runs.get("free_hold") or 0),
+        "free_runs": int(runs.get("free_runs") or 0),
+        "fail_tickets": runs.get("fail_tickets") or [],
+        "by_worker": done.get("by_worker") or {},
+        "zero_fail": zero_fail,
+        "pass": passed,
+        "d_day": _cf7_dday(today),
+        "updated_at": _now_iso(),
+    }
+    days[today.isoformat()] = row
+    for k in sorted(days):   # 오래된 칸은 60일만 남긴다
+        if k < (today - datetime.timedelta(days=_CF7_KEEP_DAYS)).isoformat():
+            days.pop(k, None)
+    streak, start = _cf7_streak(days, today)
+    passed_days = sum(1 for r in days.values() if isinstance(r, dict) and r.get("pass"))
+    first_day = min(days) if days else today.isoformat()
+    d_day = _cf7_dday(today)
+    line = (
+        "D%s%d · %s 무료완료 %d건 · 실패 %d건 %s · 연속 %d/%d일 · 실측 시작 %s"
+        % ("-" if d_day >= 0 else "+", abs(d_day), today.strftime("%m-%d"), free_done, free_fail,
+           "✅ 0건" if zero_fail else "❌", streak, _CF7_GOAL_DAYS, first_day)
+    )
+    out = {
+        "version": "CODEX_FREE_7D_TRACK_V1",
+        "generated_at": _now_iso(),
+        "today": today.isoformat(),
+        "deadline": _CF7_DEADLINE.isoformat(),
+        "d_day": d_day,
+        "goal_days": _CF7_GOAL_DAYS,
+        "free_workers": ["muse", "keyring", "hermes"],
+        "day": row,
+        "streak_days": streak,
+        "streak_start": start,
+        "first_day": first_day,
+        "pass_7d": bool(streak >= _CF7_GOAL_DAYS),
+        "passed_days_total": passed_days,
+        "scored_days": len(days),
+        "line": line,
+        "method": "완료=완료/ 티켓 머리말 completed_at(없으면 mtime)·completed_by(없으면 claimed_by)가 muse*/keyring*/hermes* 인 건 · "
+                  "실패=state/work_core_runs/*.json(그날 mtime·무료 일꾼·outcome=FAIL) · 합격=완료>=1 그리고 실패 0건 · "
+                  "마감=2027-01-26(Codex 만료) · 읽기 전용 · LLM 0",
+    }
+    if not dry_run:
+        card.update({
+            "version": "CODEX_FREE_7D_TRACK_V1",
+            "updated_at": _now_iso(),
+            "deadline": _CF7_DEADLINE.isoformat(),
+            "goal_days": _CF7_GOAL_DAYS,
+            "free_workers": ["muse", "keyring", "hermes"],
+            "days": days,
+        })
+        try:
+            _write_out(_CF7_SCORECARD, json.dumps(card, ensure_ascii=False, indent=2))
+        except Exception as e:  # noqa: BLE001
+            out["save_error"] = str(e)[:120]
+    return out
 
 
 _CLI_FLAG_WITH_ARG = re.compile(r"^--(type|kind|from|ticket|scope)\s+\S+\s+")
@@ -573,7 +1476,11 @@ def build_board(out: dict) -> list[str]:
         _q_suffix = ""
         _cpu_txt = pm.get('psi_some_avg10',{}).get('cpu','?')
         _mem_txt = "%dMB" % (int(pm.get('mem_available_kb',0))//1024)
-    lines = [
+    lines = []
+    bc = out.get("boss_card_3line")
+    if isinstance(bc, dict) and bc.get("ok") and isinstance(bc.get("lines"), list) and len(bc["lines"]) == 3:
+        lines.extend(["## 퇴근길 3줄 결재 카드"] + [f"- {ln}" for ln in bc["lines"]] + [""])
+    lines += [
         f"# 📋 N100 오늘의 공통 상황판 ({out.get('generated_at')})",
         f"- **큐**: 대기 {_q_vals[0]} · 진행중 {_q_vals[1]} · 보류 {_q_vals[2]} · 완료 {_q_vals[3]}{_q_suffix}",
         f"- **부하/메모리**: CPU some {_cpu_txt}% · 가용메모리 {_mem_txt}",
@@ -584,7 +1491,22 @@ def build_board(out: dict) -> list[str]:
     ]
     for b in out.get("recent_team_bus_15", [])[:5]:
         lines.append(f"  - [{b.get('from','?')}→{b.get('to','?')}] {b.get('msg','')[:70]}")
-    return lines[:20]
+    td = out.get("throughput_delta")
+    if isinstance(td, dict) and td.get("summary"):
+        lines.append(f"- **효과 성적표(24h)**: {td.get('summary')}")
+    dn = out.get("day_n_trend")
+    if isinstance(dn, dict) and dn.get("one_line"):
+        lines.append(f"- **Day-N 추세**: {dn.get('one_line')}")
+    c7 = out.get("codex_free_7d")
+    if isinstance(c7, dict) and c7.get("line"):
+        lines.append(f"- **7일 자립 합격표**: {c7.get('line')}")
+    ns = out.get("nas_structure")
+    if isinstance(ns, dict) and ns.get("ok"):
+        lines.append(
+            f"- **NAS 구조**: 폴더 {ns.get('dir_count')} · 깨진 참조 {ns.get('concrete_broken_count')}건"
+            f"(전체 {ns.get('broken_ref_count')} · 자리표시 {ns.get('placeholder_broken_count', 0)} · 시험·백업 {ns.get('nonlive_broken_count', 0)})"
+        )
+    return lines[:21]  # 261228 구조개선-25: Day-N 추세 1줄 추가(20→21, NAS 줄 보존)
 
 
 def build_snapshot(dry_run: bool = False) -> dict:
@@ -656,6 +1578,34 @@ def build_snapshot(dry_run: bool = False) -> dict:
             out["ops_8_indicators"] = build_ops_8_indicators()
         except Exception as e:  # noqa: BLE001
             out["ops_8_indicators"] = {"ok": False, "error": str(e)[:120]}
+    # 261228 EFFECT_SCORECARD_V1 ③: 하루 1장 효과 성적표(최근 24h vs 직전 24h) — =0 이면 건너뛴다
+    if _esc_on():
+        try:
+            out["throughput_delta"] = build_throughput_delta(
+                psi_data=(out.get("psi_mem") or {}).get("data"))
+        except Exception as e:  # noqa: BLE001
+            out["throughput_delta"] = {"ok": False, "error": str(e)[:120]}
+    # 261228 DAY_N_TREND_V1 (구조개선-25): Day-0 기준선 대비 추세·경고 — =0 이면 건너뛴다
+    if _dayn_on():
+        try:
+            out["day_n_trend"] = build_day_n_trend(out=out, dry_run=dry_run)
+        except Exception as e:  # noqa: BLE001
+            out["day_n_trend"] = {"ok": False, "error": str(e)[:120]}
+    # 261228 CODEX_FREE_7D_TRACK_V1 (#120): 코덱스 없이 7일 자립 합격표 — =0 이면 건너뛴다
+    if _cf7_on():
+        try:
+            out["codex_free_7d"] = build_codex_free_7d(dry_run=dry_run)
+        except Exception as e:  # noqa: BLE001
+            out["codex_free_7d"] = {"ok": False, "error": str(e)[:120]}
+    # 261228 BOSS_CARD_WIRE_V1: 퇴근길 3줄 결재 카드 — =0 이면 건너뛴다
+    if _boss_card_on():
+        out["boss_card_3line"] = build_boss_card_3line(out)
+    # 261228 NAS_RESCAN_V1: NAS 구조 재스캔·깨진 참조 — =0 이면 건너뛴다(옛 출력과 동일)
+    if _nas_rescan_on():
+        try:
+            out["nas_structure"] = build_nas_structure(dry_run=dry_run)
+        except Exception as e:  # noqa: BLE001
+            out["nas_structure"] = {"ok": False, "error": str(e)[:120]}
     if not dry_run:
         _write_out(OUT_BOARD, "\n".join(build_board(out)))
         _write_out(OUT_JSON, json.dumps(out, ensure_ascii=False, indent=2))
@@ -663,7 +1613,16 @@ def build_snapshot(dry_run: bool = False) -> dict:
     if (not dry_run) and os.environ.get("JSON_SLIM_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
         try:
             import json_slim as _json_slim
-            _json_slim.slim_file(str(OUT_JSON), jq_filter=_SNAP_SLIM_JQ, out_path=str(OUT_SLIM))
+            _jq = _SNAP_SLIM_JQ
+            if out.get("throughput_delta") is not None:
+                _jq = _jq[:-1] + ", throughput_delta: (.throughput_delta // null)}"
+            if out.get("day_n_trend") is not None:
+                _jq = _jq[:-1] + ", day_n_trend: (.day_n_trend // null)}"
+            if out.get("boss_card_3line") is not None:
+                _jq = _jq[:-1] + ", boss_card_3line: (.boss_card_3line // null)}"
+            if out.get("nas_structure") is not None:
+                _jq = _jq[:-1] + ", nas_structure: (.nas_structure // null)}"
+            _json_slim.slim_file(str(OUT_JSON), jq_filter=_jq, out_path=str(OUT_SLIM))
         except Exception:
             pass
     # 261227 WAVE3 T33: 같은 시각 스냅샷 일관성 체크(시각 일치·카운트 항등식·신선도).
@@ -693,6 +1652,16 @@ def main() -> int:
         "dry_run": dry,
         "ops_8_indicators": out.get("ops_8_indicators"),
     }
+    if out.get("throughput_delta") is not None:
+        payload["throughput_delta"] = out.get("throughput_delta")
+    if out.get("day_n_trend") is not None:
+        payload["day_n_trend"] = out.get("day_n_trend")
+    if out.get("codex_free_7d") is not None:
+        payload["codex_free_7d"] = out.get("codex_free_7d")
+    if out.get("boss_card_3line") is not None:
+        payload["boss_card_3line"] = out.get("boss_card_3line")
+    if out.get("nas_structure") is not None:
+        payload["nas_structure"] = out.get("nas_structure")
     print(json.dumps(payload, ensure_ascii=False))
     return 0
 

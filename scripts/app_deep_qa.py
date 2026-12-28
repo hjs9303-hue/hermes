@@ -37,7 +37,8 @@ def _split_enabled():
 def _pw_session():
     """Playwright 세션 진입 (Force-Wire FW-001 기준선 유지: 실제 기동은 이 진입점 한 곳에만)."""
     from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
+    from chrome_serial_guard import chrome_slot  # 261228-Q4: 크롬 직렬 가드(롤백 UI_CHROME_SERIAL_GUARD=0)
+    with chrome_slot("app_deep_qa"), sync_playwright() as p:
         yield p
 
 

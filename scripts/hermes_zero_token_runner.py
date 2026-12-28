@@ -22,6 +22,10 @@ JOBS = [  # (이름, 스크립트, 주기분)
     ("시간별마감", "hourly_closeout_bus.py", 60),
     ("모듈자동조립검수", "modular_zero_auto.py", 10),
 ]
+# 261229 4기둥 조립판: 앱코어 4기둥 점검(0원)을 1시간마다 자동 갱신한다 — 인자 4번째 칸 지원(없으면 빈 인자).
+#   롤백: ZERO_TOKEN_4PILLAR_AUDIT_V1=0 → 이 JOB 이 JOBS 에서 빠진다(기존 8개 그대로).
+if os.environ.get("ZERO_TOKEN_4PILLAR_AUDIT_V1", "1").strip() != "0":
+    JOBS.append(("앱코어4기둥점검", "zr_modules/app_builder.py", 60, ["--audit-all"]))
 
 def counts():
     out = {}
@@ -82,7 +86,9 @@ def main():
                 f.write(line + "\n")
             return 0
 
-    for name, script, period in JOBS:
+    for _job in JOBS:
+        name, script, period = _job[0], _job[1], _job[2]
+        extra = list(_job[3]) if len(_job) > 3 and _job[3] else []
         path = SCRIPTS / script
         if not path.exists():
             results.append(f"{name}:없음"); continue
@@ -95,7 +101,7 @@ def main():
             if _fresh is not None and (bool(_fresh.get("blocked")) or float(_fresh.get("backoff_s") or 0.0) > 0):
                 results.append(f"{name}:aimd_backoff({_fresh.get('reason')})"); continue
         try:
-            r = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=240)
+            r = subprocess.run([sys.executable, str(path)] + extra, capture_output=True, text=True, timeout=240)
             state[script] = now
             tail = (r.stdout or r.stderr or "").strip().splitlines()
             results.append(f"{name}:{'성공' if r.returncode==0 else '실패'+str(r.returncode)}" + (f"({tail[-1][:80]})" if tail else ""))

@@ -25,6 +25,24 @@
   python3 ~/.hermes/scripts/invest_1min_brief.py --dry-run   # 파일 안 쓰고 화면만
   python3 ~/.hermes/scripts/invest_1min_brief.py --print     # 생성문 그대로 출력
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse
 import json
 import os
@@ -446,18 +464,18 @@ def main():
     BRIEFING_MAILBOX.mkdir(parents=True, exist_ok=True)
     day = now.strftime("%Y-%m-%d")
     out = BRIEF_DIR / f"{day}_{slot}.md"
-    out.write_text(text + "\n", encoding="utf-8")
-    (BRIEF_DIR / "latest.md").write_text(text + "\n", encoding="utf-8")
+    _atomic_write_text(out, text + "\n")
+    _atomic_write_text(BRIEF_DIR / "latest.md", text + "\n")
 
     mailbox = BRIEFING_MAILBOX / f"{day}_투자1분브리프.txt"
-    mailbox.write_text(text + "\n", encoding="utf-8")
+    _atomic_write_text(mailbox, text + "\n")
 
     # 기계용 요약(JSON) — 대시보드·다른 스크립트가 읽기 쉽게
     rows = [l for l in text.splitlines() if l.startswith("| ") and "---" not in l][1:]
     payload = {"ts": now.isoformat(timespec="seconds"), "slot": slot, "date": day,
                "source_radar_ts": load_radar().get("ts"), "rows": rows,
                "text_path": str(out), "mailbox_path": str(mailbox)}
-    (BRIEF_DIR / "latest.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(BRIEF_DIR / "latest.json", json.dumps(payload, ensure_ascii=False, indent=2))
 
     core = [l for l in text.splitlines() if re.match(r"^[123]\. \*\*", l)]
     summary = " | ".join(re.sub(r"\*\*", "", c) for c in core)[:800] or "6종목 1분 브리프 생성"

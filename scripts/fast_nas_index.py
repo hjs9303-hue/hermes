@@ -38,7 +38,8 @@ TMP = DB + ".tmp"                      # DB 와 같은 파일시스템 → os.re
 
 DEFAULT_ROOTS = [
     "/mnt/nas_10tb/hermes",
-    "/mnt/nas_10tb/시험자료",
+    # 261228 슬롯4: NAS 개편으로 /mnt/nas_10tb/시험자료 → /mnt/nas_10tb/지우/시험자료 이동(실물 ls 확인)
+    "/mnt/nas_10tb/지우/시험자료",
     "/mnt/nas_10tb/지우/취업관련 자료와 공부",
     "/mnt/nas_10tb/지우/자기계발",
 ]

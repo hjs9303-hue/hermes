@@ -21,6 +21,24 @@
   bundle_close_gate.py summary <ticket.md>
   bundle_close_gate.py selftest                 # 합성 티켓 행동시험
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse, json, os, re, shutil, sys, tempfile
 from datetime import datetime, timedelta
 
@@ -238,7 +256,7 @@ def close_bundle(ticket_path, now=None, force=False):
     new_text = dump_state(new_text, st)
     shutil.copy2(ticket_path, ticket_path + ".bak_bundle_" + now.strftime("%Y%m%d_%H%M%S"))
     tmp = ticket_path + ".tmp"
-    open(tmp, "w", encoding="utf-8").write(new_text)
+    _atomic_write_text(tmp, new_text)
     os.replace(tmp, ticket_path)
     return {"closed": True, "bundle": idx, "done": len(done), "carried": len(todo)}
 
@@ -269,7 +287,7 @@ def split_by_app(ticket_path, apply=False, now=None):
         new_text = dump_state(new_text, st)
         shutil.copy2(ticket_path, ticket_path + ".bak_split_" + now.strftime("%Y%m%d_%H%M%S"))
         tmp = ticket_path + ".tmp"
-        open(tmp, "w", encoding="utf-8").write(new_text)
+        _atomic_write_text(tmp, new_text)
         os.replace(tmp, ticket_path)
         res["applied"] = True
     return res
@@ -286,7 +304,7 @@ def add_item(ticket_path, text_item, app="", now=None):
     fm, body = split_fm(text)
     new_text = fm + body.rstrip("\n") + "\n" + header + "\n- [ ] " + text_item.strip() + "\n"
     shutil.copy2(ticket_path, ticket_path + ".bak_add_" + now.strftime("%Y%m%d_%H%M%S"))
-    open(ticket_path, "w", encoding="utf-8").write(new_text)
+    _atomic_write_text(ticket_path, new_text)
     return {"added": True, "to": "다음 묶음" if closed_once else "이번 묶음"}
 
 
@@ -301,7 +319,7 @@ def update_apply(ticket_path, item_text, has_evidence, now=None):
     else:
         ap["blocked_no_evidence"] = ap.get("blocked_no_evidence", 0) + 1
     new_text = dump_state(text, st)
-    open(ticket_path, "w", encoding="utf-8").write(new_text)
+    _atomic_write_text(ticket_path, new_text)
     ap["apply_rate"] = (ap["applied"] / ap["done"]) if ap["done"] else 0.0
     return ap
 

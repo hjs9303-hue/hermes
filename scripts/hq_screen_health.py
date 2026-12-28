@@ -42,6 +42,12 @@ BASE = 'http://127.0.0.1:8082'
 def study_v2_health_on():
     return os.getenv('STUDY_V2_SCREEN_HEALTH_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no')
 
+# 261228 MUSIC_HEALTH_MARKER_V1: music.html 이 SS+(Liquid Glass) 개편 뒤 옛 표지 'mw-style-base' 가
+#   사라져 '구조깨짐(missing)' 오탐이 났다. 현재 정본 뼈대(<nav · mw-lg-ss-boot · display-settings.js · </html>)로 본다.
+#   롤백: MUSIC_HEALTH_MARKER_V1=0 → 예전 표지(mw-style-base 포함) 그대로.
+def music_health_marker_v1_on():
+    return os.getenv('MUSIC_HEALTH_MARKER_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+
 # 화면 → (주소들, 신선도를 볼 데이터 파일들, 신선도 한도(시간))
 # team_registry 의 screen_owners_draft 화면 이름과 이 표의 키를 맞춘다.
 SCREENS = {
@@ -52,8 +58,10 @@ SCREENS = {
         # 261219-Q90-M1: music.html 이 모듈 분리(music_src/dist)로 693KB -> 73KB 가 되면서
         # 옛 baseline(693,319B) 대비 '화면축소' 오탐이 매번 났다. study/invest 와 같이
         # 바이트 비율 대신 뼈대 표지로 판정한다(실서버 73,891B 와 dist 정합 정상).
-        'structure': {'/music.html': ['<nav', 'mw-style-base', 'display-settings.js',
-                                      '</html>']},
+        # 261228 MUSIC_HEALTH_MARKER_V1: SS+ 개편으로 mw-style-base 가 없어져 정본 뼈대로 교체(롤백 MUSIC_HEALTH_MARKER_V1=0).
+        'structure': {'/music.html': (['<nav', 'mw-lg-ss-boot', 'display-settings.js', '</html>']
+                                      if music_health_marker_v1_on() else
+                                      ['<nav', 'mw-style-base', 'display-settings.js', '</html>'])},
     },
     '투자(invest)': {
         'paths': ['/invest.html'],

@@ -9,8 +9,9 @@
   python3 team_bus.py topics
   python3 team_bus.py log [#토픽] [--limit 20]
   python3 team_bus.py ask <#토픽> "질문" [--from 이름] [--ticket 번호]   # 질문+구독자 wake
-  python3 team_bus.py reply <질문id> "답장" [--from 이름]                  # 답장+질문자 wake
+  python3 team_bus.py reply <질문id> "답장" [--from 이름] [--verdict PASS|FAIL|HOLD|UNKNOWN] [--request-id id]  # 답장+질문자 wake (261228 COMM-RECIPE10-WIRE ①01~02)
   python3 team_bus.py asks                                                # 열린 질문 목록
+  python3 team_bus.py rtt <질문id> [--limit-ms 1000]                      # 4단 영수증 RTT 검증(COMM_RTT_RECEIPT_V1)
   python3 team_bus.py ack <이름> "내용"            # 옛 방식(전체 수신확인)
   python3 team_bus.py ack <이름> <notice_id> "1줄 의견"  # 공지별 수신확인
   python3 team_bus.py notices [--limit 10]        # 최근 공지 확인 현황
@@ -23,6 +24,415 @@
 - wake: 구독자에게만 q:team:wake:<이름> 채널로 신호를 보낸다(wake_subscriber 가 받는다).
 - 퇴역 이름(muse_3 · 조율팀 · gemini_2~5 · teams.json retired)은 보내기·받기 모두 막는다.
 """
+import os
+import sys
+
+# ══════════════ 261228 COMM_RTT_RECEIPT_V1: 1초 양방향 통신 4단 영수증 (request→receive→reply→ack) ══════════════
+# V1.1 comm.py(1초 양방향 통신 가이드)의 순수 검증기 verify_rtt 를 그대로 흡수하고, 기존 ask→inbox→reply→inbox 흐름의
+#   네 지점에서 origin/peer 각각 같은 머신 monotonic_ns + boot_id(clock_id) 로 4단 영수증을 남긴다.
+#   · 새 버스·폴링·DB 없음: 기존 Redis 리스트 team:rtt:<qid> · 기존 payload 에 작은 rtt 문맥 필드만.
+#   · ask()=request / 받는 쪽 inbox 읽기=receive / reply()=reply / 원 요청자 inbox 읽기=ack.
+#   · 검증: `team_bus.py rtt <질문id> [--limit-ms 1000]` → verify_rtt 결과(JSON). 자동 재발송·강제 깨우기 없음.
+# 롤백: COMM_RTT_RECEIPT_V1=0 → 기록·검증·payload rtt 필드 전부 OFF(종전 동작 그대로, 1초 원복).
+_COMM_RTT_ENV = "COMM_RTT_RECEIPT_V1"
+_COMM_RTT_PHASES = ("request", "receive", "reply", "ack")
+_COMM_RTT_CLOCK = [None]
+
+
+def _comm_rtt_on():
+    return os.environ.get(_COMM_RTT_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _comm_rtt_int(v, default):
+    try:
+        n = int(str(v).strip())
+        return n if n > 0 else default
+    except Exception:
+        return default
+
+
+def _comm_rtt_ttl():
+    return _comm_rtt_int(os.environ.get("COMM_RTT_TTL_SEC", "21600"), 21600)
+
+
+def _comm_rtt_clock_id():
+    """이 머신 부팅 세대 id — 재부팅(시계 세대 변경)이면 값이 달라져 CLOCK_EPOCH_CHANGED 로 잡힌다."""
+    if _COMM_RTT_CLOCK[0] is None:
+        cid = ""
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as _crt_fh:
+                cid = _crt_fh.read().strip()
+        except Exception:
+            cid = ""
+        _COMM_RTT_CLOCK[0] = ("boot-" + cid[:13]) if cid else ("pid-%d" % os.getpid())
+    return _COMM_RTT_CLOCK[0]
+
+
+def _comm_rtt_word(s):
+    return isinstance(s, str) and bool(s.strip())
+
+
+def _comm_rtt_sha_ok(s):
+    return isinstance(s, str) and len(s) == 64 and all(c in "0123456789abcdef" for c in s)
+
+
+def verify_rtt(rows, expected, limit_ms=1000):
+    """V1.1 comm.py verify_rtt 순수 판정기(로직 동일). 임의 입력의 인증이 아니라 영수증 일관성·origin 단조시계 RTT 검증."""
+    def result(status, reason, **kw):
+        return dict(status=status, reason=reason, **kw)
+    keys = ("request_id", "nonce", "revision", "attempt", "request_sha")
+    if type(limit_ms) is not int or limit_ms <= 0 or not isinstance(expected, dict) or not isinstance(rows, (list, tuple)):
+        return result("FAIL", "INPUT_INVALID")
+    if (any(not _comm_rtt_word(expected.get(k)) for k in keys + ("origin", "peer") if k != "attempt") or
+            type(expected.get("attempt")) is not int or expected["attempt"] < 0 or
+            not _comm_rtt_sha_ok(expected.get("request_sha")) or expected["origin"] == expected["peer"]):
+        return result("FAIL", "CONTEXT_INVALID")
+    stages = {}
+    for x in rows:
+        if not isinstance(x, dict) or x.get("phase") not in _COMM_RTT_PHASES:
+            return result("FAIL", "BAD_EVENT")
+        if any(type(x.get(k)) is not type(expected[k]) or x.get(k) != expected[k] for k in keys):
+            return result("FAIL", "CORRELATION_MISMATCH")
+        phase = x["phase"]
+        if phase in stages and stages[phase] != x:
+            return result("FAIL", "CONFLICTING_DUPLICATE")
+        stages[phase] = x
+    missing = [p for p in _COMM_RTT_PHASES if p not in stages]
+    if missing:
+        return result("HOLD", "MISSING_STAGE", missing=missing)
+    r, v, p, a = (stages[k] for k in _COMM_RTT_PHASES)
+    es = (r, v, p, a)
+    if any(not _comm_rtt_word(x.get("event_id")) for x in es) or len({x["event_id"] for x in es}) != 4:
+        return result("FAIL", "EVENT_ID_INVALID")
+    if [x.get("actor") for x in es] != [expected["origin"], expected["peer"], expected["peer"], expected["origin"]]:
+        return result("FAIL", "ACTOR_MISMATCH")
+    if r.get("prev_id") not in (None, "") or any(y.get("prev_id") != x["event_id"] for x, y in zip(es, es[1:])):
+        return result("FAIL", "CAUSAL_CHAIN_MISMATCH")
+    if not _comm_rtt_sha_ok(p.get("reply_sha")) or a.get("reply_sha") != p["reply_sha"]:
+        return result("FAIL", "REPLY_DIGEST_MISMATCH")
+    if any(type(x.get("mono_ns")) is not int or x["mono_ns"] < 0 or not _comm_rtt_word(x.get("clock_id")) for x in es):
+        return result("FAIL", "CLOCK_INVALID")
+    if r["clock_id"] != a["clock_id"] or v["clock_id"] != p["clock_id"]:
+        return result("HOLD", "CLOCK_EPOCH_CHANGED")
+    elapsed = a["mono_ns"] - r["mono_ns"]
+    if elapsed < 0 or p["mono_ns"] < v["mono_ns"]:
+        return result("FAIL", "CLOCK_REVERSED")
+    return result("PASS" if elapsed <= limit_ms * 1_000_000 else "FAIL",
+                  "RTT_OK" if elapsed <= limit_ms * 1_000_000 else "RTT_EXCEEDED",
+                  rtt_ms=elapsed / 1_000_000)
+
+
+def _comm_rtt_key(qid):
+    return "team:rtt:" + str(qid)
+
+
+def _comm_rtt_event(qid, phase, ctx, actor, reply_sha=None):
+    """한 단계 영수증 1건. event_id·prev_id 는 qid 로 결정적(체인 고정), 시각은 같은 머신 monotonic_ns."""
+    import time as _crt_time
+    idx = _COMM_RTT_PHASES.index(phase)
+    return {
+        "phase": phase,
+        "event_id": "%s:%s" % (qid, phase),
+        "prev_id": None if idx == 0 else "%s:%s" % (qid, _COMM_RTT_PHASES[idx - 1]),
+        "actor": actor or "",
+        "clock_id": _comm_rtt_clock_id(),
+        "mono_ns": int(_crt_time.monotonic_ns()),
+        "reply_sha": reply_sha,
+        "request_id": str(ctx.get("request_id") or qid),
+        "nonce": ctx.get("nonce") or "",
+        "revision": ctx.get("revision") or "v1",
+        "attempt": int(ctx.get("attempt") or 0),
+        "request_sha": ctx.get("request_sha") or "",
+        "origin": ctx.get("origin") or "",
+        "peer": ctx.get("peer") or "",
+    }
+
+
+def _comm_rtt_ctx(obj):
+    """payload 에 실린 rtt 문맥(7키)만 꺼낸다. rtt 표시가 없으면 None."""
+    if not isinstance(obj, dict) or obj.get("rtt") is not True:
+        return None
+    return {k: obj.get(k) for k in ("request_id", "nonce", "revision", "attempt", "request_sha", "origin", "peer")}
+
+
+def _comm_rtt_hash_fields(ctx):
+    """ask 해시(team:ask:<qid>)에 남길 rtt 문맥 필드(redis HSET 가변 인자). 문맥 없으면 빈 목록."""
+    if not ctx:
+        return []
+    return ["rtt_nonce", str(ctx.get("nonce") or ""), "rtt_revision", str(ctx.get("revision") or "v1"),
+            "rtt_attempt", str(ctx.get("attempt") or 0), "rtt_request_sha", str(ctx.get("request_sha") or ""),
+            "rtt_origin", str(ctx.get("origin") or ""), "rtt_peer", str(ctx.get("peer") or "")]
+
+
+def _comm_rtt_scan(who, lines):
+    """인박스에서 읽은 줄들 중 ask(받는 쪽)→receive, reply(원 요청자)→ack 영수증 이벤트를 만든다.
+    저장 전에 phase 별 SET NX 로 1회만 남긴다(같은 줄을 다시 읽어도 첫 영수증 유지). 실패는 본 흐름을 막지 않는다."""
+    if not _comm_rtt_on() or not lines:
+        return []
+    import json as _crt_json
+    w = (who or "").strip().lstrip("@")
+    out = []
+    seen = set()
+    for line in lines:
+        if ('"ask"' not in line) and ('"reply_to"' not in line):
+            continue
+        try:
+            obj = _crt_json.loads(line)
+        except Exception:
+            continue
+        ctx = _comm_rtt_ctx(obj)
+        if ctx is None:
+            continue
+        if obj.get("ask") is True:
+            qid = obj.get("id")
+            phase = "receive"
+            peer = ctx.get("peer") or ""
+            if peer and peer != w:
+                continue   # 지정 응답자가 아닌 다른 구독자의 열람은 receive 영수증이 아니다
+            ev = _comm_rtt_event(qid, phase, ctx, w)
+        elif obj.get("reply") is True and obj.get("reply_to"):
+            qid = obj.get("reply_to")
+            phase = "ack"
+            origin = ctx.get("origin") or ""
+            if origin and origin != w:
+                continue   # 원 요청자만 ack(실제 reply 열람·기록)
+            ev = _comm_rtt_event(qid, phase, ctx, w, reply_sha=(obj.get("reply_sha") or obj.get("body_sha256")))
+        else:
+            continue
+        if not qid or (qid, phase) in seen:
+            continue
+        seen.add((qid, phase))
+        out.append((qid, phase, ev))
+    return out
+
+
+def _comm_rtt_record_redis(qid, phase, ctx, actor, reply_sha=None):
+    """ask/reply 쪽에서 한 단계 영수증을 기록한다(phase 별 1회, 실패해도 본 흐름 계속). RTT OFF 면 아무것도 안 한다."""
+    if not _comm_rtt_on() or not qid or phase not in _COMM_RTT_PHASES:
+        return False
+    try:
+        ttl = str(_comm_rtt_ttl())
+        if redis("SET", _comm_rtt_key(qid) + ":seen:" + phase, "1", "NX", "EX", ttl) != "OK":
+            return False
+        ev = _comm_rtt_event(qid, phase, ctx or {}, actor, reply_sha=reply_sha)
+        redis("LPUSH", _comm_rtt_key(qid), json.dumps(ev, ensure_ascii=False))
+        redis("LTRIM", _comm_rtt_key(qid), "0", "23")
+        redis("EXPIRE", _comm_rtt_key(qid), ttl)
+        return True
+    except Exception:
+        return False
+
+
+def comm_rtt_verify(qid, limit_ms=None):
+    """저장된 4단 영수증을 verify_rtt 로 검증한다. 한도 기본 1000ms(COMM_RTT_LIMIT_MS)."""
+    if not _comm_rtt_on():
+        return {"ok": False, "disabled": True, "reason": "COMM_RTT_RECEIPT_V1=0", "request_id": str(qid)}
+    lm = _comm_rtt_int(limit_ms if limit_ms is not None else os.environ.get("COMM_RTT_LIMIT_MS", "1000"), 1000)
+    raw = redis("LRANGE", _comm_rtt_key(qid), "0", "-1")
+    rows = []
+    for line in (raw.splitlines() if raw else []):
+        try:
+            x = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(x, dict):
+            rows.append(x)
+    if not rows:
+        return {"ok": False, "status": "HOLD", "reason": "NO_RECEIPT", "request_id": str(qid), "limit_ms": lm}
+    req = next((x for x in rows if x.get("phase") == "request"), None)
+    if req is None:
+        return {"ok": False, "status": "HOLD", "reason": "MISSING_STAGE", "missing": ["request"],
+                "request_id": str(qid), "limit_ms": lm}
+    expected = {k: req.get(k) for k in ("request_id", "nonce", "revision", "attempt", "request_sha", "origin", "peer")}
+    if not expected.get("peer"):
+        # 다중 대상이라 peer 미정(빈 값)이던 요청은 실제 응답자(reply actor)를 peer로 확정해 검증(원본 저장값은 그대로).
+        rep = next((x for x in rows if x.get("phase") == "reply"), None)
+        if rep and _comm_rtt_word(rep.get("actor")):
+            expected["peer"] = rep["actor"]
+            rows = [dict(x, peer=expected["peer"]) if not x.get("peer") else x for x in rows]
+    res = verify_rtt(rows, expected, lm)
+    out = dict(res)
+    out["ok"] = (res.get("status") == "PASS")
+    out["request_id"] = str(qid)
+    out["limit_ms"] = lm
+    out["stages"] = sorted({x.get("phase") for x in rows if isinstance(x.get("phase"), str)})
+    return out
+# ══════════════ /261228 COMM_RTT_RECEIPT_V1 ══════════════
+
+# ══════════════ 261228-CPU-SHARE: inbox CLI 패스트패스 (한 번 계산·공유 코어) ══════════════
+# 문제(06:40 실측): `python3 team_bus.py inbox <who>` 한 번이 파이썬 기동 + zr_modules 5파트·zr_core 임포트
+#   + NAS 마운트 확인(CIFS stat, 부하 시 1~3초)까지 해서 호출당 user 0.31s+sys 0.07s CPU, 벽시계 3.0s.
+#   live_comm 이 3분마다 8명분을 subprocess 8번으로 부르면 24초·3.0 CPU초가 그냥 사라진다.
+# 해법: inbox 는 Redis LRANGE 한 줄이면 끝난다 — 무거운 임포트·NAS 확인 **전에** 소켓 RESP 로 바로 읽고 끝낸다.
+#   변화가 없으면 LRANGE 0..19 결과를 그대로(상시 3~6ms) 즉시 반환. 무거운 전체 JSONL 스캔 없음(정본은 이미 Redis).
+# 롤백: TEAM_BUS_FAST_INBOX_V1=0 → 이 블록을 건너뛰고 종전 경로 100% 그대로(1초 원복).
+_TB_FAST_INBOX_ENV = "TEAM_BUS_FAST_INBOX_V1"
+_TB_FAST_RETIRED_EXTRA = {"조율팀", "gemini_2", "gemini_3", "gemini_4", "gemini_5"}
+
+
+def _tb_fast_home():
+    h = os.path.expanduser("~")
+    if not os.path.isdir(os.path.join(h, ".hermes", "registry")):
+        h = os.environ.get("HERMES_BASE_HOME", "/home/fred9303")
+    return h
+
+
+def _tb_fast_resp_encode(cmd):
+    out = [b"*%d\r\n" % len(cmd)]
+    for a in cmd:
+        b = a if isinstance(a, bytes) else str(a).encode("utf-8")
+        out.append(b"$%d\r\n%s\r\n" % (len(b), b))
+    return b"".join(out)
+
+
+def _tb_fast_resp_read(f):
+    """RESP2 응답 1개 → redis-cli --raw stdout.strip() 과 같은 문자열(zr_modules.team_bus_part_redis 와 동일 규칙)."""
+    line = f.readline()
+    if not line:
+        raise OSError("redis eof")
+    t, body = line[:1], line[1:-2]
+    if t in (b"+", b"-"):
+        return body.decode("utf-8", "replace")
+    if t == b":":
+        return body.decode("ascii", "replace")
+    if t == b"$":
+        n = int(body)
+        if n < 0:
+            return ""
+        data = f.read(n + 2)
+        if len(data) < n + 2:
+            raise OSError("redis short read")
+        return data[:n].decode("utf-8", "replace")
+    if t == b"*":
+        n = int(body)
+        if n < 0:
+            return ""
+        return "\n".join(_tb_fast_resp_read(f) for _ in range(n))
+    raise OSError("redis bad reply")
+
+
+def _tb_fast_pipe(cmds, timeout=5.0):
+    """RESP2 소켓 1연결로 명령 목록을 파이프라인 실행(_resp_call 과 같은 응답 규칙)."""
+    import socket
+    host = os.environ.get("TEAM_BUS_REDIS_HOST", "127.0.0.1")
+    port = int(os.environ.get("TEAM_BUS_REDIS_PORT", "6379"))
+    payload = b"".join(_tb_fast_resp_encode(c) for c in cmds)
+    s = socket.create_connection((host, port), timeout=timeout)
+    try:
+        s.settimeout(timeout)
+        s.sendall(payload)
+        f = s.makefile("rb")
+        try:
+            out = []
+            for _ in cmds:
+                try:
+                    out.append(_tb_fast_resp_read(f).strip())
+                except Exception:
+                    break
+            return out
+        finally:
+            f.close()
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def _tb_fast_retired():
+    """teams.json retired + 상수 퇴역명 — _retired() 와 같은 값(무거운 임포트 없이)."""
+    import json
+    try:
+        with open(os.path.join(_tb_fast_home(), ".hermes", "registry", "teams.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return set(d.get("retired", [])) | _TB_FAST_RETIRED_EXTRA
+    except Exception:
+        return set(_TB_FAST_RETIRED_EXTRA)
+
+
+def _tb_fast_blocked(name):
+    n = (name or "").strip().lstrip("@")
+    return bool(n) and n in _tb_fast_retired()
+
+
+def _tb_fast_inbox_cli(argv):
+    """`team_bus.py inbox|in <who> [--limit N]` 패스트패스. 처리했으면 exit code(int), 아니면 None(종전 경로)."""
+    import json
+    import time
+    if os.environ.get(_TB_FAST_INBOX_ENV, "1").strip() == "0":
+        return None
+    if not argv or argv[0] not in ("inbox", "in"):
+        return None
+    rest = list(argv[1:])
+    if "--from" in rest:  # --from 이 있으면 종전 _norm_sender_args 경로에 맡긴다
+        return None
+    limit = 20
+    if "--limit" in rest:
+        i = rest.index("--limit")
+        try:
+            limit = max(1, int(rest[i + 1]))
+        except Exception:
+            limit = 20
+        del rest[i:i + 2]
+    who = rest[0] if rest else ""
+    try:
+        raw = (_tb_fast_pipe([("LRANGE", "team:inbox:" + who, "0", str(limit - 1))]) or [""])[0]
+    except Exception:
+        return None  # Redis 소켓 실패 → 종전 경로(redis-cli 폴백 포함)
+    lines = raw.splitlines() if raw else []
+    if lines and not _tb_fast_blocked(who):
+        # _mark_redis_ack(who, note="inbox_read") 와 같은 동작 — 소켓 1연결 파이프라인.
+        w = (who or "").strip().lstrip("@")
+        if w:
+            now_ts = str(time.time())
+            try:
+                keys_raw = (_tb_fast_pipe([("HKEYS", "q:team:ack_wait")]) or [""])[0]
+                hits = [k for k in (keys_raw.splitlines() if keys_raw else []) if k.startswith(w + "|")]
+                moved = 0
+                if hits:
+                    cmds = []
+                    for k in hits:
+                        cmds += [("HDEL", "q:team:ack_wait", k), ("HSET", "q:team:acked", k, now_ts)]
+                    outs = _tb_fast_pipe(cmds)
+                    moved = sum(1 for i in range(len(hits)) if (outs[2 * i] if 2 * i < len(outs) else "") == "1")
+                tail = []
+                if moved:
+                    tail.append(("HINCRBY", "q:team:ack_stats", "by_team_bus", str(moved)))
+                tail.append(("HSET", "team:ack:last", w, json.dumps(
+                    {"at": time.strftime("%F %T"), "note": "inbox_read", "moved": moved}, ensure_ascii=False)))
+                _tb_fast_pipe(tail)
+            except Exception:
+                pass
+        # 261228 COMM_RTT_RECEIPT_V1: ask 줄을 읽은 수신자=receive, reply 줄을 읽은 원 요청자=ack 영수증(phase 별 1회).
+        try:
+            _rtt_evs = _comm_rtt_scan(who, lines)
+            if _rtt_evs:
+                _rtt_ttl = str(_comm_rtt_ttl())
+                _rtt_sets = _tb_fast_pipe(
+                    [("SET", _comm_rtt_key(_q) + ":seen:" + _ph, "1", "NX", "EX", _rtt_ttl)
+                     for _q, _ph, _ev in _rtt_evs])
+                _rtt_cmds = []
+                for _i, (_q, _ph, _ev) in enumerate(_rtt_evs):
+                    if (_rtt_sets[_i] if _i < len(_rtt_sets) else "") != "OK":
+                        continue
+                    _rtt_cmds += [("LPUSH", _comm_rtt_key(_q), json.dumps(_ev, ensure_ascii=False)),
+                                  ("LTRIM", _comm_rtt_key(_q), "0", "23"),
+                                  ("EXPIRE", _comm_rtt_key(_q), _rtt_ttl)]
+                if _rtt_cmds:
+                    _tb_fast_pipe(_rtt_cmds)
+        except Exception:
+            pass
+    for line in lines:
+        print(line)
+    return 0
+
+
+if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in ("inbox", "in"):
+    _tb_fast_rc = _tb_fast_inbox_cli(sys.argv[1:])
+    if _tb_fast_rc is not None:
+        raise SystemExit(_tb_fast_rc)
+# ══════════════════ /261228-CPU-SHARE 패스트패스 끝 ══════════════════
+
 import hashlib
 import json
 import os
@@ -168,13 +578,230 @@ def notices(limit=10):
         acks = n.get("acks", {}) or {}
         pending = [w for w in n.get("pending", []) if w not in acks]
         auto_acks = sum(1 for v in acks.values() if isinstance(v, dict) and v.get("auto"))
-        out.append({"notice_id": n.get("notice_id"), "topic": n.get("topic"),
-                    "from": n.get("from"), "ts": n.get("ts"),
-                    "summary": n.get("summary"), "ticket": n.get("ticket", ""),
-                    "acked": len(acks), "auto_acked": auto_acks,
-                    "total": len(n.get("pending", [])),
-                    "pending": pending, "acks": acks})
+        _row = {"notice_id": n.get("notice_id"), "topic": n.get("topic"),
+                "from": n.get("from"), "ts": n.get("ts"),
+                "summary": n.get("summary"), "ticket": n.get("ticket", ""),
+                "acked": len(acks), "auto_acked": auto_acks,
+                "total": len(n.get("pending", [])),
+                "pending": pending, "acks": acks}
+        _e5a = None
+        try:
+            _e5a = extra5_comm_notice_view(n)
+        except Exception:
+            _e5a = None
+        if _e5a:
+            _row["extra5_archive"] = _e5a
+        out.append(_row)
     return out
+
+
+# ───────────── 261228 EXTRA5_COMM_RECEIPT_V1: 통신·브리지 영수증 판정(extra5_contracts) 얇은 훅 ─────────────
+# 기본 ON(261228 슬롯2 승격). 미설정=ON, EXTRA5_COMM_RECEIPT_V1=0/off/no/false/빈값 이면 1초 롤백(관측 키 없음).
+#   · message_identity        : send() 가 실제로 만든 요청(msg_id·actor·target·generation·kind·body)의 다이제스트(관측).
+#   · receipt_decision        : 기존 멱등 원장(team:send:idem:*) 조회결과 → 다음 행동 판정(관측, 실행 아님).
+#   · archive_notice_candidate: notices()/ack() 공지가 보관 후보(terminal·pending 0·열린 참조 0·retention 경과)인지 관측.
+# 관측 전용: 기존 send/notices/ack 의 저장·wake·반환 의미는 그대로이고 결과 dict 에 extra5_comm / extra5_archive 만 곁들인다.
+# 계약 모듈 없음·예외 시 조용히 생략(기존 동작). 계약 자체 롤백: EXTRA5_CONTRACTS_V1=0.
+_EXTRA5_COMM_ENV = "EXTRA5_COMM_RECEIPT_V1"
+_EXTRA5_COMM_RETENTION_DEFAULT_SEC = 7 * 24 * 3600
+_EXTRA5_COMM_MOD = [False]
+
+
+def extra5_comm_receipt_enabled():
+    """기본 ON(261228 슬롯2 승격) — 미설정=ON / 명시 1·true·on·yes=ON / 0·off·no·false·빈값=1초 롤백."""
+    v = os.environ.get(_EXTRA5_COMM_ENV)
+    if v is None:
+        return True
+    return v.strip().lower() in ("1", "true", "on", "yes")
+
+
+def _extra5_comm_mod():
+    """zr_modules/extra5_contracts 지연 import(1회 캐시). 없거나 오류면 None."""
+    if _EXTRA5_COMM_MOD[0] is False:
+        _m = None
+        try:
+            from zr_modules import extra5_contracts as _m0
+            _m = _m0
+        except Exception:
+            try:
+                import extra5_contracts as _m1
+                _m = _m1
+            except Exception:
+                _m = None
+        _EXTRA5_COMM_MOD[0] = _m
+    return _EXTRA5_COMM_MOD[0] or None
+
+
+def extra5_message_identity(request):
+    """계약 message_identity 얇은 래퍼. 꺼짐/모듈 없음/예외면 None."""
+    if not extra5_comm_receipt_enabled():
+        return None
+    try:
+        _m = _extra5_comm_mod()
+        return _m.message_identity(request) if _m is not None else None
+    except Exception:
+        return None
+
+
+def extra5_receipt_decision(request, lookup, receipt=None, first_submit=False, enabled=True):
+    """계약 receipt_decision 얇은 래퍼. 꺼짐/모듈 없음/예외면 None(판정 없음)."""
+    if not extra5_comm_receipt_enabled():
+        return None
+    try:
+        _m = _extra5_comm_mod()
+        if _m is None:
+            return None
+        return _m.receipt_decision(request, lookup, receipt, first_submit, enabled)
+    except Exception:
+        return None
+
+
+def extra5_archive_notice_candidate(notice, now, retention, refs_known, open_refs):
+    """계약 archive_notice_candidate 얇은 래퍼. 꺼짐/모듈 없음/예외면 None."""
+    if not extra5_comm_receipt_enabled():
+        return None
+    try:
+        _m = _extra5_comm_mod()
+        if _m is None:
+            return None
+        return bool(_m.archive_notice_candidate(notice, now, retention, refs_known, open_refs))
+    except Exception:
+        return None
+
+
+def _extra5_comm_request_from_payload(payload):
+    """team_bus payload → message_identity 요청 dict. 필수 필드가 비면 None."""
+    if not isinstance(payload, dict):
+        return None
+    to = payload.get("to")
+    target = payload.get("topic") or ((to[0] if to else "") if isinstance(to, list) else str(to or ""))
+    gen = payload.get("lease_gen")
+    if gen in (None, ""):
+        gen = payload.get("task_id") or "0"
+    actor = str(payload.get("from") or "").strip()
+    req = {"request_id": str(payload.get("id") or "").strip(),
+           "actor": actor,
+           "actor_verified": bool(actor) and not _blocked(actor),
+           "target": str(target or "").strip(),
+           "generation": str(gen).strip(),
+           "kind": str(payload.get("kind") or "").strip(),
+           "body": str(payload.get("summary") or "")}
+    if not all(req[k] for k in ("request_id", "actor", "target", "generation", "kind")) or not req["body"].strip():
+        return None
+    return req
+
+
+def _extra5_comm_idem_receipt(digest, request_id, idem_state):
+    """기존 멱등 원장 조회 결과 → (lookup, receipt, first_submit). 없는 증거를 만들지 않는다."""
+    if idem_state == "done":
+        return "FOUND", {"request_id": request_id, "digest": digest, "trusted": True,
+                          "state": "TERMINAL", "rc": 0, "verdict_verified": True}, False
+    if idem_state == "pending":
+        return "FOUND", {"request_id": request_id, "digest": digest, "trusted": True,
+                          "state": "PERSISTED"}, False
+    if idem_state == "absent":
+        return "ABSENT", None, True
+    return "UNKNOWN", None, False
+
+
+def extra5_comm_send_view(payload, idem_state="unknown"):
+    """send() 관측용 — message_identity + receipt_decision. 꺼짐/예외면 None."""
+    if not extra5_comm_receipt_enabled():
+        return None
+    try:
+        req = _extra5_comm_request_from_payload(payload)
+        if req is None:
+            return None
+        digest = extra5_message_identity(req)
+        if not digest:
+            return None
+        lookup, receipt, first = _extra5_comm_idem_receipt(digest, req["request_id"], idem_state)
+        decision = extra5_receipt_decision(req, lookup, receipt, first_submit=first)
+        return {"flag": _EXTRA5_COMM_ENV, "enabled": True, "mode": "observe_only",
+                "identity": digest, "lookup": lookup, "decision": decision,
+                "note": "observational only — send/idem behavior unchanged"}
+    except Exception:
+        return None
+
+
+def _extra5_comm_send_attach(out, payload, idem_state):
+    """반환 dict 에 관측용 extra5_comm 를 곁들인다 — 훅이 실패해도 기존 반환은 그대로."""
+    try:
+        _v = extra5_comm_send_view(payload, idem_state)
+        if _v:
+            out["extra5_comm"] = _v
+    except Exception:
+        pass
+    return out
+
+
+def _extra5_comm_int_env(name, default):
+    try:
+        _v = int(str(os.environ.get(name, "")).strip() or default)
+        return _v if _v >= 0 else default
+    except Exception:
+        return default
+
+
+def _extra5_comm_ts_epoch(ts):
+    """공지 ts('%F %T' 로컬시각) → epoch 초. 해석 불가면 None."""
+    try:
+        return time.mktime(time.strptime(str(ts or "").strip(), "%Y-%m-%d %H:%M:%S"))
+    except Exception:
+        return None
+
+
+def _extra5_comm_notice_refs(notice):
+    """공지의 열린 참조 수 — team:ask:open 의 같은 ticket 열린 질문 수(읽기 전용).
+
+    반환 (refs_known, open_refs). 열린 질문 목록을 끝까지 확인 못 하면 refs_known=False(보관 후보 아님).
+    """
+    try:
+        ticket = str(notice.get("ticket") or "").strip()
+        raw = redis("LRANGE", "team:ask:open", "0", "49")
+        qids = [q for q in (raw.splitlines() if raw else []) if q.strip()]
+        if len(qids) >= 50:
+            return False, 0
+        if not qids:
+            return ("0" == str(redis("EXISTS", "team:ask:open") or "0").strip()), 0
+        if not ticket:
+            return True, 0
+        cnt = 0
+        for qid in qids:
+            if str(redis("HGET", "team:ask:" + qid, "ticket") or "").strip() == ticket:
+                cnt += 1
+        return True, cnt
+    except Exception:
+        return False, 0
+
+
+def extra5_comm_notice_view(n, now=None, retention=None, refs_known=None, open_refs=None):
+    """notices()/ack() 공지 → archive_notice_candidate 관측 판정. 꺼짐/예외면 None."""
+    if not extra5_comm_receipt_enabled():
+        return None
+    try:
+        if not isinstance(n, dict):
+            return None
+        acks = n.get("acks", {}) or {}
+        pending = [w for w in (n.get("pending") or []) if w not in acks]
+        closed_at = _extra5_comm_ts_epoch(n.get("ts"))
+        if refs_known is None or open_refs is None:
+            refs_known, open_refs = _extra5_comm_notice_refs(n)
+        retention_sec = (_extra5_comm_int_env("EXTRA5_COMM_NOTICE_RETENTION_SEC",
+                                              _EXTRA5_COMM_RETENTION_DEFAULT_SEC)
+                         if retention is None else retention)
+        now_ts = float(time.time() if now is None else now)
+        notice = {"terminal_verified": len(pending) == 0, "pending": pending, "closed_at": closed_at}
+        cand = extra5_archive_notice_candidate(notice, now_ts, retention_sec,
+                                               bool(refs_known), int(open_refs))
+        return {"flag": _EXTRA5_COMM_ENV, "enabled": True, "mode": "observe_only",
+                "candidate": bool(cand), "pending_count": len(pending),
+                "refs_known": bool(refs_known), "open_refs": int(open_refs),
+                "retention_sec": int(retention_sec),
+                "age_sec": None if closed_at is None else round(now_ts - closed_at, 1),
+                "note": "observational only — notices/ack output unchanged"}
+    except Exception:
+        return None
 
 # ---------- 261227-273 TEAM_BUS_SLIM_V1: 보조/유틸을 zr_modules/team_bus_part_*.py 로 분리(이름 그대로 재수출) ----------
 #   롤백: TEAM_BUS_SLIM_V1=0 → 이 파일 끝에서 분할 전 원본 스냅샷으로 namespace 를 통째로 되돌린다(1초 원복).
@@ -230,6 +857,128 @@ def _tb_boundary3(ticket="", task_id="", lease_gen=""):
     return out
 
 
+# ---------- 261228 TB_IMPACT_FILTER_LOG_V1: 119·S74 영향 대상 필터 실배선 (로그·메타만 · wake 수신자 무변경) ----------
+#   문제: zr_modules/team_bus_unified_v1.py 의 filter_impacted_workers / build_impact_notice(119·S74)는 구현만 있고 호출자 0.
+#   해법: send() 가 만든 공지의 후보(토픽 구독자 subs)로 부품을 실제 호출해 '영향 대상 필터 결과'만 메타·로그로 남긴다.
+#         · 실제 wake 수신자(subs·woken)는 절대 바꾸지 않는다(차단 금지). applied_to_wake 는 항상 False.
+#         · 영향 신호: 요약에 이름이 적힌 후보(subscribers)만 impacted 로 본다(파일→담당자 지도는 아직 없음).
+#           changed_files 는 요약·티켓의 파일 이름 토큰을 기록만 한다(향후 file_owners 연결용).
+#         · 기록: 반환 _out["impact_filter"] + Redis 리스트 q:team:impact_filter_log(최근 200건·TTL 3일)
+#                 + 통계 해시 q:team:impact_filter_stats(probed/notice_ready/no_impact/rollback/skipped_total).
+#   롤백: TB_IMPACT_FILTER_LOG_V1=0 → 이 기록 전부 건너뜀(종전 send() 그대로, 1초 원복).
+_TB_IFL_ENV = "TB_IMPACT_FILTER_LOG_V1"
+_TB_IFL_LOG_KEY = "q:team:impact_filter_log"
+_TB_IFL_STAT_KEY = "q:team:impact_filter_stats"
+_TB_IFL_LOG_MAX = 200
+_TB_IFL_TTL_SEC = 3 * 24 * 3600
+_TB_IFL_FILE_RE = None
+
+
+def _tb_ifl_on():
+    """261228 TB_IMPACT_FILTER_LOG_V1 스위치(기본 ON). 0 이면 기록 전부 건너뜀."""
+    return os.environ.get(_TB_IFL_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _tb_ifl_changed_files(text):
+    """요약·티켓에 적힌 파일 이름 토큰(최대 8개). 기록용 — 파일→담당자 지도 없음."""
+    global _TB_IFL_FILE_RE
+    if _TB_IFL_FILE_RE is None:
+        _TB_IFL_FILE_RE = re.compile(
+            r"(?<![A-Za-z0-9_./:-])([A-Za-z0-9_./~-]*[A-Za-z0-9_-]\.(?:py|json|jsonl|md|sh|js|html|css|yaml|yml))"
+            r"(?![A-Za-z0-9_])")
+    out = []
+    for _m in _TB_IFL_FILE_RE.finditer(str(text or "")):
+        _f = _m.group(1).strip("~./")
+        if _f and _f not in out:
+            out.append(_f[:100])
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _tb_ifl_mentioned(subs, text):
+    """후보(subscribers) 중 요약에 이름이 적힌 워커만 impacted 신호로 뽑는다(최대 10명)."""
+    txt = str(text or "")
+    if not txt:
+        return []
+    out = []
+    for _w in (subs or []):
+        _n = str(_w or "").strip()
+        if len(_n) < 2 or _n in out:
+            continue
+        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(_n) + r"(?![A-Za-z0-9_])", txt):
+            out.append(_n)
+        if len(out) >= 10:
+            break
+    return out
+
+
+def _tb_impact_filter_log(topic, kind, subs, source, summary, ticket, msg_id, woken):
+    """119·S74 부품을 send() 에서 실제 호출 — 결과는 로그·메타로만 남기고 wake 는 건드리지 않는다."""
+    if not _tb_ifl_on():
+        return None
+    try:
+        _mod = _tb_unified_mod()
+    except Exception:
+        _mod = None
+    if _mod is None:
+        return None
+    _cands = [str(w) for w in (subs or []) if str(w or "").strip()]
+    _cf = _tb_ifl_changed_files("%s %s" % (summary or "", ticket or ""))
+    _hit = _tb_ifl_mentioned(_cands, summary)
+    try:
+        _res = _mod.build_impact_notice(
+            _mod.load_canonical_roster(Path(os.path.join(HOME, ".hermes", "worker_status"))),
+            request_id=str(msg_id or ""),
+            core_change=str(summary or ""),
+            changed_files=_cf or None,
+            file_owners=None,
+            impacted=_hit or None,
+            candidates=_cands,
+            sender=str(source or ""),
+            now_ts=time.time(),
+        )
+    except Exception:
+        return None
+    if not isinstance(_res, dict):
+        return None
+    _flt = _res.get("filter") if isinstance(_res.get("filter"), dict) else {}
+    _meta = {
+        "status": str(_res.get("status") or ""),
+        "filter_status": str(_flt.get("status") or ""),
+        "topic": str(topic or ""),
+        "kind": str(kind or ""),
+        "candidate_count": int(_flt.get("candidate_count") or len(_cands)),
+        "notify_count": int(_flt.get("notify_count") or 0),
+        "impacted": [str(x) for x in (_flt.get("impacted") or [])][:10],
+        "skipped_count": int(_flt.get("skipped_count") or 0),
+        "impact_source": "mention_in_summary" if _hit else "none",
+        "changed_files": _cf[:8],
+        "applied_to_wake": False,
+        "actual_wake_count": len(woken or []),
+        "at": time.strftime("%F %T"),
+    }
+    try:
+        if _meta["status"] == "ROLLBACK_SAFE_STOP":
+            _cnt_name = "rollback"
+        elif _meta["notify_count"] > 0:
+            _cnt_name = "notice_ready"
+        else:
+            _cnt_name = "no_impact"
+        _pj = json.dumps(dict(_meta, msg_id=str(msg_id or "")), ensure_ascii=False)
+        _cmds = [("LPUSH", _TB_IFL_LOG_KEY, _pj),
+                 ("LTRIM", _TB_IFL_LOG_KEY, "0", str(_TB_IFL_LOG_MAX - 1)),
+                 ("EXPIRE", _TB_IFL_LOG_KEY, str(_TB_IFL_TTL_SEC)),
+                 ("HINCRBY", _TB_IFL_STAT_KEY, "probed", "1"),
+                 ("HINCRBY", _TB_IFL_STAT_KEY, _cnt_name, "1")]
+        if _meta["skipped_count"] > 0:
+            _cmds.append(("HINCRBY", _TB_IFL_STAT_KEY, "skipped_total", str(_meta["skipped_count"])))
+        redis_pipe(*_cmds)
+    except Exception:
+        pass
+    return _meta
+
+
 def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id="", lease_gen=""):
     """토픽으로 한 통. info 는 적재만, wake 는 구독자 깨움.
 
@@ -242,6 +991,7 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     if _blocked(source):
         return {"ok": False, "detail": "퇴역 이름 발신 차단: %s" % source}
     _idem_on = _tb_send_idem_on()
+    _e5_idem_state = "unknown"   # 261228 EXTRA5_COMM_RECEIPT_V1 관측용 — 멱등 원장 조회 상태
     _signal_kind = kind  # 261227 TB_SIGNAL_HOOK_V1: 원래 kind(heartbeat/limit_hit 등) 보존
     booster_res = None
     if not _idem_on:
@@ -276,6 +1026,8 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _dup = dict(_prev.get("result") or {})
             _dup["duplicate"] = True
             _dup["idempotent"] = True
+            _e5p = _prev.get("payload") if isinstance(_prev.get("payload"), dict) else payload
+            _dup = _extra5_comm_send_attach(_dup, dict(_e5p, id=_dup.get("id") or _e5p.get("id") or msg_id), "done")
             return _dup
         if isinstance(_prev, dict) and _prev.get("pending") is True:
             # 앞선 시도가 저장 뒤 깨우기 전에 끊김 — 같은 메시지로 남은 깨우기만 마저 한다.
@@ -295,9 +1047,10 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
                                                  ensure_ascii=False), "EX", str(TB_SEND_IDEM_TTL_SEC))
                 except Exception:
                     pass
-                return _out
-            return {"ok": True, "id": _prev.get("id") or msg_id, "duplicate": True,
+                return _extra5_comm_send_attach(_out, payload, "pending")
+            _ret = {"ok": True, "id": _prev.get("id") or msg_id, "duplicate": True,
                     "idempotent": True, "topic": t, "kind": kind, "subscribers": subs, "woken": []}
+            return _extra5_comm_send_attach(_ret, payload, "pending")
         # 이번 전송을 먼저 잡는다(동시 재전송이면 하나만 저장·깨운다).
         try:
             _claim = redis("SET", _ik, json.dumps({"pending": True, "id": msg_id, "payload": payload},
@@ -314,9 +1067,13 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
                 _dup = dict(_pv.get("result") or {})
                 _dup["duplicate"] = True
                 _dup["idempotent"] = True
+                _e5p = _pv.get("payload") if isinstance(_pv.get("payload"), dict) else payload
+                _dup = _extra5_comm_send_attach(_dup, dict(_e5p, id=_dup.get("id") or _e5p.get("id") or msg_id), "done")
                 return _dup
-            return {"ok": True, "id": (_pv or {}).get("id") or msg_id, "duplicate": True,
+            _ret = {"ok": True, "id": (_pv or {}).get("id") or msg_id, "duplicate": True,
                     "idempotent": True, "topic": t, "kind": kind, "subscribers": subs, "woken": []}
+            return _extra5_comm_send_attach(_ret, payload, "pending")
+        _e5_idem_state = "absent"
     try:
         _tb_send_persist(payload, t, kind)
     except Exception:
@@ -347,13 +1104,141 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _out["signal_hook"] = _sig
     except Exception:
         pass
+    try:
+        _ifl = _tb_impact_filter_log(t, kind, subs, source, summary, ticket, msg_id, woken)
+        if _ifl:
+            _out["impact_filter"] = _ifl
+    except Exception:
+        pass
     if _ik:
         try:
             redis("SET", _ik, json.dumps({"done": True, "id": msg_id, "result": _out},
                                          ensure_ascii=False), "EX", str(TB_SEND_IDEM_TTL_SEC))
         except Exception:
             pass
+    _e5v = None
+    try:
+        _e5v = extra5_comm_send_view(payload, _e5_idem_state)
+    except Exception:
+        _e5v = None
+    if _e5v:
+        _out["extra5_comm"] = _e5v   # 261228 EXTRA5_COMM_RECEIPT_V1 관측 전용(기본 ON · =0 롤백)
+    try:   # 261228 COMMS_3LAYER(구조개선-16): 공지 계약 판정 관측 전용(차단 0 · 기존 반환 흐름 변경 0)
+        from zr_modules import comms_3layer_contract as _c3
+        _c3v = _c3.announce_decision(ticket or "", _signal_kind, source, t, summary)
+        if _c3v:
+            _out["comms3"] = {"action": _c3v.get("action"), "allowed": bool(_c3v.get("allowed"))}
+    except Exception:
+        pass
     return _out
+
+
+# ---------- 261228 TB_PUBLISH_WAKE_V1: publish() 수신자 깨우기(q:team:wake:*) ----------
+# 문제(08:15 실측): publish() 는 인박스 적재·ack_wait 등록만 하고 q:team:wake:<대상> 을 발행하지 않아,
+#   publish 로만 받는 일꾼은 깨우기 없이 인박스를 보지 못했다(옛 직접 주소 규약의 빈틈).
+# 해법: publish() 가 명시적 대상(정본 workers_registry 의 실제 일꾼)에게 가벼운 깨우기 신호를 보낸다.
+#   · any/all 등 브로드캐스트 가짜 대상·미등록 이름(운영 추적명)·퇴역 이름·발신자 자신은 깨우지 않는다(인박스 적재는 종전대로).
+#   · 피클1(pickle)은 pickle1_wake_gate 가 허용(지우님 결재·진짜 비상)할 때만 깨운다(내부 교통정리 재라우팅 없음).
+#   · 디바운스: 대상별 TB_PUBLISH_WAKE_DEBOUNCE_SEC(기본 60초) 1회 + 최근 실제 깨움(q:team:woken)
+#     TB_PUBLISH_WAKE_RECENT_SEC(기본 300초) 안이면 생략 → 폭주 방지.
+#   · wake 채널 메시지는 깨우기용 사본(kind=wake, topic=publish)만 싣는다 — 인박스 원문 payload 는 종전 그대로.
+# 롤백: TB_PUBLISH_WAKE_V1=0 → 종전 publish() 그대로(깨우기 없음, 1초 원복).
+_TB_PW_ENV = "TB_PUBLISH_WAKE_V1"
+_TB_PW_SKIP = {"any", "all", "전체", "모두", "총괄팀", "실행팀", "지원팀", "설계감리팀", "미정", "unknown",
+               "pickle_3_app"}  # pickle_3_app = registry role 'N100 systemd 자동깨우기 제외'
+
+
+def _tb_pw_on():
+    return os.environ.get(_TB_PW_ENV, "1").strip() != "0"
+
+
+def _tb_pw_int(env_name, default):
+    try:
+        v = int(str(os.environ.get(env_name, str(default))).strip() or default)
+        return max(0, v)
+    except Exception:
+        return default
+
+
+def _tb_pw_target_ok(t):
+    """깨워도 되는 명시적 대상인가 — 정본 workers_registry 의 실제 일꾼(team_code 보유·pool 제외)만. 자가점검 __test 접두는 허용."""
+    tt = str(t or "").strip().lstrip("@")
+    if not tt or tt in _TB_PW_SKIP or _blocked(tt):
+        return False
+    if tt.startswith("__test"):
+        return True
+    try:
+        reg = _load(os.path.join(HOME, ".hermes", "registry", "workers_registry.json"), {})
+        w = ((reg or {}).get("workers") or {}).get(tt) or {}
+        if not w or not w.get("team_code") or w.get("entry_type") == "pool" or w.get("dormant"):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _tb_pw_pickle1_ok(payload, target):
+    """피클1(pickle)은 pickle1_wake_gate 허용(지우님 결재·진짜 비상)일 때만 깨운다."""
+    try:
+        from pickle1_wake_gate import decide_wake as _p1dw
+        rec = dict(payload or {})
+        rec.setdefault("source", rec.get("from") or "")
+        return bool(_p1dw(rec, target).get("allow"))
+    except Exception:
+        return False
+
+
+def _tb_publish_wake(targets, payload, msg_id, source=""):
+    """publish() 저장 뒤 명시적 대상에게 q:team:wake:<대상> 깨우기 신호를 보낸다(디바운스 포함)."""
+    cd = _tb_pw_int("TB_PUBLISH_WAKE_DEBOUNCE_SEC", 60)
+    recent = _tb_pw_int("TB_PUBLISH_WAKE_RECENT_SEC", 300)
+    src_n = str(source or "").strip().lstrip("@")
+    woken, skipped = [], []
+    wake_payload = dict(payload or {})
+    wake_payload["kind"] = "wake"
+    wake_payload["topic"] = "publish"
+    wj = json.dumps(wake_payload, ensure_ascii=False)
+    cmds = []
+    now_t = time.time()
+    for t in targets:
+        if not _tb_pw_target_ok(t):
+            skipped.append("%s:not_worker" % t)
+            continue
+        tt = str(t).strip().lstrip("@")
+        if src_n and tt == src_n:
+            skipped.append("%s:self" % t)
+            continue
+        if tt.lower() in ("pickle", "pickle_1") and not _tb_pw_pickle1_ok(wake_payload, tt):
+            skipped.append("%s:pickle1_gate" % t)
+            continue
+        if recent > 0:
+            try:
+                _last = float(redis("HGET", "q:team:woken", tt) or 0)
+            except Exception:
+                _last = 0.0
+            if _last and (now_t - _last) < recent:
+                skipped.append("%s:recent" % t)
+                continue
+        if cd > 0:
+            try:
+                _got = redis("SET", "q:team:publish_wake_cd:" + tt, str(msg_id), "NX", "EX", str(cd))
+            except Exception:
+                _got = "OK"
+            if str(_got or "").strip() != "OK":
+                skipped.append("%s:debounce" % t)
+                continue
+        cmds.append(("PUBLISH", "q:team:wake:" + tt, wj))
+        woken.append(t)
+    if woken:
+        cmds.append(("HINCRBY", "q:team:publish_wake_stats", "woken", str(len(woken))))
+    if skipped:
+        cmds.append(("HINCRBY", "q:team:publish_wake_stats", "skipped", str(len(skipped))))
+    if cmds:
+        try:
+            redis_pipe(*cmds)
+        except Exception:
+            pass
+    return woken, skipped
 
 
 def publish(to, summary, source="muse", kind="", task_id="", lease_gen=""):
@@ -429,7 +1314,17 @@ def publish(to, summary, source="muse", kind="", task_id="", lease_gen=""):
                     _f.write(json.dumps(_ev_rec, ensure_ascii=False) + "\n")
     except Exception:
         pass
+    _pw_woken, _pw_skipped = [], []
+    if _tb_pw_on():
+        try:
+            _pw_woken, _pw_skipped = _tb_publish_wake(targets, payload, msg_id, source=source)
+        except Exception:
+            _pw_woken, _pw_skipped = [], []
     _pout = {"ok": True, "id": msg_id, "to": targets}
+    if _pw_woken:
+        _pout["woken"] = _pw_woken
+    if _pw_skipped:
+        _pout["wake_skipped"] = _pw_skipped
     if _bdel:
         _pout["booster"] = _bdel
     try:
@@ -446,6 +1341,17 @@ def inbox(who, limit=20):
     lines = out.splitlines() if out else []
     if lines and not _blocked(who):
         _mark_redis_ack(who, note="inbox_read")
+        # 261228 COMM_RTT_RECEIPT_V1: 느린 경로(inbox() 직접 호출)도 같은 receive/ack 영수증을 남긴다.
+        try:
+            _rtt_ttl = str(_comm_rtt_ttl())
+            for _q, _ph, _ev in _comm_rtt_scan(who, lines):
+                if redis("SET", _comm_rtt_key(_q) + ":seen:" + _ph, "1", "NX", "EX", _rtt_ttl) != "OK":
+                    continue
+                redis("LPUSH", _comm_rtt_key(_q), json.dumps(_ev, ensure_ascii=False))
+                redis("LTRIM", _comm_rtt_key(_q), "0", "23")
+                redis("EXPIRE", _comm_rtt_key(_q), _rtt_ttl)
+        except Exception:
+            pass
     return lines
 
 
@@ -471,6 +1377,13 @@ def ack(who, note="받았어요", notice_id=""):
         notice = {"notice_id": notice_id, "acked": len(n["acks"]),
                   "total": len(n.get("pending", [])),
                   "pending": [w for w in n.get("pending", []) if w not in n["acks"]]}
+        _e5a = None
+        try:
+            _e5a = extra5_comm_notice_view(n)
+        except Exception:
+            _e5a = None
+        if _e5a:
+            notice["extra5_archive"] = _e5a
     moved = _mark_redis_ack(who, note=note)
     msg = json.dumps({"from": who, "note": note, "ts": time.strftime("%F %T"), "moved": moved},
                      ensure_ascii=False)
@@ -587,14 +1500,21 @@ def main():
         r = ask(args[0], " ".join(args[1:]), source=src, ticket=ticket, max_hops=int(max_hops))
     elif cmd == "reply":
         src = _opt(args, "--from", "") or "미상"
+        _cr10_verdict = _opt(args, "--verdict", "")
+        _cr10_req_id = _opt(args, "--request-id", "")
         if len(args) < 2:
-            print("쓰기: reply <질문id> \"답장\" [--from 이름]")
+            print("쓰기: reply <질문id> \"답장\" [--from 이름] [--verdict PASS|FAIL|HOLD|UNKNOWN]")
             return 2
-        r = reply(args[0], " ".join(args[1:]), source=src)
+        r = reply(args[0], " ".join(args[1:]), source=src,
+                  verdict=_cr10_verdict, request_id=_cr10_req_id)
     elif cmd == "asks":
         for d in asks():
             print(json.dumps(d, ensure_ascii=False))
         return 0
+    elif cmd == "rtt":
+        _rtt_lm = _opt(args, "--limit-ms", "")
+        r = comm_rtt_verify(args[0], int(_rtt_lm) if _rtt_lm.isdigit() else None) if args else \
+            {"ok": False, "detail": "쓰기: rtt <질문id> [--limit-ms 1000]"}
     elif cmd == "ack":
         who = args[0] if args else ""
         rest = args[1:]
@@ -642,12 +1562,14 @@ def main():
         _ids = escalate_stale_asks()
         _acks = escalate_stale_acks()
         _auto = auto_ack_stale_human()
+        _dead = sweep_dead_target_acks()   # 261228 ACK_DEAD_TARGET_SWEEP_V1: 만료·죽은 수신 대상 유령 ack_wait → q:team:ack_expired
         _dlq = process_retry_dlq()
         r = {"ok": True, "expired_count": len(_expired), "expired": _expired[:20],
              "ask_cleanup": _clean, "reassign": _reassign,
              "recalled": _recalled, "recalled_count": len(_recalled),
              "escalated": _ids, "count": len(_ids), "escalated_acks": _acks, "ack_count": len(_acks),
              "auto_acked_human_stale": _auto, "auto_ack_count": len(_auto),
+             "dead_target_swept": _dead[:20], "dead_target_count": len(_dead),
              "retry_dlq": {"retried": _dlq.get("retried_count", 0), "dead": _dlq.get("dead_count", 0),
                            "disabled": _dlq.get("disabled", False)}}
         if _tb_ask_expire_honest_on():

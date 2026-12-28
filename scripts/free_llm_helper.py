@@ -29,7 +29,9 @@
 import collections
 import contextlib
 import fcntl
+import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -176,6 +178,36 @@ MODEL_GUARD_PATH = pathlib.Path(os.environ.get(
     "LLM_MODEL_GUARD_PATH", "/home/fred9303/.hermes/state/llm_model_guard.json"))
 _CLOCK = time.time
 _BACKOFF_SLEEP = time.sleep
+# ───────── 261228 WISH4_RETRY_JITTER: retry_budget_full_jitter.full_jitter_delay 흡수 ─────────
+# 기존 2s→4s→8s 고정 지수 백오프의 '기다리는 값'만 AWS Full Jitter(0..cap) 로 바꿔 동시 재시도 몰림을 줄인다.
+# Retry-After 하한은 호출부가 그대로 max(_ra, ...) 로 지킨다.
+# 롤백(1초): RETRY_BUDGET_V1=0 → 예전 고정 지수 백오프 100% 그대로.
+WISH4_RETRY_MOD_DIR = pathlib.Path(__file__).resolve().parent / "codepack_modules" / "wish4_missing6_ext" / "ext"
+_WISH4_FULL_JITTER = {"fn": None, "tried": False}
+
+
+def _wish4_retry_delay(attempt, base_delay):
+    """base_delay * 2**attempt 를 Full Jitter(0..cap) 로. RETRY_BUDGET_V1=0/import 실패면 기존 고정값."""
+    cap = float(base_delay) * (2 ** max(0, int(attempt)))
+    if os.getenv("RETRY_BUDGET_V1", "1").strip() in ("0", "false", "False", "off", "OFF"):
+        return cap
+    if not _WISH4_FULL_JITTER["tried"]:
+        _WISH4_FULL_JITTER["tried"] = True
+        try:
+            if str(WISH4_RETRY_MOD_DIR) not in sys.path:
+                sys.path.insert(0, str(WISH4_RETRY_MOD_DIR))
+            import retry_budget_full_jitter as _rbj
+            _WISH4_FULL_JITTER["fn"] = _rbj.full_jitter_delay
+        except Exception:  # noqa: BLE001
+            _WISH4_FULL_JITTER["fn"] = None
+    fn = _WISH4_FULL_JITTER["fn"]
+    if fn is None:
+        return cap
+    try:
+        return fn(max(0, int(attempt)), base_delay=float(base_delay), cap_delay=cap)
+    except Exception:  # noqa: BLE001
+        return cap
+
 _MODEL_GUARD_CACHE = {"mtime": -1.0, "data": {}}
 _MODEL_GUARD_LOCK = threading.Lock()
 
@@ -189,6 +221,14 @@ def _model_quarantine_sec() -> float:
         return float(os.getenv("LLM_MODEL_QUARANTINE_SEC", "600"))
     except ValueError:
         return 600.0
+
+
+# 261228 SLOT3 FREE_LLM_EMPTY_MODEL_GUARD_V1: 빈 응답 모델 페널티(기본 ON, =0 1초 롤백).
+#   실측 24h empty_content 69건(nvidia 35 · cloudflare 21 · groq 5 · openrouter 4 · cerebras 4).
+#   nvidia 빈 응답 p50 21.8s·p90 37.1s·max 88.1s 를 쓰고도 모델 단위 페널티가 없어 같은 모델을 계속
+#   다시 불렀다(10연속 빈 응답 → 제공자 회로 30~120분 OPEN). 2회 → 600초 모델 격리로 막는다.
+def _empty_model_guard_enabled() -> bool:
+    return os.getenv("FREE_LLM_EMPTY_MODEL_GUARD_V1", "1").strip() != "0"
 
 
 def _model_guard_key(eid: str, model: str) -> str:
@@ -245,6 +285,8 @@ def _model_guard_record(eid: str, model: str, ok: bool, status, detail: str = ""
     key = _model_guard_key(eid, model)
     now = _CLOCK()
     transient = status in (429, 503) or status is None
+    if status == "empty" and _empty_model_guard_enabled():
+        transient = True   # 261228 SLOT3: 200 빈 응답도 비용만 쓰고 실패 — 모델 가드 대상
     with _MODEL_GUARD_LOCK:
         data = dict(_model_guard_read(force=True) or {})
         if ok:
@@ -316,8 +358,10 @@ def _circuit_policy() -> dict:
         "min_samples": _num("FREE_LLM_CIRCUIT_MIN_SAMPLES", 10, int),
         "fail_rate": _num("FREE_LLM_CIRCUIT_FAIL_RATE", 0.80),
         "open_base_sec": _num("FREE_LLM_CIRCUIT_OPEN_SEC", 1800.0),
-        "open_max_sec": _num("FREE_LLM_CIRCUIT_OPEN_MAX_SEC", 7200.0),
-        "probe_sec": _num("FREE_LLM_CIRCUIT_PROBE_SEC", 600.0),
+        # 261228 COMBO1: 실측(12-28) cloudflare OPEN streak 9 → 7200초(2h) 동안 복구 후보가 막혀 nvidia 100% 편중.
+        #  최장 개방 1h·HALF_OPEN 프로브 5분으로 경계를 조인다(일일쿼터 429 는 limit_locks 가 따로 잠근다).
+        "open_max_sec": _num("FREE_LLM_CIRCUIT_OPEN_MAX_SEC", 3600.0),
+        "probe_sec": _num("FREE_LLM_CIRCUIT_PROBE_SEC", 300.0),
         "consecutive": _num("FREE_LLM_CIRCUIT_CONSECUTIVE", 5, int),
         # 261227-447 FREE_LLM_JSON_REPAIR_V1: 15분 창·표본 5+·실패율 >= 80% 빠른 개방(기존 상태/쿨다운 재사용)
         "json_window_sec": _num("FREE_LLM_JSON_CIRCUIT_WINDOW_MIN", 15) * 60.0,
@@ -693,11 +737,178 @@ def circuit_status(eid: str = "") -> dict:
             "fail_threshold": pol["fail_rate"], "floor_guard": data.get("floor_guard") or {}, "providers": out}
 
 
+# ───────────── 261228 EXTRA5_PROXY_RANK_V1: 무료 AI 프록시 1순위 정밀 선별(extra5_contracts.select_route) ─────────────
+# 261228 기본 ON(무료 AI 1순위 정밀 선별). 1초 롤백: EXTRA5_PROXY_RANK_V1=0 → 훅 미호출·예전 순서 그대로.
+# order_steps_by_circuit 가 만든 기존 순서를 바탕으로, 최근 10분 llm-usage.jsonl 종료 영수증에서
+# 최소 3성공·성공률 80%·EWMA×실패 페널티가 가장 좋은 CLOSED 무료 경로 1개를 골라 맨 앞으로 올린다.
+# select_route 가 None(불명·HOLD)이거나 import/호출 예외면 기존 order_steps_by_circuit 결과 그대로(폴백).
+EXTRA5_PROXY_RANK_FLAG = "EXTRA5_PROXY_RANK_V1"
+_EXTRA5_RANK_SCOPE = "free_llm_helper"
+_EXTRA5_RANK_QUOTA_DOMAIN = "free"
+_EXTRA5_RANK_POLICY_REV = "free_llm_helper_v1"
+_EXTRA5_RANK_WINDOW_SEC = 600.0
+_EXTRA5_RANK_SKIP_PREFIX = _CIRCUIT_CFG_SKIP + (
+    "provider_circuit_", "circuit_open", "error_hash_stop", "model_quarantined",
+    "keyslot_cooldown", "rpd_exhausted", "retry_guard")
+_EXTRA5_RANK_CACHE = {"key": None, "data": []}
+
+
+def extra5_proxy_rank_enabled() -> bool:
+    """EXTRA5_PROXY_RANK_V1 은 기본 ON. 값이 0 일 때만 False(1초 롤백)."""
+    return os.getenv(EXTRA5_PROXY_RANK_FLAG, "1").strip() != "0"
+
+
+def _extra5_usage_rows(maxlen: int = 4000) -> list:
+    """llm-usage.jsonl 꼬리에서 최근 행만 읽는다(읽기 전용·예외 없음)."""
+    try:
+        with RR_USAGE_PATH.open("r", encoding="utf-8", errors="ignore") as fh:
+            tail = collections.deque(fh, maxlen=maxlen)
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for ln in tail:
+        try:
+            r = json.loads(ln)
+        except Exception:  # noqa: BLE001, S112
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+def _extra5_receipts(now: float, scope: str, quota_domain: str, policy_rev: str) -> list:
+    """최근 10분 종료 영수증(extra5_contracts 계약 dict) — 실제 호출 결과(ok 필드 있는 행)만.
+
+    시도 전 차단(skipped·provider_circuit_*·error_hash_stop·설정 건너뜀)은 영수증이 아니라 제외한다.
+    """
+    try:
+        st = RR_USAGE_PATH.stat()
+        key = (str(RR_USAGE_PATH), st.st_mtime_ns, st.st_size, int(float(now) // 5.0),
+               scope, quota_domain, policy_rev)
+    except Exception:  # noqa: BLE001
+        return []
+    if _EXTRA5_RANK_CACHE.get("key") == key:
+        return list(_EXTRA5_RANK_CACHE.get("data") or [])
+    out = []
+    for i, r in enumerate(_extra5_usage_rows()):
+        if "ok" not in r or r.get("skipped") is True:
+            continue
+        ts = _parse_log_ts(r.get("ts"))
+        if ts is None or not (0 <= now - ts <= _EXTRA5_RANK_WINDOW_SEC):
+            continue
+        eid = _norm_eid(r.get("provider") or "")
+        if not eid:
+            continue
+        err = str(r.get("error") or "")
+        if err.startswith(_EXTRA5_RANK_SKIP_PREFIX):
+            continue
+        ok = r.get("ok") is True
+        if ok:
+            status = "ok"
+        elif "timeout" in err.lower() or "timed out" in err.lower():
+            status = "timeout"
+        else:
+            status = "fail"
+        ms = r.get("ms")
+        try:
+            elapsed = float(ms) if isinstance(ms, (int, float)) and math.isfinite(ms) and ms > 0 else 0.0
+        except Exception:  # noqa: BLE001
+            elapsed = 0.0
+        out.append({"route": eid, "scope": scope, "quota_domain": quota_domain, "policy_rev": policy_rev,
+                    "ts": float(ts), "request_id": "u%d-%s" % (i, r.get("ts") or ""),
+                    "terminal": True, "status": status, "semantic_ok": bool(ok), "elapsed_ms": elapsed})
+    out = out[-640:]
+    _EXTRA5_RANK_CACHE.update(key=key, data=out)
+    return list(out)
+
+
+def _extra5_routes(steps, now: float, scope: str, quota_domain: str, policy_rev: str) -> list:
+    """현재 후보 스텝 → 계약 route dict (읽기 전용: circuit_status·router_limit_lock_until·endpoint_table)."""
+    try:
+        provs = circuit_status().get("providers") or {}
+    except Exception:  # noqa: BLE001
+        provs = {}
+    try:
+        table, _order = _endpoint_table()
+    except Exception:  # noqa: BLE001
+        table = {}
+    lock_on = router_limit_lock_enabled()
+    routes = []
+    seen = set()
+    for s in steps:
+        eid, mdl = _step_endpoint_model(s)
+        if not eid or eid in seen or len(routes) >= 32:
+            continue
+        seen.add(eid)
+        h = provs.get(eid)
+        health_current = isinstance(h, dict)
+        h = h if isinstance(h, dict) else {}
+        cstate = str(h.get("state") or "CLOSED")
+        try:
+            until = float(router_limit_lock_until(eid, mdl, now=now) or 0.0)
+        except Exception:  # noqa: BLE001
+            until = 0.0
+        ep = table.get(eid) or {}
+        rqd = endpoint_quota_cycle(eid) if lock_on else quota_domain
+        routes.append({"id": eid, "scope": scope, "quota_domain": rqd, "policy_rev": policy_rev,
+                       "allowed": not bool(ep.get("disabled")), "free": True, "budget_ok": True,
+                       "quota_available": until <= now, "health_current": health_current,
+                       "state": cstate, "retry_after_until": max(0.0, until)})
+    return routes
+
+
+def extra5_proxy_rank_select(steps, now: float | None = None):
+    """EXTRA5 select_route 로 1순위 무료 경로 id 를 고른다. 꺼짐/불명/예외는 None."""
+    if not extra5_proxy_rank_enabled() or not steps:
+        return None
+    try:
+        try:
+            from zr_modules import extra5_contracts as _e5
+        except Exception:  # noqa: BLE001
+            import extra5_contracts as _e5
+        now = float(_CLOCK() if now is None else now)
+        scope, qd, rev = _EXTRA5_RANK_SCOPE, _EXTRA5_RANK_QUOTA_DOMAIN, _EXTRA5_RANK_POLICY_REV
+        request = {"scope": scope, "quota_domain": qd, "policy_rev": rev,
+                   "authorized": True, "submitted": False, "quota_blocked": False, "budget_ok": True}
+        routes = _extra5_routes(steps, now, scope, qd, rev)
+        receipts = _extra5_receipts(now, scope, qd, rev)
+        best = _e5.select_route(request, routes, receipts, now)
+        return best if isinstance(best, str) and best else None
+    except Exception:  # noqa: BLE001 — 계약 실패는 조용히 기존 순서로
+        return None
+
+
+def _extra5_rank_steps(ordered, now: float | None = None):
+    """EXTRA5 1순위 무료 경로를 맨 앞으로 올린 정렬. 못 고르거나 예외면 ordered 그대로."""
+    try:
+        best = extra5_proxy_rank_select(ordered, now=now)
+        if not best:
+            return ordered
+        picked = [s for s in ordered if _step_endpoint_model(s)[0] == best]
+        if not picked:
+            return ordered
+        rest = [s for s in ordered if _step_endpoint_model(s)[0] != best]
+        return picked + rest
+    except Exception:  # noqa: BLE001
+        return ordered
+
+
+def _extra5_rank_wrap(ordered):
+    """EXTRA5_PROXY_RANK_V1(기본 ON)이면 order_steps_by_circuit 결과에 select_route 1순위를 얹는다(0 이면 그대로)."""
+    if not extra5_proxy_rank_enabled():
+        return ordered
+    try:
+        return _extra5_rank_steps(ordered)
+    except Exception:  # noqa: BLE001
+        return ordered
+
+
 def order_steps_by_circuit(steps):
     """생존 레인 우선 정렬: CLOSED 먼저, 소프트 가중치 (1-실패율)^2 큰 순, OPEN은 맨 뒤.
 
     261227 ROUTER_LIMIT_LOCK_V1: state/limit_locks.json 한도 잠금 중인 레인은 맨 뒤로,
     같으면 충전 주기 순서(무료→5h→매일→주간→무제한)가 짧은 레인을 먼저 쓴다.
+    261228 EXTRA5_PROXY_RANK_V1(기본 ON)이면 그 순서 위에 select_route 1순위 경로를 맨 앞으로(0 이면 끔·예외 시 폴백).
     롤백: ROUTER_LIMIT_LOCK_V1=0 → 예전 정렬 그대로.
     """
     lock_on = router_limit_lock_enabled()
@@ -708,7 +919,7 @@ def order_steps_by_circuit(steps):
         except Exception:  # noqa: BLE001
             st = {}
     elif not lock_on:
-        return list(steps)
+        return _extra5_rank_wrap(list(steps))
     ranked = []
     for i, s in enumerate(steps):
         eid, mdl = _step_endpoint_model(s)
@@ -720,9 +931,16 @@ def order_steps_by_circuit(steps):
         soft = max(0.05, (1.0 - min(1.0, rate)) ** 2) if samples >= 3 else 1.0
         locked = 1 if (lock_on and router_limit_lock_until(eid, mdl) > 0) else 0
         qrank = endpoint_quota_rank(eid) if lock_on else 0
-        ranked.append((locked, pri, qrank, -round(soft, 4), i, s))
-    ranked.sort(key=lambda t: (t[0], t[1], t[2], t[3], t[4]))
-    return [t[5] for t in ranked]
+        # 261228 SLOT3 FREE_LLM_CHAIN_MODEL_RANK_V1: 모델 단위 격리 중인 스텝은 같은 등급 안에서 뒤로(예비체인 포함).
+        mq = 0
+        if os.getenv("FREE_LLM_CHAIN_MODEL_RANK_V1", "1").strip() != "0":
+            try:
+                mq = 1 if model_quarantined(eid, mdl) > 0 else 0
+            except Exception:  # noqa: BLE001
+                mq = 0
+        ranked.append((locked, pri, mq, qrank, -round(soft, 4), i, s))
+    ranked.sort(key=lambda t: (t[0], t[1], t[2], t[3], t[4], t[5]))
+    return _extra5_rank_wrap([t[6] for t in ranked])
 
 
 # ───────────────────────── 설정·키 읽기 ─────────────────────────
@@ -869,6 +1087,7 @@ _QUOTA_EXHAUST_WORDS = ("quota exceeded", "quota_exceeded", "exceeded your quota
                         "quota reached", "quota exhausted", "insufficient quota", "insufficient_quota",
                         "daily limit", "daily quota", "monthly limit", "monthly quota", "weekly limit",
                         "usage limit", "billing", "credit balance",
+                        "daily free allocation", "used up your daily",
                         "한도 초과", "한도 소진", "한도 도달", "일일 한도", "월간 한도", "주간 한도")
 _TRANSIENT_429_WORDS = ("per minute", "per second", "requests per", "tokens per", "tokens/min",
                         "requests/min", "rpm", "tpm", "try again in", "try again later", "retry after",
@@ -896,6 +1115,21 @@ def _is_transient_limit_signal(status, detail: str = "", retry_after=None) -> bo
         if ra > 300:  # 매일·주간 리셋처럼 먼 재시도 → 진짜 한도
             return False
     return any(w in low for w in _TRANSIENT_429_WORDS)
+
+
+# 261228 SLOT3 FREE_LLM_429_QUOTA_FASTFAIL_V1: 쿼터소진 429는 재시도해도 소용없다.
+#   실측(최근 24h llm-usage.jsonl): HTTP 429 25건의 지연 p50 6.8s = 2회 재시도(2s+4s 대기)가 만든 시간.
+#   Cloudflare "daily free allocation of 10,000 neurons" · Gemini "exceeded your current quota"는
+#   일시 한도가 아니라 쿼터 소진이라 재시도 없이 바로 실패 처리(다음 후보로).
+#   1초 롤백: FREE_LLM_429_QUOTA_FASTFAIL_V1=0 → 예전 재시도 그대로.
+def _quota_429_fastfail_enabled() -> bool:
+    return os.getenv("FREE_LLM_429_QUOTA_FASTFAIL_V1", "1").strip() != "0"
+
+
+def _quota_exhausted_detail(detail: str = "") -> bool:
+    """429/한도 본문이 쿼터 소진 문구면 True(재시도 무의미)."""
+    low = str(detail or "").lower()
+    return any(w in low for w in _QUOTA_EXHAUST_WORDS)
 
 
 def router_limit_lock_enabled() -> bool:
@@ -1343,7 +1577,29 @@ def _build_url(ep: dict, model: str, key: str) -> str:
     return f"{base}/chat/completions"
 
 
-def _payload_for(ep: dict, model: str, messages: list, max_tokens: int, temperature):
+def _nvidia_think_budget_on() -> bool:
+    """261228 NVIDIA 빈응답 수리: nemotron-3.5-lightning 은 reasoning 토큰이 max_tokens 를 다 먹고
+    content="" 로 잘린다(실측 1200토큰 전부 reasoning, finish_reason=length). reasoning_budget 으로
+    사고 토큰 상한을 걸어 본문이 나오게 한다. 롤백(1초): FREE_LLM_NVIDIA_THINK_BUDGET_V1=0."""
+    return os.getenv("FREE_LLM_NVIDIA_THINK_BUDGET_V1", "1").strip() != "0"
+
+
+def _nvidia_uses_think_budget(model: str) -> bool:
+    return str(model or "").startswith("nvidia/nemotron-3.5-lightning")
+
+
+def _summary_reasoning_budget():
+    """261228 S1 요약 경로 추론예산 절감: 3줄 요약·짧은 설명(_chain_call)의 nvidia 사고 토큰을 192로 묶는다.
+    실측 512→192: 출력 469→264토큰, 요약 품질 동일. 롤백(1초): FREE_LLM_SUMMARY_RB_V1=0 → 예전(전역 512)."""
+    if os.getenv("FREE_LLM_SUMMARY_RB_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    try:
+        return int(os.getenv("FREE_LLM_SUMMARY_REASONING_BUDGET", "192"))
+    except ValueError:
+        return 192
+
+
+def _payload_for(ep: dict, model: str, messages: list, max_tokens: int, temperature, reasoning_budget=None):
     if ep.get("kind") == "gemini":
         text = "\n".join(str(m.get("content") or "") for m in messages if isinstance(m, dict))
         gen = {"maxOutputTokens": int(max_tokens), "temperature": 0.2 if temperature is None else temperature}
@@ -1351,6 +1607,16 @@ def _payload_for(ep: dict, model: str, messages: list, max_tokens: int, temperat
     body = {"model": model, "messages": messages, "max_tokens": int(max_tokens)}
     if temperature is not None:
         body["temperature"] = temperature
+    if _nvidia_think_budget_on() and _nvidia_uses_think_budget(model):
+        if reasoning_budget is not None:   # 261228 S1: 요약 경로는 더 낮은 사고 예산
+            _rb = int(reasoning_budget)
+        else:
+            try:
+                _rb = int(os.getenv("FREE_LLM_NVIDIA_REASONING_BUDGET", "512"))
+            except ValueError:
+                _rb = 512
+        if _rb > 0:
+            body["reasoning_budget"] = _rb
     return body
 
 
@@ -1479,14 +1745,92 @@ def _proxy_route_models(timeout: float = PROXY_ROUTE_PREFLIGHT_TIMEOUT):
     return ids
 
 
+# ───────── 261228 CODEPACK-TOP2 FREE_LLM_ROUTE_HOLD_V1: 프록시 "제출 후" 실패 시 직통 이중 전송 차단 ─────────
+# 롤백(1초): FREE_LLM_ROUTE_HOLD_V1=0(기본 1=ON, 261228-419 실전ON) → 아래 분류·결정을 쓰지 않고 기존(실패 시 직통 폴백) 100% 그대로.
+# 결정표는 codex_diff_261228 cp1/router_boot.py 의 route_decision(순수)을 그대로 흡수했다.
+# 4갈래: preflight_transport+submitted=False → EXISTING_POLICY_ONLY(기존 직통 폴백 허용)
+#        quota/rate_limit → DEFER(직통 재전송 안 함 · 한도 잠금 기록)
+#        auth/unknown/post_timeout/post_5xx/invalid_response → HOLD(직통 재전송 금지)
+ROUTE_HOLD_FLAG = "FREE_LLM_ROUTE_HOLD_V1"
+
+
+def route_hold_enabled() -> bool:
+    """FREE_LLM_ROUTE_HOLD_V1 기본 1(ON, 261228-419 실전ON). 0/false/off/no 면 기존 동작 100%."""
+    return os.getenv(ROUTE_HOLD_FLAG, "1").strip().lower() in ("1", "true", "on", "yes")
+
+
+def route_decision(event, elapsed_ms):
+    """cp1 router_boot.route_decision 순수 결정표(그대로 흡수)."""
+    if type(elapsed_ms) is not int or elapsed_ms < 0 or elapsed_ms > 1000: return 'HOLD'
+    if not isinstance(event,dict) or event.get('authority') is not True or event.get('budget_ok') is not True: return 'HOLD'
+    if event.get('kind') in ('quota','rate_limit','auth','unknown','post_timeout','post_5xx','invalid_response'):
+        return 'DEFER' if event.get('kind') in ('quota','rate_limit') else 'HOLD'
+    if event.get('kind')=='preflight_transport' and event.get('submitted') is False: return 'EXISTING_POLICY_ONLY'
+    return 'HOLD'
+
+
+def _proxy_route_http_kind(code) -> str:
+    """프록시 HTTP 오류 코드 → 계약 kind(429=rate_limit, 402=quota, 401/403=auth, 5xx=post_5xx, 그 외 unknown)."""
+    try:
+        code = int(code)
+    except Exception:
+        return "unknown"
+    if code == 429: return "rate_limit"
+    if code == 402: return "quota"
+    if code in (401, 403): return "auth"
+    if 500 <= code <= 599: return "post_5xx"
+    return "unknown"
+
+
+def _proxy_route_hold_result(eid: str, model: str, event: dict, ms: int):
+    """계약 결정 적용 — HOLD/DEFER 이면 직통 재전송 대신 돌려줄 실패 dict, 통과(EXISTING_POLICY_ONLY)면 None."""
+    _t_dec0 = time.monotonic()
+    try:
+        if not route_hold_enabled():
+            return None
+        if not isinstance(event, dict) or not event:
+            event = {"kind": "unknown", "authority": True, "budget_ok": True}
+        dec = route_decision(event, int((time.monotonic() - _t_dec0) * 1000))
+        if dec == "EXISTING_POLICY_ONLY":
+            return None
+        kind = str(event.get("kind") or "unknown")
+        code = event.get("status")
+        code = code if isinstance(code, int) and not isinstance(code, bool) else None
+        _proxy_route_bump("route_hold_calls" if dec == "HOLD" else "route_defer_calls", kind)
+        if dec == "DEFER":
+            try:
+                circuit_record(eid, False, code if code is not None else 429)
+                _record_router_limit_lock(eid, model, code if code is not None else 429, "proxy_route_" + kind)
+            except Exception:
+                pass
+        try:
+            _bump(False)
+        except Exception:
+            pass
+        return {"ok": False, "text": "", "status": code, "ms": ms,
+                "error": "proxy_route_%s:%s" % (dec.lower(), kind),
+                "route_decision": dec, "route_kind": kind}
+    except Exception:
+        return {"ok": False, "text": "", "status": None, "ms": ms,
+                "error": "proxy_route_hold:unknown", "route_decision": "HOLD", "route_kind": "unknown"}
+
+
 def _proxy_route_raw(eid: str, model: str, payload: dict, timeout: int = DEFAULT_TIMEOUT,
-                     agent: str | None = None):
-    """:18081 /v1/chat/completions 경유 1회. 성공 시 응답 원문(str), 실패 시 None(직통 폴백)."""
+                     agent: str | None = None, decision_out: dict | None = None):
+    """:18081 /v1/chat/completions 경유 1회. 성공 시 응답 원문(str), 실패 시 None(직통 폴백).
+    261228 FREE_LLM_ROUTE_HOLD_V1: decision_out 이 주어지면 실패 갈래(kind/submitted/status)를 적어 둔다."""
+    def _note(kind, submitted, status=None):
+        if isinstance(decision_out, dict):
+            decision_out.clear()
+            decision_out.update({"kind": kind, "submitted": submitted, "status": status,
+                                 "authority": True, "budget_ok": True})
     ids = _proxy_route_models()
     if ids is None:
+        _note("preflight_transport", False)
         _proxy_route_bump("direct_fallback_calls", "preflight_failed")
         return None
     if model not in ids:
+        _note("preflight_transport", False)
         _proxy_route_bump("direct_fallback_calls", "model_not_registered:" + str(eid))
         return None
     headers = inject_agent_header(
@@ -1498,14 +1842,23 @@ def _proxy_route_raw(eid: str, model: str, payload: dict, timeout: int = DEFAULT
             headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=max(float(timeout or 0), 1.0)) as r:
             if getattr(r, "status", 0) != 200:
+                _note(_proxy_route_http_kind(getattr(r, "status", 0)), True, getattr(r, "status", 0))
                 _proxy_route_bump("direct_fallback_calls", "http_%s" % getattr(r, "status", 0))
                 return None
             raw = r.read().decode("utf-8", errors="ignore").strip()
             cache_hdr = str(r.headers.get("X-Hermes-Cache") or "").lower()
     except urllib.error.HTTPError as exc:
-        _proxy_route_bump("direct_fallback_calls", "http_%s" % exc.code)
+        try: _eb = exc.read().decode("utf-8", "ignore").lower()
+        except Exception: _eb = ""
+        # 261228 FEEL-D: 프록시 제출 전 503(queue full/timeout·circuit-open·shutting down 등)은 직통 폴백 허용, 제출 후(all candidates failed)만 post_5xx→HOLD
+        _pre = int(getattr(exc, "code", 0) or 0) == 503 and any(_m in _eb for _m in ("proxy queue", "shutting down", "empty_guard", "model not registered", "no available providers", "circuit-open", "inflight limit", "provider_degraded"))
+        _note("preflight_transport" if _pre else _proxy_route_http_kind(exc.code), not _pre, exc.code)
+        _proxy_route_bump("direct_fallback_calls", ("pre_%s" if _pre else "http_%s") % exc.code)
         return None
     except Exception as exc:  # noqa: BLE001 — 프록시 장애는 직통 폴백으로 흡수
+        _emsg = str(exc).lower()
+        _kind = "post_timeout" if (isinstance(exc, TimeoutError) or "timed out" in _emsg or "timeout" in _emsg) else "unknown"
+        _note(_kind, True)
         _proxy_route_bump("direct_fallback_calls", type(exc).__name__)
         return None
     try:
@@ -1513,17 +1866,377 @@ def _proxy_route_raw(eid: str, model: str, payload: dict, timeout: int = DEFAULT
         if not isinstance(data, dict) or not data.get("choices"):
             raise ValueError("no_choices")
     except Exception:
+        _note("invalid_response", True, 200)
         _proxy_route_bump("direct_fallback_calls", "invalid_response")
         return None
+    if isinstance(decision_out, dict):
+        decision_out.clear()
+        decision_out.update({"kind": "ok", "submitted": True, "status": 200})
+        decision_out["cache_hit"] = (cache_hdr == "hit")   # 261228 USAGE_PROXY_DEDUP: 캐시 히트 응답은 프록시가 usage 행을 안 남김
     _proxy_route_bump("proxy_calls")
     if cache_hdr == "hit":
         _proxy_route_bump("proxy_cache_hits")
     return raw
 
 
+# ───────── 261228 RETRY_GUARD_V1: 무료 LLM 중복 재호출 차단 (KODEX3 V1.1 retry_guard 흡수) ─────────
+# 롤백(1초): RETRY_GUARD_V1=0 → 아래 가드 전부 비활성(기존 재시도 루프·기존 플래그 100% 그대로).
+# 원칙: retry_guard.py 의 순수 판정기(retry_decision)를 헬퍼에 흡수한다. 첫 시도 1회를 원장에
+#       원자 예약(pending)하고, EMPTY_AGENT·HTTP_429·TIMEOUT·schema 실패 뒤 같은 서명 재호출은
+#       적격 release 가 없으면 HOLD 한다(새 요청으로 우회 금지). 실제 결과(COMMITTED)면 기록만 남기고
+#       다음 새 호출은 막지 않는다. 제안 release 는 아직 원천이 없어 None(보수적 차단)만 넘긴다.
+# 보존: LLM_PROXY_ROUTE_V1·FREE_LLM_KEYSLOT_ROTATE_V1·FREE_LLM_JSON_REPAIR_V1·FREE_LLM_SKIP_DISABLED_V1·
+#       LLM_BACKOFF_MAX_RETRY·LLM_429_RETRY 경로는 건드리지 않는다(키슬롯 회전은 가드 우회 예약).
+RETRY_GUARD_FLAG = "RETRY_GUARD_V1"
+RETRY_GUARD_PATH = pathlib.Path(os.environ.get(
+    "FREE_LLM_RETRY_GUARD_PATH", "/home/fred9303/.hermes/state/free_llm_retry_guard.json"))
+try:
+    RETRY_GUARD_TTL_SEC = float(os.environ.get("FREE_LLM_RETRY_GUARD_TTL", "120"))
+except ValueError:
+    RETRY_GUARD_TTL_SEC = 120.0
+_RETRY_GUARD_BLOCK = {"EMPTY_AGENT", "HTTP_429", "TIMEOUT", "INPUT_SCHEMA_ERR", "OUTCOME_UNKNOWN"}
+_RETRY_GUARD_MAX_ROWS = 300
+_RETRY_GUARD_LOCK = threading.Lock()
+
+
+def retry_guard_enabled() -> bool:
+    """RETRY_GUARD_V1=0/false/off/no → 1초 롤백(기존 재시도 100% 그대로)."""
+    return os.getenv(RETRY_GUARD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _rg_word(s):
+    return isinstance(s, str) and bool(s.strip())
+
+
+def _rg_sha(s):
+    return isinstance(s, str) and re.fullmatch(r"[0-9a-f]{64}", s) is not None
+
+
+def _rg_numeric(x):
+    try:
+        return type(x) in (int, float) and math.isfinite(x)
+    except (OverflowError, TypeError):
+        return False
+
+
+def retry_guard_decision(expected, history, *, outcome, release, now, max_attempts):
+    """KODEX3 V1.1 retry_guard.py retry_decision 흡수(순수 판정·네트워크 0·원장 쓰기 0)."""
+    def hold(reason):
+        return {"allow_provider_call": False, "status": "HOLD", "reason": reason}
+    try:
+        if (not isinstance(expected, dict) or not _rg_word(expected.get("request_id"))
+                or not _rg_sha(expected.get("input_sha"))
+                or type(expected.get("generation")) is not int or expected["generation"] < 0
+                or type(max_attempts) is not int or max_attempts < 1 or not _rg_numeric(now)):
+            return hold("INVALID_CONTEXT")
+        if not isinstance(history, list) or outcome not in ("NOT_SENT", "NOT_COMMITTED", "COMMITTED", "UNKNOWN"):
+            return hold("MISSING_CANONICAL_OUTCOME")
+        if outcome == "COMMITTED":
+            return {"allow_provider_call": False, "status": "RETURN_EXISTING_RESULT", "reason": "ALREADY_COMMITTED"}
+        if outcome == "UNKNOWN":
+            return hold("RECONCILE_ORIGINAL_REQUEST")
+        ids = set()
+        for h in history:
+            if any(type(h.get(k)) is not type(expected[k]) or h.get(k) != expected[k]
+                   for k in ("request_id", "input_sha", "generation")):
+                return hold("IDENTITY_MISMATCH")
+            if not _rg_word(h.get("attempt_id")) or h["attempt_id"] in ids:
+                return hold("ATTEMPT_LEDGER_CONFLICT")
+            ids.add(h["attempt_id"])
+            if not _rg_word(h.get("reason")) or not _rg_numeric(h.get("at")) or h["at"] > now:
+                return hold("ATTEMPT_EVIDENCE_MISSING")
+        if len(ids) >= max_attempts:
+            return hold("ATTEMPT_BUDGET_EXHAUSTED")
+        if not history:
+            if outcome != "NOT_SENT":
+                return hold("MISSING_ATTEMPT_LEDGER")
+            return {"allow_provider_call": True, "status": "RESERVE_ONCE", "reason": "FIRST_ATTEMPT"}
+        if outcome != "NOT_COMMITTED":
+            return hold("OUTCOME_LEDGER_INCONSISTENT")
+        latest = max(history, key=lambda h: h["at"])
+        if latest["reason"] not in _RETRY_GUARD_BLOCK:
+            return hold("UNCLASSIFIED_RETRY_REASON")
+        if (not isinstance(release, dict)
+                or not all(type(release.get(k)) is type(expected[k]) and release.get(k) == expected[k]
+                           for k in ("request_id", "input_sha", "generation"))
+                or release.get("attempt_id") != latest["attempt_id"]
+                or release.get("retry_safe") is not True
+                or not _rg_word(release.get("release_event_id"))
+                or not _rg_numeric(release.get("not_before"))
+                or not _rg_numeric(release.get("expires_at"))
+                or not latest["at"] <= release["not_before"] <= now <= release["expires_at"]):
+            return hold("RETRY_BLOCKED_SAME_SIG")
+        if latest["reason"] == "INPUT_SCHEMA_ERR":
+            return hold("CORRECT_INPUT_THROUGH_OFFICIAL_INTAKE")
+        return {"allow_provider_call": True, "status": "RESERVE_ONCE",
+                "reason": "VERIFIED_RELEASE", "release_event_id": release["release_event_id"]}
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return hold("MALFORMED_RECEIPT")
+
+
+@contextlib.contextmanager
+def _retry_guard_flock():
+    with _RETRY_GUARD_LOCK:
+        try:
+            lock_path = RETRY_GUARD_PATH.with_name(RETRY_GUARD_PATH.name + ".lock")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lf = open(lock_path, "a+")
+        except Exception:
+            yield
+            return
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                lf.close()
+            except Exception:
+                pass
+
+
+def _rg_ledger_load():
+    try:
+        d = json.loads(RETRY_GUARD_PATH.read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("requests"), dict):
+            return d
+    except Exception:
+        pass
+    return {"version": 1, "requests": {}}
+
+
+def _rg_ledger_save(data):
+    try:
+        RETRY_GUARD_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = RETRY_GUARD_PATH.with_name(RETRY_GUARD_PATH.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, RETRY_GUARD_PATH)
+    except Exception:
+        pass
+
+
+def _rg_trim(data, now):
+    try:
+        reqs = data.get("requests")
+        if not isinstance(reqs, dict):
+            data["requests"] = {}
+            return
+        ttl = RETRY_GUARD_TTL_SEC if RETRY_GUARD_TTL_SEC > 0 else 120.0
+        dead = [k for k, r in reqs.items()
+                if not isinstance(r, dict) or (now - float(r.get("updated_at") or r.get("created_at") or 0)) > 4 * ttl]
+        for k in dead:
+            reqs.pop(k, None)
+        if len(reqs) > _RETRY_GUARD_MAX_ROWS:
+            ordered = sorted(reqs.items(), key=lambda kv: float((kv[1] or {}).get("updated_at") or 0))
+            for k, _ in ordered[: len(reqs) - _RETRY_GUARD_MAX_ROWS]:
+                reqs.pop(k, None)
+    except Exception:
+        pass
+
+
+def _rg_identity(eid, model, messages, max_tokens, temperature, now):
+    try:
+        msg_canon = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    except Exception:
+        msg_canon = repr(messages)
+    input_sha = hashlib.sha256(msg_canon.encode("utf-8", "ignore")).hexdigest()
+    sig = "|".join([str(eid or ""), str(model or ""), input_sha, str(int(max_tokens or 0)), str(temperature)])
+    request_id = "fllm-" + hashlib.sha256(sig.encode("utf-8", "ignore")).hexdigest()[:24]
+    ttl = RETRY_GUARD_TTL_SEC if RETRY_GUARD_TTL_SEC > 0 else 120.0
+    return {"request_id": request_id, "input_sha": input_sha, "generation": int(float(now) // ttl)}
+
+
+def _rg_new_attempt_id(n, now):
+    return "a%d-%d-%d" % (n, os.getpid(), int(float(now) * 1000) % 100000000)
+
+
+def _retry_guard_begin(eid, model, messages, max_tokens, temperature, max_attempts, now=None):
+    """첫 provider 호출 전 원자 예약. 반환 state(allowed/decision/expected/attempt_id)."""
+    now = time.time() if now is None else float(now)
+    exp0 = _rg_identity(eid, model, messages, max_tokens, temperature, now)
+    rid = exp0["request_id"]
+    ttl = RETRY_GUARD_TTL_SEC if RETRY_GUARD_TTL_SEC > 0 else 120.0
+    with _retry_guard_flock():
+        data = _rg_ledger_load()
+        rec = data["requests"].get(rid)
+        if isinstance(rec, dict):
+            upd = float(rec.get("updated_at") or rec.get("created_at") or 0)
+            if rec.get("status") == "COMMITTED" or (now - upd) > ttl:
+                data["requests"].pop(rid, None)
+                rec = None
+        if not isinstance(rec, dict):
+            rec = {
+                "request_id": rid, "input_sha": exp0["input_sha"], "generation": exp0["generation"],
+                "endpoint": eid, "model": model, "created_at": now, "updated_at": now,
+                "status": "OPEN", "attempts": [], "pending": None,
+            }
+            data["requests"][rid] = rec
+            history, outcome = [], "NOT_SENT"
+        else:
+            history = list(rec.get("attempts") or [])
+            if rec.get("pending"):
+                outcome = "UNKNOWN"
+            elif history and history[-1].get("outcome") == "UNKNOWN":
+                outcome = "UNKNOWN"
+            elif history:
+                outcome = "NOT_COMMITTED"
+            else:
+                outcome = "NOT_SENT"
+        expected = {"request_id": rec["request_id"], "input_sha": rec["input_sha"],
+                    "generation": int(rec.get("generation") or 0)}
+        dec = retry_guard_decision(expected, list(history), outcome=outcome, release=None,
+                                   now=now, max_attempts=max_attempts)
+        allowed = dec.get("allow_provider_call") is True
+        state = {"allowed": allowed, "decision": dec, "expected": expected,
+                 "endpoint": eid, "model": model, "attempt_id": None, "max_attempts": max_attempts}
+        if allowed:
+            aid = _rg_new_attempt_id(len(history) + 1, now)
+            rec["pending"] = {"attempt_id": aid, "at": now}
+            state["attempt_id"] = aid
+        else:
+            rec["last_decision"] = dec
+            rec["last_reason"] = dec.get("reason")
+        rec["updated_at"] = now
+        _rg_trim(data, now)
+        _rg_ledger_save(data)
+        return state
+
+
+def _retry_guard_finish(state, reason, outcome, now=None):
+    """현재 예약된(pending) 시도를 원장에 결과로 확정한다(이미 확정됐으면 no-op)."""
+    if not isinstance(state, dict) or not state.get("attempt_id"):
+        return
+    aid = state["attempt_id"]
+    now = time.time() if now is None else float(now)
+    exp = state["expected"]
+    with _retry_guard_flock():
+        data = _rg_ledger_load()
+        rec = data["requests"].get(exp["request_id"])
+        if not isinstance(rec, dict):
+            rec = {
+                "request_id": exp["request_id"], "input_sha": exp["input_sha"],
+                "generation": exp["generation"], "endpoint": state.get("endpoint"),
+                "model": state.get("model"), "created_at": now, "updated_at": now,
+                "status": "OPEN", "attempts": [], "pending": None,
+            }
+            data["requests"][exp["request_id"]] = rec
+        pend = rec.get("pending") if isinstance(rec.get("pending"), dict) else {}
+        at = pend.get("at", now) if pend.get("attempt_id") == aid else now
+        try:
+            at = float(at)
+        except (TypeError, ValueError):
+            at = now
+        if at > now:
+            at = now
+        rec.setdefault("attempts", []).append({
+            "request_id": exp["request_id"], "input_sha": exp["input_sha"],
+            "generation": exp["generation"], "attempt_id": aid,
+            "reason": str(reason or "UNKNOWN")[:40], "at": at,
+            "outcome": str(outcome or "NOT_COMMITTED"), "endpoint": state.get("endpoint"),
+            "model": state.get("model"), "finished_at": now,
+        })
+        if pend.get("attempt_id") == aid:
+            rec.pop("pending", None)
+        rec["status"] = "COMMITTED" if outcome == "COMMITTED" else "OPEN"
+        rec["last_reason"] = str(reason or "UNKNOWN")[:40]
+        rec["updated_at"] = now
+        _rg_trim(data, now)
+        _rg_ledger_save(data)
+    state["attempt_id"] = None
+
+
+def _retry_guard_retry(state, reason, outcome, now=None):
+    """실패한 현재 시도를 확정한 뒤 같은 서명 재시도 허용 여부를 가드로 판정한다."""
+    if not isinstance(state, dict):
+        return True
+    now = time.time() if now is None else float(now)
+    _retry_guard_finish(state, reason, outcome, now)
+    exp = state["expected"]
+    with _retry_guard_flock():
+        data = _rg_ledger_load()
+        rec = data["requests"].get(exp["request_id"])
+        if not isinstance(rec, dict):
+            return False
+        history = list(rec.get("attempts") or [])
+        if rec.get("pending"):
+            g_outcome = "UNKNOWN"
+        elif history and history[-1].get("outcome") == "UNKNOWN":
+            g_outcome = "UNKNOWN"
+        elif history:
+            g_outcome = "NOT_COMMITTED"
+        else:
+            g_outcome = "NOT_SENT"
+        dec = retry_guard_decision(exp, history, outcome=g_outcome, release=None,
+                                   now=now, max_attempts=int(state.get("max_attempts") or 1))
+        allowed = dec.get("allow_provider_call") is True
+        state["decision"] = dec
+        if allowed:
+            aid = _rg_new_attempt_id(len(history) + 1, now)
+            rec["pending"] = {"attempt_id": aid, "at": now}
+            state["attempt_id"] = aid
+        rec["last_decision"] = dec
+        rec["last_reason"] = dec.get("reason")
+        rec["updated_at"] = now
+        _rg_trim(data, now)
+        _rg_ledger_save(data)
+        return allowed
+
+
+def _retry_guard_force_reserve(state, reason, outcome, now=None):
+    """기존 FREE_LLM_KEYSLOT_ROTATE_V1 회전 전용: 가드 판정 없이 다음 키슬롯 시도를 예약한다."""
+    if not isinstance(state, dict):
+        return
+    now = time.time() if now is None else float(now)
+    _retry_guard_finish(state, reason, outcome, now)
+    exp = state["expected"]
+    with _retry_guard_flock():
+        data = _rg_ledger_load()
+        rec = data["requests"].get(exp["request_id"])
+        if not isinstance(rec, dict):
+            return
+        aid = _rg_new_attempt_id(len(rec.get("attempts") or []) + 1, now)
+        rec["pending"] = {"attempt_id": aid, "at": now}
+        rec["updated_at"] = now
+        _rg_trim(data, now)
+        _rg_ledger_save(data)
+        state["attempt_id"] = aid
+
+
+def _rg_is_timeout_exc(exc):
+    try:
+        if isinstance(exc, TimeoutError):
+            return True
+        nm = type(exc).__name__.lower()
+        if "timeout" in nm:
+            return True
+        reason = getattr(exc, "reason", None)
+        if reason is not None and reason is not exc:
+            if "timeout" in type(reason).__name__.lower() or "timed out" in str(reason).lower():
+                return True
+        return "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
+    except Exception:
+        return False
+
+
+def _rg_http_reason(code):
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        return "HTTP_ERR"
+    if c == 429:
+        return "HTTP_429"
+    if c in (400, 422):
+        return "INPUT_SCHEMA_ERR"
+    return "HTTP_%d" % c
+
+
 def _call_endpoint(eid: str, messages: list, model: str | None = None, max_tokens: int = 400,
                    timeout: int = DEFAULT_TIMEOUT, public_data: bool = False,
-                   force: bool = False, temperature=None, agent: str | None = None) -> dict:
+                   force: bool = False, temperature=None, agent: str | None = None,
+                   reasoning_budget: int | None = None) -> dict:
     """단일 무료 엔드포인트 호출. 예외를 던지지 않고 결과 dict를 돌려준다."""
     eid = _norm_eid(eid)
     table, _order = _endpoint_table()
@@ -1547,7 +2260,7 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
             return {"ok": False, "text": "", "status": None, "ms": 0,
                     "error": "rpd_exhausted: RPD_EXHAUSTED (일일 리셋 대기)", "skipped": True}
         if not force and _guard.error_loop_tripped(_g_caller):
-            return {"ok": False, "text": "", "status": None, "ms": 0,
+            return {"ok": False, "text": "", "status": None, "ms": 0, "skipped": True,
                     "error": "error_hash_stop: 같은 오류 3회 연속 — 상위 큐로 에스컬레이션"}
     # === /LLM_PROXY_GUARD_V1 ===
     _circ_ok, _circ_reason, _circ_probe = circuit_allow(eid, force=force)
@@ -1555,13 +2268,14 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
         return {"ok": False, "text": "", "status": None, "ms": 0, "error": _circ_reason, "skipped": True}
     if not force and not _circ_probe and circuit_open(eid):
         circuit_record(eid, False, None)   # 단기 회로로 건너뛴 요청도 운영 실패율과 같은 셈법으로 센다
-        return {"ok": False, "text": "", "status": None, "ms": 0, "error": "circuit_open"}
+        return {"ok": False, "text": "", "status": None, "ms": 0, "error": "circuit_open", "skipped": True}
     model = model or (ep.get("models") or [""])[0]
     if not model:
         return {"ok": False, "text": "", "status": None, "ms": 0, "error": "no_model"}
     if not force and model_quarantined(eid, model) > 0:
-        circuit_record(eid, False, None)
-        return {"ok": False, "text": "", "status": None, "ms": 0, "error": "model_quarantined"}
+        if not _empty_model_guard_enabled():
+            circuit_record(eid, False, None)   # 261228 SLOT3: 모델 격리 건너뜀을 제공자 회로 실패로 재집계하지 않는다
+        return {"ok": False, "text": "", "status": None, "ms": 0, "error": "model_quarantined", "skipped": True}
     # 261227-448 FREE_LLM_KEYSLOT_ROTATE_V1: 다중 키 슬롯 제공자는 쿨다운 아닌 슬롯부터 시작한다(롤백=0 이면 기존 그대로)
     _ks_rot_on = bool(keyslot_rotate_enabled() and not ep.get("keyless"))
     _ks_slot, _ks_tried, _ks_rot_done, _ks_rot_cap = None, set(), 0, 0
@@ -1594,11 +2308,20 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
         headers[str(k)] = str(v)
     headers = inject_agent_header(headers, agent=agent)
     url = _build_url(ep, model, key)
-    payload = _payload_for(ep, model, messages, max_tokens, temperature)
+    payload = _payload_for(ep, model, messages, max_tokens, temperature, reasoning_budget=reasoning_budget)
     raw = None
+    _via_proxy_logged = False   # 261228 FREE_LLM_USAGE_PROXY_DEDUP_V1: llm_proxy 가 실측 usage 행을 이미 남긴 호출인지
     # 261228 PROXY_ROUTE_V1: :18081 llm_proxy 경유 (롤백 LLM_PROXY_ROUTE_V1=0, 실패 시 카운터+1 후 직통 폴백)
     if proxy_route_enabled() and ep.get("kind") != "gemini" and not ep.get("keyless"):
-        raw = _proxy_route_raw(eid, model, payload, timeout=timeout, agent=agent)
+        _route_dec_out = {}
+        raw = _proxy_route_raw(eid, model, payload, timeout=timeout, agent=agent, decision_out=_route_dec_out)
+        _via_proxy_logged = bool(raw is not None and _route_dec_out.get("kind") == "ok" and not _route_dec_out.get("cache_hit"))
+        # 261228 CODEPACK-TOP2 FREE_LLM_ROUTE_HOLD_V1: 프록시 "제출 후" 실패는 직통 재전송(이중 전송) 금지.
+        # 0(off)이면 _route_dec_out 을 무시해 위 호출과 동작이 100% 같다.
+        if raw is None and route_hold_enabled():
+            _hold_res = _proxy_route_hold_result(eid, model, _route_dec_out, int((time.time() - t0) * 1000))
+            if _hold_res is not None:
+                return _hold_res
     # 28) 통신 지수 백오프: 일시 네트워크 오류만 2s→4s→8s 로 최대 3회 재시도
     try:
         max_retry = int(os.getenv("LLM_BACKOFF_MAX_RETRY", "3")) if _llm_guard_enabled() else 0
@@ -1607,6 +2330,19 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
         max_retry, backoff_base = 3, 2.0
     attempts = 1 + max(0, max_retry)
     attempt = -1
+    # 261228 RETRY_GUARD_V1: 첫 시도 원자 예약(중복 서명이면 HOLD·호출 0). 롤백=0 이면 state None.
+    _rg_state = None
+    if retry_guard_enabled() and not force and raw is None:
+        try:
+            _rg_max = attempts + (int(_ks_rot_cap) if _ks_rot_on else 0)
+            _rg_state = _retry_guard_begin(eid, model, messages, max_tokens, temperature, _rg_max, now=time.time())
+        except Exception:
+            _rg_state = None
+        if _rg_state is not None and not _rg_state.get("allowed"):
+            _dec = _rg_state.get("decision") or {}
+            return {"ok": False, "text": "", "status": None, "ms": int((time.time() - t0) * 1000),
+                    "error": "retry_guard: HOLD(%s)" % str(_dec.get("reason") or "BLOCKED"),
+                    "retry_guard": _dec, "skipped": True}
     while raw is None and attempt + 1 < attempts:   # 261227-448: 슬롯 회전은 attempt 를 되돌려 기존 재시도 예산을 쓰지 않는다
         attempt += 1
         try:
@@ -1638,26 +2374,45 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
                     if key and ep.get("kind") != "gemini":
                         headers["Authorization"] = "Bearer " + key
                     url = _build_url(ep, model, key)
+                    if _rg_state is not None:
+                        try:
+                            _retry_guard_force_reserve(_rg_state, "HTTP_429", "NOT_COMMITTED", now=time.time())
+                        except Exception:
+                            pass
                     attempt -= 1   # 슬롯 회전은 기존 재시도 예산(attempts)을 쓰지 않는다
                     continue
             # 261225-P1-LOAD-DISTRIBUTE-0TOK: 429/503 은 안전 지수 백오프로 잠깐 재시도
             # (기본 2회 · 최대 10초, Retry-After 존중). 롤백: LLM_429_RETRY=0.
-            if exc.code in (429, 503) and _llm_guard_enabled() and os.getenv("LLM_429_RETRY", "1") != "0":
+            # 261228 SLOT3 FREE_LLM_429_QUOTA_FASTFAIL_V1: 쿼터소진 429는 재시도 없이 아래 기록 경로로.
+            _quota_429_fastfail = False
+            if exc.code == 429 and _quota_429_fastfail_enabled() and _llm_guard_enabled():
+                if _quota_exhausted_detail(snippet) or (
+                        _guard is not None and _guard.enabled() and _guard.detect_rpd(exc.code, snippet)):
+                    _quota_429_fastfail = True
+            if (exc.code in (429, 503) and _llm_guard_enabled() and os.getenv("LLM_429_RETRY", "1") != "0"
+                    and not _quota_429_fastfail):
                 try:
                     _max429 = int(os.getenv("LLM_429_MAX_RETRY", "2"))
                 except ValueError:
                     _max429 = 2
                 if attempt < _max429 and attempt + 1 < attempts:
-                    try:
-                        _ra = float(exc.headers.get("Retry-After") or 0)
-                    except Exception:
-                        _ra = 0.0
-                    _wait429 = min(10.0, max(_ra, backoff_base * (2 ** attempt)))
-                    try:
-                        _BACKOFF_SLEEP(_wait429)
-                    except Exception:
-                        pass
-                    continue
+                    _rg_ok429 = True
+                    if _rg_state is not None:
+                        try:
+                            _rg_ok429 = _retry_guard_retry(_rg_state, "HTTP_429", "NOT_COMMITTED", now=time.time())
+                        except Exception:
+                            _rg_ok429 = False
+                    if _rg_ok429:
+                        try:
+                            _ra = float(exc.headers.get("Retry-After") or 0)
+                        except Exception:
+                            _ra = 0.0
+                        _wait429 = min(10.0, max(_ra, _wish4_retry_delay(attempt, backoff_base)))
+                        try:
+                            _BACKOFF_SLEEP(_wait429)
+                        except Exception:
+                            pass
+                        continue
             _record_circuit(eid, exc.code)
             _model_guard_record(eid, model, False, exc.code, snippet)
             circuit_record(eid, False, exc.code)
@@ -1670,16 +2425,35 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
                     _guard.note_error(_g_caller, "HTTP %s: %s" % (exc.code, snippet))
             except Exception:
                 pass
+            if _rg_state is not None:
+                try:
+                    _retry_guard_finish(_rg_state, _rg_http_reason(exc.code), "NOT_COMMITTED", now=time.time())
+                except Exception:
+                    pass
             _bump(False)
             return {"ok": False, "text": "", "status": exc.code, "ms": ms,
                     "error": f"HTTP {exc.code}: {snippet}"}
         except Exception as exc:  # noqa: BLE001 — 헬퍼는 절대 예외를 밖으로 던지지 않는다
+            _rg_to = _rg_is_timeout_exc(exc)
+            _rg_reason, _rg_outcome = ("TIMEOUT", "UNKNOWN") if _rg_to else ("NETWORK_ERROR", "NOT_COMMITTED")
             if attempt + 1 < attempts:
+                _rg_ok = True
+                if _rg_state is not None:
+                    try:
+                        _rg_ok = _retry_guard_retry(_rg_state, _rg_reason, _rg_outcome, now=time.time())
+                    except Exception:
+                        _rg_ok = False
+                if _rg_ok:
+                    try:
+                        _BACKOFF_SLEEP(_wish4_retry_delay(attempt, backoff_base))
+                    except Exception:
+                        pass
+                    continue
+            if _rg_state is not None:
                 try:
-                    _BACKOFF_SLEEP(backoff_base * (2 ** attempt))
+                    _retry_guard_finish(_rg_state, _rg_reason, _rg_outcome, now=time.time())
                 except Exception:
                     pass
-                continue
             ms = int((time.time() - t0) * 1000)
             _record_circuit(eid, None)
             _model_guard_record(eid, model, False, None)
@@ -1689,6 +2463,11 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
                     "error": f"{type(exc).__name__}: {str(exc)[:100]}"}
     ms = int((time.time() - t0) * 1000)
     if not raw:
+        if _rg_state is not None:
+            try:
+                _retry_guard_finish(_rg_state, "EMPTY_AGENT", "NOT_COMMITTED", now=time.time())
+            except Exception:
+                pass
         _record_circuit(eid, None)
         _model_guard_record(eid, model, False, None)
         circuit_record(eid, False, 200)
@@ -1697,6 +2476,11 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
     try:
         data = json.loads(raw)
     except Exception as exc:  # 응답 본문이 JSON이 아닌 경우(일시 오류 아님 — 재시도 없이 실패)
+        if _rg_state is not None:
+            try:
+                _retry_guard_finish(_rg_state, "OUTPUT_SCHEMA_ERR", "NOT_COMMITTED", now=time.time())
+            except Exception:
+                pass
         _record_circuit(eid, None)
         circuit_record(eid, False, 200)
         _bump(False)
@@ -1705,9 +2489,39 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
     text = _extract_text(ep, data)
     if not text:
         # 200이지만 본문이 비면 이 경로는 지금 쓸 수 없는 것으로 본다.
+        # 261228 NVIDIA 빈응답 마커: reasoning_content 만 쓰고 finish_reason=length 로 잘린 경우를
+        #   empty_content 와 구분해 남긴다(폴백·집계 정직화). 롤백(1초): FREE_LLM_EMPTY_MARKER_V1=0.
+        _err = "empty_content"
+        _extra = {}
+        if os.getenv("FREE_LLM_EMPTY_MARKER_V1", "1").strip() != "0":
+            try:
+                _ch0 = (data.get("choices") or [{}])[0] or {}
+                _msg0 = _ch0.get("message") or {}
+                _rc0 = str(_msg0.get("reasoning_content") or "").strip()
+                _rt0 = int((((data.get("usage") or {}).get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
+                _fr0 = _ch0.get("finish_reason")
+                if (_rc0 or _rt0) and (_fr0 == "length" or _rt0 > 0):
+                    _err = "reasoning_only_truncated"
+                    _extra = {"finish_reason": _fr0}
+                    if _rt0:
+                        _extra["reasoning_tokens"] = _rt0
+            except Exception:
+                pass
+        if _rg_state is not None:
+            try:
+                _retry_guard_finish(_rg_state, "EMPTY_AGENT", "NOT_COMMITTED", now=time.time())
+            except Exception:
+                pass
+        if _empty_model_guard_enabled():
+            _model_guard_record(eid, model, False, "empty", _err)   # 261228 SLOT3: 빈 응답 모델 페널티(2회 → 600s 격리)
         circuit_record(eid, False, 200)
         _bump(False)
-        return {"ok": False, "text": "", "status": 200, "ms": ms, "error": "empty_content"}
+        return {"ok": False, "text": "", "status": 200, "ms": ms, "error": _err, **_extra}
+    if _rg_state is not None:
+        try:
+            _retry_guard_finish(_rg_state, "OK", "COMMITTED", now=time.time())
+        except Exception:
+            pass
     _clear_circuit(eid)
     _model_guard_record(eid, model, True, 200)
     circuit_record(eid, True, 200)
@@ -1717,7 +2531,7 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
     except Exception:
         pass
     _bump(True)
-    return {"ok": True, "text": text, "status": 200, "ms": ms, "error": ""}
+    return {"ok": True, "text": text, "status": 200, "ms": ms, "error": "", "via_proxy_logged": _via_proxy_logged}
 
 
 def _bump(ok: bool):
@@ -1734,7 +2548,7 @@ def helper_stats() -> dict:
 
 # ───────────────────────── 체인 호출 ─────────────────────────
 def _chain_call(steps: list, messages: list, max_tokens: int, public_data: bool,
-                timeout: int = DEFAULT_TIMEOUT) -> tuple[str, dict]:
+                timeout: int = DEFAULT_TIMEOUT, ticket_id=None) -> tuple[str, dict]:
     steps = _without_locked_steps(steps)   # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
     last = {}
     for step in steps:
@@ -1744,10 +2558,13 @@ def _chain_call(steps: list, messages: list, max_tokens: int, public_data: bool,
             # 261227: NVIDIA 추론 모델은 reasoning 토큰을 따로 먹어 500토큰·10초로는 빈 응답/타임아웃이 난다
             _mt, _to = max(int(max_tokens or 0), 1200), max(int(timeout or 0), 35)
         res = _call_endpoint(eid, messages, model=model, max_tokens=_mt,
-                             timeout=_to, public_data=public_data)
+                             timeout=_to, public_data=public_data,
+                             reasoning_budget=(_summary_reasoning_budget() if _norm_eid(eid) == "nvidia" else None))
         _ok = bool(res.get("ok") and res.get("text"))
         _usage_log(_norm_eid(eid), model, res.get("text") if _ok else "", res.get("ms"),
-                   "free_llm_chain", "" if _ok else str(res.get("error") or "fail"))
+                   "free_llm_chain", "" if _ok else str(res.get("error") or "fail"),
+                   skipped=bool(res.get("skipped")), ticket_id=ticket_id,
+                   via_proxy=bool(res.get("via_proxy_logged")))
         last = {"endpoint": eid, "model": model, "status": res.get("status"),
                 "ms": res.get("ms"), "error": res.get("error")}
         if _ok:
@@ -1775,6 +2592,25 @@ CFNV_BACKUP_STEPS = [
     ("gemini", "gemini-3.5-flash-lite"),
     ("gemini_2", "gemini-3.5-flash-lite"),
 ]
+
+# 261228 SLOT3 FREE_LLM_DROP_GEMINI2_V1: 죽은 예비 gemini_2 를 기본 예비체인에서 제외.
+#   실측(logs/llm-usage.jsonl): gemini_2 최근 24h 92건·7일 92건 전부 실패(ok 0 · error_hash_stop 88 · 429 4),
+#   같은 기간 정본 gemini 는 24h 261건 중 164건 성공. gemini_2 는 예비 호출만 헛되이 태운다.
+#   기본 1(ON) · 1초 롤백: FREE_LLM_DROP_GEMINI2_V1=0 → 예전처럼 gemini_2 예비 포함(CFNV_BACKUP_STEPS 원본 유지).
+DROP_GEMINI2_FLAG = "FREE_LLM_DROP_GEMINI2_V1"
+
+
+def drop_gemini2_enabled() -> bool:
+    """죽은 gemini_2 예비 엔드포인트를 기본 체인에서 제외할지(기본 1, =0 1초 롤백)."""
+    return os.getenv(DROP_GEMINI2_FLAG, "1").strip() != "0"
+
+
+def backup_steps_now() -> list:
+    """현재 예비 단계 목록 — 무료 라운드로빈·요약/해설 체인이 함께 쓴다(롤백 시 gemini_2 포함)."""
+    steps = list(CFNV_BACKUP_STEPS)
+    if drop_gemini2_enabled():
+        steps = [s for s in steps if str(s[0]) != "gemini_2"]
+    return steps
 
 
 # ───────────── 261227 중기3 FREE_LLM_ROUTER_ORDER_V1: llm_router.json roles.fast 정본 순서 직결 ─────────────
@@ -1841,7 +2677,81 @@ def cfnv_first_enabled() -> bool:
 RR_STEPS = (router_primary_steps() if cfnv_first_enabled() else RR_STEPS_LEGACY)
 RR_LOCK = threading.Lock()
 RR_STATE = {"idx": 0}
+# 261228 COMBO1: 프로세스마다 idx=0 으로 시작해 사실상 회전이 죽어 있던 것(실측 12-28 6h nvidia 100%·gemini 0콜)을
+#  state/free_llm_rr_state.json 에 회전 인덱스를 영속해 프로세스 간 라운드로빈이 실제로 돌게 한다.
+#  · FREE_LLM_RR_PERSIST_V1=0 → 예전(메모리 RR_STATE 만) 그대로 1초 롤백.
+#  · FREE_LLM_RR_SPREAD_V1=0 → 예비(gemini) 회전 풀 합류 끔(예전처럼 1차만).
+RR_STATE_PATH = pathlib.Path(os.environ.get("FREE_LLM_RR_STATE_PATH", "/home/fred9303/.hermes/state/free_llm_rr_state.json"))
+FREE_LLM_RR_PERSIST_FLAG = "FREE_LLM_RR_PERSIST_V1"
+FREE_LLM_RR_SPREAD_FLAG = "FREE_LLM_RR_SPREAD_V1"
 RR_USAGE_PATH = pathlib.Path("/home/fred9303/.hermes/logs/llm-usage.jsonl")
+
+
+def rr_persist_enabled() -> bool:
+    return os.getenv(FREE_LLM_RR_PERSIST_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def rr_spread_enabled() -> bool:
+    return os.getenv(FREE_LLM_RR_SPREAD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _rr_next_index(n: int) -> int:
+    """영속 회전 인덱스(원자적 read-modify-write). 실패 시 메모리 RR_STATE 폴백. 다음 시작 인덱스를 돌려준다."""
+    if n <= 0:
+        return 0
+    if not rr_persist_enabled():
+        with RR_LOCK:
+            s = RR_STATE["idx"] % n
+            RR_STATE["idx"] = (s + 1) % n
+            return s
+    try:
+        RR_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with RR_LOCK:
+            fh = open(RR_STATE_PATH, "a+", encoding="utf-8")
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                fh.seek(0)
+                try:
+                    cur = int((json.loads(fh.read() or "{}") or {}).get("idx", 0))
+                except Exception:
+                    cur = 0
+                s = cur % n
+                fh.seek(0)
+                fh.truncate()
+                fh.write(json.dumps({"idx": (s + 1) % n, "updated": int(time.time())}))
+                fh.flush()
+                RR_STATE["idx"] = (s + 1) % n
+                return s
+            finally:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                fh.close()
+    except Exception:
+        with RR_LOCK:
+            s = RR_STATE["idx"] % n
+            RR_STATE["idx"] = (s + 1) % n
+            return s
+
+
+def rr_pool_steps(steps):
+    """1차 생존 레인이 1개뿐이면(cloudflare 한도잠금 등) 살아있는 예비(gemini)를 회전 풀에 합류 → 무료 쿼터 분산."""
+    try:
+        if not (rr_spread_enabled() and cfnv_first_enabled() and len(steps) == 1
+                and str(steps[0][0]) not in ("gemini", "gemini_2")):
+            return list(steps)
+        _cs = circuit_status().get("providers") or {}
+        _bk = _without_locked_steps(order_steps_by_circuit(backup_steps_now()))
+        _pool = list(steps)
+        for _bs in _bk:
+            _be = _norm_eid(_bs[0])
+            if _be in ("gemini", "gemini_2") and all(_norm_eid(x[0]) != _be for x in _pool):
+                if str((_cs.get(_be) or {}).get("state", "CLOSED")) == "CLOSED":
+                    _pool.append(_bs)
+        return _pool
+    except Exception:
+        return list(steps)
 
 
 def _rr_iso() -> str:
@@ -1849,13 +2759,15 @@ def _rr_iso() -> str:
     return (s[:-2] + ":" + s[-2:]) if len(s) >= 5 else s
 
 
-def _b3_llm_fields():
-    """261227 LASTSHOT-2: HERMES_TICKET_ID·HERMES_LEASE_EPOCH 가 있을 때만 llm-usage 행에 ticket·lease_gen 을 싣는다. 롤백 BOUNDARY_TRACE3_V1=0."""
+def _b3_llm_fields(ticket_id=None):
+    """261227 LASTSHOT-2: HERMES_TICKET_ID·HERMES_LEASE_EPOCH 가 있을 때만 llm-usage 행에 ticket·lease_gen 을 싣는다. 롤백 BOUNDARY_TRACE3_V1=0.
+    261228 SLOT3 정합: 인자 ticket_id · LLM_TICKET_ID/TICKET_ID env 도 _ticket_id_field 와 같은 출처로 본다(행에 ticket 누락 방지)."""
     try:
         if os.getenv("BOUNDARY_TRACE3_V1", "1").strip().lower() in ("0", "false", "off", "no"):
             return {}
         out = {}
-        tid = str(os.getenv("HERMES_TICKET_ID", "") or "").strip()
+        tid = str(ticket_id or os.getenv("HERMES_TICKET_ID", "") or os.getenv("LLM_TICKET_ID", "")
+                  or os.getenv("TICKET_ID", "") or "").strip()
         if tid:
             out["ticket"] = tid[:80]
         lg = str(os.getenv("HERMES_LEASE_EPOCH", "") or os.getenv("HERMES_LEASE_GEN", "") or "").strip()
@@ -1866,16 +2778,45 @@ def _b3_llm_fields():
         return {}
 
 
-def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "") -> None:
-    """일꾼별·모델별 성공/실패 로그(프록시 llm-usage.jsonl 과 같은 형식 + free_rr 표시 + ms)."""
+def _ticket_id_enabled() -> bool:
+    return os.getenv("LLM_USAGE_TICKET_ID_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ticket_id_field(ticket_id=None) -> dict:
+    """261228 LLM_USAGE_TICKET_ID_V1: 인자·환경변수(HERMES_TICKET_ID/LLM_TICKET_ID/TICKET_ID)에 ticket_id 가 있을 때만
+    llm-usage.jsonl 행에 ticket_id 를 곁들인다(없으면 {} → 기존 로그 포맷 그대로). 롤백: LLM_USAGE_TICKET_ID_V1=0."""
+    try:
+        if not _ticket_id_enabled():
+            return {}
+        tid = str(ticket_id or os.getenv("HERMES_TICKET_ID", "") or os.getenv("LLM_TICKET_ID", "")
+                  or os.getenv("TICKET_ID", "") or "").strip()
+        if not tid:
+            return {}
+        return {"ticket_id": tid[:80]}
+    except Exception:
+        return {}
+
+
+def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
+            skipped: bool = False, ticket_id=None, via_proxy: bool = False) -> None:
+    """일꾼별·모델별 성공/실패 로그(프록시 llm-usage.jsonl 과 같은 형식 + free_rr 표시 + ms).
+    261228: skipped=True(시도 전 차단: 회로 열림·error_hash_stop 등)는 실제 호출 실패와 분리해 남긴다.
+    261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다."""
+    if via_proxy and os.getenv("FREE_LLM_USAGE_PROXY_DEDUP_V1", "1").strip() != "0":
+        return
     try:
         rec = {"ts": _rr_iso(), "model": model, "provider": eid,
                "in": 0, "out": max(0, len(text or "") // 4), "agent": agent,
                "cached": 0, "free_rr": True, "ok": not bool(error), "ms": int(ms or 0)}
+        if os.getenv("FREE_LLM_USAGE_EST_MARK_V1", "1").strip() != "0":
+            rec["est"] = True   # in=0·문자수/4 추정 행 — 실측 provider usage 와 분리용 표식
         if error:
             rec["ok"] = False
             rec["error"] = error[:160]
-        rec.update(_b3_llm_fields())   # 261227 LASTSHOT-2
+        if skipped:
+            rec["skipped"] = True
+        rec.update(_b3_llm_fields(ticket_id))   # 261227 LASTSHOT-2
+        rec.update(_ticket_id_field(ticket_id))   # 261228 LLM_USAGE_TICKET_ID_V1
         RR_USAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with RR_USAGE_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -1883,18 +2824,28 @@ def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "") ->
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
-def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "") -> None:
-    """역할·요약 체인 호출도 llm-usage.jsonl 에 남긴다(261227 · 오늘 성공률·속도 실측용). 롤백: FREE_LLM_USAGE_LOG_V1=0."""
+def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
+               skipped: bool = False, ticket_id=None, via_proxy: bool = False) -> None:
+    """역할·요약 체인 호출도 llm-usage.jsonl 에 남긴다(261227 · 오늘 성공률·속도 실측용). 롤백: FREE_LLM_USAGE_LOG_V1=0.
+    261228: skipped=True(시도 전 차단)는 실제 호출 실패와 분리해 남긴다.
+    261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다."""
     if os.getenv("FREE_LLM_USAGE_LOG_V1", "1") == "0":
+        return
+    if via_proxy and os.getenv("FREE_LLM_USAGE_PROXY_DEDUP_V1", "1").strip() != "0":
         return
     try:
         rec = {"ts": _rr_iso(), "model": model, "provider": eid,
                "in": 0, "out": max(0, len(text or "") // 4), "agent": agent,
                "cached": 0, "free_role": True, "ok": not bool(error), "ms": int(ms or 0)}
+        if os.getenv("FREE_LLM_USAGE_EST_MARK_V1", "1").strip() != "0":
+            rec["est"] = True   # in=0·문자수/4 추정 행 — 실측 provider usage 와 분리용 표식
         if error:
             rec["ok"] = False
             rec["error"] = error[:160]
-        rec.update(_b3_llm_fields())   # 261227 LASTSHOT-2
+        if skipped:
+            rec["skipped"] = True
+        rec.update(_b3_llm_fields(ticket_id))   # 261227 LASTSHOT-2
+        rec.update(_ticket_id_field(ticket_id))   # 261228 LLM_USAGE_TICKET_ID_V1
         RR_USAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with RR_USAGE_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -1904,8 +2855,8 @@ def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "")
 
 def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
                      agent: str = "backlog_worker_rr", start_provider: str | None = None,
-                     max_tries: int | None = None) -> str:
-    """무료 라운드로빈 호출(기본: cloudflare↔nvidia, 예비 gemini/gemini_2). 성공 시 본문, 전부 실패면 "".
+                     max_tries: int | None = None, ticket_id=None) -> str:
+    """무료 라운드로빈 호출(기본: cloudflare↔nvidia, 예비 gemini — 롤백 0 이면 gemini_2 포함). 성공 시 본문, 전부 실패면 "".
 
     FREE_ROUND_ROBIN_V1=0 이면 비활성(빈 문자열). 예외는 밖으로 던지지 않는다.
     """
@@ -1925,6 +2876,7 @@ def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
             pass
     _steps = order_steps_by_circuit(_steps)   # 생존 레인 우선 (FREE_LLM_CIRCUIT_V1=0 이면 그대로)
     _steps = _without_locked_steps(_steps)    # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
+    _steps = rr_pool_steps(_steps)            # 261228 COMBO1: 살아있는 예비(gemini) 회전 풀 합류(FREE_LLM_RR_SPREAD_V1=0 롤백)
     n = len(_steps)
     start = None
     if start_provider:
@@ -1932,10 +2884,11 @@ def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
             if eid == start_provider:
                 start = i
                 break
-    with RR_LOCK:
-        if start is None:
-            start = RR_STATE["idx"] % n
-        RR_STATE["idx"] = (start + 1) % n
+    if start is None:
+        start = _rr_next_index(n)             # 261228 COMBO1: 영속 회전 인덱스(FREE_LLM_RR_PERSIST_V1=0 롤백)
+    else:
+        with RR_LOCK:
+            RR_STATE["idx"] = (start + 1) % n
     tries = n if not max_tries else max(1, min(n, int(max_tries)))
     mt = max(int(max_tokens or 0), 600)
     messages = [{"role": "user", "content": text_in}]
@@ -1951,17 +2904,24 @@ def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
             except Exception as exc:  # noqa: BLE001 — 헬퍼는 절대 예외를 밖으로 던지지 않는다
                 _res = {"ok": False, "text": "", "ms": 0, "error": f"{type(exc).__name__}: {str(exc)[:80]}"}
             if _res.get("ok") and _res.get("text"):
-                _rr_log(_eid, _model, _res.get("text"), _res.get("ms"), agent)
+                _rr_log(_eid, _model, _res.get("text"), _res.get("ms"), agent, ticket_id=ticket_id,
+                        via_proxy=bool(_res.get("via_proxy_logged")))
                 return str(_res["text"]).strip()
-            _rr_log(_eid, _model, "", _res.get("ms"), agent, error=str(_res.get("error") or "fail"))
+            _rr_log(_eid, _model, "", _res.get("ms"), agent, error=str(_res.get("error") or "fail"),
+                    skipped=bool(_res.get("skipped")), ticket_id=ticket_id,
+                    via_proxy=bool(_res.get("via_proxy_logged")))
         return ""
 
     out = _run_steps([_steps[(start + k) % n] for k in range(tries)])
     if out:
         return out
-    # 261227: 주력(Cloudflare·NVIDIA)이 모두 실패한 호출만 예비(gemini/gemini_2)로 한 번 더 시도
+    # 261227: 주력(Cloudflare·NVIDIA)이 모두 실패한 호출만 예비(gemini — FREE_LLM_DROP_GEMINI2_V1=0 이면 gemini_2 포함)로 한 번 더 시도
     if cfnv_first_enabled() and not any(str(s[0]) in ("gemini", "gemini_2") for s in _steps):
-        return _run_steps(_without_locked_steps(CFNV_BACKUP_STEPS))  # 261227 ROUTER_LIMIT_LOCK_V1
+        # 261228: 예비 체인도 1차 체인과 같은 생존·한도 정렬(order_steps_by_circuit)을 경유한다.
+        #   EXTRA5_PROXY_RANK_V1(기본 ON)이면 select_route 1순위가 예비 체인에도 적용되고, 0 이면 회로·잠금 정렬만 탄다.
+        #   261228 SLOT3: backup_steps_now() — 기본 ON 이면 죽은 gemini_2 제외(롤백 0 이면 종전 목록).
+        _backup_steps = _without_locked_steps(order_steps_by_circuit(backup_steps_now()))
+        return _run_steps(_backup_steps)
     return ""
 
 
@@ -1981,10 +2941,10 @@ _EXPLAIN_STEPS_LEGACY = [
     ("cerebras", "gpt-oss-120b"),
 ]
 def _with_backup_steps(primary):
-    """1차 체인 뒤에 예비(gemini/gemini_2)를 붙인다(이미 같은 단계가 있으면 중복 제거)."""
+    """1차 체인 뒤에 예비(gemini — 롤백 0 이면 gemini_2 포함)를 붙인다(이미 같은 단계가 있으면 중복 제거)."""
     out = list(primary)
     seen = {(_norm_eid(x[0]), x[1]) for x in out}
-    for s in CFNV_BACKUP_STEPS:
+    for s in backup_steps_now():
         if (_norm_eid(s[0]), s[1]) not in seen:
             out.append(s)
             seen.add((_norm_eid(s[0]), s[1]))
@@ -2015,7 +2975,7 @@ _EXPLAIN_STEPS = (_with_backup_steps(router_primary_steps()) if cfnv_first_enabl
                   else _EXPLAIN_STEPS_LEGACY)
 
 
-def summarize_3lines(text: str, public_data: bool = False) -> str:
+def summarize_3lines(text: str, public_data: bool = False, ticket_id=None) -> str:
     """핵심 3줄 요약. Cloudflare → NVIDIA → Gemini 순서로 자동 우회(261227).
 
     public_data=True 이면 공개망(OVHcloud)까지 마지막 후보로 쓴다.
@@ -2025,7 +2985,7 @@ def summarize_3lines(text: str, public_data: bool = False) -> str:
         {"role": "system", "content": "핵심만 쉬운 한글 3줄로 요약하라."},
         {"role": "user", "content": _prepare_llm_input(text, 2000)},
     ]
-    out, _meta = _chain_call(steps, messages, 500, public_data, timeout=10)
+    out, _meta = _chain_call(steps, messages, 500, public_data, timeout=10, ticket_id=ticket_id)
     return out
 
 
@@ -2034,7 +2994,7 @@ def summarize_3lines_cerebras(text: str) -> str:
     return summarize_3lines(text)
 
 
-def summarize_short(text: str, lines: int = 2, public_data: bool = False, timeout: int = 15) -> str:
+def summarize_short(text: str, lines: int = 2, public_data: bool = False, timeout: int = 15, ticket_id=None) -> str:
     """핵심 1~2줄 짧은 요약(브리핑용). 공개 페이지 변경 내역처럼 짧은 입력에 쓴다.
 
     summarize_3lines 와 같은 무료 체인을 쓰되 출력 줄 수와 엔드포인트 타임아웃을 조절한다.
@@ -2048,17 +3008,17 @@ def summarize_short(text: str, lines: int = 2, public_data: bool = False, timeou
         {"role": "system", "content": "핵심만 쉬운 한글 %d줄 이내로 요약하라." % n},
         {"role": "user", "content": _prepare_llm_input(text, 1800)},
     ]
-    out, _meta = _chain_call(steps, messages, 450, public_data, timeout=timeout)
+    out, _meta = _chain_call(steps, messages, 450, public_data, timeout=timeout, ticket_id=ticket_id)
     return out
 
 
-def explain_wrong_item(question: str, wrong_ans: str = "") -> str:
+def explain_wrong_item(question: str, wrong_ans: str = "", ticket_id=None) -> str:
     """오답 원인 1~2줄 설명. Cloudflare → NVIDIA → Gemini 자동 우회(261227)."""
     prompt = (
         f"문제/개념: {question}\n오답/헷갈린점: {wrong_ans}\n"
         "핵심 원인을 쉬운 한글 1~2줄로 설명해 줘."
     )
-    out, _meta = _chain_call(_explain_steps_now(), [{"role": "user", "content": prompt[:1500]}], 250, False, timeout=8)
+    out, _meta = _chain_call(_explain_steps_now(), [{"role": "user", "content": prompt[:1500]}], 250, False, timeout=8, ticket_id=ticket_id)
     return out
 
 
@@ -2263,11 +3223,11 @@ def parse_json_recover(text):
 
 
 def ask_json(prompt: str, max_tokens: int = 800, timeout: int = 45,
-             agent: str = "json_rr", call_fn=None, repair_retry: bool = True):
+             agent: str = "json_rr", call_fn=None, repair_retry: bool = True, ticket_id=None):
     """무료 LLM 응답을 JSON으로 받아 자가복구 파싱. 실패하면 1회 재요청(수리 프롬프트)으로 복구."""
     if call_fn is None:
         def call_fn(p, mt, to):  # noqa: E306 — 기본 호출 경로
-            return free_round_robin(p, max_tokens=mt, timeout=to, agent=agent)
+            return free_round_robin(p, max_tokens=mt, timeout=to, agent=agent, ticket_id=ticket_id)
     text = call_fn(str(prompt), max_tokens, timeout)
     val = parse_json_recover(text)
     if val is not None or not repair_retry:
@@ -2275,6 +3235,65 @@ def ask_json(prompt: str, max_tokens: int = 800, timeout: int = 45,
     repair_prompt = (str(prompt) + "\n\n[중요] 이전 응답은 JSON으로 파싱되지 않았어요. 설명·마크다운 없이 "
                      "유효한 JSON 객체 하나만 다시 출력하세요.")
     return parse_json_recover(call_fn(repair_prompt, max_tokens, timeout))
+
+
+
+# ───────────── 261228 구조개선-3 PACK2_PACK_DATA_V1: pack_data·chaos_rates 흡수 ─────────────
+# free-llm-router(singhhimanshu2901)의 패턴을 얇게 흡수.
+# pack_data: 같은 키를 반복하는 JSON 레코드 목록을 {keys, rows} 표로 접어 입력 토큰을 줄인다(더 짧을 때만).
+# chaos_rates: 429 카오스 시험용 확률 판정 — 테스트에서만 호출하고 운영 호출 경로는 건드리지 않는다.
+# 롤백(1초): FREE_LLM_PACK_DATA_V1=0 → pack_data 가 원본을 그대로 돌려준다.
+def pack_data_enabled():
+    return os.getenv("FREE_LLM_PACK_DATA_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def pack_data(records, max_keys: int = 24):
+    """반복 키 dict 목록을 {"__packed__": "table_v1", "keys": [...], "rows": [[...]]} 로 접는다.
+    대상이 아니거나(리스트 아님·dict 아님·키 과다) 접은 쪽이 더 길면 원본을 그대로 돌려준다."""
+    if not pack_data_enabled():
+        return records
+    try:
+        if not isinstance(records, list) or len(records) < 2:
+            return records
+        if not all(isinstance(r, dict) for r in records):
+            return records
+        keys: list = []
+        for r in records:
+            for k in r.keys():
+                if k not in keys:
+                    keys.append(k)
+        if len(keys) < 2 or len(keys) > max_keys:
+            return records
+        rows = [[r.get(k) for k in keys] for r in records]
+        packed = {"__packed__": "table_v1", "keys": keys, "rows": rows}
+        if len(json.dumps(packed, ensure_ascii=False)) >= len(json.dumps(records, ensure_ascii=False)):
+            return records
+        return packed
+    except Exception:  # noqa: BLE001
+        return records
+
+
+def unpack_data(packed):
+    """pack_data 로 접힌 표를 원래 레코드 목록으로 되돌린다. 접힌 형식이 아니면 그대로 돌려준다."""
+    if isinstance(packed, dict) and packed.get("__packed__") == "table_v1":
+        keys = packed.get("keys") or []
+        return [dict(zip(keys, row)) for row in (packed.get("rows") or [])]
+    return packed
+
+
+def chaos_rates(rate, rng=None):
+    """429 카오스 시험: 확률 rate(0~1)로 429 를 흉내 낼지 판정한다. 운영 경로에서는 호출하지 않는다."""
+    try:
+        r = float(rate)
+    except Exception:  # noqa: BLE001
+        return False
+    if r <= 0:
+        return False
+    if r >= 1:
+        return True
+    import random as _random
+    draw = rng() if callable(rng) else _random.random()
+    return draw < r
 
 
 # ───────────────────────── 지원팀 7역할 라우터 ─────────────────────────
@@ -2297,7 +3316,8 @@ def _find_recipe(role: str):
 
 
 def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
-                     public_data: bool = False, temperature=None, meta: dict | None = None) -> dict:
+                     public_data: bool = False, temperature=None, meta: dict | None = None,
+                     ticket_id=None) -> dict:
     """agent_team_recipes.json 의 역할 하나를 실제 무료 경로(primary→fallback)로 호출한다."""
     if meta is not None and _guard is not None and _guard.enabled():
         try:  # 261227-ABSORB-LLM-PROXY-GUARD: Heavy(대상파일>5·아키텍처 키워드) 입구 차단
@@ -2336,7 +3356,8 @@ def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
         res = _call_endpoint(eid, messages, model=mdl, max_tokens=_mt,
                              timeout=_to, public_data=public_data, temperature=temperature)
         _usage_log(eid, mdl or "", res.get("text") if res.get("ok") else "", res.get("ms"),
-                   "role:%s" % (item.get("id") or role), "" if res.get("ok") else str(res.get("error") or "fail"))
+                   "role:%s" % (item.get("id") or role), "" if res.get("ok") else str(res.get("error") or "fail"),
+                   ticket_id=ticket_id, via_proxy=bool(res.get("via_proxy_logged")))
         tried.append({"endpoint": eid, "model": mdl, "ok": bool(res.get("ok")),
                       "status": res.get("status"), "ms": res.get("ms"), "error": res.get("error")})
         if res.get("ok") and res.get("text"):
@@ -2347,10 +3368,11 @@ def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
 
 
 def call_role(role: str, prompt: str, max_tokens: int = 600,
-              public_data: bool = False, temperature=None, meta: dict | None = None) -> str:
+              public_data: bool = False, temperature=None, meta: dict | None = None,
+              ticket_id=None) -> str:
     """지원팀 7역할 호출(텍스트만 반환). 실패 시 빈 문자열."""
     res = call_role_detail(role, prompt, max_tokens=max_tokens, public_data=public_data,
-                           temperature=temperature, meta=meta)
+                           temperature=temperature, meta=meta, ticket_id=ticket_id)
     return res.get("text", "") if res.get("ok") else ""
 
 
@@ -2485,18 +3507,32 @@ def probe_model_health(eid: str, model: str, *, keys: list[str] | None = None, m
 
 if __name__ == "__main__":
     import sys as _sys
-    if "--rr" in _sys.argv:
-        _i = _sys.argv.index("--rr")
-        print(free_round_robin(" ".join(_sys.argv[_i + 1:]) or "한 줄로 인사해줘.", max_tokens=800))
-    elif "--circuit" in _sys.argv:
+    _argv = list(_sys.argv[1:])
+    # 261228 LLM_USAGE_TICKET_ID_V1: --ticket-id <id> / --ticket-id=<id> 인자 → llm-usage 행에 ticket_id 기록
+    for _ti, _a in enumerate(list(_argv)):
+        if _a in ("--ticket-id", "--ticket_id", "--ticket"):
+            if _ti + 1 < len(_argv):
+                os.environ["LLM_TICKET_ID"] = _argv[_ti + 1]
+                del _argv[_ti:_ti + 2]
+            else:
+                del _argv[_ti:_ti + 1]
+            break
+        if _a.startswith(("--ticket-id=", "--ticket_id=", "--ticket=")):
+            os.environ["LLM_TICKET_ID"] = _a.split("=", 1)[1]
+            del _argv[_ti:_ti + 1]
+            break
+    if "--rr" in _argv:
+        _i = _argv.index("--rr")
+        print(free_round_robin(" ".join(_argv[_i + 1:]) or "한 줄로 인사해줘.", max_tokens=800))
+    elif "--circuit" in _argv:
         print(json.dumps(circuit_status(), ensure_ascii=False, indent=1))
-    elif "--probe" in _sys.argv:
+    elif "--probe" in _argv:
         for row in probe_free_endpoints():
             print(json.dumps(row, ensure_ascii=False))
-    elif "--roles" in _sys.argv:
+    elif "--roles" in _argv:
         for row in list_roles():
             print(json.dumps(row, ensure_ascii=False))
-    elif len(_sys.argv) > 2 and _sys.argv[1] == "--role":
-        print(call_role(_sys.argv[2], " ".join(_sys.argv[3:]) or "한 줄로 인사해줘."))
+    elif len(_argv) > 2 and _argv[0] == "--role":
+        print(call_role(_argv[1], " ".join(_argv[2:]) or "한 줄로 인사해줘."))
     else:
-        print("usage: free_llm_helper.py --probe | --roles | --role <역할> <질문>")
+        print("usage: free_llm_helper.py --probe | --roles | --role <역할> <질문> [--ticket-id <id>]")

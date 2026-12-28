@@ -711,6 +711,24 @@ def _resource_timeout_event(old,now_ts):
     return fresh,seen
 
 
+def _apply_c2_batch_cap(r, now_ts):
+    """261228 묶음C(C2_BATCH_V1): 15초 이내 유효한 psi_aimd_v1 표본에서 남은 예산(budget-active)과
+    신규 허용량(new_starts)의 작은 값을 동적 배치 상한으로 고정한다(과다 허용 방어).
+    보류(None)·기존 경로 문자열이면 손대지 않는다. 롤백: C2_BATCH_V1=0."""
+    try:
+        from zr_modules import c2_lock_batch as _c2lb
+        if _c2lb.batch_enabled():
+            _c2cap = _c2lb.batch_cap("OPTIONAL_BATCH", r, now_ts)
+            if type(_c2cap) is int:
+                r["c2_batch_cap"] = int(_c2cap)
+                if _c2cap < int(r["new_starts"]):
+                    r["new_starts_before_c2"] = int(r["new_starts"])
+                    r["new_starts"] = int(_c2cap)
+    except Exception:
+        pass
+    return r
+
+
 def _apply_resource_aimd_v1(out, prev, now_ts, adaptive):
     """261227 슬롯2 단일 AIMD 기준화: LoadGateAIMD(PSI+MemAvailable) 하나가 동시 레인 예산을 정한다.
 
@@ -798,6 +816,7 @@ def _apply_resource_aimd_v1(out, prev, now_ts, adaptive):
     if "sample_id" in rec:
         r["sample_id"] = rec.get("sample_id")
         r["sample_reused"] = bool(rec.get("sample_reused") is True)
+    _apply_c2_batch_cap(r, now_ts)   # 261228 묶음C(C2_BATCH_V1) — 롤백 C2_BATCH_V1=0
     out["resource_aimd_v1"] = r
     if not valid:
         return False
@@ -1148,6 +1167,26 @@ def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhm
                             express=express, kind=kind, tier=tier, lane=lane)
 
 
+def load_gate_recover_v1_enabled(env=None):
+    """261228 LOAD_GATE_RECOVER_V1 (#151, 기본 ON): 회수로 빈 슬롯(allowed_wip>active_leases)이 생겼으면
+    압박 백오프(15초)를 건너뛴다. =0 이면 직전 동작 그대로(1초 롤백).
+    하드 차단 60초·wip<=0·heavy 20 상한은 건드리지 않는다."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("LOAD_GATE_RECOVER_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _recover_free_slot_v1(out):
+    """회수 직후 빈 슬롯 판정: valid 예산(allowed_wip)보다 실제 점유(active_leases)가 작으면 빈 레인이 있다."""
+    if not load_gate_recover_v1_enabled():
+        return False
+    wip = out.get("allowed_wip")
+    ra = out.get("resource_aimd_v1")
+    if type(wip) is not int or wip < 1 or not isinstance(ra, dict) or ra.get("valid") is not True:
+        return False
+    active = ra.get("active_leases")
+    return type(active) is int and 0 <= active < wip
+
+
 def _compute_backoff_s(out):
     """실행기(timer_hub·supervisor_core·zero_token_runner) 공용 백오프(초).
 
@@ -1168,6 +1207,9 @@ def _compute_backoff_s(out):
         for _p in ("aimd:PSI_HIGH", "aimd:MEM_LOW", "aimd:TIMEOUT_RC124", "aimd:UNKNOWN", "aimd:ERROR", "aimd:MODULE_UNAVAILABLE"):
             if r.startswith(_p):
                 if _tune_ok and _p in ("aimd:PSI_HIGH", "aimd:MEM_LOW", "aimd:TIMEOUT_RC124"):
+                    return 0.0
+                # 261228 LOAD_GATE_RECOVER_V1 (#151): 회수 직후 빈 슬롯이 있으면 15초 과도 대기를 건너뛴다.
+                if _p in ("aimd:PSI_HIGH", "aimd:MEM_LOW", "aimd:TIMEOUT_RC124") and _recover_free_slot_v1(out):
                     return 0.0
                 return round(float(LOAD_GATE_BACKOFF_CONGESTED_S), 1)
         ra = out.get("resource_aimd_v1") if isinstance(out.get("resource_aimd_v1"), dict) else {}

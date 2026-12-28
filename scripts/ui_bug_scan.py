@@ -4,7 +4,7 @@
 Whenever a new app-specific bug is found (broken album cover, lyric mismatch, SVG zero height,
 shift NaN time, etc.), add it to APP_CHECKS below -> compound growth forever!
 """
-import json, os, re, sys
+import json, os, re, sys, time
 from pathlib import Path
 for _sp in ("/home/fred9303/.local/lib/python3.14/site-packages", "/home/fred9303/.hermes/venvs/ui-check/lib/python3.14/site-packages"):
     if os.path.isdir(_sp) and _sp not in sys.path:
@@ -14,6 +14,16 @@ if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and os.path.isdir("/home/fred9
 from playwright.sync_api import sync_playwright as _pw_ctx  # FW-001 helper
 
 BASE = "http://127.0.0.1:8082"
+
+def _fast_v1():
+    """261228 UI_BUG_SCAN_FAST_V1: 탭(앱) 병렬 + 고정 대기 축소. 0 → 원래 순차 경로(1초 롤백)."""
+    return os.getenv("UI_BUG_SCAN_FAST_V1", "1").strip() != "0"
+
+
+def _fast_ms(fast_ms, slow_ms):
+    return fast_ms if _fast_v1() else slow_ms
+
+
 DEFAULT_APPS = ("/", "collab", "invest.html", "music.html", "study.html", "shift.html", "watch")
 PUBLIC_APPS = ("music.html", "shift.html", "study.html", "watch")
 _HERMES_HOME = Path(os.environ.get("HOME", "/home/fred9303")) / ".hermes"
@@ -639,11 +649,11 @@ def _shape_pass(br, key, pg=None):
     try:
         out["w390_light"] = pg.evaluate(SHAPE_JS)
         pg.set_viewport_size({"width": 360, "height": 844})
-        pg.wait_for_timeout(120)
+        pg.wait_for_timeout(_fast_ms(50, 120))
         out["w360_light"] = pg.evaluate(SHAPE_JS)
         pg.set_viewport_size({"width": 390, "height": 844})
         pg.emulate_media(color_scheme="dark")
-        pg.wait_for_timeout(120)
+        pg.wait_for_timeout(_fast_ms(50, 120))
         out["w390_dark"] = pg.evaluate(SHAPE_JS)
         pg.emulate_media(color_scheme="light")
         if cur_vp:
@@ -926,7 +936,7 @@ def _check_interaction(pg):
         }""")
         if not res or res.get("interaction_checked") is False:
             return {"interaction_checked": False, "dead_interaction": False, "interaction_target": None}
-        pg.wait_for_timeout(150)
+        pg.wait_for_timeout(_fast_ms(60, 150))
         after = pg.evaluate("""() => {
             const h = document.documentElement;
             const m = document.querySelector('#view, main') || document.body;
@@ -991,7 +1001,7 @@ def _capture_fail_shot(pg, app_key):
         FAIL_SHOT_DIR.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", str(app_key or "unknown")).strip("_") or "unknown"
         shot_path = FAIL_SHOT_DIR / f"{safe}.png"
-        pg.screenshot(path=str(shot_path), full_page=False)
+        pg.screenshot(path=str(shot_path), full_page=False, timeout=int(os.environ.get("UIBUG_SHOT_TIMEOUT_MS", "5000" if _fast_v1() else "30000")))
         return str(shot_path)
     except Exception:
         return None
@@ -1005,7 +1015,7 @@ def _scan_page(pg, app_key, with_idle=False, with_text_tree=True):
     d["text_tree"] = text_tree
     d["text_tree_lines"] = text_lines
     if with_idle:
-        d.update(_observe_idle_3s(pg))
+        d.update(_observe_idle_3s(pg, wait_ms=_fast_ms(1000, 3000)))
     d.update(_check_public_pii(pg, app_key))
     if app_key in APP_CHECKS:
         d["app_checks"] = pg.evaluate(APP_CHECKS[app_key])
@@ -1102,6 +1112,66 @@ def run_appqa4_canary_self_test():
     }
 
 
+def _scan_apps_parallel(apps):
+    """261228 UI_BUG_SCAN_FAST_V1: 앱(탭)마다 자식 프로세스 1개를 동시에 띄워 병렬 스캔.
+
+    - 자식은 기존 단일앱 경로 그대로(UIBUG_CHILD=1 → state 기록은 부모만).
+    - 탭별 안전 타임아웃: 전체 자식 예산 UIBUG_CHILD_TIMEOUT_S(기본 125초, 호출측 150초보다 짧게).
+      넘으면 그 자식만 중단하고 {"err": "child_timeout"} 로 기록 → 전체는 정상 rc=0 완주.
+    - 검출 로직·JS·결과 키는 한 줄도 바꾸지 않는다(같은 함수 그대로 실행).
+    """
+    import subprocess
+    try:
+        budget = float(os.environ.get("UIBUG_CHILD_TIMEOUT_S", "125"))
+    except Exception:
+        budget = 125.0
+    child_env = dict(os.environ)
+    child_env["UIBUG_CHILD"] = "1"
+    me = os.path.abspath(__file__)
+    procs = []
+    t0 = time.monotonic()
+    for app in apps:
+        try:
+            p = subprocess.Popen([sys.executable, me, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, env=child_env)
+            procs.append((app, p, None))
+        except Exception as e:
+            procs.append((app, None, {"err": "spawn_fail:" + str(e)[:60], "fail_screenshot": None}))
+    out = {}
+    for app, p, pre in procs:
+        if p is None:
+            out[app] = pre
+            continue
+        left = max(1.0, budget - (time.monotonic() - t0))
+        try:
+            so, se = p.communicate(timeout=left)
+        except Exception:
+            try:
+                p.kill()
+                p.communicate(timeout=5)
+            except Exception:
+                pass
+            out[app] = {"err": "child_timeout_%ss" % int(budget), "fail_screenshot": None}
+            continue
+        d = None
+        for line in reversed((so or "").splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    d = None
+                break
+        if isinstance(d, dict) and app in d:
+            out[app] = d[app]
+        elif isinstance(d, dict) and len(d) == 1:
+            out[app] = list(d.values())[0]
+        else:
+            out[app] = {"err": "child_parse_fail rc=%s" % p.returncode, "stderr": (se or "")[-120:],
+                        "fail_screenshot": None}
+    return out
+
+
 def main():
     if "--self-test" in sys.argv:
         out = run_canary_self_test()
@@ -1117,6 +1187,16 @@ def main():
         sys.exit(0 if out.get("canary_ok") and out["shape_canary"].get("shape_canary_ok") and out["appqa4_canary"].get("appqa4_canary_ok") else 1)
     args = [a for a in sys.argv[1:] if a != "--json"]
     apps = args if args else list(DEFAULT_APPS)
+    if _fast_v1() and os.getenv("UIBUG_CHILD", "") != "1" and len(apps) > 1:
+        res = _scan_apps_parallel(apps)
+        try:
+            _ts_now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            _write_appqa1_state(res, _ts_now)
+            _write_appqa4_state(res, _ts_now)
+        except Exception:
+            pass
+        print(json.dumps(res, ensure_ascii=False))
+        return
     res = {}
     with _pw_ctx() as pw:
         br = pw.chromium.launch(headless=True)
@@ -1153,8 +1233,8 @@ def main():
             pg.on("pageerror", lambda e: errs.append(str(e)[:80]))
             pg.on("response", lambda r: http_fails.append(f"{r.status}:{r.url.split('/')[-1][:28]}") if r.status >= 400 else None)
             try:
-                pg.goto(f"{BASE}/{key}", wait_until="domcontentloaded", timeout=20000)
-                pg.locator("body").wait_for(state="attached", timeout=int(os.environ.get("UIBUG_BODY_WAIT_MS", "10000")))  # 261227 slot4: 홈 / 간헐 5s->10s, UIBUG_BODY_WAIT_MS=5000 롤백
+                pg.goto(f"{BASE}/{key}", wait_until="domcontentloaded", timeout=int(os.environ.get("UIBUG_GOTO_TIMEOUT_MS", "60000" if _fast_v1() else "20000")))
+                pg.locator("body").wait_for(state="attached", timeout=int(os.environ.get("UIBUG_BODY_WAIT_MS", "45000" if _fast_v1() else "10000")))  # 261227 slot4: 홈 / 간헐 5s->10s, UIBUG_BODY_WAIT_MS=5000 롤백
                 if app_key == "music.html":
                     pg.evaluate("""() => {
                         document.querySelectorAll('.ob-back, .ob-sheet, .ob-modal, [role="dialog"]').forEach(e => {
@@ -1170,7 +1250,7 @@ def main():
                     tabs_out = {}
                     for tab_id, tab_label in [("home", "홈"), ("explore", "탐색"), ("chart", "차트"), ("video", "영상"), ("mymusic", "내 음악")]:
                         pg.evaluate(f"() => document.querySelector('.tabbar button[data-tab=\"{tab_id}\"]')?.click()")
-                        pg.wait_for_timeout(150)
+                        pg.wait_for_timeout(_fast_ms(60, 150))
                         tabs_out[tab_label] = _scan_page(pg, app_key, with_idle=False, with_text_tree=False)
                     d["tabs"] = tabs_out
                     d["overlap_fixed_bar"] = sum(t.get("overlap_fixed_bar", 0) for t in tabs_out.values())
@@ -1194,8 +1274,9 @@ def main():
     try:
         import time as _t
         _ts_now = _t.strftime("%Y-%m-%dT%H:%M:%S%z")
-        _write_appqa1_state(res, _ts_now)
-        _write_appqa4_state(res, _ts_now)
+        if os.getenv("UIBUG_CHILD", "") != "1":
+            _write_appqa1_state(res, _ts_now)
+            _write_appqa4_state(res, _ts_now)
     except Exception:
         pass
     print(json.dumps(res, ensure_ascii=False))

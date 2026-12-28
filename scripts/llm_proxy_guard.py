@@ -233,6 +233,10 @@ def write_allowed_file(providers: dict, blocked_paid=None, path=None) -> dict:
 _RPD_RE = re.compile(
     r"(rpd_exhausted|\brpd\b|requests?\s*per\s*day|requests/day|per[\s_-]?day"
     r"|daily[\s_-]?(limit|quota|requests?)|일일\s*한도|하루\s*한도)", re.I)
+# 261228 SLOT3 LLM_PROXY_RPD_CF_ALLOC_V1: Cloudflare Workers AI 일일 무료 할당 소진 문구
+#   "you have used up your daily free allocation of 10,000 neurons" → 일일 리셋(UTC 00:00)까지 잠금.
+#   1초 롤백: =0 → 이 문구는 RPD로 보지 않는다(120초 쿨다운·2분마다 재프로브 반복 = 24h reopen 14회).
+_RPD_CF_ALLOC_RE = re.compile(r"daily[\s_-]+free[\s_-]+allocation|used\s+up\s+your\s+daily", re.I)
 _RPD_LOCK = threading.RLock()
 _RPD_CACHE = {"path": None, "mtime": -1.0, "data": {}}
 RPD_JITTER_DEFAULT = 120
@@ -241,7 +245,10 @@ RPD_JITTER_DEFAULT = 120
 def detect_rpd(status, detail: str = "") -> bool:
     """HTTP 응답이 '하루 요청 한도(RPD) 소진'을 뜻하면 True."""
     low = str(detail or "")
-    if not _RPD_RE.search(low):
+    _rpd_hit = bool(_RPD_RE.search(low))
+    if not _rpd_hit and os.getenv("LLM_PROXY_RPD_CF_ALLOC_V1", "1").strip() != "0":
+        _rpd_hit = bool(_RPD_CF_ALLOC_RE.search(low))
+    if not _rpd_hit:
         return False
     if status is None:
         return True

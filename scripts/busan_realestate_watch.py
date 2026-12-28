@@ -70,6 +70,51 @@ def init_db(db_path: pathlib.Path = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
+def verify_db(path=DB_PATH):
+    """Read-only structure check. No DDL, row scan, or initialization."""
+    expected_cols = {"id", "lawd_cd", "district_name", "dong", "apt_name", "area_m2",
+                     "floor", "deal_ymd", "deal_day", "deal_amount_man", "build_year",
+                     "deal_type", "source", "trade_hash", "fetched_at"}
+    expected_idx = {"idx_re_trades_complex": ["lawd_cd", "dong", "apt_name", "area_m2"],
+                    "idx_re_trades_ymd": ["deal_ymd", "deal_day"]}
+    conn = None
+    try:
+        p = pathlib.Path(path).resolve(strict=True)
+        if not p.is_file():
+            return 2
+        conn = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=3)
+        conn.execute("PRAGMA query_only=ON")
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(realestate_trades)")}
+        indices = list(conn.execute("PRAGMA index_list(realestate_trades)"))
+        index_cols = {r[1]: [x[0] for x in conn.execute(
+            "SELECT name FROM pragma_index_info(?) ORDER BY seqno", (r[1],))]
+                      for r in indices if r[4] == 0}
+        unique_ok = any(r[2] == 1 and r[4] == 0 and index_cols.get(r[1]) == ["trade_hash"] for r in indices)
+        return 0 if expected_cols <= cols and unique_ok and all(index_cols.get(k) == v for k, v in expected_idx.items()) else 1
+    except (OSError, sqlite3.Error):
+        return 2
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _classify_service_checks(results):
+    details, any_fail, any_unknown = {}, False, False
+    for name in ("changedetection", "ntfy"):
+        item = results.get(name) if isinstance(results, dict) else None
+        status = item.get("status") if isinstance(item, dict) else None
+        ok = item.get("ok") if isinstance(item, dict) else None
+        if type(status) is int and ok is True and 200 <= status < 300:
+            details[name] = {"status": "PASS", "http_status": status}
+        elif type(ok) is bool and ok is False:
+            details[name] = {"status": "FAIL", "http_status": status if type(status) is int else None}
+            any_fail = True
+        else:
+            details[name] = {"status": "UNKNOWN"}
+            any_unknown = True
+    return (1 if any_fail else (2 if any_unknown else 0)), details
+
+
 def _text(elem: ET.Element, *tags: str) -> str:
     for t in tags:
         child = elem.find(t)
@@ -336,6 +381,11 @@ def check_services(config: dict) -> dict:
     return out
 
 
+def _verify_db_on():
+    """261228 REALESTATE_VERIFY_DB_V1=0 롤백: --verify-db·typed 검사 대신 옛 check-services 출력 그대로."""
+    return os.getenv("REALESTATE_VERIFY_DB_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="부산 부동산 실거래가 추적기")
     ap.add_argument("--init-db", action="store_true", help="DB 테이블만 초기화")
@@ -344,13 +394,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sample-file", default=None, help="로컬 XML/JSON 샘플 파일 적재 검증용")
     ap.add_argument("--dry-run", action="store_true", help="실제 ntfy 발송 없이 실행")
     ap.add_argument("--check-services", action="store_true", help="changedetection·ntfy 상태만 점검")
+    ap.add_argument("--verify-db", action="store_true", help="DB 구조 읽기 전용 검사; 초기화 없음")
     args = ap.parse_args(argv)
 
-    config = load_config()
-    if args.check_services:
-        print(json.dumps({"ok": True, "services": check_services(config)}, ensure_ascii=False))
-        return 0
+    if _verify_db_on():
+        if sum(bool(x) for x in (args.verify_db, args.check_services, args.init_db, args.sample_file)) > 1:
+            print(json.dumps({"ok": False, "status": "UNKNOWN", "reason": "conflicting_modes"}))
+            return 2
+        if args.verify_db:
+            rc = verify_db()
+            print(json.dumps({"ok": rc == 0, "status": ("PASS", "FAIL", "UNKNOWN")[rc],
+                              "scope": "schema_structure"}))
+            return rc
+        if args.check_services:
+            try:
+                rc, details = _classify_service_checks(check_services(load_config()))
+            except Exception:
+                rc, details = 2, {}
+            print(json.dumps({"ok": rc == 0, "status": ("PASS", "FAIL", "UNKNOWN")[rc],
+                              "services": details}, ensure_ascii=False))
+            return rc
+    else:
+        # 261228 REALESTATE_VERIFY_DB_V1=0 롤백: 옛 동작 그대로.
+        if args.verify_db:
+            print(json.dumps({"ok": False, "status": "UNKNOWN", "reason": "verify_db_disabled"}))
+            return 2
+        if args.check_services:
+            print(json.dumps({"ok": True, "services": check_services(load_config())}, ensure_ascii=False))
+            return 0
 
+    config = load_config()
     conn = init_db()
     if args.init_db:
         cnt = conn.execute("SELECT COUNT(*) FROM realestate_trades").fetchone()[0]

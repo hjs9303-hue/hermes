@@ -99,6 +99,90 @@ else:
     from backlog_worker_modules.exec_lanes import *  # noqa: F401,F403
 
 
+# 261228 BW_FAST_SCAN_V1: pick_candidates→_prep_gate_block→core_file_queue.scan 반복 호출을
+#   대기·진행중 티켓 파일 서명(mtime_ns·size·ino)이 바뀔 때만 재계산하도록 감싼다.
+#   롤백: BW_FAST_SCAN_V1=0 → 예전처럼 호출마다 재계산.
+def _bw_fast_scan_sig(root):
+    r = Path(root)
+    out = [str(r)]
+    for folder in ("대기", "진행중"):
+        d = r / folder
+        files = []
+        try:
+            if d.is_dir():
+                files = list(d.glob("*.md"))
+                if folder == "진행중":
+                    for sub in sorted(x for x in d.iterdir()
+                                      if x.is_dir() and not x.name.startswith("_")):
+                        files.extend(sub.glob("*.md"))
+        except Exception:
+            files = []
+        for p in sorted(files):
+            try:
+                st = p.stat()
+                out.append(f"{p}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}")
+            except OSError:
+                out.append(f"{p}:missing")
+    try:
+        import core_lock as _cl_sig
+        _lp = str(getattr(_cl_sig, "LOG", "") or "")
+        if _lp:
+            st = os.stat(_lp)
+            out.append(f"cl:{st.st_mtime_ns}:{st.st_size}")
+    except Exception:
+        pass
+    return tuple(out)
+
+
+def _bw_install_fast_scan_v1():
+    if os.getenv("BW_FAST_SCAN_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return
+    try:
+        import core_file_queue as _cfq
+        if getattr(_cfq, "_BW_FAST_SCAN_V1_WRAPPED", False):
+            return
+        _orig_scan = _cfq.scan
+        _cache = {}
+
+        def _fast_scan(root=_cfq.ROOT, *a, **kw):
+            if a or kw:
+                return _orig_scan(root, *a, **kw)
+            try:
+                sig = _bw_fast_scan_sig(root)
+                hit = _cache.get(str(root))
+                if hit is not None and hit[0] == sig:
+                    return hit[1]
+            except Exception:
+                return _orig_scan(root, *a, **kw)
+            res = _orig_scan(root, *a, **kw)
+            try:
+                _cache[str(root)] = (sig, res)
+            except Exception:
+                pass
+            return res
+
+        _cfq.scan = _fast_scan
+        _cfq._BW_FAST_SCAN_V1_WRAPPED = True
+    except Exception:
+        pass
+
+
+_bw_install_fast_scan_v1()
+
+
+# 261228 CORE5-22 (T-05): 티켓 경계 env 정리 — 이전 티켓의 task_id·lease_gen 이 다음 라우터/통신 기록에 새지 않게 한다.
+#   롤백: BOUNDARY_ENV_CLEAR_V1=0 → 예전처럼 값을 남긴다(구 동작).
+def clear_ticket_boundary_env():
+    if os.getenv("BOUNDARY_ENV_CLEAR_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return
+    try:
+        os.environ.pop("HERMES_TICKET_ID", None)
+        os.environ.pop("HERMES_LEASE_EPOCH", None)
+        os.environ.pop("HERMES_LEASE_GEN", None)
+    except Exception:
+        pass
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=("N100 muse_4 실행팀 자율 백로그 워커" if PROFILE == "muse4"
@@ -223,6 +307,7 @@ def main() -> int:
     done_ids, blocked, given_up, too_quick = [], [], [], []
     hit_limit = False
     for path, meta, body, lane in cands[:take]:
+        clear_ticket_boundary_env()   # 261228 CORE5-22 T-05: 후보마다 경계 초기화(이전 티켓 값 누수 차단)
         if time.monotonic() > deadline:
             log("주기 예산 소진 → 남은 후보는 다음 주기로")
             break
@@ -330,7 +415,9 @@ def main() -> int:
                                                 "at": iso(), "msg": msg})
         st["history"] = st["history"][:50]
         save_state(st)
+        clear_ticket_boundary_env()   # 261228 CORE5-22 T-05: 티켓 경계 종료(다음 기록 오염 차단)
 
+    clear_ticket_boundary_env()   # 261228 CORE5-22 T-05: 중단·한도초과 break 뒤에도 정리
     elapsed = time.monotonic() - t0
     st["last_result"] = {"done": done_ids, "blocked": blocked, "given_up": given_up,
                            "too_quick": too_quick, "elapsed_sec": round(elapsed, 1), "ts": iso()}

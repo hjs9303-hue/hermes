@@ -114,34 +114,93 @@ _COMMENT_SECTION = "## 댓글 / 의견"
 
 
 def _comment_find_ticket(root, tid):
-    """대기·진행중·보류·완료에서 티켓ID 파일을 찾는다. 이름 일치 우선 → 전체 파싱 보조."""
+    """대기·진행중·보류·완료에서 티켓ID 파일을 찾는다.
+
+    261228 INTAKE_5FIELDS_V1: queue.db 단건 조회 우선(롤백: INTAKE_5FIELDS_V1=0).
+    파일명은 힌트일 뿐, 내부 정본 ID(meta id)가 정확히 같은 파일만 고른다.
+    같은 ID 파일이 둘 이상이면 쓰지 않고 멈추도록 (None, {"_comment_dup": [경로...]}) 를 반환한다.
+    """
     tid_u = str(tid or "").strip().upper()
+    _i5_on = str(os.environ.get("INTAKE_5FIELDS_V1", "1")).strip().lower() not in (
+        "0", "false", "off", "no")
+    if _i5_on:
+        try:
+            import sqlite3 as _q5_sq
+            _rootp = _qb_Path(root)
+            _cands_db = []
+            _env_db = str(os.environ.get("QUEUE_DB_PATH", "") or "").strip()
+            if _env_db:
+                # 261228 BLINDSPOT-AUDIT1(keyring_3_2): QUEUE_DB_PATH 를 명시했는데 그 파일이 없으면
+                # 실 queue.db(~/.hermes/state/queue.db)로 폴백하지 않고 기존 rglob 경로로 간다.
+                if not os.path.exists(_env_db):
+                    raise FileNotFoundError(_env_db)
+                _cands_db.append(_env_db)
+            else:
+                _cands_db += [str(_rootp / "queue.db"),
+                              str(_qb_Path.home() / ".hermes/state/queue.db")]
+            _db = next((c for c in _cands_db if c and os.path.exists(c)), "")
+            if _db:
+                _con = _q5_sq.connect("file:%s?mode=ro" % _db, uri=True, timeout=2)
+                try:
+                    _rows = _con.execute(
+                        "select filename, id, folder, status from tickets "
+                        "where upper(trim(id))=?", (tid_u,)).fetchall()
+                finally:
+                    _con.close()
+                _found = {}
+                for _fn, _rid, _folder, _status in _rows:
+                    _fn = str(_fn or "")
+                    if not _fn.endswith(".md") or ".bak" in _fn:
+                        continue
+                    _fp = _rootp / _fn
+                    if not (_fp.is_file() and not _fp.name.startswith(".")):
+                        continue
+                    try:
+                        _meta, _body = parse(_fp)
+                    except Exception:
+                        continue
+                    _mid = str(_meta.get("id") or "").strip().strip('"').strip("'").strip().upper()
+                    if _mid and _mid == tid_u:
+                        _found[str(_fp)] = (_fp, _meta)
+                _exact = list(_found.values())
+                if len(_exact) > 1:
+                    return None, {"_comment_dup": [str(fp) for fp, _ in _exact]}
+                if _exact:
+                    return _exact[0]
+                # 261228 BLINDSPOT-AUDIT1(keyring_3_2): queue.db에 정확 ID 0건이면
+                # (색인 지연·색인 밖 폴더 등) 레거시 전수 탐색으로 넘어가 정본 ID로 한 번 더 확인한다.
+                raise LookupError("comment_ticket_not_indexed")
+        except Exception:
+            pass  # queue.db 조회 불가 시 기존 rglob 경로로 폴백
     dirs = [_qb_Path(root) / d for d in ("대기", "진행중", "보류", "완료")]
     cands, others = [], []
     for d in dirs:
         if not d.exists():
             continue
         try:
-            for p in d.rglob("*.md"):
-                if not p.is_file() or ".bak" in p.name or p.name.startswith("."):
+            for fp in d.rglob("*.md"):
+                if not fp.is_file() or ".bak" in fp.name or fp.name.startswith("."):
                     continue
-                if tid_u in p.name.upper():
-                    cands.append(p)
+                if tid_u in fp.name.upper():
+                    cands.append(fp)
                 else:
-                    others.append(p)
+                    others.append(fp)
         except OSError:
             continue
-    for p in sorted(cands, key=lambda x: x.name):
-        meta, _ = parse(p)
-        if str(meta.get("id") or "").upper() == tid_u or p.stem.upper() == tid_u \
-                or p.stem.upper().startswith(tid_u + "_") or ("_" + tid_u + "_") in p.name.upper():
-            return p, meta
-    for p in sorted(others, key=lambda x: x.name):
-        meta, _ = parse(p)
-        if str(meta.get("id") or "").strip().upper() == tid_u:
-            return p, meta
+    exact = []
+    for fp in sorted(cands, key=lambda x: x.name) + sorted(others, key=lambda x: x.name):
+        try:
+            meta, _ = parse(fp)
+        except Exception:
+            continue
+        mid = str(meta.get("id") or "").strip().strip('"').strip("'").strip().upper()
+        if mid and mid == tid_u:
+            exact.append((fp, meta))
+    if len(exact) > 1:
+        return None, {"_comment_dup": [str(fp) for fp, _ in exact]}
+    if exact:
+        return exact[0]
     return None, {}
-
 
 def cmd_comment(a):
     """티켓 .md 에 한 줄 댓글/의견을 단다(깃허브 이슈 코멘트처럼).
@@ -173,10 +232,18 @@ def cmd_comment(a):
         text = text[:500].rstrip()
     p, _meta0 = _comment_find_ticket(root, tid)
     if not p:
+        _dup = _meta0.get("_comment_dup") or []
+        if _dup:
+            say(f"[error] {tid} 정본 ID 파일이 {len(_dup)}개라 쓰지 않고 멈춥니다: {', '.join(_dup)}")
+            return 2
         say(f"[error] {tid} 티켓을 찾지 못했습니다(대기·진행중·보류·완료).")
         return 2
     try:
         meta, body = parse(p)
+        _mid = str(meta.get("id") or "").strip().strip('"').strip("'").strip().upper()
+        if _mid != tid.strip().upper():
+            say(f"[error] 쓰기 직전 ID 재확인 실패: 요청 {tid} != 파일 정본 {_mid or '(없음)'} — 쓰지 않음")
+            return 2
         from datetime import datetime as _qbc_dt
         ts = _qbc_dt.now().strftime("%Y-%m-%d %H:%M")
         entry = f"- [{ts}] **{who}**: {text}"
@@ -220,6 +287,15 @@ def cmd_comment(a):
         except Exception as exc:  # noqa: BLE001
             say(f"[warn] #총괄 알림 실패: {exc}")
     return 0
+
+
+# ---------- 261228-BOOST10X1 #2 완료 전용 출구(fast-close) — 신규 AI 0회 종결 ----------
+#   검증 PASS 영수증(READY_TO_CLOSE·CANDIDATE_DONE·verify.ok·checks ok·rc int 0·lease_token 규칙·
+#   lease_epoch·current file sha256)을 재사용해 재선점·재검증 없이 완료/ 로 옮긴다.
+#   구현 정본: zr_modules/fast_close_exit.py · 롤백: FAST_CLOSE_EXIT_V1=0(아무 파일도 안 바꿈)
+def cmd_fast_close(a):
+    from zr_modules import fast_close_exit as _fce
+    return _fce.cmd_fast_close(a, qb=sys.modules[__name__])
 
 
 # ---------- 261227 QB_ROLE_FILTER_V1: worker_status role 기반 next/claim 매칭 필터 ----------
@@ -290,10 +366,28 @@ _qbr_orig_pick_next = pick_next
 
 
 def pick_next(root, who, help_others=False, exclude=None):
-    """QB_ROLE_FILTER_V1: role 불일치 티켓을 후보에서 빼고 기존 pick_next 를 부른다."""
-    if not _qb_role_filter_on():
-        return _qbr_orig_pick_next(root, who, help_others, exclude=exclude)
+    """QB_ROLE_FILTER_V1: role 불일치 티켓을 후보에서 빼고 기존 pick_next 를 부른다.
+
+    261228 WORK_CORE_SOURCE_CLOSE_V1: 별칭 영수증으로 원천 티켓 마감이 가능한데 아직 열린 티켓도
+    후보에서 뺀다(중복 선점 방지). 롤백: WORK_CORE_SOURCE_CLOSE_V1=0.
+    """
     _excl = set(exclude or ())
+    try:
+        if str(os.environ.get("WORK_CORE_SOURCE_CLOSE_V1", "1")).strip().lower() not in ("0", "false", "off", "no", ""):
+            from zr_modules import fast_close_exit as _fce_sc
+            for _sc_sid in (_fce_sc.source_close_pending_ids(root) or []):
+                try:
+                    _scp, _scm = find_ticket(root, _sc_sid)
+                except Exception:
+                    _scp = None
+                if _scp is not None:
+                    _excl.add(str(_scp))
+    except Exception:
+        pass
+    if not _qb_role_filter_on():
+        if not _excl:
+            return _qbr_orig_pick_next(root, who, help_others, exclude=exclude)
+        return _qbr_orig_pick_next(root, who, help_others, exclude=_excl)
     try:
         for _rp in pending_files(root):
             if str(_rp) in _excl:
@@ -352,6 +446,16 @@ _qbr_orig_cmd_claim = cmd_claim
 
 def cmd_claim(a):
     """QB_ROLE_FILTER_V1: design_only·role 불일치를 claim 입구에서 먼저 막는다."""
+    if getattr(a, "receipt", ""):
+        os.environ["QB_RECEIPT_RUN_ID"] = str(a.receipt).strip()
+    try:  # 261228 WORK_CORE_SOURCE_CLOSE_V1: 원천 마감 대기 티켓은 선점 대신 source_close 대상
+        if str(os.environ.get("WORK_CORE_SOURCE_CLOSE_V1", "1")).strip().lower() not in ("0", "false", "off", "no", ""):
+            from zr_modules import fast_close_exit as _fce_sc
+            if str(getattr(a, "id", "") or "") in (_fce_sc.source_close_pending_ids(getattr(a, "root", None)) or []):
+                say(f"[대기] {getattr(a, 'id', '')} 선점 차단 — 원천 마감(source_close) 대상입니다(영수증 검증 완료, work_core 자동마감 대기)")
+                return 2
+    except Exception:
+        pass
     try:
         if _qb_role_filter_on():
             _rc_root = _qb_Path(a.root)
@@ -369,12 +473,64 @@ def cmd_claim(a):
 _qbr_orig_claim_gate_block = _claim_gate_block
 
 
-def _claim_gate_block(meta, root, body=None, who=None):
-    """QB_ROLE_FILTER_V1: 다른 입구(pick_next 등)에서도 role 게이트를 먼저 본다."""
+class _QBBlockReason(str):
+    """261228 PROJ3-BLOCK-STOP-LINE-V1: 차단 사유는 원문 그대로(str)이고 .block_translated 로 5칸 번역을 함께 나른다(판정 변경 0)."""
+    block_translated = None
+
+
+def _qbr_block_with_translation(meta, reason):
+    # 261228 PROJ3-BLOCK-STOP-LINE-V1: 차단 사유 번역 동봉(관찰 전용, 문자열 내용 동일). 롤백: BLOCK_STOP_LINE_V1=0
+    if not reason:
+        return reason
+    try:
+        if str(os.environ.get("BLOCK_STOP_LINE_V1", "1")).strip() != "0":
+            from block_translator_and_stop_line import translate as _bsl_translate
+            _m = meta if isinstance(meta, dict) else {}
+            _tr = _bsl_translate(str(reason), {"ticket_id": str(_m.get("id") or ""), "hold_reason": str(_m.get("hold_reason") or ""),
+                                               "gate_reason": str(_m.get("gate_reason") or ""), "decision_owner": str(_m.get("decision_owner") or ""),
+                                               "resume_after": str(_m.get("resume_after") or ""), "rework_count": _m.get("rework_count")}) or {}
+            _w = _QBBlockReason(str(reason))
+            _w.block_translated = {"cause": _tr.get("cause"), "solver_part": _tr.get("solver_part"),
+                                   "required_condition": _tr.get("required_condition"), "release_when": _tr.get("release_when"),
+                                   "owner_type": _tr.get("owner_type"), "matched": _tr.get("matched"),
+                                   "confidence": _tr.get("confidence"), "rollback_env": "BLOCK_STOP_LINE_V1=0"}
+            return _w
+    except Exception:
+        pass
+    return reason
+
+
+def _claim_gate_block(meta, root, body=None, who=None, completion_only=False):
+    """QB_ROLE_FILTER_V1: 다른 입구(pick_next 등)에서도 role 게이트를 먼저 본다.
+
+    261228-QB-RELEASE-CLOSE(슬롯2): completion_only=True 이고 이미 CANDIDATE_DONE 영수증·본문 완료
+    근거가 있으며 사람 보류(decision_owner·hold_reason 등)가 없을 때만, 자동 차단 필드
+    (ready=false·resume_after·depends_on·waiting_for·자동 blocked_reason)를 뺀 사본으로
+    원래 게이트를 판정한다. 나머지 게이트(no_reclaim·owner·파일충돌·sixpack…)는 그대로다.
+    롤백: COMPLETION_CLOSE_GATE_V1=0.
+    """
     _rg_ok, _rg_why = _qb_role_check(who, meta)
     if not _rg_ok:
-        return _rg_why
-    return _qbr_orig_claim_gate_block(meta, root, body, who=who)
+        return _qbr_block_with_translation(meta, _rg_why)
+    if completion_only:
+        try:
+            _co_ok, _co_why = _completion_close_allowed(meta, root, body or "")
+        except Exception:
+            _co_ok, _co_why = False, "gate_exception"
+        if _co_ok:
+            _m2 = dict(meta or {})
+            if str(_m2.get("ready") or "").strip().lower() in ("false", "0", "no", "n"):
+                _m2["ready"] = "true"
+            for _co_k in ("resume_after", "waiting_for"):
+                if str(_m2.get(_co_k) or "").strip():
+                    _m2.pop(_co_k, None)
+            if str(_m2.get("depends_on") or "").strip():
+                _m2.pop("depends_on", None)
+            _co_br = str(_m2.get("blocked_reason") or "").strip()
+            if _co_br and _auto_blocked_reason_only(_co_br):
+                _m2["blocked_reason"] = ""
+            return _qbr_block_with_translation(meta, _qbr_orig_claim_gate_block(_m2, root, body, who=who))
+    return _qbr_block_with_translation(meta, _qbr_orig_claim_gate_block(meta, root, body, who=who))
 
 
 def _qb_role_bind_modules():
@@ -409,84 +565,384 @@ def _direct_done_rc0(rc):
     return type(rc) is int and rc == 0
 
 
-def _direct_done_receipt_match(ticket_id, lease_token, runs_dir=None):
-    """direct done 영수증 대조. dict 반환: {"verdict": "MATCH"|"HOLD", "reason": str, "receipt": str|None}."""
-    import glob as _ddm_glob
-    import json as _ddm_json
-    tid = str(ticket_id or "").strip()
-    tok = str(lease_token or "").strip()
-    if not tid:
-        return {"verdict": "HOLD", "reason": "missing_ticket_id", "receipt": None}
-    if not tok:
-        return {"verdict": "HOLD", "reason": "lease_token_required", "receipt": None}
-    rdir = runs_dir or os.path.expanduser("~/.hermes/state/work_core_runs")
+# ---------- C2_TERMINAL_RECEIPT_EXACT_V1 (261228-RECEIPT-EXIT1, patch 2026-12-28T05:52) ----------
+# 검증 끝난 결과만 정확히 종결: 이전세대·누락(rc/run_id/epoch/token/chain)·위조(chain/artifact) 차단.
+# 단건 조회: --receipt run_id (또는 QB_RECEIPT_RUN_ID) 주면 그 파일 1개 + 그보다 새 영수증(충돌 확인)만 읽는다.
+# 롤백: C2_TERMINAL_RECEIPT_EXACT_V1=0 -> 안전정지(HOLD). 검증 없는 구형 경로로 복귀 금지.
+def _c2_terminal_on():
+    v = str(os.environ.get("C2_TERMINAL_RECEIPT_EXACT_V1", "1")).strip().lower()
+    return v not in ("0", "false", "off", "no", "")
+
+def _terminal_chain_ok(receipt):
+    """chain_digest 재계산 대조(in_toto_receipt_audit.compute_chain_digest 와 같은 정본)."""
+    import hashlib as _tc_h
+    import json as _tc_j
+    import re as _tc_re
+    cd = str(receipt.get("chain_digest") or "").strip().lower()
+    if not _tc_re.match(r"^sha256:[0-9a-f]{64}$", cd):
+        return "receipt_chain_digest_missing_or_malformed"
+    def _strip(o):
+        if isinstance(o, dict):
+            return {k: _strip(v) for k, v in o.items() if str(k).lower() != "chain_digest"}
+        if isinstance(o, list):
+            return [_strip(x) for x in o]
+        return o
+    raw = _tc_j.dumps(_strip(receipt), sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    if cd != "sha256:" + _tc_h.sha256(raw.encode("utf-8")).hexdigest():
+        return "receipt_chain_digest_mismatch"
+    return ""
+
+def _terminal_validate(receipt, receipt_path, ticket_epoch, lease_token=None):
+    """정확 종결 판정. 통과면 '', 아니면 HOLD 사유. 누락은 임의 기본값으로 채우지 않는다."""
+    import re as _tv_re
+    if not _c2_terminal_on():
+        return "C2_TERMINAL_RECEIPT_EXACT_V1=0_safety_stop"
+    if not isinstance(receipt, dict):
+        return "receipt_not_dict"
+    # run_id 단건 참조: 파일명과 정확히 같아야 한다(다른 영수증 바꿔치기 차단).
+    rid = str(receipt.get("run_id") or "").strip()
+    # 261228-PARTS-REUSE1 3순위: C2 이전 영수증은 run_id 칸이 없다. 조회된 파일명이 곧
+    # run_id 이므로 누락 시에만 파일명에서 파생한다(있으면 정확 일치 강제, 롤백
+    # COMPLETION_EXIT_LEGACY_RECEIPT_V1=0 이면 누락 즉시 차단으로 복귀).
+    _legacy_ok = str(os.environ.get("COMPLETION_EXIT_LEGACY_RECEIPT_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+    if not rid:
+        if not _legacy_ok or not receipt_path:
+            return "receipt_run_id_missing"
+        rid = os.path.splitext(os.path.basename(str(receipt_path)))[0]
+    if receipt_path and rid != os.path.splitext(os.path.basename(str(receipt_path)))[0]:
+        return "receipt_run_id_mismatch"
+    v = receipt.get("verify")
+    if not isinstance(v, dict):
+        return "verify_missing"
+    if str(receipt.get("status") or "").strip() != "READY_TO_CLOSE":
+        return "latest_not_READY_TO_CLOSE:%s" % receipt.get("status")
+    if str(receipt.get("outcome") or "").strip() != "CANDIDATE_DONE":
+        return "latest_not_CANDIDATE_DONE:%s" % receipt.get("outcome")
+    if v.get("ok") is not True:
+        return "latest_verify_not_ok"
+    if v.get("skipped") not in (None, False):
+        return "latest_verify_skipped"
+    # rc: 있으면 최상위·verify 둘 다 정수 0 이어야 한다(bool False·문자열 "0" 차단).
+    # C2 이전 영수증의 rc 누락은 stamp_terminal_receipt 와 같은 파생으로 본다 —
+    # 아래에서 verify.ok·checks 전부 ok·skipped 아님을 이미 강제하므로 파생 rc=0 과 동치다.
+    # 하나라도 어긋나면 그 검사에서 차단된다(누락을 무조건 0으로 만들지 않는다).
+    for _rc_where, _rc_val in (("top", receipt.get("rc")), ("verify", v.get("rc"))):
+        if _rc_val is None and _legacy_ok:
+            continue
+        if not _direct_done_rc0(_rc_val):
+            return "rc_missing_or_invalid(%s):%r" % (_rc_where, _rc_val)
+    checks = v.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return "verify_checks_empty"
+    for c in checks:
+        if not isinstance(c, dict):
+            return "verify_check_malformed"
+        if c.get("ok") is not True:
+            return "verify_check_not_ok:%s" % c.get("tool")
+        if c.get("skipped") is True:
+            return "verify_check_skipped:%s" % c.get("tool")
+        if "rc" in c and not _direct_done_rc0(c.get("rc")):
+            return "rc_invalid(check:%s):%r" % (c.get("tool"), c.get("rc"))
+    # 임대 세대 정확 대조: 이전 세대·세대 누락·타입 위조(bool/문자열) 전부 차단.
+    r_ep = receipt.get("lease_epoch")
+    if type(r_ep) is not int or r_ep < 0:
+        return "receipt_lease_epoch_missing_or_invalid:%r" % (r_ep,)
+    try:
+        te = int(ticket_epoch or 0)
+    except Exception:
+        return "ticket_lease_epoch_invalid"
+    if r_ep != te:
+        return "receipt_lease_epoch_mismatch(ticket=%d,receipt=%d)" % (te, r_ep)
+    rtok = str(receipt.get("lease_token") or "").strip()
+    if not rtok:
+        return "receipt_lease_token_empty"
+    if lease_token is not None and rtok != str(lease_token or "").strip():
+        return "lease_token_mismatch"
+    # 산출물·독립검증 흔적 누락/위조 차단.
+    if not str(receipt.get("worker") or "").strip():
+        return "receipt_worker_missing"
+    if not str(receipt.get("cmd") or "").strip():
+        return "receipt_cmd_missing"
+    if not _tv_re.match(r"^(?:sha256:)?[0-9a-fA-F]{64}$", str(receipt.get("input_rev") or "").strip()):
+        return "receipt_input_rev_missing_or_malformed"
+    art_sha = str(receipt.get("artifact_sha256") or "").strip().lower()
+    if art_sha.startswith("sha256:"):
+        art_sha = art_sha.split(":", 1)[1]
+    if not _tv_re.match(r"^[0-9a-f]{64}$", art_sha):
+        return "receipt_artifact_sha256_missing_or_malformed"
+    ap = str(receipt.get("artifact_path") or "").strip()
+    if ap:
+        import hashlib as _tv_h
+        p = os.path.expanduser(ap)
+        if not os.path.isfile(p):
+            return "receipt_artifact_missing:%s" % os.path.basename(p)
+        try:
+            h = _tv_h.sha256()
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+        except Exception as exc:
+            return "receipt_artifact_read_error:%s" % type(exc).__name__
+        if h.hexdigest() != art_sha:
+            return "receipt_artifact_sha256_mismatch:%s" % os.path.basename(p)
+    return _terminal_chain_ok(receipt)
+
+def _terminal_receipt_lookup(tid, runs_dir=None, receipt_ref=None):
+    """영수증 조회. 반환 (path, data, files_read, error_reason).
+    receipt_ref(run_id/파일명/경로) 있으면 단건만 읽고, 그보다 새 영수증 중 같은 티켓·세대의
+    비통과 기록이 있으면 충돌로 막는다. 없으면 기존 최신순 탐색(최신 1건만 판정)."""
+    import glob as _tl_glob
+    import json as _tl_json
+    import re as _tl_re
+    rdir = runs_dir or os.environ.get("WORK_CORE_RUNS_DIR") or os.path.expanduser("~/.hermes/state/work_core_runs")
     if not os.path.isdir(rdir):
-        return {"verdict": "HOLD", "reason": "runs_dir_missing", "receipt": None}
-    files = sorted(_ddm_glob.glob(os.path.join(rdir, "run_*.json")), reverse=True)
-    latest_path = None
-    latest = None
-    for wp in files:
+        return None, None, 0, "runs_dir_missing"
+    ref = str(receipt_ref or os.environ.get("QB_RECEIPT_RUN_ID") or "").strip()
+    if ref:
+        base = os.path.basename(ref)
+        if base.endswith(".json"):
+            base = base[:-5]
+        if not _tl_re.match(r"^run_[A-Za-z0-9_]+$", base):
+            return None, None, 0, "receipt_ref_invalid"
+        wp = os.path.join(rdir, base + ".json")
+        if not os.path.isfile(wp):
+            return None, None, 0, "receipt_ref_not_found"
+        try:
+            with open(wp, encoding="utf-8", errors="ignore") as wf:
+                wd = _tl_json.load(wf)
+        except Exception as exc:
+            return wp, None, 1, "receipt_parse_error:%s" % type(exc).__name__
+        if not isinstance(wd, dict) or str(wd.get("ticket") or "").strip() != tid:
+            return wp, None, 1, "receipt_ticket_mismatch"
+        # 충돌 확인: 제시된 영수증보다 새 파일만(파일명 역순) 읽어 같은 티켓의 최신 판정을 본다.
+        read = 1
+        for np_ in sorted(_tl_glob.glob(os.path.join(rdir, "run_*.json")), reverse=True):
+            if os.path.basename(np_) <= base + ".json":
+                break
+            try:
+                with open(np_, encoding="utf-8", errors="ignore") as nf:
+                    ntxt = nf.read()
+            except Exception:
+                continue
+            read += 1
+            if tid not in ntxt:
+                continue
+            try:
+                nd = _tl_json.loads(ntxt)
+            except Exception:
+                return np_, None, read, "newer_receipt_parse_error"
+            if isinstance(nd, dict) and str(nd.get("ticket") or "").strip() == tid:
+                if str(nd.get("status") or "") != "READY_TO_CLOSE" or str(nd.get("outcome") or "") != "CANDIDATE_DONE":
+                    return np_, None, read, "conflict_newer_receipt:%s" % nd.get("outcome")
+                break
+        return wp, wd, read, ""
+    # 261228-BOOST10X1 #2: 단건 색인 조회(rglob 전체 스캔 제거) — FAST_CLOSE_EXIT_V1=0 이면 기존 탐색
+    if str(os.environ.get("FAST_CLOSE_EXIT_V1", "1")).strip().lower() not in ("0", "false", "off", "no", ""):
+        try:
+            from zr_modules import fast_close_exit as _fce_lk
+            _lk = _fce_lk.lookup_latest_receipt(tid, runs_dir=rdir)
+            if _lk.get("ok"):
+                return _lk.get("path"), _lk.get("data"), 1, ""
+            _lk_reason = str(_lk.get("reason") or "no_receipt")
+            if _lk.get("path") and _lk_reason.startswith("receipt_read_error"):
+                return _lk.get("path"), None, int(_lk.get("files_read") or 0), _lk_reason
+            return None, None, int(_lk.get("files_read") or 0), _lk_reason
+        except Exception:
+            pass  # 색인 실패는 기존 탐색으로 폴백(동작 동일)
+    read = 0
+    for wp in sorted(_tl_glob.glob(os.path.join(rdir, "run_*.json")), reverse=True):
         try:
             with open(wp, encoding="utf-8", errors="ignore") as wf:
                 wtxt = wf.read()
-        except Exception as exc:  # noqa: BLE001
-            return {"verdict": "HOLD", "reason": "receipt_read_error:%s" % type(exc).__name__, "receipt": wp}
+        except Exception as exc:
+            return wp, None, read + 1, "receipt_read_error:%s" % type(exc).__name__
+        read += 1
         if tid not in wtxt:
             continue
         try:
-            wd = _ddm_json.loads(wtxt)
-        except Exception as exc:  # noqa: BLE001
-            return {"verdict": "HOLD", "reason": "receipt_parse_error:%s" % type(exc).__name__, "receipt": wp}
-        if not isinstance(wd, dict):
+            wd = _tl_json.loads(wtxt)
+        except Exception as exc:
+            return wp, None, read, "receipt_parse_error:%s" % type(exc).__name__
+        if not isinstance(wd, dict) or str(wd.get("ticket") or "").strip() != tid:
             continue
-        if str(wd.get("ticket") or "").strip() != tid:
-            continue
-        latest_path, latest = wp, wd
-        break
-    if latest is None:
-        return {"verdict": "HOLD", "reason": "no_receipt", "receipt": None}
-    v = latest.get("verify")
-    if not isinstance(v, dict):
-        return {"verdict": "HOLD", "reason": "verify_missing", "receipt": latest_path}
-    if str(latest.get("status") or "").strip() != "READY_TO_CLOSE":
-        return {"verdict": "HOLD", "reason": "latest_not_READY_TO_CLOSE:%s" % latest.get("status"), "receipt": latest_path}
-    if str(latest.get("outcome") or "").strip() != "CANDIDATE_DONE":
-        return {"verdict": "HOLD", "reason": "latest_not_CANDIDATE_DONE:%s" % latest.get("outcome"), "receipt": latest_path}
-    if v.get("ok") is not True:
-        return {"verdict": "HOLD", "reason": "latest_verify_not_ok", "receipt": latest_path}
-    if v.get("skipped") is True:
-        return {"verdict": "HOLD", "reason": "latest_verify_skipped", "receipt": latest_path}
-    if "rc" in latest and not _direct_done_rc0(latest.get("rc")):
-        return {"verdict": "HOLD", "reason": "rc_invalid(top):%r" % (latest.get("rc"),), "receipt": latest_path}
-    if "rc" in v and not _direct_done_rc0(v.get("rc")):
-        return {"verdict": "HOLD", "reason": "rc_invalid(verify):%r" % (v.get("rc"),), "receipt": latest_path}
-    checks = v.get("checks")
-    if not isinstance(checks, list) or not checks:
-        return {"verdict": "HOLD", "reason": "verify_checks_empty", "receipt": latest_path}
-    for c in checks:
-        if not isinstance(c, dict):
-            return {"verdict": "HOLD", "reason": "verify_check_malformed", "receipt": latest_path}
-        if c.get("ok") is not True:
-            return {"verdict": "HOLD", "reason": "verify_check_not_ok:%s" % c.get("tool"), "receipt": latest_path}
-        if "rc" in c and not _direct_done_rc0(c.get("rc")):
-            return {"verdict": "HOLD", "reason": "rc_invalid(check:%s):%r" % (c.get("tool"), c.get("rc")), "receipt": latest_path}
-    rtok = str(latest.get("lease_token") or "").strip()
-    if not rtok:
-        return {"verdict": "HOLD", "reason": "receipt_lease_token_empty", "receipt": latest_path}
-    if rtok != tok:
-        return {"verdict": "HOLD", "reason": "lease_token_mismatch", "receipt": latest_path}
-    return {"verdict": "MATCH", "reason": "ok", "receipt": latest_path}
+        return wp, wd, read, ""
+    return None, None, read, "no_receipt"
+
+def _ticket_lease_epoch(tid):
+    try:
+        _p, _m = find_ticket(ROOT, tid)
+        if _m is None:
+            return None
+        return int(str((_m or {}).get("lease_epoch") or "0").strip() or 0)
+    except Exception:
+        return None
+
+def _direct_done_receipt_match(ticket_id, lease_token, runs_dir=None, receipt_ref=None):
+    """direct done 영수증 대조(C2 정확 종결). {verdict, reason, receipt, files_read}."""
+    tid = str(ticket_id or "").strip()
+    tok = str(lease_token or "").strip()
+    if not tid:
+        return {"verdict": "HOLD", "reason": "missing_ticket_id", "receipt": None, "files_read": 0}
+    if not tok:
+        return {"verdict": "HOLD", "reason": "lease_token_required", "receipt": None, "files_read": 0}
+    if not _c2_terminal_on():
+        return {"verdict": "HOLD", "reason": "C2_TERMINAL_RECEIPT_EXACT_V1=0_safety_stop", "receipt": None, "files_read": 0}
+    te = _ticket_lease_epoch(tid)
+    if te is None and runs_dir is None and not os.environ.get("WORK_CORE_RUNS_DIR"):
+        return {"verdict": "HOLD", "reason": "ticket_not_found", "receipt": None, "files_read": 0}
+    path, latest, read, err = _terminal_receipt_lookup(tid, runs_dir=runs_dir, receipt_ref=receipt_ref)
+    if err:
+        return {"verdict": "HOLD", "reason": err, "receipt": path, "files_read": read}
+    why = _terminal_validate(latest, path, te or 0, lease_token=tok)
+    if why:
+        return {"verdict": "HOLD", "reason": why, "receipt": path, "files_read": read}
+    return {"verdict": "MATCH", "reason": "ok", "receipt": path, "files_read": read}
 
 
-def _direct_done_gate(ticket_id, lease_token, runs_dir=None):
+def _boundary_receipt_link_on():
+    v = str(os.environ.get("BOUNDARY_RECEIPT_MATCH_V1", "1")).strip().lower()
+    return v not in ("0", "false", "off", "no", "")
+
+
+def _boundary_receipt_link(receipt, ticket_epoch):
+    """호환용: C2 정확 판정의 세대·산출물 부분만. 세대 정확 일치·sha 형식 필수."""
+    if not _boundary_receipt_link_on():
+        return "BOUNDARY_RECEIPT_MATCH_V1=0_safety_stop"
+    if not isinstance(receipt, dict):
+        return "receipt_not_dict"
+    r_ep = receipt.get("lease_epoch")
+    if type(r_ep) is not int or r_ep < 0:
+        return "receipt_lease_epoch_missing_or_invalid:%r" % (r_ep,)
+    try:
+        te = int(ticket_epoch or 0)
+    except Exception:
+        return "ticket_lease_epoch_invalid"
+    if r_ep != te:
+        return "receipt_lease_epoch_mismatch(ticket=%d,receipt=%d)" % (te, r_ep)
+    import re as _b_re
+    art_sha = str(receipt.get("artifact_sha256") or "").strip().lower()
+    if art_sha.startswith("sha256:"):
+        art_sha = art_sha.split(":", 1)[1]
+    if not _b_re.match(r"^[0-9a-f]{64}$", art_sha):
+        return "receipt_artifact_sha256_missing_or_malformed"
+    ap = str(receipt.get("artifact_path") or "").strip()
+    if ap:
+        import hashlib as _b_hashlib
+        p = os.path.expanduser(ap)
+        if not os.path.isfile(p):
+            return "receipt_artifact_missing:%s" % os.path.basename(p)
+        try:
+            h = _b_hashlib.sha256()
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+        except Exception as exc:
+            return "receipt_artifact_read_error:%s" % type(exc).__name__
+        if h.hexdigest() != art_sha:
+            return "receipt_artifact_sha256_mismatch:%s" % os.path.basename(p)
+    return ""
+
+
+def _direct_done_gate(ticket_id, lease_token, runs_dir=None, receipt_ref=None):
     """main()용 fail-closed 래퍼: 어떤 예외든 HOLD 로 닫는다."""
     try:
-        return _direct_done_receipt_match(ticket_id, lease_token, runs_dir=runs_dir)
+        return _direct_done_receipt_match(ticket_id, lease_token, runs_dir=runs_dir, receipt_ref=receipt_ref)
     except Exception as exc:  # noqa: BLE001
         return {"verdict": "HOLD", "reason": "verifier_exception:%s" % type(exc).__name__, "receipt": None}
 
 
+# ---------- 261228-QB-RELEASE-CLOSE (슬롯2): 완료 전용 마감의 자동차단 통과 + 반납·회수 표시 즉시 갱신 ----------
+#   롤백: COMPLETION_CLOSE_GATE_V1=0 (완료 전용 통과 끔) · QB_RELEASE_REFRESH_V1=0 (반납·회수 표시 갱신 끔)
+def _completion_close_gate_on():
+    v = str(os.environ.get("COMPLETION_CLOSE_GATE_V1", "1")).strip().lower()
+    return v not in ("0", "false", "off", "no", "")
+
+
+def _completion_receipt_evidence(ticket_id, runs_dir=None, ticket_epoch=None, receipt_ref=None):
+    """완료 전용 마감 근거(C2 정확 종결): 선점 전이라 토큰 대조만 빼고
+    세대 정확 일치·rc/run_id/chain/산출물 누락·위조는 direct done 과 똑같이 막는다."""
+    tid = str(ticket_id or "").strip()
+    if not tid:
+        return {"ok": False, "reason": "missing_ticket_id", "receipt": None, "files_read": 0}
+    if not _c2_terminal_on():
+        return {"ok": False, "reason": "C2_TERMINAL_RECEIPT_EXACT_V1=0_safety_stop", "receipt": None, "files_read": 0}
+    te = ticket_epoch
+    if te is None:
+        te = _ticket_lease_epoch(tid)
+    path, latest, read, err = _terminal_receipt_lookup(tid, runs_dir=runs_dir, receipt_ref=receipt_ref)
+    if err:
+        return {"ok": False, "reason": err, "receipt": path, "files_read": read}
+    why = _terminal_validate(latest, path, te or 0, lease_token=None)
+    if why:
+        return {"ok": False, "reason": why, "receipt": path, "files_read": read}
+    return {"ok": True, "reason": "ok", "receipt": path, "files_read": read}
+
+
+def _completion_body_evidence(body):
+    """본문에 완료 기록 근거가 있는가(짧은 빈 티켓 방지)."""
+    b = str(body or "")
+    if len(b.strip()) < 120:
+        return False
+    for mk in ("## 완료", "완료 기록", "완료:", "완료 :", "- 결과", "CANDIDATE_DONE"):
+        if mk in b:
+            return True
+    return False
+
+
+def _completion_close_allowed(meta, root, body="", runs_dir=None):
+    """--completion-only 마감에서 자동 ready=false·resume_after·depends_on 차단을 통과해도 되는가.
+
+    (ok, reason). 이미 CANDIDATE_DONE 영수증 + 본문 완료 근거가 있어야 하고, 사람 보류
+    (decision_owner·hold_reason·hq_hold·wait_human·blocked_by)는 절대 통과하지 않는다.
+    """
+    if not _completion_close_gate_on():
+        return False, "flag_off"
+    m = meta or {}
+    _do = str(m.get("decision_owner") or "").strip()
+    if _do:
+        return False, "protected:decision_owner:%s" % _do[:40]
+    _hr = str(m.get("hold_reason") or "").strip()
+    if _hr and not _hr.startswith("사유 미기록"):
+        return False, "protected:hold_reason"
+    if str(m.get("hq_hold") or "").strip():
+        return False, "protected:hq_hold"
+    if str(m.get("wait_human") or "").strip().lower() in ("1", "true", "yes", "y"):
+        return False, "protected:wait_human"
+    if str(m.get("blocked_by") or "").strip():
+        return False, "protected:blocked_by"
+    ev = _completion_receipt_evidence(str(m.get("id") or "").strip(), runs_dir=runs_dir, ticket_epoch=(int(str(m.get("lease_epoch") or "0").strip() or 0) if str(m.get("lease_epoch") or "").strip().lstrip("-").isdigit() else 0))
+    if not ev.get("ok"):
+        return False, "no_candidate_done_receipt:%s" % ev.get("reason")
+    if not _completion_body_evidence(body):
+        return False, "body_no_completion_evidence"
+    return True, "ok"
+
+
+def _auto_blocked_reason_only(v):
+    """blocked_reason 이 자동 생성 차단(선행 미완료·재개시각 대기·거짓완료 자동잠금)만인가.
+
+    사람이 적은 메모·사람 승인/결정 대기는 False — 완료 전용 마감에서도 막는다.
+    """
+    import re as _abr_re
+    s = str(v or "").strip()
+    if not s:
+        return True
+    parts = [x.strip() for x in _abr_re.split(r"\s*;\s*", s) if x.strip()]
+    if not parts:
+        return True
+    for part in parts:
+        if part.startswith("선행 미완료") or part.startswith("재개시각 대기"):
+            continue
+        if part.startswith("잠금/상태불일치:"):
+            subs = [x.strip() for x in part.split(":", 1)[1].split(",") if x.strip()]
+            if subs and all(x.startswith("fake_bounce_count=") for x in subs):
+                continue
+        return False
+    return True
+
+
 def main():
+
     try:
         _baton_qdb_migrate()
     except Exception:
@@ -516,6 +972,10 @@ def main():
                     help="다른 자리 티켓도 후보에 넣는다 (역할 유연화, 261212-204)")
     sp = sub.add_parser("claim"); sp.add_argument("--id", required=True); sp.add_argument("--who", default="keyring")
     sp.add_argument("--next", default="", help="다음 할 일(; 구분, 이벤트에 실림)")
+    # 261227-CLAIM-META1: 완료 전용 선점 — 실행 슬롯 상한(POOL_FULL)에 종결이 막히지 않게
+    sp.add_argument("--receipt", default="", help="C2 단건 영수증 run_id(완료 전용 선점·종결 대조)")
+    sp.add_argument("--completion-only", dest="completion_only", action="store_true",
+                    help="완료 전용 선점: POOL_FULL(실행 슬롯 상한) 대신 완료 전용 여유로 통과(롤백 CLAIM_COMPLETION_ONLY_V1=0)")
     sp = sub.add_parser("touch"); sp.add_argument("--id", required=True)
     sp.add_argument("--who", default="")
     sp.add_argument("--summary", default="", help="진행 기록 한 줄(티켓과 이벤트에 남음)")
@@ -531,6 +991,7 @@ def main():
                         help="5-Why 1줄: [증상] -> [근본원인] -> [구조개선] (FIVE_WHY_V1)")
         sp.add_argument("--next", default="", help="다음 할 일(; 구분, 이벤트에 실림)")
         sp.add_argument("--lease-token", dest="lease_token", default="", help="세션 잠금 토큰")
+        sp.add_argument("--receipt", default="", help="C2 단건 영수증 run_id(done 종결 대조)")
         sp.add_argument("--verify-timeout", type=int, default=VERIFY_TIMEOUT)
         sp.add_argument("--no-gate", action="store_true",
                         help="완료 전 검증 게이트를 끈다(긴급 시)")
@@ -615,6 +1076,14 @@ def main():
     sp.add_argument("--who", default="")
     sp.add_argument("--notify", action="store_true", help="#총괄에 '[댓글 ID] 이름: 요약' 1줄 발송(기본: 조용히 파일만)")
     sp.add_argument("text", nargs="+", help="한 줄 의견(줄바꿈은 공백 치환·500자 상한)")
+    sp = sub.add_parser("fast-close", help="검증 PASS 영수증 재사용 완료 전용 출구(신규 AI 0회 종결 · FAST_CLOSE_EXIT_V1=0 롤백)")
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--dry-run", action="store_true", dest="dry_run")
+    sp.add_argument("--who", default="")
+    sp.add_argument("--summary", default="")
+    sp.add_argument("--receipt", default="", help="특정 영수증 run_id(그 티켓 최신이어야 통과)")
+    sp.add_argument("--no-event", action="store_true", dest="no_event")
+    sp.add_argument("--json", action="store_true")
     sp = sub.add_parser("release")
     sp.add_argument("--id", required=True)
     sp.add_argument("--resume-after", default="")
@@ -705,7 +1174,7 @@ def main():
            "maint": cmd_maint, "quadrant": cmd_quadrant, "context": cmd_context,
            "pmerge": cmd_pmerge, "dbself": cmd_dbself,
            "autoheal": cmd_autoheal, "counts": cmd_counts,
-           "comment": cmd_comment}[a.cmd]
+           "comment": cmd_comment, "fast-close": cmd_fast_close}[a.cmd]
     # 133탄 P0-4: 0토큰 지연 계측(200ms 이상·실패만 /dev/shm/hermes_latency.jsonl, HERMES_FAST_LATENCY_AUDIT=0 롤백)
     try:
         if _SCRIPT_DIR not in sys.path:
@@ -714,7 +1183,7 @@ def main():
     except Exception:
         _lm = None
     _board_opt = os.environ.get("BOARD_OPT_V1", "1") != "0"
-    _fine_locked_cmds = {"done", "claim", "next", "add", "recheck"}
+    _fine_locked_cmds = {"done", "claim", "next", "add", "recheck", "fast-close"}
     # 보드 락: 상태 변경이 겹치지 않게 디스패치 전체를 감싼다(개선안 1, 2026-12-14).
     # 261220-907: 읽기 전용(list)은 락 없이 즉시 반환한다.
     # 261226-215 (BOARD_OPT_V1): done/claim/next/add/recheck 는 파일탐색·구문검사·완료게이트를
@@ -748,7 +1217,7 @@ def main():
                 if not _direct_done_flag_on():
                     print(f"[HOLD work_core] {_wc_tid} DIRECT_DONE_MATCH_V1=0 안전정지 — 직접 done 전이 중단(WARN 보류)", file=sys.stderr)
                     return 2
-                _wc_v = _direct_done_gate(_wc_tid, _wc_tok)
+                _wc_v = _direct_done_gate(_wc_tid, _wc_tok, receipt_ref=getattr(a, 'receipt', '') or None)
             except Exception as _wc_exc:  # ③ 검증기 예외 시 fail-closed(HOLD)
                 print(f"[HOLD work_core] {_wc_tid} 검증기 예외 {type(_wc_exc).__name__}: {str(_wc_exc)[:120]} — fail-closed 차단", file=sys.stderr)
                 return 2
@@ -768,12 +1237,9 @@ def main():
                 with _lm.measure("queue_board", a.cmd):
                     return _fn(a)
     except BoardBusy:
+        # 261228-PARTS-REUSE1: done 이 잠금에 막힌 경우라 성공 동기화는 하지 않는다.
+        # 예전 코드는 없는 rc 를 읽어 NameError 로 죽어 BOARD_BUSY(75) 안내가 사라졌다.
         if a.cmd == "done":
-            if rc == 0:
-                try:
-                    __import__("subprocess").Popen(["flock", "-n", "/tmp/drive_box_0token_sync.lock", "/home/fred9303/.hermes/scripts/drive_box_0token_sync.sh", "--snap-only"], stdout=__import__("subprocess").DEVNULL, stderr=__import__("subprocess").DEVNULL, start_new_session=True)
-                except Exception:
-                    pass
             try:
                 from zr_modules import workers_rail as _wr_bz
                 _bz_item = _wr_bz.note_done_busy(a, reason="BOARD_BUSY")
@@ -802,3 +1268,4 @@ _qb_join_namespaces()  # 3차 동기화(zr_queue 선택 import 반영)
 
 if __name__ == "__main__":
     sys.exit(main())
+

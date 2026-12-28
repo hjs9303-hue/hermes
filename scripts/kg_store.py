@@ -73,6 +73,32 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
 
 
+def _sync_batch() -> int:
+    """261228 실행3: kg.db 쓰기 잠금 완화 — 한 트랜잭션에 모으는 최대 건수(0=기존 단일 트랜잭션).
+
+    KG_SYNC_BATCH_COMMIT_V1=0 이면 기존 동작 그대로(롤백 1줄). KG_SYNC_BATCH 로 배치 크기 조절.
+    """
+    if os.getenv("KG_SYNC_BATCH_COMMIT_V1", "1").strip() == "0":
+        return 0
+    try:
+        return max(0, int(os.getenv("KG_SYNC_BATCH", "25")))
+    except ValueError:
+        return 25
+
+
+def _sync_busy_ms() -> int:
+    try:
+        return max(0, int(os.getenv("KG_SYNC_BUSY_MS", "30000")))
+    except ValueError:
+        return 30000
+
+
+def _chunk_commit(con: sqlite3.Connection, n: int, batch: int) -> None:
+    """batch 건마다 commit — 쓰기 잠금 보유를 레코드 몇 건 단위로 줄인다."""
+    if batch and n % batch == 0 and con.in_transaction:
+        con.commit()
+
+
 def ensure_schema(kg_path: str | Path = DEFAULT_KG_PATH) -> sqlite3.Connection:
     """kg.db WAL 모드 및 nodes/edges 스키마를 보장하고 연결을 반환한다."""
     p = Path(os.path.expanduser(str(kg_path)))
@@ -182,36 +208,79 @@ def _load_scripts(con: sqlite3.Connection, ts: str) -> tuple[int, int]:
         return 0, 0
     files = sorted(f for f in os.listdir(SCRIPTS_DIR) if f.endswith(".py"))
     stems = {os.path.splitext(f)[0] for f in files}
+    batch = _sync_batch()
     ncnt = 0
     ecnt = 0
+    pending: list[tuple[str, Path, list[tuple[str, float, str]]]] = []
+
+    def _flush() -> None:
+        # 261228 실행3: 파일 읽기·AST 파싱은 트랜잭션 밖에서 끝내고, 쓰기만 묶어서 commit
+        nonlocal ncnt, ecnt
+        for f, fpath, deps in pending:
+            upsert_node(con, f"file:{f}", "file", str(fpath), ts)
+            ncnt += 1
+            for dst, weight, ev in deps:
+                upsert_edge(con, f"file:{f}", "touches", dst, weight, ev)
+                ecnt += 1
+        if batch and con.in_transaction:
+            con.commit()
+        pending.clear()
+
     for f in files:
         fpath = SCRIPTS_DIR / f
-        upsert_node(con, f"file:{f}", "file", str(fpath), ts)
-        ncnt += 1
+        deps: list[tuple[str, float, str]] = []
         try:
             src = fpath.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(src)
         except Exception:
-            continue
-        stem_self = os.path.splitext(f)[0]
-        seen_deps = set()
-        for node in ast.walk(tree):
-            mods = []
-            if isinstance(node, ast.Import):
-                mods = [a.name.split(".")[0] for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                mods = [node.module.split(".")[0]]
-            for top in mods:
-                if top in stems and top != stem_self and top not in seen_deps:
-                    seen_deps.add(top)
-                    upsert_edge(con, f"file:{f}", "touches", f"file:{top}.py", 1.2, "ast_import")
-                    ecnt += 1
+            tree = None
+        if tree is not None:
+            stem_self = os.path.splitext(f)[0]
+            seen_deps = set()
+            for node in ast.walk(tree):
+                mods = []
+                if isinstance(node, ast.Import):
+                    mods = [a.name.split(".")[0] for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    mods = [node.module.split(".")[0]]
+                for top in mods:
+                    if top in stems and top != stem_self and top not in seen_deps:
+                        seen_deps.add(top)
+                        deps.append((f"file:{top}.py", 1.2, "ast_import"))
+        if batch:
+            pending.append((f, fpath, deps))
+            if len(pending) >= batch:
+                _flush()
+        else:
+            upsert_node(con, f"file:{f}", "file", str(fpath), ts)
+            ncnt += 1
+            for dst, weight, ev in deps:
+                upsert_edge(con, f"file:{f}", "touches", dst, weight, ev)
+                ecnt += 1
+    if batch and pending:
+        _flush()
     return ncnt, ecnt
 
 
 def _load_docs(con: sqlite3.Connection, ts: str) -> tuple[int, int]:
+    batch = _sync_batch()
     ncnt = 0
     ecnt = 0
+    pending: list[tuple[str, str, list[tuple[str, float, str]]]] = []
+
+    def _flush() -> None:
+        # 261228 실행3: md 읽기·정규식 추출은 트랜잭션 밖에서 끝내고, 쓰기만 묶어서 commit
+        nonlocal ncnt, ecnt
+        for did, title, cites in pending:
+            upsert_node(con, did, "doc", title, ts)
+            ncnt += 1
+            for dst, weight, ev in cites:
+                upsert_edge(con, did, "cites", dst, weight, ev)
+                ecnt += 1
+        if batch and con.in_transaction:
+            con.commit()
+        pending.clear()
+
     for ddir, prefix in ((SURVEY_DIR, "survey"), (STRUCT_DIR, "struct")):
         if not ddir.is_dir():
             continue
@@ -230,14 +299,23 @@ def _load_docs(con: sqlite3.Connection, ts: str) -> tuple[int, int]:
             except OSError:
                 pass
             did = f"doc:{prefix}/{md.name}"
-            upsert_node(con, did, "doc", title, ts)
-            ncnt += 1
+            cites: list[tuple[str, float, str]] = []
             for py_ref in sorted(set(re.findall(r"\b([A-Za-z0-9_]+\.py)\b", text)))[:10]:
-                upsert_edge(con, did, "cites", f"file:{py_ref}", 1.0, str(md))
-                ecnt += 1
+                cites.append((f"file:{py_ref}", 1.0, str(md)))
             for tid in sorted(set(re.findall(r"\b(26\d{4}-[A-Z0-9-]+)\b", text)))[:8]:
-                upsert_edge(con, did, "cites", f"ticket:{tid}", 0.9, str(md))
-                ecnt += 1
+                cites.append((f"ticket:{tid}", 0.9, str(md)))
+            if batch:
+                pending.append((did, title, cites))
+                if len(pending) >= batch:
+                    _flush()
+            else:
+                upsert_node(con, did, "doc", title, ts)
+                ncnt += 1
+                for dst, weight, ev in cites:
+                    upsert_edge(con, did, "cites", dst, weight, ev)
+                    ecnt += 1
+    if batch and pending:
+        _flush()
     return ncnt, ecnt
 
 
@@ -261,6 +339,7 @@ def _parse_frontmatter(path: Path) -> dict[str, str]:
 
 
 def _load_tickets(con: sqlite3.Connection, ts: str) -> tuple[int, int]:
+    batch = _sync_batch()
     ncnt = 0
     ecnt = 0
     qdb = next((p for p in QUEUE_DB_CANDIDATES if p.exists()), None)
@@ -290,11 +369,13 @@ def _load_tickets(con: sqlite3.Connection, ts: str) -> tuple[int, int]:
                         for sk in skills:
                             upsert_edge(con, tnode, "requires", f"skill:{sk}", 1.3, f"prefix:{prefix}")
                             ecnt += 1
+                _chunk_commit(con, ncnt, batch)
         except sqlite3.Error:
             pass
 
     qroot = next((p for p in QUEUE_ROOT_CANDIDATES if p.is_dir()), None)
     if qroot is not None:
+        m_i = 0
         for lane in ("대기", "진행중"):
             ldir = qroot / lane
             if not ldir.is_dir():
@@ -320,18 +401,38 @@ def _load_tickets(con: sqlite3.Connection, ts: str) -> tuple[int, int]:
                             if bname:
                                 upsert_edge(con, tnode, "touches", f"file:{bname}", 2.0, tok)
                                 ecnt += 1
+                m_i += 1
+                _chunk_commit(con, m_i, batch)
     return ncnt, ecnt
 
 
 def sync_initial(kg_path: str | Path = DEFAULT_KG_PATH) -> dict[str, int]:
-    """기존 티켓/스킬/파일/자료 노드를 kg.db 에 멱등 적재한다."""
+    """기존 티켓/스킬/파일/자료 노드를 kg.db 에 멱등 적재한다.
+
+    261228 실행3(쓰기 잠금 완화): KG_SYNC_BATCH_COMMIT_V1(기본 1)이면 단계·배치마다 commit 하고
+    busy_timeout 을 KG_SYNC_BUSY_MS(기본 30000)로 늘린다. =0 이면 기존 단일 트랜잭션 그대로(롤백).
+    """
+    batch = _sync_batch()
     con = ensure_schema(kg_path)
+    if batch:
+        try:
+            con.execute("PRAGMA busy_timeout=%d" % _sync_busy_ms())
+        except sqlite3.Error:
+            pass
     ts = _now_iso()
     try:
         w_n = _load_workers(con, ts)
+        if batch:
+            con.commit()
         s_n = _load_skills(con, ts)
+        if batch:
+            con.commit()
         f_n, f_e = _load_scripts(con, ts)
+        if batch:
+            con.commit()
         d_n, d_e = _load_docs(con, ts)
+        if batch:
+            con.commit()
         t_n, t_e = _load_tickets(con, ts)
         con.commit()
         total_nodes = con.execute("SELECT count(*) FROM nodes").fetchone()[0]
@@ -345,9 +446,76 @@ def sync_initial(kg_path: str | Path = DEFAULT_KG_PATH) -> dict[str, int]:
         con.close()
 
 
+KG_SYNC_STAMP = HERMES_DIR / "state" / "kg_sync_schedule.json"
+KG_SYNC_LOCK = HERMES_DIR / "state" / "kg_sync_schedule.lock"
+
+
+def _kg_sync_interval_s() -> int:
+    try:
+        return max(60, int(os.getenv("KG_SYNC_INTERVAL_S", "1800")))
+    except ValueError:
+        return 1800
+
+
+def scheduled_sync(kg_path: str | Path = DEFAULT_KG_PATH) -> dict:
+    """261228-401: 기존 주기 훅(state_wake 'kg_sync')에서 부르는 안전 증분 동기화 1회.
+
+    - KG_SYNC_SCHEDULE_V1(기본 1) = 0 이면 즉시 롤백(아무것도 안 함).
+    - 마지막 성공 뒤 KG_SYNC_INTERVAL_S(기본 1800) 안이면 건너뛴다(not_due).
+    - ~/.hermes/state/kg_sync_schedule.lock(flock 비대기)로 겹침을 막고,
+      성공 시각·결과는 ~/.hermes/state/kg_sync_schedule.json 에 원자적으로 남긴다.
+    """
+    if os.getenv("KG_SYNC_SCHEDULE_V1", "1").strip() == "0":
+        return {"ok": True, "skipped": "KG_SYNC_SCHEDULE_V1=0"}
+    now = time.time()
+    interval = _kg_sync_interval_s()
+    try:
+        if KG_SYNC_STAMP.exists():
+            d = json.loads(KG_SYNC_STAMP.read_text(encoding="utf-8"))
+            last = float(d.get("last_ts") or 0)
+            if last and (now - last) < interval:
+                return {"ok": True, "skipped": "not_due", "age_s": int(now - last)}
+    except Exception:
+        pass
+    lock_f = None
+    try:
+        import fcntl
+        KG_SYNC_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(KG_SYNC_LOCK, "a+")
+        fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return {"ok": True, "skipped": "busy"}
+    try:
+        try:
+            if KG_SYNC_STAMP.exists():
+                d = json.loads(KG_SYNC_STAMP.read_text(encoding="utf-8"))
+                last = float(d.get("last_ts") or 0)
+                if last and (time.time() - last) < interval:
+                    return {"ok": True, "skipped": "not_due", "age_s": int(time.time() - last)}
+        except Exception:
+            pass
+        t0 = time.time()
+        res = sync_initial(kg_path)
+        wall = round(time.time() - t0, 2)
+        stamp = {"last_ts": time.time(), "last_iso": _now_iso(), "wall_s": wall,
+                 "total_nodes": res.get("total_nodes"), "total_edges": res.get("total_edges")}
+        tmp = str(KG_SYNC_STAMP) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as wf:
+            json.dump(stamp, wf, ensure_ascii=False)
+        os.replace(tmp, str(KG_SYNC_STAMP))
+        return {"ok": True, "synced": True, "wall_s": wall, **res}
+    finally:
+        try:
+            if lock_f is not None:
+                fcntl.flock(lock_f, fcntl.LOCK_UN)
+                lock_f.close()
+        except Exception:
+            pass
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="경량 SQLite 지식그래프(kg.db) 관리")
-    ap.add_argument("cmd", nargs="?", default="stats", choices=["init", "sync", "stats", "brief"])
+    ap.add_argument("cmd", nargs="?", default="stats", choices=["init", "sync", "scheduled", "stats", "brief"])
     ap.add_argument("--kg", default=str(DEFAULT_KG_PATH))
     ap.add_argument("--node", default="")
     ap.add_argument("--max-chars", type=int, default=600)
@@ -361,6 +529,10 @@ def main() -> int:
         return 0
     if args.cmd == "sync":
         res = sync_initial(args.kg)
+        print(json.dumps({"ok": True, "kg": args.kg, **res}, ensure_ascii=False))
+        return 0
+    if args.cmd == "scheduled":
+        res = scheduled_sync(args.kg)
         print(json.dumps({"ok": True, "kg": args.kg, **res}, ensure_ascii=False))
         return 0
     if args.cmd == "brief":

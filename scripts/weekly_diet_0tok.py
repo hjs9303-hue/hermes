@@ -1,3 +1,21 @@
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 #!/usr/bin/env python3
 import pathlib, time
 now = time.time()
@@ -76,7 +94,7 @@ def refresh_duckdb_summary():
         con = duckdb.connect()
         con.execute("ATTACH '/home/fred9303/.hermes/state/state.db' AS sdb (TYPE SQLITE, READ_ONLY);")
         counts = {t: con.execute(f"SELECT COUNT(*) FROM sdb.{t}").fetchall()[0][0] for t in ('kv_state','qa_pattern_history','promote_history','error_immunity')}
-        pathlib.Path('/home/fred9303/.hermes/state/duckdb_summary.json').write_text(json.dumps({'counts': counts}, ensure_ascii=False, indent=2), encoding='utf-8')
+        _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/duckdb_summary.json'), json.dumps({'counts': counts}, ensure_ascii=False, indent=2))
         return True
     except Exception:
         return False
@@ -167,7 +185,7 @@ def datasette_status_snapshot(db_path='/home/fred9303/.hermes/state/state.db'):
         res['ok'] = q.returncode == 0 and isinstance(payload, list)
     except Exception as e:
         res['query_error'] = type(e).__name__
-    (state / 'datasette_status.json').write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding='utf-8')
+    _atomic_write_text(state / 'datasette_status.json', json.dumps(res, ensure_ascii=False, indent=2))
     return res
 
 
@@ -177,7 +195,7 @@ def actual_budget_health_summary():
     code = subprocess.run(['curl','-s','-o','/dev/null','-w','%{http_code}','http://127.0.0.1:18112/'],
                           capture_output=True, text=True, timeout=5).stdout.strip()
     out = {'http': code, 'ready': code in ('200','302','304')}
-    pathlib.Path('/home/fred9303/.hermes/state/actual_status.json').write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding='utf-8')
+    _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/actual_status.json'), json.dumps(out, ensure_ascii=False, indent=2))
     return out
 
 
@@ -383,7 +401,7 @@ def refresh_parts_graph_0tok():
                'standby': '쓸 수 있으나 대체재가 있거나 우선순위 낮음'},
            'items': items}
     out['schema_ok'] = validate_parts_graph(out)
-    (h/'services/runtime/dashboard/static/n100_all_parts_graph.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+    _atomic_write_text(h/'services/runtime/dashboard/static/n100_all_parts_graph.json', json.dumps(out, ensure_ascii=False))
     return conn
 def expire_stale_proposals_ttl(ttl_days=7, apply=True,
                                root='/home/fred9303/.hermes/local_queue/백로그_큐', now=None,
@@ -563,7 +581,7 @@ def yaml_config_health():
         except Exception as e:
             strict.append({'file': f.name, 'error': type(e).__name__})
     out = {'checked': checked, 'parse_fail': bad, 'strict_fail': strict, 'ok': not bad}
-    pathlib.Path('/home/fred9303/.hermes/state/yaml_health.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+    _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/yaml_health.json'), json.dumps(out, ensure_ascii=False))
     return out
 
 
@@ -597,7 +615,7 @@ def listening_port_exposure():
             scope = 'other'
         exposed.append({'addr': addr, 'port': int(port) if port.isdigit() else 0, 'scope': scope})
     out = {'exposed_count': len(exposed), 'loopback_count': loopback, 'exposed': exposed}
-    pathlib.Path('/home/fred9303/.hermes/state/listening_exposure.json').write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding='utf-8')
+    _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/listening_exposure.json'), json.dumps(out, ensure_ascii=False, indent=2))
     return out
 
 
@@ -646,7 +664,7 @@ def container_health_snapshot():
         out[key] = row
     downs = [k for k, v in out.items() if not v['running'] or not v.get('probe', {'ok': True}).get('ok', True)]
     res = {'checked': len(out), 'down': downs, 'containers': out}
-    pathlib.Path('/home/fred9303/.hermes/state/container_health.json').write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding='utf-8')
+    _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/container_health.json'), json.dumps(res, ensure_ascii=False, indent=2))
     return res
 
 
@@ -669,12 +687,12 @@ def _write_json_fast(path, obj):
     p = pathlib.Path(path)
     try:
         import msgspec
-        p.write_bytes(msgspec.json.encode(obj))
+        _atomic_write_bytes(p, msgspec.json.encode(obj))
         return True
     except Exception:
         try:
             import json
-            p.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding='utf-8')
+            _atomic_write_text(p, json.dumps(obj, ensure_ascii=False, indent=2))
             return True
         except Exception:
             return False
@@ -805,7 +823,22 @@ def write_weekly_summary(report_pdf=True):
         md = '# 주간 다이어트 리포트 (%s)\n\n%s\n' % (stamp, tabulate(rows, headers=['점검', '결과'], tablefmt='github'))
     except Exception:
         md = '# 주간 다이어트 리포트 (%s)\n\n%s\n' % (stamp, '\n'.join('%s: %s' % (a, b) for a, b in rows))
-    (state / 'weekly_diet_report.md').write_text(md, encoding='utf-8')
+    # 261228 PROJ3-READING-LIB-CONFUSION-V1: 주간 리포트 문장 단위 혼동 후보 0원 점검(경고 1줄·관찰만). 롤백: READING_LIB_CONFUSION_V1=0
+    try:
+        import os as _rl_os
+        if str(_rl_os.environ.get("READING_LIB_CONFUSION_V1", "1")).strip().lower() not in ("0", "false", "off", "no", ""):
+            import sys as _rl_sys
+            _rl_dir = str(pathlib.Path(__file__).resolve().parent)
+            if _rl_dir not in _rl_sys.path:
+                _rl_sys.path.insert(0, _rl_dir)
+            from reading_library_core import detect_unit_confusions as _rl_duc
+            _rl_r = _rl_duc("\n".join(" ".join(str(c) for c in r) for r in rows) + "\n" + md)
+            _rl_f = _rl_r.get("findings") or []
+            print("[관찰 READING_UNIT_CONFUSION_V1] 단위 혼동 후보 %d건%s" % (
+                len(_rl_f), (" — " + str(_rl_f[0].get("rule"))) if _rl_f else ""))
+    except Exception:
+        pass
+    _atomic_write_text(state / 'weekly_diet_report.md', md)
     try:
         from rich.console import Console
         from rich.table import Table
@@ -914,3 +947,12 @@ if __name__ == '__main__':
         print('WEEKLY_ODS_OK=%s' % bool(ws.get('ods')))
     except Exception as e:
         print('WEEKLY_SUMMARY_ERR=%s' % type(e).__name__)
+    # 261228 프로젝트4-9: 주간 복구 예행연습(recovery_drill_sim) 1블록 훅 — 격리 temp 전용(운영 무변경) · 롤백 RECOVERY_DRILL_V1=0 / WEEKLY_RECOVERY_DRILL_V1=0
+    try:
+        if os.environ.get('WEEKLY_RECOVERY_DRILL_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no'):
+            import subprocess as _sp, sys as _sy
+            _rdr = _sp.run([_sy.executable, str(pathlib.Path(__file__).resolve().parent / 'recovery_drill_sim.py'), '--compact'],
+                           capture_output=True, text=True, timeout=120)
+            print('RECOVERY_DRILL_RC=%s' % _rdr.returncode)
+    except Exception as e:
+        print('RECOVERY_DRILL_ERR=%s' % type(e).__name__)

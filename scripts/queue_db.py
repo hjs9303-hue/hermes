@@ -231,11 +231,48 @@ def _h1_title(text):
     return m.group(1).strip() if m else ""
 
 
+# 261228 QDB_PARSE_META_CACHE_V1(=0 롤백): (경로,ino,mtime_ns,size) 서명 캐시.
+#   guard/reconcile 한 회차에 folder_rows 전량 파싱(3,9xx건)이 2회 이상 겹치고
+#   sync 뒤 autodep 가 대기·진행중을 다시 파싱하던 반복을 없앤다.
+#   안 바뀐 파일은 재파싱 생략, 바뀐 파일은 서명이 달라져 자동 무효화.
+#   사본을 돌려줘 호출자가 meta 를 고쳐도 캐시가 오염되지 않는다.
+_PARSE_META_CACHE = {}
+_PARSE_META_CACHE_MAX = 20000
+_PARSE_META_STATS = {"hit": 0, "miss": 0}
+
+
+def _parse_meta_cache_on():
+    return os.environ.get("QDB_PARSE_META_CACHE_V1", "1") != "0"
+
+
 def parse_meta(p):
+    if not _parse_meta_cache_on():
+        return _parse_meta_uncached(p)
+    try:
+        st = os.stat(p)
+        sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return _parse_meta_uncached(p)
+    key = str(p)
+    hit = _PARSE_META_CACHE.get(key)
+    if hit is not None and hit[0] == sig:
+        _PARSE_META_STATS["hit"] += 1
+        return dict(hit[1])
+    _PARSE_META_STATS["miss"] += 1
+    meta = _parse_meta_uncached(p)
+    if len(_PARSE_META_CACHE) >= _PARSE_META_CACHE_MAX:
+        _PARSE_META_CACHE.clear()
+    _PARSE_META_CACHE[key] = (sig, meta)
+    return dict(meta)
+
+
+def _parse_meta_uncached(p):
     """앞머리 블록(최대 4개)을 합쳐 읽는다. 먼저 나온 값이 이긴다."""
     meta = {}
     try:
-        head = p.read_text(encoding="utf-8", errors="ignore")[:12000]
+        # 머리말은 앞부분에만 있다: 전체를 읽지 않고 앞 256KB 만 읽어 12,000자까지 쓴다.
+        with open(p, "rb") as _fh:
+            head = _fh.read(262144).decode("utf-8", "ignore")[:12000]
     except Exception:
         return meta
     pos = 0
@@ -656,15 +693,27 @@ def _gen_idem_on():
     return os.environ.get("QDB_GEN_IDEM_V1", "1") != "0"
 
 
+def _gen_holder_fix_on():
+    """261228 BUNDLE-C(독립감사 세대 분리): lease_token 이 현재 holder/claimed_by 와 다르면
+    이전 작업자의 낡은 세대로 보고 claim:<holder>@<claimed_at> 세대를 기록한다.
+    기본 OFF(QDB_GEN_HOLDER_V1=0). 1 이면 적용, 0 이면 종전 동작 그대로(1초 롤백)."""
+    return os.environ.get("QDB_GEN_HOLDER_V1", "0").strip() == "1"
+
+
 def event_generation(meta, holder=""):
     """티켓 머리말(meta)에서 작업 세대 표기를 뽑는다. 세대 신호가 없으면 ''. """
     if isinstance(meta, dict):
+        cb = str(meta.get("claimed_by") or "").strip() or str(holder or "").strip()
+        ca = str(meta.get("claimed_at") or "").strip()
         for k in ("lease_token", "attempt", "generation", "gen"):
             v = str(meta.get(k) or "").strip()
             if v:
+                if k == "lease_token" and _gen_holder_fix_on() and cb:
+                    _lease_worker = v.split(":", 1)[0].strip()
+                    if _lease_worker and _lease_worker != cb:
+                        # 낡은 임대 토큰(이전 작업자) — 실제 holder/claimed_by 를 세대로 기록
+                        return ("claim:%s@%s" % (cb, ca)) if (cb or ca) else ""
                 return k + ":" + v
-        cb = str(meta.get("claimed_by") or "").strip() or str(holder or "").strip()
-        ca = str(meta.get("claimed_at") or "").strip()
         if cb or ca:
             return "claim:%s@%s" % (cb, ca)
     return ""
@@ -795,8 +844,19 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
             with con:
                 con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
                 if tid:
-                    con.execute("DELETE FROM tickets WHERE id=? AND filename!=?",
-                                (tid, rel))
+                    # 261229-STRUCT4-TRUTH: 같은 id 사본이 두 자리에 실물로 있으면
+                    # (완료 사본+재발행 대기 등) 거울이 한쪽 행을 지워 숫자 갈림이
+                    # 영원히 안 닫혔다(guard flip-flop). 실물이 사라진 옛 자리 행만
+                    # 지운다(정상 전이 청소는 그대로). 롤백: QDB_MIRROR_DUPID_V1=0
+                    if os.environ.get("QDB_MIRROR_DUPID_V1", "1") != "0":
+                        for (_o,) in con.execute(
+                                "SELECT filename FROM tickets WHERE id=? AND filename!=?",
+                                (tid, rel)).fetchall():
+                            if not (DEFAULT_ROOT / _o).is_file():
+                                con.execute("DELETE FROM tickets WHERE filename=?", (_o,))
+                    else:
+                        con.execute("DELETE FROM tickets WHERE id=? AND filename!=?",
+                                    (tid, rel))
                 con.execute(
                     "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     new)

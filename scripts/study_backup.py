@@ -32,6 +32,24 @@
 
 exit code: 0 = 백업됨/변경없음/스풀대기, 1 = 일부 실패
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse
 import base64
 import fcntl
@@ -93,7 +111,7 @@ def log(msg, verbose_only=False):
             f.write(line + "\n")
         if LOG.stat().st_size > 400_000:  # 커지면 최근 400줄만 남긴다
             tail = LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]
-            LOG.write_text("\n".join(tail) + "\n", encoding="utf-8")
+            _atomic_write_text(LOG, "\n".join(tail) + "\n")
     except OSError:
         pass
 
@@ -136,7 +154,7 @@ def save_state(d):
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATE_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(tmp, json.dumps(d, ensure_ascii=False, indent=1))
         os.replace(tmp, STATE_PATH)
     except OSError as exc:
         log("상태 저장 실패: %s" % exc)
@@ -161,7 +179,7 @@ def atomic_write_bytes(data, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.name + ".tmp.%d" % os.getpid())
     try:
-        tmp.write_bytes(data)
+        _atomic_write_bytes(tmp, data)
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
@@ -561,7 +579,7 @@ def schedule_wrong_card_fsrs(card_id, rating=1):
     out_p = pathlib.Path('/home/fred9303/.hermes/state/study_fsrs_schedule.json')
     cur = json.loads(out_p.read_text(encoding='utf-8')) if out_p.exists() else {}
     cur[str(card_id)] = {'due': str(card.due)[:19], 'state': str(card.state)}
-    out_p.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding='utf-8')
+    _atomic_write_text(out_p, json.dumps(cur, ensure_ascii=False, indent=2))
     return cur[str(card_id)]
 
 
@@ -579,7 +597,7 @@ def publish_fsrs_status_json():
     import json, pathlib
     due = get_due_fsrs_count()
     out = {'due_count': due}
-    pathlib.Path('/home/fred9303/.hermes/services/runtime/dashboard/static/study_fsrs_status.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+    _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/services/runtime/dashboard/static/study_fsrs_status.json'), json.dumps(out, ensure_ascii=False))
     return out
 
 

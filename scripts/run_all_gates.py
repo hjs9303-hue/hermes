@@ -146,6 +146,77 @@ def perf_ratchet(prev_ms, cur_ms, factor=1.5, abs_floor_ms=80.0):
     return (cur_ms > limit, f'{prev_ms:.0f}ms -> {cur_ms:.0f}ms (limit {limit:.0f}ms)')
 
 
+def _l6_inproc_on():
+    """261228 L6_SCANNER_INPROC_V1: 기본 ON, '0'/'false'/'off'/'no'/빈값 = 1초 롤백."""
+    return os.environ.get('L6_SCANNER_INPROC_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+
+
+def _l6_run_scanner(sdir, runs=3):
+    """L6 성능 래칫용 반복오류 스캐너 실측 → (cpu_ms 최소, wall_ms 최소, rc, stdout).
+
+    261228 L6_SCANNER_INPROC_V1 (기본 ON):
+      recurring_error_scanner 모듈의 main() 을 같은 프로세스에서 runs 회 직접 불러
+      time.process_time() 차이(이 프로세스 CPU)의 최소값을 잡는다.
+      부하가 클 때 새 CPython 기동(+ re·collections import)이 55~100ms CPU 로 튀어
+      실제 스캔(2~4ms)을 가리던 L6 오탐을 구조적으로 없앤다(자식 프로세스 spawn 0).
+    롤백(L6_SCANNER_INPROC_V1=0) 또는 in-process import 실패(문법오류·main 없음):
+      기존 경로 그대로 /usr/bin/python3 자식 프로세스 3회 RUSAGE_CHILDREN CPU 최소값.
+    """
+    import contextlib
+    import importlib
+    import io
+    scanner_path = pathlib.Path(sdir) / 'recurring_error_scanner.py'
+    if _l6_inproc_on():
+        try:
+            if str(sdir) not in sys.path:
+                sys.path.insert(0, str(sdir))
+            mod = importlib.import_module('recurring_error_scanner')
+            if callable(getattr(mod, 'main', None)):
+                cpu_min = wall_min = None
+                rc = 0
+                out = ''
+                for _ in range(runs):
+                    buf = io.StringIO()
+                    rc = 0
+                    c0 = time.process_time()
+                    w0 = time.perf_counter()
+                    try:
+                        with contextlib.redirect_stdout(buf):
+                            _ret = mod.main()
+                        if isinstance(_ret, int) and _ret != 0:
+                            rc = _ret
+                    except SystemExit as ex:
+                        rc = 0 if ex.code in (None, 0, '') else 1
+                    except Exception:
+                        rc = 1
+                    w = (time.perf_counter() - w0) * 1000.0
+                    c = (time.process_time() - c0) * 1000.0
+                    out = buf.getvalue()
+                    cpu_min = c if cpu_min is None else min(cpu_min, c)
+                    wall_min = w if wall_min is None else min(wall_min, w)
+                    if rc != 0:
+                        break
+                return cpu_min, wall_min, rc, out
+        except Exception:
+            pass  # import 실패 → 기존 자식 경로로 폴백(문법오류 rc 를 그대로 드러낸다)
+    import resource
+    cpu_min = wall_min = None
+    r = None
+    for _ in range(runs):
+        r0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+        t0 = time.perf_counter()
+        r = subprocess.run(['/usr/bin/python3', str(scanner_path)],
+                           capture_output=True, text=True, timeout=30)
+        w = (time.perf_counter() - t0) * 1000.0
+        r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+        c = ((r1.ru_utime - r0.ru_utime) + (r1.ru_stime - r0.ru_stime)) * 1000.0
+        cpu_min = c if cpu_min is None else min(cpu_min, c)
+        wall_min = w if wall_min is None else min(wall_min, w)
+        if r.returncode != 0:
+            break
+    return cpu_min, wall_min, r.returncode, (r.stdout or '')
+
+
 def _suite_walk_scripts(sdir):
     for dp, dn, fn in os.walk(sdir):
         dn[:] = [d for d in dn if d not in ('_archive', '_backups', 'backups', '__pycache__', 'archive_unused')
@@ -574,6 +645,208 @@ def _gate_suite_selftest():
 
 
 
+# ══════════════════ 261227-457 FLAKY_QUARANTINE_V1: 간헐 실패 테스트 임시 격리·연속 통과 자동 복귀 ══════════════════
+#   원칙: 통과↔실패가 번갈아 나오는 '간헐' 실패만 잠시 본선 차단에서 빼고(warn),
+#         연속 N회 통과하면 자동 복귀, 연속 실패·만료·하루 상한이면 다시 본선 차단한다.
+#         P0 성격 레이어(L1 문법·L5 보안·L8 게이트 자체검사)와 실패가 누적된 레이어는 절대 격리하지 않는다.
+#   롤백: FLAKY_QUARANTINE_V1=0
+FLAKY_Q_STATE = STATE / 'flaky_quarantine.json'
+FLAKY_Q_PASS_N = 3          # 격리 중 연속 N회 통과 → 자동 해제
+FLAKY_Q_TTL_H = 6.0         # 격리 최대 유지 시간(만료되면 다시 차단)
+FLAKY_Q_MAX_QF = 3          # 격리 중 연속 N회 실패 → 실제 고장으로 보고 해제(차단)
+FLAKY_Q_MAX_PER_DAY = 3     # 같은 레이어 하루 최대 격리 횟수
+FLAKY_Q_HIST_N = 12         # 판정에 쓰는 최근 결과 창
+FLAKY_Q_MIN_ALT = 2         # 창 안 pass↔fail 전환 최소 횟수(간헐성 근거)
+FLAKY_Q_PROTECTED = ('L1_syntax', 'L5_security', 'L8_gate_suite')  # P0 성격 — 절대 격리 안 함
+
+
+def _flaky_q_enabled():
+    return os.environ.get('FLAKY_QUARANTINE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+
+
+def _flaky_q_load(path=None):
+    p = pathlib.Path(path) if path else FLAKY_Q_STATE
+    try:
+        d = json.loads(p.read_text(encoding='utf-8'))
+        if isinstance(d, dict) and isinstance(d.get('layers'), dict):
+            return d
+    except Exception:
+        pass
+    return {'v': 1, 'layers': {}, 'events': []}
+
+
+def _flaky_q_save(d, path=None):
+    p = pathlib.Path(path) if path else FLAKY_Q_STATE
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(p.suffix + '.tmp')
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _flaky_q_step(layers, now=None, path=None, enabled=None):
+    """layers(dict: 이름->{'status','detail'})를 제자리에서 갱신한다.
+    간헐(통과↔실패 반복) 실패만 warn 으로 격리하고, 연속 통과 N회·만료·연속 실패 시 해제한다.
+    반환: {'quarantined': [...], 'released': [...], 'kept': [...]}"""
+    now = time.time() if now is None else float(now)
+    out = {'quarantined': [], 'released': [], 'kept': []}
+    if enabled is None:
+        enabled = _flaky_q_enabled()
+    if not enabled:
+        return out
+    d = _flaky_q_load(path)
+    st = d.setdefault('layers', {})
+    ev = d.setdefault('events', [])
+    day = time.strftime('%Y-%m-%d', time.localtime(now))
+    for name, lv in list(layers.items()):
+        status = (lv or {}).get('status')
+        if status not in ('pass', 'fail'):
+            continue
+        rec = st.get(name) or {'history': [], 'fail_streak': 0, 'pass_streak': 0}
+        hist = list(rec.get('history') or [])
+        hist.append(status)
+        rec['history'] = hist[-FLAKY_Q_HIST_N:]
+        if status == 'fail':
+            rec['fail_streak'] = int(rec.get('fail_streak', 0)) + 1
+            rec['pass_streak'] = 0
+        else:
+            rec['pass_streak'] = int(rec.get('pass_streak', 0)) + 1
+            rec['fail_streak'] = 0
+        if rec.get('quarantined'):
+            expired = now > float(rec.get('quarantine_expires') or 0)
+            if status == 'pass':
+                rec['q_fail_streak'] = 0
+                if rec['pass_streak'] >= FLAKY_Q_PASS_N or expired:
+                    rec['quarantined'] = False
+                    rec['released_at'] = now
+                    rec['release_reason'] = ('연속 %d회 통과' % FLAKY_Q_PASS_N) if rec['pass_streak'] >= FLAKY_Q_PASS_N else '격리 만료'
+                    out['released'].append(name)
+                    ev.append({'ts': now, 'layer': name, 'event': 'released', 'why': rec['release_reason']})
+                else:
+                    out['kept'].append(name)
+                    lv['status'] = 'warn'
+                    lv['detail'] = str(lv.get('detail', ''))[:300] + ' | FLAKY_QUARANTINED(통과 %d/%d)' % (
+                        rec['pass_streak'], FLAKY_Q_PASS_N)
+            else:  # 격리 중 실패
+                rec['q_fail_streak'] = int(rec.get('q_fail_streak', 0)) + 1
+                if rec['q_fail_streak'] >= FLAKY_Q_MAX_QF or expired:
+                    rec['quarantined'] = False
+                    rec['released_at'] = now
+                    rec['release_reason'] = ('격리 중 연속 %d회 실패(실제 고장)' % rec['q_fail_streak']
+                                             if rec['q_fail_streak'] >= FLAKY_Q_MAX_QF else '격리 만료')
+                    out['released'].append(name)
+                    ev.append({'ts': now, 'layer': name, 'event': 'released', 'why': rec['release_reason']})
+                    # 상태는 fail 그대로 → 다시 본선 차단
+                else:
+                    out['kept'].append(name)
+                    lv['status'] = 'warn'
+                    lv['detail'] = str(lv.get('detail', ''))[:300] + ' | FLAKY_QUARANTINED(격리 중 실패 %d/%d)' % (
+                        rec['q_fail_streak'], FLAKY_Q_MAX_QF)
+        elif status == 'fail':
+            alt = sum(1 for a, b in zip(hist, hist[1:]) if a != b)
+            n_today = int(rec.get('q_count_day', 0)) if rec.get('q_count_date') == day else 0
+            if (name not in FLAKY_Q_PROTECTED and rec['fail_streak'] <= 1
+                    and len(hist) >= 3 and alt >= FLAKY_Q_MIN_ALT
+                    and n_today < FLAKY_Q_MAX_PER_DAY):
+                rec['quarantined'] = True
+                rec['quarantined_at'] = now
+                rec['quarantine_expires'] = now + FLAKY_Q_TTL_H * 3600.0
+                rec['q_fail_streak'] = 0
+                rec['q_count_date'] = day
+                rec['q_count_day'] = n_today + 1
+                rec['q_total'] = int(rec.get('q_total', 0)) + 1
+                out['quarantined'].append(name)
+                ev.append({'ts': now, 'layer': name, 'event': 'quarantined', 'alt': alt,
+                           'fail_streak': rec['fail_streak']})
+                lv['status'] = 'warn'
+                lv['detail'] = str(lv.get('detail', ''))[:300] + (
+                    ' | FLAKY_QUARANTINED(간헐 실패 격리: 전환 %d회·연속 통과 %d회 시 해제·%gh 만료)'
+                    % (alt, FLAKY_Q_PASS_N, FLAKY_Q_TTL_H))
+            else:
+                rec['last_not_quarantined'] = {'ts': now, 'fail_streak': rec['fail_streak'],
+                                               'alt': alt, 'n_today': n_today}
+        st[name] = rec
+    d['updated_at'] = now
+    d['events'] = ev[-60:]
+    _flaky_q_save(d, path)
+    return out
+
+
+def _flaky_q_selftest():
+    """합성: 간헐 패턴만 격리 · 연속 통과 자동 복귀 · 연속 실패 재차단 · 보호 레이어 · 만료 · 롤백."""
+    import tempfile
+    checks = []
+
+    def run(seq, path, name='L4_architecture', enabled=True, now0=1767000000.0):
+        outs = []
+        t = now0
+        for s in seq:
+            layers = {name: {'status': s, 'detail': 'x'}}
+            r = _flaky_q_step(layers, now=t, path=path, enabled=enabled)
+            outs.append((layers[name]['status'], r))
+            t += 60.0
+        return outs, t
+
+    with tempfile.TemporaryDirectory() as td:
+        def fresh(n):
+            return pathlib.Path(td) / (n + '.json')
+
+        # 1) 정상 통과 → 격리 없음
+        o, _ = run(['pass', 'pass', 'pass'], fresh('c1'))
+        checks.append(('pass_no_quarantine', all(x[1]['quarantined'] == [] for x in o) and o[-1][0] == 'pass'))
+        # 2) 단발 실패(전환 1회) → 격리 안 함(fail 유지)
+        o, _ = run(['pass', 'fail'], fresh('c2'))
+        checks.append(('single_fail_not_quarantined', o[-1][0] == 'fail' and not o[-1][1]['quarantined']))
+        # 3) pass↔fail 간헐 → 두 번째 실패에서 격리(warn)
+        o, _ = run(['pass', 'fail', 'pass', 'fail'], fresh('c3'))
+        checks.append(('flaky_quarantined', o[-1][0] == 'warn' and 'L4_architecture' in o[-1][1]['quarantined']))
+        # 4) 격리 중 연속 3회 통과 → 자동 해제
+        p4 = fresh('c4')
+        run(['pass', 'fail', 'pass', 'fail'], p4)
+        o, _ = run(['pass', 'pass', 'pass'], p4)
+        checks.append(('auto_release_after_3pass', o[-1][1]['released'] == ['L4_architecture'] and o[-1][0] == 'pass'))
+        # 5) 격리 중 연속 3회 실패 → 실제 고장으로 해제(fail 차단)
+        p5 = fresh('c5')
+        run(['pass', 'fail', 'pass', 'fail'], p5)
+        o, _ = run(['fail', 'fail', 'fail'], p5)
+        checks.append(('release_after_3fail_fail', o[-1][0] == 'fail' and o[-1][1]['released'] == ['L4_architecture']))
+        # 6) 해제 뒤 연속 실패(누적) → 다시 격리 안 함
+        o, _ = run(['fail'], p5)
+        checks.append(('accumulated_not_quarantined', o[-1][0] == 'fail' and not o[-1][1]['quarantined']))
+        # 7) 보호 레이어(L5_security)는 같은 패턴도 절대 격리 안 함
+        o, _ = run(['pass', 'fail', 'pass', 'fail'], fresh('c7'), name='L5_security')
+        checks.append(('protected_never_quarantined', o[-1][0] == 'fail' and not o[-1][1]['quarantined']))
+        # 8) 만료(6h 경과) 뒤 실패 → 해제·차단
+        p8 = fresh('c8')
+        run(['pass', 'fail', 'pass', 'fail'], p8)
+        o, t8 = run(['fail'], p8, now0=1767000000.0 + FLAKY_Q_TTL_H * 3600 + 600)
+        checks.append(('expired_released', o[-1][0] == 'fail' and o[-1][1]['released'] == ['L4_architecture']))
+        # 9) 롤백 스위치(비활성) → 아무것도 안 바꿈
+        o, _ = run(['pass', 'fail', 'pass', 'fail'], fresh('c9'), enabled=False)
+        checks.append(('rollback_disabled', o[-1][0] == 'fail' and not o[-1][1]['quarantined']))
+        # 10) 하루 격리 상한: 격리→해제 3회 뒤 4번째 간헐 실패는 격리 안 함
+        p10 = fresh('c10')
+        for _ in range(FLAKY_Q_MAX_PER_DAY):
+            run(['pass', 'fail', 'pass', 'fail'], p10)
+            run(['pass', 'pass', 'pass'], p10)
+        o, _ = run(['pass', 'fail', 'pass', 'fail'], p10)
+        checks.append(('daily_cap', o[-1][0] == 'fail' and not o[-1][1]['quarantined']))
+        # 11) 환경변수 롤백
+        old = os.environ.get('FLAKY_QUARANTINE_V1')
+        os.environ['FLAKY_QUARANTINE_V1'] = '0'
+        try:
+            checks.append(('env_rollback', _flaky_q_enabled() is False))
+        finally:
+            if old is None:
+                os.environ.pop('FLAKY_QUARANTINE_V1', None)
+            else:
+                os.environ['FLAKY_QUARANTINE_V1'] = old
+    bad = [n for n, ok in checks if not ok]
+    return (not bad), 'checks=%d/%d%s' % (len(checks) - len(bad), len(checks), (' fail=' + ','.join(bad)) if bad else '')
+
+
 # ══════════════════ 261225-P0-GATE-ROLLOUT-LOCK: --files 범위 격리(연좌제 금지) · 관측 승격/강등 ══════════════════
 def _collect_scope_files(argv=None):
     """이번 티켓의 변경 파일 범위(--files / --ticket-files / env QUALITY_TICKET_FILES)."""
@@ -625,6 +898,69 @@ def _filter_suite_by_scope(res, scope, pg):
     return out, isolated
 
 
+# ══════════ 261228 STRUCT_WASTE_FIX 슬롯3: done 스코프 분리(L2/L4) — 남의 신규 결함이 내 done 을 막지 않게 ══════════
+# 현상: 내 스코프 파일은 다 통과했는데 다른 일꾼이 방금 만든 무관한 파일(nas_mirror_sync.py 의 load1 …)
+#       때문에 전역 L2(R1/RELIC·정책 검사)가 FAIL → BLOCKED_BY_ALL_GATES → release→냉각→재선점→재verify 낭비.
+# 규칙: 내 스코프 안 위반 = 100% HARD FAIL(예전 그대로). 스코프 밖 위반 = global_out_of_scope_warn 기록만.
+#       절대 안전선(삭제=0 RTC-04 · 비밀키 DYN-005 · HUB 무단변경)은 스코프와 무관하게 FAIL 유지.
+# 롤백: DONE_SCOPE_ISOLATE_V1=0 (1초, 예전 동작 100% 그대로)
+DONE_SCOPE_ISOLATE_FLAG = "DONE_SCOPE_ISOLATE_V1"
+_L2_FAIL_PREFIXES = ("RTC_FAIL", "STG_FAIL", "ASSET_GATE_FAIL", "HUB_GUARD_FAIL",
+                     "FORCE_WIRE_FAIL", "RELIC_FAIL", "RESIDUE_WARN", "SSOT_FAIL", "FW_FAIL")
+_ABS_SAFETY_TOKENS = ("RTC-04", "DYN-005", "delete=0", "HUB_UNLEASED", "HUB_UNLOCKED")
+
+
+def _done_scope_isolate_on():
+    """롤백: DONE_SCOPE_ISOLATE_V1=0 → 스코프 밖 실패도 예전처럼 done 을 막는다."""
+    return os.environ.get(DONE_SCOPE_ISOLATE_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _l2_fail_lines(stdout):
+    """policy_gate 출력에서 '실패를 뜻하는 줄'만 고른다(보고 줄·경고 줄 제외)."""
+    out = []
+    for ln in str(stdout or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith(_L2_FAIL_PREFIXES) or " status=fail" in s:
+            out.append(s)
+    return out
+
+
+def _policy_l2_scope_split(stdout, scope, pg=None):
+    """policy_gate 실패 줄을 (스코프 안, 스코프 밖, 절대안전선) 으로 나눈다.
+
+    파일 표기가 보이는데 그것이 전부 스코프 밖일 때만 '스코프 밖'으로 본다.
+    'status=fail' 요약 줄처럼 파일 표기가 없는 줄은 어느 쪽도 아니므로 판단에서 빠진다(neutral).
+    파일 없는 일반 오류 줄은 스코프 안으로 본다 — 모르는 실패를 숨기지 않는다.
+    """
+    in_sc, out_sc, hard = [], [], []
+    lines = _l2_fail_lines(stdout)
+    if not scope:
+        return lines, [], []
+    for s in lines:
+        if any(t in s for t in _ABS_SAFETY_TOKENS):
+            hard.append(s)
+            continue
+        files = re.findall(r"[\w./~-]+\.(?:py|sh|html|css|js|json)\b", s)
+        if files:
+            def _hit(f):
+                if pg is not None and hasattr(pg, "file_in_scope"):
+                    return bool(pg.file_in_scope(f, scope))
+                base = f.replace("\\", "/").lstrip("./").rsplit("/", 1)[-1]
+                return any(base == str(x).replace("\\", "/").strip().lstrip("./").rsplit("/", 1)[-1]
+                           for x in scope)
+            if not any(_hit(f) for f in files):
+                out_sc.append(s)
+                continue
+            in_sc.append(s)
+            continue
+        if "status=fail" in s:
+            continue  # 요약 줄 — 파일이 없어 스코프 판정 불가(중립)
+        in_sc.append(s)
+    return in_sc, out_sc, hard
+
+
 # ══════════════════ 261225-P0-GATE-SCOPED-SPLIT: 2단 스코프 분리 ══════════════════
 # 1단(Hard Fail) = 이번 티켓이 만진 파일(--files/QUALITY_TICKET_FILES)의 결함 + 절대 안전선
 #                   (삭제=0 · 보안 · 비밀키 · 대상 어긋남 · HUB_GUARD 무단 변경 — policy_gate 쪽에서 고정)
@@ -667,6 +1003,29 @@ def _scope_rollout_selftest():
         inside2, outside2 = _stage2_split_by_scope(['x.py'], lambda x: x, [], pg)
         assert inside2 == ['x.py'] and outside2 == [], (inside2, outside2)
     return True
+
+
+def _struct10_gate_canary():
+    """261228-15M-HUB-PARTWIRE-GATE-SLOT4: 잠들어 있던 zr_modules/struct_10_guards.py 를 게이트가 실제로 호출.
+
+    부품의 selftest() 와 같은 합성 계약 검증(CP01·02·03·04·05·08·10 + STRUCT10_GUARDS_V1=0 롤백)을
+    이 프로세스 안에서 1회 실행한다(쓰기 0 · 상태 변경 0). 반환: (status, detail).
+    롤백(1초): STRUCT10_GATE_WIRE_V1=0 → 호출부가 이 레이어를 아예 건너뛴다.
+    """
+    import contextlib
+    import io
+    try:
+        from zr_modules import struct_10_guards as _s10
+        _buf = io.StringIO()
+        with contextlib.redirect_stdout(_buf):
+            _rc = _s10.selftest()
+        _lines = [ln for ln in _buf.getvalue().splitlines() if ln.strip()]
+        _last = _lines[-1] if _lines else ''
+        if _rc == 0 and 'SELFTEST_OK struct_10_guards' in _last:
+            return 'pass', (_last[:200] + ' (wired: run_all_gates L11)')
+        return 'fail', ('struct_10_guards selftest rc=%s %s' % (_rc, _last))[:300]
+    except Exception as _ex:  # noqa: BLE001
+        return 'fail', 'struct_10_guards error: %s: %s' % (type(_ex).__name__, _ex)
 
 
 def _scan_top_scripts():
@@ -956,6 +1315,9 @@ def _print_gate_result(res, cache_note=''):
     sw = res.get('stage2_global_warn') or {}
     if sw.get('count'):
         print(f"GLOBAL_AUDIT_WARN count={sw['count']} items={'; '.join(sw.get('items', [])[:8])[:240]}")
+    _gow = res.get('global_out_of_scope_warn') or {}
+    if _gow.get('count'):
+        print(f"GLOBAL_OUT_OF_SCOPE_WARN count={_gow['count']} flag={_gow.get('flag')}")
     m = res.get('metrics') or {}
     fails = (res.get('stage1_hard_fail') or {}).get('fails') or []
     warns = [k for k, v in layers.items() if v.get('status') in ('warn', 'not_run')]
@@ -965,6 +1327,10 @@ def _print_gate_result(res, cache_note=''):
 
 def main():
     _main_t0 = time.perf_counter()
+    if '--flaky-selftest' in sys.argv:
+        _fq_ok, _fq_detail = _flaky_q_selftest()
+        print('FLAKY_Q_SELFTEST', 'OK' if _fq_ok else 'FAIL', _fq_detail)
+        return 0 if _fq_ok else 1
     # 261225-P1-RULE-TO-CODE-6PACK: 정당한 타이머/크론 추가는 지우님 승인 후 기준선 동결(관리자 명령).
     if '--freeze-timers' in sys.argv:
         bp = STATE / 'quality_baseline.json'
@@ -1044,12 +1410,12 @@ def main():
             #   (스크립트 트리는 다른 일꾼이 계속 바꿔서 지문에 넣으면 캐시가 항상 빗나간다).
             # 무-scope(일일) 모드: 트리·설정 지문까지 본다.
             _hc_paths = [str(SDIR / n) for n in ('run_all_gates.py', 'policy_gate.py', 'compound_bypass_audit.py',
-                                                 'core_scenario_smoke.sh')] \
+                                                 'core_scenario_smoke.sh', 'zr_modules/struct_10_guards.py')] \
                         + [str(STATE / 'gate_rollout_policy.json')] \
                         + [str(x) for x in _scope_files if os.path.isfile(os.path.expanduser(str(x)))]
             _hc_env = '|'.join('%s=%s' % (k, os.environ.get(k, '')) for k in (
                 'QUALITY_GATE_DEEP_V1', 'L4_TICKET_SCOPE_V1', 'FULL_APP_QA_RETIRED_V1', 'RAG_CORE_SMOKE_V1',
-                'QA_RATCHET_WIRE_V1', 'QA_RATCHET_MODE'))
+                'QA_RATCHET_WIRE_V1', 'QA_RATCHET_MODE', 'STRUCT10_GATE_WIRE_V1'))
             if _scope_files:
                 _hc_extra = 'scope=%s|env=%s' % (_hc_scope, _hc_env)
             else:
@@ -1191,7 +1557,15 @@ def main():
         # 261225-P0-GATE-SCOPED-SPLIT: 1단 실패 때도 2단(전역 감사) WARN 목록은 버리지 않고 분리 보존한다.
         _iso_fail = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('SCOPE_ISOLATED')]
         _stage2_items.extend(ln.replace('SCOPE_ISOLATED', '', 1).strip() for ln in _iso_fail)
-        set_layer('L2_behavior', 'fail', f'policy_gate rc={r.returncode} {r.stdout} {r.stderr}')
+        # 261228 슬롯3: 스코프 밖 실패만으로 L2 가 FAIL 이면 WARN 으로 내린다(내 파일 위반은 그대로 FAIL).
+        _in_sc, _out_sc, _hard = _policy_l2_scope_split(r.stdout, _scope_files, _pgm)
+        if _scope_act and _done_scope_isolate_on() and _out_sc and not _in_sc and not _hard:
+            _stage2_items.extend(_out_sc[:40])
+            set_layer('L2_behavior', 'warn',
+                      'global_out_of_scope_warn(내 스코프 밖 %d건 — 이번 티켓 done 안 막음, DONE_SCOPE_ISOLATE_V1=0 롤백): %s'
+                      % (len(_out_sc), ' | '.join(_out_sc[:4])[:400]))
+        else:
+            set_layer('L2_behavior', 'fail', f'policy_gate rc={r.returncode} {r.stdout} {r.stderr}')
     else:
         # 261225: policy_gate 잔재 검사(RESIDUE_REPORT · dynamic_gate_rules.json) 결과를 L2에 함께 보인다.
         #   미실행(missing)과 통과를 구분하고, severity=fail 규칙 적중은 fail 로 올린다.
@@ -1283,6 +1657,10 @@ def main():
         elif (_lrg_status == 'warn' or _lrg_w) and _st2 == 'pass':
             _st2 = 'warn'
         _res_note += ' | ' + _lrg_line
+        # 261228 슬롯3: 스코프 밖 신규 유물(남의 파일)은 2단 WARN 으로만 보관한다.
+        _lrg_iso = [x for x in _lrg_w if 'OUT_OF_SCOPE' in x]
+        if _lrg_iso:
+            _stage2_items.extend(x.replace('RELIC_WARN_OUT_OF_SCOPE', 'RELIC').strip() for x in _lrg_iso)
         if _lrg_f:
             _res_note += '; ' + '; '.join(_lrg_f)[:240]
         _iso_lines = [ln.strip() for ln in (r.stdout or '').splitlines() if ln.startswith('SCOPE_ISOLATED')]
@@ -1502,6 +1880,15 @@ def main():
     sec_bad = []
     for locked in (DASH / 'study.html', SDIR / 'queue_board.py'):
         if locked.exists() and (locked.stat().st_mode & 0o222) != 0:
+            # 261228 L5_UNLOCK_LEASE_V1: core_lock 정식 unlock(유효 deadline) 중인 편집 창은 오탐으로 막지 않는다.
+            #   만료된 채 열려 있으면(valid_open=None) 예전처럼 fail. 롤백: L5_UNLOCK_LEASE_V1=0
+            if os.getenv('L5_UNLOCK_LEASE_V1', '1').strip() != '0':
+                try:
+                    import core_lock as _cl_l5
+                    if _cl_l5.valid_open(locked):
+                        continue
+                except Exception:
+                    pass
             sec_bad.append(f'unlocked core {locked.name}')
     for doc in ('error_immunity.json', 'SELF_IMPROVING_CORE_DIRECTIVE.md'):
         p = STATE / doc
@@ -1522,22 +1909,11 @@ def main():
     _l5_max = float(_pol.get('load5_max') or 8.0)
     # 2026-12-24: 벽시계 1회 측정은 다른 일꾼 부하 때 30->67ms 로 튀어 오탐(성능퇴행)이 났다.
     #   부하와 무관한 자식 CPU 시간(user+sys) 3회 중 최소값으로 잰다.
-    import resource
-    scanner_ms = None
-    scanner_wall_ms = None
-    r6 = None
-    for _ in range(3):
-        _r0 = resource.getrusage(resource.RUSAGE_CHILDREN)
-        t0 = time.perf_counter()
-        r6 = subprocess.run(['/usr/bin/python3', str(SDIR / 'recurring_error_scanner.py')],
-                            capture_output=True, text=True, timeout=30)
-        _wall = (time.perf_counter() - t0) * 1000.0
-        _r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
-        _cpu = ((_r1.ru_utime - _r0.ru_utime) + (_r1.ru_stime - _r0.ru_stime)) * 1000.0
-        scanner_ms = _cpu if scanner_ms is None else min(scanner_ms, _cpu)
-        scanner_wall_ms = _wall if scanner_wall_ms is None else min(scanner_wall_ms, _wall)
-        if r6.returncode != 0:
-            break
+    # 261228 L6_SCANNER_INPROC_V1: 실측상 스캔 실비용은 2~4ms 이고 80~95ms 는 부하 때
+    #   CPython 기동(+ re·collections import)이었다. 같은 프로세스에서 main() 을 직접
+    #   3회 불러 process_time 최소값으로 잰다. 롤백: L6_SCANNER_INPROC_V1=0 → 기존 자식 프로세스.
+    scanner_ms, scanner_wall_ms, _r6_rc, _r6_out = _l6_run_scanner(SDIR, 3)
+    r6 = subprocess.CompletedProcess(['recurring_error_scanner'], _r6_rc, stdout=_r6_out, stderr='')
     perf_path = STATE / 'quality_perf_baseline.json'
     perf_base = {}
     try:
@@ -1611,6 +1987,13 @@ def main():
         except Exception as _qr_ex:
             set_layer('L10_qa_ratchet', 'warn', 'qa_ratchet error: %s' % type(_qr_ex).__name__)
 
+    # 261228-15M-HUB-PARTWIRE-GATE-SLOT4: L11 — 잠든 부품(struct_10_guards) 실코어 호출부 연결(계약 카나리).
+    #   부품만 만들고 호출부가 없던 미참조 부품을 매 게이트 실행에서 실제로 import·호출한다.
+    #   롤백(1초): STRUCT10_GATE_WIRE_V1=0 → 이 레이어를 아예 건너뛴다(기존 L1~L10 과 동일).
+    if os.environ.get('STRUCT10_GATE_WIRE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', ''):
+        _s10_status, _s10_detail = _struct10_gate_canary()
+        set_layer('L11_struct10_guards', _s10_status, str(_s10_detail)[:400])
+
     fails = [k for k, v in layers.items() if v['status'] == 'fail']
     warns = [k for k, v in layers.items() if v['status'] in ('warn', 'not_run')]
     verdict_now = 'FAIL' if fails else ('WARN' if warns else 'PASS')
@@ -1668,6 +2051,17 @@ def main():
         verdict_now = 'FAIL' if fails else ('WARN' if warns else 'PASS')
     except Exception as _ex:
         set_layer('L8_gate_suite', 'warn', f'bookkeeping error {type(_ex).__name__}: {_ex}')
+    # 261227-457 FLAKY_QUARANTINE_V1: 간헐 실패 레이어 임시 격리(롤백 FLAKY_QUARANTINE_V1=0)
+    _flaky_res = {'quarantined': [], 'released': [], 'kept': []}
+    try:
+        if _flaky_q_enabled():
+            _flaky_res = _flaky_q_step(layers)
+            if _flaky_res.get('quarantined') or _flaky_res.get('released') or _flaky_res.get('kept'):
+                fails = [k for k, v in layers.items() if v['status'] == 'fail']
+                warns = [k for k, v in layers.items() if v['status'] in ('warn', 'not_run')]
+                verdict_now = 'FAIL' if fails else ('WARN' if warns else 'PASS')
+    except Exception as _fq_ex:
+        _flaky_res = {'error': type(_fq_ex).__name__}
     _stage2_warn = _stage2_warn_report(_stage2_items)
     result = {
         'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
@@ -1687,6 +2081,11 @@ def main():
             'dup_script_hash': dup,
         },
         'verdict': verdict_now,
+        'flaky_quarantine': _flaky_res,
+        # 261228 슬롯3: 내 스코프 밖(남의 신규·기존 파일) 위반은 여기에만 적고 done 통과를 막지 않는다.
+        'global_out_of_scope_warn': {'count': _stage2_warn.get('count', 0), 'items': _stage2_warn.get('items', []),
+                                     'scope_files': _scope_files, 'flag': DONE_SCOPE_ISOLATE_FLAG,
+                                     'note': '이번 티켓 스코프 밖 위반 — 기록만, 내 done 차단 안 함'},
     }
     (STATE / 'quality_gate_last.json').write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

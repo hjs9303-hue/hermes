@@ -253,18 +253,50 @@ def to_prom(d):
     return "\n".join(lines) + "\n"
 
 
+# === 261228 HUBTOP3-GRAFANA (구조개선-42): 실패 시 비차단 강등 · 롤백 GRAFANA_PUSH_DEGRADE_V1=0 ===
+#   prewarm.service(`nas_trash_audit && nas_dup_exact && grafana_push`)와 state_wake 60s 훅에서
+#   Pushgateway(:9091) 일시 장애로 rc=1 이 나면 prewarm 유닛 전체가 실패로 번졌다.
+#   이제 푸시 실패·수집 예외는 ops_status.json 에 pushgateway.ok=false 만 남기고 rc=0 으로 강등한다(비차단).
+#   =0 이면 예전처럼 rc=1. GRAFANA_PUSH_HTTP_TIMEOUT 으로 POST 타임아웃(기본 6s) 조정.
+def _degrade_on(env=None):
+    _env = env if env is not None else os.environ
+    return str(_env.get("GRAFANA_PUSH_DEGRADE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _push_timeout(env=None):
+    _env = env if env is not None else os.environ
+    try:
+        return max(1.0, float(_env.get("GRAFANA_PUSH_HTTP_TIMEOUT", "6") or 6))
+    except (TypeError, ValueError):
+        return 6.0
+
+
 def main():
-    _wire_docker_ops()
-    d = collect()
-    payload = to_prom(d)
+    collect_err = None
+    d = None
+    payload = ""
+    try:
+        _wire_docker_ops()
+        d = collect()
+        payload = to_prom(d)
+    except Exception as e:  # 수집 실패도 비차단 — 최소 스냅샷만 남긴다
+        collect_err = str(e)[:200]
+        d = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "load1": 0.0, "load5": 0.0, "load15": 0.0,
+             "mem_avail_gb": 0.0, "tools": 0, "news_queue_pending": None, "news_raw_unprocessed": None,
+             "ocr_done": 0, "ocr_total": 0, "ocr_remaining": 0, "nas_10tb_ok": 0, "nas_4tb_ok": 0,
+             "nas_10tb_free_gb": 0.0, "nas_4tb_free_gb": 0.0, "root_free_gb": 0.0, "failed_units": 0,
+             "failed_unit_names": [], "backup": None, "agent_done": {}, "ticker_close": {}, "radar": {}}
     status = None
     err = None
-    try:
-        req = urllib.request.Request(PUSH_URL, data=payload.encode(), method="POST")
-        with urllib.request.urlopen(req, timeout=6) as r:
-            status = r.status
-    except Exception as e:
-        err = str(e)[:200]
+    if collect_err is None:
+        try:
+            req = urllib.request.Request(PUSH_URL, data=payload.encode(), method="POST")
+            with urllib.request.urlopen(req, timeout=_push_timeout()) as r:
+                status = r.status
+        except Exception as e:
+            err = str(e)[:200]
+    else:
+        err = "collect:" + collect_err
     d["pushgateway"] = {"ok": status == 200, "status": status, "error": err}
     try:
         STATUS_JSON.parent.mkdir(parents=True, exist_ok=True)
@@ -273,11 +305,14 @@ def main():
         tmp.replace(STATUS_JSON)
     except Exception as e:
         d["snapshot_error"] = str(e)[:150]
-    print(json.dumps({"ok": status == 200, "status": status,
+    degraded = (status != 200) and _degrade_on()
+    print(json.dumps({"ok": status == 200, "status": status, "degraded": degraded,
                       "load1": d["load1"], "ocr": f"{d['ocr_done']}/{d['ocr_total']}",
                       "news_pending": d["news_queue_pending"], "failed": d["failed_units"],
                       "backup": (d["backup"] or {}).get("name"), "error": err}, ensure_ascii=False))
-    return 0 if status == 200 else 1
+    if status == 200:
+        return 0
+    return 0 if degraded else 1
 
 
 

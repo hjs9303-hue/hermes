@@ -195,7 +195,7 @@
 
   var t = null;
   function pass(){
-    ambient(); motionStyle(); coverAmbient(); sheetSpring(); eqBars(); dedupeLists(); fillCovers(); stagger(); presetSection();
+    ambient(); motionStyle(); coverAmbient(); sheetSpring(); eqBars(); stagger(); presetSection();
   }
   function queue(){ clearTimeout(t); t = setTimeout(pass, 150); }
   function boot(){

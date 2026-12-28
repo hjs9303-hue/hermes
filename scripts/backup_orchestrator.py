@@ -17,6 +17,14 @@ def show(unit):
         capture_output=True, text=True, timeout=60).stdout
     d = dict(l.split("=",1) for l in out.splitlines() if "=" in l)
     return d
+def _unit_active_state(unit):
+    """유닛 현재 활성 상태(active/activating/reloading/inactive/failed...). 실패 시 'unknown'."""
+    try:
+        r = subprocess.run(["systemctl","--user","is-active",unit+".service"],
+                           capture_output=True, text=True, timeout=30)
+        return (r.stdout or "").strip() or "unknown"
+    except Exception:
+        return "unknown"
 STAMP_DIR = HERMES_ROOT / "state/backup_orchestrator_done"
 
 def _stamp_path(unit):
@@ -40,6 +48,25 @@ def _receipt_ok_today(unit):
         pass
     return False
 
+GUARD_MARKER = HERMES_ROOT / "state/hermes_weekly_backup_done.json"
+
+def _guard_marker_ok_today(unit):
+    """261228: backup_single_flight_guard 성공 마커(당일 rc=0·verified_restore=true) 확인.
+    허브 daily 직접 실행은 systemd InactiveEnterTimestamp 가 비어 orchestrator 가 성공을 못 보고
+    같은 날 다시 시작(SIGTERM 재시작 고리)하던 문제 차단. 롤백: BACKUP_GUARD_MARKER_OK_V1=0"""
+    if os.environ.get("BACKUP_GUARD_MARKER_OK_V1", "1") == "0":
+        return False
+    if unit != WEEKLY:
+        return False
+    try:
+        if not GUARD_MARKER.exists():
+            return False
+        m = json.loads(GUARD_MARKER.read_text(encoding="utf-8"))
+        return (m.get("date_kst") == time.strftime("%Y-%m-%d")
+                and m.get("verified_restore") is True and m.get("rc") == 0)
+    except Exception:
+        return False
+
 def ok_today(unit, dry_run=False):
     # 261225 keyring1: 이 유닛들은 InactiveEnterTimestamp 가 빈 문자열이라
     # systemd 시각으로는 "오늘 성공"을 영영 못 알아봤다 → 같은 날 8개 유닛을
@@ -53,6 +80,10 @@ def ok_today(unit, dry_run=False):
     except Exception:
         pass
     if _receipt_ok_today(unit):
+        if not dry_run:
+            mark_done_today(unit)
+        return True
+    if _guard_marker_ok_today(unit):
         if not dry_run:
             mark_done_today(unit)
         return True
@@ -360,19 +391,43 @@ def check_321():
         off["rclone_about_error"] = type(e).__name__
     logp = HERMES_ROOT / "logs/offsite_backup.log"
     last_ok = None
-    try:
+    # 261228 BACKUP_321_ROTATE_V1: 현재 로그가 비었거나(회전 직후) 최근 ok 줄이 없으면
+    # .1 → .2.gz → .3.gz … 최신 회전본까지 역순으로 읽어 마지막 "offsite ok" 를 찾는다.
+    # (롤백: BACKUP_321_ROTATE_V1=0 → 종전처럼 현재 로그만 읽음)
+    if _env_on("BACKUP_321_ROTATE_V1"):
+        import gzip
+        log_cands = []
         if logp.exists():
-            with open(logp, "rb") as f:
-                size = logp.stat().st_size
-                if size > 65536:
-                    f.seek(-65536, os.SEEK_END)
-                tail = f.read().decode("utf-8", errors="ignore").splitlines()
+            log_cands.append((logp, False))
+        rot1 = HERMES_ROOT / "logs/offsite_backup.log.1"
+        if rot1.exists():
+            log_cands.append((rot1, False))
+        def _rot_idx(p):
+            mid = p.name[len("offsite_backup.log."):].split(".")[0]
+            return int(mid) if mid.isdigit() else 10 ** 6
+        for gz in sorted((HERMES_ROOT / "logs").glob("offsite_backup.log.*.gz"), key=_rot_idx):
+            log_cands.append((gz, True))
+    else:
+        log_cands = [(logp, False)] if logp.exists() else []
+    for cand, is_gz in log_cands:
+        try:
+            if is_gz:
+                with gzip.open(cand, "rt", encoding="utf-8", errors="ignore") as f:
+                    tail = f.read().splitlines()
+            else:
+                with open(cand, "rb") as f:
+                    size = cand.stat().st_size
+                    if size > 65536:
+                        f.seek(-65536, os.SEEK_END)
+                    tail = f.read().decode("utf-8", errors="ignore").splitlines()
             for line in reversed(tail):
                 if "offsite ok" in line:
                     last_ok = line.strip().split(" offsite ok")[0].strip()
                     break
-    except Exception:
-        pass
+            if last_ok:
+                break
+        except Exception:
+            continue
     off["last_ok_ts"] = last_ok
     off["last_ok_age_h"] = None
     off["recent_ok"] = False
@@ -446,6 +501,14 @@ def main():
         if dry_run:
             print(f"retry_needed {unit} (dry-run)")
             continue
+        # 261228 P0: 이미 active/activating/reloading 인 유닛에 start 를 다시 걸면
+        # 26GB 풀백업이 SIGTERM 후 재시작되는 고리 → 실행 중이면 안전 스킵.
+        # 롤백: BACKUP_ORCH_SKIP_ACTIVE_V1=0
+        if _env_on("BACKUP_ORCH_SKIP_ACTIVE_V1"):
+            _ast = _unit_active_state(unit)
+            if _ast in ("active", "activating", "reloading"):
+                log(f"skip_active {unit} state={_ast} (이미 실행 중 — 중복 시작 차단)")
+                continue
         waited = 0
         import load_gate as _lg_bo
         while float(_lg_bo.check(persist=False).get("load1") or 0.0) > 15 and waited < wait_cap:  # 261227 load_gate 정본
@@ -455,9 +518,14 @@ def main():
         r = subprocess.run(["systemctl","--user","start",unit+".service"],
                            capture_output=True, text=True, timeout=7500)
         d = show(unit)
-        if d.get("Result") == "success":
+        _done_ok = (d.get("Result") == "success")
+        if _env_on("BACKUP_DONE_STRICT_V1"):
+            # 261228: systemctl start rc!=0 이거나 ExecMainStatus!=0 이면 옛 Result=success 를 읽고도
+            # 성공 스탬프를 찍던 거짓 성공 차단. (롤백: BACKUP_DONE_STRICT_V1=0)
+            _done_ok = _done_ok and (r.returncode == 0) and (str(d.get("ExecMainStatus", "")) == "0")
+        if _done_ok:
             mark_done_today(unit)
-            log(f"done {unit} rc={r.returncode} Result=success")
+            log(f"done {unit} rc={r.returncode} Result=success ExecMainStatus={d.get('ExecMainStatus')}")
         elif str(d.get("ExecMainStatus", "")) == "75" and os.environ.get("BACKUP_MOD9_V1", "1") != "0":
             log(f"skip_lock(75) {unit} rc={r.returncode} Result={d.get('Result')} (잠금 대기 초과 — 오탐 경보 제외)")
         else:

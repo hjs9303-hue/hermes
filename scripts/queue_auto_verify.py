@@ -52,6 +52,16 @@ try:
 except Exception:
     _five = None
 
+# 261228 SLOT2 (구조개선-14 보강): QAV 증거 귀속 분리 + 댓글 범위 가드 어댑터.
+#   정본 자리(zr_modules/qa_ratchet_guards.py)가 다른 일꾼 점유 중이라 비충돌 어댑터로 분리 배치했고,
+#   이 파일이 그 호출부다. 판정 로직은 어댑터의 순수 함수에만 있고 이 진입점의 라이브 동작은 바꾸지 않는다.
+#   · 1초 롤백: QAV_ATTRIBUTION_V1=0 (어댑터 안전정지 HOLD) · 하위: COMMENT_SCOPE_GUARD_V1=0
+#   · 상세 시험: tests/test_qav_scope_guards_v1_261228.py
+try:
+    from zr_modules import qav_scope_guards_v1 as _qav_scope_v1
+except Exception:  # 어댑터가 없어도 기존 검증은 그대로 동작한다
+    _qav_scope_v1 = None
+
 ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 EVENTS_LOG = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 DASH = "http://127.0.0.1:8082"

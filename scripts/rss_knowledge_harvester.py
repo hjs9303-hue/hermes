@@ -1,3 +1,21 @@
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 
 try:
     import trafilatura as _traf
@@ -229,6 +247,29 @@ def validate_harvest_items(rows):
     return valid
 
 
+# 261228 mealkit4 — review6 idea_source23 후보 선별 훅(관찰 전용 · 기본 OFF: IDEA_TRIAGE_HOOK_V1=1 · 롤백 IDEA_TRIAGE_HOOK_V1=0)
+def _idea_triage_observe(url, raw, category, agg):
+    """이미 수집한 원문(raw)만 idea_triage로 선별해 agg['triage']에 상태·후보 수만 남긴다(수집·저장 변경 0)."""
+    if os.environ.get("IDEA_TRIAGE_HOOK_V1", "0") != "1" or not isinstance(raw, (bytes, bytearray)):
+        return
+    try:
+        import importlib.util
+        d = pathlib.Path(__file__).resolve().parent / "codepack_modules/review6_261228/idea_source23_v1"
+        spec = importlib.util.spec_from_file_location("_idea_triage_review6", d / "idea_triage.py")
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        reg = json.loads((d / "source_registry.review.json").read_text(encoding="utf-8"))
+        sid = next((k for k, v in reg.items() if v.get("origin") == url), None)
+        if not sid:
+            return
+        fmt = "atom" if b"<feed" in bytes(raw)[:2048] else "rss"
+        res = mod.triage(bytes(raw), fmt, reg, sid, ["queue", "cache", "quality"],
+                         enabled=os.environ.get("IDEA_TRIAGE_ENABLED", "0") == "1", budget_ms=1000)
+        agg["triage"] = {"source_id": sid, "status": res.get("status"), "reason": res.get("reason"),
+                         "candidate": int((res.get("counts") or {}).get("candidate", 0))}
+    except Exception as exc:
+        agg["triage"] = {"status": "ERROR", "error": type(exc).__name__}
+
+
 def robots_allowed(url, timeout=5):
     """protego로 robots.txt를 확인해 기사 페이지 수집 예절을 지킨다(호스트별 1회 캐시)."""
     try:
@@ -398,7 +439,7 @@ def ocr_pdf_to_text(pdf_path=None, pdf_bytes=None, max_chars=4000, timeout=120):
     with tempfile.TemporaryDirectory(prefix="rss_ocr_") as td:
         if pdf_bytes is not None:
             src = pathlib.Path(td) / "in.pdf"
-            src.write_bytes(pdf_bytes)
+            _atomic_write_bytes(src, pdf_bytes)
         elif pdf_path:
             src = pathlib.Path(pdf_path)
         else:
@@ -438,7 +479,7 @@ def enrich_pdf_items(fresh, limit=MAX_PDF_OCR_PER_RUN):
                                               and "pdf" not in ctype and not data.startswith(b"%PDF")):
                 continue
             PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            (PDF_CACHE_DIR / (row["hash"][:16] + ".pdf")).write_bytes(data)
+            _atomic_write_bytes(PDF_CACHE_DIR / (row["hash"][:16] + ".pdf"), data)
             text, pages = extract_pdf_text_layer(data)
             if len(text) >= 200:
                 _harvester_log("pdf_text_layer_ok", pages=pages, chars=len(text))
@@ -446,7 +487,7 @@ def enrich_pdf_items(fresh, limit=MAX_PDF_OCR_PER_RUN):
                 text = ocr_pdf_to_text(pdf_bytes=data)
             if text:
                 row["pdf_text"] = text
-                (PDF_CACHE_DIR / (row["hash"][:16] + ".txt")).write_text(text, encoding="utf-8")
+                _atomic_write_text(PDF_CACHE_DIR / (row["hash"][:16] + ".txt"), text)
             done += 1
             _harvester_log("pdf_ocr_item", title=str(row.get("title", ""))[:120], chars=len(text))
         except Exception as exc:
@@ -518,6 +559,23 @@ def yt_rss_sync_enabled():
     return os.environ.get("YT_RSS_SYNC", "0").strip() == "1"
 
 
+# 261228 구조개선-7: 0토큰 보물창고 피드 6종(Show HN·Reddit 3곳·Simon Willison·GitHub Trending).
+#   1초 롤백: TREASURE_FEEDS_V1=0 → 추가 6종만 빠지고 기존 피드는 그대로.
+TREASURE_FEEDS = [
+    ("showhn", "https://hnrss.org/show?points=30", ""),
+    ("reddit_selfhosted", "https://www.reddit.com/r/selfhosted/top/.rss?t=week", ""),
+    ("reddit_homelab", "https://www.reddit.com/r/homelab/top/.rss?t=week", ""),
+    ("reddit_localllama", "https://www.reddit.com/r/LocalLLaMA/top/.rss?t=week", ""),
+    ("simonwillison", "https://simonwillison.net/atom/everything/", ""),
+    ("gh_trending", "https://mshibanami.github.io/GitHubTrendingRSS/daily/python.xml", ""),
+]
+
+
+def treasure_feeds_enabled():
+    """보물창고 피드 6종 스위치(기본 ON). 1초 롤백: TREASURE_FEEDS_V1=0."""
+    return os.environ.get("TREASURE_FEEDS_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def feeds(force_yt=False):
     gnews = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
         {"q": "부산교통공사", "hl": "ko", "gl": "KR", "ceid": "KR:ko"})
@@ -526,6 +584,8 @@ def feeds(force_yt=False):
         ("invest", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%5EKS11&region=US&lang=en-US", ""),
         ("bugyogong", gnews, ""),
     ]
+    if treasure_feeds_enabled():
+        rows = rows + list(TREASURE_FEEDS)
     if yt_due(force_yt):
         rows = youtube_feeds() + rows
     return rows
@@ -695,8 +755,8 @@ def main():
     for category, url, channel in feed_list:
         feed_limit = min(args.limit, 3) if category.startswith("youtube:") else args.limit
         try:
-            raw = prefetched.get(url)
-            items = parse(raw if raw else fetch(url), feed_limit)
+            raw = prefetched.get(url) or fetch(url)
+            items = parse(raw, feed_limit)
         except Exception as exc:
             agg = summary.setdefault(category, {"ok": True, "count": 0, "new": 0, "channels": 0, "first": ""})
             agg["channels"] += 1
@@ -707,6 +767,7 @@ def main():
                 if hashlib.sha256(i["url"].encode()).hexdigest() not in seen]
         agg = summary.setdefault(category, {"ok": True, "count": 0, "new": 0, "channels": 0, "first": ""})
         agg["count"] += len(items); agg["new"] += len(new); agg["channels"] += 1
+        _idea_triage_observe(url, raw, category, agg)   # 261228 mealkit4 — IDEA_TRIAGE_HOOK_V1=0 기본 OFF
         if not agg["first"] and items:
             agg["first"] = items[0]["title"][:80]
         for i in new:
@@ -752,7 +813,7 @@ def main():
                     fh.write(fast_json_dumps(row) + "\n")
             seen.update(r["hash"] for r in fresh)
             tmp = STATE.with_suffix(".json.tmp")
-            tmp.write_text(fast_json_dumps({"seen": sorted(seen)[-5000:]}), encoding="utf-8")
+            _atomic_write_text(tmp, fast_json_dumps({"seen": sorted(seen)[-5000:]}))
             tmp.replace(STATE)
 
     # 카테고리 판정: 채널 전부가 실패했을 때만 그 카테고리를 실패로 본다
@@ -767,7 +828,13 @@ def main():
     print(json.dumps({"dry_run": args.dry_run, "feeds": summary,
                       "fresh": len(fresh), "yt_rss_sync": sync_info}, ensure_ascii=False))
     # 261220-1733B: 피드가 3개뿐이어도 있는 피드 전부 성공이면 성공이다
-    feeds_ok = bool(summary) and all(v["ok"] for v in summary.values())
+    # 261228 구조개선-7 TREASURE_FEEDS_SOFT_OK: 보물창고 6종(Reddit 429 등 외부 차단)은
+    #   best-effort — 기존 피드가 모두 성공하고 보물창고 중 하나라도 성공하면 성공.
+    #   전부 실패하면 실패(exit 1). TREASURE_FEEDS_V1=0 이면 종전 판정 그대로.
+    _tcats = {c for c, _, _ in TREASURE_FEEDS} if treasure_feeds_enabled() else set()
+    _base_ok = all(v["ok"] for k, v in summary.items() if k not in _tcats)
+    _treasure_ok = (not _tcats) or any(summary.get(c, {}).get("ok") for c in _tcats)
+    feeds_ok = bool(summary) and _base_ok and _treasure_ok
     sync_ok = not (sync_info["enabled"] and sync_info.get("attempted", 0) > 0
                    and sync_info.get("ok", 0) == 0 and sync_info.get("failed", 0) > 0)
     _harvester_log("harvest_summary", dry_run=args.dry_run, fresh=len(fresh),

@@ -43,6 +43,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -89,6 +90,17 @@ SOCIAL_MIN_CHARS = 60
 CD_MIN_CHARS = 40
 YT_MIN_CHARS = 80
 KK_MIN_CHARS = 30
+
+# 261228 구조개선-8: 0토큰 보물창고 Top-3 수집기 연결 (롤백 TREASURE_TOP3_V1=0)
+TREASURE_STAGING_DIR = str(HERMES / "state")
+TREASURE_ALLOWED_ROOT = str(HERMES)
+TREASURE_FRICTION_LOG = os.environ.get("TREASURE_IMMUNE_FRICTION_LOG") or str(
+    HERMES / "state" / "friction_log.jsonl"
+)
+TREASURE_OUTPUT_FILE = "treasure_top3_ingest.json"
+TREASURE_LEDGER_FILE = "treasure_top3_ingest_seen.json"
+TREASURE_MIN_CHARS = 40
+TREASURE_LIMIT = 3
 
 
 def _now() -> str:
@@ -146,12 +158,263 @@ class _Budget:
     def __init__(self, max_calls: int, use_llm: bool):
         self.left = max(0, int(max_calls))
         self.use_llm = use_llm
+        self.guard = None   # 261228 INGEST_TOKEN_GUARD_V1: summarize_text 가 참조(없으면 예전 그대로)
+        self.physical = None  # 261228 INGEST_PHYSICAL_CAP_V1: summarize_text 가 참조하는 회차 물리 호출 예산
 
     def take(self) -> bool:
         if not self.use_llm or self.left <= 0:
             return False
         self.left -= 1
         return True
+
+
+# ══════════════════ 261228 INGEST_TOKEN_GUARD_V1: 토큰 급증 차단(롤백 =0 → 예전 그대로) ══════════════════
+#  실측: 15분마다 같은 채널의 겹치는 25줄 창을 다시 요약(호출≈1,030토큰) + 1분 간격 중복 회차.
+#  ① 같은/거의 같은 본문 재사용(0토큰) ② 회차 쿨다운 ③ 시간당 호출 상한. 상태는 기존 state JSON 안에만 둔다(새 DB 0).
+INGEST_GUARD_FLAG = "INGEST_TOKEN_GUARD_V1"
+
+
+def _ingest_guard_on() -> bool:
+    return os.getenv(INGEST_GUARD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ingest_guard_num(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)) or default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+# ══════════════════ 261228 INGEST_TRIAGE_GUARD_V1: REPLY 트리아지 토큰 상한 가드(롤백 =0 → 예전 그대로) ══════════════════
+#  실측: 10:32~10:33 role-2 3콜 ≈ 9.4k 토큰(1건 JSON 파싱 실패). 원인: triage_text 가 _TokenGuard 를 안 거침.
+#  ① excerpt 3,500→2,000자 ② 시간당 role-2 3콜 상한(초과 시 로컬 폴백) ③ 짧은 회신(400자 미만·3줄 이하)은 로컬 0토큰 분류.
+INGEST_TRIAGE_GUARD_FLAG = "INGEST_TRIAGE_GUARD_V1"
+
+
+def _ingest_triage_guard_on() -> bool:
+    return os.getenv(INGEST_TRIAGE_GUARD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ig_sha(text: str, n: int = 16) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8", errors="ignore")).hexdigest()[:n]
+
+
+class _TokenGuard:
+    """요약 LLM 호출의 0토큰 재사용·회차 쿨다운·시간당 상한. 실패해도 본 흐름을 막지 않는다."""
+
+    def __init__(self, state: dict, enabled: bool | None = None):
+        self.enabled = _ingest_guard_on() if enabled is None else bool(enabled)
+        self.state = state if isinstance(state, dict) else {}
+        d = self.state.get("token_guard")
+        if not isinstance(d, dict):
+            d = {}
+        d.setdefault("calls", [])
+        d.setdefault("recent", [])
+        d.setdefault("stats", {})
+        self.state["token_guard"] = d
+        self.d = d
+        self.deny_reason = ""
+        self.used = 0
+        self.reused = 0
+        self._run_ok = True
+
+    # ── 회차 준비 ──
+    def _prune(self, now: float) -> None:
+        keep = []
+        for t in self.d.get("calls") or []:
+            try:
+                if now - float(t) < 3600:
+                    keep.append(float(t))
+            except (TypeError, ValueError):
+                continue
+        self.d["calls"] = keep[-200:]
+
+    def begin_run(self, now: float | None = None) -> tuple[bool, str]:
+        if not self.enabled:
+            return True, ""
+        now = time.time() if now is None else float(now)
+        self._prune(now)
+        gap = _ingest_guard_num("INGEST_MIN_GAP_SEC", 600)
+        try:
+            last = float(self.d.get("last_llm_at") or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if last > 0 and gap > 0 and (now - last) < gap:
+            self._run_ok = False
+            self.deny_reason = "cooldown(%ds<%.0fs)" % (int(now - last), gap)
+            self._bump("suppressed_cooldown")
+            return False, self.deny_reason
+        cap = int(_ingest_guard_num("INGEST_LLM_MAX_HOUR", 10))
+        if cap > 0 and len(self.d.get("calls") or []) >= cap:
+            self._run_ok = False
+            self.deny_reason = "hour_cap(%d)" % cap
+            self._bump("suppressed_cap")
+            return False, self.deny_reason
+        self._run_ok = True
+        return True, ""
+
+    def allow(self) -> bool:
+        """LLM 호출 허용 여부(카운터는 건드리지 않는다)."""
+        if not self.enabled:
+            return True
+        now = time.time()
+        self._prune(now)
+        cap = int(_ingest_guard_num("INGEST_LLM_MAX_HOUR", 10))
+        if not self._run_ok:
+            return False
+        if cap > 0 and len(self.d.get("calls") or []) >= cap:
+            self.deny_reason = "hour_cap(%d)" % cap
+            self._bump("suppressed_cap")
+            return False
+        return True
+
+    def too_small(self, text: str) -> bool:
+        """짧은 본문은 로컬 3줄이면 충분 — LLM 호출 0(토큰 0). 실측: 회차당 채널 새 메시지 2줄·179~621자."""
+        if not self.enabled:
+            return False
+        body = str(text or "").strip()
+        if not body:
+            return False
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        min_chars = int(_ingest_guard_num("INGEST_MIN_LLM_CHARS", 400))
+        min_lines = int(_ingest_guard_num("INGEST_MIN_LLM_LINES", 3))
+        chars = len(re.sub(r"\s+", "", body))
+        is_small = (chars < min_chars) or (len(lines) <= min_lines)
+        if is_small:
+            self._bump("skipped_small")
+        return is_small
+
+    def note_attempt(self, now: float | None = None) -> None:
+        if not self.enabled:
+            return
+        now = time.time() if now is None else float(now)
+        self.d.setdefault("calls", []).append(round(now, 3))
+        self.d["last_llm_at"] = round(now, 3)
+        self.used += 1
+        self._bump("llm_calls")
+
+    def _bump(self, key: str, n: int = 1) -> None:
+        try:
+            st = self.d.setdefault("stats", {})
+            st[key] = int(st.get(key) or 0) + n
+        except Exception:
+            pass
+
+    # ── 0토큰 재사용 ──
+    def reuse(self, text: str) -> str:
+        """직전에 요약한 본문과 같거나(해시 동일) 75% 이상 겹치면 그 요약을 그대로 쓴다."""
+        if not self.enabled:
+            return ""
+        body = str(text or "")[:2000]
+        if not body.strip():
+            return ""
+        try:
+            lines = [_ig_sha(ln.strip(), 8) for ln in body.splitlines() if ln.strip()][:40]
+        except Exception:
+            lines = []
+        key = _ig_sha(body, 16)
+        recent = self.d.get("recent") or []
+        overlap_min = _ingest_guard_num("INGEST_REUSE_OVERLAP", 0.75)
+        max_new = int(_ingest_guard_num("INGEST_REUSE_MAX_NEW", 6))
+        reuse_max = int(_ingest_guard_num("INGEST_REUSE_MAX", 3))
+        for e in recent:
+            if not isinstance(e, dict) or not e.get("s"):
+                continue
+            if e.get("h") == key:
+                self._mark_reuse(e, lines, key)
+                return str(e["s"])
+            prev = [x for x in (e.get("l") or []) if isinstance(x, str)]
+            if len(prev) < 3 or len(lines) < 3:
+                continue
+            prev_set, cur_set = set(prev), set(lines)
+            matched = len(prev_set & cur_set)
+            if (matched / float(len(prev_set))) >= overlap_min and (len(cur_set - prev_set) <= max_new)                     and int(e.get("n") or 0) < reuse_max:
+                self._mark_reuse(e, lines, key)
+                return str(e["s"])
+        return ""
+
+    def _mark_reuse(self, e: dict, lines: list, key: str) -> None:
+        e["n"] = int(e.get("n") or 0) + 1
+        e["h"] = key
+        e["l"] = lines
+        e["at"] = _now()
+        self.reused += 1
+        self._bump("reused")
+
+    def remember(self, text: str, summary: str) -> None:
+        """성공한 요약을 최근 12건까지 기억(본문 줄 해시만 저장 → state 크기 작음)."""
+        if not self.enabled or not str(summary or "").strip():
+            return
+        body = str(text or "")[:2000]
+        try:
+            lines = [_ig_sha(ln.strip(), 8) for ln in body.splitlines() if ln.strip()][:40]
+        except Exception:
+            lines = []
+        recent = [e for e in (self.d.get("recent") or []) if isinstance(e, dict)]
+        recent = [e for e in recent if e.get("h") != _ig_sha(body, 16)]
+        recent.insert(0, {"h": _ig_sha(body, 16), "l": lines, "s": str(summary)[:400], "n": 0, "at": _now()})
+        self.d["recent"] = recent[:12]
+
+    def finish(self) -> dict:
+        out = {"enabled": self.enabled, "llm_calls": self.used, "reused": self.reused,
+               "deny_reason": self.deny_reason}
+        if self.enabled:
+            self.d["last_run"] = dict(out, at=_now())
+        return out
+
+
+# ══════════════════ 261228 INGEST_PHYSICAL_CAP_V1: 회차당 물리 HTTP/LLM 총호출 상한 ══════════════════
+#  왜: MAX_LLM_CALLS(8)은 수집 요약(logical) 예산만 센다. ASK 자문·REPLY 트리아지·실패 시도까지 합치면
+#      한 회차에 실제 LLM 호출 시도가 8을 넘을 수 있었다(09:09 1h 48,402 토큰 급증).
+#      회차 전체의 물리 호출 총합을 logical 상한과 별도로 묶는다.
+#  롤백: INGEST_PHYSICAL_CAP_V1=0 → 예전 그대로(회차 총상한 없음). 상한값 INGEST_PHYSICAL_MAX_CYCLE(기본 8, 0=무제한).
+INGEST_PHYSICAL_FLAG = "INGEST_PHYSICAL_CAP_V1"
+
+
+def _ingest_physical_on() -> bool:
+    return os.getenv(INGEST_PHYSICAL_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+class _CyclePhysicalBudget:
+    """한 회차(실행 1번) 안에서 실제 LLM 호출 시도의 총합을 세는 별도 상한(논리 예산과 무관)."""
+
+    def __init__(self, max_calls: int | None = None, enabled: bool | None = None):
+        self.enabled = _ingest_physical_on() if enabled is None else bool(enabled)
+        if max_calls is None:
+            max_calls = int(_ingest_guard_num("INGEST_PHYSICAL_MAX_CYCLE", MAX_LLM_CALLS))
+        self.max_calls = max(0, int(max_calls))
+        self.used = 0
+        self.denied = 0
+        self.by_kind: dict[str, int] = {}
+
+    def remaining(self) -> int:
+        if not self.enabled or self.max_calls <= 0:
+            return 999
+        return max(0, self.max_calls - self.used)
+
+    def take(self, kind: str = "llm", n: int = 1) -> bool:
+        """LLM 호출 직전 1회 예약. 상한이면 False(호출 금지). 실패·폴백 시도도 호출 전에 센다."""
+        if not self.enabled or self.max_calls <= 0:
+            return True
+        n = max(1, int(n))
+        if self.used + n > self.max_calls:
+            self.denied += 1
+            return False
+        self.used += n
+        self.by_kind[kind] = self.by_kind.get(kind, 0) + n
+        return True
+
+    def charge(self, kind: str, extra: int) -> None:
+        """체인 폴백으로 실제 공급자 시도가 더 나갔을 때 추가로 청구한다."""
+        if not self.enabled or self.max_calls <= 0 or int(extra) <= 0:
+            return
+        self.used += int(extra)
+        self.by_kind[kind] = self.by_kind.get(kind, 0) + int(extra)
+
+    def summary(self) -> dict:
+        return {"enabled": self.enabled, "max_per_cycle": self.max_calls, "used": self.used,
+                "denied": self.denied, "by_kind": dict(self.by_kind),
+                "remaining": self.remaining() if self.enabled else -1}
 
 
 _Z31_WIRE_STATS = {"checked": 0, "warn": 0}
@@ -173,7 +436,22 @@ def _z31_fact_check(source_text: str, summary: str) -> None:
 
 
 def summarize_text(text: str, budget: _Budget) -> tuple[str, str]:
-    """(요약, 출처). 무료 LLM 실패 시 로컬 발췌 폴백."""
+    """(요약, 출처). 무료 LLM 실패 시 로컬 발췌 폴백.
+    261228 INGEST_TOKEN_GUARD_V1: 같은/거의 같은 본문 재사용(0토큰) · 회차 쿨다운 · 시간당 상한 · 짧은 본문 스킵. 롤백 =0.
+    261228 INGEST_PHYSICAL_CAP_V1: 회차 물리 LLM 총호출 상한(logical MAX_LLM_CALLS 와 별도). 롤백 =0."""
+    _g = getattr(budget, "guard", None)
+    if _g is not None:
+        _hit = _g.reuse(text)
+        if _hit:
+            return _hit, "guard_reuse"
+        if _g.too_small(text):
+            return _local_3lines(text), "guard_small"   # 261228 ④ 짧은 본문(400자 미만·3줄 이하) 0토큰
+        if not _g.allow():
+            return _local_3lines(text), "guard_cap"
+    _p = getattr(budget, "physical", None)
+    if getattr(budget, "use_llm", False) and getattr(budget, "left", 0) > 0:
+        if _p is not None and not _p.take("ingest_summarize"):
+            return _local_3lines(text), "physical_cap"
     if budget.take():
         try:
             import free_llm_helper
@@ -181,9 +459,14 @@ def summarize_text(text: str, budget: _Budget) -> tuple[str, str]:
             s = (free_llm_helper.summarize_3lines(str(text or "")[:2000], public_data=False) or "").strip()
             if len(s) >= 15:
                 _z31_fact_check(text, s)  # 261226-ZG-V1-3WIRE
+                if _g is not None:
+                    _g.remember(text, s)
                 return s, "free_llm_helper"
         except Exception:
             pass
+        finally:
+            if _g is not None:
+                _g.note_attempt()   # 성공·실패 모두 시도 1회로 센다(시간당 상한의 근거)
     return _local_3lines(text), "local_fallback"
 
 
@@ -738,6 +1021,68 @@ def collect_karakeep(state: dict, limit: int, budget: _Budget, dry_run: bool) ->
 
 
 # ───────────────────────── 색인(pgvector + Meili) ─────────────────────────
+def collect_treasure(state: dict, limit: int, budget: _Budget, dry_run: bool) -> list[dict]:
+    """261228 구조개선-8: 0토큰 보물창고 Top-3(순수 stdlib·LLM 0회) → 색인 문서.
+
+    - 롤백: TREASURE_TOP3_V1=0 이면 run_treasure_top3 가 DISABLED_ROLLBACK → 빈 목록.
+    - dry_run 은 수집기를 다시 돌리지 않고 마지막 결과 파일만 읽는다(쓰기 0).
+    """
+    if dry_run:
+        try:
+            payload = json.loads(
+                (pathlib.Path(TREASURE_STAGING_DIR) / TREASURE_OUTPUT_FILE).read_text(encoding="utf-8")
+            )
+            candidates = payload.get("items") or []
+        except Exception:
+            return []
+    else:
+        from treasure_top3_0token import run_pipeline as run_treasure_top3
+
+        top3_result = run_treasure_top3(
+            staging_dir=TREASURE_STAGING_DIR,
+            allowed_root=TREASURE_ALLOWED_ROOT,
+            friction_log=TREASURE_FRICTION_LOG,
+            output_filename=TREASURE_OUTPUT_FILE,
+            ledger_filename=TREASURE_LEDGER_FILE,
+        )
+        candidates = top3_result.get("items") or []
+
+    docs: list[dict] = []
+    for it in candidates[: max(0, int(limit))]:
+        title = str(it.get("title") or "").strip()[:120]
+        url = str(it.get("url") or "").strip()
+        src_name = str(it.get("source") or "").strip()
+        sig = str(it.get("signature_key") or url or title)
+        parts = [
+            f"제목: {title}",
+            (f"출처: {src_name}" if src_name else ""),
+            (f"URL: {url}" if url else ""),
+            f"점수: {it.get('score')}",
+            str(it.get("summary") or "").strip(),
+        ]
+        body = "\n".join(x for x in parts if x).strip()
+        if len(body) < TREASURE_MIN_CHARS:
+            continue
+        docs.append({
+            "kind": "treasure_top3",
+            "doc_id": f"ext-treasure-{_sha(sig)[:12]}",
+            "ref_id": f"treasure:{sig}",
+            "title": f"보물창고 · {title}",
+            "text": body[:4000],
+            "summary": _local_3lines(body),
+            "summary_src": "treasure_local_0token",
+            "meta": {
+                "source_kind": "treasure_top3",
+                "source": src_name,
+                "url": url,
+                "score": it.get("score"),
+                "signature_key": it.get("signature_key"),
+                "published_at": it.get("published_at"),
+            },
+        })
+    return docs
+
+
 def index_docs(docs: list[dict]) -> dict:
     """문서들을 Meili(auto_digest) + pgvector(doc_embeddings, source=external_ingest)에 넣는다."""
     out = {"indexed": 0, "meili_ok": 0, "meili_fail": 0, "keywords": 0, "errors": []}
@@ -833,8 +1178,16 @@ def _z17_check_ingest_row_drop(state: dict, current_rows: int) -> None:
         pass
 
 
-def run_ingest(args, state: dict) -> dict:
+def run_ingest(args, state: dict, physical: "_CyclePhysicalBudget | None" = None) -> dict:
     budget = _Budget(MAX_LLM_CALLS, use_llm=(not args.no_llm and not args.dry_run))
+    # 261228 INGEST_TOKEN_GUARD_V1: 같은 내용 반복 재요약·중복 회차·시간당 폭주 차단(롤백 =0 → 예전 그대로).
+    _guard = _TokenGuard(state, enabled=(_ingest_guard_on() and not args.dry_run))
+    _guard.begin_run()
+    budget.guard = _guard
+    # 261228 INGEST_PHYSICAL_CAP_V1: main 이 준 회차 물리 예산을 공유한다(단독 호출이면 새로 만든다).
+    if physical is None:
+        physical = _CyclePhysicalBudget(enabled=(_ingest_physical_on() and not args.dry_run))
+    budget.physical = physical
     docs: list[dict] = []
     per = {}
     try:
@@ -873,8 +1226,17 @@ def run_ingest(args, state: dict) -> dict:
         docs.extend(kk)
     except Exception as e:
         per["karakeep_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+    try:
+        tr = collect_treasure(state, TREASURE_LIMIT, budget, args.dry_run)
+        per["treasure_top3"] = len(tr)
+        docs.extend(tr)
+    except Exception as e:
+        per["treasure_top3_error"] = f"{type(e).__name__}: {str(e)[:120]}"
 
     res: dict[str, Any] = {"ok": True, "dry_run": bool(args.dry_run), "collected": per, "docs": len(docs)}
+    if not args.dry_run:
+        res["token_guard"] = _guard.finish()   # 261228 INGEST_TOKEN_GUARD_V1 (결과 JSON·state 에 남긴다)
+    res["physical_calls"] = physical.summary()  # 261228 INGEST_PHYSICAL_CAP_V1 (회차 물리 호출 집계)
     _z17_check_ingest_row_drop(state, len(docs))  # 261226-ZG-V1-3WIRE
     if args.dry_run:
         res["preview"] = [{"doc_id": d["doc_id"], "title": d["title"], "summary": d["summary"]} for d in docs]
@@ -979,13 +1341,32 @@ def _local_triage(text: str) -> dict:
     return {"summary_3": top, "ticket_drafts": drafts}
 
 
-def triage_text(text: str) -> dict:
-    """문서 앞부분 → {summary_3, ticket_drafts, llm_source}."""
-    excerpt = (text or "")[:3500]
+def triage_text(text: str, physical: "_CyclePhysicalBudget | None" = None) -> dict:
+    """문서 앞부분 → {summary_3, ticket_drafts, llm_source}.
+    261228 INGEST_PHYSICAL_CAP_V1: 회차 물리 LLM 총호출 예산을 여기서도 소비한다(상한이면 로컬 폴백).
+    261228 INGEST_TRIAGE_GUARD_V1: excerpt 3,500→2,000자(롤백 =0)."""
+    if os.getenv("REPLY_TRIAGE_LLM_V1", "0").strip().lower() in ("0", "false", "off", "no"):  # 261228 PROJ1: role-2 LLM 대신 0원 _local_triage 우선 · 롤백: REPLY_TRIAGE_LLM_V1=1
+        out = _local_triage(text)
+        out["llm_source"] = "local_0token"
+        return out
+    if _ingest_triage_guard_on():
+        excerpt = (text or "")[:int(_ingest_guard_num("INGEST_TRIAGE_EXCERPT_CHARS", 2000))]
+    else:
+        excerpt = (text or "")[:3500]
+    if physical is not None and not physical.take("reply_triage"):
+        out = _local_triage(text)
+        out["llm_source"] = "physical_cap"
+        return out
     try:
         import free_llm_helper
 
         res = free_llm_helper.call_role_detail("role-2", _TRIAGE_PROMPT + excerpt, max_tokens=900)
+        try:
+            _tried = res.get("tried") or []
+            if physical is not None and isinstance(_tried, list) and len(_tried) > 1:
+                physical.charge("reply_triage", len(_tried) - 1)  # 체인 폴백 실제 공급자 시도만큼 더 센다
+        except Exception:
+            pass
         if res.get("ok"):
             parsed = _parse_triage_json(res.get("text", ""))
             if parsed:
@@ -998,7 +1379,83 @@ def triage_text(text: str) -> dict:
     return out
 
 
-def run_gemini(args, triage: dict) -> dict:
+# ══════════════════ 261228 INGEST_CONTENT_SHA_REUSE_V1: 내용 SHA256 + source_id/scope 재사용 ══════════════════
+#  왜: 예전 REPLY 트리아지는 ①파일명별 size+mtime 이 그대로면 건넌띄고 ②파일명별 sha256 이 같을 때만 재사용했다.
+#      그래서 이름이 바뀌면 같은 내용도 다시 LLM 을 부르고, 같은 크기·mtime 에서 바이트만 바뀌면 놓쳤다.
+#      이제 실제 내용 SHA256 + source_id/scope 가 모두 같을 때만 재사용한다(이름 바뀜 재호출 0 · 내용 바뀜 재호출).
+#  롤백: INGEST_CONTENT_SHA_REUSE_V1=0 → 예전 파일명+size+mtime 방식 그대로.
+INGEST_CONTENT_REUSE_FLAG = "INGEST_CONTENT_SHA_REUSE_V1"
+_REPLY_IDENTITY_KEYS = ("source_id", "scope", "source_rev", "schema_rev", "task_id")
+
+
+def _ingest_content_reuse_on() -> bool:
+    return os.getenv(INGEST_CONTENT_REUSE_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _reply_source_id(raw: bytes) -> str:
+    """REPLY 문서 내용에서 나오는 이름 독립 출처 식별자: 대상 질문 참조 우선, 없으면 첫 제목 줄."""
+    try:
+        text = (raw or b"")[:4000].decode("utf-8", errors="replace")
+    except Exception:
+        text = ""
+    m = re.search(r"대상\s*질문\s*[:：]\s*(\S+)", text)
+    if m and m.group(1).strip():
+        return m.group(1).strip()[:200]
+    for ln in text.splitlines():
+        s = ln.strip().lstrip("\ufeff").strip("#* ").strip()
+        if s:
+            return s[:200]
+    return "unknown"
+
+
+def _reply_identity(raw: bytes, box: pathlib.Path) -> dict:
+    """재사용 판정용 식별자. source_rev=실제 내용 sha256, scope=이 박스 폴더."""
+    sha = hashlib.sha256(raw or b"").hexdigest()
+    sid = _reply_source_id(raw)
+    return {"source_id": sid, "scope": "gemini_box:" + str(box), "source_rev": sha,
+            "schema_rev": SCHEMA_TRIAGE, "task_id": sid}
+
+
+def _identity_same(rec: dict, identity: dict) -> bool:
+    if not isinstance(rec, dict) or not isinstance(identity, dict):
+        return False
+    if not all(isinstance(identity.get(k), str) and identity.get(k) for k in _REPLY_IDENTITY_KEYS):
+        return False
+    return all(rec.get(k) == identity.get(k) for k in _REPLY_IDENTITY_KEYS)
+
+
+def _content_reuse_index(processed: dict) -> dict:
+    """(sha256, source_id, scope) → (파일명, triaged 레코드). identity 가 저장된 triaged 레코드만."""
+    idx: dict = {}
+    for _n, _r in (processed or {}).items():
+        if not isinstance(_r, dict) or _r.get("status") != "triaged":
+            continue
+        _sha = _r.get("sha256")
+        if not (isinstance(_sha, str) and len(_sha) == 64):
+            continue
+        if not all(isinstance(_r.get(k), str) and _r.get(k) for k in _REPLY_IDENTITY_KEYS):
+            continue
+        idx[(_sha, _r["source_id"], _r["scope"])] = (_n, _r)
+    return idx
+
+
+def _reply_reuse_record(prec: dict, pname: str, raw: bytes, st: os.stat_result, identity: dict) -> dict:
+    """다른 이름으로 이미 triaged 된 같은 내용 레코드를 이 파일명 자리에 복사(LLM 호출 0)."""
+    return {
+        "sha256": hashlib.sha256(raw or b"").hexdigest(),
+        "size": len(raw or b""),
+        "mtime": int(st.st_mtime),
+        "status": "triaged",
+        "triaged_at": _now(),
+        "llm_source": "sha256_reuse",
+        "reused_from": pname,
+        "summary_3": list(prec.get("summary_3") or []),
+        "ticket_drafts": list(prec.get("ticket_drafts") or []),
+        **{k: identity[k] for k in _REPLY_IDENTITY_KEYS},
+    }
+
+
+def run_gemini(args, triage: dict, physical: "_CyclePhysicalBudget | None" = None) -> dict:
     _ensure_nas_mounted()
     box = GEMINI_BOX
     out: dict[str, Any] = {"ok": True, "dry_run": bool(args.dry_run), "box": str(box)}
@@ -1006,18 +1463,35 @@ def run_gemini(args, triage: dict) -> dict:
         out["ok"] = False
         out["error"] = "gemini_box_not_found"
         return out
+    # 261228 INGEST_PHYSICAL_CAP_V1: main 이 준 회차 물리 예산을 ASK 자문·REPLY 트리아지에도 건다.
+    if physical is None:
+        physical = _CyclePhysicalBudget(enabled=(_ingest_physical_on() and not args.dry_run))
     # 261226-226: ASK_*.md 자동 자문 접수·실행·회신 폐루프 (GEMINI_ADVICE_LOOP_V1=0 롤백)
     try:
         import gemini_advice_loop as _gal
 
-        out["advice_loop"] = _gal.process_asks(
-            box_dirs=[box, box / "사내연락망_질문답변"],
-            dry_run=bool(args.dry_run),
-            no_llm=bool(args.no_llm),
-            limit=max(1, int(getattr(args, "limit_ask", 1))),
-            force_ask=getattr(args, "force_ask", None),
-            no_bootstrap=bool(args.no_bootstrap),
-        )
+        _ask_kw: dict | None = {}
+        if physical.enabled and not args.dry_run and not args.no_llm:
+            if physical.remaining() <= 0:
+                out["advice_loop"] = {"ok": True, "skipped": "cycle_physical_cap",
+                                      "limit_per_cycle": physical.max_calls}
+                _ask_kw = None
+            else:
+                def _phys_llm_fn(_prompt: str, _p=physical, _gal_mod=_gal):
+                    if not _p.take("ask_advice"):
+                        return {"ok": False, "status": None, "error": "cycle_physical_cap"}
+                    return _gal_mod.call_free_gemini(_prompt)
+                _ask_kw = {"llm_fn": _phys_llm_fn}
+        if _ask_kw is not None:
+            out["advice_loop"] = _gal.process_asks(
+                box_dirs=[box, box / "사내연락망_질문답변"],
+                dry_run=bool(args.dry_run),
+                no_llm=bool(args.no_llm),
+                limit=max(1, int(getattr(args, "limit_ask", 1))),
+                force_ask=getattr(args, "force_ask", None),
+                no_bootstrap=bool(args.no_bootstrap),
+                **_ask_kw,
+            )
     except Exception as e:
         out["advice_loop"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:120]}"}
     try:
@@ -1050,12 +1524,42 @@ def run_gemini(args, triage: dict) -> dict:
         out["bootstrapped"] = len(processed)
 
     # 분석 대상: 새 파일 / 내용이 바뀐 파일 / pending_triage / --force-file
+    _reuse_on = _ingest_content_reuse_on()
+    _content_index = _content_reuse_index(processed) if _reuse_on else {}
+    out["reused"] = 0
     pending: list[pathlib.Path] = []
     if args.force_file:
         for f in files:
             if f.name == args.force_file or f.stem == args.force_file:
                 pending = [f]
                 break
+    elif _reuse_on:
+        # 261228 INGEST_CONTENT_SHA_REUSE_V1: 파일명·size·mtime 이 아니라 실제 내용 SHA256(+source_id/scope)으로 판정한다.
+        for f in files:
+            try:
+                st = f.stat()
+                raw = f.read_bytes()
+            except OSError:
+                continue
+            sha = hashlib.sha256(raw).hexdigest()
+            ident = _reply_identity(raw, box)
+            rec = processed.get(f.name)
+            if rec and rec.get("status") not in ("pending_triage", "error"):
+                if rec.get("sha256") == sha:
+                    # 같은 파일명·같은 내용. 예전 레코드(식별자 없음)는 식별자를 백필해 이후 이름 변경에도 재사용되게 한다.
+                    if not all(rec.get(k) for k in _REPLY_IDENTITY_KEYS):
+                        rec.update({k: ident[k] for k in _REPLY_IDENTITY_KEYS})
+                    if _identity_same(rec, ident):
+                        if rec.get("status") == "triaged":
+                            _content_index[(sha, ident["source_id"], ident["scope"])] = (f.name, rec)
+                        continue
+            hit = _content_index.get((sha, ident["source_id"], ident["scope"]))
+            if hit and hit[0] != f.name:
+                processed[f.name] = _reply_reuse_record(hit[1], hit[0], raw, st, ident)
+                out["reused"] = int(out.get("reused") or 0) + 1
+                _content_index[(sha, ident["source_id"], ident["scope"])] = (f.name, processed[f.name])
+                continue
+            pending.append(f)
     else:
         for f in files:
             try:
@@ -1075,16 +1579,26 @@ def run_gemini(args, triage: dict) -> dict:
     for f in pending:
         try:
             raw = f.read_bytes()
+            st = f.stat()
         except OSError as e:
             out.setdefault("errors", []).append(f"{f.name}: {type(e).__name__}")
             continue
         sha = hashlib.sha256(raw).hexdigest()
+        ident = _reply_identity(raw, box) if _reuse_on else {}
         prev = processed.get(f.name) or {}
         if prev.get("sha256") == sha and prev.get("status") == "triaged" and not args.force_file:
             processed[f.name] = {**prev, "status": "triaged"}
             continue
+        if _reuse_on and not args.force_file:
+            # 같은 내용이 이미 다른 이름으로 triaged 돠 있으면 LLM 재호출 없이 재사용한다(이름 바뀜 재호출 0).
+            hit = _content_index.get((sha, ident["source_id"], ident["scope"]))
+            if hit and hit[1].get("sha256") == sha:
+                processed[f.name] = _reply_reuse_record(hit[1], hit[0], raw, st, ident)
+                out["reused"] = int(out.get("reused") or 0) + 1
+                _content_index[(sha, ident["source_id"], ident["scope"])] = (f.name, processed[f.name])
+                continue
         if len(raw) == 0:
-            processed[f.name] = {"sha256": sha, "size": 0, "mtime": int(f.stat().st_mtime),
+            processed[f.name] = {"sha256": sha, "size": 0, "mtime": int(st.st_mtime),
                                  "status": "empty", "triaged_at": _now()}
             continue
         text = raw.decode("utf-8", errors="replace")
@@ -1095,23 +1609,47 @@ def run_gemini(args, triage: dict) -> dict:
             res = _local_triage(text)
             res["llm_source"] = "local_fallback"
         else:
-            res = triage_text(text)
+            # 261228 INGEST_TRIAGE_GUARD_V1(=0 롤백): 짧은 회신 0토큰 로컬 분류 + role-2 시간당 상한(기본 3콜)
+            if not _ingest_triage_guard_on():
+                res = triage_text(text, physical=physical)
+            else:
+                _tg_text = (text or "").strip()
+                _tg_lines = len([ln for ln in _tg_text.splitlines() if ln.strip()])
+                if len(_tg_text) < int(_ingest_guard_num("INGEST_TRIAGE_MIN_CHARS", 400)) and _tg_lines <= 3:
+                    res = _local_triage(text)
+                    res["llm_source"] = "short_local"
+                else:
+                    _tg_hist = triage.setdefault("stats", {}).setdefault("triage_llm_calls", [])
+                    _tg_now = time.time()
+                    _tg_hist[:] = [t for t in _tg_hist if isinstance(t, (int, float)) and -1 <= _tg_now - t < 3600]
+                    _tg_cap = int(_ingest_guard_num("INGEST_TRIAGE_MAX_HOUR", 3))
+                    if _tg_cap > 0 and len(_tg_hist) >= _tg_cap:
+                        res = _local_triage(text)
+                        res["llm_source"] = "triage_hour_cap"
+                    else:
+                        if _tg_cap > 0:
+                            _tg_hist.append(round(_tg_now, 3))
+                        res = triage_text(text, physical=physical)
         rec = {
             "sha256": sha,
             "size": len(raw),
-            "mtime": int(f.stat().st_mtime),
+            "mtime": int(st.st_mtime),
             "status": "triaged",
             "triaged_at": _now(),
             "llm_source": res.get("llm_source"),
             "summary_3": res.get("summary_3") or [],
             "ticket_drafts": res.get("ticket_drafts") or [],
         }
+        if _reuse_on:
+            rec.update({k: ident[k] for k in _REPLY_IDENTITY_KEYS})
+            _content_index[(sha, ident["source_id"], ident["scope"])] = (f.name, rec)
         processed[f.name] = rec
         triaged.append({"file": f.name, **{k: rec[k] for k in ("summary_3", "ticket_drafts", "llm_source")}})
 
     out["triaged"] = len(triaged)
     out["items"] = triaged
     out["total_seen"] = len(processed)
+    out["physical"] = physical.summary()  # 261228 INGEST_PHYSICAL_CAP_V1
     if not args.dry_run:
         triage.setdefault("stats", {})["last_run_at"] = _now()
         triage["stats"]["last_run_new"] = len(triaged)
@@ -1268,17 +1806,22 @@ def main(argv=None) -> int:
                     help="261226-226 자가시험: 합성 ASK 접수→실행→회신·중복/429/타임아웃/롤백")
     args = ap.parse_args(argv)
 
+    if args.mode == "ingest" and not args.no_llm and os.getenv("INGEST_LLM_V1", "0").strip().lower() in ("0", "false", "off", "no"):  # 261228 PROJ1: ingest 0원(로컬 3줄) 기본 · 롤백: INGEST_LLM_V1=1
+        args.no_llm = True
+
     if args.selftest_gemini_advice:
         return selftest_gemini_advice()
 
     has_error = False
     result: dict[str, Any] = {"ts": _now(), "mode": args.mode, "dry_run": bool(args.dry_run)}
+    # 261228 INGEST_PHYSICAL_CAP_V1: 한 회차(실행 1번) 전체가 공유하는 물리 LLM 총호출 예산.
+    _physical = _CyclePhysicalBudget(enabled=(_ingest_physical_on() and not args.dry_run))
 
     if args.mode in ("ingest", "all"):
         state = load_state()
         work = copy.deepcopy(state) if args.dry_run else state
         try:
-            r = run_ingest(args, work)
+            r = run_ingest(args, work, _physical)
             result["ingest"] = r
             if r.get("collected", {}).get("telegram_error") and r.get("collected", {}).get("telegram") is None:
                 has_error = True
@@ -1309,13 +1852,15 @@ def main(argv=None) -> int:
         triage = load_triage()
         work_t = copy.deepcopy(triage) if args.dry_run else triage
         try:
-            tr = run_gemini(args, work_t)
+            tr = run_gemini(args, work_t, _physical)
             result["gemini"] = tr
             if not tr.get("ok", True):
                 has_error = True
         except Exception as e:
             has_error = True
             result["gemini"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+
+    result["physical_calls"] = _physical.summary()  # 261228 INGEST_PHYSICAL_CAP_V1 (회차 물리 호출 집계)
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))

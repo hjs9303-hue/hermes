@@ -58,6 +58,13 @@ def _idle_roster_extra():
 agents = agents + _idle_roster_extra()
 
 
+def _canonical_candidate_allowed(qb, gate, root, meta, body, worker):
+    """Reuse the official claim role predicate before expensive claim checks."""
+    if qb._is_hermes_lane(qb._norm_who(worker)) and not qb._hermes_allowed_ticket(meta, body):
+        return False
+    return not gate(meta, root, body, who=worker)
+
+
 def _canonical_auto_claim(ticket_id, worker, source, dest, root):
     """Use authoritative claim transition; never mint or reuse a lease here."""
     if os.environ.get("AUTO_ASSIGN_CANON_CLAIM_V1", "1").strip() == "0":
@@ -176,6 +183,53 @@ def _age_ts_of(f, d, now):
     if c is None or c > now:
         return os.path.getmtime(f)
     return c.timestamp()
+_AUTO_ASSIGN_AGE_MIN = 30  # 261228 AUTO_ASSIGN_AGE_V1 (#60): 이 이상 기다린 티켓은 같은 순위 안에서 최고령 가중
+
+
+def _age_weight_v1_on():
+    """261228 AUTO_ASSIGN_AGE_V1 (#60): 같은 우선순위 안 최고령 대기 티켓 가중. =0 이면 옛 정렬 그대로(롤백)."""
+    return str(os.environ.get("AUTO_ASSIGN_AGE_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _age_weight_key(pr, pw, age_ts, now_ts):
+    """정렬 키. 켜짐: 같은 우선순위 안에서 AUTO_ASSIGN_AGE_MIN(기본 30)분 이상 기다린 최고령 티켓은
+    _pw(선작업 가산)보다 나이를 앞세운다. 꺼짐: 예전 (pr, _pw, age_ts) 그대로(동치)."""
+    if not _age_weight_v1_on():
+        return (pr, pw, age_ts)
+    try:
+        _wmin = (float(now_ts) - float(age_ts)) / 60.0
+        _thr = float(os.environ.get("AUTO_ASSIGN_AGE_MIN", _AUTO_ASSIGN_AGE_MIN) or _AUTO_ASSIGN_AGE_MIN)
+    except Exception:
+        _wmin, _thr = 0.0, float(_AUTO_ASSIGN_AGE_MIN)
+    if _wmin >= _thr:
+        return (pr, 0, age_ts, pw)   # 최고령 가중: 30분+ 기다린 티켓은 나이(오래된 순) 먼저
+    return (pr, 1, pw, age_ts)       # 30분 미만은 기존(선작업 가산 → 나이) 그대로
+
+
+# 261228 PROJ3-DIFFICULTY-ROUTE-MEM-V1: 난이도 자동 판정(choose_tier) 관찰·선택 보조 — 티켓당 1회 캐시, 예외 시 무해 fallback.
+#   기본은 관찰(note)만 · 무료 일꾼(hermes*) tier2 배정 차단은 DIFFICULTY_ROUTE_MEM_ENFORCE_V1=1 일 때만 · 롤백: DIFFICULTY_ROUTE_MEM_V1=0
+_DRM_CACHE={}
+_DRM_NOTED=set()
+def _drm_tier_for(meta):
+ _tid=str(meta.get("id") or "")
+ if str(os.environ.get("DIFFICULTY_ROUTE_MEM_V1","1")).strip().lower() in ("0","false","off","no",""):
+  return None
+ if _tid in _DRM_CACHE:
+  return _DRM_CACHE[_tid]
+ _out=None
+ try:
+  from difficulty_and_route_memory import choose_tier as _drm_choose
+  _tags=str(meta.get("tags") or "")
+  _r=_drm_choose({"text":str(meta.get("title") or "")+" "+_tags,"work_type":str(meta.get("kind") or ""),
+                  "priority":str(meta.get("priority") or ""),"tags":_tags}) or {}
+  if _r.get("enabled"):
+   _out={"tier":str(_r.get("tier") or "").lower(),"score":_r.get("score"),"reason":str(_r.get("reason") or "")[:80]}
+ except Exception:
+  _out=None
+ _DRM_CACHE[_tid]=_out
+ return _out
+
+
 # 큐잉3 실행팀: 본티켓도 배정받아 완료까지 닫는다 (2026-12-19 지우님 지시)
 assist_only=set()
 COOLDOWN_MIN=30  # 반납 직후 재선점 차단 시간: 10분 크론 3회 동안 그대로 두어 반납한 사람·감독관이 다시 볼 여유를 준다
@@ -202,7 +256,7 @@ def meta_of(s):
  d={}
  for k in ("id","owner","fallback_owner","files","target_file","depends_on","waiting_for","claimed_by","ready","priority","prio","status","title","tags","kind","decision_owner",
            "blocked_reason","hold_reason","gate_reason","hq_hold","blocked_by","no_reclaim","wait_human",
-           "resume_after","returned_at","released_at","stage","tier","not_ready_reason"):
+           "resume_after","returned_at","released_at","stage","tier","not_ready_reason","claimable","claim_block","leased_by","lease_until","prereq"):
   m=re.search(r"^"+k+r":[ \t]*(.*)$", s[:2500], re.M)
   if m: d[k]=_clean(m.group(1))
  return d
@@ -255,8 +309,18 @@ def _no_reclaim_block(d,who=None):
   blocked,why=block_decision(nr,who)
   return why if blocked else ""
  return "재선점 잠금(no_reclaim)" if mode=="global" else "재선점 잠금(no_reclaim: 해석불가)"
-def gate_block(s,d,now,who=None):
+_ASSIGN_BLOCK_COUNT={}
+def _assign_blocked(why):
+ _ASSIGN_BLOCK_COUNT[why]=_ASSIGN_BLOCK_COUNT.get(why,0)+1
+ return why
+def gate_block(s,d,now,who=None,pm=None):
  head=s[:2500]
+ # 261228-492: 종류·상태·임대 주인을 배정 직전 한곳에서 읽는다(감독관 _prep_gate_block 과 같은 규칙)
+ if os.environ.get("ASSIGN_TRIPLE_READ_V1","1")!="0":
+  if d.get("claimable","").strip().lower() in ("false","0","no","n") and not (d.get("claim_block","").strip().startswith("담당 지정") and d.get("owner","").strip().lower() not in ("","any","미정","none")): return _assign_blocked("종류:선점금지(claimable=false)")
+  _lb=d.get("leased_by","").strip(); _lu=_parse_dt(d.get("lease_until"))
+  if _lb and _lu is not None and _lu>now and _lb not in (d.get("owner","").strip(),d.get("claimed_by","").strip()):
+   return _assign_blocked("임대:주인갈림 leased_by="+_lb)
  if any(x in (d.get("title","")+d.get("tags","")) for x in bad): return "금지어"  # AA064 본문 금지문구 제외, 제목·태그만 판정
  _rv=d.get("ready","").strip().lower()
  if _rv not in ("true","1","yes","y"):
@@ -273,7 +337,7 @@ def gate_block(s,d,now,who=None):
  tid=d.get("id","").strip().upper()
  if (d.get("kind","").strip().lower() in ("parent","coordinator","총괄","부모")
    or ("-PJ" in tid and ("총괄" in d.get("title","") or "총괄" in d.get("tags","")))
-   or ("총괄 티켓은 선점하지 않" in s)):
+   or (pm if pm is not None else ("총괄 티켓은 선점하지 않" in s))):
   return "부모 총괄 티켓(선점 금지)"
  _nr=_no_reclaim_block(d,who)
  if _nr: return _nr
@@ -293,6 +357,177 @@ def gate_block(s,d,now,who=None):
   if rt is not None and (now-rt) < datetime.timedelta(minutes=COOLDOWN_MIN):
    return "반납 직후("+k+")"
  return ""
+
+
+# ── 261228 구조개선-19 AUTO_ASSIGN_CIRCUIT_V1: 무신호 워커 자동배정 서킷 브레이커 ──
+# 지우님 승인(261228 15:28): worker_occupancy_reality / worker_status 기준 15분+ 무신호(quiet/ghost)
+#   워커는 신규 티켓 배정에서 즉시 제외한다. 무신호 판정은 agent_state 단독이 아니라
+#   worker_verdict.judge(last_activity) + worker_occupancy_reality(ghost 임대) + worker_status 기준.
+# 롤백(1초): AUTO_ASSIGN_CIRCUIT_V1=0 → 차단 없음(예전 그대로). 기준 분: AUTO_ASSIGN_CIRCUIT_MIN(기본 15).
+def _aa_circuit_on():
+ return str(os.environ.get("AUTO_ASSIGN_CIRCUIT_V1","1")).strip().lower() not in ("0","false","off","no","")
+
+def _aa_circuit_min():
+ try:
+  return float(os.environ.get("AUTO_ASSIGN_CIRCUIT_MIN","15") or 15)
+ except Exception:
+  return 15.0
+
+def _aa_circuit_age_min(raw, now):
+ dt=_parse_dt(raw)
+ if dt is None:
+  return None
+ try:
+  return (now-dt).total_seconds()/60.0
+ except Exception:
+  return None
+
+def aa_circuit_block(a, ref=None):
+ """무신호 워커 배정 서킷 브레이커 — 차단이면 사유 문자열, 통과면 ''(읽기 전용·0토큰)."""
+ if not _aa_circuit_on():
+  return ""
+ now=ref or datetime.datetime.now()
+ thr=_aa_circuit_min()
+ an=str(a or "").strip().lower()
+ if not an:
+  return ""
+ # ① worker_occupancy_reality — 진행중 임대가 ghost(프로세스·본인 신호 모두 끊김)이고 무신호 15분+
+ try:
+  rp=os.environ.get("AUTO_ASSIGN_REALITY_FILE") or os.path.expanduser("~/.hermes/state/worker_occupancy_reality.json")
+  if os.path.isfile(rp):
+   with open(rp,encoding="utf-8") as fh:
+    rj=json.load(fh)
+   rows=list(rj.get("ghost") or [])
+   rows+=[x for x in (rj.get("leases") or []) if str((x or {}).get("verdict") or "")=="ghost"]
+   for row in rows:
+    if str((row or {}).get("who") or "").strip().lower()!=an:
+     continue
+    age=(row or {}).get("own_signal_age_min")
+    try:
+     old=age is None or float(age)>=thr
+    except Exception:
+     old=True
+    if old:
+     return "무신호 워커(ghost 임대 %s분)" % ("?" if age is None else int(float(age)))
+ except Exception:
+  pass
+ # ② worker_verdict — 장부(claimed_by)+마지막 실제 신호(last_activity)가 없거나 15분+ 지남
+ try:
+  _scp=os.path.expanduser("~/.hermes/scripts")
+  if _scp not in _sys.path:
+   _sys.path.insert(0,_scp)
+  import worker_verdict as _wv_c
+  _jm=_wv_c.judge(an)
+  _b=_jm.get("basis") or {}
+  _age=_aa_circuit_age_min(_b.get("last_activity"), now)
+  if str(_jm.get("state") or "")!="working" and (_age is None or _age>=thr):
+   return "무신호 워커(worker_verdict %s분·%s)" % ("?" if _age is None else int(_age), _jm.get("state") or "?")
+ except Exception:
+  pass
+ # ③ worker_status — quiet/ghost 이고 상태 파일 갱신(last_seen/updated_at)이 15분+ 낡음
+ try:
+  wsp=os.environ.get("AUTO_ASSIGN_WORKER_STATUS_DIR") or os.path.expanduser("~/.hermes/worker_status")
+  sp=os.path.join(wsp, an+".json")
+  if os.path.isfile(sp):
+   with open(sp,encoding="utf-8") as fh:
+    ws=json.load(fh)
+   _st=str(ws.get("status") or "").strip().lower()
+   if _st in ("quiet","ghost"):
+    _ages=[x for x in (_aa_circuit_age_min(ws.get(k), now) for k in ("last_seen","updated_at")) if x is not None]
+    if (not _ages) or min(_ages)>=thr:
+     return "무신호 워커(worker_status %s %s분)" % (_st, int(min(_ages)) if _ages else "?")
+ except Exception:
+  pass
+ return ""
+
+# ── 261228 #2 AIMD_ASSIGN_SNAP_V1: 폴더 탐색 5곳(L329·351·357·408·451) 단일 스냅샷 ──
+# 한 실행 안에서 대기/진행중 폴더를 glob.glob 으로 5곳에서 되읽던 것을 os.scandir 1회 스캔 결과로 공유한다.
+# 롤백: AIMD_ASSIGN_SNAP_V1=0 → 예전 glob.glob 5곳 그대로.
+def _snap_on():
+    return str(os.environ.get("AIMD_ASSIGN_SNAP_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+class _FolderSnapshot:
+    """1회 os.scandir 스캔 스냅샷. glob('*.md') 과 같은 규칙(점으로 시작하는 이름 제외)."""
+
+    def __init__(self, wait_dir, prog_dir):
+        self._wait_dir = wait_dir
+        self._prog_dir = prog_dir
+        self._wait = None
+        self._prog_counts = None
+
+    @staticmethod
+    def _list_md(d):
+        out = []
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    n = e.name
+                    if n.startswith(".") or not n.endswith(".md"):
+                        continue
+                    out.append(os.path.join(d, n))
+        except OSError:
+            return []
+        return out
+
+    def _prog_scan(self):
+        if self._prog_counts is not None:
+            return self._prog_counts
+        counts = {}
+        try:
+            with os.scandir(self._prog_dir) as it:
+                for e in it:
+                    n = e.name
+                    if n.startswith("."):
+                        continue
+                    try:
+                        if not e.is_dir(follow_symlinks=True):
+                            continue
+                    except OSError:
+                        continue
+                    counts[n] = len(self._list_md(os.path.join(self._prog_dir, n)))
+        except OSError:
+            pass
+        self._prog_counts = counts
+        return counts
+
+    def wait_files(self):
+        if self._wait is None:
+            self._wait = self._list_md(self._wait_dir)
+        return list(self._wait)
+
+    def wait_count(self):
+        return len(self._wait) if self._wait is not None else len(self._list_md(self._wait_dir))
+
+    def prog_total(self):
+        return sum(self._prog_scan().values())
+
+    def agent_busy(self, agent):
+        # prog/*/*.md 스캔은 점으로 시작하는 폴더를 제외하므로(glob 과 동일) 점폴더 일꾼만 따로 본다.
+        if str(agent).startswith("."):
+            return bool(self._list_md(os.path.join(self._prog_dir, agent)))
+        return self._prog_scan().get(agent, 0) > 0
+
+    def note_moved(self, src_path, agent):
+        """실제 선점 이동 성공: 대기 목록에서 빼고 진행중/<agent> 개수 +1 (끝 waiting 카운트·다음 일꾼 판정용)."""
+        if self._wait is not None:
+            try:
+                self._wait.remove(src_path)
+            except ValueError:
+                pass
+        c = self._prog_scan()
+        c[agent] = c.get(agent, 0) + 1
+
+
+_SNAP = None
+
+
+def _snap():
+    global _SNAP
+    if _SNAP is None:
+        _SNAP = _FolderSnapshot(wait, prog)
+    return _SNAP
+
 
 # SINGLE_LANE 2026-12-22 사용자 승인으로 해제(enabled=false). 담당당 진행중 1건(빈 폴더만)·전체 상한 병렬.
 _lg_res={}
@@ -319,7 +554,7 @@ _gemini_gate=os.getenv('GEMINI_GATE_V1','1')!='0'  # 2026-12-27 제미나이 자
 if os.getenv('STATE_GATE','on').lower()=='off':
  _max_prog=int(os.getenv('AUTO_ASSIGN_MAX_PROG','12') or 0)
  if _max_prog>0:
-  _prog_now=len(glob.glob(prog+'/*/*.md'))
+  _prog_now=(_snap().prog_total() if _snap_on() else len(glob.glob(prog+'/*/*.md')))
   if _prog_now>=_max_prog:
    note(f'prog_cap_hold prog={_prog_now} cap={_max_prog}'); print(0,['prog_cap_hold',_prog_now,_max_prog]); raise SystemExit(0)
 else:
@@ -341,24 +576,229 @@ try:
 except Exception:
  _sl={}
 if _sl.get("enabled"):
- _prog_n=len(glob.glob(prog+"/*/*.md"))
+ _prog_n=(_snap().prog_total() if _snap_on() else len(glob.glob(prog+"/*/*.md")))
  if _prog_n>=int(_sl.get("max_main",1)):
   note(f"single_lane_hold prog={_prog_n}"); print(0,["single_lane_hold",_prog_n]); raise SystemExit(0)
  agents=agents[:1]
+# ── 261228 AUTO_ASSIGN_SNAP_V1: 일꾼별 반복 읽기·파싱 제거(단일 스냅샷 공유) ──
+#   대기 티켓 원문은 첫 스캔에서 1회만 읽고, queue_board 파서 결과를 _PARSE_CACHE 에 미리 넣어
+#   일꾼 루프(_qb.parse)와 core_file_queue.scan 이 같은 파일을 다시 열지 않게 한다.
+#   agent_state.json(334KB)도 일꾼마다 다시 열지 않고 1회만 읽는다.
+#   롤백: AUTO_ASSIGN_SNAP_V1=0 → 옛 동작(일꾼별 재읽기). AIMD_ASSIGN_SNAP_V1 과 독립.
+def _aa_snap_on():
+ return str(os.environ.get("AUTO_ASSIGN_SNAP_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+_AA_SNAP_ON=_aa_snap_on()
+_aa_snap_texts={}
+_aa_snap_primed=False
+_aa_agent_state=None
+_aa_snap_qb={}
+# ── 261228 3SCANNERS-SHARE: 대기 티켓 정본 스냅샷 /dev/shm 공유(TTL + mtime_ns/size) ──
+# AUTO_ASSIGN_SNAP_V1(한 실행 안 캐시) 위에 실행과 실행 사이 공유 캐시를 얹는다.
+# 키=대기 파일 경로, 서명 [mtime_ns,size] → {d:meta_of, m:qb 머리말, b:qb 본문, pm:총괄표식, pw:선작업표식, t:읽은시각}
+# 바뀐 파일만 다시 읽고 파싱한다. 롤백: AUTO_ASSIGN_SNAP_V1=0(스냅샷 읽기·쓰기 안 함).
+# 조정: AUTO_ASSIGN_SNAP_PATH · AUTO_ASSIGN_SNAP_TTL(초, 기본 3600)
+import time as _aa_time
+_AA_SNAP_SHARED_PATH=os.environ.get("AUTO_ASSIGN_SNAP_PATH") or "/dev/shm/hermes_auto_assign_snapshot.json"
+try:
+ _AA_SNAP_TTL=float(os.environ.get("AUTO_ASSIGN_SNAP_TTL","3600") or 3600)
+except ValueError:
+ _AA_SNAP_TTL=3600.0
+_AA_SHARED={}
+_AA_SHARED_LOADED=False
+_AA_SHARED_DIRTY=False
+def _aa_shared_load(wait_dir):
+ global _AA_SHARED, _AA_SHARED_LOADED
+ if _AA_SHARED_LOADED: return _AA_SHARED
+ _AA_SHARED_LOADED=True
+ try:
+  with open(_AA_SNAP_SHARED_PATH,encoding="utf-8") as _fh:
+   _d=json.load(_fh)
+  if isinstance(_d,dict) and _d.get("schema")=="aa_wait_snap_v1" and _d.get("root")==wait_dir and isinstance(_d.get("entries"),dict):
+   _AA_SHARED=_d["entries"]
+ except Exception:
+  _AA_SHARED={}
+ return _AA_SHARED
+def _aa_shared_put(f, sig, rec):
+ global _AA_SHARED_DIRTY
+ _AA_SHARED[str(f)]=rec
+ _AA_SHARED_DIRTY=True
+def _aa_shared_save(keep_paths):
+ global _AA_SHARED_DIRTY
+ if not _AA_SHARED_DIRTY: return
+ _AA_SHARED_DIRTY=False
+ try:
+  import fcntl
+  _p=_AA_SNAP_SHARED_PATH
+  with open(_p+".lock","a+") as _lf:
+   try: fcntl.flock(_lf.fileno(),fcntl.LOCK_EX)
+   except OSError: pass
+   _merged={}
+   try:
+    with open(_p,encoding="utf-8") as _fh:
+     _old=json.load(_fh)
+    if isinstance(_old,dict) and _old.get("schema")=="aa_wait_snap_v1" and _old.get("root")==wait and isinstance(_old.get("entries"),dict):
+     _merged=_old["entries"]
+   except Exception:
+    _merged={}
+   _merged.update(_AA_SHARED)
+   _keep={str(_x) for _x in (keep_paths or ())}
+   _merged={_k:_v for _k,_v in _merged.items() if _k in _keep}
+   _tmp=_p+".%d.tmp"%os.getpid()
+   with open(_tmp,"w",encoding="utf-8") as _tf:
+    json.dump({"schema":"aa_wait_snap_v1","ts":_aa_time.time(),"root":wait,"entries":_merged},_tf,ensure_ascii=False,separators=(",",":"))
+   os.replace(_tmp,_p)
+   try: fcntl.flock(_lf.fileno(),fcntl.LOCK_UN)
+   except OSError: pass
+ except Exception:
+  pass
+def _aa_parse_text(s):
+ from zr_modules import qb_split_store as _qss
+ meta={}; body=s
+ _ft=s.lstrip("\ufeff")
+ if not _ft.startswith("---"):
+  _ls=_ft.splitlines(keepends=True)
+  for _i,_ln in enumerate(_ls[:6]):
+   if _ln.startswith("---"):
+    _ft="".join(_ls[_i:]); break
+ _fmtext,_rest=_qss._fm_blocks(_ft)
+ if _fmtext is not None:
+  meta=_qss._parse_fm_lines(_fmtext); body=_rest
+  if not str(meta.get("id") or "").strip() and _rest:
+   _gap_m=re.search(r'(?m)^---[ \t]*\r?\n', _rest[:2000])
+   if _gap_m:
+    _fmtext2,_rest2=_qss._fm_blocks(_rest[_gap_m.start():])
+    if _fmtext2 is not None:
+     meta2=_qss._parse_fm_lines(_fmtext2)
+     if str(meta2.get("id") or "").strip():
+      for _k2,_v2 in meta2.items():
+       if not str(meta.get(_k2) or "").strip() and str(_v2 or "").strip():
+        meta[_k2]=_v2
+      body=_rest[:_gap_m.start()]+_rest2
+ return meta,body
+def _aa_snap_prime():
+ global _aa_snap_primed
+ if _aa_snap_primed: return
+ _aa_snap_primed=True
+ try:
+  from zr_modules import qb_split_store as _qss
+  _cache=getattr(_qss,"_PARSE_CACHE",None)
+  if not isinstance(_cache,dict): return
+  for _f,_ent in list(_aa_snap_qb.items()):
+   _sig,_m,_b=_ent
+   if _sig is None or not isinstance(_m,dict) or "\ufffd" in str(_b): continue
+   if str(_f) in _cache: continue
+   _cache[str(_f)]=(_sig,_m,_b)
+  for _f,_ent in list(_aa_snap_texts.items()):
+   _s,_sig=_ent
+   if _sig is None or _s is None or "\ufffd" in _s: continue
+   if str(_f) in _cache: continue
+   try:
+    _m,_b=_aa_parse_text(_s)
+   except Exception:
+    continue
+   _cache[str(_f)]=(_sig,_m,_b)
+ except Exception:
+  pass
+
+# ── 261228 AUTO_ASSIGN_PARSE_CACHE_V1: 실행 1회당 (path, mtime_ns, size) 메모리 캐시 ──
+# 한 실행 안에서 같은 티켓 문서를 일꾼마다·게이트 스캔마다 되풀이 _qb.parse 하던 것을
+# 티켓당 1회로 줄인다(파일이 바뀌면 mtime_ns/size 로 자동 무효화).
+# 롤백: AUTO_ASSIGN_PARSE_CACHE_V1=0 → 예전처럼 캐시 없이 매번 _qb.parse.
+def _parse_cache_on():
+ return str(os.environ.get("AUTO_ASSIGN_PARSE_CACHE_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+_AA_PARSE_CACHE={}
+_AA_PARSE_CACHE_READY=False
+def _install_qb_parse_cache(_qb):
+ global _AA_PARSE_CACHE_READY
+ if _AA_PARSE_CACHE_READY or not _parse_cache_on():
+  return
+ _AA_PARSE_CACHE_READY=True
+ _orig=_qb.parse
+ def _cached_parse(path,*a,**k):
+  key=str(path)
+  try:
+   _st=os.stat(path)
+   _sig=(_st.st_mtime_ns,_st.st_size)
+  except OSError:
+   return _orig(path,*a,**k)
+  _hit=_AA_PARSE_CACHE.get(key)
+  if _hit is not None and _hit[0]==_sig:
+   return _hit[1],_hit[2]
+  _m,_b=_orig(path,*a,**k)
+  _AA_PARSE_CACHE[key]=(_sig,_m,_b)
+  return _m,_b
+ _qb.parse=_cached_parse
+
 now=datetime.datetime.now()
 items=[]
-for f in glob.glob(wait+"/*.md"):
+_wait_files=_snap().wait_files() if _snap_on() else glob.glob(wait+"/*.md")
+_aa_shared=_aa_shared_load(wait) if _AA_SNAP_ON else {}
+_aa_now_ts=_aa_time.time()
+if _AA_SNAP_ON and _aa_shared and any(_k not in {str(_x) for _x in _wait_files} for _k in _aa_shared):
+ _AA_SHARED_DIRTY=True  # 사라진 대기 파일 항목은 다음 저장 때 정리한다(keep_paths)
+for f in _wait_files:
  try:
-  s=open(f,encoding="utf-8",errors="ignore").read()
-  d=meta_of(s)
-  if gate_block(s,d,now): continue
+  s=""
+  _pm=None
+  if _AA_SNAP_ON:
+   _st0=os.stat(f)
+   _msig=(int(_st0.st_mtime_ns),int(_st0.st_size))
+   _sig=[_msig[0],_msig[1]]
+   _rec=_aa_shared.get(str(f))
+   if (isinstance(_rec,dict) and _rec.get("s")==_sig and isinstance(_rec.get("d"),dict)
+       and _AA_SNAP_TTL>0 and (_aa_now_ts-float(_rec.get("t") or 0))<_AA_SNAP_TTL):
+    d=_rec["d"]
+    _pm=bool(_rec.get("pm"))
+    _pw_flag=bool(_rec.get("pw"))
+    _aa_snap_qb[str(f)]=(_msig,(_rec.get("m") if isinstance(_rec.get("m"),dict) else {}),_rec.get("b") or "")
+   else:
+    s=open(f,encoding="utf-8",errors="ignore").read()
+    _pm=("총괄 티켓은 선점하지 않" in s)
+    _pw_flag=("free_prework_" in s or "선작업 결과" in s)
+    d=meta_of(s)
+    try:
+     _qm,_qbody=_aa_parse_text(s)
+    except Exception:
+     _qm,_qbody={},s
+    _aa_snap_qb[str(f)]=(_msig,_qm,_qbody)
+    _aa_shared_put(f,_sig,{"s":_sig,"d":d,"m":_qm,"b":_qbody,"pm":_pm,"pw":_pw_flag,"t":_aa_now_ts})
+  else:
+   s=open(f,encoding="utf-8",errors="ignore").read()
+   _pw_flag=("free_prework_" in s or "선작업 결과" in s)
+   d=meta_of(s)
+  if gate_block(s,d,now,pm=_pm): continue
   pr=d.get("priority") or d.get("prio") or "9"
   m=re.search(r"\d+",pr); pr=int(m.group(0)) if m else 9
-  _pw=0 if ("free_prework_" in s or "선작업 결과" in s) else 1  # 261219-503 본착수 우선가산: 같은 순위면 선작업 붙은 티켓 먼저
+  _pw=0 if _pw_flag else 1  # 261219-503 본착수 우선가산: 같은 순위면 선작업 붙은 티켓 먼저
   items.append((pr,_pw,_age_ts_of(f,d,now),f,d))
  except Exception:
   continue
-items.sort(key=lambda x:(x[0],x[1],x[2]))  # 같은 순위 안에서는 오래 기다린 순(aging)
+# 261228 PROJ3-BOTTLENECK-RELAY-KIT-V1: 병목 점수(unblock_count·priority_score)를 같은 순위 동점 tie-break 로만 반영(파일 쓰기 0·실패 시 무해). 롤백: BOTTLENECK_RELAY_KIT_V1=0
+_brk_map={}
+if str(os.environ.get("BOTTLENECK_RELAY_KIT_V1","1")).strip().lower() not in ("0","false","off","no",""):
+ try:
+  from bottleneck_relay_kit import score_from_n100 as _brk_score
+  for _brk_r in ((_brk_score(top_n=200) or {}).get("ranked_tickets") or []):
+   _brk_map[str(_brk_r.get("id") or "")]=(int(_brk_r.get("unblock_count") or 0),int(_brk_r.get("priority_score") or 0))
+ except Exception:
+  _brk_map={}
+def _aa_sort_key(x):
+ _k=_age_weight_key(x[0],x[1],x[2],now.timestamp()) if _age_weight_v1_on() else (x[0],x[1],x[2])
+ if _brk_map:
+  _b=_brk_map.get(str(x[4].get("id") or ""))
+  return _k+((-_b[0],-_b[1]) if _b else (0,0))
+ return _k
+if _age_weight_v1_on():
+ items.sort(key=_aa_sort_key if _brk_map else (lambda x:_age_weight_key(x[0],x[1],x[2],now.timestamp())))  # 261228 AUTO_ASSIGN_AGE_V1 (#60): 같은 순위 안 최고령 대기 티켓 가중 · PROJ3 병목 tie-break
+ try:
+  _oldest_ts=min(it[2] for it in items)
+  note(f'oldest_wait_min={int(max(0.0, now.timestamp()-float(_oldest_ts))//60)} waiting_items={len(items)}')
+ except Exception:
+  pass
+else:
+ items.sort(key=_aa_sort_key if _brk_map else (lambda x:(x[0],x[1],x[2])))  # 같은 순위 안에서는 오래 기다린 순(aging) · PROJ3 병목 tie-break
+if _AA_SNAP_ON:
+ _aa_shared_save(_wait_files)
 if _soft_hold:
  # 기아 방지(제미나이 자문): 30분 이상 대기한 준비 티켓은 AIMD와 무관하게 최우선 1레인.
  # 단 하드 게이트(일꾼 생존·파일 겹침·선행)는 아래에서 그대로 적용, 과다 진입분은 강제종료 없이 자연 소모.
@@ -375,7 +815,12 @@ for a in agents:
   # 2026-12-20 지우님 정정: 휴먼 지시가 있어도 명단에 박지 말고 실제 상태값 확인과 본인 소통을 먼저 한다.
   # agent_state state가 working/idle이면 배정하고 human일 때만 제외한다. 상태값 없을 때만 판정기 보조.
   try:
-   _st=json.load(open(os.path.expanduser(chr(126)+"/.hermes/state/agent_state.json")))
+   if _AA_SNAP_ON:
+    if _aa_agent_state is None:
+     _aa_agent_state=json.load(open(os.path.expanduser(chr(126)+"/.hermes/state/agent_state.json")))
+    _st=_aa_agent_state
+   else:
+    _st=json.load(open(os.path.expanduser(chr(126)+"/.hermes/state/agent_state.json")))
    _actual=str((((_st.get("agents") or {}).get(a) or {}).get("state") or "")).lower()
   except Exception:
    _actual=""
@@ -397,17 +842,27 @@ for a in agents:
     import worker_verdict as _wv
     if _wv.judge(a).get("state")=="human": continue
    except Exception: continue
+  # 261228 구조개선-19 AUTO_ASSIGN_CIRCUIT_V1: 15분+ 무신호(quiet/ghost) 워커 배정 즉시 제외
+  if _aa_circuit_on():
+   try:
+    _cb=aa_circuit_block(a)
+   except Exception:
+    _cb=""
+   if _cb:
+    note(f"circuit_skip agent={a} reason={_cb}"); continue
   dpath=os.path.join(prog,a); os.makedirs(dpath,exist_ok=True)
-  if glob.glob(dpath+"/*.md"): continue
+  if (_snap().agent_busy(a) if _snap_on() else bool(glob.glob(dpath+"/*.md"))): continue
   pick=None
   # 2026-12-21 갈래B: 자동 배정도 queue_board claim 게이트(파일 잠금·선행·
   # 지정 담당·files 메타)를 그대로 통과해야 한다. 게이트를 못 읽으면 배정하지 않는다.
   try:
    import sys as _sys2; _sys2.path.insert(0,os.path.expanduser("~/.hermes/scripts"))
    import queue_board as _qb
+   _install_qb_parse_cache(_qb)
    _gate=_qb._claim_gate_block
   except Exception:
    note("assign_gate_unavailable"); continue
+  if _AA_SNAP_ON: _aa_snap_prime()
   for it in items:
    _desig=(it[4].get("owner") or "").strip()
    if not _desig or _desig.lower() in ("any","미정","none","null"):
@@ -416,12 +871,21 @@ for a in agents:
    try:
     import pathlib as _pl
     _m,_b=_qb.parse(_pl.Path(it[3]))
-    if _gate(_m,_pl.Path(Q),_b,who=a): continue
+    if not _canonical_candidate_allowed(_qb,_gate,_pl.Path(Q),_m,_b,a): continue
    except Exception:
     continue
    if _no_reclaim_block(it[4],a): continue  # AA058 반납한 사람에게 다시 배정 금지
    if str(a).startswith(_HEAVY_BLOCK_PREFIXES) and str(it[4].get("tier") or "").strip().lower() == "heavy":
     continue  # 261228-18: 무료 일꾼(hermes*)은 tier: heavy 티켓을 받지 않는다
+   # 261228 PROJ3-DIFFICULTY-ROUTE-MEM-V1: 난이도 판정 관찰(기본)·선택 보조(ENFORCE=1 일 때만 skip). 롤백: DIFFICULTY_ROUTE_MEM_V1=0
+   if str(a).startswith(_HEAVY_BLOCK_PREFIXES) and not str(it[4].get("tier") or "").strip():
+    _drm=_drm_tier_for(it[4])
+    if _drm and _drm.get("tier")=="tier2":
+     _drm_tid=str(it[4].get("id") or "")
+     if _drm_tid not in _DRM_NOTED:
+      _DRM_NOTED.add(_drm_tid); note(f"drm_tier2_observe agent={a} ticket={_drm_tid} score={_drm.get('score')} reason={_drm.get('reason','')}")
+     if str(os.environ.get("DIFFICULTY_ROUTE_MEM_ENFORCE_V1","0")).strip().lower() in ("1","true","on","yes"):
+      continue
    if a in assist_only:
     _st=(it[4].get('stage') or '')+' '+(it[4].get('tier') or '')+' '+(it[4].get('title') or '')+' '+(it[4].get('tags') or '')
     if not any(k in _st for k in ('선작업','검수','정리','light')): continue
@@ -438,8 +902,10 @@ for a in agents:
    if _claim_state == "stop": break
    if _claim_reason == "canonical_one_ticket_limit": items.insert(_pick_idx,pick)
    continue
+  if _snap_on(): _snap().note_moved(f,a)
   moved.append(a+':'+os.path.basename(f)[:40])
  except Exception:
   continue
-note(f"assigned={len(moved)} {moved} waiting={len(glob.glob(wait+'/*.md'))} roster={len(agents)}")
+_waiting_n=_snap().wait_count() if _snap_on() else len(glob.glob(wait+'/*.md'))
+note(f"assigned={len(moved)} {moved} waiting={_waiting_n} roster={len(agents)}")
 print(len(moved),moved)

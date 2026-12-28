@@ -16,6 +16,24 @@
 
 삭제는 하지 않는다. 취소는 queue_board cancel 로 취소/ 폴더로 옮기는 것뿐이다.
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse
 import datetime
 import glob
@@ -240,11 +258,11 @@ def cancel(row, summary):
     dst_dir = os.path.join(Q, '취소')
     try:
         os.makedirs(dst_dir, exist_ok=True)
-        open(p + '.bak_hold_loop', 'w', encoding='utf-8').write(row['text'])
+        _atomic_write_text(p + '.bak_hold_loop', row['text'])
         dst = os.path.join(dst_dir, row['name'])
         if os.path.exists(dst):
             dst = os.path.join(dst_dir, row['name'].replace('.md', '_취소.md'))
-        open(dst, 'w', encoding='utf-8').write(t)
+        _atomic_write_text(dst, t)
         os.remove(p)
         return 0, dst
     except OSError as e:
@@ -314,8 +332,8 @@ def do_resume(row, apply_):
     if apply_ and H is not None:
         try:
             t2 = H.apply_fields(row['text'], resume_after=new)
-            open(row['path'] + '.bak_hold_loop', 'w', encoding='utf-8').write(row['text'])
-            open(row['path'], 'w', encoding='utf-8').write(t2)
+            _atomic_write_text(row['path'] + '.bak_hold_loop', row['text'])
+            _atomic_write_text(row['path'], t2)
         except Exception as e:  # noqa: BLE001
             return {'action': 'resume', 'id': tid, 'why': '날짜 기입 실패: %s' % e}
     return {'action': 'resume', 'id': tid, 'why': '재개 날짜 없음 → %s 자동 기입' % new}
@@ -339,11 +357,11 @@ def do_reasonless(row, apply_):
         t2 = re.sub(r'(?m)^claimed_at:.*$', 'claimed_at: ""', t2, count=1)
         t2 = re.sub(r'(?m)^lease_until:.*$', 'lease_until: ""', t2, count=1)
         try:
-            open(row['path'] + '.bak_hold_loop', 'w', encoding='utf-8').write(row['text'])
+            _atomic_write_text(row['path'] + '.bak_hold_loop', row['text'])
             dst = os.path.join(Q, '대기', row['name'])
             if os.path.exists(dst):
                 dst = os.path.join(Q, '대기', row['name'].replace('.md', '_보류반송.md'))
-            open(dst, 'w', encoding='utf-8').write(t2 + note)
+            _atomic_write_text(dst, t2 + note)
             os.remove(row['path'])
         except OSError as e:
             return {'action': 'reasonless', 'id': tid, 'why': '반송 실패: %s' % e}
@@ -479,14 +497,14 @@ def main():
         if a.daily:
             try:
                 os.makedirs(os.path.dirname(DAILY_STAMP), exist_ok=True)
-                open(DAILY_STAMP, 'w', encoding='utf-8').write(iso())
+                _atomic_write_text(DAILY_STAMP, iso())
             except OSError as _io_exc:
                 print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     out = dict(m, dry_run=not apply_, planned=len(plan), done=done)
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
-        json.dump(out, open(STATE, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        _atomic_write_text(STATE, json.dumps(out, ensure_ascii=False, indent=1))
     except OSError as _io_exc:
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
     print(json.dumps(out, ensure_ascii=False))

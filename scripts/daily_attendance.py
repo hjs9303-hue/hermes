@@ -30,6 +30,17 @@ NEEDS_LOGIN_FLAG = HOME / ".hermes/runtime/state/daily_attendance_needs_login.fl
 NAVER_COOKIES_SSOT = HOME / ".hermes/secrets/naver_cookies.json"
 NAVER_SYNC_STATE = HOME / ".hermes/runtime/state/attendance_naver_sync.json"
 
+# 261228 NAVER-KAKAO-SESSION-SLIM-SLOT4: 세션 점검 상태 전이 1회 알림 + 보류/자동 복귀.
+#   - active → expired 전이에서만 딱 1회 알림을 보내고 그 세션을 보류(held)로 둔다.
+#   - 이미 expired(보류)인 세션을 다시 점검해도 알림은 0회(조용히 상태만 갱신).
+#   - expired 상태에서 쿠키/세션이 살아나면(expired → active) 보류를 풀고 복귀 1회 기록.
+#   - 롤백(1초): SESSION_TRANSITION_ALERT_V1=0 → 예전처럼 만료면 매번 경보.
+SESSION_ALERT_STATE = HOME / ".hermes/state/session_alert_state.json"
+SESSION_TRANSITION_ALERT_ENV = "SESSION_TRANSITION_ALERT_V1"
+# 실제 로그인 유지 토큰(카카오계정 _kawlt = 로그인 인증 토큰, _kadu·_kahai·_karmt = 보조 토큰).
+KAKAO_AUTH_COOKIES = ("_kawlt", "_kadu", "_kahai", "_karmt")
+NAVER_AUTH_COOKIES = ("NID_AUT", "NID_SES")
+
 
 def _sync_naver_cookies_ssot(ctx):
     """secrets/naver_cookies.json(SSOT) → attendance 프로필 단방향 동기화.
@@ -233,14 +244,175 @@ def _load_prev():
         return {}
 
 
+def _session_transition_alert_on():
+    """기본 ON. SESSION_TRANSITION_ALERT_V1=0 이면 예전(매번 경보) 경로로 1초 롤백."""
+    return os.environ.get(SESSION_TRANSITION_ALERT_ENV, "1").strip() != "0"
+
+
+def _session_alert_state_read(path=None):
+    p = pathlib.Path(path) if path else SESSION_ALERT_STATE
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("sessions"), dict):
+            return d
+    except Exception:
+        pass
+    return {"v": 1, "sessions": {}}
+
+
+def _session_alert_state_write(data, path=None):
+    p = pathlib.Path(path) if path else SESSION_ALERT_STATE
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _live_cookie_names(ctx):
+    """지금 살아있는(만료되지 않은) 쿠키 이름만. 값은 읽지 않는다."""
+    now = time.time()
+    names = set()
+    try:
+        for c in ctx.cookies():
+            exp = c.get("expires")
+            if exp is None or exp == -1 or exp == 0 or exp > now:
+                names.add(c.get("name"))
+    except Exception:
+        pass
+    return names
+
+
+def _evaluate_session_status(key, page_url, body_text, cookie_names):
+    """세션 점검 결과를 실제 인증 쿠키 증거와 함께 판정한다 → (status, reason, evidence).
+
+    - kakao_session: accounts.kakao.com/weblogin/account/info 는 headless Playwright 에서
+      실제 로그인 상태와 무관하게 카카오계정 로그인창으로 튕기는 오탐이 보고된다(네트워크
+      변경·헤드리스 차단 등). 그래서 실제 로그인 유지 토큰(_kawlt·_kadu 등)이 살아있으면
+      페이지가 로그인창이어도 만료로 단정하지 않는다(오탐 무시).
+    - naver_session: nidlogin 리다이렉트 또는 (NID_AUT/NID_SES 없음 + 로그인 문구)면 만료.
+    """
+    cur = str(page_url or "")
+    txt = str(body_text or "")
+    names = set(cookie_names or ())
+    if key == "kakao_session":
+        ck = sorted(c for c in KAKAO_AUTH_COOKIES if c in names)
+        # 주의: 점검 URL 자체가 .../weblogin/account/info 라서 "login" in url 로 보면 항상 True(오탐).
+        # 실제 로그인 페이지 경로(/login)만 벽으로 본다.
+        _low = cur.lower()
+        wall = ("/login" in _low) or ("/signin" in _low) or ("카카오계정" in txt and "로그인" in txt and "로그아웃" not in txt)
+        ev = {"auth_cookies": ck, "page_wall": bool(wall), "final_url": cur[:160]}
+        if ck:
+            why = "ok" if not wall else "카카오 인증쿠키 있음(headless 로그인창 오탐 무시)"
+            return "active", why, ev
+        if wall:
+            return "expired", "카카오 로그인 풀림(재로그인 필요 · _kawlt/_kadu 없음)", ev
+        return "expired", "카카오 인증쿠키 없음(_kawlt/_kadu) — 재로그인 필요", ev
+    # naver_session
+    ck = sorted(c for c in NAVER_AUTH_COOKIES if c in names)
+    has_cookie = bool(ck)
+    ev = {"auth_cookies": ck, "page_wall": bool("nidlogin" in cur), "final_url": cur[:160]}
+    if "nidlogin" in cur or (not has_cookie and "로그인" in txt):
+        return "expired", "네이버 로그인 풀림(재로그인 필요)", ev
+    return "active", "ok", ev
+
+
+def _apply_session_transitions(out, record_fn, dry_run=False, state_path=None):
+    """상태 파일(~/.hermes/state/session_alert_state.json) 기반 전이 처리.
+
+    record_fn(key, state, reason, notify, reset_first) → dict|None
+      * state: "expired" | "active"
+      * notify: 이번 호출이 실제 알림이어야 하는지(전이일 때만 True)
+    active→expired 전이에서만 notify=True 로 1회, expired 재점검은 notify=False,
+    expired→active 는 보류 해제 + 복귀 1회 기록(recovery_count). dry_run 이면 상태 파일·기록 무변경.
+    """
+    sp = pathlib.Path(state_path) if state_path else SESSION_ALERT_STATE
+    state = _session_alert_state_read(sp)
+    sessions = state.setdefault("sessions", {})
+    now_iso = _now()
+    summary = {}
+    changed = False
+    for key, info in (out.get("sessions") or {}).items():
+        cur = info.get("status") or "unknown"
+        reason = info.get("reason") or ""
+        ev = info.get("evidence") or {}
+        prev = sessions.get(key) or {}
+        prev_status = prev.get("status") or "unknown"
+        rec = dict(prev)
+        rec["status"] = cur
+        rec["reason"] = reason
+        rec["evidence"] = ev
+        rec["last_checked_at"] = now_iso
+        if cur == "expired":
+            if prev_status != "expired":
+                # active(또는 최초 관측) → expired: 딱 1회 알림 + 보류
+                rec["since"] = now_iso
+                rec["held"] = True
+                rec["last_transition"] = f"{prev_status}->expired"
+                rec["last_alert_at"] = now_iso if not dry_run else prev.get("last_alert_at")
+                rec["alert_count"] = int(prev.get("alert_count") or 0) + (0 if dry_run else 1)
+                res = None
+                if not dry_run:
+                    res = record_fn(key, "expired", reason, True, prev_status == "active") or {}
+                    rec["last_alert_notified"] = bool(res.get("notified", False))
+                summary[key] = {"transition": f"{prev_status}->expired", "alerted": not dry_run, "held": True}
+            else:
+                # 이미 expired(보류 중) → 알림 0, 계정 상태만 조용히 갱신
+                rec["held"] = True
+                if not dry_run:
+                    record_fn(key, "expired", reason, False, False)
+                summary[key] = {"transition": "none", "alerted": False, "held": True}
+        else:  # active
+            if prev_status == "expired":
+                # expired → active: 보류 해제 + 복귀 1회 기록
+                rec["held"] = False
+                rec["last_transition"] = "expired->active"
+                rec["recovered_at"] = now_iso
+                rec["recovery_count"] = int(prev.get("recovery_count") or 0) + (0 if dry_run else 1)
+                rec.pop("since", None)
+                if not dry_run:
+                    record_fn(key, "active", "recovered", False, False)
+                summary[key] = {"transition": "expired->active", "recovered": not dry_run, "held": False}
+            else:
+                rec["held"] = False
+                if not dry_run:
+                    record_fn(key, "active", reason, False, False)
+                summary[key] = {"transition": "none", "held": False}
+        sessions[key] = rec
+        changed = True
+    state["v"] = 1
+    state["updated_at"] = now_iso
+    if changed and not dry_run:
+        _session_alert_state_write(state, sp)
+    return {"enabled": True, "transitions": summary, "state_path": str(sp)}
+
+
+def _account_health_record(ah, key, state, reason, notify, reset_first=False):
+    """account_health 정본 호출 — 전이 알림이 어디서 막히지 않게 보장."""
+    if state == "expired":
+        if reset_first:
+            # account_health 자체 상태가 이미 expired 로 남아 있으면 전이 알림이 억제되므로
+            # (알림 없는) active 기록을 한 번 거쳐 '전이'로 만든다 — 전이 판정은 우리 상태 파일.
+            try:
+                ah.record_account_event(key, status_code=200, state="active", reason="pre_transition_reset",
+                                        source="session_precheck_0950", notify=False)
+            except Exception:
+                pass
+        return ah.record_account_event(key, status_code=401, state="expired", reason=reason,
+                                       source="session_precheck_0950", notify=notify)
+    return ah.mark_active_if_tracked(key, source="session_precheck_0950")
+
+
 def check_sessions(dry_run=False):
     """09:50 매일: 카카오·네이버 로그인 쿠키 유효성만 0원 사전 점검."""
     from playwright.sync_api import sync_playwright
 
     os.makedirs(PROFILE, exist_ok=True)
     checks = [
-        ("kakao_session", "https://accounts.kakao.com/weblogin/account/info", ("NID_AUT",)),
-        ("naver_session", "https://nid.naver.com/user2/help/myInfo?lang=ko_KR", ("NID_AUT", "NID_SES")),
+        ("kakao_session", "https://accounts.kakao.com/weblogin/account/info", KAKAO_AUTH_COOKIES),
+        ("naver_session", "https://nid.naver.com/user2/help/myInfo?lang=ko_KR", NAVER_AUTH_COOKIES),
     ]
     out = {"ts": _now(), "dry_run": dry_run, "sessions": {}}
     with sync_playwright() as p:
@@ -250,12 +422,11 @@ def check_sessions(dry_run=False):
             args=["--no-sandbox", "--disable-dev-shm-usage"],
         )
         _sync_naver_cookies_ssot(ctx)
-        cookies = ctx.cookies()
-        cookie_names = {c.get("name") for c in cookies if not c.get("expires") or c.get("expires", 0) == -1 or c.get("expires", 0) > time.time()}
         page = ctx.new_page()
         for key, url, _ in checks:
             st = "active"
             why = "ok"
+            ev = {}
             try:
                 page.goto(url, timeout=20000, wait_until="domcontentloaded")
                 time.sleep(1.5)
@@ -265,35 +436,39 @@ def check_sessions(dry_run=False):
                     txt = page.inner_text("body")[:2000]
                 except Exception:
                     pass
-                if key == "naver_session":
-                    has_cookie = ("NID_AUT" in cookie_names) or ("NID_SES" in cookie_names)
-                    if "nidlogin" in cur or (not has_cookie and "로그인" in txt):
-                        st = "expired"
-                        why = "네이버 로그인 풀림(재로그인 필요)"
-                else:
-                    if "login" in cur.lower() or ("카카오계정" in txt and "로그인" in txt and "로그아웃" not in txt):
-                        st = "expired"
-                        why = "카카오 로그인 풀림(재로그인 필요)"
+                # 내비게이션 반응(서버가 무효 쿠키를 지우기도 함) 뒤의 살아있는 쿠키로 판정한다
+                st, why, ev = _evaluate_session_status(key, cur, txt, _live_cookie_names(ctx))
             except Exception as e:
                 st = "expired"
                 why = f"점검오류:{type(e).__name__}"
-            out["sessions"][key] = {"status": st, "reason": why}
+                ev = {"error": str(e)[:120]}
+            out["sessions"][key] = {"status": st, "reason": why, "evidence": ev}
         ctx.close()
 
+    out["session_transition_v1"] = _session_transition_alert_on()
     try:
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         import account_health as _ah
-        for key, info in out["sessions"].items():
-            if info["status"] == "expired":
-                _ah.record_account_event(
-                    key, status_code=401, state="expired",
-                    reason=info["reason"], source="session_precheck_0950",
-                    notify=(not dry_run), dry_run=dry_run,
-                )
-            else:
-                _ah.mark_active_if_tracked(key, source="session_precheck_0950")
-    except Exception:
-        pass
+        if not _session_transition_alert_on():
+            # 1초 롤백 경로: 예전처럼 만료면 매번 record_account_event(notify)
+            for key, info in out["sessions"].items():
+                if info["status"] == "expired":
+                    _ah.record_account_event(
+                        key, status_code=401, state="expired",
+                        reason=info["reason"], source="session_precheck_0950",
+                        notify=(not dry_run), dry_run=dry_run,
+                    )
+                else:
+                    _ah.mark_active_if_tracked(key, source="session_precheck_0950")
+        else:
+            out["transition_v1"] = _apply_session_transitions(
+                out,
+                lambda key, st, reason, notify, reset_first: _account_health_record(
+                    _ah, key, st, reason, notify, reset_first),
+                dry_run=dry_run,
+            )
+    except Exception as e:
+        out["transition_error"] = str(e)[:120]
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

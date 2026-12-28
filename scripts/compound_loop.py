@@ -12,6 +12,24 @@
           queue_board.py claim 안내. 새 타이머·새 서비스는 만들지 않는다.
 """
 from __future__ import annotations
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 
 import collections
 import hashlib
@@ -51,7 +69,7 @@ def _state() -> dict:
 def _save_state(d: dict) -> None:
     try:
         STATE.parent.mkdir(parents=True, exist_ok=True)
-        STATE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(STATE, json.dumps(d, ensure_ascii=False, indent=1))
     except Exception:
         pass
 
@@ -396,7 +414,7 @@ def weekly_return_types(days: int = 7, verbose=True) -> str:
                   "- 중앙값 %d분 · 최소 %d분 · 최대 %d분 (표본 %d)" % (
                       quiet[len(quiet) // 2], quiet[0], quiet[-1], len(quiet))]
     out_md = SHARE / "주간_반납유형_세분화.md"
-    out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(out_md, "\n".join(lines) + "\n")
     ev = EVID / ("weekly_return_types_%s.txt" % datetime.now().strftime("%Y%m%d"))
     with ev.open("a", encoding="utf-8") as fh:
         fh.write("\n=== %s (최근 %d일) ===\n" % (now_iso(), days))
@@ -436,7 +454,7 @@ def hotspot_top10(days: int = 14, verbose=True) -> str:
     lines += ["", "## 읽는 법", "- 1~3위는 같은 고침이 반복된다는 뜻입니다. 다음 티켓을 쪼갤 때 이 파일부터 봅니다.",
               "- 7일 안에 다시 나온 파일은 회귀 스모크 검사 대상에 자동으로 들어갑니다."]
     out = SHARE / "핫스팟_파일_TOP10.md"
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(out, "\n".join(lines) + "\n")
     ev = EVID / "hotspot_top10_261215.txt"
     with ev.open("a", encoding="utf-8") as fh:
         fh.write("\n=== %s (최근 %d일) ===\n" % (now_iso(), days))
@@ -499,7 +517,7 @@ def agent_scorecard(days: int = 14, verbose=True) -> str:
                "agents": rows}
     js = SHARE / "에이전트_성적표_최신.json"
     tmp = js.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    _atomic_write_text(tmp, json.dumps(payload, ensure_ascii=False, indent=1))
     tmp.replace(js)
     top3 = sorted(rows, key=lambda r: -(r["완료"] or 0))[:3]
     md = ["# 에이전트 성적표 3줄 (자동 갱신: %s · 최근 %d일)" % (datetime.now().strftime("%Y-%m-%d %H:%M"), days), ""]
@@ -511,7 +529,7 @@ def agent_scorecard(days: int = 14, verbose=True) -> str:
     else:
         md.append("1. 최근 %d일 완료 기록이 없습니다." % days)
     md += ["", "> 자세한 표: `공유/에이전트_성적표_최신.json` · 일일 서사: `공유/일일_성적표_최신.md`(daily_scorecard.py)"]
-    (SHARE / "에이전트_성적표_3줄.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    _atomic_write_text(SHARE / "에이전트_성적표_3줄.md", "\n".join(md) + "\n")
     ev = EVID / "agent_scorecard_261215.txt"
     with ev.open("a", encoding="utf-8") as fh:
         fh.write("\n=== %s (최근 %d일) ===\n" % (now_iso(), days))
@@ -568,7 +586,7 @@ def preference_filter(days: int = 30, verbose=True, force: bool = False) -> dict
             md.append("- %s (%d회 · 티켓 %s)" % (k, n, sample.get(k, "")))
     else:
         md.append("- 최근 %d일 새 선호 기록 없음" % days)
-    (SHARE / "취향_필터_최신.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    _atomic_write_text(SHARE / "취향_필터_최신.md", "\n".join(md) + "\n")
     ev = EVID / "preference_filter_261215.txt"
     with ev.open("a", encoding="utf-8") as fh:
         fh.write("\n=== %s (최근 %d일) ===\n" % (now_iso(), days))

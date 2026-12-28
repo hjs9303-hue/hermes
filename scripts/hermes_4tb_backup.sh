@@ -5,6 +5,12 @@ set -euo pipefail
 # 2026-12-23 (261223-CORE-049): core·immich·shared 3모듈 분리 및 모듈별 상태 기록(backup_modules_status.json) 추가.
 #   BACKUP_MOD_049=0 설정 시 기존 단일 잠금/단일 흐름으로 즉시 롤백된다.
 T0=$SECONDS
+# 261228 슬롯1: systemd 유닛 밖(직접 실행)에서도 백업이 CPU·I/O 를 양보하도록 자체 우선순위를 낮춘다.
+#   (롤백: HERMES_4TB_SELF_NICE=0) 이미 유닛 Nice=19·IOSchedulingClass=idle 이면 그대로 유지된다.
+if [[ "${HERMES_4TB_SELF_NICE:-1}" != "0" ]]; then
+  renice -n 19 -p $$ >/dev/null 2>&1 || true
+  ionice -c3 -p $$ >/dev/null 2>&1 || true
+fi
 T_START=$(date '+%Y-%m-%d %H:%M:%S')
 HERMES_BASE="/home/fred9303/.hermes"
 STATE_FILE="$HERMES_BASE/state/hermes_4tb_backup.last"

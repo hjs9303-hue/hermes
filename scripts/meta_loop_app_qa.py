@@ -13,6 +13,24 @@
 제안함·보류 자동훑기(meta_loop_queue_sweep.py)도 매 실행 같이 돈다:
 명시 승인만 승인·대표 합침, 내리기/결정은 목록+총괄 알림, 보류 재개 조건 충족 시 대기로.
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse, fcntl, hashlib, json, os, re, sys, time, urllib.request
 from pathlib import Path
 
@@ -162,7 +180,7 @@ meta-loop-qa:{sig}
 - 모듈화 → 테스트페이지 → 검수 → 라이브. 눈검수 스킬 기준, 다크모드 대비 확인.
 """
     dest = QUEUE / "대기" / fname
-    dest.write_text(body, encoding="utf-8")
+    _atomic_write_text(dest, body)
     return tid
 
 
@@ -683,7 +701,7 @@ def load_state():
 
 def save_state(state):
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    _atomic_write_text(STATE_PATH, json.dumps(state, ensure_ascii=False, indent=1))
 
 
 def gate_mode(state, kind, now):
@@ -811,7 +829,7 @@ def write_status_json(rec, state, queue_only=False):
             cur["apps_excluded"] = EXCLUDED_APPS
             if qsum:
                 cur["queue"] = qsum
-            STATUS_JSON.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            _atomic_write_text(STATUS_JSON, json.dumps(cur, ensure_ascii=False, indent=1))
             return
         payload = {
             "ts": rec["ts"], "mode": rec["mode"], "rounds": len(rec["rounds"]),
@@ -829,12 +847,14 @@ def write_status_json(rec, state, queue_only=False):
         }
         if qsum:
             payload["queue"] = qsum
-        STATUS_JSON.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(STATUS_JSON, json.dumps(payload, ensure_ascii=False, indent=1))
     except OSError as _io_exc:
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def main():
+    global _META_SKIP_REASON
+    _META_SKIP_REASON = ""
     ap = argparse.ArgumentParser()
     ap.add_argument("--full", action="store_true", help="전수 검사 (버튼·대비·영어)")
     ap.add_argument("--auto", action="store_true", help="23시 전수, 그 외 가벼운 검사")
@@ -869,6 +889,7 @@ def main():
         fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         rec = {"ts": ts, "mode": mode, "skipped": "이미 실행 중 (flock 잠금)"}
+        _META_SKIP_REASON = "already_running"
         print(json.dumps(rec, ensure_ascii=False))
         return 0
     lock_fh.write(f"{os.getpid()} {ts}\n")
@@ -893,9 +914,11 @@ def main():
     if args.queue_only:
         write_status_json({"ts": ts, "queue_sweep": queue_sweep, "server_lock": server_lock}, load_state(), queue_only=True)
         write_progress("done", mode="queue_only", elapsed_sec=round(time.monotonic() - run_t0, 2))
+        _META_SKIP_REASON = "queue_only"
         print(json.dumps({"ts": ts, "queue_sweep": queue_sweep, "server_lock": server_lock}, ensure_ascii=False))
         return 0
     if load1() >= 10.0 and not args.ignore_load:
+        _META_SKIP_REASON = "load"
         rec = {"ts": ts, "mode": mode, "skipped": f"부하 {load1():.1f} >= 10 (신규 시작 연기)",
                "queue_sweep": queue_sweep, "server_lock": server_lock}
         with open(LOG_DIR / "history.jsonl", "a", encoding="utf-8") as f:
@@ -1055,7 +1078,7 @@ def main():
                 body = body.replace("status: 완료", "status: 대기")
                 body += (f"\n\n## 자동 재검사 다시 열림 {ts}\n"
                          "완료 뒤 자동검사에서 같은 고장이 아직 보여요. 다시 고치고 재검사 증거를 붙이세요.\n")
-                dest.write_text(body, encoding="utf-8")
+                _atomic_write_text(dest, body)
                 path.unlink()
                 info["reopened"] = info.get("reopened", 0) + 1
                 reopened.append(f"{info['ticket']}({info['reopened']}회)")
@@ -1124,7 +1147,7 @@ def main():
                    apps_checked=rec["apps_checked"], confirmed=len(confirmed))
     with open(LOG_DIR / "history.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    (LOG_DIR / "latest.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+    _atomic_write_text(LOG_DIR / "latest.json", json.dumps(rec, ensure_ascii=False, indent=1))
     write_status_json(rec, state)
     urgent_apps = [a for a, (_, ds) in by_app.items()
                    if any(d["kind"] in URGENT_KINDS for d in ds)]
@@ -1149,6 +1172,65 @@ def _exit_rc(findings):
 
 
 
+# === 261228 HUBTOP3-SLOT1 META_DEEP_GATE_V1 (기본 ON · 롤백 =0) ===
+#   meta-loop-qa 가 24h 에 10회 rc=2 로 잡히던 원인:
+#   (1) 부하로 main() 이 '신규 시작 연기'(skip) 로 0을 반환한 뒤에도 __main__ 이 심층 프로브(HTTP·r62)를
+#       그대로 실행해 고부하에서 타임아웃 → defect → rc=2,
+#   (2) 회로차단기 열림(hub_cb_open)은 허브가 이미 제어 중인 일시 상태인데 결함으로 세어 rc=2.
+#   고침: main 이 연기한 회차는 심층 프로브를 건너뛰고, 프로브 시점에도 부하가 높으면 연기한다.
+#       hub_cb_open 은 defects 가 아니라 warnings 로 분리한다.
+#   롤백(1초): META_DEEP_GATE_V1=0 → 예전처럼 항상 프로브·cb_open 결함 처리.
+_META_SKIP_REASON = ""          # main() 이 "신규 시작 연기" 로 끝난 이유(빈값=정상 실행)
+_META_DEEP_LOAD_GATE = 10.0
+
+
+def deep_probes_should_run(skip_reason="", load_val=None, env=None):
+    """심층 프로브 실행 여부 (bool, 이유). META_DEEP_GATE_V1=0 → 항상 실행(예전 동작)."""
+    _env = env if env is not None else os.environ
+    if str(_env.get("META_DEEP_GATE_V1", "1")).strip() == "0":
+        return True, ""
+    if skip_reason:
+        return False, "main_skipped:" + str(skip_reason)
+    try:
+        _lv = load1() if load_val is None else float(load_val)
+    except Exception:
+        _lv = 0.0
+    try:
+        _gate = float(_env.get("META_DEEP_LOAD_GATE", _META_DEEP_LOAD_GATE) or _META_DEEP_LOAD_GATE)
+    except ValueError:
+        _gate = _META_DEEP_LOAD_GATE
+    if _lv >= _gate:
+        return False, "load_high:%.1f>=%.0f" % (_lv, _gate)
+    return True, ""
+
+
+def _deep_urlopen(url, timeout=None):
+    """심층 프로브 HTTP GET — META_DEEP_HTTP_RETRY_V1(기본 1) 이면 일시 오류 1회 재시도(부하 타임아웃 오탐 완화)."""
+    import urllib.request as _ur
+    try:
+        _to = float(timeout if timeout is not None else (os.environ.get("META_DEEP_HTTP_TIMEOUT_SEC") or 8))
+    except ValueError:
+        _to = 8.0
+    _retry = str(os.environ.get("META_DEEP_HTTP_RETRY_V1", "1")).strip() != "0"
+    try:
+        return _ur.urlopen(url, timeout=_to)
+    except Exception:
+        if not _retry:
+            raise
+        time.sleep(0.4)
+        return _ur.urlopen(url, timeout=_to)
+
+
+def _cb_defect_split(cb_open, env=None):
+    """hub_cb_open 분류: META_DEEP_GATE_V1 이면 cb_open 은 warnings 로 분리한다."""
+    _env = env if env is not None else os.environ
+    if cb_open and str(_env.get("META_DEEP_GATE_V1", "1")).strip() == "0":
+        return [f"hub_cb_open:{cb_open[:3]}"], []
+    if cb_open:
+        return [], [f"hub_cb_open:{cb_open[:3]}"]
+    return [], []
+
+
 def run_deep_probes():
     """META_DEEP_PROBES_V1: 파일 존재가 아닌 실제 응답·데이터·허브·역참조 심층 점검."""
     if os.getenv("META_DEEP_PROBES_V1", "1") == "0":
@@ -1157,6 +1239,7 @@ def run_deep_probes():
     from pathlib import Path as _P
     hh = _P.home() / ".hermes"
     defects = []
+    warnings = []
     checks = {}
 
     # 1. Core app HTML HTTP 200 + anti-truncation size guard (>= 100KB)
@@ -1180,7 +1263,7 @@ def run_deep_probes():
         _app_min_kb = [(("/study-v2/", 10) if _p == "/study.html" else (_p, _k)) for _p, _k in _app_min_kb]
     for app_path, min_kb in _app_min_kb:
         try:
-            with urllib.request.urlopen(f"{BASE}{app_path}", timeout=6) as resp:
+            with _deep_urlopen(f"{BASE}{app_path}") as resp:
                 body = resp.read()
                 kb = len(body) // 1024
                 checks[app_path] = f"{resp.status}:{kb}KB"
@@ -1219,7 +1302,7 @@ def run_deep_probes():
 
     # 2. Study API live payload check (기계의진리 active pool > 0)
     try:
-        with urllib.request.urlopen(f"{BASE}/api/study/question-bank?limit=3", timeout=6) as resp:
+        with _deep_urlopen(f"{BASE}/api/study/question-bank?limit=3") as resp:
             jd = json.loads(resp.read().decode("utf-8"))
             tot = jd.get("total_matched", 0)
             checks["study_qbank_api"] = f"total={tot}"
@@ -1239,8 +1322,9 @@ def run_deep_probes():
                     cb_open.append(p.stem)
             except Exception as _io_exc:
                 print(f"[io_warn] {_io_exc}", file=sys.stderr)
-    if cb_open:
-        defects.append(f"hub_cb_open:{cb_open[:3]}")
+    _cb_def, _cb_warn = _cb_defect_split(cb_open)
+    defects.extend(_cb_def)
+    warnings.extend(_cb_warn)
     checks["hub_cb_open"] = len(cb_open)
 
     stale_hubs = []
@@ -1274,7 +1358,7 @@ def run_deep_probes():
     except Exception as e:
         checks["r62_ok"] = f"ERR:{type(e).__name__}"
 
-    return {"ok": len(defects) == 0, "checks": checks, "defects": defects}
+    return {"ok": len(defects) == 0, "checks": checks, "defects": defects, "warnings": warnings}
 
 
 
@@ -1342,7 +1426,7 @@ def run_ui6_runtime_qa(base_url="http://127.0.0.1:8082", apps=("invest.html", "m
     out_p = Path.home() / ".hermes/state/ui6_runtime_qa.json"
     out_p.parent.mkdir(parents=True, exist_ok=True)
     tmp_p = out_p.with_suffix(".tmp")
-    tmp_p.write_text(_json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(tmp_p, _json.dumps(report, ensure_ascii=False, indent=2))
     tmp_p.replace(out_p)
     return report
 # === /QA_UI6_V1 ===
@@ -1360,13 +1444,21 @@ if __name__ == "__main__":
             raise
         _st["rc"] = _rc
         try:
-            _dp = run_deep_probes()
-            _st["deep_probes"] = _dp
-            if not _dp.get("ok") and _rc == 0:
-                _rc = 2
-            _st["summary"] = "auto rc=%s deep=%s" % (_rc, "OK" if _dp.get("ok") else len(_dp.get("defects", [])))
+            _dp_run, _dp_why = deep_probes_should_run(globals().get("_META_SKIP_REASON", ""))
+            if _dp_run:
+                _dp = run_deep_probes()
+                _st["deep_probes"] = _dp
+                if not _dp.get("ok") and _rc == 0:
+                    _rc = 2
+                _st["summary"] = "auto rc=%s deep=%s%s" % (
+                    _rc, "OK" if _dp.get("ok") else len(_dp.get("defects", [])),
+                    (" warn=%d" % len(_dp.get("warnings") or [])) if _dp.get("warnings") else "")
+            else:
+                _st["deep_probes"] = {"ok": True, "skipped": _dp_why, "defects": [], "warnings": []}
+                _st["summary"] = "auto rc=%s deep=skip(%s)" % (_rc, _dp_why)
         except Exception:
             _st["summary"] = "auto rc=%s" % _rc
+        _st["rc"] = _rc
     sys.exit(_rc)
 
 

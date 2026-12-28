@@ -73,12 +73,24 @@ def check_age(key, label, age, limit_h, dedupe=12):
     return ok
 
 
+def _market_holiday(day):
+    """정본 시장 휴장일(state/market_calendar_ssot.json) 여부 — 못 읽으면 False(예전 평일 계산)."""
+    try:
+        _sd = str(H / ".hermes/scripts")
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        from zr_modules.market_clock import is_holiday as _is_hol
+        return bool(_is_hol(day.strftime("%Y-%m-%d")))
+    except Exception:
+        return False
+
+
 def business_age_days(as_of):
-    """as_of 다음날부터 오늘까지 평일 수 (금 종가→월요일=1)."""
+    """as_of 다음날부터 오늘까지 평일 수 (금 종가→월요일=1). 정본 휴장일은 빼고 센다(261228)."""
     age, d = 0, as_of
     while d < NOW.date():
         d += timedelta(days=1)
-        age += d.weekday() < 5
+        age += d.weekday() < 5 and not _market_holiday(d)
     return age
 
 
@@ -153,18 +165,155 @@ def check_4_collectors_heartbeat():
         _eval_heartbeat_rec(source, label, rec, fallback_age=fallbacks.get(source))
 
 
+# ── 261228 FRESHNESS_CONTRACT_V1(기본 1 · =0이면 롤백): CP06 freshness 실배선 ──
+# 기존 나이(age) 검사는 그대로 두고, 켰을 때만 state/freshness_registry.json 의 대상에
+# slot2_data.freshness 계약(동적 producer 영수증·SHA·시간 경계 → FRESH/STALE/UNKNOWN)을 추가로 적용한다.
+# 기본 ON: 261228 10:30 라이브 실측 FRESH 6/6·오탐 0 뒤 최소 활성화. 롤백: FRESHNESS_CONTRACT_V1=0.
+FRESHNESS_REGISTRY = Path(os.environ.get(
+    "FRESHNESS_REGISTRY_PATH", str(Path.home() / ".hermes/state/freshness_registry.json")))
+
+
+def _freshness_contract_checks(registry_path=None, now_iso=None):
+    """CP06 freshness 어댑터(읽기 전용) — registry 대상별 계약 판정 목록을 돌려준다."""
+    import hashlib as _hl
+    rp = Path(registry_path) if registry_path else FRESHNESS_REGISTRY
+    try:
+        reg = json.loads(rp.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return [{"target_id": "*", "status": "UNKNOWN", "reason": "registry_unreadable"}]
+    try:
+        from zr_modules import freshness_contract as _fc
+    except Exception:  # noqa: BLE001
+        try:
+            import freshness_contract as _fc
+        except Exception as _e:  # noqa: BLE001
+            return [{"target_id": "*", "status": "UNKNOWN", "reason": "helper_unavailable:" + type(_e).__name__}]
+    now_s = now_iso or NOW.isoformat()
+    out = []
+    for item in (reg.get("targets") or []):
+        tid = str(item.get("target_id") or "?")
+        try:
+            path = Path(os.path.expanduser(str(item.get("file") or "")))
+            if not item.get("target_id") or not path.is_file():
+                out.append({"target_id": tid, "status": "UNKNOWN", "reason": "file_missing"})
+                continue
+            raw = path.read_bytes()
+            obs = _hl.sha256(raw).hexdigest()
+            doc = json.loads(raw.decode("utf-8", errors="replace"))
+            ts_raw = doc.get(item.get("ts_field") or "updated")
+            rev = str(item.get("revision_prefix") or "") + str(ts_raw)
+            producer = item.get("producer_id")
+            emission = {"target_id": tid, "revision": rev, "producer_id": producer,
+                        "sha256": obs, "completed_at": str(ts_raw), "rc": 0, "generation": rev}
+            e = {"target_id": tid, "revision": rev, "observed_sha256": obs, "kind": "dynamic",
+                 "registry_known": True, "producer_id": producer,
+                 "max_age_seconds": int(item.get("max_age_seconds") or 0),
+                 "now": now_s, "emission": emission}
+            res = _fc.freshness(e)
+            out.append(dict(res, target_id=tid))
+        except Exception as _e:  # noqa: BLE001
+            out.append({"target_id": tid, "status": "UNKNOWN", "reason": "adapter_error:" + type(_e).__name__})
+    return out
+
+
+# ── 261228 FRESH_EVIDENCE_V1(기본 1 · =0이면 예전 로그 파일 기준으로 롤백) ──
+# 원인: 타이머가 timer_hub_core038 로 흡수된 뒤(12-24~25) stdout 이 옛 로그 파일에 더 이상
+# 적히지 않아(구글뉴스/아이디어 로그 0B, RSS 12-23 정지) 실제로는 정상 실행 중인데도
+# '수집 멈춤' 허위 경보(RSS 115h·아이디어 105h·구글뉴스 105h)가 반복됐다.
+# 실제 성공 증거(프로듀서 구조화 로그·상태파일·타이머허브 성공 영수증)로 신선도를 판정한다.
+# 롤백: FRESH_EVIDENCE_V1=0 → 예전 로그 파일 mtime 기준 그대로.
+def _fresh_evidence_on():
+    return os.environ.get("FRESH_EVIDENCE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ep_to_ts(value):
+    """epoch 초(숫자) 또는 ISO 문자열 → epoch 초."""
+    try:
+        if isinstance(value, (int, float)):
+            return float(value)
+        d = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=KST)
+        return d.timestamp()
+    except Exception:
+        return None
+
+
+def _hub_item_success_ts(item_name):
+    """timer_hub 영수증에서 해당 항목이 rc 0/2 로 성공한 가장 최근 완료 시각(epoch 초)."""
+    rcpt_dir = H / ".hermes/state/receipts"
+    best = None
+    if rcpt_dir.is_dir():
+        for rp in rcpt_dir.glob("hub*.json"):
+            rd = read_json(rp) or {}
+            rts = rd.get("ts")
+            if not rts:
+                continue
+            for item in (rd.get("results") or []):
+                if (isinstance(item, dict) and item.get("name") == item_name
+                        and item.get("rc") in (0, 2) and item.get("tail") not in ("throttled",)):
+                    t = _ep_to_ts(rts)
+                    if t is not None and (best is None or t > best):
+                        best = t
+    return best
+
+
+def _hub_item_stamp_ts(item_name):
+    """timer_hub 항목 시작 stamp(hub_core038_<name>.ts)의 epoch 초."""
+    p = H / ".hermes/state" / ("hub_core038_%s.ts" % item_name)
+    try:
+        return float(p.read_text(encoding="utf-8").strip()) if p.exists() else None
+    except Exception:
+        return None
+
+
+def _rss_harvester_success_ts():
+    """RSS 하베스터가 스스로 남기는 harvest_summary(structlog) 중 마지막 성공(feeds_ok) 시각."""
+    p = H / ".hermes/logs/rss_harvester_structlog.jsonl"
+    try:
+        lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()[-400:]
+    except Exception:
+        return None
+    last = None
+    for ln in lines:
+        try:
+            rec = json.loads(ln)
+        except Exception:
+            continue
+        if rec.get("event") == "harvest_summary" and rec.get("feeds_ok") is True:
+            t = _ep_to_ts(rec.get("timestamp"))
+            if t is not None and (last is None or t > last):
+                last = t
+    return last
+
+
 def collect():
     # --- 뉴스 원천 ---
     log = H / ".hermes/logs/google_news_collector.log"
-    check_age("news_google_stale", "구글 뉴스", file_age(log), 2.5, 6)
+    if _fresh_evidence_on():
+        # timer_hub 흡수 후 옛 로그가 비어도 실제 성공 증거로 판정(261228)
+        g_ts = _hub_item_success_ts("google-news-collector") or _hub_item_stamp_ts("google-news-collector")
+        g_age = age_hours(g_ts) if g_ts else file_age(log)
+        check_age("news_google_stale", "구글 뉴스", g_age, 2.5, 6)
+        r_ts = (_rss_harvester_success_ts()
+                or _hub_item_success_ts("rss-knowledge-harvester")
+                or _hub_item_stamp_ts("rss-knowledge-harvester"))
+        r_age = age_hours(r_ts) if r_ts else file_age(H / ".hermes/rss_knowledge_harvester.log")
+        check_age("rss_harvester_stale", "RSS 지식 수집", r_age, 2.5, 12)
+        idea_state = H / ".hermes/runtime/idea_collect_state.json"
+        i_ts = idea_state.stat().st_mtime if idea_state.exists() else _hub_item_stamp_ts("idea-collect")
+        i_age = age_hours(i_ts) if i_ts else file_age(H / ".hermes/logs/idea_collect.log")
+        check_age("idea_collect_stale", "아이디어 수집", i_age, 1.5, 12)
+    else:
+        check_age("news_google_stale", "구글 뉴스", file_age(log), 2.5, 6)
+        check_age("rss_harvester_stale", "RSS 지식 수집",
+                  file_age(H / ".hermes/rss_knowledge_harvester.log"), 2.5, 12)
+        check_age("idea_collect_stale", "아이디어 수집",
+                  file_age(H / ".hermes/logs/idea_collect.log"), 1.5, 12)
     if log.exists():
         runs = news_runs(log.read_text(encoding="utf-8", errors="ignore").splitlines()[-40:])
         if len(runs) >= 2 and runs[-1] == 0 and runs[-2] == 0:
             add("news_google_fail", 6, "구글 뉴스 수집이 두 회차 연속 한 건도 못 넣었어요.")
-    check_age("rss_harvester_stale", "RSS 지식 수집",
-              file_age(H / ".hermes/rss_knowledge_harvester.log"), 2.5, 12)
-    check_age("idea_collect_stale", "아이디어 수집",
-              file_age(H / ".hermes/logs/idea_collect.log"), 1.5, 12)
     check_age("github_watch_stale", "깃허브 일일 확인",
               file_age(H / ".hermes/logs/github_daily_watch.log"), 30, 24)
     try:
@@ -277,6 +426,11 @@ def collect():
                     if not prev or str(rts) > str(prev):
                         hub_ts_map[item["name"]] = rts
 
+    # 261228: hermes-news-intelligence.timer 는 12-20 뉴스 파이프라인 단순화로 흡수·중지(유닛 .bak,
+    # systemd 없음). 살아있는 정본 생산자는 timer_hub 1h 항목 news-summary-daily-hourly
+    # (news_summary_daily.py --today --force) → 그 성공 영수증으로 신선도를 판정한다.
+    absorbed_hub_item = {"hermes-news-intelligence": "news-summary-daily-hourly"}
+
     for unit, label, limit_h in [
             ("invest-earnings-refresh", "실적 갱신 타이머", 26),
             ("invest-dashboard-refresh", "투자 대시보드 갱신 타이머", 60),
@@ -287,7 +441,10 @@ def collect():
             ("hermes-news-intelligence", "뉴스 인텔리전스", 30),
             ("paperless-sync", "문서 동기화", 26)]:
         try:
-            age = age_hours(hub_ts_map.get(unit)) if unit in hub_ts_map else None
+            ts_val = hub_ts_map.get(unit)
+            if ts_val is None and unit in absorbed_hub_item:
+                ts_val = hub_ts_map.get(absorbed_hub_item[unit])
+            age = age_hours(ts_val) if ts_val else None
             if age is None and unit == "music-chart-daily":
                 age = file_age(DATA / ("music_chart_%s.json" % today))
             if age is None and unit == "hermes-news-intelligence":
@@ -307,6 +464,22 @@ def collect():
     # --- 4대 수집기(유튜브·네이버카페·스레드·텔레그램) 0토큰 하트비트 ---
     check_4_collectors_heartbeat()
 
+    # --- 261228 FRESHNESS_CONTRACT_V1(기본 1 · =0이면 롤백): CP06 freshness 계약 판정 ---
+    if os.environ.get("FRESHNESS_CONTRACT_V1", "1") == "1":
+        try:
+            for _fr in _freshness_contract_checks():
+                _st = _fr.get("status")
+                _ok = (_st == "FRESH")
+                _age_s = _fr.get("age_seconds")
+                checks.append({"key": "fresh_" + str(_fr.get("target_id")),
+                               "age_h": None if _age_s is None else round(float(_age_s) / 3600.0, 1),
+                               "limit_h": None, "ok": _ok, "contract": _st, "reason": _fr.get("reason")})
+                if not _ok:
+                    add("fresh_" + str(_fr.get("target_id")), 12,
+                        "자료 신선도 계약: %s %s (%s)." % (_fr.get("target_id"), _st, _fr.get("reason")))
+        except Exception as _fexc:  # noqa: BLE001
+            add("fresh_contract_error", 12, "신선도 계약 어댑터 오류: %s" % type(_fexc).__name__)
+
 
 def selftest():
     assert news_runs(["DONE: 5 articles", "FAIL: partial inserted=8 kept"]) == [5, 8]
@@ -314,6 +487,22 @@ def selftest():
     assert business_age_days(NOW.date()) == 0
     fri = NOW.date() - timedelta(days=(NOW.weekday() - 4) % 7 or 7)
     assert business_age_days(fri) >= 1
+    # 261228: 정본 휴장일(성탄절 2026-12-25)은 영업일 수에서 제외
+    assert _market_holiday(date(2026, 12, 25)) is True
+    assert _market_holiday(date(2026, 12, 26)) is False
+    if NOW.date() == date(2026, 12, 28):
+        assert business_age_days(date(2026, 12, 24)) == 1
+    # 261228 구조개선-31: 휴장일이 낀 주말·연휴의 영업일 수(고정 날짜로 NOW 무관 검증)
+    _saved_now = NOW
+    try:
+        globals()["NOW"] = datetime(2026, 12, 28, 12, tzinfo=KST)
+        assert business_age_days(date(2026, 12, 25)) == 1   # 성탄절(휴장) 다음 월요일 = 1영업일
+        assert business_age_days(date(2026, 12, 27)) == 1   # 일요일 -> 월요일 = 1영업일
+        assert business_age_days(date(2026, 12, 23)) == 2   # 24(영업)+25(휴장)+주말 제외 -> 2
+        globals()["NOW"] = datetime(2026, 12, 26, 12, tzinfo=KST)
+        assert business_age_days(date(2026, 12, 25)) == 0   # 토요일에 성탄절 종가 기준 = 0영업일
+    finally:
+        globals()["NOW"] = _saved_now
     assert age_hours(None) is None and age_hours("2026-12-21 15:20:18 KST") is not None
     # 4대 수집기 하트비트 계약 테스트
     issues.clear()
@@ -325,6 +514,18 @@ def selftest():
     checks.clear()
     _eval_heartbeat_rec("youtube", "유튜브", {"consecutive_zero_count": 0, "last_ok_ts": NOW.isoformat()})
     assert not issues
+    # 261228 수집 신선도 실증거 헬퍼(롤백 스위치 포함)
+    assert _fresh_evidence_on() is True
+    _fe_old = os.environ.get("FRESH_EVIDENCE_V1")
+    os.environ["FRESH_EVIDENCE_V1"] = "0"
+    try:
+        assert _fresh_evidence_on() is False
+    finally:
+        if _fe_old is None:
+            os.environ.pop("FRESH_EVIDENCE_V1", None)
+        else:
+            os.environ["FRESH_EVIDENCE_V1"] = _fe_old
+    assert _ep_to_ts("2026-12-28T09:00:00+09:00") is not None
     issues.clear()
     checks.clear()
     print("SELFTEST OK")

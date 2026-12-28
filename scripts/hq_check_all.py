@@ -6,6 +6,24 @@
   python3 hq_check_all.py --list                    범주별 정본 매핑 + WARN 전용 정리 후보
   python3 hq_check_all.py --stage asset|wire|done|sync|all
 인자 없이 부르면 기존 5분 점검 묶음 그대로 돈다."""
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import json
 import sys, os, subprocess, sys, datetime, time, urllib.request
 from pathlib import Path
@@ -279,7 +297,7 @@ def check_pending_debates_ntfy(dry_run=False):
         # 261227 슬롯2: 야간 무음(22~08시)으로 실제 발송이 안 됐으면 쿨다운을 찍지 않는다 → 아침 첫 점검에서 다시 시도.
         if isinstance(_res, dict) and _res.get("reason") == "night_quiet":
             return
-        st_f.write_text(str(now))
+        _atomic_write_text(st_f, str(now))
     except Exception:
         pass
 
@@ -355,6 +373,17 @@ def _check_protected_core_and_timers():
             warnings.append(f"TIMER_DRIFT:{t_cnt}")
     except Exception:
         pass
+    # 261228-479 CHANGE_ATTR_WATCH_V1: change_attribution check — 미기록 정본 변경을 예외로 깨운다(2시간 알림 경로).
+    try:
+        if os.environ.get("CHANGE_ATTR_WATCH_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+            _ca_p = "/home/fred9303/.hermes/scripts/change_attribution.py"
+            if os.path.exists(_ca_p):
+                _r = subprocess.run([sys.executable, _ca_p, "check"], capture_output=True, text=True, timeout=30)
+                if _r.returncode == 1:
+                    _n = len([l for l in (_r.stdout or "").splitlines() if l.startswith("unattributed")])
+                    warnings.append("ATTR_UNRECORDED:%d" % (_n or 1))
+    except Exception:
+        pass
     return warnings
 
 # CORE_INTEGRITY_WIRED
@@ -365,7 +394,7 @@ def _alert_core_tamper(warns):
     보안 경보로 매번 울리면 진짜 변조를 덮는다."""
     if not warns: return
     import urllib.request, json as _json
-    hit = [w for w in warns if w.startswith(('CORE_CHANGED:', 'PERM_OPEN:', 'MISSING:'))]
+    hit = [w for w in warns if w.startswith(('CORE_CHANGED:', 'PERM_OPEN:', 'MISSING:', 'ATTR_UNRECORDED:'))]
     if not hit:
         return
     st = Path('/home/fred9303/.hermes/state/core_tamper_alert.json')
@@ -390,7 +419,7 @@ def _alert_core_tamper(warns):
             prev['suppressed'] = int(prev.get('suppressed') or 0) + 1
             prev['pending'] = sig
             st.parent.mkdir(parents=True, exist_ok=True)
-            st.write_text(_json.dumps(prev, ensure_ascii=False), encoding='utf-8')
+            _atomic_write_text(st, _json.dumps(prev, ensure_ascii=False))
             return
     except Exception:
         pass
@@ -555,7 +584,7 @@ def main():
                 _vd = {"ok": False, "fails": ["출력 해석 실패"]}
             res["잠금자체시험"] = _vd
             _st.parent.mkdir(parents=True, exist_ok=True)
-            _st.write_text(_today, encoding="utf-8")
+            _atomic_write_text(_st, _today)
             if not _vd.get("ok"):
                 warn.append("잠금 자체시험 실패: " + ", ".join(_vd.get("fails") or ["?"])[:160])
     except Exception as _e3:
@@ -565,7 +594,7 @@ def main():
     _core_warn = _check_protected_core_and_timers()
     warn.extend(_core_warn)          # payload['경고'] 가 같은 리스트라 결과 파일에도 함께 남는다
     _alert_core_tamper(_core_warn)   # 실제 변조만 8093 알림(6시간 중복 차단)
-    open(OUT, 'w', encoding='utf-8').write(json.dumps(payload, ensure_ascii=False, indent=1))
+    _atomic_write_text(OUT, json.dumps(payload, ensure_ascii=False, indent=1))
     print(json.dumps({'ok': True, '경고': len(warn), '내용': warn}, ensure_ascii=False))
 
 
@@ -623,7 +652,7 @@ def _daily_10pm_ntfy_summary():
             import ntfy_core_push as _ncp
         _ncp.push_notice("hq_daily_summary", "📊 오늘 공장 실적 요약", msg, gap_min=0, again_hours=0)
         stamp.parent.mkdir(parents=True, exist_ok=True)
-        stamp.write_text(today)
+        _atomic_write_text(stamp, today)
     except Exception:
         pass
 _daily_10pm_ntfy_summary()

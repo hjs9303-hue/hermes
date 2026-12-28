@@ -5,6 +5,7 @@
 261225-P1-SCRIPT-CONSOL-2ND: 진입점만 남기고 구현 중계로 바꿈.
 롤백: backups/consol77_2nd_261225/nas_indexer.py.orig 로 되돌리거나 COMPAT_SHIM_V1=0.
 기존 동작 유지: --workers 4 --max-seconds 5400.
+261228: 경보 기록은 compat_shim 경보 연결(ALARMED_SHIM_WIRE_V1)로 일원화 — 자체 v1.0 훅 제거.
 """
 import sys
 sys.path.insert(0, "/home/fred9303/.hermes/shared/lib")

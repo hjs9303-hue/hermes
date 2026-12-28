@@ -327,6 +327,43 @@ def _exists_anywhere(dep):
     return False
 
 
+def _cp01_shape_errors(m):
+    """261228 자동1 CP01: 자기 자신을 선행으로 적거나 같은 선행을 중복으로 적은 경우."""
+    own = str(m.get("id") or "").strip().upper()
+    if not own:
+        return []
+    raw = dep_ids(m.get("depends_on")) + dep_ids(m.get("waiting_for"))
+    if ETA_DEP_V1:
+        raw += dep_ids(m.get("blocked_by"))
+    ups = [x.upper() for x in raw]
+    errs = []
+    if own in ups:
+        errs.append(own)
+    seen = set()
+    for u in ups:
+        if u in seen and u != own:
+            errs.append(u)
+        seen.add(u)
+    return list(dict.fromkeys(errs))
+
+
+def _cp01_receipt_ok(dm):
+    """261228 자동1 CP01: 완료 선행에 영수증 필드가 있으면 사실인지 확인(없는 옛 티켓은 통과)."""
+    if not isinstance(dm, dict) or not dm:
+        return True
+    for k in ("verify_rc", "rc"):
+        if k in dm and str(dm.get(k) or "").strip() != "":
+            if str(dm.get(k)).strip() != "0":
+                return False
+    ip = str(dm.get("independent_pass") or "").strip().lower()
+    if ip and ip not in ("1", "true", "yes", "y"):
+        return False
+    es = str(dm.get("evidence_sha") or "").strip()
+    if es and not re.fullmatch(r"[0-9a-fA-F]{64}", es):
+        return False
+    return True
+
+
 def deps_done(m, index):
     """(선행 있음, 전부 완료/취소인가, 미완 목록)
 
@@ -339,6 +376,11 @@ def deps_done(m, index):
     """
     deps = deps_of(m)
     declared = _declared_dep_ids(m)
+    _cp01_on = os.environ.get("DEP_UNLOCK_CP01_RECEIPT_V1", "1").strip() == "1"
+    if _cp01_on:
+        _cp01_err = _cp01_shape_errors(m)
+        if _cp01_err:
+            return True, False, _cp01_err
     kept = []
     for d in deps:
         u = d.upper()
@@ -367,7 +409,20 @@ def deps_done(m, index):
             try:
                 _dm = meta_any(d)
                 _vs = str(_dm.get("verify_status") or "").strip()
-                if _vs and ("통과" not in _vs and _vs.lower() not in ("ok", "pass", "passed", "rc=0")):
+                # 261228 DEP_UNLOCK_SAFE_V1: "미통과"·"불통과" 가 "통과" 부분문자열로 오판되던 것 차단
+                # (=0 이면 예전 부분문자열 판정 그대로 — 1초 롤백)
+                if _vs and os.environ.get("DEP_UNLOCK_SAFE_V1", "1").strip() != "0":
+                    _vs_n = _vs.replace(" ", "")
+                    if ("미통과" in _vs_n or "불통과" in _vs_n) or (
+                            "통과" not in _vs and _vs.lower() not in ("ok", "pass", "passed", "rc=0")):
+                        unmet.append(d)
+                elif _vs and ("통과" not in _vs and _vs.lower() not in ("ok", "pass", "passed", "rc=0")):
+                    unmet.append(d)
+            except Exception:
+                pass
+        if _cp01_on and "완료" in _fold and "취소" not in _fold and d not in unmet:
+            try:
+                if not _cp01_receipt_ok(meta_any(d)):
                     unmet.append(d)
             except Exception:
                 pass
@@ -613,9 +668,15 @@ def _hold_promotable(m, index, busy, now):
     reasons = " ".join(str(m.get(k) or "") for k in
                        ("blocked_reason", "hold_reason", "gate_reason"))
     cap_auto = "대기상한_자동" in reasons or "자동 격리" in reasons
+    _passed = resume_passed(m, now)
+    # 261228 DEP_UNLOCK_SAFE_V1: cap_auto 가 미완 선행·미도래 resume_after 를 덮어
+    # ready=true 로 새지 못하게 — 선행이 없거나 완료됐고 재개시각이 지났을 때만 인정.
+    # (=0 이면 예전 동작 그대로 — 1초 롤백)
+    if cap_auto and os.environ.get("DEP_UNLOCK_SAFE_V1", "1").strip() != "0":
+        cap_auto = (not has_deps or done) and _passed
     ov = (AUTO_HEAL_V1 and _overlap_free(m, busy)
           and (not has_deps or done))
-    if not resume_passed(m, now) and not cap_auto:
+    if not _passed and not cap_auto:
         return False, False, "resume_not_due"
     if (has_deps and done) or cap_auto or (ov and not _strong_human(m)):
         return True, bool(ov and not _strong_human(m)), ""
@@ -820,13 +881,23 @@ def _promote_hold_ticket(p, now, stamp, index, busy, dry, stage_hook=None):
 
 
 def clear_blockers(t, m):
-    for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold",
-              "blocked_by", "claimed_by", "claimed_at", "resume_after",
-              "decision_owner", "hold_decider", "wait_human",
-              "cap_hold_count", "cap_held_at",
-              # 2026-12-26 muse_4: 해제해도 escalated_reason 이 남으면
-              # self_take 가 영구 차단한다. 해제와 함께 지운다.
-              "escalated_reason", "escalated_to", "escalated_at"):
+    _keys = ["blocked_reason", "hold_reason", "gate_reason", "hq_hold",
+             "blocked_by", "claimed_by", "claimed_at", "resume_after",
+             "decision_owner", "hold_decider", "wait_human",
+             "cap_hold_count", "cap_held_at",
+             # 2026-12-26 muse_4: 해제해도 escalated_reason 이 남으면
+             # self_take 가 영구 차단한다. 해제와 함께 지운다.
+             "escalated_reason", "escalated_to", "escalated_at"]
+    # 261228 DEP_UNLOCK_KEEP_DOING_CLAIM_V1: 진행중 티켓의 차단 해제는 점유 표시(claimed_by/claimed_at)를 지우지 않는다.
+    #   (진행중/keyring 에서 claimed_at 이 빈 채 남아 timer_hub_ops working 세대 불일치 warn 1건이 났다 · =0 1초 롤백)
+    if (os.environ.get("DEP_UNLOCK_KEEP_DOING_CLAIM_V1", "1").strip() != "0"
+            and str(m.get("status") or "").strip() == "진행중"):
+        _keys = [k for k in _keys if k not in ("claimed_by", "claimed_at")]
+    # 261228 DEP_UNLOCK_SAFE_V1: dep_wait 보류 승격 뒤 hold_kind·dep_parked_at
+    # 찌꺼기가 남지 않게 함께 정리한다. (=0 이면 예전 키 목록 그대로 — 1초 롤백)
+    if os.environ.get("DEP_UNLOCK_SAFE_V1", "1").strip() != "0":
+        _keys += ["hold_kind", "dep_parked_at"]
+    for k in _keys:
         if str(m.get(k) or "").strip():
             t = set_fm(t, k, "")
     # 2026-12-26 kr2: 해제한 티켓의 반납 횟수를 0으로 되돌린다.
@@ -839,6 +910,75 @@ def clear_blockers(t, m):
             pass
     return t
 
+
+
+# ───────── 261228 WISH4_RESUME_AUTO_UNBLOCK: resume_at·hold_until 경과 티켓 자동 해제 훅 ─────────
+# 코덱팩 codepack_modules/wish4_missing6_ext/missing6/resume_at_auto_unblock.py 를 훅한다.
+# 기존 resume_after 경로는 건드리지 않고, dep_unlock 이 몰랐던 resume_at / hold_until 칸
+# (ISO·'YYYY-MM-DD HH:MM KST'·'HH:MM')만 관찰하고 안전 조건일 때만 해제한다.
+# 안전 조건: 대기 · ready=false · 비점유(claimed_by 없음) · 사람 결정 아님 · 잠금 아님 · 미완 선행 없음.
+# 롤백(1초): RESUME_AUTO_UNBLOCK_V1=0 → 이 구간 전체 건너뜀(기존 dep_unlock 100% 그대로).
+WISH4_RESUME_MOD_DIR = pathlib.Path(__file__).resolve().parent / "codepack_modules" / "wish4_missing6_ext" / "missing6"
+WISH4_RESUME_AUTO_UNBLOCK_V1 = "RESUME_AUTO_UNBLOCK_V1"
+
+
+def _wish4_resume_auto_unblock(now, dry, stamp, index):
+    """resume_at/hold_until 이 지난 대기 티켓을 코덱팩 판정기로 관찰·안전 해제한다."""
+    out = {"enabled": True, "checked": 0, "unblocked": [], "held": []}
+    if os.environ.get(WISH4_RESUME_AUTO_UNBLOCK_V1, "1").strip() == "0":
+        out["enabled"] = False
+        return out
+    try:
+        if str(WISH4_RESUME_MOD_DIR) not in sys.path:
+            sys.path.insert(0, str(WISH4_RESUME_MOD_DIR))
+        import resume_at_auto_unblock as _rau
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = type(exc).__name__ + ":" + str(exc)[:80]
+        return out
+    for p in folder_files("대기"):
+        try:
+            m = meta(p, body=True)
+            if not m.get("id"):
+                continue
+            if str(m.get("ready") or "").strip().lower() != "false":
+                continue
+            raw_resume = str(m.get("resume_at") or "").strip()
+            raw_hold = str(m.get("hold_until") or "").strip()
+            if not raw_resume and not raw_hold:
+                continue
+            out["checked"] += 1
+            tk = {"id": m["id"], "ready": False,
+                  "resume_at": raw_resume or None,
+                  "hold_until": raw_hold or None,
+                  "tags": [x.strip() for x in str(m.get("tags") or "").split(",") if x.strip()]}
+            plan = _rau.plan_unblocks([tk], now=None, dry_run=True)
+            trans = [t for t in plan.get("transitions", []) if t.get("action") == "UNBLOCK"]
+            if not trans:
+                out["held"].append(m["id"])
+                continue
+            has_deps, done, unmet = deps_done(m, index)
+            if unmet or human_blocked(m) or locked_ticket_reason(m):
+                out["held"].append(m["id"])
+                continue
+            if str(m.get("claimed_by") or "").strip() or str(m.get("status") or "").strip() == "진행중":
+                out["held"].append(m["id"])
+                continue
+            out["unblocked"].append(m["id"])
+            if dry:
+                continue
+            backup(p, stamp)
+            t = p.read_text(encoding="utf-8", errors="ignore")
+            t = set_fm(t, "ready", "true")
+            if raw_resume:
+                t = set_fm(t, "resume_at", "")
+            if raw_hold:
+                t = set_fm(t, "hold_until", "")
+            t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 재개시각 경과 자동 해제 "
+                  f"(resume_at_auto_unblock: {raw_resume or raw_hold})\n")
+            p.write_text(t, encoding="utf-8")
+        except Exception:
+            continue
+    return out
 
 def main():
     dry = "--dry-run" in sys.argv[1:]
@@ -1251,6 +1391,7 @@ def main():
                     if m_ok is False and jdata.get("tid") not in mirror_failed:
                         mirror_failed.append(jdata.get("tid", ""))
 
+    resume_auto_unblock = _wish4_resume_auto_unblock(now, dry, stamp, index)
     print(json.dumps({"intake_loop_held": intake_loop_held,
                       "escalated_reclaim_held": escalated_reclaim_held,
                       "doing_unblocked": doing_unblocked,
@@ -1265,6 +1406,7 @@ def main():
                       "overlap_unblocked": overlap_unblocked,
                       "stale_resume_cleared": stale_resume_cleared,
                       "dep_cycles": dep_cycles,
+                      "resume_auto_unblock": resume_auto_unblock,
                       "auto_heal_v1": AUTO_HEAL_V1,
                       "hold_promote_atomic_v1": 1 if atomic_hold else 0,
                       "count": len(unlocked) + len(promoted), "dry_run": dry},

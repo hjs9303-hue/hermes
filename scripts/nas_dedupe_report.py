@@ -11,6 +11,7 @@
 
 사용법
   python3 ~/.hermes/scripts/nas_dedupe_report.py --md /tmp/x.md --json /tmp/x.json
+  python3 ~/.hermes/scripts/nas_dedupe_report.py --safe-preview   # 261228 안전 미리보기(기본 ON · EXTRA5_NAS_PREVIEW_V1=0 롤백)
 출력(마지막 줄)
   DEDUPE_DONE groups=<후보그룹> confirmed=<확인그룹> reclaim_gb=<GB> read_gb=<GB> elapsed=<초>
 """
@@ -82,6 +83,195 @@ def human(n):
         if n < 1024 or unit == "TB":
             return "%.1f %s" % (n, unit) if unit != "B" else "%d B" % n
         n /= 1024.0
+
+
+# ───────── 261228 EXTRA5_NAS_PREVIEW_V1: 4TB 중복 안전 미리보기(extra5_contracts.nas_preview_plan) 얇은 훅 ─────────
+# 기본 ON(261228 슬롯2 승격). 미설정=ON, EXTRA5_NAS_PREVIEW_V1=0/off/no/false/빈값 이면 1초 롤백(비활성).
+#   · --safe-preview: 실제 이동·삭제·스캔 0. 계약 계획기 출력(PREVIEW_ONLY, estimated_reclaim_bytes=0)만 만든다.
+#     └ --preview-manifest <json>: 계약 manifest 로 미리보기(오프라인 시험·검토용).
+#     └ --from-report <json>     : 기존 중복 리포트 JSON 의 확인 경로에서 후보 그룹 ID 만 뽑아 manifest 생성.
+#     └ (둘 다 없으면) 야간 인덱스 nas_index.db(읽기 전용)에서 크기 같은 후보 그룹 ID 만 뽑아 manifest 생성.
+#     선택 없음(selected_group_ids=[]) → 이동 후보 0. 실제 mover 는 별도 승인·기존 archive 도구 몫.
+#   · /mnt/nas_10tb/인우/ 경로는 blocked() 와 계약(_path_key)이 이중 차단하며, 파일을 열지 않는다.
+EXTRA5_NAS_PREVIEW_ENV = "EXTRA5_NAS_PREVIEW_V1"
+_EXTRA5_VOLUME_ID = "nas_10tb"
+_EXTRA5_ARCHIVE_ROOT = "_archive_nas_dedupe_2612"
+_EXTRA5_PREVIEW_MOD = [False]
+
+
+def extra5_nas_preview_enabled():
+    """기본 ON(261228 슬롯2 승격) — 미설정=ON / 명시 1·true·on·yes=ON / 0·off·no·false·빈값=1초 롤백."""
+    v = os.environ.get(EXTRA5_NAS_PREVIEW_ENV)
+    if v is None:
+        return True
+    return v.strip().lower() in ("1", "true", "on", "yes")
+
+
+def _extra5_nas_contract():
+    """zr_modules/extra5_contracts 지연 import(1회 캐시). 없거나 오류면 None."""
+    if _EXTRA5_PREVIEW_MOD[0] is False:
+        _m = None
+        try:
+            from zr_modules import extra5_contracts as _m0
+            _m = _m0
+        except Exception:
+            try:
+                import extra5_contracts as _m1
+                _m = _m1
+            except Exception:
+                _m = None
+        _EXTRA5_PREVIEW_MOD[0] = _m
+    return _EXTRA5_PREVIEW_MOD[0] or None
+
+
+def extra5_nas_preview(manifest):
+    """계약 nas_preview_plan 얇은 래퍼. 꺼짐/모듈 없음/예외면 None. 실제 이동 기능 없음."""
+    if not extra5_nas_preview_enabled():
+        return None
+    try:
+        _ec = _extra5_nas_contract()
+        if _ec is None:
+            return None
+        return _ec.nas_preview_plan(manifest)
+    except Exception:
+        return None
+
+
+def _extra5_is_forbidden_path(path_value):
+    """금지 경로(/mnt/nas_10tb/인우) 차단 — 문자열만 검사하고 파일을 열지 않는다."""
+    s = str(path_value or "")
+    try:
+        s2 = os.path.abspath(s)
+    except Exception:
+        s2 = s
+    parts = s.replace("\\", "/").split("/")
+    return (s.startswith(FORBIDDEN) or FORBIDDEN in s or s2.startswith(FORBIDDEN)
+            or any(p == "인우" for p in parts))
+
+
+def _extra5_preview_manifest_from_report(report, limit_groups=2000):
+    """기존 중복 리포트 JSON → nas_preview_plan manifest. 선택 없음(selected_group_ids=[])."""
+    if not isinstance(report, dict):
+        return None
+    groups = []
+    for c in (report.get("confirmed_all") or []):
+        if len(groups) >= limit_groups:
+            break
+        if not isinstance(c, dict):
+            continue
+        paths = [p for p in (c.get("paths") or []) if isinstance(p, str) and p and not blocked(p)]
+        if len(paths) < 2:
+            continue
+        groups.append({"group_id": "g%04d" % (len(groups) + 1), "size": c.get("size_mb"),
+                       "members": [{"path": p} for p in paths[:200]]})
+    return {"revision": "report:%s" % (report.get("generated") or "unknown"),
+            "volume_id": _EXTRA5_VOLUME_ID, "archive_root": _EXTRA5_ARCHIVE_ROOT,
+            "selected_group_ids": [], "groups": groups}
+
+
+def _extra5_preview_manifest_from_db(db_path=None, limit_groups=2000):
+    """야간 인덱스(읽기 전용)에서 크기 같은 후보 그룹 ID 만 뽑은 manifest. 선택 없음 · 파일 읽기 0."""
+    dbp = db_path or DB
+    con = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True, timeout=15)
+    try:
+        rev_row = con.execute("SELECT COALESCE(MAX(mtime),0), COUNT(*) FROM files").fetchone()
+        rows = con.execute("SELECT path, size FROM files WHERE size >= ? ORDER BY size DESC",
+                           (MIN_BYTES,)).fetchall()
+    finally:
+        con.close()
+    by_size = defaultdict(list)
+    for path, size in rows:
+        if blocked(path):
+            continue
+        by_size[size].append(path)
+    groups = []
+    for size, paths in sorted(by_size.items(), key=lambda kv: kv[0] * len(kv[1]), reverse=True):
+        if len(paths) < 2:
+            continue
+        if len(groups) >= limit_groups:
+            break
+        groups.append({"group_id": "g%04d" % (len(groups) + 1), "candidate_bytes": size * (len(paths) - 1),
+                       "members": [{"path": p, "observed_size": size, "expected_size": size}
+                                   for p in paths[:200]]})
+    return {"revision": "nasidx:%s:%s" % (rev_row[0], rev_row[1]),
+            "volume_id": _EXTRA5_VOLUME_ID, "archive_root": _EXTRA5_ARCHIVE_ROOT,
+            "selected_group_ids": [], "groups": groups}
+
+
+def _extra5_safe_preview_cli(argv):
+    """--safe-preview 진입점. 기본 ON(EXTRA5_NAS_PREVIEW_V1=0 이면 1초 롤백). 이동/삭제/파일 읽기 0."""
+    import argparse as _ap
+    parser = _ap.ArgumentParser(prog="nas_dedupe_report.py --safe-preview")
+    parser.add_argument("--safe-preview", action="store_true")
+    parser.add_argument("--preview-manifest", default="", help="계약 manifest JSON 경로(오프라인 검토용)")
+    parser.add_argument("--from-report", default="", help="기존 중복 리포트 JSON 경로")
+    parser.add_argument("--db", default="", help="읽기 전용 야간 인덱스 경로(기본 ~/hot_cache/nas_index.db)")
+    parser.add_argument("--out", default="", help="미리보기 결과 JSON 저장 경로(선택)")
+    args = parser.parse_args(argv)
+    if not extra5_nas_preview_enabled():
+        print("SAFE_PREVIEW_DISABLED EXTRA5_NAS_PREVIEW_V1=0 (1초 롤백)")
+        return 2
+    if _extra5_nas_contract() is None:
+        print("SAFE_PREVIEW_UNAVAILABLE extra5_contracts module missing")
+        return 3
+    try:
+        if args.preview_manifest:
+            if _extra5_is_forbidden_path(args.preview_manifest):
+                print("SAFE_PREVIEW_REFUSED forbidden path (금지 경로 접근 안 함)")
+                return 3
+            with open(args.preview_manifest, encoding="utf-8") as fh:
+                manifest = json.load(fh)
+            source = "manifest"
+        elif args.from_report:
+            if _extra5_is_forbidden_path(args.from_report):
+                print("SAFE_PREVIEW_REFUSED forbidden path (금지 경로 접근 안 함)")
+                return 3
+            with open(args.from_report, encoding="utf-8") as fh:
+                report = json.load(fh)
+            manifest = _extra5_preview_manifest_from_report(report)
+            source = "report"
+        else:
+            dbp = args.db or DB
+            if _extra5_is_forbidden_path(dbp):
+                print("SAFE_PREVIEW_REFUSED forbidden path (금지 경로 접근 안 함)")
+                return 3
+            manifest = _extra5_preview_manifest_from_db(dbp)
+            source = "index_db"
+    except Exception as exc:
+        print("SAFE_PREVIEW_ERROR %s: %s" % (type(exc).__name__, str(exc)[:160]))
+        return 3
+    if not isinstance(manifest, dict):
+        print("SAFE_PREVIEW_ERROR invalid_manifest_source")
+        return 3
+    plan = extra5_nas_preview(manifest)
+    if not isinstance(plan, dict):
+        print("SAFE_PREVIEW_ERROR plan_unavailable")
+        return 3
+    result = {"safe_preview": True, "flag": EXTRA5_NAS_PREVIEW_ENV, "enabled": True,
+              "source": source, "mode": plan.get("mode"), "execution_allowed": False,
+              "revision": manifest.get("revision"), "volume_id": manifest.get("volume_id"),
+              "candidate_groups": len(manifest.get("groups") or []),
+              "groups_content_verified": source == "report",
+              "note": ("index_db groups are size-equal candidates only (content unverified); "
+                       "selected_group_ids=[] → moves 0" if source == "index_db" else
+                       "preview only; no file moves/deletes executed"),
+              "selected_group_ids": list(manifest.get("selected_group_ids") or []),
+              "plan": plan}
+    text = json.dumps(result, ensure_ascii=False, indent=2)
+    if args.out:
+        if _extra5_is_forbidden_path(args.out):
+            print("SAFE_PREVIEW_REFUSED forbidden out path")
+            return 3
+        try:
+            with open(args.out, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        except OSError as exc:
+            print("SAFE_PREVIEW_OUT_WRITE_FAIL %s" % str(exc)[:120])
+    print(text)
+    print("SAFE_PREVIEW_DONE mode=%s candidates=%d moves=%d holds=%d estimated_reclaim_bytes=%d" % (
+        plan.get("mode"), len(manifest.get("groups") or []), len(plan.get("moves") or []),
+        len(plan.get("holds") or []), int(plan.get("estimated_reclaim_bytes") or 0)))
+    return 0
 
 
 def main():
@@ -318,6 +508,8 @@ if __name__ == "__main__":
     import sys as _nas_sys
     if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
         _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+    if "--safe-preview" in _nas_sys.argv[1:]:
+        _nas_sys.exit(_extra5_safe_preview_cli(_nas_sys.argv[1:]))
     from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
     _ensure_nas_mounted("/mnt/nas_10tb")
     main()

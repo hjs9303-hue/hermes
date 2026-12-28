@@ -12,7 +12,24 @@
   - 오추천(wrong_recommend_count)·놓친 누락(missed_count) 2카운터
   - 적중률(hit_rate)·우선순위 점수(priority_score) → ranked_skills()/rank_order()
   - 롤백: GITBAP3_LOOP_V1=0(전체) · SKILL_USAGE_SPLIT_V1=0(분리 집계만 옛 동작으로)
+
+261228 구조개선-1: Game-Studios 알짜 3종 얇은 연결(zr_modules/game_studio_top3_wire.py 위임)
+  - propagate_design_change(target) : 설계 변경 전파 체크(정적 인덱스 O(1) 영향 앱·워커·타이머)
+  - skill_quality_rubric()          : 이 기록기(skill_usage.json) 기반 성공률·오탐률·미사용 기간 채점
+  - hypothesis_gate(action, ...)    : 가설→실측→계속/폐기(keep/revise/drop) 게이트
+  - CLI: --propagate <대상> · --skill-rubric [--json] · --top3 <하위명령...>
+  - 롤백: PROPAGATE_DESIGN_CHANGE_V1=0 · SKILL_QUALITY_RUBRIC_V1=0 · HYPOTHESIS_GATE_V1=0 · GAME_STUDIO_TOP3_V1=0
+
+261228 구조개선-6: YouTube 자가교정·세컨드브레인 4선 얇은 흡수(zr_modules/skill_learn_loop_wire.py 위임)
+  - calibrate_scan()          : /calibrate 교정 스캔 — 오추천·누락·조회만 반복을 번호 매긴 제안으로
+  - append_state_log(doc, s)  : 4C Second Brain — Current State(가변) + Log(추가 전용) 2단 분리
+  - append_learning(text)     : learnings.md 추가 전용 자가학습 루프
+  - self_grade(score, ...)    : Karpathy 자가채점(1~5) → 최근 20건 평균·다음 회차 지침
+  - record_counter(wrong|missed) 가 note_feedback() 으로 교정 피드백 1줄을 남긴다(calibrate_scan 재료)
+  - CLI: --learn-loop <하위명령...> · --calibrate [--write] · --self-grade <1~5> · --learnings add "<문장>"
+  - 롤백: SKILL_LEARN_LOOP_V1=0(전체) · CALIBRATE_SCAN_V1=0 · CURRENTSTATE_LOG_V1=0 · LEARNINGS_LOOP_V1=0 · SELF_GRADE_V1=0
 """
+import hashlib
 import json
 import os
 import sys
@@ -26,6 +43,234 @@ REAL_SAVED_ENV = 'REAL_SAVED_ONLY_V1'
 SPLIT_ENV = 'SKILL_USAGE_SPLIT_V1'
 GITBAP3_ENV = 'GITBAP3_LOOP_V1'
 SPLIT_COUNTERS = ('lookup_count', 'used_success_count', 'wrong_recommend_count', 'missed_count')
+# 261228 P10 토큰 귀속: llm-usage 티켓 귀속 (P10_TOKEN_ATTRIB_V1=0 롤백)
+TOKEN_ATTRIB_FLAG = 'P10_TOKEN_ATTRIB_V1'
+TOKEN_ATTRIB_PATH_ENV = 'HERMES_LLM_USAGE_PATH'
+TOKEN_ATTRIB_MAX_BYTES = 4 * 1024 * 1024
+
+
+# ══════════════════ 261228 KODEX3 V1.1 P0-4: 실소비 계약 (consumption.py 순수 판정 흡수) ══════════════════
+#   추천→전달→읽음→사용→검증(또는 과거 검증 재사용→검증) 사슬을 인정된 정본 영수증으로만 판정한다.
+#   allow_close 는 계약 적합성만 나타낸다(완료·종결 판정은 기존 공식 큐·검증이 다시 확인).
+#   증거가 없으면 USAGE_UNKNOWN — 사용량 미확인을 0으로 집계하지 않는다.
+#   롤백(1초): V11_CONSUMPTION_CONTRACT_V1=0 → 판정 없음(기존 동작 그대로).
+V11_CONSUMPTION_FLAG = "V11_CONSUMPTION_CONTRACT_V1"
+KEYS = ("ticket_id", "attempt_id", "lease_epoch", "input_rev", "source_rev", "scope_sha", "rule_rev", "auth_scope", "worker")
+EQUIV = ("input_rev", "source_rev", "scope_sha", "rule_rev", "auth_scope")
+
+
+def v11_consumption_on():
+    return os.environ.get(V11_CONSUMPTION_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _v11c_sha(s):
+    return isinstance(s, str) and len(s) == 64 and all(c in "0123456789abcdef" for c in s)
+
+
+def _v11c_word(s):
+    return isinstance(s, str) and bool(s.strip())
+
+
+def _v11c_rc0(v):
+    return type(v) is int and v == 0
+
+
+def contract(expected, events, meter, verified_original=None):
+    """consumption.py contract 원문 로직 — 작업코어·무토큰 실제 소비 계약(허가가 아니라 적합성 판정)."""
+    def hold(reason):
+        return {"allow_close": False, "reason": reason, "class": "UNKNOWN"}
+
+    def bound(obj):
+        return isinstance(obj, dict) and all(k in obj and type(obj[k]) is type(expected[k]) and obj[k] == expected[k] for k in KEYS)
+
+    if not isinstance(expected, dict) or any(k not in expected for k in KEYS):
+        return hold("BINDING_MISSING")
+    if (type(expected["lease_epoch"]) is not int or expected["lease_epoch"] < 0
+            or any(not _v11c_word(expected[k]) for k in KEYS if k != "lease_epoch")
+            or not _v11c_sha(expected["scope_sha"])):
+        return hold("INVALID_BINDING")
+    if not isinstance(events, list) or len(events) < 2 or not all(bound(e) for e in events):
+        return hold("ATTEMPT_OR_SCOPE_MISMATCH")
+    ids = [e.get("receipt_id") for e in events]
+    seq = [e.get("seq") for e in events]
+    if (any(not _v11c_word(i) for i in ids) or len(set(ids)) != len(ids)
+            or any(type(s) is not int or s < 0 for s in seq) or any(a >= b for a, b in zip(seq, seq[1:]))):
+        return hold("REPLAY_OR_ORDER")
+    stages = [e.get("stage") for e in events]
+    reuse = stages == ["reuse", "verify"]
+    if not reuse and stages != ["recommend", "deliver", "read", "use", "verify"]:
+        return hold("CONSUMPTION_CHAIN_MISSING")
+    action, verify = events[-2:]
+    artifact = action.get("artifact_sha")
+    if not _v11c_sha(artifact) or verify.get("artifact_sha") != artifact:
+        return hold("ARTIFACT_MISMATCH")
+    if not _v11c_rc0(action.get("rc")) or not _v11c_rc0(verify.get("rc")) or verify.get("semantic") != "PASS":
+        return hold("EXEC_OR_VERIFY_FAILED")
+    reviewer = verify.get("reviewer")
+    actor = expected["worker"]
+    if not _v11c_word(reviewer) or reviewer == actor:
+        return hold("INDEPENDENT_REVIEW_MISSING")
+    if reuse:
+        old = verified_original
+        if (not isinstance(old, dict) or old.get("independent_pass") is not True or old.get("artifact_sha") != artifact
+                or not _v11c_word(action.get("original_receipt_id")) or old.get("receipt_id") != action.get("original_receipt_id")
+                or not all(k in old and type(old[k]) is type(expected[k]) and old[k] == expected[k] for k in EQUIV)):
+            return hold("STALE_OR_UNVERIFIED_ORIGINAL")
+    elif not _v11c_word(action.get("recipe_rev")) or not all(e.get("recipe_rev") == action.get("recipe_rev") for e in events):
+        return hold("RECIPE_VERSION_MISMATCH")
+    known = bound(meter) and meter.get("coverage_complete") is True and type(meter.get("model_calls")) is int and meter["model_calls"] >= 0
+    calls = meter["model_calls"] if known else None
+    classification = ("REUSED_NO_NEW_MODEL" if reuse else "EXECUTED_NO_MODEL") if calls == 0 else ("REUSED_MODEL_CALLS" if reuse else "EXECUTED_MODEL_CALLS") if calls is not None else "USAGE_UNKNOWN"
+    return {"allow_close": True, "reason": "PASS", "class": classification, "new_model_calls": calls, "recipe_executed": not reuse}
+
+
+def v11_consumption_check(receipt=None, expected=None, events=None, meter=None, verified_original=None):
+    """작업코어 영수증(dict)의 정본 소비 사슬(receipt['consumption'])을 계약으로 판정. 없으면 USAGE_UNKNOWN."""
+    if not v11_consumption_on():
+        return None
+    try:
+        if isinstance(receipt, dict):
+            blk = receipt.get("consumption")
+            if isinstance(blk, dict):
+                if expected is None:
+                    expected = blk.get("expected")
+                if events is None:
+                    events = blk.get("events")
+                if meter is None:
+                    meter = blk.get("meter")
+                if verified_original is None:
+                    verified_original = blk.get("verified_original")
+        if expected is not None and events is not None:
+            return contract(expected, events, meter, verified_original)
+    except Exception as exc:
+        return {"allow_close": False, "reason": "ADAPTER_ERROR:" + type(exc).__name__, "class": "UNKNOWN"}
+    return {"allow_close": False, "reason": "EVIDENCE_MISSING", "class": "USAGE_UNKNOWN"}
+
+
+# ══════════════════ 261228-5MAPS 슬롯4: 성과지도(map5) 얇은 연결 ══════════════════
+#   집계(record_saved_skills) 시 소비 판정에서 billing_class·model_calls 를 분리하고
+#   CANDIDATE→VERIFIED→LIVE 2주기 승격을 five_maps_guard.map5_outcome_gate 로만 허용한다.
+#   - free(무료 API 호출) ≠ 0토큰, unknown(호출 수 미확인) ≠ 0 → 승격 불가
+#   - LIVE 승격은 VERIFIED + 자연 2주기 + 독립 판정 + 실소비 영수증 + is_true_zero_token 모두 충족 때만
+#   - 부품 import 실패 또는 MAP5_PACK_V1=0 → None(기존 동작 그대로, 추가 필드 없음)
+MAP5_FLAG = 'MAP5_PACK_V1'
+MAP5_MANIFEST_PATH = Path.home() / '.hermes/runtime/state/skill_usage_map5_manifest.json'
+MAP5_STATES = ('CANDIDATE', 'VERIFIED', 'LIVE')
+
+
+def map5_enabled():
+    """261228-5MAPS: 기본 ON. MAP5_PACK_V1=0(롤백)이면 기존 동작 그대로."""
+    return str(os.environ.get(MAP5_FLAG, '1')).strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+def _map5_guard():
+    """five_maps_guard 부품 지연 import. 롤백/import 실패 → None(기존 동작 유지)."""
+    if not map5_enabled():
+        return None
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from zr_modules import five_maps_guard as _g
+        if not _g.is_enabled():
+            return None
+        return _g
+    except Exception:
+        return None
+
+
+def map5_classify_consumption(v11c):
+    """소비 계약 판정(v11_consumption_check)에서 (billing_class, model_calls) 분리.
+    무료(free) 호출은 0토큰이 아니고, 확인 안 된 호출 수(unknown)는 0으로 보지 않는다."""
+    if not isinstance(v11c, dict):
+        return 'unknown', None
+    calls = v11c.get('new_model_calls')
+    if type(calls) is not int or calls < 0:
+        return 'unknown', None
+    cls = str(v11c.get('class') or '')
+    if calls == 0 and cls in ('REUSED_NO_NEW_MODEL', 'EXECUTED_NO_MODEL'):
+        return 'zero_token', 0
+    return 'free', calls
+
+
+def map5_outcome_check(current_state, target_state, billing_class, model_calls,
+                       cohort_match=True, natural_cycles_passed=0,
+                       has_independent_verdict=False, has_actual_consume_receipt=False):
+    """map5_outcome_gate 얇은 래퍼. 부품 불가(롤백/실패)면 None → 호출자는 기존 동작 유지."""
+    g = _map5_guard()
+    if g is None:
+        return None
+    try:
+        return g.map5_outcome_gate(current_state, target_state, billing_class, model_calls,
+                                   cohort_match, natural_cycles_passed,
+                                   has_independent_verdict, has_actual_consume_receipt)
+    except Exception:
+        return None
+
+
+def map5_write_manifest_snapshot(g=None):
+    """승격이 실제로 일어났을 때만 build_manifest() 결과를 flock 원자적 쓰기로 스냅샷에 남긴다."""
+    g = g or _map5_guard()
+    if g is None:
+        return None
+    try:
+        payload = g.build_manifest()
+        res = g.atomic_write_json_flock(MAP5_MANIFEST_PATH, Path(str(MAP5_MANIFEST_PATH) + '.lock'), payload)
+        return {'ok': bool(res.get('ok')), 'path': res.get('path'), 'sha256': res.get('sha256')}
+    except Exception as exc:
+        return {'ok': False, 'error': type(exc).__name__}
+
+
+def map5_record_promotion(data, skill_names, v11c, vr, now):
+    """261228-5MAPS: 새 영수증(자연 주기 1회)마다 스킬 승격 상태를 map5_outcome_gate 로만 전이한다.
+    CANDIDATE → VERIFIED(호출 수 확인) → LIVE(VERIFIED + 자연 2주기 + 독립 판정 + 실소비 영수증 + 진짜 0토큰).
+    부품 불가(롤백/import 실패)면 None → 기존 동작 그대로(추가 필드 없음)."""
+    g = _map5_guard()
+    if g is None:
+        return None
+    billing_class, model_calls = map5_classify_consumption(v11c)
+    independent_ok = bool(vr.get('verified') is True and (vr.get('receipt_sha') or vr.get('receipt_id')))
+    consume_ok = bool(isinstance(v11c, dict) and v11c.get('allow_close') is True)
+    skills = data.get('skills') if isinstance(data.get('skills'), dict) else {}
+    promoted = []
+    states = {}
+    for nm in skill_names:
+        e = skills.get(nm)
+        if not isinstance(e, dict):
+            continue
+        state = str(e.get('m5_state') or 'CANDIDATE').upper()
+        if state not in MAP5_STATES:
+            state = 'CANDIDATE'
+        cycles = int(e.get('m5_cycles') or 0) + 1
+        e['m5_cycles'] = cycles
+        verdict = None
+        if state == 'CANDIDATE':
+            verdict = map5_outcome_check('CANDIDATE', 'VERIFIED', billing_class, model_calls,
+                                         cohort_match=True, natural_cycles_passed=cycles,
+                                         has_independent_verdict=independent_ok,
+                                         has_actual_consume_receipt=consume_ok)
+            if isinstance(verdict, dict) and verdict.get('allow') is True:
+                state = 'VERIFIED'
+                promoted.append(nm)
+        elif state == 'VERIFIED':
+            verdict = map5_outcome_check('VERIFIED', 'LIVE', billing_class, model_calls,
+                                         cohort_match=True, natural_cycles_passed=cycles,
+                                         has_independent_verdict=independent_ok,
+                                         has_actual_consume_receipt=consume_ok)
+            if isinstance(verdict, dict) and verdict.get('allow') is True and verdict.get('is_true_zero_token') is True:
+                state = 'LIVE'
+                promoted.append(nm)
+            elif isinstance(verdict, dict) and verdict.get('allow') is True:
+                verdict = dict(verdict, allow=False, reason='not_true_zero_token')
+        e['m5_state'] = state
+        if isinstance(verdict, dict):
+            e['m5_last_gate'] = {'at': now, 'billing_class': billing_class, 'model_calls': model_calls,
+                                 'allow': verdict.get('allow') is True, 'reason': str(verdict.get('reason') or ''),
+                                 'is_true_zero_token': verdict.get('is_true_zero_token')}
+        states[nm] = state
+    manifest = map5_write_manifest_snapshot(g) if promoted else None
+    return {'billing_class': billing_class, 'model_calls': model_calls,
+            'promoted': promoted, 'states': states, 'manifest': manifest}
 
 
 def split_enabled():
@@ -52,6 +297,35 @@ def _receipt_paths(runs_dir=None):
             continue
 
 
+def consume_receipt_strict_enabled():
+    """261228 CONSUME_RECEIPT_STRICT_V1(기본 1, =0 롤백): '실제 소비' 영수증에 lease_id + input_sha256 + runner rc==0 증거를 요구.
+    없으면 PLAN_ONLY_NOT_CONSUMED 로 거부(used_success_count·절감 집계 0)."""
+    return str(os.environ.get('CONSUME_RECEIPT_STRICT_V1', '1')).strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+def _consume_receipt_evidence(d):
+    """work_core 영수증 dict의 소비 증거 3종 검사 → (ok, reason).
+    lease_id(lease_token·lease_epoch>=1) + input_sha256(input_rev/stable_input_rev) + runner rc==0(rc 또는 verify.rc)."""
+    if not isinstance(d, dict):
+        return False, 'not_dict'
+    if not str(d.get('lease_token') or '').strip():
+        return False, 'lease_id_missing'
+    if not (type(d.get('lease_epoch')) is int and d.get('lease_epoch') >= 1):
+        return False, 'lease_epoch_missing'
+    _ir = str(d.get('input_rev') or d.get('stable_input_rev') or '').strip().lower()
+    if _ir.startswith('sha256:'):
+        _ir = _ir[7:]
+    if not _v11c_sha(_ir):
+        return False, 'input_sha256_missing'
+    _v = d.get('verify') if isinstance(d.get('verify'), dict) else {}
+    _rcs = (d.get('rc'), _v.get('rc'))
+    if any(_x is not None and not (type(_x) is int and _x == 0) for _x in _rcs):
+        return False, 'runner_rc_nonzero'
+    if not any(type(_x) is int and _x == 0 for _x in _rcs):
+        return False, 'runner_rc_missing'
+    return True, 'ok'
+
+
 def verify_saved_receipt(ticket, lease_token=None, runs_dir=None):
     """같은 티켓의 '실제 무토큰 검증 완료' work_core 영수증이 있는지 확인한다.
 
@@ -66,9 +340,11 @@ def verify_saved_receipt(ticket, lease_token=None, runs_dir=None):
     found_any = False
     lease_ok_any = False
     saw_slot_saved = False
+    consume_miss = None
     for p in sorted(_receipt_paths(runs_dir), key=lambda x: x.name, reverse=True):
         try:
-            d = json.loads(p.read_text(encoding='utf-8'))
+            _raw = p.read_bytes()
+            d = json.loads(_raw.decode('utf-8', 'replace'))
         except Exception:
             continue
         if not isinstance(d, dict):
@@ -87,13 +363,22 @@ def verify_saved_receipt(ticket, lease_token=None, runs_dir=None):
         v = d.get('verify')
         if not (isinstance(v, dict) and v.get('ok') is True):
             continue
-        return {"verified": True, "reason": "ok", "receipt": str(p), "receipt_name": p.name}
+        if consume_receipt_strict_enabled():  # 261228 CONSUME_RECEIPT_STRICT_V1: lease + input_sha256 + runner rc==0 영수증만 소비로 인정
+            _ev_ok, _ev_why = _consume_receipt_evidence(d)
+            if not _ev_ok:
+                consume_miss = _ev_why
+                continue
+        return {"verified": True, "reason": "ok", "receipt": str(p), "receipt_name": p.name,
+                "receipt_id": str(d.get('receipt_id') or d.get('run_id') or '').strip(),
+                "receipt_sha": hashlib.sha256(_raw).hexdigest()}
     if not found_any:
         return {"verified": False, "reason": "receipt_missing", "receipt": None, "receipt_name": None}
     if lt and not lease_ok_any:
         return {"verified": False, "reason": "lease_token_mismatch", "receipt": None, "receipt_name": None}
     if not saw_slot_saved:
         return {"verified": False, "reason": "slot_saved_not_true", "receipt": None, "receipt_name": None}
+    if consume_miss:
+        return {"verified": False, "reason": "PLAN_ONLY_NOT_CONSUMED:" + consume_miss, "receipt": None, "receipt_name": None}
     return {"verified": False, "reason": "receipt_not_verified", "receipt": None, "receipt_name": None}
 
 
@@ -246,6 +531,13 @@ def record_counter(skill_names, kind, reason=''):
         _ensure_split_fields(entry)
     data['total_skills'] = len(data['skills'])
     save_usage(SKILL_USAGE_PATH, data)
+    # 261228 구조개선-6: 오추천·누락을 교정 피드백 1줄로 남긴다(calibrate_scan 재료, 실패해도 기록은 그대로).
+    try:
+        _m = _learn_loop_wire()
+        if _m is not None:
+            _m.note_feedback(kind, names, reason=reason)
+    except Exception:
+        pass
     return {'recorded': True, 'split': True, 'kind': kind, 'field': field, 'skills': names}
 
 
@@ -316,6 +608,22 @@ def format_ranking(rows):
     return '\n'.join(lines)
 
 
+def receipt_idempotent_enabled():
+    """261228 SKILL_RECEIPT_IDEMPOTENT_V1(기본 1, =0 롤백): 영수증 멱등 지문(receipt_id/sha) 중복 집계 차단 + 호출 직렬화."""
+    return str(os.environ.get('SKILL_RECEIPT_IDEMPOTENT_V1', '1')).strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+def _receipt_fp(vr):
+    """같은 영수증을 파일명이 달라도 알아보는 지문 — receipt_id 우선, 없으면 영수증 파일 sha256."""
+    rid = str((vr or {}).get('receipt_id') or '').strip()
+    if rid:
+        return 'id:' + rid
+    sha = str((vr or {}).get('receipt_sha') or '').strip()
+    if sha:
+        return 'sha:' + sha
+    return ''
+
+
 def record_saved_skills(skill_names, ticket, lease_token=None, runs_dir=None):
     """261227-40: 영수증이 확인된 무토큰 작업만 '절감'으로 집계한다.
 
@@ -337,48 +645,379 @@ def record_saved_skills(skill_names, ticket, lease_token=None, runs_dir=None):
         return {"recorded": False, "gated": gate_on, "reason": "no_skills", "ticket": tk,
                 "receipt": vr.get("receipt_name")}
 
-    record_skills(names, kind='used_success')
+    _idem = receipt_idempotent_enabled()
+    _lock_fh = None
+    _fcntl = None
+    if _idem:
+        import fcntl as _fcntl
+        _lock_fh = open(str(SKILL_USAGE_PATH) + '.lock', 'a')
+        _fcntl.flock(_lock_fh.fileno(), _fcntl.LOCK_EX)
+    try:
+        # 261227-437: 같은 (ticket, receipt) 재호출은 used_success 도 중복 집계 0
+        _pre = load_usage(SKILL_USAGE_PATH)
+        _pre_items = ((_pre.get('savings') or {}).get('items') or {}) if isinstance(_pre.get('savings'), dict) else {}
+        _key = "%s|%s" % (tk, vr.get('receipt_name') or 'no_receipt')
+        _fp = _receipt_fp(vr) if (gate_on and _idem) else ''
+        _rid = str(vr.get('receipt_id') or '').strip()
+        _dup_by_fp = False
+        if _fp:
+            for _v in _pre_items.values():
+                if not isinstance(_v, dict):
+                    continue
+                if _v.get('receipt_fp') == _fp or (_rid and str(_v.get('receipt_id') or '').strip() == _rid):
+                    _dup_by_fp = True
+                    break
+        if _key in _pre_items or _dup_by_fp:
+            _dupres = {"recorded": True, "gated": gate_on, "new_saving": False,
+                       "savings_count": int((_pre.get('savings') or {}).get('count') or 0),
+                       "ticket": tk, "receipt": vr.get('receipt_name'), "duplicate": True}
+            if _dup_by_fp:
+                _dupres["duplicate_by"] = "receipt_fp"
+                _dupres["receipt_fp"] = _fp
+            return _dupres
+        # 261228 KODEX3 V1.1 P0-4 V11_CONSUMPTION_CONTRACT_V1: 영수증의 소비 사슬을 계약으로 판정(계약 위반 영수증만 차단, 증거 없으면 USAGE_UNKNOWN).
+        _v11c = None
+        if v11_consumption_on():
+            try:
+                _rd = None
+                _rp = vr.get('receipt')
+                if _rp:
+                    _rd = json.loads(Path(_rp).read_text(encoding='utf-8', errors='replace'))
+            except Exception:
+                _rd = None
+            _v11c = v11_consumption_check(receipt=_rd)
+            if isinstance(_v11c, dict) and _v11c.get('allow_close') is False and _v11c.get('reason') != 'EVIDENCE_MISSING':
+                return {'recorded': False, 'gated': True, 'reason': 'v11_consumption:' + str(_v11c.get('reason')),
+                        'class': _v11c.get('class'), 'ticket': tk, 'receipt': vr.get('receipt_name'),
+                        'consumption': _v11c}
+        record_skills(names, kind='used_success')
 
-    data = load_usage(SKILL_USAGE_PATH)
-    sav = data.get('savings')
-    if not isinstance(sav, dict):
-        sav = {}
-        data['savings'] = sav
-    items = sav.get('items')
-    if not isinstance(items, dict):
-        items = {}
-        sav['items'] = items
-    now = datetime.now(timezone.utc).isoformat()
-    key = "%s|%s" % (tk, vr.get('receipt_name') or 'no_receipt')
-    newly = key not in items
-    if newly:
-        items[key] = {
-            "ticket": tk,
-            "receipt": vr.get("receipt_name"),
-            "receipt_path": vr.get("receipt"),
-            "skills": names,
-            "at": now,
-            "lease_token_checked": bool(str(lease_token or '').strip()),
-        }
-        sav['count'] = int(sav.get('count') or 0) + 1
-        sav['last_at'] = now
-        sav['version'] = 1
-        sav['mode'] = 'receipt_verified' if gate_on else 'gate_off'
-        for nm in names:
-            e = data.get('skills', {}).get(nm)
-            if isinstance(e, dict):
-                e['saved_count'] = int(e.get('saved_count') or 0) + 1
-        save_usage(SKILL_USAGE_PATH, data)
-    return {"recorded": True, "gated": gate_on, "new_saving": newly,
-            "savings_count": int(sav.get('count') or 0), "ticket": tk,
-            "receipt": vr.get("receipt_name")}
+        data = load_usage(SKILL_USAGE_PATH)
+        sav = data.get('savings')
+        if not isinstance(sav, dict):
+            sav = {}
+            data['savings'] = sav
+        items = sav.get('items')
+        if not isinstance(items, dict):
+            items = {}
+            sav['items'] = items
+        now = datetime.now(timezone.utc).isoformat()
+        key = "%s|%s" % (tk, vr.get('receipt_name') or 'no_receipt')
+        newly = key not in items
+        _m5 = None
+        if newly:
+            # 261228-5MAPS 성과지도(map5): 새 영수증(자연 주기 1회)마다 CANDIDATE→VERIFIED→LIVE 승격 판정.
+            _m5 = map5_record_promotion(data, names, _v11c, vr, now)
+        if newly:
+            items[key] = {
+                "ticket": tk,
+                "receipt": vr.get("receipt_name"),
+                "receipt_path": vr.get("receipt"),
+                "skills": names,
+                "at": now,
+                "lease_token_checked": bool(str(lease_token or '').strip()),
+            }
+            if _idem and _fp:
+                items[key]["receipt_fp"] = _fp
+            if _idem and _rid:
+                items[key]["receipt_id"] = _rid
+            if token_attribution_on():
+                try:
+                    items[key]["token_attribution"] = ticket_token_attribution(tk)
+                except Exception:
+                    pass
+            if _m5 is not None:
+                items[key]["map5"] = {"billing_class": _m5.get("billing_class"),
+                                      "model_calls": _m5.get("model_calls"),
+                                      "promoted": _m5.get("promoted")}
+            sav['count'] = int(sav.get('count') or 0) + 1
+            sav['last_at'] = now
+            sav['version'] = 1
+            sav['mode'] = 'receipt_verified' if gate_on else 'gate_off'
+            for nm in names:
+                e = data.get('skills', {}).get(nm)
+                if isinstance(e, dict):
+                    e['saved_count'] = int(e.get('saved_count') or 0) + 1
+            save_usage(SKILL_USAGE_PATH, data)
+        _res = {"recorded": True, "gated": gate_on, "new_saving": newly,
+                "savings_count": int(sav.get('count') or 0), "ticket": tk,
+                "receipt": vr.get("receipt_name")}
+        if _fp:
+            _res["receipt_fp"] = _fp
+        if _v11c is not None:
+            _res["consumption"] = _v11c
+        if _m5 is not None:
+            _res["map5"] = {"billing_class": _m5.get("billing_class"),
+                            "model_calls": _m5.get("model_calls"),
+                            "promoted": _m5.get("promoted"),
+                            "states": _m5.get("states"),
+                            "manifest": _m5.get("manifest")}
+        return _res
+    finally:
+        if _lock_fh is not None:
+            try:
+                _fcntl.flock(_lock_fh.fileno(), _fcntl.LOCK_UN)
+            except Exception:
+                pass
+            _lock_fh.close()
+
+# ══════════════════ 261228 P10 토큰 귀속: perf.tokens ↔ llm-usage 티켓 귀속 ══════════════════
+#   티켓 ID 귀속 필드: llm-usage.jsonl 의 row["ticket"] (llm_proxy LASTSHOT-2 / BOUNDARY_TRACE3_V1 기록).
+#   엄격 분리: 측정 근거가 불완전하면 tokens=None · state='UNKNOWN' (0 으로 집계하지 않는다).
+#   0 은 complete=True · expected_calls(int) · 측정 호출 수 == expected_calls · 합계 0 일 때만 MEASURED.
+#   est=True(문자수/4 추정) 행은 measured 에서 빼고 estimate 로 분리, skipped/ok=False 행은 호출 수에서 뺀다.
+#   롤백(1초): P10_TOKEN_ATTRIB_V1=0 → 귀속 필드를 붙이지 않는다(CLI --tokens 는 명시 호출만).
+
+
+def token_attribution_on():
+    return str(os.environ.get(TOKEN_ATTRIB_FLAG, '1')).strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+def _token_attribution_path(usage_path=None):
+    return Path(usage_path) if usage_path else Path(
+        os.environ.get(TOKEN_ATTRIB_PATH_ENV) or (Path.home() / '.hermes/logs/llm-usage.jsonl'))
+
+
+def _iter_usage_rows(usage_path=None, max_bytes=TOKEN_ATTRIB_MAX_BYTES):
+    """llm-usage.jsonl 꼬리(max_bytes)에서 dict 행만 순서대로 읽는다(읽기 전용)."""
+    p = _token_attribution_path(usage_path)
+    try:
+        size = p.stat().st_size
+        with p.open('rb') as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                fh.readline()
+            for raw in fh:
+                try:
+                    row = json.loads(raw.decode('utf-8', 'ignore'))
+                except Exception:
+                    continue
+                if isinstance(row, dict):
+                    yield row
+    except OSError:
+        return
+
+
+def ticket_token_attribution(ticket, usage_path=None, expected_calls=None, complete=False):
+    """티켓 ID 로 llm-usage 행을 귀속한 perf.tokens 값. unknown(None) 과 측정 0 을 엄격히 분리한다."""
+    tk = str(ticket or '').strip()
+    out = {
+        'ticket': tk, 'ticket_id': tk, 'field': 'ticket', 'source': 'llm-usage.jsonl',
+        'state': 'UNKNOWN', 'tokens': None, 'in': None, 'out': None,
+        'measured_calls': 0, 'skipped_calls': 0, 'invalid_calls': 0,
+        'estimate': None, 'estimated_calls': 0,
+        'measured_tokens': None, 'rows_scanned': 0, 'attributed_rows': 0,
+        'expected_calls': expected_calls if type(expected_calls) is int else None,
+        'complete': bool(complete is True), 'reason': 'no_ticket_id',
+    }
+    if not tk:
+        return out
+    in_sum = out_sum = est_sum = 0
+    for row in _iter_usage_rows(usage_path):
+        out['rows_scanned'] += 1
+        if str(row.get('ticket') or '').strip() != tk:
+            continue
+        out['attributed_rows'] += 1
+        if row.get('skipped') is True or row.get('ok') is False:
+            out['skipped_calls'] += 1
+            continue
+        a, b = row.get('in'), row.get('out')
+        if row.get('est') is True:
+            if type(a) is int and type(b) is int and a >= 0 and b >= 0:
+                out['estimated_calls'] += 1
+                est_sum += a + b
+            else:
+                out['invalid_calls'] += 1
+            continue
+        if type(a) is int and type(b) is int and a >= 0 and b >= 0:
+            out['measured_calls'] += 1
+            in_sum += a
+            out_sum += b
+        else:
+            out['invalid_calls'] += 1
+    if out['measured_calls'] > 0:
+        out['measured_tokens'] = in_sum + out_sum
+    if out['estimated_calls'] > 0:
+        out['estimate'] = est_sum
+    exp = out['expected_calls']
+    if out['attributed_rows'] == 0 and not (out['complete'] and exp == 0):
+        out['reason'] = 'no_ticket_rows'
+        return out
+    if not (out['complete'] and exp is not None and exp >= 0):
+        out['reason'] = 'completeness_unverified'
+        return out
+    if out['invalid_calls'] > 0:
+        out['reason'] = 'invalid_rows'
+        return out
+    if out['estimated_calls'] > 0:
+        out['reason'] = 'estimate_only_or_mixed'
+        return out
+    if out['measured_calls'] != exp:
+        out['reason'] = 'expected_calls_mismatch'
+        return out
+    out.update({'state': 'MEASURED', 'tokens': in_sum + out_sum, 'in': in_sum, 'out': out_sum,
+                'reason': 'measured_complete'})
+    return out
+
+
+# ══════════════════ 261228 구조개선-1: Game-Studios 알짜 3종 얇은 연결 ══════════════════
+#   설계 변경 전파(propagate_design_change) · 스킬 품질 채점(skill_quality_rubric) ·
+#   가설→실측→계속/폐기 게이트(hypothesis_gate)를 zr_modules/game_studio_top3_wire.py 에 위임한다.
+#   부품 import 실패 또는 ENV=0 이면 {'ok': False, ...} 를 돌려주고 기존 기록 동작은 그대로다.
+#   롤백: PROPAGATE_DESIGN_CHANGE_V1=0 · SKILL_QUALITY_RUBRIC_V1=0 · HYPOTHESIS_GATE_V1=0 · GAME_STUDIO_TOP3_V1=0
+TOP3_WIRE_MODULE = 'zr_modules.game_studio_top3_wire'
+
+
+def _top3_wire():
+    """알짜 3종 부품을 지연 import 한다(기존 기록기 import 경로·비용에 영향 0)."""
+    try:
+        from zr_modules import game_studio_top3_wire as _m
+        return _m
+    except Exception:
+        pass
+    try:
+        import importlib.util
+        _zp = Path(__file__).resolve().parent / 'zr_modules' / 'game_studio_top3_wire.py'
+        _spec = importlib.util.spec_from_file_location('game_studio_top3_wire', str(_zp))
+        if _spec and _spec.loader:
+            _m = importlib.util.module_from_spec(_spec)
+            _spec.loader.exec_module(_m)
+            return _m
+    except Exception:
+        pass
+    return None
+
+
+def propagate_design_change(target, **kw):
+    """설계 변경 전파 체크 위임 — 정적 인덱스(state/design_propagation_index.json) O(1) 조회."""
+    _m = _top3_wire()
+    if _m is None:
+        return {'ok': False, 'feature': 'propagate_design_change', 'error': 'top3_wire_unavailable'}
+    return _m.propagate_design_change(target, **kw)
+
+
+def skill_quality_rubric(**kw):
+    """스킬 품질 채점 위임 — 이 기록기(skill_usage.json)의 성공률·오탐률·미사용 기간을 채점."""
+    _m = _top3_wire()
+    if _m is None:
+        return {'ok': False, 'feature': 'skill_quality_rubric', 'error': 'top3_wire_unavailable'}
+    if 'usage' not in kw and 'usage_path' not in kw:
+        kw['usage_path'] = Path(os.environ.get('SKILL_USAGE_PATH') or SKILL_USAGE_PATH)
+    return _m.skill_quality_rubric(**kw)
+
+
+def hypothesis_gate(action='list', **kw):
+    """가설→실측→계속/폐기 게이트 위임 — action=record|evaluate|list."""
+    _m = _top3_wire()
+    if _m is None:
+        return {'ok': False, 'feature': 'hypothesis_gate', 'error': 'top3_wire_unavailable'}
+    return _m.hypothesis_gate(action=action, **kw)
+
+
+def _run_top3_cli(argv):
+    """--top3 <하위명령...> · --propagate <대상> · --skill-rubric [--json] 를 알짜 3종 CLI 로 넘긴다."""
+    _m = _top3_wire()
+    if _m is None:
+        print(json.dumps({'ok': False, 'error': 'top3_wire_unavailable'}, ensure_ascii=False))
+        return 3
+    a = list(argv)
+    if a[0] == '--top3':
+        sub = a[1:]
+    elif a[0].startswith('--top3='):
+        sub = [a[0].split('=', 1)[1]] + a[1:]
+    elif a[0] == '--propagate' or a[0].startswith('--propagate='):
+        base = ['propagate', a[0].split('=', 1)[1]] if a[0].startswith('--propagate=') else ['propagate']
+        sub = base + a[1:]
+    else:  # --skill-rubric
+        sub = ['skill-rubric'] + a[1:]
+    return int(_m.main(sub) or 0)
+
+
+# ══════════════════ 261228 구조개선-6: YouTube 4선 자가교정·세컨드브레인 얇은 흡수 ══════════════════
+#   /calibrate 교정 스캔 · 4C Current State/Log 분리 · learnings.md 자가학습 · 자가채점(self_grade)을
+#   zr_modules/skill_learn_loop_wire.py 에 위임한다. 부품 import 실패 또는 ENV=0 이면 {'ok': False, ...}.
+#   롤백: SKILL_LEARN_LOOP_V1=0 · CALIBRATE_SCAN_V1=0 · CURRENTSTATE_LOG_V1=0 · LEARNINGS_LOOP_V1=0 · SELF_GRADE_V1=0
+LEARN_LOOP_MODULE = 'zr_modules.skill_learn_loop_wire'
+
+
+def _learn_loop_wire():
+    """4선 부품을 지연 import 한다(기존 기록기 import 경로·비용에 영향 0)."""
+    try:
+        from zr_modules import skill_learn_loop_wire as _m
+        return _m
+    except Exception:
+        pass
+    try:
+        import importlib.util
+        _zp = Path(__file__).resolve().parent / 'zr_modules' / 'skill_learn_loop_wire.py'
+        _spec = importlib.util.spec_from_file_location('skill_learn_loop_wire', str(_zp))
+        if _spec and _spec.loader:
+            _m = importlib.util.module_from_spec(_spec)
+            _spec.loader.exec_module(_m)
+            return _m
+    except Exception:
+        pass
+    return None
+
+
+def calibrate_scan(**kw):
+    """세션 끝 교정 스캔 위임 — 오추천·누락·피드백을 번호 매긴 제안으로."""
+    _m = _learn_loop_wire()
+    if _m is None:
+        return {'ok': False, 'feature': 'calibrate_scan', 'error': 'learn_loop_wire_unavailable'}
+    return _m.calibrate_scan(**kw)
+
+
+def append_state_log(doc_path, entry, **kw):
+    """4C Current State/Log 2단 분리 위임."""
+    _m = _learn_loop_wire()
+    if _m is None:
+        return {'ok': False, 'feature': 'append_state_log', 'error': 'learn_loop_wire_unavailable'}
+    return _m.append_state_log(doc_path, entry, **kw)
+
+
+def append_learning(text, **kw):
+    """learnings.md 자가학습 루프 위임."""
+    _m = _learn_loop_wire()
+    if _m is None:
+        return {'ok': False, 'feature': 'append_learning', 'error': 'learn_loop_wire_unavailable'}
+    return _m.append_learning(text, **kw)
+
+
+def self_grade(score, **kw):
+    """Karpathy 자가채점 위임."""
+    _m = _learn_loop_wire()
+    if _m is None:
+        return {'ok': False, 'feature': 'self_grade', 'error': 'learn_loop_wire_unavailable'}
+    return _m.self_grade(score, **kw)
+
+
+def _run_learn_loop_cli(argv):
+    """--learn-loop <하위명령...> · --calibrate · --self-grade · --learnings 를 4선 CLI 로 넘긴다."""
+    _m = _learn_loop_wire()
+    if _m is None:
+        print(json.dumps({'ok': False, 'error': 'learn_loop_wire_unavailable'}, ensure_ascii=False))
+        return 3
+    a = list(argv)
+    if a[0] == '--learn-loop':
+        sub = a[1:]
+    elif a[0].startswith('--learn-loop='):
+        sub = [a[0].split('=', 1)[1]] + a[1:]
+    elif a[0] in ('--calibrate',) or a[0].startswith('--calibrate='):
+        sub = ['calibrate'] + ([a[0].split('=', 1)[1]] if '=' in a[0] else []) + a[1:]
+    elif a[0] in ('--self-grade',) or a[0].startswith('--self-grade='):
+        sub = ['self-grade'] + ([a[0].split('=', 1)[1]] if '=' in a[0] else []) + a[1:]
+    else:  # --learnings ...
+        sub = ['learnings'] + a[1:]
+    return int(_m.main(sub) or 0)
 
 
 def _parse_cli(argv):
     """옛 사용법(위치 인자만) 그대로 + 분리 집계·순위 플래그(261227-363)."""
     skills, ticket, lease = [], None, None
     opts = {'kind': None, 'wrong': False, 'missed': False, 'reason': '', 'rank': False,
-            'json': False, 'limit': None, 'min_used': 0, 'prefix': None}
+            'json': False, 'limit': None, 'min_used': 0, 'prefix': None,
+            'tokens': None, 'expected_calls': None, 'complete': False}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -408,6 +1047,14 @@ def _parse_cli(argv):
             opts['min_used'] = int(argv[i + 1]); i += 2; continue
         if a == '--prefix' and i + 1 < len(argv):
             opts['prefix'] = argv[i + 1]; i += 2; continue
+        if a == '--tokens' and i + 1 < len(argv):
+            opts['tokens'] = argv[i + 1]; i += 2; continue
+        if a.startswith('--tokens='):
+            opts['tokens'] = a.split('=', 1)[1]; i += 1; continue
+        if a == '--expected-calls' and i + 1 < len(argv):
+            opts['expected_calls'] = int(argv[i + 1]); i += 2; continue
+        if a == '--complete':
+            opts['complete'] = True; i += 1; continue
         skills.append(a); i += 1
     return skills, ticket, lease, opts
 
@@ -417,10 +1064,20 @@ if __name__ == '__main__':
         print('Usage: python skill_usage_recorder.py [--lookup|--used-success|--wrong|--missed|--rank] skill1 skill2 ...\n'
               '       python skill_usage_recorder.py --ticket <티켓ID> [--lease-token <토큰>] skill1 ...')
         sys.exit(1)
+    _a0 = sys.argv[1]
+    if _a0 in ('--top3', '--propagate', '--skill-rubric') or _a0.startswith(('--top3=', '--propagate=')):
+        sys.exit(_run_top3_cli(sys.argv[1:]))
+    if _a0 in ('--learn-loop', '--calibrate', '--self-grade', '--learnings') or _a0.startswith(('--learn-loop=', '--calibrate=', '--self-grade=')):
+        sys.exit(_run_learn_loop_cli(sys.argv[1:]))
     skills, ticket, lease, opts = _parse_cli(sys.argv[1:])
     if opts['rank']:
         rows = ranked_skills(limit=opts['limit'], min_used=opts['min_used'], prefix=opts['prefix'])
         print(json.dumps(rows, ensure_ascii=False, indent=1) if opts['json'] else format_ranking(rows))
+        sys.exit(0)
+    if opts.get('tokens'):
+        _ta = ticket_token_attribution(opts['tokens'], expected_calls=opts.get('expected_calls'),
+                                       complete=bool(opts.get('complete')))
+        print(json.dumps(_ta, ensure_ascii=False))
         sys.exit(0)
     if ticket is not None:
         res = record_saved_skills(skills, ticket, lease_token=lease)

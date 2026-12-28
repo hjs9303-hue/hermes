@@ -394,7 +394,8 @@ def changedetection_brief(cd: dict) -> tuple:
             new_cache[uuid] = {"key": key, "summary": summary, "source": "llm"}
         else:
             summary, source = "", ""
-            if fy is not None and llm_calls < max_llm_calls and time.monotonic() < llm_deadline:
+            if (fy is not None and llm_calls < max_llm_calls and time.monotonic() < llm_deadline
+                    and os.getenv("CD_BRIEF_LLM_V1", "0") != "0"):  # 261228 PROJ1: 기본 0원 규칙 요약(_rule_summary) · 롤백: CD_BRIEF_LLM_V1=1
                 llm_calls += 1
                 summary = _llm_summary(title, url, added, removed, fy)
                 if summary:

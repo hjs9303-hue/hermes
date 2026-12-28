@@ -34,7 +34,59 @@ def classify(name,head):
     for pack,ks in RULES:
         if any(k in t for k in ks): return pack
     return "09_큰구조_쪼개기"
+TARGETS_STRICT_ENV="WORKPACK_TARGETS_STRICT_V1"
+_NON_FILE_TARGETS={"none","null","-","없음","미정","미확인","해당없음","n/a","na","auto","files_auto","files-auto"}
+def _targets_strict_enabled():
+    return str(os.environ.get(TARGETS_STRICT_ENV,"1")).strip().lower() not in ("0","false","off","no")
+def _frontmatter_text(text):
+    """앞에 붙은 --- 프론트매터 블록(연속 2개까지)을 합쳐 반환."""
+    blocks=[]; pos=0
+    for _ in range(3):
+        if text[pos:pos+3]!="---": break
+        nl=text.find("\n",pos)
+        if nl<0: break
+        rest=text[nl+1:]
+        cands=[(i,s) for i,s in ((rest.find("\n---"),4),(rest.find("---\n"),3)) if i>=0]
+        if not cands: break
+        cut,step=min(cands)
+        body=rest[:cut]
+        lines=[ln for ln in body.splitlines() if ln.strip()]
+        if not lines or sum(1 for ln in lines if re.match(r"^[A-Za-z가-힣_][A-Za-z0-9가-힣_]*:\s",ln))<max(1,len(lines)//2):
+            break
+        blocks.append(body); pos=nl+1+cut+step
+        if text[pos:pos+1]=="\n": pos+=1
+    return "\n".join(blocks)
+def _split_file_field(raw):
+    out=[]; s=str(raw or "").strip().strip('"').strip("'")
+    if not s: return out
+    for part in s.replace(";",",").replace("|",",").split(","):
+        x=part.strip().strip('"').strip("'")
+        toks=x.split()
+        if len(toks)>1 and all(("/" in tok or "." in tok) for tok in toks):
+            for tok in toks:
+                tok=tok.strip('"').strip("'")
+                if tok and tok not in out: out.append(tok)
+            continue
+        if x and x not in out: out.append(x)
+    return out
+def declared_targets(head):
+    """티켓 머리말(files:/target_file:/target:)에 명시된 대상 파일만 — 본문 산문 스캔 안 함."""
+    hdr=_frontmatter_text(str(head or ""))
+    if not hdr: return []
+    out=[]
+    for key in ("files","target_file","target"):
+        for m in re.finditer(r"(?m)^[ \t]*%s[ \t]*:[ \t]*(.+?)[ \t]*$" % re.escape(key), hdr):
+            for s in _split_file_field(m.group(1)):
+                s=str(s).strip().strip("`\"'")
+                if not s or s.lower() in _NON_FILE_TARGETS or s.startswith(("http://","https://")):
+                    continue
+                if s not in out: out.append(s)
+    return out
 def targets(head):
+    if _targets_strict_enabled():
+        declared=declared_targets(head)
+        if declared:
+            return declared[:5]
     found=re.findall(r"`([^`\n]{3,90}\.(?:py|md|html|css|js|json|sh))`",head)
     found+=re.findall(r"(?<![\w/])((?:~/|\.hermes/|공유/|백로그_큐/)[\w가-힣./-]{3,80})",head)
     out=[]

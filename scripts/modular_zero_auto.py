@@ -14,7 +14,7 @@ CLAIMS=HOME/".hermes/modular_fragment_claims.json"
 ROLLBACK=HOME/".hermes/modular_rollback"
 DEDUP_STATE=HOME/".hermes/state/modular_zero_auto_alert_dedup.json"
 APPS={
- "study":("study.html","build.py"),"music":("music.html","build.py"),
+ "music":("music.html","build.py"),
  "collab":("collab.html","build.py"),"index":("index.html","build.py"),
  "shift":("shift.html","build.py"),"invest":("invest.html","build.py"),
  "invest_library":("invest_library.html","build.py"),"health":("health.html","build.py"),
@@ -22,6 +22,13 @@ APPS={
  "aptech":("aptech.html","build.py"),"life":("life.html","build_life.py"),
  "deck":("deck.html","build.py"),
 }
+# 261228: 공부앱은 /study-v2/ 로 이전돼 study.html 이 548B 리다이렉트가 됐다.
+#   옛 study_src 조립본(1.75MB)과 영원히 어긋나 "라이브직접수정어긋남" rc=1 이 반복됐다 → 감시 대상에서 제외.
+#   되돌리기: MODULAR_ZERO_RETIRE_STUDY_V1=0 이면 옛 study 감시를 되살린다.
+RETIRED_APPS={"study":"study-v2 전환(study.html→/study-v2/ 리다이렉트)"}
+if os.environ.get("MODULAR_ZERO_RETIRE_STUDY_V1","1").strip()=="0":
+ RETIRED_APPS={}
+ APPS["study"]=("study.html","build.py")
 SKIP_DIRS={"dist","backups","__pycache__",".release_locks","_legacy_parts_20261218"}
 BACKOFF_ENABLED=os.environ.get("MODULAR_ZERO_BACKOFF","1")!="0"
 BACKOFF_SEC=(60,600,3600)
@@ -124,6 +131,8 @@ def main():
     if STATE.exists():
         try: state=json.loads(STATE.read_text())
         except Exception: state={}
+    for _ret in RETIRED_APPS:
+        state.pop(_ret,None)
     apps=[a.app] if a.app else list(APPS)
     claims=load_claims()
     results={}; bad=[]
@@ -188,8 +197,9 @@ def main():
     if STATUS.exists():
         try: merged=json.loads(STATUS.read_text()).get("apps",{})
         except Exception: merged={}
+    merged={k:v for k,v in merged.items() if k in APPS}
     merged.update(results)
-    allbad=sorted([k for k,v in merged.items() if not v.get("ok")])
+    allbad=sorted([k for k,v in merged.items() if k in APPS and not v.get("ok")])
     STATUS.write_text(json.dumps({"at":time.strftime("%F %T"),"ok":not allbad,"bad":allbad,"apps":merged,"claims":claims},ensure_ascii=False,indent=1))
     line=f"{time.strftime('%F %T')} {'통과' if not bad else '실패:'+','.join(bad)} "+" ".join(f"{k}:{v['action']}" for k,v in results.items())
     _fp=sha(json.dumps([[k,v.get('ok'),v.get('action'),v.get('changed_count')] for k,v in sorted(results.items())],ensure_ascii=False).encode())[:16]

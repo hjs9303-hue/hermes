@@ -45,6 +45,36 @@ def _verify_bash_path():
     return ""
 
 
+# ---------- 261228 VERIFY_TRIVIAL_PY_GUARD_V1: `python3 -c 'print(1)'` 류 항상-통과 verify 차단 ----------
+# 왜: verify_level 이 `python3 -c 'print(1)'` 을 2단 "실행" 검사로 분류해 완료 증거가 "2단 실행 통과"로 기록됐다
+#     (예: 261228-426). 입구 점검(_i4_verify_trivial)의 echo/grep 목록은 python3 -c 를 거르지 못했다.
+# 처방: 항상 통과하는 python3 -c 한 줄은 0단(검사 없음)으로 보고, run_verify 는 명령을 비워 기본 검사 재생성 경로로 보낸다.
+# 롤백: VERIFY_TRIVIAL_PY_GUARD_V1=0 → 종전 그대로 2단 검사로 취급.
+_TRIVIAL_PY_C_RE = re.compile(r"^\s*python3?\s+-c\s+(?P<q>['\"])(?P<code>.*?)(?P=q)\s*;?\s*$")
+_TRIVIAL_PY_STMT_RE = re.compile(
+    r"^(?:print\s*\(.*\)|pass|exit\s*\(\s*0\s*\)|sys\.exit\s*\(\s*0\s*\)|None|True|False|[0-9]+"
+    r"|import\s+[\w.,\s]+|from\s+[\w.]+\s+import\s+[\w.,\s*]+)$"
+)
+
+
+def _trivial_py_guard_on():
+    return os.getenv("VERIFY_TRIVIAL_PY_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def is_trivial_verify_cmd(cmd):
+    """명령 전체가 항상 통과하는 python3 -c 한 줄인가(검사가 아님)."""
+    if not _trivial_py_guard_on():
+        return False
+    m = _TRIVIAL_PY_C_RE.match(str(cmd or "").strip())
+    if not m:
+        return False
+    code = m.group("code").strip()
+    parts = [x.strip() for x in re.split(r"[\n;]+", code) if x.strip()]
+    if not parts:
+        return True
+    return all(_TRIVIAL_PY_STMT_RE.match(x) for x in parts)
+
+
 def verify_cmd_syntax_argv(cmd):
     """verify_cmd 구문 사전 검사 argv — 실행기와 같은 셸(bash)로 본다."""
     b = _verify_bash_path() if _verify_mask_guard_on() else ""
@@ -560,6 +590,8 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
         return False, PREWORK_VERIFY_LABEL, 127, _pw_why
     cmd = get_verify_cmd(meta, body)
     _orig_cmd = cmd
+    if cmd and is_trivial_verify_cmd(cmd):
+        cmd = ""  # 261228 VERIFY_TRIVIAL_PY_GUARD_V1: 항상-통과 python3 -c 는 검사 없음으로 → 기본 검사 재생성 경로
     if not cmd or verify_level(cmd) == 0:
         # 261216-67 / 261224-PROP857: 검사 없는 티켓이나 자동기본(true 등 0단) 티켓은
         # 완료 시점에 파일 종류로 문법·내용 2단 이상 실제 검사를 다시 만든다.
@@ -628,6 +660,17 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
                            capture_output=True, text=True, timeout=timeout)
         out = ((r.stdout or "") + (r.stderr or "")).strip()
         if r.returncode == 0:
+            # 261228 HEALTH_HTTP_CONTRACT_V1: /health fallback curl rc=0 · 로그인 리다이렉트 HTML 을 앱 기능 통과(L3)로 오판하지 않는다.
+            _hb, _hverdict, _hmsg = health_http_verify_gate(cmd, r.returncode, out)
+            if _hb:
+                say(f"[헬스 검증 계약 차단] {_hverdict} — {_hmsg[:200]}")
+                try:
+                    if path and append_log is not None:
+                        append_log(Path(path), f"queue_board: 헬스 검증 계약 차단({_hverdict}) — {_hmsg[:240]}")
+                except Exception:
+                    pass
+                return False, cmd, r.returncode, _hmsg
+        if r.returncode == 0:
             # 261222-EVID-GATE1 (2/4): 증거 경로 없이 검사 결과만으로 닫히는 경우,
             # 그 결과(명령·rc·출력요약)를 티켓 증거 칸에 실재 기록으로 남긴다.
             try:
@@ -655,6 +698,173 @@ _VERIFY_TEXT_RE = re.compile(
     r"|python3?\s+-m\s+py_compile\b|node\s+--check\b|bash\s+-n\b|sh\s+-n\b)")
 
 
+# ---------- 261228 HEALTH_HTTP_CONTRACT_V1: /health fallback curl rc=0 을 앱 기능 통과(L3)로 오판하지 않는다 ----------
+# 왜: 헬스앱 완료/재확인 티켓이 `curl .../health || curl .../` rc=0·출력 <a href="/login">Found</a>
+#     (로그인 리다이렉트 HTML)로 '3단 실사용 통과' 처리됐다. 헬스 endpoint 응답은 헬스 API 상태일 뿐
+#     사용자 앱 기능 완료 증거가 아니다. zr_modules.health_http_contract.classify_health_http 로 계약 판정한다.
+# 롤백: HEALTH_HTTP_CONTRACT_V1=0 → 예전 그대로(rc=0 이면 통과).
+_HEALTH_CURL_PATH_RE = re.compile(r"/(?:health|healthz|healthcheck|ready|readiness|liveness)(?:[/?#]|$)", re.I)
+
+
+def _health_http_contract_on():
+    return os.getenv("HEALTH_HTTP_CONTRACT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _verify_cmd_urls(cmd):
+    return re.findall(r"https?://[^\s'\"|;&)\]]+", str(cmd or ""))
+
+
+def _is_health_url(u):
+    try:
+        from urllib.parse import urlsplit
+        path = urlsplit(u).path or ""
+    except Exception:
+        return False
+    if not path or path == "/":
+        return False
+    return bool(_HEALTH_CURL_PATH_RE.search(path))
+
+
+def _is_health_only_verify_cmd(cmd):
+    """verify_cmd 가 health endpoint curl/wget 만으로 이뤄진 검사인지(실기능 검사가 따로 있으면 False).
+
+    `/health || /` 처럼 루트(/) 로 폴백하는 꼬리도 health 검사에 포함한다.
+    """
+    segs = [s.strip() for s in re.split(r"&&|\|\||;", str(cmd or "")) if s.strip()]
+    curl_segs = [s for s in segs if re.search(r"\b(curl|wget)\b", s)]
+    if not curl_segs:
+        return False
+    urls = []
+    for s in curl_segs:
+        _u = _verify_cmd_urls(s)
+        if not _u:
+            return False
+        urls.extend(_u)
+    if not any(_is_health_url(u) for u in urls):
+        return False
+    for u in urls:
+        if _is_health_url(u):
+            continue
+        try:
+            from urllib.parse import urlsplit
+            if (urlsplit(u).path or "") in ("", "/"):
+                continue   # 루트 폴백
+        except Exception:
+            pass
+        return False
+    for s in segs:
+        if s in curl_segs:
+            continue
+        if re.match(r"^(?:echo|printf|true|:)\b", s) and not re.search(r"\b(grep|python|cat|diff|node|curl|wget)\b", s):
+            continue
+        return False
+    return True
+
+
+def _health_probe_from_curl(cmd, rc, out):
+    """curl/wget verify 실행 결과를 health_http_contract.classify_health_http 가 받는 probe 로 옮긴다."""
+    urls = _verify_cmd_urls(cmd)
+    if not urls:
+        return None, "", ""
+    health_urls = [u for u in urls if _is_health_url(u)] or urls
+    try:
+        from urllib.parse import urlsplit
+        path = urlsplit(health_urls[0]).path or "/"
+    except Exception:
+        path = "/"
+    o = str(out or "")
+    low = o.lower()
+    http_status = None
+    m = re.search(r"(?:http[_\s-]*code|status|code|health)\s*[=:]?\s*([1-5]\d\d)\b", o, re.I)
+    if m:
+        http_status = int(m.group(1))
+    elif re.fullmatch(r"\s*([1-5]\d\d)\s*", o):
+        http_status = int(o.strip())
+    elif re.search(r"\bHTTP\s+([1-5]\d\d)\b", o):
+        http_status = int(re.search(r"\bHTTP\s+([1-5]\d\d)\b", o).group(1))
+    elif rc == 0 and re.search(r"curl\s+-[a-zA-Z]*f", cmd or ""):
+        http_status = 200  # -f 성공은 2xx/3xx 계열 — 아래 redirect/HTML 검사가 따로 잡는다.
+    redirect_count = 0
+    m = re.search(r"(?:num_redirects|redirects?)\s*[=:]?\s*(\d+)", o, re.I)
+    if m:
+        redirect_count = int(m.group(1))
+    final_path = path
+    m = re.search(r"(?:url_effective|final[_\s-]*path)\s*[=:]\s*(https?://\S+|/\S*)", o, re.I)
+    if m:
+        try:
+            from urllib.parse import urlsplit
+            v = m.group(1)
+            final_path = urlsplit(v).path if v.startswith("http") else v
+        except Exception:
+            pass
+    login_html = ("/login" in low and ("href" in low or "found" in low or "redirect" in low)) or "<html" in low
+    if login_html and final_path in (path, ""):
+        final_path = "/login"
+    content_type = ""
+    m = re.search(r"content-type\s*:\s*([^\r\n]+)", o, re.I)
+    if m:
+        content_type = m.group(1).strip().split(";")[0].strip().lower()
+    if not content_type:
+        if o.lstrip().startswith("{") or o.lstrip().startswith("["):
+            content_type = "application/json"
+        elif "<html" in low or "<a href" in low or "<!doctype" in low or "found" in low:
+            content_type = "text/html"
+    probe = {
+        "rc": int(rc),
+        "http_status": http_status,
+        "redirect_count": redirect_count,
+        "requested_path": path,
+        "final_path": final_path,
+        "auth_scope": "verify_cmd_curl",
+        "scope_verified": False,  # 쓰기 없는 curl 명령 스스로가 권한 범위를 증명하지 못한다.
+        "content_type": content_type,
+        "body": o[:65536],
+    }
+    return probe, path, "verify_cmd_curl"
+
+
+def health_http_verify_gate(cmd, rc, out):
+    """(block, verdict, message) — 헬스 curl rc=0 을 앱 기능 완료(L3)로 통과시키지 않는다.
+
+    block=True 면 run_verify 가 ok=False 로 돌려준다. 롤백 HEALTH_HTTP_CONTRACT_V1=0.
+    """
+    if not _health_http_contract_on():
+        return False, "", ""
+    try:
+        cmd = str(cmd or "")
+        out = str(out or "")
+        if not re.search(r"\b(curl|wget)\b", cmd):
+            return False, "", ""
+        health_only = _is_health_only_verify_cmd(cmd)
+        probe, expected_path, _scope = _health_probe_from_curl(cmd, rc, out)
+        if probe is None:
+            return False, "", ""
+        low = out.lower()
+        login_html = ("/login" in low and ("href" in low or "found" in low)) or "<html" in low
+        # health endpoint 검사가 아니더라도, curl/wget 출력이 로그인·리다이렉트 HTML 이면 기능 통과가 아니다.
+        if not health_only and not login_html:
+            return False, "", ""
+        try:
+            from zr_modules import health_http_contract as _hhc
+            verdict = _hhc.classify_health_http(probe, expected_path, "verify_cmd_curl")
+        except Exception:
+            verdict = "UNKNOWN"
+        if health_only and verdict == "HEALTH_ENDPOINT_VERIFIED":
+            msg = ("헬스 API 상태만 확인됨(HEALTH_ENDPOINT_VERIFIED) — 앱 기능 완료(L3 실사용) 증거가 아닙니다 "
+                   f"(path={expected_path}). 사용자 기능(연결·표시·저장 후 재열람) 검사나 독립 브라우저 증거로 다시 검증하세요.")
+            return True, verdict, msg
+        if verdict == "HEALTH_ENDPOINT_VERIFIED":
+            return False, verdict, ""
+        if health_only or login_html:
+            msg = ("헬스/로그인-HTML 검사는 앱 기능 통과(L3)가 아닙니다 "
+                   f"({verdict} · path={expected_path} · rc={rc} · 출력={(out.strip()[:160] or '(없음)')}) — "
+                   "사용자 기능(연결·표시·저장 후 재열람) 검사나 독립 브라우저 증거로 다시 검증하세요.")
+            return True, verdict, msg
+        return False, verdict, ""
+    except Exception:
+        return False, "", ""
+
+
 def is_behavioral_verify(cmd):
     # 실제 실행·응답 조각이 하나라도 있으면 True
     for seg in re.split(r"&&|\|\||;", cmd or ""):
@@ -672,10 +882,14 @@ def verify_level(cmd):
     cmd = (cmd or "").strip()
     if not cmd:
         return 0
+    if _trivial_py_guard_on() and is_trivial_verify_cmd(cmd):
+        return 0  # 261228 VERIFY_TRIVIAL_PY_GUARD_V1: 세미콜론이 있어도 항상-통과 python3 -c 한 줄은 0단
     level = 0
     for seg in re.split(r"&&|\|\||;", cmd):
         seg = seg.strip()
         if not seg or _VERIFY_L0_RE.match(seg):
+            continue
+        if _trivial_py_guard_on() and is_trivial_verify_cmd(seg):
             continue
         if _VERIFY_L3_RE.search(seg):
             level = max(level, 3)
@@ -725,6 +939,23 @@ def _gate_declared_output(meta, body):
             continue
         return Path(_cand)
     return None
+
+
+def _gate_output_explicitly_declared(meta, body):
+    """261228 PINGPONG-CAP-AUDIT-SLOT1: 산출물이 티켓에 명시(output/산출물:/## 산출물)됐는지.
+
+    _gate_declared_output 의 본문 자동 스캔은 '증거 자리'·검증 명령 등에 우연히 언급된 경로까지
+    산출물 후보로 집는다 — 그런 비명시 경로(예: 99바이트 state/complexity_ratchet.json)에
+    껍데기 최소 100바이트 잣대를 대면 정상 완료가 거짓 완료로 반송된다(261227-459·AUTO-SCAN-RATCHET 2회 자동잠금).
+    """
+    for key in ("output", "산출물", "artifact", "result_path"):
+        if (meta.get(key) or "").strip():
+            return True
+    if re.search(r"^(?:output|산출물)\s*:\s*(\S+)", body or "", re.M):
+        return True
+    if re.search(r"^##+\s*산출물\s*$", body or "", re.M | re.S):
+        return True
+    return False
 
 
 _GATE_BASES = [
@@ -1023,11 +1254,18 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
             if real.stat().st_size == 0:
                 return False, f"산출물이 0바이트입니다: {real}"
             # 261219-ZT07: 산출물 최소 크기 — 껍데기 파일로 완료 닫기 차단
-            if real.stat().st_size < 100:
+            # 261228 PINGPONG-CAP-AUDIT-SLOT1: 본문에 우연히 언급된 비명시 경로(증거 자리 등)는 100B 잣대에서 뺀다.
+            #   명시 산출물이거나 롤백(DOC_OUTPUT_MIN_SIZE_V1=0)일 때만 100바이트 미만 반송.
+            if real.stat().st_size < 100 and (
+                    os.environ.get("DOC_OUTPUT_MIN_SIZE_V1", "1").strip().lower() in ("0", "false", "off", "no")
+                    or _gate_output_explicitly_declared(meta, body)):
                 return False, f"산출물이 최소 크기 100바이트 미만입니다: {real} ({real.stat().st_size}바이트)"
             head = real.read_text(encoding="utf-8", errors="ignore")[:4000]
         except OSError as exc:
-            return True, f"산출물 읽기 실패({exc}) — 통과"
+            # 급소3: 검사(읽기) 실패를 통과/정상 표시하지 않는다. 롤백: CHECK_FAIL_CLOSED_V1=0
+            if os.environ.get("CHECK_FAIL_CLOSED_V1", "1") == "0":
+                return True, f"산출물 읽기 실패({exc}) — 통과(롤백 모드)"
+            return False, f"산출물 읽기 실패({exc}) — 완료 차단(검사 실패는 정상이 아님)"
         if len(head.strip()) < 40 and FAKE_EMPTY_RE.search(head):
             return False, f"산출물이 '자료 없음' 수준입니다: {real.name}"
 
@@ -2077,8 +2315,12 @@ def pre_deploy_ui_gate_check(meta, files, body=""):
         return True, ""
     try:
         import pre_deploy_ui_gate as _pdug
-    except Exception:
-        return True, ""
+    except Exception as _pdug_exc:
+        # 급소3: 게이트 검사기를 못 불러오면 통과/정상 표시하지 않는다. 롤백: CHECK_FAIL_CLOSED_V1=0
+        if os.environ.get("CHECK_FAIL_CLOSED_V1", "1") == "0":
+            return True, ""
+        return False, ("배포 전 UI 게이트 검사기 불러오기 실패(%s: %s) — 완료 차단(검사 실패는 정상이 아님)"
+                       % (type(_pdug_exc).__name__, str(_pdug_exc)[:120]))
     missing = []
     _rerun = []
     _PY = "/home/fred9303/.hermes/venvs/ui-check/bin/python"

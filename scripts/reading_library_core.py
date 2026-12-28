@@ -49,12 +49,29 @@ SCHEMA_PACKET = "knowledge_verification_packet.v1"
 
 # N100 실데이터 기본 위치 (읽기 전용)
 DEFAULT_DASHBOARD = os.path.expanduser("~/.hermes/services/runtime/dashboard")
-DEFAULT_REPORTS = "/mnt/nas_10tb/hermes/03_소설/독서리포트"
+# 261228 슬롯4: NAS 개편으로 03_소설 → 03_소설과 만화 이동 — 실물 ls 로 확인한 실경로로 정정
+DEFAULT_REPORTS = "/mnt/nas_10tb/hermes/03_소설과 만화/독서리포트"
 
 LIBRARY_CHAPTERS_REL = "static/invest_library_chapters.json"
 CATALOG_REL = "invest-textbook/INVEST_TEXTBOOK_LIBRARY_CATALOG_V2.json"
 DEEP_PACK_REL = "invest_textbook_v2/invest_textbook_deep_pack_v1.json"
 SHELF_INDEX_REL = "static/invest_shelf_index.json"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 8대 구역 도서관 색인 연동 · 폴더 참조 정합 (261228-P10-LIB-EXTRA5-SLOT3 · 구조개선-33)
+#   · 8대 구역 색인은 library_8zone_tagger.ZONES(8구역→5서가)가 정본이다(읽기 전용 import).
+#   · 색인 파일은 ~/.hermes/state/library_catalog_v*.json 중 가장 높은 버전(실측 v2.1 · 711개).
+#   · 폴더 참조는 실존 폴더인지 전수 확인하고, NAS 개편(03_소설→03_소설과 만화)처럼
+#     이름이 바뀐 폴더는 FOLDER_ALIASES 로 실경로에 정합한다(원본 파일 무수정).
+#   · 읽기 전용(파일 쓰기 0) · 네트워크 0 · 롤백(1초): READING_LIBRARY_ZONE_LINK_V1=0.
+# ─────────────────────────────────────────────────────────────────────────────
+ZONE_LINK_FLAG = "READING_LIBRARY_ZONE_LINK_V1"
+ZONE_CATALOG_PREFIX = "library_catalog_v"
+ZONE_SHELVES = ("01_research", "02_code", "03_counterexample", "04_dependency", "05_performance")
+ZONE_NAMES = ("inspection", "ops", "app", "data", "comms", "work", "tools", "router")
+FOLDER_ALIASES = {
+    "/mnt/nas_10tb/hermes/03_소설": "/mnt/nas_10tb/hermes/03_소설과 만화",
+}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1103,7 +1120,7 @@ def load_library_data(dashboard: str | None = None) -> dict:
 
 def load_reading_reports(reports_dir: str | None = None) -> dict:
     """독서리포트(서가) 메타.json 전수 읽기. 파일은 읽기만 한다."""
-    root = reports_dir or os.environ.get("READING_LIBRARY_REPORTS") or DEFAULT_REPORTS
+    root = resolve_folder_ref(reports_dir or os.environ.get("READING_LIBRARY_REPORTS") or DEFAULT_REPORTS)
     metas = []
     if not os.path.isdir(root):
         return {"root": root, "exists": False, "metas": [], "missing_meta": 0, "dirs": 0}
@@ -1121,6 +1138,181 @@ def load_reading_reports(reports_dir: str | None = None) -> dict:
         else:
             missing += 1
     return {"root": root, "exists": True, "metas": metas, "missing_meta": missing, "dirs": len(dirs)}
+
+
+def _zone_link_on() -> bool:
+    return os.getenv(ZONE_LINK_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _hermes_state_dir() -> str:
+    return os.environ.get("HERMES_STATE") or os.path.join(os.path.expanduser("~/.hermes"), "state")
+
+
+def _zone_catalog_version(name: str):
+    """library_catalog_v<ver>_<YYYYMMDD>.json → 버전 비교 키(예: v2_1 > v2 > v1)."""
+    m = re.match(r"^library_catalog_v(.+?)(?:_([0-9]{6,8}))?\.json$", name)
+    if not m:
+        return ((), 0)
+    parts = [int(x) for x in re.findall(r"[0-9]+", m.group(1))]
+    return (tuple(parts), int(m.group(2) or 0))
+
+
+def latest_zone_catalog_path() -> str | None:
+    """가장 최신 8대 구역 색인 파일 경로(읽기 전용). env READING_LIBRARY_ZONE_CATALOG 우선."""
+    env = os.environ.get("READING_LIBRARY_ZONE_CATALOG")
+    if env:
+        return env
+    import glob
+    pat = os.path.join(_hermes_state_dir(), ZONE_CATALOG_PREFIX + "*.json")
+    cands = [p for p in glob.glob(pat) if os.path.isfile(p)]
+    if not cands:
+        return None
+    return max(cands, key=lambda p: (_zone_catalog_version(os.path.basename(p)), os.path.getmtime(p)))
+
+
+def _zone_tag_reference():
+    """library_8zone_tagger 모듈(읽기 전용) — 없으면 None."""
+    try:
+        import library_8zone_tagger as _t  # noqa: PLC0415
+        return _t
+    except Exception:  # noqa: BLE001
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import library_8zone_tagger as _t  # noqa: PLC0415
+            return _t
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def verify_zone_index_mapping(catalog: dict | None, zones: dict | None = None) -> dict:
+    """8대 구역 색인(entries)의 domain→8구역 · map_shelf→5서가 매핑 정합 검증(읽기 전용)."""
+    if not _zone_link_on():
+        return {"enabled": False, "ok": False, "reason": "flag_off_rollback"}
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("entries"), dict) or not catalog["entries"]:
+        return {"enabled": True, "ok": False, "error": "catalog_empty_or_invalid",
+                "mismatch_count": None, "mismatched": [{"path": None, "problems": ["catalog_empty_or_invalid"]}]}
+    if zones is None:
+        mod = _zone_tag_reference()
+        zones = getattr(mod, "ZONES", None) if mod is not None else None
+    if not isinstance(zones, dict) or not zones:
+        return {"enabled": True, "ok": False, "error": "zone_reference_unavailable",
+                "mismatch_count": None, "mismatched": [{"path": None, "problems": ["zone_reference_unavailable"]}]}
+    zone_shelves = {z: s["shelf"] for z, s in zones.items() if isinstance(s, dict) and isinstance(s.get("shelf"), str)}
+    shelves = set(zone_shelves.values())
+    entries = catalog["entries"]
+    zone_counts, shelf_counts, bad, overrides = {}, {}, [], 0
+    for path, e in entries.items():
+        e = e if isinstance(e, dict) else {}
+        dom, sh = e.get("domain"), e.get("map_shelf")
+        zone_counts[dom] = zone_counts.get(dom, 0) + 1
+        shelf_counts[sh] = shelf_counts.get(sh, 0) + 1
+        probs = []
+        if dom not in zone_shelves:
+            probs.append("domain_not_in_8zones")
+        if sh not in shelves:
+            probs.append("shelf_not_in_5shelves")
+        if (not isinstance(path, str) or path.startswith("/") or "\\" in path
+                or any(p in ("", ".", "..") for p in path.split("/"))):
+            probs.append("path_not_canonical_relative")
+        if dom in zone_shelves and sh != zone_shelves[dom]:
+            overrides += 1
+        if probs:
+            bad.append({"path": path, "domain": dom, "map_shelf": sh, "problems": probs})
+    summary = catalog.get("summary") if isinstance(catalog.get("summary"), dict) else {}
+    summary_mismatch = []
+    if isinstance(summary.get("zone_counts"), dict) and dict(summary["zone_counts"]) != zone_counts:
+        summary_mismatch.append("zone_counts")
+    if isinstance(summary.get("shelf_counts"), dict) and dict(summary["shelf_counts"]) != shelf_counts:
+        summary_mismatch.append("shelf_counts")
+    if isinstance(summary.get("total_files"), int) and summary["total_files"] != len(entries):
+        summary_mismatch.append("total_files")
+    if summary.get("unknown_domain") not in (None, 0):
+        summary_mismatch.append("unknown_domain")
+    ok = (not bad and not summary_mismatch and len(zone_shelves) == 8 and len(shelves) == 5)
+    return {"enabled": True, "ok": ok, "catalog_schema": catalog.get("schema"),
+            "generated_at": catalog.get("generated_at"), "entries": len(entries),
+            "zones": len(zone_shelves), "shelves": len(shelves),
+            "zone_counts": zone_counts, "shelf_counts": shelf_counts,
+            "zone_shelf_overrides": overrides,
+            "mismatch_count": len(bad), "mismatched": bad[:20],
+            "summary_mismatch": summary_mismatch}
+
+
+def resolve_folder_ref(path):
+    """폴더 참조를 실존 폴더로 정합 — 그대로 있으면 그대로, 개편 별칭이 실존하면 별칭 경로."""
+    if not isinstance(path, str) or not path.strip():
+        return path
+    if not _zone_link_on():
+        return path
+    p = path.rstrip("/") or "/"
+    if os.path.isdir(p):
+        return p
+    alt = FOLDER_ALIASES.get(p)
+    if alt and os.path.isdir(alt):
+        return alt
+    return p
+
+
+def audit_folder_refs(dashboard: str | None = None, reports_dir: str | None = None) -> dict:
+    """도서관·독서리포트 폴더 참조 전수 점검(읽기 전용). 깨진 폴더 참조 0건이면 ok."""
+    if not _zone_link_on():
+        return {"enabled": False, "ok": False, "reason": "flag_off_rollback", "broken_count": None}
+    base = dashboard or os.environ.get("READING_LIBRARY_DASHBOARD") or DEFAULT_DASHBOARD
+    refs = []
+
+    def _add(name, raw):
+        res = resolve_folder_ref(raw)
+        raw_norm = raw.rstrip("/") if isinstance(raw, str) and raw != "/" else raw
+        refs.append({"name": name, "path": raw, "resolved": res,
+                     "exists": os.path.isdir(res) if isinstance(res, str) else False,
+                     "alias_used": res != raw_norm})
+
+    _add("dashboard", base)
+    for key, rel in (("chapters", LIBRARY_CHAPTERS_REL), ("catalog", CATALOG_REL),
+                     ("deep_pack", DEEP_PACK_REL), ("shelf_index", SHELF_INDEX_REL)):
+        _add("data:" + key, os.path.dirname(os.path.join(base, rel)))
+    shelf_folders = []
+    shelf_path = os.path.join(base, SHELF_INDEX_REL)
+    if os.path.isfile(shelf_path):
+        try:
+            sh = _load_json(shelf_path)
+            for sname, spec in (sh.get("shelves") or {}).items():
+                if isinstance(spec, dict) and spec.get("root"):
+                    res = resolve_folder_ref(spec["root"])
+                    item = {"shelf": sname, "root": spec["root"], "resolved": res,
+                            "exists": os.path.isdir(res), "alias_used": res != spec["root"].rstrip("/"),
+                            "items": len(spec.get("items") or []) if isinstance(spec.get("items"), list) else None}
+                    shelf_folders.append(item)
+                    refs.append({"name": "shelf:" + sname, "path": spec["root"], "resolved": res,
+                                 "exists": item["exists"], "alias_used": item["alias_used"]})
+        except Exception:  # noqa: BLE001
+            pass
+    rep_root = reports_dir or os.environ.get("READING_LIBRARY_REPORTS") or DEFAULT_REPORTS
+    _add("reading_reports", rep_root)
+    rep_res = resolve_folder_ref(rep_root)
+    rep_dirs = rep_meta = rep_missing = rep_invalid = 0
+    if os.path.isdir(rep_res):
+        for d in sorted(os.listdir(rep_res)):
+            dp = os.path.join(rep_res, d)
+            if not os.path.isdir(dp):
+                continue
+            rep_dirs += 1
+            if os.path.exists(os.path.join(dp, "메타.json")):
+                rep_meta += 1
+            else:
+                rep_missing += 1
+                if os.path.exists(os.path.join(dp, ".INVALID")):
+                    rep_invalid += 1
+    broken = [r for r in refs if not r["exists"]]
+    return {"enabled": True, "ok": not broken, "checked": len(refs),
+            "broken_count": len(broken), "broken": broken,
+            "alias_resolved": [r for r in refs if r["alias_used"]],
+            "shelf_folders": shelf_folders,
+            "reading_reports": {"root": rep_root, "resolved": rep_res, "exists": os.path.isdir(rep_res),
+                                "dirs": rep_dirs, "metas": rep_meta, "missing_meta": rep_missing,
+                                "invalid_marker_dirs": rep_invalid}}
 
 
 def build_sample_packet(kind: str = "ch01", data: dict | None = None, dashboard: str | None = None) -> dict:
@@ -1269,6 +1461,20 @@ def audit_real_data(dashboard: str | None = None, reports_dir: str | None = None
         "formula_checkcards": len(deep.get("formula_checkcards") or []),
         "generated_at": deep.get("generated_at"),
     }
+
+    # 261228 슬롯3: 8대 구역 도서관 색인 매핑 정합 · 폴더 참조 정합(읽기 전용)
+    if _zone_link_on():
+        zcat_path = latest_zone_catalog_path()
+        zcat = None
+        if zcat_path and os.path.isfile(zcat_path):
+            try:
+                zcat = _load_json(zcat_path)
+            except Exception:  # noqa: BLE001
+                zcat = None
+        zm = verify_zone_index_mapping(zcat)
+        zm["path"] = zcat_path
+        out["library_zone_index"] = zm
+        out["folder_refs"] = audit_folder_refs(dashboard, reports_dir)
     return out
 
 

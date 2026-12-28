@@ -212,7 +212,7 @@
 <audio id="aud" playsinline preload="auto"></audio>
 <audio id="audB" playsinline preload="auto"></audio>
 
-<script src="/static/shared/music-app-main.js?v=261225u1"></script>
+<script src="/static/shared/music-app-main.js?v=261228"></script>
 <script src="/static/shared/mw_theme_v2.js?v=261225u1"></script>
 <script src="/static/shared/mw_ui_shell.js?v=261225"></script>
 <script src="/static/shared/mw_ui_rows.js?v=261225"></script>

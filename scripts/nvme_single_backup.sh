@@ -10,9 +10,10 @@ NAS_DIR=/mnt/nas_10tb/hermes/99_시스템_운영_백업/일일_스냅샷
 CFG_COVER_V1="${NVME_CFG_COVER_V1:-1}"
 mkdir -p "$LOCAL_DIR" "$NAS_DIR"
 # 피클 2026-12-11: PostgreSQL 덤프를 먼저 떠서 이 tar 안에 같이 담는다.
+PG_FAIL=0
 if [ -x /home/fred9303/.hermes/scripts/pg_dump_all.sh ]; then
   /home/fred9303/.hermes/scripts/pg_dump_all.sh >> /home/fred9303/.hermes/logs/pg_dump_all.log 2>&1 \
-    || echo "WARN pg_dump_all failed (continuing backup)"
+    || { echo "WARN pg_dump_all failed (core backup continues, final result=partial)" >&2; PG_FAIL=1; }
 fi
 OUT="$LOCAL_DIR/hermes_core_$DAY.tar.zst"
 TMP_OUT="$OUT.tmp"
@@ -48,8 +49,14 @@ tar -I 'zstd -T2 -3' -cf "$TMP_OUT" \
   --exclude='*/__pycache__' --exclude='*/pw_profile*' --exclude='*/node_modules' \
   --exclude='*/.git' --exclude='*/.curator_backups' \
   -C /home/fred9303 "${TAR_PATHS[@]}" 2>/dev/null || TAR_RC=$?
-if [[ "$TAR_RC" -ne 0 ]]; then
-  echo "WARN tar rc=$TAR_RC (continuing with partial archive)" >&2
+# 261228 코드팩4: tar 치명실패(rc>=2)는 부분 아카이브를 승격하지 않는다.
+#   zstd -t 는 압축 틀만 검사해 빠진 파일을 못 잡으므로, 종전엔 성공으로 찍혔다.
+#   rc=1(읽는 중 변경)만 경고 후 검증 진행. 롤백: NVME_TAR_RC_V1=0
+if [[ "$TAR_RC" -ge 2 && "${NVME_TAR_RC_V1:-1}" != "0" ]]; then
+  echo "FAIL tar rc=$TAR_RC fatal; partial archive not promoted, previous $OUT preserved" >&2
+  exit 1
+elif [[ "$TAR_RC" -ne 0 ]]; then
+  echo "WARN tar rc=$TAR_RC (changed during read, verifying archive)" >&2
 fi
 
 zstd -t "$TMP_OUT"
@@ -65,5 +72,9 @@ ls -1t "$LOCAL_DIR"/hermes_core_*.tar.zst 2>/dev/null | tail -n +8 | xargs -r rm
 # 261220: 로컬 NVMe 작업판(백로그_큐) NAS 별도 미러(증분) — 실패해도 기존 백업을 막지 않음
 if [ -x /home/fred9303/.hermes/scripts/local_queue_mirror.sh ]; then
   /home/fred9303/.hermes/scripts/local_queue_mirror.sh || echo "WARN local_queue_mirror failed (continuing backup)"
+fi
+if [[ "$PG_FAIL" -ne 0 && "${NVME_TAR_RC_V1:-1}" != "0" ]]; then
+  echo "BACKUP_PARTIAL pg_dump_failed core_archive=$(basename "$OUT")" >&2
+  exit 1
 fi
 echo "BACKUP_VERIFIED_OK $(basename "$OUT") $(du -h "$OUT" | cut -f1)"

@@ -31,6 +31,59 @@ DB_PATH = pathlib.Path(os.environ.get(
 SHARE_ROOT = pathlib.Path(os.environ.get(
     "HERMES_SHARE_ROOT", "/mnt/nas_10tb/hermes/04_에이전트_협업/공유"))
 Q = SHARE_ROOT / "백로그_큐"
+# ---------- 261228 슬롯4: 5지도 01(조사지도) 얇은 연결 · 롤백 MAP5_PACK_V1=0 ----------
+# 부품(zr_modules.five_maps_guard.map1_research_lookup)을 읽기 전용 조회 입구에만 얇게 건다.
+#  - 금지경로(/mnt/nas_10tb/인우/)·DDL/쓰기 키워드 질의 → BLOCKED(조회 결과 0, usage/score 기록 0)
+#  - 레코드 경로가 금지경로이거나 scope(health_local) 권한이 다르면 그 레코드만 뺀다.
+#  - MAP5_PACK_V1=0 또는 부품 import 실패 → None → 종전 동작 그대로(fallback).
+_MAP1_ENV = "MAP5_PACK_V1"
+
+
+def _map1_guard():
+    """five_maps_guard 부품 지연 import. 롤백/실패 → None(기존 동작 유지)."""
+    if str(os.environ.get(_MAP1_ENV, "1")).strip() == "0":
+        return None
+    try:
+        from zr_modules import five_maps_guard as _g
+        return _g
+    except Exception:
+        try:
+            _sd = str(pathlib.Path(__file__).resolve().parent)
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            from zr_modules import five_maps_guard as _g2
+            return _g2
+        except Exception:
+            return None
+
+
+def _map1_lookup_blocked(query_text):
+    """읽기 전 조회 질의 가드. BLOCKED 면 map1 결과 dict, 통과면 None(부품 없음/롤백도 None)."""
+    g = _map1_guard()
+    if g is None:
+        return None
+    try:
+        r = g.map1_research_lookup(query_text or "", [])
+    except Exception:
+        return None
+    return r if str(r.get("status") or "") == "BLOCKED" else None
+
+
+def _map1_record_allowed(rec, requester_scope="general"):
+    """조회 레코드 1건의 경로·권한을 부품 map1_research_lookup 으로 판정. 부품 없음/롤백 → True."""
+    g = _map1_guard()
+    if g is None:
+        return True
+    try:
+        q = str((rec or {}).get("path") or (rec or {}).get("id") or "")
+        r = g.map1_research_lookup(q, [dict(rec or {})], requester_scope=requester_scope)
+        if str(r.get("status") or "") == "BLOCKED":
+            return False
+        return bool(r.get("items"))
+    except Exception:
+        return True
+
+
 _UNIFIED_INDEX_MARKER = "<!-- AUTO-UNIFIED-INDEX-START -->"
 _KO_STOPWORDS = {
     "티켓", "완료", "확인", "작업", "선작업", "진행", "기록", "증거", "결과",
@@ -448,7 +501,10 @@ def connect(db_path=None):
     con = sqlite3.connect(str(p), timeout=15)
     con.row_factory = sqlite3.Row
     if os.environ.get("HERMES_SQLITE_TUNE", "1") != "0":  # 261226 133탄 심화2탄 (HERMES_SQLITE_TUNE=0 롤백)
-        con.execute("PRAGMA busy_timeout=5000")
+        # 261228 RESEARCH_DB_BUSY_TIMEOUT_V1: PRAGMA 5000이 connect(timeout=15)를 5초로 깎던 것을 15초로 정렬.
+        # 1초 롤백: RESEARCH_DB_BUSY_TIMEOUT_V1=0 → 종전 5000ms.
+        _bt_ms = 5000 if os.environ.get("RESEARCH_DB_BUSY_TIMEOUT_V1", "1").strip() == "0" else 15000
+        con.execute("PRAGMA busy_timeout=%d" % _bt_ms)
         con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA cache_size=-4096")
     con.executescript(SCHEMA)
@@ -669,9 +725,14 @@ def file_paths_in_text(text, limit=5):
 def lookup_for_text(con, path, text, ticket_id=None, days=7):
     """조사 길에서 쓰는 한 번의 조회: 대상마다 저장소를 먼저 보고, 인용 가능한 것을
     돌려준다. 조회한 사실 자체를 usage 에 남긴다('기록 없이 조사한 건수'를 세려고)."""
+    # 261228 슬롯4: map1 조사지도 가드 — 금지경로·DDL/쓰기 질의는 조회도 usage(score) 기록도 하지 않는다.
+    if _map1_lookup_blocked(text) is not None:
+        return []
     cites = []
     keys = file_paths_in_text(text)
     for raw in keys:
+        if not _map1_record_allowed({"id": "", "title": "", "path": raw, "scope": "general"}):
+            continue  # 금지경로 등 — 조회·기록하지 않는다
         try:
             q = pathlib.Path(os.path.expanduser(raw))
             if not q.is_absolute():
@@ -696,14 +757,19 @@ def lookup_for_text(con, path, text, ticket_id=None, days=7):
         if row:
             record_usage(con, path, key, "cited", ticket_id)
             record_usage(con, path, key, "skipped", ticket_id)
-            cites.append({"key": key, "claim": row["claim"], "ts": row["ts"],
-                          "ticket_id": row["ticket_id"]})
+            if _map1_record_allowed({"id": str(row["ticket_id"] or ""), "title": str(row["claim"] or "")[:200],
+                                     "path": key, "scope": "general"}):
+                cites.append({"key": key, "claim": row["claim"], "ts": row["ts"],
+                              "ticket_id": row["ticket_id"]})
     # 261216-189: 조사지도 단일 저장소(INDEX.md·개별 문서)까지 함께 조회하여 중복 탐색 차단
     try:
         _seen_keys = {c["key"] for c in cites}
         for _h in search_survey_map(text or "", limit=3):
             _skey = f"조사지도/{_h['file']}"
             if _skey in _seen_keys:
+                continue
+            if not _map1_record_allowed({"id": str(_h.get("file") or ""), "title": str(_h.get("summary") or "")[:200],
+                                         "path": _skey, "scope": "general"}):
                 continue
             _seen_keys.add(_skey)
             record_usage(con, path, f"survey_map:{_h['file']}", "looked", ticket_id)
@@ -814,10 +880,10 @@ def survey_records_summary(con, days=1):
     return _val
 
 
-def _extract_doc_title_and_summary(path):
+def _extract_doc_title_and_summary(path, *, prefix=None):
     """마크다운 문서에서 제목과 1줄 핵심 요약을 추출한다."""
     try:
-        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = (path.read_text(encoding="utf-8", errors="ignore") if prefix is None else prefix).splitlines()
     except OSError:
         return path.stem, ""
     title = path.stem
@@ -1065,8 +1131,183 @@ def append_survey_fact_3lines(ticket_id, summary="", files=None,
     return str(out_path)
 
 
+# ── 261228 RESEARCH_INDEX_FAST_V1: 로컬 조사지도 토큰 증분 색인 1순위 ──
+# 문제: search_survey_map 이 부하 시 fast_grep(rg -F)으로 NAS 조사지도 1,013개 .md 를 훑어
+#       4~9초 실측(혼잡 시 30~120초) 멈춤. NAS listdir 1회 실측 9.7~11.6초, stat 1,013개 0.13~3.6초.
+# 해법: 조사지도 문서의 앞 4000자 토큰(ko/en)·제목·요약을 scan_memo _Memo 증분 캐시 부품
+#       (/dev/shm/hermes_research_survey_index.pkl, (mtime_ns,size) 서명)에 적재하고,
+#       이후 호출은 로컬 색인만으로 기존과 같은 점수식·정렬로 답한다.
+#       (공유 light/heavy 메모에 섞으면 L9 감사 등 다른 도구가 3MB JSON 을 매번 읽어 느려지므로
+#        scan_memo 부품을 전용 저장소로 하나 더 쓴다.)
+#       NAS 접근은 폴더 mtime stat 1회(0.5ms)로 추가·삭제만 감지하고, TTL(기본 600초) 만료 시에만
+#       파일별 stat 으로 바뀐 문서만 다시 읽는다(TTL 안에는 NAS 파일 0회).
+# 동치: fast_grep 후보(내용 부분문자열 포함 또는 파일명 포함)는 점수>0 문서를 항상 포함하므로
+#       전체 문서에 같은 점수식을 적용하면 이전 경로와 결과가 100% 같다.
+# 롤백(1초): RESEARCH_INDEX_FAST_V1=0 → 예전 fast_grep 경로 그대로.
+# 조정: RESEARCH_INDEX_TTL(초) · RESEARCH_INDEX_META_PATH · RESEARCH_INDEX_STORE_PATH
+_RDB_IDX_SCHEMA = "rdb_survey_index_v1"
+_RDB_IDX_META_PATH = pathlib.Path(os.environ.get("RESEARCH_INDEX_META_PATH", "/dev/shm/hermes_research_survey_meta.json"))
+_RDB_IDX_STORE_PATH = pathlib.Path(os.environ.get("RESEARCH_INDEX_STORE_PATH", "/dev/shm/hermes_research_survey_index.pkl"))
+_RDB_IDX_KIND = "rdb_survey|"
+_RDB_IDX_MEMO = None
+
+
+def _rdb_idx_fast_on():
+    return os.environ.get("RESEARCH_INDEX_FAST_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _rdb_idx_ttl():
+    try:
+        return max(0.0, float(os.environ.get("RESEARCH_INDEX_TTL", "600")))
+    except (TypeError, ValueError):
+        return 600.0
+
+
+def _rdb_idx_memo():
+    """전용 scan_memo._Memo(pickle) 증분 캐시 — 파일별 (mtime_ns,size) 서명.
+    SCAN_MEMO_V1=0 이면 None(→ legacy 경로)."""
+    global _RDB_IDX_MEMO
+    if _RDB_IDX_MEMO is not None:
+        return _RDB_IDX_MEMO
+    try:
+        from zr_modules import scan_memo as _sm
+    except Exception:
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from zr_modules import scan_memo as _sm
+        except Exception:
+            return None
+    try:
+        if not _sm.enabled():
+            return None
+        _cap = int(os.environ.get("RESEARCH_INDEX_CAP", "4000") or 4000)
+        _RDB_IDX_MEMO = _sm._Memo(_RDB_IDX_STORE_PATH, _RDB_IDX_SCHEMA, _cap, True)
+        return _RDB_IDX_MEMO
+    except Exception:
+        return None
+
+
+def _rdb_idx_entry(p):
+    """문서 1건의 점수용 파생값(ko/en 토큰·제목·요약). search_survey_map 과 같은 읽기 규칙."""
+    try:
+        with p.open("r", encoding="utf-8", errors="ignore") as fp:
+            if os.environ.get("RESEARCH_MAP_BOUNDED_READ_V1", "1") != "0":
+                raw = fp.read(4001)
+            else:
+                raw = fp.read()
+    except OSError:
+        return None
+    body = raw[:4000]
+    if os.environ.get("RESEARCH_MAP_SINGLE_READ_V1", "1") != "0":
+        pref = body if len(raw) <= 4000 or body.endswith("\n") else body.rpartition("\n")[0]
+        title, summary = _extract_doc_title_and_summary(p, prefix=pref)
+    else:
+        title, summary = _extract_doc_title_and_summary(p)
+    doc_ko = sorted(set(re.findall(r"[가-힣]{2,}", p.name + " " + body)) - _KO_STOPWORDS)
+    doc_en = sorted({w.lower() for w in re.findall(r"[A-Za-z0-9_.-]{4,}", p.name + " " + body)})
+    return {"ko": doc_ko, "en": doc_en, "ti": title, "su": summary}
+
+
+def _search_survey_map_indexed(survey_dir, ko_words, en_words, limit):
+    """로컬 증분 색인으로 조사지도 검색. 색인을 쓸 수 없으면 None(→ legacy fast_grep 경로)."""
+    memo = _rdb_idx_memo()
+    if memo is None:
+        return None
+    now = time.time()
+    try:
+        dir_mt = os.stat(survey_dir).st_mtime_ns
+    except OSError:
+        return None
+    meta = None
+    try:
+        meta = json.loads(_RDB_IDX_META_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        meta = None
+    if not isinstance(meta, dict) or meta.get("schema") != _RDB_IDX_SCHEMA or meta.get("dir") != str(survey_dir):
+        meta = None
+    names = list(meta.get("names") or []) if meta else []
+    sigs = dict(meta.get("sigs") or {}) if meta else {}
+    need_list = bool(meta is None or meta.get("dir_mtime_ns") != dir_mt)
+    fresh = bool(meta is not None and not need_list
+                 and (now - float(meta.get("ts") or 0)) < _rdb_idx_ttl())
+    if not fresh:
+        if need_list:
+            try:
+                names = sorted(
+                    n for n in os.listdir(survey_dir)
+                    if n.endswith(".md") and not n.startswith(".")
+                    and n != "INDEX.md" and ".bak" not in n
+                )
+            except OSError:
+                return None
+        _names2 = []
+        _sigs2 = {}
+        for n in names:
+            p = survey_dir / n
+            sig = memo.file_sig(p)
+            if sig is None:
+                continue  # 그새 사라진 파일
+            _sigs2[n] = sig
+            _names2.append(n)
+            ent = memo.get(_RDB_IDX_KIND + str(p), sig)
+            if not (isinstance(ent, dict) and isinstance(ent.get("ko"), list)):
+                ent = _rdb_idx_entry(p)
+                if ent is None:
+                    continue
+                memo.put(_RDB_IDX_KIND + str(p), sig, ent)
+        names = _names2
+        sigs = _sigs2
+        try:
+            memo.save()
+        except Exception:
+            pass
+        try:
+            _tmp_meta = _RDB_IDX_META_PATH.with_name(_RDB_IDX_META_PATH.name + ".%d.tmp" % os.getpid())
+            _tmp_meta.write_text(json.dumps({
+                "schema": _RDB_IDX_SCHEMA, "dir": str(survey_dir), "dir_mtime_ns": dir_mt,
+                "ts": now, "names": names, "sigs": sigs}, ensure_ascii=False), encoding="utf-8")
+            os.replace(str(_tmp_meta), str(_RDB_IDX_META_PATH))
+        except Exception:
+            pass
+    # 점수: 기존 search_survey_map 과 같은 식·같은 정렬
+    scored = []
+    for n in names:
+        p = survey_dir / n
+        sig = sigs.get(n)
+        if sig is None:
+            continue
+        ent = memo.get(_RDB_IDX_KIND + str(p), sig)
+        if not isinstance(ent, dict) or not isinstance(ent.get("ko"), list):
+            ent = _rdb_idx_entry(p)
+            if ent is None:
+                continue
+            memo.put(_RDB_IDX_KIND + str(p), sig, ent)
+        doc_ko = set(ent.get("ko") or [])
+        doc_en = set(ent.get("en") or [])
+        ko_hit = len(ko_words & doc_ko)
+        en_hit = len(en_words & doc_en)
+        if en_hit >= 1 and any(w in n.lower() for w in en_words):
+            score = 10 + ko_hit + en_hit
+        elif ko_hit >= 2 or (ko_hit >= 1 and en_hit >= 1):
+            score = ko_hit * 2 + en_hit * 2
+        else:
+            continue
+        title = ent.get("ti") or p.stem
+        summary = ent.get("su") or ""
+        scored.append((score, {
+            "file": n,
+            "title": title,
+            "summary": f"{title}" + (f" — {summary}" if summary else ""),
+            "score": score,
+        }))
+    scored.sort(key=lambda x: (-x[0], x[1]["file"]))
+    return [item for _, item in scored[:limit]]
+
+
 def search_survey_map(text, share_root=None, limit=4):
     """261216-189 3단계: 텍스트(티켓 제목·본문·질문)로 공유/조사지도/ 기확인 문서를 검색한다."""
+    if _map1_lookup_blocked(text) is not None:
+        return []  # 261228 슬롯4: map1 조사지도 가드(금지경로·DDL/쓰기 질의 차단)
     sroot = pathlib.Path(share_root) if share_root else SHARE_ROOT
     survey_dir = sroot / "조사지도"
     if not survey_dir.is_dir() or not text:
@@ -1086,6 +1327,16 @@ def search_survey_map(text, share_root=None, limit=4):
     }
     if not ko_words and not en_words:
         return []
+
+    # 261228 RESEARCH_INDEX_FAST_V1: 로컬 증분 색인 1순위(위 설명). 실패하면 아래 legacy 경로로.
+    if _rdb_idx_fast_on():
+        try:
+            _fast = _search_survey_map_indexed(survey_dir, ko_words, en_words, int(limit))
+        except Exception:
+            _fast = None
+        if _fast is not None:
+            _cache_put("search_survey_map", _fs_args, _fs_tok, _fast)
+            return _fast
 
     # 261227-TOOLS-81-100-TOP6-WIRE #91: 조사지도(NAS) 후보 파일을 rg -F 로 먼저 좁힌다.
     #   NAS 1,011개 파일을 Python read_text 로 하나씩 열던 7~27초 → rg -F 1회 + 후보 파일만 읽기.
@@ -1123,9 +1374,10 @@ def search_survey_map(text, share_root=None, limit=4):
         try:
             if os.environ.get("RESEARCH_MAP_BOUNDED_READ_V1", "1") != "0":
                 with p.open("r", encoding="utf-8", errors="ignore") as fp:
-                    body = fp.read(4000)
+                    raw = fp.read(4001)
             else:
-                body = p.read_text(encoding="utf-8", errors="ignore")[:4000]
+                raw = p.read_text(encoding="utf-8", errors="ignore")
+            body = raw[:4000]
         except OSError:
             continue
         doc_ko = set(re.findall(r"[가-힣]{2,}", p.name + " " + body)) - _KO_STOPWORDS
@@ -1139,7 +1391,11 @@ def search_survey_map(text, share_root=None, limit=4):
             score = ko_hit * 2 + en_hit * 2
         else:
             continue
-        title, summary = _extract_doc_title_and_summary(p)
+        if os.environ.get("RESEARCH_MAP_SINGLE_READ_V1", "1") != "0":
+            prefix = body if len(raw) <= 4000 or body.endswith("\n") else body.rpartition("\n")[0]
+            title, summary = _extract_doc_title_and_summary(p, prefix=prefix)
+        else:
+            title, summary = _extract_doc_title_and_summary(p)
         scored.append((score, {
             "file": p.name,
             "title": title,
@@ -1157,6 +1413,8 @@ def search_research_fts(con, query_text, days=14, limit=3):
     qstr = (query_text or "").strip()
     if not qstr:
         return []
+    if _map1_lookup_blocked(qstr) is not None:
+        return []  # 261228 슬롯4: map1 조사지도 가드(금지경로·DDL/쓰기 질의 차단)
     _tok = _db_snapshot_token(con) if _cache_enabled() else None
     _fts_args = (qstr, int(days), int(limit))
     _hit = _cache_get("search_research_fts", _fts_args, _tok)
@@ -1203,6 +1461,12 @@ def check_reinvestigation_gate(con, query_or_path, days=7, share_root=None):
     qstr = (query_or_path or "").strip()
     if not qstr:
         return {"blocked": False, "hits": []}
+    _m1b = _map1_lookup_blocked(qstr)
+    if _m1b is not None:
+        # 261228 슬롯4: map1 조사지도 가드 — 금지경로·DDL/쓰기 질의는 조회도 usage/score 기록도 않는다.
+        return {"blocked": False, "hits": [], "status": "BLOCKED",
+                "reason": _m1b.get("reason") or "map1_blocked",
+                "read_only": True, "score_written": False}
     p = pathlib.Path(os.path.expanduser(qstr))
     if p.exists() and p.is_file():
         mt = time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))
@@ -1236,6 +1500,10 @@ def check_reinvestigation_gate(con, query_or_path, days=7, share_root=None):
     if not hits:
         for h in search_research_fts(con, qstr, days=max(14, int(days)), limit=3):
             hits.append(h)
+    if hits and _map1_guard() is not None:
+        hits = [h for h in hits if _map1_record_allowed(
+            {"id": str(h.get("ticket_id") or ""), "title": str(h.get("summary") or "")[:200],
+             "path": str(h.get("key") or ""), "scope": "general"})]
     if hits:
         try:
             record_usage(con, "gate", qstr[:200], "dup_blocked", None)
@@ -1629,6 +1897,10 @@ def main():
               f"큐증거 {r['queue_evidence_count']} (신규 보강 {r['added_survey']}건)")
     elif a.cmd == "gate":
         g = check_reinvestigation_gate(con, a.key or "", days=a.days)
+        if g.get("status") == "BLOCKED":
+            print(f"[조사지도 차단] 금지경로·DDL/쓰기 조회는 막힙니다(map1): {a.key} ({g.get('reason')})")
+            con.close()
+            return 4
         if g["blocked"] and not a.force:
             print(f"[재조사 차단] 이미 조사지도/기록에 확인된 대상입니다: {a.key}")
             for h in g["hits"]:

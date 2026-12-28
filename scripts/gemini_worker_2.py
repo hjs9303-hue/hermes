@@ -12,6 +12,24 @@ gemini_worker.py 와 같은 구조. 다른 점:
 - /mnt/nas_10tb/인우/ 에는 들어가지 않는다. 백업을 지우지 않는다.
 """
 from __future__ import annotations
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import queue_transition as _qt  # 270 단일 관문
 try:
     from dynamic_load_limit import get_load_limit as _dyn_load_limit
@@ -81,7 +99,7 @@ def _limit_locks_write_json(path, data):
     """flock 안에서 부른다: tmp fsync → os.replace → 디렉터리 fsync.
     LIMIT_LOCKS_FLOCK_V1=0 이면 예전 방식 그대로(직접 write_text)."""
     if not _limit_locks_flock_on():
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=1))
         return
     import threading
     tmp = path.with_name(path.name + ".tmp.%d.%d" % (os.getpid(), threading.get_ident()))
@@ -207,7 +225,7 @@ def find_tickets() -> list[Path]:
             text = p.read_text(encoding="utf-8")
         except Exception:
             continue
-        meta, _ = parse_frontmatter(text)
+        meta, body = parse_frontmatter(text)
         # resume_after_guard
         ra = (meta.get("resume_after") or "").strip().strip("\"'")
         if ra:
@@ -217,7 +235,7 @@ def find_tickets() -> list[Path]:
                 if _rdt.tzinfo is None: _rdt = _rdt.replace(tzinfo=_dt.now().astimezone().tzinfo)
                 if _rdt.timestamp() > _dt.now(_tz.utc).timestamp(): continue
             except Exception: pass
-        if _gate_blocked(meta, path_mtime=p.stat().st_mtime):
+        if _gate_blocked(meta, path_mtime=p.stat().st_mtime, path=p, body=body):
             continue
         if meta.get("owner", "") in (WHO, "any", "") and not (meta.get("claimed_by") or "").strip() and meta.get("status", "대기") == "대기":
             try:
@@ -301,13 +319,85 @@ def _apply_pingpong_cooldown(meta: dict, nrr_prefix: str | None = None) -> None:
         print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 
 
-def _gate_blocked(meta: dict, who: str | None = None, path_mtime: float | None = None) -> str:
+# ══════ 261228 GW2_CANONICAL_GATE_V1: 선점 선필터를 정본 queue_board._claim_gate_block 으로 통일 ══════
+# 배경: _gate_blocked 는 정본 게이트의 부분 복사본이라 who 반영 판정(진행중 파일 충돌·코어락 열림·
+#   depends_on 미완료·중복·owner/role 등)을 보지 못했다(직전 슬롯3 이 muse4 워커의 같은 복사본을 수리).
+# 해법: 정본 qb._claim_gate_block(meta, root, body, who=who) + 보조 게이트(반환잠금·반복실패·빠른거절·
+#   강한담당자·중복번호·owner)를 먼저 호출하고, 막히면 사유를 돌려준다. 통과하면 종전 _gate_blocked 규칙을
+#   그대로 이어서 본다(게이트를 느추지 않고 더한 방향).
+# 롤백: GW2_CANONICAL_GATE_V1=0 → 종전 _gate_blocked 만(1초 원복).
+_GW2_CANON_ON_ENV = "GW2_CANONICAL_GATE_V1"
+_GW2_QB = {"mod": None, "tried": False}
+
+
+def _gw2_canonical_gate_on() -> bool:
+    return os.environ.get(_GW2_CANON_ON_ENV, "1").strip() != "0"
+
+
+def _gw2_qb():
+    if not _gw2_canonical_gate_on():
+        return None
+    if _GW2_QB["tried"]:
+        return _GW2_QB["mod"]
+    _GW2_QB["tried"] = True
+    try:
+        sd = "/home/fred9303/.hermes/scripts"
+        if sd not in sys.path:
+            sys.path.insert(0, sd)
+        import queue_board as _qb_gw
+        _GW2_QB["mod"] = _qb_gw
+    except Exception:
+        _GW2_QB["mod"] = None
+    return _GW2_QB["mod"]
+
+
+def _gw2_canonical_gate_block(meta: dict, body: str = "", path=None, who: str | None = None) -> str:
+    """정본 queue_board._claim_gate_block 선필터(읽기 전용·예외 시 통과 — claim 이 최종 판정)."""
+    qb = _gw2_qb()
+    if qb is None:
+        return ""
+    _who = str(WHO if who is None else who).strip()
+    root = getattr(qb, "ROOT", None) or str(QUEUE)
+    try:
+        g = qb._claim_gate_block(meta, root, body or "", who=_who)
+        if g:
+            return "정본게이트: " + str(g)
+    except Exception:
+        pass
+    for _fn in ("_return_lock_reason", "_repeat_fail_block", "_quick_reject_banned", "_needs_strong_blocked"):
+        try:
+            _f = getattr(qb, _fn, None)
+            if callable(_f):
+                _v = _f(meta, _who)
+                if _v:
+                    return "정본게이트: " + str(_v)
+        except Exception:
+            pass
+    if path is not None:
+        try:
+            _v = qb._closed_dup_reason(root, path, meta)
+            if _v:
+                return "정본게이트: " + str(_v)
+        except Exception:
+            pass
+        try:
+            if not qb._owner_allowed(meta, _who, path=path):
+                return "정본게이트: OWNER_MISMATCH(owner=%s)" % str(meta.get("owner") or "")
+        except Exception:
+            pass
+    return ""
+
+
+def _gate_blocked(meta: dict, who: str | None = None, path_mtime: float | None = None,
+                  path=None, body: str | None = None) -> str:
     """선점 문지기(queue_board._claim_gate_block)와 같은 규칙. 막힌 티켓은 집지 않는다.
 
-    2026-12-17 공장점검: 예전엔 이 검사가 없어 지우님이 '급하지 않아 보류'로 미뤄 둔
-    티켓을 워커가 그대로 끌어갔고, queue_board 가 blocked_reason 으로 반려해
-    대기 <-> 진행중 핑퐁이 돌았다(261217-86 등).
+    261228 GW2_CANONICAL_GATE_V1: 종전 복사본 규칙 앞에 정본 qb._claim_gate_block 선필터를 먼저 본다.
     """
+    if _gw2_canonical_gate_on():
+        _cg = _gw2_canonical_gate_block(meta, body or "", path=path, who=who)
+        if _cg:
+            return _cg
     _pp = _pingpong_block(meta, who, path_mtime)
     if _pp:
         return _pp
@@ -386,7 +476,7 @@ def process_one(ticket: Path) -> bool:
     meta["leased_by"] = WHO  # 261227 LEASE_STAMP_ON_CLAIM_V1
     from datetime import timedelta as _td_ls
     meta["lease_until"] = (datetime.now().astimezone() + _td_ls(minutes=30)).isoformat(timespec="seconds")
-    dest.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    _atomic_write_text(dest, dump_frontmatter(meta, body))
     log(f"선점: {tid} {title}")
     if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
         try:
@@ -432,7 +522,7 @@ def process_one(ticket: Path) -> bool:
         _apply_pingpong_cooldown(meta)  # 261226 PINGPONG_COOLDOWN_V1
         _mark_quota(reason)
         back = QUEUE / "대기" / dest.name
-        back.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+        _atomic_write_text(back, dump_frontmatter(meta, body))
         dest.unlink()
         post_event({"status": "blocked", "task": f"{tid} 실패: 대기로 반환", "summary": f"제미나이2 -> 피클2: {tid} 실패로 대기로 돌렸어요. 이유: {reason}"})
         return False
@@ -448,7 +538,7 @@ def process_one(ticket: Path) -> bool:
     )
     log(f"완료 시도(입구검사 경유): {tid} 보고서 {report}")
     body = _with_five(meta, body, report, out=out)
-    dest.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    _atomic_write_text(dest, dump_frontmatter(meta, body))
     tok = str(meta.get("lease_token") or "").strip()
     tok_args = ["--lease-token", tok] if tok else []
     _res_line = _extract_five_line(out, "결과", f"{WHO} 완료 · 보고서 {report}")
@@ -480,7 +570,7 @@ def process_one(ticket: Path) -> bool:
             meta["return_count"] = "1"
         _apply_pingpong_cooldown(meta, nrr_prefix=meta.get("not_ready_reason") or "")  # 261226 PINGPONG_COOLDOWN_V1
         back = QUEUE / "대기" / dest.name
-        back.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+        _atomic_write_text(back, dump_frontmatter(meta, body))
         if dest.exists():
             dest.unlink()
         post_event({"status": "blocked", "task": f"{tid} 완료 차단: 대기로 반환", "summary": f"{WHO}: {tid} 완료 입구검사 차단(rc={dr.returncode}) → 대기 복귀"})
@@ -598,7 +688,7 @@ def _write_codex_auto_status(status: str, ticket: str | None = None, reset_at: s
             "source": "codex_auto_worker" if worker_id == "codex_auto" else f"{worker_id}_worker",
             "note": note,
         }
-        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_text(p, json.dumps(payload, ensure_ascii=False, indent=2))
     except Exception as _e:
         print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 
@@ -618,7 +708,7 @@ def _ack_state_save(d: dict) -> None:
     try:
         _CODEX_ACK_STATE.parent.mkdir(parents=True, exist_ok=True)
         _tmp = _CODEX_ACK_STATE.with_suffix(".json.tmp")
-        _tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(_tmp, json.dumps(d, ensure_ascii=False, indent=1))
         os.replace(_tmp, _CODEX_ACK_STATE)
     except Exception:
         pass
@@ -678,7 +768,7 @@ def _find_codex_auto_ticket(worker_id: str = "codex_auto") -> Path | None:
             text = p.read_text(encoding="utf-8")
         except Exception:
             continue
-        meta, _ = parse_frontmatter(text)
+        meta, body = parse_frontmatter(text)
         if (meta.get("owner") or "").strip() != worker_id:
             continue
         if (meta.get("claimed_by") or "").strip() or meta.get("status", "대기") != "대기":
@@ -696,7 +786,7 @@ def _find_codex_auto_ticket(worker_id: str = "codex_auto") -> Path | None:
                     continue
             except Exception:
                 pass
-        if _gate_blocked(meta, who=worker_id, path_mtime=p.stat().st_mtime):
+        if _gate_blocked(meta, who=worker_id, path_mtime=p.stat().st_mtime, path=p, body=body):
             continue
         return p
     return None
@@ -968,7 +1058,7 @@ def run_codex_auto_cycle(worker_id: str = "codex_auto") -> int:
     if claimed_path.is_file():
         cm2, cb2 = parse_frontmatter(claimed_path.read_text(encoding="utf-8"))
         cb2 = _with_five(cm2, cb2, report)
-        claimed_path.write_text(dump_frontmatter(cm2, cb2), encoding="utf-8")
+        _atomic_write_text(claimed_path, dump_frontmatter(cm2, cb2))
 
     dr = _qb_cmd(["done", "--id", tid, "--who", worker_id, "--files", str(report), "--summary", f"{worker_id} 완료 · 영수증 {receipt_p}", *tok_args])
     if dr.returncode != 0:

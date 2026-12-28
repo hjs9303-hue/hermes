@@ -276,6 +276,21 @@ def claim(root, tid, who, no_event, no_reap):
 
 
 
+def _ck_top3_reuse(title):
+    """261228 CORE_KIT_DISPATCH_WIRE_V1: #133 core_kit.dispatch('router','top3') 경유 소비자.
+    dispatch 실패/비활성이면 기존 find_top3_reuse 직통 경로 그대로(동작·출력 동일). 1초 롤백: CORE_KIT_DISPATCH_WIRE_V1=0."""
+    if os.getenv("CORE_KIT_DISPATCH_WIRE_V1", "1").strip() != "0":
+        try:
+            from zr_modules import core_kit as _ck
+            _d = _ck.dispatch("router", "top3", title=title)
+            if isinstance(_d, dict) and _d.get("ok") and isinstance(_d.get("result"), dict):
+                return _d.get("result")
+        except Exception:
+            pass
+    from zr_modules.core_kit import find_top3_reuse
+    return find_top3_reuse(title)
+
+
 def _claim_top3_lines(out):
     """Reuse only a positive, bounded Top3 section from a verified claim."""
     if os.environ.get("SELF_TAKE_REUSE_CONTEXT_V1", "1") == "0" or not _claim_guard_on():
@@ -343,7 +358,7 @@ def do_take(a):
         print(f"\n[dry-run] 1순위는 [{cands[0][3].get('id', '?')}] {_top_title} — 실제로 가져오지 않았습니다.")
         try:
             from zr_modules.core_kit import find_top3_reuse, format_top3_reuse
-            print(format_top3_reuse(find_top3_reuse(_top_title)))
+            print(format_top3_reuse(_ck_top3_reuse(_top_title)))
         except Exception:
             pass
         return 0
@@ -366,7 +381,7 @@ def do_take(a):
                 _reuse_lines = _claim_top3_lines(out)
                 if not _reuse_lines:
                     from zr_modules.core_kit import find_top3_reuse, format_top3_reuse
-                    _reuse_lines = format_top3_reuse(find_top3_reuse(str(meta.get("title") or p.stem))).splitlines()
+                    _reuse_lines = format_top3_reuse(_ck_top3_reuse(str(meta.get("title") or p.stem))).splitlines()
                 for _rl in _reuse_lines:
                     print("  " + _rl)
             except Exception:

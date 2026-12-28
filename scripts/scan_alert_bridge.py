@@ -230,6 +230,17 @@ def main():
     if new_alerts:
         kinds = ", ".join(_alert_line(a) for _, a in new_alerts[:4])
         msg = f"[새 스캔 경보 {len(new_alerts)}건] {kinds}"
+        if os.environ.get("ALERT_ROOT_GROUPER_V1", "1").strip() != "0":  # 261228 PROJ1: 잠자는 부품 1호 alert_root_grouper 부활 · 롤백: ALERT_ROOT_GROUPER_V1=0
+            try:
+                if str(SCRIPTS) not in sys.path:
+                    sys.path.insert(0, str(SCRIPTS))
+                from alert_root_grouper import group_alert_lines, format_summary
+                _g = group_alert_lines([_alert_line(a) for _, a in new_alerts])
+                _gsum = format_summary(_g)[:900]
+                if _g.get("enabled") and _gsum:
+                    msg = f"[새 스캔 경보 {len(new_alerts)}건] {_gsum}"
+            except Exception:
+                pass
         tb = SCRIPTS / "team_bus.py"
         if tb.exists():
             r = _run([sys.executable, str(tb), "send", "#경고", msg], timeout=15)

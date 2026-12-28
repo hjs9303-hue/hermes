@@ -8,6 +8,7 @@
       --why "결과 없음" --why "요약 칸 비어 있음" --why "체크가 모양만 봄" \
       --why "결과를 읽는 자리가 없음" --why "기록 형식이 자유로움" \
       --side-effect "기존 티켓 3건 재검수 필요" --revisit 2027-01-15 --by keyring1
+  # 261228 종결 티켓 5Why 참조(선택): --ticket 261228-XX --source <티켓경로> --status closed_5why --prevention-guard "..."
   decision_5why.py list [--limit 5]
   decision_5why.py stats
 """
@@ -36,10 +37,15 @@ def cmd_record(a):
         "by": a.by or "keyring",
         "decision": a.decision.strip(),
         "whys": whys,
-        "root_cause": whys[-1] if whys else (a.root_cause or "").strip(),
+        "root_cause": (str(getattr(a, "root_cause", "") or "").strip() or (whys[-1] if whys else "")),
         "side_effects": sides,
         "revisit": a.revisit or "",
     }
+    # 261228 CLOSE_5WHY_LINK_V1: 종결 티켓 5Why 참조(선택 필드 · 없으면 예전과 똑같음)
+    for _k in ("ticket", "source", "status", "prevention_guard"):
+        _v = str(getattr(a, _k, "") or "").strip()
+        if _v:
+            rec[_k] = _v
     if not rec["decision"]:
         print("decision 이 비어 있어요", file=sys.stderr)
         return 2
@@ -78,6 +84,10 @@ def main():
     r.add_argument("--side-effect", action="append", default=[])
     r.add_argument("--revisit", default="")
     r.add_argument("--by", default="keyring")
+    r.add_argument("--ticket", default="")
+    r.add_argument("--source", default="")
+    r.add_argument("--status", default="")
+    r.add_argument("--prevention-guard", dest="prevention_guard", default="")
     r.set_defaults(func=cmd_record)
     l = sub.add_parser("list")
     l.add_argument("--limit", type=int, default=5)

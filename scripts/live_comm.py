@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path.home() / ".hermes/scripts"))
 import ticket_wake as tw  # noqa: E402
 import live_redis_bus as lrb  # noqa: E402
 
-TB_EVENTS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/team_bus/events.jsonl")
+TB_EVENTS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 LOCAL_STATE = Path.home() / ".hermes/state/live_comm_seen.json"
 
 # ---------- 261227 ZERO_TOKEN_POLL_REPLACE_V1 ②: last_seen_event_id 워터마크 ----------
@@ -47,6 +47,154 @@ def _zpr_id_key(eid: str, ts: str = "") -> tuple:
     return (t, str(eid))
 
 
+# ══════════ 261228-CONTROL-CORE-SLIM-2 (슬롯3): poll_asks 서브프로세스 10회 → Redis 파이프라인 0회 ══════════
+# 실측(전): live_comm.py --poll-asks 1회 = subprocess 10회(redis-cli 2 + team_bus.py inbox 8명),
+#   벽 7.1초 · CPU 1.43초, systemd 타이머 2분 주기로 반복.
+# 해법: RESP2 소켓 1연결 파이프라인으로 인박스 8명 + #코어 워터마크를 읽고, team_bus.py inbox 가 하던
+#   ack 부작용(q:team:ack_wait→q:team:acked · q:team:ack_stats · team:ack:last)을 같은 규칙으로 재현한다
+#   (감사 답장/회신 ack 누락 0 — ticket_wake_core._team_bus_acked_since 가 읽는 값 그대로).
+# 롤백: LIVE_COMM_PIPE_V1=0 → 종전 subprocess 경로 100% 그대로(1초 원복).
+def _lc_pipe_on() -> bool:
+    return os.environ.get("LIVE_COMM_PIPE_V1", "1").strip() != "0"
+
+
+def _lc_resp_encode(cmd) -> bytes:
+    out = [b"*%d\r\n" % len(cmd)]
+    for a in cmd:
+        b = a if isinstance(a, bytes) else str(a).encode("utf-8")
+        out.append(b"$%d\r\n%s\r\n" % (len(b), b))
+    return b"".join(out)
+
+
+def _lc_resp_read(f) -> str:
+    line = f.readline()
+    if not line:
+        raise OSError("redis eof")
+    t, body = line[:1], line[1:-2]
+    if t in (b"+", b"-"):
+        return body.decode("utf-8", "replace")
+    if t == b":":
+        return body.decode("ascii", "replace")
+    if t == b"$":
+        n = int(body)
+        if n < 0:
+            return ""
+        data = f.read(n + 2)
+        if len(data) < n + 2:
+            raise OSError("redis short read")
+        return data[:n].decode("utf-8", "replace")
+    if t == b"*":
+        n = int(body)
+        if n < 0:
+            return ""
+        return "\n".join(_lc_resp_read(f) for _ in range(n))
+    raise OSError("redis bad reply")
+
+
+def _lc_pipe(cmds, timeout: float = 8.0) -> list:
+    """RESP2 소켓 1연결 파이프라인 — team_bus _tb_fast_pipe 와 같은 응답 규칙."""
+    import socket
+    host = os.environ.get("TEAM_BUS_REDIS_HOST", "127.0.0.1")
+    port = int(os.environ.get("TEAM_BUS_REDIS_PORT", "6379"))
+    payload = b"".join(_lc_resp_encode(c) for c in cmds)
+    s = socket.create_connection((host, port), timeout=timeout)
+    try:
+        s.settimeout(timeout)
+        s.sendall(payload)
+        f = s.makefile("rb")
+        try:
+            out = []
+            for _ in cmds:
+                try:
+                    out.append(_lc_resp_read(f).strip())
+                except Exception:
+                    break
+            return out
+        finally:
+            try:
+                f.close()
+            except Exception:
+                pass
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _lc_retired_set():
+    try:
+        with open(os.path.expanduser("~/.hermes/registry/teams.json"), encoding="utf-8") as _f:
+            _d = json.load(_f)
+        return set(_d.get("retired") or []) | {"조율팀", "gemini_2", "gemini_3", "gemini_4", "gemini_5"}
+    except Exception:
+        return {"조율팀", "gemini_2", "gemini_3", "gemini_4", "gemini_5"}
+
+
+def _lc_pipe_inboxes(agents, seen) -> int:
+    """team_bus.py inbox N회 subprocess 를 소켓 1연결 파이프라인으로 대체(같은 내용·같은 ack 부작용)."""
+    cmds = [("LRANGE", "team:inbox:" + ag, "0", "19") for ag in agents]
+    cmds.append(("HKEYS", "q:team:ack_wait"))
+    res = _lc_pipe(cmds, timeout=8.0)
+    if len(res) < len(cmds):
+        raise OSError("redis pipeline short reply %d/%d" % (len(res), len(cmds)))
+    ack_keys = [k for k in (res[-1] or "").splitlines() if k]
+    retired = _lc_retired_set()
+    now_ts = str(time.time())
+    # 1) 받은편지함에 줄이 있는(퇴역명이 아닌) 일꾼의 ack 부작용 = team_bus.py inbox 패스트패스와 같은 규칙.
+    ack_cmds = []
+    for idx, ag in enumerate(agents):
+        out = res[idx] or ""
+        if not out.strip():
+            continue
+        w = (ag or "").strip().lstrip("@")
+        if not w or w in retired:
+            continue
+        hits = [k for k in ack_keys if k.startswith(w + "|")]
+        ack_cmds.append((w, hits))
+    if ack_cmds:
+        flat = []
+        for w, hits in ack_cmds:
+            for k in hits:
+                flat += [("HDEL", "q:team:ack_wait", k), ("HSET", "q:team:acked", k, now_ts)]
+        outs = _lc_pipe(flat, timeout=8.0) if flat else []
+        tail = []
+        pos = 0
+        for w, hits in ack_cmds:
+            moved = 0
+            for k in hits:
+                if pos < len(outs) and outs[pos] == "1":
+                    moved += 1
+                pos += 2
+            if moved:
+                tail.append(("HINCRBY", "q:team:ack_stats", "by_team_bus", str(moved)))
+            tail.append(("HSET", "team:ack:last", w, json.dumps(
+                {"at": time.strftime("%F %T"), "note": "inbox_read", "moved": moved}, ensure_ascii=False)))
+        if tail:
+            _lc_pipe(tail, timeout=8.0)
+    # 2) [ASK] 라인 → 쉬고 있는 일꾼이면 즉시 깨운다(종전 poll_asks 와 같은 판정·같은 seen).
+    woke_cnt = 0
+    for idx, ag in enumerate(agents):
+        out = res[idx] or ""
+        if "[ASK]" not in out:
+            continue
+        for line in out.splitlines():
+            if "[ASK]" in line and '"id":' in line:
+                try:
+                    ev = json.loads(line.split("inbox=")[-1].strip())
+                    eid = ev.get("id")
+                except Exception:
+                    eid = line[:60]
+                if eid in seen:
+                    continue
+                seen.add(eid)
+                f = live_fact(ag)
+                if not f["pid_alive"] and not f["quota_dead"]:
+                    if tw.start_wake(ag, dry=False):
+                        woke_cnt += 1
+    return woke_cnt
+
+
 def _zpr_load_items() -> list:
     """기존 team_bus Redis 저장소(받은편지함·#코어 토픽)를 읽기 전용으로만 읽는다."""
     if ZPR_EVENTS_FILE:
@@ -54,12 +202,23 @@ def _zpr_load_items() -> list:
         chunks = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     else:
         chunks = []
-        for key, stop in (("team:inbox:gemini_agent", "199"), ("team:topic:#코어", "399")):
-            r = subprocess.run(["redis-cli", "--raw", "LRANGE", key, "0", stop],
-                               capture_output=True, text=True, timeout=5)
-            if r.returncode != 0:
-                raise RuntimeError("redis %s rc=%s" % (key, r.returncode))
-            chunks += [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip().startswith("{")]
+        keys = (("team:inbox:gemini_agent", "199"), ("team:topic:#코어", "399"))
+        _got = None
+        if _lc_pipe_on():
+            try:
+                _got = _lc_pipe([("LRANGE", k, "0", s) for k, s in keys], timeout=5.0)
+            except Exception:
+                _got = None
+        if _got is not None and len(_got) == len(keys):
+            for _raw in _got:
+                chunks += [ln.strip() for ln in (_raw or "").splitlines() if ln.strip().startswith("{")]
+        else:
+            for key, stop in keys:
+                r = subprocess.run(["redis-cli", "--raw", "LRANGE", key, "0", stop],
+                                   capture_output=True, text=True, timeout=5)
+                if r.returncode != 0:
+                    raise RuntimeError("redis %s rc=%s" % (key, r.returncode))
+                chunks += [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip().startswith("{")]
     items, bad = [], 0
     for ln in chunks:
         if not ln.startswith("{"):
@@ -193,8 +352,30 @@ def live_fact(agent: str) -> dict:
     }
 
 
+def _comms3_contract():
+    """261228 COMMS_3LAYER_V1: 통신 3단(공지·요청·영수증) + 클라우드 봉투 계약 어댑터(관측 전용 · 차단 0).
+
+    요청(ASK/REPLY) 계층 판정만 빌려 쓴다. 발신·깨우기 동작은 종전과 동일하다.
+    롤백(1초): COMMS_3LAYER_V1=0 → None(종전 그대로, 호출 0).
+    """
+    if os.environ.get("COMMS_3LAYER_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    try:
+        from zr_modules import comms_3layer_contract as _c3
+        return _c3
+    except Exception:
+        return None
+
+
 def ask_worker(agent: str, msg: str, wake: bool = True, sender: str = "pickle_3") -> dict:
     fact = live_fact(agent)
+    _c3 = _comms3_contract()
+    _req3 = None
+    if _c3 is not None:
+        try:  # 261228 COMMS_3LAYER_V1 요청 계층 — 요청 ID 해시·구조 판정(관측 전용, 차단 0)
+            _req3 = _c3.request_decision(agent, msg, sender=sender, wake=wake)
+        except Exception:
+            _req3 = None
     r = subprocess.run(
         ["python3", str(Path.home() / ".hermes/scripts/team_bus.py"), "publish", agent, f"[ASK] {msg}", sender],
         capture_output=True, text=True
@@ -207,7 +388,10 @@ def ask_worker(agent: str, msg: str, wake: bool = True, sender: str = "pickle_3"
     woke = False
     if wake and not fact["pid_alive"] and not fact["quota_dead"]:
         woke = bool(tw.start_wake(agent, dry=False))
-    return {"ok": r.returncode == 0, "fact": fact, "woke_now": woke, "bus": r.stdout.strip()}
+    out = {"ok": r.returncode == 0, "fact": fact, "woke_now": woke, "bus": r.stdout.strip()}
+    if _req3 is not None:
+        out["comms3"] = _req3
+    return out
 
 
 def poll_asks() -> int:
@@ -238,28 +422,36 @@ def poll_asks() -> int:
         if os.environ.get("LEGACY_PATH_047", "1") != "0"
         else ("keyring", "keyring_2", "keyring_3", "keyring_4", "keyring_5", "muse", "muse_2", "muse_3", "muse_4")
     )
-    for ag in _agents:
-        r = subprocess.run(
-            ["python3", str(Path.home() / ".hermes/scripts/team_bus.py"), "inbox", ag],
-            capture_output=True, text=True
-        , timeout=60)
-        out = r.stdout or ""
-        if "[ASK]" not in out:
-            continue
-        for line in out.splitlines():
-            if "[ASK]" in line and '"id":' in line:
-                try:
-                    ev = json.loads(line.split("inbox=")[-1].strip())
-                    eid = ev.get("id")
-                except Exception:
-                    eid = line[:60]
-                if eid in seen:
-                    continue
-                seen.add(eid)
-                f = live_fact(ag)
-                if not f["pid_alive"] and not f["quota_dead"]:
-                    if tw.start_wake(ag, dry=False):
-                        woke_cnt += 1
+    _pipe_ok = False
+    if _lc_pipe_on():
+        try:
+            woke_cnt = _lc_pipe_inboxes(_agents, seen)
+            _pipe_ok = True
+        except Exception as _pe:
+            print("POLL_ASKS_PIPE_FALLBACK: %s: %s" % (type(_pe).__name__, str(_pe)[:100]))
+    if not _pipe_ok:
+        for ag in _agents:
+            r = subprocess.run(
+                ["python3", str(Path.home() / ".hermes/scripts/team_bus.py"), "inbox", ag],
+                capture_output=True, text=True
+            , timeout=60)
+            out = r.stdout or ""
+            if "[ASK]" not in out:
+                continue
+            for line in out.splitlines():
+                if "[ASK]" in line and '"id":' in line:
+                    try:
+                        ev = json.loads(line.split("inbox=")[-1].strip())
+                        eid = ev.get("id")
+                    except Exception:
+                        eid = line[:60]
+                    if eid in seen:
+                        continue
+                    seen.add(eid)
+                    f = live_fact(ag)
+                    if not f["pid_alive"] and not f["quota_dead"]:
+                        if tw.start_wake(ag, dry=False):
+                            woke_cnt += 1
     LOCAL_STATE.parent.mkdir(parents=True, exist_ok=True)
     LOCAL_STATE.write_text(json.dumps(list(seen)[-200:], ensure_ascii=False), encoding="utf-8")
     print(f"POLL_ASKS_DONE: woke={woke_cnt}")

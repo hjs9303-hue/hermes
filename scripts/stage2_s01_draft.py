@@ -11,6 +11,9 @@
   - 이어하기: ~/.hermes/state/stage2_draft_progress_<slice>.json 에 완료 id 기록.
   - 원자적 쓰기: temp 파일에 쓰고 os.replace. 실패하면 기존 출력 파일을 건드리지 않는다.
   - 라이브 JSON 은 읽기만 한다.
+  - 261228 폭주 차단(롤백 1초: STUDY_STAGE2_BACKOFF_V1=0 → 아래 전부 꺼짐, 예전 동작):
+      STUDY_STAGE2_MAX_CALLS(기본 150) 실행 1회 호출 상한 · STUDY_STAGE2_COOLDOWN_SEC(기본 2.0)
+      호출 간 쿨다운 · STUDY_STAGE2_FAIL_LIMIT(기본 3) 연속 실패 상한 · 주력 레인 회로 OPEN 시 즉시 중단.
 """
 import argparse
 import json
@@ -89,6 +92,40 @@ def _guard_tripped(agent="study_stage2"):
         return False
 
 
+def _int_env(name, default):
+    try:
+        return int(float(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_env(name, default):
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _circuit_blocked():
+    """주력 무료 레인(cloudflare·nvidia)이 모두 회로 OPEN 이면 True — 더 두들기면 한도만 태운다."""
+    try:
+        st = fh.circuit_status() or {}
+        prov = st.get("providers") or {}
+        if not prov:
+            return False
+        try:
+            _steps = fh.router_primary_steps() if fh.cfnv_first_enabled() else []
+        except Exception:
+            _steps = []
+        eids = [s[0] for s in (_steps or []) if s] or ["cloudflare", "nvidia"]
+        eids = [e for e in eids if e in prov]
+        if not eids:
+            return False
+        return all((prov.get(e) or {}).get("state") == "OPEN" for e in eids)
+    except Exception:
+        return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--slice", default="S01")
@@ -123,11 +160,38 @@ def main():
         _fail_limit = max(1, int(os.getenv("STUDY_STAGE2_FAIL_LIMIT", "3")))
     except ValueError:
         _fail_limit = 3
+    # 261228 폭주 차단(12-27 22시대 600여 회 연속 호출): 실행 1회 호출 상한·호출 간 쿨다운·회로 OPEN 즉시 중단.
+    _max_calls = max(1, _int_env("STUDY_STAGE2_MAX_CALLS", 150))
+    _cooldown = max(0.0, _float_env("STUDY_STAGE2_COOLDOWN_SEC", 2.0))
+    budget = {"calls": 0, "last": 0.0, "why": ""}
+
+    def _should_stop():
+        return stop_evt.is_set() or _guard_tripped() or _circuit_blocked()
+
+    def _reserve_call():
+        """쿨다운 간격을 지키며 호출 예산 1개를 예약한다. 상한이면 False."""
+        with lock:
+            if budget["calls"] >= _max_calls:
+                budget["why"] = "호출 상한"
+                return False
+            now = time.time()
+            wait = max(0.0, budget["last"] + _cooldown - now)
+            budget["last"] = now + wait
+            budget["calls"] += 1
+        if wait > 0:
+            time.sleep(wait)
+        return True
 
     def work(c):
         cid = c["concept_id"]
         for attempt in range(3):
-            if is_backoff and (stop_evt.is_set() or _guard_tripped()):
+            if is_backoff and _should_stop():
+                stop_evt.set()
+                return cid, None
+            if is_backoff and not _reserve_call():
+                stop_evt.set()
+                return cid, None
+            if is_backoff and _should_stop():
                 stop_evt.set()
                 return cid, None
             try:
@@ -154,9 +218,14 @@ def main():
                 with lock:
                     fail_streak["n"] += 1
                     _fs = fail_streak["n"]
-                if _fs >= _fail_limit or _guard_tripped():
+                if _fs >= _fail_limit or _should_stop():
+                    if not budget["why"]:
+                        budget["why"] = "연속 실패/회로 열림/error_hash_stop"
                     stop_evt.set()
                     return cid, None
+                if _cooldown > 0:
+                    time.sleep(min(30.0, _cooldown * (2 ** min(attempt, 3))))
+                continue
             time.sleep(3)
         return cid, None
 
@@ -192,7 +261,7 @@ def main():
                     })
                 print(f"[{sl}] {n}/{len(todo)} done={len(results)} elapsed={int(time.time()-start)}s", flush=True)
                 if stopped:
-                    print(f"[{sl}] STOPPED 연속 실패/error_hash_stop 감지 — 남은 작업 중단(완료분 저장)", flush=True)
+                    print(f"[{sl}] STOPPED({budget['why'] or '연속 실패/error_hash_stop'}) calls={budget['calls']}/{_max_calls} — 남은 작업 중단(완료분 저장)", flush=True)
                     break
     if stopped:
         return

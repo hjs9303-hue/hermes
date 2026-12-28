@@ -23,7 +23,6 @@ from fastapi.responses import Response
 import uvicorn
 import httpx
 from prometheus_client import Counter, Gauge, Histogram, generate_latest, REGISTRY
-from libs.core.event_ledger import record_event
 
 # 정본 경로 (hermes_canonical_paths 모듈에서 가져옴)
 from hermes_canonical_paths import (
@@ -35,6 +34,11 @@ from hermes_canonical_paths import (
     ENV_PATH,
     AUTH_JSON,
 )
+# 261228: libs.core.event_ledger 는 HERMES_HOME/libs 아래다. venv .pth 에만 기대지 않고
+#   HERMES_HOME 을 먼저 sys.path 에 넣어야 일반 python 단독 import 에서도 찾는다.
+if str(HERMES_HOME) not in sys.path:
+    sys.path.insert(0, str(HERMES_HOME))
+from libs.core.event_ledger import record_event
 import llm_proxy_health_store as health_store
 from llm_model_outcomes import record_model_outcome
 
@@ -453,7 +457,43 @@ def _cache120_deterministic(body: dict):
         return False
 
 
-def _hcache_key(body: dict):
+def _cache_key_meta_on():
+    """261228 사각지대 감리: 캐시 키에 호출자·권한·원본 버전 메타를 포함한다(롤백: LLM_CACHE_KEY_META_V1=0)."""
+    return os.getenv("LLM_CACHE_KEY_META_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _cache_key_meta(request=None, caller: str = ""):
+    """같은 문장이라도 호출자·권한(tier·ticket·lease)·원본 버전(라우터 설정)이 다르면 캐시를 공유하지 않는다."""
+    h = getattr(request, "headers", None) if request is not None else None
+
+    def _h(name):
+        try:
+            return str(h.get(name) or "") if h is not None else ""
+        except Exception:
+            return ""
+
+    meta = {
+        "caller": str(caller or "")[:80],
+        "agent": (_h("x-hermes-agent") or _h("x-agent"))[:80],
+        "tier": _h("x-hermes-tier")[:40],
+        "ticket": (_h("x-hermes-ticket-id") or _h("x-hermes-task-id"))[:80],
+        "lease": (_h("x-hermes-lease-epoch") or _h("x-hermes-lease-gen"))[:20],
+    }
+    try:
+        if _guard is not None:
+            rc = _guard.router_config() or {}
+            meta["router_ver"] = str(rc.get("version") or rc.get("v") or "")[:40]
+            try:
+                st = _guard._router_path().stat()
+                meta["router_mtime"] = "%d:%d" % (int(st.st_mtime), int(st.st_size))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return meta
+
+
+def _hcache_key(body: dict, request=None, caller: str = ""):
     try:
         if not _cache120_on():
             return None
@@ -463,8 +503,13 @@ def _hcache_key(body: dict):
             return None
     except Exception:
         return None
-    core = {k: v for k, v in body.items()
-            if k not in ("stream", "stream_options", "user", "metadata", "deterministic")}
+    meta_on = _cache_key_meta_on()
+    excluded = ("stream", "stream_options", "deterministic")
+    if not meta_on:
+        excluded = ("stream", "stream_options", "user", "metadata", "deterministic")
+    core = {k: v for k, v in body.items() if k not in excluded}
+    if meta_on:
+        core = {"__body": core, "__meta": _cache_key_meta(request, caller)}
     try:
         raw = json.dumps(core, ensure_ascii=False, sort_keys=True, default=str)
     except Exception:
@@ -473,11 +518,13 @@ def _hcache_key(body: dict):
 
 
 def _hcache_ttl():
-    """261227-469: LLM_CACHE_120S 켜짐=120초(가드 TTL 설정 존중), =0 이면 _hcache_key 가 None(캐시 우회)."""
-    if _cache120_on():
+    """261227-469: LLM_CACHE_120S 켜짐=120초(가드 TTL 설정 존중), =0 이면 _hcache_key 가 None(캐시 우회).
+    261228: LLM_PROXY_GUARD_V1=0 롤백이면 가드 이전 TTL(_HCACHE_TTL=600초)로 돌아간다."""
+    if not _cache120_on():
+        return _HCACHE_TTL
+    if _guard is not None and _guard.enabled():
         try:
-            if _guard is not None and _guard.enabled():
-                return float(_guard.response_cache_ttl())
+            return float(_guard.response_cache_ttl())
         except Exception:
             pass
         return _HCACHE_TTL_120
@@ -594,6 +641,23 @@ def record_empty_if_needed(sig: str, content: str, cooldown_s: int = 1800) -> bo
 # === /EMPTY_GUARD_V1 ===
 
 
+def _empty_model_penalty(response) -> None:
+    """261228 SLOT3 LLM_PROXY_EMPTY_MODEL_PENALTY_V1: 200 빈 응답을 실제 제공자·모델의 실패로 기록한다.
+    반복되면 ProviderState.record_model_failure 가 모델을 격리한다(빈 응답은 과금 0이지만 지연만 소모).
+    1초 롤백: LLM_PROXY_EMPTY_MODEL_PENALTY_V1=0 → 기록 안 함.
+    """
+    if os.getenv("LLM_PROXY_EMPTY_MODEL_PENALTY_V1", "1").strip() == "0":
+        return
+    try:
+        ep_name = str(response.headers.get("X-Hermes-Provider") or "")
+        ep_model = str(response.headers.get("X-Hermes-Model") or "")
+        ep_state = common.providers_state.get(ep_name)
+        if ep_state is not None and ep_model:
+            ep_state.record_model_failure(ep_model, error="empty_content")
+    except Exception:
+        pass
+
+
 def _guard_repair_response(response):
     """LLM_PROXY_GUARD_V1: 응답 content가 깨진 JSON이면 코드펜스/괄호 최소 복구."""
     try:
@@ -658,7 +722,7 @@ async def chat_completions(request: Request):
         if str(_guard_sig).startswith("circuit_open:"):
             raise HTTPException(503, f"empty_guard: {_guard_sig}", headers={"Retry-After": "1800"})
         raise HTTPException(400, f"empty_guard: {_guard_sig}")
-    _hck = _hcache_key(body)
+    _hck = _hcache_key(body, request, _caller_name)
     _hit = _hcache_get(_hck)
     if _hit is not None:
         _content, _hdr = _hit
@@ -718,7 +782,8 @@ async def chat_completions(request: Request):
                 )
                 try:
                     if not body.get("stream"):
-                        record_empty_if_needed(_guard_sig, _extract_response_content(response))
+                        if record_empty_if_needed(_guard_sig, _extract_response_content(response)):
+                            _empty_model_penalty(response)   # 261228 SLOT3: 빈 응답 모델 페널티
                 except Exception:
                     pass
                 try:

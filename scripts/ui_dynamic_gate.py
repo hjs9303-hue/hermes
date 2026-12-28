@@ -17,17 +17,39 @@ if _REAL_USER_SITE.exists() and str(_REAL_USER_SITE) not in sys.path:
 if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and Path("/home/fred9303/.cache/ms-playwright").exists():
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = "/home/fred9303/.cache/ms-playwright"
 
-from playwright.sync_api import sync_playwright
+_PW_SYNC = None
+
+
+def _sync_playwright():
+    """261228-CPU-SHARE: Playwright 임포트(≈0.5 CPU초)를 실제 브라우저가 필요할 때까지 미룬다 — 캐시 히트는 임포트조차 안 함."""
+    global _PW_SYNC
+    if _PW_SYNC is None:
+        from playwright.sync_api import sync_playwright as _sp
+        _PW_SYNC = _sp
+    return _PW_SYNC
 
 FORBIDDEN_DEBUG = [".py", "부분 수정 적용됨", "다크 테마 보호", "실측 검증됨"]
 PRIV_WORDS = ["N100", "NAS", "부전역", "7급 10호봉", "이지우"]
 WEIRD_SCREEN_WORDS = ["Bad Gateway", "502 ", "504 ", "404 Not Found", "Cannot GET", "Internal Server Error", "Application error"]
 PUBLIC_ROUTES = {"/music", "/shift", "/study", "/watch"}
+# 261228 슬롯1(DONEEXIT-APPV1): 공부앱 정본 /study-v2/ 가 공용앱 개인정보 검사(checkPriv)에서 빠지던 라우트 이관 누락 수리
+#   롤백(1초): UI_PUBLIC_ROUTE_V2=0 → 예전 4개 라우트 그대로
+if os.environ.get("UI_PUBLIC_ROUTE_V2", "1").strip() != "0":
+    PUBLIC_ROUTES |= {"/study-v2", "/study-v2/", "/music-app", "/study-app"}
 EXT_BASE = "https://musewave.tail62e386.ts.net:8443"
 LEARNING_LOG = Path("/home/fred9303/.hermes/state/ui_audit_learnings.jsonl")
 LOCK_FILE = Path.home() / ".hermes/state/.ui_gate_chromium.lock"
 PASS_CACHE_FILE = Path.home() / ".hermes/state/ui_gate_pass_cache.json"
 PASS_CACHE_TTL = 60
+# 261228-CPU-SHARE: 내용 해시 기반 통과 캐시(공유 부품 zr_modules/ui_gate_share.py).
+#   대상 HTML/JS/CSS 내용이 직전 통과 때와 같으면 브라우저를 다시 띄우지 않고 통과 결과를 재사용한다(기본 TTL 7일).
+#   롤백: UI_GATE_HASH_CACHE_V1=0 → 종전 60초·mtime 해시 캐시 그대로.
+_HASH_CACHE_V1 = os.environ.get("UI_GATE_HASH_CACHE_V1", "1").strip() != "0"
+_HASH_CACHE_TTL = int(os.environ.get("UI_GATE_HASH_CACHE_TTL_SEC", str(7 * 86400)) or (7 * 86400))
+
+
+def _pass_cache_ttl() -> int:
+    return _HASH_CACHE_TTL if _HASH_CACHE_V1 else PASS_CACHE_TTL
 DASHBOARD_DIR = Path("/home/fred9303/.hermes/services/runtime/dashboard")
 
 UI_GATE_FAST_V1 = os.environ.get("UI_GATE_FAST_V1", "1") != "0"
@@ -146,7 +168,7 @@ JS_CHECK = """async (args) => {
             const _qo = new MutationObserver(() => { _last = Date.now(); });
             _qo.observe(document.body, {childList:true, subtree:true, characterData:true});
             const _t0q = Date.now();
-            while (Date.now() - _t0q < 2500) {
+            while (Date.now() - _t0q < 8000) {
                 await new Promise(r => setTimeout(r, 50));
                 if (Date.now() - _last >= 400) break;
             }
@@ -1105,6 +1127,11 @@ def _contract_consumer_files(dash: Path) -> list[Path]:
     rt = dash / "routes"
     if rt.is_dir():
         files += [p for p in sorted(rt.glob("*.py")) if ".bak" not in p.name]
+    # 261228-P0-3STRIKE-4A659D: 대시보드 루트의 서버/모듈(*.py, server.py 포함)도 소비자다.
+    #   예: server.py:3080 이 static_boundary_manifest.json 을 읽는데 루트 *.py 가 빠져 orphan_json 오탐.
+    #   롤백: UI_CONTRACT_ROOT_PY_V1=0
+    if os.getenv("UI_CONTRACT_ROOT_PY_V1", "1").strip().lower() not in ("0","false","off","no"):
+        files += [p for p in sorted(dash.glob("*.py")) if ".bak" not in p.name]
     wc = Path("/home/fred9303/.hermes/scripts/work_core.py")
     if wc.is_file():
         files.append(wc)
@@ -1367,14 +1394,30 @@ def _compute_scan_hash(routes: list[str]) -> str:
     except OSError:
         pass
     if DASHBOARD_DIR.exists():
+        _files = []
         for ext in ("*.html", "*.js", "*.css"):
             for fp in sorted(DASHBOARD_DIR.rglob(ext)):
                 s = str(fp)
                 if "/backups/" in s or ".bak" in s:
                     continue
+                _files.append(fp)
+        _use_hash = _HASH_CACHE_V1
+        if _use_hash:
+            # 261228-CPU-SHARE: 파일 내용 sha256(변경분만 재해시 — mtime·size 색인은 ui_gate_share 가 공유)
+            try:
+                from zr_modules import ui_gate_share as _ugs
+                _ck = _ugs.content_key("ui_dynamic_gate", _files)
+                if _ck:
+                    h.update(_ck.encode("utf-8"))
+                else:
+                    _use_hash = False  # 부품 롤백(UI_GATE_SHARE_CACHE_V1=0) → 종전 mtime 해시
+            except Exception:
+                _use_hash = False
+        if not _use_hash:
+            for fp in _files:
                 try:
                     st = fp.stat()
-                    h.update(f"{s}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8"))
+                    h.update(f"{fp}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8"))
                 except OSError:
                     continue
     return h.hexdigest()
@@ -1388,7 +1431,7 @@ def _load_pass_cache(scan_hash: str) -> dict | None:
         entry = cache.get(scan_hash)
         if not isinstance(entry, dict):
             return None
-        if (time.time() - float(entry.get("cached_epoch", 0))) >= PASS_CACHE_TTL:
+        if (time.time() - float(entry.get("cached_epoch", 0))) >= _pass_cache_ttl():
             return None
         res = entry.get("result")
         if not isinstance(res, dict) or not res.get("canary_ok"):
@@ -1420,7 +1463,7 @@ def _save_pass_cache(scan_hash: str, out: dict) -> None:
                 if isinstance(raw, dict):
                     cache = {
                         k: v for k, v in raw.items()
-                        if isinstance(v, dict) and (now - float(v.get("cached_epoch", 0))) < PASS_CACHE_TTL
+                        if isinstance(v, dict) and (now - float(v.get("cached_epoch", 0))) < _pass_cache_ttl()
                     }
             except Exception:
                 cache = {}
@@ -1442,7 +1485,12 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
     results = {}
     with LOCK_FILE.open("w", encoding="utf-8") as lock_f:
         fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
-        with sync_playwright() as p:
+        if not canary_only and UI_GATE_FAST_V1 and scan_hash:
+            # 261228-CPU-SHARE: 락 획득 뒤 캐시 2중 확인 — 동시 호출 2건이면 뒤에 온 쪽은 기다렸다가 캐시로 반환
+            cached = _load_pass_cache(scan_hash)
+            if cached is not None:
+                return cached
+        with _sync_playwright()() as p:
             b = p.chromium.launch()
             canary_ok = canary_self_test(b)
             cls_canary_out = cls_canary(b)
@@ -1555,7 +1603,20 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
     return out
 
 
+# 261228 슬롯1(DONEEXIT-APPV1): --help/-h 가 전체 브라우저 스캔을 돌리던 결함 수리(즉시 사용법 출력)
+USAGE_TEXT = (
+    "사용법: ui_dynamic_gate.py [라우트 ...] [--canary-only] [--ui4-tickets]\n"
+    "  기본 라우트: / /music /shift /study /invest /watch\n"
+    "  예: python3 ui_dynamic_gate.py /study-v2/ /invest-v2/\n"
+    "  출력: JSON(routes·canary·issues) · rc=0 통과 / rc=1 결함 또는 카나리아 실패\n"
+    "  롤백: UI_GATE_FAST_V1=0 · UI_GATE_HASH_CACHE_V1=0 · UI_BUILD_SHA_V1=0 · UI_PROBE20_V1=0\n"
+)
+
+
 if __name__ == "__main__":
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(USAGE_TEXT, end="")
+        raise SystemExit(0)
     canary_only = "--canary-only" in sys.argv
     routes = [a for a in sys.argv[1:] if not a.startswith("--")] or ["/", "/music", "/shift", "/study", "/invest", "/watch"]
     out = run_scan(routes, canary_only=canary_only)

@@ -7,6 +7,9 @@
   - 방식: 무료 LLM(0원)만 사용. free_llm_helper.explain_wrong_item() →
           free_llm_helper.free_round_robin()(무료 4종 라운드로빈) →
           로컬 무료 프록시(127.0.0.1:18081, model=auto: nvidia 무료 키풀 라운드로빈) 순서로 폴백.
+  - 공용 해설 캐시(261228 실배선): call_explain 이 shared_explain_cache.explain(app_id='study_backfill') 를 먼저 거친다.
+          같은 문제·오답 해시면 LLM 0회(cache_hit), 처음이면 위 무료 경로 1회 결과를 공용 DB에 저장.
+          롤백(1초): SHARED_EXPLAIN_STUDY_HOOK_V1=0 → 예전 call_explain 그대로.
   - 멱등: 캐시에 있고 품질검증(len>=15 등)을 통과한 항목은 건너뛴다.
   - 품질: len>=15, 문장 종결부호/어미로 끝(잘림 거부), 자리표시 문구 거부, 마크다운 정리.
   - --apply-gaps: 빈/부실 해설(원문 explain 이 비었거나 15자 미만)과 자리표시 노트(19건)를
@@ -229,8 +232,49 @@ def _proxy_call(prompt: str, timeout: int = 60) -> tuple[str, str]:
     return str(text), str(data.get("model") or "")
 
 
+SHARED_EXPLAIN_HOOK_FLAG = "SHARED_EXPLAIN_STUDY_HOOK_V1"
+
+
+def _shared_explain_hook_on() -> bool:
+    """261228 공용 해설 캐시 실배선 스위치(기본 1). 0/false/off 면 예전 call_explain 100% 그대로."""
+    return os.getenv(SHARED_EXPLAIN_HOOK_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def call_explain(prompt: str, question: str, wrong: str, use_helper: bool = True,
                  use_proxy: bool = True) -> tuple[str, str]:
+    """[261228 공용 해설 캐시 실배선] 해시 일치 캐시 히트 → LLM 0회(0원), 미스 → 기존 무료 경로 1회.
+
+    공용 엔진 shared_explain_cache.explain(app_id="study_backfill") 를 거친다.
+    롤백(1초): SHARED_EXPLAIN_STUDY_HOOK_V1=0 → 예전 call_explain 그대로.
+    """
+    if _shared_explain_hook_on():
+        try:
+            scripts_dir = "/home/fred9303/.hermes/scripts"
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import shared_explain_cache as _sec
+            res = _sec.explain(
+                "study_backfill",
+                str(question or "")[:64],
+                str(prompt or ""),
+                "",
+                style="exam_explain",
+                prompt_hint="study_jinri",
+                timeout=15,
+                llm_fn=lambda _p: _call_explain_legacy(prompt, question, wrong,
+                                                       use_helper=use_helper, use_proxy=use_proxy)[0],
+            )
+            if res.get("source") in ("cache_hit", "llm_generated") and res.get("text"):
+                return str(res["text"]), "shared_explain_cache:" + str(res["source"])
+            if res.get("source") == "zero_token_fallback":
+                return str(res.get("text") or ""), "shared_explain_cache:zero_token_fallback"
+        except Exception:
+            pass
+    return _call_explain_legacy(prompt, question, wrong, use_helper=use_helper, use_proxy=use_proxy)
+
+
+def _call_explain_legacy(prompt: str, question: str, wrong: str, use_helper: bool = True,
+                         use_proxy: bool = True) -> tuple[str, str]:
     """무료 경로로 1~2줄 해설을 만든다. (정제된 text, source) — 전부 실패면 ("", "")."""
     fh = _helper() if use_helper else None
     if fh is not None:

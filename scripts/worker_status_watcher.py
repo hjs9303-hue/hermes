@@ -541,6 +541,20 @@ def tail_lines(path: Path, n: int, max_bytes: int = 1048576) -> list[str]:
 
 _TAIL_CACHE: dict[str, tuple[tuple[float, int], list[str]]] = {}
 
+def _worker_progress_tickets(worker: str) -> list[Path]:
+    """261228 FEEL-D: 진행중/<일꾼>/ + 진행중/<파일>.md(root·WORKER_POOL_40_V1, claimed_by/leased_by==worker) 티켓."""
+    root = QUEUE_ROOT / "진행중"
+    out = sorted((root / worker).glob("*.md")) if (root / worker).is_dir() else []
+    for p in sorted(root.glob("*.md")):
+        try:
+            head = p.read_text(encoding="utf-8", errors="ignore")[:4096]
+        except OSError:
+            continue
+        if worker in (_frontmatter_field(head, "claimed_by"), _frontmatter_field(head, "leased_by")):
+            out.append(p)
+    return out
+
+
 def last_activity(worker: str, log_path: Path | None) -> tuple[datetime | None, str]:
     """마지막 활동 시간과 근거. (시간, 근거) — 없으면 (None, '')."""
     best: datetime | None = None
@@ -557,14 +571,12 @@ def last_activity(worker: str, log_path: Path | None) -> tuple[datetime | None, 
                 best, basis = mtime, "워커 로그 파일"
         except Exception:
             pass
-    # 대기열: 진행중/<일꾼>/ 티켓 파일 바뀐 시간
+    # 대기열: 진행중/<일꾼>/ + 진행중/<파일>.md(root) 티켓 파일 바뀐 시간
     try:
-        qdir = QUEUE_ROOT / "진행중" / worker
-        if qdir.is_dir():
-            for p in qdir.glob("*.md"):
-                mtime = datetime.fromtimestamp(p.stat().st_mtime, tz=KST)
-                if best is None or mtime > best:
-                    best, basis = mtime, "대기열 티켓"
+        for p in _worker_progress_tickets(worker):
+            mtime = datetime.fromtimestamp(p.stat().st_mtime, tz=KST)
+            if best is None or mtime > best:
+                best, basis = mtime, "대기열 티켓"
     except Exception:
         pass
     # 알림 기록: events.jsonl 에서 해당 일꾼이 보낸 마지막 알림
@@ -599,12 +611,9 @@ def ticket_id_from_text(text: str | None) -> str | None:
 
 
 def held_ticket(worker: str) -> tuple[str | None, datetime | None]:
-    """대기열 진행중/<일꾼>/ 에 들고 있는 티켓. (티켓 번호, 바뀐 시간) — 없으면 (None, None)."""
+    """대기열 진행중/<일꾼>/ + 진행중/<파일>.md(root) 에 들고 있는 티켓. (티켓 번호, 바뀐 시간) — 없으면 (None, None)."""
     try:
-        qdir = QUEUE_ROOT / "진행중" / worker
-        if not qdir.is_dir():
-            return None, None
-        for p in sorted(qdir.glob("*.md")):
+        for p in _worker_progress_tickets(worker):
             tid = ticket_id_from_text(p.name)
             if tid is None:
                 continue

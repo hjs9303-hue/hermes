@@ -1,10 +1,29 @@
 #!/usr/bin/env python3
 """0토큰 유사 티켓 입구 합체 + 24시간 쿨다운 + 사후 병합기 (삭제 0건)."""
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import argparse
 import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +35,206 @@ INPROG_DIR = Q_ROOT / "진행중"
 DONE_DIR = Q_ROOT / "완료"
 DUP_HOLD_DIR = Q_ROOT / "보류_중복정리"  # 병합된 중복은 완료가 아니다: 대표가 끝나야 총괄이 확인한다
 COOLDOWN_PATH = Path.home() / ".hermes/state/dedup_cooldown.json"
+
+# ── 261228 DEDUP_QDB_SNAP_V1: queue.db 메타 1회 스냅샷(INTAKE_5FIELDS_V1 위 적층) ──
+#   INTAKE_5FIELDS_V1 이 queue.db 행 목록을 정본으로 쓰지만, 여전히 모든 행의 본문을 읽는다.
+#   여기서는 queue.db 제목 메타로 '유사 후보'만 먼저 고르고, 후보 원문만 1회 읽는다
+#   (실제 병합·append 직전). 롤백: DEDUP_QDB_SNAP_V1=0 → INTAKE_5FIELDS_V1 원래 경로 그대로.
+def _dedup_snap_on():
+    return str(os.environ.get("DEDUP_QDB_SNAP_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+
+# ---------------------------------------------------------------------------
+# 261228 INTAKE_5FIELDS_V1: ticket_dedup_merge queue.db 정본 조회 우선
+#   기존 폴더 전수 탐색 9곳 → queue.db(tickets) 조회로 대체. DB 불가/환경 0 이면 기존 glob 폴백.
+#   롤백: INTAKE_5FIELDS_V1=0 (기존 폴더 탐색 그대로)
+# ---------------------------------------------------------------------------
+def _i5_on():
+    return str(os.environ.get("INTAKE_5FIELDS_V1", "1")).strip().lower() not in (
+        "0", "false", "off", "no")
+
+
+_DB_ROWS_CACHE = {}
+
+
+def _i5_db_path(root=None):
+    env = str(os.environ.get("QUEUE_DB_PATH", "") or "").strip()
+    cands = [env] if env else []
+    if root is not None:
+        cands.append(str(Path(root) / "queue.db"))
+    cands.append(str(Q_ROOT / "queue.db"))
+    _hh = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    cands.append(str(_hh / "state/queue.db"))
+    for c in cands:
+        try:
+            if c and os.path.exists(c):
+                return c
+        except OSError:
+            continue
+    return ""
+
+
+def _i5_db_rows(root=None):
+    """queue.db tickets 정본 목록(파일명·id·folder·status·title·priority). 실패 시 None."""
+    if not _i5_on():
+        return None
+    p = _i5_db_path(root)
+    if not p:
+        return None
+    try:
+        st = os.stat(p)
+        key = (p, st.st_mtime_ns, st.st_size)
+        cached = _DB_ROWS_CACHE.get(key)
+        if cached is not None:
+            return cached
+        con = sqlite3.connect("file:%s?mode=ro" % p, uri=True, timeout=2)
+        try:
+            cur = con.execute(
+                "select filename,id,folder,status,title,priority,owner,stage from tickets")
+            rows = [{"filename": r[0] or "", "id": r[1] or "", "folder": r[2] or "",
+                     "status": r[3] or "", "title": r[4] or "", "priority": r[5] or "",
+                     "owner": r[6] or "", "stage": r[7] or ""}
+                    for r in cur.fetchall() if r[0]]
+        finally:
+            con.close()
+        _DB_ROWS_CACHE.clear()
+        _DB_ROWS_CACHE[key] = rows
+        return rows
+    except Exception:
+        return None
+
+
+def _i5_db_path_of(root, row):
+    fn = str(row.get("filename") or "").strip()
+    if not fn.endswith(".md") or ".bak" in fn or Path(fn).name.startswith("."):
+        return None
+    p = Path(root) / fn
+    try:
+        return p if p.is_file() else None
+    except OSError:
+        return None
+
+
+def _i5_iter_tickets(root, folders, recursive=True):
+    """queue.db 정본 우선 → [(path, row_or_None)]. DB에 아예 없는 폴더만 기존 glob 폴백."""
+    root = Path(root or Q_ROOT)
+    folders = tuple(folders or ())
+    if _i5_on():
+        rows = _i5_db_rows(root)
+        if rows is not None:
+            db_folders = {r.get("folder") or "" for r in rows}
+            out = []
+            for fo in folders:
+                if fo not in db_folders:
+                    continue
+                for r in rows:
+                    if (r.get("folder") or "") != fo:
+                        continue
+                    p = _i5_db_path_of(root, r)
+                    if p is not None:
+                        out.append((p, r))
+            for fo in folders:
+                if fo in db_folders:
+                    continue
+                d = root / fo
+                if not d.is_dir():
+                    continue
+                try:
+                    if not any(d.iterdir()):
+                        continue
+                except OSError:
+                    continue
+                it = d.rglob("*.md") if recursive else d.glob("*.md")
+                for p in sorted(it):
+                    if p.is_file() and ".bak" not in p.name and not p.name.startswith("."):
+                        out.append((p, None))
+            return out
+    out = []
+    for fo in folders:
+        d = root / fo
+        if not d.is_dir():
+            continue
+        it = d.rglob("*.md") if recursive else d.glob("*.md")
+        for p in sorted(it):
+            if p.is_file() and ".bak" not in p.name and not p.name.startswith("."):
+                out.append((p, None))
+    return out
+
+
+def _i5_clear_cache():
+    _DB_ROWS_CACHE.clear()
+    _done_cache.clear()
+
+
+# ── 261228 DEDUP_INC_CACHE_V1: scan_memo _Memo 증분 캐시로 바뀐 티켓만 다시 읽기/파싱 ──
+#   티켓 파일 서명 [mtime_ns, size] 이 같으면 _meta()·제목 토큰 결과를 전용 scan_memo 저장소
+#   (/dev/shm/hermes_dedup_ticket_index.pkl, pickle) 에서 재사용한다(파일이 바뀐 것만 read_text·_meta·_tokens 재실행).
+#   (공유 scan_memo light(1.5MB JSON)을 쓰면 매 호출 JSON 파싱이 파일 읽기보다 비싸므로
+#    scan_memo._Memo 부품을 전용 저장소로 하나 더 쓴다 — 파일이 적어 pickle 은 100KB 안쪽.)
+#   롤백(1초): DEDUP_INC_CACHE_V1=0 → 예전처럼 매번 읽기/파싱. SCAN_MEMO_V1=0 이면 캐시 미사용.
+_DEDUP_TK_KIND = "dedup_ticket|"
+_DEDUP_MEMO_PATH = Path(os.environ.get("DEDUP_INC_CACHE_PATH", "/dev/shm/hermes_dedup_ticket_index.pkl"))
+_DEDUP_MEMO_SCHEMA = "dedup_ticket_index_v1"
+_DEDUP_MEMO = None
+
+
+def _dedup_inc_on():
+    return str(os.environ.get("DEDUP_INC_CACHE_V1", "1")).strip().lower() not in (
+        "0", "false", "off", "no")
+
+
+def _dedup_memo():
+    global _DEDUP_MEMO
+    if not _dedup_inc_on():
+        return None
+    if _DEDUP_MEMO is not None:
+        return _DEDUP_MEMO
+    try:
+        from zr_modules import scan_memo as _sm
+    except Exception:
+        return None
+    try:
+        if not _sm.enabled():
+            return None
+        _cap = int(os.environ.get("DEDUP_INC_CACHE_CAP", "4000") or 4000)
+        _DEDUP_MEMO = _sm._Memo(_DEDUP_MEMO_PATH, _DEDUP_MEMO_SCHEMA, _cap, True)
+        return _DEDUP_MEMO
+    except Exception:
+        return None
+
+
+def _dedup_memo_save(memo=None):
+    try:
+        memo = _dedup_memo() if memo is None else memo
+        if memo is not None:
+            memo.save()
+    except Exception:
+        pass
+
+
+def _ticket_meta_cached(p, memo=None):
+    """티켓 문서의 (_meta 결과, 제목 토큰 set) 을 증분 캐시로 돌려준다."""
+    memo = _dedup_memo() if memo is None else memo
+    sig = None
+    if memo is not None:
+        try:
+            sig = memo.file_sig(p)
+        except Exception:
+            sig = None
+        if sig is not None:
+            v = memo.get(_DEDUP_TK_KIND + str(p), sig)
+            if isinstance(v, dict) and isinstance(v.get("m"), dict):
+                return v["m"], set(v.get("k") or [])
+    txt = p.read_text(encoding="utf-8", errors="ignore")
+    m = _meta(txt)
+    toks = _tokens(m.get("title") or p.stem)
+    if memo is not None and sig is not None:
+        try:
+            memo.put(_DEDUP_TK_KIND + str(p), sig, {"m": m, "k": sorted(toks)})
+        except Exception:
+            pass
+    return m, toks
 
 # 261227-P0-SAFE-ARCHIVE-NO-UNLINK: 보관 이동은 move-only(rename) + MANIFEST.jsonl 기록 고정(삭제 0).
 #   - 롤백 스위치 SAFE_ARCHIVE_NO_UNLINK_V1=0 은 안전정지(자동 아카이브/병합 중단, 무음 삭제 경로 복귀 금지).
@@ -107,7 +326,7 @@ def _save_cd(d: dict):
     COOLDOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
     now = time.time()
     clean = {k: v for k, v in d.items() if now - float(v) < 86400}
-    COOLDOWN_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(COOLDOWN_PATH, json.dumps(clean, ensure_ascii=False, indent=2))
 
 
 def gate_or_append(title: str, files: str = "", body_line: str = "", cluster_key: str = "", cooldown_sec: int = 86400) -> dict:
@@ -124,37 +343,115 @@ def gate_or_append(title: str, files: str = "", body_line: str = "", cluster_key
 
     new_files = _norm_files(files)
     new_toks = _tokens(title)
-    for d in (INPROG_DIR, WAIT_DIR, PROP_DIR):
-        if not d.is_dir():
-            continue
-        for p in d.rglob("*.md"):
-            txt = p.read_text(encoding="utf-8", errors="ignore")
-            m = _meta(txt)
+    _dsnap = _dedup_snap_on()
+    _memo = _dedup_memo()
+    for p, _qrow in _i5_iter_tickets(Q_ROOT, ("진행중", "대기", "제안함")):
+            if _dsnap and _qrow is not None and str(_qrow.get("folder") or "") != "제안함":
+                # DEDUP_QDB_SNAP_V1: queue.db 메타 1순위 — 제목 토큰이 겹칠 수 있는 후보만 원문 1회 읽기.
+                _sup = _tokens(_qrow.get("title") or "") | _tokens(p.stem)
+                if len(new_toks & _sup) < 2:
+                    continue
+            m, etoks = _ticket_meta_cached(p, _memo)
             efiles = _norm_files(m.get("files") or m.get("target_file") or "")
-            etoks = _tokens(m.get("title") or p.stem)
             same_file = bool(new_files & efiles)
             inter = len(new_toks & etoks)
             union = len(new_toks | etoks) or 1
             if (same_file and inter >= 2 and inter / union >= 0.25) or (inter / union >= 0.45 and inter >= 3):
                 line = body_line.strip() or title
+                txt = p.read_text(encoding="utf-8", errors="ignore")
                 if line not in txt:
-                    p.write_text(txt.rstrip() + f"\n- [ ] ({now_str} 입구합체) {line}\n", encoding="utf-8")
+                    _atomic_write_text(p, txt.rstrip() + f"\n- [ ] ({now_str} 입구합체) {line}\n")
                 if cluster_key:
                     cd[cluster_key] = now_ts
                     _save_cd(cd)
+                _dedup_memo_save(_memo)
                 return {"merged": True, "reason": "appended_existing", "target": str(p)}
 
     if cluster_key:
         cd[cluster_key] = now_ts
         _save_cd(cd)
+    _dedup_memo_save(_memo)
     return {"merged": False, "reason": "allow_new", "target": ""}
 
 
-def find_clusters(target_dir: Path):
+def _find_clusters_snap(target_dir: Path):
+    """DEDUP_QDB_SNAP_V1: queue.db 메타 1회 스냅샷으로 유사 후보만 고르고 후보 원문만 1회 읽기.
+    메타가 없거나(INTAKE_5FIELDS_V1=0 등) 제목 토큰이 원문과 다르면 None → 옛 경로로 정확 재계산."""
+    folder = target_dir.name
+    if folder == "제안함":
+        return None  # 제안 문서는 queue.db 제목이 h1 기준이라 티켓 파서(_meta)와 달라 원문 유지
+    pairs = _i5_iter_tickets(target_dir.parent, (folder,), recursive=False)
+    if not pairs:
+        return []
+    if any(_qrow is None for _, _qrow in pairs):
+        return None
+    toks = [_tokens(((_qrow or {}).get("title") or "")) for _, _qrow in pairs]
+    cand = set()
+    n = len(pairs)
+    for i in range(n):
+        ti = toks[i]
+        if len(ti) < 3:
+            continue
+        for j in range(i + 1, n):
+            tj = toks[j]
+            if len(tj) < 3 or len(ti & tj) < 3:
+                continue
+            if len(ti & tj) / (len(ti | tj) or 1) >= 0.60:
+                cand.add(i)
+                cand.add(j)
     items = []
-    for p in sorted(target_dir.glob("*.md")):
-        txt = p.read_text(encoding="utf-8", errors="ignore")
-        m = _meta(txt)
+    _memo = _dedup_memo()
+    for i in sorted(cand):
+        p, _qrow = pairs[i]
+        m, _tk = _ticket_meta_cached(p, _memo)
+        tid = m.get("id") or p.stem.split("_", 1)[0]
+        title = m.get("title") or p.stem
+        if _tk != toks[i]:
+            return None  # queue.db 제목 토큰과 원문 제목 토큰이 다르면 스냅샷 신뢰 불가 → 옛 경로
+        try:
+            prio = int(re.sub(r"\D", "", m.get("priority") or m.get("prio") or "2") or "2")
+        except ValueError:
+            prio = 2
+        files = _norm_files(m.get("files") or m.get("target_file") or "")
+        items.append({"path": p, "id": tid, "title": title, "prio": prio, "files": files,
+                      "toks": _tk, "text": None, "meta": m})
+    used = set()
+    clusters = []
+    for i in range(len(items)):
+        if i in used:
+            continue
+        grp = [items[i]]
+        for j in range(i + 1, len(items)):
+            if j in used:
+                continue
+            a, b = items[i], items[j]
+            inter = len(a["toks"] & b["toks"])
+            union = len(a["toks"] | b["toks"]) or 1
+            jac = inter / union
+            if jac >= 0.60 and inter >= 3:
+                grp.append(b)
+                used.add(j)
+        if len(grp) >= 2:
+            used.add(i)
+            grp.sort(key=lambda x: (x["prio"], x["id"]))
+            clusters.append(grp)
+    return clusters
+
+
+def find_clusters(target_dir: Path):
+    if _dedup_snap_on():
+        try:
+            _fast = _find_clusters_snap(target_dir)
+            if _fast is not None:
+                return _fast
+        except Exception:
+            pass
+    items = []
+    _root_td = target_dir.parent
+    _folder_td = target_dir.name
+    _memo = _dedup_memo()
+    for p, _qrow in _i5_iter_tickets(_root_td, (_folder_td,), recursive=False):
+        m, toks = _ticket_meta_cached(p, _memo)
         tid = m.get("id") or p.stem.split("_", 1)[0]
         title = m.get("title") or p.stem
         try:
@@ -162,8 +459,7 @@ def find_clusters(target_dir: Path):
         except ValueError:
             prio = 2
         files = _norm_files(m.get("files") or m.get("target_file") or "")
-        toks = _tokens(title)
-        items.append({"path": p, "id": tid, "title": title, "prio": prio, "files": files, "toks": toks, "text": txt, "meta": m})
+        items.append({"path": p, "id": tid, "title": title, "prio": prio, "files": files, "toks": toks, "text": None, "meta": m})
 
     used = set()
     clusters = []
@@ -194,6 +490,15 @@ _done_cache = {}
 
 def _is_done(tid: str) -> bool:
     if tid not in _done_cache:
+        if _i5_on():
+            rows = _i5_db_rows(Q_ROOT)
+            if rows is not None:
+                tu = str(tid or "").strip().upper()
+                _done_cache[tid] = any(
+                    (r.get("id") or "").strip().upper() == tu
+                    and (r.get("folder") == "완료" or r.get("status") == "완료")
+                    for r in rows)
+                return _done_cache[tid]
         _done_cache[tid] = any(DONE_DIR.rglob(f"*{tid}*.md")) if DONE_DIR.is_dir() else False
     return _done_cache[tid]
 
@@ -265,7 +570,10 @@ def run_merge(folder_name: str, apply: bool) -> int:
                 add_lines.append(f"- [ ] `{d['id']}`: {d['title']}")
                 merged_cnt += 1
         if apply and add_lines:
-            rep["path"].write_text(rep["text"].rstrip() + f"\n\n## 자동 병합된 유사 티켓 ({now})\n" + "\n".join(add_lines) + "\n", encoding="utf-8")
+            _rep_txt = rep.get("text")
+            if _rep_txt is None:
+                _rep_txt = rep["path"].read_text(encoding="utf-8", errors="ignore")
+            _atomic_write_text(rep["path"], _rep_txt.rstrip() + f"\n\n## 자동 병합된 유사 티켓 ({now})\n" + "\n".join(add_lines) + "\n")
     if apply:
         print(f"[{folder_name}] MERGED_TO_DUPHOLD: {merged_cnt} BLOCKED: {blocked_cnt}")
     return merged_cnt
@@ -285,9 +593,19 @@ def _dep_id_list(raw):
 
 
 def _closed_ids(root=None):
-    """완료/·취소/·아카이브에 있는 티켓 id 집합."""
+    """완료/·취소/·아카이브에 있는 티켓 id 집합(261228 INTAKE_5FIELDS_V1: queue.db 정본 우선)."""
     root = Path(root or Q_ROOT)
     ids = set()
+    if _i5_on():
+        rows = _i5_db_rows(root)
+        if rows is not None:
+            for r in rows:
+                if (r.get("folder") in ("완료", "취소")
+                        or r.get("status") in ("완료", "취소")):
+                    _tid = str(r.get("id") or "").strip().upper()
+                    if _tid:
+                        ids.add(_tid)
+            return ids
     for sub in ("완료", "취소", "아카이브", "아카이브_통합됨", "_archive_261225_cleanup", "_archive_dup_261225", "_archive_stale_261225", "아카이브_보류정리", "완료_아카이브", "_아카이브"):
         d = root / sub
         if not d.is_dir():
@@ -313,9 +631,7 @@ def release_ready_depends_on(root=None, dry=False):
     done = _closed_ids(root)
     out = []
     wd = root / "대기"
-    if not wd.is_dir():
-        return out
-    for p in sorted(wd.glob("*.md")):
+    for p, _qrow in _i5_iter_tickets(root, ("대기",), recursive=False):
         if ".bak" in p.name or p.name.startswith("."):
             continue
         try:
@@ -344,7 +660,7 @@ def release_ready_depends_on(root=None, dry=False):
         gone = [d for d in deps if d not in remain]
         new_txt = new_txt.rstrip() + f"\n- {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')} ticket_dedup_merge: 선행 완료({', '.join(gone)}) → depends_on 자동 해제 + ready: true\n"
         try:
-            p.write_text(new_txt, encoding="utf-8")
+            _atomic_write_text(p, new_txt)
         except OSError:
             pass
     return out
@@ -354,32 +670,16 @@ def _reverse_dep_ids(root):
     """대기·진행중·보조·보류 티켓이 depends_on/waiting_for 로 가리키는 id 집합(압축 제외 판정)."""
     root = Path(root or Q_ROOT)
     refs = set()
-    for sub in ("대기", "보조", "보류", "제안함"):
-        d = root / sub
-        if not d.is_dir():
+    for p, _qrow in _i5_iter_tickets(root, ("대기", "보조", "보류", "제안함", "진행중")):
+        if ".bak" in p.name or p.name.startswith("."):
             continue
-        for p in d.glob("*.md"):
-            if ".bak" in p.name or p.name.startswith("."):
-                continue
-            try:
-                head = p.read_text(encoding="utf-8", errors="ignore")[:8000]
-            except OSError:
-                continue
-            for ln in head.splitlines()[:80]:
-                if ln.startswith(("depends_on:", "waiting_for:")):
-                    refs.update(x.upper() for x in _dep_id_list(ln))
-    pd = root / "진행중"
-    if pd.is_dir():
-        for p in pd.rglob("*.md"):
-            if ".bak" in p.name:
-                continue
-            try:
-                head = p.read_text(encoding="utf-8", errors="ignore")[:8000]
-            except OSError:
-                continue
-            for ln in head.splitlines()[:80]:
-                if ln.startswith(("depends_on:", "waiting_for:")):
-                    refs.update(x.upper() for x in _dep_id_list(ln))
+        try:
+            head = p.read_text(encoding="utf-8", errors="ignore")[:8000]
+        except OSError:
+            continue
+        for ln in head.splitlines()[:80]:
+            if ln.startswith(("depends_on:", "waiting_for:")):
+                refs.update(x.upper() for x in _dep_id_list(ln))
     return refs
 
 
@@ -407,11 +707,9 @@ def compress_old_p2(root=None, dry=False, days=7, limit=20):
     if not _aa_on():
         return out
     wd = root / "대기"
-    if not wd.is_dir():
-        return out
     rev = _reverse_dep_ids(root)
     cands = []
-    for p in sorted(wd.glob("*.md")):
+    for p, _qrow in _i5_iter_tickets(root, ("대기",), recursive=False):
         if ".bak" in p.name or p.name.startswith("."):
             continue
         try:
@@ -467,7 +765,7 @@ def compress_old_p2(root=None, dry=False, days=7, limit=20):
     lines += ["", "## 완료 기록 양식", "- 원인: ", "- 과정: ", "- 결과: ", "- 검증(방법·증거 자리): ", "- 교훈/실패 모양: ",
               "", "## 진행 기록", f"- {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')} ticket_dedup_merge: 7일 P2 소묶음 압축({len(cands)}건)", ""]
     try:
-        (wd / (bid + ".md")).write_text("\n".join(lines), encoding="utf-8")
+        _atomic_write_text(wd / (bid + ".md"), "\n".join(lines))
         for p, _tid, _t in cands:
             dst = adir / p.name
             if dst.exists():
@@ -577,9 +875,9 @@ def synthesize_verify_cmd(items, batch_id):
 
 def find_target_groups(target_dir):
     buckets = {}
-    if not target_dir.is_dir():
-        return []
-    for p in sorted(target_dir.glob("*.md")):
+    _root_td = target_dir.parent
+    _folder_td = target_dir.name
+    for p, _qrow in _i5_iter_tickets(_root_td, (_folder_td,), recursive=False):
         txt = p.read_text(encoding="utf-8", errors="ignore")
         m = _meta(txt)
         tf = (m.get("target_file") or "").strip()
@@ -654,7 +952,7 @@ def run_batch_merge(folder_name, apply):
             f"원본은 `_archive/merged/{batch_id}/` 에 무삭제 보관(merged_into 기록).\n\n"
             f"## 합친 항목\n{checklist}\n\n## 합성 verify_cmd\n`{vcmd}`\n"
         )
-        (tdir / f"{batch_id}.md").write_text(batch_txt, encoding="utf-8")
+        _atomic_write_text(tdir / f"{batch_id}.md", batch_txt)
         try:
             import queue_db as _qdb
             _qdb.sync()
@@ -721,3 +1019,5 @@ if __name__ == "__main__":
         print(f"ALL_MERGED: {tot}")
     else:
         run_merge(args.dir, args.apply)
+    _dedup_memo_save()
+

@@ -833,9 +833,17 @@ def file_in_scope(path, scope):
     if not p:
         return False
     base = p.rsplit("/", 1)[-1]
+    _bn_guard = os.environ.get("SCOPE_BASENAME_COLLISION_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
     for s in scope:
         s2 = str(s or "").replace("\\", "/").strip().strip("`'\"").lstrip("./")
         if not s2:
+            continue
+        if _bn_guard:  # 261228 #304: 경로형 scope는 전체 경로 suffix만, bare 파일명 scope만 basename 허용(=0 롤백)
+            if "/" in s2:
+                if p == s2 or p.endswith("/" + s2) or s2.endswith("/" + p):
+                    return True
+            elif base == s2 or p == s2:
+                return True
             continue
         if base == s2.rsplit("/", 1)[-1]:
             return True
@@ -849,8 +857,17 @@ def text_in_scope(text, scope):
     if not scope:
         return True
     t = str(text or "")
+    _bn_guard = os.environ.get("SCOPE_BASENAME_COLLISION_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
     for s in scope:
-        base = str(s or "").replace("\\", "/").strip().strip("`'\"").rstrip("/").rsplit("/", 1)[-1]
+        s2 = str(s or "").replace("\\", "/").strip().strip("`'\"").rstrip("/")
+        base = s2.rsplit("/", 1)[-1]
+        if _bn_guard and "/" in s2:  # 261228 #304: 경로형 scope는 경로 경계가 붙은 전체 경로 suffix만 매칭(basename 단독 금지)
+            _s2 = s2.lstrip("./")
+            _tt = t.replace("\\", "/")
+            _parts = _s2.split("/")
+            if any(re.search(r"(?<![\w.-])" + re.escape("/".join(_parts[_i:])) + r"(?![\w.-])", _tt) for _i in range(len(_parts) - 1)):
+                return True
+            continue
         if base and re.search(r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", t):
             return True
     return False
@@ -940,6 +957,13 @@ def rollout_lock_selftest():
         assert file_in_scope("shared/app-shell.js", ["app-shell.js"])
         assert text_in_scope("selector_missing:index.html:#app", ["index.html"])
         assert text_in_scope("selector_missing:index.html:#app", ["policy_gate.py"]) is False
+        _gb = os.environ.get("SCOPE_BASENAME_COLLISION_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+        assert file_in_scope("apps/runner.py", ["support/runner.py"]) is (not _gb)  # 261228 #304: 동일 basename 타 경로(가드 ON=False·롤백=True)
+        assert text_in_scope("DYN-001:apps/runner.py:1", ["support/runner.py"]) is (not _gb)
+        assert file_in_scope("scripts/support/runner.py", ["support/runner.py"])
+        assert text_in_scope("DYN-001:support/runner.py:1", ["support/runner.py"])
+        assert text_in_scope("DYN-001:runner.py:1", ["runner.py"])
+        assert text_in_scope("HUB_UNLEASED_EDIT:scripts/queue_board.py sha", ["/home/fred9303/.hermes/scripts/queue_board.py"])
     return True
 
 def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, home_dir=None, rules_path=None,
@@ -2426,9 +2450,25 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
                 out["warnings"].append("RTC-02:lookup_log_recent_none — core_kit.py --find \"<키워드>\" 먼저")
 
     # RTC-04 백업 & delete=0 (삭제 미보관 = HARD FAIL, 백업 미확인 = SOFT WARN)
+    # 261228 POLICY_RTC_RENAME_GUARD_V1: 임시 파일→정본 rename(스냅샷 시그니처 (mtime,size) 가 현재 활성 파일과 동일)을
+    #   '삭제 후 미보관'으로 오탐하던 것 차단. (예: combo_wave3_loops.waste_new2.py→combo_wave3_loops.py,
+    #   zr_hygiene.r83fix.py→zr_hygiene.py — 08:15·09:02 rename 이 각각 1h 허브 policy-gate rc=1 을 유발)
+    #   롤백: POLICY_RTC_RENAME_GUARD_V1=0 → 예전처럼 delete=0 위반으로 판정.
+    _rename_guard_v1 = os.environ.get("POLICY_RTC_RENAME_GUARD_V1", "1").strip() != "0"
+    _live_sig_to_rels = {}
+    if _rename_guard_v1:
+        for _r, _v in list(cur_scripts.items()) + list(cur_dash.items()):
+            _live_sig_to_rels.setdefault(tuple(_v), []).append(_r)
     del_viol = []
     for rel in gone_scripts + gone_dash:
         if _rtc_find_archived(pathlib.Path(rel).name, archive_dirs=archive_dirs) is None:
+            if _rename_guard_v1:
+                _prev_sig = prev_scripts.get(rel) or prev_dash.get(rel)
+                _cands = _live_sig_to_rels.get(tuple(_prev_sig)) if _prev_sig is not None else None
+                # 그 시그니처를 가진 현재 파일이 '그 파일 자신의 이전 시그니처'와 다르면(새 이름/변경) rename 인정.
+                #   바뀌지 않은 다른 파일과 시그니처가 우연히 같으면(크기·초 단위 mtime 충돌) rename 아님.
+                if _cands and any(tuple(prev_scripts.get(c) or prev_dash.get(c) or ()) != tuple(_prev_sig) for c in _cands):
+                    continue
             del_viol.append(rel)
     if _sc_act and del_viol:
         del_viol, _iso4 = split_by_scope(del_viol, lambda x: x, _sc)

@@ -4,6 +4,24 @@
 - 02_소화_텍스트/ (교과서 OCR·비PDF 변환·외부피드) 0토큰 대조
 - 03_실전_지식팩/daily_cards/00_신규글_교과서_합의충돌_요약.md 생성
 """
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import datetime, hashlib, html as html_lib, json, os, random, re, subprocess, sys, time, urllib.request  # 261224 GATEFIX: 누락 import sys / 261227 HOLD: hashlib·subprocess
 from pathlib import Path
 
@@ -32,7 +50,7 @@ CONFIG = {
     "youtube_channels": [],
     "tickers": ["SOXL", "SOXX", "QQQ", "SPY", "NVDA", "TSLA", "MU", "마이크론", "삼성전자", "하이닉스", "코스피", "코스닥", "커버드콜", "배당", "ETF", "RISE"],
 }
-(OUT / "sources_config.json").write_text(json.dumps(CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
+_atomic_write_text(OUT / "sources_config.json", json.dumps(CONFIG, ensure_ascii=False, indent=2))
 
 # 교과서 대조용 어휘 (0토큰 로컬 규칙)
 BULL_CUES = ["매수", "상승", "강세", "반등", "돌파", "기회", "우상향", "매집", "불장", "상승장", "오를", "저점 매수", "분할매수", "분할 매수"]
@@ -114,7 +132,7 @@ def index_nas_invest_archive() -> str:
     for sub, cnt, samples in indexed:
         tot += cnt
         lines.append(f"- **{sub}**: 텍스트/JSON {cnt}건 (예: {', '.join(samples[:3])})")
-    (OUT / "00_NAS_투자자료_인덱스.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(OUT / "00_NAS_투자자료_인덱스.md", "\n".join(lines) + "\n")
     return f"nas_idx={tot}"
 
 
@@ -383,9 +401,9 @@ def build_agreement_conflict_card():
 
     DAILY.mkdir(parents=True, exist_ok=True)
     card = DAILY / "00_신규글_교과서_합의충돌_요약.md"
-    card.write_text("\n".join(lines), encoding="utf-8")
+    _atomic_write_text(card, "\n".join(lines))
     # ~/.hermes/data 쪽에도 사본 (대시보드·알림에서 읽기 편하게)
-    (OUT / "00_신규글_교과서_합의충돌_요약.md").write_text("\n".join(lines), encoding="utf-8")
+    _atomic_write_text(OUT / "00_신규글_교과서_합의충돌_요약.md", "\n".join(lines))
     return f"card={card} scanned={scanned} kw={len(keywords)}"
 
 
@@ -450,7 +468,7 @@ def _naver_hold_write(d):
     try:
         NAVER_CAFE_HOLD_STATE.parent.mkdir(parents=True, exist_ok=True)
         tmp = NAVER_CAFE_HOLD_STATE.with_name(NAVER_CAFE_HOLD_STATE.name + ".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(tmp, json.dumps(d, ensure_ascii=False, indent=1))
         os.replace(tmp, NAVER_CAFE_HOLD_STATE)
     except Exception:
         pass
@@ -663,12 +681,12 @@ def _naver_public_fallback(targets, cur, st, cafe_got, got):
                     old = ap.read_text(encoding="utf-8") if ap.exists() else (f"# 네이버카페 {nick} ({cid})\n- 감지 키워드: 없음\n")
                     add = f"- [{subj[:60]}] {fn.name} · {','.join(hits) if hits else '-'}\n"
                     if fn.name not in old:
-                        ap.write_text(old + add, encoding="utf-8")
+                        _atomic_write_text(ap, old + add)
                 for tk in hits:
                     tp = OUT / "tickers" / (f"{re.sub(r'[^0-9A-Za-z가-힣_.-]', '_', tk)}.md")
                     told = tp.read_text(encoding="utf-8") if tp.exists() else (f"# 종목 누적 노트: {tk}\n")
                     if fn.name not in told:
-                        tp.write_text(told + (f"- [네이버 {cid}/{nick or '?'}] {subj[:60]} · {fn.name}\n"), encoding="utf-8")
+                        _atomic_write_text(tp, told + (f"- [네이버 {cid}/{nick or '?'}] {subj[:60]} · {fn.name}\n"))
                 seen.add(aid)
                 st["collected"].append({"cafe": cid, "id": aid, "nick": nick, "subject": subj[:60], "chars": real_chars, "mode": "public_fallback"})
                 got += 1
@@ -680,19 +698,70 @@ def _naver_public_fallback(targets, cur, st, cafe_got, got):
         cur[cid] = c
     return got
 
+# ===================== NAVER_PUBLIC_FIRST_V1 (261228 NAVER-KAKAO-SESSION-SLIM-SLOT4) =====================
+# 공개 글 수집은 로그인 쿠키 없이도 공식 공개 API(openArticle 목록)를 먼저 시도한다.
+#   - 쿠키(NID_AUT·NID_SES)가 없으면 회원 전용 Playwright 수집은 건너뛴다(헛돌기 0).
+#   - 공개 0건 + 쿠키 없음/로그인 실패 → 기존 보류(NAVER_CAFE_HOLD_V1)로 조용히 전환.
+#   - 보류 중에도 쿠키 지문이 그대로면 공개 글만 얕게 다시 시도한다(보류 안내 재발송 0).
+#   - 롤백(1초): NAVER_PUBLIC_FIRST_V1=0 → 예전(Playwright 먼저 → 0건이면 공개 폴백) 그대로.
+def _naver_public_first_on():
+    return os.environ.get("NAVER_PUBLIC_FIRST_V1", "1").strip() != "0"
+
+
+def _naver_cookie_ready():
+    """secrets/naver_cookies.json 에 NID_AUT·NID_SES 가 비어있지 않게 있는지(값은 읽지 않음)."""
+    try:
+        ck = json.loads(NAVER_COOKIE_FILE.read_text(encoding="utf-8"))
+        if isinstance(ck, dict):
+            return bool(ck.get("NID_AUT")) and bool(ck.get("NID_SES"))
+    except Exception:
+        pass
+    return False
+
+
+def _naver_public_only_pass(why_held=None):
+    """보류 중 공개 글만 수집(비로그인). 보류 안내는 다시 보내지 않는다."""
+    targets = _naver_targets()
+    if not targets:
+        return why_held or "대상 카페 없음"
+    if not _naver_load_ok():
+        return "load>=%.1f — 이번 회차 건너뜀" % NAVER_LOAD_LIMIT
+    try:
+        cur = json.loads(NAVER_CURSOR.read_text(encoding="utf-8"))
+    except Exception:
+        cur = {}
+    st = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), "collected": [], "attempts": [], "errors": []}
+    cafe_got = {cid: 0 for cid in targets}
+    try:
+        got = _naver_public_fallback(targets, cur, st, cafe_got, 0)
+    except Exception as e:
+        got = 0
+        st["errors"].append("public_first: %r" % e)
+    if got > 0:
+        try:
+            _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
+            _atomic_write_text(NAVER_STATE, json.dumps(st, ensure_ascii=False, indent=1))
+        except Exception:
+            pass
+    hold = _naver_hold_read() if _naver_cafe_hold_v1() else {}
+    _naver_hold_heartbeat_quiet(hold.get("since"))
+    if got > 0:
+        return "naver_crawl=공개 %d건 (보류 중 — 쿠키 갱신 대기, since %s)" % (got, hold.get("since"))
+    return why_held or "naver_crawl=보류 (네이버 쿠키 만료 — 갱신 대기)"
+
+
 def naver_crawl_collect():
     """Playwright persistent context 로 카페 글 수집. 실패 시 5-Why 1줄 기록."""
     if not NAVER_CRAWL_V1:
         return "NAVER_CRAWL_V1=0 (OFF)"
+    _pf = _naver_public_first_on()
     _hold_msg = _naver_hold_gate()
     if _hold_msg:
+        if _pf:
+            return _naver_public_only_pass(_hold_msg)
         return _hold_msg
     if not _naver_load_ok():
         return "load>=%.1f — 이번 회차 건너뜀" % NAVER_LOAD_LIMIT
-    try:
-        from playwright.sync_api import sync_playwright
-    except Exception as e:
-        return "playwright 없음: %r" % e
 
     targets = _naver_targets()
     if not targets:
@@ -707,6 +776,28 @@ def naver_crawl_collect():
     pending_cids = list(targets.keys())
     cafe_got = {cid: 0 for cid in targets}
     cafe_errs = {cid: [] for cid in targets}
+
+    # 261228 NAVER_PUBLIC_FIRST_V1: 공개 글은 로그인 전에 공식 공개 API로 먼저 시도한다.
+    if _pf:
+        try:
+            got = _naver_public_fallback(targets, cur, st, cafe_got, got)
+        except Exception as e:
+            st["errors"].append("public_first: %r" % e)
+        if not _naver_cookie_ready():
+            # 쿠키 없음 → 회원 전용(Playwright) 수집은 건너뛴다. 공개 0건이면 아래에서 보류 진입.
+            st["login_fail_profiles"] = list(NAVER_PROFILES)
+            st["errors"].append("쿠키 없음: 회원 전용 수집 스킵(공개 우선 분기)")
+            pending_cids = []
+
+    if pending_cids and got < NAVER_MAX_PER_RUN:
+        # 261228: 공개 우선 분기에서 회원 전용 수집을 건너뛰면 playwright import 도 하지 않는다.
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception as e:
+            if not _pf:
+                return "playwright 없음: %r" % e
+            st["errors"].append("playwright 없음: %r" % e)
+            pending_cids = []
 
     for prof in NAVER_PROFILES:
         if not pending_cids or got >= NAVER_MAX_PER_RUN:
@@ -828,13 +919,13 @@ def naver_crawl_collect():
                                     old = old[:m_kw.start()] + m_kw.group(1) + ", ".join(merged) + old[m_kw.end():]
                             add = "- [%s] %s · %s\n" % (subj[:60], fn.name, ",".join(hits) if hits else "-")
                             if fn.name not in old:
-                                ap.write_text(old + add, encoding="utf-8")
+                                _atomic_write_text(ap, old + add)
                         # 2단: 종목 누적 노트
                         for tk in hits:
                             tp = OUT / "tickers" / ("%s.md" % re.sub(r"[^0-9A-Za-z가-힣_.-]", "_", tk))
                             told = tp.read_text(encoding="utf-8") if tp.exists() else ("# 종목 누적 노트: %s\n" % tk)
                             if fn.name not in told:
-                                tp.write_text(told + ("- [네이버 %s/%s] %s · %s\n" % (cid, nick or "?", subj[:60], fn.name)), encoding="utf-8")
+                                _atomic_write_text(tp, told + ("- [네이버 %s/%s] %s · %s\n" % (cid, nick or "?", subj[:60], fn.name)))
                         seen.add(aid)
                         st["collected"].append({"cafe": cid, "id": aid, "nick": nick, "subject": subj[:60], "chars": real_chars})
                         got += 1
@@ -872,19 +963,19 @@ def naver_crawl_collect():
                 ctx.close(); pw.stop()
             except Exception:
                 pass
-    if got == 0:
+    if got == 0 and not _pf:
         got = _naver_public_fallback(targets, cur, st, cafe_got, got)
     if _naver_cafe_hold_v1() and got == 0 and st.get("login_fail_profiles"):
         # 로그인 만료 + 공개 폴백까지 0건 → 보류 진입(공개 폴백이 수집하면 보류 안 함)
         try:
-            NAVER_CURSOR.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
-            NAVER_STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+            _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
+            _atomic_write_text(NAVER_STATE, json.dumps(st, ensure_ascii=False, indent=1))
         except Exception:
             pass
         return _naver_hold_enter(st)
     try:
-        NAVER_CURSOR.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
-        NAVER_STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
+        _atomic_write_text(NAVER_STATE, json.dumps(st, ensure_ascii=False, indent=1))
     except Exception:
         pass
     # 둘 다 실패한 카페 또는 전체 0건 실패 시 5-Why 1줄 기록 + 401 반복 카페 6시간 쿨다운
@@ -909,7 +1000,7 @@ def naver_crawl_collect():
             pass
     if failed_cids:
         try:
-            NAVER_CURSOR.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
         except Exception:
             pass
     if (got == 0 and st["errors"]) or failed_cids:
@@ -960,7 +1051,7 @@ def run():
             pass
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="replace")
-        (OUT / "raw" / f"threads_{handle}.html").write_text(html[:120000], encoding="utf-8")
+        _atomic_write_text(OUT / "raw" / f"threads_{handle}.html", html[:120000])
         m = re.search(r'<meta[^>]+(?:property|name)="og:description"[^>]+content="([^"]*)"', html)
         desc = html_lib.unescape(m.group(1))[:200] if m else ""
         return desc, "urllib"
@@ -977,9 +1068,9 @@ def run():
                 f"- 출처: {url}\n\n"
                 f"## 최근 글 본문\n{body}\n"
             )
-            (OUT / "authors" / f"threads_{h}.md").write_text(md_txt, encoding="utf-8")
+            _atomic_write_text(OUT / "authors" / f"threads_{h}.md", md_txt)
             if EXT_FEEDS.is_dir():
-                (EXT_FEEDS / f"threads_{h}_latest.md").write_text(md_txt, encoding="utf-8")
+                _atomic_write_text(EXT_FEEDS / f"threads_{h}_latest.md", md_txt)
             collected.append((h, len(body), hits))
         except Exception as e:
             collected.append((h, 0, [str(e)[:30]]))
@@ -1004,8 +1095,70 @@ def run():
     print("SOCIAL_OK:", collected, nas_res, card_res, naver_res)
 
 
+def selftest():
+    """261228 구조개선-44: 공개 우선/보류(세션 만료) 로직 회귀 검사. 부작용 없음(임시 파일만)."""
+    import tempfile as _tf
+    # 1) 롤백 스위치 2종: 기본 켜짐, "0" 이면 꺼짐
+    assert _naver_cafe_hold_v1() is True
+    assert _naver_public_first_on() is True
+    _old_h = os.environ.get("NAVER_CAFE_HOLD_V1")
+    _old_p = os.environ.get("NAVER_PUBLIC_FIRST_V1")
+    os.environ["NAVER_CAFE_HOLD_V1"] = "0"
+    os.environ["NAVER_PUBLIC_FIRST_V1"] = "0"
+    try:
+        assert _naver_cafe_hold_v1() is False
+        assert _naver_public_first_on() is False
+    finally:
+        for _k, _v in (("NAVER_CAFE_HOLD_V1", _old_h), ("NAVER_PUBLIC_FIRST_V1", _old_p)):
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+    # 2) 쿠키 지문 비교: 같은 지문만 True (mtime/sha 변경 감지)
+    _fp = {"exists": True, "mtime": 1700000000, "size": 120, "sha256_12": "abc123def456"}
+    assert _naver_fp_equal(_fp, dict(_fp)) is True
+    assert _naver_fp_equal(_fp, dict(_fp, mtime=1700000001)) is False
+    assert _naver_fp_equal(_fp, dict(_fp, sha256_12="000000000000")) is False
+    assert _naver_fp_equal(_fp, None) is False
+    # 3) 보류 상태 읽기/쓰기 왕복 (임시 경로로 바꿔 실제 상태 파일은 안 건드림)
+    _st_old, _ck_old = NAVER_CAFE_HOLD_STATE, NAVER_COOKIE_FILE
+    _td = _tf.mkdtemp(prefix="zsc_selftest_")
+    try:
+        globals()["NAVER_CAFE_HOLD_STATE"] = Path(_td) / "hold.json"
+        _d = {"held": True, "since": "2026-12-28T00:00:00+09:00", "fingerprint": _fp}
+        _naver_hold_write(_d)
+        assert _naver_hold_read() == _d
+        # 4) 쿠키 준비 판정: NID_AUT·NID_SES 둘 다 있어야 True
+        _ck = Path(_td) / "cookies.json"
+        globals()["NAVER_COOKIE_FILE"] = _ck
+        _ck.write_text(json.dumps({"NID_AUT": "", "NID_SES": ""}), encoding="utf-8")
+        assert _naver_cookie_ready() is False
+        _ck.write_text(json.dumps({"NID_AUT": "x", "NID_SES": "y"}), encoding="utf-8")
+        assert _naver_cookie_ready() is True
+        assert _naver_cookie_fp().get("exists") is True
+    finally:
+        globals()["NAVER_CAFE_HOLD_STATE"] = _st_old
+        globals()["NAVER_COOKIE_FILE"] = _ck_old
+        for _f in os.listdir(_td):
+            try:
+                os.remove(os.path.join(_td, _f))
+            except Exception:
+                pass
+        try:
+            os.rmdir(_td)
+        except Exception:
+            pass
+    # 5) 본문 정리: 제로폭 문자 제거
+    assert "\u200b" not in _clean_naver_body("가\u200b나\ufeff다")
+    print("SELFTEST OK")
+    return 0
+
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        raise SystemExit(selftest())
     import atexit as _zr_atexit, sys as _zr_sys
+
     if "/home/fred9303/.hermes/scripts" not in _zr_sys.path:
         _zr_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
     from zr_modules.zr_core import record_collector_run as _record_collector_run

@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -66,22 +68,73 @@ _WV_JSON_CACHE = {}
 _WV_EVENTS_CACHE = {"sig": None, "map": None}
 _WV_WAKE_CACHE = {}
 
+# 261228 VERDICT-BATCH-CACHE: judge() 를 일꾼 수만큼 도는 한 실행(auto_assign hard gate·all_verdicts·
+#   감독관 순찰)에서 일꾼마다 같은 worker_status/*.json·limit_locks.json·wake_fail.log·queue.db 를
+#   되읽던 것을 한 실행 스냅샷으로 묶는다. 판정 정확도는 서명(mtime_ns,size) 검사로 지킨다 —
+#   창(기본 2초) 안이라도 파일 서명이 바뀌면 바로 다시 읽는다(다른 프로세스가 썼어도 놓치지 않는다).
+#   이 파일이 스스로 상태를 쓰면(지시 저장·한도 잠금/해제) 그 경로를 즉시 버린다(_wv_batch_forget).
+#   롤백(1초): WORKER_VERDICT_BATCH_CACHE_V1=0 → 연결 재사용·창 캐시 없이 예전처럼 매번 읽고 연다.
+#   창 조정: WORKER_VERDICT_BATCH_WINDOW(초, 기본 2.0, 0 이면 서명 검사만).
+_WV_BATCH_ON = os.getenv("WORKER_VERDICT_BATCH_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+try:
+    _WV_BATCH_WINDOW = float(os.getenv("WORKER_VERDICT_BATCH_WINDOW", "2.0") or 2.0)
+except ValueError:
+    _WV_BATCH_WINDOW = 2.0
+_WV_BATCH = {}          # str(path) -> (monotonic 시각, 서명 또는 None, 객체 또는 None)
+_WV_WAKE_LOG = {"ts": None, "lines": None}
+
+
+def _wv_batch_forget(path):
+    """이 경로를 방금 이 프로세스가 썼다 — 창 캐시·서명 캐시에서 버려 다음 읽기가 새 값을 본다."""
+    try:
+        ck = str(path)
+        _WV_BATCH.pop(ck, None)
+        _WV_JSON_CACHE.pop(ck, None)
+    except Exception:
+        pass
+
 
 def _wv_json_file(path):
-    """(mtime_ns,size)가 같으면 파싱 결과를 재사용. 없으면 None."""
+    """(mtime_ns,size)가 같으면 파싱 결과를 재사용. 없으면 None.
+    VERDICT-BATCH-CACHE ON: 창 안에서는 stat 1번으로 재사용 여부를 정해 열기·파싱을 건너뛰고,
+    서명이 달라졌으면(내부든 다른 프로세스든) 즉시 다시 읽는다 — 판정 값은 예전과 동일하게 신선하다."""
+    ck = str(path)
+    if _WV_BATCH_ON:
+        hit = _WV_BATCH.get(ck)
+        if hit is not None and (time.monotonic() - hit[0]) < _WV_BATCH_WINDOW:
+            if hit[1] is None:
+                # 지난번엔 파일이 없었다 — 아직 없는지 stat 으로만 확인(열기 없음)
+                try:
+                    path.stat()
+                except OSError:
+                    return None
+            else:
+                try:
+                    st = path.stat()
+                    if (st.st_mtime_ns, st.st_size) == hit[1]:
+                        return hit[2]
+                except OSError:
+                    pass
+        elif hit is not None:
+            _WV_BATCH.pop(ck, None)
     try:
         st = path.stat()
         sig = (st.st_mtime_ns, st.st_size)
-        ck = str(path)
         hit = _WV_JSON_CACHE.get(ck)
         if hit is not None and hit[0] == sig:
+            if _WV_BATCH_ON:
+                _WV_BATCH[ck] = (time.monotonic(), sig, hit[1])
             return hit[1]
         obj = json.loads(path.read_text(encoding="utf-8"))
         if len(_WV_JSON_CACHE) > 64:
             _WV_JSON_CACHE.clear()
         _WV_JSON_CACHE[ck] = (sig, obj)
+        if _WV_BATCH_ON:
+            _WV_BATCH[ck] = (time.monotonic(), sig, obj)
         return obj
     except Exception:
+        if _WV_BATCH_ON:
+            _WV_BATCH[ck] = (time.monotonic(), None, None)
         return None
 
 
@@ -250,7 +303,10 @@ def _limit_locks_write_json(path, data):
 
 def _load_locks() -> dict:
     try:
-        d = json.loads(_locks_path().read_text(encoding="utf-8"))
+        if _WV_BATCH_ON:
+            d = _wv_json_file(_locks_path())      # 실행 창 안에서는 파일당 1회 읽기
+        else:
+            d = json.loads(_locks_path().read_text(encoding="utf-8"))
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
@@ -262,6 +318,7 @@ def _save_locks(d: dict) -> None:
         _limit_locks_write_json(_locks_path(), d)
     except Exception:
         pass
+    _wv_batch_forget(_locks_path())
 
 
 def _lock_record(worker: str, until_ts: int, why: str = "", strikes: int = 0) -> None:
@@ -416,6 +473,7 @@ def clear_limit_lock(worker: str, reason: str = "프로브 통과", ref: datetim
     tmp = (STATUS_DIR / (worker + ".json")).with_suffix(".tmp")
     tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, STATUS_DIR / (worker + ".json"))
+    _wv_batch_forget(STATUS_DIR / (worker + ".json"))
     wake_res = _wake_chonggwal(worker, reason) if wake else {}
     return {"cleared": True, "worker": worker, "cleared_at": rec["limit_cleared_at"], "wake": wake_res}
 
@@ -534,6 +592,7 @@ def note_limit_hit(worker: str, evidence: str = "", ref: datetime | None = None,
     STATUS_DIR.mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, STATUS_DIR / (worker + ".json"))
+    _wv_batch_forget(STATUS_DIR / (worker + ".json"))
     until_txt = until.strftime("%Y-%m-%d %H:%M")
     nl = _limit_notify(worker, until_txt, evidence) if notify else {}
     return {"locked": True, "strikes": strikes, "until": until_txt, "until_ts": int(until.timestamp()),
@@ -616,6 +675,7 @@ def save_directives(d: dict) -> None:
     tmp = DIRECTIVES.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, DIRECTIVES)
+    _wv_batch_forget(DIRECTIVES)
 
 
 def set_directive(worker: str, kind: str, reset_at: str | None = None, note: str = "",
@@ -736,6 +796,58 @@ def charge_last(worker: str, ref: datetime | None = None) -> datetime | None:
 _TID = re.compile(r"(AP\d+|2612\d{2}-[A-Za-z]*\d+)")  # SL06·MH01 같은 번호도 든 티켓으로 본다
 
 
+# ---------- 261228 VERDICT-BATCH-CACHE: queue.db 읽기 연결 재사용 ----------
+# 예전에는 held_ticket()·judge() 임대 확인마다 연결을 열고 닫아, 일꾼 31명 판정에 queue.db open 이
+# 60여 번(실행 전체로는 41~62번) 났다. 읽기 전용 연결 하나를 스레드별로 재사용한다.
+# 롤백(1초): WORKER_VERDICT_BATCH_CACHE_V1=0 → 매번 새로 열고 닫는다(예전과 동일).
+_WV_QDB_TL = threading.local()
+
+
+def _wv_qdb_close():
+    c = getattr(_WV_QDB_TL, "conn", None)
+    if c is not None:
+        try:
+            c.close()
+        except Exception:
+            pass
+    _WV_QDB_TL.conn = None
+    _WV_QDB_TL.key = None
+
+
+def _wv_qdb_conn():
+    """queue.db 읽기 전용 연결. 못 열면 None(예외 없이 보수적 폴터 경로로)."""
+    try:
+        import sqlite3 as _sq
+        _db = STATE_DIR / "queue.db"
+        if not _db.exists():
+            return None
+        if not _WV_BATCH_ON:
+            return _sq.connect(f"file:{_db}?mode=ro", uri=True, timeout=2)
+        _st = os.stat(_db)
+        _key = (str(_db), _st.st_dev, _st.st_ino)
+        if getattr(_WV_QDB_TL, "conn", None) is not None and getattr(_WV_QDB_TL, "key", None) == _key:
+            return _WV_QDB_TL.conn
+        _wv_qdb_close()
+        _c = _sq.connect(f"file:{_db}?mode=ro", uri=True, timeout=2)
+        _WV_QDB_TL.conn = _c
+        _WV_QDB_TL.key = _key
+        return _c
+    except Exception:
+        return None
+
+
+def _wv_qdb_row(sql, params):
+    """queue.db 읽기 1행. 오류·없음은 None(예전의 except pass 와 같은 뜻)."""
+    _c = _wv_qdb_conn()
+    if _c is None:
+        return None
+    try:
+        return _c.execute(sql, params).fetchone()
+    except Exception:
+        _wv_qdb_close()
+        return None
+
+
 def held_ticket(worker: str) -> str | None:
     # 261228 muse_4: 폴더+파일명 정규식만으로는 진행중 루트 티켓과
     # REVIVE-GROWTH/IDEA-5/STUDY-STAGE2 같은 ID를 놓쳐, 티켓을 든 일꾼이
@@ -743,22 +855,12 @@ def held_ticket(worker: str) -> str | None:
     # 장부 정본(queue.db claimed_by)을 먼저 보고, 폴더는 보조로만 쓴다.
     # 롤백: HELD_TICKET_DB_V1=0 이면 옛 폴더 방식.
     if os.getenv("HELD_TICKET_DB_V1", "1").strip() != "0":
-        try:
-            import sqlite3 as _sq
-            _db = STATE_DIR / "queue.db"
-            if _db.exists():
-                _c = _sq.connect(f"file:{_db}?mode=ro", uri=True, timeout=2)
-                try:
-                    _r = _c.execute(
-                        "select id from tickets where status=? and claimed_by=? "
-                        "order by updated_at desc limit 1",
-                        ("진행중", worker)).fetchone()
-                finally:
-                    _c.close()
-                if _r and _r[0]:
-                    return str(_r[0])
-        except Exception:
-            pass
+        _r = _wv_qdb_row(
+            "select id from tickets where status=? and claimed_by=? "
+            "order by updated_at desc limit 1",
+            ("진행중", worker))
+        if _r and _r[0]:
+            return str(_r[0])
     try:
         qdir = QUEUE_ROOT / "진행중" / worker
         if not qdir.is_dir():
@@ -992,6 +1094,19 @@ def wake_idle_apply(worker, state, why, ticket, limit_locked_now=False):
     return state, why
 
 
+def _wv_wake_log_lines(p):
+    """wake_fail.log 끝 200줄 — VERDICT-BATCH-CACHE 가 켜져 있으면 실행 창 안에서 1회만 읽는다."""
+    if not _WV_BATCH_ON:
+        return p.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+    _t = _WV_WAKE_LOG.get("ts")
+    if _t is not None and (time.monotonic() - _t) < _WV_BATCH_WINDOW and _WV_WAKE_LOG.get("lines") is not None:
+        return _WV_WAKE_LOG["lines"]
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+    _WV_WAKE_LOG["ts"] = time.monotonic()
+    _WV_WAKE_LOG["lines"] = lines
+    return lines
+
+
 def wake_fail_recent(worker, ref=None, ttl_min=30):
     """261220-WAKE2: ~/.hermes/state/wake_fail.log 의 최근 깨우기 실패 1건."""
     try:
@@ -1011,7 +1126,7 @@ def wake_fail_recent(worker, ref=None, ttl_min=30):
             except OSError:
                 return None
         if _sig is None or _WV_WAKE_CACHE.get(worker, (None,))[0] != _sig:
-            for line in p.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]:
+            for line in _wv_wake_log_lines(p):
                 parts = line.split("\t")
                 if len(parts) >= 3 and parts[1] == worker:
                     last = parts
@@ -1142,22 +1257,11 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
     # 분기가 든 티켓을 무시해 idle/assignable로 만들던 것을 막는다.
     # 임대(lease_until)가 미래면 일하는 중, 지났으면 기록 없음 의심(회수 후보).
     if ticket and state == "idle" and os.getenv("HELD_TICKET_DB_V1", "1").strip() != "0":
-        _lease = None
-        try:
-            import sqlite3 as _sq
-            _db = STATE_DIR / "queue.db"
-            if _db.exists():
-                _c = _sq.connect(f"file:{_db}?mode=ro", uri=True, timeout=2)
-                try:
-                    _r = _c.execute(
-                        "select lease_until from tickets where status=? and claimed_by=? "
-                        "order by updated_at desc limit 1",
-                        ("진행중", worker)).fetchone()
-                finally:
-                    _c.close()
-                _lease = parse_ts(_r[0]) if _r else None
-        except Exception:
-            _lease = None
+        _r = _wv_qdb_row(
+            "select lease_until from tickets where status=? and claimed_by=? "
+            "order by updated_at desc limit 1",
+            ("진행중", worker))
+        _lease = parse_ts(_r[0]) if _r else None
         if _lease is not None and _lease > ref:
             state, why = "working", (why + f" · 티켓 {ticket} 보유·임대 {_fmt(_lease)}까지 → 일하는 중")
         else:

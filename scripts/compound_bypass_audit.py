@@ -2,6 +2,7 @@
 """compound_bypass_audit.py — 0토큰 코어 우회 + 대시보드 고립·정체 전수 감지기 + 래칫 (261227)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -53,13 +54,51 @@ RULES = {
             r"|/uapi/(?:domestic|overseas)-stock/order|order-cash|/uapi/domestic-futureoption/order"
             r"|api\.upbit\.com[^\n]{0,60}/orders"
             r"|/v2/orders|alpaca[^\n]{0,60}/orders"
-            r"|create_order\(|create_market_order\(|create_limit_order\(|create_stop_order\("
-            r"|place_order\(|submit_order\(|cancel_order\(|modify_order\("
+            # 261228 SLOT3: 함수이름 호출은 식별자 경계를 본다 — `def test_cancel_order(self)` 같은
+            #   unittest 메서드(test_ 접두)까지 주문 API 호출로 오탐하던 것을 막는다(실측: codepack_modules/
+            #   keyring_contracts_v1/DEPENDENCY_CONTRACT_V1/test_contract.py). broker.create_order( 처럼
+            #   점(.) 뒤 메서드 호출은 종전대로 잡는다. 롤백(1초): COMPOUND_BYPASS_ORDER_RX_V1=0 → 예전 정규식.
+            + (r"|(?<![A-Za-z0-9_])(?:create_order|create_market_order|create_limit_order|create_stop_order"
+               r"|place_order|submit_order|cancel_order|modify_order)\("
+               if os.getenv("COMPOUND_BYPASS_ORDER_RX_V1", "1").strip() != "0" else
+               r"|create_order\(|create_market_order\(|create_limit_order\(|create_stop_order\("
+               r"|place_order\(|submit_order\(|cancel_order\(|modify_order\(")
         ),
         # app_builder.py 는 금지 함수 이름을 검사하는 가드 자신(문자열 "place_order(1)")이라 허용.
         "allow": {"compound_bypass_audit.py", "app_builder.py"},
     },
 }
+
+
+def _dash_extra_referrers() -> list:
+    """261228 정적경계 매니페스트 오탐 수리: 대시보드 JSON 을 실제로 읽는 443 브리지(pickle_bridge.py)와
+    dashboard/server.py 도 참조 원문으로 본다(static_boundary_manifest.json 이 orphan 으로 잡히던 것).
+    롤백(1초): COMPOUND_BYPASS_MANIFEST_REF_V1=0 → 예전처럼 html/js/routes/work_core 만 본다."""
+    if os.getenv("COMPOUND_BYPASS_MANIFEST_REF_V1", "1").strip() == "0":
+        return []
+    out = []
+    for _p in (DASH / "server.py", HOME / "pickle_bridge.py"):
+        try:
+            if _p.is_file():
+                out.append(_p)
+        except Exception:
+            pass
+    return out
+
+
+def _pkg_rel_ok() -> bool:
+    """261228 top_level_relative_import 오탐 수리: __init__.py 가 있는 패키지 폴더의 모듈은
+    `from .x import y` 가 정상 문법이다(패키지로 import 되는 모듈 — build_hub_board.py 의 hub_board_modules 등).
+    스크립트를 __main__ 으로 실행할 때만 깨지는 top-level 상대 import 만 위반으로 잡는다.
+    롤백(1초): COMPOUND_BYPASS_PKG_REL_V1=0 → 예전처럼 패키지 모듈도 위반으로 센다."""
+    return os.getenv("COMPOUND_BYPASS_PKG_REL_V1", "1").strip() != "0"
+
+
+def _is_pkg_module(p: pathlib.Path) -> bool:
+    try:
+        return (p.parent / "__init__.py").is_file()
+    except Exception:
+        return False
 
 
 def _scan_dashboard() -> dict:
@@ -70,7 +109,7 @@ def _scan_dashboard() -> dict:
     htmls = sorted(DASH.glob("*.html"))
     html_js = "\n".join(
         p.read_text(encoding="utf-8", errors="ignore")
-        for p in htmls + list(DASH.glob("*.js")) + list((DASH / "static/shared").glob("*.js")) + list((DASH / "routes").glob("*.py")) + ([ROOT / "work_core.py"] if (ROOT / "work_core.py").is_file() else [])
+        for p in htmls + list(DASH.glob("*.js")) + list((DASH / "static/shared").glob("*.js")) + list((DASH / "routes").glob("*.py")) + ([ROOT / "work_core.py"] if (ROOT / "work_core.py").is_file() else []) + _dash_extra_referrers()
     )
     home_blob = ""
     for hn in ("home3.html", "index.html", "collab.html"):
@@ -88,30 +127,82 @@ def _scan_dashboard() -> dict:
     }
 
 
+# 261228 구조개선-19: codepack_modules/ 는 REVIEW_ONLY 보관소(자동 적용·import 0, README_적용메모_261228.md)라
+#   라이브 스크립트 L9 감지 스코프에서 분리한다 — 보관된 계약·테스트의 주문 API 패턴(test_cancel_order 등) 오탐 방지.
+#   롤백(1초): COMPOUND_BYPASS_CODEPACK_ARCHIVE_V1=0 → 예전처럼 감지 대상에 포함.
+_SKIP_DIRS = ("backup", "backups", "_archive", "archive_unused", "__pycache__", "bak")
+
+
+def _codepack_archive_scope_v1() -> bool:
+    return os.environ.get("COMPOUND_BYPASS_CODEPACK_ARCHIVE_V1", "1").strip() != "0"
+
+
+def _scan_skip_parts() -> tuple:
+    return _SKIP_DIRS + (("codepack_modules",) if _codepack_archive_scope_v1() else ())
+
+
 def scan() -> dict:
+    _skip = _scan_skip_parts()
     files = [
         p for p in ROOT.rglob("*.py")
-        if not any(x in p.parts for x in ("backup", "backups", "_archive", "archive_unused", "__pycache__", "bak"))
+        if not any(x in p.parts for x in _skip)
     ]
     out = {"ts": int(time.time()), "scanned_files": len(files), "total_hits": 0, "rules": {}}
     # 261227 COMPOUND_BYPASS_SCAN_ONCE_V1: 파일마다 7개 규칙을 돌려 읽던 것을 파일 1회 읽기로 바꾼다.
     #   판정 규칙·allow 목록·출력 모양은 그대로. 롤백: COMPOUND_BYPASS_SCAN_ONCE_V1=0 → 예전 규칙별 재읽기.
     _once = os.environ.get("COMPOUND_BYPASS_SCAN_ONCE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    #
+    # 261228 CBA_INC_CACHE_V1(=0 롤백): 공유 증분 캐시(scan_memo) — 파일 (mtime_ns, size) 서명이 그대로면
+    #   지난번에 뽑아 둔 '규칙별 매치 목록'을 그대로 재사용한다(1,234파일 재읽기·정규식 반복 제거).
+    #   캐시 값은 allow 필터 전 '원시 매치'라 allow 목록·패키지 규칙이 바뀌어도 사용 시점 필터로 그대로 동작한다.
+    #   규칙 정규식이 바뀌면 _kind(규칙 서명)가 달라져 옛 항목을 보지 않는다.
+    _inc = os.environ.get("CBA_INC_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    _sm = None
+    _memo = None
+    _kind = "cba"
+    if _inc:
+        try:
+            from zr_modules import scan_memo as _sm
+            if _sm.enabled():
+                _memo = _sm.light()
+                _rules_sig = hashlib.sha1(json.dumps(
+                    {k: [v["rx"].pattern, sorted(v.get("allow") or [])] for k, v in RULES.items()},
+                    ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:10]
+                _kind = "cba_" + _rules_sig
+        except Exception:
+            _sm = None
+            _memo = None
     if _once:
         hits_by_rule = {rname: [] for rname in RULES}
         for p in sorted(files):
             rel = str(p.relative_to(ROOT))
-            txt = None
-            for rname, cfg in RULES.items():
+            matched = None
+            _sig = None
+            if _memo is not None:
+                _sig = _sm.file_sig(p)
+                _hit = _memo.get(_kind + "|" + str(p), _sig)
+                if _hit is not _sm.MISS:
+                    matched = _hit
+            if matched is None:
+                txt = ""
+                try:
+                    txt = p.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    txt = ""
+                matched = [rname for rname, cfg in RULES.items() if txt and cfg["rx"].search(txt)]
+                if _memo is not None:
+                    _memo.put(_kind + "|" + str(p), _sig, matched)
+            for rname in matched:
+                cfg = RULES.get(rname)
+                if cfg is None:
+                    continue
                 if rel in cfg["allow"] or p.name in cfg["allow"]:
                     continue
-                if txt is None:
-                    try:
-                        txt = p.read_text(encoding="utf-8", errors="ignore")
-                    except Exception:
-                        txt = ""
-                if txt and cfg["rx"].search(txt):
-                    hits_by_rule[rname].append(rel)
+                if rname == "top_level_relative_import" and _pkg_rel_ok() and _is_pkg_module(p):
+                    continue
+                hits_by_rule[rname].append(rel)
+        if _memo is not None:
+            _memo.save()
         for rname, cfg in RULES.items():
             hits = hits_by_rule[rname]
             out["rules"][rname] = {"core": cfg["core"], "count": len(hits), "files": hits}
@@ -122,6 +213,8 @@ def scan() -> dict:
             for p in sorted(files):
                 rel = str(p.relative_to(ROOT))
                 if rel in cfg["allow"] or p.name in cfg["allow"]:
+                    continue
+                if rname == "top_level_relative_import" and _pkg_rel_ok() and _is_pkg_module(p):
                     continue
                 try:
                     txt = p.read_text(encoding="utf-8", errors="ignore")

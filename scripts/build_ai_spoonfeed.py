@@ -7,7 +7,7 @@
 - 출구: ~/.hermes/services/runtime/dashboard/data/ai_spoonfeed.json
 - 롤백: 환경변수 AI_SPOONFEED=0 이면 아무것도 쓰지 않고 종료한다.
 - 261226-143: smart_capture(유튜브 핵심 화면 0토큰 OCR 캡처) 결과를 bite 항목에 붙이고,
-  vector_index_0tok(qdrant 있으면 qdrant, 없으면 pgvector)로 0토큰 벡터 인덱싱한다.
+  vector_index_0tok(pgvector 정본, 안 되면 Meilisearch 폴백)로 0토큰 벡터 인덱싱한다.
   롤백: AI_SPOONFEED_CAPTURE_V1=0(캡처 붙이기 OFF) · AI_SPOONFEED_VECTOR_V1=0(벡터 인덱싱 OFF)
         AI_SPOONFEED_CAPTURE_RUN=1 일 때만 새 영상 캡처를 실제 실행(기본 0: 읽기만)
 
@@ -697,6 +697,7 @@ GUIDE_CATEGORY_DESC = {
     "따라 만들기": "화면·문서를 직접 다듬는 실전 만들기",
     "돈·기록 정리": "영수증·숫자를 안전하게 정리하는 습관",
     "자주 막히는 곳": "답이 이상하거나 막혔을 때 바로 푸는 법",
+    "팀 운영 자동화": "여러 AI·사람이 나눠 일할 때 막히지 않게 운영하는 법",
 }
 GUIDE_CATEGORY_KEYS = {
     "시작하기": "start",
@@ -705,6 +706,7 @@ GUIDE_CATEGORY_KEYS = {
     "따라 만들기": "make",
     "돈·기록 정리": "money",
     "자주 막히는 곳": "fix",
+    "팀 운영 자동화": "team",
 }
 GUIDE_QUICK_CHIPS = (("01", "요약 자동화"), ("06", "아침 우선순위"),
                      ("18", "영수증 정리"), ("27", "답변 줄이기"))
@@ -742,6 +744,37 @@ def _guide_book(cat, title):
     return "요약"
 
 
+# ── 261228 GUIDE_INTEGRITY_V1(기본 1 · =0이면 롤백): CP09 guide_integrity 실배선 ──
+# 승인 정본(manifest+baseline)과 현재 가이드 JSON 행을 대조해 ID 누락/무단 교체/필드 변경을 잡는다.
+# 기본 ON: 261228 10:30 라이브 실측 PASS(38건)·오탐 0 뒤 최소 활성화. 롤백: GUIDE_INTEGRITY_V1=0.
+#   GUIDE_INTEGRITY_V1=1 → 결과를 meta.guide_integrity 에 기록·stderr 출력
+#   GUIDE_INTEGRITY_STRICT_V1=1 → PASS가 아니면 guides 병합을 건너뜀(기존 산출 유지)
+GUIDE_INTEGRITY_MANIFEST = Path(os.environ.get(
+    "GUIDE_INTEGRITY_MANIFEST", str(Path.home() / ".hermes/state/guide_content_manifest.json")))
+GUIDE_INTEGRITY_BASELINE = Path(os.environ.get(
+    "GUIDE_INTEGRITY_BASELINE", str(Path.home() / ".hermes/state/guide_content_baseline.json")))
+
+
+def _guide_integrity_check(candidate_rows):
+    """CP09 guide_integrity 어댑터 — 승인 manifest+baseline 대비 후보 행을 순수 판정."""
+    try:
+        from zr_modules import guide_integrity_contract as _cgi
+    except Exception:  # noqa: BLE001
+        try:
+            import guide_integrity_contract as _cgi
+        except Exception as _e:  # noqa: BLE001
+            return {"status": "HOLD", "reason": "helper_unavailable:" + type(_e).__name__}
+    try:
+        man = json.loads(GUIDE_INTEGRITY_MANIFEST.read_text(encoding="utf-8"))
+        base = json.loads(GUIDE_INTEGRITY_BASELINE.read_text(encoding="utf-8"))
+        rows = base.get("rows") if isinstance(base, dict) else base
+        return _cgi.guide_integrity(rows, candidate_rows, man,
+                                    baseline_version=man.get("baseline_version"),
+                                    candidate_version=man.get("version"))
+    except Exception as _e:  # noqa: BLE001
+        return {"status": "HOLD", "reason": "adapter_error:" + type(_e).__name__}
+
+
 def _load_guides():
     """guide_app_30_content.json → (guides 30편, meta 부가정보). 없으면 (None, None)."""
     if os.environ.get("AI_SPOONFEED_GUIDES_V1", "1") == "0":
@@ -756,6 +789,16 @@ def _load_guides():
     if not isinstance(items, list) or not items:
         print("[WARN] guide content 비어 있음 — guides 병합 건너뜀", file=sys.stderr)
         return None, None
+
+    _gi = None
+    if os.environ.get("GUIDE_INTEGRITY_V1", "1") == "1":
+        _gi = _guide_integrity_check(items)
+        if _gi.get("status") != "PASS":
+            print("[WARN] guide_integrity %s %s" % (_gi.get("status"), _gi.get("reason")), file=sys.stderr)
+            if os.environ.get("GUIDE_INTEGRITY_STRICT_V1", "0") == "1":
+                return None, None
+        else:
+            print("guide_integrity PASS (%s건 %s)" % (_gi.get("actual_count"), _gi.get("reason")), file=sys.stderr)
 
     guides, cat_counts, cat_order = [], {}, []
     for src in items:
@@ -834,6 +877,8 @@ def _load_guides():
         "quick_chips": quick_chips,
         "offline_ids": offline_ids,
     }
+    if _gi is not None:
+        meta["guide_integrity"] = _gi
     return guides, meta
 
 

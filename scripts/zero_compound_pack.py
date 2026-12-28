@@ -1,6 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """zero_compound_pack.py — 0토큰 복리·폐루프·자동조율·자동지원 통합 엔진"""
+# 261227-P1-COREKIT-5HELPERS-ATOMIC30: 공용 원자적 쓰기 헬퍼(core_kit atomic_write_text/bytes) · 1초 롤백 ATOMIC_WRITE_V1=0
+import os as _aw_os, sys as _aw_sys
+_aw_root = _aw_os.path.dirname(_aw_os.path.abspath(__file__))
+for _aw_i in range(5):
+    if _aw_os.path.isdir(_aw_os.path.join(_aw_root, "zr_modules")):
+        break
+    _aw_root = _aw_os.path.dirname(_aw_root)
+if _aw_root not in _aw_sys.path:
+    _aw_sys.path.append(_aw_root)
+try:
+    from zr_modules.core_kit import atomic_write_text as _atomic_write_text, atomic_write_bytes as _atomic_write_bytes
+except Exception:
+    def _atomic_write_text(path, text, encoding="utf-8", **kw):
+        with open(path, "w", encoding=encoding) as _f:
+            _f.write(text)
+    def _atomic_write_bytes(path, data, **kw):
+        with open(path, "wb") as _f:
+            _f.write(data)
 import sys as _qdb_sys
 if "/home/fred9303/.hermes/scripts" not in _qdb_sys.path:
     _qdb_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
@@ -91,7 +109,7 @@ def build_prevention_checklist_and_log_digest() -> str:
         if cnt >= 2:
             matched_types += 1
             lines.append(f"- **{label}**: {cnt}건 감지 → 작업·완료 전 사전 확인")
-    (SHARE / "00_자동누적_예방체크리스트.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(SHARE / "00_자동누적_예방체크리스트.md", "\n".join(lines) + "\n")
 
     sum_lines = [
         f"# N100 0토큰 대화록·로그 핵심 요약 ({now})",
@@ -103,7 +121,7 @@ def build_prevention_checklist_and_log_digest() -> str:
     ]
     for al in recent_alerts[-10:]:
         sum_lines.append(f"- {al}")
-    (SHARE / "00_대화록_핵심요약_최신.md").write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
+    _atomic_write_text(SHARE / "00_대화록_핵심요약_최신.md", "\n".join(sum_lines) + "\n")
     return f"docs={len(docs)},rules={matched_types}/16"
 
 
@@ -129,7 +147,7 @@ def reclaim_expired_leases() -> str:
             new_txt = re.sub(r'^lease_until:.*\n?', '', new_txt, flags=re.M)
             dst = QROOT / "대기" / p.name
             if not dst.exists():
-                dst.write_text(new_txt, encoding="utf-8")
+                _atomic_write_text(dst, new_txt)
                 p.unlink()
                 reclaimed.append(p.name[:24])
     return f"reclaim={len(reclaimed)}"
@@ -192,14 +210,14 @@ def auto_coordinate_queue() -> str:
                 d["ticket"] = inprog[0].stem
                 d["updated_at"] = datetime.datetime.now().isoformat(timespec="seconds")
                 d["coordinated_by"] = "zero_compound_pack"
-                jf.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+                _atomic_write_text(jf, json.dumps(d, ensure_ascii=False, indent=2))
                 synced_working.append(w)
             elif st == "working" and not inprog:
                 d["status"] = "idle"
                 d["ticket"] = None
                 d["updated_at"] = datetime.datetime.now().isoformat(timespec="seconds")
                 d["coordinated_by"] = "zero_compound_pack"
-                jf.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+                _atomic_write_text(jf, json.dumps(d, ensure_ascii=False, indent=2))
                 synced_idle.append(w)
 
     now_iso = datetime.datetime.now().isoformat(timespec="seconds")
@@ -285,7 +303,7 @@ def auto_support_workers() -> str:
             changed = True
 
         if changed:
-            p.write_text(txt, encoding="utf-8")
+            _atomic_write_text(p, txt)
 
     if role_split_on:
         return f"supp={supported},role={role_tagged}"
@@ -364,7 +382,7 @@ def auto_dynamic_dispatch() -> str:
             new_txt = re.sub(r'^(owner:\s*)["\']?any["\']?', rf'\g<1>"{target_w}"', txt, count=1, flags=re.M)
         else:
             new_txt = txt.replace("---\n", f"---\nowner: \"{target_w}\"\n", 1)
-        p.write_text(new_txt, encoding="utf-8")
+        _atomic_write_text(p, new_txt)
         if tname:
             active_files.add(tname)
         assigned.append(f"{p.stem[:14]}->{target_w}")
@@ -392,8 +410,8 @@ def sync_gemini_status_if_changed() -> str:
     outbox_file = SHARE / "N100_상태스냅샷_최신.md"
     if h == prev and outbox_file.is_file() and (time.time() - outbox_file.stat().st_mtime < 3600):
         return "unchanged"
-    outbox_file.write_text(snap_md.read_text(encoding="utf-8"), encoding="utf-8")
-    STATE_HASH.write_text(h, encoding="utf-8")
+    _atomic_write_text(outbox_file, snap_md.read_text(encoding="utf-8"))
+    _atomic_write_text(STATE_HASH, h)
     return f"synced:{h}"
 
 
@@ -471,7 +489,7 @@ def build_cross_domain_kg_hub() -> str:
     lines = [f"# 0토큰 분야간 지식연결 허브 ({now})", ""]
     for name, kb in sources[:8]:
         lines.append(f"- `{name}` ({kb} KB)")
-    (SHARE / "00_지식그래프_연결허브.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(SHARE / "00_지식그래프_연결허브.md", "\n".join(lines) + "\n")
     return f"hub={len(sources)}"
 
 
@@ -669,7 +687,7 @@ def build_five_why_auto_diagnosis(apply_draft=True) -> str:
         lines.append("- 없음")
 
     SHARE.mkdir(parents=True, exist_ok=True)
-    (SHARE / "00_5why_자동진단_최신.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(SHARE / "00_5why_자동진단_최신.md", "\n".join(lines) + "\n")
     payload = {
         "updated": now_s,
         "scanned": scanned,
@@ -719,7 +737,7 @@ def build_five_why_auto_diagnosis(apply_draft=True) -> str:
                 "- 상세: `00_5why_자동진단_최신.md`", "",
             ]
             try:
-                (prop_dir / fn).write_text("\n".join(body) + "\n", encoding="utf-8")
+                _atomic_write_text(prop_dir / fn, "\n".join(body) + "\n")
                 sent[h] = now.isoformat(timespec="seconds")
                 drafted += 1
                 day_cnt += 1
@@ -729,7 +747,7 @@ def build_five_why_auto_diagnosis(apply_draft=True) -> str:
         st.setdefault("day", {})[today] = day_cnt
         try:
             DIAG_STATE.parent.mkdir(parents=True, exist_ok=True)
-            DIAG_STATE.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+            _atomic_write_text(DIAG_STATE, json.dumps(st, ensure_ascii=False, indent=2))
         except Exception:
             pass
 
@@ -767,7 +785,7 @@ def backfill_role_stage(apply=False) -> str:
             if apply:
                 new_txt = txt[:m.start(1)] + "role_stage: \"%s\"\n" % rs + m.group(1) + txt[m.end(1):]
                 try:
-                    p.write_text(new_txt, encoding="utf-8")
+                    _atomic_write_text(p, new_txt)
                 except Exception:
                     pass
     return "role_stage=%d/%d%s" % (changed, scanned, "" if apply else " (dry-run)")

@@ -936,6 +936,16 @@ def occupancy_reality(queue_root=None, now_ts=None, persist=True):
         res["error"] = "queue_ssot_view import: %s" % type(exc).__name__
         return res
     root = pathlib.Path(queue_root) if queue_root else pathlib.Path(os.path.expanduser("~/.hermes/local_queue/백로그_큐"))
+    # 261229 OCCUPANCY_OWN_SIGNAL_V1: 유령 판정 신호도 회수 정본 own_signal_ts 하나로.
+    # 선점·심박 머리말과 본인 심박 파일까지 세고, 남의 댓글·파일 mtime 은 세지 않는다.
+    # 롤백 OCCUPANCY_OWN_SIGNAL_V1=0 → 옛 본문 줄+웨이크 판정.
+    _qgh_occ = None
+    if os.environ.get("OCCUPANCY_OWN_SIGNAL_V1", "1").strip() != "0":
+        try:
+            import queue_gate_helpers as _qgh_occ_mod
+            _qgh_occ = _qgh_occ_mod
+        except Exception:
+            _qgh_occ = None
     procs = _ps_worker_procs()
     wakets = _wake_work_ts()
     for p in sorted((root / "진행중").rglob("*.md")):
@@ -958,7 +968,13 @@ def occupancy_reality(queue_root=None, now_ts=None, persist=True):
                 ev = max(ev, float(_qsv._own_signal_ts(head, {who, holder.lower()}) or 0))
             except Exception:
                 pass
-            ev = max(ev, _own_progress_ts(txt, who), wakets.get(who, 0.0))
+            if _qgh_occ is not None:
+                try:
+                    ev = max(ev, float(_qgh_occ.own_signal_ts(txt) or 0.0), wakets.get(who, 0.0))
+                except Exception:
+                    ev = max(ev, wakets.get(who, 0.0))
+            else:
+                ev = max(ev, _own_progress_ts(txt, who), wakets.get(who, 0.0))
             if procs.get(who):
                 v = "process"
             elif ev and (now_ts - ev) <= REALITY_WINDOW_SEC:
