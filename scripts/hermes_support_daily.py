@@ -644,6 +644,408 @@ def run_free_lane_report():
 # ===== FREE_LANE_STATUS_END =====
 
 
+# ===== FREE_CONSUME_LINE_BEGIN (261228-FREE-CONSUME1: 지원팀 무료 호출·완료·반영 매일 한 줄 · 0토큰) =====
+# 하는 일: 그날 지원 레시피(support_recipes) 실행을 호출→완료→반영으로 세고, 무료 LLM 호출 수(llm-usage.jsonl)를
+#          제공자별로 함께 한 줄로 적는다. 새 데몬·새 DB 없음 — 기존 로그·상태파일만 읽는다.
+#   호출 = recipe_exec_wire 로그의 그날 레시피 실행 결과 수
+#   완료 = 그중 status=='ok' 수
+#   반영 = 그중 real_usage.usage_recorded==true (실제 사용 기록이 남은) 수
+#   예외 = 호출>0 인데 완료==0 또는 반영==0 인 레인만 따로 알린다(조용히 넘기지 않음)
+# 저장: state/free_consume_daily.json(날짜별 30일) · 공유/무료자원_실소비_매일한줄.md · 오늘의_추천_TOP3.md 한 줄
+# 롤백(1초): FREE_CONSUME_LINE_V1=0
+_FC_STATE = Path("/home/fred9303/.hermes/state/free_consume_daily.json")
+_FC_MD = SHARE / "무료자원_실소비_매일한줄.md"
+_FC_TOP3 = SHARE / "오늘의_추천_TOP3.md"
+_FC_LOGS = Path("/home/fred9303/.hermes/logs")
+_FC_USAGE = _FC_LOGS / "llm-usage.jsonl"
+_FC_KEEP_DAYS = 30
+
+
+def _fc_on():
+    return os.getenv("FREE_CONSUME_LINE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _fc_parse_docs(txt):
+    """recipe_exec_wire.log 는 JSON 문서 여러 개가 이어 붙은 파일 — 순서대로 잘라 읽는다."""
+    dec = json.JSONDecoder()
+    i, out = 0, []
+    while i < len(txt):
+        while i < len(txt) and txt[i] in " \t\r\n":
+            i += 1
+        if i >= len(txt):
+            break
+        try:
+            obj, end = dec.raw_decode(txt, i)
+            out.append(obj)
+            i = end
+        except ValueError:
+            i += 1
+    return out
+
+
+def _fc_recipe_rows_for(log_name):
+    """로그 한 파일(오늘=.log, 어제=.1, 그제=.2.gz)에서 레시피 실행 결과를 뽑는다."""
+    import gzip as _gz
+    p = _FC_LOGS / log_name
+    if not p.exists():
+        return []
+    try:
+        if log_name.endswith(".gz"):
+            txt = _gz.open(p, "rt", encoding="utf-8", errors="ignore").read()
+        else:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    rows = []
+    for doc in _fc_parse_docs(txt):
+        if not isinstance(doc, dict):
+            continue
+        for r in (doc.get("results") or []):
+            if not isinstance(r, dict):
+                continue
+            day = str(r.get("executed_at") or doc.get("executed_at") or "")[:10]
+            if not day:
+                continue
+            rows.append({
+                "day": day,
+                "recipe_id": str(r.get("recipe_id") or "?"),
+                "status": str(r.get("status") or ""),
+                "reflected": bool((r.get("real_usage") or {}).get("usage_recorded")),
+                "verdict": str(((r.get("output") or {}).get("verdict") or ""))[:60],
+                "skip": str(r.get("skipped_reason") or "")[:60],
+            })
+    return rows
+
+
+def _fc_llm_calls_for(day):
+    """그날 무료 LLM 프록시 호출(llm-usage.jsonl)을 제공자별로 센다(시도 전 차단 skipped 는 뺀다)."""
+    prov = {}
+    if not _FC_USAGE.exists():
+        return prov
+    try:
+        with open(_FC_USAGE, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if day not in line[:24]:
+                    continue
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if str(d.get("ts") or "")[:10] != day:
+                    continue
+                if d.get("skipped") is True:
+                    continue
+                pr = str(d.get("provider") or d.get("route") or "unknown")
+                prov[pr] = prov.get(pr, 0) + 1
+    except OSError:
+        pass
+    return prov
+
+
+def _fc_day_record(day, rows, llm):
+    lanes = {}
+    for r in rows:
+        if r["day"] != day:
+            continue
+        # 261229-278: 실행 전 필수 context 검사로 차단된 줄은 호출이 아니다(무효 호출 0).
+        if r["status"] == "skipped" and "ticket context required" in (r.get("skip") or ""):
+            continue
+        L = lanes.setdefault(r["recipe_id"], {"calls": 0, "done": 0, "reflected": 0, "verdict": "", "skip": ""})
+        L["calls"] += 1
+        if r["status"] == "ok":
+            L["done"] += 1
+        if r["reflected"]:
+            L["reflected"] += 1
+        if r["verdict"] and not L["verdict"]:
+            L["verdict"] = r["verdict"]
+        if r["skip"] and not L["skip"]:
+            L["skip"] = r["skip"]
+    calls = sum(L["calls"] for L in lanes.values())
+    done = sum(L["done"] for L in lanes.values())
+    reflected = sum(L["reflected"] for L in lanes.values())
+    exceptions = [rid for rid, L in sorted(lanes.items())
+                  if L["calls"] > 0 and (L["done"] == 0 or L["reflected"] == 0)]
+    return {"date": day, "calls": calls, "done": done, "reflected": reflected,
+            "exceptions": exceptions, "lanes": lanes,
+            "llm_calls": sum(llm.values()), "llm_by_provider": llm}
+
+
+def _fc_line(rec):
+    llm = rec.get("llm_by_provider") or {}
+    llm_s = ", ".join("%s %d" % (k, v) for k, v in sorted(llm.items(), key=lambda kv: -kv[1])[:4]) or "없음"
+    exc = rec.get("exceptions") or []
+    exc_s = (" · 예외 %d레인(%s)" % (len(exc), ", ".join(exc[:4]))) if exc else ""
+    return ("[무료 실소비 %s] 지원팀 호출 %d → 완료 %d → 반영 %d · 무료 LLM %d건(%s)%s"
+            % (rec["date"], rec["calls"], rec["done"], rec["reflected"], rec.get("llm_calls", 0), llm_s, exc_s))
+
+
+def run_free_consume_line():
+    """지원팀 무료 호출·완료·반영을 오늘 치로 세어 한 줄 남긴다(0토큰 · FREE_CONSUME_LINE_V1=0 롤백)."""
+    if not _fc_on():
+        return "free_consume_off"
+    today = datetime.now().strftime("%Y-%m-%d")
+    # 오늘(.log)·어제(.1)·그제(.2.gz) 회전 로그에서 날짜별 기록을 채운다 → 첫 실행에 3일치가 바로 찬다.
+    rows = []
+    for nm in ("recipe_exec_wire.log", "recipe_exec_wire.log.1", "recipe_exec_wire.log.2.gz"):
+        rows += _fc_recipe_rows_for(nm)
+    days = sorted({r["day"] for r in rows} | {today})[-_FC_KEEP_DAYS:]
+
+    doc = {"version": "FREE_CONSUME_DAILY_V1", "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "days": {}}
+    try:
+        old = json.loads(_FC_STATE.read_text(encoding="utf-8"))
+        if isinstance(old, dict) and isinstance(old.get("days"), dict):
+            doc["days"].update(old["days"])
+    except Exception:
+        pass
+    for day in days:
+        doc["days"][day] = _fc_day_record(day, rows, _fc_llm_calls_for(day))
+    doc["days"] = {k: doc["days"][k] for k in sorted(doc["days"])[-_FC_KEEP_DAYS:]}
+    today_rec = doc["days"][today]
+
+    try:
+        _atomic_write_text(str(_FC_STATE), json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+    except OSError as e:
+        return "free_consume_write_fail(%s)" % type(e).__name__
+
+    md = ["# 무료 자원 실소비 — 지원팀 호출·완료·반영 매일 한 줄 (자동 갱신: %s)" % doc["updated_at"], "",
+          "> 부르는 곳: `hermes_support_daily.py` 의 `run_free_consume_line()` (0토큰 · 롤백 `FREE_CONSUME_LINE_V1=0`).",
+          "> 호출=그날 지원 레시피 실행 수 · 완료=`status=ok` 수 · 반영=`real_usage.usage_recorded=true`(실제 사용 기록) 수 · 무료 LLM=`llm-usage.jsonl` 그날 호출 수.",
+          "> 예외 규칙: 호출은 있는데 완료나 반영이 0인 레인만 예외 줄로 알린다.", ""]
+    md += ["## 오늘(%s) 레인별 호출 / 완료 / 반영" % today, "",
+           "| 레인(지원 레시피) | 호출 | 완료 | 반영 | 결과 한 줄 |", "|---|---|---|---|---|"]
+    lanes = today_rec["lanes"]
+    for rid in sorted(lanes, key=lambda k: (-lanes[k]["calls"], k)):
+        L = lanes[rid]
+        note = (L.get("verdict") or L.get("skip") or "-").replace("|", "/")
+        if rid in today_rec["exceptions"]:
+            note = "⚠ 예외: " + (L.get("skip") or note)
+        md.append("| %s | %d | %d | %d | %s |" % (rid, L["calls"], L["done"], L["reflected"], note))
+    if not lanes:
+        md.append("| (없음) | 0 | 0 | 0 | 오늘 레시피 실행 기록이 없습니다 |")
+    md += ["", "## 매일 한 줄 (최근 3일)", ""]
+    for day in sorted(doc["days"])[-3:]:
+        md.append("- " + _fc_line(doc["days"][day]))
+    md += ["", "## 지원팀 배정 6칸 (빠짐없이 이 여섯 칸을 채워 넘긴다)", "",
+           "- 입력: 넘길 자료·경로·지금 상태(숫자)",
+           "- 할 일: 한 줄 목표 + 끝났다고 볼 수 있는 조건",
+           "- 출력모양: 결과 형식(예: 표 3칸·문장 1줄·파일 경로)",
+           "- 붙이는곳: 결과를 적을 파일이나 티켓 댓글 자리",
+           "- 금지: 건드리면 안 되는 파일·삭제·완료 판단·비밀값",
+           "- 확인자: 결과를 검수해 완료를 닫는 사람(역할)", "",
+           "---", "- 함께 보기: `지원팀_무료망_상태.md`, `오늘의_추천_TOP3.md`", ""]
+    try:
+        _atomic_write_text(str(_FC_MD), "\n".join(md))
+    except OSError as e:
+        return "free_consume_md_fail(%s)" % type(e).__name__
+
+    # 오늘의_추천_TOP3.md 끝에 같은 한 줄을 붙인다(이미 있으면 그 줄만 교체 — 중복 0).
+    line = _fc_line(today_rec)
+    try:
+        if _FC_TOP3.exists():
+            t = _FC_TOP3.read_text(encoding="utf-8", errors="ignore")
+            t = "\n".join(x for x in t.splitlines() if not x.startswith("> [무료 실소비 "))
+            if "## 읽는 사람에게" in t:
+                t = t.replace("## 읽는 사람에게", "> " + line + "\n\n## 읽는 사람에게", 1)
+            else:
+                t = t.rstrip("\n") + "\n\n> " + line + "\n"
+            _atomic_write_text(str(_FC_TOP3), t if t.endswith("\n") else t + "\n")
+    except OSError:
+        pass
+    return line
+# ===== FREE_CONSUME_LINE_END =====
+
+
+
+# ===== NEW_METRICS_V1 (신 성과 지표 7종 + 미배선 자산 분류표 · 롤백 NEW_METRICS_V1=0) =====
+_NM_RUNS = Path("/home/fred9303/.hermes/state/work_core_runs")
+_NM_QB = Path("/home/fred9303/.hermes/local_queue/백로그_큐/queue.db")
+_NM_OUT = SHARE / "신성과지표_일일.md"
+
+
+def _nm_on():
+    return os.environ.get("NEW_METRICS_V1", "1") != "0"
+
+
+# 261229 15:11 (#276 AI 0회 산식): 단위가 다른 free_consume_daily 뺄셈(done − llm_calls)을
+# 쓰지 않고, 영수증에 exec.llm_calls 가 실제로 기록된 실행 중 ==0 인 건수만 센다.
+# 필드가 있는 영수증이 하나도 없으면 None(미확인). 롤백: HS_DAILY_AI0_STRICT_V1=0.
+def _hs_ai0_strict_on():
+    return os.environ.get("HS_DAILY_AI0_STRICT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ai0_from_receipts(runs):
+    """영수증 exec.llm_calls 가 기록된 것만 골라 0인 건수를 센다(하나도 없으면 None)."""
+    known = [r.get("exec") for r in (runs or [])
+             if isinstance(r, dict) and isinstance(r.get("exec"), dict) and "llm_calls" in r.get("exec")]
+    if not known:
+        return None
+    return sum(1 for ex in known if ex.get("llm_calls") == 0)
+
+
+def _nm_runs(day):
+    import glob as _g
+    out = []
+    for f in _g.glob(str(_NM_RUNS / ("run_%s_*.json" % day.replace("-", "")))):
+        try:
+            out.append(json.loads(Path(f).read_text(encoding="utf-8", errors="ignore")))
+        except Exception:
+            pass
+    return out
+
+
+def _nm_transitions(day):
+    """queue.db events: 그날 상태 전환 (ticket_id, detail) 목록. 실패하면 None."""
+    import sqlite3, datetime as _dt
+    try:
+        t0 = _dt.datetime.strptime(day, "%Y-%m-%d").timestamp()
+        c = sqlite3.connect("file:%s?mode=ro" % _NM_QB, uri=True)
+        rows = c.execute("SELECT ticket_id, detail FROM events WHERE ts>=? AND ts<? AND kind='transition'",
+                         (t0, t0 + 86400)).fetchall()
+        c.close()
+        return rows
+    except Exception:
+        return None
+
+
+def _nm_unwired_assets():
+    """~/.hermes/scripts/*.py 중 타이머·훅·크론 어디에도 안 걸린 파일(미배선)을 분류한다."""
+    import subprocess as _sp
+    sdir = Path("/home/fred9303/.hermes/scripts")
+    scripts = sorted(sdir.glob("*.py"))
+    wired_text = []
+    for base in (Path("/home/fred9303/.config/systemd/user"), Path("/home/fred9303/.hermes/hooks"), Path("/home/fred9303/.hermes/scripts")):
+        if not base.exists():
+            continue
+        for f in base.rglob("*"):
+            if f.is_file() and f.suffix in (".service", ".timer", ".sh", ".json", ".yaml", ".yml", ".txt") and f.stat().st_size < 400000:
+                try:
+                    wired_text.append(f.read_text(encoding="utf-8", errors="ignore"))
+                except Exception:
+                    pass
+    try:
+        r = _sp.run(["crontab", "-l"], capture_output=True, text=True, timeout=8)
+        wired_text.append(r.stdout or "")
+    except Exception:
+        pass
+    blob = "\n".join(wired_text)
+    import time as _t
+    now = _t.time()
+    wired, recent, dormant = [], [], []
+    for s in scripts:
+        if s.name in blob:
+            wired.append(s.name)
+        elif now - s.stat().st_mtime < 30 * 86400:
+            recent.append(s.name)
+        else:
+            dormant.append(s.name)
+    return {"total": len(scripts), "wired": len(wired), "unwired_recent": recent, "unwired_dormant": dormant}
+
+
+def run_new_metrics():
+    """신 성과 지표 7종 + 미배선 자산 분류표를 공유/신성과지표_일일.md 로 출력(0토큰 · NEW_METRICS_V1=0 롤백)."""
+    if not _nm_on():
+        return "new_metrics_off"
+    import datetime as _dt
+    day = _dt.date.today().isoformat()
+    runs = _nm_runs(day)
+    trans = _nm_transitions(day)
+    done_tix = set()
+    rework = 0
+    if trans:
+        for tid, det in trans:
+            d = (det or "")
+            if d.startswith("완료"):
+                done_tix.add(tid)
+            if "재작업" in d or "rework" in d.lower():
+                rework += 1
+    n = len(runs)
+    reuse_ev = 0        # ① 재조사 0 해결: 조사지도 기존 근거 재사용(index_matches>=1)으로 닫은 건
+    skill_reuse = 0     # ② 재사용 스킬: prep 레시피/스킬 매칭으로 처리
+    zero_ai = 0         # ③ AI 0회 결과: 영수증에 llm 호출 0
+    real_done = 0       # ④ 실제 완료: 영수증 status 성공(완료)
+    asset_ok = 0        # ⑤ 운영 자산: 산출물(artifact/files) 실재 확인
+    recover = 0         # ⑥ 복구 성공: 영수증/전환에 복구·rollback 표시
+    for r in runs:
+        try:
+            intake = r.get("intake") or {}
+            prep = r.get("prep") or {}
+            ex = r.get("exec") or {}
+            if isinstance(intake, dict) and (intake.get("index_matches") or []):
+                reuse_ev += 1
+            ptxt = json.dumps(prep, ensure_ascii=False) if isinstance(prep, dict) else ""
+            if ("recipe" in ptxt) or ("스킬" in ptxt):
+                skill_reuse += 1
+            calls = None
+            if isinstance(ex, dict):
+                calls = ex.get("llm_calls", ex.get("calls"))
+            if calls in (0, "0") or (isinstance(ex, dict) and ex.get("llm_calls") == 0):
+                zero_ai += 1
+            st = str(r.get("status") or "").lower()
+            if st in ("done", "ok", "complete", "completed", "closed", "success") or r.get("rc") == 0:
+                real_done += 1
+            art = r.get("artifact_path")
+            if art and Path(str(art)).exists():
+                asset_ok += 1
+            blob = json.dumps(r, ensure_ascii=False).lower()
+            if "rollback" in blob or "복구" in blob:
+                recover += 1
+        except Exception:
+            continue
+    # ③ AI 0회 결과: 단위가 같은 '실행 영수증'만 분모/분자로 쓴다.
+    #   free_consume_daily 의 done(레시피 실행 성공 수) − llm_calls(llm-usage 요청 줄 수)는
+    #   단위가 달라 뺄셈 금지(12-27 206−1490, 12-28 498−1048 로 음수). 결합 ID 없는 사용량은 미확인 처리.
+    ai_zero = None
+    if _hs_ai0_strict_on():
+        ai_zero = _ai0_from_receipts(runs)
+        _ai0_basis = "영수증 exec.llm_calls==0 인 실행만(없으면 미확인)"
+    else:
+        try:
+            _fc = json.loads(Path("/home/fred9303/.hermes/state/free_consume_daily.json").read_text(encoding="utf-8"))
+            _rec = (_fc.get("days") or {}).get(day) or {}
+            if _rec:
+                ai_zero = max(0, int(_rec.get("done", 0)) - int(_rec.get("llm_calls", 0)))
+        except Exception:
+            ai_zero = None
+        _ai0_basis = "free_consume_daily: 오늘 완료 − LLM 호출"
+    # ⑥ 복구 성공: 영수증 outcome/status 에 복구·rollback 표시
+    recover = 0
+    for r in runs:
+        t = str(r.get("outcome")) + " " + str(r.get("status")) + " " + str(r.get("verify") or "")
+        if "복구" in t or "rollback" in t.lower() or "recover" in t.lower():
+            recover += 1
+    unw = None
+    try:
+        unw = _nm_unwired_assets()
+    except Exception:
+        unw = None
+    lines = ["# 신 성과 지표 7종 — 일일 (%s, 자동 갱신)" % day, "",
+             "> 출처: work_core_runs 영수증(run_%s_*.json) + queue.db events. 0토큰 · 롤백 NEW_METRICS_V1=0." % day.replace("-", ""), "",
+             "| 지표 | 값 | 근거 |", "|---|---|---|",
+             "| ① 재조사 0 해결 | %d건 | 오늘 영수증 중 조사지도 기존 근거(index_matches) 재사용 |" % reuse_ev,
+             "| ② 재사용 스킬 | %d건 | prep 이 레시피·스킬 매칭으로 처리 |" % skill_reuse,
+             "| ③ AI 0회 결과 | %s건 | %s |" % ("미확인" if ai_zero is None else ai_zero, _ai0_basis),
+             "| ④ 실제 완료 | %d건 | queue.db 완료 전환 티켓 %d건 · 영수증 성공 %d건 |" % (len(done_tix), len(done_tix), real_done),
+             "| ⑤ 운영 자산 | %d건 | 산출물(artifact_path) 실재 확인 |" % asset_ok,
+             "| ⑥ 복구 성공 | %d건 | 영수증에 복구·rollback 기록 |" % recover,
+             "| ⑦ 재발 감소 | 재작업 전환 %d건 | queue.db 재작업·rework 전환 (어제 대비 비교는 내일부터) |" % rework,
+             "", "## 미배선 자산 분류표 (0토큰)", ""]
+    if unw:
+        lines += ["- 전체 스크립트: %d개 · 배선(타이머·훅·크론 참조): %d개 · 미배선: %d개" % (unw["total"], unw["wired"], len(unw["unwired_recent"]) + len(unw["unwired_dormant"])),
+                  "- 미배선·최근 30일 수정(살아있는 후보): %d개 — %s" % (len(unw["unwired_recent"]), ", ".join(unw["unwired_recent"][:25]) or "없음"),
+                  "- 미배선·30일 이상 무수정(동면 후보): %d개 — %s" % (len(unw["unwired_dormant"]), ", ".join(unw["unwired_dormant"][:25]) or "없음")]
+    else:
+        lines.append("- 미배선 자산 분류: 미확인(스캔 실패)")
+    lines.append("")
+    try:
+        _atomic_write_text(str(_NM_OUT), "\n".join(lines))
+    except OSError as e:
+        return "new_metrics_write_fail(%s)" % type(e).__name__
+    return "신성과지표 %s: 재조사0=%d 재사용스킬=%d AI0=%s 실제완료=%d 자산=%d 복구=%d 재작업=%d 미배선=%s" % (
+        day, reuse_ev, skill_reuse, ai_zero, len(done_tix), asset_ok, recover, rework,
+        (len(unw["unwired_recent"]) + len(unw["unwired_dormant"])) if unw else "미확인")
+# ===== NEW_METRICS_V1_END =====
+
+
 if __name__ == "__main__":
     import sys as _nas_sys
     if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
@@ -655,3 +1057,5 @@ if __name__ == "__main__":
     print("TOP3:", run_top3())
     print("PREFERENCE:", _pref_refresh())
     print("FREELANE:", run_free_lane_report())
+    print("FREECONSUME:", run_free_consume_line())
+    print("NEWMETRICS:", run_new_metrics())

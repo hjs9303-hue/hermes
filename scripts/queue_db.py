@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""queue_db.py — queue.db(SQLite) 거울. 폴더(.md)가 정본, DB는 미러다.
+"""queue_db.py — 파일 실물은 폴더, 숫자·신원 논리 정본은 queue.db 한곳.
+사본 파일은 지우지 않고 canonicalize_rows() 한곳에서 정본 1행만 남긴다(나머지는 거울).
 
 2026-12-21 갈래B 수리:
 - 기본 루트를 로컬 NVMe(local_queue)로. NAS 경로는 심볼릭이라 같은 곳이지만
@@ -329,6 +330,68 @@ def resolve_ids(rels):
     return ids
 
 
+
+# 261229 사본17 정본판정: 같은 id 두 줄이 숫자·수거·검증을 갈랐다(실측 17그룹·34행).
+# 뿌리: resolve_ids 는 파일명 id만 구분했는데 머리말 id 가 그걸 덮어썼고,
+# 완료 하위 보관 사본까지 전부 행이 됐다. 판정은 여기 한곳에서만 한다.
+# - 같은 id+같은 제목 = 사본: 정본 1행만 남기고 나머지는 파일 그대로 거울(숫자 제외).
+#   정본이 사라지면 다음 sync 에서 거울이 자동 승격된다(삭제 0).
+# - 같은 id+다른 제목 = 번호 충돌한 별개 일: 둘 다 남기되 비정본은 파일명 기반
+#   고유 id 로 바꿔 신원을 하나로 만든다(일 유실 0).
+# 정본 우선순위: 보관자리 아님 > 활성 상태 > 최근 수정 > 얕은 경로 > 이름순.
+# 롤백: QDB_CANONICAL_ID_V1=0 (옛 동작 그대로) 또는 .bak_20261229_canon17 복원.
+def _canonical_on():
+    return os.environ.get("QDB_CANONICAL_ID_V1", "1") != "0"
+
+def _is_archive_rel(rel):
+    return any(seg.startswith(("_아카이브", "아카이브", "_archive", "archive"))
+               for seg in str(rel).split("/")[:-1])
+
+_CANON_STATUS = {"진행중": 0, "대기": 1, "보조": 2, "보류": 3, "제안함": 4, "완료": 5, "취소": 6}
+
+def _canon_rank(rel, folder, status, mtime):
+    return (1 if _is_archive_rel(rel) else 0,
+            _CANON_STATUS.get(status or folder, 7),
+            -float(mtime or 0), str(rel).count("/"), str(rel))
+
+def _derived_unique_id(rel, base_id, taken):
+    stem = _stem(rel)
+    if stem and stem != base_id and stem not in taken:
+        return stem
+    import hashlib
+    nid = "%s__%s" % (base_id, hashlib.sha1(str(rel).encode("utf-8")).hexdigest()[:8])
+    n = 2
+    while nid in taken:
+        nid = "%s__%s_%d" % (base_id, hashlib.sha1(str(rel).encode("utf-8")).hexdigest()[:8], n)
+        n += 1
+    return nid
+
+def canonicalize_rows(rows):
+    """13칸 행 목록 → 정본 행만. sync·folder_rows·counts·mirror 가 같은 판정을 쓴다."""
+    if not _canonical_on():
+        return list(rows)
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for r in rows:
+        groups[r[1]].append(r)
+    taken = {r[1] for r in rows if r[1]}
+    out = []
+    for tid, grp in groups.items():
+        if not tid or len(grp) == 1:
+            out.extend(grp); continue
+        by_title = defaultdict(list)
+        for r in grp:
+            by_title[(r[7] or "").strip()].append(r)
+        keepers = [sorted(sub, key=lambda r: _canon_rank(r[0], r[2], r[3], r[12]))[0]
+                   for sub in by_title.values()]
+        keepers.sort(key=lambda r: _canon_rank(r[0], r[2], r[3], r[12]))
+        out.append(keepers[0])
+        for r in keepers[1:]:
+            nid = _derived_unique_id(r[0], tid, taken)
+            taken.add(nid)
+            out.append((r[0], nid) + tuple(r[2:]))
+    return out
+
 def _is_ticket_file(p):
     return p.is_file() and ".bak" not in p.name and not p.name.startswith(".")
 
@@ -416,17 +479,28 @@ def _autodep_norm(s):
     return s
 
 
-def _autodep_files(meta):
-    """티켓이 잠그는 파일 집합(정규화). files/target_file/target 만 본다."""
+def _autodep_files(meta, primary_only=False):
+    """티켓이 잠그는 파일 집합(정규화). files/target_file/target 만 본다.
+
+    261229 SLOT2: 실제로 존재하는 파일만 본다 — `공유/작업팩/03_큐_감시자_배정.md` 같은 자리표시자·
+    미존재 경로(여러 무관 티켓이 똑같이 적는 기본값)가 '같은 파일'로 둔갑해 무관한 선행 depends_on 을
+    만들고 대기 티켓을 보류/선행대기에 영구 주차시키던 오탐을 막는다. primary_only=True 면 target_file 만.
+    1초 롤백: QUEUE_AUTODEP_FILE_ONLY_V1=0 → 예전처럼 모든 표기 문자열을 그대로 본다.
+    """
     out = set()
-    for key in ("files", "target_file", "target"):
+    file_only = os.environ.get("QUEUE_AUTODEP_FILE_ONLY_V1", "1") != "0"
+    keys = ("target_file", "target") if primary_only else ("files", "target_file", "target")
+    for key in keys:
         raw = str(meta.get(key) or "").strip()
         if not raw:
             continue
         for s in re.split(r'[,\n]', raw):
             n = _autodep_norm(s)
-            if n:
-                out.add(n)
+            if not n:
+                continue
+            if file_only and not os.path.isfile(n):
+                continue
+            out.add(n)
     return out
 
 
@@ -503,15 +577,31 @@ def autodep(root=DEFAULT_ROOT, dry_run=False):
         if not mine:
             continue
         # 나보다 먼저 존재하는(=created 또는 id 순) 활성 티켓 중 겹치는 것
+        _umbrella_skip = os.environ.get("QUEUE_AUTODEP_PRIMARY_V1", "1") != "0"
+        _inprog_only = os.environ.get("QUEUE_AUTODEP_INPROGRESS_ONLY_V1", "1") != "0"
         preds = []
         for op, om, of in rows:
             oid = str(om.get("id")).strip()
             if oid == tid:
                 continue
+            # 261229 SLOT2: 부모(우산) 티켓은 자식 조각을 종합하는 티켓 — 파일을 쥐고 직렬화하는 선행이 아니다.
+            if _umbrella_skip and (oid.upper().endswith("-PARENT") or "부모 티켓" in str(om.get("title") or "")):
+                continue
             # 이미 다른 선행에 매인 티켓은 선행 후보로 쓰지 않는다(체인 꼬임 방지)
             if str(om.get("depends_on") or "").strip():
                 continue
-            if _autodep_files(om) & mine:
+            # 261229 SLOT2: '지금 이 파일을 쥐고 있는' 진행중 티켓만 선행으로 본다.
+            #   대기끼리 줄 세우는 depends_on(대기 A→대기 B)은 무기한 선행대기 주차·메타 의존 사슬로
+            #   무관한 티켓까지 막았다(실측: 58건 선행대기·그 중 20건 모표행/자리표시자 오탐).
+            #   두 대기 티켓의 같은 파일 충돌은 선점(claim) 시 파일 잠금이 이미 막는다.
+            #   롤백(1초): QUEUE_AUTODEP_INPROGRESS_ONLY_V1=0 → 예전처럼 대기 티켓도 선행으로 본다.
+            if _inprog_only and of != "진행중":
+                continue
+            if _umbrella_skip and of != "진행중":
+                ov = _autodep_files(om, primary_only=True) & mine
+            else:
+                ov = _autodep_files(om) & mine
+            if ov:
                 preds.append((oid, of, str(om.get("created") or "")))
         if not preds:
             continue
@@ -552,6 +642,7 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
     _ids = resolve_ids(_rels)
     rows = [_row(f, s, h, p, parse_meta(p), id_override=_ids.get(f"{f}/{h + '/' if h else ''}{p.name}", ""))
             for f, s, h, p in _ents]
+    rows = canonicalize_rows(rows)
     # 261225-QDB-PROP-META 0원 검증: 제안함은 제목 없는 행이 0건이어야 한다.
     assert not [r[0] for r in rows if r[2] == "제안함" and not (r[7] or "").strip()], "제안함 title 누락"
     con = connect(db)
@@ -568,7 +659,7 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
         if recent:
             keep_rows = [r for r in con.execute("SELECT * FROM tickets")
                          if r[0] in recent]
-            rows = [r for r in rows if r[0] not in recent] + keep_rows
+            rows = canonicalize_rows([r for r in rows if r[0] not in recent] + keep_rows)
         changed = bool(ghosts) or len(old) != len(rows) or any(
             r[0] not in old or old[r[0]][1] != r[1] or old[r[0]][2] != r[2]
             or old[r[0]][3] != r[5] for r in rows)
@@ -841,6 +932,8 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
             dup_evt = False
             if not same:
                 dup_evt = _is_dup_transition(con, new[1], detail, folder, generation=gen)
+            _gfm = (os.environ.get("GIGAFACTORY_V2") == "1" and con.execute("SELECT 1 FROM sqlite_master WHERE name='gf_control'").fetchone() and con.execute("SELECT mode FROM gf_control WHERE singleton=1").fetchone()[0] in ("active","drain"))
+            if _gfm: return False
             with con:
                 con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
                 if tid:
@@ -857,10 +950,56 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                     else:
                         con.execute("DELETE FROM tickets WHERE id=? AND filename!=?",
                                     (tid, rel))
-                con.execute(
-                    "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    new)
-                if not same and not dup_evt:
+                skip_insert = False
+                if _canonical_on() and tid:
+                    _others = con.execute(
+                        "SELECT filename,folder,status,title,updated_at FROM tickets "
+                        "WHERE id=? AND filename!=?", (tid, rel)).fetchall()
+                    if _others:
+                        try:
+                            _mt = (DEFAULT_ROOT / rel).stat().st_mtime
+                        except Exception:
+                            _mt = time.time()
+                        _new_rank = _canon_rank(rel, folder, folder, _mt)
+                        _taken = {r[0] for r in con.execute("SELECT id FROM tickets")}
+                        for _o in _others:
+                            # 261229-QDB-MIRROR-MTIME: 정본 순위는 canonicalize_rows 와 같은 파일 mtime 으로.
+                            # DB updated_at(거울 시각=지금)으로 매기면 방금 거울된 상대가 늘 최신으로 보여
+                            # id 충돌 쌍이 매 회차 맞바뀌어 guard 가 영원히 수렴하지 못했다.
+                            try:
+                                _o_mt = (DEFAULT_ROOT / _o[0]).stat().st_mtime
+                            except Exception:
+                                _o_mt = _o[4]
+                            _o_rank = _canon_rank(_o[0], _o[1], _o[2], _o_mt)
+                            if (_o[3] or "").strip() == (new[7] or "").strip():
+                                if _o_rank <= _new_rank:
+                                    skip_insert = True  # 기존 정본 유지, 이 파일은 거울
+                                else:
+                                    con.execute("INSERT INTO ghost_archive VALUES (?,?,?,?,?)",
+                                                (time.time(), _o[0], tid, _o[1], ""))
+                                    con.execute("DELETE FROM tickets WHERE filename=?", (_o[0],))
+                            elif _o_rank < _new_rank:
+                                _nid = _derived_unique_id(rel, tid, _taken)
+                                _taken.add(_nid)
+                                new = (new[0], _nid) + tuple(new[2:])
+                            else:
+                                _nid = _derived_unique_id(_o[0], tid, _taken)
+                                _taken.add(_nid)
+                                con.execute("UPDATE tickets SET id=? WHERE filename=?",
+                                            (_nid, _o[0]))
+                # 261229-COST3-CANON-IDEM: canonical 분기에서 new[1] 이 파생 id 로 바뀐 뒤
+                #   same·dup_evt 를 원본 id 기준으로 두면, 행이 이미 있어도 매번 새 전이로
+                #   오인하고 파생 id 이벤트 중복검사가 원본 id 이력만 보게 돼 무한 반복된다.
+                #   최종 new[1] 로 다시 계산한다. 롤백: QDB_MIRROR_CANON_IDEM_V1=0.
+                if os.environ.get("QDB_MIRROR_CANON_IDEM_V1", "1") != "0":
+                    same = bool(cur) and tuple(cur) == (new[0], new[1], new[2], new[3],
+                                                        new[4], new[5], new[7])
+                    dup_evt = False if same else _is_dup_transition(con, new[1], detail, folder, generation=gen)
+                if not skip_insert:
+                    con.execute(
+                        "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        new)
+                if not skip_insert and not same and not dup_evt:
                     # 직전 이벤트와 같은 내용·2초 이내면 중복으로 보고 남기지 않는다
                     if _gen_idem_on():
                         last = con.execute(
@@ -940,19 +1079,14 @@ def dedupe_events(db=DB_PATH, window=2.0):
 
 
 def folder_rows(root=DEFAULT_ROOT):
-    rows = {}
     _ents = list(iter_tickets(Path(root)))
     _rels = [f"{f}/{h + '/' if h else ''}{p.name}" for f, s, h, p in _ents]
     _ids = resolve_ids(_rels)
-    for folder, status, holder, p in _ents:
-        m = parse_meta(p)
-        rel = f"{folder}/{holder + '/' if holder else ''}{p.name}"
-        rows[rel] = {"filename": rel, "id": (m.get("id") or "").strip() or _ids.get(rel, ""), "folder": folder,
-                     "status": status, "owner": m.get("owner", ""),
-                     "claimed_by": m.get("claimed_by", "")
-                     or (holder if folder == "진행중" else ""),
-                     "title": m.get("title", "")}
-    return rows
+    _tuples = [_row(f, s, h, p, parse_meta(p), id_override=_ids.get(f"{f}/{h + '/' if h else ''}{p.name}", ""))
+               for f, s, h, p in _ents]
+    return {r[0]: {"filename": r[0], "id": r[1], "folder": r[2], "status": r[3],
+                   "owner": r[4], "claimed_by": r[5], "title": r[7]}
+            for r in canonicalize_rows(_tuples)}
 
 
 # 261228 QDB_ROWS_FAST_V1(=0 롤백): db_rows 결과를 (db·WAL mtime_ns/size/ino) 서명으로 캐시.
@@ -1021,7 +1155,11 @@ def check(root=DEFAULT_ROOT, db=DB_PATH, limit=20):
         if diff:
             changed.append({"filename": rel, "diff": diff})
     from collections import Counter
-    return {"folder_count": len(folder), "db_count": len(mirror_rows),
+    _id_cnt = Counter(v["id"] for v in mirror_rows.values() if v.get("id"))
+    _dup_groups = sum(1 for n in _id_cnt.values() if n > 1)
+    return {"dup_id_groups": _dup_groups,
+            "dup_extra_rows": sum(n - 1 for n in _id_cnt.values() if n > 1),
+            "folder_count": len(folder), "db_count": len(mirror_rows),
             "folder_by": dict(Counter(v["folder"] for v in folder.values())),
             "db_by": dict(Counter(v["folder"] for v in mirror_rows.values())),
             "mismatch_count": len(missing) + len(extra) + len(changed),
@@ -1043,8 +1181,14 @@ def counts(db=DB_PATH):
         return {}
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     try:
-        return {s: n for s, n in con.execute(
-            "SELECT status, count(*) FROM tickets GROUP BY status")}
+        if not _canonical_on():
+            return {s: n for s, n in con.execute(
+                "SELECT status, count(*) FROM tickets GROUP BY status")}
+        _rows = [(r[0], r[1], r[2], r[3], "", "", "", r[4], "", "", "", "", r[5])
+                 for r in con.execute(
+                     "SELECT filename,id,folder,status,title,updated_at FROM tickets")]
+        from collections import Counter
+        return dict(Counter(r[3] for r in canonicalize_rows(_rows)))
     finally:
         con.close()
 

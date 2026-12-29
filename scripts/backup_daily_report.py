@@ -25,7 +25,64 @@ def last_match(log, patterns):
             if re.search(pat, l):
                 return f"{label} ({l.strip()[:60]})"
     return "결과줄 없음"
+def write_status_latest():
+    """261229 Day4-C: 흩어진 백업 상태 흔적 → 최신 성공 여부 4키 1장(backup_status_latest.json).
+    원천: restic_drill_last.json(ok) · backup_restore_drill.json(last.ok) · hermes_4tb_backup.last(rc=0).
+    롤백(1초): BACKUP_STATUS_LATEST_V1=0 → 아무 것도 쓰지 않음."""
+    import json as _json, os as _os
+    if _os.environ.get("BACKUP_STATUS_LATEST_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    st = HOME / ".hermes" / "state"
+
+    def _text(name):
+        try:
+            return (st / name).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return ""
+
+    def _json_ok(name, *keys):
+        try:
+            v = _json.loads(_text(name))
+            for k in keys:
+                v = v.get(k) if isinstance(v, dict) else None
+            return bool(v)
+        except Exception:
+            return False
+
+    rc4 = None
+    for line in _text("hermes_4tb_backup.last").splitlines():
+        if line.strip().startswith("rc="):
+            try:
+                rc4 = int(line.split("=", 1)[1].strip())
+            except ValueError:
+                rc4 = None
+    scattered = 0
+    try:
+        for e in st.iterdir():
+            n = e.name.lower()
+            if ("backup" in n
+                    and e.name != "backup_status_latest.json"
+                    and not e.name.startswith(".backup_status_latest")):
+                scattered += 1
+    except OSError:
+        pass
+    out = {"last_restic_ok": _json_ok("restic_drill_last.json", "ok"),
+           "last_dr_pass": _json_ok("backup_restore_drill.json", "last", "ok"),
+           "last_4tb_ok": rc4 == 0,
+           "scattered_count": scattered}
+    try:
+        tmp = st / ".backup_status_latest.json.tmp"
+        tmp.write_text(_json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _os.replace(str(tmp), str(st / "backup_status_latest.json"))
+    except Exception:
+        pass
+    return out
+
 def main():
+    try:
+        write_status_latest()
+    except Exception:
+        pass
     parts = []
     parts.append("GitHub " + last_match("github_backup.log",
         [(r"pushed", "✅"), (r"skip unchanged", "✅변경없음"), (r"ABORT|FAIL", "❌")]))

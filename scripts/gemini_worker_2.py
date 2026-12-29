@@ -1091,6 +1091,21 @@ def _run_codex_auto_parallel() -> None:
         script = "/home/fred9303/.hermes/scripts/gemini_worker_2.py"
     for wid in ("codex_auto_2", "codex_auto_3"):
         try:
+            # [261229 슬롯1 · COMBO-A] GW2_CODEX_CHILD_PRECHECK_V1(=0 롤백): 가드 미준비면 자식 기동 생략
+            if os.environ.get("GW2_CODEX_CHILD_PRECHECK_V1", "1").strip() != "0":
+                try:
+                    import codex_guard_wrapper as _cgw_pre
+                    _gpre = _cgw_pre.evaluate_guard(worker_id=wid)
+                    if _gpre.get("action") != "ready":
+                        log(f"{wid} 가드 미준비 → 자식 기동 생략")
+                        try:
+                            _write_codex_auto_status("disabled" if not _gpre.get("expired") else "expired",
+                                                     note=str(_gpre.get("reason") or "guard_not_ready"), worker_id=wid)
+                        except Exception:
+                            pass
+                        continue
+                except Exception as _cgw_e:
+                    log(f"{wid} 가드 사전확인 실패({type(_cgw_e).__name__}) → 자식 기동 진행")
             procs.append((wid, subprocess.Popen([sys.executable, script, "--who", wid])))
         except Exception as exc:
             log(f"{wid} 자식 기동 실패: {exc}")
@@ -1113,6 +1128,31 @@ def _run_codex_auto_parallel() -> None:
 
 
 def main() -> int:
+    # [261229 슬롯1 · COMBO-A] GW2_SINGLE_LOCK_V1(=0 롤백): codex_auto_* 자식까지 자기 프로필 락으로 1벌만.
+    _gw2_lockf = None
+    if os.environ.get("GW2_SINGLE_LOCK_V1", "1").strip() != "0":
+        try:
+            _gw2_lockf = open(LOCK_PATH, "w")
+            fcntl.flock(_gw2_lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"이미 실행 중({WHO}), 건너뜀")
+            return 0
+        except Exception as _gw2_le:
+            log(f"단일 락 준비 실패({type(_gw2_le).__name__}) → 락 없이 진행")
+            try:
+                if _gw2_lockf is not None:
+                    _gw2_lockf.close()
+            except Exception:
+                pass
+            _gw2_lockf = None
+        globals()["_GW2_LOCK_FD"] = _gw2_lockf
+    # 261229-DAY5A ALIVE_HEARTBEAT_V1(=0 롤백): 연락코어 생존 신호 — 일꾼이 도는 동안 10초 주기 Redis 하트비트(worker:<WHO>:alive, TTL 15s)
+    if os.environ.get("ALIVE_HEARTBEAT_V1", "1").strip() != "0":
+        try:
+            import live_redis_bus as _lrb_alive
+            _ALIVE_HB_STOP = _lrb_alive.start_heartbeat_thread(WHO, state="working")
+        except Exception:
+            pass
     if WHO in CODEX_AUTO_WORKERS:
         run_codex_auto_cycle(WHO)
         return 0
@@ -1133,12 +1173,13 @@ def main() -> int:
     if _l5 > LOAD_LIMIT:
         log(f"부하 높음(load5 {_l5:.2f}), 건너뜀")
         return 0
-    lockf = open(LOCK_PATH, "w")
-    try:
-        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        log("이미 실행 중, 건너뜀")
-        return 0
+    if _gw2_lockf is None:
+        lockf = open(LOCK_PATH, "w")
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("이미 실행 중, 건너뜀")
+            return 0
     # 261227 슬롯2: load_gate 단일 AIMD 동시 레인 입구 — 여유가 없으면 이번 주기 선점 보류
     # 롤백: GEMINI_WORKER_AIMD_GATE_V1=0 → 예전처럼 load5 기준만 본다.
     def _aimd_allow_gw():

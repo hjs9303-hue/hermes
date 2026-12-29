@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """261225-WORKER-TRUST-SCORE — 일꾼별 신뢰 점수(Trust Score 0~100) 0토큰 SQL 집계.
-observe_only: 기록만. WORKER_TRUST_GATE_V1=0 이면 자동 강등을 켜지 않는다(기본 0 = 기록만).
+observe_only: 기록만. WORKER_TRUST_GATE_V1 기본 1(261229 승격 · 롤백 WORKER_TRUST_GATE_V1=0 = 기록만).
 새 데몬·타이머 없음. 1회 실행 → ~/.hermes/state/worker_trust_score.json + 표 stdout.
 """
 import os, re, json, time, sqlite3, collections
@@ -142,7 +142,7 @@ def main():
             "verify_fail": c["verify_fail"],
         })
     rows.sort(key=lambda r: (-r["score"], -r["done"]))
-    gate = os.environ.get("WORKER_TRUST_GATE_V1", "0")
+    gate = os.environ.get("WORKER_TRUST_GATE_V1", "1")
     out = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "source": "queue.db(sql)",

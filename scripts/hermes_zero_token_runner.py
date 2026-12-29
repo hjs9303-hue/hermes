@@ -26,6 +26,14 @@ JOBS = [  # (이름, 스크립트, 주기분)
 #   롤백: ZERO_TOKEN_4PILLAR_AUDIT_V1=0 → 이 JOB 이 JOBS 에서 빠진다(기존 8개 그대로).
 if os.environ.get("ZERO_TOKEN_4PILLAR_AUDIT_V1", "1").strip() != "0":
     JOBS.append(("앱코어4기둥점검", "zr_modules/app_builder.py", 60, ["--audit-all"]))
+# 261229 슬롯2 BOOST10X1 #1·#5: 10배 부스트 기준선 하루 1회 측정(0원) — 롤백: BOOST10X_BASELINE_JOB_V1=0
+if os.environ.get("BOOST10X_BASELINE_JOB_V1", "1").strip() != "0":
+    JOBS.append(("10배부스트기준선", "boost10x_baseline.py", 1440))
+# 261229 슬롯2 BOOST10X1 #5: 성공 조건 자동 추출(0원) → state/success_patterns.json — 롤백: SUCCESS_PATTERN_JOB_V1=0
+if os.environ.get("SUCCESS_PATTERN_JOB_V1", "1").strip() != "0":
+    JOBS.append(("성공패턴추출", "impact_sim_and_success_patterns.py", 1440,
+                 ["patterns", "--top", "5", "--min-support", "3",
+                  "--out", str(HOME / ".hermes" / "state" / "success_patterns.json")]))
 
 def counts():
     out = {}

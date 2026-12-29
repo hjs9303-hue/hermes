@@ -488,7 +488,17 @@ def evaluate_ui_ratchet(
     baseline_path: Path | None = None,
 ) -> tuple[bool, list[str], dict | None]:
     """수정 전(Baseline) 대비 신규 UI 결함/회귀가 없을 때만 통과시키는 래칫 판정."""
-    if not isinstance(scan_out, dict) or not scan_out.get("canary_ok"):
+    if not isinstance(scan_out, dict):
+        return False, ["UI 카나리아 자가검증 실패"], None
+    if not scan_out.get("canary_ok"):
+        # 261229 R-10(canon355_s3): GATE_INFRA_UNVERIFIED(검사기 인프라 장애·라우트 결함 0)는 앱 FAIL이 아니다
+        #   → 통과+경고(무관 앱 완료 차단 금지). 롤백: UI_GATE_INFRA_SPLIT_V1=0
+        _gs_inf = str(scan_out.get("gate_status") or "")
+        _rts_inf = scan_out.get("routes") if isinstance(scan_out.get("routes"), dict) else {}
+        _ri_inf = sum(len((v or {}).get("issues") or []) for v in _rts_inf.values() if isinstance(v, dict))
+        if (_gs_inf == "GATE_INFRA_UNVERIFIED" and _ri_inf == 0
+                and os.getenv("UI_GATE_INFRA_SPLIT_V1", "1").strip() != "0"):
+            return True, ["GATE_INFRA_UNVERIFIED: 검사기 인프라(카나리아) 미검증 · 라우트 결함 0 → 통과+경고"], None
         return False, ["UI 카나리아 자가검증 실패"], None
 
     bp = baseline_path or Path(os.environ.get("UI_GATE_BASELINE_PATH") or UI_GATE_BASELINE_DEFAULT)
@@ -920,6 +930,23 @@ def _run_vcmd(vcmd: str, timeout_sec):
     return subprocess.run(_argv, capture_output=True, text=True, timeout=timeout_sec)
 
 
+def _verify_rc_review_guard(vcmd, r, meta=None):
+    """261229 C3 #62/#489 흡수: rc=0 마커 부분일치(PASS 10 ⊂ PASS 100)·구조 계약 거절. 차단 메시지 반환(없으면 '').
+
+    롤백: VERIFY_RC_REVIEW_V1=0 → queue_board_verify 쪽 가드와 함께 꺼짐."""
+    try:
+        import queue_board_verify as _qbv2
+        _bad, _why = _qbv2.verify_marker_false_pass(vcmd, r.stdout or "")
+        if _bad:
+            return "[GATE1 차단 · VERIFY_RC_REVIEW_V1] verify_cmd 마커 경계 거짓 통과(%s): cmd=%s" % (_why, str(vcmd)[:120])
+        _ok, _st, _rs = _qbv2.verify_rc_contract_gate(meta, r.returncode, r.stdout or "", r.stderr or "")
+        if not _ok:
+            return "[GATE1 차단 · VERIFY_RC_REVIEW_V1] verify_rc_contract 거절(%s: %s)" % (_st, _rs)
+    except Exception:
+        pass
+    return ""
+
+
 def _format_vcmd_fail(vcmd: str, rc: int, out: str) -> str:
     """verify_cmd 실패 시 빈 출력에도 명령과 다음 행동을 알려 주는 메시지를 만든다."""
     detail = str(out or "").strip()[:200] or "(출력 없음)"
@@ -1146,7 +1173,13 @@ def check_exit_hard_gate(
                 _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
                 msgs.append(_format_vcmd_fail(vcmd, r.returncode, r.stderr or r.stdout))
             else:
-                _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                _rv_guard = _verify_rc_review_guard(vcmd, r, meta)
+                if _rv_guard:
+                    failed = True
+                    _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                    msgs.append(_rv_guard)
+                else:
+                    _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
         except subprocess.TimeoutExpired:
             failed = True
             _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)

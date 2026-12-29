@@ -474,6 +474,63 @@ def audit_route(browser, path, name, max_screens):
 _CL_PW = sync_playwright  # FW-001 텍스트 카운트를 늘리지 않으려고 참조만 둔다 (호출 표기는 _CL_PW())
 
 
+
+# ════════════════════════════════════════════════════════════════════════════
+# 261227-472 KERNEL_STUDY_HASH_CHECK: 공부 문제은행 JSON sha256 기준 대조 (0토큰·읽기 전용)
+#   · 대상: 서빙 원본(NAS 미러) 문제은행 6종 + 대시보드 data 문제은행 3종
+#   · 정상이면 침묵, 불일치 시 1줄(STUDY_HASH_MISMATCH ...)만 출력한다.
+#   · 롤백: KERNEL_STUDY_HASH_CHECK=0 (검사 끔) · 기준 갱신: --study-hash-baseline
+#   · 새 데몬·타이머 0 — 기존 ui_zero_daily_audit 실행에 얹는다.
+# ════════════════════════════════════════════════════════════════════════════
+_STUDY_HASH_BASELINE = Path(os.environ.get("STUDY_HASH_BASELINE_PATH") or (STATE_DIR / "study_hash_baseline.json"))
+_STUDY_HASH_TARGETS = (
+    ("mirror", _STUDY_MIRROR_DIR, ("study_major_questions.json", "study_ncs_mock_questions.json",
+                                   "study_law_mock_questions.json", "study_jinri_questions.json",
+                                   "study_ox.json", "study_question_bank.json")),
+    ("data", DASH_DIR / "data", ("study_question_bank.json", "study_content_compound.json", "study_field_quiz.json")),
+)
+
+
+def _study_hash_now():
+    import hashlib
+    out = {}
+    for tag, root, names in _STUDY_HASH_TARGETS:
+        for fn in names:
+            fp = Path(root) / fn
+            try:
+                out["%s:%s" % (tag, fn)] = hashlib.sha256(fp.read_bytes()).hexdigest()
+            except OSError:
+                out["%s:%s" % (tag, fn)] = None
+    return out
+
+
+def check_study_hash_integrity(update=False):
+    """문제은행 sha256 기준 대조. 정상이면 None, 불일치면 1줄 문자열. update=True 면 기준을 새로 적는다."""
+    if os.environ.get("KERNEL_STUDY_HASH_CHECK", "1").strip() == "0":
+        return None
+    cur = _study_hash_now()
+    try:
+        base = (json.loads(_STUDY_HASH_BASELINE.read_text(encoding="utf-8")) or {}).get("sha256") or {}
+    except Exception:
+        base = {}
+    if update or not base:
+        try:
+            _STUDY_HASH_BASELINE.parent.mkdir(parents=True, exist_ok=True)
+            _STUDY_HASH_BASELINE.write_text(json.dumps({
+                "updated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                "rollback_env": "KERNEL_STUDY_HASH_CHECK=0",
+                "sha256": cur}, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+        return None
+    bad = [k for k in cur if base.get(k) and cur[k] != base.get(k)]
+    if not bad:
+        return None
+    return "STUDY_HASH_MISMATCH %d/%d: %s" % (
+        len(bad), len(cur),
+        ", ".join("%s %s→%s" % (k, (base.get(k) or "-")[:8], (cur[k] or "missing")[:8]) for k in bad[:4]))
+
+
 def run_closed_loop_dry():
     """--dry-run: 폐루프 검사만 실측해 출력한다. 상태·티켓·기준선·health_gate 를 쓰지 않는다."""
     t0 = datetime.datetime.now()
@@ -504,6 +561,9 @@ def run_closed_loop_dry():
     print("CLOSED_LOOP_DRY pass=%d fail=%d warn=%d skip=%d checks=%d elapsed=%.1fs" % (
         n_pass, n_fail, n_warn, n_skip, len(results), (datetime.datetime.now() - t0).total_seconds()))
     print("CLOSED_LOOP_JSON " + json.dumps(results, ensure_ascii=False))
+    _shm = check_study_hash_integrity()
+    if _shm:
+        print(_shm)
     return 0
 
 
@@ -517,7 +577,22 @@ def main():
     ap.add_argument("--polish-dry", action="store_true",
                     help="261225-GH8 v2 폴리시 WARN(비차단) 전용 자가 점검 — 상태·기준선 안 씀, 항상 rc=0")
     ap.add_argument("--prev-spec", action="store_true", help="버그·정리·체감 3갈래 경고 전용 점검 (0원, WARN rc=0)")
+    ap.add_argument("--study-hash-baseline", action="store_true",
+                    help="261227-472: 공부 문제은행 sha256 기준선을 지금 상태로 갱신하고 종료")
+    ap.add_argument("--study-hash-only", action="store_true",
+                    help="261227-472: 공부 문제은행 해시 대조만 실행(정상 침묵·불일치 1줄 rc=1)")
     args = ap.parse_args()
+    if getattr(args, "study_hash_baseline", False):
+        check_study_hash_integrity(update=True)
+        print("STUDY_HASH_BASELINE_UPDATED")
+        return 0
+    if getattr(args, "study_hash_only", False):
+        _shm = check_study_hash_integrity()
+        if _shm:
+            print(_shm)
+            return 1
+        print("STUDY_HASH_OK")
+        return 0
     if getattr(args, "prev_spec", False):
         _ps = check_prev_spec_drift()
         for _cid, _msg in _ps:
@@ -717,6 +792,9 @@ def main():
             check=False,
         )
 
+    _sh_msg = check_study_hash_integrity()
+    if _sh_msg:
+        print(_sh_msg)
     print(f"AUDIT_DONE routes={len(results)} fail_routes={sum(1 for r in results if r['fails'])} new_fails={len(new_fails)} top3_stale={top3_chk.get('stale')} top3_age_h={top3_chk.get('age_h')}")
     for r in results:
         print(f"  {r['route']}: http={r['status']} screens={r['light_m'].get('screens')} lc_l={r['light_m'].get('lowContrastCount')} lc_d={r['dark_m'].get('lowContrastCount')} align={r['dark_m'].get('rowMisalign')} pad={r['dark_m'].get('asymPad')} fails={r['fails']}")

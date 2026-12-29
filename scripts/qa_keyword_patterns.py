@@ -4,6 +4,7 @@
 새 오류를 발견하면 해당 앱 목록에 더하기만 하고, 정상 문구 오탐이 없는지
 --selftest 의 정상 예시에 함께 넣어 확인한다.
 """
+import os
 import re
 import sys
 
@@ -101,6 +102,8 @@ LAYOUT_CHECK_PATTERNS = [
     ("매분 cron 재발(* * * * *)", "cron_and_config_linter 단순화B 검사"),
     ("시간당 지표 5중 개별 cron 재발", "metrics_hourly 단일 러너 + cron_and_config_linter"),
     ("아침 보고 개별 발송 재발(09:30 요약과 중복)", "--no-send/--no-alert + cron_and_config_linter"),
+    # 261227-486 (2026-12-29) 음악·교번·독서 3앱 공통 세대 토큰 경합 차단
+    ("비동기 옛 응답이 새 화면 덮음(음악·교번·독서)", "세대토큰(generation ID): 요청 시작 시 generation 캡처→응답 반영 전 현재 generation과 비교→다르면 폐기 / 통과=옛 응답 폐기·최신만 표시, 실패=늦은 응답이 최신 상태 덮음"),
 ]
 
 # 매수·매도 추천 같은 '권유 금지' 문구는 면책 안내에서도 나온다.
@@ -183,6 +186,8 @@ def _selftest():
         hits = find_patterns(app, txt)
         if hits:
             fails.append(f"오탐 {app}: {txt} -> {hits}")
+    if os.environ.get("QA_GEN_TOKEN_V1", "1") != "0" and not any("세대토큰" in how for _, how in LAYOUT_CHECK_PATTERNS):  # 롤백 QA_GEN_TOKEN_V1=0
+        fails.append("세대토큰 체크리스트 항목 없음(261227-486)")
     total = sum(len(v) for v in APP_PATTERNS.values()) + len(COMMON)
     if fails:
         print("FAIL", *fails, sep="\n")

@@ -62,7 +62,7 @@ OPEN_MODE = 0o644
 # ══════════════════ 261228 묶음G BASE-SHA-WARN: relock 시점에 unlock 당시 sha256 대조 (롤백: CORE_LOCK_BASE_SHA_WARN_V1=0) ══════════════════
 #  free_llm_helper.py 덮어쓰기 사고(15:18 unlock → 15:19 relock 때 다른 사본으로 교체) 재발 방지용 경고 1줄.
 #  unlock 기록에 파일 내용 sha256을 남기고, relock 때 내용이 unlock 당시와 다르면 경고만 남긴다(차단 없음).
-#  기본 OFF(=0): CORE_LOCK_BASE_SHA_WARN_V1=1 일 때만 대조·경고. 켜져도 chmod/기준선/로그 외 동작 변화 0.
+#  기본 ON(=1): CORE_LOCK_BASE_SHA_WARN_V1=0 일 때만 끔(261228 기본 0→1 전환). 켜져도 chmod/기준선/로그 외 동작 변화 0.
 BASE_SHA_WARN_FLAG = "CORE_LOCK_BASE_SHA_WARN_V1"
 
 
@@ -691,6 +691,74 @@ def file_holders(path, include_stale=False):
             holders.append(_h)
     return holders
 
+# ══════════════════ 261229 WC3_PRE_EDIT_HOOK: unlock → 3단계 pre_edit 훅(중간 경보 + 자동 백업 1벌) 직결 ══════════════════
+#  모든 일꾼이 core_lock.py unlock 으로 파일을 열 때 자동으로 work_core_3stage_v1.hook("pre_edit", ...) 를 실행한다.
+#  경고·백업 전용 · 예외 안전 — 어떤 경우에도 정상 unlock/relock 을 막지 않는다.
+#  롤백(1초): CORE_LOCK_WC3_HOOK_V1=0 (또는 WORK_CORE_3STAGE_V1=0)
+def _wc3_hook_enabled():
+    return os.getenv("CORE_LOCK_WC3_HOOK_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _wc3_pick_ticket(who, holders):
+    """pre_edit 훅에 넘길 티켓 ID — env WORK_CORE_TICKET 우선, 없으면 이 파일을 쥔 티켓(보유자 우선)."""
+    t = (os.getenv("WORK_CORE_TICKET") or "").strip()
+    if t:
+        return t
+    hs = [h for h in (holders or []) if isinstance(h, dict)]
+    mine = [h for h in hs if h.get("claimed_by") == (who or "") or h.get("owner") == (who or "")]
+    pick = (mine or hs or [{}])[0]
+    return str(pick.get("id") or "").strip()
+
+
+def _wc3_pre_edit_hook(path, who, why="", holders=None):
+    """unlock 직결 — work_core_3stage_v1.hook('pre_edit') 실행 결과 요약(경고·백업 전용, 예외 안전)."""
+    if not _wc3_hook_enabled():
+        return None
+    try:
+        _scripts = str(Path(__file__).resolve().parent)
+        if _scripts not in sys.path:
+            sys.path.insert(0, _scripts)
+        from zr_modules import work_core_3stage_v1 as _wc3
+        _res = _wc3.hook("pre_edit", target=str(path), ticket=_wc3_pick_ticket(who, holders),
+                         worker=str(who or ""), do_backup=True)
+        if isinstance(_res, dict):
+            _pm = _res.get("path_mutex") or {}
+            _lf = _res.get("lease_fence") or {}
+            return {"ok": bool(_res.get("ok", True)), "ms": _res.get("ms"),
+                    "alerts": list(_res.get("alerts") or [])[:5],
+                    "write_blocked": bool(_res.get("write_blocked")),
+                    "block_reason": _res.get("block_reason", ""),
+                    "lease_fence": {"allowed": _lf.get("allowed"), "reason": _lf.get("reason"), "blocked": _lf.get("blocked")},
+                    "path_mutex": {"acquired": _pm.get("acquired"), "queued": _pm.get("queued"), "conflicts": _pm.get("conflicts")},
+                    "backup": [{"ok": b.get("ok"), "path": b.get("path"), "skipped_duplicate": bool(b.get("skipped_duplicate"))}
+                               for b in (_res.get("backup") or []) if isinstance(b, dict)]}
+    except Exception as e:  # noqa: BLE001 — 경고·백업 전용, 정상 unlock 을 막지 않는다
+        return {"ok": False, "error": ("%s: %s" % (type(e).__name__, e))[:160]}
+
+
+def _wc3_path_mutex_release(who, holders=None):
+    """relock 직결 — 파일 경로 순차 잠금 해제(티켓 owner + worker:who 후보). 예외 안전·반환만."""
+    if not _wc3_hook_enabled():
+        return None
+    try:
+        _scripts = str(Path(__file__).resolve().parent)
+        if _scripts not in sys.path:
+            sys.path.insert(0, _scripts)
+        from zr_modules import work_core_3stage_v1 as _wc3
+        cands = []
+        t = _wc3_pick_ticket(who, holders)
+        if t:
+            cands.append(t)
+        if who:
+            cands.append("worker:%s" % who)
+        _res = _wc3.hook("path_mutex_release", owners=cands)
+        if isinstance(_res, dict):
+            return {"released": _res.get("released") or [], "promoted": _res.get("promoted") or []}
+    except Exception:
+        return None
+    return None
+
+
 def unlock(path, who, why, minutes, force=False):
     p = Path(path)
     if not p.exists():
@@ -749,6 +817,10 @@ def unlock(path, who, why, minutes, force=False):
             for h in stale_holders[:5])
     if rw_split_enabled() and _rsv and _rsv.get("reservation"):
         _out["state_reservation"] = _rsv["reservation"]
+    # 261229 WC3_PRE_EDIT_HOOK: 파일을 여는 순간 3단계 pre_edit 훅 — 중간 충돌 경보 + 자동 백업 1벌(경고 전용, 정상 unlock 무영향).
+    _wc3_pe = _wc3_pre_edit_hook(p, who, why, holders=holders)
+    if _wc3_pe is not None:
+        _out["wc3_pre_edit"] = _wc3_pe
     return _out
 
 
@@ -979,7 +1051,7 @@ def relock(path, who="auto", why=""):
     locked = not is_write_open(p)
     steps.append(("chmod:%o" % _lk_mode) if locked else "chmod:FAILED")
 
-    # 261228 묶음G BASE-SHA-WARN: unlock 당시 sha256 ↔ relock 대상 sha256 불일치 경고(차단 없음 · 기본 OFF: CORE_LOCK_BASE_SHA_WARN_V1=1)
+    # 261228 묶음G BASE-SHA-WARN: unlock 당시 sha256 ↔ relock 대상 sha256 불일치 경고(차단 없음 · 기본 ON(=1): CORE_LOCK_BASE_SHA_WARN_V1=0 일 때만 끔)
     _bsha_warn = None
     if base_sha_warn_enabled():
         try:
@@ -1015,6 +1087,13 @@ def relock(path, who="auto", why=""):
             "rtc03_warnings": rtc03_warn}
     if _bsha_warn:
         _res["base_sha_warn"] = _bsha_warn
+    # 261229 WC3_PRE_EDIT_HOOK: 재잠금 = 파일 경로 순차 잠금 해제(대기 1번 승격) — 예외 안전.
+    try:
+        _wpm_rel = _wc3_path_mutex_release(who, holders=file_holders(p, include_stale=False))
+        if _wpm_rel is not None:
+            _res["wc3_path_mutex_release"] = _wpm_rel
+    except Exception:
+        pass
     return _res
 
 

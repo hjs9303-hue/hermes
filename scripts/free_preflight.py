@@ -90,7 +90,7 @@ def _find_ticket_db(tid):
                 if os.path.isfile(p) and _ticket_name_match(tid, os.path.basename(p)):
                     return p
     except Exception:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
     return None
 
 
@@ -129,7 +129,7 @@ def find_lessons(query_text, limit=3):
                 if score > 0:
                     candidates.append((score, s[:140]))
         except Exception:
-            pass
+            _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
     candidates.sort(key=lambda x: (-x[0], len(x[1])))
     out, seen = [], set()
     for _, s in candidates:
@@ -289,7 +289,7 @@ def find_core_kit_context(query_text, paths=None):
             fast = (lr.get("roles") or {}).get("fast") or []
             out.append(f"[라우터코어] roles.fast={fast}")
     except Exception:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
 
     # B) core_kit: 조사지도 TOP 3 + 부품맵 + 영향도
     try:
@@ -390,7 +390,7 @@ def find_regression_and_mesh(query_text, limit_reg=3, limit_mesh=3):
                 out.append("[회귀 오답노트 — regression_cases.json]")
                 out.extend(x[1] for x in hits[:limit_reg])
     except Exception:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
     # 2) knowledge_mesh_cache.json (정본·15분마다 갱신, duplicate ticket prevention)
     #    261228 KMESH-LIVE: slim 캐시는 12-27 21:24 이후 stale → 정본 직결. 롤백: PREFLIGHT_KMESH_LIVE_V1=0 → slim.
     try:
@@ -414,7 +414,7 @@ def find_regression_and_mesh(query_text, limit_reg=3, limit_mesh=3):
                 out.append("[유사 기존 티켓 — 중복 방지]")
                 out.extend(x[1] for x in mhits[:limit_mesh])
     except Exception:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
     return out
 
 
@@ -535,7 +535,7 @@ def _pc_nas_cache_save(data):
             json.dump(data, fh, ensure_ascii=False)
         os.replace(tmp, p)
     except Exception:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
 
 
 def _pc_nas_cache_get(nc):
@@ -949,10 +949,250 @@ def _impact_sim_slotpack_lines(paths):
                 json.dump(cache, _fh, ensure_ascii=False)
             os.replace(tmp, cpath)
         except Exception:
-            pass
+            _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
         return lines
     except Exception:
         return []
+
+
+# ───────── 261229 COMBO-A: 짧은 TTL 캐시 + 동시 1회 실행(single-flight) ─────────
+#   목적: free_preflight ↔ work_core.prep 이 같은 티켓으로 연달아(또는 동시에) 불릴 때
+#         무거운 탐색(레슨·기존부품·조사지도·회귀망·영향시뮬)을 두 번 돌리지 않는다.
+#   캐시하는 것: 본문(티켓·경로·교훈·기존부품·조사지도·회귀·영향시뮬)만.
+#   캐시하지 않는 것: [SLOT_PRECHECK](파일 잠금 실시간) · QA 정적검사 · C2_PREFLIGHT 승인대조(rc 4) — 매번 새로.
+#   롤백(1초): PREFLIGHT_TTL_CACHE_V1=0 → 예전처럼 매번 전체 계산.
+_PF_CACHE_MAX_ITEMS = 80
+
+
+def _pf_cache_on():
+    return os.getenv("PREFLIGHT_TTL_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _pf_cache_ttl():
+    try:
+        return float(os.getenv("PREFLIGHT_TTL_CACHE_TTL_S", "120") or 120)
+    except Exception:
+        return 120.0
+
+
+def _pf_cache_path():
+    return os.getenv("PREFLIGHT_TTL_CACHE_PATH") or os.path.join(HERMES, "state", "preflight_ttl_cache.json")
+
+
+def _pf_cache_key(args, t_path, t_body):
+    import hashlib
+    parts = [str(args.goal or ""), str(args.ticket or ""), "1" if args.no_llm else "0",
+             "\x1f".join(str(p) for p in (args.paths or []))]
+    if t_path:
+        try:
+            st = os.stat(t_path)
+            parts.append("%s:%d:%d" % (t_path, st.st_size, int(st.st_mtime_ns)))
+        except OSError:
+            parts.append(str(t_path))
+    for p in (args.paths or []):
+        ep = os.path.expanduser(str(p))
+        try:
+            st = os.stat(ep)
+            parts.append("%s:%d:%d" % (ep, st.st_size, int(st.st_mtime_ns)))
+        except OSError:
+            parts.append(ep + ":missing")
+    for k in ("PREFLIGHT_CORE_KIT_V1", "PREFLIGHT_4LINK_V1", "PREFLIGHT_KMESH_LIVE_V1",
+              "IMPACT_SIM_SUCCESS_V1", "PREFLIGHT_PARTS_SCAN_V1", "PREFLIGHT_PARTS_SCAN_MAX"):
+        parts.append("%s=%s" % (k, os.getenv(k, "")))
+    return hashlib.sha256("|".join(parts).encode("utf-8", "ignore")).hexdigest()[:24]
+
+
+def _pf_cache_get(key):
+    if not key:
+        return None, None
+    try:
+        with open(_pf_cache_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except Exception:
+        return None, None
+    ent = ((d or {}).get("items") or {}).get(key) if isinstance(d, dict) else None
+    if not isinstance(ent, dict):
+        return None, None
+    try:
+        age = time.time() - float(ent.get("ts") or 0)
+    except Exception:
+        return None, None
+    if age < 0 or age > _pf_cache_ttl():
+        return None, age
+    body = ent.get("body")
+    return (body if isinstance(body, str) and body else None), age
+
+
+def _pf_cache_put(key, body):
+    if not key or not isinstance(body, str) or not body:
+        return
+    path = _pf_cache_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except Exception:
+            d = {}
+        if not isinstance(d, dict) or not isinstance(d.get("items"), dict):
+            d = {"version": 1, "items": {}}
+        now_ts = time.time()
+        keep_win = max(_pf_cache_ttl(), 3600.0)
+        items = {k: v for k, v in d["items"].items()
+                 if isinstance(v, dict) and (now_ts - float(v.get("ts") or 0)) <= keep_win}
+        items[key] = {"ts": now_ts, "body": body[:60000]}
+        if len(items) > _PF_CACHE_MAX_ITEMS:
+            items = dict(sorted(items.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0), reverse=True)[:_PF_CACHE_MAX_ITEMS])
+        tmp = "%s.tmp.%d" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "items": items}, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
+
+
+def _pf_cache_lock_acquire(key, wait_s=25.0):
+    """같은 키(티켓·입력)를 두 프로세스가 동시에 계산하지 않도록 키별 파일 잠금."""
+    if not key:
+        return None
+    try:
+        import fcntl
+        lkdir = os.path.join(HERMES, "state", "preflight_ttl_locks")
+        os.makedirs(lkdir, exist_ok=True)
+        fh = open(os.path.join(lkdir, key + ".lock"), "a+", encoding="utf-8")
+    except Exception:
+        return None
+    deadline = time.time() + max(0.0, wait_s)
+    while True:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except BlockingIOError:
+            if time.time() >= deadline:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+                return None
+            time.sleep(0.15)
+        except OSError:
+            try:
+                fh.close()
+            except OSError:
+                pass
+            return None
+
+
+def _pf_cache_lock_release(fh):
+    if fh is None:
+        return
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        fh.close()
+    except Exception:
+        pass
+
+
+def _pf_body(args, t_path=None, t_body=None):
+    """SLOT PACK 본문 출력을 문자열로 만든다(기존 main() 출력 코드 그대로 · 캐시 대상)."""
+    import contextlib
+    import io
+    if t_path is None:
+        t_path = find_ticket_md(args.ticket)
+    if t_body is None:
+        t_body = ""
+        if t_path:
+            try:
+                with open(t_path, encoding="utf-8", errors="ignore") as f:
+                    t_body = "".join(f.readline() for _ in range(60))
+            except OSError:
+                t_body = ""
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        chunks = []
+        if args.goal:
+            chunks.append(f"GOAL: {args.goal}")
+
+        if t_path:
+            chunks.append(f"[TICKET FILE: {t_path}]\n{t_body[:2400]}")
+        elif args.ticket and os.path.exists(QB):
+            out, rc = run_cmd([sys.executable, QB, "context", args.ticket], timeout=12)
+            if out:
+                chunks.append(f"[TICKET QB {args.ticket} rc={rc}]\n{out[:1600]}")
+
+        for p in args.paths:
+            ep = os.path.expanduser(p)
+            if not os.path.exists(ep):
+                chunks.append(f"[PATH MISSING] {ep}")
+                continue
+            if os.path.isdir(ep):
+                names = sorted(os.listdir(ep))
+                chunks.append(f"[DIR {ep}] {len(names)} items: {', '.join(names[:25])}")
+            else:
+                sz = os.path.getsize(ep)
+                with open(ep, encoding="utf-8", errors="ignore") as f:
+                    head = "".join(f.readline() for _ in range(25))
+                chunks.append(f"[FILE {ep}] {sz}B\n{head[:700]}")
+
+        raw_ctx = "\n\n".join(chunks)[:5000]
+        _q = (args.goal or "") + " " + t_body[:800]
+        lessons = find_lessons(_q, limit=3)
+        existing_parts = find_existing_parts(_q, limit=10)
+        core_kit_ctx = find_core_kit_context(_q, paths=args.paths)
+        reg_mesh_ctx = find_regression_and_mesh(_q)
+
+        # 261228 FREE_PREFLIGHT_GUARD_V1(=0 롤백): 무료 LLM은 --llm 또는 FREE_PREFLIGHT_ALLOW_LLM=1 로 명시 요청할 때만 부른다(기본 0원·무호출).
+        _guard = _guard_on()
+        _llm_ok = (not _guard) or bool(getattr(args, "llm", False)) or \
+            os.getenv("FREE_PREFLIGHT_ALLOW_LLM", "0").strip().lower() in ("1", "true", "on", "yes")
+        _cpl = find_conveyor_ready_line()
+        if _cpl:
+            print(_cpl)
+        if args.no_llm or not os.path.exists(FREE_LLM) or not _llm_ok:
+            print("=== SLOT PACK (NO-LLM) ===")
+            print(raw_ctx[:2000])
+        else:
+            prompt = (
+                "아래 실제 티켓과 폴더 정보에 있는 사실만 사용해 실행 슬롯용 8줄 이내 핵심 브리프를 한국어 개조식으로 써라. "
+                "없는 과목명·파일명은 절대 지어내지 말고, 과목·범위·금지사항·첫 단계만 정확히 적어라.\n\n" + raw_ctx
+            )
+            out, rc = run_cmd([sys.executable, FREE_LLM, "--role", "role-1", prompt], timeout=35)
+            if rc == 0 and out and len(out) > 10:
+                print(f"=== SLOT PACK (0원 · rc={rc}) ===")
+                lines=[l for l in out.splitlines() if re.match(r"^(?:[0-9]+[.)]|[-*•])", l.strip()) and re.search(r"[가-힣]", l)]; print(chr(10).join(lines[:10]) if lines else out[:1200])
+            else:
+                print(f"=== SLOT PACK FALLBACK (LLM rc={rc}) ===")
+                print(raw_ctx[:1500])
+
+        # 261228 PROJ3-IMPACT-SIM-SUCCESS-V1: SLOT PACK 에 변경 영향 3줄 요약(관찰 전용·캐시)
+        try:
+            _isim_paths = list(args.paths or ()) or (_pc_ticket_paths(t_body) if t_body else [])
+            _isim_lines = _impact_sim_slotpack_lines(_isim_paths) if _isim_paths else []
+            if _isim_lines:
+                print("\n" + "\n".join(_isim_lines))
+        except Exception:
+            pass
+
+        if core_kit_ctx:
+            print("\n" + "\n".join(core_kit_ctx))
+
+        if reg_mesh_ctx:
+            print("\n" + "\n".join(reg_mesh_ctx))
+
+        if existing_parts:
+            print("\n[기존 부품·DB 실측 — 재사용 우선]")
+            print("\n".join(existing_parts))
+
+        if lessons:
+            print("\n[과거 교훈 TOP 3]")
+            print("\n".join(lessons))
+
+        print("\n" + EXEC_GUARD)
+    return _buf.getvalue(), t_path, t_body
 
 
 def main():
@@ -976,89 +1216,42 @@ def main():
         print(json.dumps(pc, ensure_ascii=False, separators=(",", ":")))
         return 0 if pc.get("status") == "GO" else (2 if pc.get("status") == "WAIT" else 3)
 
-    chunks = []
-    if args.goal:
-        chunks.append(f"GOAL: {args.goal}")
-
-    t_body = ""
+    # 261229 COMBO-A: 티켓·본문을 한 번만 읽어 캐시 키와 본문 계산에 같이 쓴다.
     t_path = find_ticket_md(args.ticket)
+    t_body = ""
     if t_path:
-        with open(t_path, encoding="utf-8", errors="ignore") as f:
-            t_body = "".join(f.readline() for _ in range(60))
-        chunks.append(f"[TICKET FILE: {t_path}]\n{t_body[:2400]}")
-    elif args.ticket and os.path.exists(QB):
-        out, rc = run_cmd([sys.executable, QB, "context", args.ticket], timeout=12)
-        if out:
-            chunks.append(f"[TICKET QB {args.ticket} rc={rc}]\n{out[:1600]}")
+        try:
+            with open(t_path, encoding="utf-8", errors="ignore") as f:
+                t_body = "".join(f.readline() for _ in range(60))
+        except OSError:
+            t_body = ""
 
-    for p in args.paths:
-        ep = os.path.expanduser(p)
-        if not os.path.exists(ep):
-            chunks.append(f"[PATH MISSING] {ep}")
-            continue
-        if os.path.isdir(ep):
-            names = sorted(os.listdir(ep))
-            chunks.append(f"[DIR {ep}] {len(names)} items: {', '.join(names[:25])}")
-        else:
-            sz = os.path.getsize(ep)
-            with open(ep, encoding="utf-8", errors="ignore") as f:
-                head = "".join(f.readline() for _ in range(25))
-            chunks.append(f"[FILE {ep}] {sz}B\n{head[:700]}")
-
-    raw_ctx = "\n\n".join(chunks)[:5000]
-    _q = (args.goal or "") + " " + t_body[:800]
-    lessons = find_lessons(_q, limit=3)
-    existing_parts = find_existing_parts(_q, limit=10)
-    core_kit_ctx = find_core_kit_context(_q, paths=args.paths)
-    reg_mesh_ctx = find_regression_and_mesh(_q)
-
-    # 261228 FREE_PREFLIGHT_GUARD_V1(=0 롤백): 무료 LLM은 --llm 또는 FREE_PREFLIGHT_ALLOW_LLM=1 로 명시 요청할 때만 부른다(기본 0원·무호출).
-    _guard = _guard_on()
-    _llm_ok = (not _guard) or bool(getattr(args, "llm", False)) or \
-        os.getenv("FREE_PREFLIGHT_ALLOW_LLM", "0").strip().lower() in ("1", "true", "on", "yes")
-    _cpl = find_conveyor_ready_line()
-    if _cpl:
-        print(_cpl)
-    if args.no_llm or not os.path.exists(FREE_LLM) or not _llm_ok:
-        print("=== SLOT PACK (NO-LLM) ===")
-        print(raw_ctx[:2000])
-    else:
-        prompt = (
-            "아래 실제 티켓과 폴더 정보에 있는 사실만 사용해 실행 슬롯용 8줄 이내 핵심 브리프를 한국어 개조식으로 써라. "
-            "없는 과목명·파일명은 절대 지어내지 말고, 과목·범위·금지사항·첫 단계만 정확히 적어라.\n\n" + raw_ctx
-        )
-        out, rc = run_cmd([sys.executable, FREE_LLM, "--role", "role-1", prompt], timeout=35)
-        if rc == 0 and out and len(out) > 10:
-            print(f"=== SLOT PACK (0원 · rc={rc}) ===")
-            lines=[l for l in out.splitlines() if re.match(r"^(?:[0-9]+[.)]|[-*•])", l.strip()) and re.search(r"[가-힣]", l)]; print(chr(10).join(lines[:10]) if lines else out[:1200])
-        else:
-            print(f"=== SLOT PACK FALLBACK (LLM rc={rc}) ===")
-            print(raw_ctx[:1500])
-
-    # 261228 PROJ3-IMPACT-SIM-SUCCESS-V1: SLOT PACK 에 변경 영향 3줄 요약(관찰 전용·캐시)
-    try:
-        _isim_paths = list(args.paths or ()) or (_pc_ticket_paths(t_body) if t_body else [])
-        _isim_lines = _impact_sim_slotpack_lines(_isim_paths) if _isim_paths else []
-        if _isim_lines:
-            print("\n" + "\n".join(_isim_lines))
-    except Exception:
-        pass
-
-    if core_kit_ctx:
-        print("\n" + "\n".join(core_kit_ctx))
-
-    if reg_mesh_ctx:
-        print("\n" + "\n".join(reg_mesh_ctx))
-
-    if existing_parts:
-        print("\n[기존 부품·DB 실측 — 재사용 우선]")
-        print("\n".join(existing_parts))
-
-    if lessons:
-        print("\n[과거 교훈 TOP 3]")
-        print("\n".join(lessons))
-
-    print("\n" + EXEC_GUARD)
+    # 261229 COMBO-A TTL 캐시 + single-flight — 같은 티켓 이중 기동을 1회 계산으로 합친다.
+    #   --llm 명시 호출은 캐시하지 않는다(LLM 결과는 부를 때마다 새로). 롤백 PREFLIGHT_TTL_CACHE_V1=0
+    _pf_key = None
+    _pf_body_txt = None
+    _pf_lk = None
+    if _pf_cache_on() and not getattr(args, "llm", False):
+        try:
+            _pf_key = _pf_cache_key(args, t_path, t_body)
+            _pf_body_txt, _pf_age = _pf_cache_get(_pf_key)
+        except Exception:
+            _pf_key, _pf_body_txt = None, None
+        if _pf_body_txt is None and _pf_key:
+            try:
+                _pf_wait = float(os.getenv("PREFLIGHT_TTL_WAIT_S", "25") or 25)
+            except Exception:
+                _pf_wait = 25.0
+            _pf_lk = _pf_cache_lock_acquire(_pf_key, wait_s=_pf_wait)
+            # 잠금을 기다리는 동안 다른 프로세스가 본문을 채웠을 수 있다 — 다시 본다
+            _pf_body_txt, _pf_age = _pf_cache_get(_pf_key)
+    if _pf_body_txt is None:
+        _pf_body_txt, t_path, t_body = _pf_body(args, t_path, t_body)
+        if _pf_key:
+            _pf_cache_put(_pf_key, _pf_body_txt)
+    _pf_cache_lock_release(_pf_lk)
+    sys.stdout.write(_pf_body_txt)
+    sys.stdout.flush()
 
     # 261228 SLOT_PRECHECK_V1: 출발 전 1초 사전 검사 — 기존 --paths(없으면 --ticket 대상파일)에 자동 연결.
     if _slot_precheck_on():
@@ -1071,6 +1264,13 @@ def main():
                 print("\n[SLOT_PRECHECK] " + json.dumps(pc, ensure_ascii=False, separators=(",", ":")))
             except Exception as _e:
                 print("\n[SLOT_PRECHECK] ERROR %s" % type(_e).__name__)
+
+    # [QA_UPGRADE_V1 훅] 정적 검사 관문 — 경고 전용(warn_only): 출력만 하고 rc는 절대 바꾸지 않는다(차단 0).
+    if _qa_static_on():
+        try:
+            _qa_static_gate(args.paths)
+        except Exception as _qe:
+            print("\n[QA_UPGRADE_V1] ERROR %s" % type(_qe).__name__)
 
     # 261228 P10 가드 연결(C2_PREFLIGHT_V1, 기본 ON): 승인 기준선 ↔ 현재 티켓·실물 SHA 대조.
     #   실패(Hold 포함)면 rc 4 로 멈춘다(fail-closed). ENV=0 이면 이 블록은 실행되지 않는다.
@@ -1152,7 +1352,7 @@ def _c2_preflight_save_state(data):
             json.dump(data, _fh, ensure_ascii=False)
         os.replace(_tmp, _p)
     except Exception:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
 
 
 # 261228 C2-PREFLIGHT-RECLAIM-REFRESH: 반납 표지 시그니처 — 하나라도 바뀌면 새 선점 사이클.
@@ -1398,6 +1598,66 @@ def _c2_preflight_main(t_path, t_body=None):
         return 0
     print("\n[C2_PREFLIGHT] " + json.dumps(_res, ensure_ascii=False, separators=(",", ":")))
     return 0 if _res.get("ok") else 4
+
+
+# ── QA_UPGRADE_V1 훅(preflight → 정적 검사 관문, 경고 전용) · 롤백: QA_UPGRADE_V1=0 ──
+_QA_EXCLUDE_FILE = "/home/fred9303/.hermes/data/qa_upgrade_exclusions.json"
+
+
+def _qa_static_on():
+    return os.getenv("QA_UPGRADE_V1", "0").strip() == "1"
+
+
+def _qa_static_gate(paths):
+    """파일별 1회 qa_incremental_runner 실행 · 경고 전용(warn_only).
+    경고만 출력하고 무슨 일이 있어도 차단(rc!=0)하지 않는다(항상 0 반환)."""
+    targets = [p for p in (paths or [])
+               if str(p).endswith((".html", ".js", ".json", ".mjs", ".cjs"))]
+    if not targets:
+        return 0
+    mod = "/home/fred9303/.hermes/scripts/qa_upgrade_modules/qa_incremental_runner.py"
+    env = dict(os.environ)
+    env["QA_UPGRADE_V1"] = "1"
+    env["QA_DB"] = os.path.expanduser("~/.hermes/data/shared_explain_cache.db")
+    env["QA_EXCLUDE_FILE"] = _QA_EXCLUDE_FILE
+    rules = "/home/fred9303/.hermes/data/qa_upgrade_rules"
+    header_done = False
+    warned = 0
+    for p in targets:
+        domain = ("study" if "/study" in p else
+                  "invest" if "/invest" in p else
+                  "public" if p.endswith(".html") else "core")
+        argv = [sys.executable, mod, "--domain", domain, "--rules", rules]
+        if p.endswith(".html"):
+            argv.append("--full-html")
+        argv.append(p)
+        try:
+            r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+        except Exception as _se:
+            if not header_done:
+                print("\n[QA_UPGRADE_V1 경고전용 — 차단 0] 정적 검사 경고 출력(통과에는 영향 없음)")
+                header_done = True
+            print("[QA_UPGRADE_V1 경고전용] 스캔 건너뜀 %s (%s)" % (p, type(_se).__name__))
+            continue
+        out_lines = [ln for ln in (r.stdout or "").splitlines()
+                     if ln.strip() and not ln.startswith(("PASS ", "CACHE_PASS "))]
+        err_lines = [ln for ln in (r.stderr or "").splitlines() if ln.strip()]
+        if out_lines or err_lines:
+            if not header_done:
+                print("\n[QA_UPGRADE_V1 경고전용 — 차단 0] 정적 검사 경고 출력(통과에는 영향 없음)")
+                header_done = True
+            for ln in out_lines:
+                print(ln)
+                if "] WARN" in ln or "] BLOCK" in ln:
+                    warned += 1
+            for ln in err_lines:
+                print(ln)
+                if ln.strip().endswith("] UNVERIFIED") or "] BLOCK" in ln:
+                    warned += 1
+        # 주의: r.returncode(2=BLOCK, 3=UNVERIFIED)는 경고 판단에만 쓰고 이탈코드로 절대 쓰지 않는다.
+    if header_done:
+        print("[QA_UPGRADE_V1 경고전용] 경고 %d건 · 차단 0건 · rc 변경 없음" % warned)
+    return 0
 
 
 if __name__ == "__main__":

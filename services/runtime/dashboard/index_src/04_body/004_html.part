@@ -8,6 +8,7 @@
       <a class="app-tab" href="/shift-app" data-nav="shift">교번표</a>
       <a class="app-tab" href="/work-app/" data-nav="work">업무</a>
       <a class="app-tab" href="/#tab-charts" data-nav="invest" onclick="return navTo('invest')">투자</a>
+      <a class="app-tab" href="/patchnotes.html" data-nav="patchnotes">패치노트</a>
     </nav>
 
         <!-- 실시간 파이프라인 진행 상태 알림 영역 -->

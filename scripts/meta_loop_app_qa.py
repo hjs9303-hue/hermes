@@ -424,15 +424,15 @@ def check_app(pw_browser, app, route, full, shot_dir,
     metrics["text_len"] = len(txt)
     if status == 200 and len(txt.strip()) < 50:
         defects.append({"kind": "빈화면", "detail": f"글자 {len(txt.strip())}자", "hard": True})
-    # 티켓 제목(.ttl)이나 보류 사유(.reason)에 박힌 글자·과거 스냅샷 숫자는
-    # 앱 고장(오류문구)이나 상태 카운터가 아니므로 제외한다.
+    # 티켓 제목(.ttl)·보류 사유(.reason)·최근 승인 칩(.rc)에 박힌 글자·과거 스냅샷 숫자는
+    # 앱 고장(오류문구)이나 상태 카운터가 아니므로 제외한다. (261229 QA-4ebb65: 최근 칩 제목의 '진행중3건' 오탐)
     count_txt = txt
     try:
         ct = pg.evaluate("""() => {
             const b = document.body;
             if (!b) return '';
             const skip = [];
-            b.querySelectorAll('.ttl, .reason').forEach(el => {
+            b.querySelectorAll('.ttl, .reason, .rc').forEach(el => {
                 const t = (el.innerText || '').trim();
                 if (t) skip.push(t);
             });
@@ -455,7 +455,7 @@ def check_app(pw_browser, app, route, full, shot_dir,
         if _hit["match"] not in BAD_WORDS:
             defects.append({"kind": "검수패턴", "detail": _hit["label"], "hard": False})
     for label in ("대기", "진행중", "완료", "보류"):
-        nums = set(re.findall(label + r"\s*(\d+)\s*건", count_txt))
+        nums = set(re.findall(r"(?<![가-힣A-Za-z0-9_])" + label + r"\s*(\d+)\s*건", count_txt))
         if len(nums) > 1:
             defects.append({"kind": "숫자불일치의심", "detail": f"{label} {sorted(nums)}건 (범위 다를 수 있음)", "hard": False})
     # 261220 QA-acae28: 홈 더 보기 details 안에 접어 둔 내용(프로젝트 현황·사무실)을

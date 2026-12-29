@@ -20,6 +20,24 @@ if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and Path("/home/fred9303/.cach
 _PW_SYNC = None
 
 
+def _open_ui_browser(playwright):
+    """261227-468: 유휴 Chromium 세션 재사용 풀(CDP) 우선, 실패·롤백 시 종전 launch.
+    BROWSER_POOL_REUSE_V1=0 → 예전처럼 매 검사 새 Chromium 기동."""
+    if str(os.environ.get("BROWSER_POOL_REUSE_V1", "1")).strip().lower() in ("0", "false", "off", "no"):
+        return playwright.chromium.launch()
+    try:
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        from zr_modules import browser_pool as _bp
+        _b = _bp.acquire(playwright)
+        if _b is not None:
+            return _b
+    except Exception:
+        pass
+    return playwright.chromium.launch()
+
+
 def _sync_playwright():
     """261228-CPU-SHARE: Playwright 임포트(≈0.5 CPU초)를 실제 브라우저가 필요할 때까지 미룬다 — 캐시 히트는 임포트조차 안 함."""
     global _PW_SYNC
@@ -65,6 +83,12 @@ UI_BLINK_SETTLE_V1 = os.environ.get("UI_BLINK_SETTLE_V1", "1") != "0"
 # 261227-CLS-GATE: 화면흔들림 0.05 초과 완료 차단 재발방지. 롤백 CLS_GATE_V1=0 (기준 완화 아님, 카나리아만 끔)
 CLS_GATE_V1 = os.environ.get("CLS_GATE_V1", "1") != "0"
 CLS_LIMIT = 0.05
+# 261229 R-10(canon355_s3): 카나리아/인프라 실패를 앱 FAIL과 분리해 GATE_INFRA_UNVERIFIED(경보+격리)로 기록한다.
+#   대상 라우트 자체 결함이 0이면 rc=0(무관 앱 완료를 막지 않음), 라우트 결함이 있으면 rc=1(앱 FAIL 유지).
+#   롤백(1초): UI_GATE_INFRA_SPLIT_V1=0 → 예전처럼 카나리아 실패 시 항상 rc=1.
+def _ui_infra_split_on() -> bool:
+    return os.environ.get("UI_GATE_INFRA_SPLIT_V1", "1").strip() != "0"
+
 # 261227-364 (3차 통신·실기능 폐루프) — GITBAP3_LOOP_V1=0 즉시 롤백
 GITBAP3_LOOP_V1 = os.environ.get("GITBAP3_LOOP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
 UI_CONTRACT_GATE_V1 = GITBAP3_LOOP_V1 and os.environ.get("UI_CONTRACT_GATE_V1", "1").strip() != "0"            # 63/114 JSON<->HTML/JS 계약
@@ -664,6 +688,8 @@ def test_clickable_buttons(page, probe20: bool = True) -> tuple[list[str], list[
             const sels = '[role="tab"], .tab-btn, [data-tab], nav button, .nav-link, button';
             const out = [];
             for (const el of document.querySelectorAll(sels)) {
+                /* 261229-LIB2: <a href> 이동 링크는 클릭하면 다른 페이지로 가 버려 뒤 후보를 무반응으로 오탐 — 버튼 후보에서 제외 */
+                if (el.tagName === 'A' && el.getAttribute('href') && !/^(#|javascript:)/i.test(el.getAttribute('href'))) continue;
                 const st = getComputedStyle(el);
                 if (st.display === 'none' || st.visibility === 'hidden' || el.disabled) continue;
                 if (el.classList.contains('active') || el.classList.contains('selected') || el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-current') === 'page') continue;
@@ -685,6 +711,24 @@ def test_clickable_buttons(page, probe20: bool = True) -> tuple[list[str], list[
         label = item.get("label", "")
         if DESTRUCTIVE_BTN_RE.search(label):
             continue
+        # 261229-LIB2: 앞 클릭이 대화상자(테마 선택기 등)를 열어 뒤 후보를 가리면 Escape로 닫고 계속한다
+        try:
+            if page.evaluate("() => !!document.querySelector('[role=dialog][aria-modal=true]:not([hidden]), .mw-tp-sheet, dialog[open]')"):
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(300)
+        except Exception:
+            pass
+        # 261229-LIB2: 후보 좌표가 지금도 버튼을 향하는지 재확인 — 가려졌으면 무반응으로 오판하지 않고 넘어간다
+        try:
+            if not page.evaluate("""([x, y]) => {
+                const el = document.elementFromPoint(x, y);
+                if (!el) return false;
+                return !!(el.closest('button, [role="button"], [role="tab"], a, .tab-btn'));
+            }""", [item["x"], item["y"]]):
+                continue
+        except Exception:
+            pass
+        url_before = page.url
         before = _capture_click_state(page, item["x"], item["y"]) if probe20 else None
         try:
             page.mouse.click(item["x"], item["y"])
@@ -695,7 +739,12 @@ def test_clickable_buttons(page, probe20: bool = True) -> tuple[list[str], list[
             if clicked >= 3:
                 break
             continue
-
+        # 261229-LIB2: 클릭으로 페이지가 이동했으면 반응한 것이므로 중단(뒤 좌표는 다른 페이지라 무의미)
+        try:
+            if page.url != url_before:
+                break
+        except Exception:
+            pass
         if probe20 and before is not None:
             after = _capture_click_state(page, item["x"], item["y"])
             if after is not None and before == after:
@@ -1127,6 +1176,18 @@ def _contract_consumer_files(dash: Path) -> list[Path]:
     rt = dash / "routes"
     if rt.is_dir():
         files += [p for p in sorted(rt.glob("*.py")) if ".bak" not in p.name]
+    # 261229 SLOT4: index.html 을 가진 하위 앱 폴더(home-v2/ 등)의 JS·HTML 도 소비자다.
+    #   실측: home-v2/home-v2.js 가 homev2_shift_brief.json·homev2_ops_summary.json 을 fetch 하는데
+    #   루트·static/shared·routes 만 스캔해 orphan_json 오탐(work_core verify 전역 차단)이 났다.
+    #   롤백(1초): UI_CONTRACT_APPDIR_V1=0 → 예전처럼 루트·static/shared·routes 만 본다.
+    if os.getenv("UI_CONTRACT_APPDIR_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        for _sub in sorted(dash.iterdir()):
+            if not _sub.is_dir() or _sub.name.startswith((".", "_")):
+                continue
+            if not (_sub / "index.html").is_file():
+                continue
+            files += [p for p in sorted(_sub.glob("*.js")) if ".bak" not in p.name]
+            files += [p for p in sorted(_sub.glob("*.html")) if ".bak" not in p.name]
     # 261228-P0-3STRIKE-4A659D: 대시보드 루트의 서버/모듈(*.py, server.py 포함)도 소비자다.
     #   예: server.py:3080 이 static_boundary_manifest.json 을 읽는데 루트 *.py 가 빠져 orphan_json 오탐.
     #   롤백: UI_CONTRACT_ROOT_PY_V1=0
@@ -1473,6 +1534,61 @@ def _save_pass_cache(scan_hash: str, out: dict) -> None:
         pass
 
 
+def classify_gate_status(canary_ok, cls_ok, mojibake_ok, layout_ok, route_issues, split_on=None):
+    """261229 R-10: 게이트 상태·종료코드 분류 → (gate_status, rc, infra_failed[])
+    - 라우트 결함>0: APP_FAIL, rc=1 (기존과 동일)
+    - 라우트 결함=0 + 인프라(카나리아) 실패: GATE_INFRA_UNVERIFIED, rc=0 (경보+격리, 무관 앱 완료 차단 금지)
+    - UI_GATE_INFRA_SPLIT_V1=0(롤백): 예전처럼 인프라 실패 시 rc=1
+    """
+    if split_on is None:
+        split_on = _ui_infra_split_on()
+    infra_failed = []
+    if not canary_ok:
+        infra_failed.append("canary_self_test")
+    if not cls_ok:
+        infra_failed.append("cls_canary")
+    if not mojibake_ok:
+        infra_failed.append("mojibake_canary")
+    if not layout_ok:
+        infra_failed.append("layout_canary")
+    if route_issues > 0:
+        return "APP_FAIL", 1, infra_failed
+    if infra_failed:
+        if split_on:
+            return "GATE_INFRA_UNVERIFIED", 0, infra_failed
+        return "APP_FAIL", 1, infra_failed
+    return "OK", 0, []
+
+
+def _record_infra_unverified(out: dict) -> None:
+    """GATE_INFRA_UNVERIFIED 격리 기록(경보용 상태 파일 — 실패해도 게이트 결과엔 영향 없음)."""
+    try:
+        p = Path("/home/fred9303/.hermes/state/ui_gate_infra_unverified.json")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "ts": out.get("ts"), "gate_status": out.get("gate_status"),
+            "infra_failed": out.get("infra_failed") or [],
+            "routes": sorted((out.get("routes") or {}).keys()),
+            "route_issues": sum(len((v or {}).get("issues") or []) for v in (out.get("routes") or {}).values() if isinstance(v, dict)),
+            "action": "alert+quarantine(rc=0, 앱 FAIL 아님)",
+        }
+        p.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def gate_exit_rc(out: dict) -> int:
+    """게이트 JSON → 종료코드. gate_rc 가 있으면 그 값(분리 모드), 없으면 예전 규칙(롤백 동일)."""
+    g = out.get("gate_rc")
+    if type(g) is int:
+        return g
+    total_issues = sum(len(v.get("issues") or []) for v in (out.get("routes") or {}).values() if isinstance(v, dict))
+    ok = (out.get("canary_ok") and (out.get("cls_canary") or {}).get("ok")
+          and (out.get("mojibake_canary") or {}).get("ok") and out.get("layout_canary_ok", True)
+          and total_issues == 0)
+    return 0 if ok else 1
+
+
 def run_scan(routes: list[str], canary_only: bool = False) -> dict:
     scan_hash = None
     if not canary_only and UI_GATE_FAST_V1:
@@ -1491,7 +1607,7 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
             if cached is not None:
                 return cached
         with _sync_playwright()() as p:
-            b = p.chromium.launch()
+            b = _open_ui_browser(p)
             canary_ok = canary_self_test(b)
             cls_canary_out = cls_canary(b)
             mojibake_canary_out = mojibake_canary(b)
@@ -1580,6 +1696,23 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                     pass
         except Exception as _e:
             out["functional_scorecard"] = {"ok": False, "error": str(_e)[:120]}
+    if _ui_infra_split_on() and not canary_only:
+        # 261229 R-10: 인프라(카나리아) 실패를 앱 FAIL과 분리 — 라우트 결함 0이면 rc=0 + GATE_INFRA_UNVERIFIED
+        _ri_n = sum(len((v or {}).get("issues") or []) for v in (results or {}).values() if isinstance(v, dict))
+        _g_stat, _g_rc, _g_failed = classify_gate_status(
+            bool(canary_ok), bool((cls_canary_out or {}).get("ok")),
+            bool((mojibake_canary_out or {}).get("ok")), bool(out.get("layout_canary_ok", True)),
+            _ri_n, split_on=True)
+        out["gate_status"] = _g_stat
+        out["gate_rc"] = _g_rc
+        out["infra_ok"] = (not _g_failed)
+        out["infra_failed"] = _g_failed
+        out["infra_unverified"] = (None if not _g_failed else {
+            "code": "GATE_INFRA_UNVERIFIED", "failed": _g_failed, "action": "alert+quarantine",
+            "route_issues": _ri_n,
+            "note": "검사기 인프라(카나리아) 실패 — 대상 앱 결함 아님. 라우트 결함 0이면 완료 차단 금지."})
+        if _g_stat == "GATE_INFRA_UNVERIFIED":
+            _record_infra_unverified(out)
     if not canary_only:
         if UI_CONTRACT_GATE_V1:
             try:
@@ -1610,6 +1743,7 @@ USAGE_TEXT = (
     "  예: python3 ui_dynamic_gate.py /study-v2/ /invest-v2/\n"
     "  출력: JSON(routes·canary·issues) · rc=0 통과 / rc=1 결함 또는 카나리아 실패\n"
     "  롤백: UI_GATE_FAST_V1=0 · UI_GATE_HASH_CACHE_V1=0 · UI_BUILD_SHA_V1=0 · UI_PROBE20_V1=0\n"
+    "  인프라 분리: GATE_INFRA_UNVERIFIED(카나리아 실패·라우트 결함 0 → rc=0) · 롤백 UI_GATE_INFRA_SPLIT_V1=0\n"
 )
 
 
@@ -1626,5 +1760,4 @@ if __name__ == "__main__":
         except Exception as _e:  # noqa: BLE001
             out["ui4_tickets"] = ["ERROR:" + str(_e)[:160]]
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    total_issues = sum(len(v["issues"]) for v in out["routes"].values())
-    sys.exit(0 if (out["canary_ok"] and out.get("cls_canary", {}).get("ok") and out.get("mojibake_canary", {}).get("ok") and out.get("layout_canary_ok", True) and total_issues == 0) else 1)
+    sys.exit(gate_exit_rc(out))

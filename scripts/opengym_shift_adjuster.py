@@ -53,6 +53,11 @@ OPTION_HOME = "집에서 하기"
 OPTION_REST = "휴식"
 OPTION_LABELS = (OPTION_START, OPTION_REDUCE, OPTION_HOME, OPTION_REST)
 
+# 3~7일 장기 휴식 뒤 복귀 완충: 복귀 첫날은 '운동 시작' 대신 30분(70%)·고중량 제외·자동 증량 보류.
+BUFFER_MIN_REST_DAYS = 3
+BUFFER_MAX_REST_DAYS = 7
+BUFFER_RULE = "3~7일 이상 연속 쉬었다면 복귀 첫날은 운동 시작 대신 30분(70%)으로 줄이고 고중량과 자동 증량을 뺀다."
+
 OPTIONS: dict[str, dict[str, Any]] = {
     OPTION_START: {"code": "start", "duration_min": 50, "volume_pct": 100,
                    "intensity_cap": "high", "allow_heavy_compound": True},
@@ -191,7 +196,7 @@ def _opt(label: str, recommended: bool, *, force_no_heavy: bool = False) -> dict
 def adjust(shift_type: Any, sleep: Any = None, *, sleep_bucket: str | None = None,
            consecutive_work_days: int = 0, night_sleep_after_night: bool | None = None,
            work_start: str = "", work_end: str = "", source: str = "",
-           date_key: str | None = None) -> dict[str, Any]:
+           date_key: str | None = None, rest_days_before: int = 0) -> dict[str, Any]:
     """교번 1일 × 수면 1건 → 4버튼 중 추천 1개 + 회차 유지·증량 보류 플래그."""
     if not is_enabled():
         return {"ok": False, "disabled": True, "env": ENV_FLAG + "=0", "schema": SCHEMA}
@@ -258,6 +263,20 @@ def adjust(shift_type: Any, sleep: Any = None, *, sleep_bucket: str | None = Non
         reasons.append("야간 근무일이다. 증량은 보류한다.")
     if bucket == "미입력" and not is_post_night:
         reasons.append("수면 미입력은 자동 증량 금지 대상이다.")
+    # 5-1) 장기 휴식(3~7일 이상) 뒤 복귀 완충 — 복귀 첫날은 강도를 낮춘다
+    try:
+        rest_days = max(0, int(rest_days_before or 0))
+    except (TypeError, ValueError):
+        rest_days = 0
+    return_buffer = rest_days >= BUFFER_MIN_REST_DAYS
+    if return_buffer:
+        if pick == OPTION_START:
+            pick, rc = OPTION_REDUCE, "return_buffer_after_rest"
+            if reasons and reasons[-1].startswith("최근 24시간 수면이"):
+                reasons.pop()
+        reasons.append(f"{rest_days}일 연속 쉬었다. 복귀 첫날은 30분(70%)으로 줄이고 고중량을 뺀다.")
+        progression_allowed = False
+        force_no_heavy = True
     auto_hold = not progression_allowed
 
     options = [_opt(lbl, lbl == pick, force_no_heavy=force_no_heavy) for lbl in OPTION_LABELS]
@@ -287,6 +306,9 @@ def adjust(shift_type: Any, sleep: Any = None, *, sleep_bucket: str | None = Non
         "auto_progression_hold": auto_hold,
         "progression_allowed": progression_allowed,
         "progression_rule": "증량은 수면 7h+ · 연속 근무 3일 미만 · 야간 직후 비번 아님 · 야간 근무일 아님일 때만 허용한다.",
+        "rest_days_before": rest_days,
+        "return_buffer": return_buffer,
+        "buffer_rule": BUFFER_RULE,
         "rotation_rule": {
             "advance_on_start": True, "advance_on_reduce30": True, "advance_on_home": True,
             "advance_on_rest": False,
@@ -519,7 +541,8 @@ def today_check(date_key: str | None = None, paths: Paths | None = None,
 def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
                   start_date: str = "2026-12-29", days: int = 120,
                   pattern: list[tuple[str, Any]] | None = None,
-                  anchor: str | None = None) -> dict[str, Any]:
+                  anchor: str | None = None,
+                  sleep_cycle: list[str] | None = None) -> dict[str, Any]:
     paths = paths or Paths.from_env()
     if pattern is None:
         pattern, anchor_db, psrc = load_pattern_from_db(paths.shift_db, office)
@@ -528,8 +551,10 @@ def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
         anchor = anchor or "2026-05-31"
         psrc = "explicit"
     start = dt.date.fromisoformat(start_date)
-    sleep_cycle = list(SLEEP_BUCKETS)  # 5일 주기로 모든 수면 구간을 한 번씩
+    sleep_cycle = list(sleep_cycle) if sleep_cycle else list(SLEEP_BUCKETS)  # 기본: 수면 5구간 순환
     day_rows: list[dict[str, Any]] = []
+    rest_streak = 0  # 직전까지 연속으로 추천이 '휴식'이었던 일수
+    buffer_days = 0
     for i in range(days):
         d = start + dt.timedelta(days=i)
         t, n = _pattern_type_for(pattern, anchor, d)
@@ -548,9 +573,12 @@ def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
         )
         dec = adjust(st, sleep_bucket=bucket, consecutive_work_days=consec,
                      night_sleep_after_night=slept, date_key=d.isoformat(),
-                     source=psrc)
+                     source=psrc, rest_days_before=rest_streak)
+        if dec.get("return_buffer"):
+            buffer_days += 1
         day_rows.append({"date": d, "weekday": d.weekday(), "type": st, "bucket": bucket,
-                         "consec": consec, "decision": dec})
+                         "consec": consec, "rest_streak_before": rest_streak, "decision": dec})
+        rest_streak = (rest_streak + 1) if dec.get("recommended") == OPTION_REST else 0
 
     decision_counts = Counter(f"{r['type']} × {r['bucket']} → {r['decision']['recommended']}" for r in day_rows)
 
@@ -559,7 +587,9 @@ def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
         tr = RotationTracker(pid)
         v = {"rest_high_violations": 0, "rest_start_violations": 0, "consec_hold_violations": 0,
              "missing_hold_violations": 0, "rotation_skip_violations": 0, "rotation_advance_violations": 0,
-             "monday_reset_violations": 0, "catchup_violations": 0, "heavy_on_rest_violations": 0}
+             "monday_reset_violations": 0, "catchup_violations": 0, "heavy_on_rest_violations": 0,
+             "under5_progression_violations": 0, "postnight_incomplete_high_violations": 0,
+             "buffer_violations": 0}
         max_carry = 0
         prev_index = tr.index
         for r in day_rows:
@@ -576,6 +606,9 @@ def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
                     v["rest_high_violations"] += 1
                     if dec["allow_heavy_compound"] is True:
                         v["heavy_on_rest_violations"] += 1
+                if (r["bucket"] in ("<5h", "미입력") or dec["shift"].get("night_sleep_after_night") is False) \
+                        and (dec["intensity_cap"] == "high" or dec["allow_heavy_compound"] is True):
+                    v["postnight_incomplete_high_violations"] += 1
             if not res["advanced"]:
                 # 휴식(또는 미완료)이면 회차 유지 — 비번·휴무 모두 같은 규칙.
                 if res["index"] != before_idx or res["next_session"] != tr.sessions[before_idx]:
@@ -587,9 +620,17 @@ def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
                 v["consec_hold_violations"] += 1
             if r["bucket"] == "미입력" and dec["progression_allowed"]:
                 v["missing_hold_violations"] += 1
-            # 월요일(weekday==0)에는 index가 직전 값에서 초기화되지 않아야 한다.
+            # ① 수면 <5h 또는 미입력 → 자동 증량 0
+            if r["bucket"] in ("<5h", "미입력") and dec["progression_allowed"]:
+                v["under5_progression_violations"] += 1
+            # ⑤ 월요일에도 index가 직전 값에서 초기화되지 않아야 한다.
             if r["weekday"] == 0 and before_idx != prev_index:
                 v["monday_reset_violations"] += 1
+            # 3~7일 장기 휴식 뒤 복귀 완충 — 시작/고중량/증량 금지
+            if dec.get("return_buffer"):
+                if dec["recommended"] == OPTION_START or dec["intensity_cap"] == "high" \
+                        or dec["allow_heavy_compound"] is True or dec["progression_allowed"]:
+                    v["buffer_violations"] += 1
             prev_index = tr.index
         prog_out[pid] = {
             "label": PROGRAMS[pid]["label"], "sessions": tr.sessions,
@@ -609,6 +650,14 @@ def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
         "day_days": sum(1 for r in day_rows if r["type"] == "day"),
         "max_consecutive_work": max((r["consec"] for r in day_rows), default=0),
         "consec_ge3_days": sum(1 for r in day_rows if r["consec"] >= 3),
+        "buffer_days": buffer_days,
+        "invariants": {
+            "① 수면<5h·미입력 자동증량 0": "under5_progression_violations + missing_hold_violations",
+            "② 야간 직후 비번+수면 미완료 고강도 0": "postnight_incomplete_high_violations",
+            "③ 휴식 후 회차 건너뛰기 0": "rotation_skip_violations",
+            "④ 놓친 볼륨 다음 날 합산 0": "catchup_violations",
+            "⑤ 월요일 초기화 0": "monday_reset_violations",
+        },
     }
     all_violations = sum(p["total_violations"] for p in prog_out.values())
     return {
@@ -625,6 +674,7 @@ def simulate_120d(paths: Paths | None = None, office: str = "gwangan",
             "post_night_rule": "rest(비번)은 off(휴무)가 아니다 — 고중량·고강도 제외, 7h+여도 30분만(고중량 제외).",
             "rotation_rule": "휴식이면 회차 유지, 운동을 하면 다음 회차로 1칸 전진. 월요일 초기화·건너뛰기 없음.",
             "catchup_rule": "놓친 볼륨은 다음 날로 몰아넣지 않는다(carryover 항상 0).",
+            "buffer_rule": BUFFER_RULE,
             "sleep_cycle": "120일 × 수면 5구간(7h+·6~7h·5~6h·<5h·미입력) 순환",
         },
     }
@@ -714,6 +764,29 @@ def run_selftest() -> tuple[bool, int, list[str]]:
     ok("sim_rotation_counts", all(
         p["completed"] + p["rests"] == 120 for p in sim["programs"].values()))
     ok("sim_split_3kinds", all(pid in PROGRAMS for pid in SPLIT_3KINDS) and len(SPLIT_3KINDS) == 3)
+    # 6-1) 속성 불변식 5개 키 존재 + 전부 0
+    inv_keys = ("under5_progression_violations", "postnight_incomplete_high_violations",
+                "rotation_skip_violations", "catchup_violations", "monday_reset_violations", "buffer_violations")
+    ok("sim_invariants_present_zero", all(all(p["violations"].get(k) == 0 for k in inv_keys)
+                                          for p in sim["programs"].values()))
+    # 6-2) 3~7일 장기 휴식 복귀 완충 규칙
+    rb3 = adjust("off", 7.5, rest_days_before=3)
+    rb2 = adjust("off", 7.5, rest_days_before=2)
+    rb5 = adjust("off", 4.5, rest_days_before=5)
+    rb7 = adjust("off", 7.5, rest_days_before=7)
+    ok("buffer_3days_reduce_no_heavy", rb3["recommended"] == OPTION_REDUCE and rb3["return_buffer"] is True
+       and rb3["allow_heavy_compound"] is False and rb3["progression_allowed"] is False)
+    ok("buffer_2days_not_applied", rb2["recommended"] == OPTION_START and rb2["return_buffer"] is False)
+    ok("buffer_5days_keeps_rest", rb5["recommended"] == OPTION_REST and rb5["return_buffer"] is True)
+    ok("buffer_7days_boundary", rb7["return_buffer"] is True and rb7["recommended"] != OPTION_START)
+    # 6-3) 장기 휴식이 생기는 수면 사이클로 120일 시뮬 — 완충 발동 + 위반 0
+    sim_b = simulate_120d(pattern=_make_builtin_pattern(), anchor="2026-05-31", start_date="2026-12-29",
+                          days=120, sleep_cycle=["<5h", "<5h", "<5h", "7h+"])
+    ok("sim_buffer_triggered_zero_viol", sim_b["totals"]["buffer_days"] > 0 and sim_b["ok"] is True
+       and all(p["violations"]["buffer_violations"] == 0 for p in sim_b["programs"].values()),
+       "buffer_days=%s" % sim_b["totals"].get("buffer_days"))
+    ok("sim_buffer_days_capped_reduce", sim_b["totals"]["buffer_days"] > 0
+       and any(k.endswith("→ 30분으로 줄이기") for k in sim_b["decision_counts"]))
 
     # 7) 안내·롤백
     ok("notice", "의학적 진단" in NOTICE and "재활 처방" in NOTICE)

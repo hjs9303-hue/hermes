@@ -88,6 +88,43 @@ def heal_own_status(agent, apply):
         return {"healed": False, "why": "상태 파일 쓰기 실패: %s" % str(e)[:60], "was": cur}
 
 
+def _wp40_held(agent):
+    """261229 AUTO_WORK_HELD_WP40_V1: 진행중/ 루트 선점(WORKER_POOL_40)도 내가 쥔 티켓으로 센다.
+
+    WP40 모드(qb_claim `_wp40_on`)에서는 claim 이 진행중/<누구>/ 가 아니라 진행중/<파일>.md 로 간다.
+    예전 held_tickets 는 진행중/<누구>/*.md 만 봐서, auto_work 가 막 선점한 티켓을 못 보고
+    '빈손 잡을 티켓 없음'으로 오보고했다(무기록 선점 반복의 한 원인). 롤백: AUTO_WORK_HELD_WP40_V1=0.
+    """
+    if os.getenv("AUTO_WORK_HELD_WP40_V1", "1").strip() == "0":
+        return []
+    out = []
+    a_low = str(agent or "").strip().lower()
+    if not a_low:
+        return out
+    for p in glob.glob(os.path.join(Q, "진행중", "*.md")):
+        b = os.path.basename(p)
+        if ".bak" in b or b.startswith("."):
+            continue
+        try:
+            head = open(p, encoding="utf-8", errors="replace").read(2500)
+        except OSError:
+            continue
+        _mine = False
+        for _k in ("leased_by", "claimed_by"):
+            _mm = re.search(r"(?m)^" + _k + r":\s*\"?([^\"\n]+)\"?", head)
+            if _mm and _mm.group(1).strip().strip('"').strip().lower() == a_low:
+                _mine = True
+                break
+        if not _mine:
+            continue
+        m = re.search(r"(?m)^id:\s*\"?([^\"\n]+)\"?", head)
+        t = re.search(r"(?m)^title:\s*\"?([^\"\n]+)\"?", head)
+        out.append({"id": (m.group(1).strip() if m else b.split("_")[0]),
+                    "file": b,
+                    "title": (t.group(1).strip() if t else b)})
+    return out
+
+
 def held_tickets(agent):
     """진행중/<내이름>/ 아래에서 내가 쥔 티켓(owner 가 나 또는 any)을 센다."""
     out = []
@@ -104,7 +141,35 @@ def held_tickets(agent):
         out.append({"id": (m.group(1).strip() if m else b.split("_")[0]),
                     "file": b,
                     "title": (t.group(1).strip() if t else b)})
+    try:
+        _seen = {str(x.get("file")) for x in out}
+        for _x in _wp40_held(agent):
+            if str(_x.get("file")) not in _seen:
+                out.append(_x)
+                _seen.add(str(_x.get("file")))
+    except Exception:
+        pass
     return out
+
+
+def _verdict_gate_block(agent):
+    """261229 AUTO_WORK_VERDICT_GATE_V1: auto_assign 하드 게이트와 같은 기준(worker_verdict.assignable).
+
+    무신호·휴먼·수거대상 판정인 워커는 깨워도 빈손/무기록 선점만 남기므로 새 티켓을 잡지 않는다.
+    롤백: AUTO_WORK_VERDICT_GATE_V1=0.
+    """
+    if os.getenv("AUTO_WORK_VERDICT_GATE_V1", "1").strip() == "0":
+        return ""
+    try:
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0, SCRIPTS)
+        import worker_verdict as _wv
+        _v = _wv.judge(agent)
+        if _v.get("assignable"):
+            return ""
+        return "worker_verdict=%s(assignable=False) — 배정 제외" % (_v.get("state") or "?")
+    except Exception:
+        return ""
 
 
 def queue_counts():
@@ -194,16 +259,22 @@ def main():
         result["action"] = "이어서 처리"
         result["note"] = "쥔 티켓이 있어 새로 잡지 않는다(1인 1티켓)"
     else:
-        result["take"] = take_next(me, a.apply)
-        result["held_after"] = held_tickets(me)
-        if result["held_after"]:
-            result["action"] = "다음 일 잡음"
-        elif a.apply:
-            result["action"] = "빈손(지금 내가 가져갈 수 있는 일 없음)"
-        elif result["take"].get("has_candidate"):
-            result["action"] = "다음 일 후보 있음(미리보기 — --apply 로 실제로 잡는다)"
+        _vgb = _verdict_gate_block(me) if a.apply else ""
+        if _vgb:
+            result["take"] = {"rc": 0, "applied": a.apply, "has_candidate": False, "out": _vgb}
+            result["held_after"] = []
+            result["action"] = "배정 제외 — " + _vgb
         else:
-            result["action"] = "빈손(지금 내가 가져갈 수 있는 일 없음)"
+            result["take"] = take_next(me, a.apply)
+            result["held_after"] = held_tickets(me)
+            if result["held_after"]:
+                result["action"] = "다음 일 잡음"
+            elif a.apply:
+                result["action"] = "빈손(지금 내가 가져갈 수 있는 일 없음)"
+            elif result["take"].get("has_candidate"):
+                result["action"] = "다음 일 후보 있음(미리보기 — --apply 로 실제로 잡는다)"
+            else:
+                result["action"] = "빈손(지금 내가 가져갈 수 있는 일 없음)"
 
     result["queue_after"] = queue_counts()
 

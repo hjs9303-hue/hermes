@@ -475,17 +475,99 @@ def find_limit_in_log(log_path: Path, since_min: int = 30) -> tuple[str, str] | 
     return None
 
 
+# ---------- 261229 COMBO-A: events.jsonl 1회 색인 + 단일 PID flock + nice 19 ----------
+#   롤백(1초): WSW_FAST_EVENTS_V1=0 · WSW_SINGLE_FLOCK_V1=0 · WSW_NICE_V1=0 · WSW_FAST_NAS_V1=0
+#   기존: worker 25명 × 3곳(latest_event·last_activity·find_limit_in_events)이 같은 1,200줄을
+#   매번 json.loads → 실행당 78,210회 파싱(CPU 약 1.0초). 실행당 1번만 파싱해 source 별로 나눈다.
+def _wsw_flag_on(name: str, default: str = "1") -> bool:
+    return os.environ.get(name, default).strip().lower() not in ("0", "false", "off", "no")
+
+
+_WSW_LOCK_FILE = HOME / ".hermes" / "state" / "worker_status_watcher.lock"
+_WSW_SKIP_STATE = HOME / ".hermes" / "state" / "worker_status_watcher_skip.json"
+_EVENTS_BY_SOURCE_CACHE: dict = {}
+
+
+def _events_by_source():
+    """events.jsonl(끝 1,200줄)을 한 번만 json.loads 해서 source 별 목록·마지막 알림으로 색인.
+    파일이 바뀌면(stat mtime,size) 같은 프로세스 안에서 자동 재색인. 파일 없으면 ({}, {})."""
+    try:
+        st = EVENTS_PATH.stat()
+        stamp = (st.st_mtime, st.st_size)
+    except OSError:
+        return {}, {}
+    cached = _EVENTS_BY_SOURCE_CACHE.get("idx")
+    if cached is not None and cached[0] == stamp:
+        return cached[1], cached[2]
+    by_source: dict = {}
+    for line in tail_lines(EVENTS_PATH, 1200):
+        try:
+            ev = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        src = ev.get("source")
+        if src is None:
+            continue
+        by_source.setdefault(src, []).append(ev)
+    latest = {src: evs[-1] for src, evs in by_source.items() if evs}
+    _EVENTS_BY_SOURCE_CACHE["idx"] = (stamp, by_source, latest)
+    return by_source, latest
+
+
+def _wsw_skip_log() -> None:
+    """겹쳐서 건너뛴 횟수를 작은 상태 파일에만 남긴다(본 로그 27줄 소음 방지)."""
+    try:
+        d = {}
+        try:
+            d = json.loads(_WSW_SKIP_STATE.read_text(encoding="utf-8"))
+        except Exception:
+            d = {}
+        d["count"] = int(d.get("count") or 0) + 1
+        d["last_skip"] = iso()
+        d["pid"] = os.getpid()
+        tmp = _WSW_SKIP_STATE.with_name(_WSW_SKIP_STATE.name + ".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _WSW_SKIP_STATE)
+    except Exception:
+        pass
+
+
 def find_limit_in_events(worker: str, since_min: int = 120) -> tuple[str, str] | None:
     """최근 알림 기록(events.jsonl)에서 그 일꾼의 한도 오류를 찾음.
     로그가 없는 일꾼(키링·피클·제미나이)용. (초기화 시간, matched 줄) 또는 None."""
     try:
         if not EVENTS_PATH.exists():
             return None
-        lines = tail_lines(EVENTS_PATH, 1200)
+        if _wsw_flag_on("WSW_FAST_EVENTS_V1"):
+            evs = list((_events_by_source()[0].get(worker) or []))
+            lines = None
+        else:
+            evs = None
+            lines = tail_lines(EVENTS_PATH, 1200)
     except Exception:
         return None
     cutoff = now() - timedelta(minutes=since_min)
     latest_ts = None
+    if evs is not None:
+        for ev in reversed(evs):
+            ts = parse_ts(ev.get("ts"))
+            if ts is not None and ts < cutoff:
+                break
+            # 한도 얘기를 알린 뒤에도 계속 활동했으면 본인 한도가 아니다
+            if latest_ts is None:
+                latest_ts = ts
+            elif ts is not None and latest_ts is not None and ts < latest_ts:
+                continue
+            # 261212-319: 완료(done) 알림은 한도 오류가 아니다. 성공 보고서에
+            # "42962"(DSM 빌드 번호)나 "quota" 같은 말이 있어도 한도가 아니다.
+            if str(ev.get("status") or "").strip().lower() == "done":
+                continue
+            text = f"{ev.get('task') or ''} {ev.get('summary') or ''}"
+            if is_limit_line(text):
+                return (reset_from_text(worker, text), text.strip()[:200])
+        return None
     for line in reversed(lines):
         try:
             ev = json.loads(line)
@@ -541,10 +623,38 @@ def tail_lines(path: Path, n: int, max_bytes: int = 1048576) -> list[str]:
 
 _TAIL_CACHE: dict[str, tuple[tuple[float, int], list[str]]] = {}
 
+_RUN_CACHE: dict = {}
+
+
+def _root_progress_scan() -> list:
+    """진행중/*.md 루트 티켓을 한 실행에서 1번만 읽는다(기존: worker 25명 × 20파일 = 500회 읽기).
+    반환: [(Path, claimed_by, leased_by), ...]"""
+    if "progress_root" in _RUN_CACHE:
+        return _RUN_CACHE["progress_root"]
+    root = QUEUE_ROOT / "진행중"
+    rows = []
+    try:
+        for p in sorted(root.glob("*.md")):
+            try:
+                head = p.read_text(encoding="utf-8", errors="ignore")[:4096]
+            except OSError:
+                continue
+            rows.append((p, _frontmatter_field(head, "claimed_by"), _frontmatter_field(head, "leased_by")))
+    except Exception:
+        rows = []
+    _RUN_CACHE["progress_root"] = rows
+    return rows
+
+
 def _worker_progress_tickets(worker: str) -> list[Path]:
     """261228 FEEL-D: 진행중/<일꾼>/ + 진행중/<파일>.md(root·WORKER_POOL_40_V1, claimed_by/leased_by==worker) 티켓."""
     root = QUEUE_ROOT / "진행중"
     out = sorted((root / worker).glob("*.md")) if (root / worker).is_dir() else []
+    if _wsw_flag_on("WSW_FAST_QUEUE_SCAN_V1"):
+        for p, _cb, _lb in _root_progress_scan():
+            if worker in (_cb, _lb):
+                out.append(p)
+        return out
     for p in sorted(root.glob("*.md")):
         try:
             head = p.read_text(encoding="utf-8", errors="ignore")[:4096]
@@ -582,18 +692,25 @@ def last_activity(worker: str, log_path: Path | None) -> tuple[datetime | None, 
     # 알림 기록: events.jsonl 에서 해당 일꾼이 보낸 마지막 알림
     try:
         if EVENTS_PATH.exists():
-            lines = tail_lines(EVENTS_PATH, 1200)
-            for line in reversed(lines):
-                try:
-                    ev = json.loads(line)
-                except Exception:
-                    continue
-                if ev.get("source") != worker:
-                    continue
-                ts = parse_ts(ev.get("ts"))
-                if ts is not None and (best is None or ts > best):
-                    best, basis = ts, "알림 기록"
-                break
+            if _wsw_flag_on("WSW_FAST_EVENTS_V1"):
+                ev = _events_by_source()[1].get(worker)
+                if ev is not None:
+                    ts = parse_ts(ev.get("ts"))
+                    if ts is not None and (best is None or ts > best):
+                        best, basis = ts, "알림 기록"
+            else:
+                lines = tail_lines(EVENTS_PATH, 1200)
+                for line in reversed(lines):
+                    try:
+                        ev = json.loads(line)
+                    except Exception:
+                        continue
+                    if ev.get("source") != worker:
+                        continue
+                    ts = parse_ts(ev.get("ts"))
+                    if ts is not None and (best is None or ts > best):
+                        best, basis = ts, "알림 기록"
+                    break
     except Exception:
         pass
     return best, basis
@@ -647,6 +764,8 @@ def latest_event(worker: str) -> dict | None:
     try:
         if not EVENTS_PATH.exists():
             return None
+        if _wsw_flag_on("WSW_FAST_EVENTS_V1"):
+            return _events_by_source()[1].get(worker)
         lines = tail_lines(EVENTS_PATH, 1200)
         for line in reversed(lines):
             try:
@@ -943,6 +1062,7 @@ def decide(worker: str, cur: dict | None, activity_dt: datetime | None,
 
 
 def run_once() -> int:
+    _RUN_CACHE.clear()
     for worker, log_path in WORKERS.items():
         try:
             cur = read_status(worker)
@@ -1205,6 +1325,42 @@ def main() -> int:
         return _self_test()
     if _args:
         print(_usage, file=sys.stderr); return 2
+    # 261229 COMBO-A: 남는 자원을 쓰도록 우선순위를 낮춘다(nice 19). 롤백 WSW_NICE_V1=0
+    if _wsw_flag_on("WSW_NICE_V1"):
+        try:
+            os.nice(19)
+        except OSError:
+            pass
+    # 261229 COMBO-A: 단일 PID flock — 타이머(state_wake)와 직접 호출이 겹쳐도 같은 스캔을
+    # 동시에 두 번 돌리지 않는다. 이미 돌고 있으면 상태 파일을 건드리지 않고 바로 끝낸다.
+    # 롤백 WSW_SINGLE_FLOCK_V1=0
+    if _wsw_flag_on("WSW_SINGLE_FLOCK_V1"):
+        lf = None
+        try:
+            import fcntl
+            _WSW_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+            lf = open(_WSW_LOCK_FILE, "a+", encoding="utf-8")
+        except OSError:
+            lf = None
+        if lf is not None:
+            try:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                _wsw_skip_log()
+                lf.close()
+                return 0
+            except OSError:
+                lf.close()
+                return run_once()
+            try:
+                lf.seek(0); lf.truncate(); lf.write(f"{os.getpid()}\n"); lf.flush()
+                return run_once()
+            finally:
+                try:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                lf.close()
     return run_once()
 
 
@@ -1212,8 +1368,14 @@ if __name__ == "__main__":
     import sys as _nas_sys
     if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
         _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
-    from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
-    _ensure_nas_mounted("/mnt/nas_10tb")
+    # 261229 COMBO-A: 이미 마운트돼 있으면 zr_core(0.25초 import)를 안 끌어온다.
+    #   NAS 가 빠졌을 때만 zr_core.ensure_nas_mounted 를 불러 기존처럼 RuntimeError 로 멈춘다.
+    #   롤백 WSW_FAST_NAS_V1=0 → 예전처럼 항상 import 후 검증.
+    if _wsw_flag_on("WSW_FAST_NAS_V1") and os.path.ismount("/mnt/nas_10tb"):
+        pass
+    else:
+        from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
+        _ensure_nas_mounted("/mnt/nas_10tb")
     sys.exit(main())
 
 

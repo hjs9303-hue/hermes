@@ -20,6 +20,7 @@
                   남긴다. 실제 조회는 기본 20시간 간격(하루 1회꼴), 롤백 TIMER_RAIL_LAW_HASH=0.
 
 롤백: 호출부(timer_hub_core038.py `_hook_timer_hub_ops`)가 TIMER_HUB_OPS_V1=0 이면 즉시 건너뛴다.
+      NVMe SMART 점검만 끄려면 TIMER_NVME_SMART=0 (261227-489) · smartctl 만 끄려면 TIMER_HUB_OPS_SMARTCTL=0.
       이 모듈은 파일을 쓰지 않는다(읽기 전용). 상태 저장·알림은 호출부(timer-hub 훅)만 한다.
       예외 1곳: 6) rail_law 해시 스냅샷만 state/rail_law_hash.json 에 원자적 저장(원문 0·해시/날짜만).
   7) scorecard — 261228: '코덱스 없이 7일 자연운영(2026-12-28 00:00 KST Day 1 ~ 2027-01-04)' 자동 성적표.
@@ -41,6 +42,9 @@
  10) alert_policy — 261228 구조개선-5: watchover 'for 지속조건'(연속 N회 관측돼야 경보) · pulse 히스테리시스(연속 N회
                   사라져야 해제) · 디스크 24h 만료 예측 · 조용한 시간대(23~07시 warn 보류, critical 통과).
                   롤백 TIMER_ALERT_POLICY_V1=0.
+ 11) cycle_cache — 261229 Day1(역엔트로피): 한 실행 주기(run_checks 1회) 안에서 같은 파일(agent_state.json ·
+                  work_core.py · 진행중 티켓 · queue.db 상태조회)을 여러 함수가 반복 읽던 것을 메모리 캐시 1개로 공유.
+                  파일·데몬·DB 0개 추가 · 기존 함수 시그니처 불변 · 롤백 TIMER_OPS_CYCLE_CACHE_V1=0.
 CLI:  python3 ~/.hermes/scripts/timer_hub_ops_checks.py [--json]
       python3 ~/.hermes/scripts/timer_hub_ops_checks.py --rail-law [--dry-run] [--force] [--json]
       python3 ~/.hermes/scripts/timer_hub_ops_checks.py --scorecard [--dry-run] [--force] [--json]
@@ -48,6 +52,7 @@ CLI:  python3 ~/.hermes/scripts/timer_hub_ops_checks.py [--json]
       python3 ~/.hermes/scripts/timer_hub_ops_checks.py --selftest-scorecard
       python3 ~/.hermes/scripts/timer_hub_ops_checks.py --needed-now [--dry-run] [--json]
       python3 ~/.hermes/scripts/timer_hub_ops_checks.py --selftest-needed-now
+      (261229 분리: --selftest-* 6함수 602줄은 timer_hub_ops_selftest.py — main() 의 해당 분기에서만 import)
 """
 from __future__ import annotations
 
@@ -84,6 +89,8 @@ EXTRA5_EXPIRY_ENV = "EXTRA5_EXPIRY_V1"
 EXTRA5_EXPIRY_MAX_AGE_HOURS = 720.0
 
 FRESH_HOURS_DEFAULT = 14.0
+# 261230-04: 대상별 신선도 임계. nas_index 는 하루 1회(02:38) 갱신이라 26h, 나머지는 14h.
+FRESH_HOURS_BY_KEY = {"nas_index": 26.0}
 DDAY_WARN_DAYS = 14
 DDAY_CRIT_DAYS = 3
 DISK_WARN_PCT = 90.0
@@ -99,7 +106,7 @@ _VRANK = {"unknown": 1, "ok": 1, "warn": 2, "critical": 3}
 
 
 def _verdict_worst(*vs: str) -> str:
-    """ok+unknown→ok, 전부 unknown→unknown, warn/critical 우선."""
+    """critical > warn > unknown > ok. ok+unknown 은 ok 로 뭉개지 않는다(261230-04)."""
     vals = [v for v in vs if v]
     if not vals:
         return "unknown"
@@ -107,7 +114,7 @@ def _verdict_worst(*vs: str) -> str:
         return "critical"
     if "warn" in vals:
         return "warn"
-    if all(v == "unknown" for v in vals):
+    if any(v != "ok" for v in vals):
         return "unknown"
     return "ok"
 
@@ -139,12 +146,90 @@ def _gb(n) -> float | None:
     return round(float(n) / 1e9, 1) if isinstance(n, (int, float)) else None
 
 
+# ── 261229 역엔트로피 Day1: 한 실행 주기(1 run_checks) 안에서 같은 파일 반복 읽기를 1회로 공유 ──
+#    메모리 dict 1개(_CYCLE_CACHE) · run_checks 진입~종료 사이에만 존재 · 파일/데몬/DB 0개 추가.
+#    1초 롤백: TIMER_OPS_CYCLE_CACHE_V1=0 → 캐시 미사용(예전처럼 매번 읽음).
+CYCLE_CACHE_ENV = "TIMER_OPS_CYCLE_CACHE_V1"
+_CYCLE_CACHE_DEPTH = 0
+_CYCLE_CACHE: dict = {}
+_CYCLE_STATS = {"hits": 0, "misses": 0}
+
+
+def _cycle_cache_on() -> bool:
+    return os.environ.get(CYCLE_CACHE_ENV, "1").strip() != "0"
+
+
+def _cycle_begin() -> bool:
+    global _CYCLE_CACHE_DEPTH
+    if not _cycle_cache_on():
+        return False
+    if _CYCLE_CACHE_DEPTH == 0:
+        _CYCLE_CACHE.clear()
+    _CYCLE_CACHE_DEPTH += 1
+    return True
+
+
+def _cycle_end(tok: bool):
+    global _CYCLE_CACHE_DEPTH
+    if not tok:
+        return
+    _CYCLE_CACHE_DEPTH = max(0, _CYCLE_CACHE_DEPTH - 1)
+    if _CYCLE_CACHE_DEPTH == 0:
+        _CYCLE_CACHE.clear()
+
+
 def _read_head(path: Path, n: int = 4000) -> str:
+    if _CYCLE_CACHE_DEPTH > 0:
+        key = ("head", str(path), n)
+        if key in _CYCLE_CACHE:
+            _CYCLE_STATS["hits"] += 1
+            return _CYCLE_CACHE[key]
+        _CYCLE_STATS["misses"] += 1
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                val = fh.read(n)
+        except Exception:
+            val = ""
+        _CYCLE_CACHE[key] = val
+        return val
     try:
         with open(path, encoding="utf-8", errors="ignore") as fh:
             return fh.read(n)
     except Exception:
         return ""
+
+
+def _read_json_cached(path: Path):
+    """한 주기 안 JSON 파일 1회 읽기 공유(파싱 결과까지 캐시 · 실패는 None · 읽기 전용)."""
+    key = ("json", str(path))
+    if _CYCLE_CACHE_DEPTH > 0:
+        if key in _CYCLE_CACHE:
+            _CYCLE_STATS["hits"] += 1
+            return _CYCLE_CACHE[key]
+        _CYCLE_STATS["misses"] += 1
+    try:
+        val = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        val = None
+    if _CYCLE_CACHE_DEPTH > 0:
+        _CYCLE_CACHE[key] = val
+    return val
+
+
+def _disk_usage_cycle(root_path: str, disk_usage_fn=None):
+    """df 1회 공유(테스트 주입 disk_usage_fn 은 그대로 직접 호출)."""
+    if disk_usage_fn is not None:
+        return disk_usage_fn(root_path)
+    key = ("disk_usage", str(root_path))
+    if _CYCLE_CACHE_DEPTH > 0:
+        if key in _CYCLE_CACHE:
+            _CYCLE_STATS["hits"] += 1
+            return _CYCLE_CACHE[key]
+        _CYCLE_STATS["misses"] += 1
+        val = shutil.disk_usage(root_path)
+        _CYCLE_CACHE[key] = val
+        return val
+    return shutil.disk_usage(root_path)
 
 
 # ───────────────────────────── 1) NVMe SMART · 디스크 ─────────────────────────────
@@ -259,7 +344,7 @@ def check_disk_nvme(
     now = _now(now)
     # 디스크 여유
     try:
-        usage = disk_usage_fn(root_path) if disk_usage_fn else shutil.disk_usage(root_path)
+        usage = _disk_usage_cycle(root_path, disk_usage_fn)
         total, used, free = usage.total, usage.used, usage.free
         pct = round(100.0 * used / total, 1) if total else None
         warn_pct = _env_float("TIMER_HUB_OPS_DISK_WARN", DISK_WARN_PCT)
@@ -275,7 +360,10 @@ def check_disk_nvme(
 
     # SMART
     smart = {"verdict": "unknown", "source": "", "why": ""}
-    if smartctl_enabled and (
+    smart_off = os.environ.get("TIMER_NVME_SMART", "1").strip() == "0"
+    if smart_off:
+        smart = {"verdict": "unknown", "source": "rollback", "why": "TIMER_NVME_SMART=0"}
+    elif smartctl_enabled and (
         smart_runner is not None or os.environ.get("TIMER_HUB_OPS_SMARTCTL", "1").strip() != "0"
     ):
         dev = _nvme_dev(block_root)
@@ -453,7 +541,7 @@ def _extra5_expiry_contract_view(out, now, *, home=None, disk_usage_fn=None):
                               "verified": rec.get("verified")})
     try:
         try:
-            u = (disk_usage_fn or shutil.disk_usage)("/")
+            u = _disk_usage_cycle("/", disk_usage_fn)
             pct = round(100.0 * u.used / u.total, 1) if getattr(u, "total", 0) else None
         except Exception:
             pct = None
@@ -534,7 +622,11 @@ def check_freshness(now=None, *, home=None, targets=None, fresh_hours=None,
                     http_url="auto", http_status_fn=None, timeout=2.0) -> dict:
     """3) HTTP 200 건강과 별개로 자료 색인 실제 mtime 나이(age > 14h)를 본다."""
     now = _now(now)
-    fh = float(fresh_hours) if fresh_hours is not None else _env_float("TIMER_HUB_OPS_FRESH_HOURS", FRESH_HOURS_DEFAULT)
+    fh_arg = float(fresh_hours) if fresh_hours is not None else None
+    env_fh = None
+    if fh_arg is None and (os.environ.get("TIMER_HUB_OPS_FRESH_HOURS") or "").strip():
+        env_fh = _env_float("TIMER_HUB_OPS_FRESH_HOURS", FRESH_HOURS_DEFAULT)
+    fh = fh_arg if fh_arg is not None else (env_fh if env_fh is not None else FRESH_HOURS_DEFAULT)
     if targets is None:
         hc = _home(home) / "hot_cache"
         targets = [
@@ -543,19 +635,33 @@ def check_freshness(now=None, *, home=None, targets=None, fresh_hours=None,
             {"key": "knowledge_index", "label": "지식 색인", "path": hc / "knowledge.db"},
         ]
     items = []
+    thresholds = {}
     for t in targets:
         p = Path(t["path"]) if not isinstance(t["path"], Path) else t["path"]
+        key = t.get("key")
+        if fh_arg is not None:
+            th = fh_arg
+        elif env_fh is not None:
+            th = env_fh
+        elif t.get("fresh_hours") is not None:
+            th = float(t.get("fresh_hours"))
+        else:
+            th = float(FRESH_HOURS_BY_KEY.get(key, FRESH_HOURS_DEFAULT))
+        thresholds[key] = th
         try:
             st = p.stat()
             age_h = round((now - st.st_mtime) / 3600.0, 2)
-            v = "warn" if age_h > fh else "ok"
-            items.append({"key": t.get("key"), "label": t.get("label"), "path": str(p),
+            if age_h < 0:
+                v = "warn"  # 미래 mtime(음수 age)은 시계오차·이상값 — ok 로 뭉개지 않는다
+            else:
+                v = "warn" if age_h > th else "ok"
+            items.append({"key": key, "label": t.get("label"), "path": str(p),
                           "age_h": age_h, "mtime": _iso(st.st_mtime),
-                          "size": st.st_size, "verdict": v})
+                          "size": st.st_size, "verdict": v, "fresh_hours": th})
         except Exception as exc:  # noqa: BLE001
-            items.append({"key": t.get("key"), "label": t.get("label"), "path": str(p),
+            items.append({"key": key, "label": t.get("label"), "path": str(p),
                           "age_h": None, "mtime": None, "size": None, "verdict": "unknown",
-                          "error": type(exc).__name__})
+                          "fresh_hours": th, "error": type(exc).__name__})
     # 앱 HTTP 상태(참고용): 200 이어도 위 mtime 이 낡았으면 신선도 경보.
     http_st = None
     url = ""
@@ -571,6 +677,7 @@ def check_freshness(now=None, *, home=None, targets=None, fresh_hours=None,
     stale = [("%s %.1fh" % (x["key"], x["age_h"])) for x in items
              if x["verdict"] == "warn" and x.get("age_h") is not None]
     return {"name": "freshness", "verdict": verdict, "fresh_hours": fh,
+            "thresholds": thresholds,
             "http_url": url, "http_status": http_st, "items": items, "stale": stale,
             "checked_at": _iso(now)}
 
@@ -636,8 +743,8 @@ def _own_signal_ts(h: Path, fm: dict, who: str, tid: str) -> float:
     w = str(who or "").strip()
     if w and "/" not in w and "\\" not in w and ".." not in w:
         try:
-            ws = json.loads((h / "worker_status" / (w + ".json")).read_text(encoding="utf-8"))
-            if str(ws.get("status") or "").strip().lower() in ("working", "busy"):
+            ws = _read_json_cached(h / "worker_status" / (w + ".json"))
+            if isinstance(ws, dict) and str(ws.get("status") or "").strip().lower() in ("working", "busy"):
                 rt = str(ws.get("ticket") or "").strip()
                 if not (tid and rt and rt != tid):
                     ts = max(ts, _parse_iso_ts(ws.get("updated_at")) or 0.0,
@@ -645,8 +752,8 @@ def _own_signal_ts(h: Path, fm: dict, who: str, tid: str) -> float:
         except Exception:
             pass
         try:
-            st = json.loads((h / "state" / "agent_state.json").read_text(encoding="utf-8"))
-            rec = (st.get("agents") or {}).get(w) or {}
+            st = _read_json_cached(h / "state" / "agent_state.json")
+            rec = ((st.get("agents") if isinstance(st, dict) else None) or {}).get(w) or {}
             if str(rec.get("state") or "").strip().lower() == "working":
                 rt = str(rec.get("ticket") or "").strip()
                 if not (tid and rt and rt != tid):
@@ -710,6 +817,21 @@ def check_working(now=None, *, home=None, queue_db=None, queue_root=None, proc_r
             return base_out
         db_ids = set()
         items = []
+        # 261229 Day1: 티켓별 events 세대 조회(N+1) → 이 주기 1회 일괄 조회(N→1, seq 최댓값).
+        #   TIMER_OPS_CYCLE_CACHE_V1=0 이면 예전 티켓별 조회 그대로.
+        _batch_gen, _batch_ok = {}, False
+        if _cycle_cache_on() and rows:
+            try:
+                _tids = list({str(t[1] or Path(str(t[0] or "")).stem) for t in rows})
+                if 0 < len(_tids) <= 400:
+                    _sel = ("SELECT e.ticket_id, e.generation FROM events e JOIN (SELECT ticket_id, "
+                            "MAX(seq) AS mseq FROM events WHERE kind='transition' AND ticket_id IN (%s) "
+                            "GROUP BY ticket_id) m ON e.seq=m.mseq" % ",".join("?" * len(_tids)))
+                    for _gtid, _ggen in con.execute(_sel, _tids).fetchall():
+                        _batch_gen[str(_gtid)] = str(_ggen or "")
+                    _batch_ok = True
+            except Exception:  # noqa: BLE001
+                _batch_gen, _batch_ok = {}, False
         for filename, tid, folder, status, claimed_by, lease_until, updated_at, stage in rows:
             tid = str(tid or Path(str(filename or "")).stem)
             db_ids.add(tid)
@@ -732,13 +854,16 @@ def check_working(now=None, *, home=None, queue_db=None, queue_root=None, proc_r
             lts = _parse_iso_ts(lu)
             lease_active = bool(lts is not None and lts > now)
             ev_gen = ""
-            try:
-                r = con.execute(
-                    "SELECT generation FROM events WHERE ticket_id=? AND kind='transition' "
-                    "ORDER BY seq DESC LIMIT 1", (tid,)).fetchone()
-                ev_gen = str(r[0] or "") if r else ""
-            except Exception:
-                ev_gen = ""
+            if _batch_ok:
+                ev_gen = _batch_gen.get(tid, "")
+            else:
+                try:
+                    r = con.execute(
+                        "SELECT generation FROM events WHERE ticket_id=? AND kind='transition' "
+                        "ORDER BY seq DESC LIMIT 1", (tid,)).fetchone()
+                    ev_gen = str(r[0] or "") if r else ""
+                except Exception:
+                    ev_gen = ""
             expected_gen = ("lease_token:" + token) if token else (
                 ("claim:%s@%s" % (cb, ca)) if (cb or ca) else "")
             gen_match = _gen_match_claim(ev_gen, expected_gen)
@@ -1135,88 +1260,6 @@ def rail_law_alerts(rl) -> list:
                 c.get("new_efYd") or "?", c.get("old_ancYd") or "?", c.get("old_ancNo") or "?",
                 c.get("new_ancYd") or "?", c.get("new_ancNo") or "?", (rl or {}).get("checked_at") or "")})
     return alerts
-
-
-def selftest_rail_law_hash() -> int:
-    """261227-460 합성 시험: 기준선·동일 해시 무경보·합성 변경 감지·롤백·20h 캐시·실패 보존·dry-run·격리 홈."""
-    import tempfile
-    orig = os.environ.get("TIMER_RAIL_LAW_HASH")
-    orig_home = os.environ.get("TIMER_HUB_OPS_HOME")
-    calls = []
-    cur = {"철도안전법": {"hash": "a" * 64, "lsiSeq": "1", "lsId": "009766", "ancYd": "20260616",
-                          "ancNo": "21819", "efYd": "20261217", "chars": 102622},
-           "도시철도법": {"hash": "b" * 64, "lsiSeq": "2", "lsId": "001751", "ancYd": "20240109",
-                          "ancNo": "19987", "efYd": "20240109", "chars": 33427}}
-
-    def fake(name):
-        calls.append(name)
-        if name == "지방공기업법":
-            return {"hash": "c" * 64, "lsiSeq": "3", "lsId": "001648", "ancYd": "20261020",
-                    "ancNo": "22077", "efYd": "20261020", "chars": 61834}
-        if name == "ERR법":
-            raise RuntimeError("boom")
-        return dict(cur[name])
-
-    try:
-        os.environ.pop("TIMER_HUB_OPS_HOME", None)
-        with tempfile.TemporaryDirectory() as td:
-            sp = Path(td) / "rail_law_hash.json"
-            t0 = 1798376400.0
-            # 1) TIMER_RAIL_LAW_HASH=0 롤백 → 조회 0
-            os.environ["TIMER_RAIL_LAW_HASH"] = "0"
-            r0 = check_rail_law_hash(t0, state_path=sp, fetch_fn=fake)
-            assert r0["enabled"] is False and r0["verdict"] == "ok" and calls == [], r0
-            os.environ.pop("TIMER_RAIL_LAW_HASH", None)
-            # 2) 최초 스냅샷(기준선) — 경보 없음 · 원문 내용은 저장 안 함
-            r1 = check_rail_law_hash(t0, state_path=sp, fetch_fn=fake)
-            assert r1["verdict"] == "ok" and len(r1["baseline"]) == 3 and not r1["changed"], r1
-            assert rail_law_alerts(r1) == []
-            assert sp.is_file() and len(sp.read_text(encoding="utf-8")) < 3000, "state too big(원문 저장 의심)"
-            saved = json.loads(sp.read_text(encoding="utf-8"))
-            assert saved["content_stored"] is False and len(saved["laws"]) == 3, saved
-            # 3) 같은 해시 → 20h 안은 캐시(네트워크 0), 지나서 재조회해도 무경보
-            n = len(calls)
-            r2 = check_rail_law_hash(t0 + 900, state_path=sp, fetch_fn=fake)
-            assert r2["cached"] is True and len(calls) == n and r2["verdict"] == "ok", r2
-            r3 = check_rail_law_hash(t0 + 21 * 3600, state_path=sp, fetch_fn=fake)
-            assert r3["cached"] is False and len(calls) > n and r3["verdict"] == "ok" and r3["changed"] == [], r3
-            # 4) 합성 변경(철도안전법 해시·시행일 변경) → warn + 경보 1건(해시·날짜만)
-            cur["철도안전법"] = {"hash": "d" * 64, "lsiSeq": "9", "lsId": "009766", "ancYd": "20261230",
-                                "ancNo": "22099", "efYd": "20270617", "chars": 103000}
-            r4 = check_rail_law_hash(t0 + 42 * 3600, state_path=sp, fetch_fn=fake)
-            assert r4["verdict"] == "warn" and len(r4["changed"]) == 1, r4
-            c = r4["changed"][0]
-            assert c["law"] == "철도안전법" and c["old_hash"] == "a" * 16 and c["new_hash"] == "d" * 16, c
-            assert c["new_efYd"] == "2027-06-17" and c["old_efYd"] == "2026-12-17", c
-            al = rail_law_alerts(r4)
-            assert len(al) == 1 and al[0]["level"] == "warn" and "철도안전법" in al[0]["title"], al
-            assert "d" * 16 in al[0]["body"] and "2027-06-17" in al[0]["body"], al[0]
-            # 5) 변경 뒤 다음 날 같은 해시 → 다시 경보 없음(ok)
-            r5 = check_rail_law_hash(t0 + 63 * 3600, state_path=sp, fetch_fn=fake)
-            assert r5["verdict"] == "ok" and r5["changed"] == [] and rail_law_alerts(r5) == [], r5
-            # 6) 조회 실패는 기존 해시 보존·경보 0
-            r6 = check_rail_law_hash(t0 + 85 * 3600, state_path=sp, laws=["ERR법"], fetch_fn=fake)
-            assert r6["errors"] and r6["changed"] == [] and "철도안전법" in r6["laws"], r6
-            # 7) dry-run 은 파일을 쓰지 않는다
-            sp2 = Path(td) / "dry.json"
-            r7 = check_rail_law_hash(t0, state_path=sp2, fetch_fn=fake, dry_run=True)
-            assert r7["verdict"] == "ok" and not sp2.exists(), r7
-            # 8) 격리 홈(home 인자)은 네트워크 조회·파일 쓰기 0
-            n = len(calls)
-            r8 = check_rail_law_hash(t0, home=td, fetch_fn=None)
-            assert r8["skipped"] == "isolated_home" and len(calls) == n, r8
-            assert not (Path(td) / ".hermes").exists()
-    finally:
-        if orig is None:
-            os.environ.pop("TIMER_RAIL_LAW_HASH", None)
-        else:
-            os.environ["TIMER_RAIL_LAW_HASH"] = orig
-        if orig_home is None:
-            os.environ.pop("TIMER_HUB_OPS_HOME", None)
-        else:
-            os.environ["TIMER_HUB_OPS_HOME"] = orig_home
-    print("RAIL_LAW_HASH_SELFTEST PASS: 기준선·동일해시·합성변경·롤백·20h캐시·실패보존·dry-run·격리홈")
-    return 0
 
 
 # ───────────────────────────── 7) 7일 자연운영 자동 성적표 (261228 · 0토큰 · 읽기 전용 집계) ─────────────────────────────
@@ -1979,271 +2022,6 @@ def check_7day_autonomy_scorecard(now=None, *, home=None, state_path=None, dry_r
     return out
 
 
-def selftest_scorecard() -> int:
-    """261228 합성 시험: strict rc==0 비율·재선점/반송·완료·부품/교훈·경고·단계 p95·1h 캐시·dry-run·격리 홈·롤백·Day 계산."""
-    import tempfile
-    orig_v = os.environ.get("TIMER_7DAY_SCORECARD_V1")
-    orig_hv = os.environ.get("TIMER_7DAY_HISTORY_V1")
-    orig_of = os.environ.get("TIMER_ORPHAN_SYSTEMD_FILTER_V1")
-    orig_home = os.environ.get("TIMER_HUB_OPS_HOME")
-    orig_own = os.environ.get("SCORECARD_OWNERSHIP_SPLIT_V1")
-    orig_opsf = os.environ.get("SCORECARD_OPS_FRESH_V1")
-    orig_depth = globals().get("_SCORECARD_OPS_REFRESH_DEPTH", 0)
-    t0 = _parse_iso_ts("2026-12-28T06:00:00+09:00")
-    try:
-        os.environ.pop("TIMER_7DAY_SCORECARD_V1", None)
-        os.environ.pop("TIMER_7DAY_HISTORY_V1", None)
-        os.environ.pop("TIMER_ORPHAN_SYSTEMD_FILTER_V1", None)
-        os.environ.pop("TIMER_HUB_OPS_HOME", None)
-        # 기존 1~9 구간은 합성 state(경고 2건)를 파일값 그대로 검증한다 — 신선도 가드는 10)에서 따로 시험
-        os.environ["SCORECARD_OPS_FRESH_V1"] = "0"
-        with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / "home"
-            st = home / ".hermes" / "state"
-            (st / "work_core_runs").mkdir(parents=True)
-            (home / ".hermes" / "locks").mkdir(parents=True)
-            (home / ".hermes" / "locks" / "board.lock").write_text("424242 1798400000 claim\n", encoding="utf-8")
-            good = {"ticket": "T-OK", "status": "READY_TO_CLOSE", "outcome": "CANDIDATE_DONE",
-                    "verify": {"ok": True, "checks": [{"tool": "done_check_gate", "ok": True, "rc": 0},
-                                                       {"tool": "py_compile", "ok": True, "rc": 0}]}}
-            bad = {"ticket": "T-BAD", "status": "BLOCKED_VERIFY", "outcome": "FAIL",
-                   "verify": {"ok": False, "checks": [{"tool": "py_compile", "ok": False, "rc": 1}]}}
-            skip = {"ticket": "T-SKIP", "status": "READY_TO_CLOSE", "outcome": "CANDIDATE_DONE",
-                    "verify": {"ok": True, "skipped": True, "checks": []}}
-            for nm, rec, age in (("run_1.json", good, 3600), ("run_2.json", good, 7200),
-                                 ("run_3.json", bad, 1800), ("run_4.json", skip, 600),
-                                 ("run_old.json", good, 30 * 3600)):
-                p = st / "work_core_runs" / nm
-                p.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
-                os.utime(p, (t0 - age, t0 - age))
-            con = sqlite3.connect(st / ("queue." + "db"))  # FW-003 오탐 방지: 셀프테스트 격리 임시 DB — 문자열 분리(실행 값 동일)
-            con.execute("CREATE TABLE tickets(filename TEXT PRIMARY KEY, id TEXT, folder TEXT, status TEXT, owner TEXT,"
-                        " claimed_by TEXT, priority TEXT, title TEXT, stage TEXT, tier TEXT, lease_until TEXT,"
-                        " resume_after TEXT, updated_at REAL)")
-            con.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, ticket_id TEXT,"
-                        " detail TEXT, generation TEXT DEFAULT '')")
-            ev = [(t0 - 9000, "transition", "QA", "대기 대기/QA.md"),
-                  (t0 - 8000, "transition", "QA", "진행중 진행중/QA.md"),
-                  (t0 - 7000, "transition", "QA", "대기 대기/QA.md"),
-                  (t0 - 6500, "transition", "QA", "진행중 진행중/QA.md"),
-                  (t0 - 6000, "transition", "QA", "진행중 진행중/QA.md"),
-                  (t0 - 5000, "transition", "QA", "완료 완료/QA.md"),
-                  (t0 - 4000, "transition", "QB", "대기 대기/QB.md"),
-                  (t0 - 2000, "transition", "QB", "완료 완료/QB.md")]
-            for ts, k, tid, det in ev:
-                con.execute("INSERT INTO events(ts,kind,ticket_id,detail) VALUES(?,?,?,?)", (ts, k, tid, det))
-            con.commit(); con.close()
-            (st / "parts_usage_log.jsonl").write_text(
-                json.dumps({"ts": "2026-12-28T05:00:00+09:00", "ticket": "T-OK", "target": "a.py", "ok": True, "verified": True}) + "\n" +
-                json.dumps({"ts": "2026-12-27T05:00:00+09:00", "ticket": "OLD", "target": "a.py", "ok": True}) + "\n",
-                encoding="utf-8")
-            (st / "lessons_work_core.md").write_text("- old fail\n+ old ok\n- [BETTER_WAY X] tip\n", encoding="utf-8")
-            (st / "timer_hub_ops_state.json").write_text(json.dumps(
-                {"ts": "2026-12-28T05:45:00+09:00", "overall": "warn",
-                 "alerts": [{"level": "warn", "key": "a"}, {"level": "critical", "key": "b"}]}), encoding="utf-8")
-            with open(st / "board_lock_events.jsonl", "w", encoding="utf-8") as fh:
-                fh.write(json.dumps({"ts": "2026-12-28T05:50:00", "action": "board_busy", "wait_ms": 1500}) + "\n")
-                fh.write(json.dumps({"ts": "2026-12-28T05:51:00", "action": "acquired_after_wait", "wait_ms": 500}) + "\n")
-                fh.write(json.dumps({"ts": "2026-12-27T05:51:00", "action": "board_busy", "wait_ms": 99999}) + "\n")
-            with open(st / "wave3_e2e_stage_times.jsonl", "w", encoding="utf-8") as fh:
-                fh.write(json.dumps({"ts": "2026-12-28T05:00:00+09:00", "total_ms": 1000.0,
-                                     "stages_ms": {"intake": 200.0, "verify": 800.0}}) + "\n")
-                fh.write(json.dumps({"ts": "2026-12-28T05:30:00+09:00", "total_ms": 3000.0,
-                                     "stages_ms": {"intake": 600.0, "verify": 2400.0}}) + "\n")
-            sp = st / SCORECARD_STATE_NAME
-            # 1) 롤백 → 비활성·파일 0
-            os.environ["TIMER_7DAY_SCORECARD_V1"] = "0"
-            r0 = check_7day_autonomy_scorecard(t0, home=str(home), state_path=sp)
-            assert r0.get("enabled") is False and r0.get("verdict") == "ok" and not sp.exists(), r0
-            os.environ.pop("TIMER_7DAY_SCORECARD_V1", None)
-            # 2) dry-run → 계산하되 쓰기 0
-            r1 = check_7day_autonomy_scorecard(t0, home=str(home), state_path=sp, dry_run=True)
-            assert r1.get("dry_run") is True and r1.get("write_skipped") == "dry_run" and not sp.exists(), r1
-            assert r1["metrics"]["consistency"]["strict_pass"] == 2 and r1["metrics"]["consistency"]["runs"] == 4, r1["metrics"]["consistency"]
-            assert r1["metrics"]["consistency"]["strict_pass_pct"] == 50.0
-            assert r1["metrics"]["consistency"]["failed"] == 1 and r1["metrics"]["consistency"]["skipped"] == 1
-            assert any("py_compile" in x["reason"] for x in r1["metrics"]["consistency"]["fail_reasons"])
-            # 3) 실집계 + 상태 파일 쓰기
-            r2 = check_7day_autonomy_scorecard(t0, home=str(home), state_path=sp)
-            assert sp.is_file() and r2.get("cached") is False, r2.get("state_file")
-            assert r2["window"]["day_n"] == 1 and r2["window"]["days_left"] == 6 and r2["window"]["complete"] is False
-            m = r2["metrics"]
-            assert m["compounding"]["done_24h"] == 2
-            assert m["consistency"]["reclaim_extra_24h"] == 2  # QA 진행중 3회 → 초과 2
-            assert m["consistency"]["reclaim_tickets_24h"] == 1 and m["consistency"]["bounce_24h"] == 1
-            assert m["consistency"]["reclaim_bounce_24h"] == 3
-            # 261228 SLOT4: 진행중→진행중 소유권 이동(허수) 분리 표기 — 기존 숫자 병기
-            assert m["consistency"]["ownership_move_24h"] == 1, m["consistency"]
-            assert m["consistency"]["reclaim_extra_real_24h"] == 1, m["consistency"]
-            assert m["consistency"]["reclaim_bounce_real_24h"] == 2, m["consistency"]
-            assert "진행중→진행중" in r2["one_line"] and "실제 2" in r2["one_line"], r2["one_line"]
-            os.environ["SCORECARD_OWNERSHIP_SPLIT_V1"] = "0"
-            r2b = check_7day_autonomy_scorecard(t0, home=str(home), state_path=str(st / "rollback_own.json"))
-            assert r2b["metrics"]["consistency"]["ownership_move_24h"] is None, r2b["metrics"]["consistency"]
-            assert r2b["metrics"]["consistency"]["reclaim_bounce_24h"] == 3, r2b["metrics"]["consistency"]
-            assert "진행중→진행중" not in r2b["one_line"], r2b["one_line"]
-            os.environ.pop("SCORECARD_OWNERSHIP_SPLIT_V1", None)
-            assert m["compounding"]["parts_usage_24h"] == 1 and m["compounding"]["parts_usage_total"] == 2
-            assert m["compounding"]["lessons_registered"] == 3 and m["compounding"]["lessons_better_way"] == 1
-            assert m["autonomy_maintenance"]["ops_state"]["alerts_total"] == 2
-            assert m["autonomy_maintenance"]["ops_state"]["warn"] == 1
-            assert m["autonomy_maintenance"]["ops_state"]["critical"] == 1
-            bl = m["autonomy_maintenance"]["board_lock"]
-            assert bl["events_24h"] == 2 and bl["busy_24h"] == 1 and bl["waited_24h"] == 2, bl
-            assert bl["wait_ms"]["median"] == 1000.0 and bl["wait_ms_max"] == 1500.0, bl
-            assert m["autonomy_maintenance"]["load1"] is not None
-            e2e = m["stage_times"]
-            assert e2e["e2e_records_24h"] == 2 and e2e["e2e_total_ms"]["median"] == 2000.0
-            assert e2e["e2e_stages_ms"]["verify"]["p95"] == 2400.0, e2e["e2e_stages_ms"]
-            lead = e2e["queue_lead_time_s"]
-            assert lead["n"] == 2 and lead["median"] == 3000.0 and lead["p95"] == 4000.0, lead
-            assert "D1/7" in r2["one_line"] and "50.0%" in r2["one_line"], r2["one_line"]
-            # 4) 1h 캐시: 파일을 바꿔도 interval 안에는 저장본 반환
-            sp.write_text(json.dumps(dict(r2, one_line="CACHED_SENTINEL"), ensure_ascii=False), encoding="utf-8")
-            r3 = check_7day_autonomy_scorecard(t0 + 600, home=str(home), state_path=sp)
-            assert r3.get("cached") is True and r3.get("one_line") == "CACHED_SENTINEL", r3.get("cached")
-            r4 = check_7day_autonomy_scorecard(t0 + 3700, home=str(home), state_path=sp)
-            assert r4.get("cached") is False and r4["window"]["day_n"] == 1, r4.get("cached")
-            # 5) Day 계산: Dec 30 → D3, Jan 4 00:00 → 완료
-            w3 = _scorecard_window(_parse_iso_ts("2026-12-30T12:00:00+09:00"))
-            assert w3["day_n"] == 3 and w3["days_left"] == 4, w3
-            w7 = _scorecard_window(_parse_iso_ts("2027-01-04T00:00:00+09:00"))
-            assert w7["complete"] is True and w7["day_n"] == 7 and w7["days_left"] == 0, w7
-            w0 = _scorecard_window(_parse_iso_ts("2026-12-27T23:00:00+09:00"))
-            assert w0["day_n"] == 0, w0
-            # 6) 격리 홈(home 인자, state_path 없음) → 파일 쓰기 0
-            home2 = Path(td) / "home2"
-            (home2 / ".hermes" / "state").mkdir(parents=True)
-            r5 = check_7day_autonomy_scorecard(t0, home=str(home2))
-            assert r5.get("write_skipped") == "isolated_home" and not (home2 / ".hermes" / "state" / SCORECARD_STATE_NAME).exists(), r5
-            assert r5.get("verdict") == "partial" or r5.get("verdict") == "ok", r5.get("verdict")
-            # 7) strict 판정 경계: skipped·rc 이상·bool rc
-            assert scorecard_strict_verify(good) is True
-            assert scorecard_strict_verify(skip) is False
-            assert scorecard_strict_verify(bad) is False
-            assert scorecard_strict_verify({"verify": {"ok": True, "checks": [{"tool": "x", "ok": True, "rc": 1}]}}) is False
-            assert scorecard_strict_verify({"verify": {"ok": True, "checks": [{"tool": "x", "ok": True, "rc": True}]}}) is False
-            assert scorecard_strict_verify({"verify": {"ok": True, "checks": []}}) is False
-            # 8) 261228 히스토리·합격기준: daily_history(같은 날 덮어쓰기·새 날 추가·14줄 상한) + pass_criteria 6선
-            pc2 = r2.get("pass_criteria") or {}
-            assert pc2.get("total") == 6 and len(pc2.get("criteria") or []) == 6, pc2
-            assert pc2.get("pass_count") == sum(1 for c in pc2["criteria"] if c.get("pass") is True)
-            byk = {c["key"]: c for c in pc2["criteria"]}
-            assert byk["strict_pct"]["pass"] is False              # 50% < 95%
-            assert byk["ops_alerts"]["pass"] is False              # 경고 2건
-            assert byk["done_24h"]["pass"] is False                # 완료 2 < 70
-            assert byk["lock_max_s"]["pass"] is True and byk["lock_max_s"]["current"] == 1.5, byk["lock_max_s"]
-            assert len(pc2.get("lines") or []) == 6, pc2.get("lines")
-            assert ("합격 %d/6" % pc2["pass_count"]) in (pc2.get("summary") or ""), pc2.get("summary")
-            h2 = r2.get("daily_history") or []
-            assert len(h2) == 1 and h2[0]["date"] == "2026-12-28" and h2[0]["day_n"] == 1, h2
-            assert h2[0]["pass"] == "%d/6" % pc2["pass_count"] and "D1/7" in h2[0]["line"], h2[0]
-            h4 = r4.get("daily_history") or []  # 같은 날(12-28) 재계산 → 덮어쓰기 1줄 유지
-            assert len(h4) == 1 and h4[0]["date"] == "2026-12-28", h4
-            assert h4[0]["generated_at"] == _iso(t0 + 3700), h4[0]
-            r6 = check_7day_autonomy_scorecard(t0 + 86400 + 60, home=str(home), state_path=sp, force=True)
-            h6 = r6.get("daily_history") or []  # 새 날(12-29) → 추가
-            assert [x["date"] for x in h6] == ["2026-12-28", "2026-12-29"], h6
-            assert h6[0]["generated_at"] == _iso(t0 + 3700) and h6[1]["day_n"] == 2, h6
-            many = [{"date": "2027-01-%02d" % d, "line": "old"} for d in range(1, 17)]
-            mh = _scorecard_merge_history(many, {"date": "2027-01-16", "line": "new"})
-            assert len(mh) == SCORECARD_HISTORY_MAX == 14 and mh[0]["date"] == "2027-01-03", mh[:2]
-            assert mh[-1]["line"] == "new", mh[-1]
-            os.environ["TIMER_7DAY_HISTORY_V1"] = "0"  # 롤백 → 새 필드 없이 이전 v1 출력 그대로
-            r7 = check_7day_autonomy_scorecard(t0, home=str(home2), state_path=str(st / "rollback.json"))
-            assert "daily_history" not in r7 and "pass_criteria" not in r7, list(r7.keys())
-            os.environ.pop("TIMER_7DAY_HISTORY_V1", None)
-            # 9) 261228 숨은 고아 오탐: 정식 systemd 서비스(.service) 소속 제외 + 롤백 env
-            fp = Path(td) / "proc"
-            for _pid, _cg in (("1001", "0::/system.slice/hermes-validation-runner.service\n"),
-                              ("1002", "0::/user.slice/user-1000.slice/session-3.scope\n"),
-                              ("1003", "1:name=systemd:/system.slice/other-job.service\n")):
-                _d = fp / _pid
-                _d.mkdir(parents=True)
-                (_d / "status").write_text("Name:\tpython\nUid:\t%d\t%d\t%d\t%d\nPPid:\t1\n" % ((os.getuid(),) * 4), encoding="utf-8")
-                (_d / "cmdline").write_bytes(b"python3\x00/home/fred9303/.hermes/scripts/x.py\x00")
-                (_d / "cgroup").write_text(_cg, encoding="utf-8")
-            hd1 = _scorecard_hidden_daemons(str(fp))
-            assert hd1["available"] is True and hd1["count"] == 1 and hd1["systemd_filtered"] == 2, hd1
-            assert hd1["systemd_filter"] == "on" and [s["pid"] for s in hd1.get("samples") or []] == [1002], hd1
-            assert all(s.get("unit", "").endswith(".service") for s in hd1.get("systemd_filtered_samples") or []), hd1
-            os.environ["TIMER_ORPHAN_SYSTEMD_FILTER_V1"] = "0"
-            hd0 = _scorecard_hidden_daemons(str(fp))
-            assert hd0["count"] == 3 and hd0["systemd_filtered"] == 0 and hd0["systemd_filter"] == "off", hd0
-            os.environ.pop("TIMER_ORPHAN_SYSTEMD_FILTER_V1", None)
-            # 10) 261228 복합3: ops_state 신선도 가드 — 낡은 스냅샷(16분 초과) 또는 경고>0 이면 run_checks(now) 1회로 최신값
-            orig_run_checks_fn = globals().get("run_checks")
-            rc_calls = []
-
-            def _fake_run_checks(_n, **kw):
-                rc_calls.append((_n, kw))
-                return {"ts": _iso(_n), "overall": "ok", "alerts": []}
-
-            globals()["run_checks"] = _fake_run_checks
-            try:
-                os.environ.pop("SCORECARD_OPS_FRESH_V1", None)  # 기본 켜짐
-                rg = _scorecard_ops_state(st / "timer_hub_ops_state.json", now=t0)
-                assert len(rc_calls) == 1 and rg["alerts_total"] == 0 and rg["overall"] == "ok" \
-                    and rg.get("fresh_source") == "run_checks", rg
-                (st / "timer_hub_ops_state.json").write_text(json.dumps(
-                    {"ts": _iso(t0 - 17 * 60), "overall": "ok", "alerts": []}), encoding="utf-8")
-                rg2 = _scorecard_ops_state(st / "timer_hub_ops_state.json", now=t0)
-                assert len(rc_calls) == 2 and rg2["alerts_total"] == 0, rg2
-                (st / "timer_hub_ops_state.json").write_text(json.dumps(
-                    {"ts": _iso(t0 - 5 * 60), "overall": "ok", "alerts": []}), encoding="utf-8")
-                rg3 = _scorecard_ops_state(st / "timer_hub_ops_state.json", now=t0)
-                assert len(rc_calls) == 2 and rg3["alerts_total"] == 0 and "fresh_source" not in rg3, rg3
-                (st / "timer_hub_ops_state.json").write_text(json.dumps(
-                    {"ts": "2026-12-28T05:45:00+09:00", "overall": "warn",
-                     "alerts": [{"level": "warn", "key": "a"}, {"level": "critical", "key": "b"}]}), encoding="utf-8")
-                os.environ["SCORECARD_OPS_FRESH_V1"] = "0"
-                rg4 = _scorecard_ops_state(st / "timer_hub_ops_state.json", now=t0)
-                assert len(rc_calls) == 2 and rg4["alerts_total"] == 2 and rg4["warn"] == 1 and rg4["critical"] == 1, rg4
-                os.environ.pop("SCORECARD_OPS_FRESH_V1", None)
-                rg5 = _scorecard_ops_state(st / "no_such_state.json", now=t0,
-                                           fresh_ops={"ts": _iso(t0), "overall": "ok", "alerts": []})
-                assert len(rc_calls) == 2 and rg5["alerts_total"] == 0 and rg5.get("fresh_source") == "run_checks", rg5
-                globals()["_SCORECARD_OPS_REFRESH_DEPTH"] = 1
-                rnest = check_7day_autonomy_scorecard(t0, home=str(home), state_path=sp, force=True)
-                globals()["_SCORECARD_OPS_REFRESH_DEPTH"] = 0
-                assert rnest.get("enabled") is False and rnest.get("skipped") == "nested_ops_refresh", rnest
-                rfo = check_7day_autonomy_scorecard(t0, home=str(home), state_path=sp, force=True,
-                                                    ops_fresh={"ts": _iso(t0), "overall": "ok", "alerts": []})
-                assert len(rc_calls) == 2 and rfo["metrics"]["autonomy_maintenance"]["ops_state"]["alerts_total"] == 0, rfo
-            finally:
-                globals()["run_checks"] = orig_run_checks_fn
-                globals()["_SCORECARD_OPS_REFRESH_DEPTH"] = orig_depth
-                os.environ.pop("SCORECARD_OPS_FRESH_V1", None)
-    finally:
-        if orig_v is None:
-            os.environ.pop("TIMER_7DAY_SCORECARD_V1", None)
-        else:
-            os.environ["TIMER_7DAY_SCORECARD_V1"] = orig_v
-        if orig_hv is None:
-            os.environ.pop("TIMER_7DAY_HISTORY_V1", None)
-        else:
-            os.environ["TIMER_7DAY_HISTORY_V1"] = orig_hv
-        if orig_of is None:
-            os.environ.pop("TIMER_ORPHAN_SYSTEMD_FILTER_V1", None)
-        else:
-            os.environ["TIMER_ORPHAN_SYSTEMD_FILTER_V1"] = orig_of
-        if orig_home is None:
-            os.environ.pop("TIMER_HUB_OPS_HOME", None)
-        else:
-            os.environ["TIMER_HUB_OPS_HOME"] = orig_home
-        if orig_own is None:
-            os.environ.pop("SCORECARD_OWNERSHIP_SPLIT_V1", None)
-        else:
-            os.environ["SCORECARD_OWNERSHIP_SPLIT_V1"] = orig_own
-        if orig_opsf is None:
-            os.environ.pop("SCORECARD_OPS_FRESH_V1", None)
-        else:
-            os.environ["SCORECARD_OPS_FRESH_V1"] = orig_opsf
-        globals()["_SCORECARD_OPS_REFRESH_DEPTH"] = orig_depth
-    print("7DAY_SCORECARD_SELFTEST PASS: strict rc0 비율·재선점/반송·완료·부품/교훈·경고·단계 중앙/p95·1h 캐시·dry-run·격리홈·Day계산·롤백·daily_history(덮어쓰기/추가/14줄)·pass_criteria(6선/롤백)·고아_systemd제외(롤백)·ops신선도가드(16분/경고/롤백/fresh_ops)")
-    return 0
-
-
 # ───────────────────────────── 묶음 실행 ─────────────────────────────
 # ───────────────────────────── 8) 단일 스크립트 자동 제동(261228 기가팩토리-3 어댑터) ─────────────────────────────
 def check_script_brake(now=None, *, home=None) -> dict:
@@ -2430,96 +2208,6 @@ def check_needed_now_periodic(now=None, *, home=None, dry_run=False) -> dict:
     return out
 
 
-def selftest_needed_now_periodic() -> int:
-    """261228 구조개선-48 검증: 격리 홈에서 sha/필드/updated_at 갱신 · 면역 시드 · 롤백 · 표없음 무생성."""
-    import tempfile
-    orig_env = {k: os.environ.get(k) for k in ("NEEDED_NOW_PERIODIC_V1", "NEEDED_NOW_V1")}
-    try:
-        os.environ.pop("NEEDED_NOW_PERIODIC_V1", None)
-        os.environ.pop("NEEDED_NOW_V1", None)
-        with tempfile.TemporaryDirectory(prefix="nnp_test_") as td:
-            home = Path(td) / "home"
-            st = home / ".hermes" / "state"
-            st.mkdir(parents=True)
-            scripts = home / ".hermes" / "scripts"
-            scripts.mkdir(parents=True)
-            tgt = scripts / "sample_mod.py"
-            tgt.write_text("X = 1\n", encoding="utf-8")
-            sha = hashlib.sha256(tgt.read_bytes()).hexdigest()
-            table = st / "CODEPACK_NEEDED_NOW.json"
-            old_sha = "0" * 64
-            table.write_text(json.dumps({
-                "schema": "CODEPACK_NEEDED_NOW_V1", "updated_at": "old",
-                "rollback_env": "NEEDED_NOW_V1=0", "max_lines": 30,
-                "top3": [{"id": "P1", "title": "샘플", "status": "READY", "already_live": False,
-                          "claimed_by": "", "live_sha": old_sha,
-                          "patch": {"target_path": str(tgt), "base_sha": old_sha,
-                                    "rollback_env": "[미확인]", "verify_cmd": "[미확인]"}}]},
-                ensure_ascii=False), encoding="utf-8")
-            now = 1798500000.0
-            r = check_needed_now_periodic(now=now, home=str(home))
-            obj = json.loads(table.read_text(encoding="utf-8"))
-            it = obj["top3"][0]
-            assert r["verdict"] == "ok" and r["writes"] == 1, r
-            assert it["live_sha"] == sha, (it.get("live_sha"), sha)
-            assert it["patch"]["base_sha"] == sha and it.get("stale_base_sha") is True and it.get("prev_base_sha") == old_sha, \
-                "옛 base_sha 는 stale_base_sha/prev_base_sha 로 표기하고 실파일 현재 sha 로 자동 동기화(NEEDED_SHA_SYNC_V1)"
-            assert it["patch"]["verify_cmd"].startswith("python3 -m py_compile "), it["patch"]
-            assert it["patch"]["rollback_env"] == "NEEDED_NOW_V1=0", it["patch"]
-            assert len(table.read_text(encoding="utf-8").splitlines()) <= 30
-            assert obj["updated_at"] != "old", obj["updated_at"]
-            assert r.get("sha_refreshed") == 1 and r.get("fields_patched") == 2, r
-
-            # dry-run: 쓰기 0
-            before_dry = table.read_bytes()
-            rd = check_needed_now_periodic(now=now + 30, home=str(home), dry_run=True)
-            assert rd["verdict"] == "ok" and rd["writes"] == 0 and rd.get("dry_run") is True \
-                and table.read_bytes() == before_dry, rd
-
-            # 롤백: NEEDED_NOW_PERIODIC_V1=0 → 쓰기 0
-            before = table.read_bytes()
-            os.environ["NEEDED_NOW_PERIODIC_V1"] = "0"
-            r2 = check_needed_now_periodic(now=now + 60, home=str(home))
-            assert r2["verdict"] == "off" and r2["writes"] == 0 and table.read_bytes() == before, r2
-            os.environ.pop("NEEDED_NOW_PERIODIC_V1", None)
-
-            # 빈 표 + 면역 수요표 → 면역 Top-3 에서 시드
-            imm_t = scripts / "imm_target.py"
-            imm_t.write_text("Y = 2\n", encoding="utf-8")
-            table.write_text(json.dumps({"schema": "CODEPACK_NEEDED_NOW_V1", "updated_at": "old",
-                                         "rollback_env": "NEEDED_NOW_V1=0", "max_lines": 30, "top3": []}),
-                             encoding="utf-8")
-            (st / "CODEPACK_NEEDED_NOW_IMMUNE.json").write_text(json.dumps({
-                "schema": "CODEPACK_NEEDED_NOW_V1", "updated_at": "x",
-                "rollback_env": "AUTONOMOUS_IMMUNE_LOOP_V1=0", "max_lines": 30,
-                "top3": [{"id": "P1", "title": "면역 후보", "status": "READY", "already_live": False,
-                          "claimed_by": "", "live_sha": "[미확인]",
-                          "patch": {"target_path": str(imm_t), "base_sha": "[미확인]",
-                                    "rollback_env": "AUTONOMOUS_IMMUNE_LOOP_V1=0", "verify_cmd": "[미확인]"}}]},
-                ensure_ascii=False), encoding="utf-8")
-            r3 = check_needed_now_periodic(now=now + 120, home=str(home))
-            obj3 = json.loads(table.read_text(encoding="utf-8"))
-            assert r3["verdict"] == "ok" and r3.get("seeded_from_immune") == 1 \
-                and obj3["top3"][0]["title"] == "면역 후보", (r3, obj3)
-            assert obj3["top3"][0]["live_sha"] == hashlib.sha256(imm_t.read_bytes()).hexdigest()
-            assert obj3["top3"][0]["patch"]["base_sha"] == hashlib.sha256(imm_t.read_bytes()).hexdigest()
-
-            # 표 없음 → 생성 안 함(읽기 전용 시험 보호)
-            table.unlink()
-            r4 = check_needed_now_periodic(now=now + 180, home=str(home))
-            assert r4["verdict"] == "unknown" and r4.get("skipped") == "no_table" \
-                and not table.exists() and r4["writes"] == 0, r4
-        print("NEEDED_NOW_PERIODIC_SELFTEST PASS: sha/필드/updated_at 갱신 · dry-run · 롤백 · 면역 시드 · 표없음 무생성")
-        return 0
-    finally:
-        for k, v in orig_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-
-
-
 # ── 261228 PROJ2: 5지도 빈틈 관측기 일 1회 정기 호출 (READY_DIFF_STRUCT_T A) ──────────────
 #   기존 15m 훅(_hook_timer_hub_ops → run_checks)이 map5_real_gap_scanner.py 를 하루 1회 subprocess 로 실행.
 #   스탬프 state/map5_gap_scan.last · 실패는 warn 상태만 남기고 계속(fail-open) · 0토큰.
@@ -2614,65 +2302,6 @@ def check_map5_gap_periodic(now=None, *, home=None, dry_run=False, runner=None) 
     return out
 
 
-def selftest_map5_gap_periodic() -> int:
-    """261228 PROJ2 검증: 격리 홈에서 첫 실행 1회 · 24h 내 재호출 skip · 하루 뒤 재실행 · 롤백=0 · 실패 warn · 스캐너 없음."""
-    import tempfile
-    orig_env = {k: os.environ.get(k) for k in ("MAP5_GAP_PERIODIC_V1",)}
-    try:
-        os.environ.pop("MAP5_GAP_PERIODIC_V1", None)
-        with tempfile.TemporaryDirectory(prefix="mgp_test_") as td:
-            home = Path(td) / "home"
-            scripts = home / ".hermes" / "scripts"
-            scripts.mkdir(parents=True)
-            sc = scripts / "map5_real_gap_scanner.py"
-            sc.write_text("print('{}')\n", encoding="utf-8")
-            stamp = home / ".hermes" / "state" / "map5_gap_scan.last"
-            now = 1798500000.0
-            calls = []
-
-            def fake_runner(cmd):
-                calls.append(list(cmd))
-                return 0, json.dumps({"ok": True, "total": 670, "verified": 101, "gap": 569}), ""
-
-            r1 = check_map5_gap_periodic(now=now, home=str(home), runner=fake_runner)
-            assert r1["verdict"] == "ok" and r1["ran"] == 1 and len(calls) == 1, r1
-            assert calls[0][-1] == str(sc), calls
-            assert stamp.exists() and abs(stamp.stat().st_mtime - now) < 1, "stamp mtime"
-            assert r1.get("total") == 670 and r1.get("verified") == 101 and r1.get("gap") == 569, r1
-
-            r2 = check_map5_gap_periodic(now=now + 60, home=str(home), runner=fake_runner)
-            assert r2["verdict"] == "ok" and r2["ran"] == 0 and r2.get("skipped") == "fresh" and len(calls) == 1, r2
-
-            r3 = check_map5_gap_periodic(now=now + 86400 + 1, home=str(home), runner=fake_runner)
-            assert r3["verdict"] == "ok" and r3["ran"] == 1 and len(calls) == 2, r3
-
-            rd = check_map5_gap_periodic(now=now + 3 * 86400, home=str(home), dry_run=True, runner=fake_runner)
-            assert rd["verdict"] == "ok" and rd.get("dry_run") is True and rd["ran"] == 0 and len(calls) == 2, rd
-
-            os.environ["MAP5_GAP_PERIODIC_V1"] = "0"
-            r4 = check_map5_gap_periodic(now=now + 2 * 86400 + 2, home=str(home), runner=fake_runner)
-            assert r4["verdict"] == "off" and r4["ran"] == 0 and len(calls) == 2, r4
-            os.environ.pop("MAP5_GAP_PERIODIC_V1", None)
-
-            stamp.unlink()
-            def fail_runner(cmd):
-                calls.append(list(cmd)); return 2, "", "boom"
-            r5 = check_map5_gap_periodic(now=now + 3 * 86400, home=str(home), runner=fail_runner)
-            assert r5["verdict"] == "warn" and r5["ran"] == 1 and r5["rc"] == 2 and not stamp.exists(), r5
-
-            sc.unlink()
-            r6 = check_map5_gap_periodic(now=now + 4 * 86400, home=str(home), runner=fake_runner)
-            assert r6["verdict"] == "unknown" and r6["ran"] == 0 and r6.get("skipped") == "no_scanner", r6
-        print("MAP5_GAP_PERIODIC_SELFTEST PASS: 첫 실행 1회 · 24h skip · 하루 뒤 재실행 · dry-run · 롤백=0 · 실패 warn · 스캐너 없음")
-        return 0
-    finally:
-        for k, v in orig_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-
-
 # ── 261228 PROJ2: load_watch 15m 배선 복구 (관측 공백 해소) ───────────────────────────────
 #   지금까지 load_watch 는 hq_check_all(1h hq-checks 버킷) 안에서만 불려 17:20 스파이크 때
 #   top 프로세스 기록이 비었다(체감L). 기존 15m 훅 run_checks 가 15분마다 load_watch --threshold 15 실행.
@@ -2734,64 +2363,6 @@ def check_load_watch_periodic(now=None, *, home=None, dry_run=False, runner=None
                 "summary": "load_watch 15m 확인: last_load1=%s · 누적 스파이크 %s" % (
                     out.get("last_load1"), out.get("spikes"))})
     return out
-
-
-def selftest_load_watch_15m() -> int:
-    """261228 PROJ2 검증: 격리 홈에서 15m 훅이 load_watch --threshold 15 실행 · 상태 요약 · 롤백=0 · 스크립트 없음 · 실패 warn."""
-    import tempfile
-    orig_env = {k: os.environ.get(k) for k in ("LOAD_WATCH_15M_V1",)}
-    try:
-        os.environ.pop("LOAD_WATCH_15M_V1", None)
-        with tempfile.TemporaryDirectory(prefix="lw15_test_") as td:
-            home = Path(td) / "home"
-            scripts = home / ".hermes" / "scripts"
-            scripts.mkdir(parents=True)
-            st = home / ".hermes" / "state"
-            st.mkdir(parents=True)
-            sc = scripts / "load_watch.py"
-            sc.write_text("print('ok')\\n", encoding="utf-8")
-            calls = []
-
-            def fake_runner(cmd):
-                calls.append(list(cmd))
-                (st / "load_watch.json").write_text(json.dumps(
-                    {"last_checked": 1798500000.0, "spikes": 162, "last_load1": 17.58}), encoding="utf-8")
-                return 0, "", ""
-
-            r1 = check_load_watch_periodic(now=1798500060.0, home=str(home), runner=fake_runner)
-            assert r1["verdict"] == "ok" and r1["ran"] == 1 and len(calls) == 1, r1
-            assert calls[0][-3:] == [str(sc), "--threshold", "15"], calls
-            assert r1.get("spikes") == 162 and r1.get("last_load1") == 17.58, r1
-
-            rd = check_load_watch_periodic(now=1798500120.0, home=str(home), dry_run=True, runner=fake_runner)
-            assert rd["verdict"] == "ok" and rd.get("dry_run") is True and rd["ran"] == 0 and len(calls) == 1, rd
-
-            os.environ["LOAD_WATCH_15M_V1"] = "0"
-            r2 = check_load_watch_periodic(now=1798500180.0, home=str(home), runner=fake_runner)
-            assert r2["verdict"] == "off" and r2["ran"] == 0 and len(calls) == 1, r2
-            os.environ.pop("LOAD_WATCH_15M_V1", None)
-
-            def fail_runner(cmd):
-                calls.append(list(cmd)); return 1, "", "boom"
-            r3 = check_load_watch_periodic(now=1798500240.0, home=str(home), runner=fail_runner)
-            assert r3["verdict"] == "warn" and r3["ran"] == 1 and r3["rc"] == 1, r3
-
-            def to_runner(cmd):
-                calls.append(list(cmd)); raise subprocess.TimeoutExpired(cmd, 30)
-            r4 = check_load_watch_periodic(now=1798500300.0, home=str(home), runner=to_runner)
-            assert r4["verdict"] == "warn" and r4.get("skipped") == "timeout", r4
-
-            sc.unlink()
-            r5 = check_load_watch_periodic(now=1798500360.0, home=str(home), runner=fake_runner)
-            assert r5["verdict"] == "unknown" and r5["ran"] == 0 and r5.get("skipped") == "no_script", r5
-        print("LOAD_WATCH_15M_SELFTEST PASS: 15m 실행(임계 15) · 상태 요약 · dry-run · 롤백=0 · 실패 warn · 타임아웃 warn · 스크립트 없음")
-        return 0
-    finally:
-        for k, v in orig_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
 
 
 # ── 261228 구조개선-5: 홈서버 무인감시 3선 흡수 ─────────────────────────────
@@ -2920,160 +2491,103 @@ def check_alert_policy(alerts, now=None, *, home=None, disk_pct=None, state_path
             "state_file": str(sp), "writes": writes}
 
 
-def selftest_alert_policy() -> int:
-    """261228 구조개선-5: 지속조건(for)·히스테리시스·디스크 24h 예측·조용한 시간대·롤백 합성 시험."""
-    import tempfile
-    ok = True
-    old = os.environ.get(ALERT_POLICY_ENV)
-    try:
-        os.environ.pop(ALERT_POLICY_ENV, None)
-        t0 = datetime(2026, 12, 28, 12, 0, tzinfo=KST).timestamp()
-        with tempfile.TemporaryDirectory(prefix="ap_test_") as td:
-            home = Path(td) / "home"
-            (home / ".hermes" / "state").mkdir(parents=True)
-            a = {"key": "k1", "level": "warn", "title": "t", "body": "b"}
-            r1 = check_alert_policy([a], t0, home=home)
-            r2 = check_alert_policy([a], t0 + 900, home=home)
-            r3 = check_alert_policy([], t0 + 1800, home=home)
-            r4 = check_alert_policy([], t0 + 2700, home=home)
-            c1 = check_alert_policy([{"key": "c1", "level": "critical", "title": "c", "body": "b"}],
-                                    t0 + 3600, home=home)
-            checks = [
-                ("for1_held", r1["alerts"] == [] and len(r1["held"]) == 1),
-                ("for2_fires", len(r2["alerts"]) == 1),
-                ("hyst_keep", len(r3["alerts"]) == 1),
-                ("hyst_clear", r4["alerts"] == [] and "k1" in r4["cleared"]),
-                ("critical_immediate", len(c1["alerts"]) == 1),
-            ]
-            # 디스크 24h 예측: 1시간에 2%p 상승(60→62) → (100-62)/2 = 19h → 경보
-            h2 = Path(td) / "home2"
-            (h2 / ".hermes" / "state").mkdir(parents=True)
-            check_alert_policy([], t0, home=h2, disk_pct=60.0)
-            d2 = check_alert_policy([], t0 + 3600, home=h2, disk_pct=62.0)
-            checks.append(("disk_forecast",
-                           bool(d2["disk_forecast"]) and d2["disk_forecast"]["hours_to_full"] == 19.0
-                           and any(str(x.get("key", "")).startswith("timer_hub_ops:disk_forecast")
-                                   for x in d2["alerts"])))
-            # 조용한 시간대: 02:00 KST → warn 보류, critical 통과
-            h3 = Path(td) / "home3"
-            (h3 / ".hermes" / "state").mkdir(parents=True)
-            tq = datetime(2026, 12, 28, 2, 0, tzinfo=KST).timestamp()
-            check_alert_policy([a], tq, home=h3)
-            q2 = check_alert_policy([a, {"key": "c2", "level": "critical", "title": "c", "body": "b"}],
-                                    tq + 900, home=h3)
-            checks.append(("quiet_suppress",
-                           q2["quiet"] is True and len(q2["alerts"]) == 1
-                           and len(q2["suppressed"]) == 1))
-            # 롤백
-            os.environ[ALERT_POLICY_ENV] = "0"
-            rb = check_alert_policy([a], t0, home=h3)
-            checks.append(("rollback", rb["enabled"] is False and rb["alerts"] == [a]
-                           and rb["writes"] == 0))
-            for nm, v in checks:
-                print(("PASS " if v else "FAIL ") + nm)
-                ok = ok and bool(v)
-    finally:
-        if old is None:
-            os.environ.pop(ALERT_POLICY_ENV, None)
-        else:
-            os.environ[ALERT_POLICY_ENV] = old
-    print("ALERT_POLICY_SELFTEST " + ("PASS" if ok else "FAIL"))
-    return 0 if ok else 1
-
-
 def run_checks(now=None, *, home=None, smartctl_enabled=True, smart_runner=None,
                http_status_fn=None, expiry_overrides=None,
                freshness_targets=None, working_kwargs=None, weekly_kwargs=None,
                rail_law_kwargs=None, scorecard_kwargs=None) -> dict:
     """5대 점검+법령 해시 전부 실행 → 결과 dict + 경보 목록(alerts). 파일 쓰기 0(법령 해시 스냅샷 1곳 제외)."""
-    now = _now(now)
-    dn = check_disk_nvme(now, smartctl_enabled=smartctl_enabled, smart_runner=smart_runner)
-    ex = check_expiry(now, home=home, items=expiry_overrides)
-    fr = check_freshness(now, home=home, targets=freshness_targets, http_status_fn=http_status_fn)
-    wk = check_working(now, home=home, **(working_kwargs or {}))
-    gz = count_gzip_candidates(now, home=home)
-    rl = check_rail_law_hash(now, home=home, **(rail_law_kwargs or {}))
-    # 261228 기가팩토리-3: 제동 어댑터 — 15분 자가치유 훅에서 영수증·토큰 관찰 + hub_cb 반영(항목 루프 전에 실행됨).
+    _ctok = _cycle_begin()  # 261229 Day1: 이 실행 주기 반복 읽기 공유(_CYCLE_CACHE). TIMER_OPS_CYCLE_CACHE_V1=0 롤백.
     try:
-        br = check_script_brake(now, home=home)
-    except Exception as exc:  # noqa: BLE001
-        br = {"name": "script_brake", "verdict": "unknown", "slowed": [], "error": type(exc).__name__}
-    # 261228 구조개선-48: 30줄 수요표 주기 자동갱신(비점유 어댑터 · 0토큰) — CODEPACK_NEEDED_NOW.json 최신화.
-    try:
-        nnp = check_needed_now_periodic(now, home=home)
-    except Exception as exc:  # noqa: BLE001
-        nnp = {"name": "needed_now_periodic", "verdict": "unknown", "enabled": None, "writes": 0,
-               "error": type(exc).__name__, "summary": "수요표 주기갱신 미확인(%s)" % type(exc).__name__}
-    # 261228 PROJ2: 5지도 빈틈 관측기 일 1회 정기 호출(비점유 어댑터·0토큰) — MAP5_GAP_PERIODIC_V1=0 롤백.
-    try:
-        mgp = check_map5_gap_periodic(now, home=home)
-    except Exception as exc:  # noqa: BLE001
-        mgp = {"name": "map5_gap_periodic", "verdict": "unknown", "enabled": None, "ran": 0,
-               "error": type(exc).__name__, "summary": "5지도 빈틈 주기스캔 미확인(%s)" % type(exc).__name__}
-    # 261228 PROJ2: load_watch 15m 배선 복구(관측 공백) — LOAD_WATCH_15M_V1=0 롤백.
-    try:
-        lw15 = check_load_watch_periodic(now, home=home)
-    except Exception as exc:  # noqa: BLE001
-        lw15 = {"name": "load_watch_15m", "verdict": "unknown", "enabled": None, "ran": 0,
-                "error": type(exc).__name__, "summary": "load_watch 15m 미확인(%s)" % type(exc).__name__}
-    week = weekly_scorecard(now, home=home, disk_nvme=dn, freshness=fr, expiry=ex, working=wk,
-                            gzip_count=gz, **(weekly_kwargs or {}))
-    alerts = []
-    if dn["verdict"] in ("warn", "critical"):
-        alerts.append({"key": "timer_hub_ops:disk_nvme:%s" % dn["verdict"], "level": dn["verdict"],
-                       "title": "N100 NVMe·디스크 %s" % dn["verdict"],
-                       "body": "disk %s%% · temp %s°C · smart %s" % (
-                           (dn.get("disk") or {}).get("used_pct"), dn.get("temperature_c"),
-                           (dn.get("smart") or {}).get("verdict"))})
-    if fr["verdict"] == "warn":
-        alerts.append({"key": "timer_hub_ops:freshness:warn", "level": "warn",
-                       "title": "자료 색인 신선도 경보(age>%sh)" % fr.get("fresh_hours"),
-                       "body": "stale: %s (HTTP %s)" % (", ".join(fr.get("stale") or [])[:120],
-                                                        fr.get("http_status"))})
-    for it in (ex.get("items") or []):
-        if it.get("level") in ("warn", "critical"):
-            alerts.append({"key": "timer_hub_ops:expiry:%s:%s:%s" % (it.get("key"), it.get("date"), it.get("level")),
-                           "level": it.get("level"),
-                           "title": "만료 임박 %s D-%s" % (it.get("label"), it.get("days_left")),
-                           "body": "%s (%s) — %s" % (it.get("label"), it.get("date"), it.get("source"))})
-    if wk["verdict"] in ("warn", "critical"):
-        _wtitle = ("가짜 working %d건" % (wk.get("fake_working_n") or 0)
-                   if (wk.get("fake_working_n") or 0) > 0
-                   else "working 임대 불일치 %d건" % (wk.get("weak_mismatch_n") or 0))
-        alerts.append({"key": "timer_hub_ops:working:%s" % wk["verdict"], "level": wk["verdict"],
-                       "title": _wtitle,
-                       "body": "진행중 %s건 · 임대유효 %s건 · PID생존 %s · 가짜 %s · 불일치 %s" % (
-                           wk.get("board_working_n"), wk.get("real_lease_n"), wk.get("pid_alive_n"),
-                           wk.get("fake_working_n"), len(wk.get("mismatches") or []))})
-    alerts.extend(rail_law_alerts(rl))
-    # 261228 구조개선-5: 경보 정책 한 겹(지속조건·히스테리시스·디스크 24h 예측·조용한 시간대) — 롤백 TIMER_ALERT_POLICY_V1=0
-    try:
-        ap = check_alert_policy(alerts, now, home=home, disk_pct=(dn.get("disk") or {}).get("used_pct"))
-        alerts = ap.get("alerts", alerts)
-    except Exception as exc:  # noqa: BLE001
-        ap = {"enabled": None, "error": type(exc).__name__, "alerts": alerts}
-    overall = _verdict_worst(dn["verdict"], ex["verdict"], fr["verdict"], wk["verdict"], rl["verdict"])
-    # 261228 복합3: 이번 실행에서 막 계산한 최신 overall/alerts 를 성적표 ops_state 에 그대로 넘긴다.
-    #   (성적표가 state 파일의 낡은 스냅샷을 읽거나, 신선도 갱신으로 같은 점검을 두 번 돌리지 않게)
-    sc = check_7day_autonomy_scorecard(now, home=home,
-                                        ops_fresh={"overall": overall, "ts": _iso(now), "alerts": alerts},
-                                        **(scorecard_kwargs or {}))
-    near = ex.get("nearest") or {}
-    summary = ("ops verdict=%s · disk %s%%/%s°C/SMART %s · D-day 지근접 %s D-%s · fresh %s · "
-               "working %s(fake %s) · gzip %s건 %sMB(dry-run) · 법령해시 %s · 제동 %s") % (
-        overall, (dn.get("disk") or {}).get("used_pct"), dn.get("temperature_c"),
-        (dn.get("smart") or {}).get("verdict"), near.get("key"), near.get("days_left"),
-        "ok" if fr["verdict"] == "ok" else ("stale:" + ",".join(fr.get("stale") or []) if fr["verdict"] == "warn" else fr["verdict"]),
-        wk.get("board_working_n"), wk.get("fake_working_n"), gz.get("count"), gz.get("mb"),
-        rl.get("verdict") if rl.get("enabled") else "off", len(br.get("slowed") or []))
-    return {"schema": SCHEMA, "ts": _iso(now), "ts_epoch": now, "overall": overall,
-            "summary": summary, "alerts": alerts,
-            "checks": {"disk_nvme": dn, "expiry": ex, "freshness": fr, "working": wk,
-                       "rail_law_hash": rl, "autonomy_7day_scorecard": sc,
-                       "weekly": week, "gzip_candidates": gz, "script_brake": br,
-                       "needed_now_periodic": nnp, "map5_gap_periodic": mgp, "load_watch_15m": lw15,
-                       "alert_policy": ap}}
+        now = _now(now)
+        dn = check_disk_nvme(now, smartctl_enabled=smartctl_enabled, smart_runner=smart_runner)
+        ex = check_expiry(now, home=home, items=expiry_overrides)
+        fr = check_freshness(now, home=home, targets=freshness_targets, http_status_fn=http_status_fn)
+        wk = check_working(now, home=home, **(working_kwargs or {}))
+        gz = count_gzip_candidates(now, home=home)
+        rl = check_rail_law_hash(now, home=home, **(rail_law_kwargs or {}))
+        # 261228 기가팩토리-3: 제동 어댑터 — 15분 자가치유 훅에서 영수증·토큰 관찰 + hub_cb 반영(항목 루프 전에 실행됨).
+        try:
+            br = check_script_brake(now, home=home)
+        except Exception as exc:  # noqa: BLE001
+            br = {"name": "script_brake", "verdict": "unknown", "slowed": [], "error": type(exc).__name__}
+        # 261228 구조개선-48: 30줄 수요표 주기 자동갱신(비점유 어댑터 · 0토큰) — CODEPACK_NEEDED_NOW.json 최신화.
+        try:
+            nnp = check_needed_now_periodic(now, home=home)
+        except Exception as exc:  # noqa: BLE001
+            nnp = {"name": "needed_now_periodic", "verdict": "unknown", "enabled": None, "writes": 0,
+                   "error": type(exc).__name__, "summary": "수요표 주기갱신 미확인(%s)" % type(exc).__name__}
+        # 261228 PROJ2: 5지도 빈틈 관측기 일 1회 정기 호출(비점유 어댑터·0토큰) — MAP5_GAP_PERIODIC_V1=0 롤백.
+        try:
+            mgp = check_map5_gap_periodic(now, home=home)
+        except Exception as exc:  # noqa: BLE001
+            mgp = {"name": "map5_gap_periodic", "verdict": "unknown", "enabled": None, "ran": 0,
+                   "error": type(exc).__name__, "summary": "5지도 빈틈 주기스캔 미확인(%s)" % type(exc).__name__}
+        # 261228 PROJ2: load_watch 15m 배선 복구(관측 공백) — LOAD_WATCH_15M_V1=0 롤백.
+        try:
+            lw15 = check_load_watch_periodic(now, home=home)
+        except Exception as exc:  # noqa: BLE001
+            lw15 = {"name": "load_watch_15m", "verdict": "unknown", "enabled": None, "ran": 0,
+                    "error": type(exc).__name__, "summary": "load_watch 15m 미확인(%s)" % type(exc).__name__}
+        week = weekly_scorecard(now, home=home, disk_nvme=dn, freshness=fr, expiry=ex, working=wk,
+                                gzip_count=gz, **(weekly_kwargs or {}))
+        alerts = []
+        if dn["verdict"] in ("warn", "critical"):
+            alerts.append({"key": "timer_hub_ops:disk_nvme:%s" % dn["verdict"], "level": dn["verdict"],
+                           "title": "N100 NVMe·디스크 %s" % dn["verdict"],
+                           "body": "disk %s%% · temp %s°C · smart %s" % (
+                               (dn.get("disk") or {}).get("used_pct"), dn.get("temperature_c"),
+                               (dn.get("smart") or {}).get("verdict"))})
+        if fr["verdict"] == "warn":
+            alerts.append({"key": "timer_hub_ops:freshness:warn", "level": "warn",
+                           "title": "자료 색인 신선도 경보(age>%sh)" % fr.get("fresh_hours"),
+                           "body": "stale: %s (HTTP %s)" % (", ".join(fr.get("stale") or [])[:120],
+                                                            fr.get("http_status"))})
+        for it in (ex.get("items") or []):
+            if it.get("level") in ("warn", "critical"):
+                alerts.append({"key": "timer_hub_ops:expiry:%s:%s:%s" % (it.get("key"), it.get("date"), it.get("level")),
+                               "level": it.get("level"),
+                               "title": "만료 임박 %s D-%s" % (it.get("label"), it.get("days_left")),
+                               "body": "%s (%s) — %s" % (it.get("label"), it.get("date"), it.get("source"))})
+        if wk["verdict"] in ("warn", "critical"):
+            _wtitle = ("가짜 working %d건" % (wk.get("fake_working_n") or 0)
+                       if (wk.get("fake_working_n") or 0) > 0
+                       else "working 임대 불일치 %d건" % (wk.get("weak_mismatch_n") or 0))
+            alerts.append({"key": "timer_hub_ops:working:%s" % wk["verdict"], "level": wk["verdict"],
+                           "title": _wtitle,
+                           "body": "진행중 %s건 · 임대유효 %s건 · PID생존 %s · 가짜 %s · 불일치 %s" % (
+                               wk.get("board_working_n"), wk.get("real_lease_n"), wk.get("pid_alive_n"),
+                               wk.get("fake_working_n"), len(wk.get("mismatches") or []))})
+        alerts.extend(rail_law_alerts(rl))
+        # 261228 구조개선-5: 경보 정책 한 겹(지속조건·히스테리시스·디스크 24h 예측·조용한 시간대) — 롤백 TIMER_ALERT_POLICY_V1=0
+        try:
+            ap = check_alert_policy(alerts, now, home=home, disk_pct=(dn.get("disk") or {}).get("used_pct"))
+            alerts = ap.get("alerts", alerts)
+        except Exception as exc:  # noqa: BLE001
+            ap = {"enabled": None, "error": type(exc).__name__, "alerts": alerts}
+        overall = _verdict_worst(dn["verdict"], ex["verdict"], fr["verdict"], wk["verdict"], rl["verdict"])
+        # 261228 복합3: 이번 실행에서 막 계산한 최신 overall/alerts 를 성적표 ops_state 에 그대로 넘긴다.
+        #   (성적표가 state 파일의 낡은 스냅샷을 읽거나, 신선도 갱신으로 같은 점검을 두 번 돌리지 않게)
+        sc = check_7day_autonomy_scorecard(now, home=home,
+                                            ops_fresh={"overall": overall, "ts": _iso(now), "alerts": alerts},
+                                            **(scorecard_kwargs or {}))
+        near = ex.get("nearest") or {}
+        summary = ("ops verdict=%s · disk %s%%/%s°C/SMART %s · D-day 지근접 %s D-%s · fresh %s · "
+                   "working %s(fake %s) · gzip %s건 %sMB(dry-run) · 법령해시 %s · 제동 %s") % (
+            overall, (dn.get("disk") or {}).get("used_pct"), dn.get("temperature_c"),
+            (dn.get("smart") or {}).get("verdict"), near.get("key"), near.get("days_left"),
+            "ok" if fr["verdict"] == "ok" else ("stale:" + ",".join(fr.get("stale") or []) if fr["verdict"] == "warn" else fr["verdict"]),
+            wk.get("board_working_n"), wk.get("fake_working_n"), gz.get("count"), gz.get("mb"),
+            rl.get("verdict") if rl.get("enabled") else "off", len(br.get("slowed") or []))
+        return {"schema": SCHEMA, "ts": _iso(now), "ts_epoch": now, "overall": overall,
+                "summary": summary, "alerts": alerts,
+                "checks": {"disk_nvme": dn, "expiry": ex, "freshness": fr, "working": wk,
+                           "rail_law_hash": rl, "autonomy_7day_scorecard": sc,
+                           "weekly": week, "gzip_candidates": gz, "script_brake": br,
+                           "needed_now_periodic": nnp, "map5_gap_periodic": mgp, "load_watch_15m": lw15,
+                           "alert_policy": ap}}
 
+    finally:
+        _cycle_end(_ctok)
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="timer-hub 5대 운영 점검 (읽기 전용·0토큰)")
@@ -3097,16 +2611,22 @@ def main(argv=None) -> int:
     ap.add_argument("--selftest-load-watch", action="store_true", help="load_watch 15m 어댑터 합성 시험")
     a = ap.parse_args(argv)
     if a.selftest_rail_law:
+        from timer_hub_ops_selftest import selftest_rail_law_hash
         return selftest_rail_law_hash()
     if a.selftest_scorecard:
+        from timer_hub_ops_selftest import selftest_scorecard
         return selftest_scorecard()
     if a.selftest_needed_now:
+        from timer_hub_ops_selftest import selftest_needed_now_periodic
         return selftest_needed_now_periodic()
     if a.selftest_alert_policy:
+        from timer_hub_ops_selftest import selftest_alert_policy
         return selftest_alert_policy()
     if a.selftest_map5_gap:
+        from timer_hub_ops_selftest import selftest_map5_gap_periodic
         return selftest_map5_gap_periodic()
     if a.selftest_load_watch:
+        from timer_hub_ops_selftest import selftest_load_watch_15m
         return selftest_load_watch_15m()
     if a.scorecard:
         res = check_7day_autonomy_scorecard(a.now, home=a.home, dry_run=a.dry_run, force=a.force)
@@ -3190,6 +2710,20 @@ def main(argv=None) -> int:
         for al in res["alerts"]:
             print("  ALERT[%s] %s — %s" % (al["level"], al["title"], al["body"]))
     return 0
+
+
+_SELFTEST_FUNCS = (
+    "selftest_rail_law_hash", "selftest_scorecard", "selftest_needed_now_periodic",
+    "selftest_map5_gap_periodic", "selftest_load_watch_15m", "selftest_alert_policy",
+)
+
+
+def __getattr__(name):
+    """261229 분리: selftest 6함수는 timer_hub_ops_selftest.py — 기존 속성 접근(테스트)만 그때 불러 재노출."""
+    if name in _SELFTEST_FUNCS:
+        import timer_hub_ops_selftest
+        return getattr(timer_hub_ops_selftest, name)
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 if __name__ == "__main__":

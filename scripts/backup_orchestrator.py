@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # 261221 갈래C: 새벽 백업 재시도. 건너뜀(exec-condition)/실패를 성공으로 위장하지 않는다.
-import datetime, json, os, pathlib, subprocess, sys, time
+import datetime, hashlib, json, os, pathlib, subprocess, sys, time
 UNITS = ["hermes-4tb-backup", "hermes-dr-backup", "nvme-nas-backup",
          "restic-backup-share", "important-data-backup", "study-nas-backup",
          "invest-nas-backup", "auth-backup-encrypted"]  # BACKUP_MOD9_V1 (8 daily + 1 weekly = 9)
@@ -274,6 +274,14 @@ def restore_drill(snapshot=None, keep=False, tmp_root="/tmp"):
         res["mode"] = oct(stat.S_IMODE(st_dst.st_mode))
         res["mode_match"] = (stat.S_IMODE(st_dst.st_mode) == stat.S_IMODE(st_src.st_mode))
         res["readable"] = os.access(dst, os.R_OK)
+        # 261229 슬롯4: backup_receipt 실데이터 계약용 실측 해시(원본·격리복원 바이트 SHA256).
+        try:
+            res["sha256"] = _sha256_file(src)
+            res["restored_sha256"] = _sha256_file(dst)
+            res["hash_match"] = (res["sha256"] == res["restored_sha256"])
+        except Exception as _he:
+            res["hash_match"] = False
+            res["hash_error"] = type(_he).__name__
         con = sqlite3.connect(f"file:{dst}?mode=ro", uri=True, timeout=20)
         try:
             rows = con.execute("PRAGMA integrity_check").fetchall()
@@ -297,6 +305,7 @@ def restore_drill(snapshot=None, keep=False, tmp_root="/tmp"):
         finally:
             con.close()
         res["ok"] = bool(res["size_match"] and res["mode_match"] and res["readable"]
+                         and res["hash_match"]
                          and res["integrity"] == "ok" and res["schema_ok"]
                          and res["nonempty_tables"] > 0)
         if not res["ok"]:
@@ -348,6 +357,32 @@ def _bin_path(name):
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return name
+
+def pg_dump_manifest():
+    """261229 BACKUP_DUMP_MANIFEST_CHECK_V1: DB 덤프 4곳 명세 탐지.
+    dumped+skipped(not_running)+failed 가 expected 와 안 맞으면 unaccounted 로 드러낸다.
+    롤백: BACKUP_DUMP_MANIFEST_CHECK_V1=0 (검사만 끔)."""
+    if not _env_on("BACKUP_DUMP_MANIFEST_CHECK_V1"):
+        return {"ok": True, "check_off": True, "summary": "pgdump=check_off"}
+    meta_path = pathlib.Path(os.environ.get(
+        "PG_DUMP_META", str(pathlib.Path.home() / "nvme_backups/pg_dump_latest.meta.json")))
+    try:
+        m = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__,
+                "summary": "pgdump=BAD(meta_missing unaccounted=4)"}
+    expected = int(m.get("expected") or 4)
+    dumped = m.get("dumped") or [t.get("target") for t in m.get("targets", [])]
+    def _names(rows):
+        return [r.get("target") if isinstance(r, dict) else r for r in (rows or [])]
+    skipped, failed = _names(m.get("skipped")), _names(m.get("failed"))
+    accounted = len({x for x in dumped + skipped + failed if x})
+    unaccounted = expected - accounted
+    ok = bool(m.get("ok")) and not failed and unaccounted == 0 and not m.get("partial")
+    return {"ok": ok, "expected": expected, "dumped": dumped, "skipped": skipped,
+            "failed": failed, "unaccounted": unaccounted, "partial": bool(m.get("partial")),
+            "summary": "pgdump=%s(dumped=%d/%d skipped=%d failed=%d unaccounted=%d)" % (
+                "ok" if ok else "BAD", len(dumped), expected, len(skipped), len(failed), unaccounted)}
 
 def check_321():
     """3사본(local NVMe·NAS 4TB·NAS 10TB) · 2매체(NVMe·NAS HDD) · 1오프사이트(restic→rclone:jiwoo: 암호화)."""
@@ -441,13 +476,280 @@ def check_321():
             off["recent_ok"] = False
     off["ok"] = bool(off.get("rclone_remote_listed") and off.get("rclone_about_ok") and off.get("recent_ok"))
     out["offsite"] = off
-    out["ok"] = bool(all(c.get("ok") for c in out["copies"].values()) and off["ok"])
+    pg = pg_dump_manifest()
+    out["pg_dump"] = pg
+    out["ok"] = bool(all(c.get("ok") for c in out["copies"].values()) and off["ok"] and pg["ok"])
     parts = ["%s=%s(%.0fGB free)" % (k, "ok" if c.get("ok") else "BAD", c.get("free_gb") or 0)
              for k, c in out["copies"].items()]
     parts.append("offsite=%s(used=%sGB last_ok_age=%sh)" % (
         "ok" if off["ok"] else "BAD", off.get("remote_used_gb"), off.get("last_ok_age_h")))
+    parts.append(pg["summary"])
     out["summary"] = " · ".join(parts)
     return out
+
+# === 261229 슬롯4: 5CORE backup_receipt 실데이터 계약 (manifest/copies 생성·실측·기록) ===
+#   fivecore_bottleneck_guards.backup_receipt(manifest, copies, now) 가 요구하는 원본 계약을
+#   실제 DB 무결성 백업 세대(state/db_backup_integrity/<gen>/queue.db)로부터 만든다.
+#   각 목적지(NVMe 원본 · NAS10 야간미러 · 오프사이트 restic)의 같은 세대 파일을 실측해
+#   SHA256 · 격리(/tmp) SQLite integrity_check · 독립 검사 결과를 copies 로 기록한다.
+#   최신 세대가 3-2-1 HOLD 면(오프사이트 주간 스냅숏이 아직 그 세대를 못 담은 경우 등) 보관 중인
+#   이전 세대 중 실제 3-2-1 완전(PASS) 세대를 찾아 정본으로 남기고, 최신 세대 HOLD 는 pending_latest.
+#   롤백: BACKUP_RECEIPT_CONTRACT_V1=0 → 아무것도 하지 않음.
+BACKUP_RECEIPT_DIR = HERMES_ROOT / "state/backup_receipt"
+BACKUP_RECEIPT_FILE = BACKUP_RECEIPT_DIR / "backup_receipt.json"
+DB_INTEG_DIR = HERMES_ROOT / "state/db_backup_integrity"
+NAS10_DB_INTEG_DIR = pathlib.Path(os.environ.get(
+    "BACKUP_RECEIPT_NAS10_DB_DIR", "/mnt/nas_10tb/hermes/05_야간백업/state/db_backup_integrity"))
+OFFSITE_RESTIC_REPO = os.environ.get("OFFSITE_RESTIC_REPOSITORY", "rclone:jiwoo:")
+OFFSITE_RESTIC_PW = os.environ.get(
+    "OFFSITE_RESTIC_PASSWORD_FILE", str(pathlib.Path.home() / ".hermes/config/restic_offsite_password"))
+
+
+def _sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _iso_ts(epoch=None):
+    dt = datetime.datetime.fromtimestamp(epoch if epoch is not None else time.time()).astimezone()
+    return dt.isoformat(timespec="seconds")
+
+
+def _canonical_json(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _db_generations():
+    """db_backup_integrity/<gen>/queue.db 세대 디렉터리 최신순 목록."""
+    out = []
+    try:
+        for d in sorted(DB_INTEG_DIR.iterdir(), reverse=True):
+            try:
+                q = d / "queue.db"
+                if d.is_dir() and q.is_file() and q.stat().st_size > 0:
+                    out.append(d)
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def _offsite_latest_snapshot(timeout=240):
+    """오프사이트 restic(rclone:jiwoo:) 최신 스냅숏 메타. 실패/없음 → None.
+    주의: `--latest 1` 은 host/paths/tags 그룹별 최신을 주므로 전체 중 가장 늦은 스냅숏을 직접 고른다."""
+    try:
+        restic = _bin_path("restic")
+        env = dict(os.environ, RESTIC_REPOSITORY=OFFSITE_RESTIC_REPO,
+                   RESTIC_PASSWORD_FILE=OFFSITE_RESTIC_PW)
+        r = subprocess.run([restic, "snapshots", "--no-lock", "--json"],
+                           capture_output=True, text=True, timeout=timeout, env=env)
+        if r.returncode != 0:
+            return None
+        snaps = json.loads(r.stdout or "[]")
+        if not isinstance(snaps, list):
+            return None
+        best = None
+        for sn in snaps:
+            if not isinstance(sn, dict) or not sn.get("id") or not sn.get("time"):
+                continue
+            try:
+                t = datetime.datetime.fromisoformat(str(sn["time"]).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if t.tzinfo is None:
+                continue
+            if best is None or t > best["time"]:
+                best = {"id": sn.get("full_id") or sn.get("id"),
+                        "short_id": sn.get("short_id"), "time": t}
+        return best
+    except Exception:
+        return None
+
+
+def _offsite_verify_file(gen, required_name, snap, timeout=600):
+    """오프사이트 restic 스냅숏에서 같은 세대 파일을 /tmp 로 실제 추출(격리 복원)해 SHA256·SQLite integrity 실측."""
+    import shutil, sqlite3, tempfile
+    out = {"ok": False, "snapshot": snap.get("id"),
+           "snapshot_time": snap["time"].isoformat(timespec="seconds")}
+    staging = pathlib.Path(tempfile.mkdtemp(prefix="backup_receipt_offsite_", dir="/tmp"))
+    try:
+        dst = staging / required_name
+        restic = _bin_path("restic")
+        env = dict(os.environ, RESTIC_REPOSITORY=OFFSITE_RESTIC_REPO,
+                   RESTIC_PASSWORD_FILE=OFFSITE_RESTIC_PW)
+        rp = "/home/fred9303/.hermes/state/db_backup_integrity/%s/%s" % (gen, required_name)
+        with open(dst, "wb") as f:
+            r = subprocess.run([restic, "dump", snap["id"], rp], stdout=f,
+                               stderr=subprocess.PIPE, timeout=timeout, env=env)
+        out["dump_rc"] = r.returncode
+        if r.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
+            out["reason"] = "offsite_dump_failed"
+            return out
+        out["sha256"] = _sha256_file(dst)
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % dst, uri=True, timeout=20)
+            try:
+                rows = con.execute("PRAGMA integrity_check").fetchall()
+                ic = "; ".join(str(x[0]) for x in rows[:3]) if rows else "no rows"
+            finally:
+                con.close()
+            out["integrity"] = ic
+            out["ok"] = (ic == "ok")
+            if not out["ok"]:
+                out["reason"] = "offsite_db_integrity_fail"
+        except Exception as e:
+            out["reason"] = "offsite_sqlite_error:" + type(e).__name__
+        return out
+    except Exception as e:
+        out["reason"] = "offsite_verify_error:" + type(e).__name__
+        return out
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def build_backup_receipt(tmp_root="/tmp"):
+    """5CORE backup_receipt 실데이터 계약 생성·판정·기록. 기록한 receipt dict 또는 None."""
+    if not _env_on("BACKUP_RECEIPT_CONTRACT_V1"):
+        return None
+    try:
+        sys.path.insert(0, str(HERMES_ROOT / "scripts"))
+        from zr_modules.fivecore_bottleneck_guards import backup_receipt as _validate_receipt
+    except Exception as e:
+        log("BACKUP_RECEIPT SKIP import_failed=%s" % type(e).__name__)
+        return None
+    gens = _db_generations()
+    if not gens:
+        log("BACKUP_RECEIPT SKIP no_generation")
+        return None
+    started_iso = _iso_ts()
+    snap = _offsite_latest_snapshot()
+
+    def _gen_receipt(gen_dir):
+        gen = gen_dir.name
+        src_db = gen_dir / "queue.db"
+        req_sha = _sha256_file(src_db)
+        created_dt = datetime.datetime.fromtimestamp(src_db.stat().st_mtime).astimezone()
+        manifest = {
+            "generation": gen,
+            "required": {"queue.db": req_sha},
+            "db_required": ["queue.db"],
+            "source_id": "n100_hermes_db_live",  # 원본(라이브 DB) — copies destination_id 와 달라야 함
+            "source_medium": "nvme",
+            "writer": "zero_routines.r18_db_backup_integrity",
+            "created_at": created_dt.isoformat(timespec="seconds"),
+        }
+        manifest["manifest_sha256"] = hashlib.sha256(_canonical_json(manifest)).hexdigest()
+        copies, notes = [], {}
+
+        def _add_copy(dest_id, medium, restore_res, offsite=False):
+            ok = bool(restore_res.get("ok"))
+            sha = restore_res.get("sha256") or restore_res.get("restored_sha256")
+            sha = sha or ("0" * 64)
+            copies.append({
+                "generation": gen,
+                "manifest_sha256": manifest["manifest_sha256"],
+                "destination_id": dest_id,
+                "medium": medium,
+                "reviewer": "backup_restore_drill",
+                "operator": "backup_orchestrator",
+                "completed_at": started_iso,
+                "rc": 0 if ok else 1,
+                "hashes": {"queue.db": sha},
+                "destination_identity_verified": True,
+                "independent_verdict": "PASS" if ok else "FAIL",
+                "offsite_verified": bool(offsite),
+                "restore": {
+                    "rc": 0 if ok else 1,
+                    "isolated": True,
+                    "generation": gen,
+                    "destination_id": dest_id,
+                    "finished_at": restore_res.get("ts") or _iso_ts(),
+                    "hashes": {"queue.db": sha},
+                    "db_integrity": {"queue.db": "PASS" if restore_res.get("integrity") == "ok" else "FAIL"},
+                },
+            })
+            notes[dest_id] = {"ok": ok,
+                              "reason": restore_res.get("reason") or ("" if ok else "verify_failed"),
+                              "sha256": sha if ok else (restore_res.get("sha256") or "")}
+
+        # 1) NVMe 원본 세대: /tmp 격리 복원 + integrity_check + SHA256 실측
+        d1 = restore_drill(snapshot=str(src_db), tmp_root=tmp_root)
+        _add_copy("n100_nvme_db_integrity", "nvme", d1)
+
+        # 2) NAS 10TB 야간 미러(05_야간백업): 같은 세대가 있으면 /tmp 격리 복원·해시 실측
+        nas_db = NAS10_DB_INTEG_DIR / gen / "queue.db"
+        try:
+            nas_present = nas_db.is_file()
+        except OSError:
+            nas_present = False
+        if nas_present:
+            d2 = restore_drill(snapshot=str(nas_db), tmp_root=tmp_root)
+            _add_copy("nas_10tb_nightly", "hdd", d2)
+        else:
+            notes["nas_10tb_nightly"] = {"ok": False, "reason": "copy_missing"}
+
+        # 3) 오프사이트 restic(rclone:jiwoo:) 최신 스냅숏에서 같은 세대를 실제 추출·해시·integrity 실측
+        if snap is None:
+            notes["offsite_rclone_jiwoo"] = {"ok": False, "reason": "offsite_snapshot_unavailable"}
+        elif snap["time"] < created_dt:
+            notes["offsite_rclone_jiwoo"] = {
+                "ok": False, "reason": "offsite_snapshot_older_than_generation",
+                "snapshot_time": snap["time"].isoformat(timespec="seconds")}
+        else:
+            ov = _offsite_verify_file(gen, "queue.db", snap)
+            if ov.get("ok") and ov.get("sha256") == req_sha:
+                d3 = {"ok": True, "ts": _iso_ts(), "sha256": ov["sha256"], "integrity": "ok"}
+                _add_copy("offsite_rclone_jiwoo", "offsite", d3, offsite=True)
+            else:
+                notes["offsite_rclone_jiwoo"] = {
+                    "ok": False,
+                    "reason": ov.get("reason") or ("hash_mismatch" if ov.get("sha256") else "offsite_verify_failed"),
+                    "sha256": ov.get("sha256") or ""}
+
+        verdict = _validate_receipt(manifest, copies, now=_iso_ts())
+        return {"generation": gen, "manifest": manifest, "copies": copies,
+                "verdict": verdict, "destinations": notes}
+
+    latest = _gen_receipt(gens[0])
+    receipt = {"ts": _iso_ts(), "generation": latest["generation"], "verdict": latest["verdict"],
+               "manifest": latest["manifest"], "copies": latest["copies"],
+               "destinations": latest["destinations"],
+               "checked_generations": [gens[0].name]}
+    if latest["verdict"].get("status") != "PASS":
+        receipt["pending_latest"] = {"generation": gens[0].name, "verdict": latest["verdict"],
+                                     "destinations": latest["destinations"]}
+        for g in gens[1:]:
+            r = _gen_receipt(g)
+            receipt["checked_generations"].append(g.name)
+            if r["verdict"].get("status") == "PASS":
+                receipt.update({"generation": r["generation"], "verdict": r["verdict"],
+                                "manifest": r["manifest"], "copies": r["copies"],
+                                "destinations": r["destinations"]})
+                break
+    receipt["ts"] = _iso_ts()
+    try:
+        BACKUP_RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = str(BACKUP_RECEIPT_FILE) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(receipt, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, BACKUP_RECEIPT_FILE)
+    except Exception as e:
+        log("BACKUP_RECEIPT write_failed %s" % type(e).__name__)
+    v = receipt.get("verdict", {})
+    extra = ""
+    if receipt.get("pending_latest"):
+        pl = receipt["pending_latest"]
+        extra = " pending_latest=%s:%s" % (
+            pl["generation"], (pl.get("verdict") or {}).get("reason") or (pl.get("verdict") or {}).get("status"))
+    log("BACKUP_RECEIPT generation=%s status=%s reason=%s copies=%d%s" % (
+        receipt.get("generation"), v.get("status"), v.get("reason", "-"), len(receipt.get("copies", [])), extra))
+    return receipt
+
 
 def main():
     argv = sys.argv[1:]
@@ -465,6 +767,14 @@ def main():
         r321 = check_321()
         print(json.dumps(r321, ensure_ascii=False))
         return 0 if r321.get("ok") else 1
+    if "--receipt-check" in argv:
+        rcpt = build_backup_receipt()
+        print(json.dumps({"ok": bool(rcpt),
+                          "generation": (rcpt or {}).get("generation"),
+                          "verdict": (rcpt or {}).get("verdict"),
+                          "pending_latest": (rcpt or {}).get("pending_latest"),
+                          "destinations": (rcpt or {}).get("destinations")}, ensure_ascii=False))
+        return 0 if rcpt else 1
     dry_run = "--dry-run" in argv
     _bk_lf = None if dry_run else _acquire_backup_flock()
     wait_cap = int(os.environ.get("BACKUP_ORCH_WAIT_SEC", "180") or "180")
@@ -555,6 +865,14 @@ def main():
             except Exception as e:
                 log("321_CHECK FAIL %s: %s" % (type(e).__name__, str(e)[:80]))
                 failed.append("3-2-1")
+        # (d) 261229 슬롯4: 5CORE backup_receipt 실데이터 계약 — 실측 manifest/copies 판정·기록
+        if _env_on("BACKUP_RECEIPT_CONTRACT_V1"):
+            try:
+                _rcpt = build_backup_receipt()
+                if _rcpt is None:
+                    log("BACKUP_RECEIPT skipped/disabled")
+            except Exception as e:
+                log("BACKUP_RECEIPT FAIL %s: %s" % (type(e).__name__, str(e)[:100]))
     elif dry_run:
         if _env_on("BACKUP_RESTORE_DRILL_V1") and _drill_due_today():
             print("restore_drill_due (dry-run)")

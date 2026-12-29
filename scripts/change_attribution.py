@@ -38,6 +38,16 @@ WATCH_BASELINE = Path(os.environ.get("CHANGE_ATTR_WATCH", str(HOME / ".hermes/pr
 SNAP = STATE_DIR / "snapshot.json"
 LOG = STATE_DIR / "log.jsonl"
 EXC = STATE_DIR / "exceptions.jsonl"
+# 261229 STRUCT2-IDENTITY: core_lock_log 도 같은 내용 신원(file, sha256)으로 연결한다.
+#   core_lock.relock 이 남기는 who/why/sha256 은 이미 '누가 바꿨나'의 기록인데,
+#   change_attribution 이 그 장부를 안 봐서 core_lock 경유 변경이 '주체 미확인'으로 오탐됐다.
+#   롤백(1초): CHANGE_ATTR_JOIN_CORELOCK_V1=0 → 예전처럼 change_attribution/log.jsonl 만 본다.
+CORELOCK_LOG = Path(os.environ.get("CHANGE_ATTR_CORELOCK_LOG", str(STATE_DIR.parent / "core_lock_log.jsonl")))
+
+
+def _join_corelock_on():
+    return str(os.environ.get("CHANGE_ATTR_JOIN_CORELOCK_V1", "1")).strip().lower() not in (
+        "0", "false", "off", "no")
 
 EXTRA_CORE = [
     "~/.hermes/services/runtime/dashboard/server.py",
@@ -119,14 +129,25 @@ def _records(log_path):
     return out
 
 
-def check_state(files, snapshot_path=SNAP, log_path=LOG, now=None):
-    """→ (results, exceptions). results: [(file, 'same'|'recorded'|'unattributed', sha)]"""
+def _corelock_attributed(corelock_path, f, cur):
+    """core_lock_log 에 (file, sha256) 같은 relock 기록이 있으면 그 who/why 를 돌려준다."""
+    for r in _records(corelock_path):
+        if r.get("action") not in ("relock", None):
+            continue
+        if r.get("file") == f and r.get("sha256") == cur:
+            return r
+    return None
+
+
+def check_state(files, snapshot_path=SNAP, log_path=LOG, now=None, corelock_path=None):
+    """→ (results, exceptions). results: [(file, 'same'|'recorded'|'recorded_corelock'|'unattributed', sha)]"""
     now = now if now is not None else time.time()
     try:
         snap = json.loads(Path(snapshot_path).read_text(encoding="utf-8"))
     except Exception:
         snap = None
     recs = _records(log_path)
+    _cl_path = (corelock_path if corelock_path is not None else CORELOCK_LOG) if _join_corelock_on() else None
     results, exceptions = [], []
     for f in files:
         try:
@@ -143,6 +164,8 @@ def check_state(files, snapshot_path=SNAP, log_path=LOG, now=None):
         hit = any(r.get("file") == f and r.get("sha256") == cur for r in recs)
         if hit:
             results.append((f, "recorded", cur))
+        elif _cl_path and _corelock_attributed(_cl_path, f, cur) is not None:
+            results.append((f, "recorded_corelock", cur))
         else:
             results.append((f, "unattributed", cur))
             exceptions.append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)),
@@ -162,8 +185,8 @@ def cmd_check(args):
         return 0
     results, exceptions = check_state(files)
     for f, kind, sha in results:
-        if kind in ("recorded", "unattributed"):
-            print("%-13s %s %s" % (kind, os.path.basename(f), sha[:12]))
+        if kind in ("recorded", "recorded_corelock", "unattributed"):
+            print("%-17s %s %s" % (kind, os.path.basename(f), sha[:12]))
     if exceptions:
         print("주체 미확인 변경 %d건" % len(exceptions))
         if args.apply:
@@ -257,9 +280,28 @@ def cmd_selftest(args):
         snap.write_text(json.dumps({str(f): {"sha256": _sha(str(f))}}))
         r, e = check_state([str(f)], snap, log)
         ok4 = (not e) and r[0][1] == "same"
-        for i, ok in enumerate([ok1, ok2, ok3, ok4], 1):
+        # ⑤ core_lock_log 에 같은 (file, sha256) relock 이 있으면 기록됨(261229 STRUCT2-IDENTITY)
+        f.write_text("v5")
+        cl = td / "core_lock_log.jsonl"
+        cl.write_text(json.dumps({"action": "relock", "file": str(f), "sha256": _sha(str(f)),
+                                  "who": "worker_x", "why": "core_lock relock"}) + "\n")
+        r, e = check_state([str(f)], snap, log, corelock_path=cl)
+        ok5 = (not e) and r[0][1] == "recorded_corelock"
+        # ⑥ 롤백 스위치를 끄면 core_lock_log 를 안 보고 unattributed
+        os.environ["CHANGE_ATTR_JOIN_CORELOCK_V1"] = "0"
+        try:
+            r, e = check_state([str(f)], snap, log, corelock_path=cl)
+            ok6 = len(e) == 1 and r[0][1] == "unattributed"
+        finally:
+            os.environ.pop("CHANGE_ATTR_JOIN_CORELOCK_V1", None)
+        # ⑦ core_lock_log 에 sha 가 다르면(낡은 기록) 여전히 unattributed
+        cl.write_text(json.dumps({"action": "relock", "file": str(f), "sha256": "0" * 64,
+                                  "who": "worker_x", "why": "old"}) + "\n")
+        r, e = check_state([str(f)], snap, log, corelock_path=cl)
+        ok7 = len(e) == 1 and r[0][1] == "unattributed"
+        for i, ok in enumerate([ok1, ok2, ok3, ok4, ok5, ok6, ok7], 1):
             print("case%d %s" % (i, "OK" if ok else "FAIL"))
-        return 0 if all([ok1, ok2, ok3, ok4]) else 1
+        return 0 if all([ok1, ok2, ok3, ok4, ok5, ok6, ok7]) else 1
 
 
 def record_paths(paths, who, why, ticket="", event=""):

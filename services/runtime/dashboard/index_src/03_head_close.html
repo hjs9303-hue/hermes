@@ -11,7 +11,7 @@ button[onclick*="speechSynthesis"], button[onclick*="speakVisibleCard"] { displa
 <link id="mono-home-css" rel="stylesheet" href="/static/shared/mono_home.css?v=261224mono2">
 <!-- 261224-DESIGN-LAW: 기본은 웜아이보리 종이(법칙 1). 퓨어화이트 모노는 ?MONO=1 일 때만 --><script id="mono-home-boot">(function(){try{window.MONO_HOME_V1="0";if(/[?&]MONO=1(&|$)/.test(location.search||"")){window.MONO_HOME_V1="1";document.documentElement.classList.add("mono-home");}}catch(e){}})();</script>
 <!-- 261224-SCALE80: 전 앱 배율 80%(폰) · 되돌리기 ?SCALE=100 -->
-<script src="/static/shared/ui_scale_80.js?v=261224a"></script><link id="ui-scale-80-css" rel="stylesheet" href="/static/shared/ui_scale_80.css?v=261224a">
+<script src="/static/shared/ui_scale_80.js?v=0d0fc485"></script><link id="ui-scale-80-css" rel="stylesheet" href="/static/shared/ui_scale_80.css?v=261224a">
 
 <style id="design-law-accent-261224">
 /* DESIGN_LAW 2: 5종 포인트 컬러만 사용(app-shell.js data-accent) — data-pt #9a6238 무시 */
@@ -54,7 +54,7 @@ html[data-ds-theme="dark"] #home-mode-cards .hmc-head span,html[data-theme="dark
 html[data-ds-theme="dark"] #home-mode-cards .hmc-card,html[data-theme="dark"] #home-mode-cards .hmc-card{background:#2b2923;border-color:#3f3c34;color:#ece7db}
 html[data-ds-theme="dark"] #home-mode-cards .hmc-d,html[data-theme="dark"] #home-mode-cards .hmc-d{color:#b9b2a4}
 
-/* 아내분 모드: 시스템·운영·투자 카드 숨기고 교번표·공부방·식사·일정 먼저 */
+/* 가족 모드: 시스템·운영·투자 카드 숨기고 교번표·공부방·식사·일정 먼저 */
 html[data-home-mode="wife"] #ops6bar,
 html[data-home-mode="wife"] #ops-quick,
 html[data-home-mode="wife"] #morning-10s-card,
@@ -63,7 +63,7 @@ html[data-home-mode="wife"] #today-learned-card,
 html[data-home-mode="wife"] .home-shortcuts .hs-box[data-act="openInvestment"],
 html[data-home-mode="wife"] .home-shortcuts .hs-subhead,
 html[data-home-mode="wife"] .home-shortcuts .hs-ext{display:none!important}
-/* 지우님 모드: 아내분 우선 카드 숨김 없음(투자·투자서재·시스템이 맨 위) */
+/* 지우님 모드: 가족 우선 카드 숨김 없음(투자·투자서재·시스템이 맨 위) */
 </style>
 
 <style id="ux-fab-dedup-261225">

@@ -91,6 +91,75 @@ MODE_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
+# ── 261229-440: 시험 단계별 가변 출제 비율 (초반 6:4 / 중반 5:5 / D-30 2:8) ──
+# 롤백: AUTO_QUIZ_DYNAMIC_V1=0 (고정 6:4) · 시험일은 STUDY_EXAM_DATE 로 교체 가능.
+AUTO_QUIZ_DYNAMIC_ENV = "AUTO_QUIZ_DYNAMIC_V1"
+EXAM_DATE_DEFAULT = "2027-05-15"
+
+
+def _dynamic_ratio_on() -> bool:
+    v = str(os.environ.get(AUTO_QUIZ_DYNAMIC_ENV, "1")).strip().lower()
+    return v not in ("0", "false", "off", "no", "")
+
+
+def exam_dday(date_key: str) -> int | None:
+    """시험일(기본 2027-05-15, STUDY_EXAM_DATE 로 교체)까지 남은 일수."""
+    raw = os.environ.get("STUDY_EXAM_DATE", EXAM_DATE_DEFAULT).strip()
+    try:
+        return (dt.date.fromisoformat(raw) - dt.date.fromisoformat(date_key)).days
+    except Exception:
+        return None
+
+
+def stage_ratio(date_key: str) -> tuple[int, int, str]:
+    """(신규, 유지, 단계) — 초반 6:4 · 중반 5:5 · 시험 30일 전부터 2:8."""
+    d = exam_dday(date_key)
+    if d is None or d > 60:
+        return 6, 4, "초반"
+    if d > 30:
+        return 5, 5, "중반"
+    return 2, 8, "D-30"
+
+
+def _split_count(base: list[int], want: int) -> list[int]:
+    s = sum(base)
+    if want <= 0:
+        return [0] * len(base)
+    if s <= 0:
+        return [want] + [0] * (len(base) - 1)
+    raw = [want * v / s for v in base]
+    out = [int(x) for x in raw]
+    rem = want - sum(out)
+    order = sorted(range(len(base)), key=lambda i: (-(raw[i] - out[i]), i))
+    for i in order[:max(0, rem)]:
+        out[i] += 1
+    return out
+
+
+def dynamic_rep_alloc(spec: dict[str, Any], date_key: str) -> dict[str, int]:
+    """MODE_SPECS rep_alloc 총량은 유지하고, 신규(핵심·유사·개념보충):유지(이전 취약·오래된 단원)
+    비율만 시험 단계(초반 6:4 / 중반 5:5 / D-30 2:8)에 맞춰 다시 나눈다."""
+    base_d = dict(spec.get("rep_alloc") or {})
+    if not _dynamic_ratio_on():
+        return base_d
+    new_keys = ("핵심", "유사", "개념보충")
+    keep_keys = ("이전 취약", "오래된 단원")
+    total = int(sum(int(base_d.get(k, 0)) for k in new_keys + keep_keys))
+    if total <= 0:
+        return base_d
+    nr, kr, _lab = stage_ratio(date_key)
+    new_total = int(round(total * nr / float(nr + kr)))
+    keep_total = total - new_total
+    nv = _split_count([int(base_d.get(k, 0)) for k in new_keys], new_total)
+    kv = _split_count([int(base_d.get(k, 0)) for k in keep_keys], keep_total)
+    out = dict(base_d)
+    for k, v in zip(new_keys, nv):
+        out[k] = v
+    for k, v in zip(keep_keys, kv):
+        out[k] = v
+    return out
+
+
 # 틀린 이유 5종(선택) — 라벨 그대로가 계약이다.
 WRONG_REASONS: dict[str, dict[str, str]] = {
     "몰랐어요": {"code": "unknown", "action": "기본서", "hint": "기본서 해당 단원을 먼저 읽는다."},
@@ -187,6 +256,11 @@ class Paths:
         return self.state_dir / "history.json"
 
     @property
+    def law_hash(self) -> Path:
+        return Path(os.environ.get("STUDY_AUTO_QUIZ_LAW_HASH",
+                                   str(Path.home() / ".hermes/state/rail_law_hash.json")))
+
+    @property
     def out(self) -> Path:
         return self.state_dir / "current.json"
 
@@ -264,6 +338,81 @@ def resolve_answer_index(answer: Any, choices: Any) -> int:
     return -1
 
 
+# ───────────────────────── 정답↔해설 0원 교차검사 ─────────────────────────
+# 해설이 정답 번호를 직접 밝힌 문장만 본다: "정답은 ③", "③가 정답이다", "정답 ⑤는", "답은 ⑤".
+_ANS_STMT_RE = re.compile(
+    r"(?:정답|답)\s*(?:은|는)?\s*[:：]?\s*([①②③④⑤])(?:\s*번)?"
+    r"|([①②③④⑤])\s*(?:가|이|번)?\s*(?:정답|답)(?:이다|입니다|인|\s*[.。]|\s|$)"
+    r"|정답\s+([①②③④⑤])(?:\s*번)?\s*는"
+)
+_ANS_NEG_RE = re.compile(r"(정답|답)(이|은|는)?\s*(?:아니|아닌|아니게|될\s*수\s*없|없)")
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?。])\s+|\n+")
+
+
+def answer_explain_check(q: dict[str, Any]) -> dict[str, Any]:
+    """해설이 정답 번호를 밝힌 문장과 저장된 answer가 다르면 mismatch=True.
+
+    해설이 번호를 밝히지 않으면 checked=False(통과). 평가 문장이 '정답이 아니다' 같은
+    부정 문장이면 판단에서 뺀다. 0원·결정적 순수 계산."""
+    stored = resolve_answer_index(q.get("answer"), q.get("choices"))
+    ex = str(q.get("explain") or "")
+    out: dict[str, Any] = {"checked": False, "mismatch": False, "stored_index": stored,
+                           "stated_index": -1, "stated": "", "sentence": ""}
+    if stored < 0 or not ex:
+        return out
+    for sent in _SENT_SPLIT_RE.split(ex):
+        s = sent.strip()
+        if not s or ("정답" not in s and "답은" not in s and "답이" not in s):
+            continue
+        m = _ANS_STMT_RE.search(s)
+        if not m:
+            continue
+        ch = m.group(1) or m.group(2) or m.group(3) or ""
+        if not ch or ch not in CIRCLED:
+            continue
+        if _ANS_NEG_RE.search(s) and not re.search(r"(?:정답|답)\s*(?:은|는)?\s*[:：]?\s*[①②③④⑤]", s):
+            continue
+        out.update({"checked": True, "stated": ch, "stated_index": CIRCLED.index(ch), "sentence": s[:200]})
+    if out["checked"]:
+        out["mismatch"] = out["stated_index"] != stored
+    return out
+
+
+# ───────────────────────── 법령 개정 해시 자동 보류 ─────────────────────────
+LAW_NAMES = ("철도안전법", "도시철도법", "지방공기업법")
+
+
+def load_law_state(path: Path | str | None = None) -> dict[str, Any]:
+    """rail_law_hash.json(해시 스냅샷) 읽기 — last_changed에 오른 법령은 개정 확인 전 자동 보류."""
+    p = Path(path) if path else Path(os.environ.get(
+        "STUDY_AUTO_QUIZ_LAW_HASH", str(Path.home() / ".hermes/state/rail_law_hash.json")))
+    d = _load_json(p, {})
+    if not isinstance(d, dict):
+        return {"available": False, "path": str(p), "checked_at": "", "laws": {}, "last_changed": []}
+    return {"available": True, "path": str(p), "checked_at": str(d.get("checked_at") or ""),
+            "laws": d.get("laws") if isinstance(d.get("laws"), dict) else {},
+            "last_changed": [str(x) for x in (d.get("last_changed") or [])]}
+
+
+def law_name_for_section(section: Any) -> str:
+    s = str(section or "")
+    for name in LAW_NAMES:
+        if name in s:
+            return name
+    return ""
+
+
+def law_guard_status(section: Any, law_state: dict[str, Any] | None = None) -> dict[str, Any]:
+    """법령 문제 1건의 보류 여부. 개정 해시가 바뀐 법령(last_changed)이면 held=True."""
+    name = law_name_for_section(section)
+    if not name:
+        return {"law": "", "held": False, "reason": ""}
+    st = law_state if isinstance(law_state, dict) else load_law_state()
+    if name in [str(x) for x in (st.get("last_changed") or [])]:
+        return {"law": name, "held": True, "reason": "law_hash_changed:" + name}
+    return {"law": name, "held": False, "reason": ""}
+
+
 def calc_complex(q: dict[str, Any]) -> bool:
     t = str(q.get("q") or "")
     digits = len(re.findall(r"\d", t))
@@ -284,7 +433,7 @@ def is_engineer_grade(q: dict[str, Any], ov_entry: dict[str, Any] | None = None)
     return False
 
 
-def tag_question(q: dict[str, Any], ov_map: Any) -> tuple[str, str]:
+def tag_question(q: dict[str, Any], ov_map: Any, law_state: dict[str, Any] | None = None) -> tuple[str, str]:
     """문항 1개 → (등급, 사유). 등급은 TIERS 중 하나."""
     if not isinstance(q, dict):
         return "미확인", "bad_item"
@@ -296,6 +445,13 @@ def tag_question(q: dict[str, Any], ov_map: Any) -> tuple[str, str]:
         return "미확인", "needs_rewrite"
     if resolve_answer_index(q.get("answer"), q.get("choices")) < 0:
         return "미확인", "answer_unverified"
+    # 1-1) 정답↔해설 불일치 0원 교차검사 → 재검증 보류
+    if answer_explain_check(q)["mismatch"]:
+        return "미확인", "answer_explain_mismatch"
+    # 1-2) 법령 개정 해시 변경분 자동 보류
+    law_g = law_guard_status(q.get("section") or q.get("unit"), law_state)
+    if law_g["held"]:
+        return "미확인", law_g["reason"]
     if o.get("active") is False:
         return "미확인", "inactive:" + str(o.get("excluded_reason") or o.get("status") or "")
     sk = str(q.get("source_kind") or "")
@@ -344,7 +500,8 @@ def _item_text(q: dict[str, Any]) -> str:
     ])
 
 
-def second_gate(q: dict[str, Any], ov_map: Any, tier: str, tag_reason: str) -> tuple[bool, list[str]]:
+def second_gate(q: dict[str, Any], ov_map: Any, tier: str, tag_reason: str,
+                law_state: dict[str, Any] | None = None) -> tuple[bool, list[str]]:
     """선택 단계 2차 게이트 — 태깅을 믿지 않고 원문으로 한 번 더 막는다."""
     reasons: list[str] = []
     if tier not in AUTO_TIERS:
@@ -354,6 +511,11 @@ def second_gate(q: dict[str, Any], ov_map: Any, tier: str, tag_reason: str) -> t
         reasons.append("needs_rewrite")
     if resolve_answer_index(q.get("answer"), q.get("choices")) < 0:
         reasons.append("answer_unverified")
+    if answer_explain_check(q)["mismatch"]:
+        reasons.append("answer_explain_mismatch")
+    law_g = law_guard_status(q.get("section") or q.get("unit"), law_state)
+    if law_g["held"]:
+        reasons.append(law_g["reason"])
     if o.get("active") is False:
         reasons.append("inactive")
     if str(q.get("source_kind") or "") not in ALLOWED_SOURCE_KINDS:
@@ -583,6 +745,48 @@ def _pseudo_key(seed: str, text: str) -> str:
     return hashlib.md5((seed + "|" + str(text)).encode("utf-8")).hexdigest()
 
 
+def build_shortage_notices(shortages: list[dict[str, Any]], unit_index: dict[str, Any],
+                           pool: list[dict[str, Any]], used_ids: set[str],
+                           data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """후보 부족 시 빈 슬롯을 억지로 채우지 않고 '부족 사유 + 대체 단원 선택'을 정직하게 알린다."""
+    if not shortages:
+        return []
+    unused = [r for r in (pool or []) if r.get("id") not in (used_ids or set())]
+    alt_units: list[str] = []
+    if isinstance(unit_index, dict):
+        counts: dict[str, int] = {}
+        for r in unused:
+            t = str((r.get("q") or {}).get("unit") or "")
+            if t:
+                counts[t] = counts.get(t, 0) + 1
+        for u in unit_index.get("units") or []:
+            t = str((u or {}).get("title") or "")
+            if t and counts.get(t) and t not in alt_units:
+                alt_units.append(str((u or {}).get("title_main") or t))
+            if len(alt_units) >= 3:
+                break
+    out: list[dict[str, Any]] = []
+    for s in shortages or []:
+        slot = str(s.get("slot") or "")
+        want = _safe_int(s.get("want"), 0)
+        got = _safe_int(s.get("got"), 0)
+        missing = max(0, want - got)
+        if slot.startswith("NCS"):
+            reason = "같은 날 이미 낸 문항과 7일 안에 낸 문항을 다시 넣지 않았고, 정답 미검증 문항도 넣지 않았기 때문이다."
+            alt = "다음 순서 NCS 영역(" + ", ".join(NCS_AREAS[:2]) + ")에서 보충한다."
+        else:
+            reason = ("7일 안에 낸 문항과 같은 유사 묶음을 다시 넣지 않았고, "
+                      "기사급·심화·미확인 문항으로 빈 자리를 채우지 않았기 때문이다.")
+            if alt_units:
+                alt = "대체 단원으로 보충할 수 있다: " + ", ".join(alt_units[:2]) + "."
+            else:
+                alt = "남은 대체 단원 후보도 없어 다음 날 다시 채운다."
+        msg = "%s 자리가 %d개 중 %d개만 찼다(부족 %d개). %s %s" % (slot, want, got, missing, reason, alt)
+        out.append({"slot": slot, "want": want, "got": got, "missing": missing,
+                    "reason": reason, "alternative": alt, "message": msg})
+    return out
+
+
 def _ncs_area(section: Any) -> str:
     s = str(section or "")
     for a in NCS_AREAS:
@@ -737,12 +941,15 @@ def build_plan(date_key: str | None = None, mode: str = "basic", *,
     ov_map = data.get("overlay") or {}
     unit_index = build_unit_index(data.get("units") or {})
     seen7 = seen_recent(history, date_key, 7)
+    law_state = load_law_state(paths.law_hash)
 
     # ── 1) 전수 태깅 + 2차 게이트 통과 풀 ──
     tier_map: dict[str, tuple[str, str]] = {}
     by_id: dict[str, dict[str, Any]] = {}
     eligible: list[dict[str, Any]] = []
     excluded_counts: Counter = Counter()
+    explain_mismatch_excluded = 0
+    law_held_excluded = 0
     for q in bank:
         if not isinstance(q, dict):
             continue
@@ -750,14 +957,22 @@ def build_plan(date_key: str | None = None, mode: str = "basic", *,
         if not qid:
             continue
         by_id[qid] = q
-        tier, why = tag_question(q, ov_map)
+        tier, why = tag_question(q, ov_map, law_state)
         tier_map[qid] = (tier, why)
         if tier not in AUTO_TIERS:
             excluded_counts[tier] += 1
+            if why == "answer_explain_mismatch":
+                explain_mismatch_excluded += 1
+            elif str(why).startswith("law_hash_changed:"):
+                law_held_excluded += 1
             continue
-        ok, gates = second_gate(q, ov_map, tier, why)
+        ok, gates = second_gate(q, ov_map, tier, why, law_state)
         if not ok:
             excluded_counts["미확인"] += 1
+            if "answer_explain_mismatch" in gates:
+                explain_mismatch_excluded += 1
+            if any(str(g).startswith("law_hash_changed:") for g in gates):
+                law_held_excluded += 1
             continue
         eligible.append({"id": qid, "q": q, "tier": tier, "tag_reason": why})
 
@@ -812,7 +1027,7 @@ def build_plan(date_key: str | None = None, mode: str = "basic", *,
         items.append(row)
 
     # ── 2) 대표 문제(기계) ──
-    rep_counts = dict(spec["rep_alloc"])
+    rep_counts = dynamic_rep_alloc(spec, date_key)
     rep_by_slot: dict[str, int] = {}
     seed_base = "study-auto-quiz:" + date_key
 
@@ -1036,8 +1251,8 @@ def build_plan(date_key: str | None = None, mode: str = "basic", *,
             q = by_id.get(qid)
             if not q:
                 continue
-            tier, why = tier_map.get(qid, tag_question(q, ov_map))
-            ok, _gates = second_gate(q, ov_map, tier, why)
+            tier, why = tier_map.get(qid, tag_question(q, ov_map, law_state))
+            ok, _gates = second_gate(q, ov_map, tier, why, law_state)
             if not ok:
                 continue
             review_items.append({"q": q, "tier": tier, "tag_reason": why, "due": d.get("due")})
@@ -1083,6 +1298,26 @@ def build_plan(date_key: str | None = None, mode: str = "basic", *,
     review_total = sum(1 for it in safe_items if it["kind"] == "오답복습")
     new_cnt = sum(1 for it in safe_items if it["slot"] in ("핵심", "유사", "개념보충"))
     keep_cnt = sum(1 for it in safe_items if it["slot"] in ("이전 취약", "오래된 단원"))
+    # ── 5-1) 빈 슬롯 정직 안내(부족 사유 + 대체 단원 선택) — 부족할 때만 채운다 ──
+    shortage_notices = build_shortage_notices(shortages, unit_index, pool, used_ids, data)
+    # ── 5-2) 법령 개정 해시 보류 요약(모의 문제의 법령 문항 기준) ──
+    law_qs = (data.get("mock") or {}).get("law") or []
+    law_held_ids: list[str] = []
+    for x in law_qs:
+        if not isinstance(x, dict):
+            continue
+        lg = law_guard_status(x.get("section"), law_state)
+        if lg["held"]:
+            law_held_ids.append("law-" + str(x.get("id") or ""))
+    law_guard = {
+        "available": bool(law_state.get("available")),
+        "checked_at": law_state.get("checked_at") or "",
+        "last_changed": list(law_state.get("last_changed") or []),
+        "law_questions_total": len(law_qs),
+        "held_count": len(law_held_ids),
+        "held_ids": law_held_ids[:50],
+        "rule": "개정 해시가 바뀐 법령(last_changed)의 문항은 정답 재검증 전까지 자동 보류한다.",
+    }
 
     return {
         "ok": True,
@@ -1102,7 +1337,14 @@ def build_plan(date_key: str | None = None, mode: str = "basic", *,
             "new": new_cnt, "keep": keep_cnt,
         },
         "rules": {
-            "rep_ratio": "핵심 3 + 유사 2 + 기초 1 + 이전 취약 2 + 오래된 단원 2 (신규 6 : 유지 4)",
+            "rep_ratio": "핵심 %d + 유사 %d + 개념보충 %d + 이전 취약 %d + 오래된 단원 %d (신규 %d : 유지 %d · %s)" % (
+                rep_counts.get("핵심", 0), rep_counts.get("유사", 0), rep_counts.get("개념보충", 0),
+                rep_counts.get("이전 취약", 0), rep_counts.get("오래된 단원", 0),
+                rep_counts.get("핵심", 0) + rep_counts.get("유사", 0) + rep_counts.get("개념보충", 0),
+                rep_counts.get("이전 취약", 0) + rep_counts.get("오래된 단원", 0),
+                stage_ratio(date_key)[2] if _dynamic_ratio_on() else "고정 6:4"),
+            "ratio_stage": (stage_ratio(date_key)[2] if _dynamic_ratio_on() else "고정 6:4"),
+            "ratio_rollback": AUTO_QUIZ_DYNAMIC_ENV + "=0",
             "ncs_ratio": "취약 2 + 순환 2 + 시간관리 1",
             "review": "FSRS 기한 도래 · 하루 기본 3 · 상한 5",
             "dedupe": "동일 문제 7일 제외 · 같은 유사 묶음 세션당 1개(오답 복습 예외)",
@@ -1126,8 +1368,15 @@ def build_plan(date_key: str | None = None, mode: str = "basic", *,
         "excluded": {
             "tagged_out": dict(excluded_counts),
             "in_output": {t: sum(1 for it in safe_items if it.get("tier") == t) for t in EXCLUDED_TIERS},
+            "answer_explain_mismatch_excluded": explain_mismatch_excluded,
+            "law_hash_changed_excluded": law_held_excluded,
         },
         "shortages": shortages,
+        "shortage_notices": shortage_notices,
+        "shortage_summary": ("부족한 자리 없이 오늘 출제를 모두 채웠다." if not shortage_notices
+                             else "후보 부족으로 빈 자리가 있다: " + " · ".join(
+                                 "%s %d/%d" % (n["slot"], n["got"], n["want"]) for n in shortage_notices)),
+        "law_guard": law_guard,
         "ncs_weak_area_meta": ncs_meta,
         "seen7_count": len(seen7),
         "items": safe_items,
@@ -1590,6 +1839,70 @@ def run_selftest() -> tuple[bool, int, list[str]]:
         ok("audit_blind_notice", audit["blind_notice"]["has_가족"] and audit["blind_notice"]["has_현직"])
         mp = run_map_textbook(paths, qids=["con-0", "sim-2", "core-3"], limit=10)
         ok("map_textbook_all", mp["ok"] is True and mp["matched"] == 3, str(mp["matched"]))
+
+        # 10) 정답↔해설 불일치 0원 교차검사
+        base_q = lambda ans, ex: {"id": "ae-1", "source_kind": "기계의진리", "subject": "기계재료",
+                                  "q": "Q", "choices": ["① a", "② b", "③ c", "④ d"],
+                                  "answer": ans, "explain": ex}
+        c_bad = answer_explain_check(base_q("①", "따라서 답은 ③이다."))
+        ok("ae_mismatch_found", c_bad["checked"] and c_bad["mismatch"] and c_bad["stated"] == "③", str(c_bad))
+        c_good = answer_explain_check(base_q("③", "정답은 ③이다."))
+        ok("ae_match_ok", c_good["checked"] and not c_good["mismatch"])
+        c_none = answer_explain_check(base_q("①", "인성은 힘을 받았을 때 깨지지 않는 성질이다."))
+        ok("ae_no_mention_passes", not c_none["checked"] and not c_none["mismatch"])
+        c_neg = answer_explain_check(base_q("③", "③ 링게이지는 측정 도구이므로 정답이 아닙니다."))
+        ok("ae_negated_skipped", not c_neg["checked"] or not c_neg["mismatch"], str(c_neg))
+        ok("ae_tag_holds", tag_question(base_q("①", "따라서 답은 ③이다."), {})[0] == "미확인"
+           and tag_question(base_q("①", "따라서 답은 ③이다."), {})[1] == "answer_explain_mismatch")
+        sg_ok, sg_reasons = second_gate(base_q("①", "따라서 답은 ③이다."), {"ae-1": {"tier": 1, "active": True}},
+                                        "핵심", "tier1")
+        ok("ae_second_gate_holds", sg_ok is False and "answer_explain_mismatch" in sg_reasons, str(sg_reasons))
+        data_ae = dict(data)
+        bank_ae = [dict(q) for q in data["bank"]]
+        for q in bank_ae:
+            if q["id"] == "core-0":
+                q["explain"] = "따라서 답은 ④이다."
+        data_ae["bank"] = bank_ae
+        plan_ae = build_plan("2026-12-29", "basic", paths=paths, data=data_ae, history={}, fsrs_due=[])
+        ok("ae_plan_excludes_mismatch", all(it["qid"] != "core-0" for it in plan_ae["items"])
+           and plan_ae["excluded"]["answer_explain_mismatch_excluded"] >= 1,
+           str(plan_ae["excluded"].get("answer_explain_mismatch_excluded")))
+
+        # 11) 법령 개정 해시 변경분 자동 보류
+        ok("law_held_changed", law_guard_status("1. 철도안전법", {"last_changed": ["철도안전법"]})["held"] is True)
+        ok("law_not_held_other", law_guard_status("3. 도시철도법", {"last_changed": ["철도안전법"]})["held"] is False)
+        ok("law_none_rule", law_guard_status("기계재료", {"last_changed": ["철도안전법"]})["law"] == "")
+        law_file = Path(td) / "rail_law_hash.json"
+        law_file.write_text(json.dumps({"schema": "rail_law_hash.v1", "checked_at": "2026-12-29T02:07:03+09:00",
+                                         "laws": {"철도안전법": {"hash": "x"}}, "last_changed": ["철도안전법"]},
+                                        ensure_ascii=False), encoding="utf-8")
+        prev_law = os.environ.get("STUDY_AUTO_QUIZ_LAW_HASH")
+        try:
+            os.environ["STUDY_AUTO_QUIZ_LAW_HASH"] = str(law_file)
+            data_law = dict(data)
+            data_law["mock"] = dict(data["mock"], law=[
+                {"id": "lw-1", "section": "1. 철도안전법", "q": "Q1", "choices": ["① a", "② b"], "a": "①", "why": "해설"},
+                {"id": "lw-2", "section": "3. 도시철도법", "q": "Q2", "choices": ["① a", "② b"], "a": "①", "why": "해설"},
+            ])
+            plan_law = build_plan("2026-12-29", "basic", paths=paths, data=data_law, history={}, fsrs_due=[])
+            lg = plan_law["law_guard"]
+            ok("law_plan_holds_changed", lg["held_count"] == 1 and lg["held_ids"] == ["law-lw-1"], str(lg))
+        finally:
+            if prev_law is None:
+                os.environ.pop("STUDY_AUTO_QUIZ_LAW_HASH", None)
+            else:
+                os.environ["STUDY_AUTO_QUIZ_LAW_HASH"] = prev_law
+
+        # 12) 빈 슬롯 정직 안내(부족 사유 + 대체 단원 선택)
+        ok("shortage_notices_present", len(plan_s.get("shortage_notices") or []) > 0
+           and len(plan_s.get("shortage_notices") or []) == len(plan_s.get("shortages") or []))
+        ok("shortage_notice_honest_text", all(
+            ("부족" in n["message"]) and n["message"].rstrip().endswith("다.") and n.get("alternative")
+            for n in plan_s["shortage_notices"]), str(plan_s["shortage_notices"])[:200])
+        ok("shortage_summary_text", "부족" in plan_s.get("shortage_summary", "") and "빈 자리" in plan_s["shortage_summary"])
+        ok("shortage_notice_none_when_full", plan.get("shortage_notices") == []
+           and plan.get("shortage_summary") == "부족한 자리 없이 오늘 출제를 모두 채웠다.",
+           str(plan.get("shortage_summary")))
 
     return (len(msgs) == 0), checks, msgs
 

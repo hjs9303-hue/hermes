@@ -546,6 +546,25 @@ def find_orphans(catalog: Any, scripts_dir: Any, *, doc_paths: Optional[Iterable
                     if label not in bucket:
                         bucket.append(label)
 
+        # 261229 HERMES355: crontab(-l)에 등록된 스크립트도 스케줄 참조로 인정한다.
+        #   (예: homev2_brief_snapshot.py — 2분 크론 실가동인데 timer_config.yaml에 없어 미아(orphan)로 오탐)
+        #   DISTILL_ORPHAN_CRONTAB_V1=0 → 예전 동작(1초 롤백)
+        if os.environ.get("DISTILL_ORPHAN_CRONTAB_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+            try:
+                import subprocess
+                _cron_body = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5).stdout
+            except Exception:
+                _cron_body = ""
+            if _cron_body.strip():
+                doc_scanned += 1
+                _hits = set(name_union.findall(_cron_body)) if name_union is not None else set()
+                for nm in _hits:
+                    for rec in stem_to_recs.get(Path(nm).stem, ()):
+                        if rec["name"] != nm:
+                            continue
+                        if "crontab" not in rec["scheduler_refs"]:
+                            rec["scheduler_refs"].append("crontab")
+
     # 4) 카탈로그에 있으나 실물이 없는 항목
     stale_catalog = sorted(k for k in entries if k.startswith(prefix + "/") and k not in key_to_rec)
 

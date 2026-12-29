@@ -54,6 +54,41 @@ SCREEN_ALIASES = {
 }
 
 
+# 261229 PROPOSAL_TICKET_MATCH_V2: 번호 끝까지 캡처 + queue.db 정확 일치 + 인용 문맥 제외.
+#   롤백 1줄: PROPOSAL_TICKET_MATCH_V2=0 → 종전 정규식·재부착 그대로.
+_TID_REF_LEGACY = re.compile(r"(?:티켓|ticket|발주)[^\n]{0,12}?(2\d{5,6}-\d+)")
+_TID_FULL = re.compile(r"(?<![0-9A-Za-z-])(2\d{5}-[0-9A-Za-z가-힣_-]+)(?![0-9A-Za-z])")
+_TICKET_REF_NEG = ("관련 티켓", "원 티켓", "사례", "원인", "근거", "참고", "입구 관문", "관문",
+                   "ticket_id", "blocked_reason", "depends_on", "관측", "재발", "진행중", "회차", "예시", "출처")
+_TICKET_REF_POS = ("이미 티켓", "중복", "이미 발주")
+
+
+def _ticket_match_v2(text: str, root: pathlib.Path) -> str:
+    """본문에서 '이미 티켓'으로 볼 진짜 티켓 번호 1개(없으면 ''). 정확 일치만 본다."""
+    ids = set()
+    db = root / "queue.db"
+    if db.is_file():
+        try:
+            import sqlite3
+            con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+            ids = {str(r[0]) for r in con.execute("SELECT id FROM tickets WHERE id IS NOT NULL")}
+            con.close()
+        except Exception:
+            ids = set()
+    if not ids:
+        return ""
+    for ln in text.splitlines():
+        if not any(k in ln for k in _TICKET_REF_POS):
+            continue
+        if any(k in ln for k in _TICKET_REF_NEG):
+            continue
+        for m in _TID_FULL.finditer(ln):
+            tid = m.group(1)
+            if tid in ids:
+                return tid
+    return ""
+
+
 def _is_proposal_only(text: str) -> bool:
     """수동 검토 전용 표식(proposal_only:true) 검사. 롤백: PROPOSAL_ONLY_GUARD=0."""
     if os.environ.get("PROPOSAL_ONLY_GUARD", "1").strip() == "0":
@@ -403,9 +438,14 @@ def main() -> int:
         if words:
             reasons.append("위험 낱말: " + ", ".join(words))
         # 2026-12-15 (pickle_4): 이미 티켓이 있는 제안은 후보에서 뺀다.
-        m_tk = re.search(r"(?:티켓|ticket|발주)[^\n]{0,12}?(2\d{5,6}-\d+)", text)
-        if m_tk:
-            reasons.append("이미 티켓: " + m_tk.group(1))
+        if os.environ.get("PROPOSAL_TICKET_MATCH_V2", "1").strip() != "0":
+            _tk = _ticket_match_v2(text, root)
+            if _tk:
+                reasons.append("이미 티켓: " + _tk)
+        else:
+            m_tk = _TID_REF_LEGACY.search(text)
+            if m_tk:
+                reasons.append("이미 티켓: " + m_tk.group(1))
         sb = screen_block(text, drafter, owners)
         if sb:
             reasons.append("화면 주인: " + sb)
@@ -423,10 +463,14 @@ def main() -> int:
             )
             if only_admin:
                 try:
-                    body = text.rstrip() + "\n\n## \u2705 \uc0c1\ud0dc (\uc790\ub3d9 \ucc98\ub9ac, 2026-12-15)\n\n" \
-                        + " / ".join(reasons) + " \u2014 \uc0ac\ub78c \ud310\ub2e8 \ubd88\ud544\uc694, \uacb0\uc7ac\ud568\uc5d0\uc11c \ub0b4\ub9bc.\n"
-                    p.write_text(body, encoding="utf-8")
-                    out["desk_filtered"] = out.get("desk_filtered", 0) + 1
+                    # 261229: 같은 자동 문구를 회차마다 다시 붙이지 않는다(멱등). 롤백 PROPOSAL_TICKET_MATCH_V2=0
+                    if os.environ.get("PROPOSAL_TICKET_MATCH_V2", "1").strip() != "0" and "## \u2705 \uc0c1\ud0dc (\uc790\ub3d9 \ucc98\ub9ac" in text:
+                        out["desk_filter_skipped_dupe"] = out.get("desk_filter_skipped_dupe", 0) + 1
+                    else:
+                        body = text.rstrip() + "\n\n## \u2705 \uc0c1\ud0dc (\uc790\ub3d9 \ucc98\ub9ac, 2026-12-15)\n\n" \
+                            + " / ".join(reasons) + " \u2014 \uc0ac\ub78c \ud310\ub2e8 \ubd88\ud544\uc694, \uacb0\uc7ac\ud568\uc5d0\uc11c \ub0b4\ub9bc.\n"
+                        p.write_text(body, encoding="utf-8")
+                        out["desk_filtered"] = out.get("desk_filtered", 0) + 1
                 except OSError:
                     pass
             for rr in reasons:

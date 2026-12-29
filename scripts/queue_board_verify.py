@@ -135,6 +135,103 @@ def _record_mask_guard_note(cmd, pipe, semi):
     except Exception:
         pass
 
+
+# ───────── 261229 C3 #62/#489 흡수: 자식 rc=7 + PASS10 거짓 통과 차단 (VERIFY_RC_REVIEW_V1 기본 ON · =0 1초 롤백) ─────────
+# 왜: `... | grep 'PASS 10'` 은 rc=0(pipefail) 이어도 출력이 'PASS 100' 같은 더 긴 토큰의 부분문자열이면
+#     거짓 통과한다. 원래 child rc 와 정확한 마커/구조 결과 계약은 zr_modules/verify_rc_review.py(assess_child)로
+#     판정한다. 여기서는 (1) grep 마커 경계 검사  (2) 티켓이 verify_rc_contract 를 선언한 경우만 assess_child 호출.
+# 롤백: VERIFY_RC_REVIEW_V1=0 → 예전과 동일(검사 없음).
+_TRAIL_GREP_RE = re.compile(r"\|\s*grep\s+(?P<flags>-[A-Za-z]+\s+)*(?:-e\s+)?(?P<q>['\"])(?P<pat>[^'\"]+)(?P=q)\s*$")
+_MARKER_LITERAL_RE = re.compile(r"[A-Za-z0-9 _.-]{1,160}\Z")
+
+
+def _verify_rc_review_on():
+    return os.getenv("VERIFY_RC_REVIEW_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _load_verify_rc_review():
+    try:
+        import importlib.util
+        p = os.path.join(_SCRIPT_DIR, "zr_modules", "verify_rc_review.py")
+        if not os.path.isfile(p):
+            return None
+        spec = importlib.util.spec_from_file_location("verify_rc_review", p)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+    except Exception:
+        return None
+
+
+def verify_marker_false_pass(cmd, out):
+    """verify_cmd 가 `... | grep '<글자 마커>'` 이고 rc=0 일 때, 마커가 더 긴 토큰의 부분문자열(PASS 10 ⊂ PASS 100)이면 거짓 통과.
+
+    반환: (거짓통과여부, 사유) — 파이프·비문자/정규식 마커·-v/-E/-F 는 검사 대상 아님(False, '')."""
+    if not _verify_rc_review_on():
+        return False, ""
+    try:
+        m = _TRAIL_GREP_RE.search(str(cmd or ""))
+    except Exception:
+        return False, ""
+    if not m:
+        return False, ""
+    pat = m.group("pat")
+    flags = m.group("flags") or ""
+    if not _MARKER_LITERAL_RE.match(pat) or not pat.strip() or any(f in flags for f in "vEFP"):
+        return False, ""
+    txt = str(out or "")
+    if not txt.strip():
+        return False, ""  # 빈 출력은 gate_done_receipt 가 이미 차단
+    boundary = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(pat) + r"(?![A-Za-z0-9_])")
+    lines = [ln for ln in txt.splitlines() if pat in ln]
+    if lines and not any(boundary.search(ln) for ln in lines):
+        return True, "MARKER_BOUNDARY_FALSE_PASS"
+    return False, ""
+
+
+def verify_rc_contract_gate(meta, rc, stdout_text, stderr_text):
+    """티켓이 verify_rc_contract(marker|structured)를 선언한 경우에만 verify_rc_review.assess_child 로 판정.
+
+    - marker: meta['verify_marker'] 정확 한 줄(부분문자열·추가문구 거절 · stderr 있으면 HOLD)
+    - structured: meta['verify_checks'](쉼표/JSON 배열) 전부 PASS · status PASS · issues [] · 중복키 거절
+    반환: (ok, status, reason) — 계약 미선언/롤백이면 ok=True."""
+    if not _verify_rc_review_on():
+        return True, "SKIP", "flag_off"
+    m = meta if isinstance(meta, dict) else {}
+    mode = str(m.get("verify_rc_contract") or "").strip().lower()
+    if mode not in ("marker", "structured"):
+        return True, "SKIP", "no_contract"
+    mod = _load_verify_rc_review()
+    if mod is None:
+        return False, "HOLD", "MODULE_MISSING"
+    try:
+        if mode == "marker":
+            exp_marker = str(m.get("verify_marker") or "").strip()
+            r = mod.assess_child(child_rc=rc, timed_out=False,
+                                 stdout=(stdout_text or "").encode("utf-8"),
+                                 stderr=(stderr_text or "").encode("utf-8"),
+                                 mode="marker", expected_marker=exp_marker, enabled=True)
+        else:
+            raw_checks = m.get("verify_checks")
+            if isinstance(raw_checks, str) and raw_checks.strip().startswith("["):
+                try:
+                    checks = json.loads(raw_checks)
+                except Exception:
+                    checks = None
+            elif isinstance(raw_checks, str):
+                checks = [c.strip() for c in raw_checks.split(",") if c.strip()]
+            else:
+                checks = raw_checks
+            r = mod.assess_child(child_rc=rc, timed_out=False,
+                                 stdout=(stdout_text or "").encode("utf-8"),
+                                 stderr=(stderr_text or "").encode("utf-8"),
+                                 mode="structured", expected_checks=checks, enabled=True)
+    except Exception:
+        return False, "HOLD", "ASSESS_ERROR"
+    ok = r.get("status") in ("MARKER_CANDIDATE", "SEMANTIC_CANDIDATE")
+    return ok, str(r.get("status")), str(r.get("reason"))
+
+
 # queue_board.py 핵심 함수 자리 — queue_board 가 bind_core(...) 로 채운다(순환 import 회피).
 find_ticket = None
 parse = None
@@ -659,6 +756,18 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
         r = subprocess.run(verify_cmd_shell_argv(cmd), cwd=str(path.parent),
                            capture_output=True, text=True, timeout=timeout)
         out = ((r.stdout or "") + (r.stderr or "")).strip()
+        if r.returncode == 0 and _verify_rc_review_on():
+            # 261229 C3 #62/#489: 마커 부분일치(PASS 10 ⊂ PASS 100) 거짓 통과 차단 + 선언된 verify_rc_contract 판정
+            _fp_bad, _fp_why = verify_marker_false_pass(cmd, r.stdout or "")
+            if _fp_bad:
+                say("[검증 RC가드] 마커 부분일치 거짓 통과 차단 — %s :: %s" % (_fp_why, cmd[:120]))
+                return False, cmd, 2, ("verify_cmd 마커 경계 위반(%s): grep 결과가 더 긴 토큰의 부분문자열입니다 — "
+                                        "정확한 마커/구조 결과와 자식 원래 rc를 확인하세요" % _fp_why)
+            _rc_ok, _rc_status, _rc_reason = verify_rc_contract_gate(meta, r.returncode, r.stdout or "", r.stderr or "")
+            if not _rc_ok:
+                say("[검증 RC가드] child 결과 계약 거절 — %s/%s" % (_rc_status, _rc_reason))
+                return False, cmd, 2, ("verify_rc_contract 거절(%s: %s) — 자식 원래 rc와 정확 마커/구조 결과가 필요합니다"
+                                        % (_rc_status, _rc_reason))
         if r.returncode == 0:
             # 261228 HEALTH_HTTP_CONTRACT_V1: /health fallback curl rc=0 · 로그인 리다이렉트 HTML 을 앱 기능 통과(L3)로 오판하지 않는다.
             _hb, _hverdict, _hmsg = health_http_verify_gate(cmd, r.returncode, out)
@@ -678,6 +787,11 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
                                         summary=summary, files=files)
             except Exception as _e:
                 say(f"[증거 자동기록] 실패(완료는 계속): {_e}")
+            # 261229 계약3 RECEIPT_BIND_V1: 통과 순간 완료 영수증 4결속을 티켓 머리말에 발행
+            try:
+                _rb_issue_receipt(path, meta, cmd, out, summary, files)
+            except Exception as _rbe:
+                say(f"[영수증] 결속 실패(완료는 계속): {_rbe}")
         return r.returncode == 0, cmd, r.returncode, out
     except subprocess.TimeoutExpired:
         return False, cmd, 124, f"verify_cmd 시간 초과({timeout}s)"
@@ -910,33 +1024,134 @@ DOC_SUFFIXES = (".md", ".txt", ".html", ".json", ".csv")
 GATE_ROOTS = [Path("/mnt/nas_10tb/hermes"), Path("/home/fred9303")]
 
 
+def _rework_split_on():
+    """261229-586 REWORK_SPLIT_V1 토글 (ENV=0 이면 기존 1문 완료/파서로 복귀)."""
+    return os.environ.get("REWORK_SPLIT_V1", "1").strip() != "0"
+
+
+def classify_gate_failure(reason: str) -> str:
+    """261229-586 반송 사유 코드 분리: 'format_fail'(서식 미비) vs 'work_fail'(작업/산출물 실패)."""
+    r = str(reason or "")
+    _format_markers = (
+        "자동 렌더·클릭 검수 통과 증거가 없습니다",
+        "배포 전 0원 UI 게이트 통과 영수증이 없습니다",
+        "숫자 증거가 없습니다",
+        "접속 확인이 없습니다",
+        "요약 없음",
+        "교훈 누락",
+        "다시 쓸 것",
+        "다섯 줄",
+        "인용 증거 경로 실물 검증 실패",
+    )
+    if any(m in r for m in _format_markers):
+        return "format_fail"
+    return "work_fail"
+
+
+def _brace_expand_path(raw: str):
+    """단순 중괄호 묶음(/a/{x,y}.md)을 펼쳐 정적 경로 목록을 반환한다."""
+    m = re.search(r"\{([^{}]+)\}", raw)
+    if not m:
+        return [raw]
+    pre, inner, post = raw[:m.start()], m.group(1), raw[m.end():]
+    out = []
+    for part in inner.split(","):
+        p = part.strip()
+        if p:
+            out.extend(_brace_expand_path(pre + p + post))
+    return out or [raw]
+
+
+def _normalize_output_candidates(raw: str):
+    """산출물 경로 문자열에서 중괄호·와일드카드·`·` 표기를 정규화해 정적 절대경로 후보를 반환한다."""
+    s = str(raw or "").strip().strip("'\"`")
+    if not s:
+        return []
+    _qre = re.compile(r"/백로그_큐/(?:대기|진행중|완료|보류|취소|증거|제안함|토론함)/")
+    # 1) '·' 로 이어진 경우 앞 경로의 부모 디렉토리를 상속해 분리
+    parts = [x.strip().strip("'\"`") for x in s.split("·") if x.strip()] if "·" in s else [s]
+    resolved = []
+    for item in parts:
+        if item.startswith("/"):
+            resolved.append(item)
+        elif resolved:
+            resolved.append(str(Path(resolved[-1]).parent / item))
+    # 2) 중괄호 {a,b} 확장 및 와일드카드(*, ?, [) 필터링
+    cands = []
+    for r in resolved:
+        for exp in _brace_expand_path(r):
+            if any(wc in exp for wc in ("*", "?", "[")):
+                continue
+            if _qre.search(exp):
+                continue
+            if re.search(r"\.(?:bak|orig|tmp|old|swp|save)(?:_|$)", Path(exp).name):
+                continue
+            if exp not in cands:
+                cands.append(exp)
+    return [Path(x) for x in cands]
+
+
 def _gate_declared_output(meta, body):
     """티켓이 밝힌 산출물 경로 하나를 찾는다(없으면 None)."""
+    _split_v1 = _rework_split_on()
     for key in ("output", "산출물", "artifact", "result_path"):
         v = (meta.get(key) or "").strip()
         if v:
+            if _split_v1:
+                _cands = _normalize_output_candidates(v)
+                if not _cands:
+                    return None
+                return next((p for p in _cands if p.exists()), _cands[0])
             return Path(v)
     m = re.search(r"^(?:output|산출물)\s*:\s*(\S+)", body, re.M)
     if m:
-        return Path(m.group(1).strip().strip("'\"`"))
+        _v = m.group(1).strip().strip("'\"`")
+        if _split_v1:
+            _cands = _normalize_output_candidates(_v)
+            if not _cands:
+                return None
+            return next((p for p in _cands if p.exists()), _cands[0])
+        return Path(_v)
     sec = ""
     mm = re.search(r"^##+\s*산출물\s*$(.*?)(?=^##+\s|\Z)", body, re.M | re.S)
     if mm:
         sec = mm.group(1)
-    _src = sec or body
+    if _split_v1:
+        # 261229-586: 경로 파서 정규화 — 본문 자유 텍스트는 긁지 않고 '## 산출물' 절의 정적 절대경로만 본다.
+        if not sec:
+            return None
+        _src = sec
+    else:
+        _src = sec or body
     # 261215-71: 티켓 본문에 적힌 '자기 자신의 경로'(백로그_큐/대기|진행중|완료|보류|취소/...md)를
     # 산출물로 오인하면, 티켓이 대기 폴더를 떠나는 순간 영원히 '산출물 없음'으로 반려된다.
     # 큐 폴더 안의 티켓 파일 경로는 산출물 후보에서 뺀다.
     _qre = re.compile(r"/백로그_큐/(?:대기|진행중|완료|보류|취소|증거|제안함|토론함)/")
-    for _m in re.finditer(r"(/(?:mnt|home|tmp|opt|var)/[^\s'\"`,、]+\.(?:jsonl|md|txt|html|json|csv))", _src):
+    for _m in re.finditer(r"(/(?:mnt|home|tmp|opt|var)/(?:\{[^{}\s]+\}|[^\s'\"`,、])+\.(?:jsonl|md|txt|html|json|csv))", _src):
         _cand = _m.group(1)
         if _qre.search(_cand):
             continue
-        # 261222-KR4P6: 백업 경로(x.html.bak_20261223_014145)를 산출물로 오인해 done 이 반송되던 것 차단.
-        # 매치 바로 뒤에 .bak/.orig/.tmp 가 붙거나 파일 이름 자체가 백업이면 후보에서 뺀다.
         _tail = _src[_m.end():_m.end() + 16]
         if re.match(r"\.(?:bak|orig|tmp|old|swp|save)", _tail) or re.search(r"\.(?:bak|orig|tmp|old|swp|save)", Path(_cand).name):
             continue
+        if _split_v1:
+            _cands = _normalize_output_candidates(_cand)
+            if not _cands:
+                continue
+            return next((p for p in _cands if p.exists()), _cands[0])
+        # 2026-12-29 keyring_2: '증거 자리: /tmp/a.png·b.json' 처럼 · 로 이은 경로는 한 덩어리로 잡혀
+        #   '산출물 파일이 없습니다' 로 거짓 반송됐다 → 쪼개서 존재하는 첫 파일을 고른다.
+        #   롤백: GATE_OUTPUT_SPLIT_DOT_V1=0
+        if os.environ.get("GATE_OUTPUT_SPLIT_DOT_V1", "1").strip() != "0" and ("·" in _cand):
+            _parts = [x.strip() for x in _cand.split("·") if x.strip()]
+            _res = []
+            for _x in _parts:
+                if _x.startswith("/"):
+                    _res.append(_x)
+                elif _res:
+                    _res.append(str(Path(_res[-1]).parent / _x))
+            _pick = next((x for x in _res if Path(x).exists()), None)
+            _cand = _pick or (_res[0] if _res else _cand)
         return Path(_cand)
     return None
 
@@ -1176,7 +1391,282 @@ def gate_done_receipt(meta, body, files, verify_out, verify_cmd="", verify_level
     if cmd and is_behavioral_verify(cmd) and lvl >= 2 and not str(verify_out or "").strip():
         return False, ("가짜 완료 차단(verify 빈 출력): verify_cmd 가 rc=0 이지만 출력이 비어 있습니다 "
                        "— 실행 결과를 남기는 검사로 바꾸거나 출력을 확인하세요: " + cmd[:160])
+    # 261229 계약3 RECEIPT_BIND_V1: 완료 영수증 4결속(작업 ID·SHA·대상 앱·실행 시험 결과) 최종 관문
+    if _receipt_bind_on():
+        if not cmd or lvl < 2:
+            if code_ticket:
+                return False, ("미실행 시험 차단(RECEIPT_BIND_V1): 코드 티켓인데 실제 실행 검사(2단 이상 verify_cmd)가 없습니다 "
+                               "— 실행한 시험 결과로 영수증을 발행해야 완료됩니다 (롤백 RECEIPT_BIND_V1=0).")
+        else:
+            _rb_files = [x.strip().strip('"') for x in str(files or "").split(",") if x.strip()]
+            for _k in ("files", "target_file", "target"):
+                for _x in str((meta or {}).get(_k) or "").split(","):
+                    _x = _x.strip().strip('"')
+                    if _x and _x not in _rb_files and ".bak" not in _x:
+                        _rb_files.append(_x)
+            try:
+                _rbm = _vc_mismatch_block_reason(meta or {}, _rb_files, cmd)
+            except Exception:
+                _rbm = ""
+            if _rbm:
+                return False, "다른 앱 PASS 차단(RECEIPT_BIND_V1): " + _rbm
+            _rb_m = _rb_receipt_dict(meta or {})
+            if _rb_m["receipt_v1"] != "true":
+                return False, ("영수증 미발행 차단(RECEIPT_BIND_V1): 완료 영수증(작업 ID·SHA·앱·시험 결과)이 붙지 않았습니다 "
+                               "— run_verify 통과 뒤 receipt_v1 필드가 기록되어야 합니다 (롤백 RECEIPT_BIND_V1=0).")
+            _rb_ok, _rb_why = receipt_validate(meta or {}, files=files, verify_cmd=cmd, verify_level=lvl, verify_out=verify_out)
+            if not _rb_ok:
+                return False, "영수증 결속 차단(RECEIPT_BIND_V1): " + _rb_why
     return True, ""
+
+
+
+# ---------- 261229 계약3 RECEIPT_BIND_V1: 완료 영수증 4결속 (작업 ID · 현재 코드/빌드 SHA · 대상 앱 · 실행된 시험 결과) ----------
+# 왜: 완료 검사가 코드 존재·문법·종료코드만 보고 사용자의 실제 기능 성공과 섞였다(재검사 실패 112건: 진짜 실패 12 ·
+#     옛 경로 이동 40 · 약한 검사 17 · 다른 앱 오배선 3 · 시효성/시점 40 — work/contract3_261229/classify112.json).
+# 규칙: 완료 때 receipt(작업 ID·파일 SHA·대상 앱·실행 시험 결과·검사 규칙)를 티켓 머리말에 결속해 발행하고,
+#       독립 검증(receipt_validate)이 다시 계산한 digest·현재 파일 SHA·앱·시험 결과가 하나라도 어긋나면 완료를 막는다.
+#       · 다른 앱 PASS : verify_cmd 앱이 티켓 대상 앱과 겹치지 않음
+#       · 오래된 SHA   : receipt_files(코드/빌드 SHA)와 지금 파일 SHA가 다름
+#       · 미실행 시험   : verify_level<2 · 빈 명령 · 행동검사 빈 출력 · rc≠0 · 결과 해시 불일치
+# 이 파일(queue_board_verify.py)은 261228-479(codex_verifier_03) 점유 중이면 라이브 무수정 — 점유 해제 뒤
+#   core_lock unlock → 이 diff 적용 → py_compile → relock 순서로 반영한다. 롤백(1초): RECEIPT_BIND_V1=0.
+RECEIPT_ENV = "RECEIPT_BIND_V1"
+
+
+def _receipt_bind_on():
+    return os.environ.get(RECEIPT_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _rb_sha256(p):
+    import hashlib as _hl
+    h = _hl.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _rb_canon_json(payload):
+    import json as _json
+    return _json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _rb_files_list(files, meta=None):
+    """보고 파일(--files/files 머리말) → [(절대경로, sha256)] 실제로 존재하는 파일만."""
+    raw = []
+    if isinstance(files, str):
+        raw += [x.strip().strip('"') for x in files.split(",") if x.strip()]
+    elif files:
+        raw += [str(x).strip() for x in files if str(x).strip()]
+    m = meta if isinstance(meta, dict) else {}
+    for k in ("files", "target_file", "target"):
+        for x in str(m.get(k) or "").split(","):
+            x = x.strip().strip('"')
+            if x and ".bak" not in x and x.lower() not in ("none", "null", "-", "auto"):
+                raw.append(x)
+    out, seen = [], set()
+    for tok in raw:
+        if tok in seen:
+            continue
+        seen.add(tok)
+        real = tok if os.path.isfile(os.path.expanduser(tok)) else None
+        if real is None:
+            try:
+                _f = _gate_find_file(tok)
+                real = str(_f) if _f else None
+            except Exception:
+                real = None
+        if not real or not os.path.isfile(real):
+            continue
+        try:
+            out.append((os.path.abspath(real), _rb_sha256(real)))
+        except Exception:
+            continue
+        if len(out) >= 24:
+            break
+    return out
+
+
+def receipt_build(meta, files, verify_cmd, verify_level, verify_rc=0, verify_out=""):
+    """완료 영수증 4결속 필드 — 작업 ID · 현재 코드/빌드 SHA · 대상 앱 · 실행된 시험 결과."""
+    import hashlib as _hl
+    m = meta or {}
+    tid = str(m.get("id") or "").strip()
+    fl = _rb_files_list(files, m)
+    files_line = ";".join("%s=%s" % (p, s[:16]) for p, s in fl)[:4000]
+    files_sha = _hl.sha256(";".join("%s=%s" % (p, s) for p, s in sorted(fl)).encode("utf-8")).hexdigest()
+    try:
+        tapps = sorted(_vc_ticket_apps(m, [p for p, _ in fl] + [x.strip() for x in str(files or "").split(",") if x.strip()],
+                                       str(m.get("title") or "")))
+    except Exception:
+        tapps = []
+    cmd_s = str(verify_cmd or "").strip()
+    rule_sha = _hl.sha256(("%s\nlevel=%s" % (cmd_s, verify_level)).encode("utf-8")).hexdigest()
+    out_sha = _hl.sha256(str(verify_out or "").encode("utf-8")).hexdigest()
+    payload = {"id": tid, "files_sha": files_sha, "apps": tapps, "rule_sha": rule_sha,
+               "level": int(verify_level or 0), "rc": int(verify_rc if isinstance(verify_rc, int) else 0),
+               "out_sha": out_sha}
+    digest = _hl.sha256(_rb_canon_json(payload).encode("utf-8")).hexdigest()
+    return {
+        "receipt_v1": "true", "receipt_id": tid, "receipt_apps": ",".join(tapps),
+        "receipt_files": files_line, "receipt_files_sha": files_sha,
+        "receipt_rule_sha": rule_sha, "receipt_test_level": str(int(verify_level or 0)),
+        "receipt_test_rc": str(payload["rc"]), "receipt_test_out_sha": out_sha,
+        "receipt_digest": digest,
+    }
+
+
+def _rb_issue_receipt(p, meta, cmd, out, summary, files):
+    """완료 검증이 rc=0 으로 통과한 순간 티켓 머리말에 영수증을 결속한다. 진행중 티켓만(재검사는 기존 증거 보존)."""
+    if not _receipt_bind_on() or not p:
+        return False
+    if "진행중" not in str(p):
+        return False   # 완료 폴더 재검사(recheck)는 기존 성공 영수증을 덮지 않는다
+    lvl = verify_level(cmd)
+    if lvl < 2:
+        return False
+    if write_fm is None or parse is None:
+        return False
+    pp = Path(p)
+    if not pp.exists():
+        return False
+    fields = receipt_build(meta, files, cmd, lvl, 0, out)
+    if not fields.get("receipt_id"):
+        return False
+    try:
+        cur_m, cur_b = parse(pp)
+        cur_m.update(fields)
+        cur_m.pop("receipt_invalid", None)
+        write_fm(pp, cur_m, cur_b)
+    except Exception:
+        return False
+    if isinstance(meta, dict):
+        meta.update(fields)   # 같은 done 호출 안의 gate_done_receipt 가 즉시 대조할 수 있다
+    try:
+        if append_log is not None:
+            append_log(pp, "queue_board: 완료 영수증 결속 — ID %s · 앱 %s · 파일 %d개 · 시험 %s단 rc=0 · digest %s" % (
+                fields["receipt_id"], fields["receipt_apps"] or "-",
+                len([x for x in fields["receipt_files"].split(";") if x]),
+                fields["receipt_test_level"], fields["receipt_digest"][:16]))
+    except Exception:
+        pass
+    return True
+
+
+def _rb_receipt_dict(m):
+    m = m if isinstance(m, dict) else {}
+    out = {}
+    for k in ("receipt_v1", "receipt_id", "receipt_apps", "receipt_files", "receipt_files_sha",
+              "receipt_rule_sha", "receipt_test_level", "receipt_test_rc", "receipt_test_out_sha",
+              "receipt_digest"):
+        out[k] = str(m.get(k) or "").strip()
+    return out
+
+
+def receipt_validate(meta, files=None, verify_cmd=None, verify_level=None, verify_rc=None,
+                     verify_out=None, check_disk=True):
+    """독립 검증 — (ok, why). 완료 때 결속한 4요소를 다시 계산해 대조한다.
+    실패 사유: 영수증 없음 · 작업 ID 불일치 · 다른 앱 PASS · 오래된 SHA · 미실행 시험 · 위변조."""
+    if not _receipt_bind_on():
+        return True, "RECEIPT_BIND_V1=0"
+    import hashlib as _hl
+    m = meta or {}
+    r = _rb_receipt_dict(m)
+    tid = str(m.get("id") or "").strip()
+    if r["receipt_v1"] != "true":
+        return False, "영수증 없음: 작업 ID·SHA·앱·시험 결과를 결속한 receipt_v1 필드가 없습니다"
+    if not tid or r["receipt_id"] != tid:
+        return False, "영수증 작업 ID 불일치: receipt_id=%r != id=%r" % (r["receipt_id"], tid)
+    try:
+        lvl = int(r["receipt_test_level"] or "0")
+    except Exception:
+        lvl = 0
+    rc_s = r["receipt_test_rc"]
+    if lvl < 2 or rc_s != "0":
+        return False, "미실행 시험: verify_level=%s rc=%s (2단 이상 실행 검사만 영수증 발행)" % (lvl, rc_s)
+    if r["receipt_test_out_sha"] == _hl.sha256(b"").hexdigest():
+        return False, "미실행 시험: 실행 출력이 비어 있습니다"
+    cmd_now = str(verify_cmd or "").strip()
+    if cmd_now:
+        want_rule = _hl.sha256(("%s\nlevel=%s" % (cmd_now, lvl)).encode("utf-8")).hexdigest()
+        if r["receipt_rule_sha"] and r["receipt_rule_sha"] != want_rule:
+            return False, "검사 규칙 불일치: 영수증의 검사 명령/레벨과 지금 다릅니다"
+    if verify_out is not None and r["receipt_test_out_sha"]:
+        if _hl.sha256(str(verify_out).encode("utf-8")).hexdigest() != r["receipt_test_out_sha"]:
+            return False, "미실행 시험: 영수증의 검사 출력 해시와 지금 결과가 다릅니다"
+    # 대상 앱 — 검사 명령 앱이 티켓 앱과 겹치지 않으면 다른 앱 PASS
+    try:
+        capps = set(_vc_cmd_apps(cmd_now)) if cmd_now else set()
+    except Exception:
+        capps = set()
+    try:
+        tapps = set(_vc_ticket_apps(m, [x.strip() for x in str(files or m.get("files") or "").split(",") if x.strip()],
+                                    str(m.get("title") or "")))
+    except Exception:
+        tapps = set()
+    rec_apps = {x for x in r["receipt_apps"].split(",") if x}
+    if tapps and rec_apps and not (tapps & rec_apps):
+        return False, "다른 앱 PASS: 영수증 대상 앱(%s) != 티켓 앱(%s)" % (",".join(sorted(rec_apps)), ",".join(sorted(tapps)))
+    if capps and rec_apps and not (capps & rec_apps):
+        return False, "다른 앱 PASS: 검사 명령 앱(%s) != 영수증 대상 앱(%s)" % (",".join(sorted(capps)), ",".join(sorted(rec_apps)))
+    # 현재 코드/빌드 SHA — receipt_files 재해시
+    stale, missing = [], []
+    if check_disk and r["receipt_files"]:
+        for item in r["receipt_files"].split(";"):
+            if "=" not in item:
+                continue
+            path, want = item.rsplit("=", 1)
+            if not os.path.isfile(path):
+                missing.append(path)
+                continue
+            try:
+                got = _rb_sha256(path)[:16]
+            except Exception:
+                got = ""
+            if got != want:
+                stale.append(path)
+    if stale:
+        return False, "오래된 SHA: 완료 영수증 이후 바뀐 파일 %d개(%s)" % (len(stale), ", ".join(os.path.basename(x) for x in stale[:3]))
+    if missing:
+        return False, "옛 경로: 영수증 파일 %d개가 없음(%s)" % (len(missing), ", ".join(os.path.basename(x) for x in missing[:3]))
+    # digest 재계산 — 저장된 4요소로 위변조 확인
+    payload = {"id": r["receipt_id"], "files_sha": r["receipt_files_sha"], "apps": sorted(rec_apps),
+               "rule_sha": r["receipt_rule_sha"], "level": lvl,
+               "rc": 0 if rc_s == "0" else rc_s, "out_sha": r["receipt_test_out_sha"]}
+    want_digest = _hl.sha256(_rb_canon_json(payload).encode("utf-8")).hexdigest()
+    if r["receipt_digest"] != want_digest:
+        return False, "영수증 위변조: 결속 digest 불일치"
+    return True, "영수증 결속 OK (id=%s apps=%s files=%d level=%s)" % (
+        tid, r["receipt_apps"] or "-", len([x for x in r["receipt_files"].split(";") if x]), lvl)
+
+
+def _rb_stale_gate(path, meta):
+    """완료 직전 머리말 receipt_files 와 현재 파일 SHA 대조 — 어긋나면 사유 반환."""
+    if not _receipt_bind_on():
+        return ""
+    try:
+        _cur_m = parse(Path(path))[0] if (path and parse is not None) else meta
+    except Exception:
+        _cur_m = meta
+    r = _rb_receipt_dict(_cur_m)
+    if r["receipt_v1"] != "true" or not r["receipt_files"]:
+        return ""
+    bad = []
+    for item in r["receipt_files"].split(";"):
+        if "=" not in item:
+            continue
+        pth, want = item.rsplit("=", 1)
+        if os.path.isfile(pth):
+            try:
+                if _rb_sha256(pth)[:16] != want:
+                    bad.append(os.path.basename(pth))
+            except Exception:
+                pass
+    if bad:
+        return ("오래된 SHA 차단(RECEIPT_BIND_V1): 완료 영수증의 파일 SHA와 현재 파일이 다릅니다(%s) — "
+                "실제 검사를 다시 돌려 새 영수증을 받으세요/롤백 RECEIPT_BIND_V1=0" % ", ".join(bad[:3]))
+    return ""
 
 
 def verify_level_of(cmd):
@@ -1184,6 +1674,281 @@ def verify_level_of(cmd):
         return verify_level(cmd)
     except Exception:
         return 0
+
+
+# ---------- 261229-1641 검사코어 1: verify_cmd 오배선(다른 앱·다른 파일) 경고→반려 승격 ----------
+# 왜: verify_cmd 가 티켓의 대상 파일·앱과 무관해도 `_vc_warn` 경고만 남기고 완료로 통과했다
+#     (261229-322 HARU 코드팩에 app_deep_qa shift · 261227-P1-SHIFT-100-INVARIANT-QA 교번앱에 study).
+# 규칙(보수적 — 아래 두 경우만 반려, 나머지는 종전대로 경고만):
+#   ① 교차 앱 불일치 — verify_cmd 가 app_deep_qa <앱> / pre_deploy_ui_gate --app <앱> 으로
+#      '한 앱'만 검사하는데, 티켓 앱(project·title·대상 파일에서 읽은 앱)이 전부 다른 앱일 때.
+#      앱이 여러 개 걸린 명령(전체 앱 검사)이거나 티켓 앱을 알 수 없으면 막지 않는다.
+#   ② 대상 파일 완전 불일치 — 티켓 파일 이름이 verify_cmd 어디에도 없는데(_vc_warn 과 같은 조건),
+#      verify_cmd 가 공용·전체 검사(pytest·unittest·--selftest·--help·공용 검사기)가 아니면서
+#      티켓과 무관한 다른 구체 코드 파일만 컴파일·검사할 때.
+# 롤백(1초): 환경변수 QB_VERIFY_MISMATCH_BLOCK_V1=0 → 종전처럼 경고만 남기고 통과.
+_VC_APP_GROUPS = {
+    "shift": ("shift",), "study": ("study",), "music": ("music",), "collab": ("collab",),
+    "invest": ("invest", "index"), "work": ("work", "work-app"),
+    "life": ("life", "life_modules"), "haru": ("haru",),
+}
+_VC_APP_CANON = {}
+for _vc_g, _vc_names_g in _VC_APP_GROUPS.items():
+    for _vc_n in _vc_names_g:
+        _VC_APP_CANON[_vc_n] = _vc_g
+_VC_APP_CANON.update({"workapp": "work", "work_app": "work", "업무앱": "work"})
+_VC_APP_FILE_PATS = (
+    ("shift", ("shift.html", "shift_src/", "shift_src\\")),
+    ("study", ("study.html", "study_src/", "study_src\\", "study_modules/", "study_")),
+    ("music", ("music.html", "music_src/", "music_src\\", "music_build")),
+    ("collab", ("collab.html", "collab_src/", "collab_src\\")),
+    ("invest", ("invest.html", "invest_src/", "invest_src\\")),
+    ("life", ("life_modules/", "life_modules\\", "life.html", "life_src/")),
+    ("haru", ("haru_library", "haru.html", "haru_src/")),
+)
+_VC_PROJECT_APP = {
+    "교번앱": "shift", "공부앱": "study", "공부방": "study", "음악앱": "music",
+    "협업관제": "collab", "투자": "invest", "생활앱": "life", "운동앱": "life", "대시보드": "invest",
+}
+_VC_TITLE_APP_WORDS = (
+    ("shift", ("SHIFT", "교번앱")), ("study", ("STUDY", "공부앱", "공부방")),
+    ("music", ("MUSIC", "뮤직앱", "음악앱", "MUSEWAVE")),
+    ("collab", ("COLLAB", "협업앱", "협업관제")), ("invest", ("INVEST", "투자앱")),
+    ("haru", ("HARU", "하루서재")), ("work", ("WORKAPP", "WORK-APP", "업무앱")),
+)
+_VC_SHARED_FILES = {
+    "app_deep_qa.py", "pre_deploy_ui_gate.py", "queue_board.py", "queue_board_verify.py",
+    "core_lock.py", "run_all_gates.py", "policy_gate.py", "zero_routines.py", "work_core.py",
+    "n100_diag_snapshot.py", "done_exit_hard_gate.py", "timer_hub_core038.py",
+    "app_health_zero_check.py", "factory_supervisor.py", "build.py",
+}
+_VC_GENERIC_WORDS = ("audit", "qa", "scan", "health", "check", "lint", "daily", "digest",
+                     "guard", "gate", "watch", "monitor", "report", "verify", "test")
+_VC_PLACEHOLDER_FILES = {"auto", "none", "null", "-"}
+_VC_WORKPACK_PLACEHOLDER = "작업팩/03_큐_감시자_배정"
+_VC_FILE_TOKEN_RE = re.compile(r"[\w./\\~\-]+\.(?:py|js|sh|html|css|json|md|txt|sql|yaml|yml|db)")
+_VC_CODE_EXTS = (".py", ".js", ".sh", ".html", ".css")
+
+
+def _vc_mismatch_block_on():
+    """True(기본) = 오배선 verify_cmd 를 반려로 막는다. QB_VERIFY_MISMATCH_BLOCK_V1=0 → 종전(경고만)."""
+    return os.environ.get("QB_VERIFY_MISMATCH_BLOCK_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _vc_log_block(tid, cmd, reason):
+    """261229 FAIL-CLOSED_VERIFY_LOG_V1: 오배선 반려 1건을 상태 파일(state/qb_verify_mismatch_blocks.jsonl)에 1줄 append.
+    기록만 추가(반려 동작 무변경). 롤백: QB_VERIFY_BLOCK_LOG_V1=0 → 기록 0."""
+    try:
+        if os.environ.get("QB_VERIFY_BLOCK_LOG_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+            return
+        import json as _json
+        p = Path.home() / ".hermes/state/qb_verify_mismatch_blocks.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(_json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "id": str(tid or ""),
+                                 "cmd": str(cmd or "")[:300], "reason": str(reason or "")[:500]},
+                                ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _vc_canon_app(tok):
+    return _VC_APP_CANON.get(str(tok or "").strip().lower(), "")
+
+
+def _vc_cmd_apps(cmd):
+    """verify_cmd 가 검사하겠다고 밝힌 앱(정규화) 집합 — app_deep_qa <앱> · pre_deploy_ui_gate --app <앱>."""
+    out = set()
+    for m in re.finditer(r"app_deep_qa\.py\s+([A-Za-z][\w\-]*)", cmd or ""):
+        a = _vc_canon_app(m.group(1))
+        if a:
+            out.add(a)
+    for m in re.finditer(r"pre_deploy_ui_gate\.py[^&|;\n]*--app(?:\s+|=)([\w\-]+)", cmd or ""):
+        tok = m.group(1)
+        if tok != "all":
+            a = _vc_canon_app(tok)
+            if a:
+                out.add(a)
+    return out
+
+
+def _vc_ticket_apps(meta, files, title=""):
+    """티켓이 가리키는 앱(정규화) — project·title·대상 파일에서 읽는다."""
+    out = set()
+    pj = str((meta or {}).get("project") or "").strip()
+    if pj in _VC_PROJECT_APP:
+        out.add(_VC_PROJECT_APP[pj])
+    blob = ",".join(str(f or "") for f in (files or [])).lower()
+    for app, pats in _VC_APP_FILE_PATS:
+        if any(p.lower() in blob for p in pats):
+            out.add(app)
+    t = str(title or "").upper()
+    for app, words in _VC_TITLE_APP_WORDS:
+        if any(w.upper() in t for w in words):
+            out.add(app)
+    return out
+
+
+def _vc_files_mention_names(vc_files, cmd):
+    """티켓 파일 이름·stem 이 verify_cmd 에 하나라도 나오면 True."""
+    for f in vc_files or []:
+        bn = Path(str(f).replace("\\", "/")).name
+        if not bn:
+            continue
+        if bn in (cmd or ""):
+            return True
+        st = Path(bn).stem
+        if st and st in (cmd or ""):
+            return True
+    return False
+
+
+def _vc_file_mismatch_files(cmd, files, title="", tid=""):
+    """대상 파일 완전 불일치일 때만 그 '다른 파일' 목록을 돌려준다(아니면 [])."""
+    low = (cmd or "").lower()
+    if any(mk in low for mk in ("pytest", "unittest", "run_all_gates", "zero_routines", "selftest", "--help")):
+        return []
+    real = [str(f) for f in (files or [])
+            if str(f).strip() and str(f).strip().lower() not in _VC_PLACEHOLDER_FILES
+            and _VC_WORKPACK_PLACEHOLDER not in str(f)]
+    if not any(f.lower().endswith(_VC_CODE_EXTS) for f in real):
+        return []
+    raw_tokens = [x for x in _VC_FILE_TOKEN_RE.findall(cmd or "")
+                  if os.path.basename(x.replace("\\", "/")) not in _VC_SHARED_FILES]
+    if not raw_tokens:
+        return []
+    tnames = set()
+    for f in real:
+        bn = os.path.basename(f.replace("\\", "/")).lower()
+        if bn:
+            tnames.add(bn)
+            tnames.add(os.path.splitext(bn)[0])
+    title_l = str(title or "").lower()
+    tid_l = str(tid or "").lower()
+    tid_parts = [p for p in re.split(r"[-_\s]+", tid_l) if len(p) >= 3]
+    hits = []
+    for raw in raw_tokens:
+        base = os.path.basename(raw.replace("\\", "/")).lower()
+        lowraw = raw.lower()
+        # 공용 검사기 이름(감사·검수·스캔…)은 '다른 파일'로 단정하지 않는다.
+        if any(w in base for w in _VC_GENERIC_WORDS):
+            return []
+        if "/tmp/" in lowraw or "/state/" in lowraw or "/증거/" in lowraw or "백로그_큐" in lowraw:
+            return []
+        if tid_l and tid_l in lowraw:
+            return []
+        if any(p in base for p in tid_parts):
+            return []
+        if base in tnames:
+            return []
+        stem = os.path.splitext(base)[0]
+        if stem and stem in title_l:
+            return []
+        if any(tn and len(tn) > 3 and (tn in base or stem in tn) for tn in tnames):
+            return []
+        hits.append(base)
+    return hits
+
+
+# ---------- 261229 19:00 마스터44 슬롯1 #1: 실제로 바뀐 파일(changed_files) 기준 통과 판정 ----------
+# 왜(#STRUCT1-ENTRANCE 17:45 구멍): 오배선 반려 게이트(261229-1641)는 티켓 머리말 files(손댈 후보)와만
+#   대조했다. STRUCT1-ENTRANCE 는 files 에 booster_control.py 가 있어 verify_cmd(py_compile booster_control.py)가
+#   통과했지만 실제로 바뀐 파일은 qb_split_claim.py 하나였다. 실제 바뀐 파일은 완료 때 --files 로 보고된
+#   파일(_gate_actual_items) — 그 파일을 verify_cmd 가 하나도 검사하지 않고 다른 파일만 검사하면 반려한다.
+# 규칙(보수적): 실제 바뀐 파일에 코드 파일(.py/.js/.sh/.html/.css 등)이 있고, verify_cmd 가 그 파일 이름을
+#   어느 것도 '낱말 경계 일치'(이름만 비슷한 옛 파일 오매칭 금지 — study_v2.py 가 study_v2_old.py 를 집지 않음)로
+#   언급하지 않는데 공용·전체 검사가 아닌 다른 구체 파일만 검사할 때만 반려한다.
+# 롤백(1초): QB_VERIFY_CHANGED_FILES_V1=0 → 종전(티켓 files 기준 대조만)과 100% 동일.
+# 새 검사 규칙을 추가할 때는 반드시 반례(일부러 틀린 입력) 시험 1건 이상을 함께 남긴다
+#   (증거: work/master44_s1_1850/test_changed_files_guard.py — 통과 3건 + 반례 3건).
+def _vc_changed_on():
+    return os.environ.get("QB_VERIFY_CHANGED_FILES_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _vc_name_token_hit(name, cmd):
+    """파일 이름·stem 이 cmd 안에서 '낱말 경계'로 나오는가 — 이름만 비슷한 다른 파일과 구분한다."""
+    c = str(cmd or "")
+    bn = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    if not bn:
+        return False
+    toks = {bn}
+    st = os.path.splitext(bn)[0]
+    if st and len(st) >= 3:
+        toks.add(st)
+    for t in toks:
+        if re.search(r"(?<![0-9A-Za-z_])" + re.escape(t) + r"(?![0-9A-Za-z_])", c):
+            return True
+    return False
+
+
+def _vc_changed_files_block_reason(meta, changed_files, cmd):
+    """실제 바뀐 파일 기준 오배선 반려 사유. 바뀐 파일을 제대로 검사하면 ''."""
+    changed = [str(x).strip() for x in (changed_files or []) if str(x).strip()]
+    if not changed or not str(cmd or "").strip():
+        return ""
+    if not any(c.lower().endswith(_VC_CODE_EXTS) for c in changed):
+        return ""   # 문서·증거류만 바꾼 티켓은 이 규칙으로 막지 않는다
+    if any(_vc_name_token_hit(c, cmd) for c in changed):
+        return ""   # 실제 바뀐 파일 중 하나를 제대로 검사한다
+    title = str((meta or {}).get("title") or "")
+    tid = str((meta or {}).get("id") or "")
+    # '_vc_file_mismatch_files' 는 티켓 이름과 '비슷한 이름'을 관대하게 통과시킨다(오탐 방지용).
+    # 여기서는 실제 바뀐 파일 기준이므로 낱말 경계로만 맞춘다 — 이름만 비슷한 옛 파일 검사를 반려한다.
+    low = str(cmd or "").lower()
+    if any(mk in low for mk in ("pytest", "unittest", "run_all_gates", "zero_routines", "selftest", "--help")):
+        return ""
+    # 전체 조립 검증(app_builder --verify-all · music_build_locked)은 산출물 전체를 해시로 대조하는 공용 검사 — 막지 않는다.
+    if "--verify-all" in low or "--verify_all" in low or "music_build_locked" in low:
+        return ""
+    raw_tokens = [x for x in _VC_FILE_TOKEN_RE.findall(str(cmd or ""))
+                  if os.path.basename(x.replace("\\", "/")) not in _VC_SHARED_FILES
+                  and os.path.basename(x.replace("\\", "/")).lower() != "app_builder.py"]
+    if not raw_tokens:
+        return ""
+    cnames = {os.path.basename(str(c).replace("\\", "/")).lower() for c in changed}
+    bad = []
+    for raw in raw_tokens:
+        base = os.path.basename(raw.replace("\\", "/")).lower()
+        lowraw = raw.lower()
+        if base in cnames:
+            return ""
+        if any(w in base for w in _VC_GENERIC_WORDS):
+            return ""
+        if "/tmp/" in lowraw or "/state/" in lowraw or "/증거/" in lowraw or "백로그_큐" in lowraw:
+            return ""
+        if tid and tid.lower() in lowraw:
+            return ""
+        bad.append(base)
+    if not bad:
+        return ""
+    return ("반려: 검사 명령 오배선 — verify_cmd가 실제로 바뀐 파일(%s)을 하나도 검사하지 않고 다른 파일(%s)만 검사합니다. "
+            "실제 바뀐 파일을 검사하도록 verify_cmd를 고치세요"
+            "(261229-STRUCT1-ENTRANCE · 롤백 QB_VERIFY_CHANGED_FILES_V1=0)."
+            % (", ".join(os.path.basename(c) for c in changed[:4]), ", ".join(bad[:3])))
+
+
+def _vc_mismatch_block_reason(meta, vc_files, cmd, vc_warn=None):
+    """명확한 오배선일 때만 반려 사유를, 아니면 "" 를 돌려준다(보수적).
+
+    vc_warn: None 이면 여기서 직접 판정(티켓 파일 이름이 cmd 어디에도 없음).
+    """
+    title = str((meta or {}).get("title") or "")
+    tid = str((meta or {}).get("id") or "")
+    _cmd_apps = _vc_cmd_apps(cmd)
+    _tk_apps = _vc_ticket_apps(meta or {}, vc_files or [], title)
+    if len(_cmd_apps) == 1 and _tk_apps and not (_cmd_apps & _tk_apps):
+        return ("반려: 검사 명령 오배선 — verify_cmd가 티켓과 다른 앱(%s)을 검사합니다. 티켓 앱은 %s입니다. "
+                "verify_cmd를 티켓 대상에 맞게 고치세요(261229-1641 · 롤백 QB_VERIFY_MISMATCH_BLOCK_V1=0)."
+                % (", ".join(sorted(_cmd_apps)), ", ".join(sorted(_tk_apps))))
+    if vc_warn is None:
+        vc_warn = ("1" if (vc_files and not _vc_files_mention_names(vc_files, cmd)) else "")
+    if vc_warn:
+        _bad = _vc_file_mismatch_files(cmd, vc_files or [], title, tid)
+        if _bad:
+            return ("반려: 검사 명령 오배선 — verify_cmd가 티켓 대상 파일과 무관한 다른 파일(%s)만 검사합니다. "
+                    "대상 파일을 검사하는 명령으로 고치세요(261229-1641 · 롤백 QB_VERIFY_MISMATCH_BLOCK_V1=0)."
+                    % ", ".join(_bad[:3]))
+    return ""
 
 
 def run_gate(path, meta, body, who, files, disabled=False, summary=""):
@@ -1317,6 +2082,48 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
         except Exception as _e:
             return False, f"대시보드 HTTP 200 확인 실패 — 완료를 반송합니다(261219-ZT07): {_e}"
 
+    # 261229-1641(검사코어 1): 오배선 verify_cmd 는 경고가 아니라 반려.
+    #   #322·#SHIFT100 은 코드 티켓 분기에 들어오지 않고 아래 '문서 티켓' 끝줄로 빠져나갔으므로
+    #   분기 밖에서 미리 판정해 둔다. 보수적 — 명확한 교차 앱·대상 파일 불일치만 막는다.
+    #   롤백: QB_VERIFY_MISMATCH_BLOCK_V1=0 → 종전처럼 경고만 남기고 통과.
+    _vc_cmd_g = get_verify_cmd(meta, body)
+    _vc_files_g = []
+    for _f in ([x.strip().strip('"') for x in str(files or "").split(",") if x.strip()]
+               + [x.strip().strip('"') for x in str(meta.get("files", "") or "").split(",") if x.strip()]
+               + [x.strip().strip('"') for x in str(meta.get("target_file", "") or "").split(",") if x.strip()]
+               + [x.strip().strip('"') for x in str(meta.get("target", "") or "").split(",") if x.strip()]):
+        if _f and _f not in _vc_files_g and ".bak" not in _f:
+            _vc_files_g.append(_f)
+    _vc_block = ""
+    if _vc_mismatch_block_on() and _vc_cmd_g:
+        try:
+            _vc_block = _vc_mismatch_block_reason(meta, _vc_files_g, _vc_cmd_g)
+            if _vc_block:  # 261229: 반려 1건 = 상태 파일 1줄(기록만 · QB_VERIFY_BLOCK_LOG_V1=0 롤백)
+                _vc_log_block(meta.get("id") if isinstance(meta, dict) else "", _vc_cmd_g, _vc_block)
+        except Exception:
+            _vc_block = ""
+
+    # 261229 마스터44 슬롯1 #1: 실제로 바뀐 파일(changed_files) 기준 대조 — #STRUCT1-ENTRANCE 17:45 구멍 차단.
+    #   완료 때 --files 로 보고된 바뀐 파일이 있으면 그것을, 없으면 선점 뒤 mtime 이 바뀐 선언 파일을 쓴다.
+    #   롤백: QB_VERIFY_CHANGED_FILES_V1=0.
+    if (not _vc_block) and _vc_cmd_g and _vc_changed_on():
+        try:
+            _vc_changed_g = [x.strip().strip('"') for x in str(files or "").split(",") if x.strip()]
+            if not _vc_changed_g:
+                _vc_changed_g = _gate_actual_items(meta or {}, "")
+            _vc_block = _vc_changed_files_block_reason(meta, _vc_changed_g, _vc_cmd_g)
+        except Exception:
+            _vc_block = ""
+
+    # 261229 계약3 RECEIPT_BIND_V1: 완료 직전 기존 영수증 SHA가 현재 파일과 다르면(오래된 SHA) 반려
+    if not _vc_block and _receipt_bind_on():
+        try:
+            _rb_stale = _rb_stale_gate(path, meta)
+            if _rb_stale:
+                return False, _rb_stale
+        except Exception:
+            pass
+
     # 3) 코드 티켓: 변경 파일이 보고됐고 실제로 존재하는지, 이번 일 시간에 바뀐 건지.
     if _gate_is_code_ticket(meta, body, lane) or _gate_files_are_code(files):
         claimed_at = (meta.get("claimed_at") or meta.get("created") or "").strip()
@@ -1399,6 +2206,8 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
                 _vc_warn = ("경고: verify_cmd가 티켓 files의 어느 파일(%s)도 언급하지 않음 — %s"
                             % (", ".join(sorted(_vc_names))[:80], _vc_cmd.strip()[:140]))
         if pass_why:
+            if _vc_block:
+                return False, _vc_block
             if _vc_warn:
                 pass_why = pass_why + " · " + _vc_warn
             return True, pass_why
@@ -1407,6 +2216,8 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
         if refuse and "선점 뒤에 바뀌지 않았습니다" in refuse:
             _abc_ok, _abc_why = _gate_applied_before_claim_ok(path, meta, body, summary, files)
             if _abc_ok:
+                if _vc_block:
+                    return False, _vc_block
                 if _vc_warn:
                     return True, "%s · %s" % (_abc_why, _vc_warn)
                 return True, _abc_why
@@ -1420,6 +2231,8 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
         # 2026-12-14 지우님: "조건때문에 일이 ... 종료되지 못하게 해줘"
         # 게이트가 확정하지 못한 것은 경고로 남기고 완료를 막지 않는다.
         # (거짓 완료를 잡는 목적은 유지하되, 사람이 다시 손대게 만들지 않는다)
+        if _vc_block:
+            return False, _vc_block
         if _vc_warn:
             return True, "게이트 경고만(막지 않음): %s · %s" % (refuse or "확인 못 함", _vc_warn)
         return True, "게이트 경고만(막지 않음): %s" % (refuse or "확인 못 함")
@@ -1433,6 +2246,8 @@ def run_gate(path, meta, body, who, files, disabled=False, summary=""):
         if _vo_why:
             return False, _vo_why
         return False, refuse
+    if _vc_block:
+        return False, _vc_block
     return True, (warn or "문서 티켓 · 산출물 경로 미선언(통과)")
 
 
@@ -1547,9 +2362,22 @@ _LOG_LINE_RE = re.compile(r"^\s*-\s*20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\n]*$
 _SECRET_VERIFY_NAMES = {"auth.json", ".env", "credentials.json", "secrets.json"}
 
 
+# 261229 15:11 (#SHIFT100·#322 오배선 근본 차단): 0토큰 자동 조립 문맥과 협업대화 절은
+# 다른 티켓·남의 파일명이 섞여 들어오는 기록이라 검사 명령 유도 근거로 쓰지 않는다.
+# 롤백: QB_VERIFY_NO_CONTEXT_MATCH_V1=0 → 종전처럼 본문 전체를 부분문자열로 훑는다.
+def _verify_no_context_match_on():
+    return os.getenv("QB_VERIFY_NO_CONTEXT_MATCH_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+_CTX_SECTION_RE = re.compile(r"\n##\s*(?:사전 문맥|협업대화)[^\n]*\n[\s\S]*?(?=\n##\s|\Z)")
+
+
 def _nonlog_body(body):
     """진행 기록의 타임스탬프 로그 줄과 종료 교훈을 빼고 본문만 남긴다(261218-83)."""
-    text = re.sub(r"\n##\s*종료 교훈[\s\S]*$", "", body or "")
+    text = body or ""
+    if _verify_no_context_match_on():
+        text = _CTX_SECTION_RE.sub("", text)
+    text = re.sub(r"\n##\s*종료 교훈[\s\S]*$", "", text)
     return _LOG_LINE_RE.sub("", text)
 
 

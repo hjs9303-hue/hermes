@@ -101,6 +101,27 @@ def _is_pkg_module(p: pathlib.Path) -> bool:
         return False
 
 
+def _dash_app_files() -> list:
+    """261229 SLOT4: index.html 을 가진 하위 앱 폴더(home-v2/ 등)의 *.js·*.html.
+    home-v2/home-v2.js 가 homev2_shift_brief.json·homev2_ops_summary.json 을 fetch 한다.
+    롤백(1초): COMPOUND_BYPASS_APPDIR_V1=0 → 빈 목록(예전처럼 루트만).
+    """
+    if os.getenv("COMPOUND_BYPASS_APPDIR_V1", "1").strip() == "0":
+        return []
+    out = []
+    try:
+        for sub in sorted(DASH.iterdir()):
+            if not sub.is_dir() or sub.name.startswith((".", "_")):
+                continue
+            if not (sub / "index.html").is_file():
+                continue
+            out += [p for p in sorted(sub.glob("*.js")) if ".bak" not in p.name and p.is_file()]
+            out += [p for p in sorted(sub.glob("*.html")) if ".bak" not in p.name and p.is_file()]
+    except Exception:
+        pass
+    return out
+
+
 def _scan_dashboard() -> dict:
     if not DASH.exists():
         return {}
@@ -109,13 +130,21 @@ def _scan_dashboard() -> dict:
     htmls = sorted(DASH.glob("*.html"))
     html_js = "\n".join(
         p.read_text(encoding="utf-8", errors="ignore")
-        for p in htmls + list(DASH.glob("*.js")) + list((DASH / "static/shared").glob("*.js")) + list((DASH / "routes").glob("*.py")) + ([ROOT / "work_core.py"] if (ROOT / "work_core.py").is_file() else []) + _dash_extra_referrers()
+        for p in htmls + list(DASH.glob("*.js")) + list((DASH / "static/shared").glob("*.js")) + list((DASH / "routes").glob("*.py")) + _dash_app_files() + ([ROOT / "work_core.py"] if (ROOT / "work_core.py").is_file() else []) + _dash_extra_referrers()
     )
     home_blob = ""
     for hn in ("home3.html", "index.html", "collab.html"):
         hp = DASH / hn
         if hp.exists():
             home_blob += hp.read_text(encoding="utf-8", errors="ignore")
+    # 261229 SLOT4: 서버 라우트가 직접 서빙하는 html(예: reading.html ← server.py /reading 리다이렉트)은
+    #   홈에서 링크하지 않아도 고아가 아니다. 롤백(1초): COMPOUND_BYPASS_SERVED_HTML_V1=0
+    if os.getenv("COMPOUND_BYPASS_SERVED_HTML_V1", "1").strip() != "0":
+        for _rp in _dash_extra_referrers():
+            try:
+                home_blob += _rp.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                pass
 
     stale = [j.name for j in jsons if now - j.stat().st_mtime > 7 * 86400]
     orphan_j = [j.name for j in jsons if j.name not in html_js]
@@ -143,9 +172,16 @@ def _scan_skip_parts() -> tuple:
 
 def scan() -> dict:
     _skip = _scan_skip_parts()
+
+    def _is_draft_scope(pth):
+        # 261229 HERMES355: 라이브가 아닌 초안 사본(split_drafts_*/, *.draft.py)은 L9 우회 스코프에서 분리.
+        #   롤백(1초): COMPOUND_BYPASS_DRAFTS_SCOPE_V1=0 → 예전처럼 포함
+        return os.environ.get("COMPOUND_BYPASS_DRAFTS_SCOPE_V1", "1").strip() != "0" and (
+            any(str(x).startswith("split_drafts_") for x in pth.parts) or pth.name.endswith(".draft.py"))
+
     files = [
         p for p in ROOT.rglob("*.py")
-        if not any(x in p.parts for x in _skip)
+        if not any(x in p.parts for x in _skip) and not _is_draft_scope(p)
     ]
     out = {"ts": int(time.time()), "scanned_files": len(files), "total_hits": 0, "rules": {}}
     # 261227 COMPOUND_BYPASS_SCAN_ONCE_V1: 파일마다 7개 규칙을 돌려 읽던 것을 파일 1회 읽기로 바꾼다.

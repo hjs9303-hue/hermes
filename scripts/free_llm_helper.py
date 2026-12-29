@@ -182,7 +182,7 @@ _BACKOFF_SLEEP = time.sleep
 # 기존 2s→4s→8s 고정 지수 백오프의 '기다리는 값'만 AWS Full Jitter(0..cap) 로 바꿔 동시 재시도 몰림을 줄인다.
 # Retry-After 하한은 호출부가 그대로 max(_ra, ...) 로 지킨다.
 # 롤백(1초): RETRY_BUDGET_V1=0 → 예전 고정 지수 백오프 100% 그대로.
-WISH4_RETRY_MOD_DIR = pathlib.Path(__file__).resolve().parent / "codepack_modules" / "wish4_missing6_ext" / "ext"
+WISH4_RETRY_MOD_DIR = pathlib.Path(__file__).resolve().parent / "codepack_modules" / "gem_ext_research_mealkit_261228"  # 261229: ext→mealkit (원본 파일 이동)
 _WISH4_FULL_JITTER = {"fn": None, "tried": False}
 
 

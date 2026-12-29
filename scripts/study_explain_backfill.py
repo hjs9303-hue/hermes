@@ -265,12 +265,48 @@ def call_explain(prompt: str, question: str, wrong: str, use_helper: bool = True
                                                        use_helper=use_helper, use_proxy=use_proxy)[0],
             )
             if res.get("source") in ("cache_hit", "llm_generated") and res.get("text"):
-                return str(res["text"]), "shared_explain_cache:" + str(res["source"])
+                _text = str(res["text"])
+                _compound_receipt_explain(prompt, _text, 1 if res.get("source") == "llm_generated" else 0)
+                return _text, "shared_explain_cache:" + str(res["source"])
             if res.get("source") == "zero_token_fallback":
                 return str(res.get("text") or ""), "shared_explain_cache:zero_token_fallback"
         except Exception:
             pass
-    return _call_explain_legacy(prompt, question, wrong, use_helper=use_helper, use_proxy=use_proxy)
+    _text, _src = _call_explain_legacy(prompt, question, wrong, use_helper=use_helper, use_proxy=use_proxy)
+    _compound_receipt_explain(prompt, _text, 1)
+    return _text, _src
+
+
+# ── COMPOUND_LOOP_V1 훅(영수증 기록 전용) · 롤백: COMPOUND_LOOP_V1=0 ──
+def _compound_receipt_explain(prompt: str, text: str, llm_calls: int) -> None:
+    """검증 통과한 해설 1건을 compound_receipt_v1(source=support, kind=explain)에 영수증으로만 남긴다.
+    조회·캐시 대체·반환값 변경 없음. 스위치 OFF(기본)·검증 실패·오류면 조용히 지나간다."""
+    try:
+        if os.getenv("COMPOUND_LOOP_V1", "0") != "1":
+            return
+        if llm_calls != 1 or not is_valid_explain(text):
+            return
+        scripts_dir = "/home/fred9303/.hermes/scripts"
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import hashlib
+        from compound_modules.compound_router_data import reuse_key, remember_explain
+        key = reuse_key(
+            "explain",
+            input_sha=hashlib.sha256(str(prompt or "").encode()).hexdigest(),
+            version="study_explain_backfill/v1",
+            dependency_sha=hashlib.sha256(b"exam_explain|study_jinri").hexdigest(),
+            scope="study_backfill",
+        )
+        remember_explain(
+            key,
+            "backfill:%s:%d" % (key[:16], int(time.time())),
+            answer=str(text),
+            verified=True,
+            llm_calls=1,
+        )
+    except Exception:
+        pass
 
 
 def _call_explain_legacy(prompt: str, question: str, wrong: str, use_helper: bool = True,

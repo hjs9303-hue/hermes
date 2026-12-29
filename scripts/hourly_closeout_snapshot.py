@@ -62,27 +62,75 @@ _ev_n = _noev_n = 0
 _done_1h = []
 _done_1h_ev = 0
 _cut_1h = now - 3600
+
+# 261230 mega_s1 #1: 완료 티켓 증분 스캔 — (mtime_ns,size) 서명이 그대로면 파생값을 캐시에서 쓴다.
+#   안 바뀐 3,300여 장을 매 회차 다시 읽지 않는다. 롤백(1초): HCS_DONE_SCAN_CACHE_V1=0 (또는 SCAN_MEMO_V1=0).
+_HCS_MEMO = None
+_HCS_MISS = None
+try:
+    import os as _hcs_os
+    if _hcs_os.environ.get("HCS_DONE_SCAN_CACHE_V1", "1").strip() != "0":
+        _hcs_zr = str(Path.home() / ".hermes/scripts/zr_modules")
+        if _hcs_zr not in sys.path:
+            sys.path.insert(0, _hcs_zr)
+        import scan_memo as _hcs_sm
+        _HCS_MEMO = _hcs_sm.done_scan()
+        _HCS_MISS = _hcs_sm.MISS
+except Exception:
+    _HCS_MEMO = None
+
+
+def _hcs_done_rec(txt):
+    """완료 티켓 한 장에서 뽑는 파생값(본문 전문 대신 이 작은 dict 를 캐시)."""
+    _m = re.search(r"^completion_stage:\s*\"?([^\"\n]*)", txt, re.M)
+    _vr = re.search(r"^verify_result:\s*\"?([^\"\n]*)", txt, re.M)
+    _ca = re.search(r"^completed_at:\s*\"?([^\"\n]*)", txt, re.M)
+    return {
+        "stg": _m.group(1).strip() if _m else "",
+        "pok": bool(re.search(r"phone_eye_check:\s*(true|yes|완료|통과)", txt) or re.search(r"폰 ?눈확인[^\n]{0,30}(완료|통과|이상 ?없|정상|확인했)", txt)),
+        "pmis": bool(re.search(r"폰 ?눈확인[^\n]{0,30}(아직|미확인|안 ?됨|필요|대기)", txt)),
+        "ca": _ca.group(1).strip() if _ca else "",
+        "vrok": bool(_vr and _EV_OK.search(_vr.group(1))),
+        "miss": bool(re.search(r"^evidence_missing:\s*\"?\s*(true|yes|예)", txt, re.M | re.I)),
+        "how": ("확인 방법" in txt),
+        "evi": ("증거 자리" in txt),
+    }
+
+
 for _f in done_files:
-    try:
-        _txt = _f.read_text(encoding="utf-8", errors="ignore")
-    except Exception:
-        _txt = ""
-    _m = re.search(r"^completion_stage:\s*\"?([^\"\n]*)", _txt, re.M)
-    _v = _m.group(1).strip() if _m else ""
+    _rec = None
+    _sig = None
+    if _HCS_MEMO is not None:
+        try:
+            _stt = _hcs_os.stat(str(_f))
+            _sig = [int(_stt.st_mtime_ns), int(_stt.st_size)]
+            _rec = _HCS_MEMO.get("hcs_done|" + str(_f), _sig)
+            if _rec is _HCS_MISS:
+                _rec = None
+        except Exception:
+            _rec = None
+    if _rec is None:
+        try:
+            _txt = _f.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            _txt = ""
+        _rec = _hcs_done_rec(_txt)
+        if _HCS_MEMO is not None and _sig is not None:
+            try:
+                _HCS_MEMO.put("hcs_done|" + str(_f), _sig, _rec)
+            except Exception:
+                pass
+    _v = _rec["stg"]
     if _v == "최종완료":
-        _폰증거 = bool(re.search(r"phone_eye_check:\s*(true|yes|완료|통과)", _txt) or re.search(r"폰 ?눈확인[^\n]{0,30}(완료|통과|이상 ?없|정상|확인했)", _txt))
-        _폰미확인 = bool(re.search(r"폰 ?눈확인[^\n]{0,30}(아직|미확인|안 ?됨|필요|대기)", _txt))
-        if not _폰증거 or _폰미확인:
+        if not _rec["pok"] or _rec["pmis"]:
             _v = "적용완료"
             _폰제외 += 1
     _stages[_v if _v in _stages else "미분류"] += 1
     # 증거 있는 완료 = completed_at 있음 + verify_result 통과 + 본문에 '확인 방법'·'증거 자리' 둘 다 + evidence_missing 없음
-    _ca = re.search(r"^completed_at:\s*\"?([^\"\n]*)", _txt, re.M)
-    _ca_v = _ca.group(1).strip() if _ca else ""
-    _vr = re.search(r"^verify_result:\s*\"?([^\"\n]*)", _txt, re.M)
-    _vr_ok = bool(_vr and _EV_OK.search(_vr.group(1)))
-    _miss = bool(re.search(r"^evidence_missing:\s*\"?\s*(true|yes|예)", _txt, re.M | re.I))
-    _evidenced = bool(_ca_v) and _vr_ok and ("확인 방법" in _txt) and ("증거 자리" in _txt) and not _miss
+    _ca_v = _rec["ca"]
+    _vr_ok = _rec["vrok"]
+    _miss = _rec["miss"]
+    _evidenced = bool(_ca_v) and _vr_ok and _rec["how"] and _rec["evi"] and not _miss
     if _evidenced:
         _ev_n += 1
     else:
@@ -328,15 +376,37 @@ try:
     _done_today_files = 0
     for _f in done_files:
         try:
-            _ftxt = _f.read_text(encoding="utf-8", errors="ignore")
-            _mca = re.search(r"^completed_at:\s*\"?([^\"\n]*)", _ftxt, re.M)
-            _dcav = _mca.group(1).strip() if _mca else ""
+            _rec2 = None
+            _sig2 = None
+            if _HCS_MEMO is not None:
+                try:
+                    _stt2 = _hcs_os.stat(str(_f))
+                    _sig2 = [int(_stt2.st_mtime_ns), int(_stt2.st_size)]
+                    _rec2 = _HCS_MEMO.get("hcs_done|" + str(_f), _sig2)
+                    if _rec2 is _HCS_MISS:
+                        _rec2 = None
+                except Exception:
+                    _rec2 = None
+            if _rec2 is None:
+                _ftxt = _f.read_text(encoding="utf-8", errors="ignore")
+                _rec2 = _hcs_done_rec(_ftxt)
+                if _HCS_MEMO is not None and _sig2 is not None:
+                    try:
+                        _HCS_MEMO.put("hcs_done|" + str(_f), _sig2, _rec2)
+                    except Exception:
+                        pass
+            _dcav = _rec2["ca"]
             if _dcav:
                 _dfile_day = _dt.datetime.fromisoformat(_dcav).date().isoformat()
             else:
                 _dfile_day = _d3.date.fromtimestamp(_f.stat().st_mtime).isoformat()
             if _dfile_day == _today:
                 _done_today_files += 1
+        except Exception:
+            pass
+    if _HCS_MEMO is not None:
+        try:
+            _HCS_MEMO.save()
         except Exception:
             pass
     def _failed_units(args):

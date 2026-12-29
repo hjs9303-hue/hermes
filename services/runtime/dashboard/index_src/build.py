@@ -87,10 +87,10 @@ _orig_index_assemble = app_builder._index_assemble
 # ui_kit_5 공용 부품(ui_kit_5.css|js · design_combo.css · combo_home.js)을 끼운다.
 # 롤백: DESIGN_COMBO_V1=0 → 주입 생략(예전 그대로). 런타임 ?combo=0 → 상단 조립만 숨김.
 _COMBO_HEAD = (
-    '<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=261227g">\n'
-    '<link rel="stylesheet" href="/static/shared/ui_kit_5/design_combo.css?v=261227g">\n'
-    '<script src="/static/shared/ui_kit_5/ui_kit_5.js?v=261227g" defer></script>\n'
-    '<script src="/static/shared/ui_kit_5/combo_home.js?v=261227g" defer></script>\n'
+    '<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=ff86aa62">\n'
+    '<link rel="stylesheet" href="/static/shared/ui_kit_5/design_combo.css?v=f145d149">\n'
+    '<script src="/static/shared/ui_kit_5/ui_kit_5.js?v=36899610" defer></script>\n'
+    '<script src="/static/shared/ui_kit_5/combo_home.js?v=deb9d1e1" defer></script>\n'
 )
 _COMBO_HOME_HTML = (
     '<!-- 261227-372 D01·D10 홈 상단 요약: 큰 숫자 3개 · 긴급 1건 · 최근 성공 시각 (ui_kit_5 조립 · 롤백 DESIGN_COMBO_V1=0) -->\n'

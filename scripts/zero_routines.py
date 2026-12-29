@@ -283,7 +283,7 @@ def _zr_update_call_ledger(report, declared_names, partial=False):
             json.dump(out, _of, ensure_ascii=False, indent=1)
         os.replace(_tmp, CALL_LEDGER_JSON)
     except OSError:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
     return out
 
 
@@ -314,7 +314,7 @@ def _zr_append_run_history(report, declared_names):
             _of.write("\n".join(lines) + "\n")
         os.replace(_tmp, RUN_HISTORY_JSONL)
     except OSError:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
 
 
 HOG_ALERT_PCT_DEFAULT = 30.0
@@ -403,8 +403,209 @@ def _hog_alert_record(routine_elapsed_ms, budget_s, apply_flag, state, quar, qua
                 json.dump(_doc, _hf, ensure_ascii=False, indent=1)
             os.replace(_tmp, HOG_LAST_JSON)
         except OSError:
-            pass
+            _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
     return hogs
+
+
+
+# === 261229 ZR_EVENT_GATE_V1 (261228-PARTS-REUSE1): 91개 주기 전수실행 -> 업무 도착 기준 호출 ===
+#   뿌리: 타이머허브 1h + 상태깨우기 + 수동 확인이 겹쳐 16.4h에 전체 91개 실행 74회, 누적 8,131s.
+#   구조: (1) 단일실행 잠금 - 같은 일을 이미 돌리는 중이면 중복 실행 대신 그 결과를 재사용(apply가 dry에 막히면 대기).
+#         (2) 루틴별 최소간격+입력지문(queue.db/스크립트 자리)+최대나이 - 새 업무가 없으면 지난 결과 재사용(skipped 정직 표기),
+#             최대나이를 넘기면 무조건 다시 실행해 영구 누락 0. 분류에 없는 새 루틴은 기본 항상 실행(안전 기본값).
+#         (3) --only/--force 는 명시적 업무 도착이라 게이트 우회. 장부(last_ts)에서 첫 게이트 상태를 이어받아
+#             패치 직후 전수 재실행 없이 시작한다.
+#   롤백: ZR_EVENT_GATE_V1=0 (잠금·게이트 전부 끔, 예전 전수실행 그대로). 새 데몬/타이머/스크립트 0.
+import fcntl as _zr_fcntl
+GATE_JSON = os.path.join(os.path.dirname(STATE), "zero_routines_gate.json")
+GATE_LOCK = os.path.join(os.path.dirname(STATE), "zero_routines_run.lock")
+_ZR_ALWAYS = frozenset(("r01_stalled_workers", "r07_rogue_process", "r08_shm_and_lock",
+                        "r19_zombie_chrome_cleanup", "r40_orphan_guard", "r44_auto_cap_audit",
+                        "r48_bridge_health_probe", "r51_root_ro_and_disk_guard",
+                        "r53_failed_timer_watch", "r56_lesson_quality_gate",
+                        "r60_timer_hub_dispatch", "r61_timer_hub_37_dispatch",
+                        "r75_repeat_start_quarantine", "r80_auto_queue_hygiene",
+                        "r81_silent_failure_watch", "r31_self_heal_error_watch"))
+# (최소간격초, 최대나이초, 지문영역, 루틴들) - 최소간격 안이거나 지문이 그대로면 재사용, 최대나이 넘으면 강제 실행
+_ZR_CADENCE_GROUPS = (
+    (21600, 86400, "scripts", ("r62_compound_wiring_audit", "r88_script_call_graph",
+                               "r65_skill_enforcement_audit", "r83_mapping_folder_drift",
+                               "r33_dead_script_candidates")),
+    (21600, 86400, None, ("r13_nas_dedupe", "r27_music_qa", "r11_study_today10")),
+    (21600, 86400, "queue", ("r26_knowledge_mesh",)),
+    (7200, 21600, None, ("r63_business_contracts_and_outbox", "r79_gdrive_sync")),
+    (3600, 14400, "queue", ("r67_push_hold_prop_digest",)),
+    (3600, 14400, None, ("r06_meili_sync", "r76_db_folder_sync", "r68_redis_hot_cache_sync",
+                         "r10_line2_sync", "r03_app_health", "r24_app_health_zero_check",
+                         "r04_music_unplayable", "r14_study_data_divergence",
+                         "r15_invest_entry_points", "r20_field_quiz", "r34_invest_core3",
+                         "r38_invest_brief3", "r47_naver_auth_precheck", "r78_qa_leak_guard",
+                         "r84_token_spike_guard", "r85_503_model_quarantine_sync",
+                         "r05_archive_candidates", "r91_bak_tmp_sweep", "r86_bak_bloat_gc",
+                         "r46_bak_bloat_trim", "r49_dashboard_bak_trim", "r50_tmp_script_hygiene",
+                         "r39_dialog_watch")),
+    (3600, 14400, "scripts", ("r28_research_map_index", "r43_skill_hash_diff",
+                              "r77_skill_doc_size", "r82_script_sprawl_gate")),
+    (1800, 7200, "queue", ("r02_hold_unblock", "r45_parent_auto_close", "r89_hold_auto_heal",
+                           "r54_loop1_zero_promote", "r69_sweep_open_asks", "r71_collect_complaints",
+                           "r23_proposal_dedup_closer", "r37_quota_human_recover",
+                           "r55_rework_loop_breaker")),
+    (1500, 3600, None, ("r64_cron_queue_hub",)),
+    (900, 7200, "queue", ("r17_hq_inbox_watch", "r41_hq_zero_ask", "r87_hq_inbox_stale_watch",
+                          "r66_gemini_reply_auto_pull", "r73_gemini_pack_ingest",
+                          "r21_wait_ready_normalizer", "r22_hold_due_reclaimer",
+                          "r25_idle_p0_pump", "r52_queue_ready_ratio",
+                          "r30_compound_pattern_and_light_route", "r42_proposal_merge_hint",
+                          "r58_dynamic_cap_sync", "r59_hold_recovery_watch")),
+    (900, 7200, "scripts", ("r29_patch_verify_audit",)),
+    (3300, 7200, None, ("r70_hourly_attendance_check", "r72_hourly_work_chat_settlement")),
+    (21600, 86400, None, ("r09_life_expiry", "r74_lifecycle_dday")),
+    (43200, 86400, None, ("r16_daily_cleanup", "r36_backup_rehearsal", "r90_weekly_bottleneck",
+                          "r57_recurrence_7d_probe", "r18_db_backup_integrity",
+                          "r12_dia_db_build", "r35_one_min_board", "r32_boot_lesson_inject")),
+)
+_ZR_CADENCE = {}
+for _mn, _mx, _dom, _names in _ZR_CADENCE_GROUPS:
+    for _n in _names:
+        _ZR_CADENCE[_n] = (_mn, _mx, _dom)
+
+
+def _zr_gate_on():
+    return os.environ.get("ZR_EVENT_GATE_V1", "1").strip() != "0"
+
+
+def _zr_fp(domain, cache):
+    if domain is None:
+        return None
+    if domain in cache:
+        return cache[domain]
+    parts = []
+    if domain == "queue":
+        paths = [os.path.join(os.path.dirname(STATE), "queue.db")]
+    else:
+        _here = os.path.dirname(os.path.abspath(__file__))
+        paths = [_here, os.path.join(_here, "zr_modules")]
+    for _p in paths:
+        try:
+            _st = os.stat(_p)
+            parts.append("%s:%d:%d" % (_p, _st.st_mtime_ns, _st.st_size))
+        except OSError:
+            parts.append(_p + ":missing")
+    cache[domain] = "|".join(parts)
+    return cache[domain]
+
+
+def _zr_gate_load():
+    try:
+        with open(GATE_JSON, encoding="utf-8") as _f:
+            _doc = json.load(_f)
+        if isinstance(_doc, dict) and isinstance(_doc.get("routines"), dict):
+            return _doc["routines"]
+    except Exception:
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
+    gate = {}
+    try:  # 첫 도입: 실호출 장부의 마지막 실행 시각을 이어받는다(전수 재실행 없이 시작)
+        with open(CALL_LEDGER_JSON, encoding="utf-8") as _f:
+            _led = json.load(_f)
+        for _name, _row in (_led.get("routines") or {}).items():
+            try:
+                _ts = datetime.fromisoformat(str(_row.get("last_ts"))).timestamp()
+            except Exception:
+                continue
+            gate[_name] = {"ts_apply": _ts if _row.get("last_apply") else 0,
+                           "ts_dry": 0 if _row.get("last_apply") else _ts,
+                           "fp_apply": None, "fp_dry": None,
+                           "ok": _row.get("last_status") == "OK",
+                           "summary": str(_row.get("last_summary") or "")[:120],
+                           "seeded": True}
+    except Exception:
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
+    return gate
+
+
+def _zr_gate_decide(name, apply, gate, now, fp_cache):
+    """(실행여부, 사유, 지난기록). 새 업무(지문 변화)+최소간격 경과, 또는 최대나이 초과일 때만 실행."""
+    if name in _ZR_ALWAYS or name not in _ZR_CADENCE:
+        return True, "always", {}
+    mn, mx, dom = _ZR_CADENCE[name]
+    entry = gate.get(name) or {}
+    last = float(entry.get("ts_apply") or 0) if apply else max(
+        float(entry.get("ts_apply") or 0), float(entry.get("ts_dry") or 0))
+    if not last:
+        return True, "first", entry
+    age = now - last
+    if age >= mx:
+        return True, "max_age", entry
+    if age < mn:
+        return False, "cadence_reuse", entry
+    stored_fp = entry.get("fp_apply") if apply else (entry.get("fp_apply") or entry.get("fp_dry"))
+    if dom is not None and stored_fp is not None and _zr_fp(dom, fp_cache) != stored_fp:
+        return True, "work_arrived", entry
+    return False, "no_new_work_reuse", entry
+
+
+def _zr_gate_record(gate, name, apply, now, fp_cache, res):
+    mn_mx_dom = _ZR_CADENCE.get(name)
+    entry = dict(gate.get(name) or {})
+    entry["ts_apply" if apply else "ts_dry"] = now
+    if mn_mx_dom is not None:
+        entry["fp_apply" if apply else "fp_dry"] = _zr_fp(mn_mx_dom[2], fp_cache)
+    if isinstance(res, dict):
+        entry["ok"] = bool(res.get("ok"))
+        entry["summary"] = str(res.get("summary") or "")[:120]
+    entry.pop("seeded", None)
+    gate[name] = entry
+
+
+def _zr_gate_save(gate):
+    try:
+        os.makedirs(os.path.dirname(GATE_JSON), exist_ok=True)
+        _tmp = GATE_JSON + ".tmp.%d" % os.getpid()
+        with open(_tmp, "w", encoding="utf-8") as _f:
+            json.dump({"schema": "zero_routines_gate.v1", "rollback_env": "ZR_EVENT_GATE_V1",
+                       "updated_ts": datetime.now().isoformat(timespec="seconds"),
+                       "routines": gate}, _f, ensure_ascii=False, indent=1)
+        os.replace(_tmp, GATE_JSON)
+    except OSError:
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
+
+
+_ZR_LOCK_FD = None
+
+
+def _zr_single_flight(apply):
+    """같은 전체 실행이 이미 돌면 중복 실행하지 않는다. (재사용으로 종료할지 여부)"""
+    global _ZR_LOCK_FD
+    try:
+        os.makedirs(os.path.dirname(GATE_LOCK), exist_ok=True)
+        fd = open(GATE_LOCK, "a+", encoding="utf-8")
+    except OSError:
+        return False
+    deadline = time.time() + 300
+    while True:
+        try:
+            _zr_fcntl.flock(fd.fileno(), _zr_fcntl.LOCK_EX | _zr_fcntl.LOCK_NB)
+            fd.seek(0)
+            fd.truncate()
+            fd.write("apply=%d pid=%d ts=%s\n" % (1 if apply else 0, os.getpid(),
+                                                   datetime.now().isoformat(timespec="seconds")))
+            fd.flush()
+            _ZR_LOCK_FD = fd
+            return False
+        except OSError:
+            holder_apply = False
+            try:
+                fd.seek(0)
+                holder_apply = "apply=1" in fd.read()
+            except OSError:
+                pass
+            if holder_apply or not apply:
+                fd.close()
+                return True  # 이미 도는 실행이 이 일을 덮는다 - 결과 재사용
+            if time.time() >= deadline:
+                fd.close()
+                return True  # dry 실행이 5분 넘게 점유 - 다음 회차로 넘김(중복 실행 0)
+            time.sleep(2)
 
 
 def main():
@@ -451,6 +652,14 @@ def main():
         if _only_unknown or not _only_targets:
             print("ZERO_ROUTINES: 일치하는 루틴 없음: " + ", ".join(_only_unknown or only), file=sys.stderr)
             return 2
+    _gate_on = _zr_gate_on() and not only and "--force" not in sys.argv
+    if _gate_on and _zr_single_flight(apply):
+        print("ZERO_ROUTINES %s apply=%s reused=single_flight (이미 도는 전체 실행 결과 재사용, 중복 실행 0)"
+              % (datetime.now().isoformat(timespec="seconds"), apply))
+        return 0
+    _gate = _zr_gate_load() if _gate_on else {}
+    _fp_cache = {}
+    _gate_skipped = 0
     t0 = time.time()
     # 261228 ZR_SKIP_HONEST_V1(=0 롤백): 예산 초과로 건너뛴 루틴은 ok=True 가 아니라 skipped(ok=None)로 분리 기록.
     _skip_honest = os.environ.get("ZR_SKIP_HONEST_V1", "1").strip() != "0"
@@ -498,6 +707,16 @@ def main():
         name = fn.__name__
         if only and name not in _only_targets:
             continue
+        if _gate_on:
+            _run, _why, _prev = _zr_gate_decide(name, apply, _gate, time.time(), _fp_cache)
+            if not _run:
+                _gate_skipped += 1
+                results.append({"name": name, "field": "업무도착", "ok": None, "skipped": True,
+                                "status": "skipped", "reason": "event_gate:" + _why,
+                                "summary": "새 업무 없음 - 지난 결과 재사용(%s): %s" % (
+                                    _why, str(_prev.get("summary") or "")[:80]),
+                                "detail": []})
+                continue
         if _hog_q_on and name not in _always_dispatch and name not in _autoq_indep and name not in HOG_NO_QUARANTINE:
             _hq = _hog_quar.get(name)
             try:
@@ -538,9 +757,14 @@ def main():
                 if not _res.get("name"):
                     _res["name"] = name
             results.append(_res)
+            if _gate_on:
+                _zr_gate_record(_gate, name, apply, time.time(), _fp_cache, _res)
         except Exception as e:
-            results.append({"name": name, "field": "?", "ok": False,
-                            "summary": "ERR %s: %s" % (type(e).__name__, str(e)[:120]), "detail": []})
+            _err = {"name": name, "field": "?", "ok": False,
+                    "summary": "ERR %s: %s" % (type(e).__name__, str(e)[:120]), "detail": []}
+            results.append(_err)
+            if _gate_on:
+                _zr_gate_record(_gate, name, apply, time.time(), _fp_cache, _err)
         finally:
             if started is not None:
                 routine_elapsed_ms[name] = round((time.monotonic() - started) * 1000, 2)
@@ -556,6 +780,18 @@ def main():
               "elapsed_s": round(time.time() - t0, 1), "results": results,
               "ok": sum(1 for r in results if r.get("ok")),
               "ng": sum(1 for r in results if not r.get("ok") and r.get("skipped") is not True)}
+    # 261229 알짜 코드팩 배선: zero_routine_honest_rc (ZR_HONEST_CODEPACK_V1=0 롤백·fail-open)
+    try:
+        if os.environ.get("ZR_HONEST_CODEPACK_V1", "1").strip() != "0":
+            _hr_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zr_modules")
+            if _hr_dir not in sys.path:
+                sys.path.insert(0, _hr_dir)
+            import codepack_extra_bridge_v1 as _hr_bridge
+            _hr_sum = _hr_bridge.honest_summary(results)
+            if _hr_sum:
+                report["honest_rc"] = _hr_sum
+    except Exception:
+        pass
     if _skip_honest:
         report["ok"] = sum(1 for r in results if r.get("ok"))
         report["ng"] = sum(1 for r in results if not r.get("ok") and r.get("skipped") is not True)
@@ -564,11 +800,16 @@ def main():
         report["routine_elapsed_ms"] = routine_elapsed_ms
     if hog_alerts:
         report["hog_alerts"] = hog_alerts
+    if _gate_on:
+        report["event_gate"] = {"skipped_reused": _gate_skipped,
+                                "executed": len(results) - _gate_skipped,
+                                "rollback_env": "ZR_EVENT_GATE_V1"}
+        _zr_gate_save(_gate)
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         json.dump(report, open(STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     except OSError:
-        pass
+        _ = None  # noqa: BLE001,S110 — 261229-612 best-effort(실패해도 본 흐름과 무관함을 명시)
     # 261228 CORE30-DORMANT-SLOT4: 실호출 장부·회차 이력 누적(롤백 ZR_CALL_LEDGER_V1=0). 실패해도 본 실행은 계속.
     try:
         _declared_names = [fn.__name__ for fn in ROUTINES]

@@ -247,10 +247,10 @@ def validate_harvest_items(rows):
     return valid
 
 
-# 261228 mealkit4 — review6 idea_source23 후보 선별 훅(관찰 전용 · 기본 OFF: IDEA_TRIAGE_HOOK_V1=1 · 롤백 IDEA_TRIAGE_HOOK_V1=0)
+# 261228 mealkit4 — review6 idea_source23 후보 선별 훅(관찰 전용 · 261229 기본 ON · 롤백 IDEA_TRIAGE_HOOK_V1=0)
 def _idea_triage_observe(url, raw, category, agg):
     """이미 수집한 원문(raw)만 idea_triage로 선별해 agg['triage']에 상태·후보 수만 남긴다(수집·저장 변경 0)."""
-    if os.environ.get("IDEA_TRIAGE_HOOK_V1", "0") != "1" or not isinstance(raw, (bytes, bytearray)):
+    if os.environ.get("IDEA_TRIAGE_HOOK_V1", "1") != "1" or not isinstance(raw, (bytes, bytearray)):
         return
     try:
         import importlib.util
@@ -767,7 +767,7 @@ def main():
                 if hashlib.sha256(i["url"].encode()).hexdigest() not in seen]
         agg = summary.setdefault(category, {"ok": True, "count": 0, "new": 0, "channels": 0, "first": ""})
         agg["count"] += len(items); agg["new"] += len(new); agg["channels"] += 1
-        _idea_triage_observe(url, raw, category, agg)   # 261228 mealkit4 — IDEA_TRIAGE_HOOK_V1=0 기본 OFF
+        _idea_triage_observe(url, raw, category, agg)   # 261228 mealkit4 — 261229 기본 ON · 롤백 IDEA_TRIAGE_HOOK_V1=0
         if not agg["first"] and items:
             agg["first"] = items[0]["title"][:80]
         for i in new:

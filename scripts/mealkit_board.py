@@ -38,6 +38,10 @@ from pathlib import Path
 KST = dt.timezone(dt.timedelta(hours=9))
 FLAG_ENV = "MEALKIT_BOARD_V1"
 FOLD_FLAG_ENV = "MEALKIT_FOLD_REF_V1"   # 1=참고·검토함 자동 접힘(기본) · 0=예전 3번 한 칸(1초 롤백)
+# 261229 완료 결과 기록 항목 교체: '부품 개수' 대신 '고친 파일·깨진 수·토큰 절감' + 완료 시 요약 1줄 갱신.
+#   롤백: MEALKIT_DONE_METRICS_V1=0 → 기존 출력 그대로(새 줄·요약 파일 안 씀).
+DONE_METRICS_ENV = "MEALKIT_DONE_METRICS_V1"
+DONE_SUMMARY_ENV = "MEALKIT_DONE_SUMMARY"
 ORDER_MATCH_FLAG_ENV = "ORDER_DELIVERY_MATCH_V1"   # 1=발주↔납품 현황 표시(기본) · 0=예전 출력 그대로(1초 롤백)
 PACK_TXT_PREFIXES = ("CODEPACK_", "REVIEW_ONLY_")
 DEFAULT_CONTENT_DIRS = (
@@ -923,7 +927,7 @@ def render_order_match_lines(order_match):
 
 # ───────────────────────────── 출력 ─────────────────────────────
 
-def render_board(model, dmeta, paths, delta_line=None, fold=True, order_match=None):
+def render_board(model, dmeta, paths, delta_line=None, fold=True, order_match=None, done_metrics=None):
     b = model["buckets"]
     c = model["counts"]
     labels = {}
@@ -955,6 +959,13 @@ def render_board(model, dmeta, paths, delta_line=None, fold=True, order_match=No
                  % (c["total"], c["ready"], c["working"], c["review"], c["done"]))
     if delta_line:
         L.append(delta_line)
+    if done_metrics:
+        # 261229: '부품 개수' 대신 완료 결과 항목 — 고친 파일·깨진 수·토큰 절감 (+ 완료 시 요약 1줄)
+        L.append("**완료 결과(%s): 고친 파일 %d개 · 깨진 수 %d개 · 토큰 절감 약 %s개**"
+                 % (done_metrics.get("date") or now[:10],
+                    int(done_metrics.get("fixed_files") or 0),
+                    int(done_metrics.get("broken") or 0),
+                    f"{int(done_metrics.get('token_saved') or 0):,}"))
     if c.get("kept"):
         L.append("")
         L.append("_보관_오류·구판에 따로 모아 둔 것 %d건은 밀키트 개수에서 빼요 (잘못된 사본·옛 구판)._"
@@ -1075,6 +1086,79 @@ def render_board(model, dmeta, paths, delta_line=None, fold=True, order_match=No
 
 # ───────────────────────────── 쓰기 ─────────────────────────────
 
+def done_metrics_enabled():
+    return os.environ.get(DONE_METRICS_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def done_summary_path(state_dir=None):
+    if os.environ.get(DONE_SUMMARY_ENV):
+        return Path(os.environ[DONE_SUMMARY_ENV])
+    return Path(state_dir or (Path.home() / ".hermes" / "state")) / "MEALKIT_DONE_SUMMARY.txt"
+
+
+def build_done_metrics(state_dir=None, ledger_path=None):
+    """261229 완료 결과 항목 — 고친 파일·깨진 수·토큰 절감(읽기 전용·0토큰).
+    · 고친 파일: 오늘 work_core_runs 영수증의 files_sha256 파일 중복 제거 개수
+    · 깨진 수 : 오늘 verify.ok=False 영수증 + 원장 REJECTED 행
+    · 토큰 절감: prep_reuse_usage_summary.json 의 절감 추정 합(문자/2.5 근사)"""
+    st = Path(state_dir or (Path.home() / ".hermes" / "state"))
+    today = now_kst().strftime("%Y-%m-%d")
+    today_compact = today.replace("-", "")
+    fixed_files = set()
+    broken = 0
+    runs = 0
+    rdir = st / "work_core_runs"
+    if rdir.is_dir():
+        try:
+            for p in rdir.glob("run_%s_*.json" % today_compact):
+                try:
+                    d = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                runs += 1
+                fsh = d.get("files_sha256")
+                if isinstance(fsh, dict):
+                    fixed_files.update(str(k) for k in fsh.keys())
+                v = d.get("verify") or {}
+                if isinstance(v, dict) and v.get("ok") is False:
+                    broken += 1
+        except Exception:
+            pass
+    try:
+        lp = Path(ledger_path) if ledger_path else (st / "cloud_comm_receipts.tsv")
+        if lp.is_file():
+            for ln in lp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = ln.split("\t")
+                if len(parts) >= 5 and str(parts[0]).startswith(today) and "REJECTED" in str(parts[4]):
+                    broken += 1
+    except Exception:
+        pass
+    token_saved = 0.0
+    try:
+        j = json.loads((st / "prep_reuse_usage_summary.json").read_text(encoding="utf-8"))
+        tk = j.get("tokens") or {}
+        token_saved = float(tk.get("saved_tokens_queue_estimate") or 0) + float(tk.get("saved_tokens_usage_estimate") or 0)
+    except Exception:
+        pass
+    return {"date": today, "fixed_files": len(fixed_files), "broken": broken,
+            "token_saved": int(round(token_saved)), "runs": runs}
+
+
+def write_done_summary(state_dir, metrics, counts=None):
+    """완료 시 요약 1줄 갱신 — state/MEALKIT_DONE_SUMMARY.txt (원자 쓰기)."""
+    try:
+        p = done_summary_path(state_dir)
+        line = ("%s KST 완료 결과: 고친 파일 %d개 · 깨진 수 %d개 · 토큰 절감 약 %s개"
+                % (now_kst().strftime("%Y-%m-%d %H:%M"), int(metrics.get("fixed_files") or 0),
+                   int(metrics.get("broken") or 0), f"{int(metrics.get('token_saved') or 0):,}"))
+        if counts:
+            line += " (전체 %d · 완료 %d)" % (counts.get("total", 0), counts.get("done", 0))
+        atomic_write(p, line + "\n")
+        return p
+    except Exception:
+        return None
+
+
 def atomic_write(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1142,9 +1226,14 @@ def run_once(offline=False, quiet=False):
             if prev_keys is not None and (not fold_on or "ref" in prev_keys):
                 delta_line = format_delta_line(prev_keys, curr_keys, mkd, labels=labels)
         order_match = scan_order_delivery() if order_match_enabled() else None
+        done_metrics = None
+        if done_metrics_enabled():
+            done_metrics = build_done_metrics(paths["out"].parent, paths["ledger"])
         text = render_board(model, dmeta, paths, delta_line=delta_line, fold=fold_on,
-                            order_match=order_match)
+                            order_match=order_match, done_metrics=done_metrics)
         atomic_write(paths["out"], text)
+        if done_metrics is not None:
+            write_done_summary(paths["out"].parent, done_metrics, model["counts"])
         if delta_on:
             write_delta_snapshot(paths["delta_last"], model, curr_keys)
         c = model["counts"]

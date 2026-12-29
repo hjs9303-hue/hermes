@@ -1,0 +1,1588 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""map_auto_sync.py — 조사지도 자동 자산 색인기 (0원 · 멱등 · 표준 라이브러리만)
+
+해결하는 구멍
+  조사지도_INDEX.md 는 공유/조사지도·조사기록·증거 폴더의 .md 만 훑느라
+  오늘 만든 새 모듈 폴더·디자인 프리셋·드라이브 시안·READY_DIFF 가 전부 0건이었다.
+
+무엇을 하나
+  1) 자동 탐지 4곳
+     a) ~/.hermes/scripts/ 하위 새 모듈 폴더 (이름에 '_' 가 있고 *.py 보유 — 전체 자동)
+     b) 대시보드 shared/ 디자인 프리셋·미리보기 HTML·핵심 CSS/JS (design-presets-*, apple-*,
+        presets-10-gallery*, liquid-glass-*, *preview*.html, design_* 폴더)
+     c) 총괄_함(~/.hermes/projects/총괄_함·NAS 공유/총괄_함) · cloud_comm_receipts.tsv ·
+        드라이브 시안 캐시(state/mealkit_board_drive_cache.json) · codepack_modules/
+     d) READY_DIFF_*.md (파일명·크기·적용 여부)
+  2) 항목마다 실배선 딱지 자동 판정
+     WIRED            운영 코드/HTML/systemd 에서 실제 참조됨
+     PREPARED_UNWIRED 파일·테스트는 준비됐지만 외부 참조 0
+     SPEC_ONLY        문서·시안·READY_DIFF·드라이브 목록 단계
+  3) ~/.hermes/data/auto_asset_index.json + .tsv 생성 (map_lookup.py 가 1~5ms 검색)
+  4) 조사지도 INDEX 사본 3곳 끝에 <!-- AUTO_ASSET_INDEX_START --> ~ <!-- AUTO_ASSET_INDEX_END -->
+     블록만 멱등 교체. 기존 본문은 건드리지 않는다.
+     정본(NAS 공유/조사지도/INDEX.md) → 사본 1방향 동기화(드리프트 해소)를 함께 보장.
+  5) 롤백: MAP_AUTO_SYNC_V1=0 → 아무것도 쓰지 않고 rc=0
+           python3 map_auto_sync.py --rollback → AUTO 블록만 제거(본문 유지)
+
+사용
+  python3 ~/.hermes/scripts/map_auto_sync.py             # 1회 동기화(기본)
+  python3 ~/.hermes/scripts/map_auto_sync.py --dry-run   # 쓰기 없이 요약만
+  python3 ~/.hermes/scripts/map_auto_sync.py --status    # 저장된 색인 상태(빠름)
+  python3 ~/.hermes/scripts/map_auto_sync.py --find 키워드
+  python3 ~/.hermes/scripts/map_auto_sync.py --rollback
+  python3 ~/.hermes/scripts/map_auto_sync.py --selftest
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+VERSION = "1.0.0"
+SCHEMA = "AUTO_ASSET_INDEX_V1"
+ENV_FLAG = "MAP_AUTO_SYNC_V1"
+TRUST_ENV_FLAG = "MAP_TRUST_CONTRACT_V1"
+TRUST_SCHEMA = "MAP_TRUST_CONTRACT_V1"
+TRUST_STATUSES = ("WIRED", "WIRED_BY_EVIDENCE", "PREPARED_UNWIRED", "SPEC_ONLY")
+SOURCE_GRADE_ORDER = ("DB_RECEIPT", "VERIFIED_MAP", "PAST_REPORT")
+BACKUP_SUFFIX = ".bak_autosync_261229"
+START = "<!-- AUTO_ASSET_INDEX_START -->"
+END = "<!-- AUTO_ASSET_INDEX_END -->"
+MAX_REF_FILE_BYTES = 500_000
+MAX_CORPUS_BYTES = 28_000_000
+
+STATUS_ORDER = ("WIRED", "PREPARED_UNWIRED", "SPEC_ONLY")
+KIND_LABEL = {
+    "module": "모듈",
+    "design_asset": "디자인 자산",
+    "design_html": "디자인 미리보기",
+    "design_pack": "디자인 팩",
+    "drive": "드라이브 시안",
+    "box": "총괄_함",
+    "box_nas": "총괄_함(NAS)",
+    "codepack": "코드팩 모듈",
+    "receipt": "접수 영수증",
+    "ready_diff": "READY_DIFF",
+    # 261229 SLOT2: 운영 실행 파일(통계코어 Top10 고장/충돌 파일이 색인 밖이던 구멍)
+    "app_html": "앱 화면",
+    "core_script": "핵심 스크립트",
+    # 261229 S4: 앱 모듈 JS(*_src/modules·*-v2/modules·shared/modules) — 통계코어 고장 Top10 의 shift_src/modules/*.js 4개가 색인 밖이던 4/20 구멍
+    "core_module": "앱 모듈 JS",
+}
+RUNTIME_KINDS = ("app_html", "core_script", "core_module")  # TSV/JSON 에만 수록, INDEX.md 블록 제외
+
+FLAG_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_V1\b")
+DESIGN_RE = re.compile(r"^(design-presets?[-_]|apple-|presets-10-gallery|liquid-glass|theme-music-liquid-glass)")
+MODULE_EXCLUDE_EXACT = {
+    "tests", "tools", "bin", "packs", "shared", "validation", "task_queue",
+    "ui_smoke_out", "chart_cache", "backup_evidence", "evidence",
+}
+SKIP_WALK = {
+    "archive", "backups", "backup", "tmp", "__pycache__", ".git", "node_modules",
+    ".ruff_cache", ".hypothesis", "venv", ".venv", "work_core_runs", "logs",
+    "audio_cache", "browser", "browser_profiles", "image_cache", "images",
+    "cache", "cache_nvme", "hot_cache", "inbox", "shots", "services",
+    "knowledge", "docs", "evidence", "hermes-agent", "agent-os", "hq",
+}
+
+
+# ────────────────────────────────────────────────────────────── 경로
+def _paths():
+    home = Path(os.environ.get("MAP_AUTO_SYNC_HOME") or "/home/fred9303")
+    hermes = home / ".hermes"
+    nas = Path(os.environ.get("MAP_AUTO_SYNC_NAS") or "/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
+    return {
+        "home": home,
+        "hermes": hermes,
+        "scripts": hermes / "scripts",
+        "shared": hermes / "services/runtime/dashboard/static/shared",
+        "dashboard": hermes / "services/runtime/dashboard",
+        "nas": nas,
+        "canon": nas / "조사지도" / "INDEX.md",
+        "mirror_nas": nas / "제미나이_함" / "02_지식_그물망_조사지도" / "조사지도_INDEX.md",
+        "mirror_local": hermes / "local_rules" / "조사지도" / "조사지도_INDEX_로컬.md",
+        "copy_speed": hermes / "data" / "speed_pack_sources" / "조사지도_INDEX.md",
+        "out_json": hermes / "data" / "auto_asset_index.json",
+        "out_tsv": hermes / "data" / "auto_asset_index.tsv",
+        "out_scan": hermes / "data" / "auto_asset_index.scan",
+        "drive_cache": hermes / "state" / "mealkit_board_drive_cache.json",
+        "receipts": hermes / "state" / "cloud_comm_receipts.tsv",
+        "project_box": hermes / "projects" / "총괄_함",
+        "systemd": home / ".config/systemd/user",
+    }
+
+
+def _flag_on():
+    v = os.environ.get(ENV_FLAG, "1").strip().lower()
+    return v not in ("0", "false", "off", "no")
+
+
+# ══════════════════ 261229 MAP_TRUST_CONTRACT_V1 — 조사지도 신뢰 5단계 계약 ══════════════════
+#  ① 최신성 기록: 항목마다 observed_at·source_sha·scope_count(모집단 크기)
+#  ② 정본 우선: source_grade = DB_RECEIPT(영수증) > VERIFIED_MAP(최신 검증 지도) > PAST_REPORT(과거 보고서)
+#  ③ 분모 검증: scope_count 가 다르면 직접 비교·증감 계산 차단(scope_mismatch, delta=None)
+#  ④ 변경분만 재조사: source_sha 동일 → 기존 observed_at 재사용(REUSED), 확인 불가 → UNKNOWN(0·정상으로 속이지 않음)
+#  ⑤ 실사용 역검증: '미연결'이어도 실제 호출·import·실행 영수증이 있으면 WIRED_BY_EVIDENCE 로 자동 정정
+#  롤백(1초): MAP_TRUST_CONTRACT_V1=0 → 종전과 100% 동일(필드·상태·출력 없음).
+def _trust_on():
+    v = os.environ.get(TRUST_ENV_FLAG, "1").strip().lower()
+    return v not in ("0", "false", "off", "no")
+
+
+def _status_order():
+    return TRUST_STATUSES if _trust_on() else STATUS_ORDER
+
+
+def _trust_now_iso():
+    return _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _item_source_sha(it):
+    """항목 원본 지문(sha256). 원본을 확인할 근거가 없으면 'UNKNOWN'(0·정상으로 속이지 않음)."""
+    kind = str(it.get("kind") or "")
+    name = str(it.get("name") or "")
+    path = str(it.get("path") or "")
+    mtime = str(it.get("mtime") or "")
+    bytes_ = it.get("bytes")
+    files = it.get("files")
+    note = str(it.get("note") or "")
+    if not name:
+        return "UNKNOWN"
+    if kind == "drive":
+        if path or note:
+            return hashlib.sha256("|".join(("drive", name, path, note)).encode("utf-8")).hexdigest()
+        return "UNKNOWN"
+    if kind == "receipt":
+        if not note:
+            return "UNKNOWN"
+        return hashlib.sha256("|".join(("receipt", name, path, note)).encode("utf-8")).hexdigest()
+    if not mtime or (bytes_ is None and files is None and not note):
+        return "UNKNOWN"
+    basis = "|".join((kind, name, path, "" if bytes_ is None else str(bytes_),
+                      "" if files is None else str(files), mtime, note[:120]))
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()
+
+
+def _source_grade(it):
+    """② 정본 우선 등급 — 영수증 > 최신 검증 지도 > 과거 보고서."""
+    k = it.get("kind")
+    if k == "receipt":
+        return "DB_RECEIPT"
+    if k in ("drive", "ready_diff", "box", "box_nas"):
+        return "PAST_REPORT"
+    if it.get("trust_state") == "UNKNOWN":
+        return "UNKNOWN"
+    return "VERIFIED_MAP"
+
+
+def _scope_compare(prev_scope, cur_scope):
+    """③ 분모 검증 — 수집 범위(scope_count)가 다르면 직접 비교·증감 계산을 막는다."""
+    try:
+        ps = int(prev_scope) if prev_scope is not None else None
+    except (TypeError, ValueError):
+        ps = None
+    try:
+        cs = int(cur_scope) if cur_scope is not None else None
+    except (TypeError, ValueError):
+        cs = None
+    if ps is None or cs is None:
+        return {"status": "UNKNOWN", "comparable": False, "reason": "scope_missing",
+                "prev_scope_count": ps, "scope_count": cs}
+    if ps != cs:
+        return {"status": "scope_mismatch", "comparable": False,
+                "reason": "scope_count %s → %s 다름 — 직접 비교·증감 계산 차단" % (ps, cs),
+                "prev_scope_count": ps, "scope_count": cs}
+    return {"status": "OK", "comparable": True, "reason": "",
+            "prev_scope_count": ps, "scope_count": cs}
+
+
+def _py_code_evidence(text):
+    """AST 로 주석·docstring 제외 — import 루트 이름과 경로 문자열(조각 연결)만 뽑는다."""
+    import ast
+    out = {"imports": set(), "paths": []}
+    try:
+        tree = ast.parse(text)
+    except Exception:
+        return out
+    doc_ids = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            body = getattr(node, "body", None) or []
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                    and isinstance(body[0].value.value, str):
+                doc_ids.add(id(body[0].value))
+
+    def _flatten(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            a = _flatten(node.left)
+            b = _flatten(node.right)
+            if a is not None and b is not None:
+                return a + "/" + b
+            return None
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            base = _flatten(node.value)
+            if base is not None:
+                return base + "." + node.attr
+            return None
+        if isinstance(node, ast.Call):
+            fn = node.func
+            name = ""
+            if isinstance(fn, ast.Name):
+                name = fn.id
+            elif isinstance(fn, ast.Attribute):
+                base = _flatten(fn.value)
+                if base is not None:
+                    name = base + "." + fn.attr
+            if name in ("os.path.join", "path.join", "join"):
+                parts = [_flatten(a) for a in node.args]
+                if parts and all(x is not None for x in parts):
+                    return "/".join(parts)
+            if name:
+                return name + "()"
+            return None
+        if isinstance(node, ast.JoinedStr):
+            parts = []
+            for v in node.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts.append(v.value)
+                else:
+                    parts.append("{}")
+            return "".join(parts)
+        return None
+
+    for node in ast.walk(tree):
+        try:
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    out["imports"].add(a.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod:
+                    out["imports"].add(mod.split(".")[0])
+                else:
+                    for a in node.names:
+                        out["imports"].add(a.name.split(".")[0])
+        except Exception:
+            continue
+    seen_paths = set()
+    for node in ast.walk(tree):
+        try:
+            if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)) or isinstance(node, ast.Call):
+                s = _flatten(node)
+                if s and "/" in s and len(s) <= 500 and s not in seen_paths:
+                    seen_paths.add(s)
+                    out["paths"].append(s)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+                v = node.value
+                if 0 < len(v) <= 300 and ("/" in v or v.endswith((".py", ".css", ".js", ".html"))) and v not in seen_paths:
+                    seen_paths.add(v)
+                    out["paths"].append(v)
+        except Exception:
+            continue
+    return out
+
+
+def build_evidence(p, tokens=None):
+    """⑤ 실사용 역검증 근거 — 참조 코퍼스 밖의 실제 호출·import·실행 영수증.
+
+    tokens 를 주면 그 이름이 파일 원문에 있을 때만 AST 를 돌려 가볍게 유지한다.
+    """
+    toks = [str(t) for t in (tokens or []) if t]
+    ev = []
+
+    def _wanted(txt):
+        return (not toks) or any(t in txt for t in toks)
+
+    def _add_py(fp, label):
+        try:
+            st = fp.stat()
+            if st.st_size <= 0 or st.st_size > MAX_REF_FILE_BYTES:
+                return
+            txt = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return
+        if not _wanted(txt):
+            return
+        d = _py_code_evidence(txt)
+        if d["imports"] or d["paths"]:
+            ev.append((label, d))
+
+    def _add_text(label, text):
+        if not text or not _wanted(text):
+            return
+        lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        if lines:
+            ev.append((label, {"imports": set(), "paths": lines}))
+
+    dash = p["dashboard"]
+    rdir = dash / "routes"
+    if rdir.is_dir():
+        try:
+            for e in sorted(rdir.glob("*.py")):
+                if ".bak" not in e.name:
+                    _add_py(e, "route:" + e.name)
+        except OSError:
+            pass
+    zr = p["scripts"] / "zr_modules"
+    if zr.is_dir():
+        try:
+            for e in sorted(zr.glob("*.py")):
+                if ".bak" not in e.name:
+                    _add_py(e, "zr:" + e.name)
+        except OSError:
+            pass
+    try:
+        import subprocess
+        r = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            _add_text("crontab", r.stdout)
+    except Exception:
+        pass
+    try:
+        sr = p["hermes"] / "state" / "scan_registry.json"
+        if sr.is_file() and sr.stat().st_size <= MAX_REF_FILE_BYTES:
+            reg = json.loads(sr.read_text(encoding="utf-8", errors="ignore"))
+            lines = []
+            for sc in (reg.get("scanners") or []) if isinstance(reg, dict) else []:
+                if isinstance(sc, dict) and sc.get("enabled"):
+                    lines.append(" ".join(str(x) for x in (sc.get("cmd") or [])))
+            _add_text("scan_registry:enabled", "\n".join(lines))
+    except Exception:
+        pass
+    try:
+        md = dash / "shared" / "modules" / "design_registry.json"
+        if md.is_file() and md.stat().st_size <= MAX_REF_FILE_BYTES:
+            _add_text("design_registry.json", md.read_text(encoding="utf-8", errors="ignore"))
+        pdir = dash / "shared" / "modules" / "design_packs"
+        if pdir.is_dir():
+            for e in sorted(pdir.glob("*/pack.json")):
+                try:
+                    if e.stat().st_size <= MAX_REF_FILE_BYTES:
+                        _add_text("design_pack:" + e.parent.name, e.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    continue
+    except Exception:
+        pass
+    return ev
+
+
+def _evidence_hits(it, evidence):
+    """항목 종류에 맞는 경로 규칙으로만 맞춘다(다른 폴더 동명 충돌 방지).
+
+    module → import 루트 == 이름 또는 '.../scripts/<이름>'
+    codepack → '.../codepack_modules/<이름>' · design → '.../shared/<이름>'
+    """
+    tok = str(it.get("_token") or "").strip()
+    if not tok or not evidence:
+        return []
+    kind = it.get("kind")
+    if kind == "codepack":
+        needles = ["/codepack_modules/" + tok]
+    elif kind in ("design_pack", "design_asset"):
+        needles = ["/shared/" + tok]
+    else:
+        needles = ["/scripts/" + tok]
+    rxs = [(n, re.compile(re.escape(n) + r"(?![A-Za-z0-9_])")) for n in needles]
+    hits = []
+    for label, d in evidence:
+        ok = False
+        if kind == "module" and tok in (d.get("imports") or ()):
+            ok = True
+        else:
+            for pth in d.get("paths") or ():
+                for n, rx in rxs:
+                    if n in pth and rx.search(pth):
+                        ok = True
+                        break
+                if ok:
+                    break
+        if ok:
+            hits.append(label)
+            if len(hits) >= 5:
+                break
+    return hits
+
+
+def apply_trust_contract(items, p, prev, evidence=None):
+    """①④⑤ — 최신성 필드 기록·변경분만 재사용·실사용 역검증."""
+    now_iso = _trust_now_iso()
+    prev_items = {}
+    if isinstance(prev, dict):
+        for pit in prev.get("items") or []:
+            if isinstance(pit, dict) and pit.get("id"):
+                prev_items[pit["id"]] = pit
+    if evidence is None:
+        toks = sorted({str(it.get("_token")) for it in items
+                       if it.get("status") == "PREPARED_UNWIRED" and it.get("_token")})
+        ev = build_evidence(p, tokens=toks)
+    else:
+        ev = evidence
+    scope = len(items)
+    flipped = []
+    for it in items:
+        ssh = _item_source_sha(it)
+        it["source_sha"] = ssh
+        it["scope_count"] = scope
+        pit = prev_items.get(it["id"])
+        if ssh == "UNKNOWN":
+            it["observed_at"] = "UNKNOWN"
+            it["trust_state"] = "UNKNOWN"
+        elif pit and pit.get("source_sha") == ssh and pit.get("observed_at") and pit.get("observed_at") != "UNKNOWN":
+            it["observed_at"] = pit["observed_at"]
+            it["trust_state"] = "REUSED"
+        else:
+            it["observed_at"] = now_iso
+            it["trust_state"] = "FRESH"
+        if it.get("status") == "PREPARED_UNWIRED":
+            hits = _evidence_hits(it, ev)
+            if hits:
+                it["status"] = "WIRED_BY_EVIDENCE"
+                it["evidence"] = hits
+                flipped.append({"id": it["id"], "name": it.get("name"), "evidence": hits})
+        it["source_grade"] = _source_grade(it)
+    return {"scope_count": scope, "observed_at": now_iso, "flipped": flipped}
+
+
+def _build_trust_contract(items, prev, trust, counts, order):
+    prev_scope = None
+    prev_updated = None
+    if isinstance(prev, dict):
+        prev_updated = prev.get("updated_at")
+        prev_scope = prev.get("scope_count")
+        if prev_scope is None and isinstance(prev.get("trust_contract"), dict):
+            prev_scope = prev["trust_contract"].get("scope_count")
+    if prev is not None:
+        cmp_ = _scope_compare(prev_scope, counts["total"])
+    else:
+        cmp_ = {"status": "UNKNOWN", "comparable": False, "reason": "no_previous_index",
+                "prev_scope_count": None, "scope_count": counts["total"]}
+    delta = None
+    if cmp_.get("comparable") and isinstance(prev, dict):
+        pc = prev.get("counts") or {}
+        delta = {}
+        for k in order:
+            try:
+                pv = int(pc.get(k) or 0)
+            except (TypeError, ValueError):
+                pv = 0
+            delta[k] = int(counts.get(k) or 0) - pv
+        try:
+            ptotal = int(pc.get("total")) if pc.get("total") is not None else int(counts["total"])
+        except (TypeError, ValueError):
+            ptotal = int(counts["total"])
+        delta["total"] = int(counts["total"]) - ptotal
+    by_trust = {}
+    by_grade = {}
+    obs = []
+    for it in items:
+        ts = it.get("trust_state", "UNKNOWN")
+        by_trust[ts] = by_trust.get(ts, 0) + 1
+        sg = it.get("source_grade", "UNKNOWN")
+        by_grade[sg] = by_grade.get(sg, 0) + 1
+        oa = it.get("observed_at")
+        if oa and oa != "UNKNOWN":
+            obs.append(str(oa))
+    scan_observed = max(obs) if obs else "UNKNOWN"
+    flipped = (trust or {}).get("flipped") or []
+    return {
+        "schema": TRUST_SCHEMA,
+        "flag": TRUST_ENV_FLAG,
+        "observed_at": scan_observed,
+        "scope_count": counts["total"],
+        "previous_observed_at": prev_updated,
+        "previous_scope_count": prev_scope,
+        "compare": cmp_,
+        "comparable": bool(cmp_.get("comparable")),
+        "delta": delta,
+        "delta_blocked": None if cmp_.get("comparable") else cmp_.get("status"),
+        "source_grade_order": list(SOURCE_GRADE_ORDER),
+        "counts_by_trust": dict(sorted(by_trust.items())),
+        "counts_by_source_grade": dict(sorted(by_grade.items())),
+        "reverse_verified": {"count": len(flipped), "items": flipped[:50]},
+    }
+
+
+def _speed_copy_legacy_on():
+    """261229 COMBO-B: speed_pack_sources 사본 갱신(copy_speed)은 은퇴 — 기본 꺼짐(SPEED_COPY_LEGACY_V1=0).
+    켜기: SPEED_COPY_LEGACY_V1=1 (1초 롤백/복귀)."""
+    return os.environ.get("SPEED_COPY_LEGACY_V1", "0").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _rel(path, home):
+    try:
+        return str(Path(path).relative_to(home))
+    except Exception:
+        return str(path)
+
+
+def _fmt_mtime(ts):
+    try:
+        return _dt.datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return ""
+
+
+def _dir_stats(path: Path):
+    files = py = test = 0
+    total = 0
+    latest = 0.0
+    for dp, ds, fs in os.walk(path):
+        ds[:] = [d for d in ds if d not in ("__pycache__", ".git", ".pytest_cache")]
+        for f in fs:
+            fp = os.path.join(dp, f)
+            try:
+                st = os.stat(fp)
+            except OSError:
+                continue
+            files += 1
+            total += st.st_size
+            if st.st_mtime > latest:
+                latest = st.st_mtime
+            if f.endswith(".py"):
+                py += 1
+                low = f.lower()
+                if low.startswith("test_") or low.endswith("_test.py") or "/tests/" in fp.replace(os.sep, "/"):
+                    test += 1
+    return {"files": files, "py": py, "test": test, "bytes": total, "mtime": latest}
+
+
+def _mk_item(kind, name, token=None, path="", bytes_=None, files=None, mtime=None, note="", flags=None, py=0):
+    return {
+        "id": "%s:%s" % (kind, name),
+        "kind": kind,
+        "name": name,
+        "path": path,
+        "status": "SPEC_ONLY",
+        "bytes": bytes_ if bytes_ is not None else None,
+        "files": files if files is not None else None,
+        "refs": None,
+        "ref_files": [],
+        "mtime": _fmt_mtime(mtime) if mtime else "",
+        "note": note,
+        "_token": token,
+        "_flags": flags or [],
+        "_py": py,
+    }
+
+
+# ────────────────────────────────────────────────────────────── 수집
+def _is_module_dir(name):
+    if name.startswith(("_", ".")):
+        return False
+    if name.startswith(("archive", "backup", "review_c")):
+        return False
+    if name in MODULE_EXCLUDE_EXACT:
+        return False
+    return "_" in name
+
+
+def collect_modules(p):
+    out = []
+    sd = p["scripts"]
+    if not sd.is_dir():
+        return out
+    for e in sorted(sd.iterdir()):
+        try:
+            if not e.is_dir():
+                continue
+        except OSError:
+            continue
+        if not _is_module_dir(e.name):
+            continue
+        st = _dir_stats(e)
+        if st["py"] <= 0:
+            continue
+        note = "py %d개" % st["py"] + (" · 테스트 %d개" % st["test"] if st["test"] else "")
+        out.append(_mk_item("module", e.name + "/", token=e.name, path=_rel(e, p["home"]),
+                            bytes_=st["bytes"], files=st["files"], mtime=st["mtime"], note=note, py=st["py"]))
+    return out
+
+
+def collect_design(p):
+    out = []
+    sh = p["shared"]
+    if not sh.is_dir():
+        return out
+    for e in sorted(sh.iterdir()):
+        try:
+            n = e.name
+            isd = e.is_dir()
+        except OSError:
+            continue
+        if isd:
+            if n.startswith("design_"):
+                st = _dir_stats(e)
+                out.append(_mk_item("design_pack", n + "/", token=n, path=_rel(e, p["home"]),
+                                    bytes_=st["bytes"], files=st["files"], mtime=st["mtime"],
+                                    note="파일 %d개" % st["files"], py=st["py"]))
+            continue
+        try:
+            if not e.is_file():
+                continue
+        except OSError:
+            continue
+        n = e.name
+        if not (DESIGN_RE.match(n) or ("preview" in n.lower() and n.endswith((".html", ".css", ".js")))):
+            continue
+        try:
+            st = e.stat()
+        except OSError:
+            continue
+        kind = "design_html" if n.endswith((".html", ".htm")) else "design_asset"
+        out.append(_mk_item(kind, n, token=n, path=_rel(e, p["home"]),
+                            bytes_=st.st_size, files=1, mtime=st.st_mtime, note=""))
+    return out
+
+
+def collect_drive(p):
+    out = []
+    fp = p["drive_cache"]
+    if not fp.is_file():
+        return out
+    try:
+        d = json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return out
+    entries = []
+
+    def _add(v):
+        if isinstance(v, list):
+            for e in v:
+                if isinstance(e, dict):
+                    nm = str(e.get("Name") or e.get("name") or e.get("Path") or "").strip()
+                    mt = str(e.get("ModTime") or e.get("modifiedTime") or "")[:10]
+                    entries.append((nm, mt))
+                elif isinstance(e, str):
+                    entries.append((e.strip(), ""))
+        elif isinstance(v, dict):
+            for vv in v.values():
+                if isinstance(vv, list):
+                    _add(vv)
+
+    if isinstance(d, dict):
+        for k in ("root", "archive", "kept"):
+            if k in d:
+                _add(d.get(k))
+    seen = set()
+    for nm, mt in entries:
+        if not nm or nm in seen:
+            continue
+        seen.add(nm)
+        out.append(_mk_item("drive", nm, path="gdrive", note=("드라이브 " + mt) if mt else "드라이브"))
+    return out
+
+
+def collect_receipts(p):
+    out = []
+    fp = p["receipts"]
+    if not fp.is_file():
+        return out
+    try:
+        lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return out
+    seen = {}
+    for ln in lines:
+        if not ln.strip():
+            continue
+        cols = ln.split("\t")
+        nm = (cols[1] if len(cols) > 1 else cols[0]).strip()
+        state = (cols[5] if len(cols) > 5 else "").strip()
+        date = (cols[0] or "")[:10]
+        if nm and nm not in seen:
+            seen[nm] = (date, state)
+    for nm in sorted(seen):
+        date, state = seen[nm]
+        out.append(_mk_item("receipt", nm, path="state/cloud_comm_receipts.tsv",
+                            note=("영수증 %s " % date + state).strip()))
+    return out
+
+
+def collect_boxes(p):
+    out = []
+    pairs = [("box", p["project_box"]), ("box_nas", p["nas"] / "총괄_함")]
+    for kind, root in pairs:
+        try:
+            if not root.is_dir():
+                continue
+            entries = sorted(root.iterdir())
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if not e.is_file():
+                    continue
+                st = e.stat()
+            except OSError:
+                continue
+            note = "%sB" % format(st.st_size, ",") if kind == "box" else "NAS · %sB" % format(st.st_size, ",")
+            out.append(_mk_item(kind, e.name, path=_rel(e, p["home"]) if kind == "box" else "",
+                                bytes_=None, files=None, mtime=st.st_mtime, note=note))
+    return out
+
+
+def collect_codepack(p):
+    out = []
+    root = p["scripts"] / "codepack_modules"
+    if not root.is_dir():
+        return out
+    for e in sorted(root.iterdir()):
+        try:
+            if not e.is_dir() or e.name.startswith(("_", ".")):
+                continue
+        except OSError:
+            continue
+        st = _dir_stats(e)
+        out.append(_mk_item("codepack", e.name + "/", token=e.name, path=_rel(e, p["home"]),
+                            bytes_=st["bytes"], files=st["files"], mtime=st["mtime"],
+                            note="파일 %d개 · py %d개" % (st["files"], st["py"]), py=st["py"]))
+    return out
+
+
+def collect_ready_diff(p, max_depth=5):
+    out = []
+    root = p["hermes"]
+    if not root.is_dir():
+        return out
+    base = len(root.parts)
+    for dp, ds, fs in os.walk(root):
+        d = Path(dp)
+        depth = len(d.parts) - base
+        ds[:] = [x for x in ds if x not in SKIP_WALK and not x.startswith(("_", "."))]
+        if depth >= max_depth:
+            ds[:] = []
+        for f in fs:
+            if not (f.startswith("READY_DIFF_") and f.endswith(".md")):
+                continue
+            fp = d / f
+            try:
+                st = fp.stat()
+            except OSError:
+                continue
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="ignore")[:40000]
+            except OSError:
+                txt = ""
+            # diff 추가줄('+')의 플래그만 '이 문서가 제안하는 스위치'로 본다(문맥에 인용된 기존 플래그 오탐 방지)
+            plus_txt = "\n".join(ln for ln in txt.splitlines() if ln.startswith("+"))
+            flags = list(dict.fromkeys(FLAG_RE.findall(plus_txt)))[:3] \
+                or list(dict.fromkeys(FLAG_RE.findall(txt)))[:3]
+            out.append(_mk_item("ready_diff", f, path=_rel(fp, p["home"]),
+                                bytes_=st.st_size, files=1, mtime=st.st_mtime, flags=flags))
+    return out
+
+
+def collect_runtime(p):
+    """261229 SLOT2: 운영 실행 파일 색인 — 대시보드 루트 HTML 화면 + scripts 루트·zr_modules 의 *.py.
+    통계코어 Top10 고장/충돌 파일(shift.html·collab.html·work_core.py·zr_queue.py 등)이
+    색인 행으로 없어 research_core_5maps brief 의 stats_warning 이 안 뜨던 구멍을 막는다.
+    참조 판정 없이 WIRED(운영 실행 파일). 롤백(1초): MAP_AUTO_SYNC_RUNTIME_V1=0."""
+    out = []
+    if os.environ.get("MAP_AUTO_SYNC_RUNTIME_V1", "1").strip() == "0":
+        return out
+    dash = p["dashboard"]
+    if dash.is_dir():
+        for e in sorted(dash.iterdir()):
+            try:
+                if not e.is_file() or e.suffix != ".html":
+                    continue
+                st = e.stat()
+            except OSError:
+                continue
+            out.append(_mk_item("app_html", e.name, path=_rel(e, p["home"]),
+                                bytes_=st.st_size, files=1, mtime=st.st_mtime, note=""))
+    sd = p["scripts"]
+    if sd.is_dir():
+        dirs = [sd]
+        zr = sd / "zr_modules"
+        if zr.is_dir():
+            dirs.append(zr)
+        for d in dirs:
+            for e in sorted(d.iterdir()):
+                try:
+                    if not e.is_file() or e.suffix != ".py" or ".bak" in e.name:
+                        continue
+                    st = e.stat()
+                except OSError:
+                    continue
+                out.append(_mk_item("core_script", e.name, path=_rel(e, p["home"]),
+                                    bytes_=st.st_size, files=1, mtime=st.st_mtime, note=""))
+    # 261229 S4: 앱 모듈 JS — 대시보드의 *_src/modules·*-v2/modules·shared/modules/*.js 도 색인한다.
+    #   통계코어 고장 Top10 의 shift_src/modules/00-core.js·97-boot.js·20-calendar.js·82-worklife.js 가
+    #   색인 행이 없어 research_core_5maps brief 의 stats_warning 이 16/20 에서 멈추던 구멍(→20/20).
+    #   롤백(1초): MAP_AUTO_SYNC_MODULES_JS_V1=0 → 예전처럼 색인 안 함.
+    if os.environ.get("MAP_AUTO_SYNC_MODULES_JS_V1", "1").strip() == "0":
+        return out
+    if dash.is_dir():
+        for sub in sorted(dash.iterdir()):
+            try:
+                if not sub.is_dir():
+                    continue
+                if not (sub.name.endswith("_src") or sub.name.endswith("-v2") or sub.name == "shared"):
+                    continue
+                mdir = sub / "modules"
+                if not mdir.is_dir():
+                    continue
+                for e in sorted(mdir.glob("*.js")):
+                    try:
+                        if not e.is_file():
+                            continue
+                        st = e.stat()
+                    except OSError:
+                        continue
+                    out.append(_mk_item("core_module", e.name, path=_rel(e, p["home"]),
+                                        bytes_=st.st_size, files=1, mtime=st.st_mtime, note=""))
+            except OSError:
+                continue
+    return out
+
+
+def collect_all(p):
+    items = []
+    for fn in (collect_modules, collect_design, collect_drive, collect_receipts,
+               collect_boxes, collect_codepack, collect_runtime, collect_ready_diff):
+        try:
+            items.extend(fn(p) or [])
+        except Exception as ex:  # 개별 소스 실패가 전체를 막지 않는다
+            print("[map_auto_sync] source %s skip: %s" % (fn.__name__, ex), file=sys.stderr)
+    # 같은 id 중복 제거(첫 것 유지)
+    seen = set()
+    uniq = []
+    for it in items:
+        if it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        uniq.append(it)
+    return uniq
+
+
+# ────────────────────────────────────────────────────────────── 참조 코퍼스
+def build_corpus(p):
+    """운영 코드/HTML/systemd 참조 코퍼스: list[(Path, text)] — prod 만 WIRED 판정에 쓴다."""
+    cand = []
+
+    def add(path: Path):
+        try:
+            if not path.is_file():
+                return
+            st = path.stat()
+        except OSError:
+            return
+        if st.st_size <= 0 or st.st_size > MAX_REF_FILE_BYTES:
+            return
+        cand.append(path)
+
+    sd = p["scripts"]
+    if sd.is_dir():
+        try:
+            for e in sorted(sd.iterdir()):
+                if e.is_file() and e.suffix in (".py", ".sh") and ".bak" not in e.name \
+                        and e.name not in ("map_auto_sync.py", "map_lookup.py"):
+                    add(e)
+        except OSError:
+            pass
+
+    dash = p["dashboard"]
+    if dash.is_dir():
+        try:
+            for e in sorted(dash.iterdir()):
+                if e.is_file() and e.suffix in (".html", ".js", ".css", ".py"):
+                    add(e)
+        except OSError:
+            pass
+        try:
+            for d in sorted(dash.iterdir()):
+                if d.is_dir() and not d.name.startswith(("_", ".")) and d.name != "static":
+                    for e in sorted(d.iterdir()):
+                        if e.is_file() and e.suffix in (".html", ".js", ".css"):
+                            add(e)
+        except OSError:
+            pass
+        for sub in ("js", "css"):
+            xd = dash / "static" / sub
+            if xd.is_dir():
+                try:
+                    for e in sorted(xd.iterdir()):
+                        if e.is_file() and e.suffix in (".js", ".css"):
+                            add(e)
+                except OSError:
+                    pass
+
+    sh = p["shared"]
+    if sh.is_dir():
+        try:
+            for e in sorted(sh.iterdir()):
+                if not e.is_file() or e.suffix not in (".css", ".js", ".json"):
+                    continue
+                if e.name == "banned_assets.json":
+                    continue  # 금지 목록은 참조 근거로 세지 않는다
+                low = e.name.lower()
+                if "preview" in low or "gallery" in low:
+                    continue  # 쇼케이스는 WIRED 근거로 세지 않는다
+                add(e)
+        except OSError:
+            pass
+
+    sy = p["systemd"]
+    if sy.is_dir():
+        try:
+            for e in sorted(sy.iterdir()):
+                if e.is_file() and e.suffix in (".service", ".timer"):
+                    add(e)
+        except OSError:
+            pass
+
+    corpus = []
+    total = 0
+    for fp in cand:
+        try:
+            data = fp.read_bytes()
+        except OSError:
+            continue
+        total += len(data)
+        if total > MAX_CORPUS_BYTES:
+            break
+        corpus.append((fp, data.decode("utf-8", "ignore")))
+    return corpus
+
+
+def apply_refs_and_status(items, corpus):
+    tokens = {}
+    for it in items:
+        tok = it.get("_token")
+        if tok:
+            tokens[tok] = it["id"]
+    refs = {}
+    if tokens and corpus:
+        blob = "\n".join(t for _, t in corpus)
+        # 1) 코퍼스 전체 단어 집합으로 후보만 추린다(식별자 통째 토큰만)
+        words = set(re.findall(r"[A-Za-z0-9_.-]{3,}", blob))
+        cand = [t for t in tokens if t in words]
+        # 2) 후보 토큰만 파일별로 귀속(부분문자열 포함 판정 — 식별자로 이미 확인됨)
+        for tok in cand:
+            iid = tokens[tok]
+            hit = {}
+            for fp, text in corpus:
+                if fp.name == tok:
+                    continue
+                if tok in text:
+                    hit[str(fp)] = fp.name
+                    if len(hit) >= 8:
+                        break
+            if hit:
+                refs[iid] = hit
+    for it in items:
+        hmap = refs.get(it["id"], {})
+        rc = len(hmap)
+        it["refs"] = rc if it.get("_token") else None
+        it["ref_files"] = sorted(set(hmap.values()))[:3]
+        k = it["kind"]
+        if k in ("module", "design_asset", "design_pack"):
+            it["status"] = "WIRED" if rc > 0 else "PREPARED_UNWIRED"
+        elif k == "design_html":
+            it["status"] = "SPEC_ONLY"  # 미리보기·갤러리 HTML 은 참조돼도 시안 단계
+        elif k in RUNTIME_KINDS:
+            it["status"] = "WIRED"  # 261229 SLOT2: 운영 실행 파일(대시보드 화면·핵심 스크립트)
+        elif k == "codepack":
+            it["status"] = "WIRED" if rc > 0 else ("PREPARED_UNWIRED" if it.get("_py", 0) > 0 else "SPEC_ONLY")
+        elif k == "ready_diff":
+            flags = it.get("_flags") or []
+            hit = [f for f in flags if f in blob]
+            if hit:
+                it["note"] = "적용: 반영됨(%s)" % ", ".join(hit)
+            elif flags:
+                it["note"] = "적용: 대기(%s 코드에 없음)" % ", ".join(flags)
+            else:
+                it["note"] = "적용: 미확인(플래그 없음)"
+            it["status"] = "SPEC_ONLY"
+        else:
+            it["status"] = "SPEC_ONLY"
+    return items
+
+
+# ────────────────────────────────────────────────────────────── 출력물
+def _public(it):
+    return {k: v for k, v in it.items() if not k.startswith("_")}
+
+
+def _note_text(it):
+    """TSV/블록에 쓰는 한 줄 설명 (이름·상태 제외)."""
+    bits = [KIND_LABEL.get(it["kind"], it["kind"])]
+    if it["kind"] != "receipt" and it.get("path"):
+        bits.append(it["path"])
+    if it["kind"] == "module" and it.get("files") is not None:
+        bits.append("파일 %s개" % it["files"])
+    if it["kind"] != "drive" and it.get("bytes") is not None:
+        bits.append("%sB" % format(it["bytes"], ","))
+    if it.get("refs") is not None:
+        bits.append("참조 %d" % it["refs"])
+    if it.get("note"):
+        bits.append(it["note"])
+    return " · ".join(str(b) for b in bits if b not in (None, ""))
+
+
+def _md_line(it):
+    return "- [%s] `%s` — %s" % (it["status"], it["name"], _note_text(it))
+
+
+def content_hash(items):
+    pub = [_public(it) for it in items]
+    blob = json.dumps(pub, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def build_block(items, h):
+    # 261229 SLOT2: 운영 실행 파일(app_html·core_script)은 TSV/JSON 색인에만 수록 — INDEX.md 블록 크기 유지
+    listed = [it for it in items if it.get("kind") not in RUNTIME_KINDS]
+    rt_n = len(items) - len(listed)
+    _order = _status_order()
+    counts = {s: 0 for s in _order}
+    for it in listed:
+        counts[it["status"]] = counts.get(it["status"], 0) + 1
+    _ev_n = counts.get("WIRED_BY_EVIDENCE", 0)
+    lines = [
+        START,
+        "## 자동 자산 색인 — 새 모듈·디자인 시안·드라이브 문서 (map_auto_sync.py v%s · 0원 · 멱등 · 해시 %s)" % (VERSION, h[:8]),
+        "> 총 %d건 — WIRED %d%s · PREPARED_UNWIRED %d · SPEC_ONLY %d · 조회 `python3 ~/.hermes/scripts/map_lookup.py <키워드>` · JSON `~/.hermes/data/auto_asset_index.json`" % (
+            len(listed), counts.get("WIRED", 0), (" · WIRED_BY_EVIDENCE %d" % _ev_n) if _ev_n else "",
+            counts.get("PREPARED_UNWIRED", 0), counts.get("SPEC_ONLY", 0)),
+        "> 운영 실행 파일 %d건(앱 화면·핵심 스크립트)은 TSV/JSON 에만 수록 — `map_lookup.py <파일명>`" % rt_n,
+        "> 위 본문 무수정 · 이 블록만 파일 끝에서 멱등 교체 · 롤백 `MAP_AUTO_SYNC_V1=0` 또는 `map_auto_sync.py --rollback`",
+    ]
+    for st in _order:
+        grp = [it for it in listed if it["status"] == st]
+        if not grp:
+            continue
+        lines.append("### %s (%d)" % (st, len(grp)))
+        for it in grp:
+            lines.append(_md_line(it))
+    lines.append(END)
+    return "\n".join(lines)
+
+
+def _strip_block(text):
+    i = text.find(START)
+    if i < 0:
+        return text
+    j = text.find(END, i)
+    if j < 0:
+        return text[:i]
+    return text[:i]
+
+
+def _norm_body(body):
+    b = body.rstrip("\n")
+    return (b + "\n") if b else ""
+
+
+def _compose(body, block):
+    b = _norm_body(body)
+    if not b:
+        return block + "\n"
+    return b + "\n" + block + "\n"
+
+
+def _atomic_write(path: Path, data: bytes, backup=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if backup:
+        bak = path.with_name(path.name + BACKUP_SUFFIX)
+        if not bak.exists() and path.exists():
+            try:
+                shutil.copy2(path, bak)
+            except OSError:
+                pass
+    tmp = path.with_name(path.name + ".tmp.%d" % os.getpid())
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def sync_index_copies(p, block, dry_run=False):
+    res = {"canon": str(p["canon"]), "canon_exists": False, "copies": {}, "drift_fixed": []}
+    canon_body = None
+    try:
+        if p["canon"].is_file():
+            txt = p["canon"].read_text(encoding="utf-8", errors="replace")
+            canon_body = _norm_body(_strip_block(txt))
+            res["canon_exists"] = True
+    except OSError:
+        pass
+    for key in ("mirror_nas", "mirror_local", "copy_speed"):
+        if key == "copy_speed" and not _speed_copy_legacy_on():
+            res["copies"][key] = {"path": str(p[key]), "action": "legacy_retired"}
+            continue
+        cp = p[key]
+        try:
+            cur = cp.read_text(encoding="utf-8", errors="replace") if cp.is_file() else None
+        except OSError:
+            cur = None
+        cur_body = _norm_body(_strip_block(cur)) if cur is not None else ""
+        if canon_body:
+            if cur is None or cur_body != canon_body:
+                body = canon_body
+                action = "synced_from_canon"
+            else:
+                body = cur_body
+                action = "unchanged"
+        else:
+            if cur is None:
+                res["copies"][key] = {"path": str(cp), "action": "skip_missing"}
+                continue
+            body = cur_body
+            action = "unchanged"
+        new_txt = _compose(body, block)
+        if new_txt != (cur or ""):
+            if action == "unchanged":
+                action = "block_updated"
+            if not dry_run:
+                _atomic_write(cp, new_txt.encode("utf-8"), backup=True)
+            if action == "synced_from_canon":
+                res["drift_fixed"].append(key)
+        res["copies"][key] = {"path": str(cp), "action": action, "bytes": len(new_txt.encode("utf-8"))}
+    # core_kit 로컬 미러 빠른 경로(크기·mtime 같으면 로컬만 읽음)를 살리려면 mtime 을 맞춘다
+    if not dry_run:
+        try:
+            if p["mirror_nas"].is_file() and p["mirror_local"].is_file():
+                sn = p["mirror_nas"].stat()
+                sl = p["mirror_local"].stat()
+                if sn.st_size == sl.st_size:
+                    os.utime(p["mirror_local"], ns=(sn.st_atime_ns, sn.st_mtime_ns))
+        except OSError:
+            pass
+    return res
+
+
+def write_json(p, items, h, counts, extra):
+    out = p["out_json"]
+    old = None
+    if out.is_file():
+        try:
+            old = json.loads(out.read_text(encoding="utf-8"))
+        except Exception:
+            old = None
+    if isinstance(old, dict) and old.get("content_hash") == h:
+        return False  # 내용 같음 → 바이트 동일 유지
+    now = _dt.datetime.now().astimezone()
+    payload = {
+        "schema": SCHEMA,
+        "generator": "map_auto_sync.py",
+        "version": VERSION,
+        "content_hash": h,
+        "updated_at": now.isoformat(timespec="seconds"),
+        "scan_epoch": round(time.time(), 3),
+        "counts": counts,
+        "lookup_cmd": "python3 ~/.hermes/scripts/map_lookup.py <키워드>",
+        "index_files": extra.get("index_files"),
+        "sources": extra.get("sources"),
+    }
+    if extra.get("trust_contract") is not None:
+        payload["trust_contract"] = extra["trust_contract"]
+        payload["scope_count"] = extra["trust_contract"].get("scope_count")
+        payload["observed_at"] = extra["trust_contract"].get("observed_at")
+    payload["items"] = [_public(it) for it in items]
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    _atomic_write(out, data)
+    return True
+
+
+def write_tsv(p, items):
+    out = p["out_tsv"]
+    lines = ["\t".join(("status", "kind", "name", "path", "refs", "bytes", "note"))]
+    for it in items:
+        note = _note_text(it).replace("\t", " ").replace("\n", " ")
+        lines.append("\t".join((
+            it["status"], it["kind"], str(it["name"]).replace("\t", " "),
+            str(it.get("path") or "").replace("\t", " "),
+            "" if it.get("refs") is None else str(it["refs"]),
+            "" if it.get("bytes") is None else str(it["bytes"]),
+            note,
+        )))
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    try:
+        if out.is_file() and out.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    _atomic_write(out, data)
+    return True
+
+
+# ────────────────────────────────────────────────────────────── 실행
+def run(args):
+    p = _paths()
+    t0 = time.perf_counter()
+    if getattr(args, "rollback", False):
+        return rollback(p)
+    if not _flag_on():
+        print("[map_auto_sync] MAP_AUTO_SYNC_V1=0 → no-op rc=0")
+        return {"noop": True}
+
+    prev = None
+    if _trust_on():
+        try:
+            if p["out_json"].is_file():
+                prev = json.loads(p["out_json"].read_text(encoding="utf-8"))
+        except Exception:
+            prev = None
+
+    items = collect_all(p)
+    corpus = build_corpus(p)
+    apply_refs_and_status(items, corpus)
+    trust = None
+    if _trust_on():
+        try:
+            trust = apply_trust_contract(items, p, prev)
+        except Exception as _tex:
+            print("[map_auto_sync] trust contract skip: %s" % _tex, file=sys.stderr)
+            trust = None
+    _order = _status_order()
+    items.sort(key=lambda it: (_order.index(it["status"]) if it["status"] in _order else len(_order), it["kind"], it["name"]))
+    h = content_hash(items)
+    counts = {"total": len(items)}
+    for s in _order:
+        counts[s] = sum(1 for it in items if it["status"] == s)
+    by_kind = {}
+    for it in items:
+        by_kind[it["kind"]] = by_kind.get(it["kind"], 0) + 1
+    counts["by_kind"] = dict(sorted(by_kind.items()))
+    block = build_block(items, h)
+    index_files = {"canonical": str(p["canon"]),
+                   "copies": [str(p["mirror_nas"]), str(p["mirror_local"]), str(p["copy_speed"])]}
+    extra = {"index_files": index_files,
+             "sources": {"corpus_files": len(corpus), "corpus_bytes": sum(len(t) for _, t in corpus)}}
+    if trust is not None:
+        try:
+            extra["trust_contract"] = _build_trust_contract(items, prev, trust, counts, _order)
+        except Exception as _bex:
+            print("[map_auto_sync] trust contract build skip: %s" % _bex, file=sys.stderr)
+
+    dry = bool(getattr(args, "dry_run", False))
+    sync = sync_index_copies(p, block, dry_run=dry) if not dry else {"skipped": True}
+    if not dry:
+        jw = write_json(p, items, h, counts, extra)
+        tw = write_tsv(p, items)
+        try:
+            write_cohort05(p)   # 261229 STATS_LAYER_V1: 05 성과지도 6필드 코호트
+        except Exception:
+            pass
+        # 매 실행 시각 기록(작은 파일 1개, 30분마다 갱신) — work_core 훅이 '색인이 살아있는지' 판정하는 기준
+        try:
+            _atomic_write(p["out_scan"], ("%d\n" % int(time.time())).encode("ascii"))
+        except OSError:
+            pass
+    else:
+        jw = tw = False
+    ms = round((time.perf_counter() - t0) * 1000, 1)
+
+    if not getattr(args, "quiet", False):
+        _evn = counts.get("WIRED_BY_EVIDENCE", 0)
+        print("[map_auto_sync] ok items=%d WIRED=%d%s PREPARED_UNWIRED=%d SPEC_ONLY=%d hash=%s dry=%s json_written=%s tsv_written=%s ms=%s" % (
+            counts["total"], counts["WIRED"], (" WIRED_BY_EVIDENCE=%d" % _evn) if _evn else "", counts["PREPARED_UNWIRED"], counts["SPEC_ONLY"], h[:8], dry, jw, tw, ms))
+        if isinstance(sync, dict) and "copies" in sync:
+            for k, v in sync["copies"].items():
+                print("  - %s: %s (%s)" % (k, v.get("action"), v.get("bytes")))
+            if sync.get("drift_fixed"):
+                print("  - drift_fixed: %s" % ", ".join(sync["drift_fixed"]))
+    return {"ok": True, "counts": counts, "hash": h, "sync": sync, "json_written": jw, "tsv_written": tw, "ms": ms}
+
+
+def write_cohort05(p):
+    """261229 STATS_LAYER_V1: 05 성과지도 6필드 코호트(cohort_id·metric·baseline·current·n·verdict) 쓰기. 롤백=STATS_LAYER_V1=0."""
+    if os.environ.get("STATS_LAYER_V1", "1").strip().lower() in ("0", "false", "off", "no", ""):
+        return False
+    try:
+        snap_p = p["home"] / ".hermes/state/N100_진단스냅샷.json"
+        sl = {}
+        if snap_p.is_file():
+            sd = json.loads(snap_p.read_text(encoding="utf-8"))
+            if isinstance(sd.get("stats_layer"), dict):
+                sl = sd["stats_layer"]
+        if not sl:
+            import sys as _s5
+            sd2 = str(p["home"] / ".hermes/scripts")
+            if sd2 not in _s5.path:
+                _s5.path.insert(0, sd2)
+            import stats_core as _sc5
+            sl = _sc5.build_stats_layer()
+        out = p["home"] / ".hermes/data/map05_cohort_v1.json"
+        prev = {}
+        if out.is_file():
+            try:
+                pj = json.loads(out.read_text(encoding="utf-8"))
+                prev = {r.get("cohort_id"): r.get("current") for r in (pj.get("cohorts") or []) if isinstance(r, dict)}
+            except Exception:
+                prev = {}
+
+        def rec(cid, metric, cur, n):
+            base = prev.get(cid)
+            if cur is None or not n:
+                verdict = "UNKNOWN"
+            elif base is None:
+                verdict = "BASELINE"
+            elif cur < base:
+                verdict = "IMPROVED"
+            elif cur > base:
+                verdict = "REGRESSED"
+            else:
+                verdict = "SAME"
+            return {"cohort_id": cid, "metric": metric, "baseline": base,
+                    "current": cur, "n": n, "verdict": verdict}
+
+        p95 = sl.get("phase_ms_p95") or {}
+        pn = sl.get("phase_ms_n") or {}
+        tok = sl.get("token_status") or {}
+        cohorts = [
+            rec("stats_layer.phase_ms_p95.verify", "verify_p95_ms", p95.get("verify"), pn.get("verify") or 0),
+            rec("stats_layer.phase_ms_p95.exec", "exec_p95_ms", p95.get("exec"), pn.get("exec") or 0),
+            rec("stats_layer.dup_reads_avg", "dup_reads_avg", sl.get("dup_reads_avg"), sl.get("dup_reads_n") or 0),
+            rec("stats_layer.reclaim_waste_min_sum", "reclaim_waste_min", sl.get("reclaim_waste_min_sum"), sl.get("reclaim_waste_min_n") or 0),
+            rec("stats_layer.token_unknown_n", "token_unknown_n", tok.get("UNKNOWN"), sl.get("n") or 0),
+        ]
+        data = {"schema": "map05_cohort_v1", "flag": "STATS_LAYER_V1",
+                "generated_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "source": "N100_진단스냅샷.stats_layer → map_auto_sync → 05 성과지도",
+                "cohorts": cohorts}
+        _atomic_write(out, (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+        return True
+    except Exception:
+        return False
+
+
+def rollback(p):
+    changed = []
+    for key in ("mirror_nas", "mirror_local", "copy_speed"):
+        cp = p[key]
+        try:
+            if not cp.is_file():
+                continue
+            txt = cp.read_text(encoding="utf-8", errors="replace")
+            if START not in txt:
+                continue
+            new = _norm_body(_strip_block(txt))
+            _atomic_write(cp, new.encode("utf-8"))
+            changed.append(key)
+        except OSError:
+            continue
+    print("[map_auto_sync] rollback(블록 제거) changed=%s" % (",".join(changed) or "none"))
+    return {"rollback": True, "changed": changed}
+
+
+def status_cmd():
+    p = _paths()
+    out = p["out_json"]
+    if not out.is_file():
+        print("[map_auto_sync] status: 색인 없음 — 한 번 실행하세요.")
+        return 2
+    try:
+        d = json.loads(out.read_text(encoding="utf-8"))
+    except Exception as ex:
+        print("[map_auto_sync] status: JSON 깨짐: %s" % ex)
+        return 2
+    c = d.get("counts") or {}
+    print("[map_auto_sync] v%s hash=%s updated=%s" % (d.get("version"), str(d.get("content_hash"))[:8], d.get("updated_at")))
+    print("  총 %s건 — WIRED %s · PREPARED_UNWIRED %s · SPEC_ONLY %s" % (
+        c.get("total"), c.get("WIRED"), c.get("PREPARED_UNWIRED"), c.get("SPEC_ONLY")))
+    print("  by_kind: %s" % json.dumps(c.get("by_kind") or {}, ensure_ascii=False))
+    for key, cp in (("canon", p["canon"]), ("mirror_nas", p["mirror_nas"]),
+                    ("mirror_local", p["mirror_local"]), ("copy_speed", p["copy_speed"])):
+        try:
+            if cp.is_file():
+                b = cp.read_bytes()
+                print("  - %-12s %10d B  sha=%s  block=%s  %s" % (
+                    key, len(b), hashlib.sha256(b).hexdigest()[:12], START in b.decode("utf-8", "ignore"), cp))
+            else:
+                print("  - %-12s MISSING %s" % (key, cp))
+        except OSError as ex:
+            print("  - %-12s ERR %s" % (key, ex))
+    return 0
+
+
+def find_cmd(keywords):
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import map_lookup
+    except Exception as ex:
+        print("map_lookup.py 를 불러올 수 없습니다: %s" % ex, file=sys.stderr)
+        return 2
+    argv = list(keywords)
+    return map_lookup.main(argv)
+
+
+# ────────────────────────────────────────────────────────────── 자체시험
+def selftest():
+    import tempfile
+    checks = 0
+
+    def ok(cond, msg):
+        nonlocal checks
+        if not cond:
+            raise AssertionError("SELFTEST FAIL: " + msg)
+        checks += 1
+
+    old_env = {k: os.environ.get(k) for k in ("MAP_AUTO_SYNC_HOME", "MAP_AUTO_SYNC_NAS", ENV_FLAG, "MAP_AUTO_INDEX_TSV", "SPEED_COPY_LEGACY_V1")}
+    try:
+        with tempfile.TemporaryDirectory(prefix="map_auto_sync_selftest_") as td:
+            root = Path(td)
+            home = root / "home"
+            H = home / ".hermes"
+            nas = root / "nas"
+
+            def w(path, text):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+
+            # a) 모듈 폴더
+            w(H / "scripts/demo_pack_modules/a.py", "X = 1\n")
+            w(H / "scripts/demo_pack_modules/test_a.py", "# test\n")
+            w(H / "scripts/demo_pack_modules/READY_DIFF_DEMO_261229.md", "# READY_DIFF\nDEMO_HOOK_V1\n")
+            w(H / "scripts/solo_pack_modules/b.py", "Y = 2\n")
+            w(H / "scripts/plain/c.py", "Z = 3\n")
+            w(H / "scripts/_hidden/d.py", "H = 4\n")
+            w(H / "scripts/runner.py", "import demo_pack_modules\n")  # demo_pack_modules → WIRED
+            # b) 디자인 자산
+            sh = H / "services/runtime/dashboard/static/shared"
+            w(sh / "design-presets-demo.css", "body{}\n")
+            w(sh / "apple-3presets-preview.html", "<html></html>\n")
+            w(sh / "design_demo_pack/x.css", "x{}\n")
+            dash = H / "services/runtime/dashboard"
+            w(dash / "music.html", '<link href="shared/design-presets-demo.css">\n')
+            w(dash / "static/js/app.js", "// app\n")
+            w(dash / "invest-v2/index.html", "<html></html>\n")
+            # c) 드라이브·영수증·총괄함
+            w(H / "state/mealkit_board_drive_cache.json", json.dumps({
+                "root": [{"Name": "REVIEW_ONLY_WATCH8_WEAROS_DEMO.html", "ModTime": "2026-12-28T01:00:00Z"}],
+                "archive": [], "kept": []}, ensure_ascii=False))
+            w(H / "state/cloud_comm_receipts.tsv",
+              "2026-12-28T10:00:00+09:00\tCODEPACK_DEMO_v1\tCODEPACK\tabc\tREADY_TO_PLUG\tNAS:총괄_함\tok\n")
+            w(H / "projects/총괄_함/ORDER_DEMO.txt", "order\n")
+            w(nas / "총괄_함/NAS_DEMO.txt", "nas\n")
+            # 조사지도 사본 3곳 + 정본
+            canon = "CANON BODY line1\nline2\n"
+            w(nas / "조사지도/INDEX.md", canon)
+            w(nas / "제미나이_함/02_지식_그물망_조사지도/조사지도_INDEX.md", "OLD BODY\n")
+            w(H / "local_rules/조사지도/조사지도_INDEX_로컬.md", "OLD BODY\n")
+            w(H / "data/speed_pack_sources/조사지도_INDEX.md", canon)
+
+            os.environ["MAP_AUTO_SYNC_HOME"] = str(home)
+            os.environ["MAP_AUTO_SYNC_NAS"] = str(nas)
+            os.environ.pop(ENV_FLAG, None)
+
+            ns = argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True)
+            run(ns)
+
+            mirrors = [H / "local_rules/조사지도/조사지도_INDEX_로컬.md",
+                       nas / "제미나이_함/02_지식_그물망_조사지도/조사지도_INDEX.md"]
+            speed_copy = H / "data/speed_pack_sources/조사지도_INDEX.md"
+            texts = [c.read_text(encoding="utf-8") for c in mirrors]
+            ok(all(t == texts[0] for t in texts), "copies equal after sync")
+            ok(texts[0].startswith("CANON BODY line1\nline2\n"), "drift synced from canon")
+            ok(START in texts[0] and END in texts[0], "block markers present")
+            ok(texts[0].split(START)[0].rstrip("\n") == "CANON BODY line1\nline2", "body before block preserved")
+            # 261229 COMBO-B: speed 사본은 기본 꺼짐(SPEED_COPY_LEGACY_V1=0) → 안 건드림
+            ok(speed_copy.read_text(encoding="utf-8") == canon, "legacy speed copy untouched by default")
+            os.environ["SPEED_COPY_LEGACY_V1"] = "1"
+            run(ns)
+            ok(START in speed_copy.read_text(encoding="utf-8"), "legacy speed copy synced when SPEED_COPY_LEGACY_V1=1")
+            ok((H / "data/speed_pack_sources/조사지도_INDEX.md.bak_autosync_261229").is_file(), "backup kept")
+            os.environ.pop("SPEED_COPY_LEGACY_V1", None)
+            speed_after_legacy = speed_copy.read_text(encoding="utf-8")
+            run(ns)
+            ok(speed_copy.read_text(encoding="utf-8") == speed_after_legacy, "legacy speed copy untouched again when flag off")
+            copies = mirrors + [speed_copy]
+            texts = [c.read_text(encoding="utf-8") for c in copies]
+            ok(all(t == texts[0] for t in texts), "copies equal after legacy toggle")
+
+            data = json.loads((H / "data/auto_asset_index.json").read_text(encoding="utf-8"))
+            st = {it["name"]: it["status"] for it in data["items"]}
+            ok(st.get("demo_pack_modules/") == "WIRED", "demo module WIRED")
+            ok(st.get("solo_pack_modules/") == "PREPARED_UNWIRED", "solo module PREPARED_UNWIRED")
+            ok("plain/" not in st and "_hidden/" not in st, "plain/excluded dirs not modules")
+            ok(st.get("design-presets-demo.css") == "WIRED", "design asset WIRED")
+            ok(st.get("apple-3presets-preview.html") == "SPEC_ONLY", "preview html SPEC_ONLY")
+            ok(st.get("design_demo_pack/") == "PREPARED_UNWIRED", "design pack PREPARED_UNWIRED")
+            ok(st.get("REVIEW_ONLY_WATCH8_WEAROS_DEMO.html") == "SPEC_ONLY", "drive SPEC_ONLY")
+            ok(st.get("READY_DIFF_DEMO_261229.md") == "SPEC_ONLY", "ready_diff SPEC_ONLY")
+            rd = [it for it in data["items"] if it["kind"] == "ready_diff"][0]
+            ok("대기" in rd["note"], "ready_diff pending note")
+            ok(st.get("CODEPACK_DEMO_v1") == "SPEC_ONLY", "receipt item")
+            ok("demo_pack_modules" in texts[0] and "design-presets-demo.css" in texts[0]
+               and "WATCH8_WEAROS" in texts[0], "block contains keywords")
+
+            # 2회 실행 → 바이트 동일
+            shas = {str(c): hashlib.sha256(c.read_bytes()).hexdigest() for c in copies}
+            jsha = hashlib.sha256((H / "data/auto_asset_index.json").read_bytes()).hexdigest()
+            tsha = hashlib.sha256((H / "data/auto_asset_index.tsv").read_bytes()).hexdigest()
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            ok(all(shas[str(c)] == hashlib.sha256(c.read_bytes()).hexdigest() for c in copies), "copies byte-identical run2")
+            ok(jsha == hashlib.sha256((H / "data/auto_asset_index.json").read_bytes()).hexdigest(), "json byte-identical run2")
+            ok(tsha == hashlib.sha256((H / "data/auto_asset_index.tsv").read_bytes()).hexdigest(), "tsv byte-identical run2")
+
+            # lookup
+            os.environ["MAP_AUTO_INDEX_TSV"] = str(H / "data/auto_asset_index.tsv")
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import map_lookup
+            rows = map_lookup.load_rows()
+            hits = map_lookup.search(["watch8"], rows)
+            ok(len(hits) == 1 and hits[0]["status"] == "SPEC_ONLY", "map_lookup finds drive sample")
+
+            # rollback → 본문만 남음
+            run(argparse.Namespace(dry_run=False, status=False, rollback=True, find=None, quiet=True))
+            ok(all(START not in c.read_text(encoding="utf-8") for c in mirrors), "rollback removes block")
+            ok(mirrors[0].read_text(encoding="utf-8").rstrip("\n") == "CANON BODY line1\nline2", "rollback keeps body")
+
+            # 다시 실행 → 1회차와 바이트 동일 (mirror 2곳)
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            ok(all(shas[str(c)] == hashlib.sha256(c.read_bytes()).hexdigest() for c in mirrors), "re-run after rollback identical")
+
+            # MAP_AUTO_SYNC_V1=0 → no-op
+            w(nas / "조사지도/INDEX.md", "CANON BODY v2\n")
+            os.environ[ENV_FLAG] = "0"
+            before = {str(c): hashlib.sha256(c.read_bytes()).hexdigest() for c in mirrors}
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            ok(all(before[str(c)] == hashlib.sha256(c.read_bytes()).hexdigest() for c in mirrors), "flag off no-op")
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    print("SELFTEST OK: %d checks" % checks)
+    return 0
+
+
+# ────────────────────────────────────────────────────────────── CLI
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="조사지도 자동 자산 색인기 (map_auto_sync.py)")
+    ap.add_argument("--dry-run", action="store_true", help="쓰기 없이 요약만")
+    ap.add_argument("--status", action="store_true", help="저장된 색인 상태(빠름)")
+    ap.add_argument("--rollback", action="store_true", help="AUTO 블록만 제거(본문 유지)")
+    ap.add_argument("--find", nargs="+", metavar="KW", help="auto_asset_index 검색(map_lookup 위임)")
+    ap.add_argument("--selftest", action="store_true", help="합성 자체시험")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.status:
+        return status_cmd()
+    if args.find:
+        return find_cmd(args.find)
+    run(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

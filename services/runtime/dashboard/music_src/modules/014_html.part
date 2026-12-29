@@ -1,6 +1,6 @@
 
 <!-- 261226 Liquid Glass SS+ 스킨 (스테이징 전용 · 라이브 무손상) -->
-<link rel="stylesheet" href="/static/shared/theme-music-liquid-glass.css?v=261226b" id="mw-lg-ss-css">
+<link rel="stylesheet" href="/static/shared/theme-music-liquid-glass.css?v=eb3d3a91" id="mw-lg-ss-css">
 <!-- 261225-DESIGN-APP4-MUSIC: 아톰 재생 부품 5종 + 모션 10종 토큰 (공용 모듈 signature_parts 는 app-shell 자동 로드) -->
 <style id="mw-motion10">
 /* 모션 10종 토큰 — --m-dur / --m-ease / --m-scale / --m-shift. 기본 apple(라이트) / te(다크) */
@@ -336,7 +336,7 @@ html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p
 </script>
 
 <!-- 261227-167 슬롯3: 공용 UI 부품 5종(ui_kit_5.css) 연결 -->
-<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=261227">
+<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=9a3d43c9">
 </head>
 
 <body>

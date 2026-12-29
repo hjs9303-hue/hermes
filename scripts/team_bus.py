@@ -16,6 +16,7 @@
   python3 team_bus.py ack <이름> <notice_id> "1줄 의견"  # 공지별 수신확인
   python3 team_bus.py notices [--limit 10]        # 최근 공지 확인 현황
   python3 team_bus.py publish <to> "내용" [--from 이름]   # 옛 직접 주소(호환)
+  python3 team_bus.py send <#토픽> "내용" --kind wake [--force-all] [--dry-run] [--reply-of ID] [--no-wake-on-ack]  # 261229 연락코어 실시간(영향필터·ACK영수증)
 
 규칙
 - 발신자는 토픽(#코어 · #앱QA · #큐정돈 · #보안 · #총괄 · #긴급비상)만 단다.
@@ -943,6 +944,7 @@ def _tb_impact_filter_log(topic, kind, subs, source, summary, ticket, msg_id, wo
     if not isinstance(_res, dict):
         return None
     _flt = _res.get("filter") if isinstance(_res.get("filter"), dict) else {}
+    _rt_sel = _tb_rt_selection(msg_id)
     _meta = {
         "status": str(_res.get("status") or ""),
         "filter_status": str(_flt.get("status") or ""),
@@ -954,7 +956,10 @@ def _tb_impact_filter_log(topic, kind, subs, source, summary, ticket, msg_id, wo
         "skipped_count": int(_flt.get("skipped_count") or 0),
         "impact_source": "mention_in_summary" if _hit else "none",
         "changed_files": _cf[:8],
-        "applied_to_wake": False,
+        "applied_to_wake": bool(_rt_sel.get("applied")),
+        "wake_mode": str(_rt_sel.get("mode") or ("all" if kind == "wake" else "info")),
+        "wake_targets": [str(x) for x in (_rt_sel.get("targets") or [])][:10],
+        "wake_prevented_count": (len(_rt_sel.get("skipped") or []) if _rt_sel else 0),
         "actual_wake_count": len(woken or []),
         "at": time.strftime("%F %T"),
     }
@@ -973,13 +978,162 @@ def _tb_impact_filter_log(topic, kind, subs, source, summary, ticket, msg_id, wo
                  ("HINCRBY", _TB_IFL_STAT_KEY, _cnt_name, "1")]
         if _meta["skipped_count"] > 0:
             _cmds.append(("HINCRBY", _TB_IFL_STAT_KEY, "skipped_total", str(_meta["skipped_count"])))
+        if _meta.get("applied_to_wake"):
+            _cmds.append(("HINCRBY", _TB_IFL_STAT_KEY, "wake_filtered", "1"))
+            if _meta.get("wake_prevented_count"):
+                _cmds.append(("HINCRBY", _TB_IFL_STAT_KEY, "wake_prevented_total",
+                              str(_meta["wake_prevented_count"])))
         redis_pipe(*_cmds)
     except Exception:
         pass
     return _meta
 
 
-def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id="", lease_gen=""):
+# ---------- 261229 연락코어 실시간 업그레이드 (TEAM_BUS_IMPACT_WAKE_V1 · TEAM_BUS_REDIS_SIGNAL_V1 · TEAM_BUS_ACK_STATE_V1) ----------
+#   · TEAM_BUS_IMPACT_WAKE_V1(기본 1): kind=wake 에서 17명 전원 대신 영향받는 수신자만(최대 2명, 명시 @이름 우선) 깨운다.
+#     영향필터 build_impact_notice 가 notify_count 0 이면 정본 기록만(0명 wake). --force-all · kind=emergency · 긴급 키워드/ #긴급비상 은 전원.
+#     롤백: TEAM_BUS_IMPACT_WAKE_V1=0 → 이 필터를 건너뛴다(PINPOINT/전원 wake 종전 그대로).
+#   · TEAM_BUS_REDIS_SIGNAL_V1(기본 1): 저장 직후 기존 Redis 채널 hermes:bus:rev 로 {id,topic,rev,targets} 1줄 + INCR hermes:bus:seq.
+#   · TEAM_BUS_ACK_STATE_V1(기본 1): 발신자 영수증에 ACCEPTED/DELIVERED/ACKED/REJECTED(사유 코드) 4상태 + dedup 시 receipt_id 참조 + reply_of/no_wake_on_ack.
+#   부품: zr_modules/team_bus_comms_rt.py (새 데몬·DB·브로커 0)
+def _rt_mod():
+    try:
+        from zr_modules import team_bus_comms_rt as _m
+        return _m
+    except Exception:
+        return None
+
+
+def _tb_rt_public(sel):
+    _m = _rt_mod()
+    if _m is None:
+        return {}
+    try:
+        return _m.public_selection(sel)
+    except Exception:
+        return {}
+
+
+def _tb_rt_selection(msg_id):
+    _m = _rt_mod()
+    if _m is None:
+        return {}
+    try:
+        return _m.get_selection(msg_id)
+    except Exception:
+        return {}
+
+
+def _tb_rt_rejected(reason_code, detail="", topic="", source="", kind=""):
+    _m = _rt_mod()
+    if _m is None:
+        return {}
+    try:
+        return _m.rejected_receipt(reason_code, detail, topic, source, kind)
+    except Exception:
+        return {}
+
+
+def _tb_rt_select(payload, t, subs, source, summary, ticket, msg_id):
+    """261229 TEAM_BUS_IMPACT_WAKE_V1: wake 대상을 고른다(override=True 면 호출자가 targets 로 교체).
+
+    우선순위: 전원 예외(--force-all/긴급) → ack 재귀 차단(no_wake_on_ack) → 명시 @이름 → 영향필터 mention → 최대 2명.
+    영향필터 부품이 꺼져 있으면(ROLLBACK_SAFE_STOP 등) override=False 로 두어 기존 PINPOINT/전원 경로에 맡긴다.
+    """
+    _rt = _rt_mod()
+    if _rt is None:
+        return {"override": False, "applied": False, "mode": "module_missing", "targets": [], "skipped": []}
+    if not _rt.impact_wake_on():
+        return {"override": False, "applied": False, "mode": "flag_off", "targets": [], "skipped": []}
+    try:
+        subs_l = [str(w) for w in (subs or []) if str(w or "").strip()]
+        _max = _rt.impact_wake_max()
+        if payload.get("force_all") is True or _rt.is_emergency(t, summary, payload):
+            _sel = {"override": True, "applied": False,
+                    "mode": ("force_all" if payload.get("force_all") is True else "emergency"),
+                    "targets": subs_l, "skipped": [], "explicit": [], "impacted": [],
+                    "notify_count": 0, "max": _max}
+            _rt.remember_selection(msg_id, _sel)
+            return _sel
+        if payload.get("no_wake_on_ack") is True:
+            _sel = {"override": True, "applied": True, "mode": "no_wake_on_ack", "targets": [],
+                    "skipped": subs_l, "explicit": [], "impacted": [], "notify_count": 0, "max": _max}
+            _rt.remember_selection(msg_id, _sel)
+            return _sel
+        _explicit = _rt.explicit_mentions(subs_l, summary)
+        _impacted = []
+        _filter_ok = False
+        _mod = _tb_unified_mod()
+        if _mod is not None:
+            _cf = _tb_ifl_changed_files("%s %s" % (summary or "", ticket or ""))
+            _hit = _tb_ifl_mentioned(subs_l, summary)
+            _res = _mod.build_impact_notice(
+                _mod.load_canonical_roster(Path(os.path.join(HOME, ".hermes", "worker_status"))),
+                request_id=str(msg_id or ""), core_change=str(summary or ""),
+                changed_files=_cf or None, file_owners=None, impacted=_hit or None,
+                candidates=subs_l, sender=str(source or ""), now_ts=time.time())
+            if isinstance(_res, dict):
+                _flt = _res.get("filter") if isinstance(_res.get("filter"), dict) else {}
+                if str(_flt.get("status") or "") == "IMPACT_FILTERED":
+                    _filter_ok = True
+                    _impacted = [str(x) for x in (_flt.get("impacted") or [])]
+        if not _filter_ok:
+            _sel = {"override": False, "applied": False, "mode": "filter_unavailable",
+                    "targets": [], "skipped": subs_l, "explicit": _explicit, "impacted": [],
+                    "notify_count": 0, "max": _max}
+            _rt.remember_selection(msg_id, _sel)
+            return _sel
+        _sel = _rt.build_selection(subs=subs_l, impacted=_impacted, explicit=_explicit,
+                                   sender=source, max_n=_max)
+        _rt.remember_selection(msg_id, _sel)
+        return _sel
+    except Exception as exc:
+        return {"override": False, "applied": False, "mode": "error", "error": str(exc)[:80],
+                "targets": [], "skipped": []}
+
+
+# ---------- TEAM_BUS_PINPOINT_V1 (261229-439): #총괄 전원 wake -> 담당자 1명 핀셋 호출 ----------
+# #총괄 kind=wake 는 기본으로 담당자 1명만 깨운다(긴급 공지만 전원 유지).
+# 롤백: TEAM_BUS_PINPOINT_V1=0 -> 종전처럼 구독자 전원 wake.
+_TB_PINPOINT_ENV = "TEAM_BUS_PINPOINT_V1"
+_TB_PINPOINT_TOPICS = ("#총괄",)
+_TB_PINPOINT_EMERGENCY = ("긴급", "비상", "[긴급]", "[비상]", "\U0001F6A8")
+
+
+def _tb_pinpoint_on():
+    return os.environ.get(_TB_PINPOINT_ENV, "1").strip() != "0"
+
+
+def _tb_pinpoint_subs(t, subs, source, summary, ticket=""):
+    """(#총괄 wake 대상, 모드). 긴급이면 전원, 지명(@이름/담당=이름)이면 그 1명,
+    없으면 _pick_ask_owners 로 건강한 담당자 1명. 후보가 없으면 전원(폴백)."""
+    subs = list(subs or [])
+    if not _tb_pinpoint_on() or t not in _TB_PINPOINT_TOPICS or not subs:
+        return subs, "off"
+    s = str(summary or "")
+    if any(w in s for w in _TB_PINPOINT_EMERGENCY):
+        return subs, "emergency"
+    named = []
+    for m in re.finditer(r"@([A-Za-z0-9_]+)", s):
+        if m.group(1) in subs and m.group(1) not in named:
+            named.append(m.group(1))
+    if not named:
+        m = re.search(r"(?:담당|책임|핀셋)\s*[:=]\s*@?([A-Za-z0-9_]+)", s)
+        if m and m.group(1) in subs:
+            named.append(m.group(1))
+    if named:
+        return named[:1], "named"
+    try:
+        owner, _backup = _pick_ask_owners(subs, source=source)
+    except Exception:
+        owner = ""
+    if owner:
+        return [owner], "owner"
+    return subs, "fallback"
+
+
+def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id="", lease_gen="",
+         force_all=False, reply_of="", no_wake_on_ack=False, dry_run=False):
     """토픽으로 한 통. info 는 적재만, wake 는 구독자 깨움.
 
     261227-11 TB_SEND_IDEM_V1(기본 ON): 저장 먼저 → 깨우기 나중 순서를 지키고,
@@ -987,9 +1141,13 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     """
     subs, t = subscribers(topic)
     if t not in topics():
-        return {"ok": False, "detail": "모르는 토픽 %s (topics 로 목록 확인)" % topic}
+        _rj = {"ok": False, "detail": "모르는 토픽 %s (topics 로 목록 확인)" % topic}
+        _rj.update(_tb_rt_rejected("unknown_topic", "모르는 토픽 %s" % t, t, source, kind))
+        return _rj
     if _blocked(source):
-        return {"ok": False, "detail": "퇴역 이름 발신 차단: %s" % source}
+        _rj = {"ok": False, "detail": "퇴역 이름 발신 차단: %s" % source}
+        _rj.update(_tb_rt_rejected("retired_source", "퇴역 이름 발신 차단: %s" % source, t, source, kind))
+        return _rj
     _idem_on = _tb_send_idem_on()
     _e5_idem_state = "unknown"   # 261228 EXTRA5_COMM_RECEIPT_V1 관측용 — 멱등 원장 조회 상태
     _signal_kind = kind  # 261227 TB_SIGNAL_HOOK_V1: 원래 kind(heartbeat/limit_hit 등) 보존
@@ -999,7 +1157,8 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             booster_res = _booster_deliver(summary, source, topic=t)
         except Exception:
             booster_res = None
-    kind = "wake" if kind == "wake" else "info"
+    _rt_emergency = (str(kind or "").strip().lower() == "emergency")
+    kind = "wake" if (kind == "wake" or _rt_emergency) else "info"
     now = time.strftime("%F %T")
     msg_id = "tb_%d_%d" % (int(time.time() * 1000), os.getpid())
     summary_out, kg_brief = _inject_kg_brief(summary, ticket=ticket)
@@ -1007,7 +1166,38 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
                "ticket": ticket, "ts": now, "to": subs}
     if kg_brief:
         payload["kg_brief"] = kg_brief
+    if _rt_emergency:
+        payload["emergency"] = True          # 261229 kind=emergency → 전원 wake 예외
+    if force_all:
+        payload["force_all"] = True          # 261229 --force-all → 영향필터 예외(전원 wake)
+    if reply_of:
+        payload["reply_of"] = str(reply_of)[:160]   # 261229 ACK 재귀 방지: reply_of 가 있으면
+        payload["no_wake_on_ack"] = True            #        그 메시지의 ACK 로는 다시 깨우지 않는다
+    elif no_wake_on_ack:
+        payload["no_wake_on_ack"] = True
     payload.update(_tb_boundary3(ticket=ticket, task_id=task_id, lease_gen=lease_gen))   # 261227 LASTSHOT-2
+    if dry_run:
+        # 261229 TEAM_BUS_IMPACT_WAKE_V1 --dry-run: 저장·깨우기·영수증 기록 없이 결정만 보여준다.
+        _dsel = None
+        if kind == "wake":
+            try:
+                _dsel = _tb_rt_select(payload, t, subs, source, summary, ticket, msg_id)
+            except Exception:
+                _dsel = None
+        _dwake, _dpp = (list(subs), "off")
+        if kind == "wake":
+            _dwake, _dpp = _tb_pinpoint_subs(t, subs, source, summary, ticket)
+            if isinstance(_dsel, dict) and _dsel.get("override"):
+                _dwake = list(_dsel.get("targets") or [])
+        _dout = {"ok": True, "dry_run": True, "id": msg_id, "topic": t, "kind": kind,
+                 "subscribers": subs, "woken": [], "would_wake": _dwake, "pinpoint": _dpp}
+        if _dsel is not None:
+            _dout["impact_wake"] = _tb_rt_public(_dsel)
+        if payload.get("no_wake_on_ack"):
+            _dout["no_wake_on_ack"] = True
+        if payload.get("reply_of"):
+            _dout["reply_of"] = payload.get("reply_of")
+        return _dout
     _ik = ""
     if _idem_on:
         _ik = "team:send:idem:" + _tb_send_idem_fingerprint(t, source, summary, ticket, idem_key)
@@ -1028,6 +1218,12 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _dup["idempotent"] = True
             _e5p = _prev.get("payload") if isinstance(_prev.get("payload"), dict) else payload
             _dup = _extra5_comm_send_attach(_dup, dict(_e5p, id=_dup.get("id") or _e5p.get("id") or msg_id), "done")
+            _rtm_d = _rt_mod()
+            if _rtm_d is not None and _rtm_d.ack_state_on():
+                try:
+                    _rtm_d.attach_receipt_ref(redis, _dup, _dup.get("id") or msg_id)
+                except Exception:
+                    pass
             return _dup
         if isinstance(_prev, dict) and _prev.get("pending") is True:
             # 앞선 시도가 저장 뒤 깨우기 전에 끊김 — 같은 메시지로 남은 깨우기만 마저 한다.
@@ -1038,7 +1234,19 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
                 _psubs = payload.get("to") if isinstance(payload.get("to"), list) else subs
                 if not _tb_send_logged(msg_id):
                     _tb_send_persist(payload, t, kind)
-                notice_id, woken = _tb_send_wake(payload, t, kind, _psubs, source, summary, ticket)
+                _pwake_subs, _ = (_tb_pinpoint_subs(t, _psubs, source, summary, ticket)
+                                  if kind == "wake" else (list(_psubs), "off"))
+                if kind == "wake":
+                    try:
+                        _prt = _tb_rt_select(payload, t, _psubs, source, summary, ticket, msg_id)
+                    except Exception:
+                        _prt = None
+                    if isinstance(_prt, dict) and _prt.get("override"):
+                        _pwake_subs = list(_prt.get("targets") or [])
+                if kind == "wake" and payload.get("no_wake_on_ack") is True:
+                    notice_id, woken = "", []
+                else:
+                    notice_id, woken = _tb_send_wake(payload, t, kind, _pwake_subs, source, summary, ticket)
                 _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t,
                         "kind": kind, "subscribers": _psubs, "woken": woken,
                         "duplicate": True, "idempotent": True, "resumed": True}
@@ -1069,6 +1277,12 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
                 _dup["idempotent"] = True
                 _e5p = _pv.get("payload") if isinstance(_pv.get("payload"), dict) else payload
                 _dup = _extra5_comm_send_attach(_dup, dict(_e5p, id=_dup.get("id") or _e5p.get("id") or msg_id), "done")
+                _rtm_d = _rt_mod()
+                if _rtm_d is not None and _rtm_d.ack_state_on():
+                    try:
+                        _rtm_d.attach_receipt_ref(redis, _dup, _dup.get("id") or msg_id)
+                    except Exception:
+                        pass
                 return _dup
             _ret = {"ok": True, "id": (_pv or {}).get("id") or msg_id, "duplicate": True,
                     "idempotent": True, "topic": t, "kind": kind, "subscribers": subs, "woken": []}
@@ -1083,13 +1297,38 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             except Exception:
                 pass
         raise
-    notice_id, woken = _tb_send_wake(payload, t, kind, subs, source, summary, ticket)
+    _wake_subs, _pp_mode = (_tb_pinpoint_subs(t, subs, source, summary, ticket)
+                          if kind == "wake" else (list(subs), "off"))
+    _rt_sel = None
+    if kind == "wake":
+        try:
+            _rt_sel = _tb_rt_select(payload, t, subs, source, summary, ticket, msg_id)
+        except Exception:
+            _rt_sel = None
+        if isinstance(_rt_sel, dict) and _rt_sel.get("override"):
+            _wake_subs = list(_rt_sel.get("targets") or [])
+    if kind == "wake" and payload.get("no_wake_on_ack") is True:
+        notice_id, woken = "", []      # 261229 ACK 에 대한 ACK(재귀 알림) 금지 — 기록만
+    else:
+        notice_id, woken = _tb_send_wake(payload, t, kind, _wake_subs, source, summary, ticket)
+    _rt_sig = None
+    _rtm_s = _rt_mod()
+    if _rtm_s is not None:
+        try:
+            _rt_sig = _rtm_s.publish_signal(redis, msg_id, t, kind,
+                                            woken if kind == "wake" else subs)   # 261229 Redis 변경 신호
+        except Exception:
+            _rt_sig = None
     if _idem_on:
         try:
             booster_res = _booster_deliver(summary, source, topic=t)
         except Exception:
             booster_res = None
-    _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t, "kind": kind, "subscribers": subs, "woken": woken}
+    _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t, "kind": kind, "subscribers": subs, "woken": woken, "pinpoint": _pp_mode}
+    if isinstance(_rt_sel, dict) and _rt_sel and _rt_sel.get("mode") != "flag_off":
+        _out["impact_wake"] = _tb_rt_public(_rt_sel)
+    if isinstance(_rt_sig, dict) and _rt_sig.get("ok"):
+        _out["redis_signal"] = _rt_sig
     if booster_res:
         _out["booster"] = booster_res
     try:
@@ -1123,13 +1362,41 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
         _e5v = None
     if _e5v:
         _out["extra5_comm"] = _e5v   # 261228 EXTRA5_COMM_RECEIPT_V1 관측 전용(기본 ON · =0 롤백)
+    _c3v = None
     try:   # 261228 COMMS_3LAYER(구조개선-16): 공지 계약 판정 관측 전용(차단 0 · 기존 반환 흐름 변경 0)
         from zr_modules import comms_3layer_contract as _c3
         _c3v = _c3.announce_decision(ticket or "", _signal_kind, source, t, summary)
         if _c3v:
-            _out["comms3"] = {"action": _c3v.get("action"), "allowed": bool(_c3v.get("allowed"))}
+            _out["comms3"] = {"action": _c3v.get("action"), "allowed": bool(_c3v.get("allowed")),
+                              "reason": str(_c3v.get("reason") or "")[:160]}
     except Exception:
         pass
+    # ---------- 261229 TEAM_BUS_ACK_STATE_V1: 발신자 영수증 JSON (ACCEPTED/DELIVERED/ACKED/REJECTED) ----------
+    _rtm = _rt_mod()
+    if _rtm is not None and _rtm.ack_state_on():
+        try:
+            _sj = _tb_rt_public(_rt_sel) if isinstance(_rt_sel, dict) else {}
+            _delivered_ok = True if kind == "info" else bool(woken)
+            _dmode = str(_sj.get("mode") or "")
+            if not _dmode:
+                _dmode = "legacy_all" if kind == "wake" else "info_record_only"
+            _rej_reason, _rej_detail = "", ""
+            if isinstance(_c3v, dict) and str(_c3v.get("action") or "") == "REJECTED":
+                _rej_reason = "comms3_rejected"
+                _rej_detail = str(_c3v.get("reason") or "comms3 REJECTED")[:160]
+            _ack_pending = list(woken) if kind == "wake" else (list(subs) if notice_id else [])
+            _ack_state = _rtm.make_ack_state(
+                accepted=True, delivered_ok=_delivered_ok, delivery_mode=_dmode,
+                targets=(woken if kind == "wake" else []), ack_pending=_ack_pending,
+                ack_required=bool(_ack_pending), rejected_reason=_rej_reason,
+                rejected_detail=_rej_detail, reply_of=payload.get("reply_of") or "",
+                no_wake_on_ack=bool(payload.get("no_wake_on_ack")))
+            _rid = "rcpt_" + str(msg_id)
+            _rtm.save_receipt(redis, msg_id, _rid, _ack_state, t, kind, source)
+            _out["receipt_id"] = _rid
+            _out["ack_state"] = _ack_state
+        except Exception:
+            pass
     return _out
 
 
@@ -1385,6 +1652,13 @@ def ack(who, note="받았어요", notice_id=""):
         if _e5a:
             notice["extra5_archive"] = _e5a
     moved = _mark_redis_ack(who, note=note)
+    if notice_id:
+        try:
+            _rtm_ack = _rt_mod()
+            if _rtm_ack is not None and _rtm_ack.ack_state_on():
+                _rtm_ack.ack_receipt(redis, notice_id, who)   # 261229 ACK_STATE: 수신확인 → ACKED
+        except Exception:
+            pass
     msg = json.dumps({"from": who, "note": note, "ts": time.strftime("%F %T"), "moved": moved},
                      ensure_ascii=False)
     return {"ok": True, "moved": moved, "notice": notice, "subscribers": redis("PUBLISH", "team:ack", msg)}
@@ -1463,11 +1737,22 @@ def main():
         idem_key = _opt(args, "--idem-key", "")
         _b3_task = _opt(args, "--task-id", "")
         _b3_gen = _opt(args, "--lease-gen", "")
+        _rt_force = "--force-all" in args
+        if _rt_force:
+            args = [a for a in args if a != "--force-all"]
+        _rt_nwack = "--no-wake-on-ack" in args
+        if _rt_nwack:
+            args = [a for a in args if a != "--no-wake-on-ack"]
+        _rt_dry = "--dry-run" in args
+        if _rt_dry:
+            args = [a for a in args if a != "--dry-run"]
+        _rt_reply_of = _opt(args, "--reply-of", "")
         if len(args) < 2:
-            print("쓰기: send <#토픽> \"내용\" [--from 이름] [--kind info|wake] [--idem-key 키]")
+            print("쓰기: send <#토픽> \"내용\" [--from 이름] [--kind info|wake|emergency] [--idem-key 키] [--force-all] [--reply-of ID] [--no-wake-on-ack] [--dry-run]")
             return 2
         r = send(args[0], " ".join(args[1:]), source=src, kind=kind, ticket=ticket, idem_key=idem_key,
-                 task_id=_b3_task, lease_gen=_b3_gen)
+                 task_id=_b3_task, lease_gen=_b3_gen, force_all=_rt_force, reply_of=_rt_reply_of,
+                 no_wake_on_ack=_rt_nwack, dry_run=_rt_dry)
     elif cmd == "publish":
         src = _opt(args, "--from", "muse")
         kind = _opt(args, "--kind", "")

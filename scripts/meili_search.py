@@ -9,6 +9,9 @@
 
 261228-SEARXNG-WIRE: 로컬 Meili 인덱스에 없는 바깥 세상은 searxng(:18142) 0토큰 검색으로 본다.
   웹검색만 끄기(1초 롤백): MEILI_WEB_SEARCH_V1=0 · 실패/타임아웃이면 빈 hits 폴백.
+
+261229-DAY3A-BIG3: 이미 색인된 10개 인덱스 전부를 기본 검색 대상으로 연다(5 → 10, 나머지 5개 약 5,900문서).
+  롤백(1초): MEILI_ALL_INDEXES_V2=0 → 예전 5개 인덱스만.
 """
 import argparse
 import json
@@ -18,7 +21,13 @@ import sys
 import urllib.request
 
 MEILI_URL = "http://127.0.0.1:7700"
-ALL_INDEXES = ("tickets", "nas_docs", "investigation", "invest_library", "app_content")
+ALL_INDEXES_CORE = ("tickets", "nas_docs", "investigation", "invest_library", "app_content")
+# 261229-DAY3A-BIG3: 이미 색인돼 있던 나머지 5개 인덱스(5,900여 문서) — 새 색인 0.
+ALL_INDEXES_EXTRA = ("study_wife_core", "auto_digest", "music_catalog", "archive", "media")
+if os.environ.get("MEILI_ALL_INDEXES_V2", "1").strip().lower() in {"0", "false", "off", "no"}:
+    ALL_INDEXES = ALL_INDEXES_CORE
+else:
+    ALL_INDEXES = ALL_INDEXES_CORE + ALL_INDEXES_EXTRA
 SEARX_CLI = pathlib.Path(os.environ.get("HERMES_HOME", str(pathlib.Path.home() / ".hermes"))) / "services" / "searxng" / "search.py"
 _SEARX_MOD = None
 

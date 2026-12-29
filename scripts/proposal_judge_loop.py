@@ -116,6 +116,7 @@ def _selftest():
             (BOX/'p_only_false.md').write_text('---\nid: "261226-903"\ntitle: "잘못된 표식"\nready: true\nproposal_only: false\n---\n본문\n', encoding='utf-8')
             (BOX/'p_normal.md').write_text('---\nid: "261226-904"\ntitle: "무표식 정상"\nready: true\n---\n본문\n', encoding='utf-8')
             (BOX/'p_dup.md').write_text('---\nid: "261226-905"\ntitle: "이미 있는 제목"\nready: true\n---\n중복 본문\n', encoding='utf-8')
+            import json as _j; (BOX/'_결재검토상태.json').write_text(_j.dumps({n:{'route':'auto','dev':{'verdict':'approve'}} for n in ('p_normal.md','p_only_false.md','p_dup.md')}), encoding='utf-8')
 
             _os.environ.pop("PROPOSAL_ONLY_GUARD", None)
             sys.argv = ['proposal_judge_loop.py']
@@ -156,9 +157,21 @@ def main():
     before = counts(); moved = {'채택':0,'보류':0,'내림':0,'남김':0}
     _existing = _existing_titles()
     dest = {'채택':WAIT,'보류':WAIT,'내림':CANCEL}  # 2026-12-22 보류 폐지: 보류 판정은 대기+blocked_reason
+    _intake_state = {}
+    if _os.environ.get("PROPOSAL_INTAKE_V1", "1").strip() != "0":
+        try:
+            import json as _json
+            _intake_state = _json.loads((BOX / '_결재검토상태.json').read_text(encoding='utf-8'))
+        except Exception:
+            _intake_state = {}
     for f in sorted(BOX.glob('*.md')):
         if '.bak' in f.name: continue
         v, why = judge(f)
+        if v == '채택' and _intake_state is not None and _os.environ.get("PROPOSAL_INTAKE_V1", "1").strip() != "0":
+            _e = _intake_state.get(f.name) or {}
+            # 입구 분류 한 구조: 분류·실행 의견 없이 채택으로 건너뛰지 않는다(자동 승인 금지).
+            if _e.get('route') not in ('auto', 'small') or not ((_e.get('dev') or {}).get('verdict')):
+                v, why = '남김', '입구 분류·실행 의견 먼저 (route=%s)' % (_e.get('route') or '미분류')
         if v == '채택':
             _txt = f.read_text(errors='ignore')
             _m = re.search(r'^title:\s*"?([^"\n]+)', _txt[:2000], re.M) or re.search(r'^#\s+(.+)$', _txt, re.M)

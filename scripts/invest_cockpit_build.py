@@ -40,7 +40,9 @@ DASH = HOME / "services" / "runtime" / "dashboard"
 DATA = DASH / "data"
 OUT = Path(os.environ.get("INVEST_COCKPIT_OUT") or (DATA / "invest_cockpit_snapshot.json"))
 WATCHLIST = Path(os.environ.get("INVEST_COCKPIT_WATCHLIST") or (DATA / "watchlist_snapshot.json"))
-ICT_PLAN = Path(os.environ.get("INVEST_COCKPIT_ICT") or (DATA / "ict_30day_plan.json"))
+# 261229 TB-ISO1: 30일 플랜 정본은 invest_overlay/ict. 없을 때만 dashboard/data 폴백.
+_ICT_CANON = HOME / "data" / "invest_overlay" / "ict" / "ict_30day_plan.json"
+ICT_PLAN = Path(os.environ.get("INVEST_COCKPIT_ICT") or (_ICT_CANON if _ICT_CANON.is_file() else (DATA / "ict_30day_plan.json")))
 LOAD_MAX = float(os.environ.get("INVEST_COCKPIT_LOAD_MAX") or 12.0)
 FLAG = str(os.environ.get("INVEST_COCKPIT_V1", "1")).strip().lower()
 SCHEMA = "invest_cockpit_snapshot/v1"

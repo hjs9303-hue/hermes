@@ -1,0 +1,275 @@
+<script id="mw-hero-reco-261229">
+/* 261229 keyring_4: C004 히어로 추천 배너 — 시간대와 취향을 반영한 오늘의 대표 큐레이션 */
+(function(){
+  if (window.__mwHeroReco) return; window.__mwHeroReco = true;
+  var CARD_ID = "mw-hero-reco";
+  var card = null, booted = false, fetching = false;
+  var st = { items: [], loaded: false, failed: false, picks: [], idx: 0 };
+
+  var BANDS = {
+    morning: { label: "아침", emoji: "\uD83C\uDF05", words: ["아침","모닝","상쾌","산뜻","어쿠스틱","인디","indie","팝","pop","청량","햇살","출근","카페","cafe","acoustic"] },
+    day: { label: "낮", emoji: "\u2600\uFE0F", words: ["집중","focus","활력","팝","pop","드라이브","신나","댄스","dance","오후","리듬","rhythm","청량","upbeat","edm"] },
+    night: { label: "밤", emoji: "\uD83C\uDF19", words: ["밤","새벽","저녁","발라드","ballad","잔잔","어쿠스틱","피아노","로파이","lofi","재즈","jazz","위로","감성","r&b","소울"] }
+  };
+  function bandKey(h){
+    if (h === undefined || h === null) h = new Date().getHours();
+    if (h >= 5 && h < 12) return "morning";
+    if (h >= 12 && h < 18) return "day";
+    return "night";
+  }
+  function hourLabel(){
+    var h = new Date().getHours();
+    if (h < 5) return "새벽 " + h + "시";
+    if (h < 12) return "오전 " + h + "시";
+    if (h < 18) return "오후 " + (h - 12) + "시";
+    return "저녁 " + (h - 12) + "시";
+  }
+  function todayKey(){
+    var d = new Date(Date.now() + 9 * 3600000);
+    function p(n){ return (n < 10 ? "0" : "") + n; }
+    return d.getUTCFullYear() + p(d.getUTCMonth() + 1) + p(d.getUTCDate());
+  }
+  function decodeEnt(s){
+    try { var ta = document.createElement("textarea"); ta.innerHTML = String(s || ""); return ta.value; } catch(e){ return String(s || ""); }
+  }
+
+  function addCss(){
+    if (document.getElementById("mw-hr-css")) return;
+    var sty = document.createElement("style");
+    sty.id = "mw-hr-css";
+    sty.textContent =
+      "#mw-hero-reco{box-sizing:border-box;height:152px;margin:0 0 10px;padding:12px 14px;border-radius:16px;background:var(--card,#fff);border:1px solid var(--line,rgba(128,128,128,.25));display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;text-align:left}" +
+      ".mw-hr-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;height:20px}" +
+      ".mw-hr-tag{font-size:13px;font-weight:700;color:var(--accent,#3b6fd4);white-space:nowrap}" +
+      ".mw-hr-taste{font-size:12px;color:var(--dim,#777);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52%}" +
+      ".mw-hr-main{display:flex;align-items:center;gap:10px;height:58px}" +
+      ".mw-hr-art{width:56px;height:56px;flex:0 0 56px;border-radius:12px;overflow:hidden;background:var(--bg2,#eee);display:flex;align-items:center;justify-content:center;font-size:20px}" +
+      ".mw-hr-art img{width:56px;height:56px;object-fit:cover;display:block}" +
+      ".mw-hr-txt{flex:1 1 auto;min-width:0}" +
+      ".mw-hr-title{font-size:16px;font-weight:700;line-height:22px;height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".mw-hr-sub{font-size:12.5px;color:var(--dim,#777);line-height:18px;height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".mw-hr-btns{display:flex;gap:8px;height:40px}" +
+      ".mw-hr-play{flex:1 1 auto;height:40px;border:0;border-radius:12px;background:var(--accent,#3b6fd4);color:#fff;font-size:14px;font-weight:700;cursor:pointer}" +
+      ".mw-hr-next{flex:0 0 auto;height:40px;padding:0 14px;border:1px solid var(--line,rgba(128,128,128,.3));border-radius:12px;background:transparent;color:inherit;font-size:13px;cursor:pointer}" +
+      ".mw-hr-play[disabled]{opacity:.45}";
+    document.head.appendChild(sty);
+  }
+
+  function readTaste(){
+    var out = { artists: [], moods: [], likedArtists: [], recentArtists: [] };
+    try {
+      var v = JSON.parse(localStorage.getItem("mw_onboard_v1") || "null");
+      if (v && typeof v === "object" && !Array.isArray(v)){
+        if (Array.isArray(v.artists)) out.artists = v.artists.filter(function(s){ return typeof s === "string" && s; });
+        if (Array.isArray(v.moods)) out.moods = v.moods.filter(function(s){ return typeof s === "string" && s; });
+      }
+    } catch(e){}
+    try {
+      var liked = JSON.parse(localStorage.getItem("mw_liked_v1") || "[]");
+      if (Array.isArray(liked)) out.likedArtists = liked.map(function(t){ return (t && typeof t.artist === "string") ? t.artist : ""; }).filter(Boolean);
+    } catch(e){}
+    try {
+      var rec = JSON.parse(localStorage.getItem("mw_recent_tracks") || "[]");
+      if (Array.isArray(rec)) out.recentArtists = rec.map(function(t){ return (t && typeof t.artist === "string") ? t.artist : ""; }).filter(Boolean);
+    } catch(e){}
+    return out;
+  }
+
+  function buildPicks(){
+    var items = st.items || [];
+    if (!items.length) return [];
+    var taste = readTaste();
+    var band = BANDS[bandKey()];
+    var moodMap = {
+      "\uC2E0\uB098\uB294": ["신나","댄스","dance","팝","pop"],
+      "\uCC28\uBD84\uD55C": ["잔잔","발라드","ballad","피아노","어쿠스틱"],
+      "\uC9D1\uC911": ["집중","focus","피아노","로파이","lofi"],
+      "\uC6B4\uB3D9": ["운동","댄스","dance","edm","힙합","hiphop"],
+      "\uC0C8\uBCC4 \uAC10\uC131": ["새벽","밤","발라드","잔잔","어쿠스틱","피아노"],
+      "\uB4DC\uB77C\uC774\uBE0C": ["드라이브","신나","댄스","팝","여름","시원"]
+    };
+    var moodWords = [];
+    (taste.moods || []).forEach(function(m){ var w = moodMap[m]; if (w) moodWords = moodWords.concat(w); });
+
+    var favs = [];
+    function addFav(a, w){
+      var s = String(a || "").trim(); if (!s) return;
+      var k = s.toLowerCase(); if (k === "가수 미상") return;
+      for (var i = 0; i < favs.length; i++) if (favs[i].k === k) return;
+      favs.push({ k: k, d: s, w: w });
+    }
+    (taste.artists || []).forEach(function(a){ addFav(a, 6); });
+    (taste.likedArtists || []).slice(0, 10).forEach(function(a){ addFav(a, 4); });
+    (taste.recentArtists || []).slice(0, 8).forEach(function(a){ addFav(a, 3); });
+
+    var scored = items.map(function(it, i){
+      var title = decodeEnt(it.title);
+      var artist = String(it.artist || "");
+      var hay = (title + " " + artist).toLowerCase();
+      var sc = 0, why = "";
+      for (var fi = 0; fi < favs.length; fi++){
+        if (hay.indexOf(favs[fi].k) >= 0){ sc += favs[fi].w; why = (favs[fi].w >= 6 ? "좋아하는 " : "자주 듣는 ") + favs[fi].d; break; }
+      }
+      for (var mi = 0; mi < moodWords.length; mi++){
+        if (hay.indexOf(moodWords[mi]) >= 0){ sc += 2; if (!why) why = "취향 분위기"; break; }
+      }
+      for (var wi = 0; wi < band.words.length; wi++){
+        if (hay.indexOf(band.words[wi]) >= 0){ sc += 2; if (!why) why = band.label + "에 어울리는 곡"; break; }
+      }
+      sc += Math.max(0, 4 - (Number(it.rank) || 100) * 0.05);
+      if (!why) why = "오늘 차트 " + (it.rank || "") + "위";
+      return { it: it, title: title, artist: artist, sc: sc, why: why, i: i };
+    });
+    scored.sort(function(a, b){ return (b.sc - a.sc) || (a.i - b.i); });
+    return scored.slice(0, 5);
+  }
+
+  function tasteLabel(taste){
+    var bits = [];
+    (taste.artists || []).slice(0, 2).forEach(function(a){ bits.push(a); });
+    (taste.moods || []).slice(0, 2).forEach(function(m){ bits.push(m); });
+    if (!bits.length && (taste.likedArtists || []).length) bits.push(taste.likedArtists[0]);
+    if (!bits.length && (taste.recentArtists || []).length) bits.push(taste.recentArtists[0]);
+    return bits.slice(0, 3).join(" · ");
+  }
+
+  function el(id){ return card ? card.querySelector("#" + id) : null; }
+
+  function paint(){
+    if (!card) return;
+    var tag = el("mw-hr-tag"), tasteEl = el("mw-hr-taste"), art = el("mw-hr-art"),
+        title = el("mw-hr-title"), sub = el("mw-hr-sub"), play = el("mw-hr-play"), next = el("mw-hr-next");
+    if (!tag || !title) return;
+    tag.textContent = BANDS[bandKey()].emoji + " " + hourLabel() + " · 오늘의 대표 추천";
+    var tl = tasteLabel(readTaste());
+    tasteEl.textContent = tl ? ("취향 · " + tl) : "취향을 고르면 더 잘 맞춰요";
+
+    function emptyState(icon, t, s, nextTxt){
+      art.textContent = icon;
+      title.textContent = t;
+      sub.textContent = s;
+      play.disabled = true; play.textContent = "지금 듣기";
+      play.removeAttribute("data-act"); play.removeAttribute("data-id");
+      next.textContent = nextTxt;
+    }
+    if (st.failed){ emptyState("\uD83C\uDFA7", "오늘의 추천을 불러오지 못했어요", "잠시 후 다시 시도해 주세요", "다시 시도"); return; }
+    if (!st.loaded){ emptyState("\uD83C\uDFA7", "오늘의 추천을 고르는 중…", "시간대와 취향을 살펴보고 있어요", "다른 추천"); return; }
+    if (!st.picks.length){ emptyState("\uD83C\uDFA7", "오늘의 추천 곡이 아직 없어요", "차트가 준비되면 여기에 보여 드려요", "추천 새로고침"); return; }
+
+    var p = st.picks[st.idx % st.picks.length];
+    art.innerHTML = "";
+    if (p.it.img){
+      var im = document.createElement("img");
+      im.alt = ""; im.loading = "lazy";
+      im.src = "/music-app/api/cover?u=" + encodeURIComponent(p.it.img) + "&title=" + encodeURIComponent(p.title) + "&artist=" + encodeURIComponent(p.artist);
+      im.onerror = function(){ try { im.remove(); art.textContent = "\uD83C\uDFA7"; } catch(e){} };
+      art.appendChild(im);
+    } else {
+      art.textContent = "\uD83C\uDFA7";
+    }
+    title.textContent = p.title;
+    sub.textContent = p.artist + " · " + p.why;
+    play.disabled = false;
+    play.textContent = "▶ 지금 듣기";
+    play.setAttribute("data-act", "play");
+    play.setAttribute("data-id", "h" + p.it.rank);
+    next.textContent = st.picks.length > 1 ? "다른 추천" : "추천 새로고침";
+  }
+
+  function load(){
+    if (fetching) return;
+    fetching = true;
+    fetch("/music-app/api/chart?date=" + todayKey(), { cache: "no-store" }).then(function(r){ return r.json(); }).then(function(d){
+      fetching = false;
+      if (d && d.ok && Array.isArray(d.items)){
+        st.items = d.items.filter(function(it){ return it && typeof it === "object" && it.title; });
+        st.loaded = true; st.failed = false;
+        st.picks = buildPicks();
+        if (st.idx >= st.picks.length) st.idx = 0;
+      } else {
+        st.failed = true;
+      }
+      paint();
+    }).catch(function(){
+      fetching = false; st.failed = true; paint();
+    });
+  }
+
+  function buildCard(){
+    addCss();
+    card = document.createElement("section");
+    card.id = CARD_ID;
+    card.setAttribute("aria-label", "시간대와 취향을 반영한 오늘의 대표 추천");
+    card.innerHTML =
+      '<div class="mw-hr-head"><span class="mw-hr-tag" id="mw-hr-tag"></span><span class="mw-hr-taste" id="mw-hr-taste"></span></div>' +
+      '<div class="mw-hr-main"><div class="mw-hr-art" id="mw-hr-art"></div>' +
+      '<div class="mw-hr-txt"><div class="mw-hr-title" id="mw-hr-title"></div><div class="mw-hr-sub" id="mw-hr-sub"></div></div></div>' +
+      '<div class="mw-hr-btns"><button type="button" class="mw-hr-play" id="mw-hr-play"></button><button type="button" class="mw-hr-next" id="mw-hr-next"></button></div>';
+    card.addEventListener("click", function(e){
+      var t = e.target;
+      if (!t || !t.closest) return;
+      if (t.closest("#mw-hr-next")){
+        e.preventDefault(); e.stopPropagation();
+        if (st.failed){ st.failed = false; paint(); load(); }
+        else if (st.picks.length > 1){ st.idx = (st.idx + 1) % st.picks.length; paint(); }
+        else if (st.loaded){ st.loaded = false; paint(); load(); }
+        return;
+      }
+    }, true);
+    paint();
+  }
+
+  function inject(){
+    try {
+      if (document.body.getAttribute("data-tab") !== "home") return;
+      var v = document.getElementById("view");
+      if (!v || !v.children.length) return;
+      if (v.querySelector(".mw-splash")) return;
+      if (!card) buildCard();
+      /* mw_ui_rows.js 가 40ms 뒤 .hero 를 맨 앞으로 옮긴다 → 같은 순간에 우리가 먼저 옮겨
+         재정렬 흔들림을 없애고, 배너는 hero 바로 뒤에 둔다(충돌·깜빡임 0) */
+      var hero = null;
+      for (var i = 0; i < v.children.length; i++){
+        if (v.children[i].classList && v.children[i].classList.contains("hero")){ hero = v.children[i]; break; }
+      }
+      if (hero && v.firstElementChild !== hero){ v.insertBefore(hero, v.firstElementChild); }
+      var anchor = hero ? hero.nextSibling : v.firstChild;
+      if (anchor === card) return;
+      v.insertBefore(card, anchor);
+    } catch(e){}
+  }
+
+  /* #view.innerHTML 대입과 같은 순간에 끼워 넣어야 첫 페인트 전에 자리가 잡힌다(화면 흔들림 0).
+     MutationObserver 는 뒤따라 도는 보조(다른 경로로 내용이 바뀔 때만). */
+  function hookView(v){
+    try {
+      if (v.__mwHrHooked) return;
+      var d = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+      if (!d || !d.set) return;
+      v.__mwHrHooked = true;
+      Object.defineProperty(v, "innerHTML", {
+        configurable: true,
+        get: function(){ return d.get.call(this); },
+        set: function(html){ d.set.call(this, html); try { inject(); } catch(e){} }
+      });
+    } catch(e){}
+  }
+
+  function start(){
+    var v = document.getElementById("view");
+    if (!v || booted) return;
+    booted = true;
+    hookView(v);
+    var mo = new MutationObserver(function(){ inject(); });
+    mo.observe(v, { childList: true });
+    inject();
+  }
+  start();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  if (!booted){
+    var tick = setInterval(function(){ start(); if (booted) clearInterval(tick); }, 300);
+    setTimeout(function(){ clearInterval(tick); }, 15000);
+  }
+  load();
+})();
+</script>

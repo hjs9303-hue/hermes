@@ -485,13 +485,56 @@ def _nerve_tick():
         print("nerve_tick_error", str(exc)[:120], flush=True)
 
 
+# ---------- 261229 DAY4B: hermes:bus:rev 변경 신호 구독(관측 전용 — 깨우기 0, 이중 기상 방지) ----------
+#   team_bus send 가 저장 성공 직후 {id,topic,rev,targets} 1줄을 hermes:bus:rev 로 publish 한다.
+#   깨우기 신호(q:team:wake:<who>)는 이미 따로 오므로 여기서는 wake 를 절대 하지 않고 수신 영수증만 남긴다.
+#   롤백: WAKE_BUS_REV_SUB_V1=0 → 구독 안 함(NUMSUB 0). 서비스 재시작 후 적용.
+_WAKE_BUS_REV_ENV = "WAKE_BUS_REV_SUB_V1"
+_WAKE_BUS_REV_CHANNEL = "hermes:bus:rev"
+_WAKE_BUS_REV_SEEN_KEY = "hermes:bus:rev:seen"
+
+
+def _bus_rev_sub_on():
+    return os.environ.get(_WAKE_BUS_REV_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _subscribe_channels(ps):
+    """깨우기 패턴 + (기본 ON) hermes:bus:rev 변경 신호 채널을 구독한다. 반환: bus_rev 구독 여부."""
+    ps.psubscribe("q:team:wake:*")
+    if not _bus_rev_sub_on():
+        return False
+    ps.subscribe(_WAKE_BUS_REV_CHANNEL)
+    return True
+
+
+def _bus_rev_seen(raw):
+    """hermes:bus:rev 수신 영수증(관측 전용) — 깨우기·스폰 없음. Redis 영수증 키 TTL 3일."""
+    try:
+        p = json.loads(raw or "{}")
+        if not isinstance(p, dict):
+            p = {}
+    except Exception:
+        p = {}
+    try:
+        now = time.time()
+        rec = {"rev": p.get("rev"), "id": str(p.get("id") or ""), "topic": str(p.get("topic") or ""),
+               "targets": len(p.get("targets") or []), "ts": now, "at": time.strftime("%F %T")}
+        r.set(_WAKE_BUS_REV_SEEN_KEY, json.dumps(rec, ensure_ascii=False), ex=3 * 24 * 3600)
+        r.hincrby("q:team:bus_rev_seen", "count", 1)
+        r.expire("q:team:bus_rev_seen", 3 * 24 * 3600)
+        return rec
+    except Exception:
+        return None
+
+
 def main():
     ps = r.pubsub()
-    ps.psubscribe("q:team:wake:*")
+    _bus_rev_sub = _subscribe_channels(ps)
     _wk_load()
     _wk_roll(); _wk_save()
     _reg = _ensure_registry()
-    _start_msg = "wake subscriber start registry=%s" % json.dumps(_reg, ensure_ascii=False)
+    _start_msg = "wake subscriber start registry=%s bus_rev=%s" % (
+        json.dumps(_reg, ensure_ascii=False), _bus_rev_sub)
     print(_start_msg, flush=True)
     _wlog(_start_msg)
     _last_retry_tick = 0.0
@@ -499,7 +542,12 @@ def main():
         msg = ps.get_message(timeout=1.0)
         _last_retry_tick = _tick_retry(_last_retry_tick)
         _nerve_tick()
-        if not msg or msg.get("type") != "pmessage":
+        if not msg:
+            continue
+        if msg.get("type") == "message" and (msg.get("channel") or "") == _WAKE_BUS_REV_CHANNEL:
+            _bus_rev_seen(msg.get("data") or "")
+            continue
+        if msg.get("type") != "pmessage":
             continue
         channel = msg.get("channel") or ""
         who = channel.rsplit(":", 1)[-1]

@@ -27,7 +27,13 @@ LEASE_ENV = "NEEDED_NOW_LEASE_V1"
 LEASE_TTL_ENV = "NEEDED_NOW_LEASE_TTL_S"
 DEFAULT_LEASE_TTL_S = 3600
 SHA_SYNC_ENV = "NEEDED_SHA_SYNC_V1"
+CAS_ENV = "NEEDED_NOW_CAS_V1"  # 261229 구조개선-46: 원자적 CAS(세대/etag)·영수증 규격 · 0 이면 종전 동작
 UNKNOWN = "[미확인]"
+# 261229 C3 #20/F 흡수: 수요표 P1/P2/P3 충돌 + 입구 권위 분리(읽기 전용 검토 · 롤백 DEMAND_SCOPE_REVIEW_V1=0)
+REVIEW_ENV = "DEMAND_SCOPE_REVIEW_V1"
+DEMAND_PRODUCER = "demand"
+IMMUNE_PRODUCER = "immune"
+IMMUNE_JSON = "CODEPACK_NEEDED_NOW_IMMUNE.json"
 
 
 MANDATORY_PATCH_FIELDS = (
@@ -119,6 +125,43 @@ def claim_active(item: Dict[str, Any] | None, now: _dt.datetime | None = None) -
     return not _lease_expired(item.get("lease_until"), now=now)
 
 
+
+
+def _cas_enabled() -> bool:
+    """NEEDED_NOW_CAS_V1 (기본 1): 0 이면 종전 claim 사유·영수증 없이 동작(1초 롤백)."""
+    return str(os.environ.get(CAS_ENV, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _item_etag(item: Dict[str, Any]) -> str:
+    """항목의 현재 세대 지문(claim_epoch·owner·base_sha) — CAS 기대값 비교용."""
+    patch = item.get("patch") if isinstance(item.get("patch"), dict) else {}
+    raw = "|".join([str(item.get("id") or ""), str(int(item.get("claim_epoch") or 0)),
+                    str(item.get("claimed_by") or ""), str(patch.get("base_sha") or "")])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _make_receipt(item: Dict[str, Any]) -> Dict[str, Any]:
+    """단계 간 전달 영수증 규격: need_id + base_sha + claim_epoch (+etag, claimed_by)."""
+    patch = item.get("patch") if isinstance(item.get("patch"), dict) else {}
+    return {"need_id": str(item.get("id") or ""), "base_sha": str(patch.get("base_sha") or UNKNOWN),
+            "claim_epoch": int(item.get("claim_epoch") or 0), "etag": _item_etag(item),
+            "claimed_by": str(item.get("claimed_by") or "")}
+
+
+def verify_receipt(item: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, Any]:
+    """영수증이 현재 수요표 항목과 같은 세대인지 검증(need_id·base_sha·claim_epoch·etag)."""
+    if not isinstance(receipt, dict):
+        return {"ok": False, "reason": "CONFLICT:RECEIPT_NOT_OBJECT"}
+    if str(receipt.get("need_id") or "") != str(item.get("id") or ""):
+        return {"ok": False, "reason": "CONFLICT:NEED_ID_MISMATCH"}
+    cur = _make_receipt(item)
+    for k in ("base_sha", "claim_epoch"):
+        if str(receipt.get(k)) != str(cur.get(k)):
+            return {"ok": False, "reason": "CONFLICT:STALE_%s" % k.upper(),
+                    "expected": cur.get(k), "got": receipt.get(k)}
+    if receipt.get("etag") and str(receipt.get("etag")) != cur["etag"]:
+        return {"ok": False, "reason": "CONFLICT:ETAG_MISMATCH", "expected": cur["etag"], "got": receipt.get("etag")}
+    return {"ok": True, "need_id": cur["need_id"], "claim_epoch": cur["claim_epoch"], "etag": cur["etag"]}
 
 
 def _enabled() -> bool:
@@ -350,10 +393,10 @@ def _find_item(data: Dict[str, Any], item_id: str) -> Dict[str, Any] | None:
 
 
 
-# 261228 mealkit4 — 묶음F 합성 계약 관찰 훅(REVIEW_ONLY · 기본 OFF: F_CONTRACT_HOOK_V1=1 · 롤백 F_CONTRACT_HOOK_V1=0)
+# 261228 mealkit4 — 묶음F 합성 계약 관찰 훅(REVIEW_ONLY · 261229 기본 ON · 롤백 F_CONTRACT_HOOK_V1=0)
 def _f_contract_observe(item: Dict[str, Any], args: Any) -> Dict[str, Any]:
     """현재 demand 항목을 묶음F 합성 계약으로 판정해 제안만 남긴다(상태 변경 0 · 예외 시 ERROR 한 줄)."""
-    if os.environ.get("F_CONTRACT_HOOK_V1", "0") != "1":
+    if os.environ.get("F_CONTRACT_HOOK_V1", "1") != "1":
         return {}
     try:
         import importlib.util, time as _t
@@ -432,12 +475,24 @@ def cmd_claim(args: argparse.Namespace) -> int:
         owner = item["claimed_by"]
         lease_on = _lease_enabled()
         expired = bool(lease_on and owner and owner != args.agent and _lease_expired(item.get("lease_until")))
+        cas_on = _cas_enabled()
+        expect_epoch = getattr(args, "expect_epoch", None)
+        if cas_on and expect_epoch is not None:
+            cur_epoch = int(item.get("claim_epoch") or 0)
+            if cur_epoch != int(expect_epoch):
+                return {"ok": False, "reason": "CONFLICT:EPOCH_MISMATCH", "id": args.id,
+                        "expected_epoch": int(expect_epoch), "claim_epoch": cur_epoch, "etag": _item_etag(item)}
         if owner and owner != args.agent and not args.force and not expired:
-            return {"ok": False, "reason": f"ALREADY_CLAIMED_BY:{owner}", "id": args.id}
+            reason = f"ALREADY_CLAIMED_BY:{owner}"
+            if cas_on:
+                reason = f"CONFLICT:{reason}"
+            return {"ok": False, "reason": reason, "id": args.id, "claimed_by": owner,
+                    "claim_epoch": int(item.get("claim_epoch") or 0), "etag": _item_etag(item)}
         prev_owner = owner
         item["claimed_by"] = args.agent
         item["status"] = "CLAIMED"
-        res: Dict[str, Any] = {"ok": True, "id": args.id, "claimed_by": args.agent}
+        res: Dict[str, Any] = {"ok": True, "id": args.id, "claimed_by": args.agent,
+                               "slot_identity": f"{DEMAND_PRODUCER}:{args.id}"}
         if lease_on:
             try:
                 prev_epoch = int(item.get("claim_epoch") or 0)
@@ -452,13 +507,50 @@ def cmd_claim(args: argparse.Namespace) -> int:
             res["lease_until"] = item["lease_until"]
             if expired:
                 res["reclaimed_from"] = prev_owner
-        res["f_contract"] = _f_contract_observe(item, args)   # 261228 mealkit4 — F_CONTRACT_HOOK_V1=0 기본 OFF
+        if cas_on:
+            res["etag"] = _item_etag(item)
+            res["receipt"] = _make_receipt(item)
+        res["f_contract"] = _f_contract_observe(item, args)   # 261228 mealkit4 — 261229 기본 ON · 롤백 F_CONTRACT_HOOK_V1=0
         return res
 
 
     res = _mutate(target, _op)
+    _ro = getattr(args, "receipt_out", "")
+    if res.get("ok") and _ro:
+        try:
+            rp = Path(_ro)
+            rp.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(rp, json.dumps(res.get("receipt") or {}, ensure_ascii=False, indent=2) + "\n")
+            res["receipt_path"] = str(rp)
+        except Exception as _exc:  # 영수증 파일 쓰기 실패는 claim 자체를 되돌리지 않는다
+            res["receipt_write_error"] = str(_exc)[:120]
     print(json.dumps(res, ensure_ascii=False))
     return 0 if res.get("ok") or res.get("skipped") else 2
+
+
+def cmd_verify_receipt(args: argparse.Namespace) -> int:
+    """단계 간 영수증(need_id+base_sha+claim_epoch)이 지금 수요표 항목과 같은 세대인지 검증."""
+    target = Path(args.file)
+    raw = getattr(args, "receipt_json", "") or ""
+    if not raw and getattr(args, "receipt", ""):
+        raw = Path(args.receipt).read_text(encoding="utf-8")
+    try:
+        receipt = json.loads(raw or "{}")
+    except Exception:
+        print(json.dumps({"ok": False, "reason": "CONFLICT:RECEIPT_UNREADABLE"}, ensure_ascii=False))
+        return 2
+    if not target.exists():
+        print(json.dumps({"ok": False, "reason": "CONFLICT:DEMAND_FILE_MISSING"}, ensure_ascii=False))
+        return 2
+    with target.open("r", encoding="utf-8") as rf:
+        data = _load_locked(rf)
+    item = _find_item(data, str(receipt.get("need_id") or getattr(args, "id", "") or ""))
+    if item is None:
+        print(json.dumps({"ok": False, "reason": "CONFLICT:ITEM_NOT_FOUND"}, ensure_ascii=False))
+        return 2
+    res = verify_receipt(item, receipt)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 2
 
 
 
@@ -506,6 +598,123 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+
+
+# ─────────────── 261229 C3 #20/F 흡수: 수요표 P1/P2/P3 충돌 + 입구 권위 분리 (읽기 전용 검토) ───────────────
+# 왜: CODEPACK_NEEDED_NOW.json(producer=demand)과 CODEPACK_NEEDED_NOW_IMMUNE.json(producer=immune)은
+#     둘 다 P1/P2/P3 슬롯 id를 쓴다 — id만으로 합치면 6행이 3행으로 충돌한다. 표시 신원은 producer:slot,
+#     작업 권위는 owner 승인 binding(canonical_target_ref·intent_key·scope_sha·dod_sha·contract_sha·
+#     verified_live_sha)이 있어야 하는 별도 식별자다(READY 는 적용 권한 아님).
+# 부품: zr_modules/demand_scope_review.py(C3 #20/F 원문 그대로) · 쓰기 0 · 경로/명령/비밀값 출력 0
+# 롤백(1초): DEMAND_SCOPE_REVIEW_V1=0 → 검토 비활성(HOLD ENV_DISABLED) · 미설정 시 기본 ON(읽기 전용)
+
+
+def _review_enabled() -> bool:
+    return str(os.environ.get(REVIEW_ENV, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _load_scope_review_module():
+    try:
+        import importlib.util
+        cand = Path(__file__).resolve().parent / "zr_modules" / "demand_scope_review.py"
+        if not cand.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("demand_scope_review", str(cand))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _scope_review_source(path: Any, producer: str) -> Dict[str, Any] | None:
+    """수요표 파일 1장 → owner 인증 소스(demand_scope_review 입력). 원문 bytes 그대로, sha=sha256(raw)."""
+    try:
+        p = Path(str(path))
+        if not p.is_file():
+            return None
+        raw = p.read_bytes()
+    except OSError:
+        return None
+    revision = ""
+    try:
+        body = json.loads(raw.decode("utf-8", "strict"))
+        if isinstance(body, dict):
+            revision = str(body.get("updated_at") or "").strip()
+    except (ValueError, UnicodeError, RecursionError):
+        pass
+    return {
+        "producer": producer,
+        "source_id": (p.name or producer)[:256],
+        "revision": revision,
+        "source_sha": hashlib.sha256(raw).hexdigest(),
+        "authoritative": True,
+        "raw": raw,
+    }
+
+
+def review_scope(demand_file: Any = None, immune_file: Any = None,
+                 bindings: Any = None, prior: Any = None, enabled: bool | None = None) -> Dict[str, Any]:
+    """두 수요표(producer=demand/immune)의 P1/P2/P3 충돌·입구 권위 분리 읽기 전용 검토.
+
+    - 표시: producer:slot 신원으로 demand:P1..P3 + immune:P1..P3 = 최대 6행 보존(같은 id라도 충돌 아님).
+    - 권위: owner 승인 binding 이 없으면 state=WAIT(SCOPE_AUTHORITY_MISSING) → review work 0.
+      binding 의 canonical scope(같은 대상·같은 범위·같은 현재 SHA)는 2행 표시 · 1 review work,
+      같은 scope 에 현재 SHA 가 충돌하면 HOLD(CANONICAL_SCOPE_CURRENT_SHA_CONFLICT).
+    - 반환은 raw stdout/argv/경로/비밀값을 싣지 않는다. 쓰기 0. immune_file=False → 면역 표 제외.
+      enabled=False / DEMAND_SCOPE_REVIEW_V1=0 → ENV_DISABLED.
+    """
+    if enabled is None:
+        enabled = _review_enabled()
+    mod = _load_scope_review_module()
+    if mod is None:
+        return {"status": "HOLD", "reason": "MODULE_MISSING", "review_only": True, "auto_intake": False,
+                "execution_authorized": False, "queue_writes": 0, "new_issues": 0, "go_count": 0, "deploy_count": 0}
+    dpath = Path(str(demand_file)) if demand_file else (Path(__file__).resolve().parent.parent / "state" / DEFAULT_JSON)
+    if immune_file is False:
+        ipath = None
+    elif immune_file:
+        ipath = Path(str(immune_file))
+    else:
+        ipath = dpath.with_name(IMMUNE_JSON)
+    sources: List[Dict[str, Any]] = []
+    ds = _scope_review_source(dpath, DEMAND_PRODUCER)
+    if ds is not None:
+        sources.append(ds)
+    if ipath is not None:
+        isrc = _scope_review_source(ipath, IMMUNE_PRODUCER)
+        if isrc is not None:
+            sources.append(isrc)
+    if not sources:
+        return {"status": "HOLD", "reason": "SOURCE_UNAVAILABLE", "review_only": True, "auto_intake": False,
+                "execution_authorized": False, "queue_writes": 0, "new_issues": 0, "go_count": 0, "deploy_count": 0}
+    b = bindings if isinstance(bindings, (list, tuple)) else []
+    p = prior if isinstance(prior, (list, tuple)) else []
+    return mod.review_demands(sources, b, p, enabled=bool(enabled))
+
+
+def _review_json_list(raw_path: str) -> List[Any]:
+    """owner 가 넘긴 binding/prior JSON 배열 파일 읽기. 없으면 [] · 깨진 값은 [None] 로 넘겨 모듈이 HOLD 판정."""
+    s = str(raw_path or "").strip()
+    if not s:
+        return []
+    try:
+        arr = json.loads(Path(os.path.expanduser(s)).read_text(encoding="utf-8"))
+        return arr if isinstance(arr, list) else [None]
+    except Exception:
+        return [None]
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    res = review_scope(
+        demand_file=args.file,
+        immune_file=getattr(args, "immune_file", "") or None,
+        bindings=_review_json_list(getattr(args, "bindings", "")),
+        prior=_review_json_list(getattr(args, "prior", "")),
+        enabled=False if getattr(args, "no_enable", False) else None,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
 
 
 def run_selftest() -> int:
@@ -646,10 +855,61 @@ def run_selftest() -> int:
 
 
 
+def run_cas_selftest() -> int:
+    """두 주체 동시 claim → 1명만 성공·다른 1명 CONFLICT + 영수증 규격 전달/세대 검증."""
+    import subprocess
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "cas.json"
+        sample = Path(td) / "sample_cas.py"
+        sample.write_text("Z = 3\n", encoding="utf-8")
+        assert cmd_init(argparse.Namespace(file=str(p))) == 0
+        assert cmd_upsert(argparse.Namespace(
+            file=str(p), id="P1", title="CAS동시집기", status="READY", already_live=False,
+            live_sha="", target_path=str(sample), base_sha="", rollback_env=f"{ENV_FLAG}=0",
+            verify_cmd="python3 -m py_compile sample_cas.py")) == 0
+        me = str(Path(__file__).resolve())
+        procs = []
+        for agent in ("codex1", "gemini"):
+            procs.append((agent, subprocess.Popen(
+                [sys.executable, me, "--file", str(p), "claim", "--id", "P1", "--agent", agent],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)))
+        results: List[Dict[str, Any]] = []
+        for agent, pr in procs:
+            out, err = pr.communicate(timeout=60)
+            line = (out or "").strip().splitlines()[-1] if (out or "").strip() else "{}"
+            results.append({"agent": agent, "rc": pr.returncode, "out": json.loads(line), "err": err[-200:]})
+        oks = [r for r in results if r["rc"] == 0]
+        bad = [r for r in results if r["rc"] != 0]
+        assert len(oks) == 1 and len(bad) == 1, results
+        assert "CONFLICT" in bad[0]["out"]["reason"], bad
+        rec = oks[0]["out"]["receipt"]
+        assert {"need_id", "base_sha", "claim_epoch"} <= set(rec), rec
+        assert rec["need_id"] == "P1" and rec["claim_epoch"] == 1, rec
+        rp = Path(td) / "receipt.json"
+        rp.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        assert cmd_verify_receipt(argparse.Namespace(file=str(p), id="", receipt=str(rp), receipt_json="")) == 0
+        stale = dict(rec)
+        stale["claim_epoch"] = 99
+        assert cmd_verify_receipt(argparse.Namespace(file=str(p), id="", receipt="", receipt_json=json.dumps(stale))) == 2
+        # CAS=0 롤백: 사유가 종전 문자열로 돌아간다
+        old_cas = os.environ.get(CAS_ENV)
+        os.environ[CAS_ENV] = "0"
+        try:
+            assert cmd_claim(argparse.Namespace(file=str(p), id="P1", agent="codex2", force=False)) == 2
+        finally:
+            if old_cas is None:
+                os.environ.pop(CAS_ENV, None)
+            else:
+                os.environ[CAS_ENV] = old_cas
+        print("CAS_SELFTEST_PASS concurrent_ok=1 conflict=1 receipt_ok=1 stale_reject=1 rollback=1")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Compact <=30-line CODEPACK_NEEDED_NOW.json manager")
     ap.add_argument("--file", default=DEFAULT_JSON, help="Target JSON path")
     ap.add_argument("--selftest", action="store_true", help="Run built-in self test")
+    ap.add_argument("--selftest-cas", action="store_true", help="Run concurrent claim CAS + receipt selftest")
     sub = ap.add_subparsers(dest="cmd")
 
 
@@ -672,11 +932,25 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--id", required=True)
     cl.add_argument("--agent", required=True)
     cl.add_argument("--force", action="store_true")
+    cl.add_argument("--expect-epoch", type=int, default=None, help="CAS: 이 claim_epoch 일 때만 선점(다르면 CONFLICT)")
+    cl.add_argument("--receipt-out", default="", help="선점 성공 시 영수증(need_id+base_sha+claim_epoch) JSON 저장 경로")
 
 
     ml = sub.add_parser("mark-live", help="Mark an item ALREADY_LIVE / DONE")
     ml.add_argument("--id", required=True)
     ml.add_argument("--live-sha", default="")
+
+    vr = sub.add_parser("verify-receipt", help="단계 간 영수증(need_id+base_sha+claim_epoch) 세대 검증")
+    vr.add_argument("--id", default="")
+    vr.add_argument("--receipt", default="", help="영수증 JSON 파일 경로")
+    vr.add_argument("--receipt-json", default="", help="영수증 JSON 문자열")
+
+    rv = sub.add_parser("review", help="261229 C3 #20/F: 수요표 P1/P2/P3 충돌·입구 권위 분리 읽기 전용 검토")
+    rv.add_argument("--file", default=argparse.SUPPRESS, help="수요표 JSON (producer=demand)")
+    rv.add_argument("--immune-file", default="", help="면역 수요표 JSON (producer=immune, 기본: 같은 폴더 CODEPACK_NEEDED_NOW_IMMUNE.json)")
+    rv.add_argument("--bindings", default="", help="owner 승인 binding JSON 배열 파일(선택)")
+    rv.add_argument("--prior", default="", help="이전 스냅샷 identity JSON 배열 파일(선택)")
+    rv.add_argument("--no-enable", action="store_true", help="DEMAND_SCOPE_REVIEW_V1=0 과 동일(ENV_DISABLED 확인)")
     return ap
 
 
@@ -686,7 +960,12 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     if args.selftest:
-        return run_selftest()
+        rc = run_selftest()
+        if rc == 0 and _cas_enabled():
+            return run_cas_selftest()
+        return rc
+    if args.selftest_cas:
+        return run_cas_selftest()
     if args.cmd == "init":
         return cmd_init(args)
     if args.cmd == "upsert":
@@ -695,6 +974,10 @@ def main() -> int:
         return cmd_claim(args)
     if args.cmd == "mark-live":
         return cmd_mark_live(args)
+    if args.cmd == "review":
+        return cmd_review(args)
+    if args.cmd == "verify-receipt":
+        return cmd_verify_receipt(args)
     parser.print_help()
     return 1
 

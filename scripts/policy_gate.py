@@ -653,6 +653,93 @@ def _pg_policy_version_token():
         return "unreadable"
 
 
+# ---------- 261229 PG_FINGERPRINT_CACHE_V1: 지문 캐시 (기본 ON · 1초 롤백 =0) ----------
+# 같은 입력이면 같은 결과인 순수 계산(_rtc_dup_suspects difflib·_force_wire_scan·_rtc_scan_forbidden·
+# 자산 다이제스트/문법검사)을 입력 지문으로 메모해 재계산을 건너뛴다.
+# 안전: 지문(파일 mtime_ns·size, 내용 sha256, 규칙·ENV, policy_gate 버전)이 하나라도 달라지면 키가
+#       달라져 무조건 다시 계산한다 → 오탐·가짜 PASS 0. 저장 실패·손상 시 조용히 기존 계산 경로로 fallback.
+# 파일: ~/.hermes/state/policy_gate_fp_cache.json (atomic replace, pid별 tmp).
+# 롤백: PG_FINGERPRINT_CACHE_V1=0 → 캐시 읽기·쓰기 없이 기존 동작 100% 동일.
+PG_FP_CACHE_PATH = pathlib.Path.home() / ".hermes/state/policy_gate_fp_cache.json"
+_PG_FP_CACHE_MEM = None
+_PG_FP_CACHE_MAX_ENTRIES = 32
+
+
+def pg_fp_cache_enabled():
+    return os.environ.get("PG_FINGERPRINT_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _pg_fp_cache_load():
+    global _PG_FP_CACHE_MEM
+    if _PG_FP_CACHE_MEM is not None:
+        return _PG_FP_CACHE_MEM
+    d = None
+    try:
+        raw = json.loads(PG_FP_CACHE_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw.get("version") == 1 and isinstance(raw.get("sections"), dict):
+            d = raw
+    except Exception:
+        d = None
+    if d is None:
+        d = {"version": 1, "sections": {}}
+    _PG_FP_CACHE_MEM = d
+    return d
+
+
+def _pg_fp_cache_get(section, key):
+    if not pg_fp_cache_enabled():
+        return None
+    try:
+        sec = _pg_fp_cache_load()["sections"].get(section)
+        if isinstance(sec, dict) and isinstance(sec.get(key), dict) and "v" in sec[key]:
+            return sec[key]["v"]
+    except Exception:
+        return None
+    return None
+
+
+def _pg_fp_cache_put(section, key, val):
+    if not pg_fp_cache_enabled():
+        return
+    try:
+        d = _pg_fp_cache_load()
+        sec = d["sections"].get(section)
+        if not isinstance(sec, dict):
+            sec = {}
+        if key in sec:
+            sec.pop(key, None)
+        sec[key] = {"v": val}
+        while len(sec) > _PG_FP_CACHE_MAX_ENTRIES:
+            sec.pop(next(iter(sec)))
+        d["sections"][section] = sec
+        PG_FP_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PG_FP_CACHE_PATH.with_name(PG_FP_CACHE_PATH.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, PG_FP_CACHE_PATH)
+    except Exception:
+        pass
+
+
+def _pg_fp_files_sig(files):
+    """[(rel, path)] → [[rel, mtime_ns, size]...] 지문 목록 (stat 실패는 [-1,-1])."""
+    sig = []
+    for rel, p in files:
+        try:
+            st = p.stat()
+            sig.append([str(rel), int(st.st_mtime_ns), int(st.st_size)])
+        except OSError:
+            sig.append([str(rel), -1, -1])
+    return sig
+
+
+def _pg_fp_is_live_dir(d, default):
+    """지문 캐시는 라이브 정본 폴더일 때만 쓴다(임시 폴더 카나리아는 항상 실계산)."""
+    try:
+        return d is None or pathlib.Path(d) == pathlib.Path(default)
+    except Exception:
+        return False
+
+
 def _rollout_policy(path=None):
     d = dict(_ROLLOUT_DEFAULTS)
     p = pathlib.Path(path) if path else (pathlib.Path.home() / ".hermes/state/gate_rollout_policy.json")
@@ -1004,7 +1091,6 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
     _base = pathlib.Path(scripts_dir) if scripts_dir else SCRIPTS_DIR
     _files = list(_iter_active_scripts(_base) or []) if _base.is_dir() else []
     for rel, p in _files:
-        applicable = [cr for cr, _ in compiled if cr["rx"] is not None and _text_rule_applies(cr, rel, p.name)]
         ent = cached_files.get(rel)
         try:
             st = p.stat()
@@ -1013,14 +1099,16 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
         sig = [st.st_mtime_ns, st.st_size]
         if ent and ent.get("sig") == sig:
             hits = ent.get("hits") or []
-        elif not applicable:
-            hits = []
         else:
-            try:
-                data = p.read_bytes()
-            except OSError:
-                continue
-            hits = [cr["id"] for cr in applicable if cr["rx"].search(data)]
+            applicable = [cr for cr, _ in compiled if cr["rx"] is not None and _text_rule_applies(cr, rel, p.name)]
+            if not applicable:
+                hits = []
+            else:
+                try:
+                    data = p.read_bytes()
+                except OSError:
+                    continue
+                hits = [cr["id"] for cr in applicable if cr["rx"].search(data)]
         new_files[rel] = {"sig": sig, "hits": hits}
         for rid in hits:
             hits_by_rule.setdefault(rid, []).append(rel)
@@ -1299,6 +1387,21 @@ def _force_wire_is_allow(rel, name):
     return rel in FORCE_WIRE_ALLOW or name in FORCE_WIRE_ALLOW
 
 
+# 261229 SLOT2: tests/ 아래 격리 회귀시험은 tmp_path 아래 임시 queue.db 픽스처를 직접 만드는 것이 정상이다
+#   (운영 queue.db 우회가 아님) — FW-003 "직접 sqlite3.connect(queue.db)" 의 파일명 패턴 오탐만 예외로 둔다.
+#   롤백(1초): FORCE_WIRE_TEST_FIXTURE_V1=0 → 예전처럼 tests/ 도 적중.
+FORCE_WIRE_TEST_FIXTURE_EXEMPT = {"FW-003"}
+
+
+def _force_wire_test_exempt(rid, rel):
+    if str(rid) not in FORCE_WIRE_TEST_FIXTURE_EXEMPT:
+        return False
+    if os.getenv("FORCE_WIRE_TEST_FIXTURE_V1", "1") == "0":
+        return False
+    r = str(rel or "").replace("\\", "/").lstrip("./")
+    return r.startswith("tests/") or "/tests/" in r
+
+
 def _force_wire_load_baseline(path=None):
     p = pathlib.Path(path) if path else FORCE_WIRE_BASELINE
     try:
@@ -1312,6 +1415,24 @@ def _force_wire_scan(scripts_dir=None):
     """규칙별 {상대경로: 적중 횟수} 실측. allowlist·제외폴더·기준선 비교 없이 원시 집계만."""
     base_dir = pathlib.Path(scripts_dir) if scripts_dir else SCRIPTS_DIR
     files = list(_iter_active_scripts(base_dir) or []) if base_dir.is_dir() else []
+    _fp_key = None
+    if pg_fp_cache_enabled() and _pg_fp_is_live_dir(scripts_dir, SCRIPTS_DIR):
+        # 261229 PG_FINGERPRINT_CACHE_V1: 활성 스크립트 (mtime_ns, size) 지문 + 규칙 + ENV + 버전이 같으면 재사용.
+        try:
+            _rules_sig = [[str(r.get("id")), str(r.get("kind")), str(r.get("severity") or ""),
+                           (r.get("pattern") or b"").decode("latin-1")
+                           if isinstance(r.get("pattern"), (bytes, bytearray)) else str(r.get("pattern") or ""),
+                           str(r.get("name_re") or "")] for r in FORCE_WIRE_RULES]
+            _src = json.dumps({"files": _pg_fp_files_sig(files), "rules": _rules_sig,
+                               "allow": sorted(str(x) for x in FORCE_WIRE_ALLOW),
+                               "exempt": os.environ.get("FORCE_WIRE_TEST_FIXTURE_V1", "1"),
+                               "ver": _pg_policy_version_token()}, ensure_ascii=False, sort_keys=True)
+            _fp_key = hashlib.sha1(_src.encode("utf-8")).hexdigest()
+            _hit = _pg_fp_cache_get("force_wire_scan", _fp_key)
+            if isinstance(_hit, dict) and set(_hit.keys()) == set(r["id"] for r in FORCE_WIRE_RULES):
+                return {rk: {str(fk): int(fv) for fk, fv in (rv or {}).items()} for rk, rv in _hit.items()}
+        except Exception:
+            _fp_key = None
     compiled = []
     for r in FORCE_WIRE_RULES:
         if r["kind"] == "text_count":
@@ -1327,12 +1448,16 @@ def _force_wire_scan(scripts_dir=None):
         except OSError:
             continue
         for r, rx in compiled:
+            if _force_wire_test_exempt(r["id"], rel):
+                continue
             if r["kind"] == "stray_file":
                 n = 1 if rx.match(p.name) else 0
             else:
                 n = len(rx.findall(data))
             if n:
                 raw[r["id"]][rel] = n
+    if _fp_key is not None:
+        _pg_fp_cache_put("force_wire_scan", _fp_key, raw)
     return raw
 
 
@@ -1499,6 +1624,19 @@ def force_wire_selftest():
             assert rep["status"] == "fail", (rid, rep)
             assert any(v["rule"] == rid and v["file"] == fn for v in rep["violations"]), (rid, rep)
             f.unlink()
+        # 261229 SLOT2 카나리아: tests/ 격리 시험의 임시 queue.db 픽스처는 FW-003 예외(운영 DB 우회 아님)
+        (sdir / "tests").mkdir(parents=True)
+        tf = sdir / "tests" / "test_tmp_fixture.py"
+        tf.write_text("import sqlite3\nsqlite3.connect('/tmp/x/queue.db')\n", encoding="utf-8")
+        rep = force_wire_report(sdir, baseline=base)
+        assert rep["status"] == "ok" and not rep["violations"], rep
+        os.environ["FORCE_WIRE_TEST_FIXTURE_V1"] = "0"
+        try:
+            rep = force_wire_report(sdir, baseline=base)
+            assert any(v["rule"] == "FW-003" and v["file"] == "tests/test_tmp_fixture.py" for v in rep["violations"]), rep
+        finally:
+            os.environ.pop("FORCE_WIRE_TEST_FIXTURE_V1", None)
+        tf.unlink()
         # 레거시 파일에 횟수 추가하면 FAIL(동결 래칫)
         (sdir / "legacy_qa.py").write_text(
             "import os\na=os.getload" + "avg()[0]\nb=os.getload" + "avg()[0]\n", encoding="utf-8")
@@ -1733,6 +1871,16 @@ class _AssetBalanceParser(HTMLParser):
 
 
 def _asset_syntax_failures(text):
+    _fp_key = None
+    if pg_fp_cache_enabled() and len(text) >= 4096:
+        # 261229 PG_FINGERPRINT_CACHE_V1: 내용 해시 + 버전이 같으면 재사용(순수 함수 메모).
+        try:
+            _fp_key = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest() + "|" + _pg_policy_version_token()
+            _hit = _pg_fp_cache_get("asset_syntax", _fp_key)
+            if isinstance(_hit, list) and all(isinstance(x, str) for x in _hit):
+                return list(_hit)
+        except Exception:
+            _fp_key = None
     fails = []
     if "</html>" not in text.lower():
         fails.append("syntax_no_closing_html")
@@ -1747,16 +1895,33 @@ def _asset_syntax_failures(text):
         fails.extend(p.problems[:2])
     except Exception as ex:
         fails.append("syntax_parse_error:%s" % type(ex).__name__)
+    if _fp_key is not None:
+        _pg_fp_cache_put("asset_syntax", _fp_key, fails)
     return fails
 
 
 def _asset_digest(data, dash_dir=None):
     dash = pathlib.Path(dash_dir) if dash_dir else DASHBOARD_DIR
+    digest_sha = hashlib.sha256(data).hexdigest()
+    _fp_key = None
+    if pg_fp_cache_enabled() and _pg_fp_is_live_dir(dash_dir, DASHBOARD_DIR):
+        # 261229 PG_FINGERPRINT_CACHE_V1: 내용 해시가 정확히 같으면 다이제스트(모달 추출 포함) 재사용.
+        try:
+            _fp_key = "%s|%s|%s" % (digest_sha, str(dash), _pg_policy_version_token())
+            _hit = _pg_fp_cache_get("asset_digest", _fp_key)
+            if (isinstance(_hit, dict) and _hit.get("sha256") == digest_sha
+                    and isinstance(_hit.get("modals"), dict) and "size" in _hit):
+                return _hit
+        except Exception:
+            _fp_key = None
     text = data.decode("utf-8", "ignore")
     css = _asset_css_for(text, dash)
     hidden = _asset_css_hidden_selectors(css)
-    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-            "modals": _asset_extract_modals(text, hidden)}
+    digest = {"size": len(data), "sha256": digest_sha,
+              "modals": _asset_extract_modals(text, hidden)}
+    if _fp_key is not None:
+        _pg_fp_cache_put("asset_digest", _fp_key, digest)
+    return digest
 
 
 def asset_integrity_check_bytes(new_bytes, filename, cfg=None, dash_dir=None, prev_digest=None, prev_bytes=None):
@@ -2069,6 +2234,18 @@ RTC_IMPACT_RECEIPTS = pathlib.Path.home() / ".hermes/state/impact_receipts.json"
 RTC_LOOKUP_LOG = pathlib.Path.home() / ".hermes/state/parts_lookup_log.jsonl"
 RTC_PARTS_INDEX = pathlib.Path.home() / ".hermes/state/parts_index.json"
 RTC_ARCHIVE_DIRS = (
+    # 261229 SLOT3-GATE3: scripts 정리·압축 아카이브도 보관소로 인정(RTC-04 delete=0 오탐 해소).
+    #   scripts/_archive/codepack_unused_261229(16:58)·codepack_modules/_archive/20261229_sha_dupes(16:50) 누락으로
+    #   보관 파일 24건이 "삭제 후 미보관" 오탐 → 0건. 롤백(1초): POLICY_RTC_ARCHIVE_SCRIPTS_V1=0.
+    *( ((SCRIPTS_DIR / "_archive", SCRIPTS_DIR / "codepack_modules" / "_archive"))
+       if os.getenv("POLICY_RTC_ARCHIVE_SCRIPTS_V1", "1").strip() != "0" else () ),
+    # 261230 keyring factory#163: ~/.hermes/_archive* (예: _archive_codepack_unused_261229, 18:36 코드팩 정리)도 보관소로 인정.
+    #   RTC-04 delete=0 이 보관된 코드팩 49건을 "삭제 후 미보관"으로 오탐하던 것 해소.
+    #   롤백(1초): POLICY_RTC_ARCHIVE_HERMES_STAR_V1=0.
+    *( tuple(p for p in (pathlib.Path.home() / ".hermes").iterdir()
+             if p.is_dir() and p.name.startswith("_archive"))
+       if os.getenv("POLICY_RTC_ARCHIVE_HERMES_STAR_V1", "1").strip() != "0"
+       and (pathlib.Path.home() / ".hermes").is_dir() else () ),
     pathlib.Path.home() / ".hermes/_bak_archive",
     pathlib.Path.home() / ".hermes/_archive",
     pathlib.Path.home() / ".hermes/_티켓백업",
@@ -2172,6 +2349,21 @@ def _rtc_scan_forbidden(scripts_dir=None, dash_dir=None):
         targets.append(("scripts:" + rel, p))
     for rel, p in _rtc_dash_files(dash_dir, suffixes=(".html", ".js", ".css", ".py")):
         targets.append(("dash:" + rel, p))
+    _fp_key = None
+    if (pg_fp_cache_enabled() and _pg_fp_is_live_dir(scripts_dir, SCRIPTS_DIR)
+            and _pg_fp_is_live_dir(dash_dir, DASHBOARD_DIR)):
+        # 261229 PG_FINGERPRINT_CACHE_V1: 대상 파일 (mtime_ns, size) 지문 + 문구 목록 + 버전이 같으면 재사용.
+        try:
+            _src = json.dumps({"files": _pg_fp_files_sig(targets),
+                               "phrases": list(RTC_FORBIDDEN_PHRASES),
+                               "allow": sorted(str(x) for x in RTC_FORBIDDEN_ALLOW),
+                               "ver": _pg_policy_version_token()}, ensure_ascii=False, sort_keys=True)
+            _fp_key = hashlib.sha1(_src.encode("utf-8")).hexdigest()
+            _hit = _pg_fp_cache_get("rtc_scan_forbidden", _fp_key)
+            if isinstance(_hit, dict):
+                return {str(k): {str(ph): int(n) for ph, n in (v or {}).items()} for k, v in _hit.items()}
+        except Exception:
+            _fp_key = None
     for key, p in targets:
         try:
             data = p.read_bytes()
@@ -2184,6 +2376,8 @@ def _rtc_scan_forbidden(scripts_dir=None, dash_dir=None):
                 hits[ph] = c
         if hits:
             out[key] = hits
+    if _fp_key is not None:
+        _pg_fp_cache_put("rtc_scan_forbidden", _fp_key, out)
     return out
 
 
@@ -2246,6 +2440,28 @@ def _load_reuse_aliases(aliases_path=None):
 
 def _rtc_dup_suspects(new_names, known_names, limit=5, threshold=0.72, aliases_path=None):
     import difflib
+    new_list = [str(x) for x in (new_names or [])]
+    known_list = sorted(str(x) for x in (known_names or []))
+    _fp_key = None
+    if pg_fp_cache_enabled() and len(set(new_list)) * len(known_list) >= 500:
+        # 261229 PG_FINGERPRINT_CACHE_V1: (신규 이름, 부품 인덱스 이름, 별칭 파일 내용, limit/threshold, 버전) 중
+        #   하나라도 달라지면 키가 달라져 무조건 재계산한다. 같은 입력이면 순수 difflib 결과도 같으므로 판정 동일.
+        try:
+            _ap = pathlib.Path(aliases_path) if aliases_path else (SCRIPTS_DIR.parent / "config" / "reuse_aliases.json")
+            try:
+                _afp = hashlib.sha1(_ap.read_bytes()).hexdigest()
+            except OSError:
+                _afp = "missing"
+            _src = json.dumps({"new": sorted(set(new_list)), "known": known_list,
+                               "limit": int(limit), "threshold": repr(float(threshold)),
+                               "aliases": _afp, "ver": _pg_policy_version_token()},
+                              ensure_ascii=False, sort_keys=True)
+            _fp_key = hashlib.sha1(_src.encode("utf-8")).hexdigest()
+            _hit = _pg_fp_cache_get("rtc_dup_suspects", _fp_key)
+            if isinstance(_hit, list) and all(isinstance(x, (list, tuple)) and len(x) == 3 for x in _hit):
+                return [(str(a), str(b), float(c)) for a, b, c in _hit]
+        except Exception:
+            _fp_key = None
     out = []
     kn = sorted(known_names)
     aliases = _load_reuse_aliases(aliases_path)
@@ -2272,6 +2488,8 @@ def _rtc_dup_suspects(new_names, known_names, limit=5, threshold=0.72, aliases_p
             out.append((nm, best, round(ratio, 2)))
         if len(out) >= limit:
             break
+    if _fp_key is not None:
+        _pg_fp_cache_put("rtc_dup_suspects", _fp_key, [[a, b, c] for a, b, c in out])
     return out
 
 

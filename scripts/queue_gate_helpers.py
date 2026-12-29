@@ -318,6 +318,21 @@ def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_reco
         last_act = max(last_act, seen)
     if last_act > now + 5:
         return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
+    # 2026-12-29 keyring_2: 일꾼 상태파일이 '이 티켓을 working' 이라 말하고 최신이면 살아 있는 것으로 본다.
+    #   (진행 기록을 안 남긴 채 도구 호출로 오래 일하는 일꾼이 '무기록'으로 회수되던 것)
+    #   롤백: RECLAIM_WORKER_STATUS_ALIVE_V1=0
+    if os.environ.get("RECLAIM_WORKER_STATUS_ALIVE_V1", "1").strip() != "0":
+        try:
+            _wsw = str(m.get("claimed_by") or m.get("owner") or "").strip()
+            _wsr = _worker_status(_wsw) if _wsw else None
+            if isinstance(_wsr, dict):
+                _wst = str(_wsr.get("status") or "").strip().lower()
+                _wtk = str(_wsr.get("ticket") or "").strip()
+                _wseen = _iso_ts(_wsr.get("last_seen") or _wsr.get("updated_at"))
+                if _wst in ("working", "busy") and (not _wtk or _wtk == tid) and _wseen and (now - _wseen) < max(min_quiet, 600):
+                    return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
+        except Exception:
+            pass
     if trusted and state_verdict == "alive" and now - seen < min_quiet:
         return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
     dead = bool(trusted and state_verdict == "dead" and now - last_act >= min_quiet)

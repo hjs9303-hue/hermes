@@ -75,6 +75,29 @@ def run_precalc(timeout=90):
         return False
 
 
+def run_pillars(timeout=120):
+    """261229 SLOT2: 15년 장기 백테스트·지표(invest_pillars.json·invest_backtest_summary.json) 일일 갱신.
+    장전 루틴(invest-dashboard-refresh 07:50·16:10)에 연결(새 타이머 0).
+    실측 재계산 10~19초 → r80 스캔루프의 옛 8초 컷에서는 매번 중간에 죽어 갱신 0 이던 구멍.
+    실패해도 다른 갱신 결과를 막지 않는다. INVEST_PILLARS_DAILY_V1=0 이면 OFF(1초 롤백)."""
+    if os.getenv("INVEST_PILLARS_DAILY_V1", "1") == "0":
+        print("STEP invest_pillars OFF (INVEST_PILLARS_DAILY_V1=0)")
+        return True
+    script = os.path.join(HOME, ".hermes/scripts/investment/update_invest_pillars.py")
+    if not os.path.exists(script):
+        print("STEP invest_pillars SKIP (스크립트 없음)")
+        return False
+    try:
+        r = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=timeout)
+        lines = (r.stdout or "").strip().splitlines()
+        tail = lines[-1][:200] if lines else ""
+        print(f"STEP invest_pillars rc={r.returncode} {tail}")
+        return r.returncode == 0
+    except Exception as e:  # noqa
+        print(f"STEP invest_pillars ERROR {str(e)[:160]}")
+        return False
+
+
 EARNINGS_SRC = os.path.join(HOME, ".hermes/data/earnings_db.json")
 EARNINGS_DASH = os.path.join(DASH, "earnings_db.json")
 
@@ -173,6 +196,7 @@ def main():
         for name, cmd, timeout, out_path, field in INVEST_STEPS:
             results.append(run_step(name, cmd, timeout, out_path, field))
         results.append(run_precalc())
+        results.append(run_pillars())
     if a.only in ("earnings", "all"):
         ok = run_step(
             "earnings_src",

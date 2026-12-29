@@ -386,6 +386,14 @@ def main():
             print("MORNING_TTS", morning_tts_bytes)
         except Exception as exc:
             print("MORNING_TTS_ERR", str(exc)[:120])
+    # 261229 구조개선-56: INVEST_BRIEFING_2026 아침 3분 투자 음성 브리핑(0토큰 edge-tts · 롤백 INVEST_VOICE_BRIEF_V1=0)
+    if not a.force:
+        try:
+            _vb = subprocess.run(["python3", os.path.expanduser("~/.hermes/scripts/invest_voice_brief_3min.py")],
+                                 capture_output=True, text=True, timeout=180)
+            print("VOICE_BRIEF3", (getattr(_vb, "stdout", "") or "").strip().splitlines()[:1])
+        except Exception as exc:
+            print("VOICE_BRIEF3_ERR", str(exc)[:120])
     try:
         print("CHART", render_candle_png_mplfinance())
     except Exception as exc:

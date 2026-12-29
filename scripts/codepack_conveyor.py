@@ -31,6 +31,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as xml_etree
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -46,6 +47,19 @@ BOX_ROOT = Path(os.environ.get("CONVEYOR_BOX_ROOT", "/mnt/nas_10tb/hermes/04_에
 DEFAULT_BOX_NAMES = ("코덱스_함",)  # 261228 단일 택배함 통일(공지): 수거는 코덱스_함 1곳만
 DEFAULT_LEDGER = CER.DEFAULT_LEDGER  # ~/.hermes/state/cloud_comm_receipts.tsv (단일 원장)
 TXT_FLAG_ENV = "CONVEYOR_TXT_ENVELOPE_V1"  # .txt 3줄 봉투 자동 수거 롤백 스위치
+# 261229 CONVEYOR_TXT_PACK_V1: `.txt` 안에 === FILE: 이름 === … === END_FILE === (또는 FILE_BEGIN/FILE_END) 섹션과
+#   SHA256SUMS.txt 를 품은 '임베디드 코드팩'(제미나이 배달 형식)을 ZIP 과 같은 기준(해시·정적검사·REVIEW_ONLY)으로
+#   검증해 READY_TO_PLUG / REVIEW_ONLY_HOLD / REJECTED 영수증을 남긴다. =0 이면 옛 봉투 경로만 돈다(1초 롤백).
+TXT_PACK_FLAG_ENV = "CONVEYOR_TXT_PACK_V1"
+TXT_PACK_ENV_PREFIX = "CODEPACK_ENV_"  # drive_box 8.5 가 만든 별칭 사본 접두어(정본 이름으로 되돌려 req_id 계산)
+_SECTION_ANY_RE = re.compile(r"^=== (.+?) ===\s*$")
+_SECTION_FILE_RE = re.compile(r"^(FILE|FILE_BEGIN):\s*(.+?)\s*$")
+# 제미나이 배달본은 FILE 머리말에 주석을 붙이기도 한다: `x.py (240L)` · `x.py (18942 bytes, sha256=…)`
+_SECTION_NAME_ANNOT_RE = re.compile(
+    r"\s*\(\s*(?:\d+\s*L|\d+\s*bytes(?:\s*,\s*sha256=[0-9a-fA-F]{64})?)\s*\)\s*$")
+_PLACEHOLDER_BASE_SHA_RE = re.compile(
+    r"^(?:\[\s*미\s*확\s*인\s*\]?|\(?\s*미\s*확\s*인\s*\)?|UNKNOWN|UNVERIFIED|N/?A|TBD|NONE|NULL|-+|없음|미측정|LIVE_MEASURED)$",
+    re.I)
 MAX_TXT = 2 * 1024 * 1024
 TXT_PEEK_BYTES = 4096
 SKIP_SPLIT_FLAG_ENV = "CONVEYOR_SKIP_SPLIT_V1"  # 261228 skipped 지표 분리 — 0이면 옛 한 줄(skipped만) 출력
@@ -100,6 +114,11 @@ def review_only_guard_enabled():
 def skip_split_enabled():
     """롤백 스위치: CONVEYOR_SKIP_SPLIT_V1=0 이면 skipped 세부 분리 없이 옛 요약 한 줄만 찍는다."""
     return os.environ.get(SKIP_SPLIT_FLAG_ENV, "1").strip() != "0"
+
+
+def is_txt_pack_enabled():
+    """롤백 스위치: CONVEYOR_TXT_PACK_V1=0 이면 임베디드 .txt 코드팩 자동 검증만 끈다(옛 봉투 경로 유지)."""
+    return os.environ.get(TXT_PACK_FLAG_ENV, "1").strip() != "0"
 
 
 def format_skip_part(summary):
@@ -252,6 +271,103 @@ def txt_envelope_signal(filename, path):
         return "envelope"
     return ""
 
+def normalize_txt_envelope_text(text):
+    """BASE_SHA 자리의 자리표시자([미확인]·LIVE_MEASURED 등)를 UNVERIFIED 로 읽게 맞춘다.
+
+    제미나이 배달본이 `BASE_SHA: [미확인]` 으로 오면 parse_envelope 가 invalid_base_sha 로 거부해
+    컨베이어가 조용히 건너뛰고(원장 미기록 → 현황판 '컨베이어 차례를 기다림' 무한 대기) 됐다.
+    자리표시자는 '기준 해시를 모른다'는 뜻이므로 UNVERIFIED 와 같게 취급한다(가짜 GO 는 여전히 0).
+    """
+    text = str(text)
+    lines = text.lstrip("\ufeff").splitlines()
+    non_empty = [i for i, ln in enumerate(lines) if ln.strip() != ""]
+    if len(non_empty) < 3:
+        return text
+    i_sha = non_empty[1]
+    ln = lines[i_sha].strip()
+    if not ln.startswith("BASE_SHA:"):
+        return text
+    val = ln[len("BASE_SHA:"):].strip()
+    if val == "UNVERIFIED" or CER.SHA_RE.match(val):
+        return text
+    if _PLACEHOLDER_BASE_SHA_RE.match(val):
+        prefix = lines[i_sha].split("BASE_SHA:", 1)[0]
+        lines[i_sha] = prefix + "BASE_SHA: UNVERIFIED"
+        return "\n".join(lines) + "\n"
+    return text
+
+
+def _pack_member_bytes(s):
+    """임베디드 섹션 본문 → bytes. 줄바꿈 통일 후 끝 줄바꿈을 정확히 1개로 맞춘다(제미나이 SHA256SUMS 규약)."""
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    if s == "":
+        return b""
+    if s.strip("\n") == "":
+        return b"\n"
+    return (s.rstrip("\n") + "\n").encode("utf-8")
+
+
+def _clean_pack_member_name(name):
+    """섹션 머리말의 파일 이름에서 길이·해시 주석(`(240L)` / `(18942 bytes, sha256=…)`)을 떼어낸다."""
+    return _SECTION_NAME_ANNOT_RE.sub("", str(name or "")).strip()
+
+
+TXT_SECTION_FORMATS_ENV = "CONVEYOR_TXT_SECTION_FORMATS_V1"  # 261230 새 배달 형식(==== 블록·# / ### 머리글). =0 1초 롤백
+_TXT_BAR_BLOCK_RE = re.compile(r"(?m)^[ \t]*={5,}[ \t]*\n([ \t]*(?:FILE|FILE_BEGIN):[^\n]+?)[ \t]*\n[ \t]*={5,}[ \t]*$")
+_TXT_HASH_SECTION_RE = re.compile(r"(?m)^[ \t]*#+[^\n]*?===+[ \t]*((?:FILE|FILE_BEGIN):[^\n=]+?)[ \t]*===+[^\n]*$")
+
+
+def _normalize_txt_sections(text):
+    """261230: 제미나이 .txt 코드팩의 새 섹션 머리글 2종을 표준 `=== FILE: 이름 ===` 로 맞춘다.
+      ① `=====` 줄 / `FILE: 이름` / `=====` 줄   ② `# === FILE: 이름 ===` · `### 1.3 === FILE: 이름 === (...)`
+    이미 표준 형식인 줄은 건드리지 않는다(읽기만)."""
+    try:
+        text = _TXT_BAR_BLOCK_RE.sub(lambda m: "=== %s ===" % m.group(1).strip(), text)
+        text = _TXT_HASH_SECTION_RE.sub(lambda m: "=== %s ===" % m.group(1).strip(), text)
+    except Exception:
+        pass
+    return text
+
+
+def parse_txt_pack(text):
+    """`.txt` 안의 코드팩 섹션(=== FILE: 이름 === … === END_FILE === / === FILE_BEGIN: 이름 === … === FILE_END: 이름 ===)을
+    {"상대경로": bytes} 로 읽는다. 실행 0 · 디스크 쓰기 0(읽기만). 섹션이 없으면 {}.
+    """
+    text = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    if os.environ.get(TXT_SECTION_FORMATS_ENV, "1").strip().lower() not in ("0", "false", "off", "no"):
+        text = _normalize_txt_sections(text)
+    files = {}
+    cur = None
+    buf = []
+    saw = False
+    for ln in text.splitlines(keepends=True):
+        bare = ln[:-1] if ln.endswith("\n") else ln
+        m = _SECTION_ANY_RE.match(bare)
+        if m:
+            inner = m.group(1).strip()
+            fm = _SECTION_FILE_RE.match(inner)
+            if fm:
+                if cur is not None:
+                    files[cur] = _pack_member_bytes("".join(buf))
+                cur = _clean_pack_member_name(fm.group(2))
+                buf = []
+                saw = True
+                continue
+            if (inner.startswith("END_FILE") or inner.startswith("FILE_END")
+                    or inner.startswith("REFERENCE") or inner.startswith("TEST_RECEIPT")
+                    or inner.startswith("END_CODEPACK") or inner.upper().startswith("END OF CODEPACK")):
+                if cur is not None:
+                    files[cur] = _pack_member_bytes("".join(buf))
+                    cur = None
+                    buf = []
+                continue
+        if cur is not None:
+            buf.append(ln)
+    if cur is not None:
+        files[cur] = _pack_member_bytes("".join(buf))
+    return files if saw else {}
+
+
 def read_zip_safe(path):
     """ZIP을 메모리로 안전하게 읽는다 — 압축 내용 실행 0, 디스크에 직접 풀지 않음."""
     st = os.stat(path)
@@ -328,7 +444,7 @@ def verify_hashes(files):
             m = SUM_LINE_RE.fullmatch(ln)
             if not m:
                 raise PackRejected("bad_member_hash_manifest")
-            name = m.group(2).strip()
+            name = _clean_pack_member_name(m.group(2).strip())
             if (not valid_member(name) or name in expected or name == mname
                     or name in SUM_NAMES):
                 raise PackRejected("bad_member_hash_manifest")
@@ -527,11 +643,82 @@ def evaluate(path, filename=None, box=""):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def evaluate_txt(path, filename=None, box=""):
-    """`.txt` 3줄 봉투 문서 1건 봉투 판정(내용 실행 0·파일 수정 0) → 결과 dict.
+def _eval_txt_pack_into(res, text, raw_files, filename, box):
+    """임베디드 .txt 코드팩 1건을 ZIP 과 같은 기준(해시·정적검사·REVIEW_ONLY)으로 판정해 res 를 채운다."""
+    res["txt_pack"] = True
+    res["verdict"] = VERDICT_REJECTED
+    try:
+        files = {}
+        seen = set()
+        total = 0
+        if not (1 <= len(raw_files) <= MAX_ENTRIES):
+            raise PackRejected("entry_limit")
+        for n, data in raw_files.items():
+            if not valid_member(n):
+                raise PackRejected("member_path")
+            fold = n.casefold()
+            if fold in seen:
+                raise PackRejected("duplicate_member")
+            seen.add(fold)
+            if len(data) > MAX_MEMBER:
+                raise PackRejected("member_budget")
+            total += len(data)
+            if total > MAX_TOTAL:
+                raise PackRejected("total_budget")
+            files[n] = data
+        res["files"] = len(files)
+        if review_only_guard_enabled():
+            hits = detect_review_only(files, filename)
+            if not hits:
+                m = re.search(r"REVIEW[\s_\-]*ONLY|DO[\s_\-]*NOT[\s_\-]*DEPLOY|검토\s*전용", text[:4096], re.I)
+                if m:
+                    hits = ["머리말:%s" % " ".join(m.group(0).split())]
+            if hits:
+                res["verdict"] = VERDICT_REVIEW_ONLY
+                res["review_only"] = True
+                res["review_only_hits"] = hits[:3]
+                res["reason"] = _clean("review_only:" + ",".join(hits[:3]), 120)
+                res["receipt_status"] = "WAIT"
+                res["receipt_formatted"] = CER.format_status("WAIT", res["reason"])
+                return
+        res["hash_check"] = verify_hashes(files)
+        tmpdir = tempfile.mkdtemp(prefix="codepack_txtpack_")
+        try:
+            paths = write_extracted(files, tmpdir)
+            counts, warnings = static_checks(files, paths)
+            xml_n = 0
+            for rel in sorted(files):
+                if rel.lower().endswith(".xml"):
+                    try:
+                        xml_etree.fromstring(files[rel].decode("utf-8"))
+                        xml_n += 1
+                    except Exception:
+                        raise PackRejected("xml_syntax:" + rel)
+            if xml_n:
+                counts["xml"] = xml_n
+            res["checked"] = counts
+            res["warnings"] = warnings
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        res["verdict"] = VERDICT_READY
+        res["reason"] = "ok"
+        res["receipt_status"] = VERDICT_READY
+        res["receipt_formatted"] = CER.format_status(VERDICT_READY)
+    except PackRejected as e:
+        res["verdict"] = VERDICT_REJECTED
+        res["reason"] = _clean(e.reason)
+        res["receipt_status"] = "REJECTED"
+        res["receipt_formatted"] = CER.format_status("REJECTED", res["reason"])
 
-    가짜 GO 금지: BASE_SHA: UNVERIFIED → WAIT(base_sha_unverified), 유효 hex base_sha → RECEIVED.
-    이 경로는 READY_TO_PLUG/APPLIED 를 절대 쓰지 않는다(정적검사·도장 대상은 ZIP 뿐).
+
+def evaluate_txt(path, filename=None, box=""):
+    """`.txt` 문서 1건 판정(내용 실행 0·파일 수정 0) → 결과 dict.
+
+    두 갈래:
+      1) 임베디드 코드팩(=== FILE: … === 섹션 + SHA256SUMS.txt): ZIP 과 같은 기준으로 해시·정적검사·REVIEW_ONLY 를
+         확인해 READY_TO_PLUG / REVIEW_ONLY_HOLD / REJECTED 를 낸다. req_id 는 내용 주소(stem.sha8).
+      2) 3줄 봉투 문서: 가짜 GO 금지 — BASE_SHA: UNVERIFIED(또는 [미확인] 자리표시자) → WAIT(base_sha_unverified),
+         유효 hex base_sha → RECEIVED. 이 갈래는 READY_TO_PLUG/APPLIED 를 절대 쓰지 않는다.
     """
     path = Path(path)
     filename = filename or path.name
@@ -559,7 +746,8 @@ def evaluate_txt(path, filename=None, box=""):
     except OSError:
         res["reason"] = "txt_unreadable"
         return res
-    parsed = CER.parse_envelope(text)
+    parse_text = normalize_txt_envelope_text(text)
+    parsed = CER.parse_envelope(parse_text)
     res["req_id"] = str(parsed.get("req_id") or "")
     res["kind"] = str(parsed.get("kind") or "")
     res["base_sha"] = str(parsed.get("base_sha") or "")
@@ -568,6 +756,13 @@ def evaluate_txt(path, filename=None, box=""):
     res["reason"] = str(parsed.get("reason") or "")
     if not res["envelope_ok"]:
         return res
+    if res["kind"] == "CODEPACK" and is_txt_pack_enabled():
+        pack_files = parse_txt_pack(text)
+        if pack_files:
+            canon = filename[len(TXT_PACK_ENV_PREFIX):] if filename.startswith(TXT_PACK_ENV_PREFIX) else filename
+            res["req_id"] = make_req_id(canon, sha) if sha else ""
+            _eval_txt_pack_into(res, text, pack_files, filename, box)
+            return res
     # 가짜 GO 차단: 봉투가 유효해도 컨베이어가 자동 READY_TO_PLUG 를 찍지 않는다.
     if res["envelope_status"] == "WAIT":
         res["receipt_status"] = "WAIT"
@@ -617,6 +812,25 @@ def format_line(res, dry_run=False):
                    res.get("hash_check") or "-", res.get("intake") or "-", extra))
     return ("%sREJECTED(%s) %s (sha8 %s · %d파일)"
             % (head, res["reason"], res["zip"], res["sha256"][:8], res.get("files", 0)))
+
+
+def format_txt_pack_line(res, dry_run=False, action=""):
+    tag = "DRYRUN " if dry_run else ""
+    head = "%s [CONVEYOR] %sTXT_PACK " % (res.get("checked_at") or now_kst_iso(), tag)
+    c = res.get("checked") or {}
+    sha8 = (res.get("sha256") or "")[:8]
+    if res.get("verdict") == VERDICT_REVIEW_ONLY:
+        return ("%sREVIEW_ONLY_HOLD %s (sha8 %s · %d파일 · 검토전용 표시 %s — 자동 배포 안 함)"
+                % (head, res.get("txt", ""), sha8, res.get("files", 0),
+                   ",".join(res.get("review_only_hits") or []) or "marker"))
+    if res.get("verdict") == VERDICT_READY:
+        extra = (" · 경고 %d" % len(res["warnings"])) if res.get("warnings") else ""
+        return ("%sREADY_TO_PLUG %s (sha8 %s · %d파일 · py%d sh%d json%d js%d · 해시 %s%s · 원장 %s)"
+                % (head, res.get("txt", ""), sha8, res.get("files", 0),
+                   c.get("py", 0), c.get("sh", 0), c.get("json", 0), c.get("js", 0),
+                   res.get("hash_check") or "-", extra, action or "-"))
+    return ("%sREJECTED(%s) %s (sha8 %s · %d파일 · 원장 %s)"
+            % (head, res.get("reason") or "", res.get("txt", ""), sha8, res.get("files", 0), action or "-"))
 
 
 def format_txt_line(res, dry_run=False, action=""):
@@ -724,6 +938,44 @@ def scan(boxes, ledger_path, limit=MAX_PER_RUN, dry_run=False, out=print):
                     if res["kind"] != "CODEPACK":
                         skipped += 1
                         skipped_non_codepack += 1
+                        continue
+                    if res.get("txt_pack"):
+                        # 261229 CONVEYOR_TXT_PACK_V1: 임베디드 .txt 코드팩 — ZIP 과 같은 내용 주소·영수증 규칙
+                        rid = res["req_id"]
+                        bsha = res["sha256"]
+                        existing = rows.get(rid)
+                        if existing and (
+                                existing.get("status") == CER.TERMINAL_APPLIED
+                                or (str(existing.get("base_sha", "")).lower() == bsha.lower()
+                                    and existing.get("status") == res["receipt_formatted"])):
+                            skipped += 1
+                            skipped_seen += 1
+                            continue
+                        if processed >= limit:
+                            deferred = True
+                            out("%s [CONVEYOR] DEFER (회당 상한 %d) %s" % (now_kst_iso(), limit, name))
+                            break
+                        res["candidate"] = sig
+                        action = "DRYRUN" if dry_run else ""
+                        if not dry_run:
+                            _pk_st = ("WAIT" if res["verdict"] == VERDICT_REVIEW_ONLY
+                                      else (VERDICT_READY if res["verdict"] == VERDICT_READY else "REJECTED"))
+                            rec = CER.upsert_receipt(
+                                ledger_path=ledger_path, req_id=rid, kind="CODEPACK",
+                                base_sha=bsha, status=_pk_st, source="NAS:" + box_name,
+                                reason=res["reason"])
+                            action = rec.get("action") or ""
+                            res["receipt_action"] = action
+                            if action in ("NOOP_DUPLICATE", "NOOP_KEEP_APPLIED"):
+                                skipped += 1
+                                skipped_seen += 1
+                                rows = read_ledger(ledger_path)
+                                continue
+                        processed += 1
+                        results.append(res)
+                        out(format_txt_pack_line(res, dry_run=dry_run, action=action))
+                        if not dry_run:
+                            rows = read_ledger(ledger_path)
                         continue
                     rid = res["req_id"]
                     bsha = res["base_sha"]
@@ -1118,7 +1370,10 @@ def main(argv=None):
     if args.txt:
         res = evaluate_txt(args.txt)
         print(json.dumps(res, ensure_ascii=False))
-        return 0 if (res["envelope_ok"] and res["kind"] == "CODEPACK") else 1
+        ok_txt = res["envelope_ok"] and res["kind"] == "CODEPACK"
+        if res.get("txt_pack") and res.get("verdict") != VERDICT_READY:
+            ok_txt = False
+        return 0 if ok_txt else 1
     if args.run:
         boxes = []
         if args.box:

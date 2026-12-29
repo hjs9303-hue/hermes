@@ -36,7 +36,30 @@ KR = {"keyring":"키링1","keyring_4":"키링4","keyring_3":"키링3","keyring_2
 ALIAS = {"키링":"keyring","키링1":"keyring","키링2":"keyring_2","키링3":"keyring_3","키링4":"keyring_4","키링5":"keyring_5","피클":"pickle","피클1":"pickle","피클2":"pickle_4","피클3":"pickle_3","피클4":"pickle_2","뮤즈":"muse","뮤즈1":"muse","뮤즈2":"muse_2","muse2":"muse_2","제미나이":"gemini","gemini_2":"gemini"}
 ROTATE_SEC = 30 * 60
 NAG_SEC = 15 * 60  # 의견이 이만큼 비면 담당에게 한 번만 알린다(2026-12-15 261215-104)
-NAG_MAX = 5  # 한 회차 알림은 5건까지만 (한꺼번에 30건 알림 폭탄 방지)
+NAG_MAX = 5
+# 261229 제안함 입구 분류 한 구조 (261227-DECISION-EXIT1 흡수, 롤백 PROPOSAL_INTAKE_V1=0):
+#   결재 줄(stage=boss)은 결재 경계(route=boss: 삭제·결제·열쇠·보안·새 기능·디자인)만.
+#   작은 일(auto/small)은 실행팀 의견만, 큰 구조(coord)는 실행->총괄 의견, 의견 주인은 기안자 제외 자동배정.
+#   의견이 오래 비었다는 이유만으로 작은 일을 결재 줄로 올리지 않는다(담당 교체로 푼다). 자동 승인은 없다.
+INTAKE_V1 = os.getenv("PROPOSAL_INTAKE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+_BOSS_EXTRA = ("디자인", "새 기능", "신규 기능", "새기능", "화면 개편", "카드 ui", "card-ui", "ui 부품")
+_BUG_WORDS = ("버그", "오류", "차단", "불일치", "실패", "게이트", "막힘", "어긋남")
+def intake_route(route, title, head):
+    t = ((title or "") + " " + (head or "")[:800]).lower()
+    if route in ("close_candidate", "needs_evidence", "boss"):
+        return route
+    if any(w in t for w in _BOSS_EXTRA) and not any(w in t for w in _BUG_WORDS):
+        return "boss"
+    return route or "auto"
+def intake_stage(route, entry):
+    if route == "boss" and (entry.get("dev") or {}).get("verdict") and (entry.get("coord") or {}).get("verdict"):
+        return "boss"  # 결재 경계도 의견(실행+총괄)을 붙인 뒤 결재 줄로
+    if route == "coord" and (entry.get("dev") or {}).get("verdict"):
+        return "coord"
+    return "dev"
+def _title_tokens(t):
+    return set(re.findall(r"[0-9a-z가-힣]{2,}", (t or "").lower()))
+  # 한 회차 알림은 5건까지만 (한꺼번에 30건 알림 폭탄 방지)
 def norm_person(name):
     n = (name or "").strip().split()[0].strip("()") if (name or "").strip() else ""; return ALIAS.get(n, n)
 def pick_coord(primary, backup, load, drafter, reviewer, tried, waiting_sec, opinion_only=False):
@@ -223,6 +246,7 @@ def main():
     coord_backup_idle = idle_pool(COORD_BACKUP, Path(a.status_dir), now, root)
     coord_idle = coord_primary_idle + coord_backup_idle
     moved_close, moved_back, assigned, rotated, closed_done, synced_opinions = [], [], [], [], [], []
+    intake_counts = {"classified": 0, "boss_reclassified": 0, "approved_moved": 0, "approved_blocked": 0, "duplicates": 0}
     exited_48h = []  # 261227-SLOT3 48시간 출구로 사장님 판단 대기(stage=boss)로 올린 건
     # 이미 된 일 후보: 증거 표시가 있으면 사장님 판단 없이 닫는다.
     cand_dir = root / "아카이브" / "자동닫기후보"
@@ -275,6 +299,15 @@ def main():
         at = float(cur.get("assigned_at") or 0)
         return 0 if (at and now - at >= ROTATE_SEC) else 1
     _ordered = sorted((p for p in prop.glob("*.md") if p.name != "orphan_목록.md"), key=lambda f: (_overdue_rank(f), _prio.get((state.get(f.name) or {}).get("route"), 3), _reg.get(f.name, 9999), f.name))
+    _dup_of = {}
+    if INTAKE_V1:
+        _names = sorted(active_md_names, key=lambda n: (_reg.get(n, 9999), n))[:200]
+        _toks = {n: _title_tokens((state.get(n) or {}).get("title") or n) for n in _names}
+        for _i, _n in enumerate(_names):
+            for _m in _names[:_i]:
+                _ta, _tb = _toks[_n], _toks[_m]
+                if len(_ta) >= 3 and len(_tb) >= 3 and len(_ta & _tb) / max(1, len(_ta | _tb)) >= 0.75:
+                    _dup_of[_n] = _m; break
     for f in _ordered:
         if ".bak" in f.name:
             continue
@@ -284,6 +317,40 @@ def main():
         drafter = norm_person(row.get("drafter") or "")
         entry = state.get(f.name) or {}
         entry.update({"route": route, "drafter": drafter, "title": row.get("title") or f.stem})
+        if INTAKE_V1:
+            try:
+                _head = f.read_text(encoding="utf-8", errors="ignore")[:800]
+            except Exception:
+                _head = ""
+            route = intake_route(route, entry.get("title"), _head)
+            entry["route"] = route
+            if entry.get("stage") == "승인완료":
+                _dst = root / "아카이브" / "결정됨" / f.name
+                if _dst.exists():
+                    intake_counts["approved_blocked"] += 1
+                else:
+                    if not a.dry_run:
+                        _dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(f), str(_dst))
+                        entry["stage"] = "done"; entry["approved_exit_at"] = now_iso()
+                    intake_counts["approved_moved"] += 1
+                state[f.name] = entry; continue
+            if _dup_of.get(f.name) and route != "boss":
+                entry["duplicate_of"] = _dup_of[f.name]
+                intake_counts["duplicates"] += 1
+                state[f.name] = entry; continue
+            entry.pop("duplicate_of", None)
+            if entry.get("stage") == "boss" and route != "boss":
+                entry["stage"] = intake_stage(route, entry)
+                entry["exit_48h_reclassified_at"] = now_iso()
+                entry.pop("exit_48h", None)
+                intake_counts["boss_reclassified"] += 1
+            if not entry.get("stage"):
+                entry["stage"] = intake_stage(route, entry)
+            _ik = {"route": route, "stage": entry.get("stage")}
+            if (entry.get("intake") or {}).get("route") != route or (entry.get("intake") or {}).get("stage") != entry.get("stage"):
+                entry["intake"] = dict(_ik, at=now_iso(), by="approval_flow")
+                intake_counts["classified"] += 1
         # 261222-TOKEN-LEAK1: 문서에 붙은 총괄팀 의견을 상태 기록에 동기화해 반복 호출을 끊는다.
         _coord = entry.get("coord") or {}
         if not _coord.get("verdict"):
@@ -319,7 +386,7 @@ def main():
         if stage in ("done", "boss", "보강요청", "자동닫기후보") or stage in LEGACY_DONE_STAGES:
             state[f.name] = entry; continue
         # 261227-SLOT3 48시간 출구: 의견이 빈 채 48시간을 넘긴 건은 사장님 판단 대기로 올린다(승인/삭제 아님).
-        if EXIT_48H_V1 and not entry.get("exit_48h"):
+        if EXIT_48H_V1 and (not INTAKE_V1 or route == "boss") and not entry.get("exit_48h"):
             _pend = entry.get(stage if stage in ("dev", "coord") else "coord") or {}
             _any_op = any(bool((entry.get(_s) or {}).get("verdict") or str((entry.get(_s) or {}).get("opinion") or "").strip())
                           for _s in ("dev", "coord"))
@@ -350,6 +417,17 @@ def main():
             state[f.name] = entry; continue
         load = _active_load(key, skip_name=f.name)
         if stage == "dev":
+            if reviewer and INTAKE_V1 and route in ("auto", "small"):
+                # 작은 일은 총괄로 올리지 않고 실행팀 안에서 담당만 교체한다(기안자·기존 담당 제외).
+                _tried = list(cur.get("tried") or []) + [reviewer]
+                _cands = [w for w in dev_idle if w != drafter and w not in _tried and load.get(w, 0) < 5]
+                _cands.sort(key=lambda w: load.get(w, 0))
+                if _cands:
+                    entry[key] = {"reviewer": _cands[0], "assigned_at": now, "locked": True, "tried": _tried}
+                    rotated.append({"file": f.name, "stage": "dev", "from": reviewer, "to": _cands[0], "role": "", "reason": "작은 일 실행팀 안 담당 교체"})
+                else:
+                    entry[key] = {"reviewer": "", "assigned_at": 0, "waiting_since": float(cur.get("waiting_since") or 0) or now, "tried": _tried}
+                entry["stage"] = stage; state[f.name] = entry; continue
             if reviewer:
                 # 2026-12-16 지우님 직접 승인(#34324 / 티켓 261216-34):
                 # 실행팀 검토 배정 후 30분 무응답(또는 쉬는 중)이면 총괄팀(제미나이·뮤즈2)으로 자동 넘김.
@@ -377,7 +455,7 @@ def main():
                                       "tried": c_tried, "escalated_from_dev": reviewer}
                 state[f.name] = entry
                 continue
-            cap = 3
+            cap = 5  # 의견 주인 빈칸 방지: 실행 의견 부담 상한(기안자 제외)
             dev_tried = list(cur.get("tried") or [])
             cands = [w for w in dev_idle if w != drafter and w not in dev_tried and load.get(w, 0) < cap]
             cands.sort(key=lambda w: load.get(w, 0))
@@ -596,11 +674,12 @@ def main():
                     _role_note = "총괄팀 검토는 뮤즈1·뮤즈2가 주업무로 먼저 맡고, 피클1·피클2는 예비로만 붙습니다. "
             lines.append("%s님, %s 검토로 %s'%s'을 맡아 주세요. %s검토할 때 %s 의견을 쉬운 한글로 한두 줄 남겨 주세요. 그래야 사장님이 실행팀 의견과 총괄팀 의견을 따로 보고 판단하실 수 있습니다. 한 명이 잡으면 잠기니 다른 분은 중복 검토하지 마세요. 기안 본인은 검토할 수 없습니다." % (KR.get(it["to"], it["to"]), team, _label, it["file"], _role_note, team))
         post_event(" ".join(lines))
+    intake_counts["empty_reviewer"] = sum(1 for _n in active_md_names if (state.get(_n) or {}).get("stage") in ("dev", "coord") and not (state.get(_n) or {}).get("duplicate_of") and not ((state.get(_n) or {}).get((state.get(_n) or {}).get("stage")) or {}).get("reviewer") and not ((state.get(_n) or {}).get((state.get(_n) or {}).get("stage")) or {}).get("verdict"))
     print(json.dumps({"ok": True, "dry_run": a.dry_run, "dev_idle": dev_idle, "coord_idle": coord_idle, "coord_primary_idle": coord_primary_idle, "coord_backup_idle": coord_backup_idle, "moved_close": moved_close, "closed_done": closed_done, "moved_back": moved_back, "assigned": assigned, "rotated": rotated,
                       "opinion_done": {"dev": done_dev, "coord": done_coord}, "synced_opinions": len(synced_opinions),
                       "opinion_pending": {"dev": len(pending_dev), "coord": len(pending_coord),
                                           "oldest_dev_h": _oldest_dev, "oldest_coord_h": _oldest_coord},
-                      "exited_48h": exited_48h, "exit_alert": _exit_alert,
+                      "exited_48h": exited_48h, "exit_alert": _exit_alert, "intake": intake_counts,
                       "proposal_state": {"total": len(state),
                                          "active": sum(1 for _e in state.values() if not _e.get("orphan")),
                                          "orphan": sum(1 for _e in state.values() if _e.get("orphan"))},

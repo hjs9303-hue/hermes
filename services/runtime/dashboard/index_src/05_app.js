@@ -21,7 +21,7 @@
         {n:'AI 떠먹여',d:'오늘 3분 AI 한 입',ic:'🥄',href:'/ai_spoonfeed'},
         {n:'시스템',d:'운영·작업 상태 한눈에',ic:'🛠️',act:'switchTab',arg:'tab-ops'}
       ]},
-    wife:{label:'아내분 모드',sub:'교번표·공부방·식사·일정을 먼저 보여요',
+    wife:{label:'가족 모드',sub:'교번표·공부방·식사·일정을 먼저 보여요',
       hint:'교번표·공부방·식사·일정 카드부터',cards:[
         {n:'교번표',d:'오늘 근무·시간표',ic:'📅',href:'/shift-app'},
         {n:'공부방',d:'기계·NCS 문제 풀기',ic:'📖',href:'/study.html'},

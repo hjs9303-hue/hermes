@@ -13,6 +13,7 @@ server.py 는 건드리지 않는다.
 import argparse
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -23,32 +24,56 @@ DASH = os.environ.get("DASHBOARD_DIR", "/home/fred9303/.hermes/services/runtime/
 LOG = os.path.expanduser("~/.hermes/logs/asset_version_bump.log")
 
 # 화면 파일들. 새 화면이 생기면 여기에 추가한다.
-PAGES = ["index.html", "collab.html", "study.html", "music.html", "invest.html", "aptech.html"]
+PAGES = ["index.html", "collab.html", "study.html", "music.html", "invest.html", "aptech.html", "shift.html", "watch.html"]
 
-QUEUE = "/home/fred9303/.hermes/local_queue/백로그_큐/진행중"
+# 261229-595: 진행중 티켓의 target_file/files 도 '그 화면을 잡은 것'으로 센다.
+#   예전에는 진행중/<who>/ 하위만 보고 'target:' 줄만 읽어서 busy_pages() 가 늘 빈 집합이었다
+#   (티켓은 target_file:/files: 를 쓰고, 진행중 루트에 파일이 놓이기도 한다).
+#   시험용: BUMP_QUEUE_DIR 로 진행중 폴더를 바꿔 끼울 수 있다.
+QUEUE = os.environ.get("BUMP_QUEUE_DIR") or "/home/fred9303/.hermes/local_queue/백로그_큐/진행중"
+BASELINE = os.environ.get("BUMP_BASELINE") or "/home/fred9303/.hermes/state/ui_build_sha_baseline.json"
+
+
+def _busy_from_text(head):
+    """티켓 머리말에서 target:/target_file:/files: 줄의 .html 파일을 모은다.
+    이름만 적힌 토큰('study.html')은 화면 이름으로, 경로가 붙은 토큰('reading-v2/index.html')은
+    경로 그대로 넣는다 — basename 으로 뭉개면 다른 폴더의 index.html 까지 그 화면으로 오인한다."""
+    out = set()
+    for line in head.splitlines():
+        low = line.lower()
+        if not (low.startswith("target:") or low.startswith("target_file:") or low.startswith("files:")):
+            continue
+        val = line.split(":", 1)[1] if ":" in line else ""
+        for tok in re.split(r"[,\s]+", val):
+            tok = tok.strip().strip("\"'[]{}")
+            if not tok.lower().endswith(".html"):
+                continue
+            if "/" in tok:
+                out.add(os.path.normpath(tok))
+            else:
+                out.add(tok)
+    return out
 
 
 def busy_pages():
-    """진행중 티켓이 target 으로 잡고 있는 화면 파일 이름 집합."""
+    """진행중 티켓이 target/target_file/files 로 잡고 있는 화면 파일 이름 집합."""
     out = set()
     try:
-        for who in os.listdir(QUEUE):
-            d = os.path.join(QUEUE, who)
-            if not os.path.isdir(d):
+        cand = []
+        for name in os.listdir(QUEUE):
+            full = os.path.join(QUEUE, name)
+            if os.path.isdir(full):
+                for fn in os.listdir(full):
+                    if fn.endswith(".md") and ".bak" not in fn:
+                        cand.append(os.path.join(full, fn))
+            elif name.endswith(".md") and ".bak" not in name:
+                cand.append(full)
+        for fp in cand:
+            try:
+                head = io.open(fp, encoding="utf-8").read(4000)
+            except Exception:
                 continue
-            for fn in os.listdir(d):
-                if not fn.endswith(".md"):
-                    continue
-                try:
-                    head = io.open(os.path.join(d, fn), encoding="utf-8").read(4000)
-                except Exception:
-                    continue
-                for line in head.splitlines():
-                    if line.lower().startswith("target:"):
-                        for tok in re.split(r"[,\s]+", line.split(":", 1)[1]):
-                            tok = tok.strip().strip('"\'')
-                            if tok.endswith(".html"):
-                                out.add(os.path.basename(tok))
+            out |= _busy_from_text(head)
     except Exception as _io_exc:
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return out
@@ -68,16 +93,29 @@ def log(msg):
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
-def asset_hash(rel):
-    """'/static/js/a.js' -> 내용 해시 8자. 파일이 없으면 None."""
+def asset_hash(rel, algo="md5"):
+    """'/static/js/a.js' -> 내용 해시 8자. 파일이 없으면 None.
+    261229-595: 화면마다 쓰는 해시가 다르다(index_src 는 sha256[:8], shift 는 md5[:8]).
+    지금 화면에 적힌 ?v= 가 sha256 과 맞으면 sha256 을, 아니면 md5 를 쓴다(빌드 검사와 어긋나지 않게)."""
     path = os.path.join(DASH, rel.lstrip("/"))
     if not os.path.isfile(path):
         return None
-    h = hashlib.md5()
+    h = hashlib.sha256() if algo == "sha" else hashlib.md5()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 16), b""):
             h.update(chunk)
     return h.hexdigest()[:8]
+
+
+def page_hash_algo(src):
+    """화면에 이미 적힌 ?v= 하나라도 sha256[:8] 과 같으면 'sha', 아니면 'md5'."""
+    for m in PAT.finditer(src):
+        rel = m.group(1)
+        ver = m.group(0).split("?v=", 1)[1]
+        hv_sha = asset_hash(rel, "sha")
+        if hv_sha and ver == hv_sha:
+            return "sha"
+    return "md5"
 
 
 def bump_page(page, dry_run):
@@ -87,9 +125,11 @@ def bump_page(page, dry_run):
     src = io.open(path, encoding="utf-8").read()
     changed = []
 
+    _algo = page_hash_algo(src)
+
     def repl(m):
         rel, = m.groups()
-        hv = asset_hash(rel)
+        hv = asset_hash(rel, _algo)
         if not hv:
             return m.group(0)          # 없는 파일은 그대로 둔다
         new = "%s?v=%s" % (rel, hv)
@@ -115,14 +155,62 @@ def bump_page(page, dry_run):
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
     shutil.copy2(path, path + ".bak_kr3_" + stamp)
-    io.open(path, "w", encoding="utf-8").write(out)
+    mode0 = os.stat(path).st_mode & 0o777
+    ro = (mode0 & 0o222) == 0
+    try:
+        # 261229-595: 화면 html 이 0444 잠금이면 쓰기가 PermissionError 로 죽어 ?v= 가 영영 안 바뀌었다.
+        #   잠깐 0644 로 열고 쓰고, 원래 모드(0444)로 곧바로 되돌린다(safe_edit.py 와 같은 방식).
+        if ro:
+            os.chmod(path, 0o644)
+        io.open(path, "w", encoding="utf-8").write(out)
+    finally:
+        if ro:
+            os.chmod(path, mode0)
     for a, b in changed:
         log("%s  %s -> %s" % (page, a, b))
     try:
         mirror_src(page, changed)
     except Exception as exc:
         log("SKIP 정본 반영 %s — %s" % (page, str(exc)[:120]))
+    _prune_baseline(changed)
     return len(changed)
+
+
+def _prune_baseline(changed):
+    """261229-595: ?v= 를 실제 해시로 바꿔 준 항목은 ui_dynamic_gate 기준선에서 지운다(기준선 초기화).
+    기준선 형식: "<asset>|v|actual_sha8" 목록. 남은 불일치만 남긴다. 롤백: BUMP_BASELINE_PRUNE_V1=0."""
+    if os.environ.get("BUMP_BASELINE_PRUNE_V1", "1").strip() == "0":
+        return 0
+    try:
+        if not os.path.isfile(BASELINE):
+            return 0
+        old = json.load(io.open(BASELINE, encoding="utf-8"))
+        if not isinstance(old, list) or not old:
+            return 0
+        fixed = set()
+        for a, b in changed:
+            try:
+                rel_old = a.split("?v=", 1)[0]
+                v_old = a.split("?v=", 1)[1]
+            except IndexError:
+                continue
+            fixed.add((rel_old, v_old))
+        keep = []
+        for sig in old:
+            parts = str(sig).split("|")
+            if len(parts) >= 2 and (parts[0], parts[1]) in fixed:
+                continue
+            keep.append(sig)
+        if len(keep) == len(old):
+            return 0
+        tmp = BASELINE + ".tmp.%d" % os.getpid()
+        io.open(tmp, "w", encoding="utf-8").write(json.dumps(keep, ensure_ascii=False, indent=1))
+        os.replace(tmp, BASELINE)
+        log("기준선 정리 %d → %d" % (len(old), len(keep)))
+        return len(old) - len(keep)
+    except Exception as exc:
+        log("기준선 정리 SKIP — %s" % str(exc)[:120])
+        return 0
 
 
 def mirror_src(page, changed):
@@ -139,7 +227,7 @@ def mirror_src(page, changed):
     n = 0
     for root, _dirs, files in os.walk(sdir):
         for fn in files:
-            if not fn.endswith((".html", ".css", ".js")):
+            if not fn.endswith((".html", ".css", ".js", ".part")):  # .part: collab_src 조각(261229-595)
                 continue
             fp = os.path.join(root, fn)
             try:
@@ -168,7 +256,7 @@ def main():
     if busy:
         log("작업 중인 화면이라 건너뜀: %s" % ", ".join(sorted(busy)))
     for page in PAGES:
-        if page in busy:
+        if page in busy or os.path.normpath(os.path.join(DASH, page)) in busy:
             continue
         try:
             total += bump_page(page, args.dry_run)
@@ -178,6 +266,8 @@ def main():
         log("버전 %d곳 갱신%s" % (total, " (dry-run)" if args.dry_run else ""))
     elif not args.quiet:
         log("바뀐 버전 없음")
+    # 기계가 읽는 요약 한 줄(주기 훅·검증용): BUMP total=N busy=K
+    print("BUMP total=%d busy=%d%s" % (total, len(busy), " dry_run=1" if args.dry_run else ""))
     return 0
 
 

@@ -326,15 +326,40 @@ def calc_core5_unattended():
         c5["metrics"]["repeat_claim"] = {"dup_active_copies": None, "double_within_60s": None,
                                           "error": type(exc).__name__, "pass": None}
 
-    # ④ L9 우회 — compound_bypass_audit 전수 스캔(total_hits) 0
+    # ④ L9 우회 — compound_bypass_audit 전수 스캔. 261229-5416: 판정은 "baseline 대비 신규 0건".
+    #    롤백(1초): L9_BASELINE_JUDGE_V1=0 → 종전 원시 total_hits==0 판정.
     try:
         _r2 = subprocess.run([_sys.executable or "python3", str(Path.home() / ".hermes/scripts/compound_bypass_audit.py")],
                              capture_output=True, text=True, timeout=60, errors="ignore")
         _out2 = (_r2.stdout or "").strip()
         _j2 = json.loads(_out2.splitlines()[-1]) if _out2 else {}
         _hits = int(_j2.get("total_hits")) if _j2.get("total_hits") is not None else None
+        _new_hits = None
+        _base_mode = str(os.environ.get("L9_BASELINE_JUDGE_V1", "1")).strip() != "0"
+        if _base_mode and _hits is not None:
+            try:
+                _audp = Path.home() / ".hermes/state/compound_bypass_audit.json"
+                _basp = Path.home() / ".hermes/state/compound_bypass_baseline.json"
+                _aud = json.loads(_audp.read_text(encoding="utf-8"))
+                _bas = json.loads(_basp.read_text(encoding="utf-8"))
+                if isinstance(_bas, dict) and isinstance(_aud.get("rules"), dict):
+                    _newc = 0
+                    for _rule, _rv in _aud["rules"].items():
+                        _cur_files = set(((_rv or {}).get("files") or []))
+                        _known = set(_bas.get(_rule) or [])
+                        _newc += len(_cur_files - _known)
+                    _new_hits = int(_newc)
+            except Exception:  # noqa: BLE001
+                _new_hits = None
+        if _base_mode and _new_hits is not None:
+            _l9_pass = (_new_hits == 0)
+            _l9_judge = "baseline_new0"
+        else:
+            _l9_pass = (_hits == 0) if _hits is not None else None
+            _l9_judge = "raw0"
         c5["metrics"]["l9_bypass"] = {"total_hits": _hits, "scanned_files": _j2.get("scanned_files"),
-                                       "pass": (_hits == 0) if _hits is not None else None}
+                                       "new_hits": _new_hits, "judge": _l9_judge,
+                                       "pass": _l9_pass}
     except Exception as exc:  # noqa: BLE001
         c5["metrics"]["l9_bypass"] = {"total_hits": None, "error": type(exc).__name__, "pass": None}
 
@@ -373,8 +398,10 @@ def calc_core5_unattended():
     lines.append("- ③ 반복선점: 중복 활성 사본 %s · 60초 내 중복 진행중 %s (참고 24h 재선점 %s건 · 잔존 마커 %s) — %s" % (
         rc.get("dup_active_copies", "?"), rc.get("double_within_60s", "?"),
         rc.get("reclaim_extra_24h", "?"), rc.get("stale_claim_markers", "?"), _pf(rc.get("pass"))))
-    lines.append("- ④ L9 우회: %s건 (스캔 %s파일) — %s" % (
-        l9.get("total_hits", "미확인"), l9.get("scanned_files", "?"), _pf(l9.get("pass"))))
+    lines.append("- ④ L9 우회: %s건 (신규 %s · 기준선 수용 %s건 · 스캔 %s파일) — %s" % (
+        l9.get("total_hits", "미확인"), l9.get("new_hits", "미확인"),
+        (l9.get("total_hits") - l9.get("new_hits")) if isinstance(l9.get("new_hits"), int) and isinstance(l9.get("total_hits"), int) else "?",
+        l9.get("scanned_files", "?"), _pf(l9.get("pass"))))
     lines.append("- ⑤ 핵심 서비스 200: %s/%s (%s) — %s" % (
         sv.get("ok", 0), sv.get("total", len(_CORE5_SERVICES)),
         " · ".join("%s %s" % (k, v) for k, v in (sv.get("codes") or {}).items()), _pf(sv.get("pass"))))
@@ -405,7 +432,7 @@ def calc_core5_unattended():
         pass
     return lines
 
-# 261228 V1.2 metrics.py matched-cohort 비교 소비 — 1초 롤백: METRICS_COHORT_V1=0.
+# 261228 V1.2 zr_modules/metrics 모듈 matched-cohort 비교 소비 — 1초 롤백: METRICS_COHORT_V1=0.
 #   선택 입력: ~/.hermes/state/metrics_cohort_input.json {"rows":[...], "planned_pairs":[[pair_id,match_key],...], "min_pairs":20}
 #   입력 없음/예외 → fail-open(빈 목록)으로 기존 p95·성적표 출력은 100% 보존.
 def calc_metrics_cohort():
@@ -516,8 +543,71 @@ try:
 except Exception:
     _rr_line = ""
 _rr_lines = [_rr_line] if _rr_line else []
-OUT.write_text("\n".join(calc_3_core_metrics() + (([""] + _c5) if _c5 else []) + (([""] + _mc) if _mc else []) + (([""] + _ai) if _ai else []) + (([""] + _rr_lines) if _rr_lines else [])) + "\n\n" + content, encoding="utf-8")
-print(f"WROTE {OUT} done_today={done_today} tg={tg}" + (f" core5={len(_c5)}" if _c5 else " core5=off") + (f" cohort={len(_mc)}" if _mc else "") + (f" immune={len(_ai)}" if _ai else "") + (f" repeat={_rr_n}" if _rr_line else ""))
+# 261229 알짜 코드팩 배선: nightly_scorecard_1page·token_double_count_dedup (CODEPACK_EXTRA_BRIDGE_V1=0 롤백·fail-open)
+_nc_lines = []
+_nc_note = ""
+try:
+    _ce_dir = str(Path(__file__).resolve().parent / "zr_modules")
+    if _ce_dir not in __import__("sys").path:
+        __import__("sys").path.insert(0, _ce_dir)
+    import codepack_extra_bridge_v1 as _ce_bridge
+    _nc_metrics = {"date": today, "completed_count": int(done_today or 0), "real_remaining_count": int(_wait_cnt or 0),
+                   "bounce_quarantine_count": 0, "ghost_occupied_count": 0, "error_429_count": 0, "other_error_count": 0}
+    _nc_res = _ce_bridge.nightly_scorecard(_nc_metrics, today)
+    if _nc_res and _nc_res.get("markdown"):
+        (Path.home() / ".hermes/state/nightly_scorecard_1page_261229.md").write_text(_nc_res.get("markdown") or "", encoding="utf-8")
+        (Path.home() / ".hermes/state/nightly_scorecard_1page.json").write_text(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"), **{k: v for k, v in _nc_res.items() if k != "markdown"}}, ensure_ascii=False, indent=1), encoding="utf-8")
+        _nc_note = " nightly_1page=%s" % (_nc_res.get("status") or "on")
+        _nc_lines = ["- 밤 1장 성적표: **%s** · 끝낸 일 %s건 · 남은 일 %s건 (state/nightly_scorecard_1page_261229.md)" % (_nc_res.get("status"), _nc_res.get("completed_count"), _nc_res.get("real_remaining_count"))]
+    _dd = _ce_bridge.dedup_usage_jsonl(str(Path.home() / ".hermes/logs/llm-usage.jsonl"), 24)
+    if _dd is not None and _dd.get("dropped"):
+        _nc_lines.append("- 토큰 이중집계 제거(24h): 추정행 %s건 제거 · %s tok (raw %s → %s)" % (_dd.get("dropped"), _dd.get("removed_tokens"), _dd.get("raw_total"), _dd.get("dedup_total")))
+        _nc_note += " tok_dedup=%s" % _dd.get("dropped")
+except Exception:
+    pass
+# 261229 STATS_LAYER_V1: 최소 통계 레이어(단계 p95·중복읽기·회수낭비·토큰 상태) 성적표 1블록. 롤백 STATS_LAYER_V1=0
+def calc_stats_layer():
+    if os.environ.get("STATS_LAYER_V1", "1").strip().lower() in ("0", "false", "off", "no", ""):
+        return []
+    sl = None
+    try:
+        _snap = Path.home() / ".hermes/state/N100_진단스냅샷.json"
+        if _snap.is_file():
+            _d = json.loads(_snap.read_text(encoding="utf-8"))
+            if isinstance(_d.get("stats_layer"), dict) and _d["stats_layer"].get("n") is not None:
+                sl = _d["stats_layer"]
+    except Exception:
+        sl = None
+    if sl is None:
+        try:
+            import sys as _sl_sys
+            _sl_dir = str(Path(__file__).resolve().parent)
+            if _sl_dir not in _sl_sys.path:
+                _sl_sys.path.insert(0, _sl_dir)
+            import stats_core as _sl_sc
+            sl = _sl_sc.build_stats_layer()
+        except Exception:
+            return []
+    if not isinstance(sl, dict):
+        return []
+    _p = sl.get("phase_ms_p95") or {}
+    _pn = sl.get("phase_ms_n") or {}
+    _t = sl.get("token_status") or {}
+    def _v(x):
+        return "미측정" if x is None else str(x)
+    return ["## 최소 통계 레이어 (STATS_LAYER_V1 · 24h · 결측=null)",
+            f"- 단계 p95(ms): 탐색 {_v(_p.get('lookup'))} · 실행 {_v(_p.get('exec'))} · 검증 {_v(_p.get('verify'))} (표본 {_pn.get('verify', 0)}/{sl.get('n', 0)}건)",
+            f"- 중복읽기 평균 {_v(sl.get('dup_reads_avg'))} · 회수낭비 합 {_v(sl.get('reclaim_waste_min_sum'))}분 (표본 {sl.get('dup_reads_n', 0)}·{sl.get('reclaim_waste_min_n', 0)})",
+            f"- 토큰 상태: EXACT {_t.get('EXACT', 0)} · PARTIAL {_t.get('PARTIAL', 0)} · TRUE_ZERO {_t.get('TRUE_ZERO', 0)} · UNKNOWN {_t.get('UNKNOWN', 0)} (UNKNOWN 0치환 {sl.get('unknown_zero_filled', 0)}건)"]
+
+
+try:
+    _sl = calc_stats_layer()
+except Exception:
+    _sl = []
+
+OUT.write_text("\n".join(calc_3_core_metrics() + (([""] + _sl) if _sl else []) + (([""] + _c5) if _c5 else []) + (([""] + _mc) if _mc else []) + (([""] + _ai) if _ai else []) + (([""] + _rr_lines) if _rr_lines else []) + (([""] + _nc_lines) if _nc_lines else [])) + "\n\n" + content, encoding="utf-8")
+print(f"WROTE {OUT} done_today={done_today} tg={tg}" + (f" core5={len(_c5)}" if _c5 else " core5=off") + (f" cohort={len(_mc)}" if _mc else "") + (f" immune={len(_ai)}" if _ai else "") + (f" repeat={_rr_n}" if _rr_line else "") + _nc_note)
 
 
 

@@ -19,6 +19,11 @@ def _resolve_hermes_home() -> pathlib.Path:
 
 H = _resolve_hermes_home()
 SKIP_PARTS = ("/archive/", "/_archive/", "/_archive_", "/.archive/", "/bak_", "/backups/", "/_backups/", "__pycache__", "/node_modules/", "/.git/")
+# 261229-612 AST_SCAN_ARCHIVE_EXCLUDE_V1(=0 1초 롤백): 거버넌스 아카이브·백업·초안·시험 파일 오탐 제외
+_ARCHIVE_EXTRA_PARTS = ("/archive_unused/", "/split_drafts_", "/tests/", "/_staging/", "/_delivery_parts/",
+                        "/_reports/", "/_meta_loop_out/", "/backup/", "/backup_evidence/")
+if os.environ.get("AST_SCAN_ARCHIVE_EXCLUDE_V1", "1").strip() != "0":
+    SKIP_PARTS = SKIP_PARTS + _ARCHIVE_EXTRA_PARTS
 SELF_NAME = "ast_bug_scan.py"
 
 def is_active(p: pathlib.Path) -> bool:
@@ -308,6 +313,53 @@ def _ast_dup_funcs_contract(source):
     return dup, unknown
 
 
+def _dead_nas_board_glob_lines(src, rel):
+    """261228-267: 죽은 NAS 보드(/mnt/nas_10tb .../백로그_큐) glob 만 잡는다.
+
+    큐가 /mnt/nas_10tb → ~/.hermes/local_queue 로 옮겨진 뒤에도 옛 정규식이
+    local_queue 기준 (진행중|대기)").glob("*.md") 까지 오탐(15건)했다.
+    기준 변수(같은 파일 대입식, 최대 3단 체인)에 nas_10tb 가 있거나 같은 줄에
+    nas_10tb 리터럴이 있을 때만 줄번호를 돌려준다. tests/·_archive/ 는 제외.
+    롤백: AST_DEAD_NAS_GLOB_STRICT_V1=0 → 옛 정규식 동작.
+    """
+    rel_s = str(rel).replace("\\", "/")
+    if "/tests/" in rel_s or "/_archive" in rel_s or "/archive/" in rel_s:
+        return []
+    if ".glob(" not in src:
+        return []
+    pat = re.compile(r'(진행중|대기)"\)\.glob\("\*\.md"')
+    if not pat.search(src):
+        return []
+    assigns = collections.defaultdict(list)
+    for am in re.finditer(r"(?m)^\s*([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*([^\n#]+)", src):
+        assigns[am.group(1)].append(am.group(2))
+
+    def _is_nas(expr, depth=0):
+        if "nas_10tb" in expr:
+            return True
+        if depth >= 3:
+            return False
+        for nm in re.findall(r"[A-Za-z_]\w*", expr):
+            for rhs in assigns.get(nm, ())[:4]:
+                if _is_nas(rhs, depth + 1):
+                    return True
+        return False
+
+    lines = src.splitlines()
+    out = []
+    for m in pat.finditer(src):
+        ln = src[:m.start()].count("\n") + 1
+        if 0 < ln <= len(lines) and "nas_10tb" in lines[ln - 1]:
+            out.append(ln)
+            continue
+        pre = src[max(0, m.start() - 300):m.start()]
+        cut = max(pre.rfind("("), pre.rfind("\n"), pre.rfind(";"))
+        seg = pre[cut + 1:]
+        if _is_nas(seg):
+            out.append(ln)
+    return out
+
+
 def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
     rel = str(p.relative_to(H)) if str(p).startswith(str(H)) else str(p)
     is_self = (p.name == SELF_NAME)
@@ -344,9 +396,13 @@ def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
         if "공유/작업판/대기" in src or '작업판") / "대기"' in src:
             hits["dead_board_path"].append(rel)
         if ".glob(" in src:
-            for m in re.finditer(r'(진행중|대기)"\)\.glob\("\*\.md"', src):
-                ln = src[:m.start()].count("\n") + 1
-                hits["dead_nas_glob_board"].append(f"{rel}:L{ln}")
+            if os.environ.get("AST_DEAD_NAS_GLOB_STRICT_V1", "1") == "0":
+                for m in re.finditer(r'(진행중|대기)"\)\.glob\("\*\.md"', src):
+                    ln = src[:m.start()].count("\n") + 1
+                    hits["dead_nas_glob_board"].append(f"{rel}:L{ln}")
+            else:
+                for ln in _dead_nas_board_glob_lines(src, rel):
+                    hits["dead_nas_glob_board"].append(f"{rel}:L{ln}")
         if ".values()" in src:
             for m in re.finditer(r"\bin\s+\w*seen\w*\.values\(\)", src):
                 ln = src[:m.start()].count("\n") + 1
@@ -386,11 +442,11 @@ def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
         if len(lns) > 1:
             hits["duplicate_top_def"].append(f"{rel}:{nm} L{lns}")
 
-    # 261228 AST_DUP_FUNCS_V1(기본 0 · =1일 때만): CP07 ast_duplicate_functions 실배선 —
+    # 261228 AST_DUP_FUNCS_V1(261229 기본 1 · 롤백 =0): CP07 ast_duplicate_functions 실배선 —
     #   위 tree.body 검사가 놓치는 상위 if/try/with 등 복합블록 안 def 중복을 추가 탐지한다.
     #   장식자(@overload 등)·조건부 정의는 UNKNOWN으로 따로 분류해 자동 오류로 세지 않는다.
-    #   롤백: AST_DUP_FUNCS_V1=0(기본) → 아래 블록 미실행, 기존 결과와 100% 동일.
-    if os.environ.get("AST_DUP_FUNCS_V1", "0") == "1":
+    #   롤백: AST_DUP_FUNCS_V1=0 → 아래 블록 미실행, 기존 결과와 100% 동일.
+    if os.environ.get("AST_DUP_FUNCS_V1", "1") == "1":
         try:
             _cdups, _cunk = _ast_dup_funcs_contract(src)
             for _nm, _lns in _cdups:
@@ -849,9 +905,18 @@ def main():
     )
     if multi_subprocess_enabled():
         keys = keys + ("multi_subprocess_calls",)
-    if os.environ.get("AST_DUP_FUNCS_V1", "0") == "1":
+    if os.environ.get("AST_DUP_FUNCS_V1", "1") == "1":
         keys = keys + ("duplicate_def_unknown",)
     counts_now = {k: len(hits[k]) for k in keys}
+    # 261229-S3 AST_BUG_SCAN_STRICT_EXIT_V1: 일반 실행은 hits>0 이면 rc=1, --json 리포트는 rc=0 유지.
+    #   왜: 기존엔 발견이 있어도 항상 rc=0 이라 검증 명령으로 쓰면 가짜 통과였다(검사코어 감사 12-29).
+    #   --json 은 0토큰 자동 호출자(scan_meta_loop · zero_token_hub_sync)의 리포트 통로라
+    #   거기서 rc=1 이 나면 rc_fail 경보 오탐이 난다 → --json 은 종전처럼 rc=0.
+    #   롤백: AST_BUG_SCAN_STRICT_EXIT=0 → 종전처럼 늘 rc=0.
+    _strict_exit = (os.environ.get("AST_BUG_SCAN_STRICT_EXIT", "1").strip() != "0")
+    _strict_json = (os.environ.get("AST_BUG_SCAN_STRICT_EXIT_JSON", "0").strip() == "1")  # 261229: --json 도 엄격 종료(기본 0 = 자동호출자 보호 · 1초 롤백)
+    total_hits = sum(counts_now.values())
+    exit_rc = 1 if (_strict_exit and total_hits > 0 and ((not as_json) or _strict_json)) else 0
     dedup = None
     if bug_dedup_enabled():
         try:
@@ -871,7 +936,7 @@ def main():
                                 "unique_locations": dedup["unique_locations"],
                                 "merged": dedup["merged"], "items": dedup["items"][:80]}
         print(json.dumps(payload, ensure_ascii=False))
-        return
+        return exit_rc
     print(f"SCANNED={scanned} ({len(keys)} patterns)")
     for k in keys:
         arr = hits[k]
@@ -883,6 +948,7 @@ def main():
         for it in dedup["items"][:10]:
             ev = it.get("evidence") or {}
             print(f"  - {it['file']}:L{it['line']} [{','.join(it['kinds'])}] ×{it['count']} — {str(ev.get('text', ''))[:90]}")
+    return exit_rc
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

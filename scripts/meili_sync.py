@@ -251,6 +251,13 @@ def _stable_key(prefix: str, ident: str, stem: str = "") -> str:
 
 
 def _doc_hash(doc: dict) -> str:
+    # 261229 SLOT2: DATA_V1 어댑터(meili_delta_receipt_v1.doc_hash16)와 같은 식 — 있으면 그것을 쓴다(패리티 시험됨).
+    _m = _delta_adapter()
+    if _m is not None:
+        try:
+            return _m.doc_hash16(doc)
+        except Exception:
+            pass
     return hashlib.sha1(json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -597,10 +604,119 @@ def _prune_missing(index_name: str, state_entry: dict, seen: set, deadline: floa
     return sent
 
 
+# =============================================================================
+# 261229 SLOT2: SCOPE_CONFLICT 자가치유 · meili_delta_receipt_v1 배선
+#   뿌리: 라이브 Meili `tickets` 색인이 바깥 재구축(hq_index.py 등)으로 통째 바뀌면(wait_*/done_* 키)
+#   state(_schema=2, tk_* 키)는 그대로 "색인됨"을 믿어 _reconcile_index 가 _schema=2 에서 즉시 반환 →
+#   증분 동기화가 unchanged 로만 판정하고 다음 변경분은 같은 티켓을 다른 키로 한 번 더 POST 한다.
+#   해결: _schema=2 뒤에도 매 회차 state↔live 키를 meili_delta_receipt_v1.audit_state_index 로 대조해
+#   (1) state 가 모르는 외부 키(foreign)는 delete-batch 로 지우고,
+#   (2) 인덱스에 없는 state 항목은 state 에서 빼 다음 _sync_entries 가 그 문서를 다시 POST 하게 한다.
+#   롤백(1초): MEILI_SCOPE_HEAL_V1=0 → 예전처럼 _schema=2 면 대조 없이 반환.
+# =============================================================================
+_DELTA_CACHE = {"tried": False, "mod": None}
+
+
+def _delta_adapter():
+    """zr_modules/meili_delta_receipt_v1.py (DATA_V1 계약 어댑터) — 없으면 None."""
+    if _DELTA_CACHE["tried"]:
+        return _DELTA_CACHE["mod"]
+    _DELTA_CACHE["tried"] = True
+    _mod = None
+    try:
+        from zr_modules import meili_delta_receipt_v1 as _mod  # type: ignore
+    except Exception:
+        try:
+            import meili_delta_receipt_v1 as _mod  # type: ignore
+        except Exception:
+            _mod = None
+    _DELTA_CACHE["mod"] = _mod
+    return _mod
+
+
+def _scope_heal_on() -> bool:
+    return os.environ.get("MEILI_SCOPE_HEAL_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _scope_heal(index_name: str, state_entry: dict, deadline: float) -> dict:
+    """state(원하는 키) ↔ 라이브 Meili 색인 키 대조 → 외부 키 삭제 · 누락 state 항목 리셋."""
+    res = {"done": True, "stale": 0, "healed": False, "verdict": "SKIP", "foreign_deleted": 0,
+           "state_reset": 0, "source": ""}
+    if not _scope_heal_on():
+        res["verdict"] = "DISABLED"
+        return res
+    state_keys = {ident: v["k"] for ident, v in list(state_entry.items())
+                  if not str(ident).startswith("_") and isinstance(v, dict)
+                  and isinstance(v.get("k"), str) and v["k"]}
+    if not state_keys:
+        res["verdict"] = "EMPTY_STATE"
+        return res
+    if time.monotonic() >= deadline:
+        res["done"] = False
+        res["verdict"] = "NO_BUDGET"
+        return res
+    try:
+        live = _fetch_all_keys(index_name)
+    except Exception as e:  # noqa: BLE001
+        res["done"] = False
+        res["verdict"] = "FETCH_ERROR"
+        res["error"] = f"{type(e).__name__}: {str(e)[:80]}"
+        return res
+    # 261229 SLOT2: 색인 task 가 아직 enqueued/processing 이면 라이브 키가 최신이 아니다(대량 POST 직후 readback 300/3972)
+    #   — 그 상태에서 missing 을 state 에서 빼면 같은 문서를 다음 회차에 또 POST 하므로 판정을 다음 회차로 미룬다.
+    if _unfinished_index_tasks([index_name]) > 0:
+        res["done"] = False
+        res["verdict"] = "PENDING_TASKS"
+        return res
+    _mdr = _delta_adapter()
+    desired = set(state_keys.values())
+    verdict = ""
+    if _mdr is not None:
+        try:
+            rep = _mdr.audit_state_index({"indexes": {index_name: state_entry}}, index_name, live)
+            verdict = str(rep.get("verdict") or "")
+            res["source"] = "meili_delta_receipt_v1"
+        except Exception:
+            verdict = ""
+    if not verdict:
+        matched = len(desired & live)
+        if desired and live and not matched:
+            verdict = "SCOPE_CONFLICT"
+        elif desired - live:
+            verdict = "MISSING_IN_INDEX"
+        elif live - desired:
+            verdict = "FOREIGN_IN_INDEX"
+        else:
+            verdict = "OK"
+        res["source"] = res["source"] or "inline"
+    res["verdict"] = verdict
+    foreign = [k for k in live if k not in desired]
+    if foreign:
+        try:
+            sent, complete = _delete_keys(index_name, foreign, deadline=deadline)
+        except Exception:  # noqa: BLE001
+            sent, complete = 0, False
+        res["foreign_deleted"] = sent
+        res["stale"] = sent
+        if not complete:
+            res["done"] = False
+            return res
+        _RECEIPT_DELETED.setdefault(index_name, set()).update(foreign)
+    if verdict in ("SCOPE_CONFLICT", "MISSING_IN_INDEX"):
+        with _STATE_LOCK:
+            for ident, k in state_keys.items():
+                if k not in live:
+                    state_entry.pop(ident, None)
+                    res["state_reset"] += 1
+    res["healed"] = bool(res["foreign_deleted"] or res["state_reset"])
+    return res
+
+
 def _reconcile_index(index_name: str, desired_keys: set, state_entry: dict, deadline: float) -> dict:
-    """첫 1회(스키마 2): 예전 위치기반 키(done_/hold_/wait_/run_/inv_.._0 중복)를 전수 대조해 정리."""
+    """첫 1회(스키마 2): 예전 위치기반 키(done_/hold_/wait_/run_/inv_.._0 중복)를 전수 대조해 정리.
+    261229 SLOT2: _schema=2 뒤에도 매 회차 scope 대조(_scope_heal)로 외부 재색인을 자가치유한다."""
     if state_entry.get("_schema") == 2:
-        return {"done": True, "stale": 0}
+        return _scope_heal(index_name, state_entry, deadline)
     if time.monotonic() >= deadline:
         return {"done": False, "stale": 0}
     try:
@@ -774,7 +890,7 @@ def main_budgeted() -> int:
     st = _state_load()
     ix = st.setdefault("indexes", {})
     abandoned = threading.Event()
-    out = {"posted": 0, "unchanged": 0, "deleted": 0, "stale_cleaned": 0,
+    out = {"posted": 0, "unchanged": 0, "deleted": 0, "stale_cleaned": 0, "scope_healed": 0,
            "tickets": 0, "nas_docs": 0, "investigation": 0, "topic_cards": 0,
            "deferred": False, "nas_abandoned": False, "budget_s": round(budget, 1)}
     _RECEIPT_TASKS.clear()
@@ -883,6 +999,11 @@ def main_budgeted() -> int:
         ):
             rec = _reconcile_index(ix_name, desired, st_e, deadline)
             out["stale_cleaned"] += rec.get("stale", 0)
+            if rec.get("healed"):
+                out["scope_healed"] = int(out.get("scope_healed") or 0) + 1
+                print("MEILI_SCOPE_HEAL %s verdict=%s foreign_deleted=%d state_reset=%d source=%s"
+                      % (ix_name, rec.get("verdict"), rec.get("foreign_deleted", 0),
+                         rec.get("state_reset", 0), rec.get("source", "")))
 
     st["v"] = 2
     st["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")

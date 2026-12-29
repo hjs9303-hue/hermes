@@ -18,13 +18,6 @@ except Exception:
             _f.write(data)
 #!/usr/bin/env python3
 import pathlib, time
-now = time.time()
-cutoff_14 = now - 14 * 86400
-cutoff_30 = now - 30 * 86400
-removed = 0
-for p in pathlib.Path('/home/fred9303/.hermes/scripts/__pycache__').glob('*.pyc'):
-    p.unlink(); removed += 1
-logs = pathlib.Path('/home/fred9303/.hermes/logs')
 
 
 def compress_old_logs_lz4(max_age_days=14, archive_keep_days=180,
@@ -71,29 +64,44 @@ def compress_old_logs_lz4(max_age_days=14, archive_keep_days=180,
     return out
 
 
-if logs.exists():
-    try:
-        _lz = compress_old_logs_lz4()
-        removed += _lz.get('compressed', 0)
-        print('LOG_LZ4_ARCHIVE=%s' % {k: _lz.get(k) for k in ('compressed', 'freed_bytes', 'removed_archive', 'ok')})
-    except Exception as _e:
-        print('LOG_LZ4_ARCHIVE_ERR=%s' % type(_e).__name__)
-        for f in logs.rglob('*.log.*'):
-            if f.is_file() and f.stat().st_mtime < cutoff_14:
-                f.unlink(); removed += 1
-# 30일 초과 백업(.bak_*) TTL 정리 (archive/는 영구보존 대상 제외)
-for f in pathlib.Path('/home/fred9303/.hermes/scripts').glob('*.bak_*'):
-    if f.is_file() and f.stat().st_mtime < cutoff_30:
-        f.unlink(); removed += 1
-print(f"WEEKLY_DIET_OK removed={removed}")
+def _weekly_diet_cleanup_top():
+    """261229 COMBO-B(자동실행 박멸): 모듈 최상위에서 즉시 돌던 주간 청소(import 부작용)를 함수로 감쌌다.
+    스크립트로 직접 실행할 때만 아래 `if __name__ == '__main__'` 에서 호출된다."""
+    now = time.time()
+    cutoff_14 = now - 14 * 86400
+    cutoff_30 = now - 30 * 86400
+    removed = 0
+    for p in pathlib.Path('/home/fred9303/.hermes/scripts/__pycache__').glob('*.pyc'):
+        p.unlink(); removed += 1
+    logs = pathlib.Path('/home/fred9303/.hermes/logs')
+    if logs.exists():
+        try:
+            _lz = compress_old_logs_lz4()
+            removed += _lz.get('compressed', 0)
+            print('LOG_LZ4_ARCHIVE=%s' % {k: _lz.get(k) for k in ('compressed', 'freed_bytes', 'removed_archive', 'ok')})
+        except Exception as _e:
+            print('LOG_LZ4_ARCHIVE_ERR=%s' % type(_e).__name__)
+            for f in logs.rglob('*.log.*'):
+                if f.is_file() and f.stat().st_mtime < cutoff_14:
+                    f.unlink(); removed += 1
+    # 30일 초과 백업(.bak_*) TTL 정리 (archive/는 영구보존 대상 제외)
+    for f in pathlib.Path('/home/fred9303/.hermes/scripts').glob('*.bak_*'):
+        if f.is_file() and f.stat().st_mtime < cutoff_30:
+            f.unlink(); removed += 1
+    print(f"WEEKLY_DIET_OK removed={removed}")
+    return removed
+
+
+if __name__ == '__main__':
+    _weekly_diet_cleanup_top()
 
 
 def refresh_duckdb_summary():
     try:
         import duckdb, json, pathlib
         con = duckdb.connect()
-        con.execute("ATTACH '/home/fred9303/.hermes/state/state.db' AS sdb (TYPE SQLITE, READ_ONLY);")
-        counts = {t: con.execute(f"SELECT COUNT(*) FROM sdb.{t}").fetchall()[0][0] for t in ('kv_state','qa_pattern_history','promote_history','error_immunity')}
+        con.execute("ATTACH '/home/fred9303/.hermes/state.db' AS sdb (TYPE SQLITE, READ_ONLY);")
+        counts = {t: con.execute(f"SELECT COUNT(*) FROM sdb.{t}").fetchall()[0][0] for t in ('kv_state',)}
         _atomic_write_text(pathlib.Path('/home/fred9303/.hermes/state/duckdb_summary.json'), json.dumps({'counts': counts}, ensure_ascii=False, indent=2))
         return True
     except Exception:
@@ -154,11 +162,11 @@ def notify_apprise(title, body, url=None):
         return False
 
 
-def datasette_inspect_cmd(db_path='/home/fred9303/.hermes/state/state.db', port=18099):
+def datasette_inspect_cmd(db_path='/home/fred9303/.hermes/state.db', port=18099):
     return f"datasette serve {db_path} -i {db_path} -h 127.0.0.1 -p {port}"
 
 
-def datasette_status_snapshot(db_path='/home/fred9303/.hermes/state/state.db'):
+def datasette_status_snapshot(db_path='/home/fred9303/.hermes/state.db'):
     """datasette로 state.db 테이블 요약(inspect) + 읽기전용 질의(--get) 확인(0토큰)."""
     import json, pathlib, shutil, subprocess
     state = pathlib.Path('/home/fred9303/.hermes/state')
@@ -542,19 +550,53 @@ def rebuild_invest_typst_pdf_0tok():
             pass
     return r.returncode == 0
 
+# ---------- 261229 DAY4B: 주간 TTL 스윕의 team:ask:* 안전 가드 ----------
+#   종전: SAFE_TTL_PREFIXES 의 'team:ask:' 로 team:ask:* 전체(열린 질문·장기 보류 참조·목록/hops 포함)에
+#   7일 TTL 을 걸었다(12-27 회차 실측 725키). 브리프의 "열린 것·진행 중/장기 보류 참조 키는 절대 제외" 위반.
+#   해법: team:ask:* 중 질문 해시가 아니거나 status 가 open/hold_closed_unanswered/cooldown_deferred/빈값이면 건너뛴다.
+#   롤백: WEEKLY_TTL_ASK_STATUS_GUARD_V1=0 → 종전 그대로(전부 TTL 부여).
+_WEEKLY_TTL_ASK_GUARD_ENV = 'WEEKLY_TTL_ASK_STATUS_GUARD_V1'
+_WEEKLY_TTL_ASK_OK_STATUSES = ('closed', 'answered', 'resolved', 'expired', 'expired_unanswered', 'auto_closed')
+
+
+def _weekly_ttl_ask_skip(r, key):
+    """261229 DAY4B: 주간 TTL 스윕에서 team:ask:* 열린/진행중/장기보류·비질문 키를 건너뛸지 판정."""
+    try:
+        k = key.decode('utf-8', 'replace') if isinstance(key, bytes) else str(key)
+        if not k.startswith('team:ask:'):
+            return False
+        t = r.type(key)
+        if isinstance(t, bytes):
+            t = t.decode('ascii', 'replace')
+        if t != 'hash':
+            return True
+        st = r.hget(key, 'status') or ''
+        if isinstance(st, bytes):
+            st = st.decode('utf-8', 'replace')
+        return str(st).strip().lower() not in _WEEKLY_TTL_ASK_OK_STATUSES
+    except Exception:
+        return True
+
+
 def redis_ttl_sweep(default_ttl=7 * 86400):
     """0토큰: SAFE_TTL_PREFIXES 계열 중 TTL(-1) 없는 키에만 기본 TTL을 붙인다."""
+    import os as _os
     import redis
     r = redis.Redis(host='127.0.0.1', port=6379, db=0, socket_connect_timeout=2)
+    _guard = _os.environ.get(_WEEKLY_TTL_ASK_GUARD_ENV, '1').strip() != '0'
     scanned = 0
     applied = 0
+    skipped = 0
     for pref in SAFE_TTL_PREFIXES:
         for key in r.scan_iter(match=pref + '*', count=500):
             scanned += 1
+            if _guard and _weekly_ttl_ask_skip(r, key):
+                skipped += 1
+                continue
             if r.ttl(key) == -1:
                 r.expire(key, default_ttl)
                 applied += 1
-    return {'scanned': scanned, 'ttl_applied': applied}
+    return {'scanned': scanned, 'ttl_applied': applied, 'skipped_ask_guard': skipped}
 
 
 def yaml_config_health():

@@ -375,7 +375,7 @@ def _plugin_complaint(snap: dict, apply: bool = False) -> dict:
         now = snap["ts"]
         for tid, info in leases.items():
             if isinstance(info, dict):
-                exp = float(info.get("expires_at") or info.get("expire_ts") or 0)
+                exp = float(info.get("expires_at") or info.get("expire_ts") or (info.get("until") if os.getenv("FINALIZING_SCAN_UNTIL_V1", "1") != "0" else 0) or 0)
                 if exp > 0 and now > exp + 60:
                     hits["finalizing_600s_lock_missing"].append(f"stale_lease:{tid}")
     qtxt = snap["scripts_text"].get("zr_modules/zr_queue.py", "")

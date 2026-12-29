@@ -644,7 +644,11 @@ def main(argv=None):
         res = match(' '.join(_rest))
         if '--json' in args[1:]:
             print(json.dumps(res, ensure_ascii=False))
-            return 3 if res.get('blocked') else 0
+            if res.get('blocked'):
+                return 3
+            if res.get('error'):
+                return 1
+            return 0
         if res.get('blocked'):
             print('BLOCKED ' + str(res.get('blocked_reason')))
             return 3

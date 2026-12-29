@@ -21,6 +21,27 @@ if bak.exists():
 shutil.copy2(p, bak)
 os.chmod(bak, 0o644)
 
+# 261229 WC3_PRE_EDIT_HOOK: 파일을 열기 전에 3단계 pre_edit 훅(중간 충돌 경보 + 자동 백업 1벌) 실행.
+# 경고·백업 전용·예외 안전 — 편집을 막지 않는다. 롤백(1초): SAFE_EDIT_PRE_EDIT_V1=0 (또는 WORK_CORE_3STAGE_V1=0)
+if os.environ.get("SAFE_EDIT_PRE_EDIT_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+    try:
+        _scripts = os.path.join(os.path.expanduser("~"), ".hermes", "scripts")
+        if _scripts not in sys.path:
+            sys.path.insert(0, _scripts)
+        from zr_modules import work_core_3stage_v1 as _wc3
+        _pe = _wc3.hook("pre_edit", target=str(p), ticket=os.environ.get("WORK_CORE_TICKET", ""), worker="safe_edit")
+        if isinstance(_pe, dict) and not _pe.get("skipped"):
+            _al = _pe.get("alerts") or []
+            _bks = [b for b in (_pe.get("backup") or []) if isinstance(b, dict)]
+            _bpath = next((b.get("path") for b in _bks if b.get("ok")), "-")
+            _bdup = any(b.get("skipped_duplicate") for b in _bks)
+            print("[WC3 pre_edit] %s | 경보 %d건%s | 백업 %s%s" % (
+                ("⛔ " + str(_pe.get("block_reason"))) if _pe.get("write_blocked") else "ok",
+                len(_al), (" :: " + " ; ".join(_al[:3])) if _al else "", _bpath,
+                " (이미 같은 해시 백업 있음)" if _bdup else ""), file=sys.stderr)
+    except Exception:
+        pass
+
 os.chmod(p, 0o644)
 txt = p.read_text(encoding="utf-8")
 if a.old not in txt:

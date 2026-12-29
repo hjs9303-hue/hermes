@@ -23,6 +23,47 @@ def prio_of(p):
 # 유입 상한: 대기가 20건 미만이면 보류에서 순번대로 승격한다(한 번에 최대 3건, 홍수 방지).
 # 결정 대기·시험 후·선행 대기·격리·투자 프로젝트는 승격하지 않는다.
 _PROP_DONE_MARKS = ("이 제안은 처리되었습니다", "다시 승인 대상으로 올라오지 않습니다")
+_DONE_PROP_REFS = None
+def _proposal_number_of(p, text=""):
+    """제안 문서번호: 본문 '제안 번호: N' 우선, 없으면 제안함/_문서번호.json 매핑. (261230 mega_s1 #4)"""
+    try:
+        m = re.search(r"제안\s*번호\s*[:：]\s*(\d+)", (text or "")[:4000])
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    try:
+        d = json.load(open(Q + "/제안함/_문서번호.json", encoding="utf-8"))
+        n = d.get(os.path.basename(p))
+        return str(n) if n else ""
+    except Exception:
+        return ""
+
+def _done_proposal_refs():
+    """완료 티켓 머리말 source 가 '제안 N' 을 가리키면 N→티켓 파일명. (제안 964 ↔ 완료 595 같은 중복 승격 대조)"""
+    global _DONE_PROP_REFS
+    if _DONE_PROP_REFS is not None:
+        return _DONE_PROP_REFS
+    refs = {}
+    try:
+        for fp in glob.glob(Q + "/완료/**/*.md", recursive=True):
+            if ".bak" in os.path.basename(fp):
+                continue
+            try:
+                head = open(fp, encoding="utf-8", errors="ignore").read(4000)
+            except OSError:
+                continue
+            for ln in head.splitlines():
+                if re.match(r"^(source|origin|source_ref)\s*[:：]", ln):
+                    for m in re.finditer(r"제안\s*(?:번호)?\s*[:：]?\s*(\d+)", ln):
+                        refs.setdefault(m.group(1), os.path.basename(fp))
+                    break
+    except Exception:
+        pass
+    _DONE_PROP_REFS = refs
+    return refs
+
+
 def _proposal_processed(text):
     """261223-18: 이미 처리(완료·취소)된 제안은 '승인' 글자·경과시간만으로 다시 승격하지 않는다.
     proposal_feedback.py 가 결과를 붙인 제안(## ✅ 결과 절 또는 처리 안내 문구)을 걸러 낸다."""
@@ -40,6 +81,12 @@ if len(_waiting_now)<25:
         if len(promoted)>=3: break
         t=open(p,encoding="utf-8",errors="replace").read(3000)
         if _proposal_processed(open(p,encoding="utf-8",errors="replace").read()): continue
+        # 261230 mega_s1 #4: 제안 번호로 이미 완료된 티켓이 있으면 다시 승격하지 않는다(우회 중복 승격 차단).
+        #   롤백(1초): PROMOTE_DONE_CROSSCHECK_V1=0 → 종전처럼 대조 없이 승격.
+        if os.environ.get("PROMOTE_DONE_CROSSCHECK_V1", "1").strip() != "0":
+            _pnum = _proposal_number_of(p, t)
+            if _pnum and _done_proposal_refs().get(_pnum):
+                continue
         if "결정" in t and "승인" not in t: continue
         if "승인" not in t and time.time()-os.path.getmtime(p)<3600: continue
         # 겹치는 제안은 새 티켓으로 올리지 않고 기존 대기 티켓에 통합한다
@@ -57,6 +104,11 @@ if len(_waiting_now)<25:
         dst=os.path.join(Q,"대기",os.path.basename(p))
         if not os.path.exists(dst):
             full+=f"\n\n## 제안함 자동 승격 ({time.strftime('%F %T')})\n- 자동 루프가 대기로 올렸다.\n"
+            # 261229 canon355_s2: queue_board add 서명(intake_sig) 없이 직접 대기로 옮기면 INTAKE_GUARD 가 입구우회로 격리한다 → 승격 출처 서명을 머리말에 남긴다(롤백 PROMOTE_SIG_V1=0)
+            if os.environ.get("PROMOTE_SIG_V1","1").strip() != "0" and "intake_sig:" not in full[:3000]:
+                _sigline='intake_sig: "proposal_auto_promote_v1"\n'
+                full=(full.replace("---\n","---\n"+_sigline,1) if full.startswith("---\n")
+                      else "---\n"+_sigline+"---\n\n"+full)
             open(dst,"w",encoding="utf-8").write(full); os.remove(p); promoted.append(os.path.basename(p))
     _waiting_now=glob.glob(Q+"/대기/*.md")
 if len(_waiting_now)<25:
@@ -95,7 +147,13 @@ try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
 except Exception:
     class _LT_RELIC:
         LANE_FULL_MAX, LANE_HALF_MAX = 22.0, 28.0
-cap=16 if load<_LT_RELIC.LANE_FULL_MAX else (8 if load<=_LT_RELIC.LANE_HALF_MAX else 0)
+_WIP_CANARY_ON = os.environ.get("WIP_CANARY_6_V1", "0").strip() == "1"
+def _apply_canary_cap(cap):
+    """261229-280 WIP 카나리: WIP_CANARY_6_V1=1 이면 신규 착수 상한을 6으로 조인다(기본 0=종전 동작)."""
+    if _WIP_CANARY_ON:
+        return min(cap, 6) if cap > 0 else 0
+    return cap
+cap=_apply_canary_cap(16 if load<_LT_RELIC.LANE_FULL_MAX else (8 if load<=_LT_RELIC.LANE_HALF_MAX else 0))
 prog=glob.glob(Q+"/진행중/**/*.md",recursive=True)
 busy_apps={app_of(os.path.basename(p)) for p in prog}-{None}
 holders={os.path.basename(os.path.dirname(p)) for p in prog}
@@ -471,6 +529,7 @@ slots=max(0,cap-len(prog)) if cap else 0
 plan=[]; used_apps=set(busy_apps); _plan_files=set()
 for p in waiting:
     if os.path.basename(p).startswith("261217-118"): continue
+    if _WIP_CANARY_ON and len(plan) >= slots: break  # 261229-280 카나리: 상한 도달 시 신규 배치 중단
     if len(plan)>=max(slots,len(idle)) and load>_dyn_load_limit(15.0): break
     pr=prio_of(p); a=app_of(os.path.basename(p))
     if load>_dyn_load_limit(15.0) and pr>1: continue
@@ -514,6 +573,8 @@ out={"ts":time.strftime("%F %T"),"load":round(load,2),"cap":cap,"inprogress":len
      "skipped_intentional_stop":skipped,
      "idle":idle,"busy_apps":sorted(busy_apps),"plan":plan,
      "perf_used":bool(_PERF),"perf_n":len(_PERF)}
+out["wip_canary"] = os.environ.get("WIP_CANARY_6_V1","0").strip()=="1"
+out["file_lanes"] = {"serial": "declared_files_conflict_skip", "parallel": "independent_files_slots"}
 # 수신 확인: 지난 배치 계획의 티켓이 아직 대기에 있으면 미수신으로 기록한다
 prev={}
 try: prev=json.load(open("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/lane_plan.json",encoding="utf-8"))
@@ -683,6 +744,12 @@ for x in plan:
             t+=f"\n\n## 확정 배정 ({time.strftime('%F %T')})\n- 감독관이 {w}에게 확정 배정했다. 바로 시작하고 진행 기록을 남긴다.\n"
             open(dstf,"w",encoding="utf-8").write(t); os.remove(src)
             _confirmed.append({"ticket":x["ticket"],"worker":w})
+            try:  # 261229-594: 확정 배정 1줄 → 워커별 dispatch 파일 (롤백 ASSIGN_DISPATCH_FILE_V1=0)
+                from zr_modules import dispatch_file as _df
+                _df.append(w, {"kind": "assign", "ticket_id": _cd or x["ticket"],
+                               "text": "감독관 확정 배정", "lease_until": _lease})
+            except Exception:
+                pass
             _active_now.update({y: w + "/" + x["ticket"][:30] for y in _declared_files(dstf)})
         except OSError as _io_exc:
             print(f"[io_warn] {_io_exc}", file=sys.stderr)

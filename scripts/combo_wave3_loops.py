@@ -602,6 +602,14 @@ def e2e_record(report: dict, timer: StageTimer, ticket: str = "", receipt_path: 
                 d["e2e"] = e2e
                 if perf:
                     d["perf"] = perf
+                # 261229 STATS_LAYER_MIN_CONTRACT: 영수증에 최소 4필드(phase_ms·dup_reads·reclaim_waste_min·token_usage)를 붙인다.
+                # 결측은 null 유지(0 치환 금지) · 롤백(1초): STATS_LAYER_V1=0.
+                try:
+                    if os.environ.get("STATS_LAYER_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
+                        import stats_core as _sl_sc
+                        _sl_sc.stats_layer_stamp(d)
+                except Exception:
+                    pass
                 _atomic_write_text(rp, json.dumps(d, ensure_ascii=False, indent=2) + "\n")
         except Exception:
             pass
@@ -1028,13 +1036,39 @@ def snapshot_consistency(full_path=None, slim_path=None, board_path=None, receip
         mism.append("진행중:%s!=in_progress_count:%s" % (qc.get("진행중"), full.get("in_progress_count")))
     if full.get("in_progress_count") != len(inprog):
         mism.append("in_progress_count:%s!=len:%s" % (full.get("in_progress_count"), len(inprog)))
+    # 261229 STRUCT5YR-1 CONSISTENCY_QC_CANON_V1(기본 1 · =0 롤백): 비교 기준도 정본 counts 로 —
+    #   상황판 queue_counts 가 canonical_queue_view 로 바뀐 뒤 raw os.walk 와 비교하면 거짓 불일치(완료 3928≠3919)가 난다.
+    #   같은 규칙(사본 1장·아카이브 제외)으로 센 값과 비교한다. 지정 queue_root(셀프테스트 임시 폴더)는 같은 규칙을 그 뿌리에 적용.
     folder_counts = {}
+    _cc = None
+    if flag_on("CONSISTENCY_QC_CANON_V1"):
+        try:
+            _zr = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zr_modules")
+            if _zr not in sys.path:
+                sys.path.insert(0, _zr)
+            import queue_ssot_view as _qsv
+            if qroot.resolve() == Path(getattr(_qsv, "ROOT", "")).resolve():
+                _cv = _qsv.canonical_queue_view(with_valid_done=False)   # counts 만 — 빠르게
+                _c = (_cv or {}).get("counts") if isinstance(_cv, dict) and not (_cv or {}).get("error") and not (_cv or {}).get("missing") else None
+            else:
+                _c = _qsv.read_counts(root=qroot)
+                if not isinstance(_c, dict) or _c.get("error") or _c.get("missing"):
+                    _c = None
+            if isinstance(_c, dict):
+                _cc = {k: _c.get(k) for k in ("대기", "진행중", "보류", "완료")}
+                if any((not isinstance(v, int) or isinstance(v, bool)) for v in _cc.values()):
+                    _cc = None
+        except Exception:
+            _cc = None
     for folder in ("대기", "진행중", "보류", "완료"):
-        d = qroot / folder
-        n = 0
-        if d.is_dir():
-            for _r, _ds, fs in os.walk(d):
-                n += sum(1 for f in fs if f.endswith(".md"))
+        if _cc is not None:
+            n = _cc[folder]
+        else:
+            d = qroot / folder
+            n = 0
+            if d.is_dir():
+                for _r, _ds, fs in os.walk(d):
+                    n += sum(1 for f in fs if f.endswith(".md"))
         folder_counts[folder] = n
         if isinstance(qc.get(folder), int) and qc.get(folder) != n:
             mism.append("%s:snap%s!=folder%s" % (folder, qc.get(folder), n))

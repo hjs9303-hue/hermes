@@ -333,6 +333,18 @@ def main():
             done_at = float(e.get("answered_at") or e.get("escalated_at") or 0)
             if key not in live_keys and done_at and now - done_at > 7 * 86400:
                 del tickets_state[key]
+                continue
+            # 261229 수리(slot2_statfix2): 답·알림 기록이 없어도 이미 진행중에서 빠진(완료·아카이브)
+            # 티켓의 고아 항목은 정리한다. 종전엔 done_at 이 없으면 영원히 남아 '무응답 11일'
+            # 같은 지연 오탐을 만들었다(실측 23건 모두 진행중에 없음·경로도 사라짐).
+            if key not in live_keys:
+                _p = str(e.get("path") or "")
+                try:
+                    _asked = float(e.get("asked_at") or 0)
+                except (TypeError, ValueError):
+                    _asked = 0.0
+                if (not _p or not os.path.exists(_p)) or (_asked > 0 and now - _asked > 3 * 86400):
+                    tickets_state.pop(key, None)
         state["last_scan_at"] = now
         save_state(args.state, state)
         try:

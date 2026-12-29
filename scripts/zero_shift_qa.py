@@ -146,6 +146,39 @@ checks += [
  ('기본급 쉼표 입력·파서 허용(type=text·replace 쉼표)', 'type="text" inputmode="numeric" id="payBase"' in tpl and "replace(/,/g,'')" in _pay and 'toLocaleString()' in _pay),
 ]
 
+# 261227-482: 야간 근무 소유일/실제일 병기 + 반열린 구간 겹침 검사(접촉 경계≠겹침)
+checks += [
+ ('야간 482: 소유일·실제일 병기 표시(히어로·요약)', '소유일·실제일' in _hero and 'ownerMd' in _hero and 'actualMd' in _hero and 'function _mdShort' in _hero),
+ ('야간 482: 구간 겹침 반열린 비교(접촉 경계 제외)', 'function overlapMinutes' in _hero and 'function prevNightOverlapMinutes' in _hero and 'return ov>0?ov:0' in _hero),
+]
+
+# 261227-441: 저장 실패 정직 표시 — 예전 save() catch(e){} 삼킴 차단
+_oc=(D/'shift_src/modules/00-core.js').read_text(errors='ignore')
+_work=(D/'shift_src/modules/82-worklife.js').read_text(errors='ignore')
+_comm=(D/'shift_src/modules/65-commute.js').read_text(errors='ignore')
+_common=(D/'shift_src/modules/96-common.js').read_text(errors='ignore')
+checks += [
+ ('저장441: save() 되읽기 검증+실패 배너+마지막 성공값 복원', 'saveFailBar' in _oc and 'localStorage.getItem(LSKEY)!==json' in _oc and '_saveRestoreLastGood' in _oc and '저장하지 못했어요' in _oc and '_lsWrite' in _oc),
+ ('저장441: 실패 직후 성공 토스트 차단(toast 게이트)', '_saveLastOk' in _boot and '저장하지 못했어요' in _boot and '_saveLastOk' in _oc),
+ ('저장441: 롤백 플래그 SHIFT_SAVE_HONEST=0 + 설정 저장 실패 문구 분기', 'SHIFT_SAVE_HONEST' in _oc and '_saveHonestOff' in _oc and '저장하지 못했어요' in _comm and '저장하지 못했어요' in _common),
+]
+# 261227-481: 확정 근무 vs 참고 메모 출처 분리 — 메모→확정 자동 승격 0
+checks += [
+ ('메모481: 확정/참고 출처 라벨(data-src) 분리', 'data-src="확정"' in _cal and 'data-src="참고"' in _cal and 'memo-hint' in _cal and 'data-src="참고"' in _work),
+ ('메모481: 메모→확정 자동 승격 0 가드(entryRaw·내림)', '_memoDemoteFromOv' in _oc and '_validShiftType' in _oc and 'SRC_REF_MEMO' in _oc),
+]
+
+# 261227-483: 공공 교통 정보 참고 표시 전용 — 근무 정본 자동 덮어쓰기 0
+checks += [
+ ('교통483: 공공 교통 정보 참고 라벨·출처 표시', '참고 · 공공데이터 시각표' in line2 and 'line2RefMeta' in line2 and 'l2-refnote' in line2 and 'data-src="참고"' in line2),
+ ('교통483: 공공 교통 정보 근무 정본 덮어쓰기 0 가드', 'line2ApplyPublicRef' in line2 and 'SHIFT_TRAFFIC_REF_ONLY' in line2 and 'ref:true' in line2 and 'if(!tr.length)return false;' in line2),
+]
+
+# 261229 SHIFT_APP_CORE: ICS RFC5545 하드닝 — 텍스트 이스케이프(\ ; , 줄바꿈) + 75옥텟 줄 접기
+checks += [
+ ('ICS: RFC5545 텍스트 이스케이프(역슬래시·;·,·줄바꿈) + 75옥텟 줄 접기', 'function _icsEsc' in _common and 'function _icsFold' in _common and '_icsFold(ln,75)' in _common and 'SHIFT_ICS_RFC5545' in _common and '_esc(shiftName(e))' in _common and 'const _hard=_icsRfc5545On()' in _common),
+]
+
 bad=[n for n,ok in checks if not ok]
 for n,ok in checks: print(('PASS ' if ok else 'FAIL ')+n)
 print(f'통과 {len(checks)-len(bad)} · 실패 {len(bad)}')

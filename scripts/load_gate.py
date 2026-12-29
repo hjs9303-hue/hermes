@@ -174,6 +174,82 @@ def configured_max_lanes(env=None, lane=None):
     return 8
 
 
+# 261230 ADAPTIVE_RESOURCE_SCHED_V1 (적응형 자원 배정 1단계 shadow): 판정 필드는 그대로 두고
+# 유형별 적응형 허용량과 기존 판정을 비교만 남긴다(zr_modules/adaptive_sched_v1.py).
+# 롤백(0ms): ADAPTIVE_RESOURCE_SCHED_V1=0·ADAPTIVE_SLOT_MODE=off·ADAPTIVE_SLOT_V1=0·ENV=0 → 이 함수 미호출(원본 동등).
+def _adaptive_sched_shadow_v1(out, prev_ls, now_ts, lane=None):
+    if str(os.environ.get("ADAPTIVE_RESOURCE_SCHED_V1", "1")).strip() == "0":
+        return None
+    try:
+        try:
+            from zr_modules.adaptive_sched_v1 import attach_shadow as _as_attach, enabled as _as_enabled
+        except Exception:
+            from adaptive_sched_v1 import attach_shadow as _as_attach, enabled as _as_enabled
+    except Exception:
+        return None
+    try:
+        if not _as_enabled():
+            return None
+        return _as_attach(out, prev_ls, now_ts=now_ts, lane=lane)
+    except Exception as exc:
+        try:
+            out["adaptive_sched_shadow_v1"] = {"enabled": True, "error": str(exc)[:120]}
+        except Exception:
+            pass
+        return None
+
+
+# 261230 ADAPTIVE_SCHED_STAGGER_V1 (canary=1 전용): 회복 순간 allowed_wip 급증을 30초당 +1칸으로 제한.
+# 롤백(0ms): ADAPTIVE_SCHED_CANARY=0(기본) · ADAPTIVE_SCHED_STAGGER_V1=0 · ADAPTIVE_RESOURCE_SCHED_V1=0 · ENV=0 → 미호출(원본 동등).
+def _adaptive_sched_stagger_apply(out, prev_ls, now_ts):
+    try:
+        if str(os.environ.get("ADAPTIVE_SCHED_CANARY", "0")).strip() != "1":
+            return None
+        if str(os.environ.get("ADAPTIVE_SCHED_STAGGER_V1", "1")).strip().lower() in ("0", "false", "off", "no"):
+            return None
+        if str(os.environ.get("ADAPTIVE_RESOURCE_SCHED_V1", "1")).strip() == "0":
+            return None
+        if str(os.environ.get("ENV", "")).strip() == "0":
+            return None
+        try:
+            from zr_modules.adaptive_sched_v1 import stagger_step as _st_step, STAGGER_STEP_S as _st_step_s
+        except Exception:
+            from adaptive_sched_v1 import stagger_step as _st_step, STAGGER_STEP_S as _st_step_s
+    except Exception:
+        return None
+    try:
+        prev_b = prev_ls.get("allowed_wip") if isinstance(prev_ls, dict) else None
+        cur_b = out.get("allowed_wip")
+        if type(prev_b) is not int or type(cur_b) is not int:
+            return None
+        _pst = prev_ls.get("adaptive_sched_stagger_v1") if isinstance(prev_ls, dict) else None
+        _pts = 0.0
+        if isinstance(_pst, dict):
+            try:
+                _pts = float(_pst.get("step_ts") or 0.0)
+            except (TypeError, ValueError):
+                _pts = 0.0
+        new_b, new_ts, capped = _st_step(prev_b, cur_b, float(now_ts), _pts)
+        rec = {"canary": True, "prev": int(prev_b), "requested": int(cur_b), "allowed_wip": int(new_b),
+               "step_ts": round(float(new_ts), 3), "step_s": float(_st_step_s), "capped": bool(capped),
+               "applied": bool(capped and int(new_b) != int(cur_b))}
+        if capped and int(new_b) != int(cur_b):
+            out["allowed_wip"] = int(new_b)
+            if type(out.get("max_lanes")) is int and out["max_lanes"] > int(new_b):
+                out["max_lanes"] = int(new_b)
+            _ra = out.get("resource_aimd_v1")
+            if isinstance(_ra, dict):
+                if type(_ra.get("budget")) is int and _ra["budget"] > int(new_b):
+                    _ra["budget"] = int(new_b)
+                if type(_ra.get("active_leases")) is int:
+                    _ra["new_starts"] = max(0, int(new_b) - int(_ra["active_leases"]))
+                _ra.setdefault("stagger_capped_from", int(cur_b))
+        out["adaptive_sched_stagger_v1"] = rec
+        return rec
+    except Exception:
+        return None
+
+
 def _parse_cli_args(argv):
     """--express | --lane light|express|heavy | --kind/--tier express|light|readonly|recipe|prep|doc"""
     opt = {"express": False, "lane": None, "kind": None, "tier": None}
@@ -1107,16 +1183,46 @@ def _check_inner(persist=True, load1=None, d_count=None, rng=None, iowait_pct=No
             _queued_hint = 0
         _apply_aimd_psi_v1(out, prev_ls, queued=_queued_hint, timeout_rc124=(_ra.get("timeout_new") is True), now_ts=now_ts)
     out["backoff_s"] = _compute_backoff_s(out)
+    # 261229-223: AIMD 경로에서도 band/max_lanes 지속 시작 시각을 남긴다(회수 대기 몇 분째인지 관측).
+    try:
+        _prev_b = str(prev_ls.get("band") or "")
+        _prev_bs = prev_ls.get("band_since_ts")
+        _prev_bs = float(_prev_bs) if _prev_bs is not None else None
+        if _prev_b == str(out.get("band") or "") and _prev_bs is not None and 0.0 <= now_ts - _prev_bs <= 86400.0:
+            out.setdefault("band_since_ts", round(_prev_bs, 3))
+        else:
+            out.setdefault("band_since_ts", round(float(now_ts), 3))
+        _prev_lanes = prev_ls.get("max_lanes")
+        _prev_lc = prev_ls.get("lanes_changed_ts")
+        _prev_lc = float(_prev_lc) if _prev_lc is not None else None
+        if _prev_lanes == out.get("max_lanes") and _prev_lc is not None and 0.0 <= now_ts - _prev_lc <= 86400.0:
+            out.setdefault("lanes_changed_ts", round(_prev_lc, 3))
+        else:
+            out.setdefault("lanes_changed_ts", round(float(now_ts), 3))
+        _ra_obs = out.get("resource_aimd_v1") if isinstance(out.get("resource_aimd_v1"), dict) else {}
+        if type(_ra_obs.get("active_leases")) is int and type(out.get("max_lanes")) is int:
+            out.setdefault("aimd_over_subscribed", bool(_ra_obs["active_leases"] >= out["max_lanes"]))
+    except Exception:
+        pass
     if gate_no_stall_v1_enabled() and _lane == "heavy":
         out["lane"] = "heavy"
     if _lt and bool(out.get("blocked")) != prev_blocked:
         _lt.log_event("load_gate", "block" if out.get("blocked") else "resume",
                       round(float(load1), 2), f"{out.get('band')}:{out.get('reason')}")
+    if real_adaptive_input and _aimd_applied and _lane != "light":
+        _adaptive_sched_stagger_apply(out, prev_ls, now_ts)  # 261230 canary=1 전용 stagger(기본 0 → no-op)
+        _sh_v1 = _adaptive_sched_shadow_v1(out, prev_ls, now_ts, lane=_lane)
+        if isinstance(_sh_v1, dict):
+            out["adaptive_sched_shadow_v1"] = _sh_v1
     if persist:
         _write_state_compat("load:state", LOAD_STATE_PATH, out)
         _write_state_compat("load:gate", STATE, out)
     if _lane == "light":
         apply_light_lane(out, out.get("express_lanes"), out.get("mem_available_mb"))
+        if real_adaptive_input and _aimd_applied:
+            _sh_l = _adaptive_sched_shadow_v1(out, prev_ls, now_ts, lane=_lane)
+            if isinstance(_sh_l, dict):
+                out["adaptive_sched_shadow_v1"] = _sh_l
     return out
 
 

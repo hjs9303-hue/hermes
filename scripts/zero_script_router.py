@@ -34,6 +34,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_PATH = os.environ.get("ZERO_SCRIPT_MAP") or os.path.join(HERE, "zero_script_map.json")
 ROUTER_ON = os.environ.get("ZERO_SCRIPT_ROUTER_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _router_on():
+    """매 호출 시점의 ZERO_SCRIPT_ROUTER_V1 로 판정(롤백 1초) — 맵 조회보다 먼저 본다."""
+    return os.environ.get("ZERO_SCRIPT_ROUTER_V1", "1").strip().lower() not in ("0", "false", "off", "no")
 MAX_MATCH = 3
 HIT_LOG = os.environ.get("ZERO_SCRIPT_HIT_LOG") or os.path.join(HERE, "zero_script_hits.jsonl")  # 0이면 기록 끔
 DEFAULT_SCRIPTS_ROOT = "/home/fred9303/.hermes/scripts"
@@ -138,7 +143,7 @@ def _hit(tname, e, score, hit):
         "script": e.get("script"),
         "core_pillar": e.get("core_pillar"),
         "tier": e.get("tier"),
-        "safe_readonly": bool(e.get("safe_readonly")),
+        "safe_readonly": e.get("safe_readonly") is True,
         "score": int(score),
         "matched_team": tname,
         "hits": hit,
@@ -149,6 +154,9 @@ def _hit(tname, e, score, hit):
 def match(text, team=None):
     """문장 하나 → 상위 1~3건(없으면 0건). team 을 주면 common+그 팀만."""
     text = str(text or "")
+    if not _router_on():
+        return {"query": text[:200], "team": team, "blocked": False, "blocked_reason": "",
+                "bypass": True, "count": 0, "limit": MAX_MATCH, "hits": []}
     base = {
         "query": text[:200], "team": team, "blocked": False, "blocked_reason": "",
         "count": 0, "limit": MAX_MATCH, "capped": False, "hits": [],
@@ -186,6 +194,7 @@ def match(text, team=None):
             idx += 1
     scored.sort(key=lambda x: (-x[0], x[1]))
     hits = scored[:cap]
+    hits = _route_post_dispatch({"team": team, "query": text[:200], "scored": scored, "cap": cap}, hits)  # [STEP3 261229] zr_route_hook_adapter.dispatch_post_route (OFF=0이면 무동작)
     base["hits"] = [_hit(t, e, sc, h) for sc, _, t, e, h in hits]
     base["count"] = len(base["hits"])
     base["capped"] = len(scored) > len(hits)
@@ -414,6 +423,11 @@ def consume_route(route, ticket_id="", timeout=None):
     if err:
         res["error"] = err
     _record_consume_receipt(res)
+    try:  # [COMBO-B 261229] 영속 스탯 되쓰기 훅 — ROUTER_V2_STATS_WRITEBACK=1 일 때만 기록(기본 0 = 무동작)
+        from router_v2_modules import stats_updater as _su_stat
+        _su_stat.record_outcome(res.get("script_id"), ok=(rc == 0), elapsed_ms=ms)
+    except Exception:
+        pass
     return res
 
 
@@ -706,7 +720,7 @@ def selftest():
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    if not ROUTER_ON:
+    if not _router_on():
         return _bypass(args)
     as_json = False
     team = None
@@ -754,6 +768,22 @@ def main(argv=None):
         return cmd_consume(" ".join(cleaned[1:]), team, ticket_id, as_json)
     print(__doc__)
     return 2
+
+
+# ── STEP3 261229 단일 어댑터 훅: ROUTER_CORE_V2·COMPOUND_LOOP_V1 둘 다 0이면 import도 하지 않는다 ──
+def _route_post_dispatch(ctx, hits):
+    """post-route 단일 입구 — zr_modules/zr_route_hook_adapter.dispatch_post_route.
+    두 스위치가 모두 꺼져 있으면(기본) hits 를 그대로 돌려준다. 오류도 fail-open."""
+    if (os.getenv("ROUTER_CORE_V2", "0").strip() != "1"
+            and os.getenv("COMPOUND_LOOP_V1", "0").strip() != "1"):
+        return hits
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        from zr_modules.zr_route_hook_adapter import dispatch_post_route
+        return dispatch_post_route(ctx, hits)
+    except Exception:
+        return hits
 
 
 if __name__ == "__main__":

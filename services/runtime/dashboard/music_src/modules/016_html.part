@@ -32,6 +32,9 @@
   <div class="set-title">설정</div>
   <div class="set-row"><span>가사 보기<span class="sub">켜져 있으면 앨범을 눌렀을 때 가사가 나와요</span></span><button class="set-toggle on" id="setLyrToggle" aria-label="가사 보기 켜기/끄기"></button></div>
   <div class="set-row"><span>전주 자동 건너뛰기<span class="sub">전주가 긴 곡은 첫 가사 1초 전부터 틀어요</span></span><button class="set-toggle" id="setIntroToggle" aria-label="전주 자동 건너뛰기 켜기/끄기"></button></div>
+  <div class="set-row"><span>잠자기 타이머<span class="sub">정한 시간이 지나면 소리를 서서히 줄이고 멈춰요</span></span><select class="chip" id="setSleepTimer" aria-label="잠자기 타이머"><option value="0">끔</option><option value="15">15분</option><option value="30">30분</option><option value="60">60분</option><option value="track">이 곡 끝나면</option></select></div>
+  <div class="set-row"><span>재생 속도<span class="sub">0.8배속부터 2.0배속까지</span></span><select class="chip" id="setRate" aria-label="재생 속도"><option value="0.8">0.8x</option><option value="1" selected>1.0x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></div>
+  <div class="set-row"><span>무음 건너뛰기<span class="sub">노래 앞뒤의 조용한 구간을 건너뛰어요</span></span><button class="set-toggle" id="setSkipSilence" aria-label="무음 건너뛰기 켜기/끄기"></button></div>
   <div class="set-row" style="display:block"><span>저장 공간</span><div class="cache-box" id="cacheBox" style="margin:8px 0 0">저장 공간을 확인하는 중이에요…</div><div style="margin-top:8px;text-align:right"><button class="chip" id="setClearCache">저장 정리하기</button></div></div>
   <div class="set-row"><span>닫기</span><button class="chip" id="setClose">닫기</button></div>
 </div>
@@ -212,11 +215,36 @@
 <audio id="aud" playsinline preload="auto"></audio>
 <audio id="audB" playsinline preload="auto"></audio>
 
-<script src="/static/shared/music-app-main.js?v=261228"></script>
-<script src="/static/shared/mw_theme_v2.js?v=261225u1"></script>
-<script src="/static/shared/mw_ui_shell.js?v=261225"></script>
-<script src="/static/shared/mw_ui_rows.js?v=261225"></script>
-<script src="/static/shared/mw_ui_filters.js?v=261227"></script>
-<script src="/static/shared/mw_player_v2.js?v=261227"></script>
-<script src="/static/shared/mw_ss_b4_music45.js?v=261227" data-ss-b4="design_ss_b4_music45"></script>
-<script src="/static/shared/mw_audio_engine_261227.js?v=261227"></script>
+<script src="/static/shared/music-app-main.js?v=ff77a97d"></script>
+<script src="/static/shared/audio-player-module.js?v=9316b7d0"></script>
+<script>
+/* 261229 공용 오디오 엔진 연결: 잠자기 타이머·재생 속도·무음 건너뛰기 (261225-P1-SHARED-AUDIO-ENGINE-MODULE) */
+(function(){
+  function bind(){
+    try{
+      var a=document.getElementById('aud');
+      if(!a||!window.AudioPlayerModule||a.__apm) return;
+      var p=AudioPlayerModule.attach(a,{storageKey:'mw-apm'});
+      if(!p) return;
+      window.__mwAudioPlayer=p;
+      var sl=document.getElementById('setSleepTimer'), rt=document.getElementById('setRate'), sk=document.getElementById('setSkipSilence');
+      var s=p.state();
+      if(rt) rt.value=String(s.rate);
+      if(sk) sk.classList.toggle('on', !!s.skipSilence);
+      if(sl) sl.value=s.sleepMinutes?String(s.sleepMinutes):'0';
+      if(rt) rt.addEventListener('change', function(){ p.setRate(parseFloat(rt.value)||1); });
+      if(sl) sl.addEventListener('change', function(){ var v=sl.value; if(v==='0') p.setSleepTimer(null); else if(v==='track') p.setSleepTimer('track'); else p.setSleepTimer(parseInt(v,10)); });
+      if(sk) sk.addEventListener('click', function(){ var on=!sk.classList.contains('on'); sk.classList.toggle('on', on); p.setSkipSilence(on); });
+    }catch(e){}
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', bind); else bind();
+})();
+</script>
+
+<script src="/static/shared/mw_theme_v2.js?v=957a0a0d"></script>
+<script src="/static/shared/mw_ui_shell.js?v=d90b88c0"></script>
+<script src="/static/shared/mw_ui_rows.js?v=6a90d407"></script>
+<script src="/static/shared/mw_ui_filters.js?v=6feea722"></script>
+<script src="/static/shared/mw_player_v2.js?v=8d4a7e0a"></script>
+<script src="/static/shared/mw_ss_b4_music45.js?v=a2fd061f" data-ss-b4="design_ss_b4_music45"></script>
+<script src="/static/shared/mw_audio_engine_261227.js?v=faaae1d5"></script>

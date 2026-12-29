@@ -69,6 +69,19 @@ ledger_finish() {
       --job-id "$LEDGER_JOB_ID" --state RETRYABLE --failure-class backup_failed \
       --detail "backup_exit:$rc" >/dev/null 2>&1 || true
   fi
+  # 261229 PATCH_SPOONFED P0-1: 실패(rc!=0) 시 즉시 진단 1블록을 로그에 남긴다(읽기 전용).
+  #   마지막 오류 줄·디스크 여유·스테이징 잔존 아카이브를 한 곳에 모아 다음 재시도가 바로 원인을 본다.
+  #   롤백(1초): NAS_BACKUP_DIAG_V1=0 -> 진단 블록 생략, 종전과 동일.
+  if [ "$rc" -ne 0 ] && [ "${NAS_BACKUP_DIAG_V1:-1}" != "0" ]; then
+    {
+      echo "[$(date)] DIAG_BEGIN rc=$rc archive=$BACKUP_NAME"
+      echo "DIAG_DISK staging_free_kb=$(df -Pk "${LOCAL_STAGING:-$LOCAL_SRC}" 2>/dev/null | awk 'NR==2 {print $4}')"
+      echo "DIAG_STAGING $(ls -t "${LOCAL_STAGING:-/nonexistent}"/hermes_full_*.tar.gz 2>/dev/null | head -n 1)"
+      echo "DIAG_LAST_ERRORS"
+      tail -n 300 "$LOG_FILE" 2>/dev/null | grep -v 'DIAG_' | grep -iE 'ERROR|WARNING|fail|rc=[1-9]' | tail -n 10 | sed -E 's/(token|key|secret|pass|pwd)[=:][^ ]+/\1=[REDACTED]/Ig'
+      echo "DIAG_END"
+    } >> "$LOG_FILE" 2>/dev/null || true
+  fi
   exit "$rc"
 }
 trap ledger_finish EXIT

@@ -832,13 +832,16 @@ if __name__ == "__main__":
             subprocess.run(["python3", str(HOME / ".hermes/scripts/zero_invest_ocr_batch.py")], timeout=12, capture_output=True)
     except Exception:
         pass
-    # 261221-INV-PRICES1: 차트 오버레이 사전계산 1심볼 라운드로빈 (10분 체인, 기본 OFF)
+    # 261221-INV-PRICES1: 차트 오버레이 사전계산 1심볼 라운드로빈 (10분 체인 · 261229 기본 ON · 롤백 CHART_PRECOMPUTE_V1=0)
     r_ovl = "ovl=off"
     try:
-        if str(os.environ.get("CHART_PRECOMPUTE_V1", "0")).strip().lower() in ("1", "true", "on", "yes"):
+        _chart_pre_on = str(os.environ.get("CHART_PRECOMPUTE_V1", "1")).strip().lower() in ("1", "true", "on", "yes")
+        if _chart_pre_on:
             import subprocess as _sp
-            _ov = _sp.run(["python3", str(HOME / ".hermes/scripts/invest_overlay_build.py")],
-                          timeout=25, capture_output=True, text=True)
+            _ov_env = dict(os.environ)
+            _ov_env["CHART_PRECOMPUTE_V1"] = "1" if _chart_pre_on else "0"
+            _ov = _sp.run(["python3", str(HOME / ".hermes/scripts/investment/invest_overlay_build.py")],
+                          env=_ov_env, timeout=25, capture_output=True, text=True)
             r_ovl = "ovl:" + (_ov.stdout or _ov.stderr or "")[:120].replace("\n", " ")
     except Exception as _oe:
         r_ovl = "ovl:err=%s" % type(_oe).__name__

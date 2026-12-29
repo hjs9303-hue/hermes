@@ -50,7 +50,9 @@ CHECKS = [
     ('생존감시', ['timer_survival.py']),
     # 2026-12-14 뮤즈2 (261214-17): 총괄 확인 단계 중 빠져 있던 문서·색인 확인을 묶음에 넣는다. 새 타이머 없음.
     ('문서', ['hq.py', 'doc']),
-    ('색인', ['hq.py', 'index']),
+    # 261229 슬롯4: hq.py index → hq_index.py(구)가 30분마다 Meili tickets 색인을 통째 DELETE 후 재구축해
+    #   meili_sync.py 정본 색인을 덮어씀(08:27·08:59·09:25 실측) → 읽기전용 --dry 만 돌린다.
+    ('색인', ['hq_index.py', '--dry']),
     # 2026-12-14 (키링2, 261214-214): 쪽지 긴급 깨우기가 조용히 죽는 것을 막는다.
     # wake.json 이 없어 _wake() 가 아무 흔적 없이 끝나던 상태를 실제로 겪었다.
     # 5분마다 3단계·깨우기 경로·읽음·답장이 살아 있는지 결정적으로 확인한다(토큰 0).
@@ -272,6 +274,37 @@ def check_pending_debates_ntfy(dry_run=False):
         cands = [f for f, _ in _docs]
         _boss = sum(1 for _, e in _docs
                     if str(e.get("stage") or "").strip() == "boss" or e.get("exit_48h"))
+        # 261227-DECISION-EXIT1: 48시간 초과(의견 빈) 결재가 '새로' 생길 때만 깨운다(옛: 대기 5건 이상이면 12시간마다 반복).
+        if os.getenv("DEBATE_NTFY_NEW48_V1", "1") != "0":
+            seen_f = Path("/home/fred9303/.hermes/state/debate_ntfy_seen48.json")
+            try:
+                _seen = set(json.loads(seen_f.read_text(encoding="utf-8")))
+            except Exception:
+                _seen = set()
+            _boss_docs = [(f, e) for f, e in _docs
+                          if str(e.get("stage") or "").strip() == "boss" or e.get("exit_48h")]
+            _new = [f.name for f, _ in _boss_docs if f.name not in _seen]
+            if not _new:
+                if dry_run:
+                    return {"ok": True, "dry": True, "pending": len(cands), "boss": _boss,
+                            "new48": 0, "would_notify": False}
+                return
+            _msg2 = ("\u23f0 사장님 결재함에 48시간 넘게 의견이 빈 안건이 새로 %d건 생겼어요"
+                     " (대기 %d건 · 사장님 판단 대기 %d건). 협업관제 결재함에서 확인해 주세요."
+                     % (len(_new), len(cands), _boss))
+            if dry_run:
+                return {"ok": True, "dry": True, "pending": len(cands), "boss": _boss,
+                        "new48": len(_new), "would_notify": True, "msg": _msg2, "files": _new}
+            try:
+                import ntfy_core_push as _ncp
+            except ImportError:
+                sys.path.insert(0, S)
+                import ntfy_core_push as _ncp
+            _res = _ncp.push_notice("hq_debates", "결재함 48시간 초과 신규", _msg2, gap_min=0, again_hours=0)
+            if isinstance(_res, dict) and _res.get("reason") == "night_quiet":
+                return
+            _atomic_write_text(seen_f, json.dumps(sorted(_seen | {f.name for f, _ in _boss_docs}), ensure_ascii=False))
+            return
         if len(cands) < 5:
             if dry_run:
                 return {"ok": True, "dry": True, "pending": len(cands), "boss": _boss, "would_notify": False}

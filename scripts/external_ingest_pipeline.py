@@ -435,6 +435,138 @@ def _z31_fact_check(source_text: str, summary: str) -> None:
         pass
 
 
+# ══════════════════ 261229 DAY3-B: HTTP 200 위장 오류(Soft-200·Z53) 경고 전용 훅 (롤백: Z53_SOFT200_WARN_V1=0) ══════════════════
+#  무료 LLM 응답이 HTTP 200 이어도 본문에 {"error": "rate_limit"} 같은 위장 오류가 숨어 있으면 경고만 남긴다.
+#  차단·반환값 변경 0(경고 전용) · 기존 zero_guards_top10_b2.check_z53_soft_200_error 재사용(새 부품 0).
+_Z53_WIRE_STATS = {"checked": 0, "warn": 0}
+_Z53_SOFT200_CHECK = None
+
+
+def _z53_soft200_warn(body, url_label="external_ingest:llm_body", status_code=200):
+    """261229 DAY3-B: check_z53_soft_200_error 경고 전용 1줄 훅. 롤백: Z53_SOFT200_WARN_V1=0."""
+    global _Z53_SOFT200_CHECK
+    if os.getenv("Z53_SOFT200_WARN_V1", "1").strip() == "0":
+        return None
+    try:
+        if _Z53_SOFT200_CHECK is None:
+            try:
+                from zero_guards_b2 import zero_guards_top10_b2 as _zgb
+            except Exception:
+                import importlib.util as _ilu
+                _zpath = SCRIPTS / "zero_guards_b2" / "zero_guards_top10_b2.py"
+                _zspec = _ilu.spec_from_file_location("_day3b_zero_guards_top10_b2", str(_zpath))
+                _zgb = _ilu.module_from_spec(_zspec)
+                _zspec.loader.exec_module(_zgb)
+            _Z53_SOFT200_CHECK = _zgb.check_z53_soft_200_error
+        _body = str(body or "")
+        _ctype = "application/json" if _body.lstrip().startswith("{") else "text/plain"
+        _Z53_WIRE_STATS["checked"] += 1
+        _res = _Z53_SOFT200_CHECK([{"url_label": url_label, "status_code": int(status_code),
+                                    "content_type": _ctype, "body": _body}])
+        if _res.get("status") == "ALERT":
+            _Z53_WIRE_STATS["warn"] += 1
+            _f = (_res.get("findings") or [{}])[0]
+            print(f"[Z53] HTTP 200 위장 오류 경고: {url_label} · {_f.get('reason', 'soft_error')} "
+                  f"({_f.get('body_bytes', '?')}B)", file=sys.stderr)
+        return _res
+    except Exception:
+        return None
+
+
+# ══════════════════ 261229 COMBO-B: 무토큰 가드 3종 추가 배선 (4/20 → 7/20 · 전부 경고 전용·차단 0) ══════════════════
+#  Z26 프롬프트 비대 경고(기존 가드팩에 함수 없음 → 인라인 15줄) · Z93 중복 덮어쓰기 경고(check_z93_silent_upsert 재사용)
+#  · Z07 재시도 폭풍 경고(check_z07_retry_storm 재사용 — free_llm 재시도 원장의 최근 60초 이벤트로 판정)
+#  롤백(1초): 각 훅 ENV=0 (Z26_BLOAT_WARN_V1 / Z93_OVERWRITE_WARN_V1 / Z07_RETRY_WARN_V1) · 가드 자체 롤백도 유효.
+_Z26_WIRE_STATS = {"checked": 0, "warn": 0}
+_Z93_WIRE_STATS = {"checked": 0, "warn": 0}
+_Z07_WIRE_STATS = {"checked": 0, "warn": 0}
+_Z93_CHECK = None
+
+
+def _z26_prompt_bloat_warn(prompt, label="external_ingest"):
+    """261229 COMBO-B Z26: 프롬프트 비대 경고(차단 아님). 롤백: Z26_BLOAT_WARN_V1=0."""
+    if os.getenv("Z26_BLOAT_WARN_V1", "1").strip() == "0":
+        return None
+    try:
+        _lim = int(os.getenv("Z26_INGEST_PROMPT_CHARS_WARN", "6000"))
+        _n = len(str(prompt or ""))
+        _Z26_WIRE_STATS["checked"] += 1
+        if _n > _lim:
+            _Z26_WIRE_STATS["warn"] += 1
+            print(f"[Z26] 프롬프트 비대 경고: {label} chars={_n} limit={_lim}", file=sys.stderr)
+            return {"status": "WARN", "chars": _n, "limit": _lim}
+    except Exception:
+        pass
+    return None
+
+
+def _z93_dup_overwrite_warn(rows, key_field="doc_id"):
+    """261229 COMBO-B Z93: 같은 키(doc_id)에 다른 내용이 겹쳐 조용히 덮어쓰기 직전 경고. 롤백: Z93_OVERWRITE_WARN_V1=0."""
+    global _Z93_CHECK
+    if os.getenv("Z93_OVERWRITE_WARN_V1", "1").strip() == "0":
+        return None
+    try:
+        if _Z93_CHECK is None:
+            try:
+                from zero_guards_b2 import zero_guards_top10_b2 as _zgb2
+            except Exception:
+                import importlib.util as _ilu2
+                _zspec2 = _ilu2.spec_from_file_location("_comboB_zero_guards_top10_b2", str(SCRIPTS / "zero_guards_b2" / "zero_guards_top10_b2.py"))
+                _zgb2 = _ilu2.module_from_spec(_zspec2)
+                _zspec2.loader.exec_module(_zgb2)
+            _Z93_CHECK = _zgb2.check_z93_silent_upsert
+        _Z93_WIRE_STATS["checked"] += 1
+        _rows = [r for r in (rows or []) if isinstance(r, dict)]
+        _res = _Z93_CHECK(_rows, key_field=key_field)
+        if _res.get("status") == "ALERT":
+            _Z93_WIRE_STATS["warn"] += 1
+            _f = (_res.get("findings") or [{}])[0]
+            print(f"[Z93] 중복 덮어쓰기 경고: key={_f.get('key')} conflicts={len(_res.get('findings') or [])} (같은 {key_field} 에 다른 내용)", file=sys.stderr)
+        return _res
+    except Exception:
+        return None
+
+
+def _z07_retry_storm_warn(now_ts=None, window_sec=60.0):
+    """261229 COMBO-B Z07: 재시도 폭풍 경고(>10회/60초 또는 동시>8). 롤백: Z07_RETRY_WARN_V1=0."""
+    if os.getenv("Z07_RETRY_WARN_V1", "1").strip() == "0":
+        return None
+    try:
+        import zero_guards_top10 as _zgt7
+        _path = pathlib.Path(os.getenv("FREE_LLM_RETRY_GUARD_PATH") or str(HERMES / "state" / "free_llm_retry_guard.json"))
+        if not _path.is_file():
+            return None
+        _data = json.loads(_path.read_text(encoding="utf-8"))
+        _reqs = _data.get("requests") if isinstance(_data, dict) else None
+        if not isinstance(_reqs, dict):
+            return None
+        _now = time.time() if now_ts is None else float(now_ts)
+        _events = []
+        _by_sha = {}
+        for _rid, _rec in _reqs.items():
+            if not isinstance(_rec, dict):
+                continue
+            _att = [a for a in (_rec.get("attempts") or []) if isinstance(a, dict)]
+            _sha = _rec.get("input_sha")
+            _dup = bool(isinstance(_sha, str) and _sha and _sha in _by_sha)
+            if isinstance(_sha, str) and _sha:
+                _by_sha.setdefault(_sha, _rid)
+            for _i, _a in enumerate(_att):
+                if _i >= 1 or _dup:
+                    _events.append({"ts": float(_a.get("at") or 0.0), "is_retry": True, "in_flight": False, "user_direct": False})
+            _pend = _rec.get("pending")
+            if isinstance(_pend, dict) and _pend.get("at") and _att:
+                _events.append({"ts": float(_pend.get("at") or 0.0), "is_retry": True, "in_flight": True, "user_direct": False})
+        _Z07_WIRE_STATS["checked"] += 1
+        _res = _zgt7.check_z07_retry_storm(_events, now_ts=_now, window_sec=window_sec)
+        if _res.get("status") == "WARN":
+            _Z07_WIRE_STATS["warn"] += 1
+            print(f"[Z07] 재시도 폭풍 경고: {_res.get('summary')}", file=sys.stderr)
+        return _res
+    except Exception:
+        return None
+
+
 def summarize_text(text: str, budget: _Budget) -> tuple[str, str]:
     """(요약, 출처). 무료 LLM 실패 시 로컬 발췌 폴백.
     261228 INGEST_TOKEN_GUARD_V1: 같은/거의 같은 본문 재사용(0토큰) · 회차 쿨다운 · 시간당 상한 · 짧은 본문 스킵. 롤백 =0.
@@ -456,7 +588,9 @@ def summarize_text(text: str, budget: _Budget) -> tuple[str, str]:
         try:
             import free_llm_helper
 
+            _z26_prompt_bloat_warn(str(text or "")[:2000], "summarize_3lines")  # 261229 COMBO-B: Z26 프롬프트 비대 경고 (Z26_BLOAT_WARN_V1=0 롤백)
             s = (free_llm_helper.summarize_3lines(str(text or "")[:2000], public_data=False) or "").strip()
+            _z53_soft200_warn(s)  # 261229 DAY3-B: Z53 Soft-200 경고 전용 (Z53_SOFT200_WARN_V1=0 롤백)
             if len(s) >= 15:
                 _z31_fact_check(text, s)  # 261226-ZG-V1-3WIRE
                 if _g is not None:
@@ -1088,6 +1222,7 @@ def index_docs(docs: list[dict]) -> dict:
     out = {"indexed": 0, "meili_ok": 0, "meili_fail": 0, "keywords": 0, "errors": []}
     if not docs:
         return out
+    _z93_dup_overwrite_warn(docs)  # 261229 COMBO-B: Z93 중복 덮어쓰기 경고 (Z93_OVERWRITE_WARN_V1=0 롤백)
     import auto_digest_pipeline as adp
     import pgvector_hybrid_search as pgs
 
@@ -1360,6 +1495,7 @@ def triage_text(text: str, physical: "_CyclePhysicalBudget | None" = None) -> di
     try:
         import free_llm_helper
 
+        _z26_prompt_bloat_warn(_TRIAGE_PROMPT + excerpt, "role-2:triage")  # 261229 COMBO-B: Z26 프롬프트 비대 경고 (Z26_BLOAT_WARN_V1=0 롤백)
         res = free_llm_helper.call_role_detail("role-2", _TRIAGE_PROMPT + excerpt, max_tokens=900)
         try:
             _tried = res.get("tried") or []
@@ -1816,6 +1952,7 @@ def main(argv=None) -> int:
     result: dict[str, Any] = {"ts": _now(), "mode": args.mode, "dry_run": bool(args.dry_run)}
     # 261228 INGEST_PHYSICAL_CAP_V1: 한 회차(실행 1번) 전체가 공유하는 물리 LLM 총호출 예산.
     _physical = _CyclePhysicalBudget(enabled=(_ingest_physical_on() and not args.dry_run))
+    _z07_retry_storm_warn()  # 261229 COMBO-B: Z07 재시도 폭풍 경고 (Z07_RETRY_WARN_V1=0 롤백)
 
     if args.mode in ("ingest", "all"):
         state = load_state()

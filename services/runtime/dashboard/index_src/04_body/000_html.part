@@ -18,11 +18,11 @@
             </div>
         </header>
 
-<!-- 261224-GEM23: 홈 1탭 모드 전환 (지우님 모드 | 아내분 모드) -->
+<!-- 261224-GEM23: 홈 1탭 모드 전환 (지우님 모드 | 가족 모드) -->
 <section id="home-mode-bar" aria-label="홈 모드 전환">
   <div class="hmb-seg" role="tablist" aria-label="홈 화면 모드">
     <button type="button" class="hmb-btn" id="hmb-jiwoo" role="tab" aria-selected="true" data-home-mode="jiwoo">지우님 모드</button>
-    <button type="button" class="hmb-btn" id="hmb-wife" role="tab" aria-selected="false" data-home-mode="wife">아내분 모드</button>
+    <button type="button" class="hmb-btn" id="hmb-wife" role="tab" aria-selected="false" data-home-mode="wife">가족 모드</button>
   </div>
   <div class="hmb-hint" id="hmb-hint" aria-live="polite">투자·투자서재·시스템 카드부터</div>
 </section>

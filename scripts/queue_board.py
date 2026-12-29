@@ -112,6 +112,52 @@ _QB_NAMESPACE = _qb_join_namespaces()
 # ---------- 261227 QB_COMMENT_V1: 티켓 댓글(comment) — 티켓 .md 맨 아래 '## 댓글 / 의견' 1줄 ----------
 _COMMENT_SECTION = "## 댓글 / 의견"
 
+# ---------- 261229 COMMENT_SCOPE_GUARD_V1: 댓글 티켓 찾기 경로 경계 가드 ----------
+# queue.db filename(색인)을 root 와 단순 결합하면 절대경로·../·심링크로 root 밖 파일을 읽을 수 있다.
+# 허용: 상대경로 + 첫 칸 대기/진행중/보류/완료/제안함/취소 + ..·dot·.bak 금지
+#       + 구성요소 심링크 거부 + resolve() 가 rootp 안. 롤백: COMMENT_SCOPE_GUARD_V1=0.
+_COMMENT_SAFE_TOPDIRS = ("대기", "진행중", "보류", "완료", "제안함", "취소")
+
+
+def _comment_scope_guard_on():
+    return str(os.environ.get("COMMENT_SCOPE_GUARD_V1", "1")).strip().lower() not in (
+        "0", "false", "off", "no")
+
+
+def _comment_safe_ticket_path(rootp, fn):
+    """queue.db filename → rootp 안의 안전한 티켓 경로. 안전하지 않으면 None."""
+    try:
+        fn = str(fn or "")
+        if not fn or "\x00" in fn:
+            return None
+        if fn.startswith("/") or os.path.isabs(fn):
+            return None
+        if ".bak" in fn:
+            return None
+        _parts = fn.split("/")
+        if len(_parts) < 2:
+            return None
+        if any((not _p) or _p.startswith(".") for _p in _parts):
+            return None
+        if _parts[0] not in _COMMENT_SAFE_TOPDIRS:
+            return None
+        _root_r = _qb_Path(rootp).resolve()
+        _cur = _root_r
+        for _p in _parts:
+            _cur = _cur / _p
+            if _cur.is_symlink():
+                return None
+        _cand_r = _cur.resolve()
+        try:
+            _cand_r.relative_to(_root_r)
+        except ValueError:
+            return None
+        if _cand_r == _root_r:
+            return None
+        return _cand_r
+    except Exception:
+        return None
+
 
 def _comment_find_ticket(root, tid):
     """대기·진행중·보류·완료에서 티켓ID 파일을 찾는다.
@@ -152,7 +198,13 @@ def _comment_find_ticket(root, tid):
                     _fn = str(_fn or "")
                     if not _fn.endswith(".md") or ".bak" in _fn:
                         continue
-                    _fp = _rootp / _fn
+                    if _comment_scope_guard_on():
+                        # 261229 COMMENT_SCOPE_GUARD_V1: 색인 filename 은 rootp 안 상대경로만 허용
+                        _fp = _comment_safe_ticket_path(_rootp, _fn)
+                        if _fp is None:
+                            continue
+                    else:
+                        _fp = _rootp / _fn
                     if not (_fp.is_file() and not _fp.name.startswith(".")):
                         continue
                     try:
@@ -179,6 +231,8 @@ def _comment_find_ticket(root, tid):
             continue
         try:
             for fp in d.rglob("*.md"):
+                if _comment_scope_guard_on() and fp.is_symlink():
+                    continue  # 261229 COMMENT_SCOPE_GUARD_V1: 레거시 탐색도 심링크 파일은 건너뛴다
                 if not fp.is_file() or ".bak" in fp.name or fp.name.startswith("."):
                     continue
                 if tid_u in fp.name.upper():
@@ -444,6 +498,57 @@ def cmd_next(a):
 _qbr_orig_cmd_claim = cmd_claim
 
 
+# ---------- 261229 HANDOFF_CHECKPOINT_V1: 중단·반납 자동 이어달리기 체크포인트 ----------
+#   반납(release)·인수인계(handoff) 성공 뒤 state/handoff_checkpoints/{ticket_id}.json 자동 저장,
+#   다음 claim 성공 뒤 '[이어달리기 체크포인트 재개]' 출력 + resumed 표시.
+#   롤백: HANDOFF_CHECKPOINT_V1=0. 실패는 전부 fail-open(큐 동작 방해 0).
+def _hc_v1_on():
+    return str(os.environ.get("HANDOFF_CHECKPOINT_V1", "1")).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _hc_v1_save(root, tid, phase, reason="", who="", summary=""):
+    if not _hc_v1_on() or not str(tid or "").strip():
+        return None
+    try:
+        # 실 보드(local_queue) 밖의 임시 root(시험·미리보기)는 건드리지 않는다 — HANDOFF_CHECKPOINT_ANY_ROOT=1 이면 허용
+        if str(os.environ.get("HANDOFF_CHECKPOINT_ANY_ROOT", "0")).strip() != "1":
+            _hc_canon = str((_qb_Path.home() / ".hermes" / "local_queue").resolve())
+            if not str(_qb_Path(root).resolve()).startswith(_hc_canon):
+                return None
+        from zr_modules import handoff_checkpoint_v1 as _hc
+        _p, _m = find_ticket(_qb_Path(root), tid)
+        if _p is None:
+            return None
+        try:
+            _body = parse(_p)[1]
+        except Exception:
+            _body = ""
+        return _hc.save_checkpoint(str(_m.get("id") or tid), ticket_path=str(_p), meta=_m, body=_body,
+                                   reason=reason, who=(who or _m.get("claimed_by") or ""), phase=phase,
+                                   summary=summary)
+    except Exception:
+        return None
+
+
+def _hc_v1_resume(a, rc):
+    if rc != 0 or not _hc_v1_on():
+        return
+    try:
+        from zr_modules import handoff_checkpoint_v1 as _hc
+        _tid = str(getattr(a, "id", "") or "")
+        _cp = _hc.load_checkpoint(_tid, max_age_days=14)
+        if not _cp:
+            return
+        _rl = _hc.resume_lines(_cp)
+        if _rl:
+            say("[이어달리기 체크포인트 재개]")
+            for _ln in _rl:
+                say("  " + _ln)
+            _hc.mark_resumed(_tid, getattr(a, "who", "") or "")
+    except Exception:
+        pass
+
+
 def cmd_claim(a):
     """QB_ROLE_FILTER_V1: design_only·role 불일치를 claim 입구에서 먼저 막는다."""
     if getattr(a, "receipt", ""):
@@ -467,7 +572,35 @@ def cmd_claim(a):
                     return 2
     except Exception:
         pass
-    return _qbr_orig_cmd_claim(a)
+    _rc_claim = _qbr_orig_cmd_claim(a)
+    _hc_v1_resume(a, _rc_claim)  # 261229 HANDOFF_CHECKPOINT_V1: 있으면 바로 이어 달리게 안내
+    return _rc_claim
+
+
+_hc_v1_orig_release = cmd_release
+
+
+def cmd_release(a):
+    """261229 HANDOFF_CHECKPOINT_V1: 반납 성공 뒤 자동 이어달리기 체크포인트 저장(롤백 =0)."""
+    _rc_rel = _hc_v1_orig_release(a)
+    if _rc_rel == 0:
+        _hc_v1_save(getattr(a, "root", None), getattr(a, "id", ""), "release",
+                    reason=(getattr(a, "reason", "") or "반납"), who=getattr(a, "who", "") or "",
+                    summary=getattr(a, "summary", "") or "")
+    return _rc_rel
+
+
+_hc_v1_orig_handoff = cmd_handoff
+
+
+def cmd_handoff(a):
+    """261229 HANDOFF_CHECKPOINT_V1: 인수인계 성공 뒤 자동 이어달리기 체크포인트 저장(롤백 =0)."""
+    _rc_ho = _hc_v1_orig_handoff(a)
+    if _rc_ho == 0:
+        _hc_v1_save(getattr(a, "root", None), getattr(a, "id", ""), "handoff",
+                    reason=(getattr(a, "summary", "") or "인수인계"), who=getattr(a, "who", "") or "",
+                    summary=getattr(a, "summary", "") or "")
+    return _rc_ho
 
 
 _qbr_orig_claim_gate_block = _claim_gate_block
@@ -1041,6 +1174,7 @@ def main():
     sp.add_argument("--ttl-days", dest="ttl_days", default="14", help="유효기한(일, 기본 14)")
     sp.add_argument("--tier", dest="ctx_tier", default="auto", choices=["fast", "bulk", "smart", "auto"], help="티어(fast|bulk|smart, 기본 auto)")
     sp.add_argument("--rollback", dest="rollback", default="bak_2026-12 백업 복구", help="롤백 방법")
+    sp.add_argument("--scope", dest="scope", default="", choices=["jiwoo_private", "family_study", "public"], help="3중 격리 범위(R-07): jiwoo_private|family_study|public")
     sp = sub.add_parser("approve", help="대기 티켓을 상태 기반 승인으로 정리")
     sp.add_argument("--dry-run", action="store_true", dest="dry_run",
                     help="아무 파일도 고치지 않고 승인/차단 목록만 출력")

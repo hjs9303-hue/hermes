@@ -1,8 +1,22 @@
 #!/usr/bin/env python3
 """can_claim 하나: list 표시와 claim 판정이 공유할 순수 판정(AA044).
 queue_board 통합 전 독립 모듈. 이유코드를 반환해 오차단을 보이게 한다."""
+import os
 from datetime import datetime
 BLOCKED_FOLDERS={"보류","제안함","취소","완료","아카이브"}
+# 261229 canon355_s2 R-05: 신규 claim 시 수정 대상(target_file/files) 공란 차단 · 조사 전용 nonwrite는 명시 허용
+# 롤백(1초): CLAIM_TARGET_REQUIRED_V1=0 → 예전 판정 그대로(이유코드 없음)
+CLAIM_TARGET_REQUIRED_FLAG="CLAIM_TARGET_REQUIRED_V1"
+_TARGET_PLACEHOLDERS={"auto","none","null","-","없음","미정","미확인","해당없음","n/a","na"}
+def _claim_target_required_on():
+ return os.environ.get(CLAIM_TARGET_REQUIRED_FLAG,"1").strip().lower() not in ("0","false","off","no")
+def _nonwrite_allowed(meta):
+ return any(_truth(meta.get(k,"")) for k in ("nonwrite","non_write","readonly"))
+def _has_real_target(values):
+ for x in values:
+  if str(x).strip().strip('"').strip("'").lower() not in _TARGET_PLACEHOLDERS:
+   return True
+ return False
 def _truth(v): return str(v).strip().lower() in {"true","1","yes","y"}
 def _items(v):
  if v is None: return []
@@ -40,12 +54,17 @@ def can_claim(meta,folder,who,now=None,done_ids=(),busy_files=(),active_ids=(),b
  owner=str(meta.get("owner") or "any")
  if owner not in {"any",who}: reasons.append("owner_mismatch")
  if str(meta.get("decision_owner") or "") and _truth(meta.get("decision_waiting","")): reasons.append("decision_waiting")
- lease=str(meta.get("lease_until") or "")
- if lease:
+ lease=str(meta.get("lease_until") or "").strip().strip('"')
+ _lease_owner=str(meta.get("leased_by") or meta.get("claimed_by") or meta.get("lease_token") or "").strip().strip('"')
+ _released=bool(str(meta.get("released_at") or "").strip().strip('"'))
+ if lease and _lease_owner and not _released:
   try:
    if datetime.fromisoformat(lease.replace("Z","+00:00")).replace(tzinfo=None)>now: reasons.append("lease_active")
   except ValueError: reasons.append("lease_invalid")
  files=set(_items(meta.get("files") or meta.get("target_file") or ""))
+ if _claim_target_required_on() and not _nonwrite_allowed(meta):
+  _tf=_items(meta.get("target_file") or "")+_items(meta.get("files") or "")
+  if not _has_real_target(_tf): reasons.append("target_file_missing")
  if len(files)>=3: reasons.append("too_many_targets")
  if body is not None and len(str(body).strip())<20: reasons.append("spec_missing")
  if files & set(_items(busy_files)): reasons.append("same_file_busy")
@@ -92,19 +111,35 @@ def check_file(path,who,root=None):
 
 
 def selftest():
- base={"id":"T1","ready":"true","owner":"any"}
+ _old_env=os.environ.get(CLAIM_TARGET_REQUIRED_FLAG)
+ os.environ[CLAIM_TARGET_REQUIRED_FLAG]="1"
+ base={"id":"T1","ready":"true","owner":"any","target_file":"a.py"}
  cases=[(can_claim(base,"대기","muse_3")["ok"],True),(can_claim(base,"보류","muse_3")["ok"],False),
  (can_claim({**base,"depends_on":"X"},"대기","muse_3")["reasons"],["dependency_unmet"]),
  (can_claim({**base,"stage":"총괄"},"대기","muse_3")["ok"],False),
  (can_claim({**base,"files":"a.py"},"대기","muse_3",busy_files={"a.py"})["ok"],False),
- (can_claim({**base,"lease_until":"2999-01-01T00:00:00"},"대기","muse_3")["ok"],False),
+ (can_claim({**base,"lease_until":"2999-01-01T00:00:00","leased_by":"other"},"대기","muse_3")["ok"],False),
+ (can_claim({**base,"lease_until":"2999-01-01T00:00:00"},"대기","muse_3")["ok"],True),  # 261229 ghost lease: 주인 없는 lease_until은 차단 아님
+ (can_claim({**base,"lease_until":"2999-01-01T00:00:00","leased_by":"other","released_at":"2026-12-29T00:00:00"},"대기","muse_3")["ok"],True),  # 반납(released_at)된 lease는 차단 아님
  (can_claim({**base,"target_file":"a.py,b.py,c.py"},"대기","muse_3")["reasons"],["too_many_targets"]),
  (can_claim(base,"대기","muse_3",body="")["reasons"],["spec_missing"]),
  (can_claim(base,"대기","muse_3",body="목적과 완료 기준이 적힌 본문 명세입니다")["ok"],True),
  (can_claim({**base,"resume_after":"2999-01-01 13:10"},"대기","muse_3")["reasons"],["resume_future"]),
  (can_claim({**base,"ready":"false"},"대기","muse_3")["ok"],True),
  (can_claim({**base,"ready":"false","not_ready_reason":"선행 필요"},"대기","muse_3")["reasons"],["not_ready"]),
- (can_claim({**base,"ready":"false","status":"split"},"대기","muse_3")["reasons"],["not_ready"])]
+ (can_claim({**base,"ready":"false","status":"split"},"대기","muse_3")["reasons"],["not_ready"]),
+ # 261229 R-05: target_file 공란 차단(CLAIM_TARGET_REQUIRED_V1 기본 1 · =0 롤백) + 조사 전용 nonwrite/readonly 명시 허용
+ (can_claim({"id":"T2","ready":"true","owner":"any"},"대기","muse_3")["reasons"],["target_file_missing"]),
+ (can_claim({"id":"T2","ready":"true","owner":"any","files":"auto"},"대기","muse_3")["reasons"],["target_file_missing"]),
+ (can_claim({"id":"T2","ready":"true","owner":"any","nonwrite":"true"},"대기","muse_3")["ok"],True),
+ (can_claim({"id":"T2","ready":"true","owner":"any","readonly":"true"},"대기","muse_3")["ok"],True),
+ (can_claim({"id":"T2","ready":"true","owner":"any","target_file":"a.py"},"대기","muse_3")["ok"],True)]
+ cases.append((can_claim({"id":"T2","ready":"true","owner":"any"},"대기","muse_3")["ok"],False))  # 기본 ON: 공란 차단
+ os.environ[CLAIM_TARGET_REQUIRED_FLAG]="0"
+ cases.append((can_claim({"id":"T2","ready":"true","owner":"any"},"대기","muse_3")["ok"],True))   # ENV=0 롤백
+ cases.append((can_claim({"id":"T2","ready":"true","owner":"any","files":"auto"},"대기","muse_3")["ok"],True))
+ os.environ.pop(CLAIM_TARGET_REQUIRED_FLAG,None)
+ if _old_env is not None: os.environ[CLAIM_TARGET_REQUIRED_FLAG]=_old_env
  assert all(a==b for a,b in cases),cases; print("can_claim selftest %d/%d"%(len(cases),len(cases)))
 if __name__=="__main__":
  import sys,json,argparse

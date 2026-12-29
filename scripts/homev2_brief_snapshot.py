@@ -12,6 +12,8 @@
   · 개인 이름·사번·DIA 번호는 JSON에 넣지 않는다.
   · 롤백(1초): HOMEV2_SHIFT_BRIEF_V1=0 → enabled:false 로 덮어써 화면 신규 블록 숨김.
       HOMEV2_SHIFT_BRIEF_V1=0 python3 homev2_brief_snapshot.py --write
+  · 261229-DAY3A-BIG3: Redis(:6379) 대장 부품 1차 활용 — agents.items[].alive(생존 true/false) + redis_bus.seq(hermes:bus:seq).
+      읽기 전용(쓰기 0) · 롤백(1초): REDIS_BUS_STATUS_V1=0 → 이 두 필드를 안 붙임(이전 출력과 동일).
   · 사용법: homev2_brief_snapshot.py [--write|--dry] [--now 2026-12-29T10:00:00+09:00]
 """
 from __future__ import annotations
@@ -40,6 +42,7 @@ QUEUE_DB = STATE_DIR / "queue.db"
 RUNS_DIR = STATE_DIR / "work_core_runs"
 BASELINE_PATH = STATE_DIR / "homev2_ops_baseline.json"
 STATE_PATH = STATE_DIR / "homev2_shift_brief.json"
+RUNS_CACHE_PATH = STATE_DIR / "homev2_runs_cache.json"   # HB_RUNS_CACHE_V1: work_core_runs 영수증 지문 캐시
 OUT_SHIFT = DASH / "homev2_shift_brief.json"
 OUT_OPS = DASH / "homev2_ops_summary.json"
 LOCAL_API = "http://127.0.0.1:8082"
@@ -71,6 +74,27 @@ def _atomic_write(path: Path, obj) -> None:
     tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _runs_cache_on() -> bool:
+    """HB_RUNS_CACHE_V1: 기본 ON, =0 이면 run_*.json 캐시를 읽지도 쓰지도 않는다(기존 동작 100% 동일)."""
+    return str(os.environ.get("HB_RUNS_CACHE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _load_runs_cache() -> dict:
+    try:
+        obj = json.loads(RUNS_CACHE_PATH.read_text(encoding="utf-8"))
+        ent = obj.get("entries") if isinstance(obj, dict) else None
+        return ent if isinstance(ent, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_runs_cache(entries: dict) -> None:
+    try:
+        _atomic_write(RUNS_CACHE_PATH, {"v": 1, "entries": entries})
+    except Exception:
+        pass
 
 
 def _now() -> dt.datetime:
@@ -175,6 +199,67 @@ def _api_json(path: str, timeout: float = 4.0):
         return None
 
 
+CORE_ACTIONS_FLAG = "HOMEV2_CORE_ACTIONS_V1"   # 롤백(1초): =0 → core_actions 필드를 안 붙임(이전 출력과 동일함)
+
+
+def _core_actions_on() -> bool:
+    return str(os.environ.get(CORE_ACTIONS_FLAG, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _core_actions_probe(now: dt.datetime) -> dict:
+    """261229-ROUND4-3: 실사용 핵심 행동 3개(공부·음악·투자) 정상/실패 1줄 — 로컬 GET만(쓰기 0·AI 0).
+    공부=/api/study/progress · 음악=/music-app/api/chart · 투자=/api/investment/radar.
+    실패 조건: 응답 없음·ok 아님·목록 0개. 투자는 시세 ts가 3시간 넘으면 오래됨(stale)."""
+    items = {}
+    # (a) 공부방: 진도 API가 응답하고 오늘 푼 문제 수를 읽을 수 있으면 정상
+    st = _api_json("/api/study/progress", timeout=2.0)
+    ok_s = bool(isinstance(st, dict) and st.get("ok") is True and (st.get("volumes") or []))
+    solved = ((st or {}).get("today") or {}).get("solved") if ok_s else None
+    items["study"] = {"ok": ok_s, "state": "ok" if ok_s else "fail", "detail": ("오늘 %s문제" % solved) if ok_s else "진도 응답 없음"}
+    # (b) 음악: 차트가 응답하고 곡이 1개 이상이면 정상 · 차트 날짜가 2일 넘게 오래되면 stale
+    ch = _api_json("/music-app/api/chart", timeout=2.0)
+    n_m = len(ch.get("items") or []) if isinstance(ch, dict) else 0
+    ok_m = bool(isinstance(ch, dict) and ch.get("ok") is True and n_m > 0)
+    stale_m = False
+    try:
+        if ok_m and ch.get("date"):
+            cdate = dt.datetime.strptime(str(ch.get("date")), "%Y%m%d").date()
+            stale_m = (now.date() - cdate).days > 2
+    except Exception:
+        pass
+    items["music"] = {"ok": ok_m and not stale_m, "stale": stale_m,
+                      "state": ("ok" if not stale_m else "stale") if ok_m else "fail",
+                      "detail": ("차트 %d곡 · %s" % (n_m, ch.get("date"))) if ok_m else "차트 응답 없음"}
+    # (c) 투자: 시세 요약이 응답하고 종목이 1개 이상 + 시세 갱신 3시간 이내면 정상
+    rd = _api_json("/api/investment/radar", timeout=2.0)
+    n_i = len(rd.get("items") or []) if isinstance(rd, dict) else 0
+    ok_i = bool(isinstance(rd, dict) and rd.get("ok") is True and n_i > 0)
+    stale_i = False
+    age_min = None
+    try:
+        if ok_i and rd.get("ts"):
+            t_ts = dt.datetime.strptime(str(rd.get("ts")), "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+            age_min = int((now - t_ts).total_seconds() // 60)
+            stale_i = age_min > 180
+    except Exception:
+        pass
+    items["invest"] = {"ok": ok_i and not stale_i, "stale": stale_i, "age_min": age_min,
+                       "state": ("ok" if not stale_i else "stale") if ok_i else "fail",
+                       "detail": (("시세 %d종목 · %s분 전" % (n_i, age_min)) if age_min is not None else ("시세 %d종목" % n_i)) if ok_i else "시세 응답 없음"}
+    names = {"study": "공부", "music": "음악", "invest": "투자"}
+    ok_count = sum(1 for k in ("study", "music", "invest") if items[k]["ok"])
+    bad = []
+    for k in ("study", "music", "invest"):
+        if not items[k]["ok"]:
+            why = "오래됨" if items[k].get("stale") else "응답 없음"
+            bad.append("%s(%s)" % (names[k], why))
+    if ok_count == 3:
+        line = "핵심 3행동 정상 3/3 — 공부·음악·투자"
+    else:
+        line = "핵심 3행동 정상 %d/3 — %s" % (ok_count, " · ".join(bad))
+    return {"line": line, "ok_count": ok_count, "total": 3, "flag": CORE_ACTIONS_FLAG, "items": items}
+
+
 def _classify_project(text: str) -> str:
     t = str(text or "").lower()
     for name, keys in PROJECT_RULES:
@@ -201,6 +286,35 @@ def _team_map():
     return out
 
 
+def _redis_bus_status():
+    """261229-DAY3A-BIG3: Redis(:6379) 1차 활용 — hermes:bus:seq 읽기 + live_redis_bus.list_alive_workers() 생존 조회(읽기 전용).
+    롤백(1초): REDIS_BUS_STATUS_V1=0 → None(이전 출력과 100% 동일). Redis 장애·미기동은 error 문자열로만 남긴다."""
+    if str(os.environ.get("REDIS_BUS_STATUS_V1", "1")).strip().lower() in ("0", "false", "off", "no"):
+        return None
+    out = {"seq": None, "alive_workers": [], "error": ""}
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import live_redis_bus as _lrb
+        raw = _lrb._resp_cmd("GET", "hermes:bus:seq")
+        if raw is not None and str(raw).strip() != "":
+            try:
+                out["seq"] = int(raw)
+            except (TypeError, ValueError):
+                out["seq"] = str(raw)[:40]
+        for w in _lrb.list_alive_workers() or []:
+            if isinstance(w, dict):
+                out["alive_workers"].append({
+                    "worker": str(w.get("worker") or "")[:60],
+                    "ticket": str(w.get("ticket") or "-")[:40],
+                    "state": str(w.get("state") or "")[:30],
+                    "ts": w.get("ts"),
+                })
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)[:120]
+    return out
+
+
 def build_ops_summary(now: dt.datetime) -> dict:
     now_ts = now.timestamp()
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -222,6 +336,11 @@ def build_ops_summary(now: dt.datetime) -> dict:
         "timeline": [],
         "yesterday": None,
     }
+    if _core_actions_on():
+        try:
+            out["core_actions"] = _core_actions_probe(now)
+        except Exception as exc:  # noqa: BLE001
+            out["core_actions"] = {"line": "핵심 3행동 확인 실패 — " + str(exc)[:80], "ok_count": 0, "total": 3, "items": {}}
     qs = _api_json("/api/queue-stats")
     ws = _api_json("/api/worker-status")
     counts = {}
@@ -256,30 +375,53 @@ def build_ops_summary(now: dt.datetime) -> dict:
         out["source_error"] = ("queue.db 읽기 실패: " + str(exc))[:160]
 
     # ── work_core_runs 영수증 (실제 기록) ──
+    # HB_RUNS_CACHE_V1(기본 ON): run_*.json 을 (mtime_ns, size) 지문 캐시(state/homev2_runs_cache.json)로
+    #   바뀐 파일만 다시 파싱한다. 캐시 항목 = [mtime_ns, size, ticket, rc, vok, status, worker].
+    #   =0 이면 캐시를 읽지도 쓰지도 않아 예전과 100% 같다. 캐시 손상·쓰기 실패는 조용히 원래 파싱으로 fallback.
     rec_24 = []      # (mtime, ticket, rc, verify_ok, status, worker)
     verified_ts = {}
+    cache_on = _runs_cache_on()
+    cache_old = _load_runs_cache() if cache_on else {}
+    cache_new = {}
     try:
         for fp in glob.glob(str(RUNS_DIR / "run_*.json")):
             try:
-                mt = os.path.getmtime(fp)
+                stt = os.stat(fp)
+                mt = stt.st_mtime
             except OSError:
                 continue
             if mt < now_ts - 36 * 3600:
                 continue
-            try:
-                d = json.loads(Path(fp).read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            ticket = str(d.get("ticket") or "")
+            row = None
+            ce = None
+            if cache_on:
+                ce = cache_old.get(fp)
+                if (isinstance(ce, list) and len(ce) == 7 and ce[0] == int(stt.st_mtime_ns)
+                        and ce[1] == int(stt.st_size)):
+                    row = ce[2:]
+            if row is None:
+                try:
+                    d = json.loads(Path(fp).read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                rc = d.get("rc")
+                row = [str(d.get("ticket") or ""), rc,
+                       bool((d.get("verify") or {}).get("ok") is True and rc == 0),
+                       str(d.get("status") or ""), str(d.get("worker") or "")]
+                if cache_on:
+                    ce = [int(stt.st_mtime_ns), int(stt.st_size)] + row
+            if cache_on:
+                cache_new[fp] = ce
+            ticket, rc, vok, status, worker = row
             if not ticket:
                 continue
-            rc = d.get("rc")
-            vok = bool((d.get("verify") or {}).get("ok") is True and rc == 0)
-            rec_24.append((mt, ticket, rc, vok, str(d.get("status") or ""), str(d.get("worker") or "")))
+            rec_24.append((mt, ticket, rc, vok, status, worker))
             if vok and mt >= now_ts - 24 * 3600:
                 verified_ts[ticket] = max(verified_ts.get(ticket, 0), mt)
     except Exception:
         pass
+    if cache_on and cache_new != cache_old:
+        _save_runs_cache(cache_new)
     rec24 = [r for r in rec_24 if r[0] >= now_ts - 24 * 3600]
     done_verified = [t for t in today_done_ids if t in verified_ts]
     done_unverified = [t for t in today_done_ids if t not in verified_ts]
@@ -357,6 +499,22 @@ def build_ops_summary(now: dt.datetime) -> dict:
         })
     order = {"working": 0, "broken": 1, "limit": 2, "resting": 3}
     a_items.sort(key=lambda x: (order.get(x["cls"], 9), x["id"]))
+    # ── 261229-DAY3A-BIG3: Redis 대장 부품 1차 활용 — hermes:bus:seq + list_alive_workers() 생존(읽기만, 쓰기 0) ──
+    rb = _redis_bus_status()
+    if rb is not None:
+        alive_ids = {str(w.get("worker") or "") for w in rb.get("alive_workers") or []}
+        for it in a_items:
+            it["alive"] = it.get("id") in alive_ids
+        a_counts["alive"] = sum(1 for it in a_items if it.get("alive"))
+        out["redis_bus"] = {
+            "seq": rb.get("seq"),
+            "alive": bool(alive_ids),
+            "alive_count": len(alive_ids),
+            "workers": rb.get("alive_workers") or [],
+            "source": "redis hermes:bus:seq + live_redis_bus.list_alive_workers()",
+        }
+        if rb.get("error"):
+            out["redis_bus"]["error"] = rb["error"]
     out["agents"] = {
         "counts": {**a_counts, "total": len(a_items), "source": "worker-status(/api/worker-status)" if workers else ""},
         "items": a_items,
@@ -514,7 +672,7 @@ def main() -> int:
 
     if a.dry:
         print(json.dumps({"shift": {k: shift.get(k) for k in ("schema", "enabled", "source_ok", "source_error", "anchor_date", "today", "prev", "next_work", "ov_count")},
-                          "ops": {k: ops.get(k) for k in ("schema", "enabled", "source_ok", "source_error", "actual", "self_report", "agents", "timeline")}},
+                          "ops": {k: ops.get(k) for k in ("schema", "enabled", "source_ok", "source_error", "actual", "self_report", "agents", "timeline", "redis_bus")}},
                          ensure_ascii=False)[:4000])
         return 0
 
@@ -529,10 +687,10 @@ def main() -> int:
         return 0
     t = (shift.get("today") or {}).get("badge") or "-"
     act = ops.get("actual") or {}
-    print("[homev2_brief] %s shift=%s today=%s ops: done=%s/%s doing=%s blocked=%s decision=%s" % (
+    print("[homev2_brief] %s shift=%s today=%s ops: done=%s/%s doing=%s blocked=%s decision=%s | %s" % (
         _iso(now), "ok" if shift.get("source_ok") else "FAIL", t,
         act.get("done_today_verified"), act.get("done_today"), act.get("in_progress"),
-        act.get("blocked"), act.get("decision")))
+        act.get("blocked"), act.get("decision"), (ops.get("core_actions") or {}).get("line") or "핵심 3행동 확인 없음"))
     return 0
 
 

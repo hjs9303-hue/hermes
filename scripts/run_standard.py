@@ -652,7 +652,17 @@ def _conveyor_run_verify(cmd, timeout=60):
             _argv = ["/bin/sh", "-c", cmd]
         p = subprocess.run(_argv, cwd=str(HOME / ".hermes" / "scripts"),
                            capture_output=True, text=True, timeout=timeout)
-        return p.returncode, (p.stdout or "")[-400:], (p.stderr or "")[-400:]
+        _out = p.stdout or ""
+        if p.returncode == 0:
+            # 261229 C3 #62/#489 흡수: grep 마커 부분일치(PASS 10 ⊂ PASS 100) 거짓 통과 차단 · 롤백 VERIFY_RC_REVIEW_V1=0
+            try:
+                from queue_board_verify import verify_marker_false_pass as _vmfp
+                _bad, _why = _vmfp(cmd, _out)
+                if _bad:
+                    return 2, _out[-400:], ("verify_cmd 마커 경계 위반(%s) — 거짓 통과 차단" % _why)
+            except Exception:
+                pass
+        return p.returncode, _out[-400:], (p.stderr or "")[-400:]
     except subprocess.TimeoutExpired:
         return 124, "", "timeout"
     except Exception as exc:  # noqa: BLE001

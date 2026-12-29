@@ -90,7 +90,9 @@ APPS = {
         "staging_file": STAGING_DIR / "music.html",
         "dist_file": DASH_DIR / "music_src" / "dist" / "music.html",
         "live_file": DASH_DIR / "music.html",
-        "staging_url": "http://127.0.0.1:8082/music-app/test",
+        # 261229 pickle_3_2: 261228 S2가 /music-app/test를 404로 닫음 → 게이트가 staging 파일을 로컬 프록시로 직접 서빙(staging_local_port).
+        #   롤백(1초): MUSIC_GATE_STAGING_LOCAL_V1=0 이면 예전 URL 그대로.
+        "staging_url": (None if os.environ.get("MUSIC_GATE_STAGING_LOCAL_V1", "1") != "0" else "http://127.0.0.1:8082/music-app/test"),
         "live_url": "http://127.0.0.1:8082/music-app",
         "boundary_app": "music",
     },
@@ -144,6 +146,19 @@ for _name, _label, _route in [
     })
 GATE_APPS_11 = ["index", "collab", "music", "shift", "study", "aptech",
                 "invest", "deck", "life", "news", "work"]
+
+# 261228-424 STUDY_GATE_V2_TARGET_V1: 공부앱 게이트 대상을 /study-v2/ 로 정비 (롤백: STUDY_GATE_V2_TARGET_V1=0)
+_STUDY_GATE_V2_TARGET_ON = os.environ.get("STUDY_GATE_V2_TARGET_V1", "1").strip().lower() not in ("0", "false", "no", "off")
+if _STUDY_GATE_V2_TARGET_ON:
+    _sv2_index = DASH_DIR / "study-v2" / "index.html"
+    if _sv2_index.is_file():
+        APPS["study"].update({
+            "src_dir": DASH_DIR / "study-v2",
+            "staging_file": _sv2_index,
+            "live_file": _sv2_index,
+            "staging_url": "http://127.0.0.1:8082/study-v2/",
+            "live_url": "http://127.0.0.1:8082/study-v2/",
+        })
 
 
 def app_src_mtime(app: str) -> float:
@@ -648,7 +663,8 @@ def check_one_app(app: str, target_mode: str, custom_url: str | None, custom_fil
             _prev = None
             if _live and Path(_live).is_file() and Path(_live).resolve() != lint_file.resolve():
                 _prev = Path(_live).read_bytes()
-            asset_gate = _pg_asset.asset_integrity_check_bytes(lint_file.read_bytes(), lint_file.name, prev_bytes=_prev)
+            _ag_name = ("study.html" if (app == "study" and _STUDY_GATE_V2_TARGET_ON and lint_file.name == "index.html") else lint_file.name)
+            asset_gate = _pg_asset.asset_integrity_check_bytes(lint_file.read_bytes(), _ag_name, prev_bytes=_prev)
             _asset_ok = bool(asset_gate.get("ok", True))
         except Exception as _aex:
             asset_gate = {"ok": True, "failures": [], "error": type(_aex).__name__}

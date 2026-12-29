@@ -97,6 +97,48 @@ def _boss_card_on() -> bool:
     return os.environ.get("BOSS_CARD_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
+# ---------- 261229-P2B VALID_DONE_CANON_V1: 유효완료 4칸 정본(factory_five_lights 한 곳) ----------
+# 상황판·신호등이 함께 읽는 유일한 집계 함수 = factory_five_lights.canonical_done_4buckets.
+# 롤백: VALID_DONE_CANON_V1=0 → 예전 표시 그대로(3줄 카드·성적표·Day-N·별도 줄 없음).
+_VDC_CACHE = {}
+
+
+def _valid_done_canon(now_ts=None):
+    if os.environ.get("VALID_DONE_CANON_V1", "1").strip() == "0":
+        return None
+    try:
+        _ts = time.time() if now_ts is None else float(now_ts)
+        _key = int(_ts // 60)
+        if _key in _VDC_CACHE:
+            return _VDC_CACHE[_key]
+        _here = os.path.dirname(os.path.abspath(__file__))
+        if _here not in sys.path:
+            sys.path.insert(0, _here)
+        import factory_five_lights as _ffl
+        cb = _ffl.canonical_done_4buckets(_ts)
+        if isinstance(cb, dict) and cb.get("ok"):
+            _VDC_CACHE.clear()
+            _VDC_CACHE[_key] = cb
+            return cb
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _vd_fix_card_line(line, total, delta):
+    """3줄 카드 1줄의 '지난 하루 완료 N건'·'완료 N건 늘었어요'를 정본 숫자로 맞춘다."""
+    s = re.sub(r"지난 하루 완료 \d+건", "지난 하루 완료 %d건" % total, line, count=1)
+    s = re.sub(r"경고 (\d+)건", r"운영 경고 \1건", s, count=1)   # 상단=운영 경고(scorecard ops_state) 로 이름 구분
+    if isinstance(delta, int):
+        if delta > 0:
+            s = re.sub(r"완료 \d+건 늘었어요", "완료 %d건 늘었어요" % delta, s, count=1)
+        elif delta < 0:
+            s = re.sub(r"완료 \d+건 늘었어요", "완료 %d건 줄었어요" % (-delta), s, count=1)
+        else:
+            s = re.sub(r"완료 \d+건 늘었어요", "완료 어제와 같아요", s, count=1)
+    return s
+
+
 def _bc3_int(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
@@ -146,6 +188,226 @@ def build_boss_card_3line(out: dict) -> dict:
         return {"ok": False, "error": reason or "boss_card_failed", "lines": [], "text": ""}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:120], "lines": [], "text": ""}
+
+
+# ---------- 261229 canon355_s4 USER_SLO3_V1: 사용자 행동 SLO 3칸 + boss_card 정본 4칸 정렬 ----------
+# R-04: 공부 저장·음악 재생·투자 시세 최신성 — 이미 저장된 파일/DB만 읽는다(쓰기 0, 새 데몬·DB·타이머 0).
+#       성공/실패 카운터가 없으면 0 대신 문자열 "UNKNOWN".  R-03: boss_card 1순위 지표를 정본 4칸으로 고정.
+# 롤백: USER_SLO3_V1=0 → 이 블록(user_slo_3·boss_card 4칸 정렬)을 모두 건너뛴다(옛 출력 그대로).
+_SLO3_DASH = HOME / ".hermes" / "services" / "runtime" / "dashboard"
+_SLO3_STUDY_DB = _SLO3_DASH / "data" / "study_review.db"
+_SLO3_HEALTH = STATE / "app_health.jsonl"
+_SLO3_MUSIC = pathlib.Path("/mnt/nas_10tb/hermes/99_시스템_운영_백업/musewave")
+_SLO3_INV = (("invest_state.json", "updated"), ("invest_market.json", "updated"),
+             ("data/watchlist_snapshot.json", "generated_at"), ("data/invest_precalc_snapshot.json", "generated_at"))
+_SLO3_KST = datetime.timezone(datetime.timedelta(hours=9))
+_SLO3_UNK = "UNKNOWN"
+
+
+def _user_slo3_on() -> bool:
+    return os.environ.get("USER_SLO3_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _slo3_ts(ts):
+    """ISO 시각 → (KST ISO, epoch). 못 읽으면 (None, None). naive 는 KST."""
+    try:
+        dt = datetime.datetime.fromisoformat(str(ts or "").strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_SLO3_KST)
+        return dt.astimezone(_SLO3_KST).replace(microsecond=0).isoformat(), dt.timestamp()
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _slo3_health():
+    """state/app_health.jsonl 24h: 앱별 HTTP 성공/실패·마지막 시각."""
+    out = {}
+    try:
+        cut = time.time() - 86400
+        for line in _SLO3_HEALTH.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            iso, ep = _slo3_ts(rec.get("ts"))
+            if ep is None or ep < cut:
+                continue
+            for name, r in (rec.get("results") or {}).items():
+                if not isinstance(r, dict):
+                    continue
+                a = out.setdefault(name, {"success": 0, "failure": 0, "latest_at": _SLO3_UNK, "_ep": None})
+                a["success" if r.get("code") == 200 else "failure"] += 1
+                if a["_ep"] is None or ep > a["_ep"]:
+                    a["_ep"], a["latest_at"] = ep, iso
+        for a in out.values():
+            a.pop("_ep", None)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _slo3_study(health):
+    e = {"label": "공부 저장", "status": _SLO3_UNK, "success": _SLO3_UNK, "failure": _SLO3_UNK,
+         "latest_at": _SLO3_UNK, "latest_age_s": _SLO3_UNK, "source": str(_SLO3_STUDY_DB)}
+    d, best = {}, [None, None]
+    try:
+        import sqlite3
+        if _SLO3_STUDY_DB.is_file():
+            con = sqlite3.connect("file:%s?mode=ro" % _SLO3_STUDY_DB, uri=True, timeout=2)
+            try:
+                for t, c in (("wrong", "updated_at"), ("wrong", "last_ts"), ("fsrs_cards", "updated_at"), ("study_events", "ts")):
+                    try:
+                        row = con.execute("SELECT max(%s) FROM %s" % (c, t)).fetchone()
+                    except Exception:  # noqa: BLE001
+                        continue
+                    iso, ep = _slo3_ts(row[0] if row else None)
+                    if iso:
+                        d["%s.%s" % (t, c)] = iso
+                        if best[0] is None or ep > best[0]:
+                            best = [ep, iso]
+                for t in ("wrong", "fsrs_cards", "study_events"):
+                    try:
+                        n = con.execute("SELECT count(*) FROM %s" % t).fetchone()[0]
+                        if isinstance(n, int) and n > 0:
+                            d[t + "_rows"] = n
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                con.close()
+    except Exception as ex:  # noqa: BLE001
+        d["db_error"] = str(ex)[:80]
+    if best[1]:
+        e["latest_at"], e["latest_age_s"] = best[1], max(0, int(time.time() - best[0]))
+    e["db_max"] = d or _SLO3_UNK
+    e["http_health_24h"] = health.get("공부", {"success": _SLO3_UNK, "failure": _SLO3_UNK, "latest_at": _SLO3_UNK})
+    e["note"] = "저장 성공/실패 전용 카운터 없음 → 성공/실패 UNKNOWN. study_review.db 마지막 쓰기 시각과 app_health HTTP만 저장돼 있음."
+    return e
+
+
+def _slo3_music(health):
+    e = {"label": "음악 재생", "status": _SLO3_UNK, "success": _SLO3_UNK, "failure": _SLO3_UNK,
+         "latest_at": _SLO3_UNK, "latest_age_s": _SLO3_UNK, "source": str(_SLO3_MUSIC)}
+    d, best, bf = {}, [None, None], None
+    try:
+        files = []
+        if _SLO3_MUSIC.is_dir():
+            if (_SLO3_MUSIC / "music_play_history.json").is_file():
+                files.append(_SLO3_MUSIC / "music_play_history.json")
+            hd = _SLO3_MUSIC / "history_by_uid"
+            if hd.is_dir():
+                files.extend(sorted(hd.glob("*.json")))
+        for f in files:
+            try:
+                obj = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            iso, ep = _slo3_ts(obj.get("updated_at") if isinstance(obj, dict) else None)
+            if iso and (best[0] is None or ep > best[0]):
+                best, bf = [ep, iso], f.name
+        if files:
+            d["history_files"] = len(files)
+        if bf:
+            d["latest_file"] = bf
+    except Exception as ex:  # noqa: BLE001
+        d["music_hist_error"] = str(ex)[:80]
+    if best[1]:
+        e["latest_at"], e["latest_age_s"] = best[1], max(0, int(time.time() - best[0]))
+    e["db_max"] = d or _SLO3_UNK
+    e["http_health_24h"] = health.get("음악", {"success": _SLO3_UNK, "failure": _SLO3_UNK, "latest_at": _SLO3_UNK})
+    e["note"] = "재생 성공/실패 전용 카운터 없음 → 성공/실패 UNKNOWN. 재생기록(NAS) 마지막 updated_at과 app_health HTTP만 저장돼 있음."
+    return e
+
+
+def _slo3_invest():
+    e = {"label": "투자 시세 최신성", "status": _SLO3_UNK, "success": _SLO3_UNK, "failure": _SLO3_UNK,
+         "latest_at": _SLO3_UNK, "latest_age_s": _SLO3_UNK}
+    d, best = {}, [None, None]
+    for rel, fld in _SLO3_INV:
+        try:
+            obj = json.loads((_SLO3_DASH / rel).read_text(encoding="utf-8"))
+            iso, ep = _slo3_ts(obj.get(fld) if isinstance(obj, dict) else None)
+            if iso:
+                d["%s.%s" % (rel, fld)] = iso
+                if best[0] is None or ep > best[0]:
+                    best = [ep, iso]
+            if rel.endswith("watchlist_snapshot.json") and isinstance(obj, dict):
+                if obj.get("data_as_of"):
+                    d["watchlist.data_as_of"] = str(obj["data_as_of"])
+                if isinstance(obj.get("ttl_minutes"), int):
+                    d["watchlist.ttl_minutes"] = obj["ttl_minutes"]
+        except Exception:  # noqa: BLE001
+            continue
+    if best[1]:
+        e["latest_at"], e["latest_age_s"] = best[1], max(0, int(time.time() - best[0]))
+        ttl = d.get("watchlist.ttl_minutes")
+        if isinstance(ttl, int) and ttl > 0:
+            e["within_ttl"] = bool(e["latest_age_s"] <= ttl * 60)
+    e["sources"] = d or _SLO3_UNK
+    e["note"] = "시세 성공/실패 카운터 없음 → 성공/실패 UNKNOWN. 마지막 갱신 시각(invest_state·invest_market·watchlist)만 저장돼 있음."
+    return e
+
+
+def build_user_slo_3(out=None):
+    """R-04 사용자 행동 SLO 3칸(읽기 전용). 없으면 0 대신 UNKNOWN."""
+    h = _slo3_health()
+    return {"schema": "user_slo_3_v1", "flag": "USER_SLO3_V1", "read_only": True, "ok": True,
+            "generated_at": _now_iso(), "missing_policy": "카운터·시각이 없으면 0 대신 UNKNOWN",
+            "apps": {"study_save": _slo3_study(h), "music_play": _slo3_music(h), "invest_quote_fresh": _slo3_invest()}}
+
+
+def _build_canon4(out):
+    """R-03 정본 4칸(유효완료·하루 뒤 재검사 실패·고스트 반납률·토큰 미확인 비율) + boss_card 1줄 정렬."""
+    out = out if isinstance(out, dict) else {}
+    vdc = out.get("valid_done_canon") if isinstance(out.get("valid_done_canon"), dict) else {}
+    rck = vdc.get("recheck") if isinstance(vdc.get("recheck"), dict) else {}
+    iu = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else _SLO3_UNK  # noqa: E731
+    valid, total, rf = iu(vdc.get("valid_done")), iu(vdc.get("total_24h")), iu(rck.get("실패"))
+    vp = round(valid / total * 100.0, 1) if (isinstance(valid, int) and isinstance(total, int) and total > 0) else _SLO3_UNK
+    bus = out.get("recent_team_bus_15") if isinstance(out.get("recent_team_bus_15"), list) else []
+    gn = sum(1 for b in bus if isinstance(b, dict) and b.get("from") == "ghost_claim_guard" and "반납" in str(b.get("msg") or ""))
+    gt = len(bus)
+    gp = round(gn / gt * 100.0, 1) if gt > 0 else _SLO3_UNK
+    st = out.get("stats_layer") if isinstance(out.get("stats_layer"), dict) else {}
+    tok, tn = (st.get("token_status") if isinstance(st.get("token_status"), dict) else {}), iu(st.get("n"))
+    tu = iu(tok.get("UNKNOWN"))
+    tp = round(tu / tn * 100.0, 1) if (isinstance(tu, int) and isinstance(tn, int) and tn > 0) else _SLO3_UNK
+    fv = lambda v: "미확인" if v == _SLO3_UNK else str(v)  # noqa: E731
+    fp = lambda p: "미확인" if not isinstance(p, (int, float)) or isinstance(p, bool) else "%s%%" % p  # noqa: E731
+    tok_txt = "%s/%s(%s)" % (fv(tu), fv(tn), fp(tp)) if tp != _SLO3_UNK else "미확인"
+    gtxt = ("%s/%s" % (fv(gn), fv(gt))) if gt > 0 else "미확인/미확인"
+    line = ("유효완료 %s/%s(%s) · 하루 뒤 재검사 실패 %s · 고스트 반납률 %s(%s) · 토큰 미확인 %s"
+            % (fv(valid), fv(total), fp(vp), fv(rf), gtxt, fp(gp), tok_txt))
+    cells = {"valid_done": {"value": valid, "total": total, "pct": vp,
+                            "install": iu((vdc.get("buckets") or {}).get("설치 완료")),
+                            "reuse": iu((vdc.get("buckets") or {}).get("재사용"))},
+             "recheck_fail": {"value": rf},
+             "ghost_return_rate": {"count": gn if gt else _SLO3_UNK, "total": gt or _SLO3_UNK, "pct": gp,
+                                   "rule": "recent_team_bus_15 중 ghost_claim_guard 반납 메시지 비율"},
+             "token_unknown": {"count": tu, "total": tn, "pct": tp}}
+    c4 = {"schema": "boss_card_canon4_v1", "ok": True, "cells": cells, "line": line,
+          "aligned": False, "card_line": None,
+          "checked": {"valid_done_matches_canon": valid == iu(vdc.get("valid_done")),
+                      "recheck_fail_matches_canon": rf == iu(rck.get("실패")),
+                      "token_unknown_matches_stats": tu == iu(tok.get("UNKNOWN"))}}
+    c4["ok"] = all(c4["checked"].values())
+    bc = out.get("boss_card_3line") if isinstance(out.get("boss_card_3line"), dict) else None
+    if bc and bc.get("ok") and isinstance(bc.get("lines"), list) and len(bc["lines"]) == 3:
+        old = str(bc["lines"][0])
+        tail = old.split(" — ", 1)[1] if " — " in old else ""
+        tail = re.sub(r"(?:^| · )지난 하루 완료 \d+건", "", tail).strip(" ·")
+        nl = "① 좋아진 숫자: " + line + (" — " + tail if tail else "")
+        bc["lines"][0] = nl
+        if isinstance(bc.get("text"), str) and bc["text"]:
+            tl = bc["text"].splitlines()
+            if tl:
+                tl[0] = nl
+                bc["text"] = "\n".join(tl)
+        c4["card_line"] = nl
+        c4["aligned"] = all(k in nl for k in ("유효완료", "하루 뒤 재검사 실패", "고스트 반납률", "토큰 미확인"))
+    if bc is not None:
+        bc["canon4"] = c4
+    out["boss_card_canon4"] = c4
+    return c4
 
 
 # ---------- 261228 NAS_RESCAN_V1: NAS 구조 재스캔·깨진 참조 → 5분 스냅샷에 얇게 연결 ----------
@@ -337,8 +599,26 @@ def _dayn_ghost_guard_now():
     return None, None, None
 
 
+def _dayn_base0_on() -> bool:
+    """261229 DAY_N_BASE0_LABEL_V1 (기본 1 · =0 1초 롤백): Day-0 기준일 당일을 Day-0 으로 센다.
+
+    7일 성적표 window.day_n 은 7일 창(12-28~01-03)을 1..7 로 세므로 기준선 day0_date(12-28) 당일이
+    Day-1 이 되어 라벨이 한 칸 어긋났다(Day-0 이력 없음·12-29 가 Day-2). 기준일과의 날짜 차이(0부터)를 쓴다.
+    """
+    return str(os.environ.get("DAY_N_BASE0_LABEL_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
 def _dayn_day_n(baseline: dict, now_ts: float) -> int:
-    """7일 성적표 window.day_n 우선, 없으면 Day-0 날짜와의 차이 + 1."""
+    """Day-0 기준선 날짜(day0_date)로부터 경과 일수 = Day-N (Day-0 = 기준일 당일, 12-28 → Day-0, 12-29 → Day-1).
+
+    DAY_N_BASE0_LABEL_V1=0 롤백 시 옛 동작(scorecard window.day_n 1..7 우선, fallback +1).
+    """
+    if _dayn_base0_on():
+        try:
+            d0 = datetime.date.fromisoformat(str(baseline.get("day0_date")))
+            return max(0, (datetime.datetime.fromtimestamp(now_ts).date() - d0).days)
+        except Exception:  # noqa: BLE001
+            return 0
     try:
         sc = json.loads(_DAYN_SCORECARD.read_text(encoding="utf-8"))
         dn = (sc.get("window") or {}).get("day_n")
@@ -438,6 +718,17 @@ def build_day_n_trend(out: dict | None = None, now: float | None = None, dry_run
             days = {str(k): v for k, v in old["days"].items() if isinstance(v, dict)}
     except Exception:  # noqa: BLE001
         days = {}
+    if _dayn_base0_on() and days:
+        # 261229 DAY_N_BASE0_LABEL_V1: 옛 라벨로 기록된 과거 이력(12-28=Day-1)도 기준일 차이(0부터)로 자가정정
+        try:
+            _d0n = datetime.date.fromisoformat(str(base.get("day0_date")))
+            for _k, _v in days.items():
+                try:
+                    _v["day_n"] = max(0, (datetime.date.fromisoformat(str(_k)[:10]) - _d0n).days)
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
     day_row = {"date": date_key, "day_n": day_n, "cpu_psi_avg300": psi300, "done_24h": done_cur,
                "ghost": ghost_cur, "warnings": len(warnings)}
     if ghost_real_on:
@@ -925,6 +1216,13 @@ def build_throughput_delta(now: float | None = None, psi_data: dict | None = Non
             return None
 
     d24, dprev = done.get("done_24h"), done.get("done_prev_24h")
+    # 261229-P2B VALID_DONE_CANON_V1: 24h·직전24h 완료 수를 정본 4칸 함수에서 읽는다(=0 이면 예전 그대로)
+    canon_cur = _valid_done_canon(now_ts)
+    canon_prev = _valid_done_canon(now_ts - _ESC_WINDOW) if canon_cur else None
+    if canon_cur:
+        d24 = canon_cur.get("total_24h")
+        if canon_prev:
+            dprev = canon_prev.get("total_24h")
     per_h = round(d24 / 24.0, 2) if isinstance(d24, int) else None
     per_h_prev = round(dprev / 24.0, 2) if isinstance(dprev, int) else None
     done_pct = _pct(d24, dprev)
@@ -964,6 +1262,7 @@ def build_throughput_delta(now: float | None = None, psi_data: dict | None = Non
         "window_hours": 24,
         "done_24h": d24,
         "done_prev_24h": dprev,
+        "done_buckets": (canon_cur.get("buckets") if canon_cur else None),
         "done_delta_pct": done_pct,
         "per_hour_24h": per_h,
         "per_hour_prev_24h": per_h_prev,
@@ -983,8 +1282,10 @@ def build_throughput_delta(now: float | None = None, psi_data: dict | None = Non
         "brief_load1": _esc_brief_load1(),
         "verdict": verdict,
         "summary": " · ".join(parts),
-        "method": "완료=queue.db events(kind=transition, detail '완료%') 고유 ticket_id · "
-                  "load1 평균=before_after_history.json 표본(recent→hours→days) · PSI=현재값만(이력 없음) · 읽기 전용 · LLM 0",
+        "method": (("완료=정본 4칸(factory_five_lights.canonical_done_4buckets · 완료 폴더 머리말 completed_at 24h, mtime 미사용) · "
+                    if canon_cur else
+                    "완료=queue.db events(kind=transition, detail '완료%') 고유 ticket_id · ") +
+                   "load1 평균=before_after_history.json 표본(recent→hours→days) · PSI=현재값만(이력 없음) · 읽기 전용 · LLM 0"),
     }
     if done.get("error"):
         out["db_error"] = done["error"]
@@ -1453,6 +1754,175 @@ def build_recent_team_bus(limit: int = 15) -> list[dict]:
     ]
 
 
+def _canonical_queue_counts():
+    """[261229 STRUCT5YR-1] DIAG_QCOUNT_CANON_V1(기본 1 · =0 롤백): 큐 4칸 정본 = queue_ssot_view.canonical_queue_view().counts.
+    상황판 queue_counts 가 read_counts 와 같은 숫자(사본 1장·아카이브 제외 규칙)를 쓰게 한다. 실패·결측이면 None(옛 경로)."""
+    if os.environ.get("DIAG_QCOUNT_CANON_V1", "1").strip() == "0":
+        return None
+    try:
+        _zr = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zr_modules")
+        if _zr not in sys.path:
+            sys.path.insert(0, _zr)
+        import queue_ssot_view as _qsv
+        _cv = _qsv.canonical_queue_view(with_valid_done=False)   # counts 만(유효완료는 _valid_done_canon 따로 1회)
+        if not isinstance(_cv, dict) or _cv.get("error") or _cv.get("missing"):
+            return None   # 결측·오류 결과는 정본으로 쓰지 않는다 → 옛 diag/로컬 폴백
+        _c = (_cv or {}).get("counts") if isinstance(_cv, dict) else None
+        if not isinstance(_c, dict):
+            return None
+        out = {}
+        for _k in ("대기", "진행중", "보류", "완료"):
+            _v = _c.get(_k)
+            if not isinstance(_v, int) or isinstance(_v, bool):
+                return None
+            out[_k] = _v
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _local_queue_counts(qbase: pathlib.Path | None = None) -> dict:
+    """[261229 슬롯2] 큐 폴더 로컬 직접 집계(diag_readonly_ttl.queue_counts 와 같은 규칙: *.md, ".bak" 제외, 하위폴더 포함).
+    [261229 STRUCT5YR-1] DIAG_QCOUNT_CANON_V1=1 이면 정본 canonical_queue_view counts 를 먼저 돌려준다(=0 롤백).
+    /diag/readonly TTL 만료(403)로 queue_counts 를 못 받아도 같은 호스트의 큐 폴더를 읽어 채운다(읽기 전용·LLM 0)."""
+    if qbase is None:
+        _cc = _canonical_queue_counts()
+        if _cc is not None:
+            return _cc
+    qb = qbase or QBASE
+    data: dict = {}
+    for folder in ("대기", "진행중", "보류", "완료"):
+        d = qb / folder
+        n = 0
+        if d.is_dir():
+            for _root, _dirs, _files in os.walk(d):
+                n += sum(1 for _f in _files if _f.endswith(".md") and ".bak" not in _f)
+        data[folder] = n
+    return data
+
+
+def build_wait_ready_split(qbase: pathlib.Path | None = None) -> dict:
+    """[261229 슬롯2] 대기/ 를 '실행 대기(ready:true)'와 '승인·조건 대기(ready:false)'로 분리 집계한다.
+    [261229 STRUCT5YR-1] WAIT_SPLIT_CANON_V1(기본 1 · =0 롤백): 정본 대기(맨위 *.md = queue_ssot_view.list_files)만
+    총계·분할에 넣고, 하위 _아카이브는 '제외' 표기(archived_count · archived_excluded)로만 남긴다.
+    → queue_counts['대기'] 정본값과 분할 합(runnable + blocked)이 정확히 같다.
+    롤백: WAIT_READY_SPLIT_V1=0 → 이 필드를 만들지 않는다(옛 스냅샷 구조 그대로)."""
+    qb = qbase or QBASE
+    wait_dir = qb / "대기"
+    runnable: list = []
+    blocked: list = []
+    archived: list = []
+    paths = None
+    if os.environ.get("WAIT_SPLIT_CANON_V1", "1").strip() != "0":
+        try:
+            _zr = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zr_modules")
+            if _zr not in sys.path:
+                sys.path.insert(0, _zr)
+            import queue_ssot_view as _qsv
+            paths = [pathlib.Path(x) for x in _qsv.list_files("대기", qb)]
+        except Exception:  # noqa: BLE001
+            paths = None
+    if paths is not None:                      # 정본: 맨위 대기만 센다 · 하위 _아카이브는 제외로만 기록
+        for p in sorted(paths):
+            fm = _ops_fm(_ops_read_head(p, 4000))
+            rv = str(fm.get("ready", "")).strip().strip('"').strip("'").lower()
+            row = {"id": fm.get("id") or p.stem, "name": p.name, "ready": rv,
+                   "archived": False, "blocked_reason": str(fm.get("blocked_reason", ""))[:120]}
+            if rv == "false":
+                blocked.append(row)
+            else:
+                runnable.append(row)
+        if wait_dir.is_dir():
+            for _root, _dirs, _files in os.walk(wait_dir):
+                _rp = pathlib.Path(_root)
+                if _rp == wait_dir:
+                    continue
+                for _f in _files:
+                    if not (_f.endswith(".md") and ".bak" not in _f):
+                        continue
+                    _p = _rp / _f
+                    _rel = _p.relative_to(wait_dir)
+                    if not any(part.startswith("_") for part in _rel.parts[:-1]):
+                        continue               # 정본 대기 = 맨위만 (하위 비아카이브 폴더도 제외)
+                    _fm2 = _ops_fm(_ops_read_head(_p, 4000))
+                    archived.append({"id": _fm2.get("id") or _p.stem, "name": str(_rel),
+                                     "ready": str(_fm2.get("ready", "")).strip().strip('"').strip("'").lower(),
+                                     "archived": True,
+                                     "blocked_reason": str(_fm2.get("blocked_reason", ""))[:120]})
+        return {"ok": True, "source": "queue_dir_대기", "total": len(runnable) + len(blocked),
+                "ready_true_count": len(runnable), "ready_false_count": len(blocked),
+                "approval_or_condition_wait_count": len(blocked), "runnable_count": len(runnable),
+                "archived_count": len(archived), "archived_excluded": True,
+                "runnable": runnable, "blocked": blocked, "archived": archived}
+    # 옛 경로(WAIT_SPLIT_CANON_V1=0 롤백 또는 실패 폴백): 대기 전체 walk(아카이브 포함)
+    paths = []
+    if wait_dir.is_dir():
+        for _root, _dirs, _files in os.walk(wait_dir):
+            paths.extend(pathlib.Path(_root) / _f for _f in _files
+                         if _f.endswith(".md") and ".bak" not in _f)
+    for p in sorted(paths):
+        rel = p.relative_to(wait_dir)
+        is_arch = any(part.startswith("_") for part in rel.parts[:-1])
+        fm = _ops_fm(_ops_read_head(p, 4000))
+        rv = str(fm.get("ready", "")).strip().strip('"').strip("'").lower()
+        row = {"id": fm.get("id") or p.stem, "name": str(rel) if is_arch else p.name, "ready": rv,
+               "archived": is_arch, "blocked_reason": str(fm.get("blocked_reason", ""))[:120]}
+        if rv == "false":
+            blocked.append(row)
+        elif is_arch:
+            archived.append(row)
+        else:
+            runnable.append(row)
+    return {"ok": True, "source": "queue_dir_대기", "total": len(runnable) + len(blocked) + len(archived),
+            "ready_true_count": len(runnable) + len(archived), "ready_false_count": len(blocked),
+            "approval_or_condition_wait_count": len(blocked), "runnable_count": len(runnable),
+            "archived_count": len(archived), "runnable": runnable, "blocked": blocked, "archived": archived}
+
+
+def _acquire_queue_counts(tok: str, current: dict | None = None) -> dict:
+    """[261229 슬롯2] /diag/readonly queue_counts 우선 → 실패·결손 시 같은 호스트 큐 폴더를 직접 센다.
+    [261229 STRUCT5YR-1] DIAG_QCOUNT_CANON_V1(기본 1 · =0 롤백): 맨 먼저 단일 정본 canonical_queue_view counts 를 쓰고,
+    실패할 때만 기존 diag → 로컬 폴백으로 내려간다.
+    QUEUE_COUNTS_LOCAL_FALLBACK_V1=0 → 로컬 폴백 없이 diag 결과 그대로(옛 동작 롤백)."""
+    _cc = _canonical_queue_counts()
+    if _cc is not None:
+        return {"ok": True, "action": "queue_counts", "source": "canonical", "data": _cc}
+    cur = current if isinstance(current, dict) else _diag(tok, "queue_counts")
+    if os.environ.get("QUEUE_COUNTS_LOCAL_FALLBACK_V1", "1").strip() != "0":
+        cd = cur.get("data") if isinstance(cur.get("data"), dict) else {}
+        need = (cur.get("ok") is not True) or any(
+            (not isinstance(cd.get(_k), int) or isinstance(cd.get(_k), bool))
+            for _k in ("대기", "진행중", "보류", "완료"))
+        if need:
+            try:
+                loc = _local_queue_counts()
+                return {"ok": True, "action": "queue_counts", "source": "local_fallback",
+                        "diag_error": str(cur.get("error") or "")[:120], "data": loc}
+            except Exception as e:  # noqa: BLE001
+                return dict(cur, local_fallback_error=str(e)[:80])
+    return cur
+
+
+def _refresh_volatile_counts(out: dict, tok: str) -> None:
+    """[261229 슬롯2] CONSISTENCY_RETIME_V1(기본 1, 롤백 =0): 쓰기 직전 queue_counts·in_progress·
+    wait_ready_split 를 한 번 더 맞춰, 스냅샷 계산 중 다른 일꾼의 선점·완료로 생기는
+    '대기:snap!=folder' 레이스 불일치를 막는다."""
+    if os.environ.get("CONSISTENCY_RETIME_V1", "1").strip() == "0":
+        return
+    try:
+        _qc_cur = out.get("queue_counts") if isinstance(out.get("queue_counts"), dict) else {}
+        if _qc_cur.get("source") == "local_fallback":
+            out["queue_counts"] = _acquire_queue_counts(tok, {"ok": False, "error": "refresh"})
+        else:
+            out["queue_counts"] = _acquire_queue_counts(tok, _diag(tok, "queue_counts"))
+        out["in_progress"] = build_in_progress()
+        out["in_progress_count"] = len(out["in_progress"])
+        if os.environ.get("WAIT_READY_SPLIT_V1", "1").strip() != "0":
+            out["wait_ready_split"] = build_wait_ready_split()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def build_board(out: dict) -> list[str]:
     qc = out.get("queue_counts", {}).get("data", {})
     pm = out.get("psi_mem", {}).get("data", {})
@@ -1480,10 +1950,38 @@ def build_board(out: dict) -> list[str]:
     bc = out.get("boss_card_3line")
     if isinstance(bc, dict) and bc.get("ok") and isinstance(bc.get("lines"), list) and len(bc["lines"]) == 3:
         lines.extend(["## 퇴근길 3줄 결재 카드"] + [f"- {ln}" for ln in bc["lines"]] + [""])
+    _wrs = out.get("wait_ready_split")
+    _wrs_txt = ""
+    if isinstance(_wrs, dict) and isinstance(_wrs.get("runnable_count"), int):
+        if _wrs.get("archived_excluded"):     # 정본: 아카이브는 총계 밖(제외) — 괄호 합 = 대기 정본값
+            _wrs_txt = f" (실행 {_wrs.get('runnable_count')} · 승인/조건 {_wrs.get('ready_false_count')}"
+            if isinstance(_wrs.get("archived_count"), int) and _wrs["archived_count"] > 0:
+                _wrs_txt += f" · 아카이브 {_wrs['archived_count']} 제외"
+            _wrs_txt += ")"
+        else:
+            _wrs_txt = f" (실행 {_wrs.get('runnable_count')} · 승인/조건 {_wrs.get('ready_false_count')} · 아카이브 {_wrs.get('archived_count')})"
     lines += [
         f"# 📋 N100 오늘의 공통 상황판 ({out.get('generated_at')})",
-        f"- **큐**: 대기 {_q_vals[0]} · 진행중 {_q_vals[1]} · 보류 {_q_vals[2]} · 완료 {_q_vals[3]}{_q_suffix}",
+        f"- **큐**: 대기 {_q_vals[0]}{_wrs_txt} · 진행중 {_q_vals[1]} · 보류 {_q_vals[2]} · 완료 {_q_vals[3]}{_q_suffix}",
         f"- **부하/메모리**: CPU some {_cpu_txt}% · 가용메모리 {_mem_txt}",
+    ]
+    _vdc = out.get("valid_done_canon")
+    _recheck_line = False
+    if isinstance(_vdc, dict) and isinstance(_vdc.get("buckets"), dict):
+        _vb = _vdc["buckets"]
+        lines.append(
+            "- **유효완료 4칸(24h 정본)**: 설치 완료 %d · 재사용 %d · 검토 보관 %d · 실패 %d → 유효완료 %d / 24h 완료 %d (완료시각 기준 · mtime 바뀐 옛 완료 %d건 제외)" % (
+                _vb.get("설치 완료", 0), _vb.get("재사용", 0), _vb.get("검토 보관", 0), _vb.get("실패", 0),
+                _vdc.get("valid_done", 0), _vdc.get("total_24h", 0), _vdc.get("skipped_stale_mtime", 0)))
+    # 261229 마스터44 슬롯1 #5: 하루 뒤 재검사(verify_l4) 실패 건 자동 표시 — 같은 정본 스캔(factory_five_lights)에서 센 값.
+    _rck = _vdc.get("recheck") if isinstance(_vdc, dict) else None
+    if isinstance(_rck, dict):
+        lines.append(
+            "- **하루 뒤 재검사**: 실패 %d · 미확인 %d · 재검사 불가 %d · 대기 %d · 통과 %d — 실패는 완료를 되돌리지 않고 후속 %s 로 연결 · 재점검: queue_board.py recheck (5분 회차 자동)"
+            % (_rck.get("실패", 0), _rck.get("미확인", 0), _rck.get("재검사 불가", 0),
+               _rck.get("대기", 0), _rck.get("통과", 0), _rck.get("실패_후속", "261226-P1-ERROR-TO-GATE-LOOP")))
+        _recheck_line = True
+    lines += [
         "- **진행중 담당**: " + (", ".join(f"{x.get('id','?')}({x.get('assignee') or x.get('owner') or '?'})" for x in ip[:8]) or "없음"),
         "- **최근 완료 5건**: " + ", ".join(x["file"][:35] for x in out.get("recent_done_5", [])[:5]),
         "- **막힌 티켓 5건**: " + (", ".join(x[:35] for x in out.get("recent_blocked_5", [])[:5]) or "없음"),
@@ -1496,7 +1994,11 @@ def build_board(out: dict) -> list[str]:
         lines.append(f"- **효과 성적표(24h)**: {td.get('summary')}")
     dn = out.get("day_n_trend")
     if isinstance(dn, dict) and dn.get("one_line"):
-        lines.append(f"- **Day-N 추세**: {dn.get('one_line')}")
+        _dnl = dn.get("one_line")
+        if isinstance(out.get("valid_done_canon"), dict):   # 261229-P2B: 하단=추세 경고(Day-N 임계) 로 이름 구분
+            _dnl = re.sub(r"경고 (\d+)건", r"추세 경고 \1건", _dnl, count=1)
+            _dnl = _dnl.replace("· 경고 없음", "· 추세 경고 없음")
+        lines.append(f"- **Day-N 추세**: {_dnl}")
     c7 = out.get("codex_free_7d")
     if isinstance(c7, dict) and c7.get("line"):
         lines.append(f"- **7일 자립 합격표**: {c7.get('line')}")
@@ -1506,6 +2008,8 @@ def build_board(out: dict) -> list[str]:
             f"- **NAS 구조**: 폴더 {ns.get('dir_count')} · 깨진 참조 {ns.get('concrete_broken_count')}건"
             f"(전체 {ns.get('broken_ref_count')} · 자리표시 {ns.get('placeholder_broken_count', 0)} · 시험·백업 {ns.get('nonlive_broken_count', 0)})"
         )
+    if isinstance(out.get("valid_done_canon"), dict):   # 261229-P2B: 유효완료 4칸 정본 줄 1줄 추가(21→22, NAS 줄 보존)
+        return lines[:23 if _recheck_line else 22]     # 261229 슬롯1 #5: 하루 뒤 재검사 줄 1줄(+1)
     return lines[:21]  # 261228 구조개선-25: Day-N 추세 1줄 추가(20→21, NAS 줄 보존)
 
 
@@ -1514,6 +2018,18 @@ def build_snapshot(dry_run: bool = False) -> dict:
     out: dict = {"generated_at": _now_iso()}
     for act in ("queue_counts", "psi_mem", "core_lock_status"):
         out[act] = _diag(tok, act)
+
+    # [261229 슬롯2] QUEUE_COUNTS_LOCAL_FALLBACK_V1(기본 1, 롤백 =0): /diag/readonly TTL 만료 등으로
+    #   queue_counts 가 ok!=True 이거나 대기·진행중·보류·완료 4필드가 int 가 아니면 같은 호스트 큐 폴더를
+    #   직접 센다(diag queue_counts 와 같은 규칙·읽기 전용). consistency 의 queue_counts_unavailable 오탐 제거.
+    out["queue_counts"] = _acquire_queue_counts(tok, out.get("queue_counts"))
+
+    # [261229 슬롯2] WAIT_READY_SPLIT_V1(기본 1, 롤백 =0): 대기/ 를 실행(ready:true)과 승인·조건 대기(ready:false)로 분리
+    if os.environ.get("WAIT_READY_SPLIT_V1", "1").strip() != "0":
+        try:
+            out["wait_ready_split"] = build_wait_ready_split()
+        except Exception as e:  # noqa: BLE001
+            out["wait_ready_split"] = {"ok": False, "error": str(e)[:120]}
 
     done_files = sorted((QBASE / "완료").rglob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)[:5]
     out["recent_done_5"] = [
@@ -1600,13 +2116,46 @@ def build_snapshot(dry_run: bool = False) -> dict:
     # 261228 BOSS_CARD_WIRE_V1: 퇴근길 3줄 결재 카드 — =0 이면 건너뛴다
     if _boss_card_on():
         out["boss_card_3line"] = build_boss_card_3line(out)
+    # 261229-P2B VALID_DONE_CANON_V1: 유효완료 4칸 정본 — 신호등과 같은 함수 1곳만 읽는다(=0 롤백)
+    _vdc = _valid_done_canon()
+    if _vdc:
+        out["valid_done_canon"] = _vdc
+        _bc = out.get("boss_card_3line")
+        _td = out.get("throughput_delta") if isinstance(out.get("throughput_delta"), dict) else {}
+        _tot = _vdc.get("total_24h", 0)
+        _prev_tot = _td.get("done_prev_24h") if _td.get("done_24h") == _tot else None
+        _delta = (_tot - _prev_tot) if isinstance(_prev_tot, int) else None
+        if isinstance(_bc, dict) and isinstance(_bc.get("lines"), list) and _bc["lines"]:
+            _bc["lines"][0] = _vd_fix_card_line(_bc["lines"][0], _tot, _delta)
+            if isinstance(_bc.get("text"), str) and _bc["text"]:
+                _bc["text"] = _vd_fix_card_line(_bc["text"], _tot, _delta)
     # 261228 NAS_RESCAN_V1: NAS 구조 재스캔·깨진 참조 — =0 이면 건너뛴다(옛 출력과 동일)
     if _nas_rescan_on():
         try:
             out["nas_structure"] = build_nas_structure(dry_run=dry_run)
         except Exception as e:  # noqa: BLE001
             out["nas_structure"] = {"ok": False, "error": str(e)[:120]}
+    # 261229 STATS_LAYER_V1: 최소 통계 레이어(stats_core 24h 4필드 집계) — 롤백 STATS_LAYER_V1=0.
+    if os.environ.get("STATS_LAYER_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
+        try:
+            import stats_core as _sl_sc
+            out["stats_layer"] = _sl_sc.build_stats_layer()
+        except Exception as e:  # noqa: BLE001
+            out["stats_layer"] = {"ok": False, "error": str(e)[:120]}
+    # 261229 canon355_s4 USER_SLO3_V1: 사용자 행동 SLO 3칸 + boss_card 정본 4칸 정렬(읽기 전용, USER_SLO3_V1=0 롤백)
+    if _user_slo3_on():
+        try:
+            out["user_slo_3"] = build_user_slo_3(out)
+        except Exception as e:  # noqa: BLE001
+            out["user_slo_3"] = {"schema": "user_slo_3_v1", "flag": "USER_SLO3_V1", "ok": False,
+                                 "error": str(e)[:120], "apps": {}}
+        try:
+            _build_canon4(out)
+        except Exception as e:  # noqa: BLE001
+            out["boss_card_canon4"] = {"schema": "boss_card_canon4_v1", "ok": False, "aligned": False,
+                                       "error": str(e)[:120]}
     if not dry_run:
+        _refresh_volatile_counts(out, tok)
         _write_out(OUT_BOARD, "\n".join(build_board(out)))
         _write_out(OUT_JSON, json.dumps(out, ensure_ascii=False, indent=2))
     # 261227-TOOLS-81-100-TOP6-WIRE #95: 대형 스냅샷(실측 21KB)의 슬림 사본을 jq 스트리밍 필터로 만든다.
@@ -1644,6 +2193,11 @@ def main() -> int:
     payload = {
         "generated_at": out.get("generated_at"),
         "in_progress_count": out.get("in_progress_count"),
+        "queue_counts_ok": (out.get("queue_counts") or {}).get("ok"),
+        "queue_counts_source": (out.get("queue_counts") or {}).get("source", "diag"),
+        "wait_ready_split": ({k: (out.get("wait_ready_split") or {}).get(k)
+                              for k in ("total", "ready_true_count", "ready_false_count", "runnable_count", "archived_count")}
+                             if isinstance(out.get("wait_ready_split"), dict) and out["wait_ready_split"].get("ok") else None),
         "recent_team_bus_15": len(out.get("recent_team_bus_15", [])),
         "bus_missing_from": sum(1 for b in out.get("recent_team_bus_15", []) if b.get("from") == MISSING_FROM),
         "recent_team_bus_err": out.get("recent_team_bus_err", ""),
@@ -1662,6 +2216,12 @@ def main() -> int:
         payload["boss_card_3line"] = out.get("boss_card_3line")
     if out.get("nas_structure") is not None:
         payload["nas_structure"] = out.get("nas_structure")
+    if out.get("valid_done_canon") is not None:
+        payload["valid_done_canon"] = out.get("valid_done_canon")
+    if out.get("user_slo_3") is not None:
+        payload["user_slo_3"] = out.get("user_slo_3")
+    if out.get("boss_card_canon4") is not None:
+        payload["boss_card_canon4"] = out.get("boss_card_canon4")
     print(json.dumps(payload, ensure_ascii=False))
     return 0
 

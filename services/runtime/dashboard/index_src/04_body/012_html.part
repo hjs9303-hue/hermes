@@ -135,7 +135,7 @@
                 </div>
             </div>
 
-            <!-- 헤르메스 투자비서 AI 우선 알림 (뉴스 파이프라인 내장) -->
+            <!-- 투자비서 AI 우선 알림 (뉴스 파이프라인 내장) -->
             <div class="card" style="background:#fff; border: 1px solid var(--accent); box-shadow:0 1px 2px rgba(0,0,0,.06); margin-bottom: 16px;">
                 <div class="card-header" style="border-bottom: 1px solid rgba(255, 255, 255, 0.1);">
                     <span class="card-title" style="color:#14532d; font-size: 1.05rem;">

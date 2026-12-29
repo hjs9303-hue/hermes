@@ -26,7 +26,8 @@ py js ts html css scss json md sh yml yaml service timer 모듈 파일 코드 �
 문서 공유 뉴스 요약 일별 카드 크론 라이브 반영 개선 정상화
 맞추기 고치기 만들기 넣기 바꾸기 올리기 보여주기 돌리기 잡기 닫기 없애기
 그리고 그래서 하지만 이것 저것 우리 지금 오늘 이번 다음 위한 대한 통해 관련
-하는 하기 있게 되게 후속 티켓 자동 감지 막기 없으면 어디서도'''.split())
+하는 하기 있게 되게 후속 티켓 자동 감지 막기 없으면 어디서도
+감리자동인계 자동인계 조용한실패 만료 넘김 top top5 patch txt'''.split())
 
 _DATE_RE = re.compile(r'^\d{6,8}(?:-\d+)?$')
 _NUMUNIT_RE = re.compile(r'^\d+[가-힣A-Za-z]*$')

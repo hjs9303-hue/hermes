@@ -1028,6 +1028,54 @@ def _struct10_gate_canary():
         return 'fail', 'struct_10_guards error: %s: %s' % (type(_ex).__name__, _ex)
 
 
+def _fivecore_gate_canary():
+    """261229 슬롯1·슬롯4: 5CORE 미흡수 2부품(zr_modules/fivecore_bottleneck_guards.py)을 게이트가 실제로 호출.
+
+    ① 합성 카나리아: backup.py::backup_receipt · intake_guard.py::preflight 반례 계약 검증(쓰기 0).
+    ② 실데이터 계약(261229 슬롯4): backup_orchestrator 가 실제 백업 세대에서 실측해 기록한
+       state/backup_receipt/backup_receipt.json 의 manifest/copies 로 backup_receipt 를 다시 판정.
+       PASS → pass / HOLD(3-2-1 미충족·영수증 없음) → warn / 평가 오류 → fail.
+    반환: (status, detail). 롤백(1초): FIVECORE_GUARDS_GATE_V1=0 → 이 레이어를 건너뛴다.
+    """
+    import contextlib
+    import io
+    try:
+        from zr_modules import fivecore_bottleneck_guards as _fc
+        _buf = io.StringIO()
+        with contextlib.redirect_stdout(_buf):
+            _rc = _fc.selftest()
+        _lines = [ln for ln in _buf.getvalue().splitlines() if ln.strip()]
+        _last = _lines[-1] if _lines else ''
+        if not (_rc == 0 and 'SELFTEST_OK fivecore_bottleneck_guards' in _last):
+            return 'fail', ('fivecore_bottleneck_guards selftest rc=%s %s' % (_rc, _last))[:300]
+        rp = STATE / 'backup_receipt' / 'backup_receipt.json'
+        if not rp.is_file():
+            return 'warn', (_last[:120] + ' | 실데이터 영수증 없음: backup_orchestrator.py --receipt-check 필요')[:400]
+        try:
+            rj = json.loads(rp.read_text(encoding='utf-8'))
+            if not isinstance(rj, dict):
+                return 'fail', 'backup_receipt 실데이터 형식 오류: not dict'
+            man, cps = rj.get('manifest'), rj.get('copies')
+            _now = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+            _rv = _fc.backup_receipt(man, cps, now=_now)
+            _st = _rv.get('status')
+            _gen = rj.get('generation') or (man or {}).get('generation')
+            _ptxt = ''
+            _pend = rj.get('pending_latest')
+            if isinstance(_pend, dict):
+                _pv = _pend.get('verdict') or {}
+                _ptxt = ' pending_latest=%s:%s' % (_pend.get('generation'), _pv.get('reason') or _pv.get('status'))
+            if _st == 'PASS':
+                return 'pass', ('SELFTEST_OK backup_receipt=PASS | 실데이터 generation=%s PASS copies=%s%s' % (
+                    _gen, _rv.get('verified_backup_copies'), _ptxt))[:400]
+            return 'warn', ('SELFTEST_OK | 실데이터 generation=%s %s reason=%s%s' % (
+                _gen, _st, _rv.get('reason'), _ptxt))[:400]
+        except Exception as _rce:  # noqa: BLE001
+            return 'fail', 'backup_receipt 실데이터 평가 오류: %s: %s' % (type(_rce).__name__, str(_rce)[:160])
+    except Exception as _ex:  # noqa: BLE001
+        return 'fail', 'fivecore_bottleneck_guards error: %s: %s' % (type(_ex).__name__, _ex)
+
+
 def _scan_top_scripts():
     """최상위 scripts/*.py·*.sh(비심링크) 이름 정렬 목록 — L4 script_names 동결용."""
     try:
@@ -1993,6 +2041,12 @@ def main():
     if os.environ.get('STRUCT10_GATE_WIRE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', ''):
         _s10_status, _s10_detail = _struct10_gate_canary()
         set_layer('L11_struct10_guards', _s10_status, str(_s10_detail)[:400])
+
+    # 261229 슬롯1: L12 — 5CORE 미흡수 2부품(backup_receipt·intake_guard) 라이브 호출 카나리.
+    #   롤백(1초): FIVECORE_GUARDS_GATE_V1=0 → 이 레이어를 아예 건너뛴다.
+    if os.environ.get('FIVECORE_GUARDS_GATE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', ''):
+        _fc_status, _fc_detail = _fivecore_gate_canary()
+        set_layer('L12_fivecore_guards', _fc_status, str(_fc_detail)[:400])
 
     fails = [k for k, v in layers.items() if v['status'] == 'fail']
     warns = [k for k, v in layers.items() if v['status'] in ('warn', 'not_run')]

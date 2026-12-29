@@ -680,6 +680,10 @@ def _already_ticketed(_stem):
         return ""
 # 261227 SAFE_AUTO_INTAKE_V1(=0 롤백): --force 제거(입구 거름망 유지) + 명시 PATCH_/ACCEPT 문서만 인계 + 대상 없는 패치안 스킵
 _safe = os.environ.get("SAFE_AUTO_INTAKE_V1", "1").strip() != "0"
+# 261229 ALERT_REPORT_SKIP_V1(=0 1초 롤백): 진행보고·경고·요약 문서는 새 할 일 티켓으로 수거하지 않는다(제목·머리말 패턴).
+_ar_on = os.environ.get("ALERT_REPORT_SKIP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+_ar_name_re = re.compile(r"^(?:UPDATE|WARN(?:ING)?|ALERT|REPORT|SUMMARY|STATUS|PROGRESS|NOTICE|BRIEF|RECEIPT)[_\.\-]|(?:경고|보고서?|요약|진행보고|상태보고|완료보고)", re.I)
+_ar_head_re = re.compile(r"^\s*(?:#+\s*)?\[?\s*(?:경고|진행\s*보고|보고서|요약|상태\s*보고|완료\s*보고|WARNING|ALERT|REPORT|SUMMARY)\s*\]?\s*[\]：:\-—]?", re.I)
 _scripts_dir = pathlib.Path("/home/fred9303/.hermes/scripts")
 for f in sorted(g_dst.iterdir()):
     if not f.is_file() or f.name in seen:
@@ -687,6 +691,13 @@ for f in sorted(g_dst.iterdir()):
     if f.suffix.lower() not in (".txt", ".md") or f.name.startswith(("ASK_", "00_", "N100_", "README")):
         continue
     body = f.read_text(encoding="utf-8", errors="replace")[:4000]
+    if _ar_on:
+        _ar_head = "\n".join(body.splitlines()[:8])
+        _ar_m = _ar_name_re.search(f.name) or _ar_head_re.search(_ar_head)
+        if _ar_m:
+            seen.add(f.name)
+            print(f"ALERT_REPORT_SKIP: {f.name} (패턴 {_ar_m.group(0).strip()[:40]} — 경고·보고·요약 문서는 새 할 일로 수거 안 함)")
+            continue
     if _safe and not (f.name.startswith("PATCH_") or f.name.startswith("ACCEPT_") or "ACCEPT" in body[:600] or "수정안" in body[:600]):
         seen.add(f.name)   # 안전장치: 본문에 '개선·패치' 단어만 있어도 인계되던 오탐 차단
         continue
@@ -1367,6 +1378,16 @@ def process(box, remote, extra, it):
             if ro_hits:
                 print("%s [CODEPACK] REVIEW_ONLY_SKIPPED %s (sha8 %s · 검토전용 표시 %s — 티켓 자동발행·자동설치 원천 제외)" % (
                     now_iso(), name, sha8, ", ".join(ro_hits)))
+                # 261229 REVIEW_ONLY_AUTO_SANDBOX_V1(=0 1초 롤백): 티켓·설치 0 그대로, /tmp 격리 자동시험 요약만 남긴다.
+                try:
+                    if os.environ.get("REVIEW_ONLY_AUTO_SANDBOX_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+                        _ros = subprocess.run(["python3", str(SCRIPTS / "review_only_auto_sandbox.py"),
+                                               "--pack", dest, "--filename", name],
+                                              capture_output=True, text=True, timeout=60)
+                        print("%s [CODEPACK] REVIEW_ONLY_SANDBOX rc=%s %s" % (
+                            now_iso(), _ros.returncode, (_ros.stdout or "").strip()[:240]))
+                except Exception as _rose:
+                    print("%s [CODEPACK] REVIEW_ONLY_SANDBOX_ERR %s" % (now_iso(), type(_rose).__name__))
                 return {"name": name, "box": box, "sha256": dig, "sha8": sha8, "size": total,
                         "status": "review_only_skipped", "hits": ro_hits, "at": now_iso()}
         safety = safety_check(name, blob, remote_sha, too_big)
@@ -1649,10 +1670,19 @@ for box, d in dirs:
         except Exception:
             continue
         cands = []
+        # 261229 C3: 진행보고(KIND/status·진행 슬롯·담당/티켓 연결)는 신규 아이디어 수요가 아니므로 수거 제외 (IDEA_HARVEST_PROGRESS_FILTER_V1=0 롤백)
+        _pf_on = os.environ.get("IDEA_HARVEST_PROGRESS_FILTER_V1", "1") != "0"
+        _PROG_HEAD = re.compile(r"(진행\s*중|진행\s*슬롯|현재\s*진행|동시\s*수정\s*금지)")
+        _PROG_LINE = re.compile(r"(진행\s*보고|진행\s*슬롯|담당\s*분리|KIND/status|오분류|미해결\s*\d+\s*건|새로\s*확인된\s*미해결|현재\s*진행\s*중)")
+        _cur_head = ""
         for line in body.splitlines():
             s = line.strip()
+            if s.startswith("#"):
+                _cur_head = s
             if re.match(r"^(?:##\s+|[-*]\s+\*\*|\d+\.\s+|[①-⑩]\s+)", s) and 10 <= len(s) <= 95:
                 clean = re.sub(r"^[#*`\-\s\d.①-⑩]+", "", s).replace("**", "").strip()
+                if _pf_on and (_PROG_LINE.search(clean) or _PROG_HEAD.search(_cur_head)):
+                    continue
                 if any(k in clean for k in ("차단","복원","정산","배선","분리","슬림","감시","게이트","서재","생체","캘린더","캐시","반례","스모크","재개","마운트")):
                     cands.append(clean)
             if len(cands) >= 12:
@@ -2021,6 +2051,11 @@ fi
 #  → 통과 READY_TO_PLUG 도장 / 실패 REJECTED(사유) 영수증 (1줄 원장 ~/.hermes/state/cloud_comm_receipts.tsv)
 if [ "${CODEPACK_CONVEYOR_V1:-1}" != "0" ] && [ -f "$HOME/.hermes/scripts/codepack_conveyor.py" ]; then
   python3 "$HOME/.hermes/scripts/codepack_conveyor.py" --run >> "$LOG" 2>&1 || true
+fi
+
+# === 9.5) CONVEYOR_TO_TICKET_V1 (261229, =0 1초 롤백) ===
+if [ "${CONVEYOR_TO_TICKET_V1:-1}" != "0" ] && [ -f "$HOME/.hermes/scripts/conveyor_to_ticket_bridge.py" ]; then
+  python3 "$HOME/.hermes/scripts/conveyor_to_ticket_bridge.py" --max-per-run 5 >> "$LOG" 2>&1 || true
 fi
 
 
@@ -2721,5 +2756,20 @@ fi
 # === 9.1) MEALKIT_BOARD_V1 — 매 수거 회차마다 밀키트 현황판(MEALKIT_BOARD.md) 자동 갱신 1줄 훅 (261228, =0 1초 롤백) ===
 [ "${MEALKIT_BOARD_V1:-1}" = "0" ] || timeout 30 python3 "$HOME/.hermes/scripts/mealkit_board.py" --quiet >> "$LOG" 2>&1 || true
 
+# ===== ⑥ 그래프_맵.md Drive 증분 동기화 (261229 피클2 · 피클1 인계 C) =====
+# === 9.2) GRAPH_MAP_DRIVE_SYNC_V1 — NAS 조사지도/그래프_맵.md 가 바뀐 뒤 저부하일 때만 gemini_box 로 copyto (기본 ON, =0 1초 롤백) ===
+#   사전 필터: stat -c '%s %y' 가 도장(state/graph_map_drive_sync.ok)과 다를 때만 python 기동 (변경 없음 0.04초)
+#   내부 가드: mtime_ns·size 같음 SKIP_UNCHANGED · load1>=6.5 또는 PSI avg60>=50% SKIP_HIGH_LOAD(다음 5분 회차 재시도)
+#   결과: state/graph_map_drive_sync.json(last_good·stale) · 실패 시 Drive last-good 유지+stale=true · 백업 .bak_261229_p2c
+GRAPH_MAP_SYNC_SRC="${GRAPH_MAP_SYNC_SRC:-/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도/그래프_맵.md}"
+GRAPH_MAP_SYNC_STAMP="${GRAPH_MAP_SYNC_STAMP:-$HOME/.hermes/state/graph_map_drive_sync.ok}"
+if [ "${GRAPH_MAP_DRIVE_SYNC_V1:-1}" != "0" ] && [ -f "$GRAPH_MAP_SYNC_SRC" ] \
+   && [ "$(stat -c '%s %y' "$GRAPH_MAP_SYNC_SRC" 2>/dev/null)" != "$(cat "$GRAPH_MAP_SYNC_STAMP" 2>/dev/null)" ]; then
+  timeout 90 python3 "$HOME/.hermes/scripts/graph_map_drive_sync.py" >> "$LOG" 2>&1 || true
+fi
+
+
+# ===== ⑦ V2 정적 5앱 실데이터 갱신 (V2_LIVE_REFRESH_V1 · 261229) — 5분 회차 편승, =0 1초 롤백 =====
+[ "${V2_LIVE_REFRESH_V1:-1}" = "0" ] || V2_LIVE_REFRESH_V1=1 timeout 60 python3 "$HOME/.hermes/services/runtime/dashboard/static/staging_v2/refresh_v2_data.py" --quiet >> "$LOG" 2>&1 || true
 echo "$(date -Is) sync_done rc=$rc_all" >> "$LOG"
 exit "$rc_all"

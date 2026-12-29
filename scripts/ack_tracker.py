@@ -131,12 +131,14 @@ def run(timeout_sec=DEFAULT_TIMEOUT_SEC, escalate=False, events_path=EV, state_p
     try:
         import redis as _redis
         _r = _redis.Redis(db=0, decode_responses=True, socket_connect_timeout=1, socket_timeout=2)
-        # 261218-10150: 12시간 넘은 수신대기는 만료 보관함으로 옮겨 숫자에서 뺀다(삭제 아님)
+        # 261218-10150: 만료 기준 초과 수신대기는 만료 보관함으로 옮겨 숫자에서 뺀다(삭제 아님)
+        # 261230 AUTO-SCAN-REVIVE_D_ACKWAIT_SCAN-RC_FAI: 감시기(12h 초과 경보)와 경계 충돌 방지를 위해 기본 11h로 선제 정리(롤백: ACK_WAIT_EXPIRE_SEC=43200)
+        _expire_sec = int(os.environ.get("ACK_WAIT_EXPIRE_SEC", str(11 * 3600)) or str(11 * 3600))
         _expired = 0
         for _wk, _ek in (("q:ack_wait", "q:ack_expired"), ("q:team:ack_wait", "q:team:ack_expired")):
             for _k, _v in (_r.hgetall(_wk) or {}).items():
                 try:
-                    if time.time() - float(_v) > 12 * 3600 or _k.split('|', 1)[0] in ('pickle', 'keyring', 'gemini', 'queing', 'fake1', '미정', '총괄팀', '실행팀', '지원팀', '조율팀', 'cue', 'keyring_1'):
+                    if time.time() - float(_v) > _expire_sec or _k.split('|', 1)[0] in ('pickle', 'keyring', 'gemini', 'queing', 'fake1', '미정', '총괄팀', '실행팀', '지원팀', '조율팀', 'cue', 'keyring_1'):
                         _r.hset(_ek, _k, _v); _r.hdel(_wk, _k); _expired += 1
                 except Exception:
                     pass

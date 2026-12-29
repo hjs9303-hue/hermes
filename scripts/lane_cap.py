@@ -497,11 +497,292 @@ TWO_LANE_HEAVY_KW = ("전체 탐색", "전체탐색", "대형 분해", "파일 �
                      "전체 재생성", "리팩", "마이그레이션", "일괄", "앱 전체", "전체앱", "큰 파일")
 
 
+# ───────────── 261230 ADAPTIVE_SCHED_CANARY: 적응형 자원 배정 완성판 안전 연결(기본 0=종전 그대로) ─────────────
+#  ADAPTIVE_SCHED_CANARY=1 일 때만 ① 6유형(rtype) 분류 ② cloud_wait 로컬 슬롯 미점유
+#  ③ heavy_cpu/heavy_io 분리 상한 ④ aging 30분+ 우선권 이 켜진다.
+#  롤백(1초): ADAPTIVE_SCHED_CANARY=0(기본) · ADAPTIVE_RESOURCE_SCHED_V1=0 · ENV=0
+_ADAPTIVE_LC_MOD = None
+
+
+def _adaptive_mod():
+    """zr_modules.adaptive_sched_v1 (없으면 None)."""
+    global _ADAPTIVE_LC_MOD
+    if _ADAPTIVE_LC_MOD is not None:
+        return _ADAPTIVE_LC_MOD or None
+    try:
+        try:
+            from zr_modules import adaptive_sched_v1 as _m
+        except Exception:
+            import adaptive_sched_v1 as _m
+        _ADAPTIVE_LC_MOD = _m
+        return _m
+    except Exception:
+        _ADAPTIVE_LC_MOD = False
+        return None
+
+
+def adaptive_sched_enabled(env=None):
+    _m = _adaptive_mod()
+    if _m is None:
+        return False
+    try:
+        return bool(_m.enabled(env))
+    except Exception:
+        return False
+
+
+def adaptive_canary_on(env=None):
+    _m = _adaptive_mod()
+    if _m is None:
+        return False
+    try:
+        return bool(_m.canary_enabled(env))
+    except Exception:
+        return False
+
+
+def _adaptive_heavy_type(txt_or_meta, caps=None):
+    """canary 연결이 켜진 판정에서 이 티켓의 6유형(heavy_cpu/heavy_io/cloud_wait/urgent) 또는 None."""
+    if isinstance(caps, dict) and caps.get("adaptive_canary"):
+        on = True
+    else:
+        on = adaptive_canary_on()
+    if not on:
+        return None
+    _m = _adaptive_mod()
+    if _m is None:
+        return None
+    try:
+        rt = (_m.classify_ticket(_tl_meta(txt_or_meta)) or {}).get("type")
+        if rt in ("heavy_cpu", "heavy_io", "cloud_wait", "urgent"):
+            return rt
+    except Exception:
+        pass
+    return None
+
+
+def _adaptive_aging_priority(txt_or_meta):
+    """canary=1: 무거운 대기 티켓이 30분+ 굶었으면 True(진행슬롯 1순위)."""
+    if not adaptive_canary_on():
+        return False
+    _m = _adaptive_mod()
+    if _m is None:
+        return False
+    try:
+        tid = _tl_ticket_id(txt_or_meta)
+        if not tid:
+            return False
+        r = _m.aging_promoted_for(tid)
+        return bool(isinstance(r, dict) and r.get("promoted"))
+    except Exception:
+        return False
+
+
+def _heavy_running_by_type():
+    """진행중 heavy 티켓을 heavy_cpu/heavy_io 로 나눠 센다(canary=1 전용, 읽기 전용)."""
+    _m = _adaptive_mod()
+    if _m is None:
+        return {}
+    try:
+        base = Path(_m._qroot())
+    except Exception:
+        base = HOME / ".hermes/local_queue/백로그_큐"
+    d = base / "진행중"
+    counts = {"heavy_cpu": 0, "heavy_io": 0}
+    now = time.time()
+    if not d.is_dir():
+        return counts
+    try:
+        for p in d.rglob("*.md"):
+            if ".bak" in p.name or p.name.startswith("."):
+                continue
+            try:
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if ticket_lane(txt[:4000])["lane"] != "heavy":
+                continue
+            holder = p.parent.name if p.parent.name != "진행중" else ""
+            if not _heavy_ticket_running_now(txt, p, now, holder=holder):
+                continue
+            rt = (_m.classify_ticket(_tl_meta(txt)) or {}).get("type")
+            if rt in counts:
+                counts[rt] += 1
+    except OSError:
+        pass
+    return counts
+
+
+def _adaptive_caps_extra(out):
+    """canary=1 일 때만: 유형별 허용량(allow)으로 heavy_cpu/heavy_io 상한 분리 + cloud_wait 로컬 슬롯 제외."""
+    if not adaptive_canary_on():
+        return None
+    _m = _adaptive_mod()
+    if _m is None:
+        return None
+    try:
+        st = _m._load_state()
+        allow = st.get("allow") if isinstance(st.get("allow"), dict) else None
+        if not allow:
+            return None
+        cache = st.get("queue_cache") if isinstance(st.get("queue_cache"), dict) else {}
+        now = time.time()
+        fresh = bool(cache) and 0 <= now - float(cache.get("ts") or 0) <= 120.0
+        active = (cache.get("active") if fresh else None) or {}
+        cw_active = int(active.get("cloud_wait") or 0)
+        base = int(out.get("heavy_cap") or 0)
+        extra = {
+            "adaptive_canary": True,
+            "heavy_cpu_cap": min(base, int(allow.get("heavy_cpu") or 0)),
+            "heavy_io_cap": min(base, int(allow.get("heavy_io") or 0)),
+            "cloud_wait_active": cw_active,
+            "local_active_excl_cloud_wait": max(0, int(out.get("active_leases") or 0) - cw_active),
+            "heavy_running_by_type": _heavy_running_by_type(),
+        }
+        if cw_active > 0 and out.get("free_lanes") is not None:
+            extra["local_free_lanes"] = int(out.get("free_lanes") or 0) + cw_active
+        return extra
+    except Exception:
+        return None
+
+
 def two_lane_enabled(env=None):
     """롤백(1초): TWO_LANE_QUEUE_V1=0 → False(예전 동작)."""
     _env = env if env is not None else os.environ
     return str(_env.get("TWO_LANE_QUEUE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
 
+
+def two_lane_psi60_on(env=None):
+    """261229 SLOT1: heavy_cap 압박 지표를 load_gate 정본과 같은 avg60(cpu_psi60) 우선으로 읽는다.
+    순간 avg10 스파이크 하나로 중량 차선이 0으로 잠기던 것 방지. 롤백: TWO_LANE_PSI60_V1=0 → 종전 avg10."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("TWO_LANE_PSI60_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def two_lane_standard_lane_on(env=None):
+    """261229 SLOT1(261229-434): tier normal 은 중량도 급행도 아닌 일반(standard) 차선 — load_gate 예산만 따른다.
+    롤백: TWO_LANE_STANDARD_LANE_V1=0 → 종전처럼 normal 을 default heavy 로 판정."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("TWO_LANE_STANDARD_LANE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def heavy_running_live_on(env=None):
+    """261229 SLOT1: heavy_running_count 는 임대가 살아있는(실제 진행 중) 중량 티켓만 센다.
+    롤백: HEAVY_RUNNING_LIVE_V1=0 → 종전처럼 진행중 heavy 파일 전부."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("HEAVY_RUNNING_LIVE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def heavy_progress_slot_on(env=None):
+    """261229 SLOT1: 압박·예산으로 heavy_cap 이 막혀도(비-hard) 쿨다운당 1건 중량 진행 슬롯 허용(굶김 방지).
+    롤백: HEAVY_PROGRESS_SLOT_V1=0 → 종전처럼 cap/running 만 본다."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("HEAVY_PROGRESS_SLOT_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _heavy_progress_cooldown():
+    try:
+        return max(1.0, float(os.environ.get("HEAVY_PROGRESS_COOLDOWN_SEC", "300")))
+    except Exception:
+        return 300.0
+
+
+def _heavy_progress_max_psi():
+    """진행 슬롯 허용 상한 CPU PSI — 기본 75(load_gate 가 2레인을 유지하는 연화 구간). 그 위 하드 압박은 양보."""
+    try:
+        return float(os.environ.get("HEAVY_PROGRESS_MAX_PSI", "75"))
+    except Exception:
+        return 75.0
+
+
+def _heavy_progress_path():
+    return Path(os.environ.get("HEAVY_PROGRESS_SLOT_FILE") or
+                str(Path.home() / ".hermes" / "state" / "heavy_lane_progress.json"))
+
+
+def _heavy_progress_allow(ticket_id="", now_ts=None, consume=True, priority=False):
+    """진행 슬롯 1건 허용 여부. consume=False 는 pick_next 처럼 '미리 보기'(상태를 쓰지 않는다).
+    같은 티켓 id 의 15초 내 재확인(claim 입구 2회 검사)은 방금 허용을 재사용한다."""
+    now = time.time() if now_ts is None else float(now_ts)
+    cooldown = _heavy_progress_cooldown()
+    same_op_sec = 15.0
+    tid = str(ticket_id or "")
+    p = _heavy_progress_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if not consume:
+            try:
+                d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+            except Exception:
+                d = {}
+            if not isinstance(d, dict):
+                d = {}
+            last = float(d.get("last_grant_ts") or 0)
+            if last > 0 and (now - last) < cooldown:
+                if (now - last) < same_op_sec and tid and tid == str(d.get("ticket_id") or ""):
+                    return True
+                # 261230 canary: 직전 허용이 aging 이 아니면 30분+ 굶은 heavy 가 그 슬롯을 먼저 쓴다(1순위)
+                if priority and not bool(d.get("aging")):
+                    return True
+                return False
+            return True
+        import fcntl
+        with open(str(p) + ".lock", "a", encoding="utf-8") as _fhl:
+            fcntl.flock(_fhl.fileno(), fcntl.LOCK_EX)
+            try:
+                d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+            except Exception:
+                d = {}
+            if not isinstance(d, dict):
+                d = {}
+            last = float(d.get("last_grant_ts") or 0)
+            age = now - last
+            if last > 0 and age < same_op_sec and tid and tid == str(d.get("ticket_id") or ""):
+                return True
+            if last > 0 and age < cooldown:
+                # 261230 canary aging 1순위: 직전 허용이 aging 이 아니면 30분+ 굶은 heavy 가 먼저 쓴다
+                if not (priority and not bool(d.get("aging"))):
+                    return False
+            d.update({"last_grant_ts": now, "ticket_id": tid, "cooldown_sec": cooldown,
+                      "reason": ("heavy_progress_slot_1_per_cooldown_aging" if priority
+                                 else "heavy_progress_slot_1_per_cooldown"),
+                      "aging": bool(priority),
+                      "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+            tmp = str(p) + ".tmp.%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as _fh:
+                json.dump(d, _fh, ensure_ascii=False)
+            os.replace(tmp, p)
+            return True
+    except Exception:
+        return False
+
+
+def _heavy_progress_eligible(caps):
+    """진행 슬롯 자격: hard 차단 아님 · hold_heavy 아님 · 예산 > 0 · CPU PSI < 상한(연화 구간)."""
+    if not isinstance(caps, dict) or not caps.get("enabled"):
+        return False
+    if caps.get("blocked") or caps.get("hold_heavy"):
+        return False
+    try:
+        if int(caps.get("allowed_wip") or 0) <= 0:
+            return False
+    except Exception:
+        return False
+    psi = caps.get("cpu_psi")
+    if psi is not None:
+        try:
+            if float(psi) >= _heavy_progress_max_psi():
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _tl_ticket_id(txt_or_meta):
+    try:
+        return str(_tl_meta(txt_or_meta if txt_or_meta is not None else {}).get("id") or "")
+    except Exception:
+        return ""
 
 def _tl_meta(txt_or_meta):
     """티켓 텍스트 또는 메타 dict → 메타 dict(+ _body 앞 800자)."""
@@ -526,7 +807,7 @@ def _tl_meta(txt_or_meta):
     return meta
 
 
-def ticket_lane(txt_or_meta):
+def _ticket_lane_core(txt_or_meta):
     """티켓 1건 2차선(작업 종류) 판별 → {'lane': 'light'|'heavy', 'why': '...'}
 
     - tier: heavy → heavy (제목이 가벼워 보여도 중량 일로 본다)
@@ -553,7 +834,23 @@ def ticket_lane(txt_or_meta):
     for k in TWO_LANE_LIGHT_KW:
         if k in blob:
             return {"lane": "light", "why": "kw:" + k}
+    # 261229 SLOT1(261229-434): tier normal 은 기본 heavy 가 아니라 standard(일반 차선: load_gate 예산만 따른다).
+    if two_lane_standard_lane_on() and tier == "normal":
+        return {"lane": "standard", "why": "tier:normal"}
     return {"lane": "heavy", "why": "default"}
+
+
+def ticket_lane(txt_or_meta):
+    """티켓 1건 2차선 판별(261228 SLOT3) + 261230 shadow 는 6유형 rtype 도 함께 싣는다(추가 키 — 기존 판정 무변경)."""
+    r = _ticket_lane_core(txt_or_meta)
+    if adaptive_sched_enabled():
+        try:
+            _m = _adaptive_mod()
+            if _m is not None:
+                r["rtype"] = _m.classify_ticket(_tl_meta(txt_or_meta))["type"]
+        except Exception:
+            pass
+    return r
 
 
 def _tl_load_gate(g=None, load1=None):
@@ -570,16 +867,21 @@ def _tl_load_gate(g=None, load1=None):
 
 
 def _tl_psi_idle(g, cpu_idle=None):
-    """load_gate 판정에서 cpu PSI(avg10) · 실제 CPU idle% 를 읽는다(없으면 None)."""
+    """load_gate 판정에서 cpu PSI · 실제 CPU idle% 를 읽는다(없으면 None).
+    261229 SLOT1: load_gate 정본(PSI_TUNE)은 avg60(cpu_psi60)을 우선하므로 heavy_cap 도 같은 지표를 먼저 본다.
+    롤백 TWO_LANE_PSI60_V1=0 → 종전 avg10."""
     psi = None
     idle = cpu_idle
     try:
         rs = g.get("resource_aimd_v1") if isinstance(g.get("resource_aimd_v1"), dict) else {}
         ps = g.get("aimd_psi_v1") if isinstance(g.get("aimd_psi_v1"), dict) else {}
-        for v in (ps.get("cpu_psi"), rs.get("cpu_psi")):
-            if v is not None:
-                psi = float(v)
-                break
+        if two_lane_psi60_on() and ps.get("cpu_psi60") is not None:
+            psi = float(ps.get("cpu_psi60"))
+        else:
+            for v in (ps.get("cpu_psi"), rs.get("cpu_psi")):
+                if v is not None:
+                    psi = float(v)
+                    break
         if idle is None:
             ad = g.get("adaptive_lane_v1") if isinstance(g.get("adaptive_lane_v1"), dict) else {}
             busy = ad.get("cpu_busy_pct")
@@ -622,10 +924,12 @@ def two_lane_caps(g=None, load1=None, cpu_idle=None):
                 "allowed_wip": None, "active_leases": None, "allow": True}
     g = _tl_load_gate(g, load1)
     out = {"enabled": True, "heavy_cap": 0, "light_cap": 0, "band": None, "cpu_psi": None,
-           "cpu_idle": None, "free_lanes": None, "allowed_wip": None, "active_leases": None, "allow": False}
+           "cpu_idle": None, "free_lanes": None, "allowed_wip": None, "active_leases": None,
+           "allow": False, "blocked": False}
     if not isinstance(g, dict):
         return out
     out["band"] = str(g.get("band") or "?")
+    out["hold_heavy"] = bool(g.get("hold_heavy"))  # 261229: load_gate AIMD 신규 heavy 보류
     try:
         out["light_cap"] = int(g.get("express_lanes") or 8)
     except Exception:
@@ -655,6 +959,7 @@ def two_lane_caps(g=None, load1=None, cpu_idle=None):
         except Exception:
             adm = {"allow": False, "free_lanes": 0, "blocked": True}
     out["allow"] = bool(adm.get("allow"))
+    out["blocked"] = bool(adm.get("blocked"))
     try:
         out["free_lanes"] = int(adm.get("free_lanes") or 0)
     except Exception:
@@ -670,6 +975,8 @@ def two_lane_caps(g=None, load1=None, cpu_idle=None):
         out["heavy_cap"] = 0
         return out
     cap = max(0, out["free_lanes"])
+    if cap > 0 and out.get("hold_heavy"):
+        cap = 0  # 261229: hold_heavy(PSI_HIGH_HOLD_2LANES·MEM_WARN_HOLD_HEAVY) → 신규 중량 0
     if cap > 0 and psi is not None:
         if psi >= 70.0:
             cap = 0
@@ -681,6 +988,9 @@ def two_lane_caps(g=None, load1=None, cpu_idle=None):
         elif idle < 20.0:
             cap = cap // 2          # 절반
     out["heavy_cap"] = int(max(0, cap))
+    _adp = _adaptive_caps_extra(out)
+    if _adp:
+        out.update(_adp)
     return out
 
 
@@ -689,23 +999,51 @@ def heavy_lane_cap(g=None, load1=None, cpu_idle=None):
     return two_lane_caps(g=g, load1=load1, cpu_idle=cpu_idle).get("heavy_cap")
 
 
+def _heavy_ticket_running_now(txt, p, now_ts, holder=""):
+    """261229 SLOT1: 진행중 heavy 티켓이 '실제로 살아있는지' — 막힘·사람대기·임대만료(ghost)는 빼고 센다.
+    임대 정보가 아예 없는 옛/합성 티켓은 종전처럼 진행중으로 보고, 판정 불가 시에도 보수적으로 진행중으로 본다."""
+    meta = _tl_meta(txt)
+    if str(meta.get("blocked_reason") or "").strip():
+        return False
+    if str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    has_lease = any(str(meta.get(k) or "").strip() for k in
+                    ("leased_by", "claimed_by", "lease_until", "lease_token", "claimed_at"))
+    if not has_lease:
+        return True
+    try:
+        from zr_modules import queue_ssot_view as _qsv
+        return bool(_qsv.lease_is_active(txt, mtime=p.stat().st_mtime, now=now_ts, holder=holder))
+    except Exception:
+        return True
+
+
 def heavy_running_count(qroot=None, root=None):
-    """진행중/ 폴더에서 2차선 'heavy' 티켓 수(읽기 전용)."""
+    """진행중/ 폴더에서 2차선 'heavy' 티켓 수(읽기 전용).
+    261229 SLOT1: 임대가 살아있는 중량 티켓만 센다(ghost·사람대기·막힘 제외).
+    롤백 HEAVY_RUNNING_LIVE_V1=0 → 종전처럼 진행중 heavy 파일 전부."""
     base = Path(root or qroot) if (qroot or root) else (HOME / ".hermes/local_queue/백로그_큐")
     d = base / "진행중"
     n = 0
     if not d.is_dir():
         return 0
+    _live = heavy_running_live_on()
+    _now = time.time()
     try:
         for p in d.rglob("*.md"):
             if ".bak" in p.name or p.name.startswith("."):
                 continue
             try:
-                txt = p.read_text(encoding="utf-8", errors="ignore")[:4000]
+                txt = p.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            if ticket_lane(txt)["lane"] == "heavy":
-                n += 1
+            if ticket_lane(txt[:4000])["lane"] != "heavy":
+                continue
+            if _live:
+                _holder = p.parent.name if p.parent.name != "진행중" else ""
+                if not _heavy_ticket_running_now(txt, p, _now, holder=_holder):
+                    continue
+            n += 1
     except OSError:
         return n
     return n
@@ -725,16 +1063,130 @@ def two_lane_verdict(txt_or_meta, g=None, load1=None, running_heavy=None, caps=N
                 "cap": caps.get("light_cap"), "band": band, "running_heavy": running_heavy,
                 "cpu_psi": caps.get("cpu_psi"), "cpu_idle": caps.get("cpu_idle"),
                 "free_lanes": caps.get("free_lanes")}
+    if c["lane"] == "standard":
+        # 261229 SLOT1: 일반(normal) 차선 — 중량처럼 막지 않고 급행처럼 예산을 건너뛰지도 않는다(POOL_FULL 검사만 따른다).
+        return {"enabled": True, "lane": "standard", "why": c["why"], "allowed": True,
+                "cap": caps.get("free_lanes"), "band": band, "running_heavy": running_heavy,
+                "cpu_psi": caps.get("cpu_psi"), "cpu_idle": caps.get("cpu_idle"),
+                "free_lanes": caps.get("free_lanes")}
     cap = int(caps.get("heavy_cap") or 0)
+    # 261230 ADAPTIVE_SCHED_CANARY: canary=1 일 때만 6유형으로 나눠 본다(기본 0 → _adp_rt None, 종전 그대로)
+    _adp_rt = _adaptive_heavy_type(txt_or_meta, caps)
+    if _adp_rt in ("cloud_wait", "urgent"):
+        # cloud_wait(외부 AI 응답 대기)는 로컬 연산 슬롯을 쓰지 않는다 · urgent 는 언제나 통과
+        return {"enabled": True, "lane": "heavy", "why": c["why"], "allowed": True, "cap": cap,
+                "band": band, "running_heavy": running_heavy, "cpu_psi": caps.get("cpu_psi"),
+                "cpu_idle": caps.get("cpu_idle"), "free_lanes": caps.get("free_lanes"),
+                "rtype": _adp_rt, "progress_slot": False,
+                "reason": ("cloud_wait_no_local_slot" if _adp_rt == "cloud_wait" else "urgent_always")}
+    if _adp_rt:
+        _kc = caps.get(_adp_rt + "_cap")
+        if _kc is not None:
+            cap = int(_kc)
+        _rtr = (caps.get("heavy_running_by_type") or {}).get(_adp_rt)
+        if _rtr is not None:
+            running_heavy = _rtr
     allowed = cap > 0
     if allowed and running_heavy is not None:
         try:
             allowed = int(running_heavy) < cap
         except Exception:
             pass
-    return {"enabled": True, "lane": "heavy", "why": c["why"], "allowed": allowed, "cap": cap,
-            "band": band, "running_heavy": running_heavy, "cpu_psi": caps.get("cpu_psi"),
-            "cpu_idle": caps.get("cpu_idle"), "free_lanes": caps.get("free_lanes")}
+    progress = False
+    aging = False
+    if (not allowed) and heavy_progress_slot_on() and _heavy_progress_eligible(caps):
+        # 261229 SLOT1: 압박·예산으로 cap 이 막혀도 쿨다운당 1건만 진전 허용(여기서는 미리보기 — 실제 기록은 claim 입구가 한다).
+        # 261230 canary: 30분+ 굶은 heavy 는 이 진행슬롯의 1순위다(priority=True).
+        aging = _adaptive_aging_priority(txt_or_meta)
+        progress = _heavy_progress_allow(_tl_ticket_id(txt_or_meta), consume=False, priority=aging)
+        if progress:
+            allowed = True
+    out_v = {"enabled": True, "lane": "heavy", "why": c["why"], "allowed": allowed, "cap": cap,
+             "band": band, "running_heavy": running_heavy, "cpu_psi": caps.get("cpu_psi"),
+             "cpu_idle": caps.get("cpu_idle"), "free_lanes": caps.get("free_lanes"),
+             "progress_slot": bool(progress)}
+    if _adp_rt:
+        out_v["rtype"] = _adp_rt
+    if aging:
+        out_v["aging_priority"] = True
+    return out_v
+
+
+def claim_lane_gate(txt_or_meta=None, running_heavy=None, g=None, load1=None, cpu_idle=None):
+    """261229 SLOT3: 선점 입구(claim --id) 1건 차선 판정 — pick_next 와 같은 two_lane_caps 기준을 재사용.
+
+    반환 {'enabled','lane','why','allow','heavy_cap','light_cap','running_heavy','hold_heavy','reason'}
+      · TWO_LANE_QUEUE_V1=0 → enabled False, allow True(예전 동작)
+      · light: express 차선 여유(light_cap > 0)면 통과 — heavy 풀이 POOL_FULL 이어도 급행은 통과
+      · heavy: hold_heavy 또는 heavy_cap <= running_heavy 이면 보류(압박 시 양보)
+    """
+    if not two_lane_enabled():
+        return {"enabled": False, "lane": "heavy", "why": "rollback", "allow": True,
+                "heavy_cap": None, "light_cap": None, "running_heavy": running_heavy,
+                "hold_heavy": False, "reason": "TWO_LANE_QUEUE_V1=0"}
+    c = ticket_lane(txt_or_meta if txt_or_meta is not None else {})
+    caps = two_lane_caps(g=g, load1=load1, cpu_idle=cpu_idle)
+    lane = c["lane"]
+    if lane == "light":
+        cap = int(caps.get("light_cap") or 0)
+        allow = cap > 0
+        return {"enabled": True, "lane": "light", "why": c["why"], "allow": allow,
+                "heavy_cap": caps.get("heavy_cap"), "light_cap": cap, "running_heavy": running_heavy,
+                "hold_heavy": bool(caps.get("hold_heavy")),
+                "reason": ("express_light:%d" % cap) if allow else "express_light_full"}
+    if lane == "standard":
+        # 261229 SLOT1: 일반(normal) 차선 — 중량 차선 게이트에서 막지 않는다. 예산은 이어지는 POOL_FULL 검사가 본다.
+        return {"enabled": True, "lane": "standard", "why": c["why"], "allow": True,
+                "heavy_cap": caps.get("heavy_cap"), "light_cap": caps.get("light_cap"),
+                "running_heavy": running_heavy, "hold_heavy": bool(caps.get("hold_heavy")),
+                "reason": "standard_pool_budget", "progress_slot": False}
+    cap = int(caps.get("heavy_cap") or 0)
+    rh = running_heavy
+    # 261230 ADAPTIVE_SCHED_CANARY: canary=1 일 때만 6유형으로 나눠 본다(기본 0 → _adp_rt None, 종전 그대로)
+    _adp_rt = _adaptive_heavy_type(txt_or_meta, caps)
+    if _adp_rt in ("cloud_wait", "urgent"):
+        return {"enabled": True, "lane": "heavy", "why": c["why"], "allow": True,
+                "heavy_cap": cap, "light_cap": caps.get("light_cap"), "running_heavy": rh,
+                "hold_heavy": bool(caps.get("hold_heavy")), "rtype": _adp_rt,
+                "reason": ("cloud_wait_no_local_slot" if _adp_rt == "cloud_wait" else "urgent_always"),
+                "progress_slot": False}
+    if _adp_rt:
+        _kc = caps.get(_adp_rt + "_cap")
+        if _kc is not None:
+            cap = int(_kc)
+        _rtr = (caps.get("heavy_running_by_type") or {}).get(_adp_rt)
+        if _rtr is not None:
+            rh = _rtr
+    allow = cap > 0
+    if allow and rh is not None:
+        try:
+            allow = int(rh) < cap
+        except (TypeError, ValueError):
+            pass
+    if not allow:
+        reason = "hold_heavy" if caps.get("hold_heavy") else ("heavy_cap=%d<=running=%s" % (cap, rh))
+    else:
+        reason = "heavy_ok:cap=%d>running=%s" % (cap, rh)
+    progress = False
+    aging = False
+    if (not allow) and heavy_progress_slot_on() and _heavy_progress_eligible(caps):
+        # 261229 SLOT1: 압박·예산으로 막혀도 hard 차단이 아니면 쿨다운당 1건만 중량 진행 슬롯 허용(진행중 굶김 방지).
+        # 261230 canary: 30분+ 굶은 heavy 는 이 진행슬롯의 1순위다(priority=True).
+        aging = _adaptive_aging_priority(txt_or_meta)
+        if _heavy_progress_allow(_tl_ticket_id(txt_or_meta), consume=True, priority=aging):
+            allow = True
+            progress = True
+            reason = ("heavy_progress_slot_aging:1/%ds" % int(_heavy_progress_cooldown())) if aging \
+                else ("heavy_progress_slot:1/%ds" % int(_heavy_progress_cooldown()))
+    out_v = {"enabled": True, "lane": "heavy", "why": c["why"], "allow": allow,
+             "heavy_cap": cap, "light_cap": caps.get("light_cap"), "running_heavy": rh,
+             "hold_heavy": bool(caps.get("hold_heavy")), "reason": reason,
+             "progress_slot": bool(progress)}
+    if _adp_rt:
+        out_v["rtype"] = _adp_rt
+    if aging:
+        out_v["aging_priority"] = True
+    return out_v
 
 
 def two_lane_snapshot(wait_dir=None, qroot=None, g=None, cpu_idle=None):
@@ -744,7 +1196,7 @@ def two_lane_snapshot(wait_dir=None, qroot=None, g=None, cpu_idle=None):
     root = Path(qroot) if qroot else (HOME / ".hermes/local_queue/백로그_큐")
     wd = Path(wait_dir) if wait_dir else (root / "대기")
     caps = two_lane_caps(g=g, cpu_idle=cpu_idle)
-    light_n = heavy_n = 0
+    light_n = heavy_n = standard_n = 0
     heavy_ids = []
     try:
         for p in sorted(Path(wd).glob("*.md")):
@@ -757,6 +1209,8 @@ def two_lane_snapshot(wait_dir=None, qroot=None, g=None, cpu_idle=None):
             c = ticket_lane(txt)
             if c["lane"] == "light":
                 light_n += 1
+            elif c["lane"] == "standard":
+                standard_n += 1
             else:
                 heavy_n += 1
                 heavy_ids.append(p.stem[:60])
@@ -765,7 +1219,7 @@ def two_lane_snapshot(wait_dir=None, qroot=None, g=None, cpu_idle=None):
     hrun = heavy_running_count(qroot=root)
     cap = caps.get("heavy_cap")
     return {"enabled": True, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "band": caps.get("band"), "light": light_n, "heavy": heavy_n,
+            "band": caps.get("band"), "light": light_n, "standard": standard_n, "heavy": heavy_n,
             "heavy_running": hrun, "heavy_cap": cap, "light_cap": caps.get("light_cap"),
             "cpu_psi": caps.get("cpu_psi"), "cpu_idle": caps.get("cpu_idle"),
             "free_lanes": caps.get("free_lanes"), "allowed_wip": caps.get("allowed_wip"),
@@ -839,7 +1293,10 @@ def selftest():
         shutil.rmtree(td, ignore_errors=True)
     # 4) 261228 SLOT3 TWO_LANE_QUEUE_V1: 2차선 '작업 종류' 판별 + 동시 실행 수는 load_gate PSI·CPU 여유로 자동(고정 1~2칸 없음)
     _tl_old = os.environ.get("TWO_LANE_QUEUE_V1")
+    _tl_env_keep = {k: os.environ.get(k) for k in ("TWO_LANE_PSI60_V1", "TWO_LANE_STANDARD_LANE_V1", "HEAVY_RUNNING_LIVE_V1",
+                                                   "HEAVY_PROGRESS_SLOT_V1", "HEAVY_PROGRESS_SLOT_FILE", "HEAVY_PROGRESS_COOLDOWN_SEC")}
     os.environ.pop("TWO_LANE_QUEUE_V1", None)
+    os.environ["HEAVY_PROGRESS_SLOT_V1"] = "0"  # 아래 기존 cap/running 주장은 진행 슬롯 없이(종전 계약) 먼저 본다
     try:
         assert ticket_lane({"tier": "heavy", "title": "작은 검사 확인"})["lane"] == "heavy"
         assert ticket_lane({"title": "[P2] 코드팩 조립 검수"})["lane"] == "light"
@@ -867,6 +1324,15 @@ def selftest():
         assert two_lane_caps(g=_g_over, cpu_idle=50.0)["heavy_cap"] == 0, "PSI>=70 → 0"
         assert two_lane_caps(g=_g_blk, cpu_idle=50.0)["heavy_cap"] == 0
         assert two_lane_caps(g=dict(_g_idle, allowed_wip=14, free_lanes=0), cpu_idle=50.0)["heavy_cap"] == 0, "여유 0 → 0"
+        assert two_lane_caps(g=dict(_g_idle, hold_heavy=True), cpu_idle=50.0)["heavy_cap"] == 0, "hold_heavy → 중량 0"
+        _cg1 = claim_lane_gate({"title": "코드팩 조립"}, g=_g_blk)
+        assert _cg1["allow"] is True and _cg1["lane"] == "light", _cg1
+        _cg2 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0, running_heavy=6)
+        assert _cg2["allow"] is False, _cg2
+        _cg3 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0, running_heavy=5)
+        assert _cg3["allow"] is True, _cg3
+        _cg4 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"}, g=dict(_g_idle, hold_heavy=True), cpu_idle=50.0, running_heavy=0)
+        assert _cg4["allow"] is False and _cg4["reason"] == "hold_heavy", _cg4
         _c_idle = two_lane_caps(g=_g_idle, cpu_idle=50.0)
         assert two_lane_verdict({"title": "코드팩 조립"}, g=_g_blk, cpu_idle=5.0)["allowed"] is True
         assert two_lane_verdict({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0,
@@ -877,12 +1343,75 @@ def selftest():
         assert two_lane_enabled() is False
         assert two_lane_verdict({"tier": "heavy"}, g=_g_blk)["allowed"] is True
         assert two_lane_caps(g=_g_blk).get("heavy_cap") is None
+        os.environ.pop("TWO_LANE_QUEUE_V1", None)
+        os.environ.pop("HEAVY_PROGRESS_SLOT_V1", None)
+        # 5) 261229 SLOT1: standard 차선 · PSI60 우선 · 살아있는 heavy 만 세기 · 진행 슬롯(쿨다운당 1건)
+        assert ticket_lane({"tier": "normal", "title": "딱히 분류 근거 없음"})["lane"] == "standard"
+        assert ticket_lane({"tier": "normal", "title": "전체 탐색 작업"})["lane"] == "heavy"
+        assert ticket_lane({"tier": "normal", "title": "코드팩 조립 검수"})["lane"] == "light"
+        os.environ["TWO_LANE_STANDARD_LANE_V1"] = "0"
+        assert ticket_lane({"tier": "normal", "title": "딱히 분류 근거 없음"})["lane"] == "heavy"
+        os.environ.pop("TWO_LANE_STANDARD_LANE_V1", None)
+        _cg_std = claim_lane_gate({"id": "S1", "tier": "normal", "title": "딱히 분류 근거 없음"}, g=_g_over, cpu_idle=50.0, running_heavy=5)
+        assert _cg_std["lane"] == "standard" and _cg_std["allow"] is True, _cg_std
+        _g_spike = dict(_g_idle)
+        _g_spike["aimd_psi_v1"] = {"cpu_psi": 80.0, "cpu_psi60": 50.0}
+        assert two_lane_caps(g=_g_spike, cpu_idle=50.0)["heavy_cap"] == 3, "avg10 스파이크 대신 avg60 우선"
+        os.environ["TWO_LANE_PSI60_V1"] = "0"
+        assert two_lane_caps(g=_g_spike, cpu_idle=50.0)["heavy_cap"] == 0
+        os.environ.pop("TWO_LANE_PSI60_V1", None)
+        _sp = tempfile.mkdtemp(prefix="lane_cap_slot_")
+        os.environ["HEAVY_PROGRESS_SLOT_FILE"] = os.path.join(_sp, "hp.json")
+        os.environ["HEAVY_PROGRESS_COOLDOWN_SEC"] = "300"
+        _g_slot = dict(_g_idle, allowed_wip=14, free_lanes=0)  # 예산 꽉 참(free 0) · psi 5(연화) → cap 0 이지만 진행 슬롯 자격 있음
+        try:
+            _v0 = claim_lane_gate({"id": "T0", "tier": "heavy", "title": "전체 QA"}, g=_g_over, cpu_idle=50.0, running_heavy=5)
+            assert _v0["allow"] is False, _v0  # PSI>=75 하드 압박은 양보(슬롯 없음)
+            _v1 = claim_lane_gate({"id": "T1", "tier": "heavy", "title": "전체 QA"}, g=_g_slot, cpu_idle=50.0, running_heavy=5)
+            assert _v1["allow"] is True and _v1["progress_slot"] is True and _v1["heavy_cap"] == 0, _v1
+            _v2 = claim_lane_gate({"id": "T1", "tier": "heavy", "title": "전체 QA"}, g=_g_slot, cpu_idle=50.0, running_heavy=5)
+            assert _v2["allow"] is True and _v2["progress_slot"] is True, _v2
+            _v3 = claim_lane_gate({"id": "T2", "tier": "heavy", "title": "전체 QA"}, g=_g_slot, cpu_idle=50.0, running_heavy=5)
+            assert _v3["allow"] is False, _v3
+            _v4 = claim_lane_gate({"id": "T3", "tier": "heavy", "title": "전체 QA"}, g=dict(_g_slot, blocked=True), cpu_idle=50.0, running_heavy=5)
+            assert _v4["allow"] is False, _v4
+            _v5 = claim_lane_gate({"id": "T4", "tier": "heavy", "title": "전체 QA"}, g=dict(_g_slot, hold_heavy=True), cpu_idle=50.0, running_heavy=5)
+            assert _v5["allow"] is False, _v5
+            _v6 = claim_lane_gate({"id": "T5", "tier": "heavy", "title": "전체 QA"}, g=_g_press, cpu_idle=50.0, running_heavy=99)
+            assert _v6["allow"] is False, _v6
+            assert two_lane_verdict({"id": "T7", "tier": "heavy", "title": "전체 QA"}, g=_g_slot, cpu_idle=50.0,
+                                    running_heavy=5)["allowed"] is False, "쿨다운 중 peek 는 거부"
+            os.environ["HEAVY_PROGRESS_SLOT_V1"] = "0"
+            _v7 = claim_lane_gate({"id": "T6", "tier": "heavy", "title": "전체 QA"}, g=_g_slot, cpu_idle=50.0, running_heavy=5)
+            assert _v7["allow"] is False, _v7
+            os.environ.pop("HEAVY_PROGRESS_SLOT_V1", None)
+        finally:
+            os.environ.pop("HEAVY_PROGRESS_SLOT_FILE", None)
+            os.environ.pop("HEAVY_PROGRESS_COOLDOWN_SEC", None)
+            shutil.rmtree(_sp, ignore_errors=True)
+        _q = Path(tempfile.mkdtemp(prefix="lane_cap_live_"))
+        try:
+            (_q / "진행중").mkdir(parents=True, exist_ok=True)
+            (_q / "진행중" / "live.md").write_text('---\nid: "L1"\ntier: "heavy"\nclaimed_by: "w1"\nleased_by: "w1"\nlease_until: "2099-01-01T00:00:00+09:00"\ntitle: "전체 QA"\n---\n본문\n', encoding="utf-8")
+            (_q / "진행중" / "ghost.md").write_text('---\nid: "L2"\ntier: "heavy"\nclaimed_by: "w2"\nleased_by: "w2"\nlease_until: "2020-01-01T00:00:00+09:00"\ntitle: "전체 QA"\n---\n본문\n', encoding="utf-8")
+            (_q / "진행중" / "blocked.md").write_text('---\nid: "L3"\ntier: "heavy"\nclaimed_by: "w3"\nlease_until: "2099-01-01T00:00:00+09:00"\nblocked_reason: "x"\ntitle: "전체 QA"\n---\n본문\n', encoding="utf-8")
+            assert heavy_running_count(qroot=str(_q)) == 1, heavy_running_count(qroot=str(_q))
+            os.environ["HEAVY_RUNNING_LIVE_V1"] = "0"
+            assert heavy_running_count(qroot=str(_q)) == 3
+            os.environ.pop("HEAVY_RUNNING_LIVE_V1", None)
+        finally:
+            shutil.rmtree(_q, ignore_errors=True)
     finally:
         if _tl_old is None:
             os.environ.pop("TWO_LANE_QUEUE_V1", None)
         else:
             os.environ["TWO_LANE_QUEUE_V1"] = _tl_old
-    print("LANE_CAP_SELFTEST PASS: floor(off/half/full·cap=total) · heavy_kind_cap(1~2) · slot · rootcause(no kill) · two_lane(작업종류 판별·load_gate PSI/CPU 동적 상한·롤백)")
+        for _k, _v in _tl_env_keep.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+    print("LANE_CAP_SELFTEST PASS: floor(off/half/full·cap=total) · heavy_kind_cap(1~2) · slot · rootcause(no kill) · two_lane(작업종류 판별·load_gate PSI/CPU 동적 상한·standard·진행슬롯·롤백)")
     return 0
 
 

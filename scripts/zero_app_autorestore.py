@@ -219,6 +219,44 @@ def _bus_note(msg, wake_exec=False):
         pass
 
 
+# ── 261228-566(#5184) STUDY_V2_STUB_RESTORE_GUARD: 복원 스냅샷 검증 + 스텁 덮어쓰기 진단 ──
+# 롤백(1초): AUTORESTORE_VERIFY_SNAP_V1=0 → 예전처럼 크기(<MIN_HTML_FLOOR)·'<' 첫 글자만 본다.
+def _verify_snap_v1_on():
+    return os.getenv("AUTORESTORE_VERIFY_SNAP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _snap_bad_reason(data: bytes, markers=(), minb: int = 0) -> str:
+    """복원하려는 스냅샷이 대상 화면의 최소 크기·필수 표지를 못 갖추면 사유 문자열, 정상이면 ''."""
+    need = max(int(minb or 0), MIN_HTML_FLOOR)
+    if len(data) < need:
+        return "snap_small_%dB<%dB" % (len(data), need)
+    txt = data.decode("utf-8", errors="ignore")
+    low = txt.lower()
+    if not ("<html" in low and "</html>" in low and "<body" in low):
+        return "snap_shell_missing"
+    for mk in (markers or ()):
+        if mk not in txt:
+            return "snap_marker_missing:%s" % mk
+    return ""
+
+
+def _stub_identity(name: str, live_path: str, data: bytes) -> bool:
+    """라이브가 같은 폴더의 리다이렉트 스텁(study.html)과 바이트까지 같으면 True — 덮어쓰기 사고 표식."""
+    try:
+        if name != "study":
+            return False
+        stub = os.path.join(DASH, "study.html")
+        if not (os.path.exists(stub) and os.path.exists(live_path)):
+            return False
+        if os.path.abspath(stub) == os.path.abspath(live_path):
+            return False
+        with open(stub, "rb") as f:
+            sdata = f.read()
+        return len(sdata) < MIN_HTML_FLOOR and sdata == data
+    except OSError:
+        return False
+
+
 def run(apply=False):
     st = _load_state()
     st.setdefault("targets", {})
@@ -267,6 +305,13 @@ def run(apply=False):
             reason = "html_%dB<%dB" % (nb, MIN_HTML_FLOOR)
         else:
             reason = "total_%dB<%dB" % (total_b, minb)
+        if _verify_snap_v1_on() and os.path.exists(live):
+            try:
+                with open(live, "rb") as _lf:
+                    if _stub_identity(name, live, _lf.read()):
+                        reason = "stub_overwrite(study.html->%s)" % fn
+            except OSError:
+                pass
         res["bad"].append("%s:%s" % (name, reason))
         tinfo.update({"ok": False, "status": status, "bytes": nb, "total_bytes": total_b, "bad_reason": reason, "at": _now_iso()})
         st["targets"][name] = tinfo
@@ -296,6 +341,12 @@ def run(apply=False):
             res["failed"].append("%s:snapshot_bad" % name)
             tinfo["last_error"] = "snapshot_bad"
             continue
+        if _verify_snap_v1_on():
+            _why = _snap_bad_reason(snap, markers, minb)
+            if _why:
+                res["failed"].append("%s:%s" % (name, _why))
+                tinfo["last_error"] = _why
+                continue
 
         modifier = _detect_modifier(live)
         bak = _backup_broken(name, live)

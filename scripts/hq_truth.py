@@ -88,11 +88,26 @@ def fmt(ts):
     return datetime.datetime.fromtimestamp(ts).strftime('%m-%d %H:%M') if ts else '-'
 
 
+_SKIP_DIR_NAMES = {'_아카이브', '아카이브', '_백업', '.claim_locks', '__pycache__'}
+_SKIP_DIR_PREFIXES = ('_아카이브', '아카이브', '_백업', 'archive')
+
+
+def _archive_subdir_skip_v1():
+    # 261229 HERMES355: 하위 아카이브 폴더(예: 대기/_아카이브_기반영중복_261228, 보류/archive/dup)의 md를
+    # 큐 티켓으로 세어 내던 거짓 경보를 막는다. HQ_TRUTH_ARCHIVE_SKIP_V1=0 → 예전 동작(1초 롤백).
+    return os.environ.get('HQ_TRUTH_ARCHIVE_SKIP_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+def _skip_dir_name(d):
+    if d in _SKIP_DIR_NAMES:
+        return True
+    return _archive_subdir_skip_v1() and any(d.startswith(p) for p in _SKIP_DIR_PREFIXES)
+
+
 def count_md(folder):
     total = 0
-    skip = {'_아카이브', '아카이브', '_백업', '.claim_locks', '__pycache__'}
     for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if d not in skip and not d.startswith('.')]
+        dirs[:] = [d for d in dirs if not _skip_dir_name(d) and not d.startswith('.')]
         total += sum(1 for f in files if f.endswith('.md') and '.bak' not in f and not f.startswith('.'))
     return total
 
@@ -120,14 +135,13 @@ def _store_drift_once():
     qroot = pathlib.Path(Q)
     if not os.path.exists(QUEUE_DB):
         return ['거울 DB 없음: %s' % QUEUE_DB], 0
-    skip = {'_아카이브', '아카이브', '_백업', '.claim_locks', '__pycache__'}
     md_map = {}
     for folder in ('대기', '진행중', '보류'):
         sub = qroot / folder
         if not sub.exists():
             continue
         for root, dirs, files in os.walk(sub):
-            dirs[:] = [d for d in dirs if d not in skip and not d.startswith('.')]
+            dirs[:] = [d for d in dirs if not _skip_dir_name(d) and not d.startswith('.')]
             for fn in files:
                 if fn.endswith('.md') and '.bak' not in fn and not fn.startswith('.'):
                     rel = str((pathlib.Path(root) / fn).relative_to(qroot))

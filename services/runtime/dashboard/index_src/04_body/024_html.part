@@ -20,7 +20,7 @@
                         <div id="ops-subtab-cron" style="display:none;">
                             <div class="card">
                                 <div class="card-header">
-                                    <span class="card-title"> 헤르메스 자동화 정기 작업 (크론 6개)</span>
+                                    <span class="card-title"> 자동화 정기 작업 (크론 6개)</span>
                                     <span class="badge status-ok" id="ops-cron-active-badge">6개 가동 중</span>
                                 </div>
                                 <div style="font-size: 0.88rem; color: var(--text-sub); margin-bottom: 12px; line-height: 1.5;">

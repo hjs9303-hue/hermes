@@ -248,23 +248,49 @@ def _scan_tickets(root):
     return out
 
 
+def _qmw_canon_rows_on():
+    """261229-COST3-QMW-CANON: =0 이면 예전(머리말 원본 id 그대로) 대조로 롤백."""
+    return os.environ.get("QMW_CANON_ROWS_V1", "1") != "0"
+
+
 def _cache_rows(cache, rels):
-    """스냅샷 캐시 → queue_db.folder_rows 와 같은 6필드 행 dict."""
+    """스냅샷 캐시 → queue_db.folder_rows 와 같은 6필드 행 dict.
+
+    261229-COST3-QMW-CANON: queue_db.folder_rows 는 canonicalize_rows 를 거쳐 같은 id 사본에
+    파생 id(__hash)를 붙이는데, 여기서 머리말 원본 id 로만 비교하면 DB(파생 id)와 매 회차
+    '다르다'로 보여 10초마다 17행을 다시 mirror 했다(그 mirror 가 파생 id transition 이벤트를
+    하루 469회 찍음). folder_rows 와 100% 같은 13칸 행을 만들어 canonicalize_rows 를 태운다.
+    롤백: QMW_CANON_ROWS_V1=0 → 종전 동작.
+    """
     ids = None
     if any(not c[2] for c in cache.values()):
         ids = queue_db.resolve_ids(list(rels))
-    rows = {}
+    if not _qmw_canon_rows_on():
+        rows = {}
+        for rel, c in cache.items():
+            folder = rel.split("/", 1)[0]
+            parts = rel.split("/")
+            holder = parts[1] if folder == "진행중" and len(parts) > 2 else ""
+            rows[rel] = {"filename": rel,
+                         "id": c[2] or ((ids or {}).get(rel, "")),
+                         "folder": folder, "status": folder,
+                         "owner": c[3],
+                         "claimed_by": c[4] or (holder if folder == "진행중" else ""),
+                         "title": c[5]}
+        return rows
+    tups = []
     for rel, c in cache.items():
         folder = rel.split("/", 1)[0]
         parts = rel.split("/")
         holder = parts[1] if folder == "진행중" and len(parts) > 2 else ""
-        rows[rel] = {"filename": rel,
-                     "id": c[2] or ((ids or {}).get(rel, "")),
-                     "folder": folder, "status": folder,
-                     "owner": c[3],
-                     "claimed_by": c[4] or (holder if folder == "진행중" else ""),
-                     "title": c[5]}
-    return rows
+        _rid = c[2] or ((ids or {}).get(rel, "") or queue_db._derive_id(rel))
+        tups.append((rel, _rid, folder, folder, c[3],
+                     c[4] or (holder if folder == "진행중" else ""), "", c[5],
+                     "", "", "", "", float(c[0]) / 1e9))
+    if queue_db._canonical_on():
+        tups = queue_db.canonicalize_rows(tups)
+    return {r[0]: {"filename": r[0], "id": r[1], "folder": r[2], "status": r[3],
+                   "owner": r[4], "claimed_by": r[5], "title": r[7]} for r in tups}
 
 
 def _reconcile_inc(root, db):
