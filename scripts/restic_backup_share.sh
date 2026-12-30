@@ -19,6 +19,18 @@ MAX_LOAD="${MAX_LOAD:-12.0}"  # 261221 갈래C: 6.0은 상시 초과로 영구 �
 log() { printf '%s %s\n' "$(date '+%F %T%z')" "$*" >> "$LOG"; }
 
 # 2026-12-21 muse_2 (261221-555): 같은 원본(공유 폴더)을 읽는 백업끼리 겹치지 않게 한 줄로 세운다.
+# 261230 Astra R6: 공통 heavy_backup.lock 직렬화 — PG·4TB·nvme·offsite·3day 와 한 줄로 선다(순서 heavy fd6 → backup_src fd9).
+#   롤백(1초): RESTIC_HEAVY_LOCK_V1=0 또는 BACKUP_P0_GUARD_V1=0 (전체 공통 가드와 같은 규약).
+HEAVY_LOCK_FILE="${HEAVY_BACKUP_LOCK_FILE:-$HOME/.hermes/state/heavy_backup.lock}"
+if [ "${BACKUP_P0_GUARD_V1:-1}" != "0" ] && [ "${RESTIC_HEAVY_LOCK_V1:-1}" != "0" ]; then
+  mkdir -p "$(dirname "$HEAVY_LOCK_FILE")" 2>/dev/null || true
+  exec 6>>"$HEAVY_LOCK_FILE"
+  _hl_t0=$(date +%s)
+  if ! flock -w "${RESTIC_HEAVY_WAIT_SEC:-600}" 6; then
+    log "SKIP: heavy_backup.lock 대기 초과 ${RESTIC_HEAVY_WAIT_SEC:-600}s — 다른 백업 실행 중 (성공 아님, exit 75)"; exit 75
+  fi
+  printf '%s heavy_lock acquired owner=restic_backup_share waited=%ss lock=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(( $(date +%s) - _hl_t0 ))" "$HEAVY_LOCK_FILE" >> "${HEAVY_LOCK_FILE}.log" 2>/dev/null || true
+fi
 exec 9>"$HOME/.hermes/backup_src.lock"
 if ! flock -w "${BACKUP_LOCK_WAIT_SEC:-300}" 9; then
   log "SKIP: lock wait exceeded ${BACKUP_LOCK_WAIT_SEC:-300}s (다른 백업이 같은 원본을 읽는 중, 성공 아님, exit 75)"; exit 75
@@ -115,13 +127,25 @@ for idx in "${!VALID_SOURCES[@]}"; do
   fi
 done
 
+# 261229-623 (261230): restic snapshots --latest 1 은 (host, paths) 묶음마다 1개를 돌려준다.
+#   경로 목록이 회차마다 달라지면 오래된 묶음이 snaps[0] 에 와서, 신선한 스냅샷이 있어도 매번 재스캔했다
+#   (261230 08:09 회차 done=11 fresh=0 실측). 돌려받은 것 전부 중 가장 최신 시각으로 판정한다.
+#   롤백: RESTIC_UNIT_FRESH_MAX_V1=0 → 예전 snaps[0] 판정.
 unit_fresh() {
   restic snapshots --no-lock --json --tag "split-$1" --latest 1 2>/dev/null \
-    | FRESH_SEC="$FRESH_SEC" python3 -c '
+    | FRESH_SEC="$FRESH_SEC" RESTIC_UNIT_FRESH_MAX_V1="${RESTIC_UNIT_FRESH_MAX_V1:-1}" python3 -c '
 import json, os, sys, datetime
 try:
     snaps = json.load(sys.stdin)
-    t = datetime.datetime.fromisoformat(snaps[0]["time"].replace("Z", "+00:00"))
+    if isinstance(snaps, dict):
+        snaps = [snaps]
+    if os.environ.get("RESTIC_UNIT_FRESH_MAX_V1", "1") == "0":
+        times = [datetime.datetime.fromisoformat(snaps[0]["time"].replace("Z", "+00:00"))]
+    else:
+        times = [datetime.datetime.fromisoformat(s["time"].replace("Z", "+00:00")) for s in snaps]
+    if not times:
+        sys.exit(1)
+    t = max(times)
 except Exception:
     sys.exit(1)
 age = (datetime.datetime.now(datetime.timezone.utc) - t).total_seconds()

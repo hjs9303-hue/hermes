@@ -27,6 +27,64 @@ def iso(ts):
 def now_iso():
     return iso(time.time())
 
+# ── 261230 AE-GAP2: 배정 전 4질문 경고 집계(소비부) ─────────────────────────
+#   supervisor_core.ctrl4q_probe 가 남긴 state/ctrl4q_advisory.jsonl 을 읽어 최근 24h 분포만 센다.
+#   0토큰 · 읽기 전용 · 파일이 없거나 비면 None(지어내지 않음). CTRL4Q_ADVISORY_V1=0 이면 None.
+def ctrl4q_summary(log_path=None, window_sec=86400):
+    if os.environ.get("CTRL4Q_ADVISORY_V1", "1").strip() == "0":
+        return None
+    p = log_path or os.environ.get("CTRL4Q_LOG") or os.path.join(STATE, "ctrl4q_advisory.jsonl")
+    try:
+        if not os.path.exists(p):
+            return None
+        now = time.time()
+        n = gaps_tot = q2_key = 0
+        by = {"q1": {}, "q3": {}, "q4": {}}
+        newest = None
+        with open(p, encoding="utf-8", errors="ignore") as fh:
+            for ln in fh.readlines()[-4000:]:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                except Exception:
+                    continue
+                ts = r.get("ts") or ""
+                if ts:
+                    try:
+                        t = datetime.datetime.fromisoformat(ts).timestamp()
+                    except Exception:
+                        t = None
+                    if t and now - t > window_sec:
+                        continue
+                    if t:
+                        newest = max(newest or t, t)
+                n += 1
+                gaps_tot += int(r.get("gaps") or 0)
+                for k in ("q1", "q3", "q4"):
+                    v = str(r.get(k) or "?")
+                    by[k][v] = by[k].get(v, 0) + 1
+                if str(r.get("q2") or "").startswith("KEY:"):
+                    q2_key += 1
+        if n == 0:
+            return None
+        return {
+            "source": "state/ctrl4q_advisory.jsonl",
+            "window_hours": int(window_sec // 3600),
+            "records": n,
+            "avg_missing_grounds": round(gaps_tot / float(n), 2),
+            "q1_purpose": by["q1"],
+            "q2_has_dup_key": q2_key,
+            "q3_executable": by["q3"],
+            "q4_net_gain": by["q4"],
+            "newest": iso(newest) if newest else None,
+            "note": "경고 전용 — 배정을 막지 않는다. UNKNOWN 은 '판단 근거 없음'이다.",
+        }
+    except Exception:
+        return None
+
+
 def light(value, status, source, measured_at, age_sec, threshold, note=""):
     stale = (age_sec is None) or (age_sec > (TTL_QUEUE if source.startswith("queue") else TTL_ALERTS))
     if stale:
@@ -284,7 +342,11 @@ def _receipt_check_head(head, tid, check_disk=True):
     if lvl < 2 or r.get("receipt_test_rc") != "0":
         return "invalid", "미실행 시험(level=%s rc=%s)" % (lvl, r.get("receipt_test_rc"))
     if r.get("receipt_test_out_sha") == _hl.sha256(b"").hexdigest():
-        return "invalid", "미실행 시험(빈 출력)"
+        # 261230 PROP1006: rc=0·2단 이상 실행 검사가 조용히 통과한 무출력 영수증은 정상 인정
+        #   (test -s ... && node --check ... 처럼 성공해도 출력이 없는 검사가 실제로 있다).
+        #   롤백: RECEIPT_SILENT_RC0_V1=0 → 예전처럼 invalid.
+        if os.environ.get("RECEIPT_SILENT_RC0_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+            return "invalid", "미실행 시험(빈 출력)"
     if not _rb_digest_ok(r):
         return "invalid", "영수증 위변조(digest 불일치)"
     if check_disk and r.get("receipt_files"):
@@ -302,10 +364,133 @@ def _receipt_check_head(head, tid, check_disk=True):
             except Exception:
                 pass
         if stale:
-            return "invalid", "오래된 SHA(바뀐 파일 %d개)" % stale
+            # 261230 SLOT1-5IMPROVE: 완료 뒤 파일이 바뀐 것은 위변조·실패가 아니라
+            #   후속 작업으로 코드 버전이 넘어간 것(비대상) — valid/stale/gone/invalid 로 분리한다.
+            return "stale", "이후 변경(바뀐 파일 %d개)" % stale
         if missing:
-            return "invalid", "옛 경로(사라진 파일 %d개)" % missing
+            return "gone", "옛 경로(사라진 파일 %d개)" % missing
     return "valid", ""
+
+
+# ---------- 261230 P0 RECHECK_SNR_CLASSIFY_V1: 재검사 실패 5상태 분류(SNR) ----------
+# 뿌리: 하루 뒤 재검사 실패(verify_l4_result=실패) 121건에 기능 퇴행 11건(9.1%)과
+#   경로 변경·외부 장애·영수증 낡음 110건이 섞여 모두 같은 경고로 보였다.
+#   실패 1건을 5상태로 가려 고우선(REGRESSION)만 승격하고, 미분류는 UNKNOWN 그대로 남긴다(자동 삭제 0).
+#   우선순위: REGRESSION(항상 최우선) → TARGET_CHANGED → DEPENDENCY_DOWN → STALE_EVIDENCE → UNKNOWN.
+# 롤백(1초): RECHECK_SNR_CLASSIFY_V1=0 → snr 블록을 내지 않고 종전과 100% 동일.
+RECHECK_SNR_ENV = "RECHECK_SNR_CLASSIFY_V1"
+RECHECK_SNR_STATES = ("REGRESSION", "TARGET_CHANGED", "DEPENDENCY_DOWN", "STALE_EVIDENCE", "UNKNOWN")
+RECHECK_SNR_TIMEOUT_RCS = (124, 125, 126, 127)
+RECHECK_SNR_EVIDENCE = os.path.join(STATE, "recheck_snr_evidence.json")
+
+
+def recheck_snr_on():
+    return os.environ.get(RECHECK_SNR_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def classify_recheck_snr(rec):
+    """재검사 실패 1건의 근거(rec)를 5상태 하나로 분류한다(읽기 전용 · 부수효과 0).
+
+    - REGRESSION      : 확정 기능 퇴행. 다른 소음 사유가 함께 있어도 항상 최우선.
+    - TARGET_CHANGED  : 기준선 파일 바뀜/사라짐, 검사 대상 경로 소멸·이동.
+    - DEPENDENCY_DOWN : 타임아웃(rc 124~127)·외부/공용 장애로 검사 자체가 못 돎.
+    - STALE_EVIDENCE  : 코드 변경으로 영수증·옛 문구/수치가 낡음.
+    - UNKNOWN         : 근거 부족(미분류). 자동 삭제/제외하지 않고 목록에 남긴다.
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    if rec.get("regression_confirmed") is True or rec.get("regression") is True:
+        return "REGRESSION"
+    try:
+        _drift = int(str(rec.get("baseline_drift") or 0) or 0)
+    except Exception:
+        _drift = 0
+    try:
+        _missing = int(str(rec.get("baseline_missing") or 0) or 0)
+    except Exception:
+        _missing = 0
+    if rec.get("target_changed") is True or _drift > 0 or _missing > 0:
+        return "TARGET_CHANGED"
+    try:
+        _rc = int(rec.get("rc"))
+    except Exception:
+        _rc = None
+    if rec.get("dependency_down") is True or (_rc in RECHECK_SNR_TIMEOUT_RCS):
+        return "DEPENDENCY_DOWN"
+    if rec.get("stale_evidence") is True:
+        return "STALE_EVIDENCE"
+    return "UNKNOWN"
+
+
+def _recheck_snr_evidence_load():
+    """감사 근거(선택) — {티켓id: {근거flag: true}} JSON. 없거나 깨지면 빈 dict(→ 전부 UNKNOWN 유지)."""
+    try:
+        with open(RECHECK_SNR_EVIDENCE, encoding="utf-8") as f:
+            d = json.load(f)
+        t = d.get("tickets") if isinstance(d, dict) else d
+        return t if isinstance(t, dict) else {}
+    except Exception:
+        return {}
+
+
+def _recheck_snr_ticket_record(path):
+    """티켓 머리말·재검사 로그에서 기계적으로 읽히는 근거만 뽑는다(읽기 전용)."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            txt = fh.read(65536)
+    except OSError:
+        return {}
+    rec = {}
+    head = txt[:12000]
+    if head.startswith("---") and re.search(r"\n---\s*(\n|$)", head[3:]):
+        _d = _canon_fm(head, "verify_l4_baseline_drift")
+        _m = _canon_fm(head, "verify_l4_baseline_missing")
+        if _d:
+            rec["baseline_drift"] = _d
+        if _m:
+            rec["baseline_missing"] = _m
+    _ms = re.findall(r"하루 뒤 다시 보기 (?:실패|비대상|미확인)\([^\n]*?rc=(-?\d+)", txt)
+    if _ms:
+        rec["rc"] = _ms[-1]
+    return rec
+
+
+def recheck_snr_summary(fail_ids, records=None):
+    """실패 티켓 id 목록 → 5상태 건수·목록. UNKNOWN 은 버리지 않고 그대로 남긴다(auto_delete 0)."""
+    recs = records if isinstance(records, dict) else {}
+    states = {s: 0 for s in RECHECK_SNR_STATES}
+    ids = {s: [] for s in RECHECK_SNR_STATES}
+    for tid in (fail_ids or []):
+        st = classify_recheck_snr(recs.get(tid))
+        states[st] += 1
+        if len(ids[st]) < 200:
+            ids[st].append(tid)
+    return {"states": states, "ids": ids, "auto_delete": 0,
+            "고우선": "REGRESSION", "고우선_ids": ids["REGRESSION"],
+            "미분류": "UNKNOWN", "미분류_ids": ids["UNKNOWN"],
+            "미분류_유지": True, "우선순위": list(RECHECK_SNR_STATES), "env": RECHECK_SNR_ENV}
+
+
+def recheck_snr_selftest():
+    """거짓 PASS 차단 시험: ① 확정 퇴행 + 다른 소음 사유 → 반드시 REGRESSION ② 미분류 → UNKNOWN 유지."""
+    r = {}
+    r["regression_beats_noise"] = classify_recheck_snr(
+        {"regression_confirmed": True, "target_changed": True, "dependency_down": True,
+         "stale_evidence": True, "baseline_drift": "3", "baseline_missing": "1", "rc": 124}) == "REGRESSION"
+    r["unknown_kept"] = classify_recheck_snr({}) == "UNKNOWN"
+    _u = recheck_snr_summary(["t_unknown"], {"t_unknown": {}})
+    r["unknown_not_dropped"] = (_u["states"]["UNKNOWN"] == 1 and _u["states"]["REGRESSION"] == 0
+                                and _u["ids"]["UNKNOWN"] == ["t_unknown"] and _u["auto_delete"] == 0
+                                and _u["미분류_유지"] is True)
+    r["priority_chain"] = (
+        classify_recheck_snr({"target_changed": True, "dependency_down": True, "stale_evidence": True}) == "TARGET_CHANGED"
+        and classify_recheck_snr({"dependency_down": True, "stale_evidence": True}) == "DEPENDENCY_DOWN"
+        and classify_recheck_snr({"stale_evidence": True}) == "STALE_EVIDENCE"
+        and classify_recheck_snr({"rc": "124"}) == "DEPENDENCY_DOWN"
+        and classify_recheck_snr({"baseline_drift": "2"}) == "TARGET_CHANGED"
+        and classify_recheck_snr({"regression": True, "rc": 127, "baseline_drift": "5"}) == "REGRESSION"
+    )
+    r["ok"] = all(v is True for v in r.values())
+    return r
 
 
 def canonical_done_4buckets(now=None):
@@ -426,7 +611,9 @@ def canonical_done_4buckets(now=None):
     strict = _strict_on()
     weak_to_review = 0
     _receipt_on = _receipt_bind_on()
-    _receipt_stat = {"checked": 0, "valid": 0, "invalid": 0, "missing": 0, "invalid_examples": []}
+    _receipt_stat = {"checked": 0, "valid": 0, "invalid": 0, "missing": 0, "invalid_examples": [],
+                     "stale": 0, "gone": 0, "stale_examples": [],
+                     "note": "valid=통과 · invalid=실패 · stale=이후 변경(비대상) · gone=옛 경로(비대상) · missing=영수증 없음(옛 완료·비대상)"}
     for tid, (_ts, _p, txt, head) in seen.items():
         vr = _canon_fm(head, "verify_result")
         vrc = _canon_fm(head, "verify_rc")
@@ -449,9 +636,18 @@ def canonical_done_4buckets(now=None):
             _rst, _rwhy = _receipt_check_head(head, tid)
             if _rst != "missing":
                 _receipt_stat["checked"] += 1
-                _receipt_stat["valid" if _rst == "valid" else "invalid"] += 1
-                if _rst == "invalid" and len(_receipt_stat["invalid_examples"]) < 5:
-                    _receipt_stat["invalid_examples"].append("%s:%s" % (tid, _rwhy))
+                if _rst == "valid":
+                    _receipt_stat["valid"] += 1
+                elif _rst == "stale":
+                    _receipt_stat["stale"] += 1
+                    if len(_receipt_stat["stale_examples"]) < 5:
+                        _receipt_stat["stale_examples"].append("%s:%s" % (tid, _rwhy))
+                elif _rst == "gone":
+                    _receipt_stat["gone"] += 1
+                else:
+                    _receipt_stat["invalid"] += 1
+                    if len(_receipt_stat["invalid_examples"]) < 5:
+                        _receipt_stat["invalid_examples"].append("%s:%s" % (tid, _rwhy))
     total = sum(buckets.values())
     valid = buckets["설치 완료"] + buckets["재사용"]
     res = {
@@ -469,7 +665,7 @@ def canonical_done_4buckets(now=None):
     if _receipt_on:
         res["receipt"] = dict(_receipt_stat, env=RECEIPT_BIND_ENV)
     if os.environ.get("RECHECK_DISPLAY_V1", "1").strip() != "0":
-        _l4_counts = {"통과": 0, "실패": 0, "미확인": 0, "재검사 불가": 0, "대기": 0}
+        _l4_counts = {"통과": 0, "실패": 0, "미확인": 0, "재검사 불가": 0, "비대상": 0, "대기": 0}
         _l4_fail = []
         _l4_links = []
         for _tid, _v in _l4_seen.items():
@@ -482,7 +678,7 @@ def canonical_done_4buckets(now=None):
                     _l4_links.append({"id": _tid, "ticket": _l4_paths.get(_tid, "")})
         res["recheck"] = {
             "실패": _l4_counts["실패"], "미확인": _l4_counts["미확인"], "재검사 불가": _l4_counts["재검사 불가"],
-            "대기": _l4_counts["대기"], "통과": _l4_counts["통과"],
+            "비대상": _l4_counts["비대상"], "대기": _l4_counts["대기"], "통과": _l4_counts["통과"],
             "실패_예시": _l4_fail,
             # 계약3: 재검사 실패는 새 티켓을 만들지 않고 원래 티켓(head)에 결속한다 — 실패_연결 = 원래 티켓 id·경로
             "실패_연결": _l4_links,
@@ -490,6 +686,21 @@ def canonical_done_4buckets(now=None):
             "실패_후속": "261226-P1-ERROR-TO-GATE-LOOP",
             "재점검": "python3 ~/.hermes/scripts/queue_board.py recheck (queue_auto_verify 5분 회차가 자동 호출)",
         }
+        if recheck_snr_on():
+            # 261230 P0 RECHECK_SNR_CLASSIFY_V1: 실패를 5상태로 가른다(고우선 REGRESSION · UNKNOWN 유지).
+            _snr_fail = [t for t, v in _l4_seen.items() if v == "실패"]
+            _snr_ev = _recheck_snr_evidence_load()
+            _snr_recs = {}
+            for _t in _snr_fail:
+                _rec = dict(_snr_ev.get(_t)) if isinstance(_snr_ev.get(_t), dict) else {}
+                _rel = _l4_paths.get(_t, "")
+                if _rel:
+                    try:
+                        _rec = dict(_recheck_snr_ticket_record(os.path.join(DONE_ROOT, _rel)), **_rec)
+                    except Exception:
+                        pass
+                _snr_recs[_t] = _rec
+            res["recheck"]["snr"] = recheck_snr_summary(_snr_fail, _snr_recs)
     return res
 
 
@@ -601,6 +812,10 @@ def main():
         lights["safety_anomalies"] = light(None, "gray", "state/scan_meta_alerts.json", None, None,
                                            "green 0 / yellow 1~2 / red>=3", "경보 파일 없음")
 
+    try:
+        _c4s = ctrl4q_summary()
+    except Exception:
+        _c4s = None
     out = {
         "version": 1,
         "ticket": "261229-281",
@@ -610,6 +825,7 @@ def main():
         "composite_note": "가짜 종합점수 없음 — 신호등 5개를 그대로 본다",
         "lights": lights,
         "done_buckets": done_buckets,
+        "ctrl4q": _c4s,
         "dashboard": {
             "json_path": OUT,
             "ready": True,
@@ -635,6 +851,12 @@ def main():
                 _rcp.get("실패", 0), _rcp.get("미확인", 0), _rcp.get("재검사 불가", 0),
                 _rcp.get("대기", 0), _rcp.get("통과", 0),
                 _rcp.get("원본티켓_연결"), _rcp.get("새_티켓_생성", 0)))
+        if done_buckets and isinstance(done_buckets.get("recheck"), dict) and isinstance(done_buckets["recheck"].get("snr"), dict):
+            _snr = done_buckets["recheck"]["snr"]
+            _sn = _snr.get("states") or {}
+            print("RECHECK_SNR " + " ".join("%s=%d" % (k, _sn.get(k, 0)) for k in RECHECK_SNR_STATES)
+                  + " 고우선=REGRESSION 미분류유지=%s 자동삭제=%d" % (
+                      _snr.get("미분류_유지"), _snr.get("auto_delete", 0)))
         if done_buckets and isinstance(done_buckets.get("receipt"), dict):
             _rct = done_buckets["receipt"]
             print("RECEIPT 검사=%d 정상=%d 잘못=%d %s" % (

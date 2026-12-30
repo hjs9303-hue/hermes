@@ -680,7 +680,8 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
     if os.environ.get("FREE_PREWORK_RR_V1", "1") != "0" and (team == "nvidia_team" or _cfnv_all):
         try:
             import free_llm_helper as _flh
-            _rr = _flh.free_round_robin(prompt, max_tokens=mt, timeout=20, agent="free_team_prework", max_tries=2)
+            _rr = _flh.free_round_robin(prompt, max_tokens=mt, timeout=20, agent="free_team_prework", max_tries=2,
+                ticket_id=pid if os.getenv("V02_USAGE_CONTEXT","1") != "0" else None)
             if _rr and _rr.strip():
                 return {"team": team, "lane": idx, "pid": pid, "ok": True, "status": 200,
                         "sec": round(time.time() - t0, 2), "max_tokens": mt, "error": "",
@@ -698,7 +699,8 @@ def call_lane(team, idx, key, pid, title, body, task_kind=None):
             import free_llm_helper as _flh
             _res = _flh._call_endpoint(
                 _eid, [{"role": "user", "content": prompt}], model=_mdl,
-                max_tokens=mt, timeout=60, temperature=0.2)
+                max_tokens=mt, timeout=60, temperature=0.2,
+                **({"agent":"free_team_prework","ticket_id":pid} if os.getenv("V02_USAGE_CONTEXT","1") != "0" else {}))
         except Exception:
             _res = {"ok": False, "text": "", "status": 0, "error": "free_llm_helper_exc"}
         if not _res.get("ok"):

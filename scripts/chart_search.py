@@ -1,6 +1,7 @@
 """Canonical chart search and persistent UI state for every Hermes bot."""
 from __future__ import annotations
 import fcntl
+import time
 import json, os, re
 from contextlib import contextmanager
 from pathlib import Path
@@ -91,28 +92,57 @@ def _has_hangul(value: str) -> bool:
     return any("가" <= char <= "힣" for char in value)
 
 
-def candidates(query: str, limit: int=8) -> list[tuple[str,str]]:
-    global _index
-    if _index is None:
-        try:
-            d=json.loads(MAP.read_text(encoding='utf-8'))
-            names=d.get('ticker_to_korean', {})
-            english_names=d.get('ticker_to_english', {})
-            _index=[(_norm(str(a)), str(a), str(names.get(str(t).upper()) or a), str(t).upper())
-                    for a, t in d.get('alias_to_ticker', {}).items()]
-            # The alias map contains tickers and selected short aliases. Add
-            # every downloaded full English company name as a search key.
-            # A verified Korean name stays as the result label when present.
-            for ticker, english_name in english_names.items():
-                symbol=str(ticker).upper()
-                english=str(english_name).strip()
-                korean=str(names.get(symbol, "")).strip()
-                label=korean if _has_hangul(korean) else english
-                if english and symbol:
-                    _index.append((_norm(english), english, label, symbol))
-        except (OSError,ValueError): _index=[]
+class LookupResult(list):
+    """List-compatible result. Inspect .status before interpreting an empty list."""
+
+    def __init__(self, rows=(), *, status=None):
+        super().__init__(rows)
+        self.status = status or ("FOUND" if self else "NOT_FOUND")
+
+
+_index_version = None
+_index_lock = Lock()
+
+
+def _build_index():
+    d=json.loads(MAP.read_text(encoding='utf-8'))
+    if not isinstance(d, dict) or not any(k in d for k in ("alias_to_ticker", "ticker_to_english")):
+        raise ValueError("missing search map")
+    names=d.get('ticker_to_korean', {})
+    english_names=d.get('ticker_to_english', {})
+    index=[(_norm(str(a)), str(a), str(names.get(str(t).upper()) or a), str(t).upper())
+            for a, t in d.get('alias_to_ticker', {}).items()]
+    # The alias map contains tickers and selected short aliases. Add
+    # every downloaded full English company name as a search key.
+    # A verified Korean name stays as the result label when present.
+    for ticker, english_name in english_names.items():
+        symbol=str(ticker).upper()
+        english=str(english_name).strip()
+        korean=str(names.get(symbol, "")).strip()
+        label=korean if _has_hangul(korean) else english
+        if english and symbol:
+            index.append((_norm(english), english, label, symbol))
+    return index
+
+
+def candidates(query: str, limit: int=8, *, max_age_s=None) -> list[tuple[str,str]]:
+    """Optional caller freshness budget in seconds. Failed loads are retryable."""
+    global _index, _index_version
+    enabled = os.getenv("CHART_SEARCH_STATUS_V1", "1") != "0"
+    try:
+        with _index_lock:
+            info = MAP.stat()
+            version = (MAP, info.st_ino, info.st_mtime_ns, info.st_size)
+            if enabled and max_age_s is not None and time.time() - info.st_mtime > max_age_s:
+                return LookupResult(status="STALE")
+            if _index is None or version != _index_version:
+                index = _build_index()
+                _index, _index_version = index, version
+            index = _index
+    except (OSError, ValueError, TypeError, AttributeError):
+        return LookupResult(status="ERROR") if enabled else []
     n=_norm(query); found={}
-    for alias,raw,label,ticker in _index:
+    for alias,raw,label,ticker in index:
         label_norm = _norm(label); initials = _cho(label_norm)
         if n == ticker.casefold(): score = 0
         elif ticker.casefold().startswith(n): score = 1
@@ -125,5 +155,5 @@ def candidates(query: str, limit: int=8) -> list[tuple[str,str]]:
         prior = found.get(ticker)
         if prior is None or (score, _norm(chosen)) < (prior[0], _norm(prior[1])):
             found[ticker] = (score, chosen)
-    return [(name, ticker) for ticker, (_, name) in sorted(found.items(), key=lambda item: (item[1][0], _norm(item[1][1]), item[0]))[:limit]]
-
+    rows = [(name, ticker) for ticker, (_, name) in sorted(found.items(), key=lambda item: (item[1][0], _norm(item[1][1]), item[0]))[:limit]]
+    return LookupResult(rows) if enabled else rows

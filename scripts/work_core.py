@@ -102,6 +102,18 @@ def flag_on(name):
     return os.getenv(name, "1").strip().lower() not in ("0", "false", "off", "no")
 
 
+def d10_prep_on():
+    """Astra10 T8 D10_PREP — 기본 ON(1) · D10_PREP=0/false/off/no 면 종전 동작 100% 동일.
+    prep 중복 조회 제거(v11 전키 조회 후 옛 callsite 재조회 생략 · warm 중복 조회 생략)."""
+    return os.getenv("D10_PREP", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def d10_resume_on():
+    """Astra10 T9 D10_RESUME — 기본 ON(1) · D10_RESUME=0/false/off/no 면 종전 동작 100% 동일.
+    순수 준비(prep) 실패 재시도 재검증 · 체크포인트 이어달리기 연계 · HOLD 도 영수증 남김."""
+    return os.getenv("D10_RESUME", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def _wc3_hook(stage, **kw):
     """261229 WORK_CORE_3STAGE_V1 3단계(intake/pre_edit/verify) 훅 진입점 — 실패해도 본체 영향 없음(롤백 WORK_CORE_3STAGE_V1=0)."""
     try:
@@ -1155,8 +1167,8 @@ def _resume_log_hold(ticket, phase, guard):
             rec["limit_redesign_3q"] = _l3_hold
         with open(RESUME_HOLDS_LOG, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[work_core] _resume_log_hold failed: {e}", file=sys.stderr)
 
 
 def _resume_verified_commit_v1(report):
@@ -1402,6 +1414,22 @@ def resume_guard(ticket="", lease_token="", paths=None, phase="intake"):
         if _ho.get("has_verify_ok"):
             res.update({"reason": "handover_resume_from_verify", "resume_from": "verify",
                         "skip_steps": ["prep", "exec"], "handover": _ho})
+    elif (d10_resume_on() and prev_step == "intake"
+          and pd.get("outcome") == "FAIL" and not pd.get("executor_called")
+          and not pd.get("exec") and (pd.get("prep") or {}).get("ok") is True
+          and _same_lease and cur_tok and cur_tok == prev_tok and prev_rev == cur_rev):
+        # Retry a pure preparation via v11 (TTL, permission and artifact checks).
+        old = pd["prep"]
+        proof = (old.get("v11_prep") or {}).get("artifact_sha")
+        if (_v11p_sha(proof) and not old.get("blocked") and not old.get("locked_paths")
+                and not (old.get("recipe_prepass") or {}).get("matched")
+                and not old.get("already_resolved") and not old.get("stale_basis")
+                and not old.get("slot_saved") and old.get("artifact_ok") is True
+                and old.get("has_output") is True and type(old.get("rc")) is int and old["rc"] == 0):
+            res.update(verdict="RESUME_OK", reason="validated_prep_retry", skip_steps=[],
+                       resume_from="prep", prep_proof=proof)
+        else:
+            res.update(verdict="HOLD", hold=True, reason="prep_proof_missing")
     elif prev_step == "intake" and not pd.get("exec") and not pd.get("prep"):
         res.update({"verdict": "FRESH", "reason": "prior_intake_only"})
     elif _ho.get("has_verify_ok"):
@@ -1543,8 +1571,8 @@ def record_immunity_case(ticket, target, res, source="work_core.verify"):
                             last_same_ts = max(last_same_ts, float(old.get("ts_epoch") or 0))
                         except (TypeError, ValueError):
                             pass
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[work_core] immunity_cases read failed: {e}", file=sys.stderr)
     rec["recurred"] = prior_same
     rec["ts_epoch"] = int(time.time())
     if prior_same and (rec["ts_epoch"] - last_same_ts) < 300:
@@ -1946,8 +1974,8 @@ def try_rebase_patch_once(target_path, old_snippet, new_snippet):
         try:
             with open(ep, "wb") as fh:
                 fh.write(raw)
-        except OSError:
-            pass
+        except OSError as rb_e:
+            print(f"[work_core] rollback write failed for {ep}: {rb_e}", file=sys.stderr)
         locked = isinstance(e, PermissionError)
         res.update({"status": "CONFLICT_LOCKED" if locked else "CONFLICT_MANUAL_NEEDED",
                     "reason": ("core_lock_conflict" if locked else "write_failed: %s" % e), "method": method})
@@ -2221,8 +2249,8 @@ def find_index_matches(query, limit=5):
                         hits.append(s[:140])
                         if len(hits) >= limit:
                             return hits
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[work_core] index read failed ({p}): {e}", file=sys.stderr)
     return hits
 
 
@@ -2341,1292 +2369,102 @@ def extract_lease_token(ticket, lease_token=""):
             return m.group(1).strip()
     return ""
 
-# ══════════════════ 261227 LASTSHOT-2: 6경계 3값(task_id·lease_epoch·artifact_sha256) 영수증 자동 기록 ══════════════════
-#  롤백: BOUNDARY_TRACE3_V1=0 → 아래 필드를 영수증에 더하지 않는다(기존 스키마 그대로).
-def boundary_trace3_on():
-    return os.getenv("BOUNDARY_TRACE3_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+# ══════════════════ 261230 ARCH-R1: work_core.py 1차 핵심 분해 위임 (단방향 DAG · 순환참조 0) ══════════════════
+#  - zr_modules/wc_receipt_audit.py  (영수증·경계추적·AE3·스킬계측·in-toto·결과분류·리스검사 791줄 분리)
+#  - zr_modules/wc_router5_intake.py (5단 라우터코어: 조사·스킬·스크립트·LLM프록시·검증계획·원장 987줄 분리)
+#  롤백: WORK_CORE_MODULAR_V1=0 설정 시 진단 플래그로 표시(기존 공개 심볼 100% 재노출).
+from zr_modules import wc_receipt_audit as _wc_receipt_audit
+from zr_modules.wc_receipt_audit import *  # noqa: F401,F403
+from zr_modules import wc_router5_intake as _wc_router5_intake
+from zr_modules.wc_router5_intake import *  # noqa: F401,F403
+
+def _bind_extracted_work_core_modules():
+    _wc_receipt_audit.bind_runtime(
+        HOME=HOME,
+        SCRIPTS=SCRIPTS,
+        flag_on=flag_on,
+        coverage_v1_on=coverage_v1_on,
+        compute_input_rev=compute_input_rev,
+        _iter_inprog_tickets=_iter_inprog_tickets,
+        _ticket_id_matches=_ticket_id_matches,
+        # 261230 MERGE(current 93670b19 유지): split_drafts_261229 주입 헬퍼 3종도 추출모듈로 단방향 주입
+        _ui_route_for_target=globals().get("_ui_route_for_target"),
+        _stage_signal_worker=globals().get("_stage_signal_worker"),
+        _stage_signal_norm_worker=globals().get("_stage_signal_norm_worker"),
+    )
+    _wc_router5_intake.bind_runtime(
+        HERMES=HERMES,
+        SCRIPTS=SCRIPTS,
+        STATE=STATE,
+        WORK_CORE_RUNS_DIR=WORK_CORE_RUNS_DIR,
+        flag_on=flag_on,
+        dry_run_on=dry_run_on,
+        strict_json_result_on=strict_json_result_on,
+        is_rc_zero=is_rc_zero,
+        _strict_json_obj=_strict_json_obj,
+        run_cmd=run_cmd,
+        compute_input_rev=compute_input_rev,
+        _resume_file_sha=_resume_file_sha,
+        find_index_matches=find_index_matches,
+        _find_ticket_text=globals().get("_find_ticket_text"),
+    )
+
+_bind_extracted_work_core_modules()
 
 
-def extract_lease_epoch(ticket, default=0):
-    """티켓 머리말 lease_epoch(선점 세대) → 없으면 env HERMES_LEASE_EPOCH → default."""
+def _axis3_intake_ticket_context(ticket, paths=None, worker="", recent_lesson=None, timeout_s=0.5):
+    """MK01: stage_intake 착수 시 axis3_resolver.build_ticket_context 로 현행 버전 교훈 최대 1건 연결.
+    AXIS3_CORE_TRIO_V1=0 / AXIS3_HIVEMIND_V1=0 / ENV=0 또는 불일치·시간초과 시 None(기존 부가 요약·권한 불변)."""
+    for _k in ("ENV", "AXIS3_CORE_TRIO_V1", "AXIS3_HIVEMIND_V1"):
+        if os.environ.get(_k, "1").strip() == "0":
+            return None
     tid = str(ticket or "").strip()
-    if tid:
-        try:
-            for dp, fn in _iter_inprog_tickets():
-                p = os.path.join(dp, fn)
-                try:
-                    with open(p, encoding="utf-8", errors="ignore") as fh:
-                        head = fh.read(3000)
-                except Exception:
-                    continue
-                if not _ticket_id_matches(tid, fn, head):
-                    continue
-                m = re.search(r'^lease_epoch:\s*["\']?(\d+)', head, re.M)
-                if m:
-                    return int(m.group(1))
-                break
-        except Exception:
-            pass
-    try:
-        env = str(os.getenv("HERMES_LEASE_EPOCH", "") or "").strip()
-        if env.isdigit():
-            return int(env)
-    except Exception:
-        pass
-    try:
-        return int(default or 0)
-    except Exception:
-        return 0
-
-
-def _sha256_file(path):
-    try:
-        p = os.path.expanduser(str(path or "").strip())
-        if not p or not os.path.isfile(p):
-            return ""
-        h = hashlib.sha256()
-        with open(p, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        return h.hexdigest()
-    except Exception:
-        return ""
-
-
-def _sha256_targets_bundle(paths):
-    """검증 대상 파일 내용 해시 묶음(없으면 '')."""
-    rows = []
-    for p in sorted(set(str(x).strip() for x in (paths or []) if str(x or "").strip())):
-        d = _sha256_file(p)
-        if d:
-            rows.append("%s  %s" % (d, os.path.expanduser(p)))
-    if not rows:
-        return ""
-    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
-
-
-def stamp_boundary_trace3(report):
-    """영수증 최상위에 lease_epoch · artifact_sha256(+artifact_path/source) 기록. 실패해도 영수증은 그대로 쓴다."""
-    if not isinstance(report, dict):
-        return report
-    if not boundary_trace3_on():
-        return report
-    try:
-        report["lease_epoch"] = extract_lease_epoch(report.get("ticket") or "")
-    except Exception:
-        report["lease_epoch"] = 0
-    try:
-        art_paths, target_paths = [], []
-        for k in ("artifact", "artifact_path"):
-            v = report.get(k)
-            if isinstance(v, str) and v.strip():
-                art_paths.append(v.strip())
-        checks = (report.get("verify") or {}).get("checks") or []
-        for c in checks:
-            if not isinstance(c, dict):
-                continue
-            if c.get("tool") in ("artifact_check", "done_check_gate", "recipe_result_check"):
-                for k in ("path", "artifact_path"):
-                    v = c.get(k)
-                    if isinstance(v, str) and v.strip():
-                        art_paths.append(v.strip())
-            t = c.get("target")
-            if isinstance(t, str) and t.strip():
-                target_paths.append(t.strip())
-        for p in (report.get("input_paths") or []):
-            if isinstance(p, str) and p.strip():
-                target_paths.append(p.strip())
-        picked, digest = "", ""
-        for cand in art_paths:
-            digest = _sha256_file(cand)
-            if digest:
-                picked = os.path.expanduser(cand)
-                break
-        source = "artifact" if digest else ""
-        if not digest and target_paths:
-            digest = _sha256_targets_bundle(target_paths)
-            source = "targets_bundle" if digest else ""
-        report["artifact_path"] = picked
-        report["artifact_sha256"] = digest
-        report["artifact_sha256_source"] = source or "none"
-    except Exception:
-        report.setdefault("artifact_path", "")
-        report.setdefault("artifact_sha256", "")
-        report.setdefault("artifact_sha256_source", "none")
-    return report
-
-
-# ══════════════════ 261228 WORK_CORE↔IN_TOTO 영수증 체인 직결 (IN_TOTO_WORKCORE_WIRE_V1) ══════════════════
-#   영수증(state/work_core_runs/run_*.json) 최상위에 in-toto 5요소를 채운다:
-#     ① input_rev(sha256) ② worker ③ cmd ④ artifact_sha256 ⑤ chain_digest(정본 SHA-256)
-#   - in_toto_receipt_audit 은 지연 import(영수증 기록 시 1회) — 상단 import 0.
-#   - chain_digest 는 나머지 4요소를 모두 채운 뒤 맨 마지막에 계산한다(그 뒤 report 에 필드 추가 금지).
-#   - 롤백: IN_TOTO_WORKCORE_WIRE_V1=0 → 아무 필드도 더하지 않는다(기존 스키마 그대로).
-#   - close 뒤 e2e_record() 가 영수증 파일에 e2e 를 덧붙이는 run 흐름은 refinalize_receipt_chain() 이 지문을 다시 찍는다.
-IN_TOTO_AUDIT_SCRIPT = os.path.join(SCRIPTS, "validation", "in_toto_receipt_audit.py")
-_IN_TOTO_SHA_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
-
-
-def in_toto_wire_on():
-    """롤백: IN_TOTO_WORKCORE_WIRE_V1=0 → 영수증 체인 직결 비활성(기존 스키마 그대로)."""
-    return os.getenv("IN_TOTO_WORKCORE_WIRE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
-
-
-def _load_in_toto_audit():
-    """지연 import: validation/in_toto_receipt_audit.py. 없거나 실패하면 None(영수증은 그대로 쓴다)."""
-    cands = [IN_TOTO_AUDIT_SCRIPT]
-    try:
-        cands.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "validation", "in_toto_receipt_audit.py"))
-    except Exception:
-        pass
-    for cand in cands:
-        try:
-            if cand and os.path.isfile(cand):
-                spec = importlib.util.spec_from_file_location("work_core_in_toto_receipt_audit", cand)
-                if spec and spec.loader:
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    return mod
-        except Exception:
-            continue
-    return None
-
-
-def _in_toto_cmd_line():
-    """영수증에 남길 실제 실행 명령(현재 프로세스 argv)."""
-    try:
-        argv = [str(a) for a in sys.argv if str(a).strip()]
-        if argv:
-            return " ".join(shlex.quote(a) for a in argv)[:4000]
-    except Exception:
-        pass
-    return "work_core.py"
-
-
-def _in_toto_output_digest(report):
-    """파일 산출물 해시가 없을 때 쓰는 출력 해시 — 검증 결과(payload)의 SHA-256."""
-    payload = {
-        "ticket": report.get("ticket") or "",
-        "status": report.get("status") or "",
-        "outcome": report.get("outcome") or "",
-        "verify": report.get("verify") or {},
-    }
-    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def stamp_in_toto_receipt(report):
-    """영수증에 in-toto 5요소(input_rev·worker·cmd·artifact_sha256·chain_digest)를 채운다.
-    실패해도 영수증은 그대로 쓴다(예외 삼킴). 롤백: IN_TOTO_WORKCORE_WIRE_V1=0."""
-    if not isinstance(report, dict):
-        return report
-    if not in_toto_wire_on():
-        return report
-    try:
-        # ① input_rev — 없거나 sha256 형식이 아니면 티켓 지문 + 대상 파일 내용으로 계산
-        rev = str(report.get("input_rev") or "").strip()
-        if not _IN_TOTO_SHA_RE.match(rev):
-            paths = [p for p in (report.get("input_paths") or []) if str(p or "").strip()]
-            if not paths:
-                for c in ((report.get("verify") or {}).get("checks") or []):
-                    if isinstance(c, dict):
-                        t = c.get("target")
-                        if isinstance(t, str) and t.strip() and t not in paths:
-                            paths.append(t)
-            if not paths:
-                for k in ("target", "artifact", "artifact_path"):
-                    v = report.get(k)
-                    if isinstance(v, str) and v.strip() and v not in paths:
-                        paths.append(v)
-            computed = compute_input_rev(report.get("ticket") or report.get("query") or "", paths)
-            report["input_rev"] = computed["input_rev"]
-            if not report.get("input_paths"):
-                report["input_paths"] = computed["input_paths"]
-            if computed.get("stable_input_rev"):
-                report.setdefault("stable_input_rev", computed["stable_input_rev"])
-                report.setdefault("files_sha256", computed["files_sha256"])
-        elif not rev.startswith("sha256:"):
-            report["input_rev"] = "sha256:" + rev.lower()
-        # 261228 BUNDLE3 #3b: input_rev 가 이미 있어도 대상 파일 sha 증거는 남긴다(완료출구 SHA 재검증 입력).
-        if not report.get("files_sha256"):
-            _ev_paths = [p for p in (report.get("input_paths") or []) if str(p or "").strip()]
-            if not _ev_paths:  # 3c: 검증 대상(target_hashes → checks[].target)에서 증거 경로를 모은다
-                _ev_paths = [str(k) for k in ((report.get("verify") or {}).get("target_hashes") or {}) if str(k or "").strip()]
-            if not _ev_paths:
-                for _c in ((report.get("verify") or {}).get("checks") or []):
-                    if isinstance(_c, dict) and isinstance(_c.get("target"), str) and _c["target"].strip() \
-                            and _c["target"] not in _ev_paths:
-                        _ev_paths.append(_c["target"])
-            _ev_paths = [p for p in _ev_paths if isinstance(p, str) and os.path.isabs(p) and os.path.isfile(p)]
-            if _ev_paths:
-                _ev_rev = compute_input_rev(report.get("ticket") or report.get("query") or "", _ev_paths)
-                if _ev_rev.get("stable_input_rev"):
-                    report.setdefault("stable_input_rev", _ev_rev["stable_input_rev"])
-                    report.setdefault("files_sha256", _ev_rev["files_sha256"])
-        # ② worker — 티켓 담당자 → lease_token/WORK_CORE_WORKER 힌트 → work_core
-        worker = str(report.get("worker") or "").strip()
-        if not worker:
-            hint = str(report.get("lease_token") or "") or os.environ.get("WORK_CORE_WORKER", "")
-            try:
-                worker = _stage_signal_worker(report.get("ticket") or "", hint)
-            except Exception:
-                worker = ""
-            if not worker:
-                worker = _stage_signal_norm_worker(hint)
-            report["worker"] = worker or "work_core"
-        # ③ cmd — 실제 실행 명령(argv)
-        if not (isinstance(report.get("cmd"), str) and report.get("cmd").strip()):
-            report["cmd"] = _in_toto_cmd_line()
-        # ④ artifact_sha256 — 261228 WORKCORE_COVERAGE_V1: 검증 결과 해시와 다른 필드·다른 source 로 가른다
-        art = str(report.get("artifact_sha256") or "").strip()
-        if coverage_v1_on():
-            report["verify_result_digest"] = _in_toto_output_digest(report)
-            report["verify_result_digest_source"] = "verify_result_sha256"
-            if not _IN_TOTO_SHA_RE.match(art):
-                # 산출물 해시가 없을 때 검증 결과 해시를 artifact_sha256 에 대신 채우지 않는다
-                report["artifact_sha256"] = ""
-                report["artifact_sha256_source"] = "none"
-        else:
-            if not _IN_TOTO_SHA_RE.match(art):
-                report["artifact_sha256"] = _in_toto_output_digest(report)
-                report["artifact_sha256_source"] = "verify_result_sha256"
-        # ⑤ chain_digest — 다른 모든 필드를 채운 뒤 마지막에 (원본 불변 사본에 지문 부착)
-        mod = _load_in_toto_audit()
-        if mod is not None:
-            stamped = mod.stamp_chain_digest(report)
-            report["chain_digest"] = stamped.get("chain_digest")
-    except Exception:
-        pass
-    return report
-
-
-def refinalize_receipt_chain(path):
-    """close 뒤 e2e_record() 처럼 영수증 파일에 필드가 덧붙은 경우 chain_digest 를 다시 찍는다.
-    반환: True=다시 찍음, False=대상 없음/실패/롤백."""
-    if not in_toto_wire_on() or not path or not os.path.isfile(str(path)):
-        return False
-    try:
-        mod = _load_in_toto_audit()
-        if mod is None:
-            return False
-        p = str(path)
-        with open(p, encoding="utf-8") as fh:
-            d = json.load(fh)
-        if not isinstance(d, dict):
-            return False
-        stamped = mod.stamp_chain_digest(d)
-        # 261228 CODEPACK-5: 완성된 영수증만 공유 — 임시파일에 다 쓴 뒤 교체(쓰는 중 부분읽기 차단)
-        tmp = "%s.tmp.%d" % (p, os.getpid())
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(stamped, ensure_ascii=False, indent=2) + "\n")
-        try:
-            os.chmod(tmp, stat.S_IMODE(os.stat(p).st_mode))
-        except Exception:
-            pass
-        os.replace(tmp, p)
-        return True
-    except Exception:
-        return False
-
-
-def classify_outcome(report):
-    """4-state contract: CANDIDATE_DONE | NEED_AI | HOLD | FAIL"""
-    if report.get("status") == "BLOCKED_SECRET_INPUT":
-        return "FAIL"
-    if ((report.get("prep") or {}).get("reason") == "PREP_RECEIPT_MISSING"
-            or (report.get("close") or {}).get("reason") == "PREP_RECEIPT_MISSING"):
-        return "HOLD"
-    if (report.get("close") or {}).get("reason") == "LIMIT_REDESIGN_3Q_MISSING":
-        return "HOLD"
-    intake = report.get("intake") or {}
-    # 261227 IDEA-2: 재개 무결성 HOLD(구 lease_token 재사용·같은 입력 중복 실행)는 FAIL 이 아니라 HOLD 판정.
-    if intake.get("hold") or (intake.get("resume") or {}).get("verdict") == "HOLD":
-        return "HOLD"
-    if report.get("hold") or (report.get("resume") or {}).get("verdict") == "HOLD" or report.get("status") == "HOLD":
-        return "HOLD"
-    if intake.get("blocked"):
-        return "FAIL"
-    if intake.get("active_lease_owner") and not report.get("lease_token"):
-        return "HOLD"
-    prep = report.get("prep") or {}
-    # An already-satisfied precheck may save an execution slot, but cannot
-    # override the independent verification result used for DONE receipts.
-    if prep.get("locked_paths") and not report.get("verify", {}).get("ok"):
-        return "HOLD"
-    verify = report.get("verify") or {}
-    if coverage_v1_on():
-        for _c in (verify.get("checks") or []):
-            if isinstance(_c, dict) and _c.get("tool") == "coverage_all_targets" and _c.get("ok") is False:
-                return "HOLD"
-    if verify.get("ok"):
-        return "CANDIDATE_DONE"
-    if verify.get("reason") == "missing_verify_target" and prep.get("ok"):
-        return "NEED_AI"
-    return "FAIL"
-
-
-def check_active_lease(ticket):
-    """진행중 티켓(루트·담당자 폴더 모두)에서 실제 owner(claimed_by)를 반환. 부분문자열 오탐 없음."""
-    if not ticket:
+    if not tid:
         return None
-    for dp, fn in _iter_inprog_tickets():
-        p = os.path.join(dp, fn)
-        try:
-            with open(p, encoding="utf-8", errors="ignore") as fh:
-                head = fh.read(2000)
-        except Exception:
-            continue
-        if not _ticket_id_matches(ticket, fn, head):
-            continue
-        m = re.search(r'^claimed_by:\s*["\']?([^"\'\n]+)["\']?', head, re.M)
-        if m and m.group(1).strip():
-            return m.group(1).strip()
-        owner = os.path.basename(dp)
-        if owner and owner != "진행중":
-            return owner
-        return "unknown"
-    return None
-
-
-def detect_locked_paths(paths):
-    locked = []
-    for p in paths or []:
-        ep = os.path.expanduser(p)
-        if not os.path.exists(ep):
-            continue
-        try:
-            mode = stat.S_IMODE(os.stat(ep).st_mode)
-            if (mode & 0o222) == 0:
-                locked.append({"path": ep, "mode": oct(mode)})
-        except Exception:
-            pass
-    return locked
-
-
-# ══════════════════ 261228 WORK_CORE_ROUTER5_V1: 5단 얇은 라우터코어 (조사→스킬→스크립트→LLM프록시→검증) ══════════════════
-#  기존 work_core·core_kit·skill_router·zero_script_router·조사지도를 "새 코어 없이" 얇게 연결만 한다.
-#  롤백(1초):
-#    WORK_CORE_ROUTER5_V1=0 → 5단 라우터 전부 비활성(기존 intake/verify 출력·동작 그대로).
-#    RESEARCH_ROUTER_V1=0   → 조사라우터만 비활성(재조사 스킵·reused_advice 없음).
-#    VERIFY_ROUTER_V1=0     → 검증라우터만 비활성(대상 유형별 선택 검사 없이 기존 검사 그대로).
-#    ROUTER5_ADVICE_V1=0 / ROUTER5_FTS_V1=0 / ROUTER5_SKILL_V1=0 / ROUTER5_SCRIPT_V1=0 / ROUTER5_PROXY_PROBE_V1=0 / ROUTER5_LEDGER_V1=0
-#    WORK_CORE_ROUTER5_SYNC_V1=0 → ROUTER5_SAFE_SCRIPTS 3종 고정(allowlist 정본 동기화 끔)
-ROUTER5_MASTER_FLAG = "WORK_CORE_ROUTER5_V1"
-ROUTER5_RESEARCH_FLAG = "RESEARCH_ROUTER_V1"
-ROUTER5_VERIFY_FLAG = "VERIFY_ROUTER_V1"
-ROUTER5_PATH = ("research", "skill", "script", "llm_proxy", "verify")
-ROUTER5_SAFE_SCRIPTS_BASE = frozenset({"hq_guard_lint", "skill_bug_scan", "app_boundary_lint"})
-ROUTER5_SAFE_SCRIPTS = ROUTER5_SAFE_SCRIPTS_BASE  # 폴백(정본 import 실패·롤백 시)
-ROUTER5_SYNC_FLAG = "WORK_CORE_ROUTER5_SYNC_V1"
-
-
-def router5_safe_scripts():
-    """261228 ROUTER5_SYNC: allowlist 정본 zero_script_router.SAFE_ALLOWLIST 를 동적 import(실패 시 기존 3종 폴백).
-    1초 롤백: WORK_CORE_ROUTER5_SYNC_V1=0 → 하드코딩 3종(ROUTER5_SAFE_SCRIPTS_BASE) 그대로."""
-    if not flag_on(ROUTER5_SYNC_FLAG):
-        return ROUTER5_SAFE_SCRIPTS_BASE
-    mod = _router5_load_module("zero_script_router")
+    t0 = time.monotonic()
     try:
-        src = getattr(mod, "SAFE_ALLOWLIST", None) if mod is not None else None
-        if src:
-            names = frozenset(str(x) for x in src if isinstance(x, str) and x.strip())
-            if names:
-                return names
-    except Exception:
-        pass
-    return ROUTER5_SAFE_SCRIPTS_BASE
-ROUTER5_LEDGER_PATH_DEFAULT = os.path.join(STATE, "router5_ledger.jsonl")
-ROUTER5_VERIFY_CATEGORIES = ("ui", "python", "db_sql", "config_doc", "other")
-_UI_EXTS = (".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue")
-_DB_SQL_EXTS = (".sql", ".ddl", ".db", ".sqlite", ".sqlite3", ".duckdb")
-_DOC_EXTS = (".md", ".txt", ".rst", ".adoc")
-_CONFIG_EXTS = (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".service", ".timer",
-                ".sh", ".bash", ".env", ".xml", ".csv", ".tsv")
-_ROUTED_CHECKS = {
-    "ui": ("ui_gate(ui_dynamic_gate|ui_unmapped_fallback)", "gitleaks"),
-    "python": ("py_compile", "qa_ratchet_ast_fast", "secret_scan_incremental_cache", "gitleaks"),
-    "db_sql": ("db_quick_check|sql_lite_syntax", "db_bug_scan", "gitleaks"),
-    "config_doc": ("config_syntax|doc_nonempty|shell_syntax", "gitleaks"),
-    "other": ("file_nonempty", "gitleaks"),
-}
-
-
-def router5_on(specific_flag=None):
-    """5단 라우터 스위치. WORK_CORE_ROUTER5_V1=0 전체 롤백, specific_flag=0 개별 롤백."""
-    if not flag_on(ROUTER5_MASTER_FLAG):
-        return False
-    if specific_flag and not flag_on(specific_flag):
-        return False
-    return True
-
-
-def _router5_max_age_h():
-    try:
-        return float(os.environ.get("RESEARCH_ROUTER_MAX_AGE_H", "168") or 168)
-    except Exception:
-        return 168.0
-
-
-def _router5_remote_path(s):
-    """NAS 등 원격 경로 — stat/realpath 금지(느린 CIFS 대기·인우 경로 접근 차단)."""
-    t = str(s or "")
-    return t.startswith("/mnt/") or t.startswith("//") or t.startswith("\\\\") or t.startswith("nas:")
-
-
-def _router5_norm_paths(paths):
-    out = []
-    for p in (paths or []):
-        s = str(p or "").strip()
-        if not s or _router5_remote_path(s):
-            continue
-        if s.startswith("/") and "/" not in s[1:]:
-            continue  # '/music' 같은 서빙 라우트 문자열은 파일 해시 대상 아님
-        ep = os.path.expanduser(s)
-        try:
-            ep = os.path.realpath(ep)
-        except Exception:
-            continue
-        if ep not in out:
-            out.append(ep)
-    return sorted(out)
-
-
-def _router5_target_hashes(paths):
-    """대상 파일별 현재 sha256 — 재사용 판정의 '현재 해시/버전' 근거(없는 파일·라우트 문자열 제외)."""
-    out = {}
-    for p in _router5_norm_paths(paths):
-        if os.path.isfile(p):
-            out[p] = _resume_file_sha(p)
-    return out
-
-
-def _router5_run_bounded(fn, timeout):
-    """보조 조회(과거 자문·FTS)가 느려도 intake 를 막지 않도록 데몬 스레드로 시간 제한."""
-    import threading
-    box = {}
-
-    def _target():
-        try:
-            box["value"] = fn()
-        except Exception as e:  # noqa: BLE001 — 보조 조회 실패는 조용한 폴백
-            box["error"] = type(e).__name__ + ":" + str(e)[:120]
-
-    th = threading.Thread(target=_target, daemon=True)
-    th.start()
-    try:
-        th.join(max(0.05, float(timeout or 0.05)))
-    except Exception:
-        return None, "join_failed"
-    if th.is_alive():
-        return None, "timeout"
-    if "error" in box:
-        return None, box["error"]
-    return box.get("value"), ""
-
-
-def _router5_load_module(name):
-    """scripts/<name>.py 로컬 모듈 지연 import(실패는 None — 조용한 폴백)."""
-    try:
-        mod = sys.modules.get(name)
-        if mod is not None and getattr(mod, "__file__", "") and len(sys.modules[name].__file__ or "") > 0:
-            return mod
-    except Exception:
-        pass
-    try:
-        if SCRIPTS not in sys.path:
-            sys.path.insert(0, SCRIPTS)
-        import importlib
-        return importlib.import_module(name)
+        ax3_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "axis3_core_modules")
+        if not os.path.isdir(ax3_dir):
+            ax3_dir = os.path.join(SCRIPTS, "axis3_core_modules")
+        if ax3_dir not in sys.path:
+            sys.path.insert(0, ax3_dir)
+        from axis3_schema import Axis3Record as _Ax3Rec
+        from axis3_resolver import build_ticket_context as _ax3_build_ctx
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S+09:00", time.gmtime(time.time() + 9 * 3600))
+        recs = []
+        if isinstance(recent_lesson, str) and recent_lesson.strip():
+            recs.append(_Ax3Rec(
+                canonical_id=f"lesson:{tid}",
+                revision=1,
+                created_at=now_iso,
+                valid_from=now_iso,
+                lifecycle_state="now",
+                memory_tier="semantic",
+                causal_status="verified_causal",
+                evidence_ref="lessons_work_core.md",
+                scope="public",
+                ticket_id=tid,
+                summary=recent_lesson.strip()[:220],
+            ))
+        if time.monotonic() - t0 > timeout_s:
+            return None
+        scope = str(worker or "").strip() or "public"
+        ctx = _ax3_build_ctx(recs, tid, [], now_iso, scope)
+        if not isinstance(ctx, dict) or ctx.get("bypassed"):
+            return None
+        # 교훈 최대 1건 제한
+        nv = list(ctx.get("now_verified") or [])[:1]
+        pf = [] if nv else list(ctx.get("past_failures") or [])[:1]
+        pr = [] if (nv or pf) else list(ctx.get("procedural_recipes") or [])[:1]
+        return {
+            "bypassed": False,
+            "ticket_id": tid,
+            "now_verified": nv,
+            "past_failures": pf,
+            "procedural_recipes": pr,
+        }
     except Exception:
         return None
-
-
-# ---------- 조사라우터: 조사지도(색인·research FTS·find_advice) + work_core_runs 검증 영수증 ----------
-def _router5_advice_lookup(query):
-    """core_kit.find_advice(과거 자문 색인) — 네트워크/DB 지연이 있어도 시간 제한 후 조용히 빈 값."""
-    if not flag_on("ROUTER5_ADVICE_V1"):
-        return {"ok": False, "skipped": True, "reason": "ROUTER5_ADVICE_V1=0", "count": 0, "hits": []}
-    q = str(query or "").strip()
-    if not q:
-        return {"ok": True, "count": 0, "hits": []}
-    try:
-        timeout = float(os.environ.get("ROUTER5_ADVICE_TIMEOUT", "0.8") or 0.8)
-    except Exception:
-        timeout = 0.8
-
-    def _call():
-        if SCRIPTS not in sys.path:
-            sys.path.insert(0, SCRIPTS)
-        import zr_modules.core_kit as _ck
-        return _ck.find_advice(q, limit=3)
-
-    val, err = _router5_run_bounded(_call, timeout)
-    if err:
-        return {"ok": False, "error": err, "count": 0, "hits": [], "source": "advice_recycle"}
-    if isinstance(val, dict):
-        hits = val.get("hits") or []
-        return {"ok": bool(val.get("ok", True)), "count": len(hits), "hits": hits[:3],
-                "error": val.get("error"), "source": val.get("source", "advice_recycle")}
-    return {"ok": False, "error": "unexpected_result", "count": 0, "hits": [], "source": "advice_recycle"}
-
-
-def _router5_research_fts_lookup(query, days=14, limit=3):
-    """research.db(research_fts) 읽기 전용 조회 — 같은 대상의 이전 조사 기록(보조 증거)."""
-    if not flag_on("ROUTER5_FTS_V1"):
-        return {"ok": False, "skipped": True, "reason": "ROUTER5_FTS_V1=0", "count": 0, "hits": []}
-    q = str(query or "").strip()
-    dbp = os.environ.get("RESEARCH_DB_PATH") or os.path.join(HERMES, "data", "research.db")
-    if not q or not os.path.isfile(dbp):
-        return {"ok": True, "count": 0, "hits": [], "db": dbp}
-
-    def _call():
-        if SCRIPTS not in sys.path:
-            sys.path.insert(0, SCRIPTS)
-        import research_db as _rd
-        con = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True, timeout=0.2)
-        try:
-            return _rd.search_research_fts(con, q, days=days, limit=limit)
-        finally:
-            con.close()
-
-    val, err = _router5_run_bounded(_call, 0.5)
-    if err:
-        return {"ok": False, "error": err, "count": 0, "hits": []}
-    hits = val if isinstance(val, list) else []
-    return {"ok": True, "count": len(hits), "hits": hits[:3]}
-
-
-def _router5_receipt_files(limit=300):
-    """work_core_runs/run_*.json 최신순 목록 (mtime·이름 내림차순)."""
-    d = WORK_CORE_RUNS_DIR
-    if not os.path.isdir(d):
-        return []
-    try:
-        names = [n for n in os.listdir(d) if n.startswith("run_") and n.endswith(".json")]
-    except Exception:
-        return []
-    items = []
-    for n in names:
-        p = os.path.join(d, n)
-        try:
-            items.append((os.path.getmtime(p), p, n))
-        except Exception:
-            pass
-    items.sort(key=lambda x: (x[0], x[2]), reverse=True)
-    return items[:max(1, int(limit or 300))]
-
-
-def _router5_collect_target_hashes(obj, out, depth=0):
-    """영수증 안 어디에 있든 target_hashes {경로: sha256} 를 모은다(신규 router5/verify 기록)."""
-    if depth > 4 or not isinstance(obj, (dict, list)):
-        return
-    if isinstance(obj, list):
-        for it in obj[:60]:
-            _router5_collect_target_hashes(it, out, depth + 1)
-        return
-    th = obj.get("target_hashes")
-    if isinstance(th, dict):
-        for k, v in th.items():
-            if isinstance(v, str) and len(v) == 64 and str(k) not in out:
-                out[str(k)] = v
-    for key in ("verify", "router5", "prep", "stages"):
-        if key in obj:
-            _router5_collect_target_hashes(obj.get(key), out, depth + 1)
-
-
-def _router5_receipt_target_hashes(rec):
-    """영수증에 저장된 대상 파일별 sha256: target_hashes → prep.target_summary 순."""
-    out = {}
-    _router5_collect_target_hashes(rec, out)
-    prep = rec.get("prep") if isinstance(rec, dict) else None
-    if isinstance(prep, dict):
-        ts = prep.get("target_summary")
-        if isinstance(ts, list):
-            for it in ts:
-                if isinstance(it, dict) and it.get("path") and it.get("sha256"):
-                    p = str(it["path"])
-                    if _router5_remote_path(p):
-                        continue
-                    try:
-                        p = os.path.realpath(os.path.expanduser(p))
-                    except Exception:
-                        continue
-                    out.setdefault(p, str(it["sha256"]))
-    return out
-
-
-def _router5_receipt_paths(rec):
-    """영수증이 검증한 대상 파일 경로 목록(input_paths·checks[].target·target_hashes)."""
-    paths = []
-
-    def _add(raw):
-        s = str(raw or "").strip()
-        if not s or _router5_remote_path(s):
-            return
-        if s.startswith("/") and "/" not in s[1:]:
-            return  # '/music' 같은 라우트 문자열(원격·비파일 stat 없이 문자열로 판정)
-        ep = os.path.expanduser(s)
-        try:
-            ep = os.path.realpath(ep)
-        except Exception:
-            return
-        if ep not in paths:
-            paths.append(ep)
-
-    if isinstance(rec, dict):
-        for p in (rec.get("input_paths") or []):
-            _add(p)
-        v = rec.get("verify") if isinstance(rec.get("verify"), dict) else {}
-        for c in (v.get("checks") or []):
-            if isinstance(c, dict) and c.get("target"):
-                _add(c.get("target"))
-        for p in _router5_receipt_target_hashes(rec):
-            _add(p)
-    return paths
-
-
-def _router5_receipt_success(rec):
-    """검증 성공 증거 판정 — (ok, reason, rc_evidence). rc=0·CANDIDATE_DONE·verify.ok·checks 전부 ok."""
-    if not isinstance(rec, dict):
-        return False, "not_dict", ""
-    outcome = str(rec.get("outcome") or "").strip()
-    status = str(rec.get("status") or "").strip()
-    v = rec.get("verify") if isinstance(rec.get("verify"), dict) else {}
-    if outcome in ("FAIL", "HOLD", "NEED_AI") or status in ("BLOCKED_VERIFY", "BLOCKED_SECRET_INPUT"):
-        return False, "verify_failed:%s" % (outcome or status), ""
-    if outcome != "CANDIDATE_DONE":
-        return False, "outcome_not_CANDIDATE_DONE:%s" % (outcome or "-"), ""
-    if v.get("ok") is not True or v.get("skipped") is True:
-        return False, "verify_not_ok", ""
-    checks = v.get("checks") if isinstance(v.get("checks"), list) else []
-    if not checks:
-        return False, "verify_checks_missing", ""
-    if not all(isinstance(c, dict) and c.get("ok") is True and c.get("skipped") is not True for c in checks):
-        return False, "verify_checks_failed", ""
-    # rc=0 증거: 최상위 rc → verify.rc → (legacy: 필드 없음) CANDIDATE_DONE+verify.ok+전체 checks ok 로 도출
-    if "rc" in rec:
-        rc = rec.get("rc")
-        if isinstance(rc, bool) or rc != 0:
-            return False, "rc_not_zero:%s" % (rc,), "rc_field"
-        return True, "ok", "rc_field"
-    if "rc" in v:
-        vrc = v.get("rc")
-        if isinstance(vrc, bool) or vrc != 0:
-            return False, "verify_rc_not_zero:%s" % (vrc,), "verify_rc"
-        return True, "ok", "verify_rc"
-    return True, "ok", "derived_from_CANDIDATE_DONE"
-
-
-def _router5_stale_advice_summary(out, advice, fts, survey):
-    """조사라우터 결과에 보조 조사지도 조회 결과를 붙인다(단독으로는 재사용 성공 아님)."""
-    out["sources"]["advice"] = {"ok": bool(advice.get("ok")), "count": int(advice.get("count") or 0),
-                               "hits": advice.get("hits") or [], "error": advice.get("error")}
-    out["sources"]["research_fts"] = {"ok": bool(fts.get("ok")), "count": int(fts.get("count") or 0),
-                                     "hits": fts.get("hits") or [], "error": fts.get("error")}
-    out["sources"]["survey_index"] = {"count": len(survey or []), "hits": list(survey or [])[:5]}
-    out["advice_count"] = int(advice.get("count") or 0)
-    out["research_fts_count"] = int(fts.get("count") or 0)
-    out["survey_index_count"] = len(survey or [])
-
-
-def router5_research(query="", ticket="", paths=None, limit_receipts=300, index_matches=None):
-    """조사라우터 — 대상 파일 현재 해시 + 검증 성공 영수증(rc=0·CANDIDATE_DONE)이 일치할 때만 재사용.
-
-    반환 status: REUSED(skip_research=True) · STALE(변경/만료/실패 → 변경분만 재조사) · MISS · DISABLED.
-    조사지도 색인·research FTS·core_kit.find_advice 는 보조 증거로 함께 담는다(문구만 같다고 재사용 성공 아님).
-    """
-    t0 = time.perf_counter()
-    out = {
-        "enabled": bool(router5_on(ROUTER5_RESEARCH_FLAG)),
-        "flag": ROUTER5_RESEARCH_FLAG,
-        "status": "DISABLED",
-        "verdict": "DISABLED",
-        "skip_research": False,
-        "stale": False,
-        "reused_advice": None,
-        "changed_files": [],
-        "reinvestigate_paths": [],
-        "stale_reason": "",
-        "stale_reasons": [],
-        "targets": [],
-        "sources": {"work_core_runs": {"scanned": 0, "related": 0, "fresh": [], "stale": []}},
-        "elapsed_ms": 0.0,
-    }
-    if not out["enabled"]:
-        out["reason"] = "RESEARCH_ROUTER_V1=0/WORK_CORE_ROUTER5_V1=0"
-        return out
-    qtext = " ".join(x for x in [str(query or "").strip(), str(ticket or "").strip()] if x).strip()
-    cur = _router5_target_hashes(paths)
-    out["targets"] = [{"path": k, "sha256": v, "bytes": os.path.getsize(k) if os.path.isfile(k) else None}
-                      for k, v in cur.items()]
-    # 조사지도 보조 조회(조사 인덱스 · 과거 자문 · research FTS)
-    survey = index_matches if index_matches is not None else find_index_matches(qtext, limit=5)
-    advice = _router5_advice_lookup(qtext)
-    fts = _router5_research_fts_lookup(qtext)
-    _router5_stale_advice_summary(out, advice, fts, survey)
-
-    if not cur:
-        out["status"] = out["verdict"] = "MISS"
-        out["reason"] = "no_target_files"
-        out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 2)
-        return out
-
-    max_age = _router5_max_age_h()
-    ws = out["sources"]["work_core_runs"]
-    files = _router5_receipt_files(limit=limit_receipts)
-    ws["scanned"] = len(files)
-    best = None
-    stale_candidates = []
-    for mtime, p, n in files:
-        try:
-            with open(p, encoding="utf-8", errors="ignore") as fh:
-                rec = json.load(fh)
-        except Exception:
-            continue
-        if not isinstance(rec, dict):
-            continue
-        rpaths = _router5_receipt_paths(rec)
-        same_ticket = bool(ticket and str(rec.get("ticket") or "").strip() == str(ticket).strip())
-        overlap = [q for q in cur if q in rpaths]
-        if not overlap and not same_ticket:
-            continue
-        ws["related"] += 1
-        success, why, rc_ev = _router5_receipt_success(rec)
-        age_h = max(0.0, (time.time() - mtime) / 3600.0)
-        rh = _router5_receipt_target_hashes(rec)
-        covered = all(q in rpaths or q in rh for q in cur)
-        changed_files = []
-        hash_state = "unknown"
-        if covered:
-            if rh and all(q in rh for q in cur):
-                changed_files = [q for q in cur if rh.get(q) != cur[q]]
-                hash_state = "match" if not changed_files else "changed"
-            else:
-                prev_rev = str(rec.get("input_rev") or "").strip()
-                if prev_rev and set(rpaths) == set(cur):
-                    rev = compute_input_rev(str(rec.get("ticket") or ticket or ""), list(cur))
-                    if rev.get("input_rev") == prev_rev:
-                        hash_state = "match"
-                    else:
-                        hash_state = "changed"
-                        changed_files = list(cur)
-                else:
-                    hash_state = "unknown"
-        else:
-            if rh:
-                changed_files = [q for q in cur if rh.get(q) != cur[q]]
-            hash_state = "partial"
-        info = {
-            "receipt": n,
-            "ticket": str(rec.get("ticket") or ""),
-            "age_h": round(age_h, 2),
-            "success": bool(success),
-            "reason": why,
-            "rc_evidence": rc_ev,
-            "hash_state": hash_state,
-            "changed_files": changed_files,
-            "same_ticket": same_ticket,
-            "overlap": len(overlap),
-            "covered": bool(covered),
-        }
-        if success and hash_state == "match" and covered and age_h <= max_age:
-            ws["fresh"].append(info)
-            if best is None:
-                best = (info, rec)
-            break  # 최신순 스캔이므로 첫 성공 재사용이 가장 최신
-        reasons = []
-        if not success:
-            reasons.append("verify_failed:" + why)
-        if hash_state == "changed":
-            reasons.append("hash_changed")
-        elif hash_state == "unknown":
-            reasons.append("hash_unverifiable")
-        elif hash_state == "partial":
-            reasons.append("target_partial")
-        if covered and age_h > max_age:
-            reasons.append("expired")
-        info["stale_reasons"] = reasons
-        if len(ws["stale"]) < 10:
-            ws["stale"].append(info)
-        stale_candidates.append((n, info, reasons, changed_files))
-
-    if best is not None:
-        info, rec = best
-        out["status"] = out["verdict"] = "REUSED"
-        out["skip_research"] = True
-        out["stale"] = False
-        out["matched_receipt"] = info["receipt"]
-        out["matched_ticket"] = info["ticket"]
-        reused = {
-            "source": "work_core_runs",
-            "receipt": info["receipt"],
-            "ticket": info["ticket"],
-            "outcome": "CANDIDATE_DONE",
-            "verify_ok": True,
-            "rc": 0,
-            "rc_evidence": info["rc_evidence"],
-            "age_hours": info["age_h"],
-            "target_hashes": {q: cur[q] for q in cur},
-            "matched_paths": list(cur.keys()),
-            "advice_hits": {"advice": (advice.get("hits") or [])[:2],
-                            "research_fts": (fts.get("hits") or [])[:2],
-                            "survey_index": list(survey or [])[:2]},
-            "note": "검증 성공 영수증(rc=0·CANDIDATE_DONE) + 대상 파일 현재 해시 일치 → 재조사 스킵",
-        }
-        out["reused_advice"] = reused
-        out["reason"] = "verified_receipt_hash_match"
-    elif stale_candidates:
-        n, info, reasons, changed = stale_candidates[0]
-        out["status"] = out["verdict"] = "STALE"
-        out["stale"] = True
-        out["stale_reasons"] = reasons
-        out["stale_reason"] = ",".join(reasons)
-        out["related_receipt"] = n
-        out["related_ticket"] = info.get("ticket")
-        out["changed_files"] = list(changed)
-        if "hash_changed" in reasons or "target_partial" in reasons:
-            # 변경분만 재조사 — 해시가 그대로인 대상은 재사용 후보로 남긴다.
-            uniq = [q for q in cur if q not in changed]
-            out["reusable_paths"] = uniq
-            out["reinvestigate_paths"] = list(changed) or list(cur.keys())
-        else:
-            out["reusable_paths"] = []
-            out["reinvestigate_paths"] = list(cur.keys())
-        out["reason"] = "stale:" + out["stale_reason"]
-    else:
-        out["status"] = out["verdict"] = "MISS"
-        out["reason"] = "no_related_receipt"
-        out["reinvestigate_paths"] = list(cur.keys())
-    out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 2)
-    return out
-
-
-# ---------- 스킬라우터·스크립트라우터·LLM 프록시 (얇은 연결) ----------
-def router5_skill_stage(text):
-    """skill_router.match — 필요한 최소(최대 2개) 정본 스킬만 고른다."""
-    if not flag_on("ROUTER5_SKILL_V1"):
-        return {"status": "disabled", "reason": "ROUTER5_SKILL_V1=0", "count": 0, "skills": []}
-    mod = _router5_load_module("skill_router")
-    if mod is None:
-        return {"status": "fallback", "reason": "skill_router_unavailable", "count": 0, "skills": []}
-    try:
-        res = mod.match(str(text or "")[:400])
-    except Exception as e:
-        return {"status": "fallback", "reason": "error:" + type(e).__name__, "count": 0, "skills": []}
-    skills = []
-    for s in (res.get("skills") or [])[:2]:
-        if not isinstance(s, dict):
-            continue
-        skills.append({"name": s.get("name"), "pillar": s.get("pillar"), "score": s.get("score"),
-                       "path": s.get("path")})
-    return {"status": "matched" if skills else "none", "count": len(skills), "skills": skills,
-            "blocked": bool(res.get("blocked")), "blocked_reason": res.get("blocked_reason") or "",
-            "fallback": bool(res.get("fallback"))}
-
-
-def router5_script_stage(text):
-    """zero_script_router.match — 규칙으로 해결되는 반복 업무·검사의 무토큰 후보(실행은 claim 단계 정본)."""
-    if not flag_on("ROUTER5_SCRIPT_V1"):
-        return {"status": "disabled", "reason": "ROUTER5_SCRIPT_V1=0", "count": 0, "hits": [], "zero_token": False}
-    mod = _router5_load_module("zero_script_router")
-    if mod is None:
-        return {"status": "fallback", "reason": "zero_script_router_unavailable", "count": 0,
-                "hits": [], "zero_token": False, "consume_candidate": None}
-    try:
-        res = mod.match(str(text or "")[:400])
-    except Exception as e:
-        return {"status": "fallback", "reason": "error:" + type(e).__name__, "count": 0,
-                "hits": [], "zero_token": False, "consume_candidate": None}
-    hits = []
-    zero_token = False
-    consume_candidate = None
-    safe_scripts = router5_safe_scripts()  # 261228 ROUTER5_SYNC: 정본 allowlist(롤백 WORK_CORE_ROUTER5_SYNC_V1=0)
-    for h in (res.get("hits") or [])[:3]:
-        if not isinstance(h, dict):
-            continue
-        base = os.path.basename(str(h.get("script") or ""))
-        stem = base[:-3] if base.endswith(".py") else base
-        allow = bool(h.get("safe_readonly")) and stem in safe_scripts
-        if allow and consume_candidate is None:
-            consume_candidate = base
-        if h.get("safe_readonly") is True:
-            zero_token = True
-        hits.append({"id": h.get("id"), "script": base, "score": h.get("score"),
-                     "safe_readonly": bool(h.get("safe_readonly")), "tier": h.get("tier"),
-                     "team": h.get("matched_team"), "consume_candidate": allow})
-    return {"status": "matched" if hits else "none", "count": len(hits), "hits": hits,
-            "zero_token": bool(zero_token), "consume_candidate": consume_candidate,
-            "blocked": bool(res.get("blocked")), "blocked_reason": res.get("blocked_reason") or ""}
-
-
-def router5_llm_proxy_stage(needed, reason=""):
-    """LLM 프록시 단계 — 무토큰으로 해결되지 않을 때만 필요. 정본 llm_router.json 역할 순서·:18081 상태만 확인."""
-    out = {"status": "needed" if needed else "skipped", "needed": bool(needed), "reason": reason or "",
-           "proxy": "http://127.0.0.1:18081", "role": "executor", "providers": [], "healthy": None,
-           "zero_token_call": False}
-    try:
-        rp = os.path.join(STATE, "llm_router.json")
-        if os.path.isfile(rp):
-            with open(rp, encoding="utf-8", errors="ignore") as fh:
-                rd = json.load(fh)
-            roles = rd.get("roles") if isinstance(rd, dict) else None
-            if isinstance(roles, dict):
-                order = roles.get("executor") or roles.get("fast") or []
-                out["providers"] = [str(x) for x in order][:4]
-    except Exception:
-        pass
-    if needed and flag_on("ROUTER5_PROXY_PROBE_V1"):
-        try:
-            import urllib.request as _ur
-            try:
-                timeout = float(os.environ.get("ROUTER5_PROXY_PROBE_TIMEOUT", "0.3") or 0.3)
-            except Exception:
-                timeout = 0.3
-            with _ur.urlopen("http://127.0.0.1:18081/health", timeout=timeout) as r:
-                out["healthy"] = (getattr(r, "status", 200) == 200)
-        except Exception as e:
-            out["healthy"] = False
-            out["probe_error"] = type(e).__name__
-    return out
-
-
-# ---------- 검증라우터: 대상 유형별 필수 검사만 선택 실행 ----------
-def _router5_classify_target(tgt):
-    """대상 → ui / python / db_sql / config_doc / other."""
-    s = str(tgt or "").strip()
-    ep = os.path.expanduser(s)
-    low = ep.lower()
-    if s.startswith("/") and "/" not in s[1:]:
-        return "ui"  # '/music' 같은 단일 구간 서빙 라우트(stat 없이 문자열 판정)
-    if _router5_remote_path(s):
-        if low.endswith(_UI_EXTS):
-            return "ui"
-        if low.endswith(".py"):
-            return "python"
-        if low.endswith(_DB_SQL_EXTS):
-            return "db_sql"
-        if low.endswith(_CONFIG_EXTS) or low.endswith(_DOC_EXTS):
-            return "config_doc"
-        return "other"
-    if os.path.isdir(ep):
-        try:
-            if any(f.endswith(".py") for f in os.listdir(ep)):
-                return "python"
-        except Exception:
-            pass
-        return "other"
-    if low.endswith(_UI_EXTS):
-        return "ui"
-    if low.endswith(".py"):
-        return "python"
-    if low.endswith(_DB_SQL_EXTS):
-        return "db_sql"
-    if low.endswith(_CONFIG_EXTS) or low.endswith(_DOC_EXTS):
-        return "config_doc"
-    return "other"
-
-
-def router5_verify_plan(targets, full=False):
-    """검증라우터 계획 — by_file[대상]={category, tools} · categories · skipped_categories."""
-    by_file = {}
-    cats = []
-    for t in (targets or []):
-        s = str(t or "").strip()
-        if not s or s in by_file:
-            continue
-        cat = _router5_classify_target(s)
-        by_file[s] = {"category": cat, "tools": list(_ROUTED_CHECKS.get(cat) or ())}
-        if cat not in cats:
-            cats.append(cat)
-    cats_order = [c for c in ROUTER5_VERIFY_CATEGORIES if c in cats]
-    skipped = []
-    for c in ROUTER5_VERIFY_CATEGORIES:
-        if c not in cats_order:
-            skipped.extend(_ROUTED_CHECKS.get(c) or ())
-    counts = " · ".join("%s=%d" % (c, sum(1 for v in by_file.values() if v.get("category") == c))
-                        for c in ROUTER5_VERIFY_CATEGORIES)
-    return {
-        "enabled": True,
-        "flag": ROUTER5_VERIFY_FLAG,
-        "full": bool(full),
-        "routed": not bool(full),
-        "table_version": "261228_thin_router5",
-        "by_file": by_file,
-        "categories": cats_order,
-        "skipped_categories": [c for c in ROUTER5_VERIFY_CATEGORIES if c not in cats_order],
-        "full_extra": ["mid_flow_touched_check", "db_bug_scan"] if full else [],
-        "route_line": counts,
-    }
-
-
-def _router5_db_check(tgt, ep):
-    """DB·SQL 대상 전용 검사 — .sql 완결 문장성 / .db PRAGMA quick_check / 기타 DB 파일 읽기."""
-    low = ep.lower()
-    if low.endswith((".sql", ".ddl")):
-        try:
-            with open(ep, encoding="utf-8", errors="ignore") as fh:
-                txt = fh.read(400000)
-        except Exception as e:
-            return {"tool": "sql_lite_syntax", "target": tgt, "ok": False, "detail": "read_error:" + type(e).__name__}
-        s = txt.strip()
-        if not s:
-            return {"tool": "sql_lite_syntax", "target": tgt, "ok": False, "detail": "empty_sql"}
-        stmts = []
-        buf = ""
-        for ch in s:
-            buf += ch
-            if ch == ";" and sqlite3.complete_statement(buf):
-                stmts.append(buf.strip())
-                buf = ""
-        tail = buf.strip()
-        ok = bool(stmts) and (not tail or sqlite3.complete_statement(tail + ";"))
-        return {"tool": "sql_lite_syntax", "target": tgt, "ok": ok, "statements": len(stmts),
-                "detail": "ok" if ok else "incomplete_sql_statement"}
-    if low.endswith((".db", ".sqlite", ".sqlite3")):
-        con = None
-        try:
-            con = sqlite3.connect("file:%s?mode=ro" % ep, uri=True, timeout=0.5)
-            row = con.execute("PRAGMA quick_check(1)").fetchone()
-            res_txt = str(row[0]) if row else "no_result"
-            tbls = con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
-            ok = res_txt.lower() == "ok"
-            return {"tool": "db_quick_check", "target": tgt, "ok": ok, "result": res_txt[:80], "tables": int(tbls)}
-        except Exception as e:
-            return {"tool": "db_quick_check", "target": tgt, "ok": False, "detail": "sqlite_error:" + type(e).__name__}
-        finally:
-            if con is not None:
-                try:
-                    con.close()
-                except Exception:
-                    pass
-    try:
-        sz = os.path.getsize(ep)
-        return {"tool": "db_file_readable", "target": tgt, "ok": sz > 0, "bytes": sz}
-    except Exception as e:
-        return {"tool": "db_file_readable", "target": tgt, "ok": False, "detail": type(e).__name__}
-
-
-def _router5_config_doc_check(tgt, ep):
-    """설정·문서 대상 전용 검사 — JSON/YAML/TOML/셸 문법 · 문서 비어 있지 않음."""
-    low = ep.lower()
-    try:
-        sz = os.path.getsize(ep)
-        if sz > 8 * 1024 * 1024 and not low.endswith(_DOC_EXTS):
-            return {"tool": "config_nonempty", "target": tgt, "ok": True, "bytes": sz, "detail": "large_file_nonempty"}
-        with open(ep, "rb") as fh:
-            raw = fh.read(8 * 1024 * 1024 + 1)
-    except Exception as e:
-        return {"tool": "config_syntax", "target": tgt, "ok": False, "detail": "read_error:" + type(e).__name__}
-    if not raw.strip():
-        return {"tool": "doc_nonempty", "target": tgt, "ok": False, "detail": "empty_file"}
-    if low.endswith(_DOC_EXTS):
-        return {"tool": "doc_nonempty", "target": tgt, "ok": True, "bytes": sz}
-    txt = raw.decode("utf-8", errors="replace")
-    if low.endswith(".json"):
-        try:
-            json.loads(txt)
-            return {"tool": "config_syntax", "target": tgt, "ok": True, "kind": "json"}
-        except Exception as e:
-            return {"tool": "config_syntax", "target": tgt, "ok": False, "kind": "json",
-                    "detail": "json_error:" + str(e)[:120]}
-    if low.endswith((".yml", ".yaml")):
-        try:
-            import yaml as _yaml
-        except Exception:
-            return {"tool": "config_syntax", "target": tgt, "ok": True, "kind": "yaml",
-                    "detail": "yaml_module_missing_nonempty_ok"}
-        try:
-            _yaml.safe_load(txt)
-            return {"tool": "config_syntax", "target": tgt, "ok": True, "kind": "yaml"}
-        except Exception as e:
-            return {"tool": "config_syntax", "target": tgt, "ok": False, "kind": "yaml",
-                    "detail": "yaml_error:" + str(e)[:120]}
-    if low.endswith(".toml"):
-        try:
-            import tomllib as _tl
-        except Exception:
-            return {"tool": "config_syntax", "target": tgt, "ok": True, "kind": "toml",
-                    "detail": "tomllib_missing_nonempty_ok"}
-        try:
-            _tl.loads(txt)
-            return {"tool": "config_syntax", "target": tgt, "ok": True, "kind": "toml"}
-        except Exception as e:
-            return {"tool": "config_syntax", "target": tgt, "ok": False, "kind": "toml",
-                    "detail": "toml_error:" + str(e)[:120]}
-    if low.endswith((".sh", ".bash")):
-        _, err, rc = run_cmd(["bash", "-n", ep], timeout=10)
-        return {"tool": "shell_syntax", "target": tgt, "ok": is_rc_zero(rc), "rc": rc, "err": (err or "")[:200]}
-    ok = b"\x00" not in raw[:4096]
-    return {"tool": "config_nonempty", "target": tgt, "ok": ok, "bytes": sz}
-
-
-def _router5_other_check(tgt, ep):
-    try:
-        sz = os.path.getsize(ep)
-        return {"tool": "file_nonempty", "target": tgt, "ok": sz > 0, "bytes": sz}
-    except Exception as e:
-        return {"tool": "file_nonempty", "target": tgt, "ok": False, "detail": type(e).__name__}
-
-
-def _router5_db_scan_summary():
-    """db_bug_scan.py 읽기 전용 요약(전체 DB 상태) — DB·SQL 대상이 있거나 --full 일 때만 실행."""
-    script = os.path.join(SCRIPTS, "db_bug_scan.py")
-    if not os.path.isfile(script):
-        return {"tool": "db_bug_scan", "ok": True, "skipped": True, "reason": "script_missing"}
-    out, err, rc = run_cmd([sys.executable, script], timeout=15)
-    if not is_rc_zero(rc):
-        return {"tool": "db_bug_scan", "ok": True, "warn": True, "rc": rc, "detail": "scan_failed", "err": (err or "")[:160]}
-    try:
-        j = _strict_json_obj(out.encode("utf-8", "replace")) if strict_json_result_on() else json.loads(out)
-    except Exception:
-        return {"tool": "db_bug_scan", "ok": True, "warn": True, "rc": rc, "detail": "non_json_output"}
-    non_wal = j.get("active_non_wal") or []
-    empty = j.get("empty_db") or []
-    return {"tool": "db_bug_scan", "ok": True, "warn": bool(non_wal or empty), "rc": rc,
-            "total_db": j.get("total_db"), "active_non_wal": non_wal[:5], "empty_db": empty[:5],
-            "pg_ports": j.get("pg_ports")}
-
-
-def router5_intake(query="", ticket="", paths=None, index_matches=None):
-    """5단 라우터 단일 입구 — 조사 → 스킬 → 스크립트 → LLM 프록시(필요 시) → 검증 계획."""
-    t0 = time.perf_counter()
-    text = " ".join(x for x in [str(query or "").strip(), str(ticket or "").strip()] if x).strip()[:400]
-    research = router5_research(query=text, ticket=ticket or "", paths=paths, index_matches=index_matches)
-    skill = router5_skill_stage(text)
-    script = router5_script_stage(text)
-    skip_research = bool(research.get("skip_research"))
-    zero_token = bool(skip_research or script.get("zero_token") or script.get("consume_candidate"))
-    llm_needed = not zero_token
-    if skip_research:
-        llm_reason = "research_reused"
-    elif script.get("consume_candidate"):
-        llm_reason = "zero_token_script_allowlist:" + str(script.get("consume_candidate"))
-    elif script.get("zero_token"):
-        llm_reason = "zero_token_script_route"
-    else:
-        llm_reason = "not_solved_by_zero_token_routes"
-    llm_proxy = router5_llm_proxy_stage(llm_needed, llm_reason)
-    vplan = router5_verify_plan(paths or [], full=False) if router5_on(ROUTER5_VERIFY_FLAG) else {"enabled": False}
-    r_status = research.get("status") or "MISS"
-    path_line = "research:%s%s → skill=%d → script=%d%s → llm_proxy=%s → verify=%s" % (
-        r_status, "(skip)" if skip_research else "", int(skill.get("count") or 0),
-        int(script.get("count") or 0), "(zero_token)" if script.get("zero_token") else "",
-        "NEEDED" if llm_needed else "SKIP", "+".join(vplan.get("categories") or []) or "pending")
-    stage_errors = []
-    for nm, st in (("research", research), ("skill", skill), ("script", script),
-                   ("llm_proxy", llm_proxy), ("verify", vplan)):
-        if st.get("status") == "fallback" or st.get("error"):
-            stage_errors.append(nm)
-    r_summary = {
-        "status": r_status,
-        "skip_research": skip_research,
-        "stale": bool(research.get("stale")),
-        "stale_reason": research.get("stale_reason") or "",
-        "stale_reasons": research.get("stale_reasons") or [],
-        "changed_files": research.get("changed_files") or [],
-        "reinvestigate_paths": research.get("reinvestigate_paths") or [],
-        "reusable_paths": research.get("reusable_paths") or [],
-        "matched_receipt": research.get("matched_receipt"),
-        "matched_ticket": research.get("matched_ticket"),
-        "related_receipt": research.get("related_receipt"),
-        "targets": research.get("targets") or [],
-        "advice_count": research.get("advice_count", 0),
-        "research_fts_count": research.get("research_fts_count", 0),
-        "survey_index_count": research.get("survey_index_count", 0),
-        "advice_hits": (research.get("sources") or {}).get("advice", {}).get("hits", [])[:2],
-        "research_fts_hits": (research.get("sources") or {}).get("research_fts", {}).get("hits", [])[:2],
-        "survey_index_hits": (research.get("sources") or {}).get("survey_index", {}).get("hits", [])[:3],
-        "reason": research.get("reason") or "",
-        "elapsed_ms": research.get("elapsed_ms", 0.0),
-    }
-    out = {
-        "enabled": True,
-        "flag": ROUTER5_MASTER_FLAG,
-        "path": list(ROUTER5_PATH),
-        "passed": not stage_errors,
-        "stage_errors": stage_errors,
-        "path_line": path_line,
-        "zero_token": zero_token,
-        "zero_token_candidate": zero_token,
-        "skip_research": skip_research,
-        "research_status": r_status,
-        "stale": bool(research.get("stale")),
-        "stale_reason": research.get("stale_reason") or "",
-        "changed_files": research.get("changed_files") or [],
-        "reused_advice": research.get("reused_advice"),
-        "stages": {
-            "research": r_summary,
-            "skill": skill,
-            "script": script,
-            "llm_proxy": llm_proxy,
-            "verify": {"status": "planned", **vplan},
-        },
-        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
-    }
-    return out
-
-
-def router5_ledger_write(r5, ticket="", worker=""):
-    """5단 라우터 통과 계측 1줄 기록(질의·본문 미저장). 롤백: ROUTER5_LEDGER_V1=0."""
-    if not flag_on("ROUTER5_LEDGER_V1") or dry_run_on():
-        return False
-    if not isinstance(r5, dict) or not r5.get("enabled"):
-        return False
-    path = os.environ.get("WORK_CORE_ROUTER5_LEDGER") or ROUTER5_LEDGER_PATH_DEFAULT
-    rec = {
-        "ts": int(time.time()),
-        "ticket": str(ticket or "")[:80],
-        "worker": str(worker or "")[:40],
-        "passed": bool(r5.get("passed")),
-        "path_line": str(r5.get("path_line") or "")[:240],
-        "zero_token": bool(r5.get("zero_token")),
-        "skip_research": bool(r5.get("skip_research")),
-        "research_status": str(r5.get("research_status") or ""),
-        "llm_proxy_needed": bool((((r5.get("stages") or {}).get("llm_proxy") or {}).get("needed"))),
-        "elapsed_ms": r5.get("elapsed_ms"),
-    }
-    try:
-        d = os.path.dirname(path)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        return True
-    except Exception:
-        return False
-
-
-# ══════════════════ 261229 ROUTER5_TICKET_TEXT_V1: 라우터가 티켓 ID만 받던 눈먼 매칭 수리 ══════════════════
-#   `work_core.py run --ticket X`(--query·--goal 없음)는 query=티켓 ID 로 intake 가 돌아
-#   router5 조사·스킬·스크립트 3단이 "261229-123" 같은 ID 문자열만으로 매칭했다
-#   (조사지도 오매칭·스킬 fallback·스크립트 0건 → 5단 라우터가 사실상 눈이 먼 상태).
-#   query 가 없거나 티켓 ID 와 같을 때만 티켓 제목+본문 앞부분을 매칭 텍스트에 보탠다(ID도 유지).
-#   롤백(1초): ROUTER5_TICKET_TEXT_V1=0 → 종전처럼 ID 문자열만 사용.
-ROUTER5_TICKET_TEXT_FLAG = "ROUTER5_TICKET_TEXT_V1"
-
-
-def router5_match_query(ticket, q_text):
-    """router5 조사·스킬·스크립트 매칭 질의문 — query 가 없거나 티켓 ID 뿐이면 티켓 제목·본문 앞부분을 보탠다."""
-    base = str(q_text or "").strip()
-    tid = str(ticket or "").strip()
-    if not flag_on(ROUTER5_TICKET_TEXT_FLAG) or not tid or (base and base != tid):
-        return base
-    try:
-        text = _find_ticket_text(tid) or ""
-    except Exception:
-        text = ""
-    if not text:
-        return base
-    title = ""
-    m = re.search(r'^title:\s*["\']?(.+?)["\']?\s*$', text[:8000], re.M)
-    if m:
-        title = m.group(1).strip()
-    body = text
-    if body.startswith("---"):
-        parts = body.split("\n---", 1)
-        body = parts[1] if len(parts) > 1 else body
-    body = " ".join(body.split())[:220]
-    return (" ".join(x for x in (title, body, base) if x) or base)[:360]
 
 
 def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
@@ -3729,6 +2567,9 @@ def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
         res["zero_token"] = bool(_r5.get("zero_token"))
         router5_ledger_write(_r5, ticket=ticket or "", worker=worker or lease_owner or "")
     res["recent_lesson"] = recent_failure_lesson(ticket, paths)
+    _ax3_ctx = _axis3_intake_ticket_context(ticket, paths, worker=worker or lease_owner or "", recent_lesson=res["recent_lesson"])
+    if _ax3_ctx is not None:
+        res["axis3_ticket_context"] = _ax3_ctx
     # 261228 CONTRACT6 ④: 이전 세션 실패 출구(원인·다음 조치·재개 조건)를 intake 응답으로 자동 전달(롤백 CONTRACT6_WIRE_V1=0).
     if flag_on("CONTRACT6_WIRE_V1") and flag_on("CONTRACT6_FAILURE_EXIT_V1") and str(ticket or "").strip():
         try:
@@ -3769,7 +2610,13 @@ def _find_ticket_text(ticket):
                 p = os.path.join(dp, fn)
                 try:
                     with open(p, encoding="utf-8", errors="ignore") as fh:
-                        text = fh.read(30000)
+                        if flag_on("V02_PREP_FLOW"):
+                            head = fh.read(3000)
+                            if not _ticket_id_matches(ticket, fn, head):
+                                continue
+                            text = head + fh.read(27000)
+                        else:
+                            text = fh.read(30000)
                 except Exception:
                     continue
                 if _ticket_id_matches(ticket, fn, text[:3000]):
@@ -3807,8 +2654,8 @@ def model_slot_open(ticket):
                 continue
             if str(d.get("status") or "").strip().lower() in ("active", "running", "working", "busy"):
                 return str(d.get("worker") or fn[:-5])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[work_core] model_slot_open scan failed: {e}", file=sys.stderr)
     return None
 
 
@@ -4043,6 +2890,136 @@ from split_drafts_261229.wc_limit3q import bind_core as _sp_bind; globals().upda
 
 
 
+# ══════════════════ 261230 PREP_WARM_AFTER_CLAIM_V1: prep 동기 45초 대기를 선점 직후 백그라운드로(비차단) ══════════════════
+#  병목 1위 실측: stage_prep 의 free_preflight 동기 대기(timeout=45초, prep p95 26초·최대 55초)가 intake 뒤에 붙어 lookup p95 34초.
+#  run 시작(선점 직후·intake 앞)에 stage_prep 과 똑같은 인자로 free_preflight 를 백그라운드 스레드에서 미리 1회 돌리고(락 0),
+#  끝나면 기존 v11 prep 영수증(prep_callsite, TTL 5분)에 저장한다 → stage_prep 는 캐시 히트면 서브프로세스 생략(기존 로직).
+#  stage_prep 이 먼저 도착하면 warm 결과를 남은 시간(최대 45초 - 경과)만큼만 기다려 그대로 쓴다. 실패·불일치면 종전처럼 동기 실행.
+#  새 파일·새 DB·새 락 0 · 기존 prep/preflight 캐시 그대로 재사용. 롤백(1초): PREP_WARM_AFTER_CLAIM_V1=0 → warm 0, 종전 그대로.
+PREP_WARM_FLAG = "PREP_WARM_AFTER_CLAIM_V1"
+_PREP_WARM = {"key": None, "thread": None, "started": 0.0, "done": False, "out": "", "err": "", "rc": None}
+
+
+def prep_warm_on():
+    return flag_on(PREP_WARM_FLAG)
+
+
+def _prep_warm_key(goal, ticket, paths, no_llm):
+    return (str(goal or ""), str(ticket or ""), tuple(str(x) for x in (paths or [])), bool(no_llm))
+
+
+def _prep_warm_argv(goal, ticket, paths, no_llm):
+    """stage_prep 과 똑같은 free_preflight 명령줄(같은 캐시 키가 되도록 인자 순서·--no-llm 조건 동일)."""
+    cmd = [sys.executable, PREFLIGHT]
+    if goal:
+        cmd += ["--goal", goal]
+    if ticket:
+        cmd += ["--ticket", ticket]
+    if paths:
+        cmd += ["--paths"] + list(paths)
+    use_llm = os.getenv("WORK_CORE_PREFLIGHT_LLM", "0").strip().lower() in ("1", "true", "on", "yes")
+    if no_llm or not use_llm:
+        cmd += ["--no-llm"]
+    return cmd
+
+
+def _prep_warm_worker(goal, ticket, paths, no_llm, _gen=None):
+    """warm 스레드 본체: free_preflight 1회(비차단·락 0) → 성공하면 기존 v11 prep 영수증에 저장(캐시 채움)."""
+    _out, _err, _rc = "", "", None
+    try:
+        if not prep_warm_on() or dry_run_on() or not os.path.exists(PREFLIGHT):
+            return None
+        r = subprocess.run(_prep_warm_argv(goal, ticket, paths, no_llm), capture_output=True, text=True, timeout=45)
+        _out, _err, _rc = (r.stdout or "").strip(), (r.stderr or "").strip(), int(r.returncode)
+    except subprocess.TimeoutExpired as _we:
+        _out, _err, _rc = "", "PREFLIGHT_TIMEOUT", 124 if flag_on("V02_PREP_FLOW") else 1
+    except Exception as _we:
+        _out, _err, _rc = "", str(_we), 1
+    if _gen is not None and _PREP_WARM.get("gen") != _gen:
+        return None  # 취소된 warm(준비 재개 경로) — 결과 저장·반영 0
+    if flag_on("V02_PREP_FLOW"):
+        import threading
+        if _PREP_WARM.get("thread") is not threading.current_thread():
+            return None
+    _PREP_WARM.update({"out": _out, "err": _err, "rc": _rc, "done": True})
+    try:
+        if is_rc_zero(_rc) and (_out or "").strip() and v11_prep_on():
+            v11_prep_store(goal, ticket, paths, no_llm, _out, _rc)
+    except Exception:
+        pass
+    return _out, _err, _rc
+
+
+def prep_warm_cancel():
+    """진행 중인 prep warm 결과를 폐기한다 — 준비 재개(RESUME_OK) 경로에서 경쟁 저장·오염을 막는다."""
+    try:
+        _PREP_WARM.update({"gen": int(_PREP_WARM.get("gen") or 0) + 1, "key": None, "done": False,
+                           "out": "", "err": "", "rc": None})
+    except Exception:
+        pass
+
+
+def prep_warm_start(goal, ticket, paths, no_llm=False, *, full_miss=False):
+    """선점 직후 1회: free_preflight 를 백그라운드 스레드로 미리 돌린다. 캐시·warm 이 이미 있으면 아무것도 안 한다.
+    full_miss=True: 호출부가 이미 v11 전체 키 조회를 마쳤다 → 옛 callsite 재조회(디스크 순회)를 생략."""
+    try:
+        if not prep_warm_on() or dry_run_on() or not os.path.exists(PREFLIGHT):
+            return None
+        if detect_secret_inputs(goal, ticket, " ".join(paths or [])):
+            return None
+        _key = _prep_warm_key(goal, ticket, paths, no_llm)
+        _th = _PREP_WARM.get("thread")
+        if _th is not None and getattr(_th, "is_alive", lambda: False)() and _PREP_WARM.get("key") == _key:
+            return _key
+        try:
+            if not full_miss and prep_callsite_lookup(goal, ticket, paths, no_llm=no_llm).get("reused"):
+                return None  # 이미 5분 내 prep 영수증 있음 — 서브프로세스 생략(기존 캐시)
+        except Exception:
+            pass
+        import threading as _thr
+        _gen = int(_PREP_WARM.get("gen") or 0) + 1
+        _PREP_WARM.update({"key": _key, "started": time.time(), "done": False, "out": "", "err": "", "rc": None, "gen": _gen})
+        _t = _thr.Thread(target=_prep_warm_worker, args=(goal, ticket, paths, no_llm, _gen), name="prep_warm", daemon=True)
+        _PREP_WARM["thread"] = _t
+        _t.start()
+        return _key
+    except Exception:
+        return None
+
+
+def prep_warm_take(goal, ticket, paths, no_llm=False):
+    """stage_prep 이 warm 결과를 받는다. 아직 돌면 남은 시간(최대 45초 - 경과)만 기다린다.
+    성공이면 (out, err, rc), 아니면 None(→ 종전처럼 동기 run_cmd)."""
+    try:
+        if not prep_warm_on():
+            return None
+        if _PREP_WARM.get("key") != _prep_warm_key(goal, ticket, paths, no_llm):
+            return None
+        _th = _PREP_WARM.get("thread")
+        _once = flag_on("V02_PREP_FLOW")
+        if _th is not None and _th.is_alive() and not (_once and _PREP_WARM.get("done")):
+            _left = max(0.0, 45.0 - (time.time() - float(_PREP_WARM.get("started") or time.time())))
+            _th.join(_left)
+        if _th is not None and _th.is_alive():
+            if _once and not _PREP_WARM.get("done"):
+                return "", "PREFLIGHT_TIMEOUT", 124
+            if not _once:
+                return None
+        if not _PREP_WARM.get("done"):
+            return None
+        _rc = _PREP_WARM.get("rc")
+        _out = _PREP_WARM.get("out") or ""
+        if _once and _th is not _PREP_WARM.get("thread"):
+            return "", "PREFLIGHT_SUPERSEDED", 124
+        if _once and type(_rc) is int and _rc in (4, 124):
+            return _out, (_PREP_WARM.get("err") or ""), _rc
+        if is_rc_zero(_rc) and _out.strip():
+            return _out, (_PREP_WARM.get("err") or ""), _rc
+        return None
+    except Exception:
+        return None
+
+
 def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
     secret_hits = detect_secret_inputs(goal, ticket, " ".join(paths or []))
     if secret_hits:
@@ -4054,9 +3031,18 @@ def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
             "secret_types": secret_hits,
             "executor_called": False,
         }
+    _trace = {}
+    _t0 = time.monotonic()
+    def _mark(label):
+        nonlocal _t0
+        end = time.monotonic()
+        _trace[label] = round((end-_t0)*1000, 2)
+        _t0 = end
     locked = detect_locked_paths(paths)
     done_criteria = evaluate_done_criteria(ticket, goal, paths)  # read-only checks before execution
+    _mark("paths_criteria")
     prepass = run_recipe_prepass(ticket, goal, paths)  # Existing authorized route
+    _mark("recipes")
     if prepass.get("result_status") == "UNKNOWN":
         return {"stage": "prep", "ok": False, "reason": "prepass_result_unknown", "locked_paths": locked,
                 "recipe_prepass": prepass, "done_criteria": done_criteria, "slot_needed": False,
@@ -4095,15 +3081,38 @@ def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
         out, err, rc = _v11p.get("slot_pack") or "", "", 0
     else:
         # [261229 슬롯1 · COMBO-A] 같은 티켓·같은 입력 5분 내 prep 영수증이 있으면 서브프로세스 생략
-        _cs = prep_callsite_lookup(goal, ticket, paths, no_llm=no_llm)
+        # D10_PREP: v11 전체 키 조회를 이미 마쳤으면 lease·규칙 해시를 무시하는 옛 callsite 재조회를 생략한다(중복 디스크 순회 0).
+        _cs = ({} if d10_prep_on() and _v11p is not None
+               else prep_callsite_lookup(goal, ticket, paths, no_llm=no_llm))
         if _cs.get("reused") and isinstance(_cs.get("slot_pack"), str):
             out, err, rc = _cs.get("slot_pack") or "", "", 0
             _v11p = {"enabled": True, "flag": "WORK_CORE_PREP_CALLSITE_REUSE_V1",
                      "decision": "PREP_REUSE_CALLSITE", "reused": True, "age_s": _cs.get("age_s"),
                      "input_sha16": _cs.get("input_sha16", ""), "slot_pack": _cs.get("slot_pack")}
         else:
-            out, err, rc = run_cmd(cmd, timeout=45)
+            # 261230 PREP_WARM_AFTER_CLAIM_V1: 선점 직후 백그라운드로 미리 돌린 준비 조회가 있으면 받는다(락 0).
+            #   없거나 실패면 종전처럼 동기 실행. 롤백: PREP_WARM_AFTER_CLAIM_V1=0
+            _mark("lookup")
+            _wm = prep_warm_take(goal, ticket, paths, no_llm=no_llm) if prep_warm_on() else None
+            _mark("warm_wait")
+            if _wm is not None:
+                out, err, rc = _wm
+                _v11p = {"enabled": True, "flag": PREP_WARM_FLAG, "decision": "PREP_REUSE_WARM",
+                         "reused": True, "slot_pack": out}
+                if not is_rc_zero(rc):
+                    _v11p.update(decision="WARM_FAILED", reused=False)
+            else:
+                if flag_on("WORK_CORE_PREP_BUSY_WAIT_V1") and isinstance(_v11p, dict) and _v11p.get("decision") == "WAIT_EXISTING_EVENT":
+                    _mark("busy_wait")
+                    return {"stage": "prep", "ok": False, "blocked": True, "hold": True, "rc": 4, "slot_needed": False,
+                            "reason": "WAIT_EXISTING_EVENT", "v11_prep": _v11p, "recipe_prepass": prepass, "timing_ms": _trace}
+                out, err, rc = run_cmd(cmd, timeout=45)
     # Fix #1 & #2: rc must be exact int 0 (not bool False), and recipe output/artifact must exist when artifact_path is expected
+                _mark("subprocess")
+    _mark("lookup_rest")
+    if flag_on("V02_PREP_FLOW") and (rc in (4,124) or (rc == 1 and "timed out after" in err)):
+        return {"stage":"prep", "ok":False, "blocked":True, "rc":rc, "slot_needed":False,
+                "reason":"PREFLIGHT_HOLD", "recipe_prepass":prepass, "timing_ms":_trace}
     rc_ok = is_rc_zero(rc)
     has_output = bool((out or "").strip())
     artifact_ok = True
@@ -4182,6 +3191,9 @@ def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
             res["research_core_top3"] = research_core_top3(goal or ticket, ticket=ticket)
         except Exception:
             res["research_core_top3"] = None
+    if flag_on("V02_PREP_FLOW"):
+        _mark("receipt_comment_research")
+        res["timing_ms"] = _trace
     return res
 
 
@@ -4836,8 +3848,8 @@ def append_lesson_if_blocked(report):
                 for ln in fh:
                     if ticket in ln and (not reason or reason in ln):
                         return None
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[work_core] lessons_log read failed: {e}", file=sys.stderr)
     os.makedirs(os.path.dirname(LESSONS_LOG), exist_ok=True)
     ts = time.strftime("%Y-%m-%d %H:%M")
     status = report.get("status") or report.get("outcome") or "FAIL"
@@ -5082,6 +4094,167 @@ def adaptive_sched_ewma_hook(report, receipt_path=""):
         return None
 
 
+# 261230 C2 token observability candidate; no status or usage mutation.
+def _token_reason_v1_enabled():
+    return os.environ.get("TOKEN_MISSING_REASON_V1", "0").strip().lower() == "1"
+
+
+def _token_reason_v1(report):
+    """Classify missing-usage reasons only from exact, independently verified attempt evidence."""
+    if not isinstance(report, dict):
+        return "UNKNOWN"
+    c = report.get("consumption")
+    if not isinstance(c, dict):
+        return "UNKNOWN"
+    exp, events, meter = c.get("expected"), c.get("events"), c.get("meter")
+    # Never infer provenance from a worker's name, intake.zero_token or ticket-only aggregate.
+    if not isinstance(exp, dict) or not isinstance(meter, dict):
+        return "UNKNOWN"
+    if not all(k in exp and k in meter and type(meter[k]) is type(exp[k])
+               and meter[k] == exp[k] for k in KEYS):
+        return "UNKNOWN"
+    if not _v11c_word(meter.get("receipt_id")):
+        return "UNKNOWN"
+    try:
+        verdict = contract(exp, events, meter, c.get("verified_original"))
+    except Exception:
+        return "UNKNOWN"
+    if verdict.get("allow_close") is not True:
+        return "UNKNOWN"
+    status = meter.get("provider_usage_status")
+    known_usage = all(type(meter.get(k)) is int and meter[k] >= 0
+                      for k in ("input_tokens", "output_tokens"))
+    if known_usage and status != "reported":
+        return "UNKNOWN"  # conflict: never claim a missing provider record with measured values
+    if "cache_hit" in meter and type(meter["cache_hit"]) is not bool:
+        return "UNKNOWN"
+    calls = meter.get("model_calls")
+    positive_calls = type(calls) is int and calls > 0
+    seen = meter.get("provider_response_seen") is True
+    # These explicit producer metadata fields are an opt-in receipt extension.
+    # An absent field means UNKNOWN, not no usage.
+    if meter.get("cache_hit") is True:
+        old = c.get("verified_original")
+        if (status in (None, "not_collected") and
+                verdict.get("class") == "REUSED_NO_NEW_MODEL" and
+                isinstance(old, dict) and _v11c_word(meter.get("cache_receipt_id")) and
+                old.get("receipt_id") == meter.get("cache_receipt_id")):
+            return "cached_0token"
+        return "UNKNOWN"
+    if status == "reported":
+        # Not a missing-usage reason: preserve measured fields, never manufacture zero.
+        if (seen and meter.get("coverage_complete") is True and positive_calls
+                and known_usage):
+            return None
+        return "UNKNOWN"
+    if status == "parse_err" and seen and positive_calls:
+        return "parse_err"
+    if (status == "not_reported" and seen and positive_calls
+            and meter.get("coverage_complete") is True):
+        return "no_provider_usage"
+    if (status == "not_collected" and meter.get("collector_scope") == "external_worker"
+            and _v11c_word(meter.get("external_receipt_id"))
+            and isinstance(events, list) and len(events) >= 2
+            and events[-2].get("execution_origin") == "external_worker"
+            and events[-2].get("external_receipt_id") == meter["external_receipt_id"]):
+        return "external_worker"
+    return "UNKNOWN"
+
+
+def _token_reason_v1_stamp(report):
+    if not _token_reason_v1_enabled() or not isinstance(report, dict):
+        return None
+    reason = _token_reason_v1(report)
+    if reason is None:
+        return None
+    # Preserve pre-existing live fields; only fill missing or explicit UNKNOWN.
+    if report.get("token_missing_reason") in (None, "", "UNKNOWN"):
+        report["token_missing_reason"] = reason
+    return reason
+
+
+def token_missing_reason_summary(reports):
+    """Same supplied cohort only; pure, no reread/backfill/mutation, no false-zero conversion."""
+    if not _token_reason_v1_enabled():
+        return None
+    counts = dict.fromkeys(("no_provider_usage", "cached_0token", "external_worker",
+                            "parse_err", "UNKNOWN", "NOT_MISSING"), 0)
+    for report in reports:
+        reason = _token_reason_v1(report)
+        counts["NOT_MISSING" if reason is None else reason] += 1
+    return {"total": sum(counts.values()), "counts": counts}
+
+
+def _l6_observe(report):
+    """Bounded to the existing receipt. Never grants permission or runs a step."""
+    import os
+    if os.getenv("HERMES_L6", "0") != "1" or type(report) is not dict or "l6" in report:
+        return
+    try:
+        import stats_core
+        usage = stats_core.l6_observe_stats(report)
+        if not usage:
+            return
+        import re
+        r = report.get("l6_evidence") or {}
+        checks = {}
+        def record(key, value):
+            checks[key] = "UNKNOWN" if value is None else ("PASS" if value else "FAIL")
+        p = r.get("plan")
+        if isinstance(p, dict):
+            steps = p.get("steps", [])
+            order = {x["id"]: i for i,x in enumerate(steps)}
+            valid = (p.get("mode") in ("read","write") and 0 < len(steps) == len(order) <= 3 and
+                     all(type(k) is str and k for k in order) and all(
+                         x.get("mode") in ("read",p["mode"]) and type(x.get("next")) is list and
+                         all(order.get(dst,-1) > i for dst in x["next"]) for i,x in enumerate(steps)))
+            record("plan", valid)
+        else:
+            record("plan", None)
+        lease = r.get("lease")
+        if isinstance(lease, dict):
+            epoch = report.get("lease_epoch")
+            record("lease", type(epoch) is int and type(lease.get("current")) is int and
+                   epoch == lease["current"] and lease.get("active") is True and
+                   bool(lease.get("owner")) and lease.get("owner") == report.get("worker"))
+        else:
+            record("lease", None)
+        e = r.get("effect")
+        record("resume", None if e is None else
+               (e.get("seen") is True and e.get("reissue") is False and
+                e.get("action") in ("readback","hold")))
+        sha = report.get("artifact_sha256")
+        proof = report.get("v11_consumption") or {}
+        rc = report.get("rc")
+        if type(rc) is not int or rc != 0 or proof.get("allow_close") is False:
+            record("close", False)
+        elif not sha or not r.get("target_sha") or not r.get("test_sha") or "allow_close" not in proof:
+            record("close", None)
+        else:
+            record("close", bool(re.fullmatch("[0-9a-f]{64}", sha)) and sha == r["target_sha"] and
+                   bool(re.fullmatch("[0-9a-f]{64}", r["test_sha"])) and proof["allow_close"] is True
+                   and r.get("readback") is True)
+        record("usage", None if usage["reason"] == "coverage" else usage["usage"] != "UNKNOWN")
+        q = r.get("reuse")
+        record("reuse", None if q is None else (q.get("state") == "FOUND" and q.get("fresh") is True
+               and bool(q.get("scope")) and q["scope"] == q.get("source_scope")))
+        c = r.get("regression")
+        record("resolve", None if c is None else (bool(re.fullmatch("[0-9a-f]{64}",c.get("sha","")))
+               and c["sha"] == c.get("verified_sha") and c.get("independent") is True and
+               c.get("passed") is True and type(c.get("recurrences")) is int and c["recurrences"] == 0))
+        a = r.get("live")
+        record("live", None if a is None else (a.get("switch") is True and type(a.get("external")) is int
+               and a["external"] > 0 and a.get("origin") == "production" and bool(a.get("receipt"))
+               and a["receipt"] == report.get("run_id")))
+        required = {"close", "usage"} | {key for key, src in
+                    (("plan","plan"),("lease","lease"),("resume","effect"),("reuse","reuse"),
+                     ("resolve","regression"),("live","live")) if src in r}
+        report["l6"] = {"phase":1, "legacy_rc":rc if type(rc) is int else None, "checks":checks,
+                        "usage":usage, "would_block":any(checks[k] != "PASS" for k in required)}
+    except Exception:
+        report.setdefault("l6", {"phase":1, "observation":"UNKNOWN", "would_block":True})
+
+
 def stage_close(report, notify=False):
     if dry_run_on() and _dry_run_guard_on():
         # 85: dry-run 에서는 영수증·교훈·회전·통신 어느 것도 쓰지 않는다.
@@ -5099,6 +4272,15 @@ def stage_close(report, notify=False):
     if _l3_close.get("blocked"):
         return {"stage": "close", "skipped": True, "blocked": True, "saved": None,
                 "reason": "LIMIT_REDESIGN_3Q_MISSING", "limit_redesign_3q": _l3_close}
+    _order = flag_on("ASTRA_CONSUMPTION_ORDER_V1")
+    if _order and v11_consumption_on():
+        try:
+            _verdict = v11_consumption_report(report)
+            if not isinstance(_verdict, dict) or type(_verdict.get("allow_close")) is not bool:
+                raise ValueError("invalid verdict")
+            report["v11_consumption"] = _verdict
+        except Exception:
+            report["v11_consumption"] = {"allow_close":False, "class":"UNKNOWN", "reason":"CONTRACT_ERROR"}
     _final4_contract_observe(report)   # 261228 프로젝트4-6: 관찰 모드(차단 0) · 롤백 FINAL4_CONTRACT_V1=0
     # 261229 RESEARCH_CORE_HOOK_V1(끝): 완료 보고에 연결한 진입점 근거 → WIRED / 없으면 SPEC_ONLY 로 기록·경고(차단 0 · 롤백 RESEARCH_CORE_HOOK_V1=0).
     _rc_close = None
@@ -5135,14 +4317,31 @@ def stage_close(report, notify=False):
         pass
     # 261228 KODEX3 V1.1 P0-4 V11_CONSUMPTION_CONTRACT_V1: 정본 소비 증거가 있으면 계약 판정을 영수증에 남긴다(기존 판정 덮어쓰기 0).
     try:
-        if v11_consumption_on() and isinstance(report, dict) and "v11_consumption" not in report:
+        if not _order and v11_consumption_on() and isinstance(report, dict) and "v11_consumption" not in report:
             report["v11_consumption"] = v11_consumption_report(report)
     except Exception:
         pass
+    _token_reason_v1_stamp(report)  # TOKEN_MISSING_REASON_V1; before receipt chain
     _resume_stamp_receipt(report)
     stamp_terminal_receipt(report, base)   # C2: run_id·정수 rc (chain 계산 전 필수)
     stamp_boundary_trace3(report)   # 261227 LASTSHOT-2: (ticket·lease_epoch·artifact_sha256) 영수증 자동 기록 · 롤백 BOUNDARY_TRACE3_V1=0
+    stamp_ae_receipt3(report)   # 261230 AE_RECEIPT_3FIELDS: ui_covered·transport_ok·token_missing_reason 정직 3필드(0 위장 금지) · 롤백 AE_RECEIPT_3FIELDS_V1=0
+    stamp_receipt7(report)   # 261230-177: 기존 값 매핑 7필드(ticket_id·attempt_id·artifact_revision·stage·target·evidence_ref·result) · 롤백 RECEIPT_FIELDS7_V1=0
+    stamp_skill_real_use(report)   # 261230 부품Top2: skill_real_use 실측(추천 스킬 × lease·sha·rc=0) · 롤백 SKILL_REAL_USE_METER_V1=0
+    stamp_waste_found(report)   # 261230 WASTE_LOOP_V1: 실제로 겪은 낭비 1칸 waste_found(없으면 생략) · 롤백 WASTE_LOOP_V1=0
+    _l6_observe(report)
     stamp_in_toto_receipt(report)   # 261228 WORK_CORE↔IN_TOTO: 5요소(input_rev·worker·cmd·artifact_sha256·chain_digest) 직결 · 롤백 IN_TOTO_WORKCORE_WIRE_V1=0
+    try:  # 261230 #5431-(1) NET_BENEFIT_V1: 기존 영수증 필드만으로 순이익 1줄(추가 비용 vs 줄어든 비용) · 롤백 NET_BENEFIT_V1=0
+        import stats_core as _nb_sc
+        if _nb_sc.net_benefit_on():
+            _nb = _nb_sc.net_benefit_fields(report)
+            if isinstance(_nb, dict):
+                report["net_benefit"] = _nb
+                _itmod = _load_in_toto_audit()
+                if _itmod is not None:
+                    report["chain_digest"] = _itmod.stamp_chain_digest(report).get("chain_digest")
+    except Exception:
+        pass
     # 261228 CODEPACK-5: 완성된 영수증만 공유 — 임시파일(run_*.json.tmp.*는 읽는 쪽 조건 제외)에 다 쓴 뒤 교체
     # 261229 COMMIT_RECONCILE_V1: 원자 writer 를 write_receipt_atomic 한 벌로 모은다(격리 시험이 같은 코드를 검사).
     write_receipt_atomic(path, report)
@@ -5233,17 +4432,29 @@ def source_close_after_verify(ticket, receipt_path=""):
             ref_b = os.path.basename(ref)
             if ref_b.endswith(".json"):
                 ref_b = ref_b[:-5]
+            # 261230 SOURCE_CLOSE_SURGERY: 매칭은 별칭(없으면 원천 ID) 하나만 — 옛 영수증 이름으로 다른 시도를 닫지 않는다
             if alias:
-                if tid != alias and tid != ref_b:
+                if tid != alias:
                     continue
             else:
-                if tid != sid and tid != ref_b:
+                if tid != sid:
                     continue
+            # 261230 SOURCE_CLOSE_SURGERY: 이미 소비된 매핑은 재사용하지 않는다
+            if str(ent.get("consumed_at") or "").strip():
+                res["held"].append({"ticket": sid, "reason": "already_consumed"})
+                continue
+            # 261230 SOURCE_CLOSE_SURGERY: 방금 만든 영수증이 매핑된 영수증과 다르면 옛 영수증으로 닫지 않는다
+            if rstem and ref_b and rstem != ref_b:
+                res["held"].append({"ticket": sid, "reason": "receipt_not_current"})
+                continue
             p, meta = _fce._find_source_ticket(_qb, root, sid)
             if not p:
                 res["held"].append({"ticket": sid, "reason": "ticket_not_open"})
                 continue
-            ev = _fce.evaluate_source_ticket(sid, str(p), link=ent,
+            _link_ent = dict(ent)
+            if rstem:
+                _link_ent["receipt"] = rstem
+            ev = _fce.evaluate_source_ticket(sid, str(p), link=_link_ent,
                                              allow_changed=bool(ent.get("allow_changed_files")))
             if not ev.get("ok"):
                 res["held"].append({"ticket": sid, "reason": ev.get("reason")})
@@ -5317,6 +4528,9 @@ def main():
     p_ve.add_argument("--touched", nargs="*", default=[], help="touched files(확장자별로만 검사)")
     p_ve.add_argument("--rc", type=int, default=None, help="완료 주장 rc — DONE_CHECK_GATE_V1: int 0 + 비어 있지 않은 --artifact 만 통과")
     p_ve.add_argument("--full", action="store_true", help="검증라우터 우회: 대상 유형별 선택 대신 전체 검사 실행(보안·문법 가드는 기본 항상 유지)")
+    p_ve.add_argument("--waste-kind", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 종류(있을 때만 · 없으면 생략)")
+    p_ve.add_argument("--waste-what", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 1줄 설명")
+    p_ve.add_argument("--waste-saved-est", default="", help="261230 WASTE_LOOP_V1: 아낀 추정치(예: '약 3분', 선택)")
     p_ve.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="261227-361 (85) dry-run 가드")
 
     p_pr = sub.add_parser("prep")
@@ -5348,6 +4562,9 @@ def main():
     p_run.add_argument("--heavy-audit", action="store_true")
     p_run.add_argument("--codex-available", action="store_true")
     p_run.add_argument("--notify", action="store_true")
+    p_run.add_argument("--waste-kind", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 종류(있을 때만 · 없으면 생략)")
+    p_run.add_argument("--waste-what", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 1줄 설명")
+    p_run.add_argument("--waste-saved-est", default="", help="261230 WASTE_LOOP_V1: 아낀 추정치(예: '약 3분', 선택)")
     p_run.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="261227-361 (85) dry-run 가드")
 
     args = ap.parse_args()
@@ -5516,6 +4733,9 @@ def main():
                 "verify": res,
                 "status": "READY_TO_CLOSE" if res.get("ok") else "BLOCKED_VERIFY",
             }
+            _waste_v = _waste_from_cli(args)   # 261230 WASTE_LOOP_V1: 있을 때만 1칸
+            if _waste_v:
+                vrep["waste_found"] = _waste_v
             if _vg is not None:
                 vrep["committed_step"] = "verify"
                 vrep["input_rev"] = _vg.get("input_rev")
@@ -5566,6 +4786,9 @@ def main():
         return
 
     report = {"ticket": args.ticket, "lease_token": extract_lease_token(args.ticket, args.lease_token), "query": args.query or args.goal or args.ticket}
+    _waste_r = _waste_from_cli(args)   # 261230 WASTE_LOOP_V1: 있을 때만 1칸
+    if _waste_r:
+        report["waste_found"] = _waste_r
     _sd_r = input_selfdiag(args.target, args.touched, args.artifact, args.rc, None, None,
                            bool(getattr(args, "skip_verify", False)), args.ticket)
     if _sd_r.get("ok") is not True:
@@ -5606,6 +4829,18 @@ def main():
         print(json.dumps(report, ensure_ascii=False, indent=2))
         sys.exit(2)
 
+    # 261230 PREP_WARM_AFTER_CLAIM_V1: 선점 직후·intake 앞 — 준비 조회(free_preflight 동기 45초)를 백그라운드로 미리 1회.
+    #   intake 와 겹쳐 돌고, stage_prep 는 결과(또는 v11 prep 캐시 영수증)를 받아 서브프로세스를 생략한다.
+    #   롤백(1초): PREP_WARM_AFTER_CLAIM_V1=0 → warm 0, 종전처럼 stage_prep 에서 동기 실행.
+    if prep_warm_on():
+        try:
+            # D10_PREP: stage_prep 이 v11 전체 키로 조회하므로 여기서 옛 callsite 재조회(디스크 순회)를 또 하지 않는다.
+            # 타이밍은 종전 그대로(intake 앞 warm) — RESUME_OK 경로에서만 아래에서 warm 을 취소한다.
+            prep_warm_start(args.goal or report["query"], args.ticket, args.paths, no_llm=args.no_llm,
+                            full_miss=d10_prep_on())
+        except Exception:
+            pass
+
     # 261227 WAVE3 T04: E2E 단계 시간 기록/병목 Top1 타이머 (롤백 WAVE3_E2E_TIMER_V1=0)
     _w3mod = None
     _w3_timer = None
@@ -5625,6 +4860,11 @@ def main():
         _w3_timer.mark("intake")
     _rinfo = report["intake"].get("resume") or {}
     if report["intake"].get("hold"):
+        if d10_resume_on():
+            try:
+                report["checkpoint_plan"] = _d10_plan(args.ticket, _rinfo.get("input_rev") or "", dict(_rinfo, hold=True))
+            except Exception as _d10pe:
+                report["checkpoint_plan"] = {"error": type(_d10pe).__name__}
         # 261227 IDEA-2 (WORK_CORE_RESUME_STEP_V1): 재개 무결성 HOLD — 새 영수증을 쓰지 않는다(기존 커밋 영수증 보존), 중복 실행 0.
         report["status"] = "HOLD"
         report["hold"] = True
@@ -5660,7 +4900,47 @@ def main():
         report["input_rev"] = _rinfo.get("input_rev")
         report["input_paths"] = _rinfo.get("input_paths") or []
     _rskip = list(_rinfo.get("skip_steps") or []) if _rinfo.get("verdict") == "RESUME_OK" else []
-    if "prep" in _rskip:
+    _retry_prep = None
+    if d10_resume_on():
+        if _rinfo.get("prep_proof"):
+            try:
+                _retry_prep = _d10_retry_prep(_rinfo, args.ticket, args.goal or report["query"],
+                                              args.paths, args.no_llm, args.artifact)
+            except Exception:
+                _retry_prep = None
+            if _retry_prep is None:
+                # 지뢰 수정: 영수증/진단 로그를 남긴 뒤 종료한다(무기록 sys.exit(2) 금지).
+                prep_warm_cancel()
+                report.update(status="HOLD", outcome="HOLD", reason="prep_revalidation_required")
+                try:
+                    report["close"] = stage_close(report, notify=args.notify)
+                except Exception as _d10ce:
+                    report["close"] = {"stage": "close", "saved": None, "error": type(_d10ce).__name__}
+                _resume_log_hold(args.ticket, "prep", dict(_rinfo, reason="prep_revalidation_required"))
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+                sys.exit(2)
+            _rskip = ["prep"]
+        try:
+            _plan = _d10_plan(args.ticket, _rinfo.get("input_rev") or "", dict(_rinfo, skip_steps=_rskip))
+        except Exception as _d10pe:
+            _plan = {"error": type(_d10pe).__name__, "skipped_stages": []}
+        report["checkpoint_plan"] = _plan
+        if _rskip and not set(_rskip).issubset(_plan.get("skipped_stages", [])) and os.getenv("STAGE_CHECKPOINT_V1", "1") == "1":
+            # 지뢰 수정: 영수증/진단 로그를 남긴 뒤 종료한다(무기록 sys.exit(2) 금지).
+            prep_warm_cancel()
+            report.update(status="HOLD", outcome="HOLD", reason="checkpoint_mismatch")
+            try:
+                report["close"] = stage_close(report, notify=args.notify)
+            except Exception as _d10ce:
+                report["close"] = {"stage": "close", "saved": None, "error": type(_d10ce).__name__}
+            _resume_log_hold(args.ticket, "prep", dict(_rinfo, reason="checkpoint_mismatch"))
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            sys.exit(2)
+        if _rskip:
+            prep_warm_cancel()  # RESUME_OK(건너뛰기/재검증) 경로 — 앞서 시작한 warm 이 v11 영수증을 덮지 않게 폐기
+    if _retry_prep is not None:
+        report["prep"] = _retry_prep
+    elif "prep" in _rskip:
         # 중단 후 재개: 이미 커밋된 prep 는 다시 돌리지 않는다(중복 실행 0).
         report["prep"] = {"stage": "prep", "skipped": True, "reason": "resume_committed_step",
                           "resumed_from": _rinfo.get("resume_from"), "input_rev": _rinfo.get("input_rev")}
@@ -5671,6 +4951,14 @@ def main():
         report["prep"]["stage_signal"] = _stg
     if _w3_timer:
         _w3_timer.mark("prep")
+    _prep_hold_reason = report["prep"].get("reason")
+    if _prep_hold_reason in ("PREFLIGHT_HOLD", "WAIT_EXISTING_EVENT"):
+        _close_reason = "wait_existing_event" if _prep_hold_reason == "WAIT_EXISTING_EVENT" else "retry_after_preflight"
+        report.update(status="HOLD", hold=True, outcome="HOLD", reason=_prep_hold_reason,
+                      exec={"skipped":True,"slot_opened":False}, verify={"skipped":True,"ok":False},
+                      close={"skipped":True,"reason":_close_reason})
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        sys.exit(2)
     if (report.get("prep") or {}).get("reason") == "PREP_RECEIPT_MISSING":
         report.update({"status": "BLOCKED_PREP_RECEIPT", "hold": True, "outcome": "HOLD",
                        "reason": "PREP_RECEIPT_MISSING"})
@@ -5765,6 +5053,58 @@ def main():
     if report.get("outcome") != "CANDIDATE_DONE" or report["verify"].get("ok") is not True or report["verify"].get("skipped"):
         sys.exit(2)
 
+
+
+def _d10_retry_prep(info, ticket, goal, paths, no_llm, artifact):
+    # Pure preparation only. Revalidate authority and current safety evidence.
+    proof = info.get("prep_proof")
+    if not proof or info.get("verdict") != "RESUME_OK" or artifact or not v11_prep_on():
+        return None
+    if detect_secret_inputs(goal, ticket, " ".join(paths or [])) or detect_locked_paths(paths):
+        return None
+    checked = v11_prep_lookup(goal, ticket, paths, no_llm)
+    if (checked.get("decision") != "PREP_REUSE" or checked.get("lock_state") != "NOT_REQUESTED"
+            or checked.get("artifact_sha") != proof or not checked.get("slot_pack")):
+        return None
+    dc = evaluate_done_criteria(ticket, goal, paths)
+    if dc.get("stale_basis") or dc.get("already_resolved"):
+        return None
+    row = dict(stage="prep", ok=True, skipped=True, reason="resume_verified_prep", rc=0,
+               has_output=True, artifact_ok=True, locked_paths=[], done_criteria=dc,
+               slot_pack=checked["slot_pack"][:2000], recipe_prepass={},
+               v11_prep={k: v for k, v in checked.items() if k != "slot_pack"})
+    if prep_receipt_gate_on():
+        row["prep_receipt"] = prep_receipt_scan()
+    row["prep_receipt_gate"] = prep_receipt_gate_check(ticket=ticket, prep_res=row)
+    if row["prep_receipt_gate"].get("blocked"):
+        return None
+    return row
+
+
+def _d10_plan(ticket, rev, prior):
+    # Consume the existing authority proof, never promote a partial execution.
+    steps = prior.get("skip_steps", []) if prior.get("verdict") == "RESUME_OK" else []
+    evidence = {s: dict(input_sha=rev, status="DONE") for s in ["intake", *steps]}
+    if prior.get("hold"):
+        evidence["prep"] = dict(input_sha=rev, status="HOLD")
+    return wc_checkpoint_resume_plan(ticket, rev, evidence=evidence)
+
+
+def wc_checkpoint_resume_plan(ticket_id: str, input_sha: str, db_path: str | None = None, *, evidence=None) -> dict:
+    """R2 과제 3: 단계별 체크포인트 이어달리기 조회 (롤백: STAGE_CHECKPOINT_V1=0)."""
+    from zr_modules.stage_checkpoint_v1 import StageCheckpointStore
+    if evidence is not None:
+        class Receipts(StageCheckpointStore):
+            # __init__ 생략: resume_plan 은 모듈함수 checkpoint_enabled() 와 self.get_checkpoints() 만 쓴다
+            # (self.db_path/self._lock/_connect 미참조 — 라이브 stage_checkpoint_v1.py 원문 확인).
+            def __init__(self):
+                pass
+            def get_checkpoints(self, tid):
+                return evidence if tid == ticket_id else {}
+        return Receipts().resume_plan(ticket_id, current_input_sha=input_sha)
+    return StageCheckpointStore(db_path).resume_plan(ticket_id, current_input_sha=input_sha)
+
+_bind_extracted_work_core_modules()
 
 if __name__ == "__main__":
     main()

@@ -670,6 +670,55 @@ def extra5_archive_notice_candidate(notice, now, retention, refs_known, open_ref
         return None
 
 
+# ───────────── 261231 L6-SET2: team_bus L6 계약(기본 OFF · TEAM_BUS_L6_CONTRACT_V1=1) ─────────────
+# 설계 02: 같은 idem_key·다른 payload_sha → 재발송 보류(충돌), ACK 는 소비 증거 참조만 반환(업무 완료 아님).
+# 기본 OFF 라 기존 send/ack 동작·반환은 그대로이고, 켰을 때만 보류 dict · l6_evidence_ref 가 붙는다.
+_TB_L6_CONTRACT_ENV = "TEAM_BUS_L6_CONTRACT_V1"
+
+
+def _tb_l6_contract_on():
+    return os.environ.get(_TB_L6_CONTRACT_ENV, "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _tb_l6_payload_sha(topic, source, summary, ticket):
+    """같은 idem_key 아래 논리 입력의 정규 지문(키 정렬 JSON·UTF-8·소문자 64자)."""
+    canon = json.dumps({"topic": str(topic or ""), "source": str(source or ""),
+                        "summary": str(summary or ""), "ticket": str(ticket or "")},
+                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def _tb_l6_idem_conflict(prev, topic, source, summary, ticket, idem_key=""):
+    """같은 idem_key 의 기존 기록(prev)와 지금 내용을 대조 — 다르거나 대조 불가면 보류 dict, 같으면 None."""
+    try:
+        cur = _tb_l6_payload_sha(topic, source, summary, ticket)
+        old = str(prev.get("payload_sha") or "")
+        if old == cur:
+            return None
+        return {"ok": False, "hold": True,
+                "reason": ("idem_payload_conflict" if old else "idem_payload_unverifiable"),
+                "idem_key": str(idem_key or ""), "existing_sha": old[:16], "payload_sha": cur[:16],
+                "detail": "같은 idem_key 의 기존 전송과 내용이 다르거나 대조 불가 — 재발송 보류(L6 계약)"}
+    except Exception:
+        return None
+
+
+def _tb_l6_ack_evidence(notice, who, notice_id, acked_at=""):
+    """design 02: ACK 는 notice_id·원 발신 task_id(ticket)·수신자·세대를 대조한 소비 증거 참조만 돌려준다."""
+    if not _tb_l6_contract_on() or not isinstance(notice, dict):
+        return None
+    pend = list(notice.get("pending") or [])
+    w = str(who or "")
+    return {"notice_id": str(notice.get("notice_id") or notice_id or ""),
+            "task_id": str(notice.get("ticket") or ""),
+            "recipient": w,
+            "recipient_expected": (w in pend) or (w in (notice.get("acks") or {})),
+            "lease_gen": str(notice.get("lease_gen") or ""),
+            "origin_ts": str(notice.get("ts") or ""),
+            "acked_at": str(acked_at or ""),
+            "note": "ACK = 소비 증거 참조만(업무 완료 아님)"}
+
+
 def _extra5_comm_request_from_payload(payload):
     """team_bus payload → message_identity 요청 dict. 필수 필드가 비면 None."""
     if not isinstance(payload, dict):
@@ -1034,6 +1083,103 @@ def _tb_rt_rejected(reason_code, detail="", topic="", source="", kind=""):
         return {}
 
 
+# ---------- 261230 TB_OCCUPY_WAKE_V1: 파일 점유·범위 충돌·잠금 공지 → info 라도 관련 일꾼 1~2명 wake ----------
+#   문제: "[점유] pickle_4 → x.py" 같은 파일 점유·충돌·락 공지가 kind=info 라서 DELIVERED(info_record_only, woken=0)
+#        로 묻혀, 정작 그 파일을 쥔/만지는 일꾼이 모른 채 같은 파일을 만질 수 있었다.
+#   해법: 기존 _tb_rt_select 와 같은 재료(_rt.build_selection·explicit_mentions·impact_wake_max)로
+#        "그 파일을 지금 쥔 일꾼(core_lock 예약 + 진행중 티켓 target/file 1회 스캔) + 요약에 이름이 적힌 구독자"
+#        만 최대 2명 wake 한다(전원 wake 0 · 메시지 kind/기록은 그대로 info).
+#   조건: 요약에 점유/충돌/잠금 낱말 + 실제 파일명(.py 등) 토큰이 함께 있을 때만.
+#   롤백(1초): TB_OCCUPY_WAKE_V1=0 → 종전 info 그대로(깨우기 없음).
+_TB_OCC_WAKE_ENV = "TB_OCCUPY_WAKE_V1"
+_TB_OCC_KW = ("점유", "충돌", "core_lock", "범위 공유", "열린 잠금", "잠금", "재잠금", "락 해제", "겹침", "선점", "동시수정")
+_TB_OCC_QUEUE = Path(os.path.join(HOME, ".hermes", "local_queue", "백로그_큐"))
+_TB_OCC_STATE = Path(os.path.join(HOME, ".hermes", "state", "core_lock_reservations.json"))
+
+
+def _tb_occ_wake_on():
+    return os.environ.get(_TB_OCC_WAKE_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _tb_occ_files(summary, ticket=""):
+    return _tb_ifl_changed_files("%s %s" % (summary or "", ticket or ""))
+
+
+def _tb_occ_notice(summary, ticket=""):
+    s = str(summary or "")
+    if not any(k in s for k in _TB_OCC_KW):
+        return False
+    return bool(_tb_occ_files(s, ticket))
+
+
+def _tb_occ_holders(files):
+    """바뀐 파일을 지금 쥐고 있는 일꾼 이름: core_lock 예약 + 진행중 티켓 target/files(가벼운 1회 스캔)."""
+    names = {os.path.basename(str(f)).lower() for f in (files or []) if f}
+    out = []
+    if not names:
+        return out
+    try:
+        d = json.loads(_TB_OCC_STATE.read_text(encoding="utf-8"))
+        for pth, rec in (d.get("reservations") or {}).items():
+            if os.path.basename(str(pth)).lower() in names:
+                who = str(rec.get("who") or "").strip()
+                if who and who not in out:
+                    out.append(who)
+    except Exception:
+        pass
+    try:
+        base = _TB_OCC_QUEUE / "진행중"
+        if base.exists():
+            cands = []
+            for x in sorted(base.iterdir()):
+                if x.is_file() and x.suffix == ".md" and ".bak" not in x.name:
+                    cands.append((x.parent.name, x))
+                elif x.is_dir() and not x.name.startswith("."):
+                    for p in sorted(x.glob("*.md")):
+                        if ".bak" not in p.name and not p.name.startswith("."):
+                            cands.append((x.name, p))
+            for holder, p in cands[:40]:
+                try:
+                    low = p.read_text(encoding="utf-8", errors="ignore")[:4000].lower()
+                except Exception:
+                    continue
+                if any(n in low for n in names):
+                    who = holder or "?"
+                    if who not in out and who != "진행중":
+                        out.append(who)
+    except Exception:
+        pass
+    return out
+
+
+def _tb_occ_plan(subs, source, summary, ticket=""):
+    """점유/충돌 공지면 wake 계획(dict), 아니면 None."""
+    try:
+        if not _tb_occ_wake_on() or not _tb_occ_notice(summary, ticket):
+            return None
+    except Exception:
+        return None
+    files = _tb_occ_files(summary, ticket)
+    holders = _tb_occ_holders(files)
+    mentions = _tb_ifl_mentioned(subs, summary)
+    try:
+        _rt = _rt_mod()
+        if _rt is not None:
+            subs_l = [str(w) for w in (subs or []) if str(w or "").strip()]
+            exp = _rt.explicit_mentions(subs_l, summary)
+            sel = _rt.build_selection(subs=subs_l, impacted=list(holders) + list(mentions),
+                                      explicit=exp, sender=source, max_n=_rt.impact_wake_max())
+            return {"notice": True, "files": files[:8], "holders": holders[:8], "mentions": mentions[:8],
+                    "mode": str(sel.get("mode") or ""),
+                    "targets": [str(x) for x in (sel.get("targets") or [])],
+                    "notify_count": int(sel.get("notify_count") or 0)}
+    except Exception:
+        pass
+    tg = [w for w in (holders + mentions) if w and w != source]
+    return {"notice": True, "files": files[:8], "holders": holders[:8], "mentions": mentions[:8],
+            "mode": "fallback", "targets": tg[:2], "notify_count": len(set(tg))}
+
+
 def _tb_rt_select(payload, t, subs, source, summary, ticket, msg_id):
     """261229 TEAM_BUS_IMPACT_WAKE_V1: wake 대상을 고른다(override=True 면 호출자가 targets 로 교체).
 
@@ -1132,6 +1278,112 @@ def _tb_pinpoint_subs(t, subs, source, summary, ticket=""):
     return subs, "fallback"
 
 
+# ---------- 261230 HIVEMIND 폐루프 ①: comms3 req_id 폴백(관측 전용 · 차단 0) ----------
+# 문제: ticket 이 빈 값이거나 한글·# 티켓명이면 comms3 계약이 req_id="" 로 받아 invalid_req_id →
+#       매 전송 REJECTED(비차단) 기록 → 발신자 영수증 소음(12-30 실측 영수증 2,050건 중 1,286건).
+# 해법: 티켓이 계약 형식(영숫자 시작 [A-Za-z0-9._-]{2,127} · '..' 없음)이면 티켓 그대로,
+#       아니면 메시지 id 로 'TB-<msg_id>' 를 만들어 넘긴다. 계약 판정 로직·차단 0 은 그대로.
+# 롤백(1초): TEAM_BUS_COMMS3_REQID_FIX_V1=0 → 종전대로 ticket or "" 를 넘긴다.
+_TB_C3_REQ_ENV = "TEAM_BUS_COMMS3_REQID_FIX_V1"
+_TB_C3_REQ_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$")
+
+
+def _tb_c3_reqid_on():
+    return os.environ.get(_TB_C3_REQ_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _tb_c3_req_id(ticket, msg_id):
+    """comms3 announce_decision 에 넘길 req_id — 티켓이 계약 형식이 아니면 메시지 id 기반."""
+    t = str(ticket or "").strip()
+    if t and ".." not in t and _TB_C3_REQ_RE.match(t):
+        return t
+    mid = str(msg_id or "").strip()
+    cand = ("TB-" + mid) if mid else ""
+    if cand and ".." not in cand and _TB_C3_REQ_RE.match(cand):
+        return cand
+    return t
+
+
+def _axis3_bus_note(payload):
+    """261230 AXIS3_HIVEMIND: team_bus 발신 1건을 3축 메시지 저장소에 적재((msg_id,req_id) 중복 차단+체인). 롤백 AXIS3_HIVEMIND_V1=0."""
+    import importlib
+    _d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "axis3_core_modules")
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+    _g = importlib.import_module("axis3_glue")
+    return _g.bus_ingest_note(payload)
+
+
+# ---------- 261230 TB_CAUSAL_HINT_V1: 실패·회수·reclaim wake 공지에 인과축 1줄 경고 (causal -> 연락) ----------
+# 문제: 인과축(core_kit.causal_lookup)이 연락코어 발신에 연결돼 있지 않아(261230 감사 team_bus causal=1),
+#       실패·회수·reclaim wake 가 "직전 변경·면역기록·자주 원인" 없이 날아간다.
+# 해법: 실패·회수·reclaim 낱말이 있는 wake 공지 1건에만 기존 core_kit.causal_lookup 을 best-effort 1회 호출해
+#       1줄 경고('⚠️ [인과축] <상태> — <핵심 이유>')를 summary 끝·payload["causal_hint"] 에 덧붙인다.
+# 규칙: 일반(info·비실패) 메시지는 손대지 않는다. 조회 실패는 조용히 넘어간다(silent fallback, 원문 그대로).
+#       교차감사 요청문("미완/실패 표식 없음") 같은 상투문은 실패 공지로 보지 않는다.
+# 롤백(1초): TB_CAUSAL_HINT_V1=0 → 종전 발신 그대로.
+_TB_CAUSAL_ENV = "TB_CAUSAL_HINT_V1"
+_TB_CAUSAL_KW = ("[막힘보고]", "반납", "회수", "reclaim", "실패", "fail", "FAIL", "error", "ERROR", "차단", "중단", "타임아웃")
+_TB_CAUSAL_SKIP = ("이종 교차감사 요청", "미완/실패 표식 없음")
+
+
+def _tb_causal_hint_on():
+    return os.environ.get(_TB_CAUSAL_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _tb_causal_hint_trigger(kind, summary):
+    """실패·회수·reclaim 계열 wake 인가. 일반 info·비실패 메시지는 False."""
+    if str(kind or "").strip().lower() != "wake":
+        return False
+    s = str(summary or "")
+    if any(x in s for x in _TB_CAUSAL_SKIP):
+        return False
+    low = s.lower()
+    for k in _TB_CAUSAL_KW:
+        if k.isascii():
+            if k.lower() in low:
+                return True
+        elif k in s:
+            return True
+    return False
+
+
+def _tb_causal_hint_line(summary, ticket=""):
+    """기존 core_kit.causal_lookup 1회 호출 → 1줄 경고. 실패 시 ('', None)(silent fallback)."""
+    try:
+        import importlib
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        _ck = importlib.import_module("zr_modules.core_kit")
+        _fn = getattr(_ck, "causal_lookup", None)
+        if not callable(_fn):
+            return "", None
+        res = _fn(query=str(summary or "")[:160], ticket_id=str(ticket or ""), limit=3)
+        if not isinstance(res, dict) or not res.get("ok"):
+            return "", None
+        st = str(res.get("status") or "")
+        kr = str(res.get("status_kr") or st)
+        rs = [str(x).strip() for x in (res.get("reasons") or []) if str(x).strip()]
+        why = rs[0] if rs else ""
+        if len(rs) > 1:
+            why = (why + " · " + rs[1])[:160]
+        line = ("⚠️ [인과축] %s%s" % (kr or st, (" — " + why) if why else ""))[:220]
+        return line, res
+    except Exception:
+        return "", None
+
+
+def _tb_causal_hint_apply(kind, summary, ticket=""):
+    """(1줄 경고, 조회 결과). 스위치 OFF·비대상·조회 실패는 ('', None)."""
+    try:
+        if not _tb_causal_hint_on() or not _tb_causal_hint_trigger(kind, summary):
+            return "", None
+        return _tb_causal_hint_line(summary, ticket)
+    except Exception:
+        return "", None
+
+
 def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id="", lease_gen="",
          force_all=False, reply_of="", no_wake_on_ack=False, dry_run=False):
     """토픽으로 한 통. info 는 적재만, wake 는 구독자 깨움.
@@ -1162,10 +1414,15 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     now = time.strftime("%F %T")
     msg_id = "tb_%d_%d" % (int(time.time() * 1000), os.getpid())
     summary_out, kg_brief = _inject_kg_brief(summary, ticket=ticket)
+    _causal_hint, _causal_res = _tb_causal_hint_apply(kind, summary, ticket)
+    if _causal_hint:
+        summary_out = str(summary_out or "") + "\n" + _causal_hint
     payload = {"id": msg_id, "topic": t, "kind": kind, "from": source, "summary": summary_out,
                "ticket": ticket, "ts": now, "to": subs}
     if kg_brief:
         payload["kg_brief"] = kg_brief
+    if _causal_hint:
+        payload["causal_hint"] = _causal_hint
     if _rt_emergency:
         payload["emergency"] = True          # 261229 kind=emergency → 전원 wake 예외
     if force_all:
@@ -1189,10 +1446,18 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _dwake, _dpp = _tb_pinpoint_subs(t, subs, source, summary, ticket)
             if isinstance(_dsel, dict) and _dsel.get("override"):
                 _dwake = list(_dsel.get("targets") or [])
+        _dout_occ = _tb_occ_plan(subs, source, summary, ticket) if kind == "info" else None
+        if _dout_occ:
+            _dwake = list(_dout_occ.get("targets") or [])
+            _dpp = "occupy_wake"
         _dout = {"ok": True, "dry_run": True, "id": msg_id, "topic": t, "kind": kind,
                  "subscribers": subs, "woken": [], "would_wake": _dwake, "pinpoint": _dpp}
+        if _causal_hint:
+            _dout["causal_hint"] = _causal_hint
         if _dsel is not None:
             _dout["impact_wake"] = _tb_rt_public(_dsel)
+        if _dout_occ is not None:
+            _dout["occupy_wake"] = _dout_occ
         if payload.get("no_wake_on_ack"):
             _dout["no_wake_on_ack"] = True
         if payload.get("reply_of"):
@@ -1211,6 +1476,10 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
                 _prev = json.loads(_prev_raw)
             except Exception:
                 _prev = None
+        if _tb_l6_contract_on() and isinstance(_prev, dict) and (_prev.get("done") is True or _prev.get("pending") is True):
+            _l6_hold = _tb_l6_idem_conflict(_prev, t, source, summary, ticket, idem_key)
+            if _l6_hold is not None:
+                return _l6_hold
         if isinstance(_prev, dict) and _prev.get("done") is True:
             # 이미 끝난 같은 전송 — 다시 저장·깨우지 않고 그 결과를 돌려준다(처리 1회).
             _dup = dict(_prev.get("result") or {})
@@ -1261,7 +1530,10 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             return _extra5_comm_send_attach(_ret, payload, "pending")
         # 이번 전송을 먼저 잡는다(동시 재전송이면 하나만 저장·깨운다).
         try:
-            _claim = redis("SET", _ik, json.dumps({"pending": True, "id": msg_id, "payload": payload},
+            _pend_rec = {"pending": True, "id": msg_id, "payload": payload}
+            if _tb_l6_contract_on():
+                _pend_rec["payload_sha"] = _tb_l6_payload_sha(t, source, summary, ticket)
+            _claim = redis("SET", _ik, json.dumps(_pend_rec,
                                                   ensure_ascii=False),
                            "NX", "EX", str(TB_SEND_IDEM_TTL_SEC))
         except Exception:
@@ -1307,8 +1579,17 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _rt_sel = None
         if isinstance(_rt_sel, dict) and _rt_sel.get("override"):
             _wake_subs = list(_rt_sel.get("targets") or [])
+    # 261230 TB_OCCUPY_WAKE_V1: 파일 점유·충돌·잠금 공지는 info 라도 관련 일꾼 1~2명 wake
+    _occ_plan = None
+    if kind == "info":
+        try:
+            _occ_plan = _tb_occ_plan(subs, source, summary, ticket)
+        except Exception:
+            _occ_plan = None
     if kind == "wake" and payload.get("no_wake_on_ack") is True:
         notice_id, woken = "", []      # 261229 ACK 에 대한 ACK(재귀 알림) 금지 — 기록만
+    elif _occ_plan and _occ_plan.get("targets"):
+        notice_id, woken = _tb_send_wake(payload, t, "wake", _occ_plan["targets"], source, summary, ticket)
     else:
         notice_id, woken = _tb_send_wake(payload, t, kind, _wake_subs, source, summary, ticket)
     _rt_sig = None
@@ -1324,13 +1605,26 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             booster_res = _booster_deliver(summary, source, topic=t)
         except Exception:
             booster_res = None
+    # 261230 AXIS3_HIVEMIND_CORE: 발신 1건을 3축 메시지 저장소((msg_id,req_id) 중복차단 + 인과 체인)에 적재
+    _ax3n = None
+    try:
+        _ax3n = _axis3_bus_note({"id": msg_id, "ticket": ticket, "topic": t, "kind": kind,
+                                 "from": source, "summary": summary, "ts": payload.get("ts")})
+    except Exception:
+        _ax3n = None
     _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t, "kind": kind, "subscribers": subs, "woken": woken, "pinpoint": _pp_mode}
+    if _causal_hint:
+        _out["causal_hint"] = _causal_hint
+    if isinstance(_occ_plan, dict) and _occ_plan.get("targets"):
+        _out["occupy_wake"] = _occ_plan
     if isinstance(_rt_sel, dict) and _rt_sel and _rt_sel.get("mode") != "flag_off":
         _out["impact_wake"] = _tb_rt_public(_rt_sel)
     if isinstance(_rt_sig, dict) and _rt_sig.get("ok"):
         _out["redis_signal"] = _rt_sig
     if booster_res:
         _out["booster"] = booster_res
+    if isinstance(_ax3n, dict) and _ax3n.get("status") not in (None, "bypassed"):
+        _out["axis3"] = {"status": _ax3n.get("status"), "dedup": bool(_ax3n.get("dedup"))}
     try:
         _hub = team_bus_hub_push(payload, reason="send_" + kind)   # 261226-142: ntfy + n8n
         if _hub.get("ok"):
@@ -1351,7 +1645,10 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
         pass
     if _ik:
         try:
-            redis("SET", _ik, json.dumps({"done": True, "id": msg_id, "result": _out},
+            _done_rec = {"done": True, "id": msg_id, "result": _out}
+            if _tb_l6_contract_on():
+                _done_rec["payload_sha"] = _tb_l6_payload_sha(t, source, summary, ticket)
+            redis("SET", _ik, json.dumps(_done_rec,
                                          ensure_ascii=False), "EX", str(TB_SEND_IDEM_TTL_SEC))
         except Exception:
             pass
@@ -1365,10 +1662,12 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     _c3v = None
     try:   # 261228 COMMS_3LAYER(구조개선-16): 공지 계약 판정 관측 전용(차단 0 · 기존 반환 흐름 변경 0)
         from zr_modules import comms_3layer_contract as _c3
-        _c3v = _c3.announce_decision(ticket or "", _signal_kind, source, t, summary)
+        # 261230 HIVEMIND 폐루프 ①: req_id 폴백(빈/한글 티켓 → invalid_req_id 소음 제거 · =0 롤백)
+        _c3_req = _tb_c3_req_id(ticket, msg_id) if _tb_c3_reqid_on() else (ticket or "")
+        _c3v = _c3.announce_decision(_c3_req, _signal_kind, source, t, summary)
         if _c3v:
             _out["comms3"] = {"action": _c3v.get("action"), "allowed": bool(_c3v.get("allowed")),
-                              "reason": str(_c3v.get("reason") or "")[:160]}
+                              "reason": str(_c3v.get("reason") or "")[:160], "req_id": _c3_req[:140]}
     except Exception:
         pass
     # ---------- 261229 TEAM_BUS_ACK_STATE_V1: 발신자 영수증 JSON (ACCEPTED/DELIVERED/ACKED/REJECTED) ----------
@@ -1380,14 +1679,18 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _dmode = str(_sj.get("mode") or "")
             if not _dmode:
                 _dmode = "legacy_all" if kind == "wake" else "info_record_only"
+            if _occ_plan and woken:
+                _dmode = "occupy_wake"
             _rej_reason, _rej_detail = "", ""
             if isinstance(_c3v, dict) and str(_c3v.get("action") or "") == "REJECTED":
                 _rej_reason = "comms3_rejected"
                 _rej_detail = str(_c3v.get("reason") or "comms3 REJECTED")[:160]
             _ack_pending = list(woken) if kind == "wake" else (list(subs) if notice_id else [])
+            if _occ_plan and woken:
+                _ack_pending = list(woken)
             _ack_state = _rtm.make_ack_state(
                 accepted=True, delivered_ok=_delivered_ok, delivery_mode=_dmode,
-                targets=(woken if kind == "wake" else []), ack_pending=_ack_pending,
+                targets=(woken if (kind == "wake" or (_occ_plan and woken)) else []), ack_pending=_ack_pending,
                 ack_required=bool(_ack_pending), rejected_reason=_rej_reason,
                 rejected_detail=_rej_detail, reply_of=payload.get("reply_of") or "",
                 no_wake_on_ack=bool(payload.get("no_wake_on_ack")))
@@ -1435,7 +1738,10 @@ def _tb_pw_target_ok(t):
     if tt.startswith("__test"):
         return True
     try:
-        reg = _load(os.path.join(HOME, ".hermes", "registry", "workers_registry.json"), {})
+        _wreg_p = os.path.join(HOME, ".hermes", "state", "workers_registry.json")
+        if not os.path.exists(_wreg_p):
+            _wreg_p = os.path.join(HOME, ".hermes", "registry", "workers_registry.json")
+        reg = _load(_wreg_p, {})
         w = ((reg or {}).get("workers") or {}).get(tt) or {}
         if not w or not w.get("team_code") or w.get("entry_type") == "pool" or w.get("dormant"):
             return False
@@ -1644,6 +1950,10 @@ def ack(who, note="받았어요", notice_id=""):
         notice = {"notice_id": notice_id, "acked": len(n["acks"]),
                   "total": len(n.get("pending", [])),
                   "pending": [w for w in n.get("pending", []) if w not in n["acks"]]}
+        if _tb_l6_contract_on():
+            _l6ev = _tb_l6_ack_evidence(n, who, notice_id, acked_at=(n.get("acks") or {}).get(who, {}).get("ts", ""))
+            if _l6ev is not None:
+                notice["l6_evidence_ref"] = _l6ev
         _e5a = None
         try:
             _e5a = extra5_comm_notice_view(n)

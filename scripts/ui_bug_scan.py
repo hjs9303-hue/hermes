@@ -27,10 +27,12 @@ def _fast_ms(fast_ms, slow_ms):
 DEFAULT_APPS = ("/", "collab", "invest.html", "music.html", "study.html", "shift.html", "watch")
 PUBLIC_APPS = ("music.html", "shift.html", "study.html", "watch")
 _HERMES_HOME = Path(os.environ.get("HOME", "/home/fred9303")) / ".hermes"
-if not (_HERMES_HOME / "state").exists():
+if not (_HERMES_HOME / "scripts" / "ui_bug_scan.py").exists():
     _HERMES_HOME = Path("/home/fred9303/.hermes")
 APPQA1_STATE = _HERMES_HOME / "state" / "appqa_appqa1.json"
 APPQA4_STATE = _HERMES_HOME / "state" / "appqa_appqa4.json"
+APPQA6_STATE = _HERMES_HOME / "state" / "appqa_appqa6.json"
+APPQA6_LAYOUT_BASE = _HERMES_HOME / "state" / "appqa6_layout_baseline.json"
 
 COMMON_JS = r"""() => {
   const vw = window.innerWidth, vh = window.innerHeight, sw = document.documentElement.scrollWidth;
@@ -755,6 +757,12 @@ def _write_appqa4_state(res, ts):
                 cats["dia_long_wait"] = int(ac["dia_long_wait_count"])
             if ac.get("dia_dup_time_count"):
                 cats["dia_dup_time"] = int(ac["dia_dup_time_count"])
+            if ac.get("dia_bad_terminal_count"):
+                cats["dia_bad_terminal"] = int(ac["dia_bad_terminal_count"])
+            if ac.get("line2_dir_reversal"):
+                cats["line2_dir_reversal"] = int(ac["line2_dir_reversal"])
+            if ac.get("line2_label_overlap"):
+                cats["line2_label_overlap"] = int(ac["line2_label_overlap"])
             if ac.get("invalid_date") or ac.get("nan_count"):
                 cats["shift_invalid_or_nan"] = int(ac.get("nan_count") or 1)
         elif "study" in app:
@@ -778,6 +786,18 @@ def _write_appqa4_state(res, ts):
                 cats["dev_addr_fail"] = 1
             if ac.get("scroll_blocked"):
                 cats["scroll_blocked"] = 1
+        elif "watch" in app:
+            if ac.get("bezel_clip"):
+                cats["watch_bezel_clip"] = 1
+            if ac.get("nan_count"):
+                cats["watch_nan"] = int(ac["nan_count"])
+            if ac.get("has_watch_text") is False:
+                cats["watch_no_text"] = 1
+        elif "collab" in app:
+            if ac.get("scroll_blocked"):
+                cats["collab_scroll_blocked"] = 1
+            if ac.get("header_2row_bloat"):
+                cats["collab_header_bloat"] = 1
         for cat, n in cats.items():
             detected += 1
             fp = f"{app}|{cat}"
@@ -830,6 +850,258 @@ def _write_appqa4_state(res, ts):
         tmp = APPQA4_STATE.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(APPQA4_STATE)
+    except Exception:
+        pass
+    return payload
+
+
+def _appqa6_enabled():
+    """261224-5YR-APPQA6: 롤백 플래그 APPQA6_UNATTENDED_V1=0 이면 무인 집계를 끈다."""
+    return os.getenv("APPQA6_UNATTENDED_V1", "1").strip() != "0"
+
+
+_COMMON_SHAPE_PATTERNS = (
+    "common_design_tokens.css",
+    "hermes-paper-ui.css",
+    "static/shared/",
+    "static/css/",
+    "ui_bug_scan.py",
+)
+
+_APP_FILE_MAP = (
+    ("invest", "invest.html"),
+    ("music", "music.html"),
+    ("study", "study.html"),
+    ("shift", "shift.html"),
+    ("collab", "collab"),
+    ("watch", "watch"),
+    ("index", "/"),
+)
+
+
+def _resolve_changed_apps(changed_files):
+    """261224-5YR-APPQA6: 바뀐 파일이 닿는 화면만 고르되 공통 모양이 닿으면 모든 앱을 함께 고른다."""
+    files = [str(f).strip() for f in (changed_files or []) if str(f).strip()]
+    if not files:
+        return list(DEFAULT_APPS), False
+    low_files = [f.lower() for f in files]
+    if any(pat in f for f in low_files for pat in _COMMON_SHAPE_PATTERNS):
+        return list(DEFAULT_APPS), True
+    picked = []
+    for f in low_files:
+        for needle, app in _APP_FILE_MAP:
+            if needle in f and app not in picked:
+                picked.append(app)
+    if not picked:
+        return list(DEFAULT_APPS), False
+    return picked, False
+
+
+def _extract_layout_sig(pg):
+    """261224-5YR-APPQA6: 승인된 버튼 배열·탭 순서를 비교하기 위한 경량 시그니처 추출."""
+    try:
+        return pg.evaluate("""() => {
+            const vis = (el) => {
+                const cs = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                return !el.disabled && cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+            };
+            const clean = (el) => (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 24);
+            const tabs = [...document.querySelectorAll('[role="tab"], .tabbar button, .subnav button, .tabs button')]
+                .filter(vis).map(clean).filter(Boolean).slice(0, 12);
+            const buttons = [...document.querySelectorAll('button, [role="button"]')]
+                .filter(vis).map(clean).filter(Boolean).slice(0, 20);
+            return { tabs, buttons };
+        }""") or {"tabs": [], "buttons": []}
+    except Exception:
+        return {"tabs": [], "buttons": []}
+
+
+def _detect_layout_drift(base_sig, cur_sig):
+    """261224-5YR-APPQA6: 고치기 전후 탭 순서·버튼 배열 이동 여부를 탐지한다."""
+    if not isinstance(base_sig, dict) or not isinstance(cur_sig, dict):
+        return {"drift": False, "tabs_moved": False, "buttons_moved": False}
+    b_tabs = list(base_sig.get("tabs") or [])
+    c_tabs = list(cur_sig.get("tabs") or [])
+    b_btns = list(base_sig.get("buttons") or [])
+    c_btns = list(cur_sig.get("buttons") or [])
+    tabs_moved = bool(b_tabs and c_tabs != b_tabs)
+    buttons_moved = bool(b_btns and c_btns != b_btns)
+    return {
+        "drift": bool(tabs_moved or buttons_moved),
+        "tabs_moved": tabs_moved,
+        "buttons_moved": buttons_moved,
+        "base_tabs": b_tabs[:6],
+        "cur_tabs": c_tabs[:6],
+    }
+
+
+def _compute_phone_eye_summary(nightly_data=None, done_data=None):
+    """261224-5YR-APPQA6 / 261224-5YR-PHONE1: 자동 검수 뒤 폰 눈확인 잔여 건수를 예외로 분리한다."""
+    if nightly_data is None:
+        try:
+            nightly_data = json.loads((_HERMES_HOME / "state" / "nightly_6app_qa.json").read_text(encoding="utf-8"))
+        except Exception:
+            nightly_data = {}
+    if done_data is None:
+        try:
+            done_data = json.loads((_HERMES_HOME / "state" / "phone_eye_check_done.json").read_text(encoding="utf-8"))
+        except Exception:
+            done_data = {}
+    apps = (nightly_data or {}).get("apps") or {}
+    pending_apps = []
+    done_apps = []
+    for k, v in apps.items():
+        name = (v or {}).get("name") or k
+        if (done_data or {}).get(k) or (done_data or {}).get(name):
+            done_apps.append(k)
+        else:
+            pending_apps.append(k)
+    return {
+        "pending_count": len(pending_apps),
+        "done_count": len(done_apps),
+        "pending_apps": pending_apps,
+        "counted_as_done": False if pending_apps or not apps else True,
+        "reason": "폰 눈확인 미완료 건은 예외로 분리하며 완료로 세지 않음" if pending_apps else "폰 눈확인 완료 또는 대상 없음",
+    }
+
+
+def _write_appqa6_state(res, ts, changed_meta=None):
+    """261224-5YR-APPQA6: 야간회귀·바뀐범위·배열비교·폰눈확인예외·탐지/막음/건너뜀 횟수를 한곳에 모은다."""
+    if not _appqa6_enabled():
+        return None
+    try:
+        old = json.loads(APPQA6_STATE.read_text(encoding="utf-8")) if APPQA6_STATE.exists() else {}
+    except Exception:
+        old = {}
+    try:
+        lbase = json.loads(APPQA6_LAYOUT_BASE.read_text(encoding="utf-8")) if APPQA6_LAYOUT_BASE.exists() else {}
+    except Exception:
+        lbase = {}
+    try:
+        nightly = json.loads((_HERMES_HOME / "state" / "nightly_6app_qa.json").read_text(encoding="utf-8"))
+    except Exception:
+        nightly = {}
+    try:
+        meta_st = json.loads((_HERMES_HOME / "logs" / "meta_loop_qa" / "state.json").read_text(encoding="utf-8"))
+    except Exception:
+        meta_st = {}
+
+    fps = dict(old.get("fingerprints") or {})
+    detected = 0
+    blocked = 0
+    skipped = 0
+    layout_drifts = 0
+    drift_apps = {}
+    lbase_updated = False
+
+    for app, d in (res or {}).items():
+        if not isinstance(d, dict):
+            continue
+        if d.get("skipped"):
+            skipped += 1
+            continue
+        has_err = bool(d.get("err") or d.get("fail_screenshot") or d.get("console_err") or d.get("http_fail"))
+        if has_err:
+            blocked += 1
+            detected += 1
+            fp = f"{app}|scan_fail"
+            prev = fps.get(fp) or {}
+            if prev:
+                skipped += 1
+            fps[fp] = {"app": app, "category": "scan_fail", "count": 1, "seen_at": ts, "hits": (prev.get("hits") or 0) + 1}
+
+        lsig = d.get("layout_sig")
+        if isinstance(lsig, dict) and (lsig.get("tabs") or lsig.get("buttons")):
+            if app not in lbase and not has_err:
+                lbase[app] = {"tabs": lsig.get("tabs") or [], "buttons": lsig.get("buttons") or [], "saved_at": ts}
+                lbase_updated = True
+            elif app in lbase:
+                dr = _detect_layout_drift(lbase[app], lsig)
+                if dr["drift"]:
+                    layout_drifts += 1
+                    detected += 1
+                    drift_apps[app] = dr
+                    fp = f"{app}|layout_order_drift"
+                    prev = fps.get(fp) or {}
+                    if prev:
+                        skipped += 1
+                    fps[fp] = {"app": app, "category": "layout_order_drift", "count": 1, "seen_at": ts, "hits": (prev.get("hits") or 0) + 1}
+
+    new_nightly_failures = []
+    nightly_fails = 0
+    for napp, nd in ((nightly.get("apps") or {}).items()):
+        if isinstance(nd, dict) and nd.get("ok") is False:
+            nightly_fails += 1
+            fp = f"nightly|{napp}|fail"
+            prev = fps.get(fp) or {}
+            if prev:
+                skipped += 1
+            else:
+                new_nightly_failures.append({"app": napp, "error_count": nd.get("error_count"), "overflow_px": nd.get("overflow_px")})
+                detected += 1
+            fps[fp] = {
+                "app": napp,
+                "category": "nightly_fail",
+                "count": int(nd.get("error_count") or 1),
+                "seen_at": nightly.get("ts") or ts,
+                "hits": (prev.get("hits") or 0) + 1,
+            }
+
+    phone_exc = _compute_phone_eye_summary(nightly_data=nightly)
+    shots_base_dir = _HERMES_HOME / "logs" / "meta_loop_qa" / "shots_baseline"
+    baseline_shots_cnt = len(list(shots_base_dir.glob("*.png"))) if shots_base_dir.exists() else 0
+
+    if lbase_updated:
+        try:
+            APPQA6_LAYOUT_BASE.parent.mkdir(parents=True, exist_ok=True)
+            ltmp = APPQA6_LAYOUT_BASE.with_suffix(".json.tmp")
+            ltmp.write_text(json.dumps(lbase, ensure_ascii=False, indent=1), encoding="utf-8")
+            ltmp.replace(APPQA6_LAYOUT_BASE)
+        except Exception:
+            pass
+
+    payload = {
+        "ts": ts,
+        "kind": "appqa_appqa6_unattended",
+        "counts": {
+            "detected": detected,
+            "blocked": blocked,
+            "skipped": skipped,
+            "apps_scanned": len(res or {}),
+            "fingerprints": len(fps),
+            "nightly_fails": nightly_fails,
+            "new_nightly_failures": len(new_nightly_failures),
+            "layout_drifts": layout_drifts,
+            "phone_eye_pending": phone_exc["pending_count"],
+            "phone_eye_done": phone_exc["done_count"],
+            "baseline_shots": baseline_shots_cnt,
+            "meta_loop_tickets": len(meta_st.get("tickets") or {}),
+        },
+        "changed_scope": changed_meta or {"files": [], "common_shape": False, "apps": list((res or {}).keys())},
+        "nightly_regression": {
+            "source_ts": nightly.get("ts"),
+            "passed": nightly.get("passed"),
+            "total": nightly.get("total"),
+            "fails": nightly.get("fails") or [],
+            "new_failures": new_nightly_failures,
+        },
+        "layout_drift": drift_apps,
+        "phone_eye_exception": phone_exc,
+        "fingerprints": fps,
+        "existing_links": {
+            "NIGHTLY1": "261223-QA-NIGHTLY1 (nightly_6app_qa.json)",
+            "PHONE1": "261224-5YR-PHONE1 (phone_eye_check_list.py)",
+            "LOOP1": "261224-5YR-LOOP1 (appqa_compound5.json / meta_loop_qa)",
+            "APPQA1": "appqa_appqa1.json",
+            "APPQA4": "appqa_appqa4.json",
+        },
+    }
+    try:
+        APPQA6_STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = APPQA6_STATE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(APPQA6_STATE)
     except Exception:
         pass
     return payload
@@ -1014,6 +1286,8 @@ def _scan_page(pg, app_key, with_idle=False, with_text_tree=True):
     d = pg.evaluate(COMMON_JS)
     d["text_tree"] = text_tree
     d["text_tree_lines"] = text_lines
+    if with_text_tree:
+        d["layout_sig"] = _extract_layout_sig(pg)
     if with_idle:
         d.update(_observe_idle_3s(pg, wait_ms=_fast_ms(1000, 3000)))
     d.update(_check_public_pii(pg, app_key))
@@ -1112,6 +1386,40 @@ def run_appqa4_canary_self_test():
     }
 
 
+def run_appqa6_canary_self_test():
+    """261224-5YR-APPQA6: 바뀐범위·전후배열이동·폰눈확인예외분리 검출 시험."""
+    apps_single, common_single = _resolve_changed_apps(["services/runtime/dashboard/music.html"])
+    apps_common, common_flag = _resolve_changed_apps(["static/shared/common_design_tokens.css"])
+    scope_ok = (apps_single == ["music.html"] and not common_single
+                and len(apps_common) == len(DEFAULT_APPS) and common_flag)
+
+    html_before = '<!doctype html><html><body><div role="tablist"><button role="tab">홈</button><button role="tab">탐색</button><button role="tab">차트</button></div><button>저장</button><button>취소</button></body></html>'
+    html_after = '<!doctype html><html><body><div role="tablist"><button role="tab">차트</button><button role="tab">홈</button><button role="tab">탐색</button></div><button>취소</button><button>저장</button></body></html>'
+    with _pw_ctx() as pw:
+        br = pw.chromium.launch(headless=True)
+        ctx = br.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page()
+        pg.set_content(html_before)
+        sig_before = _extract_layout_sig(pg)
+        pg.set_content(html_after)
+        sig_after = _extract_layout_sig(pg)
+        br.close()
+    drift = _detect_layout_drift(sig_before, sig_after)
+    drift_ok = bool(drift["drift"] and drift["tabs_moved"] and drift["buttons_moved"])
+
+    phone = _compute_phone_eye_summary(
+        nightly_data={"apps": {"invest": {"name": "투자"}, "music": {"name": "음악"}}},
+        done_data={"music": True},
+    )
+    phone_ok = (phone["pending_count"] == 1 and phone["done_count"] == 1 and phone["counted_as_done"] is False)
+    return {
+        "appqa6_canary_ok": bool(scope_ok and drift_ok and phone_ok),
+        "scope_ok": scope_ok,
+        "drift_ok": drift_ok,
+        "phone_ok": phone_ok,
+    }
+
+
 def _scan_apps_parallel(apps):
     """261228 UI_BUG_SCAN_FAST_V1: 앱(탭)마다 자식 프로세스 1개를 동시에 띄워 병렬 스캔.
 
@@ -1183,16 +1491,41 @@ def main():
             out["appqa4_canary"] = run_appqa4_canary_self_test()
         except Exception as e:
             out["appqa4_canary"] = {"appqa4_canary_ok": False, "err": str(e)[:80]}
+        try:
+            out["appqa6_canary"] = run_appqa6_canary_self_test()
+        except Exception as e:
+            out["appqa6_canary"] = {"appqa6_canary_ok": False, "err": str(e)[:80]}
         print(json.dumps(out, ensure_ascii=False))
-        sys.exit(0 if out.get("canary_ok") and out["shape_canary"].get("shape_canary_ok") and out["appqa4_canary"].get("appqa4_canary_ok") else 1)
-    args = [a for a in sys.argv[1:] if a != "--json"]
-    apps = args if args else list(DEFAULT_APPS)
+        sys.exit(0 if out.get("canary_ok") and out["shape_canary"].get("shape_canary_ok") and out["appqa4_canary"].get("appqa4_canary_ok") and out["appqa6_canary"].get("appqa6_canary_ok") else 1)
+    raw_args = [a for a in sys.argv[1:] if a != "--json"]
+    changed_files = []
+    args = []
+    i = 0
+    while i < len(raw_args):
+        if raw_args[i] == "--changed" and i + 1 < len(raw_args):
+            changed_files.extend([x.strip() for x in raw_args[i + 1].split(",") if x.strip()])
+            i += 2
+        elif raw_args[i].startswith("--changed="):
+            changed_files.extend([x.strip() for x in raw_args[i].split("=", 1)[1].split(",") if x.strip()])
+            i += 1
+        else:
+            args.append(raw_args[i])
+            i += 1
+    changed_meta = None
+    if args:
+        apps = args
+    elif changed_files and _appqa6_enabled():
+        apps, common_shape = _resolve_changed_apps(changed_files)
+        changed_meta = {"files": changed_files, "common_shape": common_shape, "apps": apps}
+    else:
+        apps = list(DEFAULT_APPS)
     if _fast_v1() and os.getenv("UIBUG_CHILD", "") != "1" and len(apps) > 1:
         res = _scan_apps_parallel(apps)
         try:
             _ts_now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             _write_appqa1_state(res, _ts_now)
             _write_appqa4_state(res, _ts_now)
+            _write_appqa6_state(res, _ts_now, changed_meta=changed_meta)
         except Exception:
             pass
         print(json.dumps(res, ensure_ascii=False))
@@ -1277,6 +1610,7 @@ def main():
         if os.getenv("UIBUG_CHILD", "") != "1":
             _write_appqa1_state(res, _ts_now)
             _write_appqa4_state(res, _ts_now)
+            _write_appqa6_state(res, _ts_now, changed_meta=changed_meta)
     except Exception:
         pass
     print(json.dumps(res, ensure_ascii=False))

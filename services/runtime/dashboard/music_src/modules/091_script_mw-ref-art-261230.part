@@ -1,0 +1,46 @@
+<script id="mw-ref-art-261230">
+/* MuseWave · UI reference 261230 — 빈 커버 추상 CSS 아트워크 폴백(art-fb + art-<8종>). 이미지 없는 칸·로드 실패 커버에만 클래스 부여, 실제 커버가 뜨면 떼어낸다. */
+(function(){
+  if (window.__mwRefArt) return; window.__mwRefArt = true;
+  var NAMES = ["dusk","moon","sun","green","rose","cream","wave","ink"];
+  var SEL = ".thumb,.rk-art,.hero-art,.mw-hr-art,#fArt";
+  function key(el){
+    var im = el.querySelector ? el.querySelector("img") : null;
+    var s = im ? (im.getAttribute("data-t") || im.alt || "") : "";
+    if (!s && el.closest){
+      var host = el.closest(".row, .rk-row, .hero, .mw-hr-main, #full, .mini");
+      var lab = host ? host.querySelector(".title, .rk-t, .hero-title, .mw-hr-title, #fTitle, #mTitle") : null;
+      if (lab) s = lab.textContent || "";
+    }
+    if (!s) s = (el.getAttribute && el.getAttribute("data-t")) || "";
+    return String(s).replace(/\s+/g, " ").trim() || "mw";
+  }
+  function hash(s){ var h = 5381; for (var i = 0; i < s.length; i++) h = ((h * 33) + s.charCodeAt(i)) >>> 0; return h; }
+  function clear(el){ if (el.classList.contains("art-fb")){ el.classList.remove("art-fb"); for (var j = 0; j < NAMES.length; j++) el.classList.remove("art-" + NAMES[j]); } }
+  function paint(el){
+    if (!el || !el.classList || !el.matches || !el.matches(SEL)) return;
+    var im = el.querySelector("img");
+    if (im && im.complete && im.naturalWidth > 0){ clear(el); return; }
+    var nm = NAMES[hash(key(el)) % NAMES.length];
+    el.classList.add("art-fb");
+    for (var i = 0; i < NAMES.length; i++){ if (NAMES[i] !== nm) el.classList.remove("art-" + NAMES[i]); }
+    el.classList.add("art-" + nm);
+  }
+  function scan(root){ try { var q = (root && root.querySelectorAll) ? root : document; [].forEach.call(q.querySelectorAll(SEL), paint); } catch (e) {} }
+  window.addEventListener("error", function(e){ var t = e.target; if (t && t.tagName === "IMG" && t.closest){ var p = t.closest(SEL); if (p) setTimeout(function(){ paint(p); }, 30); } }, true);
+  window.addEventListener("load", function(e){ var t = e.target; if (t && t.tagName === "IMG" && t.closest){ var p = t.closest(SEL); if (p) paint(p); } }, true);
+  var tm = null;
+  function queue(){ clearTimeout(tm); tm = setTimeout(function(){ scan(document.getElementById("view") || document); }, 120); }
+  function boot(){
+    scan(document);
+    var v = document.getElementById("view");
+    if (v && !v.__mwRefArtObs){
+      v.__mwRefArtObs = true;
+      try { new MutationObserver(queue).observe(v, { childList: true, subtree: true }); } catch (e) {}
+    }
+    document.addEventListener("click", function(){ setTimeout(queue, 250); }, true);
+    setTimeout(queue, 600); setTimeout(queue, 2000);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
+})();
+</script>

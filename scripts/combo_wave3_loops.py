@@ -610,6 +610,14 @@ def e2e_record(report: dict, timer: StageTimer, ticket: str = "", receipt_path: 
                         _sl_sc.stats_layer_stamp(d)
                 except Exception:
                     pass
+                try:  # 261230 #5431-(1) NET_BENEFIT_V1: e2e·perf 시간 확정 뒤 순이익 1줄 갱신(기존 필드만) · 롤백 NET_BENEFIT_V1=0
+                    if os.environ.get("NET_BENEFIT_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
+                        import stats_core as _sl_sc
+                        _nb = _sl_sc.net_benefit_fields(d)
+                        if isinstance(_nb, dict):
+                            d["net_benefit"] = _nb
+                except Exception:
+                    pass
                 _atomic_write_text(rp, json.dumps(d, ensure_ascii=False, indent=2) + "\n")
         except Exception:
             pass
@@ -1251,6 +1259,57 @@ def failure_exit(report: dict) -> dict | None:
             "line": line[:600]}
 
 
+def _c6_token_call_evidence(report: dict):
+    """영수증에서 검증된 모델 호출 수·수집 완전성 근거를 읽는다(없으면 None).
+
+    261230 TOKEN_STATE_CONTRACT_V1: ticket_token_attribution 은 complete=True·expected_calls(int) 일 때만
+    MEASURED 를 돌려준다. 영수증에 work_core 소비 meter(coverage_complete=True·model_calls int) ·
+    v11_consumption(allow_close·new_model_calls) · token_call_evidence{expected_calls,complete} 근거가
+    있을 때만 넘긴다. 없으면 종전처럼 티켓만 넘겨 UNKNOWN 유지(0 치환 금지). 롤백: TOKEN_STATE_CONTRACT_V1=0.
+    """
+    r = report if isinstance(report, dict) else {}
+    cons = r.get("consumption") if isinstance(r.get("consumption"), dict) else {}
+    meter = cons.get("meter") if isinstance(cons.get("meter"), dict) else {}
+    # 261230 P0-2 TOKEN_EVIDENCE_CONFLICT_V1: 근거 후보를 모두 모아 서로 다른 호출 수를 말하면
+    #   어느 것도 믿지 않는다(EXACT 승격 금지 → UNKNOWN 유지). 롤백(1초): =0 → 첫 출처만 쓰는 종전 동작.
+    _conf_on = os.getenv("TOKEN_EVIDENCE_CONFLICT_V1", "1").strip().lower() not in _OFF
+    cand = []
+    mc = meter.get("model_calls")
+    if meter.get("coverage_complete") is True and type(mc) is int and mc >= 0:
+        cand.append({"expected_calls": mc, "complete": True, "source": "consumption.meter"})
+    v11 = r.get("v11_consumption")
+    if isinstance(v11, dict) and v11.get("allow_close") is True:
+        nm = v11.get("new_model_calls")
+        if type(nm) is int and nm >= 0 and str(v11.get("class") or "").upper() in (
+                "EXECUTED_NO_MODEL", "REUSED_NO_NEW_MODEL", "EXECUTED_MODEL_CALLS", "REUSED_MODEL_CALLS"):
+            cand.append({"expected_calls": nm, "complete": True, "source": "v11_consumption"})
+    ev = r.get("token_call_evidence")
+    if isinstance(ev, dict):
+        exp = ev.get("expected_calls")
+        if ev.get("complete") is True and type(exp) is int and exp >= 0:
+            cand.append({"expected_calls": exp, "complete": True, "source": "token_call_evidence"})
+    # 261230-178: 생산자(워커/러너)가 남긴 호출 근거 sidecar(state/token_call_evidence/<ticket>.json).
+    #   실제로 만든 모델 호출 수·완전성이 확인될 때만(expected_calls>0·complete=True) 쓴다.
+    #   롤백(1초): TOKEN_PRODUCER_EVIDENCE_V1=0 → 이 조회를 하지 않는다(기존 동작 그대로).
+    if os.getenv("TOKEN_PRODUCER_EVIDENCE_V1", "1").strip().lower() not in _OFF:
+        try:
+            _ptk = str(r.get("ticket") or r.get("query") or "").strip()
+            if _ptk and _ptk != "-":
+                import skill_usage_recorder as _sur_prod
+                _pe = _sur_prod.load_token_call_evidence(_ptk)
+                if isinstance(_pe, dict):
+                    cand.append({"expected_calls": int(_pe["expected_calls"]), "complete": True,
+                                 "source": "producer:" + str(_pe.get("source") or "worker")})
+        except Exception:
+            pass
+    if _conf_on:
+        if len({c["expected_calls"] for c in cand}) > 1:
+            return None
+        if meter and meter.get("coverage_complete") is False and cand:
+            return None
+    return cand[0] if cand else None
+
+
 def _c6_extract_tokens(report: dict):
     """영수증 안에 기록된 토큰 수(있으면). 없으면 가짜 0 대신 None(미기록)으로 남긴다.
 
@@ -1283,7 +1342,31 @@ def _c6_extract_tokens(report: dict):
     if found is None and ticket and ticket != "-" and os.getenv("C2_TOKENS_ATTRIB_V1", "1").strip().lower() not in _OFF:
         try:
             import skill_usage_recorder as _sur_tok
-            att = _sur_tok.ticket_token_attribution(ticket)
+            _ev = None
+            if os.getenv("TOKEN_STATE_CONTRACT_V1", "1").strip().lower() not in _OFF:
+                _ev = _c6_token_call_evidence(report)
+            if _ev:
+                att = _sur_tok.ticket_token_attribution(ticket, expected_calls=_ev["expected_calls"], complete=True)
+            else:
+                att = _sur_tok.ticket_token_attribution(ticket)
+            if _ev and isinstance(att, dict):
+                att["call_evidence"] = _ev
+                # 261230-178: 생산자 근거를 영수증 자체에도 남긴다(token_call_evidence).
+                #   MEASURED(기대=실측 호출수·완전성 확인)일 때만 consumption.meter 도 찍는다(coverage_complete·model_calls).
+                #   0 위장 금지: expected_calls>0 만 sidecar 에서 온다.
+                if str(_ev.get("source") or "").startswith("producer:") and isinstance(report, dict):
+                    try:
+                        _exp = int(_ev.get("expected_calls"))
+                        report.setdefault("token_call_evidence", {
+                            "expected_calls": _exp, "complete": True, "source": _ev.get("source")})
+                        if str(att.get("state") or "").upper() == "MEASURED":
+                            _cons = report.get("consumption") if isinstance(report.get("consumption"), dict) else {}
+                            if not isinstance(_cons.get("meter"), dict):
+                                _cons["meter"] = {"coverage_complete": True, "model_calls": _exp,
+                                                  "source": _ev.get("source")}
+                                report["consumption"] = _cons
+                    except Exception:
+                        pass
             out["attribution"] = att
             out["state"] = att.get("state") or "UNKNOWN"
             if out["state"] == "MEASURED" and isinstance(att.get("tokens"), int):

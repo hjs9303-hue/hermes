@@ -31,6 +31,7 @@
   python3 ~/.hermes/scripts/stats_core.py selftest                            # 단위 테스트
 
 환경: STATS_CORE_V1=0 롤백 · STATS_CORE_HOME(기본 ~/.hermes) · STATS_CORE_SNAPSHOT(경로 재정의) · STATS_CORE_CACHE_TTL(기본 600초) · STATS_CORE_GHOST_ACTIVE_V1=0(유령 랭킹 활성 필터 롤백)
+      · STATS_CORE_TIMELINE_V1=0(261230 사냥1·S4 시간축 active_tickets·recent_done_2h 롤백 — 0이면 기존 스냅샷과 동일)
 """
 from __future__ import annotations
 
@@ -375,6 +376,312 @@ def _ghost_status_map(home: Path):
     return {str(tid): str(st or "") for tid, st in rows}
 
 
+# 261230 STRUCT_AUDIT_10GAPS g02 흡수(기본 OFF): 고스트 반납 정본 lease 재확인(decide_ghost_reclaim)·
+#   재작업 work_fail/format_fail 분류(classify_failure_kind)는 이미 라이브(ghost_claim_guard.recheck_before_release ·
+#   qb_close._classify_close_failure → queue_board_verify.classify_gate_failure)라 중복하지 않는다.
+#   아직 라이브에 없는 '6필드 인수인계 계약'(ticket_id·worker_id·lease_epoch·live_owner·blocker_code·expires_at)만
+#   shadow(관찰 전용)로 진행중 티켓의 누락 필드를 집계한다(차단 0 · 대기/보류 티켓 무접촉).
+#   롤백(1초): STRUCT_G02_HANDOFF_GUARD_V1=0(기본) → None → notes 키 미부착(기존 스냅샷과 100% 동일).
+def _struct_g02_handoff_shadow(home: Path, limit: int = 200):
+    if str(os.environ.get("STRUCT_G02_HANDOFF_GUARD_V1", "0")).strip() != "1":
+        return None
+    try:
+        import importlib
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        _g02 = importlib.import_module("zr_modules.struct_10gaps.g02_ghost_handoff_guard")
+        _env = {"ENV": "1", "STRUCT_10GAPS_V1": "1"}
+        _doing = home / "local_queue" / "백로그_큐" / "진행중"
+        checked = complete = 0
+        missing = collections.Counter()
+        samples = []
+        if _doing.is_dir():
+            for p in sorted(_doing.rglob("*.md"))[:limit]:
+                if p.name.startswith(".") or ".bak" in p.name:
+                    continue
+                try:
+                    txt = p.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                meta = {}
+                if txt.startswith("---"):
+                    _end = txt.find("\n---", 3)
+                    for _ln in txt[3:_end if _end > 0 else len(txt)].splitlines():
+                        if ":" in _ln and not _ln.startswith((" ", "\t")):
+                            _k, _v = _ln.split(":", 1)
+                            meta[_k.strip()] = _v.strip().strip('"').strip("'")
+                payload = {
+                    "ticket_id": meta.get("id") or p.stem,
+                    "worker_id": meta.get("claimed_by") or meta.get("leased_by") or meta.get("owner"),
+                    "lease_epoch": meta.get("lease_epoch"),
+                    "live_owner": meta.get("owner") or meta.get("claimed_by"),
+                    "blocker_code": meta.get("blocker_code") or meta.get("blocked_reason") or meta.get("gate_reason"),
+                    "expires_at": meta.get("expires_at") or meta.get("lease_until"),
+                }
+                res = _g02.check_handoff_6fields(payload, env=_env)
+                checked += 1
+                if res.get("ok"):
+                    complete += 1
+                else:
+                    for k in (res.get("missing") or []):
+                        missing[k] += 1
+                    if len(samples) < 5:
+                        samples.append({"ticket": payload["ticket_id"], "missing": list(res.get("missing") or [])})
+        return {"enabled": True, "shadow": True, "checked": checked, "complete": complete,
+                "incomplete": checked - complete, "missing_counts": dict(missing), "samples": samples}
+    except Exception:
+        return None
+
+
+GHOST_24H_FLAG = "STATS_CORE_GHOST_24H_V1"
+_GHOST_ENDED_FOLDERS = frozenset({"완료", "대기", "보류", "실패", "반납", "아카이브", "제외"})
+_GHOST_RESOLVED_STATUSES = frozenset({"완료", "아카이브", "제외"})
+
+
+def _parse_iso_epoch(val) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    s = str(val or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=KST)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _norm_tga(ticket, gen="", attempt=""):
+    t = str(ticket or "").strip()
+    if not t:
+        return None
+    return (t, str(gen or "").strip(), str(attempt or "").strip())
+
+
+def measure_ghost_return_24h(
+    home: Path,
+    *,
+    end_ts: float | None = None,
+    window_sec: float = 86400.0,
+    expiry_hours: float = 72.0,
+    ghost_events=None,
+    ended_attempts=None,
+    status_map=None,
+    obs_gap: bool | None = None,
+):
+    """MK10: 24h [start,end) 내 (ticket,gen,attempt)별 유령 반납 / 관측 전체 종료 시도 4상태 계측.
+
+    - 0/0 및 관측 누락은 UNKNOWN(rate=None, 0 치환 금지).
+    - hits=1 은 해결 확인 + 연속 관측 72h 무재발일 때만 display_expired=True(원본 기록은 유지).
+    - 최근 15건은 참고치(recent_15_ref)로 별도 병기.
+    """
+    if not _truthy(GHOST_24H_FLAG, "1") or not enabled():
+        return None
+    end = float(time.time() if end_ts is None else end_ts)
+    start = end - float(window_sec)
+    expiry_sec = float(expiry_hours) * 3600.0
+    expiry_start = end - expiry_sec
+
+    ghost_source_missing = False
+    ended_source_missing = False
+    recent_15_items = []
+
+    if ghost_events is None:
+        wal_path = home / "state" / "wal_ghost_reaped.json"
+        if not wal_path.is_file():
+            ghost_source_missing = True
+            ghost_events = []
+        else:
+            try:
+                wal_raw = json.loads(wal_path.read_text(encoding="utf-8"))
+                if not isinstance(wal_raw, list):
+                    ghost_source_missing = True
+                    wal_raw = []
+            except Exception:
+                ghost_source_missing = True
+                wal_raw = []
+            parsed_g = []
+            for e in wal_raw:
+                if not isinstance(e, dict):
+                    continue
+                ts = _parse_iso_epoch(e.get("at") or e.get("ts"))
+                for r in (e.get("reaped") or []):
+                    if not isinstance(r, dict):
+                        continue
+                    tid = str(r.get("id") or r.get("ticket") or "").strip()
+                    if not tid:
+                        continue
+                    gen = str(r.get("gen") or r.get("generation") or r.get("epoch") or "").strip()
+                    att = str(r.get("attempt") or "").strip()
+                    parsed_g.append({
+                        "ts": ts, "ticket": tid, "gen": gen, "attempt": att,
+                        "who": str(r.get("who") or ""), "resolved": bool(r.get("resolved")),
+                    })
+            ghost_events = parsed_g
+            recent_15_items = parsed_g[-15:]
+    else:
+        recent_15_items = list(ghost_events)[-15:]
+
+    if ended_attempts is None:
+        parsed_e = []
+        qdb_ok = False
+        qdb = home / "local_queue" / "백로그_큐" / "queue.db"
+        if qdb.is_file():
+            try:
+                con = _queue_ro_connect(qdb) if _queue_ro_enabled() else sqlite3.connect(
+                    "file:%s?mode=ro" % qdb, uri=True, timeout=1.5)
+                has_events = con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"
+                ).fetchone()
+                if has_events:
+                    qdb_ok = True
+                    rows = con.execute(
+                        "SELECT ts, ticket_id, detail, generation FROM events "
+                        "WHERE ts >= ? AND ts < ? AND kind = 'transition'",
+                        (start, end),
+                    ).fetchall()
+                    for r_ts, r_tid, r_det, r_gen in rows:
+                        head = str(r_det or "").split(" ", 1)[0]
+                        if head in _GHOST_ENDED_FOLDERS:
+                            parsed_e.append({
+                                "ts": float(r_ts), "ticket": str(r_tid or ""),
+                                "gen": str(r_gen or ""), "attempt": "",
+                            })
+                con.close()
+            except Exception:
+                qdb_ok = False
+
+        runs_dir = home / "state" / "work_core_runs"
+        runs_ok = runs_dir.is_dir()
+        if runs_ok:
+            for rf in runs_dir.glob("run_*.json"):
+                try:
+                    mts = rf.stat().st_mtime
+                except Exception:
+                    continue
+                if not (start <= mts < end):
+                    continue
+                try:
+                    rd = json.loads(rf.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if isinstance(rd, dict) and rd.get("ticket"):
+                    parsed_e.append({
+                        "ts": mts,
+                        "ticket": str(rd.get("ticket") or ""),
+                        "gen": str(rd.get("lease_epoch") or rd.get("generation") or ""),
+                        "attempt": str(rd.get("run_id") or rd.get("attempt") or ""),
+                    })
+        if not qdb_ok and not runs_ok:
+            ended_source_missing = True
+        ended_attempts = parsed_e
+
+    ghost_keys_24h = set()
+    ended_keys_24h = set()
+    ticket_hits_72h = collections.defaultdict(set)
+    ticket_last_ts = {}
+    ticket_resolved_flag = {}
+
+    for ev in ghost_events:
+        if not isinstance(ev, dict):
+            continue
+        ts = _parse_iso_epoch(ev.get("ts") if ev.get("ts") is not None else ev.get("at"))
+        k = _norm_tga(ev.get("ticket") or ev.get("id"), ev.get("gen") or ev.get("generation") or ev.get("epoch") or "", ev.get("attempt") or "")
+        if ts is None or k is None:
+            continue
+        tid = k[0]
+        if start <= ts < end:
+            ghost_keys_24h.add(k)
+        if expiry_start <= ts < end:
+            ticket_hits_72h[tid].add(k)
+        if ts < end and (tid not in ticket_last_ts or ts > ticket_last_ts[tid]):
+            ticket_last_ts[tid] = ts
+        if ev.get("resolved"):
+            ticket_resolved_flag[tid] = True
+
+    for ev in ended_attempts:
+        if not isinstance(ev, dict):
+            continue
+        ts = _parse_iso_epoch(ev.get("ts") if ev.get("ts") is not None else ev.get("at"))
+        k = _norm_tga(ev.get("ticket") or ev.get("id"), ev.get("gen") or ev.get("generation") or ev.get("epoch") or "", ev.get("attempt") or "")
+        if ts is None or k is None:
+            continue
+        if start <= ts < end:
+            ended_keys_24h.add(k)
+
+    if not ended_source_missing:
+        ended_keys_24h |= ghost_keys_24h
+
+    ghost_n = len(ghost_keys_24h)
+    ended_n = len(ended_keys_24h)
+    has_gap = bool(obs_gap) or ghost_source_missing or ended_source_missing
+
+    if ghost_source_missing or ended_source_missing or ended_n == 0:
+        status = "UNKNOWN"
+        rate = None
+        reason = "missing_source" if (ghost_source_missing or ended_source_missing) else "zero_denominator"
+    elif has_gap:
+        status = "PARTIAL"
+        rate = round(ghost_n / ended_n, 6)
+        reason = "partial_observation_gap"
+    elif ghost_n == 0:
+        status = "TRUE_ZERO"
+        rate = 0.0
+        reason = "verified_zero"
+    else:
+        status = "EXACT"
+        rate = round(ghost_n / ended_n, 6)
+        reason = "verified_exact"
+
+    continuous_obs_72h = not has_gap
+    expired_tickets = []
+    active_hits_1 = []
+    for tid, last_ts in sorted(ticket_last_ts.items()):
+        hits = len(ticket_hits_72h.get(tid) or set())
+        if hits == 0 and last_ts < expiry_start:
+            # 72h 이전 단발 이력이 72h 무재발로 만료 대상인지 확인
+            hits = 1
+        resolved_ok = bool(ticket_resolved_flag.get(tid))
+        if isinstance(status_map, dict) and tid in status_map:
+            resolved_ok = resolved_ok or (str(status_map.get(tid) or "") in _GHOST_RESOLVED_STATUSES)
+        no_recur = (hits == 1) and ((end - last_ts) >= expiry_sec)
+        disp_exp = bool(hits == 1 and resolved_ok and no_recur and continuous_obs_72h)
+        rec = {
+            "ticket": tid, "hits": hits, "resolved_confirmed": resolved_ok,
+            "no_recurrence_72h": no_recur, "continuous_obs_72h": continuous_obs_72h,
+            "display_expired": disp_exp,
+        }
+        if disp_exp:
+            expired_tickets.append(rec)
+        elif hits == 1:
+            active_hits_1.append(rec)
+
+    return {
+        "schema": "ghost_return_24h_v1",
+        "window_start_ts": start,
+        "window_end_ts": end,
+        "ghost_returns_24h": ghost_n,
+        "ended_attempts_24h": ended_n,
+        "rate": rate,
+        "status": status,
+        "reason": reason,
+        "obs_gap": has_gap,
+        "expiry_72h": {
+            "continuous_obs_72h": continuous_obs_72h,
+            "expired_count": len(expired_tickets),
+            "expired_tickets": expired_tickets[:10],
+            "active_hits_1_count": len(active_hits_1),
+        },
+        "recent_15_ref": {
+            "count": len(recent_15_items),
+            "note": "최근 15건 참고치(모수 미보정 · 대체 금지)",
+        },
+    }
+
+
 def build_ghosts(home: Path, top_n: int = 10):
     qfc = _read_json(home / "state" / "queue_failure_counters.json", {}) or {}
     tickets = qfc.get("tickets") if isinstance(qfc, dict) else {}
@@ -462,14 +769,34 @@ def build_ghosts(home: Path, top_n: int = 10):
             for (_score, val, tid, _a), st in excluded[:3]
         ],
     }
+    # 261230 STRUCT_AUDIT_10GAPS g02: 6필드 인수인계 shadow 관찰(기본 OFF · ON일 때만 키 부착 · 실패해도 통계 무영향)
+    try:
+        _h6 = _struct_g02_handoff_shadow(home)
+        if _h6 is not None:
+            notes["handoff_6fields_shadow"] = _h6
+    except Exception:
+        pass
+    # 261230 MK10: 24h [start,end) (ticket,gen,attempt) 유령 반납 비율(0/0·누락 UNKNOWN, 기존 출력 병기)
+    _g24_str = ""
+    try:
+        _g24 = measure_ghost_return_24h(home, status_map=status_map)
+        if _g24 is not None:
+            notes["ghost_return_24h"] = _g24
+            if _g24.get("rate") is not None:
+                _g24_str = " · 24h비율 %.1f%%(%d/%d·%s)" % (
+                    _g24["rate"] * 100.0, _g24["ghost_returns_24h"], _g24["ended_attempts_24h"], _g24["status"])
+            else:
+                _g24_str = " · 24h비율 UNKNOWN(%s)" % _g24.get("reason", "unknown")
+    except Exception:
+        pass
     if status_map is not None:
-        summary = "지금 유령 %s건/%s스캔 · 누적 유령회수 %d회 · 활성 유령/반납 티켓 %d개(종료·아카이브 %d건 제외) · 반납합계 %s" % (
+        summary = "지금 유령 %s건/%s스캔 · 누적 유령회수 %d회 · 활성 유령/반납 티켓 %d개(종료·아카이브 %d건 제외) · 반납합계 %s%s" % (
             guard.get("ghost_count", "?"), guard.get("scanned", "?"), wal_total, len(scored), len(excluded),
-            (qfc.get("totals") or {}).get("worker_release", "?") if isinstance(qfc, dict) else "?")
+            (qfc.get("totals") or {}).get("worker_release", "?") if isinstance(qfc, dict) else "?", _g24_str)
     else:
-        summary = "지금 유령 %s건/%s스캔 · 누적 유령회수 %d회 · 유령/반납 티켓 %d개 · 반납합계 %s" % (
+        summary = "지금 유령 %s건/%s스캔 · 누적 유령회수 %d회 · 유령/반납 티켓 %d개 · 반납합계 %s%s" % (
             guard.get("ghost_count", "?"), guard.get("scanned", "?"), wal_total, len(agg),
-            (qfc.get("totals") or {}).get("worker_release", "?") if isinstance(qfc, dict) else "?")
+            (qfc.get("totals") or {}).get("worker_release", "?") if isinstance(qfc, dict) else "?", _g24_str)
     return _cat("ghosts", summary, items, notes)
 
 
@@ -1033,6 +1360,88 @@ def build_delayed(home: Path, top_n: int = 10):
 
 
 # ───────────────────────── 8) tokens: 무료/유료 토큰·크레딧 ─────────────────────────
+def _token_unknown_breakdown(home: Path, limit: int = 800):
+    """영수증 token_usage UNKNOWN 원인 분해(읽기 전용 · 신규 DB 0 · 0 치환 금지).
+    롤백(1초): STATS_TOKEN_UNKNOWN_V1=0 → 이 키를 붙이지 않는다."""
+    runs = sorted((home / "state" / "work_core_runs").glob("run_*.json"))[-limit:]
+    out = {"scanned": 0, "unknown": 0, "no_perf_tokens": 0, "no_attribution": 0,
+           "no_ticket_rows": 0, "completeness_unverified": 0, "other_reason": 0,
+           "blocked_measured_calls": 0}
+    for f in runs:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        out["scanned"] += 1
+        tu = d.get("token_usage") if isinstance(d.get("token_usage"), dict) else {}
+        if str(tu.get("status") or "UNKNOWN").strip().upper() != "UNKNOWN":
+            continue
+        out["unknown"] += 1
+        perf = d.get("perf") if isinstance(d.get("perf"), dict) else {}
+        tk = perf.get("tokens") if isinstance(perf.get("tokens"), dict) else None
+        if not tk:
+            out["no_perf_tokens"] += 1
+            continue
+        attr = tk.get("attribution") if isinstance(tk.get("attribution"), dict) else None
+        if not attr:
+            out["no_attribution"] += 1
+            continue
+        reason = str(attr.get("reason") or "")
+        if reason == "no_ticket_rows":
+            out["no_ticket_rows"] += 1
+        elif reason == "completeness_unverified":
+            out["completeness_unverified"] += 1
+            mc = attr.get("measured_calls")
+            if isinstance(mc, int) and not isinstance(mc, bool) and mc > 0:
+                out["blocked_measured_calls"] += mc
+        else:
+            out["other_reason"] += 1
+    return out
+
+
+# 261230 STRUCT_AUDIT_10GAPS g01 배선: 토큰 영수증 4상태(EXACT|PARTIAL|TRUE_ZERO|UNKNOWN) 커버리지.
+# 읽기 전용 · 0 치환 금지(normalize_token_receipt) · 실패는 None(통계코어 무영향).
+# 롤백(1초): ENV=0 또는 STRUCT_10GAPS_V1=0 → g01.is_enabled()=False → None(키 미부착, 기존 스냅샷과 동일).
+def _struct_10gaps_token_coverage(home: Path, limit: int = 200):
+    try:
+        import importlib
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        _g01 = importlib.import_module("zr_modules.struct_10gaps.g01_token_telemetry_guard")
+        if not _g01.is_enabled():
+            return None
+        _runs = sorted((home / "state" / "work_core_runs").glob("run_*.json"))[-limit:]
+        _receipts = []
+        for _f in _runs:
+            try:
+                _d = json.loads(_f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(_d, dict):
+                continue
+            _perf = _d.get("perf") if isinstance(_d.get("perf"), dict) else {}
+            _tok = _perf.get("tokens") if isinstance(_perf.get("tokens"), dict) else {}
+            _attr = _tok.get("attribution") if isinstance(_tok.get("attribution"), dict) else {}
+            _in, _out = _attr.get("in"), _attr.get("out")
+            _mc = _attr.get("measured_calls")
+            _state = str(_attr.get("state") or "").strip().upper()
+            _receipts.append(_g01.normalize_token_receipt({
+                "input_tokens": _in if isinstance(_in, int) and not isinstance(_in, bool) else None,
+                "output_tokens": _out if isinstance(_out, int) and not isinstance(_out, bool) else None,
+                "cached_tokens": None,
+                "provider_called": bool(isinstance(_mc, int) and not isinstance(_mc, bool) and _mc > 0),
+                "trace_complete": _state in ("EXACT", "TRUE_ZERO"),
+            }))
+        _cov = _g01.summarize_token_coverage(_receipts)
+        _cov["scanned"] = len(_receipts)
+        return _cov
+    except Exception:
+        return None
+
+
 def build_tokens(home: Path, top_n: int = 10):
     zt = _read_json(home / "state" / "zero_token_24h_report.json", {}) or {}
     wins = zt.get("windows") if isinstance(zt, dict) else {}
@@ -1121,6 +1530,18 @@ def build_tokens(home: Path, top_n: int = 10):
         "fllm_requests_by_endpoint": dict(fllm_by_ep),
         "report_generated_at": zt.get("generated_at") if isinstance(zt, dict) else None,
     }
+    if os.environ.get("STATS_TOKEN_UNKNOWN_V1", "1").strip().lower() not in ("0", "false", "off", "no", ""):
+        try:
+            notes["token_unknown_breakdown"] = _token_unknown_breakdown(home)
+        except Exception:
+            pass
+    # 261230 STRUCT_AUDIT_10GAPS g01: 토큰 계측 4상태 커버리지(관측 전용 · 실패해도 통계 무영향 · ENV=0/STRUCT_10GAPS_V1=0 롤백)
+    try:
+        _t10 = _struct_10gaps_token_coverage(home)
+        if _t10 is not None:
+            notes["token_telemetry_coverage"] = _t10
+    except Exception:
+        pass
     summary = "%s 호출 %s(차단 %s) · 1h 토큰 %s%s · 회로 OPEN %s · 쿼터 최저 %s" % (
         win_name or "?", win.get("total_calls", "?"), win.get("total_skipped", "?"), tok1h,
         "⚠" if tok1h > 15000 else "", ",".join(open_provs) or "없음", notes["quota_min"])
@@ -1318,6 +1739,149 @@ def stats_layer_on() -> bool:
     return os.environ.get(STATS_LAYER_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
 
 
+# 261230 P0 TOKEN_STATE_CONTRACT_V1: 기록기(skill_usage_recorder)의 MEASURED 를 통계 계약(EXACT/PARTIAL)으로
+# 정규화한다. MEASURED→EXACT 는 완전성 근거(complete=True·expected_calls==measured_calls·invalid/est 0)가
+# 확인될 때만, 부분 계측은 PARTIAL 로 보존, 외부 미제공·근거 없음은 UNKNOWN 유지(0 치환 금지).
+# TRUE_ZERO 는 intake.zero_token 힌트만으로 판정하지 않고 work_core 소비 계약(meter coverage_complete·model_calls=0
+# 또는 v11_consumption EXECUTED_NO_MODEL·new_model_calls=0)을 증명할 때만 허용한다.
+# 롤백(1초): TOKEN_STATE_CONTRACT_V1=0 → 패치 전 동작 그대로.
+TOKEN_STATE_CONTRACT_FLAG = "TOKEN_STATE_CONTRACT_V1"
+
+
+def token_state_contract_on() -> bool:
+    return os.environ.get(TOKEN_STATE_CONTRACT_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+# 261230 P0-2 STATS_TOKEN_MEASURED_NORM_V1: 위 TOKEN_STATE_CONTRACT_V1 정규화의 남은 네 구멍을 닫는 후속 스위치(기본 켜짐).
+#   (a) 0회 MEASURED 는 EXACT 0 이 아니라 TRUE_ZERO(소비 계약 증명 시) 또는 UNKNOWN
+#   (b) PARTIAL 은 기대 호출 수(분모)를 아는 경우만 — 분모가 없으면 UNKNOWN
+#   (c) 소비 계약(meter·v11_consumption·token_call_evidence)과 attribution 이 서로 다른 말을 하면 승격 금지 → UNKNOWN
+#   (d) stats_layer_stamp·backfill: 낡은 UNKNOWN 이 새 실측을 가리지 않게 UNKNOWN → 측정 상태로만 올림(내리는 교체 없음)
+# 롤백(1초): STATS_TOKEN_MEASURED_NORM_V1=0 → 스냅샷(P0-1 적용분) 동작 그대로.
+STATS_TOKEN_MEASURED_NORM_FLAG = "STATS_TOKEN_MEASURED_NORM_V1"
+
+
+def stats_token_measured_norm_on() -> bool:
+    return os.environ.get(STATS_TOKEN_MEASURED_NORM_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+# ══════ 261230 STATS_OVERWRITE_UNKNOWN_V1: 낡은 UNKNOWN 고정(setdefault) 해제 ══════
+# 왜: 영수증에 한 번 UNKNOWN 으로 찍힌 token_usage 를 setdefault 가 그대로 붙잡아, 뒤에 들어온
+#     실측(MEASURED/EXACT/PARTIAL)을 영수증이 계속 못 받았다(측정값이 있어도 통계는 UNKNOWN).
+# 규칙: 기존 값이 UNKNOWN(또는 비어 있음)이고 새 값이 실측일 때만 '위로' 갱신한다.
+#     내려가는 교체(EXACT→UNKNOWN, EXACT→PARTIAL)는 절대 하지 않는다 — 과거 실측을 지어내거나 지우지 않는다.
+# TRUE_ZERO 는 같은 자리에서 이미 살아 있던 P0-2 규칙(증명된 무토큰)이라 함께 인정한다.
+# 롤백(1초): STATS_OVERWRITE_UNKNOWN_V1=0 → 갱신 없이 예전 setdefault 동작 그대로.
+STATS_OVERWRITE_UNKNOWN_FLAG = "STATS_OVERWRITE_UNKNOWN_V1"
+SL_MEASURED_STATUSES = ("MEASURED", "EXACT", "PARTIAL", "TRUE_ZERO")
+SL_UNKNOWN_STATUSES = ("", "UNKNOWN")
+
+
+def stats_overwrite_unknown_on() -> bool:
+    return os.environ.get(STATS_OVERWRITE_UNKNOWN_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def sl_overwrite_unknown_allowed(cur, new) -> bool:
+    """기존 값이 UNKNOWN/빈값이고 새 값이 실측일 때만 True(그 외는 기존 setdefault 규칙 유지)."""
+    if not stats_overwrite_unknown_on():
+        return False
+    new_st = str((new or {}).get("status") or "").strip().upper() if isinstance(new, dict) else ""
+    if new_st not in SL_MEASURED_STATUSES:
+        return False
+    if cur is None:
+        return True                      # 빈값
+    if not isinstance(cur, dict):
+        return False                     # 형태가 다르면 건드리지 않는다
+    return str(cur.get("status") or "").strip().upper() in SL_UNKNOWN_STATUSES
+
+
+def _sl_measured_complete(attr) -> bool:
+    """기록기 attribution 이 '호출 수 완전 증명(MEASURED)' 결과인지 — 완전성 근거 없으면 False."""
+    if not isinstance(attr, dict):
+        return False
+    if str(attr.get("state") or "").strip().upper() != "MEASURED":
+        return False
+    if attr.get("reason") != "measured_complete" or attr.get("complete") is not True:
+        return False
+    exp, mc = attr.get("expected_calls"), attr.get("measured_calls")
+    if type(exp) is not int or type(mc) is not int or exp < 0 or mc != exp:
+        return False
+    if stats_token_measured_norm_on() and mc < 1:
+        return False  # 0회 실측은 EXACT 0 이 아니다 — TRUE_ZERO(증명) 또는 UNKNOWN 이어야 한다
+    for k in ("invalid_calls", "estimated_calls"):
+        v = attr.get(k)
+        if type(v) is int and v > 0:
+            return False
+    tok = attr.get("tokens")
+    return type(tok) is int and tok >= 0
+
+
+def _sl_measured_partial(attr) -> bool:
+    """부분 계측(일부 호출만 실측·완전성 미입증) — PARTIAL 로 보존."""
+    if not isinstance(attr, dict):
+        return False
+    mc, mt = attr.get("measured_calls"), attr.get("measured_tokens")
+    if not (type(mc) is int and mc > 0 and type(mt) is int and mt >= 0):
+        return False
+    if stats_token_measured_norm_on():
+        exp = attr.get("expected_calls")
+        if type(exp) is not int or exp < mc:
+            return False  # 분모(기대 호출 수)를 모르면 '부분'이 아니라 UNKNOWN
+    return True
+
+
+def _sl_metadata_conflict(report, attr) -> bool:
+    """영수증의 다른 소비 메타데이터가 attribution 과 다른 말을 하면 True(EXACT/PARTIAL 승격 금지)."""
+    if not isinstance(attr, dict):
+        return False
+    exp = attr.get("expected_calls")
+    r = report if isinstance(report, dict) else {}
+    cons = r.get("consumption")
+    meter = cons.get("meter") if isinstance(cons, dict) and isinstance(cons.get("meter"), dict) else None
+    if meter:
+        if meter.get("coverage_complete") is False and attr.get("complete") is True:
+            return True
+        mc = meter.get("model_calls")
+        if type(mc) is int and type(exp) is int and mc != exp:
+            return True
+    v11 = r.get("v11_consumption")
+    if isinstance(v11, dict) and v11.get("allow_close") is True:
+        nm = v11.get("new_model_calls")
+        if type(nm) is int and type(exp) is int and nm != exp:
+            return True
+    ev = r.get("token_call_evidence")
+    if isinstance(ev, dict) and ev.get("complete") is True:
+        e2 = ev.get("expected_calls")
+        if type(e2) is int and type(exp) is int and e2 != exp:
+            return True
+    return False
+
+
+def _sl_zero_token_proven(report, attr) -> bool:
+    """work_core 소비 계약이 '모델 호출 0회·수집 완전'을 증명할 때만 True(힌트 단독 금지)."""
+    r = report if isinstance(report, dict) else {}
+    if isinstance(attr, dict):
+        mc = attr.get("measured_calls")
+        if type(mc) is int and mc > 0:
+            return False
+        tk_tok = attr.get("tokens")
+        if type(tk_tok) is int and tk_tok > 0:
+            return False
+    v11 = r.get("v11_consumption")
+    if isinstance(v11, dict) and v11.get("allow_close") is True:
+        nm = v11.get("new_model_calls")
+        if (type(nm) is int and nm == 0
+                and str(v11.get("class") or "").upper() in ("EXECUTED_NO_MODEL", "REUSED_NO_NEW_MODEL")):
+            return True
+    cons = r.get("consumption")
+    meter = cons.get("meter") if isinstance(cons, dict) and isinstance(cons.get("meter"), dict) else {}
+    if meter.get("coverage_complete") is True:
+        mc2 = meter.get("model_calls")
+        if type(mc2) is int and mc2 == 0:
+            return True
+    return False
+
+
 def _sl_int_or_none(v):
     if v is None or isinstance(v, bool):
         return None
@@ -1335,6 +1899,44 @@ def _sl_num(v):
     if isinstance(v, (int, float)) and v >= 0:
         return float(v)
     return None
+
+
+def l6_observe_stats(report):
+    """Phase 1 only. Compare recorded usage without changing existing accounting."""
+    import os
+    if os.getenv("HERMES_L6", "0") != "1":
+        return None
+    r = report.get("l6_evidence") or {}
+    legacy = (report.get("token_usage") or {}).get("status")
+    expected, rows = r.get("expected_calls"), r.get("usage_rows")
+    tk = (report.get("perf") or {}).get("tokens") or {}
+    legacy = legacy or (tk.get("attribution") or {}).get("state") or tk.get("state") or "UNKNOWN"
+    def result(status, reason, total=None):
+        return {"legacy": legacy if legacy in ("TRUE_ZERO", "EXACT", "PARTIAL", "UNKNOWN", "MEASURED") else None,
+                "usage": status, "reason": reason, "tokens": total}
+    if type(expected) is not list or type(rows) is not list or r.get("coverage") is not True:
+        return result("UNKNOWN", "coverage")
+    if not all(type(k) is str and k.strip() for k in expected) or len(set(expected)) != len(expected):
+        return result("UNKNOWN", "expected_ids")
+    if not expected and not rows:
+        return result("TRUE_ZERO", "no_calls", 0)
+    ids = (report.get("ticket") or report.get("ticket_id"), report.get("task_id"), report.get("run_id"))
+    if not all(type(k) is str and k.strip() for k in ids):
+        return result("UNKNOWN", "identity")
+    calls, requests = {}, {}
+    for row in rows:
+        if type(row) is not dict or tuple(row.get(k) for k in ("ticket_id","task_id","run_id")) != ids:
+            return result("UNKNOWN", "foreign")
+        key, req = row.get("call_id"), row.get("request_id")
+        pair = (row.get("input"), row.get("output"))
+        if (type(key) is not str or type(req) is not str or not req.strip() or
+                any(type(x) is not int or x < 0 for x in pair) or row.get("measured") is not True):
+            return result("UNKNOWN", "unmeasured")
+        if calls.setdefault(key, (req, pair)) != (req, pair) or requests.setdefault(req, key) != key:
+            return result("UNKNOWN", "conflict")
+    if set(calls) != set(expected):
+        return result("UNKNOWN", "missing_or_orphan")
+    return result("EXACT", "joined", sum(sum(v[1]) for v in calls.values()))
 
 
 def stats_layer_fields(report):
@@ -1368,15 +1970,28 @@ def stats_layer_fields(report):
         if isinstance(rw, (int, float)) and not isinstance(rw, bool):
             reclaim = round(float(rw), 2)
     # 4) token_usage — perf.tokens.attribution 상태를 그대로 옮긴다(0 치환 금지)
+    # 261230 TOKEN_STATE_CONTRACT_V1: MEASURED→EXACT(완전성 근거 필수)·부분 계측 PARTIAL·미제공 UNKNOWN 유지.
     tu = {"input": None, "output": None, "cached": None, "status": "UNKNOWN"}
     perf = r.get("perf") if isinstance(r.get("perf"), dict) else {}
     tk = perf.get("tokens") if isinstance(perf.get("tokens"), dict) else {}
     attr = tk.get("attribution") if isinstance(tk.get("attribution"), dict) else {}
     st = str(attr.get("state") or tk.get("state") or "UNKNOWN").strip().upper()
-    if st in ("EXACT", "PARTIAL") and any(attr.get(k) is not None for k in ("in", "out", "tokens")):
+    _tsc = token_state_contract_on()
+    # 261230 P0-2: 메타데이터가 서로 다른 말을 하면 어떤 승격도 하지 않고 UNKNOWN 유지(0 치환 없음).
+    _conflict = stats_token_measured_norm_on() and _sl_metadata_conflict(r, attr)
+    if _conflict:
+        pass
+    elif st in ("EXACT", "PARTIAL") and any(attr.get(k) is not None for k in ("in", "out", "tokens")):
         tu = {"input": _sl_int_or_none(attr.get("in")), "output": _sl_int_or_none(attr.get("out")),
               "cached": _sl_int_or_none(attr.get("cached")), "status": st}
-    else:
+    elif _tsc and _sl_measured_complete(attr):
+        tu = {"input": _sl_int_or_none(attr.get("in")), "output": _sl_int_or_none(attr.get("out")),
+              "cached": _sl_int_or_none(attr.get("cached")), "status": "EXACT"}
+    elif _tsc and _sl_measured_partial(attr):
+        tu = {"input": None, "output": None, "cached": None, "status": "PARTIAL"}
+    elif _tsc and _sl_zero_token_proven(r, attr):
+        tu = {"input": 0, "output": 0, "cached": 0, "status": "TRUE_ZERO"}
+    elif not _tsc:
         zero_tok = bool((perf.get("actual_use") or {}).get("zero_token")) or bool((r.get("intake") or {}).get("zero_token"))
         if zero_tok and not tk:
             tu = {"input": 0, "output": 0, "cached": 0, "status": "TRUE_ZERO"}
@@ -1390,9 +2005,241 @@ def stats_layer_stamp(report):
         return None
     f = stats_layer_fields(report)
     for k, v in f.items():
+        if k == "token_usage" and stats_token_measured_norm_on() and stats_overwrite_unknown_on():
+            # 261230 P0-2 · STATS_OVERWRITE_UNKNOWN_V1: 이미 찍힌 낡은 UNKNOWN 이 새 실측을 가리지 않게
+            # 위로만 올린다(내리는 교체 금지). STATS_OVERWRITE_UNKNOWN_V1=0 이면 아래로 내려가 예전 setdefault.
+            if sl_overwrite_unknown_allowed(report.get(k), v):
+                report[k] = v
+                continue
         report.setdefault(k, v)
     return f
 
+
+# ---------- 261230 #5431-(1) NET_BENEFIT_V1: 개선 순이익 1줄 (기존 영수증 필드만 · 새 DB·새 검사기 0) ----------
+# 추가 비용(바뀐 파일·줄수·시간·새 부품·중복읽기·토큰) vs
+# 줄어든 비용(실패검사 감소·면역 해소·슬롯 절약·무토큰 종결·회수한 낭비 시간)을 영수증의 기존 필드에서만 읽어 1줄로 남긴다.
+# 측정 안 된 값은 0으로 지어내지 않고 None(미기록) 유지.
+# 롤백(1초): NET_BENEFIT_V1=0 → 스탬프·갱신 전부 비활성(기존 영수증 그대로).
+NET_BENEFIT_FLAG = "NET_BENEFIT_V1"
+NET_BENEFIT_SCHEMA = "net_benefit_v1"
+
+
+def net_benefit_on() -> bool:
+    return os.environ.get(NET_BENEFIT_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _nb_int(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    try:
+        return int(float(str(v).strip()))
+    except Exception:
+        return None
+
+
+def _nb_num(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        x = float(v)
+    except Exception:
+        return None
+    return x if x >= 0 else None
+
+
+def _nb_fmt(v, unit="", none="미기록"):
+    if v is None:
+        return none
+    if isinstance(v, float):
+        s = ("%.1f" % v).rstrip("0").rstrip(".")
+    else:
+        s = str(v)
+    return s + unit
+
+
+def _d05_net_savings_accounting(report, tok_n=None, tok_state=""):
+    """DELTA_48H d05_savings_accounting_guard 연결: verified(EXACT/TRUE_ZERO)만 숫자 반영, UNKNOWN 0 계산 금지.
+
+    롤백: ENV=0 또는 DELTA_48H_V1=0 → None(기존 net_benefit 출력과 동일).
+    """
+    try:
+        import importlib
+        _sd = os.path.dirname(os.path.abspath(__file__))
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        _d05 = importlib.import_module("delta_pingpong48h.d05_savings_accounting_guard")
+        if not _d05.is_enabled():
+            return None
+        d5_src = report.get("d05") if isinstance(report.get("d05"), dict) else (
+            report.get("savings_accounting") if isinstance(report.get("savings_accounting"), dict) else {}
+        )
+        states = dict(d5_src.get("states") or report.get("states") or {})
+        removed = d5_src.get("removed_cost", report.get("removed_cost"))
+        overhead = d5_src.get("delegation_overhead", report.get("delegation_overhead"))
+        rework = d5_src.get("rework_cost", report.get("rework_cost"))
+        if overhead is None and "delegation_overhead" not in states:
+            if tok_state == "EXACT" and tok_n is not None:
+                overhead = tok_n
+                states["delegation_overhead"] = "EXACT"
+            elif tok_state == "TRUE_ZERO":
+                overhead = 0
+                states["delegation_overhead"] = "TRUE_ZERO"
+            else:
+                overhead = None
+                states["delegation_overhead"] = "UNKNOWN"
+        rec = {
+            "task_id": str(report.get("ticket") or report.get("query") or "-"),
+            "removed_cost": removed,
+            "delegation_overhead": overhead,
+            "rework_cost": rework,
+            "states": states,
+        }
+        res = _d05.compute_net_savings(rec)
+        if res.get("bypassed"):
+            return None
+        return {
+            "status": res.get("status"),
+            "net_savings": res.get("net_savings"),
+            "counted_as_saved_zero": bool(res.get("counted_as_saved_zero", False)),
+            "unverified_fields": list(res.get("unverified_fields") or []),
+            "removed_cost": res.get("removed_cost"),
+            "delegation_overhead": res.get("delegation_overhead"),
+            "rework_cost": res.get("rework_cost"),
+        }
+    except Exception:
+        return None
+
+
+def net_benefit_fields(report):
+    """영수증 dict → 순이익 요약(net_benefit). 기존 필드만 읽는다(새 DB·새 검사기 0).
+
+    cost  = 추가 비용: 바뀐 파일·대상 줄수/관련 줄수·소요 시간·새 부품·중복읽기·토큰
+    saved = 줄어든 비용: 실패검사 감소·면역 해소·슬롯 절약·무토큰 종결·회수한 낭비 분
+    verdict: PLUS(절감 근거 있고 새 부품·중복읽기 없음) / PLUS_WITH_COST / COST_ONLY / NEUTRAL
+    """
+    if not isinstance(report, dict):
+        return None
+    r = report
+    perf = r.get("perf") if isinstance(r.get("perf"), dict) else {}
+    e2e = r.get("e2e") if isinstance(r.get("e2e"), dict) else {}
+    au = perf.get("actual_use") if isinstance(perf.get("actual_use"), dict) else {}
+    er = perf.get("errors") if isinstance(perf.get("errors"), dict) else {}
+    basis = []
+    # --- 추가 비용 ---
+    files = None
+    fsha = r.get("files_sha256")
+    if isinstance(fsha, dict) and fsha:
+        files = len(fsha)
+        basis.append("files_sha256")
+    _prep = r.get("prep") if isinstance(r.get("prep"), dict) else {}
+    ts = _prep.get("target_summary")
+    lines = related = None
+    if isinstance(ts, list) and ts:
+        nums = [_nb_int(x.get("lines")) for x in ts if isinstance(x, dict)]
+        rl = [_nb_int(x.get("related_lines")) for x in ts if isinstance(x, dict)]
+        if any(v is not None for v in nums):
+            lines = sum(v for v in nums if v is not None)
+        if any(v is not None for v in rl):
+            related = sum(v for v in rl if v is not None)
+        if files is None:
+            files = len(ts)
+        basis.append("prep.target_summary")
+    time_ms = _nb_num(perf.get("time_ms"))
+    if time_ms is not None:
+        basis.append("perf.time_ms")
+    else:
+        time_ms = _nb_num(e2e.get("total_ms"))
+        if time_ms is not None:
+            basis.append("e2e.total_ms")
+        else:
+            pm = r.get("phase_ms") if isinstance(r.get("phase_ms"), dict) else {}
+            vals = [_nb_num(pm.get(k)) for k in ("lookup", "exec", "verify")]
+            vals = [v for v in vals if v is not None]
+            if vals:
+                time_ms = sum(vals)
+                basis.append("phase_ms")
+    new_parts = _nb_int(au.get("parts_promoted"))
+    if new_parts is not None:
+        basis.append("perf.actual_use.parts_promoted")
+    dup = _nb_int(r.get("dup_reads"))
+    if dup is not None:
+        basis.append("dup_reads")
+    tu = r.get("token_usage") if isinstance(r.get("token_usage"), dict) else {}
+    st = str(tu.get("status") or "").upper()
+    tok_n = None
+    if st == "EXACT":
+        ins, outs = _nb_int(tu.get("input")), _nb_int(tu.get("output"))
+        if ins is not None and outs is not None:
+            tok_n = ins + outs
+            basis.append("token_usage")
+    elif st == "TRUE_ZERO":
+        tok_n = 0
+        basis.append("token_usage")
+    # --- 줄어든 비용 ---
+    reduced = _nb_int(er.get("reduced_by"))
+    if reduced is not None:
+        basis.append("perf.errors.reduced_by")
+    imm = _nb_int(er.get("immunity_resolved")) or 0
+    if er.get("immunity_resolved") is not None:
+        basis.append("perf.errors.immunity_resolved")
+    slot_saved = bool(r.get("slot_saved")) or bool(au.get("slot_saved"))
+    _intake = r.get("intake") if isinstance(r.get("intake"), dict) else {}
+    zero_token = bool(au.get("zero_token")) or bool(_intake.get("zero_token"))
+    if slot_saved:
+        basis.append("slot_saved")
+    if zero_token:
+        basis.append("zero_token")
+    reclaim = _nb_num(r.get("reclaim_waste_min"))
+    if reclaim is not None:
+        basis.append("reclaim_waste_min")
+
+    cost = {"files": files, "lines": lines, "related_lines": related,
+            "time_ms": (round(time_ms, 1) if time_ms is not None else None),
+            "new_parts": new_parts, "dup_reads": dup, "tokens": tok_n}
+    saved = {"checks_total": _nb_int(er.get("checks_total")),
+             "checks_failed": _nb_int(er.get("checks_failed")),
+             "failed_checks_reduced": reduced, "immunity_resolved": imm,
+             "slot_saved": slot_saved, "zero_token": zero_token,
+             "reclaim_waste_min": reclaim}
+    # 절감 근거 점수(개수만 셈 — 단위가 서로 달라 가중 0): 실패 감소 1건=1 · 면역 1건=1 · 슬롯 절약=1 · 무토큰=1 · 회수>0=1
+    saved_units = (max(0, reduced or 0) + max(0, imm)
+                   + (1 if slot_saved else 0) + (1 if zero_token else 0)
+                   + (1 if (reclaim or 0) > 0 else 0))
+    cost_flag = (new_parts or 0) > 0 or (dup or 0) > 0
+    if saved_units > 0 and not cost_flag:
+        verdict = "PLUS"
+    elif saved_units > 0 and cost_flag:
+        verdict = "PLUS_WITH_COST"
+    elif (dup or 0) > 0 or (new_parts or 0) > 0:
+        verdict = "COST_ONLY"
+    else:
+        verdict = "NEUTRAL"
+    t_s = (("%.1fs" % (time_ms / 1000.0)) if time_ms is not None else "미기록")
+    line = ("순이익 [%s] | 추가 비용: 파일 %s·줄 %s·시간 %s·새 부품 %s·중복읽기 %s·토큰 %s | "
+            "줄어든 비용: 실패검사 -%s·면역 %s·슬롯절약 %s·무토큰 %s·회수 %s → 절감 %d점") % (
+        verdict, _nb_fmt(files, "개"), _nb_fmt(lines, "줄"), t_s,
+        _nb_fmt(new_parts, "개"), _nb_fmt(dup, "회"),
+        ("%d" % tok_n if tok_n is not None else "미기록"),
+        _nb_fmt(max(0, reduced) if reduced is not None else None, "건"),
+        imm, ("예" if slot_saved else "아니오"), ("예" if zero_token else "아니오"),
+        _nb_fmt(reclaim, "분"), saved_units)
+    _d05_acc = _d05_net_savings_accounting(r, tok_n=tok_n, tok_state=st)
+    if isinstance(_d05_acc, dict):
+        basis.append("d05_savings_accounting_guard")
+        if _d05_acc.get("net_savings") is not None:
+            line += " | 회계(d05): 순이익 %s" % _nb_fmt(_d05_acc.get("net_savings"))
+        else:
+            line += " | 회계(d05): 미검증(%s)" % (",".join(_d05_acc.get("unverified_fields") or []) or "UNKNOWN")
+    out = {"schema": NET_BENEFIT_SCHEMA, "flag": NET_BENEFIT_FLAG,
+           "ticket": str(r.get("ticket") or r.get("query") or "-"),
+           "cost": cost, "saved": saved, "verdict": verdict, "saved_units": saved_units,
+           "line": line, "basis": basis,
+           "note": "기존 영수증 필드만 사용(새 DB 0) · 미측정은 null 유지 · 롤백 NET_BENEFIT_V1=0"}
+    if isinstance(_d05_acc, dict):
+        out["d05_accounting"] = _d05_acc
+    return out
 
 def stats_layer_backfill(runs_dir=None, limit=None):
     """기존 work_core_runs/*.json 중 4필드 없는 영수증 보강(원자 교체 · delete=0)."""
@@ -1413,10 +2260,24 @@ def stats_layer_backfill(runs_dir=None, limit=None):
             skipped += 1
             continue
         if all(k in d for k in STATS_LAYER_KEYS):
-            already += 1
-            continue
+            # 261230 P0-2 STATS_TOKEN_MEASURED_NORM_V1: 4필드는 있으나 token_usage 가 낡은 UNKNOWN 이면
+            # 다시 계산해 증거 있는 측정 상태로만 올린다(내려가는 교체·과거 UNKNOWN 소급 변조 없음).
+            _tu_old = d.get("token_usage") if isinstance(d.get("token_usage"), dict) else {}
+            _up = None
+            if (stats_token_measured_norm_on() and stats_overwrite_unknown_on()
+                    and str(_tu_old.get("status") or "UNKNOWN").strip().upper() == "UNKNOWN"):
+                _up = str((stats_layer_fields(d).get("token_usage") or {}).get("status") or "UNKNOWN").strip().upper()
+            if _up not in ("EXACT", "PARTIAL", "TRUE_ZERO"):
+                already += 1
+                continue
         f = stats_layer_fields(d)
         for k, v in f.items():
+            if (k == "token_usage" and stats_token_measured_norm_on() and stats_overwrite_unknown_on()
+                    and isinstance(d.get("token_usage"), dict)
+                    and str(d["token_usage"].get("status") or "UNKNOWN").strip().upper() == "UNKNOWN"
+                    and str((v or {}).get("status") or "UNKNOWN").strip().upper() in SL_MEASURED_STATUSES):
+                d[k] = v
+                continue
             d.setdefault(k, v)
         try:
             # chain_digest 가 있으면 4필드 추가 뒤 지문을 다시 찍어 무결성 유지(verify_chain_digest MISMATCH 0).
@@ -1510,6 +2371,168 @@ def build_stats_layer(home=None, now=None, hours=24):
     }
 
 
+def _axis3_glue():
+    """261230 AXIS3_CORE_TRIO_V1: 3축 코어 어댑터 지연 import(없거나 실패해도 통계코어는 종전 그대로)."""
+    try:
+        import importlib
+        _d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "axis3_core_modules")
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        return importlib.import_module("axis3_glue")
+    except Exception:
+        return None
+
+
+def build_axis3_health(home=None, top_n: int = 5):
+    """3축 데이터코어 지식 건강: 색인 5버킷(stale·broken_ref·conflict·unverified·orphaned). 롤백 ENV/AXIS3_CORE_TRIO_V1=0."""
+    g = _axis3_glue()
+    if g is None:
+        return None
+    try:
+        return g.audit_asset_health(home=home, top_n=top_n)
+    except Exception as e:
+        return {"status": "error", "error": "%s: %s" % (type(e).__name__, str(e)[:120])}
+
+
+# ---------- 261230 사냥1·S4: 공용 시간축 작업 현황(진행중 + 최근 2시간 완료 + 만지는 파일) ----------
+# queue.db 를 mode=ro·timeout 1.5초로만 읽는다(읽기 전용 · 0토큰 · 새 DB 0).
+# stats_core_snapshot.json 에 active_tickets / recent_done_2h / timeline_meta 를 붙여 다른 화면이
+# stats_core 하나만 봐도 "지금 누가 무엇을 몇 분째 붙잡고 있고 어떤 파일을 만지는지"를 알게 한다.
+# 롤백(1초): STATS_CORE_TIMELINE_V1=0 → 이 키들을 아예 붙이지 않는다(기존 출력 100% 동일).
+TIMELINE_FLAG = "STATS_CORE_TIMELINE_V1"
+TIMELINE_ACTIVE_LIMIT = 20
+TIMELINE_DONE_LIMIT = 10
+TIMELINE_DONE_WINDOW_SEC = 7200
+TIMELINE_GF_LIVE = ("assigned", "running", "stopped", "verify_wait", "verifying", "blocked")
+
+
+def timeline_on() -> bool:
+    return _truthy(TIMELINE_FLAG, "1")
+
+
+def _timeline_qdb(home):
+    """queue.db 정본 경로 — 실제 홈(~/.hermes/queue.db 심볼릭)과 자체시험 픽스처(local_queue/백로그_큐) 둘 다."""
+    cands = [Path(home) / "queue.db", Path(home) / "state" / "queue.db",
+             Path(home) / "local_queue" / "백로그_큐" / "queue.db"]
+    for p in cands:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def _timeline_files_by_tid(con):
+    """지금 만지는 파일(ticket_id → 파일키 목록). ① exec_file_locks ② gf_jobs.paths. 실패는 조용히 건너뛴다."""
+    files = {}
+    src = []
+    try:
+        for tid, fk in con.execute("SELECT ticket_id, file_key FROM exec_file_locks").fetchall():
+            if tid and fk:
+                lst = files.setdefault(str(tid), [])
+                k = str(fk)
+                if k not in lst:
+                    lst.append(k)
+        src.append("exec_file_locks")
+    except Exception:  # noqa: BLE001  테이블 없음/락 등 → 다음 출처로
+        pass
+    try:
+        q = "SELECT ticket, paths FROM gf_jobs WHERE state IN (%s)" % ",".join("?" for _ in TIMELINE_GF_LIVE)
+        for tid, paths in con.execute(q, TIMELINE_GF_LIVE).fetchall():
+            if not tid or not paths:
+                continue
+            try:
+                ps = json.loads(paths) if isinstance(paths, str) else paths
+            except Exception:  # noqa: BLE001
+                ps = [x.strip() for x in str(paths).replace("\n", ",").split(",") if x.strip()]
+            if isinstance(ps, str):
+                ps = [ps]
+            if not isinstance(ps, list):
+                continue
+            lst = files.setdefault(str(tid), [])
+            for p in ps:
+                s = str(p or "").strip()
+                if s and s not in lst:
+                    lst.append(s)
+        src.append("gf_jobs.paths")
+    except Exception:  # noqa: BLE001
+        pass
+    return files, "+".join(src)
+
+
+def _collect_timeline_tickets(h, now_ts=None):
+    """경량 읽기 전용 시간축 작업 현황 — 진행중 최대 20 + 최근 2시간 완료 최대 10 + 만지는 파일.
+    반환: (active_tickets, recent_done_2h, timeline_meta).
+    sqlite3 읽기 실패/타임아웃이어도 예외를 밖으로 던지지 않는다(스냅샷 전체 실패 금지).
+    """
+    now_ts = time.time() if now_ts is None else float(now_ts)
+    meta = {"source": "queue.db", "flag": TIMELINE_FLAG, "window_done_sec": TIMELINE_DONE_WINDOW_SEC,
+            "active_limit": TIMELINE_ACTIVE_LIMIT, "done_limit": TIMELINE_DONE_LIMIT,
+            "files_source": "", "active_n": 0, "recent_done_2h_n": 0, "touching_files_n": 0}
+    qdb = _timeline_qdb(h)
+    if qdb is None:
+        meta["error"] = "queue.db 없음"
+        return [], [], meta
+    meta["db"] = _rel(qdb, h)
+    try:
+        if _queue_ro_enabled():
+            con = _queue_ro_connect(qdb)
+        else:
+            con = sqlite3.connect("file:%s?mode=ro" % str(qdb), uri=True, timeout=1.5)
+    except Exception as e:  # noqa: BLE001
+        err = "ERR:%s: %s" % (type(e).__name__, str(e)[:100])
+        meta["error"] = err
+        return err, err, meta
+    try:
+        files_by_tid, files_src = _timeline_files_by_tid(con)
+        meta["files_source"] = files_src
+
+        def _fmt(rows):
+            items = []
+            for tid, who, stage, title, lease, upd in rows:
+                try:
+                    upd_f = float(upd or 0)
+                except (TypeError, ValueError):
+                    upd_f = 0.0
+                items.append({
+                    "id": str(tid or ""),
+                    "worker": str(who or ""),
+                    "stage": str(stage or ""),
+                    "title": str(title or "")[:70],
+                    "updated_ts": round(upd_f, 3) if upd_f else None,
+                    "updated_kst": time.strftime("%m-%d %H:%M", time.localtime(upd_f)) if upd_f else "",
+                    "age_min": round(max(0.0, (now_ts - upd_f) / 60.0), 1) if upd_f else None,
+                    "lease_until": str(lease or "")[:19],
+                    "files": list(files_by_tid.get(str(tid or ""), [])),
+                })
+            return items
+
+        act_rows = con.execute(
+            "SELECT id, claimed_by, stage, title, lease_until, updated_at "
+            "FROM tickets WHERE status='진행중' ORDER BY updated_at DESC LIMIT %d" % TIMELINE_ACTIVE_LIMIT
+        ).fetchall()
+        done_rows = con.execute(
+            "SELECT id, claimed_by, stage, title, lease_until, updated_at "
+            "FROM tickets WHERE status='완료' AND updated_at > ? ORDER BY updated_at DESC LIMIT %d" % TIMELINE_DONE_LIMIT,
+            (now_ts - TIMELINE_DONE_WINDOW_SEC,),
+        ).fetchall()
+        active = _fmt(act_rows)
+        done = _fmt(done_rows)
+        meta["active_n"] = len(active)
+        meta["recent_done_2h_n"] = len(done)
+        meta["touching_files_n"] = sum(len(v) for v in files_by_tid.values())
+        return active, done, meta
+    except Exception as e:  # noqa: BLE001  조회 실패 → 빈 배열 + 에러 문자열
+        meta["error"] = "%s: %s" % (type(e).__name__, str(e)[:100])
+        return [], [], meta
+    finally:
+        try:
+            con.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def build_all(home=None, top_n: int = 10):
     t0 = time.perf_counter()
     home_p = Path(home) if home else _home()
@@ -1529,12 +2552,31 @@ def build_all(home=None, top_n: int = 10):
     _cqq = _canon_queue(home_p)
     if _cqq:
         doc["queue_canon"] = _cqq
+    # 261230 AXIS3_CORE_TRIO_V1: 3축 데이터코어 지식 건강(색인 읽기만 · 실패해도 통계코어 무영향)
+    try:
+        _ax3 = build_axis3_health(home_p)
+        if _ax3 is not None:
+            doc["axis3_health"] = _ax3
+    except Exception:
+        pass
     # 261229 STATS_LAYER_V1: work_core_runs 최소 4필드 집계(실제 홈만 · 결측 null 유지)
     try:
         if stats_layer_on() and Path(str(home_p)).resolve() == (Path.home() / ".hermes").resolve():
             doc["stats_layer"] = build_stats_layer(home_p)
     except Exception:
         pass
+    # 261230 사냥1·S4: 공용 시간축 작업 현황 — 진행중 + 최근 2시간 완료 + 만지는 파일(queue.db 읽기 전용)
+    # 롤백(1초): STATS_CORE_TIMELINE_V1=0 → 이 키들을 붙이지 않는다(기존 스냅샷과 100% 동일).
+    if timeline_on():
+        try:
+            _tl_act, _tl_done, _tl_meta = _collect_timeline_tickets(home_p)
+            doc["active_tickets"] = _tl_act
+            doc["recent_done_2h"] = _tl_done
+            doc["timeline_meta"] = _tl_meta
+        except Exception as _tl_e:  # noqa: BLE001  시간축 실패가 스냅샷 전체를 막지 않는다
+            doc["active_tickets"] = []
+            doc["recent_done_2h"] = []
+            doc["timeline_meta"] = {"error": "%s: %s" % (type(_tl_e).__name__, str(_tl_e)[:100])}
     doc["summary_lines"] = summary_lines(doc)
     return doc
 
@@ -1726,6 +2768,15 @@ def main(argv=None) -> int:
         return 0
     if argv[0] == "selftest":
         return selftest()
+    if argv[0] == "axis3health":
+        # 261230 AXIS3_CORE_TRIO_V1: 색인 지식 건강 5버킷 JSON (읽기 전용 · 롤백 ENV/AXIS3_CORE_TRIO_V1=0)
+        if not enabled():
+            print(json.dumps({"schema": SCHEMA, "ok": True, "skipped": True, "reason": "%s=0" % MASTER_FLAG},
+                             ensure_ascii=False))
+            return 0
+        _ax3out = build_axis3_health() or {"status": "unavailable"}
+        print(json.dumps(_ax3out, ensure_ascii=False, indent=1))
+        return 0
     if not enabled():
         print(json.dumps({"schema": SCHEMA, "ok": True, "skipped": True, "reason": "%s=0" % MASTER_FLAG},
                          ensure_ascii=False))
@@ -2099,6 +3150,156 @@ class _SelfTest(unittest.TestCase):
             os.environ.pop("STATS_CORE_GHOST_ACTIVE_V1", None)
         self.assertIn("T-CLOSED", [t["name"] for t in g["top"]])
         self.assertFalse(g["notes"]["active_filter"])
+
+    def test_10_timeline_tickets_and_rollback(self):
+        # 261230 사냥1·S4: active_tickets·recent_done_2h 스냅샷 포함 + STATS_CORE_TIMELINE_V1=0 롤백 시 키 없음
+        doc = build_all()
+        self.assertIn("active_tickets", doc)
+        self.assertIn("recent_done_2h", doc)
+        self.assertIn("timeline_meta", doc)
+        act_ids = [t["id"] for t in doc["active_tickets"]]
+        self.assertIn("T-GHOST", act_ids)
+        self.assertIn("261229-EXP", act_ids)
+        self.assertEqual([t["id"] for t in doc["recent_done_2h"]], ["T-CLOSED"])
+        for t in doc["active_tickets"] + doc["recent_done_2h"]:
+            for k in ("id", "worker", "stage", "title", "updated_ts", "updated_kst", "age_min", "lease_until", "files"):
+                self.assertIn(k, t)
+        self.assertEqual(doc["timeline_meta"].get("active_n"), len(doc["active_tickets"]))
+        os.environ[TIMELINE_FLAG] = "0"
+        try:
+            doc0 = build_all()
+        finally:
+            os.environ.pop(TIMELINE_FLAG, None)
+        self.assertNotIn("active_tickets", doc0)
+        self.assertNotIn("recent_done_2h", doc0)
+        self.assertNotIn("timeline_meta", doc0)
+
+    def test_11_mk10_ghost_return_24h_contract(self):
+        end = 1800000000.0
+        start = end - 86400.0
+        # 1) 0/0 -> UNKNOWN (rate=None), 누락 소스 -> UNKNOWN
+        z = measure_ghost_return_24h(self.home, end_ts=end, ghost_events=[], ended_attempts=[])
+        self.assertEqual(z["status"], "UNKNOWN")
+        self.assertIsNone(z["rate"])
+        self.assertEqual(z["reason"], "zero_denominator")
+
+        miss = measure_ghost_return_24h(self.home / "missing_home", end_ts=end)
+        self.assertEqual(miss["status"], "UNKNOWN")
+        self.assertIsNone(miss["rate"])
+
+        # 2) 경계 [start, end) + (ticket, gen, attempt) 중복 제거 + TRUE_ZERO / EXACT / PARTIAL
+        tz = measure_ghost_return_24h(
+            self.home, end_ts=end,
+            ghost_events=[
+                {"ts": start - 1, "ticket": "T-OUT", "gen": "1", "attempt": "a1"},
+                {"ts": end, "ticket": "T-END", "gen": "1", "attempt": "a1"},
+            ],
+            ended_attempts=[
+                {"ts": start, "ticket": "T-OK", "gen": "1", "attempt": "a1"},
+                {"ts": start, "ticket": "T-OK", "gen": "1", "attempt": "a1"},  # 중복
+            ],
+        )
+        self.assertEqual(tz["status"], "TRUE_ZERO")
+        self.assertEqual(tz["rate"], 0.0)
+        self.assertEqual(tz["ended_attempts_24h"], 1)
+
+        ex = measure_ghost_return_24h(
+            self.home, end_ts=end,
+            ghost_events=[
+                {"ts": start, "ticket": "T-1", "gen": "g1", "attempt": "1"},
+                {"ts": start + 10, "ticket": "T-1", "gen": "g1", "attempt": "1"},  # 중복
+            ],
+            ended_attempts=[
+                {"ts": start, "ticket": "T-1", "gen": "g1", "attempt": "1"},
+                {"ts": start + 20, "ticket": "T-2", "gen": "g1", "attempt": "1"},
+                {"ts": end, "ticket": "T-END", "gen": "g1", "attempt": "1"},  # end 경계 제외
+            ],
+        )
+        self.assertEqual(ex["status"], "EXACT")
+        self.assertEqual(ex["ghost_returns_24h"], 1)
+        self.assertEqual(ex["ended_attempts_24h"], 2)
+        self.assertEqual(ex["rate"], 0.5)
+
+        pt = measure_ghost_return_24h(
+            self.home, end_ts=end,
+            ghost_events=[{"ts": start + 5, "ticket": "T-1", "gen": "g1", "attempt": "1"}],
+            ended_attempts=[{"ts": start + 5, "ticket": "T-1", "gen": "g1", "attempt": "1"}],
+            obs_gap=True,
+        )
+        self.assertEqual(pt["status"], "PARTIAL")
+
+        # 3) hits=1 해결 확인 + 연속 관측 72h 무재발 시 표시만 만료 (관측 공백/재발/미해결 시 만료 금지)
+        old_ts = end - (73 * 3600.0)
+        exp_ok = measure_ghost_return_24h(
+            self.home, end_ts=end,
+            ghost_events=[
+                {"ts": old_ts, "ticket": "T-EXP", "gen": "1", "attempt": "1", "resolved": True},
+                {"ts": old_ts, "ticket": "T-OPEN", "gen": "1", "attempt": "1", "resolved": False},
+                {"ts": old_ts, "ticket": "T-REC", "gen": "1", "attempt": "1", "resolved": True},
+                {"ts": end - 3600.0, "ticket": "T-REC", "gen": "2", "attempt": "1", "resolved": True},
+            ],
+            ended_attempts=[{"ts": start + 1, "ticket": "T-REC", "gen": "2", "attempt": "1"}],
+            obs_gap=False,
+        )
+        exp_ids = [x["ticket"] for x in exp_ok["expiry_72h"]["expired_tickets"]]
+        self.assertEqual(exp_ids, ["T-EXP"])
+
+        exp_gap = measure_ghost_return_24h(
+            self.home, end_ts=end,
+            ghost_events=[{"ts": old_ts, "ticket": "T-EXP", "gen": "1", "attempt": "1", "resolved": True}],
+            ended_attempts=[{"ts": start + 1, "ticket": "T-X", "gen": "1", "attempt": "1"}],
+            obs_gap=True,
+        )
+        self.assertEqual(exp_gap["expiry_72h"]["expired_count"], 0)
+
+        # 4) build_ghosts 기존 출력과 병기
+        g = build_ghosts(self.home, 10)
+        self.assertIn("ghost_return_24h", g["notes"])
+        self.assertIn("recent_15_ref", g["notes"]["ghost_return_24h"])
+        self.assertIn("top", g)
+
+    def test_12_d05_net_benefit_accounting_guard(self):
+        # 정상: verified(EXACT/TRUE_ZERO)만 순이익 계산
+        ok_rep = {
+            "ticket": "T-D05-OK",
+            "removed_cost": 1000,
+            "delegation_overhead": 300,
+            "rework_cost": 100,
+            "states": {"removed_cost": "EXACT", "delegation_overhead": "EXACT", "rework_cost": "EXACT"},
+            "token_usage": {"status": "EXACT", "input": 100, "output": 200},
+        }
+        nb_ok = net_benefit_fields(ok_rep)
+        self.assertEqual(nb_ok["cost"]["tokens"], 300)
+        self.assertEqual(nb_ok["d05_accounting"]["status"], "VERIFIED_NET_POSITIVE")
+        self.assertEqual(nb_ok["d05_accounting"]["net_savings"], 600.0)
+        self.assertIn("순이익 600", nb_ok["line"])
+
+        # 반례1: UNKNOWN 토큰/비용은 0으로 계산 금지 (미검증)
+        unk_rep = {
+            "ticket": "T-D05-UNK",
+            "removed_cost": 500,
+            "rework_cost": 0,
+            "states": {"removed_cost": "EXACT", "rework_cost": "TRUE_ZERO"},
+            "token_usage": {"status": "UNKNOWN", "input": None, "output": None},
+        }
+        nb_unk = net_benefit_fields(unk_rep)
+        self.assertIsNone(nb_unk["cost"]["tokens"])
+        self.assertEqual(nb_unk["d05_accounting"]["status"], "UNVERIFIED_UNKNOWN")
+        self.assertIsNone(nb_unk["d05_accounting"]["net_savings"])
+        self.assertFalse(nb_unk["d05_accounting"]["counted_as_saved_zero"])
+
+        # 반례2: PARTIAL 토큰도 미검증 처리
+        part_rep = {"ticket": "T-D05-PART", "token_usage": {"status": "PARTIAL", "input": 50, "output": None}}
+        nb_part = net_benefit_fields(part_rep)
+        self.assertIsNone(nb_part["cost"]["tokens"])
+
+        # 롤백: DELTA_48H_V1=0 -> d05_accounting 미부착
+        os.environ["DELTA_48H_V1"] = "0"
+        try:
+            nb_rb = net_benefit_fields(ok_rep)
+            self.assertNotIn("d05_accounting", nb_rb)
+        finally:
+            os.environ.pop("DELTA_48H_V1", None)
 
 
 def selftest() -> int:

@@ -515,7 +515,10 @@ def selftest():
               and "zombie_claim" in (root / "진행중/ask_w/T6.md").read_text())
         check("유예 중 유지", (root / "진행중/grace_w/T7.md").exists())
         check("재선점 고리 회수", (root / "대기/T8.md").exists())
-        check("반납 3회째 보류 격리", (root / "보류/T10.md").exists())
+        _t10 = root / "대기/T10.md"
+        _t10m = parse_ticket(_t10)[0] if _t10.exists() else {}
+        check("반납 3회째 대기 격리(ready=false)", _t10.exists()
+              and _t10m.get("ready") == "false" and "좀비 점유 회수 누적" in str(_t10m.get("blocked_reason") or ""))
         # 묻은 뒤 진척이 생기면 회수 취소
         p6 = root / "진행중/ask_w/T6.md"
         mm, bb = parse_ticket(p6)

@@ -1,0 +1,41 @@
+<script id="music-batch-261230-js">
+/* 261230 배치 보강: (1) 제목 끝 날짜 파일명 꼬리("| 261004 ...") 정리 (2) 내 음악 탭에 영상 입구 */
+(function(){
+  if(window.__MWBATCH261230__) return; window.__MWBATCH261230__=true;
+  function cleanTitle(t){
+    try{
+      var s=t.textContent||'';
+      var n=s.replace(/\s*\|\s*\d{6}(?:\s|$)[\s\S]*$/,'').trim();
+      if(n && n!==s){ t.setAttribute('data-mw-raw',s); t.textContent=n; }
+    }catch(e){}
+  }
+  function pass(){
+    try{
+      var ts=document.querySelectorAll('#view .row .title');
+      for(var i=0;i<ts.length;i++) cleanTitle(ts[i]);
+      var tab=document.body.getAttribute('data-tab');
+      var v=document.getElementById('view');
+      if(v && tab==='mymusic'){
+        if(!document.getElementById('mwVidEntry')){
+          var box=document.createElement('div'); box.id='mwVidEntry'; box.className='mw-vid-entry';
+          box.innerHTML='<span>뮤직비디오·라이브 영상도 모아 봐요</span><button type="button" id="mwVidEntryBtn">영상 보기</button>';
+          v.insertBefore(box, v.firstChild);
+          var b=document.getElementById('mwVidEntryBtn');
+          b.addEventListener('click', function(){ var tb=document.querySelector('#tabbar button[data-tab="video"]'); if(tb) tb.click(); });
+        }
+      } else {
+        var old=document.getElementById('mwVidEntry'); if(old && old.parentNode) old.parentNode.removeChild(old);
+      }
+    }catch(e){}
+  }
+  function boot(){
+    pass();
+    var v=document.getElementById('view');
+    var _q=function(){ if(window.queueMicrotask) queueMicrotask(pass); else setTimeout(pass,60); };
+    if(v && !v.__mwBatchObs){ v.__mwBatchObs=true; try{ new MutationObserver(_q).observe(v,{childList:true,subtree:true}); }catch(e){} }
+    document.addEventListener('click', _q, true);
+    setInterval(pass, 2000);
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();
+</script>

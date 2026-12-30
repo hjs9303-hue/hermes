@@ -343,6 +343,13 @@ def _append_llm_design_note(ticket_path_str, ticket_text):
                              **({"x-hermes-agent": os.environ["HERMES_AGENT_NAME"]}
                                 if os.environ.get("HERMES_AGENT_NAME") else {})},
                 )
+                if os.getenv("V02_USAGE_CONTEXT","1") != "0":
+                    from v02_usage_context import ticket
+                    _id = re.search(r'(?m)^id:[ \t]*["\']?([\w.-]+)', ticket_text)
+                    _tid = ticket((_id.group(1) if _id else None))
+                    req.add_header("x-hermes-agent", "hermes_scout")
+                    if _tid:
+                        req.add_header("x-hermes-ticket-id", _tid)
                 with _ur.urlopen(req, timeout=tmo) as r:
                     res = _j.loads(r.read().decode("utf-8", "replace"))
                 ans = (res.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()

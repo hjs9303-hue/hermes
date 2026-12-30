@@ -183,6 +183,11 @@ def llm_review(model, cand):
         "temperature": 0.1,
     }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(LLM, data=body, headers={"Content-Type": "application/json", "x-hermes-agent": "auto_discovery_loop"})
+    if os.getenv("V02_USAGE_CONTEXT","1") != "0":
+        from v02_usage_context import ticket
+        _tid = ticket(job="discovery", item=json.dumps(cand, sort_keys=True, default=str))
+        if _tid:
+            req.add_header("x-hermes-ticket-id", _tid)
     try:
         with urllib.request.urlopen(req, timeout=45) as r:
             res = json.loads(r.read().decode("utf-8", "replace"))

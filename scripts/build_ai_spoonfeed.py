@@ -795,6 +795,7 @@ def _load_guides():
         _gi = _guide_integrity_check(items)
         if _gi.get("status") != "PASS":
             print("[WARN] guide_integrity %s %s" % (_gi.get("status"), _gi.get("reason")), file=sys.stderr)
+            # DO_NOT_ENABLE_WITHOUT_APPROVAL: 차단 문 — 켜면 가이드 무결성 FAIL 시 guides 병합을 통째로 건너뛰어 정상 산출이 멈춤
             if os.environ.get("GUIDE_INTEGRITY_STRICT_V1", "0") == "1":
                 return None, None
         else:

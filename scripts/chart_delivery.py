@@ -510,6 +510,12 @@ class ChartController:
         from scripts.chart_search import record_search
         record_search(query)
         candidates = search_ticker_candidates(query)
+        if os.getenv("SOL2_STATUS_V1", "1") != "0":
+            status = getattr(candidates, "status", None)
+            if status in ("ERROR", "STALE"):
+                reason = "검색 자료가 오래됐어요." if status == "STALE" else "종목 검색 자료를 읽지 못했어요."
+                await self.bot.reply_to(message, reason + " 잠시 후 다시 시도하세요.")
+                return
         if not candidates:
             await self.bot.reply_to(message, f"{query}와 일치하는 종목을 찾지 못했습니다. 티커를 직접 입력하거나 다른 검색어를 입력하세요.")
             return

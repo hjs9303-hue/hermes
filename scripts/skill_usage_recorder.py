@@ -761,6 +761,182 @@ def record_saved_skills(skill_names, ticket, lease_token=None, runs_dir=None):
                 pass
             _lock_fh.close()
 
+
+# ══════════════════ 261230 ROUTER_3AXIS_EXEC_V1: 추천 → 사용 영수증 자동 연결 ══════════════════
+#  왜: 추천(skill_routing_ledger.jsonl) 48h ~1,000건 대비 used_success_count 합 1건(12-27 수동 1건).
+#      used_success_count 를 올리는 곳은 record_skills(kind='used_success') 의 entry['used_success_count'] += 1
+#      한 줄뿐이고, 그걸 부르는 입구는 --ticket CLI(record_saved_skills) 하나뿐인데 자동 호출자가 0이었다.
+#      게다가 그 게이트는 slot_saved is True 인 영수증만 통과시켜 최신 work_core 영수증 대부분을 거부했다.
+#  해법(새 DB·새 코어·새 데몬 0): work_core 완료 영수증(run_*.json)에 이미 실측으로 박혀 있는
+#      skill_real_use.counted(has_lease·artifact_sha256·rc==0 → VERIFIED_REAL_USE) 만 읽어
+#      skill_usage.json 의 used_success_count 로 자동으로 올린다. counted_n == 0 이면 아무것도 올리지 않는다.
+#  멱등: 같은 (run_id|스킬) 은 한 번만 센다 → skill_usage.json['router_3axis_exec']['seen'].
+#  롤백(1초): ROUTER_3AXIS_EXEC_V1=0 → 아무것도 하지 않음(flag_off).
+ROUTER_3AXIS_EXEC_FLAG = 'ROUTER_3AXIS_EXEC_V1'
+ROUTER_3AXIS_SEEN_MAX = 1000
+
+
+def router_3axis_exec_enabled():
+    """기본 ON. ROUTER_3AXIS_EXEC_V1=0 이면 롤백(이 다리는 아무것도 하지 않는다)."""
+    return str(os.environ.get(ROUTER_3AXIS_EXEC_FLAG, '1')).strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+def _r3e_receipt_ok(d):
+    """완료 영수증 dict 가 '실측 사용'을 증명하는지 — 기존 slot_saved 게이트와 별개로
+    skill_real_use.counted(work_core stamp_skill_real_use 실측)만 근거로 본다."""
+    if not isinstance(d, dict):
+        return False, 'not_dict'
+    if d.get('status') != 'READY_TO_CLOSE':
+        return False, 'status:' + str(d.get('status'))
+    if d.get('outcome') != 'CANDIDATE_DONE':
+        return False, 'outcome:' + str(d.get('outcome'))
+    v = d.get('verify') if isinstance(d.get('verify'), dict) else {}
+    if v.get('ok') is not True:
+        return False, 'verify_not_ok'
+    rc = d.get('rc')
+    if type(rc) is int and rc != 0:
+        return False, 'rc_nonzero'
+    if rc is None and v.get('rc') != 0:
+        return False, 'rc_missing'
+    sru = d.get('skill_real_use')
+    if not isinstance(sru, dict) or not sru.get('measured'):
+        return False, 'skill_real_use_missing'
+    try:
+        if int(sru.get('counted_n') or 0) <= 0:
+            return False, 'counted_zero'
+    except (TypeError, ValueError):
+        return False, 'counted_invalid'
+    return True, 'ok'
+
+
+def _r3e_receipt_files(runs_dir=None):
+    base = Path(runs_dir) if runs_dir else WORK_CORE_RUNS_DIR
+    out = []
+    for d in (base, base / '_archive'):
+        try:
+            if d.is_dir():
+                out.extend(d.glob('run_*.json'))
+        except OSError:
+            continue
+    return out
+
+
+def record_real_use_from_receipts(runs_dir=None, usage_path=None, max_receipts=400, dry_run=False):
+    """work_core 영수증의 skill_real_use.counted → skill_usage.json used_success_count 자동 연결.
+
+    반환: {ok, flag, recorded, recorded_events:[{ticket,skill,receipt}], scanned_receipts,
+           already_seen, usage_path, saved, reason?}
+    롤백: ROUTER_3AXIS_EXEC_V1=0 → flag_off · recorded 0 (아무 파일도 건드리지 않는다).
+    """
+    if not router_3axis_exec_enabled():
+        return {'ok': False, 'flag': ROUTER_3AXIS_EXEC_FLAG, 'flag_off': True,
+                'recorded': 0, 'recorded_events': [], 'scanned_receipts': 0, 'already_seen': 0}
+    up = Path(usage_path) if usage_path else SKILL_USAGE_PATH
+    op = up.resolve() == (Path.home() / '.hermes/runtime/state/skill_usage.json').resolve()
+    lock_fh = None
+    try:
+        if op:
+            import fcntl as _fcntl
+            lock_fh = open(str(up) + '.lock', 'a')
+            _fcntl.flock(lock_fh.fileno(), _fcntl.LOCK_EX)
+        try:
+            data = json.loads(up.read_text(encoding='utf-8'))
+        except Exception:
+            data = {'version': 1, 'last_updated': datetime.now(timezone.utc).isoformat(),
+                    'total_skills': 0, 'skills': {}}
+        if not isinstance(data, dict) or not isinstance(data.get('skills'), dict):
+            return {'ok': False, 'flag': ROUTER_3AXIS_EXEC_FLAG, 'reason': 'usage_json_invalid',
+                    'recorded': 0, 'recorded_events': [], 'scanned_receipts': 0, 'already_seen': 0,
+                    'usage_path': str(up)}
+        state = data.get('router_3axis_exec')
+        if not isinstance(state, dict):
+            state = {}
+        seen = [str(x) for x in (state.get('seen') or []) if str(x).strip()]
+        seen_set = set(seen)
+        files = _r3e_receipt_files(runs_dir)
+        try:
+            files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            pass
+        scanned = 0
+        already = 0
+        events = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        split = split_enabled()
+        for p in files[:int(max_receipts or 400)]:
+            try:
+                d = json.loads(p.read_text(encoding='utf-8', errors='replace'))
+            except Exception:
+                continue
+            ok, _why = _r3e_receipt_ok(d)
+            if not ok:
+                continue
+            scanned += 1
+            rid = str(d.get('run_id') or p.stem)
+            ticket = str(d.get('ticket') or '')
+            counted = [str(x).strip() for x in ((d.get('skill_real_use') or {}).get('counted') or [])
+                       if str(x).strip()]
+            for nm in counted:
+                if nm.startswith('test_'):
+                    continue
+                key = rid + '|' + nm
+                if key in seen_set:
+                    already += 1
+                    continue
+                entry = data['skills'].setdefault(nm, {
+                    'view_count': 0, 'last_viewed_at': None, 'last_used_at': None,
+                    'first_seen_at': now_iso, 'source': 'auto'})
+                if split:
+                    _ensure_split_fields(entry)
+                    entry['used_success_count'] = int(entry.get('used_success_count') or 0) + 1
+                    entry['last_used_success_at'] = now_iso
+                    entry['last_used_at'] = now_iso
+                    _ensure_split_fields(entry)
+                else:
+                    entry['last_used_at'] = now_iso
+                entry['last_real_use_receipt'] = p.name
+                entry['last_real_use_ticket'] = ticket
+                seen_set.add(key)
+                seen.append(key)
+                events.append({'ticket': ticket, 'skill': nm, 'receipt': p.name})
+        if events and not dry_run:
+            state['version'] = 1
+            state['flag'] = ROUTER_3AXIS_EXEC_FLAG
+            state['last_run_at'] = now_iso
+            state['last_recorded'] = events[-20:]
+            state['recorded_total'] = int(state.get('recorded_total') or 0) + len(events)
+            state['seen'] = seen[-ROUTER_3AXIS_SEEN_MAX:]
+            data['router_3axis_exec'] = state
+            data['last_updated'] = now_iso
+            data['total_skills'] = len(data['skills'])
+            if op:
+                try:
+                    (up.parent / (up.name + '.bak')).write_bytes(up.read_bytes())
+                except OSError:
+                    pass
+            tmp = up.with_name('.%s.%d.tmp' % (up.name, os.getpid()))
+            with tmp.open('wb') as tf:
+                tf.write((json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+                tf.flush()
+                os.fsync(tf.fileno())
+            os.replace(tmp, up)
+        return {'ok': True, 'flag': ROUTER_3AXIS_EXEC_FLAG, 'recorded': len(events),
+                'recorded_events': events, 'scanned_receipts': scanned, 'already_seen': already,
+                'usage_path': str(up), 'saved': bool(events and not dry_run), 'dry_run': bool(dry_run)}
+    except Exception as exc:
+        return {'ok': False, 'flag': ROUTER_3AXIS_EXEC_FLAG,
+                'reason': 'error:' + type(exc).__name__ + ':' + str(exc)[:80],
+                'recorded': 0, 'recorded_events': [], 'scanned_receipts': 0, 'already_seen': 0}
+    finally:
+        if lock_fh is not None:
+            try:
+                import fcntl as _fcntl2
+                _fcntl2.flock(lock_fh.fileno(), _fcntl2.LOCK_UN)
+            except Exception:
+                pass
+            lock_fh.close()
+
+
 # ══════════════════ 261228 P10 토큰 귀속: perf.tokens ↔ llm-usage 티켓 귀속 ══════════════════
 #   티켓 ID 귀속 필드: llm-usage.jsonl 의 row["ticket"] (llm_proxy LASTSHOT-2 / BOUNDARY_TRACE3_V1 기록).
 #   엄격 분리: 측정 근거가 불완전하면 tokens=None · state='UNKNOWN' (0 으로 집계하지 않는다).
@@ -805,6 +981,7 @@ def ticket_token_attribution(ticket, usage_path=None, expected_calls=None, compl
         'ticket': tk, 'ticket_id': tk, 'field': 'ticket', 'source': 'llm-usage.jsonl',
         'state': 'UNKNOWN', 'tokens': None, 'in': None, 'out': None,
         'measured_calls': 0, 'skipped_calls': 0, 'invalid_calls': 0,
+        'billed_failed_calls': 0, 'duplicate_rows': 0,
         'estimate': None, 'estimated_calls': 0,
         'measured_tokens': None, 'rows_scanned': 0, 'attributed_rows': 0,
         'expected_calls': expected_calls if type(expected_calls) is int else None,
@@ -813,15 +990,55 @@ def ticket_token_attribution(ticket, usage_path=None, expected_calls=None, compl
     if not tk:
         return out
     in_sum = out_sum = est_sum = 0
+    # 261230 P0-2 TOKEN_ATTRIB_DEDUP_BILLED_V1: (1) 같은 호출 행이 두 번 기록된 중복(재시도·스트림 최종본 재기록)은
+    #   1건으로 센다 — 행 전체 지문(같은 ts·같은 수치)이 같을 때만. (2) ok=False 라도 provider 가 사용량을
+    #   보고한 과금 실패(in+out>0·est 아님)는 버리지 않고 실측 합계에 남긴다. 롤백(1초): =0 → 종전 동작 그대로.
+    _db_on = os.environ.get('TOKEN_ATTRIB_DEDUP_BILLED_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+    _seen_fp = set()
     for row in _iter_usage_rows(usage_path):
         out['rows_scanned'] += 1
+        if os.getenv("V02_USAGE_CONTEXT", "1") != "0" and "attribution_state" in row:
+            if tk not in (row.get("ticket"), row.get("ticket_id")):
+                continue
+            if (row.get("attribution_ok") is not True or not row.get("caller")
+                    or row.get("caller") in ("UNKNOWN","EMPTY_AGENT")
+                    or row.get("ticket_id") != tk
+                    or row.get("attribution_state") not in ("JOB","TICKET")
+                    or (row.get("attribution_state") == "TICKET" and row.get("ticket") != tk)
+                    or (row.get("attribution_state") == "JOB" and not tk.startswith("job."))):
+                out["invalid_calls"] += 1
+                out["attributed_rows"] += 1
+                continue
+            if row.get("attribution_state") == "JOB":
+                row = dict(row, ticket=tk)
         if str(row.get('ticket') or '').strip() != tk:
             continue
         out['attributed_rows'] += 1
-        if row.get('skipped') is True or row.get('ok') is False:
+        if _db_on:
+            try:
+                _fp = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+            except Exception:
+                _fp = None
+            if _fp is not None:
+                if _fp in _seen_fp:
+                    out['duplicate_rows'] += 1
+                    continue
+                _seen_fp.add(_fp)
+        if row.get('skipped') is True:
             out['skipped_calls'] += 1
             continue
         a, b = row.get('in'), row.get('out')
+        if row.get('ok') is False:
+            if (_db_on and row.get('est') is not True
+                    and type(a) is int and type(b) is int and a >= 0 and b >= 0 and (a + b) > 0):
+                # 과금 실패(provider 가 usage 를 보고) — 실측 합계·호출 수에 남긴다(0 치환 아님).
+                out['measured_calls'] += 1
+                out['billed_failed_calls'] += 1
+                in_sum += a
+                out_sum += b
+            else:
+                out['skipped_calls'] += 1
+            continue
         if row.get('est') is True:
             if type(a) is int and type(b) is int and a >= 0 and b >= 0:
                 out['estimated_calls'] += 1
@@ -858,6 +1075,162 @@ def ticket_token_attribution(ticket, usage_path=None, expected_calls=None, compl
     out.update({'state': 'MEASURED', 'tokens': in_sum + out_sum, 'in': in_sum, 'out': out_sum,
                 'reason': 'measured_complete'})
     return out
+
+
+# ══════════════════ 261230-178 P0: 생산자 모델 호출 근거(token_call_evidence) ══════════════════
+#   문제: 워커/러너가 실제로 만든 모델 호출 수·수집 완전성 근거를 영수증에 남기지 않아
+#         stats_core 가 token_usage 를 EXACT 로 판정할 근거가 0건(EXACT=0)이었다.
+#   해결: 모델을 실제로 부르는 생산자(backlog_worker_modules* exec_lanes.ask_llm 계열)가 자기 호출을 세어
+#         state/token_call_evidence/<ticket>.json 에 expected_calls·complete 를 남기고,
+#         combo_wave3_loops._c6_token_call_evidence 가 report 에 없을 때 이 파일을 읽는다.
+#         · llm-usage 티켓 행 1개가 확실한 응답(프록시 비캐시 응답)만 기대 호출 수에 센다(캐시 히트=행 0개는 안 셈).
+#         · /ask-smart 경유처럼 티켓 귀속이 보장되지 않는 경로가 섞이면 complete=False(→ 소비자가 안 씀).
+#         · 양수 호출이 없으면 파일 자체를 만들지 않는다(0 위장 금지 · TRUE_ZERO 는 소비 계약이 증명할 때만).
+#   롤백(1초): TOKEN_PRODUCER_EVIDENCE_V1=0 → 기록·조회 전부 비활성(기존 동작 그대로).
+TOKEN_PRODUCER_EVIDENCE_FLAG = 'TOKEN_PRODUCER_EVIDENCE_V1'
+TOKEN_CALL_EVIDENCE_DIR_ENV = 'TOKEN_CALL_EVIDENCE_DIR'
+TOKEN_CALL_EVIDENCE_SCHEMA = 'token_call_evidence_v1'
+_TOKEN_EV_KINDS = ('proxy_ok', 'free_rr_ok', 'cache_hit', 'smart', 'fail')
+_TOKEN_EV_PROC = {'by_ticket': {}}
+
+
+def token_producer_evidence_on() -> bool:
+    return os.environ.get(TOKEN_PRODUCER_EVIDENCE_FLAG, '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+
+
+def _token_call_evidence_dir() -> Path:
+    d = os.environ.get(TOKEN_CALL_EVIDENCE_DIR_ENV) or ''
+    if d.strip():
+        return Path(d.strip())
+    return Path.home() / '.hermes' / 'state' / 'token_call_evidence'
+
+
+def _token_call_evidence_path(ticket):
+    tk = str(ticket or '').strip()
+    if not tk:
+        return None
+    safe = ''.join(ch if (ch.isascii() and (ch.isalnum() or ch in '._-')) else '_' for ch in tk)[:80].strip('.') or 'ticket'
+    if safe != tk:
+        safe = safe + '_' + hashlib.sha1(tk.encode('utf-8')).hexdigest()[:8]
+    return _token_call_evidence_dir() / (safe + '.json')
+
+
+def _token_ev_cur_ticket(ticket=None) -> str:
+    return str(ticket or os.environ.get('HERMES_TICKET_ID', '') or '').strip()
+
+
+def token_call_evidence_note(kind, ticket=None) -> None:
+    """생산자가 실제로 만든 모델 호출 1건을 이 프로세스의 티켓 카운터에 센다(파일 쓰기 0)."""
+    try:
+        if not token_producer_evidence_on():
+            return
+        tk = _token_ev_cur_ticket(ticket)
+        if not tk:
+            return
+        k = str(kind or '').strip().lower()
+        if k not in _TOKEN_EV_KINDS:
+            return
+        slot = _TOKEN_EV_PROC['by_ticket'].setdefault(tk, {'counts': {}, 'committed': False})
+        c = slot['counts']
+        c[k] = int(c.get(k) or 0) + 1
+    except Exception:
+        pass
+
+
+def token_call_evidence_snapshot(ticket=None) -> dict:
+    """이 프로세스가 지금까지 이 티켓에 실제로 만든 호출 수(종류별)."""
+    tk = _token_ev_cur_ticket(ticket)
+    slot = _TOKEN_EV_PROC['by_ticket'].get(tk) if tk else None
+    c = (slot or {}).get('counts') or {}
+    return {k: int(c.get(k) or 0) for k in _TOKEN_EV_KINDS}
+
+
+def token_call_evidence_commit(ticket=None, worker=None, source=None) -> dict | None:
+    """이 프로세스가 이 티켓에 실제로 만든 모델 호출 수·완전성 근거를 sidecar json 으로 남긴다.
+
+    - proxy_ok(프록시 실응답 → llm-usage 티켓 행 1개) · free_rr_ok(무료 라운드로빈 응답 → 행 1개)만
+      기대 호출 수(expected_calls)에 센다. cache_hit(0토큰 응답)은 행이 없어 세지 않는다.
+    - smart(/ask-smart 경유)가 섞이면 티켓 귀속이 보장되지 않으므로 complete=False 로 남긴다(소비자가 안 씀).
+    - 기대 호출 수가 0 이면 파일을 만들지 않는다(0 위장 금지).
+    같은 티켓을 여러 주기가 처리하면 expected_calls 를 합산한다(llm-usage 행도 티켓 전체 합산과 대조됨).
+    """
+    try:
+        if not token_producer_evidence_on():
+            return None
+        tk = _token_ev_cur_ticket(ticket)
+        slot = _TOKEN_EV_PROC['by_ticket'].get(tk) if tk else None
+        if not slot or slot.get('committed'):
+            return None
+        snap = token_call_evidence_snapshot(tk)
+        expected = int(snap.get('proxy_ok') or 0) + int(snap.get('free_rr_ok') or 0)
+        if expected <= 0:
+            return None
+        complete = int(snap.get('smart') or 0) == 0
+        path = _token_call_evidence_path(tk)
+        if path is None:
+            return None
+        old = {}
+        try:
+            if path.is_file():
+                old = json.loads(path.read_text(encoding='utf-8')) or {}
+        except Exception:
+            old = {}
+        if (not isinstance(old, dict) or old.get('schema') != TOKEN_CALL_EVIDENCE_SCHEMA
+                or str(old.get('ticket') or '').strip() != tk):
+            old = {}
+        prev_exp = old.get('expected_calls') if type(old.get('expected_calls')) is int else 0
+        prev_complete = bool(old.get('complete') is True) if old else True
+        cycles = old.get('cycles') if isinstance(old.get('cycles'), list) else []
+        now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        who = worker or os.environ.get('HERMES_AGENT_NAME') or ''
+        cycles.append({'at': now, 'pid': os.getpid(), 'expected_calls': expected,
+                       'complete': bool(complete), 'counts': snap, 'worker': who})
+        rec = {'schema': TOKEN_CALL_EVIDENCE_SCHEMA, 'flag': TOKEN_PRODUCER_EVIDENCE_FLAG,
+               'ticket': tk, 'expected_calls': prev_exp + expected,
+               'complete': bool(prev_complete and complete),
+               'source': source or 'backlog_worker', 'worker': who,
+               'updated_at': now, 'cycles': cycles[-20:]}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = '%s.tmp.%d' % (str(path), os.getpid())
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False, indent=1))
+        os.replace(tmp, str(path))
+        try:
+            os.chmod(str(path), 0o600)
+        except OSError:
+            pass
+        slot['committed'] = True
+        return rec
+    except Exception:
+        return None
+
+
+def load_token_call_evidence(ticket) -> dict | None:
+    """티켓의 생산자 호출 근거 sidecar 를 읽는다. 검증된 근거(complete·expected_calls>0)가 아니면 None."""
+    try:
+        if not token_producer_evidence_on():
+            return None
+        tk = str(ticket or '').strip()
+        if not tk:
+            return None
+        path = _token_call_evidence_path(tk)
+        if path is None or not path.is_file():
+            return None
+        d = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(d, dict):
+            return None
+        if d.get('schema') != TOKEN_CALL_EVIDENCE_SCHEMA:
+            return None
+        if str(d.get('ticket') or '').strip() != tk:
+            return None
+        if d.get('complete') is not True:
+            return None
+        exp = d.get('expected_calls')
+        if type(exp) is not int or exp <= 0:
+            return None
+        return d
+    except Exception:
+        return None
 
 
 # ══════════════════ 261228 구조개선-1: Game-Studios 알짜 3종 얇은 연결 ══════════════════
@@ -1065,6 +1438,13 @@ if __name__ == '__main__':
               '       python skill_usage_recorder.py --ticket <티켓ID> [--lease-token <토큰>] skill1 ...')
         sys.exit(1)
     _a0 = sys.argv[1]
+    if _a0 == '--from-receipts':
+        _rd = None
+        if len(sys.argv) > 2 and not str(sys.argv[2]).startswith('-'):
+            _rd = sys.argv[2]
+        _res = record_real_use_from_receipts(runs_dir=_rd)
+        print(json.dumps(_res, ensure_ascii=False))
+        sys.exit(0 if _res.get('ok') else 3)
     if _a0 in ('--top3', '--propagate', '--skill-rubric') or _a0.startswith(('--top3=', '--propagate=')):
         sys.exit(_run_top3_cli(sys.argv[1:]))
     if _a0 in ('--learn-loop', '--calibrate', '--self-grade', '--learnings') or _a0.startswith(('--learn-loop=', '--calibrate=', '--self-grade=')):

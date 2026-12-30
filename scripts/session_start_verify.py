@@ -27,6 +27,11 @@ STATE_PATH = HERMES / 'runtime' / 'state' / 'current_state.yaml'
 
 findings = []
 
+# 261230 §21 수리 2건(비활성 크론 스킵 · 옮겨진 스킬 아카이브 탐색) 롤백 스위치.
+# ENV=0 또는 SESSION_START_VERIFY_FIX3_V1=0 → 예전 동작 그대로.
+_FIX3_ON = (os.environ.get("ENV", "1").strip() != "0"
+            and os.environ.get("SESSION_START_VERIFY_FIX3_V1", "1").strip().lower() not in ("0", "false", "off", "no"))
+
 def run_module(name, args_list):
     """모듈을 서브프로세스로 실행하고 결과를 findings에 추가."""
     check_name = name[:-3] if name.endswith('.py') else name
@@ -128,6 +133,7 @@ if self_ref:
 # 5. Phantom cron (6개 프로필 각각 확인)
 print('[PHANTOM CRON]')
 phantom_total = []
+phantom_disabled = []
 for profile in ['supervisor_bot', 'hermes_gpt12_bot', 'hermes_gpt3_bot',
                  'hermes_gpt4_bot', 'jiwoo_hermes_bot', 'jiwoo_investing_bot']:
     cron_json = HERMES / 'profiles' / profile / 'cron' / 'jobs.json'
@@ -151,12 +157,20 @@ for profile in ['supervisor_bot', 'hermes_gpt12_bot', 'hermes_gpt3_bot',
                 if not resolved.exists():
                     resolved = (HERMES / 'profiles' / profile / 'scripts' / script)
             if not resolved.exists():
+                # 261230 §21: 의도적으로 꺼 둔 크론(enabled=false / state=paused|disabled)의
+                # 누락 스크립트는 FAIL이 아니라 경고 목록에만 남긴다. 활성 크론 누락은 그대로 FAIL.
+                if _FIX3_ON and (job.get('enabled') is False
+                                 or str(job.get('state') or '').strip().lower() in ('paused', 'disabled')):
+                    phantom_disabled.append(f"{profile}:{script}")
+                    continue
                 phantom_total.append(f"{profile}:{script}")
     except Exception as e:
         phantom_total.append(f"{profile}:parse_error")
 findings.append({'check': 'phantom_cron',
                  'status': 'PASS' if not phantom_total else 'FAIL',
-                 'count': len(phantom_total), 'paths': phantom_total[:10]})
+                 'count': len(phantom_total), 'paths': phantom_total[:10],
+                 'disabled_skipped': len(phantom_disabled),
+                 'disabled_paths': phantom_disabled[:10]})
 
 # 6. Quarantine 단일 루트
 print('[QUARANTINE ROOT]')
@@ -353,6 +367,9 @@ _required_skills = [
 _skills_missing = []
 _skills_archived = []
 _archive_roots = sorted(HERMES.glob('skills_archive_*'))
+if _FIX3_ON:
+    # 261230 §21: 12-24에 archive/legacy_rules_* 아래로 옮겨진 skills_archive_* 도 찾는다(위치만 다름).
+    _archive_roots += [p for p in sorted(HERMES.glob('archive/**/skills_archive_*')) if p not in _archive_roots]
 for _skill in _required_skills:
     _found = list(_SKILLS_ROOT.rglob(f'{_skill}/SKILL.md')) if _SKILLS_ROOT.exists() else []
     if _found:

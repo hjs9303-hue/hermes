@@ -504,6 +504,34 @@ def main():
         "warn_count": 0, "alert": None,
     }
 
+    if os.getenv("D10_NEON")=="1":
+        try:
+            from pathlib import Path
+            here = Path(__file__).resolve().parent
+            if str(here) not in sys.path:
+                sys.path.insert(0, str(here))
+            from zr_modules.hermes_355_scoreboard_v1 import evaluate_25cells
+            from zr_modules.paint_factory_v1 import validate_paint_gate
+            root = here
+            rep["scoreboard"] = evaluate_25cells(root)
+            board = root.parent/"services/runtime/dashboard"
+            rep["paint"] = {n:validate_paint_gate((board/n).read_text())["violations"]
+                            for n in ("music.html","shift-app/assets/shared-ui.css")}
+        except Exception as exc:
+            rep["warns"].append("D10 neon "+type(exc).__name__)
+
+    if os.getenv("L5_AUTO_SUNSET_ENABLED") == "1":
+        # 261231 L6-set3 L5#10: 야간 0토큰 자동 퇴역 후보 리포트(목록만 · 이동/삭제 0 · 기본 OFF).
+        try:
+            from pathlib import Path as _L5Path
+            _l5_here = _L5Path(__file__).resolve().parent
+            if str(_l5_here) not in sys.path:
+                sys.path.insert(0, str(_l5_here))
+            from zr_modules.flag_registry_v1 import ToolSunsetLedger
+            rep["sunset"] = ToolSunsetLedger().evaluate_sunset()
+        except Exception as exc:
+            rep["warns"].append("L5 sunset "+type(exc).__name__)
+
     for name, path, allow in PAGES:
         rep["pages"].append(http_check(name, path, need_json=False, allow=allow))
     for entry in APIS:

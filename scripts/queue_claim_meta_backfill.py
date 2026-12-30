@@ -25,7 +25,7 @@ import queue_board as qb  # noqa: E402
 from qb_modules import qb_add  # noqa: E402
 
 BACKUP_DIR = os.path.expanduser("~/.hermes/backups/pickle_3/261228_claim_meta1/backfill")
-FIELDS = ("ready", "claimable", "claim_block", "prereq")
+FIELDS = ("ready", "claimable", "claim_block", "prereq", "claim_block_owner", "claim_block_unlock")
 
 
 def _counts(files):

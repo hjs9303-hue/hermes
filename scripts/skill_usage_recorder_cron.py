@@ -201,7 +201,7 @@ def legacy_main():
     return 0
 
 
-def main():
+def _main_view():
     if not strict_enabled():
         return legacy_main()
     usage = _load_usage()
@@ -290,6 +290,28 @@ def main():
     print('recorded %d skill(s) from %d new entries (offset %d->%d, dup_skipped %d)' % (
         added, len(pending), offset, new_offset, skipped_dup))
     return 0
+
+
+def _router_3axis_exec_bridge():
+    """261230 ROUTER_3AXIS_EXEC_V1: 추천 → 사용 영수증 자동 연결.
+    work_core 완료 영수증(run_*.json)의 skill_real_use.counted → skill_usage.json used_success_count.
+    롤백(1초): ROUTER_3AXIS_EXEC_V1=0 → 아무것도 하지 않음. 실패해도 기존 집계는 그대로."""
+    try:
+        if os.environ.get('ROUTER_3AXIS_EXEC_V1', '1').strip().lower() in ('0', 'false', 'off', 'no'):
+            return
+        from skill_usage_recorder import record_real_use_from_receipts
+        r = record_real_use_from_receipts()
+        if r.get('recorded'):
+            print('router_3axis_exec: recorded %d used_success from %d receipts' % (
+                int(r.get('recorded') or 0), int(r.get('scanned_receipts') or 0)))
+    except Exception as exc:  # noqa: BLE001
+        print('router_3axis_exec: skip (%s)' % type(exc).__name__)
+
+
+def main():
+    rc = _main_view()
+    _router_3axis_exec_bridge()
+    return rc
 
 
 if __name__ == '__main__':

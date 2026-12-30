@@ -5,6 +5,8 @@ Strictly excludes study app (study.html) so it can never mix into personal hub.
 """
 import datetime, json, os, pathlib, sqlite3, urllib.request
 
+import queue_db as _qdb
+
 from hub_board_modules.common import H, DASH, OUT, ok_http, safe_read_json
 from hub_board_modules.design_hygiene import check_design_hygiene
 from hub_board_modules.policy_rtc import _parse_policy_gate_rtc, _run_compounding_3guards
@@ -17,7 +19,7 @@ def main():
     # 1. Queue core (independent)
     q_counts, wip_total, wip_leased, q_read_ok = {}, 0, 0, False
     try:
-        c = sqlite3.connect(str(H / "state/queue.db"))
+        c = _qdb.connect()
         q_counts = dict(c.execute("SELECT status, COUNT(*) FROM tickets GROUP BY status").fetchall())
         wip_rows = c.execute("SELECT lease_until FROM tickets WHERE status='진행중'").fetchall()
         wip_total = len(wip_rows)
@@ -211,7 +213,7 @@ def main():
 
     # 9. Auto-refresh 0-token AI Scorecard every 15 min -> state/ai_scorecard.json + payload summary
     try:
-        _sc_con = sqlite3.connect(str(H / "state/queue.db"))
+        _sc_con = _qdb.connect()
         _sc_rows = _sc_con.execute("""
             SELECT COALESCE(NULLIF(TRIM(owner), ''), '미배정') AS o,
                    SUM(CASE WHEN status='완료' THEN 1 ELSE 0 END),

@@ -103,9 +103,27 @@ def trigger_circuit_breaker(target_scripts: list, reason: str):
             logger.error(f"circuit_breaker: pkill {script_name} 실패: {e}")
 
 
+def _proc_memory(text):
+    fields = {k.rstrip(":"): int(v)*1024 for k,v,*unit in
+              (row.split() for row in text.splitlines()) if unit == ["kB"]}
+    total, avail, swap, free = (fields[k] for k in
+                               ("MemTotal","MemAvailable","SwapTotal","SwapFree"))
+    if not 0 < avail <= total or not 0 <= free <= swap:
+        raise ValueError("meminfo")
+    gb = 1024**3
+    return dict(ram_total_gb=round(total/gb,2), ram_used_gb=round((total-avail)/gb,2),
+                ram_avail_gb=round(avail/gb,2), ram_pct=round(100*(total-avail)/total,1),
+                swap_total_gb=round(swap/gb,2), swap_used_gb=round((swap-free)/gb,2))
+
+
 def get_memory_info():
     """메모리 정보 조회 (실측 기준)"""
     try:
+        if os.getenv("L5_PROC_MEMORY") == "1":
+            try:
+                return _proc_memory(Path("/proc/meminfo").read_text())
+            except (OSError, KeyError, ValueError):
+                pass  # preserve free -b fallback
         res = subprocess.run(["free", "-b"], capture_output=True, text=True, timeout=5)
         lines = res.stdout.strip().split("\n")
         mem_line = [l for l in lines if l.startswith("Mem:")][0]

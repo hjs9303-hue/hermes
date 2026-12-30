@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""map5_real_gap_scanner.py — 5지도 진짜 빈칸(5기준 · 분류≠검증) 0원 자동 탐지기 v1.0.0
+"""map5_real_gap_scanner.py — 5지도 진짜 빈칸(5기준 · 분류≠검증) 0원 자동 탐지기 v1.1.0
 
 목적
   `state/library_catalog_v1.json`의 670개 이름표(분류 완료)와 "검증 완료"를 구분해서,
@@ -25,8 +25,24 @@
   · 산출물은 `state/map5_gaps_current.md` 딱 1장 — flock + 임시파일 + os.replace 원자 덮어쓰기(누적 0)
   · 1초 롤백: 환경변수 MAP5_GAP_SCANNER_V1=0 → 아무것도 쓰지 않고 rc=0
 
+v1.1.0 (261230 MK-12 · MAP5_GAP_MATCH_V1, 기본 1 · =0 이면 v1.0.0 매칭 그대로)
+  · 03 반례지도 교차 영수증 — 모듈 현재 SHA 영수증(어느 ok run) + 그 모듈 이름을 참조하는
+    시험 파일(test_*.py)의 현재 SHA 영수증(다른 run 이어도 됨)이 둘 다 있으면 회귀시험 있음.
+    (v1.0.0 은 같은 run 의 target_hashes 안에서만 짝을 지었다)
+  · 02 코드지도 이름 호출자 — 다른 스크립트의 문자열 상수(subprocess·타이머 목록·경로식)가
+    `foo.py` / `.../foo.py` 로 이 파일을 가리키면 호출자 있음으로 인정(docstring 제외·동명이면 버림).
+  · 시험 파일 탐색을 scripts/tests/ 바로 아래 → scripts/ 하위 전체(_archive·backups 제외)로 확장.
+  · 파일당 AST 1회 순회로 import·top-level import·이름 참조 문자열을 한 번에 뽑고,
+    내용 sha 캐시(state/map5_ast_cache_v1.json)로 안 바뀐 파일은 다시 안 읽고 안 파싱.
+  · verify_needed 10건 묶음 자동 추출(md §5 · summary.verify_needed_batch).
+  · `--selftest` 추가(임시 폴더 픽스처 · 실 state 무수정).
+  · 03_map.diff 병합 5곳(261230 슬롯3 수동 이식 · MAP5_GAP_MERGE_V1 기본 1 · =0 이면 병합 전 매칭):
+    검증 생략(skipped)·비정상 rc run 제외, 양쪽 매칭 경로에서 시험 파일 SHA 결속 확인,
+    다른 실행의 시험·모듈 짝은 검증 집계가 아니라 교차 후보(cross_run_candidates)로만 기록.
+    롤백: MAP5_GAP_MERGE_V1=0 또는 MAP5_SAME_RUN_V1=0 → 같은 run 안 시험만 회귀 근거로 인정.
+
 CLI
-  python3 map5_real_gap_scanner.py [--root ~/.hermes] [--dry-run] [--top 10]
+  python3 map5_real_gap_scanner.py [--root ~/.hermes] [--dry-run] [--top 10] [--selftest]
 """
 from __future__ import annotations
 
@@ -45,9 +61,12 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+V1_LEGACY_VERSION = "1.0.0"
 ENV_FLAG = "MAP5_GAP_SCANNER_V1"
 TOPLEVEL_CYCLE_FLAG = "MAP5_TOPLEVEL_CYCLE_V1"
+GAP_MATCH_FLAG = "MAP5_GAP_MATCH_V1"
+GAP_MERGE_FLAG = "MAP5_GAP_MERGE_V1"
 SCHEMA = "MAP5_REAL_GAP_CURRENT_MD_V1"
 DEFAULT_ROOT = "/home/fred9303/.hermes"
 DEFAULT_RESEARCH_DIR = "/mnt/nas_10tb/hermes/04_에이전트_협업/공유/조사지도"
@@ -104,6 +123,24 @@ CYCLE_BONUS = 50.0
 
 def _env_enabled() -> bool:
     return os.environ.get(ENV_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _gap_match_enabled() -> bool:
+    """MAP5_GAP_MATCH_V1 (기본 ON): 1 → 1.1.0 매칭(교차 영수증·이름 호출자·시험 재귀 탐색·병렬 파싱).
+
+    '0'/'false'/'off'/'no'/빈값 = 1초 롤백 → v1.0.0 매칭 그대로(같은 run 짝짓기 · import 호출자만 · 직렬 파싱).
+    """
+    return os.environ.get(GAP_MATCH_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _gap_merge_enabled() -> bool:
+    """MAP5_GAP_MERGE_V1 (기본 ON): 03_map.diff 병합 5곳(검증 생략·비정상 rc run 제외, 양쪽 경로 시험 SHA 결속,
+    다른 실행 시험은 교차 후보로만 집계).
+
+    '0'/'false'/'off'/'no'/빈값 = 1초 롤백 → 병합 전 매칭(같은 run 안 시험만 회귀 근거로 인정).
+    MAP5_SAME_RUN_V1=0 도 같은 롤백(기존 호환).
+    """
+    return os.environ.get(GAP_MERGE_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
 
 
 def _toplevel_cycle_enabled() -> bool:
@@ -311,6 +348,158 @@ def _build_import_graph(root: Path, disk_rels: List[str], unique_by_stem: Dict[s
     return importers, cycles, parse_errors
 
 
+# ───────────────────────── MAP5_GAP_MATCH_V1 (v1.1.0) ─────────────────────────
+TEST_SKIP_DIRS = {"_archive", "backups", "__pycache__", ".git"}
+_DOCSTRING_HOLDERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+AST_CACHE_NAME = "map5_ast_cache_v1.json"
+AST_CACHE_VERSION = 1
+
+
+def _parse_source_meta(src: str) -> Optional[Tuple[List[str], List[str], List[str]]]:
+    """소스 1개를 AST 1회 순회 → (전체 import 토큰, top-level import 토큰, 파일명 참조 basename) 또는 None(파싱실패).
+
+    · 전체 import      = ast.walk 전체(함수 내부 지연 import 포함) — 02 호출자 판정용
+    · top-level import = 모듈 로드시점 import 만(함수·람다 본문 제외) — 04 순환 판정용
+    · 파일명 참조      = docstring 이 아닌 문자열 상수가 `foo.py` 또는 `.../foo.py` 로 끝날 때 — 02 이름 호출자용
+    """
+    try:
+        tree = ast.parse(src)
+    except Exception:
+        return None
+    top_imports: Set[str] = set()
+    stack: List[ast.AST] = list(getattr(tree, "body", None) or [])
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            top_imports.update(_import_candidates(node))
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    imports: Set[str] = set()
+    doc_ids: Set[int] = set()
+    consts: List[Tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            imports.update(_import_candidates(node))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if ".py" in node.value and len(node.value) <= 300:
+                consts.append((id(node), node.value))
+        if isinstance(node, _DOCSTRING_HOLDERS):
+            body = getattr(node, "body", None) or []
+            if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)):
+                doc_ids.add(id(body[0].value))
+    refs: Set[str] = set()
+    for nid, raw in consts:
+        if nid in doc_ids:
+            continue
+        v = raw.strip()
+        if not v or len(v) > 240 or "\n" in v:
+            continue
+        vv = v.replace("\\", "/")
+        bn = vv.rsplit("/", 1)[-1]
+        if bn.endswith(".py") and (vv == bn or vv.endswith("/" + bn)):
+            refs.add(bn)
+    return (sorted(imports), sorted(top_imports), sorted(refs))
+
+
+def _load_ast_cache(cache_path: Optional[Path]) -> Dict[str, Any]:
+    if cache_path is None:
+        return {}
+    try:
+        d = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(d, dict) and d.get("v") == AST_CACHE_VERSION and isinstance(d.get("files"), dict):
+            return d["files"]
+    except Exception:
+        pass
+    return {}
+
+
+def _save_ast_cache(cache_path: Optional[Path], files: Dict[str, Any]) -> None:
+    """내용 sha → AST 메타 캐시 1장 원자 저장(재사용 가능 · 지워도 다음 스캔이 다시 만든다)."""
+    if cache_path is None:
+        return
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_name(cache_path.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps({"v": AST_CACHE_VERSION, "files": files}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cache_path)
+    except OSError:
+        pass
+
+
+def _build_import_graph_v1(
+    root: Path,
+    disk_rels: List[str],
+    unique_by_stem: Dict[str, str],
+    ref_targets: Set[str],
+    ast_cache_path: Optional[Path] = None,
+    known_sha: Optional[Dict[str, Optional[str]]] = None,
+) -> Tuple[Dict[str, Set[str]], Set[str], List[str], Dict[str, Set[str]]]:
+    """v1.1: 파일당 AST 1회 순회(+내용 sha 캐시)로 전체 import·top-level import·이름 참조를 한 번에.
+
+    반환: (importers, cycle_files, parse_errors, name_refs[basename] = {참조한 파일 rel}).
+    엣지·순환 규칙은 v1.0.0 `_build_import_graph` 와 동일하다(토큰 → unique_by_stem 결속, 자기참조 제외).
+    ast_cache_path 를 주면 내용 sha 로 AST 메타를 memo(안 바뀐 파일은 다시 안 읽고 안 파싱).
+    """
+    root_res = root.resolve()
+    parse_errors: List[str] = []
+    old_cache = _load_ast_cache(ast_cache_path)
+    new_cache: Dict[str, Any] = {}
+    metas: List[Tuple[str, Dict[str, Any]]] = []
+    cache_dirty = False
+    for rel in disk_rels:
+        p = root / rel
+        if not _safe_in_root(root_res, p):
+            parse_errors.append(rel)
+            continue
+        sha = (known_sha or {}).get(rel)
+        ent = old_cache.get(sha) if sha else None
+        if not (isinstance(ent, dict) and isinstance(ent.get("i"), list)
+                and isinstance(ent.get("t"), list) and isinstance(ent.get("r"), list)):
+            try:
+                b = p.read_bytes()
+            except OSError:
+                parse_errors.append(rel)
+                continue
+            sha = hashlib.sha256(b).hexdigest()
+            ent = old_cache.get(sha)
+            if not (isinstance(ent, dict) and isinstance(ent.get("i"), list)
+                    and isinstance(ent.get("t"), list) and isinstance(ent.get("r"), list)):
+                parsed = _parse_source_meta(b.decode("utf-8", errors="ignore"))
+                if parsed is None:
+                    parse_errors.append(rel)
+                    continue
+                ent = {"i": parsed[0], "t": parsed[1], "r": parsed[2]}
+                cache_dirty = True
+        new_cache[sha] = ent
+        metas.append((rel, ent))
+    if ast_cache_path is not None and (cache_dirty or len(new_cache) != len(old_cache)):
+        _save_ast_cache(ast_cache_path, new_cache)
+    edges: Dict[str, Set[str]] = collections.defaultdict(set)
+    top_edges: Dict[str, Set[str]] = collections.defaultdict(set)
+    name_refs: Dict[str, Set[str]] = collections.defaultdict(set)
+    for rel, ent in metas:
+        for tok in ent["i"]:
+            tgt = unique_by_stem.get(tok)
+            if tgt and tgt != rel:
+                edges[rel].add(tgt)
+        for tok in ent["t"]:
+            tgt = unique_by_stem.get(tok)
+            if tgt and tgt != rel:
+                top_edges[rel].add(tgt)
+        for bn in ent["r"]:
+            if bn in ref_targets:
+                name_refs[bn].add(rel)
+    importers: Dict[str, Set[str]] = collections.defaultdict(set)
+    for caller, targets in edges.items():
+        for t in targets:
+            importers[t].add(caller)
+    cycles = _cycle_nodes(top_edges if _toplevel_cycle_enabled() else edges, disk_rels)
+    return importers, cycles, parse_errors, name_refs
+
+
 def _scan_mesh(root: Path, mesh: Any, entries: Dict[str, Any], by_basename: Dict[str, List[str]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "files_by_rel": {},
@@ -380,6 +569,7 @@ def _scan_runs(
     current_sha: Dict[str, Optional[str]],
     ambiguous_stems: Set[str],
     by_basename: Dict[str, List[str]],
+    match_v1: bool = False,
 ) -> Dict[str, Any]:
     res: Dict[str, Any] = {
         "total": 0,
@@ -392,13 +582,38 @@ def _scan_runs(
         "same_name_examples": [],
         "regr_bound": {},
         "perf_bound": {},
+        "cross_run": 0,
     }
+    strict_run = (os.getenv("MAP5_SAME_RUN_V1", "1") != "0") and _gap_merge_enabled()
     root_str = str(root.resolve())
     runs_dir = root / "state" / "work_core_runs"
     tests_dir = root / "scripts" / "tests"
 
-    test_tokens: Dict[str, Set[str]] = {}
-    if tests_dir.is_dir():
+    test_tokens: Dict[str, Set[str]] = {}         # realpath -> 토큰 (v1.0.0 호홈)
+    test_tokens_by_rel: Dict[str, Set[str]] = {}  # v1.1: rel -> 토큰 (scripts 하위 재귀)
+    test_rel_of_rt: Dict[str, str] = {}
+    test_cur_sha: Dict[str, str] = {}
+    if match_v1:
+        scripts_dir = root / "scripts"
+        if scripts_dir.is_dir():
+            root_res = root.resolve()
+            for p in sorted(scripts_dir.rglob("test_*.py")):
+                relp = p.relative_to(root).as_posix()
+                if any(part in TEST_SKIP_DIRS for part in relp.split("/")):
+                    continue
+                if not _safe_in_root(root_res, p):
+                    continue
+                try:
+                    b = p.read_bytes()
+                except OSError:
+                    continue
+                rt = os.path.realpath(str(p))
+                toks = set(IDENT_RE.findall(b.decode("utf-8", errors="ignore")))
+                test_tokens[rt] = toks
+                test_tokens_by_rel[relp] = toks
+                test_rel_of_rt[rt] = relp
+                test_cur_sha[relp] = hashlib.sha256(b).hexdigest()
+    elif tests_dir.is_dir():
         for p in sorted(tests_dir.glob("test_*.py")):
             try:
                 s = p.read_text(encoding="utf-8", errors="ignore")
@@ -414,6 +629,7 @@ def _scan_runs(
     except OSError:
         return res
 
+    test_cur_receipt: Dict[str, Tuple[str, Any]] = {}  # v1.1: 시험 파일 rel -> (run, ticket)
     for n in names:
         res["total"] += 1
         try:
@@ -427,7 +643,8 @@ def _scan_runs(
         verify = d.get("verify") if isinstance(d.get("verify"), dict) else {}
         rc = d.get("rc")
         ok = (verify.get("ok") is True) and isinstance(rc, int) and not isinstance(rc, bool) and rc == 0
-        if not ok:
+        if not ok or (strict_run and ((verify.get("skipped") is not None and verify["skipped"] is not False)
+                or ("rc" in verify and (type(verify["rc"]) is not int or verify["rc"] != 0)))):
             continue
         res["ok"] += 1
         th = verify.get("target_hashes")
@@ -457,10 +674,26 @@ def _scan_runs(
                     if len(res["same_name_examples"]) < 8:
                         res["same_name_examples"].append((nap, _basename(nap)))
             base = os.path.basename(nap)
-            if base.startswith("test_") and (os.sep + "tests" + os.sep) in nap:
+            if match_v1:
+                if base.startswith("test_"):
+                    rt = os.path.realpath(nap)
+                    trel = test_rel_of_rt.get(rt)
+                    if trel is None and nap.startswith(root_str + os.sep):
+                        r2 = os.path.relpath(nap, root_str).replace(os.sep, "/")
+                        if r2 in test_tokens_by_rel:
+                            trel = r2
+                    if trel is not None and (not strict_run or test_cur_sha.get(trel) == str(sha)):
+                        test_hits.append(trel)
+                        if test_cur_sha.get(trel) == str(sha):
+                            test_cur_receipt[trel] = (n, d.get("ticket"))
+            elif base.startswith("test_") and (os.sep + "tests" + os.sep) in nap:
                 rt = os.path.realpath(nap)
                 if rt in test_tokens:
-                    test_hits.append(rt)
+                    try:
+                        if not strict_run or hashlib.sha256(Path(rt).read_bytes()).hexdigest() == str(sha):
+                            test_hits.append(rt)
+                    except OSError:
+                        continue
 
         # 03 반례지도: SHA결속 run 이 이 파일과 "이 모듈을 참조하는 시험 파일"을 함께 묶었을 때만
         if test_hits and bound_rels:
@@ -468,7 +701,11 @@ def _scan_runs(
                 st = _stem(rel)
                 if st in ambiguous_stems:
                     continue
-                if any(st in test_tokens[rt] for rt in test_hits):
+                if match_v1:
+                    hit_ok = any(st in test_tokens_by_rel.get(h, ()) for h in test_hits)
+                else:
+                    hit_ok = any(st in test_tokens[rt] for rt in test_hits)
+                if hit_ok:
                     res["regr_bound"][rel] = {
                         "run": n,
                         "ticket": d.get("ticket"),
@@ -493,6 +730,33 @@ def _scan_runs(
         if perf_measured and bound_rels:
             for rel in bound_rels:
                 res["perf_bound"][rel] = {"run": n, "ticket": d.get("ticket")}
+
+    # v1.1 교차 영수증: 모듈 현재 SHA 영수증(어느 run) + 모듈 이름을 참조하는 시험 파일의 현재 SHA 영수증(어느 run)
+    if match_v1 and test_cur_receipt:
+        stem_ok = {_stem(r) for r in entries if _stem(r) not in ambiguous_stems}
+        test_refs: Dict[str, List[str]] = collections.defaultdict(list)
+        for trel, toks in test_tokens_by_rel.items():
+            for tok in toks:
+                if tok in stem_ok:
+                    test_refs[tok].append(trel)
+        for rel in list(res["sha_bound"].keys()):
+            if rel in res["regr_bound"]:
+                continue
+            st = _stem(rel)
+            if st in ambiguous_stems:
+                continue
+            cand = sorted(t for t in test_refs.get(st, ()) if t in test_cur_receipt)
+            if not cand:
+                continue
+            run_n, run_t = test_cur_receipt[cand[0]]
+            dest = res.setdefault("cross_run_candidates", {}) if strict_run else res["regr_bound"]
+            dest[rel] = {
+                "run": run_n,
+                "ticket": run_t,
+                "tests": [os.path.basename(t) for t in cand[:2]],
+                "via": "cross_run",
+            }
+            res["cross_run"] += 1
     return res
 
 
@@ -551,6 +815,33 @@ def _scan_rollback(root: Path, entries: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
+def _action_hint(reasons: List[str]) -> str:
+    """빈칸 사유 → 다음에 할 검증 행동 1줄(verify_needed 10건 묶음용)."""
+    rs = reasons or []
+    out: List[str] = []
+    if "파일 누락" in rs:
+        out.append("파일 실재·카탈로그 경로 확인")
+    if "순환" in rs:
+        out.append("top-level import 순환 해소")
+    if "호출자 불명" in rs:
+        out.append("호출자 연결(import 또는 subprocess·타이머 등록)")
+    if "최신 SHA 영수증 없음" in rs:
+        out.append("재검증 run 1회로 현재 SHA 영수증")
+    if "회귀시험 없음" in rs:
+        out.append("scripts/tests/test_*.py 회귀시험 작성 후 verify")
+    if "연결 미확인" in rs:
+        out.append("dependency_mesh 같은 절대경로 연결")
+    if "롤백 미확인" in rs:
+        out.append("소스에 *_V1=0 롤백 플래그 추가")
+    if "성과 미계측" in rs:
+        out.append("measured=true 실측 시간·CPU·토큰 기록")
+    if "근거 없음" in rs or "오래됨(stale)" in rs:
+        out.append("조사지도 최신 근거 연결·갱신")
+    if "서가 미분류" in rs:
+        out.append("library_catalog map_shelf 분류")
+    return " · ".join(out) or "원인 확인"
+
+
 def _judge(
     entries: Dict[str, Any],
     current_sha: Dict[str, Optional[str]],
@@ -561,6 +852,7 @@ def _judge(
     research: Dict[str, Any],
     runs: Dict[str, Any],
     rollback: Dict[str, str],
+    named_callers: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for rel in sorted(entries):
@@ -578,7 +870,8 @@ def _judge(
             else:
                 reasons = ["근거 없음"]
         elif shelf == "02_code":
-            has_caller = (len(importers.get(rel) or ()) > 0) or (usage.get(rel, 0) > 0)
+            has_caller = ((len(importers.get(rel) or ()) > 0) or (usage.get(rel, 0) > 0)
+                          or (named_callers is not None and rel in named_callers))
             has_sha = rel in runs["sha_bound"]
             if has_caller and has_sha:
                 verified = True
@@ -660,6 +953,10 @@ def _build_md(ctx: Dict[str, Any]) -> str:
     disk_total = ctx.get("disk_total", total)
     drift = ctx.get("drift", 0)
     stale_days = ctx["stale_days"]
+    match_v1 = bool(ctx.get("match_v1"))
+    named_n = int(ctx.get("named_callers", 0) or 0)
+    cross_n = int(runs.get("cross_run", 0) or 0)
+    verify_needed = ctx.get("verify_needed") or []
 
     L: List[str] = []
     L.append("# 🗺️ 5지도 진짜 빈칸 현재판 — 「분류 670 ≠ 검증 완료」")
@@ -667,9 +964,10 @@ def _build_md(ctx: Dict[str, Any]) -> str:
     L.append(
         f"> 스캔 {ts} · 기준 `state/library_catalog_v1.json` **{total:,}개** · 디스크 파이썬 {disk_total:,}개(카탈로그 밖 신규 {drift}) · 0원 stdlib"
     )
-    L.append(
-        f"> 스캐너 `scripts/map5_real_gap_scanner.py` v{VERSION} · 롤백 `MAP5_GAP_SCANNER_V1=0` · 이 문서 1장만 매번 원자 덮어쓰기(누적 0)"
-    )
+    _ver_line = f"> 스캐너 `scripts/map5_real_gap_scanner.py` v{VERSION} · 롤백 `MAP5_GAP_SCANNER_V1=0` · 이 문서 1장만 매번 원자 덮어쓰기(누적 0)"
+    if match_v1:
+        _ver_line += f" · 매칭 `MAP5_GAP_MATCH_V1=1`(롤백 =0)"
+    L.append(_ver_line)
     L.append(
         "> 결속 규칙: 모든 영수증은 **(rel_path + 지금 sha256)** 이 정확히 같을 때만 인정. 옛 SHA·같은 이름 다른 폴더·베이스명 단독 참조는 버린다."
     )
@@ -686,8 +984,12 @@ def _build_md(ctx: Dict[str, Any]) -> str:
     L.append("")
     L.append(f"## 1. 5기준 판정 규칙 (검증 완료 = 아래를 모두 충족, 기준일 {stale_days:g}일)")
     L.append("- **01 조사지도** — `dependency_mesh.maps`가 이 파일을 **유일한 이름**으로 연결 + 지도 파일이 기준일 이내 + 파일 수정시각보다 뒤에 쓰임. 아니면 근거 없음/오래됨(stale).")
-    L.append("- **02 코드지도** — 지금 AST import 호출자≥1(또는 사용기록>0) **+** `verify.ok & rc=0` 영수증의 `target_hashes[rel] == 현재 sha256` 인 최신 SHA 영수증.")
-    L.append("- **03 반례지도** — `verify.ok & rc=0` 영수증이 이 파일 현재 SHA와 **함께** `scripts/tests/test_*.py`(이 모듈 참조)를 대상에 묶었을 때만.")
+    if match_v1:
+        L.append("- **02 코드지도** — AST import 호출자≥1 **또는** 사용기록>0 **또는** 다른 스크립트의 문자열 상수(`foo.py`·`.../foo.py`·subprocess·타이머 목록)가 이 파일을 가리킴≥1 **+** `verify.ok & rc=0` 영수증의 `target_hashes[rel] == 현재 sha256` 인 최신 SHA 영수증.")
+        L.append("- **03 반례지도** — `verify.ok & rc=0` 영수증이 이 파일 현재 SHA와 `test_*.py`(이 모듈 이름 참조)를 **함께** 묶었거나, 이 파일의 현재 SHA 영수증과 그 이름을 참조하는 시험 파일의 현재 SHA 영수증이 **둘 다** 있을 때(`scripts/` 하위 재귀 탐색, `_archive`·`backups` 제외).")
+    else:
+        L.append("- **02 코드지도** — 지금 AST import 호출자≥1(또는 사용기록>0) **+** `verify.ok & rc=0` 영수증의 `target_hashes[rel] == 현재 sha256` 인 최신 SHA 영수증.")
+        L.append("- **03 반례지도** — `verify.ok & rc=0` 영수증이 이 파일 현재 SHA와 **함께** `scripts/tests/test_*.py`(이 모듈 참조)를 대상에 묶었을 때만.")
     L.append("- **04 의존지도** — `dependency_mesh.files`에 같은 절대경로로 연결 + 모듈 로드시점(top-level) import 순환 아님(함수 내부 지연 import 제외 · `MAP5_TOPLEVEL_CYCLE_V1=0`이면 전체 import 기준) + 소스에 `*_V1` 롤백 환경변수 문자열 존재, 셋 다.")
     L.append("- **05 성과지도** — `verify.ok & rc=0` SHA결속 영수증에 `measured=true` 실측 시간·CPU·토큰 수치가 있을 때만. 추정·null 불인정.")
     L.append("")
@@ -716,13 +1018,32 @@ def _build_md(ctx: Dict[str, Any]) -> str:
     L.append(
         f"- 조사지도 연결(전체 파일 기준): 최신 {len(research['fresh']):,}건 · 오래됨 {len(research['stale']):,}건 · 없음 {len(research['no_evidence']):,}건 · 조사지도 폴더 {'확인' if research['dir_ok'] else '미확인(NAS 접근 불가)'}"
     )
+    if match_v1:
+        _merge_on = _gap_merge_enabled() and (os.getenv("MAP5_SAME_RUN_V1", "1") != "0")
+        _cross_lbl = "교차 후보(검증 집계 제외)" if _merge_on else "교차 영수증(모듈 SHA 영수증 + 시험 파일 SHA 영수증)"
+        L.append(
+            f"- **매칭 v1.1 추가 근거** — 문자열 이름 호출자 **{named_n}건**(docstring 제외·동명 버림) · {_cross_lbl} **{cross_n}건**"
+        )
     L.append("")
     L.append("## 4. 실행 · 롤백")
     L.append("```bash")
     L.append("python3 ~/.hermes/scripts/map5_real_gap_scanner.py")
     L.append("```")
     L.append("- 롤백: `MAP5_GAP_SCANNER_V1=0` → 아무것도 쓰지 않고 rc=0 · `--dry-run` 이면 파일 쓰지 않고 요약만 출력")
+    if match_v1:
+        L.append("- 매칭 롤백: `MAP5_GAP_MATCH_V1=0` → v1.0.0 매칭 그대로(같은 run 짝짓기 · import 호출자만 · scripts/tests/ 바로 아래 시험만)")
+        L.append("- 03_map 병합 롤백: `MAP5_GAP_MERGE_V1=0`(또는 `MAP5_SAME_RUN_V1=0`) → 같은 run 시험만 회귀 근거(다른 실행 시험은 검증 미집계)")
+        L.append("- 자체시험: `python3 ~/.hermes/scripts/map5_real_gap_scanner.py --selftest` (임시 폴더만 사용 · 실 state 무수정)")
+        L.append("- AST 캐시: `state/map5_ast_cache_v1.json` (내용 sha 키 · 재생성 가능·지워도 됨 · `--dry-run` 은 안 씀)")
     L.append("")
+    if match_v1 and verify_needed:
+        L.append(f"## 5. 다음 검증 10건 묶음 (verify_needed · {len(verify_needed)}건)")
+        L.append("")
+        L.append("| # | 파일 | 지도 | 빈칸 사유 | 다음 검증 행동 |")
+        L.append("| ---: | --- | --- | --- | --- |")
+        for i, v in enumerate(verify_needed, 1):
+            L.append(f"| {i} | `{v['rel']}` | {SHELF_SHORT.get(v['shelf'], v['shelf'])} | {v['reason_str']} | {v['action']} |")
+        L.append("")
     return "\n".join(L)
 
 
@@ -736,6 +1057,7 @@ def run_scan(
     catalog_path: Optional[Path] = None,
     mesh_path: Optional[Path] = None,
     usage_path: Optional[Path] = None,
+    ast_cache_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     now_ts = float(now) if now is not None else time.time()
     if _is_forbidden_path(root) or _is_forbidden_path(root.resolve()):
@@ -752,14 +1074,32 @@ def run_scan(
     unique_by_stem, ambiguous_stems, by_basename = _build_indexes(entries)
     current_sha, file_mtime = _compute_current(root, entries)
     disk_rels = _collect_disk_py(root)
-    importers, cycle_files, parse_errors = _build_import_graph(root, disk_rels, unique_by_stem)
+    match_v1 = _gap_match_enabled()
+    named_callers: Optional[Dict[str, str]] = None
+    if match_v1:
+        ref_targets = {bn for bn, rels in by_basename.items() if len(rels) == 1 and bn.endswith(".py")}
+        importers, cycle_files, parse_errors, name_refs = _build_import_graph_v1(
+            root, disk_rels, unique_by_stem, ref_targets,
+            ast_cache_path=ast_cache_path, known_sha=current_sha)
+        named_callers = {}
+        for bn, referrers in name_refs.items():
+            rels = by_basename.get(bn) or []
+            if len(rels) != 1:
+                continue
+            rel = rels[0]
+            others = sorted(r for r in referrers if r != rel)
+            if others:
+                named_callers[rel] = others[0]
+    else:
+        importers, cycle_files, parse_errors = _build_import_graph(root, disk_rels, unique_by_stem)
     mesh_res = _scan_mesh(root, mesh, entries, by_basename)
     usage_res = _scan_usage(usage, by_basename)
-    runs_res = _scan_runs(root, entries, current_sha, ambiguous_stems, by_basename)
+    runs_res = _scan_runs(root, entries, current_sha, ambiguous_stems, by_basename, match_v1=match_v1)
     research_res = _scan_research(root, entries, mesh_res["map_links"], research_dir, stale_days, now_ts, file_mtime)
     rollback_res = _scan_rollback(root, entries)
 
-    rows = _judge(entries, current_sha, importers, cycle_files, usage_res, mesh_res, research_res, runs_res, rollback_res)
+    rows = _judge(entries, current_sha, importers, cycle_files, usage_res, mesh_res, research_res, runs_res, rollback_res,
+                  named_callers=named_callers if match_v1 else None)
 
     shelf_stats: Dict[str, Dict[str, Any]] = {
         s: {"total": 0, "verified": 0, "gap": 0, "reasons": collections.Counter()} for s in SHELVES
@@ -779,6 +1119,13 @@ def run_scan(
     gap_rows = [r for r in rows if not r["verified"]]
     gap_rows.sort(key=lambda x: (-x["score"], -x["lines"], x["rel"]))
     top = gap_rows[: max(0, int(top_n))]
+    verify_needed: List[Dict[str, Any]] = []
+    if match_v1:
+        verify_needed = [
+            {"n": i, "rel": r["rel"], "shelf": r["shelf"], "reason_str": r["reason_str"],
+             "action": _action_hint(r["reasons"])}
+            for i, r in enumerate(gap_rows[:10], 1)
+        ]
 
     legacy: Dict[str, Any] = {}
     lp = state / "regression_smoke_store.json"
@@ -812,6 +1159,9 @@ def run_scan(
         "stale_days": stale_days,
         "v": VERSION,
         "schema": SCHEMA,
+        "match_v1": match_v1,
+        "named_callers": len(named_callers or {}) if match_v1 else 0,
+        "verify_needed": verify_needed,
     }
     md = _build_md(ctx)
     ctx["md"] = md
@@ -847,6 +1197,13 @@ def run_scan(
         "disk_total": len(disk_rels),
         "drift": drift,
     }
+    if match_v1:
+        ctx["summary"].update({
+            "gap_match_v1": True,
+            "named_callers": len(named_callers or {}),
+            "cross_run_tests": int(runs_res.get("cross_run", 0) or 0),
+            "verify_needed_batch": verify_needed,
+        })
     return ctx
 
 
@@ -888,6 +1245,156 @@ def _atomic_write_text(target: Path, text: str) -> None:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
+def _selftest() -> int:
+    """임시 폴더 픽스처만 사용(실 state 무수정). rc 0 = PASS.
+
+    검사 8항목(5묶음):
+      1) MAP5_GAP_MATCH_V1=1: 이름 호출자(02) 는 검증 완료로 잡히고, 다른 실행의 시험(03)은 후보로만 남는다(03_map.diff).
+      1b) MAP5_GAP_MERGE_V1=0: 03_map 병합만 롤백 → 다른 실행 시험(03)이 다시 검증으로 집계.
+      2) MAP5_GAP_MATCH_V1=0: 같은 픽스처가 v1.0.0 매칭 → 둘 다 빈칸으로 돌아간다(1초 롤백).
+      3) 통제군(호출자 없는 02 · 시험 없는 03)은 두 모드 모두 빈칸(오탐 0).
+      4) 기존 summary 키(스키마) 보존.
+      5) verify_needed 10건 묶음 자동 추출(빈칸만, 최대 10개, 행동 힌트 있음).
+      6) MAP5_GAP_SCANNER_V1=0 → main 이 아무것도 쓰지 않고 disabled rc=0.
+      7) --dry-run 은 파일을 쓰지 않는다.
+      8) impact_valid_gate 용 _import_candidates · IDENT_RE 그대로 있다.
+    """
+    import contextlib
+    import io
+    import tempfile
+
+    checks: List[str] = []
+    legacy_keys = {"ok", "schema", "version", "total", "verified", "gap", "per_shelf",
+                   "stale_sha_blocks", "same_name_blocks", "ambiguous_map_refs", "toplevel_cycle_v1",
+                   "cycle_nodes", "disk_total", "drift"}
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    with tempfile.TemporaryDirectory(prefix="map5_selftest_") as td:
+        base = Path(td)
+        root = base / "root"
+        for d in (root / "scripts" / "tests", root / "state" / "work_core_runs"):
+            d.mkdir(parents=True, exist_ok=True)
+        (root / "scripts" / "alpha.py").write_text("import os\nALPHA_V1 = '1'\n", encoding="utf-8")
+        (root / "scripts" / "beta.py").write_text("X = 1\nBETA_V1 = '1'\n", encoding="utf-8")
+        (root / "scripts" / "gamma.py").write_text("G = 1\n", encoding="utf-8")
+        (root / "scripts" / "delta.py").write_text("D = 1\n", encoding="utf-8")
+        (root / "scripts" / "caller.py").write_text(
+            "SCR = __import__('pathlib').Path('.')\nCMD = ['python3', str(SCR / 'alpha.py'), '--quiet']\n", encoding="utf-8")
+        (root / "scripts" / "tests" / "test_beta.py").write_text(
+            "import beta\n\ndef test_beta():\n    assert beta.X == 1\n", encoding="utf-8")
+        (root / "scripts" / "tests" / "test_bare.py").write_text(
+            '"""문서: gamma.py 를 말하는 docstring 은 이름 호출자 가 아니다."""\nX = 1\n', encoding="utf-8")
+
+        entries = {
+            "scripts/alpha.py": {"name": "alpha.py", "map_shelf": "02_code", "role": "satellite", "lines": 5, "status": "live"},
+            "scripts/beta.py": {"name": "beta.py", "map_shelf": "03_counterexample", "role": "satellite", "lines": 5, "status": "live"},
+            "scripts/gamma.py": {"name": "gamma.py", "map_shelf": "02_code", "role": "satellite", "lines": 5, "status": "live"},
+            "scripts/delta.py": {"name": "delta.py", "map_shelf": "03_counterexample", "role": "satellite", "lines": 5, "status": "live"},
+        }
+        (root / "state" / "library_catalog_v1.json").write_text(
+            json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
+        sha_alpha = _sha(root / "scripts" / "alpha.py")
+        sha_beta = _sha(root / "scripts" / "beta.py")
+        sha_gamma = _sha(root / "scripts" / "gamma.py")
+        sha_test = _sha(root / "scripts" / "tests" / "test_beta.py")
+        run_a = {"ticket": "ST-A", "rc": 0, "verify": {"ok": True, "target_hashes": {
+            str(root / "scripts" / "alpha.py"): sha_alpha,
+            str(root / "scripts" / "beta.py"): sha_beta,
+            str(root / "scripts" / "gamma.py"): sha_gamma,
+        }}}
+        run_b = {"ticket": "ST-B", "rc": 0, "verify": {"ok": True, "target_hashes": {
+            str(root / "scripts" / "tests" / "test_beta.py"): sha_test,
+        }}}
+        (root / "state" / "work_core_runs" / "run_20261230_000001.json").write_text(json.dumps(run_a), encoding="utf-8")
+        (root / "state" / "work_core_runs" / "run_20261230_000002.json").write_text(json.dumps(run_b), encoding="utf-8")
+
+        research_dir = base / "no_research"
+        old_match = os.environ.get(GAP_MATCH_FLAG)
+        old_merge = os.environ.get(GAP_MERGE_FLAG)
+        old_scan = os.environ.get(ENV_FLAG)
+        old_out = os.environ.get("MAP5_SELFTEST_NO_TOUCH")
+        try:
+            # 1) v1 ON
+            os.environ[GAP_MATCH_FLAG] = "1"
+            os.environ.pop(GAP_MERGE_FLAG, None)
+            cache_p = root / "state" / AST_CACHE_NAME
+            ctx1 = run_scan(root, research_dir, now=1767000000.0, top_n=10, ast_cache_path=cache_p)
+            s1 = ctx1["summary"]
+            r1 = {r["rel"]: r for r in ctx1["rows"]}
+            assert r1["scripts/alpha.py"]["verified"] is True, "v1 이름 호출자 alpha 미검증"
+            assert r1["scripts/beta.py"]["verified"] is False, "v1 교차 후보 beta 가 검증 집계됨"
+            assert "scripts/beta.py" in (ctx1["runs"].get("cross_run_candidates") or {}), "v1 교차 후보 beta 기록 누락"
+            assert r1["scripts/gamma.py"]["verified"] is False, "통제군 gamma 오탐"
+            assert r1["scripts/delta.py"]["verified"] is False, "통제군 delta 오탐"
+            assert s1["verified"] == 1 and s1["gap"] == 3, f"v1 카운트 {s1['verified']}/{s1['gap']}"
+            checks.append("v1_match")
+            # 1b) 03_map 병합 롤백(MAP5_GAP_MERGE_V1=0): 같은 픽스처가 병합 전 매칭으로 돌아간다
+            os.environ[GAP_MERGE_FLAG] = "0"
+            try:
+                ctx_m0 = run_scan(root, research_dir, now=1767000000.0, top_n=10)
+                s_m0 = ctx_m0["summary"]
+                r_m0 = {r["rel"]: r for r in ctx_m0["rows"]}
+                assert r_m0["scripts/beta.py"]["verified"] is True, "03_map 롤백인데 beta 미검증"
+                assert s_m0["verified"] == 2 and s_m0["gap"] == 2, f"03_map 롤백 카운트 {s_m0['verified']}/{s_m0['gap']}"
+                assert "scripts/beta.py" not in (ctx_m0["runs"].get("cross_run_candidates") or {}), "03_map 롤백인데 교차 후보 기록"
+            finally:
+                os.environ.pop(GAP_MERGE_FLAG, None)
+            checks.append("merge_v0_rollback")
+            # 4) 스키마 보존 + 5) verify_needed 10건 묶음 + AST 캐시
+            assert legacy_keys <= set(s1.keys()), "summary 기존 키 누락"
+            assert s1.get("gap_match_v1") is True
+            batch = s1.get("verify_needed_batch") or []
+            assert 0 < len(batch) <= 10 and all(b.get("action") for b in batch), "verify_needed 묶음 누락"
+            assert "## 5. 다음 검증" in ctx1["md"], "md §5 누락"
+            assert cache_p.is_file(), "AST 캐시 미기록"
+            ctx1b = run_scan(root, research_dir, now=1767000000.0, top_n=10, ast_cache_path=cache_p)
+            assert ctx1b["summary"]["verified"] == 1 and {r["rel"]: r["verified"] for r in ctx1b["rows"]} == \
+                {r["rel"]: r["verified"] for r in ctx1["rows"]}, "캐시 재사용 결과 불일치"
+            checks.append("schema+batch+cache")
+            # 2) v0 롤백
+            os.environ[GAP_MATCH_FLAG] = "0"
+            ctx0 = run_scan(root, research_dir, now=1767000000.0, top_n=10)
+            s0 = ctx0["summary"]
+            r0 = {r["rel"]: r for r in ctx0["rows"]}
+            assert r0["scripts/alpha.py"]["verified"] is False, "v0 롤백인데 alpha 검증"
+            assert r0["scripts/beta.py"]["verified"] is False, "v0 롤백인데 beta 검증"
+            assert s0["verified"] == 0 and s0["gap"] == 4, f"v0 카운트 {s0['verified']}/{s0['gap']}"
+            assert "gap_match_v1" not in s0 and "## 5. 다음 검증" not in ctx0["md"], "v0 출력 불일치"
+            assert legacy_keys <= set(s0.keys()), "v0 summary 키 누락"
+            checks.append("v0_rollback")
+            # 6) 스캐너 자체 롤백 + 7) dry-run 무쓰기
+            os.environ[GAP_MATCH_FLAG] = "1"
+            os.environ[ENV_FLAG] = "0"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["--root", str(root), "--dry-run"])
+            assert rc == 0 and json.loads(buf.getvalue().strip().splitlines()[-1]).get("disabled") is True
+            os.environ[ENV_FLAG] = "1"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["--root", str(root), "--dry-run"])
+            assert rc == 0 and not (root / "state" / OUT_BASENAME).exists(), "--dry-run 이 파일을 썼다"
+            out_line = json.loads(buf.getvalue().strip().splitlines()[-1])
+            assert out_line.get("dry_run") is True and out_line.get("verified") == 1
+            checks.append("scanner_rollback+dryrun")
+            # 8) 공유 유틸(impact_valid_gate 의존) 존재
+            assert "foo" in _import_candidates(ast.parse("import foo").body[0])
+            assert "beta" in set(IDENT_RE.findall("import beta as b"))
+            checks.append("shared_utils")
+        finally:
+            for k, v in ((GAP_MATCH_FLAG, old_match), (ENV_FLAG, old_scan), (GAP_MERGE_FLAG, old_merge), ("MAP5_SELFTEST_NO_TOUCH", old_out)):
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    print(json.dumps({"ok": True, "selftest": "PASS", "checks": len(checks), "passed": checks,
+                      "env": [ENV_FLAG, GAP_MATCH_FLAG, GAP_MERGE_FLAG, TOPLEVEL_CYCLE_FLAG]}, ensure_ascii=False))
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="5지도 진짜 빈칸(5기준·분류≠검증) 0원 자동 탐지기")
     ap.add_argument("--root", type=Path, default=Path(DEFAULT_ROOT))
@@ -897,7 +1404,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--now", type=float, default=None)
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
+
+    if args.selftest:
+        try:
+            return _selftest()
+        except AssertionError as e:
+            print(json.dumps({"ok": False, "selftest": "FAIL", "error": str(e)}, ensure_ascii=False))
+            return 1
 
     if not _env_enabled():
         print(json.dumps({"ok": True, "disabled": True, "env": f"{ENV_FLAG}=0", "rc": 0}, ensure_ascii=False))
@@ -921,7 +1436,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     try:
-        ctx = run_scan(root, research_dir, stale_days=args.stale_days, now=args.now, top_n=args.top)
+        cache_path = None
+        if _gap_match_enabled() and not args.dry_run:
+            cache_path = root / "state" / AST_CACHE_NAME
+        ctx = run_scan(root, research_dir, stale_days=args.stale_days, now=args.now, top_n=args.top,
+                       ast_cache_path=cache_path)
     except Exception as e:
         print(json.dumps({"ok": False, "error": f"scan failed: {e}"}, ensure_ascii=False))
         return 2

@@ -164,6 +164,38 @@ with sync_playwright() as p:
       return {ok: r.bottom<=innerHeight+1 && btns.every(b=>b.bottom<=innerHeight+1 && b.height>=44),
               bottom:r.bottom, ih:innerHeight, minBtnH:Math.min(...btns.map(b=>b.height))}; }""")
     rec("아래 탭 잘림 없음", bool(tabclip.get("ok")), str(tabclip))
+
+    # 261231-02 검수 패턴: 하단탭 불투명/겹침 + 디자인스튜디오 테마 적용·새로고침 유지
+    tabopaque = page.evaluate("""() => { const bar=document.getElementById("tabbar"); if(!bar) return {ok:false,why:"no tabbar"};
+      const cs=getComputedStyle(bar), r=bar.getBoundingClientRect();
+      const m=String(cs.backgroundColor).match(/rgba?[(]([^)]+)[)]/); const parts=m?m[1].split(",").map(x=>parseFloat(x)):[];
+      const alpha=parts.length>3?parts[3]:1;
+      const hit=document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+      const view=document.getElementById("view"); const pad=view?parseFloat(getComputedStyle(view).paddingBottom):0;
+      return {ok: alpha>=0.99 && parseFloat(cs.opacity)>=0.99 && !!(hit&&bar.contains(hit)) && pad>=r.height,
+              bg:cs.backgroundColor, alpha, opacity:cs.opacity, hitInTab:!!(hit&&bar.contains(hit)), pad, tabH:r.height}; }""")
+    rec("하단탭 불투명·겹침 없음", bool(tabopaque.get("ok")), str(tabopaque))
+    theme_apply = {}
+    try:
+        page.evaluate("() => window.MWThemePicker && MWThemePicker.open()")
+        page.wait_for_timeout(700)
+        page.locator("button[data-mw-key=p-sunset]").first.click()
+        page.wait_for_timeout(500)
+        page.locator("#mwTpApply").click()
+        page.wait_for_timeout(500)
+        theme_apply = page.evaluate("""() => ({tp:document.documentElement.getAttribute("data-tp-theme"),
+          accent:document.documentElement.getAttribute("data-tp-accent"),
+          accentVar:getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
+          saved:!!localStorage.getItem("mw_theme_v3_app:/music")})""")
+        page.reload(wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(2500)
+        theme_apply["afterReload"] = page.evaluate("document.documentElement.getAttribute('data-tp-theme')")
+    except Exception as e:
+        theme_apply = {"error": str(e)[:160]}
+    rec("디자인스튜디오 자몽노을 적용·유지",
+        theme_apply.get("tp") == "cozy-host-cream" and theme_apply.get("accent") == "coral"
+        and theme_apply.get("accentVar", "").upper() == "#FF385C" and theme_apply.get("afterReload") == "cozy-host-cream",
+        str(theme_apply))
     page.wait_for_timeout(4000)
     pop = page.evaluate("() => { const p=document.getElementById('mwWaitPop'); return p? getComputedStyle(p).display : 'none'; }")
     rec("곡 준비 팝업 자동 사라짐", pop == "none", f"display={pop}")

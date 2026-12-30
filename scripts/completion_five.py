@@ -135,6 +135,14 @@ def needs_access_check(meta):
         return False
     title = str(meta.get("title") or "")
     files = str(meta.get("files") or "").lower()
+    # 261230-20: 조사·점검 티켓이고 files/target_file 에 접속·열쇠 파일 신호가 없으면
+    #   접속 확인을 요구하지 않는다(261224-5YR-BLIND11 '열쇠·비밀 전수 점검' files=queue.db 오탐).
+    #   롤백: ACCESS_CHECK_INSPECTION_SKIP_V1=0
+    if os.environ.get("ACCESS_CHECK_INSPECTION_SKIP_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        _tf20 = str(meta.get("target_file") or "").lower()
+        if (is_inspection(meta) or any(w in title for w in _INSPECTION_WORDS)) \
+                and not any(w in (files + "," + _tf20) for w in _ACCESS_FILES):
+            return False
     hay = " ".join(str(meta.get(k) or "") for k in ("title", "files", "source"))
     low = hay.lower()
     if any(w in low for w in _ACCESS_STRONG):

@@ -85,6 +85,14 @@ __all__ = [
 
 
 # ───────────────────────── 기본 도우미 ─────────────────────────
+def _d10_rules_on(domain) -> bool:
+    """도메인별 0토큰 규칙 스위치. D10_RULES_<DOMAIN>=1 단독 ON, 미설정 시 기존 D10_RULES=1 호환."""
+    val = os.environ.get("D10_RULES_" + str(domain).upper())
+    if val is not None:
+        return val.strip() == "1"
+    return os.environ.get("D10_RULES") == "1"
+
+
 def llm_enabled() -> bool:
     """SHARED_EXPLAIN_LLM_V1 기본 1(ON). 0/false/off/no 면 LLM 0회(즉시 무토큰 폴백)."""
     return os.environ.get(LLM_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
@@ -309,6 +317,11 @@ def explain(app_id: str, item_id: str, source_text: str, fallback_summary: str =
         _record_event(conn, app, itm, digest, "zero_token_fallback", 0, 0, "empty_source")
         _close(conn)
         return _fallback(base, fb, "empty_source", llm_called=False)
+
+    if _d10_rules_on("CACHE") and fb.strip() and fb.strip() in src and not hint:
+        _record_event(conn, app, itm, digest, "zero_token_fallback", 0, 0, "source_excerpt")
+        _close(conn)
+        return _fallback(base, fb, "source_excerpt", llm_called=False)
 
     # 3) 무료 LLM 딱 1회 호출
     prompt = build_prompt(src, sty, hint)

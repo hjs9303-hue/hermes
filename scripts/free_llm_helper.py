@@ -31,6 +31,33 @@ import contextlib
 import fcntl
 import hashlib
 import json
+
+def _flh_flag_on(name: str, default: bool = True) -> bool:
+    try:
+        from zr_modules.flag_registry_v1 import flag_on as _fr_flag_on
+        return _fr_flag_on(name, default)
+    except Exception:
+        v = os.environ.get(name)
+        return default if v is None else str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+# 261230 L5-B: 신원 계보(identity_lineage_v1) 1줄 실배선 — 기본 0(OFF)·STRICT=0. 롤백: IDENTITY_LINEAGE_V1=0
+def _flh_lineage_on() -> bool:
+    try:
+        return os.environ.get("IDENTITY_LINEAGE_V1", "0").strip().lower() not in ("0", "false", "no", "off", "")
+    except Exception:
+        return False
+
+
+def _flh_identity(caller: str, ticket_id=None, job_id=None):
+    """resolve_identity 얇은 연결 — OFF/예외 시 None(기존 동작 100%)."""
+    try:
+        if not _flh_lineage_on():
+            return None
+        from zr_modules.identity_lineage_v1 import resolve_identity as _ri
+        return _ri(caller=caller, tid=ticket_id or None, job_id=job_id or None)
+    except Exception:
+        return None
 import math
 import os
 import pathlib
@@ -228,7 +255,7 @@ def _model_quarantine_sec() -> float:
 #   nvidia 빈 응답 p50 21.8s·p90 37.1s·max 88.1s 를 쓰고도 모델 단위 페널티가 없어 같은 모델을 계속
 #   다시 불렀다(10연속 빈 응답 → 제공자 회로 30~120분 OPEN). 2회 → 600초 모델 격리로 막는다.
 def _empty_model_guard_enabled() -> bool:
-    return os.getenv("FREE_LLM_EMPTY_MODEL_GUARD_V1", "1").strip() != "0"
+    return _flh_flag_on("FREE_LLM_EMPTY_MODEL_GUARD_V1")
 
 
 def _model_guard_key(eid: str, model: str) -> str:
@@ -344,7 +371,7 @@ def json_repair_enabled() -> bool:
 
     1초 롤백: FREE_LLM_JSON_REPAIR_V1=0 → 옛 parse_json_recover·기존 서킷 기준(30분/표본10/>80%)만 그대로.
     """
-    return os.getenv("FREE_LLM_JSON_REPAIR_V1", "1").strip() != "0"
+    return _flh_flag_on("FREE_LLM_JSON_REPAIR_V1")
 
 
 def _circuit_policy() -> dict:
@@ -1256,7 +1283,7 @@ def _without_locked_steps(steps):
         if eid and router_limit_lock_until(eid, mdl) > 0:
             continue
         keep.append(s)
-    if keep and os.getenv("FREE_LLM_SKIP_DISABLED_V1", "1") != "0":
+    if keep and _flh_flag_on("FREE_LLM_SKIP_DISABLED_V1"):
         # 261227: 꺼진(disabled) API 는 호출 전에 바로 건너뛴다(켜질 때까지 매 후보에서 돌지 않게). 롤백=0.
         try:
             table, _order = _endpoint_table()
@@ -1640,6 +1667,44 @@ def _extract_text(ep: dict, data: dict) -> str:
     return ""  # 261227: reasoning_content 단독 반환 차단
 
 
+# ───────── 261230 DIRECT_USAGE_V1: 직통 응답의 provider usage 를 llm-usage 행에 실측으로 남긴다 ─────────
+#   문제: llm_proxy 를 안 거치는 호출(직통 폴백·gemini)은 응답의 usage 를 버리고 _rr_log/_usage_log 가
+#         in=0·out=글자수/4 추정으로 기록했다(24h study_stage2 in=0 추정 274~275행 = 52%).
+#   수정: 응답 JSON 의 usage(llm_proxy._record_usage_line 과 같은 키 우선순위)를 정규화해 돌려주고
+#         기록부가 그 값을 그대로 적는다(가짜 수치 0). usage 가 없으면 예전처럼 추정 + est 표식.
+#   롤백(1초): FREE_LLM_USAGE_REAL_TOKENS_V1=0 → usage 를 넘겨도 예전처럼 in=0·글자수/4 추정.
+def _usage_from_response(data):
+    """응답 JSON 의 provider usage 정규화. 반환 {"in": int, "out": int, "cached": int(있을 때만)} 또는 None."""
+    try:
+        if not isinstance(data, dict):
+            return None
+        u = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        md = data.get("usageMetadata")
+        if isinstance(md, dict):
+            u = {**u, **md}
+        if isinstance(u.get("usageMetadata"), dict):
+            u = {**u, **u["usageMetadata"]}
+        def _i(*keys):
+            for k in keys:
+                v = u.get(k)
+                if type(v) is int and v >= 0:
+                    return v
+                if isinstance(v, str) and v.isdigit():
+                    return int(v)
+            return None
+        tin = _i("prompt_tokens", "promptTokenCount", "input_tokens")
+        tout = _i("completion_tokens", "candidatesTokenCount", "output_tokens")
+        if tin is None and tout is None:
+            return None
+        out = {"in": int(tin or 0), "out": int(tout or 0)}
+        det = u.get("prompt_tokens_details")
+        if isinstance(det, dict) and type(det.get("cached_tokens")) is int:
+            out["cached"] = det["cached_tokens"]
+        return out
+    except Exception:
+        return None
+
+
 def inject_agent_header(headers: dict | None = None, agent: str | None = None) -> dict:
     """모든 호출에 소문자 x-hermes-agent 헤더를 자동 주입한다. 롤백: N100_AGENT_HDR_V2=0."""
     out = dict(headers or {})
@@ -1816,7 +1881,7 @@ def _proxy_route_hold_result(eid: str, model: str, event: dict, ms: int):
 
 
 def _proxy_route_raw(eid: str, model: str, payload: dict, timeout: int = DEFAULT_TIMEOUT,
-                     agent: str | None = None, decision_out: dict | None = None):
+                     agent: str | None = None, decision_out: dict | None = None, ticket_id=None):
     """:18081 /v1/chat/completions 경유 1회. 성공 시 응답 원문(str), 실패 시 None(직통 폴백).
     261228 FREE_LLM_ROUTE_HOLD_V1: decision_out 이 주어지면 실패 갈래(kind/submitted/status)를 적어 둔다."""
     def _note(kind, submitted, status=None):
@@ -1835,6 +1900,10 @@ def _proxy_route_raw(eid: str, model: str, payload: dict, timeout: int = DEFAULT
         return None
     headers = inject_agent_header(
         {"Content-Type": "application/json", "User-Agent": "Hermes-Free/1.0"}, agent=agent)
+    if os.getenv("ENV") != "0" and _flh_flag_on("ASTRA_PROXY_TICKET_V1"):
+        tid = _b3_llm_fields(ticket_id).get("ticket", "")
+        if tid and tid.isascii() and tid.isprintable() and tid.upper() not in ("-", "UNKNOWN"):
+            headers["x-hermes-ticket-id"] = tid
     try:
         req = urllib.request.Request(
             PROXY_ROUTE_URL.rstrip("/") + "/v1/chat/completions",
@@ -2233,10 +2302,48 @@ def _rg_http_reason(code):
     return "HTTP_%d" % c
 
 
+def _l6_admit():
+    """Per-entry opt-in for observation only. No cached state or worker mutation."""
+    if os.getenv("HERMES_L6", "0") != "1":
+        return False
+    import stat
+    try:
+        fd = os.open(os.path.expanduser("~/.hermes/state/HERMES_L6.flag"),
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            return (stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+                    and not st.st_mode & 0o022 and os.read(fd, 3) in (b"1", b"1\n"))
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError):
+        return False
+
+
+def _l6_keys(packets, eid):
+    if type(packets) is not dict or not _l6_admit():
+        return {}
+    import re
+    p = packets.get(eid)
+    if type(p) is not dict:
+        return {}
+    snap = p.copy()
+    keys = ("task_id", "run_id", "call_id", "payload_sha")
+    if "ticket_id" in snap:
+        keys += ("ticket_id",)
+    if not all(type(snap.get(k)) is str and snap[k].strip() and snap[k].isprintable()
+               and len(snap[k]) <= 256 and snap[k].strip().upper() not in ("UNKNOWN", "-") for k in keys):
+        return {}
+    if not re.fullmatch("[0-9a-f]{64}", snap["payload_sha"]):
+        return {}
+    return {k: snap[k] for k in keys}
+
+
 def _call_endpoint(eid: str, messages: list, model: str | None = None, max_tokens: int = 400,
                    timeout: int = DEFAULT_TIMEOUT, public_data: bool = False,
                    force: bool = False, temperature=None, agent: str | None = None,
-                   reasoning_budget: int | None = None) -> dict:
+                   reasoning_budget: int | None = None, ticket_id=None, *,
+                   task_id=None, run_id=None, call_id=None, payload_sha=None) -> dict:
     """단일 무료 엔드포인트 호출. 예외를 던지지 않고 결과 dict를 돌려준다."""
     eid = _norm_eid(eid)
     table, _order = _endpoint_table()
@@ -2314,7 +2421,7 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
     # 261228 PROXY_ROUTE_V1: :18081 llm_proxy 경유 (롤백 LLM_PROXY_ROUTE_V1=0, 실패 시 카운터+1 후 직통 폴백)
     if proxy_route_enabled() and ep.get("kind") != "gemini" and not ep.get("keyless"):
         _route_dec_out = {}
-        raw = _proxy_route_raw(eid, model, payload, timeout=timeout, agent=agent, decision_out=_route_dec_out)
+        raw = _proxy_route_raw(eid, model, payload, timeout=timeout, agent=agent, decision_out=_route_dec_out, ticket_id=ticket_id)
         _via_proxy_logged = bool(raw is not None and _route_dec_out.get("kind") == "ok" and not _route_dec_out.get("cache_hit"))
         # 261228 CODEPACK-TOP2 FREE_LLM_ROUTE_HOLD_V1: 프록시 "제출 후" 실패는 직통 재전송(이중 전송) 금지.
         # 0(off)이면 _route_dec_out 을 무시해 위 호출과 동작이 100% 같다.
@@ -2486,14 +2593,25 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
         _bump(False)
         return {"ok": False, "text": "", "status": 200, "ms": ms,
                 "error": f"invalid_json: {type(exc).__name__}: {str(exc)[:80]}"}
+    _pu = _usage_from_response(data)   # 261230: 직통 응답도 실측 usage 를 기록부로 넘긴다
     text = _extract_text(ep, data)
+    if task_id is not None and not _via_proxy_logged and ep.get("kind") == "gemini":
+        try:
+            binding = dict(task_id=task_id, run_id=run_id, call_id=call_id, payload_sha=payload_sha)
+            if ticket_id is not None:
+                binding["ticket_id"] = ticket_id
+            if _l6_keys({eid: binding}, eid):
+                _usage_log(eid, model, "", ms, agent or "gemini", error="" if text else "empty_content",
+                           ticket_id=ticket_id, usage=_pu, l6_binding=binding)
+        except Exception:
+            pass  # Observation failure never retries the completed effect.
     if not text:
         # 200이지만 본문이 비면 이 경로는 지금 쓸 수 없는 것으로 본다.
         # 261228 NVIDIA 빈응답 마커: reasoning_content 만 쓰고 finish_reason=length 로 잘린 경우를
         #   empty_content 와 구분해 남긴다(폴백·집계 정직화). 롤백(1초): FREE_LLM_EMPTY_MARKER_V1=0.
         _err = "empty_content"
         _extra = {}
-        if os.getenv("FREE_LLM_EMPTY_MARKER_V1", "1").strip() != "0":
+        if _flh_flag_on("FREE_LLM_EMPTY_MARKER_V1"):
             try:
                 _ch0 = (data.get("choices") or [{}])[0] or {}
                 _msg0 = _ch0.get("message") or {}
@@ -2516,7 +2634,8 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
             _model_guard_record(eid, model, False, "empty", _err)   # 261228 SLOT3: 빈 응답 모델 페널티(2회 → 600s 격리)
         circuit_record(eid, False, 200)
         _bump(False)
-        return {"ok": False, "text": "", "status": 200, "ms": ms, "error": _err, **_extra}
+        return {"ok": False, "text": "", "status": 200, "ms": ms, "error": _err,
+                "provider_usage": _pu, **_extra}
     if _rg_state is not None:
         try:
             _retry_guard_finish(_rg_state, "OK", "COMMITTED", now=time.time())
@@ -2531,7 +2650,8 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
     except Exception:
         pass
     _bump(True)
-    return {"ok": True, "text": text, "status": 200, "ms": ms, "error": "", "via_proxy_logged": _via_proxy_logged}
+    return {"ok": True, "text": text, "status": 200, "ms": ms, "error": "",
+            "via_proxy_logged": _via_proxy_logged, "provider_usage": _pu}
 
 
 def _bump(ok: bool):
@@ -2548,7 +2668,10 @@ def helper_stats() -> dict:
 
 # ───────────────────────── 체인 호출 ─────────────────────────
 def _chain_call(steps: list, messages: list, max_tokens: int, public_data: bool,
-                timeout: int = DEFAULT_TIMEOUT, ticket_id=None) -> tuple[str, dict]:
+                timeout: int = DEFAULT_TIMEOUT, ticket_id=None, caller=None) -> tuple[str, dict]:
+    _source = None
+    if _flh_flag_on("V02_USAGE_CONTEXT"):
+        _source = caller or inject_agent_header().get("x-hermes-agent")
     steps = _without_locked_steps(steps)   # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
     last = {}
     for step in steps:
@@ -2558,13 +2681,13 @@ def _chain_call(steps: list, messages: list, max_tokens: int, public_data: bool,
             # 261227: NVIDIA 추론 모델은 reasoning 토큰을 따로 먹어 500토큰·10초로는 빈 응답/타임아웃이 난다
             _mt, _to = max(int(max_tokens or 0), 1200), max(int(timeout or 0), 35)
         res = _call_endpoint(eid, messages, model=model, max_tokens=_mt,
-                             timeout=_to, public_data=public_data,
+                             timeout=_to, public_data=public_data, ticket_id=ticket_id, agent=_source,
                              reasoning_budget=(_summary_reasoning_budget() if _norm_eid(eid) == "nvidia" else None))
         _ok = bool(res.get("ok") and res.get("text"))
         _usage_log(_norm_eid(eid), model, res.get("text") if _ok else "", res.get("ms"),
-                   "free_llm_chain", "" if _ok else str(res.get("error") or "fail"),
+                   _source or "free_llm_chain", "" if _ok else str(res.get("error") or "fail"),
                    skipped=bool(res.get("skipped")), ticket_id=ticket_id,
-                   via_proxy=bool(res.get("via_proxy_logged")))
+                   via_proxy=bool(res.get("via_proxy_logged")), usage=res.get("provider_usage"))
         last = {"endpoint": eid, "model": model, "status": res.get("status"),
                 "ms": res.get("ms"), "error": res.get("error")}
         if _ok:
@@ -2763,7 +2886,7 @@ def _b3_llm_fields(ticket_id=None):
     """261227 LASTSHOT-2: HERMES_TICKET_ID·HERMES_LEASE_EPOCH 가 있을 때만 llm-usage 행에 ticket·lease_gen 을 싣는다. 롤백 BOUNDARY_TRACE3_V1=0.
     261228 SLOT3 정합: 인자 ticket_id · LLM_TICKET_ID/TICKET_ID env 도 _ticket_id_field 와 같은 출처로 본다(행에 ticket 누락 방지)."""
     try:
-        if os.getenv("BOUNDARY_TRACE3_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        if not _flh_flag_on("BOUNDARY_TRACE3_V1"):   # 261230 L5-B: flag_registry 경유
             return {}
         out = {}
         tid = str(ticket_id or os.getenv("HERMES_TICKET_ID", "") or os.getenv("LLM_TICKET_ID", "")
@@ -2779,7 +2902,7 @@ def _b3_llm_fields(ticket_id=None):
 
 
 def _ticket_id_enabled() -> bool:
-    return os.getenv("LLM_USAGE_TICKET_ID_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    return _flh_flag_on("LLM_USAGE_TICKET_ID_V1")
 
 
 def _ticket_id_field(ticket_id=None) -> dict:
@@ -2798,17 +2921,28 @@ def _ticket_id_field(ticket_id=None) -> dict:
 
 
 def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
-            skipped: bool = False, ticket_id=None, via_proxy: bool = False) -> None:
+            skipped: bool = False, ticket_id=None, via_proxy: bool = False, usage=None) -> None:
     """일꾼별·모델별 성공/실패 로그(프록시 llm-usage.jsonl 과 같은 형식 + free_rr 표시 + ms).
     261228: skipped=True(시도 전 차단: 회로 열림·error_hash_stop 등)는 실제 호출 실패와 분리해 남긴다.
-    261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다."""
-    if via_proxy and os.getenv("FREE_LLM_USAGE_PROXY_DEDUP_V1", "1").strip() != "0":
+    261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다.
+    261230 DIRECT_USAGE_V1: usage 가 오면 provider 실측 in/out 을 그대로 적는다(est 표식 없음). 롤백 FREE_LLM_USAGE_REAL_TOKENS_V1=0."""
+    if via_proxy and _flh_flag_on("FREE_LLM_USAGE_PROXY_DEDUP_V1"):
         return
     try:
+        _real_ok = (_flh_flag_on("FREE_LLM_USAGE_REAL_TOKENS_V1"))
+        _pu = usage if (_real_ok and isinstance(usage, dict)) else None
+        _pu_in = int(_pu.get("in") or 0) if _pu else 0
+        _pu_out = int(_pu.get("out") or 0) if _pu else 0
+        _has_real = bool(_pu) and (_pu_in > 0 or _pu_out > 0)
         rec = {"ts": _rr_iso(), "model": model, "provider": eid,
-               "in": 0, "out": max(0, len(text or "") // 4), "agent": agent,
+               "in": _pu_in if _has_real else 0,
+               "out": _pu_out if _has_real else max(0, len(text or "") // 4), "agent": agent,
                "cached": 0, "free_rr": True, "ok": not bool(error), "ms": int(ms or 0)}
-        if os.getenv("FREE_LLM_USAGE_EST_MARK_V1", "1").strip() != "0":
+        if _has_real:
+            if type(_pu.get("cached")) is int and _pu.get("cached") > 0:
+                rec["cached"] = _pu["cached"]
+            rec["usage_src"] = "provider"   # 261230: provider 응답 usage 실측(추정 아님)
+        elif _flh_flag_on("FREE_LLM_USAGE_EST_MARK_V1"):
             rec["est"] = True   # in=0·문자수/4 추정 행 — 실측 provider usage 와 분리용 표식
         if error:
             rec["ok"] = False
@@ -2817,6 +2951,12 @@ def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
             rec["skipped"] = True
         rec.update(_b3_llm_fields(ticket_id))   # 261227 LASTSHOT-2
         rec.update(_ticket_id_field(ticket_id))   # 261228 LLM_USAGE_TICKET_ID_V1
+        if _flh_flag_on("V02_USAGE_CONTEXT"):
+            from v02_usage_context import stamp
+            stamp(rec, agent)
+        if os.getenv("D10_ID") == "1":
+            from v02_usage_context import d10_identity
+            d10_identity(rec, agent)
         RR_USAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with RR_USAGE_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -2825,19 +2965,31 @@ def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
 
 
 def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
-               skipped: bool = False, ticket_id=None, via_proxy: bool = False) -> None:
+               skipped: bool = False, ticket_id=None, via_proxy: bool = False, usage=None,
+               *, l6_binding=None) -> None:
     """역할·요약 체인 호출도 llm-usage.jsonl 에 남긴다(261227 · 오늘 성공률·속도 실측용). 롤백: FREE_LLM_USAGE_LOG_V1=0.
     261228: skipped=True(시도 전 차단)는 실제 호출 실패와 분리해 남긴다.
-    261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다."""
-    if os.getenv("FREE_LLM_USAGE_LOG_V1", "1") == "0":
+    261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다.
+    261230 DIRECT_USAGE_V1: usage 가 오면 provider 실측 in/out 을 그대로 적는다(est 표식 없음). 롤백 FREE_LLM_USAGE_REAL_TOKENS_V1=0."""
+    if not _flh_flag_on("FREE_LLM_USAGE_LOG_V1") or (l6_binding is not None and not _l6_admit()):   # 261230 L5-B: flag_registry 경유
         return
-    if via_proxy and os.getenv("FREE_LLM_USAGE_PROXY_DEDUP_V1", "1").strip() != "0":
+    if via_proxy and _flh_flag_on("FREE_LLM_USAGE_PROXY_DEDUP_V1"):
         return
     try:
+        _real_ok = (_flh_flag_on("FREE_LLM_USAGE_REAL_TOKENS_V1"))
+        _pu = usage if (_real_ok and isinstance(usage, dict)) else None
+        _pu_in = int(_pu.get("in") or 0) if _pu else 0
+        _pu_out = int(_pu.get("out") or 0) if _pu else 0
+        _has_real = bool(_pu) and (_pu_in > 0 or _pu_out > 0)
         rec = {"ts": _rr_iso(), "model": model, "provider": eid,
-               "in": 0, "out": max(0, len(text or "") // 4), "agent": agent,
+               "in": _pu_in if _has_real else 0,
+               "out": _pu_out if _has_real else max(0, len(text or "") // 4), "agent": agent,
                "cached": 0, "free_role": True, "ok": not bool(error), "ms": int(ms or 0)}
-        if os.getenv("FREE_LLM_USAGE_EST_MARK_V1", "1").strip() != "0":
+        if _has_real:
+            if type(_pu.get("cached")) is int and _pu.get("cached") > 0:
+                rec["cached"] = _pu["cached"]
+            rec["usage_src"] = "provider"   # 261230: provider 응답 usage 실측(추정 아님)
+        elif _flh_flag_on("FREE_LLM_USAGE_EST_MARK_V1"):
             rec["est"] = True   # in=0·문자수/4 추정 행 — 실측 provider usage 와 분리용 표식
         if error:
             rec["ok"] = False
@@ -2846,6 +2998,18 @@ def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
             rec["skipped"] = True
         rec.update(_b3_llm_fields(ticket_id))   # 261227 LASTSHOT-2
         rec.update(_ticket_id_field(ticket_id))   # 261228 LLM_USAGE_TICKET_ID_V1
+        if _flh_flag_on("V02_USAGE_CONTEXT"):
+            from v02_usage_context import stamp
+            stamp(rec, agent)
+        if os.getenv("D10_ID") == "1":
+            from v02_usage_context import d10_identity
+            d10_identity(rec, agent)
+        if l6_binding is not None:
+            rec.update(l6_binding)
+            if "ticket_id" not in l6_binding:
+                rec.pop("ticket_id", None)
+            if not _has_real:
+                rec.update({"in": None, "out": None, "usage_src": "UNKNOWN", "est": True})
         RR_USAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with RR_USAGE_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -2854,6 +3018,46 @@ def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
 
 
 def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
+                     agent: str = "backlog_worker_rr", start_provider=None,
+                     max_tries=None, ticket_id=None) -> str:
+    """261230 D10_PIPE: study_stage2·shared_explain_cache 호출을 단일 LLM 파이프라인으로 수렴.
+    D10_PIPE != "1" 이면 기존 _d10_rr 경로와 100% 동일하다."""
+    def direct(ref):
+        return _d10_rr(prompt, max_tokens, timeout, agent, start_provider, max_tries, ref)
+    if (os.getenv("D10_PIPE") != "1" or agent not in ("study_stage2", "shared_explain_cache")
+            or os.getenv("FREE_ROUND_ROBIN_V1", "1") == "0" or not str(prompt or "").strip()):
+        return direct(ticket_id)
+    from v02_usage_context import job_id, ticket
+    from zr_modules.llm_pipeline_v1 import resolve_call_lineage, LLMPipelineError
+    ref = ticket(ticket_id)
+    if not ref and (ticket_id or os.getenv("HERMES_TICKET_ID")):
+        return direct(ticket_id)
+    ref = ref or job_id(agent, str(prompt))
+    job = ref.startswith("job.")
+    info = resolve_call_lineage(caller=agent, tid=None if job else ref, job_id=ref if job else None)
+    if info.get("kind") not in ("ticket", "job"):
+        return direct(ref)
+
+    def transport(_):
+        return {"content": direct(ref)}
+
+    transport.d10_logged = True
+    transport.d10_scope = (start_provider, max_tries, os.getenv("HERMES_LEASE_EPOCH"))
+    try:
+        out = call_unified_pipeline(prompt, caller=agent, ticket_id=ref, max_tokens=max_tokens,
+                                    timeout=timeout, allow_cache=os.getenv("D10_CACHE") == "1",
+                                    transport=transport)
+    except LLMPipelineError as _exc:
+        # 261230: 무음 삼킴 대신 짧은 경고만 남기고 기존 빈 문자열 반환 유지
+        try:
+            print(f"[d10_pipe] LLMPipelineError {type(_exc).__name__}: {str(_exc)[:160]}", file=sys.stderr)
+        except Exception:
+            pass
+        return ""
+    return out.get("content", "") if out.get("ok") else ""
+
+
+def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
                      agent: str = "backlog_worker_rr", start_provider: str | None = None,
                      max_tries: int | None = None, ticket_id=None) -> str:
     """무료 라운드로빈 호출(기본: cloudflare↔nvidia, 예비 gemini — 롤백 0 이면 gemini_2 포함). 성공 시 본문, 전부 실패면 "".
@@ -2900,16 +3104,18 @@ def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
                 _to_k = max(int(timeout or 0), 35)
             try:
                 _res = _call_endpoint(_eid, messages, model=_model, max_tokens=_mt_k,
-                                      timeout=_to_k, public_data=False, agent=agent)
+                                      timeout=_to_k, public_data=False, agent=agent, ticket_id=ticket_id)
             except Exception as exc:  # noqa: BLE001 — 헬퍼는 절대 예외를 밖으로 던지지 않는다
                 _res = {"ok": False, "text": "", "ms": 0, "error": f"{type(exc).__name__}: {str(exc)[:80]}"}
             if _res.get("ok") and _res.get("text"):
                 _rr_log(_eid, _model, _res.get("text"), _res.get("ms"), agent, ticket_id=ticket_id,
-                        via_proxy=bool(_res.get("via_proxy_logged")))
+                        via_proxy=bool(_res.get("via_proxy_logged")),
+                        usage=_res.get("provider_usage"))
                 return str(_res["text"]).strip()
             _rr_log(_eid, _model, "", _res.get("ms"), agent, error=str(_res.get("error") or "fail"),
                     skipped=bool(_res.get("skipped")), ticket_id=ticket_id,
-                    via_proxy=bool(_res.get("via_proxy_logged")))
+                    via_proxy=bool(_res.get("via_proxy_logged")),
+                    usage=_res.get("provider_usage"))
         return ""
 
     out = _run_steps([_steps[(start + k) % n] for k in range(tries)])
@@ -3319,18 +3525,26 @@ def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
                      public_data: bool = False, temperature=None, meta: dict | None = None,
                      ticket_id=None) -> dict:
     """agent_team_recipes.json 의 역할 하나를 실제 무료 경로(primary→fallback)로 호출한다."""
+    _ident = _flh_identity("free_llm_helper.call_role_detail", ticket_id=ticket_id)   # 261230 L5-B: OFF면 None
+    def _lin(_res):
+        if _ident is not None and isinstance(_res, dict):
+            _res["lineage_id"] = _ident.lineage_id
+            _res["identity_kind"] = _ident.kind
+            if _ident.warning:
+                _res["identity_warning"] = _ident.warning[:160]
+        return _res
     if meta is not None and _guard is not None and _guard.enabled():
         try:  # 261227-ABSORB-LLM-PROXY-GUARD: Heavy(대상파일>5·아키텍처 키워드) 입구 차단
             _hv = _guard.classify_heavy(meta, prompt_text=str(prompt or ""))
             if _hv.get("tag") == "heavy":
-                return {"ok": False, "text": "",
+                return _lin({"ok": False, "text": "",
                         "error": "heavy_blocked: " + ",".join(_hv.get("reasons") or [])[:160],
-                        "role": role, "tried": []}
+                        "role": role, "tried": []})
         except Exception:
             pass
     item = _find_recipe(role)
     if not item:
-        return {"ok": False, "text": "", "error": "recipe_not_found", "role": role, "tried": []}
+        return _lin({"ok": False, "text": "", "error": "recipe_not_found", "role": role, "tried": []})
     route = item.get("n100_route") or {}
     steps = []
     if isinstance(route.get("primary"), dict):
@@ -3354,17 +3568,18 @@ def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
             _to = DEFAULT_TIMEOUT
         _mt = max(max_tokens, 1200) if eid == "nvidia" else max_tokens  # 261227: NVIDIA 추론형 reasoning 토큰 여유
         res = _call_endpoint(eid, messages, model=mdl, max_tokens=_mt,
-                             timeout=_to, public_data=public_data, temperature=temperature)
+                             timeout=_to, public_data=public_data, temperature=temperature, ticket_id=ticket_id)
         _usage_log(eid, mdl or "", res.get("text") if res.get("ok") else "", res.get("ms"),
                    "role:%s" % (item.get("id") or role), "" if res.get("ok") else str(res.get("error") or "fail"),
-                   ticket_id=ticket_id, via_proxy=bool(res.get("via_proxy_logged")))
+                   ticket_id=ticket_id, via_proxy=bool(res.get("via_proxy_logged")),
+                   usage=res.get("provider_usage"))
         tried.append({"endpoint": eid, "model": mdl, "ok": bool(res.get("ok")),
                       "status": res.get("status"), "ms": res.get("ms"), "error": res.get("error")})
         if res.get("ok") and res.get("text"):
-            return {"ok": True, "text": res["text"], "endpoint": eid, "model": mdl,
-                    "ms": res.get("ms"), "role": item.get("role"), "tried": tried}
-    return {"ok": False, "text": "", "role": item.get("role"), "tried": tried,
-            "error": tried[-1]["error"] if tried else "no_route"}
+            return _lin({"ok": True, "text": res["text"], "endpoint": eid, "model": mdl,
+                    "ms": res.get("ms"), "role": item.get("role"), "tried": tried})
+    return _lin({"ok": False, "text": "", "role": item.get("role"), "tried": tried,
+            "error": tried[-1]["error"] if tried else "no_route"})
 
 
 def call_role(role: str, prompt: str, max_tokens: int = 600,
@@ -3503,6 +3718,21 @@ def probe_model_health(eid: str, model: str, *, keys: list[str] | None = None, m
         if isinstance(e, TimeoutError) or "timed out" in _reason or "timeout" in _reason:
             return {"status": "timeout", "seconds": secs, "note": type(e).__name__, "http": None}
         return {"status": "error", "seconds": secs, "note": type(e).__name__, "http": None}
+
+
+def call_unified_pipeline(prompt: str, *, caller: str, ticket_id: str = "",
+                          role: str = "executor", max_tokens: int = 600,
+                          timeout: float = 30.0, allow_cache: bool = True,
+                          transport=None) -> dict:
+    """단일 LLM 파이프라인(llm_pipeline_v1) 공식 진입점 (롤백: LLM_SINGLE_PIPELINE_V1=0)."""
+    from zr_modules import llm_pipeline_v1 as _lpv1
+    if _lpv1.pipeline_enforce_enabled():
+        _lpv1.install_bypass_guard()
+    return _lpv1.call_llm_unified(
+        prompt, caller=caller, ticket_id=ticket_id, role=role,
+        max_tokens=max_tokens, timeout=timeout, allow_cache=allow_cache,
+        transport=transport,
+    )
 
 
 if __name__ == "__main__":

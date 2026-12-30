@@ -156,6 +156,20 @@ def _qgh_load_state_json(path):
     return val
 
 
+def _bound_heartbeat(meta, record, now):
+    """Only a heartbeat from this ticket's current assignment can extend it."""
+    ticket = str(_mget(meta, "id") or "").strip()
+    if not ticket or ticket != str(record.get("ticket") or "").strip():
+        return 0.0
+    start = max(_iso_ts(_mget(meta, key)) for key in ("claimed_at", "assigned_at"))
+    seen = _iso_ts(record.get("last_seen") or record.get("updated_at"))
+    return seen if start and start <= seen <= now else 0.0
+
+
+def _bind_heartbeat():
+    return os.getenv("QUEUE_RECLAIM_BOUND_HEARTBEAT_V1", "1") != "0"
+
+
 def own_signal_ts(meta, body=""):
     """담당 본인 신호의 최신 시각만(점유 정본과 같은 기준).
 
@@ -194,7 +208,10 @@ def own_signal_ts(meta, body=""):
             rec_tid = str(d.get("ticket") or "").strip()
             if (str(d.get("status") or "").strip().lower() in ("working", "busy")
                     and not (tid and rec_tid and rec_tid != tid)):
-                ts = max(ts, _iso_ts(d.get("updated_at")), _iso_ts(d.get("last_seen")))
+                if _bind_heartbeat():
+                    ts = max(ts, _bound_heartbeat(meta, d, time.time()))
+                else:
+                    ts = max(ts, _iso_ts(d.get("updated_at")), _iso_ts(d.get("last_seen")))
         except Exception:
             pass
         try:
@@ -203,7 +220,10 @@ def own_signal_ts(meta, body=""):
             rec_tid = str(rec.get("ticket") or "").strip()
             if (str(rec.get("state") or "").strip().lower() == "working"
                     and not (tid and rec_tid and rec_tid != tid)):
-                ts = max(ts, _iso_ts(rec.get("last_seen")), _iso_ts(rec.get("updated_at")))
+                if _bind_heartbeat():
+                    ts = max(ts, _bound_heartbeat(meta, rec, time.time()))
+                else:
+                    ts = max(ts, _iso_ts(rec.get("last_seen")), _iso_ts(rec.get("updated_at")))
         except Exception:
             pass
     return ts
@@ -220,14 +240,20 @@ def _progress_signal_ts(meta, last_act):
         try:
             d = json.loads(Path(home, "worker_status", who + ".json").read_text(encoding="utf-8"))
             if str(d.get("status") or "").strip().lower() in ("working", "busy"):
-                ts = max(ts, _iso_ts(d.get("updated_at")), _iso_ts(d.get("last_seen")))
+                if _bind_heartbeat():
+                    ts = max(ts, _bound_heartbeat(meta, d, time.time()))
+                else:
+                    ts = max(ts, _iso_ts(d.get("updated_at")), _iso_ts(d.get("last_seen")))
         except Exception:
             pass
         try:
             d = _qgh_load_state_json(Path(home, "state", "agent_state.json"))
             rec = (d.get("agents") or {}).get(who) or {}
             if str(rec.get("state") or "").strip().lower() == "working":
-                ts = max(ts, _iso_ts(rec.get("last_seen")), _iso_ts(rec.get("updated_at")))
+                if _bind_heartbeat():
+                    ts = max(ts, _bound_heartbeat(meta, rec, time.time()))
+                else:
+                    ts = max(ts, _iso_ts(rec.get("last_seen")), _iso_ts(rec.get("updated_at")))
         except Exception:
             pass
     return ts
@@ -312,6 +338,8 @@ def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_reco
         last_act = max(float(last_act or 0), claimed)
     matching = bool(tid and str(rec.get("ticket") or "").strip() == tid and
                     claimed and claimed <= seen <= now + 5)
+    if _bind_heartbeat():
+        matching = bool(_bound_heartbeat(m, rec, now))
     # pid_kind must be emitted by the execution wrapper, never the short claim CLI.
     trusted = matching and rec.get("pid_kind") == "execution" and bool(rec.get("pid"))
     if trusted:
@@ -329,7 +357,10 @@ def _reclaim_evidence_v1(meta, last_act, ttl_sec, now, state_verdict, state_reco
                 _wst = str(_wsr.get("status") or "").strip().lower()
                 _wtk = str(_wsr.get("ticket") or "").strip()
                 _wseen = _iso_ts(_wsr.get("last_seen") or _wsr.get("updated_at"))
-                if _wst in ("working", "busy") and (not _wtk or _wtk == tid) and _wseen and (now - _wseen) < max(min_quiet, 600):
+                if _bind_heartbeat():
+                    _wseen = _bound_heartbeat(m, _wsr, now)
+                if (_wst in ("working", "busy") and (not _wtk or _wtk == tid)
+                        and _wseen and now - _wseen < max(min_quiet, 600)):
                     return "alive", _iso_ts(m.get("lease_until")), 0.0, False, matching
         except Exception:
             pass
@@ -1142,6 +1173,11 @@ def _status_based_approval(meta, root, who=None, gate=None):
         # 스냅샷이다. 부하는 위 gate 로 지금 다시 재므로, 옛 스냅샷 때문에 영영
         # 승인·선점이 막히는 자물쇠가 된다(18건). 부하 사유는 무시하고 지금 gate 로 판정한다.
         if key == "gate_reason" and v.startswith("부하 비정상"):
+            continue
+        # 261230 SLOT1_UNLOCKFIX: '담당 불가: ...' gate_reason 은 만들 때의 스냅샷 — 담당 가능 여부는
+        # 아래 3단계(_worker_available)에서 지금 다시 잰다. 롤백: DEP_STALE_OWNER_V1=0 → 다시 차단 사유로 본다.
+        if (key == "gate_reason" and v.startswith("담당 불가")
+                and os.environ.get("DEP_STALE_OWNER_V1", "1").strip() != "0"):
             continue
         # 261219-111: '파일 잠금 중: X' 가 지금은 거짓이면 무시하고 지금 gate 로 판정한다.
         if key == "gate_reason" and (str(v).strip().lower().startswith("approved") or file_gate_is_stale(v, root)):

@@ -6,6 +6,7 @@ Usage:
 """
 import collections
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -245,6 +246,59 @@ def bak_count_watch(h=None, threshold=None, roots=None):
             "threshold": thr, "breakdown": breakdown, "warn": total > thr}
 
 
+# 261226-ZG-B2-SELECT4: Z93 Silent Upsert Overwrite Detector (롤백: SILENT_UPSERT_GUARD=0)
+def _z93_row_digest(row: dict) -> str:
+    canonical = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def check_z93_silent_upsert(rows=None, key_field: str = "id") -> dict:
+    """Detect duplicate primary keys with conflicting row payloads (Z93)."""
+    if (
+        os.environ.get("ZERO_GUARDS_TOP10_B2_V1", "1").strip() == "0"
+        or os.environ.get("SILENT_UPSERT_GUARD", "1").strip() == "0"
+    ):
+        return {
+            "id": "Z93",
+            "status": "SKIPPED_ROLLBACK",
+            "finding_count": 0,
+            "excluded_count": 0,
+            "findings": [],
+            "excluded": [],
+            "details": {"reason": "SILENT_UPSERT_GUARD=0"},
+        }
+    items = rows or []
+    seen = {}
+    findings = []
+    excluded = []
+    for idx, row in enumerate(items):
+        if not isinstance(row, dict) or key_field not in row:
+            continue
+        pk = json.dumps(row[key_field], sort_keys=True, ensure_ascii=False)
+        digest = _z93_row_digest(row)
+        if pk not in seen:
+            seen[pk] = digest
+        elif seen[pk] == digest:
+            excluded.append({"key": row[key_field], "row_index": idx, "reason": "identical_hash_idempotent"})
+        else:
+            findings.append({
+                "key": row[key_field],
+                "row_index": idx,
+                "first_hash": seen[pk][:12],
+                "conflict_hash": digest[:12],
+                "reason": "conflicting_duplicate_pk",
+            })
+    return {
+        "id": "Z93",
+        "status": "ALERT" if findings else "OK",
+        "finding_count": len(findings),
+        "excluded_count": len(excluded),
+        "findings": findings,
+        "excluded": excluded,
+        "details": {"total_rows": len(items), "unique_keys": len(seen), "key_field": key_field},
+    }
+
+
 def run_scan(quarantine: bool = False) -> dict:
     t0 = time.monotonic()
     hits = collections.defaultdict(list)
@@ -303,6 +357,10 @@ def run_scan(quarantine: bool = False) -> dict:
                     if item_id in seen_ids:
                         hits["study_answer_missing_or_dup"].append(f"{sp.name}#{idx}:dup_id")
                     seen_ids.add(item_id)
+            _z93_study = check_z93_silent_upsert([it for it in items if isinstance(it, dict)], key_field="id")
+            if _z93_study.get("status") == "ALERT":
+                for _zf in (_z93_study.get("findings") or [])[:10]:
+                    hits["silent_upsert_overwrite"].append(f"{sp.name}:{_zf['key']}#{_zf['row_index']}")
 
     # 3) Invest app checks: dup ticker values, 0 vs uncollected, stale chart >=12d, dup asset card
     for ip in (H / "state/invest_4pillar_scores.json", DATA_DIR / "invest_4pillar_scores.json"):
@@ -399,6 +457,7 @@ def run_scan(quarantine: bool = False) -> dict:
         "music_broken_metadata",
         "zero_byte_data_file",
         "orphan_bak_bloat",
+        "silent_upsert_overwrite",
     )
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {

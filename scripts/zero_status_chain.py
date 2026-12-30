@@ -50,7 +50,14 @@ def heal_worker_status() -> list:
             d = json.loads(jf.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if d.get("status") != "working":
+        # 261230-153 C: 직접 어휘 비교 대신 단일 verdict API(enum 정규화) 경유.
+        #   active 등 별칭도 working 으로 잡힌다. API 실패 시 옛 비교로 폴백.
+        try:
+            import worker_verdict as _wv153
+            _is_working = _wv153.status_enum(w)["enum"] == "working"
+        except Exception:
+            _is_working = d.get("status") == "working"
+        if not _is_working:
             continue
         inprog = list((QROOT / "진행중" / w).glob("*.md")) if (QROOT / "진행중" / w).is_dir() else []
         if not inprog:

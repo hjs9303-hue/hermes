@@ -101,7 +101,11 @@ def classify(base, now):
             reasons.append("결정대기")
         for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by"):
             v = d.get(k, "")
-            if v and not (k == "gate_reason" and v.startswith("부하 비정상")):
+            # 261230 pickle_4: '담당 불가: ...' gate_reason 도 만들 때의 스냅샷 — 담당 가능 여부는 지금 다시 잰다.
+            # 롤백: DEP_STALE_OWNER_V1=0 → 담당 불가를 다시 차단 사유로 본다.
+            if v and not (k == "gate_reason" and (
+                    v.startswith("부하 비정상")
+                    or (v.startswith("담당 불가") and os.environ.get("DEP_STALE_OWNER_V1", "1").strip() != "0"))):
                 reasons.append("차단사유")
                 break
         if (nr_global if nr_mode is not None else nr.lower() in ("1", "true", "yes", "y")):

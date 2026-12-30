@@ -8,7 +8,8 @@ import os, re, sys, glob, json, argparse, urllib.request
 Q = '/home/fred9303/.hermes/local_queue/백로그_큐'
 SCRIPTS = os.path.expanduser('~/.hermes/scripts')
 MEILI = 'http://127.0.0.1:7700'
-KEY = 'jiwoo_meili_n100_master_2026'
+from hermes_secrets import read as _hs_read  # 비밀 단일 입구
+KEY = _hs_read("shared_a7a71514")
 sys.path.insert(0, SCRIPTS)
 
 try:

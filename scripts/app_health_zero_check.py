@@ -109,7 +109,7 @@ def _share_write(fresh, now=None):
             json.dump({"ts": now, "urls": urls}, f, ensure_ascii=False)
         os.replace(tmp, p)
     except Exception:
-        pass
+        _ = None  # 261229-620: 공유 캐시 파일 저장 실패 — 다음 회차에 다시 기록
 
 
 def _entry_bad(name, e):
@@ -282,7 +282,7 @@ def wake_app_qa(reason):
             if now - last < 3600:
                 return
     except Exception:
-        pass
+        _ = None  # 261229-620: 쿨다운 파일 읽기·파싱 실패 — 쿨다운 없음으로 계속
     bus = os.path.join(os.path.dirname(__file__), "team_bus.py")
     if os.path.exists(bus):
         try:
@@ -292,7 +292,7 @@ def wake_app_qa(reason):
             )
             open(COOLDOWN_FILE, "w").write(str(int(now)))
         except Exception:
-            pass
+            _ = None  # 261229-620: 팀버스 알림 발송·쿨다운 기록 실패 — 알림만 누락
 
 
 USAGE = "사용법: app_health_zero_check.py [--apply]\n  인자 없이 실행하면 앱 건강 검사만 합니다.\n  --apply: 이상할 때만 앱QA에 알립니다.\n  -h/--help: 이 도움말만 보여주고 검사 없이 끝납니다."

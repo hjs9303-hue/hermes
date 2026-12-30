@@ -149,8 +149,29 @@ def _write_snapshot(name, data):
     os.replace(tmp, p)
 
 
-def _write_live(path, data):
-    """라이브 파일을 atomic 교체. 기존 권한(444 등)을 그대로 되돌린다."""
+# ── 261230 P0 ZERO_AUTORESTORE_CAS_V1: 라이브 덮어쓰기 CAS + 원자 쓰기 ──
+#   기존: 현재 sha 대조 0 · tmp->replace(디스크 반영 0) · 동시 쓰기 무방비.
+#   이제: 쓰기 직전 기존 파일 sha256 == 기대값(expected_sha)일 때만 교체, 다르면 DRIFT 로 건너뛴다.
+#         tmp 에 fsync → os.replace → 폴더 fsync · 권한은 먼저 tmp 에 입혀 교체 순간부터 원래 모드.
+#   롤백: ZERO_AUTORESTORE_CAS_V1=0 → 예전 _write_live 그대로(무조건 교체).
+class AutorestoreCASDrift(Exception):
+    """라이브 파일이 읽은 뒤 다른 쪽에서 바뀌어 자동복원을 건너뛴다(CAS 불일치)."""
+
+
+def _autorestore_cas_v1():
+    return os.getenv("ZERO_AUTORESTORE_CAS_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _write_live_legacy(path, data):
+    """ZERO_AUTORESTORE_CAS_V1=0 롤백용 — 261230 이전 원문 그대로."""
     mode = None
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
@@ -166,6 +187,60 @@ def _write_live(path, data):
             os.chmod(path, mode)
         except OSError:
             pass
+
+
+def _write_live(path, data, expected_sha=None):
+    """라이브 파일을 atomic 교체. 기존 권한(444 등)을 그대로 되돌린다.
+
+    261230 P0 ZERO_AUTORESTORE_CAS_V1(기본 1):
+      - expected_sha 를 준 경우 현재 라이브 sha256 이 그 값과 같아야만 쓴다. 다르면 AutorestoreCASDrift.
+      - expected_sha 가 None 이면 지금 읽은 sha 를 기대값으로 삼는다(단일 호출자 호환).
+      - 쓰기(tmp→fsync→chmod→replace→dir fsync)는 STATE_DIR/.write_live.lock flock 안에서 한다.
+    """
+    if not _autorestore_cas_v1():
+        return _write_live_legacy(path, data)
+    import fcntl
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lk = os.path.join(STATE_DIR, ".write_live.lock")
+    with open(lk, "a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            try:
+                cur_sha = _sha256_file(path)
+            except FileNotFoundError:
+                cur_sha = ""
+            exp = cur_sha if expected_sha is None else str(expected_sha)
+            if cur_sha != exp:
+                raise AutorestoreCASDrift("drift:%s!=%s" % ((cur_sha or "missing")[:12], (exp or "missing")[:12]))
+            try:
+                mode = stat.S_IMODE(os.stat(path).st_mode)
+            except FileNotFoundError:
+                mode = 0o644
+            tmp = path + ".autorestore.tmp"
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, mode)
+                os.replace(tmp, path)
+                try:
+                    dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+                    try:
+                        os.fsync(dfd)
+                    finally:
+                        os.close(dfd)
+                except OSError:
+                    pass
+            except Exception:
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
 def _backup_broken(name, path):
@@ -349,9 +424,25 @@ def run(apply=False):
                 continue
 
         modifier = _detect_modifier(live)
+        # 261230 P0 ZERO_AUTORESTORE_CAS_V1: 지금 읽은 라이브 sha 를 기대값으로 넘긴다.
+        pre_sha = None
+        if _autorestore_cas_v1():
+            try:
+                pre_sha = _sha256_file(live)
+            except FileNotFoundError:
+                pre_sha = ""
+            except OSError as _cas_exc:
+                res["failed"].append("%s:cas_%s" % (name, type(_cas_exc).__name__))
+                tinfo["last_error"] = "cas_" + type(_cas_exc).__name__
+                continue
         bak = _backup_broken(name, live)
         try:
-            _write_live(live, snap)
+            _write_live(live, snap, expected_sha=pre_sha)
+        except AutorestoreCASDrift:
+            # 읽은 뒤 다른 쪽이 라이브를 바꿈 → 덮어쓰지 않고 건너뛴다(다음 15분 주기에 재판정).
+            res["failed"].append("%s:cas_drift" % name)
+            tinfo["last_error"] = "cas_drift"
+            continue
         except Exception as e:
             res["failed"].append("%s:write_%s" % (name, type(e).__name__))
             tinfo["last_error"] = "write_" + type(e).__name__
@@ -359,7 +450,8 @@ def run(apply=False):
 
         st["last_restore_ts"][name] = now
         rec = {"epoch": int(now), "ts": _now_iso(), "name": name, "reason": reason,
-               "backup": bak, "snap_bytes": len(snap), "modifier": modifier}
+               "backup": bak, "snap_bytes": len(snap), "modifier": modifier,
+               "cas": ("v1" if _autorestore_cas_v1() else "off")}
         # 복원 후 재확인
         status2, nb2, total_b2, marker_ok2, _ = probe_app(url, markers=markers)
         if status2 == 200 and isinstance(nb2, int) and nb2 >= MIN_HTML_FLOOR and total_b2 >= minb and marker_ok2:

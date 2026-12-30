@@ -246,10 +246,62 @@ def _slo3_health():
     return out
 
 
+# 261230 SLOT2: user_slo_3 성공/실패 UNKNOWN 해소 — 새 DB·새 데몬·새 로그 0.
+#   기존 저장/재생/시세 산출물(study_attempts·study_wrong_notes·study_review.db·
+#   music_play_history*·invest_* 스냅샷)의 실제 이벤트에서 24h 성공/실패를 센다.
+#   시세 신선도는 watchlist 50분 TTL 대신 투자 갱신 타이머 예약(07:50 Mon..Sat · 16:10 Mon..Fri +15분 유예)
+#   기준으로 판정한다 — 장 마감 후 밤·주말을 오탐(stale)으로 보지 않는다.
+_SLO3_STUDY_ATTEMPTS = _SLO3_DASH / "data" / "study_attempts.json"
+_SLO3_STUDY_WRONG = _SLO3_DASH / "data" / "study_wrong_notes.json"
+_SLO3_INV_GRACE_MIN = 15
+_SLO3_WINDOW_S = 86400
+
+
+def _slo3_events_24h():
+    """24h 컷(epoch)."""
+    return time.time() - _SLO3_WINDOW_S
+
+
+def _slo3_inv_due(now_dt):
+    """투자 시세 갱신 예약(invest-dashboard-refresh.timer Mon..Sat 07:50 · Mon..Fri 16:10 KST) 기준,
+    +15분 유예를 두고 '지금까지 갱신돼 있어야 할' 가장 최근 예약 시각(aware datetime)."""
+    ref = now_dt - datetime.timedelta(minutes=_SLO3_INV_GRACE_MIN)
+    best = None
+    for back in range(0, 5):
+        d = (ref - datetime.timedelta(days=back)).date()
+        wd = d.weekday()  # 0=월 … 5=토
+        cands = []
+        if wd <= 5:
+            cands.append(datetime.datetime(d.year, d.month, d.day, 7, 50, tzinfo=_SLO3_KST))
+        if wd <= 4:
+            cands.append(datetime.datetime(d.year, d.month, d.day, 16, 10, tzinfo=_SLO3_KST))
+        for c in cands:
+            if c <= ref and (best is None or c > best):
+                best = c
+    return best
+
+
+def _slo3_market_session(now_dt):
+    """기존 정본 zr_modules.market_clock(휴장일·세션)으로 지금 개장 여부를 본다. 실패 시 None."""
+    try:
+        _sd = str(HOME / ".hermes" / "scripts")
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        from zr_modules import market_clock as _mc
+        cal = _mc.load_calendar()
+        return {"krx": bool(_mc.in_session(now_dt, "KRX", cal)),
+                "us": bool(_mc.in_session(now_dt, "US", cal)),
+                "mode": _mc.market_state(now_dt, cal)[0]}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _slo3_study(health):
     e = {"label": "공부 저장", "status": _SLO3_UNK, "success": _SLO3_UNK, "failure": _SLO3_UNK,
          "latest_at": _SLO3_UNK, "latest_age_s": _SLO3_UNK, "source": str(_SLO3_STUDY_DB)}
     d, best = {}, [None, None]
+    cut = _slo3_events_24h()
+    ev = {"attempts_saved_24h": 0, "wrong_notes_saved_24h": 0, "fsrs_updated_24h": 0, "sync_rows_24h": 0}
     try:
         import sqlite3
         if _SLO3_STUDY_DB.is_file():
@@ -272,15 +324,37 @@ def _slo3_study(health):
                             d[t + "_rows"] = n
                     except Exception:  # noqa: BLE001
                         pass
+                for _t, _evn in (("fsrs_cards", "fsrs_updated_24h"), ("sync_progress", "sync_rows_24h")):
+                    try:
+                        rows = con.execute("SELECT updated_at FROM %s WHERE updated_at IS NOT NULL" % _t).fetchall()
+                    except Exception:  # noqa: BLE001
+                        continue
+                    ev[_evn] = sum(1 for (v,) in rows if (_slo3_ts(v)[1] or 0) >= cut)
             finally:
                 con.close()
     except Exception as ex:  # noqa: BLE001
         d["db_error"] = str(ex)[:80]
+    for _rel, _evn in ((_SLO3_STUDY_ATTEMPTS, "attempts_saved_24h"), (_SLO3_STUDY_WRONG, "wrong_notes_saved_24h")):
+        try:
+            _obj = json.loads(_rel.read_text(encoding="utf-8"))
+            _items = _obj.get("items") if isinstance(_obj, dict) else None
+            _vals = list(_items.values()) if isinstance(_items, dict) else (_items if isinstance(_items, list) else [])
+            ev[_evn] = sum(1 for it in _vals if isinstance(it, dict) and (_slo3_ts(it.get("ts"))[1] or 0) >= cut)
+        except Exception:  # noqa: BLE001
+            pass
     if best[1]:
         e["latest_at"], e["latest_age_s"] = best[1], max(0, int(time.time() - best[0]))
+    e["success"] = int(ev["attempts_saved_24h"] + ev["wrong_notes_saved_24h"] + ev["sync_rows_24h"])
+    _hf = (health.get("공부") or {}).get("failure")
+    e["failure"] = int(_hf) if isinstance(_hf, int) else 0
+    e["success_basis"] = "실제 저장 기록 24h: 시도 %d + 오답노트 %d + 로컬동기화 %d (fsrs 갱신 %d)" % (
+        ev["attempts_saved_24h"], ev["wrong_notes_saved_24h"], ev["sync_rows_24h"], ev["fsrs_updated_24h"])
+    e["failure_basis"] = "app_health 공부 HTTP 비200 24h (저장 실패 전용 로그 없음)"
+    e["status"] = "ok" if e["success"] > 0 else ("degraded" if e["failure"] > 0 else "idle")
+    e["events_24h"] = ev
     e["db_max"] = d or _SLO3_UNK
     e["http_health_24h"] = health.get("공부", {"success": _SLO3_UNK, "failure": _SLO3_UNK, "latest_at": _SLO3_UNK})
-    e["note"] = "저장 성공/실패 전용 카운터 없음 → 성공/실패 UNKNOWN. study_review.db 마지막 쓰기 시각과 app_health HTTP만 저장돼 있음."
+    e["note"] = "성공 = 24h 실제 저장 기록(study_attempts·study_wrong_notes·sync_progress) · 실패 = app_health 공부 HTTP 비200 24h."
     return e
 
 
@@ -288,6 +362,8 @@ def _slo3_music(health):
     e = {"label": "음악 재생", "status": _SLO3_UNK, "success": _SLO3_UNK, "failure": _SLO3_UNK,
          "latest_at": _SLO3_UNK, "latest_age_s": _SLO3_UNK, "source": str(_SLO3_MUSIC)}
     d, best, bf = {}, [None, None], None
+    cut = _slo3_events_24h()
+    plays_24h = plays_all = 0
     try:
         files = []
         if _SLO3_MUSIC.is_dir():
@@ -304,6 +380,13 @@ def _slo3_music(health):
             iso, ep = _slo3_ts(obj.get("updated_at") if isinstance(obj, dict) else None)
             if iso and (best[0] is None or ep > best[0]):
                 best, bf = [ep, iso], f.name
+            for it in (obj.get("items") or []) if isinstance(obj, dict) else []:
+                if not isinstance(it, dict):
+                    continue
+                plays_all += 1
+                _ep = _slo3_ts(it.get("updated_at"))[1] or _slo3_ts(it.get("started_at"))[1]
+                if _ep and _ep >= cut:
+                    plays_24h += 1
         if files:
             d["history_files"] = len(files)
         if bf:
@@ -312,9 +395,17 @@ def _slo3_music(health):
         d["music_hist_error"] = str(ex)[:80]
     if best[1]:
         e["latest_at"], e["latest_age_s"] = best[1], max(0, int(time.time() - best[0]))
+    e["success"] = int(plays_24h)
+    _hf = (health.get("음악") or {}).get("failure")
+    e["failure"] = int(_hf) if isinstance(_hf, int) else 0
+    e["success_basis"] = "NAS 재생기록 항목 24h (전체 %d곡 재생기록)" % plays_all
+    e["failure_basis"] = "app_health 음악 HTTP 비200 24h (재생 실패 전용 로그 없음)"
+    e["status"] = "ok" if e["success"] > 0 else ("degraded" if e["failure"] > 0 else "idle")
+    e["plays_24h"] = plays_24h
+    e["plays_total"] = plays_all
     e["db_max"] = d or _SLO3_UNK
     e["http_health_24h"] = health.get("음악", {"success": _SLO3_UNK, "failure": _SLO3_UNK, "latest_at": _SLO3_UNK})
-    e["note"] = "재생 성공/실패 전용 카운터 없음 → 성공/실패 UNKNOWN. 재생기록(NAS) 마지막 updated_at과 app_health HTTP만 저장돼 있음."
+    e["note"] = "성공 = 24h 실제 재생기록(NAS music_play_history·history_by_uid) 항목 수 · 실패 = app_health 음악 HTTP 비200 24h."
     return e
 
 
@@ -322,6 +413,7 @@ def _slo3_invest():
     e = {"label": "투자 시세 최신성", "status": _SLO3_UNK, "success": _SLO3_UNK, "failure": _SLO3_UNK,
          "latest_at": _SLO3_UNK, "latest_age_s": _SLO3_UNK}
     d, best = {}, [None, None]
+    ok_n = bad_n = 0
     for rel, fld in _SLO3_INV:
         try:
             obj = json.loads((_SLO3_DASH / rel).read_text(encoding="utf-8"))
@@ -330,20 +422,42 @@ def _slo3_invest():
                 d["%s.%s" % (rel, fld)] = iso
                 if best[0] is None or ep > best[0]:
                     best = [ep, iso]
+            if isinstance(obj, dict):
+                errs = obj.get("errors")
+                n_err = len(errs) if isinstance(errs, (list, tuple, dict)) else (1 if errs else 0)
+                _bad = bool(n_err) or obj.get("ok") is False
+                if _bad:
+                    bad_n += 1
+                    d["%s.errors" % rel] = n_err if n_err else "ok=false"
+                else:
+                    ok_n += 1
             if rel.endswith("watchlist_snapshot.json") and isinstance(obj, dict):
                 if obj.get("data_as_of"):
                     d["watchlist.data_as_of"] = str(obj["data_as_of"])
                 if isinstance(obj.get("ttl_minutes"), int):
                     d["watchlist.ttl_minutes"] = obj["ttl_minutes"]
         except Exception:  # noqa: BLE001
+            bad_n += 1
+            d["%s.read_error" % rel] = True
             continue
+    now_dt = datetime.datetime.now(_SLO3_KST)
     if best[1]:
         e["latest_at"], e["latest_age_s"] = best[1], max(0, int(time.time() - best[0]))
-        ttl = d.get("watchlist.ttl_minutes")
-        if isinstance(ttl, int) and ttl > 0:
-            e["within_ttl"] = bool(e["latest_age_s"] <= ttl * 60)
+    due = _slo3_inv_due(now_dt)
+    sess = _slo3_market_session(now_dt)
+    fresh = bool(best[0] is not None and (due is None or best[0] >= due.timestamp()))
+    e["fresh"] = fresh
+    e["within_ttl"] = fresh
+    e["due_slot"] = due.isoformat() if due else _SLO3_UNK
+    e["due_basis"] = "invest-dashboard-refresh.timer 07:50 Mon..Sat · 16:10 Mon..Fri +%d분 유예" % _SLO3_INV_GRACE_MIN
+    e["market_session"] = sess or _SLO3_UNK
+    e["status"] = "fresh" if fresh else "stale"
+    e["success"] = int(ok_n)
+    e["failure"] = int(bad_n)
+    e["success_basis"] = "최신 시세 스냅샷 4종 중 오류 없음 %d종" % ok_n
+    e["failure_basis"] = "최신 시세 스냅샷 4종 중 errors/ok=false %d종" % bad_n
     e["sources"] = d or _SLO3_UNK
-    e["note"] = "시세 성공/실패 카운터 없음 → 성공/실패 UNKNOWN. 마지막 갱신 시각(invest_state·invest_market·watchlist)만 저장돼 있음."
+    e["note"] = "성공/실패 = 최신 시세 스냅샷 4종(invest_state·invest_market·watchlist·precalc)의 errors 기준. 신선도는 타이머 예약(07:50·16:10+15분) 기준이라 장외에 오탐 없음."
     return e
 
 
@@ -820,6 +934,21 @@ def _ops_fm(text: str) -> dict:
     return d
 
 
+def _ops_ticket_id(p):
+    if os.getenv('DIAG_FM_ID_FIX_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no'):
+        try:
+            fm = _ops_fm(p.read_text(encoding='utf-8', errors='replace'))
+            tid = str(fm.get('id') or fm.get('ticket_id') or '').strip()
+            if tid:
+                return tid
+        except Exception:
+            pass
+    stem = p.stem
+    if stem.startswith('auto_') and len(stem.split('_')) > 1:
+        return stem.split('_')[1]
+    return stem.split('_')[0]
+
+
 def _ops_iso_to_ts(v):
     try:
         return datetime.datetime.fromisoformat(str(v).strip()).timestamp()
@@ -900,14 +1029,14 @@ def build_ops_8_indicators(qbase: pathlib.Path | None = None, worker_dir: pathli
         except OSError:
             continue
         if age > _OPS8_WAIT_OLD_MIN:
-            stale_w.append({"id": p.stem.split("_")[0], "age_min": round(age, 1)})
+            stale_w.append({"id": _ops_ticket_id(p), "age_min": round(age, 1)})
     for p in _ops_walk_md(qb / "진행중"):
         try:
             age = (now_ts - p.stat().st_mtime) / 60
         except OSError:
             continue
         if age > _OPS8_DOING_OLD_MIN:
-            stale_d.append({"id": p.stem.split("_")[0], "age_min": round(age, 1)})
+            stale_d.append({"id": _ops_ticket_id(p), "age_min": round(age, 1)})
     stale_w.sort(key=lambda x: -x["age_min"])
     stale_d.sort(key=lambda x: -x["age_min"])
     i2 = {"wait_threshold_min": _OPS8_WAIT_OLD_MIN, "doing_threshold_min": _OPS8_DOING_OLD_MIN,
@@ -1923,6 +2052,444 @@ def _refresh_volatile_counts(out: dict, tok: str) -> None:
         pass
 
 
+# ---------- 261230 TIMELINE_NOW_V1: 시간축(now·PAST·FUTURE·sync) + 공간축(affected) + 인과축 자리(cause_status·evidence_ref) ----------
+# 기존 스냅샷 1장(N100_진단스냅샷.json)에 timeline 섹션 1개만 추가한다. 새 DB·데몬·문서 0.
+# 롤백: TIMELINE_NOW_V1=0 → timeline 섹션을 만들지 않는다(옛 출력 그대로).
+_TL_NAS_SNAP = pathlib.Path("/mnt/nas_10tb/hermes/05_야간백업/state/N100_진단스냅샷.json")
+_TL_INV_STATE = HOME / "invest" / "state.json"
+_TL_DASH = HOME / ".hermes" / "services" / "runtime" / "dashboard"
+_TL_MESH = STATE / "dependency_mesh.json"
+_TL_KST = datetime.timezone(datetime.timedelta(hours=9))
+_TL_MESH_CACHE: dict = {}
+_TL_RE_RESUME = re.compile(r"재개시각\s*대기\s*[:：]\s*([^\n;]+)")
+_TL_RE_DT = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?")
+
+
+def _tl_on() -> bool:
+    return os.environ.get("TIMELINE_NOW_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _tl_kst_iso(ts=None) -> str:
+    dt = datetime.datetime.fromtimestamp(time.time() if ts is None else float(ts), _TL_KST)
+    return dt.replace(microsecond=0).isoformat()
+
+
+def _tl_read_prev() -> dict:
+    """덮어쓰기 직전의 기존 스냅샷(OUT_JSON)을 직전값으로 읽는다 — 별도 DB 0."""
+    try:
+        d = json.loads(OUT_JSON.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception as e:  # noqa: BLE001
+        return {"_read_error": str(e)[:80]}
+
+
+def _tl_summary(snap) -> dict:
+    """직전·현재 스냅샷에서 비교할 핵심 요약값만 뽑는다(새 저장 없음·스냅샷이 곧 직전값)."""
+    s = snap if isinstance(snap, dict) else {}
+    qc = ((s.get("queue_counts") or {}).get("data") or {}) if isinstance(s.get("queue_counts"), dict) else {}
+    wr = s.get("wait_ready_split") if isinstance(s.get("wait_ready_split"), dict) else {}
+    vd = s.get("valid_done_canon") if isinstance(s.get("valid_done_canon"), dict) else {}
+    ops = ((s.get("ops_8_indicators") or {}).get("indicators") or {}) if isinstance(s.get("ops_8_indicators"), dict) else {}
+    slo = ((s.get("user_slo_3") or {}).get("apps") or {}) if isinstance(s.get("user_slo_3"), dict) else {}
+    return {
+        "대기": qc.get("대기"), "진행중": qc.get("진행중"), "보류": qc.get("보류"), "완료": qc.get("완료"),
+        "진행중_건수": s.get("in_progress_count"),
+        "대기_실행가능": wr.get("runnable_count"), "대기_조건대기": wr.get("ready_false_count"),
+        "유효완료_24h": vd.get("valid_done"),
+        "승인대기_건수": (ops.get("1_approval_wait") or {}).get("approval_tickets") if isinstance(ops, dict) else None,
+        "정체티켓_건수": (ops.get("2_stale_tickets") or {}).get("count") if isinstance(ops, dict) else None,
+        "공부_상태": (slo.get("study_save") or {}).get("status") if isinstance(slo, dict) else None,
+        "음악_상태": (slo.get("music_play") or {}).get("status") if isinstance(slo, dict) else None,
+        "투자시세_상태": (slo.get("invest_quote_fresh") or {}).get("status") if isinstance(slo, dict) else None,
+    }
+
+
+_TL_ORDER = ("대기", "진행중", "보류", "완료", "유효완료_24h", "승인대기_건수", "정체티켓_건수",
+             "공부_상태", "음악_상태", "투자시세_상태")
+_TL_ANCHOR = {
+    "대기": "queue_board.py", "진행중": "queue_board.py", "보류": "queue_board.py", "완료": "work_core.py",
+    "진행중_건수": "work_core.py", "대기_실행가능": "queue_board.py", "대기_조건대기": "queue_board.py",
+    "유효완료_24h": "work_core.py", "승인대기_건수": "queue_board.py", "정체티켓_건수": "queue_board.py",
+    "공부_상태": "study.html", "음악_상태": "music.html", "투자시세_상태": "invest.html",
+}
+
+
+def _tl_mesh_files() -> dict:
+    """이미 있는 의존 매핑 state/dependency_mesh.json 1회 읽기(디스크 스캔 0). 실패하면 빈 dict."""
+    if "files" not in _TL_MESH_CACHE:
+        try:
+            d = json.loads(_TL_MESH.read_text(encoding="utf-8"))
+            _TL_MESH_CACHE["files"] = d.get("files") if isinstance(d, dict) and isinstance(d.get("files"), dict) else {}
+        except Exception as e:  # noqa: BLE001
+            _TL_MESH_CACHE["files"] = {}
+            _TL_MESH_CACHE["err"] = str(e)[:80]
+    return _TL_MESH_CACHE["files"]
+
+
+def _tl_affected(anchor, files=None):
+    """공간축: anchor 파일이 닿는 범위를 기존 의존 매핑(dependency_mesh.json)의 affected 에서 그대로 요약한다."""
+    if not anchor:
+        return None
+    files = files if isinstance(files, dict) else _tl_mesh_files()
+    ent = files.get(anchor)
+    if not isinstance(ent, dict):
+        return {"via": anchor, "source": "dependency_mesh", "count": 0, "items": [], "note": "매핑 없음"}
+    aff = ent.get("affected") if isinstance(ent.get("affected"), list) else []
+    return {"via": anchor, "source": "dependency_mesh", "kind": ent.get("kind"),
+            "count": len(aff), "items": [str(x) for x in aff[:5]],
+            "active_tickets": len(ent.get("active_tickets") or [])}
+
+
+def _tl_changed(prev_sum: dict, cur_sum: dict) -> list:
+    """직전 스냅샷 대비 바뀐 핵심 항목 최대 5개. 각 항목에 공간축 affected 1칸을 붙인다."""
+    diffs = [k for k in _TL_ORDER if prev_sum.get(k) != cur_sum.get(k)]
+    if not diffs:
+        return []
+    files = _tl_mesh_files()
+    items = []
+    for k in diffs[:5]:
+        items.append({"item": k, "before": prev_sum.get(k), "after": cur_sum.get(k),
+                      "affected": _tl_affected(_TL_ANCHOR.get(k), files)})
+    return items
+
+
+def _tl_past_top3(out: dict, now_ts: float) -> list:
+    """PAST(만료·장기 방치) 상위 3건 — 이미 읽는 스냅샷 값 + 투자 상태 파일만 쓴다.
+    인과축: cause_status(hypothesis/correlated/verified_cause/rejected) + evidence_ref 만 얇게 붙인다(증거 없이 확정 금지)."""
+    cands = []
+    ops = ((out.get("ops_8_indicators") or {}).get("indicators") or {}) if isinstance(out.get("ops_8_indicators"), dict) else {}
+    aw = ops.get("1_approval_wait") if isinstance(ops, dict) else None
+    if isinstance(aw, dict):
+        oid, omin = aw.get("oldest_id"), aw.get("oldest_min")
+        if oid and isinstance(omin, (int, float)) and not isinstance(omin, bool) and omin > 0:
+            cands.append({"_age": float(omin) * 60.0,
+                          "label": "승인 대기 %s" % oid,
+                          "reason": "승인·결정 대기 %s건 중 가장 오래됨(열린 요청 %s건)" % (
+                              aw.get("approval_tickets", "?"), aw.get("open_asks", "?")),
+                          "age_or_until": "%d분 경과" % int(omin),
+                          "cause_status": "hypothesis",
+                          "evidence_ref": "N100_진단스냅샷.json#ops_8_indicators.indicators.1_approval_wait"})
+    st = ops.get("2_stale_tickets") if isinstance(ops, dict) else None
+    if isinstance(st, dict):
+        for it in (st.get("items") or [])[:10]:
+            if not isinstance(it, dict):
+                continue
+            age = it.get("age_min")
+            if not isinstance(age, (int, float)) or isinstance(age, bool):
+                continue
+            cands.append({"_age": float(age) * 60.0,
+                          "label": "정체 티켓 %s" % (it.get("id") or "?"),
+                          "reason": "%s 상태로 기준 초과(대기 120분·진행 30분)" % (it.get("stage") or "?"),
+                          "age_or_until": "%d분 경과" % int(age),
+                          "cause_status": "hypothesis",
+                          "evidence_ref": "N100_진단스냅샷.json#ops_8_indicators.indicators.2_stale_tickets"})
+    try:
+        ist = json.loads(_TL_INV_STATE.read_text(encoding="utf-8"))
+        texp = ist.get("toss_exp") if isinstance(ist, dict) else None
+        if isinstance(texp, (int, float)) and not isinstance(texp, bool) and texp < now_ts:
+            errs = []
+            try:
+                iv = json.loads((_TL_DASH / "invest_state.json").read_text(encoding="utf-8"))
+                tm = (((iv.get("summary") or {}).get("by_market") or {}).get("토스") or {})
+                errs = [str(e) for e in (tm.get("errors") or [])][:1]
+            except Exception as _e:  # noqa: BLE001
+                errs = ["%s" % str(_e)[:60]]
+            cands.append({"_age": now_ts - float(texp),
+                          "label": "토스증권 토큰",
+                          "reason": (errs[0] if errs else "토스 토큰 만료 뒤 갱신 실패")[:120],
+                          "age_or_until": "%s 만료" % _tl_kst_iso(texp),
+                          "cause_status": "correlated",
+                          "evidence_ref": "invest/state.json#toss_exp; dashboard/invest_state.json#summary.by_market.토스.errors"})
+    except Exception as _e:  # noqa: BLE001
+        cands.append({"_age": 0.0, "_err": str(_e)[:60]})
+    try:
+        iq = (((out.get("user_slo_3") or {}).get("apps") or {}).get("invest_quote_fresh") or {})
+        if isinstance(iq, dict) and iq.get("status") == "stale":
+            la = iq.get("latest_at")
+            cands.append({"_age": float(iq.get("latest_age_s") or 0),
+                          "label": "투자 시세 스냅샷",
+                          "reason": "신선도 기준 미달(마지막 갱신 %s)" % (la or "UNKNOWN"),
+                          "age_or_until": str(la or "UNKNOWN"),
+                          "cause_status": ("correlated" if isinstance(iq.get("failure"), int) and iq.get("failure") > 0
+                                           else "hypothesis"),
+                          "evidence_ref": "N100_진단스냅샷.json#user_slo_3.apps.invest_quote_fresh"})
+    except Exception as _e:  # noqa: BLE001
+        cands.append({"_age": 0.0, "_err": str(_e)[:60]})
+    cands = [c for c in cands if c.get("label")]
+    cands.sort(key=lambda c: c.get("_age", 0), reverse=True)
+    res, seen = [], set()
+    for c in cands:
+        if c["label"] in seen:
+            continue
+        seen.add(c["label"])
+        res.append({k: v for k, v in c.items() if not k.startswith("_")})
+        if len(res) >= 3:
+            break
+    return res
+
+
+def _tl_future_top3(out: dict, now_ts: float) -> list:
+    """FUTURE(가장 가까운 예정·조건 대기) 상위 3건 — 대기 blocked 재개시각 + 투자 시세 다음 갱신 예약 + 코덱스 만료 마감."""
+    items, errs = [], []
+    wr = out.get("wait_ready_split") if isinstance(out.get("wait_ready_split"), dict) else {}
+    for b in (wr.get("blocked") or []):
+        if not isinstance(b, dict):
+            continue
+        reason = str(b.get("blocked_reason") or "")
+        m = _TL_RE_RESUME.search(reason)
+        if not m:
+            continue
+        raw = m.group(1).strip()[:80]
+        tid = str(b.get("id") or b.get("name") or "?")
+        dm = _TL_RE_DT.search(raw)
+        placed = False
+        if dm:
+            try:
+                dt = datetime.datetime(int(dm.group(1)), int(dm.group(2)), int(dm.group(3)),
+                                       int(dm.group(4) or 0), int(dm.group(5) or 0), tzinfo=_TL_KST)
+                ts = dt.timestamp()
+                when = "재개시각 " + dt.strftime("%Y-%m-%d %H:%M") + " KST"
+                if ts >= now_ts:
+                    items.append({"rank": (0, ts), "label": tid, "when_or_condition": when,
+                                  "source": "wait_ready_split.blocked"})
+                else:
+                    items.append({"rank": (2, -ts), "label": tid,
+                                  "when_or_condition": when + " 지남·차단 잔존",
+                                  "source": "wait_ready_split.blocked"})
+                placed = True
+            except Exception as _e:  # noqa: BLE001
+                errs.append(str(_e)[:60])
+        if not placed:
+            items.append({"rank": (1, 0), "label": tid, "when_or_condition": "재개 조건: " + raw,
+                          "source": "wait_ready_split.blocked"})
+    # 다음 투자 시세 갱신 예약(기존 invest-dashboard-refresh.timer 규칙 07:50 Mon..Sat · 16:10 Mon..Fri KST 와 같은 기준)
+    try:
+        now_dt = datetime.datetime.fromtimestamp(now_ts, _TL_KST)
+        nxt = None
+        for add in range(0, 8):
+            d = (now_dt + datetime.timedelta(days=add)).date()
+            wd = d.weekday()
+            for hh, mi, maxwd in ((7, 50, 5), (16, 10, 4)):
+                if wd <= maxwd:
+                    c = datetime.datetime(d.year, d.month, d.day, hh, mi, tzinfo=_TL_KST)
+                    if c.timestamp() > now_ts and (nxt is None or c < nxt):
+                        nxt = c
+        if nxt is not None:
+            items.append({"rank": (0, nxt.timestamp()), "label": "투자 시세 다음 갱신",
+                          "when_or_condition": nxt.strftime("%Y-%m-%d %H:%M") + " KST",
+                          "source": "invest-dashboard-refresh.timer 규칙"})
+    except Exception as _e:  # noqa: BLE001
+        errs.append(str(_e)[:60])
+    # 코덱스 무료 지원 만료 마감
+    try:
+        cf = out.get("codex_free_7d") if isinstance(out.get("codex_free_7d"), dict) else {}
+        dl = str(cf.get("deadline") or "")
+        if dl:
+            dt = datetime.datetime.strptime(dl, "%Y-%m-%d").replace(tzinfo=_TL_KST)
+            if dt.timestamp() > now_ts:
+                items.append({"rank": (0, dt.timestamp()), "label": "코덱스 무료 지원 만료",
+                              "when_or_condition": dl + " (D-%s)" % cf.get("d_day", "?"),
+                              "source": "codex_free_7d.deadline"})
+    except Exception as _e:  # noqa: BLE001
+        errs.append(str(_e)[:60])
+    items.sort(key=lambda x: x["rank"])
+    res, seen = [], set()
+    for it in items:
+        if it["label"] in seen:
+            continue
+        seen.add(it["label"])
+        res.append({"label": it["label"], "when_or_condition": it["when_or_condition"], "source": it["source"]})
+        if len(res) >= 3:
+            break
+    return res
+
+
+def _tl_sync_state() -> dict:
+    """로컬에서 확인 가능한 N100/NAS 시각만 적는다. Drive 반영 시각은 로컬 기록이 없어 미확인(null)으로 정직 표기."""
+    ss = {"n100_mtime": _tl_kst_iso(), "n100_path": str(OUT_JSON),
+          "nas_mtime": None, "nas_path": str(_TL_NAS_SNAP), "nas_lag_sec": None,
+          "drive_synced_at": None,
+          "drive_note": "미확인 — drive_box_0token_sync.sh가 5분 주기로 rclone copyto만 하고 시각을 남기지 않아 로컬에서 확인 불가"}
+    try:
+        st = _TL_NAS_SNAP.stat()
+        ss["nas_mtime"] = _tl_kst_iso(st.st_mtime)
+        ss["nas_lag_sec"] = round(max(0.0, time.time() - st.st_mtime), 1)
+    except Exception as e:  # noqa: BLE001
+        ss["nas_error"] = str(e)[:60]
+    # 261230 TIME_AXIS_CANON_META_V1: Drive 업로드 성공 기록(timeaxis_drive_sync_stamp.json)이 있으면 반영 시각·sha 를 적는다.
+    #   drive_sha256 == canon_meta.sha256 이면 지금 스냅샷 내용이 그대로 Drive 에 올라가 있다는 뜻.
+    try:
+        _dst = json.loads(TA_DRIVE_STAMP.read_text(encoding="utf-8"))
+        if isinstance(_dst, dict) and _dst.get("uploaded_at"):
+            ss["drive_synced_at"] = _dst.get("uploaded_at")
+            ss["drive_sha256"] = _dst.get("sha256")
+            ss["drive_revision"] = _dst.get("revision")
+            ss["drive_remote"] = _dst.get("remote")
+            ss["drive_note"] = "drive_box_0token_sync.sh 업로드 성공 기록(timeaxis_drive_sync_stamp.json) · 지금 본문과 같은 내용인지 drive_sha256 == canon_meta.sha256 으로 확인"
+    except Exception:  # noqa: BLE001
+        pass
+    return ss
+
+
+def build_timeline(out: dict) -> dict:
+    """시간축 NOW/PAST/FUTURE + 공간축 affected + 인과축 자리(cause_status·evidence_ref).
+    직전 스냅샷은 덮어쓰기 전 OUT_JSON 에서 읽는다(별도 DB 0). 실패는 호출부에서 기본값으로 삼킨다."""
+    prev = _tl_read_prev()
+    cur_sum = _tl_summary(out)
+    prev_sum = _tl_summary(prev)
+    prev_rev = 0
+    try:
+        prev_rev = int((((prev.get("timeline") or {}).get("now") or {}).get("revision")) or 0)
+    except Exception:  # noqa: BLE001
+        prev_rev = 0
+    ids = sorted(str(x.get("id")) for x in (out.get("in_progress") or []) if isinstance(x, dict) and x.get("id"))
+    basis = dict(cur_sum)
+    basis["진행중_목록"] = ids
+    source_hash = hashlib.sha256(
+        json.dumps(basis, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
+    now_ts = time.time()
+    return {"schema": "timeline_now_v1", "flag": "TIMELINE_NOW_V1", "ok": True,
+            "now": {"revision": prev_rev + 1,
+                    "generated_at_kst": str(out.get("generated_at") or _tl_kst_iso()),
+                    "source_hash": source_hash,
+                    "changed_since_prev": _tl_changed(prev_sum, cur_sum)},
+            "past_expired_top3": _tl_past_top3(out, now_ts),
+            "future_due_top3": _tl_future_top3(out, now_ts),
+            "sync_state": _tl_sync_state(),
+            "causal_legend": {"hypothesis": "증상만 관측 — 원인 미검증",
+                              "correlated": "기존 오류 기록이 같은 실패 호출을 가리킴(상관, 원인 확정 아님)",
+                              "verified_cause": "기존 영수증·검증 기록이 원인을 확인함",
+                              "rejected": "기존 기록이 후보 원인을 기각함"}}
+
+
+def _tl_finalize(out: dict) -> None:
+    """마지막 쓰기 뒤 sync_state 의 시각을 실제 파일 시각으로 다시 맞춘다(실패하면 timeline.finalize_error 만 남는다)."""
+    tl = out.get("timeline") if isinstance(out.get("timeline"), dict) else None
+    if not tl or tl.get("ok") is False:
+        return
+    tl["sync_state"] = _tl_sync_state()
+    _write_out(OUT_JSON, json.dumps(out, ensure_ascii=False, indent=2))
+
+
+
+# ---------- 261230 TIME_AXIS_CANON_META_V1: 정본 시간축 메타(produced_at·revision·sha256·freshness) ----------
+#  새 DB·데몬 0 — 스냅샷 JSON 안에 canon_meta 1칸 + 판정 함수 timeaxis_state 1개만 더한다.
+#  롤백(1초): TIME_AXIS_CANON_META_V1=0 → canon_meta 를 쓰지 않는다(옛 출력 그대로).
+#  읽는 쪽은 timeaxis_state(doc, now) 로 지금 시각과 대조한다 — 오래된 자료는 NOW 가 아니라 STALE/UNKNOWN.
+TA_META_FLAG = "TIME_AXIS_CANON_META_V1"
+TA_SNAP_TTL_S = int(os.environ.get("TA_SNAP_TTL_S", "900") or 900)   # 스냅샷 5분 주기 × 3회 = 900초
+TA_DRIVE_STAMP = STATE / "timeaxis_drive_sync_stamp.json"
+
+
+def _ta_on() -> bool:
+    return os.environ.get("TIME_AXIS_CANON_META_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ta_parse_ts(v):
+    """ISO 문자열 또는 epoch 숫자 → epoch 초. 못 읽으면 None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if not isinstance(v, str) or not v.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        return dt.timestamp()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ta_body_sha(doc: dict) -> str:
+    """canon_meta 를 뺀 본문의 정렬 JSON 해시(같은 내용 = 같은 해시)."""
+    body = {k: v for k, v in (doc or {}).items() if k != "canon_meta"}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def timeaxis_state(doc, now=None, ttl_sec=None) -> dict:
+    """정본 시간축 판정 — state: LIVE(지금) | STALE(기준 TTL 초과) | UNKNOWN(시각 없음·판정 불가).
+    display 는 LIVE 일 때만 'NOW'. 과거 자료를 NOW 로 표시하지 않는다."""
+    now_ts = time.time() if now is None else float(now)
+    if not isinstance(doc, dict):
+        return {"state": "UNKNOWN", "display": "UNKNOWN", "reason": "not_a_dict", "age_s": None,
+                "ttl_sec": None, "produced_at": None, "revision": None, "sha256": None, "sha_matches": None}
+    m = doc.get("canon_meta") if isinstance(doc.get("canon_meta"), dict) else {}
+    produced_at = m.get("produced_at")
+    pe = _ta_parse_ts(produced_at)
+    src_meta = "canon_meta"
+    if pe is None and not m:
+        produced_at = doc.get("generated_at")
+        pe = _ta_parse_ts(produced_at)
+        src_meta = "generated_at_fallback" if pe is not None else "none"
+    try:
+        ttl = float(ttl_sec if ttl_sec is not None else (m.get("ttl_sec") or TA_SNAP_TTL_S))
+    except Exception:  # noqa: BLE001
+        ttl = float(TA_SNAP_TTL_S)
+    out = {"state": "UNKNOWN", "display": "UNKNOWN", "reason": "", "age_s": None, "ttl_sec": ttl,
+           "produced_at": produced_at, "revision": m.get("revision"), "sha256": m.get("sha256"),
+           "sha_matches": None, "meta_source": src_meta, "kind": m.get("kind")}
+    if pe is None:
+        out["reason"] = "produced_at_missing_or_unparsable"
+        return out
+    age = round(now_ts - pe, 1)
+    out["age_s"] = age
+    if m.get("sha256"):
+        try:
+            out["sha_matches"] = (_ta_body_sha(doc) == m.get("sha256"))
+        except Exception:  # noqa: BLE001
+            out["sha_matches"] = None
+    if age < -60:
+        out["reason"] = "produced_at_in_future"
+        return out
+    if age > ttl:
+        out["state"] = "STALE"
+        out["display"] = "STALE"
+        out["reason"] = "age_s %s > ttl_sec %s" % (age, ttl)
+        return out
+    out["state"] = "LIVE"
+    out["display"] = "NOW"
+    out["reason"] = "age_s %s <= ttl_sec %s" % (age, ttl)
+    return out
+
+
+def _ta_read_prev_meta() -> dict:
+    """덮어쓰기 직전 스냅샷의 canon_meta(없으면 빈 dict) — revision 이어받기·prev_produced_at 기록용."""
+    try:
+        d = json.loads(OUT_JSON.read_text(encoding="utf-8"))
+        m = d.get("canon_meta") if isinstance(d, dict) else None
+        return m if isinstance(m, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _ta_attach_meta(out: dict, prev_meta: dict | None = None) -> dict:
+    """스냅샷 본문에 canon_meta 1칸을 붙이고 sha256 을 계산한다(마지막 쓰기 직전에 호출)."""
+    prev = prev_meta if isinstance(prev_meta, dict) else {}
+    now_ts = time.time()
+    meta = {
+        "schema": "timeaxis_canon_meta_v1",
+        "flag": TA_META_FLAG,
+        "kind": "N100_진단스냅샷",
+        "producer": "n100_diag_snapshot.py",
+        "produced_at": _now_iso(),
+        "produced_epoch": round(now_ts, 3),
+        "revision": int(prev.get("revision") or 0) + 1,
+        "prev_produced_at": prev.get("produced_at"),
+        "prev_revision": prev.get("revision"),
+        "ttl_sec": TA_SNAP_TTL_S,
+        "expires_at": datetime.datetime.fromtimestamp(now_ts + TA_SNAP_TTL_S).astimezone().isoformat(timespec="seconds"),
+        "freshness": "LIVE",
+        "sha256": "",
+        "sha_scope": "sort_keys json of snapshot body without canon_meta",
+    }
+    out["canon_meta"] = meta
+    meta["sha256"] = _ta_body_sha(out)
+    out["canon_meta"] = meta
+    return meta
+
+
 def build_board(out: dict) -> list[str]:
     qc = out.get("queue_counts", {}).get("data", {})
     pm = out.get("psi_mem", {}).get("data", {})
@@ -2013,9 +2580,236 @@ def build_board(out: dict) -> list[str]:
     return lines[:21]  # 261228 구조개선-25: Day-N 추세 1줄 추가(20→21, NAS 줄 보존)
 
 
+
+# ---------- 261230 §12.5① 주간 자기 진단 3숫자 (읽기 전용 · 0토큰 · 새 DB/데몬 0) ----------
+# ① 예외 부담 = 활성 임시 스위치(state/env_switch_expiry.json total_active) + 수동 우회(state/compound_bypass_audit.json total_hits)
+# ② 재사용률 = 완료 영수증(state/work_core_runs/run_*.json) skill_real_use 실측 — core_kit._weekly_reuse_measured_line 과 같은 규칙
+# ③ 무개입 성공률 = queue.db events 전이 축약(연속 중복·제외 토글 제거) 뒤 첫 진행중 1회→완료, 완료 뒤 재지시/재개 없음
+# 표본이 MIN_WEEKLY_SAMPLE 미만이거나 원본이 없으면 값을 None·status UNKNOWN(미확인)으로 두고 0 으로 채우지 않는다.
+# 롤백(1초): WEEKLY_SELF_DIAG_V1=0 → 스냅샷에 weekly_self_diag 키를 붙이지 않는다(기본 0 = 이미 OFF).
+#            CLI --weekly-diag 는 읽기 전용 함수만 부르며 아무것도 쓰지 않는다.
+MIN_WEEKLY_SAMPLE = 20
+WEEKLY_SELF_DIAG_SCHEMA = "weekly_self_diag_v1"
+
+
+def _wsd_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wsd_num(v):
+    if isinstance(v, bool):
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _wsd_queue_db(h):
+    for p in (h / "queue.db", h / "state" / "queue.db", h / "local_queue" / "백로그_큐" / "queue.db"):
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def build_weekly_self_diag(home=None, days=7, now=None) -> dict:
+    h = pathlib.Path(home) if home else (HOME / ".hermes")
+    now_ts = time.time() if now is None else float(now)
+    days = max(1, int(days))
+    cutoff = now_ts - days * 86400.0
+    out = {
+        "schema": WEEKLY_SELF_DIAG_SCHEMA, "ok": True, "flag": "WEEKLY_SELF_DIAG_V1",
+        "generated_at": datetime.datetime.fromtimestamp(now_ts).astimezone().isoformat(timespec="seconds"),
+        "window_days": days, "min_sample": MIN_WEEKLY_SAMPLE,
+        "numbers": {}, "display_lines": [], "unknown": [],
+    }
+
+    # ① 예외 부담 — 활성 임시 스위치 + 수동 우회
+    sw = _wsd_json(h / "state" / "env_switch_expiry.json") or {}
+    bp = _wsd_json(h / "state" / "compound_bypass_audit.json") or {}
+    sw_active = _wsd_num(sw.get("total_active"))
+    sw_expired = _wsd_num(sw.get("expired_count"))
+    bp_hits = _wsd_num(bp.get("total_hits"))
+    ex = {"label": "예외 부담", "direction": "down", "status": "OK", "value": None,
+          "switches_active": sw_active, "switches_expired": sw_expired,
+          "manual_bypass_hits": bp_hits,
+          "sources": ["state/env_switch_expiry.json", "state/compound_bypass_audit.json"],
+          "updated": sw.get("updated") or ""}
+    if sw_active is None and bp_hits is None:
+        ex["status"] = "UNKNOWN"
+        ex["reason"] = "원본 상태파일 없음·필드 없음"
+    elif sw_active is None or bp_hits is None:
+        ex["status"] = "PARTIAL"
+        ex["reason"] = "원본 2개 중 1개만 확인"
+    else:
+        ex["value"] = sw_active + bp_hits
+    out["numbers"]["exception_burden"] = ex
+
+    # ② 재사용률 — 완료 영수증 skill_real_use 실측 (core_kit 과 같은 규칙)
+    rdir = h / "state" / "work_core_runs"
+    measured = counted = unmeasured = 0
+    try:
+        runs = sorted(rdir.glob("run_*.json"))
+    except Exception:  # noqa: BLE001
+        runs = []
+    for p in runs:
+        try:
+            if p.stat().st_mtime < cutoff:
+                continue
+            d = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        sru = d.get("skill_real_use")
+        if not isinstance(sru, dict) or sru.get("measured") is not True:
+            unmeasured += 1
+            continue
+        measured += 1
+        try:
+            cn = int(sru.get("counted_n") or 0)
+        except (TypeError, ValueError):
+            cn = 0
+        if cn > 0:
+            counted += 1
+    lookups = 0
+    try:
+        llog = h / "state" / "parts_lookup_log.jsonl"
+        if llog.is_file():
+            for ln in llog.read_text(encoding="utf-8", errors="ignore").splitlines()[-2000:]:
+                try:
+                    if float(json.loads(ln).get("ts") or 0) >= cutoff:
+                        lookups += 1
+                except Exception:  # noqa: BLE001
+                    continue
+    except OSError:
+        pass
+    ru = {"label": "재사용률", "direction": "up", "status": "OK", "value": None,
+          "measured": measured, "counted": counted, "unmeasured": unmeasured, "lookups": lookups,
+          "sources": ["state/work_core_runs/run_*.json skill_real_use", "state/parts_lookup_log.jsonl"]}
+    if measured < MIN_WEEKLY_SAMPLE:
+        ru["status"] = "UNKNOWN"
+        ru["reason"] = "실측 표본 %d건 < %d" % (measured, MIN_WEEKLY_SAMPLE)
+    else:
+        ru["value"] = round(counted * 100.0 / measured, 1)
+    out["numbers"]["reuse_rate"] = ru
+
+    # ③ 무개입 성공률 — queue.db 전이 축약: 첫 진행중 1회 → 완료, 완료 뒤 재지시·재개 없음
+    ni = {"label": "무개입 성공률", "direction": "up", "status": "OK", "value": None,
+          "clean": 0, "retry": 0, "reopen": 0, "sample": 0,
+          "sources": ["queue.db events(kind=transition)"]}
+    qdb = _wsd_queue_db(h)
+    seq = None
+    if qdb is None:
+        ni["status"] = "UNKNOWN"
+        ni["reason"] = "queue.db 없음"
+    else:
+        try:
+            import sqlite3 as _wsd_sqlite3
+            con = _wsd_sqlite3.connect("file:%s?mode=ro" % str(qdb), uri=True, timeout=1.5)
+            seq = {}
+            try:
+                cur = con.execute(
+                    "SELECT ticket_id, detail FROM events WHERE kind='transition' AND ts > ? ORDER BY seq",
+                    (cutoff,))
+                for tid, det in cur:
+                    s = str(det or "").split(" ", 1)[0]
+                    if not tid or not s or s == "제외":
+                        continue
+                    v = seq.setdefault(str(tid), [])
+                    if not v or v[-1] != s:
+                        v.append(s)
+            finally:
+                con.close()
+        except Exception as e:  # noqa: BLE001
+            seq = None
+            ni["status"] = "UNKNOWN"
+            ni["reason"] = "queue.db 읽기 실패: %s: %s" % (type(e).__name__, str(e)[:80])
+    if seq is not None:
+        clean = retry = reopen = 0
+        for v in seq.values():
+            if "완료" not in v or "진행중" not in v:
+                continue
+            i = v.index("완료")
+            pre, post = v[:i], v[i + 1:]
+            if any(s in ("대기", "진행중", "보류") for s in post):
+                reopen += 1
+            elif sum(1 for s in pre if s == "진행중") > 1:
+                retry += 1
+            else:
+                clean += 1
+        sample = clean + retry + reopen
+        ni.update({"clean": clean, "retry": retry, "reopen": reopen, "sample": sample})
+        if sample < MIN_WEEKLY_SAMPLE:
+            ni["status"] = "UNKNOWN"
+            ni["reason"] = "표본 %d건 < %d" % (sample, MIN_WEEKLY_SAMPLE)
+        else:
+            ni["value"] = round(clean * 100.0 / sample, 1)
+    out["numbers"]["no_intervention_success_rate"] = ni
+
+    # 사람이 읽는 3줄 + 미확인 목록
+    labels = {"exception_burden": "① 예외 부담", "reuse_rate": "② 재사용률",
+              "no_intervention_success_rate": "③ 무개입 성공률"}
+    lines = []
+    for key in ("exception_burden", "reuse_rate", "no_intervention_success_rate"):
+        n = out["numbers"][key]
+        if n.get("status") == "OK" and n.get("value") is not None:
+            if key == "exception_burden":
+                lines.append("① 예외 부담 %d (임시 스위치 %d · 수동 우회 %d) ↓" % (
+                    n["value"], n.get("switches_active") or 0, n.get("manual_bypass_hits") or 0))
+            elif key == "reuse_rate":
+                lines.append("② 재사용률 %.1f%% (실측 %d/%d · 조회 %d) ↑" % (
+                    n["value"], n["counted"], n["measured"], n.get("lookups") or 0))
+            else:
+                lines.append("③ 무개입 성공률 %.1f%% (첫 완료 %d/%d · 재시도 %d · 재개 %d) ↑" % (
+                    n["value"], n["clean"], n["sample"], n["retry"], n["reopen"]))
+        else:
+            out["unknown"].append(key)
+            lines.append("%s %s — %s" % (labels[key], n.get("status", "UNKNOWN"),
+                                         n.get("reason") or "미확인"))
+    out["display_lines"] = lines
+    out["status"] = "OK" if not out["unknown"] else "UNKNOWN"
+    return out
+
+
+def _acquire_psi_mem(primary):
+    """Keep a successful diagnostic response or sample this host on failure."""
+    if os.getenv("PSI_MEM_LOCAL_FALLBACK_V1", "1").strip() == "0":
+        return primary
+    if isinstance(primary, dict) and primary.get("ok") is True:
+        return primary
+    try:
+        pressure = {}
+        for name in ("cpu", "memory", "io"):
+            lines = (pathlib.Path("/proc/pressure") / name).read_text().splitlines()
+            some = next(line for line in lines if line.startswith("some "))
+            value = float(re.search(r"\bavg10=(\d+(?:\.\d+)?)\b", some)[1])
+            if not 0 <= value <= 100:
+                return primary
+            pressure[name] = value
+        info = pathlib.Path("/proc/meminfo").read_text()
+        available = int(re.search(r"^MemAvailable:\s+(\d+) kB$", info, re.M)[1])
+    except (OSError, ValueError, StopIteration, TypeError):
+        return primary
+    return {"ok": True, "action": "psi_mem", "source": "local_proc",
+            "upstream_error": "HTTP 403" if isinstance(primary, dict) and
+            "HTTP Error 403" in str(primary.get("error")) else "diag_failed",
+            "data": {"psi_some_avg10": pressure, "mem_available_kb": available}}
+
+
 def build_snapshot(dry_run: bool = False) -> dict:
     tok = _read_token()
     out: dict = {"generated_at": _now_iso()}
+    # 261230 TIME_AXIS_CANON_META_V1: 덮어쓰기 전 직전 정본의 canon_meta 를 읽어 revision 을 잇는다(새 DB 0).
+    _ta_prev_meta = _ta_read_prev_meta() if _ta_on() else {}
     for act in ("queue_counts", "psi_mem", "core_lock_status"):
         out[act] = _diag(tok, act)
 
@@ -2023,6 +2817,7 @@ def build_snapshot(dry_run: bool = False) -> dict:
     #   queue_counts 가 ok!=True 이거나 대기·진행중·보류·완료 4필드가 int 가 아니면 같은 호스트 큐 폴더를
     #   직접 센다(diag queue_counts 와 같은 규칙·읽기 전용). consistency 의 queue_counts_unavailable 오탐 제거.
     out["queue_counts"] = _acquire_queue_counts(tok, out.get("queue_counts"))
+    out["psi_mem"] = _acquire_psi_mem(out.get("psi_mem"))
 
     # [261229 슬롯2] WAIT_READY_SPLIT_V1(기본 1, 롤백 =0): 대기/ 를 실행(ready:true)과 승인·조건 대기(ready:false)로 분리
     if os.environ.get("WAIT_READY_SPLIT_V1", "1").strip() != "0":
@@ -2154,8 +2949,35 @@ def build_snapshot(dry_run: bool = False) -> dict:
         except Exception as e:  # noqa: BLE001
             out["boss_card_canon4"] = {"schema": "boss_card_canon4_v1", "ok": False, "aligned": False,
                                        "error": str(e)[:120]}
+    # 261230 §12.5①: 주간 자기 진단 3숫자(예외 부담·재사용률·무개입 성공률) — 기본 OFF.
+    # WEEKLY_SELF_DIAG_V1=1 일 때만 스냅샷에 weekly_self_diag 키를 붙인다(읽기 전용 함수).
+    if os.environ.get("WEEKLY_SELF_DIAG_V1", "0").strip().lower() not in ("0", "false", "off", "no", ""):
+        try:
+            out["weekly_self_diag"] = build_weekly_self_diag()
+        except Exception as e:  # noqa: BLE001
+            out["weekly_self_diag"] = {"schema": WEEKLY_SELF_DIAG_SCHEMA, "ok": False, "error": str(e)[:120]}
     if not dry_run:
         _refresh_volatile_counts(out, tok)
+    # 261230 TIMELINE_NOW_V1: 덮어쓰기 전 기존 스냅샷을 직전값으로 읽어 now/PAST/FUTURE/sync + 공간축 affected + 인과축 자리를 만든다.
+    if _tl_on():
+        try:
+            out["timeline"] = build_timeline(out)
+        except Exception as _tle:  # noqa: BLE001
+            out["timeline"] = {"schema": "timeline_now_v1", "flag": "TIMELINE_NOW_V1", "ok": False,
+                               "error": str(_tle)[:120]}
+    # 261230 STRUCT_AUDIT_10GAPS g05: 스냅샷·보스카드 일관성 가드(관측 전용 · 실패해도 스냅샷 무영향)
+    # 롤백(1초): ENV=0 또는 STRUCT_10GAPS_V1=0 → g05.is_enabled()=False → 이 키를 붙이지 않는다.
+    try:
+        import importlib as _s10_im
+        _s10_sd = os.path.dirname(os.path.abspath(__file__))
+        if _s10_sd not in sys.path:
+            sys.path.insert(0, _s10_sd)
+        _s10_g05 = _s10_im.import_module("zr_modules.struct_10gaps.g05_snapshot_consistency_guard")
+        if _s10_g05.is_enabled():
+            out["struct_10gaps_g05"] = _s10_g05.check_snapshot_consistency(out, now_iso=_now_iso())
+    except Exception:
+        pass
+    if not dry_run:
         _write_out(OUT_BOARD, "\n".join(build_board(out)))
         _write_out(OUT_JSON, json.dumps(out, ensure_ascii=False, indent=2))
     # 261227-TOOLS-81-100-TOP6-WIRE #95: 대형 스냅샷(실측 21KB)의 슬림 사본을 jq 스트리밍 필터로 만든다.
@@ -2184,11 +3006,63 @@ def build_snapshot(dry_run: bool = False) -> dict:
                 _write_out(OUT_JSON, json.dumps(out, ensure_ascii=False, indent=2))
         except Exception as e:  # noqa: BLE001
             out["consistency"] = {"ok": False, "error": str(e)[:120]}
+    if (not dry_run) and _tl_on():
+        try:
+            _tl_finalize(out)
+        except Exception as _tle:  # noqa: BLE001
+            if isinstance(out.get("timeline"), dict):
+                out["timeline"]["finalize_error"] = str(_tle)[:80]
+    # 261230 TIME_AXIS_CANON_META_V1: 마지막 쓰기 뒤 canon_meta(produced_at·revision·sha256·freshness)를
+    #   붙여 한 번 더 원자 기록한다. 롤백(1초): TIME_AXIS_CANON_META_V1=0 → 이 블록을 건너뛴다(옛 구조 그대로).
+    if (not dry_run) and _ta_on():
+        try:
+            _ta_attach_meta(out, _ta_prev_meta)
+            _write_out(OUT_JSON, json.dumps(out, ensure_ascii=False, indent=2))
+        except Exception as _tae:  # noqa: BLE001
+            out["timeaxis_meta_error"] = str(_tae)[:80]
     return out
 
 
 def main() -> int:
-    dry = "--dry-run" in sys.argv[1:]
+    argv = sys.argv[1:]
+    if "--timeaxis-state" in argv:
+        # 261230 TIME_AXIS_CANON_META_V1: 정본 시간축 판정 0토큰 CLI — LIVE(→NOW)·STALE·UNKNOWN.
+        #   예: python3 n100_diag_snapshot.py --timeaxis-state [--file <json>] [--now <epoch>]
+        _tf = OUT_JSON
+        if "--file" in argv:
+            try:
+                _tf = pathlib.Path(argv[argv.index("--file") + 1])
+            except (IndexError, ValueError):
+                pass
+        _tn = None
+        if "--now" in argv:
+            try:
+                _tn = float(argv[argv.index("--now") + 1])
+            except (IndexError, ValueError):
+                _tn = None
+        try:
+            _tdoc = json.loads(_tf.read_text(encoding="utf-8"))
+        except Exception as _te:  # noqa: BLE001
+            print(json.dumps({"state": "UNKNOWN", "display": "UNKNOWN", "reason": "read_failed:%s" % type(_te).__name__},
+                             ensure_ascii=False))
+            return 0
+        print(json.dumps(timeaxis_state(_tdoc, now=_tn), ensure_ascii=False))
+        return 0
+    if "--weekly-diag" in argv:
+        # 261230 §12.5①: 주간 자기 진단 3숫자 읽기 전용 실행(스냅샷 무수정 · 0토큰)
+        _wd_days = 7
+        try:
+            if "--days" in argv:
+                _wd_days = int(argv[argv.index("--days") + 1])
+        except (ValueError, IndexError):
+            _wd_days = 7
+        _wd = build_weekly_self_diag(days=_wd_days)
+        if "--json" in argv:
+            print(json.dumps(_wd, ensure_ascii=False, indent=1))
+        else:
+            print("\n".join(_wd.get("display_lines") or []))
+        return 0
+    dry = "--dry-run" in argv
     out = build_snapshot(dry_run=dry)
     payload = {
         "generated_at": out.get("generated_at"),

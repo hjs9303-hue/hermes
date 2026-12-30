@@ -577,6 +577,9 @@ SILENT_EXCLUDED = {
 }
 LEDGER = H / "state/silent_failure_ledger.json"
 _QROOT_CANDIDATES = [H / "local_queue/백로그_큐"]
+SILENT_IO_DECLARED = H / "state/silent_except_io_declared.json"
+SILENT_BATCH_KINDS = ("silent_except_io",)
+SILENT_BATCH_MAX_FILES = 3
 
 
 def _silent_ticket_exists(kind):
@@ -634,7 +637,54 @@ def _raise_silent_ticket(kind, e):
     return m.group(1) if m else ""
 
 
-def ledger_update(counts, create_tickets=False, now=None):
+def _silent_file_counts(hits_list):
+    """silent_except_io 히트('rel:Lnn')를 파일별 건수로 집계 (261229-620 분할)."""
+    out = {}
+    for item in (hits_list or []):
+        rel = str(item).rsplit(":L", 1)[0]
+        out[rel] = out.get(rel, 0) + 1
+    return out
+
+
+def _raise_silent_file_ticket(kind, e, rel, n, total, nfiles):
+    """261229-620 구조개선: 파일별 배치 티켓. 이 파일 건수를 1건 이상 줄이면 통과(건수 감소 검증)."""
+    import subprocess
+    qb = H / "scripts/queue_board.py"
+    target = H / rel
+    title = "[조용한실패] %s %d건 — %s 파일 배치" % (kind, n, rel)
+    content = (
+        "## 조용한 실패 파일별 배치 티켓 (261229-620 분할)\n"
+        "- silent_kind: %s\n"
+        "- 파일: %s (%d건) · 전체 %d건 / %d파일\n"
+        "- 선언파일: %s\n"
+        "- 확인: python3 ~/.hermes/scripts/ast_bug_scan.py --json %s\n"
+        "- 완료조건: 이 파일의 %s 건수를 %d건 미만으로 줄이면 verify_cmd 통과.\n"
+        % (kind, rel, n, total, nfiles, SILENT_IO_DECLARED, target, kind, n)
+    )
+    verify_cmd = (
+        "python3 -c \"import json,subprocess,sys;d=json.loads(subprocess.check_output(["
+        "sys.executable,'%s','--json','%s']));n=int(d['counts'].get('%s',0));"
+        "print('SILENT_FILE_COUNT',n);sys.exit(0 if n<%d else 1)\""
+        % (H / "scripts/ast_bug_scan.py", target, kind, n)
+    )
+    try:
+        r = subprocess.run([sys.executable, str(qb), "add", "--title", title, "--content", content,
+                            "--approved", "--source", "ast_bug_scan_silent", "--priority", "2",
+                            "--size", "작음", "--recipe", "custom", "--file", str(target),
+                            "--verify-cmd", verify_cmd],
+                           capture_output=True, text=True, timeout=60)
+    except Exception as _e:
+        print("[ast_bug_scan ledger] batch add ERR: %s" % _e, file=sys.stderr)
+        return ""
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0 or "생성 거절" in out:
+        return ""  # 261229-620 후속: 큐 입구 중복 차단(rc=12)은 성공이 아니다
+    import re as _re
+    m = _re.search(r"\b(\d{6}-[A-Za-z0-9][A-Za-z0-9_-]*)\b", out)
+    return m.group(1) if m else ""
+
+
+def ledger_update(counts, create_tickets=False, now=None, file_counts=None):
     """조용한 실패 장부 갱신. 만료 지난 종류만(create_tickets=True) 티켓으로 올린다."""
     import datetime
     now = now or datetime.datetime.now().astimezone()
@@ -676,6 +726,29 @@ def ledger_update(counts, create_tickets=False, now=None):
             if now < exp:
                 continue
             if _silent_ticket_exists(k):
+                continue
+            if os.environ.get("AST_SILENT_BATCH_V1", "1").strip() != "0" and k in SILENT_BATCH_KINDS and file_counts:
+                # 261229-620 구조개선: 전역 1장 대신 파일별 배치 티켓 + 선언파일 + 건수 감소 검증.
+                fc = {str(f): int(n) for f, n in (file_counts or {}).items() if int(n or 0) > 0}
+                total = int(e.get("count") or sum(fc.values()))
+                try:
+                    SILENT_IO_DECLARED.write_text(json.dumps(
+                        {"kind": k, "declared_at": now.isoformat(timespec="seconds"), "total": total,
+                         "files": dict(sorted(fc.items(), key=lambda x: (-x[1], x[0])))},
+                        ensure_ascii=False, indent=1), encoding="utf-8")
+                except Exception as _de:
+                    print("[ast_bug_scan ledger] declared ERR: %s" % _de, file=sys.stderr)
+                tops = sorted(fc.items(), key=lambda x: (-x[1], x[0]))[:SILENT_BATCH_MAX_FILES]
+                tids = []
+                for _rel, _n in tops:
+                    _tid = _raise_silent_file_ticket(k, e, _rel, _n, total, len(fc))
+                    if _tid:
+                        tids.append(_tid)
+                        break  # 제목 중복 게이트 때문에 같은 회차엔 1장만 발급(다음 회차에 다음 파일)
+                if tids:
+                    e["ticketed_at"] = now.isoformat(timespec="seconds")
+                    e["ticket_id"] = ",".join(tids)
+                    created.extend(tids)
                 continue
             tid = _raise_silent_ticket(k, e)
             e["ticketed_at"] = now.isoformat(timespec="seconds")
@@ -926,7 +999,8 @@ def main():
             dedup = None
     if not args:  # 전체 스캔일 때만 장부 갱신(단일 파일 게이트는 건수를 덮지 않는다)
         try:
-            ledger_update(counts_now, create_tickets=ledger_apply)
+            ledger_update(counts_now, create_tickets=ledger_apply,
+                          file_counts=_silent_file_counts(hits.get("silent_except_io")))
         except Exception as _le:
             print("[ast_bug_scan ledger ERR] %s" % _le, file=sys.stderr)
     if as_json:
@@ -938,14 +1012,24 @@ def main():
         print(json.dumps(payload, ensure_ascii=False))
         return exit_rc
     print(f"SCANNED={scanned} ({len(keys)} patterns)")
+    # Human noise only; JSON/hit counts, strict exit, ledger and F821 remain.
+    _brief_lint = os.environ.get("AST_LINT_BRIEF_V1", "1").strip() == "1"  # 261230 보물B-4: 기본 ON 승격 · 1초 롤백 AST_LINT_BRIEF_V1=0
+    _lint_detail = {"ruff_unused_import", "ruff_unused_var"}
     for k in keys:
         arr = hits[k]
         print(f"[{k}] {len(arr)}")
+        if _brief_lint and k in _lint_detail:
+            if arr:
+                print("  - lint detail available in --json; count/exit preserved")
+            continue
         for item in arr[:5]:
             print(f"  - {item}")
     if dedup is not None:
         print(f"[dedup] 같은 파일+같은 줄 통합: 원 {dedup['total_hits']}건 → {dedup['unique_locations']}곳 (합침 {dedup['merged']}건)")
-        for it in dedup["items"][:10]:
+        _brief_items = dedup["items"]
+        if _brief_lint:
+            _brief_items = [it for it in _brief_items if not set(it.get("kinds") or ()) <= _lint_detail]
+        for it in _brief_items[:10]:
             ev = it.get("evidence") or {}
             print(f"  - {it['file']}:L{it['line']} [{','.join(it['kinds'])}] ×{it['count']} — {str(ev.get('text', ''))[:90]}")
     return exit_rc

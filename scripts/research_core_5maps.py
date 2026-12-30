@@ -28,8 +28,47 @@ from zr_modules import research_core_maps_v1 as _rcm  # noqa: E402
 GEM_TOP10 = os.path.join(_SCRIPTS, "codepack_modules", "gem_top10", "gem_top10_modules")
 
 
+def _rcm_l6_envelope_on() -> bool:
+    """261231 L6-SET2 design 02: brief 결과에 상태4값·관측시각을 붙이는 얇은 봉투.
+    기본 OFF — RCM_L6_ENVELOPE_V1=1 일 때만 켜진다(1초 롤백: =0)."""
+    return os.environ.get("RCM_L6_ENVELOPE_V1", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _rcm_l6_status4(payload):
+    """기존 brief 결과 → L6 4상태(FOUND/NOT_FOUND/STALE/ERROR)로 정규화(관측)."""
+    if payload is None:
+        return "ERROR"
+    if not isinstance(payload, dict):
+        return "ERROR"
+    if str(payload.get("freshness") or "").upper() in ("STALE", "EXPIRED"):
+        return "STALE"
+    ms = str(payload.get("map1_status") or "").upper()
+    if ms in ("ERROR", "FAIL", "FAILED"):
+        return "ERROR"
+    try:
+        if payload.get("map1_items") is not None and int(payload.get("map1_items")) > 0:
+            return "FOUND"
+    except Exception:
+        pass
+    if ms in ("OK", "FOUND", "EMPTY") or payload.get("freshness"):
+        return "NOT_FOUND"
+    return "ERROR"
+
+
 def main():
-    return _rcm.main(sys.argv[1:])
+    a = sys.argv[1:]
+    if a and a[0] == "brief" and _rcm_l6_envelope_on():
+        import json as _json
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        payload = _rcm.brief(" ".join(a[1:]) or "")
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            payload["l6_status4"] = _rcm_l6_status4(payload)
+            payload["checked_at"] = _dt.now(_tz(_td(hours=9))).isoformat(timespec="seconds")
+            payload["l6_env"] = "RCM_L6_ENVELOPE_V1"
+        print(_json.dumps(payload, ensure_ascii=False))
+        return 0
+    return _rcm.main(a)
 
 
 if __name__ == "__main__":

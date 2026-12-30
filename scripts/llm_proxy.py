@@ -69,6 +69,27 @@ except Exception:  # noqa: BLE001 — 가드 import 실패가 프록시를 막�
     _guard = None
 
 
+def _lp_flag_on(name: str, default: bool = True) -> bool:
+    """261230 ARCH-R1 MERGE fix: 패치가 호출만 하고 정의를 누락한 스위치 평가 함수.
+    flag_registry_v1(단일 레지스트리) 경유, 실패 시 기존 ENV 직접 평가(롤백 안전)."""
+    try:
+        from zr_modules.flag_registry_v1 import flag_on as _fr_flag_on
+        return _fr_flag_on(name, default)
+    except Exception:
+        v = os.environ.get(name)
+        if v is None:
+            return default
+        return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+# 261230 L5-B: 신원 계보(identity_lineage_v1) 1줄 실배선 — 기본 0(OFF)·STRICT=0. 롤백: IDENTITY_LINEAGE_V1=0
+def _lp_lineage_on() -> bool:
+    try:
+        return os.environ.get("IDENTITY_LINEAGE_V1", "0").strip().lower() not in ("0", "false", "no", "off", "")
+    except Exception:
+        return False
+
+
 # ── 토큰 사용량 실측 기록 (2026-12-14 지우님 지시) ─────────────────────────
 # 실제 제공자가 돌려준 사용량만 한 줄씩 남긴다. 값이 없으면 그 요청은 적지 않는다.
 # 기록 실패가 요청을 막으면 안 되므로 예외는 전부 삼킨다(프록시 생존 우선).
@@ -176,16 +197,18 @@ def _boundary_trace3(request=None) -> dict:
     """261227 LASTSHOT-2: 라우터 경계(task_id·lease_gen) — 헤더 → 프록시 env → 호출자 프로세스 env 순.
     롤백: BOUNDARY_TRACE3_V1=0 → {} (llm-usage 행에 필드 안 붙음, 하위호환 100%)."""
     try:
-        if os.getenv("BOUNDARY_TRACE3_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        if not _lp_flag_on("BOUNDARY_TRACE3_V1"):   # 261230 L5-B: flag_registry 경유
             return {}
         tid = lg = ""
         hdrs = getattr(request, "headers", None) if request is not None else None
         if hdrs is not None:
             tid = str(hdrs.get("x-hermes-ticket-id") or hdrs.get("x-hermes-task-id") or "").strip()
             lg = str(hdrs.get("x-hermes-lease-epoch") or hdrs.get("x-hermes-lease-gen") or "").strip()
-        if not tid:
+        # Request headers and existing caller-PID resolution have request scope.
+        _use_daemon = request is None or not _lp_flag_on("V02_USAGE_CONTEXT")   # 261230 L5-B: flag_registry 경유
+        if not tid and _use_daemon:
             tid = str(os.getenv("HERMES_TICKET_ID", "") or "").strip()
-        if not lg:
+        if not lg and _use_daemon:
             lg = str(os.getenv("HERMES_LEASE_EPOCH", "") or os.getenv("HERMES_LEASE_GEN", "") or "").strip()
         if (not tid or not lg) and request is not None:
             pid = _b3_caller_pid(request)
@@ -203,39 +226,68 @@ def _boundary_trace3(request=None) -> dict:
         return {}
 
 
-def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: int = 0, out_chars: int = 0, boundary=None) -> None:
-    """벤더별 usage 키 정규화 + usage 없으면 문자수/4 추정 (LLM_USAGE_EST_V1=0 롤백)."""
+def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: int = 0, out_chars: int = 0, boundary=None, request_id: str = "", cache_hit: bool = False) -> None:
+    """벤더별 usage 키 정규화 + OpenMeter 1:1 정산(OPENMETER_V1=0 롤백) + 문자수/4 추정 (LLM_USAGE_EST_V1=0 롤백)."""
     try:
-        u = usage if isinstance(usage, dict) else {}
-        if isinstance(u.get("usageMetadata"), dict):
-            u = {**u, **u["usageMetadata"]}
-        def _int(*keys):
-            for k in keys:
-                v = u.get(k)
-                if type(v) is int and v >= 0:
-                    return v
-                if isinstance(v, str) and v.isdigit():
-                    return int(v)
-            return 0
-        tokens_in = _int("prompt_tokens", "promptTokenCount", "input_tokens")
-        tokens_out = _int("completion_tokens", "candidatesTokenCount", "output_tokens")
-        est = False
-        if tokens_in == 0 and tokens_out == 0:
-            if os.getenv("LLM_USAGE_EST_V1", "1") != "1":
+        _om_on = _guard is not None and hasattr(_guard, "openmeter_enabled") and _guard.openmeter_enabled()
+        if _om_on:
+            _settled = _guard.openmeter_settle_usage(
+                request_id, agent, usage,
+                cache_hit=cache_hit, prompt_chars=prompt_chars, out_chars=out_chars,
+                est_enabled=_lp_flag_on("LLM_USAGE_EST_V1"),
+            )
+            if _settled.get("duplicate"):
                 return
-            tokens_in = max(1, prompt_chars // 4) if prompt_chars else 0
-            tokens_out = max(1, out_chars // 4) if out_chars else 0
+            tokens_in = int(_settled.get("in", 0) or 0)
+            tokens_out = int(_settled.get("out", 0) or 0)
+            est = bool(_settled.get("est"))
+            u = usage if isinstance(usage, dict) else {}
+            if isinstance(u.get("usageMetadata"), dict):
+                u = {**u, **u["usageMetadata"]}
+            row = {
+                "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "model": model or "",
+                "provider": provider or "",
+                "in": tokens_in,
+                "out": tokens_out,
+                "agent": _settled.get("caller") or "UNKNOWN",
+                "usage_state": _settled.get("usage_state") or "UNKNOWN",
+            }
+            if request_id:
+                row["request_id"] = str(request_id)[:80]
+            if _settled.get("tokens_unknown"):
+                row["tokens_unknown"] = True
+        else:
+            u = usage if isinstance(usage, dict) else {}
+            if isinstance(u.get("usageMetadata"), dict):
+                u = {**u, **u["usageMetadata"]}
+            def _int(*keys):
+                for k in keys:
+                    v = u.get(k)
+                    if type(v) is int and v >= 0:
+                        return v
+                    if isinstance(v, str) and v.isdigit():
+                        return int(v)
+                return 0
+            tokens_in = _int("prompt_tokens", "promptTokenCount", "input_tokens")
+            tokens_out = _int("completion_tokens", "candidatesTokenCount", "output_tokens")
+            est = False
             if tokens_in == 0 and tokens_out == 0:
-                return
-            est = True
-        row = {
-            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "model": model or "",
-            "provider": provider or "",
-            "in": tokens_in,
-            "out": tokens_out,
-            "agent": agent or "EMPTY_AGENT",  # 261227 호출자 기록 강제: 빈 값 금지
-        }
+                if not _lp_flag_on("LLM_USAGE_EST_V1"):   # 261230 L5-B: flag_registry 경유
+                    return
+                tokens_in = max(1, prompt_chars // 4) if prompt_chars else 0
+                tokens_out = max(1, out_chars // 4) if out_chars else 0
+                if tokens_in == 0 and tokens_out == 0:
+                    return
+                est = True
+            row = {
+                "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "model": model or "",
+                "provider": provider or "",
+                "in": tokens_in,
+                "out": tokens_out,
+                "agent": agent or "EMPTY_AGENT",  # 261227 호출자 기록 강제: 빈 값 금지
+            }
         if est:
             row["est"] = True
         details = u.get("prompt_tokens_details")
@@ -245,11 +297,32 @@ def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: in
             for _bk, _bv in boundary.items():
                 if _bk not in row and _bv not in (None, ""):
                     row[_bk] = _bv
+        if _lp_lineage_on():   # 261230 L5-B: 신원 계보 1줄 실배선(ticket→tk:… / job→job:… / 미귀속→warn:unattributed) · OFF·예외 시 행 무변경
+            try:
+                from zr_modules.identity_lineage_v1 import resolve_identity as _ri
+                _bnd = boundary if isinstance(boundary, dict) else {}
+                _lg = _bnd.get("lease_gen")
+                _ident = _ri(caller=(agent or "llm_proxy"), tid=_bnd.get("ticket") or None,
+                             epoch=(_lg if isinstance(_lg, int) and _lg >= 1 else None))
+                row["lineage_id"] = _ident.lineage_id
+                row["identity_kind"] = _ident.kind
+                if _ident.warning:
+                    row["identity_warning"] = _ident.warning[:160]
+            except Exception:
+                pass
+        if _lp_flag_on("V02_USAGE_CONTEXT"):
+            from v02_usage_context import stamp
+            stamp(row, agent)
+        if os.getenv("D10_ID") == "1":
+            from v02_usage_context import d10_identity
+            d10_identity(row, agent)
         line = json.dumps(row, ensure_ascii=False)
         with _usage_write_lock:
             USAGE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             with USAGE_LOG_PATH.open("a", encoding="utf-8") as handle:
                 handle.write(line + chr(10))
+        if _guard is not None and hasattr(_guard, "record_hourly_tokens"):
+            _guard.record_hourly_tokens(row.get("agent") or agent, request_id, tokens_in + tokens_out)
     except Exception:
         return
 
@@ -459,7 +532,7 @@ def _cache120_deterministic(body: dict):
 
 def _cache_key_meta_on():
     """261228 사각지대 감리: 캐시 키에 호출자·권한·원본 버전 메타를 포함한다(롤백: LLM_CACHE_KEY_META_V1=0)."""
-    return os.getenv("LLM_CACHE_KEY_META_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    return _lp_flag_on("LLM_CACHE_KEY_META_V1")
 
 
 def _cache_key_meta(request=None, caller: str = ""):
@@ -617,7 +690,7 @@ def _extract_response_content(response) -> str:
 
 
 def preflight_llm_guard(prompt: str, caller: str, max_tokens: int = 2048) -> tuple:
-    if os.getenv("EMPTY_GUARD_V1", "1") == "0":
+    if not _lp_flag_on("EMPTY_GUARD_V1"):   # 261230 L5-B: flag_registry 경유
         return (True, "disabled")
     if not prompt or len(prompt.strip()) < 20 or int(max_tokens) < 32:
         return (False, "reject_empty_or_tiny_input")
@@ -631,7 +704,7 @@ def preflight_llm_guard(prompt: str, caller: str, max_tokens: int = 2048) -> tup
 
 
 def record_empty_if_needed(sig: str, content: str, cooldown_s: int = 1800) -> bool:
-    if os.getenv("EMPTY_GUARD_V1", "1") == "0" or not sig or sig == "disabled":
+    if not _lp_flag_on("EMPTY_GUARD_V1") or not sig or sig == "disabled":   # 261230 L5-B: flag_registry 경유
         return False
     if not content or not content.strip():
         with _EMPTY_CIRCUIT_LOCK:
@@ -646,7 +719,7 @@ def _empty_model_penalty(response) -> None:
     반복되면 ProviderState.record_model_failure 가 모델을 격리한다(빈 응답은 과금 0이지만 지연만 소모).
     1초 롤백: LLM_PROXY_EMPTY_MODEL_PENALTY_V1=0 → 기록 안 함.
     """
-    if os.getenv("LLM_PROXY_EMPTY_MODEL_PENALTY_V1", "1").strip() == "0":
+    if not _lp_flag_on("LLM_PROXY_EMPTY_MODEL_PENALTY_V1"):   # 261230 L5-B: flag_registry 경유
         return
     try:
         ep_name = str(response.headers.get("X-Hermes-Provider") or "")
@@ -677,18 +750,53 @@ def _guard_repair_response(response):
     return response
 
 
+def _d10_zero(body):
+    """D10_CACHE 캐시 히트 응답: 캐시 본문을 그대로 주되 usage 는 TRUE_ZERO(0) 로 정직 표기."""
+    data = json.loads(body)
+    if not data.get("choices") or not data["choices"][0].get("message", {}).get("content"):
+        raise ValueError("missing cache content")
+    data["usage"] = dict(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    return json.dumps(data, ensure_ascii=False).encode()
+
+
+def _d10_scoped_cache_key(hck, caller, headers, body):
+    """261230 D10_CACHE: 캐시 키에 인증·테넌트 선별 헤더(Authorization·X-Caller·X-API-Key)만 해시한다.
+    x-request-id·date·traceparent 같은 변동 헤더는 넣지 않아 같은 요청이 재히트되게 하면서
+    Authorization/X-Caller/X-API-Key 가 다르면 서로 다른 캐시 키(테넌트 격리)가 된다."""
+    import hashlib as _d10_hash
+    low = {}
+    try:
+        for _k, _v in headers.items():
+            low[str(_k).lower()] = str(_v)
+    except Exception:
+        pass
+    sel = [low.get("authorization", ""), low.get("x-caller", ""), low.get("x-api-key", "")]
+    auth = _d10_hash.sha256("\x1f".join(sel).encode("utf-8", "ignore")).hexdigest()
+    return _d10_hash.sha256(
+        json.dumps([hck, caller, auth, body], sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     if common.SHUTTING_DOWN:
         raise HTTPException(503, "proxy is shutting down", headers={"Retry-After": "5"})
     body = normalize_request(await request.json())
     _caller_name = _identify_caller(request) or "EMPTY_AGENT"
+    _req_id = str(
+        request.headers.get("x-hermes-request-id")
+        or request.headers.get("x-request-id")
+        or body.get("request_id")
+        or uuid.uuid4()
+    ).strip()[:80]
     _b3_fields = _boundary_trace3(request)   # 261227 LASTSHOT-2: 라우터 경계 task_id(헤더·env)
-    # === LLM_PROXY_GUARD_V1 (261227-ABSORB): 유료차단 · Heavy 입구 · error_hash 3회 중단 ===
+    # === LLM_PROXY_GUARD_V1 (261227-ABSORB): 유료차단 · Heavy 입구 · error_hash 3회 중단 · 1h 토큰 상한 ===
     try:
         if _guard is not None and _guard.enabled():
             _guard.check_request_model(body.get("model") or "")
             _guard.heavy_gate(_guard.proxy_request_meta(body, dict(request.headers)))
+            if hasattr(_guard, "check_hourly_token_cap"):
+                _guard.check_hourly_token_cap(_caller_name)
             if _guard.error_loop_tripped(_caller_name):
                 raise HTTPException(409, "error_hash_stop: 같은 오류 3회 연속 — 상위 큐/이종 레인으로 에스컬레이션",
                                     headers={"Retry-After": "60"})
@@ -706,7 +814,7 @@ async def chat_completions(request: Request):
         _guard_max_tok = 0
     # 261227 PROXY_PROMPT_EXTRACT_ONCE_V1: 같은 messages 본문 발췌(_extract_prompt_text)를 요청당 1회만
     #   (Z26 팽창 경고와 빈 입력 가드가 같은 본문을 두 번 결합·순회하던 것을 1회로). 롤백: =0 → 예전 두 번 발췌.
-    _prompt_once = os.getenv("PROXY_PROMPT_EXTRACT_ONCE_V1", "1") != "0"
+    _prompt_once = _lp_flag_on("PROXY_PROMPT_EXTRACT_ONCE_V1")
     _prompt_txt = _extract_prompt_text(body) if _prompt_once else None
     # 261226-ZG-V1-3WIRE: Z26 프롬프트 팽창 경고(차단 안 함)
     if os.getenv("Z26_WIRE_V1", "1") != "0":
@@ -723,11 +831,29 @@ async def chat_completions(request: Request):
             raise HTTPException(503, f"empty_guard: {_guard_sig}", headers={"Retry-After": "1800"})
         raise HTTPException(400, f"empty_guard: {_guard_sig}")
     _hck = _hcache_key(body, request, _caller_name)
+    if _hck and os.getenv("D10_CACHE") == "1":
+        # Extra scope: selected identity headers + complete request. Never persist headers.
+        _hck = _d10_scoped_cache_key(_hck, _caller_name, request.headers, body)
     _hit = _hcache_get(_hck)
+    if _hit is not None and os.getenv("D10_CACHE") == "1":
+        try:
+            _hit = (_d10_zero(_hit[0]), _hit[1])
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            _hit = None
     if _hit is not None:
         _content, _hdr = _hit
         _hdr = dict(_hdr or {})
         _hdr["X-Hermes-Cache"] = "hit"
+        if _guard is not None and hasattr(_guard, "openmeter_enabled") and _guard.openmeter_enabled():
+            _record_usage_line(
+                _hdr.get("X-Hermes-Model") or body.get("model") or "",
+                _hdr.get("X-Hermes-Provider") or "",
+                {},
+                agent=_caller_name,
+                boundary=_b3_fields,
+                request_id=_req_id,
+                cache_hit=True,
+            )
         return Response(content=_content, media_type="application/json", headers=_hdr)
     # 261226-214: audit_tier2 전용 최후 폴백 유료 레인(일/월 하드캡). OPENAI_CREDIT_ENABLED=0 이면 no-op.
     try:
@@ -748,7 +874,7 @@ async def chat_completions(request: Request):
     lane = canonical_lane(requested_lane)
     interactive = lane == "interactive"
     estimated_tokens = estimate_request_tokens(body)
-    correlation_id = str(uuid.uuid4())
+    correlation_id = _req_id
     admitted = False
     try:
         async with common.ADMISSION.slot(interactive=interactive, lane=lane, estimated_tokens=estimated_tokens):
@@ -779,6 +905,7 @@ async def chat_completions(request: Request):
                     prompt_chars=len(json.dumps(body, ensure_ascii=False)),
                     out_chars=len(getattr(response, "body", b"") or b""),
                     boundary=_b3_fields,
+                    request_id=correlation_id,
                 )
                 try:
                     if not body.get("stream"):

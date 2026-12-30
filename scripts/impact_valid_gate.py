@@ -289,6 +289,69 @@ def _resolve_changed(raw: str, root: Path, nodes: Set[str], by_basename: Dict[st
     return cand, "missing"
 
 
+# ── 261230 수술2: AST 간선 토큰 파일별 (mtime_ns,size) 캐시 ─────────────────────
+# _build_edges 가 매 호출마다 nodes 전부(≈1,016파일)를 read+ast.parse 하느라 9~32초 걸리던 병목.
+# 파일별 후보 토큰(import·문자열 후보·test 식별자)만 캐시에 저장하고, 간선 결선(uniq/amb 판정)은
+# 매번 기존 코드 그대로 수행한다 → 결과 동일, 바뀐 파일만 다시 파싱(평소 0.2초 안쪽).
+# 롤백(1초): IMPACT_EDGE_TOKEN_CACHE_V1=0 → 종전처럼 매번 전부 파싱. 새 DB·데몬·타이머 0.
+EDGE_CACHE_ENV = "IMPACT_EDGE_TOKEN_CACHE_V1"
+EDGE_CACHE_VERSION = 1
+_EDGE_CONST_CAND_RE = re.compile(r"^[\w./\-]+$", re.UNICODE)
+
+
+def _edge_cache_on() -> bool:
+    return os.environ.get(EDGE_CACHE_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _edge_cache_path(root: Path) -> Path:
+    return Path(os.environ.get("IMPACT_EDGE_TOKEN_CACHE_PATH")
+                or str(root / "state" / "impact_edge_token_cache.json"))
+
+
+def _edge_cache_load(path: Path) -> Dict[str, Any]:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        ent = doc.get("entries") if isinstance(doc, dict) else None
+        if isinstance(ent, dict) and doc.get("version") == EDGE_CACHE_VERSION:
+            return ent
+    except Exception:
+        pass
+    return {}
+
+
+def _edge_cache_save(path: Path, entries: Dict[str, Any], keep: Set[str]) -> None:
+    try:
+        pruned = {k: v for k, v in entries.items() if k in keep}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps({"version": EDGE_CACHE_VERSION, "entries": pruned},
+                                  ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _edge_tokens_from_src(src: str, is_test: bool) -> Tuple[List[Any], List[Any], List[str], int]:
+    """파일 1개에서 간선 후보 토큰만 추출 — [(토큰, 등장횟수)] 꼴로 압축해 저장."""
+    try:
+        tree = ast.parse(src)
+    except Exception:
+        return [], [], [], 1
+    imp_n: Dict[str, int] = {}
+    dyn_n: Dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for tok in _import_candidates(node):
+                imp_n[tok] = imp_n.get(tok, 0) + 1
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            v = node.value
+            if not v or len(v) > 200 or not _EDGE_CONST_CAND_RE.match(v):
+                continue
+            dyn_n[v] = dyn_n.get(v, 0) + 1
+    tst = sorted(set(IDENT_RE.findall(src))) if is_test else []
+    return [[k, n] for k, n in imp_n.items()], [[k, n] for k, n in dyn_n.items()], tst, 0
+
+
 def _build_edges(
     root: Path,
     nodes: List[str],
@@ -322,53 +385,88 @@ def _build_edges(
             return
         unknown["ambiguous"][(where, tok)] = kind
 
+    use_cache = _edge_cache_on()
+    cpath = _edge_cache_path(root) if use_cache else None
+    cent = _edge_cache_load(cpath) if cpath is not None else {}
+    cdirty = False
     for rel in nodes:
         p = root / rel
-        try:
-            src = p.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        try:
-            tree = ast.parse(src)
-        except Exception:
-            parse_errors += 1
-            if unknown is not None:
-                unknown["parse_error_sources"].append(rel)
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                for tok in _import_candidates(node):
-                    if tok in amb:
-                        _blocked(tok, rel)
-                        _unknown_amb(tok, rel, "ambiguous_import")
-                        continue
-                    tgt = uniq.get(tok)
-                    if tgt:
-                        _add_edge(tgt, rel, "import", tok)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                v = node.value
-                if not v or len(v) > 200:
+        is_test = "/tests/" in ("/" + rel) and os.path.basename(rel).startswith("test_")
+        imp_toks: List[Any] = []
+        dyn_toks: List[Any] = []
+        tst_toks: List[str] = []
+        if cpath is not None:
+            try:
+                st = os.stat(p)
+                st_key = [st.st_mtime_ns, st.st_size]
+            except OSError:
+                continue
+            ent = cent.get(rel)
+            if isinstance(ent, dict) and ent.get("v") == EDGE_CACHE_VERSION and ent.get("m") == st_key:
+                imp_toks = ent.get("imp") or []
+                dyn_toks = ent.get("dyn") or []
+                tst_toks = ent.get("tst") or []
+                if ent.get("pe"):
+                    parse_errors += 1
+                    if unknown is not None:
+                        unknown["parse_error_sources"].append(rel)
                     continue
-                stem: Optional[str] = None
-                if v in uniq or v in amb:
-                    stem = v
+            else:
+                try:
+                    src = p.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                imp_toks, dyn_toks, tst_toks, pe = _edge_tokens_from_src(src, is_test)
+                cent[rel] = {"v": EDGE_CACHE_VERSION, "m": st_key, "pe": int(pe),
+                             "imp": imp_toks, "dyn": dyn_toks, "tst": tst_toks}
+                cdirty = True
+                if pe:
+                    parse_errors += 1
+                    if unknown is not None:
+                        unknown["parse_error_sources"].append(rel)
+                    continue
+        else:
+            try:
+                src = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            imp_toks, dyn_toks, tst_toks, pe = _edge_tokens_from_src(src, is_test)
+            if pe:
+                parse_errors += 1
+                if unknown is not None:
+                    unknown["parse_error_sources"].append(rel)
+                continue
+        for tok, n in imp_toks:
+            if tok in amb:
+                for _ in range(int(n)):
+                    _blocked(tok, rel)
+                    _unknown_amb(tok, rel, "ambiguous_import")
+                continue
+            tgt = uniq.get(tok)
+            if tgt:
+                _add_edge(tgt, rel, "import", tok)
+        for v, n in dyn_toks:
+            stem: Optional[str] = None
+            if v in uniq or v in amb:
+                stem = v
+            else:
+                m = DOTTED_RE.match(v)
+                if m and (m.group(1) in uniq or m.group(1) in amb):
+                    stem = m.group(1)
                 else:
-                    m = DOTTED_RE.match(v)
-                    if m and (m.group(1) in uniq or m.group(1) in amb):
-                        stem = m.group(1)
-                    else:
-                        m2 = FILEPATH_RE.match(v)
-                        if m2 and (m2.group(1) in uniq or m2.group(1) in amb):
-                            stem = m2.group(1)
-                if stem is None:
-                    continue
-                if stem in amb:
+                    m2 = FILEPATH_RE.match(v)
+                    if m2 and (m2.group(1) in uniq or m2.group(1) in amb):
+                        stem = m2.group(1)
+            if stem is None:
+                continue
+            if stem in amb:
+                for _ in range(int(n)):
                     _blocked(stem, rel)
                     _unknown_amb(stem, rel, "ambiguous_dynamic_ref")
-                    continue
-                _add_edge(uniq[stem], rel, "dynamic_ref", stem)
-        if "/tests/" in ("/" + rel) and os.path.basename(rel).startswith("test_"):
-            for tok in set(IDENT_RE.findall(src)):
+                continue
+            _add_edge(uniq[stem], rel, "dynamic_ref", stem)
+        if is_test:
+            for tok in tst_toks:
                 if tok in amb:
                     if not tok.startswith("__"):
                         _blocked(tok, rel)
@@ -378,6 +476,8 @@ def _build_edges(
                 if tgt:
                     _add_edge(tgt, rel, "test_ref", tok)
 
+    if cpath is not None and cdirty:
+        _edge_cache_save(cpath, cent, set(nodes))
     blocked["parse_errors"] = int(blocked.get("parse_errors", 0)) + parse_errors
     return rev
 

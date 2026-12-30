@@ -166,14 +166,32 @@ def phone_checks(page):
     return out
 
 
+def _net_changed_only(errs, fail_reasons):
+    """261230: 모든 오류가 일시 네트워크 변경(ERR_NETWORK_CHANGED)뿐이면 오탐 후보(재시도 1회용)."""
+    return (bool(errs) and bool(fail_reasons)
+            and all("ERR_NETWORK_CHANGED" in str(e) for e in errs)
+            and all("ERR_NETWORK_CHANGED" in str(f) for f in fail_reasons))
+
+
+def _netretry_enabled():
+    """1초 롤백: NIGHTLY_6APP_NETRETRY_V1=0 → 재시도 안 함(기존 100% 그대로)."""
+    return os.getenv("NIGHTLY_6APP_NETRETRY_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def browser_check(browser, key, path):
-    errs, failed = [], []
+    errs, failed, failed_err = [], [], []
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
                               is_mobile=True, has_touch=True)
     page = ctx.new_page()
     page.on("pageerror", lambda e: errs.append(str(e)[:200]))
     page.on("console", lambda m: errs.append(m.text[:200]) if m.type == "error" and not any(s in m.text for s in IGNORE) else None)
-    page.on("requestfailed", lambda r: failed.append(r.url[:160]))
+    def _on_reqfail(r):
+        failed.append(r.url[:160])
+        try:
+            failed_err.append(str(r.failure or ""))
+        except Exception:
+            failed_err.append("")
+    page.on("requestfailed", _on_reqfail)
     try:
         resp = page.goto(BASE + path, wait_until="domcontentloaded", timeout=25000)
         status = resp.status if resp else 0
@@ -194,6 +212,7 @@ def browser_check(browser, key, path):
         warns.append("dark_contrast_low:%.2f" % mc)
     return {"status": status, "error_count": len(errs), "failed_request_count": len(failed),
             "overflow_px": overflow, "body_text_chars": int(info["bt"]), "errors": errs[:3],
+            "net_changed_only": _net_changed_only(errs, failed_err),
             "phone_check": pc, "warns": warns, "ok": ok}
 
 
@@ -215,7 +234,15 @@ def run():
             br = p.chromium.launch(headless=True, args=["--no-sandbox"])
             for key, path, name in APPS:
                 if apps[key]["http"] == 200:
-                    apps[key].update(browser_check(br, key, path))
+                    res = browser_check(br, key, path)
+                    # 261230: ERR_NETWORK_CHANGED만 전부 나온 순간 오탐(도커 veth churn 등) → 1회만 재시도. 롤백 NIGHTLY_6APP_NETRETRY_V1=0
+                    if res.get("net_changed_only") and _netretry_enabled():
+                        time.sleep(1.0)
+                        res2 = browser_check(br, key, path)
+                        res2["transient_net_changed_retried"] = True
+                        res2["first_try_error_count"] = res.get("error_count")
+                        res = res2
+                    apps[key].update(res)
                 else:
                     apps[key]["ok"] = False
             br.close()
@@ -269,6 +296,102 @@ def run():
         rec["phone_list_updated"] = False
         rec["phone_list_error"] = str(e)[:200]
     return rec
+
+
+def primo_compile(preset, switches, *, touch, visible, slots, writable, colors):
+    """Build a scoped candidate only. Evidence comes from the rendered page."""
+    import re
+    app = preset['app']
+    theme = preset['id']
+    if (set(switches) != {'data-'+k for k in ('app','theme','radius','font','density')}
+            or app not in ('music','study','shift','invest','reading','home')
+            or switches['data-app'] != app or switches['data-theme'] != theme
+            or not re.fullmatch(app+r'\.[a-zA-Z0-9_-]+', theme)
+            or switches['data-radius'] not in ('sharp','soft','round')
+            or switches['data-font'] not in ('pretendard','noto_serif','mono')
+            or switches['data-density'] not in ('compact','default','airy')):
+        raise ValueError('switch')
+    t = preset['tokens']
+    def rgb(h):
+        if not re.fullmatch('#[0-9a-fA-F]{6}', h):
+            raise ValueError('color')
+        return tuple(bytes.fromhex(h[1:]))
+    def lum(h):
+        parts = [n/255 for n in rgb(h)]
+        return sum(w*(v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4)
+                   for v,w in zip(parts, (.2126,.7152,.0722)))
+    def ratio(a,b):
+        x,y = sorted([lum(a),lum(b)])
+        return (y+.05)/(x+.05)
+    ink = t.get('accent_ink', max(('#FFFFFF','#000000'), key=lambda c:ratio(c,t['accent'])))
+    if (any(ratio(t['text'], t[b]) < 7 or ratio(t['text_sub'], t[b]) < 4.5
+            for b in ('bg','surface')) or ratio(ink,t['accent']) < 4.5):
+        raise ValueError('contrast')
+    if not visible.strip() or not touch or any(w < 44 or h < 44 for w,h in touch):
+        raise ValueError('touch')
+    palette = [rgb(c) for c in [*colors,t['text'],t['text_sub'],t['accent']]]
+    if ((app == 'study' and (any(b > max(r,g)+30 for r,g,b in palette)
+                             or re.search('교번|투자',visible)))
+            or (app == 'music' and set(slots) & {'home-lp','home-eq'})
+            or (app == 'shift' and re.search('개인|N100',visible,re.I))
+            or (app == 'invest' and (writable or 'signal-neon' in slots
+                or any((r>239 and max(g,b)<60) or (b>239 and max(r,g)<60)
+                       for r,g,b in palette)))
+            or (app == 'reading' and rgb(t['bg'])[0] <= rgb(t['bg'])[2])
+            or (app == 'home' and (preset['mode'] != 'light' or lum(t['bg']) < .7))):
+        raise ValueError('isolation')
+    props = {k.replace('_','-'): t[k] for k in ('bg','surface','line','text','text_sub','accent')}
+    props['on-accent'] = ink
+    for color in props.values():
+        rgb(color)
+    return (f':root[data-app="{app}"][data-theme="{theme}"]' + '{' +
+            ';'.join(f'--primo-{k}:{v}' for k,v in props.items()) + '}')
+
+
+def primo_pack(html, before, after):
+    """Only immutable public static bytes. No templating or HTML rewrites."""
+    import gzip
+    if not html or not before or before != after:
+        raise ValueError('pixel drift')
+    packed = gzip.compress(html, compresslevel=9, mtime=0)
+    if gzip.decompress(packed) != html or len(packed) >= len(html):
+        raise ValueError('no lossless gain')
+    return packed
+
+
+def primo_check(page, preset, switches, html):
+    """Caller supplies a stable isolated staging page. No navigation or persistence."""
+    def snap():
+        page.evaluate('async () => { await document.fonts.ready }')
+        return page.screenshot(full_page=True, animations='disabled')
+    def evidence():
+        return page.evaluate("""() => {
+          const all = [...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length);
+          const controls = all.filter(e=>e.matches('button,a[href],input,[role=button]'));
+          return {visible:document.body.innerText, slots:all.map(e=>e.dataset.slot||''),
+            touch:controls.map(e=>{const b=e.getBoundingClientRect();return [b.width,b.height]}),
+            writable:controls.some(e=>e.matches('[data-write],button[type=submit]') ||
+              /주문|매수|매도|저장/.test(e.innerText)),
+            colors:[...new Set(all.filter(e=>e.innerText).map(e=>'#'+getComputedStyle(e).color
+              .match(/[0-9]+/g).slice(0,3).map(x=>Number(x).toString(16).padStart(2,'0')).join('')))]};
+        }""")
+    try:
+        if not page.evaluate('(s)=>Object.entries(s).every(([k,v])=>document.documentElement.getAttribute(k)===v)', switches):
+            raise ValueError('inactive switches')
+        before = snap()
+        css = primo_compile(preset, switches, **evidence())
+        node = page.add_style_tag(content=css)
+        try:
+            primo_compile(preset, switches, **evidence())
+            after = snap()
+            packed = primo_pack(html, before, after)
+            return css, packed
+        finally:
+            node.evaluate('el => el.remove()')
+    except (ValueError, KeyError, TypeError):
+        if os.getenv('L5_PRIMO_GATE_ENFORCE') == '1':
+            raise
+        return 'WARN', None
 
 
 def main():

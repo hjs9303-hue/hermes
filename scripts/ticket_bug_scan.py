@@ -94,6 +94,38 @@ _MD_ID_RE = re.compile(r"((?:2612|2611)\d{2}-[0-9A-Za-z]+)")
 _DOC_DATE_RE = re.compile(r"(20\d{2})-(\d{2})-(\d{2})")
 
 
+# 261230-244 검사기 오탐 통합: 아카이브 폴더 안 문서는 활성 티켓이 아니다.
+# 종전에는 정확히 "_아카이브/아카이브/_백업" 인 첫 폴더만 제외해서
+# "_아카이브_기반영중복_261228", "archive/dup", "_MANIFEST*.md" 가 활성 티켓으로 세어져
+# mirror_drift·six_pack·files_meta·similar_title 오탐이 났다.
+# 롤백(1초): TICKET_BUG_SCAN_ARCHIVE_SKIP_V1=0 → 종전 판정.
+_ARCHIVE_SKIP_ENV = "TICKET_BUG_SCAN_ARCHIVE_SKIP_V1"
+
+
+def _is_archive_part(part: str) -> bool:
+    """경로 조각이 아카이브/백업 폴더인가. '아카이브개선' 같은 프로젝트 폴더는 아니다."""
+    if os.environ.get(_ARCHIVE_SKIP_ENV, "1").strip() == "0":
+        return part in SKIP_SUBDIRS
+    p = str(part or "").strip()
+    low = p.lower()
+    if p in SKIP_SUBDIRS or low in (".claim_locks", "__pycache__"):
+        return True
+    for tok in ("_아카이브", "아카이브", "_백업", "_archive", "archive", "_backup", "backup"):
+        base = tok.lower()
+        if low == base:
+            return True
+        if low.startswith(base) and len(low) > len(base) and low[len(base)] in "_-0123456789":
+            return True
+    return False
+
+
+def _is_non_ticket_doc(name: str, parts) -> bool:
+    """_MANIFEST 문서나 아카이브 폴더 안 문서는 티켓 검수 대상이 아니다."""
+    if str(name or "").startswith("_MANIFEST"):
+        return os.environ.get(_ARCHIVE_SKIP_ENV, "1").strip() != "0"
+    return any(_is_archive_part(part) for part in list(parts)[:-1])
+
+
 def _tbs_fast_io_on() -> bool:
     return os.environ.get(_TBS_FAST_IO_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
 
@@ -208,7 +240,7 @@ def _collect_inprogress_targets(qroot: pathlib.Path = None) -> set[str]:
     for p in ip_dir.rglob("*.md"):
         if p.name.startswith(".") or ".bak" in p.name:
             continue
-        if any(part in SKIP_SUBDIRS for part in p.relative_to(ip_dir).parts[:-1]):
+        if any(_is_archive_part(part) for part in p.relative_to(ip_dir).parts[:-1]):
             continue
         try:
             txt = p.read_text(encoding="utf-8", errors="ignore")
@@ -453,9 +485,9 @@ def _scan_custom_dir(target_dir: str, apply: bool = False, snapshot: dict = None
                 if not _sub.exists():
                     continue
                 for _root, _dirs, _files in os.walk(_sub):
-                    _dirs[:] = [d for d in _dirs if d not in skip_set and not d.startswith(".")]
+                    _dirs[:] = [d for d in _dirs if not _is_archive_part(d) and not d.startswith(".")]
                     for _fn in _files:
-                        if _fn.endswith(".md") and ".bak" not in _fn and not _fn.startswith("."):
+                        if _fn.endswith(".md") and ".bak" not in _fn and not _fn.startswith(".") and not (_fn.startswith("_MANIFEST") and os.environ.get(_ARCHIVE_SKIP_ENV, "1").strip() != "0"):
                             _rel = str((pathlib.Path(_root) / _fn).relative_to(QROOT))
                             fs_map[_rel] = _fld
             _con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=3)
@@ -785,6 +817,11 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             rel = str(p.relative_to(QROOT))
             parts = p.relative_to(fdir).parts
             in_nested_arch = len(parts) > 1 and parts[0] in ("_아카이브", "아카이브", "_백업")
+            if not in_nested_arch and _is_non_ticket_doc(p.name, parts):
+                # 아카이브 접두사 폴더·영문 archive·_MANIFEST: 활성 티켓 아님.
+                # 의도적으로 둔 문서라 옮기지 않고 검수에서만 뺀다(오탐 방지).
+                nested_archives.append(rel)
+                continue
             if in_nested_arch:
                 nested_archives.append(rel)
                 if apply:
@@ -1066,9 +1103,9 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                 if not _sub.exists():
                     continue
                 for _root, _dirs, _files in os.walk(_sub):
-                    _dirs[:] = [d for d in _dirs if d not in skip_set and not d.startswith(".")]
+                    _dirs[:] = [d for d in _dirs if not _is_archive_part(d) and not d.startswith(".")]
                     for _fn in _files:
-                        if _fn.endswith(".md") and ".bak" not in _fn and not _fn.startswith("."):
+                        if _fn.endswith(".md") and ".bak" not in _fn and not _fn.startswith(".") and not (_fn.startswith("_MANIFEST") and os.environ.get(_ARCHIVE_SKIP_ENV, "1").strip() != "0"):
                             _rel = str((pathlib.Path(_root) / _fn).relative_to(QROOT))
                             fs_map[_rel] = _fld
             _con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=3)
@@ -1429,6 +1466,14 @@ def canary_selftest() -> dict:
         assert _extract_body_target_file("\n- 대상 파일: `미정/코드팩.zip`\n") == ""
         blocked_fm, _, _ = _parse_fm(blocked_txt)
         assert blocked_fm.get("target_file") in ip_targets
+        # 261230-244: 아카이브 오인 방지 — 나쁜 입력(아카이브 문서)은 제외,
+        # 좋은 입력(일반 폴더·아카이브개선 프로젝트 폴더)은 계속 검수 대상.
+        assert _is_archive_part("_아카이브_기반영중복_261228")
+        assert _is_archive_part("archive") and _is_archive_part("_archive_20261216")
+        assert not _is_archive_part("아카이브개선") and not _is_archive_part("대기")
+        assert _is_non_ticket_doc("_MANIFEST_feelM_261228.md", ("_아카이브_기반영중복_261228", "_MANIFEST_feelM_261228.md"))
+        assert _is_non_ticket_doc("auto_QA-1.md", ("archive", "dup", "auto_QA-1.md"))
+        assert not _is_non_ticket_doc("261230-1_정상티켓.md", ("261230-1_정상티켓.md",))
 
         return {"ok": True, "bad_detected": len(bad_hits), "good_detected": len(good_hits), "kinds": sorted(kinds), "wait_claim_states": 3}
 

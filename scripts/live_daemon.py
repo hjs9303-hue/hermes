@@ -255,7 +255,7 @@ def _load_gemini_key() -> str:
     return ""
 
 
-def _ask_free_gemini(q: str, ctx_text: str) -> str:
+def _ask_free_gemini(q: str, ctx_text: str, *, l6_packets=None) -> str:
     # 롤백 스위치: LIVE_AI_TIER2=0 이면 2단(무료 Flash) 호출을 끄고 0토큰 답으로 떨어진다.
     if os.environ.get("LIVE_AI_TIER2", "1") == "0":
         return ""
@@ -269,7 +269,8 @@ def _ask_free_gemini(q: str, ctx_text: str) -> str:
         _flh = _mf_import("free_llm_helper")
         _res = _flh._call_endpoint(
             "gemini", [{"role": "user", "content": prompt}], model="gemini-2.5-flash",
-            max_tokens=300, timeout=8, temperature=0.2)
+            max_tokens=300, timeout=8, temperature=0.2,
+            **(_flh._l6_keys(l6_packets, "gemini") if l6_packets is not None else {}))
         if _res.get("ok") and _res.get("text"):
             return str(_res["text"]).strip()
         _rr = _flh.free_round_robin(prompt, max_tokens=300, timeout=8, agent="live_daemon", max_tries=2)
@@ -314,7 +315,7 @@ def _h7_is_proxy_ack(body) -> bool:
         return False
 
 
-def _h7_fast_worker_reply(target: str, question: str, qid: str, rkey: str) -> None:
+def _h7_fast_worker_reply(target: str, question: str, qid: str, rkey: str, *, l6_packets=None) -> None:
     if os.getenv("HIVE_FAST_REPLY_V1", "1") != "1":
         return
     ans = ""
@@ -332,7 +333,7 @@ def _h7_fast_worker_reply(target: str, question: str, qid: str, rkey: str) -> No
         ctx = f"{st_ko}\n최근로그:\n" + "\n".join(recent[-4:])
         prompt = f"너는 N100 일꾼 '{target}'이다. 아래 한국어 요약과 로그만 근거로 질문에 자연스러운 한국어 1~2줄로 즉답하라(영어/boolean 직역 금지).\n기본상태: {st_ko}\n질문: {question}\n\n{ctx}"
         try:
-            ans = _ask_free_gemini(prompt, ctx) or ""
+            ans = _ask_free_gemini(prompt, ctx, l6_packets=l6_packets) or ""
         except Exception:
             ans = ""
         if not ans:
@@ -376,7 +377,7 @@ def _h7_fast_worker_reply(target: str, question: str, qid: str, rkey: str) -> No
         pass
 
 
-def _h7_handle_ask(ql: str):
+def _h7_handle_ask(ql: str, *, l6_packets=None):
     if os.getenv("HIVE_REPLY_V1", "1") != "1":
         return None
     parts = ql.split(None, 2)
@@ -390,7 +391,7 @@ def _h7_handle_ask(ql: str):
     rkey = f"v1:hive:reply:{qid}"
     res = lc.ask_worker(target, f"[qid:{qid} reply_to:{rkey}] {question}", wake=False, sender="live_daemon")
     import threading as _h7_thr
-    _h7_thr.Thread(target=_h7_fast_worker_reply, args=(target, question, qid, rkey), daemon=True).start()
+    _h7_thr.Thread(target=_h7_fast_worker_reply, args=(target, question, qid, rkey), kwargs={"l6_packets": l6_packets}, daemon=True).start()
     try:
         import redis as _rds
         rc = _rds.Redis(db=0, decode_responses=True, socket_connect_timeout=2)
@@ -427,10 +428,10 @@ def _h7_handle_ask(ql: str):
         pass
     return {"ok": True, "mode": "async_pending", "qid": qid, "reply": f"{target}에게 질문 전달 완료({qid}, 기동={res.get('woke_now')}). 답변 대기 중.", "detail": res}
 
-def handle_query(q: str) -> dict:
+def handle_query(q: str, *, l6_packets=None) -> dict:
     ql = (q or "").strip()
     if ql.lower().startswith("ask "):
-        _ares = _h7_handle_ask(ql)
+        _ares = _h7_handle_ask(ql, l6_packets=l6_packets)
         if _ares is not None:
             return _ares
     if any(k in ql for k in ("하이브 링", "하이브링", "교차감사", "링 상태")):
@@ -460,7 +461,7 @@ def handle_query(q: str) -> dict:
     if ql:
         att, _ = _attendance_summary()
         brief = BRIEF_DOC.read_text(encoding="utf-8", errors="ignore")[:1800] if BRIEF_DOC.is_file() else ""
-        ans = _ask_free_gemini(ql, f"{att}\n\n{brief}")
+        ans = _ask_free_gemini(ql, f"{att}\n\n{brief}", l6_packets=l6_packets)
         if ans:
             return {"ok": True, "mode": "free-gemini-flash", "reply": ans}
     return {"ok": True, "mode": "0-token", "reply": "출석/프로젝트/대기/ask <일꾼> <메시지> 또는 자연어 질문을 주시면 바로 답해드려요."}

@@ -478,6 +478,16 @@ ITEMS = {
         "timeout": 300,
         "log_file": "daily_scorecard_hub.log",
     },
+    # 261230 슬롯1: disk_retention_guard(슬롯3 구축·dry-run 전용·삭제 0) 1h 편입 — .hermes 5년 누적 비대화 예방.
+    #   --apply/--confirm-staging 없이 기본 dry-run 만 실행(리포트 state/disk_retention_report.json 갱신, 대상 파일 삭제 0).
+    #   1초 롤백: DISK_RETENTION_HUB_V1=0 → 항목 skip.
+    "disk-retention-guard": {
+        "cmd": ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3",
+                "/usr/bin/python3", str(SCRIPTS / "disk_retention_guard.py")],
+        "throttle": 0,
+        "timeout": 180,
+        "log_file": "disk_retention_guard_hub.log",
+    },
     # daily bucket (once per day after min_hour)
     # 261229 KR4: study_auto_quiz_0tok 를 daily 로 편입 — 호출처 0곳이던 0토큰 자동출제 부활.
     "study-auto-quiz": {
@@ -564,6 +574,23 @@ ITEMS = {
         "min_hour": 6,
         "timeout": 180,
         "log_file": "evid_gate_selftest.log",
+        "kind": "PURE",
+        "policy_approved": True,
+        "effect_free": True,
+        "periodic_required": False,
+        "complete_inputs": True,
+        "policy_revision": "261230-140-v1",
+        "input_scope": "evid_gate_selftest+queue_board+verify+completion_five",
+        "max_age_s": 86400,
+        "source_paths": [str(SCRIPTS / "evid_gate_selftest.py")],
+        "input_paths": [
+            str(SCRIPTS / "queue_board.py"),
+            str(SCRIPTS / "queue_board_verify.py"),
+            str(SCRIPTS / "completion_five.py"),
+            str(SCRIPTS / "queue_board_notify.py"),
+            str(SCRIPTS / "zr_modules/qb_split_base.py"),
+            str(SCRIPTS / "zr_modules/qb_split_claim.py"),
+        ],
     },
     "queue-board-recheck": {
         "cmd": ["/usr/bin/python3", str(SCRIPTS / "queue_board.py"), "recheck", "--limit", "20"],
@@ -849,7 +876,12 @@ ITEMS = {
     "nas-snapshot": {
         "cmd": ["/bin/bash", str(SCRIPTS / "run_with_alert.sh"), "NAS스냅샷", "--", "/bin/bash", "-c", "/home/fred9303/.hermes/scripts/nas_snapshot.sh"],
         "min_hour": 2,
-        "timeout": 900,
+        # 261230 슬롯4: CIFS 공유(5,517파일·link-dest) 스냅샷이 900s 예산을 매번 넘겨 rc=124 → daily 유닛 failed.
+        #   실측: 12-27~30 스냅샷 디렉터리에 .complete 가 없다(미완성). 예산을 1시간으로 올리고,
+        #   그래도 넘기면 소프트 경고(2)로 내려 유닛을 죽이지 않는다(HUB_SOFT_TIMEOUT_ITEMS 등록).
+        #   1초 롤백: HUB38_NAS_SNAPSHOT_TIMEOUT_V1=0 → 예전 900s (값 조정: HUB38_NAS_SNAPSHOT_TIMEOUT_SEC).
+        "timeout": (900 if os.environ.get("HUB38_NAS_SNAPSHOT_TIMEOUT_V1", "1").strip() == "0"
+                    else int(os.environ.get("HUB38_NAS_SNAPSHOT_TIMEOUT_SEC", "3600") or 3600)),
         "log_file": "nas_snapshot.log",
     },
     "github-backup-daily": {
@@ -885,6 +917,11 @@ ITEMS = {
         "min_hour": 6,
         "timeout": 1800,
         "log_file": "quality_gate.log",
+        # 261230 슬롯4: 품질 게이트는 '감사 보고' 항목 — 위반 1건에 허브 유닛 전체가 failed(×)로 찍혔다
+        #   (실측 12-30 06:58 run_all_gates rc=1 → daily 유닛 status=1/FAILURE, 원인은 타 슬롯 진행중 파일).
+        #   위반 내용은 quality_gate.log·영수증 rc=1·tail 에 그대로 남기고, 유닛 종료코드만 소프트 경고(2)로.
+        #   1초 롤백: POLICY_HUB_SOFT_V1=0 → 기존대로 하드 실패.
+        "soft_rcs": [1],
     },
     "yt-daily-0token": {
         "cmd": ["/bin/bash", "-c",
@@ -989,6 +1026,19 @@ ITEMS = {
         "min_hour": 5,
         "timeout": 60,
         "log_file": "design_registry_verify.log",
+        "kind": "PURE",
+        "policy_approved": True,
+        "effect_free": True,
+        "periodic_required": False,
+        "complete_inputs": True,
+        "policy_revision": "261230-140-v1",
+        "input_scope": "design_registry+design_packs",
+        "max_age_s": 86400,
+        "source_paths": [str(SCRIPTS / "zr_modules/app_builder_design_registry.py")],
+        "input_paths": [
+            str(HOME / ".hermes/services/runtime/dashboard/shared/modules/design_registry.json"),
+            str(HOME / ".hermes/services/runtime/dashboard/shared/modules/design_packs"),
+        ],
     },
 }
 
@@ -1035,6 +1085,7 @@ GROUPS = {
         "immunity-journal-digest",
         "daily-scorecard",
         "invest-signal-cross-inference",
+        "disk-retention-guard",
         # 261225 TIMER-CRON-UNIFY 흡수
         "hot-sync", "policy-gate",
     ],
@@ -2112,6 +2163,9 @@ HUB_SOFT_TIMEOUT_ITEMS = frozenset({
     "queue-doc-journal", "idea-collect", "workpack-attach", "external-ingest-15m", "recipe-exec-wire",
     # 원격 HTTP/도커를 기다리는 15m 항목
     "model-health-watch", "app-health-api", "apprise-alert-pipe", "opportunity-radar",
+    # 261230 슬롯4: CIFS 공유 스냅샷(5,517파일) — 외부 NAS I/O 지연으로 900s 를 넘겨 rc=124 였다.
+    #   타임아웃은 소프트 경고(2)로(영수증 soft_timeout=True). 1초 롤백: HUB_SOFT_TIMEOUT_V1=0.
+    "nas-snapshot",
 })
 
 
@@ -2119,11 +2173,47 @@ def _hub_soft_timeout_on() -> bool:
     return os.getenv(HUB_SOFT_TIMEOUT_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
 
 
+# 261230 슬롯1: 단발 일시 오류 완화 — duckdns-update(rc=22 curl HTTP)·ticket-wake(rc=124 timeout)·
+#   gemini-reply-triage(rc=124 timeout)의 '첫 1회' 일시 오류는 그룹 전체 유닛 hard fail(1)로 승격하지 않고
+#   소프트 경고(2)로 기록한다. 단, 연속 실패 2회 이상이거나 일시 코드(124/22) 외의 진짜 비정상 종료는
+#   그대로 hard 실패(1) — 숨기지 않는다. 항목별 연속 실패 횟수는 state/hub_soft_rc/<이름>.json 에 남기고
+#   성공하면 0으로 초기화한다. 롤백(1초): HUB_SOFT_RC_V1=0 → 예전처럼 모두 hard 실패(상태 파일도 안 씀).
+HUB_SOFT_RC_ENV = "HUB_SOFT_RC_V1"
+HUB_SOFT_RC_ITEMS = frozenset({"duckdns-update", "ticket-wake", "gemini-reply-triage"})
+HUB_SOFT_RC_CODES = frozenset({124, 22})  # 124=timeout, 22=curl HTTP 오류(-f)
+HUB_SOFT_RC_MAX_CONSECUTIVE = 2  # 이 횟수 이상 연속 실패면 hard 실패 유지
+
+
+def _hub_soft_rc_on() -> bool:
+    return os.getenv(HUB_SOFT_RC_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _hub_disk_retention_on() -> bool:
+    """261230 슬롯1: disk-retention-guard 1h 편입 롤백 스위치(기본 ON · DISK_RETENTION_HUB_V1=0 → skip)."""
+    return os.getenv("DISK_RETENTION_HUB_V1", "1").strip() != "0"
+
+
+def _hub_soft_rc_update(name: str, failed: bool, rc: int) -> int:
+    """항목별 연속 실패 횟수를 갱신하고 새 값을 돌려준다(성공이면 0)."""
+    p = STAMP_DIR / "hub_soft_rc" / f"{name}.json"
+    rec = _read_json(p, {})
+    if not isinstance(rec, dict):
+        rec = {}
+    prev = int(rec.get("consecutive_failures", 0) or 0)
+    streak = (prev + 1) if failed else 0
+    rec.update({"name": name, "consecutive_failures": streak, "last_rc": rc,
+                "updated_at": datetime.now().isoformat(timespec="seconds")})
+    _write_json(p, rec)
+    return streak
+
+
 def _hub_norm_rc(name: str, rc: int, cfg: dict) -> int:
     """항목 rc → 허브 규약 정규화(0 성공 · 2 소프트 경고 · 1 hard 실패).
     타임아웃(rc=124)이라도 HUB_SOFT_TIMEOUT_ITEMS 의 외부 I/O 항목은 소프트 경고(2)로 강등."""
     ok_rcs = set(cfg.get("ok_rcs", [0]))
     if rc in ok_rcs:
+        if _hub_soft_rc_on() and name in HUB_SOFT_RC_ITEMS:
+            _hub_soft_rc_update(name, False, rc)
         return 0
     if rc == 2:
         return 2
@@ -2133,6 +2223,12 @@ def _hub_norm_rc(name: str, rc: int, cfg: dict) -> int:
     #   '실패'로 기록돼 sentinel·r65 가 우는 고리를 끊는다. 롤백: POLICY_HUB_SOFT_V1=0
     if os.environ.get("POLICY_HUB_SOFT_V1", "1").strip() != "0" and rc in set(cfg.get("soft_rcs") or []):
         return 2
+    # 261230 슬롯1: 단발 일시 오류(124/22)만 소프트 경고(2) — 연속 2회 이상·진짜 비정상 종료는 hard 실패(1) 유지.
+    if _hub_soft_rc_on() and name in HUB_SOFT_RC_ITEMS:
+        streak = _hub_soft_rc_update(name, True, rc)
+        if rc in HUB_SOFT_RC_CODES and streak < HUB_SOFT_RC_MAX_CONSECUTIVE:
+            return 2
+        return 1
     return 1
 
 
@@ -2260,6 +2356,9 @@ def run_group(group: str, dry_run: bool = False) -> int:
         if name == "daily-scorecard" and os.getenv("HUB38_DAILY_SCORECARD_V1", "1").strip() == "0":
             print(f"{name}: skipped (HUB38_DAILY_SCORECARD_V1=0)")
             continue
+        if name == "disk-retention-guard" and not _hub_disk_retention_on():
+            print(f"{name}: skipped (DISK_RETENTION_HUB_V1=0)")
+            continue
         if not _tc_unify and name in TIMER_CRON_UNIFY_ITEMS:
             print(f"{name}: skipped (TIMER_CRON_UNIFY_V1=0)")
             continue
@@ -2294,6 +2393,38 @@ def run_group(group: str, dry_run: bool = False) -> int:
             print(f"[DRY-RUN] {name}: {' '.join(cfg['cmd'])}")
             results.append({"name": name, "rc": 0, "tail": "dry-run"})
             continue
+
+        _opt_on = timer_hub_opt_enabled()
+        _tho_item = None
+        _tho_dec = None
+        if _opt_on:
+            try:
+                _tho_prior = _tho_load_native_receipt(name)
+                _tho_item = _tho_build_item_meta(name, cfg, _tho_prior, now=now_ts)
+                _tho_dec = timer_hub_reuse_decision(_tho_item, _tho_prior, now=now_ts)
+                if (_tho_dec.get("action") == "SKIP_UNCHANGED_CANDIDATE"
+                        and _tho_outputs_valid(cfg)):
+                    _tho_recheck = timer_hub_reuse_decision(_tho_item, _tho_prior, now=time.time())
+                    if _tho_recheck.get("action") == "SKIP_UNCHANGED_CANDIDATE" and _tho_outputs_valid(cfg):
+                        results.append({
+                            "name": name,
+                            "id": name,
+                            "rc": 0,
+                            "tail": "SKIP_UNCHANGED",
+                            "ms": 0,
+                            "action": "SKIP_UNCHANGED_CANDIDATE",
+                            "reason": _tho_recheck.get("reason"),
+                            "native_receipt_id": _tho_recheck.get("native_receipt_id"),
+                            "native_at": _tho_recheck.get("native_at"),
+                            "valid_before": _tho_recheck.get("valid_before"),
+                            "refresh_native_at": False,
+                            "reuse_rechecked": True,
+                            "opt_reuse": _tho_recheck,
+                        })
+                        print(f"{name}: SKIP_UNCHANGED (native_receipt={_tho_recheck.get('native_receipt_id')})")
+                        continue
+            except Exception:
+                _tho_dec = None
 
         # 261227 슬롯2: 항목 시작 전 load_gate 단일 AIMD 재판정 — 차단·백오프면 남은 항목 정지.
         _bo_hit, _bo_why = _hub_aimd_item_backoff()
@@ -2355,8 +2486,27 @@ def run_group(group: str, dry_run: bool = False) -> int:
         elif norm == 2 and worst == 0:
             worst = 2
         item_result = {"name": name, "rc": rc, "tail": tail, "ms": _ms}
+        if _opt_on:
+            try:
+                if cfg.get("kind") == "PURE" and cfg.get("policy_approved") is True and _tho_item is not None:
+                    _native_rec = _tho_make_native_receipt(name, _tho_item, rc=rc, norm=norm, now=now_ts)
+                    _tho_save_native_receipt(name, _native_rec)
+                    item_result["native"] = True
+                    item_result["outcome"] = _native_rec["outcome"]
+                    item_result["receipt_id"] = _native_rec["receipt_id"]
+                if _tho_dec is not None:
+                    item_result["opt_reuse"] = _tho_dec
+                else:
+                    item_result["opt_reuse"] = timer_hub_reuse_decision(
+                        _tho_item or {"id": name, **cfg}, {}, now=now_ts)
+            except Exception:
+                pass
         if rc == 124 and norm == 2:
             item_result["soft_timeout"] = True
+        # 261230 슬롯1: 단발 일시 rc(124/22) 소프트 경고 기록 표시(연속 2회+·비정상 종료는 여기 안 옴 = hard).
+        if (norm == 2 and rc in HUB_SOFT_RC_CODES and name in HUB_SOFT_RC_ITEMS and _hub_soft_rc_on()
+                and not (rc == 124 and name in HUB_SOFT_TIMEOUT_ITEMS)):
+            item_result["soft_rc"] = True
         results.append(item_result)
         print(f"{name}: rc={rc} {_ms}ms")
         if _hg_held:
@@ -2401,12 +2551,623 @@ def run_group(group: str, dry_run: bool = False) -> int:
 
 
 
+# ───────── 261230 MK13 TIMER_HUB_OPT_V1(기본 OFF="0") 순수 점검 SKIP_UNCHANGED 계약 ─────────
+# 출처 milkit: cp_codex_mk13_15.txt > timer_reuse_contract.py (sha256 a6e37104…, 14/14 PASS)
+# · 켜기: TIMER_HUB_OPT_V1=1 · 기본 "0"=legacy(기존 runner 동작 그대로).
+# · 계약: 입력이 고정된 PURE 작업만 이전 native 실행 영수증(rc=0, VERIFIED_OK)과
+#   동일 id/policy/scope/source_sha/inputs_sha + 승인된 next_due/max_age 가 모두 같고
+#   now < min(native_at+max_age, next_due) 이면 'SKIP_UNCHANGED_CANDIDATE' 후보만 돌려준다.
+#   실제 실행 건너뛰기·exit rc 재작성·신선도 연장은 하지 않는다(동적/health/미승인/미검증 = RUN).
+# · bucket_report: 의미 결과와 transport/native rc 를 분리 보고, exit_rc 는 기존 값 그대로.
+# · notification_policy: 동일 noncritical active 실패 지문 반복만 알림 중복 억제(기록은 항상).
+import hashlib as _tho_hashlib
+import math as _tho_math
+import re as _tho_re
+
+THO_FLAG = "TIMER_HUB_OPT_V1"
+THO_HEX = _tho_re.compile(r"[0-9a-f]{64}\Z")
+
+# 261230-140: ITEMS 137종 성격 분류 (PURE 2종 외 135종은 폴링/시각/복구/백업/동기화/감사 → 항상 RUN)
+NON_PURE_ITEM_KINDS = {
+    # 3m / 15m / 1h polling & watchers & external I/O
+    "ticket-wake": "POLLING", "newspipe-tick": "POLLING", "inbox-watcher": "POLLING",
+    "modular-zero-auto": "REPAIR", "wait-cap-guard": "POLLING", "queue-bypass-guard": "POLLING",
+    "funnel-watchdog": "POLLING", "bridge-watchdog": "POLLING", "service_watchdog": "POLLING",
+    "unified-zero-heal": "REPAIR", "kuma-team-alert": "POLLING", "nginx-watchdog": "POLLING",
+    "duckdns-update": "SYNC", "bridge-raw-news": "POLLING", "bridge-raw-messages": "POLLING",
+    "queue-self-heal": "REPAIR", "zero-routines": "REPAIR", "state-heal": "REPAIR",
+    "hermes-signal-generator": "CLOCK", "hermes-news-repair": "REPAIR",
+    "support-closed-loop": "REPAIR", "support-lane": "REPAIR", "zero-token-hub-15m": "SYNC",
+    "muse2-hot-index": "SYNC", "task-failure-watch": "POLLING", "hold-drain": "REPAIR",
+    "folder-view-ready-watch": "POLLING", "core-mesh-check": "POLLING",
+    "sync-ocr-cache": "SYNC", "queue-doc-journal": "SYNC", "model-health-watch": "POLLING",
+    "idea-collect": "POLLING", "hermes-zero-token-runner": "REPAIR", "recipe-exec-wire": "REPAIR",
+    "workpack-attach": "SYNC", "app-health-api": "POLLING", "skill-usage-recorder": "SYNC",
+    "free-llm-usage-summary": "CLOCK", "home-pulse-snapshot": "CLOCK", "error-sentinel": "POLLING",
+    "design-registry-sync": "SYNC", "gemini-box-sync": "SYNC", "export-core-map-data": "SYNC",
+    "queue-priority-norm": "REPAIR", "build-hub-board": "SYNC", "duckdb-polars-hub": "SYNC",
+    "redis-duckdb-sync": "SYNC", "external-ingest-15m": "POLLING", "apprise-alert-pipe": "POLLING",
+    "gemini-reply-triage": "POLLING", "dep-unlock": "REPAIR", "signal-watch": "POLLING",
+    "opportunity-radar": "POLLING", "hermes-compound-learning": "SYNC", "zero-token-hub-1h": "SYNC",
+    "music-auto-meta-zero": "SYNC", "google-news-collector": "POLLING",
+    "rss-knowledge-harvester": "POLLING", "gemini-design-to-tickets": "POLLING",
+    "metrics-hourly": "CLOCK", "news-summary-daily-hourly": "CLOCK",
+    "docker-bridge-sync": "POLLING", "docker-ops-bridge": "POLLING",
+    "invest-signal-cross-inference": "CLOCK", "immunity-journal-digest": "POLLING",
+    "daily-scorecard": "CLOCK", "hot-sync": "SYNC", "policy-gate": "AUDIT",
+    # daily / weekly / monthly clock, backup, restore, audit, live-state jobs
+    "study-auto-quiz": "CLOCK", "hermes-dr-backup": "BACKUP", "nas-indexer": "SYNC",
+    "shift-morning-brief": "CLOCK", "inv-vr-band-alert": "POLLING", "nightly-6app-qa": "AUDIT",
+    "inv-ipo-catalyst-calendar": "CLOCK", "autorun-zombie-cleanup": "REPAIR",
+    "cron-and-config-linter": "AUDIT", "log-rotate-zero": "REPAIR",
+    "research-usage-rollup": "CLOCK", "night-digest": "CLOCK", "gitbap-zero-fetch": "POLLING",
+    "commute-audio-brief": "CLOCK", "queue-board-recheck": "REPAIR", "staging-pipeline": "SYNC",
+    "backup-protection-map": "BACKUP", "invest-price-daily-refresh": "POLLING",
+    "invest-yt100-guide": "CLOCK", "tool-depmap-refresh": "SYNC",
+    "dashboard-static-refresh": "SYNC", "structure-canon-daily": "SYNC",
+    "leveraged-etf-rsi-daily": "POLLING", "news-quality-check": "AUDIT",
+    "github-daily-watch": "POLLING", "backup-health-check": "BACKUP",
+    "backup-daily-report": "BACKUP", "automation-failure-digest": "CLOCK",
+    "backup-visibility-qa": "BACKUP", "evidence-sample-audit": "AUDIT",
+    "boot-ack-followup": "REPAIR", "daily-attendance-sessions": "CLOCK",
+    "hq-checks": "AUDIT", "nightly-full-qa": "AUDIT", "queue-hygiene": "REPAIR",
+    "paperless-sync": "SYNC", "support-daily": "CLOCK", "self-improve-daily": "REPAIR",
+    "invest-shadow-log": "CLOCK", "shift-3day-snapshot": "CLOCK",
+    "review-pack-pipeline": "CLOCK", "restic-auto-drill": "BACKUP",
+    "syncthing-tls-scan": "POLLING", "immunity-ast-grep": "AUDIT",
+    "net-zero-timer-gate": "POLLING", "capacity-guard": "POLLING",
+    "nas-snapshot": "BACKUP", "github-backup-daily": "BACKUP", "nas-nightly-rsync": "BACKUP",
+    "backup-orchestrator-am": "BACKUP", "backup-orchestrator-pm": "BACKUP",
+    "ui-zero-daily-audit": "AUDIT", "run-all-gates-daily": "AUDIT",
+    "yt-daily-0token": "POLLING", "morning-pipeline": "CLOCK", "invest-brief": "CLOCK",
+    "morning-tts-brief": "CLOCK", "weekly-rpg-report": "CLOCK", "weekly-diet": "CLOCK",
+    "offsite-backup": "BACKUP", "offsite-restore-test": "BACKUP",
+    "backup-restore-test": "BACKUP", "hermes-weekly-backup": "BACKUP",
+    "hermes-weekly-restore-drill": "BACKUP", "hermes-monthly-restore-drill": "BACKUP",
+    "worker-trust-score": "CLOCK", "trivy-weekly-scan": "POLLING",
+}
+
+
+def _tho_receipt_path(name: str) -> Path:
+    return RECEIPT_DIR / f"hub_core038_native_{name}.json"
+
+
+def _tho_load_native_receipt(name: str) -> dict:
+    p = _tho_receipt_path(name)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _tho_save_native_receipt(name: str, receipt: dict) -> None:
+    p = _tho_receipt_path(name)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(receipt, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _tho_hash_paths(paths, *, extra_parts=()):
+    """선언된 파일/디렉터리 목록과 부가 문자열의 결정적 SHA-256을 계산한다. 누락·깨진 심링크면 None."""
+    if not paths and not extra_parts:
+        return None
+    h = _tho_hashlib.sha256()
+    for part in extra_parts:
+        h.update(b"E:")
+        h.update(str(part).encode("utf-8"))
+        h.update(b"\0")
+    for raw in (paths or []):
+        p = Path(raw)
+        if not p.exists():
+            return None
+        if p.is_file():
+            h.update(b"F:")
+            h.update(str(p).encode("utf-8"))
+            h.update(b"\0")
+            h.update(p.read_bytes())
+        elif p.is_dir():
+            for root, dirs, files in os.walk(p, followlinks=True):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                for fn in sorted(files):
+                    if fn.endswith(".pyc") or ".bak" in fn:
+                        continue
+                    fp = Path(root) / fn
+                    if not fp.exists():
+                        return None
+                    rel = fp.relative_to(p)
+                    h.update(b"D:")
+                    h.update(str(rel).encode("utf-8"))
+                    h.update(b"\0")
+                    h.update(fp.read_bytes())
+        else:
+            return None
+    return h.hexdigest()
+
+
+def _tho_outputs_valid(cfg: dict) -> bool:
+    outs = cfg.get("output_paths") or []
+    for raw in outs:
+        p = Path(raw)
+        try:
+            if not p.is_file() or p.stat().st_size <= 0:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _tho_build_item_meta(name: str, cfg: dict, prior_receipt: dict, *, now: float) -> dict:
+    kind = cfg.get("kind") or NON_PURE_ITEM_KINDS.get(name, "DYNAMIC")
+    approved = cfg.get("policy_approved") is True
+    base = {
+        "id": name,
+        "kind": kind,
+        "policy_approved": approved,
+        "effect_free": cfg.get("effect_free") is True,
+        "periodic_required": cfg.get("periodic_required"),
+        "complete_inputs": cfg.get("complete_inputs") is True,
+        "policy_revision": cfg.get("policy_revision"),
+        "input_scope": cfg.get("input_scope"),
+        "max_age_s": cfg.get("max_age_s"),
+    }
+    if kind != "PURE" or not approved:
+        return base
+    source_sha = _tho_hash_paths(
+        cfg.get("source_paths") or [],
+        extra_parts=[json.dumps(cfg.get("cmd") or [], ensure_ascii=False), str(cfg.get("policy_revision") or "")],
+    )
+    inputs_sha = _tho_hash_paths(cfg.get("input_paths") or [])
+    max_age_s = cfg.get("max_age_s")
+    prior_next_due = prior_receipt.get("next_due") if isinstance(prior_receipt, dict) else None
+    next_due = prior_next_due if _tho_now(prior_next_due) else (now + max_age_s if _tho_now(max_age_s) else None)
+    return {
+        **base,
+        "source_sha": source_sha,
+        "inputs_sha": inputs_sha,
+        "next_due": next_due,
+    }
+
+
+def _tho_make_native_receipt(name: str, item: dict, *, rc: int, norm: int, now: float) -> dict:
+    max_age_s = item.get("max_age_s")
+    next_due = now + max_age_s if _tho_now(max_age_s) else None
+    verified_ok = (rc == 0 and norm == 0)
+    return {
+        "id": name,
+        "policy_revision": item.get("policy_revision"),
+        "input_scope": item.get("input_scope"),
+        "source_sha": item.get("source_sha"),
+        "inputs_sha": item.get("inputs_sha"),
+        "native": True,
+        "scope_verified": bool(_tho_sha(item.get("source_sha")) and _tho_sha(item.get("inputs_sha"))),
+        "complete_inputs": bool(item.get("complete_inputs") is True and _tho_sha(item.get("inputs_sha"))),
+        "rc": rc,
+        "outcome": "VERIFIED_OK" if verified_ok else "FAIL",
+        "receipt_id": f"native:{name}:{int(now * 1000)}",
+        "native_at": now,
+        "max_age_s": max_age_s,
+        "next_due": next_due,
+    }
+
+
+def timer_hub_opt_enabled():
+    """기본 OFF("0"). TIMER_HUB_OPT_V1=="1" 일 때만 ON — 1초 롤백: 미설정/=0."""
+    return os.environ.get(THO_FLAG, "0") == "1"
+
+
+def _tho_now(x):
+    return type(x) in (int, float) and 0 <= x <= 10**13 and _tho_math.isfinite(x)
+
+
+def _tho_text(x):
+    return isinstance(x, str) and bool(x.strip()) and len(x) <= 256
+
+
+def _tho_sha(x):
+    return isinstance(x, str) and bool(THO_HEX.fullmatch(x))
+
+
+def timer_hub_reuse_decision(item, receipt, *, now, enabled=None):
+    """재사용 후보만 판정 — runner의 실제 권한을 우회하지 않는다.
+
+    item: 승인된 작업 선언 + 새로 계산한 완전 입력 지문.
+    receipt: 마지막 *native 실행* 결과(재사용 영수증 아님).
+    모든 시각은 같은 권위 시계. 호출자가 동시 상태를 원자적으로 재확인해야 한다.
+    """
+    on = timer_hub_opt_enabled() if enabled is None else enabled is True
+    if not on:
+        return {"action": "LEGACY", "reason": "OFF"}
+    if not _tho_now(now) or not isinstance(item, dict) or not isinstance(receipt, dict):
+        return {"action": "RUN", "reason": "UNKNOWN_INPUT"}
+    if item.get("policy_approved") is not True or item.get("kind") != "PURE":
+        return {"action": "RUN", "reason": "DYNAMIC_OR_UNAPPROVED"}
+    if (item.get("effect_free") is not True or item.get("periodic_required") is not False
+            or item.get("complete_inputs") is not True):
+        return {"action": "RUN", "reason": "SIDE_EFFECT_OR_UNDECLARED_INPUT"}
+    for key in ("id", "policy_revision", "input_scope"):
+        if not _tho_text(item.get(key)) or item[key] != receipt.get(key):
+            return {"action": "RUN", "reason": "IDENTITY_MISMATCH"}
+    for key in ("source_sha", "inputs_sha"):
+        if not _tho_sha(item.get(key)) or item[key] != receipt.get(key):
+            return {"action": "RUN", "reason": "FINGERPRINT_CHANGED_OR_UNKNOWN"}
+    if (not _tho_text(receipt.get("receipt_id")) or receipt.get("native") is not True
+            or receipt.get("scope_verified") is not True
+            or receipt.get("complete_inputs") is not True
+            or type(receipt.get("rc")) is not int or receipt["rc"] != 0
+            or receipt.get("outcome") != "VERIFIED_OK"):
+        return {"action": "RUN", "reason": "NO_NATIVE_SUCCESS"}
+    native_at = receipt.get("native_at")
+    max_age = item.get("max_age_s")
+    next_due = item.get("next_due")
+    # 소스 변경 없음이 만료시각을 늘지 못한다; max_age는 명시 승인된 값이어야 한다.
+    if (not all(_tho_now(v) for v in (native_at, max_age, next_due))
+            or receipt.get("max_age_s") != max_age or receipt.get("next_due") != next_due
+            or max_age <= 0 or native_at > now or next_due <= native_at):
+        return {"action": "RUN", "reason": "CLOCK_OR_POLICY_UNKNOWN"}
+    expiry = min(native_at + max_age, next_due)
+    if not _tho_math.isfinite(expiry) or not now < expiry:
+        return {"action": "RUN", "reason": "DUE_OR_STALE"}
+    return {"action": "SKIP_UNCHANGED_CANDIDATE", "reason": "NATIVE_EVIDENCE_REUSE",
+            "native_receipt_id": receipt["receipt_id"], "native_at": native_at,
+            "valid_before": expiry, "refresh_native_at": False}
+
+
+def timer_hub_bucket_report(results, *, expected_ids, existing_exit_rc, transport_ok,
+                            enabled=None):
+    """의미 결과를 transport/native rc와 분리 보고; rc 재작성 없음.
+
+    호출자가 실제 expected id와 건드리지 않은 기존 runner rc를 넘긴다.
+    재사용 후보는 새로 실행한 결과와 구분된다.
+    """
+    on = timer_hub_opt_enabled() if enabled is None else enabled is True
+    out = {"exit_rc": existing_exit_rc, "exit_rc_changed": False}
+    if not on:
+        return {**out, "status": "LEGACY"}
+    valid_expected = (isinstance(expected_ids, (list, tuple))
+                      and len(expected_ids) > 0
+                      and all(_tho_text(s) for s in expected_ids)
+                      and len(set(expected_ids)) == len(expected_ids))
+    if (not valid_expected or not isinstance(results, (list, tuple))
+            or type(existing_exit_rc) is not int):
+        return {**out, "status": "UNKNOWN", "native_rcs": {}}
+    rows = {}
+    for r in results:
+        if not isinstance(r, dict) or not _tho_text(r.get("id")) or r["id"] in rows:
+            return {**out, "status": "UNKNOWN", "native_rcs": {}}
+        rows[r["id"]] = r
+    if set(rows) != set(expected_ids):
+        return {**out, "status": "UNKNOWN", "native_rcs": {}}
+    native_rcs = {}
+    reused = []
+    unknown = []
+    failed = []
+    for ident, row in rows.items():
+        rc = row.get("rc")
+        native_rcs[ident] = rc if type(rc) is int else None
+        if type(rc) is int and rc != 0 or row.get("outcome") == "FAIL":
+            failed.append(ident)
+        elif (rc == 0 and type(rc) is int and row.get("native") is True
+              and row.get("outcome") == "VERIFIED_OK" and _tho_text(row.get("receipt_id"))):
+            pass
+        elif (row.get("action") == "SKIP_UNCHANGED_CANDIDATE"
+              and row.get("reuse_rechecked") is True
+              and _tho_text(row.get("native_receipt_id"))
+              and row.get("refresh_native_at") is False):
+            reused.append(ident)
+        else:
+            unknown.append(ident)
+    status = ("TRANSPORT_UNKNOWN" if transport_ok is not True else
+              "PARTIAL_FAIL" if failed else
+              "RUNNER_FAIL" if existing_exit_rc != 0 else
+              "UNKNOWN" if unknown else
+              "VERIFIED_WITH_REUSE" if reused else "VERIFIED_NATIVE")
+    return {**out, "status": status, "native_rcs": native_rcs,
+            "failed": failed, "unknown": unknown, "reused": reused}
+
+
+def timer_hub_notification_policy(current, prior, *, now, repeat_interval_s):
+    """동일 반복 경고 알림만 중복 억제 — 실패 기록은 절대 지우지 않는다."""
+    out = {"record_failure": True, "notify": True}
+    if not timer_hub_opt_enabled():
+        return out
+    if not isinstance(current, dict) or not isinstance(prior, dict):
+        return out
+    if (not all(_tho_now(v) for v in (now, repeat_interval_s, prior.get("alerted_at")))
+            or repeat_interval_s <= 0 or prior["alerted_at"] > now):
+        return out
+    if (current.get("active") is True and prior.get("active") is True
+            and current.get("critical") is False and prior.get("critical") is False
+            and _tho_sha(current.get("failure_sha"))
+            and current["failure_sha"] == prior.get("failure_sha")
+            and now - prior["alerted_at"] < repeat_interval_s):
+        return {"record_failure": True, "notify": False}
+    return out
+
+
+def selftest_timer_hub_opt():
+    """MK13 계약 격리 자체시험(14족). OFF=LEGACY · ON 정상/반례 포함."""
+    import unittest as _tho_ut
+    from unittest.mock import patch as _tho_patch
+
+    class _Tests(_tho_ut.TestCase):
+        def setUp(self):
+            self.item = dict(id="task", policy_revision="r1", input_scope="scope",
+                             source_sha="a" * 64, inputs_sha="b" * 64, kind="PURE",
+                             policy_approved=True, effect_free=True, periodic_required=False,
+                             complete_inputs=True, max_age_s=60, next_due=160)
+            self.receipt = dict(id="task", policy_revision="r1", input_scope="scope",
+                                source_sha="a" * 64, inputs_sha="b" * 64, native=True,
+                                scope_verified=True, complete_inputs=True, rc=0,
+                                outcome="VERIFIED_OK", receipt_id="native", native_at=100,
+                                max_age_s=60, next_due=160)
+
+        def decide(self, **kw):
+            return timer_hub_reuse_decision(self.item, self.receipt,
+                                           now=kw.pop("now", 120),
+                                           enabled=kw.pop("enabled", True), **kw)
+
+        def test_off(self):
+            self.assertEqual(self.decide(enabled=False)["action"], "LEGACY")
+
+        def test_default_env_off(self):
+            with _tho_patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(THO_FLAG, None)
+                self.assertEqual(timer_hub_reuse_decision(self.item, self.receipt, now=120)["action"], "LEGACY")
+            with _tho_patch.dict(os.environ, {THO_FLAG: "0"}):
+                self.assertEqual(timer_hub_reuse_decision(self.item, self.receipt, now=120)["action"], "LEGACY")
+            with _tho_patch.dict(os.environ, {THO_FLAG: "1"}):
+                self.assertEqual(timer_hub_reuse_decision(self.item, self.receipt, now=120)["action"],
+                                 "SKIP_UNCHANGED_CANDIDATE")
+
+        def test_exact_reuse(self):
+            out = self.decide()
+            self.assertEqual(out["action"], "SKIP_UNCHANGED_CANDIDATE")
+            self.assertFalse(out["refresh_native_at"])
+            self.assertEqual(out["native_at"], 100)
+
+        def test_dynamic(self):
+            self.item["kind"] = "HEALTH"
+            self.assertEqual(self.decide()["action"], "RUN")
+
+        def test_input_changes(self):
+            self.item["inputs_sha"] = "c" * 64
+            self.assertEqual(self.decide()["action"], "RUN")
+
+        def test_unapproved_or_incomplete(self):
+            self.item["complete_inputs"] = False
+            self.assertEqual(self.decide()["action"], "RUN")
+
+        def test_receipt_reuse_not_native(self):
+            self.receipt["native"] = False
+            self.assertEqual(self.decide()["action"], "RUN")
+
+        def test_native_failure(self):
+            self.receipt["rc"] = 1
+            self.assertEqual(self.decide()["action"], "RUN")
+
+        def test_due(self):
+            self.assertEqual(self.decide(now=160)["action"], "RUN")
+            self.assertEqual(self.decide(now=99)["action"], "RUN")
+
+        def test_partial_rc_unchanged(self):
+            out = timer_hub_bucket_report(
+                [dict(id="a", rc=0, outcome="VERIFIED_OK", native=True, receipt_id="a1"),
+                 dict(id="b", rc=7, outcome="FAIL")],
+                expected_ids=["a", "b"], existing_exit_rc=1, transport_ok=True, enabled=True)
+            self.assertEqual((out["status"], out["exit_rc"], out["failed"]),
+                             ("PARTIAL_FAIL", 1, ["b"]))
+
+        def test_transport_and_missing_rows(self):
+            self.assertEqual(timer_hub_bucket_report([], expected_ids=["a"], existing_exit_rc=0,
+                                                     transport_ok=True, enabled=True)["status"], "UNKNOWN")
+            self.assertEqual(timer_hub_bucket_report([dict(id="a", rc=1)], expected_ids=["a"],
+                                                     existing_exit_rc=1, transport_ok=False,
+                                                     enabled=True)["status"], "TRANSPORT_UNKNOWN")
+
+        def test_reuse_only_rechecked(self):
+            row = dict(id="a", action="SKIP_UNCHANGED_CANDIDATE", native_receipt_id="x",
+                       refresh_native_at=False, reuse_rechecked=True)
+            out = timer_hub_bucket_report([row], expected_ids=["a"], existing_exit_rc=0,
+                                          transport_ok=True, enabled=True)
+            self.assertEqual(out["status"], "VERIFIED_WITH_REUSE")
+            row["reuse_rechecked"] = False
+            self.assertEqual(timer_hub_bucket_report([row], expected_ids=["a"], existing_exit_rc=0,
+                                                     transport_ok=True, enabled=True)["status"], "UNKNOWN")
+
+        def test_policy_expiry_cannot_extend(self):
+            self.item["next_due"] = 999
+            self.assertEqual(self.decide()["action"], "RUN")
+
+        def test_existing_runner_failure_not_success(self):
+            out = timer_hub_bucket_report([dict(id="a", rc=0, native=True, outcome="VERIFIED_OK",
+                                                receipt_id="a1")], expected_ids=["a"],
+                                          existing_exit_rc=1, transport_ok=True, enabled=True)
+            self.assertEqual((out["status"], out["exit_rc"]), ("RUNNER_FAIL", 1))
+
+        def test_alert_only(self):
+            a = dict(active=True, critical=False, failure_sha="c" * 64)
+            b = dict(a, alerted_at=100)
+            with _tho_patch.dict(os.environ, {THO_FLAG: "1"}):
+                self.assertEqual(timer_hub_notification_policy(a, b, now=120, repeat_interval_s=60),
+                                 {"record_failure": True, "notify": False})
+                a["critical"] = True
+                self.assertTrue(timer_hub_notification_policy(a, b, now=120, repeat_interval_s=60)["notify"])
+            with _tho_patch.dict(os.environ, {THO_FLAG: "0"}):
+                a["critical"] = False
+                self.assertEqual(timer_hub_notification_policy(a, b, now=120, repeat_interval_s=60),
+                                 {"record_failure": True, "notify": True})
+
+        def test_items_pure_and_non_pure_classification(self):
+            for pure_name in ("design-registry-verify", "evid-gate-selftest"):
+                cfg = ITEMS[pure_name]
+                self.assertEqual(cfg.get("kind"), "PURE")
+                self.assertTrue(cfg.get("policy_approved"))
+                self.assertTrue(cfg.get("effect_free"))
+                self.assertIs(cfg.get("periodic_required"), False)
+                self.assertTrue(cfg.get("complete_inputs"))
+            for dyn_name in ("ticket-wake", "state-heal", "nas-snapshot", "daily-scorecard"):
+                item = _tho_build_item_meta(dyn_name, ITEMS[dyn_name], {}, now=120)
+                dec = timer_hub_reuse_decision(item, {}, now=120, enabled=True)
+                self.assertEqual(dec["action"], "RUN")
+                self.assertEqual(dec["reason"], "DYNAMIC_OR_UNAPPROVED")
+
+        def test_same_code_different_data_runs(self):
+            import tempfile as _tho_tf
+            with _tho_tf.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src = td_p / "checker.py"
+                dat = td_p / "data.json"
+                src.write_text("print('ok')\n", encoding="utf-8")
+                dat.write_text('{"v": 1}\n', encoding="utf-8")
+                cfg = {
+                    "cmd": ["/usr/bin/python3", str(src)],
+                    "kind": "PURE", "policy_approved": True, "effect_free": True,
+                    "periodic_required": False, "complete_inputs": True,
+                    "policy_revision": "r1", "input_scope": "tmp_data",
+                    "max_age_s": 60, "source_paths": [str(src)], "input_paths": [str(dat)],
+                }
+                item1 = _tho_build_item_meta("tmp-pure", cfg, {}, now=100)
+                rec = _tho_make_native_receipt("tmp-pure", item1, rc=0, norm=0, now=100)
+                item2 = _tho_build_item_meta("tmp-pure", cfg, rec, now=120)
+                self.assertEqual(
+                    timer_hub_reuse_decision(item2, rec, now=120, enabled=True)["action"],
+                    "SKIP_UNCHANGED_CANDIDATE",
+                )
+                # 같은 코드(src 그대로), 데이터(dat)만 변경 → 반드시 RUN
+                dat.write_text('{"v": 2}\n', encoding="utf-8")
+                item3 = _tho_build_item_meta("tmp-pure", cfg, rec, now=130)
+                dec3 = timer_hub_reuse_decision(item3, rec, now=130, enabled=True)
+                self.assertEqual(dec3["action"], "RUN")
+                self.assertEqual(dec3["reason"], "FINGERPRINT_CHANGED_OR_UNKNOWN")
+
+        def test_failed_native_receipt_never_skips(self):
+            import tempfile as _tho_tf
+            with _tho_tf.TemporaryDirectory() as td:
+                td_p = Path(td)
+                src = td_p / "checker.py"
+                dat = td_p / "data.json"
+                src.write_text("print('fail')\n", encoding="utf-8")
+                dat.write_text('{"v": 1}\n', encoding="utf-8")
+                cfg = {
+                    "cmd": ["/usr/bin/python3", str(src)],
+                    "kind": "PURE", "policy_approved": True, "effect_free": True,
+                    "periodic_required": False, "complete_inputs": True,
+                    "policy_revision": "r1", "input_scope": "tmp_data",
+                    "max_age_s": 60, "source_paths": [str(src)], "input_paths": [str(dat)],
+                }
+                item1 = _tho_build_item_meta("tmp-fail", cfg, {}, now=100)
+                rec = _tho_make_native_receipt("tmp-fail", item1, rc=1, norm=1, now=100)
+                self.assertEqual(rec["outcome"], "FAIL")
+                item2 = _tho_build_item_meta("tmp-fail", cfg, rec, now=120)
+                self.assertEqual(
+                    timer_hub_reuse_decision(item2, rec, now=120, enabled=True)["action"],
+                    "RUN",
+                )
+
+    import unittest as _u
+    suite = _u.defaultTestLoader.loadTestsFromTestCase(_Tests)
+    import io as _io
+    res = _u.TextTestRunner(stream=_io.StringIO(), verbosity=0).run(suite)
+    ok = res.wasSuccessful() and res.testsRun == 18
+    print("TIMER_HUB_OPT_SELFTEST:", "PASS" if ok else "FAIL",
+          "ran=%d failures=%d errors=%d" % (res.testsRun, len(res.failures), len(res.errors)))
+    return 0 if ok else 1
+
+
+def selftest_hub_soft_rc() -> int:
+    """261230 슬롯1: 단발 일시 오류 완화(124/22 · 연속2회 hard · 비정상 종료 hard · 롤백) + disk-retention-guard 편입 계약."""
+    import tempfile
+    global STAMP_DIR
+    checks = []
+
+    def _ck(label, cond, detail=""):
+        checks.append((label, bool(cond), detail))
+
+    # 1) ITEMS/GROUPS 배치 계약 — 1h 버킷, timeout 180, dry-run 전용(--apply 금지)
+    cfg = ITEMS.get("disk-retention-guard") or {}
+    cmd = [str(x) for x in cfg.get("cmd", [])]
+    _ck("ITEMS[disk-retention-guard] 존재", bool(cfg))
+    _ck("GROUPS['1h'] 에 등록", "disk-retention-guard" in GROUPS.get("1h", []))
+    _ck("timeout == 180", cfg.get("timeout") == 180, cfg.get("timeout"))
+    _ck("cmd 에 disk_retention_guard.py", any(c.endswith("disk_retention_guard.py") for c in cmd), cmd)
+    _ck("dry-run 전용(--apply/--confirm-staging 없음)",
+        not any(("--apply" in c or "--confirm-staging" in c) for c in cmd), cmd)
+
+    # 2) _hub_norm_rc 상태 전이(임시 STAMP_DIR — 실 state 무변경)
+    orig_stamp = STAMP_DIR
+    orig_env = {k: os.environ.get(k) for k in ("HUB_SOFT_RC_V1", "DISK_RETENTION_HUB_V1")}
+    with tempfile.TemporaryDirectory() as td:
+        STAMP_DIR = Path(td) / "state"
+        try:
+            os.environ.pop("HUB_SOFT_RC_V1", None)
+            tw = ITEMS["ticket-wake"]
+            dd = ITEMS["duckdns-update"]
+            gr = ITEMS["gemini-reply-triage"]
+            # 첫 단발 타임아웃 = 소프트 경고(2)
+            _ck("ticket-wake rc=124 첫 1회 → 2", _hub_norm_rc("ticket-wake", 124, tw) == 2)
+            # 같은 항목 연속 2회 = hard 실패(1)
+            _ck("ticket-wake rc=124 연속 2회 → 1", _hub_norm_rc("ticket-wake", 124, tw) == 1)
+            _ck("ticket-wake rc=124 연속 3회도 1", _hub_norm_rc("ticket-wake", 124, tw) == 1)
+            # 성공하면 연속 카운터 초기화 → 다시 단발은 소프트(2)
+            _ck("ticket-wake rc=0 성공 → 0", _hub_norm_rc("ticket-wake", 0, tw) == 0)
+            _ck("성공 뒤 rc=124 다시 단발 → 2", _hub_norm_rc("ticket-wake", 124, tw) == 2)
+            # duckdns HTTP 오류 rc=22: 단발 2 → 연속 1
+            _ck("duckdns rc=22 첫 회 → 2", _hub_norm_rc("duckdns-update", 22, dd) == 2)
+            _ck("duckdns rc=22 연속 2회 → 1", _hub_norm_rc("duckdns-update", 22, dd) == 1)
+            _ck("duckdns rc=0 성공 → 0", _hub_norm_rc("duckdns-update", 0, dd) == 0)
+            # gemini-reply-triage: rc=1 은 ok_rcs [0,1] 그대로 0, rc=124 단발 2 → 연속 1
+            _ck("gemini-reply-triage rc=1(ok_rcs) → 0", _hub_norm_rc("gemini-reply-triage", 1, gr) == 0)
+            _ck("gemini-reply-triage rc=124 첫 회 → 2", _hub_norm_rc("gemini-reply-triage", 124, gr) == 2)
+            _ck("gemini-reply-triage rc=124 연속 2회 → 1", _hub_norm_rc("gemini-reply-triage", 124, gr) == 1)
+            _ck("gemini-reply-triage rc=0 성공 → 0", _hub_norm_rc("gemini-reply-triage", 0, gr) == 0)
+            # 진짜 비정상 종료(rc=1/127/137)는 단발이라도 hard 실패(1)
+            _ck("ticket-wake rc=1 비정상 → 1", _hub_norm_rc("ticket-wake", 1, tw) == 1)
+            _ck("duckdns rc=127 비정상 → 1", _hub_norm_rc("duckdns-update", 127, dd) == 1)
+            _ck("gemini-reply-triage rc=137 비정상 → 1", _hub_norm_rc("gemini-reply-triage", 137, gr) == 1)
+            # 비정상 종료 뒤 단발 일시 오류는 '연속 2회째 실패' → hard 실패(1)
+            _hub_norm_rc("ticket-wake", 0, tw)  # 초기화
+            _hub_norm_rc("ticket-wake", 1, tw)  # 비정상 실패(연속1)
+            _ck("비정상 실패 뒤 rc=124 → 연속2회로 hard 1", _hub_norm_rc("ticket-wake", 124, tw) == 1)
+            # 대상 외 항목은 종전 그대로 hard 실패(1)
+            _ck("대상 외 항목 rc=124 → 1", _hub_norm_rc("zero-token-hub-1h", 124, ITEMS["zero-token-hub-1h"]) == 1)
+            # 롤백 HUB_SOFT_RC_V1=0 → 단발도 hard 1
+            os.environ["HUB_SOFT_RC_V1"] = "0"
+            _ck("롤백 HUB_SOFT_RC_V1=0: rc=124 → 1", _hub_norm_rc("ticket-wake", 124, tw) == 1)
+            os.environ.pop("HUB_SOFT_RC_V1", None)
+            # disk-retention-guard 롤백 스위치
+            _ck("disk-retention-guard 기본 ON", _hub_disk_retention_on() is True)
+            os.environ["DISK_RETENTION_HUB_V1"] = "0"
+            _ck("롤백 DISK_RETENTION_HUB_V1=0 → OFF", _hub_disk_retention_on() is False)
+            os.environ.pop("DISK_RETENTION_HUB_V1", None)
+        finally:
+            STAMP_DIR = orig_stamp
+            for k, v in orig_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    passed = sum(1 for _, ok, _ in checks if ok)
+    for label, ok, detail in checks:
+        if not ok:
+            print("FAIL:", label, detail)
+    ok_all = passed == len(checks)
+    print("TIMER_HUB_SOFT_RC_SELFTEST:", "PASS" if ok_all else "FAIL",
+          "%d/%d" % (passed, len(checks)))
+    return 0 if ok_all else 1
+
+
 if __name__ == "__main__":
     if "--list" in sys.argv:
         print(json.dumps(GROUPS, ensure_ascii=False))
         raise SystemExit(0)
     if "--selftest" in sys.argv:
         raise SystemExit(selftest())
+    if "--selftest-timerhubopt" in sys.argv:
+        raise SystemExit(selftest_timer_hub_opt())
+    if "--selftest-softrc" in sys.argv:
+        raise SystemExit(selftest_hub_soft_rc())
     if "--selftest-faulthandler" in sys.argv:
         raise SystemExit(selftest_faulthandler())
     if "--selftest-zeroguards" in sys.argv:

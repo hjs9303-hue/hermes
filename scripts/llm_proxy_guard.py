@@ -100,6 +100,11 @@ class HeavyBlocked(Exception):
     status_code = 409
 
 
+class HourlyTokenCapExceeded(Exception):
+    """1시간 호출자 토큰 상한 초과 — 폭주 차단(429)."""
+    status_code = 429
+
+
 _ALLOWED_LOCK = threading.RLock()
 _ALLOWED_CACHE = {"path": None, "mtime": None, "data": None}
 
@@ -999,6 +1004,184 @@ def reset_error_loop(caller: str = "") -> None:
         data = _err_read()
         data.setdefault("callers", {}).pop(str(caller)[:80], None)
         _err_save(data)
+
+
+# ───────────────────────── 6) OpenMeter 1:1 정산 & 1시간 폭주 상한 (261227-IDEA-4) ─────────────────────────
+_OPENMETER_LOCK = threading.RLock()
+_OPENMETER_SEEN: dict = {}
+_OPENMETER_SEEN_MAX = 4096
+_HOURLY_LOCK = threading.RLock()
+
+
+def openmeter_enabled() -> bool:
+    """OPENMETER_V1=0 이면 요청ID 1:1 정산·UNKNOWN 표기를 끈다."""
+    return enabled() and os.getenv("OPENMETER_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def hourly_guard_enabled() -> bool:
+    """HOURLY_TOKEN_GUARD_V1=0 이면 1시간 토큰 폭주 상한을 끈다."""
+    return enabled() and os.getenv("HOURLY_TOKEN_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _hourly_path() -> Path:
+    return _state_dir() / "llm_proxy_hourly_tokens.json"
+
+
+def _hourly_cap_for_caller(caller: str) -> int:
+    c = str(caller or "").strip().lower()
+    if "backlog_worker_k5" in c or "muse_4" in c or "muse4" in c:
+        raw = os.getenv("LLM_HOURLY_TOKEN_CAP_K5", "18000")
+    else:
+        raw = os.getenv("LLM_HOURLY_TOKEN_CAP", "100000")
+    try:
+        return max(1000, int(raw))
+    except (TypeError, ValueError):
+        return 18000 if ("backlog_worker_k5" in c or "muse_4" in c) else 100000
+
+
+def _hourly_read() -> dict:
+    try:
+        data = json.loads(_hourly_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"callers": {}}
+    except Exception:
+        return {"callers": {}}
+
+
+def _hourly_save(data: dict) -> None:
+    _write_json_atomic(_hourly_path(), data)
+
+
+def check_hourly_token_cap(caller: str, now=None) -> dict:
+    """최근 3600초 동안 호출자별 토큰 합계가 상한 이상이면 HourlyTokenCapExceeded(429)."""
+    if not hourly_guard_enabled():
+        return {"allowed": True, "bypassed": True}
+    caller_key = str(caller or "UNKNOWN").strip()[:80] or "UNKNOWN"
+    cap = _hourly_cap_for_caller(caller_key)
+    now_ts = time.time() if now is None else float(now)
+    cutoff = now_ts - 3600.0
+    with _HOURLY_LOCK:
+        data = _hourly_read()
+        callers = data.setdefault("callers", {})
+        entries = [e for e in (callers.get(caller_key) or [])
+                   if isinstance(e, dict) and float(e.get("ts", 0) or 0) > cutoff]
+        used = sum(int(e.get("tokens", 0) or 0) for e in entries)
+        if used >= cap:
+            raise HourlyTokenCapExceeded(
+                f"hourly_token_cap_exceeded: caller={caller_key} used={used} cap={cap} window=3600s"
+            )
+    return {"allowed": True, "caller": caller_key, "used": used, "cap": cap}
+
+
+def record_hourly_tokens(caller: str, request_id: str, tokens: int, now=None) -> dict:
+    """1:1 request_id 중복 제거 후 최근 3600초 호출자 토큰 사용량을 누적한다."""
+    if not hourly_guard_enabled():
+        return {"recorded": False, "bypassed": True}
+    tok = max(0, int(tokens or 0))
+    if tok <= 0:
+        return {"recorded": False, "tokens": 0}
+    caller_key = str(caller or "UNKNOWN").strip()[:80] or "UNKNOWN"
+    rid = str(request_id or "").strip()[:80]
+    now_ts = time.time() if now is None else float(now)
+    cutoff = now_ts - 3600.0
+    with _HOURLY_LOCK:
+        data = _hourly_read()
+        callers = data.setdefault("callers", {})
+        entries = [e for e in (callers.get(caller_key) or [])
+                   if isinstance(e, dict) and float(e.get("ts", 0) or 0) > cutoff]
+        if rid and any(e.get("request_id") == rid for e in entries):
+            return {"recorded": False, "duplicate": True, "request_id": rid}
+        entries.append({"ts": now_ts, "request_id": rid, "tokens": tok})
+        callers[caller_key] = entries[-2000:]
+        _hourly_save(data)
+        used = sum(int(e.get("tokens", 0) or 0) for e in callers[caller_key])
+    return {"recorded": True, "caller": caller_key, "used": used, "tokens": tok}
+
+
+def openmeter_settle_usage(
+    request_id: str,
+    caller: str,
+    usage,
+    *,
+    cache_hit: bool = False,
+    prompt_chars: int = 0,
+    out_chars: int = 0,
+    est_enabled: bool = True,
+) -> dict:
+    """OpenMeter 1:1 요청 정산: 실측0(TRUE_ZERO)·미계측(UNKNOWN)·추정(ESTIMATED)·중복(duplicate)을 구분한다."""
+    rid = str(request_id or "").strip()[:80]
+    raw_caller = str(caller or "").strip()
+    caller_norm = "UNKNOWN" if raw_caller.upper() in ("", "EMPTY_AGENT", "UNKNOWN", "NONE", "NULL") else raw_caller[:80]
+
+    duplicate = False
+    if rid:
+        with _OPENMETER_LOCK:
+            if rid in _OPENMETER_SEEN:
+                duplicate = True
+            else:
+                if len(_OPENMETER_SEEN) >= _OPENMETER_SEEN_MAX:
+                    # 오래된 항목 절반 비우기
+                    for _old_k in list(_OPENMETER_SEEN.keys())[: _OPENMETER_SEEN_MAX // 2]:
+                        _OPENMETER_SEEN.pop(_old_k, None)
+                _OPENMETER_SEEN[rid] = time.time()
+
+    u = usage if isinstance(usage, dict) else {}
+    if isinstance(u.get("usageMetadata"), dict):
+        u = {**u, **u["usageMetadata"]}
+
+    def _int_key(*keys):
+        for k in keys:
+            if k in u:
+                v = u.get(k)
+                if type(v) is int and v >= 0:
+                    return v, True
+                if isinstance(v, str) and v.isdigit():
+                    return int(v), True
+        return 0, False
+
+    tokens_in, has_in = _int_key("prompt_tokens", "promptTokenCount", "input_tokens")
+    tokens_out, has_out = _int_key("completion_tokens", "candidatesTokenCount", "output_tokens")
+    has_provider_usage = has_in or has_out
+
+    if cache_hit:
+        return {
+            "request_id": rid, "caller": caller_norm, "in": 0, "out": 0,
+            "usage_state": "TRUE_ZERO", "est": False, "duplicate": duplicate,
+        }
+    if has_provider_usage and tokens_in == 0 and tokens_out == 0:
+        return {
+            "request_id": rid, "caller": caller_norm, "in": 0, "out": 0,
+            "usage_state": "TRUE_ZERO", "est": False, "duplicate": duplicate,
+        }
+    if tokens_in > 0 or tokens_out > 0:
+        return {
+            "request_id": rid, "caller": caller_norm, "in": tokens_in, "out": tokens_out,
+            "usage_state": "MEASURED", "est": False, "duplicate": duplicate,
+        }
+    if est_enabled and (prompt_chars > 0 or out_chars > 0):
+        ei = max(1, prompt_chars // 4) if prompt_chars else 0
+        eo = max(1, out_chars // 4) if out_chars else 0
+        if ei > 0 or eo > 0:
+            return {
+                "request_id": rid, "caller": caller_norm, "in": ei, "out": eo,
+                "usage_state": "ESTIMATED", "est": True, "duplicate": duplicate,
+            }
+    return {
+        "request_id": rid, "caller": caller_norm, "in": 0, "out": 0,
+        "usage_state": "UNKNOWN", "tokens_unknown": True, "est": False, "duplicate": duplicate,
+    }
+
+
+def reset_openmeter_state(caller: str = "") -> None:
+    """테스트용: OpenMeter 중복 캐시 및 시간당 토큰 창 초기화."""
+    with _OPENMETER_LOCK:
+        _OPENMETER_SEEN.clear()
+    with _HOURLY_LOCK:
+        if not caller:
+            _hourly_save({"callers": {}})
+        else:
+            data = _hourly_read()
+            data.setdefault("callers", {}).pop(str(caller)[:80], None)
+            _hourly_save(data)
 
 
 # ───────────────────────── 진단 요약(비밀값 0) ─────────────────────────

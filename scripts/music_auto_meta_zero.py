@@ -195,13 +195,54 @@ def report_metadata():
             "local_cover_sidecar": local_cover, "cover_candidates": cand_total}
 
 
+def _fts_append(fts):
+    import sqlite3
+    from contextlib import closing
+    songs, total = fts.fetch_catalog()
+    by_id = {row["id"]: row for row in songs}
+    if not by_id or len(by_id) != total or "" in by_id:
+        raise ValueError("invalid catalog")
+    path = fts.DB
+    identity = path.stat()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db:
+        def missing():
+            return by_id.keys() - {r[0] for r in db.execute("SELECT id FROM songs")}
+        fresh = missing()
+        if not fresh:
+            return {"added": 0, "total": total}
+        lyrics = fts.load_lyrics()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not os.path.samestat(identity, path.stat()):
+                raise RuntimeError("index changed")
+            fresh = missing()
+            for vid in sorted(fresh):
+                song = by_id[vid]
+                db.execute("INSERT INTO songs(id,title,artist,album,lyrics) VALUES (?,?,?,?,?)",
+                           (vid, song["title"], song["artist"], song["album"],
+                            fts.norm(fts.lyric_for(song, lyrics))))
+            if missing() or not os.path.samestat(identity, path.stat()):
+                raise RuntimeError("index verification failed")
+        return {"added": len(fresh), "total": total}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    st = fix_warmup(apply=a.apply)
-    print(json.dumps({"mode": "apply" if a.apply else "dry-run", "warmup": st,
+    apply = a.apply and not a.dry_run
+    st = fix_warmup(apply=apply)
+    if apply and os.getenv("MUSIC_FTS_INCREMENTAL_V1", "1") != "0":
+        try:
+            import music_fts_build
+            result = _fts_append(music_fts_build)
+        except (Exception, SystemExit) as exc:
+            print(json.dumps({"fts_error": type(exc).__name__}))
+            raise SystemExit(1)
+        import sys
+        print(json.dumps({"fts": result}), file=sys.stderr)
+    print(json.dumps({"mode": "apply" if apply else "dry-run", "warmup": st,
                       "metadata": report_metadata()}, ensure_ascii=False))
 
 

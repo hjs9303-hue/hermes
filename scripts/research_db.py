@@ -1408,23 +1408,32 @@ def search_survey_map(text, share_root=None, limit=4):
     return _val
 
 
+class LookupResult(list):
+    """List-compatible result. Inspect .status before interpreting an empty list."""
+
+    def __init__(self, rows=(), *, status=None):
+        super().__init__(rows)
+        self.status = status or ("FOUND" if self else "NOT_FOUND")
+
+
 def search_research_fts(con, query_text, days=14, limit=3):
     """261223-CORE-024: research_fts FTS5 BM25 상위 N건 0토큰 캐시 조회."""
+    result = LookupResult if os.getenv("RESEARCH_FTS_STATUS_V1", "1") != "0" else list
     qstr = (query_text or "").strip()
     if not qstr:
-        return []
+        return result()
     if _map1_lookup_blocked(qstr) is not None:
-        return []  # 261228 슬롯4: map1 조사지도 가드(금지경로·DDL/쓰기 질의 차단)
+        return LookupResult(status="ERROR") if result is LookupResult else []  # 261228 슬롯4: map1 조사지도 가드(금지경로·DDL/쓰기 질의 차단)
     _tok = _db_snapshot_token(con) if _cache_enabled() else None
     _fts_args = (qstr, int(days), int(limit))
     _hit = _cache_get("search_research_fts", _fts_args, _tok)
     if _hit is not _MISS:
-        return _hit
+        return result(_hit)
     ko = [w for w in re.findall(r"[가-힣]{2,}", qstr) if w not in _KO_STOPWORDS]
     en = [w for w in re.findall(r"[A-Za-z0-9_.-]{4,}", qstr) if not w.isdigit()]
     terms = (ko + en)[:3]
     if not terms:
-        return []
+        return result()
     fts_expr = " OR ".join('"' + t.replace('"', "") + '"' for t in terms)
     cutoff_arg = f"-{int(days)} days"
     try:
@@ -1439,8 +1448,17 @@ def search_research_fts(con, query_text, days=14, limit=3):
             "ORDER BY bm25(research_fts) LIMIT ?",
             (fts_expr, cutoff_arg, int(limit)),
         ).fetchall()
+        if not rows and result is LookupResult and int(limit) > 0:
+            expired = con.execute(
+                "SELECT 1 FROM research_fts f JOIN observation o "
+                "ON f.src_table = 'observation' AND o.id = f.row_id "
+                "WHERE research_fts MATCH ? AND o.ts < datetime('now', ?, 'localtime') LIMIT 1",
+                (fts_expr, cutoff_arg),
+            ).fetchone()
+            if expired:
+                return LookupResult(status="STALE")
     except sqlite3.Error:
-        return []
+        return LookupResult(status="ERROR") if result is LookupResult else []
     out = []
     for r in rows:
         src_t, row_id, title, snippet, ts, tid, ev = r
@@ -1451,8 +1469,9 @@ def search_research_fts(con, query_text, days=14, limit=3):
             "ts": ts or "fts",
             "ticket_id": tid,
         })
-    _cache_put("search_research_fts", _fts_args, _tok, out)
-    return out
+    if out:
+        _cache_put("search_research_fts", _fts_args, _tok, out)
+    return result(out)
 
 
 def check_reinvestigation_gate(con, query_or_path, days=7, share_root=None):
@@ -1498,8 +1517,10 @@ def check_reinvestigation_gate(con, query_or_path, days=7, share_root=None):
             "ticket_id": h["file"],
         })
     if not hits:
-        for h in search_research_fts(con, qstr, days=max(14, int(days)), limit=3):
-            hits.append(h)
+        fts = search_research_fts(con, qstr, days=max(14, int(days)), limit=3)
+        if getattr(fts, "status", None) in ("ERROR", "STALE"):
+            return {"blocked": False, "hits": [], "status": fts.status}
+        hits.extend(fts)
     if hits and _map1_guard() is not None:
         hits = [h for h in hits if _map1_record_allowed(
             {"id": str(h.get("ticket_id") or ""), "title": str(h.get("summary") or "")[:200],
@@ -1897,6 +1918,10 @@ def main():
               f"큐증거 {r['queue_evidence_count']} (신규 보강 {r['added_survey']}건)")
     elif a.cmd == "gate":
         g = check_reinvestigation_gate(con, a.key or "", days=a.days)
+        if os.getenv("SOL2_STATUS_V1", "1") != "0" and g.get("status") in ("ERROR", "STALE"):
+            print("[조사기록 %s] 최신 근거를 확인할 수 없습니다." % g["status"])
+            con.close()
+            return 5
         if g.get("status") == "BLOCKED":
             print(f"[조사지도 차단] 금지경로·DDL/쓰기 조회는 막힙니다(map1): {a.key} ({g.get('reason')})")
             con.close()

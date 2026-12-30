@@ -183,6 +183,21 @@ def clear_ticket_boundary_env():
         pass
 
 
+def check_k5_hourly_token_guard(who: str) -> tuple[bool, str]:
+    """261227-IDEA-4: backlog_worker_k5(muse_4) 1시간 토큰 폭주 상한 사전 점검. 롤백: K5_HOURLY_TOKEN_GUARD_V1=0."""
+    if os.getenv("K5_HOURLY_TOKEN_GUARD_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return True, "bypassed"
+    try:
+        import llm_proxy_guard as _lpg
+        caller = os.environ.get("HERMES_AGENT_NAME") or ("backlog_worker_k5" if who in ("muse_4", "backlog_worker_k5") else who)
+        _lpg.check_hourly_token_cap(caller)
+        return True, "ok"
+    except Exception as exc:
+        if type(exc).__name__ == "HourlyTokenCapExceeded":
+            return False, str(exc)
+        return True, "fail_open"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=("N100 muse_4 실행팀 자율 백로그 워커" if PROFILE == "muse4"
@@ -366,6 +381,13 @@ def main() -> int:
                "id": tid, "title": (meta.get("title") or path.stem)}
         msg = ""
         try:
+            _k5_ok, _k5_reason = check_k5_hourly_token_guard(WHO)
+            if not _k5_ok:
+                log(f"[{tid}] 1시간 토큰 상한 초과 → 티켓 대기 복귀: {_k5_reason}", "warn")
+                write_status("limit_waiting", ticket=tid, note=f"1h 토큰 상한: {_k5_reason[:100]}")
+                release(qb, dest, f"1h 토큰 상한: {_k5_reason}")
+                hit_limit = True
+                break
             if lane not in LANES:
                 raise RuntimeError(f"처리 라인 없음: {lane}")
             globals()["ACTIVE_LANE"] = lane

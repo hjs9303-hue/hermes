@@ -1095,7 +1095,15 @@ def main():
         from types import SimpleNamespace as _NS
         # 261220-904: 다시 보기는 없어도 되는 단계다. 다른 일꾼이 큐를 잡고 있으면
         # 60초를 버리지 않고 3초만 시도한 뒤 건너뛴다(5분마다 60초 헛바퀴 제거).
-        with _qb._board_lock("recheck", timeout=3):
+        # 261230 BOARD_FINE_LOCK_ALL_V1: '하루 뒤 다시 보기'(최대 5건 검사 명령 실행, 실측 최장 보유 99.8s)를
+        #   전역 board.lock 으로 통째로 감싸던 것을 뺀다. 그동안 claim/next/release 가 전역 락을 기다렸다.
+        #   cmd_recheck 는 티켓마다 _opt_lock("recheck", timeout=3) 로 상태전이만 짧게 잠근다(쓰기 구간).
+        #   롤백(=0): 예전처럼 전역 락 안에서 다시 보기.
+        if os.environ.get("BOARD_FINE_LOCK_ALL_V1", "1").strip() == "0":
+            with _qb._board_lock("recheck", timeout=3):
+                _qb.cmd_recheck(_NS(root=Path(a.root), limit=5, dry_run=a.dry_run,
+                                    no_event=False, verify_timeout=180))
+        else:
             _qb.cmd_recheck(_NS(root=Path(a.root), limit=5, dry_run=a.dry_run,
                                 no_event=False, verify_timeout=180))
     except Exception as _e:

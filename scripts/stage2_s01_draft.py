@@ -78,6 +78,115 @@ def atomic_write(path, obj):
     os.replace(tmp, path)
 
 
+# ───────── 261230 STUDY-STAGE2 L0 캐시 (같은 입력 → LLM 0회) ─────────
+#   목적: 같은 프롬프트(정규화 SHA-256)를 두 번 모델에 보내지 않는다.
+#   저장: ~/.hermes/state/study_stage2_l0_cache.json 경량 JSON 1개(새 DB·서버·데몬 0).
+#         preflight_ttl_cache.json 과 같은 모양(items[키]={ts, body})·원자적 교체·fail-open.
+#   롤백(1초): STUDY_STAGE2_L0_CACHE_V1=0 → 조회·저장 0, 예전 동작 그대로(출력 키도 안 붙음).
+L0_CACHE_VERSION = "stage2_s01/v1"
+_L0_MAX_ITEMS = 600
+
+
+def _l0_enabled():
+    return os.getenv("STUDY_STAGE2_L0_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _l0_norm(text):
+    """프롬프트 정규화: CRLF·줄끝 공백·앞뒤 공백 차이를 지워 같은 입력은 같은 키가 되게 한다."""
+    t = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line.rstrip() for line in t.split("\n")).strip()
+
+
+def _l0_key(prompt):
+    import hashlib
+    blob = L0_CACHE_VERSION + "\x1f" + _l0_norm(prompt)
+    return hashlib.sha256(blob.encode("utf-8", "ignore")).hexdigest()
+
+
+def _l0_path():
+    return os.getenv("STUDY_STAGE2_L0_CACHE_PATH") or os.path.join(STATE_DIR, "study_stage2_l0_cache.json")
+
+
+def _l0_load():
+    """캐시 파일 1회 읽기. 파일이 없거나 깨졌으면 빈 캐시로 안전 폴백(예외 없음)."""
+    try:
+        with open(_l0_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        items = d.get("items") if isinstance(d, dict) else None
+        if isinstance(items, dict):
+            return items
+    except Exception:
+        pass
+    return {}
+
+
+def _l0_get(cache, key):
+    """메모리 캐시에서 본문 1건. 없거나 깨진 항목이면 None(미스와 같게 처리)."""
+    ent = (cache or {}).get(key)
+    if isinstance(ent, dict):
+        t = ent.get("text")
+        if isinstance(t, str) and t.strip():
+            return t
+    return None
+
+
+def _l0_store(key, text, meta=None):
+    """캐시 1건 저장 — 다른 슬라이스와 동시에 돌아도 잃지 않게 파일 잠금 + 병합 + 원자 교체.
+    어떤 실패든 조용히 넘어간다(캐시는 본 흐름을 막지 않는다)."""
+    if not key or not isinstance(text, str) or not text.strip():
+        return False
+    path = _l0_path()
+    try:
+        import fcntl
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".lock", "a+") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        cur = json.load(f)
+                except Exception:
+                    cur = {}
+                items = cur.get("items") if isinstance(cur, dict) and isinstance(cur.get("items"), dict) else {}
+                m = meta or {}
+                items[key] = {"ts": time.time(), "text": text[:8000],
+                              "model": str(m.get("model") or "")[:60],
+                              "slice": str(m.get("slice") or "")[:20],
+                              "item_id": str(m.get("item_id") or "")[:160]}
+                if len(items) > _L0_MAX_ITEMS:
+                    items = dict(sorted(items.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0),
+                                        reverse=True)[:_L0_MAX_ITEMS])
+                stats = cur.get("stats") if isinstance(cur, dict) and isinstance(cur.get("stats"), dict) else {}
+                stats["puts"] = int(stats.get("puts") or 0) + 1
+                stats["last_put"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                tmp = path + ".tmp.%d" % os.getpid()
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump({"version": 1, "items": items, "stats": stats}, f, ensure_ascii=False)
+                os.replace(tmp, path)
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+        return True
+    except Exception:
+        return False
+
+
+# ───────── 261230 STUDY-STAGE2 RETRY (too_short → max_tokens 1회 상향 · 단 1회 재시도) ─────────
+#   문제: 짧은 초안(too_short)이 나와도 같은 조건(max_tokens 고정)으로 최대 3회 다시 불러 토큰이 샜다.
+#   수정: too_short 면 같은 조건 반복 대신 max_tokens 를 1회 올려 딱 1회만 재시도한다.
+#   롤백(1초): STUDY_STAGE2_RETRY_V1=0 → 예전 그대로(같은 조건 반복). L0 캐시는 건드리지 않는다.
+_RETRY_MAX_TOKENS_BUMP = 600
+_RETRY_MAX_TOKENS_CAP = 3000
+
+
+def _retry_enabled():
+    return os.getenv("STUDY_STAGE2_RETRY_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _retry_max_tokens(base):
+    """too_short 재시도 1회용 max_tokens 상향값(기본 +600, 상한 3000)."""
+    return min(_RETRY_MAX_TOKENS_CAP, int(base) + _RETRY_MAX_TOKENS_BUMP)
+
+
 def _backoff_enabled():
     """STUDY_STAGE2_BACKOFF_V1=0 이면 예전 동작(연속 실패에도 계속 시도)으로 롤백."""
     return os.getenv("STUDY_STAGE2_BACKOFF_V1", "1").strip() != "0"
@@ -150,6 +259,17 @@ def main():
             done = {}
 
     lock = threading.Lock()
+    l0_on = _l0_enabled()
+    l0_cache = _l0_load() if l0_on else {}
+    l0_stats = {"hits": 0, "puts": 0}
+
+    def _l0_block():
+        """캐시가 켜졌을 때만 출력 JSON 에 통계를 붙인다(ENV=0 이면 예전과 같은 모양)."""
+        if not l0_on:
+            return {}
+        return {"l0_cache": {"enabled": True, "hits": l0_stats["hits"], "puts": l0_stats["puts"],
+                             "path": _l0_path()}}
+
     results = dict(done)
     total = len(items)
     start = time.time()
@@ -184,6 +304,25 @@ def main():
 
     def work(c):
         cid = c["concept_id"]
+        prompt_text = build_prompt(c)   # L0: 해시 키와 LLM 입력이 같은 문자열을 쓰게 1회만 만든다
+        if l0_on:
+            hit_text = _l0_get(l0_cache, _l0_key(prompt_text))
+            if hit_text:
+                with lock:
+                    l0_stats["hits"] += 1
+                return cid, {
+                    "id": cid,
+                    "title": c.get("title", ""),
+                    "reasons": c.get("rewrite_reasons") or [],
+                    "orig_len": len(c.get("body_md", "")),
+                    "draft_text": hit_text,
+                    "model": "l0_cache",
+                    "l0_cache_hit": True,
+                    "style_warnings": style_warnings(hit_text, len(c.get("body_md", ""))),
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                }
+        _retry_v1 = _retry_enabled()   # 261230: too_short → max_tokens 1회 상향 · 단 1회 재시도
+        _mt = 1400
         for attempt in range(3):
             if is_backoff and _should_stop():
                 stop_evt.set()
@@ -195,12 +334,17 @@ def main():
                 stop_evt.set()
                 return cid, None
             try:
-                txt = fh.free_round_robin(build_prompt(c), max_tokens=1400, timeout=60,
+                txt = fh.free_round_robin(prompt_text, max_tokens=_mt, timeout=60,
                                           agent="study_stage2")
             except Exception:
                 txt = ""
             txt = clean_text(txt)
             if txt and len(txt) >= 60:
+                if l0_on:
+                    if _l0_store(_l0_key(prompt_text), txt, {"model": "free_round_robin",
+                                                             "slice": sl, "item_id": cid}):
+                        with lock:
+                            l0_stats["puts"] += 1
                 if is_backoff:
                     with lock:
                         fail_streak["n"] = 0
@@ -211,9 +355,26 @@ def main():
                     "orig_len": len(c.get("body_md", "")),
                     "draft_text": txt,
                     "model": "free_round_robin",
+                    **({"l0_cache_hit": False} if l0_on else {}),
                     "style_warnings": style_warnings(txt, len(c.get("body_md", ""))),
                     "at": datetime.now().isoformat(timespec="seconds"),
                 }
+            if _retry_v1:
+                # 261230 STUDY_STAGE2_RETRY_V1: too_short(60자 미만)은 같은 조건 반복 재호출 대신
+                # max_tokens 1회 상향으로 딱 1회만 재시도한다. 여기서 또 짧으면 이 항목을 접는다.
+                _fs = 0
+                if is_backoff:
+                    with lock:
+                        fail_streak["n"] += 1
+                        _fs = fail_streak["n"]
+                if attempt == 0 and txt and (not is_backoff or (_fs < _fail_limit and not _should_stop())):
+                    _mt = _retry_max_tokens(1400)
+                    continue
+                if is_backoff and (_fs >= _fail_limit or _should_stop()):
+                    if not budget["why"]:
+                        budget["why"] = "연속 실패/회로 열림/error_hash_stop"
+                    stop_evt.set()
+                return cid, None
             if is_backoff:
                 with lock:
                     fail_streak["n"] += 1
@@ -230,7 +391,8 @@ def main():
         return cid, None
 
     todo = [c for c in items if c["concept_id"] not in results]
-    print(f"[{sl}] total={total} done={len(results)} todo={len(todo)}", flush=True)
+    print(f"[{sl}] total={total} done={len(results)} todo={len(todo)} "
+          + (f"l0_cache=on entries={len(l0_cache)}" if l0_on else "l0_cache=off"), flush=True)
 
     stopped = False
     with ThreadPoolExecutor(max_workers=a.workers) as ex:
@@ -258,6 +420,7 @@ def main():
                         "count": len(out_items),
                         "expected": total,
                         "items": out_items,
+                        **_l0_block(),
                     })
                 print(f"[{sl}] {n}/{len(todo)} done={len(results)} elapsed={int(time.time()-start)}s", flush=True)
                 if stopped:
@@ -275,6 +438,7 @@ def main():
         "count": len(out_items),
         "expected": total,
         "items": out_items,
+        **_l0_block(),
     })
     print(f"[{sl}] FINAL count={len(out_items)}/{total} -> {outpath}", flush=True)
 

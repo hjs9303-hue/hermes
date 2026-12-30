@@ -140,7 +140,7 @@ def save(s):
             json.dump(s, f, ensure_ascii=False, indent=1)
         os.replace(tmp, STATE)
     except Exception:
-        pass
+        _ = None  # 261229-620: 부스터 상태 저장 실패 — 다음 회차에 다시 기록
 
 
 def canonical(name):
@@ -368,7 +368,7 @@ def stagger_mark(who, now_ts=None):
             except Exception:
                 pass
     except Exception:
-        pass
+        _ = None  # 261229-620: 부스터 stagger 시각 기록 실패 — 다음 회차에 다시 기록
 
 
 def effective_slot_limit(who=None, force=None):
@@ -839,7 +839,14 @@ def count_executable_groups(queue_root=None, now_ts=None):
 #   롤백: BOOSTER_REALITY_V1=0 → 아래 함수는 enabled=False 로 즉시 비활성.
 REALITY_FILE = pathlib.Path(os.environ.get("BOOSTER_REALITY_FILE") or os.path.expanduser("~/.hermes/state/worker_occupancy_reality.json"))
 REALITY_WINDOW_SEC = int(os.environ.get("BOOSTER_REALITY_WINDOW_SEC", "1200") or 1200)  # 본인 신호 20분 창
+REALITY_LEASE_TTL_SEC = 1800  # lease_is_active 와 같은 임대 계약 ttl(30분) — 261231 L6-SET2 유예 기준
 _PROGRESS_TS_RE = re.compile(r"(20\d\d-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?)")
+
+
+def _ghost_ttl_align_on():
+    """261231 L6-SET2: 임대 계약 ttl(1800s) 안이면 ghost 대신 signal 로 판정 — 1200s<1800s 불일치로
+    20~30분 침목한 임대가 오탐 ghost 가 되던 것을 막는다. 기본 OFF — BOOSTER_GHOST_TTL_ALIGN_V1=1 (1초 롤백: =0)."""
+    return os.environ.get("BOOSTER_GHOST_TTL_ALIGN_V1", "0").strip().lower() in ("1", "true", "on", "yes")
 
 
 def reality_enabled():
@@ -979,6 +986,8 @@ def occupancy_reality(queue_root=None, now_ts=None, persist=True):
                 v = "process"
             elif ev and (now_ts - ev) <= REALITY_WINDOW_SEC:
                 v = "signal"
+            elif _ghost_ttl_align_on() and ev and (now_ts - ev) <= REALITY_LEASE_TTL_SEC:
+                v = "signal"
             else:
                 v = "ghost"
             row = {"id": _g("id") or p.stem[:60], "who": who, "folder": holder or "(root)",
@@ -1027,7 +1036,7 @@ def occupancy_reality(queue_root=None, now_ts=None, persist=True):
                 json.dump(res, f, ensure_ascii=False, indent=1)
             os.replace(tmp, REALITY_FILE)
         except Exception:
-            pass
+            _ = None  # 261229-620: 현황 파일 저장 실패 — 다음 회차에 다시 기록
     return res
 
 

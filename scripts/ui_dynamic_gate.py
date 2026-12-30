@@ -80,6 +80,8 @@ UI4_PREF_V1 = os.environ.get("UI4_PREF_V1", "1") != "0"
 # 261226-BUG-STALE-JSON-AND-BLINK-GATE: 무조작깜빡임 측정 전에 DOM 이 조용해질 때까지 기다린다.
 #   초기 날씨 fetch·온보딩 배치(일회성 변이)를 오탐으로 잡던 문제 제거. UI_BLINK_SETTLE_V1=0 이면 예전처럼 즉시 측정.
 UI_BLINK_SETTLE_V1 = os.environ.get("UI_BLINK_SETTLE_V1", "1") != "0"
+# 261230 슬롯4: SVG 요소의 className 문자열화 버그 수리 롤백 스위치(UI_SVG_NAME_V1=0 → 예전 식 그대로).
+UI_SVG_NAME_V1 = os.environ.get("UI_SVG_NAME_V1", "1") != "0"
 # 261227-CLS-GATE: 화면흔들림 0.05 초과 완료 차단 재발방지. 롤백 CLS_GATE_V1=0 (기준 완화 아님, 카나리아만 끔)
 CLS_GATE_V1 = os.environ.get("CLS_GATE_V1", "1") != "0"
 CLS_LIMIT = 0.05
@@ -88,6 +90,151 @@ CLS_LIMIT = 0.05
 #   롤백(1초): UI_GATE_INFRA_SPLIT_V1=0 → 예전처럼 카나리아 실패 시 항상 rc=1.
 def _ui_infra_split_on() -> bool:
     return os.environ.get("UI_GATE_INFRA_SPLIT_V1", "1").strip() != "0"
+
+
+# ─── 261230 구조개선-59: 기준선 스코프 격리(기존 화면 오류 vs 이번 변경 새 오류) ────────────────────
+# 배경: 수정하지 않은 다른 화면의 옛 오류 때문에 무관한 앱/티켓의 완료가 rc=1 로 막혔다.
+# 동작: 스캔한 라우트(변경 화면) 단위로 ui_gate_baseline.json 과 대조해
+#   - 기준선 등재 기존 오류만 → rc=0 + 별도 표시(state/ui_gate_existing_only.json), 완료 차단 안 함
+#   - 이번 변경 새 오류·수치 악화·미등재 라우트·카나리아 실패 → 종전대로 rc=1 (검사 약화 금지)
+# 원문 routes[*].issues 는 그대로 보존하고 issues_existing / issues_new 를 나란히 덧붙인다.
+# 롤백(1초): UI_BASELINE_SCOPE_V1=0 · --no-baseline
+UI_BASELINE_SCOPE_V1 = os.environ.get("UI_BASELINE_SCOPE_V1", "1").strip() != "0"
+_HERMES_STATE = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")) / "state"
+UI_GATE_BASELINE = Path(os.environ.get("UI_GATE_BASELINE_PATH") or (_HERMES_STATE / "ui_gate_baseline.json"))
+UI_EXISTING_ONLY_STATE = Path(os.environ.get("UI_GATE_EXISTING_ONLY_PATH") or (_HERMES_STATE / "ui_gate_existing_only.json"))
+_ISSUE_CLS_RE = re.compile(r"CLS=([0-9]+(?:\.[0-9]+)?)")
+_ISSUE_NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
+
+
+def _baseline_scope_on() -> bool:
+    if "--no-baseline" in sys.argv:
+        return False
+    return UI_BASELINE_SCOPE_V1
+
+
+def _issue_family(issue) -> str:
+    """오류 계열 이름 — 괄호 설명·수치(CLS=0.060 같은)는 계열에서 빼고 비교한다."""
+    s = str(issue or "").strip().split("(", 1)[0]
+    s = re.sub(r"[0-9]+(?:\.[0-9]+)?", "#", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _issue_metric(issue):
+    s = str(issue or "")
+    m = _ISSUE_CLS_RE.search(s) or _ISSUE_NUM_RE.search(s)
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except (TypeError, ValueError):
+        return None
+
+
+def load_ui_baseline(path=None) -> dict:
+    """기준선 JSON 읽기. 읽지 못하면 {} — 그때는 분리하지 않는다(판정 약화 금지)."""
+    try:
+        doc = json.loads(Path(path or UI_GATE_BASELINE).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(doc, dict) or not isinstance(doc.get("routes"), dict):
+        return {}
+    return doc
+
+
+def classify_baseline_scope(out: dict, baseline=None, scope_routes=None) -> dict:
+    """게이트 결과(JSON)를 기준선과 대조해 라우트별 '기존/새 오류'를 가른다(순수 판정 · 파일 쓰기 없음)."""
+    res = {"enabled": _baseline_scope_on(), "applied": False, "reason": "", "verdict": "UNKNOWN",
+           "existing_count": 0, "new_count": 0, "routes": {}, "worsened": [],
+           "baseline": str(UI_GATE_BASELINE)}
+    if not _baseline_scope_on():
+        res["reason"] = "UI_BASELINE_SCOPE_V1=0"
+        return res
+    if not isinstance(out, dict):
+        res["reason"] = "no_gate_json"
+        return res
+    if out.get("canary_ok") is not True or out.get("layout_canary_ok", True) is False:
+        res["reason"] = "canary_not_ok"
+        return res
+    doc = baseline if isinstance(baseline, dict) else load_ui_baseline()
+    broutes = (doc or {}).get("routes") if isinstance(doc, dict) else {}
+    if not isinstance(broutes, dict) or not broutes:
+        res["reason"] = "baseline_missing"
+        return res
+    routes = out.get("routes")
+    if not isinstance(routes, dict):
+        res["reason"] = "no_routes"
+        return res
+    scope = set(scope_routes or [])
+    ex_total = new_total = 0
+    for r, info in routes.items():
+        issues = [str(x) for x in ((info or {}).get("issues") or [])] if isinstance(info, dict) else []
+        if scope and r not in scope:
+            continue
+        ent = broutes.get(r)
+        if not isinstance(ent, dict):
+            alt = r.rstrip("/") or "/"
+            ent = broutes.get(alt) or broutes.get(alt + "/")
+        if not issues:
+            res["routes"][r] = {"registered": isinstance(ent, dict), "existing": [], "new": [], "worsened": []}
+            continue
+        if not isinstance(ent, dict):
+            res["routes"][r] = {"registered": False, "existing": [], "new": issues, "worsened": []}
+            new_total += len(issues)
+            continue
+        b_issues = [str(x) for x in (ent.get("issues") or [])]
+        b_fam = {}
+        for bi in b_issues:
+            b_fam.setdefault(_issue_family(bi), []).append(bi)
+        r_ex, r_new, r_worse = [], [], []
+        for iss in issues:
+            fam = _issue_family(iss)
+            if iss in b_issues:
+                r_ex.append(iss)
+                ex_total += 1
+                continue
+            if fam in b_fam:
+                cur_m = _issue_metric(iss)
+                base_ms = [m for m in (_issue_metric(x) for x in b_fam[fam]) if m is not None]
+                base_m = max(base_ms) if base_ms else None
+                if cur_m is not None and base_m is not None and cur_m > base_m:
+                    r_new.append(iss)
+                    r_worse.append({"issue": iss, "baseline": b_fam[fam][0],
+                                    "baseline_value": base_m, "current_value": cur_m})
+                    new_total += 1
+                else:
+                    r_ex.append(iss)
+                    ex_total += 1
+                continue
+            r_new.append(iss)
+            new_total += 1
+        res["routes"][r] = {"registered": True, "baseline_issues": b_issues,
+                            "existing": r_ex, "new": r_new, "worsened": r_worse}
+        res["worsened"].extend([dict(w, route=r) for w in r_worse])
+        if isinstance(info, dict):
+            info["issues_existing"] = r_ex
+            info["issues_new"] = r_new
+    res["existing_count"] = ex_total
+    res["new_count"] = new_total
+    res["applied"] = True
+    res["verdict"] = "NEW_ISSUES" if new_total > 0 else ("EXISTING_ONLY" if ex_total > 0 else "CLEAN")
+    return res
+
+
+def _record_existing_only(out: dict, scope: dict) -> None:
+    """기존 등재 오류만 남은 경우 알림 기록(별도 수리 몫 · rc 영향 없음). 실패해도 게이트 결과는 그대로."""
+    try:
+        UI_EXISTING_ONLY_STATE.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": out.get("ts"),
+               "existing_count": int(scope.get("existing_count") or 0),
+               "new_count": int(scope.get("new_count") or 0),
+               "routes": {r: (v or {}).get("existing") or [] for r, v in (scope.get("routes") or {}).items()
+                          if (v or {}).get("existing")},
+               "action": "report+separate_repair(기존 등재 오류 · 별도 수리 · 완료 차단 안 함)",
+               "baseline": scope.get("baseline")}
+        UI_EXISTING_ONLY_STATE.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
 
 # 261227-364 (3차 통신·실기능 폐루프) — GITBAP3_LOOP_V1=0 즉시 롤백
 GITBAP3_LOOP_V1 = os.environ.get("GITBAP3_LOOP_V1", "1").strip().lower() not in ("0", "false", "off", "no")
@@ -121,6 +268,17 @@ LEAKED_SHEETS_JS = """(sel) => {
 JS_CHECK = """async (args) => {
     const dbg = args[0], priv = args[1], checkPriv = args[2], weird = args[3], probe20 = !!args[4];
     const t0 = performance.now();
+    // 261230 슬롯4: SVG 요소의 className 은 문자열이 아니라 SVGAnimatedString 이라 String() 이
+    //   "[object SVGAnimatedString]" 이 된다 → 버튼가림 원인 이름을 못 읽어 진짜/오탐 판정 불가.
+    //   id → class(문자열 또는 class 속성) → tagName 순으로 읽는다. 1초 롤백: UI_SVG_NAME_V1=0.
+    const _nmOn = (args.length > 6) ? args[6] !== false : true;
+    const _nm = (el) => {
+        if (!el) return 'overlay';
+        if (!_nmOn) return String(el.id || el.className || el.tagName || 'overlay');
+        const c = (typeof el.className === 'string') ? el.className
+                  : (el.getAttribute ? el.getAttribute('class') : '');
+        return String(el.id || c || el.tagName || '');
+    };
     const bodyTxt = (document.body.innerText || '').trim();
     // 261227-APPAUDIT-P4: 깨진 글자(U+FFFD 대체문자) 노출 검사
     const brokenChars = (bodyTxt.match(/\\uFFFD/g) || []).length;
@@ -177,8 +335,8 @@ JS_CHECK = """async (args) => {
             const topEl = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
             if (topEl && topEl !== b && !b.contains(topEl) && !topEl.contains(b)) {
                 coveredBtns.push({
-                    btn: (b.innerText || b.id || b.className || 'btn').trim().slice(0, 24),
-                    by: (topEl.id || topEl.className || topEl.tagName || 'overlay').toString().trim().slice(0, 32)
+                    btn: ((b.innerText || _nm(b) || 'btn') + '').trim().slice(0, 24),
+                    by: (_nm(topEl) || 'overlay').trim().slice(0, 32)
                 });
             }
         }
@@ -1093,7 +1251,7 @@ def canary_self_test(browser) -> bool:
     except Exception:
         page.set_content(html)
     page.wait_for_timeout(500)
-    d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, True, WEIRD_SCREEN_WORDS, True, UI_BLINK_SETTLE_V1])
+    d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, True, WEIRD_SCREEN_WORDS, True, UI_BLINK_SETTLE_V1, UI_SVG_NAME_V1])
     leaked_sheets = page.evaluate(LEAKED_SHEETS_JS, LEAKED_SHEET_SELECTOR)
     click_errs, dead_clicks = test_clickable_buttons(page, probe20=True)
     iss, _ = evaluate_issues_and_improvements(
@@ -1129,7 +1287,7 @@ def cls_canary(browser) -> dict:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=7000)
             page.wait_for_timeout(500)
-            d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, False, WEIRD_SCREEN_WORDS, False, UI_BLINK_SETTLE_V1])
+            d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, False, WEIRD_SCREEN_WORDS, False, UI_BLINK_SETTLE_V1, UI_SVG_NAME_V1])
         finally:
             page.close()
         iss, _ = evaluate_issues_and_improvements("/__cls_canary__", d, [], {"ok": True})
@@ -1153,7 +1311,7 @@ def mojibake_canary(browser) -> dict:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=7000)
             page.wait_for_timeout(200)
-            d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, False, WEIRD_SCREEN_WORDS, False, UI_BLINK_SETTLE_V1])
+            d = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, False, WEIRD_SCREEN_WORDS, False, UI_BLINK_SETTLE_V1, UI_SVG_NAME_V1])
         finally:
             page.close()
         iss, _ = evaluate_issues_and_improvements("/__mojibake_canary__", d, [], {"ok": True})
@@ -1577,6 +1735,67 @@ def _record_infra_unverified(out: dict) -> None:
         pass
 
 
+
+# 261229-ISS-B26D: (2) 게이트 파일 변경 직후 canary 자기시험 결과 상태파일 기록 / (3) 인프라 실패 총괄 통보
+UI_GATE_SELFTEST_STATE = Path("/home/fred9303/.hermes/state/ui_gate_canary_selftest.json")
+UI_GATE_INFRA_ALERT_STATE = Path("/home/fred9303/.hermes/state/ui_gate_infra_alert_last.json")
+
+
+def _selftest_on_gate_change(out: dict) -> None:
+    """게이트 파일 sha 가 바뀐 뒤 첫 일반 스캔이면 카나리아 자기시험 결과를 상태파일에 남긴다(1회).
+    롤백: UI_GATE_SELFTEST_ON_CHANGE_V1=0"""
+    if os.environ.get("UI_GATE_SELFTEST_ON_CHANGE_V1", "1").strip() == "0":
+        return
+    try:
+        me = Path(__file__)
+        sha = hashlib.sha256(me.read_bytes()).hexdigest()
+        prev = {}
+        if UI_GATE_SELFTEST_STATE.exists():
+            prev = json.loads(UI_GATE_SELFTEST_STATE.read_text(encoding="utf-8")) or {}
+        if prev.get("gate_sha") == sha:
+            return
+        rec = {"ts": out.get("ts"), "gate_sha": sha,
+               "gate_mtime": time.strftime("%Y-%m-%dT%H:%M:%S+09:00", time.localtime(me.stat().st_mtime)),
+               "canary_ok": bool(out.get("canary_ok")),
+               "cls_canary_ok": bool((out.get("cls_canary") or {}).get("ok")),
+               "mojibake_canary_ok": bool((out.get("mojibake_canary") or {}).get("ok")),
+               "layout_canary_ok": bool(out.get("layout_canary_ok", True)),
+               "gate_status": out.get("gate_status"), "infra_failed": out.get("infra_failed") or [],
+               "trigger": "gate_file_changed"}
+        UI_GATE_SELFTEST_STATE.parent.mkdir(parents=True, exist_ok=True)
+        UI_GATE_SELFTEST_STATE.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _notify_infra_unverified(out: dict) -> None:
+    """GATE_INFRA_UNVERIFIED 를 총괄(coord_duty)에 통보(같은 실패 6시간 1회). 롤백: UI_GATE_INFRA_ALERT_V1=0"""
+    if os.environ.get("UI_GATE_INFRA_ALERT_V1", "1").strip() == "0":
+        return
+    try:
+        import subprocess as _sp
+        key = ",".join(out.get("infra_failed") or [])
+        last = {}
+        if UI_GATE_INFRA_ALERT_STATE.exists():
+            last = json.loads(UI_GATE_INFRA_ALERT_STATE.read_text(encoding="utf-8")) or {}
+        now = time.time()
+        if last.get("key") == key and (now - float(last.get("epoch", 0))) < 6 * 3600:
+            return
+        p = Path("/home/fred9303/.hermes/scripts/notify_ev.py")
+        if not p.exists():
+            return
+        summary = ("ui_dynamic_gate 인프라 미검증(GATE_INFRA_UNVERIFIED) - 카나리아 실패(canary_ok=false: %s) "
+                   "· 라우트 결함 0 -> 앱 FAIL 아님(경고+격리). 전 앱 완료가 동시에 막히는 전역 장애라 개별 티켓 반납으로 안 풀림." % (key or "canary"))
+        r = _sp.run([sys.executable, str(p), "blocked", "coord_duty", summary,
+                     "--source", "ui_dynamic_gate", "--task", "GATE_INFRA_UNVERIFIED"],
+                    timeout=15, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+        if r.returncode == 0:
+            UI_GATE_INFRA_ALERT_STATE.parent.mkdir(parents=True, exist_ok=True)
+            UI_GATE_INFRA_ALERT_STATE.write_text(json.dumps({"key": key, "epoch": now, "ts": out.get("ts")}, ensure_ascii=False) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
 def gate_exit_rc(out: dict) -> int:
     """게이트 JSON → 종료코드. gate_rc 가 있으면 그 값(분리 모드), 없으면 예전 규칙(롤백 동일)."""
     g = out.get("gate_rc")
@@ -1587,6 +1806,98 @@ def gate_exit_rc(out: dict) -> int:
           and (out.get("mojibake_canary") or {}).get("ok") and out.get("layout_canary_ok", True)
           and total_issues == 0)
     return 0 if ok else 1
+
+
+# 261230-138 MK02·g04: plan_checks(7앱 핵심 흐름 계획표)와 g04 관측을 리포트에 붙인다.
+# 관측 전용이라 판정 rc는 바꾸지 않는다. COVERED는 경로 연결만 뜻하고 흐름 통과가 아니다.
+# 롤백: UI_PLAN_CHECKS_V1=0 · STRUCT_10GAPS_V1=0 또는 ENV=0 (g04 bypass)
+PLAN_CHECKS_7APPS = (
+    ("음악", "검색→재생→다음 곡", "/music"),
+    ("교번", "월말 야간→익일", "/shift"),
+    ("공부", "오답→재진입", "/study"),
+    ("투자", "미래봉 차단", "/invest"),
+    ("독서", "위치 복원", "/reading-v2/"),
+    ("운동", "이중저장 차단", "/health.html"),
+    ("대시보드", "갱신 지연 표시", "/"),
+)
+
+
+def plan_checks(results: dict | None, out: dict | None = None) -> list[dict]:
+    # 7앱 핵심 흐름 계획표를 이번 스캔 결과와 대조해 기록한다(실측 아님, 누락은 UNKNOWN).
+    if os.environ.get("UI_PLAN_CHECKS_V1", "1") == "0":
+        return []
+    res = results or {}
+    rows = []
+    for app, flow, route in PLAN_CHECKS_7APPS:
+        hit = res.get(route) if route else None
+        if not isinstance(hit, dict):
+            rows.append({"app": app, "flow": flow, "route": route, "status": "UNKNOWN",
+                         "note": "이번 스캔에 없음 — 흐름 실측 아님"})
+            continue
+        issues = hit.get("issues") or []
+        _bs = (out or {}).get("build_sha") if isinstance(out, dict) else None
+        rows.append({"app": app, "flow": flow, "route": route,
+                     "status": "ISSUES" if issues else "COVERED_ROUTE_ONLY",
+                     "http": hit.get("http"), "issue_count": len(issues),
+                     "js_error_count": len(hit.get("js_errors") or []),
+                     "loaded_js": list(hit.get("loaded_js") or [])[:20],
+                     "build_sha": ({k: _bs.get(k) for k in ("status", "hash_refs", "matched", "violations")}
+                                   if isinstance(_bs, dict) else None),
+                     "note": "경로 연결만 확인 — 핵심 흐름 동작 실측 아님"})
+    return rows
+
+
+def _g04_files_meta(dashboard_dir: Path | None = None) -> list[dict]:
+    # 261230-138: stub 판정에 실제 파일 메타를 준다. 조각(_src·parts)과 아카이브는
+    # 서빙 화면이 아니므로 빼고, 최상위 html과 한 단계 index.html만 본다.
+    # 롤백: UI_G04_STUB_META_V1=0 이면 빈 입력(종전 관측)으로 돌아간다.
+    if os.environ.get("UI_G04_STUB_META_V1", "1") == "0":
+        return []
+    dash = Path(dashboard_dir or DASHBOARD_DIR)
+    meta = []
+    try:
+        cands = sorted(list(dash.glob("*.html")) + list(dash.glob("*/index.html")))
+    except OSError:
+        return []
+    for fp in cands:
+        rel = fp.relative_to(dash).as_posix()
+        if rel.startswith("_") or "/_" in rel or ".bak" in rel:
+            continue
+        try:
+            meta.append({"relpath": rel, "size": fp.stat().st_size, "status": "UNKNOWN"})
+        except OSError:
+            continue
+    return meta
+
+
+def g04_observation(out: dict) -> dict:
+    # g04(미등재 라우트·stub·WAIT·SLO)를 관측으로만 붙인다. 실패해도 rc 불변.
+    try:
+        import importlib.util
+        gp = Path(__file__).with_name("zr_modules") / "struct_10gaps" / "g04_ui_route_slo_gate.py"
+        spec = importlib.util.spec_from_file_location("g04_ui_route_slo_gate", gp)
+        g04 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(g04)
+        if not g04.is_enabled():
+            return {"enabled": False, "bypassed": True, "observation_only": True, "rc_unchanged": True}
+        routes = out.get("routes") or {}
+        screens = sorted(routes.keys())
+        # 261230-138: 자기 자신과 비교하면 항상 통과한다. 등재 라우트(계획표+공개+기본)와 대조한다.
+        registered = {r for _a, _f, r in PLAN_CHECKS_7APPS if r} | set(PUBLIC_ROUTES) | {"/", "/invest", "/watch"}
+        audit = g04.audit_ui_routes(screens, {r: r for r in registered})
+        _meta = _g04_files_meta()
+        stubs = g04.detect_stubs_and_waits(_meta)
+        ok_n = sum(1 for v in routes.values() if isinstance(v, dict) and v.get("http") == 200 and not (v.get("issues") or []))
+        fail_n = max(0, len(routes) - ok_n)
+        reported = "ok" if int(out.get("gate_rc") or 0) == 0 else "fail"
+        return {"enabled": True, "bypassed": False, "observation_only": True, "rc_unchanged": True,
+                "route_audit": audit,
+                "stub_wait": {**stubs, "files_checked": len(_meta),
+                              "scope": "dashboard 최상위 html+한단계 index.html 실메타" if _meta else "메타 없음/롤백 — stub 실측 아님"},
+                "slo": {"reported": reported, "success": ok_n, "failure": fail_n,
+                        "status": g04.evaluate_slo_status(reported, ok_n, fail_n)}}
+    except Exception as e:  # noqa: BLE001 - 관측 실패가 게이트를 막으면 안 된다
+        return {"enabled": False, "error": str(e)[:120], "observation_only": True, "rc_unchanged": True}
 
 
 def run_scan(routes: list[str], canary_only: bool = False) -> dict:
@@ -1622,7 +1933,11 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                     try:
                         resp = page.goto(f"http://127.0.0.1:8082{route}", wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
                         page.wait_for_timeout(500)
-                        data = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, route in PUBLIC_ROUTES, WEIRD_SCREEN_WORDS, UI_PROBE20_V1, UI_BLINK_SETTLE_V1])
+                        data = page.evaluate(JS_CHECK, [FORBIDDEN_DEBUG, PRIV_WORDS, route in PUBLIC_ROUTES, WEIRD_SCREEN_WORDS, UI_PROBE20_V1, UI_BLINK_SETTLE_V1, UI_SVG_NAME_V1])
+                        try:
+                            _loaded_js = page.evaluate("() => [...document.scripts].map(s => s.src).filter(Boolean).slice(0, 20)")
+                        except Exception:
+                            _loaded_js = []
                         ui4_probe = page.evaluate(UI4_PREF_JS) if UI4_PREF_V1 else None
                         layout_issues: list[str] = []
                         if route in ("/", "/design_studio.html"):
@@ -1668,6 +1983,7 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                             "http": resp.status if resp else 0,
                             "ext_http": ext.get("http"),
                             "js_errors": errs[:5],
+                            "loaded_js": list(_loaded_js or [])[:20],
                             "issues": issues,
                             "improvements": imps,
                             "cls": data.get("cls", 0), "shifts": data.get("shifts", 0),
@@ -1713,6 +2029,31 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
             "note": "검사기 인프라(카나리아) 실패 — 대상 앱 결함 아님. 라우트 결함 0이면 완료 차단 금지."})
         if _g_stat == "GATE_INFRA_UNVERIFIED":
             _record_infra_unverified(out)
+    if _baseline_scope_on() and not canary_only:
+        # 261230 구조개선-59: 스캔한 라우트(변경 화면) 스코프로 기존 오류/새 오류를 가른다.
+        _bs = None
+        try:
+            _bs = classify_baseline_scope(out)
+        except Exception as _e:  # noqa: BLE001
+            _bs = {"enabled": True, "applied": False, "reason": "error:%s" % type(_e).__name__}
+        if isinstance(_bs, dict):
+            out["ui_baseline_scope"] = _bs
+            if _bs.get("applied"):
+                if int(_bs.get("new_count") or 0) > 0:
+                    out["gate_status"] = "APP_FAIL"
+                    out["gate_rc"] = 1
+                    out["new_ui_issues"] = int(_bs.get("new_count") or 0)
+                elif int(_bs.get("existing_count") or 0) > 0:
+                    out["gate_status"] = "OK_EXISTING_ONLY"
+                    out["gate_rc"] = 0
+                    _record_existing_only(out, _bs)
+                    out["existing_only"] = {
+                        "code": "UI_EXISTING_ONLY",
+                        "existing_count": int(_bs.get("existing_count") or 0),
+                        "action": "report+separate_repair",
+                        "note": "ui_gate_baseline.json 등재 기존 화면 오류만 — 이번 변경 새 오류 0건(완료 차단 안 함)",
+                    }
+            _notify_infra_unverified(out)
     if not canary_only:
         if UI_CONTRACT_GATE_V1:
             try:
@@ -1725,6 +2066,9 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
             except Exception as _e:
                 out["build_sha"] = {"ok": False, "error": str(_e)[:120]}
     if not canary_only:
+        out["plan_checks"] = plan_checks(results, out)
+        out["g04_observation"] = g04_observation(out)
+    if not canary_only:
         if UI_GATE_FAST_V1 and scan_hash:
             _save_pass_cache(scan_hash, out)
         try:
@@ -1733,6 +2077,8 @@ def run_scan(routes: list[str], canary_only: bool = False) -> dict:
                 f.write(json.dumps(out, ensure_ascii=False) + "\n")
         except Exception:
             pass
+    if not canary_only:
+        _selftest_on_gate_change(out)
     return out
 
 
@@ -1744,6 +2090,8 @@ USAGE_TEXT = (
     "  출력: JSON(routes·canary·issues) · rc=0 통과 / rc=1 결함 또는 카나리아 실패\n"
     "  롤백: UI_GATE_FAST_V1=0 · UI_GATE_HASH_CACHE_V1=0 · UI_BUILD_SHA_V1=0 · UI_PROBE20_V1=0\n"
     "  인프라 분리: GATE_INFRA_UNVERIFIED(카나리아 실패·라우트 결함 0 → rc=0) · 롤백 UI_GATE_INFRA_SPLIT_V1=0\n"
+    "  기준선 분리: OK_EXISTING_ONLY(등재 기존 오류만 → rc=0, 새 오류 0) · 새 오류/악화는 rc=1\n"
+    "    기준선 ~/.hermes/state/ui_gate_baseline.json · 롤백 UI_BASELINE_SCOPE_V1=0 또는 --no-baseline\n"
 )
 
 

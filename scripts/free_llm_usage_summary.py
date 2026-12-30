@@ -24,6 +24,62 @@ SKIP_ERROR_PREFIXES = (
 
 DEAD_PROVIDERS = ("groq", "cerebras", "openrouter")
 
+# 261230-64: 무료 AI 429 우회 라우터(free_ai_429_router) 실배선 — 오늘 로그의 429/한도소진 행을
+# 라우터에 먹여 "지금 쓸 무료 레인"을 요약에 함께 싣는다. 읽기 전용·상태파일 쓰기 없음·fail-open.
+# 롤백(즉시): FREE_LLM_USAGE_ROUTER_V1=0 → 이 블록 생략, FREE_AI_429_ROUTER_V1=0 → 라우터 자체 off.
+ROUTER_MODULE_DIR = "/home/fred9303/.hermes/scripts/codepack_modules/wish4_missing6_ext/missing6"
+ROUTER_ENV_KEY = "FREE_LLM_USAGE_ROUTER_V1"
+ROUTER_LANE_BY_PROVIDER = {
+    "gemini": "lane_gemini_free",
+    "cloudflare": "lane_cloudflare_workers_ai",
+    "groq": "lane_groq_free",
+    "openrouter": "lane_openrouter_free",
+}
+
+
+def router_enabled():
+    return os.getenv(ROUTER_ENV_KEY, "1").strip() != "0"
+
+
+def _load_429_router():
+    if ROUTER_MODULE_DIR not in sys.path:
+        sys.path.insert(0, ROUTER_MODULE_DIR)
+    import free_ai_429_router as _r
+    return _r
+
+
+def build_router_view(rows, now_ts=None):
+    """429/한도소진 반례를 라우터에 재생해 다음에 고를 레인을 돌려준다. 실패해도 요약은 계속 쓴다."""
+    if not router_enabled():
+        return {"enabled": False, "reason": "rollback_env_disabled", "rollback_env": ROUTER_ENV_KEY}
+    try:
+        r = _load_429_router()
+        router = r.FreeAIRouter()
+        replay = 0
+        for d in rows:
+            lane = ROUTER_LANE_BY_PROVIDER.get(_prov_key(d))
+            if not lane:
+                continue
+            err = str(d.get("error") or "")
+            code = d.get("status_code") or d.get("http_status")
+            is_429 = ("429" in err) or code == 429 or d.get("rate_limited") is True
+            quota = ("quota" in err.lower()) or d.get("rpd_exhausted") is True
+            if not (is_429 or quota):
+                continue
+            if d.get("ok") is True and not err:
+                router.record_success(lane)
+            else:
+                router.record_error(lane, 429 if is_429 else 402,
+                                    retry_after=d.get("retry_after"),
+                                    reason=(err[:120] or "http_429_rate_limit"))
+                replay += 1
+        decision = router.select_lane(now_ts=now_ts)
+        return {"enabled": True, "rollback_env": ROUTER_ENV_KEY, "replayed_429_rows": replay,
+                "decision": decision, "lanes": router.to_dict()["lanes"]}
+    except Exception as e:  # fail-open
+        return {"enabled": False, "reason": "fail_open_error", "error": str(e)[:200],
+                "rollback_env": ROUTER_ENV_KEY}
+
 
 def honest_enabled():
     return os.getenv("FREE_LLM_USAGE_HONEST_V1", "1").strip() != "0"
@@ -109,6 +165,7 @@ def write_daily():
         "providers": dict(list(providers.items())[:12]),
         "models": dict(list(models.items())[:20]),
     }
+    summary["router_429"] = build_router_view(rows)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
@@ -142,7 +199,17 @@ def build_24h(now=None):
         rs = [d for d in rows if str(d.get("ts") or "") >= a and (b is None or str(d.get("ts") or "") < b)]
         windows[name] = _window(rs)
     since24 = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S")
-    windows["last24_rolling"] = _window([d for d in rows if str(d.get("ts") or "") >= since24])
+    rolling = [d for d in rows if str(d.get("ts") or "") >= since24]
+    windows["last24_rolling"] = _window(rolling)
+    if os.getenv("ARCH_SURGERY_R1", "0") == "1":
+        from v02_usage_context import work_identity
+        counts = {"JOB": 0, "TICKET": 0, "UNKNOWN": 0, "TICKET_LINEAGE_COMPLETE": 0}
+        for row in rolling:
+            identity = work_identity(row)
+            counts[identity["kind"]] += 1
+            if identity.get("lineage_complete"):
+                counts["TICKET_LINEAGE_COMPLETE"] += 1
+        windows["last24_rolling"]["identity_rows"] = counts
     windows["last24_rolling"]["since"] = since24
     windows["today"] = _window([d for d in rows if str(d.get("ts") or "").startswith(now.strftime("%Y-%m-%d"))])
 

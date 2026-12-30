@@ -97,6 +97,7 @@ EXTRA5_NAS_PREVIEW_ENV = "EXTRA5_NAS_PREVIEW_V1"
 _EXTRA5_VOLUME_ID = "nas_10tb"
 _EXTRA5_ARCHIVE_ROOT = "_archive_nas_dedupe_2612"
 _EXTRA5_PREVIEW_MOD = [False]
+_EXTRA5_PREVIEW_ERR = [""]
 
 
 def extra5_nas_preview_enabled():
@@ -108,32 +109,43 @@ def extra5_nas_preview_enabled():
 
 
 def _extra5_nas_contract():
-    """zr_modules/extra5_contracts 지연 import(1회 캐시). 없거나 오류면 None."""
+    """zr_modules/extra5_contracts 지연 import(1회 캐시). 없거나 오류면 None(사유는 _EXTRA5_PREVIEW_ERR)."""
     if _EXTRA5_PREVIEW_MOD[0] is False:
         _m = None
+        _err = ""
         try:
             from zr_modules import extra5_contracts as _m0
             _m = _m0
-        except Exception:
+        except Exception as _e0:
+            _err = "zr_modules:%s: %s" % (type(_e0).__name__, str(_e0)[:120])
             try:
                 import extra5_contracts as _m1
                 _m = _m1
-            except Exception:
+                _err = ""
+            except Exception as _e1:
+                _err += " | direct:%s: %s" % (type(_e1).__name__, str(_e1)[:120])
                 _m = None
+        if _m is None:
+            _EXTRA5_PREVIEW_ERR[0] = "contract_import_failed " + _err
         _EXTRA5_PREVIEW_MOD[0] = _m
     return _EXTRA5_PREVIEW_MOD[0] or None
 
 
 def extra5_nas_preview(manifest):
-    """계약 nas_preview_plan 얇은 래퍼. 꺼짐/모듈 없음/예외면 None. 실제 이동 기능 없음."""
+    """계약 nas_preview_plan 얇은 래퍼. 꺼짐/모듈 없음/예외면 None(사유는 _EXTRA5_PREVIEW_ERR). 실제 이동 기능 없음."""
+    _EXTRA5_PREVIEW_ERR[0] = ""
     if not extra5_nas_preview_enabled():
+        _EXTRA5_PREVIEW_ERR[0] = "disabled"
+        return None
+    _ec = _extra5_nas_contract()
+    if _ec is None:
+        if not _EXTRA5_PREVIEW_ERR[0]:
+            _EXTRA5_PREVIEW_ERR[0] = "contract_missing"
         return None
     try:
-        _ec = _extra5_nas_contract()
-        if _ec is None:
-            return None
         return _ec.nas_preview_plan(manifest)
-    except Exception:
+    except Exception as exc:
+        _EXTRA5_PREVIEW_ERR[0] = "%s: %s" % (type(exc).__name__, str(exc)[:160])
         return None
 
 
@@ -245,7 +257,7 @@ def _extra5_safe_preview_cli(argv):
         return 3
     plan = extra5_nas_preview(manifest)
     if not isinstance(plan, dict):
-        print("SAFE_PREVIEW_ERROR plan_unavailable")
+        print("SAFE_PREVIEW_ERROR plan_unavailable (%s)" % (_EXTRA5_PREVIEW_ERR[0] or "unknown"))
         return 3
     result = {"safe_preview": True, "flag": EXTRA5_NAS_PREVIEW_ENV, "enabled": True,
               "source": source, "mode": plan.get("mode"), "execution_allowed": False,
@@ -257,16 +269,29 @@ def _extra5_safe_preview_cli(argv):
                        "preview only; no file moves/deletes executed"),
               "selected_group_ids": list(manifest.get("selected_group_ids") or []),
               "plan": plan}
+    if not (manifest.get("groups") or []):
+        print("SAFE_PREVIEW_EMPTY source=%s groups=0 — 빈 결과라 --out 기존 파일을 덮지 않고 실패로 끝냄" % source)
+        return 4
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:
         if _extra5_is_forbidden_path(args.out):
             print("SAFE_PREVIEW_REFUSED forbidden out path")
             return 3
+        tmp = args.out + ".tmp.%d" % os.getpid()
         try:
-            with open(args.out, "w", encoding="utf-8") as fh:
+            with open(tmp, "w", encoding="utf-8") as fh:
                 fh.write(text + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, args.out)
         except OSError as exc:
-            print("SAFE_PREVIEW_OUT_WRITE_FAIL %s" % str(exc)[:120])
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            print("SAFE_PREVIEW_OUT_WRITE_FAIL %s (기존 %s 유지)" % (str(exc)[:120], args.out))
+            return 5
     print(text)
     print("SAFE_PREVIEW_DONE mode=%s candidates=%d moves=%d holds=%d estimated_reclaim_bytes=%d" % (
         plan.get("mode"), len(manifest.get("groups") or []), len(plan.get("moves") or []),

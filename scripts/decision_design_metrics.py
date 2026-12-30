@@ -6,6 +6,9 @@
 import json, pathlib, sqlite3, subprocess, sys, time
 from datetime import datetime
 HOME = pathlib.Path.home()
+if str(HOME / ".hermes/scripts") not in sys.path:
+    sys.path.insert(0, str(HOME / ".hermes/scripts"))
+import queue_db as _qdb
 def main():
     alert = "--alert" in sys.argv
     rows = []
@@ -50,7 +53,7 @@ def main():
             encoding='utf-8')
     except Exception:
         pass
-    con = sqlite3.connect(f"file:{HOME}/.hermes/state/queue.db?mode=ro", uri=True, timeout=15)
+    con = sqlite3.connect(f"file:{_qdb.DB_PATH}?mode=ro", uri=True, timeout=15)
     def counts(cond):
         return dict(con.execute(f"select status,count(*) from tickets where {cond} group by status").fetchall())
     design = counts("title like '%설계%'")

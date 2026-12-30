@@ -1096,8 +1096,13 @@ def count_gzip_candidates(now=None, *, home=None, dirs=None, min_age_days=None,
 #   호출부: 기존 15분 훅 _hook_timer_hub_ops(timer_hub_core038.py) → run_checks() 안에서 자동 실행.
 #           실제 외부 조회는 기본 20시간 간격(하루 1회꼴)로 제한하고, 그 사이에는 저장된 해시를 그대로 쓴다.
 #   격리 홈(home 인자 또는 TIMER_HUB_OPS_HOME)에서는 네트워크 조회·파일 쓰기를 하지 않는다.
+#   261230-05(C2_RULE_AUDIT_20261230_0153): last_attempt_at / last_success_at 분리 — 실패가
+#   다음 20h 캐시에서 ok 로 바뀌지 않는다. 실패 항목만 1h 간격 재시도(성공 항목 20h 유지).
+#   1초 롤백: TIMER_RAIL_LAW_SPLIT_V1=0 → 예전 동작(한 시각 checked_at_epoch).
 RAIL_LAW_DEFAULT_NAMES = ("철도안전법", "도시철도법", "지방공기업법")
 RAIL_LAW_MIN_INTERVAL_H = 20.0
+# 261230-05: 마지막 시도와 마지막 유효 성공 분리. 실패 항목만 이 간격으로 자연 재시도한다.
+RAIL_LAW_FAIL_RETRY_H = 1.0
 RAIL_LAW_STATE_NAME = "rail_law_hash.json"
 RAIL_LAW_SCHEMA = "rail_law_hash.v1"
 
@@ -1184,21 +1189,67 @@ def check_rail_law_hash(now=None, *, home=None, state_path=None, laws=None, fetc
     names = _rail_law_names(laws)
     interval = float(min_interval_h if min_interval_h is not None else
                      _env_float("TIMER_RAIL_LAW_INTERVAL_H", RAIL_LAW_MIN_INTERVAL_H))
-    last_epoch = float(prev.get("checked_at_epoch") or 0)
-    if not force and last_epoch and (now - last_epoch) < interval * 3600 \
-            and all(n in prev_laws for n in names):
-        # 아직 다음 조회 시각 전 — 저장된 해시만 돌려준다(네트워크 0, 경보 0).
-        out["verdict"] = "ok"
-        out["cached"] = True
-        out["skipped"] = "interval"
-        out["checked_at_epoch"] = last_epoch
-        out["checked_at"] = prev.get("checked_at") or out["checked_at"]
-        return out
+    # 261230-05: 마지막 시도와 마지막 유효 성공을 분리한다. 실패는 20h 캐시로 ok 가 되지 않는다.
+    split_v1 = os.environ.get("TIMER_RAIL_LAW_SPLIT_V1", "1").strip() != "0"
+    last_success_epoch = float(prev.get("last_success_epoch") or prev.get("checked_at_epoch") or 0)
+    last_attempt_epoch = float(prev.get("last_attempt_epoch") or prev.get("checked_at_epoch") or 0)
+    prev_errors = [e for e in (prev.get("errors") or []) if isinstance(e, dict)]
+    prev_failed = {str(e.get("law")) for e in prev_errors if e.get("law") and e.get("law") != "*"}
+    if split_v1:
+        retry_h = _env_float("TIMER_RAIL_LAW_RETRY_H", RAIL_LAW_FAIL_RETRY_H)
+        due = []
+        if force:
+            due = list(names)
+        else:
+            for nm in names:
+                rec0 = prev_laws.get(nm) if isinstance(prev_laws.get(nm), dict) else None
+                if not rec0 or not rec0.get("hash"):
+                    due.append(nm)  # 기준선이 없는 법령은 바로 조회
+                elif nm in prev_failed:
+                    if now - last_attempt_epoch >= retry_h * 3600:
+                        due.append(nm)  # 실패 항목만 짧은 간격으로 재시도
+                else:
+                    se = rec0.get("checked_at_epoch")
+                    if se is None:
+                        se = _parse_iso_ts(rec0.get("checked_at")) or last_success_epoch
+                    if not se or (now - float(se)) >= interval * 3600:
+                        due.append(nm)  # 성공 항목은 기존 20h 간격 유지
+        if not due:
+            # 아직 다음 조회 시각 전 — 저장된 해시만 돌려준다(네트워크 0).
+            # 마지막 시도에 실패가 남아 있으면 ok 가 아니라 unknown + stale 로 돌려준다.
+            stale_n = sorted(prev_failed | {nm for nm in names if nm not in prev_laws})
+            out["verdict"] = "unknown" if stale_n else "ok"
+            out["cached"] = True
+            out["skipped"] = "interval"
+            out["stale"] = stale_n
+            out["errors"] = prev_errors
+            if stale_n:
+                out["degraded"] = True
+            out["last_attempt_at"] = prev.get("last_attempt_at") or prev.get("checked_at") or _iso(now)
+            out["last_attempt_epoch"] = last_attempt_epoch
+            out["last_success_at"] = prev.get("last_success_at") or prev.get("checked_at") or ""
+            out["last_success_epoch"] = last_success_epoch
+            out["checked_at_epoch"] = last_success_epoch if last_success_epoch else out["checked_at_epoch"]
+            out["checked_at"] = prev.get("last_success_at") or prev.get("checked_at") or out["checked_at"]
+            return out
+        fetch_names = due
+    else:
+        last_epoch = float(prev.get("checked_at_epoch") or 0)
+        if not force and last_epoch and (now - last_epoch) < interval * 3600 \
+                and all(n in prev_laws for n in names):
+            # 아직 다음 조회 시각 전 — 저장된 해시만 돌려준다(네트워크 0, 경보 0).
+            out["verdict"] = "ok"
+            out["cached"] = True
+            out["skipped"] = "interval"
+            out["checked_at_epoch"] = last_epoch
+            out["checked_at"] = prev.get("checked_at") or out["checked_at"]
+            return out
+        fetch_names = list(names)
     fn = fetch_fn or _rail_law_fetch
     new_laws = dict(prev_laws)
     changed, baseline, errors = [], [], []
     fetched = 0
-    for nm in names:
+    for nm in fetch_names:
         try:
             d = fn(nm)
             if not isinstance(d, dict) or not d.get("hash"):
@@ -1211,7 +1262,7 @@ def check_rail_law_hash(now=None, *, home=None, state_path=None, laws=None, fetc
         rec = {"hash": str(d.get("hash")), "lsiSeq": str(d.get("lsiSeq") or ""),
                "lsId": str(d.get("lsId") or ""), "ancYd": str(d.get("ancYd") or ""),
                "ancNo": str(d.get("ancNo") or ""), "efYd": str(d.get("efYd") or ""),
-               "chars": d.get("chars"), "checked_at": _iso(now)}
+               "chars": d.get("chars"), "checked_at": _iso(now), "checked_at_epoch": now}
         if old.get("hash") and old["hash"] != rec["hash"]:
             changed.append({"law": nm, "old_hash": str(old.get("hash"))[:16],
                             "new_hash": rec["hash"][:16],
@@ -1225,21 +1276,54 @@ def check_rail_law_hash(now=None, *, home=None, state_path=None, laws=None, fetc
     out["changed"] = changed
     out["baseline"] = baseline
     out["errors"] = errors
-    if changed:
-        out["verdict"] = "warn"
-    elif fetched == 0:
-        out["verdict"] = "unknown"
+    state_doc = {
+        "schema": RAIL_LAW_SCHEMA, "checked_at": _iso(now), "checked_at_epoch": now,
+        "laws": new_laws, "last_changed": changed, "last_baseline": baseline,
+        "errors": errors, "content_stored": False}
+    if split_v1:
+        failed_now = [str(e.get("law")) for e in errors if e.get("law") and e.get("law") != "*"]
+        stale_now = sorted(set(failed_now) | {nm for nm in names if nm not in new_laws})
+        ok_now = (not errors) and fetched == len(fetch_names) and fetched > 0
+        if changed:
+            out["verdict"] = "warn"
+        elif errors or fetched == 0:
+            out["verdict"] = "unknown"
+            out["degraded"] = bool(fetched > 0)
+        else:
+            out["verdict"] = "ok"
+        out["stale"] = stale_now
+        out["last_attempt_at"] = _iso(now)
+        out["last_attempt_epoch"] = now
+        if ok_now:
+            out["last_success_at"] = _iso(now)
+            out["last_success_epoch"] = now
+            out["checked_at"] = _iso(now)
+            out["checked_at_epoch"] = now
+        else:
+            out["last_success_at"] = prev.get("last_success_at") or prev.get("checked_at") or ""
+            out["last_success_epoch"] = last_success_epoch
+            out["checked_at"] = prev.get("checked_at") or out["checked_at"]
+            out["checked_at_epoch"] = last_success_epoch or out["checked_at_epoch"]
+        state_doc = {
+            "schema": RAIL_LAW_SCHEMA,
+            "checked_at": out["checked_at"], "checked_at_epoch": out["checked_at_epoch"],
+            "last_attempt_at": out["last_attempt_at"], "last_attempt_epoch": out["last_attempt_epoch"],
+            "last_success_at": out["last_success_at"], "last_success_epoch": out["last_success_epoch"],
+            "last_attempt_ok": ok_now, "stale": stale_now,
+            "laws": new_laws, "last_changed": changed, "last_baseline": baseline,
+            "errors": errors, "content_stored": False}
     else:
-        out["verdict"] = "ok"
+        if changed:
+            out["verdict"] = "warn"
+        elif fetched == 0:
+            out["verdict"] = "unknown"
+        else:
+            out["verdict"] = "ok"
     if not dry_run:
         try:
             sp.parent.mkdir(parents=True, exist_ok=True)
             tmp = sp.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({
-                "schema": RAIL_LAW_SCHEMA, "checked_at": _iso(now), "checked_at_epoch": now,
-                "laws": new_laws, "last_changed": changed, "last_baseline": baseline,
-                "errors": errors, "content_stored": False}, ensure_ascii=False, indent=1),
-                encoding="utf-8")
+            tmp.write_text(json.dumps(state_doc, ensure_ascii=False, indent=1), encoding="utf-8")
             tmp.replace(sp)
         except OSError as exc:
             out["errors"].append({"law": "*", "error": "state_write:" + type(exc).__name__})

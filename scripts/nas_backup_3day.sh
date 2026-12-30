@@ -44,6 +44,18 @@ if ! flock -n 9; then
 fi
 python3 -c 'import sys;sys.path.insert(0,"/home/fred9303/.hermes/scripts");import backup_single_flight_guard as g;r=g.should_skip_start();print("SINGLE_FLIGHT_GUARD",r);sys.exit(0 if r.get("skip") else 1)' && exit 0 || true  # 261228 single-flight guard (rollback BACKUP_SINGLE_FLIGHT_V1=0, fail-open)
 
+# 261230 P0: 공통 heavy_backup.lock 직렬화 — PG/nvme/4tb/offsite 와 동시 쓰기 경합 차단
+#   대기 초과 시 SKIP 로그 + rc=75(오케스트레이터 skip_lock). 롤백: NAS_BACKUP_HEAVY_LOCK_V1=0
+if [ "${BACKUP_P0_GUARD_V1:-1}" != "0" ] && [ "${NAS_BACKUP_HEAVY_LOCK_V1:-1}" != "0" ]; then
+  _hl_t0=$(date +%s)
+  if ! heavy_lock_acquire "nas_backup_3day" "${HEAVY_BACKUP_LOCK_WAIT_3DAY:-1800}"; then
+    log "SKIP: heavy_backup.lock 대기 초과(${HEAVY_BACKUP_LOCK_WAIT_3DAY:-1800}s) — 다른 백업 실행 중 (rc=75)"
+    exit 75
+  fi
+  _hl_wait=$(( $(date +%s) - _hl_t0 ))
+  [ "$_hl_wait" -ge 1 ] && log "INFO: heavy_backup.lock 대기 ${_hl_wait}s 후 시작"
+fi
+
 # Durable control-plane job: every actual backup attempt has one terminal ledger state.
 LEDGER_JOB_ID=$(python3 /home/fred9303/.hermes/scripts/execution_ledger_cli.py create \
   --kind nas_backup --key "nas_backup:$TS" --owner nas_backup_3day --source "$LOCAL_SRC:$TS")
@@ -230,7 +242,13 @@ backup_event local_integrity_ok
 
 # NAS 전송 및 검증 (중복읽기 제거)
 NAS_PATH="$NAS_FULL/$BACKUP_NAME"
-log "NAS 전송 시작..."
+# 261230 P0: NAS 에는 .partial 이름으로 받고 크기/SHA256 재확인 뒤에만 최종 이름으로 mv(원자 확정).
+#   실패 시 .partial 만 지우고 이전 정상 백업·체크섬은 건드리지 않는다. 롤백: NAS_BACKUP_PARTIAL_V1=0
+TRANSFER_PATH="$NAS_PATH"
+if [ "${BACKUP_P0_GUARD_V1:-1}" != "0" ] && [ "${NAS_BACKUP_PARTIAL_V1:-1}" != "0" ]; then
+  TRANSFER_PATH="${NAS_PATH}.partial"
+fi
+log "NAS 전송 시작... (dest=$(basename "$TRANSFER_PATH"))"
 backup_event nas_sync_start
 # 261228: rsync 정체/일시 오류 대비 --timeout=120(멈추면 120초에 끊음) + 30초 대기 최대 3회 시도.
 #   최종 실패 시 종전대로 non-zero 종료(거짓 성공 금지). 롤백: NAS_RSYNC_RETRY_V1=0 → 종전 1회 호출.
@@ -238,7 +256,7 @@ RSYNC_OK=0
 if [ "${NAS_RSYNC_RETRY_V1:-1}" != "0" ]; then
   for RSYNC_ATTEMPT in 1 2 3; do
     log "NAS rsync 시도 $RSYNC_ATTEMPT/3 (--no-inc-recursive --timeout=120)"
-    if rsync -a --no-inc-recursive --timeout=120 "$LOCAL_TAR" "$NAS_PATH"; then
+    if rsync -a --no-inc-recursive --timeout=120 "$LOCAL_TAR" "$TRANSFER_PATH"; then
       RSYNC_OK=1
       break
     else
@@ -250,7 +268,7 @@ if [ "${NAS_RSYNC_RETRY_V1:-1}" != "0" ]; then
     fi
   done
 else
-  if rsync -a --no-inc-recursive "$LOCAL_TAR" "$NAS_PATH"; then
+  if rsync -a --no-inc-recursive "$LOCAL_TAR" "$TRANSFER_PATH"; then
     RSYNC_OK=1
   fi
 fi
@@ -270,6 +288,23 @@ LOCAL_SHA=$(sha256sum "$LOCAL_TAR" | cut -d' ' -f1)
 
 log "NAS 무결성 + 해시 한번에 확인"
 backup_event nas_integrity_start
+if [ "$TRANSFER_PATH" != "$NAS_PATH" ]; then
+  # 261230 P0: 크기·SHA256 재확인 통과 시에만 최종 파일명으로 mv 확정(실패 시 이전 정상 백업 보존)
+  if nas_partial_verify_commit "$LOCAL_TAR" "$TRANSFER_PATH" "$NAS_PATH"; then
+    NAS_SHA="$LOCAL_SHA"
+    backup_event nas_integrity_ok
+    backup_event hash_compare_ok
+    log "NAS 검증 + 해시 OK (원자 확정: $BACKUP_NAME, 해시: $NAS_SHA)"
+  else
+    backup_event nas_integrity_fail
+    backup_event hash_compare_mismatch
+    telegram_alert "[Hermes Backup] NAS integrity/hash fail"
+    rm -f "$TRANSFER_PATH" 2>/dev/null || true
+    if [ "${BACKUP_STAGING_REUSE_V1:-1}" = "0" ]; then rm -f "$LOCAL_TAR"; fi
+    log "ERROR: NAS .partial 검증 불일치(크기/SHA256) — 확정 안 함, 이전 정상 백업 보존"
+    exit 1
+  fi
+else
 # tar 목록 확인 + 해시 계산을 동시에
 NAS_SHA=$(sha256sum "$NAS_PATH" | cut -d' ' -f1)
 if [ "$NAS_SHA" = "$LOCAL_SHA" ]; then
@@ -283,6 +318,7 @@ else
   rm -f "$NAS_PATH"
   if [ "${BACKUP_STAGING_REUSE_V1:-1}" = "0" ]; then rm -f "$LOCAL_TAR"; fi
   exit 1
+fi
 fi
 
 # 5. 복구 검증: 추출 없이 tar 내부 직접 확인

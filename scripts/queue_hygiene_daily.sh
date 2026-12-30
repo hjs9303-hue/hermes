@@ -24,5 +24,18 @@ if [ "${CLAIM_META_DAILY_V1:-1}" != "0" ]; then
     echo "--- 선점 표시 점검 ---"
     python3 "$S/queue_claim_display_check.py" --write-state 2>&1 | sed -n '1,4p' || RC=$?
 fi
+
+# 261230 슬롯1 자발적 수축: 종료 조건(기한 만료·목적 상실) 임시 부품·타이머 퇴역 점검 (원본 보존·delete=0)
+#   기본은 목록·보고만(dry-run) · SUNSET_RETIRE_APPLY_V1=1 이면 timer_config state=retired 실제 반영(백업·원본 보존)
+if [ "${SUNSET_RETIRE_V1:-1}" != "0" ]; then
+    echo "--- 퇴역 종료조건 ---"
+    if [ "${SUNSET_RETIRE_APPLY_V1:-0}" = "1" ]; then
+        python3 "$S/life_guardrails/sunset_archive_scanner.py" --retire-conditions --retire-apply 2>&1 \
+          | python3 -c 'import sys,json; d=json.load(sys.stdin); print("퇴역후보 %d건 · 적용 %s · counts %s" % (d.get("candidate_count",0), (d.get("apply_result") or {}).get("moved"), d.get("counts")))' || RC=$?
+    else
+        python3 "$S/life_guardrails/sunset_archive_scanner.py" --retire-conditions 2>&1 \
+          | python3 -c 'import sys,json; d=json.load(sys.stdin); print("퇴역후보 %d건 · counts %s · 목록: %s" % (d.get("candidate_count",0), d.get("counts"), ", ".join("%s:%s" % (c.get("kind"), c.get("name")) for c in d.get("candidates",[])[:12])))' || RC=$?
+    fi
+fi
 [ "$RC" -ne 0 ] && echo "[queue_hygiene_daily] 실패 rc=$RC" >&2
 exit $RC

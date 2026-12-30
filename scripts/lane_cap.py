@@ -666,6 +666,14 @@ def two_lane_standard_lane_on(env=None):
     return str(_env.get("TWO_LANE_STANDARD_LANE_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
 
 
+def two_lane_heavy_title_only_on(env=None):
+    """261230 #365: tier normal 은 중량 낱말을 제목에서만 본다 — 본문의 '일괄 병합'·'Playwright 콘솔 오류 0' 같은
+    검증 문구 하나로 경량 티켓이 heavy 차선으로 오분류되던 것 차단. tier heavy·size 큼·제목 중량 낱말은 그대로 heavy.
+    롤백: TWO_LANE_HEAVY_TITLE_ONLY_V1=0 → 종전처럼 제목+본문 800자 검색."""
+    _env = env if env is not None else os.environ
+    return str(_env.get("TWO_LANE_HEAVY_TITLE_ONLY_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
 def heavy_running_live_on(env=None):
     """261229 SLOT1: heavy_running_count 는 임대가 살아있는(실제 진행 중) 중량 티켓만 센다.
     롤백: HEAVY_RUNNING_LIVE_V1=0 → 종전처럼 진행중 heavy 파일 전부."""
@@ -822,10 +830,13 @@ def _ticket_lane_core(txt_or_meta):
         return {"lane": "heavy", "why": "tier:heavy"}
     if size == "큼":
         return {"lane": "heavy", "why": "size:큼"}
-    blob = (str(meta.get("title") or "") + " " + str(meta.get("_body") or "")).lower()
+    title_l = str(meta.get("title") or "").lower()
+    blob = (title_l + " " + str(meta.get("_body") or "").lower())
     if tier != "light":
+        # 261230 #365: tier normal 은 제목의 중량 낱말만 본다(본문 검증 문구 오탐 차단 · ENV=0 롤백).
+        _hblob = title_l if (tier == "normal" and two_lane_heavy_title_only_on()) else blob
         for k in TWO_LANE_HEAVY_KW:
-            if k in blob:
+            if k in _hblob:
                 return {"lane": "heavy", "why": "kw:" + k}
     if tier == "light":
         return {"lane": "light", "why": "tier:light"}
@@ -1007,6 +1018,12 @@ def _heavy_ticket_running_now(txt, p, now_ts, holder=""):
         return False
     if str(meta.get("wait_human") or "").strip().lower() in ("1", "true", "yes"):
         return False
+    try:  # 261230 OPS-COND-WAIT-NOSLOT-V1: 승인·조건 대기(decision_owner 등)도 중량 슬롯 비점유
+        from zr_modules import queue_ssot_view as _qsv_cw
+        if _qsv_cw.cond_wait_noslot_on() and _qsv_cw.is_condition_wait(meta):
+            return False
+    except Exception:
+        pass
     has_lease = any(str(meta.get(k) or "").strip() for k in
                     ("leased_by", "claimed_by", "lease_until", "lease_token", "claimed_at"))
     if not has_lease:
@@ -1049,6 +1066,17 @@ def heavy_running_count(qroot=None, root=None):
     return n
 
 
+def _heavy_running_blocks(adp_rt, cap, running):
+    """261230 ISS-E645: 비적응 heavy_cap 은 '남은 칸'(free_lanes)이라 진행 총수와 비교하지 않는다.
+    적응형 canary 유형별 cap(총상한)일 때만 진행 수(running)와 비교해 막는다."""
+    if not adp_rt or running is None:
+        return False
+    try:
+        return int(running) >= int(cap)
+    except (TypeError, ValueError):
+        return False
+
+
 def two_lane_verdict(txt_or_meta, g=None, load1=None, running_heavy=None, caps=None, cpu_idle=None):
     """2차선 판정 한 건: {'enabled','lane','why','allowed','cap','band','running_heavy','cpu_psi','cpu_idle','free_lanes'}"""
     if not two_lane_enabled():
@@ -1086,12 +1114,8 @@ def two_lane_verdict(txt_or_meta, g=None, load1=None, running_heavy=None, caps=N
         _rtr = (caps.get("heavy_running_by_type") or {}).get(_adp_rt)
         if _rtr is not None:
             running_heavy = _rtr
-    allowed = cap > 0
-    if allowed and running_heavy is not None:
-        try:
-            allowed = int(running_heavy) < cap
-        except Exception:
-            pass
+    # 261230 ISS-E645: 비적응 heavy_cap 은 '남은 칸'(free_lanes) — 진행 총수와 비교하지 않는다.
+    allowed = cap > 0 and not _heavy_running_blocks(_adp_rt, cap, running_heavy)
     progress = False
     aging = False
     if (not allowed) and heavy_progress_slot_on() and _heavy_progress_eligible(caps):
@@ -1157,16 +1181,14 @@ def claim_lane_gate(txt_or_meta=None, running_heavy=None, g=None, load1=None, cp
         _rtr = (caps.get("heavy_running_by_type") or {}).get(_adp_rt)
         if _rtr is not None:
             rh = _rtr
-    allow = cap > 0
-    if allow and rh is not None:
-        try:
-            allow = int(rh) < cap
-        except (TypeError, ValueError):
-            pass
+    # 261230 ISS-E645: 비적응 heavy_cap 은 '남은 칸' — 진행 총수와 비교하지 않는다.
+    allow = cap > 0 and not _heavy_running_blocks(_adp_rt, cap, rh)
     if not allow:
-        reason = "hold_heavy" if caps.get("hold_heavy") else ("heavy_cap=%d<=running=%s" % (cap, rh))
-    else:
+        reason = "hold_heavy" if caps.get("hold_heavy") else ("heavy_cap=0(free=%s)" % (caps.get("free_lanes"),))
+    elif _adp_rt:
         reason = "heavy_ok:cap=%d>running=%s" % (cap, rh)
+    else:
+        reason = "heavy_ok:free_cap=%d" % cap
     progress = False
     aging = False
     if (not allow) and heavy_progress_slot_on() and _heavy_progress_eligible(caps):
@@ -1224,7 +1246,7 @@ def two_lane_snapshot(wait_dir=None, qroot=None, g=None, cpu_idle=None):
             "cpu_psi": caps.get("cpu_psi"), "cpu_idle": caps.get("cpu_idle"),
             "free_lanes": caps.get("free_lanes"), "allowed_wip": caps.get("allowed_wip"),
             "active_leases": caps.get("active_leases"),
-            "heavy_allowed": bool(cap is not None and cap > 0 and hrun < cap),
+            "heavy_allowed": bool(cap is not None and cap > 0),
             "heavy_sample": heavy_ids[:10]}
 
 
@@ -1294,9 +1316,13 @@ def selftest():
     # 4) 261228 SLOT3 TWO_LANE_QUEUE_V1: 2차선 '작업 종류' 판별 + 동시 실행 수는 load_gate PSI·CPU 여유로 자동(고정 1~2칸 없음)
     _tl_old = os.environ.get("TWO_LANE_QUEUE_V1")
     _tl_env_keep = {k: os.environ.get(k) for k in ("TWO_LANE_PSI60_V1", "TWO_LANE_STANDARD_LANE_V1", "HEAVY_RUNNING_LIVE_V1",
-                                                   "HEAVY_PROGRESS_SLOT_V1", "HEAVY_PROGRESS_SLOT_FILE", "HEAVY_PROGRESS_COOLDOWN_SEC")}
+                                                   "HEAVY_PROGRESS_SLOT_V1", "HEAVY_PROGRESS_SLOT_FILE", "HEAVY_PROGRESS_COOLDOWN_SEC",
+                                                   "TWO_LANE_HEAVY_TITLE_ONLY_V1", "ADAPTIVE_SCHED_CANARY", "ADAPTIVE_HEAVY_CPU_CANARY_V1")}
     os.environ.pop("TWO_LANE_QUEUE_V1", None)
     os.environ["HEAVY_PROGRESS_SLOT_V1"] = "0"  # 아래 기존 cap/running 주장은 진행 슬롯 없이(종전 계약) 먼저 본다
+    # 시험 격리: 이 블록은 canary 없는 기본 계약을 본다(실환경 canary=1 이 새어 들어와도 결과가 같도록).
+    os.environ["ADAPTIVE_SCHED_CANARY"] = "0"
+    os.environ["ADAPTIVE_HEAVY_CPU_CANARY_V1"] = "0"
     try:
         assert ticket_lane({"tier": "heavy", "title": "작은 검사 확인"})["lane"] == "heavy"
         assert ticket_lane({"title": "[P2] 코드팩 조립 검수"})["lane"] == "light"
@@ -1327,16 +1353,26 @@ def selftest():
         assert two_lane_caps(g=dict(_g_idle, hold_heavy=True), cpu_idle=50.0)["heavy_cap"] == 0, "hold_heavy → 중량 0"
         _cg1 = claim_lane_gate({"title": "코드팩 조립"}, g=_g_blk)
         assert _cg1["allow"] is True and _cg1["lane"] == "light", _cg1
+        # 261230 ISS-E645: heavy_cap 은 '남은 칸' — 진행 총수(running)와 비교하지 않는다(여유 2·진행 5 허용).
         _cg2 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0, running_heavy=6)
-        assert _cg2["allow"] is False, _cg2
+        assert _cg2["allow"] is True, _cg2
         _cg3 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0, running_heavy=5)
         assert _cg3["allow"] is True, _cg3
+        _cg_free2 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"},
+                                    g=dict(_g_idle, allowed_wip=14, free_lanes=2), cpu_idle=50.0, running_heavy=5)
+        assert _cg_free2["allow"] is True and _cg_free2["heavy_cap"] == 2, _cg_free2
+        _cg_free0 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"},
+                                    g=dict(_g_idle, allowed_wip=14, free_lanes=0), cpu_idle=50.0, running_heavy=0)
+        assert _cg_free0["allow"] is False, _cg_free0
+        assert _heavy_running_blocks(None, 2, 5) is False
+        assert _heavy_running_blocks("heavy_cpu", 2, 2) is True
+        assert _heavy_running_blocks("heavy_cpu", 2, 1) is False
         _cg4 = claim_lane_gate({"tier": "heavy", "title": "전체 QA"}, g=dict(_g_idle, hold_heavy=True), cpu_idle=50.0, running_heavy=0)
         assert _cg4["allow"] is False and _cg4["reason"] == "hold_heavy", _cg4
         _c_idle = two_lane_caps(g=_g_idle, cpu_idle=50.0)
         assert two_lane_verdict({"title": "코드팩 조립"}, g=_g_blk, cpu_idle=5.0)["allowed"] is True
         assert two_lane_verdict({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0,
-                                running_heavy=6, caps=_c_idle)["allowed"] is False
+                                running_heavy=6, caps=_c_idle)["allowed"] is True  # 261230 ISS-E645: 여유 칸 cap
         assert two_lane_verdict({"tier": "heavy", "title": "전체 QA"}, g=_g_idle, cpu_idle=50.0,
                                 running_heavy=5, caps=_c_idle)["allowed"] is True
         os.environ["TWO_LANE_QUEUE_V1"] = "0"
@@ -1349,6 +1385,14 @@ def selftest():
         assert ticket_lane({"tier": "normal", "title": "딱히 분류 근거 없음"})["lane"] == "standard"
         assert ticket_lane({"tier": "normal", "title": "전체 탐색 작업"})["lane"] == "heavy"
         assert ticket_lane({"tier": "normal", "title": "코드팩 조립 검수"})["lane"] == "light"
+        # 261230 #365: tier normal 본문의 중량 낱말(일괄·playwright) 하나로 경량 티켓이 heavy 로 오분류되지 않는다.
+        _n_body = {"tier": "normal", "title": "공부앱 초안", "_body": "검수 후 1회 일괄 병합 · Playwright 콘솔 오류 0"}
+        assert ticket_lane(_n_body)["lane"] == "light", ticket_lane(_n_body)
+        assert ticket_lane({"tier": "normal", "title": "브라우저 QA 전체 탐색", "_body": "확인"})["lane"] == "heavy"
+        assert ticket_lane({"tier": "heavy", "title": "문서 정리", "_body": "요약"})["lane"] == "heavy"
+        os.environ["TWO_LANE_HEAVY_TITLE_ONLY_V1"] = "0"
+        assert ticket_lane(_n_body)["lane"] == "heavy" and ticket_lane(_n_body)["why"] in ("kw:일괄", "kw:playwright")
+        os.environ.pop("TWO_LANE_HEAVY_TITLE_ONLY_V1", None)
         os.environ["TWO_LANE_STANDARD_LANE_V1"] = "0"
         assert ticket_lane({"tier": "normal", "title": "딱히 분류 근거 없음"})["lane"] == "heavy"
         os.environ.pop("TWO_LANE_STANDARD_LANE_V1", None)
@@ -1378,7 +1422,7 @@ def selftest():
             _v5 = claim_lane_gate({"id": "T4", "tier": "heavy", "title": "전체 QA"}, g=dict(_g_slot, hold_heavy=True), cpu_idle=50.0, running_heavy=5)
             assert _v5["allow"] is False, _v5
             _v6 = claim_lane_gate({"id": "T5", "tier": "heavy", "title": "전체 QA"}, g=_g_press, cpu_idle=50.0, running_heavy=99)
-            assert _v6["allow"] is False, _v6
+            assert _v6["allow"] is True, _v6  # 261230 ISS-E645: 비적응 heavy_cap 3(여유 칸) → 진행 99 여도 허용
             assert two_lane_verdict({"id": "T7", "tier": "heavy", "title": "전체 QA"}, g=_g_slot, cpu_idle=50.0,
                                     running_heavy=5)["allowed"] is False, "쿨다운 중 peek 는 거부"
             os.environ["HEAVY_PROGRESS_SLOT_V1"] = "0"
@@ -1436,3 +1480,20 @@ def _main(argv):
 
 if __name__ == "__main__":
     raise SystemExit(_main(sys.argv[1:]))
+
+
+# ── 261230 ARCH-R1: Single Control Plane 배정 상한 통합 어댑터 ──
+def cp_check_dispatch_gate(ticket_id: str, holder: str, lane: str = "default",
+                           active_count: int = 0, lane_cap: int = 1,
+                           target_paths=None, reserved_paths=None) -> dict:
+    try:
+        from zr_modules import control_plane_v1 as _cp_v1
+        if not _cp_v1.control_plane_enabled():
+            return {"allowed": active_count < max(1, int(lane_cap)), "bypassed": True, "reasons": []}
+        return _cp_v1.get_control_plane().check_dispatch(
+            ticket_id, holder, lane,
+            active_count=active_count, lane_cap=lane_cap,
+            target_paths=target_paths, reserved_paths=reserved_paths,
+        )
+    except Exception:
+        return {"allowed": active_count < max(1, int(lane_cap)), "bypassed": True, "reasons": []}

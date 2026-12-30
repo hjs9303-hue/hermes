@@ -291,6 +291,20 @@ def _prework_label_present(text, label):
     return re.search(pat, text or "", re.M) is not None
 
 
+# 261230 PROP1006: 증거 자리의 markdown 링크 [name](file:///path) → 실제 경로만 남긴다.
+# (예전 토큰 분해가 'name](file:///path' 로 깨져 존재하는 파일도 확인불가로 반려됐다)
+_MD_FILE_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*file://([^)]*?)\s*\)")
+
+
+def _strip_md_file_links(text):
+    s = str(text or "")
+    if "](file://" not in s and "file://" not in s:
+        return s
+    s = _MD_FILE_LINK_RE.sub(lambda m: " %s " % m.group(2).strip(), s)
+    s = s.replace("](file://", " ").replace("file://", "")
+    return s
+
+
 def _prework_evidence_refs(meta, body, summary=""):
     """'- 증거 자리:' 줄(본문·요약·머리말)에서 증거 파일·폴더 이름을 추린다."""
     raw_lines = []
@@ -303,6 +317,7 @@ def _prework_evidence_refs(meta, body, summary=""):
             raw_lines.append(v)
     refs, seen = [], set()
     for line in raw_lines:
+        line = _strip_md_file_links(line)
         for m in _PW_EVID_PATH_RE.finditer(line):
             tok = m.group(0).strip().strip("'\"`.,;:)")
             if not tok or tok in seen:
@@ -675,6 +690,75 @@ def scan_completed_without_evidence(root, since="2026-12-22"):
     return out
 
 
+# ══════════════════ 261230 PLUG_SPEED_261230: 바뀐 파일만 골라 시험 실행(impact_test_select) 완료검증 연결 ══════════════════
+#   완료 검증(run_verify)이 통과하면 그 티켓의 변경 .py 파일만으로 qb_modules/impact_test_select.py --run 을
+#   분리 프로세스로 1회 띄운다(비차단 · flock 동시 1건 · 0 LLM). 통과 영수증은 그 모듈이 기존 state 파일에 저장한다.
+#   검증 시간·완료 판정에 영향 0(실패해도 로그만). 롤백: IMPACT_TEST_SELECT_V1=0 → 아무것도 안 함.
+_ITS_FLAG = "IMPACT_TEST_SELECT_V1"
+_ITS_LOG_REL = "state/impact_test_select_verify.log"
+_ITS_LOCK_REL = "state/impact_test_select_verify.lock"
+
+
+def _its_on():
+    return os.environ.get(_ITS_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _its_changed_rel(files):
+    """files(콤마 문자열/리스트) → ~/.hermes 기준 상대경로 .py 목록(중복 제거)."""
+    root = Path(os.path.expanduser("~/.hermes")).resolve()
+    out = []
+    items = files if isinstance(files, (list, tuple)) else str(files or "").split(",")
+    for raw in items:
+        f = str(raw or "").strip().strip('"').strip("'")
+        if not f:
+            continue
+        try:
+            fp = Path(os.path.expanduser(f))
+            if not fp.is_absolute():
+                fp = (root / "scripts" / f) if (root / "scripts" / f).is_file() else (root / f)
+            if not fp.is_file() or fp.suffix.lower() != ".py":
+                continue
+            rel = fp.resolve().relative_to(root).as_posix()
+        except Exception:
+            continue
+        if rel not in out:
+            out.append(rel)
+    return out
+
+
+def _its_after_verify(files, who="", tid=""):
+    """완료 검증 통과 뒤 변경 .py 만 영향 시험 선택 실행(분리 프로세스·비차단·동시 1건)."""
+    try:
+        if not _its_on():
+            return None
+        its = Path(os.path.expanduser("~/.hermes/scripts/qb_modules/impact_test_select.py"))
+        if not its.is_file():
+            return None
+        changed = _its_changed_rel(files)
+        if not changed:
+            return None
+        root = Path(os.path.expanduser("~/.hermes"))
+        log_p = root / _ITS_LOG_REL
+        lock_p = root / _ITS_LOCK_REL
+        log_p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(log_p, "ab") as lf:
+                lf.write(("\n[%s] tid=%s who=%s changed=%s\n" % (
+                    time.strftime("%Y-%m-%d %H:%M:%S"), tid, who, ",".join(changed))).encode("utf-8"))
+            out_f = open(log_p, "ab")
+            subprocess.Popen(
+                ["/usr/bin/flock", "-n", str(lock_p), sys.executable, str(its),
+                 "--changed", *changed, "--run"],
+                stdin=subprocess.DEVNULL, stdout=out_f, stderr=out_f,
+                start_new_session=True, close_fds=True)
+            out_f.close()
+        except Exception:
+            return None
+        return changed
+    except Exception:
+        return None
+
+
 def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
     """(ok, cmd, rc, out) — verify_cmd 가 없으면 (True, '', None, '') 로 통과."""
     # 261218-9989 (제안 308): 선작업 티켓은 부모 verify_cmd 를 물려받아 실행하지 않는다.
@@ -792,6 +876,12 @@ def run_verify(path, meta, body, timeout=VERIFY_TIMEOUT, summary="", files=""):
                 _rb_issue_receipt(path, meta, cmd, out, summary, files)
             except Exception as _rbe:
                 say(f"[영수증] 결속 실패(완료는 계속): {_rbe}")
+            # 261230 PLUG_SPEED_261230: 변경 .py 만 골라 영향 시험 실행(비차단 분리 프로세스 · 롤백 IMPACT_TEST_SELECT_V1=0)
+            try:
+                _its_after_verify(files, who=str((meta or {}).get("claimed_by") or ""),
+                                  tid=str((meta or {}).get("id") or ""))
+            except Exception:
+                pass
         return r.returncode == 0, cmd, r.returncode, out
     except subprocess.TimeoutExpired:
         return False, cmd, 124, f"verify_cmd 시간 초과({timeout}s)"
@@ -1029,6 +1119,11 @@ def _rework_split_on():
     return os.environ.get("REWORK_SPLIT_V1", "1").strip() != "0"
 
 
+def _format_markers_extra_on():
+    """MK-04(261230): 영수증에 실제로 잡힌 형식 누락 마커 3종 추가분. 롤백 1초: QBV_FORMAT_MARKERS_EXTRA_V1=0."""
+    return os.environ.get("QBV_FORMAT_MARKERS_EXTRA_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def classify_gate_failure(reason: str) -> str:
     """261229-586 반송 사유 코드 분리: 'format_fail'(서식 미비) vs 'work_fail'(작업/산출물 실패)."""
     r = str(reason or "")
@@ -1043,6 +1138,17 @@ def classify_gate_failure(reason: str) -> str:
         "다섯 줄",
         "인용 증거 경로 실물 검증 실패",
     )
+    if _format_markers_extra_on():
+        # 261230 MK-04: 실영수증에 잡힌 typed machine marker 3종 (CONTENT_ABSORB_EVIDENCE_MISSING 11건 ·
+        # selftest_fake_reply 2건 · 형식뿐인 답장 2건) — 본문 자유 문구 승격이 아니라 원인 표식이다.
+        _format_markers = _format_markers + (
+            "CONTENT_ABSORB_EVIDENCE_MISSING",
+            "selftest_fake_reply",
+            "형식뿐인 답장",
+        )
+    if os.environ.get("GATE_FORMAT_MARKERS_V1", "0").strip() == "1":
+        # 261230 MK-04 exact match: 실실패가 섞인 복합 사유는 work_fail 유지
+        return "format_fail" if r.strip() in _format_markers else "work_fail"
     if any(m in r for m in _format_markers):
         return "format_fail"
     return "work_fail"
@@ -1388,9 +1494,11 @@ def gate_done_receipt(meta, body, files, verify_out, verify_cmd="", verify_level
                        "files:/target_file: 도 비어 있습니다 — 실제로 바꾼 파일을 --files 로 보고하세요")
     cmd = str(verify_cmd or "").strip()
     lvl = verify_level if verify_level is not None else (verify_level_of(cmd) if cmd else 0)
-    if cmd and is_behavioral_verify(cmd) and lvl >= 2 and not str(verify_out or "").strip():
+    if (cmd and is_behavioral_verify(cmd) and lvl >= 2 and not str(verify_out or "").strip()
+            and not _receipt_silent_rc0_on()):
         return False, ("가짜 완료 차단(verify 빈 출력): verify_cmd 가 rc=0 이지만 출력이 비어 있습니다 "
-                       "— 실행 결과를 남기는 검사로 바꾸거나 출력을 확인하세요: " + cmd[:160])
+                       "— verify_cmd 끝에 `&& echo OK`·`curl -w \"HTTP %{http_code}\"` 처럼 출력을 남기게 하세요 "
+                       "(무출력 rc=0 검사 인정 끄기: RECEIPT_SILENT_RC0_V1=0): " + cmd[:160])
     # 261229 계약3 RECEIPT_BIND_V1: 완료 영수증 4결속(작업 ID·SHA·대상 앱·실행 시험 결과) 최종 관문
     if _receipt_bind_on():
         if not cmd or lvl < 2:
@@ -1432,6 +1540,14 @@ def gate_done_receipt(meta, body, files, verify_out, verify_cmd="", verify_level
 # 이 파일(queue_board_verify.py)은 261228-479(codex_verifier_03) 점유 중이면 라이브 무수정 — 점유 해제 뒤
 #   core_lock unlock → 이 diff 적용 → py_compile → relock 순서로 반영한다. 롤백(1초): RECEIPT_BIND_V1=0.
 RECEIPT_ENV = "RECEIPT_BIND_V1"
+# 261230 PROP1006: 무출력 verify_cmd(rc=0·2단 이상)도 완료 영수증으로 인정한다.
+#   test -s ... && node --check ... 처럼 성공해도 조용한 검사가 있어 빈 출력 해시(sha256(""))가
+#   '미실행 시험'으로 오반려되던 함정. 롤백(1초): RECEIPT_SILENT_RC0_V1=0 → 예전처럼 반려.
+RECEIPT_SILENT_ENV = "RECEIPT_SILENT_RC0_V1"
+
+
+def _receipt_silent_rc0_on():
+    return os.environ.get(RECEIPT_SILENT_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
 
 
 def _receipt_bind_on():
@@ -1586,7 +1702,11 @@ def receipt_validate(meta, files=None, verify_cmd=None, verify_level=None, verif
     if lvl < 2 or rc_s != "0":
         return False, "미실행 시험: verify_level=%s rc=%s (2단 이상 실행 검사만 영수증 발행)" % (lvl, rc_s)
     if r["receipt_test_out_sha"] == _hl.sha256(b"").hexdigest():
-        return False, "미실행 시험: 실행 출력이 비어 있습니다"
+        # 261230 PROP1006: rc=0·2단 이상 실행 검사가 출력 없이 통과한 경우는 인정한다.
+        #   (검사는 완료 시점에 실제로 돌아 rc=0 을 받았고, 영수증 발행 시각이 티켓 완료 시각에 남는다)
+        if not (_receipt_silent_rc0_on() and lvl >= 2 and rc_s == "0"):
+            return False, ("미실행 시험: 실행 출력이 비어 있습니다 — verify_cmd 끝에 `&& echo OK` 처럼 "
+                           "출력을 남기게 하세요 (무출력 rc=0 인정 끄기: RECEIPT_SILENT_RC0_V1=0)")
     cmd_now = str(verify_cmd or "").strip()
     if cmd_now:
         want_rule = _hl.sha256(("%s\nlevel=%s" % (cmd_now, lvl)).encode("utf-8")).hexdigest()
@@ -3221,3 +3341,43 @@ def stream_integrity_gate(meta, body, files, summary=""):
     return False, ("스트림 무결성: 증거 파일에 종료신호 없는 스트림 또는 중간 에러가 있습니다 — "
                    "끊긴 스트림은 완료가 아니라 에러로 드러내야 합니다(261217-78). "
                    + "; ".join(bad[:3]))
+
+
+# ---------- MK-04 자체시험(261230): format_fail vs work_fail 반례 ----------
+def _mk04_selftest():
+    new_markers = ("CONTENT_ABSORB_EVIDENCE_MISSING", "selftest_fake_reply", "형식뿐인 답장")
+    old = os.environ.get("QBV_FORMAT_MARKERS_EXTRA_V1")
+    fails = []
+    try:
+        os.environ.pop("QBV_FORMAT_MARKERS_EXTRA_V1", None)
+        for m in new_markers:
+            if classify_gate_failure("done gate: " + m + " — 산출물 재확인 필요") != "format_fail":
+                fails.append("on:" + m)
+        if classify_gate_failure("산출물 파일이 없습니다: /tmp/x.md") != "work_fail":
+            fails.append("on:work_missing")
+        if classify_gate_failure("산출물이 0바이트입니다: /tmp/x.md") != "work_fail":
+            fails.append("on:work_zero")
+        if classify_gate_failure("교훈 누락/미달") != "format_fail":
+            fails.append("on:old_marker")
+        os.environ["QBV_FORMAT_MARKERS_EXTRA_V1"] = "0"
+        for m in new_markers:
+            if classify_gate_failure("done gate: " + m) != "work_fail":
+                fails.append("off:" + m)
+        if classify_gate_failure("교훈 누락/미달") != "format_fail":
+            fails.append("off:old_marker")
+    finally:
+        if old is None:
+            os.environ.pop("QBV_FORMAT_MARKERS_EXTRA_V1", None)
+        else:
+            os.environ["QBV_FORMAT_MARKERS_EXTRA_V1"] = old
+    if fails:
+        print("SELFTEST_FAIL MK-04", fails)
+        return 1
+    print("SELFTEST_PASS MK-04 format_markers_extra checks=9")
+    return 0
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        raise SystemExit(_mk04_selftest())
+    print("usage: queue_board_verify.py --selftest")

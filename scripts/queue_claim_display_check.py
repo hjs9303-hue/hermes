@@ -6,6 +6,8 @@
   A) 대기 티켓 입구 표시 — ready · claimable(담당 가능 여부) · prereq(선행 조건) 가 다 있는가
   B) 진행중 티켓 담당 표시 — claimed_by · leased_by · 진행중/<담당>/ 폴더 이름 중 하나는 있어야 한다
   C) 비인격 보유 — 담당 이름이 workers_registry 정본(일꾼·별칭·슬롯)이나 가족 레인(keyring_3_1 꼴)이 아닌가
+  E) 준비·선점가능 불일치 — ready=true 인데 claimable=false 인 대기 티켓(그리고 그 역방향)을 ready_claimable_불일치 로 센다
+     (261230-129: 표시 존재만 보고 '준비인데 선점 불가'를 못 잡던 구멍. 상태기록 나이도 결과에 싣는다)
   D) 진행중 표시 ↔ 실제 생존 대조 (원격 워커=로컬 PID 없음 을 유령으로 오판하지 않는다 · 심박+임대 기준)
      · 로컬 프로세스(ps: auto_work.py --agent X / agent_wake_run.py X) 발견 → 생존(프로세스)
      · 임대 유효(lease_until > now) + 심박 신선(≤HB 창, 기본 45분) → 생존(심박)
@@ -34,6 +36,7 @@ WAKE_LOG = os.path.expanduser("~/.hermes/state/agent_wake_result.log")
 STATE_OUT = os.path.expanduser("~/.hermes/state/queue_claim_display_check.json")
 HB_MIN = int(os.environ.get("CLAIM_CHECK_HB_MIN", "45") or 45)
 LEASE_TTL_MIN = int(os.environ.get("CLAIM_CHECK_LEASE_TTL_MIN", "30") or 30)
+STATE_STALE_MIN = int(os.environ.get("CLAIM_CHECK_STATE_STALE_MIN", "90") or 90)
 
 _TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)([+-]\d{2}:?\d{2})?")
 _PROC_RE = re.compile(
@@ -251,6 +254,7 @@ def scan(root, registry=None, agent_state_path=None, wake_log=None, now=None):
         "mode": "heartbeat_v1",
         "hb_min": HB_MIN,
         "대기": len(wait), "ready_없음": [], "claimable_없음": [], "prereq_없음": [],
+        "ready_claimable_불일치": [], "ready_claimable_불일치_사유": {}, "claimable_ready_불일치": [],
         "진행중": len(prog), "담당_없음": [], "비인격": [], "미등록_가족레인": [],
         "생존_프로세스": 0, "생존_심박": 0,
         "낡음_심박끊김": [], "낡음_임대만료": [],
@@ -264,10 +268,17 @@ def scan(root, registry=None, agent_state_path=None, wake_log=None, now=None):
         r = (d.get("ready") or "").strip().lower()
         if r not in ("true", "false"):
             out["ready_없음"].append(tid)
-        if (d.get("claimable") or "").strip().lower() not in ("true", "false"):
+        cl = (d.get("claimable") or "").strip().lower()
+        if cl not in ("true", "false"):
             out["claimable_없음"].append(tid)
         if not (d.get("prereq") or "").strip():
             out["prereq_없음"].append(tid)
+        # 261230-129: 표시 존재가 아니라 두 표시의 뜻이 어긋나는지 본다.
+        if r == "true" and cl == "false":
+            out["ready_claimable_불일치"].append(tid)
+            out["ready_claimable_불일치_사유"][tid] = str(d.get("claim_block") or "")[:120]
+        elif r == "false" and cl == "true":
+            out["claimable_ready_불일치"].append(tid)
     for p in prog:
         if os.path.basename(p).startswith(".") or ".bak" in p:
             continue
@@ -312,7 +323,19 @@ def scan(root, registry=None, agent_state_path=None, wake_log=None, now=None):
             out["낡음_심박끊김"].append(f"{tid}:{holder}:hb={('%.0fm' % hb_age) if hb_age is not None else '없음'}")
         else:
             out["낡음_임대만료"].append(f"{tid}:{holder}:lease_until={d.get('lease_until') or '없음'}")
-    if out["ready_없음"] or out["claimable_없음"] or out["prereq_없음"] or out["담당_없음"] or out["비인격"]:
+    out["ready_claimable_불일치_건수"] = len(out["ready_claimable_불일치"])
+    out["claimable_ready_불일치_건수"] = len(out["claimable_ready_불일치"])
+    try:
+        _smt = os.path.getmtime(STATE_OUT)
+        out["상태기록_시각"] = datetime.datetime.fromtimestamp(_smt).astimezone().isoformat(timespec="seconds")
+        out["상태기록_나이_분"] = int(max(0.0, (now - _smt) / 60.0))
+        out["상태기록_갱신"] = "신선" if (now - _smt) <= STATE_STALE_MIN * 60 else "낡음"
+    except OSError:
+        out["상태기록_시각"] = ""
+        out["상태기록_나이_분"] = None
+        out["상태기록_갱신"] = "없음"
+    if (out["ready_없음"] or out["claimable_없음"] or out["prereq_없음"] or out["담당_없음"]
+            or out["비인격"] or out["ready_claimable_불일치"] or out["claimable_ready_불일치"]):
         out["판정"] = "막힘"
     elif out["낡음_심박끊김"] or out["낡음_임대만료"]:
         out["판정"] = "낡음"
@@ -329,11 +352,16 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--write-state", dest="write_state", action="store_true",
                     help="state/queue_claim_display_check.json 에 결과 기록(일일 기록)")
+    ap.add_argument("--no-write-state", dest="no_write_state", action="store_true",
+                    help="기본 자동 상태 기록을 끈다(읽기 전용 실행)")
     ap.add_argument("--state-path", dest="state_path", default=None, help="기록 파일 경로(시험용)")
     a = ap.parse_args(argv)
     r = scan(a.root, registry=a.registry, agent_state_path=a.agent_state,
              wake_log=a.wake_log, now=a.now_ts)
-    if a.write_state:
+    # 261230-129: 상태 기록이 04:32(하루 1회 queue_hygiene_daily) 이후 끊겨 낡았다.
+    #   기본 큐루트로 도는 점검은 --write-state 없이도 자기 기록을 갱신해 다시 잇는다.
+    _auto = (not a.no_write_state) and a.state_path is None and os.path.abspath(a.root) == os.path.abspath(ROOT)
+    if a.write_state or _auto:
         sp = a.state_path or STATE_OUT
         try:
             os.makedirs(os.path.dirname(sp), exist_ok=True)
@@ -361,8 +389,12 @@ def main(argv=None):
           f"가족레인미등록 {len(r['미등록_가족레인'])} · "
           f"생존 프로세스 {r['생존_프로세스']} 심박 {r['생존_심박']} · "
           f"낡음 심박끊김 {len(r['낡음_심박끊김'])} 임대만료 {len(r['낡음_임대만료'])}")
-    for k in ("ready_없음", "claimable_없음", "prereq_없음", "담당_없음", "비인격", "미등록_가족레인",
-              "낡음_심박끊김", "낡음_임대만료"):
+    print(f"[선점표시점검] 준비·선점가능 불일치 {r.get('ready_claimable_불일치_건수', 0)}건 "
+          f"{r.get('ready_claimable_불일치', [])[:8]} · 역방향(선점가능·준비미달) "
+          f"{r.get('claimable_ready_불일치_건수', 0)}건 {r.get('claimable_ready_불일치', [])[:8]} · "
+          f"상태기록 {r.get('상태기록_시각', '')} ({r.get('상태기록_나이_분')}분 전·{r.get('상태기록_갱신', '')})")
+    for k in ("ready_없음", "claimable_없음", "prereq_없음", "ready_claimable_불일치", "claimable_ready_불일치",
+              "담당_없음", "비인격", "미등록_가족레인", "낡음_심박끊김", "낡음_임대만료"):
         if r[k]:
             print(f"  {k}: " + ", ".join(r[k][:8]) + (" …" if len(r[k]) > 8 else ""))
     return 0

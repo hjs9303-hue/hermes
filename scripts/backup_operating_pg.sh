@@ -14,6 +14,8 @@
 # 주의: 이 파일은 매일 04:00 systemd timer로 실행 중.
 
 set -euo pipefail
+# 261230 P0: 공통 가드 헬퍼(flock·.partial). 롤백: BACKUP_P0_GUARD_V1=0
+source /home/fred9303/.hermes/scripts/backup_lib.sh
 
 # ===== 환경 고정 (S1-F: cron 환경차이 제거) =====
 export HOME="/home/fred9303"
@@ -87,12 +89,37 @@ if [ "${FORCE_OPERATING_PG_BACKUP:-0}" != "1" ]; then
     _NAS_DONE="$NAS_BACKUP_DIR/$(basename "$_DONE")"
     _LOCAL_SZ="$(stat -c%s "$_DONE" 2>/dev/null || echo 0)"
     _NAS_SZ="$(stat -c%s "$_NAS_DONE" 2>/dev/null || echo 0)"
-    if [ -f "${BACKUP_ROOT}/checksums_${_TS}.sha256" ] && [ -f "$_NAS_DONE" ] && [ "$_LOCAL_SZ" = "$_NAS_SZ" ]; then
-      log "SKIP: 오늘(${_TODAY}) 백업 이미 완료(로컬 체크섬+NAS 사본 크기 일치) → 재실행 생략 ($(basename "$_DONE"))"
-      exit 0
+    if [ "${BACKUP_P0_GUARD_V1:-1}" != "0" ] && [ "${PG_RESUME_VERIFY_V1:-1}" != "0" ]; then
+      # 261230 P0: '검증된 로컬 덤프'만 재사용·완료 판정한다.
+      #   체크섬 파일의 SHA256 과 로컬 덤프 해시가 같을 때만 로컬 검증 OK,
+      #   완료(SKIP)는 NAS 사본 SHA256 까지 같을 때만 인정한다(검증 전 확정 방지).
+      _WANT_SHA=""
+      _LOCAL_SHA_OK=0
+      if [ -f "${BACKUP_ROOT}/checksums_${_TS}.sha256" ]; then
+        _WANT_SHA="$(awk -v n="$(basename "$_DONE")" '$2==n {print $1; exit}' "${BACKUP_ROOT}/checksums_${_TS}.sha256")"
+        if [ -n "$_WANT_SHA" ] && [ "$(file_sha256 "$_DONE")" = "$_WANT_SHA" ]; then _LOCAL_SHA_OK=1; fi
+      fi
+      if [ "$_LOCAL_SHA_OK" -eq 1 ] && [ -f "$_NAS_DONE" ] && [ "$_LOCAL_SZ" = "$_NAS_SZ" ]; then
+        if [ "$(file_sha256 "$_NAS_DONE")" = "$_WANT_SHA" ]; then
+          log "SKIP: 오늘(${_TODAY}) 백업 이미 완료(로컬 체크섬+NAS SHA256 일치) → 재실행 생략 ($(basename "$_DONE"))"
+          exit 0
+        fi
+        log "WARN: 오늘(${_TODAY}) NAS 사본 SHA256 불일치 — 완료로 보지 않고 검증된 로컬 덤프로 재복사 (${_TS})"
+      fi
+      if [ "$_LOCAL_SHA_OK" -eq 1 ]; then
+        RESUME_DUMP="$_DONE"
+        log "RESUME: 오늘(${_TODAY}) 로컬 덤프 체크섬 검증 OK, NAS 사본만 미완 → 재덤프 생략하고 NAS 복사·검증부터 (${_TS})"
+      else
+        log "WARN: 오늘(${_TODAY}) 로컬 덤프가 체크섬 파일과 불일치하거나 체크섬 없음 — 재사용하지 않고 재덤프 (${_TS})"
+      fi
+    else
+      if [ -f "${BACKUP_ROOT}/checksums_${_TS}.sha256" ] && [ -f "$_NAS_DONE" ] && [ "$_LOCAL_SZ" = "$_NAS_SZ" ]; then
+        log "SKIP: 오늘(${_TODAY}) 백업 이미 완료(로컬 체크섬+NAS 사본 크기 일치) → 재실행 생략 ($(basename "$_DONE"))"
+        exit 0
+      fi
+      RESUME_DUMP="$_DONE"
+      log "RESUME: 오늘(${_TODAY}) 로컬 덤프·체크섬은 정상, NAS 사본만 미완 → 재덤프 생략하고 NAS 복사·검증부터 (${_TS})"
     fi
-    RESUME_DUMP="$_DONE"
-    log "RESUME: 오늘(${_TODAY}) 로컬 덤프·체크섬은 정상, NAS 사본만 미완 → 재덤프 생략하고 NAS 복사·검증부터 (${_TS})"
   fi
 fi
 
@@ -101,6 +128,19 @@ if [ -n "${RESUME_DUMP:-}" ] && [ -s "$RESUME_DUMP" ]; then
   TIMESTAMP="$_RTS"
   CORE_DUMP="${LOCAL_BACKUP_DIR}/operating_5434_${TIMESTAMP}.dump"
   ALERT_DUMP="${LOCAL_BACKUP_DIR}/operating_5435_${TIMESTAMP}.dump"
+fi
+
+# ===== 261230 P0: 공통 heavy_backup.lock 직렬화 =====
+# 02:13 PG 백업과 02:25 4TB 백업이 동시에 돌던 경합을 한 줄로 세운다(순서: 전용 락 → heavy → 작업).
+# 대기 초과 시 SKIP 로그 + rc=75(오케스트레이터 skip_lock). 롤백: PG_HEAVY_LOCK_V1=0
+if [ "${BACKUP_P0_GUARD_V1:-1}" != "0" ] && [ "${PG_HEAVY_LOCK_V1:-1}" != "0" ]; then
+  _hl_t0=$(date +%s)
+  if ! heavy_lock_acquire "backup_operating_pg" "${HEAVY_BACKUP_LOCK_WAIT_PG:-600}"; then
+    log "SKIP: heavy_backup.lock 대기 초과(${HEAVY_BACKUP_LOCK_WAIT_PG:-600}s) — 다른 백업 실행 중 (rc=75)"
+    exit 75
+  fi
+  _hl_wait=$(( $(date +%s) - _hl_t0 ))
+  if [ "$_hl_wait" -ge 1 ]; then log "INFO: heavy_backup.lock 대기 ${_hl_wait}s 후 시작"; fi
 fi
 
 # ===== 사전 조건 =====
@@ -194,6 +234,51 @@ fi
 mv -f "${CHECKSUM_FILE}.part" "${CHECKSUM_FILE}"
 log "로컬 체크섬 기록: $(basename "$CHECKSUM_FILE") 5434=${CORE_SHA:-FAIL} 5435=${ALERT_SHA:-FAIL}"
 
+# 261230 P0: 파일 1개를 NAS 에 .partial 이름으로 받고 크기/SHA256 재확인 뒤 mv 로 원자 확정한다.
+#   실패하면 .partial 만 지우고 이전 정상 백업은 절대 건드리지 않는다(1=실패).
+pg_nas_partial_commit() {  # <src_file> <dst_final>
+  local src="$1" dst="$2" base tmp rc _try _ssz _psz
+  base="$(basename "$dst")"
+  if [ ! -s "$src" ]; then
+    log "WARN: PG NAS 원본 누락/0B — 건너뜀: $base"
+    return 1
+  fi
+  if [ -f "$dst" ] && [ ! -L "$dst" ]; then
+    _ssz="$(stat -c%s "$src" 2>/dev/null || echo -1)"
+    _psz="$(stat -c%s "$dst" 2>/dev/null || echo -2)"
+    if [ "$_ssz" = "$_psz" ]; then
+      if [ "$(file_sha256 "$src")" = "$(file_sha256 "$dst")" ]; then
+        log "PG NAS 이미 검증됨(크기·SHA256 일치) — 전송 생략: $base"
+        return 0
+      fi
+    fi
+  fi
+  tmp="${dst}.partial"
+  rc=0
+  for _try in 1 2 3; do
+    rc=0
+    "$RSYNC" -a --timeout=600 "$src" "$tmp" 2>>"$LOG_FILE" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      log "PG NAS .partial 전송 성공 (시도 ${_try}/3): $base"
+      break
+    fi
+    log "WARN: PG NAS .partial 전송 시도 ${_try}/3 실패 rsync_rc=${rc} (호스트 덤프 유지): $base"
+    if [ "$_try" -lt 3 ]; then sleep 15; fi
+  done
+  if [ "$rc" -ne 0 ]; then
+    log "WARN: PG NAS .partial 전송 실패 rsync_rc=${rc} — 확정 안 함, 이전 정상 백업 보존: $base"
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  if nas_partial_verify_commit "$src" "$tmp" "$dst"; then
+    log "PG NAS 원자 확정 OK: $base (size=$(stat -c%s "$dst" 2>/dev/null || echo N/A))"
+    return 0
+  fi
+  log "WARN: PG NAS .partial 검증 불일치(크기/SHA256) — 확정 안 함, 이전 정상 백업 보존: $base"
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
 # ===== NAS 복사 (성공한 덤프가 있으면 실행) =====
 NAS_FAIL=0
 NAS_RSYNC_RC=0
@@ -203,24 +288,43 @@ if [ "$CORE_FAIL" -eq 0 ] || [ "$ALERT_FAIL" -eq 0 ]; then
     NAS_FAIL=1
   else
     log "NAS 복사 시작"
-    # 261224-DR-BACKUP1: CIFS 2.7GB 쓰기에서 간헐 write() EFAULT(Bad address 14)로
-    # rsync receiver 가 code 11 로 죽었다(12-24 8회·12-25 02:15). --partial 로 이어받기를
-    # 남기고 3회 재시도한다. 모든 실패 원인은 rsync_rc 와 함께 로그에 남긴다.
-    # (--contimeout 은 rsync daemon 전용 옵션이라 local 경로에서는 rc=1 사용오류 — 뺐다)
-    for _try in 1 2 3; do
-      NAS_RSYNC_RC=0
-      "$RSYNC" -a --delete --partial --timeout=600 \
-        "${LOCAL_BACKUP_DIR}/" "${NAS_BACKUP_DIR}/" 2>>"$LOG_FILE" || NAS_RSYNC_RC=$?
-      if [ "$NAS_RSYNC_RC" -eq 0 ]; then
-        log "NAS 복사 성공 (시도 ${_try}/3)"
-        break
+    if [ "${BACKUP_P0_GUARD_V1:-1}" != "0" ] && [ "${PG_PARTIAL_V1:-1}" != "0" ]; then
+      # 261230 P0: 파일별 .partial → 크기/SHA256 검증 → mv 원자 확정(실패 시 이전 정상본 보존)
+      _PG_FILES=()
+      [ "$CORE_FAIL" -eq 0 ] && _PG_FILES+=("$CORE_DUMP")
+      [ "$ALERT_FAIL" -eq 0 ] && _PG_FILES+=("$ALERT_DUMP")
+      _PG_FILES+=("$CHECKSUM_FILE")
+      # 이전 실패일의 로컬 정상 덤프가 NAS 에 없으면 함께 복구 전송
+      while IFS= read -r _lf; do
+        [ -n "$_lf" ] || continue
+        if [ ! -f "$NAS_BACKUP_DIR/$(basename "$_lf")" ]; then _PG_FILES+=("$_lf"); fi
+      done < <(find "$LOCAL_BACKUP_DIR" -maxdepth 1 -type f \( -name 'operating_*.dump' -o -name 'checksums_*.sha256' \) 2>/dev/null | sort)
+      for _pf in "${_PG_FILES[@]}"; do
+        if ! pg_nas_partial_commit "$_pf" "$NAS_BACKUP_DIR/$(basename "$_pf")"; then
+          NAS_FAIL=1
+        fi
+      done
+      NAS_RSYNC_RC=$NAS_FAIL
+    else
+      # 261224-DR-BACKUP1: CIFS 2.7GB 쓰기에서 간헐 write() EFAULT(Bad address 14)로
+      # rsync receiver 가 code 11 로 죽었다(12-24 8회·12-25 02:15). --partial 로 이어받기를
+      # 남기고 3회 재시도한다. 모든 실패 원인은 rsync_rc 와 함께 로그에 남긴다.
+      # (--contimeout 은 rsync daemon 전용 옵션이라 local 경로에서는 rc=1 사용오류 — 뺐다)
+      for _try in 1 2 3; do
+        NAS_RSYNC_RC=0
+        "$RSYNC" -a --delete --partial --timeout=600 \
+          "${LOCAL_BACKUP_DIR}/" "${NAS_BACKUP_DIR}/" 2>>"$LOG_FILE" || NAS_RSYNC_RC=$?
+        if [ "$NAS_RSYNC_RC" -eq 0 ]; then
+          log "NAS 복사 성공 (시도 ${_try}/3)"
+          break
+        fi
+        log "WARN: NAS 복사 시도 ${_try}/3 실패 rsync_rc=${NAS_RSYNC_RC} (호스트 덤프는 유지)"
+        if [ "$_try" -lt 3 ]; then sleep 15; fi
+      done
+      if [ "$NAS_RSYNC_RC" -ne 0 ]; then
+        log "WARN: NAS 복사 실패 (rsync_rc=${NAS_RSYNC_RC}, 호스트 덤프는 유지, 운영 영향 0)"
+        NAS_FAIL=1
       fi
-      log "WARN: NAS 복사 시도 ${_try}/3 실패 rsync_rc=${NAS_RSYNC_RC} (호스트 덤프는 유지)"
-      if [ "$_try" -lt 3 ]; then sleep 15; fi
-    done
-    if [ "$NAS_RSYNC_RC" -ne 0 ]; then
-      log "WARN: NAS 복사 실패 (rsync_rc=${NAS_RSYNC_RC}, 호스트 덤프는 유지, 운영 영향 0)"
-      NAS_FAIL=1
     fi
   fi
 else

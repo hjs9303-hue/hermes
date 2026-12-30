@@ -997,7 +997,8 @@ def _pf_cache_key(args, t_path, t_body):
         except OSError:
             parts.append(ep + ":missing")
     for k in ("PREFLIGHT_CORE_KIT_V1", "PREFLIGHT_4LINK_V1", "PREFLIGHT_KMESH_LIVE_V1",
-              "IMPACT_SIM_SUCCESS_V1", "PREFLIGHT_PARTS_SCAN_V1", "PREFLIGHT_PARTS_SCAN_MAX"):
+              "IMPACT_SIM_SUCCESS_V1", "PREFLIGHT_PARTS_SCAN_V1", "PREFLIGHT_PARTS_SCAN_MAX",
+              "HIVEMIND_MEMORY_V1", "HIVEMIND_CONTEXT_V1"):
         parts.append("%s=%s" % (k, os.getenv(k, "")))
     return hashlib.sha256("|".join(parts).encode("utf-8", "ignore")).hexdigest()[:24]
 
@@ -1053,6 +1054,7 @@ def _pf_cache_put(key, body):
 
 def _pf_cache_lock_acquire(key, wait_s=25.0):
     """같은 키(티켓·입력)를 두 프로세스가 동시에 계산하지 않도록 키별 파일 잠금."""
+    _seen = None
     if not key:
         return None
     try:
@@ -1074,7 +1076,20 @@ def _pf_cache_lock_acquire(key, wait_s=25.0):
                 except OSError:
                     pass
                 return None
-            time.sleep(0.15)
+            if os.getenv("V02_PREFLIGHT_POLL","1") != "0":
+                try:
+                    _st = os.stat(_pf_cache_path())
+                    _rev = (_st.st_ino, _st.st_mtime_ns)
+                except OSError:
+                    _rev = None
+                _new = _rev != _seen
+                _seen = _rev
+                if _new and _pf_cache_get(key)[0] is not None:
+                    fh.close()
+                    return None
+                time.sleep(min(0.05, max(0.0, deadline-time.time())))
+            else:
+                time.sleep(0.15)
         except OSError:
             try:
                 fh.close()
@@ -1095,6 +1110,20 @@ def _pf_cache_lock_release(fh):
         fh.close()
     except Exception:
         pass
+
+
+def find_hivemind_context(query_text, ticket="", limit_chars=1200):
+    """261230 HIVEMIND_MEMORY_V1: 3종 기억(일화·의미·절차) 짧은 문맥 — 자동 문맥 제공.
+    전체 대화록 대신 관련 결정·실패 사례·검증된 해결법·관련 대화만 짧게. 롤백 HIVEMIND_CONTEXT_V1=0."""
+    if os.getenv("HIVEMIND_CONTEXT_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return ""
+    try:
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0, SCRIPTS)
+        from zr_modules import hivemind_memory_v1 as _hm
+        return _hm.context_block(query_text, ticket=ticket, limit_chars=limit_chars) or ""
+    except Exception:
+        return ""
 
 
 def _pf_body(args, t_path=None, t_body=None):
@@ -1124,16 +1153,34 @@ def _pf_body(args, t_path=None, t_body=None):
             if out:
                 chunks.append(f"[TICKET QB {args.ticket} rc={rc}]\n{out[:1600]}")
 
+        import stat as _stat
+        # D10_PREP (기본 ON · D10_PREP=0/false/off/no 면 종전 동작 100% 동일):
+        #   expanduser()/realpath() 로 정규화한 뒤 중복 경로를 제거하고, 경로당 stat 을 1회만 호출한다.
+        _d10_prep = os.getenv("D10_PREP", "1").strip().lower() not in ("0", "false", "off", "no")
+        _d10_seen = set()
         for p in args.paths:
             ep = os.path.expanduser(p)
-            if not os.path.exists(ep):
+            if _d10_prep:
+                try:
+                    _d10_key = os.path.realpath(ep) if ep else ""
+                except Exception:
+                    _d10_key = os.path.abspath(ep) if ep else ""
+                if _d10_key in _d10_seen:
+                    continue
+                _d10_seen.add(_d10_key)
+                try:
+                    _st = os.stat(ep)
+                except OSError:
+                    chunks.append(f"[PATH MISSING] {ep}")
+                    continue
+            elif not os.path.exists(ep):
                 chunks.append(f"[PATH MISSING] {ep}")
                 continue
-            if os.path.isdir(ep):
+            if (_stat.S_ISDIR(_st.st_mode) if _d10_prep else os.path.isdir(ep)):
                 names = sorted(os.listdir(ep))
                 chunks.append(f"[DIR {ep}] {len(names)} items: {', '.join(names[:25])}")
             else:
-                sz = os.path.getsize(ep)
+                sz = _st.st_size if _d10_prep else os.path.getsize(ep)
                 with open(ep, encoding="utf-8", errors="ignore") as f:
                     head = "".join(f.readline() for _ in range(25))
                 chunks.append(f"[FILE {ep}] {sz}B\n{head[:700]}")
@@ -1144,6 +1191,7 @@ def _pf_body(args, t_path=None, t_body=None):
         existing_parts = find_existing_parts(_q, limit=10)
         core_kit_ctx = find_core_kit_context(_q, paths=args.paths)
         reg_mesh_ctx = find_regression_and_mesh(_q)
+        hv_ctx = find_hivemind_context(_q, ticket=getattr(args, "ticket", "") or "")
 
         # 261228 FREE_PREFLIGHT_GUARD_V1(=0 롤백): 무료 LLM은 --llm 또는 FREE_PREFLIGHT_ALLOW_LLM=1 로 명시 요청할 때만 부른다(기본 0원·무호출).
         _guard = _guard_on()
@@ -1183,6 +1231,9 @@ def _pf_body(args, t_path=None, t_body=None):
         if reg_mesh_ctx:
             print("\n" + "\n".join(reg_mesh_ctx))
 
+        if hv_ctx:
+            print("\n" + hv_ctx)
+
         if existing_parts:
             print("\n[기존 부품·DB 실측 — 재사용 우선]")
             print("\n".join(existing_parts))
@@ -1217,7 +1268,16 @@ def main():
         return 0 if pc.get("status") == "GO" else (2 if pc.get("status") == "WAIT" else 3)
 
     # 261229 COMBO-A: 티켓·본문을 한 번만 읽어 캐시 키와 본문 계산에 같이 쓴다.
+    _probe = os.getenv("V02_PREFLIGHT_TIMING", "0") == "1"
+    _checkpoint = time.monotonic()
+    def _elapsed(label):
+        nonlocal _checkpoint
+        end = time.monotonic()
+        if _probe:
+            print("PREFLIGHT_MS %s=%.1f" % (label, (end-_checkpoint)*1000), file=sys.stderr, flush=True)
+        _checkpoint = end
     t_path = find_ticket_md(args.ticket)
+    _elapsed("ticket_db_or_walk")
     t_body = ""
     if t_path:
         try:
@@ -1238,18 +1298,37 @@ def main():
         except Exception:
             _pf_key, _pf_body_txt = None, None
         if _pf_body_txt is None and _pf_key:
-            try:
-                _pf_wait = float(os.getenv("PREFLIGHT_TTL_WAIT_S", "25") or 25)
-            except Exception:
-                _pf_wait = 25.0
-            _pf_lk = _pf_cache_lock_acquire(_pf_key, wait_s=_pf_wait)
-            # 잠금을 기다리는 동안 다른 프로세스가 본문을 채웠을 수 있다 — 다시 본다
-            _pf_body_txt, _pf_age = _pf_cache_get(_pf_key)
+            _elapsed("key_and_cache")
+            # 261230 ARCH-R1: 락 밖에서 무거운 _pf_body I/O를 먼저 계산하고,
+            #   캐시 쓰기 구간(<2ms)만 짧게 잠가 꼬리 지연(p95 14~16s, max 59.4s)을 구조적으로 제거한다.
+            #   롤백: BOARD_LOCK_IO_GUARD_V1=0 → 기존 single-flight 락 보유 방식 복원.
+            _io_sep_on = os.environ.get("BOARD_LOCK_IO_GUARD_V1", "1").strip().lower() not in ("0", "false", "no", "off", "")
+            if not _io_sep_on:
+                try:
+                    _pf_wait = float(os.getenv("PREFLIGHT_TTL_WAIT_S", "25") or 25)
+                except Exception:
+                    _pf_wait = 25.0
+                _pf_lk = _pf_cache_lock_acquire(_pf_key, wait_s=_pf_wait)
+                _elapsed("flock")
+                _pf_body_txt, _pf_age = _pf_cache_get(_pf_key)
+            else:
+                _elapsed("flock_skipped_for_io")
     if _pf_body_txt is None:
         _pf_body_txt, t_path, t_body = _pf_body(args, t_path, t_body)
         if _pf_key:
-            _pf_cache_put(_pf_key, _pf_body_txt)
+            if _pf_lk is None:
+                _pf_lk = _pf_cache_lock_acquire(_pf_key, wait_s=2.0)
+            try:
+                from zr_modules import lock_io_guard_v1 as _lio_v1
+            except ImportError:
+                _lio_v1 = None
+            if _lio_v1 is not None and _lio_v1.guard_enabled():
+                with _lio_v1.critical_lock_section("preflight_cache_put"):
+                    _pf_cache_put(_pf_key, _pf_body_txt)
+            else:
+                _pf_cache_put(_pf_key, _pf_body_txt)
     _pf_cache_lock_release(_pf_lk)
+    _elapsed("context_or_hit")
     sys.stdout.write(_pf_body_txt)
     sys.stdout.flush()
 
@@ -1274,8 +1353,10 @@ def main():
 
     # 261228 P10 가드 연결(C2_PREFLIGHT_V1, 기본 ON): 승인 기준선 ↔ 현재 티켓·실물 SHA 대조.
     #   실패(Hold 포함)면 rc 4 로 멈춘다(fail-closed). ENV=0 이면 이 블록은 실행되지 않는다.
+    _elapsed("slot_checks")
     if t_path and _c2_preflight_on():
         _c2rc = _c2_preflight_main(t_path, t_body)
+        _elapsed("approval")
         if _c2rc:
             return _c2rc
 

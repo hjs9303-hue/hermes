@@ -319,6 +319,136 @@ def _apply_pingpong_cooldown(meta: dict, nrr_prefix: str | None = None) -> None:
         print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 
 
+# ══════ 261230 GW2_SOFT_WARN_RETURN_V1: done 게이트 반송 루프 수리 ══════
+# 배경(2026-12-30 슬롯1 실측): queue_board.py done 이 rc≠0 로 반송할 때 process_one 이 이유를 가리지 않고
+#   ready=false + not_ready_reason="입구검사 차단: …" 로 대기 복귀시켰다. [warn] 줄이나
+#   [PREFLIGHT-6GATE] verdict=warn 같은 '경고만' 있는 반송까지 ready=false 로 박으면
+#   dep_unlock 해제 → 재선점 → 재반송(ping-pong) → 중단선 HOLD 로 굳어 9건이 고착됐다.
+# 해법: 진짜 하드 차단([HOLD work_core]·FAIL·block·거절·차단·PRE_DONE_CHECK_FAIL 등)은 종전 그대로
+#   ready=false + not_ready_reason 유지. 경고([warn] · [PREFLIGHT-6GATE] verdict=warn)만 있는 rc≠0 반송은
+#   ready=false 로 박지 않고 fail_reason 만 기록해 대기로 돌린다(직전 lease_token 은 보존 + 로그).
+# 롤백: GW2_SOFT_WARN_RETURN_V1=0 → 100% 기존 동작.
+_GW2_SOFT_WARN_ENV = "GW2_SOFT_WARN_RETURN_V1"
+_GW2_HARD_TOKENS = (
+    "[hold work_core]", "fail-closed", "lease_token_required", "lease_token_mismatch",
+    "blocked_by_all_gates", "pre_done_check_fail", "완료 게이트 차단", "[gate1 차단",
+    "완료 거부", "가짜 완료 차단", "c2_close 보류", "검증 실패", "검증 도구 오류",
+    "보강 대기", "1단 검사뿐", "too_quick", "문법 오류", "already_claimed", "[error]",
+)
+
+
+def _gw2_line_is_hard(ln: str) -> bool:
+    """done 실패 출력 한 줄이 '진짜 하드 차단'인지 판정한다([PREFLIGHT-6GATE] JSON 은 verdict 로 본다)."""
+    s = (ln or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    if "[preflight-6gate]" in low:
+        try:
+            j = json.loads(s.split("[PREFLIGHT-6GATE]", 1)[1].strip())
+            v = str(j.get("verdict") or "").strip().lower()
+            return v not in ("warn", "ok", "pass", "")
+        except Exception:
+            return False
+    if any(t in low for t in _GW2_HARD_TOKENS):
+        return True
+    if "[warn]" in low:
+        return False
+    try:
+        if re.search(r"(?i)(?<![A-Za-z])(fail|block|blocked)(?![A-Za-z])", s):
+            return True
+    except Exception:
+        pass
+    return ("차단" in s) or ("거절" in s)
+
+
+def _gw2_line_is_warn(ln: str) -> bool:
+    s = (ln or "").strip()
+    low = s.lower()
+    if "[preflight-6gate]" in low:
+        try:
+            j = json.loads(s.split("[PREFLIGHT-6GATE]", 1)[1].strip())
+            if str(j.get("verdict") or "").strip().lower() == "warn":
+                return True
+            return str(j.get("mode") or "").strip().lower() == "warn"
+        except Exception:
+            return False
+    return "[warn]" in low
+
+
+def _gw2_done_failure_classify(stdout: str, stderr: str) -> tuple[bool, str]:
+    """queue_board.py done 실패 출력(stdout+stderr) → (soft_warn 여부, 사유 요약 200자).
+
+    soft_warn=True 는 하드 차단 표시가 하나도 없고 [warn]/verdict=warn 표시만 있는 경우뿐이다.
+    GW2_SOFT_WARN_RETURN_V1=0 이면 항상 False(기존 반송 동작 그대로).
+    """
+    lines = [ln.strip() for ln in ((stdout or "") + "\n" + (stderr or "")).splitlines() if ln.strip()]
+    if not lines:
+        return False, "입구검사 거절"
+    hard = [ln for ln in lines if _gw2_line_is_hard(ln)]
+    warns = [ln for ln in lines if _gw2_line_is_warn(ln) and ln not in hard]
+    if hard:
+        _primary = [ln for ln in hard if "[preflight-6gate]" not in ln.lower()] or hard
+        err_msg = _primary[0][:200]
+    elif warns:
+        err_msg = warns[0][:200]
+    else:
+        err_msg = lines[-1][:200]
+    _soft = bool(warns) and not hard and os.environ.get(_GW2_SOFT_WARN_ENV, "1").strip() != "0"
+    return _soft, err_msg
+
+
+def _gw2_done_failure_return(meta, body, dest, tid, rc, stdout, stderr, tok=""):
+    """done 실패(rc≠0) 뒤 티켓을 대기로 되돌린다.
+
+    GW2_SOFT_WARN_RETURN_V1(기본 ON): 경고만 있는 반송은 ready=false 로 박지 않고
+    fail_reason 만 기록한다(직전 lease_token 은 지우지 않고 보존). 하드 차단은 종전 그대로.
+    롤백: GW2_SOFT_WARN_RETURN_V1=0 → 100% 기존 동작.
+    """
+    _soft, err_msg = _gw2_done_failure_classify(stdout or "", stderr or "")
+    _prev_tok = str(meta.get("lease_token") or tok or "").strip()
+    _tok_info = ("있음(" + _prev_tok[-8:] + ")") if _prev_tok else "없음"
+    meta["status"] = "대기"
+    meta["claimed_by"] = ""
+    meta["claimed_at"] = ""
+    if _soft:
+        log(f"완료 경고 반송(warn만·ready 유지): {tid} rc={rc} {err_msg} | lease_token={_tok_info}")
+        meta["fail_reason"] = f"done_gate_warn_only(rc={rc}): {err_msg[:120]}"
+        if str(meta.get("ready") or "").strip().lower() in ("", "false", "0", "no"):
+            meta["ready"] = "true"
+        if _prev_tok:
+            meta["lease_token"] = _prev_tok
+        try:
+            meta["return_count"] = str(int(meta.get("return_count") or 0) + 1)
+        except Exception:
+            meta["return_count"] = "1"
+        try:
+            _apply_pingpong_cooldown(meta)  # 같은 일꾼만 잠깐 재시도 대기(not_ready_reason 은 건드리지 않음)
+        except Exception:
+            pass
+    else:
+        log(f"완료 차단(대기 복귀): {tid} rc={rc} {err_msg} | lease_token={_tok_info}")
+        meta["ready"] = "false"
+        meta["not_ready_reason"] = f"입구검사 차단: {err_msg[:120]}"
+        meta["fail_reason"] = f"done_gate_blocked(rc={rc}): {err_msg[:120]}"
+        try:
+            meta["return_count"] = str(int(meta.get("return_count") or 0) + 1)
+        except Exception:
+            meta["return_count"] = "1"
+        _apply_pingpong_cooldown(meta, nrr_prefix=meta.get("not_ready_reason") or "")  # 261226 PINGPONG_COOLDOWN_V1
+    back = QUEUE / "대기" / dest.name
+    _atomic_write_text(back, dump_frontmatter(meta, body))
+    if dest.exists():
+        dest.unlink()
+    if _soft:
+        post_event({"status": "blocked", "task": f"{tid} 완료 경고 반송: 대기로 반환",
+                    "summary": f"{WHO}: {tid} 완료 입구검사 경고만(rc={rc}) → 대기 복귀(ready 유지)"})
+    else:
+        post_event({"status": "blocked", "task": f"{tid} 완료 차단: 대기로 반환",
+                    "summary": f"{WHO}: {tid} 완료 입구검사 차단(rc={rc}) → 대기 복귀"})
+    return _soft, err_msg
+
+
 # ══════ 261228 GW2_CANONICAL_GATE_V1: 선점 선필터를 정본 queue_board._claim_gate_block 으로 통일 ══════
 # 배경: _gate_blocked 는 정본 게이트의 부분 복사본이라 who 반영 판정(진행중 파일 충돌·코어락 열림·
 #   depends_on 미완료·중복·owner/role 등)을 보지 못했다(직전 슬롯3 이 muse4 워커의 같은 복사본을 수리).
@@ -454,6 +584,53 @@ def _gate_blocked(meta: dict, who: str | None = None, path_mtime: float | None =
     return ""
 
 
+# ══════ 261230 GW2_CLAIM_LEASE_TOKEN_V1: 직접 선점에도 lease_token·lease_epoch 발급 ══════
+# 배경(2026-12-30 슬롯2 실측): process_one 이 _qt.move_and_mirror 로 티켓을 직접 옮겨
+#   queue_board.py claim 의 lease_token 발급을 건너뛰었다. 그래서 진행중 티켓 머리말의
+#   lease_token 이 비고 done 시 [HOLD work_core] … lease_token_required 로 반송·고착됐다.
+# 해법: 선점 직후 queue_board.qb_claim 과 같은 형식(토큰 who:pid:hex12 · lease_epoch 단조 증가)의
+#   lease_token·lease_epoch 를 티켓 머리말에 박는다(work_core verify·queue_board done 이 같은 토큰을 대조).
+# 롤백: GW2_CLAIM_LEASE_TOKEN_V1=0 → 종전처럼 토큰 없이 진행(100% 기존 동작).
+_GW2_LEASE_TOKEN_ENV = "GW2_CLAIM_LEASE_TOKEN_V1"
+
+
+def _gw2_claim_lease_on() -> bool:
+    return os.environ.get(_GW2_LEASE_TOKEN_ENV, "1").strip() != "0"
+
+
+def _gw2_issue_lease(meta: dict) -> dict:
+    """선점한 티켓 머리말에 넣을 {'lease_token': …, 'lease_epoch': …}. OFF 면 {}."""
+    if not _gw2_claim_lease_on():
+        return {}
+    try:
+        import secrets as _sec_lease
+        _tok = f"{WHO}:{os.getpid()}:{_sec_lease.token_hex(6)}"
+    except Exception:
+        return {}
+    upd = {"lease_token": _tok, "leased_by": WHO}
+    try:
+        _sd_l = os.path.dirname(os.path.abspath(__file__))
+        if _sd_l not in sys.path:
+            sys.path.insert(0, _sd_l)
+        from zr_modules import queue_lock_safety as _qls_lease
+        upd.update(_qls_lease.stamp_lease_epoch(meta))
+    except Exception:
+        try:
+            _ep = int(str(meta.get("lease_epoch") or "0").strip() or 0)
+        except Exception:
+            _ep = 0
+        upd["lease_epoch"] = str(_ep + 1)
+    return upd
+
+
+def _gw2_stamp_claim_lease(meta: dict) -> str:
+    """process_one 선점 직후: 머리말 meta 에 lease_token·lease_epoch 를 박고 토큰을 돌려준다."""
+    _upd = _gw2_issue_lease(meta)
+    if _upd:
+        meta.update(_upd)
+    return str(meta.get("lease_token") or "").strip()
+
+
 def process_one(ticket: Path) -> bool:
     dest_dir = QUEUE / "진행중" / WHO
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -476,6 +653,7 @@ def process_one(ticket: Path) -> bool:
     meta["leased_by"] = WHO  # 261227 LEASE_STAMP_ON_CLAIM_V1
     from datetime import timedelta as _td_ls
     meta["lease_until"] = (datetime.now().astimezone() + _td_ls(minutes=30)).isoformat(timespec="seconds")
+    _gw2_stamp_claim_lease(meta)  # 261230 GW2_CLAIM_LEASE_TOKEN_V1: claim 우회 선점에도 lease_token·lease_epoch 발급
     _atomic_write_text(dest, dump_frontmatter(meta, body))
     log(f"선점: {tid} {title}")
     if os.getenv("WORK_CORE_FLOW_V1", "1") != "0":
@@ -554,26 +732,8 @@ def process_one(ticket: Path) -> bool:
             log(f"work_core verify err: {_wce}")
     dr = _qb_cmd(["done", "--id", tid, "--who", WHO, "--files", str(report), "--summary", _res_line[:300], *tok_args])
     if dr.returncode != 0:
-        _lines = [ln.strip() for ln in (dr.stderr or dr.stdout or "").splitlines() if ln.strip()]
-        _gate_lines = [ln for ln in _lines if ("차단" in ln or "FAIL" in ln or "거절" in ln)]
-        err_msg = (_gate_lines[0] if _gate_lines else (_lines[-1] if _lines else "입구검사 거절"))[:200]
-        log(f"완료 차단(대기 복귀): {tid} rc={dr.returncode} {err_msg}")
-        meta["status"] = "대기"
-        meta["ready"] = "false"
-        meta["not_ready_reason"] = f"입구검사 차단: {err_msg[:120]}"
-        meta["fail_reason"] = f"done_gate_blocked(rc={dr.returncode}): {err_msg[:120]}"
-        meta["claimed_by"] = ""
-        meta["claimed_at"] = ""
-        try:
-            meta["return_count"] = str(int(meta.get("return_count") or 0) + 1)
-        except Exception:
-            meta["return_count"] = "1"
-        _apply_pingpong_cooldown(meta, nrr_prefix=meta.get("not_ready_reason") or "")  # 261226 PINGPONG_COOLDOWN_V1
-        back = QUEUE / "대기" / dest.name
-        _atomic_write_text(back, dump_frontmatter(meta, body))
-        if dest.exists():
-            dest.unlink()
-        post_event({"status": "blocked", "task": f"{tid} 완료 차단: 대기로 반환", "summary": f"{WHO}: {tid} 완료 입구검사 차단(rc={dr.returncode}) → 대기 복귀"})
+        # 261230 GW2_SOFT_WARN_RETURN_V1: 하드 차단은 종전 그대로, [warn]/verdict=warn 뿐인 반송은 ready 유지 + fail_reason만
+        _gw2_done_failure_return(meta, body, dest, tid, dr.returncode, dr.stdout or "", dr.stderr or "", tok=tok)
         return False
     _clear_quota()
     post_event({"status": "done", "task": f"{tid} 완료: {title}", "summary": f"제미나이2 -> 피클2: {tid} {title} 끝냈어요. 보고서: {report}"})
@@ -641,14 +801,34 @@ def _mark_quota(reason: str) -> None:
         print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
     try:
         QUOTA_STATE.parent.mkdir(parents=True, exist_ok=True)
-        QUOTA_STATE.write_text(json.dumps({
+        _body = json.dumps({
             "who": WHO,
             "until": until,
             "reported_until": now + raw_sec,
             "probe_sec": probe_sec,
             "why": reason[:200],
             "at": now_iso(),
-        }, ensure_ascii=False), encoding="utf-8")
+        }, ensure_ascii=False)
+        import os as _os
+        if _os.getenv("V02_QUOTA_LOCK","1") == "0":
+            QUOTA_STATE.write_text(_body, encoding="utf-8")
+        else:
+            import fcntl as _fc
+            import tempfile as _tf
+            with open(str(QUOTA_STATE)+".flock","a") as _lk:
+                _fc.flock(_lk, _fc.LOCK_EX | _fc.LOCK_NB)
+                if QUOTA_STATE.exists():
+                    _prev = json.loads(QUOTA_STATE.read_text(encoding="utf-8"))
+                    if float(_prev.get("until",0)) > until:
+                        raise BlockingIOError("quota state newer")
+                with _tf.NamedTemporaryFile(dir=QUOTA_STATE.parent, mode="w",
+                                             encoding="utf-8", delete=False) as _tmp:
+                    _tmp.write(_body)
+                    _tmp.flush()
+                    _os.fsync(_tmp.fileno())
+                _os.replace(_tmp.name, QUOTA_STATE)
+    except BlockingIOError:
+        raise
     except Exception as _e:
         print(f"[gemini_worker_2] log write failed: {_e}", file=sys.stderr)
 

@@ -148,6 +148,11 @@ def _scan_dashboard() -> dict:
 
     stale = [j.name for j in jsons if now - j.stat().st_mtime > 7 * 86400]
     orphan_j = [j.name for j in jsons if j.name not in html_js]
+    # 261231 L6-SET2: 고아 JSON 이(stale)에도 이중 집계돼 new_hits 가 부풀려지는 것 방지(기본 OFF).
+    #   롤백(1초): COMPOUND_BYPASS_STALE_DEDUP_V1=0 → 예전처럼 이중 집계.
+    if os.getenv("COMPOUND_BYPASS_STALE_DEDUP_V1", "0").strip().lower() in ("1", "true", "on", "yes"):
+        _orphan_set = set(orphan_j)
+        stale = [x for x in stale if x not in _orphan_set]
     orphan_h = [h.name for h in htmls if h.name not in home_blob and h.name not in ("home3.html", "index.html")]
     return {
         "stale_dashboard_json": {"core": "dashboard/refresh", "count": len(stale), "files": stale},
@@ -307,7 +312,41 @@ def _in_scope(item: str, scope) -> bool:
     return False
 
 
-def ratchet(res: dict) -> int:
+def _proven_disjoint_orphan_json(item: str, scope: list) -> bool:
+    """Conservative E2: only unrelated, explicit root dashboard data files.
+
+    The existing scanner's referrers are HTML/JS/routes/scripts, not root JSON
+    siblings. Ambiguous scope, executable/shared files, symlinks and absent
+    files cannot prove isolation. The official caller must supply the actual
+    complete touched-file scope; mere ticket target metadata is not evidence.
+    """
+    if not scope or not isinstance(item, str) or "/" in item or "\\" in item:
+        return False
+    try:
+        dash = DASH.resolve(strict=True)
+        def root_json(raw):
+            p = pathlib.Path(raw)
+            if not p.is_absolute() or ".." in p.parts:
+                return None
+            resolved = p.resolve(strict=True)
+            if (resolved != p or resolved.parent != dash or
+                    resolved.suffix != ".json" or not resolved.is_file()):
+                return None
+            return resolved
+
+        orphan = root_json(str(dash / item))
+        changed = [root_json(raw) for raw in scope]
+        return bool(orphan is not None and all(x is not None for x in changed)
+                    and orphan not in changed)
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return False
+
+
+def ratchet(res: dict, *, verified_touched_files=None) -> int:
+    # E2: CLI/env/argv is declared scope, not actual complete touched proof.
+    # verified_touched_files may only be provided by the official caller after
+    # binding its complete set to this ticket/lease generation and attempt.
+    # Current CLI has no such proof source and cannot isolate under E2.
     cur = {k: set(v["files"]) for k, v in res["rules"].items()}
     if not BASELINE.exists():
         base_data = {k: sorted(v) for k, v in cur.items()}
@@ -336,8 +375,19 @@ def ratchet(res: dict) -> int:
             scope = _scope_files()
             in_scope, out_scope = {}, {}
             for k, added in new_violations.items():
-                ins = [x for x in added if _in_scope(x, scope)] if scope else []
-                outs = [x for x in added if x not in ins]
+                # E2 opt-in replaces broad scope filtering, not the L9 gate.
+                # Unknown scope and real bypass rules remain globally hard.
+                if os.environ.get("POLICY_TOUCHED_ONLY_V1", "0").strip() == "1":
+                    proven = (isinstance(verified_touched_files, (list, tuple))
+                              and all(isinstance(x, str) and x for x in verified_touched_files)
+                              and bool(scope) and set(scope) == set(verified_touched_files))
+                    outs = [x for x in added
+                            if k == "orphan_dashboard_json" and proven
+                            and _proven_disjoint_orphan_json(x, verified_touched_files)]
+                    ins = [x for x in added if x not in outs]
+                else:
+                    ins = [x for x in added if _in_scope(x, scope)] if scope else []
+                    outs = [x for x in added if x not in ins]
                 if ins:
                     in_scope[k] = ins
                 if outs:

@@ -15,6 +15,7 @@ export SPEED_DIRECT_SOURCE_V1="${SPEED_DIRECT_SOURCE_V1:-1}"
 
 HOME_DIR="${HOME:-/home/fred9303}"
 MODULE="$HOME_DIR/.hermes/scripts/speed_pack_modules/fast_index_lookup.py"
+WARM_MODULE="$HOME_DIR/.hermes/scripts/speed_pack_modules/fast_index_warm.py"
 DB="$HOME_DIR/.hermes/data/speed_pack_fast_index.db"
 SRC_DIR="$HOME_DIR/.hermes/data/speed_pack_sources"
 
@@ -56,6 +57,16 @@ case "$action" in
     ;;
   search)
     [ $# -ge 1 ] || { echo "usage: speed_fast_index.sh search <question>" >&2; exit 64; }
+    # 261230 PLUG_SPEED_261230: SPEED_PACK_V1=1 이면 기존 웜 소켓 서버(fast_index_warm.py)로 먼저 조회한다.
+    #   서버는 첫 조회 때 그 모듈이 자동 기동하고 유휴 180초 뒤 스스로 종료한다(nice19·단일 flock·새 타이머 0).
+    #   웜 응답이 OK 가 아니거나 모듈이 없으면 기존 콜드 CLI(fast_index_lookup.py)로 폴백한다.
+    #   롤백: SPEED_PACK_V1=0 → 웜 0 · 콜드 DISABLED(기존 롤백 그대로).
+    if [ "$SPEED_PACK_V1" = "1" ] && [ -f "$WARM_MODULE" ]; then
+      _warm_out="$(python3 "$WARM_MODULE" --query "$1" 2>/dev/null || true)"
+      case "$_warm_out" in
+        *'"status":"OK"'*) [ -n "$_warm_out" ] && { printf '%s\n' "$_warm_out"; exit 0; } ;;
+      esac
+    fi
     exec python3 "$MODULE" --db "$DB" search "$1"
     ;;
   status)

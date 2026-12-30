@@ -212,6 +212,58 @@ LEGACY_HUMAN_ALIASES = frozenset({"pickle", "queing", "queuing_3", "hermes"})
 GHOST_QUIET_MIN = 5
 HUMAN_FRESH_MIN = 360
 LIMIT_STATES = ("limit", "quota", "limit_waiting")
+
+# 261230-153 B: worker_status 어휘 enum 정규화 + TTL 유령 소멸.
+#   롤백: WORKER_STATUS_ENUM_V1=0 → 정규화/TTL 판정 보정 없이 옛 동작.
+#   TTL: WORKER_STATUS_TTL_MIN(기본 1440분=24시간) 넘게 갱신 없는 상태는
+#   티켓 미보유·한도 아님일 때 dead(유령 소멸)로 본다. 파일은 지우지 않는다(delete=0).
+WORKER_STATUS_ENUM_V1 = int(os.environ.get("WORKER_STATUS_ENUM_V1", "1") or 1)
+WORKER_STATUS_TTL_MIN = int(os.environ.get("WORKER_STATUS_TTL_MIN", "1440") or 1440)
+WORKER_STATUS_ENUM = frozenset({"working", "idle", "waiting", "limit", "dead"})
+_WORKER_STATUS_ALIASES = {
+    "working": "working", "active": "working", "busy": "working", "running": "working",
+    "idle": "idle", "available": "idle", "ready": "idle",
+    "waiting": "waiting", "quiet": "waiting", "resting": "waiting",
+    "human": "waiting", "suspect_quiet": "waiting", "suspect_no_record": "waiting",
+    "limit": "limit", "quota": "limit", "limit_waiting": "limit",
+    "dead": "dead", "offline": "dead", "unknown": "dead", "": "dead",
+}
+
+
+def normalize_worker_status(raw, updated_at=None, ref=None, held=False) -> dict:
+    """상태 파일 어휘를 enum 5종으로 정규화한다(순수 함수, 파일 안 건드림).
+
+    반환: {raw, enum, expired, age_min}. TTL 만료(expired)면 enum=dead 로
+    유령이 소멸한 것으로 본다. 티켓 보유(held)·한도(limit)는 만료로 지우지 않는다.
+    WORKER_STATUS_ENUM_V1=0 이면 옛 어휘 그대로 돌려준다(롤백).
+    """
+    raw_s = str(raw or "").strip().lower()
+    if not WORKER_STATUS_ENUM_V1:
+        return {"raw": raw_s, "enum": raw_s, "expired": False, "age_min": None}
+    enum = _WORKER_STATUS_ALIASES.get(raw_s, "dead")
+    upd = parse_ts(updated_at) if updated_at else None
+    age_min = None
+    if upd is not None:
+        age_min = int(((ref or now()) - upd).total_seconds() / 60.0)
+    expired = bool(age_min is not None and age_min > WORKER_STATUS_TTL_MIN
+                   and not held and enum != "limit")
+    if expired:
+        enum = "dead"
+    return {"raw": raw_s, "enum": enum, "expired": expired, "age_min": age_min}
+
+
+def status_enum(worker: str, ref: datetime | None = None) -> dict:
+    """단일 verdict API 소비자용: 상태 파일 직접 읽기 대신 이걸 쓴다(261230-153 C).
+
+    정규화된 enum + TTL 만료 여부 + judge() 판정 상태를 한 번에 준다.
+    """
+    ref = ref or now()
+    st = read_status(worker)
+    norm = normalize_worker_status(
+        st.get("status"), st.get("updated_at") or st.get("last_seen"),
+        ref=ref, held=bool(held_ticket(worker)))
+    return {"worker": worker, **norm, "verdict_state": judge(worker, ref)["state"]}
+
 LIMIT_RE = re.compile(
     r"((?:http(?:/[\d.]+)?\s*|status(?:_code)?\s*[:=]?\s*|code\s*[:=]?\s*|error\s*[:=]?\s*|llm\s*실패\s*[:：]?\s*)\b429\b"
     r"|\b429\s+(?:too\s+many\s+requests|rate[\s_-]?limit)\b"
@@ -1222,10 +1274,18 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
         state, why = "resting", "티켓 없음 · 마지막 활동 30분 초과"
 
     # 261221-AUTO-HEAL1: 유령 quiet / 옛 별칭 human 자동 idle 복구
+    # 261230-153 B: enum 정규화 경유 + TTL 만료 유령은 idle 로 소멸 처리
+    _norm = normalize_worker_status(
+        st.get("status"), st.get("updated_at") or st.get("last_seen"),
+        ref=ref, held=bool(ticket))
     if AUTO_HEAL_V1 and not _lg.get("locked"):
         _st = str(st.get("status") or "").strip().lower()
         _held = held_ticket(worker)
-        if _st == "quiet" and not _held:
+        if _norm["expired"] and not _held and not is_human:
+            state = "idle"
+            why = "상태 파일 TTL 만료(%d분 무갱신, %s→dead) 유령 소멸 → idle" % (
+                _norm["age_min"] or 0, _norm["raw"] or "빈값")
+        elif _st == "quiet" and not _held:
             _upd = parse_ts(st.get("updated_at") or st.get("last_seen"))
             if _upd is not None and (ref - _upd).total_seconds() / 60.0 >= GHOST_QUIET_MIN:
                 state = "idle"
@@ -1249,7 +1309,12 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
         # 261226 kr2: 우리가 안 깨운 것(cooldown_skip)으로 워커를 배정 제외로 굳히지 않는다.
         _wf_cd_skip = (os.environ.get("WAKE_FAIL_COOLDOWN_SKIP_V1", "1") != "0"
                        and "cooldown_skip" in _wf_rs)
-        if (act is None or (_wf_at is not None and act <= _wf_at)) and not _wf_cd_skip:
+        # 261230 WAKE_FAIL_LOCK_HELD_SKIP_V1(기본 ON): 깨우기 순간 잠금 경합(lock_held·nerve_lock_held)은
+        #   일꾼 문제가 아니라 일시 경합이라 배정 제외(suspect_quiet)로 굳히지 않는다(skip_unready 완화).
+        #   롤백(1초): WAKE_FAIL_LOCK_HELD_SKIP_V1=0 → 예전처럼 lock_held 도 배정 제외.
+        _wf_lk_skip = (os.environ.get("WAKE_FAIL_LOCK_HELD_SKIP_V1", "1") != "0"
+                       and "lock_held" in _wf_rs)
+        if (act is None or (_wf_at is not None and act <= _wf_at)) and not _wf_cd_skip and not _wf_lk_skip:
             state = "suspect_quiet"
             why = "깨우기 실패(%s %s) 뒤 활동 없음 — 못 깨운 담당은 배정 제외" % (
                 _wf.get("reason") or "", _fmt(_wf_at) if _wf_at else "")
@@ -1275,7 +1340,9 @@ def judge(worker: str, ref: datetime | None = None) -> dict:
                       "activity_basis": act_basis, "ticket": ticket,
                       "human_directive": is_human, "directive_at": d.get("at") or "",
                       "charge_at": _fmt(chg) if chg else "",
-                      "charge_last": _fmt(_last) if _last else "", "charge_passed": chg_passed},
+                      "charge_last": _fmt(_last) if _last else "", "charge_passed": chg_passed,
+                      "status_raw": _norm["raw"], "status_enum": _norm["enum"],
+                      "status_expired": _norm["expired"], "status_age_min": _norm["age_min"]},
             "measured_at": iso(ref)}
 
 
@@ -1518,6 +1585,26 @@ def _selftest() -> int:
             os.environ.pop("WAKE_IDLE_ALL_V1", None)
         else:
             os.environ["WAKE_IDLE_ALL_V1"] = _wake_all_keep0
+        # 261230-153 B·C 합성 시험: enum 정규화·TTL 유령 소멸·단일 API
+        _n = normalize_worker_status("active", "2026-12-17T11:50:00+09:00", ref=ref)
+        check("153 enum active→working", _n["enum"] == "working" and not _n["expired"])
+        _n = normalize_worker_status("quiet", "2026-12-17T11:50:00+09:00", ref=ref)
+        check("153 enum quiet→waiting", _n["enum"] == "waiting")
+        _n = normalize_worker_status("resting", "2026-12-15T11:50:00+09:00", ref=ref)
+        check("153 TTL 만료 resting→dead 유령 소멸", _n["enum"] == "dead" and _n["expired"])
+        _n = normalize_worker_status("working", "2026-12-15T11:50:00+09:00", ref=ref, held=True)
+        check("153 티켓 보유 working 은 TTL 로 안 지움", _n["enum"] == "working" and not _n["expired"])
+        _n = normalize_worker_status("limit", "2026-12-15T11:50:00+09:00", ref=ref)
+        check("153 limit 은 TTL 로 안 지움", _n["enum"] == "limit" and not _n["expired"])
+        _n = normalize_worker_status("모르는어휘", "2026-12-17T11:50:00+09:00", ref=ref)
+        check("153 모르는 어휘→dead", _n["enum"] == "dead")
+        put("ghost153", "resting", "2026-12-15T11:50:00+09:00")
+        v = judge("ghost153", ref)
+        check("153 judge TTL 유령→idle+basis enum",
+              v["state"] == "idle" and v["basis"]["status_enum"] == "dead"
+              and v["basis"]["status_expired"])
+        _se = status_enum("ghost153", ref)
+        check("153 status_enum 단일 API", _se["enum"] == "dead" and _se["verdict_state"] == "idle")
     STATUS_DIR, STATE_DIR, DIRECTIVES, QUEUE_ROOT, EVENTS_PATH = keep
     print("SELF-TEST " + ("OK" if ok else "FAILED"))
     return 0 if ok else 1

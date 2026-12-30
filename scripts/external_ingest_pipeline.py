@@ -1476,10 +1476,11 @@ def _local_triage(text: str) -> dict:
     return {"summary_3": top, "ticket_drafts": drafts}
 
 
-def triage_text(text: str, physical: "_CyclePhysicalBudget | None" = None) -> dict:
+def triage_text(text: str, physical: "_CyclePhysicalBudget | None" = None, ticket_id=None) -> dict:
     """문서 앞부분 → {summary_3, ticket_drafts, llm_source}.
     261228 INGEST_PHYSICAL_CAP_V1: 회차 물리 LLM 총호출 예산을 여기서도 소비한다(상한이면 로컬 폴백).
-    261228 INGEST_TRIAGE_GUARD_V1: excerpt 3,500→2,000자(롤백 =0)."""
+    261228 INGEST_TRIAGE_GUARD_V1: excerpt 3,500→2,000자(롤백 =0).
+    261231 L6-SET2: ticket_id 를 받아 role-2 호출에 실는다(기본 OFF — INGEST_TRIAGE_TICKET_ATTRIB_V1=1)."""
     if os.getenv("REPLY_TRIAGE_LLM_V1", "0").strip().lower() in ("0", "false", "off", "no"):  # 261228 PROJ1: role-2 LLM 대신 0원 _local_triage 우선 · 롤백: REPLY_TRIAGE_LLM_V1=1
         out = _local_triage(text)
         out["llm_source"] = "local_0token"
@@ -1496,7 +1497,10 @@ def triage_text(text: str, physical: "_CyclePhysicalBudget | None" = None) -> di
         import free_llm_helper
 
         _z26_prompt_bloat_warn(_TRIAGE_PROMPT + excerpt, "role-2:triage")  # 261229 COMBO-B: Z26 프롬프트 비대 경고 (Z26_BLOAT_WARN_V1=0 롤백)
-        res = free_llm_helper.call_role_detail("role-2", _TRIAGE_PROMPT + excerpt, max_tokens=900)
+        _l6_tid = None
+        if ticket_id and os.getenv("INGEST_TRIAGE_TICKET_ATTRIB_V1", "0").strip().lower() in ("1", "true", "on", "yes"):
+            _l6_tid = str(ticket_id)
+        res = free_llm_helper.call_role_detail("role-2", _TRIAGE_PROMPT + excerpt, max_tokens=900, ticket_id=_l6_tid)
         try:
             _tried = res.get("tried") or []
             if physical is not None and isinstance(_tried, list) and len(_tried) > 1:
@@ -1747,7 +1751,7 @@ def run_gemini(args, triage: dict, physical: "_CyclePhysicalBudget | None" = Non
         else:
             # 261228 INGEST_TRIAGE_GUARD_V1(=0 롤백): 짧은 회신 0토큰 로컬 분류 + role-2 시간당 상한(기본 3콜)
             if not _ingest_triage_guard_on():
-                res = triage_text(text, physical=physical)
+                res = triage_text(text, physical=physical, ticket_id=((ident or {}).get("task_id") or None))
             else:
                 _tg_text = (text or "").strip()
                 _tg_lines = len([ln for ln in _tg_text.splitlines() if ln.strip()])
@@ -1765,7 +1769,7 @@ def run_gemini(args, triage: dict, physical: "_CyclePhysicalBudget | None" = Non
                     else:
                         if _tg_cap > 0:
                             _tg_hist.append(round(_tg_now, 3))
-                        res = triage_text(text, physical=physical)
+                        res = triage_text(text, physical=physical, ticket_id=((ident or {}).get("task_id") or None))
         rec = {
             "sha256": sha,
             "size": len(raw),

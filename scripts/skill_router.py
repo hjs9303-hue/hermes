@@ -16,11 +16,13 @@
   skill_router.py --json "..."             기계용 {"count":N,"capped":true,"skills":[...]}
   skill_router.py --match "..."            skill_map.json 키워드로 최대 2개(0원 매칭)
   skill_router.py --list                   검색용 13기둥 목록(통독 금지)
+  skill_router.py --scan-stats             활성 후보 스캔 수(껍데기 제외 · SKILL_ROUTER_SKIP_STUBS_V1=0 롤백)
   skill_router.py --stats                  티켓당 읽은 스킬 수 집계(원장 skill_routing_ledger.jsonl)
   skill_router.py --selftest               상한 3 강제·JSON·경로·보관제외 자체 시험(rc 1 = 실패)
   skill_router.py --dedup-gate <파일|글> [--json]   입구 중복 제목·빈 depends_on 게이트
   skill_router.py --mcp [--load1 N] [--d N] [--lock]  필요한 MCP 한 종 선택 로드 힌트
   skill_router.py --expand "/회고 ..."     8대 단축 명령 확장
+  skill_router.py --plan "<text>"          다중 조합 계획 JSON(레시피 우선·next 연쇄·의도 가드)
 
 규칙: 어떤 입력이든 1~3개. 스킬 목록·SKILL.md 전체를 통째로 읽지 않고, 라우터가 고른
 것만 읽는다. 이 밖의 스킬은 필요할 때만 다시 묻는다.
@@ -48,7 +50,16 @@ SKILL_ROUTER_N100 = os.environ.get('SKILL_ROUTER_N100', '1') != '0'
 LEGACY_ROUTER = os.environ.get('SKILL_ROUTER_LEGACY') or '/mnt/nas_10tb/hermes/04_에이전트_협업/공유/스킬/skill_router_nas_legacy.py'
 LOCK_PATH = os.path.expanduser('~/.hermes/state/mcp_one.lock')
 
+# 261230 다중 조합 실배선(3단계) — 1초 롤백 ENV 스위치(기본 ON · =0 이면 종전 동작 완전 복귀)
+RECIPE_FIRST_V1 = os.environ.get('SKILL_ROUTER_RECIPE_FIRST_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+COMBO_CHAIN_V1 = os.environ.get('SKILL_ROUTER_COMBO_CHAIN_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+INTENT_GUARD_V1 = os.environ.get('SKILL_ROUTER_INTENT_GUARD_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+MAX_PLAN_STEPS = 6
+RECIPES_DIR = os.environ.get('SKILL_ROUTER_RECIPES_DIR') or os.path.join(HERE, 'support_recipes')
+
 # 옛 WIRE4 확장 키워드(이제 13기둥 중 알맞은 기둥으로 보낸다). SKILL_WIRE4_V1=0 이면 OFF.
+# 261231 BLIND50-FIX P1-2: 큐 신호(대기열·큐·티켓)와 드라이브가 같이 나올 때 큐 기둥 우선 판정용.
+_QUEUE_PRIORITY_RE = re.compile(r'대기열|큐|티켓')
 WIRE4_EXTRA = [
     (('secret', 'env', 'session', '급여', '명세', '주민', '계좌', '개인_격리'), 'core-safety-backup-auth'),
     (('중복', '해시', '백필', '드라이브', '수거', '자료올림', 'zip', 'pdf'), 'core-zero-token'),
@@ -210,6 +221,19 @@ def _exclude_set(d=None):
     return ex
 
 
+# 261230 SKILL_ROUTER_ALLOW_SATELLITES_V1(=0 1초 롤백): 공유 위성 5종(ELITE-14~18)을 라우팅 후보로 허용.
+# 켜져 있어도 elite_skills 에 명시된 경로 또는 루트 바로 아래 <name>/SKILL.md(점·밑줄 시작 제외)만 통과.
+# 절대경로·'..'·not_skill_md·exclude_dirs·EXCLUDE_PREFIX 검사는 100% 그대로 유지한다. 본문은 읽지 않는다.
+ALLOW_SATELLITES_V1 = os.environ.get('SKILL_ROUTER_ALLOW_SATELLITES_V1', '1') != '0'
+
+
+def _elite_path_set(d=None):
+    """elite_skills 에 명시된 상대 경로 집합(공유 위성 허용 판정 전용 · SKILL.md 본문 로딩 없음)."""
+    d = d or _load_map() or {}
+    return {str(p.get('path') or '').replace('\\', '/')
+            for p in (d.get('elite_skills') or []) if p.get('path')}
+
+
 def _excluded_reason(rel, d=None):
     """보관·구버전 폴더면 이유를, 후보로 쓸 수 있으면 ''를 돌려준다."""
     if not rel:
@@ -222,8 +246,6 @@ def _excluded_reason(rel, d=None):
         return 'unsafe_segment'
     if len(parts) < 2 or parts[-1] != 'SKILL.md':
         return 'not_skill_md'
-    if not parts[0].startswith('core-'):
-        return 'not_core_pillar'
     ex = _exclude_set(d)
     for p in parts[:-1]:
         if p in ex:
@@ -231,7 +253,15 @@ def _excluded_reason(rel, d=None):
         for pref in EXCLUDE_PREFIX:
             if p.startswith(pref):
                 return 'excluded_prefix:' + p
-    return ''
+    if parts[0].startswith('core-') or (len(parts) == 2 and parts[0].endswith('-core')):
+        return ''
+    # 261230 SKILL_ROUTER_ALLOW_SATELLITES_V1: 안전 검사 뒤에서만 공유 위성을 통과시킨다(=0 이면 종전 not_core_pillar).
+    if ALLOW_SATELLITES_V1 and (
+            rel in _elite_path_set(d)
+            or (len(parts) == 2 and parts[1] == 'SKILL.md'
+                and not parts[0].startswith('.') and not parts[0].startswith('_'))):
+        return ''
+    return 'not_core_pillar'
 
 
 def _allowed_rel(rel, d=None):
@@ -252,6 +282,40 @@ def _allowed_rel(rel, d=None):
     return full
 
 
+# ---------- 261230 SKILL_ROUTER_SKIP_STUBS_V1: 포인터 껍데기 스킬 28개 활성 후보 스캔 제외 (delete=0) ----------
+# 문제: ~/.hermes/skills/*/SKILL.md 49개 중 '(통합됨)' 스텁 27개 + '별칭 ->' 스텁 1개(design-core)가
+#       후보로 잡히면 라우터가 정본이 아닌 껍데기 경로를 돌려준다(실측: '5why 원인분석'->5why-root-cause 스텁,
+#       '투자 차트 분석'->chabun-trading-method 스텁).
+# 해법: 껍데기면 후보에서 빼고, 껍데기가 가리키는 '정본 입구'(<hub>/SKILL.md)로 넘긴다(name=허브, 키워드는 합침).
+#       파일은 절대 지우지 않는다(delete=0) · 스캔 수 49 -> 21.
+# 롤백(1초): SKILL_ROUTER_SKIP_STUBS_V1=0 -> 종전처럼 껍데기 경로 그대로.
+_SKIP_STUBS_ENV = 'SKILL_ROUTER_SKIP_STUBS_V1'
+_STUB_MARKERS = ('(통합됨)', '별칭 ->', '별칭->')
+_STUB_CANON_RE = re.compile(r'(?:skills/)?([A-Za-z0-9_.-]+)/SKILL\.md')
+
+
+def _skip_stubs_on():
+    return os.environ.get(_SKIP_STUBS_ENV, '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+
+
+def _stub_info(path):
+    """SKILL.md 이 포인터 껍데기면 (True, 정본 절대경로 또는 ''), 아니면 (False, '')."""
+    try:
+        with open(path, encoding='utf-8', errors='ignore') as fh:
+            head = fh.read(1200)
+    except OSError:
+        return False, ''
+    if not any(m in head for m in _STUB_MARKERS):
+        return False, ''
+    canon = ''
+    for m in _STUB_CANON_RE.finditer(head):
+        cand = os.path.join(SKILLS_ROOT, m.group(1), 'SKILL.md')
+        if os.path.isfile(cand):
+            canon = cand
+            break
+    return True, canon
+
+
 def _entry_from_rel(rel, d=None, base=None):
     full = _allowed_rel(rel, d)
     if not full:
@@ -260,6 +324,15 @@ def _entry_from_rel(rel, d=None, base=None):
     e['path'] = str(rel).replace('\\', '/')
     e['abs'] = full
     e.setdefault('name', os.path.basename(os.path.dirname(e['path'])))
+    if _skip_stubs_on():
+        stub, canon = _stub_info(full)
+        if stub:
+            if not canon:
+                return None
+            e['stub_redirect'] = e['path']
+            e['abs'] = canon
+            e['path'] = os.path.relpath(canon, SKILLS_ROOT).replace('\\', '/')
+            e['name'] = os.path.basename(os.path.dirname(canon))
     return e
 
 
@@ -299,6 +372,52 @@ def _elite_entries(d=None):
             out.append(e)
     return out
 
+def _candidate_entries(d=None):
+    """route()/match() 후보 = 기둥 + 정예. SKILL_ROUTER_SKIP_STUBS_V1=1 이면 껍데기는 정본 허브로 넘기고
+    같은 정본(realpath)으로 모인 항목은 키워드를 합쳐 1개로 센다(껍데기 반환 0 · delete=0)."""
+    raw = _pillar_entries(d) + _elite_entries(d)
+    if not _skip_stubs_on():
+        return raw
+    out, by_real = [], {}
+    for e in raw:
+        key = os.path.realpath(e.get('abs') or '')
+        tgt = by_real.get(key)
+        if tgt is None:
+            by_real[key] = e
+            out.append(e)
+            continue
+        kws = list(tgt.get('keywords') or [])
+        for k in (e.get('keywords') or []):
+            if k not in kws:
+                kws.append(k)
+        tgt['keywords'] = kws
+        merged = list(tgt.get('merged_from') or [])
+        merged.append(e.get('name') or '')
+        tgt['merged_from'] = merged
+    return out
+
+
+def scan_active_skills():
+    """스킬 루트 바로 아래 SKILL.md 후보 스캔. SKILL_ROUTER_SKIP_STUBS_V1=1 이면 포인터 껍데기 제외(49 -> 21)."""
+    rows = []
+    try:
+        for name in sorted(os.listdir(SKILLS_ROOT)):
+            p = os.path.join(SKILLS_ROOT, name, 'SKILL.md')
+            if os.path.isfile(p):
+                rows.append((name, p))
+    except OSError:
+        return {'total': 0, 'active': 0, 'skipped_stubs': 0, 'active_names': [], 'skipped': []}
+    if not _skip_stubs_on():
+        return {'total': len(rows), 'active': len(rows), 'skipped_stubs': 0,
+                'active_names': [n for n, _ in rows], 'skipped': []}
+    active, skipped = [], []
+    for name, p in rows:
+        stub, _canon = _stub_info(p)
+        (skipped if stub else active).append(name)
+    return {'total': len(rows), 'active': len(active), 'skipped_stubs': len(skipped),
+            'active_names': active, 'skipped': skipped}
+
+
 def _fallback_entries(d=None):
     d = d or _load_map() or {}
     out = []
@@ -318,6 +437,9 @@ def _wire4_boost(text, entries):
     for keys, pillar in WIRE4_EXTRA:
         for k in keys:
             if k in text or (k.isascii() and k.lower() in low):
+                # 261231 BLIND50-FIX P1-2 (근거: G44): '드라이브' 부스트가 있어도 대기열/큐/티켓 신호가 있으면 큐 기둥을 우선한다.
+                if pillar == 'core-zero-token' and k == '드라이브' and _QUEUE_PRIORITY_RE.search(text or ''):
+                    continue
                 boost[pillar] = boost.get(pillar, 0) + max(1, len(k))
     return boost
 
@@ -347,7 +469,7 @@ def _skill_dict(e, score):
 def route(text):
     """기본 라우팅: 기둥(+정예 보강) 키워드 점수순 상위 3개(1~3개). ON 이면 상한=max_match."""
     d = _load_map()
-    entries = _pillar_entries(d) + _elite_entries(d)
+    entries = _candidate_entries(d)
     if not entries:
         return {'query': (text or '')[:200], 'count': 0, 'limit': MAX_SKILLS, 'capped': False,
                 'matched': 0, 'skills': [], 'note': NOTE, 'error': 'skill_map_missing_or_empty'}
@@ -407,7 +529,7 @@ def match(text):
     if reason:
         return {'query': (text or '')[:200], 'blocked': True, 'blocked_reason': reason,
                 'count': 0, 'limit': MAX_MATCH, 'skills': [], 'fallback': False}
-    entries = _pillar_entries(d) + _elite_entries(d)
+    entries = _candidate_entries(d)
     text = text or ''
     low = text.lower()
     boost = _wire4_boost(text, entries)
@@ -441,6 +563,515 @@ def match(text):
     return {'query': text[:200], 'blocked': False, 'blocked_reason': '',
             'count': len(skills), 'limit': cap, 'skills': skills,
             'fallback': fb, 'map': os.path.basename(SKILL_MAP)}
+
+
+# ══════════════════ 261230 3단계 다중 조합: 레시피 우선 · next 연쇄 · 의도 가드 ══════════════════
+#  1차 레시피 우선 검색(RECIPE_FIRST_V1) → 2차 다중 스킬 선택 + next 연쇄(COMBO_CHAIN_V1)
+#  → 3차 읽기 전용/모호 의도 가드(INTENT_GUARD_V1). 새 DB·데몬·코어 0개, 레시피는 제목/요약만 메모리 캐싱.
+#  기존 route()/match()/--json/--selftest 반환은 그대로 두고 --plan 이 이 계획을 돌려준다.
+_RECIPE_CACHE = {}
+_TOKEN_RE = re.compile(r'[0-9A-Za-z가-힣]+')
+_KO_SUFFIXES = ('에서는', '에서도', '으로는', '에게는', '까지는', '에서', '에게', '으로', '까지', '부터',
+                '처럼', '보다', '하고', '하며', '하여', '해서', '하면', '되는', '하는', '이랑',
+                '은', '는', '이', '가', '을', '를', '의', '에', '로', '도', '만', '과', '와', '랑',
+                '된', '할', '해', '요', '다', '면', '서')
+_READ_ONLY_PATTERNS = (
+    r'고치지는\s*말', r'고치지\s*말', r'고치면\s*안',
+    r'수정하지\s*마', r'수정하지\s*말', r'수정\s*말고', r'수정\s*금지',
+    r'변경하지\s*마', r'변경하지\s*말', r'변경\s*말고', r'바꾸지\s*마', r'바꾸지\s*말',
+    r'건드리지\s*마', r'건드리지\s*말', r'손대지\s*말', r'손대지\s*마',
+    r'실행하지\s*마', r'실행하지\s*말', r'실행\s*금지', r'배포하지\s*말',
+    r'문제만\s*찾', r'문제점만', r'문제만\s*봐', r'문제만\s*확인',
+    r'조회만', r'읽기\s*전용', r'읽기전용', r'read[\s\-_]*only',
+    r'분석만', r'검토만', r'조사만', r'진단만',
+    r'확인만\s*(?:해|하|하고|해서|원해|부탁)', r'보고만', r'올리지\s*말', r'알리지\s*말',
+    # 261231 BLIND50-FIX P0-1 (근거: 독립 50문항 G37·G40): 어미 '마'·'원인만 분석'·'시뮬레이션만' 누락 보강.
+    r'고치지는\s*마', r'고치지\s*마라', r'바꾸지\s*마라',
+    r'(?:하지|쓰지|찍지|건드리지|손대지)\s*마(?!\s*[가-힣])',  # '하지 마.' '쓰지 마'
+    r'원인만\s*(?:분석|찾|알려)', r'분석만\s*(?:해|하)',
+    r'시뮬레이션\s*만', r'모의\s*(?:만|로)', r'리허설\s*만',
+    r'보기만\s*(?:해|하)',
+)
+# 261231 BLIND50-FIX P1-3 (근거: G07·G17): 시뮬레이션/가상 검증 요청 — 운영 반영 없이 virtual-lab 후보만 제안.
+_SIMULATE_PATTERNS = (
+    r'샌드박스', r'시뮬레이션', r'리허설', r'연습실', r'모의\s*(?:실행|시험|만|로)',
+)
+_AMBIGUOUS_PATTERNS = (
+    r'답답', r'잘\s*됐던', r'잘됐던', r'예전처럼', r'전에\s*하던', r'전에\s*잘',
+    r'없는\s*게\s*낫', r'없는게\s*낫', r'없어도\s*되지', r'그냥\s*없',
+    r'또\s*처음부터', r'처음부터\s*(?:조사|시작|다시)', r'알아서\s*(?:잘\s*)?(?:해|좀|처리)',
+    r'아무거나', r'대충', r'적당히', r'왜\s*이러는지\s*모르', r'뭐가\s*문제인지\s*모르',
+    r'좀\s*이상한데', r'그거\s*그냥\s*해', r'어떻게\s*좀', r'잘\s*모르겠',
+)
+# 261231 BLIND50-FIX P1-4 (근거: G01): 쉼표(,) 단독은 접속사가 아니므로 complex 승격에서 제외한다.
+_CONNECTOR_RE = re.compile(r'[;·+]|(?:그리고|그\s*다음|한\s*다음|한다음|한\s*뒤|또는|(?:^|\s)및\s|(?:^|\s)이랑\s|하면서|다음으로|후에\s|뒤에\s)')
+# next 연결선은 무조건 자동 실행이 아니라 조건부 후속 후보(conditional_next) — 조건 충족 때만 진행
+_CONDITION_BY_SKILL = {
+    'verify-before-done': 'on_pass', 'verify-core': 'on_fail', 'root-cause-core': 'on_fail',
+    'backup-restore-drill': 'on_fail', 'archive-with-refcheck': 'on_pass', 'virtual-lab': 'on_pass',
+    'devils-advocate': 'on_unclear', 'zero-token-core': 'on_fail', 'improve-loop-core': 'on_pass',
+    'model-proxy-core': 'on_fail', 'systemd-operational-verification': 'on_pass',
+    'systemd-service-recovery': 'on_fail', 'pickle-keyring-collab': 'on_unclear',
+}
+_WRITE_PILLARS = {'core-queue-ops', 'core-app-ui-design'}
+_WRITE_SKILL_NAMES = {
+    'queue-ticket-ops', 'improve-loop-core', 'continuous_3pack_loop', 'ticket-file-lock-modular',
+    'human-ui-design', 'shared_ui_recipes', 'backup-restore-drill', 'archive-with-refcheck',
+    'systemd-service-recovery', 'runtime-ssot-governance', 'youtube-textbook-delivery',
+    'compound-cleanup-loop', 'core-relay-dod',
+}
+_FALLBACK_RULES = (
+    (r'프록시|503|타임아웃|타임\s*아웃|모델\s*라우팅|failover|폴백|fallback',
+     '모델/프록시 실패 → llm_proxy 다음 우선순위 프로바이더로 failover, 전부 실패하면 0토큰 로컬(zero-token-core) 대체'),
+    (r'NAS|나스|마운트|CIFS',
+     'NAS/마운트 실패 → 로컬 캐시·스냅샷 경로로 대체하고 NAS는 재시도 1회 후 보류 기록'),
+    (r'백업|복구|복원|재해|DR',
+     '백업/복구 실패 → 같은 백업 1회 재시도 후 백업 영수증 확인, 복원은 격리 경로에서 먼저 시험(virtual-lab)'),
+    (r'라우터|스킬|매칭|추천|router',
+     '스킬 매칭 실패 → `skill_router.py --match "<낱말>"` 재질의, 그래도 0건이면 zero-token-core fallback'),
+    (r'제미나이|코덱스|gemini|codex|LLM|AI\b',
+     'AI 호출 실패 → 무료 LLM 라운드로빈·제미나이_함/코덱스_함 대체 경로 또는 0토큰 로컬 처리로 전환'),
+    (r'유튜브|텔레그램|수집|크롤링|크롤',
+     '수집 실패 → 0토큰 캐시로 1회 재시도, 쿠키 만료·레이트리밋이면 보류 기록 후 다음 주기 백필'),
+    (r'검증|검수|테스트|시험',
+     '검증 실패 → ENV=0 으로 즉시 롤백하고 실패 로그를 root-cause-core(근본원인)로 넘김'),
+    (r'티켓|큐|대기열|위임',
+     '큐/티켓 실패 → 보드 잠금 충돌이면 30초 후 1회 재시도, 실패하면 보류 사유 기록 후 다음 주기 위임'),
+)
+
+
+def _recipe_from_row(r, source):
+    """레시피 1건 → 경량 캐시 레코드(제목/요약만 · 본문·스크립트 로딩 없음)."""
+    rid = str(r.get('recipe_id') or '').strip()
+    if not rid:
+        return None
+    return {'recipe_id': rid, 'title': str(r.get('title_ko') or ''),
+            'pillar': str(r.get('skill_domain') or r.get('core_pillar') or ''),
+            'status': str(r.get('status') or ''), 'promotion': str(r.get('promotion') or ''),
+            'summary': str(r.get('zero_token_prestep') or '')[:160],
+            'ref': str(r.get('golden_example_ref') or ''), 'source': source}
+
+
+def _load_verified_recipes():
+    """검증(active·golden_top6) 레시피만 메모리 내 경량 캐싱한다(새 DB 0 · SKILL.md 본문 0)."""
+    if 'rows' in _RECIPE_CACHE:
+        return _RECIPE_CACHE['rows']
+    rows, seen = [], set()
+    pats = (os.path.join(RECIPES_DIR, 'SUPPORT_RECIPES_100_B*.json'),
+            os.path.join(RECIPES_DIR, 'hq_exec', 'EXEC_RECIPES_50_*.json'),
+            os.path.join(RECIPES_DIR, 'hq_exec', 'HQ_RECIPES_50_*.json'))
+    for pat in pats:
+        for fp in sorted(glob.glob(pat)):
+            try:
+                with open(fp, encoding='utf-8') as fh:
+                    arr = json.load(fh)
+            except Exception:
+                continue
+            if not isinstance(arr, list):
+                continue
+            for r in arr:
+                if not isinstance(r, dict):
+                    continue
+                if str(r.get('status') or '').lower() != 'active' and not r.get('promotion'):
+                    continue
+                rec = _recipe_from_row(r, os.path.basename(fp))
+                if rec and rec['recipe_id'] not in seen:
+                    seen.add(rec['recipe_id'])
+                    rows.append(rec)
+    _RECIPE_CACHE['rows'] = rows
+    return rows
+
+
+def _plan_token_variants(tok):
+    out = {tok}
+    for suf in _KO_SUFFIXES:
+        if tok.endswith(suf) and len(tok) - len(suf) >= 2:
+            out.add(tok[:-len(suf)])
+    return out
+
+
+# 261231 BLIND50-FIX P1-1 (근거: 독립 50문항 레시피 오탐 14문항/21건, 적합 0건):
+# 제목·요약의 흔한 일반명사 하나만 겹쳐도 후보가 되던 단순 토큰 겹침을 차단한다.
+# 불용어는 토큰 매칭에서 빼고, '서로 다른 매칭 토큰 ≥2' 이고 'score ≥6' 인 레시피만 후보로 남긴다.
+_RECIPE_STOPWORDS = frozenset((
+    '파일', '정리', '대기열', '원인', '확인', '상태', '점검', '작업', '문제', '비교', '처리', '자동',
+    '실행', '검증', '기록', '관리', '조회', '보고', '결과', '변경', '목록', '추출', '전달', '위치', '기준',
+    '차이', '경우', '기능', '기반', '최근', '사용', '포함', '다음', '화면', '표시', '데이터', '항목',
+))
+_RECIPE_MIN_DISTINCT = 2
+_RECIPE_MIN_SCORE = 6
+
+
+def _match_recipes(text, limit=2):
+    """1차 레시피 우선 검색 — 검증된 레시피 제목/요약과 겹치는 후보 Top 2(RECIPE_FIRST_V1=0 이면 []).
+    P1-1: 불용어 제외 + 서로 다른 매칭 토큰 ≥2 + score ≥6 (요약 가산은 제목의 절반 이하)."""
+    if not RECIPE_FIRST_V1:
+        return []
+    rows = _load_verified_recipes()
+    if not rows:
+        return []
+    t = str(text or '')
+    toks = [x for x in dict.fromkeys(_TOKEN_RE.findall(t.lower())) if len(x) >= 2][:60]
+    if not toks:
+        return []
+    hits = []
+    for r in rows:
+        title = (r.get('title') or '').lower()
+        summary = (r.get('summary') or '').lower()
+        score = 0
+        matched = set()
+        for tk in toks:
+            for v in sorted(_plan_token_variants(tk), key=len, reverse=True):
+                if len(v) >= 2 and v in _RECIPE_STOPWORDS:
+                    continue
+                if v in title:
+                    score += max(2, len(v)) * 2
+                    matched.add(v)
+                    break
+                if v in summary:
+                    score += max(1, (len(v) - 1) // 2)
+                    matched.add(v)
+                    break
+        if score >= _RECIPE_MIN_SCORE and len(matched) >= _RECIPE_MIN_DISTINCT:
+            hits.append((score, r))
+    hits.sort(key=lambda x: (-x[0], x[1]['recipe_id']))
+    return [{'recipe_id': r['recipe_id'], 'title': r['title'], 'pillar': r['pillar'],
+             'score': int(s), 'status': r['status'] or 'active', 'ref': r['ref']} for s, r in hits[:limit]]
+
+
+def _detect_intent(text):
+    """3차 의도 가드 — 읽기 전용/실행 금지(read_only) · 모호한 요청(ambiguous)을 판별한다."""
+    t = str(text or '')
+    res = {'mode': 'normal', 'write_allowed': True, 'needs_llm_or_clarify': False,
+           'guard': 'off', 'warnings': []}
+    if not INTENT_GUARD_V1:
+        return res
+    res['guard'] = 'on'
+    ro = [p for p in _READ_ONLY_PATTERNS if re.search(p, t, re.I)]
+    if ro:
+        res['mode'] = 'read_only'
+        res['write_allowed'] = False
+        res['warnings'].append('읽기 전용 모드: 수정·실행계 스킬 자동 차단(write_allowed=False)')
+        return res
+    sim = [p for p in _SIMULATE_PATTERNS if re.search(p, t, re.I)]
+    if sim:
+        res['mode'] = 'simulate'
+        res['write_allowed'] = False
+        res['warnings'].append('시뮬레이션 모드: 운영 반영 없이 가상 검증(virtual-lab) 후보만 제안(write_allowed=False)')
+        return res
+    am = [p for p in _AMBIGUOUS_PATTERNS if re.search(p, t, re.I)]
+    if am:
+        res['mode'] = 'ambiguous'
+        res['needs_llm_or_clarify'] = True
+        res['warnings'].append('모호한 요청: 과잉 스킬 호출 금지 — LLM 판단 또는 사용자 확인 1회 필요')
+    return res
+
+
+def _is_write_skill(e):
+    name = str(e.get('name') or '')
+    pillar = str(e.get('pillar') or '')
+    return name in _WRITE_SKILL_NAMES or pillar in _WRITE_PILLARS
+
+
+def _resolve_skill_ref(ref, entries):
+    """next 참조(core-.../name 또는 위성 이름)를 후보 항목으로 해석한다(스텁 리다이렉트·merged_from 포함)."""
+    r = str(ref or '').strip().strip('/')
+    if not r:
+        return None
+    cand = r + '/SKILL.md'
+    tail = r.split('/')[-1]
+    for e in entries:
+        if str(e.get('path') or '') in (cand, r) or str(e.get('stub_redirect') or '') == cand:
+            return e
+    for e in entries:
+        if e.get('name') == tail or tail in (e.get('merged_from') or []):
+            return e
+    return None
+
+
+def _step_from_entry(e, score, reason, group):
+    return {'skill': e.get('name') or os.path.basename(os.path.dirname(str(e.get('path') or ''))),
+            'path': e.get('abs') or '', 'pillar': e.get('pillar') or '',
+            'score': int(score or 0), 'reason': reason,
+            'read_only_ok': not _is_write_skill(e), 'parallel_group': int(group),
+            'conditional': False, 'condition': None, 'from_skill': None}
+
+
+def _condition_for(skill):
+    return _CONDITION_BY_SKILL.get(str(skill or ''), 'on_unclear')
+
+
+def _plan_scored(text, entries):
+    """match() 와 같은 키워드·해시태그·WIRE4 점수(기존 match() 반환은 건드리지 않는다)."""
+    low = (text or '').lower()
+    boost = _wire4_boost(text, entries)
+    scored = []
+    for i, e in enumerate(entries):
+        score = 0
+        for k in (e.get('keywords') or []):
+            if k in text or (k.isascii() and k.lower() in low):
+                score += max(1, len(k))
+        score += boost.get(e.get('pillar'), 0)
+        labels = (e.get('tag'), e.get('id'))
+        if SKILL_ROUTER_HASH_FIX_V1:
+            _hash_hit = any(isinstance(label, str) and label.strip() and
+                            re.search(r'(?<![\w#])#' + re.escape(label.strip()) + r'(?![\w.-])', text)
+                            for label in labels)
+        else:
+            _hash_hit = ('#' + str(e.get('tag') or '')) in text or ('#' + str(e.get('id') or '')) in text
+        if _hash_hit:
+            score += 50
+        if score:
+            scored.append((score, i, e))
+    scored.sort(key=lambda s: (-s[0], s[1]))
+    return scored
+
+
+def _classify_complexity(text, scored):
+    """고정 상한 확대 대신 복잡도별 동적 상한: 단순 0~1 · 일반 1~3 · 복합 3~6 · 대규모 확장(최대 12)."""
+    t = str(text or '')
+    high = [s for s in scored if s[0] >= 4]
+    large_sig = bool(re.search(r'전수|전체\s*스캔|대규모|일괄|전부|모두|릴레이|총동원|전체적으로', t))
+    if len(high) >= 5 or (large_sig and len(high) >= 3):
+        return 'large', min(12, max(6, len(high) + 4))
+    if _CONNECTOR_RE.search(t) or (len(high) >= 2 and high[1][0] >= high[0][0] * 0.4):
+        return 'complex', 6
+    if len(scored) >= 2:
+        return 'normal', 3
+    return 'simple', 1
+
+
+def _build_plan_steps(text, d, intent):
+    """(steps, complexity, step_budget, stop_condition) — 복잡도별 동적 상한 + 조건부 후속 후보."""
+    entries = _candidate_entries(d)
+    scored = _plan_scored(text, entries)
+    if not COMBO_CHAIN_V1:
+        cap = int(d.get('max_match') or MAX_MATCH)
+        steps = [_step_from_entry(e, s, '직접 매칭(점수 %d)' % s, 1) for s, i, e in scored[:cap]]
+        stop = ('combo_chain_off — 기존 --match 상한 %d 동작' % cap) if steps else '키워드 매칭 0건 — 추가 호출 생략'
+        return steps, 'legacy', cap, stop
+    if intent.get('mode') == 'ambiguous':
+        steps = []
+        if scored and scored[0][0] >= 6:
+            s, i, e = scored[0]
+            steps.append(_step_from_entry(e, s, '부분 매칭(점수 %d) — 확인 후 진행' % s, 1))
+        return steps, 'ambiguous', 1, '모호 요청 — LLM 판단 또는 사용자 확인 1회 후 종료(과잉 호출 금지)'
+    if not scored:
+        return [], 'none', 0, '키워드 매칭 0건 — 추가 스킬 호출 생략(사용자 확인 필요)'
+    if intent.get('mode') == 'simulate':
+        # 261231 BLIND50-FIX P1-3: 시뮬레이션 요청은 운영 반영 없이 virtual-lab 후보 1건만 제안한다.
+        vl = _resolve_skill_ref('virtual-lab', entries)
+        if vl is not None:
+            hit = next((s for s, i, e in scored if (e.get('name') or '') == 'virtual-lab'), 0)
+            steps = [_step_from_entry(vl, hit, '시뮬레이션 후보 — 가상 검증(virtual-lab)만 확인', 1)]
+            return steps, 'simple', 1, '시뮬레이션 모드 — 운영 반영·쓰기 금지, 가상 검증 후보(virtual-lab)만 확인 후 종료'
+        return [], 'none', 0, '시뮬레이션 모드 — virtual-lab 후보 없음, 쓰기 호출 생략'
+    if intent.get('mode') == 'read_only':
+        # 읽기 전용: 상위 후보(최대 3)만 모으고 plan() 이 쓰기·실행계 스킬을 차단·기록한다(연쇄 확장 없음)
+        steps = [_step_from_entry(e, s, '직접 매칭(점수 %d)' % s, 1) for s, i, e in scored[:3]]
+        return steps, 'normal', 3, '읽기 전용 — 쓰기·실행계 스킬 차단 후 조회·분석 결과 보고로 종료'
+    level, budget = _classify_complexity(text, scored)
+    if level == 'simple':
+        s, i, e = scored[0]
+        return ([_step_from_entry(e, s, '직접 매칭(점수 %d)' % s, 1)], 'simple', budget,
+                '단순 의도 — top1 실행 후 검증 결과로 종료(추가 연쇄 생략)')
+    direct_cap = 1 if level == 'normal' else (5 if level == 'complex' else budget)
+    steps, visited, queue = [], set(), []
+    for s, i, e in scored[:direct_cap]:
+        key = e.get('path') or e.get('name')
+        if key in visited:
+            continue
+        visited.add(key)
+        steps.append(_step_from_entry(e, s, '직접 매칭(점수 %d)' % s, 1))
+        queue.append((e, 1))
+    qi = 0
+    while qi < len(queue) and len(steps) < budget:
+        cur, depth = queue[qi]
+        qi += 1
+        if depth >= 3:
+            continue
+        for nref in (cur.get('next') or []):
+            if len(steps) >= budget:
+                break
+            ne = _resolve_skill_ref(nref, entries)
+            if ne is None:
+                continue
+            nkey = ne.get('path') or ne.get('name')
+            if nkey in visited:
+                continue  # 순환 호출(A→B→A) 0건 강제
+            visited.add(nkey)
+            st = _step_from_entry(ne, 0, 'next:%s→%s' % (cur.get('name'), ne.get('name')), depth + 1)
+            st['conditional'] = True  # next 엣지는 무조건 자동 실행이 아닌 조건부 후속 후보
+            st['condition'] = _condition_for(st.get('skill'))
+            st['from_skill'] = cur.get('name')
+            steps.append(st)
+            queue.append((ne, depth + 1))
+    if level == 'normal':
+        stop = '일반 요청 — top1 실행 + 조건부 후속 후보(최대 %d단계)는 조건 충족 시에만 실행' % budget
+    elif level == 'complex':
+        stop = '복합 의도 — 최대 %d단계(직접 매칭 + 조건부 후속 후보), 조건 불충족·검증 통과·방문 스킬 재등장(순환 차단) 시 종료' % budget
+    else:
+        stop = '대규모 요청 — 동적 확장 최대 %d단계, 조건부 후속 후보는 조건 충족 시에만 실행, 순환 차단 시 종료' % budget
+    return steps, level, budget, stop
+
+
+def _fallback_hints(text, steps):
+    """실패/대체 경로 힌트 — 실패 신호별 대체 경로 + 기본 1줄(항상 1건 이상)."""
+    t = str(text or '')
+    out = []
+    for pat, hint in _FALLBACK_RULES:
+        if re.search(pat, t, re.I) and hint not in out:
+            out.append(hint)
+    if steps:
+        generic = '단계 실패 시 종료하지 말고 %s → 대체 경로 zero-token-core(0토큰) 또는 verify-before-done 재검증 1회' % (steps[0].get('skill') or '')
+    else:
+        generic = '매칭 실패 시 `skill_router.py --match` 재질의 → zero-token-core(0토큰) 대체 경로'
+    if generic not in out:
+        out.append(generic)
+    return out[:5]
+
+
+# 261231 BLIND50-FIX P1-3: 잡담(라우팅 대상 아님) 신호 — 0매칭 신뢰도에서 비잡담만 'none' 으로 표시한다.
+_CHAT_HINT_RE = re.compile(
+    r'(?:^|\s)(?:ㅋ{2,}|ㅎ{2,})(?:\s|$)|안녕|고마워|고맙|수고(?:했|했어)|고생(?:했|했어)|잠깐만|이따|부를게|굿[,\s]|왔냐')
+
+
+def _looks_like_chat(text):
+    t = str(text or '').strip()
+    return bool(t) and bool(_CHAT_HINT_RE.search(t))
+
+
+def _skill_router_l6_plan_guard_on():
+    """261231 L6-SET2 design 02: 계획 검증(next 대상 존재·조건 값·DAG 순환) 관측.
+    기본 OFF — SKILL_ROUTER_L6_PLAN_GUARD_V1=1 일 때만 켜진다(1초 롤백: =0)."""
+    return os.environ.get('SKILL_ROUTER_L6_PLAN_GUARD_V1', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+
+
+def _l6_plan_validate(d, steps):
+    """design 02 관측 검증: 미등록 next 참조·순환(A→B→A)·조건 값·단계 순서(부모가 앞) 검사.
+    반환 {'valid': bool, 'would_block': bool, 'reasons': [...]} — 관측 전용(계획 자체는 막지 않는다)."""
+    reasons = []
+    try:
+        entries = _candidate_entries(d)
+        by_name = {}
+        for e in entries:
+            nm = str(e.get('name') or '')
+            if nm:
+                by_name.setdefault(nm, e)
+        allowed = {'on_pass', 'on_fail', 'on_unclear'}
+        seen_order = set()
+        for st in steps or []:
+            nm = str(st.get('skill') or '')
+            if st.get('conditional'):
+                if str(st.get('condition') or '') not in allowed:
+                    reasons.append('bad_condition:%s=%s' % (nm, st.get('condition')))
+                if st.get('from_skill') and st.get('from_skill') not in seen_order:
+                    reasons.append('order:%s_before_%s' % (nm, st.get('from_skill')))
+            seen_order.add(nm)
+        # 미등록 next 참조 + 전체 next 그래프 순환 검사(단계에서 도달 가능한 것만)
+        roots = [str(st.get('skill') or '') for st in (steps or [])]
+        color = {}
+        stack = []
+
+        def _walk(nm):
+            color[nm] = 1
+            stack.append(nm)
+            for ref in (by_name.get(nm, {}).get('next') or []):
+                ne = _resolve_skill_ref(ref, entries)
+                if ne is None:
+                    reasons.append('unregistered_next:%s->%s' % (nm, ref))
+                    continue
+                nn = str(ne.get('name') or '')
+                if color.get(nn) == 1:
+                    reasons.append('cycle:%s' % '->'.join(stack[stack.index(nn):] + [nn]))
+                elif color.get(nn) is None:
+                    _walk(nn)
+            stack.pop()
+            color[nm] = 2
+
+        for r in roots:
+            if r and color.get(r) is None:
+                _walk(r)
+    except Exception as exc:  # noqa: BLE001 — 관측 실패는 계획을 막지 않는다
+        return {'valid': False, 'would_block': False, 'error': type(exc).__name__, 'reasons': ['validate_error']}
+    uniq = []
+    for x in reasons:
+        if x not in uniq:
+            uniq.append(x)
+    return {'valid': not uniq, 'would_block': bool(uniq), 'reasons': uniq[:10]}
+
+
+def plan(text):
+    """3단계 다중 조합 계획: 레시피 우선 → 다중 스킬 선택·next 연쇄 → 의도 가드."""
+    raw = str(text or '')
+    d = _load_map()
+    if d is None:
+        return {'query': raw[:200], 'mode': 'normal', 'write_allowed': True,
+                'needs_llm_or_clarify': False, 'match_confidence': 'none', 'recipes': [], 'steps': [], 'blocked_skills': [],
+                'warnings': [], 'fallback_hints': [], 'stop_condition': '스킬 맵 없음 — 라우팅 불가',
+                'complexity': 'none', 'step_budget': 0, 'conditional_next': [],
+                'enforce_at': 'executor', 'error': 'skill_map_missing'}
+    intent = _detect_intent(raw)
+    warnings = list(intent.get('warnings') or [])
+    mode = intent.get('mode') or 'normal'
+    recipes = _match_recipes(raw) if RECIPE_FIRST_V1 else []
+    # 261231 BLIND50-FIX P0-2 (근거: G36~G39): 읽기 전용이면 레시피 후보를 노출하지 않는다.
+    if mode == 'read_only':
+        recipes = []
+    steps, level, budget, stop = _build_plan_steps(raw, d, intent)
+    blocked = []
+    read_only = mode == 'read_only'
+    if read_only:
+        kept = []
+        for st in steps:
+            if st.get('read_only_ok'):
+                kept.append(st)
+            else:
+                blocked.append(st.get('skill'))
+        steps = kept
+        if blocked:
+            warnings.append('읽기 전용 가드: 쓰기·실행계 스킬 차단 — ' + ', '.join(blocked))
+            stop = '읽기 전용 — 쓰기·실행계 스킬 차단 후 조회·분석 결과 보고로 종료'
+        elif steps:
+            stop = '읽기 전용 — 허용된 분석 스킬만 실행 후 종료(write_allowed=False)'
+        else:
+            stop = '읽기 전용 — 추가 쓰기 호출 없이 조회 결과만 보고 후 종료'
+        warnings.append('경계: 이 판정은 라우터 계획일 뿐 — 실제 쓰기 차단은 permission_gate와 실행기(executor)가 enforce_at에서 강제해야 한다')
+    if recipes:
+        warnings.append('검증된 레시피 우선 후보: ' + ', '.join(r['recipe_id'] for r in recipes))
+    cond_next = [{'skill': st.get('skill'), 'from': st.get('from_skill'),
+                  'condition': st.get('condition'), 'reason': st.get('reason'),
+                  'parallel_group': st.get('parallel_group')}
+                 for st in steps if st.get('conditional')]
+    # 261231 BLIND50-FIX P1-3: 0매칭 신뢰도 필드 — 0매칭 비잡담이 조용히 normal/write_allowed=true 로 보이지 않게.
+    if any(not st.get('conditional') for st in steps):
+        match_conf = 'strong'
+    elif steps:
+        match_conf = 'weak'
+    elif _looks_like_chat(raw):
+        match_conf = 'chat'
+    else:
+        match_conf = 'none'
+    out_plan = {'query': raw[:200], 'mode': mode,
+                'write_allowed': bool(intent.get('write_allowed', True)),
+                'needs_llm_or_clarify': bool(intent.get('needs_llm_or_clarify', False)),
+                'match_confidence': match_conf,
+                'enforce_at': 'permission_gate_and_executor' if (read_only or mode == 'simulate') else 'executor',
+                'recipes': recipes, 'steps': steps, 'blocked_skills': blocked,
+                'conditional_next': cond_next,
+                'warnings': warnings, 'fallback_hints': _fallback_hints(raw, steps),
+                'stop_condition': stop, 'complex': level in ('complex', 'large'),
+                'complexity': level, 'step_budget': int(budget),
+                'switches': {'recipe_first': RECIPE_FIRST_V1, 'combo_chain': COMBO_CHAIN_V1,
+                             'intent_guard': INTENT_GUARD_V1}}
+    if _skill_router_l6_plan_guard_on():
+        _l6v = _l6_plan_validate(d, steps)
+        out_plan['l6_plan'] = _l6v
+        if not _l6v.get('valid'):
+            out_plan['warnings'].append('L6 계획 검증(관측): ' + ', '.join(_l6v.get('reasons') or [])[:200])
+            if _l6v.get('would_block'):
+                out_plan['stop_condition'] = 'HOLD 후보(L6 계획 검증 실패) — ' + str(stop)
+    return out_plan
 
 
 def ledger_lines():
@@ -639,6 +1270,10 @@ def main(argv=None):
     if args and args[0] == '--expand':
         print(expand_slash_cmd(' '.join(args[1:])))
         return 0
+    if args and args[0] == '--plan':
+        _rest = [a for a in args[1:] if a != '--json']
+        print(json.dumps(plan(expand_slash_cmd(' '.join(_rest))), ensure_ascii=False))
+        return 0
     if args and args[0] == '--match':
         _rest = [a for a in args[1:] if a != '--json']
         res = match(' '.join(_rest))
@@ -659,9 +1294,19 @@ def main(argv=None):
             for s in res['skills']:
                 print(s['name'] + '\t' + s['path'])
             return 0
+    if args and args[0] == '--scan-stats':
+        res = scan_active_skills()
+        if '--json' in args:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print('스킬 후보 스캔: 전체 %d -> 활성 %d (껍데기 제외 %d · SKILL_ROUTER_SKIP_STUBS_V1=%s)'
+                  % (res['total'], res['active'], res['skipped_stubs'], '1' if _skip_stubs_on() else '0'))
+            for n in res['active_names']:
+                print('  ' + n)
+        return 0
     if args and args[0] == '--list':
-        entries = _pillar_entries()
-        print('# 검색용 13기둥 정본 목록(%d개) — 통째로 읽지 않는다. 일에는 라우터가 고른 1~%d개만 읽는다.'
+        entries = _candidate_entries() if _skip_stubs_on() else _pillar_entries()
+        print('# 검색용 정본 목록(%d개) — 통째로 읽지 않는다. 일에는 라우터가 고른 1~%d개만 읽는다.'
               % (len(entries), MAX_SKILLS))
         for e in entries:
             print('%s\t%s' % (e.get('name') or '', e['abs']))

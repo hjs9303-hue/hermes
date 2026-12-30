@@ -66,6 +66,7 @@ from dehg_modules.dehg_base import (
     UI_ROUTE_MAP_FORBIDDEN,
     _UI_ROUTE_DIR_MAP,
     _route_for_file,
+    _routes_using_asset,
     ZERO_WIDTH_RE,
     CONTAMINATION_RULES,
     TICKER_BIND_RE,
@@ -499,7 +500,10 @@ def evaluate_ui_ratchet(
         if (_gs_inf == "GATE_INFRA_UNVERIFIED" and _ri_inf == 0
                 and os.getenv("UI_GATE_INFRA_SPLIT_V1", "1").strip() != "0"):
             return True, ["GATE_INFRA_UNVERIFIED: 검사기 인프라(카나리아) 미검증 · 라우트 결함 0 → 통과+경고"], None
-        return False, ["UI 카나리아 자가검증 실패"], None
+        _inf_names = ",".join(scan_out.get("infra_failed") or []) or "canary"
+        if _ri_inf > 0:
+            return False, ["UI 게이트 차단 — 카나리아 실패(canary_ok=false: %s) + 라우트 결함 %d건 (화면 결함과 검사기 인프라 문제를 분리해서 보세요)" % (_inf_names, _ri_inf)], None
+        return False, ["UI 게이트 차단 — 카나리아 실패(canary_ok=false: %s) · 라우트 결함 0 → 화면을 고칠 문제가 아니라 검사기 인프라 문제" % _inf_names], None
 
     bp = baseline_path or Path(os.environ.get("UI_GATE_BASELINE_PATH") or UI_GATE_BASELINE_DEFAULT)
     baseline: dict = {"routes": {}}
@@ -991,6 +995,43 @@ def _outcome_why_observe(tid: str, files, failed: bool, msgs: list) -> list:
     return msgs
 
 
+# ── 261230 DELTA_48H d03 배선(관찰 전용): verify_cmd 가 rc=0 인데 실패를 가리는 형태인지 1줄로 알린다 ──
+# 왜: `cmd || true`, `set +e`, `cmd; exit 0` 는 앞 명령이 실패해도 rc=0 이 되어 '검사 통과'처럼 남는다.
+#     queue_board_verify 의 pipe/;/마커 경계 가드는 다른 축만 보므로, 그 사각을 d03 판정으로 덮는다.
+# 경계: **차단하지 않는다**(failed 를 건드리지 않음 · 판정 변경 0 · 메시지 1줄만).
+#     출력 텍스트 패턴(failure_output_with_rc0)은 '0 failed'(정상 통과)도 걸리는 오탐이 있어 배선하지 않는다.
+# 롤백(1초): DONE_EXIT_DELTA48H_D03_V1=0 또는 ENV=0/DELTA_48H_V1=0(모듈 is_enabled False) → 아무것도 안 붙는다.
+DELTA48H_D03_ENV = "DONE_EXIT_DELTA48H_D03_V1"
+DELTA48H_D03_REASON_PREFIXES = ("wrapper_masking_pattern", "masked_inner_rc")
+
+
+def _delta48h_mask_observe(vcmd, r, msgs):
+    """d03_savings… 아니라 d03_scope_and_exitcode_gate.check_exitcode_integrity 관찰 훅."""
+    if not _flag_enabled(DELTA48H_D03_ENV):
+        return msgs
+    try:
+        _root = str(Path(__file__).resolve().parent)
+        if _root not in sys.path:
+            sys.path.append(_root)
+        import importlib
+        _d3 = importlib.import_module("delta_pingpong48h.d03_scope_and_exitcode_gate")
+        if not _d3.is_enabled():
+            return msgs
+        _res = _d3.check_exitcode_integrity(
+            reported_rc=int(getattr(r, "returncode", 0) or 0),
+            command=str(vcmd or ""),
+            stdout=str(getattr(r, "stdout", "") or ""),
+            stderr=str(getattr(r, "stderr", "") or ""))
+        _why = [str(x) for x in (_res.get("reasons") or [])
+                if str(x).startswith(DELTA48H_D03_REASON_PREFIXES)]
+        if _why:
+            msgs = list(msgs) + ["[GATE1 정보 · DELTA_48H d03] verify_cmd 마스킹 관찰(차단 아님): "
+                                 + " · ".join(_why) + " | cmd=" + str(vcmd)[:100]]
+    except Exception:
+        pass  # 관찰 훅 실패는 완료 판정을 막지 않는다(fail-open)
+    return msgs
+
+
 def check_exit_hard_gate(
     args,
     ticket_path: Path | None,
@@ -1180,6 +1221,7 @@ def check_exit_hard_gate(
                     msgs.append(_rv_guard)
                 else:
                     _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                    msgs = _delta48h_mask_observe(vcmd, r, msgs)   # 261230 DELTA_48H d03 관찰(차단 0) · 롤백 DONE_EXIT_DELTA48H_D03_V1=0
         except subprocess.TimeoutExpired:
             failed = True
             _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
@@ -1360,7 +1402,11 @@ def check_exit_hard_gate(
                 if _rt:
                     routes.append(_rt)
                 else:
-                    _no_route.append(Path(str(fp)).name)
+                    _used_rts = _routes_using_asset(fp)
+                    if _used_rts:
+                        routes.extend(_used_rts)
+                    else:
+                        _no_route.append(Path(str(fp)).name)
             if _no_route:
                 msgs.append(f"[GATE1 정보] 화면 라우트 없는 파일은 UI 검사 생략(홈 폴백 안 함): {','.join(_no_route[:4])}")
             routes = sorted(set(routes))[:3]

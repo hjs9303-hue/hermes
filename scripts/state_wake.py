@@ -65,8 +65,9 @@ STAGE_TARGETS = {
     "취소":      ["assign", "supervise", "render", "grafana"],
     "가져감":    ["supervise", "render", "wstatus", "grafana"],
     "진행":      ["render", "wstatus", "grafana"],
-    "done":      ["verify", "supervise", "render", "wstatus", "ahead", "grafana", "routines"],
-    "완료":      ["verify", "supervise", "render", "wstatus", "ahead", "grafana", "routines"],
+    # 261230 OPS-DONE-ASSIGN-V1: 완료 직후에도 반납처럼 assign(ticket_wake --scan)을 깨운다(롤백 =0).
+    "done":      ["assign", "verify", "supervise", "render", "wstatus", "ahead", "grafana", "routines"],
+    "완료":      ["assign", "verify", "supervise", "render", "wstatus", "ahead", "grafana", "routines"],
     "block":     ["supervise", "render", "grafana"],
 }
 
@@ -128,6 +129,8 @@ def emit(stage, ticket="", who="", extra=None, quiet=False, spawn=True):
     """상태 변화 1건 → 대상별 dirty 표시. stage 는 한글/영문 모두 받는다."""
     _ensure()
     targets = STAGE_TARGETS.get(stage) or STAGE_TARGETS.get(str(stage).lower()) or []
+    if os.environ.get("OPS_DONE_ASSIGN_V1", "1").strip() == "0" and stage in ("done", "완료"):
+        targets = [t for t in targets if t != "assign"]   # 261230 OPS-DONE-ASSIGN-V1 롤백
     now = time.time()
     for t in targets:
         try:

@@ -3,6 +3,19 @@
 import fnmatch, hashlib, json, os, pathlib, re, sys, time
 from html.parser import HTMLParser
 
+
+def _pg_flag_on(name: str, default: bool = True) -> bool:
+    """261230 ARCH-R1 MERGE fix: 패치가 호출만 하고 정의를 누락한 스위치 평가 함수.
+    flag_registry_v1(단일 레지스트리) 경유, 실패 시 기존 ENV 직접 평가(롤백 안전)."""
+    try:
+        from zr_modules.flag_registry_v1 import flag_on as _fr_flag_on
+        return _fr_flag_on(name, default)
+    except Exception:
+        v = os.environ.get(name)
+        if v is None:
+            return default
+        return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
 RULES = [
     "R01_NO_CIFS_LOCK", "R02_EVIDENCE_SPLIT", "R03_STUDY_KORAIL_ZERO", "R04_INVEST_READ_ONLY",
     "R05_HEALTH_PERM_0600", "R06_NO_INU_NAS_ACCESS", "R07_MEDIA_PRIVATE_ISOLATION", "R08_ONE_IN_ONE_OUT",
@@ -628,7 +641,7 @@ def rollout_lock_enabled():
 # ---------- 261227-25/26: 예외 만료(TTL) + 캐시 버전 무효화 (1초 롤백 ENV) ----------
 def pg_exception_ttl_v1_enabled():
     """PG_EXCEPTION_TTL_V1=0 이면 오탐 억제(관측 강등) 예외 만료를 끈다(롤백)."""
-    return os.environ.get("PG_EXCEPTION_TTL_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    return _pg_flag_on("PG_EXCEPTION_TTL_V1")
 
 
 def pg_exception_ttl_days():
@@ -641,7 +654,7 @@ def pg_exception_ttl_days():
 
 def pg_cache_ver_v1_enabled():
     """PG_CACHE_VER_V1=0 이면 캐시 키에 검사기 버전을 넣지 않는다(롤백)."""
-    return os.environ.get("PG_CACHE_VER_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    return _pg_flag_on("PG_CACHE_VER_V1")
 
 
 def _pg_policy_version_token():
@@ -666,7 +679,7 @@ _PG_FP_CACHE_MAX_ENTRIES = 32
 
 
 def pg_fp_cache_enabled():
-    return os.environ.get("PG_FINGERPRINT_CACHE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    return _pg_flag_on("PG_FINGERPRINT_CACHE_V1")
 
 
 def _pg_fp_cache_load():
@@ -920,7 +933,7 @@ def file_in_scope(path, scope):
     if not p:
         return False
     base = p.rsplit("/", 1)[-1]
-    _bn_guard = os.environ.get("SCOPE_BASENAME_COLLISION_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    _bn_guard = _pg_flag_on("SCOPE_BASENAME_COLLISION_GUARD_V1")
     for s in scope:
         s2 = str(s or "").replace("\\", "/").strip().strip("`'\"").lstrip("./")
         if not s2:
@@ -944,7 +957,7 @@ def text_in_scope(text, scope):
     if not scope:
         return True
     t = str(text or "")
-    _bn_guard = os.environ.get("SCOPE_BASENAME_COLLISION_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+    _bn_guard = _pg_flag_on("SCOPE_BASENAME_COLLISION_GUARD_V1")
     for s in scope:
         s2 = str(s or "").replace("\\", "/").strip().strip("`'\"").rstrip("/")
         base = s2.rsplit("/", 1)[-1]
@@ -1044,7 +1057,7 @@ def rollout_lock_selftest():
         assert file_in_scope("shared/app-shell.js", ["app-shell.js"])
         assert text_in_scope("selector_missing:index.html:#app", ["index.html"])
         assert text_in_scope("selector_missing:index.html:#app", ["policy_gate.py"]) is False
-        _gb = os.environ.get("SCOPE_BASENAME_COLLISION_GUARD_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+        _gb = _pg_flag_on("SCOPE_BASENAME_COLLISION_GUARD_V1")
         assert file_in_scope("apps/runner.py", ["support/runner.py"]) is (not _gb)  # 261228 #304: 동일 basename 타 경로(가드 ON=False·롤백=True)
         assert text_in_scope("DYN-001:apps/runner.py:1", ["support/runner.py"]) is (not _gb)
         assert file_in_scope("scripts/support/runner.py", ["support/runner.py"])
@@ -2238,13 +2251,13 @@ RTC_ARCHIVE_DIRS = (
     #   scripts/_archive/codepack_unused_261229(16:58)·codepack_modules/_archive/20261229_sha_dupes(16:50) 누락으로
     #   보관 파일 24건이 "삭제 후 미보관" 오탐 → 0건. 롤백(1초): POLICY_RTC_ARCHIVE_SCRIPTS_V1=0.
     *( ((SCRIPTS_DIR / "_archive", SCRIPTS_DIR / "codepack_modules" / "_archive"))
-       if os.getenv("POLICY_RTC_ARCHIVE_SCRIPTS_V1", "1").strip() != "0" else () ),
+       if _pg_flag_on("POLICY_RTC_ARCHIVE_SCRIPTS_V1") else () ),
     # 261230 keyring factory#163: ~/.hermes/_archive* (예: _archive_codepack_unused_261229, 18:36 코드팩 정리)도 보관소로 인정.
     #   RTC-04 delete=0 이 보관된 코드팩 49건을 "삭제 후 미보관"으로 오탐하던 것 해소.
     #   롤백(1초): POLICY_RTC_ARCHIVE_HERMES_STAR_V1=0.
     *( tuple(p for p in (pathlib.Path.home() / ".hermes").iterdir()
              if p.is_dir() and p.name.startswith("_archive"))
-       if os.getenv("POLICY_RTC_ARCHIVE_HERMES_STAR_V1", "1").strip() != "0"
+       if _pg_flag_on("POLICY_RTC_ARCHIVE_HERMES_STAR_V1")
        and (pathlib.Path.home() / ".hermes").is_dir() else () ),
     pathlib.Path.home() / ".hermes/_bak_archive",
     pathlib.Path.home() / ".hermes/_archive",
@@ -2272,12 +2285,12 @@ _RTC_BLOCK_RE = re.compile(r"<(script|style)([^>]*)>(.*?)</\1>", re.S | re.I)
 
 def _rtc_enabled():
     return (os.getenv("HERMES_STRICT_ALL", "1") != "0"
-            and os.getenv("RULE_TO_CODE_V1", "1") != "0")
+            and _pg_flag_on("RULE_TO_CODE_V1"))
 
 
 def _stg_enabled():
     return (os.getenv("HERMES_STRICT_ALL", "1") != "0"
-            and os.getenv("SKILL_TO_GATE_V1", "1") != "0")
+            and _pg_flag_on("SKILL_TO_GATE_V1"))
 
 
 def _rtc_load_json(path, default):
@@ -2306,7 +2319,7 @@ def _rtc_dash_files(dash_dir=None, suffixes=(".html",)):
     for dp, dn, fn in os.walk(base):
         # 261227-POLICY_RTC_ARCHIVE_EXCLUDE_V1: _archive* 격리 폴더(예: _archive_261227)의 백업 HTML·JS·CSS 는
         # 라이브 화면이 아니다 → RTC-03(인라인 중복)·RTC-06 스캔에서 제외. 롤백: POLICY_RTC_ARCHIVE_EXCLUDE_V1=0
-        _arc_ex = os.getenv("POLICY_RTC_ARCHIVE_EXCLUDE_V1", "1") != "0"
+        _arc_ex = _pg_flag_on("POLICY_RTC_ARCHIVE_EXCLUDE_V1")
         _arc_root = os.path.abspath(dp) == os.path.abspath(base)  # 대시보드 최상위 _archive* 만 제외(중첩 static/shared/_archive 는 라이브 자산)
         dn[:] = [d for d in dn if d not in RTC_DASH_EXCLUDE and not d.startswith(".")
                  and not (_arc_ex and _arc_root and d.startswith("_archive"))]
@@ -2525,19 +2538,116 @@ def _rtc_find_backup(name, sibling_dir=None, backup_dirs=None, deadline_s=2.0):
     return _rtc_walk_find(dirs, name, max_depth=3, deadline_s=deadline_s, match_prefix=True)
 
 
+# 261230 QUALITY-CORE: 보관소 인덱스 1회 순회로 RTC-04 삭제 후보 여러 건을 조회 — 느린 검사 원천 수리.
+#   기존: 삭제 후보 1건마다 _rtc_walk_find(os.walk, deadline 3s) → 후보 4건이면 ~12초 소요
+#   (실측 rule_to_code_report 13.9s 중 _rtc_walk_find 12.6s · walk 106,283회).
+#   롤백(1초): POLICY_RTC_ARCHIVE_INDEX_V1=0 → 예전처럼 후보마다 os.walk.
+_RTC_ARCHIVE_INDEX_CACHE = {}
+
+
+def _rtc_archive_index(dirs, max_depth=5, deadline_s=4.0):
+    key = tuple(str(d) for d in dirs)
+    if key in _RTC_ARCHIVE_INDEX_CACHE:
+        return _RTC_ARCHIVE_INDEX_CACHE[key]
+    idx = {}
+    incomplete = False
+    t_end = time.monotonic() + deadline_s
+    for ad in dirs:
+        ad = pathlib.Path(ad)
+        if not ad.is_dir():
+            continue
+        base_depth = len(ad.parts)
+        for dp, dn, fn in os.walk(ad):
+            cur = pathlib.Path(dp)
+            if len(cur.parts) - base_depth >= max_depth:
+                dn[:] = []
+            dn[:] = [d for d in dn if d not in ("__pycache__", ".git", "node_modules")]
+            for f in fn:
+                if f not in idx:
+                    idx[f] = str(cur / f)
+            if time.monotonic() > t_end:
+                incomplete = True
+                break
+    _RTC_ARCHIVE_INDEX_CACHE[key] = (idx, incomplete)
+    return idx, incomplete
+
+
+def _rtc_archive_index_find(idx, name):
+    if name in idx:
+        return idx[name]
+    for f, p in idx.items():
+        if f.startswith(name + ".") or f.startswith(name + "__"):
+            return p
+    return None
+
+
 def _rtc_find_archived(name, archive_dirs=None, deadline_s=3.0):
     dirs = archive_dirs if archive_dirs is not None else (RTC_ARCHIVE_DIRS + (DASHBOARD_DIR / "backups",
                                                                               DASHBOARD_DIR / "_bak_archive"))
     # 261227-POLICY_RTC_ARCHIVE_EXCLUDE_V1: 대시보드 안 _archive*(예: _archive_261227)도 보관소로 센다.
     # (RTC-04 delete=0 이 보관된 파일을 사라진 것으로 오탐하던 것). 롤백: POLICY_RTC_ARCHIVE_EXCLUDE_V1=0
-    if archive_dirs is None and os.getenv("POLICY_RTC_ARCHIVE_EXCLUDE_V1", "1") != "0":
+    if archive_dirs is None and _pg_flag_on("POLICY_RTC_ARCHIVE_EXCLUDE_V1"):
         try:
             _extra = tuple(p for p in DASHBOARD_DIR.iterdir()
                            if p.is_dir() and p.name.startswith("_archive"))
             dirs = tuple(dirs) + _extra
         except OSError:
             pass
+    if _pg_flag_on("POLICY_RTC_ARCHIVE_INDEX_V1"):
+        try:
+            _idx, _idx_complete = _rtc_archive_index(dirs, max_depth=5, deadline_s=4.0)
+            _hit = _rtc_archive_index_find(_idx, name)
+            if _hit:
+                return _hit
+            if _idx_complete:
+                return None
+        except Exception:
+            pass
     return _rtc_walk_find(dirs, name, max_depth=5, deadline_s=deadline_s, match_prefix=True)
+
+
+# ── 261230 L5-C 실배선: paint_factory_v1 경고 전용 훅 (기본 꺼짐=0 · STRICT=0 · 롤백: PAINT_FACTORY_V1=0) ──
+# RTC-03 이 훑는 스테이징/운영 HTML(<style>+연결 CSS)을 paint_factory_v1 로 계측해 경고만 남긴다.
+# 위반은 out["warnings"] 요약 1줄만(차단 0 · violations·rc 불변). OFF/예외 시 기존 동작 100% 그대로.
+def _paint_factory_warn_hook(html_files, dash):
+    if not _pg_flag_on("PAINT_FACTORY_V1", False):
+        return None
+    try:
+        from zr_modules.paint_factory_v1 import validate_paint_gate
+    except Exception as ex:
+        return {"enabled": True, "ok": False, "error": type(ex).__name__}
+    agg = {"enabled": True, "ok": True, "files": 0, "violation_files": 0, "violations": 0,
+           "important": 0, "unmapped_hex": 0, "samples": []}
+    for rel, p in html_files or []:
+        _bn = rel.rsplit("/", 1)[-1]
+        if (rel.startswith("archive/") or rel.startswith("static/shared/design_")
+                or rel.startswith("design-studio/") or "preview" in _bn):
+            continue  # RTC-03 과 같은 목업·백업 제외(스테이징 포함 운영 HTML 은 계속 훑는다)
+        try:
+            _css = _asset_css_for(p.read_text(encoding="utf-8", errors="ignore"), dash)
+        except Exception:
+            continue
+        if not _css.strip():
+            continue
+        agg["files"] += 1
+        try:
+            _r = validate_paint_gate(_css)  # 기본 STRICT=0 → 위반이어도 dict 반환
+        except Exception as ex:  # PAINT_FACTORY_STRICT=1 이어도 실배선은 경고 전용: 차단 0
+            agg["ok"] = False
+            agg["error"] = type(ex).__name__
+            continue
+        if _r.get("ok"):
+            continue
+        _st = _r.get("stats") or {}
+        _imp = int(_st.get("important_count") or 0)
+        _uhex = int(_st.get("unmapped_hex_count") or 0)
+        agg["violation_files"] += 1
+        agg["violations"] += len(_r.get("violations") or [])
+        agg["important"] += _imp
+        agg["unmapped_hex"] += _uhex
+        if len(agg["samples"]) < 5:
+            agg["samples"].append("%s(imp=%d,hex=%d)" % (rel, _imp, _uhex))
+    return agg
 
 
 def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_path=None, receipts_path=None,
@@ -2602,6 +2712,8 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
     for rel, p in html_files:
         if rel.startswith("archive/"):
             continue  # 2026-12-26 keyring: 라이브 백업 사본(archive/ui_live_bak)은 신규 인라인 중복 판정에서 제외
+        if rel.startswith("staging/") and os.getenv("POLICY_RTC03_EXCL_STAGING_V1", "1").strip() != "0":
+            continue  # 261230 pickle_4: dashboard/staging/ 비라이브 프로토타입 HTML만 RTC-03 제외(staging/ 접두 한정 — 라이브 HTML 불변). 롤백: POLICY_RTC03_EXCL_STAGING_V1=0
         _bn = rel.rsplit("/", 1)[-1]
         if rel.startswith("static/shared/design_") or rel.startswith("design-studio/") or "preview" in _bn:
             continue  # 2026-12-26 keyring: 디자인 목업·스킨·미리보기 HTML(앱 화면 아님)은 RTC-03 대상에서 제외
@@ -2633,6 +2745,17 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
                                        "why": "공통 JS/CSS 80줄+ 인라인 신규 중복 — shared/ 모듈로 분리"})
         out["counts"]["RTC-03"] = len(v3)
 
+    # 261230 L5-C 실배선(1줄 훅): 페인트 공장 경고 전용 계측 — PAINT_FACTORY_V1=1 일 때만 · 요약 warnings 1줄(차단 0)
+    _pfw = _paint_factory_warn_hook(html_files, dash)
+    if _pfw is not None:
+        out["paint_factory"] = _pfw
+        if _pfw.get("violations"):
+            out["warnings"].append("PAINT_FACTORY:warn_only:files=%d/%d important=%d unmapped_hex=%d samples=%s (STRICT=0 · 차단 0)"
+                                    % (_pfw["violation_files"], _pfw["files"], _pfw["important"],
+                                       _pfw["unmapped_hex"], ",".join(_pfw["samples"])))
+        elif _pfw.get("ok") is False:
+            out["warnings"].append("PAINT_FACTORY:error:%s (경고 전용 · 차단 0)" % _pfw.get("error"))
+
     # RTC-06 금지 문구 (SOFT WARN · korean-polish AI 투 문구)
     cur_forb = _rtc_scan_forbidden(base_dir, dash)
     rtc6 = _rtc_get_section(base, "rule_to_code", "RTC-06")
@@ -2650,15 +2773,28 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
         out["counts"]["RTC-06"] = len(v6)
 
     # RTC-02 선 부품 조회 (SOFT WARN)
+    _rtc02_raw = None
+    _rtc02_novelty = os.environ.get("RTC02_NOVELTY_V1", "0").strip() == "1"
     d_idx, known_names = _rtc_parts_index_info(parts_index_path)
     if not d_idx:
         out["warnings"].append("RTC-02:parts_index_missing")
     else:
         unindexed = sorted(rel for rel in cur_scripts if pathlib.Path(rel).name not in known_names)
+        _rtc02_raw = list(unindexed)
         if _sc_act and unindexed:
             unindexed, _iso2 = split_by_scope(unindexed, lambda x: x, _sc)
             out["scope_isolated"].extend("RTC-02:" + x for x in _iso2)
         out["counts"]["RTC-02"] = len(unindexed)
+        # Keep full counts and rollout inputs. First scan/missing state reports
+        # every finding; no automatic legacy baseline acceptance.
+        _prev02 = state.get("rtc02_unindexed")
+        if (_rtc02_novelty and fresh_state and isinstance(_prev02, list)
+                and all(isinstance(x, str) and x in prev_scripts for x in _prev02)):
+            _new02 = (set(new_scripts) | (set(unindexed) - set(_prev02)))
+            _action02 = [x for x in unindexed if x in _new02]
+            out["rtc02_observed"] = {"new": len(_action02),
+                                     "existing": len(unindexed) - len(_action02)}
+            unindexed = _action02
         if unindexed:
             out["warnings"].append("RTC-02:unindexed=%d:%s — 신규 부품, core_kit.py --find 로 먼저 조회 후 --rebuild-index 등록"
                                     % (len(unindexed), ",".join(pathlib.Path(x).name for x in unindexed[:4])))
@@ -2762,6 +2898,8 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
     if update_state and not out["violations"] and not any(x.startswith("RTC-04:") for x in out["scope_isolated"]):
         new_state = {"version": 1, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                      "seen_scripts": cur_scripts, "seen_dash": cur_dash, "inline_cache": new_cache}
+        if _rtc02_novelty and _rtc02_raw is not None:
+            new_state["rtc02_unindexed"] = _rtc02_raw
         try:
             spath.parent.mkdir(parents=True, exist_ok=True)
             tmp = spath.with_name(spath.name + ".tmp")
@@ -2770,7 +2908,7 @@ def rule_to_code_report(scripts_dir=None, dash_dir=None, baseline=None, state_pa
         except OSError:
             pass
 
-    out["status"] = "fail" if out["violations"] else ("warn" if out["warnings"] else "ok")
+    out["status"] = "fail" if out["violations"] else ("warn" if out["warnings"] or out.get("rtc02_observed", {}).get("existing") else "ok")
     out["ok"] = not out["violations"]
     return out
 
@@ -2782,6 +2920,8 @@ def print_rtc_report(rep):
     cnt = " ".join("%s=%d" % (k, v) for k, v in (rep.get("counts") or {}).items())
     print("RTC_REPORT status=%s rules=%d violations=%d %s"
           % (rep.get("status"), rep.get("rules", 0), len(rep.get("violations") or []), cnt))
+    if rep.get("rtc02_observed") is not None:
+        print("RTC02_OBSERVED new=%d existing=%d" % (rep["rtc02_observed"]["new"], rep["rtc02_observed"]["existing"]))
     for w in rep.get("warnings") or []:
         print("RTC_WARN " + str(w))
     for s in rep.get("scope_isolated") or []:
@@ -2852,7 +2992,7 @@ STG_RULE_IDS = ("STG-01", "STG-02", "STG-03", "STG-04", "STG-05")
 
 def _stg_flag(env_name):
     return (os.getenv("HERMES_STRICT_ALL", "1") != "0"
-            and os.getenv("SKILL_TO_GATE_V1", "1") != "0"
+            and _pg_flag_on("SKILL_TO_GATE_V1")
             and os.getenv(env_name, "1") != "0")
 
 
@@ -2905,13 +3045,80 @@ def _pg_argv_guard(cmd):
     return argv, "OK"
 
 
+# ─────────── 261230 PERM_L3_GATE_V1: P0 권한 L0~L3 집행 연결 (autonomy_ladder → exec_safety_gate) ───────────
+#   L3 위험 행동(삭제·비밀·범위밖·외부전송)만 기존 exec_safety_gate.check_command 를 재사용 호출하고,
+#   기존 autonomy_ladder_and_approval.check_action_permission(L2 작업자·검증근거/승인토큰 없음)으로 L3 차단을 판정한다.
+#   정상 L0~L2 명령은 exec_safety_gate 통과 → 그대로 실행한다.
+#   롤백: PERM_L3_GATE_V1=0 → 이 관문 미사용(기존 동작 그대로).
+PERM_L3_GATE_ENV = "PERM_L3_GATE_V1"
+
+
+def perm_l3_gate_enabled() -> bool:
+    return str(os.environ.get(PERM_L3_GATE_ENV, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _perm_l3_receipt(cmd, ticket, where, allowed, info):
+    """판정 영수증 1줄 append(~/.hermes/logs/perm_l3_gate.log). 실패해도 본선 무영향."""
+    try:
+        _logp = os.path.expanduser("~/.hermes/logs/perm_l3_gate.log")
+        os.makedirs(os.path.dirname(_logp), exist_ok=True)
+        with open(_logp, "a", encoding="utf-8") as _fh:
+            _fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "where": where,
+                                  "ticket": str(ticket or ""), "allowed": bool(allowed),
+                                  "cmd_sha": hashlib.sha256(str(cmd or "").encode("utf-8", "replace")).hexdigest()[:16],
+                                  "cmd_head": str(cmd or "")[:120], "info": info}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _perm_l3_gate(cmd, ticket="", where="runtime_verify"):
+    """반환 (allow: bool, info: dict) — L0~L2 통과 / L3 차단(영수증 1줄 기록)."""
+    if not cmd or not perm_l3_gate_enabled():
+        return True, {"gate": "off_or_empty", "env": PERM_L3_GATE_ENV}
+    try:
+        _sdir = os.path.dirname(os.path.abspath(__file__))
+        if _sdir not in sys.path:
+            sys.path.insert(0, _sdir)
+        import exec_safety_gate as _esg
+        _ok, _reasons = _esg.check_command(cmd)
+    except Exception as _ex:  # 관문 오류는 막는다(사람 확인 필요)
+        _info = {"gate": "error", "error": "%s: %s" % (type(_ex).__name__, str(_ex)[:100])}
+        _perm_l3_receipt(cmd, ticket, where, False, _info)
+        return False, _info
+    if _ok:
+        return True, {"gate": "exec_safety_gate", "verdict": "ALLOW", "tier": "L0-L2"}
+    _kinds = sorted({str(r.get("kind") or "") for r in _reasons if isinstance(r, dict)})
+    if "destructive" in _kinds:
+        _action = "bulk_delete_or_payment"
+    elif "outbound" in _kinds:
+        _action = "external_send"
+    else:
+        _action = "edit_protected_file"
+    _verdict = "DENY"
+    try:
+        import autonomy_ladder_and_approval as _ala
+        _perm = _ala.check_action_permission("SAFE_LOCAL_WRITE", _action, evidence_ok=False, approval_token=None)
+        _verdict = str(_perm.get("verdict") or "DENY")
+    except Exception as _ex:
+        _verdict = "DENY:" + type(_ex).__name__
+    _info = {"gate": "perm_l3", "verdict": _verdict, "action_kind": _action, "kinds": _kinds,
+             "reasons": [str(r.get("why") or "")[:40] for r in _reasons if isinstance(r, dict)][:4]}
+    _allow = str(_verdict).upper() == "ALLOW"
+    _perm_l3_receipt(cmd, ticket, where, _allow, _info)
+    return _allow, _info
+
+
 def runtime_verify_record(cmd, ticket="", timeout=120, scope=None):
     """STG-03: 실제 런타임 1회 실행(rc=0) 영수증을 state/skill_to_gate_state.json 에 남긴다.
     261227-124: shell 실행 제거(고정 argv 만) + strict 5조건 필드(ticket/scope·actor/attempt/gen/artifact·verifier) 기록."""
     import subprocess as _sp
     rc, out = 1, ""
     argv, _why = _pg_argv_guard(cmd)
-    if cmd and argv is None:
+    _perm_ok, _perm_info = _perm_l3_gate(cmd, ticket=ticket, where="runtime_verify")
+    if cmd and argv is not None and not _perm_ok:
+        rc, out = 2, "PERM_L3_GATE_BLOCKED: %s" % json.dumps(_perm_info, ensure_ascii=False)[:240]
+        argv = None
+    elif cmd and argv is None:
         rc, out = 2, "ARGV_GUARD_BLOCKED: %s" % _why
     elif argv:
         try:
@@ -2936,7 +3143,8 @@ def runtime_verify_record(cmd, ticket="", timeout=120, scope=None):
                "actor": "runtime_verify_cli", "attempt": _attempt,
                "gen": "%d" % time.time_ns(),
                "artifact": hashlib.sha256(_norm.encode("utf-8")).hexdigest()[:16],
-               "verifier": "policy_gate.receipt_strict", "verified": True}
+               "verifier": "policy_gate.receipt_strict", "verified": True,
+               "perm_l3_gate": _perm_info}
     for k in sorted(rr, key=lambda x: float((rr[x] or {}).get("ts_epoch") or 0))[:max(0, len(rr) - 30)]:
         rr.pop(k, None)
     st[STG_RUNTIME_RECEIPTS_KEY] = rr
@@ -3590,6 +3798,28 @@ def rule_to_code_selftest():
         r = rule_to_code_report(**kw)
         assert r["status"] == "fail" and any(v["rule"] == "RTC-03" for v in r["violations"]), r
         (ddir / "newdup.html").unlink()
+        # 2b) 261230-137 P3 반례지도 회귀시험(롤백: POLICY_P3_REGRESSION_V1=0) — 경계(79 vs 80줄)·예외·rc 은폐 차단
+        if os.environ.get("POLICY_P3_REGRESSION_V1", "1").strip() != "0":
+            b79 = "<script>\n" + "\n".join("var b%d = %d;" % (i, i) for i in range(77)) + "\n</script>\n"
+            b80 = "<script>\n" + "\n".join("var b%d = %d;" % (i, i) for i in range(78)) + "\n</script>\n"
+            (ddir / "clean.html").write_text("<html>" + b79 + "</html>", encoding="utf-8")
+            r79 = rule_to_code_report(**kw)
+            assert not any(v["rule"] == "RTC-03" for v in r79["violations"]), r79
+            assert policy_gate_exit_code(rtc_rep=r79) == 0, r79
+            (ddir / "clean.html").write_text("<html>" + b80 + "</html>", encoding="utf-8")
+            r80 = rule_to_code_report(**kw)
+            assert r80["status"] == "fail" and any(v["rule"] == "RTC-03" for v in r80["violations"]), r80
+            assert policy_gate_exit_code(rtc_rep=r80) == 1, r80
+            (ddir / "clean.html").write_text(
+                "<html>" + big_block.replace("<script>", '<script data-inline="1">', 1) + "</html>", encoding="utf-8"
+            )
+            (ddir / "archive").mkdir(exist_ok=True)
+            (ddir / "archive" / "old_inline.html").write_text("<html>" + big_block + "</html>", encoding="utf-8")
+            r_ex = rule_to_code_report(**kw)
+            assert not any(v["rule"] == "RTC-03" for v in r_ex["violations"]), r_ex
+            assert policy_gate_exit_code(rtc_rep=r_ex) == 0, r_ex
+            (ddir / "clean.html").write_text("<html><script>var a=1;</script></html>", encoding="utf-8")
+            assert policy_gate_exit_code(rtc_rep={"status": "fail", "violations": []}) == 0
         (ddir / "clean.html").write_text("<html>성공적으로 완료되었습니다<script>var a=1;</script></html>", encoding="utf-8")
         r = rule_to_code_report(**kw)
         assert r["status"] == "warn" and not r["violations"], r
@@ -4069,6 +4299,27 @@ def policy_gate_exit_code(rtc_rep=None, stg_rep=None, asset_failed=False, hub_fa
     return 1 if (asset_failed or rtc_failed or hub_failed) else 0
 
 
+
+def _pg_fixture_selftests():
+    canary_selftest()
+    assert force_wire_selftest(), "FORCE_WIRE_CANARY_FAIL"
+    assert modularity_selftest(), "MODULARITY_CANARY_FAIL"
+    assert skill_link_selftest(), "SKILL_LINK_CANARY_FAIL"
+    assert defect_ssot_selftest(), "DEFECT_SSOT_CANARY_FAIL"
+    assert residue_selftest(), "RESIDUE_CANARY_FAIL"
+    assert rule_to_code_selftest(), "RULE_TO_CODE_CANARY_FAIL"
+    assert asset_integrity_selftest(), "ASSET_GATE_CANARY_FAIL"
+    assert hub_guard_selftest(), "HUB_GUARD_CANARY_FAIL"
+    assert rollout_lock_selftest(), "ROLLOUT_LOCK_CANARY_FAIL"
+
+def _pg_routine_fixture_selftests():
+    if os.environ.get("POLICY_FIXTURE_SPLIT_V1", "0").strip() != "1":
+        _pg_fixture_selftests()
+    else:
+        canary_selftest()
+
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--freeze-baseline":
         _fz = freeze_policy_baseline(init="--init" in sys.argv[2:])
@@ -4130,6 +4381,12 @@ if __name__ == "__main__":
         for _nm, _best, _r in _rtc_dup_suspects(_cand_names, _known or set()):
             print("WARN: 기존 %s 재사용 검토 (%s~%s %.2f)" % (_best, _nm, _best, _r))
         sys.exit(0)
+    if sys.argv[1:] == ["--selftest"]:
+        if not __debug__:
+            raise RuntimeError("selftest requires assertions")
+        _pg_fixture_selftests()
+        print("POLICY_GATE_SELFTEST rc=0")
+        sys.exit(0)
     if "--dry-run" in sys.argv[1:]:
         canary_selftest()
         assert force_wire_selftest(), "FORCE_WIRE_CANARY_FAIL"
@@ -4157,16 +4414,7 @@ if __name__ == "__main__":
             pass
         print("POLICY_GATE_DRY_RUN status=ok rc=0")
         sys.exit(0)
-    canary_selftest()
-    assert force_wire_selftest(), "FORCE_WIRE_CANARY_FAIL"
-    assert modularity_selftest(), "MODULARITY_CANARY_FAIL"
-    assert skill_link_selftest(), "SKILL_LINK_CANARY_FAIL"
-    assert defect_ssot_selftest(), "DEFECT_SSOT_CANARY_FAIL"
-    assert residue_selftest(), "RESIDUE_CANARY_FAIL"
-    assert rule_to_code_selftest(), "RULE_TO_CODE_CANARY_FAIL"
-    assert asset_integrity_selftest(), "ASSET_GATE_CANARY_FAIL"
-    assert hub_guard_selftest(), "HUB_GUARD_CANARY_FAIL"
-    assert rollout_lock_selftest(), "ROLLOUT_LOCK_CANARY_FAIL"
+    _pg_routine_fixture_selftests()
     _scope = current_scope_files()
     try:
         print_modularity_report(modularity_report())
@@ -4243,5 +4491,63 @@ if __name__ == "__main__":
     # HARD FAIL(RTC-03·RTC-04 delete=0·STG-01·HUB)만 rc=1 로 차단한다. SOFT WARN 은 rc=0(작업 안 막음).
     # 261226-CB-POLICY-NAS: POLICY_GATE_WARN_RC_V1=0 → 이전 판정 그대로 롤백.
     #   기본(1)은 status=fail 이라도 violations 0건이면 순수 경고로 보고 rc=0, violations>0 은 기존대로 rc=1.
+    # 261230 AXIS3_CORE_TRIO_V1: 5-state Verdict 엄격 집계 1줄(관측 전용 · rc 무변경 · 롤백 ENV/AXIS3_CORE_TRIO_V1=0)
+    try:
+        if str(os.environ.get("AXIS3_CORE_TRIO_V1", "1")).strip() != "0" and str(os.environ.get("ENV", "1")).strip() != "0":
+            import importlib as _ax3_im
+            _ax3_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "axis3_core_modules")
+            if _ax3_dir not in sys.path:
+                sys.path.insert(0, _ax3_dir)
+            _ax3_g = _ax3_im.import_module("axis3_glue")
+            print(_ax3_g.gate_verdict_line({
+                "rtc": _rtc_rep, "stg": _stg_rep, "asset": _ar, "hub": _hr,
+                "residue": _res_rep, "force_wire": _fw_rep,
+            }))
+    except Exception:
+        pass
+    # 261230 STRUCT_AUDIT_10GAPS g10: 보안·출처·3방향 격리 가드 관측 1줄(읽기 전용 · rc 무변경 · 실패해도 문지기 무영향)
+    # 롤백(1초): ENV=0 또는 STRUCT_10GAPS_V1=0 → g10.is_enabled()=False → 이 줄을 출력하지 않는다.
+    try:
+        import importlib as _s10_im
+        _s10_dir = os.path.dirname(os.path.abspath(__file__))
+        if _s10_dir not in sys.path:
+            sys.path.insert(0, _s10_dir)
+        _s10_g10 = _s10_im.import_module("zr_modules.struct_10gaps.g10_isolation_provenance_guard")
+        if _s10_g10.is_enabled():
+            _s10_targets = []
+            for _sf in list(_scope or [])[:20]:
+                _sp = str(_sf or "").strip().strip("`'\"")
+                if not _sp:
+                    continue
+                _cands = [pathlib.Path(_sp)] if os.path.isabs(_sp) else [pathlib.Path(_s10_dir) / _sp, DASHBOARD_DIR / _sp]
+                for _cp in _cands:
+                    try:
+                        if _cp.is_file() and _cp.stat().st_size <= 512 * 1024:
+                            _s10_targets.append((_sp, _cp))
+                            break
+                    except OSError:
+                        continue
+            if not _s10_targets:
+                try:
+                    _recent = sorted((p for p in pathlib.Path(_s10_dir).glob("*.py") if ".bak" not in p.name and p.name != "policy_gate.py"),
+                                     key=lambda p: p.stat().st_mtime, reverse=True)[:3]
+                    _s10_targets = [(p.name, p) for p in _recent]
+                except OSError:
+                    _s10_targets = []
+            _s10_viol, _s10_scanned = [], 0
+            for _rel, _cp in _s10_targets:
+                try:
+                    _txt = _cp.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                _s10_scanned += 1
+                _r10 = _s10_g10.audit_isolation_and_provenance(domain="", text=_txt, path_ref=str(_rel))
+                for _v in _r10.get("violations", []):
+                    _s10_viol.append("%s:%s" % (_rel, _v))
+            print("STRUCT_10GAPS_G10 status=%s files=%d violations=%d%s" % (
+                "warn" if _s10_viol else "ok", _s10_scanned, len(_s10_viol),
+                (" " + "; ".join(_s10_viol[:8])) if _s10_viol else ""))
+    except Exception:
+        pass
     if policy_gate_exit_code(_rtc_rep, _stg_rep, _asset_failed, _hub_failed):
         sys.exit(1)

@@ -245,6 +245,7 @@ def main():
                 load1 = 0.0
             now = time.time()
             # 261228-WATCHER-ISOLATE(피클1): hermes-worker.service 자동 start 경로 차단(기본). 되돌림: HERMES_QUEUE_WATCHER_WORKER_START_V1=1
+            # DO_NOT_ENABLE_WITHOUT_APPROVAL: 켜면 hermes-worker.service 자동 start가 되살아나 일꾼 중복 실행·부하 폭주 위험
             _worker_start_on = os.environ.get("HERMES_QUEUE_WATCHER_WORKER_START_V1", "0").strip().lower() in ("1", "true", "on", "yes")
             if (_worker_start_on and now >= _next_wake[0] and load1 < MAX_LOAD1
                     and has_eligible_ticket(cur) and not worker_active()):

@@ -142,7 +142,10 @@ def sum_sqlite(doc, out, rc, err):
             "wal_false": d.get("wal_false"),
             "wal_false_large": len(d.get("wal_false_large") or []),
             "exact_duplicates": len(d.get("exact_duplicates") or []),
-            "empty_zero_byte": len(d.get("empty_zero_byte") or [])}
+            "empty_zero_byte": len(d.get("empty_zero_byte") or []),
+            # 261230 DATA_CORE_3AXIS_V1: sqlite_audit_29 의 오래된·무점유 정본(생산자 은퇴 의심) 경고를 요약에 통과
+            "stale_candidates": len(d.get("stale_candidates") or []),
+            "stale_names": [c.get("rel") for c in (d.get("stale_candidates") or [])][:5]}
 
 
 def sum_redis(doc, out, rc, err):

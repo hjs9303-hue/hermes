@@ -56,6 +56,36 @@ def qa_verdict(age_h, terminated, completed=True):
         return 'warn'
     return 'pass'
 
+
+# ══════════════════ 261230 문서전용 규칙② 흡수: 부채 상한 — 미적용 설계안 3개 이상 경고 1줄(차단 아님 · 새 파일/스위치 0) ══════════════════
+#  규칙(CORE_RULES_SINGLE_SOURCE §3): 미적용 설계안 3개 이상이면 신규 수집을 멈추고 부채부터 닫는다.
+#  기존 state/design_adoption.json 실측값(설계티켓 대기·진행중·보류)을 그대로 재사용한다.
+DEBT_CAP_DESIGN_PENDING = 3
+
+
+def _debt_cap_design_pending(state_dir=None):
+    """미적용 설계안(설계티켓 대기+진행중+보류) 수. threshold 이상이면 warn=True + 경고 1줄."""
+    sd = pathlib.Path(state_dir) if state_dir else STATE
+    p = sd / 'design_adoption.json'
+    out = {'count': None, 'threshold': DEBT_CAP_DESIGN_PENDING, 'warn': False,
+           'line': '', 'source': str(p), 'error': ''}
+    try:
+        d = json.loads(p.read_text(encoding='utf-8'))
+        dt = d.get('설계티켓') if isinstance(d, dict) else None
+        if not isinstance(dt, dict):
+            out['error'] = 'design_adoption.json 에 설계티켓 없음'
+            return out
+        cnt = sum(int(dt.get(k) or 0) for k in ('대기', '진행중', '보류'))
+        out['count'] = cnt
+        if cnt >= DEBT_CAP_DESIGN_PENDING:
+            out['warn'] = True
+            out['line'] = ("DEBT_CAP_WARN 미적용 설계안 %d개(>=%d) — 신규 수집 중지하고 부채부터 닫기"
+                           " (대기 %s·진행중 %s·보류 %s · source=design_adoption.json)"
+                           % (cnt, DEBT_CAP_DESIGN_PENDING, dt.get('대기', 0), dt.get('진행중', 0), dt.get('보류', 0)))
+    except Exception as ex:
+        out['error'] = type(ex).__name__
+    return out
+
 def _load_policy():
     """config/load_policy.json 정본(load5·heavy_only·exempt_workers)."""
     try:
@@ -1031,7 +1061,7 @@ def _struct10_gate_canary():
 def _fivecore_gate_canary():
     """261229 슬롯1·슬롯4: 5CORE 미흡수 2부품(zr_modules/fivecore_bottleneck_guards.py)을 게이트가 실제로 호출.
 
-    ① 합성 카나리아: backup.py::backup_receipt · intake_guard.py::preflight 반례 계약 검증(쓰기 0).
+    ① 합성 카나리아: backup_receipt · intake_guard.py::preflight 반례 계약 검증(쓰기 0).
     ② 실데이터 계약(261229 슬롯4): backup_orchestrator 가 실제 백업 세대에서 실측해 기록한
        state/backup_receipt/backup_receipt.json 의 manifest/copies 로 backup_receipt 를 다시 판정.
        PASS → pass / HOLD(3-2-1 미충족·영수증 없음) → warn / 평가 오류 → fail.
@@ -1366,6 +1396,9 @@ def _print_gate_result(res, cache_note=''):
     _gow = res.get('global_out_of_scope_warn') or {}
     if _gow.get('count'):
         print(f"GLOBAL_OUT_OF_SCOPE_WARN count={_gow['count']} flag={_gow.get('flag')}")
+    _dcw = res.get('debt_cap_warn') or {}
+    if _dcw.get('warn') and _dcw.get('line'):
+        print(_dcw['line'])
     m = res.get('metrics') or {}
     fails = (res.get('stage1_hard_fail') or {}).get('fails') or []
     warns = [k for k, v in layers.items() if v.get('status') in ('warn', 'not_run')]
@@ -1373,7 +1406,29 @@ def _print_gate_result(res, cache_note=''):
           f"recurred={m.get('immunity_recurred')} fails={fails} warns={warns}{cache_note}")
 
 
+def _l7_latch():
+    if os.getenv("L7_LATCH_V1", "1") == "0":
+        return {"status": "off"}
+    try:
+        import regression_latch as latch
+        if not latch._on():
+            return {"status": "off"}
+        result = latch.check_all(enroll=False)
+        status = result["status"]
+        if status == "ok" and not result["checked"]:
+            status = "empty"
+        return {"status": status, "checked": result["checked"],
+                "failed": result["failed"],
+                "failed_ids": [r["id"] for r in result["results"] if not r["ok"]][:5]}
+    except Exception as exc:
+        return {"status": "error", "reason": type(exc).__name__}
+
+
 def main():
+    if sys.argv[1:] == ["--l7-latch"]:
+        result = _l7_latch()
+        print(json.dumps(result))
+        return 0 if result["status"] in ("ok", "off") else 1
     _main_t0 = time.perf_counter()
     if '--flaky-selftest' in sys.argv:
         _fq_ok, _fq_detail = _flaky_q_selftest()
@@ -2014,10 +2069,14 @@ def main():
     recurred = sum(1 for e in imm if isinstance(e, dict) and e.get('recurred'))
     _ic_line, _ic_metrics = _immunity_cases_replay_line()
     _ic_note = ' ' + _ic_line
+    _latch = _l7_latch()
+    if _latch["status"] != "off":
+        _ic_note += " latch=%s failed=%s/%s" % (
+            _latch["status"], _latch.get("failed", "?"), _latch.get("checked", "?"))
     if imm_errs or not meta_ok:
         set_layer('L7_regression_meta', 'fail',
                   f'immunity_errs={imm_errs} meta_canary_ok={meta_ok}{_ic_note}')
-    elif _ic_metrics.get('still_failing'):
+    elif _ic_metrics.get('still_failing') or _latch['status'] not in ('ok', 'off'):
         set_layer('L7_regression_meta', 'warn',
                   f'immunity={len(imm)} recurred={recurred} five_stage={fs_ok}/{len(imm)} meta_canary_ok=True{_ic_note}')
     else:
@@ -2117,9 +2176,11 @@ def main():
     except Exception as _fq_ex:
         _flaky_res = {'error': type(_fq_ex).__name__}
     _stage2_warn = _stage2_warn_report(_stage2_items)
+    _debt_cap = _debt_cap_design_pending()
     result = {
         'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
         'layers': layers,
+        'debt_cap_warn': _debt_cap,
         'suite_integrity': suite_res,
         'gate_suite': _gs,
         'scope_files': _scope_files,
@@ -2130,6 +2191,7 @@ def main():
             'immunity_entries': len(imm) if isinstance(imm, list) else 0,
             'immunity_recurred': recurred,
             'immunity_cases': _ic_metrics,
+            'regression_latch': _latch,
             'recurrence_rate': round(recurred / len(imm), 3) if imm else None,
             'scanner_ms': round(scanner_ms, 1),
             'dup_script_hash': dup,

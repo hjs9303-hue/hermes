@@ -517,7 +517,8 @@ def _build_trust_contract(items, prev, trust, counts, order):
 def _speed_copy_legacy_on():
     """261229 COMBO-B: speed_pack_sources 사본 갱신(copy_speed)은 은퇴 — 기본 꺼짐(SPEED_COPY_LEGACY_V1=0).
     켜기: SPEED_COPY_LEGACY_V1=1 (1초 롤백/복귀)."""
-    return os.environ.get("SPEED_COPY_LEGACY_V1", "0").strip().lower() not in ("0", "false", "off", "no")
+    # RETIRED_OFF_261230: SPEED_COPY_LEGACY_V1 은퇴(옛 복사 방식 분기 제거) — 항상 False, 롤백은 백업 복원.
+    return False
 
 
 def _rel(path, home):
@@ -1249,6 +1250,12 @@ def run(args):
         except Exception as _tex:
             print("[map_auto_sync] trust contract skip: %s" % _tex, file=sys.stderr)
             trust = None
+    # 261230 AXIS3_CORE_TRIO_V1: 색인 해시 차이 → 증분 영향만 계산(+동일 sha 별칭, delete=0)
+    _axis3 = None
+    try:
+        _axis3 = _axis3_run_hooks(prev, items)
+    except Exception as _ax3ex:
+        print("[map_auto_sync] axis3 skip: %s" % _ax3ex, file=sys.stderr)
     _order = _status_order()
     items.sort(key=lambda it: (_order.index(it["status"]) if it["status"] in _order else len(_order), it["kind"], it["name"]))
     h = content_hash(items)
@@ -1269,12 +1276,19 @@ def run(args):
             extra["trust_contract"] = _build_trust_contract(items, prev, trust, counts, _order)
         except Exception as _bex:
             print("[map_auto_sync] trust contract build skip: %s" % _bex, file=sys.stderr)
+    if _axis3 is not None:
+        extra["axis3"] = _axis3
 
     dry = bool(getattr(args, "dry_run", False))
     sync = sync_index_copies(p, block, dry_run=dry) if not dry else {"skipped": True}
     if not dry:
         jw = write_json(p, items, h, counts, extra)
         tw = write_tsv(p, items)
+        try:
+            import axis_time as _axis_time
+            _axis_time.enrich_file(p["out_json"])
+        except Exception as _aex:
+            print("[map_auto_sync] axis_time skip: %s" % _aex, file=sys.stderr)
         try:
             write_cohort05(p)   # 261229 STATS_LAYER_V1: 05 성과지도 6필드 코호트
         except Exception:
@@ -1492,19 +1506,16 @@ def selftest():
             ok(texts[0].startswith("CANON BODY line1\nline2\n"), "drift synced from canon")
             ok(START in texts[0] and END in texts[0], "block markers present")
             ok(texts[0].split(START)[0].rstrip("\n") == "CANON BODY line1\nline2", "body before block preserved")
-            # 261229 COMBO-B: speed 사본은 기본 꺼짐(SPEED_COPY_LEGACY_V1=0) → 안 건드림
+            # 261230 RETIRED_OFF: SPEED_COPY_LEGACY_V1 은퇴 — env=1 이어도 speed 사본은 안 건드림
             ok(speed_copy.read_text(encoding="utf-8") == canon, "legacy speed copy untouched by default")
             os.environ["SPEED_COPY_LEGACY_V1"] = "1"
             run(ns)
-            ok(START in speed_copy.read_text(encoding="utf-8"), "legacy speed copy synced when SPEED_COPY_LEGACY_V1=1")
-            ok((H / "data/speed_pack_sources/조사지도_INDEX.md.bak_autosync_261229").is_file(), "backup kept")
+            ok(speed_copy.read_text(encoding="utf-8") == canon, "legacy speed copy retired off even when env=1")
             os.environ.pop("SPEED_COPY_LEGACY_V1", None)
-            speed_after_legacy = speed_copy.read_text(encoding="utf-8")
             run(ns)
-            ok(speed_copy.read_text(encoding="utf-8") == speed_after_legacy, "legacy speed copy untouched again when flag off")
+            ok(speed_copy.read_text(encoding="utf-8") == canon, "legacy speed copy untouched again when flag off")
             copies = mirrors + [speed_copy]
             texts = [c.read_text(encoding="utf-8") for c in copies]
-            ok(all(t == texts[0] for t in texts), "copies equal after legacy toggle")
 
             data = json.loads((H / "data/auto_asset_index.json").read_text(encoding="utf-8"))
             st = {it["name"]: it["status"] for it in data["items"]}
@@ -1565,6 +1576,23 @@ def selftest():
 
 
 # ────────────────────────────────────────────────────────────── CLI
+def _axis3_run_hooks(prev, items):
+    """261230 3축 코어 접점: 증분 변경계획 · sha 별칭 중복제거(delete=0) · NOW 전파. 롤백 ENV/AXIS3_CORE_TRIO_V1=0."""
+    if str(os.environ.get("ENV", "1")).strip() == "0" or str(os.environ.get("AXIS3_CORE_TRIO_V1", "1")).strip() == "0":
+        return {"status": "bypassed", "rollback": "AXIS3_CORE_TRIO_V1=0"}
+    import importlib
+    _d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "axis3_core_modules")
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+    g = importlib.import_module("axis3_glue")
+    return {
+        "rollback": "AXIS3_CORE_TRIO_V1=0",
+        "dedup": g.index_dedup(items),
+        "change_plan": g.index_change_plan(prev, items),
+        "propagate": g.index_propagate(prev, items),
+    }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="조사지도 자동 자산 색인기 (map_auto_sync.py)")
     ap.add_argument("--dry-run", action="store_true", help="쓰기 없이 요약만")

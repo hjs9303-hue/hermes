@@ -42,6 +42,55 @@ INDEX_PATH = _HOME / 'governance' / 'investigation' / 'INDEX.yaml'
 AREAS_DIR = _HOME / 'governance' / 'investigation' / 'AREAS'
 
 
+# ── 261230 빈틈3: 조회 4상태 (N100_BIBLE §13.2-3 · INVARIANTS §18) ─────────────────
+#   FOUND / NOT_FOUND / STALE / ERROR — '검색 실패'를 '조사 이력 없음'으로 답하지 않는다.
+#   · 예전: INDEX.yaml 이 통째로 없거나 교훈 색인이 깨져도 [] = '이력 없음'이었고,
+#     2년 전 last_verified 도 최신처럼 통과했다(조용한 거짓 정상 → 같은 조사 반복).
+#   · 지금: 출처별 실패를 errors 에 남기고, 오래된 근거는 freshness=STALE 로 표시한다.
+#   · 1초 롤백: INVESTIGATION_4STATE_V1=0 → 예전 모양({'hits':[...]}, rc=0) 그대로.
+STATE_ENV = "INVESTIGATION_4STATE_V1"
+STALE_DAYS_ENV = "INVESTIGATION_STALE_DAYS"
+FOUND, NOT_FOUND, STALE, ERROR = "FOUND", "NOT_FOUND", "STALE", "ERROR"
+_ERRORS = []
+
+
+def _state_on() -> bool:
+    return os.environ.get(STATE_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _stale_days() -> int:
+    try:
+        return max(1, int(os.environ.get(STALE_DAYS_ENV, "90") or 90))
+    except ValueError:
+        return 90
+
+
+def _note_error(source: str, exc, critical: bool = False) -> None:
+    """검색 자체가 실패한 출처를 남긴다(결과 없음과 구분). 같은 실패는 1회만.
+
+    critical=True(주 레지스트리 INDEX.yaml)면 ERROR(=rc 1)로 승격한다.
+    보조 출처(교훈·결정 색인) 실패는 '부분 조회'로 STALE 에 남긴다 — 이력 없음(NOT_FOUND)은 아니다.
+    """
+    row = {"source": source, "critical": bool(critical),
+           "error": ("%s: %s" % (type(exc).__name__, exc))[:200]
+           if isinstance(exc, BaseException) else str(exc)[:200]}
+    if row not in _ERRORS:
+        _ERRORS.append(row)
+
+
+def _freshness(hit: dict) -> dict:
+    """근거의 나이 → FRESH / STALE / UNKNOWN (기준 INVESTIGATION_STALE_DAYS, 기본 90일)."""
+    raw = str(hit.get("last_verified") or "").strip()[:10]
+    if not raw:
+        return {"freshness": "UNKNOWN", "age_days": None}
+    try:
+        d = datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError:
+        return {"freshness": "UNKNOWN", "age_days": None}
+    age = (datetime.now(timezone.utc).date() - d).days
+    return {"freshness": "STALE" if age > _stale_days() else "FRESH", "age_days": age}
+
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -49,9 +98,17 @@ def _now_iso() -> str:
 
 def _load_index() -> dict:
     if not INDEX_PATH.exists():
+        # 261230: 레지스트리가 없다 = '조사 이력 0건'이 아니라 조회 실패다.
+        if _state_on():
+            _note_error('INDEX.yaml', 'missing:%s' % INDEX_PATH, critical=True)
         return {'version': '1.0', 'updated_at': _now_iso(), 'areas': {}}
     import yaml
-    return yaml.safe_load(INDEX_PATH.read_text(encoding='utf-8')) or {}
+    try:
+        return yaml.safe_load(INDEX_PATH.read_text(encoding='utf-8')) or {}
+    except Exception as exc:
+        if _state_on():
+            _note_error('INDEX.yaml', exc, critical=True)
+        raise
 
 
 # [DEDUP R5 2026-12-23] old shadowed _save_index (active def is L291):
@@ -101,7 +158,11 @@ def _hash_path(rel_path: str) -> str:
     return hashlib.sha256(rel_path.encode('utf-8')).hexdigest()[:12]
 
 def _search_areas(keyword_lower: str) -> list[dict]:
-    index = _load_index()
+    try:
+        index = _load_index()
+    except Exception as exc:  # 261230: 깨진 INDEX.yaml 은 ERROR 로 남기고 나머지 출처는 계속 본다
+        _note_error('INDEX.yaml', exc, critical=True)
+        index = {'areas': {}}
     hits = []
     raw_areas = index.get('areas', {})
     if isinstance(raw_areas, dict):
@@ -187,7 +248,10 @@ def _search_lessons(keyword_lower: str) -> list[dict]:
     try:
         import yaml
         data = yaml.safe_load(lessons_index_path.read_text(encoding='utf-8')) or {}
-    except Exception:
+    except Exception as exc:
+        # 261230: 교훈 색인이 깨진 것을 '교훈 없음'으로 삼키지 않는다.
+        if _state_on():
+            _note_error('LESSON_INDEX', exc)
         return hits
     lessons = data.get('lessons', []) or []
     for lesson in lessons:
@@ -236,11 +300,22 @@ def _search_decisions(keyword_lower: str) -> list[dict]:
                 try:
                     import yaml
                     data = yaml.safe_load(index_path.read_text(encoding='utf-8')) or {}
-                    meta = data.get('decisions', {}).get(base, {})
+                    # 261230: INDEX.json 의 decisions 는 dict 일 때도 list 일 때도 있다(list 면 .get 이 터져
+                    #    상태·검증일이 조용히 사라졌다). 둘 다 받는다.
+                    raw = data.get('decisions', {}) if isinstance(data, dict) else {}
+                    if isinstance(raw, dict):
+                        meta = raw.get(base, {}) or {}
+                    elif isinstance(raw, list):
+                        meta = next((x for x in raw if isinstance(x, dict)
+                                     and str(x.get('trace_id') or x.get('id') or '') == base), {}) or {}
+                    else:
+                        meta = {}
                     status = meta.get('status', '')
                     last_verified = meta.get('last_verified', '') or meta.get('updated_at', '')
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # 261230: 결정 색인 상태를 못 읽은 것도 조용히 넘기지 않는다.
+                    if _state_on():
+                        _note_error('DECISION_INDEX', exc)
             hits.append({'kind': 'decision', 'identifier': base, 'score': score, 'path': str(path), 'status': status, 'last_verified': last_verified})
     return hits
 
@@ -383,6 +458,34 @@ def validate() -> dict:
 
 
 def search(keyword: str) -> list[dict]:
+    """검색 결과 목록(기존 모양 유지). 상태가 필요한 호출부는 search_state() 를 쓴다."""
+    return search_state(keyword)["hits"]
+
+
+def search_state(keyword: str) -> dict:
+    """{'state','hits','errors','stale_days'} — FOUND / NOT_FOUND / STALE / ERROR."""
+    _ERRORS.clear()
+    hits = _search(keyword)
+    if _state_on():
+        for h in hits:
+            h.update(_freshness(h))
+    errors = list(_ERRORS)
+    fresh = [h for h in hits if h.get("freshness") == "FRESH"]
+    critical = [e for e in errors if e.get("critical")]
+    if critical:
+        state = ERROR            # 주 레지스트리를 못 읽었다 = '이력 없음'이 아니다
+    elif errors:
+        state = STALE            # 보조 출처 실패 → 부분 조회(정상 결과로 팔지 않는다)
+    elif hits and (fresh or not _state_on()):
+        state = FOUND
+    elif hits:
+        state = STALE            # 히트는 있는데 최신 근거가 없다(오래됨/미확인)
+    else:
+        state = NOT_FOUND
+    return {"state": state, "hits": hits, "errors": errors, "stale_days": _stale_days()}
+
+
+def _search(keyword: str) -> list[dict]:
     keyword_lower = keyword.strip().lower()
     terms = []
     for term in re.findall(r"[가-힣A-Za-z0-9_-]{2,}", keyword_lower):
@@ -398,7 +501,11 @@ def search(keyword: str) -> list[dict]:
     for term in terms:
         matches_by_term[term] = _search_areas(term)
         hits.extend(matches_by_term[term])
-    index = _load_index()
+    try:
+        index = _load_index()
+    except Exception as exc:  # 261230: 깨진 INDEX.yaml 은 ERROR 로 남기고, AREAS 낱장 조회는 계속한다
+        _note_error('INDEX.yaml', exc, critical=True)
+        index = {'areas': {}}
     indexed_paths = {
         str(meta.get('path', ''))
         for meta in _normalize_areas(index).values()
@@ -568,9 +675,15 @@ def main() -> int:
         return 2
     cmd = sys.argv[1]
     if cmd == 'search' and len(sys.argv) >= 3:
-        hits = search(sys.argv[2])
-        print(__import__('json').dumps(_safe({'hits': hits}), ensure_ascii=False))
-        return 0
+        res = search_state(sys.argv[2])
+        if not _state_on():
+            print(__import__('json').dumps(_safe({'hits': res['hits']}), ensure_ascii=False))
+            return 0
+        # 261230: ERROR 는 rc=1 — '이력 없음(rc=0)'으로 보고하지 않는다.
+        print(__import__('json').dumps(_safe({'state': res['state'], 'hits': res['hits'],
+                                              'errors': res['errors'], 'stale_days': res['stale_days']}),
+                                        ensure_ascii=False))
+        return 1 if res['state'] == ERROR else 0
     if cmd == 'register' and len(sys.argv) >= 7:
       keywords = []
       extra = {}

@@ -200,10 +200,10 @@ def _adaptive_sched_shadow_v1(out, prev_ls, now_ts, lane=None):
 
 
 # 261230 ADAPTIVE_SCHED_STAGGER_V1 (canary=1 전용): 회복 순간 allowed_wip 급증을 30초당 +1칸으로 제한.
-# 롤백(0ms): ADAPTIVE_SCHED_CANARY=0(기본) · ADAPTIVE_SCHED_STAGGER_V1=0 · ADAPTIVE_RESOURCE_SCHED_V1=0 · ENV=0 → 미호출(원본 동등).
+# 261230 보물A-2: 기본 ON(ADAPTIVE_SCHED_CANARY 기본=1). 롤백(1초): ADAPTIVE_SCHED_CANARY=0 · ADAPTIVE_SCHED_STAGGER_V1=0 · ADAPTIVE_RESOURCE_SCHED_V1=0 · ENV=0 → 미호출(원본 동등).
 def _adaptive_sched_stagger_apply(out, prev_ls, now_ts):
     try:
-        if str(os.environ.get("ADAPTIVE_SCHED_CANARY", "0")).strip() != "1":
+        if str(os.environ.get("ADAPTIVE_SCHED_CANARY", "1")).strip() != "1":
             return None
         if str(os.environ.get("ADAPTIVE_SCHED_STAGGER_V1", "1")).strip().lower() in ("0", "false", "off", "no"):
             return None
@@ -1053,6 +1053,52 @@ def _apply_aimd_psi_v1(out, prev_ls, queued=0, timeout_rc124=False, now_ts=None)
     return rec
 
 
+# ══════════════════ 261230 부품Top3: cpu_psi_brake → load_gate allowed 판정 ══════════════════
+#  cpu_psi_brake.should_defer(heavy=True) 1줄 연결 — 3분 평균 CPU PSI(avg300) 히스테리시스 브레이크.
+#  defer 면 heavy 차선 판정만 allowed=False·blocked=True 로 닫고 out['cpu_psi_brake'] 에 근거를 남긴다.
+#  실패는 열린 쪽(기존 판정 그대로) · 경량(light) 차선과 합성 입력 시험은 건드리지 않는다.
+#  롤백(1초): CPU_PSI_BRAKE_V1=0 (이 훅 기준 기본 ON — 미설정이면 켠 것으로 본다).
+_CPU_PSI_BRAKE_HOOK_DEFAULT_ON = True
+
+
+def cpu_psi_brake_hook_on(env=None):
+    """이 훅의 스위치: CPU_PSI_BRAKE_V1=0/false/off/no 만 끔. 미설정 = ON."""
+    _e = os.environ if env is None else env
+    v = _e.get("CPU_PSI_BRAKE_V1")
+    if v is None:
+        return _CPU_PSI_BRAKE_HOOK_DEFAULT_ON
+    return str(v).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _cpu_psi_brake_heavy(out, lane=None):
+    """heavy 차선 allowed 판정부에 cpu_psi_brake.should_defer(heavy=True) 를 1줄로 얹는다."""
+    try:
+        if out.get("allowed") is False or out.get("blocked") is True:
+            return None  # 이미 차단 — 기존 판정을 덮지 않는다
+        if str(lane or "heavy").strip().lower() == "light":
+            return None
+        if not cpu_psi_brake_hook_on():
+            return None
+        import cpu_psi_brake as _cpb
+        _prev = os.environ.get("CPU_PSI_BRAKE_V1")
+        if _prev is None:
+            os.environ["CPU_PSI_BRAKE_V1"] = "1"   # 훅 기본 ON(cpu_psi_brake 자체 기본은 0)
+        try:
+            defer, why = _cpb.should_defer(heavy=True)
+        finally:
+            if _prev is None:
+                os.environ.pop("CPU_PSI_BRAKE_V1", None)
+        rec = {"defer": bool(defer), "why": str(why)[:200]}
+        out["cpu_psi_brake"] = rec
+        if defer:
+            out["allowed"] = False
+            out["blocked"] = True
+            out["reason"] = "psi_brake:" + str(out.get("reason") or "")
+        return rec
+    except Exception:
+        return None
+
+
 def _check_inner(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhmm=None, swap_rate_per_s=None, mem_available_mb=None, swap_pressure_since=None, now_ts=None, express=False, kind=None, tier=None, lane=None):
     real_adaptive_input = all(v is None for v in (load1, d_count, iowait_pct, swap_rate_per_s, mem_available_mb, now_ts))
     _lane = resolve_lane(express=express, kind=kind, tier=tier, lane=lane)
@@ -1182,6 +1228,9 @@ def _check_inner(persist=True, load1=None, d_count=None, rng=None, iowait_pct=No
         if type(_queued_hint) is not int or _queued_hint < 0:
             _queued_hint = 0
         _apply_aimd_psi_v1(out, prev_ls, queued=_queued_hint, timeout_rc124=(_ra.get("timeout_new") is True), now_ts=now_ts)
+    # 261230 부품Top3: 실측 입력일 때만 heavy 차선에 PSI 브레이크 1줄(합성 입력 시험·기존 판정 무손상).
+    if real_adaptive_input:
+        _cpu_psi_brake_heavy(out, _lane)
     out["backoff_s"] = _compute_backoff_s(out)
     # 261229-223: AIMD 경로에서도 band/max_lanes 지속 시작 시각을 남긴다(회수 대기 몇 분째인지 관측).
     try:
@@ -1210,7 +1259,7 @@ def _check_inner(persist=True, load1=None, d_count=None, rng=None, iowait_pct=No
         _lt.log_event("load_gate", "block" if out.get("blocked") else "resume",
                       round(float(load1), 2), f"{out.get('band')}:{out.get('reason')}")
     if real_adaptive_input and _aimd_applied and _lane != "light":
-        _adaptive_sched_stagger_apply(out, prev_ls, now_ts)  # 261230 canary=1 전용 stagger(기본 0 → no-op)
+        _adaptive_sched_stagger_apply(out, prev_ls, now_ts)  # 261230 canary stagger — 보물A-2 기본 ON(롤백 ADAPTIVE_SCHED_CANARY=0 → no-op)
         _sh_v1 = _adaptive_sched_shadow_v1(out, prev_ls, now_ts, lane=_lane)
         if isinstance(_sh_v1, dict):
             out["adaptive_sched_shadow_v1"] = _sh_v1

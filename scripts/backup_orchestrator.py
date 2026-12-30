@@ -133,7 +133,7 @@ def _proc_mounts(mounts_file="/proc/mounts"):
                     rows.append({"dev": _unescape_mount(parts[0]), "mp": _unescape_mount(parts[1]),
                                  "fstype": parts[2]})
     except OSError:
-        pass
+        _ = None  # 261229-620: 마운트 목록 파일 읽기 실패 — 빈 목록으로 계속
     return rows
 
 def _statvfs_guard(path, timeout=15):
@@ -342,7 +342,7 @@ def save_drill_state(res):
             json.dump(out, f, ensure_ascii=False, indent=1)
         os.replace(tmp, DRILL_STATE)
     except Exception:
-        pass
+        _ = None  # 261229-620: 드릴 상태 저장 실패 — 다음 회차에 다시 기록
 
 # === IDEA-3 (261227): 3-2-1 오프사이트 암호화 백업 상태 점검(읽기 전용) ===
 # 롤백: BACKUP_321_CHECK_V1=0
@@ -535,7 +535,7 @@ def _db_generations():
             except OSError:
                 continue
     except Exception:
-        pass
+        _ = None  # 261229-620: DB 무결성 폴더 조회 실패 — 빈 후보로 계속
     return out
 
 

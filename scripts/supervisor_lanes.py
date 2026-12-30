@@ -147,7 +147,7 @@ try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
 except Exception:
     class _LT_RELIC:
         LANE_FULL_MAX, LANE_HALF_MAX = 22.0, 28.0
-_WIP_CANARY_ON = os.environ.get("WIP_CANARY_6_V1", "0").strip() == "1"
+_WIP_CANARY_ON = False  # RETIRED_OFF_261230: WIP_CANARY_6_V1 은퇴(allowed_wip와 겹치는 옛 상한 카나리아 — 영구 OFF)
 def _apply_canary_cap(cap):
     """261229-280 WIP 카나리: WIP_CANARY_6_V1=1 이면 신규 착수 상한을 6으로 조인다(기본 0=종전 동작)."""
     if _WIP_CANARY_ON:
@@ -573,7 +573,7 @@ out={"ts":time.strftime("%F %T"),"load":round(load,2),"cap":cap,"inprogress":len
      "skipped_intentional_stop":skipped,
      "idle":idle,"busy_apps":sorted(busy_apps),"plan":plan,
      "perf_used":bool(_PERF),"perf_n":len(_PERF)}
-out["wip_canary"] = os.environ.get("WIP_CANARY_6_V1","0").strip()=="1"
+out["wip_canary"] = False  # RETIRED_OFF_261230: WIP_CANARY_6_V1 은퇴
 out["file_lanes"] = {"serial": "declared_files_conflict_skip", "parallel": "independent_files_slots"}
 # 수신 확인: 지난 배치 계획의 티켓이 아직 대기에 있으면 미수신으로 기록한다
 prev={}

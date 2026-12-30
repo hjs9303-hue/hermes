@@ -86,6 +86,12 @@
             </a>
         </div>
     </section>
+
+    <!-- 261230-10 반엔트로피·자율성 10카드 위젯 마운트 (진단스냅샷 정적 별칭 → 10카드) · 롤백: 이 블록 제거 또는 AE_WIDGET_ENABLED=0 -->
+    <section id="ae-widget-home" aria-label="역엔트로피 · 자율성 10카드 위젯">
+        <div id="ae-widget-home-mount" data-ae-widget-mount></div>
+        <script type="module" src="/widgets/anti-entropy/ae-widget-mount.js?v=261230"></script>
+    </section>
 </div>
 <div id="tab-youtube" class="view-content">
     <div class="pills-container" style="margin-bottom: 10px;">

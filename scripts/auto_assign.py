@@ -884,7 +884,7 @@ for a in agents:
      _drm_tid=str(it[4].get("id") or "")
      if _drm_tid not in _DRM_NOTED:
       _DRM_NOTED.add(_drm_tid); note(f"drm_tier2_observe agent={a} ticket={_drm_tid} score={_drm.get('score')} reason={_drm.get('reason','')}")
-     if str(os.environ.get("DIFFICULTY_ROUTE_MEM_ENFORCE_V1","0")).strip().lower() in ("1","true","on","yes"):
+     if str(os.environ.get("DIFFICULTY_ROUTE_MEM_ENFORCE_V1","1")).strip().lower() in ("1","true","on","yes"):  # 261230 보물B-5: 기본 ON 승격 · 1초 롤백 DIFFICULTY_ROUTE_MEM_ENFORCE_V1=0
       continue
    if a in assist_only:
     _st=(it[4].get('stage') or '')+' '+(it[4].get('tier') or '')+' '+(it[4].get('title') or '')+' '+(it[4].get('tags') or '')

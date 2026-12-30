@@ -325,7 +325,17 @@ def cmd_comment(a):
                     break
             lines.insert(ins + 1, entry)
             new_body = "\n".join(lines).rstrip("\n") + "\n"
-        write_fm(p, meta, new_body)
+        # 261230 BOARD_FINE_LOCK_ALL_V1: 디스패치 전역 락 대신 쓰기만 짧게 잠근다(락 밖에서 찾기·읽기).
+        #   락 안에서 본문이 그대로인지 대조해 그 사이 남의 수정을 덮어쓰지 않는다(다르면 다시 실행 안내).
+        with _board_lock("comment", timeout=10):
+            try:
+                _cm, _cb = parse(p)
+            except Exception:
+                _cm, _cb = {}, ""
+            if (_cb or "").strip() != (body or "").strip():
+                say(f"[warn] comment: {tid} 가 그 사이 바뀌었습니다 — 쓰지 않았으니 다시 실행해 주세요.")
+                return 3
+            write_fm(p, meta, new_body)
     except Exception as exc:  # noqa: BLE001
         say(f"[error] comment 실패: {exc}")
         return 2
@@ -633,6 +643,46 @@ def _qbr_block_with_translation(meta, reason):
     return reason
 
 
+def _claim_display_block_166(meta, body=None, who=None):
+    # 261230-166: 표시(claimable)와 실제 선점 판정 맞추기 — 유효 임대·무거운 일 자리 없음도 차단 사유로 본다.
+    # resume_after 는 원래 게이트가 이미 본다. 롤백: CLAIM_DISPLAY_166_V1=0.
+    # 판정 실패 시 통과(표시용) — 실제 선점 입구의 적응형 관문은 그대로다.
+    if str(os.environ.get("CLAIM_DISPLAY_166_V1", "1")).strip() == "0":
+        return ""
+    _m = meta if isinstance(meta, dict) else {}
+    _who = str(who or "").strip().lower()
+    _leased = str(_m.get("leased_by") or "").strip()
+    if _leased and _leased.lower() != _who:
+        try:
+            _lu = parse_resume(_m.get("lease_until"))
+        except Exception:
+            _lu = None
+        if _lu is not None:
+            import datetime as _dt166
+            if _lu > _dt166.datetime.now():
+                return (f"임대 유효(leased_by: {_leased} · lease_until: {str(_m.get('lease_until') or '').strip()}) — "
+                        "고치는 법: 임대 만료 뒤 선점하거나 임대자가 반납하세요")
+    _holders = {str(_m.get("claimed_by") or "").strip().lower(), _leased.lower()}
+    if _who and _who in _holders:
+        return ""
+    if str(os.environ.get("ADAPTIVE_SCHED_CANARY", "1")).strip() != "1":
+        return ""
+    try:
+        from zr_modules import adaptive_sched_v1 as _as166
+        if not _as166.canary_enabled():
+            return ""
+        _mm = dict(_m)
+        if not _mm.get("_body"):
+            _mm["_body"] = str(body or "")[:800]
+        _v = _as166.admit_for_canary(_mm, who=_who)
+        if not _v.get("allow", True):
+            return (f"무거운 일 자리 없음(heavy room={_v.get('room')} · {_v.get('rtype')} · {_v.get('reason')}) — "
+                    "고치는 법: 진행 중 무거운 일이 끝나 자리가 나면 선점하세요")
+    except Exception:
+        return ""
+    return ""
+
+
 def _claim_gate_block(meta, root, body=None, who=None, completion_only=False):
     """QB_ROLE_FILTER_V1: 다른 입구(pick_next 등)에서도 role 게이트를 먼저 본다.
 
@@ -663,7 +713,12 @@ def _claim_gate_block(meta, root, body=None, who=None, completion_only=False):
             if _co_br and _auto_blocked_reason_only(_co_br):
                 _m2["blocked_reason"] = ""
             return _qbr_block_with_translation(meta, _qbr_orig_claim_gate_block(_m2, root, body, who=who))
-    return _qbr_block_with_translation(meta, _qbr_orig_claim_gate_block(meta, root, body, who=who))
+    _base166 = _qbr_orig_claim_gate_block(meta, root, body, who=who)
+    if _base166:
+        return _qbr_block_with_translation(meta, _base166)
+    if completion_only:
+        return _qbr_block_with_translation(meta, "")
+    return _qbr_block_with_translation(meta, _claim_display_block_166(meta, body, who))
 
 
 def _qb_role_bind_modules():
@@ -1074,6 +1129,38 @@ def _auto_blocked_reason_only(v):
     return True
 
 
+def _cmd_axis3batch(a):
+    """261230 AXIS3_CORE_TRIO_V1: 3축 코어 병렬 배치 계획(NOW 필터·비충돌 선택·0슬롯 대기 해제·충돌 미리보기) · 읽기 전용."""
+    import json as _ax3_json
+    try:
+        import importlib
+        _d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "axis3_core_modules")
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        _g = importlib.import_module("axis3_glue")
+        res = _g.axis3_batch_plan(root=getattr(a, "root", None),
+                                  max_slots=int(getattr(a, "max_slots", 4) or 4))
+    except Exception as e:
+        res = {"status": "error", "error": "%s: %s" % (type(e).__name__, str(e)[:160])}
+    if getattr(a, "json", False):
+        print(_ax3_json.dumps(res, ensure_ascii=False, indent=1))
+    else:
+        sel = res.get("selected") or []
+        zero = res.get("released_zero_slot") or []
+        print("[axis3batch] status=%s now=%s/%s held=%d avail=%s selected=%d released_zero=%d conflicts=%d (%.1fms)" % (
+            res.get("status"), res.get("tickets_now"), res.get("tickets_total"),
+            len(res.get("held_slots") or []), res.get("available_slots"),
+            len(sel), len(zero), len(res.get("conflicts") or []), float(res.get("elapsed_ms") or 0)))
+        for s in sel:
+            print("  + %s score=%s unlocks=%s paths=%s affinity=%s" % (
+                s.get("ticket_id"), s.get("score"), s.get("downstream_unlocks"),
+                ",".join(s.get("target_paths") or [])[:80],
+                (res.get("affinity") or {}).get(s.get("ticket_id"))))
+        for z in zero[:8]:
+            print("  - 0slot wait %s (%s)" % (z.get("ticket_id"), z.get("status")))
+    return 0
+
+
 def main():
 
     try:
@@ -1273,10 +1360,17 @@ def main():
     sp.add_argument("--b", default=""); sp.add_argument("--out", default="")
     sp.add_argument("--target", default=""); sp.add_argument("--ticket", default="")
     sp.add_argument("--files", default="")
+    # 261230 AXIS3_CORE_TRIO_V1: 3축 코어 NOW 티켓 비충돌 병렬 배치/0슬롯 대기 해제/충돌 미리보기(읽기 전용)
+    sp = sub.add_parser("axis3batch", help="3축 코어: NOW 티켓 비충돌 병렬 배치/0슬롯 해제/충돌 미리보기(읽기 전용)")
+    sp.add_argument("--max-slots", type=int, default=4)
+    sp.add_argument("--json", action="store_true")
     if len(sys.argv) >= 2 and sys.argv[1] == "done" and "--verify-level" in sys.argv:
         say("[안내] 알 수 없는 옵션: --verify-level (CLI 옵션이 아니라 티켓 머리말 verify_level 필드로 적으세요)")
         return 2
     a = p.parse_args()
+    # 261230 AXIS3_CORE_TRIO_V1: 3축 배치 계획은 읽기 전용 — 보드 락·상태전이 밖에서 바로 반환한다
+    if getattr(a, "cmd", None) == "axis3batch":
+        return _cmd_axis3batch(a)
     # 261226-P1-WORKERS-REGISTRY-SSOT: 일꾼 이름표 단일 정본(workers_registry.json) 별칭 번역기
     #   --who/--to 의 옛 별칭·한글 표시명(keyring_20·피클3·뮤즈4)을 정본 일꾼 ID로 번역한다.
     #   롤백: WORKERS_REGISTRY_V1=0
@@ -1318,6 +1412,16 @@ def main():
         _lm = None
     _board_opt = os.environ.get("BOARD_OPT_V1", "1") != "0"
     _fine_locked_cmds = {"done", "claim", "next", "add", "recheck", "fast-close"}
+    if os.environ.get("BOARD_FINE_LOCK_ALL_V1", "1").strip() != "0":
+        # 261230 BOARD_FINE_LOCK_ALL_V1: 잦은 명령(touch·comment)도 '락 밖 읽기 + 상태전이만 짧은 락'으로 옮긴다.
+        #   실측 최장 보유: touch 11.7s · comment 2.6s — 그동안 claim/next 가 전역 락을 기다렸다.
+        #   각 명령은 자기 안에서 _board_lock("touch"/"comment", timeout=10) 로 쓰기 구간만 잠근다.
+        #   롤백(=0): 예전처럼 디스패치 전체를 전역 락으로 감싼다.
+        _fine_locked_cmds |= {"touch", "comment"}
+    # 261230 BOARD_LOCK_SLIM_V1(기본 ON): normalize 도 명령 전체 board.lock 대신 잠금 밖 스캔 + 파일별 짧은 락
+    #   (qb_split_flow.cmd_normalize 의 pending_writes). 롤백(1초): BOARD_LOCK_SLIM_V1=0 → 예전처럼 전체 락.
+    if os.environ.get("BOARD_LOCK_SLIM_V1", "1").strip() != "0":
+        _fine_locked_cmds.add("normalize")
     # 보드 락: 상태 변경이 겹치지 않게 디스패치 전체를 감싼다(개선안 1, 2026-12-14).
     # 261220-907: 읽기 전용(list)은 락 없이 즉시 반환한다.
     # 261226-215 (BOARD_OPT_V1): done/claim/next/add/recheck 는 파일탐색·구문검사·완료게이트를
@@ -1399,6 +1503,341 @@ try:
 except Exception:
     pass
 _qb_join_namespaces()  # 3차 동기화(zr_queue 선택 import 반영)
+
+
+# ───────── 261230 MK14 MK14_READY_INDEX_V1(기본 OFF="0"): 미래 보류 티켓 반복 파싱 제외 계약 ─────────
+# 출처 milkit: cp_codex_mk13_15.txt > ready_exclusion_contract.py (sha256 43bad03d…, 13/13 PASS)
+# · 켜기: MK14_READY_INDEX_V1=1 · 기본 "0"=legacy(기존 리스트 파싱 그대로).
+# · ready=false + WAITING + 미래 resume_after 인 티켓이 기존 정본 스냅샷과
+#   id/generation/state_revision/owner_id/lease_revision/prereq_revision/policy_revision,
+#   source_sha/prereq_sha, authority/snapshot/dependency 완전성, 관측·신선도 시각이
+#   모두 같을 때만 'EXCLUDE_PARSE_CANDIDATE' 후보를 돌려준다(claim/ready/release 권한 아님).
+# · 변경·도래·만료·사유 미상은 PARSE_EXISTING(기존 full parse). 새 인덱스 파일 생성 없음.
+import math as _mk14_math
+import re as _mk14_re
+
+MK14_FLAG = "MK14_READY_INDEX_V1"
+MK14_HEX = _mk14_re.compile(r"[0-9a-f]{64}\Z")
+# 같은 권위 리버전, 정확한 범위; 값이 바뀌면 재사용 무효.
+MK14_TEXT_KEYS = ("ticket_id", "generation", "state_revision", "owner_id",
+                  "lease_revision", "prereq_revision", "policy_revision")
+MK14_SHA_KEYS = ("source_sha", "prereq_sha")
+MK14_KNOWN_BLOCKS = frozenset(("DEFERRED_UNTIL", "DECISION_PENDING", "PREREQUISITE_PENDING",
+                               "OWNER_PENDING", "INTAKE_BLOCKED"))
+
+
+def mk14_ready_index_on():
+    """기본 OFF("0"). MK14_READY_INDEX_V1=="1" 일 때만 ON."""
+    return os.environ.get(MK14_FLAG, "0") == "1"
+
+
+def _mk14_text(v):
+    return isinstance(v, str) and bool(v.strip()) and len(v) <= 256
+
+
+def _mk14_sha_ok(v):
+    return isinstance(v, str) and bool(MK14_HEX.fullmatch(v))
+
+
+def _mk14_time(v):
+    return type(v) in (int, float) and 0 <= v <= 10**13 and _mk14_math.isfinite(v)
+
+
+def mk14_exclusion(current, cached, *, now, enabled=None):
+    """파싱 건너뛰기 후보만 반환 — claim/ready/release 권한은 절대 아님.
+
+    호출자가 기존 저장소로 얻은 현재 권위 스냅샷 메타와 기존 조회 결과 하나를 넘긴다.
+    여기서는 스캔·I/O를 하지 않는다. current와 cached는 같은 티켓·입력 리버전을 기술해야 한다.
+    """
+    on = mk14_ready_index_on() if enabled is None else enabled is True
+    base = {"claim_authorized": False, "state_changed": False,
+            "write_index": False, "release_authorized": False}
+
+    def check(reason):
+        return {**base, "action": "PARSE_EXISTING", "reason": reason}
+
+    if not on:
+        return {**base, "action": "LEGACY", "reason": "OFF"}
+    if not _mk14_time(now) or not isinstance(current, dict) or not isinstance(cached, dict):
+        return check("UNKNOWN_METADATA")
+    if (current.get("authority_verified") is not True
+            or current.get("snapshot_complete") is not True
+            or current.get("dependency_complete") is not True
+            or cached.get("authority_verified") is not True
+            or cached.get("snapshot_complete") is not True
+            or cached.get("dependency_complete") is not True):
+        return check("AUTHORITY_OR_DEPENDENCY_UNKNOWN")
+    for k in MK14_TEXT_KEYS:
+        if not _mk14_text(current.get(k)) or current[k] != cached.get(k):
+            return check("IDENTITY_OR_REVISION_CHANGED")
+    for k in MK14_SHA_KEYS:
+        if not _mk14_sha_ok(current.get(k)) or current[k] != cached.get(k):
+            return check("FINGERPRINT_CHANGED_OR_UNKNOWN")
+    if current.get("ready") is not False or cached.get("ready") is not False:
+        return check("READY_NOT_CONFIRMED_FALSE")
+    if current.get("state") != "WAITING" or cached.get("state") != "WAITING":
+        return check("STATE_CHANGED")
+    reason = current.get("claim_block")
+    if not isinstance(reason, str) or reason not in MK14_KNOWN_BLOCKS or cached.get("claim_block") != reason:
+        return check("UNKNOWN_BLOCK_REASON")
+    resume = current.get("resume_after")
+    if not _mk14_time(resume) or resume != cached.get("resume_after"):
+        return check("DUE_CHANGED_OR_UNKNOWN")
+    # 같은 gen/lease라도 호출자가 새 검증 범위를 갖추지 못하면 적지적이다.
+    cur_obs, cache_obs = current.get("observed_at"), cached.get("observed_at")
+    cur_exp, cache_exp = current.get("fresh_until"), cached.get("fresh_until")
+    if not all(_mk14_time(v) for v in (cur_obs, cache_obs, cur_exp, cache_exp)):
+        return check("FRESHNESS_UNKNOWN")
+    if (cache_obs > cur_obs or cur_obs > now or cur_exp <= cur_obs
+            or cache_exp <= cache_obs):
+        return check("CLOCK_OR_REVISION_UNKNOWN")
+    expiry = min(cur_exp, cache_exp, resume)
+    if not now < expiry:
+        return check("DUE_OR_STALE")
+    return {**base, "action": "EXCLUDE_PARSE_CANDIDATE", "reason": reason,
+            "ticket_id": current["ticket_id"], "valid_before": expiry}
+
+
+def mk14_block_display(meta):
+    """사유 누락은 명시적 UNKNOWN — 임의의 작업 권한을 생성하지 않는다."""
+    if not mk14_ready_index_on():
+        return {"status": "LEGACY", "write": False}
+    r = meta.get("claim_block") if isinstance(meta, dict) else None
+    if isinstance(r, str) and r in MK14_KNOWN_BLOCKS:
+        return {"status": r, "write": False}
+    return {"status": "UNKNOWN", "write": False}
+
+
+def selftest_mk14_ready_index():
+    """MK14 계약 격리 자체시험(13족). OFF=LEGACY · ON 정상/반례 포함."""
+    import unittest as _mk14_ut
+    from unittest.mock import patch as _mk14_patch
+
+    class _Tests(_mk14_ut.TestCase):
+        def setUp(self):
+            self.row = dict(ticket_id="ticket", generation="3", state_revision="sr1",
+                            owner_id="owner", lease_revision="lr1", prereq_revision="pr1",
+                            policy_revision="po1", source_sha="a" * 64, prereq_sha="b" * 64,
+                            authority_verified=True, snapshot_complete=True,
+                            dependency_complete=True, ready=False, state="WAITING",
+                            claim_block="DEFERRED_UNTIL", resume_after=200,
+                            observed_at=100, fresh_until=160)
+            self.cache = dict(self.row, observed_at=95, fresh_until=155)
+
+        def act(self, now=120, enabled=True):
+            return mk14_exclusion(self.row, self.cache, now=now, enabled=enabled)
+
+        def test_off(self):
+            self.assertEqual(self.act(enabled=False)["action"], "LEGACY")
+
+        def test_default_env_off(self):
+            with _mk14_patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(MK14_FLAG, None)
+                self.assertEqual(mk14_exclusion(self.row, self.cache, now=120)["action"], "LEGACY")
+            with _mk14_patch.dict(os.environ, {MK14_FLAG: "1"}):
+                self.assertEqual(mk14_exclusion(self.row, self.cache, now=120)["action"],
+                                 "EXCLUDE_PARSE_CANDIDATE")
+
+        def test_candidate(self):
+            out = self.act()
+            self.assertEqual((out["action"], out["valid_before"]),
+                             ("EXCLUDE_PARSE_CANDIDATE", 155))
+            self.assertFalse(out["claim_authorized"])
+            self.assertFalse(out["write_index"])
+
+        def test_stale_and_due(self):
+            self.assertEqual(self.act(now=155)["action"], "PARSE_EXISTING")
+            self.row["resume_after"] = self.cache["resume_after"] = 120
+            self.assertEqual(self.act()["action"], "PARSE_EXISTING")
+
+        def test_state_change(self):
+            self.row["state_revision"] = "sr2"
+            self.assertEqual(self.act()["reason"], "IDENTITY_OR_REVISION_CHANGED")
+
+        def test_prereq_change(self):
+            self.row["prereq_sha"] = "c" * 64
+            self.assertEqual(self.act()["reason"], "FINGERPRINT_CHANGED_OR_UNKNOWN")
+
+        def test_lease_change(self):
+            self.row["lease_revision"] = "lr2"
+            self.assertEqual(self.act()["action"], "PARSE_EXISTING")
+
+        def test_ready_true(self):
+            self.row["ready"] = True
+            self.assertEqual(self.act()["action"], "PARSE_EXISTING")
+
+        def test_blank_reason(self):
+            self.row["claim_block"] = ""
+            self.assertEqual(self.act()["reason"], "UNKNOWN_BLOCK_REASON")
+            with _mk14_patch.dict(os.environ, {MK14_FLAG: "1"}):
+                self.assertEqual(mk14_block_display(self.row), {"status": "UNKNOWN", "write": False})
+
+        def test_bad_reason_type(self):
+            self.row["claim_block"] = []
+            self.assertEqual(self.act()["reason"], "UNKNOWN_BLOCK_REASON")
+
+        def test_dependency_unknown(self):
+            self.row["dependency_complete"] = False
+            self.assertEqual(self.act()["action"], "PARSE_EXISTING")
+
+        def test_clock_unknown(self):
+            self.row["observed_at"] = 121
+            self.assertEqual(self.act()["action"], "PARSE_EXISTING")
+
+        def test_authority_unknown(self):
+            self.row["authority_verified"] = False
+            self.assertEqual(self.act()["action"], "PARSE_EXISTING")
+
+        def test_gen_change(self):
+            self.row["generation"] = "4"
+            self.assertEqual(self.act()["action"], "PARSE_EXISTING")
+
+    import unittest as _u
+    import io as _io
+    suite = _u.defaultTestLoader.loadTestsFromTestCase(_Tests)
+    res = _u.TextTestRunner(stream=_io.StringIO(), verbosity=0).run(suite)
+    ok = res.wasSuccessful() and res.testsRun == 14
+    print("MK14_READY_INDEX_SELFTEST:", "PASS" if ok else "FAIL",
+          "ran=%d failures=%d errors=%d" % (res.testsRun, len(res.failures), len(res.errors)))
+    return 0 if ok else 1
+
+
+
+# ───────── 261230-141 MK14 소비부 배선: list 전체 파싱 제외(기본 OFF) ─────────
+# 생산자: queue.db tickets 행(id·filename·folder·resume_after) + 파일 stat(mtime·size).
+# queue.db 에 ready/claim_block 이 없어 머리말(16KB) 경량 스캔과 DB 행(id·resume_after)이
+# 일치하고 stat 캐시 키가 읽기 전후 동일(스캔 중 무변경)·mtime<=now(신선)일 때만
+# mk14_exclusion 후보로 넘긴다.
+# 261230 MK14FIX: queue.db updated_at 은 거울 시각(time.time())이라 파일 mtime 과 같을 수
+# 없다(미러 뒤 파일이 다시 쓰이면 mtime 이 더 새로움 — deferred 15건 중 13건 불일치).
+# DB 대조는 id·resume_after 로 하고, 신선도(observed_at)는 파일 mtime 으로 삼는다.
+# 불일치·의존 미확인·읽기 오류는 UNKNOWN 으로 기존 전체 파싱(PARSE_EXISTING).
+# 제외돼도 행은 머리말 메타로 목록에 그대로 표시한다(자격자 누락 방지, claim 권한 아님).
+_mk14_orig_cmd_list = cmd_list
+_mk14_stats = {"excluded": 0, "candidates": 0}
+
+def _mk14_parse_resume(v):
+    try:
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        s = str(v or "").strip().strip('"').strip("'")
+        if not s:
+            return None
+        d = _dt.fromisoformat(s.replace(" ", "T", 1))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=_tz(_td(hours=9)))
+        return d.timestamp()
+    except Exception:
+        return None
+
+def _mk14_head_meta(p):
+    import re as _re
+    raw = _qb_Path(p).read_bytes()[:16384]
+    meta = {}
+    for line in raw.decode("utf-8", "replace").splitlines()[:220]:
+        if line.startswith("## "):
+            break
+        m = _re.match(r"^([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.*)$", line)
+        if m and m.group(2).strip():
+            meta[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+    return meta, raw
+
+def _mk14_db_rows(root):
+    import sqlite3 as _sq
+    rows = {}
+    _env_db = str(os.environ.get("QUEUE_DB_PATH", "") or "").strip()
+    if _env_db:
+        _cands = [_qb_Path(_env_db)]
+    else:
+        _cands = []
+        if str(root or "").strip():
+            _cands.append(_qb_Path(str(root)) / "queue.db")
+        _cands.append(_qb_Path.home() / ".hermes/state/queue.db")
+    for cand in _cands:
+        try:
+            if not cand.exists():
+                continue
+            con = _sq.connect("file:%s?mode=ro" % cand, uri=True, timeout=2)
+            try:
+                for tid, fn, res, upd, title in con.execute(
+                        "select id,filename,resume_after,updated_at,title from tickets "
+                        "where folder='대기' and resume_after!=''"):
+                    rows[str(fn).split("/")[-1]] = (str(tid), res, float(upd or 0), title or "")
+            finally:
+                con.close()
+            if rows:
+                break
+        except Exception:
+            continue
+    return rows
+
+def cmd_list(a):
+    if not mk14_ready_index_on():
+        return _mk14_orig_cmd_list(a)
+    import hashlib as _hl, time as _time
+    rows = _mk14_db_rows(getattr(a, "root", ""))
+    orig_parse = qb_split_intake.parse
+    _mk14_stats.update(excluded=0, candidates=0)
+    def _parse(p):
+        try:
+            pth = _qb_Path(p)
+            if pth.parent.name != "대기":
+                return orig_parse(p)
+            st0 = pth.stat()
+            meta, raw = _mk14_head_meta(pth)
+            st = pth.stat()
+            if (st0.st_mtime_ns, st0.st_size) != (st.st_mtime_ns, st.st_size):
+                return orig_parse(p)  # 스캔 중 변경 — stat 캐시 키 불일치
+            if str(meta.get("ready") or "").strip().lower() != "false":
+                return orig_parse(p)
+            resume = _mk14_parse_resume(meta.get("resume_after"))
+            now = _time.time()
+            if not resume or resume <= now:
+                return orig_parse(p)
+            _mk14_stats["candidates"] += 1
+            row = rows.get(pth.name)
+            if not row or row[0] != str(meta.get("id") or ""):
+                return orig_parse(p)
+            db_resume = _mk14_parse_resume(row[1])
+            mtime = st.st_mtime
+            # 261230 MK14FIX: DB updated_at(거울 시각)과 mtime 비교 조건 제거.
+            # DB 대조는 id·resume_after 로 하고, 신선도는 파일 mtime(stat 캐시 키)으로.
+            # mtime<=0 이거나 미래(시계 이상)면 기존 전체 파싱으로 안전 후퇴.
+            if not db_resume or abs(db_resume - resume) > 60 or mtime <= 0 or mtime > now:
+                return orig_parse(p)
+            dep = str(meta.get("depends_on") or "").strip()
+            if dep in ("[]", "none", "None"):
+                dep = ""
+            snap = dict(
+                ticket_id=row[0], generation=str(meta.get("lease_epoch") or "0"),
+                state_revision="%d:%d" % (st.st_mtime_ns, st.st_size),
+                owner_id=str(meta.get("owner") or "any"),
+                lease_revision=str(meta.get("lease_epoch") or "0"),
+                prereq_revision=dep or "none", policy_revision="mk14-v1",
+                source_sha=_hl.sha256(raw + str(st.st_size).encode()).hexdigest(),
+                prereq_sha=_hl.sha256((dep + "|" + str(resume)).encode()).hexdigest(),
+                authority_verified=True, snapshot_complete=True,
+                dependency_complete=not dep, ready=False, state="WAITING",
+                claim_block="DEFERRED_UNTIL", resume_after=resume,
+                observed_at=now, fresh_until=resume)
+            cached = dict(snap, observed_at=min(mtime, now))
+            out = mk14_exclusion(snap, cached, now=now)
+            if out.get("action") != "EXCLUDE_PARSE_CANDIDATE":
+                return orig_parse(p)
+            _mk14_stats["excluded"] += 1
+            meta.setdefault("title", row[3])
+            meta["_mk14_excluded"] = "1"
+            return meta, ""
+        except Exception:
+            return orig_parse(p)
+    qb_split_intake.parse = _parse
+    try:
+        rc = _mk14_orig_cmd_list(a)
+    finally:
+        qb_split_intake.parse = orig_parse
+    print("[MK14] 미래 보류 전체파싱 제외 %d건 / 후보 %d건 (claim 권한 아님, 롤백 MK14_READY_INDEX_V1=0)"
+          % (_mk14_stats["excluded"], _mk14_stats["candidates"]))
+    return rc
+
 
 if __name__ == "__main__":
     sys.exit(main())

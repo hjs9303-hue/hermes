@@ -1652,6 +1652,11 @@ now = time.time()
 changed = False
 harvest_items = seen.get("items", {})
 file_mtimes = seen.get("files", {})
+# 261229 C3 + 261230-05: 진행보고·완료요약·완료보고·지시문 요약은 신규 아이디어 수요가 아니므로 수거·표시 제외 (IDEA_HARVEST_PROGRESS_FILTER_V1=0 롤백)
+_pf_on = os.environ.get("IDEA_HARVEST_PROGRESS_FILTER_V1", "1") != "0"
+_PROG_HEAD = re.compile(r"(진행\s*중|진행\s*슬롯|현재\s*진행|동시\s*수정\s*금지|완료\s*(?:요약|보고|현황)|작업\s*완료|지시문|공통\s*지시|절대\s*금지|금지선|역할\s*분담|기상\s*규칙)")
+_PROG_LINE = re.compile(r"(진행\s*보고|진행\s*슬롯|담당\s*분리|KIND/status|오분류|미해결\s*\d+\s*건|새로\s*확인된\s*미해결|현재\s*진행\s*중|완료\s*(?:요약|보고|현황)|완료했|완료됨|(?:적용|배포|검증|수정|구현)\s*완료|절대\s*금지|금지선|지시문|공통\s*지시|무단\s*삭제|작업권\s*침범|비밀값\s*노출|정본\s*무단)")
+_DOC_SKIP_RE = re.compile(r"(지시문|공통지시|완료보고|완료요약|진행보고)")
 
 for box, d in dirs:
     if not d.is_dir():
@@ -1670,18 +1675,15 @@ for box, d in dirs:
         except Exception:
             continue
         cands = []
-        # 261229 C3: 진행보고(KIND/status·진행 슬롯·담당/티켓 연결)는 신규 아이디어 수요가 아니므로 수거 제외 (IDEA_HARVEST_PROGRESS_FILTER_V1=0 롤백)
-        _pf_on = os.environ.get("IDEA_HARVEST_PROGRESS_FILTER_V1", "1") != "0"
-        _PROG_HEAD = re.compile(r"(진행\s*중|진행\s*슬롯|현재\s*진행|동시\s*수정\s*금지)")
-        _PROG_LINE = re.compile(r"(진행\s*보고|진행\s*슬롯|담당\s*분리|KIND/status|오분류|미해결\s*\d+\s*건|새로\s*확인된\s*미해결|현재\s*진행\s*중)")
         _cur_head = ""
+        _doc_skip = _pf_on and bool(_DOC_SKIP_RE.search(fp.name))
         for line in body.splitlines():
             s = line.strip()
             if s.startswith("#"):
                 _cur_head = s
             if re.match(r"^(?:##\s+|[-*]\s+\*\*|\d+\.\s+|[①-⑩]\s+)", s) and 10 <= len(s) <= 95:
                 clean = re.sub(r"^[#*`\-\s\d.①-⑩]+", "", s).replace("**", "").strip()
-                if _pf_on and (_PROG_LINE.search(clean) or _PROG_HEAD.search(_cur_head)):
+                if _pf_on and (_doc_skip or len(clean) < 8 or _PROG_LINE.search(clean) or _PROG_HEAD.search(_cur_head)):
                     continue
                 if any(k in clean for k in ("차단","복원","정산","배선","분리","슬림","감시","게이트","서재","생체","캘린더","캐시","반례","스모크","재개","마운트")):
                     cands.append(clean)
@@ -1703,6 +1705,8 @@ if os.environ.get("IDEA_HARVEST_CLOSE_V1", "1") != "0":
         pass
 for doc, cands in sorted(harvest_items.items(), reverse=True)[:15]:
     for c in cands:
+        if _pf_on and (len(c) < 8 or _PROG_LINE.search(c) or _DOC_SKIP_RE.search(doc)):
+            continue
         _ref = idea_ref(doc, c)
         if _ref in _close_led["closed"]:
             _e = _close_led["closed"][_ref]
@@ -1738,7 +1742,38 @@ GL_FILES=("$SNAP_FILE" "$BOARD_FILE" "$RECEIPT_FILE")
 if [ "${IDEA_HARVEST_V1:-1}" = "1" ]; then GL_FILES+=("$IDEA_FILE"); fi
 drive_gitleaks_gate_many "${GL_FILES[@]}"
 if [ -f "$SNAP_FILE" ] && [ "${GL_BATCH_VERDICT[$SNAP_FILE]:-BLOCK}" = "PASS" ]; then
-  nice -n 15 rclone copyto "$SNAP_FILE" jiwoo:N100_진단스냅샷.json --drive-root-folder-id 12pOz7_XjzCI3vRxJ0k8qr2qsuSg1ocpl --timeout 60s >> "$LOG" 2>&1 || true
+  if nice -n 15 rclone copyto "$SNAP_FILE" jiwoo:N100_진단스냅샷.json --drive-root-folder-id 12pOz7_XjzCI3vRxJ0k8qr2qsuSg1ocpl --timeout 60s >> "$LOG" 2>&1; then
+    # 261230 TIME_AXIS_CANON_META_V1: Drive 업로드 성공 시각·sha 기록 → 다음 스냅샷 timeline.sync_state.drive_synced_at 으로 이어짐
+    if [ "${TIME_AXIS_CANON_META_V1:-1}" != "0" ]; then
+      python3 - "$SNAP_FILE" >> "$LOG" 2>&1 << 'PYTASTAMP'
+import datetime, hashlib, json, os, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+try:
+    b = p.read_bytes()
+    d = json.loads(b.decode("utf-8"))
+    m = d.get("canon_meta") or {}
+    out = {"schema": "timeaxis_drive_sync_stamp_v1", "kind": "N100_진단스냅샷",
+           "remote": "jiwoo:N100_진단스냅샷.json", "box_id": "12pOz7_XjzCI3vRxJ0k8qr2qsuSg1ocpl",
+           "uploaded_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "file_sha256": hashlib.sha256(b).hexdigest(),
+           "sha256": m.get("sha256"),
+           "produced_at": m.get("produced_at"), "revision": m.get("revision")}
+    tp = pathlib.Path("/home/fred9303/.hermes/state/timeaxis_drive_sync_stamp.json")
+    tmp = tp.with_name(tp.name + ".tmp.%d" % os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, tp)
+    print("%s [TAGSTAMP] DRIVE_UPLOADED produced_at=%s rev=%s sha=%s" % (out["uploaded_at"], out["produced_at"], out["revision"], str(out["sha256"])[:12]))
+except Exception as e:
+    print("TAGSTAMP skip %s: %s" % (type(e).__name__, str(e)[:80]))
+PYTASTAMP
+    fi
+  else
+    echo "$(date -Is) [SNAP_UPLOAD] HOLD rclone copyto rc!=0 (다음 회차 재시도)" >> "$LOG"
+  fi
+  if [ -d /mnt/nas_10tb/hermes/05_야간백업/state ]; then cp -f "$SNAP_FILE" /mnt/nas_10tb/hermes/05_야간백업/state/N100_진단스냅샷.json.tmp && mv -f /mnt/nas_10tb/hermes/05_야간백업/state/N100_진단스냅샷.json.tmp /mnt/nas_10tb/hermes/05_야간백업/state/N100_진단스냅샷.json 2>/dev/null || true; fi
 fi
 if [ -f "$BOARD_FILE" ] && [ "${GL_BATCH_VERDICT[$BOARD_FILE]:-BLOCK}" = "PASS" ]; then
   nice -n 15 rclone copyto "$BOARD_FILE" jiwoo:N100_오늘의_상황판.md --drive-root-folder-id 12pOz7_XjzCI3vRxJ0k8qr2qsuSg1ocpl --timeout 60s >> "$LOG" 2>&1 || true
@@ -1914,6 +1949,39 @@ def main():
         "note": "N100 core code/app base roster — 60min overwrite. Metadata only (relpath, sha8, size, mtime, status GO|WAIT); no file contents, no secrets, no private paths.",
         "files": rows,
     }
+    # 261230 TIME_AXIS_CANON_META_V1: 정본 시간축 메타(produced_at·revision·sha256·freshness) — 롤백 TIME_AXIS_CANON_META_V1=0
+    if os.environ.get("TIME_AXIS_CANON_META_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        try:
+            _prev_meta = {}
+            try:
+                if OUT_P.is_file():
+                    _prev_meta = (json.loads(OUT_P.read_text(encoding="utf-8")) or {}).get("canon_meta") or {}
+            except Exception:
+                _prev_meta = {}
+            _ttl = int(os.environ.get("TA_CODEPACK_TTL_S", "7200") or 7200)   # 60분 주기 × 2회 = 2시간
+            _nt = time.time()
+            _cm = {
+                "schema": "timeaxis_canon_meta_v1",
+                "flag": "TIME_AXIS_CANON_META_V1",
+                "kind": "CODEPACK_BASE_SHA_LIVE",
+                "producer": "drive_box_0token_sync.sh#PYBASESHA",
+                "produced_at": now_iso(),
+                "produced_epoch": round(_nt, 3),
+                "revision": int(_prev_meta.get("revision") or 0) + 1,
+                "prev_produced_at": _prev_meta.get("produced_at"),
+                "prev_revision": _prev_meta.get("revision"),
+                "ttl_sec": _ttl,
+                "expires_at": datetime.datetime.fromtimestamp(_nt + _ttl).astimezone().isoformat(timespec="seconds"),
+                "freshness": "LIVE",
+                "sha256": "",
+                "sha_scope": "sort_keys json of payload body without canon_meta",
+            }
+            payload["canon_meta"] = _cm
+            _body = {k: v for k, v in payload.items() if k != "canon_meta"}
+            payload["canon_meta"]["sha256"] = hashlib.sha256(
+                json.dumps(_body, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        except Exception as e:
+            print("%s [BASESHA] canon_meta skip %s: %s" % (now_iso(), type(e).__name__, str(e)[:80]))
     text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
     for tag, rx in BLOCK_PATTERNS:
         if rx.search(text):
@@ -1950,6 +2018,32 @@ def main():
         print("%s [BASESHA] HOLD upload rc=%s %s (다음 회차 재시도)" % (now_iso(), urc, (tail[-1] if tail else "")[:120]))
         return 1
     os.replace(tmp, OUT_P)
+    # 261230 TIME_AXIS_CANON_META_V1: Drive 업로드 성공 기록(정본 전파 확인용) — 롤백 TIME_AXIS_CANON_META_V1=0
+    if os.environ.get("TIME_AXIS_CANON_META_V1", "1").strip().lower() not in ("0", "false", "off", "no"):
+        try:
+            _cm2 = payload.get("canon_meta") or {}
+            _stamp = {
+                "schema": "timeaxis_codepack_drive_sync_stamp_v1",
+                "kind": "CODEPACK_BASE_SHA_LIVE",
+                "remote": REMOTE + REMOTE_NAME,
+                "box_id": BOX_ID,
+                "uploaded_at": now_iso(),
+                "file_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "produced_at": _cm2.get("produced_at"),
+                "revision": _cm2.get("revision"),
+                "canon_sha256": _cm2.get("sha256"),
+            }
+            _sp = STATE / "timeaxis_codepack_drive_sync_stamp.json"
+            _tmp2 = _sp.with_name(_sp.name + ".tmp.%d" % os.getpid())
+            with open(_tmp2, "w", encoding="utf-8") as fh:
+                json.dump(_stamp, fh, ensure_ascii=False, indent=1)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(_tmp2, _sp)
+            print("%s [BASESHA] TAGSTAMP produced_at=%s rev=%s sha=%s" % (
+                _stamp["uploaded_at"], _cm2.get("produced_at"), _cm2.get("revision"), str(_cm2.get("sha256"))[:12]))
+        except Exception as e:
+            print("%s [BASESHA] codepack stamp skip %s: %s" % (now_iso(), type(e).__name__, str(e)[:80]))
     dig = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
     print("%s [BASESHA] UPLOADED %s files=%d go=%d wait=%d missing=%d sha256=%s (60min throttle)" % (
         now_iso(), REMOTE_NAME, len(rows), counts["GO"], counts["WAIT"], counts["MISSING"], dig))
@@ -2051,6 +2145,13 @@ fi
 #  → 통과 READY_TO_PLUG 도장 / 실패 REJECTED(사유) 영수증 (1줄 원장 ~/.hermes/state/cloud_comm_receipts.tsv)
 if [ "${CODEPACK_CONVEYOR_V1:-1}" != "0" ] && [ -f "$HOME/.hermes/scripts/codepack_conveyor.py" ]; then
   python3 "$HOME/.hermes/scripts/codepack_conveyor.py" --run >> "$LOG" 2>&1 || true
+fi
+
+# === 9.1) CONVEYOR_REPLY_PUSH_V1 (261230) — REPLY_<req_id>.json 로컬 아웃박스 → 드라이브 코덱스함 copyto ===
+#  기존 동기화 통로 재사용: codepack_conveyor.py --dispatch-replies 가 rclone copyto 규격 그대로 호출
+#  기본 0=OFF(CONVEYOR_REPLY_V1=1 일 때만) · 아웃박스 비면 rclone 호출 0 · 삭제 0(성공 시 sent/로 이동)
+if [ "${CONVEYOR_REPLY_V1:-0}" = "1" ] && [ -f "$HOME/.hermes/scripts/codepack_conveyor.py" ]; then
+  python3 "$HOME/.hermes/scripts/codepack_conveyor.py" --dispatch-replies >> "$LOG" 2>&1 || true
 fi
 
 # === 9.5) CONVEYOR_TO_TICKET_V1 (261229, =0 1초 롤백) ===
@@ -2771,5 +2872,1084 @@ fi
 
 # ===== ⑦ V2 정적 5앱 실데이터 갱신 (V2_LIVE_REFRESH_V1 · 261229) — 5분 회차 편승, =0 1초 롤백 =====
 [ "${V2_LIVE_REFRESH_V1:-1}" = "0" ] || V2_LIVE_REFRESH_V1=1 timeout 60 python3 "$HOME/.hermes/services/runtime/dashboard/static/staging_v2/refresh_v2_data.py" --quiet >> "$LOG" 2>&1 || true
+
+# ===== ⑧ 제미나이 30분 점검 초경량 0토큰 신호 파일 (GEMINI_SIGNAL_V1 · 261230) =====
+#   롤백: GEMINI_SIGNAL_V1=0 또는 ENV=0 → 즉시 업로드 중단, delete=0 준수.
+#   비밀값·내부 IP·개인정보 0건 · 내용(sha8) 직전과 같으면 업로드 생략.
+_gemini_inbox_signal_push() {
+  [ "${GEMINI_SIGNAL_V1:-1}" = "0" ] && return 0
+  [ "${ENV:-1}" = "0" ] && return 0
+  local SIG_STATE="${GEMINI_SIGNAL_STATE:-$HOME/.hermes/state/gemini_inbox_signal.json}"
+  local SIG_TMP="${SIG_TMP:-/tmp/GEMINI_INBOX_SIGNAL.json.$$}"
+  local OUT_JSON
+  OUT_JSON="$(SIG_STATE="$SIG_STATE" SIG_TMP="$SIG_TMP" python3 - << PYSIG 2>/dev/null
+import datetime, hashlib, json, os, pathlib, re, subprocess
+
+RCLONE = os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone")
+CODEX_ID = "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS"
+STATE_P = pathlib.Path(os.environ["SIG_STATE"])
+TMP_P = pathlib.Path(os.environ["SIG_TMP"])
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+def ls_names(remote, extra):
+    cmd = [RCLONE, "lsjson", remote, "--files-only", "--max-depth", "1"] + extra
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        return None
+    try:
+        arr = json.loads(r.stdout or "[]")
+        return [str(x.get("Name") or "") for x in arr if x.get("Name")]
+    except Exception:
+        return None
+
+g_names = ls_names("gemini_box:", [])
+c_names = ls_names("jiwoo:", ["--drive-root-folder-id", CODEX_ID])
+if g_names is None and c_names is None:
+    print(json.dumps({"action": "skip_rclone_err"}))
+    raise SystemExit(0)
+
+all_names = sorted(set((g_names or []) + (c_names or [])))
+replies_low = [n.lower() for n in all_names if n.upper().startswith("REPLY_")]
+
+def is_replied(name):
+    stem = re.sub(r"\.[^.]+$", "", name)
+    key = re.sub(r"^(ASK|ORDER)_GEMINI_", "", stem, flags=re.I)
+    key = re.sub(r"_20\d{6}$", "", key).lower()
+    if len(key) < 4:
+        return False
+    return any(key in rn for rn in replies_low)
+
+pending = [
+    n for n in all_names
+    if re.match(r"^(ASK_GEMINI_|ORDER_GEMINI_)", n) and not is_replied(n)
+]
+
+# Read snapshot for board_alert (no secrets/IPs/PII)
+board_alert = False
+reasons = []
+for snap_cand in (
+    pathlib.Path.home() / ".hermes/state/N100_진단스냅샷.json",
+    pathlib.Path("/mnt/nas_10tb/hermes/05_야간백업/state/N100_진단스냅샷.json"),
+):
+    if snap_cand.exists():
+        try:
+            d = json.loads(snap_cand.read_text(encoding="utf-8", errors="ignore"))
+            # cpu avg300
+            psi = ((d.get("host") or {}).get("cpu_psi") or d.get("cpu_psi") or {})
+            avg300 = None
+            for k in ("avg300", "some_avg300"):
+                if isinstance(psi, dict) and isinstance(psi.get(k), (int, float)):
+                    avg300 = float(psi[k])
+                    break
+            if avg300 is not None and avg300 >= 25.0:
+                reasons.append(f"cpu_avg300={avg300:.1f}")
+            # ghost rate
+            gr = d.get("ghost_return_rate")
+            if isinstance(gr, (int, float)) and gr > 40.0:
+                reasons.append(f"ghost={gr:.1f}%")
+            # alerts / contract failures
+            cf = d.get("contract_failures") or d.get("alerts") or []
+            if isinstance(cf, list) and len(cf) >= 1:
+                reasons.append(f"alert_cnt={len(cf)}")
+            # overall app health
+            apps_ok = (d.get("apps") or {}).get("all_ok")
+            if apps_ok is False:
+                reasons.append("app_fail")
+        except Exception:
+            pass
+        break
+
+if reasons:
+    board_alert = True
+reason_str = ", ".join(reasons)[:120]
+
+core_obj = {
+    "pending_gemini": pending,
+    "board_alert": board_alert,
+    "board_alert_reason": reason_str,
+}
+sha8 = hashlib.sha256(json.dumps(core_obj, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:8]
+
+prev_sha8 = ""
+if STATE_P.exists():
+    try:
+        prev_sha8 = str(json.loads(STATE_P.read_text(encoding="utf-8")).get("sha8") or "")
+    except Exception:
+        prev_sha8 = ""
+
+if sha8 == prev_sha8:
+    print(json.dumps({"action": "skip_unchanged", "sha8": sha8, "pending_count": len(pending), "board_alert": board_alert}, ensure_ascii=False))
+    raise SystemExit(0)
+
+payload = {
+    "updated_at": datetime.datetime.now(KST).isoformat(timespec="seconds"),
+    "pending_gemini": pending,
+    "board_alert": board_alert,
+    "board_alert_reason": reason_str,
+    "sha8": sha8,
+}
+TMP_P.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+r_up = subprocess.run(
+    [RCLONE, "copyto", str(TMP_P), "jiwoo:GEMINI_INBOX_SIGNAL.json", "--drive-root-folder-id", CODEX_ID, "--timeout", "60s"],
+    capture_output=True, text=True, timeout=75
+)
+try:
+    TMP_P.unlink()
+except OSError:
+    pass
+if r_up.returncode != 0:
+    print(json.dumps({"action": "upload_err", "rc": r_up.returncode, "err": (r_up.stderr or "")[-180:]}, ensure_ascii=False))
+    raise SystemExit(0)
+STATE_P.parent.mkdir(parents=True, exist_ok=True)
+STATE_P.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print(json.dumps({"action": "uploaded", "sha8": sha8, "pending_gemini": pending, "board_alert": board_alert, "board_alert_reason": reason_str}, ensure_ascii=False))
+PYSIG
+)"
+  [ -n "$OUT_JSON" ] && echo "$(date -Is) gemini_signal $OUT_JSON" >> "$LOG"
+  return 0
+}
+_gemini_inbox_signal_push || true
+
+
+# ===== ⑨ 코덱스 점검 초경량 0토큰 신호 파일 (CODEX_SIGNAL_V1 · 261230) =====
+#   롤백: CODEX_SIGNAL_V1=0 또는 ENV=0 → 즉시 업로드 중단, delete=0 준수.
+_codex_inbox_signal_push() {
+  [ "${CODEX_SIGNAL_V1:-1}" = "0" ] && return 0
+  [ "${ENV:-1}" = "0" ] && return 0
+  local SIG_STATE="${CODEX_SIGNAL_STATE:-$HOME/.hermes/state/codex_inbox_signal.json}"
+  local SIG_TMP="${SIG_TMP:-/tmp/CODEX_INBOX_SIGNAL.json.$$}"
+  local OUT_JSON
+  OUT_JSON="$(SIG_STATE="$SIG_STATE" SIG_TMP="$SIG_TMP" python3 - << PYCSIG 2>/dev/null
+import datetime, hashlib, json, os, pathlib, re, subprocess
+
+RCLONE = os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone")
+CODEX_ID = "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS"
+STATE_P = pathlib.Path(os.environ["SIG_STATE"])
+TMP_P = pathlib.Path(os.environ["SIG_TMP"])
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+r = subprocess.run([RCLONE, "lsjson", "jiwoo:", "--drive-root-folder-id", CODEX_ID, "--files-only", "--max-depth", "1"], capture_output=True, text=True, timeout=30)
+if r.returncode != 0:
+    print(json.dumps({"action": "skip_rclone_err"}))
+    raise SystemExit(0)
+try:
+    names = sorted({str(x.get("Name") or "") for x in json.loads(r.stdout or "[]") if x.get("Name")})
+except Exception:
+    print(json.dumps({"action": "skip_parse_err"}))
+    raise SystemExit(0)
+
+replies_low = [n.lower() for n in names if n.upper().startswith("REPLY_")]
+def is_replied(name):
+    stem = re.sub(r"\.[^.]+$", "", name)
+    key = re.sub(r"^(ASK|ORDER)_CODEX_", "", stem, flags=re.I)
+    key = re.sub(r"_20\d{6}$", "", key).lower()
+    if len(key) < 4:
+        return False
+    return any(key in rn for rn in replies_low)
+
+pending_codex = [n for n in names if re.match(r"^(ORDER_CODEX_|ASK_CODEX_)", n) and not is_replied(n)]
+codepack_ready = [n for n in names if n.upper().startswith("CODEPACK_") and n.lower().endswith((".txt", ".md", ".zip"))]
+
+# Share board_alert state from Gemini signal state (avoid duplicate parsing!)
+board_alert = False
+board_alert_reason = ""
+gstate = pathlib.Path.home() / ".hermes/state/gemini_inbox_signal.json"
+if gstate.exists():
+    try:
+        gd = json.loads(gstate.read_text(encoding="utf-8"))
+        board_alert = bool(gd.get("board_alert"))
+        board_alert_reason = str(gd.get("board_alert_reason") or "")[:120]
+    except Exception:
+        pass
+
+core_obj = {
+    "pending_codex": pending_codex,
+    "codepack_count": len(codepack_ready),
+    "board_alert": board_alert,
+    "board_alert_reason": board_alert_reason,
+}
+sha8 = hashlib.sha256(json.dumps(core_obj, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:8]
+
+prev_sha8 = ""
+if STATE_P.exists():
+    try:
+        prev_sha8 = str(json.loads(STATE_P.read_text(encoding="utf-8")).get("sha8") or "")
+    except Exception:
+        prev_sha8 = ""
+
+if sha8 == prev_sha8:
+    print(json.dumps({"action": "skip_unchanged", "sha8": sha8, "pending_count": len(pending_codex), "codepack_count": len(codepack_ready)}, ensure_ascii=False))
+    raise SystemExit(0)
+
+payload = {
+    "updated_at": datetime.datetime.now(KST).isoformat(timespec="seconds"),
+    "pending_codex": pending_codex,
+    "codepack_count": len(codepack_ready),
+    "board_alert": board_alert,
+    "board_alert_reason": board_alert_reason,
+    "sha8": sha8,
+}
+TMP_P.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+r_up = subprocess.run([RCLONE, "copyto", str(TMP_P), "jiwoo:CODEX_INBOX_SIGNAL.json", "--drive-root-folder-id", CODEX_ID, "--timeout", "60s"], capture_output=True, text=True, timeout=75)
+try:
+    TMP_P.unlink()
+except OSError:
+    pass
+if r_up.returncode != 0:
+    print(json.dumps({"action": "upload_err", "rc": r_up.returncode}, ensure_ascii=False))
+    raise SystemExit(0)
+STATE_P.parent.mkdir(parents=True, exist_ok=True)
+STATE_P.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print(json.dumps({"action": "uploaded", "sha8": sha8, "pending_codex": pending_codex, "codepack_count": len(codepack_ready), "board_alert": board_alert}, ensure_ascii=False))
+PYCSIG
+)"
+  [ -n "$OUT_JSON" ] && echo "$(date -Is) codex_signal $OUT_JSON" >> "$LOG"
+  return 0
+}
+_codex_inbox_signal_push || true
+
+# ===== ⑩ DRIVE 3칸 정본 + 0토큰 신호 파일 우선 규칙 (DRIVE_3BOX_V1 · 261230 MK-11) =====
+#   롤백(1초): DRIVE_3BOX_V1=0 → 이 단계만 no-op (기존 §1~§9 · 제미나이_함/코덱스_함 동기화는 그대로 · 끊지 않음)
+#   정본 3칸(읽기·분류): 01_신호판 · 02_작업함 · 99_아카이브 (루트 1k2GJjMi9VzirMfgRH9EX5E093bA02VNz)
+#   0토큰 신호 파일 우선 규칙:
+#     ① 읽기 우선순위 = 01_신호판 → 없으면 레거시 코덱스_함 (레거시 경로 유지 · 기존 소비자 호환)
+#     ② 쓰기 정본 = 01_신호판 에 GEMINI_INBOX_SIGNAL.json · CODEX_INBOX_SIGNAL.json 2개만 copyto
+#     ③ 내용 sha8 이 직전과 같으면 rclone 호출 0회 (로컬 state 만 읽음 · 0토큰)
+#   delete=0: 이 단계는 copyto · lsjson 만 쓴다 (move/delete 없음 · 02_작업함/99_아카이브는 읽기만)
+#   드라이런: DRIVE_3BOX_DRYRUN=1 → lsjson(읽기)만 하고 업로드 0 · state 쓰기 0
+DRIVE_3BOX_V1="${DRIVE_3BOX_V1:-1}"
+DRIVE_3BOX_CANON_ROOT_ID="1k2GJjMi9VzirMfgRH9EX5E093bA02VNz"
+DRIVE_3BOX_SIGNAL_FOLDER_ID="18S96HUMYgzrsbM83_mkY8uHON60g_vmC"   # 01_신호판
+DRIVE_3BOX_WORK_FOLDER_ID="1YkV18smMYYmXnObQ37fd1KjMBQZ70gpe"     # 02_작업함 (읽기·분류만)
+DRIVE_3BOX_ARCHIVE_FOLDER_ID="1l-QKb_EIXsU01zyud_jckrr6yYJ2nYbV"  # 99_아카이브 (읽기만)
+_drive_3box_signal_push() {
+  [ "${DRIVE_3BOX_V1:-1}" = "0" ] && { echo "$(date -Is) drive_3box disabled DRIVE_3BOX_V1=0" >> "$LOG"; return 0; }
+  [ "${ENV:-1}" = "0" ] && return 0
+  local SIG_STATE="${DRIVE_3BOX_STATE:-$HOME/.hermes/state/drive_3box_v1.json}"
+  local OUT_JSON
+  OUT_JSON="$(DRIVE_3BOX_STATE="$SIG_STATE" DRIVE_3BOX_DRYRUN="${DRIVE_3BOX_DRYRUN:-0}" DRIVE_3BOX_FORCE_SCAN="${DRIVE_3BOX_FORCE_SCAN:-0}" \
+    timeout 75 python3 - << 'PY3BOX' 2>/dev/null
+import datetime, json, os, pathlib, subprocess
+
+RCLONE = os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone")
+SIGNAL_FOLDER = "18S96HUMYgzrsbM83_mkY8uHON60g_vmC"   # 01_신호판 (0토큰 신호 파일 우선 진입점)
+WORK_FOLDER = "1YkV18smMYYmXnObQ37fd1KjMBQZ70gpe"     # 02_작업함 (읽기·분류만)
+ARCHIVE_FOLDER = "1l-QKb_EIXsU01zyud_jckrr6yYJ2nYbV"  # 99_아카이브 (읽기만)
+HOME = pathlib.Path.home()
+STATE_P = pathlib.Path(os.environ["DRIVE_3BOX_STATE"])
+DRY = os.environ.get("DRIVE_3BOX_DRYRUN", "0") == "1"
+FORCE = os.environ.get("DRIVE_3BOX_FORCE_SCAN", "0") == "1"
+KST = datetime.timezone(datetime.timedelta(hours=9))
+SIGNALS = [
+    ("GEMINI_INBOX_SIGNAL.json", HOME / ".hermes/state/gemini_inbox_signal.json"),
+    ("CODEX_INBOX_SIGNAL.json", HOME / ".hermes/state/codex_inbox_signal.json"),
+]
+
+
+def load_state():
+    try:
+        d = json.loads(STATE_P.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            return d
+    except Exception:
+        pass
+    return {}
+
+
+def save_state(d):
+    if DRY:
+        return
+    try:
+        STATE_P.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_P.with_name(STATE_P.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, STATE_P)
+    except OSError:
+        pass
+
+
+def rclone_ls(folder_id):
+    try:
+        r = subprocess.run([RCLONE, "lsjson", "jiwoo:", "--drive-root-folder-id", folder_id, "--max-depth", "1"],
+                           capture_output=True, text=True, timeout=25)
+        if r.returncode != 0:
+            return None
+        return json.loads(r.stdout or "[]")
+    except Exception:
+        return None
+
+
+state = load_state()
+pushed = state.get("pushed") if isinstance(state.get("pushed"), dict) else {}
+todo = []
+skipped = []
+for name, local in SIGNALS:
+    try:
+        sig = json.loads(local.read_text(encoding="utf-8"))
+    except Exception:
+        continue
+    sha8 = str(sig.get("sha8") or "")
+    if not sha8:
+        continue
+    prev = (pushed.get(name) or {}).get("sha8")
+    if prev == sha8:
+        skipped.append(name)
+    else:
+        todo.append((name, local, sha8))
+
+result = {"v": 1, "read_priority": ["01_신호판", "코덱스_함(레거시·호환 유지)"], "write_canonical": "01_신호판"}
+uploaded = []
+errors = []
+if todo:
+    if DRY:
+        result["action"] = "dryrun_would_upload"
+        result["would_upload"] = [n for n, _l, _s in todo]
+    else:
+        for name, local, sha8 in todo:
+            try:
+                r = subprocess.run([RCLONE, "copyto", str(local), "jiwoo:" + name,
+                                    "--drive-root-folder-id", SIGNAL_FOLDER, "--timeout", "60s"],
+                                   capture_output=True, text=True, timeout=70)
+                if r.returncode == 0:
+                    pushed[name] = {"sha8": sha8, "size": local.stat().st_size,
+                                    "at": datetime.datetime.now(KST).isoformat(timespec="seconds")}
+                    uploaded.append(name)
+                else:
+                    errors.append({"name": name, "rc": r.returncode})
+            except Exception as exc:
+                errors.append({"name": name, "err": type(exc).__name__})
+        if errors:
+            result["action"] = "upload_err"
+        else:
+            result["action"] = "uploaded" if uploaded else "skip_unchanged"
+        result["uploaded"] = uploaded
+else:
+    result["action"] = "skip_unchanged"
+result["skipped_unchanged"] = skipped
+if errors:
+    result["errors"] = errors
+
+# 3칸 읽기·분류(읽기만 · 쓰기/이동/삭제 0) — 신호를 올렸거나 강제 스캔·첫 실행일 때만
+if uploaded or FORCE or not state.get("boxes"):
+    board = rclone_ls(SIGNAL_FOLDER)
+    work = rclone_ls(WORK_FOLDER)
+    arch = rclone_ls(ARCHIVE_FOLDER)
+    if board is not None:
+        names = sorted(str(x.get("Name") or "") for x in board if not x.get("IsDir"))
+        result["board_01"] = {"count": len(names),
+                              "signals_present": [n for n in ("GEMINI_INBOX_SIGNAL.json", "CODEX_INBOX_SIGNAL.json") if n in names]}
+    if work is not None:
+        names = [str(x.get("Name") or "") for x in work if not x.get("IsDir")]
+        result["work_02"] = {"count": len(names),
+                             "order": sum(1 for n in names if n.startswith("ORDER_")),
+                             "reply": sum(1 for n in names if n.startswith("REPLY_")),
+                             "codepack": sum(1 for n in names if n.startswith("CODEPACK_"))}
+    if arch is not None:
+        result["archive_99"] = {"count": sum(1 for x in arch if not x.get("IsDir"))}
+    state["boxes"] = {k: result[k] for k in ("board_01", "work_02", "archive_99") if k in result}
+
+state["v"] = 1
+state["pushed"] = pushed
+state["read_priority"] = result["read_priority"]
+state["write_canonical"] = "01_신호판"
+state["last_run"] = datetime.datetime.now(KST).isoformat(timespec="seconds")
+state["last_action"] = result.get("action")
+if not DRY:
+    save_state(state)
+print(json.dumps(result, ensure_ascii=False))
+PY3BOX
+)"
+  [ -n "$OUT_JSON" ] && echo "$(date -Is) drive_3box $OUT_JSON" >> "$LOG"
+  return 0
+}
+_drive_3box_signal_push || true
+
+# ===== ⑪ STRUCT_G07_DRIVE_HYGIENE_V1 — 드라이브 신호·단일쓰기 위생 감사 (261230 STRUCT_AUDIT_10GAPS g07 · 기본 OFF) =====
+#   롤백(1초): STRUCT_G07_DRIVE_HYGIENE_V1=0(기본) → 이 블록 no-op(state·로그 쓰기 0 · 기존 동작 100% 동일).
+#   ON(=1): lsjson 메타데이터만으로 중복 제목·중복 폴더·칸수 정본 표류(README 'N칸' vs 실제 루트 하위폴더 수)·
+#           24h 넘은 pending_*(신호 파일 목록 × 02_작업함 ModTime)를 g07.audit_drive_hygiene 으로 점검해
+#           state/struct_g07_drive_hygiene.json + 로그 1줄. (본문 다운로드 0 · 삭제/이동/쓰기 0)
+#   should_skip_poll(직전 sha8 과 같으면 폴링 생략)은 §10 DRIVE_3BOX 의 prev==sha8 스킵과 같은 기능이라 중복하지 않는다.
+if [ "${STRUCT_G07_DRIVE_HYGIENE_V1:-0}" = "1" ] && [ "${1:-}" != "--snap-only" ] && [ "${ENV:-1}" != "0" ]; then
+python3 - << 'PYG07HYGIENE' >> "$LOG" 2>&1 || true
+import datetime, json, os, pathlib, re, subprocess, sys
+
+RCLONE = os.environ.get("STRUCT_G07_RCLONE", os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone"))
+HOME = pathlib.Path(os.environ.get("STRUCT_G07_HOME", str(pathlib.Path.home())))
+STATE_P = pathlib.Path(os.environ.get("STRUCT_G07_STATE", str(HOME / ".hermes/state/struct_g07_drive_hygiene.json")))
+SCRIPTS = pathlib.Path(os.environ.get("STRUCT_G07_SCRIPTS", str(pathlib.Path.home() / ".hermes/scripts")))
+WORK_FOLDER = os.environ.get("DRIVE_3BOX_WORK_FOLDER_ID", "1YkV18smMYYmXnObQ37fd1KjMBQZ70gpe")
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def now_iso():
+    return datetime.datetime.now(KST).isoformat(timespec="seconds")
+
+
+def lsjson(folder_id):
+    try:
+        r = subprocess.run([RCLONE, "lsjson", "jiwoo:", "--drive-root-folder-id", folder_id,
+                            "--max-depth", "1", "--timeout", "30s"],
+                           capture_output=True, text=True, timeout=45)
+        if r.returncode != 0:
+            return None
+        data = json.loads(r.stdout or "[]")
+        return data if isinstance(data, list) else None
+    except Exception:
+        return None
+
+
+def _age_h(mt, now):
+    try:
+        dtv = datetime.datetime.fromisoformat(str(mt).replace("Z", "+00:00"))
+        if dtv.tzinfo is None:
+            dtv = dtv.replace(tzinfo=KST)
+        return round(max(0.0, (now - dtv).total_seconds()) / 3600.0, 1)
+    except Exception:
+        return None
+
+
+try:
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    from zr_modules.struct_10gaps import g07_drive_signal_hygiene as g07
+    ids = dict(g07.CANON_FOLDER_IDS or {})
+    roots = [("codex_box", ids.get("codex_box")), ("gemini_box", ids.get("gemini_box")),
+             ("canon_root", ids.get("canon_root"))]
+    now = datetime.datetime.now(KST)
+    work_ents = lsjson(WORK_FOLDER) or []
+    work_mt = {str(e.get("Name") or ""): str(e.get("ModTime") or "") for e in work_ents if not e.get("IsDir")}
+    pending_ages = {}
+    for sig_name in ("codex_inbox_signal.json", "gemini_inbox_signal.json"):
+        try:
+            sig = json.loads((HOME / ".hermes" / "state" / sig_name).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for key in ("pending_codex", "pending_gemini"):
+            for nm in (sig.get(key) or []):
+                nm = str(nm)
+                if nm in work_mt:
+                    age = _age_h(work_mt[nm], now)
+                    if age is not None:
+                        pending_ages[nm] = age
+    canon_ents = lsjson(ids.get("canon_root") or "") or []
+    subdirs = [str(e.get("Name") or "") for e in canon_ents if e.get("IsDir")]
+    actual_slots = len([d for d in subdirs if d[:2].isdigit()]) or len(subdirs)
+    readme_slots = None
+    for e in canon_ents:
+        nm = str(e.get("Name") or "")
+        if (not e.get("IsDir")) and ("README" in nm.upper() or "안내" in nm):
+            try:
+                rr = subprocess.run([RCLONE, "cat", "jiwoo:" + nm, "--drive-root-folder-id",
+                                     ids.get("canon_root"), "--timeout", "30s"],
+                                    capture_output=True, text=True, timeout=45)
+                m = re.search(r"(\d+)\s*칸", rr.stdout or "") if rr.returncode == 0 else None
+                if m:
+                    readme_slots = int(m.group(1))
+            except Exception:
+                pass
+            break
+    r_slots = readme_slots if isinstance(readme_slots, int) and readme_slots > 0 else actual_slots
+    merged = {"ok": True, "duplicate_files": {}, "duplicate_folders": {}, "slot_conflict": False,
+              "stale_pending": [], "canon_write_ids": ids}
+    scanned = {"files": 0, "folders": 0, "pending_with_age": len(pending_ages), "roots": 0}
+    for tag, fid in roots:
+        if not fid:
+            continue
+        ents = lsjson(fid)
+        if ents is None:
+            continue
+        scanned["roots"] += 1
+        ff = [{"title": str(e.get("Name") or ""), "id": str(e.get("ID") or "")} for e in ents if not e.get("IsDir")]
+        fd = [{"title": str(e.get("Name") or ""), "id": str(e.get("ID") or "")} for e in ents if e.get("IsDir")]
+        scanned["files"] += len(ff)
+        scanned["folders"] += len(fd)
+        hy = g07.audit_drive_hygiene(ff, fd, readme_slot_count=r_slots, notice_slot_count=actual_slots,
+                                     signal_pending_age_h=pending_ages, stale_hours=24.0)
+        for t, ids_ in (hy.get("duplicate_files") or {}).items():
+            merged["duplicate_files"]["%s:%s" % (tag, t)] = ids_
+        for t, ids_ in (hy.get("duplicate_folders") or {}).items():
+            merged["duplicate_folders"]["%s:%s" % (tag, t)] = ids_
+        merged["slot_conflict"] = bool(merged["slot_conflict"] or hy.get("slot_conflict"))
+        merged["stale_pending"] = sorted(set(merged["stale_pending"]) | set(hy.get("stale_pending") or []))
+        merged["ok"] = bool(merged["ok"] and hy.get("ok"))
+    out = {"ts": now_iso(), "enabled": True, "readme_slot_count": r_slots,
+           "actual_folder_count": actual_slots, "scanned": scanned, "hygiene": merged}
+    try:
+        STATE_P.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_P.with_name(STATE_P.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, STATE_P)
+    except OSError:
+        pass
+    print("%s [G07] hygiene ok=%s dup_files=%d dup_folders=%d slot_conflict=%s(%s vs %s) stale_pending=%d" % (
+        out["ts"], merged["ok"], len(merged["duplicate_files"]), len(merged["duplicate_folders"]),
+        merged["slot_conflict"], r_slots, actual_slots, len(merged["stale_pending"])))
+except Exception as exc:
+    print("G07_SKIP %s %s" % (type(exc).__name__, str(exc)[:120]))
+PYG07HYGIENE
+fi
+
+# === 11) UI_MIRROR_SYNC_V1 — 앱코어 UI·프리모 정본 Drive 0원 미러 (261230 · 롤백: UI_MIRROR_SYNC_V1=0) ===
+#  6개 앱 대표 UI + 프리모 스튜디오 + 공용 design_5slot + 인간 UI 디자인 스킬 정본만
+#  화이트리스트(.html/.css/.js/.md/.svg + 디자인토큰 전용 .json · 1파일 <= 300KB)로 ~/.hermes/state/ui_mirror_stage 에 모아
+#  시크릿 스캔(키·토큰·이메일·전화·사번·개인경로 → 히트 파일 제외, 개인경로만 중립 마스킹) → 바뀐 게 있을 때만 rclone sync(0원)
+#  → Drive 격리 폴더 `앱코어_UI_미러`(1Tpe8l-bLCbNppRhjs4BB20kca9eBAVFs). 안 바뀌면 rclone 호출 0 · 삭제는 이 폴더 안에서만(--max-delete 100)
+#  어떤 실패도 본 동기화를 막지 않는다(|| true). 단독 시험: 설치본에서 이 단락을 잘라 UI_MIRROR_DRYRUN=1 로 실행.
+ui_mirror_sync() {
+  if [ "${UI_MIRROR_SYNC_V1:-1}" = "0" ]; then
+    echo "$(date -Is) [ui_mirror] disabled UI_MIRROR_SYNC_V1=0" >> "$LOG"
+    return 0
+  fi
+  UI_MIRROR_LOG="$LOG" python3 - << 'PYUIMIRROR' >> "$LOG" 2>&1 || true
+import datetime, hashlib, json, os, re, subprocess, sys
+from pathlib import Path
+
+
+def _now():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _log(msg):
+    print("%s [ui_mirror] %s" % (_now(), msg), flush=True)
+
+
+ALLOWED_EXT = {".html", ".css", ".js", ".json", ".md", ".svg"}
+MAX_BYTES = 300 * 1024
+MIN_FILES = 25
+MIN_BYTES = 150 * 1024
+BLOCK_DIRS = {"data", "backups", "backup", "archive", "_archive", "__pycache__",
+              ".git", "node_modules", ".release_locks"}
+BLOCK_NAME_PARTS = ("secret", "token", "pass", "cred", "auth", "key", ".env", ".db",
+                    ".sqlite", ".log", ".bak", "_bak", "bak_", ".test.", ".fingerprint",
+                    ".tmp", "~")
+TOKEN_ALLOW = {"ss-3theme-tokens-v1.css", "ss-3theme-tokens-v1.json"}
+
+SECRET_RULES = [
+    ("openai_sk", re.compile(r"sk-[A-Za-z0-9_-]{16,}")),
+    ("google_aiza", re.compile(r"AIza[0-9A-Za-z_-]{20,}")),
+    ("github_pat", re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")),
+    ("bearer", re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{12,}")),
+    ("bridge_pk", re.compile(r"\bpk_[A-Za-z0-9]{8,}")),
+    ("email", re.compile(r"(?i)(?<![/\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![/\w-])")),
+    ("phone_kr", re.compile(r"(?<!\d)(?:\+?82[-. ]?10[-. ]?|01[016789][-. ]?)\d{3,4}[-. ]?\d{4}(?!\d)")),
+    ("rrn_kr", re.compile(r"(?<!\d)\d{6}-[1-4]\d{6}(?!\d)")),
+    ("pw_assign", re.compile(r"(?i)(?:password|passwd|pwd|비밀번호|패스워드)\s*[:=]\s*['\"][^'\"\s]{3,}")),
+    ("secret_assign", re.compile(r"(?i)(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|client_secret|auth[_-]?token)\s*[:=]\s*['\"][A-Za-z0-9_\-./+=]{12,}")),
+    ("authz_assign", re.compile(r"(?i)authorization\s*[:=]\s*['\"](?:bearer\s+)?[A-Za-z0-9._\-]{12,}")),
+    ("personal_id", re.compile(r"이지우|김유경|fred9303|hjs9303|leejiu647|2670-6755|26706755")),
+    ("sabun", re.compile(r"사번\s*[:=는]?\s*\d{3,}|employee[_-]?id\s*[:=]\s*['\"]?\d{3,}")),
+    ("nas_path", re.compile(r"/mnt/nas_10tb|/home/fred9303|nas_10tb")),
+]
+
+# 문서·메타데이터에 우연히 들어간 개인 경로는 제외 대신 중립 표기로 마스킹(재스캔 0건일 때만 포함).
+REDACT_RULES = {"nas_path", "personal_id"}
+REDACT_MAP = [
+    ("/mnt/nas_10tb/인우", "<NAS>"),
+    ("/mnt/nas_10tb", "<NAS>"),
+    ("nas_10tb", "<NAS>"),
+    ("/home/fred9303", "~"),
+    ("fred9303", "<user>"),
+    ("hjs9303", "<user>"),
+    ("이지우", "<user>"),
+    ("김유경", "<user>"),
+    ("leejiu647", "<user>"),
+    ("2670-6755", "<phone>"),
+    ("26706755", "<phone>"),
+]
+
+DASH_FILES = ["music.html", "shift.html", "ai_spoonfeed.html", "ai_spoonfeed.css", "ai_spoonfeed.js"]
+DASH_DIRS = ["study-v2", "shift-app/assets", "invest-v2", "reading-v2", "home-v2",
+             "static/shared/design_5slot"]
+
+APP_DOC = [
+    ("music.html", "MuseWave 음악앱 — 6탭 (홈·탐색·차트·영상·AI·내 음악)"),
+    ("study-v2/", "공부앱 study-v2 — 5탭 (오늘·공부·연습·오답·통계)"),
+    ("shift.html, shift-app/", "기관사 교번표 — 3탭 (요약·수당·월급·실무) + 주간·월간 화면"),
+    ("invest-v2/", "투자앱 invest-v2 — 5탭 (홈·차트·복기·계산기·더보기)"),
+    ("reading-v2/", "하루서재 독서앱 reading-v2 — 5탭 (홈·서재·탐험·질문·내 서재)"),
+    ("home-v2/", "홈 home-v2 — 단일 홈 화면 + 하단 빠른이동 4 (홈·백로그·공부방·교번표)"),
+    ("ai_spoonfeed.html/.css/.js", "프리모 스튜디오 「AI 떠먹여드립니다」 — 1화면 (html+css+js)"),
+    ("static/shared/design_5slot/", "공용 디자인 5슬롯 정본 — 카탈로그·프리셋·3테마 토큰·엔진·시드조화·시트"),
+    ("design-skill/human-ui-design/", "인간 UI 디자인 스킬 정본 (SKILL.md + references/*.md)"),
+]
+
+
+def _sha_bytes(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def _scan_text(text):
+    hits = {}
+    for rid, rx in SECRET_RULES:
+        n = len(rx.findall(text))
+        if n:
+            hits[rid] = n
+    return hits
+
+
+def _filter_file(src, rel, entries, excluded, cache):
+    """src: absolute Path, rel: stage-relative posix path."""
+    name = src.name
+    low = name.lower()
+    ext = src.suffix.lower()
+    try:
+        st = src.stat()
+    except OSError:
+        excluded.append({"rel": rel, "reason": "stat_error"})
+        return
+    if ext not in ALLOWED_EXT:
+        excluded.append({"rel": rel, "reason": "ext_not_allowed"})
+        return
+    if st.st_size <= 0:
+        excluded.append({"rel": rel, "reason": "empty"})
+        return
+    if st.st_size > MAX_BYTES:
+        excluded.append({"rel": rel, "reason": "over_300KB:%d" % st.st_size})
+        return
+    if low not in TOKEN_ALLOW and any(p in low for p in BLOCK_NAME_PARTS):
+        excluded.append({"rel": rel, "reason": "name_blocked"})
+        return
+    if ext == ".json" and "design_5slot/" not in rel:
+        excluded.append({"rel": rel, "reason": "json_not_design_token"})
+        return
+    try:
+        data = src.read_bytes()
+    except OSError:
+        excluded.append({"rel": rel, "reason": "read_error"})
+        return
+    text = data.decode("utf-8", errors="replace")
+    hits = _scan_text(text)
+    if hits:
+        if set(hits) <= REDACT_RULES:
+            red = text
+            for a, b in REDACT_MAP:
+                red = red.replace(a, b)
+            hits2 = _scan_text(red)
+            if not hits2:
+                rdata = red.encode("utf-8")
+                entries.append({"rel": rel, "src": str(src), "bytes": len(rdata),
+                                "sha256": _sha_bytes(rdata), "redacted": ",".join(sorted(hits)),
+                                "inline": rdata})
+                return
+            hits = hits2
+        reason = "secret_scan:" + ",".join("%s=%d" % (k, hits[k]) for k in sorted(hits))
+        excluded.append({"rel": rel, "reason": reason})
+        return
+    sha = _sha_bytes(data)
+    entries.append({"rel": rel, "src": str(src), "bytes": len(data), "sha256": sha})
+    cache[rel] = {"sha256": sha, "bytes": len(data)}
+
+
+def _collect(dash, skill_dir, stage):
+    entries, excluded, cache = [], [], {}
+    for name in DASH_FILES:
+        src = dash / name
+        if src.is_file():
+            _filter_file(src, name, entries, excluded, cache)
+        else:
+            excluded.append({"rel": name, "reason": "missing"})
+    for d in DASH_DIRS:
+        root = dash / d
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(x for x in dirnames if x.lower() not in BLOCK_DIRS
+                                 and "bak" not in x.lower() and "archive" not in x.lower())
+            for fn in sorted(filenames):
+                srcp = Path(dirpath) / fn
+                rel = str(srcp.relative_to(dash)).replace(os.sep, "/")
+                _filter_file(srcp, rel, entries, excluded, cache)
+    if skill_dir.is_dir():
+        for dirpath, dirnames, filenames in os.walk(skill_dir):
+            dirnames[:] = sorted(x for x in dirnames if x.lower() not in BLOCK_DIRS)
+            for fn in sorted(filenames):
+                srcp = Path(dirpath) / fn
+                rel = "design-skill/human-ui-design/" + str(srcp.relative_to(skill_dir)).replace(os.sep, "/")
+                _filter_file(srcp, rel, entries, excluded, cache)
+    entries.sort(key=lambda e: e["rel"])
+    return entries, excluded, cache
+
+
+def _fingerprint(entries):
+    h = hashlib.sha256()
+    for e in entries:
+        h.update(("%s|%s|%d\n" % (e["rel"], e["sha256"], e["bytes"])).encode("utf-8"))
+    return h.hexdigest()
+
+
+def _readme(included, total_bytes, synced_at_iso):
+    lines = []
+    a = lines.append
+    a("# 00 · 앱코어 UI 미러 (읽기 전용 정본)")
+    a("")
+    a("> ⚠️ **절대 수정 금지** — 이 폴더는 N100 대시보드 원본을 0원 rclone으로 복사한 **읽기 전용 미러**입니다.")
+    a("> 여기서 파일을 고치거나 지워도 앱·N100에는 반영되지 않고, 다음 자동 동기화(5분마다 확인·바뀐 게 있을 때만 업로드) 때 원본으로 되돌아갑니다.")
+    a("> 디자인 조언·수정안은 이 파일들을 고치는 대신 별도 문서로 남겨 주세요.")
+    a("")
+    a("## 이 안의 내용")
+    a("")
+    a("- **범위**: 6개 앱 대표 UI + 프리모 스튜디오 + 공용 디자인 5슬롯 정본 + 인간 UI 디자인 스킬 정본")
+    a("- **허용 형식**(화이트리스트): `.html` `.css` `.js` `.md` `.svg` + 디자인 토큰 전용 `.json` · 1파일 ≤ 300KB")
+    a("- **시크릿 스캔**: 업로드 전 전 파일 정규식 스캔(키·토큰·이메일·전화·사번·개인경로) → 히트 파일은 자동 제외(원문 미기록)")
+    a("- **마지막 동기화 시각**: %s" % synced_at_iso)
+    a("- **파일 수 / 총 용량**: %d개 / %s" % (included, _fmt_bytes(total_bytes)))
+    a("")
+    a("## 앱 폴더 · 탭 수")
+    a("")
+    a("| 경로 | 앱 · 화면 |")
+    a("|---|---|")
+    for k, v in APP_DOC:
+        a("| `%s` | %s |" % (k, v))
+    a("")
+    a("## 읽는 법 (디자인 조언용)")
+    a("")
+    a("- 각 앱의 화면 뼈대는 `index.html`(또는 루트 `*.html`), 스타일은 같은 폴더의 `*.css`, 동작은 `*.js`·`modules/` 에 있습니다.")
+    a("- 공용 토큰·프리셋은 `static/shared/design_5slot/` 이 정본입니다(3테마 토큰 `ss-3theme-tokens-v1.css/.json`, 카탈로그·프리셋 json, `design-5slot-engine.js`, `design-seed-harmony.js`).")
+    a("- 디자인 규칙·취향은 `design-skill/human-ui-design/SKILL.md` 와 `references/*.md` 를 먼저 읽어 주세요.")
+    a("- 개인정보·실데이터(교번 실데이터, 투자 잔고, 공부 콘텐츠, 계정·키)는 이 미러에 **포함되지 않습니다**.")
+    a("")
+    a("## 갱신 방식")
+    a("")
+    a("- N100 `drive_box_0token_sync.sh`의 `UI_MIRROR_SYNC_V1` 단계가 5분마다 원본 변경을 확인하고, 바뀐 게 있을 때만 `rclone sync`(0원)로 이 폴더를 맞춥니다.")
+    a("- 되돌리기: N100에서 `UI_MIRROR_SYNC_V1=0` → 이 미러 단계만 꺼집니다.")
+    a("")
+    return "\n".join(lines) + "\n"
+
+
+def _fmt_bytes(b):
+    if b >= 1024 * 1024:
+        return "%.2f MB" % (b / 1024.0 / 1024.0)
+    return "%.1f KB" % (b / 1024.0)
+
+
+def _atomic_write(path, data_bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp.%d" % os.getpid())
+    with open(str(tmp), "wb") as fh:
+        fh.write(data_bytes)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(str(tmp), str(path))
+    try:
+        os.chmod(str(path), 0o644)
+    except OSError:
+        pass
+
+
+def _load_json(p, default):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def main():
+    HOME = Path.home()
+    dash = Path(os.environ.get("UI_MIRROR_DASH", str(HOME / ".hermes/services/runtime/dashboard")))
+    stage = Path(os.environ.get("UI_MIRROR_STAGE", str(HOME / ".hermes/state/ui_mirror_stage")))
+    state_p = Path(os.environ.get("UI_MIRROR_STATE", str(HOME / ".hermes/state/ui_mirror_sync_state.json")))
+    skill_dir = Path(os.environ.get("UI_MIRROR_SKILL_DIR", str(HOME / ".hermes/skills/human-ui-design")))
+    rclone = os.environ.get("UI_MIRROR_RCLONE", "/home/fred9303/.local/bin/rclone")
+    dest = os.environ.get("UI_MIRROR_DEST", "jiwoo:앱코어_UI_미러")
+    root_id = os.environ.get("UI_MIRROR_ROOT_ID", "1hfG3qSAdgXGGIie1qV0ysZ6xtTiofJXy")
+    rf = ["--drive-root-folder-id", root_id] if root_id else []
+    dry = os.environ.get("UI_MIRROR_DRYRUN", "0") == "1"
+    rebuild_only = os.environ.get("UI_MIRROR_REBUILD_ONLY", "0") == "1"
+
+    entries, excluded, _cache = _collect(dash, skill_dir, stage)
+    total_bytes = sum(e["bytes"] for e in entries)
+    fp = _fingerprint(entries)
+
+    if dry:
+        for x in excluded:
+            if x["reason"] not in ("ext_not_allowed", "json_not_design_token", "name_blocked"):
+                _log("EXCL %s :: %s" % (x["rel"], x["reason"]))
+        for e in entries:
+            if e.get("redacted"):
+                _log("MASKED %s :: %s" % (e["rel"], e["redacted"]))
+        _log("dry files=%d bytes=%d sha=%s excluded=%d" % (len(entries), total_bytes, fp[:12], len(excluded)))
+        rb = {}
+        for x in excluded:
+            k = x["reason"].split(":")[0]
+            rb[k] = rb.get(k, 0) + 1
+        _log("dry_excluded_by_reason " + json.dumps(rb, ensure_ascii=False))
+        for x in excluded:
+            if x["reason"].split(":")[0] in ("name_blocked", "json_not_design_token", "over_300KB"):
+                _log("EXCL_OTHER %s :: %s" % (x["rel"], x["reason"]))
+        by = {}
+        for e in entries:
+            top = e["rel"].split("/")[0]
+            g = by.setdefault(top, [0, 0])
+            g[0] += 1
+            g[1] += e["bytes"]
+        _log("dry_by_group " + json.dumps(by, ensure_ascii=False))
+        return 0
+
+    state = _load_json(state_p, {})
+    manifest_p = stage / "_manifest_ui_mirror.json"
+    readme_p = stage / "00_README_UI_MIRROR.md"
+    stage_ok = manifest_p.is_file() and readme_p.is_file()
+
+    if fp == state.get("fingerprint") and stage_ok:
+        _log("skip_unchanged files=%d bytes=%d sha=%s" % (len(entries), total_bytes, fp[:12]))
+        return 0
+
+    if len(entries) < MIN_FILES or total_bytes < MIN_BYTES:
+        _log("ABORT guard files=%d bytes=%d (min %d / %d) — 단계 중단·기존 미러 유지" % (
+            len(entries), total_bytes, MIN_FILES, MIN_BYTES))
+        return 1
+
+    # 1) 스테이징 갱신 (바뀐 파일만 복사 · 사라진 파일은 스테이징에서만 제거)
+    stage.mkdir(parents=True, exist_ok=True)
+    wanted = set(e["rel"] for e in entries) | {readme_p.name, manifest_p.name}
+    written, kept = 0, 0
+    for e in entries:
+        dst = stage / e["rel"]
+        cur_sha = None
+        if dst.is_file():
+            try:
+                cur_sha = _sha_bytes(dst.read_bytes())
+            except OSError:
+                cur_sha = None
+        if cur_sha == e["sha256"]:
+            kept += 1
+            continue
+        _atomic_write(dst, e.get("inline") if e.get("inline") is not None else Path(e["src"]).read_bytes())
+        written += 1
+    removed = 0
+    for dirpath, dirnames, filenames in os.walk(stage, topdown=False):
+        for fn in filenames:
+            p = Path(dirpath) / fn
+            rel = str(p.relative_to(stage)).replace(os.sep, "/")
+            if rel not in wanted:
+                try:
+                    p.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        for dn in dirnames:
+            dp = Path(dirpath) / dn
+            try:
+                if not any(dp.iterdir()):
+                    dp.rmdir()
+            except OSError:
+                pass
+
+    # 2) README·매니페스트 (내용 변경 시에만 새 시각으로 기록)
+    ts = _now()
+    readme = _readme(len(entries), total_bytes, ts)
+    _atomic_write(readme_p, readme.encode("utf-8"))
+    manifest = {
+        "v": 1, "generated_at": ts, "scope": "N100 앱코어 UI 프리모 정본 읽기 전용 미러",
+        "count": len(entries), "total_bytes": total_bytes,
+        "files": [{"path": e["rel"], "bytes": e["bytes"], "sha256": e["sha256"][:16],
+                   **({"redacted": e["redacted"]} if e.get("redacted") else {})} for e in entries],
+        "excluded_count": len(excluded),
+        "redacted_count": sum(1 for e in entries if e.get("redacted")),
+    }
+    _atomic_write(manifest_p, (json.dumps(manifest, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+
+    rb = {}
+    for x in excluded:
+        k = x["reason"].split(":")[0]
+        rb[k] = rb.get(k, 0) + 1
+    masked = [{"rel": e["rel"], "rules": e["redacted"]} for e in entries if e.get("redacted")]
+    try:
+        ev = {"v": 1, "at": ts, "included": len(entries), "included_bytes": total_bytes,
+              "excluded_by_reason": rb, "excluded": [{"rel": x["rel"], "reason": x["reason"]} for x in excluded],
+              "masked": masked}
+        _atomic_write(state_p.with_name("ui_mirror_last_scan.json"),
+                      (json.dumps(ev, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    except Exception:
+        pass
+    _log("scan included=%d excluded=%d masked=%d reasons=%s" % (
+        len(entries), len(excluded), len(masked), json.dumps(rb, ensure_ascii=False)))
+
+    if rebuild_only:
+        _log("rebuild_only files=%d bytes=%d written=%d kept=%d removed=%d excluded=%d sha=%s" % (
+            len(entries), total_bytes, written, kept, removed, len(excluded), fp[:12]))
+        return 0
+
+    stage_files, stage_bytes = 0, 0
+    for dirpath, _dn, filenames in os.walk(stage):
+        for fn in filenames:
+            try:
+                stage_bytes += (Path(dirpath) / fn).stat().st_size
+                stage_files += 1
+            except OSError:
+                pass
+
+    # 3) rclone sync — 격리 폴더 하나에만 씀 · 격리 폴더 안에서만 삭제(상한 100)
+    try:
+        r = subprocess.run([rclone, "sync", str(stage), dest] + rf + ["--max-delete", "100",
+                            "--timeout", "120s"], capture_output=True, text=True, timeout=240)
+    except Exception as exc:
+        _log("SYNC_ERROR %s: %s" % (type(exc).__name__, str(exc)[:120]))
+        return 1
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
+        _log("SYNC_FAIL rc=%s %s" % (r.returncode, tail[0][:160]))
+        return 1
+
+    # 4) 검증 — Drive 폴더 파일 수·용량이 매니페스트와 같은지
+    try:
+        rs = subprocess.run([rclone, "size", dest] + rf + ["--json"], capture_output=True, text=True, timeout=90)
+        info = json.loads(rs.stdout or "{}") if rs.returncode == 0 else {}
+    except Exception:
+        info = {}
+    d_count, d_bytes = int(info.get("count", -1)), int(info.get("bytes", -1))
+    if d_count != stage_files or d_bytes != stage_bytes:
+        _log("VERIFY_FAIL drive_count=%s drive_bytes=%s expected=%d/%d (다음 회차 재시도)" % (
+            d_count, d_bytes, stage_files, stage_bytes))
+        return 1
+
+    state.update({
+        "v": 1, "fingerprint": fp, "last_sync_at": ts, "last_result": "uploaded",
+        "file_count": len(entries), "total_bytes": total_bytes,
+        "dest": dest, "drive_count": d_count, "drive_bytes": d_bytes,
+        "stage_count": stage_files, "stage_bytes": stage_bytes,
+        "written": written, "removed": removed, "excluded_count": len(excluded),
+    })
+    try:
+        _atomic_write(state_p, (json.dumps(state, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    except OSError:
+        pass
+    _log("uploaded files=%d bytes=%d written=%d removed=%d excluded=%d sha=%s dest=%s" % (
+        len(entries), total_bytes, written, removed, len(excluded), fp[:12], dest))
+    return 0
+
+
+try:
+    sys.exit(main())
+except SystemExit:
+    raise
+except Exception as exc:
+    _log("ERROR %s: %s" % (type(exc).__name__, str(exc)[:160]))
+    sys.exit(1)
+
+PYUIMIRROR
+  return 0
+}
+ui_mirror_sync
+
+
+# (261230) §11 스킬 목차 JSON 1장 + 정본 문서 0토큰 미러 (변경 시만 업로드 · gitleaks 통과 · 롤백 DOCS_SKILLS_MIRROR_V1=0)
+_docs_skills_mirror_push() {
+  [ "${DOCS_SKILLS_MIRROR_V1:-1}" = "0" ] && return 0
+  python3 - << 'PYDSMIRROR' >> "$LOG" 2>&1 || true
+import hashlib, json, os, pathlib, re, subprocess, time
+
+DEST_ID = "12pOz7_XjzCI3vRxJ0k8qr2qsuSg1ocpl"
+RCLONE = os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone")
+GITLEAKS = os.environ.get("GITLEAKS_BIN", "/home/fred9303/.local/bin/gitleaks")
+STATE_P = pathlib.Path("/home/fred9303/.hermes/state/docs_skills_mirror_v1.json")
+IDX_P = pathlib.Path("/home/fred9303/.hermes/state/N100_SKILLS_INDEX.json")
+SKILLS_DIR = pathlib.Path("/home/fred9303/.hermes/skills")
+DOCS_LIST = [
+    ("N100_BIBLE.md", pathlib.Path("/home/fred9303/.hermes/docs/N100_BIBLE.md")),
+    ("N100_DOCS_INDEX.md", pathlib.Path("/home/fred9303/.hermes/docs/INDEX.md")),
+]
+
+def _sha8(b): return hashlib.sha256(b).hexdigest()[:8]
+
+def _parse_front(text):
+    name, desc = "", ""
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            for ln in parts[1].splitlines():
+                s = ln.strip()
+                if s.startswith("name:") and not name:
+                    name = s.split(":", 1)[1].strip().strip("\"\x27")
+                elif s.startswith("description:") and not desc:
+                    desc = s.split(":", 1)[1].strip().strip("\"\x27")
+    if not desc:
+        for ln in text.splitlines():
+            s = ln.strip()
+            if s and not s.startswith(("#", "---", "```")):
+                desc = s[:120]
+                break
+    return name, desc[:160]
+
+def _gitleaks_ok(p):
+    if not pathlib.Path(GITLEAKS).exists():
+        return False, "gitleaks_missing"
+    r = subprocess.run([GITLEAKS, "detect", "--no-git", "--source", str(p), "--redact", "--exit-code", "1"],
+                       capture_output=True, text=True, timeout=30)
+    return (r.returncode == 0), ("ok" if r.returncode == 0 else f"blocked_rc={r.returncode}")
+
+def _load_state():
+    try:
+        return json.loads(STATE_P.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+def _save_state(st):
+    STATE_P.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_P.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, STATE_P)
+
+state = _load_state()
+prev = state.get("sha8", {})
+results = {}
+
+# 1. Build N100_SKILLS_INDEX.json (metadata only)
+skills = []
+for sp in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+    try:
+        b = sp.read_bytes()
+        txt = b.decode("utf-8", errors="replace")
+        nm, ds = _parse_front(txt)
+        skills.append({
+            "folder": sp.parent.name,
+            "name": nm or sp.parent.name,
+            "description": ds,
+            "bytes": len(b),
+            "sha8": _sha8(b),
+            "mtime": int(sp.stat().st_mtime),
+        })
+    except Exception:
+        continue
+
+idx_payload = json.dumps({"schema": "n100_skills_index.v1", "count": len(skills), "skills": skills},
+                         ensure_ascii=False, indent=2, sort_keys=False).encode("utf-8")
+IDX_P.write_bytes(idx_payload)
+
+candidates = [("N100_SKILLS_INDEX.json", IDX_P)] + [(n, p) for n, p in DOCS_LIST if p.exists()]
+for remote_name, local_p in candidates:
+    try:
+        cur = _sha8(local_p.read_bytes())
+        if prev.get(remote_name) == cur:
+            results[remote_name] = {"action": "skip_unchanged", "sha8": cur}
+            continue
+        ok, gl_msg = _gitleaks_ok(local_p)
+        if not ok:
+            results[remote_name] = {"action": "skip_gitleaks", "detail": gl_msg, "sha8": cur}
+            continue
+        r = subprocess.run(
+            ["nice", "-n", "15", RCLONE, "copyto", str(local_p), f"jiwoo:{remote_name}",
+             "--drive-root-folder-id", DEST_ID, "--timeout", "60s"],
+            capture_output=True, text=True, timeout=75
+        )
+        if r.returncode == 0:
+            prev[remote_name] = cur
+            results[remote_name] = {"action": "uploaded", "sha8": cur, "bytes": local_p.stat().st_size}
+        else:
+            results[remote_name] = {"action": "err", "rc": r.returncode, "err": (r.stderr or "")[:120]}
+    except Exception as exc:
+        results[remote_name] = {"action": "exc", "err": str(exc)[:120]}
+
+state["sha8"] = prev
+state["last_ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+state["last_results"] = results
+_save_state(state)
+print(state["last_ts"], "docs_skills_mirror", json.dumps(results, ensure_ascii=False))
+PYDSMIRROR
+  return 0
+}
+_docs_skills_mirror_push
+
 echo "$(date -Is) sync_done rc=$rc_all" >> "$LOG"
 exit "$rc_all"

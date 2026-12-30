@@ -419,6 +419,18 @@ def main():
     # (5) 이벤트 로그 무한 증가
     arch = archive_events(dry)
 
+    # (6) Z68 주기 작업 중복 실행(겹침) 감시 (롤백: SCHED_OVERLAP_GUARD=0)
+    try:
+        _z68_runs = json.load(open(STATE, encoding='utf-8')).get('recent_runs', [])
+    except Exception:
+        _z68_runs = []
+    z68_res = check_z68_sched_overlap(_z68_runs if isinstance(_z68_runs, list) else [])
+    if z68_res.get('status') == 'ALERT':
+        for _zf in (z68_res.get('findings') or [])[:5]:
+            problems.append('%s 주기 겹침(%.1fs) — %s/%s' % (
+                _zf.get('job'), float(_zf.get('overlap_seconds') or 0),
+                _zf.get('prev_run_id'), _zf.get('run_id')))
+
     # 상태 변화만 알린다
     try:
         prev = json.load(open(STATE, encoding='utf-8')).get('units', {})
@@ -482,7 +494,8 @@ def main():
     result = {'ok': len(problems) == 0, 'timers': len(rows), '이상': len(problems),
               '타이머LAST만낙음': len(last_only),
               '목록': problems[:12], '변화': len(changes), '알림': alerted,
-              '이벤트압축': arch, '주기못잼': len(notes)}
+              '이벤트압축': arch, '주기못잼': len(notes),
+              'z68_sched_overlap': {'status': z68_res.get('status'), 'findings': z68_res.get('finding_count', 0)}}
     if want_json:
         print(json.dumps(result, ensure_ascii=False))
     else:
@@ -506,6 +519,66 @@ def _dur(s):
 
 def _ago(s):
     return _dur(s) + ' 전'
+
+
+# 261226-ZG-B2-SELECT4: Z68 Scheduler Overlap Monitor (롤백: SCHED_OVERLAP_GUARD=0)
+def _parse_iso_z68(ts):
+    s = str(ts).strip()
+    if s.endswith('Z'):
+        s = s[:-1] + '+00:00'
+    d = datetime.datetime.fromisoformat(s)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=datetime.timezone.utc)
+    return d
+
+
+def check_z68_sched_overlap(runs=None):
+    """Detect overlapping executions of the same scheduled job (Z68)."""
+    if (
+        os.environ.get('ZERO_GUARDS_TOP10_B2_V1', '1').strip() == '0'
+        or os.environ.get('SCHED_OVERLAP_GUARD', '1').strip() == '0'
+    ):
+        return {
+            'id': 'Z68',
+            'status': 'SKIPPED_ROLLBACK',
+            'finding_count': 0,
+            'excluded_count': 0,
+            'findings': [],
+            'excluded': [],
+            'details': {'reason': 'SCHED_OVERLAP_GUARD=0'},
+        }
+    items = runs or []
+    by_job = {}
+    for r in items:
+        job = str(r.get('job', 'unknown'))
+        by_job.setdefault(job, []).append(r)
+    findings, excluded = [], []
+    for job, records in by_job.items():
+        records_sorted = sorted(records, key=lambda x: _parse_iso_z68(x['start']))
+        prev_end = None
+        prev_run_id = None
+        for idx, rec in enumerate(records_sorted):
+            start_t = _parse_iso_z68(rec['start'])
+            end_t = _parse_iso_z68(rec['end'])
+            run_id = str(rec.get('run_id', f'{job}#{idx}'))
+            if prev_end is not None and start_t < prev_end:
+                overlap_sec = round((min(end_t, prev_end) - start_t).total_seconds(), 2)
+                if rec.get('allow_overlap'):
+                    excluded.append({'job': job, 'run_id': run_id, 'overlap_seconds': overlap_sec, 'reason': 'allow_overlap_meta'})
+                else:
+                    findings.append({'job': job, 'prev_run_id': prev_run_id, 'run_id': run_id, 'overlap_seconds': overlap_sec, 'reason': 'execution_overlap'})
+            if prev_end is None or end_t > prev_end:
+                prev_end = end_t
+                prev_run_id = run_id
+    return {
+        'id': 'Z68',
+        'status': 'ALERT' if findings else 'OK',
+        'finding_count': len(findings),
+        'excluded_count': len(excluded),
+        'findings': findings,
+        'excluded': excluded,
+        'details': {'jobs_checked': len(by_job), 'runs_checked': len(items)},
+    }
 
 
 USAGE = "사용법: timer_survival.py [--dry-run] [--json] [--selftest]  (무인자=타이머 검사·변화 알림)"

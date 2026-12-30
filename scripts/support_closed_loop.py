@@ -107,17 +107,25 @@ def _sl_env_on(name):
     return os.getenv(name, "1").strip().lower() not in ("0", "false", "off", "no")
 
 
-def _summarize(prompt, public_data=False):
+def _p2_job_id(call_id):
+    if os.getenv("ARCH_SURGERY_R1", "0") != "1":
+        return None
+    from v02_usage_context import job_id
+    return job_id("support_p2", call_id)
+
+
+def _summarize(prompt, public_data=False, job_id=None):
     """지원팀 LLM 호출 단일 래퍼 — 동일 호출 이중 기록(프록시 실측 1행 + 추정 1행)의 추정행을 차단."""
+    identity = {"ticket_id": job_id} if job_id else {}
     if _sl_env_on("SUPPORT_LOOP_TOKEN_GUARD_V1") and _sl_env_on("SUPPORT_LOOP_DEDUP_LOG_V1"):
         prev = os.environ.get("FREE_LLM_USAGE_LOG_V1")
         os.environ["FREE_LLM_USAGE_LOG_V1"] = "0"
         try:
-            return flh.summarize_3lines(prompt, public_data=public_data)
+            return flh.summarize_3lines(prompt, public_data=public_data, **identity)
         finally:
             if prev is None: os.environ.pop("FREE_LLM_USAGE_LOG_V1", None)
             else: os.environ["FREE_LLM_USAGE_LOG_V1"] = prev
-    return flh.summarize_3lines(prompt, public_data=public_data)
+    return flh.summarize_3lines(prompt, public_data=public_data, **identity)
 
 
 def _sl_est_tokens(prompt, ans):
@@ -677,7 +685,8 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
                 state["token_budget_last"] = _tb
                 print(f"SUPPORT_LOOP_TOKEN_CAP {_tb.get('total_tokens')}/{tok_cap} break"); break
         _p2_prompt = f"파일: {bn}\n{P2_AUDIT_RULE}{P2_PROTOCOL}코드:\n{code}"
-        ans = _summarize(_p2_prompt)
+        origin = _p2_job_id(f"{bn}:{sha}:{call_id}")
+        ans = _summarize(_p2_prompt, job_id=origin) if origin else _summarize(_p2_prompt)
         llm_calls += 1; scanned.add(bn); kind, item = parse_p2_output(ans)
         if kind == "INVALID":  # 261226-Z27-WIRE: 코드펜스·앞뒤 잡음 JSON 응답만 Z27 으로 구제(기존 성공 경로 무변경)
             kind, item, _z27via = z27_salvage_p2(ans)
@@ -686,7 +695,7 @@ def _p2_audit_gated(state, ideas, done_this_tick, batch_limit, scripts, deadline
                 state["z27_log"] = (state.get("z27_log", []) + [{"at": _now().strftime("%Y-%m-%d %H:%M"), "id": bn, "via": _z27via}])[-100:]
         if tok_v1:  # ② 원칙 7: 결과 종류와 무관하게 모든 호출을 예산에 합산(INVALID = wasted)
             _tk = _sl_conservative_tokens(_p2_prompt, ans) if hourly_guard_enabled() else _sl_est_tokens(_p2_prompt, ans)
-            tok_runs.append({"call_id": call_id, "tokens": _tk,
+            tok_runs.append({"call_id": call_id, **({"job_id": origin} if origin else {}), "tokens": _tk,
                              "status": "OK" if kind != "INVALID" else "INVALID"})
             _sl_day_add(state, day_seen, call_id)
             state["token_budget_last"] = _sl_budget_check(tok_runs, tok_cap)

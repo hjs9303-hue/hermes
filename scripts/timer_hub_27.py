@@ -63,6 +63,13 @@ GROUPS = {
         "daily-scorecard", "nightly-3line-score", "daily-attendance",
     ],
 }
+# 261230 price-slot2: 밤 시간대(15:50~08:30)에는 invest_decision_night만 돌아 inv-watchlist-sync가
+#   밤새 멈춰 watchlist_snapshot 이 STALE(자료 신선도 계약 max_age 9000s) 됐다 — 원래 systemd
+#   timer(60min)가 24시간 돌던 생산자를 밤 그룹에도 넣어 신선도 복구. 롤백(1초): PRICE_NIGHT_SYNC_V1=0
+if os.getenv("PRICE_NIGHT_SYNC_V1", "1").strip() != "0":
+    if "inv-watchlist-sync" not in GROUPS["invest_decision_night"]:
+        GROUPS["invest_decision_night"].append("inv-watchlist-sync")
+
 # 261228 TIMER_HUB27_WATCH_CLEAN: watch 그룹의 은퇴 항목(wire-check·backflow-check)이 매 회차
 #   없는 스크립트를 불러 실패하던 것을 건너뛴다. timer_config.yaml 에서 state=retired 로 선언된
 #   타이머는 자동 제외하고(삭제 0), 설정을 못 읽어도 아래 정적 목록으로 폴백한다.

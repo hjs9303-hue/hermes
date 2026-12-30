@@ -22,6 +22,9 @@ skill_router.py 패턴을 그대로 따른다:
          allowlist 밖(수정/쓰기 가능)은 실행하지 않고 mode="hint_only"로 차단.
          롤백(1초): ZERO_ROUTER_CONSUME_V1=0 → 아무것도 실행하지 않고 mode="flag_off".
          드라이런: ZERO_ROUTER_DRYRUN=1 → mode="dry_run". 영수증 ZERO_ROUTER_CONSUME_RECEIPT 경로 재정의 가능.
+  zero_script_router.py --pre-route "<문장>" [--json]
+      -> TANGIBLE10 V1 t01_zero_token_pre_router 0토큰 사전 라우팅 결과(route·zero_token·handler·reason).
+         기본 ON · 1초 롤백: TANGIBLE10_V1=0(또는 ENV=0) → enabled=false(BYPASS, 매칭 결과에 키 없음).
 
 종료 코드: 0 성공 · 1 오류(맵 없음/팀 오류) · 2 인자 오류 · 3 비공개 경로 차단 · 4 자체시험 실패
 """
@@ -199,6 +202,9 @@ def match(text, team=None):
     base["count"] = len(base["hits"])
     base["capped"] = len(scored) > len(hits)
     base["matched"] = len(scored)
+    pre = _tangible10_pre_route(text)  # [261230 TANGIBLE10_V1] t01 0토큰 사전 라우팅 (OFF=0이면 키 없음)
+    if pre is not None:
+        base["tangible10"] = pre
     return base
 
 
@@ -766,6 +772,18 @@ def main(argv=None):
         return cmd_match(" ".join(cleaned[1:]), team, as_json)
     if cleaned and cleaned[0] == "--consume":
         return cmd_consume(" ".join(cleaned[1:]), team, ticket_id, as_json)
+    if cleaned and cleaned[0] == "--pre-route":
+        res = _tangible10_pre_route(" ".join(cleaned[1:]))
+        if res is None:
+            res = {"enabled": False, "route": "LLM_FALLBACK", "zero_token": False,
+                   "handler": "bypassed", "reason": "rollback_disabled", "llm_calls_saved": 0}
+        if as_json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print("T10 route=%s zero_token=%s handler=%s reason=%s" % (
+                res.get("route"), str(res.get("zero_token")).lower(),
+                res.get("handler"), res.get("reason")))
+        return 0
     print(__doc__)
     return 2
 
@@ -784,6 +802,34 @@ def _route_post_dispatch(ctx, hits):
         return dispatch_post_route(ctx, hits)
     except Exception:
         return hits
+
+
+# ── 261230 TANGIBLE10 V1 훅: tangible10/t01_zero_token_pre_router (0토큰 사전 라우팅) ──
+# 기본 ON · 1초 롤백: TANGIBLE10_V1=0 또는 ENV=0 → 훅 비활성(match 결과에 'tangible10' 키 자체를 안 붙임).
+# 예외는 fail-open(기존 매칭 결과 그대로). 신규 파일·데몬·DB 0 — tangible10/t01_*.py 만 읽는다.
+T10_FLAG_ENV = "TANGIBLE10_V1"
+T10_DIR = os.path.join(HERE, "tangible10")
+
+
+def _t10_on():
+    return (os.environ.get("ENV", "1") != "0"
+            and os.environ.get(T10_FLAG_ENV, "1") != "0")
+
+
+def _tangible10_pre_route(text):
+    """t01_zero_token_pre_router.route_task — 문장을 0토큰 로컬 처리/LLM 필요로 사전 분류.
+
+    반환: route_task 결과 dict. 롤백(TANGIBLE10_V1=0/ENV=0)·오류면 None.
+    """
+    if not _t10_on():
+        return None
+    try:
+        if T10_DIR not in sys.path:
+            sys.path.insert(0, T10_DIR)
+        import t01_zero_token_pre_router as _t10_t01
+        return _t10_t01.route_task({"title": str(text or "")[:300]})
+    except Exception:
+        return None
 
 
 if __name__ == "__main__":

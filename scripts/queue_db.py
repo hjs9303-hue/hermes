@@ -22,6 +22,19 @@ from pathlib import Path
 KST = datetime.timezone(datetime.timedelta(hours=9))
 
 
+def _arch_flag_on(name: str, default: bool = True) -> bool:
+    """261230 ARCH-R1 MERGE fix: 패치가 호출만 하고 정의를 누락한 스위치 평가 함수.
+    flag_registry_v1(단일 레지스트리) 경유, 실패 시 기존 ENV 직접 평가(롤백 안전)."""
+    try:
+        from zr_modules.flag_registry_v1 import flag_on as _fr_flag_on
+        return _fr_flag_on(name, default)
+    except Exception:
+        v = os.environ.get(name)
+        if v is None:
+            return default
+        return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
+
 def parse_db_ts(v):
     """queue.db 날짜 칸(REAL epoch·ISO-8601·'YYYY-MM-DD HH:MM'·'YYYY-MM-DD') → epoch 초(실패 None)."""
     if v is None:
@@ -111,7 +124,81 @@ def sqlite_tune_on():
     return os.environ.get("HERMES_SQLITE_TUNE", "1") != "0"
 
 
+def _pk_id_on():
+    """261229-STRUCT5-TRUTH: ticket 정본 키를 id 로. QDB_PK_ID_V1=0 이면 옛 filename PK 유지."""
+    return _arch_flag_on("QDB_PK_ID_V1")
+
+
+def _migrate_tickets_pk_id(con):
+    """tickets PK filename -> id 일회 이행. 열 순서는 그대로 둔다(위치 INSERT 호환).
+
+    - id 빈 행은 파일명에서 파생해 채운다.
+    - 같은 id 사본은 canonicalize_rows 와 같은 정본 규칙으로 먼저 접는다(삭제 0, 거울 행 유지).
+    - PRAGMA user_version=1 로 완료 표시(다음 connect 부터 O(1) skip).
+    """
+    if not _pk_id_on():
+        return
+    try:
+        if con.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return
+    except Exception:
+        pass
+    cols = con.execute("PRAGMA table_info(tickets)").fetchall()
+    if not cols:
+        return
+    pk = [r[1] for r in cols if r[5]]
+    if pk == ["id"]:
+        try:
+            con.execute("PRAGMA user_version=1")
+            con.commit()
+        except Exception:
+            pass
+        return
+    con.commit()
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        cols = con.execute("PRAGMA table_info(tickets)").fetchall()
+        pk = [r[1] for r in cols if r[5]]
+        if pk == ["id"]:
+            con.execute("PRAGMA user_version=1")
+            con.commit()
+            return
+        rows = con.execute("SELECT * FROM tickets").fetchall()
+        try:
+            rows = canonicalize_rows(rows)
+        except Exception:
+            pass
+        seen, out = set(), []
+        for r in rows:
+            tid = (r[1] or "").strip() or _derive_id(r[0])
+            if tid in seen:
+                tid = _derived_unique_id(r[0], tid, seen)
+            seen.add(tid)
+            out.append((r[0], tid) + tuple(r[2:]))
+        con.execute("ALTER TABLE tickets RENAME TO tickets_legacy_pk")
+        con.execute("""CREATE TABLE tickets(
+            filename TEXT UNIQUE, id TEXT PRIMARY KEY, folder TEXT, status TEXT,
+            owner TEXT, claimed_by TEXT, priority TEXT, title TEXT,
+            stage TEXT, tier TEXT, lease_until TEXT, resume_after TEXT,
+            updated_at REAL)""")
+        con.executemany(
+            "INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", out)
+        con.execute("DROP TABLE tickets_legacy_pk")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_tickets_id ON tickets(id)")
+        con.execute("PRAGMA user_version=1")
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+
+
 def _ensure(con):
+    if _pk_id_on():
+        try:
+            _migrate_tickets_pk_id(con)
+        except Exception:
+            pass
     # 261226 133탄 심화2탄: 스키마가 이미 있는 DB 는 DDL 9개를 건너뛴다(O(1) connect).
     try:
         tbl = con.execute(
@@ -156,6 +243,11 @@ def _ensure(con):
         except Exception:
             pass
 
+    if _pk_id_on():
+        try:
+            _migrate_tickets_pk_id(con)
+        except Exception:
+            pass
 
 def connect(db=DB_PATH):
     Path(db).parent.mkdir(parents=True, exist_ok=True)
@@ -176,12 +268,26 @@ def connect(db=DB_PATH):
     return con
 
 
+def _prod_fixture(db, rel, tid):
+    if os.getenv("ENV") == "0" or os.getenv("ASTRA_QUEUE_FIXTURE_GUARD") == "0":
+        return False
+    name = Path(str(rel)).name
+    if not (str(tid).strip() in {"9002", "261230-9002"} or
+            re.match(r"^(?:auto_)?261230-9002(?:_|[.]md$)", name) or
+            re.match(r"^(?:auto_)?[0-9]{6}-[0-9]+_합성일반[.]md$", name) or
+            str(tid).upper().startswith("SYNTHETIC-")):
+        return False
+    return Path(db).resolve() == (Path.home() / ".hermes/state/queue.db").resolve()
+
+
 def batch_write_tickets(rows, db=DB_PATH, chunk_size=500):
     """261226 133탄 심화2탄: tickets 행 목록을 배치 트랜잭션(executemany)으로 반영.
     HERMES_SQLITE_TUNE=0 이면 예전처럼 행마다 단건 commit 경로."""
+    rows = list(rows)
+    if any(_prod_fixture(db, r[0], r[1]) for r in rows):
+        raise ValueError("synthetic ticket in production batch")
     con = connect(db)
     try:
-        rows = list(rows)
         if not sqlite_tune_on():
             for r in rows:
                 con.execute("INSERT OR REPLACE INTO tickets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", r)
@@ -243,7 +349,7 @@ _PARSE_META_STATS = {"hit": 0, "miss": 0}
 
 
 def _parse_meta_cache_on():
-    return os.environ.get("QDB_PARSE_META_CACHE_V1", "1") != "0"
+    return _arch_flag_on("QDB_PARSE_META_CACHE_V1")
 
 
 def parse_meta(p):
@@ -341,7 +447,7 @@ def resolve_ids(rels):
 # 정본 우선순위: 보관자리 아님 > 활성 상태 > 최근 수정 > 얕은 경로 > 이름순.
 # 롤백: QDB_CANONICAL_ID_V1=0 (옛 동작 그대로) 또는 .bak_20261229_canon17 복원.
 def _canonical_on():
-    return os.environ.get("QDB_CANONICAL_ID_V1", "1") != "0"
+    return _arch_flag_on("QDB_CANONICAL_ID_V1")
 
 def _is_archive_rel(rel):
     return any(seg.startswith(("_아카이브", "아카이브", "_archive", "archive"))
@@ -642,6 +748,7 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
     _ids = resolve_ids(_rels)
     rows = [_row(f, s, h, p, parse_meta(p), id_override=_ids.get(f"{f}/{h + '/' if h else ''}{p.name}", ""))
             for f, s, h, p in _ents]
+    rows = [r for r in rows if not _prod_fixture(db, r[0], r[1])]
     rows = canonicalize_rows(rows)
     # 261225-QDB-PROP-META 0원 검증: 제안함은 제목 없는 행이 0건이어야 한다.
     assert not [r[0] for r in rows if r[2] == "제안함" and not (r[7] or "").strip()], "제안함 title 누락"
@@ -687,7 +794,7 @@ def sync(root=DEFAULT_ROOT, db=DB_PATH):
 # 같은 (ticket_id, kind='transition', detail) 이 반복 기록되면 1,596회 폭주 루프가 된다.
 # TRANS_LOOP_FIX_V1=0 이면 1초 롤백(예전처럼 모두 기록).
 def _trans_loop_fix_on():
-    return os.environ.get("TRANS_LOOP_FIX_V1", "1") != "0"
+    return _arch_flag_on("TRANS_LOOP_FIX_V1")
 
 
 def _is_dup_transition(con, tid, detail, folder="", generation=None):
@@ -773,7 +880,7 @@ def _seen_transition(con, tid, detail):
 # 같은 분(minute bucket) 안에 같은 (kind, ticket_id, detail) 이벤트가 또 들어오면 버린다.
 # 1초 롤백: EVENT_IDEM_V1=0.
 def _event_idem_on():
-    return os.environ.get("EVENT_IDEM_V1", "1") != "0"
+    return _arch_flag_on("EVENT_IDEM_V1")
 
 
 # 261227-03 QDB_GEN_IDEM_V1: 세대별 이벤트 멱등키.
@@ -781,14 +888,14 @@ def _event_idem_on():
 #   다르면 새 시도이므로, 같은 분 버킷의 같은 detail 이벤트라도 중복으로 버리지 않는다.
 #   1초 롤백: QDB_GEN_IDEM_V1=0 → 예전처럼 (kind,ticket_id,detail,분버킷)만 비교.
 def _gen_idem_on():
-    return os.environ.get("QDB_GEN_IDEM_V1", "1") != "0"
+    return _arch_flag_on("QDB_GEN_IDEM_V1")
 
 
 def _gen_holder_fix_on():
     """261228 BUNDLE-C(독립감사 세대 분리): lease_token 이 현재 holder/claimed_by 와 다르면
     이전 작업자의 낡은 세대로 보고 claim:<holder>@<claimed_at> 세대를 기록한다.
-    기본 OFF(QDB_GEN_HOLDER_V1=0). 1 이면 적용, 0 이면 종전 동작 그대로(1초 롤백)."""
-    return os.environ.get("QDB_GEN_HOLDER_V1", "0").strip() == "1"
+    261230 보물A-1: 기본 ON(QDB_GEN_HOLDER_V1 기본=1). 롤백(1초): QDB_GEN_HOLDER_V1=0 → 종전 동작 그대로."""
+    return _arch_flag_on("QDB_GEN_HOLDER_V1")   # 261230 L5-B: flag_registry 경유
 
 
 def event_generation(meta, holder=""):
@@ -906,10 +1013,18 @@ def selftest_event_idem():
             pass
 
 
-def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
-    """상태 전이 1건을 즉시 반영. 같은 상태 반복 기록은 이벤트를 남기지 않는다."""
+def mirror(rel_path, meta, folder="", holder="", db=DB_PATH, return_status=False):
+    """상태 전이 1건을 즉시 반영. 같은 상태 반복 기록은 이벤트를 남기지 않는다.
+
+    261230-P0-1(QB_TRANSITION_SAFE_V1): return_status=True 이면 bool 대신 상태 문자열
+    ok|skip_no_db|skip_mode|fail 을 돌려준다(DB 부재·active/drain 의도 중단·실패 구분).
+    기본값 False 는 예전과 똑같이 bool 을 돌려준다."""
+    def _msr(_st):
+        return _st if return_status else (_st == "ok")
     if not Path(db).exists():
-        return False
+        return _msr("skip_no_db")
+    if _prod_fixture(db, rel_path, meta.get("id")):
+        return _msr("fail")
     try:
         con = connect(db)
         try:
@@ -932,8 +1047,9 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
             dup_evt = False
             if not same:
                 dup_evt = _is_dup_transition(con, new[1], detail, folder, generation=gen)
+            # DO_NOT_ENABLE_WITHOUT_APPROVAL: 대형 전환 스위치 — 자문 대기 중(코덱스·제미나이 회신 전 금지), 켜면 queue.db 미러(DELETE+INSERT)가 멈춤
             _gfm = (os.environ.get("GIGAFACTORY_V2") == "1" and con.execute("SELECT 1 FROM sqlite_master WHERE name='gf_control'").fetchone() and con.execute("SELECT mode FROM gf_control WHERE singleton=1").fetchone()[0] in ("active","drain"))
-            if _gfm: return False
+            if _gfm: return _msr("skip_mode")
             with con:
                 con.execute("DELETE FROM tickets WHERE filename=?", (rel,))
                 if tid:
@@ -941,7 +1057,7 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                     # (완료 사본+재발행 대기 등) 거울이 한쪽 행을 지워 숫자 갈림이
                     # 영원히 안 닫혔다(guard flip-flop). 실물이 사라진 옛 자리 행만
                     # 지운다(정상 전이 청소는 그대로). 롤백: QDB_MIRROR_DUPID_V1=0
-                    if os.environ.get("QDB_MIRROR_DUPID_V1", "1") != "0":
+                    if _arch_flag_on("QDB_MIRROR_DUPID_V1"):
                         for (_o,) in con.execute(
                                 "SELECT filename FROM tickets WHERE id=? AND filename!=?",
                                 (tid, rel)).fetchall():
@@ -991,7 +1107,7 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                 #   same·dup_evt 를 원본 id 기준으로 두면, 행이 이미 있어도 매번 새 전이로
                 #   오인하고 파생 id 이벤트 중복검사가 원본 id 이력만 보게 돼 무한 반복된다.
                 #   최종 new[1] 로 다시 계산한다. 롤백: QDB_MIRROR_CANON_IDEM_V1=0.
-                if os.environ.get("QDB_MIRROR_CANON_IDEM_V1", "1") != "0":
+                if _arch_flag_on("QDB_MIRROR_CANON_IDEM_V1"):
                     same = bool(cur) and tuple(cur) == (new[0], new[1], new[2], new[3],
                                                         new[4], new[5], new[7])
                     dup_evt = False if same else _is_dup_transition(con, new[1], detail, folder, generation=gen)
@@ -1019,9 +1135,9 @@ def mirror(rel_path, meta, folder="", holder="", db=DB_PATH):
                         _insert_event(con, time.time(), "transition", new[1], detail, gen)
         finally:
             con.close()
-        return True
+        return _msr("ok")
     except Exception:
-        return False
+        return _msr("fail")
 
 
 def remove(rel_path, db=DB_PATH):
@@ -1097,7 +1213,7 @@ _QDB_ROWS_CACHE = (None, None)  # (cache_key, rows) — 한 번에 바꿔 끼우
 
 
 def _rows_fast_on():
-    return os.environ.get("QDB_ROWS_FAST_V1", "1") != "0"
+    return _arch_flag_on("QDB_ROWS_FAST_V1")
 
 
 def _rows_cache_key(db):
@@ -1218,7 +1334,7 @@ def _rel_folder_holder(rel):
 
 def _gen_guard_on():
     """261227-10 QDB_GEN_GUARD_V1(=0 롤백): guard 복구 대상 세대/시각 비교."""
-    return os.environ.get("QDB_GEN_GUARD_V1", "1") != "0"
+    return _arch_flag_on("QDB_GEN_GUARD_V1")
 
 
 def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
@@ -1397,3 +1513,15 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ── 261230 ARCH-R1: Single Control Plane & Flag Registry 어댑터 ──
+def cp_validate_transition(src_state: str, dst_state: str) -> bool:
+    """단일 관문 상태 전이 검증 (롤백: CONTROL_PLANE_V1=0)."""
+    try:
+        from zr_modules import control_plane_v1 as _cp_v1
+        if not _cp_v1.control_plane_enabled():
+            return True
+        return _cp_v1.is_transition_allowed(src_state, dst_state)
+    except Exception:
+        return True

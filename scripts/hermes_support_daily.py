@@ -31,6 +31,14 @@ BANK_PATH = Path("/home/fred9303/.hermes/services/runtime/dashboard/data/study_q
 TIPS_OUT = SHARE / "운전직_암기팁_초안.jsonl"
 
 
+def _d10_rules_on(domain):
+    """도메인별 0토큰 규칙 스위치. D10_RULES_<DOMAIN>=1 단독 ON, 미설정 시 기존 D10_RULES=1 호환."""
+    val = os.environ.get("D10_RULES_" + str(domain).upper())
+    if val is not None:
+        return val.strip() == "1"
+    return os.environ.get("D10_RULES") == "1"
+
+
 def _pref_hits(text):
     """261215-87: 반려·취향 필터(공유/취향_필터_최신.md)에 걸리는 낱말."""
     try:
@@ -86,6 +94,12 @@ def ask_free_llm(prompt, max_tokens=600):
                          **({"x-hermes-agent": os.environ["HERMES_AGENT_NAME"]}
                             if os.environ.get("HERMES_AGENT_NAME") else {})},
             )
+            if os.getenv("V02_USAGE_CONTEXT","1") != "0":
+                from v02_usage_context import ticket
+                _tid = ticket(job="daily", item=__import__("datetime").date.today().isoformat())
+                req.add_header("x-hermes-agent", "hermes_support_daily")
+                if _tid:
+                    req.add_header("x-hermes-ticket-id", _tid)
             with urllib.request.urlopen(req, timeout=30) as r:
                 res = json.loads(r.read().decode("utf-8", "replace"))
             msg = (res.get("choices") or [{}])[0].get("message") or {}
@@ -163,6 +177,9 @@ def run_study_tips_batch(limit=10):
             if _exp:
                 tip = _exp[:180]
                 _src = "bank"
+            elif _d10_rules_on("TIPS") and q.get("explain"):
+                tip = str(q["explain"]).strip()[:180]
+                _src = "bank_explain"
             elif "--with-llm" in sys.argv:
                 tip = ask_free_llm(prompt, 220)
                 _src = "proxy" if tip else ""

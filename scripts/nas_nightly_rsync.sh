@@ -7,6 +7,8 @@
 # 2026-12-29 검사코어-2 수리:
 #   - restic backup·forget 실패도 FAIL=1 로 반영 → 최종 exit 1 (전에는 경고만 찍고 exit 0)
 #   - restic 에 --retry-lock 5m, 출력(stderr 포함)은 logs/nas_rsync_restic.log 에 남김
+# 2026-12-30 슬롯2: restic forget 에 --group-by host 추가(그룹 분열로 제거 0 → 6.20GiB 누적 수리).
+#   롤백(1초): RESTIC_GROUP_HOST_V1=0
 set -euo pipefail
 
 HERMES_ROOT="/home/fred9303/.hermes"
@@ -17,6 +19,14 @@ RESTIC_REPO="/home/fred9303/.hermes/state/restic_repo"
 RESTIC_LOG="$HERMES_ROOT/logs/nas_rsync_restic.log"
 RESTIC_RETRY_LOCK="5m"
 FIX_V1="${NIGHTLY_RSYNC_FIX_V1:-1}"
+
+# 261230 슬롯2: restic forget 기본 그룹(host,paths)은 스냅샷마다 paths 구성이 달라 그룹이 쪼개져
+#   제거 0 → prune 미실행 → 미참조 팩 6.20GiB 누적. --group-by host 로 묶어 노후 스냅샷을 실제 제거.
+#   롤백(1초): RESTIC_GROUP_HOST_V1=0
+GROUP_HOST_ARGS=()
+if [[ "${RESTIC_GROUP_HOST_V1:-1}" != "0" ]]; then
+  GROUP_HOST_ARGS=(--group-by host)
+fi
 
 run_restic() {
   RESTIC_PASSWORD_FILE="$RESTIC_KEY" RESTIC_REPOSITORY="$RESTIC_REPO" "$RESTIC_BIN" "$@"
@@ -84,18 +94,21 @@ fi
 if [[ "$rc" -ne 0 ]]; then echo "WARN restic backup rc=$rc" >&2; FAIL=1; fi
 
 rc=0
-log_restic forget --retry-lock "$RESTIC_RETRY_LOCK" --keep-daily 7 --keep-weekly 4 --prune || rc=$?
+log_restic forget --retry-lock "$RESTIC_RETRY_LOCK" "${GROUP_HOST_ARGS[@]}" --keep-daily 7 --keep-weekly 4 --prune || rc=$?
 if [[ "$rc" -eq 11 && "$LOCK_RETRY" != "0" ]]; then
   echo "WARN restic forget rc=11 (잠금) — stale lock 정리 후 1회 재시도" >&2
   log_restic unlock || true
   rc=0
-  log_restic forget --retry-lock "$RESTIC_RETRY_LOCK" --keep-daily 7 --keep-weekly 4 --prune || rc=$?
+  log_restic forget --retry-lock "$RESTIC_RETRY_LOCK" "${GROUP_HOST_ARGS[@]}" --keep-daily 7 --keep-weekly 4 --prune || rc=$?
 fi
 if [[ "$rc" -ne 0 ]]; then echo "WARN restic forget rc=$rc" >&2; FAIL=1; fi
 
 # 261229 master44_s4: 백업 빈 날짜 자동 감시 — 어제까지 최근 7일(스냅샷 시작일 이후) 달력 결번을 찾아 경고+실패로 연결.
 #   결번이 있으면 FAIL=1 → 허브 회로차단기가 연속 2회에 Apprise 알림(기존 알림 경로 재사용, 새 알림장치 0).
 #   롤백(1초): RESTIC_GAP_WATCH_V1=0
+# 261230 S4 수리: 12-25(Permission denied)·12-26/28(rsync rc=24)로 비었던 과거 결번은 원인 수리 완료,
+#   감시 기준일 state/restic_gap_watch_since(YYYY-MM-DD) 이후의 빈 날짜만 FAIL 로 본다.
+#   (기준일 파일 없으면 기존처럼 스냅샷 시작일부터 감시 · 기준일보다 과거 날짜는 이미 조사·수리된 결번)
 GAP_WATCH="${RESTIC_GAP_WATCH_V1:-1}"
 if [[ "$GAP_WATCH" != "0" ]]; then
   GAP_OUT="$( { RESTIC_PASSWORD_FILE="$RESTIC_KEY" RESTIC_REPOSITORY="$RESTIC_REPO" "$RESTIC_BIN" snapshots --no-lock --json 2>/dev/null || echo "[]"; } | python3 -c '
@@ -107,6 +120,10 @@ if not dates:
     print("NO_SNAPSHOTS"); raise SystemExit(0)
 today = datetime.datetime.now().astimezone().date()
 first = datetime.date.fromisoformat(dates[0])
+try:
+    _since = open("/home/fred9303/.hermes/state/restic_gap_watch_since").read().strip()[:10]
+except Exception: _since = ""
+if _since: first = max(first, datetime.date.fromisoformat(_since))
 lo = max(first, today - datetime.timedelta(days=7))
 miss = []
 d = lo

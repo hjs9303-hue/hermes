@@ -39,6 +39,7 @@ def check_semantic_closure(
     reviewer_id: Optional[str],
 ) -> Dict[str, Any]:
     """Fail-closed semantic closure check (blocks rc=0+ISSUES_FOUND, bool rc, self-approval, stale SHA)."""
+    # DO_NOT_ENABLE_WITHOUT_APPROVAL: 차단 문 — 켜면 원장 의미검사·승격이 fail-closed 로 바뀌어 정상 작업까지 막힘
     if os.environ.get("MAP10_ENVELOPE_GATE_V1", "0") != "1":
         return {"ok": True, "reason": "flag_off_rollback"}
     if isinstance(native_rc, bool) or not isinstance(native_rc, int):
@@ -69,6 +70,7 @@ def can_promote_state(
     has_actual_consume_receipt: bool,
 ) -> Dict[str, Any]:
     """Guardrail preventing premature CANDIDATE -> LIVE promotion."""
+    # DO_NOT_ENABLE_WITHOUT_APPROVAL: 차단 문 — 켜면 원장 의미검사·승격이 fail-closed 로 바뀌어 정상 작업까지 막힘
     if os.environ.get("MAP10_ENVELOPE_GATE_V1", "0") != "1":
         return {"allow": False, "reason": "flag_off_hold"}
     cur = str(current_state).upper()

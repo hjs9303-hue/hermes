@@ -348,13 +348,65 @@
       for (var i=0;i<rows.length;i++){ rows[i].classList.add("st-chip-row", "mw-xrow"); }
     } else if (tab === "ai"){
       var gs = view.querySelectorAll(".ai-chips");
-      for (var j=0;j<gs.length;j++){
-        gs[j].classList.add("st-chip-row", "mw-xrow");
-        var more = gs[j].querySelector(".mw-ai-more"); if (more && more.parentNode) more.parentNode.removeChild(more);
-        var ex = gs[j].querySelectorAll(".mw-ai-extra");
-        for (var k=0;k<ex.length;k++) ex[k].classList.remove("mw-ai-extra");
-      }
+      for (var j=0;j<gs.length;j++){ m3xAiChips(gs[j]); }
+    } else if (tab === "mymusic"){
+      m3xMyMusic(view);
     }
+  }
+
+  /* 261230 음악앱 3곳 수리 (1) 인공지능 추천 칩 — 가로 스와이프 대신 모바일 2줄 wrap 배치.
+     칩이 4개를 넘으면 앞 3개 + '더 보기' 칩으로 딱 2줄, 누르면 나머지를 펼쳐요. */
+  function m3xAiChips(g){
+    if (!g || g._m3xDone) return;
+    g._m3xDone = true;
+    g.classList.remove("st-chip-row", "mw-xrow");
+    g.classList.add("m3x-wrap");
+    var chips = [];
+    for (var c=0;c<g.children.length;c++){
+      if (g.children[c].classList && g.children[c].classList.contains("chip")) chips.push(g.children[c]);
+    }
+    if (chips.length <= 1){ g.classList.add("m3x-one"); return; }
+    if (chips.length > 4){
+      for (var i=3;i<chips.length;i++) chips[i].classList.add("m3x-extra");
+      var more = document.createElement("button");
+      more.type = "button";
+      more.className = "chip m3x-more";
+      more.setAttribute("aria-expanded", "false");
+      more.textContent = "더 보기 ▾";
+      more.addEventListener("click", function(ev){
+        ev.preventDefault(); ev.stopPropagation();
+        var open = g.classList.toggle("m3x-open");
+        more.setAttribute("aria-expanded", open ? "true" : "false");
+        more.textContent = open ? "접기 ▴" : "더 보기 ▾";
+      });
+      g.appendChild(more);
+    }
+  }
+
+  /* 261230 음악앱 3곳 수리 (2) 내 음악 빈 컬렉션 — 점선 빈 박스 3개를 1줄 안내 카드 + '탐색으로 이동' 알약으로 */
+  function m3xMyMusic(view){
+    var kids = [].slice.call(view.children), targets = [];
+    for (var i=0;i<kids.length;i++){
+      var k = kids[i];
+      if (k.classList.contains("mwrap") || k.classList.contains("ywrap")) break;
+      if (k.classList.contains("empty")) targets.push(k);
+    }
+    var guide = view.querySelector(":scope > .m3x-guide");
+    if (!targets.length){ if (guide && guide.parentNode) guide.parentNode.removeChild(guide); return; }
+    for (var t=0;t<targets.length;t++){ if (!targets[t].classList.contains("m3x-off")) targets[t].classList.add("m3x-off"); }
+    if (guide) return;
+    guide = document.createElement("div");
+    guide.className = "m3x-guide";
+    guide.setAttribute("role", "note");
+    var tx = document.createElement("span"); tx.className = "m3x-guide-t"; tx.textContent = "아직 담은 곡이 없어요";
+    var bt = document.createElement("button"); bt.type = "button"; bt.className = "m3x-guide-btn"; bt.textContent = "탐색으로 이동";
+    bt.addEventListener("click", function(ev){
+      ev.preventDefault(); ev.stopPropagation();
+      var tb = document.querySelector('#tabbar button[data-tab="explore"]');
+      if (tb) tb.click();
+    });
+    guide.appendChild(tx); guide.appendChild(bt);
+    view.insertBefore(guide, view.firstChild);
   }
 
   /* 5) 재생바 진행 채움 — fSeek.value(0~100) → --mw-seek-pct */
@@ -378,7 +430,7 @@
     paintNow();
     syncSeek();
   }
-  function queue(){ clearTimeout(tmr); tmr = setTimeout(pass, 80); }
+  function queue(){ clearTimeout(tmr); if (window.queueMicrotask) { queueMicrotask(function(){ try{ pass(); }catch(e){} }); } else tmr = setTimeout(pass, 80); }
   function boot(){
     pass();
     var view = document.getElementById("view");

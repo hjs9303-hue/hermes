@@ -283,6 +283,7 @@ def upsert_receipt(
         clean_sha = clean_sha.lower()
     # 261228 BUNDLE-C: MAP10 typed event envelope 얇은 연결(기본 OFF: MAP10_ENVELOPE_GATE_V1=1).
     #   같은 REQ_ID + 다른 payload(kind/base_sha) → CONFLICT/HOLD 차단, 같은 payload 재수신은 통과.
+    # DO_NOT_ENABLE_WITHOUT_APPROVAL: 차단 문 — 켜면 수신 원장이 CONFLICT/HOLD 로 막혀 정상 수신까지 거부될 수 있음
     if os.environ.get("MAP10_ENVELOPE_GATE_V1", "0").strip() == "1":
         try:
             _m10 = _load_map10_gate()

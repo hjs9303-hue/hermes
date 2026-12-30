@@ -64,6 +64,127 @@ DEP_SCOPE_SPLIT_V1 = int(os.environ.get("DEP_SCOPE_SPLIT_V1", "1") or 1)
 # 261226-376: 보류→대기 전환 무삭제·원자성 복구.
 #   기본 1 = 원자적 무삭제 전환 적용 · ENV=0 이면 위험 삭제 fallback 없이 변경 중단.
 HOLD_PROMOTE_ATOMIC_V1 = 0 if os.environ.get("HOLD_PROMOTE_ATOMIC_V1", "1").strip() == "0" else 1
+
+# ───────── 261230-180 STOP_LINE_WIRE_V1: 실패 사유 해시 카운터 + check_stop_line 실연결 ─────────
+#  종료 계약 01: 같은 차단 사유로 자동 해제가 반복되면 멈춘다(HOLD).
+#   · blocked_reason 등 사유 글 정규화 해시별 카운터 → 동일 원인 2회 = HOLD
+#   · 사유가 달라도 총 3회 = HOLD (판정은 block_translator_and_stop_line.check_stop_line 실호출 1곳)
+#   · 티켓 상태 해시(input_rev)가 그대로면 재검사 SKIP(카운터·티켓 글 무변경)
+#  상태 파일: ~/.hermes/state/dep_unlock_stop_line.json (JSON 1개 · 신규 DB/데몬 0 · 시험 격리 env DEP_UNLOCK_STOP_LINE_STATE)
+#  롤백(1초): STOP_LINE_WIRE_V1=0 → 예전 동작(카운터·HOLD 없음)
+STOP_LINE_WIRE_FLAG = "STOP_LINE_WIRE_V1"
+STOP_LINE_SAME_CAUSE_MAX = 2
+STOP_LINE_TOTAL_MAX = 3
+STOP_LINE_STATE_TTL_DAYS = 14
+
+
+def _stop_line_wire_on():
+    return os.environ.get(STOP_LINE_WIRE_FLAG, "1").strip() != "0"
+
+
+def _stop_line_state_path():
+    p = os.environ.get("DEP_UNLOCK_STOP_LINE_STATE")
+    if p:
+        return pathlib.Path(p)
+    return pathlib.Path.home() / ".hermes/state/dep_unlock_stop_line.json"
+
+
+def _stop_line_load_state():
+    try:
+        p = _stop_line_state_path()
+        if p.is_file():
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and isinstance(d.get("tickets"), dict):
+                return d
+    except Exception:
+        pass
+    return {"version": 1, "updated_at": "", "tickets": {}}
+
+
+def _stop_line_save_state(state):
+    try:
+        p = _stop_line_state_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        now_iso = datetime.datetime.now().isoformat(timespec="seconds")
+        cutoff = (datetime.datetime.now() - datetime.timedelta(days=STOP_LINE_STATE_TTL_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+        tk = dict(state.get("tickets") or {})
+        for k in [k for k, v in list(tk.items())
+                  if str((v or {}).get("updated_at") or "") and str((v or {}).get("updated_at") or "") < cutoff]:
+            tk.pop(k, None)
+        out = {"version": 1, "updated_at": now_iso, "tickets": tk}
+        tmp = p.with_name(p.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+        return True
+    except Exception:
+        return False
+
+
+def _stop_line_cause_hash(reason_text):
+    norm = re.sub(r"\s+", " ", str(reason_text or "")).strip()
+    return hashlib.sha256(norm.encode("utf-8", "ignore")).hexdigest()[:12]
+
+
+def _stop_line_input_rev(m, p):
+    raw = "|".join(str(m.get(k) or "") for k in (
+        "id", "ready", "status", "blocked_reason", "hold_reason", "gate_reason", "blocked_by",
+        "resume_after", "depends_on", "not_ready_reason", "escalated_reason", "return_count",
+        "rework_count", "revive_count"))
+    try:
+        st = p.stat()
+        raw += "|%d|%d" % (st.st_size, st.st_mtime_ns)
+    except OSError:
+        pass
+    return hashlib.sha256(raw.encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def _stop_line_call(causes, max_retries, tid, cause_hash):
+    """block_translator_and_stop_line.check_stop_line 실호출 1곳 — 모듈 로드 실패는 fail-open."""
+    try:
+        try:
+            import block_translator_and_stop_line as _bt
+        except Exception:
+            _here = str(pathlib.Path(__file__).resolve().parent)
+            if _here not in sys.path:
+                sys.path.insert(0, _here)
+            import block_translator_and_stop_line as _bt
+        return _bt.check_stop_line(causes, max_retries=max_retries, ticket_id=tid, cause=cause_hash) or {}
+    except Exception:
+        return {}
+
+
+def _stop_line_decide(state, tid, cause_h, input_rev, reason_text="", dry=False):
+    """동일 원인 2회·총 3회 HOLD, input_rev 동일 시 재검사 SKIP. 반환 decision: HOLD|CONTINUE|SKIP."""
+    tickets = state.setdefault("tickets", {})
+    e = tickets.get(tid)
+    if isinstance(e, dict) and str(e.get("input_rev") or "") == input_rev:
+        return {"decision": "SKIP", "held": bool(e.get("held")),
+                "same_count": int(e.get("same_count") or 0), "total": int(e.get("total") or 0),
+                "cause_hash": str(e.get("last_cause_hash") or cause_h), "input_rev": input_rev}
+    causes = dict(e.get("causes")) if isinstance(e, dict) and isinstance(e.get("causes"), dict) else {}
+    causes[cause_h] = int(causes.get(cause_h) or 0) + 1
+    total = int((e or {}).get("total") or 0) + 1
+    same_count = causes[cause_h]
+    # 같은 원인이 2회면 한도 2(동일 원인 HOLD), 아니면 총 3회 한도로 check_stop_line 에 넘긴다.
+    max_r = (STOP_LINE_SAME_CAUSE_MAX if max(int(v or 0) for v in causes.values()) >= STOP_LINE_SAME_CAUSE_MAX
+             else STOP_LINE_TOTAL_MAX)
+    res = _stop_line_call(causes, max_r, tid, cause_h)
+    held = res.get("decision") == "STOP_AND_ESCALATE" or bool(res.get("stop"))
+    rec = {"causes": causes, "total": total, "same_count": same_count,
+           "last_cause_hash": cause_h, "input_rev": input_rev, "held": bool(held),
+           "reason": str(reason_text or "")[:160],
+           "check_decision": str(res.get("decision") or ""),
+           "evidence_summary": str(res.get("evidence_summary") or "")[:240],
+           "updated_at": datetime.datetime.now().isoformat(timespec="seconds")}
+    if isinstance(e, dict):
+        e.update(rec)
+    else:
+        e = rec
+    tickets[tid] = e
+    state["_changed"] = True
+    return {"decision": "HOLD" if held else "CONTINUE", "held": bool(held),
+            "same_count": same_count, "total": total, "cause_hash": cause_h, "input_rev": input_rev,
+            "check_decision": str(res.get("decision") or ""), "max_retries": max_r}
 PLACEHOLDER_FILES = ("auto", "placeholder", "tbd", "none", "null", "-", "?", "미정", "없음")
 OVERLAP_HINTS = ("파일 겹침", "동일 파일 충돌", "파일 잠금")
 OVERLAP_RE = re.compile(r"겹침|동일 파일 충돌|파일 잠금|파일 충돌")
@@ -78,18 +199,34 @@ TID_RE = re.compile(r"\d{6}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")  # 2026-12-22 B(a):
 BODY_DEP_RE = re.compile(r"(?!.*).")  # [261225-fix] 본문 오탐 강등 차단
 
 
+_META_JSON_PARSE_V1 = os.environ.get("DEP_META_JSON_PARSE_V1", "1").strip() != "0"  # 261230 SLOT1_UNLOCKFIX
+
+
 def _meta_from_text(raw, body=False):
     t = raw[:8000]
     m, pos = {}, 0
+    _meta_json_parse_v1 = os.environ.get("DEP_META_JSON_PARSE_V1", "1").strip() != "0"
     for _ in range(4):
         if not t[pos:].startswith("---"):
             break
         end = t.find("\n---", pos + 3)
         block = t[pos + 3:end] if end > 0 else t[pos + 3:]
         for line in block.splitlines():
-            mm = re.match(r'^([A-Za-z_][\w-]*)\s*:\s*"?([^"\n]*)"?\s*$', line)
-            if mm and mm.group(1) not in m:
-                m[mm.group(1)] = mm.group(2).strip()
+            if _meta_json_parse_v1:
+                # 261230 SLOT1_UNLOCKFIX: 값 안에 따옴표·JSON 조각이 있어도(예: not_ready_reason 의 {"v":1,...})
+                #   줄을 통째로 읽는다. 앞뒤를 한 겹 감싼 따옴표만 벗긴다.
+                #   종전 정규식은 내부 따옴표에서 끊겨 줄 전체를 버려 사유가 'unknown' 으로 뭉쳤다.
+                #   롤백: DEP_META_JSON_PARSE_V1=0 → 종전 정규식 그대로.
+                mm = re.match(r'^([A-Za-z_][\w-]*)\s*:\s*(.*)$', line)
+                if mm and mm.group(1) not in m:
+                    _val = mm.group(2).strip()
+                    if len(_val) >= 2 and _val[0] == '"' and _val[-1] == '"':
+                        _val = _val[1:-1]
+                    m[mm.group(1)] = _val.strip()
+            else:
+                mm = re.match(r'^([A-Za-z_][\w-]*)\s*:\s*"?([^"\n]*)"?\s*$', line)
+                if mm and mm.group(1) not in m:
+                    m[mm.group(1)] = mm.group(2).strip()
         if end < 0:
             break
         pos = end + 4
@@ -461,6 +598,44 @@ def resume_passed(m, now):
     return resume_due_now(m.get("resume_after"), now)
 
 
+# ───────── 261230 SURGERY1_RESUME_REEVAL_V1: '재개시각 대기: <시각>' 문구만 남은 ready=false 재평가 ─────────
+#   resume_after 필드가 비워진 티켓(실측 261230-38: 13:36 일회성 해금이 필드만 지우고 blocked_reason 은 남김)은
+#   blockers 에 blocked_reason 이 남아 해제 조건(_has_resume)도 못 타고, stale_reason 도 몰라 영구 대기했다.
+#   blocked_reason 안의 '재개시각 대기: YYYY-MM-DD HH:MM' 시각을 읽어 지났으면 낡은 표시로 본다(그 티켓만 재평가).
+#   시각을 못 읽거나 아직 미래면 종전 그대로(보수적). 롤백(1초): SURGERY1_RESUME_REEVAL_V1=0 → 옛 판정 100% 그대로.
+_RESUME_WAIT_TEXT_RE = re.compile(r"재개시각\s*대기\s*:\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)")
+
+
+def _resume_reeval_on():
+    return os.environ.get("SURGERY1_RESUME_REEVAL_V1", "1").strip() != "0"
+
+
+def resume_reason_time(m):
+    """resume_after 필드가 비었을 때만 blocked_reason 속 '재개시각 대기: <시각>' 문구에서 시각을 꺼낸다."""
+    if not _resume_reeval_on():
+        return ""
+    if str((m or {}).get("resume_after") or "").strip():
+        return ""
+    _mm = _RESUME_WAIT_TEXT_RE.search(str((m or {}).get("blocked_reason") or ""))
+    return _mm.group(1) if _mm else ""
+
+
+def resume_due_for(m, now):
+    """재개 시각 도래 여부 — resume_after 필드가 있으면 종전 resume_passed, 없으면 문구 속 시각으로 재계산."""
+    if not _resume_reeval_on():
+        return resume_passed(m, now)
+    if str(m.get("resume_after") or "").strip():
+        return resume_passed(m, now)
+    _txt = resume_reason_time(m)
+    if not _txt:
+        return resume_passed(m, now)  # 빈 값 = 제한 없음(종전 그대로)
+    try:
+        from ticket_bug_scan import resume_due_now
+        return bool(resume_due_now(_txt, now))
+    except Exception:
+        return False
+
+
 def truthy(v):
     return str(v or "").strip().lower() in ("1", "true", "yes", "y")
 
@@ -530,6 +705,16 @@ def _no_reclaim_name_list_only(v):
 
 def stale_reason(v):
     v = str(v or "").strip()
+    # 261230 SURGERY1_RESUME_REEVAL_V1: '재개시각 대기: <시각>' 문구의 시각이 지났으면 낡은 표시로 본다.
+    if _resume_reeval_on() and v.startswith("재개시각 대기"):
+        _mm_rr = _RESUME_WAIT_TEXT_RE.search(v)
+        if _mm_rr:
+            try:
+                from ticket_bug_scan import resume_due_now
+                if resume_due_now(_mm_rr.group(1), datetime.datetime.now()):
+                    return True
+            except Exception:
+                pass
     _scope_v1 = (os.environ.get("NO_RECLAIM_NAME_ONLY_V1", "1") != "0"
                  and os.environ.get("NO_RECLAIM_SCOPE_V1", "1") != "0")
     if _scope_v1 and v.startswith("잠금/상태불일치"):
@@ -539,9 +724,39 @@ def stale_reason(v):
     if (os.environ.get("REVIVE_ONCE_V1", "1") != "0"
             and (v.startswith("2회 반복 회수") or v.startswith("3회 반납"))):
         return True
+    # 261230 SLOT1_UNLOCKFIX: '담당 불가: ...' gate_reason 은 만들 때 그 일꾼이 다른 일 중이던 스냅샷.
+    #   담당 가능 여부는 선점·승인 입구(_claim_gate_block·_status_based_approval)가 지금 다시 잰다.
+    #   롤백: DEP_STALE_OWNER_V1=0 → 종전처럼 담당 불가를 차단 사유로 유지.
+    _owner_snap = (os.environ.get("DEP_STALE_OWNER_V1", "1").strip() != "0"
+                   and v.startswith("담당 불가"))
     return (not v or v.startswith("대기상한_자동") or v.startswith("자동 격리")
             or v.startswith("동일 파일 충돌") or v.startswith("파일 잠금")
-            or v.startswith("부하 비정상") or v.lower().startswith("approved"))
+            or v.startswith("부하 비정상") or _owner_snap or v.lower().startswith("approved"))
+
+
+def _derived_blocker_note_stale(m, v):
+    """261230 SLOT1_UNLOCKFIX: dep_unlock 이 스스로 적은 파생 메모 '차단 사유 잔존: gate_reason,...' 재평가.
+
+    이 메모는 원래 차단 칸 이름만 가리킨다. 가리킨 칸들이 지금 비었거나 stale_reason 이면 이 메모도 낡았다.
+    (261230-223: gate_reason='담당 불가: ...' 가 낡으면 '차단 사유 잔존: gate_reason' 도 함께 풀린다.)
+    롤백: DEP_STALE_OWNER_V1=0 → 항상 False(종전처럼 차단 사유로 유지).
+    """
+    if os.environ.get("DEP_STALE_OWNER_V1", "1").strip() == "0":
+        return False
+    s = str(v or "").strip()
+    if not s.startswith("차단 사유 잔존") or ":" not in s:
+        return False
+    keys = [x.strip() for x in s.split(":", 1)[1].replace(";", ",").split(",") if x.strip()]
+    _allowed = ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by")
+    if not keys:
+        return False
+    for k in keys:
+        if k not in _allowed:
+            return False
+        kv = str(m.get(k) or "").strip()
+        if kv and not stale_reason(kv):
+            return False
+    return True
 
 
 def set_fm(t, key, val):
@@ -980,6 +1195,176 @@ def _wish4_resume_auto_unblock(now, dry, stamp, index):
             continue
     return out
 
+
+# ───────── 261229-587 QUEUE_3BIN_V1: 대기/결정대기/시간대기 3칸 분리 ─────────
+#  대기에는 지금 잡을 수 있는 것만 남긴다.
+#   · 시간대기: resume_after 가 아직 미래인 티켓 → 시계가 지나면 dep_unlock 이 대기로 자동 복귀
+#   · 결정대기: decision_owner 가 있는 티켓 → 24h 1회 총괄 알림, 72h 보류 이동
+#  롤백: QUEUE_3BIN_V1=0 (폴더 분기를 끄면 기존 대기/ 단일 칸)
+THREE_BIN_FOLDERS = ("결정대기", "시간대기")
+THREE_BIN_AGING = pathlib.Path.home() / ".hermes/state/queue_3bin_aging.json"
+
+
+def _three_bin_on():
+    return os.environ.get("QUEUE_3BIN_V1", "1").strip() != "0"
+
+
+def _three_bin_aging_load():
+    try:
+        return json.loads(THREE_BIN_AGING.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _three_bin_aging_save(d):
+    try:
+        THREE_BIN_AGING.parent.mkdir(parents=True, exist_ok=True)
+        THREE_BIN_AGING.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _three_bin_move(p, dst_folder, now, stamp, dry, note, meta_updates=None):
+    """티켓을 다른 칸으로 옮긴다(queue_transition 관문 경유, 미러 포함)."""
+    dst = ROOT / dst_folder / p.name
+    if dry:
+        return dst
+    try:
+        backup(p, stamp)
+    except Exception:
+        pass
+    if meta_updates:
+        try:
+            t = p.read_text(encoding="utf-8", errors="ignore")
+            for k, v in meta_updates.items():
+                t = set_fm(t, k, v)
+            t += f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: {note}\n"
+            p.write_text(t, encoding="utf-8")
+        except Exception:
+            pass
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst_folder == "보류":
+            # move_and_mirror 는 보류 이동을 대기로 되돌리는 가드가 있어 직접 이동+미러
+            shutil.move(str(p), str(dst))
+            try:
+                from queue_transition import mirror_path
+                mirror_path(dst)
+            except Exception:
+                pass
+            return dst
+        from queue_transition import move_and_mirror
+        move_and_mirror(p, dst)
+    except Exception:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and not dst.exists():
+            shutil.move(str(p), str(dst))
+    return dst
+
+
+def three_bin_pass(now, dry, stamp):
+    """대기 → 결정대기/시간대기 분리, 시간대기 자동 복귀, 결정대기 24h 알림·72h 보류."""
+    out = {"moved_time": [], "moved_decision": [], "returned_wait": [],
+           "decision_24h_notified": [], "decision_72h_hold": []}
+    if not _three_bin_on():
+        return out
+    for f in THREE_BIN_FOLDERS:
+        if not dry:
+            try:
+                (ROOT / f).mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+    aging = _three_bin_aging_load()
+    # 1) 시간대기 → 대기: 시계가 지나면 자동 복귀
+    for p in folder_files("시간대기"):
+        try:
+            m = meta(p, body=True)
+        except Exception:
+            continue
+        tid = str(m.get("id") or "").strip()
+        if not tid or not resume_due_for(m, now):
+            continue
+        br = str(m.get("blocked_reason") or "")
+        parts = [x.strip() for x in br.split(";")
+                 if x.strip() and not x.strip().startswith("재개시각 대기")]
+        upd = {"ready": "true", "status": "대기",
+               "blocked_reason": "; ".join(parts).replace('"', "'")}
+        _three_bin_move(p, "대기", now, stamp, dry,
+                        f"시간대기 → 대기 자동 복귀 (resume_after {m.get('resume_after')} 경과)", upd)
+        aging.pop(tid, None)
+        out["returned_wait"].append(tid)
+    # 2) 대기 → 결정대기 / 시간대기
+    for p in folder_files("대기"):
+        try:
+            m = meta(p, body=True)
+        except Exception:
+            continue
+        tid = str(m.get("id") or "").strip()
+        if not tid:
+            continue
+        do = str(m.get("decision_owner") or "").strip()
+        ra = str(m.get("resume_after") or "").strip()
+        fut = bool(ra) and not resume_passed(m, now)
+        ready = str(m.get("ready") or "").strip().lower()
+        blocked = ready == "false" or bool(str(m.get("blocked_reason") or "").strip()) or human_blocked(m)
+        if do and blocked:
+            _three_bin_move(p, "결정대기", now, stamp, dry,
+                            f"대기 → 결정대기 (decision_owner={do})")
+            aging.setdefault(tid, {"first_seen": now.isoformat(), "owner": do,
+                                   "notified_24h": False})
+            out["moved_decision"].append(tid)
+        elif fut and blocked:
+            _three_bin_move(p, "시간대기", now, stamp, dry,
+                            f"대기 → 시간대기 (resume_after={ra})")
+            out["moved_time"].append(tid)
+    # 3) 결정대기 나이: 24h 총괄 1회 알림, 72h 보류 이동
+    for p in folder_files("결정대기"):
+        try:
+            m = meta(p, body=True)
+        except Exception:
+            continue
+        tid = str(m.get("id") or "").strip()
+        if not tid:
+            continue
+        rec = aging.get(tid) or {}
+        if not rec.get("first_seen"):
+            rec = {"first_seen": now.isoformat(),
+                   "owner": str(m.get("decision_owner") or ""), "notified_24h": False}
+            aging[tid] = rec
+        try:
+            fs = datetime.datetime.fromisoformat(str(rec["first_seen"]))
+        except Exception:
+            fs = now
+        age_h = (now - fs).total_seconds() / 3600.0
+        if age_h >= 72:
+            _three_bin_move(p, "보류", now, stamp, dry,
+                            f"결정대기 72h 초과 → 보류 (decision_owner={rec.get('owner')})",
+                            {"hold_reason": f"결정대기 72h 초과 — 총괄 확인 필요 (decision_owner={rec.get('owner') or '?'})"})
+            aging.pop(tid, None)
+            out["decision_72h_hold"].append(tid)
+        elif age_h >= 24 and not rec.get("notified_24h"):
+            if not dry:
+                try:
+                    import uuid
+                    ev_id = "ev_" + uuid.uuid4().hex[:12]
+                    line = json.dumps({
+                        "id": ev_id, "ts": now.astimezone().isoformat(),
+                        "source": "dep_unlock_3bin", "to": "coord_duty", "kind": "",
+                        "summary": f"[결정대기 24h] {tid} 결정 대기 24시간 경과 — decision_owner={rec.get('owner') or '?'} · 확인 필요",
+                        "thread_id": ev_id, "level": "next"}, ensure_ascii=False)
+                    with open(pathlib.Path.home() / ".hermes/inbox/coord_duty.jsonl", "a",
+                              encoding="utf-8") as fh:
+                        fh.write(line + "\n")
+                except Exception:
+                    pass
+                rec["notified_24h"] = True
+                aging[tid] = rec
+            out["decision_24h_notified"].append(tid)
+    if not dry:
+        _three_bin_aging_save(aging)
+    return out
+
+
 def main():
     dry = "--dry-run" in sys.argv[1:]
     now = datetime.datetime.now()
@@ -994,6 +1379,10 @@ def main():
     stale_resume_cleared = []
     dep_cycles = []
     atomic_hold = bool(HOLD_PROMOTE_ATOMIC_V1) and os.environ.get("HOLD_PROMOTE_ATOMIC_V1", "1").strip() != "0"
+    stop_line_on = _stop_line_wire_on()
+    stop_line_state = _stop_line_load_state() if stop_line_on else {}
+    stop_line_held = []
+    stop_line_skipped = []
 
     # 261228-18 STALE_RESUME_CLEAN_V1: 지나간 resume_after 잔류 정리.
     #   ready=false + resume_after 가 과거인데 다른 차단(미완 선행 등)은 남은 티켓에서
@@ -1086,12 +1475,16 @@ def main():
             continue
         ready = str(m.get("ready") or "").strip().lower()
         has_deps, done, unmet = deps_done(m, index)
-        passed = resume_passed(m, now)
+        passed = resume_due_for(m, now)  # 261230 SURGERY1_RESUME_REEVAL_V1 (롤백 =0 → 종전 resume_passed)
         overlap_free = AUTO_HEAL_V1 and _overlap_free(m, busy)
         blockers = []
         for k in ("blocked_reason", "hold_reason", "gate_reason", "hq_hold", "blocked_by"):
             v = str(m.get(k) or "").strip()
             if not v or stale_reason(v):
+                continue
+            # 261230 SLOT1_UNLOCKFIX: dep_unlock 이 적은 파생 메모 "차단 사유 잔존: <칸,...>" 는 가리킨 칸이
+            #   지금 비었거나 낡았으면 함께 낡는다(261230-223 의 '차단 사유 잔존: gate_reason').
+            if k == "blocked_reason" and _derived_blocker_note_stale(m, v):
                 continue
             # 2026-12-25 q153: 선행이 모두 해소(완료·취소·아카이브·유령)된 "선행 미완료" 사유는 낡은 표시로 본다.
             if k == "blocked_reason" and v.startswith("선행 미완료") and not (has_deps and not done):
@@ -1105,7 +1498,8 @@ def main():
             blockers.append(k)
         stale = [k for k in ("blocked_reason", "hold_reason", "gate_reason",
                              "hq_hold")
-                 if str(m.get(k) or "").strip() and stale_reason(m.get(k))]
+                 if str(m.get(k) or "").strip() and (stale_reason(m.get(k))
+                     or (k == "blocked_reason" and _derived_blocker_note_stale(m, m.get(k))))]
         if overlap_free:
             stale += [k for k in ("blocked_reason", "hold_reason", "gate_reason")
                       if any(x in str(m.get(k) or "") for x in OVERLAP_HINTS) and k not in stale]
@@ -1115,7 +1509,7 @@ def main():
             # 재개시각 경과면 자동 해제한다. 단 사람 결정·선점금지
             # (human_blocked), 미완 선행, gate/hq/blocked_by 별도 잠금,
             # 아직 겹치는 파일 사유는 그대로 막는다.
-            _has_resume = bool(str(m.get("resume_after") or "").strip())
+            _has_resume = bool(str(m.get("resume_after") or "").strip() or resume_reason_time(m))
             _hard = [k for k in blockers
                      if k in ("gate_reason", "hq_hold", "blocked_by")]
             _reason_text = " ".join(str(m.get(k) or "") for k in blockers)
@@ -1182,6 +1576,42 @@ def main():
                                    f"(해제 {_unlock_n_u}회) — 자동 해제 보류(같은 입구 게이트 반송 루프 차단, 총괄 확인)")
                             p.write_text(_t, encoding="utf-8")
                     continue
+                # 261230-180 STOP_LINE_WIRE_V1: 실패 사유 해시 카운터 + check_stop_line 실연결
+                #   같은 차단 사유로 다시 ready=false 가 반복되면 동일 원인 2회·총 3회에서 HOLD.
+                #   티켓 상태(input_rev)가 그대로면 재검사 SKIP. 롤백: STOP_LINE_WIRE_V1=0
+                if stop_line_on:
+                    try:
+                        _sl_reason = " | ".join(
+                            str(m.get(k) or "").strip() for k in
+                            ("blocked_reason", "hold_reason", "gate_reason", "not_ready_reason", "escalated_reason")
+                            if str(m.get(k) or "").strip()) or "unknown"
+                        _sl_cause = _stop_line_cause_hash(_sl_reason)
+                        _sl_rev = _stop_line_input_rev(m, p)
+                        _sl = _stop_line_decide(stop_line_state, m["id"], _sl_cause, _sl_rev, _sl_reason, dry=dry)
+                        if _sl.get("decision") == "SKIP":
+                            stop_line_skipped.append(m["id"])
+                            if _sl.get("held"):
+                                stop_line_held.append(m["id"])
+                                continue
+                        elif _sl.get("decision") == "HOLD":
+                            stop_line_held.append(m["id"])
+                            if not dry:
+                                try:
+                                    _sl_t = p.read_text(encoding="utf-8", errors="ignore")
+                                    if "자동 해제 중단선 HOLD" not in _sl_t[-1500:]:
+                                        _sl_t += (f"\n- {now:%Y-%m-%d %H:%M} dep_unlock: 자동 해제 중단선 HOLD "
+                                                  f"(동일 원인 {_sl.get('same_count')}회·총 {_sl.get('total')}회, "
+                                                  f"사유해시 {_sl_cause}, check_stop_line={_sl.get('check_decision') or 'n/a'})"
+                                                  f" — 같은 차단 반복, 총괄 확인\n")
+                                        p.write_text(_sl_t, encoding="utf-8")
+                                        # HOLD 안내 글을 적은 뒤의 상태를 input_rev 로 다시 박아 둔다
+                                        # → 다음 실행은 같은 상태로 보고 재검사 SKIP(카운터·글 무변경)
+                                        stop_line_state["tickets"][m["id"]]["input_rev"] = _stop_line_input_rev(m, p)
+                                except OSError:
+                                    pass
+                            continue
+                    except Exception:
+                        pass  # fail-open: 중단선 판정 오류로 자동 해제를 막지 않는다
                 # 상한 초과여도 잠그지 않는다(C). 순서는 점수로만 정한다.
                 ready_n += 1
                 unlocked.append(m["id"])
@@ -1332,6 +1762,9 @@ def main():
             except Exception:
                 pass
 
+    # 261229-587 QUEUE_3BIN_V1: 3칸 분리(대기/결정대기/시간대기) — ENV=0 롤백
+    three_bin = three_bin_pass(now, dry, stamp)
+
     # 3) 보류 승격 (무삭제·원자적 전환; ENV=0 시 위험 삭제 fallback 없이 변경 중단)
     wait_n = ready_n  # 막힘(ready=false)은 상한에 안 센다
     cands = []
@@ -1391,8 +1824,14 @@ def main():
                     if m_ok is False and jdata.get("tid") not in mirror_failed:
                         mirror_failed.append(jdata.get("tid", ""))
 
+    if stop_line_on and stop_line_state.get("_changed") and not dry:
+        _stop_line_save_state(stop_line_state)
+        stop_line_state.pop("_changed", None)
     resume_auto_unblock = _wish4_resume_auto_unblock(now, dry, stamp, index)
     print(json.dumps({"intake_loop_held": intake_loop_held,
+                      "stop_line_held": stop_line_held,
+                      "stop_line_skipped": stop_line_skipped,
+                      "stop_line_wire_v1": 1 if stop_line_on else 0,
                       "escalated_reclaim_held": escalated_reclaim_held,
                       "doing_unblocked": doing_unblocked,
                       "residue_cleared": residue_cleared,
@@ -1409,6 +1848,7 @@ def main():
                       "resume_auto_unblock": resume_auto_unblock,
                       "auto_heal_v1": AUTO_HEAL_V1,
                       "hold_promote_atomic_v1": 1 if atomic_hold else 0,
+                      "three_bin": three_bin,
                       "count": len(unlocked) + len(promoted), "dry_run": dry},
                      ensure_ascii=False))
     return 0

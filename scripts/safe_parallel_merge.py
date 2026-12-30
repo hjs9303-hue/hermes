@@ -11,9 +11,32 @@
   safe_parallel_merge.py check <merged.py>        # .py → py_compile, .js → node --check, .json → json.loads
   safe_parallel_merge.py selftest                 # 서로 다른 함수 수정 2본 무손실 병합 실증
 
-종료 코드: 0 성공, 2 인자·검사 실패, 3 충돌(겹침 — 사람 확인 필요), 4 검문 실패
+종료 코드: 0 성공, 2 인자·검사 실패, 3 충돌(겹침 — 사람 확인 필요), 4 검문 실패, 5 base_drift(CAS 충돌 — 원본 무손상)
 """
-import argparse, json, os, py_compile, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, py_compile, shutil, subprocess, sys, tempfile, time
+
+# 261230 P0-3: apply 직전 base(작업 시작 원본) ↔ 현재 운영 파일(target) SHA 대조(CAS)
+#  구멍: base ↔ target 대조 0 → 그 사이 남이 고친 파일을 덮어쓸 수 있음(lost update).
+#  수정: 다르면 덮어쓰지 않고 rc 5 BASE_DRIFT 로 거절(target 무손상 · 백업도 안 만짐).
+#  롤백(1초): SAFE_MERGE_CAS_V1=0 → 기존 동작 100% 그대로.
+
+def _cas_enabled():
+    return os.getenv("SAFE_MERGE_CAS_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cas_drift_msg(target, base_sha, target_sha):
+    return json.dumps({"ok": False, "conflict": True, "reason": "BASE_DRIFT", "target": target,
+                       "base_sha": base_sha[:16], "target_sha": target_sha[:16],
+                       "message": "base 와 현재 운영 파일이 달라 덮어쓰지 않았습니다(그 사이 다른 수정이 있음)"},
+                      ensure_ascii=False)
 
 
 def _run(cmd, **kw):
@@ -67,6 +90,15 @@ def cmd_merge(ns):
 
 def cmd_apply(ns):
     """병합 후 검문 통과 시에만 대상 파일을 원자적으로 바꾼다(백업 남김)."""
+    # 261230 P0-3 CAS: 적용 직전 base ↔ 현재 target SHA 대조 · 다르면 덮어쓰지 않고 rc 5.
+    base_sha = None
+    if _cas_enabled() and os.path.exists(ns.base):
+        base_sha = _sha256(ns.base)
+        if os.path.exists(ns.target):
+            cur_sha = _sha256(ns.target)
+            if cur_sha != base_sha:
+                print(_cas_drift_msg(ns.target, base_sha, cur_sha))
+                return 5
     merged = ns.target + ".merged.tmp." + str(os.getpid())
     if not merge3(ns.base, ns.a, ns.b, merged, quiet=False):
         try: os.remove(merged)
@@ -74,6 +106,14 @@ def cmd_apply(ns):
         return 3
     if not check_file(merged):
         os.remove(merged); return 4
+    # 병합·검문 중에 운영 파일이 바뀌었으면 역시 덮지 않는다(원본 무손상).
+    if base_sha is not None and os.path.exists(ns.target):
+        cur_sha2 = _sha256(ns.target)
+        if cur_sha2 != base_sha:
+            try: os.remove(merged)
+            except Exception: pass
+            print(_cas_drift_msg(ns.target, base_sha, cur_sha2))
+            return 5
     bak = ns.target + ".bak_spm_" + time.strftime("%Y%m%d_%H%M%S")
     if os.path.exists(ns.target):
         shutil.copy2(ns.target, bak)
@@ -108,10 +148,39 @@ def cmd_selftest(ns):
         f_c1 = os.path.join(td, "c1.py"); f_c2 = os.path.join(td, "c2.py"); f_co = os.path.join(td, "co.py")
         open(f_c1, "w").write(c1); open(f_c2, "w").write(c2)
         conflict_blocked = not merge3(f_base, f_c1, f_c2, f_co, quiet=True) and not os.path.exists(f_co)
-        print(json.dumps({"ok": bool(ok_txt and ok_chk and conflict_blocked),
+        # 261230 P0-3 CAS 시험: ① base==target 정상 적용 ② base!=target BASE_DRIFT 차단(원본 무손상) ③ =0 롤백
+        import contextlib, io
+        from types import SimpleNamespace as _NS
+        old_cas = os.environ.get("SAFE_MERGE_CAS_V1")
+        cas_ok = cas_drift = cas_rollback = False
+        try:
+            os.environ.pop("SAFE_MERGE_CAS_V1", None)
+            f_live = os.path.join(td, "live.py"); open(f_live, "w", encoding="utf-8").write(base)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_ok = cmd_apply(_NS(base=f_base, a=f_a, b=f_b, target=f_live))
+            cas_ok = (rc_ok == 0) and ("return x + 10" in open(f_live, encoding="utf-8").read())
+            drift_txt = base + "\n# someone else edit\n"
+            f_drift = os.path.join(td, "live_drift.py"); open(f_drift, "w", encoding="utf-8").write(drift_txt)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_d = cmd_apply(_NS(base=f_base, a=f_a, b=f_b, target=f_drift))
+            cas_drift = (rc_d == 5) and (open(f_drift, encoding="utf-8").read() == drift_txt) and not any(
+                x.startswith("live_drift.py.bak_spm_") for x in os.listdir(td))
+            os.environ["SAFE_MERGE_CAS_V1"] = "0"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_rb = cmd_apply(_NS(base=f_base, a=f_a, b=f_b, target=f_drift))
+            cas_rollback = (rc_rb == 0) and ("return x + 10" in open(f_drift, encoding="utf-8").read())
+        finally:
+            if old_cas is None:
+                os.environ.pop("SAFE_MERGE_CAS_V1", None)
+            else:
+                os.environ["SAFE_MERGE_CAS_V1"] = old_cas
+        ok_all = bool(ok_txt and ok_chk and conflict_blocked and cas_ok and cas_drift and cas_rollback)
+        print(json.dumps({"ok": ok_all,
                           "interleaved_merge": ok_txt, "py_compile": ok_chk,
-                          "conflict_blocked": conflict_blocked}, ensure_ascii=False))
-        return 0 if (ok_txt and ok_chk and conflict_blocked) else 2
+                          "conflict_blocked": conflict_blocked,
+                          "cas_apply_ok": cas_ok, "cas_drift_blocked": cas_drift, "cas_rollback_ok": cas_rollback},
+                         ensure_ascii=False))
+        return 0 if ok_all else 2
 
 
 def main():

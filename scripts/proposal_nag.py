@@ -7,6 +7,11 @@
      알림 끝에 '결재함으로 넘김' 한 줄을 남긴다.
   3. 자동 이관한 제안은 다시 알림 대상에 넣지 않는다(중복 방지).
   판정 자체는 하지 않는다(사람·총괄 판단). 알림과 이관만.
+
+2026-12-30 (티켓 261230-63, pickle_3) 보강
+  오래된(48시간+) 미응답 제안을 3줄(KEEP/ARCHIVE/DEFER) 결정 다이제스트로 묶어 알림 끝에 붙인다.
+  부품: codepack_modules/gem_top10/gem_top10_modules/stale_proposal_digest.py (파일경로 지연 import · fail-open).
+  롤백: STALE_PROPOSAL_V1=0 (부품 내장 스위치 — 붙이기 전과 같은 알림).
 """
 import re
 import json
@@ -21,6 +26,12 @@ BOX = pathlib.Path(os.environ.get('PROPOSAL_NAG_BOX',
 STATE = pathlib.Path(os.environ.get('PROPOSAL_NAG_STATE',
                                     str(pathlib.Path.home() / '.hermes/state/proposal_nag.json')))
 ESCALATE_NOTE = '## 결재함 이관'
+# 261230-63: 오래된 제안 다이제스트 부품(gem_top10). 없거나 깨져도 알림은 그대로 나간다(fail-open).
+STALE_DIGEST_FILE = os.environ.get(
+    'STALE_PROPOSAL_DIGEST_PATH',
+    str(pathlib.Path(__file__).resolve().parent / 'codepack_modules' / 'gem_top10'
+        / 'gem_top10_modules' / 'stale_proposal_digest.py'))
+REVIEW_STATE = BOX / '_결재검토상태.json'
 
 
 def doc_numbers():
@@ -92,6 +103,88 @@ def unfinished(n=5):
         rows.append((p.stat().st_mtime, p.name, head))
     rows.sort()
     return rows[:n]
+
+
+def _load_stale_digest():
+    """gem_top10 stale_proposal_digest 부품을 파일경로로 지연 import (실패 → None, fail-open)."""
+    try:
+        import importlib.util
+        p = pathlib.Path(STALE_DIGEST_FILE)
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location('proposal_nag_stale_digest', str(p))
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod if callable(getattr(mod, 'build_stale_digest', None)) else None
+    except Exception:
+        return None
+
+
+def _review_hints():
+    """제안별 action_hint 힌트 — 총괄 검토 대기(coord)=keep · 닫기 후보=archive, 나머지는 부품 기본(defer)."""
+    try:
+        state = json.loads(REVIEW_STATE.read_text(encoding='utf-8'))
+        if not isinstance(state, dict):
+            return {}
+    except Exception:
+        return {}
+    hints = {}
+    for name, entry in state.items():
+        if not isinstance(entry, dict):
+            continue
+        stage = str(entry.get('stage') or '')
+        route = str(entry.get('route') or '')
+        if route == 'close_candidate' or stage == '자동닫기후보':
+            hints[name] = 'archive'
+        elif stage == 'coord' or route == 'coord':
+            hints[name] = 'keep'
+    return hints
+
+
+def stale_rows(skip=()):
+    """제안함의 미응답 제안 전체(쿼터 상한 없음, 48시간+ 다이제스트 입력용)."""
+    rows = []
+    for p in BOX.glob('*.md'):
+        if '.bak' in p.name or p.name in skip:
+            continue
+        try:
+            head = p.read_text(encoding='utf-8', errors='ignore')[:1500]
+            if re.search(r'^##\s*✅\s*상태', head, re.M) or re.search(r'^verdict:', head, re.M):
+                continue
+            rows.append((p.stat().st_mtime, p.name, head))
+        except Exception:
+            continue
+    rows.sort()
+    return rows
+
+
+def stale_digest_lines(rows, reg=None, now_iso=None):
+    """48시간+ 미응답 제안 3줄 다이제스트(KEEP/ARCHIVE/DEFER). 부품·자료가 없으면 [] (fail-open)."""
+    try:
+        mod = _load_stale_digest()
+        if mod is None:
+            return []
+        import datetime
+        now_iso = now_iso or datetime.datetime.now().astimezone().isoformat()
+        hints = _review_hints()
+        reg = reg if isinstance(reg, dict) else {}
+        proposals = []
+        for m, name, head in rows:
+            p = {'id': str(reg.get(name) or name),
+                 'created_at': datetime.datetime.fromtimestamp(m).astimezone().isoformat(),
+                 'answered': False}
+            hint = hints.get(name)
+            if hint:
+                p['action_hint'] = hint
+            proposals.append(p)
+        res = mod.build_stale_digest(proposals, now_iso=now_iso)
+        if not isinstance(res, dict) or not res.get('enabled'):
+            return []
+        return [str(x) for x in (res.get('digest_lines') or [])]
+    except Exception:
+        return []
 
 
 def _flow_open_for_coord(name):
@@ -214,6 +307,8 @@ def main():
             moved.append((name, title_of(head, name)))
             escalated.add(name)
     rows = [r for r in rows if r[1] not in escalated]
+    # 261230-63: 오래된(48h+) 미응답 제안 3줄 다이제스트 — 부품/자료 없으면 빈 목록(fail-open).
+    stale = stale_digest_lines(stale_rows(skip=escalated), reg)
 
     lines = []
     for m, name, head in rows:
@@ -228,6 +323,9 @@ def main():
     if silent:
         summary += chr(10) + '⚠️ 침묵 루프: ' + ' / '.join(
             k + ' ' + str(h) + '시간(기준 ' + str(int(l)) + 'h)' for k, h, l in silent)
+    if stale:
+        summary += (chr(10) + '오래된 제안 묶음(48시간+ 미응답):' + chr(10)
+                    + chr(10).join('- ' + x for x in stale))
     ev = {'source': 'proposal_nag', 'to': '총괄팀', 'status': 'queued',
           'task': '[제안 검토 당번] 오늘 판정할 제안', 'summary': summary}
     if os.environ.get('DRY_RUN'):

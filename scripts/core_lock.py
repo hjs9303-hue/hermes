@@ -19,6 +19,9 @@
   core_lock.py reserve <파일> --who <이름> --why "<사유>" [--minutes 30]  # 쓰기 점유(state_reservation)
   core_lock.py release <파일> [--who <이름>]     # 쓰기 점유 해제(점유자 본인·auto)
   core_lock.py reservations [--json]            # 현재 쓰기 점유 목록(비차단)
+  core_lock.py wait-or-yield <파일> [--who <이름>] [--tries 2] [--interval 15]  # 잠금 충돌 시 최대 2회(30초) 확인 후 양보(보류/diff)
+  261230-181: unlock/reserve 에 --contract-keys "k1,k2" (최대 7종) 를 주면 레코드에 기록하고 겹침 경고(차단 없음).
+  core_lock.py contract-keys-selftest   # contract_keys 단위시험(임시 파일만)
 
 기록: ~/.hermes/state/core_lock_log.jsonl (한 줄 = 한 사건)
 기준선: ~/.hermes/protected_core_hashes.json (잠금 대상 목록 겸 해시)
@@ -55,6 +58,8 @@ RTC03_PRECHECK_BASELINE = Path(os.environ.get("RTC03_PRECHECK_BASELINE", str(HOM
 RTC03_DASHBOARD_DIR = Path(os.environ.get("RTC03_PRECHECK_DASH_DIR", str(HOME / ".hermes/services/runtime/dashboard")))
 RTC03_DASH_EXCLUDE = {"backups", "_backups", "backup_evidence", "_staging", "_modular_bak_20261220",
                       "_bak_archive", "_bak_archive_shift", ".ruff_cache", "__pycache__", ".release_locks", ".git"}
+# 261230 pickle_4: 최상위 dashboard/staging/ 는 디렉터리명 일괄 제외 대신 rtc03_precheck 에서 rel.startswith("staging/")만 정밀 제외
+#  (policy_gate.py POLICY_RTC03_EXCL_STAGING_V1 와 정합 - 라이브 HTML 불변). 롤백: CORE_LOCK_RTC03_EXCL_STAGING_V1=0
 RTC03_BLOCK_RE = re.compile(r"<(script|style)([^>]*)>(.*?)</\1>", re.S | re.I)
 LOCKED_MODE = 0o444
 OPEN_MODE = 0o644
@@ -76,6 +81,14 @@ def _unlock_sha_now(p):
         return sha(p)
     except Exception:
         return ""
+
+
+def _unlock_size_now(p):
+    """unlock 기록에 남길 파일 크기(바이트, 읽기 실패는 None) — relock 30% 급감 경고 비교용(261230)."""
+    try:
+        return int(os.stat(p).st_size)
+    except Exception:
+        return None
 
 
 # ══════════════════ 261228 HOTFILE-LOCK: 실행 스크립트(.sh) +x 보존 (롤백: CORE_LOCK_EXEC_KEEP_V1=0) ══════════════════
@@ -101,6 +114,171 @@ def _mode_keep_exec(path, base_mode):
     if str(path).lower().endswith((".sh", ".bash")):
         return base_mode | 0o111
     return base_mode
+
+# ══════════════════ 261230-181: 레코드 contract_keys(최대 7종 배열) 선택 기록 + 병렬 겹침 경고 ══════════════════
+#  기존 JSON 레코드(unlock 로그·쓰기 점유)에 선택 필드 contract_keys 를 더한다. 값을 안 주면 레코드에 아무것도 안 붙는다(기존 호환 100%).
+#  이미 열려 있는 다른 파일·다른 점유의 contract_keys 와 겹치면 contract_warn 만 남긴다(차단 없음).
+#  롤백(1초): CORE_LOCK_CONTRACT_KEYS_V1=0 → 아래 동작 전부 비활성(기존 동작 그대로).
+CONTRACT_KEYS_FLAG = "CORE_LOCK_CONTRACT_KEYS_V1"
+CONTRACT_KEYS_MAX = 7
+
+
+def contract_keys_enabled():
+    return os.getenv(CONTRACT_KEYS_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def normalize_contract_keys(value):
+    """contract_keys 를 최대 7종의 중복 없는 문자열 배열로. 빈 값·잘못된 값은 []."""
+    if not value:
+        return []
+    if isinstance(value, str):
+        raw = value.replace(";", ",").split(",")
+    elif isinstance(value, (list, tuple, set)):
+        raw = list(value)
+    else:
+        return []
+    out = []
+    for item in raw:
+        k = str(item or "").strip()
+        if not k or k in out:
+            continue
+        out.append(k)
+        if len(out) >= CONTRACT_KEYS_MAX:
+            break
+    return out
+
+
+def _contract_key_overlap(path, keys):
+    """다른 파일의 살아 있는 해제 기록·쓰기 점유와 겹치는 contract_keys 를 모은다(경고 전용)."""
+    mine = set(keys or [])
+    if not mine:
+        return []
+    hits = []
+    target = _norm(path)
+    try:
+        for f, rec in open_records().items():
+            if f == target:
+                continue
+            other = set(normalize_contract_keys(rec.get("contract_keys")))
+            if other & mine:
+                hits.append({"file": f, "who": rec.get("who"), "keys": sorted(other & mine), "source": "open"})
+    except Exception:
+        pass
+    try:
+        for f, rec in (_load_reservations().get("reservations") or {}).items():
+            if f == target:
+                continue
+            other = set(normalize_contract_keys(rec.get("contract_keys")))
+            if other & mine:
+                hits.append({"file": f, "who": rec.get("who"), "keys": sorted(other & mine), "source": "reservation"})
+    except Exception:
+        pass
+    return hits
+
+
+def contract_keys_selftest():
+    """contract_keys 단위시험 — 임시 디렉터리만 쓰고 실제 로그·점유 상태는 건드리지 않는다."""
+    import tempfile
+    global LOG, RESERVATIONS, RESERVATIONS_LOG
+    res = {"ok": False, "checks": []}
+
+    def chk(name, cond):
+        res["checks"].append({"name": name, "ok": bool(cond)})
+        return bool(cond)
+
+    envs = ("CORE_LOCK_CONTRACT_KEYS_V1", "CORE_LOCK_WC3_HOOK_V1", "CORE_LOCK_TOKEN_GUARD_V1")
+    old_env = {k: os.environ.get(k) for k in envs}
+    old = (LOG, RESERVATIONS, RESERVATIONS_LOG)
+    with tempfile.TemporaryDirectory(prefix="clck_") as td:
+        try:
+            os.environ["CORE_LOCK_WC3_HOOK_V1"] = "0"
+            os.environ["CORE_LOCK_TOKEN_GUARD_V1"] = "0"
+            os.environ.pop("CORE_LOCK_CONTRACT_KEYS_V1", None)
+            LOG = Path(td) / "log.jsonl"
+            RESERVATIONS = Path(td) / "reservations.json"
+            RESERVATIONS_LOG = Path(td) / "reservations_log.jsonl"
+            a = Path(td) / "a.py"; a.write_text("x=1\n", encoding="utf-8")
+            b = Path(td) / "b.py"; b.write_text("y=2\n", encoding="utf-8")
+            c = Path(td) / "c.py"; c.write_text("z=3\n", encoding="utf-8")
+            chk("normalize_csv", normalize_contract_keys(" read_set, write_set , read_set ") == ["read_set", "write_set"])
+            chk("normalize_cap7", len(normalize_contract_keys(",".join("k%d" % i for i in range(12)))) == 7)
+            chk("normalize_empty", normalize_contract_keys(None) == [] and normalize_contract_keys("") == [])
+            r0 = reserve_write(str(b), "tester", "no keys")
+            chk("backcompat_no_field", r0.get("ok") and "contract_keys" not in (r0.get("reservation") or {}))
+            r1 = reserve_write(str(a), "tester", "keys", contract_keys="read_set,write_set")
+            chk("reserve_record", r1.get("ok") and r1["reservation"].get("contract_keys") == ["read_set", "write_set"])
+            r2 = reserve_write(str(c), "tester2", "overlap", contract_keys="read_set,write_set")
+            chk("overlap_warn", r2.get("ok") and bool(r2.get("contract_warn")))
+            u = unlock(str(a), "tester", "unlock with keys", 5, force=True, contract_keys=["read_set"])
+            chk("unlock_record", u.get("ok") and u.get("contract_keys") == ["read_set"])
+            evs = [e for e in _events() if e.get("action") == "unlock"]
+            chk("unlock_log_field", bool(evs) and evs[-1].get("contract_keys") == ["read_set"])
+            chk("unlock_overlap_warn", "contract_warn" in u)
+            os.environ[CONTRACT_KEYS_FLAG] = "0"
+            r3 = reserve_write(str(Path(td) / "d.py"), "tester", "rollback", contract_keys="read_set")
+            chk("rollback_flag", r3.get("ok") and "contract_keys" not in (r3.get("reservation") or {}))
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            LOG, RESERVATIONS, RESERVATIONS_LOG = old
+    res["ok"] = all(c["ok"] for c in res["checks"])
+    res["passed"] = sum(1 for c in res["checks"] if c["ok"])
+    res["total"] = len(res["checks"])
+    return res
+
+
+# ══════════════════ 261230 CORE_LOCK_NAME_WARN_V1: 정규 일꾼 ID 외 이름 관측 가드 (롤백: CORE_LOCK_NAME_WARN_V1=0) ══════════════════
+#  증상: core_lock_log.jsonl 최근 500건에 mega40_s1 같은 임의 슬롯 이름 49종이 섞여
+#        '누가 이 파일을 고쳤나'가 흐려졌다(정규 workers_registry ID 로 추적 불가).
+#  해결: unlock/reserve/relock 의 who 가 workers_registry.json 정본 ID·별칭·슬롯·역할패턴으로
+#        해석되지 않으면 차단하지 않고 core_lock_log.jsonl 에 observe_only 경고 1줄(name_warn)만 남긴다.
+#        시스템 이름(auto/manual/unknown/hq-checks)과 정본을 못 읽은 경우는 경고하지 않는다(오탐 0 · 차단 0).
+#  기본 ON(1). 롤백(1초): CORE_LOCK_NAME_WARN_V1=0 → 경고·로그 없음(기존 동작 100% 그대로).
+NAME_WARN_FLAG = "CORE_LOCK_NAME_WARN_V1"
+NAME_WARN_EXEMPT = ("", "auto", "manual", "unknown", "hq-checks", "hq_checks")
+
+
+def name_warn_enabled():
+    return os.getenv(NAME_WARN_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _name_warn_lookup(who):
+    """who 가 정규 workers_registry ID(별칭·슬롯·역할패턴 포함)로 해석되는지 → (ok: bool, resolved: str)."""
+    raw = str(who or "").strip()
+    try:
+        _scripts = str(Path(__file__).resolve().parent)
+        if _scripts not in sys.path:
+            sys.path.insert(0, _scripts)
+        from zr_modules import workers_registry as _wr
+        wid = _wr.resolve_worker_id(raw)
+        return bool(_wr.is_registered(raw)), wid
+    except Exception:
+        return True, raw.lower().replace("-", "_")     # 정본을 못 읽으면 경고하지 않는다(관측 전용 · 차단 금지)
+
+
+def _name_warn(who, action, path="", why=""):
+    """비정규 이름이면 차단 없이 observe_only 경고 1줄을 로그·결과에 남긴다. → dict | None."""
+    if not name_warn_enabled():
+        return None
+    raw = str(who or "").strip()
+    if raw.lower() in NAME_WARN_EXEMPT:
+        return None
+    ok, resolved = _name_warn_lookup(raw)
+    if ok:
+        return None
+    rec = {"action": "name_warn", "observe_only": True, "rule": "CORE_LOCK_NAME_WARN_V1",
+           "who": raw, "resolved": resolved, "on_action": action,
+           "file": _norm(path) if path else "", "why": str(why or "")[:200], "at": ts()}
+    try:
+        _log(rec)
+    except Exception:
+        pass
+    return {"observe_only": True, "rule": "CORE_LOCK_NAME_WARN_V1", "who": raw, "resolved": resolved,
+            "message": "정규 workers_registry ID 가 아닌 이름 '%s' — 차단 안 함(관측 경고)" % raw}
+
 
 # ══════════════════ 261227 IDEA-2: 읽기 준비(read_prep) ↔ 쓰기 점유(state_reservation) 분리 ══════════════════
 #  (Lockable Resources 원리 · 롤백: CORE_LOCK_RW_SPLIT_V1=0 → 아래 가드 전부 비활성, 기존 동작 그대로)
@@ -228,6 +406,18 @@ def read_prep(path, who="", why=""):
             out["file_mode"] = oct(os.stat(p).st_mode & 0o777)
             _hs_all = file_holders(p, include_stale=True)
             out["ticket_holders"] = [h for h in _hs_all if not h.get("stale")]
+            if stale_release_enabled() and os.getenv("V02_READ_PREP_LEASE","1") != "0":
+                # Read model only. Write decisions remain with file_holders and unlock.
+                _at = now()
+                _live, _grace = [], []
+                for _row in out["ticket_holders"]:
+                    _end = _iso_dt_local(_row.get("lease_until"))
+                    if _end is not None and _end <= _at:
+                        _grace.append(dict(_row, write_guard=True, state="EXPIRED_GRACE"))
+                    else:
+                        _live.append(_row)
+                out["ticket_holders"] = _live
+                out["expired_holders"] = _grace
             _stale_hs = [h for h in _hs_all if h.get("stale")]
             if _stale_hs:
                 out["stale_holders"] = _stale_hs
@@ -259,13 +449,64 @@ def read_prep(path, who="", why=""):
         return out
 
 
-def reserve_write(path, who, why, minutes=DEFAULT_MINUTES):
+# ══════════════════ 261230 문서전용 규칙① 흡수: 잠금 충돌 시 최대 2회(30초) 확인 후 양보 ══════════════════
+#  규칙(CORE_RULES_SINGLE_SOURCE §2): 잠금(core_lock) 충돌 시 최대 2회(30초)만 확인 후 즉시 보류/diff 제출하고 다음 일로 이동(반복 폴링 금지).
+#  기존 read_prep() 의 would_block/block_reason 을 그대로 감싼다. 새 스위치 0 · 상태 변경/점유 획득 0.
+WAIT_OR_YIELD_TRIES = 2
+WAIT_OR_YIELD_INTERVAL = 15.0
+WAIT_OR_YIELD_MAX_WAIT = 30.0
+
+
+def wait_or_yield(path, who="", tries=WAIT_OR_YIELD_TRIES, interval=WAIT_OR_YIELD_INTERVAL, sleep_fn=time.sleep):
+    """잠금 충돌 시 tries회·최대 30초만 확인하고, 여전히 막히면 양보(보류/diff 제출)한다.
+
+    - read_prep() 결과(would_block/block_reason)를 그대로 사용한다. 상태 변경·점유 획득은 하지 않는다.
+    - 기본 tries=2, interval=15 → 처음 확인 + 최대 2회 재확인(총 최대 30초 대기).
+    - 반환: read_prep 결과 + attempts · waited_s · proceed(bool) · yield(bool) · action(proceed|yield).
+    """
+    try:
+        _tries = max(0, int(tries))
+    except Exception:
+        _tries = WAIT_OR_YIELD_TRIES
+    try:
+        _interval = max(0.0, float(interval))
+    except Exception:
+        _interval = WAIT_OR_YIELD_INTERVAL
+    # 30초 상한: tries * interval 이 30초를 넘지 않게 간격을 줄인다(호출자가 더 길게 줘도 상한 유지).
+    if _tries > 0 and _interval * _tries > WAIT_OR_YIELD_MAX_WAIT:
+        _interval = WAIT_OR_YIELD_MAX_WAIT / float(_tries)
+    t0 = time.monotonic()
+    res = read_prep(path, who=who)
+    attempts = 1
+    for _ in range(_tries):
+        if not res.get("would_block"):
+            break
+        if _interval > 0:
+            sleep_fn(_interval)
+        res = read_prep(path, who=who)
+        attempts += 1
+    waited = round(time.monotonic() - t0, 3)
+    out = dict(res)
+    out.update({"helper": "wait_or_yield", "attempts": attempts, "waited_s": waited,
+                "tries": _tries, "interval_s": round(_interval, 3)})
+    if out.get("would_block"):
+        out.update({"proceed": False, "yield": True, "action": "yield",
+                    "next": "yield_hold_or_diff",
+                    "next_step": "보류/diff 제출 후 다음 일로 이동(반복 폴링 금지)"})
+    else:
+        out.update({"proceed": True, "yield": False, "action": "proceed",
+                    "next_step": "진행: unlock/reserve → 수정 → relock"})
+    return out
+
+
+def reserve_write(path, who, why, minutes=DEFAULT_MINUTES, contract_keys=None, warn_name=True):
     """쓰기 점유(state_reservation) 획득. 다른 일꾼의 활성 점유·활성 해제와 충돌하면 상태 무변경으로 거부."""
     if not rw_split_enabled():
         return {"ok": True, "skipped": True, "reason": "CORE_LOCK_RW_SPLIT_V1=0", "reservation": None}
     p = Path(path)
     key = _norm(p)
     w = str(who or "").strip() or "unknown"
+    _nw = _name_warn(w, "reserve", p, why) if warn_name else None
     if not str(why or "").strip():
         return {"ok": False, "error": "사유(--why)가 비어 있음 — 점유는 사유 없이 기록되지 않습니다",
                 "state_changed": False, "path": key}
@@ -292,11 +533,21 @@ def reserve_write(path, who, why, minutes=DEFAULT_MINUTES):
         deadline = (cur + datetime.timedelta(minutes=int(minutes))).isoformat(timespec="seconds")
         rec = {"who": w, "why": str(why).strip(), "acquired_at": cur.isoformat(timespec="seconds"),
                "deadline": deadline, "minutes": int(minutes), "kind": "write"}
+        _ck = normalize_contract_keys(contract_keys) if contract_keys_enabled() else []
+        if _ck:
+            rec["contract_keys"] = _ck
         recs[key] = rec
         if not _save_reservations(data, locked=True):
             return {"ok": False, "error": "STATE_SAVE_FAILED — 상태 무변경", "state_changed": False, "path": key}
         _res_log({"action": "reserve", "file": key, "who": w, "why": rec["why"], "deadline": deadline})
-        return {"ok": True, "path": key, "reservation": rec, "state_changed": True, "conflict": False}
+        _out = {"ok": True, "path": key, "reservation": rec, "state_changed": True, "conflict": False}
+        if _ck:
+            _cw = _contract_key_overlap(p, _ck)
+            if _cw:
+                _out["contract_warn"] = _cw
+        if _nw:
+            _out["name_warn"] = _nw
+        return _out
 
 
 def release_reservation(path, who="", why=""):
@@ -759,7 +1010,95 @@ def _wc3_path_mutex_release(who, holders=None):
     return None
 
 
-def unlock(path, who, why, minutes, force=False):
+# ══════════════════ 261230 P0-2: unlock 토큰 가드 (롤백: CORE_LOCK_TOKEN_GUARD_V1=0) ══════════════════
+#  구멍: --who 자기신고만으로 누구나 타인 잠금 해제 가능(토큰·세대 검증 0).
+#  수정: 파일을 쥐고 있는 진행중 티켓 머리말에 lease_token/lease_epoch 가 있으면
+#        --lease-token(과 --epoch)이 일치해야 해제된다. 레거시(토큰·세대 없는) 잠금은 종전처럼 이름 대조만.
+#        명시적 관리자는 --force --why(사유 필수)로 통과(기록에 남김).
+#  롤백(1초): CORE_LOCK_TOKEN_GUARD_V1=0 → 기존 동작 100% 그대로.
+TOKEN_GUARD_FLAG = "CORE_LOCK_TOKEN_GUARD_V1"
+
+
+def token_guard_enabled():
+    return os.getenv(TOKEN_GUARD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _holder_lease_proofs(path):
+    """진행중 티켓 머리말의 lease_token·lease_epoch (unlock 토큰 가드용 · 읽기 전용 · stale 제외)."""
+    out = []
+    if _realpath_v1_enabled():
+        path = _realpath(path)
+    root = QUEUE_ROOT / "진행중"
+    if not root.exists():
+        return out
+    _cands = list(root.glob("*/*.md"))
+    if _flat_scan_v1_enabled():
+        _cands += list(root.glob("*.md"))
+    for f in _cands:
+        try:
+            head = f.open("rb").read(4096).decode("utf-8", "ignore")
+        except Exception:
+            continue
+        meta = {}
+        for key in ("id", "title", "files", "target_file", "claimed_by", "leased_by",
+                    "lease_until", "lease_token", "lease_epoch", "reclaim_asked_at"):
+            m = re.search(r"^" + key + r":\s*(.+)$", head, re.M)
+            if m:
+                meta[key] = m.group(1).strip().strip('"')
+        names = []
+        for key in ("files", "target_file"):
+            names += [x.strip() for x in meta.get(key, "").split(",") if x.strip()]
+        names = strip_verify_gate_locks(names, meta)
+        if not any(_same_file(n, path) for n in names):
+            continue
+        if stale_release_enabled():
+            _stale, _ = _stale_holder_state(meta, f)
+            if _stale:
+                continue
+        out.append({"id": meta.get("id", ""),
+                    "owner": (f.parent.name if f.parent != root else
+                              (meta.get("claimed_by") or meta.get("leased_by") or root.name)),
+                    "claimed_by": meta.get("claimed_by", ""), "leased_by": meta.get("leased_by", ""),
+                    "lease_token": meta.get("lease_token", ""), "lease_epoch": meta.get("lease_epoch", "")})
+    return out
+
+
+def _token_guard_check(path, who, why, force, lease_token, epoch):
+    """unlock 토큰 가드 판정 → (ok: bool, info: dict). ok=False 면 해제하지 않는다."""
+    proofs = _holder_lease_proofs(path)
+    info = {"enabled": True, "checked": len(proofs), "mode": ""}
+    if not proofs:
+        info["mode"] = "no_lease_record"
+        return True, info
+    if force and str(why or "").strip():
+        info["mode"] = "force_bypass"
+        return True, info
+    p_tok = str(lease_token or "").strip()
+    p_ep = None if epoch is None else str(epoch).strip()
+    bad = []
+    for pr in proofs:
+        tok = str(pr.get("lease_token") or "").strip()
+        ep = str(pr.get("lease_epoch") or "").strip()
+        owner_ok = bool(who) and str(who) in (str(pr.get("claimed_by") or ""), str(pr.get("leased_by") or ""), str(pr.get("owner") or ""))
+        legacy = (not tok) and (ep in ("", "0"))
+        if tok and p_tok != tok:
+            bad.append({"id": pr.get("id", ""), "code": "TOKEN_MISMATCH", "token_presented": bool(p_tok)})
+            continue
+        if ep not in ("", "0") and p_ep is not None and p_ep != ep:
+            bad.append({"id": pr.get("id", ""), "code": "EPOCH_MISMATCH", "presented": p_ep, "current": ep})
+            continue
+        if owner_ok or legacy:
+            continue
+        bad.append({"id": pr.get("id", ""), "code": "OWNER_MISMATCH"})
+    if bad:
+        info["mode"] = "rejected"
+        info["failures"] = bad
+        return False, info
+    info["mode"] = "token_ok"
+    return True, info
+
+
+def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, contract_keys=None):
     p = Path(path)
     if not p.exists():
         return _with_safe_alt({"ok": False, "error": "파일 없음: %s" % p},
@@ -782,10 +1121,22 @@ def unlock(path, who, why, minutes, force=False):
         return _with_safe_alt(
             {"ok": False, "error": "FILE_HELD: 다른 일꾼이 이 파일을 쥐고 있어요. 본인 일이면 --who를 맞추고, 정말 열어야 하면 --force를 붙이세요",
              "file": _norm(p), "holders": others}, _held_alt)
+    # 261230 P0-2: unlock 토큰 가드 — 티켓에 lease_token/lease_epoch 가 있으면 일치(또는 --force --why)해야 해제.
+    _tg = None
+    if token_guard_enabled():
+        _tg_ok, _tg = _token_guard_check(p, who, why, force, lease_token, epoch)
+        if not _tg_ok:
+            _first = (_tg.get("failures") or [{}])[0]
+            return _with_safe_alt(
+                {"ok": False,
+                 "error": "TOKEN_GUARD: 잠금 보유 티켓의 토큰/세대가 일치하지 않아 해제하지 않았어요 (%s) — --lease-token·--epoch 를 맞추거나 관리자는 --force --why" % _first.get("code", "MISMATCH"),
+                 "code": _first.get("code", "MISMATCH"), "token_guard": _tg,
+                 "file": _norm(p), "state_changed": False},
+                "python3 ~/.hermes/scripts/core_lock.py status --json  # 보유 티켓의 lease_token·lease_epoch 확인 후 재시도")
     # 261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1): 쓰기 점유(state_reservation) 획득이 성공해야만 상태 전이.
     _rsv = None
     if rw_split_enabled():
-        _rsv = reserve_write(p, who, why, minutes)
+        _rsv = reserve_write(p, who, why, minutes, contract_keys=contract_keys, warn_name=False)
         if not _rsv.get("ok"):
             _alt = ("python3 ~/.hermes/scripts/core_lock.py reservations --json  # 점유자 확인%s → 만료 후 재시도"
                     % ((" (지금 점유자: %s)" % _rsv.get("holder")) if _rsv.get("holder") else ""))
@@ -801,7 +1152,16 @@ def unlock(path, who, why, minutes, force=False):
         "deadline": (now() + datetime.timedelta(minutes=int(minutes))).isoformat(timespec="seconds"),
         "holders": holders, "forced": bool(force and others),
         "sha256": _unlock_sha_now(p),
+        "size": _unlock_size_now(p),
     }
+    _nw = _name_warn(who, "unlock", p, why)
+    if _nw:
+        rec["name_warn"] = True
+    _ck = normalize_contract_keys(contract_keys) if contract_keys_enabled() else []
+    if _ck:
+        rec["contract_keys"] = _ck
+    if _tg is not None:
+        rec["token_guard"] = _tg
     if stale_holders:
         rec["stale_holders"] = stale_holders
     mode_before = oct(os.stat(p).st_mode & 0o777)
@@ -810,6 +1170,10 @@ def unlock(path, who, why, minutes, force=False):
     _out = {"ok": True, "file": rec["file"], "mode_before": mode_before,
             "mode_after": oct(os.stat(p).st_mode & 0o777),
             "deadline": rec["deadline"], "minutes": int(minutes), "holders": holders, "forced": rec["forced"]}
+    if _tg is not None:
+        _out["token_guard"] = _tg
+    if _nw:
+        _out["name_warn"] = _nw
     if stale_holders:
         _out["stale_holders"] = stale_holders
         _out["stale_holder"] = "STALE_RELEASED: " + ", ".join(
@@ -817,6 +1181,11 @@ def unlock(path, who, why, minutes, force=False):
             for h in stale_holders[:5])
     if rw_split_enabled() and _rsv and _rsv.get("reservation"):
         _out["state_reservation"] = _rsv["reservation"]
+    if _ck:
+        _out["contract_keys"] = _ck
+        _cw = _contract_key_overlap(p, _ck)
+        if _cw:
+            _out["contract_warn"] = _cw
     # 261229 WC3_PRE_EDIT_HOOK: 파일을 여는 순간 3단계 pre_edit 훅 — 중간 충돌 경보 + 자동 백업 1벌(경고 전용, 정상 unlock 무영향).
     _wc3_pe = _wc3_pre_edit_hook(p, who, why, holders=holders)
     if _wc3_pe is not None:
@@ -860,6 +1229,17 @@ def rtc03_precheck_enabled():
 def rtc03_precheck_block():
     """RTC03_PRECHECK_BLOCK=1 일 때만 기준선 초과 파일 재잠금을 막는다(기본 경고만)."""
     return os.getenv("RTC03_PRECHECK_BLOCK", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def rtc03_excl_staging_enabled():
+    """CORE_LOCK_RTC03_EXCL_STAGING_V1=0 이면 staging/ 제외 끄기(롤백). 기본 1."""
+    return os.getenv("CORE_LOCK_RTC03_EXCL_STAGING_V1", "1").strip() != "0"
+
+
+def rtc03_excl_archive_enabled():
+    """261230 pickle_4: CORE_LOCK_RTC03_EXCL_ARCHIVE_V1=0 이면 최상위 _archive* 제외 끄기(롤백). 기본 1.
+    policy_gate.py POLICY_RTC_ARCHIVE_EXCLUDE_V1 과 정합 — 대시보드 최상위 _archive* 보관 폴더 HTML 만 제외."""
+    return os.getenv("CORE_LOCK_RTC03_EXCL_ARCHIVE_V1", "1").strip() != "0"
 
 
 def _rtc03_count_inline(path):
@@ -950,6 +1330,14 @@ def rtc03_precheck(paths=None, dash_dir=None, baseline_path=None):
     else:
         cand = _rtc03_dash_files(dash_base)
     for rel, p in cand:
+        # 261230 pickle_4: dashboard/staging/ 비라이브 프로토타입 HTML만 제외(policy_gate POLICY_RTC03_EXCL_STAGING_V1 와 정합 - 상위 접두 한정, 라이브 HTML 불변). 롤백: CORE_LOCK_RTC03_EXCL_STAGING_V1=0
+        if rel.startswith("staging/") and rtc03_excl_staging_enabled():
+            continue
+        # 261230 pickle_4: 대시보드 최상위 _archive* 보관 폴더 HTML만 제외(policy_gate POLICY_RTC_ARCHIVE_EXCLUDE_V1 와 정합 —
+        # 첫 경로 조각이 _archive* 인 하위 경로 한정, 중첩 static/shared/_archive·라이브 HTML 은 그대로 검사). 롤백: CORE_LOCK_RTC03_EXCL_ARCHIVE_V1=0
+        if (rtc03_excl_archive_enabled() and "/" in rel
+                and rel.split("/", 1)[0].startswith("_archive")):
+            continue
         res["checked"] += 1
         n = _rtc03_count_inline(p)
         allowed = int(base_blocks.get(rel, 0) or 0)
@@ -968,6 +1356,7 @@ def relock(path, who="auto", why=""):
                                   shlex.quote(str(p)), shlex.quote(p.name)))
     key = _norm(p)
     steps = []
+    _nw = _name_warn(who, "relock", p, why)
 
     # 261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1): 다른 일꾼의 활성 쓰기 점유가 남아 있으면 상태 전이 금지(파일·기준선·로그 무변경).
     if rw_split_enabled():
@@ -1068,8 +1457,24 @@ def relock(path, who="auto", why=""):
         except Exception as _bsha_e:
             steps.append("base_sha_skip:%s" % str(_bsha_e)[:40])
 
-    _log({"action": "relock", "file": key, "who": who, "why": why or "자동 재잠금",
-          "steps": steps, "sha256": sha(p)})
+    # 261230 문서전용 규칙③ 흡수: 철칙 7 통째 덮어쓰기 금지 — unlock 당시 크기 대비 30% 이상 급감 경고 1줄(차단 아님 · 새 스위치 0).
+    _shrink_warn = None
+    try:
+        _urec_sz = open_records().get(key) or {}
+        _old_sz = _urec_sz.get("size")
+        _new_sz = os.stat(p).st_size
+        if isinstance(_old_sz, int) and _old_sz > 0 and _new_sz <= _old_sz * 0.7:
+            _pct = round((1 - (_new_sz / float(_old_sz))) * 100, 1)
+            _shrink_warn = {"before": _old_sz, "after": _new_sz, "shrink_pct": _pct}
+            steps.append("shrink_warn:%.1f%%(%d>%d)" % (_pct, _old_sz, _new_sz))
+    except Exception as _sz_e:
+        steps.append("shrink_skip:%s" % str(_sz_e)[:40])
+
+    _relock_rec = {"action": "relock", "file": key, "who": who, "why": why or "자동 재잠금",
+                   "steps": steps, "sha256": sha(p)}
+    if _nw:
+        _relock_rec["name_warn"] = True
+    _log(_relock_rec)
     if rw_split_enabled():
         _rel = release_reservation(p, who=("auto" if str(who or "").strip() == "auto" else who), why=why or "relock")
         if _rel.get("released"):
@@ -1085,8 +1490,14 @@ def relock(path, who="auto", why=""):
             steps.append("hub_guard_skip:%s" % str(e)[:40])
     _res = {"ok": locked, "file": key, "steps": steps, "write_open": is_write_open(p),
             "rtc03_warnings": rtc03_warn}
+    if _nw:
+        _res["name_warn"] = _nw
     if _bsha_warn:
         _res["base_sha_warn"] = _bsha_warn
+    if _shrink_warn:
+        _res["shrink_warn"] = _shrink_warn
+        _res["warning"] = ("shrink_warn: 파일 크기 30%% 이상 급감 %d→%d바이트(%.1f%% 감소) — 통째 덮어쓰기(철칙 7) 확인 필요, 차단 아님"
+                           % (_shrink_warn["before"], _shrink_warn["after"], _shrink_warn["shrink_pct"]))
     # 261229 WC3_PRE_EDIT_HOOK: 재잠금 = 파일 경로 순차 잠금 해제(대기 1번 승격) — 예외 안전.
     try:
         _wpm_rel = _wc3_path_mutex_release(who, holders=file_holders(p, include_stale=False))
@@ -1154,6 +1565,9 @@ def main(argv=None):
     u.add_argument("--why", required=True)
     u.add_argument("--minutes", type=int, default=DEFAULT_MINUTES)
     u.add_argument("--force", action="store_true", help="다른 일꾼이 쥔 파일도 강제로 연다(기록에 남음)")
+    u.add_argument("--lease-token", default="", help="보유 티켓의 lease_token(있으면 일치해야 해제 · 261230 P0-2)")
+    u.add_argument("--epoch", default="", help="보유 티켓의 lease_epoch(제시 시 일치해야 해제 · 261230 P0-2)")
+    u.add_argument("--contract-keys", default="", help="선택: 계약 키 배열(쉼표 구분, 최대 7종) 기록 + 겹침 경고(차단 없음 · 261230-181)")
 
     r = sub.add_parser("relock", help="백업·문법검사·해시갱신·444 잠금")
     r.add_argument("file")
@@ -1180,6 +1594,7 @@ def main(argv=None):
     rs.add_argument("--who", default=os.environ.get("USER", "unknown"))
     rs.add_argument("--why", required=True)
     rs.add_argument("--minutes", type=int, default=DEFAULT_MINUTES)
+    rs.add_argument("--contract-keys", default="", help="선택: 계약 키 배열(쉼표 구분, 최대 7종) 기록 + 겹침 경고(차단 없음 · 261230-181)")
 
     rr = sub.add_parser("release", help="쓰기 점유 해제(점유자 본인 또는 auto)")
     rr.add_argument("file")
@@ -1194,10 +1609,23 @@ def main(argv=None):
     rc.add_argument("--all", action="store_true", help="대시보드 전체 HTML 점검(파일 생략과 같음)")
     rc.add_argument("--json", action="store_true")
 
+    wy = sub.add_parser("wait-or-yield", help="잠금 충돌 시 최대 2회(30초) 확인 후 양보(보류/diff) 권고")
+    wy.add_argument("file")
+    wy.add_argument("--who", default="")
+    wy.add_argument("--tries", type=int, default=WAIT_OR_YIELD_TRIES)
+    wy.add_argument("--interval", type=float, default=WAIT_OR_YIELD_INTERVAL)
+    wy.add_argument("--json", action="store_true")
+
+    cks = sub.add_parser("contract-keys-selftest", help="contract_keys 정규화·기록·겹침 경고 단위시험(임시 파일만)")
+
     a = ap.parse_args(argv)
 
-    if a.cmd == "unlock":
-        res = unlock(a.file, a.who, a.why, a.minutes, force=a.force)
+    if a.cmd == "contract-keys-selftest":
+        res = contract_keys_selftest()
+    elif a.cmd == "unlock":
+        res = unlock(a.file, a.who, a.why, a.minutes, force=a.force,
+                     lease_token=a.lease_token, epoch=(a.epoch if str(a.epoch).strip() != "" else None),
+                     contract_keys=a.contract_keys)
     elif a.cmd == "relock":
         _who = a.who
         if _who is None:
@@ -1214,13 +1642,15 @@ def main(argv=None):
     elif a.cmd == "read-prep":
         res = read_prep(a.file, who=a.who, why=a.why)
     elif a.cmd == "reserve":
-        res = reserve_write(a.file, a.who, a.why, a.minutes)
+        res = reserve_write(a.file, a.who, a.why, a.minutes, contract_keys=a.contract_keys)
     elif a.cmd == "release":
         res = release_reservation(a.file, who=a.who, why=a.why)
     elif a.cmd == "reservations":
         res = list_reservations()
     elif a.cmd == "rtc03-precheck":
         res = rtc03_precheck(paths=(a.files or None))
+    elif a.cmd == "wait-or-yield":
+        res = wait_or_yield(a.file, who=a.who, tries=a.tries, interval=a.interval)
     else:
         rec = valid_open(a.file)
         res = {"ok": True, "valid": bool(rec), "record": rec}
@@ -1230,8 +1660,23 @@ def main(argv=None):
         return 0 if res.get("valid") else 1
     if a.cmd == "rtc03-precheck":
         return 1 if res.get("status") == "block" else 0
+    if a.cmd == "wait-or-yield":
+        return 0 if res.get("proceed") else 1
     return 0 if res.get("ok") else 1
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ── 261230 ARCH-R1: Single Control Plane 예약·Fencing 통합 어댑터 ──
+def cp_verify_reservation_fence(ticket_id: str, holder: str, target_paths, reserved_paths: dict) -> dict:
+    try:
+        from zr_modules import control_plane_v1 as _cp_v1
+        if not _cp_v1.control_plane_enabled():
+            return {"allowed": True, "bypassed": True, "reasons": []}
+        return _cp_v1.get_control_plane().check_dispatch(
+            ticket_id, holder, target_paths=target_paths, reserved_paths=reserved_paths
+        )
+    except Exception:
+        return {"allowed": True, "bypassed": True, "reasons": []}

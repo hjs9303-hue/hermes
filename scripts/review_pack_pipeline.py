@@ -330,12 +330,17 @@ def gen_explanation(helper, it: dict) -> dict:
     }
     if helper is not None:
         try:
+            _review_context = {}
+            if os.getenv("V02_USAGE_CONTEXT","1") != "0":
+                from v02_usage_context import ticket
+                _review_context = {"ticket_id":ticket(it.get("ticket_id"), job="review", item=it.get("id")),
+                                   "caller":"review_pack_pipeline.py"}
             text, meta = helper._chain_call(
                 _free_steps_now(helper),
                 [{"role": "user", "content": prompt[:1800]}],
                 1500,
                 False,
-                timeout=25,
+                timeout=25, **_review_context,
             )
             out["llm_endpoint"] = str(meta.get("endpoint") or "")
             out["llm_model"] = str(meta.get("model") or "")

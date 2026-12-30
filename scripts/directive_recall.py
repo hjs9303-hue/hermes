@@ -18,7 +18,7 @@ HERMES_HOME = Path(os.environ.get("HERMES_HOME") or (str(Path.home() / ".hermes"
 STATE = HERMES_HOME / "state" / "directive_recall_log.jsonl"
 TOPIC_CARDS_DIR = HERMES_HOME / "state" / "topic_cards"
 KST = timezone(timedelta(hours=9))
-PER_INDEX = (("tickets", 6), ("investigation", 4), ("nas_docs", 3))
+PER_INDEX = (("tickets", 6), ("investigation", 4))  # 261230: drop nas_docs (6s timeout -> 0.4s); rollback: restore ("nas_docs", 3)
 
 STOP = set("""그리고 그래서 또한 위해 통해 대한 있다 없다 합니다 하세요 해요 주세요 것들 거야 이거 그거 저거 때를 수를 것을 어떻게 어떤 무엇 왜냐하면 좀 더 잘 안 못 다 다시 한 두 세 네 몇 좀요 근데 그러면 하지만 그리고ㅋㅋㅋㅋ""".split())
 
@@ -32,13 +32,24 @@ def _kw(text):
         seen.add(lw); out.append(w)
     return out[:12]
 
+def _legacy_err_swallow():
+    """261230 P0-1: 예전처럼 검색 실패를 []로 삼키는 1초 롤백 스위치 (DIRECTIVE_RECALL_ERR_V1=0)."""
+    return os.environ.get("DIRECTIVE_RECALL_ERR_V1", "1").strip().lower() in {"0", "false", "off", "no"}
+
+
 def _search(query, limit, index):
+    """검색 1회. 261230 P0-1: 실패를 빈 결과([])로 위장하지 않고 예외를 올린다."""
     try:
         sys.path.insert(0, str(HERE))
         import meili_search as _ms
-        return _ms.search(query, limit=limit, index=index).get("hits", []) or []
+        res = _ms.search(query, limit=limit, index=index)
+        if isinstance(res, dict) and res.get("error") and not res.get("hits"):
+            raise RuntimeError(str(res.get("error"))[:160])
+        return (res or {}).get("hits", []) or []
     except Exception:
-        return []
+        if _legacy_err_swallow():
+            return []
+        raise
 
 def _match_topic_card(text):
     idx_file = TOPIC_CARDS_DIR / "index.json"
@@ -70,9 +81,15 @@ def _match_topic_card(text):
 def recall(text):
     t0 = time.time()
     q = " ".join(_kw(text)[:6]) or (text or "")[:60]
-    seen, items = set(), []
+    seen, items, errors = set(), [], []
     for idx, lim in PER_INDEX:
-        for h in _search(q, lim, idx):
+        try:
+            hits = _search(q, lim, idx)
+        except Exception as exc:
+            # 261230 P0-1: 색인 하나가 실패해도 나머지는 계속 찾고, 실패를 errors에 남긴다.
+            errors.append({"index": idx, "error": ("%s: %s" % (type(exc).__name__, exc))[:200]})
+            hits = []
+        for h in hits:
             path = str(h.get("path") or h.get("key") or "")
             title = str(h.get("title") or h.get("question") or "").strip()
             key = (title[:60], path)
@@ -97,7 +114,9 @@ def recall(text):
                           "snippet": snip, "path": path, "tag": tag})
     items = items[:5]
     card = _match_topic_card(text)
-    return {"ok": True, "q": q, "elapsed": round(time.time() - t0, 2), "topic_card": card, "items": items}
+    # 261230 P0-1: 검색 실패(ok=False, errors=[...])와 진짜 0건(ok=True, errors=[])을 구분한다.
+    return {"ok": not errors, "q": q, "elapsed": round(time.time() - t0, 2),
+            "topic_card": card, "items": items, "errors": errors}
 
 def _log(text, res):
     STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -107,6 +126,8 @@ def _log(text, res):
            "ids": [i["id"] for i in res["items"]],
            "titles": [i["title"][:80] for i in res["items"]],
            "used": []}
+    if res.get("errors"):
+        row["errors"] = res["errors"]
     with STATE.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     return rid
@@ -162,7 +183,13 @@ def block(res):
     if res.get("topic_card"):
         lines.append("🗂️ 주제 요약 카드 (%s)" % res["topic_card"].get("title", ""))
         lines.append(res["topic_card"].get("content", ""))
-    lines.append("📚 관련 과거기록 %d건 (%.2fs)" % (len(res["items"]), res["elapsed"]))
+    errs = res.get("errors") or []
+    if errs:
+        lines.append("⚠️ 과거기록 색인 검색 실패 %d/%d건: %s" % (
+            len(errs), len(PER_INDEX),
+            "; ".join("%s %s" % (e.get("index", "?"), e.get("error", "")) for e in errs)[:200]))
+    lines.append("📚 관련 과거기록 %d건 (%.2fs)%s" % (
+        len(res["items"]), res["elapsed"], " · 검색 일부 실패" if errs else ""))
     for n, i in enumerate(res["items"], 1):
         d = (" · " + i["date"]) if i.get("date") else ""
         lines.append("  %d. [%s]%s %s" % (n, i["tag"], d, i["title"]))
@@ -191,9 +218,10 @@ def main():
     res = recall(text)
     rid = None if a.no_log else _log(text, res)
     res["recall_id"] = rid
+    rc = 0 if res.get("ok") else 1
     if a.json:
-        print(json.dumps(res, ensure_ascii=False)); return 0
-    print(block(res)); return 0
+        print(json.dumps(res, ensure_ascii=False)); return rc
+    print(block(res)); return rc
 
 if __name__ == "__main__":
     sys.exit(main())

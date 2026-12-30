@@ -44,6 +44,7 @@ VOLATILE_KEYS: Tuple[str, ...] = (
     "approved_at", "long_wait_boost",
     # 24h 실측으로 stale 를 만들던 큐 부기 필드(표시값만, 본문 아님)
     "lease_epoch", "assigned_at", "assigned_by", "owner", "ready", "claimable", "prereq", "claim_block",
+    "claim_block_owner", "claim_block_unlock",
     "blocked_reason", "return_count", "reaped_from", "returned_at", "released_from", "released_at",
     "reclaim_evidence_kind", "reclaim_elapsed_min", "reclaim_quiet_min", "escalated_to", "escalated_at",
     "escalated_reason", "resume_after", "lane_promoted", "no_reclaim", "retry_after", "retry_after_by",

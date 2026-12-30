@@ -15,6 +15,7 @@
 
 원칙: 압축 내용 실행 0 · 라이브 덮어쓰기 0 · 삭제 0 · 네트워크 0 · 새 데몬/타이머/DB 0.
 롤백: CODEPACK_CONVEYOR_V1=0 (즉시 비활성, 원장 쓰기 0) · CONVEYOR_TXT_ENVELOPE_V1=0 (.txt 봉투 수거만 끔) · CLOUD_ENVELOPE_V1=0 (원장 쓰기 0)
+  261230 양방향(둘 다 기본 0=OFF): CONVEYOR_SAFE_APPLY_V1=1 (APPLY_ 안전 적용 게이트) · CONVEYOR_REPLY_V1=1 (REPLY_ 아웃박스 회신)
 """
 from __future__ import annotations
 
@@ -25,7 +26,9 @@ import hashlib
 import io
 import json
 import os
+import py_compile
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -119,6 +122,97 @@ def skip_split_enabled():
 def is_txt_pack_enabled():
     """롤백 스위치: CONVEYOR_TXT_PACK_V1=0 이면 임베디드 .txt 코드팩 자동 검증만 끈다(옛 봉투 경로 유지)."""
     return os.environ.get(TXT_PACK_FLAG_ENV, "1").strip() != "0"
+
+
+G08_FLAG_ENV = "STRUCT_G08_CODEPACK_SHA_V1"  # 261230 STRUCT_AUDIT_10GAPS g08 — 기본 OFF(=0), =1 일 때만 게이트
+G08_BASE_SHA_REL = {
+    "work_core": "scripts/work_core.py",
+    "queue_board": "scripts/queue_board.py",
+    "team_bus": "scripts/team_bus.py",
+    "policy_gate": "scripts/policy_gate.py",
+    "server": "services/runtime/dashboard/server.py",
+}
+
+
+def is_g08_enabled():
+    """롤백 스위치: STRUCT_G08_CODEPACK_SHA_V1 기본 OFF(=0). =1 일 때만 코드팩 봉투·BASE_SHA 표류 게이트를 돈다."""
+    return os.environ.get(G08_FLAG_ENV, "0").strip() == "1"
+
+
+def _g08_live_sha8_map(rels):
+    """라이브 핵심 파일의 현재 sha8(앞 8자) — ~/.hermes/<relpath> 읽기 전용. 없는 파일은 생략(거짓 표류 금지)."""
+    out = {}
+    base = Path(os.environ.get("STRUCT_G08_LIVE_HOME", str(Path.home() / ".hermes")))
+    for rel in rels:
+        try:
+            p = base / rel
+            if p.is_file():
+                out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:8]
+        except OSError:
+            continue
+    return out
+
+
+def _g08_envelope_gate(raw_bytes):
+    """261230 STRUCT_AUDIT_10GAPS g08: 코드팩 봉투 + BASE_SHA 표류 게이트.
+
+    OFF(기본) → None(호출부 무변경). ON → {"ok", "issues", "drifts", "blocked", "verdict", "reason"}.
+    봉투 문제(BOM/CRLF/3줄 머리글/[미확인]/FILE 마커/SHA256SUMS/INSTALL README) → REJECTED,
+    BASE_SHA 표류(라이브 핵심 파일 sha8 불일치) → REJECTED(g08:base_sha_drift). 가드 실패는 fail-open.
+    """
+    if not is_g08_enabled():
+        return None
+    try:
+        import importlib
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        g08 = importlib.import_module("zr_modules.struct_10gaps.g08_codepack_sha_gate")
+        env = {"ENV": "1", "STRUCT_10GAPS_V1": "1"}
+        er = g08.verify_codepack_envelope(raw_bytes, env=env)
+        issues = [str(x) for x in (er.get("issues") or [])]
+        drifts = {}
+        base_line_out = ""
+        try:
+            text = raw_bytes.decode("utf-8", errors="ignore")
+            base_line = ""
+            for ln in text.splitlines()[:3]:
+                if ln.startswith("BASE_SHA:"):
+                    base_line = ln[len("BASE_SHA:"):].strip()
+                    break
+            base_line_out = base_line
+            raw = base_line[5:] if base_line.lower().startswith("live:") else base_line
+            exp = {}
+            for tok in raw.split(","):
+                if "=" not in tok:
+                    continue
+                k, v = tok.split("=", 1)
+                rel = G08_BASE_SHA_REL.get(k.strip())
+                v = v.strip().lower()
+                if rel and v and v != "unverified":
+                    exp[rel] = v
+            if exp:
+                live = _g08_live_sha8_map(exp.keys())
+                cmp_map = {r: s for r, s in exp.items() if r in live}
+                if cmp_map:
+                    dr = g08.check_base_sha_drift(cmp_map, live)
+                    if not dr.get("ok"):
+                        drifts = dr.get("drifts") or {}
+        except Exception:
+            drifts = {}
+        if issues:
+            return {"ok": False, "issues": issues, "drifts": drifts, "blocked": True,
+                    "verdict": VERDICT_REJECTED, "reason": _clean("g08:" + ",".join(issues), 120),
+                    "base_sha_line": base_line_out}
+        if drifts:
+            return {"ok": False, "issues": [], "drifts": drifts, "blocked": True,
+                    "verdict": VERDICT_REJECTED,
+                    "reason": _clean("g08:base_sha_drift:" + ",".join(sorted(drifts)[:4]), 120),
+                    "base_sha_line": base_line_out}
+        return {"ok": True, "issues": [], "drifts": {}, "blocked": False, "verdict": "",
+                "base_sha_line": base_line_out}
+    except Exception as exc:
+        return {"ok": True, "issues": [], "drifts": {}, "blocked": False, "verdict": "",
+                "error": type(exc).__name__}
 
 
 def format_skip_part(summary):
@@ -754,6 +848,34 @@ def evaluate_txt(path, filename=None, box=""):
     res["envelope_ok"] = bool(parsed.get("ok"))
     res["envelope_status"] = str(parsed.get("status") or "")
     res["reason"] = str(parsed.get("reason") or "")
+    # 261230 STRUCT_AUDIT_10GAPS g08: 코드팩 봉투·BASE_SHA 표류 게이트(기본 OFF=0 → None → 기존과 100% 동일)
+    #   ON(=1)일 때만 임베디드 코드팩(txt_pack)을 봉투 규칙(FILE 마커·SHA256SUMS·INSTALL/README·BOM/CRLF)과
+    #   BASE_SHA 표류로 막고, live:name=sha8 맵 봉투(기존 parse_envelope 가 invalid_base_sha 로 조용히 건너뛰던 형식)를 통과시킨다.
+    try:
+        _g08 = _g08_envelope_gate(path.read_bytes()) if (is_g08_enabled() and parse_txt_pack(text)) else None
+    except Exception:
+        _g08 = None
+    if _g08 is not None:
+        res["g08"] = _g08
+        _canon08 = filename[len(TXT_PACK_ENV_PREFIX):] if filename.startswith(TXT_PACK_ENV_PREFIX) else filename
+        if _g08.get("blocked"):
+            res["envelope_ok"] = True
+            res["envelope_status"] = "REJECTED"
+            res["kind"] = "CODEPACK"
+            res["txt_pack"] = True
+            res["verdict"] = _g08.get("verdict") or VERDICT_REJECTED
+            res["reason"] = _g08.get("reason") or "g08:blocked"
+            if sha:
+                res["req_id"] = make_req_id(_canon08, sha)
+            res["receipt_status"] = "REJECTED"
+            res["receipt_formatted"] = CER.format_status("REJECTED", res["reason"])
+            return res
+        if (not res["envelope_ok"]) and _g08.get("ok") and str(_g08.get("base_sha_line") or "").startswith("live:"):
+            res["envelope_ok"] = True
+            res["envelope_status"] = "WAIT"
+            res["reason"] = "base_sha_live_map"
+            res["base_sha"] = str(_g08.get("base_sha_line") or "")
+            res["kind"] = "CODEPACK"
     if not res["envelope_ok"]:
         return res
     if res["kind"] == "CODEPACK" and is_txt_pack_enabled():
@@ -819,6 +941,17 @@ def format_txt_pack_line(res, dry_run=False, action=""):
     head = "%s [CONVEYOR] %sTXT_PACK " % (res.get("checked_at") or now_kst_iso(), tag)
     c = res.get("checked") or {}
     sha8 = (res.get("sha256") or "")[:8]
+    _ap = res.get("apply")
+    if _ap:
+        _ast = str(_ap.get("status") or "")
+        if _ast == "APPLIED":
+            _ts = _ap.get("tests") or []
+            return ("%sAPPLIED %s (sha8 %s · 대상 %s · new_sha %s · 시험 %d/%d · 백업 %s)"
+                    % (head, res.get("txt", ""), sha8, _ap.get("target") or "-",
+                       (_ap.get("new_sha") or "")[:8], sum(1 for t in _ts if t.get("ok")), len(_ts),
+                       "yes" if _ap.get("backup") else "-"))
+        return ("%sAPPLY_%s %s (sha8 %s · 사유 %s)"
+                % (head, _ast or "HOLD", res.get("txt", ""), sha8, _ap.get("reason") or ""))
     if res.get("verdict") == VERDICT_REVIEW_ONLY:
         return ("%sREVIEW_ONLY_HOLD %s (sha8 %s · %d파일 · 검토전용 표시 %s — 자동 배포 안 함)"
                 % (head, res.get("txt", ""), sha8, res.get("files", 0),
@@ -842,6 +975,616 @@ def format_txt_line(res, dry_run=False, action=""):
     return ("%s (req_id %s · sha8 %s · base_sha %s · kind %s · 원장 %s)"
             % (head, res.get("req_id") or "-", (res.get("sha256") or "")[:8] or "-",
                res.get("base_sha") or "-", res.get("kind") or "-", action or "-"))
+
+
+# ───────────────── 261230 양방향(APPLY_+REPLY_) — 둘 다 기본 0=OFF ─────────────────
+# CONVEYOR_SAFE_APPLY_V1=1: 이름이 APPLY_ 로 시작하는 임베디드 .txt 코드팩만,
+#   BASE_SHA == 라이브 타깃 sha256 100% 일치 · SHA256SUMS/정적검사/REVIEW_ONLY 통과 · 허용 경로(~/.hermes/scripts/ 아래 .py/.md)
+#   · 위험 동작(삭제·재시작·비밀 경로·NAS 경로) 0건 일 때만 백업 → (보호핵심이면 core_lock unlock) → 원자 적용
+#   → py_compile + 동봉 시험 PASS → (relock 444). 하나라도 실패하면 즉시 백업 원복.
+# CONVEYOR_REPLY_V1=1: 처리 결과를 REPLY_<req_id>.json 로컬 아웃박스에 쓰고(비밀 원문 0자·IP/토큰 마스킹),
+#   --dispatch-replies 가 기존 드라이브 동기화(copyto jiwoo:<파일> --drive-root-folder-id) 규격으로 올린다.
+SAFE_APPLY_FLAG_ENV = "CONVEYOR_SAFE_APPLY_V1"
+REPLY_FLAG_ENV = "CONVEYOR_REPLY_V1"
+APPLY_NAME_PREFIX = "APPLY_"
+APPLY_ALLOWED_SUFFIXES = (".py", ".md")
+APPLY_LOCK_WHO = "conveyor_apply"
+APPLY_TEST_TIMEOUT = 30
+APPLY_MAX_TESTS = 3
+APPLY_DRIVE_FOLDER_DEFAULT = "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS"  # 드라이브 코덱스_함 (drive_box 와 같은 폴더)
+APPLY_DANGER_PATTERNS = (
+    ("delete_rm", re.compile(r"(?<![A-Za-z0-9_])rm\s+-[A-Za-z]*(?:r[A-Za-z]*f|f[A-Za-z]*r)[A-Za-z]*\b")),
+    ("delete_find", re.compile(r"\bfind\b[^\n;|&]*\s-delete\b")),
+    ("delete_rmtree", re.compile(r"\bshutil\.rmtree\s*\(")),
+    ("delete_os_remove", re.compile(r"\bos\.(?:remove|unlink|rmdir|truncate)\s*\(")),
+    ("delete_unlink", re.compile(r"\.unlink\s*\(")),
+    ("systemctl_restart", re.compile(r"\bsystemctl\s+(?:restart|stop|reload|daemon-reload|enable|disable|mask|kill)\b")),
+    ("systemctl_restart2", re.compile(r"\bsystemctl\b[^\n;|&]{0,80}\brestart\b")),
+    ("systemctl_restart3", re.compile(r"(?i)systemctl[^\n]{0,40}\brestart\b")),
+    ("service_restart", re.compile(r"\bservice\s+\S+\s+restart\b")),
+    ("os_system", re.compile(r"\bos\.system\s*\(")),
+    ("shell_true", re.compile(r"\bshell\s*=\s*True\b")),
+    ("curl_pipe_sh", re.compile(r"(?:curl|wget)[^\n|]*\|\s*(?:ba)?sh")),
+    ("chmod_777", re.compile(r"chmod\s+[0-7]?777")),
+    ("secret_dotenv", re.compile(r"(?i)(?<![A-Za-z0-9_])\.env(?![A-Za-z0-9_])")),
+    ("secret_keyfile", re.compile(r"(?i)\b(?:auth\.json|bridge_agent_keys\.json|bridge_keys|protected_core_hashes\.json)\b")),
+    ("secret_dir", re.compile(r"(?i)(?:\.hermes/(?:secrets|private(?:_vault)?|vault|bridge_keys)\b|/(?:secrets|private_vault|vault)/)")),
+    ("nas_path", re.compile(r"/mnt/nas_10tb(?:/|\b)")),
+)
+_MASK_PATTERNS = (
+    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "<ip>"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer <token>"),
+    (re.compile(r"\b(?:pk|sk|rk)_[A-Za-z0-9_-]{8,}\b"), "<token>"),
+    (re.compile(r"\bghp_[A-Za-z0-9]{16,}\b"), "<token>"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{16,}\b"), "<token>"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{8,}\b"), "<token>"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{16,}\b"), "<token>"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b"), "<jwt>"),
+    (re.compile(r"(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY)[A-Z0-9_]*)\s*[=:]\s*([^\s\"']{4,})"), r"\1=<redacted>"),
+)
+
+
+def safe_apply_enabled():
+    """롤백 스위치: CONVEYOR_SAFE_APPLY_V1 기본 "0"(OFF). =1 일 때만 APPLY_ 팩 안전 적용 게이트를 돈다."""
+    return os.environ.get(SAFE_APPLY_FLAG_ENV, "0").strip() == "1"
+
+
+def reply_enabled():
+    """롤백 스위치: CONVEYOR_REPLY_V1 기본 "0"(OFF). =1 일 때만 REPLY_<req_id>.json 회신을 쓴다."""
+    return os.environ.get(REPLY_FLAG_ENV, "0").strip() == "1"
+
+
+def is_apply_pack_name(filename):
+    """정본 이름(CODEPACK_ENV_ 별칭 접두어 제거)이 APPLY_ 로 시작하는지."""
+    nm = str(filename or "")
+    if nm.startswith(TXT_PACK_ENV_PREFIX):
+        nm = nm[len(TXT_PACK_ENV_PREFIX):]
+    return nm.upper().startswith(APPLY_NAME_PREFIX)
+
+
+def _apply_root():
+    return Path(os.environ.get("CONVEYOR_APPLY_ROOT", str(Path.home() / ".hermes" / "scripts")))
+
+
+def _apply_backup_root():
+    return Path(os.environ.get("CONVEYOR_APPLY_BACKUP_DIR",
+                               str(Path.home() / ".hermes" / "backups" / "conveyor_safe_apply")))
+
+
+def _apply_protected_path():
+    return Path(os.environ.get("CONVEYOR_APPLY_PROTECTED_JSON",
+                               str(Path.home() / ".hermes" / "protected_core_hashes.json")))
+
+
+def _core_lock_path():
+    return Path(os.environ.get("CONVEYOR_APPLY_CORE_LOCK", str(HERE / "core_lock.py")))
+
+
+def _reply_outbox_root():
+    return Path(os.environ.get("CONVEYOR_REPLY_OUTBOX",
+                               str(Path.home() / ".hermes" / "state" / "conveyor_reply_outbox")))
+
+
+def _norm_path_str(p):
+    try:
+        return str(Path(str(p)).resolve())
+    except Exception:
+        return str(p)
+
+
+def _mask_secrets(value):
+    """REPLY_ JSON 에 비밀 원문 0자 — IP·토큰·키 할당을 가린다(sha256 64hex 는 건드리지 않는다)."""
+    out = str(value)
+    for rx, rep in _MASK_PATTERNS:
+        out = rx.sub(rep, out)
+    return out
+
+
+def _mask_obj(obj):
+    if isinstance(obj, str):
+        return _mask_secrets(obj)
+    if isinstance(obj, dict):
+        return {k: _mask_obj(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_mask_obj(v) for v in obj]
+    return obj
+
+
+def _secret_scan(text):
+    """마스킹 후에도 남은 비밀처럼 보이는 문자열(IP·토큰) 태그 — dispatch 직전 마지막 관문."""
+    hits = []
+    for i, (rx, _rep) in enumerate(_MASK_PATTERNS[:8]):
+        if rx.search(str(text or "")):
+            hits.append("pattern%d" % i)
+    return hits
+
+
+def _is_bundled_test(name):
+    base = str(name).rsplit("/", 1)[-1]
+    return base.startswith("test_") and base.endswith(".py")
+
+
+def _apply_target_error(rel):
+    if not isinstance(rel, str) or not rel or len(rel) > 160 or "\\" in rel or ":" in rel:
+        return "target_invalid"
+    if rel.startswith("/") or ".." in PurePosixPath(rel).parts:
+        return "target_path_escape"
+    if not valid_member(rel):
+        return "target_invalid"
+    if PurePosixPath(rel).suffix.lower() not in APPLY_ALLOWED_SUFFIXES:
+        return "target_suffix_not_allowed"
+    low = rel.lower()
+    for tok in ("secret", ".env", "protected_core", "bridge_key", "auth.json"):
+        if tok in low:
+            return "target_secret_path"
+    return ""
+
+
+def _apply_danger_hits(pack_files, target_rel=""):
+    hits = []
+    for name in sorted(pack_files):
+        if name in SUM_NAMES:
+            continue
+        data = pack_files[name]
+        txt = data.decode("utf-8", "ignore") if isinstance(data, (bytes, bytearray)) else str(data)
+        for tag, rx in APPLY_DANGER_PATTERNS:
+            if rx.search(txt) and tag not in hits:
+                hits.append(tag)
+    for tag, rx in APPLY_DANGER_PATTERNS:
+        if rx.search(str(target_rel or "")) and tag not in hits:
+            hits.append(tag)
+    return hits
+
+
+def _read_protected_map():
+    try:
+        d = json.loads(_apply_protected_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _core_lock_call(args, timeout=30):
+    cl = _core_lock_path()
+    if not cl.is_file():
+        return {"ok": False, "error": "core_lock_missing", "_rc": -1}
+    try:
+        r = subprocess.run([sys.executable, str(cl)] + list(args),
+                           capture_output=True, text=True, timeout=timeout)
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__, "_rc": -1}
+    out = {}
+    try:
+        lines = [x for x in (r.stdout or "").strip().splitlines() if x.strip()]
+        out = json.loads(lines[-1]) if lines else {}
+    except Exception:
+        out = {}
+    if not isinstance(out, dict):
+        out = {}
+    out["_rc"] = r.returncode
+    return out
+
+
+def _core_lock_busy(target):
+    """core_lock 상태 조회 — 누가 열거나 점유 중이면 True, 확인 불가면 None."""
+    st = _core_lock_call(["status", "--json"])
+    if st.get("_rc") != 0:
+        return None
+    want = _norm_path_str(target)
+    for key in ("open", "reservations"):
+        for item in st.get(key) or []:
+            if isinstance(item, dict) and _norm_path_str(item.get("file") or "") == want:
+                return True
+    return False
+
+
+def _atomic_write_bytes(path, data, mode=None):
+    path = Path(path)
+    tmp = path.with_name(".%s.conveyor_tmp.%d" % (path.name, os.getpid()))
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _run_bundled_tests(pack_files, test_names, target):
+    results = []
+    if not test_names:
+        return results
+    with tempfile.TemporaryDirectory(prefix="conveyor_apply_test_") as td:
+        tdp = Path(td)
+        for n, data in pack_files.items():
+            if n in SUM_NAMES:
+                continue
+            p = tdp / n
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["APPLY_TARGET"] = str(target)
+        _pp = [str(tdp), str(_apply_root())]
+        if env.get("PYTHONPATH"):
+            _pp.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = os.pathsep.join(_pp)
+        for tn in test_names:
+            try:
+                r = subprocess.run([sys.executable, str(tdp / tn)], cwd=str(tdp), env=env,
+                                   capture_output=True, text=True, timeout=APPLY_TEST_TIMEOUT)
+                lines = (r.stderr or r.stdout or "").strip().splitlines()
+                results.append({"name": tn, "rc": r.returncode, "ok": r.returncode == 0,
+                                "detail": _mask_secrets(lines[-1][:160]) if lines else ""})
+            except subprocess.TimeoutExpired:
+                results.append({"name": tn, "rc": -9, "ok": False, "detail": "timeout"})
+            except Exception as e:
+                results.append({"name": tn, "rc": -1, "ok": False, "detail": type(e).__name__})
+    return results
+
+
+def _restore_target(target, live_bytes, mode, need_lock, safe_rid):
+    """실패 시 즉시 백업 원복 → (잠금 대상이면) core_lock relock."""
+    ok = False
+    try:
+        _atomic_write_bytes(target, live_bytes, mode)
+        ok = hashlib.sha256(Path(target).read_bytes()).hexdigest() == hashlib.sha256(live_bytes).hexdigest()
+    except Exception:
+        ok = False
+    if need_lock:
+        rl = _core_lock_call(["relock", str(target), "--who", APPLY_LOCK_WHO,
+                              "--why", "safe_apply rollback %s" % safe_rid])
+        ok = ok and bool(rl.get("ok")) and rl.get("_rc") == 0
+    return ok
+
+
+def _safe_apply_txt_pack(res, text, pack_files, filename=""):
+    """APPLY_ 임베디드 .txt 코드팩 안전 적용 게이트. 반환: res['apply'] dict."""
+    out = {"status": "HOLD", "reason": "", "target": "", "base_sha": str(res.get("base_sha") or ""),
+           "new_sha": "", "tests": [], "backup": "", "rollback_cmd": "", "locked": False}
+
+    def done(status, reason, **kw):
+        out["status"] = status
+        out["reason"] = _clean(reason, 160)
+        out.update(kw)
+        res["apply"] = out
+        if status == "APPLIED":
+            res["reason"] = "ok"
+            res["receipt_status"] = CER.TERMINAL_APPLIED
+            res["receipt_formatted"] = CER.format_status(CER.TERMINAL_APPLIED)
+            res["apply_evidence"] = {
+                "req_id": str(res.get("req_id") or ""), "payload_sha": str(res.get("sha256") or ""),
+                "official_commit": str(out.get("new_sha") or ""),
+                "generation": "conveyor_safe_apply_v1:%s" % str(res.get("checked_at") or now_kst_iso())[:60]}
+        else:
+            full = _clean("apply:" + out["reason"], 120)
+            res["reason"] = full
+            res["receipt_status"] = "REJECTED" if status == "REJECTED" else "WAIT"
+            res["receipt_formatted"] = CER.format_status(res["receipt_status"], full)
+        return out
+
+    # 0) 표준 검사(해시·정적문법·REVIEW_ONLY) 결과를 그대로 따른다 — 통과(READY)일 때만 다음 단계.
+    if res.get("verdict") == VERDICT_REVIEW_ONLY:
+        return done("HOLD", "review_only_hold")
+    if res.get("verdict") != VERDICT_READY:
+        return done("REJECTED", str(res.get("reason") or "pack_rejected"))
+
+    try:
+        parsed = CER.parse_envelope(normalize_txt_envelope_text(text or ""))
+    except Exception:
+        parsed = {}
+    target_rel = str(parsed.get("target") or "").strip()
+    out["target"] = target_rel
+
+    # 1) TARGET 헤더·허용 경로(~/.hermes/scripts/ 아래 .py/.md)
+    if not target_rel:
+        return done("REJECTED", "target_missing")
+    err = _apply_target_error(target_rel)
+    if err:
+        return done("REJECTED", err)
+    root = _apply_root()
+    target = root / target_rel
+    try:
+        Path(str(target)).resolve().relative_to(root.resolve())
+    except Exception:
+        return done("REJECTED", "target_path_escape")
+    if os.path.islink(str(target)):
+        return done("REJECTED", "target_symlink")
+    if not Path(target).is_file():
+        return done("HOLD", "target_missing_live")
+
+    # 2) BASE_SHA == 현재 라이브 파일 sha256 100% 일치
+    base_sha = str(res.get("base_sha") or "").strip().lower()
+    if base_sha in ("", "unverified"):
+        return done("HOLD", "base_sha_unverified")
+    if not HEX64_RE.match(base_sha):
+        return done("HOLD", "base_sha_not_full_sha256")
+    if os.getenv("ASTRA_REPLY_GUARD", "1") != "0" and os.getenv("ENV") != "0":
+        if str(parsed.get("base_sha") or "").strip().lower() != base_sha:
+            return done("HOLD", "base_sha_envelope_drift")
+    try:
+        live_bytes = Path(target).read_bytes()
+    except OSError:
+        return done("HOLD", "target_unreadable")
+    live_sha = hashlib.sha256(live_bytes).hexdigest()
+    if live_sha != base_sha:
+        return done("HOLD", "base_sha_mismatch", live_sha8=live_sha[:8])
+
+    # 3) 팩 구성 — 대상 1개 + 동봉 시험(선택/필수) + SHA256SUMS.txt 만 허용
+    if target_rel not in pack_files:
+        return done("REJECTED", "target_file_missing_in_pack")
+    test_names = []
+    for n in sorted(pack_files):
+        if n in SUM_NAMES or n == target_rel:
+            continue
+        if _is_bundled_test(n):
+            test_names.append(n)
+            continue
+        return done("REJECTED", "unexpected_member:" + n)
+    if len(test_names) > APPLY_MAX_TESTS:
+        return done("REJECTED", "too_many_tests")
+    if target_rel.lower().endswith(".py") and not test_names:
+        return done("HOLD", "tests_required_for_py")
+
+    # 4) 위험 동작 0건 — 삭제·재시작·비밀 경로·NAS 경로 등
+    hits = _apply_danger_hits(pack_files, target_rel)
+    if hits:
+        return done("REJECTED", "danger:" + ",".join(hits[:4]))
+
+    # 5) core_lock 점유 확인 — 누가 열거나 점유 중이면 HOLD
+    busy = _core_lock_busy(target)
+    if busy is None:
+        return done("HOLD", "core_lock_status_error")
+    if busy:
+        return done("HOLD", "core_lock_busy")
+
+    protected_keys = {_norm_path_str(k) for k in _read_protected_map()}
+    tracked = _norm_path_str(target) in protected_keys
+    mode_now = stat.S_IMODE(os.stat(target).st_mode)
+    need_lock = bool(tracked or not (mode_now & 0o200))
+
+    # 6) 백업 (원본 보존 · 삭제 0)
+    ts = dt.datetime.now(KST).strftime("%Y%m%d_%H%M%S")
+    safe_rid = re.sub(r"[^A-Za-z0-9._-]", "_", str(res.get("req_id") or "apply"))[:60] or "apply"
+    bdir = _apply_backup_root() / ("%s_%s" % (ts, safe_rid))
+    try:
+        bdir.mkdir(parents=True, exist_ok=True)
+        backup_p = bdir / (PurePosixPath(target_rel).name + ".orig")
+        backup_p.write_bytes(live_bytes)
+        os.chmod(backup_p, 0o600)
+    except OSError:
+        return done("HOLD", "backup_failed")
+    rollback_cmd = "cp -p %s %s" % (shlex.quote(str(backup_p)), shlex.quote(str(target)))
+    if need_lock:
+        rollback_cmd += " && python3 %s relock %s --who manual" % (
+            shlex.quote(str(_core_lock_path())), shlex.quote(str(target)))
+    out["backup"] = str(backup_p)
+    out["rollback_cmd"] = rollback_cmd
+
+    # 7) 보호 핵심이면 core_lock unlock
+    if need_lock:
+        if not _core_lock_path().is_file():
+            return done("HOLD", "core_lock_missing")
+        un = _core_lock_call(["unlock", str(target), "--who", APPLY_LOCK_WHO,
+                              "--why", "conveyor safe_apply %s" % safe_rid, "--minutes", "10"])
+        if not (un.get("ok") and un.get("_rc") == 0):
+            return done("HOLD", "core_lock_unlock_failed")
+        out["locked"] = True
+
+    # 8) 원자 적용 → 9) py_compile → 10) 동봉 시험 → 11) relock (실패 시 즉시 원복)
+    write_mode = stat.S_IMODE(os.stat(target).st_mode)
+    try:
+        new_bytes = pack_files[target_rel]
+        new_sha = hashlib.sha256(new_bytes).hexdigest()
+        out["new_sha"] = new_sha
+        _atomic_write_bytes(target, new_bytes, write_mode)
+        ok_compile = True
+        try:
+            if str(target_rel).lower().endswith(".py"):
+                with tempfile.NamedTemporaryFile(suffix=".pyc", delete=True) as tf:
+                    py_compile.compile(str(target), cfile=tf.name, doraise=True)
+        except Exception:
+            ok_compile = False
+        try:
+            sha_ok = hashlib.sha256(Path(target).read_bytes()).hexdigest() == new_sha
+        except OSError:
+            sha_ok = False
+        if not ok_compile or not sha_ok:
+            _restore_target(target, live_bytes, write_mode, need_lock, safe_rid)
+            out["rolled_back"] = True
+            return done("REJECTED", "py_compile_failed" if not ok_compile else "verify_sha_failed")
+        tests_res = _run_bundled_tests(pack_files, test_names, target)
+        out["tests"] = tests_res
+        failed = [t for t in tests_res if not t.get("ok")]
+        if failed:
+            _restore_target(target, live_bytes, write_mode, need_lock, safe_rid)
+            out["rolled_back"] = True
+            return done("REJECTED", "test_failed:" + str(failed[0].get("name", "")).rsplit("/", 1)[-1])
+        if need_lock:
+            rl = _core_lock_call(["relock", str(target), "--who", APPLY_LOCK_WHO,
+                                  "--why", "safe_apply %s" % safe_rid])
+            if not (rl.get("ok") and rl.get("_rc") == 0):
+                _restore_target(target, live_bytes, write_mode, need_lock, safe_rid)
+                out["rolled_back"] = True
+                return done("REJECTED", "relock_failed")
+        return done("APPLIED", "ok")
+    except Exception as _e:
+        _restore_target(target, live_bytes, write_mode, need_lock, safe_rid)
+        out["rolled_back"] = True
+        return done("REJECTED", "internal_error:%s" % type(_e).__name__)
+
+
+def _failure_kind(reason):
+    reason = str(reason or "").removeprefix("apply:")
+    if reason.split(":", 1)[0] in ("base_sha_not_full_sha256", "target_missing",
+            "target_file_missing_in_pack", "hash_manifest_missing", "bad_member_hash_manifest",
+            "member_hash_mismatch", "unexpected_member"):
+        return "format_fail"
+    if reason in ("base_sha_mismatch", "base_sha_envelope_drift", "base_sha_unverified"):
+        return "base_sha_hold"
+    if reason in ("py_compile_failed", "verify_sha_failed", "relock_failed") or reason.startswith("test_failed:"):
+        return "work_fail"
+    return ""
+
+
+def _confirmed_format_repeat(row, rid, digest):
+    # Only immutable format errors, confirmed by receipt and local reply.
+    if not (row and row.get("kind") == "CODEPACK" and row.get("req_id") == rid
+            and row.get("base_sha") == digest and HEX64_RE.fullmatch(digest)
+            and str(row.get("status")).split("(")[0] == "REJECTED"
+            and _failure_kind(row.get("reason")) == "format_fail"
+            and CER.REQ_ID_RE.fullmatch(rid) and ".." not in rid):
+        return False
+    box = _reply_outbox_root()
+    name = "REPLY_" + rid + ".json"
+    try:
+        for fp in [box / name, *(box / "sent").glob("*/" + name)]:
+            if fp.is_symlink() or not fp.is_file() or fp.stat().st_size > 65536:
+                continue
+            r = json.loads(fp.read_text(encoding="utf-8"))
+            if (isinstance(r, dict) and r.get("schema") == "conveyor_reply.v1"
+                    and r.get("req_id") == rid and r.get("pack_sha256") == digest
+                    and r.get("status") == "REJECTED" and r.get("failure_class") == "format_fail"
+                    and r.get("reason") == row["reason"].removeprefix("apply:")):
+                return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def build_reply(res):
+    """REPLY_<req_id>.json 본문 — status/base_sha/new_sha/tests/reason/rollback_cmd (+ IP·토큰 마스킹)."""
+    ap = res.get("apply") or {}
+    if ap:
+        status = ap.get("status") or "HOLD"
+        reason = ap.get("reason") or res.get("reason") or ""
+        new_sha = ap.get("new_sha") or ""
+        tests = ap.get("tests") or []
+        rollback_cmd = ap.get("rollback_cmd") or ""
+        target = ap.get("target") or ""
+    else:
+        v = res.get("verdict")
+        status = "HOLD" if v == VERDICT_REVIEW_ONLY else ("READY_TO_PLUG" if v == VERDICT_READY else "REJECTED")
+        reason = res.get("reason") or ""
+        new_sha, tests, rollback_cmd, target = "", [], "", ""
+    body = {
+        "schema": "conveyor_reply.v1",
+        "req_id": str(res.get("req_id") or ""),
+        "status": status,
+        "base_sha": str(res.get("base_sha") or ""),
+        "new_sha": new_sha,
+        "tests": tests if isinstance(tests, list) else [],
+        "reason": reason,
+        "rollback_cmd": rollback_cmd,
+        "target": target,
+        "pack_sha256": str(res.get("sha256") or ""),
+        "generated_at": now_kst_iso(),
+        "masked": True,
+    }
+    if ap and os.getenv("ASTRA_REPLY_GUARD", "1") != "0" and os.getenv("ENV") != "0":
+        kind = _failure_kind(reason)
+        if kind:
+            body["failure_class"] = kind
+        body["failure_counts"] = {k: int(k == kind) for k in ("format_fail", "work_fail")}
+    return _mask_obj(body)
+
+
+def write_reply(res, outbox=None):
+    """REPLY_<req_id>.json 로컬 아웃박스 기록(원자적 쓰기 · 비밀 원문 0자 · IP/토큰 마스킹)."""
+    if not reply_enabled():
+        return ""
+    rid = str(res.get("req_id") or "")
+    if not rid or ".." in rid or not CER.REQ_ID_RE.match(rid):
+        return ""
+    box = Path(outbox) if outbox else _reply_outbox_root()
+    try:
+        box.mkdir(parents=True, exist_ok=True)
+        fp = box / ("REPLY_%s.json" % rid)
+        data = (json.dumps(build_reply(res), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        tmp = fp.with_name("." + fp.name + ".tmp.%d" % os.getpid())
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, fp)
+        res["reply_file"] = str(fp)
+        return str(fp)
+    except Exception:
+        return ""
+
+
+def _reply_rclone_bin():
+    cand = os.environ.get("CONVEYOR_REPLY_RCLONE", "").strip()
+    if cand:
+        return cand
+    for c in ("/home/fred9303/.local/bin/rclone",):
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return shutil.which("rclone") or ""
+
+
+def dispatch_replies(outbox=None, dry_run=False, out=print):
+    """REPLY_*.json 로컬 아웃박스 → 드라이브 코덱스함 (drive_box_0token_sync.sh 의 rclone copyto 규격 그대로).
+    CONVEYOR_REPLY_V1=1 일 때만 동작 · 성공 시 sent/YYYY-MM-DD/ 로 이동(삭제 0) · 비밀 흔적 있으면 blocked/ 로 격리."""
+    if not reply_enabled():
+        out("%s [CONVEYOR] REPLY_DISABLED %s=0" % (now_kst_iso(), REPLY_FLAG_ENV))
+        return {"sent": 0, "pending": 0, "disabled": True}
+    box = Path(outbox) if outbox else _reply_outbox_root()
+    if not box.is_dir():
+        return {"sent": 0, "pending": 0}
+    files = sorted(p for p in box.glob("REPLY_*.json") if p.is_file())
+    if not files:
+        return {"sent": 0, "pending": 0}
+    rc_bin = _reply_rclone_bin()
+    remote = os.environ.get("CONVEYOR_REPLY_REMOTE", "jiwoo:").strip() or "jiwoo:"
+    folder = os.environ.get("CONVEYOR_REPLY_DRIVE_FOLDER_ID", APPLY_DRIVE_FOLDER_DEFAULT).strip()
+    sent, pending = 0, 0
+    for fp in files:
+        try:
+            txt = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        hits = _secret_scan(txt)
+        if hits:
+            bdir = box / "blocked"
+            try:
+                bdir.mkdir(parents=True, exist_ok=True)
+                os.replace(str(fp), str(bdir / fp.name))
+            except OSError:
+                pass
+            out("%s [CONVEYOR] REPLY_BLOCKED %s (secret_like=%s — 업로드 0)"
+                % (now_kst_iso(), fp.name, ",".join(hits[:3])))
+            continue
+        if dry_run:
+            out("%s [CONVEYOR] REPLY_DRYRUN %s -> %s%s (folder %s)"
+                % (now_kst_iso(), fp.name, remote, fp.name, folder[:8]))
+            pending += 1
+            continue
+        if not rc_bin:
+            pending += 1
+            continue
+        try:
+            r = subprocess.run([rc_bin, "copyto", str(fp), remote + fp.name,
+                                "--drive-root-folder-id", folder, "--timeout", "60s"],
+                               capture_output=True, text=True, timeout=75)
+            ok = r.returncode == 0
+            tail = (r.stderr or "").strip().splitlines()
+            detail = tail[-1][:120] if (not ok and tail) else ""
+        except Exception as e:
+            ok, detail = False, type(e).__name__
+        if ok:
+            sdir = box / "sent" / dt.date.today().isoformat()
+            try:
+                sdir.mkdir(parents=True, exist_ok=True)
+                os.replace(str(fp), str(sdir / fp.name))
+            except OSError:
+                pass
+            sent += 1
+            out("%s [CONVEYOR] REPLY_SENT %s" % (now_kst_iso(), fp.name))
+        else:
+            pending += 1
+            out("%s [CONVEYOR] REPLY_HOLD %s (%s)" % (now_kst_iso(), fp.name, detail or "rclone_rc"))
+    return {"sent": sent, "pending": pending}
 
 
 def scan(boxes, ledger_path, limit=MAX_PER_RUN, dry_run=False, out=print):
@@ -868,6 +1611,7 @@ def scan(boxes, ledger_path, limit=MAX_PER_RUN, dry_run=False, out=print):
                 "busy": True, "results": []}
 
     processed = 0
+    attempted_apply = set()
     skipped = 0
     skipped_non_codepack = 0  # 코드팩 후보가 아니어서 건너뛴 파일(상자 안 일반 zip·txt 등)
     skipped_seen = 0         # 이미 본/도장된 코드팩이라 건너뛴 파일(중복·종결·무변경)
@@ -957,13 +1701,43 @@ def scan(boxes, ledger_path, limit=MAX_PER_RUN, dry_run=False, out=print):
                             break
                         res["candidate"] = sig
                         action = "DRYRUN" if dry_run else ""
+                        # 261230 CONVEYOR_SAFE_APPLY_V1(기본 0=OFF): APPLY_ 팩만 안전 적용 게이트(백업→원자적용→시험→원복/잠금)
+                        if not dry_run and safe_apply_enabled() and is_apply_pack_name(name):
+                            # Avoid repeating an identical attempt across boxes in this scan only.
+                            if bsha and os.getenv("ASTRA_APPLY_DEDUP", "1") != "0" and os.getenv("ENV") != "0":
+                                key = (rid, bsha, name)
+                                if key in attempted_apply or _confirmed_format_repeat(existing, rid, bsha):
+                                    skipped += 1
+                                    skipped_seen += 1
+                                    continue
+                                attempted_apply.add(key)
+                            try:
+                                _atext = tp.read_text(encoding="utf-8")
+                                _apack = parse_txt_pack(_atext) or {}
+                                _safe_apply_txt_pack(res, _atext, _apack, name)
+                            except Exception as _ae:
+                                res["apply"] = {"status": "HOLD", "reason": "internal_error:%s" % type(_ae).__name__,
+                                                "target": "", "base_sha": str(res.get("base_sha") or ""),
+                                                "new_sha": "", "tests": [], "backup": "", "rollback_cmd": ""}
+                                res["reason"] = "apply:internal_error"
+                                res["receipt_status"] = "WAIT"
+                                res["receipt_formatted"] = CER.format_status("WAIT", "apply:internal_error")
                         if not dry_run:
-                            _pk_st = ("WAIT" if res["verdict"] == VERDICT_REVIEW_ONLY
-                                      else (VERDICT_READY if res["verdict"] == VERDICT_READY else "REJECTED"))
+                            _apst = (res.get("apply") or {}).get("status") or ""
+                            if _apst == "APPLIED":
+                                _pk_st = CER.TERMINAL_APPLIED
+                            elif _apst == "REJECTED":
+                                _pk_st = "REJECTED"
+                            elif _apst == "HOLD":
+                                _pk_st = "WAIT"
+                            else:
+                                _pk_st = ("WAIT" if res["verdict"] == VERDICT_REVIEW_ONLY
+                                          else (VERDICT_READY if res["verdict"] == VERDICT_READY else "REJECTED"))
                             rec = CER.upsert_receipt(
                                 ledger_path=ledger_path, req_id=rid, kind="CODEPACK",
                                 base_sha=bsha, status=_pk_st, source="NAS:" + box_name,
-                                reason=res["reason"])
+                                reason=res["reason"],
+                                evidence=res.get("apply_evidence") if _apst == "APPLIED" else None)
                             action = rec.get("action") or ""
                             res["receipt_action"] = action
                             if action in ("NOOP_DUPLICATE", "NOOP_KEEP_APPLIED"):
@@ -976,6 +1750,9 @@ def scan(boxes, ledger_path, limit=MAX_PER_RUN, dry_run=False, out=print):
                         out(format_txt_pack_line(res, dry_run=dry_run, action=action))
                         if not dry_run:
                             rows = read_ledger(ledger_path)
+                            # 261230 CONVEYOR_REPLY_V1(기본 0=OFF): REPLY_<req_id>.json 로컬 아웃박스 회신
+                            if reply_enabled():
+                                write_reply(res)
                         continue
                     rid = res["req_id"]
                     bsha = res["base_sha"]
@@ -1030,6 +1807,10 @@ def status_report(ledger_path):
     ready = [r for r in cp if r.get("status") == VERDICT_READY]
     rej = [r for r in cp if str(r.get("status", "")).startswith("REJECTED")]
     lines = ["CONVEYOR_STATUS codepack_rows=%d ready=%d rejected=%d" % (len(cp), len(ready), len(rej))]
+    if os.getenv("ASTRA_REPLY_GUARD", "1") != "0" and os.getenv("ENV") != "0":
+        kinds = [_failure_kind(r.get("reason")) for r in cp
+                 if str(r.get("status")).split("(")[0] in ("REJECTED", "WAIT")]
+        lines.append("format_fail=%d work_fail=%d" % (kinds.count("format_fail"), kinds.count("work_fail")))
     for r in sorted(cp, key=lambda x: x.get("ts", ""))[-12:]:
         lines.append("  %s  %s  %s  %s" % (r.get("ts", ""), r.get("status", ""), r.get("req_id", ""), r.get("source", "")))
     return "\n".join(lines)
@@ -1355,11 +2136,16 @@ def main(argv=None):
     ap.add_argument("--ledger", type=str, default=str(DEFAULT_LEDGER))
     ap.add_argument("--limit", type=int, default=MAX_PER_RUN)
     ap.add_argument("--status", action="store_true", help="원장의 CODEPACK 도장 현황")
+    ap.add_argument("--dispatch-replies", action="store_true",
+                    help="REPLY_*.json 로컬 아웃박스 → 드라이브 코덱스함 copyto (CONVEYOR_REPLY_V1=1 일 때만)")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
 
     if args.selftest:
         return run_selftest()
+    if args.dispatch_replies:
+        dispatch_replies()
+        return 0
     if args.status:
         print(status_report(args.ledger))
         return 0

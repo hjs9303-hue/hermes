@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# 261230 P0: 공통 가드 헬퍼(flock·.partial·심링크 계약). 롤백: BACKUP_P0_GUARD_V1=0
+source /home/fred9303/.hermes/scripts/backup_lib.sh
 # 2026-12-21 muse_2 (261221-75): 같은 원본(공유 폴더)을 읽는 백업끼리 겹치지 않게 한 줄로 세운다.
 # 2026-12-21 keyring_4 (261221-75): 실행 시간 계측·30분 초과 경고·마지막 결과 기록 추가.
 # 2026-12-23 (261223-CORE-049): core·immich·shared 3모듈 분리 및 모듈별 상태 기록(backup_modules_status.json) 추가.
@@ -126,6 +128,23 @@ if ! mountpoint -q /mnt/nas_4tb; then
   exit 1
 fi
 
+# 261230 P0: 공통 heavy_backup.lock 직렬화 — PG DR(2.7GB)·nvme·offsite 와 동시 쓰기 경합 차단
+#   대기 초과 시 SKIP 로그 + rc=75(오케스트레이터 skip_lock). 롤백: HERMES_4TB_HEAVY_LOCK_V1=0
+if [[ "${BACKUP_P0_GUARD_V1:-1}" != "0" && "${HERMES_4TB_HEAVY_LOCK_V1:-1}" != "0" ]]; then
+  _hl_t0=$SECONDS
+  if ! heavy_lock_acquire "hermes_4tb_backup" "${HEAVY_BACKUP_LOCK_WAIT_4TB:-3600}"; then
+    echo "[hermes_4tb_backup] SKIP: heavy_backup.lock 대기 초과(${HEAVY_BACKUP_LOCK_WAIT_4TB:-3600}s) — 다른 백업 실행 중 (rc=75)" >&2
+    write_state 75 $((SECONDS-T0))
+    exit 75
+  fi
+  _hl_wait=$((SECONDS - _hl_t0))
+  if [[ "$_hl_wait" -ge 1 ]]; then echo "[hermes_4tb_backup] heavy_backup.lock 대기 ${_hl_wait}s 후 시작"; fi
+fi
+# 261230 P0: 심링크 계약 검증 — (원래경로, 실경로, 크기, SHA256)만 기록(비밀 원문 0)
+if [[ "${BACKUP_P0_GUARD_V1:-1}" != "0" && "${BACKUP_SYMLINK_CONTRACT_V1:-1}" != "0" ]]; then
+  while IFS= read -r _scline; do echo "[hermes_4tb_backup] $_scline"; done < <(symlink_contract_check_all 2>&1 || true)
+fi
+
 mkdir -p "$DEST_ROOT/dashboard" "$DEST_ROOT/scripts" "$DEST_ROOT/systemd_user" "$DEST_ROOT/collab_shared" "$DEST_ROOT/local_queue" "$WEEKLY_ROOT/immich/upload" "$WEEKLY_ROOT/study_yt" "$WEEKLY_ROOT/cover_cache"
 
 RSYNC_OPTS=(-a --copy-links --delete --delete-excluded --no-owner --no-group)
@@ -152,6 +171,17 @@ rsync() {
     return 0
   fi
   return $rc
+}
+
+put_file_atomic() {  # put_file_atomic <src_file> <dst_file> — 261230 P0: .partial→검증→mv
+  local _s="$1" _d="$2"
+  if [[ -n "$DRY_FLAG" ]]; then
+    rsync "${RSYNC_OPTS[@]}" "$_s" "$_d"
+  elif [[ "${BACKUP_P0_GUARD_V1:-1}" != "0" && "${HERMES_4TB_PARTIAL_V1:-1}" != "0" ]]; then
+    nas_rsync_partial_commit "$_s" "$_d"
+  else
+    rsync "${RSYNC_OPTS[@]}" "$_s" "$_d"
+  fi
 }
 
 run_core_steps() {
@@ -193,6 +223,40 @@ run_core_steps() {
       "$DEST_ROOT/local_queue/"
   fi
   stage "[core 4/4] local_queue"
+
+  # 261230 P0-2: 연구 DB·상태·LLM 설정(비밀 아닌 것만) 4TB 일일 편입
+  #   비밀(.env·llm-proxy.env)은 NVMe tar(600 보존)·restic(암호화)로만 담는다(CIFS는 chmod 미반영).
+  #   롤백(1초): HERMES_4TB_P0_COVER_V1=0
+  if [[ "${HERMES_4TB_P0_COVER_V1:-1}" != "0" ]]; then
+    echo "[core 5/5] state_config_data -> $DEST_ROOT/state_config_data"
+    mkdir -p "$DEST_ROOT/state_config_data"
+    local _snap=/home/fred9303/nvme_backups/research_db.snapshot.db _rc5=0 _rel _src
+    if [[ -z "$DRY_FLAG" ]]; then
+      if /usr/bin/sqlite3 /home/fred9303/.hermes/data/research.db ".backup '${_snap}.tmp.4tb'" 2>/dev/null \
+         && mv -f "${_snap}.tmp.4tb" "$_snap"; then
+        :
+      else
+        echo "[hermes_4tb_backup] WARN research.db snapshot failed — live file instead" >&2
+      fi
+    fi
+    if [[ -s "$_snap" ]]; then
+      put_file_atomic "$_snap" "$DEST_ROOT/state_config_data/research.db" || _rc5=$?
+    elif [[ -s /home/fred9303/.hermes/data/research.db ]]; then
+      put_file_atomic /home/fred9303/.hermes/data/research.db "$DEST_ROOT/state_config_data/research.db" || _rc5=$?
+    else
+      echo "[hermes_4tb_backup] WARN source missing/0B: .hermes/data/research.db" >&2
+    fi
+    for _rel in .hermes/state/scan_registry.json .hermes/state/llm_router.json .hermes/config/providers.yaml; do
+      _src="/home/fred9303/$_rel"
+      if [[ -s "$_src" && ! -L "$_src" ]]; then
+        put_file_atomic "$_src" "$DEST_ROOT/state_config_data/$(basename "$_rel")" || _rc5=$?
+      else
+        echo "[hermes_4tb_backup] WARN source missing/0B/symlink: $_rel" >&2
+      fi
+    done
+    if [[ "$_rc5" -ne 0 ]]; then return "$_rc5"; fi
+    stage "[core 5/5] state_config_data"
+  fi
 }
 
 run_shared_step() {

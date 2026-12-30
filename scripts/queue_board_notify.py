@@ -222,7 +222,31 @@ def _events_fallback_emit(ev):
         return {"ok": False, "via": "error"}
 
 
+def _qb_lock_defer_add(fn) -> bool:
+    """261230 COMM_2GAPS_FIX: board.lock 안이면 잠금 밖 실행으로 미룬다(기존 _lock_defer_add 재사용).
+    queue_board 가 주입한 전역이 없어도 이미 적재된 zr_modules.qb_split_repair 에서 찾는다
+    (queue_board.py 를 건드리지 않기 위함 — 다른 슬롯이 점유 중). 롤백: LOCK_OUTSIDE_READ_V1=0."""
+    _lda = globals().get("_lock_defer_add")
+    if not callable(_lda):
+        for _k in ("zr_modules.qb_split_repair", "qb_split_repair"):
+            _m = sys.modules.get(_k)
+            _f = getattr(_m, "_lock_defer_add", None) if _m is not None else None
+            if callable(_f):
+                _lda = _f
+                break
+    if callable(_lda):
+        try:
+            return bool(_lda(fn))
+        except Exception:
+            return False
+    return False
+
+
 def post_event(ev, quiet=False):
+    # 261230 COMM_2GAPS_FIX: board.lock 안이면 POST /events(→브리지 NAS fsync)를 잠금 밖으로 미룬다.
+    #   롤백: LOCK_OUTSIDE_READ_V1=0 → _lock_defer_add 가 False → 잠금 안에서 바로 게시.
+    if _qb_lock_defer_add(lambda: post_event(ev, quiet=quiet)):
+        return None
     _audit_instruction(ev)
     _state_wake_emit_from_event(ev)
     body = json.dumps(ev, ensure_ascii=False).encode()

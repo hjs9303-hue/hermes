@@ -240,7 +240,7 @@ def find_existing_reply(stem: str, search_dirs: list[pathlib.Path]) -> pathlib.P
     return None
 
 
-def call_free_gemini(prompt: str, max_tokens: int = 700, timeout: int = 25) -> dict[str, Any]:
+def call_free_gemini(prompt: str, max_tokens: int = 700, timeout: int = 25, *, l6_packets=None) -> dict[str, Any]:
     """승인된 무료 Gemini API 경로(free_llm_helper)로만 최대 2회까지 호출한다."""
     try:
         import free_llm_helper as flh
@@ -256,7 +256,8 @@ def call_free_gemini(prompt: str, max_tokens: int = 700, timeout: int = 25) -> d
         if not allow:
             tried.append({"endpoint": eid, "ok": False, "status": 429, "error": reason})
             continue
-        res = flh._call_endpoint(eid, messages, max_tokens=max_tokens, timeout=timeout)
+        res = flh._call_endpoint(eid, messages, max_tokens=max_tokens, timeout=timeout,
+                                 **(flh._l6_keys(l6_packets, eid) if l6_packets is not None else {}))
         tried.append(
             {
                 "endpoint": eid,
@@ -414,6 +415,7 @@ def process_asks(
     llm_fn: Callable[[str], dict[str, Any]] | None = None,
     bus_fn: Callable[[dict[str, Any], pathlib.Path, bool], dict[str, Any]] | None = None,
     no_bootstrap: bool = False,
+    *, l6_by_ask=None,
 ) -> dict[str, Any]:
     """ASK_*.md 를 접수→실행→회신→검증까지 단일 폐루프로 처리한다."""
     if not enabled():
@@ -572,7 +574,9 @@ def process_asks(
                 "attempts_used": 0,
             }
         else:
-            llm_res = call_llm(_build_advice_prompt(meta))
+            llm_res = call_llm(_build_advice_prompt(meta), **(
+                {"l6_packets": l6_by_ask.get(meta["ask_id"])}
+                if llm_fn is None and type(l6_by_ask) is dict else {}))
 
         if not llm_res.get("ok"):
             fail_status = _classify_failure(llm_res)

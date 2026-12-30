@@ -1,6 +1,6 @@
 
 <!-- 261226 Liquid Glass SS+ 스킨 (스테이징 전용 · 라이브 무손상) -->
-<link rel="stylesheet" href="/static/shared/theme-music-liquid-glass.css?v=eb3d3a91" id="mw-lg-ss-css">
+<link rel="stylesheet" href="/static/shared/theme-music-liquid-glass.css?v=1434d90e" id="mw-lg-ss-css">
 <!-- 261225-DESIGN-APP4-MUSIC: 아톰 재생 부품 5종 + 모션 10종 토큰 (공용 모듈 signature_parts 는 app-shell 자동 로드) -->
 <style id="mw-motion10">
 /* 모션 10종 토큰 — --m-dur / --m-ease / --m-scale / --m-shift. 기본 apple(라이트) / te(다크) */
@@ -147,6 +147,17 @@ html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p
   content-visibility:auto!important;contain-intrinsic-size:auto 68px!important;
 }
 @media (prefers-reduced-motion:reduce){html[data-mw-atoms="1"] #full.mwp2 #fPlay.ds-playbtn[aria-pressed="true"] svg{animation:none!important}}
+/* 261231-02 하단탭 불투명 + 디자인스튜디오 테마 적용 (공개경로 토큰 누락/401에도 목록이 비치지 않게 고정색 폴백) */
+@layer primo{
+ html[data-mw-v2="1"][data-mw-theme="light"] body #tabbar{background:#ffffff!important;background-color:#ffffff!important;opacity:1!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+ html[data-mw-v2="1"][data-mw-theme="dark"] body #tabbar{background:#191b20!important;background-color:#191b20!important;opacity:1!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+ html[data-tp-active="1"]{--bg:var(--tp-bg,#ffffff)!important;--panel:var(--tp-card,#ffffff)!important;--mw-bg:var(--tp-bg,#ffffff)!important;--mw-card:var(--tp-card,#ffffff)!important;--lg-bg:var(--tp-bg,#ffffff)!important;--lg-glass:var(--tp-card,#ffffff)!important;--lg-glass-strong:var(--tp-card,#ffffff)!important;--accent:var(--tp-accent,#ff385c)!important;--mw-accent:var(--tp-accent,#ff385c)!important;--mw-cta:var(--tp-accent,#ff385c)!important;--lg-cta:var(--tp-accent,#ff385c)!important;--text:var(--tp-ink,#191c23)!important;--muted:var(--tp-muted,#656a76)!important;--line:var(--tp-line,#e5e5ea)!important;--raised:var(--tp-surface,#f5f5f7)!important;--mw-surface:var(--tp-surface,#f5f5f7)!important;--mw-ink:var(--tp-ink,#191c23)!important;--mw-muted:var(--tp-muted,#656a76)!important;--lg-ink:var(--tp-ink,#191c23)!important;--lg-muted:var(--tp-muted,#656a76)!important}
+ html[data-tp-active="1"] body,html[data-tp-active="1"] body #view{background:var(--tp-bg,#ffffff)!important;background-color:var(--tp-bg,#ffffff)!important;color:var(--tp-ink,#191c23)!important}
+ html[data-tp-active="1"] body #tabbar{background:var(--tp-card,#ffffff)!important;background-color:var(--tp-card,#ffffff)!important;opacity:1!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+ html[data-mw-v2="1"] body #view{padding-bottom:210px!important;scroll-padding-bottom:120px!important}
+ html[data-mw-v2="1"][data-mw-theme="light"]:not([data-tp-active="1"]) body,html[data-mw-v2="1"][data-mw-theme="light"]:not([data-tp-active="1"]) body #view{background:#fafaf8!important;background-color:#fafaf8!important}
+ html[data-mw-v2="1"][data-mw-theme="dark"]:not([data-tp-active="1"]) body,html[data-mw-v2="1"][data-mw-theme="dark"]:not([data-tp-active="1"]) body #view{background:#121212!important;background-color:#121212!important}
+}
 </style>
 <script id="mw-motion10-js">
 /* 261225-DESIGN-APP4-MUSIC: 모션 10종 — 기본 apple(라이트) / te(다크). window.MusicMotion10.set(id) 로 바꾼다. window.MUSIC_MOTION10=0 이면 끔. */
@@ -189,17 +200,21 @@ html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p
   }catch(e){}
   var root = document.documentElement;
   root.setAttribute("data-mw-atoms", "1");
-  /* 공용 테마픽커(tp-top 레이어)가 Liquid Glass 정본을 덮어 파란 세그·회색 버튼으로 보이던 충돌 차단 */
-  function tpOff(){
+  /* 261231-02: 디자인스튜디오(data-tp-*)는 사용자가 고른 테마가 주인 — 속성을 지우지 않는다. */
+
+  /* 261231-02: 사람별 저장층(music-profile)이 테마픽커보다 늦게 붙어 새로고침 때 저장값을 못 읽던 것 복원 */
+  function __tpRestore(){
     try{
-      if (root.getAttribute("data-mw-skin") !== "liquid-glass-ss") return;
-      if (!root.hasAttribute("data-tp-active")) return;
-      ["data-tp-active","data-tp-theme","data-tp-accent","data-tp-mode","data-tp-font","data-tp-font-display","data-tp-font-body","data-tp-scale","data-tp-radius","data-tp-resolved","data-tp-paper","data-tp-shell","data-tp-scope"].forEach(function(a){ root.removeAttribute(a); });
-      root.setAttribute("data-mw-tp-off", "1");
+      var __tpSaved = localStorage.getItem("mw_theme_v3_app:/music") || localStorage.getItem("mw_theme_v3_app:/");
+      if (__tpSaved && window.MWThemePicker && window.MWThemePicker.setState && root.getAttribute("data-tp-active") !== "1") {
+        var __tpState = JSON.parse(__tpSaved);
+        if (__tpState && __tpState.preset) window.MWThemePicker.setState(__tpState);
+      }
     }catch(e){}
   }
-  tpOff();
-  try{ new MutationObserver(tpOff).observe(root, { attributes: true, attributeFilter: ["data-tp-active"] }); }catch(e){}
+  __tpRestore();
+  document.addEventListener("DOMContentLoaded", __tpRestore);
+  setTimeout(__tpRestore, 300); setTimeout(__tpRestore, 1200);
   function $(id){ return document.getElementById(id); }
   function DS(){ try{ return window.DSSignature || null; }catch(e){ return null; } }
   function parseTime(txt){ var m = /(\d+):(\d+)/.exec(txt || ""); return m ? (+m[1]) * 60 + (+m[2]) : 0; }
@@ -336,7 +351,42 @@ html[data-mw-atoms="1"][data-mw-skin="liquid-glass-ss"][data-mw-theme][data-mw-p
 </script>
 
 <!-- 261227-167 슬롯3: 공용 UI 부품 5종(ui_kit_5.css) 연결 -->
-<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=9a3d43c9">
+<link rel="stylesheet" href="/static/shared/ui_kit_5/ui_kit_5.css?v=ff86aa62">
+
+<!-- ===== SS6 staging overlay (2026-12-30) — 얇은 CSS 겹옷 + 최소 셀렉터 매핑 =====
+     · 롤백: ?theme=legacy → CSS disabled + ss6_map.js 무동작 (라이브 원본 100%). ===== -->
+<!-- ===== PRIMO V4 (2026-12-30) — 단일 페인트 공장 × 공용 V4 인앱 설정 시트 =====
+     · 색 정본: presets_ssot.json → primo_v4_sheet.js 가 html 에 --primo-* · data-theme/radius/font/density 투영. CSS 색 하드코딩 0.
+     · ?theme=legacy → SS6 · V4 시트 · 정본 모두 비활성 → 라이브 /music-app/ 원본 100% ===== -->
+<link rel="stylesheet" href="/static/shared/primo-v4/MuseWave_SS6_overlay.css" id="ss6-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/ss6_map.css?v=80e12ac0" id="ss6-map-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/unified_theme.css" id="primo-unified-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/primo_v4_unify.css?v=91c071b5" id="primo-unify-css">
+<link rel="stylesheet" href="/static/shared/primo-v4/primo_v4_sheet.css" id="primo-v4-css">
+<script id="primo-v4-legacy">
+(function(){try{
+  var t=String(new URLSearchParams(location.search).get('theme')||'').toLowerCase();
+  if(t==='legacy'){
+    ['ss6-css','ss6-map-css','primo-unified-css','primo-unify-css','primo-v4-css'].forEach(function(id){var a=document.getElementById(id);if(a)a.disabled=true;});
+    window.__SS6_LEGACY__=true; window.__PRIMO_LEGACY__=true; window.__PRIMO_V4__=false;
+    return;
+  }
+  window.__PRIMO_V4__=true;
+  /* V4가 data-theme(정본 프리셋 id: music.chalk …)의 주인이다 — 라이브 밝기 스크립트가 light/dark 로 덮어쓰지 못하게 막는다. */
+  var orig=Element.prototype.setAttribute;
+  window.__primoSetAttr=function(el,n,v){ return orig.call(el,n,v); };
+  Element.prototype.setAttribute=function(n,v){
+    try{ if(this===document.documentElement && String(n).toLowerCase()==='data-theme') return; }catch(e){}
+    return orig.call(this,n,v);
+  };
+}catch(e){}})();</script>
+<script src="/static/shared/primo-v4/primo_v4_sheet.js" defer></script>
+
+
+
+
+
+<!-- 261230 v2 통진화: music-batch-261230 · music-fix3-261230 · s2-music-tabshift-261230 · ag4-dusk-search-261230 · ag5-dusk-a11y-261230 덧대기 블록 제거 → /static/shared/primo-v4/primo_v4_unify.css(@layer primo) + ss6_map.css(@layer ss6) 토큰 규칙으로 흡수 -->
 </head>
 
 <body>
