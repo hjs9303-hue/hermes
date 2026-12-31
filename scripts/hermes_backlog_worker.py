@@ -173,6 +173,7 @@ _bw_install_fast_scan_v1()
 # 261228 CORE5-22 (T-05): 티켓 경계 env 정리 — 이전 티켓의 task_id·lease_gen 이 다음 라우터/통신 기록에 새지 않게 한다.
 #   롤백: BOUNDARY_ENV_CLEAR_V1=0 → 예전처럼 값을 남긴다(구 동작).
 def clear_ticket_boundary_env():
+    os.environ.pop("HERMES_L6_PACKET", None)
     if os.getenv("BOUNDARY_ENV_CLEAR_V1", "1").strip().lower() in ("0", "false", "off", "no"):
         return
     try:
@@ -343,6 +344,17 @@ def main() -> int:
         if dest is None:
             continue
         t_claim = time.monotonic()
+        if (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0"):
+            from zr_modules.control_plane_v1 import bind_l6
+            try:
+                packet = qb.parse(dest)[0]["l6_packet"]
+                bind_l6(packet, tid, WHO)
+                os.environ["HERMES_L6_PACKET"] = packet
+            except Exception:
+                write_status("blocked", ticket=tid, note="PREFLIGHT_BIND_LOCK")
+                # Ownership is uncertain. Do not return someone else's ticket.
+                clear_ticket_boundary_env()
+                break
         matched_skills = select_skills_for_ticket(lane, path.stem + " " + body)
         # 261227 LASTSHOT-2: 이 티켓을 처리하는 동안 6경계 3값(task_id·lease_epoch)이 라우터(llm-usage)·통신에 자동으로 붙게 한다(롤백 BOUNDARY_TRACE3_V1=0)
         if os.getenv("BOUNDARY_TRACE3_V1", "1").strip().lower() not in ("0", "false", "off", "no"):

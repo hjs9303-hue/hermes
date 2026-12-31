@@ -20,7 +20,9 @@
 """
 import argparse
 import glob
+import hashlib
 import json
+import re
 import os
 import subprocess
 import sys
@@ -34,6 +36,10 @@ STATE = os.environ.get("NFT_STATE") or os.path.join(LOG_DIR, "_auto_tickets.json
 
 LANES = ("대기", "진행중", "완료")
 MAX_TICKETS_PER_RUN = 5
+MERGE_GATE_FLAG = "NIGHTLY_TICKET_MERGE_V1"
+NFT_DAILY_CAP = 50
+NFT_BATCH_CAP = 20
+NFT_BRAKE_CAP = 150
 
 
 def now():
@@ -47,6 +53,38 @@ def stamp():
 def key_of(it):
     """실패 항목 하나를 가리키는 키. 이름이 같으면 같은 고장으로 본다."""
     return "%s|%s" % (it.get("group") or "?", it.get("name") or "?")
+
+
+def merge_gate_on(env=None):
+    """NIGHTLY_TICKET_MERGE_V1 기본 0(기존 5/회 보존). =1이면 동일 원인 자동 병합 + 50/일·배치<=20·브레이크 150."""
+    src = os.environ if env is None else env
+    if str(src.get("ENV", "1")).strip() == "0":
+        return False
+    return str(src.get(MERGE_GATE_FLAG, "0")).strip().lower() in ("1", "true", "on", "yes")
+
+
+def cause_hash_of(it):
+    """동일 원인 실패를 하나로 묶기 위한 정규화 원인 해시(숫자·시각 제거)."""
+    grp = str(it.get("group") or "?").strip().lower()
+    err = str(it.get("error") or it.get("name") or "?").strip().lower()
+    norm = re.sub(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*", "", err)
+    norm = re.sub(r"\d+", "#", norm)
+    norm = " ".join(norm.split())[:200]
+    h = hashlib.sha256(("%s|%s" % (grp, norm)).encode("utf-8")).hexdigest()[:12]
+    return "%s|cause:%s" % (grp, h)
+
+
+def compute_run_budget(st, open_total=0, env=None):
+    """게이트 OFF=기존 5/회, ON=일 50·배치<=20·브레이크 150 상한 산출."""
+    if not merge_gate_on(env):
+        return MAX_TICKETS_PER_RUN
+    today = now().strftime("%Y-%m-%d")
+    keys = (st or {}).get("keys") or {}
+    created_today = sum(
+        1 for rec in keys.values()
+        if isinstance(rec, dict) and str(rec.get("created") or "").startswith(today)
+    )
+    return max(0, min(NFT_BATCH_CAP, NFT_DAILY_CAP - created_today, NFT_BRAKE_CAP - int(open_total)))
 
 
 def load_state():
@@ -145,40 +183,59 @@ def sync(report_path):
     fails = rep.get("fails") or []
     st = load_state()
     keys = st["keys"]
-    created, rechecked, reopened = [], [], []
+    created, rechecked, reopened, merged = [], [], [], []
+    use_merge = merge_gate_on()
+    open_total = sum(
+        len(glob.glob(os.path.join(ROOT, ln, "*.md"))) for ln in ("대기", "진행중")
+    ) if use_merge else 0
+    run_cap = compute_run_budget(st, open_total=open_total)
 
-    # 실패가 많으면 한 장에 모아요 — 한밤에 서버가 통째로 죽으면 13장씩 쏟아지면
-    # 대기열이 막혀서 진짜 일감을 못 집어요. (MAX_TICKETS_PER_RUN)
-    todo = fails[:MAX_TICKETS_PER_RUN]
-    overflow = fails[MAX_TICKETS_PER_RUN:]
+    if use_merge:
+        grouped = {}
+        for it in fails:
+            grouped.setdefault(cause_hash_of(it), []).append(it)
+        group_list = list(grouped.items())
+        todo_groups = group_list[:run_cap]
+        overflow = [it for _, gits in group_list[run_cap:] for it in gits]
+    else:
+        todo_groups = [(key_of(it), [it]) for it in fails[:MAX_TICKETS_PER_RUN]]
+        overflow = fails[MAX_TICKETS_PER_RUN:]
     if overflow:
         print("[info] 실패 %d건 중 %d건만 개별 티켓으로 만들고 나머지 %d건은 한 장에 모읍니다."
-              % (len(fails), len(todo), len(overflow)), file=sys.stderr)
+              % (len(fails), len(todo_groups), len(overflow)), file=sys.stderr)
 
-    # 1) 지금 실패한 것 → 티켓 보장
-    for it in todo:
-        k = key_of(it)
-        rec = keys.get(k)
+    # 1) 지금 실패한 것 → 티켓 보장 (게이트 ON 시 동일 원인 자동 병합)
+    for k, g_items in todo_groups:
+        it = g_items[0]
+        rec = keys.get(k) or (keys.get(key_of(it)) if use_merge else None)
         if rec:
             path, lane = find_ticket(rec.get("ticket"))
             if path and lane in ("대기", "진행중"):
                 rec["last_seen"] = stamp()
+                if use_merge:
+                    rec["merge_count"] = int(rec.get("merge_count", 1)) + len(g_items)
+                    append_note(
+                        path,
+                        "동일 원인 실패 병합 (+%d건, 누적 %d회) — %s"
+                        % (len(g_items), rec["merge_count"], os.path.basename(report_path)),
+                    )
+                    merged.append(rec.get("ticket"))
                 continue
             if path and lane == "완료":
                 # 사람이 닫았는데 또 실패 → 새 티켓
                 append_note(path, "재검사에서 같은 실패가 다시 나왔어요. 새 티켓을 만듭니다.")
                 reopened.append(rec.get("ticket"))
             # 티켓이 사라졌으면 새로 만든다
-        tid, msg = create_ticket([it], report_path)
+        tid, msg = create_ticket(g_items, report_path)
         if tid:
             keys[k] = {"ticket": tid, "created": stamp(), "last_seen": stamp(),
-                       "title": it.get("name")}
+                       "title": it.get("name"), "merge_count": len(g_items)}
             created.append(tid)
         else:
             print("[warn] 티켓 생성 실패 %s: %s" % (k, msg), file=sys.stderr)
 
     # 2) 사라진 실패 → 티켓에 재검사 통과 기록
-    live = {key_of(it) for it in fails}
+    live = ({cause_hash_of(it) for it in fails} | {key_of(it) for it in fails}) if use_merge else {key_of(it) for it in fails}
     for k, rec in list(keys.items()):
         if k in live:
             continue
@@ -205,8 +262,8 @@ def sync(report_path):
             _rec["last_seen"] = stamp()
 
     save_state(st)
-    return {"created": created, "rechecked": rechecked, "reopened": reopened,
-            "fail_count": len(fails), "report": report_path}
+    return {"created": created, "merged": merged, "rechecked": rechecked, "reopened": reopened,
+            "fail_count": len(fails), "run_cap": run_cap, "report": report_path}
 
 
 def run_check(key):

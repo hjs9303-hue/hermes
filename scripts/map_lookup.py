@@ -98,7 +98,10 @@ def count_by_status(rows):
 
 
 def format_row(r):
-    return "[%s] %s — %s" % (r.get("status", ""), r.get("name", ""), r.get("note", "") or r.get("path", ""))
+    _tail = ""
+    if r.get("stale"):
+        _tail = " · " + (r.get("stale_label") or "STALE(재확인 필요)")
+    return "[%s] %s — %s%s" % (r.get("status", ""), r.get("name", ""), r.get("note", "") or r.get("path", ""), _tail)
 
 
 # ── 261230 ZT shadow: 조회 영수증 + 색인 해시(정본 해시 기록 누락 보완 · 옵션 시에만 기록) ──
@@ -484,7 +487,7 @@ def main(argv=None):
     print("총 %d건 (WIRED %d · PREPARED_UNWIRED %d · SPEC_ONLY %d) · %.1fms" % (
         len(hits), c.get("WIRED", 0), c.get("PREPARED_UNWIRED", 0), c.get("SPEC_ONLY", 0), ms))
     if _skipped_now:
-        print("NOW 기본 필터: 만료·과거 %d건 기본 조회에서 제외 (삭제 아님 · --all 포함 · AXIS3_NOW_FILTER_V1=0 롤백)" % _skipped_now)
+        print("NOW 기본 필터: 만료·과거·재확인필요 %d건 기본 조회에서 제외 (삭제 아님 · --all 포함 · AXIS3_NOW_FILTER_V1=0 · AXIS3_STALE_NOW_V1=0 롤백)" % _skipped_now)
     for r in hits:
         print(format_row(r))
     if five:
@@ -560,7 +563,8 @@ def _enrich_rows_lifecycle(rows):
             if not p:
                 continue
             rec = {k: it.get(k) for k in ("valid_until", "expires_at", "valid_from", "verified_at",
-                                          "superseded_by", "next_action", "revision", "source_sha", "observed_at")}
+                                          "superseded_by", "next_action", "revision", "source_sha", "observed_at",
+                                          "stale", "stale_status", "stale_label", "stale_sources", "stale_event_at")}
             m[p] = rec
             nm = str(it.get("name") or "").lower()
             if nm:
@@ -795,6 +799,8 @@ def asset_card(query, hermes=None, now=None, include_past=False):
             used_by.append({"name": x.get("name"), "kind": x.get("kind"), "status": x.get("status")})
     linked_apps = [u["name"] for u in used_by if str(u.get("kind") or "").endswith("html")]
     lc = tc.lifecycle_fields(it, now) if tc is not None else {}
+    stale_info = {"stale": bool(it.get("stale")), "label": it.get("stale_label") or "",
+                  "sources": it.get("stale_sources") or [], "event_at": it.get("stale_event_at") or ""}
     return {
         "ok": True, "query": query,
         "asset": {"id": it.get("id"), "name": name, "kind": it.get("kind"), "status": it.get("status"),
@@ -808,6 +814,7 @@ def asset_card(query, hermes=None, now=None, include_past=False):
         "dependencies": {"uses": uses, "used_by": used_by, "ref_files": it.get("ref_files") or []},
         "linked": {"tickets": linked_tickets, "apps": linked_apps},
         "lifecycle": lc,
+        "stale": stale_info,
         "matches": len(matched),
         "elapsed_ms": round((_t.perf_counter() - t0) * 1000, 1),
     }
@@ -836,6 +843,11 @@ def render_asset_card(c):
                % (lc.get("valid_from") or "-", lc.get("valid_until") or "-", lc.get("verified_at") or "-",
                   lc.get("revision") or "-", lc.get("superseded_by") or "-",
                   lc.get("next_action") or "-", lc.get("now_state") or "-"))
+    _st = c.get("stale") or {}
+    if _st.get("stale"):
+        out.append(" 공간축 전파: %s — 원본 변경 %s · %s"
+                   % (_st.get("label") or "STALE", ", ".join(str(x) for x in (_st.get("sources") or []))[:120] or "-",
+                      _st.get("event_at") or "-"))
     return "\n".join(out)
 
 

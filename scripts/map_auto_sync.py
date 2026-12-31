@@ -51,6 +51,9 @@ SCHEMA = "AUTO_ASSET_INDEX_V1"
 ENV_FLAG = "MAP_AUTO_SYNC_V1"
 TRUST_ENV_FLAG = "MAP_TRUST_CONTRACT_V1"
 TRUST_SCHEMA = "MAP_TRUST_CONTRACT_V1"
+STALE_ENV_FLAG = "STALE_PROPAGATE_V1"
+STALE_SCHEMA = "STALE_PROPAGATE_V1"
+STALE_LABEL = "STALE(재확인 필요)"
 TRUST_STATUSES = ("WIRED", "WIRED_BY_EVIDENCE", "PREPARED_UNWIRED", "SPEC_ONLY")
 SOURCE_GRADE_ORDER = ("DB_RECEIPT", "VERIFIED_MAP", "PAST_REPORT")
 BACKUP_SUFFIX = ".bak_autosync_261229"
@@ -134,6 +137,11 @@ def _flag_on():
 #  롤백(1초): MAP_TRUST_CONTRACT_V1=0 → 종전과 100% 동일(필드·상태·출력 없음).
 def _trust_on():
     v = os.environ.get(TRUST_ENV_FLAG, "1").strip().lower()
+    return v not in ("0", "false", "off", "no")
+
+
+def _stale_propagate_on():
+    v = os.environ.get(STALE_ENV_FLAG, "1").strip().lower()
     return v not in ("0", "false", "off", "no")
 
 
@@ -511,6 +519,344 @@ def _build_trust_contract(items, prev, trust, counts, order):
         "counts_by_trust": dict(sorted(by_trust.items())),
         "counts_by_source_grade": dict(sorted(by_grade.items())),
         "reverse_verified": {"count": len(flipped), "items": flipped[:50]},
+    }
+
+
+def _stale_dual_times(changed_items):
+    """698 axis_time.dual_times 로 발생시각(event_at)·확인시각(observed_at) 산출(0토큰)."""
+    obs_at = None
+    ev_candidates = []
+    try:
+        _sd = str(Path(__file__).resolve().parent)
+        if _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        import axis_time as _at
+        now_dt = _at._now()
+        obs_at = _at.dual_times(now=now_dt).get("observed_at")
+        for it in changed_items:
+            dt = _at.dual_times(it, now=now_dt)
+            if dt.get("event_at"):
+                ev_candidates.append(dt["event_at"])
+    except Exception:
+        obs_at = _trust_now_iso()
+        for it in changed_items:
+            mt = str(it.get("mtime") or "").strip()
+            if mt:
+                ev_candidates.append(mt)
+    if not obs_at:
+        obs_at = _trust_now_iso()
+    ev_at = max(ev_candidates) if ev_candidates else obs_at
+    return ev_at, obs_at
+
+
+_CLOSED_TICKET_STATES = frozenset({
+    "완료", "보류_중복정리", "아카이브", "취소",
+    "closed", "done", "completed", "archived", "cancelled",
+})
+
+
+def _is_ticket_closed(trec):
+    """닫힌/완료/아카이브 티켓 판별(STALE 오표시 방지)."""
+    if not isinstance(trec, dict):
+        return False
+    if trec.get("closed") is True:
+        return True
+    lane = str(trec.get("lane") or "").strip().lower()
+    status = str(trec.get("status") or "").strip().lower()
+    return lane in _CLOSED_TICKET_STATES or status in _CLOSED_TICKET_STATES
+
+
+def clear_stale_if_reverified(item, verified_at=None):
+    """재확인 시각(verified_at)이 stale_observed_at 이상이면 색인 메타에서만 STALE 해제(원본 수정 0)."""
+    if not isinstance(item, dict) or not item.get("stale"):
+        return False
+    v_at = str(verified_at or item.get("reverified_at") or "").strip()
+    obs_at = str(item.get("stale_observed_at") or "").strip()
+    if item.get("reverified") is True or (v_at and (not obs_at or v_at >= obs_at)):
+        for k in ("stale", "stale_status", "stale_label", "stale_sources", "stale_event_at", "stale_observed_at"):
+            item.pop(k, None)
+        item["stale_cleared_at"] = v_at or _trust_now_iso()
+        return True
+    return False
+
+
+def _hermes_rel_path(path_str, hermes_dir):
+    """~/.hermes/... 또는 scripts/... 경로를 hermes 기준 상대경로로 정규화."""
+    s = str(path_str or "").strip()
+    if not s:
+        return None
+    if s.startswith("~/.hermes/"):
+        return s[len("~/.hermes/"):]
+    try:
+        rp = Path(s)
+        if rp.is_absolute():
+            return str(rp.relative_to(hermes_dir))
+    except Exception:
+        return None
+    if not s.startswith("~"):
+        return s
+    return None
+
+
+def apply_stale_propagate(items, p, prev):
+    """261231-701: 파일 SHA 변경 시 impact_valid_gate(699)·의존성 그물로 과거 정본·후행 문서·열린 티켓에 STALE + 발생/확인시각(698)만 0토큰 부착(원본 수정 0)."""
+    if not _stale_propagate_on():
+        return {
+            "schema": STALE_SCHEMA,
+            "flag": "%s=0" % STALE_ENV_FLAG,
+            "status": "disabled",
+            "zero_token": True,
+            "source_overwrite": False,
+            "counts": {"changed_sources": 0, "stale_docs": 0, "stale_tickets": 0, "stale_dependents": 0, "stale_items": 0},
+        }
+    if not isinstance(prev, dict) or not (prev.get("items") or []):
+        return {
+            "schema": STALE_SCHEMA,
+            "flag": "%s=1" % STALE_ENV_FLAG,
+            "status": "baseline",
+            "zero_token": True,
+            "source_overwrite": False,
+            "changed_sources": [],
+            "stale_docs": [],
+            "stale_tickets": [],
+            "stale_dependents": [],
+            "counts": {"changed_sources": 0, "stale_docs": 0, "stale_tickets": 0, "stale_dependents": 0, "stale_items": 0},
+        }
+
+    prev_items = {}
+    for pit in prev.get("items") or []:
+        if isinstance(pit, dict) and pit.get("id"):
+            prev_items[pit["id"]] = pit
+
+    changed_items = []
+    for it in items:
+        cur_sha = it.get("source_sha") or _item_source_sha(it)
+        pit = prev_items.get(it.get("id"))
+        if not pit:
+            continue
+        prev_sha = pit.get("source_sha") or ""
+        if prev_sha and cur_sha and prev_sha != "UNKNOWN" and cur_sha != "UNKNOWN" and prev_sha != cur_sha:
+            changed_items.append(it)
+
+    if not changed_items:
+        # 변경 없음 → 기존 stale 표시만 멱등 유지(바이트 동일 보장)
+        stale_keys = ("stale", "stale_status", "stale_label", "stale_sources", "stale_event_at", "stale_observed_at")
+        carried = 0
+        for it in items:
+            pit = prev_items.get(it.get("id"))
+            if pit and pit.get("stale") and (it.get("source_sha") or _item_source_sha(it)) == pit.get("source_sha"):
+                for k in stale_keys:
+                    if k in pit:
+                        it[k] = pit[k]
+                if not clear_stale_if_reverified(it):
+                    carried += 1
+        prev_sp = prev.get("stale_propagate") if isinstance(prev.get("stale_propagate"), dict) else None
+        if prev_sp and prev_sp.get("status") == "stale_detected" and carried > 0:
+            return prev_sp
+        return {
+            "schema": STALE_SCHEMA,
+            "flag": "%s=1" % STALE_ENV_FLAG,
+            "status": "clean",
+            "zero_token": True,
+            "source_overwrite": False,
+            "changed_sources": [],
+            "stale_docs": [],
+            "stale_tickets": [],
+            "stale_dependents": [],
+            "counts": {"changed_sources": 0, "stale_docs": 0, "stale_tickets": 0, "stale_dependents": 0, "stale_items": carried},
+        }
+
+    ev_at, obs_at = _stale_dual_times(changed_items)
+    hermes_dir = p["hermes"]
+    changed_ids = {it["id"] for it in changed_items if it.get("id")}
+    changed_names = set()
+    changed_ref_targets = set()
+    changed_rels = []
+    changed_sources_out = []
+    for it in changed_items:
+        nm = str(it.get("name") or "").strip()
+        if nm:
+            changed_names.add(nm)
+            changed_names.add(os.path.basename(nm.rstrip("/")))
+        for rf in it.get("ref_files") or []:
+            if rf:
+                changed_ref_targets.add(str(rf))
+        rel = _hermes_rel_path(it.get("path"), hermes_dir)
+        if rel:
+            changed_rels.append(rel)
+            changed_names.add(os.path.basename(rel))
+        changed_sources_out.append({
+            "id": it.get("id"),
+            "name": nm,
+            "path": it.get("path"),
+            "prev_sha": (prev_items.get(it.get("id")) or {}).get("source_sha"),
+            "source_sha": it.get("source_sha"),
+            "event_at": ev_at,
+            "observed_at": obs_at,
+        })
+
+    # 1) impact_valid_gate(699) 의존성 그물 조회
+    dep_rels = set()
+    gate_invalidated = []
+    if changed_rels:
+        try:
+            _sd = str(Path(__file__).resolve().parent)
+            if _sd not in sys.path:
+                sys.path.insert(0, _sd)
+            import impact_valid_gate as _ivg
+            gres = _ivg.run_gate(hermes_dir, changed_rels, hops=2)
+            cset = set(gres.get("changed") or [])
+            for r in gres.get("retest_needed") or []:
+                if r not in cset:
+                    dep_rels.add(r)
+            gate_invalidated = list(gres.get("invalidated") or [])[:50]
+        except Exception:
+            pass
+
+    # 2) dependency_mesh.json 조회 (과거 정본·후행 문서·열린/대기 티켓)
+    stale_docs_map = {}
+    stale_tickets_map = {}
+    mesh_affected = set()
+    lookup_tokens = set(changed_names)
+    for r in dep_rels:
+        lookup_tokens.add(r)
+        lookup_tokens.add(os.path.basename(r))
+
+    mp = hermes_dir / "state" / "dependency_mesh.json"
+    if mp.is_file():
+        try:
+            mesh = json.loads(mp.read_text(encoding="utf-8"))
+            files_m = mesh.get("files") if isinstance(mesh.get("files"), dict) else {}
+            tickets_m = mesh.get("tickets") if isinstance(mesh.get("tickets"), dict) else {}
+            maps_m = mesh.get("maps") if isinstance(mesh.get("maps"), dict) else {}
+
+            def _add_doc(name, reason):
+                if not name or name in stale_docs_map:
+                    return
+                stale_docs_map[name] = {
+                    "name": name, "status": "STALE", "label": STALE_LABEL,
+                    "reason": reason, "event_at": ev_at, "observed_at": obs_at,
+                }
+
+            def _add_ticket(tid, reason):
+                if not tid:
+                    return
+                trec = tickets_m.get(tid) if isinstance(tickets_m.get(tid), dict) else {}
+                if _is_ticket_closed(trec):
+                    return
+                lane = str(trec.get("lane") or "")
+                if tid not in stale_tickets_map:
+                    stale_tickets_map[tid] = {
+                        "id": tid, "lane": lane or "대기", "title": trec.get("title") or "",
+                        "status": "STALE", "label": STALE_LABEL,
+                        "reason": reason, "event_at": ev_at, "observed_at": obs_at,
+                    }
+
+            for fk, frec in files_m.items():
+                if not isinstance(frec, dict):
+                    continue
+                f_rel = _hermes_rel_path(frec.get("path"), hermes_dir)
+                if fk in lookup_tokens or frec.get("name") in lookup_tokens or (f_rel and f_rel in lookup_tokens):
+                    for dm in frec.get("maps") or []:
+                        _add_doc(dm, "mesh.files.maps:%s" % fk)
+                    for tid in frec.get("active_tickets") or []:
+                        _add_ticket(tid, "mesh.files.active_tickets:%s" % fk)
+                    for tid in frec.get("tickets") or []:
+                        _add_ticket(tid, "mesh.files.tickets:%s" % fk)
+                    for af in frec.get("affected") or []:
+                        mesh_affected.add(str(af))
+
+            for mk, mrec in maps_m.items():
+                if not isinstance(mrec, dict):
+                    continue
+                mfiles = set(str(x) for x in (mrec.get("files") or []))
+                if mfiles & lookup_tokens:
+                    _add_doc(mrec.get("name") or mk, "mesh.maps.files")
+
+            for tid, trec in tickets_m.items():
+                if not isinstance(trec, dict) or _is_ticket_closed(trec):
+                    continue
+                trefs = set(str(x) for x in (trec.get("files") or []) + (trec.get("body_files") or []))
+                if trec.get("target_file"):
+                    trefs.add(str(trec.get("target_file")))
+                if trefs & lookup_tokens:
+                    _add_ticket(tid, "mesh.tickets.files")
+        except Exception:
+            pass
+
+    all_dep_rels = sorted(dep_rels | mesh_affected)
+    stale_dependents_out = [
+        {"path": r, "status": "STALE", "label": STALE_LABEL,
+         "reason": "dependency_graph", "event_at": ev_at, "observed_at": obs_at}
+        for r in all_dep_rels[:100]
+    ]
+
+    # 3) 색인 항목에 STALE 표시 부착 (원본 파일 수정 0)
+    stale_items_n = 0
+    for it in items:
+        if it.get("id") in changed_ids:
+            continue
+        it_rel = _hermes_rel_path(it.get("path"), hermes_dir)
+        it_name = str(it.get("name") or "").strip()
+        it_refs = set(str(x) for x in (it.get("ref_files") or []))
+        hit_sources = set()
+        if it_rel and (it_rel in dep_rels or it_rel in mesh_affected):
+            hit_sources.add("impact_valid_gate")
+        if it_name in stale_docs_map or os.path.basename(it_name) in stale_docs_map:
+            hit_sources.add("dependency_mesh")
+        if it_name in changed_ref_targets or os.path.basename(it_name) in changed_ref_targets:
+            hit_sources.add("ref_files")
+        if it_refs & lookup_tokens:
+            hit_sources.update(sorted(it_refs & lookup_tokens))
+        if hit_sources:
+            it["stale"] = True
+            it["stale_status"] = "STALE"
+            it["stale_label"] = STALE_LABEL
+            it["stale_sources"] = sorted(hit_sources)
+            it["stale_event_at"] = ev_at
+            it["stale_observed_at"] = obs_at
+            stale_items_n += 1
+            if it.get("kind") in ("ready_diff", "box", "box_nas", "drive", "receipt") and it_name not in stale_docs_map:
+                stale_docs_map[it_name] = {
+                    "name": it_name, "kind": it.get("kind"), "status": "STALE",
+                    "label": STALE_LABEL, "reason": "index_ref_files",
+                    "event_at": ev_at, "observed_at": obs_at,
+                }
+
+    stale_docs_out = sorted(stale_docs_map.values(), key=lambda x: x["name"])
+    stale_tickets_out = sorted(stale_tickets_map.values(), key=lambda x: x["id"])
+    return {
+        "schema": STALE_SCHEMA,
+        "flag": "%s=1" % STALE_ENV_FLAG,
+        "status": "stale_detected",
+        "zero_token": True,
+        "source_overwrite": False,
+        "event_at": ev_at,
+        "observed_at": obs_at,
+        "changed_sources": changed_sources_out[:50],
+        "stale_docs": stale_docs_out[:100],
+        "stale_tickets": stale_tickets_out[:100],
+        "stale_dependents": stale_dependents_out,
+        "causal_chain": [
+            {
+                "source": cs.get("path") or cs.get("name"),
+                "prev_sha": cs.get("prev_sha"),
+                "cur_sha": cs.get("source_sha"),
+                "stale_docs": [d["name"] for d in stale_docs_out[:20]],
+                "stale_tickets": [t["id"] for t in stale_tickets_out[:20]],
+                "event_at": ev_at,
+                "observed_at": obs_at,
+            }
+            for cs in changed_sources_out[:20]
+        ],
+        "receipt_invalidated": gate_invalidated,
+        "counts": {
+            "changed_sources": len(changed_sources_out),
+            "stale_docs": len(stale_docs_out),
+            "stale_tickets": len(stale_tickets_out),
+            "stale_dependents": len(all_dep_rels),
+            "stale_items": stale_items_n,
+        },
     }
 
 
@@ -1176,7 +1522,8 @@ def write_json(p, items, h, counts, extra):
         except Exception:
             old = None
     if isinstance(old, dict) and old.get("content_hash") == h:
-        return False  # 내용 같음 → 바이트 동일 유지
+        if old.get("axis3") == extra.get("axis3"):
+            return False  # 내용 같음 → 바이트 동일 유지
     now = _dt.datetime.now().astimezone()
     payload = {
         "schema": SCHEMA,
@@ -1194,6 +1541,10 @@ def write_json(p, items, h, counts, extra):
         payload["trust_contract"] = extra["trust_contract"]
         payload["scope_count"] = extra["trust_contract"].get("scope_count")
         payload["observed_at"] = extra["trust_contract"].get("observed_at")
+    if extra.get("stale_propagate") is not None:
+        payload["stale_propagate"] = extra["stale_propagate"]
+    if extra.get("axis3") is not None:
+        payload["axis3"] = extra["axis3"]   # 261231 통합: 공간축 전파 결과를 색인에 남긴다(계산만 하고 버리던 것)
     payload["items"] = [_public(it) for it in items]
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     _atomic_write(out, data)
@@ -1233,7 +1584,7 @@ def run(args):
         return {"noop": True}
 
     prev = None
-    if _trust_on():
+    if _trust_on() or _stale_propagate_on():
         try:
             if p["out_json"].is_file():
                 prev = json.loads(p["out_json"].read_text(encoding="utf-8"))
@@ -1250,6 +1601,12 @@ def run(args):
         except Exception as _tex:
             print("[map_auto_sync] trust contract skip: %s" % _tex, file=sys.stderr)
             trust = None
+    stale_prop = None
+    try:
+        stale_prop = apply_stale_propagate(items, p, prev)
+    except Exception as _spex:
+        print("[map_auto_sync] stale_propagate skip: %s" % _spex, file=sys.stderr)
+        stale_prop = None
     # 261230 AXIS3_CORE_TRIO_V1: 색인 해시 차이 → 증분 영향만 계산(+동일 sha 별칭, delete=0)
     _axis3 = None
     try:
@@ -1278,6 +1635,8 @@ def run(args):
             print("[map_auto_sync] trust contract build skip: %s" % _bex, file=sys.stderr)
     if _axis3 is not None:
         extra["axis3"] = _axis3
+    if stale_prop is not None:
+        extra["stale_propagate"] = stale_prop
 
     dry = bool(getattr(args, "dry_run", False))
     sync = sync_index_copies(p, block, dry_run=dry) if not dry else {"skipped": True}
@@ -1447,7 +1806,7 @@ def selftest():
             raise AssertionError("SELFTEST FAIL: " + msg)
         checks += 1
 
-    old_env = {k: os.environ.get(k) for k in ("MAP_AUTO_SYNC_HOME", "MAP_AUTO_SYNC_NAS", ENV_FLAG, "MAP_AUTO_INDEX_TSV", "SPEED_COPY_LEGACY_V1")}
+    old_env = {k: os.environ.get(k) for k in ("MAP_AUTO_SYNC_HOME", "MAP_AUTO_SYNC_NAS", ENV_FLAG, "MAP_AUTO_INDEX_TSV", "SPEED_COPY_LEGACY_V1", STALE_ENV_FLAG)}
     try:
         with tempfile.TemporaryDirectory(prefix="map_auto_sync_selftest_") as td:
             root = Path(td)
@@ -1565,6 +1924,53 @@ def selftest():
             before = {str(c): hashlib.sha256(c.read_bytes()).hexdigest() for c in mirrors}
             run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
             ok(all(before[str(c)] == hashlib.sha256(c.read_bytes()).hexdigest() for c in mirrors), "flag off no-op")
+
+            # STALE_PROPAGATE_V1 (261231-701): SHA 변경 시 참조 문서·열린 티켓 STALE(재확인 필요) + 발생/확인시각 0토큰 부착, 원본 덮어쓰기 0
+            os.environ.pop(ENV_FLAG, None)
+            os.environ.pop(STALE_ENV_FLAG, None)
+            w(H / "state/dependency_mesh.json", json.dumps({
+                "files": {
+                    "design-presets-demo.css": {
+                        "name": "design-presets-demo.css",
+                        "path": str(sh / "design-presets-demo.css"),
+                        "maps": ["PAST_CANON_DOC.md"],
+                        "active_tickets": ["261231-T1"],
+                        "tickets": ["261231-T1", "261231-T2"],
+                        "affected": [],
+                    }
+                },
+                "tickets": {
+                    "261231-T1": {"id": "261231-T1", "lane": "대기", "title": "대기 티켓", "target_file": "design-presets-demo.css", "files": ["design-presets-demo.css"]},
+                    "261231-T2": {"id": "261231-T2", "lane": "완료", "title": "완료 티켓", "target_file": "design-presets-demo.css", "files": ["design-presets-demo.css"]},
+                },
+                "maps": {
+                    "PAST_CANON_DOC.md": {"name": "PAST_CANON_DOC.md", "files": ["design-presets-demo.css"]},
+                },
+            }, ensure_ascii=False))
+            music_before = (dash / "music.html").read_bytes()
+            w(sh / "design-presets-demo.css", "body{color:red;}\n")
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            data_sp = json.loads((H / "data/auto_asset_index.json").read_text(encoding="utf-8"))
+            sp = data_sp.get("stale_propagate") or {}
+            ok(sp.get("status") == "stale_detected", "stale_propagate detected")
+            ok(sp.get("zero_token") is True and sp.get("source_overwrite") is False, "stale_propagate 0-token & no overwrite")
+            ok(bool(sp.get("observed_at")) and "event_at" in sp, "stale_propagate dual times present")
+            ok(any(d.get("name") == "PAST_CANON_DOC.md" and d.get("label") == STALE_LABEL for d in (sp.get("stale_docs") or [])), "stale doc marked")
+            t_ids = {t.get("id") for t in (sp.get("stale_tickets") or [])}
+            ok("261231-T1" in t_ids and "261231-T2" not in t_ids, "only open/waiting ticket marked STALE")
+            music_item = [it for it in data_sp["items"] if it.get("name") == "music.html"][0]
+            ok(music_item.get("stale") is True and music_item.get("stale_label") == STALE_LABEL, "referencing item marked STALE")
+            ok((dash / "music.html").read_bytes() == music_before, "original referencing file untouched (0 overwrite)")
+
+            # STALE_PROPAGATE_V1=0 → 끄기 스위치
+            os.environ[STALE_ENV_FLAG] = "0"
+            w(sh / "design-presets-demo.css", "body{color:blue;}\n")
+            run(argparse.Namespace(dry_run=False, status=False, rollback=False, find=None, quiet=True))
+            data_off = json.loads((H / "data/auto_asset_index.json").read_text(encoding="utf-8"))
+            sp_off = data_off.get("stale_propagate") or {}
+            ok(sp_off.get("status") == "disabled" and sp_off.get("flag") == "STALE_PROPAGATE_V1=0", "STALE_PROPAGATE_V1=0 disabled")
+            music_off = [it for it in data_off["items"] if it.get("name") == "music.html"][0]
+            ok("stale" not in music_off, "no stale mark when STALE_PROPAGATE_V1=0")
     finally:
         for k, v in old_env.items():
             if v is None:

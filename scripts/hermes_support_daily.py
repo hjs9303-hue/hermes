@@ -78,6 +78,15 @@ def _free_helper():
         return None
 
 
+def _daily_ticket():
+    """261231 WAVE2-ATTR: support-daily 배치 작업명 — ask_free_llm 이 이미 쓰던 규약(job=daily, item=오늘 날짜)을 그대로 재사용한다."""
+    try:
+        from v02_usage_context import ticket
+        return ticket(job="daily", item=datetime.now().date().isoformat()) or None
+    except Exception:
+        return None
+
+
 def ask_free_llm(prompt, max_tokens=600):
     for model in MODELS:
         body = {
@@ -95,9 +104,8 @@ def ask_free_llm(prompt, max_tokens=600):
                             if os.environ.get("HERMES_AGENT_NAME") else {})},
             )
             if os.getenv("V02_USAGE_CONTEXT","1") != "0":
-                from v02_usage_context import ticket
-                _tid = ticket(job="daily", item=__import__("datetime").date.today().isoformat())
-                req.add_header("x-hermes-agent", "hermes_support_daily")
+                _tid = _daily_ticket()
+                req.add_header("x-hermes-agent", "hermes_support_daily.py")
                 if _tid:
                     req.add_header("x-hermes-ticket-id", _tid)
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -132,7 +140,7 @@ def run_proposal_top5():
         if _fh is not None:
             try:
                 _seed = "제안함 상위 제안 목록:\n" + "\n".join(line[2:][:200] for line in picked)
-                _sum = (_fh.summarize_3lines(_seed) or "").strip()
+                _sum = (_fh.summarize_3lines(_seed, ticket_id=_daily_ticket()) or "").strip()
             except Exception:
                 _sum = ""
     _body = f"# 제안함 요약 TOP 5 (자동 갱신·0원: {datetime.now():%Y-%m-%d %H:%M})\n\n{ans}\n"
@@ -188,7 +196,7 @@ def run_study_tips_batch(limit=10):
                 tip = ""
                 if _fh is not None:
                     try:
-                        tip = _fh.explain_wrong_item(qtext, ans_txt) or ""
+                        tip = _fh.explain_wrong_item(qtext, ans_txt, ticket_id=_daily_ticket()) or ""
                     except Exception:
                         tip = ""
                 _src = "free-helper" if tip else ""

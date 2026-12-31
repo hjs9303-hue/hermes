@@ -31,7 +31,16 @@ from pathlib import Path
 
 VERSION = "0.2"
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))).expanduser()
-PROFILE = os.environ.get("HERMES_PROFILE", "jiwoo_hermes_bot")
+def _active_profile_default():
+    try:
+        _v = (HERMES_HOME / "active_profile").read_text(encoding="utf-8").strip()
+        if _v:
+            return _v
+    except OSError:
+        pass
+    return "supervisor_bot"
+
+PROFILE = os.environ.get("HERMES_PROFILE") or _active_profile_default()
 BASE = HERMES_HOME / "profiles" / PROFILE
 RUN_ID = f"evolution-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
 RUN_DIR = BASE / "runtime" / "evolution_runs" / RUN_ID

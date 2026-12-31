@@ -46,7 +46,7 @@ def now_iso():
 
 def sh(cmd, timeout=90):
     try:
-        r = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except Exception as e:
         return 1, "  (실행 실패: %s)" % str(e)[:80]
@@ -196,7 +196,13 @@ def _clip_take_output(out, limit=1200):
 
 def take_next(agent, apply):
     """hq_do.py 잡기 를 부른다. 잡기 하나로 밀기 확인·1인1티켓·파일락이 함께 걸린다."""
-    cmd = "python3 %s/hq_do.py 잡기 --who %s%s" % (SCRIPTS, agent, " --apply" if apply else "")
+    if os.getenv("ASTRA_SUBTRACT_CPU_V1", "1") != "0":
+        cmd = ["python3", os.path.join(SCRIPTS, "hq_do.py"), "잡기", "--who", agent]
+        if apply:
+            cmd.append("--apply")
+    else:
+        cmd = ["bash", "-lc", "python3 %s/hq_do.py 잡기 --who %s%s"
+               % (SCRIPTS, agent, " --apply" if apply else "")]
     rc, out = sh(cmd, timeout=120)
     out = out.strip()
     # 미리보기일 때는 '후보가 있다'와 '정말 없어서 못 잡았다'를 갈라야 한다.
@@ -254,6 +260,8 @@ def main():
     held = held_tickets(me)
     result["held"] = held
     result["queue_before"] = queue_counts()
+    can_claim = False
+    reuse_snapshot = os.getenv("ASTRA_SUBTRACT_CPU_V1", "1") != "0"
 
     if held:
         result["action"] = "이어서 처리"
@@ -266,7 +274,8 @@ def main():
             result["action"] = "배정 제외 — " + _vgb
         else:
             result["take"] = take_next(me, a.apply)
-            result["held_after"] = held_tickets(me)
+            can_claim = a.apply
+            result["held_after"] = held_tickets(me) if can_claim or not reuse_snapshot else held
             if result["held_after"]:
                 result["action"] = "다음 일 잡음"
             elif a.apply:
@@ -276,7 +285,8 @@ def main():
             else:
                 result["action"] = "빈손(지금 내가 가져갈 수 있는 일 없음)"
 
-    result["queue_after"] = queue_counts()
+    # 실제 선점 경로를 호출한 경우에는 실패 응답이어도 새 상태를 읽는다.
+    result["queue_after"] = queue_counts() if can_claim or not reuse_snapshot else result["queue_before"]
 
     # 261225-P1-ALL-WORKERS-RAIL: claim 직후 입구 처방(find_part 상위 3개 + 완료 5줄 템플릿)
     try:

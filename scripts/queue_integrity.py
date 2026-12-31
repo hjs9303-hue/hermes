@@ -98,7 +98,8 @@ try:
     from datetime import datetime as _dt
     _ev.append((str(_e.get('source') or ''), str(_e.get('task') or ''), _dt.fromisoformat(str(_e.get('ts') or '').replace('Z','+00:00')).timestamp()))
    except Exception: continue
-except Exception: pass
+except Exception as _io_exc:
+ print(f"[io_warn] {_io_exc}", file=sys.stderr)
 for f in list(DOING.glob('*/*.md')):
  w=f.parent.name;t=txt(f)
  if field(t,'work_done_at'):continue
@@ -123,7 +124,9 @@ for f in list(DOING.glob('*/*.md')):
   import json as _j2
   _ws=_j2.load(open('/home/fred9303/.hermes/worker_status/%s.json'%w,encoding='utf-8'))
   if str(_ws.get('status') or '').lower() in ('working','busy'): continue
- except Exception: pass
+ except Exception as _io_exc:
+  if not isinstance(_io_exc, FileNotFoundError):
+   print(f"[io_warn] {_io_exc}", file=sys.stderr)
  # 261217-65: 판정은 queue_gate_helpers.reclaim_decision 한 곳(임대 lease_until 우선).
  import sys as _sq, os as _oq
  _sq.path.insert(0, _oq.path.dirname(_oq.path.abspath(__file__)))
@@ -180,7 +183,8 @@ try:
     if any(k in _txt for k in ('선점:','스스로 가져감','이동 완료')): continue
     if str(_e.get('status') or '').lower() not in ('doing','running','done','complete','completed','info'): continue
     _ev5.append((str(_e.get('source') or ''),_txt,_ets))
- except Exception: pass
+ except Exception as _io_exc:
+  print(f"[io_warn] {_io_exc}", file=sys.stderr)
  for f in list(DOING.glob('*/*.md')):
   w=f.parent.name; t=txt(f)
   if field(t,'work_done_at') or field(t,'wait_human')=='yes' or field(t,'blocked_reason'): continue

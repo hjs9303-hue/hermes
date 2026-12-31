@@ -962,8 +962,78 @@ def _adaptive_gate(root, source, now=None):
 _GQ_BUSY_MEMO = {"at": 0.0, "key": "", "busy": set()}
 
 
+_GRAIN_LINE_RE = re.compile(r"^(?P<base>.+?)(?:#L?|:(?=L?\d))L?(?P<s>\d+)(?:\s*[-~]\s*L?(?P<e>\d+))?$")
+_GRAIN_SYM_RE = re.compile(r"^(?P<base>.+?)(?:::\s*|#)(?P<sym>[A-Za-z_가-힣][A-Za-z0-9_.\-가-힣]*)$")
+
+
+def _lock_grain_patch_enabled():
+    """261231-805: 함수·구간(patch) 단위 잠금 활성화 여부 (LOCK_GRAIN_PATCH_V1=0 이면 파일 전체 잠금)."""
+    return os.environ.get("LOCK_GRAIN_PATCH_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _split_file_grain(spec):
+    """파일+구간 표기를 (기본파일, 종류, 값)으로 나눈다. 종류: 'lines' | 'symbol' | 'whole'."""
+    s = str(spec or "").strip()
+    if not s:
+        return s, "whole", None
+    m = _GRAIN_LINE_RE.match(s)
+    if m:
+        s_i = int(m.group("s"))
+        e_i = int(m.group("e") or s_i)
+        if s_i > e_i:
+            s_i, e_i = e_i, s_i
+        return m.group("base").strip(), "lines", (s_i, e_i)
+    m = _GRAIN_SYM_RE.match(s)
+    if m:
+        return m.group("base").strip(), "symbol", m.group("sym").strip().lower()
+    return s, "whole", None
+
+
+def _grain_overlaps(ga_kind, ga_val, gb_kind, gb_val):
+    """같은 파일의 두 구간이 겹치는지 판정한다. 다른 줄 범위·다른 함수면 False."""
+    if not _lock_grain_patch_enabled():
+        return True
+    if ga_kind == "whole" or gb_kind == "whole":
+        return True
+    if ga_kind == "lines" and gb_kind == "lines":
+        return ga_val[0] <= gb_val[1] and gb_val[0] <= ga_val[1]
+    if ga_kind == "symbol" and gb_kind == "symbol":
+        return ga_val == gb_val
+    return True
+
+
+def _ticket_grain_files(meta, body=None):
+    """티켓의 대상 파일에 머리말 구간(patch_range/lines/func/section)을 결합한다."""
+    files = list(_ticket_files(meta) if body is None else _ticket_files(meta, body))
+    if not files or not _lock_grain_patch_enabled() or not isinstance(meta, dict):
+        return files
+    suffix = ""
+    for k in ("patch_range", "line_range", "lines"):
+        v = str(meta.get(k) or "").strip()
+        if v and re.match(r"^L?\d+(?:\s*[-~]\s*L?\d+)?$", v):
+            suffix = ":" + v.replace("L", "").replace(" ", "")
+            break
+    if not suffix:
+        for k in ("func", "function", "symbol", "section", "patch"):
+            v = str(meta.get(k) or "").strip()
+            if not v:
+                continue
+            if re.match(r"^L?\d+(?:\s*[-~]\s*L?\d+)?$", v):
+                suffix = ":" + v.replace("L", "").replace(" ", "")
+            else:
+                suffix = "::" + v
+            break
+    if not suffix:
+        return files
+    out = []
+    for f in files:
+        _, gk, _ = _split_file_grain(f)
+        out.append(f"{f}{suffix}" if gk == "whole" else f)
+    return out
+
+
 def _gq_busy_files(root):
-    """지금 진행중 티켓이 잡고 있는 파일 집합 (10초 캐시)."""
+    """지금 진행중 티켓이 잡고 있는 파일/구간 집합 (10초 캐시)."""
     now = time.time()
     key = str(root)
     if _GQ_BUSY_MEMO["key"] == key and (now - _GQ_BUSY_MEMO["at"]) < 10.0:
@@ -981,7 +1051,7 @@ def _gq_busy_files(root):
                 continue
             if (time.time() - active.stat().st_mtime) > 3 * 3600:
                 continue
-            busy.update(_ticket_files(am))
+            busy.update(_ticket_grain_files(am))
     except Exception:
         pass
     _GQ_BUSY_MEMO.update(at=now, key=key, busy=busy)
@@ -998,14 +1068,17 @@ def _norm_file(f):
 
 
 def _is_music_mod(f):
-    s = (f or "").replace("\\", "/")
+    base, _, _ = _split_file_grain(f)
+    s = (base or "").replace("\\", "/")
     return "music_src/" in s or s.endswith("manifest.json") or s.endswith("template.html")
 
 
 
 def _same_file(a, b):
     """두 표기가 같은 파일을 가리키는가. 완전경로 일치 또는 basename 일치(경로형↔맨이름 혼용 대응, 261215-103)."""
-    na, nb = _norm_file(a), _norm_file(b)
+    ba_raw, _, _ = _split_file_grain(a)
+    bb_raw, _, _ = _split_file_grain(b)
+    na, nb = _norm_file(ba_raw), _norm_file(bb_raw)
     if na == nb:
         return True
     if "/" in na and "/" in nb:
@@ -1019,22 +1092,82 @@ def _same_file(a, b):
 _LIVE_MUSIC = "dashboard/music.html"
 
 def _clash_files(mine, busy):
-    """261217-9908: _files_clash 와 같은 판정으로 겹치는 '내 쪽 파일' 목록을 돌려준다(안내용)."""
+    """261217-9908 + 261231-805: 같은 파일이라도 다른 함수·구간(patch)이면 허용, 같은 구간만 충돌로 본다."""
     hit = []
     for f in mine:
-        nf = (f or "").replace("\\", "/")
+        base_f, gk_f, gv_f = _split_file_grain(f)
+        nf = (base_f or "").replace("\\", "/")
         live = (nf == _LIVE_MUSIC or nf.endswith("/" + _LIVE_MUSIC))
         if live:
-            if any(_same_file(x, _LIVE_MUSIC) or _is_music_mod(x) for x in busy):
+            if any(
+                (_same_file(x, _LIVE_MUSIC) and _grain_overlaps(gk_f, gv_f, *_split_file_grain(x)[1:]))
+                or _is_music_mod(x)
+                for x in busy
+            ):
                 hit.append(f)
             continue
         if _is_music_mod(nf):
-            if any(_same_file(nf, x) for x in busy) or any(_same_file(_LIVE_MUSIC, x) for x in busy):
+            if any(
+                (_same_file(nf, x) and _grain_overlaps(gk_f, gv_f, *_split_file_grain(x)[1:]))
+                or _same_file(_LIVE_MUSIC, x)
+                for x in busy
+            ):
                 hit.append(f)
             continue
-        if any(_same_file(nf, x) for x in busy):
-            hit.append(f)
+        for x in busy:
+            base_x, gk_x, gv_x = _split_file_grain(x)
+            if _same_file(nf, base_x) and _grain_overlaps(gk_f, gv_f, gk_x, gv_x):
+                hit.append(f)
+                break
     return hit
+
+
+def lock_grain_selftest():
+    """261231-805 자체 점검: 같은 파일 다른 구간 2건 동시 통과, 같은 구간 2건 순서 차단."""
+    import tempfile
+    assert _files_clash(["queue_board.py:1-40"], ["queue_board.py:41-80"]) is False
+    assert _files_clash(["queue_board.py:1-50"], ["queue_board.py:40-80"]) is True
+    assert _files_clash(["queue_board.py::claim"], ["queue_board.py::release"]) is False
+    assert _files_clash(["queue_board.py::claim"], ["queue_board.py::claim"]) is True
+    assert _files_clash(["queue_board.py"], ["queue_board.py:10-20"]) is True
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "진행중").mkdir(parents=True)
+        (root / "진행중" / "t1.md").write_text("---\nid: t1\nfiles: queue_board.py:1-40\n---\n", encoding="utf-8")
+        _GQ_BUSY_MEMO.update(at=0.0, key="", busy=set())
+        orig_parse = globals().get("parse")
+        orig_tf = globals().get("_ticket_files")
+        orig_rbu = globals().get("resume_blocked_until")
+        def _mock_parse(p):
+            meta = {}
+            for line in Path(p).read_text(encoding="utf-8").splitlines():
+                if ":" in line and not line.startswith("---"):
+                    k, v = line.split(":", 1)
+                    meta[k.strip()] = v.strip()
+            return meta, ""
+        globals()["parse"] = _mock_parse
+        globals()["_ticket_files"] = lambda m, b=None: [x.strip() for x in str((m or {}).get("files") or "").split(",") if x.strip()]
+        if orig_rbu is None:
+            globals()["resume_blocked_until"] = lambda _m: None
+        try:
+            gate = {"open": True, "kind": "정상", "expected_wait_h": 0.0, "idle_workers": 1}
+            ok_diff, msg_diff = _status_based_approval({"id": "t2", "files": "queue_board.py:41-80"}, root, gate=gate)
+            ok_same, msg_same = _status_based_approval({"id": "t3", "files": "queue_board.py:20-60"}, root, gate=gate)
+            assert ok_diff is True, f"다른 구간 통과 실패: {msg_diff}"
+            assert ok_same is False and "파일 잠금 중" in msg_same, f"같은 구간 차단 실패: {msg_same}"
+        finally:
+            if orig_parse is not None:
+                globals()["parse"] = orig_parse
+            elif "parse" in globals():
+                del globals()["parse"]
+            if orig_tf is not None:
+                globals()["_ticket_files"] = orig_tf
+            elif "_ticket_files" in globals():
+                del globals()["_ticket_files"]
+            if orig_rbu is None and "resume_blocked_until" in globals():
+                del globals()["resume_blocked_until"]
+            _GQ_BUSY_MEMO.update(at=0.0, key="", busy=set())
+    return True
 
 
 
@@ -1204,8 +1337,8 @@ def _status_based_approval(meta, root, who=None, gate=None):
     if until is not None:
         return False, f"재시작 시각 전({until.strftime(RESUME_FMT)})"
 
-    # 2. 파일 잠금 없음 — 표기 차이(경로/맨이름)도 같은 파일로 본다.
-    my_files = _ticket_files(meta)
+    # 2. 파일 잠금 없음 — 표기 차이(경로/맨이름)와 함수·구간(patch) 단위 잠금을 함께 판정한다.
+    my_files = _ticket_grain_files(meta)
     if my_files:
         # 261228 CODEPACK5YR1_BUSY_CACHE_V1: 승인 판정마다 진행중 전체를 다시 파싱하지 않고
         # file_gate_is_stale와 같은 _gq_busy_files 10초 캐시를 재사용한다(같은 판정 규칙).
@@ -1228,7 +1361,7 @@ def _status_based_approval(meta, root, who=None, gate=None):
                 continue
             if (time.time() - active.stat().st_mtime) > 3 * 3600:
                 continue  # 3시간 넘게 손 안 댄 잠금은 스테일로 보고 푼다
-            busy.update(_ticket_files(am))
+            busy.update(_ticket_grain_files(am))
         if busy and _files_clash(my_files, busy):
             return False, f"파일 잠금 중: {', '.join(my_files[:3])}"
 

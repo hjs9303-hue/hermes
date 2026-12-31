@@ -1099,6 +1099,116 @@ def _cpu_psi_brake_heavy(out, lane=None):
         return None
 
 
+def _pressure_step(prev, now, sample, cpu300, load5, budget):
+    """Two sustained entry and recovery thresholds. Never relax the existing gate."""
+    hot = (cpu300 >= 30 or sample['cpu_psi60'] >= 40 or
+           load5 >= 8 or sample['io_psi'] >= 25)
+    severe = (cpu300 >= 50 or load5 >= 14 or
+              (sample['cpu_psi60'] >= 65 and sample['cpu_psi'] >= 80))
+    level = prev.get('level', 0)
+    cool = (cpu300 <= 35 and sample['cpu_psi60'] <= 45 and load5 <= 10
+            and sample['io_psi'] <= 15) if level == 2 else (
+            cpu300 <= 20 and sample['cpu_psi60'] <= 25 and load5 <= 6
+            and sample['io_psi'] <= 15)
+    direction = 1 if level < 2 and (severe if level else hot) else (
+        -1 if level and cool and not severe else 0)
+    fresh = 0 <= now - prev.get('ts', now) <= 90
+    since = prev['since'] if fresh and direction and direction == prev.get('dir') else now
+    cap = prev.get('cap', budget)
+    last = prev.get('changed', now)
+    if now < last:
+        last = now
+    if direction and now - since >= (90 if direction > 0 else 180):
+        level += direction
+        if direction > 0:
+            cap = max(1, min(cap, budget) // 2)
+        else:
+            cap += 1
+        last, direction, since = now, 0, now
+    elif not level and now - last >= 120:
+        cap += 1
+        last = now
+    if not level and not prev.get('limited', False):
+        cap = budget
+    cap = min(cap, sample.get('max_wip') or budget)
+    return dict(level=level, dir=direction, since=since, ts=now, changed=last,
+                cap=cap, limited=bool(level or cap < budget), cpu300=cpu300, load5=load5)
+
+
+def _pressure_apply(out, prev, now):
+    if os.getenv('ADAPTIVE_SCHED_CANARY', '1') != '1':
+        return
+    try:
+        sample = out['aimd_psi_v1']
+        with open('/proc/pressure/cpu') as f:
+            cpu300 = float(f.readline().split('avg300=')[1].split()[0])
+        state = _pressure_step(prev.get('pressure_window') or {}, now, sample,
+                               cpu300, os.getloadavg()[1], out['allowed_wip'])
+        out['pressure_window'] = state
+        if 0 <= (sample.get('mem_available_mb') if sample.get('mem_available_mb') is not None else 1500) < 1500:
+            out['allowed_wip'] = 0
+            return
+        base = out['allowed_wip']
+        out['allowed_wip'] = min(base, state['cap'])
+        if state['level'] and 0 < out['allowed_wip'] < base:
+            out['aged_wip'] = out['allowed_wip'] + 1
+    except (OSError, ValueError, IndexError, TypeError, KeyError):
+        return  # original gate remains authoritative
+
+
+def _dynamic_load_step(prev, now, cores, load5, psi300):
+    same_scope = prev.get("cores") == cores
+    deferred = bool(prev.get("deferred"))
+    since = prev.get("cool_since")
+    gap = now - prev.get("ts", now)
+    if load5 >= 1.5 * cores or psi300 >= 30:
+        deferred, since = True, None
+    elif deferred and load5 <= 0.75 * cores and psi300 <= 15:
+        if since is None or not same_scope or not 0 <= gap <= 360 or now < since:
+            since = now
+        if now - since >= 300:
+            deferred, since = False, None
+    else:
+        since = None
+    return dict(deferred=deferred, cool_since=since, ts=now,
+                cores=cores, load5=load5, cpu300=psi300)
+
+
+def _dynamic_load_apply(out, prev, now):
+    import math
+
+    previous = prev.get("dynamic_load_v2") or {}
+    try:
+        with open("/sys/devices/system/cpu/online", encoding="ascii") as f:
+            online = f.read().strip()
+        cores = sum(int(last or first) - int(first) + 1
+                    for span in online.split(",")
+                    for first, _, last in [span.partition("-")])
+        with open("/proc/pressure/cpu", encoding="ascii") as f:
+            psi = float(f.readline().split("avg300=")[1].split()[0])
+        load5 = os.getloadavg()[1]
+        if cores <= 0 or not math.isfinite(load5) or load5 < 0 or not 0 <= psi <= 100:
+            raise ValueError("invalid host sample")
+        out["dynamic_load_v2"] = _dynamic_load_step(previous, now, cores, load5, psi)
+    except (OSError, ValueError, IndexError, TypeError):
+        out["dynamic_load_v2"] = dict(deferred=bool(previous.get("deferred")),
+                                      cool_since=None, ts=now, sample_error=True)
+
+
+def _aged_gate(g, meta, now):
+    from datetime import datetime
+    if not g or not g.get('aged_wip') or os.getenv('ADAPTIVE_SCHED_CANARY','1') != '1':
+        return g
+    try:
+        start = max(datetime.fromisoformat(str(meta[k]).replace('Z','+00:00')).timestamp()
+                    for k in ('created','returned_at','released_at','resume_after') if meta.get(k))
+    except (ValueError, OSError, OverflowError):
+        return g
+    if now - start >= 1800 and not g.get('blocked') and g.get('queue_open', True):
+        return dict(g, allowed_wip=g['aged_wip'], aging_boost=True)
+    return g
+
+
 def _check_inner(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhmm=None, swap_rate_per_s=None, mem_available_mb=None, swap_pressure_since=None, now_ts=None, express=False, kind=None, tier=None, lane=None):
     real_adaptive_input = all(v is None for v in (load1, d_count, iowait_pct, swap_rate_per_s, mem_available_mb, now_ts))
     _lane = resolve_lane(express=express, kind=kind, tier=tier, lane=lane)
@@ -1263,6 +1373,11 @@ def _check_inner(persist=True, load1=None, d_count=None, rng=None, iowait_pct=No
         _sh_v1 = _adaptive_sched_shadow_v1(out, prev_ls, now_ts, lane=_lane)
         if isinstance(_sh_v1, dict):
             out["adaptive_sched_shadow_v1"] = _sh_v1
+        _pressure_apply(out, prev_ls, now_ts)
+    elif prev_ls.get('pressure_window') and os.getenv('ADAPTIVE_SCHED_CANARY', '1') == '1':
+        out['pressure_window'] = prev_ls['pressure_window']
+    if real_adaptive_input and _lane != "light" and os.getenv("DYNAMIC_LOAD_GATE_V2", "0") == "1":
+        _dynamic_load_apply(out, prev_ls, now_ts)
     if persist:
         _write_state_compat("load:state", LOAD_STATE_PATH, out)
         _write_state_compat("load:gate", STATE, out)
@@ -1277,6 +1392,96 @@ def _check_inner(persist=True, load1=None, d_count=None, rng=None, iowait_pct=No
 
 
 
+def herd_cut_v1_enabled(env=None):
+    """261231 HERD_CUT_V1(기본 꺼짐=0): 동시 기동 폭주 시 짧은 공유 스냅샷 + 지터 백오프.
+    롤백(1초): HERD_CUT_V1=0 또는 ENV=0 → 기존 load_gate 동작 100% 유지."""
+    _env = env if env is not None else os.environ
+    if str(_env.get("ENV", "1")).strip() == "0":
+        return False
+    return str(_env.get("HERD_CUT_V1", "0")).strip().lower() in ("1", "true", "on", "yes")
+
+
+def _herd_snap_path():
+    p = str(os.environ.get("LOAD_GATE_HERD_SNAP_PATH") or "").strip()
+    if p:
+        return p
+    if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK):
+        return "/dev/shm/load_gate_herd_snap_v1.json"
+    return os.path.join(os.path.expanduser("~/.hermes/state"), "load_gate_herd_snap_v1.json")
+
+
+def _herd_ttl_s():
+    try:
+        v = float(os.environ.get("LOAD_GATE_HERD_TTL_S", "3.0"))
+    except (TypeError, ValueError):
+        v = 3.0
+    return max(0.5, min(15.0, v))
+
+
+def _herd_jitter_s(rng=None, now_ts=None):
+    try:
+        cap = float(os.environ.get("LOAD_GATE_HERD_JITTER_MAX_S", "2.0"))
+    except (TypeError, ValueError):
+        cap = 2.0
+    cap = max(0.0, min(10.0, cap))
+    if cap <= 0.0:
+        return 0.0
+    r = rng if rng is not None else random.Random(f"{os.getpid()}:{int((now_ts or time.time()) * 10)}")
+    return round(r.uniform(min(0.05, cap), cap), 2)
+
+
+def _herd_apply_jitter(payload, age_s, rng=None, now_ts=None):
+    out = dict(payload)
+    j = _herd_jitter_s(rng=rng, now_ts=now_ts)
+    try:
+        cur_j = float(out.get("jitter_s") or 0.0)
+    except (TypeError, ValueError):
+        cur_j = 0.0
+    out["jitter_s"] = round(max(cur_j, j), 2)
+    try:
+        bo = float(out.get("backoff_s") or 0.0)
+    except (TypeError, ValueError):
+        bo = 0.0
+    if out.get("blocked") is True or bo > 0.0:
+        out["backoff_s"] = round(bo + j, 2)
+    out["herd_cut_v1"] = {"hit": True, "age_s": round(max(0.0, float(age_s)), 3), "jitter_s": j}
+    return out
+
+
+def _herd_read_snap(now_ts, dyn_v2):
+    try:
+        with open(_herd_snap_path(), "r", encoding="utf-8") as f:
+            rec = json.load(f)
+        if not isinstance(rec, dict) or bool(rec.get("dyn_v2")) != bool(dyn_v2):
+            return None, None
+        ts = float(rec.get("snap_ts"))
+        age = float(now_ts) - ts
+        if age < 0.0 or age > _herd_ttl_s():
+            return None, None
+        payload = rec.get("payload")
+        if not _is_valid_load_payload(payload):
+            return None, None
+        return payload, age
+    except Exception:
+        return None, None
+
+
+def _herd_write_snap(now_ts, payload, dyn_v2):
+    if not _is_valid_load_payload(payload):
+        return False
+    try:
+        path = _herd_snap_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.tmp.%d" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"snap_ts": round(float(now_ts), 3), "dyn_v2": bool(dyn_v2), "payload": payload},
+                      f, ensure_ascii=False)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
 def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhmm=None,
           swap_rate_per_s=None, mem_available_mb=None, swap_pressure_since=None, now_ts=None,
           express=False, kind=None, tier=None, lane=None):
@@ -1284,12 +1489,27 @@ def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhm
     (동시 호출이 각자 판정해 문을 여닫는 진동 방지). 롤백: LOAD_GATE_STICKY_V1=0
     261227 GATE_NO_STALL_V1: express/kind/tier/lane 이 경량·0토큰(1차선)이면 독립 light 차선 판정을 돌려준다."""
     # 261227 슬롯1: light/express 차선 판정은 정본(heavy) 상태를 덮어쓰지 않는다(읽기 전용 파생).
-    if resolve_lane(express=express, kind=kind, tier=tier, lane=lane) == "light":
+    _lane = resolve_lane(express=express, kind=kind, tier=tier, lane=lane)
+    if _lane == "light":
         persist = False
+    _herd_on = (herd_cut_v1_enabled()
+                and all(v is None for v in (load1, d_count, iowait_pct, swap_rate_per_s, mem_available_mb, swap_pressure_since)))
+    _herd_now = (float(now_ts) if now_ts is not None else time.time()) if _herd_on else 0.0
+    _dyn_v2 = (os.getenv("DYNAMIC_LOAD_GATE_V2", "0") == "1") if _herd_on else False
+    if _herd_on:
+        _snap, _age = _herd_read_snap(_herd_now, _dyn_v2)
+        if _snap is not None:
+            _out = _herd_apply_jitter(_snap, _age, rng=rng, now_ts=_herd_now)
+            if _lane == "light":
+                apply_light_lane(_out, _out.get("express_lanes"), _out.get("mem_available_mb"))
+            return _out
     if not persist or not _sticky_enabled():
-        return _check_inner(persist, load1, d_count, rng, iowait_pct, hhmm,
+        _res = _check_inner(persist, load1, d_count, rng, iowait_pct, hhmm,
                             swap_rate_per_s, mem_available_mb, swap_pressure_since, now_ts,
                             express=express, kind=kind, tier=tier, lane=lane)
+        if _herd_on and _lane != "light":
+            _herd_write_snap(_herd_now, _res, _dyn_v2)
+        return _res
     try:
         import fcntl
         lock_path = os.path.expanduser("~/.hermes/state/load_gate.lock")
@@ -1301,18 +1521,21 @@ def check(persist=True, load1=None, d_count=None, rng=None, iowait_pct=None, hhm
             prev = _read_state_compat("load:state", LOAD_STATE_PATH)
             lf.close()
             if _is_valid_load_payload(prev):
-                prev = dict(prev)
+                prev = _herd_apply_jitter(prev, 0.0, rng=rng, now_ts=_herd_now) if _herd_on else dict(prev)
                 prev["sticky_lock_busy"] = True
-                if resolve_lane(express=express, kind=kind, tier=tier, lane=lane) == "light":
+                if _lane == "light":
                     apply_light_lane(prev, prev.get("express_lanes"), prev.get("mem_available_mb"))
                 return prev
             return _check_inner(False, load1, d_count, rng, iowait_pct, hhmm,
                                 swap_rate_per_s, mem_available_mb, swap_pressure_since, now_ts,
                                 express=express, kind=kind, tier=tier, lane=lane)
         try:
-            return _check_inner(persist, load1, d_count, rng, iowait_pct, hhmm,
+            _res = _check_inner(persist, load1, d_count, rng, iowait_pct, hhmm,
                                 swap_rate_per_s, mem_available_mb, swap_pressure_since, now_ts,
                                 express=express, kind=kind, tier=tier, lane=lane)
+            if _herd_on and _lane != "light":
+                _herd_write_snap(_herd_now, _res, _dyn_v2)
+            return _res
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
             lf.close()
@@ -1407,7 +1630,9 @@ def admission(g=None, now_ts=None):
     except Exception:
         backoff = 0.0
     live = live_lane_count(now_ts, lane=("light" if is_light else "heavy"))
-    free = 0 if blocked or cap <= 0 else max(0, cap - active - live)
+    deferred = (not is_light and os.getenv("DYNAMIC_LOAD_GATE_V2", "0") == "1"
+                and (g.get("dynamic_load_v2") or {}).get("deferred") is True)
+    free = 0 if blocked or deferred or cap <= 0 else max(0, cap - active - live)
     try:
         jitter = float(g.get("jitter_s") or 0.0)
     except Exception:
@@ -1416,6 +1641,7 @@ def admission(g=None, now_ts=None):
             "lane": lane, "express": bool(is_light),
             "lane_cap": cap, "allowed_wip": wip, "active_leases": active, "live_lanes": live,
             "free_lanes": free,
+            **({"dynamic_deferred": True} if deferred else {}),
             "blocked": blocked, "backoff_s": backoff, "jitter_s": jitter,
             "band": g.get("band"), "reason": str(g.get("reason") or ""),
             "queue_open": bool(g.get("queue_open", True))}
@@ -1528,6 +1754,9 @@ def lane_acquire(name, g=None, now_ts=None, lane=None):
         return {"granted": False, "why": "blocked:" + adm["reason"], "backoff_s": max(adm["backoff_s"], 1.0), "lane_cap": adm["lane_cap"], "live": live}
     if adm["backoff_s"] > 0:
         return {"granted": False, "why": "backoff:" + adm["reason"], "backoff_s": adm["backoff_s"], "lane_cap": adm["lane_cap"], "live": live}
+    if adm.get("dynamic_deferred"):
+        return {"granted": False, "why": "dynamic_load_v2", "backoff_s": 15.0,
+                "lane_cap": adm["lane_cap"], "live": live}
     cap = int(adm["lane_cap"])
     # 비(非)티켓 레인(허브 버킷)은 AIMD 예산 안에서만: 261227 LOAD_GATE_10_20_V1 최소 2레인 보장(0 이면 직전 1).
     _hub_min = 2 if (load_gate_10_20_v1_enabled() and gate_no_stall_v1_enabled()) else 1

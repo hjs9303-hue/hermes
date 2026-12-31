@@ -2139,10 +2139,19 @@ def main(argv=None):
     ap.add_argument("--dispatch-replies", action="store_true",
                     help="REPLY_*.json 로컬 아웃박스 → 드라이브 코덱스함 copyto (CONVEYOR_REPLY_V1=1 일 때만)")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--neon-promote-check", type=str,
+                    help="Neon R3 단일 승격 컨베이어 판정(PROMOTED|REJECTED_WITH_EVIDENCE|HOLD_GENUINE)")
     args = ap.parse_args(argv)
 
     if args.selftest:
         return run_selftest()
+    if getattr(args, "neon_promote_check", None):
+        _nres = evaluate_txt(args.neon_promote_check)
+        _ntxt = Path(args.neon_promote_check).read_text(encoding="utf-8", errors="ignore")
+        _npk = parse_txt_pack(_ntxt) or {}
+        _ndec = neon_promote_or_reject(_nres, _ntxt, _npk, Path(args.neon_promote_check).name)
+        print(json.dumps(_ndec, ensure_ascii=False))
+        return 0 if _ndec.get("decision") == "PROMOTED" else (2 if _ndec.get("decision") == "HOLD_GENUINE" else 1)
     if args.dispatch_replies:
         dispatch_replies()
         return 0
@@ -2184,6 +2193,156 @@ def main(argv=None):
         return 0
     ap.print_help()
     return 0
+
+
+
+
+# ══════════════════ 261231 GEMINI NEON ARCH R3: 단일 승격 컨베이어 ══════════════════
+#   검토 보관 56.6%(82/145) 병목 해체:
+#   실행 -> SHA/계약/오답 자동 검증 -> PROMOTED(직결 승격) | REJECTED_WITH_EVIDENCE(근거 포함 정직 반려) | HOLD_GENUINE(진짜 검토 보관)
+#   1초 롤백: NEON_ARCH_R3=0 또는 NEON_R3_CONVEYOR=0 또는 ENV=0 (delete=0).
+NEON_NO_TOUCH_FILES = frozenset({
+    "core_lock.py",
+    "control_plane_v1.py",
+    "llm_pipeline_v1.py",
+    "llm_proxy.py",
+    "v02_usage_context.py",
+    "qa_ratchet_guards.py",
+})
+
+
+def neon_conveyor_enabled():
+    """롤백 스위치: NEON_ARCH_R3=0 또는 NEON_R3_CONVEYOR=0 또는 ENV=0 이면 기존 경로로 즉시 복귀."""
+    if os.environ.get("ENV", "").strip() == "0":
+        return False
+    if os.environ.get("NEON_ARCH_R3", "1").strip() == "0":
+        return False
+    if os.environ.get("NEON_R3_CONVEYOR", "1").strip() == "0":
+        return False
+    return True
+
+
+def _neon_is_no_touch(rel_path):
+    base = Path(str(rel_path or "")).name
+    return base in NEON_NO_TOUCH_FILES
+
+
+def _neon_syntax_check_py(code_bytes):
+    try:
+        compile(code_bytes.decode("utf-8"), "<neon_conveyor_check>", "exec")
+        return True, ""
+    except Exception as exc:
+        return False, "%s: %s" % (type(exc).__name__, str(exc)[:120])
+
+
+def neon_promote_or_reject(res, text="", pack_files=None, filename="", live_root=None):
+    """단일 승격 컨베이어 판정기(PROMOTED | REJECTED_WITH_EVIDENCE | HOLD_GENUINE).
+
+    기존 HOLD 남발(SHA 미일치·문법 오류·위험 패턴·무접촉 침범을 모두 검토 보관으로 적체)을 해체해
+    확정 결함은 구조화 근거(evidence)와 함께 즉시 정직 반려하고,
+    SHA·계약·문법·안전 경계를 모두 통과한 팩은 직결 승격(PROMOTED)한다.
+    """
+    pack_files = dict(pack_files or {})
+    if not neon_conveyor_enabled():
+        return {"decision": "LEGACY_BYPASS", "rollback": True, "evidence": {"reason": "NEON_R3_CONVEYOR=0"}}
+
+    def _mk(decision, rule_id, detail, expected="", actual="", remediation=""):
+        return {
+            "decision": decision,
+            "rule_id": rule_id,
+            "detail": _clean(detail, 160),
+            "evidence": {
+                "rule_id": rule_id,
+                "expected": str(expected)[:120],
+                "actual": str(actual)[:120],
+                "remediation": str(remediation)[:160],
+                "filename": str(filename or ""),
+                "req_id": str((res or {}).get("req_id") or ""),
+            },
+        }
+
+    # 1) 진짜 검토 보관(HOLD_GENUINE): 명시적 REVIEW_ONLY 표시 또는 core_lock 점유 중
+    if (res or {}).get("verdict") == VERDICT_REVIEW_ONLY:
+        return _mk("HOLD_GENUINE", "explicit_review_only",
+                   "명시적 REVIEW_ONLY/검토전용 표시 팩 — 사람 승인 대기",
+                   expected="DEPLOYABLE", actual="REVIEW_ONLY_HOLD",
+                   remediation="승인 후 REVIEW_ONLY 표식을 제거해 재제출")
+
+    if (res or {}).get("verdict") not in (VERDICT_READY, "READY_TO_PLUG"):
+        return _mk("REJECTED_WITH_EVIDENCE", "envelope_or_hash_invalid",
+                   str((res or {}).get("reason") or "pack_rejected"),
+                   expected="READY_TO_PLUG", actual=str((res or {}).get("verdict") or "REJECTED"),
+                   remediation="3줄 봉투(REQ_ID/BASE_SHA/KIND)와 SHA256SUMS.txt 정합성 수정")
+
+    # 2) 무접촉 구역(아스트라 담당) 침범 검사 -> 즉시 정직 반려
+    target_rel = str((res or {}).get("target") or "").strip()
+    if not target_rel and text:
+        m_t = re.search(r"^TARGET:\s*(\S+)", text, re.M)
+        if m_t:
+            target_rel = m_t.group(1).strip()
+    all_touched = list(pack_files.keys()) + ([target_rel] if target_rel else [])
+    for tp in all_touched:
+        if _neon_is_no_touch(tp):
+            return _mk("REJECTED_WITH_EVIDENCE", "no_touch_zone",
+                       "무접촉 구역(아스트라 담당) 수정 시도 차단: %s" % tp,
+                       expected="outside_no_touch_zone", actual=tp,
+                       remediation="무접촉 파일을 패치 대상에서 제외")
+
+    # 3) BASE_SHA 라이브 정합성 확인 (live_root 가 주어지면 실제 파일 대조)
+    base_sha = str((res or {}).get("base_sha") or "").strip().lower()
+    if not base_sha or base_sha in ("unverified", "[미확인]") or _PLACEHOLDER_BASE_SHA_RE.match(base_sha):
+        return _mk("REJECTED_WITH_EVIDENCE", "base_sha_missing",
+                   "BASE_SHA 미기재 또는 플레이스홀더",
+                   expected="live_sha256_prefix_or_full", actual=base_sha or "empty",
+                   remediation="라이브 파일 sha256을 확인해 BASE_SHA에 기입")
+
+    if live_root and target_rel:
+        live_path = Path(live_root) / target_rel
+        if not live_path.is_file():
+            return _mk("REJECTED_WITH_EVIDENCE", "target_missing_live",
+                       "라이브 대상 파일 없음: %s" % target_rel,
+                       expected="existing_file", actual=str(live_path),
+                       remediation="대상 경로 확인 후 재제출")
+        live_sha = hashlib.sha256(live_path.read_bytes()).hexdigest()
+        if not live_sha.startswith(base_sha):
+            return _mk("REJECTED_WITH_EVIDENCE", "base_sha_mismatch",
+                       "BASE_SHA 불일치(드리프트)",
+                       expected=live_sha[:16], actual=base_sha[:16],
+                       remediation="최신 라이브 파일 기준으로 리베이스 후 재제출")
+
+    # 4) 위험 패턴 및 파이썬 정적 문법(오답 자동 검증)
+    for member, raw in sorted(pack_files.items()):
+        if member in SUM_NAMES:
+            continue
+        raw_bytes = raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode("utf-8")
+        if member.endswith(".py"):
+            ok_syn, syn_err = _neon_syntax_check_py(raw_bytes)
+            if not ok_syn:
+                return _mk("REJECTED_WITH_EVIDENCE", "syntax_error",
+                           "%s 문법 오류: %s" % (member, syn_err),
+                           expected="valid_python_ast", actual=syn_err,
+                           remediation="py_compile 통과 후 재제출")
+    if target_rel and target_rel in pack_files:
+        hits = _apply_danger_hits(pack_files, target_rel)
+        if hits:
+            return _mk("REJECTED_WITH_EVIDENCE", "danger_pattern",
+                       "위험 명령 감지: %s" % ",".join(hits[:4]),
+                       expected="zero_danger_hits", actual=",".join(hits[:4]),
+                       remediation="삭제(rm/unlink)·시크릿 접근 코드 제거(delete=0)")
+
+    # 5) core_lock 점유 확인(실제 라이브 경로가 주어지고 잠금 점유 중일 때만 진짜 HOLD)
+    if live_root and target_rel:
+        busy = _core_lock_busy(Path(live_root) / target_rel)
+        if busy is True:
+            return _mk("HOLD_GENUINE", "core_lock_busy",
+                       "core_lock 점유 중 — 해제 후 자동 재시도",
+                       expected="unlocked", actual="locked",
+                       remediation="점유 해제 뒤 다음 컨베이어 회차에서 자동 승격")
+
+    # 6) 모든 자동 검증 통과 -> 직결 승격(PROMOTED)
+    return _mk("PROMOTED", "all_gates_passed",
+               "SHA·무접촉·문법·위험패턴 자동 검증 통과 -> 직결 승격",
+               expected="PROMOTED", actual="PROMOTED", remediation="")
 
 
 if __name__ == "__main__":

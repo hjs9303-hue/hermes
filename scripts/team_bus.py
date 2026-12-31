@@ -1304,6 +1304,49 @@ def _tb_c3_req_id(ticket, msg_id):
     return t
 
 
+# ---------- 261231 SLOT3 TEAM_BUS_AUTO_TRIM_V1: 240자 초과 공지 요약 자동 축약(기본 ON · =0 1초 롤백) ----------
+# 문제: comms3 계약(comms_3layer_simplify.MAX_SUMMARY_LEN=240)이 240자 초과 요약을
+#       summary_too_long:<n>>240 으로 REJECTED → 발신자 영수증 comms3_rejected·재발송 소음.
+# 해법: team_bus.send() 가 240자를 넘는 요약만 앞 235자 + '…'(236자 ≤ 240)로 안전 축약해
+#       발신·comms3 판정에 쓰고, 원문은 payload["summary_orig"] 에 그대로 보존(별도 필드)하며
+#       _out["auto_trim"]·~/.hermes/logs/team_bus_auto_trim.log 에 원문 길이를 남긴다.
+#       240자 이하 요약은 100% 무변경(공백 포함 원문 그대로).
+# 롤백(1초): TEAM_BUS_AUTO_TRIM_V1=0 → 종전처럼 원문 그대로 보낸다.
+_TB_TRIM_ENV = "TEAM_BUS_AUTO_TRIM_V1"
+_TB_TRIM_LIMIT = 240      # comms3 MAX_SUMMARY_LEN 과 같은 값
+_TB_TRIM_KEEP = 235       # 앞 235자 + '…' = 236자
+_TB_TRIM_LOG = os.path.join(HOME, ".hermes", "logs", "team_bus_auto_trim.log")
+
+
+def _tb_auto_trim_on():
+    """TEAM_BUS_AUTO_TRIM_V1(기본 1 · =0 이면 원문 그대로=롤백)."""
+    return os.environ.get(_TB_TRIM_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _tb_trim_summary(summary):
+    """240자 초과 공지 요약 → 앞 235자 + '…'(≤240자). 240자 이하·비문자열은 None(축약 안 함=무변경)."""
+    if not isinstance(summary, str):
+        return None
+    norm = " ".join(summary.split())   # comms3 계약 _clean() 과 같은 셈법
+    if len(norm) <= _TB_TRIM_LIMIT:
+        return None
+    return norm[:_TB_TRIM_KEEP].rstrip() + "…"
+
+
+def _tb_trim_log(orig, trimmed, topic, source, ticket=""):
+    """축약 사건 1줄 기록(best-effort · 실패 무시)."""
+    try:
+        _p = os.path.dirname(_TB_TRIM_LOG)
+        if _p:
+            os.makedirs(_p, exist_ok=True)
+        with open(_TB_TRIM_LOG, "a", encoding="utf-8") as _f:
+            _f.write("%s %s\n" % (time.strftime("%F %T"), json.dumps(
+                {"topic": str(topic), "from": str(source), "ticket": str(ticket or ""),
+                 "orig_len": len(orig), "trim_len": len(trimmed)}, ensure_ascii=False)))
+    except Exception:
+        pass
+
+
 def _axis3_bus_note(payload):
     """261230 AXIS3_HIVEMIND: team_bus 발신 1건을 3축 메시지 저장소에 적재((msg_id,req_id) 중복 차단+체인). 롤백 AXIS3_HIVEMIND_V1=0."""
     import importlib
@@ -1400,6 +1443,14 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
         _rj = {"ok": False, "detail": "퇴역 이름 발신 차단: %s" % source}
         _rj.update(_tb_rt_rejected("retired_source", "퇴역 이름 발신 차단: %s" % source, t, source, kind))
         return _rj
+    _trim_orig = None   # 261231 SLOT3 TEAM_BUS_AUTO_TRIM_V1: 240자 초과 요약만 축약(원문은 summary_orig 보존)
+    if _tb_auto_trim_on():
+        try:
+            _trimmed = _tb_trim_summary(summary)
+            if _trimmed is not None and _trimmed != summary:
+                _trim_orig, summary = summary, _trimmed
+        except Exception:
+            _trim_orig = None
     _idem_on = _tb_send_idem_on()
     _e5_idem_state = "unknown"   # 261228 EXTRA5_COMM_RECEIPT_V1 관측용 — 멱등 원장 조회 상태
     _signal_kind = kind  # 261227 TB_SIGNAL_HOOK_V1: 원래 kind(heartbeat/limit_hit 등) 보존
@@ -1423,6 +1474,10 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
         payload["kg_brief"] = kg_brief
     if _causal_hint:
         payload["causal_hint"] = _causal_hint
+    if _trim_orig is not None:
+        payload["summary_orig"] = _trim_orig   # 261231 SLOT3: 축약 전 원문 보존(별도 필드)
+        payload["summary_trimmed"] = {"orig_len": len(_trim_orig), "len": len(summary), "limit": _TB_TRIM_LIMIT}
+        _tb_trim_log(_trim_orig, summary, t, source, ticket)
     if _rt_emergency:
         payload["emergency"] = True          # 261229 kind=emergency → 전원 wake 예외
     if force_all:
@@ -1462,6 +1517,8 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
             _dout["no_wake_on_ack"] = True
         if payload.get("reply_of"):
             _dout["reply_of"] = payload.get("reply_of")
+        if _trim_orig is not None:
+            _dout["auto_trim"] = {"applied": True, "orig_len": len(_trim_orig), "len": len(summary)}
         return _dout
     _ik = ""
     if _idem_on:
@@ -1613,6 +1670,8 @@ def send(topic, summary, source="", kind="info", ticket="", idem_key="", task_id
     except Exception:
         _ax3n = None
     _out = {"ok": True, "id": msg_id, "notice_id": notice_id, "topic": t, "kind": kind, "subscribers": subs, "woken": woken, "pinpoint": _pp_mode}
+    if _trim_orig is not None:
+        _out["auto_trim"] = {"applied": True, "orig_len": len(_trim_orig), "len": len(summary), "limit": _TB_TRIM_LIMIT}
     if _causal_hint:
         _out["causal_hint"] = _causal_hint
     if isinstance(_occ_plan, dict) and _occ_plan.get("targets"):
@@ -1814,10 +1873,58 @@ def _tb_publish_wake(targets, payload, msg_id, source=""):
     return woken, skipped
 
 
-def publish(to, summary, source="muse", kind="", task_id="", lease_gen=""):
+_EVENT_FIELDS = {'llm.request': ['event_id', 'prompt_sha256', 'model', 'origin_worker', 'hop_count', 'ts_utc'], 'llm.response': ['event_id', 'prompt_sha256', 'model', 'tokens_in', 'tokens_out', 'ms', 'ts_utc'], 'llm.rate_limited': ['event_id', 'model', 'retry_after_s', 'origin_worker', 'ts_utc'], 'llm.circuit_open': ['event_id', 'model', 'open_until_ts', 'origin_worker', 'ts_utc'], 'worker.wake': ['event_id', 'worker', 'ticket_id', 'fencing_epoch', 'ts_utc'], 'control.backpressure': ['event_id', 'band', 'load_gate_readonly_cap', 'emergency_bypass', 'ts_utc']}
+
+
+def _triad_event(event, source, to):
+    if not isinstance(event,dict) or event.get("type") not in _EVENT_FIELDS:
+        return "UNKNOWN_EVENT"
+    if any(event.get(k) in (None,"") for k in _EVENT_FIELDS[event["type"]]):
+        return "MISSING_FIELDS"
+    hop=event.get("hop_count",0)
+    if type(hop) is not int or not 0<=hop<=3:
+        return "HOP_LIMIT_EXCEEDED"
+    origin=str(event.get("origin_worker") or "").strip().lstrip("@")
+    if origin and (origin==str(to).lstrip("@") or (hop and origin==str(source).lstrip("@"))):
+        return "ECHO_STORM_SELF_LOOP"
+    if event["type"]=="worker.wake":
+        from zr_modules.control_plane_v1 import worker_dispatch_state
+        if to!=event["worker"] or type(event["fencing_epoch"]) is not int or event["fencing_epoch"]<1:
+            return "INVALID_WAKE"
+        d=worker_dispatch_state(to)
+        if not d["allowed"]:
+            return d["reason"]
+    return ""
+
+
+def _triad_append(path, raw):
+    import fcntl
+    if len(raw)>4096 or not raw.endswith(b"\n") or b"\n" in raw[:-1]:
+        raise ValueError("EVENT_FRAME")
+    fd=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o640)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if os.write(fd,raw)!=len(raw):
+            raise OSError("short event")
+    finally:
+        os.close(fd)
+
+
+def publish(to, summary, source="muse", kind="", task_id="", lease_gen="", *, event=None):
     """옛 직접 주소. 팀 이름은 teams.json 으로 풀고, 퇴역 이름은 막는다."""
     if _blocked(source):
         return {"ok": False, "detail": "퇴역 이름 발신 차단: %s" % source}
+    typed=event is not None and os.getenv("ENV")!="0"
+    if typed:
+        reason=_triad_event(event,source,to)
+        if reason:
+            return {"ok":False,"dropped":True,"reason":reason}
+        try:
+            raw=(json.dumps(event,ensure_ascii=False,allow_nan=False)+"\n").encode()
+            if len(raw)>4096:
+                raise ValueError()
+        except (ValueError,TypeError):
+            return {"ok":False,"reason":"EVENT_FRAME"}
     _bdel = None
     if re.match(r"\s*\[부스트모드", str(summary or "")):
         try:
@@ -1837,6 +1944,16 @@ def publish(to, summary, source="muse", kind="", task_id="", lease_gen=""):
     now = time.strftime("%F %T")
     msg_id = "tb_%d_%d" % (int(time.time() * 1000), os.getpid())
     payload = {"id": msg_id, "to": targets, "from": source, "summary": summary, "ts": now, "kind": "info"}
+    if typed:
+        if event.get("origin_worker") in targets:
+            return {"ok":False,"reason":"ECHO_STORM_SELF_LOOP"}
+        if event["type"]=="worker.wake" and targets!=[to]:
+            return {"ok":False,"reason":"INVALID_WAKE"}
+        try:
+            _triad_append(_SSOT.get("events_file") or "/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl",raw)
+        except (OSError,ValueError):
+            return {"ok":False,"reason":"EVENT_APPEND"}
+        payload["event"]=event
     payload.update(_tb_boundary3(task_id=task_id, lease_gen=lease_gen))   # 261227 LASTSHOT-2
     now_ts = str(time.time())
     _pj = json.dumps(payload, ensure_ascii=False)
@@ -1855,7 +1972,7 @@ def publish(to, summary, source="muse", kind="", task_id="", lease_gen=""):
             if t not in ("any", "all"):
                 redis("HSET", "q:team:ack_wait", f"{t}|{msg_id}", now_ts)
     try:
-        if any(k in str(to).lower() for k in ("gemini", "all", "모두", "전체", "bridge")):
+        if not typed and any(k in str(to).lower() for k in ("gemini", "all", "모두", "전체", "bridge")):
             _evf = _SSOT.get("events_file") or "/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl"
             # 261224-5YR-TOKEN-WASTE1: /events -> team_bus 미러 -> 여기서 다시 events 로 되쓰는 echo 가
             # 같은 요약을 두 번 남겼다(20:15~21:15 원문+echo 같은요약 41쌍). 최근 180초 안에 같은
@@ -1977,9 +2094,18 @@ def ack(who, note="받았어요", notice_id=""):
 def ack_status(who=""):
     wait_raw = redis("HKEYS", "q:team:ack_wait")
     wait_keys = [k for k in (wait_raw.splitlines() if wait_raw else []) if not who or k.startswith(who + "|")]
-    acked_cnt = redis("HLEN", "q:team:acked") or "0"
+    acked_raw = redis("HLEN", "q:team:acked")
+    acked_cnt = acked_raw or "0"
     last_info = redis("HGET", "team:ack:last", who) if who else ""
-    return {"ok": True, "ack_wait": len(wait_keys), "acked_total": int(acked_cnt) if acked_cnt.isdigit() else 0,
+    view = {}
+    if os.getenv("OFA_ENGINE_V1") == "1" and os.getenv("ENV") != "0":
+        try:
+            import ofa_decision_engine_v1 as ofa
+            view["ofa_read_only"] = ofa.decide(ofa.CORE_OPS, ofa.MAP_OUTCOME, "FOUND" if acked_raw and acked_raw.isdigit() else "ERROR", ofa.AXIS_TIME, side_effect=False)
+        except Exception as exc:
+            view["ofa_read_only"] = {"verdict": "BLOCK_AUTO", "reason_code": "OFA_ERROR",
+                                     "error": type(exc).__name__}
+    return {**view,"ok": True, "ack_wait": len(wait_keys), "acked_total": int(acked_cnt) if acked_cnt.isdigit() else 0,
             "waiting_keys": wait_keys[:20], "last": json.loads(last_info) if last_info else None}
 
 

@@ -64,6 +64,30 @@ def quality_ok(t, orig):
     return True
 
 
+def _shared_draft(prompt, original):
+    if os.getenv("STUDY_HAEVO_SHARED_CACHE_V1", "1") == "0":
+        return ""
+    import sqlite3
+    from contextlib import closing
+    try:
+        import shared_explain_cache as cache
+        # Read the existing cache only. Exact inputs avoid unrelated explanations.
+        keys = (cache.source_sha256(prompt, "study_stage2", ""),
+                cache.source_sha256(prompt, "easy_korean", ""),
+                hashlib.sha256(prompt.encode()).hexdigest())
+        uri = cache.resolve_db_path().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as con:
+            rows = dict(con.execute("SELECT source_sha256, explain_text FROM explain_cache "
+                                    "WHERE source_sha256 IN (?, ?, ?)", keys))
+        for key in keys:
+            candidate = clean_text(rows.get(key))
+            if quality_ok(candidate, original):
+                return candidate
+    except (ImportError, OSError, sqlite3.Error, TypeError, AttributeError) as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
+    return ""
+
+
 def collect():
     qb = json.load(open(QB, encoding="utf-8"))["items"]
     out = []
@@ -112,9 +136,13 @@ def main():
     max_calls = 900
 
     def work(it):
+        prompt = build_prompt(it["text"])
+        shared = _shared_draft(prompt, it["text"])
         for attempt in range(3):
             try:
-                txt = fh.free_round_robin(build_prompt(it["text"]), max_tokens=1600, timeout=60, agent="study_haevo250")
+                # 261231 WAVE2-ATTR: 실제 작업 티켓(261229-250)을 신원으로 실어 llm-usage 귀속을 정직하게 남긴다.
+                txt = shared or fh.free_round_robin(prompt, max_tokens=1600, timeout=60,
+                                            agent="study_haevo250", ticket_id="261229-250")
             except Exception:
                 txt = ""
             txt = clean_text(txt)
@@ -124,9 +152,12 @@ def main():
                     "subject": it.get("subject", ""), "title": it.get("title", ""),
                     "orig_len": len(it["text"]),
                     "orig_sha1": hashlib.sha1(it["text"].encode("utf-8")).hexdigest()[:12],
-                    "draft_text": txt, "model": "free_round_robin", "style_warnings": [],
+                    "draft_text": txt, "model": "shared_explain_cache" if shared else "free_round_robin",
+                    "style_warnings": [],
                     "at": datetime.now().isoformat(timespec="seconds"),
                 }
+            if os.getenv("STUDY_HAEVO_SHARED_CACHE_V1", "1") != "0" and fh.caller_cooldown_remaining("study_haevo250") > 0:
+                break
             time.sleep(2 + attempt * 2)
         return it["uid"], None
 

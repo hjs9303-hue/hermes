@@ -502,7 +502,7 @@ def _send_health_notice(title, body):
         if _sd not in sys.path:
             sys.path.insert(0, _sd)
         import ntfy_core_push
-    res = ntfy_core_push.push_notice("system_health", title, body, gap_min=0, again_hours=0, force_push=True)
+    res = ntfy_core_push.push_notice("system_health", title, body, gap_min=0, again_hours=0, force_push=True, critical_incident=True)
     return bool(res.get("ok") and (res.get("sent") or res.get("feed_only")))
 
 
@@ -513,7 +513,7 @@ def _maybe_notify_ntfy(d, now_dt=None, send_fn=None):
     alerts = _extract_critical_alerts(d)
     if not alerts:
         return {"sent": 0, "reason": "no_critical"}
-    if _is_night_quiet(now_dt):
+    if os.getenv("QUIET_HOURS_00_06_V1", "0") != "1" and _is_night_quiet(now_dt):
         return {"sent": 0, "reason": "night_quiet", "alerts": [k for k, _ in alerts]}
 
     scripts_dir = os.path.dirname(os.path.abspath(__file__))
@@ -526,7 +526,7 @@ def _maybe_notify_ntfy(d, now_dt=None, send_fn=None):
     for kind, msg in alerts:
         ok, reason = should_send(
             "system_health", "jiwoo-alert", kind, msg,
-            gap_min=60, again_hours=1, key=f"syshealth_crit:{kind}",
+            gap_min=60, again_hours=1, key=f"syshealth_crit:{kind}", critical=True,
         )
         if ok:
             to_send.append(msg)

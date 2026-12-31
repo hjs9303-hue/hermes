@@ -298,8 +298,8 @@ def build_agreement_conflict_card():
                     tg_stats[kw] = KC.tg_hits(kw, limit=2)
                 except Exception:
                     tg_stats[kw] = {"count": 0, "items": []}
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     # 소셜 글 방향성 (external_feeds 본문에 있을 때만 계산)
     social_dir = {}
@@ -382,8 +382,8 @@ def build_agreement_conflict_card():
                     n += 1
                     if n >= 3:
                         break
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     for s, fn in risk_lines:
         if n >= 3:
             break
@@ -539,8 +539,8 @@ def _naver_hold_enter(st):
                 f.write("%s | collected=0 | why: %s → 보류(쿠키 갱신 대기, 지문 %s/mtime %s)\n" % (
                     st.get("ts"), "; ".join((st.get("errors") or [])[:3]),
                     fp.get("sha256_12") or "-", fp.get("mtime")))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         _naver_hold_notify(since)
     _naver_hold_heartbeat_quiet(since)
     return "naver_crawl=보류 (네이버 쿠키 만료 — 갱신 대기, since %s)" % since
@@ -741,8 +741,8 @@ def _naver_public_only_pass(why_held=None):
         try:
             _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
             _atomic_write_text(NAVER_STATE, json.dumps(st, ensure_ascii=False, indent=1))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     hold = _naver_hold_read() if _naver_cafe_hold_v1() else {}
     _naver_hold_heartbeat_quiet(hold.get("since"))
     if got > 0:
@@ -970,8 +970,8 @@ def naver_crawl_collect():
         try:
             _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
             _atomic_write_text(NAVER_STATE, json.dumps(st, ensure_ascii=False, indent=1))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         return _naver_hold_enter(st)
     try:
         _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
@@ -996,13 +996,13 @@ def naver_crawl_collect():
                 "🔐 네이버 카페 세션 만료(401/403) — 수집 6시간 중단",
                 "카페 %s 수집이 인증 실패(401/403)로 %d분 중단됐어요. 쿠키를 갱신해 주세요." % (",".join(_auth401_cids[:3]), cooldown_sec // 60),
                 key="auth:naver_cookie_401", blocked_until=time.time() + cooldown_sec)
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     if failed_cids:
         try:
             _atomic_write_text(NAVER_CURSOR, json.dumps(cur, ensure_ascii=False, indent=1))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     if (got == 0 and st["errors"]) or failed_cids:
         try:
             with open(OUT / "naver_crawl_failures.log", "a", encoding="utf-8") as f:
@@ -1011,8 +1011,8 @@ def naver_crawl_collect():
                 for fcid in failed_cids:
                     f.write("%s | cafe=%s | collected=0 | why: naver_1·naver_2 모두 접근 실패(%s) → 보류\n" % (
                         st["ts"], fcid, cafe_errs[fcid][-1][:80]))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
         if "/home/fred9303/.hermes/scripts" not in sys.path:
             sys.path.insert(0, "/home/fred9303/.hermes/scripts")
@@ -1047,8 +1047,8 @@ def run():
             body = "\n".join(kept)[:15000]
             if len(body) >= 80:
                 return body, "scrapling"
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="replace")
         _atomic_write_text(OUT / "raw" / f"threads_{handle}.html", html[:120000])
@@ -1146,8 +1146,8 @@ def selftest():
                 pass
         try:
             os.rmdir(_td)
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     # 5) 본문 정리: 제로폭 문자 제거
     assert "\u200b" not in _clean_naver_body("가\u200b나\ufeff다")
     print("SELFTEST OK")

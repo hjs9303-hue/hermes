@@ -534,6 +534,61 @@ _NAS_RESCAN_STATE = STATE / "nas_rescan_latest.json"
 _NAS_RESCAN_TTL_SEC = 21600
 _NAS_RESCAN_TIMEOUT_SEC = 90
 
+# ---------- 261231-688 NAS_EVIDENCE_SSOT_V1: NAS 증거 단일 소유처(SSOT)·TTL<=3600 고정·STALE 명시 ----------
+# 롤백: ENV NAS_EVIDENCE_SSOT_V1=0 (1초 즉시 복구 · delete=0)
+_NAS_EVIDENCE_SSOT_PATH = STATE / "nas_rescan_latest.json"
+_NAS_EVIDENCE_TTL_MAX = 3600
+_NAS_EVIDENCE_TTL_DEFAULT = 1800
+_NAS_TEST_SAMPLE_SRC_MARKERS = (
+    "selftest", "self_test", "self-test", "_e2e", "/tests/", "/test_", "test_",
+    "regression_packs", "draft", "fixture", "canary", "probe_", "triage",
+    "lf_home_assets_and_docs", "lf_life_today", "nas_rescan_diff_pack",
+)
+
+
+def _nas_evidence_ssot_on() -> bool:
+    return os.environ.get("NAS_EVIDENCE_SSOT_V1", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _nas_is_test_sample_ref(src: str, excerpt: str = "") -> bool:
+    s = str(src or "").lower()
+    e = str(excerpt or "")
+    for m in _NAS_TEST_SAMPLE_SRC_MARKERS:
+        if m in s:
+            return True
+    for m in ("assert", "doc_id=", "SearchRecord(", '"ref":', "'ref':", "canary"):
+        if m in e:
+            return True
+    return False
+
+
+def _nas_ssot_fields(out: dict, cached: dict, cache_age_s=None) -> dict:
+    """SSOT 경로·TTL·STALE 명시 + concrete_broken 을 시험/샘플 vs 실운영으로 분리 표기."""
+    refs = cached.get("refs") if isinstance(cached.get("refs"), dict) else {}
+    cls = cached.get("classified") if isinstance(cached.get("classified"), dict) else {}
+    out["ssot_path"] = str(_NAS_EVIDENCE_SSOT_PATH)
+    out["ttl_sec"] = _nas_ttl_sec()
+    out["stale"] = bool(cache_age_s is not None and cache_age_s > _nas_ttl_sec())
+    _broken = refs.get("broken") if isinstance(refs.get("broken"), list) else []
+    _by_path = {str(b.get("path") or ""): b for b in _broken if isinstance(b, dict)}
+    _live, _testish = [], []
+    for _x in (cls.get("concrete") or []):
+        if not isinstance(_x, dict):
+            continue
+        _p = _x.get("path")
+        _srcs = [str(s) for s in (_x.get("sources") or [])]
+        _b = _by_path.get(str(_p or "")) or {}
+        _ex = " ".join(str(h.get("excerpt") or "") for h in (_b.get("hits") or [])[:2] if isinstance(h, dict))
+        _is_test = bool(_srcs) and all(_nas_is_test_sample_ref(s, _ex) for s in _srcs)
+        (_testish if _is_test else _live).append(_p)
+    out["concrete_broken_total_count"] = cls.get("concrete_count")
+    out["concrete_broken_live_count"] = len(_live)
+    out["concrete_broken_test_count"] = len(_testish)
+    out["concrete_broken_live"] = _live[:10]
+    out["concrete_broken_test"] = _testish[:10]
+    out["concrete_broken_count"] = len(_live)
+    return out
+
 
 def _nas_rescan_on() -> bool:
     return os.environ.get("NAS_RESCAN_V1", "1").strip().lower() not in ("0", "false", "off", "no")
@@ -542,9 +597,13 @@ def _nas_rescan_on() -> bool:
 def _nas_ttl_sec() -> int:
     try:
         v = int(os.environ.get("NAS_RESCAN_TTL_SEC", str(_NAS_RESCAN_TTL_SEC)) or _NAS_RESCAN_TTL_SEC)
-        return v if v > 0 else _NAS_RESCAN_TTL_SEC
+        if v <= 0:
+            v = _NAS_RESCAN_TTL_SEC
     except (TypeError, ValueError):
-        return _NAS_RESCAN_TTL_SEC
+        v = _NAS_RESCAN_TTL_SEC
+    if _nas_evidence_ssot_on():
+        v = min(v, _NAS_EVIDENCE_TTL_MAX, _NAS_EVIDENCE_TTL_DEFAULT)
+    return v
 
 
 def _nas_compact_from_cache(cached: dict, cache_age_s=None) -> dict:
@@ -553,7 +612,7 @@ def _nas_compact_from_cache(cached: dict, cache_age_s=None) -> dict:
     refs = cached.get("refs") if isinstance(cached.get("refs"), dict) else {}
     cls = cached.get("classified") if isinstance(cached.get("classified"), dict) else {}
     diff = cached.get("diff") if isinstance(cached.get("diff"), dict) else None
-    return {
+    out = {
         "schema": "NAS_RESCAN_SUMMARY_V1",
         "status": cached.get("status", "ok"),
         "generated_at": tree.get("generated_at"),
@@ -574,6 +633,9 @@ def _nas_compact_from_cache(cached: dict, cache_age_s=None) -> dict:
         "concrete_broken": (cls.get("concrete") or [])[:10],
         "out_path": str(_NAS_RESCAN_STATE),
     }
+    if _nas_evidence_ssot_on():
+        out = _nas_ssot_fields(out, cached, cache_age_s=cache_age_s)
+    return out
 
 
 def build_nas_structure(dry_run: bool = False) -> dict:
@@ -602,6 +664,14 @@ def build_nas_structure(dry_run: bool = False) -> dict:
         if not isinstance(summary, dict):
             return {"ok": False, "error": "bad_summary"}
         summary["ok"] = True
+        if _nas_evidence_ssot_on():
+            try:
+                _c = json.loads(_NAS_RESCAN_STATE.read_text(encoding="utf-8"))
+                _age = round(max(0.0, time.time() - _NAS_RESCAN_STATE.stat().st_mtime), 1)
+                summary = _nas_ssot_fields(summary, _c, cache_age_s=_age)
+            except Exception:  # noqa: BLE001
+                summary.setdefault("ssot_path", str(_NAS_EVIDENCE_SSOT_PATH))
+                summary.setdefault("ttl_sec", _nas_ttl_sec())
         return summary
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"timeout>{_NAS_RESCAN_TIMEOUT_SEC}s"}

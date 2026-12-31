@@ -573,6 +573,41 @@ DIAG_STATE = HOME / ".hermes/state/five_why_draft_cooldown.json"
 DIAG_MIN_CLUSTER = 3
 DIAG_DRAFT_PER_DAY = 2
 DIAG_COOLDOWN_DAYS = 7
+STATE_GATE_FLAG = "STATE_GATE_V1"
+
+
+def _state_gate_on(env=None):
+    """STATE_GATE_V1 기본 0(기존 7일 쿨다운 보존). =1이면 날짜 대기 제거·상태/표본 기반 재진단."""
+    src = os.environ if env is None else env
+    if str(src.get("ENV", "1")).strip() == "0":
+        return False
+    return str(src.get(STATE_GATE_FLAG, "0")).strip().lower() in ("1", "true", "on", "yes")
+
+
+def should_rediagnose_cluster(
+    cnt, prev_entry, now_dt, *, sample="", resolved=False,
+    min_cluster=DIAG_MIN_CLUSTER, cooldown_days=DIAG_COOLDOWN_DAYS, env=None,
+):
+    """표본·상태 기반 재진단 게이트(STATE_GATE_V1=0 시 기존 7일 쿨다운 그대로)."""
+    if int(cnt or 0) < int(min_cluster):
+        return False, "BELOW_MIN_CLUSTER"
+    if not _state_gate_on(env):
+        cutoff = (now_dt - datetime.timedelta(days=cooldown_days)).isoformat(timespec="seconds")
+        last_ts = prev_entry.get("ts", "") if isinstance(prev_entry, dict) else str(prev_entry or "")
+        if last_ts and last_ts > cutoff:
+            return False, "COOLDOWN_7D_ACTIVE"
+        return True, "LEGACY_COOLDOWN_OK"
+    if resolved:
+        return False, "STATE_RESOLVED"
+    if not prev_entry:
+        return True, "STATE_NEW_CLUSTER"
+    if isinstance(prev_entry, dict):
+        prev_cnt = int(prev_entry.get("count", 0) or 0)
+        prev_sample = str(prev_entry.get("sample", "") or "")
+        if int(cnt) > prev_cnt or (sample and prev_sample and sample != prev_sample):
+            return True, "STATE_GREW_OR_NEW_SAMPLE"
+        return False, "STATE_UNCHANGED_NO_REDIAG"
+    return True, "STATE_UPGRADED_FROM_LEGACY"
 
 
 def _diag_head_fields(txt):
@@ -719,7 +754,10 @@ def build_five_why_auto_diagnosis(apply_draft=True) -> str:
                 break
             h = hashlib.sha1(("%s|%s|%s" % (label, f0, reason)).encode()).hexdigest()[:16]
             last = sent.get(h, "")
-            if last and last > cutoff:
+            _ok_diag, _ = should_rediagnose_cluster(
+                cnt, last, now, sample=samples.get((label, f0, reason), ""),
+            )
+            if not _ok_diag:
                 continue
             if not prop_dir.is_dir():
                 break
@@ -738,7 +776,11 @@ def build_five_why_auto_diagnosis(apply_draft=True) -> str:
             ]
             try:
                 _atomic_write_text(prop_dir / fn, "\n".join(body) + "\n")
-                sent[h] = now.isoformat(timespec="seconds")
+                sent[h] = (
+                    {"ts": now.isoformat(timespec="seconds"), "count": cnt,
+                     "sample": samples.get((label, f0, reason), "")}
+                    if _state_gate_on() else now.isoformat(timespec="seconds")
+                )
                 drafted += 1
                 day_cnt += 1
             except Exception:

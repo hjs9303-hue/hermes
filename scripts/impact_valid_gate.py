@@ -73,7 +73,9 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 VERSION = "1.0.0"
 ENV_FLAG = "IMPACT_VALID_GATE_V1"
 UNKNOWN_HOLD_ENV = "IMPACT_UNKNOWN_EDGE_HOLD_V1"
+SPACE_VIEW_ENV = "SPACE_VIEW_V1"
 SCHEMA = "impact_valid_gate.v1"
+SPACE_VIEW_SCHEMA = "impact_valid_gate.space_view.v1"
 DEFAULT_ROOT = "/home/fred9303/.hermes"
 DEFAULT_HOPS = 2
 
@@ -141,6 +143,11 @@ def _env_enabled() -> bool:
 def _unknown_hold_enabled() -> bool:
     """261228 보강: 파싱 실패·동명 모호 간선을 unknown_edges 로 모아 보수 보류(fail-closed). =0 1초 롤백."""
     return os.environ.get(UNKNOWN_HOLD_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _space_view_enabled() -> bool:
+    """261231-699: 공간축(의존성·잠금·저장소) 통합 읽기 전용 조회 스위치. =0 1초 롤백."""
+    return os.environ.get(SPACE_VIEW_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
 
 
 def _now_iso() -> str:
@@ -860,6 +867,351 @@ def run_gate(root: Path, changed_raw: List[str], hops: int = DEFAULT_HOPS) -> Di
     return result
 
 
+# ────────────────────── 261231-699: 공간축(의존성·잠금·저장소) 통합 조회 ──────────────────────
+
+_NAS_PATH_RE = re.compile(r"/mnt/nas_10tb[^\s'\"`)}>\\]*")
+_DRIVE_REF_RE = re.compile(
+    r"(?:gdrive:[^\s'\"`)}>\\]*|https?://drive\.google\.com[^\s'\"`)}>\\]*|/mnt/gdrive[^\s'\"`)}>\\]*)"
+)
+_HERMES_PATH_RE = re.compile(r"(?:~|/home/fred9303)/\.hermes/[^\s'\"`)}>\\]*")
+
+
+def _collect_storage_refs(target_path: Path) -> Dict[str, Any]:
+    """대상 파일 본문에서 NAS·구글드라이브·Hermes 저장소 경로 참조를 읽기 전용으로 추출한다."""
+    if not _is_file_safe(target_path):
+        return {
+            "readable": False,
+            "nas_paths": [],
+            "nas_count": 0,
+            "drive_refs": [],
+            "drive_count": 0,
+            "hermes_paths": [],
+            "hermes_count": 0,
+            "total_refs": 0,
+        }
+    try:
+        with open(target_path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read(2 * 1024 * 1024)
+    except OSError:
+        return {
+            "readable": False,
+            "nas_paths": [],
+            "nas_count": 0,
+            "drive_refs": [],
+            "drive_count": 0,
+            "hermes_paths": [],
+            "hermes_count": 0,
+            "total_refs": 0,
+        }
+    nas_paths = sorted(set(_NAS_PATH_RE.findall(text)))
+    drive_refs = sorted(set(_DRIVE_REF_RE.findall(text)))
+    hermes_paths = sorted(set(_HERMES_PATH_RE.findall(text)))
+    return {
+        "readable": True,
+        "nas_paths": nas_paths[:50],
+        "nas_count": len(nas_paths),
+        "drive_refs": drive_refs[:50],
+        "drive_count": len(drive_refs),
+        "hermes_paths": hermes_paths[:50],
+        "hermes_count": len(hermes_paths),
+        "total_refs": len(nas_paths) + len(drive_refs) + len(hermes_paths),
+    }
+
+
+def _collect_lock_summary(root: Path, target_path: Path, current_sha: Optional[str]) -> Dict[str, Any]:
+    """대상 파일의 파일시스템 권한·보호 기준선·core_lock 이력/점유를 읽기 전용으로 요약한다."""
+    exists = _is_file_safe(target_path)
+    file_mode: Optional[str] = None
+    is_readonly = False
+    if exists:
+        try:
+            st_mode = os.stat(target_path).st_mode & 0o777
+            file_mode = oct(st_mode)
+            is_readonly = (st_mode & 0o222) == 0
+        except OSError:
+            pass
+
+    cand_keys: Set[str] = {str(target_path), os.path.normpath(str(target_path))}
+    try:
+        cand_keys.add(str(target_path.resolve()))
+    except OSError:
+        pass
+
+    in_baseline = False
+    baseline_sha: Optional[str] = None
+    baseline_match: Optional[bool] = None
+    bp = root / "protected_core_hashes.json"
+    if _is_file_safe(bp):
+        try:
+            bdoc = _load_json(bp)
+            if isinstance(bdoc, dict):
+                for k in cand_keys:
+                    if k in bdoc:
+                        in_baseline = True
+                        baseline_sha = str(bdoc[k])
+                        baseline_match = (current_sha == baseline_sha) if current_sha else None
+                        break
+        except Exception:
+            pass
+
+    last_event: Optional[Dict[str, Any]] = None
+    lp = root / "state" / "core_lock_log.jsonl"
+    if _is_file_safe(lp):
+        try:
+            with open(lp, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if isinstance(rec, dict) and str(rec.get("file") or "") in cand_keys:
+                        last_event = {
+                            "action": rec.get("action"),
+                            "who": rec.get("who"),
+                            "why": rec.get("why"),
+                            "at": rec.get("at"),
+                            "deadline": rec.get("deadline"),
+                        }
+        except OSError:
+            pass
+    currently_open = bool(last_event and last_event.get("action") == "unlock")
+
+    reserved = False
+    reservation: Optional[Dict[str, Any]] = None
+    rp = root / "state" / "core_lock_reservations.json"
+    if _is_file_safe(rp):
+        try:
+            rdoc = _load_json(rp)
+            recs = rdoc.get("reservations") if isinstance(rdoc, dict) else None
+            if isinstance(recs, dict):
+                for k in cand_keys:
+                    if k in recs and isinstance(recs[k], dict):
+                        reserved = True
+                        rr = recs[k]
+                        reservation = {
+                            "who": rr.get("who"),
+                            "why": rr.get("why"),
+                            "deadline": rr.get("deadline"),
+                        }
+                        break
+        except Exception:
+            pass
+
+    return {
+        "exists": exists,
+        "file_mode": file_mode,
+        "is_readonly": is_readonly,
+        "in_protected_baseline": in_baseline,
+        "baseline_sha256": baseline_sha,
+        "current_sha256": current_sha,
+        "baseline_match": baseline_match,
+        "currently_open": currently_open,
+        "last_event": last_event,
+        "reserved": reserved,
+        "reservation": reservation,
+    }
+
+
+def _collect_stale_summary(root: Path, rel: str, target_path: Path) -> Dict[str, Any]:
+    """auto_asset_index.json 의 STALE 상태를 읽기 전용으로 조회한다(쓰기·덮어쓰기 0)."""
+    if os.environ.get("STALE_PROPAGATE_V1", "1").strip().lower() in ("0", "false", "off", "no"):
+        return {
+            "stale": False,
+            "status": "STALE_DISABLED",
+            "label": None,
+            "event_at": None,
+            "observed_at": None,
+            "sources": [],
+            "is_changed_source": False,
+            "index_found": False,
+            "read_only": True,
+        }
+    idx_path = root / "data" / "auto_asset_index.json"
+    if not _is_file_safe(idx_path):
+        return {
+            "stale": False,
+            "status": "UNKNOWN",
+            "label": None,
+            "event_at": None,
+            "observed_at": None,
+            "sources": [],
+            "is_changed_source": False,
+            "index_found": False,
+            "read_only": True,
+        }
+    try:
+        doc = _load_json(idx_path)
+    except Exception:
+        doc = None
+    if not isinstance(doc, dict):
+        return {
+            "stale": False,
+            "status": "UNKNOWN",
+            "label": None,
+            "event_at": None,
+            "observed_at": None,
+            "sources": [],
+            "is_changed_source": False,
+            "index_found": False,
+            "read_only": True,
+        }
+    base = target_path.name
+    sp = doc.get("stale_propagate") if isinstance(doc.get("stale_propagate"), dict) else {}
+    is_stale = False
+    label = None
+    ev_at = None
+    obs_at = None
+    sources: Set[str] = set()
+    is_changed = False
+    for cs in sp.get("changed_sources") or []:
+        if not isinstance(cs, dict):
+            continue
+        cpath = str(cs.get("path") or "")
+        cname = str(cs.get("name") or "")
+        if rel in cpath or cname in (rel, base):
+            is_changed = True
+            ev_at = ev_at or cs.get("event_at")
+            obs_at = obs_at or cs.get("observed_at")
+    for dep in sp.get("stale_dependents") or []:
+        if isinstance(dep, dict) and str(dep.get("path") or "") in (rel, base):
+            is_stale = True
+            label = label or dep.get("label")
+            ev_at = ev_at or dep.get("event_at")
+            obs_at = obs_at or dep.get("observed_at")
+            sources.add(str(dep.get("reason") or "dependency_graph"))
+    for sdoc in sp.get("stale_docs") or []:
+        if isinstance(sdoc, dict) and str(sdoc.get("name") or "") in (rel, base):
+            is_stale = True
+            label = label or sdoc.get("label")
+            ev_at = ev_at or sdoc.get("event_at")
+            obs_at = obs_at or sdoc.get("observed_at")
+            sources.add(str(sdoc.get("reason") or "stale_docs"))
+    for it in doc.get("items") or []:
+        if not isinstance(it, dict) or not it.get("stale"):
+            continue
+        ipath = str(it.get("path") or "")
+        iname = str(it.get("name") or "")
+        if rel in ipath or iname in (rel, base):
+            is_stale = True
+            label = label or it.get("stale_label")
+            ev_at = ev_at or it.get("stale_event_at")
+            obs_at = obs_at or it.get("stale_observed_at")
+            for s in it.get("stale_sources") or []:
+                sources.add(str(s))
+    if is_stale:
+        ev_at = ev_at or sp.get("event_at")
+        obs_at = obs_at or sp.get("observed_at")
+    return {
+        "stale": is_stale,
+        "status": "STALE" if is_stale else "FRESH",
+        "label": label if is_stale else None,
+        "event_at": ev_at,
+        "observed_at": obs_at,
+        "sources": sorted(sources),
+        "is_changed_source": is_changed,
+        "index_found": True,
+        "read_only": True,
+    }
+
+
+def run_space_view(root: Path, target_raw: str, hops: int = DEFAULT_HOPS) -> Dict[str, Any]:
+    """대상 파일 1개의 공간축(의존성·잠금·저장소 경로 참조)을 한 번에 반환하는 읽기 전용 창구."""
+    if not _space_view_enabled():
+        return {
+            "schema": SPACE_VIEW_SCHEMA,
+            "version": VERSION,
+            "ok": True,
+            "read_only": True,
+            "status": "SPACE_VIEW_DISABLED",
+            "flag": "%s=0" % SPACE_VIEW_ENV,
+            "target": target_raw,
+        }
+
+    root = Path(root)
+    gate_res = run_gate(root, [target_raw], hops=hops)
+    changed_list = gate_res.get("changed") or []
+    if not changed_list:
+        return {
+            "schema": SPACE_VIEW_SCHEMA,
+            "version": VERSION,
+            "generated_at": _now_iso(),
+            "ok": False,
+            "read_only": True,
+            "flag": "%s=1" % SPACE_VIEW_ENV,
+            "root": str(root),
+            "target": target_raw,
+            "error": "target_unresolved",
+            "blocked_changed": gate_res.get("blocked_changed") or [],
+        }
+
+    rel = changed_list[0]
+    target_path = root / rel
+    changed_detail = (gate_res.get("changed_detail") or [{}])[0]
+    current_sha = changed_detail.get("sha256")
+    retest_needed = gate_res.get("retest_needed") or []
+    dependents = [r for r in retest_needed if r != rel]
+
+    mesh_summary: Dict[str, Any] = {
+        "in_mesh": bool(changed_detail.get("in_mesh")),
+        "kind": None,
+        "score": None,
+        "tickets_count": 0,
+        "tickets_sample": [],
+        "active_tickets": [],
+        "affected_count": 0,
+        "affected_sample": [],
+    }
+    mp = root / "state" / "dependency_mesh.json"
+    if _is_file_safe(mp):
+        try:
+            mesh_doc = _load_json(mp)
+            idx = _mesh_index(root, mesh_doc, {rel})
+            rec = idx.get(rel) or {}
+            if rec:
+                tickets = list(rec.get("tickets") or [])
+                affected = list(rec.get("affected") or [])
+                mesh_summary = {
+                    "in_mesh": True,
+                    "kind": rec.get("kind"),
+                    "score": rec.get("score"),
+                    "tickets_count": len(tickets),
+                    "tickets_sample": tickets[:10],
+                    "active_tickets": list(rec.get("active_tickets") or [])[:10],
+                    "affected_count": len(affected),
+                    "affected_sample": affected[:12],
+                }
+        except Exception:
+            pass
+
+    return {
+        "schema": SPACE_VIEW_SCHEMA,
+        "version": VERSION,
+        "generated_at": _now_iso(),
+        "ok": True,
+        "read_only": True,
+        "flag": "%s=1" % SPACE_VIEW_ENV,
+        "root": str(root),
+        "target": rel,
+        "target_abs": str(target_path),
+        "hops": int(hops),
+        "dependency": {
+            "in_catalog": bool(changed_detail.get("in_catalog")),
+            "retest_needed": retest_needed,
+            "retest_count": len(retest_needed),
+            "dependents": dependents,
+            "dependents_count": len(dependents),
+            "hold_unknown": gate_res.get("hold_unknown") or [],
+            "mesh": mesh_summary,
+        },
+        "lock": _collect_lock_summary(root, target_path, current_sha),
+        "storage": _collect_storage_refs(target_path),
+        "stale": _collect_stale_summary(root, rel, target_path),
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="부품 변경 영향지도 + 검증 유효기간(재검사 최소화) 게이트")
     parser.add_argument("files", nargs="*", help="바뀐 파일(경로 또는 유일 베이스명)")
@@ -868,7 +1220,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--hops", type=int, default=DEFAULT_HOPS, help="전파 홉 수(기본 2)")
     parser.add_argument("--out", default="", help="결과 JSON 원자 저장 경로(선택)")
     parser.add_argument("--print", dest="print_out", default="1", help="stdout 출력(기본 1)")
-    parser.add_argument("--selftest", action="store_true", help="격리 임시 폴더 자기시험(모호 간선 보류·롤백)")
+    parser.add_argument("--space-view", action="store_true", help="대상 파일 1개의 공간축(의존성·잠금·저장소) 통합 읽기 전용 조회 (끄기: SPACE_VIEW_V1=0)")
+    parser.add_argument("--selftest", action="store_true", help="격리 임시 폴더 자기시험(모호 간선 보류·롤백·공간축)")
     args = parser.parse_args(argv)
 
     if args.selftest:
@@ -897,12 +1250,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps({"ok": False, "error": "out path rejected (정본 또는 state/work_core_runs 덮기 금지 · .json 만)"}, ensure_ascii=False))
             return 2
 
-    result = run_gate(root, changed_raw, hops=args.hops)
+    if args.space_view:
+        targets = [one.strip() for raw in changed_raw for one in str(raw).split(",") if one.strip()]
+        result = run_space_view(root, targets[0], hops=args.hops)
+    else:
+        result = run_gate(root, changed_raw, hops=args.hops)
     if out is not None:
         _atomic_write_json(out, result)
     if str(args.print_out).strip().lower() not in ("0", "false", "off", "no"):
         print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if result.get("ok", True) else 1
 
 
 # ────────────────────────────── 내장 셀프테스트 ──────────────────────────────
@@ -1003,10 +1360,60 @@ def run_selftest() -> Tuple[bool, Dict[str, Any]]:
                 return ok, f"retest={r.get('retest_needed')} keys_absent={'unknown_edges' not in r}"
         return _with_env("0", run)
 
+    def t_space_view_summary() -> Tuple[bool, str]:
+        prev_sv = os.environ.get(SPACE_VIEW_ENV)
+        try:
+            os.environ.pop(SPACE_VIEW_ENV, None)
+            with tempfile.TemporaryDirectory() as td:
+                root = _fixture(Path(td))
+                (root / "scripts" / "b.py").write_text(
+                    'import dup\nNAS = "/mnt/nas_10tb/hermes/sample.md"\nDRV = "gdrive:hermes/bak"\nHER = "~/.hermes/state/x.json"\n\ndef get():\n    return 1\n',
+                    encoding="utf-8",
+                )
+                b_sha = _sha256_file(root / "scripts" / "b.py")
+                (root / "protected_core_hashes.json").write_text(
+                    json.dumps({str(root / "scripts" / "b.py"): b_sha}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                r = run_space_view(root, "scripts/b.py", hops=1)
+                ok = (
+                    r.get("ok") is True
+                    and r.get("read_only") is True
+                    and (r.get("dependency") or {}).get("dependents_count", 0) >= 1
+                    and (r.get("lock") or {}).get("in_protected_baseline") is True
+                    and (r.get("lock") or {}).get("baseline_match") is True
+                    and (r.get("storage") or {}).get("nas_count", 0) >= 1
+                    and (r.get("storage") or {}).get("drive_count", 0) >= 1
+                    and (r.get("storage") or {}).get("hermes_count", 0) >= 1
+                )
+                return ok, f"deps={(r.get('dependency') or {}).get('dependents_count')} lock={(r.get('lock') or {}).get('baseline_match')} stor={(r.get('storage') or {}).get('total_refs')}"
+        finally:
+            if prev_sv is None:
+                os.environ.pop(SPACE_VIEW_ENV, None)
+            else:
+                os.environ[SPACE_VIEW_ENV] = prev_sv
+
+    def t_space_view_flag_off() -> Tuple[bool, str]:
+        prev_sv = os.environ.get(SPACE_VIEW_ENV)
+        try:
+            os.environ[SPACE_VIEW_ENV] = "0"
+            with tempfile.TemporaryDirectory() as td:
+                root = _fixture(Path(td))
+                r = run_space_view(root, "scripts/b.py", hops=1)
+                ok = r.get("ok") is True and r.get("status") == "SPACE_VIEW_DISABLED"
+                return ok, f"status={r.get('status')}"
+        finally:
+            if prev_sv is None:
+                os.environ.pop(SPACE_VIEW_ENV, None)
+            else:
+                os.environ[SPACE_VIEW_ENV] = prev_sv
+
     for name, fn in (
         ("pos_ambiguous_edge_held", t_ambiguous_edge_held),
         ("pos_ambiguous_edge_not_triggered", t_ambiguous_edge_not_triggered),
         ("neg_rollback_flag_off", t_rollback_flag_off),
+        ("pos_space_view_summary", t_space_view_summary),
+        ("neg_space_view_flag_off", t_space_view_flag_off),
     ):
         try:
             ok, detail = fn()

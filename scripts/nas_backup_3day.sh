@@ -248,6 +248,35 @@ TRANSFER_PATH="$NAS_PATH"
 if [ "${BACKUP_P0_GUARD_V1:-1}" != "0" ] && [ "${NAS_BACKUP_PARTIAL_V1:-1}" != "0" ]; then
   TRANSFER_PATH="${NAS_PATH}.partial"
 fi
+# 261231 P1 (261231-275): NAS 최종본이 이미 같은 크기·해시로 확정돼 있으면 30.5GB 재전송을 건너뛴다.
+#   12-31 03:56 CIFS EFAULT(14)·rsync rc=11 3회 실패 재발 방지.
+#   대조: 로컬 스테이징 크기 == NAS 최종본 크기(stat) AND 로컬 sha256 == checksums.txt 에 기록된 이 아카이브의 sha.
+#   (NAS 30GB 를 다시 읽어 해시하지 않는다 — 읽기가 곧 실패 지점. checksums.txt 항목은 이전 실행의 확정 검증 기록이다.)
+#   롤백: NAS_BACKUP_SKIP_IF_SAME_V1=0 → 종전처럼 항상 전송.
+# >>> NAS_SKIP_SAME guard
+NAS_SKIP_SAME=0
+if [ "${NAS_BACKUP_SKIP_IF_SAME_V1:-1}" != "0" ]; then
+  if [ -f "$NAS_PATH" ] && [ -s "$LOCAL_TAR" ]; then
+    _skip_nas_sz=$(stat -c%s "$NAS_PATH" 2>/dev/null || echo -1)
+    _skip_loc_sz=$(stat -c%s "$LOCAL_TAR" 2>/dev/null || echo -2)
+    if [ "$_skip_nas_sz" = "$_skip_loc_sz" ] && [ "$_skip_nas_sz" -gt 0 ]; then
+      _skip_loc_sha=$(sha256sum "$LOCAL_TAR" | cut -d' ' -f1)
+      _skip_rec_sha=$(awk -v n="$BACKUP_NAME" '$2==n {s=$3} END{print s}' "$CHECKSUM_FILE" 2>/dev/null)
+      if [ -n "$_skip_loc_sha" ] && [ "$_skip_loc_sha" = "$_skip_rec_sha" ]; then
+        NAS_SKIP_SAME=1
+        NAS_SHA="$_skip_loc_sha"
+        log "SKIP: NAS 최종본 크기·해시 일치 — 재전송 생략 ($BACKUP_NAME, ${_skip_nas_sz}B, sha=$NAS_SHA)"
+        backup_event nas_skip_same file="$BACKUP_NAME" bytes="$_skip_nas_sz" sha="$_skip_loc_sha"
+      fi
+    fi
+  fi
+fi
+# <<< NAS_SKIP_SAME guard
+if [ "$NAS_SKIP_SAME" = "1" ]; then
+  log "NAS 전송 생략: 이미 같은 최종본이 NAS에 있음 (원자 확정 상태)"
+  backup_event nas_integrity_ok
+  backup_event hash_compare_ok
+else
 log "NAS 전송 시작... (dest=$(basename "$TRANSFER_PATH"))"
 backup_event nas_sync_start
 # 261228: rsync 정체/일시 오류 대비 --timeout=120(멈추면 120초에 끊음) + 30초 대기 최대 3회 시도.
@@ -321,6 +350,8 @@ else
 fi
 fi
 
+fi  # NAS_SKIP_SAME: 1이면 위 전송·NAS 재검증 블록을 통째로 건너뛴다
+
 # 5. 복구 검증: 추출 없이 tar 내부 직접 확인
 log "필수 파일 복구 검증"
 backup_event recovery_drill_start
@@ -359,7 +390,11 @@ fi
 # 7. 해시기록
 SHA="${NAS_SHA:-$(sha256sum "$LOCAL_TAR" | cut -d' ' -f1)}"
 ARCHIVE_TS="${BACKUP_NAME#hermes_full_}"; ARCHIVE_TS="${ARCHIVE_TS%.tar.gz}"
-echo "$ARCHIVE_TS $BACKUP_NAME $SHA" >> "$CHECKSUM_FILE"
+if [ "$NAS_SKIP_SAME" = "1" ] && grep -q " $BACKUP_NAME $SHA\$" "$CHECKSUM_FILE" 2>/dev/null; then
+  log "해시기록: checksums.txt 에 같은 항목이 이미 있음 — 중복 추가 생략"
+else
+  echo "$ARCHIVE_TS $BACKUP_NAME $SHA" >> "$CHECKSUM_FILE"
+fi
 log "해시: $SHA"
 
 # 8. TTL 정리: full 30일, quarantine 90일, 로컬 staging 2개 보존

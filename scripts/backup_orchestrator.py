@@ -539,6 +539,93 @@ def _db_generations():
     return out
 
 
+def _archive_dependencies():
+    """Check the two timer consumers without launching jobs from the saved units."""
+    root = HERMES_ROOT.resolve()
+    broken = []
+    for count in (27, 37):
+        relative = pathlib.Path("archive") / f"timers_{count}_backup_2026-12-22.json"
+        path = root / relative
+        try:
+            target = path.resolve(strict=True)
+            if not target.is_relative_to(root):
+                raise ValueError("outside_hermes")
+            units = json.loads(target.read_bytes()).get("units") if target.is_file() else None
+            if not isinstance(units, dict) or not units:
+                raise ValueError("invalid_units")
+        except (OSError, ValueError, AttributeError, RuntimeError) as exc:
+            reason = "missing_or_broken_link" if isinstance(exc, FileNotFoundError) else str(exc)
+            broken.append({"path": str(relative), "reason": reason})
+    return broken
+
+
+def _receipt_issues(receipt):
+    if not isinstance(receipt, dict):
+        return {"receipt": "missing_or_unwritten"}
+    issues = {}
+    verdict = receipt.get("verdict")
+    if not isinstance(verdict, dict) or verdict.get("status") != "PASS":
+        issues["receipt"] = verdict if isinstance(verdict, dict) else "invalid_verdict"
+        if isinstance(receipt.get("destinations"), dict):
+            issues["destinations"] = receipt["destinations"]
+    pending = receipt.get("pending_latest")
+    if pending is not None:
+        verdict = pending.get("verdict") if isinstance(pending, dict) else None
+        if not isinstance(verdict, dict) or verdict.get("status") != "PASS":
+            issues["latest"] = verdict if isinstance(verdict, dict) else "invalid_latest_verdict"
+            if isinstance(pending, dict) and isinstance(pending.get("destinations"), dict):
+                issues.setdefault("destinations", pending["destinations"])
+    return issues
+
+
+def _receipt_dry_run():
+    """Restore the receipt's exact local generation without publishing or starting a backup."""
+    import re
+
+    broken = _archive_dependencies()
+    result = {"ok": False, "read_only": True, "archive_issues": broken}
+    if broken:
+        return result
+    try:
+        if BACKUP_RECEIPT_FILE.resolve(strict=True) != HERMES_ROOT.resolve() / "state/backup_receipt/backup_receipt.json":
+            raise ValueError("receipt_path_invalid")
+        raw = BACKUP_RECEIPT_FILE.read_bytes()
+        receipt = json.loads(raw)
+        manifest = receipt["manifest"].copy()
+        checksum = manifest.pop("manifest_sha256")
+        generation = receipt["generation"]
+        required = manifest["required"]["queue.db"]
+        if (not re.fullmatch(r"[0-9]{8}_[0-9]{6}", generation)
+                or manifest["generation"] != generation
+                or not re.fullmatch(r"[0-9a-f]{64}", required)
+                or hashlib.sha256(_canonical_json(manifest)).hexdigest() != checksum):
+            raise ValueError("manifest_mismatch")
+        sample = HERMES_ROOT.resolve() / DB_INTEG_DIR.relative_to(HERMES_ROOT) / generation / "queue.db"
+        if sample.resolve(strict=True) != sample or not sample.is_file():
+            raise ValueError("sample_path_invalid")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
+        result["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
+        return result
+    drill = restore_drill(snapshot=sample)
+    sample_ok = (drill.get("ok") is True and drill.get("sha256") == required
+                 and drill.get("restored_sha256") == required and drill.get("restored_bytes", 0) > 0)
+    issues = _receipt_issues(receipt)
+    try:
+        if BACKUP_RECEIPT_FILE.read_bytes() != raw:
+            issues["receipt_changed"] = True
+    except OSError:
+        issues["receipt_changed"] = True
+    result.update(generation=generation, receipt_sha256=hashlib.sha256(raw).hexdigest(),
+                  manifest_sha256=checksum, expected_sha256=required,
+                  sample={"ok": sample_ok, "sha256": drill.get("sha256"),
+                          "restored_sha256": drill.get("restored_sha256"),
+                          "bytes": drill.get("restored_bytes"), "integrity": drill.get("integrity"),
+                          "elapsed_sec": drill.get("elapsed_sec"),
+                          "reason": None if sample_ok else drill.get("reason") or "sample_hash_mismatch"},
+                  coverage_issues=issues, ok=sample_ok and not issues)
+    return result
+
+
 def _offsite_latest_snapshot(timeout=240):
     """오프사이트 restic(rclone:jiwoo:) 최신 스냅숏 메타. 실패/없음 → None.
     주의: `--latest 1` 은 host/paths/tags 그룹별 최신을 주므로 전체 중 가장 늦은 스냅숏을 직접 고른다."""
@@ -628,6 +715,7 @@ def build_backup_receipt(tmp_root="/tmp"):
         return None
     started_iso = _iso_ts()
     snap = _offsite_latest_snapshot()
+    dr_guard = _env_on("DR_GUARD_ENABLED")
 
     def _gen_receipt(gen_dir):
         gen = gen_dir.name
@@ -669,10 +757,15 @@ def build_backup_receipt(tmp_root="/tmp"):
                     "generation": gen,
                     "destination_id": dest_id,
                     "finished_at": restore_res.get("ts") or _iso_ts(),
-                    "hashes": {"queue.db": sha},
+                    "hashes": {"queue.db": (restore_res.get("restored_sha256") or sha) if dr_guard else sha},
                     "db_integrity": {"queue.db": "PASS" if restore_res.get("integrity") == "ok" else "FAIL"},
                 },
             })
+            if dr_guard and "restored_bytes" in restore_res:
+                copies[-1]["restore"].update(
+                    sample_bytes=restore_res["restored_bytes"],
+                    sample_elapsed_sec=restore_res.get("elapsed_sec"),
+                )
             notes[dest_id] = {"ok": ok,
                               "reason": restore_res.get("reason") or ("" if ok else "verify_failed"),
                               "sha256": sha if ok else (restore_res.get("sha256") or "")}
@@ -740,6 +833,8 @@ def build_backup_receipt(tmp_root="/tmp"):
         os.replace(tmp, BACKUP_RECEIPT_FILE)
     except Exception as e:
         log("BACKUP_RECEIPT write_failed %s" % type(e).__name__)
+        if dr_guard:
+            return None
     v = receipt.get("verdict", {})
     extra = ""
     if receipt.get("pending_latest"):
@@ -753,6 +848,33 @@ def build_backup_receipt(tmp_root="/tmp"):
 
 def main():
     argv = sys.argv[1:]
+    supported = {"--dry-run", "--mount-check", "--restore-drill", "--321-check", "--receipt-check"}
+    if "--help" in argv or "-h" in argv:
+        print("backup_orchestrator.py [--dry-run | --mount-check | --restore-drill | "
+              "--321-check | --receipt-check [--dry-run]]")
+        return 0
+    if set(argv) - supported or len(set(argv) - {"--dry-run"}) > 1:
+        print("BACKUP_DR_ALERT invalid_arguments", file=sys.stderr)
+        return 2
+    dry_run = "--dry-run" in argv
+    dr_guard = _env_on("DR_GUARD_ENABLED")
+    if dry_run and "--receipt-check" in argv:
+        if not dr_guard:
+            print("BACKUP_DR_ALERT receipt_sample_disabled", file=sys.stderr)
+            return 2
+        result = _receipt_dry_run()
+        print(json.dumps(result, ensure_ascii=False), file=sys.stdout if result["ok"] else sys.stderr)
+        return 0 if result["ok"] else 1
+    if dr_guard and not set(argv) & {"--mount-check", "--restore-drill", "--321-check"}:
+        broken = _archive_dependencies()
+        if broken:
+            message = "BACKUP_DR_ALERT " + json.dumps({"archive": broken}, ensure_ascii=False)
+            if dry_run or "--receipt-check" in argv:
+                print(message, file=sys.stderr)
+                return 1
+            log(message)
+    else:
+        broken = []
     if "--mount-check" in argv:
         checks = {p: mount_check(p) for p in sorted({x for ps in UNIT_MOUNTS.values() for x in ps})}
         ok = all(c.get("ok") for c in checks.values())
@@ -769,13 +891,15 @@ def main():
         return 0 if r321.get("ok") else 1
     if "--receipt-check" in argv:
         rcpt = build_backup_receipt()
-        print(json.dumps({"ok": bool(rcpt),
+        issues = _receipt_issues(rcpt) if dr_guard else {}
+        print(json.dumps({"ok": bool(rcpt) and not issues,
                           "generation": (rcpt or {}).get("generation"),
                           "verdict": (rcpt or {}).get("verdict"),
                           "pending_latest": (rcpt or {}).get("pending_latest"),
                           "destinations": (rcpt or {}).get("destinations")}, ensure_ascii=False))
-        return 0 if rcpt else 1
-    dry_run = "--dry-run" in argv
+        if issues:
+            print("BACKUP_DR_ALERT " + json.dumps(issues, ensure_ascii=False), file=sys.stderr)
+        return 0 if rcpt and not issues else 1
     _bk_lf = None if dry_run else _acquire_backup_flock()
     wait_cap = int(os.environ.get("BACKUP_ORCH_WAIT_SEC", "180") or "180")
     if wait_cap <= 0:
@@ -790,7 +914,7 @@ def main():
             print(m + " (dry-run)")
         else:
             log(m)
-    failed = []
+    failed = ["archive-dependencies"] if broken else []
     for unit in units:
         if ok_today(unit, dry_run=dry_run):
             msg = f"ok {unit}" + (" (dry-run)" if dry_run else "")
@@ -869,21 +993,33 @@ def main():
         if _env_on("BACKUP_RECEIPT_CONTRACT_V1"):
             try:
                 _rcpt = build_backup_receipt()
-                if _rcpt is None:
+                issues = _receipt_issues(_rcpt) if dr_guard else {}
+                if issues:
+                    log("BACKUP_DR_ALERT " + json.dumps(issues, ensure_ascii=False))
+                    failed.append("backup-receipt")
+                elif _rcpt is None:
                     log("BACKUP_RECEIPT skipped/disabled")
             except Exception as e:
                 log("BACKUP_RECEIPT FAIL %s: %s" % (type(e).__name__, str(e)[:100]))
+                if dr_guard:
+                    failed.append("backup-receipt")
     elif dry_run:
         if _env_on("BACKUP_RESTORE_DRILL_V1") and _drill_due_today():
             print("restore_drill_due (dry-run)")
     if failed:
         msg = "[백업 재시도 실패] " + ", ".join(failed) + " — 오늘 백업 미완료, 총괄 확인 필요"
+        if dry_run:
+            print(msg, file=sys.stderr)
+            return 1
         r = subprocess.run([sys.executable, str(pathlib.Path.home()/".hermes/scripts/team_bus.py"),
                             "send","#총괄",msg,"--from","muse_4","--kind","wake"],
                            capture_output=True, text=True, timeout=60)
         log(f"alert sent rc={r.returncode} failed={failed}")
         return 1
-    log("orchestrator done all ok")
+    if dry_run:
+        print("orchestrator preview completed")
+    else:
+        log("orchestrator done all ok")
     return 0
 
 # === BACKUP_FLOCK_V1 (롤백: BACKUP_FLOCK_V1=0) ===

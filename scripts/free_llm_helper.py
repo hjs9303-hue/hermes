@@ -347,6 +347,149 @@ def reset_model_guard() -> None:
         _model_guard_write({})
 
 
+# ── 261231-315 FREE_LLM_FAIL_COOLDOWN_V1: 호출자(agent)별 5연속 실패 10분 냉각 ──
+# 제공자 회로(아래 FREE_LLM_CIRCUIT_V1)와 별개로, 같은 호출자가 입구 호출 전체 실패를
+# 5번 연속 내면 그 호출자만 600초 막아 배치 폭주(study_stage2 류)를 공용 입구에서 끊는다.
+# - 셈 단위는 엔드포인트 시도가 아니라 입구 호출 1건(_d10_rr·_chain_call·call_role_detail).
+# - 다른 호출자는 무영향, 성공 1회로 연속 실패 초기화, 마지막 실패 후 1시간이 지나면
+#   연속 셈을 새로 시작한다(오래전 실패와 합쳐 갑자기 막지 않음).
+# - 냉각 중 차단된 호출은 실패로 다시 세지 않는다(냉각 연장 방지). 냉각 만료 뒤 첫 호출은
+#   탐색으로 허용하고, 또 실패하면 즉시 재냉각한다.
+# - 상태는 프로세스 간 flock 으로 공유한다(배치 일꾼이 여럿이어도 한 셈).
+# 1초 롤백: FREE_LLM_FAIL_COOLDOWN_V1=0 → 검사·기록 모두 no-op(기존 경로 그대로).
+CALLER_COOLDOWN_PATH = pathlib.Path(os.environ.get(
+    "FREE_LLM_CALLER_COOLDOWN_PATH",
+    "/home/fred9303/.hermes/state/free_llm_caller_cooldown.json"))
+_CALLER_COOLDOWN_LOCK = threading.Lock()
+_CALLER_COOLDOWN_THRESHOLD = 5
+_CALLER_COOLDOWN_SEC = 600.0
+_CALLER_COOLDOWN_STALE_SEC = 3600.0
+
+
+def _caller_cooldown_enabled() -> bool:
+    return _flh_flag_on("FREE_LLM_FAIL_COOLDOWN_V1")
+
+
+def _caller_key(caller) -> str:
+    return str(caller or "").strip()[:80]
+
+
+@contextlib.contextmanager
+def _caller_cooldown_flock():
+    """여러 일꾼 프로세스가 같은 상태 파일을 동시에 고치지 않도록 스레드+파일 잠금."""
+    with _CALLER_COOLDOWN_LOCK:
+        fh = None
+        try:
+            CALLER_COOLDOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(CALLER_COOLDOWN_PATH.with_suffix(".lock"), "a+")  # noqa: SIM115
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        except Exception:  # noqa: BLE001
+            fh = None
+        try:
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+                try:
+                    fh.close()
+                except Exception:  # noqa: BLE001, S110
+                    pass
+
+
+def _caller_cooldown_load() -> dict:
+    try:
+        data = json.loads(CALLER_COOLDOWN_PATH.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _caller_cooldown_save(data: dict) -> None:
+    try:
+        CALLER_COOLDOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CALLER_COOLDOWN_PATH.with_name(
+            CALLER_COOLDOWN_PATH.name + f".tmp{os.getpid()}")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, CALLER_COOLDOWN_PATH)
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
+def caller_cooldown_remaining(caller, now: float | None = None) -> float:
+    """호출자가 냉각 중이면 남은 초, 아니면 0.0(꺼짐·빈 호출자·만료 뒤 탐색 허용)."""
+    key = _caller_key(caller)
+    if not key or not _caller_cooldown_enabled():
+        return 0.0
+    rec = _caller_cooldown_load().get(key)
+    if not isinstance(rec, dict):
+        return 0.0
+    try:
+        until = float(rec.get("until", 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    now = _CLOCK() if now is None else now
+    return max(0.0, until - now)
+
+
+def _caller_cooldown_record(caller, ok: bool, now: float | None = None):
+    """입구 호출 1건의 결과를 반영한다. 성공=이력 제거, 5연속 실패=600초 냉각."""
+    key = _caller_key(caller)
+    if not key or not _caller_cooldown_enabled():
+        return None
+    now = _CLOCK() if now is None else now
+    with _caller_cooldown_flock():
+        data = _caller_cooldown_load()
+        if ok:
+            if key in data:
+                data.pop(key, None)
+                _caller_cooldown_save(data)
+            return None
+        rec = data.get(key)
+        if not isinstance(rec, dict):
+            rec = {"fails": 0, "until": 0.0, "trip_count": 0}
+        try:
+            last = float(rec.get("last_fail_ts", 0) or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if last and now - last > _CALLER_COOLDOWN_STALE_SEC:
+            rec["fails"] = 0  # 오래전 실패와 합치지 않는다
+        try:
+            rec["fails"] = int(rec.get("fails", 0)) + 1
+        except (TypeError, ValueError):
+            rec["fails"] = 1
+        rec["last_fail_ts"] = now
+        try:
+            until = float(rec.get("until", 0) or 0)
+        except (TypeError, ValueError):
+            until = 0.0
+        if rec["fails"] >= _CALLER_COOLDOWN_THRESHOLD and until <= now:
+            rec["until"] = now + _CALLER_COOLDOWN_SEC
+            try:
+                rec["trip_count"] = int(rec.get("trip_count", 0)) + 1
+            except (TypeError, ValueError):
+                rec["trip_count"] = 1
+        data[key] = rec
+        # 낡은 이력 정리(파일이 무한히 자라지 않게): 냉각 끝났고 1시간 지난 것만 제거
+        for k in [k for k, v in data.items() if k != key and isinstance(v, dict)
+                  and float(v.get("until", 0) or 0) <= now
+                  and now - float(v.get("last_fail_ts", 0) or 0) > _CALLER_COOLDOWN_STALE_SEC]:
+            data.pop(k, None)
+        _caller_cooldown_save(data)
+        return dict(rec)
+
+
+def caller_cooldown_status(caller: str = "") -> dict:
+    """진단용: 호출자별 연속 실패·냉각 상태(읽기 전용)."""
+    data = _caller_cooldown_load()
+    if caller:
+        key = _caller_key(caller)
+        return {key: data.get(key)} if key in data else {}
+    return data
+
+
 # ───────────────────────── FREE_LLM_CIRCUIT_V1 (261225-P1-FREE-LLM-99ERR-FIX) ─────────────────────────
 # 최근 슬라이딩 윈도우(기본 30분)에서 표본 >= 10 이고 실패율 > 80% 이거나 429/401/403 연속 5회이면
 # 그 무료 레인을 30분 격리(OPEN, 재격리 60→120분 상한)한다. 격리가 끝나면 10분에 1건만
@@ -1889,6 +2032,10 @@ def _proxy_route_raw(eid: str, model: str, payload: dict, timeout: int = DEFAULT
             decision_out.clear()
             decision_out.update({"kind": kind, "submitted": submitted, "status": status,
                                  "authority": True, "budget_ok": True})
+    strict = (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0")
+    if strict:
+        from zr_modules.llm_pipeline_v1 import _l6_headers, _l6_post
+        l6_headers = _l6_headers(payload,PROXY_ROUTE_URL,ticket_id)
     ids = _proxy_route_models()
     if ids is None:
         _note("preflight_transport", False)
@@ -1908,8 +2055,8 @@ def _proxy_route_raw(eid: str, model: str, payload: dict, timeout: int = DEFAULT
         req = urllib.request.Request(
             PROXY_ROUTE_URL.rstrip("/") + "/v1/chat/completions",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=max(float(timeout or 0), 1.0)) as r:
+            headers=({**headers,**l6_headers} if strict else headers), method="POST")
+        with (_l6_post if strict else urllib.request.urlopen)(req, timeout=max(float(timeout or 0), 1.0)) as r:
             if getattr(r, "status", 0) != 200:
                 _note(_proxy_route_http_kind(getattr(r, "status", 0)), True, getattr(r, "status", 0))
                 _proxy_route_bump("direct_fallback_calls", "http_%s" % getattr(r, "status", 0))
@@ -2339,11 +2486,39 @@ def _l6_keys(packets, eid):
     return {k: snap[k] for k in keys}
 
 
+# 261231 SLOT3 FREE_LLM_L6_BIND_V1: 상위 호출부(_chain_call·_d10_rr·call_role_detail)가 받은
+#   l6_packets/L6 binding 을 _call_endpoint·_usage_log·_rr_log 로 넘기는 스위치(기본 1 · =0 1초 롤백).
+#   HERMES_L6!=1 이면 _l6_keys 가 {} 를 돌려주므로 기존 호출 동작·로그는 100% 그대로다.
+_L6_BIND_ENV = "FREE_LLM_L6_BIND_V1"
+
+
+def _l6_bind_on() -> bool:
+    """FREE_LLM_L6_BIND_V1=0 이면 상위 호출부 L6 바인딩 전달을 끈다(1초 롤백)."""
+    return os.getenv(_L6_BIND_ENV, "1").strip() != "0"
+
+
+def _l6_bind_for(l6_packets, l6_binding, eid):
+    """l6_packets(eid별 패킷 dict) 또는 l6_binding(단건 패킷)에서 eid 바인딩을 꺼낸다.
+    롤백 스위치·미승인(HERMES_L6!=1)·형식불량이면 None → 하위호환(기존과 동일)."""
+    if not _l6_bind_on():
+        return None
+    try:
+        _eid = _norm_eid(eid)
+        if isinstance(l6_packets, dict):
+            return (_l6_keys(l6_packets, _eid) or _l6_keys(l6_packets, eid) or None)
+        if isinstance(l6_binding, dict):
+            return _l6_keys({_eid: l6_binding}, _eid) or None
+    except Exception:
+        return None
+    return None
+
+
 def _call_endpoint(eid: str, messages: list, model: str | None = None, max_tokens: int = 400,
                    timeout: int = DEFAULT_TIMEOUT, public_data: bool = False,
                    force: bool = False, temperature=None, agent: str | None = None,
                    reasoning_budget: int | None = None, ticket_id=None, *,
-                   task_id=None, run_id=None, call_id=None, payload_sha=None) -> dict:
+                   task_id=None, run_id=None, call_id=None, payload_sha=None,
+                   l6_binding=None) -> dict:
     """단일 무료 엔드포인트 호출. 예외를 던지지 않고 결과 dict를 돌려준다."""
     eid = _norm_eid(eid)
     table, _order = _endpoint_table()
@@ -2429,6 +2604,8 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
             _hold_res = _proxy_route_hold_result(eid, model, _route_dec_out, int((time.time() - t0) * 1000))
             if _hold_res is not None:
                 return _hold_res
+    if (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0") and raw is None:
+        return {"ok":False,"text":"","error":"L6_PROXY_ONLY","ms":0,"status":None}
     # 28) 통신 지수 백오프: 일시 네트워크 오류만 2s→4s→8s 로 최대 3회 재시도
     try:
         max_retry = int(os.getenv("LLM_BACKOFF_MAX_RETRY", "3")) if _llm_guard_enabled() else 0
@@ -2595,14 +2772,22 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
                 "error": f"invalid_json: {type(exc).__name__}: {str(exc)[:80]}"}
     _pu = _usage_from_response(data)   # 261230: 직통 응답도 실측 usage 를 기록부로 넘긴다
     text = _extract_text(ep, data)
-    if task_id is not None and not _via_proxy_logged and ep.get("kind") == "gemini":
+    # 261231 SLOT3: l6_binding(상위 호출부 전달) 우선, 없으면 기존 task_id 바인딩(하위호환).
+    _l6_obs = None
+    if l6_binding is not None:
+        if _l6_bind_on() and isinstance(l6_binding, dict):
+            _l6_obs = dict(l6_binding)
+    elif task_id is not None:
+        _l6_obs = dict(task_id=task_id, run_id=run_id, call_id=call_id, payload_sha=payload_sha)
+        if ticket_id is not None:
+            _l6_obs["ticket_id"] = ticket_id
+    _l6_logged = False
+    if _l6_obs is not None and not _via_proxy_logged and ep.get("kind") == "gemini":
         try:
-            binding = dict(task_id=task_id, run_id=run_id, call_id=call_id, payload_sha=payload_sha)
-            if ticket_id is not None:
-                binding["ticket_id"] = ticket_id
-            if _l6_keys({eid: binding}, eid):
+            if _l6_keys({eid: _l6_obs}, eid):
                 _usage_log(eid, model, "", ms, agent or "gemini", error="" if text else "empty_content",
-                           ticket_id=ticket_id, usage=_pu, l6_binding=binding)
+                           ticket_id=ticket_id, usage=_pu, l6_binding=_l6_obs)
+                _l6_logged = True
         except Exception:
             pass  # Observation failure never retries the completed effect.
     if not text:
@@ -2635,7 +2820,7 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
         circuit_record(eid, False, 200)
         _bump(False)
         return {"ok": False, "text": "", "status": 200, "ms": ms, "error": _err,
-                "provider_usage": _pu, **_extra}
+                "provider_usage": _pu, **_extra, **({"l6_logged": True} if _l6_logged else {})}
     if _rg_state is not None:
         try:
             _retry_guard_finish(_rg_state, "OK", "COMMITTED", now=time.time())
@@ -2651,7 +2836,8 @@ def _call_endpoint(eid: str, messages: list, model: str | None = None, max_token
         pass
     _bump(True)
     return {"ok": True, "text": text, "status": 200, "ms": ms, "error": "",
-            "via_proxy_logged": _via_proxy_logged, "provider_usage": _pu}
+            "via_proxy_logged": _via_proxy_logged, "provider_usage": _pu,
+            **({"l6_logged": True} if _l6_logged else {})}
 
 
 def _bump(ok: bool):
@@ -2668,30 +2854,43 @@ def helper_stats() -> dict:
 
 # ───────────────────────── 체인 호출 ─────────────────────────
 def _chain_call(steps: list, messages: list, max_tokens: int, public_data: bool,
-                timeout: int = DEFAULT_TIMEOUT, ticket_id=None, caller=None) -> tuple[str, dict]:
+                timeout: int = DEFAULT_TIMEOUT, ticket_id=None, caller=None, *,
+                l6_packets=None, l6_binding=None) -> tuple[str, dict]:
     _source = None
     if _flh_flag_on("V02_USAGE_CONTEXT"):
         _source = caller or inject_agent_header().get("x-hermes-agent")
     steps = _without_locked_steps(steps)   # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
+    _caller = caller or _source or inject_agent_header().get("x-hermes-agent") or "free_llm_chain"
+    _cool = caller_cooldown_remaining(_caller) if steps else 0.0
+    if _cool > 0:  # 261231-315: 5연속 실패 호출자 10분 냉각(차단 호출은 다시 세지 않음)
+        return "", {"endpoint": None, "model": None, "status": None, "ms": 0,
+                    "error": f"caller_cooldown:{_cool:.0f}s"}
     last = {}
     for step in steps:
         eid, model = step[0], step[1]
         _mt, _to = max_tokens, timeout
+        _l6b = _l6_bind_for(l6_packets, l6_binding, eid)   # 261231 SLOT3: L6 정체성(있을 때만)
         if _norm_eid(eid) == "nvidia":
             # 261227: NVIDIA 추론 모델은 reasoning 토큰을 따로 먹어 500토큰·10초로는 빈 응답/타임아웃이 난다
             _mt, _to = max(int(max_tokens or 0), 1200), max(int(timeout or 0), 35)
         res = _call_endpoint(eid, messages, model=model, max_tokens=_mt,
                              timeout=_to, public_data=public_data, ticket_id=ticket_id, agent=_source,
-                             reasoning_budget=(_summary_reasoning_budget() if _norm_eid(eid) == "nvidia" else None))
+                             reasoning_budget=(_summary_reasoning_budget() if _norm_eid(eid) == "nvidia" else None),
+                             **(({"l6_binding": _l6b}) if _l6b else {}))
         _ok = bool(res.get("ok") and res.get("text"))
-        _usage_log(_norm_eid(eid), model, res.get("text") if _ok else "", res.get("ms"),
-                   _source or "free_llm_chain", "" if _ok else str(res.get("error") or "fail"),
-                   skipped=bool(res.get("skipped")), ticket_id=ticket_id,
-                   via_proxy=bool(res.get("via_proxy_logged")), usage=res.get("provider_usage"))
+        if not res.get("l6_logged"):   # gemini 관측행은 _call_endpoint 가 이미 남김(중복 0)
+            _usage_log(_norm_eid(eid), model, res.get("text") if _ok else "", res.get("ms"),
+                       _source or "free_llm_chain", "" if _ok else str(res.get("error") or "fail"),
+                       skipped=bool(res.get("skipped")), ticket_id=ticket_id,
+                       via_proxy=bool(res.get("via_proxy_logged")), usage=res.get("provider_usage"),
+                       l6_binding=_l6b)
         last = {"endpoint": eid, "model": model, "status": res.get("status"),
                 "ms": res.get("ms"), "error": res.get("error")}
         if _ok:
+            _caller_cooldown_record(_caller, True)
             return res["text"], {"endpoint": eid, "model": model, "ms": res.get("ms")}
+    if steps:  # 실제로 시도한 입구 호출만 실패로 센다(전부 잠금=제공자 문제)
+        _caller_cooldown_record(_caller, False)
     return "", last
 
 
@@ -2920,13 +3119,40 @@ def _ticket_id_field(ticket_id=None) -> dict:
         return {}
 
 
+def _usage_skip_guard(via_proxy: bool = False, l6_binding=None, l6_logged: bool = False) -> bool:
+    """중복 기록(프록시 실측·gemini L6 선기록) 및 미승인 L6 바인딩 기록을 공통 차단한다."""
+    if l6_logged:
+        return True
+    if via_proxy and _flh_flag_on("FREE_LLM_USAGE_PROXY_DEDUP_V1"):
+        return True
+    if l6_binding is not None and not _l6_admit():
+        return True
+    return False
+
+
+def _apply_l6_usage_fields(rec: dict, l6_binding, has_real: bool) -> None:
+    """_rr_log·_usage_log 공통 L6 정체성 필드 및 미실측 토큰 마스킹."""
+    if l6_binding is None:
+        return
+    rec.update(l6_binding)
+    if "ticket_id" not in l6_binding:
+        rec.pop("ticket_id", None)
+    if not has_real:
+        rec.update({"in": None, "out": None, "usage_src": "UNKNOWN", "est": True})
+
+
 def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
-            skipped: bool = False, ticket_id=None, via_proxy: bool = False, usage=None) -> None:
+            skipped: bool = False, ticket_id=None, via_proxy: bool = False, usage=None,
+            *, l6_binding=None, l6_logged: bool = False) -> None:
     """일꾼별·모델별 성공/실패 로그(프록시 llm-usage.jsonl 과 같은 형식 + free_rr 표시 + ms).
     261228: skipped=True(시도 전 차단: 회로 열림·error_hash_stop 등)는 실제 호출 실패와 분리해 남긴다.
     261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다.
     261230 DIRECT_USAGE_V1: usage 가 오면 provider 실측 in/out 을 그대로 적는다(est 표식 없음). 롤백 FREE_LLM_USAGE_REAL_TOKENS_V1=0."""
-    if via_proxy and _flh_flag_on("FREE_LLM_USAGE_PROXY_DEDUP_V1"):
+    _skip_fn = globals().get("_usage_skip_guard")
+    if _skip_fn is not None:
+        if _skip_fn(via_proxy=via_proxy, l6_binding=l6_binding, l6_logged=l6_logged):
+            return
+    elif l6_logged or (via_proxy and _flh_flag_on("FREE_LLM_USAGE_PROXY_DEDUP_V1")) or (l6_binding is not None and not _l6_admit()):
         return
     try:
         _real_ok = (_flh_flag_on("FREE_LLM_USAGE_REAL_TOKENS_V1"))
@@ -2957,6 +3183,15 @@ def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
         if os.getenv("D10_ID") == "1":
             from v02_usage_context import d10_identity
             d10_identity(rec, agent)
+        _apply_fn = globals().get("_apply_l6_usage_fields")
+        if _apply_fn is not None:
+            _apply_fn(rec, l6_binding, _has_real)
+        elif l6_binding is not None:   # 261231 SLOT3: _usage_log 와 같은 L6 정체성 필드 규칙
+            rec.update(l6_binding)
+            if "ticket_id" not in l6_binding:
+                rec.pop("ticket_id", None)
+            if not _has_real:
+                rec.update({"in": None, "out": None, "usage_src": "UNKNOWN", "est": True})
         RR_USAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with RR_USAGE_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -2966,14 +3201,18 @@ def _rr_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
 
 def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
                skipped: bool = False, ticket_id=None, via_proxy: bool = False, usage=None,
-               *, l6_binding=None) -> None:
+               *, l6_binding=None, l6_logged: bool = False) -> None:
     """역할·요약 체인 호출도 llm-usage.jsonl 에 남긴다(261227 · 오늘 성공률·속도 실측용). 롤백: FREE_LLM_USAGE_LOG_V1=0.
     261228: skipped=True(시도 전 차단)는 실제 호출 실패와 분리해 남긴다.
     261228 USAGE_EST_MARK/PROXY_DEDUP: in=0·문자수/4 추정 행은 est=True 를 붙이고, llm_proxy 가 실측 usage 행을 이미 남긴 호출은 다시 쓰지 않는다.
     261230 DIRECT_USAGE_V1: usage 가 오면 provider 실측 in/out 을 그대로 적는다(est 표식 없음). 롤백 FREE_LLM_USAGE_REAL_TOKENS_V1=0."""
-    if not _flh_flag_on("FREE_LLM_USAGE_LOG_V1") or (l6_binding is not None and not _l6_admit()):   # 261230 L5-B: flag_registry 경유
+    if not _flh_flag_on("FREE_LLM_USAGE_LOG_V1"):   # 261230 L5-B: flag_registry 경유
         return
-    if via_proxy and _flh_flag_on("FREE_LLM_USAGE_PROXY_DEDUP_V1"):
+    _skip_fn = globals().get("_usage_skip_guard")
+    if _skip_fn is not None:
+        if _skip_fn(via_proxy=via_proxy, l6_binding=l6_binding, l6_logged=l6_logged):
+            return
+    elif l6_logged or (l6_binding is not None and not _l6_admit()) or (via_proxy and _flh_flag_on("FREE_LLM_USAGE_PROXY_DEDUP_V1")):
         return
     try:
         _real_ok = (_flh_flag_on("FREE_LLM_USAGE_REAL_TOKENS_V1"))
@@ -3004,7 +3243,10 @@ def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
         if os.getenv("D10_ID") == "1":
             from v02_usage_context import d10_identity
             d10_identity(rec, agent)
-        if l6_binding is not None:
+        _apply_fn = globals().get("_apply_l6_usage_fields")
+        if _apply_fn is not None:
+            _apply_fn(rec, l6_binding, _has_real)
+        elif l6_binding is not None:
             rec.update(l6_binding)
             if "ticket_id" not in l6_binding:
                 rec.pop("ticket_id", None)
@@ -3019,11 +3261,17 @@ def _usage_log(eid: str, model: str, text: str, ms, agent: str, error: str = "",
 
 def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
                      agent: str = "backlog_worker_rr", start_provider=None,
-                     max_tries=None, ticket_id=None) -> str:
+                     max_tries=None, ticket_id=None, *,
+                     l6_packets=None, l6_binding=None) -> str:
     """261230 D10_PIPE: study_stage2·shared_explain_cache 호출을 단일 LLM 파이프라인으로 수렴.
     D10_PIPE != "1" 이면 기존 _d10_rr 경로와 100% 동일하다."""
     def direct(ref):
-        return _d10_rr(prompt, max_tokens, timeout, agent, start_provider, max_tries, ref)
+        return _d10_rr(prompt, max_tokens, timeout, agent, start_provider, max_tries, ref,
+                       l6_packets=l6_packets, l6_binding=l6_binding)
+    if (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0"):
+        from zr_modules.llm_pipeline_v1 import call_llm_unified
+        out=call_llm_unified(prompt,caller=agent,ticket_id=ticket_id or "",timeout=timeout,max_tokens=max_tokens)
+        return out.get("content","") if out.get("ok") else ""
     if (os.getenv("D10_PIPE") != "1" or agent not in ("study_stage2", "shared_explain_cache")
             or os.getenv("FREE_ROUND_ROBIN_V1", "1") == "0" or not str(prompt or "").strip()):
         return direct(ticket_id)
@@ -3057,9 +3305,19 @@ def free_round_robin(prompt: str, max_tokens: int = 800, timeout: int = 45,
     return out.get("content", "") if out.get("ok") else ""
 
 
+def _rr_provider_key(agent, endpoint):
+    """Reuse the caller cooldown ledger with a separate provider/task key."""
+    if os.getenv("FREE_LLM_RR_PROVIDER_COOLDOWN_V1", "1") == "0":
+        return ""
+    # A fixed-size key avoids collisions from the ledger's caller truncation.
+    scope = json.dumps([_norm_eid(endpoint), str(agent)], ensure_ascii=False)
+    return "rr-provider:" + hashlib.sha256(scope.encode()).hexdigest()
+
+
 def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
                      agent: str = "backlog_worker_rr", start_provider: str | None = None,
-                     max_tries: int | None = None, ticket_id=None) -> str:
+                     max_tries: int | None = None, ticket_id=None, *,
+                     l6_packets=None, l6_binding=None) -> str:
     """무료 라운드로빈 호출(기본: cloudflare↔nvidia, 예비 gemini — 롤백 0 이면 gemini_2 포함). 성공 시 본문, 전부 실패면 "".
 
     FREE_ROUND_ROBIN_V1=0 이면 비활성(빈 문자열). 예외는 밖으로 던지지 않는다.
@@ -3068,6 +3326,8 @@ def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
         return ""
     text_in = str(prompt or "")
     if len(text_in.strip()) < 20:
+        return ""
+    if caller_cooldown_remaining(agent) > 0:  # 261231-315: 5연속 실패 호출자 10분 냉각
         return ""
     # 261225-P1-ALL-WORKERS-RAIL: DuckDB 성적표 가중치 피드백(없으면 기존 순서 그대로). WORKER_SCORE_V1=0 롤백.
     # 261227 중기3 FREE_LLM_ROUTER_ORDER_V1: 정본(llm_router.json roles.fast) 순서를 매 호출 읽는다(롤백=0).
@@ -3081,7 +3341,11 @@ def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
     _steps = order_steps_by_circuit(_steps)   # 생존 레인 우선 (FREE_LLM_CIRCUIT_V1=0 이면 그대로)
     _steps = _without_locked_steps(_steps)    # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
     _steps = rr_pool_steps(_steps)            # 261228 COMBO1: 살아있는 예비(gemini) 회전 풀 합류(FREE_LLM_RR_SPREAD_V1=0 롤백)
+    provider_cooling = False
+    attempted = set()
     n = len(_steps)
+    if not n:
+        return ""
     start = None
     if start_provider:
         for i, (eid, _m) in enumerate(_steps):
@@ -3097,38 +3361,59 @@ def _d10_rr(prompt: str, max_tokens: int = 800, timeout: int = 45,
     mt = max(int(max_tokens or 0), 600)
     messages = [{"role": "user", "content": text_in}]
     def _run_steps(steps_seq):
+        nonlocal provider_cooling
         for _eid, _model in steps_seq:
+            provider_key = _rr_provider_key(agent, _eid)
+            if provider_key and caller_cooldown_remaining(provider_key) > 0:
+                provider_cooling = True
+                continue
+            attempted.add(_norm_eid(_eid))
             _mt_k, _to_k = mt, timeout
+            _l6b = _l6_bind_for(l6_packets, l6_binding, _eid)   # 261231 SLOT3: L6 정체성(있을 때만)
             if _eid == "nvidia":
                 _mt_k = max(mt, 1200)   # 추론형은 reasoning 토큰을 따로 먹는다
                 _to_k = max(int(timeout or 0), 35)
             try:
                 _res = _call_endpoint(_eid, messages, model=_model, max_tokens=_mt_k,
-                                      timeout=_to_k, public_data=False, agent=agent, ticket_id=ticket_id)
+                                      timeout=_to_k, public_data=False, agent=agent, ticket_id=ticket_id,
+                                      **(({"l6_binding": _l6b}) if _l6b else {}))
             except Exception as exc:  # noqa: BLE001 — 헬퍼는 절대 예외를 밖으로 던지지 않는다
                 _res = {"ok": False, "text": "", "ms": 0, "error": f"{type(exc).__name__}: {str(exc)[:80]}"}
-            if _res.get("ok") and _res.get("text"):
-                _rr_log(_eid, _model, _res.get("text"), _res.get("ms"), agent, ticket_id=ticket_id,
-                        via_proxy=bool(_res.get("via_proxy_logged")),
-                        usage=_res.get("provider_usage"))
+            success = bool(_res.get("ok") and _res.get("text"))
+            if provider_key:
+                success = success and bool(str(_res["text"]).strip())
+                if not _res.get("skipped"):
+                    record = _caller_cooldown_record(provider_key, success)
+                    if record and record.get("until", 0) > _CLOCK():
+                        provider_cooling = True
+            if success:
+                if not _res.get("l6_logged"):   # gemini 관측행은 _call_endpoint 가 이미 남김(중복 0)
+                    _rr_log(_eid, _model, _res.get("text"), _res.get("ms"), agent, ticket_id=ticket_id,
+                            via_proxy=bool(_res.get("via_proxy_logged")),
+                            usage=_res.get("provider_usage"), l6_binding=_l6b)
                 return str(_res["text"]).strip()
-            _rr_log(_eid, _model, "", _res.get("ms"), agent, error=str(_res.get("error") or "fail"),
-                    skipped=bool(_res.get("skipped")), ticket_id=ticket_id,
-                    via_proxy=bool(_res.get("via_proxy_logged")),
-                    usage=_res.get("provider_usage"))
+            if not _res.get("l6_logged"):
+                _rr_log(_eid, _model, "", _res.get("ms"), agent, error=str(_res.get("error") or "fail"),
+                        skipped=bool(_res.get("skipped")), ticket_id=ticket_id,
+                        via_proxy=bool(_res.get("via_proxy_logged")),
+                        usage=_res.get("provider_usage"), l6_binding=_l6b)
         return ""
 
     out = _run_steps([_steps[(start + k) % n] for k in range(tries)])
-    if out:
-        return out
-    # 261227: 주력(Cloudflare·NVIDIA)이 모두 실패한 호출만 예비(gemini — FREE_LLM_DROP_GEMINI2_V1=0 이면 gemini_2 포함)로 한 번 더 시도
-    if cfnv_first_enabled() and not any(str(s[0]) in ("gemini", "gemini_2") for s in _steps):
+    if not out and cfnv_first_enabled() and not any(str(s[0]) in ("gemini", "gemini_2") for s in _steps):
+        # 261227: 주력(Cloudflare·NVIDIA)이 모두 실패한 호출만 예비(gemini — FREE_LLM_DROP_GEMINI2_V1=0 이면 gemini_2 포함)로 한 번 더 시도
         # 261228: 예비 체인도 1차 체인과 같은 생존·한도 정렬(order_steps_by_circuit)을 경유한다.
         #   EXTRA5_PROXY_RANK_V1(기본 ON)이면 select_route 1순위가 예비 체인에도 적용되고, 0 이면 회로·잠금 정렬만 탄다.
         #   261228 SLOT3: backup_steps_now() — 기본 ON 이면 죽은 gemini_2 제외(롤백 0 이면 종전 목록).
         _backup_steps = _without_locked_steps(order_steps_by_circuit(backup_steps_now()))
-        return _run_steps(_backup_steps)
-    return ""
+        out = _run_steps(_backup_steps)
+    if not out and provider_cooling and "gemini" not in attempted:
+        # A skipped primary can leave a bounded RR slice with no runnable lane.
+        gemini = [s for s in backup_steps_now() if _norm_eid(s[0]) == "gemini"]
+        out = _run_steps(_without_locked_steps(order_steps_by_circuit(gemini))[:1])
+    if not provider_cooling or attempted:
+        _caller_cooldown_record(agent, bool(out))  # 261231-315: 입구 호출 1건으로 셈
+    return out
 
 
 # 261227-ZERO-TOKEN-ALL-PICKLES: Cloudflare·NVIDIA 1순위 + 예비 gemini/gemini_2.
@@ -3181,7 +3466,8 @@ _EXPLAIN_STEPS = (_with_backup_steps(router_primary_steps()) if cfnv_first_enabl
                   else _EXPLAIN_STEPS_LEGACY)
 
 
-def summarize_3lines(text: str, public_data: bool = False, ticket_id=None) -> str:
+def summarize_3lines(text: str, public_data: bool = False, ticket_id=None, *,
+                     l6_packets=None, l6_binding=None) -> str:
     """핵심 3줄 요약. Cloudflare → NVIDIA → Gemini 순서로 자동 우회(261227).
 
     public_data=True 이면 공개망(OVHcloud)까지 마지막 후보로 쓴다.
@@ -3191,16 +3477,18 @@ def summarize_3lines(text: str, public_data: bool = False, ticket_id=None) -> st
         {"role": "system", "content": "핵심만 쉬운 한글 3줄로 요약하라."},
         {"role": "user", "content": _prepare_llm_input(text, 2000)},
     ]
-    out, _meta = _chain_call(steps, messages, 500, public_data, timeout=10, ticket_id=ticket_id)
+    out, _meta = _chain_call(steps, messages, 500, public_data, timeout=10, ticket_id=ticket_id,
+                             l6_packets=l6_packets, l6_binding=l6_binding)
     return out
 
 
-def summarize_3lines_cerebras(text: str) -> str:
+def summarize_3lines_cerebras(text: str, *, l6_packets=None, l6_binding=None) -> str:
     """(기존 이름 유지) 3줄 요약 — 실패 시 자동으로 다른 무료 망(Cloudflare→NVIDIA→Gemini)으로 우회한다."""
-    return summarize_3lines(text)
+    return summarize_3lines(text, l6_packets=l6_packets, l6_binding=l6_binding)
 
 
-def summarize_short(text: str, lines: int = 2, public_data: bool = False, timeout: int = 15, ticket_id=None) -> str:
+def summarize_short(text: str, lines: int = 2, public_data: bool = False, timeout: int = 15, ticket_id=None, *,
+                    l6_packets=None, l6_binding=None) -> str:
     """핵심 1~2줄 짧은 요약(브리핑용). 공개 페이지 변경 내역처럼 짧은 입력에 쓴다.
 
     summarize_3lines 와 같은 무료 체인을 쓰되 출력 줄 수와 엔드포인트 타임아웃을 조절한다.
@@ -3214,23 +3502,27 @@ def summarize_short(text: str, lines: int = 2, public_data: bool = False, timeou
         {"role": "system", "content": "핵심만 쉬운 한글 %d줄 이내로 요약하라." % n},
         {"role": "user", "content": _prepare_llm_input(text, 1800)},
     ]
-    out, _meta = _chain_call(steps, messages, 450, public_data, timeout=timeout, ticket_id=ticket_id)
+    out, _meta = _chain_call(steps, messages, 450, public_data, timeout=timeout, ticket_id=ticket_id,
+                             l6_packets=l6_packets, l6_binding=l6_binding)
     return out
 
 
-def explain_wrong_item(question: str, wrong_ans: str = "", ticket_id=None) -> str:
+def explain_wrong_item(question: str, wrong_ans: str = "", ticket_id=None, *,
+                       l6_packets=None, l6_binding=None) -> str:
     """오답 원인 1~2줄 설명. Cloudflare → NVIDIA → Gemini 자동 우회(261227)."""
     prompt = (
         f"문제/개념: {question}\n오답/헷갈린점: {wrong_ans}\n"
         "핵심 원인을 쉬운 한글 1~2줄로 설명해 줘."
     )
-    out, _meta = _chain_call(_explain_steps_now(), [{"role": "user", "content": prompt[:1500]}], 250, False, timeout=8, ticket_id=ticket_id)
+    out, _meta = _chain_call(_explain_steps_now(), [{"role": "user", "content": prompt[:1500]}], 250, False,
+                             timeout=8, ticket_id=ticket_id, l6_packets=l6_packets, l6_binding=l6_binding)
     return out
 
 
-def explain_wrong_item_github(question: str, wrong_ans: str = "") -> str:
+def explain_wrong_item_github(question: str, wrong_ans: str = "", *,
+                              l6_packets=None, l6_binding=None) -> str:
     """(기존 이름 유지) 오답 설명 — 이제 GitHub Models 실패 시 자동 우회한다."""
-    return explain_wrong_item(question, wrong_ans)
+    return explain_wrong_item(question, wrong_ans, l6_packets=l6_packets, l6_binding=l6_binding)
 
 
 # ───────────────────────── JSON 자가복구 파서 (84탄 #22) ─────────────────────────
@@ -3429,11 +3721,13 @@ def parse_json_recover(text):
 
 
 def ask_json(prompt: str, max_tokens: int = 800, timeout: int = 45,
-             agent: str = "json_rr", call_fn=None, repair_retry: bool = True, ticket_id=None):
+             agent: str = "json_rr", call_fn=None, repair_retry: bool = True, ticket_id=None, *,
+             l6_packets=None, l6_binding=None):
     """무료 LLM 응답을 JSON으로 받아 자가복구 파싱. 실패하면 1회 재요청(수리 프롬프트)으로 복구."""
     if call_fn is None:
         def call_fn(p, mt, to):  # noqa: E306 — 기본 호출 경로
-            return free_round_robin(p, max_tokens=mt, timeout=to, agent=agent, ticket_id=ticket_id)
+            return free_round_robin(p, max_tokens=mt, timeout=to, agent=agent, ticket_id=ticket_id,
+                                    l6_packets=l6_packets, l6_binding=l6_binding)
     text = call_fn(str(prompt), max_tokens, timeout)
     val = parse_json_recover(text)
     if val is not None or not repair_retry:
@@ -3523,7 +3817,7 @@ def _find_recipe(role: str):
 
 def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
                      public_data: bool = False, temperature=None, meta: dict | None = None,
-                     ticket_id=None) -> dict:
+                     ticket_id=None, *, l6_packets=None, l6_binding=None) -> dict:
     """agent_team_recipes.json 의 역할 하나를 실제 무료 경로(primary→fallback)로 호출한다."""
     _ident = _flh_identity("free_llm_helper.call_role_detail", ticket_id=ticket_id)   # 261230 L5-B: OFF면 None
     def _lin(_res):
@@ -3553,6 +3847,11 @@ def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
         if isinstance(st, dict):
             steps.append(st)
     steps = _without_locked_steps(steps)   # 261227 ROUTER_LIMIT_LOCK_V1: 한도 잠금 엔드포인트 건너뛰기
+    _caller = "role:%s" % (item.get("id") or role)
+    _cool = caller_cooldown_remaining(_caller) if steps else 0.0
+    if _cool > 0:  # 261231-315: 5연속 실패 호출자 10분 냉각(차단 호출은 다시 세지 않음)
+        return _lin({"ok": False, "text": "", "error": f"caller_cooldown:{_cool:.0f}s",
+                     "role": role, "tried": []})
     messages = [{"role": "user", "content": str(prompt or "")}]
     max_tokens = max(int(max_tokens or 0), int(route.get("min_max_tokens") or 0))
     tried = []
@@ -3567,27 +3866,34 @@ def call_role_detail(role: str, prompt: str, max_tokens: int = 600,
         except (TypeError, ValueError):
             _to = DEFAULT_TIMEOUT
         _mt = max(max_tokens, 1200) if eid == "nvidia" else max_tokens  # 261227: NVIDIA 추론형 reasoning 토큰 여유
+        _l6b = _l6_bind_for(l6_packets, l6_binding, eid)   # 261231 SLOT3: L6 정체성(있을 때만)
         res = _call_endpoint(eid, messages, model=mdl, max_tokens=_mt,
-                             timeout=_to, public_data=public_data, temperature=temperature, ticket_id=ticket_id)
-        _usage_log(eid, mdl or "", res.get("text") if res.get("ok") else "", res.get("ms"),
-                   "role:%s" % (item.get("id") or role), "" if res.get("ok") else str(res.get("error") or "fail"),
-                   ticket_id=ticket_id, via_proxy=bool(res.get("via_proxy_logged")),
-                   usage=res.get("provider_usage"))
+                             timeout=_to, public_data=public_data, temperature=temperature, ticket_id=ticket_id,
+                             **(({"l6_binding": _l6b}) if _l6b else {}))
+        if not res.get("l6_logged"):   # gemini 관측행은 _call_endpoint 가 이미 남김(중복 0)
+            _usage_log(eid, mdl or "", res.get("text") if res.get("ok") else "", res.get("ms"),
+                       "role:%s" % (item.get("id") or role), "" if res.get("ok") else str(res.get("error") or "fail"),
+                       ticket_id=ticket_id, via_proxy=bool(res.get("via_proxy_logged")),
+                       usage=res.get("provider_usage"), l6_binding=_l6b)
         tried.append({"endpoint": eid, "model": mdl, "ok": bool(res.get("ok")),
                       "status": res.get("status"), "ms": res.get("ms"), "error": res.get("error")})
         if res.get("ok") and res.get("text"):
+            _caller_cooldown_record(_caller, True)
             return _lin({"ok": True, "text": res["text"], "endpoint": eid, "model": mdl,
                     "ms": res.get("ms"), "role": item.get("role"), "tried": tried})
+    if tried:  # 실제로 시도한 입구 호출만 실패로 센다
+        _caller_cooldown_record(_caller, False)
     return _lin({"ok": False, "text": "", "role": item.get("role"), "tried": tried,
             "error": tried[-1]["error"] if tried else "no_route"})
 
 
 def call_role(role: str, prompt: str, max_tokens: int = 600,
               public_data: bool = False, temperature=None, meta: dict | None = None,
-              ticket_id=None) -> str:
+              ticket_id=None, *, l6_packets=None, l6_binding=None) -> str:
     """지원팀 7역할 호출(텍스트만 반환). 실패 시 빈 문자열."""
     res = call_role_detail(role, prompt, max_tokens=max_tokens, public_data=public_data,
-                           temperature=temperature, meta=meta, ticket_id=ticket_id)
+                           temperature=temperature, meta=meta, ticket_id=ticket_id,
+                           l6_packets=l6_packets, l6_binding=l6_binding)
     return res.get("text", "") if res.get("ok") else ""
 
 
@@ -3695,6 +4001,8 @@ def probe_model_health(eid: str, model: str, *, keys: list[str] | None = None, m
     try:
         req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                      headers=headers)
+        if (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0"):
+            raise PermissionError("L6_PROXY_ONLY")
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8", errors="ignore"))
         secs = time.time() - t0

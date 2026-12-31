@@ -1296,6 +1296,14 @@ def net_gain_decide(task_type, summary="", direct_cost=0.0, request_cost=0.0, ex
 
 
 # ───────────────────────── 메인 라우팅 ─────────────────────────
+def _duel_hint():
+    from stats_core import query_routing
+    data=query_routing()
+    if data.get("state")!="FOUND" or not data.get("routing_top"):
+        return None
+    return data["routing_top"][0]
+
+
 def route(q, limit=5, ctx=None):
     t0 = time.perf_counter()
     q = unicodedata.normalize("NFC", str(q or "")).strip()
@@ -1363,6 +1371,16 @@ def route(q, limit=5, ctx=None):
                                    "final_score": _final(h), "command": h.get("command")} for h in all_ax]
 
     stats_link = _stats_link(q, recs)
+    if os.getenv("ENV")!="0":
+        try:
+            hint=_duel_hint()
+            if hint:
+                stats_link["model_advice"]=hint
+        except (ImportError, OSError, ValueError, TypeError, AttributeError, KeyError):
+            pass
+        if isinstance(ctx,dict) and ctx.get("worker"):
+            from zr_modules.control_plane_v1 import worker_dispatch_state
+            stats_link["dispatch"]=worker_dispatch_state(ctx["worker"],ctx.get("priority"))
     hints = list(stats_link.get("hints") or [])
     for ax in AXIS_ORDER:
         n = (axis_results.get(ax) or {}).get("note") or ""
@@ -1482,7 +1500,15 @@ def axes_status():
     present = [c["file"].replace(".py", "") for c in cores if c["exists"]]
     missing = [c["file"].replace(".py", "") for c in cores if not c["exists"]]
     core_source = " · ".join(present) + ((" · 미설치:" + ",".join(missing)) if missing else "")
-    return {
+    view = {}
+    if os.getenv("OFA_ENGINE_V1") == "1" and os.getenv("ENV") != "0":
+        try:
+            import ofa_decision_engine_v1 as ofa
+            view["ofa_read_only"] = ofa.decide(ofa.CORE_ROUTER, ofa.MAP_DEP, "STALE" if missing else "FOUND", ofa.AXIS_SPACE, side_effect=False)
+        except Exception as exc:
+            view["ofa_read_only"] = {"verdict": "BLOCK_AUTO", "reason_code": "OFA_ERROR",
+                                     "error": type(exc).__name__}
+    return {**view,
         "ok": True, "router": "router_core", "version": VERSION, "enabled": _enabled(), "flag": FLAG,
         "axes": [
             {"no": 1, "axis": "script", "label": AXIS_LABEL["script"], "zero_won": True,

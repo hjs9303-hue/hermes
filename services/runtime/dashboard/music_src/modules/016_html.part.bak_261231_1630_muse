@@ -215,7 +215,8 @@
 <audio id="aud" playsinline preload="auto"></audio>
 <audio id="audB" playsinline preload="auto"></audio>
 
-<script src="/static/shared/music-app-main.js?v=777f8eed"></script>
+<script src="/static/shared/music-app-main.js?v=8f60118e"></script>
+<script src="/static/shared/primo-v4/ss6_map.js?v=2cc90629"></script>
 <script src="/static/shared/audio-player-module.js?v=6860df72"></script>
 <script>
 /* 261229 공용 오디오 엔진 연결: 잠자기 타이머·재생 속도·무음 건너뛰기 (261225-P1-SHARED-AUDIO-ENGINE-MODULE) */
@@ -240,11 +241,70 @@
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', bind); else bind();
 })();
 </script>
+<script src="/static/shared/media-session-loop.js?v=bad38b54"></script>
+<script>
+/* 261230 A-B 구간 반복 연결 (261230-155 ABLOOP 분리) */
+(function(){
+  var tries=0;
+  function render(loop){
+    var st=loop.state();
+    var bA=document.getElementById('mwAbA'), bB=document.getElementById('mwAbB'), bC=document.getElementById('mwAbClear'), info=document.getElementById('mwAbStat');
+    if(bA){ bA.textContent=st.a!==null ? 'A '+loop.formatTime(st.a) : 'A 지점'; bA.setAttribute('aria-pressed', st.a!==null?'true':'false'); bA.classList.toggle('on', st.a!==null); }
+    if(bB){ bB.textContent=st.b!==null ? 'B '+loop.formatTime(st.b) : 'B 지점'; bB.setAttribute('aria-pressed', st.b!==null?'true':'false'); bB.classList.toggle('on', st.b!==null); }
+    if(bC){ bC.disabled=(st.a===null && st.b===null); }
+    if(info){ info.textContent=st.active ? '반복 중' : (st.a!==null ? 'B 지점 선택' : '꺼짐'); }
+  }
+  function mountUI(loop){
+    if(document.getElementById('mwAbLoopRow')) return true;
+    var sheet=document.getElementById('mwp2MoreSheet');
+    var tray=document.getElementById('fTrayBox');
+    var host=sheet || tray;
+    if(!host) return false;
+    var sec=document.createElement('div');
+    sec.id='mwAbLoopSec';
+    sec.className=sheet ? 'mwp2-sheet-sec' : 'f-tools';
+    sec.innerHTML='구간 반복 (A-B) <em id="mwAbStat" style="font-style:normal;opacity:.72;margin-left:6px">꺼짐</em>';
+    var row=document.createElement('div');
+    row.id='mwAbLoopRow';
+    row.className=sheet ? 'mwp2-sheet-chips' : 'f-tools';
+    var cls=sheet ? 'mwp2-chip mwp2-press' : 'tool';
+    row.innerHTML=
+      '<button class="'+cls+'" type="button" id="mwAbA" aria-pressed="false">A 지점</button>'+
+      '<button class="'+cls+'" type="button" id="mwAbB" aria-pressed="false">B 지점</button>'+
+      '<button class="'+cls+'" type="button" id="mwAbClear" disabled>반복 해제</button>';
+    if(sheet){
+      var firstSec=sheet.querySelector('.mwp2-sheet-sec');
+      if(firstSec){ sheet.insertBefore(sec, firstSec); sheet.insertBefore(row, firstSec); }
+      else { sheet.appendChild(sec); sheet.appendChild(row); }
+    } else {
+      host.appendChild(sec); host.appendChild(row);
+    }
+    document.getElementById('mwAbA').addEventListener('click', function(){ loop.setA(); });
+    document.getElementById('mwAbB').addEventListener('click', function(){ loop.setB(); });
+    document.getElementById('mwAbClear').addEventListener('click', function(){ loop.clear(); });
+    render(loop);
+    return true;
+  }
+  function bind(){
+    try{
+      var target=window.__mwAudioPlayer || document.getElementById('aud');
+      if(!target || !window.MediaSessionLoop) return;
+      var loop=window.__mwAbLoop || MediaSessionLoop.attach(target);
+      if(!loop) return;
+      window.__mwAbLoop=loop;
+      loop.on('change', function(){ render(loop); });
+      if(!mountUI(loop) && tries++<20) setTimeout(bind, 250);
+    }catch(e){}
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', bind); else bind();
+})();
+</script>
 
 <script src="/static/shared/mw_theme_v2.js?v=af50d068"></script>
 <script src="/static/shared/mw_ui_shell.js?v=5bf1a84b"></script>
 <script src="/static/shared/mw_ui_rows.js?v=70a73c6b"></script>
-<script src="/static/shared/mw_ui_filters.js?v=778c3a3f"></script>
-<script src="/static/shared/mw_player_v2.js?v=0e1b76db"></script>
+<script src="/static/shared/mw_ui_filters.js?v=1cfa4ba3"></script>
+<script src="/static/shared/mw_player_v2.js?v=18735c2b"></script>
 <script src="/static/shared/mw_ss_b4_music45.js?v=bb1c4bab" data-ss-b4="design_ss_b4_music45"></script>
+<script src="/shared/modules/design_packs/SS_MISSING_APP_5_261230/ss_missing_5_live.js?v=261230a" defer></script>
 <script src="/static/shared/mw_audio_engine_261227.js?v=ac343310"></script>

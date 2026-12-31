@@ -1459,7 +1459,7 @@ def guard(root=DEFAULT_ROOT, db=DB_PATH, dry_run=False, history=GUARD_HISTORY):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events", "guard", "autodep", "normalize-dates", "selftest-event-idem"])
+    ap.add_argument("cmd", choices=["sync", "counts", "check", "dedupe-events", "guard", "autodep", "normalize-dates", "selftest-event-idem", "promotion-metrics"])
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
     ap.add_argument("--db", default=str(DB_PATH))
     ap.add_argument("--apply", action="store_true",
@@ -1480,6 +1480,9 @@ def main():
             return 0
         if a.cmd == "selftest-event-idem":
             return 0 if selftest_event_idem() else 1
+        if a.cmd == "promotion-metrics":
+            print(json.dumps(promotion_metrics(Path(a.db)), ensure_ascii=False))
+            return 0
         if a.cmd == "sync":
             n = sync(Path(a.root), Path(a.db))
             print(json.dumps({"synced": n, "counts": counts(Path(a.db))},
@@ -1511,8 +1514,6 @@ def main():
         return 1
 
 
-if __name__ == "__main__":
-    sys.exit(main())
 
 
 # ── 261230 ARCH-R1: Single Control Plane & Flag Registry 어댑터 ──
@@ -1525,3 +1526,37 @@ def cp_validate_transition(src_state: str, dst_state: str) -> bool:
         return _cp_v1.is_transition_allowed(src_state, dst_state)
     except Exception:
         return True
+
+
+# ══════════════════ 261231 GEMINI NEON ARCH R3: 유효완료율 Decimal 계측기 ══════════════════
+def promotion_metrics(db_path):
+    """queue.db 기준 유효완료율(완료 / (완료 + 보류))과 검토 보관율을 Decimal 정밀도로 집계한다."""
+    from decimal import Decimal, ROUND_HALF_UP
+    st = counts(Path(db_path)) or {}
+    done_n = int(st.get("완료", 0) or 0)
+    hold_n = int(st.get("보류", 0) or 0)
+    inprog_n = int(st.get("진행중", 0) or 0)
+    wait_n = int(st.get("대기", 0) or 0)
+    denom = done_n + hold_n
+    if denom <= 0:
+        eff_pct = "0.0"
+        hold_pct = "0.0"
+    else:
+        eff_pct = str((Decimal(done_n) * Decimal(100) / Decimal(denom)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+        hold_pct = str((Decimal(hold_n) * Decimal(100) / Decimal(denom)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+    return {
+        "schema": "neon.promotion.metrics.v1",
+        "done": done_n,
+        "review_hold": hold_n,
+        "in_progress": inprog_n,
+        "waiting": wait_n,
+        "evaluated_total": denom,
+        "effective_completion_pct": eff_pct,
+        "review_hold_pct": hold_pct,
+        "target_met_75pct": Decimal(eff_pct) >= Decimal("75.0"),
+        "hold_under_25pct": Decimal(hold_pct) <= Decimal("25.0"),
+    }
+
+
+if __name__ == "__main__":
+    sys.exit(main())

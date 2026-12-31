@@ -90,7 +90,7 @@ def _fm_all(head):
     return '\n'.join(out)
 
 
-def scan(folders=None):
+def scan(folders=None, *, stop_id=""):
     rows = []
     for folder, state in FOLDER_STATE.items():
         if folders is not None and folder not in folders:
@@ -117,13 +117,18 @@ def scan(folders=None):
             rows.append({'path': p, 'folder': folder, 'state': state, 'meta': d,
                          'who': os.path.basename(os.path.dirname(p))
                          if folder == '진행중' else None})
+            # _exact_find 는 머리말 id의 첫 정확한 일치를 파일명 일치보다 우선한다.
+            if stop_id and (d.get('id') or '').strip().upper() == stop_id:
+                return rows
     return rows
 
 
-def scan_counts():
+def scan_counts(skip=()):
     """폴더별 티켓 개수만 센다. 본문을 읽지 않아 완료 689건을 건너뛴다."""
     counts = {}
     for folder, state in FOLDER_STATE.items():
+        if folder in skip:
+            continue
         n = 0
         for p in glob.glob(os.path.join(Q, folder, '**', '*.md'), recursive=True):
             if _keep(p):
@@ -134,7 +139,8 @@ def scan_counts():
 
 def cmd_state(a):
     from collections import Counter
-    c = Counter(scan_counts())
+    skip = ('진행중',) if os.getenv('ASTRA_SUBTRACT_CPU_V1', '1') != '0' else ()
+    c = Counter(scan_counts(skip))
     rows = scan(folders=('진행중',))
     # glob 개수와 파싱 결과가 어긋나지 않게 '진행'만 파싱값으로 다시 센다
     c['진행'] = len(rows)
@@ -482,7 +488,8 @@ def main():
     # ID-less claim is delegated to the canonical self_take; the full history
     # scan is otherwise unused. Rollback only restores the prior read-only scan.
     lazy_scan = os.environ.get("HQ_DO_LAZY_SCAN_V1", "1") != "0"
-    rows = [] if lazy_scan and a.verb == '잡기' and not a.id else scan()
+    stop_id = (a.id or '').strip().upper() if os.getenv('ASTRA_SUBTRACT_CPU_V1', '1') != '0' else ''
+    rows = [] if lazy_scan and a.verb == '잡기' and not a.id else scan(stop_id=stop_id)
 
     if a.verb == '잡기':
         if not a.who:

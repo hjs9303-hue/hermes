@@ -111,8 +111,8 @@ def _llm_router_fresh():
     age_days = 999
     try:
         age_days = (_now() - datetime.strptime(upd[:10], "%Y-%m-%d")).days
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _io_exc:  # noqa: BLE001
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     ok = bool(eps) and age_days <= 14
     return ok, (0 if ok else 1), "updated=%s · endpoints=%d" % (upd[:16], len(eps) if isinstance(eps, (dict, list)) else 0)
 
@@ -316,8 +316,8 @@ def _log(rec):
     try:
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _io_exc:  # noqa: BLE001
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 # ───────────── 3단: 일 1회 패턴 → 0토큰 규칙 1줄 초안 ─────────────
@@ -396,8 +396,8 @@ def _daily_mark(now=None):
         os.makedirs(STATE, exist_ok=True)
         with open(DAILY_STATE, "w", encoding="utf-8") as f:
             json.dump({"date": now.strftime("%Y-%m-%d"), "at": _iso(now)}, f)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _io_exc:  # noqa: BLE001
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def run(force_daily=False, do_classify=True):

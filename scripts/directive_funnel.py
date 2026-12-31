@@ -11,8 +11,8 @@
 새 타이머 없음 — hermes-reconcile.service ExecStartPost 에서 돈다.
 시험: directive_funnel.py --events /tmp/x.jsonl --root /tmp/q --state /tmp/s.json --no-event
 """
-import argparse, hashlib, json, re, subprocess, sys
-from datetime import datetime, timedelta
+import argparse, hashlib, json, os, re, subprocess, sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HOME = Path.home()
@@ -20,7 +20,25 @@ EVENTS = Path("/mnt/nas_10tb/hermes/04_에이전트_협업/events.jsonl")
 ROOT = Path("/home/fred9303/.hermes/local_queue/백로그_큐")
 STATE = HOME / ".hermes/state/directive_funnel.json"
 BOARD = HOME / ".hermes/scripts/queue_board.py"
-DAILY_CAP = 5
+CAP_RELAX_ENV = "CAP_RELAX_V1"
+CAP_LEGACY_DAILY = 5
+CAP_DAILY_NORMAL = 50
+CAP_BATCH_MAX = 20
+CAP_DAILY_BRAKE = 150
+KST = timezone(timedelta(hours=9))
+
+
+def _cap_relax_enabled():
+    return os.environ.get(CAP_RELAX_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _resolve_caps():
+    if not _cap_relax_enabled():
+        return CAP_LEGACY_DAILY, CAP_LEGACY_DAILY, CAP_DAILY_BRAKE, False
+    return min(CAP_DAILY_NORMAL, CAP_DAILY_BRAKE), CAP_BATCH_MAX, CAP_DAILY_BRAKE, True
+
+
+DAILY_CAP = CAP_DAILY_NORMAL if _cap_relax_enabled() else CAP_LEGACY_DAILY
 BUNDLE_MIN = 3
 
 APPROVAL_RE = re.compile(r"지우(?:님)?\s*(?:승인|지시|결재)")
@@ -131,7 +149,7 @@ def main(argv=None):
     for c in cands: uniq.setdefault(c["key"], c)
     cands = list(uniq.values())
 
-    now = datetime.now().astimezone()
+    now = datetime.now(KST)
     today = now.date().isoformat()
     if st["tickets_today"].get("date") != today:
         st["tickets_today"] = {"date": today, "count": 0}
@@ -161,6 +179,8 @@ def main(argv=None):
             bundles.append((tgt, items[:10])); out["bundled"].append({"target": tgt, "n": min(len(items), 10)})
         else:
             leftovers.extend((target_of(x), [x]) for x in items)
+    daily_cap, batch_cap, daily_brake, cap_relax = _resolve_caps()
+    batch_issued = 0
     for tgt, items in bundles + leftovers:
         c0 = items[0]
         # 제목은 본문의 고유 내용에서 뽑는다(공통 꼬리말이 겹쳐 중복 판정을 피하도록)
@@ -172,10 +192,14 @@ def main(argv=None):
         content += "\n\n소통방 3단 거름망(261216-43)이 만든 %s입니다." % ("자동 발주 티켓" if c0["kind"] == "approved" else "제안")
         if c0["kind"] != "approved":
             out["proposals"].append(tgt); continue
-        if st["tickets_today"]["count"] >= DAILY_CAP:
+        if st["tickets_today"]["count"] >= daily_brake:
+            out["proposals"].append(tgt + "(일 브레이크)"); continue
+        if st["tickets_today"]["count"] >= daily_cap:
             out["proposals"].append(tgt + "(하루 상한)"); continue
+        if batch_issued >= batch_cap:
+            out["proposals"].append(tgt + "(배치 상한)"); continue
         if a.dry_run:
-            out["tickets"].append(tgt); st["tickets_today"]["count"] += 1; continue
+            out["tickets"].append(tgt); st["tickets_today"]["count"] += 1; batch_issued += 1; continue
         cmd = [sys.executable, str(BOARD), "--root", str(root)] + (["--no-event"] if a.no_event else []) + ["add", "--title", title,
                "--owner", "any", "--priority", "1", "--source", "jiwoo", "--approved",
                "--content", content]
@@ -183,7 +207,7 @@ def main(argv=None):
         outp = (r.stdout or "") + (r.stderr or "")
         m = re.search(r"\[(\d{6}-\d+)\]", outp)
         if m:
-            out["tickets"].append(m.group(1)); st["tickets_today"]["count"] += 1
+            out["tickets"].append(m.group(1)); st["tickets_today"]["count"] += 1; batch_issued += 1
         else:
             out["proposals"].append(tgt + "(거름망: " + outp.strip().splitlines()[-1][:60] + ")")
 
@@ -192,6 +216,15 @@ def main(argv=None):
     if not a.dry_run:
         state_p.parent.mkdir(parents=True, exist_ok=True)
         state_p.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    out["caps"] = {
+        "cap_relax_v1": cap_relax,
+        "daily_cap": daily_cap,
+        "batch_cap": batch_cap,
+        "daily_brake": daily_brake,
+        "daily_count": st["tickets_today"]["count"],
+        "batch_count": batch_issued,
+        "date_kst": today,
+    }
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

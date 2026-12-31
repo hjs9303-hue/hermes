@@ -57,6 +57,13 @@ Rollback switch: WORK_CORE_ENABLED=0 (alias: WORK_CORE_FLOW_V1=0) · WORK_CORE_R
     UI 전용 수정엔 DB 전체검사(db_bug_scan)·py_compile 미실행. --full 은 라우팅 없이 전체 검사. 보안(gitleaks)·문법 검사는 기본 항상 유지.
   - intake 결과 router5.path/path_line · zero_token · skip_research · stages(5) 계측 + state/router5_ledger.jsonl 1줄.
   - 롤백(1초): WORK_CORE_ROUTER5_V1=0 전체 · RESEARCH_ROUTER_V1=0 · VERIFY_ROUTER_V1=0 · ROUTER5_ADVICE_V1=0 · ROUTER5_FTS_V1=0 · ROUTER5_SKILL_V1=0 · ROUTER5_SCRIPT_V1=0 · ROUTER5_PROXY_PROBE_V1=0 · ROUTER5_LEDGER_V1=0
+261231 SLOT2 WORK_CORE_ENFORCE_RO_V1 (기본 0=OFF · 1초 롤백): skill_router.plan() 의 write_allowed=false /
+  mode=read_only·simulate / enforce_at=permission_gate_and_executor 신호를 실행(exec)·검증(verify) 입구에서 강제.
+  - stage_intake: ENFORCE ON 이면 query 로 skill_router.plan 지연 호출 → 문맥 보관·enforce_ro_plan 요약 첨부(읽기 0비용·차단 0).
+  - stage_exec(쓰기 시도): ON + 쓰기 금지 신호 → blocked=True, slot_opened=False, reason=ENFORCE_RO_BLOCKED.
+  - stage_verify: 완료 주장(claim_rc/recipe_rc)만 쓰기 시도로 보고 차단, 그 외에는 경고만(enforce_ro 필드).
+  - 신호 조달: 명시 plan → 문맥(set_ro_plan) → env WORK_CORE_RO_PLAN_JSON → skill_router.plan(text). 새 DB·데몬 0.
+  - ON 일 때만 결과에 enforce_ro / enforce_ro_plan 필드를 덧붙인다(OFF 이면 출력 100% 동일).
 """
 import argparse, datetime, hashlib, importlib.util, json, math, os, re, shlex, shutil, sqlite3, stat, subprocess, sys, time
 from dataclasses import dataclass
@@ -100,6 +107,118 @@ def is_enabled():
 def flag_on(name):
     """261227 WIRE 플래그 — 기본 1(켬), 0/false/off/no 면 즉시 롤백."""
     return os.getenv(name, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+# ── 261231 SLOT2 WORK_CORE_ENFORCE_RO_V1 (기본 0=OFF · 1초 롤백) ─────────────────────────────
+# skill_router.plan() 의 write_allowed=false · mode=read_only/simulate · enforce_at=permission_gate_and_executor 신호를
+# 실행(exec)·검증(verify) 입구에서 강제하는 최소 훅. 새 DB·데몬 0 · 파일 쓰기 0 · 기본 OFF 이면 기존 동작 100% 동일.
+ENFORCE_RO_ENV = "WORK_CORE_ENFORCE_RO_V1"
+RO_PLAN_ENV = "WORK_CORE_RO_PLAN_JSON"
+_RO_PLAN_CTX = {}
+
+
+def enforce_ro_on():
+    """WORK_CORE_ENFORCE_RO_V1 — 기본 0(OFF). =1/true/on/yes 일 때만 라우터 읽기전용 신호를 실행기에서 강제한다."""
+    return os.getenv(ENFORCE_RO_ENV, "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def set_ro_plan(plan):
+    """라우터 plan 신호를 같은 프로세스 문맥에 보관(stage_exec·stage_verify 가 소비). dict 만 허용."""
+    if isinstance(plan, dict):
+        _RO_PLAN_CTX["plan"] = plan
+        return True
+    return False
+
+
+def _ro_plan_summary(plan):
+    p = plan if isinstance(plan, dict) else {}
+    return {"mode": p.get("mode"), "write_allowed": p.get("write_allowed"),
+            "enforce_at": p.get("enforce_at"), "complexity": p.get("complexity"),
+            "match_confidence": p.get("match_confidence"),
+            "steps": [str(s.get("skill") or "") for s in (p.get("steps") or []) if isinstance(s, dict)][:6]}
+
+
+def _load_skill_router_plan(text):
+    """skill_router.plan(text) 지연 호출 — 새 DB·데몬 0, 실패는 None(fail-open: 차단 아님)."""
+    try:
+        path = os.path.join(SCRIPTS, "skill_router.py")
+        if not os.path.exists(path):
+            return None
+        spec = importlib.util.spec_from_file_location("_wc_enforce_ro_skill_router", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        res = mod.plan(str(text or "")[:800])
+        return res if isinstance(res, dict) else None
+    except Exception:
+        return None
+
+
+def ro_plan_restrictive(plan):
+    """라우터 plan 이 쓰기 금지 신호인가: write_allowed=false · mode=read_only/simulate · enforce_at=permission_gate_and_executor."""
+    if not isinstance(plan, dict):
+        return False
+    if plan.get("write_allowed") is False:
+        return True
+    if str(plan.get("mode") or "") in ("read_only", "simulate"):
+        return True
+    if str(plan.get("enforce_at") or "") == "permission_gate_and_executor":
+        return True
+    return False
+
+
+def resolve_ro_plan(plan=None, text=""):
+    """라우터 plan 신호 조달 순서: 명시 plan dict → 프로세스 문맥(set_ro_plan) → env WORK_CORE_RO_PLAN_JSON → skill_router.plan(text)."""
+    if isinstance(plan, dict):
+        return plan, "explicit"
+    if isinstance(_RO_PLAN_CTX.get("plan"), dict):
+        return _RO_PLAN_CTX["plan"], "context"
+    raw = os.getenv(RO_PLAN_ENV, "").strip()
+    if raw:
+        try:
+            p = json.loads(raw)
+            if isinstance(p, dict):
+                return p, "env"
+        except Exception:
+            pass
+    if text:
+        p = _load_skill_router_plan(text)
+        if isinstance(p, dict):
+            return p, "skill_router"
+    return None, "none"
+
+
+def enforce_ro_gate(stage, ticket="", text="", plan=None, write_attempt=True):
+    """실행/검증 입구 최소 쓰기 게이트.
+    반환 dict: flag/enabled/active/blocked/write_attempt/stage/ticket/plan_source/warning/reason/mode/write_allowed/enforce_at/steps.
+    - 기본 OFF(enabled=False) → blocked=False, 호출부는 아무것도 바꾸지 않는다(기존 동작 100% 동일).
+    - ON + 쓰기 금지 신호 + write_attempt → blocked=True + 경고.
+    - ON + 쓰기 금지 신호 + write_attempt=False → 읽기만 허용 + 경고.
+    - ON + write_allowed=true 신호 → 정상 통과 + 경고."""
+    out = {"flag": ENFORCE_RO_ENV, "enabled": enforce_ro_on(), "active": False, "blocked": False,
+           "write_attempt": bool(write_attempt), "stage": str(stage or ""), "ticket": str(ticket or ""),
+           "plan_source": "none", "warning": "", "reason": "",
+           "mode": None, "write_allowed": None, "enforce_at": None, "steps": []}
+    if not out["enabled"]:
+        return out
+    p, src = resolve_ro_plan(plan=plan, text=text)
+    out["plan_source"] = src
+    if not isinstance(p, dict):
+        out["warning"] = "enforce_ro: 라우터 plan 신호 없음 — 통과(경고만)"
+        return out
+    out.update({"mode": p.get("mode"), "write_allowed": p.get("write_allowed"),
+                "enforce_at": p.get("enforce_at"), "steps": _ro_plan_summary(p)["steps"]})
+    if ro_plan_restrictive(p):
+        out["active"] = True
+        if write_attempt:
+            out["blocked"] = True
+            out["reason"] = "ENFORCE_RO_BLOCKED"
+            out["warning"] = ("읽기 전용 신호(write_allowed=false · mode=%s · enforce_at=%s) — %s 단계 쓰기 시도 차단"
+                              % (p.get("mode"), p.get("enforce_at"), stage))
+        else:
+            out["warning"] = "읽기 전용 신호 — %s 단계 읽기 허용(쓰기 시도 없음)" % stage
+    else:
+        out["warning"] = "쓰기 허용 신호(write_allowed=%s) — %s 단계 정상 통과" % (p.get("write_allowed"), stage)
+    return out
 
 
 def d10_prep_on():
@@ -1373,6 +1492,7 @@ def resume_guard(ticket="", lease_token="", paths=None, phase="intake"):
         res.update({"verdict": "FRESH", "reason": "prior_receipt_without_committed_step"})
         return res
     # 1) 이전에 쓰인 lease_token 재사용(승계) 차단 — [261229 슬롯1 · COMBO-B] 같은 lease_epoch 이면 같은 임대의 재시도로 보고 통과
+    #    [261231 제안968] 직전 영수증이 verify 실패(verify.ok!=True)이고 현재 티켓 lease_token 과 일치하는 재시도도 허용
     _ep_cur = 0
     _ep_prev = 0
     try:
@@ -1381,7 +1501,17 @@ def resume_guard(ticket="", lease_token="", paths=None, phase="intake"):
     except Exception:
         _ep_cur = _ep_prev = 0
     _same_lease = bool(os.getenv("RESUME_LEASE_EPOCH_GUARD_V1", "1") != "0" and _ep_cur and _ep_prev and _ep_cur == _ep_prev)
-    if cur_tok and cur_tok in prior_tokens and not _same_lease:
+    _cur_meta = _inprog_ticket_lease_meta(tid) if tid else None
+    _ticket_cur_tok = str((_cur_meta or {}).get("token") or "").strip()
+    _prev_v = pd.get("verify") if isinstance(pd.get("verify"), dict) else {}
+    _verify_failed_cur_tok_retry = bool(
+        flag_on("WORK_CORE_VERIFY_FAIL_RETRY_V1")
+        and _prev_v.get("ok") is not True
+        and _ticket_cur_tok
+        and cur_tok
+        and cur_tok == _ticket_cur_tok
+    )
+    if cur_tok and cur_tok in prior_tokens and not _same_lease and not _verify_failed_cur_tok_retry:
         res.update({"verdict": "HOLD", "hold": True, "reason": "stale_lease_token_reused"})
         return res
     # 2) verify 재개인데 새 lease_token 이 없으면 HOLD (이전 토큰이 비어 있던 영수증은 예외)
@@ -1437,6 +1567,10 @@ def resume_guard(ticket="", lease_token="", paths=None, phase="intake"):
         res.update({"verdict": "RESUME_OK", "reason": "handover_resume_from_verify",
                     "resume_from": "verify", "next_step": "verify",
                     "skip_steps": ["prep", "exec"], "handover": _ho})
+    elif _verify_failed_cur_tok_retry:
+        # [261231 제안968] 직전 verify 실패 영수증 후 현재 티켓 lease_token 일치 재시도는 허용(새 prep/exec/verify 실행).
+        res.update({"verdict": "RESUME_OK", "reason": "retry_after_verify_failed",
+                    "next_step": "prep", "skip_steps": []})
     else:
         res.update({"verdict": "HOLD", "hold": True, "reason": "unproven_commit_verify_required",
                     "recovery_phase": "verify"})
@@ -2181,8 +2315,16 @@ def is_ui_related_target(target, ui_related_flag=None):
     return any(m in t for m in ui_markers)
 
 
-def choose_worker(requires_heavy_audit=False, codex_available=False, today_iso=""):
+def choose_worker(requires_heavy_audit=False, codex_available=False, today_iso="", worker_loads=None, active_kernels=0, max_session_kernels=None):
     day = today_iso or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    if neon_r3_enabled("NEON_R3_SCHED"):
+        cap_k = int(max_session_kernels if max_session_kernels is not None else os.getenv("NEON_MAX_SESSION_KERNELS", "4"))
+        if int(active_kernels or 0) >= cap_k:
+            return "DEFER_KERNEL_CAP"
+        if worker_loads:
+            ranked = sorted(worker_loads.items(), key=lambda kv: (int(kv[1]), kv[0]))
+            if ranked:
+                return ranked[0][0]
     if requires_heavy_audit and codex_available and day <= CODEX_EXPIRY_DATE:
         return "codex_audit"
     return "free_worker_primary"
@@ -2374,9 +2516,35 @@ def extract_lease_token(ticket, lease_token=""):
 #  - zr_modules/wc_router5_intake.py (5단 라우터코어: 조사·스킬·스크립트·LLM프록시·검증계획·원장 987줄 분리)
 #  롤백: WORK_CORE_MODULAR_V1=0 설정 시 진단 플래그로 표시(기존 공개 심볼 100% 재노출).
 from zr_modules import wc_receipt_audit as _wc_receipt_audit
-from zr_modules.wc_receipt_audit import *  # noqa: F401,F403
+from zr_modules.wc_receipt_audit import (  # noqa: F401
+    boundary_trace3_on, extract_lease_epoch, _sha256_file, _sha256_targets_bundle,
+    stamp_boundary_trace3, AE_RECEIPT_3FIELDS_FLAG, _AE3_OUTPUT_KEYS, _AE3_TRUNC_MARKERS,
+    _AE3_UI_EXTS, ae_receipt3_on, _ae3_collect_ui_targets, ae3_ui_covered,
+    ae3_transport_ok, ae3_token_missing_reason, stamp_ae_receipt3, SKILL_REAL_USE_FLAG,
+    _SKILL_REAL_USE_METER_PATH, skill_real_use_meter_on, _load_skill_real_use_meter, _skill_real_use_ledger_skills,
+    _skill_real_use_rc, stamp_skill_real_use, WASTE_LOOP_FLAG, _WASTE_KIND_MAX,
+    _WASTE_WHAT_MAX, _WASTE_SAVED_MAX, waste_loop_on, _waste_s,
+    _waste_normalize, _waste_from_cli, stamp_waste_found, IN_TOTO_AUDIT_SCRIPT,
+    _IN_TOTO_SHA_RE, in_toto_wire_on, _load_in_toto_audit, _in_toto_cmd_line,
+    _in_toto_output_digest, stamp_in_toto_receipt, refinalize_receipt_chain, classify_outcome,
+    check_active_lease, detect_locked_paths, stamp_receipt7, receipt_fields7_on,
+    RECEIPT_FIELDS7_FLAG,
+)
 from zr_modules import wc_router5_intake as _wc_router5_intake
-from zr_modules.wc_router5_intake import *  # noqa: F401,F403
+from zr_modules.wc_router5_intake import (  # noqa: F401
+    ROUTER5_MASTER_FLAG, ROUTER5_RESEARCH_FLAG, ROUTER5_VERIFY_FLAG, ROUTER5_PATH,
+    ROUTER5_SAFE_SCRIPTS_BASE, ROUTER5_SAFE_SCRIPTS, ROUTER5_SYNC_FLAG, router5_safe_scripts,
+    ROUTER5_LEDGER_PATH_DEFAULT, ROUTER5_VERIFY_CATEGORIES, _UI_EXTS, _DB_SQL_EXTS,
+    _DOC_EXTS, _CONFIG_EXTS, _ROUTED_CHECKS, router5_on,
+    _router5_max_age_h, _router5_remote_path, _router5_norm_paths, _router5_target_hashes,
+    _router5_run_bounded, _router5_load_module, _router5_advice_lookup, _router5_research_fts_lookup,
+    _router5_receipt_files, _router5_collect_target_hashes, _router5_receipt_target_hashes, _router5_receipt_paths,
+    _router5_receipt_success, _router5_stale_advice_summary, _router5_receipt_memo, _router5_receipt_summary,
+    _ROUTER5_RCPT_MEMO, router5_research, router5_skill_stage, router5_script_stage,
+    router5_llm_proxy_stage, _router5_classify_target, router5_verify_plan, _router5_db_check,
+    _router5_config_doc_check, _router5_other_check, _router5_db_scan_summary, router5_intake,
+    router5_ledger_write, ROUTER5_TICKET_TEXT_FLAG, router5_match_query,
+)
 
 def _bind_extracted_work_core_modules():
     _wc_receipt_audit.bind_runtime(
@@ -2519,6 +2687,11 @@ def stage_intake(query, ticket="", worker="", paths=None, lease_token=""):
         "index_matches": find_index_matches(q_match, limit=5),
         "active_lease_owner": lease_owner,
     }
+    if enforce_ro_on():  # 261231 WORK_CORE_ENFORCE_RO_V1(기본 OFF): 라우터 plan 신호를 문맥에 보관
+        _ro_ip = _load_skill_router_plan(q_text)
+        if isinstance(_ro_ip, dict):
+            set_ro_plan(_ro_ip)
+            res["enforce_ro_plan"] = _ro_plan_summary(_ro_ip)
     if research_core_hook_on():
         try:  # 261229 RESEARCH_CORE_HOOK_V1(시작): 기존 map_lookup.py 1회 호출 → 유사 자산 Top 3 첨부(경고 전용·차단 0)
             res["research_core_top3"] = research_core_top3(q_match, ticket=ticket)
@@ -3020,6 +3193,52 @@ def prep_warm_take(goal, ticket, paths, no_llm=False):
         return None
 
 
+def extract_minimal_canon_slices(task_type):
+    import pathlib
+    if os.getenv("ENV") == "0" or os.getenv("ID_CONTEXT_SLIM_V1","0") != "1":
+        return None
+    profiles = {
+        "QUEUE_LIFECYCLE": (6144, [(3,"작업권"),(6,"개념적 생명주기"),(3,"상호 제약")]),
+        "META_ROUTING": (8192, [(0,"2."),(8,"4단계"),(9,"전환 대상"),(10,"5대 근본"),(8,"배정 5대")]),
+        "DATA_INTEGRITY": (6144, [(2,"결합 원칙"),(3,"상호 제약"),(5,"공통 원칙"),(3,"4대기둥")]),
+        "UI_APP_CANARY": (4096, [(4,"#18")]),
+        "DOC_OR_AUDIT": (4096, [(0,"4."),(1,"판정 기준 5가지")])}
+    if task_type not in profiles:
+        return {"mode":"[미확인]", "reason":"unknown_task_type"}
+    budget, selected = profiles[task_type]
+    docs = pathlib.Path(HERMES)/"docs"
+    cache = getattr(extract_minimal_canon_slices,"_cache",{})
+    extract_minimal_canon_slices._cache = cache
+    chunks, omitted, sources = [], [], {}
+    used = disk = 0
+    for i, marker in [(0,"1."),(0,"3.")]+selected:
+        if i not in sources:
+            files = list((docs/"canon").glob(f"{i:02d}_*.md")) if i else [docs/"TEAM_GUIDE.md"]
+            if len(files)!=1:
+                raise ValueError("ambiguous_canon")
+            path = files[0]
+            st = path.stat()
+            stamp = (path, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            if cache.get(i, (None,))[0] != stamp:
+                raw = path.read_bytes()
+                disk += len(raw)
+                sections = re.split(r"(?m)(?=^#{1,3} )",raw.decode("utf-8"))
+                cache[i]=(stamp, sections)
+            sources[i]=(path.name,cache[i][1])
+        name, sections = sources[i]
+        matches = [s for s in sections if s and marker in s.splitlines()[0]]
+        if not matches or used+len(matches[0].encode())>budget:
+            if i==0 and marker in ("1.","3."):
+                raise ValueError("pinned_guide_missing")
+            omitted.append([name,marker])
+            continue
+        data=matches[0].encode()
+        chunks.append({"source":name,"sha256_12":hashlib.sha256(data).hexdigest()[:12],"text":matches[0]})
+        used+=len(data)
+    return {"task_type":task_type,"slices":chunks,"truncated_sections":omitted,
+            "text_bytes":used,"source_bytes":disk,"budget":budget}
+
+
 def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
     secret_hits = detect_secret_inputs(goal, ticket, " ".join(paths or []))
     if secret_hits:
@@ -3194,6 +3413,17 @@ def stage_prep(goal, ticket, paths, no_llm=False, artifact_path=""):
     if flag_on("V02_PREP_FLOW"):
         _mark("receipt_comment_research")
         res["timing_ms"] = _trace
+    if os.getenv("ENV") != "0" and os.getenv("ID_CONTEXT_SLIM_V1","0")=="1":
+        kind = os.getenv("CANON_TASK_TYPE") or next((k for k,rx in (
+            ("META_ROUTING","메타|라우팅|meta_loop"),
+            ("QUEUE_LIFECYCLE","티켓|대기열|queue"),
+            ("UI_APP_CANARY","카나리|화면|html"),
+            ("DATA_INTEGRITY","데이터|정합|integrity"),
+            ("DOC_OR_AUDIT","문서|감사|audit")) if re.search(rx,str(goal),re.I)), "")
+        try:
+            res["canon_context"] = extract_minimal_canon_slices(kind)
+        except (OSError,ValueError) as exc:
+            res["canon_context"] = {"unverified":type(exc).__name__}
     return res
 
 
@@ -3285,6 +3515,16 @@ def stage_exec(ticket, exception=False, heavy_audit=False, codex_available=False
         "codex_expiry_date": CODEX_EXPIRY_DATE,
         "ticket": ticket,
     }
+    # 261231 WORK_CORE_ENFORCE_RO_V1(기본 OFF): 실행 입구는 쓰기 시도 — 라우터 읽기 전용 신호면 차단.
+    _ro_exec = enforce_ro_gate("exec", ticket=ticket,
+                               plan=(prep_res or {}).get("router_plan") if isinstance(prep_res, dict) else None,
+                               write_attempt=True)
+    if _ro_exec.get("enabled"):
+        res["enforce_ro"] = _ro_exec
+        if _ro_exec.get("blocked"):
+            res.update({"ok": False, "blocked": True, "slot_opened": False,
+                        "reason": _ro_exec.get("reason") or "ENFORCE_RO_BLOCKED"})
+            return res
     # 261228 PREP_RECEIPT_STRICT=1: 도장 없는 실행 차단(PREP_RECEIPT_MISSING) · 기본 0=경고만.
     _pr_exec = prep_receipt_gate_check(ticket=ticket, prep_res=prep_res)
     res["prep_receipt_gate"] = _pr_exec
@@ -3521,6 +3761,24 @@ def coverage_mock_ok(obj, attr=""):
 
 def stage_verify(target, skip_verify=False, is_new_ticket=False, refs_count=None, ui_related=None, artifact_path="",
                  recipe_rc=None, recipe_output=None, touched=None, claim_rc=None, ticket="", full=False):
+    """261231 WORK_CORE_ENFORCE_RO_V1(기본 OFF): 검증 입구 최소 게이트. 완료 주장(claim_rc/recipe_rc)만 쓰기 시도로 본다."""
+    _ro_v = enforce_ro_gate("verify", ticket=ticket,
+                            write_attempt=bool(claim_rc is not None or recipe_rc is not None))
+    if _ro_v.get("blocked"):
+        return {"stage": "verify", "ok": False, "blocked": True, "mode": get_mode(),
+                "reason": _ro_v.get("reason") or "ENFORCE_RO_BLOCKED", "checks": [],
+                "enforce_ro": _ro_v, "note": _ro_v.get("warning") or ""}
+    _res = _stage_verify_impl(target, skip_verify=skip_verify, is_new_ticket=is_new_ticket, refs_count=refs_count,
+                              ui_related=ui_related, artifact_path=artifact_path,
+                              recipe_rc=recipe_rc, recipe_output=recipe_output, touched=touched,
+                              claim_rc=claim_rc, ticket=ticket, full=full)
+    if _ro_v.get("enabled") and isinstance(_res, dict):
+        _res["enforce_ro"] = _ro_v
+    return _res
+
+
+def _stage_verify_impl(target, skip_verify=False, is_new_ticket=False, refs_count=None, ui_related=None, artifact_path="",
+                       recipe_rc=None, recipe_output=None, touched=None, claim_rc=None, ticket="", full=False):
     mode = get_mode()
     # 261228 WC_INPUT_SELFDIAG_V1 (#127): 검증 실행 전 필수 입력 누락을 미리 차단(롤백 0).
     _sd_pre = input_selfdiag(target=target, touched=touched, artifact_path=artifact_path,
@@ -4272,6 +4530,21 @@ def stage_close(report, notify=False):
     if _l3_close.get("blocked"):
         return {"stage": "close", "skipped": True, "blocked": True, "saved": None,
                 "reason": "LIMIT_REDESIGN_3Q_MISSING", "limit_redesign_3q": _l3_close}
+    if ((__import__("os").getenv("HERMES_L6") == "1" and __import__("os").getenv("L6_PHASE") == "1" and __import__("os").getenv("ENV") != "0")) and (report.get("status")=="READY_TO_CLOSE" or report.get("outcome")=="CANDIDATE_DONE"):
+        try:
+            from zr_modules.control_plane_v1 import bind_l6
+            from pathlib import Path as _Path
+            import json as _json
+            c=bind_l6(tid=report["ticket"],who=report.get("worker"))
+            state=_json.loads((_Path.home()/".hermes/state/skill_to_gate_state.json").read_text())
+            report.setdefault("worker",c["worker_id"])
+            report.setdefault("consumption",state["runtime_receipts"][c["ticket_id"]]["l6_consumption"])
+            report["v11_consumption"]=v11_consumption_report(report)
+            if not report["v11_consumption"] or report["v11_consumption"].get("allow_close") is not True:
+                raise ValueError("CONSUMPTION")
+        except Exception:
+            report.update(status="HOLD",outcome="HOLD",ok=False,rc=1,result="HOLD")
+            return {"stage":"close","blocked":True,"saved":None,"reason":"[파일만 적용·대기]"}
     _order = flag_on("ASTRA_CONSUMPTION_ORDER_V1")
     if _order and v11_consumption_on():
         try:
@@ -4329,7 +4602,21 @@ def stage_close(report, notify=False):
     stamp_receipt7(report)   # 261230-177: 기존 값 매핑 7필드(ticket_id·attempt_id·artifact_revision·stage·target·evidence_ref·result) · 롤백 RECEIPT_FIELDS7_V1=0
     stamp_skill_real_use(report)   # 261230 부품Top2: skill_real_use 실측(추천 스킬 × lease·sha·rc=0) · 롤백 SKILL_REAL_USE_METER_V1=0
     stamp_waste_found(report)   # 261230 WASTE_LOOP_V1: 실제로 겪은 낭비 1칸 waste_found(없으면 생략) · 롤백 WASTE_LOOP_V1=0
-    _l6_observe(report)
+    if ((__import__("os").getenv("HERMES_L6") == "1" and __import__("os").getenv("L6_PHASE") == "1" and __import__("os").getenv("ENV") != "0")) and (
+            report.get("status")=="READY_TO_CLOSE" or report.get("outcome")=="CANDIDATE_DONE"
+            or report.get("status") in ("DONE","완료","LIVE ON")):
+        try:
+            from zr_modules.qa_ratchet_guards import l6_completion
+            l6_completion(report)
+            _l6_observe(report)
+            if report["l6"]["would_block"] is not False:
+                raise ValueError("OBSERVATION_FAILED")
+        except Exception as exc:
+            report.update(status="HOLD",outcome="HOLD",rc=1,result="HOLD",ok=False,
+                          l6_reason=type(exc).__name__,summary="[파일만 적용·대기]")
+            return {"stage":"close","blocked":True,"saved":None,"reason":"[파일만 적용·대기]"}
+    else:
+        _l6_observe(report)
     stamp_in_toto_receipt(report)   # 261228 WORK_CORE↔IN_TOTO: 5요소(input_rev·worker·cmd·artifact_sha256·chain_digest) 직결 · 롤백 IN_TOTO_WORKCORE_WIRE_V1=0
     try:  # 261230 #5431-(1) NET_BENEFIT_V1: 기존 영수증 필드만으로 순이익 1줄(추가 비용 vs 줄어든 비용) · 롤백 NET_BENEFIT_V1=0
         import stats_core as _nb_sc
@@ -4531,6 +4818,7 @@ def main():
     p_ve.add_argument("--waste-kind", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 종류(있을 때만 · 없으면 생략)")
     p_ve.add_argument("--waste-what", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 1줄 설명")
     p_ve.add_argument("--waste-saved-est", default="", help="261230 WASTE_LOOP_V1: 아낀 추정치(예: '약 3분', 선택)")
+    p_ve.add_argument("--router-plan", default="", help="261231 WORK_CORE_ENFORCE_RO_V1: 라우터 plan JSON 문자열 또는 @파일")
     p_ve.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="261227-361 (85) dry-run 가드")
 
     p_pr = sub.add_parser("prep")
@@ -4565,11 +4853,20 @@ def main():
     p_run.add_argument("--waste-kind", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 종류(있을 때만 · 없으면 생략)")
     p_run.add_argument("--waste-what", default="", help="261230 WASTE_LOOP_V1: 실제로 겪은 낭비 1줄 설명")
     p_run.add_argument("--waste-saved-est", default="", help="261230 WASTE_LOOP_V1: 아낀 추정치(예: '약 3분', 선택)")
+    p_run.add_argument("--router-plan", default="", help="261231 WORK_CORE_ENFORCE_RO_V1: 라우터 plan JSON 문자열 또는 @파일")
     p_run.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="261227-361 (85) dry-run 가드")
 
     args = ap.parse_args()
     global _DRY_RUN_ACTIVE
     _DRY_RUN_ACTIVE = bool(getattr(args, "dry_run", False))
+    _rp_raw = str(getattr(args, "router_plan", "") or "").strip()
+    if _rp_raw:  # 261231 WORK_CORE_ENFORCE_RO_V1: 명시 라우터 plan 신호(JSON 또는 @파일) → 문맥 보관
+        try:
+            _rp_txt = (open(os.path.expanduser(_rp_raw[1:]), encoding="utf-8").read()
+                       if _rp_raw.startswith("@") else _rp_raw)
+            set_ro_plan(json.loads(_rp_txt))
+        except Exception:
+            pass
     if not is_enabled():
         print(json.dumps({"ok": True, "bypassed": "rollback_switch_0"}, ensure_ascii=False))
         return
@@ -4730,6 +5027,7 @@ def main():
             vrep = {
                 "ticket": args.ticket,
                 "lease_token": ltok,
+                **({"artifact":args.artifact} if (__import__("os").getenv("HERMES_L6") == "1" and __import__("os").getenv("L6_PHASE") == "1" and __import__("os").getenv("ENV") != "0") else {}),
                 "verify": res,
                 "status": "READY_TO_CLOSE" if res.get("ok") else "BLOCKED_VERIFY",
             }
@@ -4992,6 +5290,15 @@ def main():
         report["slot_saved"] = bool(_dc_run.get("slot_saved", True))
     else:
         report["exec"] = stage_exec(args.ticket, exception=args.exception, heavy_audit=args.heavy_audit, codex_available=args.codex_available, prep_res=report.get("prep"))
+    if (report.get("exec") or {}).get("reason") == "ENFORCE_RO_BLOCKED":
+        # 261231 WORK_CORE_ENFORCE_RO_V1: 실행 입구 차단 — 검증·마감(영수증)으로 넘어가지 않고 HOLD 종료.
+        report.update(status="HOLD", hold=True, outcome="HOLD", reason="ENFORCE_RO_BLOCKED")
+        report["verify"] = {"stage": "verify", "skipped": True, "ok": False, "reason": "ENFORCE_RO_BLOCKED", "checks": []}
+        report["close"] = {"stage": "close", "skipped": True, "reason": "enforce_ro_blocked_no_receipt"}
+        if _w3_timer:
+            _w3_timer.mark("verify")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        sys.exit(2)
     if _w3_timer:
         _w3_timer.mark("exec")
     report["verify"] = stage_verify(
@@ -5105,6 +5412,251 @@ def wc_checkpoint_resume_plan(ticket_id: str, input_sha: str, db_path: str | Non
     return StageCheckpointStore(db_path).resume_plan(ticket_id, current_input_sha=input_sha)
 
 _bind_extracted_work_core_modules()
+
+
+
+# ══════════════════ 261231 GEMINI NEON ARCH R3: 통합 매니페스트·단일 배정 점수표·Hermes 오버레이 ══════════════════
+#   새 프레임워크 없이 기존 work_core.py 에 3개 경량 관리 서브커맨드를 내장한다.
+#   1초 롤백: NEON_ARCH_R3=0 또는 ENV=0 (delete=0).
+NEON_SYSTEMD_UNITS = (
+    "timer-hub-core038-3m.service",
+    "timer-hub-core038-15m.service",
+    "timer-hub-core038-1h.service",
+    "timer-hub-core038-daily.service",
+    "muse4-worker.service",
+    "hermes-worker.service",
+    "hermes-llm-proxy.service",
+)
+NEON_LEGACY_DROPINS = (
+    "timer-hub-core038-daily.service.d/70-d10-neon.conf",
+    "hermes-llm-proxy.service.d/70-d10-t4t5.conf",
+)
+
+
+def neon_r3_enabled(pillar_env=None):
+    if os.getenv("ENV", "").strip() == "0":
+        return False
+    if os.getenv("NEON_ARCH_R3", "1").strip() == "0":
+        return False
+    if pillar_env and os.getenv(pillar_env, "1").strip() == "0":
+        return False
+    return True
+
+
+def neon_parse_manifest_env(manifest_path):
+    """단일 선언형 런타임 매니페스트(config/d10_switches.env) 파싱."""
+    out = {}
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def neon_manifest_render_dropins(manifest_path="/home/fred9303/.hermes/config/d10_switches.env"):
+    """7개 systemd 유닛에 동일한 1장 드롭인(71-d10-switches.conf) 생성 + 옛 개별 드롭인 .bak 격리 계획(delete=0)."""
+    if not neon_r3_enabled("NEON_R3_MANIFEST"):
+        return {"rollback": True, "units": {}, "legacy_quarantine": []}
+    body = (
+        "# Auto-generated by Gemini Neon Arch R3 single declarative manifest\n"
+        "# Canonical source: %s\n"
+        "# 1-second rollback: set NEON_ARCH_R3=0 or ENV=0 in canonical file -> systemctl --user daemon-reload\n"
+        "[Service]\n"
+        "EnvironmentFile=%s\n" % (manifest_path, manifest_path)
+    )
+    units = {}
+    for u in NEON_SYSTEMD_UNITS:
+        units["%s.d/71-d10-switches.conf" % u] = body
+    quarantine = [{"from": d, "to": d + ".bak.neon_r3", "delete": False} for d in NEON_LEGACY_DROPINS]
+    return {"rollback": False, "manifest_path": manifest_path, "units": units, "legacy_quarantine": quarantine}
+
+
+def neon_manifest_render_rollback(manifest_path="/home/fred9303/.hermes/config/d10_switches.env"):
+    """1초 롤백 스크립트 생성(delete=0)."""
+    return (
+        "# 1초 롤백 (ENV=0 또는 NEON_ARCH_R3=0)\n"
+        "sed -i 's/^NEON_ARCH_R3=1/NEON_ARCH_R3=0/' %s\n"
+        "systemctl --user daemon-reload\n"
+        "systemctl --user restart hermes-worker.service muse4-worker.service hermes-llm-proxy.service\n"
+        % manifest_path
+    )
+
+
+def neon_check_pid_drift(manifest_path, pid_env_map=None):
+    """단일 매니페스트 대비 실행 중 프로세스(PID) 환경변수 드리프트를 감지한다."""
+    if not neon_r3_enabled("NEON_R3_MANIFEST"):
+        return {"ok": True, "rollback": True, "drifts": []}
+    expected = neon_parse_manifest_env(manifest_path)
+    tracked_prefixes = ("D10_", "NEON_", "L5_", "STRICT_", "WORKERS_REGISTRY_")
+    tracked_keys = [k for k in expected if k.startswith(tracked_prefixes)]
+    drifts = []
+    for pid, env_dict in sorted((pid_env_map or {}).items()):
+        mismatches = []
+        for k in tracked_keys:
+            actual = env_dict.get(k)
+            if actual != expected[k]:
+                mismatches.append({"key": k, "expected": expected[k], "actual": actual})
+        if mismatches:
+            drifts.append({"pid": pid, "mismatch_count": len(mismatches), "mismatches": mismatches})
+    return {"ok": len(drifts) == 0, "tracked_key_count": len(tracked_keys), "drift_pid_count": len(drifts), "drifts": drifts}
+
+
+def neon_assign_score_table(candidates, active_in_progress=None, max_session_kernels=None, worker_loads=None, max_in_progress=None):
+    """Pillar 3: 진행중 20건 경합·중복 프리플라이트·max_session_kernels: 4 충돌 방지용 단일 배정 점수표.
+
+    candidates: list of dict {ticket_id, worker_id, priority(1..5), target_paths(list), ewma_min(float), retry_count(int)}
+    active_in_progress: list of dict {ticket_id, worker_id, target_paths(list), kernel_active(bool)}
+    """
+    if not neon_r3_enabled("NEON_R3_SCHED"):
+        return {"rollback": True, "admitted": list(candidates or []), "deferred": []}
+    cap_k = int(max_session_kernels if max_session_kernels is not None else os.getenv("NEON_MAX_SESSION_KERNELS", "4"))
+    cap_ip = int(max_in_progress if max_in_progress is not None else os.getenv("NEON_MAX_IN_PROGRESS", "20"))
+    active = list(active_in_progress or [])
+    loads = dict(worker_loads or {})
+    active_kernels = sum(1 for a in active if a.get("kernel_active", True))
+    held_paths = {}
+    for a in active:
+        tid_a = str(a.get("ticket_id") or "")
+        for tp in (a.get("target_paths") or []):
+            held_paths[str(tp)] = tid_a
+
+    scored = []
+    deferred = []
+    for c in (candidates or []):
+        tid = str(c.get("ticket_id") or "")
+        wid = str(c.get("worker_id") or "free_worker_primary")
+        tpaths = [str(x) for x in (c.get("target_paths") or [])]
+        conflict_holder = next((held_paths[tp] for tp in tpaths if tp in held_paths), "")
+        if conflict_holder:
+            deferred.append({"ticket_id": tid, "worker_id": wid, "admit": False, "reason": "target_conflict:%s" % conflict_holder})
+            continue
+        prio = int(c.get("priority", 3) or 3)
+        wload = int(loads.get(wid, 0) or 0)
+        ewma = float(c.get("ewma_min", 5.0) or 5.0)
+        retries = int(c.get("retry_count", 0) or 0)
+        score = round(prio * 100.0 - wload * 25.0 - ewma * 2.0 - retries * 15.0, 2)
+        scored.append({"ticket_id": tid, "worker_id": wid, "score": score, "target_paths": tpaths})
+
+    scored.sort(key=lambda x: (-x["score"], x["ticket_id"]))
+    admitted = []
+    cur_k = active_kernels
+    cur_ip = len(active)
+    claimed_paths = set(held_paths.keys())
+    for item in scored:
+        if cur_k >= cap_k:
+            deferred.append({**item, "admit": False, "reason": "kernel_cap_reached:%d/%d" % (cur_k, cap_k)})
+            continue
+        if cur_ip >= cap_ip:
+            deferred.append({**item, "admit": False, "reason": "in_progress_cap_reached:%d/%d" % (cur_ip, cap_ip)})
+            continue
+        overlap = [tp for tp in item["target_paths"] if tp in claimed_paths]
+        if overlap:
+            deferred.append({**item, "admit": False, "reason": "batch_target_conflict:%s" % overlap[0]})
+            continue
+        claimed_paths.update(item["target_paths"])
+        cur_k += 1
+        cur_ip += 1
+        admitted.append({**item, "admit": True, "reason": "ok"})
+
+    return {
+        "rollback": False,
+        "max_session_kernels": cap_k,
+        "max_in_progress": cap_ip,
+        "active_kernels_before": active_kernels,
+        "active_kernels_after": cur_k,
+        "admitted": admitted,
+        "deferred": deferred,
+    }
+
+
+def neon_parse_hermes_git_status(status_txt_path):
+    """Pillar 5: meta/hermes_agent_git_status.txt 를 파싱해 추적 수정(M)과 미추적(??) 목록을 분리한다."""
+    from pathlib import Path as _NeonPath
+    txt = _NeonPath(status_txt_path).read_text(encoding="utf-8")
+    version = "unknown"
+    modified = []
+    untracked = []
+    diffstat = ""
+    for line in txt.splitlines():
+        if line.startswith("# "):
+            version = line[2:].strip()
+        elif line.startswith(" M ") or line.startswith("M  "):
+            modified.append(line[3:].strip())
+        elif line.startswith("?? "):
+            untracked.append(line[3:].strip())
+        elif "files changed" in line:
+            diffstat = line.strip()
+    return {
+        "hermes_version": version,
+        "tracked_modified": modified,
+        "untracked_local": untracked,
+        "diffstat": diffstat,
+    }
+
+
+def neon_build_hermes_overlay_plan(status_txt_path, overlay_dir):
+    """Pillar 5: hermes-agent 로컬 수정(33~42줄) + 미추적 30건 외부 오버레이/패치셋 분리 생성기(delete=0)."""
+    if not neon_r3_enabled("NEON_R3_HERMES_OVERLAY"):
+        return {"rollback": True, "overlay_dir": str(overlay_dir)}
+    parsed = neon_parse_hermes_git_status(status_txt_path)
+    from pathlib import Path as _NeonPath
+    out_dir = _NeonPath(overlay_dir)
+    patches_dir = out_dir / "patches"
+    patches_dir.mkdir(parents=True, exist_ok=True)
+    patch_entries = []
+    for idx, rel in enumerate(parsed["tracked_modified"], 1):
+        pname = "%04d-%s.patch" % (idx, rel.replace("/", "_").replace(".py", ""))
+        pfile = patches_dir / pname
+        stub = (
+            "# Neon R3 Hermes External Overlay Patch Slot\n"
+            "# Base: hermes-agent %s | Target: %s\n"
+            "# Capture live diff: git -C ~/.hermes/hermes-agent diff -- %s > %s\n"
+            "# Dry-run before upgrade: git -C ~/.hermes/hermes-agent apply --check %s\n"
+            % (parsed["hermes_version"], rel, rel, pfile.name, pfile.name)
+        )
+        pfile.write_text(stub, encoding="utf-8", newline="\n")
+        patch_entries.append({
+            "index": idx,
+            "target": rel,
+            "patch_file": "patches/" + pname,
+            "sha256": hashlib.sha256(stub.encode("utf-8")).hexdigest(),
+        })
+    manifest = {
+        "schema": "neon.hermes.overlay.v1",
+        "hermes_version": parsed["hermes_version"],
+        "diffstat": parsed["diffstat"],
+        "delete_count": 0,
+        "upgrade_loss_risk_pct": 0,
+        "rollback_env": "NEON_R3_HERMES_OVERLAY=0",
+        "tracked_patches": patch_entries,
+        "untracked_local_files": parsed["untracked_local"],
+        "untracked_count": len(parsed["untracked_local"]),
+    }
+    mpath = out_dir / "OVERLAY_MANIFEST.json"
+    mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return manifest
+
+
+def neon_verify_hermes_overlay(overlay_dir):
+    """오버레이 매니페스트와 패치 파일 SHA-256 무결성을 검증한다(변조 시 fail-closed)."""
+    from pathlib import Path as _NeonPath
+    out_dir = _NeonPath(overlay_dir)
+    mpath = out_dir / "OVERLAY_MANIFEST.json"
+    if not mpath.is_file():
+        return {"ok": False, "reason": "manifest_missing"}
+    manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    for entry in manifest.get("tracked_patches") or []:
+        pf = out_dir / entry["patch_file"]
+        if not pf.is_file():
+            return {"ok": False, "reason": "patch_missing:" + entry["patch_file"]}
+        actual_sha = hashlib.sha256(pf.read_bytes()).hexdigest()
+        if actual_sha != entry["sha256"]:
+            return {"ok": False, "reason": "patch_sha_mismatch:" + entry["patch_file"]}
+    return {"ok": True, "tracked_patches": len(manifest.get("tracked_patches") or []), "untracked_count": manifest.get("untracked_count", 0)}
+
 
 if __name__ == "__main__":
     main()

@@ -17,14 +17,20 @@ resolve_hermes_home() {
 
 resolve_profile() {
   local hermes_home="$1"
-  local profile="${HERMES_PROFILE:-jiwoo_hermes_bot}"
+  local profile="${HERMES_PROFILE:-}"
+  if [[ -z "$profile" && -f "$hermes_home/active_profile" ]]; then
+    profile="$(tr -d '[:space:]' < "$hermes_home/active_profile")"
+  fi
+  profile="${profile:-supervisor_bot}"
   if [[ -d "$hermes_home/profiles/$profile" ]]; then
     echo "$profile"
   else
-    # fallback: profiles/ 첫 항목
-    local first
-    first="$(find "$hermes_home/profiles" -mindepth 1 -maxdepth 1 -type d | head -n1 | xargs basename)"
-    echo "${first:-jiwoo_hermes_bot}"
+    # fallback: config.yaml 이 있는 활성 프로필 첫 항목(.deleted·은퇴 폴더 제외)
+    local d first=""
+    for d in "$hermes_home"/profiles/*/; do
+      if [[ -f "${d}config.yaml" ]]; then first="$(basename "$d")"; break; fi
+    done
+    echo "${first:-$profile}"
   fi
 }
 

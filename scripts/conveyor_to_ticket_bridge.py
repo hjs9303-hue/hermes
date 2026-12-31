@@ -322,9 +322,19 @@ def _tail(p):
     return ((p.stdout or "").strip() + " | " + (p.stderr or "").strip())[-300:]
 
 
+def _strip_backup_prefix(p):
+    """261231-58: 팩이 backup/scripts/x.py 로 지목하면 실물 scripts/x.py 로 정규화한다.
+    압축 안 보조 파일(evidence.json 등)은 _is_pack_aux_target 가 이미 제외한다.
+    없는 파일은 정규화 뒤에도 실재 검사를 통과하지 못해 거절이 유지된다. =0 롤백."""
+    s = str(p or "").replace("\\", "/").strip().strip("`\"'")
+    if os.environ.get("CONVEYOR_BACKUP_PREFIX_V1", "1") != "0" and s.startswith("backup/"):
+        return s.split("backup/", 1)[1]
+    return s
+
+
 def _usc_file_ok(target):
     """대상 파일 경로가 실재하거나, scripts 안 다른 파일이 그 이름(stem)을 참조하면 True."""
-    t = str(target or "").strip().strip("`\"'")
+    t = _strip_backup_prefix(target)
     if not t:
         return False, ""
     cands = [t, str(H / t), str(SCRIPTS / t)]
@@ -442,6 +452,35 @@ def _pack_target_rank(p0):
 
 _PACK_TARGET_MANIFEST_RE = re.compile(r"(?:^|/)(?:pack_)?manifest\.json$", re.I)
 
+# 261231-22 CONVEYOR_AUX_TARGET_V1: 팩 내부 검증·증거·시험 보조 파일은 설치 대상이 아니다.
+# verify_pack.py/evidence.json 같은 맨이름 보조 파일을 target으로 골라 입구에서 거절되던 뿌리 수리.
+# 경로가 붙은 실재 파일(scripts/session_start_verify.py 등)은 보조로 보지 않는다. =0 롤백.
+_PACK_AUX_BARE_RE = re.compile(
+    r"^(?:verify_pack|verify|bench|replay|evidence|sim|audit|integration|browser)"
+    r"\.(?:py|sh|json)$", re.I)
+_PACK_AUX_NAME_RE = re.compile(
+    r"^(?:test_.*|.*_test|.*_selftest|evidence.*|.*_evidence)\.(?:py|sh|js|json)$", re.I)
+_PACK_AUX_DIR = {"tests", "test", "evidence", "fixtures", "__pycache__"}
+
+
+def _is_pack_aux_target(p0):
+    if os.environ.get("CONVEYOR_AUX_TARGET_V1", "1") == "0":
+        return False
+    s = str(p0 or "").replace("\\", "/").strip().strip(chr(96) + chr(34) + chr(39))
+    if not s:
+        return True
+    parts = [x for x in s.split("/") if x not in ("", ".")]
+    if not parts:
+        return True
+    if any(x.lower() in _PACK_AUX_DIR for x in parts[:-1]):
+        return True
+    base = parts[-1]
+    if _PACK_AUX_NAME_RE.match(base):
+        return True
+    if len(parts) == 1 and _PACK_AUX_BARE_RE.match(base):
+        return True
+    return False
+
 
 def pack_target_paths(name, sha, src):
     """261230 컨베이어 B4: 자동 티켓에 넘길 --file 대상 경로.
@@ -452,7 +491,8 @@ def pack_target_paths(name, sha, src):
         if fp is None:
             return ""
         code_paths = [p for p in _pack_code_paths(fp)
-                      if not _PACK_TARGET_MANIFEST_RE.search(str(p).replace("\\", "/"))]
+                      if not _PACK_TARGET_MANIFEST_RE.search(str(p).replace("\\", "/"))
+                      and not _is_pack_aux_target(p)]
         if not code_paths:
             return ""
         code_paths.sort(key=_pack_target_rank)   # 안정 정렬 — 같은 순위면 팩 순서 그대로
@@ -466,7 +506,7 @@ def pack_target_paths(name, sha, src):
                 consumer = p0
             if not first_code and _pack_target_rank(p0)[1] < 5:
                 first_code = p0
-        return real or consumer or first_code or code_paths[0]
+        return _strip_backup_prefix(real or consumer or first_code or code_paths[0])
     except Exception:
         return ""
 
@@ -491,6 +531,15 @@ def pack_use_site(name, sha, src):
         return "unknown", "parse_err"
     if not code_paths:
         return "unknown", "no_code_paths"
+    code_paths = [p for p in code_paths
+                  if not _PACK_TARGET_MANIFEST_RE.search(str(p).replace("\\", "/"))
+                  and not _is_pack_aux_target(p)]
+    if not code_paths:
+        if USE_SITE_ALLOW_NEW_INSTALL:
+            _ni_ok, _ni_detail = _pack_new_install_ok(fp)
+            if _ni_ok:
+                return "ok", "new_install:" + _ni_detail
+        return "unverified", "aux_only"
     for p0 in code_paths[:20]:
         ok, why = _usc_file_ok(p0)
         if ok:
@@ -1187,6 +1236,14 @@ def _selftest_run():
                                                        js.get("rc12_verify_created", 0), len(tk)))
         except Exception as e:
             ck("④ 롤백 ENV=0 → 기존 동작(errors 1·검증 티켓 0·rc=1)", False, type(e).__name__ + ":" + str(e))
+        try:
+            _bp_ok, _bp_why = _usc_file_ok("backup/scripts/conveyor_to_ticket_bridge.py")
+            ck("⑤ backup/ 접두 대상 실재 인정·없는 파일 거절 유지(261231-58)",
+               _bp_ok and _bp_why.startswith("실재:")
+               and _strip_backup_prefix("backup/scripts/x.py") == "scripts/x.py"
+               and not _usc_file_ok("backup/scripts/zz_" + "nosuch_qzx.py")[0], _bp_why)
+        except Exception as e:
+            ck("⑤ backup/ 접두 대상 실재 인정·없는 파일 거절 유지(261231-58)", False, type(e).__name__)
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

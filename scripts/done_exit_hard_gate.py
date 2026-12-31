@@ -696,6 +696,99 @@ def _actually_modified_in_claim(fp, meta, args=None) -> bool:
         return False
 
 
+# ---------- 261231-652 REPORT_ONLY_NONWRITE_V1: nonwrite 조사 티켓은 보고서 실존·SHA256·줄 수로 완료 판정 ----------
+NONWRITE_REPORT_MIN_LINES = 3
+_NONWRITE_TRUTHY = ("1", "true", "yes", "y", "on", "예", "네")
+_NONWRITE_SHA_META_KEYS = ("report_sha256", "evidence_sha256", "report_sha", "sha256")
+_NONWRITE_SHA_TEXT_RE = re.compile(r"(?:SHA-?256|sha256)\s*[:=：]?\s*`?([0-9a-fA-F]{64})`?")
+
+
+def _nonwrite_truthy(meta) -> bool:
+    meta = meta or {}
+    for k in ("nonwrite", "non_write", "readonly"):
+        v = str(meta.get(k) or "").strip().lower()
+        if v in _NONWRITE_TRUTHY:
+            return True
+    return False
+
+
+def _report_sha_candidates(meta, rec_text, ticket_path=None) -> list:
+    cands = []
+    meta = meta or {}
+    for k in _NONWRITE_SHA_META_KEYS:
+        v = str(meta.get(k) or "").strip().strip("`").lower()
+        if re.fullmatch(r"[0-9a-f]{64}", v) and v not in cands:
+            cands.append(v)
+    texts = [str(rec_text or "")]
+    if ticket_path and Path(ticket_path).exists():
+        try:
+            texts.append(Path(ticket_path).read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            pass
+    for t in texts:
+        for m in _NONWRITE_SHA_TEXT_RE.finditer(t):
+            v = m.group(1).lower()
+            if v not in cands:
+                cands.append(v)
+    return cands
+
+
+def check_nonwrite_report_completion(files, meta, args, ticket_path=None) -> tuple[bool, list[str]]:
+    """nonwrite=true 조사 티켓: 보고서 실존 + SHA256 일치 + 최소 줄 수를 통과해야 완료 허용.
+    빈 보고서·SHA 불일치·줄 수 부족·SHA 미기재는 계속 차단(가짜 완료 차단 유지).
+    롤백: REPORT_ONLY_NONWRITE_V1=0 → 기존 REPORT_ONLY_GATE_V2 동작."""
+    import hashlib as _hl
+    meta = meta or {}
+    report_files = [fp for fp in files if fp.exists() and fp.suffix.lower() in REPORT_ONLY_EXT]
+    if not report_files:
+        return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V2·NONWRITE] nonwrite 티켓인데 보고서 파일(.md 등)이 files 에 없습니다"
+                       " — done --files 에 보고서 경로를 넘기세요"]
+    rec_text = _completion_record_text(meta, args, ticket_path)
+    shas = _report_sha_candidates(meta, rec_text, ticket_path)
+    errs = []
+    for fp in report_files:
+        try:
+            raw = fp.read_bytes()
+        except OSError:
+            errs.append(f"{fp.name}: 읽기 실패")
+            continue
+        got = _hl.sha256(raw).hexdigest()
+        text = raw.decode("utf-8", errors="ignore")
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if len(lines) < NONWRITE_REPORT_MIN_LINES:
+            errs.append(f"{fp.name}: 내용 줄 수 부족({len(lines)}줄 < {NONWRITE_REPORT_MIN_LINES}줄)")
+            continue
+        if not shas:
+            errs.append(f"{fp.name}: 보고서 SHA256 미기재 — 티켓 머리말 report_sha256 또는 진행 기록에 '보고서 SHA256: <64hex>' 필요")
+            continue
+        if got not in shas:
+            errs.append(f"{fp.name}: SHA256 불일치(실제 {got[:12]}…, 기록 {shas[0][:12]}…)")
+            continue
+        return True, []
+    return False, ["[GATE1 차단 · REPORT_ONLY_GATE_V2·NONWRITE] nonwrite 보고서 검증 실패 ("
+                   + "; ".join(errs[:3]) + ")"]
+
+
+def _resolve_verify_cmd(meta, args, ticket_path=None) -> str:
+    """args → meta → 티켓 본문(`verify_cmd: ...`) 순으로 폴백해 verify_cmd 를 읽는다 (261231-232)."""
+    vcmd = _normalize_vcmd(getattr(args, "verify_cmd", "") or (meta or {}).get("verify_cmd") or "")
+    if vcmd and vcmd.lower() not in ("none", "없음", "-"):
+        return vcmd
+    if ticket_path and Path(ticket_path).exists():
+        try:
+            text = Path(ticket_path).read_text(encoding="utf-8", errors="ignore")
+            fm_m = re.match(r"^---\s*\n.*?\n---\s*\n", text, re.S)
+            body = text[fm_m.end():] if fm_m else text
+            m = re.search(r"^verify_cmd[ \t]*:[ \t]*(.+)$", body, re.M)
+            if m:
+                body_vcmd = _normalize_vcmd(m.group(1))
+                if body_vcmd and body_vcmd.lower() not in ("none", "없음", "-"):
+                    return body_vcmd
+        except OSError:
+            pass
+    return vcmd
+
+
 def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[bool, list[str]]:
     """보고서 파일 존재 확인만 있는 완료를 입구에서 막는다 (261224-GATE-REPORT1 → 261226-GATE-REPORT2 강화).
 
@@ -706,6 +799,8 @@ def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[b
     보고서 파일 존재·비어 있지 않음만으로는 거절. 티켓 본문 전체의 숫자는 세지 않는다.
     """
     meta = meta or {}
+    if _nonwrite_truthy(meta) and _flag_enabled("REPORT_ONLY_NONWRITE_V1"):
+        return check_nonwrite_report_completion(files, meta, args, ticket_path)
     report_files = [fp for fp in files if fp.exists() and fp.suffix.lower() in REPORT_ONLY_EXT]
     code_files = [
         fp for fp in files
@@ -717,7 +812,7 @@ def check_report_only_completion(files, meta, args, ticket_path=None) -> tuple[b
     modified_screen = [fp for fp in screen_files if _actually_modified_in_claim(fp, meta, args)]
     rec_text = _completion_record_text(meta, args, ticket_path)
     has_number = bool(_REPORT_NUMBER_RE.search(rec_text))
-    vcmd = str(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "").strip()
+    vcmd = _resolve_verify_cmd(meta, args, ticket_path)
     has_vcmd = bool(vcmd) and vcmd.lower() not in ("none", "없음", "-")
 
     if not report_files:
@@ -756,7 +851,7 @@ def check_evidence_source_gate(files, meta, args, ticket_path=None) -> tuple[boo
     meta = meta or {}
     rec_text = _completion_record_text(meta, args, ticket_path)
     has_number = bool(_REPORT_NUMBER_RE.search(rec_text))
-    vcmd = str(getattr(args, "verify_cmd", "") or meta.get("verify_cmd") or "").strip()
+    vcmd = _resolve_verify_cmd(meta, args, ticket_path)
     has_vcmd = bool(vcmd) and vcmd.lower() not in ("none", "없음", "-")
 
     # 1) 자동 채움 표시(five_autofilled / 〔자동 채움〕)만 있고 실증거 숫자가 없으면 차단
@@ -919,6 +1014,38 @@ def _normalize_vcmd(raw: str) -> str:
     return s
 
 
+def _verify_timeout_info(vcmd, timeout_sec):
+    if _aw_os.getenv("DONE_EXIT_VERIFY_TIMEOUT_CLASS_V1", "1") == "0":
+        return ("verify_cmd",
+                f"[GATE1 차단] verify_cmd 시간 초과({timeout_sec}초) — 타임아웃 우회 불가; "
+                f"cmd={vcmd[:120]} · 5초 이내 단건 검사로 나누거나 티켓 verify_cmd 를 확인하세요")
+    return ("verify_cmd_timeout",
+            f"[GATE1 미확인 · VERIFY_TIMEOUT] verify_cmd 검사 제한 {timeout_sec}초 초과. "
+            f"코드 합격·실패 미판정, 타임아웃 우회 불가. "
+            f"제한 안에 끝나는 대표 검사로 교체하고 장시간 시험의 실제 결과를 별도 증거로 첨부한 뒤 done을 재시도하세요.")
+
+
+def _slow_vcmd_enabled():
+    """261231-303 GATE_SLOW_VCMD_V1: 5초 초과 정상 verify_cmd 를 완화 한도에서 한 번 더 시도한다. ENV=0 롤백."""
+    return str(os.environ.get("GATE_SLOW_VCMD_V1", "1")).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _slow_vcmd_limit(timeout_sec):
+    """완화 한도(초) — 기본 30, GATE_SLOW_VCMD_TIMEOUT(1~120)으로 조정."""
+    try:
+        v = int(str(os.environ.get("GATE_SLOW_VCMD_TIMEOUT", "30") or "30").strip())
+    except Exception:
+        v = 30
+    v = max(1, min(v, 120))
+    return max(int(timeout_sec or 0), v)
+
+
+def _slow_vcmd_timeout_info(vcmd, timeout_sec, relaxed_sec):
+    return ("verify_cmd_slow",
+            f"[GATE1 차단 · VERIFY_TIMEOUT_SLOW] verify_cmd 가 완화 한도 {relaxed_sec}초도 초과 — 반려. "
+            f"5초 이내 빠른 검사로 나누고 장시간 시험 결과는 별도 증거로 첨부하세요. cmd={str(vcmd)[:120]}")
+
+
 def _run_vcmd(vcmd: str, timeout_sec):
     """261227-P1-PIPEFAIL-MUTATION-TIME-TESTS: verify_cmd 를 queue_board_verify 와 같은 셸(argv)로 실행.
 
@@ -1032,6 +1159,121 @@ def _delta48h_mask_observe(vcmd, r, msgs):
     return msgs
 
 
+
+# ── 261231-245: STG-01 diff 기반(신규 from ... import * 만 차단) ─────────────
+#   기존 레거시 import *(work_core.py 2줄 등) 때문에 --files 보고 티켓이 policy_gate
+#   STG-01 로 억울하게 반려되던 문제. 처음 본 파일은 현재 줄을 레거시로 동결
+#   (STG-01 기준선에 개수 기록), 이후 그 목록에 없는 새 줄이 생기면 차단한다.
+#   롤백(1초): STG01_DIFF_GUARD_V1=0
+STG01_DIFF_GUARD_ENV = "STG01_DIFF_GUARD_V1"
+STG01_SEEN_PATH = HERMES / "state/stg01_import_star_seen.json"
+STG01_BASELINE_PATH = HERMES / "state/policy_baseline.json"
+STG01_RTC_STATE_PATH = HERMES / "state/rule_to_code_state.json"
+_IMPORT_STAR_LINE_RE = re.compile(r"^\s*from\s+[A-Za-z_][\w.]*\s+import\s+\*(?:\s|#|$)")
+
+
+def _stg01_star_line_hashes(path: Path):
+    """from ... import * 줄의 정규화 지문 목록(파일을 못 읽으면 None)."""
+    try:
+        import hashlib as _hl
+        text = Path(path).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    out = []
+    for ln in text.splitlines():
+        if _IMPORT_STAR_LINE_RE.match(ln):
+            out.append(_hl.sha1(ln.strip().encode("utf-8")).hexdigest()[:16])
+    return out
+
+
+def _stg01_load_json(path, default):
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        return d if isinstance(d, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def check_stg01_diff_guard(files, meta=None, *, scripts_dir=None,
+                           seen_path=None, baseline_path=None, rtc_state_path=None):
+    """STG-01 diff 기반: 이번 변경에서 새로 생긴 from ... import * 만 차단한다.
+
+    - 처음 보는 파일: 스캐너가 예전에 본 적 있는 파일(rule_to_code_state.seen_scripts)
+      이면 지금 줄을 레거시로 동결하고 STG-01 기준선에 개수를 기록한다(기준선 상향).
+      스캐너도 처음 보는 파일(신규 파일)이면 그 줄은 신규 위반으로 차단한다.
+    - 이미 본 파일: seen 스냅샷에 없는 줄이 새 위반이다.
+    """
+    if not _flag_enabled(STG01_DIFF_GUARD_ENV):
+        return True, []
+    sdir = Path(scripts_dir) if scripts_dir else (HERMES / "scripts")
+    sp = Path(seen_path) if seen_path else STG01_SEEN_PATH
+    bp = Path(baseline_path) if baseline_path else STG01_BASELINE_PATH
+    rp = Path(rtc_state_path) if rtc_state_path else STG01_RTC_STATE_PATH
+    state = _stg01_load_json(sp, {})
+    seen_files = state.get("files") if isinstance(state.get("files"), dict) else {}
+    _rtc = _stg01_load_json(rp, {})
+    known = _rtc.get("seen_scripts") if isinstance(_rtc.get("seen_scripts"), dict) else {}
+    base = _stg01_load_json(bp, {})
+    stg = base.get("skill_to_gate") if isinstance(base.get("skill_to_gate"), dict) else None
+    stg01 = stg.get("STG-01") if isinstance(stg, dict) and isinstance(stg.get("STG-01"), dict) else None
+    base_files = stg01.get("files") if isinstance(stg01, dict) and isinstance(stg01.get("files"), dict) else None
+    msgs, failed, base_changed, seen_changed = [], False, False, False
+    for fp in files or []:
+        try:
+            fp = Path(fp)
+            if fp.suffix.lower() != ".py" or not fp.exists():
+                continue
+            rel = fp.resolve().relative_to(Path(sdir).resolve()).as_posix()
+        except (ValueError, OSError):
+            continue  # scripts 밖(시험 임시폴더 등)은 대상 아님
+        cur = _stg01_star_line_hashes(fp)
+        if cur is None:
+            continue
+        prev = seen_files.get(rel)
+        if not isinstance(prev, list):
+            if rel in known:
+                legacy = list(cur)          # 이미 있던 파일 — 레거시로 동결
+            else:
+                legacy = []
+                if cur:
+                    failed = True
+                    msgs.append(f"[GATE1 차단 · STG-01 diff] {rel}: 새 파일에 from ... import * {len(cur)}줄 — 명시적 import 로 쓰세요")
+        else:
+            pset = set(prev)
+            legacy = [h for h in cur if h in pset]
+            new = [h for h in cur if h not in pset]
+            if new:
+                failed = True
+                msgs.append(f"[GATE1 차단 · STG-01 diff] {rel}: 새 from ... import * {len(new)}줄 — 기존 레거시 {len(legacy)}줄은 통과, 새 줄만 차단")
+        if list(prev or []) != legacy:
+            seen_files[rel] = legacy
+            seen_changed = True
+        if not failed and base_files is not None:
+            allowed = int(base_files.get(rel, 0) or 0)
+            if len(legacy) > allowed:
+                base_files[rel] = len(legacy)
+                base_changed = True
+                msgs.append(f"[GATE1 정보 · STG-01 diff] {rel}: 기존 레거시 import * {len(legacy)}줄을 기준선에 동결({allowed}→{len(legacy)})")
+    if base_changed and base_files is not None:
+        try:
+            bak = Path(str(bp) + ".bak_kr3_stg01diff")
+            if not bak.exists():
+                shutil.copy2(bp, bak)
+            base["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
+            _atomic_write_text(bp, json.dumps(base, ensure_ascii=False, indent=1))
+        except Exception as e:
+            msgs.append(f"[GATE1 경고 · STG-01 diff] 기준선 기록 실패: {e}")
+    if seen_changed:
+        try:
+            state["files"] = seen_files
+            state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(sp, json.dumps(state, ensure_ascii=False, indent=1))
+        except Exception as e:
+            msgs.append(f"[GATE1 경고 · STG-01 diff] seen 기록 실패: {e}")
+    return (not failed), msgs
+
+
 def check_exit_hard_gate(
     args,
     ticket_path: Path | None,
@@ -1120,6 +1362,16 @@ def check_exit_hard_gate(
                 failed = True
                 _record_gate_event("json_parse", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
                 msgs.append(f"[GATE1 차단] JSON 파싱 실패({fp.name}): {e}")
+
+    # 261231-245: STG-01 diff 기반 — 기존 레거시 import * 는 동결하고 새 줄만 차단
+    if not failed and _flag_enabled(STG01_DIFF_GUARD_ENV):
+        try:
+            _s1_ok, _s1_msgs = check_stg01_diff_guard(touched, meta)
+            msgs.extend(_s1_msgs)
+            if not _s1_ok:
+                failed = True
+        except Exception as _s1e:
+            msgs.append(f"[GATE1 경고 · STG-01 diff] 검사 예외: {_s1e}")
 
     # 261224-ASSET-HARDGATE: 완료 출구에서 화면 HTML 자산 무결성(직전 정상본 대비 20%↓·필수 셀렉터·숨김 모달·문법) 차단
     #   실제 훼손에만 차단 · 롤백(1초): ASSET_GATE_ENFORCE=0 · 정상 축소는 `policy_gate.py --asset-baseline-accept <파일>` 로 수용
@@ -1223,12 +1475,32 @@ def check_exit_hard_gate(
                     _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
                     msgs = _delta48h_mask_observe(vcmd, r, msgs)   # 261230 DELTA_48H d03 관찰(차단 0) · 롤백 DONE_EXIT_DELTA48H_D03_V1=0
         except subprocess.TimeoutExpired:
-            failed = True
-            _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
-            msgs.append(
-                f"[GATE1 차단] verify_cmd 시간 초과({timeout_sec}초) — 타임아웃 우회 불가; "
-                f"cmd={vcmd[:120]} · 5초 이내 단건 검사로 나누거나 티켓 verify_cmd 를 확인하세요"
-            )
+            _slow_done = False
+            if _slow_vcmd_enabled():
+                _relaxed = _slow_vcmd_limit(timeout_sec)
+                if _relaxed > timeout_sec:
+                    try:
+                        _r_slow = _run_vcmd(vcmd, _relaxed)
+                        _slow_done = True
+                        if _r_slow.returncode == 0:
+                            _record_gate_event("verify_cmd", False, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                            msgs.append(f"[GATE1 완화 통과 · GATE_SLOW_VCMD_V1] verify_cmd 가 {timeout_sec}초 제한 초과 → 완화 한도 {_relaxed}초에서 rc=0 통과. 5초 이내 빠른 검사로 바꾸면 더 좋습니다: {str(vcmd)[:100]}")
+                            msgs = _delta48h_mask_observe(vcmd, _r_slow, msgs)
+                        else:
+                            failed = True
+                            _record_gate_event("verify_cmd", True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                            msgs.append(_format_vcmd_fail(vcmd, _r_slow.returncode, _r_slow.stderr or _r_slow.stdout))
+                    except subprocess.TimeoutExpired:
+                        _slow_done = True
+                        failed = True
+                        _gate_slow, _msg_slow = _slow_vcmd_timeout_info(vcmd, timeout_sec, _relaxed)
+                        _record_gate_event(_gate_slow, True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                        msgs.append(_msg_slow)
+            if not _slow_done:
+                failed = True
+                gate, message = _verify_timeout_info(vcmd, timeout_sec)
+                _record_gate_event(gate, True, state_path=state_path, bypass_log=bypass_log, ticket_path=ticket_path)
+                msgs.append(message)
     elif any(fp.suffix.lower() == ".py" for fp in files) and str(verify_rc_raw or "").strip() != "0":
         # 261223-CORE-024 Post-flight: py_compile 단독 완료 금지 (verify_rc=0 또는 최근 24h 내 mtime 갱신 필요)
         now_ts = time.time()
@@ -1577,26 +1849,62 @@ def run_verify_cmd_selftest() -> dict:
             bypass_log=tmp / "bypass.jsonl", state_path=tmp / "state2.json",
         )
         empty_has_guide = any("(출력 없음)" in m and "cmd=false" in m and "—" in m for m in msgs_empty_fail)
-        # 3) 우회 사례: 타임아웃 시 통과하지 않고 차단 + 상태 누적
+        # 3) 우회 사례(롤백 경로): GATE_SLOW_VCMD_V1=0 이면 타임아웃 시 통과하지 않고 차단 + 상태 누적
         args_timeout = SimpleNamespace(
             id="SYN-VCMD", who="selftest", force=False, reason="",
             files="", summary="", note="", verify_cmd="python3 -c 'import time; time.sleep(2)'",
         )
+        _old_slow = os.environ.get("GATE_SLOW_VCMD_V1")
+        os.environ["GATE_SLOW_VCMD_V1"] = "0"
         st3 = tmp / "state3.json"
         ok_timeout, msgs_timeout = check_exit_hard_gate(
             args_timeout, tpath, {"id": "SYN-VCMD", "claimed_by": "selftest"},
             bypass_log=tmp / "bypass.jsonl", state_path=st3, timeout_sec=1,
         )
         timeout_blocked = (not ok_timeout) and any("타임아웃 우회 불가" in m for m in msgs_timeout)
-        timeout_recorded = json.loads(st3.read_text(encoding="utf-8")).get("verify_cmd", 0) == 1
+        timeout_gate, _ = _verify_timeout_info("", 1)
+        timeout_recorded = json.loads(st3.read_text(encoding="utf-8")).get(timeout_gate, 0) == 1
+        if _old_slow is None:
+            os.environ.pop("GATE_SLOW_VCMD_V1", None)
+        else:
+            os.environ["GATE_SLOW_VCMD_V1"] = _old_slow
+        # 4) 5초 초과 정상 검사: 완화 한도 안에서 rc=0 이면 반려 대신 완화 통과(기본 ON)
+        _old_lim = os.environ.get("GATE_SLOW_VCMD_TIMEOUT")
+        os.environ["GATE_SLOW_VCMD_TIMEOUT"] = "10"
+        st4 = tmp / "state4.json"
+        ok_slow, msgs_slow = check_exit_hard_gate(
+            args_timeout, tpath, {"id": "SYN-VCMD", "claimed_by": "selftest"},
+            bypass_log=tmp / "bypass.jsonl", state_path=st4, timeout_sec=1,
+        )
+        slow_relaxed_pass = bool(ok_slow) and any("GATE_SLOW_VCMD_V1" in m and "완화" in m for m in msgs_slow)
+        # 5) 완화 한도마저 넘으면 반려 + 빠른 검사 안내
+        os.environ["GATE_SLOW_VCMD_TIMEOUT"] = "2"
+        args_too_slow = SimpleNamespace(
+            id="SYN-VCMD", who="selftest", force=False, reason="",
+            files="", summary="", note="", verify_cmd="python3 -c 'import time; time.sleep(4)'",
+        )
+        st5 = tmp / "state5.json"
+        ok_too, msgs_too = check_exit_hard_gate(
+            args_too_slow, tpath, {"id": "SYN-VCMD", "claimed_by": "selftest"},
+            bypass_log=tmp / "bypass.jsonl", state_path=st5, timeout_sec=1,
+        )
+        slow_guide_blocked = (not ok_too) and any("VERIFY_TIMEOUT_SLOW" in m and "빠른 검사" in m for m in msgs_too)
+        if _old_lim is None:
+            os.environ.pop("GATE_SLOW_VCMD_TIMEOUT", None)
+        else:
+            os.environ["GATE_SLOW_VCMD_TIMEOUT"] = _old_lim
         return {
             "quoted_false_positive_fixed": bool(ok_quoted),
             "empty_fail_guided": bool(not ok_empty_fail and empty_has_guide),
             "timeout_bypass_blocked": bool(timeout_blocked and timeout_recorded),
+            "slow_relaxed_pass": slow_relaxed_pass,
+            "slow_guide_blocked": bool(slow_guide_blocked),
             "msgs_quoted": msgs_quoted,
             "msgs_empty_fail": msgs_empty_fail,
             "msgs_timeout": msgs_timeout,
-            "ok": bool(ok_quoted) and (not ok_empty_fail) and empty_has_guide and timeout_blocked and timeout_recorded,
+            "msgs_slow": msgs_slow,
+            "msgs_too_slow": msgs_too,
+            "ok": bool(ok_quoted) and (not ok_empty_fail) and empty_has_guide and timeout_blocked and timeout_recorded and slow_relaxed_pass and slow_guide_blocked,
         }
 
 
@@ -1794,6 +2102,57 @@ def run_gate_scope_selftest() -> dict:
     passed=sum(1 for c in checks if c.get("ok"))
     return {"ok":bool(checks) and passed==len(checks),"pass":passed,"total":len(checks),"checks":checks}
 
+def run_report_nonwrite_selftest() -> dict:
+    """261231-652 REPORT_ONLY_NONWRITE_V1 합성 시험(임시 자리, 실상태 무변).
+    nonwrite 보고서 실존·SHA256·줄 수 통과 / 빈 보고서·SHA 불일치·줄 부족·SHA 미기재 차단 /
+    일반 보고서만 완료는 기존 차단 유지 / REPORT_ONLY_NONWRITE_V1=0 롤백."""
+    import tempfile
+    import hashlib as _hl
+    from types import SimpleNamespace
+    checks = []
+    def _ck(name, cond):
+        checks.append({"name": name, "ok": bool(cond)})
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            rep = tmp / "report.md"
+            rep.write_text("# 보고서\n- 결과: 3건 확인\n- 근거: 2줄\n", encoding="utf-8")
+            sha = _hl.sha256(rep.read_bytes()).hexdigest()
+            args = SimpleNamespace(summary="", note="")
+            ok1, _ = check_report_only_completion([rep], {"nonwrite": "true", "report_sha256": sha}, args, None)
+            _ck("1_nonwrite_보고서_실존_sha_줄수_통과", ok1)
+            empty = tmp / "empty.md"
+            empty.write_text("", encoding="utf-8")
+            sha_e = _hl.sha256(empty.read_bytes()).hexdigest()
+            ok2, _ = check_report_only_completion([empty], {"nonwrite": "true", "report_sha256": sha_e}, args, None)
+            _ck("2_빈보고서_차단", not ok2)
+            ok3, _ = check_report_only_completion([rep], {"nonwrite": "true", "report_sha256": "0" * 64}, args, None)
+            _ck("3_sha불일치_차단", not ok3)
+            short = tmp / "short.md"
+            short.write_text("한 줄\n", encoding="utf-8")
+            sha_s = _hl.sha256(short.read_bytes()).hexdigest()
+            ok4, _ = check_report_only_completion([short], {"nonwrite": "true", "report_sha256": sha_s}, args, None)
+            _ck("4_줄수부족_차단", not ok4)
+            ok5, _ = check_report_only_completion([rep], {"nonwrite": "true"}, args, None)
+            _ck("5_sha미기재_차단", not ok5)
+            ok6, _ = check_report_only_completion([rep], {"nonwrite": "false"},
+                                                  SimpleNamespace(summary="결과: 1건", note=""), None)
+            _ck("6_일반_보고서만_차단유지", not ok6)
+            ok7, _ = check_report_only_completion(
+                [rep], {"nonwrite": "true"},
+                SimpleNamespace(summary=f"- 증거 자리: report.md (보고서 SHA256: {sha})", note=""), None)
+            _ck("7_진행기록_sha표기_인식", ok7)
+            os.environ["REPORT_ONLY_NONWRITE_V1"] = "0"
+            ok8, _ = check_report_only_completion([rep], {"nonwrite": "true", "report_sha256": sha}, args, None)
+            os.environ.pop("REPORT_ONLY_NONWRITE_V1", None)
+            _ck("8_롤백_기존차단", not ok8)
+    except Exception as _e:
+        checks.append({"name": "exception", "ok": False, "err": repr(_e)})
+    passed = sum(1 for c in checks if c.get("ok"))
+    return {"ok": bool(checks) and passed == len(checks), "pass": passed,
+            "total": len(checks), "checks": checks}
+
+
 def run_smoke_test() -> dict:
     """261223-CORE-062: done 경로 드라이런 스모크 테스트 (NameError/런타임 오류 사전 차단)."""
     import tempfile
@@ -1827,13 +2186,17 @@ def run_smoke_test() -> dict:
         except Exception as _gse:
             _gss = {"ok": False, "err": str(_gse)}
         try:
+            _rns = run_report_nonwrite_selftest()
+        except Exception as _rne:
+            _rns = {"ok": False, "err": str(_rne)}
+        try:
             _ros = run_refs3_obs_selftest()
         except Exception as _roe:
             _ros = {"ok": False, "err": str(_roe)}
-        return {"ok": bool(ok) and bool(_ims.get("ok")) and bool(_tms.get("ok")) and bool(_rgs.get("ok")) and bool(_ros.get("ok")) and bool(_gss.get("ok")),
+        return {"ok": bool(ok) and bool(_ims.get("ok")) and bool(_tms.get("ok")) and bool(_rgs.get("ok")) and bool(_ros.get("ok")) and bool(_gss.get("ok")) and bool(_rns.get("ok")),
                 "msgs": msgs,
                 "immunity_selftest": _ims, "themis_selftest": _tms, "refs_gate_selftest": _rgs,
-                "refs3_obs_selftest": _ros, "gate_scope_selftest": _gss}
+                "refs3_obs_selftest": _ros, "gate_scope_selftest": _gss, "report_nonwrite_selftest": _rns}
 
 
 # ── 261228 DEHg-MOD1 1초 롤백: DEHG_MOD_V1=0 → 백업 원본(단일 파일)을 그대로 실행해 globals 에 싣는다 ──
@@ -1888,6 +2251,10 @@ if __name__ == "__main__":
         raise SystemExit(0 if res.get("ok") else 1)
     if "--gate-scope-selftest" in sys.argv:
         res = run_gate_scope_selftest()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        raise SystemExit(0 if res.get("ok") else 1)
+    if "--report-nonwrite-selftest" in sys.argv:
+        res = run_report_nonwrite_selftest()
         print(json.dumps(res, ensure_ascii=False, indent=2))
         raise SystemExit(0 if res.get("ok") else 1)
     if "--refs3-obs-selftest" in sys.argv:

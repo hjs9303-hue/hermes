@@ -983,6 +983,140 @@ def split_by_scope(items, get_path, scope):
     return inside, outside
 
 
+# ---------- 261231-804 GATE_SCOPE_TICKET_V1: 판정 범위를 티켓 파일로 한정 ----------
+# 구멍 3개: (a) 티켓 문맥(QUALITY_TICKET_ID)인데 파일 범위를 안 넘기면 전역 판정이 돼
+#   무관한 위반이 그 티켓을 막았다. (b) 테스트 파일 가짜 키(DYN-005)가 범위 밖이어도
+#   절대 안전선이라 전역 차단했다(261231-352). (c) 범위 밖 위반은 scope_isolated 문자열만
+#   남고 소유자에게 가는 기록이 없었다.
+# 규칙: 범위 밖 가짜 키(테스트 경로 + 가짜 표식/저엔트로피)는 차단 대신 소유자 라우팅 기록.
+#   진짜로 보이는 비밀키는 범위 밖이어도 계속 HARD 차단한다(절대 안전선 유지).
+#   티켓 문맥+범위 없음은 sentinel 범위로 바꿔 전역 연좌제를 막고 GATE_SCOPE_MISSING 경고를 남긴다.
+# 롤백: GATE_SCOPE_TICKET_V1=0 -> 기존 동작(전역 판정/DYN-005 무조건 HARD/라우팅 기록 없음).
+GATE_SCOPE_MISSING_SENTINEL = "__no_ticket_files__"
+GATE_SCOPE_ROUTING_PATH = pathlib.Path.home() / ".hermes/state/gate_scope_routing.jsonl"
+
+
+def gate_scope_ticket_enabled():
+    return _pg_flag_on("GATE_SCOPE_TICKET_V1")
+
+
+def ticket_scope_missing(scope=None):
+    """티켓 완료 문맥인데 바꿀 파일 범위가 비어 있는가(전역 판정 구멍)."""
+    if not gate_scope_ticket_enabled():
+        return False
+    if not str(os.environ.get("QUALITY_TICKET_ID") or "").strip():
+        return False
+    sc = current_scope_files() if scope is None else list(scope)
+    return not [s for s in sc if str(s).strip() and str(s).strip() != GATE_SCOPE_MISSING_SENTINEL]
+
+
+def effective_scope_files(scope=None):
+    """범위 확정: 티켓 문맥+범위 없음이면 sentinel(아무 파일과도 안 겹침)로 바꾼다."""
+    sc = current_scope_files() if scope is None else list(scope)
+    if ticket_scope_missing(sc):
+        return [GATE_SCOPE_MISSING_SENTINEL]
+    return sc
+
+
+def _is_test_like_path(rel):
+    x = str(rel or "").replace("\\", "/").lower()
+    base = x.rsplit("/", 1)[-1]
+    return (base.startswith("test_") or base.endswith("_test.py") or "/tests/" in x
+            or "/test/" in x or "fixture" in x or "canary" in base or "selftest" in base)
+
+
+_FAKE_TOKEN_WORDS = ("fake", "example", "dummy", "placeholder", "canary", "sample",
+                     "not-a-real", "not_a_real", "xxxx", "0000", "1234567890")
+
+
+def _token_looks_fake(token, line=""):
+    tok = str(token or "")
+    body = re.sub(r"^(ghp_|github_pat_|AKIA|sk-|xox[baprs]-)", "", tok)
+    if body and len(set(body)) <= 3:
+        return True
+    low = (tok + " " + str(line or "")).lower()
+    return any(w in low for w in _FAKE_TOKEN_WORDS)
+
+
+def classify_secret_hit(base_dir, rel, pattern):
+    """DYN-005 적중 파일이 가짜 키만 담았는지 판정. 못 읽으면 real(차단 쪽으로 닫힘)."""
+    if not gate_scope_ticket_enabled():
+        return "real"
+    if not _is_test_like_path(rel):
+        return "real"
+    try:
+        text = (pathlib.Path(base_dir) / str(rel)).read_text(encoding="utf-8", errors="ignore")
+        rx = re.compile(pattern) if pattern else None
+    except Exception:
+        return "real"
+    if rx is None:
+        return "real"
+    found = False
+    for ln in text.splitlines():
+        for m in rx.finditer(ln):
+            found = True
+            if not _token_looks_fake(m.group(0), ln):
+                return "real"
+    return "fake" if found else "real"
+
+
+def _route_owner(rel):
+    """범위 밖 위반 파일 소유자 힌트: 대기열에서 그 파일명을 든 티켓 담당자(읽기 전용)."""
+    base = str(rel or "").replace("\\", "/").rsplit("/", 1)[-1]
+    try:
+        import sqlite3
+        db = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/백로그_큐/queue.db")
+        if base and db.exists():
+            con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=2)
+            try:
+                row = con.execute(
+                    "select id, claimed_by, owner from tickets where folder in ('진행중','대기') "
+                    "and filename like ? limit 1", ("%" + base + "%",)).fetchone()
+            finally:
+                con.close()
+            if row:
+                return {"ticket": row[0], "owner": row[1] or row[2] or "미상"}
+    except Exception:
+        pass
+    return {"ticket": "", "owner": "파일 소유자(대기열에서 못 찾음)"}
+
+
+def record_owner_routing(entries, routing_path=None):
+    """범위 밖 위반을 소유자 라우팅 장부에 남긴다(같은 날 같은 건은 1회만)."""
+    if not entries or not gate_scope_ticket_enabled():
+        return 0
+    path = pathlib.Path(routing_path) if routing_path else GATE_SCOPE_ROUTING_PATH
+    try:
+        today = time.strftime("%Y-%m-%d")
+        seen = set()
+        if path.exists():
+            for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines()[-300:]:
+                try:
+                    d = json.loads(ln)
+                    seen.add((str(d.get("ts") or "")[:10], d.get("rule"), d.get("file")))
+                except Exception:
+                    continue
+        new = []
+        for e in entries:
+            key = (today, e.get("rule"), e.get("file"))
+            if key in seen:
+                continue
+            seen.add(key)
+            new.append({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        "ticket": str(os.environ.get("QUALITY_TICKET_ID") or ""),
+                        "rule": e.get("rule"), "file": e.get("file"),
+                        "route_ticket": e.get("route_ticket", ""), "owner": e.get("owner", ""),
+                        "kind": e.get("kind", "out_of_scope")})
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                for d in new:
+                    fh.write(json.dumps(d, ensure_ascii=False) + "\n")
+        return len(new)
+    except Exception:
+        return 0
+
+
 def rollout_lock_selftest():
     """카나리아: 신규 규칙 observe_only → 2클린 사이클 승격 · 통과율<20% 자동 강등 · 스코프 격리."""
     import tempfile
@@ -1048,6 +1182,48 @@ def rollout_lock_selftest():
                                rollout_state_path=st, rollout_policy_path=pol)
         assert r_sec["status"] == "fail" and any(w.startswith("DYN-005:") for w in r_sec["warnings"]), r_sec
         assert not any("DYN-005:leaky.py" in x for x in r_sec["info"]["scope_isolated"]), r_sec
+        # c3) 261231-804: 범위 밖 테스트 파일 가짜 키는 통과+라우팅, 범위 안이면 차단,
+        #     테스트 파일이어도 진짜로 보이는 키는 범위 밖에서도 차단(절대 안전선 유지).
+        sdir2 = root / "case2" / "scripts"
+        sdir2.mkdir(parents=True)
+        (sdir2 / "mine.py").write_text("x = 1\n", encoding="utf-8")
+        (sdir2 / "test_fake.py").write_text("# fake canary token\nK = \"ghp_\" + \"A\" * 36\n", encoding="utf-8")
+        # 위 줄은 문자열 결합이라 패턴에 안 걸린다. 실제 가짜 토큰 리터럴로 다시 쓴다.
+        (sdir2 / "test_fake.py").write_text("# fake canary\nK = \"" + "ghp_" + "A" * 36 + "\"\n", encoding="utf-8")
+        _route_f = root / "routing.jsonl"
+        r_fake = residue_report(sdir2, wdir, baseline={}, rules=rules_sec, scope_files=["mine.py"],
+                                rollout_state_path=st, rollout_policy_path=pol, routing_path=_route_f)
+        assert r_fake["status"] != "fail", r_fake
+        assert any("DYN-005:test_fake.py" in x for x in r_fake["info"]["scope_isolated"]), r_fake
+        assert any(e["file"] == "test_fake.py" for e in r_fake["info"]["owner_routing"]), r_fake
+        assert _route_f.exists() and "test_fake.py" in _route_f.read_text(encoding="utf-8"), _route_f
+        r_fake_in = residue_report(sdir2, wdir, baseline={}, rules=rules_sec, scope_files=["test_fake.py"],
+                                   rollout_state_path=st, rollout_policy_path=pol)
+        assert r_fake_in["status"] == "fail", r_fake_in
+        (sdir2 / "test_real.py").write_text(
+            "K = \"" + "ghp_" + "aB3dF6hJ9kM2pQ5sT8vX1zC4eG7jL0nR3uW6" + "\"\n", encoding="utf-8")
+        r_real = residue_report(sdir2, wdir, baseline={}, rules=rules_sec, scope_files=["mine.py"],
+                                rollout_state_path=st, rollout_policy_path=pol)
+        assert r_real["status"] == "fail" and any(w.startswith("DYN-005:") for w in r_real["warnings"]), r_real
+        # c4) 261231-804: 티켓 문맥+범위 없음 = 전역 판정 구멍. sentinel 로 바꿔 연좌제 차단.
+        _old_env = {k: os.environ.get(k) for k in
+                    ("QUALITY_TICKET_ID", "QUALITY_TICKET_FILES", "POLICY_TICKET_FILES",
+                     "GATE_SCOPE_FILES", "GATE_SCOPE_TICKET_V1")}
+        try:
+            os.environ["QUALITY_TICKET_ID"] = "261231-804"
+            for _k in ("QUALITY_TICKET_FILES", "POLICY_TICKET_FILES", "GATE_SCOPE_FILES"):
+                os.environ.pop(_k, None)
+            os.environ.pop("GATE_SCOPE_TICKET_V1", None)
+            assert ticket_scope_missing([]) and effective_scope_files([]) == [GATE_SCOPE_MISSING_SENTINEL]
+            assert not ticket_scope_missing(["mine.py"])
+            os.environ["GATE_SCOPE_TICKET_V1"] = "0"
+            assert not ticket_scope_missing([]) and effective_scope_files([]) == []
+        finally:
+            for _k, _v in _old_env.items():
+                if _v is None:
+                    os.environ.pop(_k, None)
+                else:
+                    os.environ[_k] = _v
         # d) 전역 연좌제 허용 정책(true)이면 스코프 격리가 꺼져야 한다
         pol2 = root / "rollout_policy_on.json"
         pol2.write_text(json.dumps({"allow_cross_ticket_block": True}), encoding="utf-8")
@@ -1067,7 +1243,8 @@ def rollout_lock_selftest():
     return True
 
 def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, home_dir=None, rules_path=None,
-                   scope_files=None, rollout_state_path=None, rollout_policy_path=None, fw_report=None):
+                   scope_files=None, rollout_state_path=None, rollout_policy_path=None, fw_report=None,
+                   routing_path=None):
     """동적 규칙판(dynamic_gate_rules.json)을 읽어 잔재를 정적으로 검사한다. 라이브는 건드리지 않는다.
     파일별 (mtime,size) 증분 캐시(state/dynamic_gate_scan_cache.json)로 매 실행 비용을 줄인다."""
     rule_list = rules if rules is not None else load_dynamic_rules(rules_path)
@@ -1076,12 +1253,14 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
     status = "ok"
     if not rule_list:
         return {"ok": True, "status": "warn", "warnings": ["dynamic_rules_empty_or_missing"],
-                "info": {"rules": 0, "counts": {}, "scope_isolated": []}}
+                "info": {"rules": 0, "counts": {}, "scope_isolated": [], "owner_routing": []}}
     _live = (rules is None and rules_path is None and scripts_dir is None and wait_dir is None and home_dir is None)
-    _sc = list(scope_files) if scope_files is not None else (current_scope_files() if _live else [])
+    # 261231-804: 티켓 문맥+범위 없음이면 sentinel 로 바꿔 전역 연좌제를 막는다.
+    _sc = effective_scope_files(scope_files) if (scope_files is not None or _live) else []
     _sc_act = bool(_sc) and rollout_lock_enabled() and not bool(_rollout_policy(rollout_policy_path).get("allow_cross_ticket_block", False))
     _rollout_on = rollout_lock_enabled() and (_live or rollout_state_path is not None)
     _scope_isolated = []
+    _owner_routing = []
     use_cache = (rules is None and scripts_dir is None and wait_dir is None and home_dir is None and rules_path is None)
     _pg_ver = _pg_policy_version_token() if pg_cache_ver_v1_enabled() else ""
     _fp_src = json.dumps(rule_list, ensure_ascii=False, sort_keys=True)
@@ -1137,9 +1316,27 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
             hits = _eval_dynamic_rule(rule, scripts_dir, wait_dir, home_dir)
         else:
             hits = hits_by_rule.get(rid, [])
-            if _sc_act and rid not in ABSOLUTE_SAFETY_DYN_IDS:
+            if _sc_act and rid in ABSOLUTE_SAFETY_DYN_IDS and gate_scope_ticket_enabled():
+                # 261231-804: 범위 안 비밀키 + 범위 밖 진짜 비밀키는 HARD 유지.
+                # 범위 밖 테스트 파일 가짜 키만 차단 대신 소유자 라우팅으로 보낸다.
+                _inside, _outside = split_by_scope(hits, lambda x: x, _sc)
+                _real_out = []
+                for _x in _outside:
+                    if classify_secret_hit(_base, _x, rule.get("pattern")) == "fake":
+                        _scope_isolated.append("%s:%s" % (rid, _x))
+                        _ow = _route_owner(_x)
+                        _owner_routing.append({"rule": rid, "file": _x, "kind": "fake_secret_out_of_scope",
+                                               "route_ticket": _ow["ticket"], "owner": _ow["owner"]})
+                    else:
+                        _real_out.append(_x)
+                hits = _inside + _real_out
+            elif _sc_act and rid not in ABSOLUTE_SAFETY_DYN_IDS:
                 hits, _iso = split_by_scope(hits, lambda x: x, _sc)
                 _scope_isolated.extend("%s:%s" % (rid, x) for x in _iso)
+                for _x in _iso:
+                    _ow = _route_owner(_x)
+                    _owner_routing.append({"rule": rid, "file": _x, "kind": "out_of_scope",
+                                           "route_ticket": _ow["ticket"], "owner": _ow["owner"]})
         counts[rid] = len(hits)
         key = str(rule.get("baseline_key") or rid)
         try:
@@ -1214,8 +1411,12 @@ def residue_report(scripts_dir=None, wait_dir=None, baseline=None, rules=None, h
             warnings.extend(fw.get("warnings") or [])
         except Exception as _fex:
             warnings.append("FW_error:%s" % type(_fex).__name__)
+    if _owner_routing and (_live or routing_path):
+        record_owner_routing(_owner_routing, routing_path=routing_path)
     return {"ok": True, "status": status, "warnings": warnings,
-            "info": {"rules": len(rule_list), "counts": counts, "scope_isolated": _scope_isolated}}
+            "info": {"rules": len(rule_list), "counts": counts, "scope_isolated": _scope_isolated,
+                     "owner_routing": _owner_routing,
+                     "scope_missing_ticket": ticket_scope_missing(_sc)}}
 
 
 def print_residue_report(rep):
@@ -1229,6 +1430,12 @@ def print_residue_report(rep):
         print("RESIDUE_WARN " + w)
     for s in (i.get("scope_isolated") or []):
         print("SCOPE_ISOLATED " + str(s))
+    for e in (i.get("owner_routing") or []):
+        print("OWNER_ROUTING rule=%s file=%s owner=%s route_ticket=%s kind=%s" % (
+            e.get("rule"), e.get("file"), e.get("owner"), e.get("route_ticket") or "-", e.get("kind")))
+    if i.get("scope_missing_ticket"):
+        print("GATE_SCOPE_MISSING ticket=%s (티켓 파일 범위 없음 - 전역 위반은 라우팅만, 차단 안 함)"
+              % os.environ.get("QUALITY_TICKET_ID", ""))
 
 
 def _selftest_rules():
@@ -3114,6 +3321,19 @@ def runtime_verify_record(cmd, ticket="", timeout=120, scope=None):
     import subprocess as _sp
     rc, out = 1, ""
     argv, _why = _pg_argv_guard(cmd)
+    contract=None
+    if (__import__("os").getenv("HERMES_L6") == "1" and __import__("os").getenv("L6_PHASE") == "1" and __import__("os").getenv("ENV") != "0"):
+        from pathlib import Path as _Path
+        from zr_modules.control_plane_v1 import bind_l6, lock_phase, _require
+        from zr_modules.lock_io_guard_v1 import in_critical_lock
+        contract=bind_l6(tid=ticket)
+        _require(not in_critical_lock() and argv and cmd==contract["cmd"],"COMMAND")
+        end=lock_phase(contract)
+        test=_Path(argv[-1])
+        _require(test.parent==_Path.home()/".hermes/scripts/tests" and not test.is_symlink()
+                 and test.name.startswith("test_") and test.suffix==".py"
+                 and argv[:-1] in (["python3"],["python3","-B"]),"TEST")
+        test_sha=hashlib.sha256(test.read_bytes()).hexdigest()
     _perm_ok, _perm_info = _perm_l3_gate(cmd, ticket=ticket, where="runtime_verify")
     if cmd and argv is not None and not _perm_ok:
         rc, out = 2, "PERM_L3_GATE_BLOCKED: %s" % json.dumps(_perm_info, ensure_ascii=False)[:240]
@@ -3145,12 +3365,42 @@ def runtime_verify_record(cmd, ticket="", timeout=120, scope=None):
                "artifact": hashlib.sha256(_norm.encode("utf-8")).hexdigest()[:16],
                "verifier": "policy_gate.receipt_strict", "verified": True,
                "perm_l3_gate": _perm_info}
+    if contract:
+        from v02_usage_context import sign_l6
+        from zr_modules.qa_ratchet_guards import l6_failure
+        from zr_modules.five_maps_guard import map3_counterexample_guard
+        _require(bind_l6(tid=ticket)==contract and lock_phase(contract)==end and
+                 hashlib.sha256(test.read_bytes()).hexdigest()==test_sha,"DRIFT")
+        verdict=map3_counterexample_guard(rc,"PASS",out,end["sha256"],end["sha256"],
+                     contract["worker_id"],"policy_gate.receipt_strict")
+        import re as _re
+        if verdict.get("ok") is not True or not _re.search(r"\bPASS\b",out) or any(x in out.upper() for x in ("FAIL","ERROR")):
+            rc=rr[key]["rc"]=rc or 1
+            rr[key]["verified"]=False
+            l6_failure(contract,"runtime_verify")
+        else:
+            # Only the approved independent runner can carry the pre-existing V11 evidence.
+            # Bind its full digest; never synthesize recommend/read/use events from a successful rc.
+            from v02_usage_context import signed_bytes
+            last=r.stdout.strip().splitlines()[-1]
+            result=json.loads(last) if last.startswith("{") else {}
+            block=result.get("consumption")
+            if block is not None:
+                _require(type(block) is dict and len(signed_bytes(block))<=32768
+                         and result.get("status")=="PASS","CONSUMPTION")
+                rr[key]["l6_consumption"]=block
+            rr[key]["l6_proof"]=sign_l6(dict(scope=rr[key]["scope"],consumption_sha=hashlib.sha256(signed_bytes(block)).hexdigest(),packet=contract["payload_sha"],sha=end["sha256"],
+                ticket=ticket,cmd=cmd,ts=rr[key]["ts_epoch"],tail=out,rc=rc,test_sha=test_sha),"VERIFY")
     for k in sorted(rr, key=lambda x: float((rr[x] or {}).get("ts_epoch") or 0))[:max(0, len(rr) - 30)]:
         rr.pop(k, None)
     st[STG_RUNTIME_RECEIPTS_KEY] = rr
     st["version"] = 1
     st["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     _stg_save_state(st)
+    if contract and rc==0 and str(scope or "").startswith("l6_"):
+        from zr_modules.qa_ratchet_guards import resolve_regression
+        if resolve_regression(scope).get("ok") is not True:
+            return 1,"REGRESSION_OPEN"
     return rc, out
 
 
@@ -4398,7 +4648,7 @@ if __name__ == "__main__":
         assert asset_integrity_selftest(), "ASSET_GATE_CANARY_FAIL"
         assert hub_guard_selftest(), "HUB_GUARD_CANARY_FAIL"
         assert rollout_lock_selftest(), "ROLLOUT_LOCK_CANARY_FAIL"
-        _scope = current_scope_files()
+        _scope = effective_scope_files()
         try:
             print_modularity_report(modularity_report())
         except Exception as _ex:
@@ -4415,7 +4665,10 @@ if __name__ == "__main__":
         print("POLICY_GATE_DRY_RUN status=ok rc=0")
         sys.exit(0)
     _pg_routine_fixture_selftests()
-    _scope = current_scope_files()
+    _scope = effective_scope_files()
+    if ticket_scope_missing(_scope):
+        print("GATE_SCOPE_MISSING ticket=%s (티켓 파일 범위 없음 - 전역 위반은 라우팅만, 차단 안 함)"
+              % os.environ.get("QUALITY_TICKET_ID", ""))
     try:
         print_modularity_report(modularity_report())
     except Exception as _ex:  # 문지기는 어떤 경우에도 canary rc=0 을 깨지 않는다

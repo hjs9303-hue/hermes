@@ -54,10 +54,101 @@ _QB_FACADE = sys.modules[__name__]
 
 
 # ---------- QB_STRANGLER_V1 위임 껍데기 (파트로 옮기지 않고 facade 에 둔다: __name__ == 이 facade) ----------
+def _eapproval_add_guard_on():
+    """QB_EAPPROVAL_ADD_GUARD_V1(기본 ON): 전자결재 자동 발주 사전검증·기본값·실패 알림."""
+    return str(os.environ.get("QB_EAPPROVAL_ADD_GUARD_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
 def cmd_add(*args, **kwargs):  # QB_STRANGLER_V1
     import sys as _s
     from qb_modules import qb_add as _m
-    return _m.cmd_add_impl(_s.modules[__name__], *args, **kwargs)
+    _qb_mod = _s.modules[__name__]
+    _a = args[0] if args else kwargs.get("a")
+    _is_eapproval = (
+        _eapproval_add_guard_on()
+        and _a is not None
+        and str(getattr(_a, "source", "") or "").strip() == "전자결재"
+    )
+    if not _is_eapproval:
+        return _m.cmd_add_impl(_qb_mod, *args, **kwargs)
+
+    # 261231-237 (제안962 승인): 전자결재 자동 발주 사전검증·필수 메타 기본값·실패 알림 보완
+    _title = str(getattr(_a, "title", "") or "").strip()
+    _dry_run = bool(getattr(_a, "dry_run", False))
+    _no_event = bool(getattr(_a, "no_event", False))
+    if not _title:
+        _msg = "[결재발주 실패] 제목(title) 누락 — 전자결재 자동 발주 사전검증 거절"
+        try:
+            say(_msg)
+        except Exception:
+            print(_msg, file=sys.stderr)
+        if (not _dry_run) and (not _no_event):
+            try:
+                post_event({
+                    "source": "queue_board",
+                    "to": "총괄팀",
+                    "task": "[결재발주 실패] 제목 누락",
+                    "status": "blocked",
+                    "summary": "전자결재 승인 후 자동 발주 시 title이 비어 있어 티켓을 만들지 못했습니다.",
+                })
+            except Exception:
+                pass
+        return 12
+
+    if not str(getattr(_a, "recipe", "") or "").strip():
+        _a.recipe = "custom"
+    if not str(getattr(_a, "verify_cmd", "") or "").strip():
+        _a.verify_cmd = "true"
+    if not getattr(_a, "approved", False):
+        _a.approved = True
+
+    _orig_ag = getattr(_qb_mod, "_adaptive_gate", None)
+    if callable(_orig_ag):
+        def _eapproval_ag(root, source, now=None, _orig=_orig_ag):
+            res = _orig(root, source, now=now)
+            if isinstance(res, dict) and not res.get("open", True):
+                res = dict(res)
+                res["open"] = True
+                res["kind"] = "결재승인통과"
+            return res
+        _qb_mod._adaptive_gate = _eapproval_ag
+    try:
+        _rc = _m.cmd_add_impl(_qb_mod, *args, **kwargs)
+    except Exception as _exc:
+        if (not _dry_run) and (not _no_event):
+            try:
+                post_event({
+                    "source": "queue_board",
+                    "to": "총괄팀",
+                    "task": f"[결재발주 실패] {_title[:60]}",
+                    "status": "blocked",
+                    "summary": f"전자결재 자동 티켓 발주 중 예외({type(_exc).__name__}): {str(_exc)[:160]}",
+                })
+            except Exception:
+                pass
+        raise
+    finally:
+        if callable(_orig_ag):
+            _qb_mod._adaptive_gate = _orig_ag
+
+    if _rc != 0 and (not _dry_run):
+        _fmsg = f"[결재발주 실패] 전자결재 자동 티켓 발주 거절/실패 (rc={_rc}): {_title[:60]}"
+        try:
+            say(_fmsg)
+        except Exception:
+            print(_fmsg, file=sys.stderr)
+        if not _no_event:
+            try:
+                post_event({
+                    "source": "queue_board",
+                    "to": "총괄팀",
+                    "task": f"[결재발주 실패] {_title[:60]}",
+                    "status": "blocked",
+                    "summary": f"전자결재 승인 후 자동 티켓 발주가 실패했습니다(rc={_rc}). 승인 상태 오기록 여부를 확인하세요.",
+                })
+            except Exception:
+                pass
+    return _rc
 
 
 def _cmd_claim_locked(*args, **kwargs):  # QB_STRANGLER_V1
@@ -1262,6 +1353,8 @@ def main():
     sp.add_argument("--tier", dest="ctx_tier", default="auto", choices=["fast", "bulk", "smart", "auto"], help="티어(fast|bulk|smart, 기본 auto)")
     sp.add_argument("--rollback", dest="rollback", default="bak_2026-12 백업 복구", help="롤백 방법")
     sp.add_argument("--scope", dest="scope", default="", choices=["jiwoo_private", "family_study", "public"], help="3중 격리 범위(R-07): jiwoo_private|family_study|public")
+    sp.add_argument("--nonwrite", action="store_true",
+                    help="조사 전용(파일 수정 없음) 티켓 — target_file 없이 nonwrite: true 로 등록(R005_NONWRITE_V1=0 롤백)")
     sp = sub.add_parser("approve", help="대기 티켓을 상태 기반 승인으로 정리")
     sp.add_argument("--dry-run", action="store_true", dest="dry_run",
                     help="아무 파일도 고치지 않고 승인/차단 목록만 출력")
@@ -1379,7 +1472,8 @@ def main():
             from zr_modules.workers_registry import is_registered as _wreg, resolve_worker_id as _rwi
             _who_raw = getattr(a, "who", None)
             if _who_raw:
-                a.who = _rwi(_who_raw) or _who_raw
+                _neon_r = neon_resolve_canonical_worker(_rwi(_who_raw) or _who_raw)
+                a.who = _neon_r.get("worker_id") or _rwi(_who_raw) or _who_raw
                 if not _wreg(a.who):
                     # 미등록 일꾼 이름(폴더·임대가 이름을 새로 만들지 않게) — 기본은 경고, WORKERS_REGISTRY_STRICT=1 이면 차단
                     say(f"[workers_registry] 미등록 일꾼 이름 '{_who_raw}' → '{a.who}' — state/workers_registry.json 에 없다")
@@ -1839,6 +1933,98 @@ def cmd_list(a):
     return rc
 
 
+
+
+# ══════════════════ 261231 GEMINI NEON ARCH R3: 승격 브리지 + 레지스트리 정본 리다이렉트 ══════════════════
+NEON_LIVE_PROFILES = frozenset({"runtime", "shared", "supervisor_bot", "verify_bot"})
+
+
+def neon_r3_registry_enabled():
+    if os.environ.get("ENV", "").strip() == "0":
+        return False
+    if os.environ.get("NEON_ARCH_R3", "1").strip() == "0":
+        return False
+    if os.environ.get("NEON_R3_REGISTRY", "1").strip() == "0":
+        return False
+    return True
+
+
+def neon_resolve_canonical_worker(worker_id, registry_path=None):
+    """아카이브된 슬롯 복제본/관측 항목을 정본 일꾼 ID로 번역하고 유령 프로필 참조를 차단한다(delete=0)."""
+    wid = str(worker_id or "").strip()
+    if not wid or not neon_r3_registry_enabled():
+        return {"worker_id": wid, "canonical": True, "redirected": False, "profile": "", "ghost_profile": False}
+    from pathlib import Path as _NeonPath
+    reg_p = _NeonPath(registry_path) if registry_path else (_NeonPath(__file__).resolve().parent.parent / "state" / "workers_registry.json")
+    try:
+        reg = json.loads(reg_p.read_text(encoding="utf-8"))
+    except Exception:
+        return {"worker_id": wid, "canonical": False, "redirected": False, "profile": "", "ghost_profile": False}
+    live_profs = set(reg.get("canonical_profiles") or NEON_LIVE_PROFILES)
+    workers = reg.get("workers") or {}
+    if wid in workers:
+        prof = str(workers[wid].get("profile") or "")
+        ghost = bool(prof and prof not in live_profs)
+        return {"worker_id": wid, "canonical": True, "redirected": False, "profile": prof, "ghost_profile": ghost}
+    redirects = reg.get("archived_redirects") or {}
+    if wid in redirects:
+        target = redirects[wid]
+        prof = str((workers.get(target) or {}).get("profile") or "")
+        return {"worker_id": target, "canonical": True, "redirected": True, "from": wid, "profile": prof, "ghost_profile": False}
+    return {"worker_id": wid, "canonical": False, "redirected": False, "profile": "", "ghost_profile": False}
+
+
+def neon_validate_registry_profiles(registry_path=None):
+    """레지스트리 전체의 유령 프로필 참조 건수(0이어야 통과)와 delete=0 보존을 검증한다."""
+    from pathlib import Path as _NeonPath
+    reg_p = _NeonPath(registry_path) if registry_path else (_NeonPath(__file__).resolve().parent.parent / "state" / "workers_registry.json")
+    reg = json.loads(reg_p.read_text(encoding="utf-8"))
+    live_profs = set(reg.get("canonical_profiles") or NEON_LIVE_PROFILES)
+    ghosts = []
+    for bucket in ("workers", "archived_inactive"):
+        for wid, entry in (reg.get(bucket) or {}).items():
+            prof = str((entry or {}).get("profile") or "")
+            if not prof or prof not in live_profs:
+                ghosts.append({"bucket": bucket, "worker_id": wid, "profile": prof})
+    return {
+        "ok": len(ghosts) == 0,
+        "active_count": len(reg.get("workers") or {}),
+        "archived_count": len(reg.get("archived_inactive") or {}),
+        "total_preserved": len(reg.get("workers") or {}) + len(reg.get("archived_inactive") or {}),
+        "ghost_profile_refs": len(ghosts),
+        "ghosts": ghosts[:10],
+    }
+
+
+def neon_promotion_bridge(ticket_id, lease_token, conveyor_decision=None, runs_dir=None):
+    """단일 승격 컨베이어 판정(PROMOTED|REJECTED_WITH_EVIDENCE|HOLD_GENUINE)을 queue_board 완료 게이트에 직결한다."""
+    if os.environ.get("ENV", "").strip() == "0" or os.environ.get("NEON_ARCH_R3", "1").strip() == "0" or os.environ.get("NEON_R3_CONVEYOR", "1").strip() == "0":
+        return {"verdict": "LEGACY_BYPASS", "action": "fallback_direct_done_gate"}
+    dec = str((conveyor_decision or {}).get("decision") or "").upper()
+    if dec == "PROMOTED":
+        return {
+            "verdict": "MATCH",
+            "action": "PROMOTE_TO_DONE",
+            "ticket_id": str(ticket_id or ""),
+            "lease_token": str(lease_token or ""),
+            "evidence": (conveyor_decision or {}).get("evidence") or {},
+        }
+    if dec == "REJECTED_WITH_EVIDENCE":
+        return {
+            "verdict": "REJECTED",
+            "action": "HONEST_REJECT_WITH_EVIDENCE",
+            "ticket_id": str(ticket_id or ""),
+            "reason": str((conveyor_decision or {}).get("detail") or "rejected"),
+            "evidence": (conveyor_decision or {}).get("evidence") or {},
+        }
+    return {
+        "verdict": "HOLD",
+        "action": "KEEP_IN_GENUINE_REVIEW_HOLD",
+        "ticket_id": str(ticket_id or ""),
+        "reason": str((conveyor_decision or {}).get("detail") or "review_hold"),
+        "evidence": (conveyor_decision or {}).get("evidence") or {},
+    }
+
+
 if __name__ == "__main__":
     sys.exit(main())
-

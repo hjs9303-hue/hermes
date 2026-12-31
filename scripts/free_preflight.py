@@ -364,6 +364,39 @@ def find_core_kit_context(query_text, paths=None):
 
 
 
+def _load_cached_map(path):
+    """Read-only JSON snapshots. Never reuse on metadata alone."""
+    import hashlib
+    with open(path, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        raw = stream.read()
+    if not _pf_cache_on() or len(raw) > 8388608:
+        return json.loads(raw.decode("utf-8"))
+    identity = (path, st.st_mtime_ns, st.st_size, hashlib.sha256(raw).digest())
+    cached = getattr(_load_cached_map, "_last", None)
+    if cached and cached[0] == identity:
+        return cached[1]
+    obj = json.loads(raw.decode("utf-8"))
+    _load_cached_map._last = (identity, obj)
+    return obj
+
+
+def _independent_reads(q):
+    # Keep the same order, limits and exception semantics. No writes in workers.
+    if _pf_cache_on():
+        from concurrent.futures import ThreadPoolExecutor
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                lessons = pool.submit(find_lessons, q, limit=3)
+                parts = pool.submit(find_existing_parts, q, limit=10)
+                mesh = find_regression_and_mesh(q)
+                return lessons.result(), parts.result(), mesh
+        except RuntimeError:
+            pass  # resource exhaustion: original synchronous path
+    return (find_lessons(q, limit=3), find_existing_parts(q, limit=10),
+            find_regression_and_mesh(q))
+
+
 def find_regression_and_mesh(query_text, limit_reg=3, limit_mesh=3):
     """0-won fast (<0.1s) lookup of regression_cases.json & knowledge_mesh_cache.json (정본 직결, 롤백 PREFLIGHT_KMESH_LIVE_V1=0)."""
     if os.getenv("PREFLIGHT_4LINK_V1", "1").strip().lower() in ("0", "false", "off", "no"):
@@ -397,7 +430,7 @@ def find_regression_and_mesh(query_text, limit_reg=3, limit_mesh=3):
         _kmesh_live = os.getenv("PREFLIGHT_KMESH_LIVE_V1", "1").strip().lower() not in ("0", "false", "off", "no")
         mp = os.path.join(HERMES, "state", "knowledge_mesh_cache.json" if _kmesh_live else "knowledge_mesh_cache_slim.json")
         if os.path.exists(mp):
-            mdata = _json.load(open(mp, encoding="utf-8"))
+            mdata = _load_cached_map(mp)
             entries = (mdata.get("entries") or {}) if isinstance(mdata, dict) else {}
             mhits = []
             for _, v in entries.items():
@@ -1187,10 +1220,8 @@ def _pf_body(args, t_path=None, t_body=None):
 
         raw_ctx = "\n\n".join(chunks)[:5000]
         _q = (args.goal or "") + " " + t_body[:800]
-        lessons = find_lessons(_q, limit=3)
-        existing_parts = find_existing_parts(_q, limit=10)
+        lessons, existing_parts, reg_mesh_ctx = _independent_reads(_q)
         core_kit_ctx = find_core_kit_context(_q, paths=args.paths)
-        reg_mesh_ctx = find_regression_and_mesh(_q)
         hv_ctx = find_hivemind_context(_q, ticket=getattr(args, "ticket", "") or "")
 
         # 261228 FREE_PREFLIGHT_GUARD_V1(=0 롤백): 무료 LLM은 --llm 또는 FREE_PREFLIGHT_ALLOW_LLM=1 로 명시 요청할 때만 부른다(기본 0원·무호출).
@@ -1611,11 +1642,18 @@ def c2_record_approved(t_path, t_body=None, root=None):
     if not _meta.get("ticket") or not _meta.get("targets"):
         return None
     _files = {}
+    _missing = []
+    _strict_missing = os.getenv("C2_PREFLIGHT_MISSING_TARGET_STRICT_V1", "0").strip() == "1"
     for _rel in _meta["targets"]:
         try:
             _files[_rel] = _c2_nas_sha(_p10, _root, _rel)
         except Exception:
-            return None
+            if _strict_missing:
+                return None
+            # 261231-231(제안1019): 없는 target_file 예외로 기준선 None → approved_missing 영구 정지 방지.
+            # 롤백(1초): C2_PREFLIGHT_MISSING_TARGET_STRICT_V1=1 → 종전(None 반환).
+            _files[_rel] = "MISSING"
+            _missing.append(_rel)
     # 261228 C2-PREFLIGHT-RECLAIM-REFRESH: 반납 뒤 다시 선점된 티켓은 새 승인 사이클이다.
     #   반납 표지(return_count·returned_at·released_at·block_bounce_count·rework_count)가
     #   기준선 기록 시점과 달라졌으면 그 시점 실물 SHA 로 기준선을 새로 찍는다.
@@ -1633,10 +1671,11 @@ def c2_record_approved(t_path, t_body=None, root=None):
         _state = _c2_preflight_load_state()
         _old = _state.get(_meta["ticket"])
         _refresh = os.getenv("C2_PREFLIGHT_RECLAIM_REFRESH_V1", "1") != "0"
-        if isinstance(_old, dict) and _old.get("files_sha256"):
+        if isinstance(_old, dict) and (_old.get("files_sha256") or _old.get("missing_targets")):
             if not (_refresh and _ret_sig and _old.get("return_sig") != _ret_sig):
                 return _old  # 첫 승인 기준선 보존(같은 승인 사이클)
-        _approved = dict(_meta, files_sha256=_files, return_sig=_ret_sig, recorded_at=int(time.time()))
+        _approved = dict(_meta, files_sha256=_files, missing_targets=_missing,
+                         return_sig=_ret_sig, recorded_at=int(time.time()))
         _state[_meta["ticket"]] = _approved
         if len(_state) > 500:  # 최근 400건만 유지(무한 증가 방지 — 최신 기록 기준)
             _state = dict(sorted(_state.items(),
@@ -1667,7 +1706,11 @@ def c2_preflight_check(t_path, t_body=None, root=None):
         return {"ok": False, "hold": True, "ticket": _tid, "errors": ["approved_missing"]}
     try:
         _errs = _p10.preflight(_meta, _approved, _root)
-        return {"ok": not _errs, "ticket": _tid, "errors": list(_errs)}
+        _res = {"ok": not _errs, "ticket": _tid, "errors": list(_errs)}
+        _miss = _approved.get("missing_targets") or []
+        if _miss:
+            _res["missing_targets"] = list(_miss)
+        return _res
     except Exception as _exc:
         return {"ok": False, "hold": True, "ticket": _tid,
                 "errors": [str(_exc) or type(_exc).__name__]}
@@ -1739,6 +1782,48 @@ def _qa_static_gate(paths):
     if header_done:
         print("[QA_UPGRADE_V1 경고전용] 경고 %d건 · 차단 0건 · rc 변경 없음" % warned)
     return 0
+
+
+
+
+# ══════════════════ 261231 GEMINI NEON ARCH R3: 중복 프리플라이트 디듀프 + 커널 상한(4) 가드 ══════════════════
+def neon_preflight_dedupe_enabled():
+    if os.getenv("ENV", "").strip() == "0":
+        return False
+    if os.getenv("NEON_ARCH_R3", "1").strip() == "0":
+        return False
+    if os.getenv("NEON_R3_SCHED", "1").strip() == "0":
+        return False
+    return True
+
+
+def neon_preflight_dedupe_gate(pf_key, stamp_dir=None, ttl_s=None, active_kernels=0, max_session_kernels=None, now_ts=None):
+    """같은 (ticket, paths) 키의 동시 중복 프리플라이트를 원자적 스탬프로 합치고 커널 상한(4)을 지킨다."""
+    if not neon_preflight_dedupe_enabled():
+        return {"admit": True, "deduped": False, "rollback": True, "reason": "NEON_R3_SCHED=0"}
+    cap_k = int(max_session_kernels if max_session_kernels is not None else os.getenv("NEON_MAX_SESSION_KERNELS", "4"))
+    if int(active_kernels or 0) >= cap_k:
+        return {"admit": False, "deduped": False, "reason": "kernel_cap_reached:%d/%d" % (int(active_kernels), cap_k)}
+    ttl = float(ttl_s if ttl_s is not None else os.getenv("NEON_PREFLIGHT_DEDUPE_TTL_S", "60"))
+    now = float(now_ts if now_ts is not None else time.time())
+    from pathlib import Path as _NeonPath
+    import hashlib as _nhash
+    sdir = _NeonPath(stamp_dir) if stamp_dir else _NeonPath(os.getenv("NEON_PREFLIGHT_STAMP_DIR", "/dev/shm/neon_pf_dedupe"))
+    sdir.mkdir(parents=True, exist_ok=True)
+    safe_key = _nhash.sha256(str(pf_key).encode("utf-8")).hexdigest()[:24]
+    stamp = sdir / ("%s.stamp" % safe_key)
+    if stamp.is_file():
+        try:
+            prev_ts = float(stamp.read_text(encoding="utf-8").strip() or "0")
+            if (now - prev_ts) < ttl:
+                return {"admit": False, "deduped": True, "age_s": round(now - prev_ts, 2), "reason": "duplicate_preflight_coalesced"}
+        except Exception:
+            pass
+    try:
+        stamp.write_text(str(now), encoding="utf-8")
+    except OSError:
+        pass
+    return {"admit": True, "deduped": False, "reason": "ok"}
 
 
 if __name__ == "__main__":

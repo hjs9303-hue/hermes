@@ -322,8 +322,10 @@ def main():
                 stop_evt.set()
                 return cid, None
             try:
+                # 261231 SLOT2-GHOST: 출력 레코드의 티켓(261230-154)을 LLM 호출 귀속에도 넘긴다. 롤백 STUDY_STAGE2_TICKET_ATTRIB_V1=0
+                _s2_tid = None if os.getenv("STUDY_STAGE2_TICKET_ATTRIB_V1", "1").strip().lower() in ("0", "false", "off", "no") else "261230-154"
                 txt = local or fh.free_round_robin(prompt_text, max_tokens=2400, timeout=60,
-                                          agent="study_stage2")
+                                          agent="study_stage2", ticket_id=_s2_tid)
             except Exception:
                 txt = ""
             txt = local or clean_text(txt)

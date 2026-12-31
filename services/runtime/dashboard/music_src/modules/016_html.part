@@ -216,7 +216,7 @@
 <audio id="audB" playsinline preload="auto"></audio>
 
 <script src="/static/shared/music-app-main.js?v=8f60118e"></script>
-<script src="/static/shared/primo-v4/ss6_map.js?v=2cc90629"></script>
+<script src="/static/shared/primo-v4/ss6_map.js?v=2cc90629\"></script>
 <script src="/static/shared/audio-player-module.js?v=6860df72"></script>
 <script>
 /* 261229 공용 오디오 엔진 연결: 잠자기 타이머·재생 속도·무음 건너뛰기 (261225-P1-SHARED-AUDIO-ENGINE-MODULE) */

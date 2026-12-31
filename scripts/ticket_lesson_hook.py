@@ -123,8 +123,8 @@ def _evidence(meta, body, summary):
     for key in ("retry_count", "return_count"):
         try:
             retry = max(retry, int(meta.get(key, 0) or 0))
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     # 2026-12-14 수리: observation_days·exposure_count 를 **항상 0** 으로 넘겨서
     # evaluate_auto_promotion 이 절대 통과할 수 없었다(promoted 0 / pending 365).
     # 이제 실제 값으로 계산한다. 지어내지 않고 티켓에 적힌 것만 센다.
@@ -204,8 +204,8 @@ def main():
                 JOURNAL.parent.mkdir(parents=True, exist_ok=True)
                 with JOURNAL.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            except Exception:
-                pass
+            except Exception as _io_exc:
+                print(f"[io_warn] {_io_exc}", file=sys.stderr)
         print(json.dumps({"ok": True, "ticket": tid, "question": QUESTION,
                           "quarantined": True, "reason": q_reason,
                           "candidates": 0, "promoted": 0, "pending": 0}, ensure_ascii=False))
@@ -269,8 +269,8 @@ def main():
             JOURNAL.parent.mkdir(parents=True, exist_ok=True)
             with JOURNAL.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     print(json.dumps({"ok": True, **{k: record[k] for k in ("ticket", "question", "candidates", "auto_promote_enabled")},
                       "promoted": len(promoted), "pending": len(pending)}, ensure_ascii=False))
     return 0

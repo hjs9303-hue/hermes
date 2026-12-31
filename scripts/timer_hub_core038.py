@@ -488,6 +488,14 @@ ITEMS = {
         "timeout": 180,
         "log_file": "disk_retention_guard_hub.log",
     },
+    # 261231-310: zero_token_patrol --write 를 daily(새벽 1회) 편입 — 0토큰 순찰 이상을 제안함에 하루 최대 3건 적재.
+    #   이상 0건이면 제안함 무변경(스크립트 자체 처리). 롤백(1초): ZERO_TOKEN_PATROL_HUB_V1=0 → 항목 skip.
+    "zero-token-patrol": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "zero_token_patrol.py"), "--write"],
+        "min_hour": 1,
+        "timeout": 120,
+        "log_file": "zero_token_patrol_hub.log",
+    },
     # daily bucket (once per day after min_hour)
     # 261229 KR4: study_auto_quiz_0tok 를 daily 로 편입 — 호출처 0곳이던 0토큰 자동출제 부활.
     "study-auto-quiz": {
@@ -845,6 +853,12 @@ ITEMS = {
         "timeout": 120,
         "log_file": "opportunity_radar.log",
     },
+    "radar112-payload": {    # 261231-678: /invest-v2/ 역매공파 112 레이더 payload (15m 버킷 + 1800s throttle · 읽기 전용)
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "neon_live_c/radar112/radar112_payload.py")],
+        "throttle": 1800,
+        "timeout": 120,
+        "log_file": "radar112_payload.log",
+    },
     "hot-sync": {            # 기존 hot-sync.timer 흡수 (매시, change_guard 유지, skip=rc0)
         "cmd": ["/bin/bash", "-c",
                 "mountpoint -q /mnt/nas_10tb || exit 100; "
@@ -1040,6 +1054,17 @@ ITEMS = {
             str(HOME / ".hermes/services/runtime/dashboard/shared/modules/design_packs"),
         ],
     },
+    # 261231 지우 님 승인 [#82159]: session_start_verify 1시간 자동 실행(신규 타이머·유닛 0개).
+    #   exit 0=PASS · 1=FAIL findings(현재 기존 FAIL 2건) · 2=WARN(broken symlink/NAS 경고).
+    #   1·2 는 policy-gate 와 같은 soft_rcs 규약으로 소프트 경고(2) — 실패 알람 폭주 없음. rc·tail 은 영수증에 그대로 남는다.
+    #   롤백 1초: GROUPS["1h"] 에서 "session-symlink-verify" 한 줄 제거(또는 백업 복원).
+    "session-symlink-verify": {
+        "cmd": ["/usr/bin/python3", str(SCRIPTS / "session_start_verify.py")],
+        "throttle": 0,
+        "timeout": 180,
+        "log_file": "session_start_verify_hub.log",
+        "soft_rcs": [1],
+    },
 }
 
 # 261225-P1-TIMER-CRON-UNIFY: TIMER_CRON_UNIFY_V1=0 이면 아래 신규 흡수분만 건너뜀(롤백 1단계).
@@ -1073,6 +1098,7 @@ GROUPS = {
         "dep-unlock",
         # 261225 TIMER-CRON-UNIFY 흡수
         "signal-watch", "opportunity-radar",
+        "radar112-payload",
     ],
     "1h": [
         "paperless-sync",
@@ -1086,6 +1112,8 @@ GROUPS = {
         "daily-scorecard",
         "invest-signal-cross-inference",
         "disk-retention-guard",
+        # 261231 지우 님 승인 [#82159]: session_start_verify 1시간 자동 실행
+        "session-symlink-verify",
         # 261225 TIMER-CRON-UNIFY 흡수
         "hot-sync", "policy-gate",
     ],
@@ -1113,6 +1141,8 @@ GROUPS = {
         "tool-depmap-refresh", "dashboard-static-refresh", "syncthing-tls-scan",
         # 261230-15: 미등록 2종 daily 편입
         "structure-canon-daily", "leveraged-etf-rsi-daily",
+        # 261231-310: 0토큰 순찰 zero_token_patrol --write (새벽 1회 · min_hour=1)
+        "zero-token-patrol",
     ],
 }
 
@@ -2193,6 +2223,11 @@ def _hub_disk_retention_on() -> bool:
     return os.getenv("DISK_RETENTION_HUB_V1", "1").strip() != "0"
 
 
+def _hub_zero_token_patrol_on() -> bool:
+    """261231-310: zero-token-patrol daily 편입 롤백 스위치(기본 ON · ZERO_TOKEN_PATROL_HUB_V1=0 → skip)."""
+    return os.getenv("ZERO_TOKEN_PATROL_HUB_V1", "1").strip() != "0"
+
+
 def _hub_soft_rc_update(name: str, failed: bool, rc: int) -> int:
     """항목별 연속 실패 횟수를 갱신하고 새 값을 돌려준다(성공이면 0)."""
     p = STAMP_DIR / "hub_soft_rc" / f"{name}.json"
@@ -2279,6 +2314,100 @@ def _run_item_commands(name, cfg, env, started):
     return rc, combined + post
 
 
+# ══════════════════════ 261231 지우님 승인[#82314] FAIL_STREAK_ALERT_V1: 3연속 실패 1회 경보(1h 전용 · 0토큰) ══════════════════════
+#   이번 1h 실행에서 '실제로 돌아 hard 실패(norm=1)' 한 항목만 연속 횟수를 +1. 성공·소프트 경고(norm=0/2)는 0으로 초기화.
+#   스킵(throttle·차단기·heavy_gate 등)은 관측에서 빠져 연속 횟수를 건드리지 않는다.
+#   연속 3회 이상이면 team_bus #총괄 로 1통 경보. 중복 억제: 실패 항목 집합이 같으면 하루 1회, 집합이 바뀌면 그날에도 1회.
+#   상태: state/fail_streak_alert.json · 롤백(1초): FAIL_STREAK_ALERT_V1=0 → 아무것도 안 한다.
+FAIL_STREAK_ALERT_ENV = "FAIL_STREAK_ALERT_V1"
+FAIL_STREAK_ALERT_N = 3
+FAIL_STREAK_ALERT_STATE_NAME = "fail_streak_alert.json"
+
+
+def _fsa_on() -> bool:
+    return os.getenv(FAIL_STREAK_ALERT_ENV, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _fsa_state_path() -> Path:
+    return STAMP_DIR / FAIL_STREAK_ALERT_STATE_NAME
+
+
+def _fsa_message(failing, items) -> str:
+    parts = []
+    for n in failing:
+        r = items.get(n) or {}
+        parts.append("%s(%d연속 rc=%s)" % (n, int(r.get("streak", 0) or 0), r.get("last_rc", "?")))
+    return ("🚨 반복 실패 경보: " + "·".join(parts) + " — 1h 허브 3회 연속 실패")[:240]
+
+
+def _fsa_send_bus(msg: str) -> bool:
+    try:
+        tb = SCRIPTS / "team_bus.py"
+        if not tb.exists():
+            return False
+        r = subprocess.run(
+            ["/usr/bin/python3", str(tb), "send", "#총괄", msg, "--from", "pickle", "--kind", "alert"],
+            capture_output=True, text=True, timeout=30,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _fail_streak_alert_tick(group: str, obs, *, state_path=None, now=None, send_bus=None, enabled=None):
+    """1h 항목 3연속 hard 실패 → #총괄 1통 경보(중복 억제). obs=[(name, rc, norm)]. 부작용: 상태 파일 1개·경보 1통."""
+    if enabled is None:
+        enabled = _fsa_on()
+    if not enabled:
+        return {"enabled": False}
+    if group != "1h":
+        return {"enabled": True, "skipped": "group:" + str(group)}
+    now_dt = now or datetime.now()
+    today = now_dt.date().isoformat()
+    now_iso = now_dt.isoformat(timespec="seconds")
+    sp = Path(state_path) if state_path else _fsa_state_path()
+    state = _read_json(sp, {})
+    if not isinstance(state, dict):
+        state = {}
+    items = state.get("items") if isinstance(state.get("items"), dict) else {}
+    for name, rc, norm in obs or []:
+        rec = items.get(name) if isinstance(items.get(name), dict) else {}
+        if int(norm) == 1:
+            prev = int(rec.get("streak", 0) or 0)
+            if prev <= 0:
+                rec["first_fail_at"] = now_iso
+            rec.update({"streak": prev + 1, "last_rc": rc, "last_fail_at": now_iso})
+        else:
+            rec = {"streak": 0, "last_rc": rc, "last_ok_at": now_iso}
+        items[name] = rec
+    failing = sorted(n for n, r in items.items()
+                     if isinstance(r, dict) and int(r.get("streak", 0) or 0) >= FAIL_STREAK_ALERT_N)
+    fp = ",".join(failing)
+    alerted = False
+    sent_ok = None
+    if failing:
+        same_set = (fp == str(state.get("last_alert_fp") or ""))
+        same_day = (today == str(state.get("last_alert_date") or ""))
+        if not (same_set and same_day):
+            msg = _fsa_message(failing, items)
+            sent_ok = bool((send_bus or _fsa_send_bus)(msg))
+            if sent_ok:
+                alerted = True
+                state["last_alert_fp"] = fp
+                state["last_alert_date"] = today
+                state["last_alert_at"] = now_iso
+                state["alert_count"] = int(state.get("alert_count", 0) or 0) + 1
+                for n in failing:
+                    items[n]["alerted_at"] = now_iso
+                print("FAIL_STREAK_ALERT: sent " + fp)
+    else:
+        state["last_alert_fp"] = ""
+    state.update({"version": 1, "updated_at": now_iso, "group": "1h", "items": items})
+    _write_json(sp, state)
+    return {"enabled": True, "failing": failing, "alerted": alerted, "sent_ok": sent_ok,
+            "fp": fp, "today": today, "state_path": str(sp)}
+
+
 def run_group(group: str, dry_run: bool = False) -> int:
     if os.getenv("TIMER_MERGE_CORE038_V1", "1") == "0":
         print("TIMER_MERGE_CORE038_V1=0 hub disabled")
@@ -2343,6 +2472,7 @@ def run_group(group: str, dry_run: bool = False) -> int:
     results = []
     worst = 0
     t0 = time.monotonic()
+    _fsa_obs = []  # 261231 FAIL_STREAK_ALERT_V1: 이번에 실제 실행한 (name, rc, norm)
 
     _tc_unify = os.getenv("TIMER_CRON_UNIFY_V1", "1").strip().lower() not in {"0", "false", "off", "no"}
     # 261228 HUB_DEDUP_1228: paperless-sync 는 hub37 daily_night(원래 하루 1회 타이머)가 정본.
@@ -2358,6 +2488,9 @@ def run_group(group: str, dry_run: bool = False) -> int:
             continue
         if name == "disk-retention-guard" and not _hub_disk_retention_on():
             print(f"{name}: skipped (DISK_RETENTION_HUB_V1=0)")
+            continue
+        if name == "zero-token-patrol" and not _hub_zero_token_patrol_on():
+            print(f"{name}: skipped (ZERO_TOKEN_PATROL_HUB_V1=0)")
             continue
         if not _tc_unify and name in TIMER_CRON_UNIFY_ITEMS:
             print(f"{name}: skipped (TIMER_CRON_UNIFY_V1=0)")
@@ -2474,6 +2607,7 @@ def run_group(group: str, dry_run: bool = False) -> int:
 
         ok_rcs = set(cfg.get("ok_rcs", [0]))
         norm = _hub_norm_rc(name, rc, cfg)
+        _fsa_obs.append((name, rc, norm))
         if not dry_run:
             # rc=2 는 기존 허브 규약의 '소프트 경고'(부분 실패) — 차단기는 hard 실패(norm==1)만 연다.
             cb_ok = norm in (0, 2)
@@ -2542,6 +2676,11 @@ def run_group(group: str, dry_run: bool = False) -> int:
         except Exception as _e:  # noqa: BLE001
             print("app_content_meili skipped:", type(_e).__name__)
     _hub_aimd_lane_release(group)
+    if not dry_run:  # 261231 FAIL_STREAK_ALERT_V1: 1h 3연속 실패 1회 경보(0토큰·예외 격리)
+        try:
+            _fail_streak_alert_tick(group, _fsa_obs)
+        except Exception:
+            pass
     _timer_hub_faulthandler_disarm(_fh_file)
     return _hub_unit_exit_code(worst)
 
@@ -3095,9 +3234,19 @@ def selftest_hub_soft_rc() -> int:
     _ck("dry-run 전용(--apply/--confirm-staging 없음)",
         not any(("--apply" in c or "--confirm-staging" in c) for c in cmd), cmd)
 
+    # 1-b) 261231-310 zero-token-patrol 배치 계약 — daily(새벽 1회), --write, timeout 120, 롤백 스위치
+    zcfg = ITEMS.get("zero-token-patrol") or {}
+    zcmd = [str(x) for x in zcfg.get("cmd", [])]
+    _ck("ITEMS[zero-token-patrol] 존재", bool(zcfg))
+    _ck("GROUPS['daily'] 에 등록", "zero-token-patrol" in GROUPS.get("daily", []))
+    _ck("min_hour == 1", zcfg.get("min_hour") == 1, zcfg.get("min_hour"))
+    _ck("timeout == 120", zcfg.get("timeout") == 120, zcfg.get("timeout"))
+    _ck("cmd 에 zero_token_patrol.py --write",
+        any(c.endswith("zero_token_patrol.py") for c in zcmd) and "--write" in zcmd, zcmd)
+
     # 2) _hub_norm_rc 상태 전이(임시 STAMP_DIR — 실 state 무변경)
     orig_stamp = STAMP_DIR
-    orig_env = {k: os.environ.get(k) for k in ("HUB_SOFT_RC_V1", "DISK_RETENTION_HUB_V1")}
+    orig_env = {k: os.environ.get(k) for k in ("HUB_SOFT_RC_V1", "DISK_RETENTION_HUB_V1", "ZERO_TOKEN_PATROL_HUB_V1")}
     with tempfile.TemporaryDirectory() as td:
         STAMP_DIR = Path(td) / "state"
         try:
@@ -3141,6 +3290,11 @@ def selftest_hub_soft_rc() -> int:
             os.environ["DISK_RETENTION_HUB_V1"] = "0"
             _ck("롤백 DISK_RETENTION_HUB_V1=0 → OFF", _hub_disk_retention_on() is False)
             os.environ.pop("DISK_RETENTION_HUB_V1", None)
+            # zero-token-patrol 롤백 스위치
+            _ck("zero-token-patrol 기본 ON", _hub_zero_token_patrol_on() is True)
+            os.environ["ZERO_TOKEN_PATROL_HUB_V1"] = "0"
+            _ck("롤백 ZERO_TOKEN_PATROL_HUB_V1=0 → OFF", _hub_zero_token_patrol_on() is False)
+            os.environ.pop("ZERO_TOKEN_PATROL_HUB_V1", None)
         finally:
             STAMP_DIR = orig_stamp
             for k, v in orig_env.items():
@@ -3158,6 +3312,100 @@ def selftest_hub_soft_rc() -> int:
     return 0 if ok_all else 1
 
 
+def selftest_fail_streak_alert() -> int:
+    """261231 FAIL_STREAK_ALERT_V1 자체시험 — 합성 3연속 실패·중복 억제·성공/소프트 리셋·롤백(임시 상태, 실제 버스 무발송)."""
+    import tempfile
+    from datetime import datetime as _dt, timedelta as _td
+    checks = []
+
+    def _ck(label, cond, detail=""):
+        checks.append((label, bool(cond), detail))
+
+    sent = []
+
+    def _stub_ok(msg):
+        sent.append(msg)
+        return True
+
+    def _stub_fail(msg):
+        sent.append(msg)
+        return False
+
+    t0 = _dt(2026, 12, 31, 7, 0, 0)
+    orig_env = os.environ.get("FAIL_STREAK_ALERT_V1")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "fail_streak_alert.json"
+            # 0) 롤백 스위치 OFF → 아무것도 안 함, 상태 파일도 안 씀
+            os.environ["FAIL_STREAK_ALERT_V1"] = "0"
+            r0 = _fail_streak_alert_tick("1h", [("sx", 1, 1)], state_path=sp, now=t0, send_bus=_stub_ok)
+            _ck("롤백 FAIL_STREAK_ALERT_V1=0 → enabled False", r0.get("enabled") is False, r0)
+            _ck("롤백 시 상태 파일 미생성", not sp.exists(), sp)
+            os.environ.pop("FAIL_STREAK_ALERT_V1", None)
+            _ck("기본 ON (_fsa_on True)", _fsa_on() is True)
+            # 1) 1h 외 그룹은 건드리지 않음
+            r1 = _fail_streak_alert_tick("3m", [("sx", 1, 1)], state_path=sp, now=t0, send_bus=_stub_ok)
+            _ck("3m 그룹 → skipped(group)", r1.get("skipped") == "group:3m" and not sp.exists(), r1)
+            # 2) 합성 3연속 hard 실패: 1·2회차 무경보, 3회차 경보 1통
+            ra = _fail_streak_alert_tick("1h", [("sx", 1, 1)], state_path=sp, now=t0, send_bus=_stub_ok)
+            rb = _fail_streak_alert_tick("1h", [("sx", 1, 1)], state_path=sp, now=t0 + _td(hours=1), send_bus=_stub_ok)
+            _ck("1회차 streak=1 무경보", (not ra["alerted"]) and len(sent) == 0, ra)
+            _ck("2회차 streak=2 무경보", (not rb["alerted"]) and len(sent) == 0, rb)
+            rc3 = _fail_streak_alert_tick("1h", [("sx", 1, 1)], state_path=sp, now=t0 + _td(hours=2), send_bus=_stub_ok)
+            _ck("3회차 streak=3 경보 1통", rc3["alerted"] and len(sent) == 1 and rc3["failing"] == ["sx"], rc3)
+            _ck("경보문구 🚨 반복 실패 경보 + 항목명 + 3연속", ("🚨 반복 실패 경보" in sent[0]) and ("sx" in sent[0]) and ("3연속" in sent[0]) and len(sent[0]) <= 240, sent[0])
+            st = json.loads(sp.read_text(encoding="utf-8"))
+            _ck("상태 파일 streak=3·alert_count=1", st["items"]["sx"]["streak"] == 3 and st.get("alert_count") == 1, st.get("alert_count"))
+            # 3) 같은 날 같은 집합 4회차 → 중복 억제(무경보)
+            rd4 = _fail_streak_alert_tick("1h", [("sx", 1, 1)], state_path=sp, now=t0 + _td(hours=3), send_bus=_stub_ok)
+            _ck("같은 날 4회차 중복 억제(무경보)", (not rd4["alerted"]) and len(sent) == 1, rd4)
+            # 4) 같은 날 새 항목이 3연속에 도달 → 집합 변경 → 1통 더
+            for i in range(3):
+                re_ = _fail_streak_alert_tick("1h", [("sy", 1, 1)], state_path=sp,
+                                              now=t0 + _td(hours=4 + i), send_bus=_stub_ok)
+            _ck("집합 변경(새 항목 sy) → 그날에도 1통 더", re_["alerted"] and len(sent) == 2 and re_["failing"] == ["sx", "sy"], re_)
+            # 5) 다음 날 같은 집합 → 하루 1회 리마인드 재발송
+            rn = _fail_streak_alert_tick("1h", [("sx", 1, 1), ("sy", 1, 1)], state_path=sp,
+                                         now=t0 + _td(days=1), send_bus=_stub_ok)
+            _ck("다음 날 같은 집합 → 1통 재발송", rn["alerted"] and len(sent) == 3, rn)
+            # 6) 성공(norm=0) → streak 0 리셋, 소프트 경고(norm=2)도 연속 끊음
+            ro = _fail_streak_alert_tick("1h", [("sx", 0, 0), ("sy", 2, 2)], state_path=sp,
+                                         now=t0 + _td(days=1, hours=1), send_bus=_stub_ok)
+            st2 = json.loads(sp.read_text(encoding="utf-8"))
+            _ck("성공·소프트(norm 0/2) → streak 0", st2["items"]["sx"]["streak"] == 0 and st2["items"]["sy"]["streak"] == 0 and not ro["alerted"], ro)
+            # 7) 소프트 경고는 연속 횟수를 늘리지 않음: hard·hard·soft·hard·hard → 경보 없음
+            sent_n = len(sent)
+            seq = [1, 1, 2, 1, 1]
+            last = None
+            for i, nm in enumerate(seq):
+                last = _fail_streak_alert_tick("1h", [("sz", 1 if nm == 1 else 2, nm)], state_path=sp,
+                                               now=t0 + _td(days=2, hours=i), send_bus=_stub_ok)
+            _ck("hard·hard·soft·hard·hard → 경보 0(소프트 정상 제외)", len(sent) == sent_n and not last["alerted"], last)
+            # 8) 전송 실패 → alerted False·last_alert_date 미갱신 → 다음에 재시도 성공
+            sp3 = Path(td) / "fsa_send_fail.json"
+            for i in range(3):
+                rf = _fail_streak_alert_tick("1h", [("sw", 1, 1)], state_path=sp3, now=t0 + _td(hours=i), send_bus=_stub_fail)
+            stf = json.loads(sp3.read_text(encoding="utf-8"))
+            _ck("전송 실패 시 alerted False·날짜 미기록", (not rf["alerted"]) and stf.get("last_alert_date") is None, stf)
+            rretry = _fail_streak_alert_tick("1h", [("sw", 1, 1)], state_path=sp3, now=t0 + _td(hours=4), send_bus=_stub_ok)
+            _ck("전송 실패 다음 회차 재시도 성공", rretry["alerted"] is True, rretry)
+            # 9) 상수·문구 폭 계약
+            _ck("임계 3 고정", FAIL_STREAK_ALERT_N == 3, FAIL_STREAK_ALERT_N)
+            _ck("롤백 환경변수 이름", FAIL_STREAK_ALERT_ENV == "FAIL_STREAK_ALERT_V1", FAIL_STREAK_ALERT_ENV)
+    finally:
+        if orig_env is None:
+            os.environ.pop("FAIL_STREAK_ALERT_V1", None)
+        else:
+            os.environ["FAIL_STREAK_ALERT_V1"] = orig_env
+    passed = sum(1 for _, ok, _ in checks if ok)
+    for label, ok, detail in checks:
+        if not ok:
+            print("FAIL:", label, detail)
+    ok_all = passed == len(checks)
+    print("TIMER_HUB_FAIL_STREAK_ALERT_SELFTEST:", "PASS" if ok_all else "FAIL", "%d/%d" % (passed, len(checks)))
+    return 0 if ok_all else 1
+
+
 if __name__ == "__main__":
     if "--list" in sys.argv:
         print(json.dumps(GROUPS, ensure_ascii=False))
@@ -3168,6 +3416,8 @@ if __name__ == "__main__":
         raise SystemExit(selftest_timer_hub_opt())
     if "--selftest-softrc" in sys.argv:
         raise SystemExit(selftest_hub_soft_rc())
+    if "--selftest-failstreak" in sys.argv:
+        raise SystemExit(selftest_fail_streak_alert())
     if "--selftest-faulthandler" in sys.argv:
         raise SystemExit(selftest_faulthandler())
     if "--selftest-zeroguards" in sys.argv:

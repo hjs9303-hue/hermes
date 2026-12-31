@@ -339,8 +339,8 @@ def scan_units(hits):
                     for t in TOOLS:
                         if t["port"] and re.search(r"(?<![\d.])%d(?![\d])" % t["port"], text):
                             tools.append(t["id"])
-                except OSError:
-                    pass
+                except OSError as _io_exc:
+                    print(f"[io_warn] {_io_exc}", file=sys.stderr)
             units.append({"unit": unit, "script": script, "tools": tools, "scope": scope or "system"})
     units.sort(key=lambda u: (not u["tools"], u["unit"]))
     return units
@@ -370,8 +370,9 @@ def _rss_mb(pid):
                     v = int(line.split()[1]) / 1024.0
                     if v:
                         return round(v, 1)
-    except OSError:
-        pass
+    except OSError as _io_exc:
+        if not isinstance(_io_exc, FileNotFoundError):
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
     try:
         import subprocess
         r = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, timeout=8)

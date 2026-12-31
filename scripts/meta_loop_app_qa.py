@@ -62,7 +62,10 @@ TASTE_PATH = LOG_DIR / "taste_rules.json"  # 2. 취향 기준 파일
 BASELINE_DIR = LOG_DIR / "shots_baseline"  # 4. 캡처 비교 기준
 STATUS_JSON = DASH / "meta_loop_status.json"  # 8. 대시보드 카드 자료
 SKIP_CLICK = ["삭제", "승인", "반려", "보내기", "재시작", "초기화", "로그아웃",
-              "다운로드", "받기", "재생", "구매", "결제", "출첵", "참여"]
+              "다운로드", "받기", "재생", "구매", "결제", "출첵", "참여",
+              # 261231-627 메타루프 주간요약: 현재 탭(홈)·새로고침은 눌러도 화면 글자가 그대로라
+              # 버튼무반응 오탐(관찰 73건 중 홈 29·새로고침 8)을 만든다 → 클릭 검사에서 건너뛴다.
+              "홈", "새로고침"]
 try:
     from qa_keyword_patterns import find_patterns as _qa_find_patterns  # 261219-1194
 except Exception:
@@ -852,6 +855,75 @@ def write_status_json(rec, state, queue_only=False):
         print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
+def _growth_plan(confirmed, sweep, resolved, state, now, preview=False):
+    """One advisory pass per three hours, inside the existing QA lock."""
+    from decimal import Decimal, ROUND_HALF_UP
+    if os.getenv("ENV") == "0" or os.getenv("META_GROWTH_ENGINE_V1", "0") != "1":
+        return None
+    if not preview and now - state.get("growth_at", -10800) < 10800:
+        return None
+    groups, unknown = {}, []
+    def collect(symptom, component, cause, invariant, evidence):
+        if not component or not cause or evidence.get("is_symptom_only"):
+            unknown.append(symptom)
+            return
+        key = json.dumps([component, cause, invariant], ensure_ascii=False)
+        row = groups.setdefault(key, {"root": [component, cause, invariant], "symptoms": [],
+                                      "evidence": [], "components": set()})
+        if symptom not in row["symptoms"]:
+            row["symptoms"].append(symptom)
+            row["evidence"].append(evidence)
+            row["components"].update(evidence.get("components") or [])
+    for sig, (app, d) in confirmed.items():
+        collect(sig, d.get("component_root"), d.get("failure_mechanism"),
+                d.get("invariant_id", ""), d)
+    for reason, n in (sweep.get("hold", {}).get("reason_counts") or {}).items():
+        if n and reason and reason not in ("기타", "미확인"):
+            collect("hold:"+reason, "queue", reason, "hold", {"sample_n":n})
+    for e in sweep.get("improvements", []):
+        if e.get("sample_n") and e.get("evidence_source") and e.get("symptom_id"):
+            collect(e["symptom_id"], e.get("component_root"), e.get("failure_mechanism"),
+                    e.get("invariant_id",""), e)
+    tracks = {"방어": [], "발전": []}
+    for key, row in sorted(groups.items()):
+        evidence = row.pop("evidence")
+        parts = sorted(row.pop("components"))
+        n = sum(int(e.get("sample_n",1)) for e in evidence)
+        if n < 1:
+            continue
+        category = ("복구" if any(e.get("broken") for e in evidence) else
+                    "복리화" if any(e.get("reusable_recipe") for e in evidence) else
+                    "창발" if len(parts)>1 and any(e.get("new_utility") for e in evidence) else
+                    "수직" if any(e.get("vertical_gain") for e in evidence) else
+                    "구조개선" if n>1 else "복구")
+        score = None
+        for e in evidence:
+            if not e.get("evidence_source") or int(e.get("sample_n",0)) < 1:
+                continue
+            weights = ("w_reach","w_prevent","w_vertical","w_compound")
+            if not all(k in e for k in (*weights,"evidence_confidence","cost_penalty","risk_penalty")):
+                continue
+            raw = sum(Decimal(str(e[k])) for k in weights)*Decimal(str(e["evidence_confidence"]))
+            raw -= Decimal(str(e["cost_penalty"])) + Decimal(str(e["risk_penalty"]))
+            if raw.is_finite():
+                score = max(score or 0, min(100,raw),0)
+        row.update(category=category, samples=n, components=parts,
+                   score=None if score is None else str(Decimal(score).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)))
+        tracks["방어" if category in ("복구","구조개선") else "발전"].append(row)
+    for lane in tracks.values():
+        lane.sort(key=lambda r:(Decimal(r["score"] or "-1"), r["samples"]),reverse=True)
+    all_rows = tracks["방어"]+tracks["발전"]
+    best = max((r for r in all_rows if r["score"] is not None),
+               key=lambda r:Decimal(r["score"]),default=None)
+    if not preview:
+        state["growth_at"] = now
+    return {"tracks":tracks, "unresolved":unknown, "questions":{
+        "최대 병목":max(all_rows,key=lambda r:r["samples"],default=None),
+        "공통 원인":[r["root"] for r in all_rows if r["samples"]>1],
+        "최고 파급 개선":best, "과잉 방어 여부":{"hold":sweep.get("hold",{}).get("reason_counts",{}),"판정":"[미확인]"},
+        "실제 증가한 능력":{"재검사 해소":len(resolved),"순증":"[미확인]"}}}
+
+
 def main():
     global _META_SKIP_REASON
     _META_SKIP_REASON = ""
@@ -1128,6 +1200,10 @@ def main():
                     proposals.append(pf.name)
     (round_dir / "judgment.json").write_text(
         json.dumps(judgments, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        growth = _growth_plan(confirmed, queue_sweep, resolved, state, now, args.no_ticket)
+    except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as exc:
+        growth = {"unverified":type(exc).__name__}
     weekly = weekly_summary(state, now, args.no_ticket)
     save_state(state)
     elapsed_sec = round(time.monotonic() - run_t0, 2)
@@ -1143,6 +1219,8 @@ def main():
            "apps_skipped": [r["app"] for r in final_results if "skipped" in r],
            "apps_excluded": EXCLUDED_APPS,
            "queue_sweep": queue_sweep}
+    if growth is not None:
+        rec["growth"] = growth
     write_progress("done", mode=mode, elapsed_sec=elapsed_sec,
                    apps_checked=rec["apps_checked"], confirmed=len(confirmed))
     with open(LOG_DIR / "history.jsonl", "a", encoding="utf-8") as f:

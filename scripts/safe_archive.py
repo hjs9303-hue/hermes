@@ -9,6 +9,7 @@
   3) Registry live check: --check-registry verifies every enabled scan_registry.json target exists.
 """
 import argparse
+import ast
 import json
 import os
 import re
@@ -17,8 +18,19 @@ import subprocess
 import sys
 import time
 
-HOME = os.path.expanduser("~")
-HERMES = os.path.join(HOME, ".hermes")
+
+def _resolve_hermes_dir():
+    env_home = os.path.expanduser("~")
+    candidate = os.path.join(env_home, ".hermes")
+    if os.path.isdir(os.path.join(candidate, "scripts")):
+        return env_home, candidate
+    script_hermes = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.basename(script_hermes) == ".hermes" and os.path.isdir(script_hermes):
+        return os.path.dirname(script_hermes), script_hermes
+    return env_home, candidate
+
+
+HOME, HERMES = _resolve_hermes_dir()
 SCRIPTS_DIR = os.path.join(HERMES, "scripts")
 AUTO_DIR = os.path.join(HERMES, "automation")
 SCAN_REG = os.path.join(HERMES, "state", "scan_registry.json")
@@ -100,24 +112,91 @@ def _collect_sources(exclude_paths):
                     continue
                 try:
                     code_refs[f"{base_label}/{os.path.relpath(p, root)}"] = open(p, errors="ignore").read()
-                except Exception:
-                    pass
+                except Exception as _io_exc:
+                    print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return blobs, code_refs
+
+
+def _has_python_import_ref(txt, stem):
+    """Return True if Python source imports or dynamically loads `stem`."""
+    if not stem or not re.search(rf"\b{re.escape(stem)}\b", txt):
+        return False
+    try:
+        tree = ast.parse(txt)
+    except SyntaxError:
+        return bool(
+            re.search(
+                rf"(?:^|\n)\s*(?:import|from)\s+[^\n#]*\b{re.escape(stem)}\b"
+                rf"|import_module\(\s*['\"][^'\"]*\b{re.escape(stem)}\b",
+                txt,
+            )
+        )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == stem or stem in alias.name.split("."):
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and stem in node.module.split("."):
+                return True
+            for alias in node.names:
+                if alias.name == stem:
+                    return True
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            is_imp = (
+                (isinstance(fn, ast.Name) and fn.id == "__import__")
+                or (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
+            )
+            if is_imp and node.args and isinstance(node.args[0], ast.Constant):
+                val = node.args[0].value
+                if isinstance(val, str) and stem in val.split("."):
+                    return True
+    return False
 
 
 def find_refs(path, blobs, code_refs):
     bn = os.path.basename(path)
     stem = os.path.splitext(bn)[0]
+    is_py_target = path.endswith(".py") or os.path.isdir(path)
     refs = []
     for name, txt in blobs.items():
         if bn in txt or (stem and len(stem) >= 6 and stem in txt):
             refs.append(name)
+        elif stem and re.search(rf"(?:-m\s+|/){re.escape(stem)}\b", txt):
+            refs.append(name)
     for rel, txt in code_refs.items():
-        if bn in txt:
+        matched = bn in txt
+        if not matched and is_py_target and rel.endswith(".py"):
+            matched = _has_python_import_ref(txt, stem)
+        if matched:
             refs.append(rel)
             if len(refs) >= 8:
                 break
     return refs
+
+
+def post_move_smoke(moved_path, reg_before=None):
+    """Verify live registry and active code references remain intact after a move."""
+    if os.path.exists(SCAN_REG):
+        reg_after = check_registry()
+        before_miss = (reg_before or {}).get("missing_count", 0)
+        after_miss = reg_after.get("missing_count", 0)
+        if (reg_before and reg_before.get("ok") and not reg_after.get("ok")) or after_miss > before_miss:
+            return {
+                "ok": False,
+                "reason": "registry_broken_after_move",
+                "missing": reg_after.get("missing", []),
+            }
+    blobs, code_refs = _collect_sources(set())
+    refs = find_refs(moved_path, blobs, code_refs)
+    if refs:
+        return {
+            "ok": False,
+            "reason": "live_refs_detected_after_move",
+            "refs": refs,
+        }
+    return {"ok": True}
 
 
 
@@ -148,8 +227,8 @@ def check_stale():
             lines = open(p, encoding="utf-8", errors="ignore").read().splitlines()
             active = "\n".join(l for l in lines if not l.lstrip().startswith("#"))
             contents[fn] = active
-        except Exception:
-            pass
+        except Exception as _io_exc:
+            print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
     for rule in rules:
         old = rule.get("old") or ""
@@ -196,6 +275,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check-registry", action="store_true")
     ap.add_argument("--check-stale", action="store_true")
+    ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--quarantine", action="store_true")
     ap.add_argument("--json", action="store_true")
@@ -212,6 +292,11 @@ def main():
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0 if res["ok"] else 1)
 
+    if args.smoke:
+        reg = check_registry()
+        print(json.dumps({"ok": reg["ok"], "registry": reg}, ensure_ascii=False))
+        sys.exit(0 if reg["ok"] else 1)
+
     if not args.paths:
         ap.error("provide --check-registry or at least one file path")
 
@@ -223,6 +308,7 @@ def main():
     quarantined = 0
     day_dir = os.path.join(QUARANTINE_ROOT, time.strftime("%Y-%m-%d"))
     manifest_path = os.path.join(day_dir, "MANIFEST.jsonl")
+    reg_before = check_registry() if (args.quarantine and os.path.exists(SCAN_REG)) else None
 
     for p in abs_targets:
         if not os.path.exists(p):
@@ -237,17 +323,24 @@ def main():
             os.makedirs(day_dir, exist_ok=True)
             dst = os.path.join(day_dir, os.path.basename(p))
             shutil.move(p, dst)
+            smoke = post_move_smoke(p, reg_before=reg_before)
+            if not smoke["ok"]:
+                shutil.move(dst, p)
+                blocked += 1
+                results.append({"path": p, "verdict": "ROLLED_BACK", "smoke": smoke})
+                continue
             rec = {
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"),
                 "src": p,
                 "dst": dst,
                 "grace_days": 7,
                 "release_after": time.strftime("%Y-%m-%d", time.localtime(time.time() + 7 * 86400)),
+                "smoke_ok": True,
             }
             with open(manifest_path, "a", encoding="utf-8") as mf:
                 mf.write(json.dumps(rec, ensure_ascii=False) + "\n")
             quarantined += 1
-            results.append({"path": p, "verdict": "QUARANTINED", "dst": dst})
+            results.append({"path": p, "verdict": "QUARANTINED", "dst": dst, "smoke_ok": True})
         else:
             results.append({"path": p, "verdict": "SAFE_CANDIDATE", "refs": []})
 

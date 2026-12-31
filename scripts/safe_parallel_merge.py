@@ -54,6 +54,19 @@ def merge3(base, a, b, out, quiet=False):
                 print("CONFLICT: 겹치는 구간이 있어 병합하지 않았습니다. (git merge-file rc=%d)" % r.returncode)
                 sys.stderr.write((r.stderr or "")[:400])
             return False
+        # Independent bounded shadow comparison. Git remains authoritative.
+        try:
+            from zr_modules.three_way_merge_v1 import merge3_enabled, merge3 as shadow
+            from pathlib import Path
+            if merge3_enabled() and max(os.stat(p).st_size for p in (base, cur, b)) <= 32768:
+                texts = [Path(p).read_text(encoding="utf8") for p in (base, cur, b)]
+                if max(t.count("\n") for t in texts) <= 500:
+                    verdict = shadow(*texts)
+                    if not quiet and (not verdict.ok or verdict.merged_text != r.stdout):
+                        print("WARN:merge3_disagreement", file=sys.stderr)
+        except (ImportError, UnicodeError, OSError, ValueError, RecursionError):
+            if not quiet:
+                print("WARN:merge3_unavailable", file=sys.stderr)
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         tmp = out + ".tmp." + str(os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:

@@ -49,6 +49,9 @@ import time
 
 SCHEMA_VERSION = "shared_explain_cache/v1"
 LLM_FLAG = "SHARED_EXPLAIN_LLM_V1"
+TICKET_ATTRIB_FLAG = "EXPLAIN_TICKET_ATTRIB_V1"   # 261231 SLOT2-GHOST: explain 호출 귀속(롤백=0)
+TTL_GUARD_FLAG = "SHARED_EXPLAIN_TTL_GUARD_V1"    # 261231 NEON-WIRE: 원본 SHA/mtime 무효화 + age_min(롤백=0)
+STALE_THRESHOLD_MIN = 60
 DB_ENV = "SHARED_EXPLAIN_CACHE_DB"
 DEFAULT_DB_PATH = pathlib.Path(os.path.expanduser("~/.hermes/data/shared_explain_cache.db"))
 DEFAULT_STYLE = "easy_korean"
@@ -78,6 +81,7 @@ __all__ = [
     "source_sha256",
     "build_prompt",
     "llm_enabled",
+    "ttl_guard_enabled",
     "resolve_db_path",
     "run_selftest",
     "main",
@@ -93,9 +97,43 @@ def _d10_rules_on(domain) -> bool:
     return os.environ.get("D10_RULES") == "1"
 
 
+def ticket_attrib_enabled() -> bool:
+    """EXPLAIN_TICKET_ATTRIB_V1 기본 1(ON). 0/false/off/no 면 ticket_id 를 넘기지 않는다(롤백)."""
+    return os.environ.get(TICKET_ATTRIB_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def llm_enabled() -> bool:
     """SHARED_EXPLAIN_LLM_V1 기본 1(ON). 0/false/off/no 면 LLM 0회(즉시 무토큰 폴백)."""
     return os.environ.get(LLM_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def ttl_guard_enabled() -> bool:
+    """SHARED_EXPLAIN_TTL_GUARD_V1=0 또는 ENV=0 이면 기존 캐시 동작으로 즉시 롤백."""
+    if os.environ.get("ENV", "").strip() == "0":
+        return False
+    return os.environ.get(TTL_GUARD_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _parse_iso_epoch(ts_str: str) -> float | None:
+    if not ts_str:
+        return None
+    try:
+        return float(time.mktime(time.strptime(str(ts_str).strip()[:19], "%Y-%m-%d %H:%M:%S")))
+    except Exception:
+        return None
+
+
+def _compute_age_min(created_at: str, now_epoch: float | None = None) -> tuple[float | None, str]:
+    """Decimal 정확도로 캐시 경과 분(age_min)과 신선도 라벨을 산출한다."""
+    from decimal import Decimal, ROUND_HALF_UP
+    c_ep = _parse_iso_epoch(created_at)
+    if c_ep is None:
+        return None, "[미확인]"
+    now_v = time.time() if now_epoch is None else float(now_epoch)
+    diff_s = max(Decimal("0"), Decimal(str(now_v)) - Decimal(str(c_ep)))
+    age = (diff_s / Decimal("60")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    label = "FRESH" if age <= Decimal(str(STALE_THRESHOLD_MIN)) else "[과거 기준선 · 최신 로컬 미확인]"
+    return float(age), label
 
 
 def resolve_db_path(db_path=None) -> pathlib.Path:
@@ -221,7 +259,8 @@ def _close(conn) -> None:
 
 
 # ───────────────────────── 무료 LLM 1회 호출 (기존 부품 재사용) ─────────────────────────
-def _default_llm_call(prompt: str, timeout: int = 30, max_tokens: int = 450) -> str:
+def _default_llm_call(prompt: str, timeout: int = 30, max_tokens: int = 450,
+                      ticket_id: str | None = None) -> str:
     """기존 공용 부품 free_llm_helper.free_round_robin 으로 무료 경로만 1회 호출."""
     here = str(pathlib.Path(__file__).resolve().parent)
     if here not in sys.path:
@@ -229,7 +268,8 @@ def _default_llm_call(prompt: str, timeout: int = 30, max_tokens: int = 450) -> 
     import free_llm_helper  # 지연 import — 실패해도 explain() 이 폴백으로 받는다
     rr = getattr(free_llm_helper, "free_round_robin", None)
     if callable(rr):
-        return str(rr(prompt, max_tokens=max_tokens, timeout=timeout, agent=AGENT_NAME) or "")
+        _kw = {"ticket_id": ticket_id} if (ticket_id and ticket_attrib_enabled()) else {}
+        return str(rr(prompt, max_tokens=max_tokens, timeout=timeout, agent=AGENT_NAME, **_kw) or "")
     return str(free_llm_helper.summarize_3lines(prompt) or "")
 
 
@@ -246,7 +286,9 @@ def _fallback(base: dict, fallback_text: str, reason: str, llm_called: bool) -> 
 
 def explain(app_id: str, item_id: str, source_text: str, fallback_summary: str = "",
             style: str = DEFAULT_STYLE, prompt_hint: str = "", *,
-            db_path=None, llm_fn=None, timeout: int = 30, max_tokens: int = 450) -> dict:
+            db_path=None, llm_fn=None, timeout: int = 30, max_tokens: int = 450,
+            ticket_id: str | None = None, source_path=None,
+            source_mtime_ns: int | None = None, max_age_min: float | None = None) -> dict:
     """자료 1건의 해설을 캐시 히트(0원) 또는 무료 LLM 1회로 돌려준다.
 
     반환 dict: ok, app_id, item_id, style, source_sha256,
@@ -274,38 +316,76 @@ def explain(app_id: str, item_id: str, source_text: str, fallback_summary: str =
         "saved_llm_call": False,
     }
 
-    # 1) 캐시 조회 — 해시가 정확히 같을 때만 히트
+    # 1) 캐시 조회 — 해시 일치 + 원본 SHA/mtime 변화 자동 무효화(delete=0) + age_min 표기
+    _guard_on = ttl_guard_enabled()
+    _live_mtime_ns = source_mtime_ns
+    _src_sha_changed = False
+    if _guard_on and source_path:
+        try:
+            _sp = pathlib.Path(str(source_path)).expanduser()
+            if _sp.is_file():
+                if _live_mtime_ns is None:
+                    _live_mtime_ns = _sp.stat().st_mtime_ns
+                _live_text = _sp.read_text(encoding="utf-8", errors="replace")
+                if _live_text != src:
+                    src = _live_text
+                    digest = source_sha256(src, sty, hint)
+                    base["source_sha256"] = digest
+                    _src_sha_changed = True
+        except Exception:
+            pass
+
     conn = None
     row = None
     try:
         conn = _connect(db_path)
         row = conn.execute(
-            "SELECT explain_text, hit_count FROM explain_cache WHERE source_sha256=?", (digest,)
+            "SELECT explain_text, hit_count, created_at FROM explain_cache WHERE source_sha256=?", (digest,)
         ).fetchone()
     except Exception:
         row = None
 
+    _invalidated_reason = ""
+    _age_min = None
+    _freshness = "[미확인]"
     if row and str(row[0] or "").strip():
         cached_text = str(row[0])
         prev_hits = int(row[1] or 0)
-        try:
-            with conn:
-                conn.execute(
-                    "UPDATE explain_cache SET hit_count=hit_count+1, last_hit_at=? WHERE source_sha256=?",
-                    (_now_iso(), digest),
-                )
-                _insert_event(conn, _now_iso(), app, itm, digest, "cache_hit", 0, 1, "hash_match")
-        except Exception:
-            pass
-        _close(conn)
-        base.update({
-            "source": "cache_hit",
-            "text": cached_text,
-            "llm_called": False,
-            "saved_llm_call": True,
-            "hit_count": prev_hits + 1,
-        })
-        return base
+        created_at = str(row[2] or "")
+        if _guard_on:
+            _age_min, _freshness = _compute_age_min(created_at)
+            c_ep = _parse_iso_epoch(created_at)
+            if _src_sha_changed:
+                _invalidated_reason = "source_sha_changed"
+            elif _live_mtime_ns is not None and c_ep is not None and (_live_mtime_ns / 1e9) > (c_ep + 1.0):
+                _invalidated_reason = "source_mtime_changed"
+            elif max_age_min is not None and _age_min is not None and _age_min > float(max_age_min):
+                _invalidated_reason = "ttl_expired"
+        if not _invalidated_reason:
+            try:
+                with conn:
+                    conn.execute(
+                        "UPDATE explain_cache SET hit_count=hit_count+1, last_hit_at=? WHERE source_sha256=?",
+                        (_now_iso(), digest),
+                    )
+                    _insert_event(conn, _now_iso(), app, itm, digest, "cache_hit", 0, 1, "hash_match")
+            except Exception:
+                pass
+            _close(conn)
+            hit_out = {
+                "source": "cache_hit",
+                "text": cached_text,
+                "llm_called": False,
+                "saved_llm_call": True,
+                "hit_count": prev_hits + 1,
+            }
+            if _guard_on:
+                hit_out["age_min"] = _age_min
+                hit_out["freshness"] = _freshness
+                hit_out["created_at"] = created_at
+            base.update(hit_out)
+            return base
+        _record_event(conn, app, itm, digest, "cache_invalidated", 0, 0, _invalidated_reason)
 
     # 2) 미스 — 스위치 OFF 면 즉시 무토큰 폴백
     if not llm_enabled():
@@ -329,7 +409,12 @@ def explain(app_id: str, item_id: str, source_text: str, fallback_summary: str =
         if callable(llm_fn):
             raw = llm_fn(prompt)
         else:
-            raw = _default_llm_call(prompt, timeout=timeout, max_tokens=max_tokens)
+            # 261231 SLOT2-GHOST: 호출자 티켓이 없으면 결정적 job ref(explain.<app>.<digest16>)로 귀속. 롤백 EXPLAIN_TICKET_ATTRIB_V1=0
+            _tid = None
+            if ticket_attrib_enabled():
+                _app_key = "".join(ch for ch in app if ch.isascii() and (ch.isalnum() or ch in "._-")) or "app"
+                _tid = ticket_id or ("explain.%s.%s" % (_app_key[:32], digest[:16]))
+            raw = _default_llm_call(prompt, timeout=timeout, max_tokens=max_tokens, ticket_id=_tid)
         text = _clean_llm_text(raw)
     except Exception as exc:
         reason = "llm_exception:" + type(exc).__name__
@@ -363,12 +448,18 @@ def explain(app_id: str, item_id: str, source_text: str, fallback_summary: str =
         except Exception:
             pass
     _close(conn)
-    base.update({
+    gen_out = {
         "source": "llm_generated",
         "text": text,
         "llm_called": True,
         "saved_llm_call": False,
-    })
+    }
+    if _guard_on:
+        gen_out["age_min"] = 0.0
+        gen_out["freshness"] = "FRESH"
+        if _invalidated_reason:
+            gen_out["invalidated_reason"] = _invalidated_reason
+    base.update(gen_out)
     return base
 
 

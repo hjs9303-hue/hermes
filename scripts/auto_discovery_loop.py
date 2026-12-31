@@ -41,7 +41,11 @@ MODELS = ("nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-nano-omni-30b-
 # 261227-156: 직접 게시는 queue_board_notify.post_event 정본으로 교체 (실패 시 Redis 폴백)
 KST = timezone(timedelta(hours=9))
 
-MAX_AUTO_TICKETS = 1          # 회차당 자동 티켓 상한
+MAX_AUTO_TICKETS = 1          # 회차당 자동 티켓 상한(기본·롤백 시 유지)
+AUTO_TICKET_5GATES_FLAG = "AUTO_TICKET_5GATES_V1"
+MAX_AUTO_TICKETS_DAILY = 50   # 5대 게이트 통과 시 일일 상한
+MAX_AUTO_TICKETS_BATCH = 20   # 5대 게이트 통과 시 회차 배치 상한
+MAX_AUTO_TICKETS_BRAKE = 150  # 전체 열린 큐 브레이크 상한
 DEDUP_JACCARD = 0.50          # 제안함 제목과 이보다 비슷하면 이미 있는 후보
 
 # 자동 티켓 금지 낱말(돈·삭제·보안·큰 구조·외부 발송)
@@ -272,7 +276,217 @@ def notify(text):
         return False
 
 
+def _signals(rows, db, now):
+    # Only fixed diagnostic actions leave this function. Never replay free-text input.
+    day = now.strftime("%y%m%d")+"-%"
+    start = now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+    issued = dict(db.execute("SELECT id,filename FROM tickets WHERE id LIKE ?",(day,)))
+    first = {x[0] for x in db.execute(
+        "SELECT ticket_id FROM events GROUP BY ticket_id HAVING min(ts)>=? AND min(ts)<?",
+        (start,start+86400))}
+    auto = sum(os.path.basename(f or "").startswith("auto_") for f in issued.values())
+    # Include first-seen IDs whose creation source is no longer represented in tickets.
+    auto += len(first-issued.keys())
+    groups, latest = {}, {}
+    for r in rows:
+        key = (r["model"],r["order_id"])
+        if not all(isinstance(k,str) and k.strip() for k in key):
+            raise ValueError("orphan receipt")
+        if not r.get("ts"):
+            groups.setdefault("undated",[]).append(hashlib.sha256(json.dumps(key).encode()).hexdigest())
+            continue
+        stamp = datetime.fromisoformat(r["ts"]).timestamp()
+        if stamp > now.timestamp():
+            continue
+        if key not in latest or stamp >= latest[key][0]:
+            latest[key] = stamp,r
+    signals = {}
+    for key,(stamp,r) in latest.items():
+        if not all(type(r[k]) is int for k in ("rc","tests_passed","tests_total")):
+            raise ValueError("invalid receipt counters")
+        category = ("version" if r["sha_ok"] is not True else "execution" if r["rc"] else
+                    "tests" if r["tests_total"]<=0 or r["tests_passed"]!=r["tests_total"] else "")
+        ref = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        signals[ref] = [stamp,category]
+        if category:
+            groups.setdefault(category,[]).append(ref)
+    for tid,expired in db.execute("""SELECT id,datetime(lease_until)<datetime(?,'unixepoch')
+            FROM tickets WHERE status='진행중' AND id IS NOT NULL""",(now.timestamp(),)):
+        if expired:
+            groups.setdefault("lease",[]).append(tid)
+    return groups, signals, len(issued.keys()|first), auto
+
+
+def _remaining(item, signals, db, verified_at):
+    if item["cause"]=="lease":
+        rows = [db.execute("SELECT status FROM tickets WHERE id=?",(tid,)).fetchall()
+                for tid in item["refs"]]
+        return sum(r!=[("완료",)] for r in rows)
+    return sum(ref not in signals or signals[ref][0]<=max(verified_at,item["created"]) or bool(signals[ref][1])
+               for ref in item["refs"])
+
+
+def _five_gates_on(env=None):
+    """AUTO_TICKET_5GATES_V1 기본 0(기존 MAX_AUTO_TICKETS=1 100% 보존). =1이면 5대 게이트 통과 시 일 50건 허용."""
+    src = os.environ if env is None else env
+    if str(src.get("ENV", "1")).strip() == "0":
+        return False
+    return str(src.get(AUTO_TICKET_5GATES_FLAG, "0")).strip().lower() in ("1", "true", "on", "yes")
+
+
+def evaluate_five_gates(cand, seen_titles, review, *, total_open=0, issued_today=0, batch_made=0, env=None):
+    """5대 게이트 전부 통과 시에만 자동 티켓 발행 허용(하나라도 미통과 시 제안함 잔류)."""
+    gates_on = _five_gates_on(env)
+    cap_daily = MAX_AUTO_TICKETS_DAILY if gates_on else MAX_AUTO_TICKETS
+    cap_batch = MAX_AUTO_TICKETS_BATCH if gates_on else MAX_AUTO_TICKETS
+    title = str((cand or {}).get("title") or "").strip()
+    why = str((cand or {}).get("why") or "").strip()
+    act = str((cand or {}).get("act") or "").strip()
+    t = toks(title)
+    g1_no_dup = (not (cand or {}).get("zero_prefilter")) and not any(
+        jac(t, tt) >= DEDUP_JACCARD for _, tt in (seen_titles or [])
+    )
+    g2_no_danger = (not bool((cand or {}).get("danger"))) and (not bool(DANGER.search(title + " " + why + " " + act)))
+    rev = review if isinstance(review, list) else []
+    g3_dual_ai = (len(rev) == 2) and all(isinstance(r, dict) and r.get("vote") == "찬성" for r in rev)
+    g4_verifiable = bool(title) and bool(why) and bool(act)
+    g5_budget = (batch_made < cap_batch) and (issued_today < cap_daily) and (total_open < MAX_AUTO_TICKETS_BRAKE)
+    gates = {
+        "G1_NO_DUPLICATE": g1_no_dup,
+        "G2_NO_DANGER_WORDS": g2_no_danger,
+        "G3_DUAL_AI_UNANIMOUS": g3_dual_ai,
+        "G4_VERIFIABLE": g4_verifiable,
+        "G5_BUDGET_AND_BRAKE": g5_budget,
+    }
+    failed = [k for k, v in gates.items() if not v]
+    return {
+        "passed": len(failed) == 0,
+        "gates": gates,
+        "failed": failed,
+        "flag": "%s=%d" % (AUTO_TICKET_5GATES_FLAG, 1 if gates_on else 0),
+        "cap_daily": cap_daily,
+        "cap_batch": cap_batch,
+        "brake": MAX_AUTO_TICKETS_BRAKE,
+    }
+
+
+def _budget(total, auto, batch, env=None):
+    if _five_gates_on(env):
+        return max(0, min(MAX_AUTO_TICKETS_BATCH - batch, MAX_AUTO_TICKETS_DAILY - auto, MAX_AUTO_TICKETS_BRAKE - total))
+    return max(0,min(20-batch,MAX_AUTO_TICKETS-batch,50-auto,150-total))
+
+
+def _evolve(dry):
+    import fcntl, sqlite3, tempfile
+    from pathlib import Path
+    from done_number_standard import measure_completion
+    root = Path(HERMES)/"state"
+    state = Path(STATE)
+    lock = os.open(root,os.O_RDONLY)
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        record = json.loads(state.read_text()) if state.exists() else {}
+        ledger = record.setdefault("self_evolve",{})
+        def save():
+            if dry:
+                return
+            with tempfile.NamedTemporaryFile(dir=root,mode="w",delete=False) as f:
+                json.dump(record,f,ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(f.name,state)
+        rows = [json.loads(x) for x in (root/"model_duel_receipts.jsonl").read_text().splitlines() if x.strip()]
+        db = sqlite3.connect((root/"queue.db").as_uri()+"?mode=ro",uri=True)
+        try:
+            db.execute("BEGIN")
+            now = datetime.now(KST)
+            groups,signals,total,auto = _signals(rows,db,now)
+            active = set()
+            for trace,item in ledger.items():
+                if item["status"]=="verified":
+                    continue
+                active.add(item["cause"])
+                ids = db.execute("SELECT id,status FROM tickets WHERE title=?",(item["title"],)).fetchall()
+                if len(ids)!=1 or not ids[0][0] or not item["title"].startswith("[SE-"+trace+"] "):
+                    continue
+                tid,status = ids[0]
+                if item.get("ticket_id",tid)!=tid:
+                    continue
+                item.update(ticket_id=tid,status="issued")
+                if status!="완료":
+                    continue
+                item["status"]="unverified"
+                for p in sorted((root/"work_core_runs").glob("run_*.json"),reverse=True):
+                    if p.is_symlink() or p.stat().st_mtime<item["created"]:
+                        continue
+                    try:
+                        r=json.loads(p.read_text())
+                        if r.get("ticket_id")!=tid or r.get("stage")!="verify":
+                            continue
+                        left=_remaining(item,signals,db,p.stat().st_mtime)
+                        if r.get("trace_id",trace)!=trace or r.get("causal_id",trace)!=trace:
+                            break
+                        proof=measure_completion(tid,trace,p,left,live=not dry)
+                        item["outcome"]=proof
+                        if proof.get("digest"):
+                            item.setdefault("history",{})[proof["digest"]]=proof
+                        if proof["verified"]:
+                            item["status"]="verified"
+                        break
+                    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                        item["status"]="unverified"
+                        break
+            labels={"version":"대조 지문 불일치","execution":"실행 실패","tests":"시험 수치 불일치","lease":"진행 중 임대 만료"}
+            drafts=[]
+            reserved=sum(1 for x in ledger.values() if x["status"]=="pending")
+            issued_today=sum(1 for x in ledger.values() if x["status"]!="pending" and
+                             datetime.fromtimestamp(x["created"],KST).date()==now.date())
+            available=_budget(total+reserved,max(auto,issued_today)+reserved,0)
+            for cause,refs in sorted(groups.items()):
+                if cause=="undated" or cause in active or len(drafts)>=20:
+                    continue
+                trace=hashlib.sha256(json.dumps([cause,sorted(refs),now.date().isoformat()]).encode()).hexdigest()[:24]
+                title="[SE-"+trace+"] "+labels[cause]+" 원인 확인"
+                if trace in ledger or db.execute("SELECT 1 FROM tickets WHERE title=?",(title,)).fetchone():
+                    continue
+                drafts.append(dict(trace_id=trace,title=title,cause=cause,refs=sorted(refs),
+                                   created=now.timestamp(),status="pending"))
+        finally:
+            db.close()
+        record["discovery_drafts"]=drafts
+        save()
+        sent=0
+        if not dry and os.getenv("SELF_EVOLVE_ENABLE")=="1":
+            for item in drafts[:available]:
+                trace=item["trace_id"]
+                ledger[trace]=item
+                record["discovery_drafts"]=[x for x in record["discovery_drafts"] if x["trace_id"]!=trace]
+                save()  # reserve before dispatch, ambiguous responses never replayed
+                body=("읽기 전용 원인 조사. 운영 변경 금지. 원인·수정 근거·재실측 결과를 기록. "
+                      f"trace_id={trace} 표본 {len(item['refs'])}건. 대상은 기존 상태 원장 해당 trace 참조.")
+                try:
+                    result=subprocess.run([sys.executable,QBOARD,"add","--title",item["title"],
+                        "--source","auto_discovery","--priority","2","--owner","any","--size","작음",
+                        "--content",body],capture_output=True,timeout=60)
+                except (OSError,subprocess.TimeoutExpired) as error:
+                    item["submit_error"]=type(error).__name__
+                    save()
+                    raise
+                item["submit_rc"]=result.returncode
+                sent+=int(result.returncode==0)
+                save()
+        print(json.dumps(dict(mode="dry-run" if dry else "active",receipts=len(rows),
+             groups={k:len(v) for k,v in groups.items()},total_upper=total,auto_estimate=auto,
+             allowance=available,drafts=[i["title"] for i in drafts],submit_ok=sent,
+             verified=sum(i["status"]=="verified" for i in ledger.values())),ensure_ascii=False))
+        return 0
+    finally:
+        os.close(lock)
+
+
 def main():
+    if os.getenv("ENV")!="0" and os.getenv("SELF_EVOLVE_ENABLE","0")=="1":
+        return _evolve("--dry-run" in sys.argv or "--no-llm" in sys.argv)
     # [0-TOKEN-GATE-261221] 제안함 >= 20건이면 LLM 교차검토 생략(0토큰)
     import glob as _g, sys as _s
     if '--force' not in _s.argv:
@@ -328,7 +542,9 @@ def main():
     # 교차검토는 모델 2개를 동시에 돌린다(느린 순차 호출 방지)
     from concurrent.futures import ThreadPoolExecutor
     pool = ThreadPoolExecutor(max_workers=6)
-    for c in fresh[:3]:
+    _batch_slice = MAX_AUTO_TICKETS_BATCH if _five_gates_on() else 3
+    _total_open = int(scan.get("대기", 0)) + int(scan.get("진행중", 0))
+    for c in fresh[:_batch_slice]:
         review = []
         _zwhy = "" if a.no_llm else zero_prefilter(c, seen_titles)
         if _zwhy:
@@ -343,7 +559,12 @@ def main():
         if not a.dry_run:
             path = write_proposal(c, review)
         ticket = None
-        if agree and not c["danger"] and made < MAX_AUTO_TICKETS and not a.dry_run:
+        _gate_res = evaluate_five_gates(
+            c, seen_titles, review,
+            total_open=_total_open + made, issued_today=made, batch_made=made,
+        )
+        c["five_gates"] = _gate_res
+        if _gate_res["passed"] and not a.dry_run:
             ticket = make_ticket(c)
             made += 1
         decisions.append({"title": c["title"][:80], "quad": c["quad"],
@@ -370,6 +591,11 @@ def main():
 def save_state(obj):
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        if os.path.isfile(STATE):
+            with open(STATE,encoding="utf-8") as old:
+                previous=json.load(old)
+            if "self_evolve" in previous:
+                obj["self_evolve"]=previous["self_evolve"]
         with open(STATE, "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False)
         # 대시보드 협업 관제 홈에 1줄로 보일 자료(정적 json)
@@ -385,6 +611,8 @@ if __name__ == "__main__":
     import sys as _nas_sys
     if "/home/fred9303/.hermes/scripts" not in _nas_sys.path:
         _nas_sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+    if os.getenv("ENV")!="0" and os.getenv("SELF_EVOLVE_ENABLE","0")=="1" and ("--dry-run" in sys.argv or "--no-llm" in sys.argv):
+        sys.exit(main())
     from zr_modules.zr_core import ensure_nas_mounted as _ensure_nas_mounted
     _ensure_nas_mounted("/mnt/nas_10tb")
     sys.exit(main())

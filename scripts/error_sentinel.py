@@ -51,6 +51,8 @@ from error_sentinel_modules.log_scan import (
     normalize_error_line, scan_error_log, send_alert, load_alert_history,
     save_alert_history, should_alert, all_units_in_cooldown,
     collect_journal_digest, journal_new_action_patterns, _journal_selftest,
+    error_fingerprint, fingerprint_clusters, fingerprint_enabled, error_alert_dimensions,
+    _fingerprint_selftest,
 )
 from error_sentinel_modules.trace_chronic import (
     _tb_read_block, _tb_extract_events, _tb_event_sig, _tb_header_ts,
@@ -321,6 +323,29 @@ def main() -> int:
         if item not in informational_issues
     ]
 
+    # 261227-456: 같은 원인 오류 지문 클러스터링 (ERROR_FINGERPRINT_V1=0 롤백)
+    #   같은 지문(숫자·경로·ID만 다른 같은 원인)의 패턴을 한 클러스터로 묶어
+    #   알림·리포트를 클러스터 단위(1지문 1항목)로 낸다.
+    fp_clusters = []
+    if fingerprint_enabled():
+        _fp_src = Counter({item["pattern"]: item["count"] for item in actionable_issues})
+        for _pat, _cnt in patterns.items():
+            if _pat in _fp_src:
+                continue
+            if any(sp in _pat for sp in STABLE_PATTERNS):
+                continue
+            if any(sp in _pat for sp in NON_ACTIONABLE_PATTERNS):
+                continue
+            _fp_src[_pat] = _cnt
+        fp_clusters = [c for c in fingerprint_clusters(_fp_src)
+                       if c["count"] >= RECURRING_THRESHOLD]
+        actionable_issues = [
+            {"pattern": c["sample"][:200], "count": c["count"],
+             "fingerprint": c["fingerprint"], "pattern_count": c["pattern_count"],
+             "patterns": c["patterns"]}
+            for c in fp_clusters
+        ]
+
     sentinel_status = classify_sentinel_status(
         all_unhealed=all_unhealed, all_healed=all_healed,
         storage_anomalies=storage_anomalies, actionable_issues=actionable_issues,
@@ -341,6 +366,7 @@ def main() -> int:
         "auto_healed_units": all_healed,
         "storage_anomalies": storage_anomalies,
         "recurring_errors": actionable_issues,
+        "error_fingerprint_clusters": fp_clusters[:20],
         "informational_errors": informational_issues,
         "total_distinct_patterns": len(patterns),
         "runtime_manifest": manifest_refresh,
@@ -408,7 +434,12 @@ def main() -> int:
             alert_lines.append("• <b>다발 오류 패턴:</b>")
             for item in actionable_issues[:3]:
                 snip = item['pattern'].replace('\n', ' ')[:100]
-                alert_lines.append(f"  - ({item['count']}회) {snip}")
+                _fp = item.get("fingerprint")
+                if _fp:
+                    _pc = item.get("pattern_count", 1)
+                    alert_lines.append(f"  - ({item['count']}회 · 같은 원인 {_pc}패턴 · {_fp}) {snip}")
+                else:
+                    alert_lines.append(f"  - ({item['count']}회) {snip}")
         if backup_p0.get("failed") or backup_p0.get("stale"):
             alert_lines.append(f"• <b>백업 복원/지연:</b> <code>failed={backup_p0.get('failed')} stale={backup_p0.get('stale')}</code>")
         if sentinel_status["unknown_checks"] or sentinel_status["unverified_checks"] or sentinel_status["resource_wait_checks"]:
@@ -434,7 +465,9 @@ def main() -> int:
     if storage_anomalies:
         alert_dimensions.extend("storage:" + item for item in sorted(storage_anomalies))
     if actionable_issues:
-        alert_dimensions.extend("error:" + item["pattern"][:120] for item in actionable_issues[:3])
+        # 261227-456: 원문 패턴이 아니라 지문으로 쿨다운 → 같은 원인 알림 폭탄 차단
+        # (ERROR_FINGERPRINT_V1=0 이면 지문 없이 기존 원문 패턴 키 그대로)
+        alert_dimensions.extend(error_alert_dimensions(actionable_issues))
     if journal_new:
         alert_dimensions.extend("journal:" + str(a.get("fingerprint")) for a in journal_new[:3])
     if backup_p0.get("failed") or backup_p0.get("stale"):
@@ -459,5 +492,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
-        sys.exit(_journal_selftest() or _sentinel_status_selftest())
+        sys.exit(_journal_selftest() or _fingerprint_selftest() or _sentinel_status_selftest())
     sys.exit(main())

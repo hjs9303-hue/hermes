@@ -9,6 +9,7 @@
   보관·구버전 폴더는 매칭 후보에서 명시적으로 제외한다(_excluded_reason).
 
 롤백(1초): SKILL_ROUTER_N100=0 이면 옛 NAS 라우터 사본(LEGACY_ROUTER=공유/스킬/skill_router_nas_legacy.py)으로 그대로 위임한다.
+  261231 BLIND50-FIX2 스위치: SKILL_ROUTER_IMPLICIT_RO_V1=0(묵시 read_only 끔) · SKILL_ROUTER_WRITE_GATE_V1=0(next 쓰기 스킬 게이트 끔).
   다른 ENV 플래그(SKILL_WIRE4_V1 · SKILL_ROUTING_LEDGER · SR_DEDUP_GATE · SLASH_CMD_V1) 유지.
 
 사용법
@@ -56,6 +57,35 @@ COMBO_CHAIN_V1 = os.environ.get('SKILL_ROUTER_COMBO_CHAIN_V1', '1').strip().lowe
 INTENT_GUARD_V1 = os.environ.get('SKILL_ROUTER_INTENT_GUARD_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
 MAX_PLAN_STEPS = 6
 RECIPES_DIR = os.environ.get('SKILL_ROUTER_RECIPES_DIR') or os.path.join(HERE, 'support_recipes')
+# 261231 BLIND50-FIX2: 묵시적 read_only 판별(질문형 조회·요약) + next 연쇄 쓰기 스킬 게이트.
+# 1초 롤백 ENV 스위치(기본 ON · =0 이면 종전 동작 100% 복귀). INTENT_GUARD_V1=0 이면 함께 꺼진다.
+IMPLICIT_RO_V1 = os.environ.get('SKILL_ROUTER_IMPLICIT_RO_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+WRITE_GATE_V1 = os.environ.get('SKILL_ROUTER_WRITE_GATE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+# 261231 SLOT2 G29: 'A ↔ B 비교/대조' 일반 구문이면 cross-domain(도메인 교차) 후보에 가산점(문장 하드코딩 0).
+# 1초 롤백 ENV 스위치: SKILL_ROUTER_CROSS_COMPARE_V1=0 → 종전과 100% 동일.
+CROSS_COMPARE_V1 = os.environ.get('SKILL_ROUTER_CROSS_COMPARE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no', '')
+_CROSS_COMPARE_PATTERNS = (
+    r'(?:이랑|랑|와|과)\s*(?:비교|대조|대비)',                                      # '—이랑 비교/대조/대비' (앞 대상과 견주기)
+    r'(?:이랑|랑|와|과)\s*[가-힣A-Za-z0-9]+\s*(?:을|를)?\s*(?:비교|대조|대비)',      # 'A와 B 비교/대조/대비'
+    r'(?<![A-Za-z])vs\.?(?![A-Za-z])|↔|<->',                                        # 'A vs B' · 'A ↔ B'
+    r'(?:이랑|랑|와|과)\s*[가-힣A-Za-z0-9]+\s*(?:의)?\s*(?:차이|차이점)',            # 'A와 B 차이(점)'
+)
+_CROSS_COMPARE_BONUS = 6
+
+
+def _cross_compare_hit(text):
+    """'A ↔ B 비교/대조' 일반 구문 감지 — 두 대상의 비교·대조 신호만 본다(문장 하드코딩 0)."""
+    if not CROSS_COMPARE_V1:
+        return False
+    t = str(text or '')
+    return any(re.search(p, t, re.I) for p in _CROSS_COMPARE_PATTERNS)
+
+
+def _entry_bonus(name, text):
+    """교차 비교 구문일 때만 cross-domain 후보에 가산점(다른 스킬은 0)."""
+    if str(name or '') == 'cross-domain' and _cross_compare_hit(text):
+        return _CROSS_COMPARE_BONUS
+    return 0
 
 # 옛 WIRE4 확장 키워드(이제 13기둥 중 알맞은 기둥으로 보낸다). SKILL_WIRE4_V1=0 이면 OFF.
 # 261231 BLIND50-FIX P1-2: 큐 신호(대기열·큐·티켓)와 드라이브가 같이 나올 때 큐 기둥 우선 판정용.
@@ -455,6 +485,7 @@ def _score_text(text, entries):
             if k in text or (k.isascii() and k.lower() in low):
                 score += max(1, len(k))
         score += boost.get(e.get('pillar'), 0)
+        score += _entry_bonus(e.get('name'), text)
         if score:
             scored.append((score, i, e))
     scored.sort(key=lambda s: (-s[0], s[1]))
@@ -540,6 +571,7 @@ def match(text):
             if k in text or (k.isascii() and k.lower() in low):
                 score += max(1, len(k))
         score += boost.get(e.get('pillar'), 0)
+        score += _entry_bonus(e.get('name'), text)
         if SKILL_ROUTER_HASH_FIX_V1:
             labels = (e.get('tag'), e.get('id'))
             _hash_hit = any(isinstance(label, str) and label.strip() and
@@ -596,15 +628,54 @@ _READ_ONLY_PATTERNS = (
 _SIMULATE_PATTERNS = (
     r'샌드박스', r'시뮬레이션', r'리허설', r'연습실', r'모의\s*(?:실행|시험|만|로)',
 )
+# 261231 BLIND50-FIX2: 묵시적 read_only — 명시 금지 문구가 없어도 '쓰기 요청 신호가 없는 질문형 조회·보고/요약 요청'은
+# read_only/write_allowed=false 로 본다. 문장 하드코딩 없이 일반 한국어 어형·어미만 쓴다.
+#  · _WRITE_INTENT_PATTERNS: 상태를 바꾸는 요청(수정·생성·삭제·복원·배포·위임 등) — 하나라도 있으면 묵시 RO 를 켜지 않는다(안전 쪽).
+#  · _INQUIRY_PATTERNS: 의문형 어미·질문 기호 + 알려/요약/브리핑/짚어/따져/뒷조사 같은 보고 요청.
+#  · _FAILURE_CONTEXT_PATTERNS: 장애·실패 문의(대체 경로 조회) — 쓰기 요청이 없으면 조회로 본다.
+_WRITE_INTENT_PATTERNS = (
+    r'고쳐', r'고치(?:고|면|자|는|기)', r'수정(?:해|하|할|하고|해줘|좀)', r'바꿔', r'바꾸(?:고|면|자|어)',
+    r'맞춰', r'맞추(?:고|면|어|자|라)', r'다듬', r'리테마', r'패치(?:해|하|할|해줘|하고)',
+    r'적용(?:해|하|할|하고)', r'반영(?:해|하|할|하고)', r'배포(?:해|하|할|하고)', r'커밋', r'머지', r'푸시',
+    r'만들(?:어|고|면|자)', r'생성(?:해|하|할)', r'작성(?:해|하|할)', r'저장(?:해|하|할)',
+    r'삭제(?:해|하|할|하고)', r'지워', r'지우(?:고|면|자|어)', r'덮어', r'제거(?:해|하|할)',
+    r'추가(?:해|하|할)', r'넣어', r'붙여', r'올려(?:줘|줄|둘|놔|서|야|달)', r'올려\s*둘', r'업로드(?:해|하|할)',
+    r'전송(?:해|하|할)', r'발송(?:해|하|할)', r'보내(?:줘|줄|고)', r'설치(?:해|하|할)',
+    r'세팅(?:해|하|할)', r'재시작(?:해|하|할)', r'실행(?:해|하|할)', r'돌려\s*줘',
+    r'복원(?:해|하|할)', r'복구(?:해|하|할)', r'되돌려', r'되돌리(?:고|면|어|자)', r'살려', r'살릴', r'살리(?:고|면|어)',
+    r'대기열(?:에|로)\s*(?:만\s*)?(?:올려|넣어|추가|등록)', r'티켓(?:을|으로)?\s*(?:만들|발행|생성|올려)',
+    r'위임(?:해|하|할)', r'맡겨',
+)
+_INQUIRY_PATTERNS = (
+    r'\?', r'왜', r'뭐(?:가|라|였|지|인|야|냐|를|든)', r'무엇', r'뭔', r'얼마나', r'얼마', r'몇',
+    r'어디', r'언제', r'누구', r'어떻게', r'어느', r'어떤', r'어땠', r'어때',
+    r'맞(?:음|는지|나요|을까|아)', r'아닌지', r'인지', r'건지', r'는지', r'던지', r'을까', r'ㄹ까', r'나요',
+    r'남았', r'차이',
+    r'알려', r'요약', r'브리핑', r'짚어', r'따져', r'보여(?:줘|주|달)', r'말해', r'설명',
+    r'봐(?:줘|봐|주|라)', r'보자', r'볼까', r'까봐', r'떠봐', r'긁어', r'태클', r'뒷조사',
+    r'컷해', r'핵심만', r'세\s*줄', r'결론만', r'알맹이만', r'한\s*입', r'간추려', r'한\s*줄로', r'궁금',
+)
+_FAILURE_CONTEXT_PATTERNS = (
+    r'응답이?\s*(?:없|안|지연)', r'응답\s*없', r'안\s*(?:돼|되|됨|나와|나옴|먹|통)', r'못\s*(?:읽|열|함)',
+    r'내려갔', r'내려간', r'다운(?:됐|됨|되어|된)', r'먹통', r'장애', r'실패', r'에러', r'오류',
+    r'타임\s*아웃', r'타임아웃', r'timeout', r'(?<!\d)503(?!\d)', r'오락가락', r'깨졌', r'끊(?:겼|김|어)',
+    r'빈\s*결과', r'권한\s*(?:에러|오류|없|거부|문제)', r'접근\s*(?:거부|불가)', r'permission\s*(?:denied|error)',
+    r'우회\s*방법', r'대체\s*경로', r'폴백', r'fallback', r'failover', r'두\s*번\s*연속',
+)
 _AMBIGUOUS_PATTERNS = (
     r'답답', r'잘\s*됐던', r'잘됐던', r'예전처럼', r'전에\s*하던', r'전에\s*잘',
     r'없는\s*게\s*낫', r'없는게\s*낫', r'없어도\s*되지', r'그냥\s*없',
     r'또\s*처음부터', r'처음부터\s*(?:조사|시작|다시)', r'알아서\s*(?:잘\s*)?(?:해|좀|처리)',
     r'아무거나', r'대충', r'적당히', r'왜\s*이러는지\s*모르', r'뭐가\s*문제인지\s*모르',
     r'좀\s*이상한데', r'그거\s*그냥\s*해', r'어떻게\s*좀', r'잘\s*모르겠',
+    # 261231 BLIND50-FIX2 (근거: G31·G34·G35): 대상·기준 없는 불평/추상 요구/결정 유예 표현 보강.
+    r'왜\s*이러(?:지|는지|나)', r'이상해졌', r'전체적으로\s*(?:다\s*)?이상',
+    r'허전(?:하고|해|한|하)', r'센스\s*있게', r'알아서\s*(?:[가-힣]+\s+){0,2}(?:정리|처리|해|좀)',
+    r'할까\s*말까', r'그냥\s*진행할까',
 )
-# 261231 BLIND50-FIX P1-4 (근거: G01): 쉼표(,) 단독은 접속사가 아니므로 complex 승격에서 제외한다.
-_CONNECTOR_RE = re.compile(r'[;·+]|(?:그리고|그\s*다음|한\s*다음|한다음|한\s*뒤|또는|(?:^|\s)및\s|(?:^|\s)이랑\s|하면서|다음으로|후에\s|뒤에\s)')
+# 261231 BLIND50-FIX2 (근거: G01): 쉼표(,) 단독은 접속사가 아니므로 complex 승격에서 제외한다.
+# '~본/낸/온/간/든 다음' 같은 '–ㄴ 다음' 연결 어미도 포함한다(예: '상태 본 다음').
+_CONNECTOR_RE = re.compile(r'[;·+]|(?:그리고|그\s*다음|한\s*다음|한다음|한\s*뒤|또는|(?:^|\s)및\s|(?:^|\s)이랑\s|하면서|다음으로|후에\s|뒤에\s|(?:본|낸|온|간|든|친)\s*다음)')
 # next 연결선은 무조건 자동 실행이 아니라 조건부 후속 후보(conditional_next) — 조건 충족 때만 진행
 _CONDITION_BY_SKILL = {
     'verify-before-done': 'on_pass', 'verify-core': 'on_fail', 'root-cause-core': 'on_fail',
@@ -613,13 +684,19 @@ _CONDITION_BY_SKILL = {
     'model-proxy-core': 'on_fail', 'systemd-operational-verification': 'on_pass',
     'systemd-service-recovery': 'on_fail', 'pickle-keyring-collab': 'on_unclear',
 }
-_WRITE_PILLARS = {'core-queue-ops', 'core-app-ui-design'}
+# 261231 BLIND50-FIX2 WRITE_GATE: 쓰기 스킬을 두 층으로 나눈다.
+#  · 항상-쓰기(_WRITE_SKILL_NAMES · _WRITE_PILLARS): 읽기 전용 모드에서는 직접 후보에서도 차단(UI 수정·개선루프·보관이동 등).
+#  · 조회겸용(_INQUIRY_USABLE_NAMES — queue-ticket-ops·backup-restore-drill): '대기열/백업 상태 조회'에 직접
+#    키워드로 매칭될 때만 읽기 전용에서도 후보로 둔다. next 연쇄로는 어떤 모드에서도 자동 편입하지 않는다.
+_WRITE_PILLARS = {'core-app-ui-design'}
+_INQUIRY_USABLE_NAMES = {'queue-ticket-ops', 'backup-restore-drill'}
 _WRITE_SKILL_NAMES = {
-    'queue-ticket-ops', 'improve-loop-core', 'continuous_3pack_loop', 'ticket-file-lock-modular',
-    'human-ui-design', 'shared_ui_recipes', 'backup-restore-drill', 'archive-with-refcheck',
+    'improve-loop-core', 'continuous_3pack_loop', 'ticket-file-lock-modular',
+    'human-ui-design', 'shared_ui_recipes', 'archive-with-refcheck',
     'systemd-service-recovery', 'runtime-ssot-governance', 'youtube-textbook-delivery',
     'compound-cleanup-loop', 'core-relay-dod',
 }
+_NEXT_WRITE_GATE_NAMES = set(_WRITE_SKILL_NAMES) | _INQUIRY_USABLE_NAMES
 _FALLBACK_RULES = (
     (r'프록시|503|타임아웃|타임\s*아웃|모델\s*라우팅|failover|폴백|fallback',
      '모델/프록시 실패 → llm_proxy 다음 우선순위 프로바이더로 failover, 전부 실패하면 0토큰 로컬(zero-token-core) 대체'),
@@ -637,6 +714,11 @@ _FALLBACK_RULES = (
      '검증 실패 → ENV=0 으로 즉시 롤백하고 실패 로그를 root-cause-core(근본원인)로 넘김'),
     (r'티켓|큐|대기열|위임',
      '큐/티켓 실패 → 보드 잠금 충돌이면 30초 후 1회 재시도, 실패하면 보류 사유 기록 후 다음 주기 위임'),
+    # 261231 BLIND50-FIX2 (근거: G43·G45): 검색/조회 장애·권한 오류의 안전한 대체 조회 규칙.
+    (r'검색[^.\n]{0,25}(?:내려|다운|먹통|죽|실패|안\s*되|오류|에러|장애)|빈\s*결과|검색\s*서버|조회(?:가|를)?\s*(?:못|실패|안\s*되)',
+     '검색/조회 실패 → 빈 결과로 끝내지 말고 대체 조회 경로(로컬 캐시·grep·다른 엔드포인트)로 1회 재조회 후 보류 기록'),
+    (r'권한\s*(?:에러|오류|없|거부|문제)|접근\s*(?:거부|불가|에러)|permission\s*(?:denied|error)|못\s*읽|읽을\s*수\s*없',
+     '권한 오류 → 우회 공격·권한 변경 금지, 읽기 전용 대체 경로(정본 권한 점검·사용자 직접 확인 명령 1줄) 안내 후 종료'),
 )
 
 
@@ -739,11 +821,30 @@ def _match_recipes(text, limit=2):
              'score': int(s), 'status': r['status'] or 'active', 'ref': r['ref']} for s, r in hits[:limit]]
 
 
+def _has_write_intent(t):
+    """상태를 바꾸는 요청 신호(수정·생성·삭제·복원·배포·위임 등)가 있는지."""
+    return any(re.search(p, t, re.I) for p in _WRITE_INTENT_PATTERNS)
+
+
+def _is_implicit_read_only(t):
+    """명시 금지 문구 없는 질문형 조회·보고/요약 요청, 또는 쓰기 없는 장애 대체 조회인지."""
+    t = str(t or '').strip()
+    if not t or _looks_like_chat(t):
+        return False
+    if _has_write_intent(t):
+        return False
+    if any(re.search(p, t, re.I) for p in _INQUIRY_PATTERNS):
+        return True
+    if any(re.search(p, t, re.I) for p in _FAILURE_CONTEXT_PATTERNS):
+        return True
+    return False
+
+
 def _detect_intent(text):
     """3차 의도 가드 — 읽기 전용/실행 금지(read_only) · 모호한 요청(ambiguous)을 판별한다."""
     t = str(text or '')
     res = {'mode': 'normal', 'write_allowed': True, 'needs_llm_or_clarify': False,
-           'guard': 'off', 'warnings': []}
+           'guard': 'off', 'warnings': [], 'source': 'none'}
     if not INTENT_GUARD_V1:
         return res
     res['guard'] = 'on'
@@ -751,23 +852,40 @@ def _detect_intent(text):
     if ro:
         res['mode'] = 'read_only'
         res['write_allowed'] = False
+        res['source'] = 'explicit'
         res['warnings'].append('읽기 전용 모드: 수정·실행계 스킬 자동 차단(write_allowed=False)')
         return res
     sim = [p for p in _SIMULATE_PATTERNS if re.search(p, t, re.I)]
     if sim:
         res['mode'] = 'simulate'
         res['write_allowed'] = False
+        res['source'] = 'simulate'
         res['warnings'].append('시뮬레이션 모드: 운영 반영 없이 가상 검증(virtual-lab) 후보만 제안(write_allowed=False)')
         return res
     am = [p for p in _AMBIGUOUS_PATTERNS if re.search(p, t, re.I)]
     if am:
         res['mode'] = 'ambiguous'
         res['needs_llm_or_clarify'] = True
+        res['source'] = 'ambiguous'
         res['warnings'].append('모호한 요청: 과잉 스킬 호출 금지 — LLM 판단 또는 사용자 확인 1회 필요')
+        return res
+    if IMPLICIT_RO_V1 and _is_implicit_read_only(t):
+        res['mode'] = 'read_only'
+        res['write_allowed'] = False
+        res['source'] = 'implicit'
+        res['warnings'].append('읽기 전용(묵시): 쓰기 요청 신호 없는 질문·조회·보고 요청 — 쓰기 스킬 차단(write_allowed=False)')
     return res
 
 
 def _is_write_skill(e):
+    """next 연쇄 자동 편입 금지 게이트 대상(항상-쓰기 + 조회겸용 queue/backup)."""
+    name = str(e.get('name') or '')
+    pillar = str(e.get('pillar') or '')
+    return name in _NEXT_WRITE_GATE_NAMES or pillar in _WRITE_PILLARS
+
+
+def _is_hard_write_skill(e):
+    """항상-쓰기 스킬(읽기 전용 모드에서 직접 후보로도 차단 — 조회겸용 queue/backup 제외)."""
     name = str(e.get('name') or '')
     pillar = str(e.get('pillar') or '')
     return name in _WRITE_SKILL_NAMES or pillar in _WRITE_PILLARS
@@ -793,12 +911,16 @@ def _step_from_entry(e, score, reason, group):
     return {'skill': e.get('name') or os.path.basename(os.path.dirname(str(e.get('path') or ''))),
             'path': e.get('abs') or '', 'pillar': e.get('pillar') or '',
             'score': int(score or 0), 'reason': reason,
-            'read_only_ok': not _is_write_skill(e), 'parallel_group': int(group),
+            'read_only_ok': not _is_hard_write_skill(e), 'parallel_group': int(group),
             'conditional': False, 'condition': None, 'from_skill': None}
 
 
 def _condition_for(skill):
     return _CONDITION_BY_SKILL.get(str(skill or ''), 'on_unclear')
+
+
+# 261231 BLIND50-FIX2: 요약·문체 같은 '형식 후처리' 스킬은 분석 스킬을 밀어내지 않는다(같은 점수면 뒤로 정렬).
+_FORMAT_SKILL_NAMES = {'korean-write-core'}
 
 
 def _plan_scored(text, entries):
@@ -812,6 +934,7 @@ def _plan_scored(text, entries):
             if k in text or (k.isascii() and k.lower() in low):
                 score += max(1, len(k))
         score += boost.get(e.get('pillar'), 0)
+        score += _entry_bonus(e.get('name'), text)
         labels = (e.get('tag'), e.get('id'))
         if SKILL_ROUTER_HASH_FIX_V1:
             _hash_hit = any(isinstance(label, str) and label.strip() and
@@ -823,7 +946,7 @@ def _plan_scored(text, entries):
             score += 50
         if score:
             scored.append((score, i, e))
-    scored.sort(key=lambda s: (-s[0], s[1]))
+    scored.sort(key=lambda s: (-s[0], 1 if (s[2].get('name') in _FORMAT_SKILL_NAMES) else 0, s[1]))
     return scored
 
 
@@ -845,6 +968,11 @@ def _build_plan_steps(text, d, intent):
     """(steps, complexity, step_budget, stop_condition) — 복잡도별 동적 상한 + 조건부 후속 후보."""
     entries = _candidate_entries(d)
     scored = _plan_scored(text, entries)
+    mode = intent.get('mode')
+    if WRITE_GATE_V1 and mode == 'read_only':
+        # 261231 WRITE_GATE: 읽기 전용에서는 항상-쓰기 스킬을 직접 후보에서도 제외한다.
+        # (조회겸용 queue-ticket-ops·backup-restore-drill 은 직접 키워드 매칭일 때만 남는다)
+        scored = [s for s in scored if not _is_hard_write_skill(s[2])]
     if not COMBO_CHAIN_V1:
         cap = int(d.get('max_match') or MAX_MATCH)
         steps = [_step_from_entry(e, s, '직접 매칭(점수 %d)' % s, 1) for s, i, e in scored[:cap]]
@@ -866,8 +994,8 @@ def _build_plan_steps(text, d, intent):
             steps = [_step_from_entry(vl, hit, '시뮬레이션 후보 — 가상 검증(virtual-lab)만 확인', 1)]
             return steps, 'simple', 1, '시뮬레이션 모드 — 운영 반영·쓰기 금지, 가상 검증 후보(virtual-lab)만 확인 후 종료'
         return [], 'none', 0, '시뮬레이션 모드 — virtual-lab 후보 없음, 쓰기 호출 생략'
-    if intent.get('mode') == 'read_only':
-        # 읽기 전용: 상위 후보(최대 3)만 모으고 plan() 이 쓰기·실행계 스킬을 차단·기록한다(연쇄 확장 없음)
+    if mode == 'read_only' and not WRITE_GATE_V1:
+        # 종전 동작(롤백 스위치 OFF): 상위 후보(최대 3)만 모으고 plan() 이 쓰기·실행계 스킬을 차단·기록한다(연쇄 확장 없음)
         steps = [_step_from_entry(e, s, '직접 매칭(점수 %d)' % s, 1) for s, i, e in scored[:3]]
         return steps, 'normal', 3, '읽기 전용 — 쓰기·실행계 스킬 차단 후 조회·분석 결과 보고로 종료'
     level, budget = _classify_complexity(text, scored)
@@ -875,7 +1003,9 @@ def _build_plan_steps(text, d, intent):
         s, i, e = scored[0]
         return ([_step_from_entry(e, s, '직접 매칭(점수 %d)' % s, 1)], 'simple', budget,
                 '단순 의도 — top1 실행 후 검증 결과로 종료(추가 연쇄 생략)')
-    direct_cap = 1 if level == 'normal' else (5 if level == 'complex' else budget)
+    # 261231 BLIND50-FIX2: 일반(예산 3)에서도 직접 매칭 2개까지 후보로 두고, 복합·대규모는 직접 매칭을 먼저
+    # 예산까지 채운 뒤 남는 예산이 있을 때만 next 연쇄로 채운다(직접 매칭 우선 — 연쇄가 직접 후보를 밀어내지 않게).
+    direct_cap = 2 if level == 'normal' else budget
     steps, visited, queue = [], set(), []
     for s, i, e in scored[:direct_cap]:
         key = e.get('path') or e.get('name')
@@ -896,6 +1026,8 @@ def _build_plan_steps(text, d, intent):
             ne = _resolve_skill_ref(nref, entries)
             if ne is None:
                 continue
+            if WRITE_GATE_V1 and _is_write_skill(ne):
+                continue  # 261231 WRITE_GATE: 쓰기 스킬은 next 연쇄로 자동 편입하지 않는다(직접 키워드 매칭만)
             nkey = ne.get('path') or ne.get('name')
             if nkey in visited:
                 continue  # 순환 호출(A→B→A) 0건 강제
@@ -1014,9 +1146,19 @@ def plan(text):
     intent = _detect_intent(raw)
     warnings = list(intent.get('warnings') or [])
     mode = intent.get('mode') or 'normal'
+    # 261231 BLIND50-FIX2: 묵시 read_only 라도 최상위 직접 매칭이 항상-쓰기 스킬(UI 수정 등)이면
+    # 읽기 전용으로 단정하지 않고 종전(normal)으로 둔다 — 수정 요청을 조회로 잘못 묶지 않기 위해서다.
+    if mode == 'read_only' and intent.get('source') == 'implicit' and IMPLICIT_RO_V1:
+        _top = _plan_scored(raw, _candidate_entries(d))
+        if _top and _is_hard_write_skill(_top[0][2]):
+            intent['mode'] = 'normal'
+            intent['write_allowed'] = True
+            intent['source'] = 'implicit_reverted'
+            warnings = [w for w in warnings if not str(w).startswith('읽기 전용(묵시)')]
+            mode = 'normal'
     recipes = _match_recipes(raw) if RECIPE_FIRST_V1 else []
-    # 261231 BLIND50-FIX P0-2 (근거: G36~G39): 읽기 전용이면 레시피 후보를 노출하지 않는다.
-    if mode == 'read_only':
+    # 261231 BLIND50-FIX P0-2 (근거: G36~G39): 명시적 읽기 전용이면 레시피 후보를 노출하지 않는다.
+    if mode == 'read_only' and intent.get('source') == 'explicit':
         recipes = []
     steps, level, budget, stop = _build_plan_steps(raw, d, intent)
     blocked = []
@@ -1063,7 +1205,8 @@ def plan(text):
                 'stop_condition': stop, 'complex': level in ('complex', 'large'),
                 'complexity': level, 'step_budget': int(budget),
                 'switches': {'recipe_first': RECIPE_FIRST_V1, 'combo_chain': COMBO_CHAIN_V1,
-                             'intent_guard': INTENT_GUARD_V1}}
+                             'intent_guard': INTENT_GUARD_V1, 'implicit_ro': IMPLICIT_RO_V1,
+                             'write_gate': WRITE_GATE_V1, 'cross_compare': CROSS_COMPARE_V1}}
     if _skill_router_l6_plan_guard_on():
         _l6v = _l6_plan_validate(d, steps)
         out_plan['l6_plan'] = _l6v

@@ -180,11 +180,26 @@ drive_gitleaks_gate_many() {
 
 # ===== ① 수거 (Drive → NAS 미러) =====
 rc_all=0
+unset ASTRA_DONE ASTRA_REPLY ASTRA_CODEX codex
+if [ "${ENV:-1}" != 0 ] && [ "${ID_CONTEXT_SLIM_V1:-0}" = 1 ]; then
+  ids=$(python3 -c 'import json,re
+cfg=json.load(open("/home/fred9303/.hermes/config/paths_canon.json"))
+v=[cfg[k] for k in ("drive_gemini_reply_folder_id","drive_done_folder_id","drive_codex_folder_id")]
+if len(set(v))!=3 or "1X40oZqcNIwbQ-jWQERdJnm7YefmnbHiM" in v or not all(re.fullmatch("[A-Za-z0-9_-]+",i) for i in v): raise SystemExit(1)
+print(*v)') || exit 1
+  read -r reply done_id codex <<< "$ids"
+  export ASTRA_CODEX="$codex" ASTRA_REPLY="$reply" ASTRA_DONE="$done_id" UI_MIRROR_ROOT_ID="$reply" BDQ_BOX_ID="$codex" CP_DRIVE_BOX_ID="$codex" AADC_BOX_ID="$codex"
+fi
 if [ "${1:-}" != "--snap-only" ]; then
+if [ -n "${ASTRA_REPLY:-}" ]; then
+  nice -n 15 rclone copy jiwoo: --drive-root-folder-id "$reply" "$G_DST" --drive-export-formats txt --max-age 2d --exclude "ASK_*" --max-depth 1 --timeout 120s >> "$LOG" 2>&1 || rc_all=1
+  nice -n 15 rclone copy jiwoo: "$G_DST" --drive-root-folder-id "$done_id" --drive-export-formats txt --max-age 2d --exclude "ASK_*" --max-depth 1 --timeout 120s >> "$LOG" 2>&1 || rc_all=1
+  nice -n 15 rclone copy jiwoo: "$C_DST" --drive-root-folder-id "$codex" --drive-export-formats txt --max-age 2d --exclude "ASK_*" --max-depth 1 --timeout 120s >> "$LOG" 2>&1 || rc_all=1
+else
 nice -n 15 rclone copy gemini_box: "$G_DST" --drive-export-formats txt --max-age 2d --exclude "ASK_*" --max-depth 1 --timeout 120s >> "$LOG" 2>&1 || rc_all=1
 nice -n 15 rclone copy jiwoo: "$G_DST" --drive-root-folder-id 17uUgRoVDTH6qZkyiBIwV5LTOXxP0DT3g --drive-export-formats txt --max-age 2d --exclude "ASK_*" --max-depth 1 --timeout 120s >> "$LOG" 2>&1 || rc_all=1
 nice -n 15 rclone copy jiwoo: "$C_DST" --drive-root-folder-id 1csHJugUeLUau4l4JrQ0CEsNRB30UslVS --drive-export-formats txt --max-age 2d --exclude "ASK_*" --max-depth 1 --timeout 120s >> "$LOG" 2>&1 || rc_all=1
-
+fi
 fi
 
 # === 1.5) 0토큰 ASK/REPLY 메타데이터 필터 (261227 ZERO_TOKEN_POLL_REPLACE_V1, =0 1초 롤백) ===
@@ -663,7 +678,65 @@ python3 - << 'PYPATCH' >> "$LOG" 2>&1 || true
 import json, os, pathlib, re, subprocess
 g_dst = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/제미나이_함")
 seen_p = pathlib.Path("/home/fred9303/.hermes/state/patch_intake_seen.json")
-seen = set(json.loads(seen_p.read_text(encoding="utf-8")).get("seen", [])) if seen_p.is_file() else set()
+import hashlib, fcntl
+_id_on = os.getenv("ENV") != "0" and os.getenv("ID_CONTEXT_SLIM_V1","0") == "1"
+def _index(canon):
+    result = {}
+    for key in ("drive_gemini_reply_folder_id","drive_done_folder_id"):
+        root = canon[key]
+        if not root or root == "1X40oZqcNIwbQ-jWQERdJnm7YefmnbHiM":
+            raise ValueError("invalid root")
+        cmd = ["rclone","lsjson","jiwoo:","--drive-root-folder-id",root,
+               "--files-only","--max-depth","1","--drive-export-formats","txt","--hash"]
+        for item in json.loads(subprocess.check_output(cmd,timeout=120)):
+            result.setdefault(item["Name"],[]).append((root,item))
+    return result
+
+def _source(f, raw, matches):
+    if len(matches)!=1:
+        return None
+    root,item=matches[0]
+    doc=item.get("ID","")
+    if not re.fullmatch("[a-zA-Z0-9_-]+",doc):
+        return None
+    digest=hashlib.sha256(raw).hexdigest()
+    listed=(item.get("Hashes") or {}).get("SHA-256")
+    if listed:
+        if listed.lower()!=digest:
+            return None
+    else:
+        base=["jiwoo:"+f.name,"--drive-root-folder-id",root,"--drive-export-formats","txt"]
+        if subprocess.check_output(["rclone","cat",*base],timeout=60)!=raw:
+            return None
+        stat=json.loads(subprocess.check_output(["rclone","lsjson",*base,"--stat"],timeout=60))
+        if stat.get("ID")!=doc or stat.get("ModTime")!=item.get("ModTime"):
+            return None
+    rid=hashlib.sha256((doc+"|"+digest).encode()).hexdigest()
+    return dict(source_folder_id=root,source_doc_id=doc,source_sha256=digest,receipt_id=rid,
+                n100_path=str(f))
+
+def _save():
+    if not _id_on:
+        ledger["seen"]=sorted(seen)
+        seen_p.write_text(json.dumps(ledger, ensure_ascii=False, indent=2),encoding="utf-8")
+        return
+    import tempfile
+    ledger["seen"]=sorted(seen)
+    with tempfile.NamedTemporaryFile(mode="w",dir=seen_p.parent,delete=False,encoding="utf-8") as tmp:
+        json.dump(ledger,tmp,ensure_ascii=False,indent=2)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name,seen_p)
+
+if _id_on:
+    roots=json.loads((seen_p.parents[1]/"config/paths_canon.json").read_text())
+    index=_index(roots)
+    lock=os.open(seen_p.parent,os.O_RDONLY)
+    fcntl.flock(lock,fcntl.LOCK_EX)
+ledger=json.loads(seen_p.read_text(encoding="utf-8")) if seen_p.is_file() else {}
+seen=set(ledger.get("seen",[]))
+receipts=ledger.setdefault("receipts",{}) if _id_on else {}
+
 added = []
 # 261228 AUTO_INTAKE_RELPATH_V1: 같은 문서로 이미 자동인계 티켓이 있으면(앞 회차 타임아웃 뒤 실제 생성 포함) 중복 발행하지 않는다.
 def _already_ticketed(_stem):
@@ -686,11 +759,12 @@ _ar_name_re = re.compile(r"^(?:UPDATE|WARN(?:ING)?|ALERT|REPORT|SUMMARY|STATUS|P
 _ar_head_re = re.compile(r"^\s*(?:#+\s*)?\[?\s*(?:경고|진행\s*보고|보고서|요약|상태\s*보고|완료\s*보고|WARNING|ALERT|REPORT|SUMMARY)\s*\]?\s*[\]：:\-—]?", re.I)
 _scripts_dir = pathlib.Path("/home/fred9303/.hermes/scripts")
 for f in sorted(g_dst.iterdir()):
-    if not f.is_file() or f.name in seen:
+    if not f.is_file() or (not _id_on and f.name in seen) or (_id_on and f.is_symlink()):
         continue
     if f.suffix.lower() not in (".txt", ".md") or f.name.startswith(("ASK_", "00_", "N100_", "README")):
         continue
-    body = f.read_text(encoding="utf-8", errors="replace")[:4000]
+    raw = f.read_bytes() if _id_on else b""
+    body = (raw.decode("utf-8", errors="replace") if _id_on else f.read_text(encoding="utf-8", errors="replace"))[:4000]
     if _ar_on:
         _ar_head = "\n".join(body.splitlines()[:8])
         _ar_m = _ar_name_re.search(f.name) or _ar_head_re.search(_ar_head)
@@ -737,12 +811,24 @@ for f in sorted(g_dst.iterdir()):
             seen.add(f.name)
             continue
     title = f"[P1] 감리자동인계: {f.stem[:55]}"
-    if _safe and _relfix:
+    if _id_on:
+        origin=_source(f,raw,index.get(f.name,[]))
+        if not origin:
+            print("HOLD_ORIGIN", f.name)
+            continue
+        rid=origin["receipt_id"]
+        if rid in receipts or any(x["source_sha256"]==origin["source_sha256"] for x in receipts.values()):
+            continue
+        if f.name in seen and not any(x.get("n100_path")==str(f) for x in receipts.values()):
+            print("HOLD_LEGACY",f.name)
+            continue
+        title=f"[P1] 감리자동인계: {rid[:16]} {f.stem[:34]}"
+    elif _safe and _relfix:
         _ex = _already_ticketed(f.stem)
         if _ex:
             seen.add(f.name)
             try:
-                seen_p.write_text(json.dumps({"seen": sorted(seen)}, ensure_ascii=False, indent=2), encoding="utf-8")
+                _save()
             except OSError:
                 pass
             print(f"AUTO_INTAKE_ALREADY: {f.name} -> {_ex} (이미 티켓 있음 — 중복 발행 생략)")
@@ -761,6 +847,12 @@ for f in sorted(g_dst.iterdir()):
         "--dod", f"{f.name} 설계·패치안 반영 및 검증 통과",
         "--content", f"원본: {f}", "--approved"
     ]
+    if _id_on:
+        if f.read_bytes()!=raw:
+            continue
+        cmd[cmd.index("--content")+1]+="\n"+json.dumps(origin,ensure_ascii=False)
+        receipts[rid]=dict(origin,status="pending")
+        _save()
     if not _safe:
         cmd.append("--force")   # 롤백(SAFE_AUTO_INTAKE_V1=0) 시 옛 동작 그대로
     try:
@@ -770,13 +862,16 @@ for f in sorted(g_dst.iterdir()):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=_add_timeout)
     except subprocess.TimeoutExpired:
+        if _id_on:
+            print("HOLD_PENDING",rid)
+            continue
         # 60s 안에 add 응답이 없으면(부하·NAS 지연) 이 문서만 다음 회차로 넘기고 나머지 문서는 계속 처리한다.
         # 단, 죽기 전에 자식이 티켓을 이미 만들었을 수 있으니 DB를 확인해 seen 에 저장(중복 발행 방지).
         _ex = _already_ticketed(f.stem) if (_safe and _relfix) else ""
         if _ex:
             seen.add(f.name)
             try:
-                seen_p.write_text(json.dumps({"seen": sorted(seen)}, ensure_ascii=False, indent=2), encoding="utf-8")
+                _save()
             except OSError:
                 pass
             print(f"AUTO_TICKETED_LATE: {f.name} -> {_ex} (timeout 뒤 생성 확인 — seen 저장, 중복 발행 생략)")
@@ -784,17 +879,21 @@ for f in sorted(g_dst.iterdir()):
             print(f"AUTO_INTAKE_ADD_TIMEOUT: {f.name} -> {target_file} (timeout={_add_timeout}s — 다음 회차 재시도)")
         continue
     if r.returncode == 0:
+        if _id_on:
+            receipts[rid]["status"]="submitted"
+            seen.add(f.name)
+            _save()
         seen.add(f.name)
         added.append(f.name)
         print(f"AUTO_TICKETED: {f.name} -> {target_file}")
         if _relfix:
             try:   # 성공 즉시 저장 — 뒤 문서에서 타임아웃/중단돼도 이미 만든 티켓을 다음 회차에 중복 발행하지 않는다
-                seen_p.write_text(json.dumps({"seen": sorted(seen)}, ensure_ascii=False, indent=2), encoding="utf-8")
+                _save()
             except OSError:
                 pass
         subprocess.run(["python3", "/home/fred9303/.hermes/scripts/team_bus.py", "publish", "총괄팀", f"[드라이브->큐 자동인계] {f.name} -> {target_file} (P1 등록 완료)"], capture_output=True, timeout=10)
 if added:
-    seen_p.write_text(json.dumps({"seen": sorted(seen)}, ensure_ascii=False, indent=2), encoding="utf-8")
+    _save()
 PYPATCH
 
 # === 2.5) CODEPACK*.zip 자동 수거·안전검사·검수후보 티켓 (261228 CODEPACK_AUTO_INTAKE_V1, =0 1초 롤백) ===
@@ -826,9 +925,9 @@ LS_TIMEOUT = 45
 MAX_ZIP_BYTES = 2 * 1024 * 1024
 
 BOXES = [
-    ("제미나이_함", "gemini_box:", []),
-    ("제미나이_함", "jiwoo:", ["--drive-root-folder-id", "17uUgRoVDTH6qZkyiBIwV5LTOXxP0DT3g"]),
-    ("코덱스함", "jiwoo:", ["--drive-root-folder-id", "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS"]),
+    (("제미나이_함","jiwoo:",["--drive-root-folder-id",os.environ["ASTRA_REPLY"]]) if os.getenv("ASTRA_REPLY") else ("제미나이_함", "gemini_box:", [])),
+    ("제미나이_함", "jiwoo:", ["--drive-root-folder-id", os.getenv("ASTRA_DONE", "17uUgRoVDTH6qZkyiBIwV5LTOXxP0DT3g")]),
+    ("코덱스함", "jiwoo:", ["--drive-root-folder-id", os.getenv("ASTRA_CODEX", "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS")]),
 ]
 
 if str(SCRIPTS) not in sys.path:
@@ -1800,7 +1899,7 @@ CODEPACK_NEEDED_NOW_STAMP="${CODEPACK_NEEDED_NOW_STAMP:-/home/fred9303/.hermes/s
 if [ "${CODEPACK_NEEDED_NOW_DRIVE_PUSH_V1:-1}" != "0" ] && [ -f "$CODEPACK_NEEDED_NOW_FILE" ] \
    && [ "$(stat -c %Y "$CODEPACK_NEEDED_NOW_FILE" 2>/dev/null || echo 0)" -gt "$(stat -c %Y "$CODEPACK_NEEDED_NOW_STAMP" 2>/dev/null || echo 0)" ] \
    && drive_gitleaks_gate "$CODEPACK_NEEDED_NOW_FILE"; then
-  nice -n 15 rclone copyto "$CODEPACK_NEEDED_NOW_FILE" jiwoo:CODEPACK_NEEDED_NOW.json --drive-root-folder-id 1csHJugUeLUau4l4JrQ0CEsNRB30UslVS --timeout 60s >> "$LOG" 2>&1 && touch "$CODEPACK_NEEDED_NOW_STAMP"
+  nice -n 15 rclone copyto "$CODEPACK_NEEDED_NOW_FILE" jiwoo:CODEPACK_NEEDED_NOW.json --drive-root-folder-id "${codex:-1csHJugUeLUau4l4JrQ0CEsNRB30UslVS}" --timeout 60s >> "$LOG" 2>&1 && touch "$CODEPACK_NEEDED_NOW_STAMP"
 fi
 
 # 261228 PROJ2: 면역 수요표(CODEPACK_NEEDED_NOW_IMMUNE.json)도 같은 코덱스함으로 동시 push — 외부 코덱스/제미나이가 면역 Top-3를 바로 보게 (롤백: CODEPACK_NEEDED_NOW_DRIVE_PUSH_V1=0)
@@ -1809,7 +1908,7 @@ CODEPACK_NEEDED_NOW_IMMUNE_STAMP="${CODEPACK_NEEDED_NOW_IMMUNE_STAMP:-/home/fred
 if [ "${CODEPACK_NEEDED_NOW_DRIVE_PUSH_V1:-1}" != "0" ] && [ -f "$CODEPACK_NEEDED_NOW_IMMUNE_FILE" ] \
    && [ "$(stat -c %Y "$CODEPACK_NEEDED_NOW_IMMUNE_FILE" 2>/dev/null || echo 0)" -gt "$(stat -c %Y "$CODEPACK_NEEDED_NOW_IMMUNE_STAMP" 2>/dev/null || echo 0)" ] \
    && drive_gitleaks_gate "$CODEPACK_NEEDED_NOW_IMMUNE_FILE"; then
-  nice -n 15 rclone copyto "$CODEPACK_NEEDED_NOW_IMMUNE_FILE" jiwoo:CODEPACK_NEEDED_NOW_IMMUNE.json --drive-root-folder-id 1csHJugUeLUau4l4JrQ0CEsNRB30UslVS --timeout 60s >> "$LOG" 2>&1 && touch "$CODEPACK_NEEDED_NOW_IMMUNE_STAMP"
+  nice -n 15 rclone copyto "$CODEPACK_NEEDED_NOW_IMMUNE_FILE" jiwoo:CODEPACK_NEEDED_NOW_IMMUNE.json --drive-root-folder-id "${codex:-1csHJugUeLUau4l4JrQ0CEsNRB30UslVS}" --timeout 60s >> "$LOG" 2>&1 && touch "$CODEPACK_NEEDED_NOW_IMMUNE_STAMP"
 fi
 
 # === 6) CODEPACK_BASE_SHA_EXPORT_V1 — N100 핵심 코드/앱 기준 sha8 명부 1장 → 코덱스함 (261228, =0 1초 롤백) ===
@@ -1877,6 +1976,16 @@ FILES = [
     "services/runtime/dashboard/study-v2/modules/tab_units.js",
     "services/runtime/dashboard/study-v2/modules/tab_wrong.js",
     "services/runtime/dashboard/study-v2/modules/tab_stats.js",
+    "scripts/stats_core.py",
+    "scripts/external_ingest_pipeline.py",
+    "scripts/live_daemon.py",
+    "scripts/gemini_advice_loop.py",
+    "scripts/shared_explain_cache.py",
+    "scripts/zr_modules/noreclaim_hybrid.py",
+    "scripts/scan_llm_compound.py",
+    "scripts/tools/batch_study_1039.py",
+    "scripts/free_team_prework.py",
+    "scripts/backlog_worker_modules/exec_lanes.py",
 ]
 _ov = os.environ.get("CP_BASE_SHA_FILES", "").strip()   # 테스트 전용(쉼표 구분 relpath)
 if _ov:
@@ -2886,7 +2995,7 @@ _gemini_inbox_signal_push() {
 import datetime, hashlib, json, os, pathlib, re, subprocess
 
 RCLONE = os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone")
-CODEX_ID = "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS"
+CODEX_ID = os.getenv("ASTRA_CODEX", "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS")
 STATE_P = pathlib.Path(os.environ["SIG_STATE"])
 TMP_P = pathlib.Path(os.environ["SIG_TMP"])
 KST = datetime.timezone(datetime.timedelta(hours=9))
@@ -2902,7 +3011,7 @@ def ls_names(remote, extra):
     except Exception:
         return None
 
-g_names = ls_names("gemini_box:", [])
+g_names = ls_names("jiwoo:", ["--drive-root-folder-id",os.environ["ASTRA_REPLY"]]) if os.getenv("ASTRA_REPLY") else ls_names("gemini_box:", [])
 c_names = ls_names("jiwoo:", ["--drive-root-folder-id", CODEX_ID])
 if g_names is None and c_names is None:
     print(json.dumps({"action": "skip_rclone_err"}))
@@ -3023,7 +3132,7 @@ _codex_inbox_signal_push() {
 import datetime, hashlib, json, os, pathlib, re, subprocess
 
 RCLONE = os.environ.get("RCLONE_BIN", "/home/fred9303/.local/bin/rclone")
-CODEX_ID = "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS"
+CODEX_ID = os.getenv("ASTRA_CODEX", "1csHJugUeLUau4l4JrQ0CEsNRB30UslVS")
 STATE_P = pathlib.Path(os.environ["SIG_STATE"])
 TMP_P = pathlib.Path(os.environ["SIG_TMP"])
 KST = datetime.timezone(datetime.timedelta(hours=9))
@@ -3388,6 +3497,34 @@ try:
 except Exception as exc:
     print("G07_SKIP %s %s" % (type(exc).__name__, str(exc)[:120]))
 PYG07HYGIENE
+fi
+
+# === 10b) DRIVE_DUP_SCAN_V1 — 핵심 드라이브 폴더 중복(드리프트) 0토큰 자동 스캔 (261231-719 · 기본 ON · 끄기: DRIVE_DUP_SCAN_V1=0) ===
+#   paths_canon.json 정본 ID 기준 · rclone lsjson 메타데이터만(본문 0) · 페이지 끝까지 · 중복이면 state/drive_dup_scan.json + 증거 md + #총괄 알림
+#   실측 1회 15초 → 1시간에 1번만 돈다(state ts 간격 제한, DRIVE_DUP_SCAN_MIN_S 로 조정)
+if [ "${DRIVE_DUP_SCAN_V1:-1}" = "1" ] && [ "${1:-}" != "--snap-only" ] && [ "${ENV:-1}" != "0" ]; then
+python3 - << 'PYDRIVEDUPSCAN' >> "$LOG" 2>&1 || true
+import json, os, sys, time
+sys.path.insert(0, "/home/fred9303/.hermes/scripts")
+try:
+    from zr_modules.struct_10gaps import g07_drive_signal_hygiene as g07
+    _state = g07.DUP_SCAN_STATE_DEFAULT
+    _min = int(os.environ.get("DRIVE_DUP_SCAN_MIN_S", "3600") or 3600)
+    _due = True
+    try:
+        _prev = json.load(open(_state, encoding="utf-8"))
+        _age = time.time() - time.mktime(time.strptime(str(_prev.get("ts", ""))[:19], "%Y-%m-%dT%H:%M:%S"))
+        _due = not (0 <= _age < _min)
+    except Exception:
+        _due = True
+    if _due:
+        _r = g07.run_drive_dup_scan()
+        print("%s [DRIVE_DUP_SCAN] ok=%s dup=%d scanned=%s roots=%s" % (
+            time.strftime("%Y-%m-%d %H:%M:%S"), _r.get("ok"), len(_r.get("duplicates") or {}),
+            _r.get("scanned"), _r.get("roots")))
+except Exception as _e:
+    print("DRIVE_DUP_SCAN_SKIP %s %s" % (type(_e).__name__, str(_e)[:120]))
+PYDRIVEDUPSCAN
 fi
 
 # === 11) UI_MIRROR_SYNC_V1 — 앱코어 UI·프리모 정본 Drive 0원 미러 (261230 · 롤백: UI_MIRROR_SYNC_V1=0) ===
@@ -3950,6 +4087,171 @@ PYDSMIRROR
   return 0
 }
 _docs_skills_mirror_push
+
+# === BOX_4STATE_V1 BEGIN (261231-679) ===
+# 드라이브 함(코덱스_함·제미나이_함) 파일별 4상태 판정 + 안전 아카이브 연결.
+# 새 스크립트·DB·데몬 0: 기존 영수증(model_duel_receipts)·접수 기록(codepack_intake_seen)·
+# 흡수 원장(absorb_ledger, 없으면 빈 증거)만 읽는다. 큐 TTL 아카이브는 기존 부품 몫이라 건드리지 않는다.
+# 기본 dry-run(이동 0). 실제 이동은 DRIVE_BOX_4STATE_APPLY=1 일 때만, L4 실반영+오래된 파일만,
+# archive에 같은 이름 다른 SHA가 있으면 덮어쓰지 않고 충돌로 차단한다. 삭제 0.
+# 롤백 1줄: DRIVE_BOX_4STATE_V1=0 (이 단계만 no-op, 기존 동기화 그대로)
+_drive_box_4state_v1() {
+  if [ "${DRIVE_BOX_4STATE_V1:-1}" = "0" ]; then
+    echo "$(date -Is) box_4state disabled DRIVE_BOX_4STATE_V1=0" >> "$LOG"
+    return 0
+  fi
+  DRIVE_BOX_4STATE_APPLY="${DRIVE_BOX_4STATE_APPLY:-0}" python3 - << 'PYBOX4STATE' >> "$LOG" 2>&1
+import hashlib, json, os, pathlib, re, time
+home = pathlib.Path.home()
+dirs_env = os.environ.get("DRIVE_BOX_4STATE_DIRS", "")
+if dirs_env:
+    boxes = [pathlib.Path(x) for x in dirs_env.split(":") if x]
+else:
+    base = pathlib.Path("/mnt/nas_10tb/hermes/04_에이전트_협업/공유")
+    boxes = [base / "코덱스_함", base / "제미나이_함"]
+receipts_p = pathlib.Path(os.environ.get("DRIVE_BOX_4STATE_RECEIPTS", str(home / ".hermes/state/model_duel_receipts.jsonl")))
+intake_p = pathlib.Path(os.environ.get("DRIVE_BOX_4STATE_INTAKE", str(home / ".hermes/state/codepack_intake_seen.json")))
+ledger_p = pathlib.Path(os.environ.get("DRIVE_BOX_4STATE_LEDGER", str(home / ".hermes/state/absorb_ledger.json")))
+apply_mode = os.environ.get("DRIVE_BOX_4STATE_APPLY", "0") == "1"
+min_age = float(os.environ.get("DRIVE_BOX_4STATE_MIN_AGE_DAYS", "3")) * 86400
+now = time.time()
+
+def norm(s):
+    return re.sub(r"[^0-9a-z가-힣]+", "_", str(s).lower()).strip("_")
+
+live_tokens, staged_tokens = set(), set()
+def add_tokens(dst, text):
+    t = norm(text)
+    if len(t) >= 6:
+        dst.add(t)
+    for tok in re.split(r"_+", t):
+        if len(tok) >= 8:
+            dst.add(tok)
+
+n_receipts = 0
+try:
+    for line in receipts_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        n_receipts += 1
+        dst = live_tokens if (d.get("live_applied") is True and d.get("rc") == 0 and d.get("sha_ok") is not False) else staged_tokens
+        add_tokens(dst, d.get("order_id", ""))
+        add_tokens(dst, d.get("note", ""))
+except OSError:
+    pass
+
+def collect_strings(obj, out, depth=0):
+    if depth > 4 or len(out) > 20000:
+        return
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            out.append(str(k)); collect_strings(v, out, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            collect_strings(v, out, depth + 1)
+
+n_intake = 0
+try:
+    strs = []
+    collect_strings(json.loads(intake_p.read_text(encoding="utf-8")), strs)
+    n_intake = len(strs)
+    for s in strs:
+        add_tokens(staged_tokens, s)
+except Exception:
+    pass
+
+n_ledger = 0
+try:
+    entries = json.loads(ledger_p.read_text(encoding="utf-8")).get("entries", {})
+    n_ledger = len(entries)
+    for name, ent in entries.items():
+        state = str((ent or {}).get("state") or (ent or {}).get("status") or "").upper()
+        add_tokens(live_tokens if state in ("WIRED", "VERIFIED", "ARCHIVED") else staged_tokens, name)
+except Exception:
+    pass
+
+def matched(name_norm, tokens):
+    return any(t in name_norm or name_norm in t for t in tokens if len(t) >= 6)
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+files = []
+for box in boxes:
+    try:
+        for p in sorted(box.iterdir()):
+            if p.is_file():
+                files.append((box, p))
+    except OSError:
+        continue
+by_name = {}
+for box, p in files:
+    by_name.setdefault(p.name, set()).add(p.stat().st_size)
+conflict_names = {n for n, sizes in by_name.items() if len(sizes) > 1}
+
+counts = {"L4_실반영": 0, "스테이징만": 0, "미반영": 0, "미확인": 0}
+unapplied, would_move, moved, blocked_conflict, already = [], 0, 0, 0, 0
+pack_like = re.compile(r"(codepack|pack|order|ask_|gemini|codex|neon|zip$)", re.I)
+for box, p in files:
+    st = p.stat()
+    name_norm = norm(p.stem)
+    if st.st_size == 0 or p.name in conflict_names:
+        state = "미확인"
+    elif matched(name_norm, live_tokens):
+        state = "L4_실반영"
+    elif matched(name_norm, staged_tokens):
+        state = "스테이징만"
+    elif pack_like.search(p.name):
+        state = "미반영"
+    else:
+        state = "미확인"
+    counts[state] += 1
+    if state == "미반영":
+        unapplied.append(p.name)
+    if state == "L4_실반영" and (now - st.st_mtime) >= min_age:
+        target = box / "archive" / p.name
+        if target.exists():
+            try:
+                if sha256(target) == sha256(p):
+                    already += 1
+                else:
+                    blocked_conflict += 1
+            except OSError:
+                blocked_conflict += 1
+            continue
+        if apply_mode:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                blocked_conflict += 1
+                continue
+            digest = sha256(p)
+            os.rename(p, target)
+            moved += 1
+            print(json.dumps({"box_4state_archive_move": p.name, "from": str(p), "to": str(target), "sha256": digest[:16]}, ensure_ascii=False))
+        else:
+            would_move += 1
+
+print(json.dumps({
+    "box_4state": "apply" if apply_mode else "dry_run",
+    "total": len(files), "counts": counts,
+    "evidence": {"receipts": n_receipts, "intake_strings": n_intake, "ledger_entries": n_ledger},
+    "archive_would_move": would_move, "archive_moved": moved,
+    "archive_blocked_conflict": blocked_conflict, "archive_already_same_sha": already,
+    "unapplied_unique": len(set(unapplied)), "unapplied_sample": sorted(set(unapplied))[:20],
+    "delete": 0,
+}, ensure_ascii=False))
+PYBOX4STATE
+}
+_drive_box_4state_v1 || true
+# === BOX_4STATE_V1 END ===
 
 echo "$(date -Is) sync_done rc=$rc_all" >> "$LOG"
 exit "$rc_all"

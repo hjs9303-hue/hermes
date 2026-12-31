@@ -22,6 +22,9 @@
   core_lock.py wait-or-yield <파일> [--who <이름>] [--tries 2] [--interval 15]  # 잠금 충돌 시 최대 2회(30초) 확인 후 양보(보류/diff)
   261230-181: unlock/reserve 에 --contract-keys "k1,k2" (최대 7종) 를 주면 레코드에 기록하고 겹침 경고(차단 없음).
   core_lock.py contract-keys-selftest   # contract_keys 단위시험(임시 파일만)
+  261231 CORE_LOCK_EXPECT_SHA_V1(=0 롤백): unlock/relock 에 --expect-sha <sha256>(8~64자 hex 접두 가능) 를 주면
+  상태 전이(chmod) 직전에 파일 내용 SHA-256 을 원자 비교해 다르면 fail-closed 거부한다(안 주면 예전과 100% 동일).
+  core_lock.py expect-sha-selftest      # --expect-sha 원자 SHA 가드 단위시험(임시 파일만)
 
 기록: ~/.hermes/state/core_lock_log.jsonl (한 줄 = 한 사건)
 기준선: ~/.hermes/protected_core_hashes.json (잠금 대상 목록 겸 해시)
@@ -89,6 +92,149 @@ def _unlock_size_now(p):
         return int(os.stat(p).st_size)
     except Exception:
         return None
+
+
+# ══════════════════ 261231 CORE_LOCK_EXPECT_SHA_V1: 상태 전이 직전 원자 SHA 검증 가드 (롤백: CORE_LOCK_EXPECT_SHA_V1=0) ══════════════════
+#  문제: pickle_3·pickle_4 처럼 여러 작업자가 같은 파일을 거의 동시에 unlock → 수정 → relock 하면
+#        늦게 연 쪽이 앞사람의 반영을 모른 채 덮어쓰는 '중복 반영 경쟁'이 생긴다.
+#  해결: unlock/relock 에 선택 인자 --expect-sha <sha256>(앞 8자 이상 hex 접두 허용)를 더한다.
+#        상태 전이(chmod) 직전에 파일 내용 SHA-256 을 새로 계산해 기대치와 다르면 fail-closed 로 거부한다.
+#        기대치를 안 주면 기존 호출 100% 그대로(완전 하위호환 — 검사도 로그 필드도 0).
+#  롤백(1초): CORE_LOCK_EXPECT_SHA_V1=0 → --expect-sha 를 줘도 검사·차단 없음(예전 동작 그대로).
+EXPECT_SHA_FLAG = "CORE_LOCK_EXPECT_SHA_V1"
+EXPECT_SHA_MIN_LEN = 8
+
+
+def expect_sha_enabled():
+    """CORE_LOCK_EXPECT_SHA_V1=0(또는 false/off/no)이면 --expect-sha 가드 비활성(롤백)."""
+    return os.getenv(EXPECT_SHA_FLAG, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def normalize_expect_sha(value):
+    """--expect-sha 값을 소문자 hex(8~64자)로 정규화. 형식이 틀리면 빈 문자열."""
+    s = str(value or "").strip().strip('"').strip("'").strip()
+    if s.lower().startswith("sha256:"):
+        s = s.split(":", 1)[1].strip()
+    s = s.lower()
+    if not (EXPECT_SHA_MIN_LEN <= len(s) <= 64) or re.fullmatch(r"[0-9a-f]+", s) is None:
+        return ""
+    return s
+
+
+def _expect_sha_alt(path):
+    return ("sha256sum %s  # 지금 SHA 확인 → 최신 값으로 --expect-sha 재시도(다른 일꾼 선반영 여부 확인)"
+            % shlex.quote(str(path)))
+
+
+def _expect_sha_gate(path, expect_sha, action="unlock"):
+    """상태 전이 직전 원자 비교 — 파일 내용 sha256을 지금 새로 계산해 기대치와 대조한다.
+
+    반환: None = 통과(또는 --expect-sha 미지정·롤백) · dict = fail-closed 거부 응답(상태 무변경).
+    """
+    if not expect_sha or not expect_sha_enabled():
+        return None
+    exp = normalize_expect_sha(expect_sha)
+    if not exp:
+        return {"ok": False, "code": "EXPECT_SHA_INVALID",
+                "error": "EXPECT_SHA_INVALID: --expect-sha 는 sha256 hex 8~64자여야 해요(받은 값: %r) — 상태 변경 없이 거부" % (str(expect_sha)[:80],),
+                "expect_sha": str(expect_sha)[:80], "file": _norm(path),
+                "state_changed": False, "action": action}
+    try:
+        cur = sha(path)
+    except Exception as e:
+        return {"ok": False, "code": "EXPECT_SHA_READ_FAIL",
+                "error": "EXPECT_SHA_READ_FAIL: 파일 SHA 를 읽지 못해 %s 를 거부했어요 (%s: %s)" % (
+                    action, type(e).__name__, str(e)[:80]),
+                "expected": exp, "file": _norm(path), "state_changed": False, "action": action}
+    if (cur == exp) if len(exp) == 64 else cur.startswith(exp):
+        return None
+    return {"ok": False, "code": "EXPECT_SHA_MISMATCH",
+            "error": "EXPECT_SHA_MISMATCH: 지금 파일 SHA(%s…)가 기대 SHA(%s…)와 달라 %s 상태 변경을 하지 않았어요 — 다른 일꾼이 먼저 반영했을 수 있으니 최신 내용을 다시 읽고 재기준하세요" % (
+                cur[:12], exp[:12], action),
+            "expected": exp, "actual": cur, "file": _norm(path),
+            "state_changed": False, "action": action}
+
+
+def expect_sha_selftest():
+    """--expect-sha 원자 가드 단위시험 — 임시 파일만 쓰고 실제 로그·점유·기준선은 건드리지 않는다."""
+    import tempfile
+    global LOG, RESERVATIONS, RESERVATIONS_LOG, BASELINE, BACKUP_DIR
+    res = {"ok": False, "checks": []}
+
+    def chk(name, cond):
+        res["checks"].append({"name": name, "ok": bool(cond)})
+        return bool(cond)
+
+    envs = ("CORE_LOCK_EXPECT_SHA_V1", "CORE_LOCK_WC3_HOOK_V1", "CORE_LOCK_TOKEN_GUARD_V1",
+            "CORE_LOCK_NAME_WARN_V1", "CORE_LOCK_RW_SPLIT_V1")
+    old_env = {k: os.environ.get(k) for k in envs}
+    old = (LOG, RESERVATIONS, RESERVATIONS_LOG, BASELINE, BACKUP_DIR)
+    with tempfile.TemporaryDirectory(prefix="clck_es_") as td:
+        try:
+            os.environ["CORE_LOCK_WC3_HOOK_V1"] = "0"
+            os.environ["CORE_LOCK_TOKEN_GUARD_V1"] = "0"
+            os.environ["CORE_LOCK_NAME_WARN_V1"] = "0"
+            os.environ.pop("CORE_LOCK_EXPECT_SHA_V1", None)
+            LOG = Path(td) / "log.jsonl"
+            RESERVATIONS = Path(td) / "reservations.json"
+            RESERVATIONS_LOG = Path(td) / "reservations_log.jsonl"
+            BASELINE = Path(td) / "baseline.json"
+            BACKUP_DIR = Path(td) / "backups"
+            a = Path(td) / "a.py"
+            a.write_text("x = 1\n", encoding="utf-8")
+            sha1 = sha(a)
+
+            # 1) 일치 통과 — 기대 SHA 그대로면 unlock/relock 모두 통과
+            u1 = unlock(str(a), "tester", "expect-sha match", 5, expect_sha=sha1)
+            chk("match_unlock_pass", u1.get("ok") is True and (os.stat(a).st_mode & 0o222) != 0)
+            a.write_text("x = 2\n", encoding="utf-8")
+            sha2 = sha(a)
+            r1 = relock(str(a), "tester", "expect-sha match relock", expect_sha=sha2)
+            chk("match_relock_pass", r1.get("ok") is True and (os.stat(a).st_mode & 0o222) == 0)
+            chk("match_prefix_pass", _expect_sha_gate(a, sha2[:12], "unlock") is None)
+
+            # 2) 불일치 거부 — fail-closed, 상태 변경(모드·로그·점유) 0
+            _u_before = sum(1 for e in _events() if e.get("action") == "unlock")
+            u_bad = unlock(str(a), "tester", "expect-sha mismatch", 5, expect_sha="0" * 64)
+            _u_after = sum(1 for e in _events() if e.get("action") == "unlock")
+            chk("mismatch_unlock_reject",
+                u_bad.get("ok") is False and u_bad.get("code") == "EXPECT_SHA_MISMATCH"
+                and u_bad.get("state_changed") is False and (os.stat(a).st_mode & 0o222) == 0
+                and _u_after == _u_before and not (_load_reservations().get("reservations") or {}))
+            u_open = unlock(str(a), "tester", "open for relock mismatch test", 5)
+            chk("mismatch_unlock_open_ok", u_open.get("ok") is True)
+            a.write_text("x = 3\n", encoding="utf-8")
+            r_bad = relock(str(a), "tester", "expect-sha mismatch relock", expect_sha=sha2)
+            chk("mismatch_relock_reject",
+                r_bad.get("ok") is False and r_bad.get("code") == "EXPECT_SHA_MISMATCH"
+                and (os.stat(a).st_mode & 0o222) != 0)
+            r_inv = relock(str(a), "tester", "expect-sha invalid", expect_sha="not-a-sha")
+            chk("invalid_expect_reject", r_inv.get("ok") is False and r_inv.get("code") == "EXPECT_SHA_INVALID")
+            relock(str(a), "tester", "cleanup relock")
+
+            # 3) 미지정 하위호환 — --expect-sha 없이 예전 그대로 동작
+            u_old = unlock(str(a), "tester", "no expect sha (backcompat)", 5)
+            chk("unspecified_unlock_backcompat", u_old.get("ok") is True and "expect_sha" not in u_old)
+            r_old = relock(str(a), "tester", "no expect sha relock (backcompat)")
+            chk("unspecified_relock_backcompat", r_old.get("ok") is True and "expect_sha" not in r_old)
+
+            # 4) ENV=0 롤백 — 기대가 틀려도 검사 없이 예전처럼 통과
+            os.environ["CORE_LOCK_EXPECT_SHA_V1"] = "0"
+            u_rb = unlock(str(a), "tester", "rollback mismatch unlock", 5, expect_sha="f" * 64)
+            chk("rollback_unlock_pass", u_rb.get("ok") is True)
+            r_rb = relock(str(a), "tester", "rollback mismatch relock", expect_sha="f" * 64)
+            chk("rollback_relock_pass", r_rb.get("ok") is True)
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            LOG, RESERVATIONS, RESERVATIONS_LOG, BASELINE, BACKUP_DIR = old
+    res["ok"] = all(c["ok"] for c in res["checks"])
+    res["passed"] = sum(1 for c in res["checks"] if c["ok"])
+    res["total"] = len(res["checks"])
+    return res
 
 
 # ══════════════════ 261228 HOTFILE-LOCK: 실행 스크립트(.sh) +x 보존 (롤백: CORE_LOCK_EXEC_KEEP_V1=0) ══════════════════
@@ -1098,7 +1244,7 @@ def _token_guard_check(path, who, why, force, lease_token, epoch):
     return True, info
 
 
-def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, contract_keys=None):
+def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, contract_keys=None, expect_sha=None):
     p = Path(path)
     if not p.exists():
         return _with_safe_alt({"ok": False, "error": "파일 없음: %s" % p},
@@ -1122,6 +1268,21 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
             {"ok": False, "error": "FILE_HELD: 다른 일꾼이 이 파일을 쥐고 있어요. 본인 일이면 --who를 맞추고, 정말 열어야 하면 --force를 붙이세요",
              "file": _norm(p), "holders": others}, _held_alt)
     # 261230 P0-2: unlock 토큰 가드 — 티켓에 lease_token/lease_epoch 가 있으면 일치(또는 --force --why)해야 해제.
+    l6 = None
+    if (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0"):
+        from zr_modules.control_plane_v1 import bind_l6, _roster, _require
+        try:
+            l6=bind_l6(who=who,epoch=epoch)
+            _require(not force and epoch is not None and token_guard_enabled() and
+                     rw_split_enabled() and expect_sha_enabled() and
+                     p==Path.home()/".hermes"/l6["target"] and expect_sha==l6["base"] and
+                     lease_token and hashlib.sha256(lease_token.encode()).hexdigest()==l6["lease_sha"]
+                     and len(_holder_lease_proofs(p))==1 and not is_write_open(p),"LOCK")
+            _roster(l6)
+        except Exception:
+            if l6:
+                _log({"action":"l6_denied","file":_norm(p),"l6":l6["payload_sha"]})
+            return {"ok":False,"error":"PREFLIGHT_BIND_LOCK"}
     _tg = None
     if token_guard_enabled():
         _tg_ok, _tg = _token_guard_check(p, who, why, force, lease_token, epoch)
@@ -1133,6 +1294,12 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
                  "code": _first.get("code", "MISMATCH"), "token_guard": _tg,
                  "file": _norm(p), "state_changed": False},
                 "python3 ~/.hermes/scripts/core_lock.py status --json  # 보유 티켓의 lease_token·lease_epoch 확인 후 재시도")
+    # 261231 CORE_LOCK_EXPECT_SHA_V1: 해제 입구에서 기대 SHA 원자 비교 — 다르면 점유·chmod·로그 무엇도 하지 않는다(fail-closed).
+    if expect_sha:
+        _ex_rej = _expect_sha_gate(p, expect_sha, "unlock")
+        if _ex_rej:
+            return _with_safe_alt(_ex_rej, _expect_sha_alt(p))
+    _exp_norm = normalize_expect_sha(expect_sha) if (expect_sha and expect_sha_enabled()) else ""
     # 261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1): 쓰기 점유(state_reservation) 획득이 성공해야만 상태 전이.
     _rsv = None
     if rw_split_enabled():
@@ -1143,6 +1310,13 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
             return _with_safe_alt({"ok": False, "error": _rsv.get("error"), "conflict": True,
                                    "holder": _rsv.get("holder"), "deadline": _rsv.get("deadline"),
                                    "file": _norm(p), "state_changed": False}, _alt)
+    # 261231 CORE_LOCK_EXPECT_SHA_V1: 점유 획득 직후·chmod 직전 한 번 더 원자 비교 — 그 사이 바뀌었으면 점유를 풀고 거부.
+    if expect_sha:
+        _ex_rej2 = _expect_sha_gate(p, expect_sha, "unlock")
+        if _ex_rej2:
+            if rw_split_enabled() and _rsv and _rsv.get("ok"):
+                release_reservation(p, who=who, why="expect_sha_mismatch_rollback")
+            return _with_safe_alt(_ex_rej2, _expect_sha_alt(p))
     rec = {
         "action": "unlock",
         "file": _norm(p),
@@ -1164,6 +1338,16 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
         rec["token_guard"] = _tg
     if stale_holders:
         rec["stale_holders"] = stale_holders
+    if _exp_norm:
+        rec["expect_sha"] = _exp_norm
+    if l6:
+        try:
+            _require(bind_l6(who=who,epoch=epoch)==l6,"LEASE_CHANGED")
+            _roster(l6)
+            rec.update(l6=l6["payload_sha"],l6_ts=time.time())
+        except Exception:
+            release_reservation(p,who=who,why="L6 drift")
+            return {"ok":False,"error":"PREFLIGHT_BIND_LOCK"}
     mode_before = oct(os.stat(p).st_mode & 0o777)
     os.chmod(p, _mode_keep_exec(p, OPEN_MODE))
     _log(rec)
@@ -1172,6 +1356,8 @@ def unlock(path, who, why, minutes, force=False, lease_token="", epoch=None, con
             "deadline": rec["deadline"], "minutes": int(minutes), "holders": holders, "forced": rec["forced"]}
     if _tg is not None:
         _out["token_guard"] = _tg
+    if _exp_norm:
+        _out["expect_sha"] = _exp_norm
     if _nw:
         _out["name_warn"] = _nw
     if stale_holders:
@@ -1348,7 +1534,7 @@ def rtc03_precheck(paths=None, dash_dir=None, baseline_path=None):
     return res
 
 
-def relock(path, who="auto", why=""):
+def relock(path, who="auto", why="", expect_sha=None):
     p = Path(path)
     if not p.exists():
         return _with_safe_alt({"ok": False, "error": "파일 없음: %s" % p},
@@ -1356,7 +1542,24 @@ def relock(path, who="auto", why=""):
                                   shlex.quote(str(p)), shlex.quote(p.name)))
     key = _norm(p)
     steps = []
+    l6 = None
+    if (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0"):
+        from zr_modules.control_plane_v1 import bind_l6,lock_phase,_require
+        try:
+            l6=bind_l6(who=who)
+            _require(p==Path.home()/".hermes"/l6["target"] and expect_sha_enabled()
+                     and expect_sha==sha(p),"FINAL_SHA")
+            lock_phase(l6,"unlock")
+        except Exception:
+            return {"ok":False,"error":"PREFLIGHT_BIND_LOCK"}
     _nw = _name_warn(who, "relock", p, why)
+    # 261231 CORE_LOCK_EXPECT_SHA_V1: 재잠금 입구에서 기대 SHA 원자 비교 — 다르면 백업·기준선·chmod 무엇도 하지 않는다(fail-closed).
+    if expect_sha:
+        _ex_rej = _expect_sha_gate(p, expect_sha, "relock")
+        if _ex_rej:
+            _ex_rej["steps"] = steps
+            return _with_safe_alt(_ex_rej, _expect_sha_alt(p))
+    _exp_norm = normalize_expect_sha(expect_sha) if (expect_sha and expect_sha_enabled()) else ""
 
     # 261227 IDEA-2 (CORE_LOCK_RW_SPLIT_V1): 다른 일꾼의 활성 쓰기 점유가 남아 있으면 상태 전이 금지(파일·기준선·로그 무변경).
     if rw_split_enabled():
@@ -1416,6 +1619,13 @@ def relock(path, who="auto", why=""):
             except Exception as e:
                 steps.append("rtc03_precheck:skip:%s" % str(e)[:40])
 
+    # 261231 CORE_LOCK_EXPECT_SHA_V1: 기준선 갱신·chmod 바로 앞 최종 원자 비교 — 기대와 다르면 잠그지 않는다(fail-closed).
+    if expect_sha:
+        _ex_rej2 = _expect_sha_gate(p, expect_sha, "relock")
+        if _ex_rej2:
+            _ex_rej2["steps"] = steps
+            return _with_safe_alt(_ex_rej2, _expect_sha_alt(p))
+
     # 3) 기준선 해시 갱신(대상 파일일 때만). 기준선 자체도 444 라 먼저 열어야 한다.
     base = baseline()
     if key in base:
@@ -1474,6 +1684,10 @@ def relock(path, who="auto", why=""):
                    "steps": steps, "sha256": sha(p)}
     if _nw:
         _relock_rec["name_warn"] = True
+    if _exp_norm:
+        _relock_rec["expect_sha"] = _exp_norm
+    if l6 and locked and _relock_rec["sha256"]==expect_sha:
+        _relock_rec.update(l6=l6["payload_sha"],l6_ts=time.time())
     _log(_relock_rec)
     if rw_split_enabled():
         _rel = release_reservation(p, who=("auto" if str(who or "").strip() == "auto" else who), why=why or "relock")
@@ -1492,6 +1706,8 @@ def relock(path, who="auto", why=""):
             "rtc03_warnings": rtc03_warn}
     if _nw:
         _res["name_warn"] = _nw
+    if _exp_norm:
+        _res["expect_sha"] = _exp_norm
     if _bsha_warn:
         _res["base_sha_warn"] = _bsha_warn
     if _shrink_warn:
@@ -1568,11 +1784,13 @@ def main(argv=None):
     u.add_argument("--lease-token", default="", help="보유 티켓의 lease_token(있으면 일치해야 해제 · 261230 P0-2)")
     u.add_argument("--epoch", default="", help="보유 티켓의 lease_epoch(제시 시 일치해야 해제 · 261230 P0-2)")
     u.add_argument("--contract-keys", default="", help="선택: 계약 키 배열(쉼표 구분, 최대 7종) 기록 + 겹침 경고(차단 없음 · 261230-181)")
+    u.add_argument("--expect-sha", default="", help="선택: 지금 파일 내용 sha256(8~64자 hex 접두 가능) — 다르면 상태 변경 없이 거부(롤백 CORE_LOCK_EXPECT_SHA_V1=0)")
 
     r = sub.add_parser("relock", help="백업·문법검사·해시갱신·444 잠금")
     r.add_argument("file")
     r.add_argument("--who", default=None, help="기본: 활성 쓰기 점유자(없으면 manual)")
     r.add_argument("--why", default="")
+    r.add_argument("--expect-sha", default="", help="선택: 재잠금 직전 파일 내용 sha256(8~64자 hex 접두 가능) — 다르면 잠그지 않고 거부(롤백 CORE_LOCK_EXPECT_SHA_V1=0)")
 
     d = sub.add_parser("due", help="시간 지난 해제를 재잠금")
     d.add_argument("--apply", action="store_true")
@@ -1617,15 +1835,18 @@ def main(argv=None):
     wy.add_argument("--json", action="store_true")
 
     cks = sub.add_parser("contract-keys-selftest", help="contract_keys 정규화·기록·겹침 경고 단위시험(임시 파일만)")
+    sub.add_parser("expect-sha-selftest", help="--expect-sha 원자 SHA 가드 단위시험(임시 파일만)")
 
     a = ap.parse_args(argv)
 
     if a.cmd == "contract-keys-selftest":
         res = contract_keys_selftest()
+    elif a.cmd == "expect-sha-selftest":
+        res = expect_sha_selftest()
     elif a.cmd == "unlock":
         res = unlock(a.file, a.who, a.why, a.minutes, force=a.force,
                      lease_token=a.lease_token, epoch=(a.epoch if str(a.epoch).strip() != "" else None),
-                     contract_keys=a.contract_keys)
+                     contract_keys=a.contract_keys, expect_sha=a.expect_sha)
     elif a.cmd == "relock":
         _who = a.who
         if _who is None:
@@ -1634,7 +1855,7 @@ def main(argv=None):
                 _rr = _active_reservation(_load_reservations().get("reservations") or {}, _norm(a.file))
                 if _rr and _rr.get("who"):
                     _who = _rr.get("who")
-        res = relock(a.file, _who, a.why)
+        res = relock(a.file, _who, a.why, expect_sha=a.expect_sha)
     elif a.cmd == "due":
         res = due(a.apply)
     elif a.cmd == "status":

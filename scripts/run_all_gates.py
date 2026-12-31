@@ -1027,6 +1027,11 @@ def _scope_rollout_selftest():
     # 261225-P0-GATE-SCOPED-SPLIT: 2단 분리 카나리아 — 무관 파일은 2단 WARN, 자기 파일은 1단 HARD
     w = _stage2_warn_report(['RTC-03:other.html', 'RTC-03:other.html', 'FW-001:other.py'])
     assert w['count'] == 2 and w['items'] == ['RTC-03:other.html', 'FW-001:other.py'], w
+    # 261231-804: 범위 없음 sentinel 이면 무관 파일 실패는 범위 밖, DYN-005 진짜 키는 절대선 유지
+    _in_s, _out_s, _hard_s = _policy_l2_scope_split(
+        'RTC_FAIL RTC-03:other.html\nRESIDUE_WARN DYN-005:1>0:leaky.py',
+        ['__no_ticket_files__'], pg)
+    assert _in_s == [] and any('other.html' in x for x in _out_s) and _hard_s, (_in_s, _out_s, _hard_s)
     if pg is not None:
         inside, outside = _stage2_split_by_scope(['mine.py', 'other.py'], lambda x: x, ['mine.py'], pg)
         assert inside == ['mine.py'] and outside == ['other.py'], (inside, outside)
@@ -1222,6 +1227,89 @@ _HC_PATH = pathlib.Path(os.environ.get('GATES_HASH_CACHE_PATH', str(STATE / 'run
 _HC_OFF = ('--no-hash-cache' in sys.argv) or (
     os.environ.get('GATES_HASH_CACHE_V1', '1').strip().lower() in ('0', 'false', 'off', 'no'))
 
+# 261231-247 GATES_SLOT_HASH_CACHE_V1: 해시 캐시 슬롯별 독립 파일.
+#   예전: 단일 state/run_all_gates_hash_cache.json(실측 7.1MB·550항목)을 매 실행 통째로 읽고 통째로 다시 썼다
+#         → 병렬 슬롯 여러 개가 같은 7MB 파일을 갈아치우며 재작성이 병목.
+#   이제: 항목 키(verdict|… · L1_syntax)마다 state/run_all_gates_hash_cache.d/<sha256(key)[:20]>.json
+#         한 파일만 읽고 그 파일만 쓴다(수십 KB). 다른 슬롯 파일은 건드리지 않는다.
+#   롤백(1초): GATES_SLOT_HASH_CACHE_V1=0 → 예전 단일 파일 방식 100% 동일.
+_SLOT_HC_ON = os.environ.get('GATES_SLOT_HASH_CACHE_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+_HC_SLOT_SCHEMA = 'rg_hash_cache_slot_v1'
+_HC_SLOT_DIR = pathlib.Path(os.environ.get(
+    'GATES_SLOT_HASH_CACHE_DIR', str(_HC_PATH.with_name(_HC_PATH.stem + '.d'))))
+
+
+def _hc_slot_file(layer):
+    h = hashlib.sha256(str(layer).encode('utf-8', 'ignore')).hexdigest()[:20]
+    return _HC_SLOT_DIR / (h + '.json')
+
+
+class _SlotHashCache(dict):
+    """슬롯별 독립 해시 캐시 — 필요한 항목 파일 하나만 읽고, 바뀐 항목 파일만 쓴다."""
+
+    def __init__(self):
+        super().__init__()
+        self._dirty = set()
+
+    def get_entry(self, layer):
+        if layer in self:
+            return dict.get(self, layer)
+        rec = None
+        try:
+            d = json.loads(_hc_slot_file(layer).read_text(encoding='utf-8'))
+            if isinstance(d, dict) and d.get('schema') == _HC_SLOT_SCHEMA and d.get('key') == layer \
+                    and isinstance(d.get('entry'), dict):
+                rec = d['entry']
+        except Exception:
+            rec = None
+        if rec is not None:
+            self[layer] = rec
+        return rec
+
+    def put_entry(self, layer, rec):
+        self[layer] = rec
+        self._dirty.add(layer)
+
+    def save(self):
+        if not self._dirty:
+            return
+        try:
+            _HC_SLOT_DIR.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            return
+        for layer in list(self._dirty):
+            rec = dict.get(self, layer)
+            if not isinstance(rec, dict):
+                continue
+            p = _hc_slot_file(layer)
+            tmp = p.with_name(p.name + '.%d.tmp' % os.getpid())
+            try:
+                tmp.write_text(json.dumps({
+                    'schema': _HC_SLOT_SCHEMA, 'key': layer, 'ttl_sec': _HC_TTL,
+                    'updated_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'entry': rec,
+                }, ensure_ascii=False), encoding='utf-8')
+                os.replace(tmp, p)
+                self._dirty.discard(layer)
+            except Exception:
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
+        self._prune()
+
+    def _prune(self):
+        """오래된 슬롯 파일 정리(TTL 20배 또는 7일)."""
+        try:
+            cutoff = time.time() - max(_HC_TTL * 20, 7 * 86400)
+            for p in _HC_SLOT_DIR.glob('*.json'):
+                try:
+                    if p.stat().st_mtime < cutoff:
+                        p.unlink()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
 
 def _hash_cache_load():
     try:
@@ -1233,7 +1321,15 @@ def _hash_cache_load():
     return {'schema': _HC_SCHEMA, 'ttl_sec': _HC_TTL, 'entries': {}}
 
 
+def _hash_cache_open():
+    """해시 캐시 핸들 — GATES_SLOT_HASH_CACHE_V1(기본 ON)이면 슬롯별 파일 캐시, 0 이면 예전 단일 파일."""
+    return _SlotHashCache() if _SLOT_HC_ON else _hash_cache_load()
+
+
 def _hash_cache_save(d):
+    if isinstance(d, _SlotHashCache):
+        d.save()
+        return
     try:
         _HC_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = _HC_PATH.with_name(_HC_PATH.name + '.%d.tmp' % os.getpid())
@@ -1255,9 +1351,72 @@ def _hc_file_sha(p):
         return 'missing'
 
 
+# ══════════════════ 261231 SLOT4 GATES_ABS_HASH_KEY_V1: 상대경로 --files 해시 캐시 함정 수리 ══════════════════
+#   함정(실측): 예전 _hc_hash_set 은 받은 경로 문자열 그대로 '%s:%s' 로 키에 넣고, --files 스코프 파일은
+#     os.path.isfile(os.path.expanduser(x)) — 현재 cwd 기준 — 으로만 걸러 넣었다.
+#     → cwd 밖 기준의 상대경로(예: ~ 에서 --files scripts/a.py, 다른 폴더에서 --files a.py)를 넘기면
+#       파일이 해시 세트에서 빠지고, 판정 키는 스코프 이름(basename)만 달라 그대로라서
+#       파일을 고쳐도 수정 전 옛 PASS 판정을 TTL(300s) 안에 그대로 재사용했다.
+#   수리: 스코프 경로를 항상 '정규화된 절대경로'(cwd → SDIR → DASH → ~/.hermes → state → /home/fred9303
+#     순으로 존재하는 후보를 찾아 realpath)로 바꾸고, 파일 내용은 sha256 전체(64자)로 키화한다.
+#     같은 파일을 'a.py'·'./a.py'·'scripts/a.py'·절대경로 어느 표기로 넘겨도 같은 키,
+#     내용이 1바이트라도 바뀌면(또는 파일이 사라지면 'missing') 다른 키 → 캐시 미스 → 재검사.
+#   롤백(1초): GATES_ABS_HASH_KEY_V1=0 → 예전 방식(받은 문자열 그대로 + 16자 해시) 100% 동일.
+_ABS_HASH_KEY_ON = os.environ.get('GATES_ABS_HASH_KEY_V1', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+_HC_PATH_BASES = None
+
+
+def _hc_path_bases():
+    """상대경로 후보를 찾을 기준 폴더들. cwd 를 먼저 본다(진짜 상대경로 의미 우선)."""
+    global _HC_PATH_BASES
+    if _HC_PATH_BASES is None:
+        _HC_PATH_BASES = [pathlib.Path.cwd(), SDIR, DASH, STATE.parent, STATE, pathlib.Path('/home/fred9303')]
+    return _HC_PATH_BASES
+
+
+def _hc_canon_path(x):
+    """상대경로 변형(a.py · ./a.py · scripts/a.py · ~/…)을 항상 정규화된 절대경로로 바꾼다.
+    존재하는 후보를 먼저 고르고(realpath), 어디에도 없으면 cwd 기준 절대경로로 정규화한다(내용 해시 'missing')."""
+    s = str(x or '').strip().strip('`\'"')
+    if not s:
+        return ''
+    p = os.path.expanduser(s)
+    if os.path.isabs(p):
+        return os.path.realpath(p)
+    for base in _hc_path_bases():
+        try:
+            cand = pathlib.Path(base) / p
+            if cand.is_file():
+                return os.path.realpath(str(cand))
+        except Exception:
+            continue
+    return os.path.normpath(os.path.abspath(p))
+
+
+def _hc_file_sha_full(p):
+    """파일 내용 sha256 전체 64자(없거나 못 읽으면 'missing')."""
+    try:
+        h = hashlib.sha256()
+        with open(p, 'rb') as fh:
+            for ch in iter(lambda: fh.read(65536), b''):
+                h.update(ch)
+        return h.hexdigest()
+    except Exception:
+        return 'missing'
+
+
 def _hc_hash_set(paths, extra=''):
-    """파일 해시 세트 — 각 파일 내용 sha256(16자)을 경로와 함께 정렬해 합산(앞 24자)."""
-    rows = sorted('%s:%s' % (str(p), _hc_file_sha(p)) for p in paths)
+    """파일 해시 세트 — 각 파일 내용 sha256을 경로와 함께 정렬해 합산(앞 24자).
+    GATES_ABS_HASH_KEY_V1(기본 ON): 경로 = 정규화 절대경로, 내용 = sha256 전체.
+    =0 이면 예전 방식(받은 문자열 그대로 + 16자 해시)."""
+    if _ABS_HASH_KEY_ON:
+        rows = []
+        for p in paths:
+            cp = _hc_canon_path(p)
+            rows.append('%s:%s' % (cp, _hc_file_sha_full(cp)))
+        rows.sort()
+    else:
+        rows = sorted('%s:%s' % (str(p), _hc_file_sha(p)) for p in paths)
     return hashlib.sha256(('\n'.join(rows) + '\n' + str(extra)).encode('utf-8', 'ignore')).hexdigest()[:24]
 
 
@@ -1286,11 +1445,53 @@ def _hc_scope_names(scope_files):
                            for x in (scope_files or []) if str(x).strip()))
 
 
+def _hc_scope_key_v1(scope_files):
+    """스코프 파일들의 정규화 절대경로 집합(정렬·중복제거) → 판정 키 조각.
+    같은 파일의 'a.py'·'./a.py'·절대경로 표기는 같은 키, 다른 폴더의 동명 파일은 다른 키."""
+    cps = sorted({_hc_canon_path(x) for x in (scope_files or []) if str(x or '').strip()})
+    if not cps:
+        return ''
+    h = hashlib.sha256('\n'.join(cps).encode('utf-8', 'ignore')).hexdigest()[:16]
+    return 'abs:' + h + '|' + ','.join(pathlib.Path(c).name for c in cps)[:120]
+
+
+def _hc_verdict_fingerprint(scope_files):
+    """해시 캐시 판정 키 재료: (판정 해시, 스코프 키). 실패 시 ('', 폴백 스코프 키).
+    스코프 모드: 이번 티켓이 만진 파일 + 게이트 코어 파일 해시 세트만 본다
+      (스크립트 트리는 다른 일꾼이 계속 바꿔서 지문에 넣으면 캐시가 항상 빗나간다).
+    무-scope(일일) 모드: 트리·설정 지문까지 본다.
+    GATES_ABS_HASH_KEY_V1(기본 ON): 스코프 파일은 존재 여부와 무관하게 정규화 절대경로로 넣는다
+      (예전: cwd 기준 isfile 로 걸러서 cwd 밖 상대경로가 해시에서 빠졌다)."""
+    old_scope = _hc_scope_names(scope_files)
+    try:
+        _core = [str(SDIR / n) for n in ('run_all_gates.py', 'policy_gate.py', 'compound_bypass_audit.py',
+                                         'core_scenario_smoke.sh', 'zr_modules/struct_10_guards.py')] \
+                + [str(STATE / 'gate_rollout_policy.json')]
+        if _ABS_HASH_KEY_ON:
+            _sf = [_hc_canon_path(x) for x in (scope_files or []) if str(x or '').strip()]
+            _scope = _hc_scope_key_v1(scope_files)
+        else:
+            _sf = [str(x) for x in (scope_files or []) if os.path.isfile(os.path.expanduser(str(x)))]
+            _scope = old_scope
+        _hc_paths = _core + _sf
+        _hc_env = '|'.join('%s=%s' % (k, os.environ.get(k, '')) for k in (
+            'QUALITY_GATE_DEEP_V1', 'L4_TICKET_SCOPE_V1', 'FULL_APP_QA_RETIRED_V1', 'RAG_CORE_SMOKE_V1',
+            'QA_RATCHET_WIRE_V1', 'QA_RATCHET_MODE', 'STRUCT10_GATE_WIRE_V1'))
+        if scope_files:
+            _hc_extra = 'scope=%s|env=%s' % (_scope, _hc_env)
+        else:
+            _hc_extra = 'scope=global|tree=%s|config=%s|env=%s' % (
+                _hc_tree_set(SDIR, _GATE_FP_SKIP), _hc_tree_set(STATE.parent / 'config', _GATE_FP_SKIP), _hc_env)
+        return _hc_hash_set(_hc_paths, extra=_hc_extra), (_scope or old_scope)
+    except Exception:
+        return '', old_scope
+
+
 def _hash_cache_get(cache, layer, key, now=None):
     """같은 해시 세트 + TTL 안 + 직전 판정 통과(pass)일 때만 (rec, age_s) 반환."""
     if _HC_OFF or cache is None or not key:
         return None
-    rec = (cache.get('entries') or {}).get(layer)
+    rec = cache.get_entry(layer) if isinstance(cache, _SlotHashCache) else (cache.get('entries') or {}).get(layer)
     if not isinstance(rec, dict) or rec.get('hash') != key or rec.get('status') != 'pass':
         return None
     try:
@@ -1308,7 +1509,10 @@ def _hash_cache_put(cache, layer, key, status, detail, result=None):
     rec = {'hash': key, 'ts': time.time(), 'status': status, 'detail': str(detail)[:500]}
     if result is not None:
         rec['result'] = result
-    cache.setdefault('entries', {})[layer] = rec
+    if isinstance(cache, _SlotHashCache):
+        cache.put_entry(layer, rec)
+    else:
+        cache.setdefault('entries', {})[layer] = rec
 
 
 # ══════════════════ 261227 RAG_CORE_SMOKE_V1: 핵심 3파일 스코프만 0토큰 시나리오 스모크 ══════════════════
@@ -1465,6 +1669,15 @@ def main():
         return 0
     # 261225-P0-GATE-ROLLOUT-LOCK: --files(이번 티켓 변경 파일) 범위를 읽어 하위 정책 게이트에 그대로 넘긴다.
     _scope_files = _collect_scope_files()
+    # 261231-804 GATE_SCOPE_TICKET_V1: 티켓 문맥(QUALITY_TICKET_ID)인데 파일 범위가 없으면
+    # 전역 판정이 돼 무관한 위반이 그 티켓을 막았다. sentinel 범위로 바꿔 범위 밖 위반은
+    # 라우팅/WARN 으로만 남기고, 절대 안전선(진짜 비밀키 등)만 차단한다.
+    # 롤백: GATE_SCOPE_TICKET_V1=0 -> 기존 전역 판정.
+    if (not _scope_files and str(os.environ.get('QUALITY_TICKET_ID') or '').strip()
+            and os.environ.get('GATE_SCOPE_TICKET_V1', '1').strip() != '0'):
+        print('GATE_SCOPE_MISSING ticket=%s (티켓 파일 범위 없음 - 전역 위반은 라우팅만, 차단 안 함)'
+              % os.environ.get('QUALITY_TICKET_ID', ''))
+        _scope_files = ['__no_ticket_files__']
     if _scope_files:
         os.environ['QUALITY_TICKET_FILES'] = ','.join(_scope_files)
     # 133탄 P0-2: 입력 지문이 같으면 지난 판정 재사용 (변경 파일 없을 때 1초 이내)
@@ -1503,30 +1716,14 @@ def main():
         except Exception:
             _fast_fp = None
     # 261227-361 GATES_HASH_CACHE_V1: 같은 파일 해시 세트의 직전 통과 캐시(TTL 300s) → 변경 없는 레이어 건너뛰기.
-    _hc = _hash_cache_load() if not _HC_OFF else None
+    _hc = _hash_cache_open() if not _HC_OFF else None
     _hc_scope = _hc_scope_names(_scope_files)
     _hc_verdict_key = 'verdict|' + (_hc_scope or 'global')
     _hc_verdict_hash = ''
     if _hc is not None:
-        try:
-            # 스코프 모드: 이번 티켓이 만진 파일 + 게이트 코어 파일 해시 세트만 본다
-            #   (스크립트 트리는 다른 일꾼이 계속 바꿔서 지문에 넣으면 캐시가 항상 빗나간다).
-            # 무-scope(일일) 모드: 트리·설정 지문까지 본다.
-            _hc_paths = [str(SDIR / n) for n in ('run_all_gates.py', 'policy_gate.py', 'compound_bypass_audit.py',
-                                                 'core_scenario_smoke.sh', 'zr_modules/struct_10_guards.py')] \
-                        + [str(STATE / 'gate_rollout_policy.json')] \
-                        + [str(x) for x in _scope_files if os.path.isfile(os.path.expanduser(str(x)))]
-            _hc_env = '|'.join('%s=%s' % (k, os.environ.get(k, '')) for k in (
-                'QUALITY_GATE_DEEP_V1', 'L4_TICKET_SCOPE_V1', 'FULL_APP_QA_RETIRED_V1', 'RAG_CORE_SMOKE_V1',
-                'QA_RATCHET_WIRE_V1', 'QA_RATCHET_MODE', 'STRUCT10_GATE_WIRE_V1'))
-            if _scope_files:
-                _hc_extra = 'scope=%s|env=%s' % (_hc_scope, _hc_env)
-            else:
-                _hc_extra = 'scope=global|tree=%s|config=%s|env=%s' % (
-                    _hc_tree_set(SDIR, _GATE_FP_SKIP), _hc_tree_set(STATE.parent / 'config', _GATE_FP_SKIP), _hc_env)
-            _hc_verdict_hash = _hc_hash_set(_hc_paths, extra=_hc_extra)
-        except Exception:
-            _hc_verdict_hash = ''
+        # 261231 SLOT4 GATES_ABS_HASH_KEY_V1: 절대경로+내용 sha256 키 계산은 _hc_verdict_fingerprint 로 일원화.
+        _hc_verdict_hash, _hc_scope = _hc_verdict_fingerprint(_scope_files)
+        _hc_verdict_key = 'verdict|' + (_hc_scope or 'global')
         _hrec = _hash_cache_get(_hc, _hc_verdict_key, _hc_verdict_hash)
         if _hrec:
             _rec_hc, _age_hc = _hrec

@@ -2546,7 +2546,11 @@ def check_alert_policy(alerts, now=None, *, home=None, disk_pct=None, state_path
     except Exception:  # noqa: BLE001
         forecast = None
     hour = datetime.fromtimestamp(now, KST).hour
-    quiet = hour >= QUIET_START_HOUR or hour < QUIET_END_HOUR
+    if os.getenv("QUIET_HOURS_00_06_V1", "0") == "1":
+        from notify_dedup import quiet_hours_active
+        quiet = quiet_hours_active(now)
+    else:
+        quiet = hour >= QUIET_START_HOUR or hour < QUIET_END_HOUR
     suppressed = []
     if quiet:
         kept = []

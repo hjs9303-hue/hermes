@@ -3,6 +3,46 @@ import hashlib
 import os
 import re
 
+def signed_bytes(value):
+    import json
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",",":"), allow_nan=False).encode()
+
+
+def sign_l6(data, role):
+    # Existing issuer only. No persistent key material, no bearer tokens on disk.
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    fd = int(os.environ["L6_"+role+"_FD"])
+    if fd < 3 or os.get_inheritable(fd):
+        raise PermissionError("unsafe signer descriptor")
+    key = Ed25519PrivateKey.from_private_bytes(os.pread(fd, 33, 0))
+    raw = signed_bytes([role, data])
+    blob = base64.urlsafe_b64encode(key.sign(raw)+raw).decode()
+    verify_l6(blob, role)
+    return blob
+
+
+def verify_l6(blob, role):
+    import base64, json
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    if not isinstance(blob,str) or len(blob)>8192:
+        raise PermissionError("packet")
+    data = base64.b64decode(blob, altchars=b"-_", validate=True)
+    pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(os.environ["L6_"+role+"_PUB"]))
+    pub.verify(data[:64],data[64:])
+    domain, fields = json.loads(data[64:])
+    if domain != role or type(fields) is not dict:
+        raise PermissionError("domain")
+    return fields
+
+
+def l6_fields(packet, call_id):
+    return {**{k:packet[k] for k in ("ticket_id","job_id","worker_id","lease_epoch","payload_sha")},
+            "ticket":packet["ticket_id"], "lease_gen":packet["lease_epoch"],
+            "task_id":packet["ticket_id"], "run_id":packet["job_id"], "call_id":call_id,
+            "attribution_state":"SIGNED", "attribution_ok":True}
+
+
 def valid(value):
     return (isinstance(value, str) and value.upper() not in
             {"UNKNOWN", "NONE", "NULL", "-", "EMPTY_AGENT", "N/A", "UNSET"}
@@ -20,6 +60,9 @@ def job_id(job, item):
 
 def work_identity(row):
     """Decode observations. Authorization stays with the queue."""
+    if row.get("attribution_state") == "SIGNED" and row.get("attribution_ok") is True:
+        return {"kind":"TICKET", "ticket_id":row["ticket_id"], "job_id":row["job_id"],
+                "lease_gen":row["lease_epoch"], "lineage_complete":True}
     if row.get("attribution_ok") is False:
         return {"kind": "UNKNOWN"}
     ids = {val for key in ("ticket_id", "ticket", "job_id")

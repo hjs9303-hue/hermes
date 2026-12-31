@@ -189,6 +189,11 @@ def _is_placeholder_target_token(cand: str) -> bool:
     return head in _PLACEHOLDER_TARGET_SEGS
 
 
+def _is_nonwrite(fm) -> bool:
+    """261230-240: 조사 전용(nonwrite: true) 티켓은 대상 파일 공란이 정상이라 공란 집계에서 뺀다."""
+    return str((fm or {}).get("nonwrite") or "").strip().strip("\"'").lower() in ("true", "1", "yes", "y")
+
+
 def _extract_body_target_file(body: str) -> str:
     """Extract first plausible file path from ticket body (before '## 진행 기록')."""
     text = str(body or "")
@@ -227,6 +232,22 @@ def _extract_body_target_file(body: str) -> str:
         c = _clean(m.group(1))
         if c:
             return c
+    # 261230-240: 여섯 칸 자동 보충·작업팩 절은 진행 기록 뒤에 붙어 종전 추출이 못 봤다.
+    # 그 두 절 안의 명시 대상 파일 줄만 추가로 읽는다(진행 기록·댓글의 임의 경로 제외,
+    # 자리표시는 _clean 이 거절). 롤백: TICKET_BUG_SCAN_TAIL_TARGET_V1=0
+    if os.environ.get("TICKET_BUG_SCAN_TAIL_TARGET_V1", "1") != "0":
+        for sec in re.finditer(
+            r"^##\s*(?:여섯 칸 자동 보충|작업팩)\b[^\n]*\n(.*?)(?=^##\s|\Z)",
+            text, re.M | re.S,
+        ):
+            for m in re.finditer(
+                r"^[ \t]*(?:-\s*)?(?:target_file|target|files|대상\s*파일)\s*:\s*(.+?)[ \t]*$",
+                sec.group(1), re.M,
+            ):
+                for part in re.split(r"[,·]", m.group(1)):
+                    c = _clean(part)
+                    if c:
+                        return c
     return ""
 
 
@@ -268,6 +289,15 @@ def _set_fm_field(txt: str, key: str, value: str) -> str:
     else:
         fm_body = fm_body.rstrip() + f"\n{line}"
     return head + fm_body + tail
+
+
+def _r005_fix_text(txt, tid="", title=""):
+    """261231 R005_DIRECT_UNIFY_V1(기본 ON · =0 롤백): 서명 보수 티켓도 공용 R005 보완(qb_add)을 거친다."""
+    try:
+        from qb_modules import qb_add as _r5
+        return _r5.r005_fix_text(txt, tid, title)
+    except Exception:
+        return txt
 
 
 def _load_done_index(snapshot: dict = None) -> tuple[set, set]:
@@ -841,6 +871,16 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             tid = fm.get("id", "").strip()
             title = fm.get("title", "").strip()
             ntitle = _norm_title(title)
+            # 261231 auto_disc_243faa2f6d: frontmatter title 없는 직접 파일도
+            #   서명 복구·입구우회 격리 해제 대상에 넣는다(제목은 첫 머리글/파일명에서 보충).
+            _repair_title = title
+            if not _repair_title:
+                for _ln in txt.splitlines():
+                    if _ln.lstrip().startswith("#"):
+                        _repair_title = _ln.lstrip("#").strip()
+                        break
+            if not _repair_title:
+                _repair_title = p.stem
 
             if _has_bad_fm_prefix(txt):
                 bad_fm_prefix.append(rel)
@@ -939,9 +979,11 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             has_sig = bool(fm.get("intake_sig") or fm.get("source") or "queue_board: 티켓 생성" in txt)
             if not has_sig:
                 missing_sig.append(rel)
-                if apply and tid and title:
+                if apply and tid:
                     new_txt = _set_fm_field(txt, "intake_sig", "ticket_bug_scan_repaired")
+                    new_txt = _r005_fix_text(new_txt, tid, _repair_title)
                     _atomic_write_text(p, new_txt)
+                    txt = new_txt
                     applied["repaired_sig"] += 1
                     has_sig = True
 
@@ -954,7 +996,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
                     and _br_q.startswith("입구우회 격리") and has_sig
                     and str(fm.get("ready") or "").strip().lower() == "false"):
                 intake_bypass_quarantine.append(rel)
-                if apply and tid and title:
+                if apply and tid:
                     new_txt = _set_fm_field(txt, "ready", "true")
                     new_txt = _set_fm_field(new_txt, "blocked_reason", "")
                     new_txt = new_txt.rstrip() + f"\n- {now_local:%Y-%m-%d %H:%M} ticket_bug_scan: 서명 확인 → 입구우회 격리 해제(ready=true)\n"
@@ -984,7 +1026,7 @@ def run_scan(apply: bool = False, target_dir: str = None, snapshot: dict = None)
             if folder == "대기":
                 wait_total += 1
                 tf_val = (fm.get("target_file") or fm.get("files") or "").strip()
-                if not tf_val or tf_val.lower() in ("none", "없음", "-", "n/a"):
+                if (not tf_val or tf_val.lower() in ("none", "없음", "-", "n/a")) and not _is_nonwrite(fm):
                     body_tf = _extract_body_target_file(body)
                     if body_tf:
                         files_meta_missing_body_has.append({"path": rel, "extracted": body_tf})
@@ -1464,6 +1506,11 @@ def canary_selftest() -> dict:
         assert _extract_body_target_file("\n- 대상 파일: 미지정/코드팩 검수후보 (manifest 경로 없음)\n") == ""
         assert _extract_body_target_file("\nfiles: 미확인/foo.py\ntarget: tbd\n") == ""
         assert _extract_body_target_file("\n- 대상 파일: `미정/코드팩.zip`\n") == ""
+        # 261230-240: 진행 기록 뒤 여섯 칸/작업팩 절의 명시 대상 파일 추출, 자리표시 거절, nonwrite 판정
+        assert _extract_body_target_file("## 진행 기록\n- x\n\n## 여섯 칸 자동 보충 (ticket_bug_scan · 제안 896)\n- 대상 파일: tail_six.py\n") == "tail_six.py"
+        assert _extract_body_target_file("## 진행 기록\n- x\n\n## 작업팩\n- 대상 파일: ~/.hermes/scripts/tail_pack.py\n") == "~/.hermes/scripts/tail_pack.py"
+        assert _extract_body_target_file("## 진행 기록\n- x\n\n## 작업팩\n- 대상 파일: 티켓 머리말에서 하나만 지정\n") == ""
+        assert _is_nonwrite({"nonwrite": "true"}) and not _is_nonwrite({"nonwrite": "false"})
         blocked_fm, _, _ = _parse_fm(blocked_txt)
         assert blocked_fm.get("target_file") in ip_targets
         # 261230-244: 아카이브 오인 방지 — 나쁜 입력(아카이브 문서)은 제외,

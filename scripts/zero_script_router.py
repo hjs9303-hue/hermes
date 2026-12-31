@@ -318,8 +318,8 @@ def _log_hit(res, team=None):
                "ids": [h.get("id", "") for h in res.get("hits", [])]}
         with open(HIT_LOG, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def _consume_on():
@@ -383,8 +383,8 @@ def _record_consume_receipt(res):
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
             except Exception:
                 pass
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
 
 
 def consume_route(route, ticket_id="", timeout=None):
@@ -432,8 +432,8 @@ def consume_route(route, ticket_id="", timeout=None):
     try:  # [COMBO-B 261229] 영속 스탯 되쓰기 훅 — ROUTER_V2_STATS_WRITEBACK=1 일 때만 기록(기본 0 = 무동작)
         from router_v2_modules import stats_updater as _su_stat
         _su_stat.record_outcome(res.get("script_id"), ok=(rc == 0), elapsed_ms=ms)
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] {_io_exc}", file=sys.stderr)
     return res
 
 

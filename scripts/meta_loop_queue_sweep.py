@@ -326,6 +326,22 @@ def index_tickets():
     return by_id, by_title
 
 
+def _growth_input(out, d, state):
+    if os.getenv("ENV")=="0" or os.getenv("META_GROWTH_ENGINE_V1","0")!="1" or state=="종료":
+        return
+    if not d.get("id") or not d.get("evidence_source") or not d.get("sample_n","").isascii() or not d["sample_n"].isdigit():
+        return
+    if d.get("meta_depth","1")!="1" or re.search(r"\d+\s*(일|주|개월|달)\s*(관찰|대기|유예)|observe_days|wait_days",d.get("rule_text",""),re.I):
+        return
+    fields = ("component_root","failure_mechanism","invariant_id","sample_n","evidence_source",
+              "w_reach","w_prevent","w_vertical","w_compound","evidence_confidence","cost_penalty","risk_penalty")
+    row={k:d[k] for k in fields if k in d}
+    row.update(symptom_id=d["id"],components=[p.strip() for p in d.get("components","").split(",") if p.strip()])
+    for flag in ("broken","is_symptom_only","reusable_recipe","new_utility","vertical_gain"):
+        row[flag]=d.get(flag,"").lower() in ("true","1","yes")
+    out.setdefault("improvements",[]).append(row)
+
+
 def sweep(dry_run=False, event_fn=None):
     ts = time.strftime("%Y-%m-%dT%H:%M:%S+09:00")
     today = datetime.date.today().isoformat()
@@ -389,6 +405,7 @@ def sweep(dry_run=False, event_fn=None):
             dup = by_title[norm_title(title)]
         cls, src = classify_proposal(f.name, text, d, rules)
         state = proposal_state(f.name, text, d, rules)
+        _growth_input(out, d, state)
         out["proposal"]["states"][state] += 1
         out["proposal"]["state_lists"][state].append(label + age)
         out["proposal"]["classified_by"][src] = out["proposal"]["classified_by"].get(src, 0) + 1
@@ -473,6 +490,7 @@ def sweep(dry_run=False, event_fn=None):
             out["proposal"]["stale_count"] += 1
         cls, src = classify_proposal(f.name, text, d, rules)
         state = proposal_state(f.name, text, d, rules)
+        _growth_input(out, d, state)
         out["proposal"]["states"][state] += 1
         out["proposal"]["state_lists"][state].append(f.name + age)
         out["proposal"]["classified_by"][src] = out["proposal"]["classified_by"].get(src, 0) + 1

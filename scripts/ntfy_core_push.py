@@ -41,7 +41,8 @@ def is_night_quiet(now_dt: datetime | None = None) -> bool:
         import shift_rhythm_guard as _srg
         _res = _srg.is_quiet_now(now_dt)
         if _res.get("decided"):
-            return bool(_res.get("in_quiet"))
+            if _res.get("in_quiet") or os.getenv("QUIET_HOURS_00_06_V1", "0") != "1":
+                return bool(_res.get("in_quiet"))
     except Exception:
         pass
     dt = now_dt or datetime.now(KST)
@@ -49,6 +50,9 @@ def is_night_quiet(now_dt: datetime | None = None) -> bool:
         dt = dt.replace(tzinfo=KST)
     else:
         dt = dt.astimezone(KST)
+    if os.getenv("QUIET_HOURS_00_06_V1", "0") == "1":
+        from notify_dedup import quiet_hours_active
+        return quiet_hours_active(dt.timestamp())
     return dt.hour >= 22 or dt.hour < 8
 
 
@@ -177,13 +181,15 @@ def push_notice(
     dry_run: bool = False,
     send_fn=None,
     force_push: bool = False,
+    critical_incident: bool = False,
 ) -> dict:
     """일반 알림 단일 진입점 — 야간무음·중복차단 후 피드 적재, 긴급만 ntfy 푸시.
 
     push_core 와 같은 게이트(야간무음 → 4시간/12시간 쿨다운 → pickle_alerts_feed.json 적재
     → quiet_feed_only[긴급 키워드 아니면 피드만])를 그대로 적용한다.
     """
-    if is_night_quiet(now_dt):
+    urgent = os.getenv("QUIET_HOURS_00_06_V1", "0") == "1" and critical_incident is True
+    if not urgent and is_night_quiet(now_dt):
         return {"ok": True, "sent": False, "reason": "night_quiet", "kind": kind}
 
     from notify_dedup import should_send
@@ -192,7 +198,7 @@ def push_notice(
     if not dry_run:
         allow, dedup_reason = should_send(
             "ntfy_core_push", topic or DEFAULT_TOPIC, kind, f"{title} {body}",
-            gap_min=gap_min, again_hours=again_hours, key=key,
+            gap_min=gap_min, again_hours=again_hours, key=key, critical=urgent,
         )
         if not allow:
             return {"ok": True, "sent": False, "reason": "dedup", "detail": dedup_reason, "kind": kind}
@@ -203,7 +209,7 @@ def push_notice(
     try:
         _append_feed(kind, title, body, key)
         is_urgent = any(w in (title + " " + body).lower() for w in _URGENT_WORDS)
-        if os.environ.get("NTFY_FORCE_PUSH") != "1" and not is_urgent and not force_push:
+        if os.environ.get("NTFY_FORCE_PUSH") != "1" and not is_urgent and not force_push and not urgent:
             return {"ok": True, "sent": False, "feed_only": True, "reason": "quiet_feed_only", "kind": kind, "title": title}
         if send_fn is not None:
             status = send_fn(title, body, tags=tags)

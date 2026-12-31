@@ -6,7 +6,7 @@
 """
 import json, os, sys, re, hashlib
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 HERMES_HOME = Path.home() / '.hermes'
 PROFILE = os.environ.get('HERMES_PROFILE', 'jiwoo_hermes_bot')
@@ -43,10 +43,28 @@ def classify_section(source_section: str, message: str) -> str:
             return section
     return 'TASK'
 
+CAP_RELAX_ENV = 'CAP_RELAX_V1'
+CAP_LEGACY_DAILY = 5
+CAP_DAILY_NORMAL = 50
+CAP_BATCH_MAX = 20
+CAP_DAILY_BRAKE = 150
+KST = timezone(timedelta(hours=9))
+
+
+def _cap_relax_enabled():
+    return os.environ.get(CAP_RELAX_ENV, '1').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _resolve_caps():
+    if not _cap_relax_enabled():
+        return CAP_LEGACY_DAILY, CAP_LEGACY_DAILY, CAP_DAILY_BRAKE, False
+    return min(CAP_DAILY_NORMAL, CAP_DAILY_BRAKE), CAP_BATCH_MAX, CAP_DAILY_BRAKE, True
+
+
 AUTO_PROMOTION_ENABLED = os.environ.get('AUTO_PROMOTION_ENABLED', '').lower() in ('1', 'true', 'yes')
 AUTO_PROMOTION_TYPES = {'decision', 'lesson'}
 AUTO_PROMOTION_MIN_QUALITY = 70
-AUTO_PROMOTION_DAILY_LIMIT = 5
+AUTO_PROMOTION_DAILY_LIMIT = CAP_DAILY_NORMAL if _cap_relax_enabled() else CAP_LEGACY_DAILY
 
 quality_threshold = 30
 routed = 0
@@ -79,15 +97,38 @@ for f in candidates:
         continue
     seen.add(key)
     deduped.append(f)
-candidates = deduped[:AUTO_PROMOTION_DAILY_LIMIT]
+daily_cap, batch_cap, daily_brake, cap_relax = _resolve_caps()
+today_kst = datetime.now(KST).date().isoformat()
+cap_state_path = promotion_queue / '.cap_state_knowledge_router.json'
+try:
+    cap_state = json.loads(cap_state_path.read_text(encoding='utf-8'))
+except Exception:
+    cap_state = {}
+if cap_state.get('date') != today_kst:
+    cap_state = {'date': today_kst, 'count': 0}
+daily_count = int(cap_state.get('count', 0) or 0)
+
+if daily_count >= daily_brake:
+    allowed = 0
+    overflow_reason = 'daily_brake'
+elif daily_count >= daily_cap:
+    allowed = 0
+    overflow_reason = 'daily_cap'
+else:
+    allowed = min(batch_cap, daily_cap - daily_count, daily_brake - daily_count)
+    overflow_reason = 'batch_or_daily_cap'
+
+candidates = deduped[:allowed]
+overflow = deduped[allowed:]
 
 review_root = promotion_queue / 'review'
 review_root.mkdir(parents=True, exist_ok=True)
 approved = 0
 reviewed = 0
+deferred = 0
 for f in candidates:
     reviewed += 1
-    asset_id = f"AUTO-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
+    asset_id = f"AUTO-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}-{reviewed:02d}"
     target_section = f.get('type', 'task').upper()
     target_dir = knowledge_root / target_section
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -97,10 +138,10 @@ for f in candidates:
         f"id: {asset_id}",
         f"type: {target_section}",
         f"status: approved",
-        f"created: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}",
+        f"created: {today_kst}",
         f"source: session_harvest",
         f"quality_score: {f.get('quality_score', 0)}",
-        f"review_date: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}",
+        f"review_date: {today_kst}",
         f"---",
         "",
         f"# {asset_id}",
@@ -111,8 +152,48 @@ for f in candidates:
     try:
         target_path.write_text(body, encoding='utf-8')
         approved += 1
+        daily_count += 1
     except Exception as e:
         print(f"auto_promotion_failed: {e}", file=sys.stderr)
 
-print(f"[AUTO_PROMOTION] reviewed={reviewed} approved={approved} threshold={AUTO_PROMOTION_MIN_QUALITY} types={sorted(AUTO_PROMOTION_TYPES)} daily_limit={AUTO_PROMOTION_DAILY_LIMIT}")
+for idx, f in enumerate(overflow, 1):
+    asset_id = f"OVERFLOW-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}-{idx:03d}"
+    target_section = f.get('type', 'task').upper()
+    target_path = review_root / f"{asset_id}.md"
+    body = "\n".join([
+        f"---",
+        f"id: {asset_id}",
+        f"type: {target_section}",
+        f"status: review",
+        f"overflow_reason: {overflow_reason}",
+        f"created: {today_kst}",
+        f"source: session_harvest",
+        f"quality_score: {f.get('quality_score', 0)}",
+        f"review_date: {today_kst}",
+        f"---",
+        "",
+        f"# {asset_id}",
+        "",
+        f"{f.get('message', '')}",
+        "",
+    ])
+    try:
+        target_path.write_text(body, encoding='utf-8')
+        deferred += 1
+    except Exception as e:
+        print(f"auto_promotion_overflow_failed: {e}", file=sys.stderr)
+
+cap_state = {'date': today_kst, 'count': daily_count}
+try:
+    cap_state_path.parent.mkdir(parents=True, exist_ok=True)
+    cap_state_path.write_text(json.dumps(cap_state, ensure_ascii=False), encoding='utf-8')
+except Exception as e:
+    print(f"cap_state_save_failed: {e}", file=sys.stderr)
+
+print(
+    f"[AUTO_PROMOTION] reviewed={reviewed} approved={approved} deferred={deferred} "
+    f"threshold={AUTO_PROMOTION_MIN_QUALITY} types={sorted(AUTO_PROMOTION_TYPES)} "
+    f"daily_limit={daily_cap} batch_limit={batch_cap} daily_brake={daily_brake} "
+    f"daily_count={daily_count} cap_relax_v1={int(cap_relax)}"
+)
 sys.exit(0 if approved > 0 else 2)

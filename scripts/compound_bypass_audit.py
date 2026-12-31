@@ -171,8 +171,19 @@ def _codepack_archive_scope_v1() -> bool:
     return os.environ.get("COMPOUND_BYPASS_CODEPACK_ARCHIVE_V1", "1").strip() != "0"
 
 
+def _skip_tests_scope_v1() -> bool:
+    """261231 261231-277: tests/ 디렉터리(합성 테스트 픽스처)는 라이브 L9 우회 감지 스코프에서 분리.
+    롤백(1초): COMPOUND_BYPASS_SKIP_TESTS_V1=0 → 예전처럼 포함."""
+    return os.environ.get("COMPOUND_BYPASS_SKIP_TESTS_V1", "1").strip() != "0"
+
+
 def _scan_skip_parts() -> tuple:
-    return _SKIP_DIRS + (("codepack_modules",) if _codepack_archive_scope_v1() else ())
+    extra = ()
+    if _codepack_archive_scope_v1():
+        extra += ("codepack_modules",)
+    if _skip_tests_scope_v1():
+        extra += ("tests",)
+    return _SKIP_DIRS + extra
 
 
 def scan() -> dict:

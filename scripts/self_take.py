@@ -100,7 +100,7 @@ def _assignment_blocked(meta, who, busy):
 
 
 
-def _unblock_counts(root):
+def _unblock_counts(root, pending=None):
     """이 티켓이 끝나면 풀리는 후속 대기 티켓 수(261225-ADVICE19 · 읽기 전용).
 
     depends_on · '선행 미완료' 사유에 이 티켓 id 를 적은 대기 티켓을 센다.
@@ -108,14 +108,14 @@ def _unblock_counts(root):
     counts = {}
     _tid_re = re.compile(r"\d{6}-[A-Za-z0-9]+(?:[-_][A-Za-z0-9가-힣]+)*")
     try:
-        _pfs = list(qb.pending_files(root))
+        _pfs = list(qb.pending_files(root)) if pending is None else pending
     except Exception:
         return counts
     for _p in _pfs:
         if ".bak" in _p.name:
             continue
         try:
-            _m, _ = qb.parse(_p)
+            _m = qb.parse(_p)[0] if pending is None else pending[_p][0]
         except Exception:
             continue
         _ids = set()
@@ -137,9 +137,62 @@ def _unblock_counts(root):
     return counts
 
 
-def candidates(root, who, size=None, max_est=None):
+def candidates(root, who, size=None, max_est=None, *, pending=None, ticket_id=""):
     """내가 지금 가져갈 수 있는 대기 티켓 — 우선순위 숫자 오름차순."""
     out = []
+    busy = _candidate_busy_files(root) if pending is None else None
+    for p in qb.pending_files(root):
+        if ".bak" in p.name:
+            continue
+        meta, body = qb.parse(p)
+        if pending is not None:
+            pending[p] = [meta, body, None, None]
+        if ticket_id and not (meta.get("id", "").upper() == ticket_id
+                              or p.name.upper().startswith(ticket_id + "_")):
+            continue
+        usable = qb.usable(p, meta, who)
+        if pending is not None:
+            pending[p][2] = usable
+        if not usable or (meta.get("status") or "").strip() == "보류":
+            continue
+        # 261219-120: claim 게이트와 같은 기준으로 거른다. 여기서 안 거르면 후보에 올라와
+        # 잡으려다 실패("앞 후보 3건이 모두 잡혔습니다" 처럼 보임)만 되풀이된다.
+        try:
+            gate = qb._claim_gate_block(meta, root, body) or ""
+            if pending is not None:
+                pending[p][3] = gate
+            if gate:
+                continue
+        except Exception:
+            pass
+        if busy is None:
+            busy = _candidate_busy_files(root)
+        if _assignment_blocked(meta, who, busy):
+            continue
+        if qb.resume_blocked_until(meta) is not None:
+            continue
+        if size:
+            want = qb.size_value(size)
+            have = qb.size_value(meta.get("size"))
+            if want and have and have != want:
+                continue
+            if want and not have:
+                continue
+        if max_est:
+            sec = qb._est_seconds(meta)
+            if sec and sec > max_est * 60:
+                continue
+        out.append((qb.meta_prio(meta), p.name, p, meta))
+    # 261225-ADVICE19: 같은 우선순위 안에서만 '풀리는 후속 대기 티켓 수'가 많은 순(동률 보조).
+    try:
+        _ub = _unblock_counts(root, pending) if out or pending is None else {}
+    except Exception:
+        _ub = {}
+    out.sort(key=lambda t: (t[0], -int(_ub.get(str(t[3].get("id") or "").strip().upper(), 0)), t[1]))
+    return out
+
+
+def _candidate_busy_files(root):
     busy = set(qb._busy_files(root))
     # 진행 중 티켓의 target: 칸도 잠금으로 본다(files:만 읽는 길의 빈틈 보완).
     _doing = Path(root) / "진행중"
@@ -152,44 +205,7 @@ def candidates(root, who, size=None, max_est=None):
                 busy.update(qb._ticket_files(_meta))
             except Exception:
                 continue
-    for p in qb.pending_files(root):
-        if ".bak" in p.name:
-            continue
-        meta, _body = qb.parse(p)
-        if not qb.usable(p, meta, who):
-            continue
-        if (meta.get("status") or "").strip() == "보류":
-            continue
-        # 261219-120: claim 게이트와 같은 기준으로 거른다. 여기서 안 거르면 후보에 올라와
-        # 잡으려다 실패("앞 후보 3건이 모두 잡혔습니다" 처럼 보임)만 되풀이된다.
-        try:
-            if qb._claim_gate_block(meta, root, _body):
-                continue
-        except Exception:
-            pass
-        if _assignment_blocked(meta, who, busy):
-            continue
-        if qb.resume_blocked_until(meta) is not None:
-            continue
-        if size:
-            want = qb.size_value(size)
-            have = qb.size_value(meta.get("size"))
-            if want and have and have != want:
-                continue
-            if want and not have:
-                continue  # 크기를 모르는 티켓은 그 크기 요청에서 뺀다
-        if max_est:
-            sec = qb._est_seconds(meta)
-            if sec and sec > max_est * 60:
-                continue
-        out.append((qb.meta_prio(meta), p.name, p, meta))
-    # 261225-ADVICE19: 같은 우선순위 안에서만 '풀리는 후속 대기 티켓 수'가 많은 순(동률 보조).
-    try:
-        _ub = _unblock_counts(root)
-    except Exception:
-        _ub = {}
-    out.sort(key=lambda t: (t[0], -int(_ub.get(str(t[3].get("id") or "").strip().upper(), 0)), t[1]))
-    return out
+    return busy
 
 
 def one_line(meta, p):
@@ -313,7 +329,10 @@ def _claim_top3_lines(out):
 def do_take(a):
     root = Path(a.root)
     who = a.who.lower()
-    cands = candidates(root, who, a.size, a.max_est)
+    # 이번 호출에서 읽은 대기열만 순위 계산과 빈 큐 진단에 재사용한다.
+    pending = {} if os.getenv("ASTRA_SUBTRACT_CPU_V1", "1") != "0" else None
+    cands = candidates(root, who, a.size, a.max_est, pending=pending,
+                       ticket_id=a.id.upper() if pending is not None else "")
 
     if a.id:
         tid = a.id.upper()
@@ -331,12 +350,16 @@ def do_take(a):
         cands = picked
 
     if not cands:
-        blocked = qb.blocked_tickets(root, who)
+        if pending is None:
+            blocked = [row[0] for row in qb.blocked_tickets(root, who)]
+        else:
+            blocked = [until for meta, _, usable, _ in pending.values()
+                       if usable and (until := qb.resume_blocked_until(meta)) is not None]
         print(f"[빈 큐] {who} 가 지금 가져갈 수 있는 대기 티켓이 없습니다.")
         if blocked:
-            print(f"  다시 시작을 기다리는 티켓 {len(blocked)}건 (가장 빠른 {blocked[0][0].strftime('%Y-%m-%d %H:%M')})")
+            print(f"  다시 시작을 기다리는 티켓 {len(blocked)}건 (가장 빠른 {min(blocked).strftime('%Y-%m-%d %H:%M')})")
         try:
-            _top = _block_reason_top3(root, who)
+            _top = _block_reason_top3(root, who, pending)
             if _top:
                 print(_top)
         except Exception:
@@ -433,20 +456,25 @@ def do_take(a):
 
 
 
-def _block_reason_top3(root, who):
+def _block_reason_top3(root, who, pending=None):
     """빈 큐일 때 막힘 사유 TOP3 1줄 (2026-12-25 q153, 출력 전용 · 상태 변경 없음)."""
     from collections import Counter
     c = Counter()
     try:
-        for p in qb.pending_files(root):
+        for p in qb.pending_files(root) if pending is None else pending:
             if ".bak" in p.name:
                 continue
-            meta, body = qb.parse(p)
-            if not qb.usable(p, meta, who):
+            if pending is None:
+                meta, body = qb.parse(p)
+                usable, gate = qb.usable(p, meta, who), None
+            else:
+                meta, body, usable, gate = pending[p]
+            if not usable:
                 ow = str(meta.get("owner") or "any").strip()
                 c[("담당 지정(owner=%s)" % ow) if ow and ow.lower() != "any" else "선점 불가(벌칙·중복 등)"] += 1
                 continue
-            gate = qb._claim_gate_block(meta, root, body) or ""
+            if gate is None:
+                gate = qb._claim_gate_block(meta, root, body) or ""
             if not gate:
                 c["기타 사유"] += 1
                 continue

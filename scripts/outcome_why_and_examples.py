@@ -26,6 +26,9 @@ from typing import Any, Dict, List, Optional, Tuple
 SCHEMA = "outcome_why_ex_v1"
 VERSION = "1.0"
 FLAG = "OUTCOME_WHY_EX_V1"
+CAUSAL_FLAG = "CAUSAL_TRACE_V1"
+CAUSAL_SCHEMA = "outcome_causal_trace_v1"
+CAUSAL_FIELDS: Tuple[str, ...] = ("source", "prev_sha", "cur_sha", "stale_docs", "stale_tickets", "event_at", "observed_at")
 KST = timezone(timedelta(hours=9))
 
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -61,6 +64,13 @@ def flag_on(env: Optional[Dict[str, str]] = None) -> bool:
     if raw in _ROLLBACK_VALUES:
         return False
     return True
+
+
+def causal_flag_on(env: Optional[Dict[str, str]] = None) -> bool:
+    """CAUSAL_TRACE_V1 기본 1. 0/false/off/no면 기존 6칸 원장 포맷 그대로 유지."""
+    src = os.environ if env is None else env
+    raw = str(src.get(CAUSAL_FLAG, "1")).strip().lower()
+    return raw not in _ROLLBACK_VALUES
 
 
 def _now_iso() -> str:
@@ -535,6 +545,121 @@ def parse_why_entry(line: str) -> Optional[Dict[str, str]]:
     if tuple(out.keys()) != WHY_FIELDS:
         return None
     return out
+
+
+def _clean_causal_token(v: Any) -> str:
+    s = " ".join(str(v or "").replace("\r", " ").replace("\n", " ").replace("\t", " ").split())
+    return s.replace("|", "/")[:MAX_FIELD_LEN]
+
+
+def format_causal_trace(
+    change: Dict[str, Any],
+    causal: Optional[Dict[str, Any]] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """기존 6칸 원장(format_why_entry)을 100% 유지하면서 STALE 인과 추적(SHA→문서→열린 티켓)을 결합한다."""
+    base = format_why_entry(change)
+    if not causal_flag_on(env):
+        out = dict(base)
+        out["causal_status"] = "CAUSAL_TRACE_DISABLED"
+        out["causal_flag"] = "%s=0" % CAUSAL_FLAG
+        out["causal_line"] = ""
+        out["causal"] = None
+        return out
+    if not base.get("ok"):
+        out = dict(base)
+        out["causal_status"] = "BASE_WHY_INVALID"
+        out["causal_flag"] = "%s=1" % CAUSAL_FLAG
+        out["causal_line"] = ""
+        out["causal"] = None
+        return out
+    if not isinstance(causal, dict):
+        out = dict(base)
+        out["ok"] = False
+        out["causal_status"] = "CAUSAL_CHAIN_BROKEN"
+        out["causal_flag"] = "%s=1" % CAUSAL_FLAG
+        out["errors"] = list(base.get("errors") or []) + ["CAUSAL_NOT_DICT"]
+        out["causal_line"] = ""
+        out["causal"] = None
+        return out
+    source = _clean_causal_token(causal.get("source"))
+    prev_sha = _clean_causal_token(causal.get("prev_sha"))
+    cur_sha = _clean_causal_token(causal.get("cur_sha"))
+    ev_at = _norm_ts(str(causal.get("event_at") or ""))
+    obs_at = _norm_ts(str(causal.get("observed_at") or ""))
+    raw_docs = causal.get("stale_docs") if isinstance(causal.get("stale_docs"), list) else []
+    raw_tix = causal.get("stale_tickets") if isinstance(causal.get("stale_tickets"), list) else []
+    docs = [_clean_causal_token(x).replace(",", ";") for x in raw_docs if _clean_causal_token(x)]
+    tix = [_clean_causal_token(x).replace(",", ";") for x in raw_tix if _clean_causal_token(x)]
+    c_errs: List[str] = []
+    if not source:
+        c_errs.append("CAUSAL_MISSING_SOURCE")
+    if not prev_sha or not cur_sha or prev_sha == cur_sha:
+        c_errs.append("CAUSAL_SHA_UNCHANGED_OR_MISSING")
+    if not ev_at or not obs_at:
+        c_errs.append("CAUSAL_MISSING_DUAL_TIMES")
+    if c_errs:
+        out = dict(base)
+        out["ok"] = False
+        out["causal_status"] = "CAUSAL_CHAIN_BROKEN"
+        out["causal_flag"] = "%s=1" % CAUSAL_FLAG
+        out["errors"] = list(base.get("errors") or []) + c_errs
+        out["causal_line"] = ""
+        out["causal"] = None
+        return out
+    c_rec = {
+        "schema": CAUSAL_SCHEMA,
+        "source": source,
+        "prev_sha": prev_sha,
+        "cur_sha": cur_sha,
+        "stale_docs": docs,
+        "stale_tickets": tix,
+        "event_at": ev_at,
+        "observed_at": obs_at,
+    }
+    c_line = " | ".join([
+        "source=%s" % source,
+        "prev_sha=%s" % prev_sha,
+        "cur_sha=%s" % cur_sha,
+        "stale_docs=%s" % ",".join(docs),
+        "stale_tickets=%s" % ",".join(tix),
+        "event_at=%s" % ev_at,
+        "observed_at=%s" % obs_at,
+    ])
+    out = dict(base)
+    out["causal_status"] = "CAUSAL_OK"
+    out["causal_flag"] = "%s=1" % CAUSAL_FLAG
+    out["causal_line"] = c_line
+    out["causal"] = c_rec
+    return out
+
+
+def parse_causal_trace(line: str) -> Optional[Dict[str, Any]]:
+    """format_causal_trace 가 만든 1줄 인과 추적을 dict 로 되돌린다(왕복 검증용)."""
+    if not isinstance(line, str) or "\n" in line or "\r" in line:
+        return None
+    parts = line.split(" | ")
+    if len(parts) != len(CAUSAL_FIELDS):
+        return None
+    raw: Dict[str, str] = {}
+    for part in parts:
+        if "=" not in part:
+            return None
+        k, v = part.split("=", 1)
+        if k in raw:
+            return None
+        raw[k] = v
+    if tuple(raw.keys()) != CAUSAL_FIELDS:
+        return None
+    return {
+        "source": raw["source"],
+        "prev_sha": raw["prev_sha"],
+        "cur_sha": raw["cur_sha"],
+        "stale_docs": [x for x in raw["stale_docs"].split(",") if x],
+        "stale_tickets": [x for x in raw["stale_tickets"].split(",") if x],
+        "event_at": raw["event_at"],
+        "observed_at": raw["observed_at"],
+    }
 
 
 # ---------------------------------------------------------------------------

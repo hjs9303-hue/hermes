@@ -170,11 +170,17 @@ def _rel(p, home) -> str:
         return str(p)
 
 
+_TICKET_ID_KEY_RE = re.compile(r"^\d{6}-[A-Za-z0-9]")
+
+
 def _item(rank, name, key, value, unit, detail):
+    ks = str(key)
+    if ks == str(name) and _TICKET_ID_KEY_RE.match(ks):
+        ks = "ticket:" + ks  # 2026-12-31 keyring_3_2 gitleaks generic-api-key 오탐 방지
     return {
         "rank": int(rank),
         "name": str(name)[:120],
-        "key": str(key)[:240],
+        "key": ks[:240],
         "value": value,
         "unit": str(unit),
         "detail": str(detail).replace("\n", " ")[:240],
@@ -1765,6 +1771,15 @@ def stats_token_measured_norm_on() -> bool:
     return os.environ.get(STATS_TOKEN_MEASURED_NORM_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
 
 
+# 261231 261231-685 TOKEN_LEDGER_EXACT_V1: stats_layer 토큰 상태 UNKNOWN 100% 해소 + TRUE_ZERO/EXACT 분모 분리.
+# 롤백(1초): TOKEN_LEDGER_EXACT_V1=0 → 패치 전 분류·집계 동작 그대로(delete=0).
+TOKEN_LEDGER_EXACT_FLAG = "TOKEN_LEDGER_EXACT_V1"
+
+
+def token_ledger_exact_on() -> bool:
+    return os.environ.get(TOKEN_LEDGER_EXACT_FLAG, "1").strip().lower() not in ("0", "false", "off", "no", "")
+
+
 # ══════ 261230 STATS_OVERWRITE_UNKNOWN_V1: 낡은 UNKNOWN 고정(setdefault) 해제 ══════
 # 왜: 영수증에 한 번 UNKNOWN 으로 찍힌 token_usage 를 setdefault 가 그대로 붙잡아, 뒤에 들어온
 #     실측(MEASURED/EXACT/PARTIAL)을 영수증이 계속 못 받았다(측정값이 있어도 통계는 UNKNOWN).
@@ -1825,7 +1840,10 @@ def _sl_measured_partial(attr) -> bool:
         return False
     if stats_token_measured_norm_on():
         exp = attr.get("expected_calls")
-        if type(exp) is not int or exp < mc:
+        if token_ledger_exact_on():
+            if type(exp) is int and exp < mc:
+                return False
+        elif type(exp) is not int or exp < mc:
             return False  # 분모(기대 호출 수)를 모르면 '부분'이 아니라 UNKNOWN
     return True
 
@@ -1867,6 +1885,9 @@ def _sl_zero_token_proven(report, attr) -> bool:
         tk_tok = attr.get("tokens")
         if type(tk_tok) is int and tk_tok > 0:
             return False
+        mt_tok = attr.get("measured_tokens")
+        if type(mt_tok) is int and mt_tok > 0:
+            return False
     v11 = r.get("v11_consumption")
     if isinstance(v11, dict) and v11.get("allow_close") is True:
         nm = v11.get("new_model_calls")
@@ -1878,6 +1899,15 @@ def _sl_zero_token_proven(report, attr) -> bool:
     if meter.get("coverage_complete") is True:
         mc2 = meter.get("model_calls")
         if type(mc2) is int and mc2 == 0:
+            return True
+    if token_ledger_exact_on():
+        tmr = str(r.get("token_missing_reason") or "").strip()
+        perf = r.get("perf") if isinstance(r.get("perf"), dict) else {}
+        au = perf.get("actual_use") if isinstance(perf.get("actual_use"), dict) else {}
+        intake = r.get("intake") if isinstance(r.get("intake"), dict) else {}
+        if tmr == "true_zero_token":
+            return True
+        if bool(au.get("zero_token")) and (bool(intake.get("zero_token")) or str(au.get("mode") or "").startswith("skipped:")):
             return True
     return False
 
@@ -2313,7 +2343,8 @@ def build_stats_layer(home=None, now=None, hours=24):
     n = 0
     ph = {"lookup": [], "exec": [], "verify": []}
     dup, reclaim = [], []
-    tok = {k: 0 for k in STATS_LAYER_STATUSES}
+    _tok_fix = os.environ.get("TOKEN_MISSING_REASON_V1", "0").strip().lower() in ("1", "true", "on", "yes")
+    tok = {k: 0 for k in (STATS_LAYER_STATUSES + (("MEASURED",) if _tok_fix else ()))}
     unknown_zero_filled = 0
     missing_fields = 0
     try:
@@ -2345,6 +2376,14 @@ def build_stats_layer(home=None, now=None, hours=24):
             reclaim.append(float(rv))
         tu = d.get("token_usage") if isinstance(d.get("token_usage"), dict) else {}
         st = str(tu.get("status") or "UNKNOWN").strip().upper()
+        if st == "UNKNOWN" and token_ledger_exact_on():
+            _re_tu = (stats_layer_fields(d).get("token_usage") or {})
+            _re_st = str(_re_tu.get("status") or "UNKNOWN").strip().upper()
+            if _re_st in ("EXACT", "PARTIAL", "TRUE_ZERO"):
+                tu = _re_tu
+                st = _re_st
+        if _tok_fix and st in ("MEASURED", "MEASURED_EXACT", "MEASURED_PARTIAL"):
+            st = "MEASURED"
         if st not in tok:
             st = "UNKNOWN"
         tok[st] += 1
@@ -2357,7 +2396,7 @@ def build_stats_layer(home=None, now=None, hours=24):
         xs2 = sorted(xs)
         return round(xs2[min(len(xs2) - 1, int(len(xs2) * 0.95))], 1)
 
-    return {
+    res = {
         "schema": "stats_layer_v1", "enabled": True, "flag": STATS_LAYER_FLAG,
         "window_h": hours, "n": n, "missing_fields": missing_fields,
         "phase_ms_p95": {k: _p95(v) for k, v in ph.items()},
@@ -2369,6 +2408,14 @@ def build_stats_layer(home=None, now=None, hours=24):
         "token_status": tok, "unknown_zero_filled": unknown_zero_filled,
         "generated_at": _iso(),
     }
+    if token_ledger_exact_on():
+        _ex_n = tok.get("EXACT", 0)
+        _tz_n = tok.get("TRUE_ZERO", 0)
+        _uk_n = tok.get("UNKNOWN", 0)
+        _zt_den = _ex_n + _tz_n
+        res["zero_token_ratio"] = round(_tz_n / _zt_den, 4) if _zt_den > 0 else None
+        res["unknown_ratio"] = round(_uk_n / n, 4) if n > 0 else None
+    return res
 
 
 def _axis3_glue():
@@ -2533,6 +2580,181 @@ def _collect_timeline_tickets(h, now_ts=None):
             pass
 
 
+def query_routing(home=None, *, checkpoint=False):
+    """Read only. Existing refresh owns the checkpoint; hot queries reuse the latest cursor."""
+    import hashlib, math
+    if not enabled() or os.getenv("ENV") == "0":
+        return {"state":"NOT_FOUND","rollback":True}
+    home = Path(home or _home())
+    src = home / "state/model_duel_receipts.jsonl"
+    models = ("gemini_neon","codex_astra")
+    def interval(k,n):
+        if not n:
+            return None
+        z=1.959964
+        p=k/n
+        m=p+z*z/(2*n)
+        d=z*math.sqrt((p*(1-p)+z*z/(4*n))/n)
+        return [round((m-d)/(1+z*z/n),4),round((m+d)/(1+z*z/n),4)]
+    with _routing_lock:
+        try:
+            with src.open("rb") as fh:
+                st=os.fstat(fh.fileno())
+                key=[st.st_dev,st.st_ino]
+                def edge(offset):
+                    fh.seek(max(0,offset-256))
+                    return hashlib.sha256(fh.read(min(256,offset))).hexdigest()
+                wm=_routing_cache.get("wm")
+                if not wm and home==_home():
+                    try:
+                        snap=_snap_path()
+                        if snap.stat().st_size<4000000:
+                            wm=json.loads(snap.read_bytes()).get("duel_cursor_v1")
+                    except (OSError,ValueError,AttributeError):
+                        pass
+                if (not wm or "excluded" not in wm or wm["id"]!=key or not 0<=wm["offset"]<=st.st_size
+                        or wm["edge"]!=edge(wm["offset"]) or
+                        (st.st_size==wm["offset"] and wm["mtime"]!=st.st_mtime_ns)):
+                    wm=dict(id=key,offset=0,seen={},excluded=0,bad=0,duplicates=0,
+                            counts={m:[0]*6 for m in models})
+                else:
+                    import copy
+                    wm=copy.deepcopy(wm)
+                start=wm["offset"]
+                fh.seek(start)
+                delta=0
+                while fh.tell()<st.st_size:
+                    raw=fh.readline(min(65537,st.st_size-fh.tell()))
+                    if len(raw)>65536:
+                        raise ValueError("oversize")
+                    if not raw.endswith(b"\n"):
+                        break
+                    delta+=1
+                    wm["offset"]=fh.tell()
+                    try:
+                        r=json.loads(raw)
+                        model=r["model"]
+                        a,b,rc,sha,live=[r[k] for k in ("tests_passed","tests_total","rc","sha_ok","live_applied")]
+                        if (not isinstance(model,str) or not model.strip() or not isinstance(r["order_id"],str) or not r["order_id"].strip()
+                            or any(type(i) is not int for i in (a,b,rc)) or not 0<=a<=b or not 0<b<=10**9
+                            or type(sha) is not bool or type(live) is not bool):
+                            raise ValueError()
+                        if model not in models:
+                            wm["excluded"]+=1
+                            continue
+                        uid=hashlib.sha256(json.dumps([model,r["order_id"]]).encode()).hexdigest()
+                        value=[a,b,rc,sha,live]
+                        if uid in wm["seen"]:
+                            if wm["seen"][uid]!=value:
+                                raise ValueError()
+                            wm["duplicates"]+=1
+                            continue
+                        if len(wm["seen"])>=4096:
+                            return {"state":"ERROR","reason":"distinct_order_limit"}
+                        wm["seen"][uid]=value
+                        v=wm["counts"][model]
+                        for i,n in enumerate([1,int(rc==0),int(rc==0 and sha and a==b),a,b,int(live)]):
+                            v[i]+=n
+                    except (ValueError,KeyError,TypeError,RecursionError):
+                        wm["bad"]+=1
+                if src.stat()!=st and (src.stat().st_ino!=st.st_ino or src.stat().st_size!=st.st_size or src.stat().st_mtime_ns!=st.st_mtime_ns):
+                    return {"state":"STALE","reason":"source_changed"}
+                wm.update(edge=edge(wm["offset"]),mtime=st.st_mtime_ns)
+                _routing_cache["wm"]=wm
+                if checkpoint:
+                    return wm
+                if wm["bad"] or wm["offset"]<st.st_size:
+                    return {"state":"ERROR" if wm["bad"] else "STALE","malformed":wm["bad"],"partial":wm["offset"]<st.st_size}
+                if not wm["seen"]:
+                    return {"state":"NOT_FOUND"}
+                if not -60<=time.time()-st.st_mtime<=7200:
+                    return {"state":"STALE","reason":"mtime"}
+                rows=[]
+                for m in models:
+                    n,ok,success,a,b,live=wm["counts"][m]
+                    rate=lambda k:round(k/n,4) if n else None
+                    rows.append(dict(model=m,n=n,rc0=ok,rc0_rate=rate(ok),success=success,
+                        success_rate=rate(success),wilson95=interval(success,n),tests_passed=a,
+                        tests_total=b,test_rate=round(a/b,4) if b else None,live_applied=live,
+                        live_rate=rate(live),live_wilson95=interval(live,n)))
+                low=min(x["n"] for x in rows)<5
+                return dict(state="FOUND",generated_at_kst=_iso(),delta_rows=delta,byte_offset=wm["offset"],
+                    excluded_other_models=wm["excluded"],duplicates=wm["duplicates"],models=rows,confidence_badge="LOW_EXPLORE" if low else "OBSERVED",
+                    routing_top=[] if low else [max(rows,key=lambda x:x["wilson95"][0])["model"]],
+                    anomalies=[],three_line_ko=["중복 제외 %d건"%len(wm["seen"]),"성공은 rc=0·SHA 확인·시험 전부 통과",
+                    "모델별 5건 미만 포함, 자동 선택 보류" if low else "신뢰하한 순 참고용"])
+        except FileNotFoundError:
+            return {"state":"NOT_FOUND"}
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,OverflowError) as exc:
+            return {"state":"ERROR","reason":type(exc).__name__}
+
+
+import threading as _routing_threading
+_routing_lock=_routing_threading.Lock()
+_routing_cache={}
+
+
+# ---------- 261231 NOTICE_AUTO_TRIM_METRIC_V1: 240자 초과 공지 자동 축약 발동 건수(일일 관측 지표) ----------
+# 원천: ~/.hermes/logs/team_bus_auto_trim.log — team_bus._tb_trim_log() 가 축약 1건마다
+#       "YYYY-MM-DD HH:MM:SS {json}" 1줄 적는다(읽기 전용 · 원본 무수정 · 새 DB·데몬 0).
+# 산출: doc["notice_auto_trim"] = {date, today_count, last_24h, total, last_at, ...}
+# 롤백(1초): STATS_CORE_NOTICE_TRIM_V1=0 → 키를 붙이지 않는다(기존 스냅샷과 동일).
+NOTICE_TRIM_FLAG = "STATS_CORE_NOTICE_TRIM_V1"
+NOTICE_TRIM_SCHEMA = "notice_auto_trim_v1"
+NOTICE_TRIM_LOG_REL = os.path.join("logs", "team_bus_auto_trim.log")
+
+
+def notice_trim_on() -> bool:
+    return _truthy(NOTICE_TRIM_FLAG, "1")
+
+
+def build_notice_auto_trim(home=None, now=None):
+    """일일 공지 자동 축약 발동 건수(읽기 전용 집계 · 실패해도 통계 무영향)."""
+    home_p = Path(home) if home else _home()
+    log_p = home_p / NOTICE_TRIM_LOG_REL
+    now_dt = now if isinstance(now, _dt.datetime) else _now()
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=KST)
+    now_dt = now_dt.astimezone(KST)
+    today = now_dt.strftime("%Y-%m-%d")
+    now_ts = now_dt.timestamp()
+    out = {
+        "schema": NOTICE_TRIM_SCHEMA, "date": today,
+        "today_count": 0, "last_24h": 0, "total": 0,
+        "last_at": "", "log_exists": log_p.is_file(),
+        "log_path": str(log_p), "rollback": "%s=0" % NOTICE_TRIM_FLAG,
+    }
+    if not out["log_exists"]:
+        return out
+    today_count = 0
+    last_24h = 0
+    total = 0
+    last_ts = None
+    try:
+        for line in _tail_lines(log_p, max_bytes=2_000_000):
+            t = line.strip()
+            if len(t) < 19:
+                continue
+            try:
+                ts = _dt.datetime.strptime(t[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+            except Exception:
+                continue
+            total += 1
+            if ts.strftime("%Y-%m-%d") == today:
+                today_count += 1
+            if 0 <= (now_ts - ts.timestamp()) <= 86400:
+                last_24h += 1
+            if last_ts is None or ts > last_ts:
+                last_ts = ts
+    except Exception as e:  # noqa: BLE001
+        out["error"] = "%s: %s" % (type(e).__name__, str(e)[:100])
+    out["today_count"] = today_count
+    out["last_24h"] = last_24h
+    out["total"] = total
+    out["last_at"] = last_ts.isoformat(timespec="seconds") if last_ts else ""
+    return out
+
+
 def build_all(home=None, top_n: int = 10):
     t0 = time.perf_counter()
     home_p = Path(home) if home else _home()
@@ -2549,6 +2771,10 @@ def build_all(home=None, top_n: int = 10):
         "home": str(home_p), "categories": cats,
     }
     # 261229 슬롯1 #7: 큐 정본 창구 1칸(대기·진행중·보류·완료·제안함·취소) — 다른 화면이 stats_core 하나만 봐도 같은 숫자.
+    if enabled() and os.getenv("ENV")!="0":
+        cursor=query_routing(home_p,checkpoint=True)
+        if "offset" in cursor:
+            doc["duel_cursor_v1"]=cursor
     _cqq = _canon_queue(home_p)
     if _cqq:
         doc["queue_canon"] = _cqq
@@ -2577,6 +2803,19 @@ def build_all(home=None, top_n: int = 10):
             doc["active_tickets"] = []
             doc["recent_done_2h"] = []
             doc["timeline_meta"] = {"error": "%s: %s" % (type(_tl_e).__name__, str(_tl_e)[:100])}
+    # 261231 NOTICE_AUTO_TRIM_METRIC_V1: 공지 자동 축약 일일 발동 건수 관측 지표
+    if notice_trim_on():
+        try:
+            doc["notice_auto_trim"] = build_notice_auto_trim(home_p)
+        except Exception as _nt_e:  # noqa: BLE001
+            doc["notice_auto_trim"] = {"schema": NOTICE_TRIM_SCHEMA,
+                                       "error": "%s: %s" % (type(_nt_e).__name__, str(_nt_e)[:100])}
+    if os.environ.get("STATS_WIRING_HUB_V1", "0").strip().lower() in ("1", "true", "on", "yes"):
+        try:
+            import stats_wiring_hub as _swh
+            doc["wiring_gate_hub"] = _swh.build_wiring_gate_hub(home_p, unwired_cat=cats.get("unwired"))
+        except Exception as _wh_e:
+            doc["wiring_gate_hub"] = {"schema": "wiring_gate_hub_v1", "status": "UNKNOWN", "error": type(_wh_e).__name__}
     doc["summary_lines"] = summary_lines(doc)
     return doc
 
@@ -2623,6 +2862,10 @@ def compact_doc(doc) -> dict:
     }
     if isinstance(doc.get("queue_canon"), dict):
         out["queue_canon"] = doc["queue_canon"]
+    if isinstance(doc.get("notice_auto_trim"), dict):
+        _nt = doc["notice_auto_trim"]
+        out["notice_auto_trim"] = {"date": _nt.get("date"), "today_count": _nt.get("today_count"),
+                                   "last_24h": _nt.get("last_24h")}
     for key, _title in CATEGORIES:
         c = cats.get(key) or {}
         out["categories"][key] = {
@@ -2832,6 +3075,18 @@ def main(argv=None) -> int:
         doc = get_doc(live=a.live)
         print(render_top10(doc, n=max(1, a.n), as_json=a.json))
         return 0
+    if a.cmd == "query" and a.category == "routing":
+        result=query_routing()
+        if os.getenv("OFA_ENGINE_V1") == "1" and os.getenv("ENV") != "0":
+            try:
+                from ofa_decision_engine_v1 import decide, CORE_ROUTER, CORE_DATA, MAP_OUTCOME, AXIS_TIME
+                result["ofa_read_only"] = decide(CORE_ROUTER | CORE_DATA, MAP_OUTCOME,
+                                                 result["state"], AXIS_TIME, side_effect=False)
+            except Exception as exc:
+                result["ofa_read_only"] = {"verdict": "BLOCK_AUTO", "reason_code": "OFA_ERROR",
+                                           "error": type(exc).__name__}
+        print(json.dumps(result,ensure_ascii=False,separators=(",",":")))
+        return int(result["state"]=="ERROR")
     if a.cmd == "query":
         if a.category not in CATEGORY_KEYS:
             print("알 수 없는 분류: %s (가능: %s)" % (a.category, ", ".join(CATEGORY_KEYS)))
@@ -3300,6 +3555,92 @@ class _SelfTest(unittest.TestCase):
             self.assertNotIn("d05_accounting", nb_rb)
         finally:
             os.environ.pop("DELTA_48H_V1", None)
+
+
+    def test_13_notice_auto_trim_metric(self):
+        # 261231 NOTICE_AUTO_TRIM_METRIC_V1: 일일 공지 자동 축약 발동 건수 관측 지표
+        logs = self.home / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "team_bus_auto_trim.log").write_text(
+            "2026-12-31 09:00:00 {\"topic\": \"#총괄\", \"orig_len\": 300}\n"
+            "2026-12-31 13:47:27 {\"topic\": \"#총괄\", \"orig_len\": 310}\n"
+            "2026-12-30 23:00:00 {\"topic\": \"#총괄\", \"orig_len\": 250}\n"
+            "2026-12-20 10:00:00 {\"topic\": \"#총괄\", \"orig_len\": 260}\n"
+            "bad line without ts\n",
+            encoding="utf-8")
+        now = _dt.datetime(2026, 12, 31, 14, 0, 0, tzinfo=KST)
+        m = build_notice_auto_trim(self.home, now=now)
+        self.assertEqual(m["schema"], NOTICE_TRIM_SCHEMA)
+        self.assertEqual(m["date"], "2026-12-31")
+        self.assertEqual(m["today_count"], 2)
+        self.assertEqual(m["last_24h"], 3)
+        self.assertEqual(m["total"], 4)
+        self.assertEqual(m["last_at"], "2026-12-31T13:47:27+09:00")
+        doc = build_all()
+        self.assertIn("notice_auto_trim", doc)
+        self.assertEqual(doc["notice_auto_trim"]["today_count"], 2)
+        self.assertEqual(set(doc["categories"].keys()), set(CATEGORY_KEYS))
+        self.assertEqual(len(doc["summary_lines"]), 11)
+        c = compact_doc(doc)
+        self.assertIn("notice_auto_trim", c)
+        self.assertLess(len(json.dumps(c, ensure_ascii=False, separators=(",", ":"))), 8000)
+        # 롤백: STATS_CORE_NOTICE_TRIM_V1=0 → 키 미부착
+        os.environ[NOTICE_TRIM_FLAG] = "0"
+        try:
+            self.assertNotIn("notice_auto_trim", build_all())
+        finally:
+            os.environ.pop(NOTICE_TRIM_FLAG, None)
+        # 로그 없음 → 0건(예외 없음)
+        os.remove(logs / "team_bus_auto_trim.log")
+        m0 = build_notice_auto_trim(self.home, now=now)
+        self.assertEqual(m0["today_count"], 0)
+        self.assertFalse(m0["log_exists"])
+
+    def test_14_token_ledger_exact_v1(self):
+        # 261231-685 TOKEN_LEDGER_EXACT_V1: TRUE_ZERO / EXACT / PARTIAL / UNKNOWN 분리 및 분모 분리
+        with tempfile.TemporaryDirectory() as td:
+            th = Path(td)
+            rd = th / "state" / "work_core_runs"
+            rd.mkdir(parents=True, exist_ok=True)
+            r_tz = {
+                "token_missing_reason": "true_zero_token",
+                "intake": {"zero_token": True},
+                "perf": {"actual_use": {"mode": "skipped:zero_token_recipe_done", "zero_token": True},
+                         "tokens": {"attribution": {"state": "UNKNOWN", "measured_calls": 0, "tokens": None}}},
+                "token_usage": {"input": None, "output": None, "cached": None, "status": "UNKNOWN"},
+            }
+            r_ex = {
+                "perf": {"tokens": {"attribution": {
+                    "state": "MEASURED", "reason": "measured_complete", "complete": True,
+                    "expected_calls": 1, "measured_calls": 1, "tokens": 120, "in": 80, "out": 40}}},
+            }
+            r_pt = {
+                "token_missing_reason": "completeness_unverified",
+                "perf": {"tokens": {"attribution": {
+                    "state": "UNKNOWN", "reason": "completeness_unverified",
+                    "measured_calls": 2, "measured_tokens": 500, "expected_calls": None, "complete": False}}},
+            }
+            r_uk = {
+                "token_missing_reason": "no_ticket_rows",
+                "perf": {"actual_use": {"mode": "verify_only", "zero_token": False},
+                         "tokens": {"attribution": {"state": "UNKNOWN", "measured_calls": 0, "tokens": None}}},
+            }
+            for i, rec in enumerate((r_tz, r_ex, r_pt, r_uk), 1):
+                (rd / f"run_20261231_19000{i}_100_{i}.json").write_text(json.dumps(rec), encoding="utf-8")
+            sl = build_stats_layer(th)
+            self.assertEqual(sl["token_status"], {"EXACT": 1, "PARTIAL": 1, "TRUE_ZERO": 1, "UNKNOWN": 1})
+            self.assertEqual(sl["zero_token_ratio"], 0.5)   # TRUE_ZERO / (EXACT + TRUE_ZERO) = 1 / 2
+            self.assertEqual(sl["unknown_ratio"], 0.25)     # UNKNOWN / n = 1 / 4
+            # 롤백: TOKEN_LEDGER_EXACT_V1=0 → 패치 전 동작 복구
+            os.environ[TOKEN_LEDGER_EXACT_FLAG] = "0"
+            try:
+                sl_rb = build_stats_layer(th)
+                self.assertEqual(sl_rb["token_status"]["UNKNOWN"], 4)
+                self.assertEqual(sl_rb["token_status"]["TRUE_ZERO"], 0)
+                self.assertNotIn("zero_token_ratio", sl_rb)
+                self.assertNotIn("unknown_ratio", sl_rb)
+            finally:
+                os.environ.pop(TOKEN_LEDGER_EXACT_FLAG, None)
 
 
 def selftest() -> int:

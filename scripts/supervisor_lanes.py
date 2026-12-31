@@ -12,6 +12,18 @@ except Exception:
 
 Q="/home/fred9303/.hermes/local_queue/백로그_큐"
 APPS={"뮤직":["뮤직","MuseWave","music"],"교번":["교번","shift"],"공부":["공부","study"],"투자":["투자","무한","VR"],"대시보드":["대시보드","협업관제","collab"]}
+
+def _r005_fix_text(txt, tid="", title="", assume_nonwrite=True):
+    """261231 R005_DIRECT_UNIFY_V1(기본 ON · =0 롤백): 승격 티켓도 공용 R005 보완(qb_add)을 거친다."""
+    try:
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        from qb_modules import qb_add as _r5
+        return _r5.r005_fix_text(txt, tid, title, assume_nonwrite=assume_nonwrite)
+    except Exception:
+        return txt
+
 def app_of(name):
     for a,ks in APPS.items():
         if any(k in name for k in ks): return a
@@ -58,8 +70,8 @@ def _done_proposal_refs():
                     for m in re.finditer(r"제안\s*(?:번호)?\s*[:：]?\s*(\d+)", ln):
                         refs.setdefault(m.group(1), os.path.basename(fp))
                     break
-    except Exception:
-        pass
+    except Exception as _io_exc:
+        print(f"[io_warn] _done_proposal_refs: {_io_exc}", file=sys.stderr)
     _DONE_PROP_REFS = refs
     return refs
 
@@ -109,6 +121,7 @@ if len(_waiting_now)<25:
                 _sigline='intake_sig: "proposal_auto_promote_v1"\n'
                 full=(full.replace("---\n","---\n"+_sigline,1) if full.startswith("---\n")
                       else "---\n"+_sigline+"---\n\n"+full)
+            full=_r005_fix_text(full, os.path.splitext(os.path.basename(p))[0])
             open(dst,"w",encoding="utf-8").write(full); os.remove(p); promoted.append(os.path.basename(p))
     _waiting_now=glob.glob(Q+"/대기/*.md")
 if len(_waiting_now)<25:
@@ -136,6 +149,7 @@ if len(_waiting_now)<25:
         t+=f"\n\n## 유입 상한 승격 ({time.strftime('%F %T')})\n- 대기가 20건 미만이라 보류에서 순번대로 승격했다.\n"
         dst=os.path.join(Q,"대기",os.path.basename(p))
         if not os.path.exists(dst):
+            t=_r005_fix_text(t, os.path.splitext(os.path.basename(p))[0])
             open(dst,"w",encoding="utf-8").write(t); os.remove(p); promoted.append(os.path.basename(p))
 try:
     import load_gate as _lg_sl
@@ -249,8 +263,8 @@ def _done_ids_big():
                 _mm = re.search(r'(?m)^id:\s*"?([^"\n]+)"?', _head)
                 if _mm:
                     ids.add(_mm.group(1).strip().upper())
-            except OSError:
-                pass
+            except OSError as _io_exc:
+                print(f"[io_warn] _done_ids: {_io_exc}", file=sys.stderr)
     _DONE_IDS_CACHE = ids
     return ids
 
@@ -458,7 +472,8 @@ for sf in glob.glob(os.path.expanduser("~/.hermes/worker_status/*.json")):
         try:
             _q=json.load(open(os.path.expanduser("~/.hermes/state/gemini_quota_until.json"),encoding="utf-8"))
             if float(_q.get("until",0))>time.time(): continue
-        except Exception: pass
+        except Exception as _io_exc:
+            print(f"[io_warn] gemini_quota_until: {_io_exc}", file=sys.stderr)
     try: st=json.load(open(sf,encoding="utf-8"))
     except Exception: continue
     # 261227-300: design_only(읽기 전용 점검봇) 역할은 자동 배정 풀에서 제외 (gemini_agent 오배정)
@@ -578,7 +593,8 @@ out["file_lanes"] = {"serial": "declared_files_conflict_skip", "parallel": "inde
 # 수신 확인: 지난 배치 계획의 티켓이 아직 대기에 있으면 미수신으로 기록한다
 prev={}
 try: prev=json.load(open("/mnt/nas_10tb/hermes/04_에이전트_협업/공유/lane_plan.json",encoding="utf-8"))
-except Exception: pass
+except Exception as _io_exc:
+    print(f"[io_warn] lane_plan_prev: {_io_exc}", file=sys.stderr)
 waiting_names={os.path.basename(p) for p in waiting}
 # 수신율은 실제로 담당자가 배정된 건만 분모로 삼는다(미정은 미수신이 아니다)
 _assigned=[x for x in prev.get("plan",[]) if x.get("worker") and not x["worker"].startswith("미정")]
@@ -743,6 +759,15 @@ for x in plan:
                     t=re.sub(r'(?m)^(---\s*)$', lambda m,_k=_k,_v=_v: m.group(1)+'\n%s: "%s"'%(_k,_v), t, count=1)
             t+=f"\n\n## 확정 배정 ({time.strftime('%F %T')})\n- 감독관이 {w}에게 확정 배정했다. 바로 시작하고 진행 기록을 남긴다.\n"
             open(dstf,"w",encoding="utf-8").write(t); os.remove(src)
+            try:  # 261231-188: 확정 배정도 공식 claim 처럼 C2_PREFLIGHT 승인 기준선을 남긴다(롤백: SUPERVISOR_C2_BASELINE_V1=0)
+                if os.getenv("SUPERVISOR_C2_BASELINE_V1", "1").strip() == "1":
+                    import free_preflight as _fp_sup
+                    _snap = _fp_sup.c2_record_approved(dstf, t)
+                    if _snap:
+                        print("[C2_PREFLIGHT] 확정배정 승인 기준선 기록 — %s (%d파일)" % (
+                            _snap.get("ticket"), len(_snap.get("files_sha256") or {})))
+            except Exception:
+                pass
             _confirmed.append({"ticket":x["ticket"],"worker":w})
             try:  # 261229-594: 확정 배정 1줄 → 워커별 dispatch 파일 (롤백 ASSIGN_DISPATCH_FILE_V1=0)
                 from zr_modules import dispatch_file as _df

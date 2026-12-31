@@ -1287,6 +1287,21 @@ def three_bin_pass(now, dry, stamp):
         br = str(m.get("blocked_reason") or "")
         parts = [x.strip() for x in br.split(";")
                  if x.strip() and not x.strip().startswith("재개시각 대기")]
+        # 261231 NEON_DEP_UNLOCK_GUARD: 잔여 차단 사유(BASE_SHA 불일치·사람 결정 등)가 있으면 시간대기→대기 자동 복귀 보류.
+        # 기본 꺼짐(DEP_UNLOCK_BLOCK_GUARD_V1=0). 기존 STOP_LINE_WIRE_V1 카운터/상태와 중첩하지 않는다.
+        if os.environ.get("DEP_UNLOCK_BLOCK_GUARD_V1", "0").strip() == "1":
+            _lk = locked_ticket_reason(m)
+            _other_block = any(
+                str(m.get(k) or "").strip()
+                and str(m.get(k) or "").strip().lower() not in ("0", "false", "no", "n", "none", "null")
+                and not stale_reason(m.get(k))
+                for k in ("hold_reason", "gate_reason", "hq_hold", "blocked_by")
+            )
+            if (any(not stale_reason(x) and not _derived_blocker_note_stale(m, x) for x in parts)
+                    or human_blocked(m)
+                    or bool(_lk and not _lk.startswith("status_mismatch"))
+                    or _other_block):
+                continue
         upd = {"ready": "true", "status": "대기",
                "blocked_reason": "; ".join(parts).replace('"', "'")}
         _three_bin_move(p, "대기", now, stamp, dry,

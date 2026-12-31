@@ -316,6 +316,18 @@ def _record_usage_line(model, provider, usage, agent: str = "", prompt_chars: in
         if os.getenv("D10_ID") == "1":
             from v02_usage_context import d10_identity
             d10_identity(row, agent)
+        if boundary and boundary.get("l6_pid"):
+            from v02_usage_context import sign_l6
+            row.update(boundary)
+            row["request_id"]=request_id
+            row["l6_at"]=time.time()
+            row["l6_switch"]=os.getenv("HERMES_L6")=="1" and os.getenv("L6_PHASE")=="1" and os.getenv("ENV")!="0"
+            row["l6_exact"]=not est and (tokens_in,tokens_out)==(u.get("prompt_tokens"),u.get("completion_tokens")) and all(type(u.get(k)) is int and u[k]>=0 for k in
+                                          ("prompt_tokens","completion_tokens"))
+            try:
+                row["l6_proof"]=sign_l6(row,"PROXY")
+            except Exception:
+                row.update(attribution_ok=False,attribution_state="UNKNOWN")
         line = json.dumps(row, ensure_ascii=False)
         with _usage_write_lock:
             USAGE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -781,7 +793,21 @@ def _d10_scoped_cache_key(hck, caller, headers, body):
 async def chat_completions(request: Request):
     if common.SHUTTING_DOWN:
         raise HTTPException(503, "proxy is shutting down", headers={"Retry-After": "5"})
-    body = normalize_request(await request.json())
+    raw = await request.json()
+    strict = (os.getenv("HERMES_L6") == "1" and os.getenv("L6_PHASE") == "1" and os.getenv("ENV") != "0")
+    if strict:
+        from zr_modules.llm_pipeline_v1 import _l6_request
+        from v02_usage_context import l6_fields
+        try:
+            packet=request.headers["x-hermes-l6"]
+            ticket=request.headers["x-hermes-ticket-id"]
+            contract=_l6_request(raw,packet,ticket)
+            request_id=request.headers["x-hermes-request-id"]
+            if not re.fullmatch("[0-9a-f]{32}",request_id) or request.client.host!="127.0.0.1":
+                raise ValueError()
+        except Exception:
+            raise HTTPException(403,"L6_REJECT") from None
+    body = normalize_request(raw)
     _caller_name = _identify_caller(request) or "EMPTY_AGENT"
     _req_id = str(
         request.headers.get("x-hermes-request-id")
@@ -789,7 +815,13 @@ async def chat_completions(request: Request):
         or body.get("request_id")
         or uuid.uuid4()
     ).strip()[:80]
-    _b3_fields = _boundary_trace3(request)   # 261227 LASTSHOT-2: 라우터 경계 task_id(헤더·env)
+    if strict:
+        _l6_request(body,packet,ticket)
+        _b3_fields=l6_fields(contract,request_id)
+        _b3_fields.update(l6_pid=os.getpid(),l6_peer=_b3_caller_pid(request),
+                          l6_started=Path("/proc/self/stat").read_text().rsplit(")",1)[1].split()[19])
+    else:
+        _b3_fields = _boundary_trace3(request)   # 261227 LASTSHOT-2: 라우터 경계 task_id(헤더·env)
     # === LLM_PROXY_GUARD_V1 (261227-ABSORB): 유료차단 · Heavy 입구 · error_hash 3회 중단 · 1h 토큰 상한 ===
     try:
         if _guard is not None and _guard.enabled():
@@ -834,7 +866,7 @@ async def chat_completions(request: Request):
     if _hck and os.getenv("D10_CACHE") == "1":
         # Extra scope: selected identity headers + complete request. Never persist headers.
         _hck = _d10_scoped_cache_key(_hck, _caller_name, request.headers, body)
-    _hit = _hcache_get(_hck)
+    _hit = None if strict else _hcache_get(_hck)
     if _hit is not None and os.getenv("D10_CACHE") == "1":
         try:
             _hit = (_d10_zero(_hit[0]), _hit[1])
@@ -858,7 +890,7 @@ async def chat_completions(request: Request):
     # 261226-214: audit_tier2 전용 최후 폴백 유료 레인(일/월 하드캡). OPENAI_CREDIT_ENABLED=0 이면 no-op.
     try:
         from llm_proxy_modules import openai_credit_guard as _ocg
-        _ocg_resp = _ocg.attempt(body, request.headers.get("x-hermes-tier", ""))
+        _ocg_resp = None if strict else _ocg.attempt(body, request.headers.get("x-hermes-tier", ""))
         if _ocg_resp is not None:
             return _ocg_resp
     except Exception as _ocg_exc:
@@ -881,9 +913,20 @@ async def chat_completions(request: Request):
             admitted = True
             _record_request_event("llm.request.admitted", correlation_id=correlation_id, lane=lane,
                                   model=model, task=task, estimated_tokens=estimated_tokens)
+            if strict:
+                _l6_request(body,packet,ticket)
             work = asyncio.create_task(asyncio.to_thread(_handle_request, body, model, task, estimated_tokens))
             try:
                 response = await asyncio.shield(work)
+                if strict:
+                    _b3_fields["l6_success"]=False
+                    try:
+                        choice=json.loads(response.body)["choices"][0]["message"]
+                        _b3_fields["l6_success"]=(response.status_code==200 and
+                            not choice.get("tool_calls") and not choice.get("function_call")
+                            and bool(str(choice.get("content") or "").strip()))
+                    except Exception:
+                        pass
                 response = _guard_repair_response(response)
                 _record_request_event(
                     "llm.request.completed", correlation_id=correlation_id, lane=lane,
@@ -907,6 +950,8 @@ async def chat_completions(request: Request):
                     boundary=_b3_fields,
                     request_id=correlation_id,
                 )
+                if strict and not _b3_fields["l6_success"]:
+                    raise HTTPException(502,"L6_TOOL_OR_EMPTY_OUTPUT")
                 try:
                     if not body.get("stream"):
                         if record_empty_if_needed(_guard_sig, _extract_response_content(response)):
@@ -914,7 +959,7 @@ async def chat_completions(request: Request):
                 except Exception:
                     pass
                 try:
-                    if _hck and response.status_code == 200 and "json" in (response.media_type or ""):
+                    if not strict and _hck and response.status_code == 200 and "json" in (response.media_type or ""):
                         _hcache_put(_hck, response.body if hasattr(response, "body") else getattr(response, "content", b""), {
                             "X-Hermes-Model": response.headers.get("X-Hermes-Model", ""),
                             "X-Hermes-Provider": response.headers.get("X-Hermes-Provider", ""),

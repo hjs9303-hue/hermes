@@ -8,7 +8,16 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 HERMES_HOME = Path(os.environ.get('HERMES_HOME', Path.home()/'.hermes')).expanduser()
-PROFILE = os.environ.get('HERMES_PROFILE', 'jiwoo_hermes_bot')
+def _active_profile_default():
+    try:
+        _v = (HERMES_HOME / 'active_profile').read_text(encoding='utf-8').strip()
+        if _v:
+            return _v
+    except OSError:
+        pass
+    return 'supervisor_bot'
+
+PROFILE = os.environ.get('HERMES_PROFILE') or _active_profile_default()
 if len(sys.argv) > 1 and sys.argv[1] in {'-h', '--help'}:
     print('usage: session_close_report.py [timestamp] [session_id]')
     raise SystemExit(0)

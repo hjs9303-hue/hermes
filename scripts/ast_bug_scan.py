@@ -404,7 +404,12 @@ def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
                 for ln in _dead_nas_board_glob_lines(src, rel):
                     hits["dead_nas_glob_board"].append(f"{rel}:L{ln}")
         if ".values()" in src:
+            # 261231-605: `for x in seen.values()` 순회는 정상 패턴이라 제외하고
+            # 멤버십 조회(`x in seen.values()`)만 선형검색 후보로 잡는다.
             for m in re.finditer(r"\bin\s+\w*seen\w*\.values\(\)", src):
+                _ls = src.rfind("\n", 0, m.start()) + 1
+                if re.search(r"\bfor\s+[A-Za-z_][\w,]*\s*$", src[_ls:m.start()]):
+                    continue
                 ln = src[:m.start()].count("\n") + 1
                 hits["linear_seen_values"].append(f"{rel}:L{ln}")
         if "LOAD_" in src:
@@ -461,6 +466,25 @@ def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
     has_io_kw = (not is_self) and (("sqlite3" in src) or ("queue.db" in src) or ("open" in src))
     src_lines = src.split("\n") if has_io_kw else None
 
+    # 261231-604 AST_SQLITE_FP_V1(=0 롤백): 위치인자 timeout·**kwargs·:memory:·같은 연결 busy_timeout 은 오탐 제외, 진짜 무timeout 은 유지
+    _sqlite_busy_vars = {}
+    _sqlite_conn_vars = {}
+    if os.environ.get("AST_SQLITE_FP_V1", "1") != "0":
+        for _n in ast.walk(tree):
+            if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr in ("execute", "executescript") and isinstance(_n.func.value, ast.Name) and _n.args and isinstance(_n.args[0], ast.Constant) and isinstance(_n.args[0].value, str) and "busy_timeout" in _n.args[0].value.lower():
+                _sqlite_busy_vars.setdefault(_n.func.value.id, []).append(_n.lineno)
+            _targets, _val = [], None
+            if isinstance(_n, ast.Assign):
+                _targets, _val = _n.targets, _n.value
+            elif isinstance(_n, ast.AnnAssign):
+                _targets, _val = [_n.target], _n.value
+            elif isinstance(_n, ast.withitem) and _n.optional_vars is not None:
+                _targets, _val = [_n.optional_vars], _n.context_expr
+            if isinstance(_val, ast.Call):
+                for _t in _targets:
+                    if isinstance(_t, ast.Name):
+                        _sqlite_conn_vars[id(_val)] = _t.id
+
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler) and len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
             if node.type is None:
@@ -483,7 +507,14 @@ def _scan_file_inner(p: pathlib.Path, hits: dict, collect_mod: bool = False):
                 if not any(kw.arg == "timeout" for kw in node.keywords):
                     hits["requests_no_timeout"].append(f"{rel}:L{node.lineno}")
             elif vid == "sqlite3" and node.func.attr == "connect":
-                if not any(kw.arg == "timeout" for kw in node.keywords):
+                _fp = False
+                if os.environ.get("AST_SQLITE_FP_V1", "1") != "0":
+                    _a0 = node.args[0] if node.args else None
+                    _var = _sqlite_conn_vars.get(id(node))
+                    _fp = (len(node.args) >= 2 or any(kw.arg is None for kw in node.keywords)
+                           or (isinstance(_a0, ast.Constant) and isinstance(_a0.value, str) and ":memory:" in _a0.value)
+                           or bool(_var and any(0 <= _ln - node.lineno <= 10 for _ln in _sqlite_busy_vars.get(_var, []))))
+                if not _fp and not any(kw.arg == "timeout" for kw in node.keywords):
                     hits["sqlite_no_timeout"].append(f"{rel}:L{node.lineno}")
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if mod_row is not None and not node.name.startswith("test_") and "selftest" not in node.name.lower():

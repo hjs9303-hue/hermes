@@ -26,6 +26,61 @@ _TEAMS_FILE = os.environ.get("WORKER_REGISTRY_TEAMS_FILE") or os.path.expanduser
 _ADVISORY_ONLY = frozenset({"gemini_agent", "gemini_web", "pickle"})
 _HEAVY_BLOCK_PREFIXES = ("hermes",)
 
+# 261231-793 ASSIGN_BY_BUDGET_V1: 등급을 '누가 잡나'가 아니라 '자원 사용량'으로만 본다.
+#   배정기가 lane_cap.two_lane_caps() 의 자원 예산(load·PSI·heavy 슬롯)을 읽어 판단한다.
+#   heavy_cap 은 부하에서 계산된 값(고정 0 아님). 롤백: ASSIGN_BY_BUDGET_V1=0
+def _assign_budget_v1_on():
+    return str(os.environ.get("ASSIGN_BY_BUDGET_V1", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _ticket_usage_lane(meta):
+    """티켓의 자원 사용 축(light/heavy) — tier 문자열이 아니라 lane_cap.ticket_lane 판정."""
+    try:
+        import lane_cap as _lc
+        ln = _lc.ticket_lane(meta or {}) or {}
+        return str(ln.get("lane") or "").lower()
+    except Exception:
+        t = str((meta or {}).get("tier") or "").strip().lower()
+        return "light" if t == "light" else "heavy"
+
+
+def _assign_budget():
+    """이번 회차 자원 예산: heavy_cap(부하·PSI 계산값)·running 비교로 heavy/light 허용을 정한다."""
+    out = {"on": _assign_budget_v1_on(), "heavy_ok": True, "light_ok": True,
+           "heavy_cap": None, "heavy_running": None, "band": "", "cpu_psi": None, "why": "default"}
+    if not out["on"]:
+        out["why"] = "flag_off"
+        return out
+    try:
+        import lane_cap as _lc
+        caps = _lc.two_lane_caps() or {}
+        if not caps.get("enabled"):
+            out["why"] = "lane_cap_off"
+            return out
+        hcap = caps.get("heavy_cap")
+        try:
+            hr = int(_lc.heavy_running_count(Q) or 0)
+        except Exception:
+            hr = None
+        out["heavy_cap"] = hcap
+        out["heavy_running"] = hr
+        out["band"] = str(caps.get("band") or "")
+        out["cpu_psi"] = caps.get("cpu_psi")
+        try:
+            hcap_i = int(hcap or 0)
+        except Exception:
+            hcap_i = 0
+        out["heavy_ok"] = bool(hcap_i > 0 and (hr is None or hr < hcap_i))
+        try:
+            out["light_ok"] = bool(int(caps.get("light_cap") or 0) > 0)
+        except Exception:
+            out["light_ok"] = True
+        out["why"] = "budget"
+    except Exception as _e:
+        out["why"] = "error:" + type(_e).__name__
+    return out
+
+
 def _idle_roster_extra():
     if str(os.environ.get("AUTO_ASSIGN_IDLE_ROSTER_V1", "1")).strip() == "0":
         return []
@@ -247,6 +302,77 @@ log=os.path.expanduser("~/.hermes/auto_assign.log")
 def note(m):
  with open(log,"a",encoding="utf-8") as f: f.write(datetime.datetime.now().isoformat()+" "+m+"\n")
 
+def _compound_score(meta, errors):
+    import math
+    from statistics import median
+
+    weights = (30, 25, 20, 15, 10)
+    fields = ("repeat", "accuracy", "vertical", "independence", "compound")
+    if any(type(meta[k]) not in (int, float) for k in (*fields, "confidence", "cost", "risk")):
+        raise ValueError("non-numeric compound evidence")
+    vals = tuple(float(meta[k]) for k in fields)
+    confidence, cost, risk = (float(meta[k]) for k in ("confidence", "cost", "risk"))
+    if (not all(math.isfinite(v) and 0 <= v <= 5 for v in vals)
+            or not 0.4 <= confidence <= 1.0
+            or not 0 <= cost <= 20 or not 0 <= risk <= 20):
+        raise ValueError("invalid compound evidence")
+    typ = meta["type"]
+    if not isinstance(typ, str) or not typ.strip():
+        raise ValueError("missing evidence type")
+    sample = errors.get(typ, ())
+    adjustment = max(-10, min(10, median(sample) * 0.5)) if len(sample) >= 5 else 0
+    base = sum(w * v / 5 for w, v in zip(weights, vals))
+    expected = max(0, min(100, base * confidence - cost - risk))
+    return {"type": typ, "expected": round(expected, 2), "cases": len(sample),
+            "adjustment": round(adjustment, 2),
+            "score": round(max(0, min(100, base * confidence - cost - risk + adjustment)), 2)}
+
+
+def _compound_feedback(receipt_dir):
+    from pathlib import Path
+
+    by_type, seen = {}, set()
+    for path in sorted(Path(receipt_dir).glob("run_*.json"), reverse=True)[:256]:
+        try:
+            if path.stat().st_size > 512_000:
+                continue
+            row = json.loads(path.read_text(encoding="utf-8"))
+            evidence = row["compound_feedback"]
+            ticket = row["ticket"]
+            if (not isinstance(ticket, str) or not ticket.strip() or ticket in seen
+                    or type(row["rc"]) is not int or row["rc"] != 0
+                    or evidence["level"] != "L4" or evidence["sha_ok"] is not True
+                    or not re.fullmatch("[0-9a-f]{64}", row["artifact_sha256"])):
+                continue
+            typ = evidence["type"]
+            predicted, actual = evidence["expected"], evidence["observed"]
+            if type(predicted) not in (int, float) or type(actual) not in (int, float):
+                continue
+            if not isinstance(typ, str) or not typ.strip() or not (0 <= predicted <= 100 and 0 <= actual <= 100):
+                continue
+            seen.add(ticket)
+            by_type.setdefault(typ, []).append(actual - predicted)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            continue
+    return by_type
+
+
+def _compound_rank_log(items, receipt_dir):
+    errors = _compound_feedback(receipt_dir)
+    ranked = []
+    for _, _, _, _, meta in items:
+        try:
+            fields = json.loads(meta["compound_priority"])
+            if isinstance(fields, dict) and meta.get("id"):
+                ranked.append({"id": meta["id"], **_compound_score(fields, errors)})
+        except (ValueError, TypeError, KeyError, OverflowError):
+            continue
+    ranked.sort(key=lambda row: (-row["score"], row["id"]))
+    note("compound_priority_v1 " + json.dumps(
+        {"eligible": len(items), "scored": len(ranked), "top": ranked[:20]},
+        ensure_ascii=False, allow_nan=False))
+
+
 def _clean(v):
  v=(v or "").strip().strip('"').strip()
  if v.endswith("---"): v=v[:-3].strip().strip('"').strip()   # 닫는 --- 가 값 뒤에 붙은 티켓
@@ -259,6 +385,9 @@ def meta_of(s):
            "resume_after","returned_at","released_at","stage","tier","not_ready_reason","claimable","claim_block","leased_by","lease_until","prereq"):
   m=re.search(r"^"+k+r":[ \t]*(.*)$", s[:2500], re.M)
   if m: d[k]=_clean(m.group(1))
+ if os.getenv("COMPOUND_PRIORITY_V1", "0") == "1":
+  m=re.search(r"^compound_priority:[ \t]*(\{[^\r\n]+\})[ \t]*$", s.lstrip("\ufeff").split("\n---", 1)[0][:8000], re.M)
+  if m: d["compound_priority"]=m.group(1)
  return d
 
 def _team_members(owner):
@@ -409,8 +538,8 @@ def aa_circuit_block(a, ref=None):
      old=True
     if old:
      return "무신호 워커(ghost 임대 %s분)" % ("?" if age is None else int(float(age)))
- except Exception:
-  pass
+ except Exception as _io_exc:
+  print(f"[io_warn] aa_circuit_reality: {_io_exc}", file=_sys.stderr)
  # ② worker_verdict — 장부(claimed_by)+마지막 실제 신호(last_activity)가 없거나 15분+ 지남
  try:
   _scp=os.path.expanduser("~/.hermes/scripts")
@@ -436,8 +565,8 @@ def aa_circuit_block(a, ref=None):
     _ages=[x for x in (_aa_circuit_age_min(ws.get(k), now) for k in ("last_seen","updated_at")) if x is not None]
     if (not _ages) or min(_ages)>=thr:
      return "무신호 워커(worker_status %s %s분)" % (_st, int(min(_ages)) if _ages else "?")
- except Exception:
-  pass
+ except Exception as _io_exc:
+  print(f"[io_warn] aa_circuit_worker_status: {_io_exc}", file=_sys.stderr)
  return ""
 
 # ── 261228 #2 AIMD_ASSIGN_SNAP_V1: 폴더 탐색 5곳(L329·351·357·408·451) 단일 스냅샷 ──
@@ -541,6 +670,11 @@ try:  # 261225 LEGACY-RELIC: 부하 임계값 정본(load5)
  _LT_RELIC_HIGH = __import__("load_thresholds").WAKE_HIGH
 except Exception:
  _LT_RELIC_HIGH = 22.0
+if (os.getenv("DYNAMIC_LOAD_GATE_V2", "0") == "1"
+    and (_lg_res.get("dynamic_load_v2") or {}).get("deferred") is True):
+ note("state_gate_hold new_starts=0 reason=dynamic_load_v2")
+ print(0, ["state_gate_hold", "dynamic_load_v2"])
+ raise SystemExit(0)
 if _load1 > _LT_RELIC_HIGH:
  note(f'load_hold load={_load1:.2f}'); print(0,['load_hold',round(_load1,2)]); raise SystemExit(0)
 # 2026-12-27 muse_4 상태기반 게이트 (사용자 승인: keyring_4_1 PSI AIMD 261227-222와 합침).
@@ -649,8 +783,8 @@ def _aa_shared_save(keep_paths):
    os.replace(_tmp,_p)
    try: fcntl.flock(_lf.fileno(),fcntl.LOCK_UN)
    except OSError: pass
- except Exception:
-  pass
+ except Exception as _io_exc:
+  print(f"[io_warn] _aa_shared_save: {_io_exc}", file=_sys.stderr)
 def _aa_parse_text(s):
  from zr_modules import qb_split_store as _qss
  meta={}; body=s
@@ -797,6 +931,11 @@ if _age_weight_v1_on():
   pass
 else:
  items.sort(key=_aa_sort_key if _brk_map else (lambda x:(x[0],x[1],x[2])))  # 같은 순위 안에서는 오래 기다린 순(aging) · PROJ3 병목 tie-break
+if os.getenv("COMPOUND_PRIORITY_V1", "0") == "1":
+ try:
+  _compound_rank_log(items, os.path.expanduser("~/.hermes/state/work_core_runs"))
+ except OSError:
+  pass
 if _AA_SNAP_ON:
  _aa_shared_save(_wait_files)
 if _soft_hold:
@@ -808,6 +947,9 @@ if _soft_hold:
   note(f'age_out_lane oldest_min={int((now.timestamp()-_aged[0][2])//60)} soft_reason={_sg_reason}')
  else:
   note(f'state_gate_hold new_starts=0 reason={_sg_reason} band={_lg_res.get("band")} aged=0'); print(0,['state_gate_hold',_sg_reason]); raise SystemExit(0)
+_AA_BUDGET_ON=_assign_budget_v1_on()
+_AA_BUDGET=_assign_budget()
+if _AA_BUDGET_ON: note(f"assign_budget heavy_ok={_AA_BUDGET.get('heavy_ok')} heavy_cap={_AA_BUDGET.get('heavy_cap')} heavy_running={_AA_BUDGET.get('heavy_running')} light_ok={_AA_BUDGET.get('light_ok')} band={_AA_BUDGET.get('band')} psi={_AA_BUDGET.get('cpu_psi')} why={_AA_BUDGET.get('why')}")
 moved=[]
 for a in agents:
  if _intake_limit is not None and len(moved)>=_intake_limit: break
@@ -875,7 +1017,11 @@ for a in agents:
    except Exception:
     continue
    if _no_reclaim_block(it[4],a): continue  # AA058 반납한 사람에게 다시 배정 금지
-   if str(a).startswith(_HEAVY_BLOCK_PREFIXES) and str(it[4].get("tier") or "").strip().lower() == "heavy":
+   if _AA_BUDGET_ON:
+    _ulane=_ticket_usage_lane(it[4])
+    if _ulane=="heavy" and not _AA_BUDGET.get("heavy_ok"): continue
+    if _ulane=="light" and not _AA_BUDGET.get("light_ok"): continue
+   if (not _AA_BUDGET_ON) and str(a).startswith(_HEAVY_BLOCK_PREFIXES) and str(it[4].get("tier") or "").strip().lower() == "heavy":
     continue  # 261228-18: 무료 일꾼(hermes*)은 tier: heavy 티켓을 받지 않는다
    # 261228 PROJ3-DIFFICULTY-ROUTE-MEM-V1: 난이도 판정 관찰(기본)·선택 보조(ENFORCE=1 일 때만 skip). 롤백: DIFFICULTY_ROUTE_MEM_V1=0
    if str(a).startswith(_HEAVY_BLOCK_PREFIXES) and not str(it[4].get("tier") or "").strip():

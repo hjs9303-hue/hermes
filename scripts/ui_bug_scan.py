@@ -1481,6 +1481,14 @@ def _scan_apps_parallel(apps):
 
 
 def main():
+    _known = ("--self-test", "--json", "--changed")
+    _unknown = [a for a in sys.argv[1:] if a.startswith("-") and a not in _known and not a.startswith("--changed=")]
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("usage: ui_bug_scan.py [--self-test] [--json] [--changed file1,file2] [app ...]")
+        return
+    if _unknown:
+        print(json.dumps({"err": "unknown_flag", "flags": _unknown}, ensure_ascii=False))
+        sys.exit(2)
     if "--self-test" in sys.argv:
         out = run_canary_self_test()
         try:
