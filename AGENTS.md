@@ -1,0 +1,5 @@
+- N100 접속 요청(`n100`, `n100접속해`, 실서버 확인 등)은 절대 SSH를 쓰지 말고 HTTP 브리지로 접속한다.
+- 주소: `POST https://musewave.tail62e386.ts.net/exec`, 헤더: `Authorization: Bearer $N100_BRIDGE_KEY`, `Content-Type: application/json`.
+- `curl -sS --connect-timeout 8 --max-time 20`로 기존 `HTTPS_PROXY` 설정을 그대로 사용한다(키·헤더 원문 출력 금지).
+- 새 세션에서 N100 작업 시작 시 먼저 `{"cmd":"cat ~/.hermes/docs/TEAM_GUIDE.md"}`를 읽어 규칙을 따른다.
+- 성공하면 `N100_READ_OK` + 핵심 규칙 3줄만 요약하고, 실패하면 `KEY_MISSING` 또는 HTTP 코드/오류 유형만 짧게 보고한다.
